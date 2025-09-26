@@ -1,11 +1,35 @@
 <script>
-	
+	import { Link, Router, Route, navigate } from '@deps/routing';
+	import Nrf24 from './Nrf24.svelte';
+	import Home from './Home.svelte';
+	import Icon from './Icon.svelte';
+	import { cart } from './store';
+
+	$: n_items = Object.values($cart).reduce((a, v) => a + v, 0);
+
+	if (!location.pathname.startsWith(`${globalThis.PREFIX || ''}/app`))
+		navigate(`${globalThis.PREFIX || ''}/app`);
 </script>
 
-<nav>
-	And these the categories
-</nav>
+<Router basepath={`${globalThis.PREFIX || ''}/app`}>
+	<div class="page" style="padding: 20px;">
+		<nav style="display:flex;width:100%">
+			<Link to="products/nrf24">NRF24</Link>
+			<div style="flex-grow: 1;" />
+			<Link to="/">
+				Home <Icon name="store" style="height:1em" />
+			</Link>
 
-<h1>Zarci <br /><span style="font-weight: normal;">po la .Logjis.</span></h1>
-
-This should display a list of products
+			<div style="flex-grow: 1;" />
+			<Link to="cart"
+				>Cart <Icon name="cart" style="height:1em" {n_items} /></Link>
+		</nav>
+		<hr />
+	</div>
+	<Route path="/" component={Home}></Route>
+	<Route path="/products/nrf24">
+		<div class="page">
+			<Nrf24 />
+		</div>
+	</Route>
+</Router>

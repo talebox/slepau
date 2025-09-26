@@ -39,7 +39,7 @@
 {:then ips}
     {#each ips as [ip, [lastTime, count, actions, users]]}
         <details style="padding-inline:8px;margin-block:8px;">
-            <summary style="display: flex;padding-block:8px;align-items:center">
+            <summary style="display: flex;padding-block:8px;align-items:center;width:100%">
                 {ip}
                 {#if ipg_cache[ip]}
                     <img

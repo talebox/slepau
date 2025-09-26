@@ -9,7 +9,14 @@ const observer = new IntersectionObserver(entries => {
     });
 });
 
+
+
+function observe_all() {
 // Tell the observer which elements to track
 document.querySelectorAll('.when-visible').forEach(e => {
     observer.observe(e)
 })
+}
+observe_all()
+
+export default observe_all;

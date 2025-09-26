@@ -1,5 +1,6 @@
 <script>
-	import { cart } from './store';
+	import Icon from './Icon.svelte';
+import { cart } from './store';
 
 	let id = 'nrf24';
 	let name = '2.4GHz Wireless Radio Module (NRF24L01+)';
@@ -89,19 +90,6 @@
 			A thoroughly designed nrf24 module that's orders of magnitude better
 			than the other cheap chinese boards you'll find elsewhere.
 		</p>
-		<p>This means:</p>
-		<ul>
-			<li>A genuine NRF24L01+ chip.</li>
-			<li>A proper balun circuit (the one recommended by Nordic).</li>
-			<li>
-				A larger pcb antenna that isn't as sensitive to environmental
-				de-tuning.
-			</li>
-			<li>
-				And finally, properly placed decoupling capacitors (2x10uF &amp;
-				3x100nF).
-			</li>
-		</ul>
 		<p>
 			Make sure front and back of antenna isn't obstructed by
 			walls/fingers (at least 20cm away). This design is more <strong

@@ -3,13 +3,13 @@ import { setStatus } from "@stores/status"
 import media from "@stores/media"
 import { writable } from "svelte/store"
 
-class ZarciDB extends SocketDB {
-	constructor() {
-		super("/zarci/stream")
-	}
-}
+// class ZarciDB extends SocketDB {
+// 	constructor() {
+// 		super("/zarci/stream")
+// 	}
+// }
 
-export const db = new ZarciDB()
+// export const db = new ZarciDB()
 
 export const cart = (() => {
 	let { set, update, subscribe } = writable({ "nrf24": 1 });

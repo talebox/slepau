@@ -4,6 +4,7 @@
 	import Home from './Home.svelte';
 	import Icon from './Icon.svelte';
 	import { cart } from './store';
+	import Cart from './Cart.svelte';
 
 	$: n_items = Object.values($cart).reduce((a, v) => a + v, 0);
 
@@ -17,7 +18,8 @@
 			<Link to="products/nrf24">NRF24</Link>
 			<div style="flex-grow: 1;" />
 			<Link to="/">
-				Home <Icon name="store" style="height:1em" />
+				Zarci
+				<Icon name="store" style="height:0.85em" />
 			</Link>
 
 			<div style="flex-grow: 1;" />
@@ -26,7 +28,8 @@
 		</nav>
 		<hr />
 	</div>
-	<Route path="/" component={Home}></Route>
+	<Route path="/" component={Home} />
+	<Route path="/cart" component={Cart} />
 	<Route path="/products/nrf24">
 		<div class="page">
 			<Nrf24 />

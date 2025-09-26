@@ -49,23 +49,23 @@
 		},
 	};
 
-	if (
-		window.location.hostname === "talebox.dev" ||
-		process.env.NODE_ENV === "development"
-	) {
-		gears.gibos = {
-			link: globalThis.HOSTS.gibos.href,
-			toothWidth: 1.7,
-			toothHeight: 1.4,
-			inactive: true,
-			radius: 9,
-			center: [50, 50],
-			toothOffset: 0.47,
-			pos_engaged: polarToCartesian(1.75 * Math.PI, 29),
-			// center: polarToCartesian(0.2 * Math.PI, 29).map((x) => x + 50),
-			// center_inactive: polarToCartesian(0.2 * Math.PI, 29).map((x) => x + 50),
-		};
-	}
+	// if (
+	// 	window.location.hostname === "talebox.dev" ||
+	// 	process.env.NODE_ENV === "development"
+	// ) {
+	// 	gears.gibos = {
+	// 		link: globalThis.HOSTS.gibos.href,
+	// 		toothWidth: 1.7,
+	// 		toothHeight: 1.4,
+	// 		inactive: true,
+	// 		radius: 9,
+	// 		center: [50, 50],
+	// 		toothOffset: 0.47,
+	// 		pos_engaged: polarToCartesian(1.75 * Math.PI, 29),
+	// 		// center: polarToCartesian(0.2 * Math.PI, 29).map((x) => x + 50),
+	// 		// center_inactive: polarToCartesian(0.2 * Math.PI, 29).map((x) => x + 50),
+	// 	};
+	// }
 
 	{
 		let d = "M1 50";

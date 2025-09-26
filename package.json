@@ -106,13 +106,6 @@
       "distDir": "./dist/media",
       "publicUrl": "/web/media"
     },
-    "gibos": {
-      "source": [
-        "apps/gibos/home.html"
-      ],
-      "distDir": "./dist/gibos",
-      "publicUrl": "/web/gibos"
-    },
     "zarci": {
       "source": [
         "apps/zarci/index.html"

@@ -76,6 +76,12 @@ export def run_samn [] {
 	
 	cargo run --release --bin samn
 }
+export def run_zarci [] {
+	load_env_dev
+	open "config/zarci/dev.toml" | load-env
+	
+	cargo run --release --bin zarci
+}
 export def build_media [] {
 	load_env_dev
 	open "config/media/dev.toml" | load-env

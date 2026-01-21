@@ -51,12 +51,8 @@ Awesome I'll use toml, seems appropiate for the task at hand, just complex enoug
 
 ```toml
 
-[store]
-# Translates to "store owned by Logji."
-name = "Zarci po la .Logjis."
-
 [product.locus_molus]
-name = "2.4GHz Module (Nrf24l01+)"
+name = "2.4GHz Radio Module (Nrf24l01+)"
 description =  "A thoroughly designed nrf24 module that's orders of magnitude better than the other cheap chinese boards you'll find elsewhere.
 
 This means:

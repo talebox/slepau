@@ -1,5 +1,10 @@
 use auth::validate::KPR;
-use axum::{error_handling::HandleErrorLayer, middleware::from_fn, routing::{get, put, post}, BoxError, Extension, Router};
+use axum::{
+	error_handling::HandleErrorLayer,
+	middleware::from_fn,
+	routing::{get, post, put},
+	BoxError, Extension, Router,
+};
 
 use common::{
 	init::{backup::backup_service, save_db},
@@ -11,7 +16,10 @@ use env_logger::Env;
 use hyper::StatusCode;
 use log::{error, info};
 use tower::ServiceBuilder;
-use tower_governor::{errors::display_error, governor::GovernorConfigBuilder, GovernorLayer, key_extractor::SmartIpKeyExtractor};
+use tower_governor::{
+	errors::display_error, governor::GovernorConfigBuilder,
+	key_extractor::SmartIpKeyExtractor, GovernorLayer,
+};
 
 use std::{
 	net::SocketAddr,
@@ -77,10 +85,7 @@ async fn main() {
 
 	// Build router
 	let app = Router::new()
-		.route(
-			"/chunks",
-			put(ends::chunks_put).delete(ends::chunks_del),
-		)
+		.route("/chunks", put(ends::chunks_put).delete(ends::chunks_del))
 		.route("/search/:term", get(ends::search_get))
 		.route("/search", post(ends::search_post))
 		// ONLY if NOT public ^
@@ -90,21 +95,24 @@ async fn main() {
 		// // ONLY GET if public ^
 		// .route_layer(from_fn(auth::validate::flow::public_only_get))
 		.route("/page/:id", get(ends::page_get_id))
-		// .nest_service("/preview", index_service(WEB_DIST.as_str(), Some("preview.html")))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		// The request limiter :)
+		// Request limiter
 		.layer(
 			ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|e: BoxError| async move { display_error(e) }))
+				.layer(HandleErrorLayer::new(|e: BoxError| async move {
+					display_error(e)
+				}))
 				.layer(GovernorLayer {
 					config: Box::leak(governor_conf),
 				}),
 		)
-		// .fallback_service(static_routes())
+		// Basic layers
 		.layer(TimeoutLayer::new(Duration::from_secs(30)))
 		.layer(
 			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async { StatusCode::SERVICE_UNAVAILABLE }))
+				.layer(HandleErrorLayer::new(|_| async {
+					StatusCode::SERVICE_UNAVAILABLE
+				}))
 				.concurrency_limit(100)
 				.layer(Extension(db.clone()))
 				.layer(Extension(cache.clone()))
@@ -113,7 +121,11 @@ async fn main() {
 		);
 
 	// Backup service
-	let backup = tokio::spawn(backup_service(cache.clone(), db.clone(), shutdown_rx.clone()));
+	let backup = tokio::spawn(backup_service(
+		cache.clone(),
+		db.clone(),
+		shutdown_rx.clone(),
+	));
 
 	info!("Listening on '{}'.", SOCKET.to_string());
 	info!("Public url is on '{}'.", URL.as_str());

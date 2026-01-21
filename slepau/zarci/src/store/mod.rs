@@ -18,27 +18,38 @@
  * These event ids can then have additional data associated with it. Ex an Order
  * will have the name of the customer and their shipping address.
  */
-mod defs;
+pub mod defs;
 
 use std::collections::HashMap;
 
-use common::utils::get_secs;
+use common::{proquint::Proquint, utils::get_secs};
 use defs::*;
 use serde::{Deserialize, Serialize};
 
+
+
 #[derive(Serialize, Debug)]
-enum StoreError {
+pub enum StoreError {
 	NotEnoughInStock(String),
 }
 
 type Stock = HashMap<u32, u32>;
 #[derive(Serialize, Deserialize, Debug, Clone)]
-struct Store {
+pub struct Store {
 	creation_time: u64,
+	/// Backbone of the operation
 	events: Events,
-	items: ItemSet,
+	/// Additional information about an ItemKey (id+serial)
+	items: HashMap<ItemKey, Item>,
 
-	/// The current inventory available
+	/// Store Products
+	products: HashMap<ItemId, Product>,
+	/// Store Listings
+	// products: HashMap<ItemId, Product>,
+
+	/// The current inventory available.
+	/// 
+	/// A metric calculated at runtime based on all the events that have occourred
 	stock: Stock,
 }
 impl Default for Store {
@@ -47,6 +58,8 @@ impl Default for Store {
 			// When was this store first created
 			creation_time: get_secs(),
 
+			products: Default::default(),
+
 			events: Default::default(),
 			items: Default::default(),
 			stock: Default::default(),
@@ -54,6 +67,18 @@ impl Default for Store {
 	}
 }
 impl Store {
+	pub fn set_product(&mut self, product: Product) {
+		self.products.insert(product.item_id, product);
+	}
+	pub fn del_product(&mut self, id: ItemId) {
+		self.products.remove(&id);
+	}
+	pub fn get_product(&self, id: ItemId) -> Option<Product> {
+		self.products.get(&id).cloned()
+	}
+	pub fn products(&self) -> Vec<Product> {
+		self.products.values().cloned().collect()
+	}
 	pub fn push(&mut self, event: Event) -> Result<(), StoreError> {
 		// Perform business logic to make sure the event is valid.
 
@@ -82,7 +107,7 @@ impl Store {
 			match event.ty {
 				EventType::Stocked | EventType::Cancel { order_id: _ } => {
 					stock
-						.entry(item.id)
+						.entry(*item.id)
 						.and_modify(|v| *v += item_count)
 						.or_insert(item_count);
 				}

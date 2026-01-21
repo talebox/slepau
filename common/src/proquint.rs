@@ -4,8 +4,9 @@ use serde::{de::Visitor, Deserialize, Serialize};
 
 /// Gets serialized/deserialized to/from a proquint -> `lusab_lomad`
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
 pub struct Proquint<T>(T);
-impl<T : Copy> Proquint<T> {
+impl<T: Copy> Proquint<T> {
 	pub fn inner(&self) -> T {
 		self.0
 	}
@@ -13,7 +14,7 @@ impl<T : Copy> Proquint<T> {
 impl<T> Deref for Proquint<T> {
 	type Target = T;
 	fn deref(&self) -> &Self::Target {
-			&self.0
+		&self.0
 	}
 }
 impl<T: Quintable> Serialize for Proquint<T> {
@@ -37,12 +38,18 @@ impl<T: Quintable> From<T> for Proquint<T> {
 		Self(value)
 	}
 }
-impl<T: Quintable> FromStr for Proquint<T> {
+impl<T: Quintable + FromStr> FromStr for Proquint<T> {
 	type Err = QuintError;
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
-			Self::from_quint(s)
+		// Either it's a proquint or an arbitrary T that can be parsed from a string
+		Self::from_quint(s).or_else(|_| {
+			s.parse::<T>()
+				.map(|v| v.into())
+				.map_err(|_| QuintError::InputInvalid)
+		})
 	}
 }
+
 impl<T> Default for Proquint<T>
 where
 	Standard: Distribution<T>,

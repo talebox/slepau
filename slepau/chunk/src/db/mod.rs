@@ -20,11 +20,10 @@ pub struct GraphView(
 	#[serde(skip_serializing_if = "Option::is_none")] Option<Vec<GraphView>>,
 );
 
-/**
- * An improved 2.0, reference counted version,
- * Very much an improvement over the
- * last RAM DB representation that used lookups for everything.
- */
+
+/// An improved 2.0, reference counted version,
+/// Very much an improvement over the
+/// last RAM DB representation that used lookups for everything.
 #[derive(Default)]
 pub struct DB {
 	chunks: DBMap<ChunkId, LockedAtomic<dbchunk::DBChunk>>,

@@ -121,11 +121,7 @@ async fn handle_socket(
 			return None;
 		}
 
-		let m = serde_json::from_str::<SocketMessage>(&text);
-		if m.is_err() {
-			return None;
-		}
-		let m = m.unwrap();
+		let m = serde_json::from_str::<SocketMessage>(&text).ok()?;
 		// let page_query = m.value.as_ref().and_then(|v| serde_json::from_str::<PageQuery>(v.as_str()).ok()).unwrap_or_default();
 		let reply = |mut v: SocketMessage| {
 			v.resource = m.resource.to_owned();
@@ -154,7 +150,7 @@ async fn handle_socket(
 		let mut piece = res.pop_front();
 
 		if piece == Some("chunks") {
-			if let Some(id) = res.pop_front().map(|id| ChunkId::from_quint(id).expect("a ChunkId.")) {
+			if let Some(id) = res.pop_front().map(|id| id.parse::<ChunkId>().expect("a ChunkId.")) {
 				piece = res.pop_front();
 
 				if piece == Some("value") {
@@ -212,7 +208,7 @@ async fn handle_socket(
 			}
 		} else if piece == Some("views") {
 			piece = res.pop_front();
-			let root_id = res.pop_front().map(|id| ChunkId::from_quint(id).expect("a ChunkId."));
+			let root_id = res.pop_front().map(|id| id.parse::<ChunkId>().expect("a ChunkId."));
 			if piece == Some("notes") {
 				return reply((&get_notes()).into());
 			} else if piece == Some("well") {

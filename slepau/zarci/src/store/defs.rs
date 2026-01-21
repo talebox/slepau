@@ -12,10 +12,19 @@ use std::{
 	u32,
 };
 
+
 #[derive(
 	Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
 )]
 #[repr(transparent)]
+/// Serial or Count
+///
+/// As a u32 uses the most significant bit to tell
+/// if its meant to represent a serial number or a count.
+///
+/// 0 -> serial
+/// 1 -> count
+///
 pub struct SOrCount(u32);
 impl SOrCount {
 	const TAG: u32 = 1 << 31;
@@ -77,17 +86,18 @@ mod tests {
 	}
 }
 
+pub type ItemId = Proquint<u32> ;
 
 /// Defines either a unique item (id+serial) or a nunber of items (id+count)
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ItemKey {
-	/// Internal item number
-	pub(super) id: u32,
+	/// Internal item identifier
+	pub(super) id: ItemId,
 	/// Item serial number / count of items
 	pub(super) sc: SOrCount,
 }
-impl From<(u32, SOrCount)> for ItemKey {
-	fn from(value: (u32, SOrCount)) -> Self {
+impl From<(ItemId, SOrCount)> for ItemKey {
+	fn from(value: (ItemId, SOrCount)) -> Self {
 		Self {
 			id: value.0,
 			sc: value.1,
@@ -97,7 +107,7 @@ impl From<(u32, SOrCount)> for ItemKey {
 impl From<(u32, u32)> for ItemKey {
 	fn from(value: (u32, u32)) -> Self {
 		Self {
-			id: value.0,
+			id: value.0.into(),
 			sc: SOrCount::count(value.1),
 		}
 	}
@@ -132,8 +142,8 @@ impl From<(u32, u32)> for ItemKey {
 /// Hashes and equality are based on the Unique property.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Item {
-	// Internal item number + item serial number
-	unique: ItemKey,
+	// Internal item identifier + item serial number
+	key: ItemKey,
 	/// GTIN (Global Trade Item Number)
 	gtin: Option<u64>,
 	prod_date: Option<u32>,
@@ -142,21 +152,20 @@ pub struct Item {
 }
 impl PartialEq for Item {
 	fn eq(&self, other: &Self) -> bool {
-		self.unique == other.unique
+		self.key == other.key
 	}
 }
 impl Eq for Item {}
 impl Hash for Item {
 	fn hash<H: Hasher>(&self, state: &mut H) {
-		self.unique.hash(state)
+		self.key.hash(state)
 	}
 }
 impl Borrow<ItemKey> for Item {
 	fn borrow(&self) -> &ItemKey {
-		&self.unique
+		&self.key
 	}
 }
-pub type ItemSet = HashSet<Item>;
 
 
 pub struct Shipment {
@@ -187,6 +196,7 @@ pub struct Package {
 	tracking: Option<String>,
 	carrier: Option<String>,
 }
+
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum EventType {
@@ -227,3 +237,20 @@ impl<const N: usize> From<(EventType, [(u32, u32); N])> for Event {
 	}
 }
 pub type Events = Vec<Event>;
+
+
+#[derive(Serialize, Deserialize, Default, Debug, Clone)]
+#[serde(default)]
+pub struct Product {
+	pub item_id: ItemId,
+	name: String,
+	/// Price in usd cents
+	price: u32,
+	/// Too long / didn't read, a short description
+	tldr: String,
+	/// Description
+	tale: String,
+	pictures: Vec<Proquint<u64>>,
+	/// A listing short name, it can be included in the options
+	variant_name: String,
+}

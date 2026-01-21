@@ -1,0 +1,6 @@
+DB_BACKUP_FOLDER=".tmp/zarci_back"
+CACHE_PATH=".tmp/zarci.cache.json"
+DB_PATH=".tmp/zarci.db.json"
+
+SOCKET="0.0.0.0:4007"
+URL="http://localhost:4007"

@@ -24,3 +24,4 @@ rand.workspace = true
 futures-util = "0.3.26"
 sonnerie.workspace = true
 nonmax = "0.5.5"
+toml = "0.9.7"

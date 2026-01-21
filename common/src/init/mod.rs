@@ -54,22 +54,16 @@ pub async fn init<T: DeserializeOwned + Default>() -> T {
  **/
 pub fn save_db<T: Serialize>(db: &LockedAtomic<T>, clear_poison: bool) {
 	if db.is_poisoned() {
-		const IS_STABLE: bool = false;
-		if IS_STABLE {
+		if clear_poison {
 			error!(
-				"DB was poisoned, can't clear it because we're in (stable) channel; so saving won't work.\n\
-				This probaly happened because of an error.\n\
-				Logging service will soon be implemented to notify of these."
-			);
-		} else if clear_poison {
-			error!(
-				"DB was poisoned, we'll clear it for now.\n\
-				This probaly happened because of an error.\n\
+				"DB was poisoned, we'll clear it for now. \
+				This probaly happened because of an error. \
 				Logging service will soon be implemented to notify of these."
 			);
 			db.clear_poison();
 		} else {
-			error!("DB was poisoned, so we can't save.");
+			error!("DB was poisoned and we're not allowed to unpoison it, so we can't save.");
+			return;
 		}
 	}
 

@@ -21,11 +21,47 @@ pub fn version_mapping(meta: &FileMeta, mut version: Version) -> Version {
 		version.c_a = None;
 		version.c_v = None;
 	}
-	if meta._type.starts_with("video") {
+	// A video sourced image target is a thumbnail frame grab,
+	// where a max constraint does make sense
+	let targets_image = version
+		._type
+		.as_deref()
+		.map_or(false, |t| t.starts_with("image"));
+	if meta._type.starts_with("video") && !targets_image {
 		version.max = None;
 	}
 
 	version
+}
+
+/// Resizes so the result fits within `max`, preserving aspect ratio
+fn resize_max(img: image::DynamicImage, max: Max) -> image::DynamicImage {
+	let mut width = img.width() as f32;
+	let mut height = img.height() as f32;
+
+	match max {
+		Max::Absolute(x, y) => {
+			if let Some(x) = x {
+				width = x as f32
+			}
+			if let Some(y) = y {
+				height = y as f32
+			}
+		},
+		Max::Area(area) => {
+			let max_area = area as f32;
+			let max_to_current = (max_area / (width * height)).sqrt();
+			if max_to_current < 1. {
+				width *= max_to_current;
+				height *= max_to_current;
+			}
+		},
+	}
+	img.resize(
+		width.round() as u32,
+		height.round() as u32,
+		FilterType::Triangle,
+	)
 }
 
 /// Does conversion, this is the function spawned
@@ -86,32 +122,7 @@ pub fn do_convert(
 		}
 
 		if let Some(max) = version.max {
-			let mut width = img.width() as f32;
-			let mut height = img.height() as f32;
-
-			match max {
-				Max::Absolute(x, y) => {
-					if let Some(x) = x {
-						width = x as f32
-					}
-					if let Some(y) = y {
-						height = y as f32
-					}
-				},
-				Max::Area(area) => {
-					let max_area = area as f32;
-					let max_to_current = (max_area / (width * height)).sqrt();
-					if max_to_current < 1. {
-						width *= max_to_current;
-						height *= max_to_current;
-					}
-				},
-			}
-			img = img.resize(
-				width.round() as u32,
-				height.round() as u32,
-				FilterType::Triangle,
-			);
+			img = resize_max(img, max);
 		}
 
 		if let Some(_type) = version._type {
@@ -137,10 +148,15 @@ pub fn do_convert(
 			path_out.to_str().unwrap()
 		);
 
+		let targets_image = version
+			._type
+			.as_deref()
+			.map_or(false, |t| t.starts_with("image"));
+
 		let mut command = std::process::Command::new("ffmpeg");
 		command.args(["-y", "-i", path_in.to_str().unwrap()]);
 
-		if version._type.clone().map(|t| t.starts_with("image")) == Some(true) {
+		if targets_image {
 			// Export first frame as an image
 			// ffmpeg -i inputfile -vf "select=eq(n\,0)" -c:v png output_image
 
@@ -150,8 +166,9 @@ pub fn do_convert(
 				"-c:v",
 				version
 					._type
+					.clone()
 					.and_then(|t| t.split('/').last().map(|t| t.to_string()))
-					.or(version.c_v)
+					.or(version.c_v.clone())
 					.unwrap_or_else(|| "webp".into())
 					.as_str(),
 			]);
@@ -213,6 +230,29 @@ pub fn do_convert(
 			},
 		}
 
+		// Shrink thumbnail frames in place when a max was requested
+		if targets_image {
+			if let (Some(_type), Some(max)) = (version._type.clone(), version.max) {
+				let format = ImageFormat::from_mime_type(_type.clone()).ok_or_else(|| {
+					(
+						_ref.clone(),
+						DbError::from(format!("Unknown image type '{}'.", _type)),
+					)
+				})?;
+				let img = image::load(
+					std::io::BufReader::new(
+						std::fs::File::open(&path_out)
+							.map_err(|err| (_ref.clone(), err.to_string().into()))?,
+					),
+					format,
+				)
+				.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+				resize_max(img, max)
+					.save_with_format(&path_out, format)
+					.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+			}
+		}
+
 		let meta_out = FileMeta::from_path(&path_out);
 
 		return Ok((_ref, meta_out, path_out));
@@ -221,5 +261,51 @@ pub fn do_convert(
 			_ref,
 			format!("Can't convert from unknown type '{}'.", meta._type).into(),
 		));
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::{version_mapping, Max, Version};
+	use crate::db::meta::FileMeta;
+
+	fn meta(_type: &str) -> FileMeta {
+		let mut m = FileMeta::default();
+		m._type = _type.into();
+		m
+	}
+
+	#[test]
+	fn mapping_video_thumbnail_keeps_max() {
+		// A video sourced image target (thumbnail) keeps its max constraint
+		let v = version_mapping(&meta("video/mp4"), Version {
+			_type: Some("image/webp".into()),
+			max: Some(Max::Area(500 * 500)),
+			..Default::default()
+		});
+		assert_eq!(v.max, Some(Max::Area(500 * 500)));
+		assert_eq!(v._type.as_deref(), Some("image/webp"));
+	}
+
+	#[test]
+	fn mapping_video_to_video_strips_max() {
+		// Video targets don't support max (no scaling implemented there)
+		let v = version_mapping(&meta("video/mp4"), Version {
+			c_v: Some("libsvtav1".into()),
+			max: Some(Max::Area(500 * 500)),
+			..Default::default()
+		});
+		assert_eq!(v.max, None);
+	}
+
+	#[test]
+	fn mapping_strips_same_type_and_codecs_for_images() {
+		let v = version_mapping(&meta("image/png"), Version {
+			_type: Some("image/png".into()),
+			c_v: Some("libx264".into()),
+			..Default::default()
+		});
+		// Same type as source maps back to the original, codecs are stripped
+		assert!(v.is_empty(), "{v:?}");
 	}
 }

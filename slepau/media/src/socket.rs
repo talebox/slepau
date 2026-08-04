@@ -61,23 +61,36 @@ async fn handle_socket(
 	let get_paged = |query: CursorQuery| {
 		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
 		chunks.sort(SortType::Created);
-		let iter = chunks.0.iter();
 		let limit = query.limit.min(MAX_PAGE_LIMIT);
-		let cursor = query.cursor;
-		let data = match cursor {
-			Some(cursor) => match cursor {
-				Cursor::Before(id) => iter
-					.rev()
-					.skip_while(|v| v.read().unwrap().id != id)
-					.take(limit)
-					.map(|f| f.read().unwrap().clone())
-					.collect::<Vec<_>>(),
-				Cursor::After(id) => iter
-					.skip_while(|v| v.read().unwrap().id != id)
-					.take(limit)
-					.map(|f| f.read().unwrap().clone())
-					.collect::<Vec<_>>(),
-			},
+		let search = query
+			.search
+			.as_deref()
+			.map(str::to_lowercase)
+			.filter(|s| !s.is_empty());
+		let items = chunks
+			.0
+			.iter()
+			.filter(|v| {
+				search.as_ref().map_or(true, |s| {
+					let m = v.read().unwrap();
+					m.name.to_lowercase().contains(s.as_str())
+						|| m.id.to_quint().contains(s.as_str())
+				})
+			})
+			.collect::<Vec<_>>();
+		let iter = items.iter();
+		let data = match query.cursor {
+			Some(Cursor::Before(id)) => iter
+				.rev()
+				.skip_while(|v| v.read().unwrap().id != id)
+				.take(limit)
+				.map(|f| f.read().unwrap().clone())
+				.collect::<Vec<_>>(),
+			Some(Cursor::After(id)) => iter
+				.skip_while(|v| v.read().unwrap().id != id)
+				.take(limit)
+				.map(|f| f.read().unwrap().clone())
+				.collect::<Vec<_>>(),
 			None => iter
 				.take(limit)
 				.map(|f| f.read().unwrap().clone())

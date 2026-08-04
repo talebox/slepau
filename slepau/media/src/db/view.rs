@@ -65,12 +65,15 @@ pub enum Cursor {
 pub struct CursorQuery {
 	pub cursor: Option<Cursor>,
 	pub limit: usize,
+	/// Case-insensitive substring matched against name and id
+	pub search: Option<String>,
 }
 impl Default for CursorQuery {
 	fn default() -> Self {
 		Self {
 			cursor: None,
 			limit: 10,
+			search: None,
 		}
 	}
 }

@@ -2,6 +2,7 @@ use std::{
 	collections::VecDeque, io::BufWriter, net::SocketAddr, sync::RwLock, time::Duration,
 };
 
+use auth::UserClaims;
 use axum::{
 	extract::{
 		ws::{Message, WebSocket, WebSocketUpgrade},
@@ -10,27 +11,20 @@ use axum::{
 	response::Response,
 	Extension,
 };
-
 use common::{
 	socket::{MessageType, ResourceMessage, ResourceSender, SocketMessage},
 	utils::LockedAtomic,
 	vreji::log_ip_user_id,
 };
-
 use futures_util::{SinkExt, StreamExt};
-
-
 use log::{error, info};
 use serde_json::{json, Value};
 use tokio::{sync::watch, time};
-
-use auth::UserClaims;
 
 use crate::store::{
 	defs::{ItemId, Product},
 	Store,
 };
-
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
@@ -87,21 +81,20 @@ async fn handle_socket(
 					if v._type.is_none() {
 						v._type = Some(MessageType::Ok)
 					}
-				}
+				},
 				// There's no point in sending an OK to an unspecified id
 				None => {
 					if v._type == Some(MessageType::Ok) {
 						v._type = None;
 					};
-				}
+				},
 			}
 			// Send message
 			let text = serde_json::to_string(&v).unwrap();
-			Some(Message::Text(text))
+			Some(Message::Text(text.into()))
 		};
 		let mut res = m.resource.split('/').collect::<VecDeque<_>>();
 		let piece = res.pop_front();
-
 
 		if piece == Some("products") {
 			if let Some(id) = res.pop_front() {
@@ -113,7 +106,7 @@ async fn handle_socket(
 								Ok(product) => {
 									db.write().unwrap().set_product(product);
 									return reply(MessageType::Ok.into());
-								}
+								},
 								Err(err) => {
 									return reply(
 										(
@@ -122,7 +115,7 @@ async fn handle_socket(
 										)
 											.into(),
 									);
-								}
+								},
 							}
 						} else {
 							// They want a specific product
@@ -133,7 +126,7 @@ async fn handle_socket(
 								return reply((MessageType::Error, &"Product not found").into());
 							}
 						}
-					}
+					},
 					Err(err) => {
 						return reply(
 							(
@@ -142,7 +135,7 @@ async fn handle_socket(
 							)
 								.into(),
 						)
-					}
+					},
 				}
 			} else {
 				// They want all products
@@ -207,7 +200,7 @@ async fn handle_socket(
 				if let Ok(m) = m {
 					if let Ok(ms) = handle_resource(m){
 						for m in ms {
-							tx_socket.feed(Message::Text(m)).await.unwrap();
+							tx_socket.feed(Message::Text(m.into())).await.unwrap();
 						}
 						if let Err(err) = tx_socket.flush().await {
 								info!("Got {err:?} while sending to {address}, assuming client disconnected");
@@ -229,7 +222,7 @@ async fn handle_socket(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
-				tx_socket.send(Message::Ping(vec![50u8])).await.unwrap();
+				tx_socket.send(Message::Ping(vec![50u8].into())).await.unwrap();
 				continue;
 			}
 		}

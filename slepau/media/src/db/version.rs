@@ -18,7 +18,10 @@ impl<'de> Deserialize<'de> for Max {
 		let split_x = s.split('x').collect::<Vec<_>>();
 
 		if split_x.len() == 2 {
-			Ok(Self::Absolute(split_x[0].parse().ok(), split_x[1].parse().ok()))
+			Ok(Self::Absolute(
+				split_x[0].parse().ok(),
+				split_x[1].parse().ok(),
+			))
 		} else if s.ends_with("_2") {
 			Ok(Self::Area(
 				s.replace("_2", "")
@@ -27,7 +30,9 @@ impl<'de> Deserialize<'de> for Max {
 					.map_err(|_| serde::de::Error::custom("Area invalid"))?,
 			))
 		} else {
-			let u = s.parse().map_err(|_| serde::de::Error::custom("Max invalid"))?;
+			let u = s
+				.parse()
+				.map_err(|_| serde::de::Error::custom("Max invalid"))?;
 			Ok(Self::Absolute(Some(u), Some(u)))
 		}
 	}
@@ -44,7 +49,9 @@ impl Serialize for Max {
 				y.map(|v| v.to_string()).unwrap_or_default()
 			)
 			.serialize(serializer),
-			Max::Area(a) => format!("{}_2", (a.to_owned() as f32).sqrt() as usize).serialize(serializer),
+			Max::Area(a) => {
+				format!("{}_2", (a.to_owned() as f32).sqrt() as usize).serialize(serializer)
+			},
 		}
 	}
 }
@@ -101,30 +108,22 @@ pub struct VersionReference {
 }
 
 impl From<(MediaId, VersionString)> for VersionReference {
-	fn from((id, version): (MediaId, VersionString)) -> Self {
-		Self { id, version }
-	}
+	fn from((id, version): (MediaId, VersionString)) -> Self { Self { id, version } }
 }
 impl VersionReference {
-	pub fn path_in(&self) -> PathBuf {
-		VersionReference::to_path_in(self.id)
-	}
+	pub fn path_in(&self) -> PathBuf { VersionReference::to_path_in(self.id) }
 	pub fn to_path_in(id: MediaId) -> PathBuf {
 		std::path::Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint())
 	}
 	pub fn path_out(&self) -> PathBuf {
 		std::path::Path::new(CACHE_FOLDER.as_str()).join(self.filename_out())
 	}
-	pub fn filename_in(&self) -> String {
-		self.id.to_quint()
-	}
-	pub fn filename_out(&self) -> String {
-		get_hash(self).to_quint()
-	}
+	pub fn filename_in(&self) -> String { self.id.to_quint() }
+	pub fn filename_out(&self) -> String { get_hash(self).to_quint() }
 }
 impl Display for VersionReference {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-			write!(f, "({}, {})", self.id, self.version)
+		write!(f, "({}, {})", self.id, self.version)
 	}
 }
 
@@ -136,7 +135,12 @@ impl From<&Version> for VersionString {
 				.as_object()
 				.unwrap()
 				.iter()
-				.map(|(k, v)| format!("{k}={}", v.as_str().map(|v| v.to_string()).unwrap_or(v.to_string())))
+				.map(|(k, v)| {
+					format!(
+						"{k}={}",
+						v.as_str().map(|v| v.to_string()).unwrap_or(v.to_string())
+					)
+				})
 				.collect::<Vec<_>>()
 				.join("&")
 				.to_string(),
@@ -144,15 +148,11 @@ impl From<&Version> for VersionString {
 	}
 }
 impl From<&VersionString> for Version {
-	fn from(value: &VersionString) -> Self {
-		value.to_version().unwrap()
-	}
+	fn from(value: &VersionString) -> Self { value.to_version().unwrap() }
 }
 
 impl From<&str> for VersionString {
-	fn from(value: &str) -> Self {
-		Self::new(value).unwrap()
-	}
+	fn from(value: &str) -> Self { Self::new(value).unwrap() }
 }
 impl VersionString {
 	pub fn new(value: &str) -> Result<Self, DbError> {
@@ -183,7 +183,7 @@ impl VersionString {
 			.collect::<HashMap<_, _>>();
 
 		serde_json::from_value(json!(value))
-				.map_err(|err| DbError::from(format!("Serde parsing Error: {err}").as_str()))
+			.map_err(|err| DbError::from(format!("Serde parsing Error: {err}").as_str()))
 	}
 }
 

@@ -26,8 +26,6 @@ use common::{proquint::Proquint, utils::get_secs};
 use defs::*;
 use serde::{Deserialize, Serialize};
 
-
-
 #[derive(Serialize, Debug)]
 pub enum StoreError {
 	NotEnoughInStock(String),
@@ -48,7 +46,7 @@ pub struct Store {
 	// products: HashMap<ItemId, Product>,
 
 	/// The current inventory available.
-	/// 
+	///
 	/// A metric calculated at runtime based on all the events that have occourred
 	stock: Stock,
 }
@@ -70,15 +68,11 @@ impl Store {
 	pub fn set_product(&mut self, product: Product) {
 		self.products.insert(product.item_id, product);
 	}
-	pub fn del_product(&mut self, id: ItemId) {
-		self.products.remove(&id);
-	}
+	pub fn del_product(&mut self, id: ItemId) { self.products.remove(&id); }
 	pub fn get_product(&self, id: ItemId) -> Option<Product> {
 		self.products.get(&id).cloned()
 	}
-	pub fn products(&self) -> Vec<Product> {
-		self.products.values().cloned().collect()
-	}
+	pub fn products(&self) -> Vec<Product> { self.products.values().cloned().collect() }
 	pub fn push(&mut self, event: Event) -> Result<(), StoreError> {
 		// Perform business logic to make sure the event is valid.
 
@@ -110,7 +104,7 @@ impl Store {
 						.entry(*item.id)
 						.and_modify(|v| *v += item_count)
 						.or_insert(item_count);
-				}
+				},
 				EventType::Lost | EventType::Order { order_id: _ } => {
 					if let Some(stock_item) = stock.get_mut(&item.id) {
 						if *stock_item < item_count {
@@ -126,8 +120,8 @@ impl Store {
 							item.id, event.ty, item_count
 						)));
 					}
-				}
-				_ => {}
+				},
+				_ => {},
 			};
 		}
 		Ok(stock)

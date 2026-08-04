@@ -1,17 +1,19 @@
-use super::{
-	task::{convert::version_mapping, Task, TaskCriteria, TaskQuery},
-	version::{VersionReference, VersionString},
-	Media, MediaId, MediaStats, DB,
+use std::{
+	collections::{HashMap, HashSet},
+	path::PathBuf,
+	sync::{Arc, RwLock},
 };
+
 use common::utils::{get_secs, DbError, LockedAtomic};
 use log::info;
 use media::MEDIA_FOLDER;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{
-	collections::{HashMap, HashSet},
-	path::PathBuf,
-	sync::{Arc, RwLock},
+
+use super::{
+	task::{convert::version_mapping, Task, TaskCriteria, TaskQuery},
+	version::{VersionReference, VersionString},
+	Media, MediaId, MediaStats, DB,
 };
 
 impl DB {
@@ -32,7 +34,10 @@ impl DB {
 	}
 
 	/// Tries to fetch version path, else returns a normalifzed VersionReference that has to be queued for a path to be found.
-	pub fn version_path(&self, mut _ref: VersionReference) -> Result<PathBuf, Result<VersionReference, DbError>> {
+	pub fn version_path(
+		&self,
+		mut _ref: VersionReference,
+	) -> Result<PathBuf, Result<VersionReference, DbError>> {
 		let media = self
 			.get(_ref.id)
 			.ok_or_else(|| Err(format!("Media {} not found", _ref.id).into()))?;
@@ -86,12 +91,12 @@ impl DB {
 					Ok(path) => {
 						// Version exists
 						return path;
-					}
+					},
 					Err(_ref) => {
 						if let Ok(_ref) = _ref {
 							self.queue((0, _ref).into());
 						}
-					}
+					},
 				}
 			}
 		}
@@ -109,7 +114,7 @@ impl DB {
 				info!("Merged task {}.", task._ref);
 				_task.priority = std::cmp::max(_task.priority, task.priority);
 				_task.callbacks.extend(task.callbacks)
-			}
+			},
 			None => {
 				info!("Scheduled task {}.", task._ref);
 				// Schedule a task for it
@@ -122,7 +127,7 @@ impl DB {
 					.task_queue
 					.make_contiguous()
 					.sort_by_key(|t| -(t.priority as isize));
-			}
+			},
 		}
 	}
 
@@ -158,7 +163,11 @@ impl DB {
 			.unwrap_or_default()
 	}
 	pub fn user_stats(&self, user: &str) -> MediaStats {
-		self.by_owner.get(user).map(MediaStats::from_iter).unwrap_or_default()
+		self
+			.by_owner
+			.get(user)
+			.map(MediaStats::from_iter)
+			.unwrap_or_default()
 	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
 		let _media;
@@ -201,7 +210,12 @@ impl DB {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
 		});
 
-		Ok(self.media.remove(&id).expect("Media has to exist, we just used it."))
+		Ok(
+			self
+				.media
+				.remove(&id)
+				.expect("Media has to exist, we just used it."),
+		)
 	}
 }
 
@@ -213,7 +227,9 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 			// Only add if we can't find it in the DB;
 			if db.read().unwrap().get(id).is_none() {
 				if let Ok(value) = std::fs::read(entry.path()) {
-					db.write().unwrap().add((id, &value).into(), "rubend".into());
+					db.write()
+						.unwrap()
+						.add((id, &value).into(), "rubend".into());
 				}
 			}
 		}
@@ -280,7 +296,11 @@ impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
 			allow_public_post: db.allow_public_post,
-			media: db.media.values().map(|v| v.read().unwrap().clone()).collect(),
+			media: db
+				.media
+				.values()
+				.map(|v| v.read().unwrap().clone())
+				.collect(),
 			// by_owner: db.by_owner.clone(),
 			by_owner: db
 				.by_owner

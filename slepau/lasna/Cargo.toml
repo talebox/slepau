@@ -12,7 +12,7 @@ lazy_static.workspace = true
 common.workspace = true
 log.workspace = true
 env_logger.workspace = true
-socket2 = "0.5.8"
+socket2 = "0.6"
 
 # For server
 auth = { path = "../auth" }

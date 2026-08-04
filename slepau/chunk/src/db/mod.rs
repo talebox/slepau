@@ -1,8 +1,9 @@
+/** Designing a new Data Structure that would allow for all queries/insertions/serializations to efficiently happen */
+use std::collections::BTreeMap;
+
 use common::utils::LockedAtomic;
 use serde::Serialize;
 use serde_json::Value;
-/** Designing a new Data Structure that would allow for all queries/insertions/serializations to efficiently happen */
-use std::collections::BTreeMap;
 
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
@@ -19,7 +20,6 @@ pub struct GraphView(
 	Value,
 	#[serde(skip_serializing_if = "Option::is_none")] Option<Vec<GraphView>>,
 );
-
 
 /// An improved 2.0, reference counted version,
 /// Very much an improvement over the

@@ -1,11 +1,16 @@
-use crate::{
-	utils::{get_secs, LockedAtomic, DB_BACKUP_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, SECS_START_OF_TALEBOX},
-	Cache,
-};
+use std::{fs, path::Path, time::Duration};
+
 use log::{error, info};
 use serde::Serialize;
-use std::{fs, path::Path, time::Duration};
 use tokio::{sync::watch, time};
+
+use crate::{
+	utils::{
+		get_secs, LockedAtomic, DB_BACKUP_FOLDER, SECS_IN_DAY, SECS_IN_HOUR,
+		SECS_START_OF_TALEBOX,
+	},
+	Cache,
+};
 
 pub async fn backup_service<T: Serialize>(
 	cache: LockedAtomic<Cache>,
@@ -43,11 +48,14 @@ pub async fn backup_service<T: Serialize>(
 			} else {
 				info!("Backed up to {backup_file:?}.");
 			}
-			
+
 			// Also save to db after backup.
 			super::save_db(&db, false);
 		} else {
-			info!("Waiting {}h till next backup", wait_s / SECS_IN_HOUR as i128);
+			info!(
+				"Waiting {}h till next backup",
+				wait_s / SECS_IN_HOUR as i128
+			);
 			tokio::select! {
 				_ = time::sleep(Duration::from_secs(wait_s as u64)) => {
 					continue;

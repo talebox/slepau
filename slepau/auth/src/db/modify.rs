@@ -1,16 +1,22 @@
 use std::sync::Arc;
 
+use common::{proquint::Proquint, utils::DbError};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
 use super::{
 	site::{AdminSet, SiteId, SiteSet},
 	DBAuth,
 };
 use crate::user::UserSet;
-use common::{proquint::Proquint, utils::DbError};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 
 impl DBAuth {
-	pub fn mod_site(&mut self, admin: &str, site_id: SiteId, v: SiteSet) -> Result<(), DbError> {
+	pub fn mod_site(
+		&mut self,
+		admin: &str,
+		site_id: SiteId,
+		v: SiteSet,
+	) -> Result<(), DbError> {
 		// Figure out if site belongs to user in question, or we're super admins
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		{
@@ -60,12 +66,23 @@ impl DBAuth {
 		}
 		Ok(())
 	}
-	pub fn mod_admin(&mut self, super_admin: &str, admin: &str, v: AdminSet) -> Result<(), DbError> {
+	pub fn mod_admin(
+		&mut self,
+		super_admin: &str,
+		admin: &str,
+		v: AdminSet,
+	) -> Result<(), DbError> {
 		// Figure out if it's a super admin
 		self
 			.admins
 			.get(super_admin)
-			.and_then(|v| if v.read().unwrap()._super { Some(()) } else { None })
+			.and_then(|v| {
+				if v.read().unwrap()._super {
+					Some(())
+				} else {
+					None
+				}
+			})
 			.ok_or(DbError::AuthError)?;
 
 		// Find admin
@@ -114,7 +131,13 @@ impl DBAuth {
 
 		Ok(())
 	}
-	pub fn mod_user(&mut self, admin: &str, site_id: SiteId, user: &str, v: UserSet) -> Result<(), DbError> {
+	pub fn mod_user(
+		&mut self,
+		admin: &str,
+		site_id: SiteId,
+		user: &str,
+		v: UserSet,
+	) -> Result<(), DbError> {
 		// Find admin
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		let admin = admin.read().unwrap();
@@ -159,20 +182,29 @@ impl DBAuth {
 		Ok(())
 	}
 	/// Allows a user to modify certain fields of themselves
-	pub fn mod_user_self(&mut self, site_id: Option<SiteId>, user: &str, v: Value) -> Result<(), DbError> {
+	pub fn mod_user_self(
+		&mut self,
+		site_id: Option<SiteId>,
+		user: &str,
+		v: Value,
+	) -> Result<(), DbError> {
 		let claims: ClaimPatch = serde_json::from_value(v).map_err(|_| DbError::AuthError)?;
-		
+
 		if let Some(site_id) = site_id {
 			let site = self.sites.get(&site_id).ok_or(DbError::AuthError)?;
 			let mut site = site.write().unwrap();
 			let user = site.users.get_mut(user).ok_or(DbError::AuthError)?;
-			user.claims.extend(json!(claims).as_object().unwrap().clone());
+			user
+				.claims
+				.extend(json!(claims).as_object().unwrap().clone());
 		} else {
 			let admin = self.admins.get_mut(user).ok_or(DbError::AuthError)?;
 			let user = &mut admin.write().unwrap().user;
-			user.claims.extend(json!(claims).as_object().unwrap().clone());
+			user
+				.claims
+				.extend(json!(claims).as_object().unwrap().clone());
 		}
-		
+
 		Ok(())
 	}
 }

@@ -2,12 +2,11 @@ use std::sync::{Arc, RwLock};
 
 use common::utils::DbError;
 
-use crate::user::User;
-
 use super::{
 	site::{Admin, Site, SiteId},
 	DBAuth,
 };
+use crate::user::User;
 
 impl DBAuth {
 	pub fn new_site(&mut self, admin: &str) -> Result<SiteId, DbError> {
@@ -31,16 +30,27 @@ impl DBAuth {
 			sites: Default::default(),
 			_super: self.admins.is_empty(),
 		};
-		self.admins.insert(user.into(), Arc::new(RwLock::new(admin)));
+		self
+			.admins
+			.insert(user.into(), Arc::new(RwLock::new(admin)));
 		Ok(())
 	}
-	pub fn new_user(&mut self, user: &str, pass: &str, site: SiteId) -> Result<(), DbError> {
+	pub fn new_user(
+		&mut self,
+		user: &str,
+		pass: &str,
+		site: SiteId,
+	) -> Result<(), DbError> {
 		let site = self.sites.get(&site).ok_or(DbError::NotFound)?;
 		if site.read().unwrap().users.contains_key(user) {
 			return Err(DbError::UserTaken);
 		}
 		let user_instance = User::new(user, pass)?;
-		site.write().unwrap().users.insert(user.into(), user_instance);
+		site
+			.write()
+			.unwrap()
+			.users
+			.insert(user.into(), user_instance);
 		Ok(())
 	}
 }

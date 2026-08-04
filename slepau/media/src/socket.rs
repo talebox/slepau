@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, net::SocketAddr, sync::RwLock, time::Duration};
 
+use auth::UserClaims;
 use axum::{
 	extract::{
 		ws::{Message, WebSocket, WebSocketUpgrade},
@@ -8,7 +9,6 @@ use axum::{
 	response::Response,
 	Extension,
 };
-
 use common::{
 	socket::{MessageType, ResourceMessage, ResourceSender, SocketMessage},
 	utils::LockedAtomic,
@@ -17,8 +17,6 @@ use futures::{sink::SinkExt, stream::StreamExt};
 use log::{error, info};
 use serde_json::json;
 use tokio::{sync::watch, time};
-
-use auth::UserClaims;
 
 use crate::db::{
 	view::{Cursor, CursorQuery, MediaVec, SortType},
@@ -34,7 +32,9 @@ pub async fn websocket_handler(
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	info!("Opening Websocket with {} on {}.", &_user.user, address);
-	ws.on_upgrade(move |socket| handle_socket(socket, _user, db, tx_resource, rx_shutdown, address))
+	ws.on_upgrade(move |socket| {
+		handle_socket(socket, _user, db, tx_resource, rx_shutdown, address)
+	})
 }
 
 async fn handle_socket(
@@ -97,7 +97,7 @@ async fn handle_socket(
 
 	let handle_incoming = |m| {
 		if let Message::Text(m) = m {
-			let m = serde_json::from_str::<SocketMessage>(&m);
+			let m = serde_json::from_str::<SocketMessage>(m.as_str());
 			if m.is_err() {
 				return None;
 			}
@@ -112,14 +112,14 @@ async fn handle_socket(
 						if v._type.is_none() {
 							v._type = Some(MessageType::Ok)
 						}
-					}
+					},
 					None => {
 						if v._type == Some(MessageType::Ok) {
 							v._type = None;
 						};
-					}
+					},
 				}
-				Some(Message::Text(serde_json::to_string(&v).unwrap()))
+				Some(Message::Text(serde_json::to_string(&v).unwrap().into()))
 			};
 			let mut res = m.resource.split('/').collect::<VecDeque<_>>();
 			let mut piece = res.pop_front();
@@ -127,7 +127,9 @@ async fn handle_socket(
 			if piece == Some("tasks") {
 				return reply((&db.read().unwrap().tasks_len()).into());
 			} else if piece == Some("media") {
-				let root_id = res.pop_front().map(|id| MediaId::from_quint(id).expect("a ChunkId."));
+				let root_id = res
+					.pop_front()
+					.map(|id| MediaId::from_quint(id).expect("a ChunkId."));
 				if let Some(id) = root_id {
 					return reply((&db.read().unwrap().get(id).map(crate::db::Media::from)).into());
 				} else {
@@ -141,8 +143,10 @@ async fn handle_socket(
 				if piece == Some("all") {
 					piece = res.pop_front();
 					if piece == Some("paged") {
-						let cursor_query = m.value.and_then( |value|
-							serde_json::from_str::<CursorQuery>(&value).ok()).unwrap_or_default();
+						let cursor_query = m
+							.value
+							.and_then(|value| serde_json::from_str::<CursorQuery>(&value).ok())
+							.unwrap_or_default();
 						return reply((&get_paged(cursor_query)).into());
 					}
 
@@ -151,7 +155,6 @@ async fn handle_socket(
 				error!("View '{piece:?}' not recognized");
 				return None;
 			} else if piece == Some("paged") {
-				
 			} else if piece == Some("user") {
 				let stats = db.read().unwrap().user_stats(&user_claims.user);
 
@@ -217,7 +220,7 @@ async fn handle_socket(
 				if let Ok(m) = m {
 					if let Ok(ms) = handle_resource(m){
 						for m in ms {
-							tx_socket.feed(Message::Text(m)).await.unwrap();
+							tx_socket.feed(Message::Text(m.into())).await.unwrap();
 						}
 						if let Err(err) = tx_socket.flush().await {
 								info!("Got {err:?} while sending to {address}, assuming client disconnected");
@@ -239,7 +242,7 @@ async fn handle_socket(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
-				tx_socket.send(Message::Ping(vec![50u8])).await.unwrap();
+				tx_socket.send(Message::Ping(vec![50u8].into())).await.unwrap();
 				continue;
 			}
 		}

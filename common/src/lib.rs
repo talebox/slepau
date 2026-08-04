@@ -5,12 +5,11 @@ pub mod cache;
 pub mod http;
 pub mod init;
 pub mod proquint;
+pub mod samn;
 pub mod socket;
+pub mod sonnerie;
 pub mod utils;
 pub mod vreji;
-pub mod samn;
-pub mod sonnerie;
-
 
 #[derive(Serialize, Deserialize, Default, Debug)]
 #[serde(default)]

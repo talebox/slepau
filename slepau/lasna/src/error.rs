@@ -31,7 +31,7 @@ impl fmt::Display for Error {
 			Error::MissingHostHeader => write!(f, "Missing Host header"),
 			Error::InvalidHostFormat => write!(f, "Invalid host format"),
 			Error::ConnectionClosed => write!(f, "Connection closed"),
-      Error::DeviceStreamRequestFailed => write!(f, "Device stream request failed"),
+			Error::DeviceStreamRequestFailed => write!(f, "Device stream request failed"),
 			// Error::InvalidResponse => write!(f, "Invalid response"),
 			Error::Join(err) => write!(f, "Join error: {}", err),
 			// Error::DeviceNotConnected => write!(f, "Device not connected"),
@@ -48,9 +48,7 @@ impl std::error::Error for Error {}
 
 // Implement `From` traits for automatic error conversion
 impl From<std::io::Error> for Error {
-	fn from(err: std::io::Error) -> Error {
-		Error::Io(err)
-	}
+	fn from(err: std::io::Error) -> Error { Error::Io(err) }
 }
 
 // impl From<hyper::Error> for Error {
@@ -60,9 +58,7 @@ impl From<std::io::Error> for Error {
 // }
 
 impl From<std::str::Utf8Error> for Error {
-	fn from(err: std::str::Utf8Error) -> Error {
-		Error::Utf8(err)
-	}
+	fn from(err: std::str::Utf8Error) -> Error { Error::Utf8(err) }
 }
 
 // impl From<hyper::header::ToStrError> for Error {
@@ -71,13 +67,9 @@ impl From<std::str::Utf8Error> for Error {
 // 	}
 // }
 impl From<QuintError> for Error {
-	fn from(err: QuintError) -> Self {
-		Error::Proquint(err)
-	}
+	fn from(err: QuintError) -> Self { Error::Proquint(err) }
 }
 // Implement From for JoinError
 impl From<tokio::task::JoinError> for Error {
-	fn from(err: tokio::task::JoinError) -> Error {
-		Error::Join(err)
-	}
+	fn from(err: tokio::task::JoinError) -> Error { Error::Join(err) }
 }

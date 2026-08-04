@@ -1,3 +1,8 @@
+use std::{
+	collections::HashSet,
+	sync::{Arc, RwLock},
+};
+
 use common::utils::{diff_calc, DbError, LockedAtomic, LockedWeak};
 /**
  * A DB without a reference (normalized title) implementation and actual dynamic memory pointers instead of repetitive lookups.
@@ -6,10 +11,6 @@ use common::utils::{diff_calc, DbError, LockedAtomic, LockedWeak};
 use log::error;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-	collections::HashSet,
-	sync::{Arc, RwLock},
-};
 
 use super::{
 	chunk::{Chunk, ChunkId},
@@ -166,7 +167,11 @@ impl DB {
 	}
 
 	/// Deletes a chunk by id, returns list of users for which access changed
-	pub fn del_chunk(&mut self, ids: HashSet<ChunkId>, user: &str) -> Result<HashSet<String>, DbError> {
+	pub fn del_chunk(
+		&mut self,
+		ids: HashSet<ChunkId>,
+		user: &str,
+	) -> Result<HashSet<String>, DbError> {
 		// public assertion
 		if user == "public" {
 			error!("Public tried to delete {:?}", &ids);
@@ -187,7 +192,11 @@ impl DB {
 				} else if chunk.has_access(&user.into()) {
 					// Have to think about this a bit more, specially when concerning groups
 					// If a user has read access and he/she is part of a group there has to be a way for them to exit out...
-					let mut chunk = DBChunk::from((id, chunk.chunk().value.as_str(), chunk.chunk().owner.as_str()));
+					let mut chunk = DBChunk::from((
+						id,
+						chunk.chunk().value.as_str(),
+						chunk.chunk().owner.as_str(),
+					));
 					let mut access = chunk
 						.get_prop::<HashSet<UserAccess>>("access")
 						.expect("If user has read access, access has to be valid here");
@@ -216,7 +225,13 @@ impl DB {
 		to_remove.iter().for_each(|id| {
 			{
 				// Invalidate all parents
-				self.chunks.get(id).unwrap().write().unwrap().invalidate(&vec![], true)
+				self
+					.chunks
+					.get(id)
+					.unwrap()
+					.write()
+					.unwrap()
+					.invalidate(&vec![], true)
 			}
 			self.chunks.remove(id);
 		});
@@ -225,7 +240,11 @@ impl DB {
 	}
 	/// Receives a Chunk which it validates & links, returns the list of users for which access changed
 	///
-	pub fn set_chunk(&mut self, mut chunk: DBChunk, user: &str) -> Result<HashSet<String>, DbError> {
+	pub fn set_chunk(
+		&mut self,
+		mut chunk: DBChunk,
+		user: &str,
+	) -> Result<HashSet<String>, DbError> {
 		// public assertion
 		if user == "public" {
 			error!("Public can't set/modify a chunk.");
@@ -268,7 +287,7 @@ impl DB {
 
 		Ok(diff_users)
 	}
-	
+
 	/// Chunk update called by socket, adds `diff` information to returned Result
 	pub fn update_chunk(
 		&mut self,
@@ -407,7 +426,11 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		DBData {
-			chunks: db.chunks.values().map(|v| v.read().unwrap().chunk().clone()).collect(),
+			chunks: db
+				.chunks
+				.values()
+				.map(|v| v.read().unwrap().chunk().clone())
+				.collect(),
 		}
 	}
 }

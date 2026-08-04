@@ -1,10 +1,16 @@
+use std::{
+	future::IntoFuture,
+	net::SocketAddr,
+	sync::{Arc, RwLock},
+	time::Duration,
+};
+
 use auth::validate::KPR;
 use axum::{
 	error_handling::HandleErrorLayer,
 	routing::{get, patch, post, put},
-	BoxError, Extension, Router,
+	Extension, Router,
 };
-
 use common::{
 	http::static_routes,
 	init::{backup::backup_service, save_db},
@@ -14,19 +20,10 @@ use common::{
 use env_logger::Env;
 use hyper::StatusCode;
 use log::{error, info};
-use tower::ServiceBuilder;
-use tower_governor::{
-	errors::display_error, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
-};
-
-use std::{
-	net::SocketAddr,
-	sync::{Arc, RwLock},
-	time::Duration,
-};
-
-
 use tokio::{join, sync::watch};
+use tower_governor::{
+	governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+};
 use tower_http::timeout::TimeoutLayer;
 
 mod db;
@@ -76,7 +73,7 @@ async fn main() {
 	// 		.rate_limit(n, Duration::from_secs(secs))
 	// };
 
-	let governor_conf = Box::new(
+	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
 			.key_extractor(SmartIpKeyExtractor)
 			.per_second(2)
@@ -84,7 +81,7 @@ async fn main() {
 			.finish()
 			.unwrap(),
 	);
-	let governor_conf_relaxed = Box::new(
+	let governor_conf_relaxed = Arc::new(
 		GovernorConfigBuilder::default()
 			.key_extractor(SmartIpKeyExtractor)
 			.per_second(5)
@@ -99,26 +96,32 @@ async fn main() {
 		.merge(
 			Router::new()
 				// Get/Modify Admin
-				.route("/admins", get(ends::admin::get_admins).post(ends::admin::post_admin))
 				.route(
-					"/admins/:id",
+					"/admins",
+					get(ends::admin::get_admins).post(ends::admin::post_admin),
+				)
+				.route(
+					"/admins/{id}",
 					put(ends::admin::put_admin).delete(ends::admin::del_admin),
 				)
 				// Only Super ^as
 				.layer(axum::middleware::from_fn(auth::validate::flow::only_supers))
 				// Get/Modify Site
-				.route("/sites", get(ends::admin::get_sites).post(ends::admin::post_site))
 				.route(
-					"/sites/:site_id",
+					"/sites",
+					get(ends::admin::get_sites).post(ends::admin::post_site),
+				)
+				.route(
+					"/sites/{site_id}",
 					put(ends::admin::put_site).delete(ends::admin::del_site),
 				)
 				// Get/Modify User
 				.route(
-					"/sites/:site_id/users",
+					"/sites/{site_id}/users",
 					get(ends::admin::get_users).post(ends::admin::post_user),
 				)
 				.route(
-					"/sites/:site_id/users/:id",
+					"/sites/{site_id}/users/{id}",
 					patch(ends::admin::put_user).delete(ends::admin::del_user),
 				)
 				// Only Admins ^
@@ -132,37 +135,32 @@ async fn main() {
 		)
 		.merge(
 			Router::new()
-				.route("/user", get(crate::ends::user).patch(crate::ends::user_patch))
+				.route(
+					"/user",
+					get(crate::ends::user).patch(crate::ends::user_patch),
+				)
 				.route("/logout", get(crate::ends::logout)), // .layer(security_limit(1, 1)),
 		)
 		.route("/login", post(crate::ends::login))
-		
 		// The request limiter :)
-		.layer(
-			ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|e: BoxError| async move { display_error(e) }))
-				.layer(GovernorLayer {
-					config: Box::leak(governor_conf),
-				}),
-		)
+		.layer(GovernorLayer::new(governor_conf.clone()))
 		.merge(
 			Router::new()
-				.route("/user/:user/photo", get(crate::ends::user_photo))
-				.layer(
-					ServiceBuilder::new()
-						.layer(HandleErrorLayer::new(|e: BoxError| async move { display_error(e) }))
-						.layer(GovernorLayer {
-							config: Box::leak(governor_conf_relaxed),
-						}),
-				),
+				.route("/user/{user}/photo", get(crate::ends::user_photo))
+				.layer(GovernorLayer::new(governor_conf_relaxed.clone())),
 		)
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		// Serves static assets
 		.fallback_service(static_routes())
-		.layer(TimeoutLayer::new(Duration::from_secs(30)))
+		.layer(TimeoutLayer::with_status_code(
+			StatusCode::REQUEST_TIMEOUT,
+			Duration::from_secs(30),
+		))
 		.layer(
 			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async { StatusCode::SERVICE_UNAVAILABLE }))
+				.layer(HandleErrorLayer::new(|_| async {
+					StatusCode::SERVICE_UNAVAILABLE
+				}))
 				.concurrency_limit(100)
 				.layer(Extension(db.clone()))
 				.layer(Extension(cache.clone()))
@@ -174,23 +172,30 @@ async fn main() {
 	// app = app.layer(CorsLayer::permissive());
 
 	// Backup service
-	let backup = tokio::spawn(backup_service(cache.clone(), db.clone(), shutdown_rx.clone()));
+	let backup = tokio::spawn(backup_service(
+		cache.clone(),
+		db.clone(),
+		shutdown_rx.clone(),
+	));
 
 	info!("Listening on '{}'.", SOCKET.to_string());
 	info!("Public url is on '{}'.", URL.as_str());
 
 	// Create server
-	let server = axum::Server::bind(&SOCKET)
-		.serve(app.into_make_service_with_connect_info::<SocketAddr>())
-		.with_graceful_shutdown(async move {
-			if let Err(err) = shutdown_rx.changed().await {
-				error!("Error receiving shutdown {err:?}");
-			} else {
-				info!("Http server shutting down gracefully");
-			}
-		});
+	let listener = tokio::net::TcpListener::bind(*SOCKET).await.unwrap();
+	let server = axum::serve(
+		listener,
+		app.into_make_service_with_connect_info::<SocketAddr>(),
+	)
+	.with_graceful_shutdown(async move {
+		if let Err(err) = shutdown_rx.changed().await {
+			error!("Error receiving shutdown {err:?}");
+		} else {
+			info!("Http server shutting down gracefully");
+		}
+	});
 
-	let server = tokio::spawn(server);
+	let server = tokio::spawn(server.into_future());
 
 	wait_terminate().await;
 

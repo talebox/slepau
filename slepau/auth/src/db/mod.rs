@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use common::utils::{hostname_normalize, DbError, LockedAtomic, LockedWeak};
 
-use crate::user::User;
-
 use self::site::{Admin, Site, SiteId};
+use crate::user::User;
 pub mod data;
 pub mod site;
 pub mod stats;
@@ -44,7 +43,10 @@ impl DBAuth {
 		site: Option<SiteId>,
 	) -> Result<(User, Option<Site>, bool, bool, usize), DbError> {
 		if let Some(site) = site {
-			let site = self.sites.get(&site).ok_or(DbError::InvalidSite("No site found."))?;
+			let site = self
+				.sites
+				.get(&site)
+				.ok_or(DbError::InvalidSite("No site found."))?;
 			let site = site.read().unwrap();
 			let user = site.users.get(user).ok_or(DbError::AuthError)?;
 			user.verify_login(pass)?;
@@ -59,9 +61,20 @@ impl DBAuth {
 	}
 	/// Reset a user password
 	/// Admins should call with no old_pass to skip password check.
-	pub fn reset(&mut self, user: &str, pass: &str, old_pass: Option<&str>, site: Option<SiteId>) -> Result<(), DbError> {
+	pub fn reset(
+		&mut self,
+		user: &str,
+		pass: &str,
+		old_pass: Option<&str>,
+		site: Option<SiteId>,
+	) -> Result<(), DbError> {
 		if let Some(site) = site {
-			let mut site = self.sites.get(&site).ok_or(DbError::NotFound)?.write().unwrap();
+			let mut site = self
+				.sites
+				.get(&site)
+				.ok_or(DbError::NotFound)?
+				.write()
+				.unwrap();
 			let user = site.users.get_mut(user).ok_or(DbError::AuthError)?;
 			user.reset_pass(old_pass, pass)
 		} else {
@@ -75,7 +88,12 @@ impl DBAuth {
 		site
 			.and_then(|s| self.sites.get(&s))
 			.and_then(|s| s.read().unwrap().users.get(user).map(|u| u.claims.clone()))
-			.or_else(|| self.admins.get(user).map(|a| a.read().unwrap().user.claims.clone()))
+			.or_else(|| {
+				self
+					.admins
+					.get(user)
+					.map(|a| a.read().unwrap().user.claims.clone())
+			})
 			.and_then(|c| Some(c.get("photo")?.as_str()?.to_string()))
 			.ok_or(DbError::NotFound)
 	}

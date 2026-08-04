@@ -1,6 +1,8 @@
 use common::utils::{K_PRIVATE, K_PUBLIC, K_SECRET};
 use pasetors::{
-	keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey, Generate, SymmetricKey},
+	keys::{
+		AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey, Generate, SymmetricKey,
+	},
 	version4::V4,
 };
 

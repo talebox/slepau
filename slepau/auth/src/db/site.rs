@@ -1,9 +1,10 @@
-use common::{proquint::Proquint, utils::LockedWeak};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
-use crate::user::User;
+use common::{proquint::Proquint, utils::LockedWeak};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::user::User;
 
 #[derive(Clone, Debug)]
 pub struct Admin {

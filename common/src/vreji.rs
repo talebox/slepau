@@ -3,7 +3,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use chrono::Utc;
 use sonnerie::{record, Record};
 
-use crate::{proquint::Proquint, sonnerie::{commit, transaction}};
+use crate::{
+	proquint::Proquint,
+	sonnerie::{commit, transaction},
+};
 
 pub fn ip_to_u32(ip: IpAddr) -> u32 {
 	match ip {
@@ -22,10 +25,13 @@ pub struct RecordValues {
 impl From<&Record> for RecordValues {
 	fn from(r: &Record) -> Self {
 		let f = r.format();
-		let user = f
-			.chars()
-			.nth(1)
-			.and_then(|c| if c == 's' { Some(r.get::<String>(1)) } else { None });
+		let user = f.chars().nth(1).and_then(|c| {
+			if c == 's' {
+				Some(r.get::<String>(1))
+			} else {
+				None
+			}
+		});
 		let id = f.chars().nth(2).and_then(|c| {
 			if c == 'U' {
 				let v = r.get::<u64>(2);
@@ -56,14 +62,22 @@ pub fn log_ip(name: &str, ip: IpAddr) {
 }
 pub fn log_ip_user(name: &str, ip: IpAddr, user: &str) {
 	let mut t = transaction();
-	t.add_record(name, Utc::now().naive_utc(), record(ip_to_u32(ip)).add(user))
-		.unwrap();
+	t.add_record(
+		name,
+		Utc::now().naive_utc(),
+		record(ip_to_u32(ip)).add(user),
+	)
+	.unwrap();
 	commit(t);
 }
 pub fn log_ip_user_id(name: &str, ip: IpAddr, user: &str, id: u64) {
 	let mut t = transaction();
-	t.add_record(name, Utc::now().naive_utc(), record(ip_to_u32(ip)).add(user).add(id))
-		.unwrap();
+	t.add_record(
+		name,
+		Utc::now().naive_utc(),
+		record(ip_to_u32(ip)).add(user).add(id),
+	)
+	.unwrap();
 	commit(t);
 }
 pub fn log_ip_user_id_bytes(name: &str, ip: IpAddr, user: &str, id: u64, size: u32) {

@@ -1,9 +1,7 @@
-use axum::{
-	extract::TypedHeader,
+use axum::{extract::Request, middleware::Next, response::Response, RequestPartsExt};
+use axum_extra::{
 	headers::{Cookie, Host},
-	http::Request,
-	middleware::Next,
-	response::Response, RequestPartsExt,
+	TypedHeader,
 };
 use common::utils::{hostname_normalize, K_PRIVATE, K_PUBLIC, K_SECRET};
 use hyper::StatusCode;
@@ -16,7 +14,6 @@ use pasetors::{
 	version4::V4,
 	Local,
 };
-
 
 lazy_static! {
 	pub static ref KPR: SymmetricKey::<V4> = private_key();
@@ -77,14 +74,15 @@ fn public_key() -> AsymmetricKeyPair<V4> {
 }
 
 /// Function used to authenticate.
-pub async fn authenticate<B>(req: Request<B>, next: Next<B>) -> Result<Response, StatusCode> {
+pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCode> {
 	let mut user_claims = UserClaims {
 		user: "public".into(),
 		..Default::default()
 	};
 
 	let (mut parts, body) = req.into_parts();
-	let TypedHeader(host): TypedHeader<Host> = parts.extract().await.expect("A Host header");
+	let TypedHeader(host): TypedHeader<Host> =
+		parts.extract().await.expect("A Host header");
 	let cookies = parts.extract::<TypedHeader<Cookie>>().await;
 	let mut req = Request::from_parts(parts, body);
 

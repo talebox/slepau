@@ -1,9 +1,8 @@
 use std::{io, path::PathBuf};
 
+use base64::Engine as _;
 use common::{proquint::Proquint, utils::get_hash};
 use serde::{Deserialize, Serialize};
-
-use base64::Engine as _;
 // type my_engine = base64::engine::general_purpose;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct Exif(String);

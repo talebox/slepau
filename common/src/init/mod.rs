@@ -1,8 +1,8 @@
+use std::fs;
+
 /// Common data management functionality for the Slepau, initialization, backups etc...
 use log::{error, info, trace};
 use serde::{de::DeserializeOwned, Serialize};
-use std::fs;
-
 
 use crate::utils::{LockedAtomic, DB_INIT, DB_PATH};
 
@@ -29,7 +29,7 @@ pub async fn init<T: DeserializeOwned + Default>() -> T {
 			// 	}
 			// 	_ => failover(db_init),
 			// }
-		}
+		},
 		None => {
 			let db_path = DB_PATH.clone();
 			match fs::read_to_string(&db_path) {
@@ -39,13 +39,12 @@ pub async fn init<T: DeserializeOwned + Default>() -> T {
 					info!("Read {}", &db_path);
 
 					db_in
-				}
+				},
 				_ => failover(&db_path),
 			}
-		}
+		},
 	}
 }
-
 
 /**
  * Instead of taking a &T, we take the locked atomic and handle errors accordingly right here.
@@ -67,19 +66,17 @@ pub fn save_db<T: Serialize>(db: &LockedAtomic<T>, clear_poison: bool) {
 		}
 	}
 
-
 	#[cfg(debug_assertions)]
 	let data = serde_json::to_string_pretty(&*db.read().unwrap()).unwrap();
 
 	#[cfg(not(debug_assertions))]
 	let data = serde_json::to_string(&*db.read().unwrap()).unwrap();
-	
 
 	let db_path = DB_PATH.clone();
 	match fs::write(&db_path, &data) {
 		Ok(()) => info!("DB saved on {db_path}"),
 		Err(e) => {
 			error!("Saving DB to path {db_path}: {e}");
-		}
+		},
 	};
 }

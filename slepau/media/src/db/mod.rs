@@ -1,14 +1,14 @@
-use common::{
-	proquint::Proquint,
-	utils::{LockedAtomic, LockedWeak},
-};
-
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::{
 	collections::{HashMap, VecDeque},
 	path::PathBuf,
 };
+
+use common::{
+	proquint::Proquint,
+	utils::{LockedAtomic, LockedWeak},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use self::{
 	task::{TaskCriteria, TaskQuery},
@@ -119,7 +119,7 @@ pub struct DB {
 	pub allow_public_post: bool,
 	/// Key is matcher, gets applied to whoever's mime type begins with this.
 	///
-	/// Makes sure entry has X version/s. 
+	/// Makes sure entry has X version/s.
 	/// Executed when doing a _tick on the media.
 	/// tick_all() ticks all media.
 	initial_versions: HashMap<TaskCriteria, Vec<TaskQuery>>,
@@ -134,9 +134,7 @@ pub struct DB {
 	task_queue: VecDeque<task::Task>,
 }
 impl DB {
-	pub fn tasks_len(&self) -> usize {
-		self.task_queue.len()
-	}
+	pub fn tasks_len(&self) -> usize { self.task_queue.len() }
 }
 impl Default for DB {
 	fn default() -> Self {

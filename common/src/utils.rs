@@ -2,7 +2,7 @@ use axum::response::IntoResponse;
 use hyper::StatusCode;
 use lazy_static::lazy_static;
 use proquint::Quintable;
-use rand::prelude::*;
+use rand::random;
 use regex::Regex;
 use serde::Serialize;
 
@@ -19,8 +19,8 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-/// The number of non-leap seconds since the start of 1970 UTC. 
-/// This is a POSIX `time_t` (as a u64), and is the same time 
+/// The number of non-leap seconds since the start of 1970 UTC.
+/// This is a POSIX `time_t` (as a u64), and is the same time
 /// representation as used in many Internet protocols.
 pub fn get_secs() -> u64 {
 	SystemTime::now()
@@ -32,15 +32,9 @@ pub const SECS_IN_HOUR: u64 = 60 * 60;
 pub const SECS_IN_DAY: u64 = SECS_IN_HOUR * 24;
 pub const SECS_START_OF_TALEBOX: u64 = 1660984278;
 
-pub fn gen_proquint32() -> String {
-	random::<u32>().to_quint()
-}
-pub fn gen_proquint64() -> String {
-	random::<u64>().to_quint()
-}
-pub fn gen_64() -> u64 {
-	random::<u64>()
-}
+pub fn gen_proquint32() -> String { random::<u32>().to_quint() }
+pub fn gen_proquint64() -> String { random::<u64>().to_quint() }
+pub fn gen_64() -> u64 { random::<u64>() }
 
 lazy_static! {
 	pub static ref REGEX_TITLE: Regex = Regex::new(env!("REGEX_TITLE")).unwrap();
@@ -54,8 +48,8 @@ lazy_static! {
 	pub static ref REGEX_PASSWORD: Regex = Regex::new(env!("REGEX_PASSWORD")).unwrap();
 	pub static ref REGEX_PASSWORD_HUMAN: Regex =
 		Regex::new(env!("REGEX_PASSWORD_HUMAN")).unwrap();
-		pub static ref REGEX_ALIAS: Regex = Regex::new(env!("REGEX_ALIAS")).unwrap();
-		pub static ref REGEX_EVENT: Regex = Regex::new(env!("REGEX_EVENT")).unwrap();
+	pub static ref REGEX_ALIAS: Regex = Regex::new(env!("REGEX_ALIAS")).unwrap();
+	pub static ref REGEX_EVENT: Regex = Regex::new(env!("REGEX_EVENT")).unwrap();
 }
 
 lazy_static! {
@@ -129,14 +123,10 @@ impl IntoResponse for DbError {
 	}
 }
 impl From<&str> for DbError {
-	fn from(value: &str) -> Self {
-		Self::Custom(value.into())
-	}
+	fn from(value: &str) -> Self { Self::Custom(value.into()) }
 }
 impl From<String> for DbError {
-	fn from(value: String) -> Self {
-		Self::Custom(value)
-	}
+	fn from(value: String) -> Self { Self::Custom(value) }
 }
 
 use diff::Result::*;
@@ -156,7 +146,7 @@ pub fn diff_calc(left: &str, right: &str) -> Vec<String> {
 				} else {
 					acc.push("D1".to_string());
 				}
-			}
+			},
 			Both(_, _) => {
 				if acc.last().map(|v| v.starts_with('K')) == Some(true) {
 					// Add 1
@@ -167,10 +157,10 @@ pub fn diff_calc(left: &str, right: &str) -> Vec<String> {
 				} else {
 					acc.push("K1".to_string());
 				}
-			}
+			},
 			Right(l) => {
 				acc.push(format!("A{}", l));
-			}
+			},
 		}
 		acc
 	});
@@ -191,7 +181,6 @@ pub struct DataSlice<T> {
 	pub total: usize,
 }
 
-
 pub fn hostname_normalize(host: &str) -> &str {
 	if ["127.", "10.", "192.168."]
 		.iter()
@@ -208,7 +197,6 @@ pub fn get_hash<T: Hash>(v: &T) -> u64 {
 	v.hash(&mut hasher);
 	hasher.finish()
 }
-
 
 #[cfg(target_family = "windows")]
 pub async fn wait_terminate() {

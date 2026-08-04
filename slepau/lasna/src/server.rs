@@ -1,17 +1,14 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 
 use auth::validate::KPR;
 use axum::{
-	error_handling::HandleErrorLayer, response::IntoResponse, BoxError,
-	Extension, Json, Router,
+	error_handling::HandleErrorLayer, response::IntoResponse, Extension, Json, Router,
 };
 use common::utils::{SOCKET, URL};
 use hyper::StatusCode;
 use log::{error, info};
-use tower::ServiceBuilder;
 use tower_governor::{
-	errors::display_error, governor::GovernorConfigBuilder,
-	key_extractor::SmartIpKeyExtractor, GovernorLayer,
+	governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
 };
 use tower_http::timeout::TimeoutLayer;
 
@@ -37,7 +34,7 @@ pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 		lazy_static::initialize(&KPR);
 	}
 
-	let governor_conf = Box::new(
+	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
 			.key_extractor(SmartIpKeyExtractor)
 			.per_second(2)
@@ -46,7 +43,6 @@ pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 			.unwrap(),
 	);
 
-
 	// Build router
 	let app = Router::new()
 		.route("/", axum::routing::get(get_devices))
@@ -54,17 +50,12 @@ pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 		// .route("/:device_id", axum::routing::get(get_device))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		// The request limiter :)
-		.layer(
-			ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|e: BoxError| async move {
-					display_error(e)
-				}))
-				.layer(GovernorLayer {
-					config: Box::leak(governor_conf),
-				}),
-		)
+		.layer(GovernorLayer::new(governor_conf.clone()))
 		// .fallback_service(static_routes())
-		.layer(TimeoutLayer::new(Duration::from_secs(30)))
+		.layer(TimeoutLayer::with_status_code(
+			StatusCode::REQUEST_TIMEOUT,
+			Duration::from_secs(30),
+		))
 		.layer(
 			tower::ServiceBuilder::new()
 				.layer(HandleErrorLayer::new(|_| async {
@@ -78,16 +69,18 @@ pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 	info!("Public url is on '{}'.", URL.as_str());
 
 	// Create server
-	let server = axum::Server::bind(&SOCKET)
-		.serve(app.into_make_service_with_connect_info::<SocketAddr>())
-		.with_graceful_shutdown(async move {
-			if let Err(err) = shutdown_rx.changed().await {
-				error!("Error receiving shutdown {err:?}");
-			} else {
-				info!("Http server shutting down gracefully");
-			}
-		});
+	let listener = tokio::net::TcpListener::bind(*SOCKET).await.unwrap();
+	let server = axum::serve(
+		listener,
+		app.into_make_service_with_connect_info::<SocketAddr>(),
+	)
+	.with_graceful_shutdown(async move {
+		if let Err(err) = shutdown_rx.changed().await {
+			error!("Error receiving shutdown {err:?}");
+		} else {
+			info!("Http server shutting down gracefully");
+		}
+	});
 
-	server.await.ok();
-	
+	server.into_future().await.ok();
 }

@@ -1,9 +1,3 @@
-use common::{
-	proquint::{Proquint, Quintable},
-	utils::get_secs,
-};
-use nonmax::NonMaxU32;
-use serde::{Deserialize, Serialize};
 use std::{
 	borrow::Borrow,
 	collections::{HashMap, HashSet},
@@ -12,6 +6,12 @@ use std::{
 	u32,
 };
 
+use common::{
+	proquint::{Proquint, Quintable},
+	utils::get_secs,
+};
+use nonmax::NonMaxU32;
+use serde::{Deserialize, Serialize};
 
 #[derive(
 	Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
@@ -47,15 +47,9 @@ impl SOrCount {
 		}
 	}
 
-	pub const fn is_serial(self) -> bool {
-		!self.is_count()
-	}
-	pub const fn is_count(self) -> bool {
-		(self.0 & Self::TAG) != 0
-	}
-	pub const fn payload(self) -> u32 {
-		self.0 & Self::PAYLOAD_MASK
-	}
+	pub const fn is_serial(self) -> bool { !self.is_count() }
+	pub const fn is_count(self) -> bool { (self.0 & Self::TAG) != 0 }
+	pub const fn payload(self) -> u32 { self.0 & Self::PAYLOAD_MASK }
 }
 
 #[cfg(test)]
@@ -81,12 +75,10 @@ mod tests {
 	}
 	#[test]
 	#[should_panic]
-	fn sorcount_invalid() {
-		let count = SOrCount::count(SOrCount::PAYLOAD_MASK + 1);
-	}
+	fn sorcount_invalid() { let count = SOrCount::count(SOrCount::PAYLOAD_MASK + 1); }
 }
 
-pub type ItemId = Proquint<u32> ;
+pub type ItemId = Proquint<u32>;
 
 /// Defines either a unique item (id+serial) or a nunber of items (id+count)
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -136,7 +128,6 @@ impl From<(u32, u32)> for ItemKey {
 // 	}
 // }
 
-
 /// A unique instance of a product.
 ///
 /// Hashes and equality are based on the Unique property.
@@ -151,22 +142,15 @@ pub struct Item {
 	batch: Option<String>,
 }
 impl PartialEq for Item {
-	fn eq(&self, other: &Self) -> bool {
-		self.key == other.key
-	}
+	fn eq(&self, other: &Self) -> bool { self.key == other.key }
 }
 impl Eq for Item {}
 impl Hash for Item {
-	fn hash<H: Hasher>(&self, state: &mut H) {
-		self.key.hash(state)
-	}
+	fn hash<H: Hasher>(&self, state: &mut H) { self.key.hash(state) }
 }
 impl Borrow<ItemKey> for Item {
-	fn borrow(&self) -> &ItemKey {
-		&self.key
-	}
+	fn borrow(&self) -> &ItemKey { &self.key }
 }
-
 
 pub struct Shipment {
 	id: u32,
@@ -196,7 +180,6 @@ pub struct Package {
 	tracking: Option<String>,
 	carrier: Option<String>,
 }
-
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum EventType {
@@ -237,7 +220,6 @@ impl<const N: usize> From<(EventType, [(u32, u32); N])> for Event {
 	}
 }
 pub type Events = Vec<Event>;
-
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
 #[serde(default)]

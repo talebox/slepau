@@ -14,14 +14,13 @@ use axum::{
 	response::Response,
 	Extension,
 };
-
+use axum_client_ip::XRealIp;
 use brotli::enc::BrotliEncoderParams;
 use common::{
 	socket::{MessageType, ResourceMessage, ResourceSender, SocketMessage},
 	utils::LockedAtomic,
 	vreji::log_ip_user_id,
 };
-
 use futures::{sink::SinkExt, stream::StreamExt};
 use log::{error, info};
 use serde_json::{json, Value};
@@ -29,9 +28,7 @@ use tokio::{
 	sync::{broadcast, watch},
 	time,
 };
-
-use axum_client_ip::InsecureClientIp;
-type ClientIp = InsecureClientIp;
+type ClientIp = XRealIp;
 
 use auth::UserClaims;
 
@@ -121,7 +118,7 @@ async fn handle_socket(
 			text = String::from_utf8(bytes).unwrap();
 		} else if let Message::Text(m) = m {
 			// Set the text data
-			text = m;
+			text = m.to_string();
 		} else {
 			return None;
 		}
@@ -137,19 +134,19 @@ async fn handle_socket(
 					if v._type.is_none() {
 						v._type = Some(MessageType::Ok)
 					}
-				}
+				},
 				None => {
 					if v._type == Some(MessageType::Ok) {
 						v._type = None;
 					};
-				}
+				},
 			}
 			// Compress and send message
 			let text = serde_json::to_string(&v).unwrap();
 			let mut r = text.as_bytes();
 			let mut w = Vec::new();
 			brotli::BrotliCompress(&mut r, &mut w, &BrotliEncoderParams::default()).unwrap();
-			Some(Message::Binary(w))
+			Some(Message::Binary(w.into()))
 		};
 		let mut res = m.resource.split('/').collect::<VecDeque<_>>();
 		let mut piece = res.pop_front();
@@ -195,7 +192,7 @@ async fn handle_socket(
 
 								log_ip_user_id("chunk_edit", ip.0, &user_claims.user, id.inner().into());
 								return reply(MessageType::Ok.into());
-							}
+							},
 							Err(err) => {
 								log_ip_user_id(
 									"chunk_edit_error",
@@ -204,7 +201,7 @@ async fn handle_socket(
 									id.inner().into(),
 								);
 								return reply((MessageType::Error, &format!("{err:?}")).into());
-							}
+							},
 						}
 					} else {
 						// Request for "chunks/<id>/value"
@@ -325,7 +322,7 @@ async fn handle_socket(
 					Ok(m) => {
 						if let Ok(ms) = handle_resource(m){
 							for m in ms {
-								if tx_socket.feed(Message::Text(m)).await.is_err(){
+								if tx_socket.feed(Message::Text(m.into())).await.is_err(){
 									break;
 								}
 							}
@@ -355,7 +352,7 @@ async fn handle_socket(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
-				if tx_socket.send(Message::Ping(vec![50u8])).await.is_err(){
+				if tx_socket.send(Message::Ping(vec![50u8].into())).await.is_err(){
 					break;
 				}
 				continue;

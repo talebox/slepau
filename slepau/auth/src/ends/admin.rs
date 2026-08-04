@@ -58,14 +58,22 @@ pub async fn get_admins(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().get_admins(&user_claims.user, filter.any)?))
+	Ok(Json(
+		db.read()
+			.unwrap()
+			.get_admins(&user_claims.user, filter.any)?,
+	))
 }
 pub async fn get_sites(
 	Query(filter): Query<FilterQuery>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().get_sites(&user_claims.user, filter.any)?))
+	Ok(Json(
+		db.read()
+			.unwrap()
+			.get_sites(&user_claims.user, filter.any)?,
+	))
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -109,7 +117,9 @@ pub async fn put_admin(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<AdminSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().mod_admin(&user_claims.user, &user_id, v)
+	db.write()
+		.unwrap()
+		.mod_admin(&user_claims.user, &user_id, v)
 }
 pub async fn put_site(
 	Path(site_id): Path<SiteId>,
@@ -125,7 +135,9 @@ pub async fn put_user(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<UserSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().mod_user(&user_claims.user, site_id, &user_id, v)
+	db.write()
+		.unwrap()
+		.mod_user(&user_claims.user, site_id, &user_id, v)
 }
 
 // DEL
@@ -148,5 +160,7 @@ pub async fn del_user(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().del_user(&user_claims.user, site_id, &user_id)
+	db.write()
+		.unwrap()
+		.del_user(&user_claims.user, site_id, &user_id)
 }

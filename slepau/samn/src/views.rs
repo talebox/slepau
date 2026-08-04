@@ -5,7 +5,7 @@ use std::{
 
 use common::{proquint::Proquint, samn::decode_binary_base64};
 use log::info;
-use rand::{thread_rng, Rng};
+use rand::{rng, Rng};
 use samn_common::node::{Limb, LimbId, LimbType, NodeId, NodeInfo};
 use serde::{Deserialize, Serialize};
 use sonnerie::Wildcard;
@@ -33,7 +33,10 @@ pub fn node_previews_with_cache(
 		for (node_id, v) in node_previews {
 			db.limbs_cache.insert(
 				node_id.inner(),
-				v.limbs.into_iter().map(|(id, limb)| Limb(id, limb.data)).collect(),
+				v.limbs
+					.into_iter()
+					.map(|(id, limb)| Limb(id, limb.data))
+					.collect(),
 			);
 		}
 	}
@@ -41,36 +44,34 @@ pub fn node_previews_with_cache(
 	// Return cached values
 	db.limbs_cache
 		.iter()
-		.filter(|(n_id, _)| node_id.map(|node_id| node_id.inner() == **n_id).unwrap_or(true))
+		.filter(|(n_id, _)| {
+			node_id
+				.map(|node_id| node_id.inner() == **n_id)
+				.unwrap_or(true)
+		})
 		.map(|(node_id, limbs)| {
 			let (last, uptime, info) = db
 				.radio_info
 				.get(node_id)
 				.map(|(_, last, uptime, info)| (*last, *uptime, info.clone()))
 				.unwrap_or((0, 0, None));
-			(
-				Proquint::<NodeId>::from(*node_id),
-				NodePreview {
-					ui: db.node_ui_data.get(node_id).cloned().unwrap_or_default(),
-					id: Proquint::<NodeId>::from(*node_id),
-					info,
-					limbs: limbs
-						.iter()
-						.map(|Limb(id, limb)| {
-							(
-								*id,
-								LimbPreview {
-									id: *id,
-									data: limb.clone(),
-									last: last / 1_000_000_000,
-								},
-							)
+			(Proquint::<NodeId>::from(*node_id), NodePreview {
+				ui: db.node_ui_data.get(node_id).cloned().unwrap_or_default(),
+				id: Proquint::<NodeId>::from(*node_id),
+				info,
+				limbs: limbs
+					.iter()
+					.map(|Limb(id, limb)| {
+						(*id, LimbPreview {
+							id: *id,
+							data: limb.clone(),
+							last: last / 1_000_000_000,
 						})
-						.collect(),
-					last: last / 1_000_000_000,
-					uptime,
-				},
-			)
+					})
+					.collect(),
+				last: last / 1_000_000_000,
+				uptime,
+			})
 		})
 		.collect()
 
@@ -99,7 +100,7 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 	let mut first = 0u64;
 	let mut skipped = 0;
 	let mut total = 0;
-	let mut rand_g = thread_rng();
+	let mut rand_g = rng();
 	let uptime = |node_id| {
 		db.radio_info
 			.get(&node_id)
@@ -119,7 +120,7 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 				first = record_seconds
 			}
 			let time_diff = now_seconds - record_seconds;
-			let random: f32 = rand_g.gen();
+			let random: f32 = rand_g.random();
 			let x = (time_diff) as f32 / (now_seconds - first) as f32;
 			// With this function we skip about 88% of entries
 			// The function we currently use is 1/(x+.99)^12 + .01
@@ -130,7 +131,9 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 
 			let key_split = r.key().split("_").collect::<Vec<_>>();
 			let id_node = Proquint::<u32>::from_quint(&key_split[0..2].join("_")).unwrap();
-			let id_limb = key_split.get(2).map(|v| LimbId::from_str_radix(v, 16).unwrap());
+			let id_limb = key_split
+				.get(2)
+				.map(|v| LimbId::from_str_radix(v, 16).unwrap());
 
 			let (last, uptime) = uptime(id_node.inner());
 
@@ -159,18 +162,19 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 					})
 					.or_insert_with(|| NodePreview {
 						id: id_node,
-						limbs: HashMap::from([(
-							id_limb,
-							LimbPreview {
-								id: id_limb,
-								data: limb.1.clone(),
-								last: record_seconds,
-							},
-						)]),
+						limbs: HashMap::from([(id_limb, LimbPreview {
+							id: id_limb,
+							data: limb.1.clone(),
+							last: record_seconds,
+						})]),
 						last,
 						uptime,
 						info: Default::default(),
-						ui: db.node_ui_data.get(&id_node.inner()).cloned().unwrap_or_default(),
+						ui: db
+							.node_ui_data
+							.get(&id_node.inner())
+							.cloned()
+							.unwrap_or_default(),
 					});
 			} else {
 				// Deserialize Info
@@ -189,7 +193,11 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 						last,
 						uptime,
 						limbs: Default::default(),
-						ui: db.node_ui_data.get(&id_node.inner()).cloned().unwrap_or_default(),
+						ui: db
+							.node_ui_data
+							.get(&id_node.inner())
+							.cloned()
+							.unwrap_or_default(),
 					});
 			}
 

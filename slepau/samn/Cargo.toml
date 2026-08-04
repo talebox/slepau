@@ -19,15 +19,15 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true
-pasetors = "0.6.3"
+pasetors.workspace = true
 rand.workspace = true
-futures-util = "0.3.26"
-chrono = "0.4.28"
-samn-common = {path = "../../samn-common", features = ["std"]}
+futures-util.workspace = true
+chrono.workspace = true
+samn-common.workspace = true
 linux-embedded-hal = { version = "0.4.0", features = ["spi"] }
 postcard = {git = "https://github.com/jamesmunns/postcard.git", features = ["use-std"]}
-nb = "1.1.0"
-futures = "0.3.26"
+nb.workspace = true
+futures.workspace = true
 embedded-hal = "1.0.0"
 bimap = { version = "0.6.3", features = ["serde"] }
 sonnerie.workspace = true

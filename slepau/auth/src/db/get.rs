@@ -5,12 +5,11 @@ use common::{
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::user::UserView;
-
 use super::{
 	site::{AdminView, SiteId, SiteView},
 	DBAuth,
 };
+use crate::user::UserView;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -28,12 +27,22 @@ impl AnyFilter {
 }
 
 impl DBAuth {
-	pub fn get_admins(&self, super_admin: &str, filter: Option<AnyFilter>) -> Result<DataSlice<AdminView>, DbError> {
+	pub fn get_admins(
+		&self,
+		super_admin: &str,
+		filter: Option<AnyFilter>,
+	) -> Result<DataSlice<AdminView>, DbError> {
 		// Make sure it's a super admin
 		self
 			.admins
 			.get(super_admin)
-			.and_then(|v| if v.read().unwrap()._super { Some(()) } else { None })
+			.and_then(|v| {
+				if v.read().unwrap()._super {
+					Some(())
+				} else {
+					None
+				}
+			})
 			.ok_or(DbError::AuthError)?;
 
 		// Make a view of admins
@@ -50,7 +59,7 @@ impl DBAuth {
 						} else {
 							v.user.user.contains(name.as_str())
 						}
-					}
+					},
 				})
 				.unwrap_or(true)
 			{
@@ -67,37 +76,49 @@ impl DBAuth {
 	}
 
 	/// We'll only do get_sites, no specific endpoint by id needed
-	pub fn get_sites(&self, admin: &str, filter: Option<AnyFilter>) -> Result<DataSlice<SiteView>, DbError> {
+	pub fn get_sites(
+		&self,
+		admin: &str,
+		filter: Option<AnyFilter>,
+	) -> Result<DataSlice<SiteView>, DbError> {
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		let admin = admin.read().unwrap();
-		let sites = admin.sites.iter().filter_map(|s| s.upgrade()).filter_map(|s| {
-			let s = s.read().unwrap();
+		let sites = admin
+			.sites
+			.iter()
+			.filter_map(|s| s.upgrade())
+			.filter_map(|s| {
+				let s = s.read().unwrap();
 
-			if filter
-				.as_ref()
-				.map(|filter| match filter {
-					AnyFilter::Id(id) => s.id == *id,
-					AnyFilter::String(name) => s.name.contains(name.as_str()),
-				})
-				.unwrap_or(true)
-			{
-				let mut sv = SiteView::from(&*s);
-				sv.hosts = self
-					.hosts
-					.iter()
-					.filter_map(|(h, site)| {
-						if site.upgrade().map(|_s| _s.read().unwrap().id == s.id).unwrap_or(false) {
-							Some(h.to_owned())
-						} else {
-							None
-						}
+				if filter
+					.as_ref()
+					.map(|filter| match filter {
+						AnyFilter::Id(id) => s.id == *id,
+						AnyFilter::String(name) => s.name.contains(name.as_str()),
 					})
-					.collect();
-				Some(sv)
-			} else {
-				None
-			}
-		});
+					.unwrap_or(true)
+				{
+					let mut sv = SiteView::from(&*s);
+					sv.hosts = self
+						.hosts
+						.iter()
+						.filter_map(|(h, site)| {
+							if site
+								.upgrade()
+								.map(|_s| _s.read().unwrap().id == s.id)
+								.unwrap_or(false)
+							{
+								Some(h.to_owned())
+							} else {
+								None
+							}
+						})
+						.collect();
+					Some(sv)
+				} else {
+					None
+				}
+			});
 
 		Ok(DataSlice {
 			items: sites.clone().take(10).collect(),
@@ -134,7 +155,7 @@ impl DBAuth {
 						} else {
 							v.user.contains(name.as_str())
 						}
-					}
+					},
 				})
 				.unwrap_or(true)
 		});
@@ -142,7 +163,12 @@ impl DBAuth {
 		Ok(DataSlice {
 			items: users
 				.clone()
-				.skip_while(|u| after.as_ref().map(|after| &u.user <= after).unwrap_or(false))
+				.skip_while(|u| {
+					after
+						.as_ref()
+						.map(|after| &u.user <= after)
+						.unwrap_or(false)
+				})
 				.take(10)
 				.map(UserView::from)
 				.collect(),

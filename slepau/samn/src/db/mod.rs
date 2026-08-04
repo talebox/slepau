@@ -31,7 +31,6 @@ pub struct NodeUiData {
 
 pub mod schedule;
 
-
 #[derive(Serialize, Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct DB {
@@ -49,9 +48,9 @@ pub struct DB {
 	pub radio_info: HashMap<NodeId, (Instant, u64, u32, Option<NodeInfo>)>,
 	/// This is a cache for limbs, node_previews is the only allowed to create a new record.
 	/// A zero length means for node_previews that it should recurse the logs and create the records.
-	/// 
+	///
 	/// Upon a radio message if a record exists it is updated with limbs.
-	/// 
+	///
 	/// This allows node_preview to not have to recurse the logs every time, making pulling the latest data
 	/// incredibly fast.
 	#[serde(skip)]
@@ -66,12 +65,13 @@ pub struct DB {
 
 	/// Instant command messages get sent out immediately
 	#[serde(skip)]
-	pub command_messages_instant: LinkedList<(CommandMessage, Option<oneshot::Sender<Response>>)>,
+	pub command_messages_instant:
+		LinkedList<(CommandMessage, Option<oneshot::Sender<Response>>)>,
 
 	#[serde(skip)]
 	pub response_callbacks: LinkedList<(u8, oneshot::Sender<Response>)>,
 
-	pub schedule: Schedule
+	pub schedule: Schedule,
 }
 
 impl DB {
@@ -93,7 +93,8 @@ impl DB {
 				.command_messages
 				.iter()
 				.filter(|(m, _)| m.for_id.inner() == id_node_db)
-				.count() == 0
+				.count()
+				== 0
 		{
 			self.command_messages.push_back((
 				CommandMessage {
@@ -114,7 +115,10 @@ impl DB {
 			false
 		}
 	}
-	pub fn get_next_command_message(&mut self, id_node_db: u32) -> Option<(u8, CommandMessage)> {
+	pub fn get_next_command_message(
+		&mut self,
+		id_node_db: u32,
+	) -> Option<(u8, CommandMessage)> {
 		if let Some(i) = self
 			.command_messages
 			.iter()
@@ -132,7 +136,9 @@ impl DB {
 			None
 		}
 	}
-	pub fn get_next_instant_command_message(&mut self) -> Option<(u8, NodeAddress, CommandMessage)> {
+	pub fn get_next_instant_command_message(
+		&mut self,
+	) -> Option<(u8, NodeAddress, CommandMessage)> {
 		// First we figure out command, then get its node address
 		self
 			.command_messages_instant
@@ -152,9 +158,14 @@ impl DB {
 				(command_id, node_address, message)
 			})
 	}
-	pub fn get_response_callback(&mut self, id_command: u8) -> Option<oneshot::Sender<Response>> {
+	pub fn get_response_callback(
+		&mut self,
+		id_command: u8,
+	) -> Option<oneshot::Sender<Response>> {
 		// Remove all callbacks that are closed
-		self.response_callbacks.retain(|(_, callback)| !callback.is_closed());
+		self
+			.response_callbacks
+			.retain(|(_, callback)| !callback.is_closed());
 		if let Some(i) = self
 			.response_callbacks
 			.iter()

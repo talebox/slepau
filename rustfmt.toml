@@ -1,6 +1,25 @@
-indent_style = "Block"
-reorder_imports = true
-blank_lines_upper_bound = 2
+unstable_features = true
+
+# ── layout ──────────────────────────────────────
+max_width = 90
 hard_tabs = true
 tab_spaces = 2
-max_width = 90
+indent_style = "Block"
+blank_lines_upper_bound = 1
+
+# ── imports ─────────────────────────────────────
+reorder_imports = true
+group_imports = "StdExternalCrate"   # groups: std → external crates → local
+imports_granularity = "Crate"        # one `use` per crate, merged paths
+
+# ── conciseness ─────────────────────────────────
+fn_single_line = true                # `fn foo() -> Bar { Baz }` stays on one line
+match_block_trailing_comma = true    # trailing comma in single-arm match blocks
+use_field_init_shorthand = true      # `Foo { x, y }` instead of `Foo { x: x, y: y }`
+force_multiline_blocks = false       # don't force multi-line for short block bodies
+
+# ── readability ─────────────────────────────────
+overflow_delimited_expr = true       # keep vec![..] / Some(..) on one line when they fit
+control_brace_style = "AlwaysSameLine"  # `if x {` not `if x\n{`
+combine_control_expr = true          # merge `if let` chains into compact form
+normalize_doc_attributes = true      # `#[doc = "..."]` → `/// ...`

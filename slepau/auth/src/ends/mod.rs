@@ -1,25 +1,22 @@
 use auth::{validate::KPR, UserClaims};
 use axum::{
 	extract::{Extension, Path, Query},
-	headers,
-	http::header,
-	http::HeaderMap,
+	http::{header, HeaderMap},
 	response::IntoResponse,
-	Json, TypedHeader,
+	Json,
 };
+use axum_client_ip::XRealIp;
+use axum_extra::{headers, TypedHeader};
 use common::{
 	utils::{get_secs, hostname_normalize, DbError, LockedAtomic},
 	vreji::log_ip_user,
 };
 use hyper::StatusCode;
-
 use log::{error, info};
 use pasetors::{claims::Claims, local};
 use serde::Deserialize;
 use serde_json::Value;
-
-use axum_client_ip::InsecureClientIp;
-type ClientIp = InsecureClientIp;
+type ClientIp = XRealIp;
 
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -58,7 +55,9 @@ pub async fn login(
 	if query.admin {
 		site_id = None;
 	} else if site_id.is_none() {
-		return Err(DbError::InvalidSite("No site setup yet for this host. Contact admin."));
+		return Err(DbError::InvalidSite(
+			"No site setup yet for this host. Contact admin.",
+		));
 	}
 
 	db.login(&user, &pass, site_id)
@@ -124,8 +123,8 @@ pub async fn login(
 				header::SET_COOKIE,
 				format!(
 					"auth={pub_token}; Domain={host}; Path=/; SameSite=Lax; Max-Age={max_age}; HttpOnly; {}",
-					// Allowing unsecure cookies, depending on URL for this is problematic :\ 
-					// if *SECURE { " Secure;" } else 
+					// Allowing unsecure cookies, depending on URL for this is problematic :\
+					// if *SECURE { " Secure;" } else
 					{ "" }
 				),
 			)]
@@ -150,16 +149,12 @@ pub async fn register(
 	if db.admins.is_empty() {
 		db.new_admin(&user, &pass)?;
 		let site_id = db.new_site(&user)?;
-		db.mod_site(
-			&user,
-			site_id,
-			SiteSet {
-				name: "Default Site".into(),
-				hosts: vec!["any".into()],
-				max_age: 60 * 60 * 24,
-				claims: Default::default(),
-			},
-		)?;
+		db.mod_site(&user, site_id, SiteSet {
+			name: "Default Site".into(),
+			hosts: vec!["any".into()],
+			max_age: 60 * 60 * 24,
+			claims: Default::default(),
+		})?;
 		info!("Super admin created '{user}' + New Default site '{site_id}'.");
 		return Ok("Super admin created + New Default site.");
 	}
@@ -174,7 +169,10 @@ pub async fn register(
 			"User created."
 		})
 		.inspect_err(|err| {
-			error!("Failed register for '{}' with pass '{}': {:?}.", &user, &pass, &err);
+			error!(
+				"Failed register for '{}' with pass '{}': {:?}.",
+				&user, &pass, &err
+			);
 			log_ip_user("auth_register_error", ip.0, &user);
 		})
 }
@@ -245,14 +243,16 @@ pub async fn user_patch(
 	Json(patch): Json<Value>,
 ) -> Result<impl IntoResponse, DbError> {
 	let (_, mut site_id) = db.read().unwrap().host_to_site_id(host.hostname());
-	
+
 	if site_id.is_none() && !user_claims.admin {
 		return Err(DbError::NotFound);
 	}
 	if user_claims.admin {
 		site_id = None;
 	}
-	db.write().unwrap().mod_user_self(site_id, &user_claims.user, patch)?;
+	db.write()
+		.unwrap()
+		.mod_user_self(site_id, &user_claims.user, patch)?;
 
 	Ok(())
 }
@@ -267,29 +267,29 @@ pub async fn logout(
 	let host = hostname_normalize(host.hostname());
 	log_ip_user("auth_logout", ip.0, &user_claims.user);
 
-	let referer = headers.get("Referer").map(|v| v.to_str().unwrap()).unwrap_or_default();
-	(
-		StatusCode::FOUND,
-		[
-			(
-				header::SET_COOKIE,
-				format!(
-					"auth=; Domain={}; Path=/; SameSite=Strict; Max-Age=0; HttpOnly; {}",
-					&host,
-					// Allowing unsecure cookies, depending on URL for this is problematic :\ 
-					// if *SECURE { " Secure;" } else
-					 { "" }
-				),
+	let referer = headers
+		.get("Referer")
+		.map(|v| v.to_str().unwrap())
+		.unwrap_or_default();
+	(StatusCode::FOUND, [
+		(
+			header::SET_COOKIE,
+			format!(
+				"auth=; Domain={}; Path=/; SameSite=Strict; Max-Age=0; HttpOnly; {}",
+				&host,
+				// Allowing unsecure cookies, depending on URL for this is problematic :\
+				// if *SECURE { " Secure;" } else
+				{ "" }
 			),
-			// (
-			// 	header::SET_COOKIE,
-			// 	format!(
-			// 		"auth=; Domain={}; Path=/; SameSite=Strict; Max-Age=0; HttpOnly; {}",
-			// 		host_full,
-			// 		if *SECURE { " Secure;" } else { "" }
-			// 	),
-			// ),
-			(header::LOCATION, referer.to_string()),
-		],
-	)
+		),
+		// (
+		// 	header::SET_COOKIE,
+		// 	format!(
+		// 		"auth=; Domain={}; Path=/; SameSite=Strict; Max-Age=0; HttpOnly; {}",
+		// 		host_full,
+		// 		if *SECURE { " Secure;" } else { "" }
+		// 	),
+		// ),
+		(header::LOCATION, referer.to_string()),
+	])
 }

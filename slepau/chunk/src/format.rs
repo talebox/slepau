@@ -1,8 +1,7 @@
+use common::utils::{REGEX_ACCESS, REGEX_TITLE};
 use lazy_static::lazy_static;
 use pulldown_cmark::{html, Options, Parser};
 use regex::Regex;
-
-use common::utils::{REGEX_ACCESS, REGEX_TITLE};
 
 fn md_to_html(value: &str) -> String {
 	let mut options = Options::empty();
@@ -64,6 +63,4 @@ pub fn value_transform(value: &str) -> String {
 
 	value
 }
-pub fn value_to_html(value: &str) -> String {
-	md_to_html(&value_transform(value))
-}
+pub fn value_to_html(value: &str) -> String { md_to_html(&value_transform(value)) }

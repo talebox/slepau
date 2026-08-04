@@ -1,20 +1,17 @@
-use std::{
-	collections::HashMap,
-	time::SystemTime,
-};
+use std::{collections::HashMap, time::SystemTime};
+
 use axum::{
 	extract::{Path, Query},
 	response::IntoResponse,
 	Json,
 };
-use sonnerie::Wildcard;
 use common::{
+	sonnerie::{db, record_json},
 	utils::DbError,
 	vreji::RecordValues,
-	sonnerie::{record_json, db}
 };
-
 use serde::Deserialize;
+use sonnerie::Wildcard;
 
 /// Gets logs
 pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbError> {
@@ -27,54 +24,54 @@ pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbErr
 
 pub async fn by_ip() -> impl IntoResponse {
 	let db = db();
-	Json(
-		db.get_filter(&Wildcard::new("%"))
-			.into_iter()
-			.fold(HashMap::new(), |mut acc, r| {
-				let r = RecordValues::from(&r);
-				let ip_entry = acc
+	Json(db.get_filter(&Wildcard::new("%")).into_iter().fold(
+		HashMap::new(),
+		|mut acc, r| {
+			let r = RecordValues::from(&r);
+			let ip_entry =
+				acc
 					.entry(r.ip)
 					.or_insert((r.time, 0_u64, HashMap::new(), HashMap::new()));
-				if ip_entry.0 < r.time {
-					ip_entry.0 = r.time
-				};
-				ip_entry.1 += 1;
+			if ip_entry.0 < r.time {
+				ip_entry.0 = r.time
+			};
+			ip_entry.1 += 1;
 
-				let action_entry = ip_entry.2.entry(r.key).or_insert(0);
-				*action_entry += 1;
+			let action_entry = ip_entry.2.entry(r.key).or_insert(0);
+			*action_entry += 1;
 
-				if let Some(user) = r.user {
-					let user_entry = ip_entry.3.entry(user).or_insert(0);
-					*user_entry += 1;
-				}
+			if let Some(user) = r.user {
+				let user_entry = ip_entry.3.entry(user).or_insert(0);
+				*user_entry += 1;
+			}
 
-				acc
-			}),
-	)
+			acc
+		},
+	))
 }
 pub async fn by_user() -> impl IntoResponse {
 	let db = db();
-	Json(
-		db.get_filter(&Wildcard::new("%"))
-			.into_iter()
-			.fold(HashMap::new(), |mut acc, r| {
-				let r = RecordValues::from(&r);
-				if let Some(user) = r.user {
-					let user_entry = acc
+	Json(db.get_filter(&Wildcard::new("%")).into_iter().fold(
+		HashMap::new(),
+		|mut acc, r| {
+			let r = RecordValues::from(&r);
+			if let Some(user) = r.user {
+				let user_entry =
+					acc
 						.entry(user)
 						.or_insert((r.time, 0_u64, HashMap::new(), HashMap::new()));
-					if user_entry.0 < r.time {
-						user_entry.0 = r.time
-					};
-					user_entry.1 += 1;
-					let key_entry = user_entry.2.entry(r.key).or_insert(0);
-					let ip_entry = user_entry.3.entry(r.ip).or_insert(0);
-					*key_entry += 1;
-					*ip_entry += 1;
-				}
-				acc
-			}),
-	)
+				if user_entry.0 < r.time {
+					user_entry.0 = r.time
+				};
+				user_entry.1 += 1;
+				let key_entry = user_entry.2.entry(r.key).or_insert(0);
+				let ip_entry = user_entry.3.entry(r.ip).or_insert(0);
+				*key_entry += 1;
+				*ip_entry += 1;
+			}
+			acc
+		},
+	))
 }
 
 #[derive(Deserialize)]
@@ -93,7 +90,11 @@ impl RecordFilter {
 				.as_deref()
 				.map(|user| Some(user) == r.user.as_deref())
 				.unwrap_or(true)
-			&& self.id.as_deref().map(|id| Some(id) == r.id.as_deref()).unwrap_or(true)
+			&& self
+				.id
+				.as_deref()
+				.map(|id| Some(id) == r.id.as_deref())
+				.unwrap_or(true)
 	}
 }
 impl From<&StatQuery> for RecordFilter {
@@ -105,7 +106,6 @@ impl From<&StatQuery> for RecordFilter {
 		}
 	}
 }
-
 
 pub async fn by_anything(Query(query): Query<RecordFilter>) -> impl IntoResponse {
 	Json(query.user)
@@ -148,21 +148,25 @@ pub async fn stats(Query(query): Query<StatQuery>) -> impl IntoResponse {
 
 	let wildcard = Wildcard::new(&query.key);
 
-	Json(db.get_filter(&wildcard).into_iter().fold(HashMap::new(), |mut acc, r| {
-		let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
-		let time_diff = now - time;
-		if time_diff as usize >= query.limit * query.period {
-			return acc;
-		}
+	Json(
+		db.get_filter(&wildcard)
+			.into_iter()
+			.fold(HashMap::new(), |mut acc, r| {
+				let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
+				let time_diff = now - time;
+				if time_diff as usize >= query.limit * query.period {
+					return acc;
+				}
 
-		let r = RecordValues::from(&r);
-		if !RecordFilter::from(&query).matches(&r) {
-			return acc;
-		}
+				let r = RecordValues::from(&r);
+				if !RecordFilter::from(&query).matches(&r) {
+					return acc;
+				}
 
-		let key = if query.total { "Total".into() } else { r.key };
-		let values = acc.entry(key).or_insert(vec![0; query.limit]);
-		values[time_diff as usize / query.period] += 1;
-		acc
-	}))
+				let key = if query.total { "Total".into() } else { r.key };
+				let values = acc.entry(key).or_insert(vec![0; query.limit]);
+				values[time_diff as usize / query.period] += 1;
+				acc
+			}),
+	)
 }

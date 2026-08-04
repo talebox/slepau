@@ -1,12 +1,14 @@
-use common::utils::{DbError, CACHE_FOLDER};
-use image::imageops::FilterType;
-use image::ImageFormat;
-use log::{error, info};
-use media::MEDIA_FOLDER;
 use std::path::PathBuf;
 
-use crate::db::meta::FileMeta;
-use crate::db::version::{Max, Version, VersionReference};
+use common::utils::{DbError, CACHE_FOLDER};
+use image::{imageops::FilterType, ImageFormat};
+use log::{error, info};
+use media::MEDIA_FOLDER;
+
+use crate::db::{
+	meta::FileMeta,
+	version::{Max, Version, VersionReference},
+};
 
 /// With the help of the FileMeta we're able to further constrain the version
 pub fn version_mapping(meta: &FileMeta, mut version: Version) -> Version {
@@ -44,15 +46,19 @@ pub fn do_convert(
 
 	if meta._type.starts_with("image") {
 		// let mut format = image::guess_format(&data).unwrap();
-		let mut format = ImageFormat::from_mime_type(meta._type.clone()).ok_or_else(|| {
-			(
-				_ref.clone(),
-				DbError::from(format!("Unknown image type '{}'.", meta._type)),
-			)
-		})?;
+		let mut format =
+			ImageFormat::from_mime_type(meta._type.clone()).ok_or_else(|| {
+				(
+					_ref.clone(),
+					DbError::from(format!("Unknown image type '{}'.", meta._type)),
+				)
+			})?;
 
 		let mut img = image::load(
-			std::io::BufReader::new(std::fs::File::open(path_in).map_err(|err| (_ref.clone(), err.to_string().into()))?),
+			std::io::BufReader::new(
+				std::fs::File::open(path_in)
+					.map_err(|err| (_ref.clone(), err.to_string().into()))?,
+			),
 			format,
 		)
 		.map_err(|err| (_ref.clone(), err.to_string().into()))?;
@@ -91,7 +97,7 @@ pub fn do_convert(
 					if let Some(y) = y {
 						height = y as f32
 					}
-				}
+				},
 				Max::Area(area) => {
 					let max_area = area as f32;
 					let max_to_current = (max_area / (width * height)).sqrt();
@@ -99,14 +105,22 @@ pub fn do_convert(
 						width *= max_to_current;
 						height *= max_to_current;
 					}
-				}
+				},
 			}
-			img = img.resize(width.round() as u32, height.round() as u32, FilterType::Triangle);
+			img = img.resize(
+				width.round() as u32,
+				height.round() as u32,
+				FilterType::Triangle,
+			);
 		}
 
 		if let Some(_type) = version._type {
-			format = ImageFormat::from_mime_type(_type.clone())
-				.ok_or_else(|| (_ref.clone(), DbError::from(format!("Unknown image type '{}'.", _type))))?;
+			format = ImageFormat::from_mime_type(_type.clone()).ok_or_else(|| {
+				(
+					_ref.clone(),
+					DbError::from(format!("Unknown image type '{}'.", _type)),
+				)
+			})?;
 		}
 
 		img
@@ -117,7 +131,11 @@ pub fn do_convert(
 
 		Ok((_ref, meta_out, path_out))
 	} else if meta._type.clone().starts_with("video") {
-		info!("In {}, out {}", path_in.to_str().unwrap(), path_out.to_str().unwrap());
+		info!(
+			"In {}, out {}",
+			path_in.to_str().unwrap(),
+			path_out.to_str().unwrap()
+		);
 
 		let mut command = std::process::Command::new("ffmpeg");
 		command.args(["-y", "-i", path_in.to_str().unwrap()]);
@@ -166,7 +184,8 @@ pub fn do_convert(
 
 			let _type = Some("video/mp4".to_string())// version._type.or(Some(meta._type))
 			;
-			if let Some(_type) = _type.and_then(|t| t.split('/').last().map(|t| t.to_string())) {
+			if let Some(_type) = _type.and_then(|t| t.split('/').last().map(|t| t.to_string()))
+			{
 				command.args(["-f", _type.as_str()]);
 			}
 		}
@@ -181,10 +200,10 @@ pub fn do_convert(
 						String::from_utf8(out.stderr).unwrap_or_default()
 					)
 				}
-			}
+			},
 			Err(err) => {
 				return Err((_ref, format!("ffmpeg error: '{}'.", err).into()));
-			}
+			},
 		}
 
 		let meta_out = FileMeta::from_path(&path_out);

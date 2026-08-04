@@ -1,24 +1,22 @@
-use common::proquint::Proquint;
+use std::{sync::Arc, time::Duration};
 
+use common::proquint::Proquint;
 use log::{error, info, trace};
 use socket2::TcpKeepalive;
-use tokio::select;
-use tokio::time::sleep;
-
-use std::sync::Arc;
-use std::time::Duration;
-
-use tokio::io::{self, AsyncBufReadExt};
-use tokio::net::TcpListener;
-use tokio::sync::RwLock;
-
+use tokio::{
+	io::{self, AsyncBufReadExt},
+	net::TcpListener,
+	select,
+	sync::RwLock,
+	time::sleep,
+};
 
 type DeviceId = Proquint<u16>;
 
-use crate::error::Error;
-use crate::{SessionId, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS};
+use crate::{
+	error::Error, SessionId, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS,
+};
 type Result<T> = std::result::Result<T, Error>;
-
 
 pub async fn accept_device_connections(
 	addr: &str,
@@ -96,11 +94,11 @@ async fn handle_device_connection(
 				Ok(0) => {
 					// Connection closed by the device
 					break;
-				}
+				},
 				Ok(_) => {
 					// Data received from the device (if any)
 					// Can be processed if necessary
-				}
+				},
 				Err(e) => {
 					if e.kind() == std::io::ErrorKind::WouldBlock {
 						// Only means the read would block
@@ -108,7 +106,7 @@ async fn handle_device_connection(
 						// An error occurred while reading, assume connection closed
 						break;
 					}
-				}
+				},
 			}
 		}
 
@@ -119,7 +117,8 @@ async fn handle_device_connection(
 		Ok(())
 	} else if first_line.starts_with("SESSION ") {
 		// New connection from device for a pending session
-		let session_id = SessionId::from_quint(first_line.strip_prefix("SESSION ").unwrap().trim())?;
+		let session_id =
+			SessionId::from_quint(first_line.strip_prefix("SESSION ").unwrap().trim())?;
 
 		// Remove the session from PENDING_CONNECTIONS and send the socket
 		if let Some(tx) = PENDING_CONNECTIONS.write().await.remove(&session_id) {
@@ -151,8 +150,10 @@ pub async fn run_device_client(
 	mut shutdown: tokio::sync::watch::Receiver<()>,
 ) -> Result<()> {
 	use log::{error, info};
-	use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-	use tokio::net::TcpStream;
+	use tokio::{
+		io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+		net::TcpStream,
+	};
 
 	// Connect to the server (control channel)
 	let mut control_stream = TcpStream::connect(server_addr)

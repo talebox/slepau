@@ -1,17 +1,21 @@
-use common::utils::LockedAtomic;
-use common::utils::{standardize, REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME};
-use lazy_static::lazy_static;
-use log::error;
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
 use std::{
 	collections::{HashMap, HashSet},
 	fmt::Debug,
 	sync::{Arc, RwLock, Weak},
 };
 
-use super::chunk::Chunk;
-use super::user_access::{Access, UserAccess};
+use common::utils::{
+	standardize, LockedAtomic, REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME,
+};
+use lazy_static::lazy_static;
+use log::error;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use super::{
+	chunk::Chunk,
+	user_access::{Access, UserAccess},
+};
 
 struct DynamicProperty {
 	key: String,
@@ -67,10 +71,17 @@ impl<T: Into<Chunk>> From<T> for DBChunk {
 // 	// v.get_prop::<Vec<UserAccess>>("access")
 // 	Value::Null
 // }
-fn modified_f(v: &mut DBChunk, others: Vec<LockedAtomic<DBChunk>>, ua: &UserAccess) -> Value {
+fn modified_f(
+	v: &mut DBChunk,
+	others: Vec<LockedAtomic<DBChunk>>,
+	ua: &UserAccess,
+) -> Value {
 	let modified = others.iter().fold(v.chunk.modified, |acc, v| {
 		std::cmp::max(
-			v.write().unwrap().get_prop_dynamic::<u64>("modified", ua).unwrap_or(0),
+			v.write()
+				.unwrap()
+				.get_prop_dynamic::<u64>("modified", ua)
+				.unwrap_or(0),
 			acc,
 		)
 	});
@@ -95,12 +106,8 @@ lazy_static! {
 }
 
 impl DBChunk {
-	pub fn chunk(&self) -> &Chunk {
-		&self.chunk
-	}
-	pub fn set_owner(&mut self, owner: String) {
-		self.chunk.owner = owner;
-	}
+	pub fn chunk(&self) -> &Chunk { &self.chunk }
+	pub fn set_owner(&mut self, owner: String) { self.chunk.owner = owner; }
 
 	/// Fills props with extracted static values
 	fn extract(&mut self) {
@@ -110,8 +117,12 @@ impl DBChunk {
 		// Ref + Title + Parents
 		if let Some(captures) = REGEX_TITLE.captures(&self.chunk.value) {
 			if let Some(m) = captures.get(1) {
-				self.props.insert("title".into(), json!(String::from(m.as_str())));
-				self.props.insert("ref".into(), json!(standardize(m.as_str())));
+				self
+					.props
+					.insert("title".into(), json!(String::from(m.as_str())));
+				self
+					.props
+					.insert("ref".into(), json!(standardize(m.as_str())));
 			}
 			if let Some(m) = captures.get(2) {
 				let parents = m
@@ -134,9 +145,10 @@ impl DBChunk {
 		for capture in REGEX_PROPERTY.captures_iter(&self.chunk.value) {
 			if let Some(prop_name) = capture.get(1) {
 				// Insert `<key>: <value>`, replace value with empty string if None
-				self
-					.props
-					.insert(prop_name.as_str().into(), json!(capture.get(2).map(|m| m.as_str())));
+				self.props.insert(
+					prop_name.as_str().into(),
+					json!(capture.get(2).map(|m| m.as_str())),
+				);
 			}
 		}
 
@@ -184,7 +196,9 @@ impl DBChunk {
 		self.access().into_iter().map(|ua| ua.user).collect()
 	}
 	fn access(&self) -> HashSet<UserAccess> {
-		let mut access = self.get_prop::<HashSet<UserAccess>>("access").unwrap_or_default();
+		let mut access = self
+			.get_prop::<HashSet<UserAccess>>("access")
+			.unwrap_or_default();
 		access.insert((self.chunk.owner.clone(), Access::Owner).into());
 		access
 	}
@@ -213,13 +227,23 @@ impl DBChunk {
 	}
 	/// Gets a static property.
 	pub fn get_prop<T: for<'de> Deserialize<'de>>(&self, v: &str) -> Option<T> {
-		self.props.get(v).and_then(|v| serde_json::from_value(v.clone()).ok())
+		self
+			.props
+			.get(v)
+			.and_then(|v| serde_json::from_value(v.clone()).ok())
 	}
 	pub fn props(&self) -> Vec<(String, Value)> {
-		self.props.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+		self
+			.props
+			.iter()
+			.map(|(k, v)| (k.clone(), v.clone()))
+			.collect()
 	}
 	/// Gets a dynamic property.
-	pub fn try_prop_dynamic<T: for<'de> Deserialize<'de>>(&self, user_key: &(String, String)) -> Option<T> {
+	pub fn try_prop_dynamic<T: for<'de> Deserialize<'de>>(
+		&self,
+		user_key: &(String, String),
+	) -> Option<T> {
 		self
 			.props_per_user
 			.get(user_key)
@@ -242,7 +266,11 @@ impl DBChunk {
 	/// Gets a dynamic property.
 	///
 	/// If it's not present, will recalculate by calling it's corresponding function.
-	pub fn get_prop_dynamic<T: for<'de> Deserialize<'de>>(&mut self, key: &str, ua: &UserAccess) -> Option<T> {
+	pub fn get_prop_dynamic<T: for<'de> Deserialize<'de>>(
+		&mut self,
+		key: &str,
+		ua: &UserAccess,
+	) -> Option<T> {
 		if let Some(dprop) = self.try_prop_dynamic::<T>(&(ua.user.clone(), key.to_string())) {
 			return Some(dprop);
 		} else {
@@ -323,15 +351,23 @@ impl DBChunk {
 		if self.chunk.owner == user {
 			return Some(Access::Owner);
 		}
-		self.get_prop::<HashSet<UserAccess>>("access").and_then(|access| {
-			let mut access: Vec<Access> = access
-				.into_iter()
-				.filter_map(|ua| if ua.user == user { Some(ua.access) } else { None })
-				.collect();
-			access.sort();
-			access.reverse(); // To get highest access
-			access.first().cloned()
-		})
+		self
+			.get_prop::<HashSet<UserAccess>>("access")
+			.and_then(|access| {
+				let mut access: Vec<Access> = access
+					.into_iter()
+					.filter_map(|ua| {
+						if ua.user == user {
+							Some(ua.access)
+						} else {
+							None
+						}
+					})
+					.collect();
+				access.sort();
+				access.reverse(); // To get highest access
+				access.first().cloned()
+			})
 	}
 	///
 	/// Enforces security rules when updating a DBChunk
@@ -469,7 +505,10 @@ pub fn extract_access(value: &str, access: &mut HashSet<UserAccess>) {
 						return None;
 					}
 					if !REGEX_USERNAME.is_match(user_access[0]) {
-						error!("user_access user '{}' doesn't match user regex?", user_access[0]);
+						error!(
+							"user_access user '{}' doesn't match user regex?",
+							user_access[0]
+						);
 						return None;
 					}
 					let (user, access) = (user_access[0], user_access[1]);
@@ -504,9 +543,8 @@ pub fn extract_access(value: &str, access: &mut HashSet<UserAccess>) {
 #[cfg(test)]
 mod tests {
 
-	use crate::db::user_access::Access;
-
 	use super::DBChunk;
+	use crate::db::user_access::Access;
 
 	#[test]
 	fn test() {

@@ -1,10 +1,11 @@
 use axum::{extract::Path, response::IntoResponse, Extension, Json};
-use common::{sonnerie::{db, record_json}, utils::DbError};
+use common::{
+	sonnerie::{db, record_json},
+	utils::DbError,
+};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{
-	radio::{CommandMessage, RadioSyncType},
-};
+use crate::radio::{CommandMessage, RadioSyncType};
 
 pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbError> {
 	let db = db();
@@ -30,7 +31,7 @@ pub async fn command_response(
 ) -> Result<impl IntoResponse, DbError> {
 	let (tx, rx) = oneshot::channel();
 	radio_tx.send((command, Some(tx))).await.unwrap();
-	Ok(Json (rx.await.unwrap()))
+	Ok(Json(rx.await.unwrap()))
 }
 
 // pub async fn get_schedule() -> impl IntoResponse {

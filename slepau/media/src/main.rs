@@ -1,4 +1,9 @@
-#![feature(result_flattening)]
+use std::{
+	future::IntoFuture,
+	net::SocketAddr,
+	sync::{Arc, RwLock},
+	time::Duration,
+};
 
 use axum::{
 	error_handling::HandleErrorLayer,
@@ -6,19 +11,14 @@ use axum::{
 	routing::{get, post},
 	Extension, Router,
 };
-
 use common::{
-	init::save_db, socket::ResourceMessage, utils::{log_env, SOCKET, URL}
+	init::save_db,
+	socket::ResourceMessage,
+	utils::{log_env, SOCKET, URL},
 };
 use env_logger::Env;
 use hyper::StatusCode;
 use log::{error, info};
-
-use std::{
-	net::SocketAddr,
-	sync::{Arc, RwLock},
-	time::Duration,
-};
 use tokio::{
 	join,
 	signal::unix::{signal, SignalKind},
@@ -66,19 +66,24 @@ pub async fn main() {
 	let load_existing_handle;
 	{
 		let db = db.clone();
-		load_existing_handle = tokio::task::spawn_blocking(move || db::def::load_existing(db));
+		load_existing_handle =
+			tokio::task::spawn_blocking(move || db::def::load_existing(db));
 	}
 
 	// Build router
 	let app = Router::new()
 		.route(
-			"/:id",
-			get(ends::media_get).patch(ends::media_patch).delete(ends::media_delete),
+			"/{id}",
+			get(ends::media_get)
+				.patch(ends::media_patch)
+				.delete(ends::media_delete),
 		)
 		.route("/", post(ends::media_post))
 		.route(
-			"/media/:id",
-			get(ends::media_get).patch(ends::media_patch).delete(ends::media_delete),
+			"/media/{id}",
+			get(ends::media_get)
+				.patch(ends::media_patch)
+				.delete(ends::media_delete),
 		)
 		.route(
 			"/stream",
@@ -87,10 +92,15 @@ pub async fn main() {
 		.route("/stats", get(ends::stats))
 		.route("/media", post(ends::media_post))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(TimeoutLayer::new(Duration::from_secs(30)))
+		.layer(TimeoutLayer::with_status_code(
+			StatusCode::REQUEST_TIMEOUT,
+			Duration::from_secs(30),
+		))
 		.layer(
 			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async { StatusCode::SERVICE_UNAVAILABLE }))
+				.layer(HandleErrorLayer::new(|_| async {
+					StatusCode::SERVICE_UNAVAILABLE
+				}))
 				.concurrency_limit(100)
 				.layer(Extension(shutdown_rx.clone()))
 				.layer(Extension(resource_tx.clone()))
@@ -106,17 +116,20 @@ pub async fn main() {
 	));
 
 	// Create server
-	let server = axum::Server::bind(&SOCKET)
-		.serve(app.into_make_service_with_connect_info::<SocketAddr>())
-		.with_graceful_shutdown(async move {
-			if let Err(err) = shutdown_rx.changed().await {
-				error!("Error receiving shutdown {err:?}");
-			} else {
-				info!("Http server shutting down gracefully");
-			}
-		});
+	let listener = tokio::net::TcpListener::bind(*SOCKET).await.unwrap();
+	let server = axum::serve(
+		listener,
+		app.into_make_service_with_connect_info::<SocketAddr>(),
+	)
+	.with_graceful_shutdown(async move {
+		if let Err(err) = shutdown_rx.changed().await {
+			error!("Error receiving shutdown {err:?}");
+		} else {
+			info!("Http server shutting down gracefully");
+		}
+	});
 
-	let server = tokio::spawn(server);
+	let server = tokio::spawn(server.into_future());
 	info!("Listening on '{}'.", SOCKET.to_string());
 	info!("Public url is on '{}'.", URL.as_str());
 

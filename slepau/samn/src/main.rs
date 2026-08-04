@@ -6,7 +6,6 @@ use axum::{
 	routing::{get, post},
 	Extension, Router,
 };
-
 use common::{
 	init::{backup::backup_service, init, save_db},
 	socket::ResourceMessage,
@@ -25,6 +24,7 @@ mod socket;
 mod views;
 
 use std::{
+	future::IntoFuture,
 	net::SocketAddr,
 	sync::{Arc, RwLock},
 	time::Duration,
@@ -32,7 +32,6 @@ use std::{
 
 #[cfg(not(target_family = "windows"))]
 use tokio::signal::unix::{signal, SignalKind};
-
 use tokio::{
 	join,
 	sync::{broadcast, mpsc, watch},
@@ -45,7 +44,6 @@ async fn main() {
 	let env = Env::default()
 		.filter_or("LOG_LEVEL", "info")
 		.write_style_or("LOG_STYLE", "auto");
-
 
 	env_logger::init_from_env(env);
 	log_env();
@@ -81,13 +79,16 @@ async fn main() {
 
 	// Build router
 	let app = Router::new()
-		.route("/:key", get(ends::log_get))
+		.route("/{key}", get(ends::log_get))
 		.route("/command", post(ends::command))
 		.route("/command/wait", post(ends::command_response))
 		.route("/stream", get(socket::websocket_handler))
 		.layer(axum::middleware::from_fn(auth::validate::flow::only_supers))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(TimeoutLayer::new(Duration::from_secs(30)))
+		.layer(TimeoutLayer::with_status_code(
+			StatusCode::REQUEST_TIMEOUT,
+			Duration::from_secs(30),
+		))
 		.layer(
 			tower::ServiceBuilder::new()
 				.layer(HandleErrorLayer::new(|_| async {
@@ -112,18 +113,21 @@ async fn main() {
 
 	// Create server
 	let mut _shutdown_rx = shutdown_rx.clone();
-	let server = axum::Server::bind(&SOCKET)
-		.serve(app.into_make_service_with_connect_info::<SocketAddr>())
-		.with_graceful_shutdown(async move {
-			if let Err(err) = _shutdown_rx.changed().await {
-				error!("Error receiving shutdown {err:?}");
-			} else {
-				info!("Http server shutting down gracefully");
-			}
-		});
+	let listener = tokio::net::TcpListener::bind(*SOCKET).await.unwrap();
+	let server = axum::serve(
+		listener,
+		app.into_make_service_with_connect_info::<SocketAddr>(),
+	)
+	.with_graceful_shutdown(async move {
+		if let Err(err) = _shutdown_rx.changed().await {
+			error!("Error receiving shutdown {err:?}");
+		} else {
+			info!("Http server shutting down gracefully");
+		}
+	});
 
 	let compact = tokio::spawn(compact_service(shutdown_rx.clone()));
-	let server = tokio::spawn(server);
+	let server = tokio::spawn(server.into_future());
 	let radio = tokio::spawn(radio::radio_service(
 		db.clone(),
 		shutdown_rx.clone(),
@@ -131,13 +135,10 @@ async fn main() {
 		resource_tx.clone(),
 	));
 
-
 	// Listen to iterrupt or terminate signal to order a shutdown if either is triggered
 
 	#[cfg(target_family = "windows")]
-	async fn wait_terminate() {
-		tokio::signal::ctrl_c().await.ok();
-	}
+	async fn wait_terminate() { tokio::signal::ctrl_c().await.ok(); }
 	#[cfg(not(target_family = "windows"))]
 	async fn wait_terminate() {
 		let mut s0 = signal(SignalKind::interrupt()).unwrap();

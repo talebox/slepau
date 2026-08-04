@@ -2,13 +2,14 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use auth::UserClaims;
 use axum::{
-	body::StreamBody,
-	extract::{BodyStream, Path, Query},
-	headers,
+	body::Body,
+	extract::{Path, Query},
 	http::header,
 	response::{IntoResponse, Response},
-	Extension, Json, TypedHeader,
+	Extension, Json,
 };
+use axum_client_ip::XRealIp;
+use axum_extra::{headers, TypedHeader};
 use common::{
 	socket::ResourceSender,
 	utils::{DbError, LockedAtomic, CACHE_FOLDER},
@@ -16,17 +17,13 @@ use common::{
 };
 use futures::{future::join_all, join};
 use hyper::StatusCode;
-
 use log::info;
+use media::{MatcherType, MEDIA_FOLDER};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::{bytes::Bytes, io::ReaderStream};
-
-use media::{MatcherType, MEDIA_FOLDER};
-
-use axum_client_ip::InsecureClientIp;
-type ClientIp = InsecureClientIp;
+type ClientIp = XRealIp;
 
 use crate::db::{
 	task::Task,
@@ -78,7 +75,7 @@ pub async fn media_get(
 		match _path {
 			Ok(_path) => {
 				path = _path;
-			}
+			},
 			Err(_ref) => {
 				let _ref = _ref.map_err(|e| e.into_response())?;
 				let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -90,7 +87,7 @@ pub async fn media_get(
 					.flatten()
 					.map_err(|e| e.into_response())?;
 				path = db.read().unwrap().version_path(_ref).unwrap();
-			}
+			},
 		}
 	}
 
@@ -100,7 +97,7 @@ pub async fn media_get(
 			return Err(
 				(StatusCode::NOT_FOUND, format!("File not found: {}", err)).into_response(),
 			)
-		}
+		},
 	};
 
 	let mut buf = [0u8; 64];
@@ -109,13 +106,10 @@ pub async fn media_get(
 		let _type = infer::get(&buf);
 
 		let headers = [
-			(
-				header::CONTENT_TYPE,
-				match _type {
-					Some(_type) => _type.mime_type(),
-					None => "text/plain",
-				},
-			),
+			(header::CONTENT_TYPE, match _type {
+				Some(_type) => _type.mime_type(),
+				None => "text/plain",
+			}),
 			(header::CACHE_CONTROL, "max-age=31536000"), // Makes browser cache for a year
 		];
 
@@ -123,7 +117,7 @@ pub async fn media_get(
 			// // convert the `AsyncRead` into a `Stream`
 			let stream = ReaderStream::new(file);
 			// // convert the `Stream` into an `axum::body::HttpBody`
-			let body = StreamBody::new(stream);
+			let body = Body::from_stream(stream);
 
 			Ok((StatusCode::OK, headers.clone(), body).into_response())
 		};
@@ -131,13 +125,8 @@ pub async fn media_get(
 		if let Some(TypedHeader(range)) = range {
 			let file_size = file.metadata().await.unwrap().len();
 			let byte_bounds = range
-				.iter()
+				.satisfiable_ranges(file_size)
 				.map(|(a, b)| {
-					if let Included(b) = b {
-						if let Unbounded = a {
-							return (file_size - b, file_size - 1);
-						}
-					}
 					(
 						match a {
 							Unbounded => 0,
@@ -173,7 +162,10 @@ pub async fn media_get(
 			file.read_exact(&mut buffer).await.expect("buffer overflow");
 			let mut body = Vec::<u8>::with_capacity(file_size as usize);
 			for (i, byte) in buffer.iter().enumerate() {
-				if byte_bounds.iter().any(|(a, b)| *a <= i as u64 && i as u64 <= *b) {
+				if byte_bounds
+					.iter()
+					.any(|(a, b)| *a <= i as u64 && i as u64 <= *b)
+				{
 					body.push(*byte)
 				}
 			}
@@ -259,7 +251,7 @@ pub async fn media_post(
 	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
-	mut body: BodyStream,
+	body: Body,
 ) -> Result<impl IntoResponse, impl IntoResponse> {
 	if user_claims.user == "public" && !db.read().unwrap().allow_public_post {
 		// body.count().await;
@@ -309,6 +301,7 @@ pub async fn media_post(
 		let mut file = tokio::fs::File::create(path.clone()).await.unwrap();
 
 		let mut size: u64 = 0;
+		let mut body = body.into_data_stream();
 		while let Some(Ok(mut chunk)) = body.next().await {
 			// info!("write chunk {}", chunk.len());
 			size += chunk.len() as u64;

@@ -1,29 +1,30 @@
-use super::version::{VersionReference, VersionString};
-use super::{Media, DB};
-use common::socket::{ResourceMessage, SocketMessage};
-use common::utils::{DbError, LockedAtomic};
-use log::info;
-use serde::{Deserialize, Serialize};
-
 use std::{
 	hash::{Hash, Hasher},
 	time::Instant,
 };
+
+use common::{
+	socket::{ResourceMessage, SocketMessage},
+	utils::{DbError, LockedAtomic},
+};
+use log::info;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+use super::{
+	version::{VersionReference, VersionString},
+	Media, DB,
+};
 
 pub mod convert;
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TaskCriteria(String);
 impl TaskCriteria {
-	pub fn matches(&self, media: &Media) -> bool {
-		media.meta._type.starts_with(&self.0)
-	}
+	pub fn matches(&self, media: &Media) -> bool { media.meta._type.starts_with(&self.0) }
 }
 
-fn is_false(b: &bool) -> bool {
-	!(*b)
-}
+fn is_false(b: &bool) -> bool { !(*b) }
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -64,9 +65,7 @@ impl From<(usize, VersionReference, TaskOneshot)> for Task {
 	}
 }
 impl Hash for Task {
-	fn hash<H: Hasher>(&self, state: &mut H) {
-		self._ref.hash(state);
-	}
+	fn hash<H: Hasher>(&self, state: &mut H) { self._ref.hash(state); }
 }
 
 pub async fn conversion_service(
@@ -96,7 +95,9 @@ pub async fn conversion_service(
 				if let Some(task) = db.task_queue.iter_mut().find(|v| v.started.is_none()) {
 					task.started = Some(Instant::now());
 					let _ref = task._ref.to_owned();
-					handles.spawn(tokio::task::spawn_blocking(move || convert::do_convert(_ref)));
+					handles.spawn(tokio::task::spawn_blocking(move || {
+						convert::do_convert(_ref)
+					}));
 					info!("Spawned task {}", task._ref);
 					spawned = true;
 				} else {
@@ -159,7 +160,7 @@ pub async fn conversion_service(
 									info.time = time.as_secs_f32();
 									info.meta = meta.unwrap_or_default();
 									info.error = err.clone().map(|v| format!("{v:?}"));
-									
+
 									m.versions.insert(task._ref.version, info);
 								}else {
 									// Remove the file, most likely the entry was deleted.

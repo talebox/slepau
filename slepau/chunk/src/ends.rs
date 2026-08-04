@@ -2,21 +2,22 @@ use auth::UserClaims;
 use axum::{
 	extract::{Extension, Path},
 	response::IntoResponse,
-	Json, TypedHeader,
+	Json,
 };
+use axum_client_ip::XRealIp;
+use axum_extra::TypedHeader;
 use common::{
 	socket::{ResourceMessage, ResourceSender},
 	utils::{DbError, LockedAtomic},
 	vreji::log_ip_user_id,
 };
 use headers::ContentType;
+type ClientIp = XRealIp;
 
-use axum_client_ip::InsecureClientIp;
-type ClientIp = InsecureClientIp;
+use std::collections::HashSet;
 
 use hyper::StatusCode;
 use serde::Deserialize;
-use std::collections::HashSet;
 
 use crate::{
 	db::{
@@ -119,22 +120,32 @@ pub async fn page_get_id(
 
 			<p><code>{}</code> doesn't have access to <code>{id}</code></p>
 			<p>Maybe <a href="/login?path=/page/{id}"><button>Login</button></a>?</p>
-			
+
 			<div>
 			"#,
 				user_claims.user
 			),
 			None,
 		);
-		Ok((StatusCode::NOT_FOUND, TypedHeader(ContentType::html()), page))
+		Ok((
+			StatusCode::NOT_FOUND,
+			TypedHeader(ContentType::html()),
+			page,
+		))
 	}
 }
 
-async fn search_(db: LockedAtomic<DB>, user_claims: UserClaims, term: String) -> Result<impl IntoResponse, DbError> {
+async fn search_(
+	db: LockedAtomic<DB>,
+	user_claims: UserClaims,
+	term: String,
+) -> Result<impl IntoResponse, DbError> {
 	let db = db.read().unwrap();
 
 	if term.is_empty() {
-		return Err(DbError::Custom("Search term has to be at least 1 character.".into()));
+		return Err(DbError::Custom(
+			"Search term has to be at least 1 character.".into(),
+		));
 	}
 
 	let regex = regex::Regex::new(format!("(?im){}", term).as_str());
@@ -149,7 +160,11 @@ async fn search_(db: LockedAtomic<DB>, user_claims: UserClaims, term: String) ->
 					chunk.read().unwrap().chunk().value.contains(&term)
 				};
 				if contains {
-					Some(ChunkView::from((chunk, user_claims.user.as_str(), ViewType::Well)))
+					Some(ChunkView::from((
+						chunk,
+						user_claims.user.as_str(),
+						ViewType::Well,
+					)))
 				} else {
 					None
 				}
@@ -195,7 +210,9 @@ pub async fn chunks_put(
 	// Notifies users for which access has changed
 	// They should request an update of their active view that uses chunks
 	// upon this request
-	tx_r.send(ResourceMessage::from(("chunks", users_to_notify))).unwrap();
+	tx_r
+		.send(ResourceMessage::from(("chunks", users_to_notify)))
+		.unwrap();
 	log_ip_user_id("chunk_put", ip.0, &user_claims.user, id.inner().into());
 	// Notifies users which already have access, of the note's new content
 	//
@@ -227,13 +244,18 @@ pub async fn chunks_del(
 	ip: ClientIp,
 	Json(input): Json<HashSet<ChunkId>>,
 ) -> Result<impl IntoResponse, DbError> {
-	let users_to_notify = db.write().unwrap().del_chunk(input.to_owned(), &user_claims.user)?;
+	let users_to_notify = db
+		.write()
+		.unwrap()
+		.del_chunk(input.to_owned(), &user_claims.user)?;
 
 	input.into_iter().for_each(|id| {
 		log_ip_user_id("chunk_del", ip.0, &user_claims.user, id.inner().into());
 	});
 
-	tx_r.send(ResourceMessage::from(("chunks", users_to_notify))).unwrap();
+	tx_r
+		.send(ResourceMessage::from(("chunks", users_to_notify)))
+		.unwrap();
 
 	Ok(())
 }

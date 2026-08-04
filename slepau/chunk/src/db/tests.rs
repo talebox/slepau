@@ -1,14 +1,12 @@
 use std::collections::HashSet;
 
-
 use serde_json::{json, Value};
 
+use super::{dbchunk::DBChunk, GraphView, DB};
 use crate::db::{
 	chunk::Chunk,
 	view::{ChunkId, ChunkView, ViewType},
 };
-
-use super::{dbchunk::DBChunk, GraphView, DB};
 
 #[test]
 fn delete() {

@@ -1,9 +1,11 @@
 use argon2::{
-	password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
 	Argon2,
 };
-
-use common::utils::{DbError, REGEX_PASSWORD, REGEX_PASSWORD_HUMAN, REGEX_USERNAME, REGEX_USERNAME_HUMAN};
+use common::utils::{
+	DbError, REGEX_PASSWORD, REGEX_PASSWORD_HUMAN, REGEX_USERNAME, REGEX_USERNAME_HUMAN,
+};
+use rand_core::OsRng;
 
 use super::{blacklist::BLACKLIST, User};
 
@@ -14,7 +16,8 @@ impl User {
 			return Err(DbError::AuthError);
 		}
 		// PHC string -> PasswordHash.
-		let parsed_hash = PasswordHash::new(&self.pass).expect("Error parsing existing password field");
+		let parsed_hash =
+			PasswordHash::new(&self.pass).expect("Error parsing existing password field");
 
 		// Compare pass hash vs PasswordHash
 		Argon2::default()
@@ -50,7 +53,11 @@ impl User {
 		})
 	}
 
-	pub fn reset_pass(&mut self, old_pass: Option<&str>, pass: &str) -> Result<(), DbError> {
+	pub fn reset_pass(
+		&mut self,
+		old_pass: Option<&str>,
+		pass: &str,
+	) -> Result<(), DbError> {
 		if let Some(old_pass) = old_pass {
 			self.verify_login(old_pass)?;
 		}

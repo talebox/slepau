@@ -1,8 +1,9 @@
-use serde::{Deserialize, Serialize};
 use std::{
 	collections::HashMap,
 	sync::{Arc, RwLock},
 };
+
+use serde::{Deserialize, Serialize};
 
 use super::{
 	site::{Admin, AdminData, Site, SiteId},
@@ -19,7 +20,11 @@ pub struct DBAuthData {
 impl From<&DBAuth> for DBAuthData {
 	fn from(value: &DBAuth) -> Self {
 		Self {
-			sites: value.sites.values().map(|u| u.read().unwrap().to_owned()).collect(),
+			sites: value
+				.sites
+				.values()
+				.map(|u| u.read().unwrap().to_owned())
+				.collect(),
 			admins: value
 				.admins
 				.values()
@@ -76,7 +81,11 @@ impl From<DBAuthData> for DBAuth {
 			.map(|(h, id)| (h, Arc::downgrade(sites.get(&id).unwrap())))
 			.collect();
 
-		Self { sites, admins, hosts }
+		Self {
+			sites,
+			admins,
+			hosts,
+		}
 	}
 }
 impl Serialize for DBAuth {

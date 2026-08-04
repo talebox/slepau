@@ -174,6 +174,4 @@ impl<T: Serialize> From<(&str, HashSet<String>, &T)> for ResourceMessage {
 }
 
 static RESOURCE_ID: AtomicUsize = AtomicUsize::new(0);
-fn resource_id_next() -> usize {
-	RESOURCE_ID.fetch_add(1, Ordering::Relaxed)
-}
+fn resource_id_next() -> usize { RESOURCE_ID.fetch_add(1, Ordering::Relaxed) }

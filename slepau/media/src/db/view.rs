@@ -1,13 +1,10 @@
 /// ChunkView is meant for specific Chunk Data
 /// It turns an Rc<Media> to an a specific View of it.
 /// This will be customizable based on what the UI needs.
-
-
 use common::utils::LockedAtomic;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 use super::Media;
-
 
 // #[derive(Serialize, Debug, Default)]
 // pub struct MediaView {
@@ -36,9 +33,7 @@ use super::Media;
 // }
 
 impl From<LockedAtomic<Media>> for Media {
-	fn from(rc: LockedAtomic<Media>) -> Self {
-		rc.read().unwrap().clone()
-	}
+	fn from(rc: LockedAtomic<Media>) -> Self { rc.read().unwrap().clone() }
 }
 
 /**
@@ -48,14 +43,10 @@ impl From<LockedAtomic<Media>> for Media {
 #[derive(Serialize)]
 pub struct MediaId(super::MediaId);
 impl From<LockedAtomic<Media>> for MediaId {
-	fn from(rc: LockedAtomic<Media>) -> Self {
-		Self::from(&rc)
-	}
+	fn from(rc: LockedAtomic<Media>) -> Self { Self::from(&rc) }
 }
 impl From<&LockedAtomic<Media>> for MediaId {
-	fn from(rc: &LockedAtomic<Media>) -> Self {
-		Self(rc.read().unwrap().id)
-	}
+	fn from(rc: &LockedAtomic<Media>) -> Self { Self(rc.read().unwrap().id) }
 }
 
 pub enum SortType {
@@ -67,19 +58,19 @@ pub enum SortType {
 #[serde(rename_all = "lowercase")]
 pub enum Cursor {
 	Before(super::MediaId),
-	After(super::MediaId)
+	After(super::MediaId),
 }
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct CursorQuery {
-	pub cursor: Option<Cursor>, 
-	pub limit: usize
+	pub cursor: Option<Cursor>,
+	pub limit: usize,
 }
 impl Default for CursorQuery {
 	fn default() -> Self {
 		Self {
 			cursor: None,
-			limit: 10
+			limit: 10,
 		}
 	}
 }
@@ -97,13 +88,9 @@ impl MediaVec {
 }
 
 impl From<Vec<LockedAtomic<Media>>> for MediaVec {
-	fn from(v: Vec<LockedAtomic<Media>>) -> Self {
-		Self(v)
-	}
+	fn from(v: Vec<LockedAtomic<Media>>) -> Self { Self(v) }
 }
 /// Allows turning MediaVec into anything that
 impl<T: From<LockedAtomic<Media>>> From<MediaVec> for Vec<T> {
-	fn from(val: MediaVec) -> Self {
-		val.0.into_iter().map(|v| v.into()).collect()
-	}
+	fn from(val: MediaVec) -> Self { val.0.into_iter().map(|v| v.into()).collect() }
 }

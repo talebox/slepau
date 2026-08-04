@@ -17,34 +17,42 @@ license = "MIT"
 
 [workspace.dependencies]
 common = { path = "common" }
-axum = { version = "0.6.6", features = ["ws", "macros", "headers", "tracing"] }
-axum-macros = "0.3.4"
+axum = { version = "0.8.9", features = ["ws", "macros", "tracing"] }
+axum-extra = { version = "0.12.6", features = ["typed-header"] }
+axum-macros = "0.5.1"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 log = { version = "0.4" }
-env_logger = "0.10"
-tower-http = { version = "0.4.0", features = ["full"] }
-tower = { version = "0.4.13", features = [
+env_logger = "0.11"
+tower-http = { version = "0.7.0", features = ["full"] }
+tower = { version = "0.5.3", features = [
 	"limit",
 	"buffer",
 	'timeout',
 	'load-shed',
 ] }
-tower_governor = "0.0.4"
-hyper = { version = "0.14.20", features = ["full"] }
+tower_governor = "0.8.0"
+hyper = { version = "1", features = ["full"] }
 lazy_static = "1.4.0"
 proquint = { git = "https://github.com/rubend056/proquint-rs", branch="master"}
-rand = "0.8.5"
+rand = "0.9"
 diff = "0.1.13"
-axum-client-ip = "0.4"
+axum-client-ip = "1.3.1"
 sonnerie = { git = "https://github.com/rubend056/sonnerie.git", branch = "master"}
 nb = "1.1.0"
 time = {version = "0.3.36", features = ["local-offset", "macros", "formatting"]}
+regex = "1"
+futures = "0.3"
+futures-util = "0.3"
+chrono = "0.4"
+pasetors = "0.8"
+base64 = "0.23"
+samn-common = { path = "samn-common", features = ["std"] }
 
 [profile.release]
-# Link time optimizations
-lto = true
-# Add full debug info (to debug why samn is going into infinite loop)
-# Generally doesn't impact runtime, just binary size.
-debug = true
+# Thin LTO: most of the benefit of full LTO, parallelized and much faster.
+lto = "thin"
+# Keep line tables for backtraces (was full debug info, which made
+# builds slow and binaries huge).
+debug = "line-tables-only"

@@ -1,27 +1,23 @@
 // main.rs
 
+use std::{collections::HashMap, env, sync::Arc, time::Duration};
+
 use client::accept_client_connections;
-use common::proquint::Proquint;
-use common::utils::{log_env, wait_terminate};
+use common::{
+	proquint::Proquint,
+	utils::{log_env, wait_terminate},
+};
 use device::{accept_device_connections, run_device_client};
 use env_logger::Env;
 use lazy_static::lazy_static;
 use log::{error, info};
 use server::spawn_server;
-
-use std::collections::HashMap;
-use std::env;
-use std::sync::Arc;
-use std::time::Duration;
-
-use tokio::sync::RwLock;
-use tokio::time::sleep;
+use tokio::{sync::RwLock, time::sleep};
 
 type DeviceId = Proquint<u16>;
 type SessionId = Proquint<u32>;
 type DeviceConnection = Arc<RwLock<tokio::net::TcpStream>>;
 type Result<T> = std::result::Result<T, error::Error>;
-
 
 lazy_static! {
 	static ref DEVICE_CONNECTIONS: Arc<RwLock<HashMap<DeviceId, DeviceConnection>>> =
@@ -32,12 +28,10 @@ lazy_static! {
 		env::var("LOCAL_ADDR").unwrap_or_else(|_| "127.0.0.1:80".into());
 }
 
-
 mod client;
 mod device;
 mod error;
 mod server;
-
 
 /// WARNING we need to change this later
 fn get_device_id() -> DeviceId {
@@ -47,7 +41,6 @@ fn get_device_id() -> DeviceId {
 		.unwrap_or_default()
 }
 
-
 #[tokio::main]
 async fn main() -> Result<()> {
 	// LASNA_MODE can be:
@@ -55,7 +48,6 @@ async fn main() -> Result<()> {
 	// <domain> or <ip> (something that includes a '.')
 	// any other random string like 'none' which won't do anything
 	let lasna_mode = env::var("LASNA_MODE").unwrap_or("none".into());
-
 
 	let env = Env::default()
 		.filter_or("LOG_LEVEL", "info")
@@ -76,7 +68,6 @@ async fn main() -> Result<()> {
 	);
 
 	let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
-
 
 	if lasna_mode == "server" {
 		// Spawn the device/client connection handlers

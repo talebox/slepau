@@ -1,25 +1,16 @@
-/// 
-/// Handles client connections from server <-> device.
-///
-
-use common::proquint::Proquint;
-
-use log::{error, trace};
-use tokio::select;
-use tokio::time::timeout;
-
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+///
+/// Handles client connections from server <-> device.
+///
+use common::proquint::Proquint;
+use log::{error, trace};
+use tokio::{io::AsyncWriteExt, net::TcpListener, select, sync::oneshot, time::timeout};
 
 type DeviceId = Proquint<u16>;
 
-use crate::error::Error;
-use crate::{SessionId, DEVICE_CONNECTIONS, PENDING_CONNECTIONS};
+use crate::{error::Error, SessionId, DEVICE_CONNECTIONS, PENDING_CONNECTIONS};
 type Result<T> = std::result::Result<T, Error>;
-
 
 // Accept client connections as raw TCP streams
 pub async fn accept_client_connections(
@@ -104,10 +95,10 @@ async fn handle_client_connection(mut client_conn: tokio::net::TcpStream) -> Res
 				trace!(
 					"Session {session_id} success: Sent {from_a} bytes; Received {from_b} bytes."
 				)
-			}
+			},
 			Err(err) => {
 				error!("Session {session_id} I/O error: {err}")
-			}
+			},
 		}
 	} else {
 		// Device not connected; send HTTP 503 response

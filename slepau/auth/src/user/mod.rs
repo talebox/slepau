@@ -25,7 +25,7 @@ pub struct UserView {
 pub struct UserSet {
 	pub active: Option<bool>,
 	pub claims: Option<BTreeMap<String, Value>>,
-	pub pass: Option<String>
+	pub pass: Option<String>,
 }
 
 impl From<&User> for UserView {

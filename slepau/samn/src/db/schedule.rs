@@ -10,7 +10,6 @@ use time::OffsetDateTime;
 
 use super::DB;
 
-
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventTime {
 	/// 0-59
@@ -55,11 +54,11 @@ impl FromStr for EventTime {
 				match i {
 					0 => {
 						hour = v.parse()?;
-					}
+					},
 					1 => {
 						minute = v.parse()?;
-					}
-					_ => {}
+					},
+					_ => {},
 				}
 			}
 		} else {
@@ -73,7 +72,6 @@ impl FromStr for EventTime {
 		Ok(Self::new_hr_min(hour, minute))
 	}
 }
-
 
 impl EventTime {
 	pub fn new(
@@ -188,9 +186,10 @@ impl From<&str> for Schedule {
 
 		// WARNING, this HAS to be changed later after an update to sensors for Command SetLimbType
 		fn command_from_str(limb_id: Option<u8>, s: &str) -> Option<Command> {
-			use self::Actuator::Light;
 			use Command::SetLimb;
 			use LimbType::Actuator;
+
+			use self::Actuator::Light;
 			let limb_id = limb_id.unwrap_or(1);
 			match s {
 				"light_on" => Some(SetLimb(Limb(limb_id, Actuator(Light(true))))),
@@ -245,10 +244,7 @@ impl DB {
 mod tests {
 	use common::proquint::Proquint;
 	use samn_common::node::{Actuator, Limb, LimbType};
-	use time::{
-		macros::{datetime, offset},
-		util::local_offset::Soundness,
-	};
+	use time::macros::{datetime, offset};
 
 	use super::*;
 
@@ -283,7 +279,6 @@ mod tests {
 	}
 	#[test]
 	fn get_local_time() {
-		unsafe { time::util::local_offset::set_soundness(Soundness::Unsound) };
 		time::OffsetDateTime::now_local().unwrap();
 		// assert!();
 	}

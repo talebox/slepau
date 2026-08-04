@@ -1,3 +1,9 @@
+use core::str;
+use std::{
+	fmt::Debug,
+	time::{Duration, Instant, SystemTime},
+};
+
 use chrono::Local;
 use common::{
 	proquint::Proquint,
@@ -5,7 +11,6 @@ use common::{
 	socket::{ResourceMessage, SocketMessage},
 	utils::LockedAtomic,
 };
-use core::str;
 use embedded_hal::digital::InputPin;
 use linux_embedded_hal::{CdevPin, SpidevDevice};
 use samn_common::{
@@ -14,10 +19,6 @@ use samn_common::{
 	radio::*,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-	fmt::Debug,
-	time::{Duration, Instant, SystemTime},
-};
 use tokio::{
 	sync::{broadcast, mpsc, oneshot, watch},
 	time::timeout,
@@ -66,7 +67,6 @@ pub async fn radio_service(
 	let mut last_calibration = Instant::now();
 	println!("Receiving...");
 
-
 	let send_commands_changed = |db: &db::DB| {
 		tx_resource
 			.send(SocketMessage::from(("commands", &db.commands())).into())
@@ -76,20 +76,12 @@ pub async fn radio_service(
 	// Amount of times checkpoint info log will be printed
 	let mut cc1101_checkpoint_n = 30;
 
-
 	// Spawn the scheduler
 	{
 		let mut shutdown_rx = shutdown_rx.clone();
 		let db = db.clone();
 
-
 		tokio::spawn(async move {
-			// Allow calls to now_local
-			unsafe {
-				time::util::local_offset::set_soundness(
-					time::util::local_offset::Soundness::Unsound,
-				)
-			};
 			let mut interval = tokio::time::interval(Duration::from_secs(60));
 			interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 			// interval.tick().await; // Let first instant tick happen
@@ -131,7 +123,6 @@ pub async fn radio_service(
 			}
 		});
 	}
-
 
 	loop {
 		let mut pin_awake = false;
@@ -187,7 +178,7 @@ pub async fn radio_service(
 						// 	rx_start - rx_end,
 						// 	Instant::now() - tx_start
 						// );
-					}
+					},
 					(
 						Message::Message(MessageData::Response {
 							id: id_command,
@@ -245,7 +236,7 @@ pub async fn radio_service(
 								// 	.limbs_cache
 								// 	.entry(id_node_db)
 								// 	.and_modify(|(_info, _)| *_info = Some(info.clone()));
-							}
+							},
 							Response::Limbs(limbs) => {
 								let limbs = limbs.iter().flatten().cloned().collect::<Vec<_>>();
 								log_limbs(id_node_db, &limbs);
@@ -254,7 +245,7 @@ pub async fn radio_service(
 									.limbs_cache
 									.entry(id_node_db)
 									.and_modify(|_limbs| *_limbs = limbs);
-							}
+							},
 							Response::Heartbeat(seconds) => {
 								db.write()
 									.unwrap()
@@ -264,8 +255,8 @@ pub async fn radio_service(
 										*seconds_ = *seconds;
 									})
 									.or_insert((Instant::now(), get_nanos(), *seconds, None));
-							}
-							_ => {}
+							},
+							_ => {},
 						}
 						// Call back anything that needed this command
 						if let Some(callback) =
@@ -287,13 +278,13 @@ pub async fn radio_service(
 								*last = get_nanos();
 							})
 							.or_insert((Instant::now(), get_nanos(), 0, None));
-					}
+					},
 					(Message::DebugMessage(_, message), _, _) => {
 						if let Ok(string) = str::from_utf8(&message) {
 							println!("Decoded message: '{string}'");
 						}
-					}
-					_ => {}
+					},
+					_ => {},
 				}
 				println!(
 					"{} Payload len {}, pin {}, addr {:?}, {:?}",
@@ -362,7 +353,6 @@ pub async fn radio_service(
 	println!("radios shut down.");
 }
 
-
 async fn receive_any<E0: Debug, R0: Radio<E0>, E1: Debug, R1: Radio<E1>>(
 	nrf24: &mut R0,
 	cc1101: &mut R1,
@@ -394,20 +384,19 @@ async fn receive_any<E0: Debug, R0: Radio<E0>, E1: Debug, R1: Radio<E1>>(
 				} else {
 					Ok((payload, is_nrf))
 				}
-			}
+			},
 			Err(e) => Err(e),
 		},
 		Err(delay) => {
 			log::error!("Receiving took too long {:?}", delay);
 			nb::Result::Err(nb::Error::WouldBlock)
-		}
+		},
 	}
 }
 
 async fn transmit<E: Debug, R: Radio<E>>(radio: &mut R, payload: &Payload) -> bool {
 	// let spin_sleeper = spin_sleep::SpinSleeper::new(100_000)
 	// .with_spin_strategy(spin_sleep::SpinStrategy::SpinLoopHint);
-
 
 	radio
 		.transmit_start(payload, &mut linux_embedded_hal::Delay)
@@ -427,18 +416,18 @@ async fn transmit<E: Debug, R: Radio<E>>(radio: &mut R, payload: &Payload) -> bo
 		match radio.transmit_poll() {
 			nb::Result::Ok(v) => {
 				return v;
-			}
+			},
 			nb::Result::Err(e) => {
 				match e {
 					nb::Error::Other(e) => {
 						log::error!("{:?}", e);
 						return false;
-					}
+					},
 					nb::Error::WouldBlock => {
 						// Keep polling
-					}
+					},
 				}
-			}
+			},
 		}
 	}
 }
@@ -488,7 +477,7 @@ async fn transmit_any<E0: Debug, R0: Radio<E0>, E1: Debug, R1: Radio<E1>>(
 					message
 				);
 				break; // Don't keep retransmitting, we didn't timeout
-			}
+			},
 			Err(_) => {
 				// We've now failed to transmit...
 				// Let's try to go to idle, flush fifos and go back to rx.
@@ -504,27 +493,28 @@ async fn transmit_any<E0: Debug, R0: Radio<E0>, E1: Debug, R1: Radio<E1>>(
 						cc1101.flush_rx().unwrap();
 						cc1101.to_rx_async().await.unwrap();
 					}
-				}).await {
+				})
+				.await
+				{
 					Ok(_) => {
 						log::error!(
 							"Sending with {} took too long {:?}, flushed fifos & switched to rx just in case",
 							if is_nrf { "nrf24" } else { "cc1101" },
 							timeout_duration
 						);
-					}
+					},
 					Err(_) => {
 						log::error!(
 							"CRITICAL, sending with {} took too long {:?}, and resetting back to a normal state also took too long :\\, don't know what else to do.",
 							if is_nrf { "nrf24" } else { "cc1101" },
 							timeout_duration
 						);
-					}
+					},
 				}
-			}
+			},
 		};
 	}
 }
-
 
 async fn poll_pin(pin: &mut CdevPin, state: bool) {
 	loop {

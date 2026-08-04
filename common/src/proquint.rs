@@ -1,5 +1,5 @@
 pub use proquint::{QuintError, Quintable};
-use rand::{distributions::Standard, prelude::Distribution};
+use rand::{distr::StandardUniform, prelude::Distribution};
 use serde::{de::Visitor, Deserialize, Serialize};
 
 /// Gets serialized/deserialized to/from a proquint -> `lusab_lomad`
@@ -7,15 +7,11 @@ use serde::{de::Visitor, Deserialize, Serialize};
 #[repr(transparent)]
 pub struct Proquint<T>(T);
 impl<T: Copy> Proquint<T> {
-	pub fn inner(&self) -> T {
-		self.0
-	}
+	pub fn inner(&self) -> T { self.0 }
 }
 impl<T> Deref for Proquint<T> {
 	type Target = T;
-	fn deref(&self) -> &Self::Target {
-		&self.0
-	}
+	fn deref(&self) -> &Self::Target { &self.0 }
 }
 impl<T: Quintable> Serialize for Proquint<T> {
 	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -26,17 +22,11 @@ impl<T: Quintable> Serialize for Proquint<T> {
 	}
 }
 impl<T: Quintable> Proquint<T> {
-	pub fn from_quint(v: &str) -> Result<Self, QuintError> {
-		Ok(Self(T::from_quint(v)?))
-	}
-	pub fn to_quint(&self) -> String {
-		self.0.to_quint()
-	}
+	pub fn from_quint(v: &str) -> Result<Self, QuintError> { Ok(Self(T::from_quint(v)?)) }
+	pub fn to_quint(&self) -> String { self.0.to_quint() }
 }
 impl<T: Quintable> From<T> for Proquint<T> {
-	fn from(value: T) -> Self {
-		Self(value)
-	}
+	fn from(value: T) -> Self { Self(value) }
 }
 impl<T: Quintable + FromStr> FromStr for Proquint<T> {
 	type Err = QuintError;
@@ -52,11 +42,9 @@ impl<T: Quintable + FromStr> FromStr for Proquint<T> {
 
 impl<T> Default for Proquint<T>
 where
-	Standard: Distribution<T>,
+	StandardUniform: Distribution<T>,
 {
-	fn default() -> Self {
-		Self(rand::random())
-	}
+	fn default() -> Self { Self(rand::random()) }
 }
 
 use std::{fmt::Display, marker::PhantomData, ops::Deref, str::FromStr};

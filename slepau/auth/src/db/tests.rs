@@ -1,7 +1,5 @@
-use rand::distributions::{Alphanumeric, DistString};
+use rand::distr::{Alphanumeric, SampleString};
 use serde_json::json;
-
-
 
 use super::{stats::DBAuthStats, *};
 
@@ -28,14 +26,30 @@ fn users() {
 		db.new_user(":nana", "1234", site_id).is_err(),
 		"Username characters invalid, no special"
 	);
-	assert!(db.new_user("assphalt", "1234", site_id).is_err(), "No bad words");
-	assert!(db.new_user("tits_44", "1234", site_id).is_err(), "No bad words");
-
-	assert!(db.new_user("na", "1234", site_id).is_err(), "Username >= 3 in size");
-	assert!(db.new_user("nan", "12", site_id).is_err(), "Password >= 6 in size");
 	assert!(
-		db.new_user("nan", &Alphanumeric.sample_string(&mut rand::thread_rng(), 70), site_id)
-			.is_err(),
+		db.new_user("assphalt", "1234", site_id).is_err(),
+		"No bad words"
+	);
+	assert!(
+		db.new_user("tits_44", "1234", site_id).is_err(),
+		"No bad words"
+	);
+
+	assert!(
+		db.new_user("na", "1234", site_id).is_err(),
+		"Username >= 3 in size"
+	);
+	assert!(
+		db.new_user("nan", "12", site_id).is_err(),
+		"Password >= 6 in size"
+	);
+	assert!(
+		db.new_user(
+			"nan",
+			&Alphanumeric.sample_string(&mut rand::rng(), 70),
+			site_id
+		)
+		.is_err(),
 		"Password <= 64 in size"
 	);
 	assert!(db.new_user("nina", "nina's pass", site_id).is_ok());
@@ -49,7 +63,10 @@ fn users() {
 		"User nana doesn't exist"
 	);
 
-	assert!(db.login("nina", "nina's pass", Some(site_id)).is_ok(), "Login success");
+	assert!(
+		db.login("nina", "nina's pass", Some(site_id)).is_ok(),
+		"Login success"
+	);
 }
 
 #[test]
@@ -61,15 +78,12 @@ fn visibility() {
 	let site_id = db.new_site("john123").unwrap();
 	db.new_user("nico", "nicopass", site_id).unwrap();
 
-	assert_eq!(
-		DBAuthStats::from(&db),
-		DBAuthStats {
-			sites: 1,
-			hosts: 0,
-			admins: 2,
-			users: 1,
-		}
-	);
+	assert_eq!(DBAuthStats::from(&db), DBAuthStats {
+		sites: 1,
+		hosts: 0,
+		admins: 2,
+		users: 1,
+	});
 }
 
 #[test]

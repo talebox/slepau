@@ -88,7 +88,9 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					id: db_chunk.chunk().id,
 
 					props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
-					props_dynamic: Some(Value::Object(Map::from_iter(db_chunk.props_dynamic(&user.into())))),
+					props_dynamic: Some(Value::Object(Map::from_iter(
+						db_chunk.props_dynamic(&user.into()),
+					))),
 
 					value: Some(value_short(&db_chunk)),
 
@@ -99,9 +101,13 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					parents: Some(db_chunk.parents(Some(&user.into())).len()),
 					children: Some(db_chunk.children(Some(&user.into())).len()),
 
-					access: db_chunk
-						.highest_access(user)
-						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
+					access: db_chunk.highest_access(user).and_then(|a| {
+						if a == Access::Owner {
+							None
+						} else {
+							Some(a)
+						}
+					}),
 					// ..Default::default()
 				},
 				ViewType::Graph => Self {
@@ -109,7 +115,9 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					created: Some(db_chunk.chunk().created),
 
 					props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
-					props_dynamic: Some(Value::Object(Map::from_iter(db_chunk.props_dynamic(&user.into())))),
+					props_dynamic: Some(Value::Object(Map::from_iter(
+						db_chunk.props_dynamic(&user.into()),
+					))),
 
 					parents: Some(db_chunk.parents(Some(&user.into())).len()),
 					children: Some(db_chunk.children(Some(&user.into())).len()),
@@ -124,15 +132,21 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					value: Some(value_short(&db_chunk)),
 
 					// children: db_chunk.children(Some(&user.into())).len(),
-					access: db_chunk
-						.highest_access(user)
-						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
+					access: db_chunk.highest_access(user).and_then(|a| {
+						if a == Access::Owner {
+							None
+						} else {
+							Some(a)
+						}
+					}),
 					..Default::default()
 				},
 				ViewType::Edit => Self {
 					id: db_chunk.chunk().id,
 					props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
-					props_dynamic: Some(Value::Object(Map::from_iter(db_chunk.props_dynamic(&user.into())))),
+					props_dynamic: Some(Value::Object(Map::from_iter(
+						db_chunk.props_dynamic(&user.into()),
+					))),
 					// value: Some(db_chunk.chunk().value.clone()),
 					owner: Some(db_chunk.chunk().owner.clone()),
 					parents: Some(db_chunk.parents(Some(&user.into())).len()),
@@ -166,14 +180,10 @@ impl From<(LockedAtomic<DBChunk>, &str)> for ChunkView {
 #[derive(Serialize)]
 pub struct ChunkId(chunk::ChunkId);
 impl From<LockedAtomic<DBChunk>> for ChunkId {
-	fn from(rc: LockedAtomic<DBChunk>) -> Self {
-		Self::from(&rc)
-	}
+	fn from(rc: LockedAtomic<DBChunk>) -> Self { Self::from(&rc) }
 }
 impl From<&LockedAtomic<DBChunk>> for ChunkId {
-	fn from(rc: &LockedAtomic<DBChunk>) -> Self {
-		Self(rc.read().unwrap().chunk().id)
-	}
+	fn from(rc: &LockedAtomic<DBChunk>) -> Self { Self(rc.read().unwrap().chunk().id) }
 }
 /**
  * ChunkValue
@@ -182,9 +192,7 @@ impl From<&LockedAtomic<DBChunk>> for ChunkId {
 #[derive(Serialize)]
 pub struct ChunkValue(String);
 impl From<LockedAtomic<DBChunk>> for ChunkValue {
-	fn from(rc: LockedAtomic<DBChunk>) -> Self {
-		Self::from(&rc)
-	}
+	fn from(rc: LockedAtomic<DBChunk>) -> Self { Self::from(&rc) }
 }
 impl From<&LockedAtomic<DBChunk>> for ChunkValue {
 	fn from(rc: &LockedAtomic<DBChunk>) -> Self {
@@ -203,18 +211,18 @@ impl ChunkVec {
 			-(match &t {
 				SortType::Created => v.read().unwrap().chunk().created,
 				SortType::Modified => v.read().unwrap().chunk().modified,
-				SortType::ModifiedDynamic(ua) => v.write().unwrap().get_prop_dynamic("modified", ua).unwrap_or_default(),
+				SortType::ModifiedDynamic(ua) => v
+					.write()
+					.unwrap()
+					.get_prop_dynamic("modified", ua)
+					.unwrap_or_default(),
 			} as i64)
 		})
 	}
 }
 impl From<Vec<LockedAtomic<DBChunk>>> for ChunkVec {
-	fn from(v: Vec<LockedAtomic<DBChunk>>) -> Self {
-		Self(v)
-	}
+	fn from(v: Vec<LockedAtomic<DBChunk>>) -> Self { Self(v) }
 }
 impl<T: From<LockedAtomic<DBChunk>>> From<ChunkVec> for Vec<T> {
-	fn from(val: ChunkVec) -> Self {
-		val.0.into_iter().map(|v| v.into()).collect()
-	}
+	fn from(val: ChunkVec) -> Self { val.0.into_iter().map(|v| v.into()).collect() }
 }

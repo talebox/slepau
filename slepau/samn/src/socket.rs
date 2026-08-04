@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, net::SocketAddr, sync::RwLock, time::Duration};
 
+use auth::UserClaims;
 use axum::{
 	extract::{
 		ws::{Message, WebSocket, WebSocketUpgrade},
@@ -8,7 +9,6 @@ use axum::{
 	response::Response,
 	Extension,
 };
-
 use common::{
 	proquint::Proquint,
 	socket::{MessageType, ResourceMessage, ResourceSender, SocketMessage},
@@ -19,8 +19,6 @@ use log::{error, info};
 use samn_common::node::{LimbId, NodeId};
 use serde_json::json;
 use tokio::{sync::watch, time};
-
-use auth::UserClaims;
 
 use crate::{
 	db::{NodeUiData, DB},
@@ -82,14 +80,14 @@ async fn handle_socket(
 						if v._type.is_none() {
 							v._type = Some(MessageType::Ok)
 						}
-					}
+					},
 					None => {
 						if v._type == Some(MessageType::Ok) {
 							v._type = None;
 						};
-					}
+					},
 				}
-				let result = Some(Message::Text(serde_json::to_string(&v).unwrap()));
+				let result = Some(Message::Text(serde_json::to_string(&v).unwrap().into()));
 
 				let query_end_time = std::time::Instant::now();
 				info!(
@@ -129,7 +127,7 @@ async fn handle_socket(
 					raw = db.schedule_raw.clone();
 					parsed = db.schedule.clone();
 				}
-				return reply((&json!({"raw": raw, "parsed": parsed})).into())
+				return reply((&json!({"raw": raw, "parsed": parsed})).into());
 			} else if piece == Some("views") {
 				if let Some(piece) = res.pop_front() {
 					if piece == "nodes" {
@@ -236,7 +234,7 @@ async fn handle_socket(
 				if let Ok(m) = m {
 					if let Ok(ms) = handle_resource(m){
 						for m in ms {
-							tx_socket.feed(Message::Text(m)).await.unwrap();
+							tx_socket.feed(Message::Text(m.into())).await.unwrap();
 						}
 						if let Err(err) = tx_socket.flush().await {
 								info!("Got {err:?} while sending to {address}, assuming client disconnected");
@@ -258,7 +256,7 @@ async fn handle_socket(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
-				tx_socket.send(Message::Ping(vec![50u8])).await.unwrap();
+				tx_socket.send(Message::Ping(vec![50u8].into())).await.unwrap();
 				continue;
 			}
 		}

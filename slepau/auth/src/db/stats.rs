@@ -16,7 +16,10 @@ impl From<&DBAuth> for DBAuthStats {
 			sites: value.sites.len(),
 			hosts: value.hosts.len(),
 			admins: value.admins.len(),
-			users: value.sites.values().fold(0, |a, s| a + s.read().unwrap().users.len()),
+			users: value
+				.sites
+				.values()
+				.fold(0, |a, s| a + s.read().unwrap().users.len()),
 		}
 	}
 }

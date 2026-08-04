@@ -7,7 +7,7 @@
     "start": "parcel serve --host 0.0.0.0 --port 4005",
     "watch": "parcel watch --public-url /web",
     "build": "parcel build --public-url /web --no-source-maps",
-    "test": "node --test"
+    "test": "node --test \"common/**/*.test.js\""
   },
   "devDependencies": {
     "@fullhuman/postcss-purgecss": "^5.0.0",

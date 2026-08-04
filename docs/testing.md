@@ -21,11 +21,15 @@ config, auth cookies). No test frameworks beyond what's built in:
 nu -c 'source scripts/source.nu; test common'     # cargo test -p common
 nu -c 'source scripts/source.nu; test chunk'      # cargo test -p chunk
 
-# Web — from web/, zero setup
-yarn test                                          # node --test
+# Web — from web/, zero setup (unit tests only, see below for e2e)
+yarn test                                          # node --test "common/**/*.test.js"
 
 # Regenerate the cross-language diff fixtures after changing diff_calc
 nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_fixtures'
+
+# End-to-end: builds + spawns auth/chunk/nginx on test ports (all state
+# under .tmp/e2e), runs web/e2e/*.test.js, tears everything down
+nu -c 'source scripts/source.nu; test_e2e'            # add --release to test release builds
 ```
 
 ## Layers & status
@@ -38,7 +42,7 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
 | Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect backoff, brotli, store updates) with a `FakeWebSocket` | `web/common/stores/socket.test.js` | ✅ 12 tests |
-| End-to-end | nu harness: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `scripts/test_e2e.nu` (planned) | ⏳ |
+| End-to-end | `scripts/e2e.nu`: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/*.test.js` | ✅ 5 tests |
 
 ## Conventions
 
@@ -76,6 +80,29 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 - TS must be erasable-syntax-only (no enums/namespaces); import types with
   `import type`.
 
+### E2E (`web/e2e/`)
+
+- Driven by `test_e2e` (`scripts/e2e.nu`): builds auth/chunk/gen_key, wipes
+  `.tmp/e2e`, generates throwaway PASETO keys, spawns the services on ports
+  4121/4122 with temp DB paths, starts a minimal nginx on 8123 (reusing the
+  real `sites/slepau.part` + `sites/stream.part`), waits for health, runs
+  `node --test web/e2e/*.test.js`, and always tears down. Leftovers from an
+  interrupted run are swept by port (`fuser -k`) on the next run.
+- Hostname is `chunk.localhost` — `*.localhost` resolves to loopback with no
+  `/etc/hosts` dependency; nginx listens on IPv4+IPv6.
+- The cookie jar enforces `Domain` manually because Node's fetch doesn't —
+  a leak there would hide real cookie-scoping bugs.
+- First `register` on the fresh auth DB bootstraps the super admin +
+  Default site; admins log in via `/login?admin=true`, site users via
+  `/login`.
+- Unauthenticated or bad-cookie requests are **downgraded to `public`**, not
+  rejected (public notes are readable without login) — assert identity
+  (`user` resource), not connection failure.
+- Both services rate-limit per IP (burst 5, 2/s). Auth calls are paced
+  400ms; chunk HTTP calls (upgrades + PUTs) need a refill pause mid-flow.
+- Close every `WebSocket` in tests (`t.after`) — an orphaned open socket
+  keeps Node's event loop alive and hangs the runner.
+
 ### Wire contracts
 
 - The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` in
@@ -90,7 +117,9 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 ## Known gaps (deliberate)
 
 - No DOM/Svelte component tests (would need jsdom or a browser).
-- No real-browser E2E (Playwright-class); the planned harness drives the
-  real nginx + services with a headless client instead.
+- No real-browser E2E (Playwright-class); the harness drives the real
+  nginx + services with a headless client instead.
 - `cargo test` runs the debug profile; serde paths that differ in release
-  are only covered if you also run `cargo test --release`.
+  are only covered by also running `cargo test --release` or
+  `test_e2e --release`.
+- E2E covers auth+chunk only; media/samn/zarci aren't exercised end-to-end.

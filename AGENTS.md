@@ -91,6 +91,7 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common'
 nu -c 'source scripts/source.nu; test common'        # cargo test -p common
 nu -c 'source scripts/source.nu; check'              # cargo check (workspace)
 nu -c 'source scripts/source.nu; run_chunk'          # run_* / bench also work
+nu -c 'source scripts/source.nu; test_e2e'           # full-stack e2e (see docs/testing.md)
 ```
 
 ```sh

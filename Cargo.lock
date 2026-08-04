@@ -758,9 +758,11 @@ version = "0.7.0"
 dependencies = [
  "axum",
  "base64 0.23.0",
+ "brotli",
  "chrono",
  "diff",
  "env_logger",
+ "futures",
  "hyper 1.11.0",
  "lazy_static",
  "log",

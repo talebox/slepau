@@ -45,6 +45,7 @@ time = {version = "0.3.36", features = ["local-offset", "macros", "formatting"]}
 regex = "1"
 futures = "0.3"
 futures-util = "0.3"
+brotli = "8"
 chrono = "0.4"
 pasetors = "0.8"
 base64 = "0.23"

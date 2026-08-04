@@ -1,5 +1,5 @@
-import { fetchE } from "../utils/network"
-import { batch_upload } from "../utils/utils"
+import { fetchE, post_progress } from "../utils/network"
+import { batch_upload, bytes_to_pretty } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
 
@@ -17,23 +17,25 @@ const media = {
 	post_many: (v_array) =>
 		setStatus(batch_upload(
 			v_array,
-			(v: any) =>
-				fetchE("/media/media", { method: "POST", body: v })
-					.then((v) => v.json())
-					.catch((err) => setStatus(Promise.reject(err.toString()))),
-			({ result, done, left }) => {
-				let value = `Uploaded ${done} of ${done + left}.`
+			(v: any, on_progress: any) => post_progress("/media/media", v, on_progress),
+			({ done, left, failed = 0, progress }: any) => {
+				let value = `Uploaded ${done} of ${done + left + failed}.`
+				if (progress)
+					value += ` Current: ${bytes_to_pretty(progress.loaded)} of ${bytes_to_pretty(progress.total)}.`
+				if (failed) value += ` ${failed} failed.`
 				notification_id = notifications.add({
 					id: notification_id,
 					value,
 					timeout: 0,
 				})
 			},
-			(results: any[]) => {
+			(results: any[], failed: any[] = []) => {
 				notifications.add({
 					id: notification_id,
 					timeout: 10000,
-					value: `Uploaded ${results.length} items successfully!`,
+					value: failed.length
+						? `Uploaded ${results.length} item(s), ${failed.length} failed.`
+						: `Uploaded ${results.length} items successfully!`,
 				})
 				notification_id = undefined
 			}

@@ -267,7 +267,7 @@ export async function batch_upload(
 	if (!Array.isArray(files)) return
 	let store = UPLOADS[key]
 	if (!store) {
-		store = UPLOADS[key] = { queue: [], done: [] }
+		store = UPLOADS[key] = { queue: [], done: [], failed: [] }
 		store.queue.push(...files)
 	} else {
 		// If you found a store, someone else is using it, just add to the pile and return
@@ -276,23 +276,39 @@ export async function batch_upload(
 	}
 
 	status_callback({
-		undefined,
+		result: undefined,
 		done: store.done.length,
 		left: store.queue.length,
 	})
 	while (store.queue.length) {
+		const file = store.queue.splice(0, 1)[0]
 		try {
-			const file = store.queue.splice(0, 1)[0]
-			let result = await upload_callback(file)
+			// upload_callback may report per-file progress via the second argument
+			let result = await upload_callback(file, (loaded, total) =>
+				status_callback({
+					result: undefined,
+					done: store.done.length,
+					left: store.queue.length,
+					progress: { loaded, total },
+				})
+			)
 			store.done.push(result)
 			status_callback({
 				result,
 				done: store.done.length,
 				left: store.queue.length,
 			})
-		} catch { }
+		} catch (err) {
+			store.failed.push(err?.toString?.() ?? "Unknown error")
+			status_callback({
+				result: undefined,
+				done: store.done.length,
+				left: store.queue.length,
+				failed: store.failed.length,
+			})
+		}
 	}
-	done_callback(store.done)
+	done_callback(store.done, store.failed)
 	delete UPLOADS[key]
 	return store.done
 }

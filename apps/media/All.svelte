@@ -1,69 +1,56 @@
 <script>
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
-	import { actions, db, editing_id$ } from "./store";
+	import { actions, db, editing_id$, search$ } from "./store";
 	import { flip } from "svelte/animate";
 	import Media from "./Media.svelte";
 	import Loading from "@comps/Loading.svelte";
+	import { debounce } from "@utils/timeout";
 
 	let medias = [],
-		medias_done = { before: false, after: false };
+		done_after = false,
+		loaded_once = false;
 	let incoming = db.subscribeTo("views/all/paged", {
 		request_on: "subscription",
 	});
 
 	$: {
 		if ($incoming) {
-			console.log($incoming);
 			const {
 				query: { cursor, limit },
 			} = $incoming;
-			if (cursor) {
-				const { before, after } = cursor;
-				let id = before ?? after;
-				let i = id ? medias.findIndex((v) => v.id === id) : -1;
+			if (cursor?.after) {
+				let i = medias.findIndex((v) => v.id === cursor.after);
 				if (i >= 0) {
-					if (before) {
-						medias.splice(i - limit, limit, ...$incoming.data);
-						if ($incoming.data.length < limit) {
-							medias_done.before = true;
-						}
-					} else {
-						medias.splice(i, limit, ...$incoming.data);
-						if ($incoming.data.length < limit) {
-							medias_done.after = true;
-						}
-					}
+					medias.splice(i, limit, ...$incoming.data);
+					if ($incoming.data.length < limit) done_after = true;
 					medias = medias;
 				}
 			} else {
-				medias_done = { before: false, after: false };
-				medias_done.before = true;
+				loaded_once = true;
+				done_after = $incoming.data.length < limit;
 				medias = $incoming.data;
-				if ($incoming.data.length < limit) {
-					medias_done.after = true;
-				}
 			}
 		}
 	}
-	$: console.log(medias);
 
 	let selected;
 
 	function add_media() {
-		if (!this.files.length) {
-			console.log("no files selected");
-			return;
-		}
 		const files = Array.from(this.files);
+		// Reset so picking the same file(s) again re-fires `change`
+		this.value = "";
+		if (!files.length) return;
 		actions.media.post_many(files);
 	}
-	$: console.log(selected);
 
 	let file_input;
 	function on_add() {
 		file_input?.click();
 	}
 	function on_remove() {
+		if (!selected?.length) return;
+		if (!confirm(`Remove ${selected.length} item(s)? This cannot be undone.`))
+			return;
 		actions.media.remove_many(selected);
 		selected = undefined;
 	}
@@ -80,24 +67,21 @@
 		}
 	}
 
-	let fetching_after, fetching_before;
+	let fetching_after;
 	function on_scroll() {
+		if (done_after || fetching_after || !medias.length) return;
 		let documentHeight = document.body.scrollHeight;
 		let currentScroll = window.scrollY + window.innerHeight;
 		// When the user is [modifier]px from the bottom, fire the event.
 		let modifier = 30;
-		if (
-			currentScroll + modifier > documentHeight &&
-			!medias_done.after &&
-			!fetching_after
-		) {
-			console.log("Fetching after");
+		if (currentScroll + modifier > documentHeight) {
 			fetching_after = true;
 			db.send(
 				{
 					resource: "views/all/paged",
 					value: JSON.stringify({
 						cursor: { after: medias[medias.length - 1].id },
+						...($search$ ? { search: $search$ } : {}),
 					}),
 				},
 				() => (fetching_after = false),
@@ -105,7 +89,20 @@
 		}
 	}
 
-	db.send({ resource: "views/all/paged" });
+	let search = "";
+	function on_search() {
+		debounce(
+			() => {
+				$search$ = search;
+				db.send({
+					resource: "views/all/paged",
+					value: JSON.stringify(search ? { search } : {}),
+				});
+			},
+			400,
+			"search",
+		);
+	}
 </script>
 
 <svelte:window on:scroll={on_scroll} />
@@ -126,6 +123,15 @@
 	style="display:none;"
 	multiple
 />
+
+<div class="toolbar">
+	<input
+		type="search"
+		placeholder="Search by name or id…"
+		bind:value={search}
+		on:input={on_search}
+	/>
+</div>
 
 <div class="grid-r">
 	{#each medias as media (media.id)}
@@ -150,7 +156,20 @@
 	{/each}
 </div>
 
-{#if !medias_done.after}
+{#if !medias.length}
+	{#if !loaded_once}
+		<div class="scroll-hint">
+			<Loading size="48px" />
+		</div>
+	{:else if $search$}
+		<div class="scroll-hint">No results for "{$search$}".</div>
+	{:else}
+		<div class="scroll-hint">
+			No media yet 🌱<br />
+			Drag &amp; drop files anywhere, or click + to upload.
+		</div>
+	{/if}
+{:else if !done_after}
 	{#if fetching_after}
 		<div class="scroll-hint">
 			<Loading size="48px" />
@@ -166,6 +185,16 @@
 <SelectedButtons bind:selected {on_add} {on_remove} />
 
 <style>
+	.toolbar {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		background: var(--background-body);
+		padding-block: 8px;
+	}
+	.toolbar input {
+		width: 100%;
+	}
 	.scroll-hint {
 		margin-block: 1em;
 		padding-block: 20vh;

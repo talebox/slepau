@@ -4,6 +4,7 @@
 	import { db } from "./store";
 	import { user_claims } from "/common/stores/user";
 	import UserImg from "@comps/UserImg.svelte";
+	import { bytes_to_pretty } from "@utils/utils";
 
 	let user_info$ = db.subscribeToUser();
 	let user_info = get(user_info$);
@@ -19,11 +20,23 @@
 		<tr><td>User: </td><td in:slide>{user_claims.user ?? "<user>"}</td></tr>
 		<tr
 			><td>Size: </td><td in:slide
-				>{user_info.size ? (user_info.size / 2 ** 20).toFixed(0) : "<size>"} / {user_claims.media_limit
-					? (user_claims.media_limit / 2 ** 20).toFixed(0) + "MB"
+				>{user_info.size != null ? bytes_to_pretty(user_info.size) : "<size>"} / {user_claims.media_limit
+					? bytes_to_pretty(user_claims.media_limit)
 					: "♾️"}</td
 			></tr
 		>
+		{#if user_info.size != null && user_claims.media_limit}
+			<tr
+				><td colspan="2"
+					><progress
+						value={user_info.size}
+						max={user_claims.media_limit}
+						title="{((user_info.size / user_claims.media_limit) * 100).toFixed(0)}% used"
+						style="width:100%"
+					/></td
+				></tr
+			>
+		{/if}
 	</table>
 </div>
 

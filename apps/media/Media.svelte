@@ -2,49 +2,65 @@
 	import { make_query, query_from_uri } from "./store";
 
 	export let {media, query="", ...rest} = $$props;
-	// export let media;
-	// export let query = "";
 	$: is_video =
-		!query_from_uri(query)?.type?.startsWith("image") 
+		!query_from_uri(query)?.type?.startsWith("image")
 		&&
 		media?.meta.type?.startsWith("video");
 
-	let loaded = is_video;
+	let loaded = false;
 	let error;
-	$: {
-		if (query) {
-		}
+	let retry_n = 0;
+
+	// Reset state when the media or query changes
+	$: if (media?.id || query) {
 		error = undefined;
 		loaded = is_video;
 	}
+
 	function on_load() {
 		loaded = true;
 	}
-	function on_error(error_string) {
+	function on_error() {
 		error = "Fetch error.";
+	}
+	function retry() {
+		error = undefined;
+		loaded = is_video;
+		// Recreates the element so the browser refetches
+		retry_n++;
 	}
 </script>
 
-{#if is_video}
-	<video controls preload="none" {...rest}>
-		<source src="/media/media/{media.id}{make_query(query)}" />
-		<track kind="captions" />
-	</video>
-{:else}
-	<img
-		on:error={on_error}
-		on:load={on_load}
-		alt
-		src="/media/media/{media.id}{make_query(query)}"
-		loading="lazy"
-		{...rest}
-	/>
-{/if}
+{#key retry_n}
+	{#if is_video}
+		<video
+			controls
+			preload="none"
+			poster="/media/media/{media.id}?type=image/webp&max=1000_2"
+			title={media?.name ?? ""}
+			{...rest}
+		>
+			<source src="/media/media/{media.id}{make_query(query)}" />
+			<track kind="captions" />
+		</video>
+	{:else}
+		<img
+			on:error={on_error}
+			on:load={on_load}
+			alt={media?.name ?? ""}
+			src="/media/media/{media.id}{make_query(query)}"
+			loading="lazy"
+			{...rest}
+		/>
+	{/if}
+{/key}
 
 {#if !loaded || error}
 	<div class="full backdrop">
 		{#if error}
-			{error}
+			<button class="retry" on:click|stopPropagation={retry}>
+				{error}<br />Click to retry
+			</button>
 		{:else}
 			<svg
 				width="38"
@@ -85,17 +101,22 @@
 {/if}
 
 <style>
-	img {
-		object-fit: contain;
-	}
 	img,
 	video {
+		object-fit: contain;
 		width: 100%;
 		height: 100%;
 	}
 	.backdrop {
 		backdrop-filter: blur(5px);
 		background: #0004;
+	}
+	.retry {
+		cursor: pointer;
+		background: none;
+		border: none;
+		color: #fff;
+		font-weight: bold;
 	}
 	.full,
 	.full > * {

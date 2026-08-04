@@ -1,6 +1,6 @@
 import { SocketDB } from "../../common/stores/socket"
 import { fetchE } from "@utils/network"
-import { writable } from "svelte/store"
+import { writable, get } from "svelte/store"
 import notifications from "../../common/stores/notifications"
 import { batch_upload } from "../../common/utils/utils"
 import { fetchJson } from "../../common/utils/network"
@@ -8,6 +8,7 @@ import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
 
 export const editing_id$ = writable()
+export const search$ = writable("")
 
 class MediaDB extends SocketDB {
 	constructor() {
@@ -18,7 +19,13 @@ class MediaDB extends SocketDB {
 	 */
 	maybe_request_views() {
 		Object.entries(this.subs).forEach(([k, v]) => {
-			if (k.startsWith("views") && v.request_on) this.maybe_request_update(k)
+			if (k.startsWith("views") && v.request_on && v.listening) {
+				const search = get(search$)
+				this.send({
+					resource: k,
+					value: JSON.stringify(search ? { search } : {}),
+				})
+			}
 		})
 	}
 	on_message(text) {
@@ -90,19 +97,22 @@ export const actions = {
 			batch_upload(
 				v_array,
 				mediaDelete,
-				({ result, done, left }) => {
-					let value = `Removed ${done} of ${done + left}.`
+				({ result, done, left, failed = 0 }) => {
+					let value = `Removed ${done} of ${done + left + failed}.`
+					if (failed) value += ` ${failed} failed.`
 					notification_id = notifications.add({
 						id: notification_id,
 						value,
 						timeout: 0,
 					})
 				},
-				(results) => {
+				(results, failed = []) => {
 					notifications.add({
 						id: notification_id,
 						timeout: 10000,
-						value: `Removed ${results.length} items successfully!`,
+						value: failed.length
+							? `Removed ${results.length} item(s), ${failed.length} failed.`
+							: `Removed ${results.length} items successfully!`,
 					})
 					notification_id = undefined
 					db.maybe_request_views()

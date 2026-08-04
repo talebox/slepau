@@ -13,33 +13,29 @@
   $: media = media$ && $media$
   // $: console.log(media)
 
-  // let dialog
-  let query_input
-  // $: {
-  //   if (dialog && (media ? !dialog.open : dialog.open)) {
-  //     media ? dialog.showModal() : dialog.close()
-  //   }
-  // }
+  let query = ""
+  let query_typed = ""
+  let query_pending = false
 
-  // $: {
-  //   if (media && input) {
-  //     // let m = (query = `/media/${media.id}`)
-  //     if (input) {
-  //       input.value = ``
-  //     }
-  //   }
-  // }
-
-  let query
-  // Reset source on false media
-  $: query = (media && query) || ""
-  function on_query_input(e) {
-    debounce(() => {
-      query = e.target.value
-    }, 2000)
+  // Reset the editor when switching items
+  let last_id
+  $: if (_id !== last_id) {
+    last_id = _id
+    query = ""
+    query_typed = ""
+    query_pending = false
   }
-  function on_query_blur(e) {
-    query = e.target.value
+
+  function apply_query() {
+    query = query_typed
+    query_pending = false
+  }
+  function on_query_input() {
+    query_pending = true
+    debounce(apply_query, 600, "query")
+  }
+  function on_query_keydown(e) {
+    if (e.key === "Enter") apply_query()
   }
 
   function copy_path() {
@@ -53,7 +49,7 @@
   let name_input
   $: name = media?.name
   $: {
-    if (media && name_input) name_input.value = media.name
+    if (media && name_input) name_input.value = media.name ?? ""
   }
 </script>
 
@@ -99,6 +95,9 @@
             />
           </label>
           <br />
+          <a href="/media/media/{media.id}" download={media.name || media.id}>
+            <button>Download</button>
+          </a>
 
           <details>
             <summary>
@@ -127,8 +126,15 @@
               <div>
                 <code>{version}</code>
                 {info.meta.type}
-                <b>{info.error ?? info.time.toFixed(1) + "s " + bytes_to_pretty(info.meta.size)}</b>
+                {#if info.error}
+                  <b class="failed" title={info.error}>Failed ⚠️</b>
+                {:else}
+                  <b>{info.time.toFixed(1)}s {bytes_to_pretty(info.meta.size)}</b>
+                  <small>{info.count} hits</small>
+                {/if}
               </div>
+            {:else}
+              <div>No conversions yet.</div>
             {/each}
           </details>
         </div>
@@ -143,11 +149,15 @@
           <label>
             Query:
             <input
-              bind:this={query_input}
-              on:blur={on_query_blur}
+              bind:value={query_typed}
+              on:input={on_query_input}
+              on:keydown={on_query_keydown}
+              on:blur={apply_query}
               placeholder="max=100"
             />
-          </label><br />
+          </label>
+          {#if query_pending}<small>Applying…</small>{/if}
+          <br />
           <button on:click={copy_path}>Copy Path</button>
           <p>
             You can test query parameters here.<br />
@@ -196,5 +206,9 @@
   }
   input {
     width: 100%;
+  }
+  .failed {
+    color: #b93737;
+    cursor: help;
   }
 </style>

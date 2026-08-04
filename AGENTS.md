@@ -25,7 +25,7 @@ Core principles:
 | `slepau/` | Rust services (workspace members): `auth`, `chunk`, `media`, `samn`, `vreji`, `lasna`, `zarci` |
 | `common/` | Shared Rust crate used by all services |
 | `samn-common/` | Git submodule shared with samn |
-| `web/` | Git submodule: Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
+| `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
 | `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), Nginx configs |
 | `scripts/` | Nushell automation scripts (run/stop/build/deploy) |
 | `container/` | Dockerfiles |
@@ -33,7 +33,7 @@ Core principles:
 | `.tmp/` | Local savefiles/cache for debugging/testing |
 | `keys/` | Secrets — **gitignored, never commit** |
 
-Note: `web/` and `samn-common/` are git submodules — clone with
+Note: `samn-common/` is a git submodule — clone with
 `git submodule update --init` and commit submodule bumps deliberately.
 
 ## Setup & Commands

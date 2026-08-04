@@ -25,6 +25,7 @@ async fn main() {
 
 	env_logger::init_from_env(env);
 	log_env();
+	common::sonnerie::init();
 
 	print!(
 		"\
@@ -54,6 +55,7 @@ async fn main() {
 		.route("/anything", get(ends::by_anything))
 		.route("/ips", get(ends::by_ip))
 		.route("/by_user", get(ends::by_user))
+		.route("/keys", get(ends::keys))
 		.route("/stats", get(ends::stats))
 		.layer(axum::middleware::from_fn(auth::validate::flow::only_supers))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))

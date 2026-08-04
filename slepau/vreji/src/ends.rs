@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+	collections::HashMap,
+	sync::{Arc, RwLock},
+};
 
 use axum::{
 	extract::{Path, Query},
@@ -7,11 +10,38 @@ use axum::{
 };
 use common::{
 	sonnerie::{db, record_json},
-	utils::DbError,
+	utils::{get_secs, DbError, LockedAtomic},
 	vreji::RecordValues,
 };
+use lazy_static::lazy_static;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use sonnerie::Wildcard;
+
+/// Heavy endpoints scan the whole DB, so their
+/// responses are cached for this long.
+const CACHE_TTL_SECS: u64 = 30;
+
+lazy_static! {
+	static ref CACHE: LockedAtomic<HashMap<String, (u64, Value)>> =
+		Arc::new(RwLock::new(HashMap::new()));
+}
+
+/// Returns the cached value for `key` if fresh, computes and caches it otherwise.
+fn cached(key: &str, compute: impl FnOnce() -> Value) -> Value {
+	let now = get_secs();
+	if let Some((time, value)) = CACHE.read().unwrap().get(key) {
+		if now.saturating_sub(*time) < CACHE_TTL_SECS {
+			return value.clone();
+		}
+	}
+	let value = compute();
+	CACHE
+		.write()
+		.unwrap()
+		.insert(key.into(), (now, value.clone()));
+	value
+}
 
 /// Gets logs
 pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbError> {
@@ -22,65 +52,83 @@ pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbErr
 	Ok(Json(records_json))
 }
 
-pub async fn by_ip() -> impl IntoResponse {
-	let db = db();
-	Json(db.get_filter(&Wildcard::new("%")).into_iter().fold(
-		HashMap::new(),
-		|mut acc, r| {
-			let r = RecordValues::from(&r);
-			let ip_entry =
-				acc
-					.entry(r.ip)
-					.or_insert((r.time, 0_u64, HashMap::new(), HashMap::new()));
-			if ip_entry.0 < r.time {
-				ip_entry.0 = r.time
-			};
-			ip_entry.1 += 1;
-
-			let action_entry = ip_entry.2.entry(r.key).or_insert(0);
-			*action_entry += 1;
-
-			if let Some(user) = r.user {
-				let user_entry = ip_entry.3.entry(user).or_insert(0);
-				*user_entry += 1;
-			}
-
-			acc
-		},
-	))
+/// Lists all the keys (series) present in the DB.
+pub async fn keys() -> impl IntoResponse {
+	Json(
+		db()
+			.get_filter_keys(&Wildcard::new("%"))
+			.into_iter()
+			.map(|k| k.key().to_owned())
+			.collect::<Vec<_>>(),
+	)
 }
-pub async fn by_user() -> impl IntoResponse {
-	let db = db();
-	Json(db.get_filter(&Wildcard::new("%")).into_iter().fold(
-		HashMap::new(),
-		|mut acc, r| {
-			let r = RecordValues::from(&r);
-			if let Some(user) = r.user {
-				let user_entry =
-					acc
-						.entry(user)
-						.or_insert((r.time, 0_u64, HashMap::new(), HashMap::new()));
-				if user_entry.0 < r.time {
-					user_entry.0 = r.time
-				};
-				user_entry.1 += 1;
-				let key_entry = user_entry.2.entry(r.key).or_insert(0);
-				let ip_entry = user_entry.3.entry(r.ip).or_insert(0);
-				*key_entry += 1;
-				*ip_entry += 1;
+
+/// (last activity time, count, counts by key, counts by secondary)
+type Aggregate = (u64, u64, HashMap<String, u64>, HashMap<String, u64>);
+
+/// Aggregates all ip-log records by a primary dimension (ip or user),
+/// counting records by key and by a secondary dimension.
+fn aggregate(
+	primary: impl Fn(&RecordValues) -> Option<String>,
+	secondary: impl Fn(&RecordValues) -> Option<String>,
+) -> HashMap<String, Aggregate> {
+	db()
+		.get_filter(&Wildcard::new("%"))
+		.into_iter()
+		.fold(HashMap::new(), |mut acc, r| {
+			let Some(r) = RecordValues::parse(&r) else {
+				return acc;
+			};
+			let Some(primary) = primary(&r) else {
+				return acc;
+			};
+
+			let entry =
+				acc
+					.entry(primary)
+					.or_insert((r.time, 0_u64, HashMap::new(), HashMap::new()));
+			if entry.0 < r.time {
+				entry.0 = r.time
+			};
+			entry.1 += 1;
+			*entry.2.entry(r.key.clone()).or_insert(0) += 1;
+			if let Some(secondary) = secondary(&r) {
+				*entry.3.entry(secondary).or_insert(0) += 1;
 			}
+
 			acc
-		},
-	))
+		})
+}
+
+pub async fn by_ip() -> Json<Value> {
+	Json(cached("ips", || {
+		json!(aggregate(|r| Some(r.ip.clone()), |r| r.user.clone()))
+	}))
+}
+pub async fn by_user() -> Json<Value> {
+	Json(cached("users", || {
+		json!(aggregate(|r| r.user.clone(), |r| Some(r.ip.clone())))
+	}))
 }
 
 #[derive(Deserialize)]
 #[serde(default)]
-#[derive(Default)]
 pub struct RecordFilter {
 	ip: Option<String>,
 	user: Option<String>,
 	id: Option<String>,
+	/// Only used by `by_anything`, max amount of records returned.
+	limit: usize,
+}
+impl Default for RecordFilter {
+	fn default() -> Self {
+		Self {
+			ip: None,
+			user: None,
+			id: None,
+			limit: 1000,
+		}
+	}
 }
 impl RecordFilter {
 	fn matches(&self, r: &RecordValues) -> bool {
@@ -96,6 +144,14 @@ impl RecordFilter {
 				.map(|id| Some(id) == r.id.as_deref())
 				.unwrap_or(true)
 	}
+	fn cache_key(&self, prefix: &str) -> String {
+		format!(
+			"{prefix}/{}/{}/{}",
+			self.ip.as_deref().unwrap_or_default(),
+			self.user.as_deref().unwrap_or_default(),
+			self.id.as_deref().unwrap_or_default(),
+		)
+	}
 }
 impl From<&StatQuery> for RecordFilter {
 	fn from(q: &StatQuery) -> Self {
@@ -103,13 +159,31 @@ impl From<&StatQuery> for RecordFilter {
 			ip: q.ip.to_owned(),
 			user: q.user.to_owned(),
 			id: q.id.to_owned(),
+			limit: 0,
 		}
 	}
 }
 
+/// Gets the most recent records matching all the given filters.
 pub async fn by_anything(Query(query): Query<RecordFilter>) -> impl IntoResponse {
-	Json(query.user)
+	Json(cached(
+		&format!("{}/{}", query.cache_key("anything"), query.limit),
+		|| {
+			let mut records = db()
+				.get_filter(&Wildcard::new("%"))
+				.into_iter()
+				.filter_map(|r| RecordValues::parse(&r))
+				.filter(|r| query.matches(r))
+				.collect::<Vec<_>>();
+			records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
+			records.truncate(query.limit);
+			json!(records)
+		},
+	))
 }
+
+/// Max amount of periods `stats` will bucket into (a year of hours).
+const STATS_MAX_LIMIT: usize = 24 * 365;
 
 #[derive(Deserialize, Clone)]
 #[serde(default)]
@@ -140,33 +214,53 @@ impl Default for StatQuery {
 
 /// Get chunk's stats page
 pub async fn stats(Query(query): Query<StatQuery>) -> impl IntoResponse {
-	let db = db();
-	let now = SystemTime::now()
-		.duration_since(SystemTime::UNIX_EPOCH)
-		.unwrap()
-		.as_secs();
+	let period = query.period.max(1);
+	let limit = query.limit.clamp(1, STATS_MAX_LIMIT);
+	let window = (limit as u64).saturating_mul(period as u64);
 
-	let wildcard = Wildcard::new(&query.key);
+	Json(cached(
+		&format!(
+			"{}/{}/{}/{}/{}",
+			RecordFilter::from(&query).cache_key("stats"),
+			query.key,
+			period,
+			limit,
+			query.total
+		),
+		|| {
+			let db = db();
+			let now = get_secs();
+			let wildcard = Wildcard::new(&query.key);
+			let filter = RecordFilter::from(&query);
+			let filtered = filter.ip.is_some() || filter.user.is_some() || filter.id.is_some();
 
-	Json(
-		db.get_filter(&wildcard)
-			.into_iter()
-			.fold(HashMap::new(), |mut acc, r| {
-				let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
-				let time_diff = now - time;
-				if time_diff as usize >= query.limit * query.period {
-					return acc;
-				}
+			json!(db.get_filter(&wildcard).into_iter().fold(
+				HashMap::new(),
+				|mut acc: HashMap<String, Vec<u64>>, r| {
+					let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
+					let time_diff = now.saturating_sub(time);
+					if time_diff >= window {
+						return acc;
+					}
 
-				let r = RecordValues::from(&r);
-				if !RecordFilter::from(&query).matches(&r) {
-					return acc;
-				}
+					let key = if query.total {
+						"Total".into()
+					} else {
+						r.key().into()
+					};
 
-				let key = if query.total { "Total".into() } else { r.key };
-				let values = acc.entry(key).or_insert(vec![0; query.limit]);
-				values[time_diff as usize / query.period] += 1;
-				acc
-			}),
-	)
+					if filtered {
+						match RecordValues::parse(&r) {
+							Some(v) if filter.matches(&v) => {},
+							_ => return acc,
+						}
+					}
+
+					let values = acc.entry(key).or_insert(vec![0; limit]);
+					values[time_diff as usize / period] += 1;
+					acc
+				},
+			))
+		},
+	))
 }

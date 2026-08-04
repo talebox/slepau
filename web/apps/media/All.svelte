@@ -18,17 +18,21 @@
 			const {
 				query: { cursor, limit },
 			} = $incoming;
+			// Reuse objects already on screen; fresh server clones would make
+			// Media.svelte re-render and churn the grid for no visual gain
+			const by_id = new Map(medias.map((v) => [v.id, v]));
+			const merged = $incoming.data.map((v) => by_id.get(v.id) ?? v);
 			if (cursor?.after) {
 				let i = medias.findIndex((v) => v.id === cursor.after);
 				if (i >= 0) {
-					medias.splice(i, limit, ...$incoming.data);
-					if ($incoming.data.length < limit) done_after = true;
-					medias = medias;
+					// Server data starts at the cursor, so it replaces the list from there on
+					medias = [...medias.slice(0, i), ...merged];
+					if (merged.length < limit) done_after = true;
 				}
 			} else {
 				loaded_once = true;
-				done_after = $incoming.data.length < limit;
-				medias = $incoming.data;
+				done_after = merged.length < limit;
+				medias = merged;
 			}
 		}
 	}
@@ -84,6 +88,7 @@
 						...($search$ ? { search: $search$ } : {}),
 					}),
 				},
+				() => (fetching_after = false),
 				() => (fetching_after = false),
 			);
 		}

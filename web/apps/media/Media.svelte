@@ -11,8 +11,13 @@
 	let error;
 	let retry_n = 0;
 
-	// Reset state when the media or query changes
-	$: if (media?.id || query) {
+	// Reset only when id or query actually changes; list refreshes hand us
+	// fresh objects for the same media, and resetting `loaded` then would
+	// show a spinner that never clears (no new `load` event fires)
+	let last_key;
+	$: key = `${media?.id}|${query}`;
+	$: if (key !== last_key) {
+		last_key = key;
 		error = undefined;
 		loaded = is_video;
 	}

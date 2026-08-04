@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use common::{proquint::Proquint, utils::DbError};
 use serde::{Deserialize, Serialize};
@@ -21,18 +21,10 @@ impl DBAuth {
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		{
 			let admin = admin.read().unwrap();
-			if !admin._super
-				&& !admin
-					.sites
-					.iter()
-					.filter_map(|v| v.upgrade())
-					.any(|v| v.read().unwrap().id == site_id)
-			{
-				return Err(DbError::AuthError);
-			}
+			self.assert_site_access(&admin, site_id)?;
 		}
 
-		let site = self.sites.get(&site_id).unwrap();
+		let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
 		let site_weak = Arc::downgrade(site);
 		// Remove all hosts that point to the site
 		self.hosts.retain(|_, s| !s.ptr_eq(&site_weak));
@@ -42,20 +34,7 @@ impl DBAuth {
 			.extend(v.hosts.into_iter().map(|h| (h, site_weak.to_owned())));
 
 		// Parse claims
-		let claims = v
-			.claims
-			.into_iter()
-			.map(|(k, v)| {
-				(
-					k.to_owned(),
-					if let Value::String(s) = &v {
-						serde_json::from_str(s).unwrap_or(v)
-					} else {
-						v
-					},
-				)
-			})
-			.collect();
+		let claims = parse_claims(v.claims);
 
 		// Modify site
 		{
@@ -73,17 +52,7 @@ impl DBAuth {
 		v: AdminSet,
 	) -> Result<(), DbError> {
 		// Figure out if it's a super admin
-		self
-			.admins
-			.get(super_admin)
-			.and_then(|v| {
-				if v.read().unwrap()._super {
-					Some(())
-				} else {
-					None
-				}
-			})
-			.ok_or(DbError::AuthError)?;
+		self.assert_super(super_admin)?;
 
 		// Find admin
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
@@ -142,12 +111,7 @@ impl DBAuth {
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		let admin = admin.read().unwrap();
 		// Find site
-		let site = admin
-			.sites
-			.iter()
-			.filter_map(|v| v.upgrade())
-			.find(|v| v.read().unwrap().id == site_id)
-			.ok_or(DbError::NotFound)?;
+		let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
 
 		// Modify user
 		{
@@ -157,22 +121,7 @@ impl DBAuth {
 				user.active = active;
 			}
 			if let Some(claims) = v.claims {
-				// Try parsing the claims as strings
-				let claims = claims
-					.into_iter()
-					.map(|(k, v)| {
-						(
-							k.to_owned(),
-							if let Value::String(s) = &v {
-								serde_json::from_str(s).unwrap_or(v)
-							} else {
-								v
-							},
-						)
-					})
-					.collect();
-
-				user.claims = claims;
+				user.claims = parse_claims(claims);
 			}
 			if let Some(pass) = v.pass {
 				user.reset_pass(None, &pass)?;
@@ -214,4 +163,47 @@ impl DBAuth {
 pub struct ClaimPatch {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	photo: Option<Proquint<u64>>,
+}
+
+/// Try parsing string claims as JSON values, keep them as-is otherwise
+fn parse_claims(claims: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+	claims
+		.into_iter()
+		.map(|(k, v)| {
+			(
+				k,
+				if let Value::String(s) = &v {
+					serde_json::from_str(s).unwrap_or(v)
+				} else {
+					v
+				},
+			)
+		})
+		.collect()
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::*;
+
+	#[test]
+	fn claims_strings_parsed_as_json() {
+		let claims = parse_claims(
+			[
+				("num".into(), json!("123")),
+				("str".into(), json!("hi")),
+				("raw".into(), json!(5)),
+			]
+			.into_iter()
+			.collect(),
+		);
+		// JSON-looking strings are parsed
+		assert_eq!(claims.get("num"), Some(&json!(123)));
+		// Plain strings are kept as-is
+		assert_eq!(claims.get("str"), Some(&json!("hi")));
+		// Non-strings are kept as-is
+		assert_eq!(claims.get("raw"), Some(&json!(5)));
+	}
 }

@@ -29,3 +29,6 @@ axum-client-ip.workspace = true
 axum-extra.workspace = true
 futures-util.workspace = true
 regex.workspace = true
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }

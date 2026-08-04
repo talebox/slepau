@@ -33,17 +33,7 @@ impl DBAuth {
 		filter: Option<AnyFilter>,
 	) -> Result<DataSlice<AdminView>, DbError> {
 		// Make sure it's a super admin
-		self
-			.admins
-			.get(super_admin)
-			.and_then(|v| {
-				if v.read().unwrap()._super {
-					Some(())
-				} else {
-					None
-				}
-			})
-			.ok_or(DbError::AuthError)?;
+		self.assert_super(super_admin)?;
 
 		// Make a view of admins
 		let filter_regex = filter.as_ref().and_then(|f| f.to_regex());
@@ -135,12 +125,7 @@ impl DBAuth {
 	) -> Result<DataSlice<UserView>, DbError> {
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		let admin = admin.read().unwrap();
-		let site = admin
-			.sites
-			.iter()
-			.filter_map(|s| s.upgrade())
-			.find(|s| s.read().unwrap().id == site_id)
-			.ok_or(DbError::AuthError)?;
+		let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
 		let site = site.read().unwrap();
 
 		let filter_regex = filter.as_ref().and_then(|f| f.to_regex());

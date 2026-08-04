@@ -45,7 +45,7 @@ pub async fn login(
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.write().unwrap();
+	let db = db.read().unwrap();
 	let user = body.user;
 	let pass = body.pass;
 
@@ -131,7 +131,7 @@ pub async fn login(
 			// )
 		})
 		.inspect_err(|err| {
-			error!("Failed login for '{}' with pass '{}': {:?}.", &user, &pass, &err);
+			error!("Failed login for '{}': {:?}.", &user, &err);
 			log_ip_user("auth_login_error", ip.0, &user);
 		})
 }
@@ -169,10 +169,7 @@ pub async fn register(
 			"User created."
 		})
 		.inspect_err(|err| {
-			error!(
-				"Failed register for '{}' with pass '{}': {:?}.",
-				&user, &pass, &err
-			);
+			error!("Failed register for '{}': {:?}.", &user, &err);
 			log_ip_user("auth_register_error", ip.0, &user);
 		})
 }
@@ -267,10 +264,7 @@ pub async fn logout(
 	let host = hostname_normalize(host.hostname());
 	log_ip_user("auth_logout", ip.0, &user_claims.user);
 
-	let referer = headers
-		.get("Referer")
-		.map(|v| v.to_str().unwrap())
-		.unwrap_or_default();
+	let referer = safe_referer(&headers, host);
 	(StatusCode::FOUND, [
 		(
 			header::SET_COOKIE,
@@ -282,14 +276,62 @@ pub async fn logout(
 				{ "" }
 			),
 		),
-		// (
-		// 	header::SET_COOKIE,
-		// 	format!(
-		// 		"auth=; Domain={}; Path=/; SameSite=Strict; Max-Age=0; HttpOnly; {}",
-		// 		host_full,
-		// 		if *SECURE { " Secure;" } else { "" }
-		// 	),
-		// ),
 		(header::LOCATION, referer.to_string()),
 	])
+}
+
+/// Only allow redirecting back to the same host, never elsewhere
+fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
+	headers
+		.get("Referer")
+		.and_then(|v| v.to_str().ok())
+		.filter(|r| {
+			r.split("://")
+				.nth(1)
+				.and_then(|rest| rest.split(['/', '?', '#']).next())
+				.map(|h| hostname_normalize(h) == host)
+				.unwrap_or(false)
+		})
+		.unwrap_or("/")
+}
+
+#[cfg(test)]
+mod tests {
+	use axum::http::HeaderValue;
+
+	use super::*;
+
+	#[test]
+	fn referer_same_host_only() {
+		let host = "example.com";
+		let mut headers = HeaderMap::new();
+
+		// No referer at all
+		assert_eq!(safe_referer(&headers, host), "/");
+
+		// Same host is honored
+		headers.insert(
+			"Referer",
+			HeaderValue::from_static("https://example.com/dashboard"),
+		);
+		assert_eq!(
+			safe_referer(&headers, host),
+			"https://example.com/dashboard"
+		);
+
+		// Different host is not
+		headers.insert("Referer", HeaderValue::from_static("https://evil.com/"));
+		assert_eq!(safe_referer(&headers, host), "/");
+
+		// Same-host-looking suffix on another host is not
+		headers.insert(
+			"Referer",
+			HeaderValue::from_static("https://example.com.evil.com/"),
+		);
+		assert_eq!(safe_referer(&headers, host), "/");
+
+		// Non-ASCII bytes don't panic, and aren't honored
+		headers.insert("Referer", HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+		assert_eq!(safe_referer(&headers, host), "/");
+	}
 }

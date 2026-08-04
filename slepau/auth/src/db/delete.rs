@@ -5,17 +5,7 @@ use super::{site::SiteId, DBAuth};
 impl DBAuth {
 	pub fn del_admin(&mut self, super_admin: &str, admin: &str) -> Result<(), DbError> {
 		// Make sure it's a super admin
-		self
-			.admins
-			.get(super_admin)
-			.and_then(|v| {
-				if v.read().unwrap()._super {
-					Some(())
-				} else {
-					None
-				}
-			})
-			.ok_or(DbError::AuthError)?;
+		self.assert_super(super_admin)?;
 
 		// Figure out if it's an admin
 		self
@@ -30,15 +20,7 @@ impl DBAuth {
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		{
 			let admin = admin.read().unwrap();
-			if !admin._super
-				&& !admin
-					.sites
-					.iter()
-					.filter_map(|v| v.upgrade())
-					.any(|v| v.read().unwrap().id == site_id)
-			{
-				return Err(DbError::AuthError);
-			}
+			self.assert_site_access(&admin, site_id)?;
 		}
 
 		// Remove said site
@@ -57,12 +39,7 @@ impl DBAuth {
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
 		let admin = admin.read().unwrap();
 		// Find site
-		let site = admin
-			.sites
-			.iter()
-			.filter_map(|v| v.upgrade())
-			.find(|v| v.read().unwrap().id == site_id)
-			.ok_or(DbError::NotFound)?;
+		let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
 
 		// Remove user
 		site

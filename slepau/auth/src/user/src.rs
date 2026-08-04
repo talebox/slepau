@@ -41,7 +41,16 @@ impl User {
 		if !REGEX_USERNAME.is_match(user) {
 			return Err(DbError::InvalidUsername(REGEX_USERNAME_HUMAN.as_str()));
 		}
-		if BLACKLIST.iter().any(|v| user == *v) {
+		// Substring-match longer entries (catches 'assphalt', 'tits_44'),
+		// but exact-match shorter ones so common fragments like 'is'
+		// don't reject legit names ('isa')
+		if BLACKLIST.iter().any(|v| {
+			if v.len() >= 3 {
+				user.contains(v)
+			} else {
+				user == *v
+			}
+		}) {
 			return Err(DbError::InvalidUsername("Username blacklisted... :|"));
 		}
 

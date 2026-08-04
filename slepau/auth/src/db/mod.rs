@@ -24,6 +24,41 @@ pub struct DBAuth {
 }
 
 impl DBAuth {
+	/// Make sure the given user is a super admin
+	pub(crate) fn assert_super(&self, admin: &str) -> Result<(), DbError> {
+		self
+			.admins
+			.get(admin)
+			.filter(|v| v.read().unwrap()._super)
+			.map(|_| ())
+			.ok_or(DbError::AuthError)
+	}
+
+	/// Find a site in the admin's site list
+	pub(crate) fn find_admin_site(
+		admin: &Admin,
+		site_id: SiteId,
+	) -> Option<LockedAtomic<Site>> {
+		admin
+			.sites
+			.iter()
+			.filter_map(|v| v.upgrade())
+			.find(|v| v.read().unwrap().id == site_id)
+	}
+
+	/// Check the admin owns the site, or is super
+	pub(crate) fn assert_site_access(
+		&self,
+		admin: &Admin,
+		site_id: SiteId,
+	) -> Result<(), DbError> {
+		if admin._super || Self::find_admin_site(admin, site_id).is_some() {
+			Ok(())
+		} else {
+			Err(DbError::AuthError)
+		}
+	}
+
 	pub fn host_to_site_id(&self, host: &str) -> (String, Option<SiteId>) {
 		let host = hostname_normalize(host);
 		(

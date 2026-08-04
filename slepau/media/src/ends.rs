@@ -13,7 +13,7 @@ use axum_extra::{headers, TypedHeader};
 use common::{
 	socket::ResourceSender,
 	utils::{DbError, LockedAtomic, CACHE_FOLDER},
-	vreji::log_ip_user_id,
+	vreji::{log_ip_user, log_ip_user_id},
 };
 use futures::{future::join_all, join};
 use hyper::StatusCode;
@@ -314,7 +314,7 @@ pub async fn media_post(
 
 	if user_claims.media_limit > 0 && stats.size >= user_claims.media_limit {
 		// body.count().await;
-		log_ip_user_id("media_post_error", ip.0, &user_claims.user, 0);
+		log_ip_user("media_post_limit_error", ip.0, &user_claims.user);
 		log::error!(
 			"{} reached his limit of {} MB",
 			user_claims.user,
@@ -381,7 +381,7 @@ pub async fn media_post(
 		Ok(v) => v,
 		Err(err) => {
 			tokio::fs::remove_file(&temp_path).await.ok();
-			log_ip_user_id("media_post_error", ip.0, &user_claims.user, 1);
+			log_ip_user("media_post_error", ip.0, &user_claims.user);
 			return Err(err);
 		},
 	};

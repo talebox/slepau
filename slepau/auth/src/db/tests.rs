@@ -87,6 +87,55 @@ fn visibility() {
 }
 
 #[test]
+fn mod_site_unknown_site() {
+	let mut db = DBAuth::default();
+	db.new_admin("john_s", "john_s").unwrap();
+	db.new_admin("john", "john123").unwrap();
+
+	let site_set = || -> site::SiteSet {
+		serde_json::from_value(json!({
+			"name": "Site",
+			"hosts": [],
+			"max_age": 10,
+			"claims": {}
+		}))
+		.unwrap()
+	};
+
+	let unknown = SiteId::default();
+
+	// A non-super without access gets AuthError (access is checked first)
+	assert!(matches!(
+		db.mod_site("john", unknown, site_set()),
+		Err(DbError::AuthError)
+	));
+
+	// A super editing a nonexistent site gets NotFound, not a panic
+	assert_eq!(
+		db.mod_site("john_s", unknown, site_set()),
+		Err(DbError::NotFound),
+		"Editing a nonexistent site returns NotFound instead of panicking"
+	);
+
+	// And the DB is still usable afterwards
+	assert!(db.new_site("john_s").is_ok());
+}
+
+#[test]
+fn get_users_unknown_site() {
+	let mut db = DBAuth::default();
+	db.new_admin("john_s", "john_s").unwrap();
+
+	assert!(
+		matches!(
+			db.get_users("john_s", SiteId::default(), None, None),
+			Err(DbError::NotFound)
+		),
+		"Getting users of a nonexistent site returns NotFound"
+	);
+}
+
+#[test]
 fn modify() {
 	let mut db = DBAuth::default();
 	// First admin is always super

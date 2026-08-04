@@ -24,6 +24,9 @@ use crate::UserClaims;
 
 pub mod flow;
 
+#[cfg(test)]
+mod tests;
+
 fn private_key() -> SymmetricKey<V4> {
 	let kp;
 	if let Some(private) = std::fs::read(K_PRIVATE.as_str())
@@ -82,7 +85,7 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 
 	let (mut parts, body) = req.into_parts();
 	let TypedHeader(host): TypedHeader<Host> =
-		parts.extract().await.expect("A Host header");
+		parts.extract().await.map_err(|_| StatusCode::BAD_REQUEST)?;
 	let cookies = parts.extract::<TypedHeader<Cookie>>().await;
 	let mut req = Request::from_parts(parts, body);
 

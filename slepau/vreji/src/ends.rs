@@ -14,6 +14,7 @@ use common::{
 	vreji::RecordValues,
 };
 use lazy_static::lazy_static;
+use log::error;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sonnerie::Wildcard;
@@ -43,13 +44,61 @@ fn cached(key: &str, compute: impl FnOnce() -> Value) -> Value {
 	value
 }
 
-/// Gets logs
-pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbError> {
-	let db = db();
-	let reader = db.get(key.as_str()).into_iter();
-	let records_json = reader.map(record_json).collect::<Vec<_>>();
+/// `cached`, computed on the blocking thread pool so
+/// full-DB scans don't stall the async runtime.
+async fn cached_async(
+	key: String,
+	compute: impl FnOnce() -> Value + Send + 'static,
+) -> Value {
+	tokio::task::spawn_blocking(move || cached(&key, compute))
+		.await
+		.unwrap_or_else(|err| {
+			error!("Request task failed: {err:?}");
+			json!({"error": "internal error"})
+		})
+}
 
-	Ok(Json(records_json))
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct LogQuery {
+	/// Inclusive, seconds since UNIX_EPOCH.
+	from: u64,
+	/// Inclusive, seconds since UNIX_EPOCH.
+	to: u64,
+	/// Max amount of records returned.
+	limit: usize,
+}
+impl Default for LogQuery {
+	fn default() -> Self {
+		Self {
+			from: 0,
+			to: u64::MAX,
+			limit: 1000,
+		}
+	}
+}
+
+/// Gets a key's records, newest first, filtered by `from`/`to` (seconds).
+pub async fn log_get(
+	Path(key): Path<String>,
+	Query(query): Query<LogQuery>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db();
+	let mut records = db
+		.get(key.as_str())
+		.into_iter()
+		.filter(|r| {
+			let secs = r.timestamp_nanos() / 1_000_000_000;
+			(query.from..=query.to).contains(&secs)
+		})
+		.collect::<Vec<_>>();
+	// The DB yields oldest first, consumers want the newest records.
+	records.reverse();
+	records.truncate(query.limit);
+
+	Ok(Json(
+		records.into_iter().map(record_json).collect::<Vec<_>>(),
+	))
 }
 
 /// Lists all the keys (series) present in the DB.
@@ -101,14 +150,20 @@ fn aggregate(
 }
 
 pub async fn by_ip() -> Json<Value> {
-	Json(cached("ips", || {
-		json!(aggregate(|r| Some(r.ip.clone()), |r| r.user.clone()))
-	}))
+	Json(
+		cached_async("ips".into(), || {
+			json!(aggregate(|r| Some(r.ip.clone()), |r| r.user.clone()))
+		})
+		.await,
+	)
 }
 pub async fn by_user() -> Json<Value> {
-	Json(cached("users", || {
-		json!(aggregate(|r| r.user.clone(), |r| Some(r.ip.clone())))
-	}))
+	Json(
+		cached_async("users".into(), || {
+			json!(aggregate(|r| r.user.clone(), |r| Some(r.ip.clone())))
+		})
+		.await,
+	)
 }
 
 #[derive(Deserialize)]
@@ -166,20 +221,23 @@ impl From<&StatQuery> for RecordFilter {
 
 /// Gets the most recent records matching all the given filters.
 pub async fn by_anything(Query(query): Query<RecordFilter>) -> impl IntoResponse {
-	Json(cached(
-		&format!("{}/{}", query.cache_key("anything"), query.limit),
-		|| {
-			let mut records = db()
-				.get_filter(&Wildcard::new("%"))
-				.into_iter()
-				.filter_map(|r| RecordValues::parse(&r))
-				.filter(|r| query.matches(r))
-				.collect::<Vec<_>>();
-			records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
-			records.truncate(query.limit);
-			json!(records)
-		},
-	))
+	Json(
+		cached_async(
+			format!("{}/{}", query.cache_key("anything"), query.limit),
+			move || {
+				let mut records = db()
+					.get_filter(&Wildcard::new("%"))
+					.into_iter()
+					.filter_map(|r| RecordValues::parse(&r))
+					.filter(|r| query.matches(r))
+					.collect::<Vec<_>>();
+				records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
+				records.truncate(query.limit);
+				json!(records)
+			},
+		)
+		.await,
+	)
 }
 
 /// Max amount of periods `stats` will bucket into (a year of hours).
@@ -218,49 +276,53 @@ pub async fn stats(Query(query): Query<StatQuery>) -> impl IntoResponse {
 	let limit = query.limit.clamp(1, STATS_MAX_LIMIT);
 	let window = (limit as u64).saturating_mul(period as u64);
 
-	Json(cached(
-		&format!(
-			"{}/{}/{}/{}/{}",
-			RecordFilter::from(&query).cache_key("stats"),
-			query.key,
-			period,
-			limit,
-			query.total
-		),
-		|| {
-			let db = db();
-			let now = get_secs();
-			let wildcard = Wildcard::new(&query.key);
-			let filter = RecordFilter::from(&query);
-			let filtered = filter.ip.is_some() || filter.user.is_some() || filter.id.is_some();
+	Json(
+		cached_async(
+			format!(
+				"{}/{}/{}/{}/{}",
+				RecordFilter::from(&query).cache_key("stats"),
+				query.key,
+				period,
+				limit,
+				query.total
+			),
+			move || {
+				let db = db();
+				let now = get_secs();
+				let wildcard = Wildcard::new(&query.key);
+				let filter = RecordFilter::from(&query);
+				let filtered =
+					filter.ip.is_some() || filter.user.is_some() || filter.id.is_some();
 
-			json!(db.get_filter(&wildcard).into_iter().fold(
-				HashMap::new(),
-				|mut acc: HashMap<String, Vec<u64>>, r| {
-					let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
-					let time_diff = now.saturating_sub(time);
-					if time_diff >= window {
-						return acc;
-					}
-
-					let key = if query.total {
-						"Total".into()
-					} else {
-						r.key().into()
-					};
-
-					if filtered {
-						match RecordValues::parse(&r) {
-							Some(v) if filter.matches(&v) => {},
-							_ => return acc,
+				json!(db.get_filter(&wildcard).into_iter().fold(
+					HashMap::new(),
+					|mut acc: HashMap<String, Vec<u64>>, r| {
+						let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
+						let time_diff = now.saturating_sub(time);
+						if time_diff >= window {
+							return acc;
 						}
-					}
 
-					let values = acc.entry(key).or_insert(vec![0; limit]);
-					values[time_diff as usize / period] += 1;
-					acc
-				},
-			))
-		},
-	))
+						let key = if query.total {
+							"Total".into()
+						} else {
+							r.key().into()
+						};
+
+						if filtered {
+							match RecordValues::parse(&r) {
+								Some(v) if filter.matches(&v) => {},
+								_ => return acc,
+							}
+						}
+
+						let values = acc.entry(key).or_insert(vec![0; limit]);
+						values[time_diff as usize / period] += 1;
+						acc
+					},
+				))
+			},
+		)
+		.await,
+	)
 }

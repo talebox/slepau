@@ -95,24 +95,6 @@ impl From<(MediaId, &PathBuf)> for Media {
 	}
 }
 
-impl From<&Vec<u8>> for Media {
-	fn from(value: &Vec<u8>) -> Self {
-		Self {
-			meta: value.into(),
-			..Default::default()
-		}
-	}
-}
-impl From<(MediaId, &Vec<u8>)> for Media {
-	fn from((id, value): (MediaId, &Vec<u8>)) -> Self {
-		Self {
-			id,
-			meta: value.into(),
-			..Default::default()
-		}
-	}
-}
-
 #[derive(Debug)]
 pub struct DB {
 	/// Should we allow new media by `public` user?
@@ -130,6 +112,9 @@ pub struct DB {
 
 	media: HashMap<MediaId, LockedAtomic<Media>>,
 	by_owner: HashMap<String, Vec<LockedWeak<Media>>>,
+	/// Content hash -> media id, for upload deduplication.
+	/// Rebuilt from `media` on load, not persisted.
+	by_hash: HashMap<Proquint<u64>, MediaId>,
 
 	task_queue: VecDeque<task::Task>,
 }
@@ -150,6 +135,7 @@ impl Default for DB {
 			.unwrap(),
 			media: Default::default(),
 			by_owner: Default::default(),
+			by_hash: Default::default(),
 			task_queue: Default::default(),
 		}
 	}

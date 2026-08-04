@@ -29,3 +29,4 @@ num_cpus = "1.15.0"
 futures.workspace = true
 kamadak-exif = "0.6"
 base64.workspace = true
+blake3.workspace = true

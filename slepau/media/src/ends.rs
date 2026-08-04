@@ -25,8 +25,9 @@ use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
+	meta::{digest_to_quint, FileMeta},
 	task::Task,
-	version::{Version, VersionReference},
+	version::{Version, VersionPath, VersionReference},
 	DBStats, Media, MediaId, DB,
 };
 
@@ -63,13 +64,12 @@ pub async fn media_get(
 	} else {
 		// Wait for task, someone wants something specific
 		let _ref: VersionReference = (id, (&version).into()).into();
-		let _path = db.read().unwrap().version_path(_ref);
-		match _path {
-			Ok(_path) => {
-				path = _path;
-			},
-			Err(_ref) => {
-				let _ref = _ref.map_err(|e| e.into_response())?;
+		// Note: bound first so the read guard drops before any await
+		let resolved = db.read().unwrap().version_path(_ref);
+		match resolved {
+			VersionPath::Ready(_path) => path = _path,
+			VersionPath::Failed(e) => return Err(e.into_response()),
+			VersionPath::Queue(_ref) => {
 				let (sender, receiver) = tokio::sync::oneshot::channel();
 				let task = Task::from((10, _ref.clone(), sender));
 				db.write().unwrap().queue(task);
@@ -78,7 +78,14 @@ pub async fn media_get(
 					.map_err(|_| "Receiver error".into())
 					.flatten()
 					.map_err(|e| e.into_response())?;
-				path = db.read().unwrap().version_path(_ref).unwrap();
+				path = match db.read().unwrap().version_path(_ref) {
+					VersionPath::Ready(_path) => _path,
+					_ => {
+						return Err(
+							(StatusCode::NOT_FOUND, "Version missing after conversion").into_response(),
+						)
+					},
+				};
 			},
 		}
 	}
@@ -193,31 +200,49 @@ pub async fn media_delete(
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 ) -> Result<impl IntoResponse, DbError> {
-	let media = Media::from(db.write().unwrap().del(id, &user_claims.user)?);
-
-	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
-	let removes = media
-		.versions
-		.iter()
-		.map(|version| {
-			tokio::fs::remove_file(
-				cache.join(VersionReference::from((media.id, version.0.clone())).filename_out()),
-			)
-		})
-		.collect::<Vec<_>>();
-
-	let removes = join_all(removes);
-
-	let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
-	let original = tokio::fs::remove_file(path);
-
-	let (_removes, original) = join!(removes, original);
-
-	original.map_err(|_| DbError::from("File not found"))?;
+	let deleted = db.write().unwrap().del(id, &user_claims.user)?;
 
 	log_ip_user_id("media_del", ip.0, &user_claims.user, id.inner());
 
-	Ok(Json(media))
+	match deleted {
+		// Other owners still reference this media, only our ownership was removed
+		None => {
+			let media = db
+				.read()
+				.unwrap()
+				.get(id)
+				.map(Media::from)
+				.ok_or(DbError::NotFound)?;
+			Ok(Json(media))
+		},
+		// No owners left, remove all files
+		Some(media) => {
+			let media = Media::from(media);
+
+			let cache = std::path::Path::new(CACHE_FOLDER.as_str());
+			let removes = media
+				.versions
+				.iter()
+				.map(|version| {
+					tokio::fs::remove_file(
+						cache
+							.join(VersionReference::from((media.id, version.0.clone())).filename_out()),
+					)
+				})
+				.collect::<Vec<_>>();
+
+			let removes = join_all(removes);
+
+			let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
+			let original = tokio::fs::remove_file(path);
+
+			let (_removes, original) = join!(removes, original);
+
+			original.map_err(|_| DbError::from("File not found"))?;
+
+			Ok(Json(media))
+		},
+	}
 }
 
 #[derive(Deserialize, Default)]
@@ -306,17 +331,20 @@ pub async fn media_post(
 	}
 
 	let id = db.read().unwrap().new_id();
-	let path = path.join(id.to_quint());
+	// Written with a `.part` suffix first so a crash never leaves a file that looks complete,
+	// and so the final rename is atomic
+	let temp_path = path.join(format!("{}.part", id.to_quint()));
 
-	// Streams the body to disk, the partial file is removed on any failure
+	// Streams the body to disk while hashing it, the partial file is removed on any failure
 	let write_result = async {
-		let mut file = tokio::fs::File::create(&path).await.map_err(|e| {
+		let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
 			(
 				StatusCode::INTERNAL_SERVER_ERROR,
 				format!("Create error: {e}"),
 			)
 		})?;
 
+		let mut hasher = blake3::Hasher::new();
 		let mut size: u64 = 0;
 		let mut body = body.into_data_stream();
 		while let Some(chunk) = body.next().await {
@@ -330,6 +358,7 @@ pub async fn media_post(
 					format!("Body > {} MB", MAX_ALLOWED_MEDIA_SIZE / MB),
 				));
 			}
+			hasher.update(&chunk);
 			file.write_buf(&mut chunk).await.map_err(|e| {
 				(
 					StatusCode::INTERNAL_SERVER_ERROR,
@@ -344,20 +373,59 @@ pub async fn media_post(
 				format!("Sync error: {e}"),
 			)
 		})?;
-		Ok::<_, (StatusCode, String)>(size)
+		Ok::<_, (StatusCode, String)>((size, hasher.finalize()))
 	}
 	.await;
 
-	if let Err(err) = write_result {
-		tokio::fs::remove_file(&path).await.ok();
-		log_ip_user_id("media_post_error", ip.0, &user_claims.user, 1);
-		return Err(err);
+	let (size, hash) = match write_result {
+		Ok(v) => v,
+		Err(err) => {
+			tokio::fs::remove_file(&temp_path).await.ok();
+			log_ip_user_id("media_post_error", ip.0, &user_claims.user, 1);
+			return Err(err);
+		},
+	};
+	let hash = digest_to_quint(&hash);
+
+	// Dedup: identical content already stored? Reuse it, adding this user as an owner
+	// Note: bound first so the read guard drops before any await
+	let existing = db.read().unwrap().get_by_hash(&hash);
+	if let Some(existing) = existing {
+		tokio::fs::remove_file(&temp_path).await.ok();
+		let existing_id = existing.read().unwrap().id;
+		let media = db
+			.write()
+			.unwrap()
+			.add_owner(existing_id, user_claims.user.clone())
+			.expect("Media was just found by hash");
+		let media = media.read().unwrap().clone();
+
+		// Notify
+		tx_resource
+			.send(("media", [user_claims.user.to_owned()].into()).into())
+			.ok();
+
+		log_ip_user_id("media_post", ip.0, &user_claims.user, existing_id.inner());
+
+		return Ok(Json(media));
 	}
 
-	let media = db
-		.write()
-		.unwrap()
-		.add((id, &path).into(), user_claims.user.clone());
+	let path = path.join(id.to_quint());
+	tokio::fs::rename(&temp_path, &path).await.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Rename error: {e}"),
+		)
+	})?;
+
+	let media = db.write().unwrap().add(
+		Media {
+			id,
+			meta: FileMeta::from_path_parts(&path, Some(hash), Some(size)),
+			..Default::default()
+		},
+		user_claims.user.clone(),
+	);
 	let media = media.read().unwrap().clone();
 
 	// Notify

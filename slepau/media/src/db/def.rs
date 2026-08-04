@@ -4,14 +4,17 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::utils::{get_secs, DbError, LockedAtomic};
+use common::{
+	proquint::Proquint,
+	utils::{get_secs, DbError, LockedAtomic, CACHE_FOLDER},
+};
 use log::info;
 use media::{MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
 	task::{convert::version_mapping, Task, TaskCriteria, TaskQuery},
-	version::{VersionReference, VersionString},
+	version::{VersionPath, VersionReference, VersionString},
 	Media, MediaId, MediaStats, DB,
 };
 
@@ -32,40 +35,39 @@ impl DB {
 		id
 	}
 
-	/// Tries to fetch version path, else returns a normalifzed VersionReference that has to be queued for a path to be found.
-	pub fn version_path(
-		&self,
-		mut _ref: VersionReference,
-	) -> Result<PathBuf, Result<VersionReference, DbError>> {
-		let media = self
-			.get(_ref.id)
-			.ok_or_else(|| Err(format!("Media {} not found", _ref.id).into()))?;
+	/// Resolves a version to a servable path, normalizing the version against the media's metadata.
+	/// Files that went missing (cache wipes, ...) transparently turn into a re-conversion request.
+	pub fn version_path(&self, _ref: VersionReference) -> VersionPath {
+		let Some(media) = self.get(_ref.id) else {
+			return VersionPath::Failed(format!("Media {} not found", _ref.id).into());
+		};
 
 		let media = media.read().unwrap();
 
-		let mut version = _ref.version.to_version().unwrap();
-		version = version_mapping(&media.meta, version);
-
+		let version = version_mapping(&media.meta, _ref.version.to_version().unwrap());
 		if version.is_empty() {
-			return Ok(VersionReference::to_path_in(media.id));
+			return VersionPath::Ready(VersionReference::to_path_in(media.id));
 		}
 		let version_string: VersionString = (&version).into();
-
 		let _ref = VersionReference::from((media.id, version_string.clone()));
 
-		media
-			.versions
-			.get(&version_string)
-			// Return Some(_ref) if you couldn't find the thing
-			.ok_or(Ok(_ref.clone()))
-			// Or if you found it, return an Err(None) to indicate that you found, but no good. or an Ok()
-			.and_then(|v| {
+		match media.versions.get(&version_string) {
+			// Never attempted, needs conversion
+			None => VersionPath::Queue(_ref),
+			Some(v) => {
 				if let Some(err) = v.error.clone() {
-					Err(Err(err.into()))
+					VersionPath::Failed(err.into())
 				} else {
-					Ok(_ref.path_out())
+					let path = _ref.path_out();
+					if path.exists() {
+						VersionPath::Ready(path)
+					} else {
+						// File went missing, rebuild it
+						VersionPath::Queue(_ref)
+					}
 				}
-			})
+			},
+		}
 	}
 	/// Queues default version if it hasn't been built, returning the Path to the original.
 	/// Or returns the path to the default version. This is guranteed to always return a path.
@@ -85,17 +87,10 @@ impl DB {
 			}
 			// Check if there's any default version for this media
 			if let Some(default_version) = default_version {
-				// Check if default version exists.
 				match self.version_path((id, default_version.to_owned()).into()) {
-					Ok(path) => {
-						// Version exists
-						return path;
-					},
-					Err(_ref) => {
-						if let Ok(_ref) = _ref {
-							self.queue((0, _ref).into());
-						}
-					},
+					VersionPath::Ready(path) => return path,
+					VersionPath::Queue(_ref) => self.queue((0, _ref).into()),
+					VersionPath::Failed(_) => {},
 				}
 			}
 		}
@@ -140,9 +135,10 @@ impl DB {
 		initial_versions.iter().for_each(|(criteria, queries)| {
 			if criteria.matches(&media.read().unwrap()) {
 				queries.iter().for_each(|query| {
-					// If we can't find a path to the version
-					if let Err(Ok(_ref)) = self.version_path((id, query.version.clone()).into()) {
-						// let _ref = (id, query.version.clone()).into();
+					// If the version isn't readily servable
+					if let VersionPath::Queue(_ref) =
+						self.version_path((id, query.version.clone()).into())
+					{
 						self.queue((0, _ref).into())
 					}
 				})
@@ -178,6 +174,9 @@ impl DB {
 		} else {
 			media.created = get_secs();
 			let id = media.id;
+			if media.meta.hash() != Proquint::default() {
+				self.by_hash.insert(media.meta.hash(), id);
+			}
 			_media = LockedAtomic::new(RwLock::new(media));
 			self.media.insert(id, _media.clone());
 			self._tick(&_media);
@@ -188,11 +187,28 @@ impl DB {
 			.by_owner
 			.entry(owner)
 			.and_modify(|medias| {
-				medias.push(_media_weak.clone());
+				if !medias.iter().any(|v| v.ptr_eq(&_media_weak)) {
+					medias.push(_media_weak.clone());
+				}
 			})
 			.or_insert([_media_weak].into());
 
 		_media
+	}
+	/// Adds `owner` as an additional owner of an existing media
+	/// (used when an upload dedups to already-stored content).
+	pub fn add_owner(&mut self, id: MediaId, owner: String) -> Option<LockedAtomic<Media>> {
+		let media = self.get(id)?;
+		let media_weak = Arc::downgrade(&media);
+		let medias = self.by_owner.entry(owner).or_default();
+		if !medias.iter().any(|v| v.ptr_eq(&media_weak)) {
+			medias.push(media_weak);
+		}
+		Some(media)
+	}
+	/// Finds media by its content hash, for upload deduplication.
+	pub fn get_by_hash(&self, hash: &Proquint<u64>) -> Option<LockedAtomic<Media>> {
+		self.by_hash.get(hash).and_then(|id| self.get(*id))
 	}
 	/// Checks that media `id` exists and belongs to `user`.
 	pub fn is_owner(&self, id: MediaId, user: &str) -> bool {
@@ -208,7 +224,15 @@ impl DB {
 			None => false,
 		}
 	}
-	pub fn del(&mut self, id: MediaId, user: &str) -> Result<LockedAtomic<Media>, DbError> {
+	/// Removes `user`'s ownership of media `id`.
+	///
+	/// Returns `Ok(Some(media))` when no owners remain and the media was fully removed
+	/// (its files should be deleted), `Ok(None)` when other owners remain.
+	pub fn del(
+		&mut self,
+		id: MediaId,
+		user: &str,
+	) -> Result<Option<LockedAtomic<Media>>, DbError> {
 		// Get media
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		// Check that media belongs to owner
@@ -217,19 +241,28 @@ impl DB {
 		}
 		let media_weak = Arc::downgrade(&media);
 
-		// Remove all tasks for this media.
-		self.task_queue.retain(|task| task._ref.id != id);
-		// Remove this media from all owners.
-		self.by_owner.iter_mut().for_each(|(_, medias)| {
+		// Remove this user's ownership
+		if let Some(medias) = self.by_owner.get_mut(user) {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
-		});
+		}
+		let owners_left = self
+			.by_owner
+			.values()
+			.flatten()
+			.any(|v| v.ptr_eq(&media_weak));
+		if owners_left {
+			return Ok(None);
+		}
 
-		Ok(
-			self
-				.media
-				.remove(&id)
-				.expect("Media has to exist, we just used it."),
-		)
+		// No owners left: remove pending tasks and the media itself
+		self.task_queue.retain(|task| task._ref.id != id);
+		let media = self
+			.media
+			.remove(&id)
+			.expect("Media has to exist, we just used it.");
+		self.by_hash.remove(&media.read().unwrap().meta.hash());
+
+		Ok(Some(media))
 	}
 }
 
@@ -237,13 +270,50 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if let Ok(entries) = std::fs::read_dir(path) {
 		for entry in entries.flatten() {
-			let id = MediaId::from_quint(entry.file_name().to_str().unwrap()).unwrap();
+			let name = entry.file_name();
+			let Some(name) = name.to_str() else { continue };
+			// Leftover from an upload that crashed mid-stream
+			if name.ends_with(".part") {
+				info!("Removing leftover partial upload '{}'", name);
+				std::fs::remove_file(entry.path()).ok();
+				continue;
+			}
+			let Ok(id) = MediaId::from_quint(name) else {
+				continue;
+			};
 			// Only add if we can't find it in the DB;
 			if db.read().unwrap().get(id).is_none() {
-				if let Ok(value) = std::fs::read(entry.path()) {
-					db.write()
-						.unwrap()
-						.add((id, &value).into(), MEDIA_LEGACY_OWNER.clone());
+				db.write()
+					.unwrap()
+					.add((id, &entry.path()).into(), MEDIA_LEGACY_OWNER.clone());
+			}
+		}
+	}
+}
+
+/// Removes cache files that no media version references anymore
+/// (orphans left by crashes, hash changes, ...).
+pub fn cache_sweep(db: &DB) {
+	let referenced: HashSet<String> = db
+		.media
+		.values()
+		.flat_map(|m| {
+			let m = m.read().unwrap();
+			m.versions
+				.keys()
+				.map(|v| VersionReference::from((m.id, v.clone())).filename_out())
+				.collect::<Vec<_>>()
+		})
+		.collect();
+
+	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
+	if let Ok(entries) = std::fs::read_dir(cache) {
+		for entry in entries.flatten() {
+			let name = entry.file_name();
+			if let Some(name) = name.to_str() {
+				if !referenced.contains(name) {
+					info!("Removing orphaned cache file '{}'", name);
+					std::fs::remove_file(entry.path()).ok();
 				}
 			}
 		}
@@ -291,12 +361,21 @@ impl From<DBData> for DB {
 			})
 			.collect();
 
+		let by_hash = media
+			.values()
+			.filter_map(|m| {
+				let m = m.read().unwrap();
+				(m.meta.hash() != Proquint::default()).then_some((m.meta.hash(), m.id))
+			})
+			.collect();
+
 		let mut db = Self {
 			allow_public_post: data.allow_public_post,
 			initial_versions: data.initial_versions,
 			default_version: data.default_version,
 			media,
 			by_owner,
+			by_hash,
 			task_queue: Default::default(),
 		};
 		db.tick_all();

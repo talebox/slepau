@@ -66,8 +66,10 @@ pub async fn main() {
 	let load_existing_handle;
 	{
 		let db = db.clone();
-		load_existing_handle =
-			tokio::task::spawn_blocking(move || db::def::load_existing(db));
+		load_existing_handle = tokio::task::spawn_blocking(move || {
+			db::def::load_existing(db.clone());
+			db::def::cache_sweep(&db.read().unwrap());
+		});
 	}
 
 	// Media routes get a generous timeout: uploads can be big and slow,

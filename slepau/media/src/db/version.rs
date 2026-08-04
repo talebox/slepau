@@ -1,12 +1,11 @@
 use std::{collections::HashMap, fmt::Display, path::PathBuf};
 
-use common::utils::{get_hash, DbError, CACHE_FOLDER};
+use common::utils::{DbError, CACHE_FOLDER};
 use media::MEDIA_FOLDER;
-use proquint::Quintable;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::MediaId;
+use super::{meta::hash_stable, MediaId};
 
 impl<'de> Deserialize<'de> for Max {
 	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -131,7 +130,20 @@ impl VersionReference {
 		std::path::Path::new(CACHE_FOLDER.as_str()).join(self.filename_out())
 	}
 	pub fn filename_in(&self) -> String { self.id.to_quint() }
-	pub fn filename_out(&self) -> String { get_hash(self).to_quint() }
+	/// Stable across compiler versions, so cache files survive upgrades
+	pub fn filename_out(&self) -> String {
+		hash_stable(format!("{}:{}", self.id, self.version).as_bytes()).to_quint()
+	}
+}
+
+/// The result of resolving a version to a servable path.
+pub enum VersionPath {
+	/// File exists and can be served
+	Ready(PathBuf),
+	/// Version isn't built (or its file went missing), queue this reference for conversion
+	Queue(VersionReference),
+	/// Something went wrong (media missing, conversion previously failed)
+	Failed(DbError),
 }
 impl Display for VersionReference {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

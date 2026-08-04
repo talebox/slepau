@@ -48,6 +48,7 @@ futures-util = "0.3"
 chrono = "0.4"
 pasetors = "0.8"
 base64 = "0.23"
+blake3 = "1"
 samn-common = { path = "samn-common", features = ["std"] }
 
 [profile.release]

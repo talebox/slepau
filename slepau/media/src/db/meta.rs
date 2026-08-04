@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
 use base64::Engine as _;
-use common::{proquint::Proquint, utils::get_hash};
+use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 // type my_engine = base64::engine::general_purpose;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
@@ -33,6 +33,22 @@ impl Exif {
 	}
 }
 
+/// Stable content hash (first 8 bytes of blake3), used for dedup and cache filenames.
+/// Unlike `std`'s DefaultHasher this is guaranteed stable across compiler versions.
+pub fn digest_to_quint(digest: &blake3::Hash) -> Proquint<u64> {
+	let mut bytes = [0u8; 8];
+	bytes.copy_from_slice(&digest.as_bytes()[..8]);
+	u64::from_le_bytes(bytes).into()
+}
+pub fn hash_stable(data: &[u8]) -> Proquint<u64> { digest_to_quint(&blake3::hash(data)) }
+/// Streams the file through the hasher, no full-file buffering
+fn hash_path(path: &PathBuf) -> Option<Proquint<u64>> {
+	let mut file = std::fs::File::open(path).ok()?;
+	let mut hasher = blake3::Hasher::new();
+	std::io::copy(&mut file, &mut hasher).ok()?;
+	Some(digest_to_quint(&hasher.finalize()))
+}
+
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct FileMeta {
@@ -53,7 +69,7 @@ impl From<&Vec<u8>> for FileMeta {
 		let extra = Exif::from_img(value);
 
 		Self {
-			hash: get_hash(value).into(),
+			hash: hash_stable(value),
 			size: value.len().try_into().unwrap(),
 			_type: mime_type.into(),
 			exif: extra,
@@ -62,14 +78,26 @@ impl From<&Vec<u8>> for FileMeta {
 }
 
 impl FileMeta {
-	pub fn from_path(path: &PathBuf) -> Self {
+	pub fn hash(&self) -> Proquint<u64> { self.hash }
+
+	pub fn from_path(path: &PathBuf) -> Self { Self::from_path_parts(path, None, None) }
+
+	/// `hash`/`size` can be given when already known (e.g. computed while streaming an upload),
+	/// otherwise the file is (streamingly) hashed and statted.
+	pub fn from_path_parts(
+		path: &PathBuf,
+		hash: Option<Proquint<u64>>,
+		size: Option<u64>,
+	) -> Self {
 		let _type = infer::get_from_path(path).ok().flatten();
 		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
 		let extra = Exif::from_path(path);
 
 		Self {
-			hash: get_hash(path).into(),
-			size: std::fs::metadata(path).map(|v| v.len()).unwrap_or_default(),
+			hash: hash.or_else(|| hash_path(path)).unwrap_or_default(),
+			size: size
+				.or_else(|| std::fs::metadata(path).map(|v| v.len()).ok())
+				.unwrap_or_default(),
 			_type: mime_type.into(),
 			exif: extra,
 		}

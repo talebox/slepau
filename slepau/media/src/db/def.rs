@@ -192,16 +192,28 @@ impl DB {
 
 		_media
 	}
+	/// Checks that media `id` exists and belongs to `user`.
+	pub fn is_owner(&self, id: MediaId, user: &str) -> bool {
+		match self.media.get(&id) {
+			Some(media) => {
+				let media_weak = Arc::downgrade(media);
+				self
+					.by_owner
+					.get(user)
+					.map(|u| u.iter().any(|v| v.ptr_eq(&media_weak)))
+					.unwrap_or(false)
+			},
+			None => false,
+		}
+	}
 	pub fn del(&mut self, id: MediaId, user: &str) -> Result<LockedAtomic<Media>, DbError> {
 		// Get media
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		let media_weak = Arc::downgrade(&media);
 		// Check that media belongs to owner
-		self
-			.by_owner
-			.get(user)
-			.map(|u| u.iter().any(|v| v.ptr_eq(&media_weak)))
-			.ok_or(DbError::AuthError)?;
+		if !self.is_owner(id, user) {
+			return Err(DbError::AuthError);
+		}
+		let media_weak = Arc::downgrade(&media);
 
 		// Remove all tasks for this media.
 		self.task_queue.retain(|task| task._ref.id != id);

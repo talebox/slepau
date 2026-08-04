@@ -194,11 +194,18 @@ pub fn do_convert(
 		match command.output() {
 			Ok(out) => {
 				if !out.status.success() {
-					error!(
-						"ffmpeg error: {}\n{}",
-						String::from_utf8(out.stdout).unwrap_or_default(),
-						String::from_utf8(out.stderr).unwrap_or_default()
-					)
+					let stderr = String::from_utf8_lossy(&out.stderr);
+					error!("ffmpeg failed for {}: {}", _ref, stderr);
+					// Don't keep a partial/corrupt output file around
+					std::fs::remove_file(&path_out).ok();
+					return Err((
+						_ref,
+						format!(
+							"ffmpeg failed: '{}'.",
+							stderr.chars().take(500).collect::<String>()
+						)
+						.into(),
+					));
 				}
 			},
 			Err(err) => {

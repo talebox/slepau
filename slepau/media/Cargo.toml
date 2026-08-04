@@ -11,7 +11,6 @@ auth = { path = "../auth" }
 common.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
-axum-macros.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,14 +20,12 @@ hyper.workspace = true
 proquint.workspace = true
 tower.workspace = true
 tower-http.workspace = true
-tower_governor.workspace = true
 lazy_static.workspace = true
 axum-client-ip.workspace = true
 infer = "0.22"
 tokio-util = {version = "0.7.4", features = ["io"]}
 image = {version= "0.25"}
 num_cpus = "1.15.0"
-mime = "0.3.16"
 futures.workspace = true
 kamadak-exif = "0.6"
 base64.workspace = true

@@ -4,7 +4,7 @@ use auth::UserClaims;
 use axum::{
 	body::Body,
 	extract::{Path, Query},
-	http::header,
+	http::{header, HeaderMap, HeaderValue},
 	response::{IntoResponse, Response},
 	Extension, Json,
 };
@@ -18,11 +18,11 @@ use common::{
 use futures::{future::join_all, join};
 use hyper::StatusCode;
 use log::info;
-use media::{MatcherType, MEDIA_FOLDER};
-use serde::{Deserialize, Serialize};
+use media::MEDIA_FOLDER;
+use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio_util::{bytes::Bytes, io::ReaderStream};
+use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
@@ -105,15 +105,23 @@ pub async fn media_get(
 		file.rewind().await.unwrap(); // Reset the counter to start of file
 		let _type = infer::get(&buf);
 
-		let headers = [
-			(header::CONTENT_TYPE, match _type {
+		let mut headers = HeaderMap::new();
+		headers.insert(
+			header::CONTENT_TYPE,
+			HeaderValue::from_str(match _type {
 				Some(_type) => _type.mime_type(),
 				None => "text/plain",
-			}),
-			(header::CACHE_CONTROL, "max-age=31536000"), // Makes browser cache for a year
-		];
+			})
+			.unwrap_or_else(|_| HeaderValue::from_static("text/plain")),
+		);
+		// Makes browser cache for a year
+		headers.insert(
+			header::CACHE_CONTROL,
+			HeaderValue::from_static("max-age=31536000"),
+		);
+		headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
-		let full_response = |file| {
+		let full_response = |file, headers: &HeaderMap| {
 			// // convert the `AsyncRead` into a `Stream`
 			let stream = ReaderStream::new(file);
 			// // convert the `Stream` into an `axum::body::HttpBody`
@@ -131,48 +139,56 @@ pub async fn media_get(
 						match a {
 							Unbounded => 0,
 							Included(v) => v,
-							Excluded(v) => v + 1,
+							Excluded(v) => v.saturating_add(1),
 						},
 						match b {
-							Unbounded => file_size - 1,
+							Unbounded => file_size.saturating_sub(1),
 							Included(v) => v,
-							Excluded(v) => v - 1,
+							Excluded(v) => v.saturating_sub(1),
 						},
 					)
 				})
 				.collect::<Vec<_>>();
-			// If bounds is same as whole file, return whole file
+			// If bounds are empty or span the whole file, return whole file
 			if byte_bounds.is_empty()
 				|| (byte_bounds[0].0 == 0 && byte_bounds[0].1 == file_size - 1)
 			{
-				return full_response(file);
-			}
-			for (i, (x1, x2)) in byte_bounds.iter().enumerate() {
-				if i == byte_bounds.len() - 1 {
-					break;
-				}
-				for (y1, y2) in byte_bounds[i + 1..].iter() {
-					if x1 <= y2 || y1 <= x2 {
-						return Ok(StatusCode::RANGE_NOT_SATISFIABLE.into_response());
-					}
-				}
+				return full_response(file, &headers);
 			}
 
-			let mut buffer = vec![0; file_size as usize];
-			file.read_exact(&mut buffer).await.expect("buffer overflow");
-			let mut body = Vec::<u8>::with_capacity(file_size as usize);
-			for (i, byte) in buffer.iter().enumerate() {
-				if byte_bounds
-					.iter()
-					.any(|(a, b)| *a <= i as u64 && i as u64 <= *b)
-				{
-					body.push(*byte)
-				}
+			// Only single ranges are served; multi-range would require a multipart/byteranges body
+			if byte_bounds.len() > 1 {
+				return Err(
+					(StatusCode::RANGE_NOT_SATISFIABLE, [(
+						header::CONTENT_RANGE,
+						format!("bytes */{file_size}"),
+					)])
+						.into_response(),
+				);
 			}
 
-			Ok((StatusCode::PARTIAL_CONTENT, headers, Bytes::from(body)).into_response())
+			// Seek to the range and stream only those bytes, no full-file buffering
+			let (start, end) = byte_bounds[0];
+			let len = end - start + 1;
+			if let Err(err) = file.seek(std::io::SeekFrom::Start(start)).await {
+				return Err(
+					(
+						StatusCode::INTERNAL_SERVER_ERROR,
+						format!("Seek error: {err}"),
+					)
+						.into_response(),
+				);
+			}
+			let body = Body::from_stream(ReaderStream::new(file.take(len)));
+			headers.insert(
+				header::CONTENT_RANGE,
+				HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))
+					.expect("Range header is always valid ASCII"),
+			);
+
+			Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response())
 		} else {
-			full_response(file)
+			full_response(file, &headers)
 		}
 	} else {
 		Err((StatusCode::NO_CONTENT, "Error reading file?".to_string()).into_response())
@@ -221,9 +237,14 @@ pub struct MediaPatch {
 pub async fn media_patch(
 	Path(id): Path<MediaId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, DbError> {
-	let media = db.read().unwrap().get(id).ok_or(DbError::NotFound)?;
+	let db = db.read().unwrap();
+	let media = db.get(id).ok_or(DbError::NotFound)?;
+	if !db.is_owner(id, &user_claims.user) {
+		return Err(DbError::AuthError);
+	}
 	let mut media = media.write().unwrap();
 
 	if let Some(v) = media_patch.name {
@@ -231,14 +252,6 @@ pub async fn media_patch(
 	}
 
 	Ok(Json(media.clone()))
-}
-
-#[derive(Serialize)]
-pub struct MediaPostResponse {
-	id: MediaId,
-
-	#[serde(with = "MatcherType", rename = "type")]
-	_type: infer::MatcherType,
 }
 
 use futures::StreamExt;
@@ -263,7 +276,12 @@ pub async fn media_post(
 
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !path.exists() {
-		tokio::fs::create_dir(&path).await.unwrap();
+		tokio::fs::create_dir(&path).await.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't create media folder: {e}"),
+			)
+		})?;
 		info!("Created media folder at '{}'.", path.to_string_lossy());
 	}
 
@@ -297,25 +315,51 @@ pub async fn media_post(
 
 	let id = db.read().unwrap().new_id();
 	let path = path.join(id.to_quint());
-	{
-		let mut file = tokio::fs::File::create(path.clone()).await.unwrap();
+
+	// Streams the body to disk, the partial file is removed on any failure
+	let write_result = async {
+		let mut file = tokio::fs::File::create(&path).await.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Create error: {e}"),
+			)
+		})?;
 
 		let mut size: u64 = 0;
 		let mut body = body.into_data_stream();
-		while let Some(Ok(mut chunk)) = body.next().await {
+		while let Some(chunk) = body.next().await {
+			let mut chunk =
+				chunk.map_err(|e| (StatusCode::BAD_REQUEST, format!("Body error: {e}")))?;
 			// info!("write chunk {}", chunk.len());
 			size += chunk.len() as u64;
 			if size >= MAX_ALLOWED_MEDIA_SIZE {
-				log_ip_user_id("media_post_error", ip.0, &user_claims.user, 1);
 				return Err((
 					StatusCode::PAYLOAD_TOO_LARGE,
 					format!("Body > {} MB", MAX_ALLOWED_MEDIA_SIZE / MB),
 				));
 			}
-			file.write_buf(&mut chunk).await.unwrap();
+			file.write_buf(&mut chunk).await.map_err(|e| {
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("Write error: {e}"),
+				)
+			})?;
 		}
 		// info!("write total {}", size);
-		file.sync_all().await.unwrap();
+		file.sync_all().await.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Sync error: {e}"),
+			)
+		})?;
+		Ok::<_, (StatusCode, String)>(size)
+	}
+	.await;
+
+	if let Err(err) = write_result {
+		tokio::fs::remove_file(&path).await.ok();
+		log_ip_user_id("media_post_error", ip.0, &user_claims.user, 1);
+		return Err(err);
 	}
 
 	let media = db

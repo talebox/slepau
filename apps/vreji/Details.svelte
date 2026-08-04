@@ -1,22 +1,32 @@
 <script>
     import Stats from "./Stats.svelte";
+    import Feed from "./Feed.svelte";
+    import Error from "./Error.svelte";
+    import { actions } from "./store";
+
     let query = Object.fromEntries(new URLSearchParams(window.location.search));
 </script>
 
-<h1>Details</h1>
+<h1 class="service-title">Details</h1>
 
-<h1>For</h1>
-{#each Object.entries(query) as [k,v]}
-<div style="font-size: 1.3em;">
-    <b><code>{k}</code></b>:<code>{v}</code>
+<div class="filters">
+    {#each Object.entries(query) as [k, v]}
+        <span class="filter"><b>{k}</b>: {v}</span>
+    {:else}
+        <span class="filter">No filters, showing everything.</span>
+    {/each}
 </div>
-{/each}
 
 <h2>Total</h2>
-<Stats query={{total: true, ...query}}/>
-<h2>Auth</h2>
-<Stats query={{total: true, ...query, key: "auth%"}}/>
-<h2>Chunk</h2>
-<Stats query={{total: true, ...query, key: "chunk%"}}/>
-<h2>Media</h2>
-<Stats query={{total: true, ...query, key: "media%"}}/>
+<Stats query={{ total: true, ...query }} />
+{#await actions.services() then services}
+    {#each services as service}
+        <h2>{service}</h2>
+        <Stats query={{ total: true, ...query, key: `${service}%` }} />
+    {/each}
+{:catch err}
+    <Error {err}>Couldn't load services: </Error>
+{/await}
+
+<h2>Activity</h2>
+<Feed filter={query} />

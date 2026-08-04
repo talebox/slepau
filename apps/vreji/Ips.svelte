@@ -1,120 +1,98 @@
 <script lang="js">
-    import { actions } from "./store";
+    import { actions, refresh } from "./store";
     import { fetchE } from "@utils/network";
-    import { Link } from "@deps/routing";
+    import Breakdown from "./Breakdown.svelte";
+    import Error from "./Error.svelte";
     import states from "@utils/states";
 
-    let ips = actions.ips();
-
-    let ipg_token = localStorage.getItem("ipg_token") || "";
-
-    $: {
-        localStorage.setItem("ipg_token", ipg_token);
+    $: ips = load($refresh);
+    function load(_) {
+        return actions.ips();
     }
+
+    // --- Geolocation (optional, needs an ipgeolocation.io token) ---
+    let ipg_token = localStorage.getItem("ipg_token") || "";
+    $: localStorage.setItem("ipg_token", ipg_token);
 
     let ipg_cache = JSON.parse(localStorage.getItem("ipg_cache") || "{}");
-    $: {
-        localStorage.setItem("ipg_cache", JSON.stringify(ipg_cache));
+    $: localStorage.setItem("ipg_cache", JSON.stringify(ipg_cache));
+
+    let geo_errors = {};
+
+    // Only public routable v4 addresses can be geolocated
+    // (0.0.0.0 is what IPv6 clients aggregate into, see `ip_to_u32`).
+    const is_public = (ip) =>
+        !/^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
+            ip,
+        );
+
+    async function fetch_geo(ip) {
+        try {
+            const v = await fetchE(
+                `https://api.ipgeolocation.io/ipgeo?apiKey=${ipg_token}&ip=${ip}`,
+            ).then((v) => v.json());
+            ipg_cache = { ...ipg_cache, [ip]: v };
+            geo_errors = { ...geo_errors, [ip]: undefined };
+        } catch (err) {
+            geo_errors = { ...geo_errors, [ip]: String(err) };
+        }
     }
-    let ipg_requests = {};
-    function fetch_geo(ip) {
-        return fetchE(
-            `https://api.ipgeolocation.io/ipgeo?apiKey=${ipg_token}&ip=${ip}`,
-        )
-            .then((v) => v.json())
-            .then((v) => {
-                ipg_cache[ip] = v;
-                return v;
-            });
-    }
-    function fetch_all(ips) {
-        ips.map(([ip, ..._]) => ip)
-            .filter((ip) => !ipg_cache[ip] && !ipg_requests[ip])
-            .forEach((ip) => (ipg_requests[ip] = fetch_geo(ip)));
+    // Sequential on purpose: the free tier rate-limits parallel requests
+    async function fetch_all(entries) {
+        for (const [ip] of entries) {
+            if (is_public(ip) && !ipg_cache[ip]) await fetch_geo(ip);
+        }
     }
 </script>
 
+<details class="geo-settings">
+    <summary>Geolocation</summary>
+    <input bind:value={ipg_token} placeholder="ipgeolocation.io API token..." />
+    {#await ips then entries}
+        <button on:click={() => fetch_all(entries)}>Locate all public IPs</button>
+    {/await}
+</details>
+
 {#await ips}
-    Loading...
-{:then ips}
-    {#each ips as [ip, [lastTime, count, actions, users]]}
-        <details style="padding-inline:8px;margin-block:8px;">
-            <summary style="display: flex;padding-block:8px;align-items:center;width:100%">
-                {ip}
-                {#if ipg_cache[ip]}
-                    <img
-                        src={ipg_cache[ip].country_flag}
-                        alt="{ipg_cache[ip].country_name} flag"
-                        style="height: 1em;margin-inline:1em"
-                    />
-                {/if}
-                <div style="flex-grow: 1;" />
-                {count}; {new Date(lastTime / 1000000).toLocaleString()}
-            </summary>
-
+    <p class="loading">Loading...</p>
+{:then entries}
+    <Breakdown {entries} filter="ip" other="Users">
+        <span slot="badge" let:entry>
+            {#if ipg_cache[entry]}
+                <img
+                    src={ipg_cache[entry].country_flag}
+                    alt="{ipg_cache[entry].country_name} flag"
+                    class="flag"
+                />
+            {/if}
+        </span>
+        <svelte:fragment slot="extra" let:entry>
             <details>
-                <summary
-                    >Location {#if ipg_cache[ip]}
-                        {ipg_cache[ip].city}, {states[
-                            ipg_cache[ip].state_prov
-                        ] || ipg_cache[ip].state_prov}, {ipg_cache[ip]
+                <summary>
+                    Location
+                    {#if ipg_cache[entry]}
+                        {ipg_cache[entry].city}, {states[
+                            ipg_cache[entry].state_prov
+                        ] || ipg_cache[entry].state_prov}, {ipg_cache[entry]
                             .country_code2}
-                    {/if}</summary
-                >
-                <button on:click={() => (ipg_requests[ip] = fetch_geo(ip))}>
-                    {ipg_cache[ip] ? "Re" : ""} Fetch
-                </button>
-
-                {#if ipg_requests[ip]}
-                    {#await ipg_requests[ip]}
-                        Loading...
-                    {:then ipg}
-                        <code style="background: #0F01;"
-                            >{JSON.stringify(ipg, undefined, 2)}</code
-                        >
-                    {:catch err}
-                        <code style="background: #F001;"
-                            >{JSON.stringify(err, undefined, 2)}</code
-                        >
-                    {/await}
-                {:else if ipg_cache[ip]}
-                    From Cache <br />
-                    <code style="background: #0F01;"
-                        >{JSON.stringify(ipg_cache[ip], undefined, 2)}</code
-                    >
+                    {:else if !is_public(entry)}
+                        (private address)
+                    {/if}
+                </summary>
+                {#if is_public(entry)}
+                    <button on:click={() => fetch_geo(entry)}>
+                        {ipg_cache[entry] ? "Refetch" : "Fetch"}
+                    </button>
+                {/if}
+                {#if geo_errors[entry]}
+                    <p class="error">{geo_errors[entry]}</p>
+                {/if}
+                {#if ipg_cache[entry]}
+                    <pre>{JSON.stringify(ipg_cache[entry], undefined, 2)}</pre>
                 {/if}
             </details>
-            <details>
-                <summary>
-                    Users {Object.entries(users).length}
-                </summary>
-                <code style="background: #0F01;"
-                    >{JSON.stringify(users, undefined, 2)}</code
-                >
-            </details>
-            <details>
-                <summary>
-                    Actions {Object.entries(actions).length}
-                </summary>
-                <code style="background: #0F01;"
-                    >{JSON.stringify(actions, undefined, 2)}</code
-                >
-            </details>
-            <Link to="/app/details?ip={ip}">
-                <button style="width: 100%;">Details</button>
-            </Link>
-        </details>
-    {/each}
-    <button on:click={() => fetch_all(ips)}>Fetch all ips</button>
+        </svelte:fragment>
+    </Breakdown>
 {:catch err}
-    {err}
+    <Error {err}>Couldn't load IPs: </Error>
 {/await}
-
-<h4>Location Token</h4>
-<input bind:value={ipg_token} placeholder="IpGeolocation.io token..." />
-
-<style>
-    code {
-        white-space: pre;
-    }
-</style>

@@ -1,26 +1,24 @@
 <script>
     import Chart from "@comps/Chart.svelte";
-    import { actions, period, limit } from "./store";
+    import Error from "./Error.svelte";
+    import { actions, period, limit, refresh } from "./store";
     export let query = {};
 
-    $: data = actions.stats_data({ ...query, period: $period, limit: $limit });
+    function load(period, limit, _refresh) {
+        return actions.stats_data({ ...query, period, limit });
+    }
+
+    $: data = load($period, $limit, $refresh);
 </script>
 
-<div style="display: flex; justify-content: flex-end">
-    <select bind:value={$period}>
-        {#each [
-            [60 * 10, "10m"], 
-            [3600, "1hr"], 
-            [3600 * 24, "1d"], 
-            [3600 * 24 * 7, "1w"], 
-            [2_629_746 /** average month*/, "1M"]] as [value, name]}
-            <option {value}>{name}</option>
-        {/each}
-    </select>
-</div>
-
 {#await data}
-    Loading...
+    <p class="loading">Loading...</p>
 {:then data}
-    <Chart {data} />
+    {#if data.datasets.length}
+        <Chart {data} />
+    {:else}
+        <p class="loading">No records in this period.</p>
+    {/if}
+{:catch err}
+    <Error {err}>Couldn't load stats: </Error>
 {/await}

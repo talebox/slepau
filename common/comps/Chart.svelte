@@ -31,7 +31,6 @@
                 ),
                 data,
             };
-            console.log(opts)
             chart = new Chart(element, opts);
         }
     }

@@ -72,7 +72,7 @@ async fn main() {
 	let db = Arc::new(RwLock::new(common::init::init::<db::DB>().await));
 
 	let (shutdown_tx, mut shutdown_rx) = watch::channel(());
-	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
 
 	let governor_conf = Box::new(
 		GovernorConfigBuilder::default()

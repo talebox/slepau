@@ -1,9 +1,5 @@
 use std::{
-	collections::VecDeque,
-	io::BufWriter,
-	net::SocketAddr,
-	sync::RwLock,
-	time::Duration,
+	collections::VecDeque, io::BufWriter, net::SocketAddr, sync::RwLock, time::Duration,
 };
 
 use axum::{
@@ -25,7 +21,10 @@ use common::{
 use futures::{sink::SinkExt, stream::StreamExt};
 use log::{error, info};
 use serde_json::{json, Value};
-use tokio::{sync::watch, time};
+use tokio::{
+	sync::{broadcast, watch},
+	time,
+};
 
 use axum_client_ip::InsecureClientIp;
 type ClientIp = InsecureClientIp;
@@ -49,7 +48,9 @@ pub async fn websocket_handler(
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	info!("Opening Websocket with {} on {}.", &_user.user, address);
-	ws.on_upgrade(move |socket| handle_socket(ip, socket, _user, db, tx_r, shutdown_rx, address))
+	ws.on_upgrade(move |socket| {
+		handle_socket(ip, socket, _user, db, tx_r, shutdown_rx, address)
+	})
 }
 
 async fn handle_socket(
@@ -150,7 +151,10 @@ async fn handle_socket(
 		let mut piece = res.pop_front();
 
 		if piece == Some("chunks") {
-			if let Some(id) = res.pop_front().map(|id| id.parse::<ChunkId>().expect("a ChunkId.")) {
+			if let Some(id) = res
+				.pop_front()
+				.map(|id| id.parse::<ChunkId>().expect("a ChunkId."))
+			{
 				piece = res.pop_front();
 
 				if piece == Some("value") {
@@ -160,7 +164,11 @@ async fn handle_socket(
 						match db.write().unwrap().update_chunk(db_chunk, user) {
 							Ok((users_to_notify, diff, db_chunk)) => {
 								let users = db_chunk.read().unwrap().access_users();
-								let m = ResourceMessage::from((format!("chunks/{}/value/diff", id).as_str(), users.clone(), &diff));
+								let m = ResourceMessage::from((
+									format!("chunks/{}/value/diff", id).as_str(),
+									users.clone(),
+									&diff,
+								));
 								{
 									// Update our resource_id_last so we don't send the same data back when sending a signal to tx_resource
 									let mut resource_id_last = resource_id_last.write().unwrap();
@@ -185,7 +193,12 @@ async fn handle_socket(
 								return reply(MessageType::Ok.into());
 							}
 							Err(err) => {
-								log_ip_user_id("chunk_edit_error", ip.0, &user_claims.user, id.inner().into());
+								log_ip_user_id(
+									"chunk_edit_error",
+									ip.0,
+									&user_claims.user,
+									id.inner().into(),
+								);
 								return reply((MessageType::Error, &format!("{err:?}")).into());
 							}
 						}
@@ -208,7 +221,9 @@ async fn handle_socket(
 			}
 		} else if piece == Some("views") {
 			piece = res.pop_front();
-			let root_id = res.pop_front().map(|id| id.parse::<ChunkId>().expect("a ChunkId."));
+			let root_id = res
+				.pop_front()
+				.map(|id| id.parse::<ChunkId>().expect("a ChunkId."));
 			if piece == Some("notes") {
 				return reply((&get_notes()).into());
 			} else if piece == Some("well") {
@@ -238,7 +253,8 @@ async fn handle_socket(
 						.iter()
 						.filter(|chunk| {
 							let chunk = chunk.read().unwrap();
-							chunk.chunk().owner == user_claims.user && chunk.has_access(&"public".into())
+							chunk.chunk().owner == user_claims.user
+								&& chunk.has_access(&"public".into())
 						})
 						.count()
 						.into(),
@@ -288,10 +304,13 @@ async fn handle_socket(
 					if let Ok(m) = m {
 						// info!("Received {m:?}");
 						if let Some(m) = handle_incoming(m){
-							tx_socket.send(m).await.unwrap();
+							if tx_socket.send(m).await.is_err(){
+								info!("Failed to reply to {address}, client disconnected");
+								break;
+							}
 						};
 					}else{
-						info!("Received Err from {address}, client disconnected");
+						info!("Received Err {m:?} from {address}, client disconnected");
 						break;
 					}
 				}else{
@@ -301,24 +320,33 @@ async fn handle_socket(
 			}
 			// Handles resource incoming
 			m = rx_resource.recv() => {
-				if let Ok(m) = m {
-					if let Ok(ms) = handle_resource(m){
-						for m in ms {
-							tx_socket.feed(Message::Text(m)).await.unwrap();
-						}
-						if let Err(err) = tx_socket.flush().await {
+				match m {
+					Ok(m) => {
+						if let Ok(ms) = handle_resource(m){
+							for m in ms {
+								if tx_socket.feed(Message::Text(m)).await.is_err(){
+									break;
+								}
+							}
+							if let Err(err) = tx_socket.flush().await {
 								info!("Got {err:?} while sending to {address}, assuming client disconnected");
 								break;
-						};
-					}else{break;}
-
-				}else{
-					error!("Received Err resource {m:?} on {address}, closing connection.");
-					match tx_socket.close().await{
-						Ok(()) => {info!("Socket {address} closed successfully!")}
-						Err(err) => {error!("Got {err:?} on {address} while closing");}
+							};
+						}else{break;}
 					}
-					break;
+					// Receiver fell behind the broadcast channel; skip the missed
+					// messages, closing the connection here is too drastic.
+					Err(broadcast::error::RecvError::Lagged(n)) => {
+						error!("Resource receiver lagged by {n} messages on {address}, skipping ahead.");
+					}
+					Err(broadcast::error::RecvError::Closed) => {
+						error!("Resource channel closed on {address}, closing connection.");
+						match tx_socket.close().await{
+							Ok(()) => {info!("Socket {address} closed successfully!")}
+							Err(err) => {error!("Got {err:?} on {address} while closing");}
+						}
+						break;
+					}
 				}
 			}
 			_ = shutdown_rx.changed() => {
@@ -326,7 +354,9 @@ async fn handle_socket(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
-				tx_socket.send(Message::Ping(vec![50u8])).await.unwrap();
+				if tx_socket.send(Message::Ping(vec![50u8])).await.is_err(){
+					break;
+				}
 				continue;
 			}
 		}

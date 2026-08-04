@@ -1,5 +1,9 @@
 use std::{
-	collections::VecDeque, io::BufWriter, net::SocketAddr, sync::RwLock, time::Duration,
+	collections::{HashSet, VecDeque},
+	io::BufWriter,
+	net::SocketAddr,
+	sync::RwLock,
+	time::Duration,
 };
 
 use axum::{
@@ -97,11 +101,11 @@ async fn handle_socket(
 		json!(subtree)
 	};
 
-	// Keep last resource id so when we're sending
-	// a message in resource stream, we don't process
-	// the message on the instance that sent it
-	// (if it was incremented by that instance beforehand)
-	let resource_id_last = RwLock::new(0);
+	// Ids of resource messages this socket sent itself.
+	// Their echoes get skipped when they come back through the
+	// broadcast, everything else must always be delivered,
+	// even if it was broadcast before we minted our own ids.
+	let own_message_ids = RwLock::new(HashSet::new());
 	// Keep a list of explicitely acccessed chunks
 	// So we don't give away all our public chunks to everyone
 	// let access_list = Mutex::new(HashSet::default());
@@ -170,9 +174,9 @@ async fn handle_socket(
 									&diff,
 								));
 								{
-									// Update our resource_id_last so we don't send the same data back when sending a signal to tx_resource
-									let mut resource_id_last = resource_id_last.write().unwrap();
-									*resource_id_last = m.id;
+									// Remember this message is ours so its echo gets
+									// skipped when it comes back through the broadcast
+									own_message_ids.write().unwrap().insert(m.id);
 								}
 								tx_resource.send(m).unwrap();
 								tx_resource
@@ -274,13 +278,10 @@ async fn handle_socket(
 				return Err(());
 			}
 		}
-		{
-			// Only continue if the message's id is greater than our last processed id
-			let mut resource_id_last = resource_id_last.write().unwrap();
-			if message.id <= *resource_id_last {
-				return Ok(messages);
-			}
-			*resource_id_last = message.id;
+		// Skip echoes of messages this socket sent itself.
+		// Anything else is delivered, regardless of id order.
+		if own_message_ids.write().unwrap().remove(&message.id) {
+			return Ok(messages);
 		}
 		// Only continue if the connected user is part of the list of users in the message
 		if let Some(users) = message.users {

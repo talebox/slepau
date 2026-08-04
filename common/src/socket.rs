@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+	collections::HashSet,
+	sync::atomic::{AtomicUsize, Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -170,11 +173,7 @@ impl<T: Serialize> From<(&str, HashSet<String>, &T)> for ResourceMessage {
 	}
 }
 
-static mut RESOURCE_ID: usize = 0;
+static RESOURCE_ID: AtomicUsize = AtomicUsize::new(0);
 fn resource_id_next() -> usize {
-	unsafe {
-		let j = RESOURCE_ID;
-		RESOURCE_ID += 1;
-		j
-	}
+	RESOURCE_ID.fetch_add(1, Ordering::Relaxed)
 }

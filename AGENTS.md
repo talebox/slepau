@@ -36,6 +36,24 @@ Core principles:
 Note: `samn-common/` is a git submodule — clone with
 `git submodule update --init` and commit submodule bumps deliberately.
 
+## Websocket Flow
+
+Every app keeps one WebSocket via `SocketDB` (`web/common/stores/socket.ts`)
+to `/<app>/stream` (nginx `sites/stream.part` adds upgrade headers; servers
+ping every 20s to keep the proxy connection alive). Protocol types and the
+server loop live in `common/src/socket.rs` (`handle_socket`):
+
+- **Request/reply** — client sends `{resource, value?, id?}`; server echoes
+  `id` and answers `type: Ok`/`Err`. No `id` = fire-and-forget request.
+- **Resource pings** — server broadcasts `{resource}` (no value) over
+  `ResourceSender`; app stores react by re-requesting affected views
+  (`maybe_request_views`). Broadcasts can be scoped via `users` /
+  `close_for_users`.
+
+Service `socket.rs` should only contain resource dispatch — the loop, reply
+bookkeeping, ping and broadcast filtering come from `common`. chunk speaks
+brotli-binary replies (`SocketOpts.brotli`), everyone else plain text.
+
 ## Setup & Commands
 
 Automation uses [Nushell](https://nushell.sh/). Development happens on Linux

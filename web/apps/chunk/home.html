@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>Chunk</title>
+	<link rel="icon" type="image/png" href="./assets/favicon.png?width=64&height=64">
+	<meta charset="UTF-8">
+	<meta name="viewport"
+		content="width=device-width, height=device-height,  initial-scale=1.0;" />
+	<meta name="description" content="A chunking based notes app." />
+	
+	<!-- Style -->
+	<link rel="stylesheet" href="/common/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.scss">
+	<link rel="stylesheet" href="npm:@styles/home.scss">
+	<link rel="stylesheet" href="home.scss">
+
+	<meta name="description" content="Explains Chunks, basically notes that can be linked, to form an idea or sketch out a project. Needs cookie `auth` from Auth slepau.">
+
+	<style></style>
+</head>
+
+<body>
+	<div class="sections">
+
+		<section id="app" style="min-height: 50px;position:relative"></section>
+
+		<hr class="section" />
+		<section class="when-visible fade">
+			<h2>Anything 🧩</h2>
+			<p>
+			Thoughts... ideas... projects...<br/>
+		</p>
+		<p>
+			Chunks use <a href="https://commonmark.org/help/">markdown</a>.<br/>
+			Easily adding <b>visual structure</b> to improve recall.<br />
+		</p>
+		</section>
+		
+		<hr class="section" />
+		<section class="when-visible fade">
+			<h2>Collaborate 🧑</h2>
+			with friends, by writing:<br />
+			<code>share: john write, nina read, ...</code>
+			<ul style="width: max-content;text-align: left;margin-inline:auto;">
+				<li><code>read</code> allows <b>viewing</b>.</li>
+				<li><code>write</code> allows <b>editing of the contents</b>.</li>
+				<li><code>admin</code> gives <b>complete control</b>.</li>
+			</ul>
+		</section>
+		
+		<hr class="section" />
+		<section class="when-visible fade">
+			<h2>Anywhere 📱💻</h2>
+			with a browser<br />
+			<span style="font-size:.8em;opacity:.8">or</span><br />
+			install<br />
+			<span style="font-size:.8em;opacity:.8;position:relative;top:-1em">(as a webapp)</span>
+		</section>
+		
+		<hr class="section" />
+		<section class="when-visible fade">
+			<h2>Everywhere 🕸</h2>
+			share with special user <code>public</code><br />
+			<code style="display: inline;">share: public read</code><br />
+			letting anyone with the link read it<br />
+			Copy link <svg fill="currentColor" viewBox="0 0 16 16" class="border"
+				style="padding:.5em;height:3em;width:3em;border-radius:.3em;position:relative;top:1em;margin-inline:1em">
+				<path fill-rule="evenodd"
+					d="M14 4.5V11h-1V4.5h-2A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v9H2V2a2 2 0 0 1 2-2h5.5L14 4.5Zm-9.736 7.35v3.999h-.791v-1.714H1.79v1.714H1V11.85h.791v1.626h1.682V11.85h.79Zm2.251.662v3.337h-.794v-3.337H4.588v-.662h3.064v.662H6.515Zm2.176 3.337v-2.66h.038l.952 2.159h.516l.946-2.16h.038v2.661h.715V11.85h-.8l-1.14 2.596H9.93L8.79 11.85h-.805v3.999h.706Zm4.71-.674h1.696v.674H12.61V11.85h.79v3.325Z" />
+			</svg> and share.
+		</section>
+
+		<hr class="section" />
+		<section class="when-visible fade">
+			<h2>Chunks have unique Ids 🪪</h2>
+			A todo list chunk:<br />
+			<code># Todo</code><br />
+			might have id:<br />
+			<code>lusab_balib</code><br />
+			Which you can copy by clicking
+			<svg fill="currentColor" viewBox="0 0 16 16" class="border"
+				style="padding:.5em;height:3em;width:3em;border-radius:.3em;position:relative;top:1em;margin-inline:1em">
+				<path
+					d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z" />
+				<path
+					d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z" />
+			</svg>
+		</section>
+		<hr class="section" />
+		<section class="when-visible fade">
+			<h2>And can have parents 👪</h2>
+			like so:<br />
+			<code># Groceries -> lusab_balib</code><br />
+			making <b>Todo</b>, <b>Groceries'</b> parent.
+			<p>
+				Multiple parents are allowed:<br />
+				<code># Groceries -> lusab_balib, lobib_lalud</code>
+			</p>
+
+		</section>
+	</div>
+
+	<!-- Separator semicircle -->
+	<svg preserveAspectRatio="none" class="talebox-meta" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10">
+		<path d="
+		M 0 0
+		Q 50 10 100 0
+		v10 h-100 v10
+		z
+		">
+	</svg>
+
+
+	<div style="background: var(--background-alt);padding-block:20vh">
+
+		<h2 class="when-visible fade" style="margin:0;">
+			<a id="talebox" href="https://talebox.dev">Talebox</a>
+		</h2>
+		<p class="when-visible fade">Your story.
+		</p>
+
+	</div>
+
+
+	<script type="module" src="npm:@utils/hosts.js"></script>
+	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
+	<script>
+		globalThis.PREFIX = globalThis.URL_IS_LOCAL ? "/chunk" : "";
+	</script>
+	<!-- Server interaction -->
+	<script type="module" src="home.js"></script>
+
+</body>
+
+</html>

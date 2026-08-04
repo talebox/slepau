@@ -1,0 +1,123 @@
+{
+  "name": "app-parcel",
+  "version": "0.6.0",
+  "source": "src/index.html",
+  "browserslist": "> 0.5%, last 2 versions, not dead",
+  "scripts": {
+    "start": "parcel serve --host 0.0.0.0 --port 4005",
+    "watch": "parcel watch --public-url /web",
+    "build": "parcel build --public-url /web --no-source-maps"
+  },
+  "devDependencies": {
+    "@fullhuman/postcss-purgecss": "^5.0.0",
+    "@parcel/compressor-brotli": "^2.9.3",
+    "@parcel/compressor-gzip": "^2.9.3",
+    "@parcel/optimizer-data-url": "^2.9.3",
+    "@parcel/packager-raw-url": "^2.9.3",
+    "@parcel/transformer-inline-string": "^2.9.3",
+    "@parcel/transformer-sass": "^2.9.3",
+    "@parcel/transformer-webmanifest": "^2.9.3",
+    "autoprefixer": "^10.4.12",
+    "cosmiconfig": "=8.2.0",
+    "parcel": "^2.12.0",
+    "parcel-resolver-ignore": "^2.1.3",
+    "parcel-transformer-markdown": "^2.1.1",
+    "parcel-transformer-svelte-v4": "^1.2.3",
+    "sharp": "^0.31.1",
+    "svelte": "^4"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "brotli": "^1.3.3",
+    "chart.js": "^4.4.2",
+    "chartist": "^1.3.0",
+    "chrono-node": "^2.5.0",
+    "commonmark": "^0.30.0",
+    "frappe-charts": "^1.6.2",
+    "geo-coordinates-parser": "1.5.8",
+    "lodash": "^4.17.21",
+    "proquint": "https://github.com/rubend056/proquint-js"
+  },
+  "alias": {
+    "@deps/*": "/deps/$1",
+    "@styles/*": "/common/styles/$1",
+    "@comps/*": "/common/comps/$1",
+    "@pages/*": "/common/pages/$1",
+    "@utils/*": "/common/utils/$1",
+    "@stores/*": "/common/stores/$1"
+  },
+  "targets": {
+    "login": {
+      "source": "apps/login/index.html",
+      "distDir": "./dist/login",
+      "publicUrl": "/web/login"
+    },
+    "auth": {
+      "source": [
+        "apps/auth/index.html",
+        "apps/auth/home.html"
+      ],
+      "distDir": "./dist/auth",
+      "publicUrl": "/web/auth"
+    },
+    "chunk": {
+      "source": [
+        "apps/chunk/index.html",
+        "apps/chunk/home.html",
+        "apps/chunk/page.html",
+        "apps/chunk/preview.html"
+      ],
+      "distDir": "./dist/chunk",
+      "publicUrl": "/web/chunk"
+    },
+    "talebox": {
+      "source": [
+        "apps/talebox/home.html"
+      ],
+      "distDir": "./dist/talebox",
+      "publicUrl": "/"
+    },
+    "emojis": {
+      "source": [
+        "apps/emojis/index.html"
+      ],
+      "distDir": "./dist/emojis",
+      "publicUrl": "/web/emojis"
+    },
+    "vreji": {
+      "source": [
+        "apps/vreji/index.html"
+      ],
+      "distDir": "./dist/vreji",
+      "publicUrl": "/web/vreji"
+    },
+    "samn": {
+      "source": [
+        "apps/samn/index.html"
+      ],
+      "distDir": "./dist/samn",
+      "publicUrl": "/web/samn"
+    },
+    "media": {
+      "source": [
+        "apps/media/home.html",
+        "apps/media/index.html"
+      ],
+      "distDir": "./dist/media",
+      "publicUrl": "/web/media"
+    },
+    "zarci": {
+      "source": [
+        "apps/zarci/index.html"
+      ],
+      "distDir": "./dist/zarci",
+      "publicUrl": "/web/zarci"
+    }
+  },
+  "parcelIgnore": [
+    "^/media/.*$"
+  ],
+  "@parcel/resolver-default": {
+    "packageExports": true
+  }
+}

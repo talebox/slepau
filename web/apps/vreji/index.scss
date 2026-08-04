@@ -1,0 +1,77 @@
+svg.frappe-chart line {
+	stroke: #7773 !important;
+}
+svg.frappe-chart {
+	margin-right: -20px;
+}
+
+.nav {
+	display: flex;
+	align-items: center;
+	gap: 0.75em;
+	flex-wrap: wrap;
+	a {
+		text-transform: capitalize;
+	}
+	.spacer {
+		flex-grow: 1;
+	}
+}
+
+.service-title {
+	text-align: center;
+	text-transform: capitalize;
+}
+
+.loading {
+	opacity: 0.6;
+}
+.error {
+	color: #f66;
+}
+
+.filters {
+	display: flex;
+	gap: 1em;
+	flex-wrap: wrap;
+	font-size: 1.1em;
+}
+
+.breakdown {
+	padding-inline: 8px;
+	margin-block: 8px;
+	> summary {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		padding-block: 8px;
+		width: 100%;
+		.spacer {
+			flex-grow: 1;
+		}
+	}
+	table {
+		margin-inline: 1em;
+	}
+}
+
+.details-button {
+	width: 100%;
+}
+
+.flag {
+	height: 1em;
+}
+
+.geo-settings {
+	margin-block: 8px;
+}
+
+.feed {
+	width: 100%;
+	td,
+	th {
+		padding: 2px 8px;
+		text-align: left;
+	}
+}

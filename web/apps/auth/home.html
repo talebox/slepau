@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>Auth</title>
+	<link rel="icon" type="image/png" href="./assets/favicon.png?width=64&height=64">
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, height=device-height,  initial-scale=1.0;" />
+
+	<!-- Style -->
+	<link rel="stylesheet" href="/common/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.scss">
+	<link rel="stylesheet" href="npm:@styles/home.scss">
+	<link rel="stylesheet" href="home.scss">
+
+	<meta name="description" content="Explains slepau Auth, an authentication application used by the Talebox project. Provides `auth` paseto cookie to be used by other slepau.">
+
+	<style></style>
+</head>
+
+<body>
+	<div class="sections">
+
+
+		<div id="app" style="min-height: 150px;"></div>
+		<hr class="section">
+		<section class="when-visible fade">
+			<h2>
+				Encapsulation 💊
+			</h2>
+			<p>Only server can access auth state.</p>
+
+			<div style="display: flex;justify-content: center;margin-block:2em;gap: 2em">
+				<div class="hovering down" style="color: #f00">
+					<svg fill="currentColor" viewBox="0 0 16 16" style="height: 1.5em;position: relative;top: 7px;">
+						<path fill-rule="evenodd"
+							d="M8 4a.5.5 0 0 1 .5.5v5.793l2.146-2.147a.5.5 0 0 1 .708.708l-3 3a.5.5 0 0 1-.708 0l-3-3a.5.5 0 1 1 .708-.708L7.5 10.293V4.5A.5.5 0 0 1 8 4z" />
+					</svg>
+					<span style="font-weight: bold;">Attack Surface</span>
+				</div>
+				<div class="hovering up" style="color: #0f0">
+					<svg fill="currentColor" viewBox="0 0 16 16"
+						style="height: 1.5em;position: relative;top: 7px; margin-left:10px">
+						<path fill-rule="evenodd"
+							d="M8 12a.5.5 0 0 0 .5-.5V5.707l2.146 2.147a.5.5 0 0 0 .708-.708l-3-3a.5.5 0 0 0-.708 0l-3 3a.5.5 0 1 0 .708.708L7.5 5.707V11.5a.5.5 0 0 0 .5.5z" />
+					</svg>
+					<span style="font-weight: bold;">Modularity</span>
+				</div>
+			</div>
+			<p>JS is completely oblivious.</p>
+		</section>
+		<hr class="section">
+		<section class="when-visible fade">
+			<h2>
+				Paseto Tokens
+			</h2>
+			<p><a href="https://jose.readthedocs.io/en/latest">JOSE</a> (JWT, JWE, JWS) <br>
+				without it's <a
+					href="https://paragonie.com/blog/2017/03/jwt-json-web-tokens-is-bad-standard-that-everyone-should-avoid">drawbacks</a>.
+			</p>
+		</section>
+	</div>
+
+	<!-- Separator semicircle -->
+	<svg preserveAspectRatio="none" class="talebox-meta" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10">
+		<path d="
+		M 0 0
+		Q 50 10 100 0
+		v10 h-100 v10
+		z
+		">
+	</svg>
+
+
+	<div style="background: var(--background-alt);padding-block:20vh">
+
+		<h2 class="when-visible fade" style="margin:0;">
+			<a id="talebox" href="https://talebox.dev">Talebox</a>
+		</h2>
+		<p class="when-visible fade">Your story.
+		</p>
+
+	</div>
+
+
+	<script type="module" src="npm:@utils/hosts.js"></script>
+	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
+	<script>
+		globalThis.PREFIX = globalThis.URL_IS_LOCAL ? "/auth" : "";
+		localStorage.setItem("PREFIX", PREFIX)
+	</script>
+	<!-- Server interaction -->
+	<script type="module" src="home.js"></script>
+
+</body>
+
+</html>

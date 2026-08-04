@@ -33,11 +33,11 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_
 | Layer | What | Where | Status |
 |---|---|---|---|
 | Socket loop | `reply`/`encode`/`decode`/`handle_resource` (broadcast filtering, echo-skip, user scoping, brotli, wire-format pinning) | `common/src/socket.rs` tests | ✅ 16 tests |
-| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | `chunk/src/socket.rs` tests | ✅ chunk (10 tests) — ⏳ media, samn, vreji, zarci |
+| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk (10), media (12), samn (9), zarci (7) — n/a vreji (no socket) |
 | Diff algorithm | `diff_calc` characterization; counter-loop rewrite proven equivalent | `common/src/utils.rs` tests | ✅ |
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
-| Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect) with a `FakeWebSocket` | `web/common/stores/socket.ts` | ⏳ needs socket-factory injection |
+| Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect backoff, brotli, store updates) with a `FakeWebSocket` | `web/common/stores/socket.test.js` | ✅ 12 tests |
 | End-to-end | nu harness: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `scripts/test_e2e.nu` (planned) | ⏳ |
 
 ## Conventions
@@ -70,7 +70,9 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
   don't change. Node needs explicit extensions (`./diff.js`), Parcel aliases
   (`@utils/*`) don't resolve under Node.
 - `svelte/store` works in Node, so stores are testable as long as their
-  imports are Node-safe.
+  imports are Node-safe. `SocketDB` takes an optional `make_socket`
+  factory (`new SocketDB(url, (u) => new FakeWebSocket(u))`) and absolute
+  `ws://` urls skip `window.location`, so it constructs fine in Node.
 - TS must be erasable-syntax-only (no enums/namespaces); import types with
   `import type`.
 

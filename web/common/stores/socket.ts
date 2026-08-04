@@ -2,9 +2,10 @@
  * A WebSocket helper class
  */
 
-import { get, Writable, writable } from "svelte/store"
-import { setStatus } from "./status"
-import decompress from 'brotli/decompress';
+import { get, writable } from "svelte/store"
+import type { Writable } from "svelte/store"
+import { setStatus } from "./status.ts"
+import decompress from 'brotli/decompress.js';
 
 interface SocketMessage {
 	id?: number
@@ -71,6 +72,8 @@ export class SocketDB {
 	ever_opened = false
 	subs: Subscriptions = {}
 	socket: WebSocket
+	/** Injectable so tests can swap in a fake socket (defaults to the real WebSocket) */
+	make_socket: (url: string) => WebSocket
 	/**
 	 * A message store, in case we try sending messages before a connection is established.
 	 *
@@ -88,9 +91,13 @@ export class SocketDB {
 	}
 	next_id = 1
 
-	constructor(url = "/stream") {
-		this.url = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host
-			}${url}`;
+	constructor(url = "/stream", make_socket?: (url: string) => WebSocket) {
+		// Absolute urls skip window so this also constructs outside a browser
+		this.url = url.startsWith("ws")
+			? url
+			: `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host
+				}${url}`;
+		this.make_socket = make_socket ?? ((u) => new WebSocket(u))
 
 		// We bind these because when these events are fired by the socket.
 		// The functions need to know what object `this` is referring to.
@@ -143,7 +150,7 @@ export class SocketDB {
 			console.log("Making new connection")
 		}
 		// Attempt a connection
-		this.socket = new WebSocket(this.url)
+		this.socket = this.make_socket(this.url)
 
 		// Add listeners
 		this.socket.addEventListener("open", this.on_open)

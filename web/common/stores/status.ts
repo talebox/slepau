@@ -1,5 +1,5 @@
 import {  writable } from "svelte/store"
-import { debounce } from "../utils/timeout"
+import { debounce } from "../utils/timeout.js"
 
 export const status = writable<Promise<any> | undefined>(undefined)
 

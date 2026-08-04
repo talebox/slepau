@@ -1,5 +1,6 @@
 <script>
 	import { status } from "../stores/status";
+	import { socket_status$ } from "../stores/socket";
 	import Loading from "./Loading.svelte";
 
 	let size = "15px";
@@ -12,17 +13,21 @@
 
 <div class="container">
 	<div class="status-container">
-		{#await $status}
-			<Loading {size} />
-		{:then}
-			<div class="status" style:width={size} style:height={size} />
-		{:catch}
+		{#if $socket_status$}
 			<div class="status bad" style:width={size} style:height={size} />
-		{/await}
+		{:else}
+			{#await $status}
+				<Loading {size} />
+			{:then}
+				<div class="status" style:width={size} style:height={size} />
+			{:catch}
+				<div class="status bad" style:width={size} style:height={size} />
+			{/await}
+		{/if}
 	</div>
 
-	{#if text}
-		<div class="text-container" >{text}</div>
+	{#if $socket_status$ || text}
+		<div class="text-container">{$socket_status$ || text}</div>
 	{/if}
 </div>
 

@@ -14,19 +14,41 @@ class MediaDB extends SocketDB {
 	constructor() {
 		super("/media/stream")
 	}
+	/** Views are always requested with the active search */
+	request_for(sub) {
+		if (sub.resource.startsWith("views")) {
+			const search = get(search$)
+			return {
+				resource: sub.resource,
+				value: JSON.stringify(search ? { search } : {}),
+			}
+		}
+		return super.request_for(sub)
+	}
 	/**
 	 * Request update for view subscribers with at least 1 listener
 	 */
 	maybe_request_views() {
 		Object.entries(this.subs).forEach(([k, v]) => {
 			if (k.startsWith("views") && v.request_on && v.listening) {
-				const search = get(search$)
-				this.send({
-					resource: k,
-					value: JSON.stringify(search ? { search } : {}),
-				})
+				this.send(this.request_for(v))
 			}
 		})
+	}
+	on_close() {
+		super.on_close()
+		// A stream that never opened is usually an expired session;
+		// confirm with a probe and go to login, like index.js does
+		if (!this.ever_opened) {
+			fetch("/auth/user")
+				.then((r) => (r.ok ? r.json() : Promise.reject()))
+				.then((claims) => {
+					if (!claims.user || claims.user === "public") {
+						window.location.href = `/login?path=${window.location.pathname}`
+					}
+				})
+				.catch(() => {})
+		}
 	}
 	on_message(text) {
 		let m = super.on_message(text)

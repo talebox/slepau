@@ -14,6 +14,12 @@ interface SocketMessage {
 }
 
 /**
+ * `undefined` when connected, a human-readable reason otherwise.
+ * Status.svelte surfaces this so a dead socket doesn't look like loading.
+ */
+export const socket_status$ = writable<string | undefined>(undefined)
+
+/**
  * Resource Subscriber
  *
  * Ideally views say, I want 'x' resource.
@@ -59,6 +65,10 @@ export class SocketDB {
 	url
 	timeout
 	timeout_ms = 10000
+	/** Callback'd requests give up waiting for a reply after this long */
+	reply_timeout_ms = 15000
+	/** Has this socket ever connected? (no = likely an auth/server problem) */
+	ever_opened = false
 	subs: Subscriptions = {}
 	socket: WebSocket
 	/**
@@ -72,7 +82,8 @@ export class SocketDB {
 	callbacks = {} as {
 		[k: number]: [
 			((v: any) => any) | undefined,
-			((v?: string | null) => any) | undefined
+			((v?: string | null) => any) | undefined,
+			ReturnType<typeof setTimeout>?
 		]
 	}
 	next_id = 1
@@ -92,10 +103,12 @@ export class SocketDB {
 	/** Socket fires this event when the connection opens */
 	on_open() {
 		this.timeout_ms = 10000
+		this.ever_opened = true
+		socket_status$.set(undefined)
 
 		Object.entries(this.subs).forEach(([k, v]) => {
 			if (v.listening && !!v.request_on) {
-				this.send({ resource: v.resource })
+				this.send(this.request_for(v))
 			}
 		});
 
@@ -103,6 +116,7 @@ export class SocketDB {
 	}
 	/** Socket fires this event when the connection closes */
 	on_close() {
+		socket_status$.set("Connection lost, reconnecting…")
 		this.timeout = setTimeout(() => {
 			if (process.env.NODE_ENV === "development") {
 				console.log(
@@ -113,7 +127,7 @@ export class SocketDB {
 			}
 			this.attach()
 		}, this.timeout_ms)
-		this.timeout_ms = this.timeout_ms * 1.3
+		this.timeout_ms = Math.min(this.timeout_ms * 1.3, 60000)
 	}
 
 	/** Clears up last connection/buffers and attemps a new one */
@@ -130,10 +144,6 @@ export class SocketDB {
 		}
 		// Attempt a connection
 		this.socket = new WebSocket(this.url)
-
-		// Reset buffers
-		this.messages = []
-		this.callbacks = {}
 
 		// Add listeners
 		this.socket.addEventListener("open", this.on_open)
@@ -160,7 +170,14 @@ export class SocketDB {
 			const id = this.next_id++
 			message.id = id
 			const sub = message.resource ? this.subs[message.resource] : undefined
-			this.callbacks[id] = [(v) => on_ok?.(v, sub), (v) => on_err?.(v, sub)]
+			// A reply that never comes must not latch the caller:
+			// fire on_err after a timeout so it can recover
+			const timer = setTimeout(() => {
+				const cbs = this.callbacks[id]
+				delete this.callbacks[id]
+				cbs?.[1]?.("Request timed out")
+			}, this.reply_timeout_ms)
+			this.callbacks[id] = [(v) => on_ok?.(v, sub), (v) => on_err?.(v, sub), timer]
 		}
 		const m_str = JSON.stringify(message)
 		if (this.socket.readyState === 1 /**Open*/) {
@@ -175,6 +192,13 @@ export class SocketDB {
 		})
 	}
 
+	/**
+	 * What to send when (re)requesting a subscription.
+	 * Apps with parameterized subscriptions override this.
+	 */
+	request_for(sub: Subscription): SocketMessage {
+		return { resource: sub.resource }
+	}
 	/**
 	 * Request update for subscribers with at least 1 listener for a specific resource
 	 */
@@ -212,12 +236,8 @@ export class SocketDB {
 
 		// Set the value on the subscription
 		// `resource + value`
-		if (m.resource && m.type != "Err") {
-			// Make value {} for all m.values that are undefined. 
-			// So we can then easily ask the stores if a new value has come in.
-			const v = typeof m.value !== 'undefined' ? m.value : {};
-			// Update the subscription with the new value
-			this.subs[m.resource]?.set(v)
+		if (m.resource && m.type != "Err" && typeof m.value !== 'undefined') {
+			this.subs[m.resource]?.set(m.value)
 		}
 
 		// Execute and remove respective callbacks
@@ -232,6 +252,7 @@ export class SocketDB {
 					setStatus(Promise.reject(m.value))
 					break
 			}
+			clearTimeout(this.callbacks[m.id]?.[2])
 			delete this.callbacks[m.id]
 		}
 
@@ -254,7 +275,7 @@ export class SocketDB {
 			let { subscribe, set, update } = writable(init_with, () => {
 				// This function gets executed when subscriber count goes from 0 to 1
 				if (request_on === "subscription" || (request_on === 'undefined' && get(sub) === undefined)) {
-					this.send({ resource })
+					this.send(this.request_for(sub))
 				}
 				sub.listening = true
 				return () => {

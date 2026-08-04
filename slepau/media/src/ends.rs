@@ -199,10 +199,16 @@ pub async fn media_delete(
 	ip: ClientIp,
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(tx_resource): Extension<ResourceSender>,
 ) -> Result<impl IntoResponse, DbError> {
 	let deleted = db.write().unwrap().del(id, &user_claims.user)?;
 
 	log_ip_user_id("media_del", ip.0, &user_claims.user, id.inner());
+
+	// Notify, same as an upload would
+	tx_resource
+		.send(("media", [user_claims.user.to_owned()].into()).into())
+		.ok();
 
 	match deleted {
 		// Other owners still reference this media, only our ownership was removed
@@ -254,6 +260,7 @@ pub struct MediaPatch {
 pub async fn media_patch(
 	Path(id): Path<MediaId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -267,6 +274,15 @@ pub async fn media_patch(
 	if let Some(v) = media_patch.name {
 		media.name = v
 	}
+
+	// Notify the item and the views (name is searchable)
+	let users = [user_claims.user.to_owned()].into();
+	tx_resource
+		.send((format!("media/{id}").as_str(), users).into())
+		.ok();
+	tx_resource
+		.send(("media", [user_claims.user.to_owned()].into()).into())
+		.ok();
 
 	Ok(Json(media.clone()))
 }

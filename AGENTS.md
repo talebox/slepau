@@ -94,6 +94,9 @@ yarn watch    # parcel watch --public-url /web
 yarn build    # production build, no source maps
 ```
 
+Note: if a Parcel build fails with a cryptic `hashReferences` error, its
+cache is stale — `rm -rf .parcel-cache dist` and build again.
+
 Parcel targets are defined per-app in `web/package.json` (`login`, `auth`,
 `chunk`, `talebox`, `emojis`, `vreji`, `samn`, `media`, `zarci`).
 

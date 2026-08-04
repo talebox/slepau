@@ -78,10 +78,23 @@ run_media
 For the full set of commands, read the scripts in `scripts/`
 (`build.nu`, `start.nu`, `stop.nu`, `deploy.nu`, `docker.nu`, `status.nu`).
 
-Plain Cargo also works from the workspace root:
+Plain Cargo also works from the workspace root, **but only with the dev
+environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
+`common/src/utils.rs`), so bare `cargo` fails without them. From a non-nushell
+(e.g. an agent's `sh`), wrap commands like this:
 
 ```sh
-cargo check -p <service>      # fast type-check of one service
+# Loads config/regex.toml + config/dev.toml into the env, then runs the command
+nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common'
+
+# Or use the script wrappers, which load the env themselves:
+nu -c 'source scripts/source.nu; test common'        # cargo test -p common
+nu -c 'source scripts/source.nu; check'              # cargo check (workspace)
+nu -c 'source scripts/source.nu; run_chunk'          # run_* / bench also work
+```
+
+```sh
+cargo check -p <service>      # fast type-check of one service (needs env, see above)
 cargo build -p <service>
 cargo test -p <service>
 cargo fmt                     # respects rustfmt.toml

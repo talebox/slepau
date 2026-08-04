@@ -1,6 +1,6 @@
 use std::sync::RwLockWriteGuard;
 
-use common::utils::LockedAtomic;
+use common::utils::{fnv1a, LockedAtomic};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -38,6 +38,12 @@ pub struct ChunkView {
 
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub access: Option<Access>,
+
+	/// FNV-1a of the full value, as a string (u64 doesn't survive JSON
+	/// numbers). Lets clients detect a desynced editor without sending
+	/// the value itself. Only set on the Edit view.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub value_hash: Option<String>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -108,6 +114,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 							Some(a)
 						}
 					}),
+					value_hash: None,
 					// ..Default::default()
 				},
 				ViewType::Graph => Self {
@@ -148,6 +155,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 						db_chunk.props_dynamic(&user.into()),
 					))),
 					// value: Some(db_chunk.chunk().value.clone()),
+					value_hash: Some(fnv1a(&db_chunk.chunk().value).to_string()),
 					owner: Some(db_chunk.chunk().owner.clone()),
 					parents: Some(db_chunk.parents(Some(&user.into())).len()),
 					children: Some(db_chunk.children(Some(&user.into())).len()),

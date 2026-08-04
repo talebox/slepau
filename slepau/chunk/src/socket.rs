@@ -206,3 +206,280 @@ fn dispatch(
 
 	Err(format!("Resource '{}' not recognized", m.resource))
 }
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		collections::HashSet,
+		fs,
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use tokio::sync::broadcast;
+
+	use super::*;
+
+	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	/// DB with one chunk owned by john, readable by nina, invisible to poca
+	fn test_setup() -> (
+		LockedAtomic<DB>,
+		SocketCtx,
+		broadcast::Receiver<ResourceMessage>,
+	) {
+		// Keep test vreji logging out of the dev database
+		let log_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_vreji_db");
+		fs::create_dir_all(log_dir).ok();
+		std::env::set_var("DB_PATH_LOG", log_dir);
+
+		let (tx_resource, rx_resource) = broadcast::channel(16);
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		db.write()
+			.unwrap()
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		(db, SocketCtx::new(tx_resource), rx_resource)
+	}
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	fn msg(resource: &str) -> SocketMessage {
+		SocketMessage {
+			resource: resource.into(),
+			..Default::default()
+		}
+	}
+
+	/// The id of the one seeded chunk
+	fn seed_id(db: &LockedAtomic<DB>) -> ChunkId {
+		db.read()
+			.unwrap()
+			.get_chunks("john")
+			.first()
+			.unwrap()
+			.read()
+			.unwrap()
+			.chunk()
+			.id
+	}
+
+	/// Parses a reply's value as JSON
+	fn value_json(r: &SocketMessage) -> Value {
+		serde_json::from_str(r.value.as_deref().unwrap()).unwrap()
+	}
+
+	#[test]
+	fn unknown_resource_errors() {
+		let (db, ctx, _rx) = test_setup();
+		assert_eq!(
+			dispatch(msg("nope"), &ctx, &db, &user("john"), test_ip()),
+			Err("Resource 'nope' not recognized".into())
+		);
+	}
+
+	#[test]
+	fn bare_chunks_is_not_served() {
+		let (db, ctx, _rx) = test_setup();
+		assert_eq!(
+			dispatch(msg("chunks"), &ctx, &db, &user("john"), test_ip()),
+			Ok(None)
+		);
+	}
+
+	#[test]
+	fn invalid_chunk_id_errors() {
+		let (db, ctx, _rx) = test_setup();
+		assert_eq!(
+			dispatch(
+				msg("chunks/nope/value"),
+				&ctx,
+				&db,
+				&user("john"),
+				test_ip()
+			),
+			Err("'nope' is not a ChunkId".into())
+		);
+	}
+
+	#[test]
+	fn get_chunk_view() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(
+			msg(&format!("chunks/{id}")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["owner"], "john");
+		// The Edit view doesn't include the value itself, just its hash
+		assert!(v.get("value").is_none());
+		assert_eq!(
+			v["value_hash"],
+			json!(common::utils::fnv1a("# Notes\nshare: nina r").to_string())
+		);
+	}
+
+	#[test]
+	fn get_chunk_value() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		for (who, expected) in [("john", true), ("nina", true), ("poca", false)] {
+			let r = dispatch(
+				msg(&format!("chunks/{id}/value")),
+				&ctx,
+				&db,
+				&user(who),
+				test_ip(),
+			)
+			.unwrap()
+			.unwrap();
+			if expected {
+				assert_eq!(
+					serde_json::from_str::<String>(r.value.as_deref().unwrap()).unwrap(),
+					"# Notes\nshare: nina r",
+					"{who} should read the value"
+				);
+			} else {
+				// No access looks exactly like a missing chunk
+				assert_eq!(r._type, Some(MessageType::Error));
+				assert_eq!(r.value.as_deref(), Some("\"NotFound\""));
+			}
+		}
+	}
+
+	#[test]
+	fn edit_broadcasts_diff_and_view() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		let everyone = Some(HashSet::from(["john".to_string(), "nina".to_string()]));
+
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some("# Notes\nHello :)\nshare: nina r".into()),
+			..Default::default()
+		};
+		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Ok));
+
+		// DB was updated
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.get_chunk(id, "john")
+				.unwrap()
+				.read()
+				.unwrap()
+				.chunk()
+				.value,
+			"# Notes\nHello :)\nshare: nina r"
+		);
+
+		// First broadcast: the diff, scoped to users with access
+		let diff = rx.try_recv().unwrap();
+		assert_eq!(diff.message.resource, format!("chunks/{id}/value/diff"));
+		assert_eq!(diff.users, everyone);
+		assert_eq!(
+			serde_json::from_str::<Vec<String>>(&diff.message.value.unwrap()).unwrap(),
+			vec!["K1", "AHello :)", "K1"]
+		);
+
+		// Second broadcast: the full view, same scoping, with the new value's hash
+		let view = rx.try_recv().unwrap();
+		assert_eq!(view.message.resource, format!("chunks/{id}"));
+		assert_eq!(view.users, everyone);
+		let v: Value = serde_json::from_str(&view.message.value.unwrap()).unwrap();
+		assert_eq!(
+			v["value_hash"],
+			json!(common::utils::fnv1a("# Notes\nHello :)\nshare: nina r").to_string())
+		);
+
+		// Access didn't change, so no "chunks" list ping
+		assert!(rx.try_recv().is_err());
+	}
+
+	#[test]
+	fn edit_without_access_errors() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some("# Hacked".into()),
+			..Default::default()
+		};
+		let r = dispatch(m, &ctx, &db, &user("poca"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		// And the value is untouched
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.get_chunk(id, "john")
+				.unwrap()
+				.read()
+				.unwrap()
+				.chunk()
+				.value,
+			"# Notes\nshare: nina r"
+		);
+	}
+
+	#[test]
+	fn views_notes() {
+		let (db, ctx, _rx) = test_setup();
+		let r = dispatch(msg("views/notes"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 1);
+
+		let r = dispatch(msg("views/notes"), &ctx, &db, &user("poca"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
+	}
+
+	#[test]
+	fn views_well() {
+		let (db, ctx, _rx) = test_setup();
+		let r = dispatch(msg("views/well"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		// GraphView serializes as [value, children?]
+		assert_eq!(value_json(&r)[1].as_array().unwrap().len(), 1);
+	}
+
+	#[test]
+	fn views_needs_a_name() {
+		let (db, ctx, _rx) = test_setup();
+		assert_eq!(
+			dispatch(msg("views"), &ctx, &db, &user("john"), test_ip()),
+			Err("View needs a name".into())
+		);
+	}
+
+	#[test]
+	fn user_resource_has_note_stats() {
+		let (db, ctx, _rx) = test_setup();
+		let r = dispatch(msg("user"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["user"], "john");
+		assert_eq!(v["notes_visible"], 1);
+		assert_eq!(v["notes_owned"], 1);
+		assert_eq!(v["notes_owned_public"], 0);
+	}
+}

@@ -33,7 +33,7 @@ pub enum MessageType {
 /// A transactional type for WebSocket messages
 ///
 /// A simpler HTTP I guess...
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct SocketMessage {
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -203,11 +203,89 @@ pub struct SocketCtx {
 	own_ids: Arc<RwLock<HashSet<usize>>>,
 }
 impl SocketCtx {
+	pub fn new(tx_resource: ResourceSender) -> Self {
+		Self {
+			tx_resource,
+			own_ids: Default::default(),
+		}
+	}
 	/// Broadcast a message, skipping its echo when it comes back around
 	pub fn notify(&self, m: ResourceMessage) {
 		self.own_ids.write().unwrap().insert(m.id);
 		self.tx_resource.send(m).ok();
 	}
+}
+
+fn decode(m: Message, brotli: bool) -> Option<SocketMessage> {
+	let text = match m {
+		Message::Text(t) => t.to_string(),
+		Message::Binary(b) if brotli => {
+			let mut r = &b[..];
+			let mut w = BufWriter::new(Vec::new());
+			brotli::BrotliDecompress(&mut r, &mut w).ok()?;
+			String::from_utf8(w.into_inner().ok()?).ok()?
+		},
+		_ => return None,
+	};
+	serde_json::from_str(&text).ok()
+}
+
+/// Echoes the request's resource/id, reconciling the Ok type with id presence
+fn reply(resource: &str, id: Option<usize>, mut v: SocketMessage) -> SocketMessage {
+	v.resource = resource.to_owned();
+	v.id = id;
+	match v.id {
+		Some(_) => {
+			if v._type.is_none() {
+				v._type = Some(MessageType::Ok)
+			}
+		},
+		None => {
+			if v._type == Some(MessageType::Ok) {
+				v._type = None;
+			};
+		},
+	}
+	v
+}
+
+fn encode(v: &SocketMessage, brotli: bool) -> Message {
+	let text = serde_json::to_string(v).unwrap();
+	if brotli {
+		let mut r = text.as_bytes();
+		let mut w = Vec::new();
+		brotli::BrotliCompress(&mut r, &mut w, &brotli::enc::BrotliEncoderParams::default())
+			.unwrap();
+		Message::Binary(w.into())
+	} else {
+		Message::Text(text.into())
+	}
+}
+
+/// Filters a broadcast for this connection's user:
+/// Ok(Some) gets delivered, Ok(None) gets skipped, Err closes the connection.
+/// `close_for_users` wins over everything, including echo skipping.
+fn handle_resource(
+	user: &str,
+	ctx: &SocketCtx,
+	message: ResourceMessage,
+) -> Result<Option<String>, ()> {
+	if let Some(users) = &message.close_for_users {
+		if users.contains(user) {
+			return Err(());
+		}
+	}
+	// Skip echoes of messages this socket sent itself
+	if ctx.own_ids.write().unwrap().remove(&message.id) {
+		return Ok(None);
+	}
+	// Only continue if the connected user is part of the list of users in the message
+	if let Some(users) = &message.users {
+		if !users.contains(user) {
+			return Ok(None);
+		}
+	}
+	Ok(Some(serde_json::to_string(&message.message).unwrap()))
 }
 
 /**
@@ -232,83 +310,9 @@ pub async fn handle_socket<F>(
 	let user = user.as_str();
 	// Create a new receiver for our Broadcast
 	let mut rx_resource = tx_resource.subscribe();
-	let ctx = SocketCtx {
-		tx_resource,
-		own_ids: Default::default(),
-	};
+	let ctx = SocketCtx::new(tx_resource);
 
 	let (mut tx_socket, mut rx_socket) = socket.split();
-
-	let decode = |m: Message| -> Option<SocketMessage> {
-		let text = match m {
-			Message::Text(t) => t.to_string(),
-			Message::Binary(b) if opts.brotli => {
-				let mut r = &b[..];
-				let mut w = BufWriter::new(Vec::new());
-				brotli::BrotliDecompress(&mut r, &mut w).ok()?;
-				String::from_utf8(w.into_inner().ok()?).ok()?
-			},
-			_ => return None,
-		};
-		serde_json::from_str(&text).ok()
-	};
-
-	// Echoes the request's resource/id, reconciling the Ok type with id presence
-	let reply =
-		|resource: &str, id: Option<usize>, mut v: SocketMessage| -> SocketMessage {
-			v.resource = resource.to_owned();
-			v.id = id;
-			match v.id {
-				Some(_) => {
-					if v._type.is_none() {
-						v._type = Some(MessageType::Ok)
-					}
-				},
-				None => {
-					if v._type == Some(MessageType::Ok) {
-						v._type = None;
-					};
-				},
-			}
-			v
-		};
-
-	let encode = |v: &SocketMessage| -> Message {
-		let text = serde_json::to_string(v).unwrap();
-		if opts.brotli {
-			let mut r = text.as_bytes();
-			let mut w = Vec::new();
-			brotli::BrotliCompress(
-				&mut r,
-				&mut w,
-				&brotli::enc::BrotliEncoderParams::default(),
-			)
-			.unwrap();
-			Message::Binary(w.into())
-		} else {
-			Message::Text(text.into())
-		}
-	};
-
-	// Ok(Some) gets delivered, Ok(None) gets skipped, Err closes the connection
-	let handle_resource = |message: ResourceMessage| -> Result<Option<String>, ()> {
-		if let Some(users) = &message.close_for_users {
-			if users.contains(user) {
-				return Err(());
-			}
-		}
-		// Skip echoes of messages this socket sent itself
-		if ctx.own_ids.write().unwrap().remove(&message.id) {
-			return Ok(None);
-		}
-		// Only continue if the connected user is part of the list of users in the message
-		if let Some(users) = &message.users {
-			if !users.contains(user) {
-				return Ok(None);
-			}
-		}
-		Ok(Some(serde_json::to_string(&message.message).unwrap()))
-	};
 
 	loop {
 		tokio::select! {
@@ -316,7 +320,7 @@ pub async fn handle_socket<F>(
 			m = rx_socket.next() => {
 				match m {
 					Some(Ok(m)) => {
-						if let Some(req) = decode(m) {
+						if let Some(req) = decode(m, opts.brotli) {
 							let req_resource = req.resource.clone();
 							let req_id = req.id;
 							let out = match handler(req, &ctx) {
@@ -328,7 +332,7 @@ pub async fn handle_socket<F>(
 								},
 							};
 							if let Some(v) = out {
-								if tx_socket.send(encode(&v)).await.is_err() {
+								if tx_socket.send(encode(&v, opts.brotli)).await.is_err() {
 									info!("Failed sending to {address}, client disconnected");
 									break;
 								};
@@ -349,7 +353,7 @@ pub async fn handle_socket<F>(
 			m = rx_resource.recv() => {
 				match m {
 					Ok(m) => {
-						match handle_resource(m) {
+						match handle_resource(user, &ctx, m) {
 							Ok(Some(m)) => {
 								if tx_socket.feed(Message::Text(m.into())).await.is_err() {
 									info!("Failed sending to {address}, client disconnected");
@@ -395,4 +399,178 @@ pub async fn handle_socket<F>(
 	}
 
 	info!("Closed socket with {user} on {address}");
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn test_ctx() -> SocketCtx { SocketCtx::new(broadcast::channel(1).0) }
+
+	fn users(list: &[&str]) -> HashSet<String> {
+		list.iter().map(|v| v.to_string()).collect()
+	}
+
+	// Wire format
+
+	#[test]
+	fn wire_format_is_pinned() {
+		let m = SocketMessage {
+			id: Some(3),
+			_type: Some(MessageType::Error),
+			resource: "chunks".into(),
+			value: Some("\"bad\"".into()),
+		};
+		assert_eq!(
+			serde_json::to_string(&m).unwrap(),
+			r#"{"id":3,"type":"Err","resource":"chunks","value":"\"bad\""}"#
+		);
+		// Empty fields are omitted from the wire format
+		assert_eq!(
+			serde_json::to_string(&SocketMessage::default()).unwrap(),
+			"{}"
+		);
+	}
+
+	// reply()
+
+	#[test]
+	fn reply_with_id_gets_ok_type() {
+		let r = reply("chunks", Some(1), SocketMessage::default());
+		assert_eq!(r.id, Some(1));
+		assert_eq!(r._type, Some(MessageType::Ok));
+		assert_eq!(r.resource, "chunks");
+	}
+
+	#[test]
+	fn reply_with_id_keeps_error_type() {
+		let r = reply("chunks", Some(1), (MessageType::Error, &"bad").into());
+		assert_eq!(r._type, Some(MessageType::Error));
+		assert_eq!(r.value.as_deref(), Some("\"bad\""));
+	}
+
+	#[test]
+	fn reply_without_id_strips_ok_type() {
+		// Fire-and-forget replies must not look like request confirmations
+		let r = reply("chunks", None, MessageType::Ok.into());
+		assert_eq!(r.id, None);
+		assert_eq!(r._type, None);
+	}
+
+	#[test]
+	fn reply_without_id_keeps_error_type() {
+		let r = reply("chunks", None, (MessageType::Error, &"bad").into());
+		assert_eq!(r._type, Some(MessageType::Error));
+	}
+
+	// encode()/decode()
+
+	#[test]
+	fn text_roundtrip() {
+		let m = SocketMessage::from(("chunks", &serde_json::json!({"a": 1})));
+		let msg = encode(&m, false);
+		assert!(matches!(msg, Message::Text(_)));
+		assert_eq!(decode(msg, false), Some(m));
+	}
+
+	#[test]
+	fn brotli_roundtrip() {
+		let m = SocketMessage::from(("chunks/abc/value", &"hello world".to_string()));
+		let msg = encode(&m, true);
+		assert!(matches!(msg, Message::Binary(_)));
+		assert_eq!(decode(msg, true), Some(m));
+	}
+
+	#[test]
+	fn binary_rejected_without_brotli() {
+		let m = SocketMessage {
+			resource: "chunks".into(),
+			..Default::default()
+		};
+		let msg = encode(&m, true);
+		assert_eq!(decode(msg, false), None);
+	}
+
+	#[test]
+	fn invalid_json_rejected() {
+		assert_eq!(decode(Message::Text("not json".into()), false), None);
+		assert_eq!(
+			decode(Message::Text("{}".into()), false),
+			Some(Default::default())
+		);
+	}
+
+	// handle_resource()
+
+	#[test]
+	fn close_for_users_closes_listed_user() {
+		let m = ResourceMessage {
+			close_for_users: Some(users(&["anna"])),
+			..ResourceMessage::from("chunks")
+		};
+		assert_eq!(handle_resource("anna", &test_ctx(), m), Err(()));
+	}
+
+	#[test]
+	fn close_for_users_ignores_unlisted_user() {
+		let m = ResourceMessage {
+			close_for_users: Some(users(&["bob"])),
+			..ResourceMessage::from("chunks")
+		};
+		assert!(matches!(
+			handle_resource("anna", &test_ctx(), m),
+			Ok(Some(_))
+		));
+	}
+
+	#[test]
+	fn close_beats_own_echo() {
+		let ctx = test_ctx();
+		let m = ResourceMessage {
+			close_for_users: Some(users(&["anna"])),
+			..ResourceMessage::from("chunks")
+		};
+		ctx.own_ids.write().unwrap().insert(m.id);
+		assert_eq!(handle_resource("anna", &ctx, m), Err(()));
+	}
+
+	#[test]
+	fn own_echo_is_skipped_once() {
+		let ctx = test_ctx();
+		let m = ResourceMessage::from("chunks");
+		ctx.own_ids.write().unwrap().insert(m.id);
+		assert_eq!(handle_resource("anna", &ctx, m.clone()), Ok(None));
+		// The id is consumed: the same message again is delivered normally
+		assert!(matches!(handle_resource("anna", &ctx, m), Ok(Some(_))));
+	}
+
+	#[test]
+	fn scoped_users_filter() {
+		let m = ResourceMessage::from(("chunks", users(&["bob"])));
+		assert_eq!(handle_resource("anna", &test_ctx(), m.clone()), Ok(None));
+		assert!(matches!(
+			handle_resource("bob", &test_ctx(), m),
+			Ok(Some(_))
+		));
+	}
+
+	#[test]
+	fn unscoped_broadcast_reaches_everyone() {
+		assert!(matches!(
+			handle_resource("anna", &test_ctx(), ResourceMessage::from("chunks")),
+			Ok(Some(_))
+		));
+	}
+
+	#[test]
+	fn delivered_message_is_serialized() {
+		let m =
+			ResourceMessage::from(("chunks", users(&["anna"]), &serde_json::json!([1, 2])));
+		let Ok(Some(text)) = handle_resource("anna", &test_ctx(), m) else {
+			panic!("message should be delivered")
+		};
+		let parsed: SocketMessage = serde_json::from_str(&text).unwrap();
+		assert_eq!(parsed.resource, "chunks");
+		assert_eq!(parsed.value.as_deref(), Some("[1,2]"));
+	}
 }

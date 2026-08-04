@@ -131,41 +131,50 @@ impl From<String> for DbError {
 
 use diff::Result::*;
 
+/// FNV-1a 64-bit hash. Stable across platforms and languages
+/// (mirrored in `web/common/utils/diff.js`), unlike `DefaultHasher`.
+pub fn fnv1a(v: &str) -> u64 {
+	let mut h: u64 = 0xcbf29ce484222325;
+	for b in v.as_bytes() {
+		h ^= *b as u64;
+		h = h.wrapping_mul(0x100000001b3);
+	}
+	h
+}
+
+/// Encodes a line diff as ops for the client's `applyDiff`:
+/// `K<n>` keeps n lines, `D<n>` deletes n lines, `A<text>` inserts a line.
 pub fn diff_calc(left: &str, right: &str) -> Vec<String> {
-	let diffs = diff::lines(left, right);
-	// SO it'll be ["B44", ""]
-	let out: Vec<String> = diffs.iter().fold(vec![], |mut acc, v| {
-		match *v {
-			Left(_l) => {
-				if acc.last().map(|v| v.starts_with('D')) == Some(true) {
-					// Add 1
-					*acc.last_mut().unwrap() = format!(
-						"D{}",
-						(&acc.last().unwrap()[1..].parse::<u32>().unwrap() + 1)
-					);
-				} else {
-					acc.push("D1".to_string());
-				}
-			},
+	let mut out: Vec<String> = Vec::new();
+	let mut kept = 0u32;
+	let mut deleted = 0u32;
+	macro_rules! flush {
+		($count:ident, $op:literal) => {
+			if $count > 0 {
+				out.push(format!(concat!($op, "{}"), $count));
+				$count = 0;
+			}
+		};
+	}
+	for d in diff::lines(left, right) {
+		match d {
 			Both(_, _) => {
-				if acc.last().map(|v| v.starts_with('K')) == Some(true) {
-					// Add 1
-					*acc.last_mut().unwrap() = format!(
-						"K{}",
-						(&acc.last().unwrap()[1..].parse::<u32>().unwrap() + 1)
-					);
-				} else {
-					acc.push("K1".to_string());
-				}
+				flush!(deleted, "D");
+				kept += 1;
+			},
+			Left(_) => {
+				flush!(kept, "K");
+				deleted += 1;
 			},
 			Right(l) => {
-				acc.push(format!("A{}", l));
+				flush!(kept, "K");
+				flush!(deleted, "D");
+				out.push(format!("A{}", l));
 			},
 		}
-		acc
-	});
-	// info!("{out:?}");
-	// println!("{diffs:?}");
+	}
+	flush!(kept, "K");
+	flush!(deleted, "D");
 	out
 }
 
@@ -216,5 +225,87 @@ pub async fn wait_terminate() {
 		_ = s1.recv() => {
 			log::info!("Received terminate");
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::{diff_calc, fnv1a};
+
+	#[test]
+	fn fnv1a_known_vectors() {
+		assert_eq!(fnv1a(""), 0xcbf29ce484222325);
+		assert_eq!(fnv1a("a"), 0xaf63dc4c8601ec8c);
+		assert_eq!(fnv1a("foobar"), 0x85944171f73967e8);
+	}
+
+	/// (left, right) pairs shared by the assertion test below and the
+	/// JS fixture generator — keep them as one list so they can't drift.
+	fn diff_cases() -> Vec<(&'static str, &'static str)> {
+		vec![
+			("a\nb", "a\nb"),                 // no change
+			("a\nb", "a\nb\nc"),              // append a line
+			("b", "a\nb"),                    // prepend a line
+			("a\nb\nc", "a\nc"),              // delete a middle line
+			("a\nb\nc", "a\nx\nc"),           // replace a line
+			("", "a"),                        // from empty
+			("a", ""),                        // to empty
+			("", ""),                         // both empty
+			("a", "a\n"),                     // trailing newline added
+			("a\n", "a"),                     // trailing newline removed
+			("a\nb\nc\nd", "d"),              // delete a run of lines
+			("a", "a\nx\ny\nz"),              // insert a run of lines
+			("a\nb", "a\nK12\nD4"),           // content that looks like ops
+			("héllo\nwörld", "héllo\nwørld"), // unicode
+		]
+	}
+
+	#[test]
+	fn diff_calc_cases() {
+		let expected: Vec<Vec<&str>> = vec![
+			vec!["K2"],
+			vec!["K2", "Ac"],
+			vec!["Aa", "K1"],
+			vec!["K1", "D1", "K1"],
+			vec!["K1", "D1", "Ax", "K1"],
+			vec!["Aa"],
+			vec!["D1"],
+			vec![],
+			vec!["K1", "A"],
+			vec!["K1", "D1"],
+			vec!["D3", "K1"],
+			vec!["K1", "Ax", "Ay", "Az"],
+			vec!["K1", "D1", "AK12", "AD4"],
+			vec!["K1", "D1", "Awørld"],
+		];
+		for ((left, right), expected) in diff_cases().into_iter().zip(expected) {
+			assert_eq!(
+				diff_calc(left, right),
+				expected,
+				"diff of {left:?} -> {right:?}"
+			);
+		}
+	}
+
+	/// Regenerates `web/tests/fixtures/diffs.json`, consumed by
+	/// `web/common/utils/diff.test.js` to verify the JS `applyDiff`
+	/// against this exact `diff_calc` output.
+	#[test]
+	fn generate_js_fixtures() {
+		let cases: Vec<_> = diff_cases()
+		.into_iter()
+		.map(|(left, right)| {
+			json!({ "left": left, "right": right, "diff": diff_calc(left, right) })
+		})
+		.collect();
+		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/tests/fixtures");
+		std::fs::create_dir_all(dir).unwrap();
+		std::fs::write(
+			format!("{dir}/diffs.json"),
+			serde_json::to_string_pretty(&cases).unwrap(),
+		)
+		.unwrap();
 	}
 }

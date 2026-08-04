@@ -9,7 +9,7 @@
 	} from "../store";
 	import notifications from "/common/stores/notifications";
 	import { mdToHtml, valueTransform } from "@utils/formatting";
-	import { applyDiff, REGEX_CHUNK, str_insert, str_remove } from "@utils/utils";
+	import { applyDiff, fnv1a, REGEX_CHUNK, str_insert, str_remove } from "@utils/utils";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
@@ -39,12 +39,34 @@
 		: undefined;
 	$: diff = diff$ ? $diff$ : undefined;
 
+	// Last value we know the server has (arrived whole, or saved successfully)
+	let last_sent_value = "";
+
+	// Subscribe to the view, for value reconciliation via value_hash
+	$: view$ = _id ? db.subscribeTo(`chunks/${_id}`, { request_on: false }) : undefined;
+	$: view = view$ ? $view$ : undefined;
+
+	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
+	// our value won't match the server's. Only trust this when the editor
+	// is clean (no unsent local edits), otherwise we'd wipe ongoing typing.
+	$: if (view?.value_hash && editor && editor.value === last_sent_value) {
+		if (String(fnv1a(editor.value)) !== view.value_hash) {
+			db.send({ resource: `chunks/${_id}/value` }, (v) => {
+				if (editor) {
+					editor.value = v;
+					last_sent_value = v;
+				}
+			});
+		}
+	}
+
 	// Set editor value when chunk arrives
 	$: if (value && editor) {
 		// Fill editor if it's empty, or if chunk has a negative no_edit field
 		// (used to indicate that it's an update to other UI components and not this one)
 		if (!editor.value) {
 			editor.value = value;
+			last_sent_value = value;
 		}
 	}
 
@@ -120,6 +142,7 @@
 			{ resource: `chunks/${_id}/value`, value },
 			(v, sub) => {
 				sub?.set(value);
+				last_sent_value = value;
 				setStatus(Promise.resolve("Saved"));
 				on_success?.();
 			},
@@ -130,6 +153,7 @@
 				sub.set(v_);
 				// Reset the editor to the last valid value
 				editor.value = v_;
+				last_sent_value = v_;
 			},
 		);
 	}

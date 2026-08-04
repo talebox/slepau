@@ -11,6 +11,8 @@
 **/keys/**
 **/dist/**
 
-/*.json
+# Runtime DB files when services run without a dev env (defaults in common/src/utils.rs)
+/db.json
+/cache.json
 /out
 /.tmp

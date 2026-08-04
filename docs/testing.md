@@ -1,0 +1,94 @@
+# Testing
+
+How Slepau is tested: layers, commands, conventions, and current status.
+
+## Philosophy
+
+The stack is a protocol over a wire: `{id?, resource?, type?, value?}` JSON
+messages (plus brotli-binary in chunk). The test strategy mirrors that —
+test the **logic** as pure functions, pin the **wire format** as data, and
+reserve full-stack runs for the few things only they can prove (nginx
+config, auth cookies). No test frameworks beyond what's built in:
+
+- **Rust**: `cargo test` (libtest), no new dev-dependencies.
+- **Web**: `node --test` + `node:assert` (Node ≥ 22.18 strips TS types
+  natively). No Vitest/Jest, no DOM emulation.
+
+## Commands
+
+```sh
+# Rust — needs the dev env (REGEX_* are compile-time env! vars)
+nu -c 'source scripts/source.nu; test common'     # cargo test -p common
+nu -c 'source scripts/source.nu; test chunk'      # cargo test -p chunk
+
+# Web — from web/, zero setup
+yarn test                                          # node --test
+
+# Regenerate the cross-language diff fixtures after changing diff_calc
+nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_fixtures'
+```
+
+## Layers & status
+
+| Layer | What | Where | Status |
+|---|---|---|---|
+| Socket loop | `reply`/`encode`/`decode`/`handle_resource` (broadcast filtering, echo-skip, user scoping, brotli, wire-format pinning) | `common/src/socket.rs` tests | ✅ 16 tests |
+| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | `chunk/src/socket.rs` tests | ✅ chunk (10 tests) — ⏳ media, samn, vreji, zarci |
+| Diff algorithm | `diff_calc` characterization; counter-loop rewrite proven equivalent | `common/src/utils.rs` tests | ✅ |
+| Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
+| Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
+| Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect) with a `FakeWebSocket` | `web/common/stores/socket.ts` | ⏳ needs socket-factory injection |
+| End-to-end | nu harness: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `scripts/test_e2e.nu` (planned) | ⏳ |
+
+## Conventions
+
+### Rust service dispatch tests
+
+Dispatch functions are pure: `Fn(SocketMessage, &SocketCtx) ->
+Result<Option<SocketMessage>, String>`. Test them directly, no sockets:
+
+```rust
+let (tx_resource, mut rx) = broadcast::channel(16);
+let ctx = SocketCtx::new(tx_resource);          // constructor exists for this
+let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));  // in-memory
+let reply = dispatch(msg, &ctx, &db, &claims, ip)?;               // assert reply
+let broadcast = rx.try_recv().unwrap();                           // assert fan-out
+```
+
+- Redirect logging or tests pollute the dev vreji DB:
+  `std::env::set_var("DB_PATH_LOG", <workspace>/.tmp/test_vreji_db)`
+  (must happen before the first `log_*` call; see `chunk/src/socket.rs` tests).
+- `UserClaims { user: "john".into(), ..Default::default() }` and
+  `XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST))` build the endpoint context.
+
+### Web unit tests
+
+- Test files colocate as `*.test.js` next to the module; discovered by
+  `node --test` from `web/`.
+- Modules under test must be **dependency-free and DOM-free** (see
+  `common/utils/diff.js`); re-export from the usual module so app imports
+  don't change. Node needs explicit extensions (`./diff.js`), Parcel aliases
+  (`@utils/*`) don't resolve under Node.
+- `svelte/store` works in Node, so stores are testable as long as their
+  imports are Node-safe.
+- TS must be erasable-syntax-only (no enums/namespaces); import types with
+  `import type`.
+
+### Wire contracts
+
+- The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` in
+  `common/src/socket.rs`. If a serde attribute changes, that test fails —
+  update it deliberately, the frontend depends on the shape.
+- `web/tests/fixtures/diffs.json` is **generated** (see Commands); never
+  hand-edit. JS asserts `applyDiff(left, diff) === right` for every case.
+- FNV-1a (`fnv1a`) exists in both `common/src/utils.rs` and
+  `web/common/utils/diff.js` with shared test vectors. `value_hash` is
+  serialized as a **string** because u64 loses precision in JS numbers.
+
+## Known gaps (deliberate)
+
+- No DOM/Svelte component tests (would need jsdom or a browser).
+- No real-browser E2E (Playwright-class); the planned harness drives the
+  real nginx + services with a headless client instead.
+- `cargo test` runs the debug profile; serde paths that differ in release
+  are only covered if you also run `cargo test --release`.

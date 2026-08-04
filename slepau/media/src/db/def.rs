@@ -430,3 +430,176 @@ impl<'de> Deserialize<'de> for DB {
 		DBData::deserialize(deserializer).map(Self::from)
 	}
 }
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use crate::db::{meta::FileMeta, task::Task};
+
+	/// A media with real content-derived metadata (hash, size), like an upload would produce
+	fn test_media(id: u64, data: &Vec<u8>) -> Media {
+		Media {
+			id: id.into(),
+			meta: FileMeta::from(data),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn ownership_and_delete() {
+		let mut db = DB::default();
+		let data = vec![1u8, 2, 3];
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+
+		assert!(db.is_owner(id, "alice"));
+		assert!(!db.is_owner(id, "mallory"));
+		assert!(!db.is_owner(id, ""));
+
+		// Non-owner can't delete
+		assert!(matches!(db.del(id, "mallory"), Err(DbError::AuthError)));
+		assert!(db.get(id).is_some());
+
+		// Unknown media is NotFound
+		assert!(matches!(
+			db.del(2u64.into(), "alice"),
+			Err(DbError::NotFound)
+		));
+
+		// Owner deletes: sole owner, so media is fully removed
+		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
+		assert!(db.get(id).is_none());
+		assert!(db.get_all("alice").is_empty());
+	}
+
+	#[test]
+	fn dedup_and_multi_owner() {
+		let mut db = DB::default();
+		let data = vec![4u8, 5, 6];
+		let hash = FileMeta::from(&data).hash();
+
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+
+		// An upload of identical content finds the existing media
+		let existing = db.get_by_hash(&hash).expect("hash should be indexed");
+		assert_eq!(existing.read().unwrap().id, id);
+
+		// The second uploader becomes an additional owner of the same media
+		db.add_owner(id, "bob".into());
+		assert!(db.is_owner(id, "bob"));
+
+		// Adding the same owner twice doesn't duplicate the entry
+		db.add_owner(id, "bob".into());
+		assert_eq!(db.get_all("bob").len(), 1);
+
+		// One owner deleting keeps the media alive for the other
+		assert!(matches!(db.del(id, "alice"), Ok(None)));
+		assert!(db.get(id).is_some());
+		assert!(db.get_by_hash(&hash).is_some());
+		assert!(!db.is_owner(id, "alice"));
+
+		// Last owner deleting removes the media and its hash index
+		assert!(matches!(db.del(id, "bob"), Ok(Some(_))));
+		assert!(db.get(id).is_none());
+		assert!(db.get_by_hash(&hash).is_none());
+	}
+
+	#[test]
+	fn queue_merges_by_reference() {
+		let mut db = DB::default();
+		let _ref = VersionReference::from((1u64.into(), VersionString::from("max=100x100")));
+
+		db.queue((0, _ref.clone()).into());
+		db.queue((5, _ref.clone()).into());
+
+		assert_eq!(db.tasks_len(), 1, "same version reference should merge");
+		assert_eq!(db.task_queue[0].priority, 5, "merge keeps max priority");
+	}
+
+	#[test]
+	fn version_path_resolution() {
+		let mut db = DB::default();
+		let data = vec![7u8, 8, 9];
+		let mut meta = FileMeta::from(&data);
+		meta._type = "image/png".into();
+		let id = {
+			let media = Media {
+				id: 1u64.into(),
+				meta,
+				..Default::default()
+			};
+			db.add(media, "alice".into()).read().unwrap().id
+		};
+
+		// Empty version resolves to the original file
+		assert!(matches!(
+			db.version_path((id, VersionString::default()).into()),
+			VersionPath::Ready(_)
+		));
+
+		// A version matching the original's type normalizes away to the original file
+		assert!(matches!(
+			db.version_path((id, VersionString::from("type=image/png")).into()),
+			VersionPath::Ready(_)
+		));
+
+		// An unbuilt version asks to be queued
+		let _ref = VersionReference::from((id, VersionString::from("type=image/webp")));
+		assert!(matches!(
+			db.version_path(_ref.clone()),
+			VersionPath::Queue(_)
+		));
+
+		// A version recorded with an error reports the failure
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.write().unwrap();
+			let info = media
+				.versions
+				.entry(VersionString::from("type=image/webp"))
+				.or_default();
+			info.error = Some("boom".into());
+		}
+		assert!(matches!(
+			db.version_path(_ref.clone()),
+			VersionPath::Failed(_)
+		));
+
+		// A built version whose cache file is missing self-heals into a re-conversion
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.write().unwrap();
+			let info = media
+				.versions
+				.get_mut(&VersionString::from("type=image/webp"))
+				.unwrap();
+			info.error = None;
+		}
+		assert!(
+			matches!(db.version_path(_ref.clone()), VersionPath::Queue(_)),
+			"missing cache file should request re-conversion"
+		);
+
+		// Unknown media fails
+		assert!(matches!(
+			db.version_path((2u64.into(), VersionString::default()).into()),
+			VersionPath::Failed(_)
+		));
+	}
+
+	#[test]
+	fn task_from_priority_and_ref() {
+		let _ref = VersionReference::from((1u64.into(), VersionString::from("max=100x100")));
+		let task = Task::from((3, _ref.clone()));
+		assert_eq!(task.priority, 3);
+		assert_eq!(task._ref, _ref);
+		assert!(task.callbacks.is_empty());
+	}
+}

@@ -135,6 +135,24 @@ pub async fn main() {
 		task_rx,
 	));
 
+	// Periodically save the DB so a crash doesn't lose all state
+	let periodic_save = {
+		let db = db.clone();
+		let mut shutdown_rx = shutdown_rx.clone();
+		tokio::spawn(async move {
+			loop {
+				tokio::select! {
+					_ = tokio::time::sleep(Duration::from_secs(5 * 60)) => {
+						let db = db.clone();
+						// save_db does blocking IO, keep it off the runtime
+						tokio::task::spawn_blocking(move || save_db(&db, false)).await.ok();
+					}
+					_ = shutdown_rx.changed() => break,
+				}
+			}
+		})
+	};
+
 	// Create server
 	let listener = tokio::net::TcpListener::bind(*SOCKET).await.unwrap();
 	let server = axum::serve(
@@ -169,7 +187,12 @@ pub async fn main() {
 	shutdown_tx.send(()).unwrap();
 
 	info!("Waiting for everyone to shutdown.");
-	let _server_r = join!(server, conversion_service, load_existing_handle);
+	let _server_r = join!(
+		server,
+		conversion_service,
+		load_existing_handle,
+		periodic_save
+	);
 	info!("Everyone's shut down!");
 
 	save_db(&db, true);

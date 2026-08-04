@@ -227,7 +227,9 @@ impl<'de> Deserialize<'de> for VersionString {
 
 #[cfg(test)]
 mod test {
-	use super::VersionString;
+	use serde_json::json;
+
+	use super::{Max, Version, VersionString};
 
 	#[test]
 	fn version_string() {
@@ -256,5 +258,51 @@ mod test {
 			VersionString::from("max=100_2&type=img/test").0,
 			"Should only allow Version key and should reorder alphabetically."
 		);
+	}
+
+	#[test]
+	fn version_string_errors() {
+		assert!(VersionString::new("key_without_value").is_err());
+		assert!(VersionString::new("too=many=equals").is_err());
+		assert!(VersionString::new("unknown_key=1").is_err());
+		assert!(VersionString::new("").is_ok(), "empty is the original file");
+	}
+
+	#[test]
+	fn version_is_empty() {
+		assert!(Version::default().is_empty());
+		assert!(!Version {
+			_type: Some("image/webp".into()),
+			..Default::default()
+		}
+		.is_empty());
+		assert!(!Version {
+			c_v: Some("libsvtav1".into()),
+			..Default::default()
+		}
+		.is_empty());
+	}
+
+	#[test]
+	fn max_roundtrip() {
+		let cases = [
+			("100x100", Max::Absolute(Some(100), Some(100))),
+			("x100", Max::Absolute(None, Some(100))),
+			("100x", Max::Absolute(Some(100), None)),
+			("100_2", Max::Area(10000)),
+		];
+		for (s, max) in cases {
+			let parsed: Max = serde_json::from_value(json!(s)).unwrap();
+			assert_eq!(parsed, max, "parsing {s}");
+			assert_eq!(
+				serde_json::to_value(&max).unwrap(),
+				json!(s),
+				"serializing {s}"
+			);
+		}
+		// A bare number means a square bound
+		let parsed: Max = serde_json::from_value(json!("100")).unwrap();
+		assert_eq!(parsed, Max::Absolute(Some(100), Some(100)));
+		assert!(serde_json::from_value::<Max>(json!("abc")).is_err());
 	}
 }

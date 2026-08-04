@@ -6,9 +6,8 @@ use std::{
 
 use common::utils::{get_secs, DbError, LockedAtomic};
 use log::info;
-use media::MEDIA_FOLDER;
+use media::{MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::{
 	task::{convert::version_mapping, Task, TaskCriteria, TaskQuery},
@@ -47,7 +46,7 @@ impl DB {
 		let mut version = _ref.version.to_version().unwrap();
 		version = version_mapping(&media.meta, version);
 
-		if json!(version).as_object().unwrap().is_empty() {
+		if version.is_empty() {
 			return Ok(VersionReference::to_path_in(media.id));
 		}
 		let version_string: VersionString = (&version).into();
@@ -108,12 +107,17 @@ impl DB {
 		// if cfg!(debug_assertions) {
 		// 	info!("Trying to queue {}", task._ref);
 		// }
+		let sort = |db: &mut Self| {
+			db.task_queue
+				.make_contiguous()
+				.sort_by_key(|t| -(t.priority as isize));
+		};
 		// If you can't find a task with that version reference
 		match self.task_queue.iter_mut().find(|v| v._ref == task._ref) {
 			Some(_task) => {
 				info!("Merged task {}.", task._ref);
 				_task.priority = std::cmp::max(_task.priority, task.priority);
-				_task.callbacks.extend(task.callbacks)
+				_task.callbacks.extend(task.callbacks);
 			},
 			None => {
 				info!("Scheduled task {}.", task._ref);
@@ -123,12 +127,10 @@ impl DB {
 				} else {
 					self.task_queue.push_back(task);
 				}
-				self
-					.task_queue
-					.make_contiguous()
-					.sort_by_key(|t| -(t.priority as isize));
 			},
 		}
+		// Priority may have changed on merge, keep the queue ordered
+		sort(self);
 	}
 
 	fn _tick(&mut self, media: &LockedAtomic<Media>) {
@@ -241,7 +243,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 				if let Ok(value) = std::fs::read(entry.path()) {
 					db.write()
 						.unwrap()
-						.add((id, &value).into(), "rubend".into());
+						.add((id, &value).into(), MEDIA_LEGACY_OWNER.clone());
 				}
 			}
 		}

@@ -95,8 +95,14 @@ pub async fn conversion_service(
 				if let Some(task) = db.task_queue.iter_mut().find(|v| v.started.is_none()) {
 					task.started = Some(Instant::now());
 					let _ref = task._ref.to_owned();
+					// A panic in the conversion (corrupt EXIF, bad image data, ...) is
+					// turned into a normal task error so the task doesn't get stuck in the queue
 					handles.spawn(tokio::task::spawn_blocking(move || {
-						convert::do_convert(_ref)
+						let _ref_panic = _ref.clone();
+						std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+							convert::do_convert(_ref)
+						}))
+						.unwrap_or_else(|_| Err((_ref_panic, DbError::from("Conversion panicked"))))
 					}));
 					info!("Spawned task {}", task._ref);
 					spawned = true;

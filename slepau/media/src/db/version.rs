@@ -91,6 +91,18 @@ pub struct Version {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub b_a: Option<String>,
 }
+impl Version {
+	/// A version with no constraints at all maps back to the original file
+	pub fn is_empty(&self) -> bool {
+		self._type.is_none()
+			&& self.max.is_none()
+			&& self.c_v.is_none()
+			&& self.c_a.is_none()
+			&& self.b_v.is_none()
+			&& self.b_a.is_none()
+	}
+}
+
 /// Encodes a version as a string.
 ///
 /// The encoding should be normalized so if two versions have the same data, they are the same.

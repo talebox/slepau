@@ -20,7 +20,6 @@ use hyper::StatusCode;
 use log::info;
 use media::MEDIA_FOLDER;
 use serde::Deserialize;
-use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
@@ -31,33 +30,26 @@ use crate::db::{
 	DBStats, Media, MediaId, DB,
 };
 
-#[derive(Deserialize)]
-pub struct Options {
-	raw: String,
-}
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub enum Any {
-	Options(Options),
-	Version(Version),
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct MediaQuery {
+	raw: Option<String>,
+	#[serde(flatten)]
+	version: Version,
 }
 
 pub async fn media_get(
 	Path(id): Path<MediaId>,
 	range: Option<TypedHeader<headers::Range>>,
 	ip: ClientIp,
-	Query(any): Query<Any>,
+	Query(query): Query<MediaQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	let path;
-	let mut version = Default::default();
-	let mut wants_raw = false;
-	match any {
-		Any::Options(opts) => wants_raw = opts.raw == "true",
-		Any::Version(_version) => version = _version,
-	};
-	let version_empty = json!(version).as_object().unwrap().is_empty();
+	let version = query.version;
+	let wants_raw = query.raw.as_deref() == Some("true");
+	let version_empty = version.is_empty();
 
 	log_ip_user_id("media_get", ip.0, &user_claims.user, id.inner());
 

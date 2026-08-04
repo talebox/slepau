@@ -62,7 +62,7 @@ async fn handle_socket(
 		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
 		chunks.sort(SortType::Created);
 		let iter = chunks.0.iter();
-		let limit = query.limit;
+		let limit = query.limit.min(MAX_PAGE_LIMIT);
 		let cursor = query.cursor;
 		let data = match cursor {
 			Some(cursor) => match cursor {
@@ -94,6 +94,9 @@ async fn handle_socket(
 	// Keep a list of explicitely acccessed chunks
 	// So we don't give away all our public chunks to everyone
 	// let access_list = Mutex::new(HashSet::default());
+
+	/// Don't let clients ask for unbounded pages
+	const MAX_PAGE_LIMIT: usize = 100;
 
 	let handle_incoming = |m| {
 		if let Message::Text(m) = m {
@@ -127,13 +130,11 @@ async fn handle_socket(
 			if piece == Some("tasks") {
 				return reply((&db.read().unwrap().tasks_len()).into());
 			} else if piece == Some("media") {
-				let root_id = res
-					.pop_front()
-					.map(|id| MediaId::from_quint(id).expect("a ChunkId."));
-				if let Some(id) = root_id {
+				let root_id = res.pop_front().map(MediaId::from_quint);
+				if let Some(Ok(id)) = root_id {
 					return reply((&db.read().unwrap().get(id).map(crate::db::Media::from)).into());
 				} else {
-					error!("Media request needs an id");
+					error!("Media request needs a valid id");
 					return None;
 				}
 			} else if piece == Some("views") {
@@ -195,7 +196,7 @@ async fn handle_socket(
 
 		Ok(messages)
 	};
-	loop {
+	'main: loop {
 		tokio::select! {
 			// Handles Websocket incomming
 			m = rx_socket.next() => {
@@ -204,7 +205,10 @@ async fn handle_socket(
 					if let Ok(m) = m {
 						// info!("Received {m:?}");
 						if let Some(m) = handle_incoming(m){
-							tx_socket.send(m).await.unwrap();
+							if tx_socket.send(m).await.is_err() {
+								info!("Failed sending to {address}, client disconnected");
+								break;
+							};
 						};
 					}else{
 						info!("Received Err from {address}, client disconnected");
@@ -217,24 +221,33 @@ async fn handle_socket(
 			}
 			// Handles resource incoming
 			m = rx_resource.recv() => {
-				if let Ok(m) = m {
-					if let Ok(ms) = handle_resource(m){
-						for m in ms {
-							tx_socket.feed(Message::Text(m.into())).await.unwrap();
+				match m {
+					Ok(m) => {
+						if let Ok(ms) = handle_resource(m){
+							for m in ms {
+								if tx_socket.feed(Message::Text(m.into())).await.is_err() {
+									info!("Failed sending to {address}, client disconnected");
+									break 'main;
+								}
+							}
+							if let Err(err) = tx_socket.flush().await {
+									info!("Got {err:?} while sending to {address}, assuming client disconnected");
+									break;
+							};
+						}else{break;}
+					},
+					Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+						error!("Socket {address} lagged behind by {n} resource messages, skipping them.");
+						continue;
+					},
+					Err(err) => {
+						error!("Received Err resource {err:?} on {address}, closing connection.");
+						match tx_socket.close().await{
+							Ok(()) => {info!("Socket {address} closed successfully!")}
+							Err(err) => {error!("Got {err:?} on {address} while closing");}
 						}
-						if let Err(err) = tx_socket.flush().await {
-								info!("Got {err:?} while sending to {address}, assuming client disconnected");
-								break;
-						};
-					}else{break;}
-
-				}else{
-					error!("Received Err resource {m:?} on {address}, closing connection.");
-					match tx_socket.close().await{
-						Ok(()) => {info!("Socket {address} closed successfully!")}
-						Err(err) => {error!("Got {err:?} on {address} while closing");}
-					}
-					break;
+						break;
+					},
 				}
 			}
 			_ = rx_shutdown.changed() => {
@@ -242,7 +255,10 @@ async fn handle_socket(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
-				tx_socket.send(Message::Ping(vec![50u8].into())).await.unwrap();
+				if tx_socket.send(Message::Ping(vec![50u8].into())).await.is_err() {
+					info!("Failed pinging {address}, client disconnected");
+					break;
+				};
 				continue;
 			}
 		}

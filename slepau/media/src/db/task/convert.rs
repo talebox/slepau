@@ -63,25 +63,25 @@ pub fn do_convert(
 		)
 		.map_err(|err| (_ref.clone(), err.to_string().into()))?;
 
-		if let Some(orientation) = meta.exif.and_then(|v| {
-			v.to_exif()
-				.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+		if let Some(orientation) = meta.exif.and_then(|v| v.to_exif()).and_then(|e| {
+			e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
 				.cloned()
 		}) {
-			let v = orientation.value.get_uint(0).unwrap();
-			if [2, 4].contains(&v) {
-				img = img.fliph();
-			} else if [5, 7].contains(&v) {
-				img = img.flipv();
-			}
-			if [5, 6].contains(&v) {
-				img = img.rotate90();
-			}
-			if [3, 4].contains(&v) {
-				img = img.rotate180();
-			}
-			if [8, 7].contains(&v) {
-				img = img.rotate270();
+			if let Some(v) = orientation.value.get_uint(0) {
+				if [2, 4].contains(&v) {
+					img = img.fliph();
+				} else if [5, 7].contains(&v) {
+					img = img.flipv();
+				}
+				if [5, 6].contains(&v) {
+					img = img.rotate90();
+				}
+				if [3, 4].contains(&v) {
+					img = img.rotate180();
+				}
+				if [8, 7].contains(&v) {
+					img = img.rotate270();
+				}
 			}
 		}
 

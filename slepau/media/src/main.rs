@@ -70,32 +70,50 @@ pub async fn main() {
 			tokio::task::spawn_blocking(move || db::def::load_existing(db));
 	}
 
+	// Media routes get a generous timeout: uploads can be big and slow,
+	// and version-specific GETs wait on conversions (video can take minutes)
+	let media_timeout = || {
+		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(600))
+	};
+	let short_timeout = || {
+		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
+	};
+
 	// Build router
 	let app = Router::new()
 		.route(
 			"/{id}",
 			get(ends::media_get)
 				.patch(ends::media_patch)
-				.delete(ends::media_delete),
+				.delete(ends::media_delete)
+				.layer(media_timeout()),
 		)
-		.route("/", post(ends::media_post))
+		.route("/", post(ends::media_post).layer(media_timeout()))
 		.route(
 			"/media/{id}",
 			get(ends::media_get)
 				.patch(ends::media_patch)
-				.delete(ends::media_delete),
+				.delete(ends::media_delete)
+				.layer(media_timeout()),
 		)
 		.route(
 			"/stream",
-			get(socket::websocket_handler).layer(from_fn(auth::validate::flow::auth_required)),
+			get(socket::websocket_handler)
+				.layer::<_, std::convert::Infallible>(from_fn(
+					auth::validate::flow::auth_required,
+				))
+				.layer(short_timeout()),
 		)
-		.route("/stats", get(ends::stats))
-		.route("/media", post(ends::media_post))
+		.route(
+			"/stats",
+			get(ends::stats)
+				.layer::<_, std::convert::Infallible>(from_fn(
+					auth::validate::flow::auth_required,
+				))
+				.layer(short_timeout()),
+		)
+		.route("/media", post(ends::media_post).layer(media_timeout()))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(TimeoutLayer::with_status_code(
-			StatusCode::REQUEST_TIMEOUT,
-			Duration::from_secs(30),
-		))
 		.layer(
 			tower::ServiceBuilder::new()
 				.layer(HandleErrorLayer::new(|_| async {

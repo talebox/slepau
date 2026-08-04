@@ -7,14 +7,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct Exif(String);
 impl Exif {
-	pub fn to_exif(&self) -> exif::Exif {
+	pub fn to_exif(&self) -> Option<exif::Exif> {
 		let r = exif::Reader::new();
 		r.read_raw(
 			base64::engine::general_purpose::STANDARD_NO_PAD
 				.decode(self.0.clone())
-				.unwrap(),
+				.ok()?,
 		)
-		.unwrap()
+		.ok()
 	}
 	pub fn from_reader<R: io::BufRead + io::Seek>(value: &mut R) -> Option<Self> {
 		let reader = exif::Reader::new();

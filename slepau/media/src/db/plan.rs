@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use common::utils::DbError;
 
 use super::{
+	extract,
 	meta::FileMeta,
 	probe::{Probe, SourceKind},
 	version::{Crop, Cut, Max, Ss, Version, VersionString},
@@ -49,6 +50,9 @@ const BITRATE_LADDER: [u64; 17] = [
 	16_000_000,
 ];
 const FPS_LADDER: [u32; 6] = [5, 10, 15, 24, 30, 60];
+/// Storyboard sheets are `SPRITE_COLS`² tiles, and the sampling interval is
+/// derived from the duration so that's roughly the whole media.
+pub const SPRITE_COLS: u32 = 10;
 /// How many artifacts one media may keep. A backstop, not the main bound —
 /// quantization is what makes the quality space finite; this catches the
 /// transform space, which can't be quantized.
@@ -96,6 +100,19 @@ fn targets_image(v: &Version) -> bool {
 	v._type.as_deref().map_or(false, |t| t.starts_with("image"))
 }
 
+/// Seconds between storyboard tiles: ~`SPRITE_COLS`² of them, whatever the
+/// media's length.
+///
+/// Derived rather than requested, which is what makes a sprite key canonical —
+/// every `sprite=160` request for one media lands on the same artifact. Shared
+/// with the executor so the planner can predict what it builds.
+pub fn sprite_interval(duration: Option<f32>) -> f32 {
+	let tiles = (SPRITE_COLS * SPRITE_COLS) as f32;
+	let duration = duration.filter(|d| *d > 0.).unwrap_or(tiles);
+	// Never sample faster than 10/s: a 3s clip gets 30 tiles, not 100
+	(duration / tiles).max(0.1)
+}
+
 /// Tightens a request against what the source actually is: drops constraints
 /// the source already satisfies, clamps upper bounds and transforms to the
 /// source's properties, and snaps bounds to their ladders. Idempotent, and
@@ -122,8 +139,14 @@ pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError>
 		// no clamping (there's nothing to clamp against). Convert-time
 		// re-planning fixes whatever this gets wrong, at worst costing one
 		// redundant link.
-		gate(&mut v, SourceKind::from_mime(&meta._type), targets_image);
+		let kind = SourceKind::from_mime(&meta._type);
+		gate(&mut v, kind, targets_image);
 		quantize(&mut v);
+		if kind.scalable() {
+			// The render bound is a real resource bound, so it applies with or
+			// without measurements
+			v.max = v.max.take().map(clamp_render);
+		}
 		return Ok(v);
 	};
 
@@ -161,6 +184,10 @@ fn canonicalize(v: &mut Version) {
 	// One canonical bitrate spelling, so `2000k` and `2M` are one key
 	v.b_v = v.b_v.take().map(canonical_bitrate);
 	v.b_a = v.b_a.take().map(canonical_bitrate);
+	// The first page is what a plain render gives you anyway
+	if v.page == Some(0) {
+		v.page = None;
+	}
 }
 
 /// Step 3: strips fields that are meaningless for this source kind, so junk
@@ -180,8 +207,16 @@ fn gate(v: &mut Version, kind: SourceKind, targets_image: bool) {
 		v.ss = None;
 		v.fps = None;
 	};
+	// `page` belongs to documents, `sprite` to video frames; everywhere else
+	// they'd only fork the key space
+	v.page = (kind == SourceKind::Document).then_some(v.page).flatten();
+	v.sprite = (kind == SourceKind::Video && targets_image)
+		.then_some(v.sprite)
+		.flatten();
 	match kind {
-		SourceKind::Raster => {
+		// A camera raw or a heic is a raster behind another reader: the
+		// constraints that mean anything are the same ones
+		SourceKind::Raster | SourceKind::Raw => {
 			strip_video(v);
 			strip_audio(v);
 			strip_time(v);
@@ -194,6 +229,15 @@ fn gate(v: &mut Version, kind: SourceKind, targets_image: bool) {
 			// max stays, and is never tightened: vector sources have no
 			// intrinsic resolution, so `max=4000x` is a real render size
 		},
+		// A storyboard sheet is its own framing *and* its own size: the tile width
+		// is the scale, and the grid always covers the whole media
+		SourceKind::Video if v.sprite.is_some() => {
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
+			v.max = None;
+			v.crop = None;
+		},
 		// A thumbnail frame grab: format, size, crop, and *where* to grab
 		SourceKind::Video if targets_image => {
 			strip_video(v);
@@ -203,6 +247,14 @@ fn gate(v: &mut Version, kind: SourceKind, targets_image: bool) {
 		},
 		// `ss` picks a single frame; for a video output that's `cut`'s job
 		SourceKind::Video => v.ss = None,
+		// A waveform is a picture of the *whole* track: no seek, no trim, and a
+		// size (which a plain audio version has no use for)
+		SourceKind::Audio if targets_image => {
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
+			v.crop = None;
+		},
 		SourceKind::Audio => {
 			strip_video(v);
 			v.max = None;
@@ -210,8 +262,17 @@ fn gate(v: &mut Version, kind: SourceKind, targets_image: bool) {
 			v.ss = None;
 			v.fps = None;
 		},
-		// Nothing is meaningful yet; `_type` survives so `build()` can say why
-		SourceKind::Document | SourceKind::Unknown => {
+		// A page image: which page, and how big to render it. Cropping is left out
+		// on purpose — crop coordinates would mean different things at different
+		// render sizes.
+		SourceKind::Document => {
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
+			v.crop = None;
+		},
+		// Nothing is meaningful; `_type` survives so `build()` can say why
+		SourceKind::Unknown => {
 			strip_video(v);
 			strip_audio(v);
 			strip_time(v);
@@ -283,6 +344,18 @@ fn clamp_transforms(v: &mut Version, probe: &Probe, video: bool) -> Result<(), D
 		// Frame 0 is what a plain frame grab does anyway
 		v.ss = (ms > 0).then_some(Ss::Ms(ms));
 	}
+
+	if let (Some(page), Some(pages)) = (v.page, probe.pages) {
+		if page >= pages {
+			return Err(
+				format!(
+					"Page {} is past the end of the document ({pages} pages).",
+					page + 1
+				)
+				.into(),
+			);
+		}
+	}
 	Ok(())
 }
 
@@ -334,8 +407,11 @@ fn tighten(v: &mut Version, probe: &Probe) {
 	let dims = v.crop.map(|c| (c.w, c.h)).or_else(|| probe.dims());
 	if let Some(max) = v.max.take() {
 		v.max = match dims {
-			Some((w, h)) if probe.kind != SourceKind::Vector => tighten_max(max, w, h),
-			_ => Some(max),
+			// A scalable source has no dims to tighten against — the bound *is* the
+			// render size — so all that's left to do is keep it off the moon
+			_ if probe.kind.scalable() => Some(clamp_render(max)),
+			Some((w, h)) => tighten_max(max, w, h),
+			None => Some(max),
 		};
 	}
 	if let (Some(req), Some(src)) = (&v.c_v, &probe.c_v) {
@@ -386,6 +462,13 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 		.map(|p| p.kind)
 		.unwrap_or_else(|| SourceKind::from_mime(&meta._type));
 	let targets_image = targets_image(&v);
+	// A missing converter is a 400 that starts working the moment the binary is
+	// installed, never a recorded error (see the error lifecycle).
+	if kind != SourceKind::Unknown && !extract::supports(kind, &meta._type) {
+		return Plan::Invalid(
+			format!("No converter for '{}' on this server.", meta._type).into(),
+		);
+	}
 	match kind {
 		SourceKind::Raster => {
 			if v._type.is_some() && !targets_image {
@@ -393,7 +476,18 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 					format!("Can't turn '{}' into '{}'.", meta._type, v._type.unwrap()).into(),
 				);
 			}
+			// A raster keeps its own format when the request doesn't name one
+			if let Some(target) = &v._type {
+				if extract::raster_format(target).is_none() {
+					return Plan::Invalid(format!("Can't produce '{target}'.").into());
+				}
+			}
 			Plan::Transcode(v)
+		},
+		// Everything an external extractor opens produces exactly one thing: a
+		// raster. Which is why an unconstrained request still names one.
+		SourceKind::Raw | SourceKind::Vector | SourceKind::Document => {
+			extract_to_image(meta, v)
 		},
 		SourceKind::Video => {
 			if targets_image {
@@ -452,11 +546,9 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 			v._type = Some(container);
 			Plan::Transcode(v)
 		},
+		// A waveform: an audio file has no frames, but it has a shape
+		SourceKind::Audio if targets_image => extract_to_image(meta, v),
 		SourceKind::Audio => {
-			if targets_image {
-				// Waveform posters land with the extractor registry
-				return Plan::Invalid("Can't turn audio into an image (yet).".into());
-			}
 			if v.c_a.is_none() {
 				v.c_a = Some("aac".into());
 			}
@@ -469,13 +561,22 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 			}
 			Plan::Transcode(v)
 		},
-		SourceKind::Vector | SourceKind::Document => {
-			Plan::Invalid(format!("No extractor for '{}' yet.", meta._type).into())
-		},
 		SourceKind::Unknown => {
 			Plan::Invalid(format!("Can't convert from unknown type '{}'.", meta._type).into())
 		},
 	}
+}
+
+/// Kinds whose only possible artifact is an image: documents, vectors, raws and
+/// audio waveforms. The target type is filled in because nothing else the source
+/// could be is web-safe, and it has to be a raster we can actually encode.
+fn extract_to_image(meta: &FileMeta, mut v: Version) -> Plan {
+	let target = v._type.unwrap_or_else(|| "image/webp".into());
+	if extract::raster_format(&target).is_none() {
+		return Plan::Invalid(format!("Can't turn '{}' into '{target}'.", meta._type).into());
+	}
+	v._type = Some(target);
+	Plan::Transcode(v)
 }
 
 /// The biggest already-built artifact that fits the request's bounds.
@@ -487,17 +588,24 @@ fn find_satisfying(
 	versions: &HashMap<VersionString, VersionInfo>,
 ) -> Option<VersionString> {
 	let src_probe = meta.probe.as_ref()?;
-	if !matches!(
-		src_probe.kind,
-		SourceKind::Raster | SourceKind::Video | SourceKind::Audio
-	) {
+	if src_probe.kind == SourceKind::Unknown {
 		return None;
 	}
 	let dims = effective
 		.crop
 		.map(|c| (c.w, c.h))
 		.or_else(|| src_probe.dims());
-	let bound = dims.map(|(w, h)| bound_pixels(&effective.max, w, h));
+	let bound = match dims {
+		// A measured source: the bound is what an artifact built to it would be
+		Some((w, h)) if !src_probe.kind.scalable() => {
+			Some(bound_pixels(&effective.max, w, h))
+		},
+		// A render has no source resolution to be capped by (vector, document), and
+		// a raw's dims are never measured — the request's own bound is then all
+		// there is to hold artifacts to, and without it a 125px thumbnail would
+		// happily answer a 2000px request
+		_ => effective.max.as_ref().map(max_pixels),
+	};
 	let mut best: Option<(u64, &VersionString)> = None;
 	for (key, info) in versions {
 		if info.error.is_some() {
@@ -712,6 +820,29 @@ fn bound_pixels(max: &Option<Max>, w: u32, h: u32) -> u64 {
 	}
 }
 
+/// The pixels a bound asks for on its own terms, with no source to cap it.
+fn max_pixels(max: &Max) -> u64 {
+	match max {
+		Max::Area(a) => *a as u64,
+		// A one-axis bound says nothing about the other, so assume square — the
+		// same guess `Area` makes. All-open means no floor at all.
+		Max::Absolute(x, y) => x
+			.or(*y)
+			.zip(y.or(*x))
+			.map_or(0, |(x, y)| x as u64 * y as u64),
+	}
+}
+
+/// Renders aren't bounded by a source, so the ladder's top is the bound:
+/// `max=100000x` on an svg is a ten-gigapixel decode bomb, not a request.
+fn clamp_render(max: Max) -> Max {
+	let top = DIM_LADDER[DIM_LADDER.len() - 1];
+	match max {
+		Max::Absolute(x, y) => Max::Absolute(x.map(|v| v.min(top)), y.map(|v| v.min(top))),
+		Max::Area(a) => Max::Area(a.min(top * top)),
+	}
+}
+
 /// Codec family: what ffprobe reports. Encoder names map onto their family
 /// so "libx264" and "h264" compare equal.
 pub fn codec_family(c: &str) -> &str {
@@ -848,6 +979,7 @@ mod test {
 			fps: Some(30.0),
 			has_audio: c_a.is_some(),
 			kind: SourceKind::Video,
+			..Default::default()
 		});
 		m
 	}
@@ -1665,5 +1797,259 @@ mod test {
 		// Constraints that get stripped collapse to the original
 		assert!(plan(&m, &request("max=500x"), &Default::default()).is_original());
 		assert!(plan(&m, &request("crop=10x10+0+0"), &Default::default()).is_original());
+	}
+
+	// --- P5: more source kinds (extractor registry + capability check) ---
+
+	fn kind_meta(mime: &str, kind: SourceKind) -> FileMeta {
+		let mut m = FileMeta::default();
+		m._type = mime.into();
+		m.probe = Some(Probe {
+			kind,
+			..Default::default()
+		});
+		m
+	}
+	fn document_meta(pages: u32) -> FileMeta {
+		let mut m = kind_meta("application/pdf", SourceKind::Document);
+		m.probe.as_mut().unwrap().pages = Some(pages);
+		m
+	}
+
+	/// A missing binary is a 400 (and starts working once it's installed), so
+	/// which of the two a box gives depends on what's on it.
+	fn transcodes_here(plan: Plan, kind: SourceKind, mime: &str) -> Version {
+		match (plan, extract::supports(kind, mime)) {
+			(Plan::Transcode(v), true) => v,
+			(Plan::Invalid(_), false) => Version::default(),
+			(other, supported) => {
+				panic!("{other:?} with converter available = {supported}")
+			},
+		}
+	}
+
+	#[test]
+	fn documents_render_pages_as_images() {
+		let m = document_meta(10);
+		// The target is filled in: nothing else a pdf can become is web-safe
+		let v = transcodes_here(
+			plan(&m, &request("max=500_2"), &Default::default()),
+			SourceKind::Document,
+			"application/pdf",
+		);
+		if !v.is_empty() {
+			assert_eq!(v._type.as_deref(), Some("image/webp"));
+			assert_eq!(v.max, Some(Max::Area(500 * 500)));
+		}
+		// A pdf is not a video, and it isn't an svg either
+		for bad in ["type=video/mp4", "type=image/svg+xml"] {
+			assert!(
+				matches!(
+					plan(&m, &request(bad), &Default::default()),
+					Plan::Invalid(_)
+				),
+				"{bad} should be impossible"
+			);
+		}
+		// Bare `/media/{id}` still serves the pdf itself — browsers render those
+		assert!(plan(&m, &Version::default(), &Default::default()).is_original());
+	}
+
+	#[test]
+	fn the_first_page_is_not_a_transform() {
+		let m = document_meta(10);
+		// `page=0` is what a plain render does, so it can't fork the key — which is
+		// also what keeps the pre-warmed poster public (the transform gate)
+		let v = norm(&m, "type=image/webp&page=0");
+		assert_eq!(v.page, None);
+		assert!(!v.has_transform());
+		assert!(norm(&m, "type=image/webp&page=3").has_transform());
+		// Past the end is unsatisfiable, and a deterministic 400
+		assert!(matches!(
+			plan(&m, &request("type=image/webp&page=10"), &Default::default()),
+			Plan::Invalid(_)
+		));
+		// Unknown page count: nothing to clamp against, the tool will complain
+		let unknown = kind_meta("application/pdf", SourceKind::Document);
+		assert_eq!(norm(&unknown, "type=image/webp&page=999").page, Some(999));
+	}
+
+	#[test]
+	fn render_bounds_are_clamped_not_tightened() {
+		for m in [
+			document_meta(1),
+			kind_meta("image/svg+xml", SourceKind::Vector),
+		] {
+			// No intrinsic resolution, so a big bound is a real render size...
+			assert_eq!(
+				norm(&m, "type=image/webp&max=4000_2").max,
+				Some(Max::Area(4000 * 4000))
+			);
+			// ...but only up to the top of the ladder: 10 gigapixels is a decode
+			// bomb, not a request
+			assert_eq!(
+				norm(&m, "type=image/webp&max=100000x").max,
+				Some(Max::Absolute(Some(4000), None))
+			);
+			assert_eq!(
+				norm(&m, "type=image/webp&max=100000_2").max,
+				Some(Max::Area(4000 * 4000))
+			);
+			// Still idempotent with the clamp in the pipeline
+			let once = norm(&m, "type=image/webp&max=100000_2");
+			assert_eq!(normalize(&m, &once).unwrap(), once);
+		}
+		// The same clamp applies before anything has been probed
+		let mut legacy = FileMeta::default();
+		legacy._type = "application/pdf".into();
+		assert_eq!(
+			norm(&legacy, "type=image/webp&max=100000_2").max,
+			Some(Max::Area(4000 * 4000))
+		);
+	}
+
+	#[test]
+	fn a_render_is_held_to_the_bound_it_asked_for() {
+		// A scalable source has no dims, so the floor has to come from the request
+		// itself — otherwise a 125px page image would satisfy every larger request
+		// forever and the right artifact would never be built
+		let m = document_meta(1);
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("max=125_2&type=image/webp"),
+			raster_artifact("image/webp", 125, 125),
+		);
+		assert!(
+			!matches!(
+				plan(&m, &request("type=image/webp&max=1000_2"), &versions),
+				Plan::ServeExisting(_)
+			),
+			"a thumbnail is no answer to a full-size render"
+		);
+		// A near-miss still substitutes, same as everywhere else
+		versions.insert(
+			VersionString::from("max=1000_2&type=image/webp"),
+			raster_artifact("image/webp", 800, 1000),
+		);
+		assert!(matches!(
+			plan(&m, &request("type=image/webp&max=1000_2"), &versions),
+			Plan::ServeExisting(_)
+		));
+	}
+
+	#[test]
+	fn audio_can_become_a_waveform() {
+		let m = audio_meta("audio/mpeg", "mp3", 128_000);
+		let v = transcodes_here(
+			plan(
+				&m,
+				&request("type=image/webp&max=500_2"),
+				&Default::default(),
+			),
+			SourceKind::Audio,
+			"audio/mpeg",
+		);
+		if !v.is_empty() {
+			// The size survives (a plain audio version has no use for one), the
+			// codec constraints don't
+			assert_eq!(v.max, Some(Max::Area(500 * 500)));
+			assert_eq!(v.c_a, None);
+		}
+		// A picture of the whole track: no seek, no trim
+		let v = norm(&m, "type=image/webp&max=500_2&cut=1-2&ss=5");
+		assert_eq!((v.cut, v.ss), (None, None));
+		assert!(!v.has_transform(), "so a waveform stays public");
+	}
+
+	#[test]
+	fn raw_sources_are_rasters_behind_another_reader() {
+		let m = kind_meta("image/heif", SourceKind::Raw);
+		// Dims are never measured for a raw, so nothing is tightened away — but the
+		// artifact is always something a browser can show
+		let v = transcodes_here(
+			plan(&m, &request("max=2000_2"), &Default::default()),
+			SourceKind::Raw,
+			"image/heif",
+		);
+		if !v.is_empty() {
+			assert_eq!(v._type.as_deref(), Some("image/webp"));
+		}
+		// Same constraint gate as a raster: no codecs, no time
+		let v = norm(
+			&m,
+			"type=image/webp&max=500_2&crop=100x100+0+0&fps=24&c_v=h264",
+		);
+		assert!(v.crop.is_some() && v.fps.is_none() && v.c_v.is_none());
+		assert!(plan(&m, &Version::default(), &Default::default()).is_original());
+	}
+
+	#[test]
+	fn unencodable_targets_are_invalid_not_recorded_errors() {
+		// `ImageFormat::from_mime_type` claims avif; the codec isn't built in, and
+		// finding that out in a worker would record an error on the version
+		let m = raster_meta(1000, 500, "image/png");
+		for bad in ["type=image/avif", "type=image/svg+xml"] {
+			assert!(
+				matches!(
+					plan(&m, &request(bad), &Default::default()),
+					Plan::Invalid(_)
+				),
+				"{bad} should be refused up front"
+			);
+		}
+		assert!(matches!(
+			plan(&m, &request("type=image/webp"), &Default::default()),
+			Plan::Transcode(_)
+		));
+	}
+
+	#[test]
+	fn sprites_are_their_own_size_and_framing() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 5_000_000);
+		// The tile width *is* the scale, and the sheet covers the whole media
+		let v = norm(
+			&m,
+			"type=image/webp&sprite=160&max=500_2&crop=100x100+0+0&ss=5",
+		);
+		assert_eq!(v.sprite, Some(160));
+		assert_eq!((&v.max, &v.crop, &v.ss), (&None, &None, &None));
+		// It's a transform, so building one needs an account
+		assert!(v.has_transform());
+		// A sheet is an image; asking for video output means no sheet
+		assert_eq!(norm(&m, "type=video/mp4&sprite=160").sprite, None);
+		// Nothing else can substitute for it, and it can't substitute for anything
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("sprite=160&type=image/webp"),
+			raster_artifact("image/webp", 1600, 1200),
+		);
+		assert!(!matches!(
+			plan(&m, &request("type=image/webp&sprite=320"), &versions),
+			Plan::ServeExisting(_)
+		));
+		assert!(!matches!(
+			plan(&m, &request("type=image/webp&max=1000_2"), &versions),
+			Plan::ServeExisting(_)
+		));
+		assert!(matches!(
+			plan(&m, &request("type=image/webp&sprite=160"), &versions),
+			Plan::ServeExisting(_)
+		));
+	}
+
+	#[test]
+	fn sprite_intervals_cover_the_media() {
+		let tiles = (SPRITE_COLS * SPRITE_COLS) as f32;
+		// A 20 minute video and a 2 minute one both end up with ~100 tiles
+		for duration in [120., 1200., 3600.] {
+			let covered = sprite_interval(Some(duration)) * tiles;
+			assert!((covered - duration).abs() < 1., "{duration}s covered");
+		}
+		// Short clips hit the sampling ceiling instead of asking for 100 frames of
+		// a 3 second video
+		assert_eq!(sprite_interval(Some(3.)), 0.1);
+		// No duration, no division by zero
+		assert_eq!(sprite_interval(None), 1.0);
+		assert_eq!(sprite_interval(Some(0.)), 1.0);
 	}
 }

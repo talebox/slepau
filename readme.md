@@ -41,6 +41,11 @@ For more information, just read the scripts on `scripts` folder.
 
 ## On Linux
 - Get build dependencies `apt install ffmpeg nginx`
+- Optional preview converters — `media` gains a source kind per tool installed,
+  with no config: `apt install poppler-utils librsvg2-bin libheif-examples
+  libraw-bin imagemagick` (pdf pages, svg renders, heic/avif, camera raw, and
+  anything else ImageMagick opens). Missing ones simply answer 400 for that
+  kind; see `docs/media-planner.md`.
 - (Optional, the script will add it automatically) Add this line to /etc/hosts `127.0.0.1 auth.local chunk.local media.local`
 - Run `curl --proto '=https' --tlsv1.2 -sSf https://talebox.dev/standalone.sh | sh` which will download, extract, and run the standalone project for the first time. That's it!
 

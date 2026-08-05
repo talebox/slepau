@@ -74,7 +74,7 @@ pub async fn media_get(
 		let resolved = db.read().unwrap().version_path(_ref);
 		match resolved {
 			VersionPath::Ready(_path) => path = _path,
-			VersionPath::Failed(e) => return Err(e.into_response()),
+			VersionPath::Failed(e) => return Err(version_error(e)),
 			VersionPath::Queue(_ref) => {
 				// Quality constraints are quantized, so the reachable artifact space
 				// per media is finite and the public may trigger those builds.
@@ -226,6 +226,19 @@ pub async fn media_get(
 		}
 	} else {
 		Err((StatusCode::NO_CONTENT, "Error reading file?".to_string()).into_response())
+	}
+}
+
+/// An unsatisfiable version is a *request* error, not a server fault.
+///
+/// "No converter for 'application/pdf' on this server", "page 9 of a 1-page
+/// document" and "can't turn a png into a video" are all deterministic answers
+/// about the URL that was asked for — answering 500 would tell browsers,
+/// proxies and monitoring that we're broken and the request is worth retrying.
+fn version_error(e: DbError) -> Response {
+	match e {
+		DbError::Custom(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+		other => other.into_response(),
 	}
 }
 

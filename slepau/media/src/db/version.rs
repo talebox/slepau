@@ -235,18 +235,34 @@ impl FromStr for Ss {
 }
 serde_as_str!(Ss);
 
-/// `fps` arrives as a string like every other version field, but is stored as a
-/// number because it's a *bound* that gets compared against measured rates.
-fn de_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
-	let s = String::deserialize(d)?;
-	match s.parse::<u32>() {
-		Ok(0) | Err(_) => Err(serde::de::Error::custom(format!(
-			"'{s}' isn't a positive whole number of frames per second."
-		))),
-		Ok(fps) => Ok(Some(fps)),
-	}
+/// Numeric version fields arrive as strings like every other one, but are stored
+/// as numbers because they're bounds and indices, compared against measured
+/// values rather than echoed back.
+macro_rules! de_num {
+	($name:ident, $min:expr, $what:expr) => {
+		fn $name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+			let s = String::deserialize(d)?;
+			match s.parse::<u32>() {
+				Ok(n) if n >= $min => Ok(Some(n)),
+				_ => Err(serde::de::Error::custom(format!(
+					"'{s}' isn't a whole number of {} (at least {}).",
+					$what, $min
+				))),
+			}
+		}
+	};
 }
-fn ser_fps<S: serde::Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Error> {
+de_num!(de_fps, 1, "frames per second");
+de_num!(de_sprite, 1, "pixels per tile");
+/// Pages are zero-based, so there is no minimum to enforce — only "is it a whole
+/// number".
+fn de_page<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+	let s = String::deserialize(d)?;
+	s.parse()
+		.map(Some)
+		.map_err(|_| serde::de::Error::custom(format!("'{s}' isn't a whole page number.")))
+}
+fn ser_num<S: serde::Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Error> {
 	match v {
 		Some(v) => v.to_string().serialize(s),
 		None => s.serialize_none(),
@@ -259,7 +275,13 @@ fn ser_fps<S: serde::Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Erro
 /// and comparing them as a single tuple is what keeps that honest: `transform()`
 /// destructures `Version`, so adding a field is a compile error until it has
 /// been classified as a transform or a bound.
-pub type Transform<'a> = (&'a Option<Crop>, &'a Option<Cut>, &'a Option<Ss>);
+pub type Transform<'a> = (
+	&'a Option<Crop>,
+	&'a Option<Cut>,
+	&'a Option<Ss>,
+	&'a Option<u32>,
+	&'a Option<u32>,
+);
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields, default)]
@@ -290,7 +312,7 @@ pub struct Version {
 	/// satisfies `fps=30`, and content identity is preserved.
 	#[serde(
 		skip_serializing_if = "Option::is_none",
-		serialize_with = "ser_fps",
+		serialize_with = "ser_num",
 		deserialize_with = "de_fps"
 	)]
 	pub fps: Option<u32>,
@@ -304,6 +326,24 @@ pub struct Version {
 	/// Frame-grab offset (transform)
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub ss: Option<Ss>,
+
+	/// Which page of a document to render, zero-based (transform). `page=0` is
+	/// what a plain render does, so it normalizes away.
+	#[serde(
+		skip_serializing_if = "Option::is_none",
+		serialize_with = "ser_num",
+		deserialize_with = "de_page"
+	)]
+	pub page: Option<u32>,
+	/// Storyboard sheet: tile width in pixels (transform). The sampling interval
+	/// isn't part of the request — it's derived from the duration, so every sprite
+	/// request for one media converges on one artifact.
+	#[serde(
+		skip_serializing_if = "Option::is_none",
+		serialize_with = "ser_num",
+		deserialize_with = "de_sprite"
+	)]
+	pub sprite: Option<u32>,
 }
 impl Version {
 	/// A version with no constraints at all maps back to the original file
@@ -320,6 +360,8 @@ impl Version {
 			crop,
 			cut,
 			ss,
+			page,
+			sprite,
 		} = self;
 		_type.is_none()
 			&& max.is_none()
@@ -331,6 +373,8 @@ impl Version {
 			&& crop.is_none()
 			&& cut.is_none()
 			&& ss.is_none()
+			&& page.is_none()
+			&& sprite.is_none()
 	}
 	/// See [`Transform`] — the destructuring is the point.
 	pub fn transform(&self) -> Transform<'_> {
@@ -345,14 +389,18 @@ impl Version {
 			crop,
 			cut,
 			ss,
+			page,
+			sprite,
 		} = self;
-		(crop, cut, ss)
+		(crop, cut, ss, page, sprite)
 	}
 	/// Does this request change the *content*, not just its quality?
 	///
 	/// The transform key space can't be quantized, so creating one is gated to
 	/// authenticated users (see `docs/media-planner.md`, "Bounded resources").
-	pub fn has_transform(&self) -> bool { self.transform() != (&None, &None, &None) }
+	pub fn has_transform(&self) -> bool {
+		self.transform() != (&None, &None, &None, &None, &None)
+	}
 }
 
 /// Encodes a version as a string.
@@ -544,6 +592,16 @@ mod test {
 			..Default::default()
 		}
 		.is_empty());
+		assert!(!Version {
+			page: Some(2),
+			..Default::default()
+		}
+		.is_empty());
+		assert!(!Version {
+			sprite: Some(160),
+			..Default::default()
+		}
+		.is_empty());
 	}
 
 	#[test]
@@ -560,6 +618,8 @@ mod test {
 			"ss=5",
 			"ss=50%",
 			"ss=1.25",
+			"page=2",
+			"sprite=160",
 		] {
 			assert_eq!(VersionString::from(s).0, s, "round-tripping {s}");
 		}
@@ -589,6 +649,9 @@ mod test {
 			"fps=24.5",
 			"ss=101%",
 			"ss=-1",
+			"page=-1",
+			"page=1.5",
+			"sprite=0", // a tile has to have a width
 		] {
 			assert!(VersionString::new(s).is_err(), "'{s}' should not parse");
 		}
@@ -619,6 +682,14 @@ mod test {
 			},
 			Version {
 				ss: Some(Ss::Ms(1000)),
+				..Default::default()
+			},
+			Version {
+				page: Some(2),
+				..Default::default()
+			},
+			Version {
+				sprite: Some(160),
 				..Default::default()
 			},
 		];

@@ -39,6 +39,9 @@ pub async fn main() {
 
 	env_logger::init_from_env(env);
 	log_env();
+	// Which converters this box has decides which source kinds are convertible at
+	// all; probe once here so the planner only ever reads memory
+	db::extract::probe_capabilities();
 
 	print!(
 		"\

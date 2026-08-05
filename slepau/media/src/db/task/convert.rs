@@ -9,11 +9,12 @@ use log::{error, info};
 use media::MEDIA_FOLDER;
 
 use crate::db::{
-	meta::FileMeta,
+	extract::{self, Opener},
+	meta::{Exif, FileMeta},
 	plan::{self, Plan},
 	probe::{self, Probe, SourceKind},
 	tool,
-	version::{Ss, Version, VersionReference},
+	version::{Max, Ss, Version, VersionReference},
 	DB,
 };
 
@@ -154,7 +155,13 @@ fn remux(
 	command.args(["-f", muxer]);
 	faststart(&mut command, muxer);
 	command.arg(path_part);
-	run_ffmpeg(command, path_part, &_ref, tool::remux(duration(meta)))?;
+	run_tool(
+		command,
+		"ffmpeg",
+		path_part,
+		&_ref,
+		tool::remux(duration(meta)),
+	)?;
 	finish(path_part, path_out, _ref, false)
 }
 
@@ -172,42 +179,60 @@ fn transcode(
 		.as_ref()
 		.map(|p| p.kind)
 		.unwrap_or_else(|| SourceKind::from_mime(&meta._type));
+	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
 	match kind {
-		SourceKind::Raster => transcode_raster(meta, v, path_in, path_part, path_out, _ref),
 		SourceKind::Video => {
 			transcode_video(meta, v, path_in, path_part, path_out, _ref, threads)
+		},
+		// An audio file has no frames, but it has a shape
+		SourceKind::Audio if targets_image => {
+			waveform(meta, v, path_in, path_part, path_out, _ref)
 		},
 		SourceKind::Audio => {
 			transcode_audio(meta, v, path_in, path_part, path_out, _ref, threads)
 		},
-		other => Err((
-			_ref.clone(),
-			format!("No extractor for {other:?} sources yet.").into(),
-		)),
+		// Everything else is a still: whoever can open it writes an intermediate
+		// raster, and one shared pass crops, resizes and encodes it
+		other => match extract::opener(other, &meta._type) {
+			Opener::Image(format) => raster_pass(
+				path_in,
+				format,
+				meta.exif.as_ref(),
+				v,
+				path_part,
+				path_out,
+				_ref,
+			),
+			Opener::Tool(tool) => {
+				extract_image(tool, meta, v, path_in, path_part, path_out, _ref)
+			},
+			_ => Err((
+				_ref.clone(),
+				format!("No converter for '{}' on this server.", meta._type).into(),
+			)),
+		},
 	}
 }
 
-fn transcode_raster(
-	meta: &FileMeta,
-	v: &Version,
+/// Crop, resize, encode. The last stage of *every* image build: the source may
+/// be the original raster, a rendered pdf page, an svg, a decoded raw or a
+/// waveform, and none of those need their own idea of what `max` means.
+fn raster_pass(
 	path_in: &Path,
+	format_in: ImageFormat,
+	exif: Option<&Exif>,
+	v: &Version,
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
 ) -> Converted {
-	let mut format = ImageFormat::from_mime_type(meta._type.clone()).ok_or_else(|| {
-		(
-			_ref.clone(),
-			DbError::from(format!("Unknown image type '{}'.", meta._type)),
-		)
-	})?;
-
+	let mut format = format_in;
 	let mut img =
 		load_limited(path_in, format).map_err(|err| (_ref.clone(), err.into()))?;
 
 	// Bake EXIF orientation in before anything else; probe dims are
 	// display-space, so downstream math never thinks about orientation
-	if let Some(orientation) = meta.exif.as_ref().and_then(|v| v.to_exif()).and_then(|e| {
+	if let Some(orientation) = exif.and_then(|v| v.to_exif()).and_then(|e| {
 		e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
 			.cloned()
 	}) {
@@ -243,10 +268,10 @@ fn transcode_raster(
 	}
 
 	if let Some(_type) = &v._type {
-		format = ImageFormat::from_mime_type(_type.clone()).ok_or_else(|| {
+		format = extract::raster_format(_type).ok_or_else(|| {
 			(
 				_ref.clone(),
-				DbError::from(format!("Unknown image type '{}'.", _type)),
+				DbError::from(format!("Can't produce '{_type}'.")),
 			)
 		})?;
 	}
@@ -256,6 +281,152 @@ fn transcode_raster(
 		.map_err(|err| (_ref.clone(), err.to_string().into()))?;
 
 	finish(path_part, path_out, _ref, false)
+}
+
+/// Where an extractor writes its intermediate: `<out>.part.<ext>`, which is
+/// never a name that looks final and is reaped by `cache_sweep` if we crash.
+fn intermediate(path_part: &Path, ext: &str) -> PathBuf {
+	PathBuf::from(format!("{}.{ext}", path_part.to_string_lossy()))
+}
+
+/// The long side to render a source that has no resolution of its own at.
+///
+/// An `Area` bound is square by construction; an absolute one renders to its
+/// larger axis and lets the raster pass do the exact fit — which never upscales,
+/// so overshooting here is safe and undershooting would not be.
+fn render_side(max: Option<&Max>) -> Option<usize> {
+	match max? {
+		Max::Area(a) => Some((*a as f64).sqrt().round() as usize),
+		Max::Absolute(x, y) => (*x).max(*y),
+	}
+}
+
+/// One extractor call, then the shared raster pass. Which tool is the registry's
+/// decision (`db::extract`); *how* to drive it is the only thing that lives here,
+/// and every one of them runs under the same nice + timeout + captured-stderr
+/// harness — poppler and libraw are handed untrusted input.
+fn extract_image(
+	tool_name: &'static str,
+	meta: &FileMeta,
+	v: &Version,
+	path_in: &Path,
+	path_part: &Path,
+	path_out: &Path,
+	_ref: VersionReference,
+) -> Converted {
+	let (ext, format) = extract::intermediate(tool_name);
+	let tmp = intermediate(path_part, ext);
+	let command = extract_command(tool_name, path_in, &tmp, v);
+	info!("Extracting {_ref} from '{}' with {tool_name}", meta._type);
+	let result = match run_tool(command, tool_name, &tmp, &_ref, tool::THUMBNAIL) {
+		Ok(()) => raster_pass(&tmp, format, None, v, path_part, path_out, _ref),
+		Err(err) => Err(err),
+	};
+	std::fs::remove_file(&tmp).ok();
+	result
+}
+
+fn extract_command(
+	tool_name: &str,
+	path_in: &Path,
+	tmp: &Path,
+	v: &Version,
+) -> std::process::Command {
+	let side = render_side(v.max.as_ref()).map(|s| s.to_string());
+	// Pages are zero-based in a version key, one-based in every pdf tool
+	let page = (v.page.unwrap_or(0) + 1).to_string();
+	let mut command = tool::niced(tool_name);
+	match tool_name {
+		"pdftoppm" => {
+			command.args(["-png", "-singlefile", "-f", &page, "-l", &page]);
+			if let Some(side) = &side {
+				// `-scale-to` fits the page in a side×side box: our exact semantics
+				command.args(["-scale-to", side]);
+			}
+			// `-singlefile` appends only the extension, so the prefix *is* the
+			// intermediate minus its `.png`
+			command.arg(path_in).arg(strip_ext(tmp));
+		},
+		"mutool" => {
+			command.args(["draw", "-F", "png", "-o"]).arg(tmp);
+			if let Some(side) = &side {
+				command.args(["-w", side]);
+			}
+			command.arg(path_in).arg(&page);
+		},
+		"rsvg-convert" => {
+			// Width alone keeps the aspect ratio
+			if let Some(side) = &side {
+				command.args(["-w", side]);
+			}
+			command.arg("-o").arg(tmp).arg(path_in);
+		},
+		"resvg" => {
+			if let Some(side) = &side {
+				command.args(["--width", side]);
+			}
+			command.arg(path_in).arg(tmp);
+		},
+		// libheif and libraw decode at the sensor's size; the raster pass resizes
+		"heif-convert" => {
+			command.arg(path_in).arg(tmp);
+		},
+		"dcraw_emu" => {
+			// Camera white balance, fastest demosaic, TIFF out (`-Z` names the file,
+			// or libraw would write next to the *original*)
+			command.args(["-w", "-q", "0", "-T", "-Z"]).arg(tmp);
+			command.arg(path_in);
+		},
+		// ImageMagick is the catch-all: psd, jxr, and whatever else it delegates
+		_ => {
+			command.arg(path_in).arg(tmp);
+		},
+	}
+	command
+}
+
+fn strip_ext(path: &Path) -> PathBuf { path.with_extension("") }
+
+/// A picture of the audio. Not a thumbnail of anything — there are no frames —
+/// but it makes an audio upload a first-class gallery item with no frontend
+/// change, because the grid already asks every media for an `image/webp`.
+fn waveform(
+	meta: &FileMeta,
+	v: &Version,
+	path_in: &Path,
+	path_part: &Path,
+	path_out: &Path,
+	_ref: VersionReference,
+) -> Converted {
+	let tmp = intermediate(path_part, "png");
+	let (w, h) = waveform_size(v.max.as_ref());
+	let mut command = ffmpeg();
+	command
+		.arg("-i")
+		.arg(path_in)
+		.args([
+			"-filter_complex",
+			&format!("showwavespic=s={w}x{h}:colors={WAVEFORM_COLOR}"),
+		])
+		.args(["-frames:v", "1", "-f", "image2", "-c:v", "png"])
+		.arg(&tmp);
+	// Drawing the shape means decoding the whole track
+	let timeout = tool::transcode(duration(meta));
+	let result = match run_tool(command, "ffmpeg", &tmp, &_ref, timeout) {
+		Ok(()) => raster_pass(&tmp, ImageFormat::Png, None, v, path_part, path_out, _ref),
+		Err(err) => Err(err),
+	};
+	std::fs::remove_file(&tmp).ok();
+	result
+}
+
+const WAVEFORM_COLOR: &str = "#8ab4f8";
+
+/// A waveform is a strip, not a square: 4:1 is the shape of the thing being
+/// drawn. The bound is honoured by the raster pass either way.
+fn waveform_size(max: Option<&Max>) -> (usize, usize) {
+	let side = render_side(max).unwrap_or(1000).clamp(64, 4000);
+	(side, (side / 4).max(1))
 }
 
 /// Where to seek to before decoding: the frame a thumbnail wants, or the start
@@ -284,6 +455,17 @@ fn secs(ms: u64) -> String { format!("{}.{:03}", ms / 1000, ms % 1000) }
 /// able to predict an artifact's exact dims to reason about reuse, so the
 /// dimension math lives in exactly one place both sides share.
 fn video_filters(v: &Version, probe: Option<&Probe>) -> Option<String> {
+	// A storyboard sheet is its own graph: sample the whole media at a derived
+	// interval, scale the samples to the tile width, tile them into one image.
+	// Nothing else in the version can apply (the gate strips it), so this returns
+	// early rather than composing.
+	if let Some(tile) = v.sprite {
+		let interval = plan::sprite_interval(probe.and_then(|p| p.duration));
+		let cols = plan::SPRITE_COLS;
+		return Some(format!(
+			"fps=1/{interval:.3},scale={tile}:-1,tile={cols}x{cols}"
+		));
+	}
 	let mut parts: Vec<String> = Vec::new();
 	if let Some(fps) = v.fps {
 		parts.push(format!("fps={fps}"));
@@ -316,6 +498,9 @@ fn transcode_video(
 ) -> Converted {
 	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
 	let probe = meta.probe.as_ref();
+	// Version keys name codec *families*, so picking the encoder is the executor's
+	// job — and it's the seam hardware acceleration plugs into
+	let encoder = v.c_v.as_deref().map(extract::video_encoder);
 
 	info!(
 		"In {}, out {}",
@@ -329,10 +514,20 @@ fn transcode_video(
 	if let Some(ms) = seek_ms(v, probe, targets_image) {
 		command.args(["-ss", &secs(ms)]);
 	}
+	let vaapi = encoder.as_ref().and_then(|e| e.vaapi_device.as_deref());
+	if let Some(device) = vaapi {
+		// The render node has to be open before the input
+		command.args(["-vaapi_device", device]);
+	}
 	command.arg("-i").arg(path_in);
 	command.args(["-threads", &threads.to_string()]);
 
-	let filters = video_filters(v, probe);
+	let mut filters = video_filters(v, probe);
+	if vaapi.is_some() {
+		// Software filters first, then hand the frames to the GPU
+		let graph = filters.take().map(|f| format!("{f},")).unwrap_or_default();
+		filters = Some(format!("{graph}format=nv12,hwupload"));
+	}
 	if let Some(filters) = &filters {
 		command.args(["-vf", filters]);
 	}
@@ -349,16 +544,21 @@ fn transcode_video(
 				.unwrap_or("webp"),
 		]);
 		command.arg(path_part);
-		run_ffmpeg(command, path_part, &_ref, tool::THUMBNAIL)?;
+		// A storyboard sheet samples the whole media, a frame grab is one seek
+		let timeout = match v.sprite {
+			Some(_) => tool::transcode(duration(meta)),
+			None => tool::THUMBNAIL,
+		};
+		run_tool(command, "ffmpeg", path_part, &_ref, timeout)?;
 
 		// Probe-less legacy fallback: without source dims there was nothing to
 		// scale to, so shrink the grabbed frame after the fact
 		if filters.is_none() {
 			if let (Some(_type), Some(max)) = (v._type.clone(), v.max.clone()) {
-				let format = ImageFormat::from_mime_type(_type.clone()).ok_or_else(|| {
+				let format = extract::raster_format(&_type).ok_or_else(|| {
 					(
 						_ref.clone(),
-						DbError::from(format!("Unknown image type '{}'.", _type)),
+						DbError::from(format!("Can't produce '{_type}'.")),
 					)
 				})?;
 				let img =
@@ -374,11 +574,9 @@ fn transcode_video(
 		if let Some(len) = cut_len(v) {
 			command.args(["-t", &secs(len)]);
 		}
-		if let Some(c_v) = &v.c_v {
-			// Keys name codec families; picking the encoder is the executor's job
-			let encoder = plan::encoder_for(c_v);
-			command.args(["-c:v", encoder]);
-			preset(&mut command, encoder);
+		if let Some(encoder) = &encoder {
+			command.args(["-c:v", &encoder.name]);
+			preset(&mut command, &encoder.name);
 		}
 		if v.c_a.as_deref() == Some("none") {
 			command.arg("-an");
@@ -402,7 +600,13 @@ fn transcode_video(
 		command.args(["-f", muxer]);
 		faststart(&mut command, muxer);
 		command.arg(path_part);
-		run_ffmpeg(command, path_part, &_ref, tool::transcode(duration(meta)))?;
+		run_tool(
+			command,
+			"ffmpeg",
+			path_part,
+			&_ref,
+			tool::transcode(duration(meta)),
+		)?;
 	}
 
 	finish(path_part, path_out, _ref, false)
@@ -450,7 +654,13 @@ fn transcode_audio(
 	command.args(["-f", muxer]);
 	faststart(&mut command, muxer);
 	command.arg(path_part);
-	run_ffmpeg(command, path_part, &_ref, tool::transcode(duration(meta)))?;
+	run_tool(
+		command,
+		"ffmpeg",
+		path_part,
+		&_ref,
+		tool::transcode(duration(meta)),
+	)?;
 	finish(path_part, path_out, _ref, false)
 }
 
@@ -514,20 +724,23 @@ fn load_limited(path: &Path, format: ImageFormat) -> Result<DynamicImage, String
 	reader.decode().map_err(|e| e.to_string())
 }
 
-fn run_ffmpeg(
+/// Runs one converter under the harness and cleans up after a failure. Every
+/// extractor goes through here, so "a tool failed" has exactly one shape.
+fn run_tool(
 	command: std::process::Command,
+	tool_name: &str,
 	path_part: &Path,
 	_ref: &VersionReference,
 	timeout: Duration,
 ) -> Result<(), (VersionReference, DbError)> {
 	let fail = |msg: String| {
-		error!("ffmpeg failed for {}: {}", _ref, msg);
+		error!("{tool_name} failed for {}: {}", _ref, msg);
 		// Don't keep a partial/corrupt output file around
 		std::fs::remove_file(path_part).ok();
 		(
 			_ref.clone(),
 			format!(
-				"ffmpeg failed: '{}'.",
+				"{tool_name} failed: '{}'.",
 				msg.chars().take(500).collect::<String>()
 			)
 			.into(),
@@ -672,5 +885,267 @@ mod test {
 			video_filters(&v, Some(&probe)).as_deref(),
 			Some("crop=800:800:0:0,scale=250:250")
 		);
+	}
+
+	// --- P5: extractors ---
+
+	#[test]
+	fn a_storyboard_sheet_tiles_the_whole_media() {
+		let probe = video_probe();
+		// 30 seconds over 100 tiles: one frame every 0.3s, at the tile width
+		assert_eq!(
+			video_filters(&version("type=image/webp&sprite=160"), Some(&probe)).as_deref(),
+			Some("fps=1/0.300,scale=160:-1,tile=10x10")
+		);
+		// The sheet is its own graph — nothing composes with it (and the gate has
+		// already stripped everything that would try)
+		assert_eq!(
+			video_filters(
+				&version("type=image/webp&sprite=160&fps=15&max=500_2"),
+				Some(&probe)
+			)
+			.as_deref(),
+			Some("fps=1/0.300,scale=160:-1,tile=10x10")
+		);
+		// Without a duration, one tile per second
+		assert_eq!(
+			video_filters(&version("type=image/webp&sprite=160"), None).as_deref(),
+			Some("fps=1/1.000,scale=160:-1,tile=10x10")
+		);
+	}
+
+	#[test]
+	fn a_waveform_is_a_strip() {
+		// The gallery's key, in the shape of the thing being drawn
+		assert_eq!(waveform_size(Some(&Max::Area(500 * 500))), (500, 125));
+		assert_eq!(waveform_size(None), (1000, 250));
+		// Never a zero-height image, never a gigapixel one
+		assert_eq!(waveform_size(Some(&Max::Area(4))), (64, 16));
+		assert_eq!(waveform_size(Some(&Max::Area(100_000 * 100_000))).0, 4000);
+	}
+
+	#[test]
+	fn render_sides_come_from_the_bound() {
+		assert_eq!(render_side(Some(&Max::Area(1000 * 1000))), Some(1000));
+		// The larger axis, so the raster pass only ever has to shrink
+		assert_eq!(
+			render_side(Some(&Max::Absolute(Some(300), Some(900)))),
+			Some(900)
+		);
+		assert_eq!(
+			render_side(Some(&Max::Absolute(None, Some(400)))),
+			Some(400)
+		);
+		assert_eq!(render_side(None), None);
+	}
+
+	#[test]
+	fn extract_commands_drive_their_tool() {
+		let v = version("type=image/webp&max=500_2&page=3");
+		let args = |tool: &str, ext: &str| {
+			extract_command(
+				tool,
+				Path::new("/in/doc"),
+				&PathBuf::from(format!("/out/x.part.{ext}")),
+				&v,
+			)
+			.get_args()
+			.map(|a| a.to_string_lossy().to_string())
+			.collect::<Vec<_>>()
+			.join(" ")
+		};
+		let pdftoppm = args("pdftoppm", "png");
+		// Pages are zero-based in a key and one-based in every pdf tool
+		assert!(pdftoppm.contains("-f 4 -l 4"), "{pdftoppm}");
+		assert!(pdftoppm.contains("-scale-to 500"), "{pdftoppm}");
+		// `-singlefile` appends the extension itself, so it gets the prefix
+		assert!(pdftoppm.ends_with("/in/doc /out/x.part"), "{pdftoppm}");
+
+		let rsvg = args("rsvg-convert", "png");
+		assert!(rsvg.contains("-w 500"), "{rsvg}");
+		assert!(rsvg.ends_with("-o /out/x.part.png /in/doc"), "{rsvg}");
+
+		// libraw writes next to the *original* unless told otherwise
+		let dcraw = args("dcraw_emu", "tiff");
+		assert!(dcraw.contains("-Z /out/x.part.tiff"), "{dcraw}");
+		assert!(dcraw.ends_with("/in/doc"), "{dcraw}");
+
+		// A request with no bound renders at the source's own size
+		let plain = extract_command(
+			"pdftoppm",
+			Path::new("/in/doc"),
+			&PathBuf::from("/out/x.part.png"),
+			&Version::default(),
+		)
+		.get_args()
+		.map(|a| a.to_string_lossy().to_string())
+		.collect::<Vec<_>>()
+		.join(" ");
+		assert!(!plain.contains("-scale-to"), "{plain}");
+		assert!(plain.contains("-f 1 -l 1"), "{plain}");
+	}
+
+	/// The smallest pdf that actually renders: one 200×100pt page with a line on
+	/// it. There's no xref table because poppler reconstructs one, which keeps
+	/// this fixture readable.
+	const MINIMAL_PDF: &str = concat!(
+		"%PDF-1.4\n",
+		"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+		"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n",
+		"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]",
+		"/Contents 4 0 R/Resources<<>>>>endobj\n",
+		"4 0 obj<</Length 31>>stream\n",
+		"1 0 0 RG 4 w 10 10 m 190 90 l S\n",
+		"endstream\nendobj\ntrailer<</Root 1 0 R>>\n"
+	);
+
+	fn temp_dir(name: &str) -> PathBuf {
+		let dir = std::env::temp_dir()
+			.join(format!("media_extract_test_{}_{name}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		dir
+	}
+
+	/// Artifacts are named by hash, with no extension, so the format has to be
+	/// sniffed rather than guessed from the path.
+	fn dims_of(path: &Path) -> (u32, u32) {
+		image::ImageReader::open(path)
+			.unwrap()
+			.with_guessed_format()
+			.unwrap()
+			.into_dimensions()
+			.unwrap()
+	}
+
+	/// Runs one extractor for real, all the way to a finished artifact.
+	fn extracted_dims(source: &Path, v: &str, tool: &'static str) -> (u32, u32) {
+		let dir = source.parent().unwrap();
+		let meta = FileMeta::from_path(&source.to_path_buf());
+		let converted = extract_image(
+			tool,
+			&meta,
+			&version(v),
+			source,
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+		);
+		let (_, meta_out, path) = converted.expect("extraction failed");
+		// The intermediate is cleaned up, whatever it was
+		assert!(!dir.join("out.part.png").exists());
+		assert_eq!(meta_out._type, "image/webp");
+		dims_of(&path)
+	}
+
+	#[test]
+	fn a_pdf_page_becomes_a_real_image() {
+		if !extract::available("pdftoppm") {
+			return;
+		}
+		let dir = temp_dir("pdf");
+		let pdf = dir.join("doc.pdf");
+		std::fs::write(&pdf, MINIMAL_PDF).unwrap();
+		// A 200×100pt page rendered into a 250px box
+		assert_eq!(
+			extracted_dims(&pdf, "type=image/webp&max=250_2", "pdftoppm"),
+			(250, 125)
+		);
+		std::fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn an_svg_renders_at_the_size_it_was_asked_for() {
+		let Opener::Tool(tool) = extract::opener(SourceKind::Vector, "image/svg+xml") else {
+			return;
+		};
+		let dir = temp_dir("svg");
+		let svg = dir.join("v.svg");
+		std::fs::write(
+			&svg,
+			concat!(
+				"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"5\">",
+				"<rect width=\"10\" height=\"5\" fill=\"red\"/></svg>"
+			),
+		)
+		.unwrap();
+		// A vector has no resolution of its own, so 1000_2 is a real render size —
+		// *up* from the nominal 10×5, which no raster request would ever be
+		assert_eq!(
+			extracted_dims(&svg, "type=image/webp&max=1000_2", tool),
+			(1000, 500)
+		);
+		std::fs::remove_dir_all(dir).ok();
+	}
+
+	/// ffmpeg is a required system dependency, but skip gracefully if it's absent
+	fn ffmpeg_makes(args: &[&str], out: &Path) -> bool {
+		std::process::Command::new("ffmpeg")
+			.args(["-y", "-v", "error"])
+			.args(args)
+			.arg(out)
+			.status()
+			.map_or(false, |s| s.success())
+	}
+
+	#[test]
+	fn a_waveform_is_drawn_from_the_whole_track() {
+		let dir = temp_dir("wave");
+		let audio = dir.join("a.wav");
+		if !ffmpeg_makes(
+			&["-f", "lavfi", "-i", "sine=frequency=440:duration=2"],
+			&audio,
+		) {
+			return;
+		}
+		let meta = FileMeta::from_path(&audio);
+		let converted = waveform(
+			&meta,
+			&version("type=image/webp&max=500_2"),
+			&audio,
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+		);
+		let (_, meta_out, path) = converted.expect("waveform failed");
+		assert_eq!(meta_out._type, "image/webp");
+		assert_eq!(dims_of(&path), (500, 125));
+		std::fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn a_sprite_sheet_is_one_image_of_many_frames() {
+		let dir = temp_dir("sprite");
+		let video = dir.join("v.mp4");
+		if !ffmpeg_makes(
+			&[
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc=duration=10:size=320x240:rate=10",
+				"-c:v",
+				"libx264",
+				"-pix_fmt",
+				"yuv420p",
+			],
+			&video,
+		) {
+			return;
+		}
+		let mut meta = FileMeta::from_path(&video);
+		meta.probe = probe::probe_path(&video, &meta._type, None);
+		let converted = transcode_video(
+			&meta,
+			&version("type=image/webp&sprite=160"),
+			&video,
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+			1,
+		);
+		let (_, _, path) = converted.expect("sprite failed");
+		// 10×10 tiles of a 160-wide scale of a 320×240 source
+		assert_eq!(dims_of(&path), (1600, 1200));
+		std::fs::remove_dir_all(dir).ok();
 	}
 }

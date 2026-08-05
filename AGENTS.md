@@ -57,7 +57,11 @@ brotli-binary replies (`SocketOpts.brotli`), everyone else plain text.
 ## Setup & Commands
 
 Automation uses [Nushell](https://nushell.sh/). Development happens on Linux
-(Arch tested); Nginx and ffmpeg are required system dependencies.
+(Arch tested); Nginx and ffmpeg are required system dependencies. `media` also
+picks up optional converters from the `PATH` at boot — poppler (`pdftoppm`,
+`pdfinfo`), `rsvg-convert`/`resvg`, `heif-convert`, `dcraw_emu`, `magick` — each
+of which unlocks a source kind (pdf, svg, heic/avif, camera raw); see
+`docs/media-planner.md`.
 
 ```nu
 # Bring scripts into scope (do this in every new terminal)

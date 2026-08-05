@@ -2,19 +2,23 @@
 
 How `media` decides what to serve and what to build: a constraint-based
 planner replacing per-field ad-hoc normalization — plus transforms
-(crop/cut/ss/fps), quantized request space, abuse and resource bounds,
-retuned defaults, and a path to many more source file types.
+(crop/cut/ss/fps/page/sprite), quantized request space, abuse and resource
+bounds, retuned defaults, and an extractor registry that turns pdfs, svgs,
+raws and audio into previewable images.
 
 Status:
 
-- **Phases 1–4 implemented** (probe, planner, executor rewrite, atomic
+- **Phases 1–5 implemented** (probe, planner, executor rewrite, atomic
   writes, retuned defaults, pre-warm; bounded external tools, weighted
   concurrency, decode limits, boot self-healing, honest cache headers;
   transforms, quantization, per-media cap + eviction, family-canonical
-  codec keys, transform gating).
-- Phases 5–6 sketched (extractor registry, serving endgame).
+  codec keys, transform gating; extractor registry + capability checks,
+  document/vector/raw/waveform sources, storyboard sprites, hardware
+  encoders).
+- Phase 6 sketched (serving endgame).
 
-Sections tagged *(P4)* below are **as built** unless they say otherwise.
+Sections tagged *(P4)* / *(P5)* below are **as built** unless they say
+otherwise.
 
 ## Design principles
 
@@ -73,7 +77,7 @@ satisfaction rule:
 |---|---|---|
 | Format equality | `type`, `c_v`, `c_a` | Artifact must match (codec compared by *family*: `libx264` ≡ `h264`). `c_a=none` means "no audio stream" — satisfied by silence. |
 | Upper bounds | `max`, `b_v`, `b_a`, `fps` | Artifact must be ≤ the bound. Smaller artifacts qualify (down to a floor, see below). |
-| Content transforms | `crop`, `cut`, `ss`, `page` (P5), `sprite` (P5) | Change the *identity* of the content. Must match **exactly** — an uncropped artifact never satisfies a crop request, no matter its quality. |
+| Content transforms | `crop`, `cut`, `ss`, `page`, `sprite` | Change the *identity* of the content. Must match **exactly** — an uncropped artifact never satisfies a crop request, no matter its quality. |
 
 Getting each new parameter on the correct side of this line is the design
 work; everything else follows mechanically. Note `fps` is a **bound**, not a
@@ -103,9 +107,9 @@ pub struct Probe {
     c_v: Option<String>, c_a: Option<String>,// ffprobe codec names ("h264")
     b_v: Option<u64>, b_a: Option<u64>,      // bits/second, per stream
     fps: Option<f32>,   // parsed from avg_frame_rate "30000/1001" (P4)
+    pages: Option<u32>, // documents, from pdfinfo (P5)
     has_audio: bool,
-    kind: SourceKind,   // Raster | Vector | Video | Audio | Document | Unknown
-    // P5: pages: Option<u32>
+    kind: SourceKind,   // Raster | Raw | Vector | Video | Audio | Document | Unknown
 }
 ```
 
@@ -121,16 +125,26 @@ stream can't donate a bogus frame rate.
   (100ms between files), a fresh re-probe inside `do_convert`, and every
   *built artifact* is probed in `finish()` — which is what turns
   `media.versions` into a searchable artifact index.
-- **Kind detection** is a fallback chain: mime → content sniff (currently
-  `<svg`; P5 generalizes to magic bytes + tool attempt).
+- **Kind detection** is a fallback chain: mime → content sniff (`<svg`) →
+  *(P5)* tool attempt — a "raster" whose dimensions can't even be measured is
+  recorded as `Raw` for an external decoder, which is exactly how a DNG, NEF or
+  ARW wearing a tiff header gets found (`infer` sees the same tiff magic in
+  all three). `Raw` covers heic/avif too, and carries **no dimensions**: there
+  is no cheap way to measure one, and nothing downstream needs it (see the
+  substitution floor).
+- **Documents** record only `pages` *(P5, via `pdfinfo`)*. A page has no
+  intrinsic pixel size, so recording dimensions for one would invite
+  tightening a render bound against a number in points.
 - **Failed probes are recorded as an empty `Probe`** so boots don't retry
   forever. Trap: empty means `kind: Unknown`, which normalizes every
   constraint away → such media serve raw originals. Boot therefore *forgets*
   a probe whose recorded kind contradicts the mime type (`heal()` in
   `db/def.rs`, on load) and the sweep re-probes it — a transient ffprobe
-  failure must not permanently downgrade a video. Sniffed kinds that the
-  mime can't know about (svg served as `text/plain`) are not contradictions
-  and survive.
+  failure must not permanently downgrade a video. "Contradicts" is
+  `SourceKind::agrees_with`: sniffed kinds the mime *can't* know about are not
+  contradictions and survive — svg served as `text/plain`, and *(P5)* `Raw`
+  recorded for an `image/*` mime, which would otherwise be re-probed to the
+  same answer on every single boot.
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
 
@@ -175,7 +189,9 @@ An ordered pipeline; order matters and is part of the contract:
    to one canonical SI string (`2000k` ≡ `2M`; note `1_500_000` canonicalizes
    to `1500k`, not `1.5M` — `format_bitrate` prefers the exact integer form).
    Runs *before* the probe check, so probe-less legacy media get canonical
-   keys too.
+   keys too. *(P5)* `page=0` drops out here as well — it's what a plain render
+   does anyway, which is also what keeps the pre-warmed pdf poster public (a
+   key with no transform isn't gated).
 2. **Type equality** — `type` equal to the source's mime → dropped.
 3. **Kind gate** — strip fields meaningless for the source kind (table
    below). Prevents junk constraints from forking the key space.
@@ -188,13 +204,20 @@ An ordered pipeline; order matters and is part of the contract:
    - `ss`: `50%` → absolute ms via duration; clamped to `duration − 100ms`.
      Probe-less media keep the `%` form (can't resolve it) — heals at
      convert time; a known canonicality leak, accepted (see Gotchas).
+   - `page` *(P5)*: `≥ pages` → `Invalid`. Unknown page count (no `pdfinfo`)
+     means no clamp — the tool complains instead.
 5. **Quantize** *(P4)* — snap bounds up to ladders (next section). Runs
    *before* tightening so tightening's output is final. Also runs on the
    probe-less path — quantization needs no measurements.
 6. **Tighten against the (cropped) source** — drop what reality already
    satisfies:
    - `max` ≥ source dims → dropped; when `crop` is present, tighten against
-     the *cropped* dims (the crop is the new reality).
+     the *cropped* dims (the crop is the new reality). *(P5)* **Scalable**
+     sources (vector, document) have no dims to tighten against — `max` *is*
+     the render size — so instead it's clamped **down** to the top of the
+     dimension ladder (4000). That clamp is a resource bound, not a
+     canonicalization, so it also applies on the probe-less path: `max=100000x`
+     on an svg is a ten-gigapixel decode bomb, not a request.
    - `b_v`/`b_a` ≥ source bitrate → dropped (re-encoding upward can't add
      quality, only cost).
    - `fps` ≥ source fps → dropped *(P4)*.
@@ -210,17 +233,23 @@ Per-kind gate (step 3):
 
 | Source kind | Keeps | Strips |
 |---|---|---|
-| Raster | `type(image/*)`, `max`, `crop` | codecs, bitrates, `cut`, `ss`, `fps` |
-| Vector | `type`, `max` (**never tightened** — no intrinsic resolution; `max=4000x` on an SVG is a real render size) | codecs, bitrates, transforms (P5 revisits) |
-| Video → video | `type`, `max` *(P4 — previously stripped)*, codecs, bitrates, `crop`, `cut`, `fps`, `c_a=none` | `ss` |
-| Video → image (thumbnail) | `type`, `max`, `crop`, `ss` | codecs, bitrates, `cut`, `fps` |
-| Audio | `type`, `c_a`, `b_a`, `cut` *(P4)* | video fields, `max`, `crop`, `ss`, `fps` |
-| Document / Unknown | `type` only (P5 gives Document `page`, `max`) | everything else |
+| Raster, Raw *(P5)* | `type(image/*)`, `max`, `crop` | codecs, bitrates, `cut`, `ss`, `fps`, `page`, `sprite` |
+| Vector | `type`, `max` (**never tightened** — no intrinsic resolution; `max=4000x` on an SVG is a real render size) | codecs, bitrates, all transforms |
+| Video → video | `type`, `max` *(P4 — previously stripped)*, codecs, bitrates, `crop`, `cut`, `fps`, `c_a=none` | `ss`, `page`, `sprite` |
+| Video → image (thumbnail) | `type`, `max`, `crop`, `ss` | codecs, bitrates, `cut`, `fps`, `page` |
+| Video → image with `sprite` *(P5)* | `type`, `sprite` | everything else — the tile width *is* the scale and the sheet always covers the whole media |
+| Audio → audio | `type`, `c_a`, `b_a`, `cut` *(P4)* | video fields, `max`, `crop`, `ss`, `fps`, `page`, `sprite` |
+| Audio → image (waveform) *(P5)* | `type`, `max` | everything else — a waveform is a picture of the *whole* track, so no seek and no trim |
+| Document *(P5)* | `type`, `max`, `page` | codecs, bitrates, `cut`, `ss`, `fps`, `crop`, `sprite` |
+| Unknown | `type` only | everything else |
 
-`type` survives the Document/Unknown row so `build()` can say *why* a request is
-impossible (`"No extractor for 'application/pdf' yet."`) instead of silently
-serving the original for `type=image/webp`. Constraints that *do* get stripped
-collapse to `ServeOriginal`, which is the right answer for them.
+`crop` is stripped for documents on purpose: crop coordinates would mean
+different things at different render sizes, and the render size is a *bound*.
+
+`type` survives the Unknown row so `build()` can say *why* a request is
+impossible (`"Can't convert from unknown type 'application/zip'."`) instead of
+silently serving the original for `type=image/webp`. Constraints that *do* get
+stripped collapse to `ServeOriginal`, which is the right answer for them.
 
 The probe-less legacy path applies the same table keyed on mime alone and
 skips clamping; convert-time re-planning fixes any resulting mistake (at
@@ -265,7 +294,11 @@ to themselves, and tightening either keeps a ladder value or drops it.
 
 Transforms **cannot be quantized** — `crop=800x600+10+20` and `+11+20` are
 legitimately different content. Their key space stays unbounded, which is
-why they're policy-gated instead (see "Bounded resources").
+why they're policy-gated instead (see "Bounded resources"). *(P5)* `sprite`
+is a transform for the same reason and gets the same treatment, but its
+*sampling interval* is derived from the duration rather than requested — which
+makes every `sprite=160` request for one media land on one artifact:
+quantization by construction.
 
 ### Stage B — search the artifact index
 
@@ -287,10 +320,23 @@ why they're policy-gated instead (see "Bounded resources").
      unconstrained request on a 30fps source);
    - **substitution floor**: artifact pixels ≥ ½ of the bound's pixels.
      `max` unconstrained means the bound is the source's own pixel count, so
-     a thumbnail can't answer a full-size request.
+     a thumbnail can't answer a full-size request. *(P5)* When the source has
+     no pixel count to bound with — a scalable render, or a raw whose dims were
+     never measured — the floor comes from the **request's own** `max`
+     instead. Without that, a 125px page image would satisfy every larger
+     request forever and the right artifact would never get built.
 3. Neither → **build** (`Remux` when only the container differs and the
    codec pair is legal in the target container; else `Transcode` with
    container/codec defaults filled in so the key is fully specified).
+
+*(P5)* `build()` starts with the **capability check**: no converter for this
+kind on this box → `Invalid`, never a recorded error, so installing the binary
+makes the request work at the next restart. It also refuses targets it cannot
+encode (`type=image/avif` — `ImageFormat::from_mime_type` claims it, the codec
+isn't compiled in; `type=image/svg+xml` — nothing rasterizes *to* a vector), and
+fills `type=image/webp` in for kinds whose only possible artifact is an image
+(document, vector, raw, audio waveform). Finding any of that out inside a worker
+would record an error on the version instead of answering 400.
 
 *(P4)* "Only the container differs" now also requires **no `max`, no `fps` and
 no transform**: those all change actual frames, which a stream copy cannot do.
@@ -332,14 +378,17 @@ the request asked for "no more than 4k", which the source was already inside.
 ### Error lifecycle
 
 - **Planner `Invalid` is never cached** — it's a deterministic function of
-  metadata; caching it would just be a bug with persistence. Immediate 400.
+  metadata; caching it would just be a bug with persistence. Immediate 400
+  *(P5: `media_get` maps an unsatisfiable version to `400 Bad Request` with the
+  reason as the body; it used to answer 500, which tells browsers, proxies and
+  monitoring that we're broken and the URL is worth retrying)*.
 - **Executor failures are recorded** on the version entry and replayed on
   request (protects against retry-hammering a crashing conversion).
 - **Recorded errors are cleared at boot** — a disk-full or OOM yesterday must
   not poison a version forever. Cost: one retry per broken file per boot,
-  bounded and acceptable. (This also mirrors the P5 capability rule:
-  "converter unavailable" is an `Invalid`, not a recorded error, so
-  installing a tool later Just Works.) Implemented by *dropping* the failed
+  bounded and acceptable. (Same principle as the *(P5)* capability rule:
+  "no converter on this server" is an `Invalid`, not a recorded error, so
+  installing the tool later Just Works.) Implemented by *dropping* the failed
   version entry rather than nulling its error string: a failed entry has no
   file, so "no artifact, no entry" keeps the index honest and the request
   re-plans from scratch.
@@ -354,12 +403,18 @@ the request asked for "no more than 4k", which the source was already inside.
 - **Never-worse**: no upscaling, no lossy re-encode when the original
   qualifies, no bitrate above source, no fps above source.
 - **Transform-exact**: artifacts differing in any transform field never
-  substitute for each other (one test per field, plus the tuple test).
+  substitute for each other (one test per field — `crop`, `cut`, `ss`, `page`,
+  `sprite` — plus the tuple test).
+- **Convertible-or-honest** *(P5)*: every kind either has an opener on this box
+  or answers `Invalid`; tests that depend on a tool assert against
+  `extract::supports`, so the suite is green on a box without poppler and
+  meaningful on one with it. Real extractions (pdf page, svg render, waveform,
+  sprite sheet) run end to end where the tools exist.
 - **Total**: every request maps to exactly one plan.
 - **Round-trip**: every field survives `Version → VersionString → Version`
   unchanged, so a key always describes its artifact exactly.
 
-## Pillar 3 — The executor *(as built through P4)*
+## Pillar 3 — The executor *(as built through P5)*
 
 `do_convert` re-probes, writes the probe back if the DB lacked it, re-plans
 against fresh metadata, then executes:
@@ -406,7 +461,15 @@ against fresh metadata, then executes:
     fallback shrink survives for legacy media).
   - Raster order: EXIF orientation bake → crop → resize → encode. Probe dims
     are display-space, so this order means no other code thinks about
-    orientation, ever.
+    orientation, ever. *(P5)* That pass (`raster_pass`) is the last stage of
+    **every** image build — see the extractor registry.
+  - *(P5)* **Storyboard sheet** (`sprite=160`): one filter graph,
+    `fps=1/N,scale={tile}:-1,tile=10x10` with `-frames:v 1`, where `N` comes
+    from `plan::sprite_interval` so planner and executor agree on what the key
+    describes. It returns *instead of* the ordinary graph rather than composing
+    with it (the gate has already stripped everything that would try), and it's
+    charged a full encode's worth of slots — the output is one image, but
+    producing it decodes the whole video.
   - ffmpeg's default stream selection (best video + best audio) is
     intentional — it drops data streams (`tmcd`, GoPro `gpmd`) that would
     abort mp4 muxing under `-map 0`.
@@ -423,19 +486,59 @@ against fresh metadata, then executes:
   clients must fetch everything. Costs one rewrite pass per remux/transcode
   — seconds, once, cached forever. This is the cheap 90% of what HLS
   chunking would buy us (see non-goals).
-- **Encoder selection is an executor decision** *(P4 keys + `encoder_for`,
-  P5 hardware)*: version keys name codec *families* (`c_v=h264`);
-  `plan::encoder_for` maps family → encoder (`h264` → `libx264`, `copy` and
-  unknown names pass through). A boot-time capability probe (one
-  `ffmpeg -init_hw_device` attempt per API) unlocks
-  `h264_vaapi`/`h264_qsv`/`h264_nvenc` when the box has them; fallback is
-  `libx264`. Same artifact contract, several× the encode throughput — the
-  Jellyfin lesson, minus the per-session part. Hardware encoders trade
-  quality-per-bit for speed, which is the right trade for capped-bitrate
-  viewing copies (and exactly the wrong one for archival — originals are
-  never touched anyway).
+- **Encoder selection is an executor decision** *(P4 keys, P5 hardware — as
+  built)*: version keys name codec *families* (`c_v=h264`), and
+  `extract::video_encoder` answers which encoder builds one —
+  `plan::encoder_for` (`h264` → `libx264`; `copy` and unknown names pass
+  through) unless the box proves it can do better. Same artifact contract,
+  several× the throughput — the Jellyfin lesson, minus the per-session part.
+  Hardware encoders trade quality-per-bit for speed, which is the right trade
+  for capped-bitrate viewing copies (and exactly the wrong one for archival —
+  originals are never re-encoded anyway).
+  - **Probed by doing**: one real 1-frame encode with the exact flags a
+    conversion would use, memoized per family. `ffmpeg -encoders` only proves
+    the *build* has the code — not that the box has the silicon, the driver, or
+    the permissions on `/dev/dri`.
+  - Candidates, in order: `{family}_vaapi` for each `/dev/dri/renderD*`, then
+    `{family}_nvenc`. VAAPI needs `-vaapi_device` opened *before* the input and
+    `format=nv12,hwupload` appended to the filter graph (software filters first,
+    then hand the frames to the GPU); NVENC takes software frames directly.
+    **QSV is deliberately absent**: on Linux, Intel hardware is reachable
+    through VAAPI, and a third code path buys nothing.
+  - `MEDIA_HW_ENCODE=0` keeps everything on the CPU.
 
-## Transforms *(P4, as built)*
+### Extractors *(P5, as built)*
+
+`db/extract.rs` answers "who opens this?" and the executor answers "how do I
+drive it?" — that split is the whole registry:
+
+| Opener | Kinds | Driven as |
+|---|---|---|
+| `Image(format)` | Raster, in-process | decode → `raster_pass` |
+| `Tool("pdftoppm"\|"mutool")` | Document | `-png -singlefile -f N -l N [-scale-to S]` |
+| `Tool("rsvg-convert"\|"resvg")` | Vector | `-w S` (width alone keeps the aspect) |
+| `Tool("heif-convert")` | Raw (heic/avif) | decode at native size |
+| `Tool("dcraw_emu")` | Raw (camera) | `-w -q 0 -T -Z out.tiff` — `-Z` or libraw writes next to the *original* |
+| `Tool("magick")` | fallback for all of the above, and for rasters the in-process decoder can't read (psd, jxr…) | `magick in out` |
+| `Ffmpeg` | Video, Audio | frames, sheets, waveforms |
+| `None` | Unknown, or the binary isn't installed | `Invalid` at plan time |
+
+Every one of them writes an **intermediate** (`<out>.part.png`, or `.tiff` for
+dcraw) which then goes through the *same* `raster_pass` as an ordinary image:
+crop, resize to `max`, encode to the requested type. That costs one extra
+decode+encode versus a bespoke pipeline per kind, and buys exactly one place
+where size, crop and format are decided — the alternative is five
+implementations of `max` that drift. The intermediate is always deleted, and its
+name can't be mistaken for a final artifact (those are bare hashes), so a crash
+mid-extraction leaves something `cache_sweep` reaps.
+
+Audio waveforms are ffmpeg's `showwavespic=s={w}x{h}`, sized 4:1 from the bound
+(`waveform_size`) — the shape of the thing being drawn — and then held to the
+bound by the raster pass like everything else. Untrusted-input tools (poppler,
+libraw, ImageMagick) run under the P3 harness: `nice`, no stdin, captured
+stderr, wall-clock kill.
+
+## Transforms *(P4–P5, as built)*
 
 Grammar (all optional `Version` fields; serde `deny_unknown_fields` keeps
 the grammar closed). Every field serializes to and parses from a *string*,
@@ -449,8 +552,8 @@ string-valued:
 | `ss` | `ss=5`, `ss=50%` | transform | `Ss::Ms(u64) \| Ss::Percent(u8)` |
 | `fps` | `fps=24` | **bound** | `u32` |
 | `c_a=none` | silence | format equality | literal string, no new field |
-| `page` | `page=2` | transform | P5, documents |
-| `sprite` | `sprite=160` (tile width) | transform | P5, scrub-preview grid; interval derived from duration |
+| `page` | `page=2` (zero-based) | transform | `u32`; `page=0` normalizes away, `page ≥ pages` is `Invalid` |
+| `sprite` | `sprite=160` (tile width) | transform | `u32`; 10×10 scrub-preview grid, interval derived from duration |
 
 Almost no frontend work: `store.js` query helpers are generic
 `encodeURIComponent` passthroughs (`+` and `%` in values survive), and
@@ -493,8 +596,11 @@ Key interactions, each decided deliberately:
   routinely black. `ss=0` normalizes away (it's what a plain frame grab does
   anyway), and `ss` is clamped to `duration − 100ms` because seeking onto the
   very last frame is a coin flip.
+- **`page=0` and `ss=0` behave the same way** *(P5)*, and for the same reason:
+  the pdf poster is the first page, a *transform-free* key, so an anonymous
+  viewer isn't gated out of the thing we pre-warmed for them.
 
-## Bounded resources *(P3–P4, as built)*
+## Bounded resources *(P3–P5, as built)*
 
 The serving endpoint is public (`media_get` does no ownership check — media
 URLs are shareable by design) and it queues compute. That's an unmetered
@@ -510,6 +616,8 @@ public API for CPU and disk unless bounded deliberately:
 | External tools | ✅ `db/tool.rs`: every spawn gets `nice -n 10` (rebuild storms must not starve the web server), stdin `/dev/null` + ffmpeg `-nostdin` (never block on a tty), stdout/stderr captured, and a **wall-clock kill** — `60s + 6×duration` capped at 1h for transcodes, `60s + duration` for remuxes (a faststart rewrite of a multi-GB camera file still moves real bytes), 60s for thumbnails, 15s for ffprobe. Generous multiples — the point is "never wedged forever", not tight SLAs. Poll `try_wait` + kill; no new dependency. |
 | Recorded errors | ✅ Cleared at boot (see error lifecycle) — bounded single retry, no permanent poison. |
 | Failed probes | ✅ Re-probed at boot when recorded kind contradicts mime (transient ffprobe failure must not permanently downgrade a video to "serve raw"). |
+| Render size | ✅ *(P5)* Scalable sources (vector, document) have no source dims to tighten a bound against, so `max` is clamped **down** to the ladder's top (4000) — with or without a probe. `max=100000_2` on a 2 KB svg would otherwise be a ten-gigapixel render, and the `image::Limits` on the *intermediate* would only catch it after poppler or rsvg had already allocated it. |
+| Extraction | ✅ *(P5)* Every extractor is a `db/tool.rs` spawn: nice, no stdin, captured stderr, 60s wall clock for one page/frame/render, `60s + 6×duration` for the ones that decode a whole media (waveform, storyboard sheet). Missing binary → `Invalid` at plan time, so an absent tool costs zero spawns. |
 
 Quota note: hard-linked versions record `size = 0` (correct — a hard link is
 not new bytes) while a cross-volume *copy* records its real size, which means
@@ -524,6 +632,7 @@ single volume. Hence the cap above.
 | `video` | `type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k` | Matches what phones upload: h264/aac-mp4 collapses to original; iPhone MOV remuxes; ProRes/VP9 transcode under a ceiling. The `b_v=2M` ceiling tightens away on a 1.5Mbps phone clip but bites a 50Mbps camera file — one default that is simultaneously a passthrough and a compressor, decided per-file by data. Bitrate–resolution pairing completes it: bitrate-forced transcodes of 4k sources land at 1080p-class instead of starving 4k at 2M. (`c_v=h264` is the P4 family-canonical form; the phase-2 stored `libx264` normalizes to it.) SVT-AV1 remains available on request; as a *default* it's the priciest encode for the worst hw-decode support. |
 | `audio` *(P4)* | `c_a=aac&b_a=256k` | flac/wav/ogg get web-safe versions (Safari can't do ogg); aac ≤256k collapses to original. 256k not 128k: re-encoding a 256k m4a down to 192k is quality loss + CPU for marginal bytes — audio is small, don't chase it. |
 | `audio/mpeg` *(P4)* | `""` (serve original) | mp3 plays everywhere; mp3→aac is a lossy→lossy transcode with zero compatibility gain. Depends on the lookup fix below. |
+| `application/pdf` *(P5)* | *(none)* | Browsers render pdfs natively, so bare `/media/{id}` serving the original **is** the right viewing experience. Only the gallery poster is built (pre-warm below). |
 
 **Lookup fix** ✅ *(P4)*: `default_version` matching used `HashMap` +
 `find_map` — with both `audio` and `audio/mpeg` present the winner was
@@ -533,9 +642,19 @@ every matching entry rather than choosing one.
 
 Pre-warm (`initial_versions`) mirrors the defaults so the first viewer never
 eats the full original: image default; video poster
-`type=image/webp&max=1000_2` (+`ss=1` in P4) + video default; *(P5)* pdf
-poster. Normalization makes pre-warm free when the upload already qualifies
-— no task is even queued.
+`type=image/webp&max=1000_2` (+`ss=1` in P4) + video default. Normalization makes
+pre-warm free when the upload already qualifies — no task is even queued.
+
+*(P5)* Kinds with no viewing default of their own still appear in the gallery,
+which asks **every** media for `type=image/webp&max=500_2` — so that exact key is
+what gets pre-warmed for audio (waveform) and pdf (first page). Matching the
+gallery's key rather than inventing a poster size is the entire reason those
+uploads become first-class gallery items with **zero frontend change**: a pdf and
+an mp3 used to render as a broken `<img>` with a retry button.
+
+heic and camera raws need no new entry at all: their mime starts with `image`, so
+the image default already covers them — it just never worked before, because
+nothing could decode one.
 
 Persistence caveat: `default_version`/`initial_versions` live in `DBData`,
 so existing deployments keep their saved values; new defaults apply to fresh
@@ -572,42 +691,50 @@ of stampede-rebuilding.
    (`default_version_path` returns that flag). (`immutable` also kills
    revalidation requests on back/forward navigation.)
 
-## File types: extractor registry + capability check *(P5)*
+## File types: extractor registry + capability check *(P5, as built)*
 
-The planner doesn't change — the executor grows an extractor registry, and
-the planner a capability check ("is this constraint meaningful for this
-kind; can this kind produce that target?" — else strip / `Invalid`).
+The planner's *structure* didn't change: it grew a capability check ("is this
+constraint meaningful for this kind; can this kind produce that target; does this
+box even have the tool?" — else strip / `Invalid`) and the executor grew a
+registry. Everything below is one `Transcode` to `image/webp`; the kinds differ
+only in which arm opens the file.
 
 | Kind | Tools | Probe adds | Produces | Kind rules |
 |---|---|---|---|---|
-| Raster | `image` crate | dims | raster types | as built |
-| Vector (svg) | `resvg`/`rsvg-convert` | nominal dims | raster at any size | `max` never tightened away; `type=image/svg+xml` collapses |
-| Video | ffmpeg | full | video, audio-extract, frames | as built + transforms |
+| Raster | `image` crate (`magick` for psd/jxr/…) | dims | raster types (allowlisted) | as before |
+| Raw/Heic | `heif-convert` (heic/avif), `dcraw_emu` (camera), `magick` | — (dims aren't measured) | raster | iPhone/camera files first-class; the image default finally works on them |
+| Vector (svg) | `rsvg-convert`/`resvg` | — | raster at any size | `max` never tightened, clamped at 4000; `type=image/svg+xml` collapses (equality) or is `Invalid` (can't rasterize *to* a vector) |
+| Video | ffmpeg | full | video, frames, **storyboard sheets** | as before + `sprite` |
 | Audio | ffmpeg | full | audio; `type=image/*` → **waveform** (`showwavespic`) | near-free gallery posters |
-| Document (pdf) | `pdftoppm`/`mutool` | page count, page dims | page images (`page=N`, DPI from `max`) | **no viewing default** — browsers render PDFs natively; only the poster (`page=0`) is pre-warmed |
-| Raw/Heic | `libraw`, `libheif` | dims | raster | iPhone/camera files first-class |
+| Document (pdf) | `pdftoppm`/`mutool` | page count | page images (`page=N`, `-scale-to` from `max`) | **no viewing default** — browsers render pdfs natively; only the first-page poster is pre-warmed |
 | Unknown | — | — | nothing | original served; version requests `Invalid` |
 
-- **Capability flags probed at startup**: missing binary →
-  `Invalid("converter unavailable")` at request time — never a recorded
-  error (see error lifecycle). Install a tool, gain a kind, zero code.
-- Detection is the registry's fallback chain: mime → magic bytes → content
-  sniff → tool attempt. (SVG-as-`text/plain` already handled; RAWs
-  masquerade as `image/tiff`.)
-- Untrusted-input tools (poppler/ghostscript especially) run under the same
-  P3 harness: nice + timeout + captured stderr. The uniformity is the point:
-  a pdf page, a waveform, and a video frame are all `Transcode` to
-  `image/webp` — they differ only in which extractor the executor dispatches.
+- **Capabilities are probed once**, at boot (`extract::probe_capabilities()`
+  forces the scan so `plan()` only ever reads memory). It's a `PATH` scan, not a
+  `--version` spawn per candidate — `dcraw_emu` prints its usage and exits
+  non-zero, and "is the binary there" is the actual question. Missing binary →
+  `Invalid("No converter for 'application/pdf' on this server.")` at request
+  time, never a recorded error: install a tool, restart, gain a kind, zero code.
+- **Sizing a render** is `-scale-to`/`-w` from `render_side(max)`: the larger
+  axis of an absolute bound, or `√area`. Overshooting is safe because the raster
+  pass fits exactly afterwards and never upscales; undershooting would not be.
+- **DPI never appears.** Poppler's `-scale-to` fits the page in a pixel box
+  directly, which is the same semantics as `max` — computing a DPI from a page
+  size in points would be two conversions where zero are needed, and would have
+  meant recording page dimensions in the probe just to undo them.
+- One deliberate cost: **every extractor writes an intermediate** that the
+  shared raster pass then crops/resizes/encodes (see Pillar 3). One extra
+  decode+encode per build, in exchange for one implementation of `max`.
 
-**Storyboard sprites** (P5 — the YouTube trick worth copying): a
-scrub-preview grid, one webp tiling a frame every N seconds
-(`-vf fps=1/N,scale=160:-1,tile=10x10`). In planner vocabulary it's just
-another video-source transform (`sprite=160`, tile width) whose interval N
-is **derived from duration in normalize** (≈100 tiles per media), so every
-request converges on one canonical sprite key per media — quantization by
-construction. Executor arm is ~10 lines; it could share a decode with the
-default transcode via `-filter_complex split`, but a separate priority-0
-task is fine at our scale. The seek-bar hover UI is the P6 half.
+**Storyboard sprites** (the YouTube trick worth copying): a scrub-preview grid,
+one webp tiling a frame every N seconds (`fps=1/N,scale=160:-1,tile=10x10`). In
+planner vocabulary it's just another video-source transform (`sprite=160`, tile
+width) whose interval N is **derived from the duration** (`sprite_interval`, ~100
+tiles per media, never sampling faster than 10/s), so every request converges on
+one canonical sprite key per media — quantization by construction, without
+putting a quantized interval in the key. It could share a decode with the default
+transcode via `-filter_complex split`; a separate task is fine at our scale. The
+seek-bar hover UI is the P6 half.
 
 ## Serving endgame *(P6, optional)*
 
@@ -634,7 +761,17 @@ task is fine at our scale. The seek-bar hover UI is the P6 half.
   connection toward the 600s timeout. `Media.svelte` already has retry
   logic and the `tasks` resource already broadcasts queue counts — the
   pieces exist.
-- **Scrub previews**: seek-bar hover UI consuming the P5 storyboard sprites.
+- **Scrub previews**: seek-bar hover UI consuming the P5 storyboard sprites
+  (`?type=image/webp&sprite=160` — the artifact side is done; only an owner can
+  mint one, so the UI has to build it while the owner views, exactly like
+  crops).
+- **Waveform posters in the player**: audio elements could show the P5 waveform
+  the way `<video>` shows its poster; the gallery already does.
+- **Cover art instead of a waveform** when an audio file has an attached
+  picture: strictly nicer for music, and the artifact key doesn't change (still
+  `type=image/webp`). It needs a probe flag — cover art is deliberately skipped
+  when probing (else every mp3 "has video"), and trying `-map 0:v` first would
+  double the spawns for every file *without* art.
 
 ## Deliberate non-goals (adaptations evaluated and rejected)
 
@@ -696,17 +833,24 @@ dismissed. What we skip, and what would change our mind:
    executor; bitrate–resolution pairing in `build()`; defaults `2000_2` +
    `ss=1` poster + audio entries + longest-criteria match; `ServeExisting`
    re-plans through `build()` when its file vanished.
-5. **Extractor registry** — Document + Audio-waveform first, then Vector,
-   Raw/Heic; capability flags; hardware-encoder probe + family→encoder
-   selection (pull-forward friendly — only depends on P4's family keys);
-   storyboard sprites.
+5. ✅ **Extractor registry** — `db/extract.rs` (`PATH` capability scan +
+   `Opener` per kind + `raster_format` allowlist + hardware encoders);
+   `SourceKind::Raw` with a tool-attempt detection fallback; `pages` in the
+   probe; `page`/`sprite` transforms; document, vector, raw and
+   audio-waveform extractors funnelled through one shared `raster_pass`;
+   scalable-`max` clamp + a request-derived substitution floor; capability and
+   encodable-target checks in `build()`; storyboard sheets with a
+   duration-derived interval and full-encode task weight; pdf/audio gallery
+   pre-warm; unsatisfiable versions answer 400 instead of 500.
 6. **Endgame** — X-Accel, `type=auto`, probe-to-frontend, decode-source
    selection, remote cache node, `202 + Retry-After` long-build UX, scrub
    previews.
 
 Each phase ships green: `nu -c 'source scripts/source.nu; test media'`,
 workspace `check`, `cargo fmt --check`. Web is untouched apart from P4's
-one-line poster URL; the real frontend work starts at P6.
+one-line poster URL — P5 deliberately spends its poster pre-warm on the key the
+gallery *already* asks for, so pdfs, audio and heic start rendering with no
+frontend change at all. The real frontend work starts at P6.
 
 ## Gotchas (hard-won, keep current)
 
@@ -800,3 +944,56 @@ one-line poster URL; the real frontend work starts at P6.
 - **`record_version` returns a path, it doesn't delete.** The task loop is
   async and the DB lock is sync — handing the file back is what keeps the
   `remove_file` outside the guard.
+- **`ImageFormat::from_mime_type` over-promises** *(P5)*: it maps `image/avif`
+  to a format whose codec isn't in our feature set, so it answered "yes I can"
+  and then failed inside a worker (a *recorded* error for a request that should
+  have been a 400). `extract::raster_format` is an explicit allowlist for
+  exactly that reason — add a format there only after checking the crate can
+  both decode *and* encode it with default features.
+- **A raster whose dims can't be measured is a `Raw`, not a failure** *(P5)*.
+  That's the tool-attempt end of the detection chain and it's how DNG/NEF/ARW
+  (all tiff-magic) get routed to libraw. Consequence: a genuinely corrupt png
+  also lands there and fails in ImageMagick instead of in the image crate.
+  Accepted — both are recorded errors, cleared at the next boot.
+- **`agrees_with`, not `!=`, decides a contradictory probe** *(P5)*. `Raw`
+  recorded against an `image/*` mime is legitimate, and treating it as a
+  contradiction would re-probe every such file on every boot, forever, to the
+  same answer.
+- **`page` is zero-based in a key and one-based in every pdf tool.** `page=0`
+  normalizes away (so the pre-warmed poster carries no transform and stays
+  public), and `pdftoppm` gets `-f {page+1} -l {page+1}`.
+- **`pdftoppm -singlefile` appends the extension itself**, so it takes the
+  intermediate's path *minus* `.png` as its prefix. Give it the full filename
+  and you get `x.part.png.png`.
+- **`dcraw_emu` writes next to the *input*** unless `-Z <file>` says otherwise
+  — which would put a stray tiff in `MEDIA_FOLDER`, where `load_existing` would
+  eventually adopt it as a media file.
+- **Extraction intermediates are `<out>.part.<ext>`** — deleted on both paths,
+  and named so that a crash mid-extraction leaves something `cache_sweep`
+  reaps and nothing that looks like a final artifact (those are bare hashes).
+- **A scalable source's substitution floor comes from the request**, not the
+  source *(P5)*. `bound_pixels` caps the bound at the source's own pixels,
+  which for a vector or a document is meaningless (and for a raw, unknown) — so
+  a 125px page image would have satisfied every larger request forever, and the
+  artifact actually asked for would never have been built.
+- **Hardware encoding is probed by encoding.** `ffmpeg -encoders` lists what
+  the build supports, which says nothing about the silicon, the driver, or
+  whether the service user can open `/dev/dri/renderD128`. One 64×64 frame
+  through the real flag set is the only honest test — and it's memoized per
+  codec family, because hardware doesn't appear mid-process.
+- **VAAPI needs the device before `-i` and `hwupload` last.** `-vaapi_device`
+  is an input-side option, and the graph has to end
+  `…,format=nv12,hwupload` — software filters run on the CPU, then the frames
+  go to the GPU. Get the order wrong and it either can't find a device or tries
+  to run `scale` on hardware frames.
+- **A waveform is 4:1, not square.** `max` is still honoured (the raster pass
+  fits it), but the *drawn* shape has an aspect of its own; a square waveform
+  is just a fat waveform.
+- **A sprite sheet is an image output that costs a video encode.** Task weight
+  keys off `sprite`, not off the output type, or ten scrub-preview requests
+  would each take one slot and oversubscribe the box.
+- **Unsatisfiable versions answer 400** *(P5)*, via a local mapping in
+  `media_get` — `DbError::Custom` is 500 everywhere else in the workspace, and
+  changing that globally would touch auth/chunk/zarci. A "no converter for this
+  file" 500 makes browsers, proxies and uptime monitors think the service is
+  broken.

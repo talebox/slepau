@@ -457,8 +457,10 @@ fn heal(media: &mut Media) {
 	// recorded kind contradicts the mime type, forget it: the boot sweep
 	// re-probes anything without a probe.
 	if let Some(probe) = &media.meta.probe {
-		let by_mime = SourceKind::from_mime(&media.meta._type);
-		if by_mime != SourceKind::Unknown && probe.kind != by_mime {
+		if !probe
+			.kind
+			.agrees_with(SourceKind::from_mime(&media.meta._type))
+		{
 			media.meta.probe = None;
 		}
 	}
@@ -911,6 +913,20 @@ mod test {
 		});
 		heal(&mut media);
 		assert!(media.meta.probe.is_some());
+
+		// Nor is a camera raw hiding inside `image/tiff` — that one would otherwise
+		// be re-probed to the same answer on every single boot
+		let mut media = Media {
+			id: 3u64.into(),
+			..Default::default()
+		};
+		media.meta._type = "image/tiff".into();
+		media.meta.probe = Some(Probe {
+			kind: SourceKind::Raw,
+			..Default::default()
+		});
+		heal(&mut media);
+		assert!(media.meta.probe.is_some());
 	}
 
 	#[test]
@@ -933,19 +949,22 @@ mod test {
 		};
 		let mp3 = add(20, "audio/mpeg");
 		let flac = add(21, "audio/flac");
+		// Both already have their waveform poster pre-warmed by `_tick`, so what
+		// this test cares about is what *else* the default asks for
+		let queued = db.tasks_len();
 
 		// Both `audio` and `audio/mpeg` match an mp3; the specific one wins, and
 		// it says "serve the original" — mp3→aac is lossy→lossy for zero gain
 		let (path, is_final) = db.default_version_path(mp3);
 		assert_eq!(path, VersionReference::to_path_in(mp3));
 		assert!(is_final, "an mp3 *is* its own default, nothing is building");
-		assert_eq!(db.tasks_len(), 0, "and nothing was queued");
+		assert_eq!(db.tasks_len(), queued, "and nothing new was queued");
 
 		// flac only matches `audio`, so it gets a web-safe version built
 		let (path, is_final) = db.default_version_path(flac);
 		assert_eq!(path, VersionReference::to_path_in(flac));
 		assert!(!is_final, "the original is standing in while aac builds");
-		assert_eq!(db.tasks_len(), 1);
+		assert_eq!(db.tasks_len(), queued + 1);
 	}
 
 	/// The transform gate would otherwise 403 anonymous viewers on the video

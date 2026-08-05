@@ -90,14 +90,18 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 		.as_ref()
 		.map(|p| p.kind)
 		.unwrap_or_else(|| SourceKind::from_mime(&media.meta._type));
-	let targets_image = _ref
-		.version
-		.to_version()
-		.ok()
-		.and_then(|v| v._type)
+	let version = _ref.version.to_version().ok();
+	let targets_image = version
+		.as_ref()
+		.and_then(|v| v._type.as_deref())
 		.map_or(false, |t| t.starts_with("image"));
+	// A storyboard sheet's output is one image, but building it decodes the whole
+	// media — it's priced as the encode it really is
+	let sprite = version.map_or(false, |v| v.sprite.is_some());
 	match kind {
-		SourceKind::Video | SourceKind::Audio if !targets_image => (cpus / 4).max(1),
+		SourceKind::Video | SourceKind::Audio if !targets_image || sprite => {
+			(cpus / 4).max(1)
+		},
 		_ => 1,
 	}
 }
@@ -301,6 +305,13 @@ mod test {
 			task_weight(&db, &encode, 1),
 			1,
 			"a small box still runs heavy work, just one at a time"
+		);
+		let sprite =
+			VersionReference::from((id, VersionString::from("type=image/webp&sprite=160")));
+		assert_eq!(
+			task_weight(&db, &sprite, cpus),
+			2,
+			"a storyboard sheet decodes the whole video"
 		);
 
 		let (db, id) = db_with_media("image/png");

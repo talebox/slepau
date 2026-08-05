@@ -16,6 +16,7 @@ use self::{
 };
 
 pub mod def;
+pub mod extract;
 pub mod meta;
 pub mod plan;
 pub mod probe;
@@ -137,7 +138,14 @@ impl Default for DB {
 					// ss=1: frame 0 of real-world video is routinely black
 					{"version": "type=image/webp&max=1000_2&ss=1"},
 					{"version": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"}
-				]
+				],
+				// Kinds with no viewing default of their own still show up in the
+				// gallery, which asks every media for `type=image/webp&max=500_2` — so
+				// that exact key is what gets pre-warmed: an audio waveform, and a pdf's
+				// first page (browsers render the pdf itself natively, so there's
+				// nothing else worth building)
+				"audio": [{"version": "type=image/webp&max=500_2"}],
+				"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 			}))
 			.unwrap(),
 			// Picked to match what people actually upload, so the common case

@@ -6,7 +6,7 @@ use media::MEDIA_FOLDER;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::{meta::Exif, tool, DB};
+use super::{extract, meta::Exif, tool, DB};
 
 /// What family a source file belongs to: determines which extractor handles
 /// it and which version constraints are meaningful for it.
@@ -14,6 +14,9 @@ use super::{meta::Exif, tool, DB};
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
 	Raster,
+	/// A raster the in-process decoder can't open: camera raw, heic/avif.
+	/// Same constraints as `Raster`, different reader.
+	Raw,
 	Vector,
 	Video,
 	Audio,
@@ -31,12 +34,31 @@ impl SourceKind {
 		if mime == "image/svg+xml" {
 			return Self::Vector;
 		}
+		if extract::is_heif(mime) || mime == "image/x-canon-cr2" {
+			return Self::Raw;
+		}
 		match mime.split('/').next() {
 			Some("image") => Self::Raster,
 			Some("video") => Self::Video,
 			Some("audio") => Self::Audio,
 			_ => Self::Unknown,
 		}
+	}
+	/// Sources with no intrinsic resolution: for them `max` is a real render
+	/// size, never a bound to tighten away against measured dims.
+	pub fn scalable(self) -> bool { matches!(self, Self::Vector | Self::Document) }
+	/// Could a probe recorded as `self` belong to a file whose mime says
+	/// `by_mime`?
+	///
+	/// Boot forgets probes that contradict the mime, because a failed probe is
+	/// recorded as an empty one (kind `Unknown`) and that would downgrade a video
+	/// to raw-serving forever. Kinds the mime *can't* know about are not
+	/// contradictions: an svg served as `text/plain`, or a camera raw hiding
+	/// inside `image/tiff`.
+	pub fn agrees_with(self, by_mime: SourceKind) -> bool {
+		self == by_mime
+			|| by_mime == Self::Unknown
+			|| matches!((by_mime, self), (Self::Raster, Self::Raw))
 	}
 }
 
@@ -57,6 +79,8 @@ pub struct Probe {
 	pub b_a: Option<u64>,
 	/// Average frame rate, parsed from ffprobe's `"30000/1001"` form
 	pub fps: Option<f32>,
+	/// Page count, for documents
+	pub pages: Option<u32>,
 	pub has_audio: bool,
 	pub kind: SourceKind,
 }
@@ -72,8 +96,15 @@ impl Probe {
 pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe> {
 	let kind = kind_of(mime, path);
 	match kind {
-		SourceKind::Raster => probe_raster(path, exif),
+		// Last step of the detection chain is a tool attempt: a file the raster
+		// reader can't even measure is a raw for an external decoder to open —
+		// which is how DNG/NEF masquerading as `image/tiff` get found
+		SourceKind::Raster => probe_raster(path, exif).or(Some(Probe {
+			kind: SourceKind::Raw,
+			..Default::default()
+		})),
 		SourceKind::Video | SourceKind::Audio => probe_av(path, kind),
+		SourceKind::Document => Some(probe_document(path)),
 		_ => Some(Probe {
 			kind,
 			..Default::default()
@@ -104,6 +135,30 @@ fn is_svg(path: &Path) -> bool {
 		return false;
 	};
 	String::from_utf8_lossy(&buf[..n]).contains("<svg")
+}
+
+/// Page count from poppler. Documents deliberately get no dimensions: a page
+/// has no intrinsic pixel size (see [`SourceKind::scalable`]), so the only fact
+/// worth recording is how many pages a `page=N` request may address.
+fn probe_document(path: &Path) -> Probe {
+	let mut probe = Probe {
+		kind: SourceKind::Document,
+		..Default::default()
+	};
+	if !extract::available("pdfinfo") {
+		return probe;
+	}
+	let mut command = tool::niced("pdfinfo");
+	command.arg(path);
+	let Ok(out) = tool::run(command, tool::PROBE) else {
+		return probe;
+	};
+	if out.status.success() {
+		probe.pages = String::from_utf8_lossy(&out.stdout)
+			.lines()
+			.find_map(|l| l.strip_prefix("Pages:")?.trim().parse().ok());
+	}
+	probe
 }
 
 /// ffprobe reports frame rates as rationals (`"30000/1001"`), and `"0/0"` for
@@ -213,6 +268,7 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		c_a: audio.and_then(|a| a.codec_name.clone()),
 		b_v: bitrate(video),
 		b_a: bitrate(audio),
+		pages: None,
 		has_audio: audio.is_some(),
 		kind,
 	})
@@ -320,6 +376,58 @@ mod test {
 		assert!(probe.duration.unwrap() > 0.3);
 		assert_eq!(probe.fps, Some(10.0));
 
+		std::fs::remove_file(path).ok();
+	}
+
+	#[test]
+	fn unreadable_rasters_fall_back_to_an_external_reader() {
+		// The last step of the detection chain is a tool attempt, which is how a
+		// camera raw wearing a tiff header gets found
+		let path = temp_path("not-really.tiff");
+		std::fs::write(&path, b"II*\0garbage that no tiff reader will take").unwrap();
+		let probe = probe_path(&path, "image/tiff", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Raw);
+		assert_eq!(probe.dims(), None, "a raw's size isn't measured");
+		std::fs::remove_file(path).ok();
+	}
+
+	#[test]
+	fn kinds_the_mime_cant_know_about_are_not_contradictions() {
+		// Boot forgets a probe that contradicts the mime, so a transient ffprobe
+		// failure (recorded as kind Unknown) can't permanently downgrade a video
+		assert!(!SourceKind::Unknown.agrees_with(SourceKind::Video));
+		assert!(SourceKind::Video.agrees_with(SourceKind::Video));
+		// ...but a sniffed kind the mime has no way of naming survives
+		assert!(SourceKind::Vector.agrees_with(SourceKind::Unknown));
+		assert!(SourceKind::Raw.agrees_with(SourceKind::Raster));
+		assert!(!SourceKind::Raw.agrees_with(SourceKind::Video));
+		// heic/cr2 are raws by mime alone
+		assert_eq!(SourceKind::from_mime("image/heif"), SourceKind::Raw);
+		assert_eq!(SourceKind::from_mime("image/x-canon-cr2"), SourceKind::Raw);
+		assert_eq!(SourceKind::from_mime("image/tiff"), SourceKind::Raster);
+	}
+
+	#[test]
+	fn documents_are_probed_for_their_page_count() {
+		let path = temp_path("pages.pdf");
+		std::fs::write(
+			&path,
+			concat!(
+				"%PDF-1.4\n",
+				"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+				"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n",
+				"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\n",
+				"trailer<</Root 1 0 R>>\n"
+			),
+		)
+		.unwrap();
+		let probe = probe_path(&path, "application/pdf", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Document);
+		// A page has no pixel size, so that's deliberately all we record
+		assert_eq!(probe.dims(), None);
+		if extract::available("pdfinfo") {
+			assert_eq!(probe.pages, Some(1));
+		}
 		std::fs::remove_file(path).ok();
 	}
 

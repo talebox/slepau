@@ -1,0 +1,340 @@
+//! The extractor registry: which converter can open a source kind, and which
+//! of them this box actually has.
+//!
+//! Availability is probed once per process from the `PATH`, so installing a
+//! tool gains a source kind with no code change — and a missing tool is a
+//! planner `Invalid` at request time, never a recorded error, so the request
+//! starts working the moment the binary appears (see the error lifecycle in
+//! `docs/media-planner.md`).
+//!
+//! Hardware encoders live here for the same reason: version keys name codec
+//! *families*, so *which* encoder builds one is a capability question — and
+//! it's answered by running the encoder once, not by parsing `ffmpeg
+//! -encoders` (which only proves the build has the code, not that the box has
+//! the silicon or the permissions on `/dev/dri`).
+
+use std::{collections::HashMap, sync::Mutex};
+
+use image::ImageFormat;
+use lazy_static::lazy_static;
+use log::info;
+
+use super::{plan, probe::SourceKind, tool};
+
+/// Every converter we know how to drive.
+const TOOLS: &[&str] = &[
+	"ffmpeg",
+	"ffprobe",
+	"pdfinfo",
+	"pdftoppm",
+	"mutool",
+	"rsvg-convert",
+	"resvg",
+	"heif-convert",
+	"dcraw_emu",
+	"magick",
+];
+
+/// Codec families a hardware encoder may be tried for.
+const HW_FAMILIES: &[&str] = &["h264", "hevc", "av1", "vp9", "vp8"];
+
+lazy_static! {
+	static ref AVAILABLE: Vec<&'static str> = {
+		let found: Vec<&'static str> = TOOLS.iter().copied().filter(|t| in_path(t)).collect();
+		info!("Converters found: {}.", found.join(", "));
+		found
+	};
+	/// `MEDIA_HW_ENCODE=0` (or `off`/`false`) keeps every encode on the CPU;
+	/// anything else lets the capability probe decide.
+	static ref HW_ENABLED: bool = !matches!(
+		std::env::var("MEDIA_HW_ENCODE").unwrap_or_default().as_str(),
+		"0" | "off" | "false"
+	);
+	/// One probe per codec family, memoized: hardware doesn't appear mid-process.
+	static ref CHOSEN: Mutex<HashMap<String, Encoder>> = Default::default();
+}
+
+/// Forces the capability scan at boot, so the planner only ever reads memory.
+pub fn probe_capabilities() { lazy_static::initialize(&AVAILABLE); }
+
+/// Is this converter installed?
+pub fn available(tool: &str) -> bool { AVAILABLE.iter().any(|t| *t == tool) }
+
+/// A tiny `which`. Cheaper and less surprising than spawning every candidate
+/// with a `--version` flag it may not have (`dcraw_emu` prints its usage and
+/// exits non-zero).
+fn in_path(tool: &str) -> bool {
+	std::env::var_os("PATH").map_or(false, |paths| {
+		std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file())
+	})
+}
+
+/// Who opens a source file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Opener {
+	/// The in-process `image` crate, with the format it will read
+	Image(ImageFormat),
+	/// An external tool, writing an intermediate raster
+	Tool(&'static str),
+	/// ffmpeg: video frames, storyboard sheets, audio waveforms
+	Ffmpeg,
+	/// Nothing on this box can read it
+	None,
+}
+
+/// Which converter opens `kind`, given the source's mime.
+///
+/// This is the whole registry: a pdf page, a waveform, an svg render and a
+/// video frame are all `Transcode` to `image/webp` — they differ only in which
+/// arm of this match the executor dispatches to.
+pub fn opener(kind: SourceKind, mime: &str) -> Opener {
+	match kind {
+		SourceKind::Raster => match raster_format(mime) {
+			Some(format) => Opener::Image(format),
+			// A psd, a jxr or a djvu is still a picture; ImageMagick opens what
+			// the in-process decoder can't
+			None => first_of(&["magick"]),
+		},
+		// heic/avif are hevc/av1 stills in a heif box, so libheif reads them and
+		// libraw doesn't
+		SourceKind::Raw if is_heif(mime) => first_of(&["heif-convert", "magick"]),
+		// Camera raw: libraw's sample binary, or ImageMagick delegating to it
+		SourceKind::Raw if is_camera_raw(mime) => first_of(&["dcraw_emu", "magick"]),
+		// Whatever else the raster reader couldn't even measure — a psd, a jxr, a
+		// corrupt png. ImageMagick is the only one worth asking.
+		SourceKind::Raw => first_of(&["magick"]),
+		SourceKind::Vector => first_of(&["rsvg-convert", "resvg"]),
+		SourceKind::Document => first_of(&["pdftoppm", "mutool"]),
+		// ffmpeg isn't driven like the one-shot extractors — it has its own filter
+		// graph and its own timeouts — so it gets its own variant
+		SourceKind::Video | SourceKind::Audio if available("ffmpeg") => Opener::Ffmpeg,
+		SourceKind::Video | SourceKind::Audio | SourceKind::Unknown => Opener::None,
+	}
+}
+
+/// Can this box convert `kind` at all? The planner's capability check.
+pub fn supports(kind: SourceKind, mime: &str) -> bool {
+	opener(kind, mime) != Opener::None
+}
+
+fn first_of(candidates: &[&'static str]) -> Opener {
+	candidates
+		.iter()
+		.copied()
+		.find(|t| available(t))
+		.map_or(Opener::None, Opener::Tool)
+}
+
+/// Is this a heif-family still (heic, avif)?
+pub fn is_heif(mime: &str) -> bool {
+	mime.starts_with("image/heif") || mime.starts_with("image/heic") || mime == "image/avif"
+}
+
+/// Does this mime mean sensor data?
+///
+/// Includes `image/tiff`, but only ever reached for a tiff the in-process reader
+/// *failed* on — which is exactly the disguise most camera raws wear (a DNG, a
+/// NEF and an ARW all show a tiff header to a magic-byte detector).
+pub fn is_camera_raw(mime: &str) -> bool {
+	mime == "image/tiff" || mime.starts_with("image/x-")
+}
+
+/// Raster formats the in-process `image` crate can both read and write with the
+/// features we build.
+///
+/// An allowlist, deliberately not `ImageFormat::from_mime_type`: that maps
+/// `image/avif` onto a format whose codec isn't compiled in. The planner uses
+/// this to answer "can this kind produce that target?", and a wrong *yes* is a
+/// recorded conversion error instead of an honest 400.
+pub fn raster_format(mime: &str) -> Option<ImageFormat> {
+	Some(match mime {
+		"image/png" => ImageFormat::Png,
+		"image/jpeg" => ImageFormat::Jpeg,
+		"image/webp" => ImageFormat::WebP,
+		"image/gif" => ImageFormat::Gif,
+		"image/bmp" => ImageFormat::Bmp,
+		"image/tiff" => ImageFormat::Tiff,
+		"image/vnd.microsoft.icon" | "image/x-icon" => ImageFormat::Ico,
+		"image/qoi" => ImageFormat::Qoi,
+		"image/x-portable-anymap" | "image/x-portable-pixmap" => ImageFormat::Pnm,
+		_ => return None,
+	})
+}
+
+/// The intermediate an external converter writes: dcraw speaks TIFF, everything
+/// else PNG.
+pub fn intermediate(tool: &str) -> (&'static str, ImageFormat) {
+	match tool {
+		"dcraw_emu" => ("tiff", ImageFormat::Tiff),
+		_ => ("png", ImageFormat::Png),
+	}
+}
+
+/// The encoder that will build a codec family, plus what the command line needs
+/// around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoder {
+	pub name: String,
+	/// VAAPI opens a render node before the input, and needs the frames uploaded
+	/// to it at the end of the filter graph
+	pub vaapi_device: Option<String>,
+}
+impl Encoder {
+	fn sw(family: &str) -> Self {
+		Self {
+			name: plan::encoder_for(family).to_string(),
+			vaapi_device: None,
+		}
+	}
+}
+
+/// Which encoder builds `family` — hardware, if this box proves it can.
+///
+/// Version keys name families (`c_v=h264`), so this is the executor's decision
+/// and the artifact contract is untouched: same codec, same container, same key,
+/// several times the throughput. The cost is quality-per-bit, which is the right
+/// trade for capped-bitrate viewing copies and exactly the wrong one for
+/// archival — and originals are never re-encoded anyway.
+pub fn video_encoder(family: &str) -> Encoder {
+	let family = plan::codec_family(family);
+	if !*HW_ENABLED || !HW_FAMILIES.contains(&family) {
+		return Encoder::sw(family);
+	}
+	CHOSEN
+		.lock()
+		.unwrap()
+		.entry(family.to_string())
+		.or_insert_with(|| probe_hw(family).unwrap_or_else(|| Encoder::sw(family)))
+		.clone()
+}
+
+fn probe_hw(family: &str) -> Option<Encoder> {
+	if !available("ffmpeg") {
+		return None;
+	}
+	let candidates = render_nodes()
+		.into_iter()
+		.map(|device| Encoder {
+			name: format!("{family}_vaapi"),
+			vaapi_device: Some(device),
+		})
+		// NVENC takes software frames directly, so it needs no device and no
+		// upload. QSV is deliberately absent: on Linux, Intel hardware is
+		// reachable through VAAPI, and a third code path buys nothing.
+		.chain([Encoder {
+			name: format!("{family}_nvenc"),
+			vaapi_device: None,
+		}]);
+	for candidate in candidates {
+		if test_encode(&candidate) {
+			info!("Hardware encoder for {family}: {}.", candidate.name);
+			return Some(candidate);
+		}
+	}
+	None
+}
+
+fn render_nodes() -> Vec<String> {
+	let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+		.into_iter()
+		.flatten()
+		.flatten()
+		.map(|entry| entry.path().to_string_lossy().to_string())
+		.filter(|path| path.contains("renderD"))
+		.collect();
+	nodes.sort();
+	nodes
+}
+
+/// One frame, with the exact flags a real conversion would use.
+fn test_encode(encoder: &Encoder) -> bool {
+	let mut command = tool::niced("ffmpeg");
+	command.args(["-y", "-nostdin", "-v", "error"]);
+	if let Some(device) = &encoder.vaapi_device {
+		command.args(["-vaapi_device", device]);
+	}
+	command.args([
+		"-f",
+		"lavfi",
+		"-i",
+		"testsrc=duration=0.1:size=64x64:rate=10",
+	]);
+	if encoder.vaapi_device.is_some() {
+		command.args(["-vf", "format=nv12,hwupload"]);
+	}
+	command.args(["-c:v", &encoder.name, "-f", "null", "-"]);
+	tool::run(command, tool::PROBE).map_or(false, |out| out.status.success())
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn ffmpeg_is_found_in_the_path() {
+		// ffmpeg is a required system dependency; if it's missing here, the rest
+		// of this module's contract can't be tested either
+		assert_eq!(available("ffmpeg"), in_path("ffmpeg"));
+		assert!(!available("definitely-not-a-real-converter"));
+	}
+
+	#[test]
+	fn openers_follow_the_registry() {
+		// The in-process decoder handles what it can read...
+		assert_eq!(
+			opener(SourceKind::Raster, "image/png"),
+			Opener::Image(ImageFormat::Png)
+		);
+		// ...and hands the rest to a tool, if there is one
+		let psd = opener(SourceKind::Raster, "image/vnd.adobe.photoshop");
+		assert_eq!(
+			psd,
+			if available("magick") {
+				Opener::Tool("magick")
+			} else {
+				Opener::None
+			}
+		);
+		// avif/heic are heif stills, never libraw's job
+		assert!(is_heif("image/avif") && is_heif("image/heif"));
+		assert!(!is_heif("image/x-canon-cr2"));
+		if available("heif-convert") {
+			assert_eq!(
+				opener(SourceKind::Raw, "image/heif"),
+				Opener::Tool("heif-convert")
+			);
+		}
+		if available("dcraw_emu") {
+			assert_eq!(
+				opener(SourceKind::Raw, "image/x-canon-cr2"),
+				Opener::Tool("dcraw_emu")
+			);
+		}
+		assert_eq!(opener(SourceKind::Unknown, "application/zip"), Opener::None);
+	}
+
+	#[test]
+	fn raster_formats_are_an_allowlist() {
+		assert_eq!(raster_format("image/webp"), Some(ImageFormat::WebP));
+		// `ImageFormat::from_mime_type` says Avif here; we don't build its codec
+		assert_eq!(raster_format("image/avif"), None);
+		assert_eq!(raster_format("image/svg+xml"), None);
+	}
+
+	#[test]
+	fn encoders_fall_back_to_software() {
+		// Whatever this box has, a family always resolves to *some* encoder, and
+		// a non-hardware family is never probed
+		assert_eq!(video_encoder("copy").name, "copy");
+		assert_eq!(video_encoder("libmp3lame").name, "libmp3lame");
+		let h264 = video_encoder("libx264");
+		assert!(
+			h264.name == "libx264" || h264.name.starts_with("h264_"),
+			"{h264:?}"
+		);
+		// vaapi is the only variant that needs frames uploaded
+		assert_eq!(h264.vaapi_device.is_some(), h264.name.ends_with("_vaapi"));
+		// Memoized: the second call can't disagree with the first
+		assert_eq!(video_encoder("h264"), h264);
+	}
+}

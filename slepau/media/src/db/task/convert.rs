@@ -184,9 +184,9 @@ fn transcode(
 		SourceKind::Video => {
 			transcode_video(meta, v, path_in, path_part, path_out, _ref, threads)
 		},
-		// An audio file has no frames, but it has a shape
+		// An audio file has no frames, but it has a shape — or a cover
 		SourceKind::Audio if targets_image => {
-			waveform(meta, v, path_in, path_part, path_out, _ref)
+			audio_poster(meta, v, path_in, path_part, path_out, _ref)
 		},
 		SourceKind::Audio => {
 			transcode_audio(meta, v, path_in, path_part, path_out, _ref, threads)
@@ -386,6 +386,72 @@ fn extract_command(
 }
 
 fn strip_ext(path: &Path) -> PathBuf { path.with_extension("") }
+
+/// The picture an audio file gets: its own cover art when it has one, a drawn
+/// waveform when it doesn't.
+///
+/// Same artifact key either way (`type=image/webp&max=…`) — *which* picture an
+/// image of an mp3 is, is a property of the source, not of the request, so the
+/// planner never has to know. The probe already answered "is there an attached
+/// picture", which is what keeps this from costing a speculative `-map 0:v`
+/// spawn on every audio file that has none.
+fn audio_poster(
+	meta: &FileMeta,
+	v: &Version,
+	path_in: &Path,
+	path_part: &Path,
+	path_out: &Path,
+	_ref: VersionReference,
+) -> Converted {
+	if meta.probe.as_ref().map_or(false, |p| p.has_cover) {
+		match cover_art(v, path_in, path_part, path_out, _ref.clone()) {
+			Ok(done) => return Ok(done),
+			// An attached picture that won't decode is no reason to have no poster
+			// at all; the fallback costs one extra spawn, and only on failure
+			Err((_, err)) => {
+				info!("Cover art for {_ref} failed ({err:?}), drawing a waveform")
+			},
+		}
+	}
+	waveform(meta, v, path_in, path_part, path_out, _ref)
+}
+
+/// The attached picture, pulled out as a still and then treated like any other
+/// raster — so `max`, `crop` and the target format are the shared pass's job, as
+/// always. Strictly nicer than a waveform for music, which is the entire reason
+/// it exists.
+fn cover_art(
+	v: &Version,
+	path_in: &Path,
+	path_part: &Path,
+	path_out: &Path,
+	_ref: VersionReference,
+) -> Converted {
+	let tmp = intermediate(path_part, "png");
+	let mut command = ffmpeg();
+	command
+		.arg("-i")
+		.arg(path_in)
+		// The cover *is* the first video stream; default stream selection would
+		// pick it too, but saying so makes the intent unmistakable
+		.args([
+			"-map",
+			"0:v:0",
+			"-frames:v",
+			"1",
+			"-f",
+			"image2",
+			"-c:v",
+			"png",
+		])
+		.arg(&tmp);
+	let result = match run_tool(command, "ffmpeg", &tmp, &_ref, tool::THUMBNAIL) {
+		Ok(()) => raster_pass(&tmp, ImageFormat::Png, None, v, path_part, path_out, _ref),
+		Err(err) => Err(err),
+	};
+	std::fs::remove_file(&tmp).ok();
+	result
+}
 
 /// A picture of the audio. Not a thumbnail of anything — there are no frames —
 /// but it makes an audio upload a first-class gallery item with no frontend
@@ -1110,6 +1176,84 @@ mod test {
 		let (_, meta_out, path) = converted.expect("waveform failed");
 		assert_eq!(meta_out._type, "image/webp");
 		assert_eq!(dims_of(&path), (500, 125));
+		std::fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn cover_art_beats_a_waveform_when_there_is_one() {
+		let dir = temp_dir("cover");
+		let art = dir.join("art.png");
+		// A 64×32 cover: not 4:1, so the output shape alone tells the two paths
+		// apart (a waveform of the same bound would be 500×125)
+		image::ImageBuffer::from_pixel(64, 32, image::Rgb([10u8, 200, 40]))
+			.save(&art)
+			.unwrap();
+		let audio = dir.join("a.mp3");
+		let made = std::process::Command::new("ffmpeg")
+			.args([
+				"-y",
+				"-v",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:duration=1",
+			])
+			.arg("-i")
+			.arg(&art)
+			.args([
+				"-map",
+				"0:a",
+				"-map",
+				"1:v",
+				"-c:v",
+				"mjpeg",
+				"-disposition:v",
+				"attached_pic",
+				"-id3v2_version",
+				"3",
+			])
+			.arg(&audio)
+			.status()
+			.map_or(false, |s| s.success());
+		if !made {
+			std::fs::remove_dir_all(dir).ok();
+			return;
+		}
+
+		let mut meta = FileMeta::from_path(&audio);
+		meta.probe = probe::probe_path(&audio, &meta._type, None);
+		assert!(meta.probe.as_ref().unwrap().has_cover);
+		let (_, meta_out, path) = audio_poster(
+			&meta,
+			&version("type=image/webp&max=500_2"),
+			&audio,
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+		)
+		.expect("cover art failed");
+		assert_eq!(meta_out._type, "image/webp");
+		// The cover's own aspect, never upscaled: the bound is a ceiling
+		assert_eq!(dims_of(&path), (64, 32));
+		assert!(
+			!dir.join("out.part.png").exists(),
+			"intermediate is cleaned"
+		);
+
+		// No cover recorded → the drawn strip, same key, same request
+		meta.probe.as_mut().unwrap().has_cover = false;
+		let (_, _, path) = audio_poster(
+			&meta,
+			&version("type=image/webp&max=500_2"),
+			&audio,
+			&dir.join("out2.part"),
+			&dir.join("out2"),
+			VersionReference::default(),
+		)
+		.expect("waveform failed");
+		assert_eq!(dims_of(&path), (500, 125));
+
 		std::fs::remove_dir_all(dir).ok();
 	}
 

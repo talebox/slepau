@@ -3,6 +3,11 @@
   import {user_claims } from "@stores/user";
 </script>
 
+<!--
+  Sizes are ladder values (125/250/500), not the CSS pixel sizes they serve:
+  bounds quantize *up*, so `max=80_2` named an artifact the service never builds
+  and the srcset paths were missing the service prefix entirely.
+-->
 <img
     class="photo"
     in:fade
@@ -10,11 +15,11 @@
     style={
       /** Make it obvious this is an admin */
     user_claims.admin ? "outline-color:#ef6c00;outline-width: 2px" : ""}
-    src={user_claims?.photo ? `/media/media/${user_claims?.photo}?max=80_2` : ""}
+    src={user_claims?.photo ? `/media/media/${user_claims?.photo}?max=125_2` : ""}
     srcset={user_claims?.photo
-      ? `/media/${user_claims?.photo}?max=80x80,
-        /media/${user_claims?.photo}?max=160x160 2x,
-        /media/${user_claims?.photo}?max=320x320 3x`
+      ? `/media/media/${user_claims?.photo}?max=125_2,
+        /media/media/${user_claims?.photo}?max=250_2 2x,
+        /media/media/${user_claims?.photo}?max=500_2 3x`
       : ""}
   />
 

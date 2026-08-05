@@ -90,6 +90,11 @@ export def build_media [] {
 }
 export def run_nginx [] {
 	$env.WEB_DIR = $"(pwd)/web/dist"
+	# X-Accel-Redirect aliases (sites/media.internal) need absolute paths; the
+	# media config's folders are relative to the repo root
+	let media = (open "config/media/dev.toml")
+	$env.MEDIA_DIR = $"(pwd)/($media.MEDIA_FOLDER)"
+	$env.MEDIA_CACHE_DIR = $"(pwd)/($media.CACHE_FOLDER)"
 
 	enter config/nginx
 		sudo -E ./nginx.sh

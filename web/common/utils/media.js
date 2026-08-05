@@ -1,0 +1,139 @@
+/**
+ * Reading a media item's probe.
+ *
+ * The media service measures every upload once (dimensions, duration, codecs,
+ * page count, kind) and ships the result in `meta.probe`, so the UI can stop
+ * guessing from the mime type: a real `srcset`, honest duration badges, and the
+ * right element for the file.
+ *
+ * Dependency- and DOM-free on purpose (see docs/testing.md), so it's testable
+ * under plain `node --test`.
+ */
+
+/**
+ * Image sizes the service pre-warms (its `initial_versions`: the gallery's
+ * `500_2` and the image default's `2000_2`).
+ *
+ * A `srcset` built from exactly these costs nothing — every entry is an
+ * artifact that already exists. Offering ladder steps *outside* this set would
+ * quietly turn one build per upload into three, which is the opposite of what
+ * pre-warming is for.
+ */
+export const IMAGE_LADDER = [500, 2000]
+
+/** Tile width of the storyboard sheets the scrub preview reads. */
+export const SPRITE_TILE = 160
+/** Sheets are SPRITE_COLS², mirroring `plan::SPRITE_COLS`. */
+export const SPRITE_COLS = 10
+
+export const probe_of = (media) => media?.meta?.probe ?? undefined
+
+/**
+ * Which family this media belongs to. Mirrors `SourceKind::from_mime` for media
+ * that predate probing — the probe is authoritative when it's there.
+ */
+export function kind_of(media) {
+	const probed = probe_of(media)?.kind
+	if (probed && probed !== "unknown") return probed
+	const type = media?.meta?.type ?? ""
+	if (type === "application/pdf") return "document"
+	if (type === "image/svg+xml") return "vector"
+	if (type.startsWith("image")) return "raster"
+	if (type.startsWith("video")) return "video"
+	if (type.startsWith("audio")) return "audio"
+	return "unknown"
+}
+
+/** Display-space dimensions (EXIF already applied server-side), or undefined. */
+export function dims_of(media) {
+	const probe = probe_of(media)
+	return probe?.width && probe?.height ? [probe.width, probe.height] : undefined
+}
+
+/** `1:05`, `1:02:03` — the shape a player uses, not "3723 s". */
+export function duration_pretty(seconds) {
+	if (!(seconds > 0)) return undefined
+	const total = Math.round(seconds)
+	const s = total % 60
+	const m = Math.floor(total / 60) % 60
+	const h = Math.floor(total / 3600)
+	const pad = (v) => String(v).padStart(2, "0")
+	return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
+/**
+ * The width an artifact built to `max={side}_2` actually has.
+ *
+ * `max=500_2` is an *area* bound of 500², so a wide image comes out narrower
+ * than 500 — mirrors `plan::target_dims`, and getting it right is the whole
+ * difference between a real `srcset` and a lie the browser acts on.
+ */
+export function fit_width(w, h, side) {
+	if (!(w > 0 && h > 0 && side > 0)) return undefined
+	const scale = Math.min(1, Math.sqrt((side * side) / (w * h)))
+	return Math.max(1, Math.round(w * scale))
+}
+
+/**
+ * A `srcset` over the pre-warmed sizes, or undefined when there's nothing
+ * honest to offer.
+ *
+ * Only for a plain `type=image/webp&max=N_2` request with `N` on the pre-warmed
+ * ladder: any transform (`ss`, `crop`, `page`, `sprite`) changes *which* picture
+ * this is, and substituting a different size of a different picture is not what
+ * `srcset` means.
+ */
+export function srcset_for(id, media, query) {
+	const dims = dims_of(media)
+	if (!id || !dims) return undefined
+	const keys = Object.keys(query ?? {})
+	if (keys.some((k) => k !== "type" && k !== "max")) return undefined
+	if (query.type !== "image/webp") return undefined
+	const side = /^(\d+)_2$/.exec(query.max ?? "")?.[1]
+	if (!side || !IMAGE_LADDER.includes(Number(side))) return undefined
+
+	const [w, h] = dims
+	const out = []
+	const seen = new Set()
+	for (const step of IMAGE_LADDER) {
+		const width = fit_width(w, h, step)
+		if (seen.has(width)) continue
+		seen.add(width)
+		out.push(`/media/media/${id}?type=image/webp&max=${step}_2 ${width}w`)
+		// The source is the ceiling — bigger bounds resolve to this same artifact
+		if (width >= w) break
+	}
+	return out.length > 1 ? out.join(", ") : undefined
+}
+
+/**
+ * Seconds between storyboard tiles. Mirrors `plan::sprite_interval`: derived
+ * from the duration rather than requested, which is what makes one sprite key
+ * per media.
+ */
+export function sprite_interval(duration) {
+	const tiles = SPRITE_COLS * SPRITE_COLS
+	const d = duration > 0 ? duration : tiles
+	return Math.max(d / tiles, 0.1)
+}
+
+/** How many tiles the sheet actually holds (a short clip doesn't fill it). */
+export function sprite_tiles(duration) {
+	const max = SPRITE_COLS * SPRITE_COLS
+	if (!(duration > 0)) return max
+	return Math.max(1, Math.min(max, Math.ceil(duration / sprite_interval(duration))))
+}
+
+/** Which tile shows the frame at `t` seconds. */
+export function tile_at(t, duration) {
+	const index = Math.floor(Math.max(t, 0) / sprite_interval(duration))
+	const clamped = Math.min(index, sprite_tiles(duration) - 1)
+	return { index: clamped, col: clamped % SPRITE_COLS, row: Math.floor(clamped / SPRITE_COLS) }
+}
+
+/**
+ * The storyboard sheet's URL. Building one needs an account (it's a transform),
+ * so this is only ever asked for where an owner is already looking.
+ */
+export const sprite_url = (id) =>
+	id ? `/media/media/${id}?type=image/webp&sprite=${SPRITE_TILE}` : undefined

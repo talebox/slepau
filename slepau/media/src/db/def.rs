@@ -115,6 +115,16 @@ impl DB {
 		(VersionReference::to_path_in(id), is_final)
 	}
 
+	/// Roughly how long a cold build of `version` will take, for the long-build
+	/// UX (`202 + Retry-After` instead of holding the connection). Media we don't
+	/// have costs nothing to not build.
+	pub fn build_eta(&self, id: MediaId, version: &VersionString) -> f32 {
+		self.get(id).map_or(0., |media| {
+			let media = media.read().unwrap();
+			plan::build_eta(&media.meta, &version.to_version().unwrap_or_default())
+		})
+	}
+
 	pub fn queue(&mut self, task: Task) {
 		// if cfg!(debug_assertions) {
 		// 	info!("Trying to queue {}", task._ref);

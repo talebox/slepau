@@ -113,6 +113,55 @@ pub fn sprite_interval(duration: Option<f32>) -> f32 {
 	(duration / tiles).max(0.1)
 }
 
+/// Past this predicted build time, `media_get` answers `202 Accepted` +
+/// `Retry-After` instead of holding the connection open toward the 600s route
+/// timeout. Pre-warm makes the cold path rare; when it does happen on a long
+/// video, "come back in a bit" beats a browser spinner that may still lose.
+pub const LONG_BUILD_SECS: f32 = 30.0;
+
+/// Anything that only decodes one still: a raster, a page, a render, a frame.
+const STILL_SECS: f32 = 2.0;
+/// Sampling a whole video (a storyboard sheet): decode-bound, no real encode.
+const SAMPLE_RATIO: f32 = 0.1;
+/// A video encode, as a fraction of the media's own duration.
+const ENCODE_RATIO: f32 = 0.5;
+/// Audio is cheap even when the whole track has to be read (waveform, encode):
+/// ~100× realtime, so only audiobook lengths ever get close to the threshold.
+const AUDIO_RATIO: f32 = 0.01;
+
+/// Roughly how many seconds a cold build of `request` will take.
+///
+/// Deliberately crude — it decides one thing only: whether to answer this
+/// request with bytes or with `202 + Retry-After`. Being wrong by 2× changes
+/// nothing; being *shaped* wrong (treating a 2-hour transcode like a thumbnail)
+/// is what would hurt. Pure, so the decision is testable and costs no IO.
+///
+/// A remux is several times cheaper than the transcode this predicts, and isn't
+/// distinguished: it still scales with the file, still rewrites every byte for
+/// faststart, and over-predicting only ever means an extra round trip.
+pub fn build_eta(meta: &FileMeta, request: &Version) -> f32 {
+	let probe = meta.probe.as_ref();
+	let kind = probe
+		.map(|p| p.kind)
+		.unwrap_or_else(|| SourceKind::from_mime(&meta._type));
+	let duration = probe.and_then(|p| p.duration).unwrap_or(0.).max(0.);
+	let targets_image = targets_image(request);
+	match kind {
+		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector | SourceKind::Document => {
+			STILL_SECS
+		},
+		// One image — that decodes the whole media to build it
+		SourceKind::Video if request.sprite.is_some() => STILL_SECS + duration * SAMPLE_RATIO,
+		// A poster is a keyframe seek and a single frame, whatever the length
+		SourceKind::Video if targets_image => STILL_SECS,
+		SourceKind::Video => STILL_SECS + duration * ENCODE_RATIO,
+		// A waveform reads the whole track, which is still just audio
+		SourceKind::Audio => STILL_SECS + duration * AUDIO_RATIO,
+		// Nothing will be built at all (`build()` answers Invalid)
+		SourceKind::Unknown => 0.,
+	}
+}
+
 /// Tightens a request against what the source actually is: drops constraints
 /// the source already satisfies, clamps upper bounds and transforms to the
 /// source's properties, and snaps bounds to their ladders. Idempotent, and
@@ -2051,5 +2100,57 @@ mod test {
 		// No duration, no division by zero
 		assert_eq!(sprite_interval(None), 1.0);
 		assert_eq!(sprite_interval(Some(0.)), 1.0);
+	}
+
+	// --- P6: serving endgame ---
+
+	#[test]
+	fn long_builds_are_predicted_from_the_source_not_the_request() {
+		let long = |mut meta: FileMeta, secs: f32| {
+			meta.probe.as_mut().unwrap().duration = Some(secs);
+			meta
+		};
+		let v = |s: &str| VersionString::from(s).to_version().unwrap();
+
+		// A picture is a picture, however large the bound
+		assert!(
+			build_eta(
+				&raster_meta(6000, 4000, "image/jpeg"),
+				&v("type=image/webp")
+			) <= LONG_BUILD_SECS
+		);
+
+		let clip = long(
+			video_meta("video/mp4", "prores", Some("pcm_s16le"), 50_000_000),
+			20.,
+		);
+		let feature = long(
+			video_meta("video/mp4", "prores", Some("pcm_s16le"), 50_000_000),
+			2. * 3600.,
+		);
+		let encode = v("type=video/mp4&c_v=h264&c_a=aac");
+		// A short clip is worth waiting for inline; a feature film is not
+		assert!(build_eta(&clip, &encode) <= LONG_BUILD_SECS);
+		assert!(build_eta(&feature, &encode) > LONG_BUILD_SECS);
+
+		// A poster is one keyframe seek, whatever the length — which is exactly why
+		// the pre-warmed poster never answers 202
+		assert!(
+			build_eta(&feature, &v("type=image/webp&max=1000_2&ss=1")) <= LONG_BUILD_SECS
+		);
+		// ...but a storyboard sheet of the same file decodes all of it
+		assert!(build_eta(&feature, &v("type=image/webp&sprite=160")) > LONG_BUILD_SECS);
+
+		// Audio is cheap enough to wait for at track length, but an audiobook is
+		// still hours of samples
+		let track = long(audio_meta("audio/flac", "flac", 1_000_000), 10. * 60.);
+		let audiobook = long(audio_meta("audio/flac", "flac", 1_000_000), 6. * 3600.);
+		assert!(build_eta(&track, &v("c_a=aac&b_a=256k")) <= LONG_BUILD_SECS);
+		assert!(build_eta(&audiobook, &v("c_a=aac&b_a=256k")) > LONG_BUILD_SECS);
+
+		// Nothing is ever built for an unknown kind, so nothing is ever predicted
+		let mut unknown = FileMeta::default();
+		unknown._type = "application/zip".into();
+		assert_eq!(build_eta(&unknown, &v("max=500_2")), 0.);
 	}
 }

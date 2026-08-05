@@ -42,6 +42,9 @@ nu -c 'source scripts/source.nu; test_e2e'            # add --release to test re
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
 | Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect backoff, brotli, store updates) with a `FakeWebSocket` | `web/common/stores/socket.test.js` | ✅ 12 tests |
+| Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media-planner.md` |
+| Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
+| Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
 | End-to-end | `scripts/e2e.nu`: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/*.test.js` | ✅ 5 tests |
 
 ## Conventions
@@ -122,4 +125,11 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 - `cargo test` runs the debug profile; serde paths that differ in release
   are only covered by also running `cargo test --release` or
   `test_e2e --release`.
+- The chunk markdown substitution is pinned on the Rust side only; its JS
+  mirror (`web/common/utils/formatting.js`) is kept in step by hand. A shared
+  fixture would be the `diffs.json` treatment, and hasn't been worth it yet.
+- `media_get`'s HTTP edges (X-Accel handoff, `type=auto` + `Vary`,
+  `202 + Retry-After`) are covered by the pure functions underneath them and
+  were verified by hand against a real nginx; they aren't in an automated
+  suite, because media isn't in the e2e harness.
 - E2E covers auth+chunk only; media/samn/zarci aren't exercised end-to-end.

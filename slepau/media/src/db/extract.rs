@@ -161,6 +161,72 @@ pub fn raster_format(mime: &str) -> Option<ImageFormat> {
 	})
 }
 
+/// `type=auto`: let the client's `Accept` pick the output format.
+pub const TYPE_AUTO: &str = "auto";
+
+/// What `type=auto` may resolve to, best first.
+///
+/// Capability-driven, and that's the whole point: browsers put `image/avif`
+/// *first* in their `Accept`, and we can't encode one (see [`raster_format`]) —
+/// offering it would turn a content negotiation into a 400. Adding a format here
+/// means adding it to `raster_format` first.
+const OFFERED: &[&str] = &["image/webp", "image/jpeg", "image/png"];
+/// A client that accepts none of what we can produce still asked for a picture.
+/// Jpeg decodes everywhere; a 406 would just be a broken `<img>` with extra
+/// steps.
+const OFFERED_FALLBACK: &str = "image/jpeg";
+
+/// The best raster type we can produce that this `Accept` header wants.
+///
+/// Quality values are honoured (`q=0` excludes), and the most *specific*
+/// matching range wins per candidate — `image/webp;q=0, image/*` means "any image
+/// but webp", not "webp at 1.0". Ties go to our own order, since between two
+/// equally acceptable formats the choice is ours to make.
+pub fn negotiate_raster(accept: &str) -> &'static str {
+	let ranges: Vec<(&str, f32)> = accept
+		.split(',')
+		.filter_map(|part| {
+			let mut params = part.split(';');
+			let range = params.next()?.trim();
+			if range.is_empty() {
+				return None;
+			}
+			let q = params
+				.find_map(|p| p.trim().strip_prefix("q=")?.parse::<f32>().ok())
+				.unwrap_or(1.0);
+			Some((range, q))
+		})
+		.collect();
+	let quality = |mime: &str| {
+		let top = format!("{}/*", mime.split('/').next().unwrap_or_default());
+		let mut best = (0u8, 0f32);
+		for (range, q) in &ranges {
+			let specificity = if *range == mime {
+				3
+			} else if *range == top {
+				2
+			} else if *range == "*/*" {
+				1
+			} else {
+				0
+			};
+			if specificity > best.0 {
+				best = (specificity, *q);
+			}
+		}
+		best.1
+	};
+	let mut chosen: Option<(&'static str, f32)> = None;
+	for mime in OFFERED {
+		let q = quality(mime);
+		// Strictly greater, so the first of equally-acceptable formats wins
+		if q > 0. && chosen.map_or(true, |(_, best)| q > best) {
+			chosen = Some((mime, q));
+		}
+	}
+	chosen.map_or(OFFERED_FALLBACK, |(mime, _)| mime)
+}
+
 /// The intermediate an external converter writes: dcraw speaks TIFF, everything
 /// else PNG.
 pub fn intermediate(tool: &str) -> (&'static str, ImageFormat) {
@@ -319,6 +385,34 @@ mod test {
 		// `ImageFormat::from_mime_type` says Avif here; we don't build its codec
 		assert_eq!(raster_format("image/avif"), None);
 		assert_eq!(raster_format("image/svg+xml"), None);
+	}
+
+	#[test]
+	fn auto_negotiates_only_what_we_can_encode() {
+		// What Chrome/Firefox actually send. avif is first and we can't make one,
+		// so webp is the honest answer — the whole reason this list isn't
+		// `ImageFormat::from_mime_type`
+		assert_eq!(
+			negotiate_raster("image/avif,image/webp,image/apng,*/*;q=0.8"),
+			"image/webp"
+		);
+		// An old client that only knows the classics
+		assert_eq!(
+			negotiate_raster("image/png,image/jpeg;q=0.9,*/*;q=0.1"),
+			"image/png"
+		);
+		// The most specific matching range decides, so this means "any image but
+		// webp", not "webp at 1.0"
+		assert_eq!(negotiate_raster("image/webp;q=0, image/*"), "image/jpeg");
+		// A wildcard, or no header at all, leaves the choice to us
+		assert_eq!(negotiate_raster("*/*"), "image/webp");
+		assert_eq!(negotiate_raster(""), OFFERED_FALLBACK);
+		// Nothing we can produce is acceptable; a broken `<img>` either way, so
+		// send the one every decoder has
+		assert_eq!(negotiate_raster("text/html"), OFFERED_FALLBACK);
+		// Everything offered has to be encodable, or `auto` would 400
+		assert!(OFFERED.iter().all(|m| raster_format(m).is_some()));
+		assert!(raster_format(OFFERED_FALLBACK).is_some());
 	}
 
 	#[test]

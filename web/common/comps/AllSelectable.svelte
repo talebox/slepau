@@ -94,7 +94,13 @@
 				on_click(media);
 			}}
 		>
-			<Media {media} query="max=500_2&type=image/webp" width="300" height="300" />
+			<Media
+				{media}
+				query="max=500_2&type=image/webp"
+				sizes="300px"
+				width="300"
+				height="300"
+			/>
 		</div>
 	{/each}
 </div>

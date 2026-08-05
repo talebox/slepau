@@ -46,6 +46,13 @@ For more information, just read the scripts on `scripts` folder.
   libraw-bin imagemagick` (pdf pages, svg renders, heic/avif, camera raw, and
   anything else ImageMagick opens). Missing ones simply answer 400 for that
   kind; see `docs/media-planner.md`.
+- Optional byte offload — set `MEDIA_XACCEL="/_media/"` for `media` and nginx
+  serves resolved files itself (`sendfile()` + native ranges) instead of
+  streaming them through a Rust task. It needs
+  `config/nginx/sites/media.internal` included *and* its aliases pointed at
+  `MEDIA_FOLDER`/`CACHE_FOLDER` — `run_nginx` does that in dev; on prod, point
+  `MEDIA_DIR`/`MEDIA_CACHE_DIR` at the host paths before launching nginx.
+  Without both halves every download is a 404, hence opt-in.
 - (Optional, the script will add it automatically) Add this line to /etc/hosts `127.0.0.1 auth.local chunk.local media.local`
 - Run `curl --proto '=https' --tlsv1.2 -sSf https://talebox.dev/standalone.sh | sh` which will download, extract, and run the standalone project for the first time. That's it!
 

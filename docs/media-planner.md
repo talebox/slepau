@@ -3,21 +3,23 @@
 How `media` decides what to serve and what to build: a constraint-based
 planner replacing per-field ad-hoc normalization — plus transforms
 (crop/cut/ss/fps/page/sprite), quantized request space, abuse and resource
-bounds, retuned defaults, and an extractor registry that turns pdfs, svgs,
-raws and audio into previewable images.
+bounds, retuned defaults, an extractor registry that turns pdfs, svgs,
+raws and audio into previewable images, and a serving edge that offloads bytes
+to nginx, negotiates formats and tells slow builds to come back later.
 
 Status:
 
-- **Phases 1–5 implemented** (probe, planner, executor rewrite, atomic
+- **Phases 1–6 implemented** (probe, planner, executor rewrite, atomic
   writes, retuned defaults, pre-warm; bounded external tools, weighted
   concurrency, decode limits, boot self-healing, honest cache headers;
   transforms, quantization, per-media cap + eviction, family-canonical
   codec keys, transform gating; extractor registry + capability checks,
   document/vector/raw/waveform sources, storyboard sprites, hardware
-  encoders).
-- Phase 6 sketched (serving endgame).
+  encoders; X-Accel offload, `type=auto` negotiation, `202 + Retry-After`,
+  probe-driven frontend, scrub previews, cover art).
+- Deferred on purpose: decode-source selection (see the endgame section).
 
-Sections tagged *(P4)* / *(P5)* below are **as built** unless they say
+Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.
 
 ## Design principles
@@ -555,6 +557,10 @@ string-valued:
 | `page` | `page=2` (zero-based) | transform | `u32`; `page=0` normalizes away, `page ≥ pages` is `Invalid` |
 | `sprite` | `sprite=160` (tile width) | transform | `u32`; 10×10 scrub-preview grid, interval derived from duration |
 
+One value is *not* a constraint: **`type=auto`** *(P6)* is resolved from the
+request's `Accept` in `media_get` and never reaches a `Version`, because a key
+that means "whatever that client wanted" isn't a key.
+
 Almost no frontend work: `store.js` query helpers are generic
 `encodeURIComponent` passthroughs (`+` and `%` in values survive), and
 `Details.svelte` already exposes a free-form query box. A hand-typed URL is
@@ -564,7 +570,10 @@ accepts spaces as offset separators.
 The one exception is `Media.svelte`'s poster URL, which had to gain `&ss=1` to
 match the pre-warmed key — a poster the frontend doesn't ask for is a poster
 nobody sees, and a mismatched key means two frame grabs per video. Transform
-equality is exact by design; that cuts both ways.
+equality is exact by design; that cuts both ways. *(P6)* Every media key the
+frontend spells out is now a pre-warmed one or a ladder value, in
+`Media.svelte`, `UserImg.svelte` and both copies of the chunk markdown embeds —
+see the endgame section.
 
 `Version::transform()` is the single comparison point, and it *destructures*
 `Version` to build its tuple — so adding a field is a compile error until it has
@@ -618,6 +627,8 @@ public API for CPU and disk unless bounded deliberately:
 | Failed probes | ✅ Re-probed at boot when recorded kind contradicts mime (transient ffprobe failure must not permanently downgrade a video to "serve raw"). |
 | Render size | ✅ *(P5)* Scalable sources (vector, document) have no source dims to tighten a bound against, so `max` is clamped **down** to the ladder's top (4000) — with or without a probe. `max=100000_2` on a 2 KB svg would otherwise be a ten-gigapixel render, and the `image::Limits` on the *intermediate* would only catch it after poppler or rsvg had already allocated it. |
 | Extraction | ✅ *(P5)* Every extractor is a `db/tool.rs` spawn: nice, no stdin, captured stderr, 60s wall clock for one page/frame/render, `60s + 6×duration` for the ones that decode a whole media (waveform, storyboard sheet). Missing binary → `Invalid` at plan time, so an absent tool costs zero spawns. |
+| Held connections | ✅ *(P6)* A cold build predicted past `plan::LONG_BUILD_SECS` gets queued and answered `202 Accepted` + `Retry-After`. The route's own timeout is 600s and the concurrency limit is 100, so a rebuild storm used to be able to hold every slot waiting on ffmpeg. |
+| Download tasks | ✅ *(P6, opt-in)* With `MEDIA_XACCEL`, a resolved file is handed to nginx's `sendfile()`; a slow client on a 2 GB video then costs an nginx connection instead of a Rust task streaming 64 KiB at a time. |
 
 Quota note: hard-linked versions record `size = 0` (correct — a hard link is
 not new bytes) while a cross-volume *copy* records its real size, which means
@@ -662,7 +673,7 @@ DBs or by editing the savefile. Old cached artifacts stay valid either way —
 the ½-floor serves legacy `1600_2` artifacts for new `2000_2` bounds instead
 of stampede-rebuilding.
 
-## Performance *(P3, as built)*
+## Performance *(P3–P6, as built)*
 
 1. **Weighted concurrency.** `conversion_service` ran up to `num_cpus`
    blocking tasks — but ffmpeg self-threads, so N videos ≈ N×cpus threads of
@@ -690,6 +701,16 @@ of stampede-rebuilding.
    artifacts; `no-cache` when we're standing in for one
    (`default_version_path` returns that flag). (`immutable` also kills
    revalidation requests on back/forward navigation.)
+6. **`sendfile()` instead of a streaming task** *(P6, opt-in)*: with
+   `MEDIA_XACCEL` set, item 3 stops being the hot path — nginx pushes the
+   bytes from the page cache and answers ranges itself. The `ReaderStream`
+   path stays, because it's what serves `type=auto` and what serves
+   everything on a box without the nginx side.
+7. **Fewer artifacts per media, for free** *(P6)*: the frontend's `srcset`
+   candidates and the chunk markdown embeds are now exactly the pre-warmed
+   keys and ladder values. A note with a picture in it used to queue three
+   off-ladder image builds and (for video) a whole extra vp9 encode; both
+   are now cache hits on something pre-warm already made.
 
 ## File types: extractor registry + capability check *(P5, as built)*
 
@@ -736,42 +757,114 @@ putting a quantized interval in the key. It could share a decode with the defaul
 transcode via `-filter_complex split`; a separate task is fine at our scale. The
 seek-bar hover UI is the P6 half.
 
-## Serving endgame *(P6, optional)*
+## Serving endgame *(P6, as built)*
 
-- **X-Accel-Redirect**: `media_get` resolves + authorizes, then returns
-  `X-Accel-Redirect` to an nginx-`internal` location; nginx `sendfile()`s
-  the bytes with native range handling — deletes the hand-rolled range code,
-  frees Rust tasks from babysitting long downloads.
-- **`type=auto`**: content-negotiate webp/avif via `Accept`.
-- **Probe → frontend**: dims/duration in views (real `srcset`, duration
-  badges, a smarter `Details.svelte`).
-- **Decode-source selection**: when downscaling rasters, decode dominates;
-  transcoding *from* an existing mid-size artifact (dims ≥ target, pixels ≤
-  source/4, no transforms in its key) is ~10× less decode on 50MP originals.
-  Deferred: with pre-warm, thumbnails are built once per media — the win is
-  real but rare, and generation-loss chains need guardrails.
-- **Remote cache node**: immutable content-hashed URLs make any dumb HTTP
-  cache — a cheap VPS running nginx `proxy_cache`, Bunny, … — a drop-in
-  "mini-PoP" for WAN viewers: config, not code. (Cloudflare's free-plan ToS
-  has historically restricted proxying video; use Bunny or your own node.
-  Same-box `proxy_cache` is pointless — the files are already local, X-Accel
-  + page cache is that story.)
-- **Long-build UX**: when a cold build's ETA is large (weight × duration
-  heuristic), answer `202 Accepted` + `Retry-After` instead of holding the
-  connection toward the 600s timeout. `Media.svelte` already has retry
-  logic and the `tasks` resource already broadcasts queue counts — the
-  pieces exist.
-- **Scrub previews**: seek-bar hover UI consuming the P5 storyboard sprites
-  (`?type=image/webp&sprite=160` — the artifact side is done; only an owner can
-  mint one, so the UI has to build it while the owner views, exactly like
-  crops).
-- **Waveform posters in the player**: audio elements could show the P5 waveform
-  the way `<video>` shows its poster; the gallery already does.
-- **Cover art instead of a waveform** when an audio file has an attached
-  picture: strictly nicer for music, and the artifact key doesn't change (still
-  `type=image/webp`). It needs a probe flag — cover art is deliberately skipped
-  when probing (else every mp3 "has video"), and trying `-map 0:v` first would
-  double the spawns for every file *without* art.
+The planner is untouched by this phase. Everything here is about the *edges* —
+who pushes the bytes, which format the client gets, what a cold build says while
+it runs, and what the frontend does with facts it has had all along.
+
+- **X-Accel-Redirect** ✅. `media_get` still does all the deciding — resolve,
+  plan, authorize, wait on a build — then names the file in an
+  `X-Accel-Redirect` header and returns an empty body; nginx `sendfile()`s it
+  with native range handling. Off unless `MEDIA_XACCEL` names the internal
+  location prefix (`/_media/`), because naming a location nginx doesn't declare
+  turns every download into a 404 and nothing in the binary can detect that.
+  - **Two internal locations**, `original/` and `cache/`
+    (`config/nginx/sites/media.internal`, aliases substituted by `nginx.sh` from
+    `MEDIA_DIR`/`MEDIA_CACHE_DIR`): originals and artifacts are two folders, and
+    putting them on two volumes is the supported storage tiering, so one alias
+    could never cover both.
+  - The **content-type sniff stays**. Artifacts are bare hashes and originals
+    bare proquints — no extensions — so nginx would type every file
+    `application/octet-stream`. nginx keeps an upstream `Content-Type` and
+    `Cache-Control` across the redirect (and replaces our `Content-Length: 0`
+    with the file's own), so those are still ours to decide.
+  - The hand-rolled range code **stays** as the un-offloaded path: it's what
+    serves `type=auto`, and what serves everything at all on a box without the
+    nginx side.
+- **`type=auto`** ✅ — the output format is the client's to choose, resolved in
+  `media_get` *before* anything is keyed on it, so the planner and the cache only
+  ever see a real mime type. `extract::negotiate_raster` honours `q` values and
+  most-specific-range-wins (`image/webp;q=0, image/*` means "any image but
+  webp"), and offers **only what we can encode**: browsers put `image/avif`
+  first, and offering it would turn a negotiation into a 400. Ties go to our own
+  order (webp → jpeg → png); a client that accepts none of them gets jpeg rather
+  than a 406, because a 406 for an `<img>` is a broken image with extra steps.
+  - Answers carry **`Vary: Accept`** — this is the one URL in the system whose
+    content isn't addressed by its own query.
+  - And therefore `type=auto` is **never offloaded to nginx**: nginx drops `Vary`
+    across an internal redirect (verified against 1.30) while keeping
+    `Content-Type` and `Cache-Control`. `auto` is thumbnails; sendfile buys
+    nothing there.
+- **Long-build UX** ✅ — `plan::build_eta` predicts a cold build's cost from the
+  probe (`STILL_SECS` for anything that decodes one still, `×0.5` of the duration
+  for a video encode, `×0.1` for a whole-media sample, `×0.01` for audio); past
+  `LONG_BUILD_SECS` (30) the `Queue` branch queues the task and answers
+  **`202 Accepted` + `Retry-After` + `Cache-Control: no-store`** instead of
+  holding the connection toward the route's 600s timeout. Pure and unit-tested,
+  because it decides one bit and being wrong by 2× changes nothing — being
+  *shaped* wrong (pricing a 2-hour transcode like a thumbnail) would.
+  - A remux isn't distinguished from a transcode: it still rewrites every byte
+    for faststart, and over-predicting only ever costs a round trip.
+  - The frontend can't read a status code off an `<img>`, so on `error` it
+    **HEADs the same URL** (`retry_after` in `utils/network`) and auto-retries on
+    a 202, bounded at 20 attempts. A poster of a two-hour film is still inline —
+    one keyframe seek — which is exactly why pre-warmed keys never see this path.
+- **Probe → frontend** ✅ — the probe was already on the wire (`meta.probe`); P6
+  is the UI finally reading it (`web/common/utils/media.js`, dependency-free and
+  unit-tested):
+  - **Kind-aware rendering**: `<video>` with its poster, `<audio>` with the
+    waveform behind it, `<object>` for a pdf (browsers render those natively —
+    which is why the service has no viewing default for one), `<img>` otherwise.
+    A *request* for an image is always an `<img>`, which is how posters, pages
+    and waveforms all land in the same grid. Before this, opening an mp3 or a pdf
+    in `Details.svelte` rendered a broken `<img>` with a retry button.
+  - **Real `srcset`**: `max=500_2` is an *area* bound, so the width an artifact
+    comes out at depends on the source's aspect — `fit_width` mirrors
+    `plan::target_dims` to get the `w` descriptors right. Candidates are
+    **only the pre-warmed sizes** (`IMAGE_LADDER = [500, 2000]`), so a retina
+    grid cell costs no extra build; and never with a transform in the query,
+    because other sizes of another frame is not what `srcset` means.
+  - **Duration badges** on posters (not next to a player's own controls), and
+    measured facts in `Details.svelte` — listing only what exists for the kind,
+    since a document has pages and no pixel size and a raw has neither.
+- **Scrub previews** ✅ — `Scrub.svelte` reads the P5 storyboard sheet. The
+  **sheet describes its own geometry** (`naturalWidth/10`), so the only thing the
+  UI has to agree with the executor about is the 10×10 grid; the interval mirrors
+  `plan::sprite_interval`. Loading the hidden `<img>` is what *builds* the sheet,
+  which is why it lives on the owner's detail view: minting a sprite is a
+  transform, and 202s are the normal answer for a cold one.
+- **Cover art instead of a waveform** ✅ — `Probe.has_cover` is recorded at probe
+  time (the disposition scan was already there; recording it costs nothing) and
+  `audio_poster` extracts `-map 0:v:0` when it's set, falling back to the drawn
+  waveform if that picture won't decode. The artifact key is unchanged — *which*
+  picture an `image/webp` of an mp3 is, is a property of the source, not of the
+  request — so the planner never learns about this. Legacy probes carry
+  `has_cover: false` and keep their waveform until something re-probes them.
+- **Remote cache node** — config, not code, and unchanged by this phase:
+  immutable content-hashed URLs make any dumb HTTP cache (a cheap VPS running
+  nginx `proxy_cache`, Bunny, …) a drop-in "mini-PoP" for WAN viewers. One
+  caveat P6 adds: a node in front must forward `Vary` for `type=auto` to be safe
+  there, or just not cache it. (Cloudflare's free-plan ToS has historically
+  restricted proxying video; use Bunny or your own node. Same-box `proxy_cache`
+  is pointless — the files are already local, X-Accel + the page cache is that
+  story.)
+- **Decode-source selection** — still deferred, deliberately. When downscaling
+  rasters, decode dominates, and transcoding *from* an existing mid-size artifact
+  (dims ≥ target, pixels ≤ source/4, no transforms in its key) is ~10× less
+  decode on 50MP originals. With pre-warm, thumbnails are built once per media —
+  the win is real but rare, and generation-loss chains need guardrails.
+
+Cohesiveness sweep that came with it: the chunk markdown embeds
+(`chunk/src/format.rs` **and** its `web/common/utils/formatting.js` mirror — same
+substitution, two languages) asked for keys the service doesn't pre-warm: an
+`?type=image/webp` poster with no `max`/`ss`, a `b_a=90k` video default that
+quantizes to `96k` instead of the stored `128k`, a `video/webm` source listed
+*first* (a vp9 encode of every embedded video, for browsers that all play h264),
+and `srcset` widths of `480/800/1200` that all quantize up — so each descriptor
+lied about the artifact the browser would get. All now name ladder values and the
+stored defaults verbatim, pinned by a test. `UserImg.svelte` had the same
+problem, plus a `srcset` missing the service prefix entirely.
 
 ## Deliberate non-goals (adaptations evaluated and rejected)
 
@@ -842,15 +935,24 @@ dismissed. What we skip, and what would change our mind:
    encodable-target checks in `build()`; storyboard sheets with a
    duration-derived interval and full-encode task weight; pdf/audio gallery
    pre-warm; unsatisfiable versions answer 400 instead of 500.
-6. **Endgame** — X-Accel, `type=auto`, probe-to-frontend, decode-source
-   selection, remote cache node, `202 + Retry-After` long-build UX, scrub
-   previews.
+6. ✅ **Endgame** — opt-in `X-Accel-Redirect` (`MEDIA_XACCEL` + two `internal`
+   nginx locations, aliases substituted at launch); `type=auto` content
+   negotiation over an encodable-only offer list, with `Vary: Accept` and an
+   explicit no-offload rule; `plan::build_eta` + `202 Accepted`/`Retry-After`
+   for long cold builds, with a HEAD re-probe + bounded auto-retry in
+   `Media.svelte`; probe-driven frontend (`web/common/utils/media.js`:
+   kind-aware elements, area-bound-correct `srcset` over pre-warmed sizes only,
+   duration badges, measured facts in `Details.svelte`); `Scrub.svelte` scrub
+   previews off the P5 sheets; `Probe.has_cover` + cover art in place of a
+   waveform; canonical media keys in the chunk markdown embeds (both copies).
+   *Not in it, still: decode-source selection.*
 
 Each phase ships green: `nu -c 'source scripts/source.nu; test media'`,
-workspace `check`, `cargo fmt --check`. Web is untouched apart from P4's
-one-line poster URL — P5 deliberately spends its poster pre-warm on the key the
-gallery *already* asks for, so pdfs, audio and heic start rendering with no
-frontend change at all. The real frontend work starts at P6.
+workspace `check`, `cargo fmt --check`. Web was untouched through P5 apart from
+P4's one-line poster URL — P5 deliberately spends its poster pre-warm on the key
+the gallery *already* asks for, so pdfs, audio and heic start rendering with no
+frontend change at all. P6 is where the frontend finally reads the probe
+(`yarn test` for the pure helpers, `yarn build` for the apps).
 
 ## Gotchas (hard-won, keep current)
 
@@ -997,3 +1099,41 @@ frontend change at all. The real frontend work starts at P6.
   changing that globally would touch auth/chunk/zarci. A "no converter for this
   file" 500 makes browsers, proxies and uptime monitors think the service is
   broken.
+- **nginx keeps `Content-Type` and `Cache-Control` across an X-Accel redirect
+  but drops `Vary`** *(P6, measured on 1.30)*. Known headers with nginx's
+  `redirect` flag unset are skipped, which is also why our `Content-Length: 0`
+  correctly becomes the file's real length. Consequence: `type=auto` — the only
+  response that depends on a request header — must not be offloaded.
+- **A cache filename is a bare hash, so nginx can't type it** *(P6)*. Keep the
+  64-byte sniff in `media_get` even on the X-Accel path: skipping it would serve
+  every artifact as `application/octet-stream`, and downloading-instead-of-showing
+  is a much worse bug than a stat's worth of work.
+- **Proquint ids contain `_`, not `-`** *(P6)*. The X-Accel URI builder validates
+  the filename before naming it, and an allowlist of `[A-Za-z0-9-]` silently
+  disabled the whole feature (it fell back to streaming, which is exactly why
+  that fallback is a `None` and not a panic).
+- **`type=auto` must never offer a format we can't encode** *(P6)*. Browsers put
+  `image/avif` first in `Accept`, and `raster_format` says no — negotiating to it
+  would answer 400 for a request that was trying to be helpful. `OFFERED` is
+  asserted against `raster_format` by a test for that reason.
+- **An `<img>` can't read a status code** *(P6)*, so a `202` looks exactly like a
+  404 to it. The retry path HEADs the same URL to find out which it was; that
+  HEAD re-queues the task, which is harmless because `queue` merges by reference.
+- **A storyboard sheet's own pixel size is the tile geometry** *(P6)* —
+  `naturalWidth / 10`. Deriving tile height from the source aspect instead would
+  mean re-deriving ffmpeg's `scale=160:-1` rounding in JavaScript, for the same
+  answer with two ways to be wrong.
+- **A `srcset` over an *area* bound needs the aspect ratio** *(P6)*. `max=500_2`
+  is 500² *pixels*, so a 2:1 image comes out 707 wide, not 500 — and a `w`
+  descriptor that lies makes the browser pick the wrong candidate on purpose.
+  That's the whole reason this lives where the probe is.
+- **`srcset` candidates have to be pre-warmed keys** *(P6)*. Offering the
+  intermediate ladder steps would quietly turn one build per upload into three,
+  which is the exact opposite of what pre-warming is for. `IMAGE_LADDER` is
+  `[500, 2000]` because those are the two keys `initial_versions` builds.
+- **The chunk markdown embeds exist twice** — `chunk/src/format.rs` and
+  `web/common/utils/formatting.js` (server render vs. editor preview). Any media
+  key in one belongs in the other, and both should name ladder values and stored
+  defaults verbatim: an off-ladder bound just quantizes up (so the `w` descriptor
+  lies), and an off-default codec/bitrate is a second full transcode of every
+  embedded video. Pinned by `embedded_media_uses_canonical_keys`.

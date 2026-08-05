@@ -7,3 +7,9 @@ DB_PATH=".tmp/media.db.json"
 
 SOCKET="0.0.0.0:4003"
 URL="http://localhost:4003"
+
+# Hand resolved files to nginx's sendfile() instead of streaming them from here.
+# Requires `config/nginx/sites/media.internal` to be included and its aliases
+# pointed at MEDIA_FOLDER/CACHE_FOLDER (run_nginx does that) — without it every
+# download is a 404, which is why it's opt-in. See docs/media-planner.md.
+#MEDIA_XACCEL="/_media/"

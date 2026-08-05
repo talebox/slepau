@@ -151,9 +151,13 @@
 				on_click(media);
 			}}
 		>
+			<!-- `sizes` is what makes the probe-derived srcset mean anything: without
+			     it the browser assumes 100vw and always picks the largest. Both
+			     candidates are pre-warmed keys, so a retina cell costs no extra build. -->
 			<Media
 				{media}
 				query="type=image/webp&max=500_2"
+				sizes="300px"
 				width="300"
 				height="300"
 			/>

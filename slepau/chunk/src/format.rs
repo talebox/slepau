@@ -25,29 +25,37 @@ pub fn value_transform(value: &str) -> String {
 				Regex::new(concat!(r"\(media/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
 				"(/media/media/$1)"
 			),
+			// Media keys here are *the media service's ladder values and defaults*,
+			// verbatim. Bounds are quantized up (`480x` → `500x`), so off-ladder numbers
+			// only ever made the `w` descriptors lie about the artifact the browser
+			// would get; and a codec/bitrate that isn't the stored default is a second
+			// full transcode of every embedded video. Keep this in step with
+			// `web/common/utils/formatting.js` and media's `default_version`.
 			(
 				Regex::new(concat!(r"\(image/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
 				r#"<img
 	style="display: block"
-	src="/media/media/$1?max=800x"
+	src="/media/media/$1?max=1000x"
 	srcset="
-		/media/media/$1?max=480x   480w,
-		/media/media/$1?max=800x   800w,
-		/media/media/$1?max=1200x 1200w,
-		/media/media/$1?max=x 1600w
+		/media/media/$1?max=500x   500w,
+		/media/media/$1?max=1000x 1000w,
+		/media/media/$1?max=2000x 2000w
 	"
 	sizes="(min-width:800px) 800px, 100vw"
 />"#
 			),
 			(
 				Regex::new(concat!(r"\(video/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
+				// The poster is the pre-warmed one (`ss=1`: frame 0 of real video is
+				// routinely black), and the single source is the pre-warmed default
+				// version. A webm alternative used to come first, which meant a vp9
+				// encode of every video for browsers that all play h264 anyway.
 				"\
-<video controls poster=\"/media/media/$1?type=image/webp\"> \
-<source src=\"/media/media/$1?type=video/webm\" type=\"video/webm\" /> \
-<source src=\"/media/media/$1?c_v=libx264&c_a=aac&b_v=2M&b_a=90k&type=video/mp4\" type=\"video/mp4\" /> \
+	<video controls poster=\"/media/media/$1?type=image/webp&max=1000_2&ss=1\"> \
+	<source src=\"/media/media/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\" type=\"video/mp4\" /> \
 	Your browser doesn't support HTML video. Click to download \
-	<a href=\"/media/media/$1?c_v=libx264&c_a=aac&b_v=2M&b_a=90k&type=video/mp4\">$1</a> instead. \
-</video>"
+	<a href=\"/media/media/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\">$1</a> instead. \
+	</video>"
 			),
 			(
 				Regex::new(concat!(r"\(chunks?/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
@@ -64,3 +72,42 @@ pub fn value_transform(value: &str) -> String {
 	value
 }
 pub fn value_to_html(value: &str) -> String { md_to_html(&value_transform(value)) }
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	/// Embedded media must ask for keys the media service *pre-warms*, or every
+	/// note with a picture in it queues conversions nobody asked for. Pinned here
+	/// because the same substitution exists twice — `web/common/utils/formatting.js`
+	/// renders the editor preview — and the two silently drifting is invisible
+	/// until a server is busy transcoding.
+	#[test]
+	fn embedded_media_uses_canonical_keys() {
+		let html = value_transform("(image/babab_babab_babab_babab)");
+		// Ladder values only: bounds quantize up, so `480x` would serve a 500px
+		// artifact while telling the browser it's 480 wide
+		for size in ["max=500x   500w", "max=1000x 1000w", "max=2000x 2000w"] {
+			assert!(html.contains(size), "{html}");
+		}
+		assert!(!html.contains("max=x"), "an unbounded entry isn't a width");
+
+		let html = value_transform("(video/babab_babab_babab_babab)");
+		// The pre-warmed poster, transform and all
+		assert!(html.contains("?type=image/webp&max=1000_2&ss=1"), "{html}");
+		// The stored default version, spelled as a codec *family*
+		assert!(
+			html.contains("?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"),
+			"{html}"
+		);
+		// One source: every browser with `<video>` plays h264, and a webm
+		// alternative is a second full transcode per video
+		assert_eq!(html.matches("<source").count(), 1, "{html}");
+
+		// Plain media links are untouched paths, not versions
+		assert_eq!(
+			value_transform("(media/babab_babab_babab_babab)"),
+			"(/media/media/babab_babab_babab_babab)"
+		);
+	}
+}

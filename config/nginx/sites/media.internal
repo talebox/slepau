@@ -1,0 +1,26 @@
+# X-Accel-Redirect targets for the media service (P6, see docs/media-planner.md)
+#
+# `media_get` still does all the deciding — resolve the version, plan, wait on a
+# build if needed — and then names one of these locations in an
+# `X-Accel-Redirect` header. nginx sendfile()s the bytes and handles Range
+# requests natively, so no Rust task babysits a long download.
+#
+# `internal` means neither of these is reachable from outside; only an upstream
+# redirect can enter them. Two of them, because originals and artifacts are two
+# folders — and putting them on two volumes (HDD originals, SSD cache) is the
+# supported storage tiering, so one alias could never cover both.
+#
+# Only used when the service sets MEDIA_XACCEL to the prefix below. Serving these
+# paths without that (or that without these) is a 404, which is exactly why it's
+# opt-in on both sides.
+# Originals are named by proquint and artifacts by hash — neither has an
+# extension, so the Content-Type comes from the upstream response (nginx keeps an
+# upstream Content-Type across the redirect and only guesses when there is none).
+location /_media/original/ {
+	internal;
+	alias /home/rubend/p/slepau/.tmp/media/;#MEDIA_DIR
+}
+location /_media/cache/ {
+	internal;
+	alias /home/rubend/p/slepau/.tmp/media_cache/;#MEDIA_CACHE_DIR
+}

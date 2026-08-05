@@ -82,6 +82,14 @@ pub struct Probe {
 	/// Page count, for documents
 	pub pages: Option<u32>,
 	pub has_audio: bool,
+	/// Is there an attached picture (cover art)?
+	///
+	/// Recorded, not acted on, at probe time: it lets the executor draw a music
+	/// file's own artwork instead of a waveform *without* a speculative
+	/// `-map 0:v` attempt on every audio file that has none. The artifact key is
+	/// unchanged either way — which picture an `image/webp` of an mp3 is, is a
+	/// property of the source, not of the request.
+	pub has_cover: bool,
 	pub kind: SourceKind,
 }
 impl Probe {
@@ -237,16 +245,20 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 	}
 	let ff: FfProbe = serde_json::from_slice(&out.stdout).ok()?;
 	let streams = ff.streams.unwrap_or_default();
-	// Attached pictures (cover art) are video streams too — skip them
-	let video = streams.iter().find(|s| {
+	let attached_pic = |s: &&FfStream| {
 		s.codec_type.as_deref() == Some("video")
 			&& s
 				.disposition
 				.as_ref()
 				.and_then(|d| d.attached_pic)
 				.unwrap_or(0)
-				== 0
-	});
+				!= 0
+	};
+	// Attached pictures (cover art) are video streams too — skip them here, and
+	// record their existence separately
+	let video = streams
+		.iter()
+		.find(|s| s.codec_type.as_deref() == Some("video") && !attached_pic(s));
 	let audio = streams
 		.iter()
 		.find(|s| s.codec_type.as_deref() == Some("audio"));
@@ -270,6 +282,7 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		b_a: bitrate(audio),
 		pages: None,
 		has_audio: audio.is_some(),
+		has_cover: streams.iter().any(|s| attached_pic(&s)),
 		kind,
 	})
 }
@@ -373,10 +386,63 @@ mod test {
 		assert_eq!(probe.c_v.as_deref(), Some("h264"));
 		assert_eq!(probe.c_a.as_deref(), Some("aac"));
 		assert!(probe.has_audio);
+		assert!(!probe.has_cover, "a real video stream isn't cover art");
 		assert!(probe.duration.unwrap() > 0.3);
 		assert_eq!(probe.fps, Some(10.0));
 
 		std::fs::remove_file(path).ok();
+	}
+
+	#[test]
+	fn cover_art_is_recorded_without_pretending_to_be_video() {
+		if std::process::Command::new("ffprobe")
+			.arg("-version")
+			.output()
+			.is_err()
+		{
+			return;
+		}
+		let art = temp_path("cover.png");
+		image::ImageBuffer::from_pixel(32, 32, image::Rgb([200u8, 30, 30]))
+			.save(&art)
+			.unwrap();
+		let path = temp_path("withcover.mp3");
+		let out = std::process::Command::new("ffmpeg")
+			.args(["-y", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1"])
+			.arg("-i")
+			.arg(&art)
+			.args([
+				"-map",
+				"0:a",
+				"-map",
+				"1:v",
+				"-c:v",
+				"mjpeg",
+				"-disposition:v",
+				"attached_pic",
+				"-id3v2_version",
+				"3",
+			])
+			.arg(&path)
+			.output()
+			.unwrap();
+		if !out.status.success() {
+			// Old ffmpeg builds without `-disposition` support: nothing to assert
+			std::fs::remove_file(&art).ok();
+			return;
+		}
+
+		let probe = probe_path(&path, "audio/mpeg", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Audio);
+		assert!(probe.has_cover, "an attached picture is cover art");
+		// ...and it still must not make the file look like a video: `c_v`/dims stay
+		// empty, or every mp3 would plan as one
+		assert_eq!(probe.c_v, None);
+		assert_eq!(probe.dims(), None);
+		assert!(probe.has_audio);
+
+		std::fs::remove_file(path).ok();
+		std::fs::remove_file(art).ok();
 	}
 
 	#[test]

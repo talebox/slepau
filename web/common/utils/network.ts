@@ -26,6 +26,23 @@ export const fetchJson = (input, init: any = {}) =>
 	})
 
 /**
+ * Asks a media URL whether a failure was really a "not yet".
+ *
+ * `<img>`/`<video>` only ever report "error", but media answers `202 Accepted` +
+ * `Retry-After` for a build it predicts will take a while (rather than holding
+ * the connection open for minutes). Resolves with seconds to wait, or
+ * `undefined` when the failure is real.
+ */
+export const retry_after = (url: string) =>
+	fetch(url, { method: "HEAD" })
+		.then((r) =>
+			r.status === 202
+				? Math.min(Math.max(Number(r.headers.get("retry-after")) || 5, 1), 60)
+				: undefined
+		)
+		.catch(() => undefined)
+
+/**
  * POSTs a body via XHR so upload progress can be reported.
  * Resolves with the parsed JSON body, rejects with an "error string".
  */

@@ -18,19 +18,23 @@ use common::{
 use futures::{future::join_all, join};
 use hyper::StatusCode;
 use log::info;
-use media::MEDIA_FOLDER;
+use media::{MEDIA_FOLDER, MEDIA_XACCEL};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
+	extract,
 	meta::{digest_to_quint, FileMeta},
-	probe,
+	plan, probe,
 	task::Task,
 	version::{Version, VersionPath, VersionReference},
 	DBStats, Media, MediaId, DB,
 };
+
+/// The header that hands a resolved file to nginx's `sendfile()`.
+const X_ACCEL_REDIRECT: &str = "x-accel-redirect";
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -44,13 +48,27 @@ pub async fn media_get(
 	Path(id): Path<MediaId>,
 	range: Option<TypedHeader<headers::Range>>,
 	ip: ClientIp,
+	request_headers: HeaderMap,
 	Query(query): Query<MediaQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	let path;
-	let version = query.version;
+	let mut version = query.version;
 	let wants_raw = query.raw.as_deref() == Some("true");
+
+	// `type=auto`: the format is the client's to choose, from what we can
+	// actually encode. Resolved *here*, before anything is keyed on it, so the
+	// planner and the cache only ever see a real mime type.
+	let negotiated = version._type.as_deref() == Some(extract::TYPE_AUTO);
+	if negotiated {
+		let accept = request_headers
+			.get(header::ACCEPT)
+			.and_then(|v| v.to_str().ok())
+			.unwrap_or_default();
+		version._type = Some(extract::negotiate_raster(accept).to_string());
+	}
+
 	let version_empty = version.is_empty();
 	// Is what we're about to serve the final answer for this URL, or a
 	// stand-in while a conversion runs? Decides the cache headers.
@@ -93,6 +111,14 @@ pub async fn media_get(
 						)
 							.into_response(),
 					);
+				}
+				// A cold build of a long video takes minutes. Holding the connection
+				// toward the route's 600s timeout risks spending all of it and *still*
+				// answering an error; queue the work and say when to come back instead.
+				let eta = db.read().unwrap().build_eta(id, &_ref.version);
+				if eta > plan::LONG_BUILD_SECS {
+					db.write().unwrap().queue((10, _ref).into());
+					return Err(building_response(eta));
 				}
 				let (sender, receiver) = tokio::sync::oneshot::channel();
 				let task = Task::from((10, _ref.clone(), sender));
@@ -149,6 +175,34 @@ pub async fn media_get(
 				"no-cache"
 			}),
 		);
+		// `type=auto` is the one query whose *answer* depends on a request header,
+		// so it's the one URL that isn't content-addressed by itself. Without this,
+		// a shared cache would hand a webp to a client that can't read one.
+		if negotiated {
+			headers.insert(header::VARY, HeaderValue::from_static("accept"));
+		}
+
+		// Hand the bytes to nginx when it's configured to take them: native
+		// `sendfile()` + range handling, and no Rust task babysitting a slow
+		// download. Deliberately after the sniff — cache filenames are bare
+		// hashes, so nginx would type every artifact `application/octet-stream`.
+		//
+		// Not for a negotiated response: nginx keeps `Content-Type` and
+		// `Cache-Control` across an internal redirect but *drops* `Vary` (verified
+		// against nginx 1.30), and a `Vary`-less negotiated response is a cache
+		// poisoning waiting to happen. `auto` is thumbnails; sendfile buys nothing
+		// there anyway.
+		let accel = accel_uri(&path)
+			.filter(|_| !negotiated)
+			// A URI we can't put in a header means we stream it, not that we fail
+			.and_then(|uri| HeaderValue::from_str(&uri).ok());
+		if let Some(uri) = accel {
+			headers.insert(X_ACCEL_REDIRECT, uri);
+			// Accept-Ranges/Content-Range are nginx's to set now; ours would
+			// describe a body we aren't sending
+			return Ok((StatusCode::OK, headers, Body::empty()).into_response());
+		}
+
 		headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
 		// 64 KiB reads instead of the 8 KiB default: video range requests are
@@ -227,6 +281,56 @@ pub async fn media_get(
 	} else {
 		Err((StatusCode::NO_CONTENT, "Error reading file?".to_string()).into_response())
 	}
+}
+
+/// The internal nginx URI for a resolved file, when `MEDIA_XACCEL` says to use
+/// one.
+///
+/// Two roots, because originals and artifacts are two folders — and splitting
+/// them across volumes (HDD originals, SSD cache) is the supported storage
+/// tiering, so one `alias` could never cover both. Everything that decides *what*
+/// to serve — planning, authorization, waiting on a build — still happens here;
+/// only the byte-pushing moves.
+fn accel_uri(path: &std::path::Path) -> Option<String> {
+	let prefix = MEDIA_XACCEL.as_ref()?;
+	// Proquint ids and blake3 quints (`movog_dadab_gukod_narup`), so no
+	// percent-encoding is needed — and a name that somehow isn't one falls back to
+	// streaming rather than building a URI we can't vouch for
+	let name = path.file_name()?.to_str()?;
+	if !name
+		.chars()
+		.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+	{
+		return None;
+	}
+	let root = if path.starts_with(MEDIA_FOLDER.as_str()) {
+		"original"
+	} else if path.starts_with(CACHE_FOLDER.as_str()) {
+		"cache"
+	} else {
+		return None;
+	};
+	Some(format!("{prefix}{root}/{name}"))
+}
+
+/// A build we predict will take a while: queued, with an honest "come back in N".
+///
+/// `202` and not `503`: the request is fine, the answer just isn't ready. The
+/// body is for humans; `<img>`/`<video>` see an empty-bodied non-200 and fire
+/// `error`, which is why the frontend re-probes the URL to find out *why*
+/// (`Media.svelte`).
+fn building_response(eta: f32) -> Response {
+	let secs = (eta.ceil().max(1.) as u64).min(300);
+	(
+		StatusCode::ACCEPTED,
+		[
+			(header::RETRY_AFTER, secs.to_string()),
+			// Never cache a "not yet" — the URL is about to mean something else
+			(header::CACHE_CONTROL, "no-store".to_string()),
+		],
+		format!("Building this version, about {secs}s. Retry then."),
+	)
+		.into_response()
 }
 
 /// An unsatisfiable version is a *request* error, not a server fault.

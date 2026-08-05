@@ -4,6 +4,7 @@
   import Media from "./Media.svelte"
   import { editing_id$, db, make_query, actions } from "./store"
   import { bytes_to_pretty } from "@utils/utils"
+  import { duration_pretty, kind_of, probe_of } from "@utils/media"
   import notifications from "../../common/stores/notifications"
   export let id = undefined
 
@@ -51,6 +52,31 @@
   $: {
     if (media && name_input) name_input.value = media.name ?? ""
   }
+
+  // What the server measured once, so this view can stop inferring it from a
+  // mime type. Only the facts that exist for this kind are listed — a document
+  // has pages and no pixel size, a raw has neither (there's no cheap way to
+  // measure one), and printing `null` for the rest would read like a bug.
+  const bits_pretty = (bits) =>
+    bits > 0 ? `${(bits / 1000).toFixed(0)}k` : undefined
+
+  $: probe = probe_of(media)
+  $: facts = probe
+    ? [
+        ["kind", kind_of(media)],
+        [
+          "size",
+          probe.width > 0 && probe.height > 0 && `${probe.width} × ${probe.height}`,
+        ],
+        ["duration", duration_pretty(probe.duration)],
+        ["pages", probe.pages],
+        ["fps", probe.fps && probe.fps.toFixed(2).replace(/\.00$/, "")],
+        ["video", probe.c_v],
+        ["audio", probe.c_a || (probe.has_audio ? "yes" : undefined)],
+        ["bitrate", bits_pretty(probe.b_v) ?? bits_pretty(probe.b_a)],
+        ["cover art", probe.has_cover ? "yes" : undefined],
+      ].filter(([, v]) => v !== undefined && v !== null && v !== false)
+    : []
 </script>
 
 <svelte:window
@@ -76,7 +102,10 @@
 
       <div class="original">
         <div style="position: relative;min-height:300px;">
-          <Media {media} />
+          <!-- Scrub previews only here: minting a storyboard sheet is a
+               transform, so it needs an account — the owner builds it by
+               watching, exactly like a crop. -->
+          <Media {media} scrub />
         </div>
         <div>
           <label>
@@ -99,6 +128,14 @@
             <button>Download</button>
           </a>
 
+          {#if facts.length}
+            <p class="facts">
+              {#each facts as [fact, value] (fact)}
+                <span><small>{fact}</small> <b>{value}</b></span>
+              {/each}
+            </p>
+          {/if}
+
           <details>
             <summary>
               <b>Meta</b>
@@ -112,6 +149,12 @@
               size: {media.meta.size}<br />
               type: {media.meta.type}<br />
             </code>
+            {#if !probe}
+              <small
+                >Not probed yet — legacy uploads are swept in the background, and
+                anything served from here heals at its first conversion.</small
+              >
+            {/if}
           </details>
           <details open>
             <summary>
@@ -169,6 +212,12 @@
             would on a normal query.
           </p>
           <p>
+            Try <code>type=auto</code> (your browser's <code>Accept</code> picks
+            the format), <code>max=800x</code>, <code>crop=800x600+10+20</code>,
+            <code>ss=50%</code>, <code>cut=10-20</code>, <code>page=2</code> or
+            <code>sprite=160</code>.
+          </p>
+          <p>
             For more details take a look at specs for <a
               href="https://url.spec.whatwg.org/">URL</a
             >
@@ -210,5 +259,14 @@
   .failed {
     color: #b93737;
     cursor: help;
+  }
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-block: 0.6em;
+  }
+  .facts small {
+    opacity: 0.7;
   }
 </style>

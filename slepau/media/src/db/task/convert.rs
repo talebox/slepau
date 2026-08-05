@@ -11,9 +11,9 @@ use media::MEDIA_FOLDER;
 use crate::db::{
 	meta::FileMeta,
 	plan::{self, Plan},
-	probe::{self, SourceKind},
+	probe::{self, Probe, SourceKind},
 	tool,
-	version::{Version, VersionReference},
+	version::{Ss, Version, VersionReference},
 	DB,
 };
 
@@ -60,7 +60,7 @@ pub fn do_convert(
 	}
 
 	let request: Version = (&_ref.version).into();
-	let plan = {
+	let mut plan = {
 		let db = db.read().unwrap();
 		match db.get(_ref.id) {
 			Some(m) => {
@@ -72,24 +72,25 @@ pub fn do_convert(
 		}
 	};
 
+	// The artifact we were told to reference vanished (a cache wipe mid-flight).
+	// Re-plan against *no* index at all: that re-enters `build()`, so the version
+	// we produce is exactly the fully-specified one the planner would have
+	// produced — anything else and the key would lie about its contents.
+	if let Plan::ServeExisting(key) = &plan {
+		if !VersionReference::from((_ref.id, key.clone()))
+			.path_out()
+			.exists()
+		{
+			plan = plan::plan(&meta, &request, &Default::default());
+		}
+	}
+
 	match plan {
 		Plan::Invalid(e) => Err((_ref, e)),
 		Plan::ServeOriginal => link_or_copy(&path_in, &path_part, &path_out, _ref),
 		Plan::ServeExisting(key) => {
 			let src = VersionReference::from((_ref.id, key)).path_out();
-			if src.exists() {
-				link_or_copy(&src, &path_part, &path_out, _ref)
-			} else {
-				transcode(
-					&meta,
-					&plan::normalize(&meta, &request),
-					&path_in,
-					&path_part,
-					&path_out,
-					_ref,
-					threads,
-				)
-			}
+			link_or_copy(&src, &path_part, &path_out, _ref)
 		},
 		Plan::Remux(v) => remux(&meta, &v, &path_in, &path_part, &path_out, _ref),
 		Plan::Transcode(v) => {
@@ -145,10 +146,12 @@ fn remux(
 		.unwrap_or("mp4");
 	let muxer = ffmpeg_format(container);
 	let mut command = ffmpeg();
-	command
-		.arg("-i")
-		.arg(path_in)
-		.args(["-c", "copy", "-f", muxer]);
+	command.arg("-i").arg(path_in).args(["-c", "copy"]);
+	// Explicit silence during a remux is just a dropped stream
+	if v.c_a.as_deref() == Some("none") {
+		command.arg("-an");
+	}
+	command.args(["-f", muxer]);
 	faststart(&mut command, muxer);
 	command.arg(path_part);
 	run_ffmpeg(command, path_part, &_ref, tool::remux(duration(meta)))?;
@@ -226,6 +229,12 @@ fn transcode_raster(
 		}
 	}
 
+	// Orientation bake → crop → resize → encode. Probe dims are display-space,
+	// so by this point the crop rectangle means what the requester meant.
+	if let Some(c) = &v.crop {
+		img = img.crop_imm(c.x, c.y, c.w, c.h);
+	}
+
 	if let Some(max) = &v.max {
 		let (tw, th) = plan::target_dims(img.width(), img.height(), max);
 		if (tw, th) != (img.width(), img.height()) {
@@ -249,6 +258,53 @@ fn transcode_raster(
 	finish(path_part, path_out, _ref, false)
 }
 
+/// Where to seek to before decoding: the frame a thumbnail wants, or the start
+/// of a trim. Resolving `ss=50%` here is also what heals the percent form for
+/// probe-less legacy media.
+fn seek_ms(v: &Version, probe: Option<&Probe>, targets_image: bool) -> Option<u64> {
+	if targets_image {
+		match v.ss? {
+			Ss::Ms(ms) => Some(ms),
+			Ss::Percent(p) => probe
+				.and_then(|p| p.duration)
+				.map(|d| (d * 1000.) as u64 * p as u64 / 100),
+		}
+	} else {
+		v.cut.map(|c| c.start).filter(|s| *s > 0)
+	}
+}
+
+fn secs(ms: u64) -> String { format!("{}.{:03}", ms / 1000, ms % 1000) }
+
+/// One filter graph, ordered `fps → crop → scale`: drop frames before doing
+/// per-frame work — identical output, strictly less CPU.
+///
+/// Scale dims are computed here in Rust rather than with ffmpeg's
+/// `force_original_aspect_ratio`, and that's a design point: the planner must be
+/// able to predict an artifact's exact dims to reason about reuse, so the
+/// dimension math lives in exactly one place both sides share.
+fn video_filters(v: &Version, probe: Option<&Probe>) -> Option<String> {
+	let mut parts: Vec<String> = Vec::new();
+	if let Some(fps) = v.fps {
+		parts.push(format!("fps={fps}"));
+	}
+	if let Some(c) = &v.crop {
+		parts.push(format!("crop={}:{}:{}:{}", c.w, c.h, c.x, c.y));
+	}
+	// When a crop is present, scale from the *cropped* dims
+	let dims = v
+		.crop
+		.map(|c| (c.w, c.h))
+		.or_else(|| probe.and_then(|p| p.dims()));
+	if let (Some(max), Some((w, h))) = (&v.max, dims) {
+		let (tw, th) = plan::even(plan::target_dims(w, h, max));
+		if (tw, th) != (w, h) {
+			parts.push(format!("scale={tw}:{th}"));
+		}
+	}
+	(!parts.is_empty()).then(|| parts.join(","))
+}
+
 fn transcode_video(
 	meta: &FileMeta,
 	v: &Version,
@@ -259,6 +315,7 @@ fn transcode_video(
 	threads: usize,
 ) -> Converted {
 	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
+	let probe = meta.probe.as_ref();
 
 	info!(
 		"In {}, out {}",
@@ -267,25 +324,22 @@ fn transcode_video(
 	);
 
 	let mut command = ffmpeg();
+	// `-ss` *before* `-i` with a re-encode = keyframe-seek then decode forward:
+	// fast *and* frame-accurate.
+	if let Some(ms) = seek_ms(v, probe, targets_image) {
+		command.args(["-ss", &secs(ms)]);
+	}
 	command.arg("-i").arg(path_in);
 	command.args(["-threads", &threads.to_string()]);
 
+	let filters = video_filters(v, probe);
+	if let Some(filters) = &filters {
+		command.args(["-vf", filters]);
+	}
+
 	if targets_image {
-		// Export first frame as an image
+		// Export a single frame as an image — one pass, scaling included
 		command.args(["-frames:v", "1"]);
-
-		// Scale in the same pass when the source dims are known
-		let scaled = match (&v.max, meta.probe.as_ref().and_then(|p| p.dims())) {
-			(Some(max), Some((w, h))) => {
-				let (tw, th) = plan::even(plan::target_dims(w, h, max));
-				if (tw, th) != (w, h) {
-					command.args(["-vf", &format!("scale={tw}:{th}")]);
-				}
-				true
-			},
-			_ => false,
-		};
-
 		command.args(["-f", "image2"]);
 		command.args([
 			"-c:v",
@@ -297,8 +351,9 @@ fn transcode_video(
 		command.arg(path_part);
 		run_ffmpeg(command, path_part, &_ref, tool::THUMBNAIL)?;
 
-		// Probe-less legacy fallback: shrink the grabbed frame after the fact
-		if !scaled {
+		// Probe-less legacy fallback: without source dims there was nothing to
+		// scale to, so shrink the grabbed frame after the fact
+		if filters.is_none() {
 			if let (Some(_type), Some(max)) = (v._type.clone(), v.max.clone()) {
 				let format = ImageFormat::from_mime_type(_type.clone()).ok_or_else(|| {
 					(
@@ -316,18 +371,27 @@ fn transcode_video(
 			}
 		}
 	} else {
-		if let Some(c_v) = &v.c_v {
-			command.args(["-c:v", c_v.as_str()]);
-			preset(&mut command, c_v);
+		if let Some(len) = cut_len(v) {
+			command.args(["-t", &secs(len)]);
 		}
-		if let Some(c_a) = &v.c_a {
-			command.args(["-c:a", c_a.as_str()]);
+		if let Some(c_v) = &v.c_v {
+			// Keys name codec families; picking the encoder is the executor's job
+			let encoder = plan::encoder_for(c_v);
+			command.args(["-c:v", encoder]);
+			preset(&mut command, encoder);
+		}
+		if v.c_a.as_deref() == Some("none") {
+			command.arg("-an");
+		} else {
+			if let Some(c_a) = &v.c_a {
+				command.args(["-c:a", plan::encoder_for(c_a)]);
+			}
+			if let Some(b_a) = &v.b_a {
+				command.args(["-b:a", b_a.as_str()]);
+			}
 		}
 		if let Some(b_v) = &v.b_v {
 			command.args(["-b:v", b_v.as_str()]);
-		}
-		if let Some(b_a) = &v.b_a {
-			command.args(["-b:a", b_a.as_str()]);
 		}
 		let container = v
 			._type
@@ -344,6 +408,14 @@ fn transcode_video(
 	finish(path_part, path_out, _ref, false)
 }
 
+/// The `-t` value for a trim. Always a duration, never an end timestamp:
+/// input seeking (`-ss` before `-i`) rebases timestamps, so `-to` would
+/// silently mean something else.
+fn cut_len(v: &Version) -> Option<u64> {
+	let cut = v.cut?;
+	cut.end.map(|end| end.saturating_sub(cut.start))
+}
+
 fn transcode_audio(
 	meta: &FileMeta,
 	v: &Version,
@@ -354,12 +426,18 @@ fn transcode_audio(
 	threads: usize,
 ) -> Converted {
 	let mut command = ffmpeg();
+	if let Some(start) = v.cut.map(|c| c.start).filter(|s| *s > 0) {
+		command.args(["-ss", &secs(start)]);
+	}
 	command
 		.arg("-i")
 		.arg(path_in)
 		.args(["-threads", &threads.to_string()])
 		.arg("-vn")
-		.args(["-c:a", v.c_a.as_deref().unwrap_or("aac")]);
+		.args(["-c:a", plan::encoder_for(v.c_a.as_deref().unwrap_or("aac"))]);
+	if let Some(len) = cut_len(v) {
+		command.args(["-t", &secs(len)]);
+	}
 	if let Some(b_a) = &v.b_a {
 		command.args(["-b:a", b_a.as_str()]);
 	}
@@ -479,4 +557,120 @@ fn finish(
 		meta_out.size = 0;
 	}
 	Ok((_ref, meta_out, path_out.to_path_buf()))
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use crate::db::{
+		probe::SourceKind,
+		version::{Crop, Cut, VersionString},
+	};
+
+	fn version(s: &str) -> Version { VersionString::from(s).to_version().unwrap() }
+
+	fn video_probe() -> Probe {
+		Probe {
+			width: Some(1920),
+			height: Some(1080),
+			duration: Some(30.0),
+			c_v: Some("h264".into()),
+			c_a: Some("aac".into()),
+			fps: Some(30.0),
+			has_audio: true,
+			kind: SourceKind::Video,
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn filters_run_fps_then_crop_then_scale() {
+		let probe = video_probe();
+		// Dropping frames before per-frame work is identical output for
+		// strictly less CPU
+		let v = version("fps=15&crop=1000x500+10+20&max=500x500");
+		assert_eq!(
+			video_filters(&v, Some(&probe)).as_deref(),
+			// The scale is computed from the *cropped* dims, and floored to even
+			Some("fps=15,crop=1000:500:10:20,scale=500:250")
+		);
+		// Nothing to do is no filter graph at all
+		assert_eq!(video_filters(&Version::default(), Some(&probe)), None);
+		// A bound the source already satisfies produces no scale
+		assert_eq!(video_filters(&version("max=4000x4000"), Some(&probe)), None);
+		// Without a probe there are no dims to scale from
+		assert_eq!(video_filters(&version("max=500x500"), None), None);
+	}
+
+	#[test]
+	fn seeks_resolve_percentages_and_trims() {
+		let probe = video_probe();
+		// A thumbnail seeks to its frame
+		assert_eq!(
+			seek_ms(&version("ss=1&type=image/webp"), Some(&probe), true),
+			Some(1000)
+		);
+		// The percent form heals here for probe-less legacy media
+		assert_eq!(
+			seek_ms(&version("ss=50%&type=image/webp"), Some(&probe), true),
+			Some(15_000)
+		);
+		assert_eq!(seek_ms(&version("ss=50%"), None, true), None);
+		// A video output seeks to the start of its trim, if it has one
+		assert_eq!(
+			seek_ms(&version("cut=2-10"), Some(&probe), false),
+			Some(2000)
+		);
+		assert_eq!(seek_ms(&version("cut=-10"), Some(&probe), false), None);
+		assert_eq!(seek_ms(&Version::default(), Some(&probe), false), None);
+	}
+
+	#[test]
+	fn trims_are_durations_not_end_stamps() {
+		// `-ss` before `-i` rebases timestamps, so ffmpeg needs `-t`, and `-t`
+		// is a length
+		assert_eq!(
+			cut_len(&Version {
+				cut: Some(Cut {
+					start: 2000,
+					end: Some(10_000)
+				}),
+				..Default::default()
+			}),
+			Some(8000)
+		);
+		// "to the end" has no length to give
+		assert_eq!(
+			cut_len(&Version {
+				cut: Some(Cut {
+					start: 2000,
+					end: None
+				}),
+				..Default::default()
+			}),
+			None
+		);
+		assert_eq!(cut_len(&Version::default()), None);
+		assert_eq!(secs(1500), "1.500");
+	}
+
+	#[test]
+	fn crop_scales_from_the_cropped_frame() {
+		let probe = video_probe();
+		let v = Version {
+			crop: Some(Crop {
+				w: 800,
+				h: 800,
+				x: 0,
+				y: 0,
+			}),
+			max: Some(crate::db::version::Max::Area(250 * 250)),
+			..Default::default()
+		};
+		// 250_2 of an 800x800 crop, not of the 1920x1080 source
+		assert_eq!(
+			video_filters(&v, Some(&probe)).as_deref(),
+			Some("crop=800:800:0:0,scale=250:250")
+		);
+	}
 }

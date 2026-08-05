@@ -55,6 +55,8 @@ pub struct Probe {
 	/// Bits per second
 	pub b_v: Option<u64>,
 	pub b_a: Option<u64>,
+	/// Average frame rate, parsed from ffprobe's `"30000/1001"` form
+	pub fps: Option<f32>,
 	pub has_audio: bool,
 	pub kind: SourceKind,
 }
@@ -104,6 +106,15 @@ fn is_svg(path: &Path) -> bool {
 	String::from_utf8_lossy(&buf[..n]).contains("<svg")
 }
 
+/// ffprobe reports frame rates as rationals (`"30000/1001"`), and `"0/0"` for
+/// streams that don't have one.
+fn parse_rate(s: &str) -> Option<f32> {
+	let (num, den) = s.split_once('/').unwrap_or((s, "1"));
+	let num: f32 = num.parse().ok()?;
+	let den: f32 = den.parse().ok()?;
+	(den > 0. && num > 0.).then(|| num / den)
+}
+
 fn probe_raster(path: &Path, exif: Option<&Exif>) -> Option<Probe> {
 	let (mut width, mut height) = image::image_dimensions(path).ok()?;
 	// EXIF orientation 5-8 swaps width/height in display space
@@ -139,6 +150,7 @@ struct FfStream {
 	width: Option<u32>,
 	height: Option<u32>,
 	bit_rate: Option<String>,
+	avg_frame_rate: Option<String>,
 	disposition: Option<FfDisposition>,
 }
 #[derive(Deserialize)]
@@ -188,6 +200,9 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 			.and_then(|b| b.parse::<u64>().ok())
 	};
 	Some(Probe {
+		fps: video
+			.and_then(|v| v.avg_frame_rate.as_deref())
+			.and_then(parse_rate),
 		width: video.and_then(|v| v.width),
 		height: video.and_then(|v| v.height),
 		duration: ff
@@ -303,7 +318,21 @@ mod test {
 		assert_eq!(probe.c_a.as_deref(), Some("aac"));
 		assert!(probe.has_audio);
 		assert!(probe.duration.unwrap() > 0.3);
+		assert_eq!(probe.fps, Some(10.0));
 
 		std::fs::remove_file(path).ok();
+	}
+
+	#[test]
+	fn frame_rates_are_rationals() {
+		assert_eq!(parse_rate("30"), Some(30.0));
+		assert_eq!(
+			parse_rate("30000/1001").map(|f| (f * 100.).round()),
+			Some(2997.)
+		);
+		// Streams without a rate report 0/0 — not a rate of zero, no rate at all
+		assert_eq!(parse_rate("0/0"), None);
+		assert_eq!(parse_rate("25/0"), None);
+		assert_eq!(parse_rate("banana"), None);
 	}
 }

@@ -24,6 +24,9 @@ pub mod convert;
 pub struct TaskCriteria(String);
 impl TaskCriteria {
 	pub fn matches(&self, media: &Media) -> bool { media.meta._type.starts_with(&self.0) }
+	/// How specific this criteria is. `audio` and `audio/mpeg` both match an
+	/// mp3, and picking the winner by hash order would be a coin flip.
+	pub fn specificity(&self) -> usize { self.0.len() }
 }
 
 fn is_false(b: &bool) -> bool { !(*b) }
@@ -213,23 +216,26 @@ pub async fn conversion_service(
 
 							// let meta: FileMeta = (&data).into();
 							// tokio::fs::write(out_path.clone(), data).await.unwrap();
+							let mut stale = Vec::new();
 							{
-								let m = db.read().unwrap().get(task._ref.id);
-								if let Some(m) = m {
-									let mut m = m.write().unwrap();
+								let db = db.read().unwrap();
+								if let Some(m) = db.get(task._ref.id) {
 									// Only modify time/meta on versioninfo
-									let mut info = m.versions.get(&task._ref.version).cloned().unwrap_or_default();
+									let mut info = m.read().unwrap().versions.get(&task._ref.version).cloned().unwrap_or_default();
 									info.time = time.as_secs_f32();
 									info.meta = meta.unwrap_or_default();
 									info.error = err.clone().map(|v| format!("{v:?}"));
 
-									m.versions.insert(task._ref.version, info);
+									// Insertion is where the per-media cap is enforced, so an
+									// evicted artifact's file comes back here to be deleted
+									stale.extend(db.record_version(task._ref.id, task._ref.version.clone(), info));
 								}else {
 									// Remove the file, most likely the entry was deleted.
-									if let Some(out_path) = out_path {
-										tokio::fs::remove_file(out_path).await.ok();
-									}
+									stale.extend(out_path);
 								}
+							}
+							for path in stale {
+								tokio::fs::remove_file(path).await.ok();
 							}
 							// Notify
 							for callback in task.callbacks {

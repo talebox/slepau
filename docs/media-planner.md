@@ -7,13 +7,14 @@ retuned defaults, and a path to many more source file types.
 
 Status:
 
-- **Phases 1–3 implemented** (probe, planner, executor rewrite, atomic
-  writes, retuned image/video defaults, pre-warm; bounded external tools,
-  weighted concurrency, decode limits, boot self-healing, honest cache
-  headers).
-- **Phase 4 designed here, not implemented** (transforms + quantization +
-  eviction).
+- **Phases 1–4 implemented** (probe, planner, executor rewrite, atomic
+  writes, retuned defaults, pre-warm; bounded external tools, weighted
+  concurrency, decode limits, boot self-healing, honest cache headers;
+  transforms, quantization, per-media cap + eviction, family-canonical
+  codec keys, transform gating).
 - Phases 5–6 sketched (extractor registry, serving endgame).
+
+Sections tagged *(P4)* below are **as built** unless they say otherwise.
 
 ## Design principles
 
@@ -101,13 +102,16 @@ pub struct Probe {
     duration: Option<f32>,                   // seconds, from ffprobe format
     c_v: Option<String>, c_a: Option<String>,// ffprobe codec names ("h264")
     b_v: Option<u64>, b_a: Option<u64>,      // bits/second, per stream
+    fps: Option<f32>,   // parsed from avg_frame_rate "30000/1001" (P4)
     has_audio: bool,
     kind: SourceKind,   // Raster | Vector | Video | Audio | Document | Unknown
-    // P4 additions:
-    fps: Option<f32>,   // parsed from avg_frame_rate "30000/1001"
     // P5: pages: Option<u32>
 }
 ```
+
+`avg_frame_rate` is a rational, and `"0/0"` means *no rate*, not zero —
+`parse_rate` returns `None` for a zero numerator or denominator, so a cover-art
+stream can't donate a bogus frame rate.
 
 - **Display-space dims**: EXIF orientation (5–8 swaps w/h) is resolved once
   at probe time; every downstream comparison — max-tightening, crop
@@ -130,7 +134,7 @@ pub struct Probe {
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
 
-## Pillar 2 — The planner *(as built, P4 rules marked)*
+## Pillar 2 — The planner *(as built through P4)*
 
 `db/plan.rs`, pure, no IO:
 
@@ -145,6 +149,10 @@ pub enum Plan {
 
 pub fn plan(meta, request, versions) -> Plan   // normalize → search → build
 ```
+
+`normalize` returns `Result<Version, DbError>` *(P4)*: transform clamping is the
+one normalization step that can find a request unsatisfiable (a crop outside the
+frame, a cut past the end), and `plan` turns that straight into `Invalid`.
 
 (No `Link` variant: linking is an *executor* discovery — at build time a
 fresh probe may reveal the transcode is a no-op, and the executor hard-links
@@ -164,7 +172,10 @@ An ordered pipeline; order matters and is part of the contract:
    family comparison, so migration is lazy)*; `c_v/c_a=copy` → dropped
    ("whatever the source has" is always satisfied — exception: kept
    alongside `cut`, see copy-cut); *(P4)* bitrates reparsed and reformatted
-   to one canonical SI string (`2000k` ≡ `2M`).
+   to one canonical SI string (`2000k` ≡ `2M`; note `1_500_000` canonicalizes
+   to `1500k`, not `1.5M` — `format_bitrate` prefers the exact integer form).
+   Runs *before* the probe check, so probe-less legacy media get canonical
+   keys too.
 2. **Type equality** — `type` equal to the source's mime → dropped.
 3. **Kind gate** — strip fields meaningless for the source kind (table
    below). Prevents junk constraints from forking the key space.
@@ -178,7 +189,8 @@ An ordered pipeline; order matters and is part of the contract:
      Probe-less media keep the `%` form (can't resolve it) — heals at
      convert time; a known canonicality leak, accepted (see Gotchas).
 5. **Quantize** *(P4)* — snap bounds up to ladders (next section). Runs
-   *before* tightening so tightening's output is final.
+   *before* tightening so tightening's output is final. Also runs on the
+   probe-less path — quantization needs no measurements.
 6. **Tighten against the (cropped) source** — drop what reality already
    satisfies:
    - `max` ≥ source dims → dropped; when `crop` is present, tighten against
@@ -203,7 +215,12 @@ Per-kind gate (step 3):
 | Video → video | `type`, `max` *(P4 — previously stripped)*, codecs, bitrates, `crop`, `cut`, `fps`, `c_a=none` | `ss` |
 | Video → image (thumbnail) | `type`, `max`, `crop`, `ss` | codecs, bitrates, `cut`, `fps` |
 | Audio | `type`, `c_a`, `b_a`, `cut` *(P4)* | video fields, `max`, `crop`, `ss`, `fps` |
-| Document / Unknown | — (P5 gives Document `page`, `max`, `type`) | everything |
+| Document / Unknown | `type` only (P5 gives Document `page`, `max`) | everything else |
+
+`type` survives the Document/Unknown row so `build()` can say *why* a request is
+impossible (`"No extractor for 'application/pdf' yet."`) instead of silently
+serving the original for `type=image/webp`. Constraints that *do* get stripped
+collapse to `ServeOriginal`, which is the right answer for them.
 
 The probe-less legacy path applies the same table keyed on mime alone and
 skips clamping; convert-time re-planning fixes any resulting mistake (at
@@ -224,8 +241,10 @@ Ladders (round **up** to the next value; step 5 of normalize):
   thumbs is cheap). Above 4000 → left as-is: tightening almost always
   drops it against the source, and >4k artifacts are rare enough that
   per-value keys are fine.
-- **Bitrates**: `{64k, 96k, 128k, 192k, 256k, 384k, 512k, 768k, 1M, 1.5M,
-  2M, 3M, 4M, 6M, 8M, 12M, 16M}`.
+- **Bitrates**: `{64k, 96k, 128k, 192k, 256k, 384k, 512k, 768k, 1M, 1500k,
+  2M, 3M, 4M, 6M, 8M, 12M, 16M}`. An unparseable bitrate string passes
+  through untouched rather than being dropped — dropping it would silently
+  *unbound* the request instead of failing visibly at encode time.
 - **fps**: `{5, 10, 15, 24, 30, 60}`.
 
 Why these dimension anchors: the frontend's real queries are `500_2`
@@ -260,12 +279,23 @@ why they're policy-gated instead (see "Bounded resources").
      than a silent cache-poisoning bug *(P4)*;
    - type equal (unconstrained = the source's type);
    - dims within `max`, bitrates within bounds, codec families equal;
-   - `fps`: artifact key requested the same cap, or its measured fps ≤ cap
-     *(P4)*;
+   - `fps` *(P4)*: the bound is the request's cap, or the *source's* rate when
+     unconstrained; the artifact's rate is its measured fps, falling back to
+     the cap in its key. Must be ≤ the bound and **strictly more than half**
+     of it — fps ladder steps are ~1.5–2× apart, so "more than half" admits
+     exactly one step of slack (a 15fps artifact answers `fps=24`, but not an
+     unconstrained request on a 30fps source);
    - **substitution floor**: artifact pixels ≥ ½ of the bound's pixels.
+     `max` unconstrained means the bound is the source's own pixel count, so
+     a thumbnail can't answer a full-size request.
 3. Neither → **build** (`Remux` when only the container differs and the
    codec pair is legal in the target container; else `Transcode` with
    container/codec defaults filled in so the key is fully specified).
+
+*(P4)* "Only the container differs" now also requires **no `max`, no `fps` and
+no transform**: those all change actual frames, which a stream copy cannot do.
+For the same reason a `c_v=copy` request carrying `max`/`fps`/`crop` is
+`Invalid` — there's no filter graph to hang them off.
 
 The floor, and why ½ (changed from the implemented ¼ in P4): `max` is an
 upper bound, so a 21px avatar *technically* satisfies an 800px request — the
@@ -290,7 +320,14 @@ encodes). 2Mbps spread over 4k is visible starvation; 1080p-class at the
 same bits is sharp. This lives in `build()`, not normalize, deliberately:
 it only applies when a transcode is *already* happening — a 4k source
 whose bitrate passes the ceiling still collapses to `ServeOriginal`
-untouched — and an explicit `max` in the request always wins.
+untouched — and an explicit `max` in the request always wins. The paired
+bound is itself tightened against the source, so a 1080p source under a 2M
+ceiling gets no `max` in its key at all.
+
+One consequence worth knowing: a `max` the source *already satisfies* is not a
+constraint (normalize drops it in step 6), so it doesn't outrank the pairing.
+`b_v=2M&max=4000_2` on a 3840×2160 source still lands at the 2000 size class —
+the request asked for "no more than 4k", which the source was already inside.
 
 ### Error lifecycle
 
@@ -310,7 +347,7 @@ untouched — and an explicit `max` in the request always wins.
 ### Properties pinned by tests
 
 - **Idempotent**: `normalize(normalize(x)) == normalize(x)` — including
-  quantization and transforms.
+  quantization and transforms, and on the probe-less path.
 - **Canonical & finite**: equivalent requests produce one key; the entire
   quality-constraint space per media is enumerable (ladder × ladder × codec
   families × types).
@@ -319,8 +356,10 @@ untouched — and an explicit `max` in the request always wins.
 - **Transform-exact**: artifacts differing in any transform field never
   substitute for each other (one test per field, plus the tuple test).
 - **Total**: every request maps to exactly one plan.
+- **Round-trip**: every field survives `Version → VersionString → Version`
+  unchanged, so a key always describes its artifact exactly.
 
-## Pillar 3 — The executor *(as built through P3, P4 deltas marked)*
+## Pillar 3 — The executor *(as built through P4)*
 
 `do_convert` re-probes, writes the probe back if the DB lacked it, re-plans
 against fresh metadata, then executes:
@@ -329,16 +368,17 @@ against fresh metadata, then executes:
   volume: zero bytes, immune to deletion-order problems), copy as cross-fs
   fallback. Linked versions record `meta.size = 0` so user quota (original +
   versions) doesn't double-count. If a `ServeExisting` source file
-  vanished, *(P4)* re-enter `build()` rather than transcoding the bare
-  normalized version — executor and planner must produce identical fully-
-  specified versions or the artifact's key lies about its contents.
+  vanished, *(P4)* re-plan against an **empty** version index — which
+  re-enters `build()` by construction, so executor and planner produce
+  byte-identical fully-specified versions. Anything else and the artifact's
+  key would lie about its contents.
 - **Remux** → `ffmpeg -y -nostdin -i in -c copy -f <muxer>
   [-movflags +faststart] out.part`.
   *(P4)* `c_a=none` adds `-an` — and remux legality must then ignore the
   source's *audio* codec entirely (a vp9+aac source → webm with `c_a=none`
   is a legal remux; requiring aac-in-webm compatibility for a stream being
   deleted would force a pointless transcode).
-- **Transcode** → one ffmpeg pass, one filter graph *(P4 shape)*:
+- **Transcode** → one ffmpeg pass, one filter graph *(P4, as built)*:
 
   ```
   ffmpeg -y -nostdin  [-ss {ss|cut.start}]  -i in  -threads {weight}
@@ -371,7 +411,9 @@ against fresh metadata, then executes:
     intentional — it drops data streams (`tmcd`, GoPro `gpmd`) that would
     abort mp4 muxing under `-map 0`.
   - Fast presets (`veryfast` / svt-av1 `8`): background conversions optimize
-    server responsiveness, not archival compression.
+    server responsiveness, not archival compression. The preset is chosen
+    from the *encoder* name, after family → encoder mapping.
+  - Audio-only sources get the same `-ss`/`-t` treatment for `cut` *(P4)*.
 - **Atomicity**: everything writes `name.part`, then renames. A crash never
   leaves a servable-looking corpse; boot reaps `.part` leftovers; ffmpeg
   failures delete their partial before recording the error.
@@ -381,9 +423,10 @@ against fresh metadata, then executes:
   clients must fetch everything. Costs one rewrite pass per remux/transcode
   — seconds, once, cached forever. This is the cheap 90% of what HLS
   chunking would buy us (see non-goals).
-- **Encoder selection is an executor decision** *(P4 keys, P5 hardware)*:
-  version keys name codec *families* (`c_v=h264`); the executor maps family
-  → best available encoder. A boot-time capability probe (one
+- **Encoder selection is an executor decision** *(P4 keys + `encoder_for`,
+  P5 hardware)*: version keys name codec *families* (`c_v=h264`);
+  `plan::encoder_for` maps family → encoder (`h264` → `libx264`, `copy` and
+  unknown names pass through). A boot-time capability probe (one
   `ffmpeg -init_hw_device` attempt per API) unlocks
   `h264_vaapi`/`h264_qsv`/`h264_nvenc` when the box has them; fallback is
   `libx264`. Same artifact contract, several× the encode throughput — the
@@ -392,24 +435,37 @@ against fresh metadata, then executes:
   viewing copies (and exactly the wrong one for archival — originals are
   never touched anyway).
 
-## Transforms *(P4)*
+## Transforms *(P4, as built)*
 
 Grammar (all optional `Version` fields; serde `deny_unknown_fields` keeps
-the grammar closed):
+the grammar closed). Every field serializes to and parses from a *string*,
+because both paths into a `Version` — query strings and version keys — are
+string-valued:
 
 | Param | Example | Class | Internal repr |
 |---|---|---|---|
 | `crop` | `crop=800x600+10+20` (WxH+X+Y) | transform | `Crop{w,h,x,y}: u32` |
-| `cut` | `cut=1.5-30`, `cut=-30`, `cut=10-` (seconds) | transform | ms as `u64` (floats would forfeit `Eq`/`Hash`, which `Version` derives) |
+| `cut` | `cut=1.5-30`, `cut=-30`, `cut=10-` (seconds) | transform | `Cut{start: u64, end: Option<u64>}`, ms (floats would forfeit `Eq`/`Hash`, which `Version` derives); `end: None` is "to the end" |
 | `ss` | `ss=5`, `ss=50%` | transform | `Ss::Ms(u64) \| Ss::Percent(u8)` |
 | `fps` | `fps=24` | **bound** | `u32` |
 | `c_a=none` | silence | format equality | literal string, no new field |
 | `page` | `page=2` | transform | P5, documents |
 | `sprite` | `sprite=160` (tile width) | transform | P5, scrub-preview grid; interval derived from duration |
 
-No frontend work: `store.js` query helpers are generic
+Almost no frontend work: `store.js` query helpers are generic
 `encodeURIComponent` passthroughs (`+` and `%` in values survive), and
-`Details.svelte` already exposes a free-form query box.
+`Details.svelte` already exposes a free-form query box. A hand-typed URL is
+forgiven too: a bare `+` in a query string decodes to a space, so `Crop`
+accepts spaces as offset separators.
+
+The one exception is `Media.svelte`'s poster URL, which had to gain `&ss=1` to
+match the pre-warmed key — a poster the frontend doesn't ask for is a poster
+nobody sees, and a mismatched key means two frame grabs per video. Transform
+equality is exact by design; that cuts both ways.
+
+`Version::transform()` is the single comparison point, and it *destructures*
+`Version` to build its tuple — so adding a field is a compile error until it has
+been classified as a transform or a bound. `is_empty()` does the same.
 
 Key interactions, each decided deliberately:
 
@@ -422,18 +478,23 @@ Key interactions, each decided deliberately:
   with `max` stripped) remain valid artifacts; new requests just produce
   new keys once. One-time, lazy, no migration step.
 - **Copy-cut** (`cut=…&c_v=copy`): `-ss/-t -c copy` — near-free trimming of
-  long videos, but snapped to keyframes (start can be off by a GOP, seconds).
-  Plain `cut` therefore stays a frame-accurate transcode, and the cheap
-  variant must be *asked for*, because "fast but 4 seconds early" is only
-  acceptable when it's not a surprise. Implementation wart to accept:
-  `c_v=copy` (normally normalized away) survives in the key when `cut` is
-  present, and such artifacts are only reused via exact key match — the
-  family-comparison in `find_satisfying` doesn't understand `copy`, which is
-  fine.
+  long videos, but snapped to keyframes (start can be off by a GOP — asking
+  ffmpeg for a 3s copy-cut of the smoke-test clip yields 3.1s, which is the
+  whole caveat in one number). Plain `cut` therefore stays a frame-accurate
+  transcode, and the
+  cheap variant must be *asked for*, because "fast but 4 seconds early" is
+  only acceptable when it's not a surprise. `build()` propagates it to the
+  audio side (`c_a=copy`): re-encoding the audio of a stream-copy trim would
+  defeat the point. Implementation wart to accept: `c_v=copy` (normally
+  normalized away) survives in the key when `cut` is present, and such
+  artifacts are only reused via exact key match — `find_satisfying` refuses
+  them outright, because family comparison can't reason about `copy`.
 - **Poster default becomes `ss=1`** — frame 0 of real-world video is
-  routinely black.
+  routinely black. `ss=0` normalizes away (it's what a plain frame grab does
+  anyway), and `ss` is clamped to `duration − 100ms` because seeking onto the
+  very last frame is a coin flip.
 
-## Bounded resources *(P3–P4)*
+## Bounded resources *(P3–P4, as built)*
 
 The serving endpoint is public (`media_get` does no ownership check — media
 URLs are shareable by design) and it queues compute. That's an unmetered
@@ -441,9 +502,9 @@ public API for CPU and disk unless bounded deliberately:
 
 | Surface | Bound |
 |---|---|
-| Quality request space | *(P4)* Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
-| Transform request space | *(P4)* Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 otherwise). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. |
-| Versions per media | *(P4)* Hard cap (64) as backstop. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never the default/initial keys or the just-inserted one; delete its cache file. |
+| Quality request space | ✅ *(P4)* Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
+| Transform request space | ✅ *(P4)* Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 on the `Queue` branch of `media_get`). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. Exempt: versions the media's *own* policy wants (`DB::wants` → `protected_keys`), because the `ss=1` poster is a transform we requested, and 403-ing an anonymous viewer who merely arrived before the pre-warm finished is worse than making them wait. |
+| Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. |
 | `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
 | Image decode | ✅ `image::Limits` on every decode (1 GiB alloc, 32k per side; `convert::load_limited`) + source ceiling (>250MP raster → `Invalid` at *plan* time — rejected in the pure layer, not deep in a worker). The ceiling is checked where the plan would *build*, after the artifact search, so serving the original or an already-built version still costs no decode. A 60000×60000 PNG bomb was a process-OOM for every route in the binary. |
 | External tools | ✅ `db/tool.rs`: every spawn gets `nice -n 10` (rebuild storms must not starve the web server), stdin `/dev/null` + ffmpeg `-nostdin` (never block on a tty), stdout/stderr captured, and a **wall-clock kill** — `60s + 6×duration` capped at 1h for transcodes, `60s + duration` for remuxes (a faststart rewrite of a multi-GB camera file still moves real bytes), 60s for thumbnails, 15s for ffprobe. Generous multiples — the point is "never wedged forever", not tight SLAs. Poll `try_wait` + kill; no new dependency. |
@@ -462,11 +523,13 @@ single volume. Hence the cap above.
 | `image` | `type=image/webp&max=2000_2` | Bare `/media/{id}` is a *viewing* link (the gallery passes its own query). 2000 is the ladder value at "full-screen viewing"; small/webp uploads collapse to original. (Was 1600_2 in phase 2 — 1600 quantizes to 2000 anyway; store the canonical.) |
 | `video` | `type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k` | Matches what phones upload: h264/aac-mp4 collapses to original; iPhone MOV remuxes; ProRes/VP9 transcode under a ceiling. The `b_v=2M` ceiling tightens away on a 1.5Mbps phone clip but bites a 50Mbps camera file — one default that is simultaneously a passthrough and a compressor, decided per-file by data. Bitrate–resolution pairing completes it: bitrate-forced transcodes of 4k sources land at 1080p-class instead of starving 4k at 2M. (`c_v=h264` is the P4 family-canonical form; the phase-2 stored `libx264` normalizes to it.) SVT-AV1 remains available on request; as a *default* it's the priciest encode for the worst hw-decode support. |
 | `audio` *(P4)* | `c_a=aac&b_a=256k` | flac/wav/ogg get web-safe versions (Safari can't do ogg); aac ≤256k collapses to original. 256k not 128k: re-encoding a 256k m4a down to 192k is quality loss + CPU for marginal bytes — audio is small, don't chase it. |
-| `audio/mpeg` *(P4)* | `""` (serve original) | mp3 plays everywhere; mp3→aac is a lossy→lossy transcode with zero compatibility gain. Requires the lookup fix below. |
+| `audio/mpeg` *(P4)* | `""` (serve original) | mp3 plays everywhere; mp3→aac is a lossy→lossy transcode with zero compatibility gain. Depends on the lookup fix below. |
 
-**Lookup fix required**: `default_version` matching uses `HashMap` +
-`find_map` — with both `audio` and `audio/mpeg` present the winner is
-nondeterministic. Pick the **longest matching criteria** (most specific).
+**Lookup fix** ✅ *(P4)*: `default_version` matching used `HashMap` +
+`find_map` — with both `audio` and `audio/mpeg` present the winner was
+nondeterministic. It now picks the **longest matching criteria**
+(`TaskCriteria::specificity`). `initial_versions` needs no such fix: it unions
+every matching entry rather than choosing one.
 
 Pre-warm (`initial_versions`) mirrors the defaults so the first viewer never
 eats the full original: image default; video poster
@@ -623,12 +686,16 @@ dismissed. What we skip, and what would change our mind:
    cache headers (`immutable` for artifacts, `no-cache` for
    fallback-while-building); real size recorded when `link_or_copy` had to
    copy.
-4. **Transforms + finite space** — `crop`/`cut`/`ss`/`fps`/`c_a=none`; video
-   `max` kept; quantization ladders (max/bitrate/fps); floor ¼ → ½;
-   transform tuple + tests; remux relaxations (`-an`, copy-cut); public
-   transform gating; per-media cap + eviction; family-canonical codec keys
-   (`libx264` → `h264`); bitrate–resolution pairing in `build()`; defaults
-   `2000_2` + `ss=1` poster + audio entries + longest-criteria match.
+4. ✅ **Transforms + finite space** — `crop`/`cut`/`ss`/`fps`/`c_a=none` with
+   probe `fps`; video `max` kept; quantization ladders (max/bitrate/fps) and
+   canonical bitrate spelling; floor ¼ → ½ plus an fps floor; transform tuple
+   (destructured, so new fields are a compile error) + tests; one filter graph
+   `fps→crop→scale` with `-ss`/`-t`; remux relaxations (`-an`, copy-cut);
+   public transform gating; per-media cap + eviction (`record_version`);
+   family-canonical codec keys (`libx264` → `h264`) with `encoder_for` in the
+   executor; bitrate–resolution pairing in `build()`; defaults `2000_2` +
+   `ss=1` poster + audio entries + longest-criteria match; `ServeExisting`
+   re-plans through `build()` when its file vanished.
 5. **Extractor registry** — Document + Audio-waveform first, then Vector,
    Raw/Heic; capability flags; hardware-encoder probe + family→encoder
    selection (pull-forward friendly — only depends on P4's family keys);
@@ -638,7 +705,8 @@ dismissed. What we skip, and what would change our mind:
    previews.
 
 Each phase ships green: `nu -c 'source scripts/source.nu; test media'`,
-workspace `check`, `cargo fmt --check`; web untouched until P6.
+workspace `check`, `cargo fmt --check`. Web is untouched apart from P4's
+one-line poster URL; the real frontend work starts at P6.
 
 ## Gotchas (hard-won, keep current)
 
@@ -649,6 +717,9 @@ workspace `check`, `cargo fmt --check`; web untouched until P6.
   seeking; `-to` produces silently wrong durations.
 - **Bitrates**: requests say `2M`/`128k` (SI, 1000-based — ffmpeg treats
   `k/M` as SI; `Ki/Mi` as 1024), ffprobe says `2000000`. Compare parsed.
+  Keys store the canonical *integer* form, so 1.5Mbps is `1500k`, never
+  `1.5M` — the ladder constant has to agree or quantization stops being
+  idempotent.
 - **Encoder vs codec names**: requests may carry either (`libx264`,
   `h264`), ffprobe reports codec names — always compare via
   `codec_family()`. Keys canonicalize to the *family* name (P4; phase 2
@@ -664,7 +735,18 @@ workspace `check`, `cargo fmt --check`; web untouched until P6.
   `target_dims`, and crop w/h floored to even for video.
 - **`ss=50%` leaks canonicality**: resolved via duration when probed,
   kept as `%` when not; the same frame can exist under two keys for legacy
-  media. Accepted; heals for all post-probe media.
+  media. Accepted; heals for all post-probe media (the executor resolves the
+  percentage again in `seek_ms`, so the *output* is right either way).
+- **A no-op bound is not a bound.** Normalize drops constraints the source
+  already satisfies *before* `build()` runs, so an oversized explicit `max`
+  doesn't outrank bitrate–resolution pairing. Reads as a surprise, is
+  actually the whole point of normalizing first.
+- **`+` in a URL query is a space.** `crop=800x600+10+20` only survives
+  intact when percent-encoded; `Crop::from_str` therefore treats spaces as
+  offset separators. Don't "clean that up".
+- **fps has its own floor, stricter than the pixel floor.** ½ on pixels means
+  one dimension ladder step (4× pixels); ½ on fps would mean *two* fps steps.
+  The fps check is strictly-greater-than-half for that reason.
 - **`Version` derives `Eq`/`Hash`** — no floats in it, ever. `Cut`/`Ss`
   store milliseconds as integers; `Probe` may hold floats (only
   `PartialEq`).
@@ -712,3 +794,9 @@ workspace `check`, `cargo fmt --check`; web untouched until P6.
   and `no-cache` when it's standing in for a version still being built.
 - **A local named `plan` doesn't shadow the `plan::` module path** —
   namespaces differ; it's valid and it's in the code. Read carefully.
+- **Eviction runs under `db.read()` + `media.write()`**, the same lock order
+  as `version_path`/`resolve_key`. Any new writer has to keep that order;
+  std locks aren't reentrant and the reverse order would deadlock on boot.
+- **`record_version` returns a path, it doesn't delete.** The task loop is
+  async and the DB lock is sync — handing the file back is what keeps the
+  `remove_file` outside the guard.

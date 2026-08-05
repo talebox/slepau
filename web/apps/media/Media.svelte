@@ -37,11 +37,14 @@
 </script>
 
 {#key retry_n}
+	<!-- The poster's ss=1 (frame 0 of real video is routinely black) has to match
+	     the pre-warmed key in the media DB's initial_versions, or the first
+	     viewer waits on a second frame grab. -->
 	{#if is_video}
 		<video
 			controls
 			preload="none"
-			poster="/media/media/{media.id}?type=image/webp&max=1000_2"
+			poster="/media/media/{media.id}?type=image/webp&max=1000_2&ss=1"
 			title={media?.name ?? ""}
 			{...rest}
 		>

@@ -13,11 +13,11 @@ use media::{MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	plan::{self, Plan},
+	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
-	Media, MediaId, MediaStats, DB,
+	Media, MediaId, MediaStats, VersionInfo, DB,
 };
 
 impl DB {
@@ -89,13 +89,14 @@ impl DB {
 			let default_version;
 			{
 				let media = media.read().unwrap();
-				default_version = self.default_version.iter().find_map(|(criteria, version)| {
-					if criteria.matches(&media) {
-						Some(version.to_owned())
-					} else {
-						None
-					}
-				})
+				// Most specific criteria wins: with both `audio` and `audio/mpeg`
+				// present, a `find_map` over the HashMap would pick nondeterministically
+				default_version = self
+					.default_version
+					.iter()
+					.filter(|(criteria, _)| criteria.matches(&media))
+					.max_by_key(|(criteria, _)| criteria.specificity())
+					.map(|(_, version)| version.to_owned());
 			}
 			// Check if there's any default version for this media
 			if let Some(default_version) = default_version {
@@ -246,6 +247,85 @@ impl DB {
 			None => false,
 		}
 	}
+	/// The version keys this media's defaults resolve to.
+	///
+	/// These are what every viewer lands on, so they're exempt from eviction:
+	/// evicting one just means rebuilding it on the next page load, forever.
+	/// Resolved through the planner rather than compared as raw strings, because
+	/// a stored default (`c_v=h264&…`) and the key it actually builds (fully
+	/// specified) aren't the same string.
+	fn protected_keys(&self, media: &Media) -> HashSet<VersionString> {
+		self
+			.default_version
+			.iter()
+			.filter(|(criteria, _)| criteria.matches(media))
+			.map(|(_, version)| version.to_owned())
+			.chain(
+				self
+					.initial_versions
+					.iter()
+					.filter(|(criteria, _)| criteria.matches(media))
+					.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone())),
+			)
+			.filter_map(|raw| {
+				let request = raw.to_version().ok()?;
+				match plan::plan(&media.meta, &request, &media.versions) {
+					Plan::ServeExisting(key) => Some(key),
+					Plan::Remux(v) | Plan::Transcode(v) => Some((&v).into()),
+					Plan::ServeOriginal | Plan::Invalid(_) => None,
+				}
+			})
+			.collect()
+	}
+
+	/// Does this media's own policy (defaults + pre-warm) want this version?
+	///
+	/// Used to exempt policy-driven keys from the transform gate: the video
+	/// poster is `ss=1`, i.e. a transform, but it's *our* request, not the
+	/// caller's — an anonymous viewer arriving before the pre-warm finished
+	/// should wait for it, not get a 403.
+	pub fn wants(&self, id: MediaId, key: &VersionString) -> bool {
+		self
+			.get(id)
+			.map(|media| {
+				let media = media.read().unwrap();
+				self.protected_keys(&media).contains(key)
+			})
+			.unwrap_or(false)
+	}
+
+	/// Records a finished conversion, evicting the least useful artifact when the
+	/// per-media cap is hit.
+	///
+	/// The cap is a backstop for the one request space that *can't* be quantized:
+	/// transforms. Least useful means lowest hit `count`, tie broken by largest
+	/// file (frees the most disk); never a default and never the entry we just
+	/// inserted. Returns the evicted artifact's cache file, for the caller to
+	/// delete off the runtime.
+	pub fn record_version(
+		&self,
+		id: MediaId,
+		key: VersionString,
+		info: VersionInfo,
+	) -> Option<PathBuf> {
+		let media = self.get(id)?;
+		let mut media = media.write().unwrap();
+		media.versions.insert(key.clone(), info);
+		if media.versions.len() <= VERSIONS_CAP {
+			return None;
+		}
+		let protected = self.protected_keys(&media);
+		let victim = media
+			.versions
+			.iter()
+			.filter(|(k, _)| **k != key && !protected.contains(*k))
+			.min_by_key(|(_, info)| (info.count, std::cmp::Reverse(info.meta.size)))
+			.map(|(k, _)| k.clone())?;
+		info!("Evicting version {victim} of {id}, {} kept.", VERSIONS_CAP);
+		media.versions.remove(&victim);
+		Some(VersionReference::from((id, victim)).path_out())
+	}
+
 	/// Removes `user`'s ownership of media `id`.
 	///
 	/// Returns `Ok(Some(media))` when no owners remain and the media was fully removed
@@ -760,7 +840,7 @@ mod test {
 	/// a lock still held by the tick, media would deadlock on load.
 	#[test]
 	fn tick_resolves_built_artifacts() {
-		let key = VersionString::from("max=1600_2&type=image/webp");
+		let key = VersionString::from("max=2000_2&type=image/webp");
 		let _ref = VersionReference::from((4u64.into(), key));
 		let path = _ref.path_out();
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -831,6 +911,154 @@ mod test {
 		});
 		heal(&mut media);
 		assert!(media.meta.probe.is_some());
+	}
+
+	#[test]
+	fn longest_criteria_wins_for_defaults() {
+		let mut db = DB::default();
+		let mut add = |id: u64, mime: &str| {
+			let mut meta = FileMeta::from(&vec![id as u8]);
+			meta._type = mime.into();
+			db.add(
+				Media {
+					id: id.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id
+		};
+		let mp3 = add(20, "audio/mpeg");
+		let flac = add(21, "audio/flac");
+
+		// Both `audio` and `audio/mpeg` match an mp3; the specific one wins, and
+		// it says "serve the original" — mp3→aac is lossy→lossy for zero gain
+		let (path, is_final) = db.default_version_path(mp3);
+		assert_eq!(path, VersionReference::to_path_in(mp3));
+		assert!(is_final, "an mp3 *is* its own default, nothing is building");
+		assert_eq!(db.tasks_len(), 0, "and nothing was queued");
+
+		// flac only matches `audio`, so it gets a web-safe version built
+		let (path, is_final) = db.default_version_path(flac);
+		assert_eq!(path, VersionReference::to_path_in(flac));
+		assert!(!is_final, "the original is standing in while aac builds");
+		assert_eq!(db.tasks_len(), 1);
+	}
+
+	/// The transform gate would otherwise 403 anonymous viewers on the video
+	/// poster (`ss=1` is a transform) whenever they arrive before the pre-warm
+	/// finished — which is worse than making them wait.
+	#[test]
+	fn policy_versions_are_exempt_from_the_transform_gate() {
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![40u8]);
+		meta._type = "video/mp4".into();
+		let id = db
+			.add(
+				Media {
+					id: 40u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+
+		assert!(db.wants(id, &VersionString::from("max=1000_2&ss=1&type=image/webp")));
+		// An arbitrary crop is the caller's idea, not ours
+		assert!(!db.wants(id, &VersionString::from("crop=10x10+0+0&type=image/webp")));
+		assert!(!db.wants(2u64.into(), &VersionString::default()));
+	}
+
+	#[test]
+	fn versions_are_capped_and_the_least_used_is_evicted() {
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![30u8]);
+		meta._type = "image/png".into();
+		meta.probe = Some(crate::db::probe::Probe {
+			width: Some(4000),
+			height: Some(4000),
+			kind: SourceKind::Raster,
+			..Default::default()
+		});
+		let id = db
+			.add(
+				Media {
+					id: 30u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+
+		// The default this media pre-warms is protected from eviction
+		let protected = VersionString::from("max=2000_2&type=image/webp");
+		// Every entry is a distinct crop, i.e. the one request space that can't
+		// be quantized — which is what the cap is a backstop for
+		let crop = |i: usize| VersionString::from(&format!("crop=100x100+{i}+0")[..]);
+
+		let entry = |count: usize, size: u64| {
+			let mut info = VersionInfo::default();
+			info.count = count;
+			info.meta.size = size;
+			info
+		};
+		let versions = |db: &DB| {
+			db.get(id)
+				.unwrap()
+				.read()
+				.unwrap()
+				.versions
+				.keys()
+				.cloned()
+				.collect::<HashSet<_>>()
+		};
+
+		// Fill to exactly the cap: the default plus cap-1 crops. crop(0) and
+		// crop(1) tie for least-used; the rest are busier.
+		assert!(db
+			.record_version(id, protected.clone(), entry(1, 9))
+			.is_none());
+		for i in 0..VERSIONS_CAP - 1 {
+			let info = match i {
+				0 => entry(10, 10),
+				1 => entry(10, 1_000_000),
+				_ => entry(10 + i, 10),
+			};
+			assert!(
+				db.record_version(id, crop(i), info).is_none(),
+				"nothing is evicted below the cap"
+			);
+		}
+		assert_eq!(versions(&db).len(), VERSIONS_CAP);
+
+		// One past the cap: the tie is broken by freeing the most disk. The
+		// default has the lowest count of all but is exempt — evicting it just
+		// means rebuilding it on the next page load, forever.
+		assert_eq!(
+			db.record_version(id, crop(999), entry(0, 10)),
+			Some(VersionReference::from((id, crop(1))).path_out())
+		);
+		let kept = versions(&db);
+		assert_eq!(kept.len(), VERSIONS_CAP, "the cap holds");
+		assert!(kept.contains(&protected), "defaults are never evicted");
+		assert!(kept.contains(&crop(0)), "smaller of the tie survives");
+		assert!(!kept.contains(&crop(1)));
+		assert!(kept.contains(&crop(999)), "nor is the fresh entry");
+
+		// The freshest entry is exempt, but only until the *next* insert
+		assert_eq!(
+			db.record_version(id, crop(1000), entry(50, 10)),
+			Some(VersionReference::from((id, crop(999))).path_out())
+		);
 	}
 
 	#[test]

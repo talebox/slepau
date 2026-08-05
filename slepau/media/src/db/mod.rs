@@ -132,18 +132,28 @@ impl Default for DB {
 			// when the source already qualifies (e.g. a phone's h264/aac mp4
 			// collapses to the original, a mov only remuxes).
 			initial_versions: serde_json::from_value(json!({
-				"image": [{"version": "type=image/webp&max=1600_2"}],
+				"image": [{"version": "type=image/webp&max=2000_2"}],
 				"video": [
-					{"version": "type=image/webp&max=1000_2"},
-					{"version": "type=video/mp4&c_v=libx264&c_a=aac&b_v=2M&b_a=128k"}
+					// ss=1: frame 0 of real-world video is routinely black
+					{"version": "type=image/webp&max=1000_2&ss=1"},
+					{"version": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"}
 				]
 			}))
 			.unwrap(),
 			// Picked to match what people actually upload, so the common case
-			// collapses to ServeOriginal/Remux instead of transcoding.
+			// collapses to ServeOriginal/Remux instead of transcoding. Keys name
+			// codec *families* (`h264`, not `libx264`) — the executor picks the
+			// encoder.
 			default_version: serde_json::from_value(json!({
-				"video": "type=video/mp4&c_v=libx264&c_a=aac&b_v=2M&b_a=128k",
-				"image": "type=image/webp&max=1600_2"
+				"video": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k",
+				"image": "type=image/webp&max=2000_2",
+				// flac/wav/ogg get a web-safe version; aac ≤256k collapses to the
+				// original. 256k and not 128k because re-encoding a 256k m4a down is
+				// quality loss plus CPU for marginal bytes — audio is small.
+				"audio": "c_a=aac&b_a=256k",
+				// mp3 plays everywhere; mp3→aac is lossy→lossy for zero gain.
+				// Relies on longest-criteria matching to beat the "audio" entry.
+				"audio/mpeg": ""
 			}))
 			.unwrap(),
 			media: Default::default(),

@@ -76,6 +76,24 @@ pub async fn media_get(
 			VersionPath::Ready(_path) => path = _path,
 			VersionPath::Failed(e) => return Err(e.into_response()),
 			VersionPath::Queue(_ref) => {
+				// Quality constraints are quantized, so the reachable artifact space
+				// per media is finite and the public may trigger those builds.
+				// Transforms can't be quantized (`crop=…+10+20` and `+11+20` are
+				// legitimately different content), so *creating* one needs an account.
+				// Serving an already-built one stays public — share links keep working,
+				// because the owner built the artifact by previewing it. Versions our
+				// own policy pre-warms (the `ss=1` poster) are exempt: that's our
+				// request, not the caller's.
+				let ours = db.read().unwrap().wants(id, &_ref.version);
+				if user_claims.user == "public" && version.has_transform() && !ours {
+					return Err(
+						(
+							StatusCode::FORBIDDEN,
+							"Building a cropped/trimmed version requires an account.",
+						)
+							.into_response(),
+					);
+				}
 				let (sender, receiver) = tokio::sync::oneshot::channel();
 				let task = Task::from((10, _ref.clone(), sender));
 				db.write().unwrap().queue(task);

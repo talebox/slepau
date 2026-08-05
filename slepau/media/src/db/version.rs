@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Display, path::PathBuf};
+use std::{collections::HashMap, fmt::Display, path::PathBuf, str::FromStr};
 
 use common::utils::{DbError, CACHE_FOLDER};
 use media::MEDIA_FOLDER;
@@ -6,6 +6,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{meta::hash_stable, MediaId};
+
+/// Every path into a `Version` is string-valued — query strings and version
+/// keys — so its fields serialize as the strings they arrive as.
+macro_rules! serde_as_str {
+	($t:ty) => {
+		impl Serialize for $t {
+			fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+				self.to_string().serialize(s)
+			}
+		}
+		impl<'de> Deserialize<'de> for $t {
+			fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+				String::deserialize(d)?
+					.parse()
+					.map_err(serde::de::Error::custom)
+			}
+		}
+	};
+}
 
 impl<'de> Deserialize<'de> for Max {
 	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -65,6 +84,183 @@ pub enum Max {
 	Area(usize),
 }
 
+/// Milliseconds as the shortest seconds string that parses back exactly.
+fn fmt_secs(ms: u64) -> String {
+	if ms % 1000 == 0 {
+		return (ms / 1000).to_string();
+	}
+	format!(
+		"{}.{}",
+		ms / 1000,
+		format!("{:03}", ms % 1000).trim_end_matches('0')
+	)
+}
+/// Seconds (possibly fractional) to milliseconds. Rejects anything that isn't a
+/// finite, non-negative number.
+fn parse_secs(s: &str) -> Result<u64, String> {
+	let secs: f64 = s
+		.parse()
+		.map_err(|_| format!("'{s}' isn't a number of seconds."))?;
+	if !secs.is_finite() || secs < 0.0 {
+		return Err(format!("'{s}' isn't a positive number of seconds."));
+	}
+	Ok((secs * 1000.).round() as u64)
+}
+
+/// A crop rectangle in source (display-space) pixels: `crop=800x600+10+20`.
+///
+/// A *transform*: it changes the identity of the content, so an uncropped
+/// artifact never satisfies a crop request, no matter its quality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Crop {
+	pub w: u32,
+	pub h: u32,
+	pub x: u32,
+	pub y: u32,
+}
+impl Display for Crop {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "{}x{}+{}+{}", self.w, self.h, self.x, self.y)
+	}
+}
+impl FromStr for Crop {
+	type Err = String;
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		// A bare '+' in a query string decodes to a space, so accept both rather
+		// than rejecting hand-typed URLs
+		let s = s.replace(' ', "+");
+		let mut parts = s.split('+');
+		let num = |v: &str| {
+			v.parse::<u32>()
+				.map_err(|_| format!("'{v}' isn't a whole number of pixels."))
+		};
+		let (w, h) = parts
+			.next()
+			.and_then(|size| size.split_once('x'))
+			.ok_or_else(|| "Crop is WxH+X+Y.".to_string())?;
+		let crop = Self {
+			w: num(w)?,
+			h: num(h)?,
+			x: parts.next().map(num).transpose()?.unwrap_or(0),
+			y: parts.next().map(num).transpose()?.unwrap_or(0),
+		};
+		if parts.next().is_some() {
+			return Err("Crop is WxH+X+Y.".into());
+		}
+		if crop.w == 0 || crop.h == 0 {
+			return Err("Crop can't be empty.".into());
+		}
+		Ok(crop)
+	}
+}
+serde_as_str!(Crop);
+
+/// A trim range: `cut=1.5-30`, `cut=-30`, `cut=10-` (seconds in, milliseconds
+/// stored). Integers, because `Version` derives `Eq`/`Hash` and floats would
+/// forfeit both.
+///
+/// A *transform*.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Cut {
+	pub start: u64,
+	/// None means "to the end"
+	pub end: Option<u64>,
+}
+impl Display for Cut {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		if self.start > 0 {
+			write!(f, "{}", fmt_secs(self.start))?;
+		}
+		write!(f, "-")?;
+		if let Some(end) = self.end {
+			write!(f, "{}", fmt_secs(end))?;
+		}
+		Ok(())
+	}
+}
+impl FromStr for Cut {
+	type Err = String;
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		let (a, b) = s
+			.split_once('-')
+			.ok_or_else(|| "Cut is START-END, either side may be empty.".to_string())?;
+		let opt = |v: &str| {
+			if v.is_empty() {
+				Ok(None)
+			} else {
+				parse_secs(v).map(Some)
+			}
+		};
+		let start = opt(a)?.unwrap_or(0);
+		let end = opt(b)?;
+		if end.map_or(false, |end| end <= start) {
+			return Err("Cut ends before it starts.".into());
+		}
+		Ok(Self { start, end })
+	}
+}
+serde_as_str!(Cut);
+
+/// Where to grab a frame from: `ss=5` (seconds) or `ss=50%` of the duration.
+/// The percentage form is resolved against the probe in normalization.
+///
+/// A *transform*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ss {
+	Ms(u64),
+	Percent(u8),
+}
+impl Display for Ss {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Ss::Ms(ms) => write!(f, "{}", fmt_secs(*ms)),
+			Ss::Percent(p) => write!(f, "{p}%"),
+		}
+	}
+}
+impl FromStr for Ss {
+	type Err = String;
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		if let Some(p) = s.strip_suffix('%') {
+			let p: u8 = p
+				.parse()
+				.map_err(|_| format!("'{p}' isn't a whole percentage."))?;
+			if p > 100 {
+				return Err("A percentage of the duration can't exceed 100.".into());
+			}
+			return Ok(Self::Percent(p));
+		}
+		parse_secs(s).map(Self::Ms)
+	}
+}
+serde_as_str!(Ss);
+
+/// `fps` arrives as a string like every other version field, but is stored as a
+/// number because it's a *bound* that gets compared against measured rates.
+fn de_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+	let s = String::deserialize(d)?;
+	match s.parse::<u32>() {
+		Ok(0) | Err(_) => Err(serde::de::Error::custom(format!(
+			"'{s}' isn't a positive whole number of frames per second."
+		))),
+		Ok(fps) => Ok(Some(fps)),
+	}
+}
+fn ser_fps<S: serde::Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Error> {
+	match v {
+		Some(v) => v.to_string().serialize(s),
+		None => s.serialize_none(),
+	}
+}
+
+/// The transform chain of a version, as one value.
+///
+/// Transforms must match *exactly* for one artifact to substitute for another,
+/// and comparing them as a single tuple is what keeps that honest: `transform()`
+/// destructures `Version`, so adding a field is a compile error until it has
+/// been classified as a transform or a bound.
+pub type Transform<'a> = (&'a Option<Crop>, &'a Option<Cut>, &'a Option<Ss>);
+
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields, default)]
 pub struct Version {
@@ -89,17 +285,74 @@ pub struct Version {
 	/// Bitrate audio
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub b_a: Option<String>,
+
+	/// Max frames per second. A *bound*, not a transform: a 24fps artifact
+	/// satisfies `fps=30`, and content identity is preserved.
+	#[serde(
+		skip_serializing_if = "Option::is_none",
+		serialize_with = "ser_fps",
+		deserialize_with = "de_fps"
+	)]
+	pub fps: Option<u32>,
+
+	/// Crop rectangle (transform)
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub crop: Option<Crop>,
+	/// Trim range (transform)
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cut: Option<Cut>,
+	/// Frame-grab offset (transform)
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub ss: Option<Ss>,
 }
 impl Version {
 	/// A version with no constraints at all maps back to the original file
 	pub fn is_empty(&self) -> bool {
-		self._type.is_none()
-			&& self.max.is_none()
-			&& self.c_v.is_none()
-			&& self.c_a.is_none()
-			&& self.b_v.is_none()
-			&& self.b_a.is_none()
+		// Destructured on purpose: a new field must be considered here
+		let Version {
+			_type,
+			max,
+			c_v,
+			c_a,
+			b_v,
+			b_a,
+			fps,
+			crop,
+			cut,
+			ss,
+		} = self;
+		_type.is_none()
+			&& max.is_none()
+			&& c_v.is_none()
+			&& c_a.is_none()
+			&& b_v.is_none()
+			&& b_a.is_none()
+			&& fps.is_none()
+			&& crop.is_none()
+			&& cut.is_none()
+			&& ss.is_none()
 	}
+	/// See [`Transform`] — the destructuring is the point.
+	pub fn transform(&self) -> Transform<'_> {
+		let Version {
+			_type: _,
+			max: _,
+			c_v: _,
+			c_a: _,
+			b_v: _,
+			b_a: _,
+			fps: _,
+			crop,
+			cut,
+			ss,
+		} = self;
+		(crop, cut, ss)
+	}
+	/// Does this request change the *content*, not just its quality?
+	///
+	/// The transform key space can't be quantized, so creating one is gated to
+	/// authenticated users (see `docs/media-planner.md`, "Bounded resources").
+	pub fn has_transform(&self) -> bool { self.transform() != (&None, &None, &None) }
 }
 
 /// Encodes a version as a string.
@@ -229,7 +482,7 @@ impl<'de> Deserialize<'de> for VersionString {
 mod test {
 	use serde_json::json;
 
-	use super::{Max, Version, VersionString};
+	use super::{Crop, Cut, Max, Ss, Version, VersionString};
 
 	#[test]
 	fn version_string() {
@@ -281,6 +534,106 @@ mod test {
 			..Default::default()
 		}
 		.is_empty());
+		assert!(!Version {
+			fps: Some(24),
+			..Default::default()
+		}
+		.is_empty());
+		assert!(!Version {
+			ss: Some(Ss::Ms(1000)),
+			..Default::default()
+		}
+		.is_empty());
+	}
+
+	#[test]
+	fn transform_roundtrip() {
+		// Every field round-trips through the key, so a key always describes its
+		// artifact exactly
+		for s in [
+			"crop=800x600+10+20",
+			"crop=800x600+0+0",
+			"cut=1.5-30",
+			"cut=-30",
+			"cut=10-",
+			"fps=24",
+			"ss=5",
+			"ss=50%",
+			"ss=1.25",
+		] {
+			assert_eq!(VersionString::from(s).0, s, "round-tripping {s}");
+		}
+		// A '+' in a query string arrives as a space
+		assert_eq!(
+			VersionString::from("crop=800x600 10 20").0,
+			"crop=800x600+10+20"
+		);
+		// Keys sort alphabetically, so new fields need no ordering work
+		assert_eq!(
+			VersionString::from("ss=1&crop=10x10+0+0&type=image/webp").0,
+			"crop=10x10+0+0&ss=1&type=image/webp"
+		);
+	}
+
+	#[test]
+	fn transform_parse_errors() {
+		for s in [
+			"crop=0x600+0+0",
+			"crop=800x600+0+0+0",
+			"crop=800+600",
+			"crop=-8x600+0+0",
+			"cut=30",    // needs the range separator
+			"cut=30-10", // ends before it starts
+			"cut=abc-",
+			"fps=0",
+			"fps=24.5",
+			"ss=101%",
+			"ss=-1",
+		] {
+			assert!(VersionString::new(s).is_err(), "'{s}' should not parse");
+		}
+		// A missing offset means zero
+		assert_eq!(VersionString::from("crop=800x600+7").0, "crop=800x600+7+0");
+	}
+
+	#[test]
+	fn transform_tuple_compares_all_fields() {
+		let base = Version::default();
+		assert!(!base.has_transform());
+		let variants = [
+			Version {
+				crop: Some(Crop {
+					w: 10,
+					h: 10,
+					x: 0,
+					y: 0,
+				}),
+				..Default::default()
+			},
+			Version {
+				cut: Some(Cut {
+					start: 1000,
+					end: None,
+				}),
+				..Default::default()
+			},
+			Version {
+				ss: Some(Ss::Ms(1000)),
+				..Default::default()
+			},
+		];
+		for v in &variants {
+			assert!(v.has_transform());
+			assert_ne!(v.transform(), base.transform());
+		}
+		// A bound is not a transform
+		let bounded = Version {
+			fps: Some(24),
+			max: Some(Max::Area(100)),
+			..Default::default()
+		};
+		assert!(!bounded.has_transform());
+		assert_eq!(bounded.transform(), base.transform());
 	}
 
 	#[test]

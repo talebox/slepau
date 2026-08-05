@@ -5,7 +5,7 @@ use common::utils::DbError;
 use super::{
 	meta::FileMeta,
 	probe::{Probe, SourceKind},
-	version::{Max, Version, VersionString},
+	version::{Crop, Cut, Max, Ss, Version, VersionString},
 	VersionInfo,
 };
 
@@ -37,12 +37,32 @@ pub enum Plan {
 /// is refused.
 pub const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
+/// Dimension ladder. Doubling steps keep it at six values, and `500`/`1000` are
+/// in it *exactly* because the gallery grid and the video poster are the
+/// highest-volume requests in the system — a ladder anchored elsewhere would
+/// silently bump every thumbnail a step up on the hottest path.
+const DIM_LADDER: [usize; 6] = [125, 250, 500, 1000, 2000, 4000];
+/// Bitrate ladder, in bits per second.
+const BITRATE_LADDER: [u64; 17] = [
+	64_000, 96_000, 128_000, 192_000, 256_000, 384_000, 512_000, 768_000, 1_000_000,
+	1_500_000, 2_000_000, 3_000_000, 4_000_000, 6_000_000, 8_000_000, 12_000_000,
+	16_000_000,
+];
+const FPS_LADDER: [u32; 6] = [5, 10, 15, 24, 30, 60];
+/// How many artifacts one media may keep. A backstop, not the main bound —
+/// quantization is what makes the quality space finite; this catches the
+/// transform space, which can't be quantized.
+pub const VERSIONS_CAP: usize = 64;
+
 pub fn plan(
 	meta: &FileMeta,
 	request: &Version,
 	versions: &HashMap<VersionString, VersionInfo>,
 ) -> Plan {
-	let effective = normalize(meta, request);
+	let effective = match normalize(meta, request) {
+		Ok(v) => v,
+		Err(e) => return Plan::Invalid(e),
+	};
 	if effective.is_empty() {
 		return Plan::ServeOriginal;
 	}
@@ -72,141 +92,289 @@ pub fn plan(
 	build(meta, effective)
 }
 
+fn targets_image(v: &Version) -> bool {
+	v._type.as_deref().map_or(false, |t| t.starts_with("image"))
+}
+
 /// Tightens a request against what the source actually is: drops constraints
-/// the source already satisfies, clamps upper bounds to the source's
-/// properties. Idempotent, and canonical — requests with the same achievable
-/// result normalize to the same version, collapsing the cache key space.
-pub fn normalize(meta: &FileMeta, request: &Version) -> Version {
+/// the source already satisfies, clamps upper bounds and transforms to the
+/// source's properties, and snaps bounds to their ladders. Idempotent, and
+/// canonical — requests with the same achievable result normalize to the same
+/// version, collapsing the cache key space onto a finite set.
+///
+/// The pipeline order is part of the contract: canonicalize → type equality →
+/// kind gate → clamp transforms → quantize → tighten. Quantizing before
+/// tightening is what keeps the whole thing idempotent: ladder values map to
+/// themselves, and tightening either keeps a ladder value or drops it.
+pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError> {
 	let mut v = request.clone();
+
+	canonicalize(&mut v);
 
 	// Container/format equality with the source
 	if v._type.as_deref() == Some(meta._type.as_str()) {
 		v._type = None;
 	}
+	let targets_image = targets_image(&v);
 
 	let Some(probe) = &meta.probe else {
-		return legacy_normalize(meta, v);
+		// Probe-less legacy media: the same kind gate keyed on the mime alone,
+		// no clamping (there's nothing to clamp against). Convert-time
+		// re-planning fixes whatever this gets wrong, at worst costing one
+		// redundant link.
+		gate(&mut v, SourceKind::from_mime(&meta._type), targets_image);
+		quantize(&mut v);
+		return Ok(v);
 	};
 
-	// "copy" means "whatever the source has" — always satisfied
-	if v.c_v.as_deref() == Some("copy") {
-		v.c_v = None;
-	}
-	if v.c_a.as_deref() == Some("copy") {
-		v.c_a = None;
-	}
-	// Canonical encoder names, so equivalent requests converge on one key
-	if let Some(c) = v.c_v {
-		v.c_v = Some(canonical_encoder(&c));
-	}
-	if let Some(c) = v.c_a {
-		v.c_a = Some(canonical_encoder(&c));
-	}
+	gate(&mut v, probe.kind, targets_image);
+	clamp_transforms(
+		&mut v,
+		probe,
+		probe.kind == SourceKind::Video && !targets_image,
+	)?;
+	quantize(&mut v);
+	tighten(&mut v, probe);
+	Ok(v)
+}
 
-	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
-
-	match probe.kind {
-		SourceKind::Raster => {
+/// Step 1: one spelling per meaning, before anything is keyed on.
+fn canonicalize(v: &mut Version) {
+	// "copy" means "whatever the source has" — always satisfied, so it drops
+	// out. Exception: alongside `cut` it selects the cheap keyframe-snapped
+	// trim, which has to be *asked* for, so there it stays in the key.
+	if v.cut.is_none() {
+		if v.c_v.as_deref() == Some("copy") {
 			v.c_v = None;
+		}
+		if v.c_a.as_deref() == Some("copy") {
 			v.c_a = None;
-			v.b_v = None;
-			v.b_a = None;
-			if let (Some(max), Some((w, h))) = (v.max.take(), probe.dims()) {
-				v.max = tighten_max(max, w, h);
-			}
+		}
+	}
+	// Keys name codec *families*, not encoders: a constraint describes the
+	// artifact, not the tool, which is what frees the executor to pick an
+	// encoder (`h264` → `h264_vaapi` when the box has it). Encoder-named keys
+	// from before this flip keep satisfying requests via family comparison, so
+	// the migration is lazy.
+	v.c_v = v.c_v.take().map(|c| codec_family(&c).to_string());
+	v.c_a = v.c_a.take().map(|c| codec_family(&c).to_string());
+	// One canonical bitrate spelling, so `2000k` and `2M` are one key
+	v.b_v = v.b_v.take().map(canonical_bitrate);
+	v.b_a = v.b_a.take().map(canonical_bitrate);
+}
+
+/// Step 3: strips fields that are meaningless for this source kind, so junk
+/// constraints can't fork the key space. (The table lives in
+/// `docs/media-planner.md`.)
+fn gate(v: &mut Version, kind: SourceKind, targets_image: bool) {
+	let strip_video = |v: &mut Version| {
+		v.c_v = None;
+		v.b_v = None;
+	};
+	let strip_audio = |v: &mut Version| {
+		v.c_a = None;
+		v.b_a = None;
+	};
+	let strip_time = |v: &mut Version| {
+		v.cut = None;
+		v.ss = None;
+		v.fps = None;
+	};
+	match kind {
+		SourceKind::Raster => {
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
 		},
 		SourceKind::Vector => {
-			v.c_v = None;
-			v.c_a = None;
-			v.b_v = None;
-			v.b_a = None;
-			// max stays: vector sources have no intrinsic resolution
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
+			v.crop = None;
+			// max stays, and is never tightened: vector sources have no
+			// intrinsic resolution, so `max=4000x` is a real render size
 		},
-		SourceKind::Video => {
-			if targets_image {
-				// A thumbnail frame grab: only format and size matter
-				v.c_v = None;
-				v.c_a = None;
-				v.b_v = None;
-				v.b_a = None;
-				if let (Some(max), Some((w, h))) = (v.max.take(), probe.dims()) {
-					v.max = tighten_max(max, w, h);
-				}
-			} else {
-				v.max = None; // video scaling is a transform, lands with crop/cut
-				if !probe.has_audio {
-					v.c_a = None;
-					v.b_a = None;
-				}
-				if let (Some(req), Some(src)) = (&v.c_v, &probe.c_v) {
-					if codec_family(req) == codec_family(src) {
-						v.c_v = None;
-					}
-				}
-				if let (Some(req), Some(src)) = (&v.c_a, &probe.c_a) {
-					if codec_family(req) == codec_family(src) {
-						v.c_a = None;
-					}
-				}
-				// Bitrate ceilings above the source are dropped: re-encoding
-				// at a higher bitrate can't add quality, only cost
-				if let (Some(req), Some(src)) = (&v.b_v, probe.b_v) {
-					if parse_bitrate(req).map_or(false, |r| src <= r) {
-						v.b_v = None;
-					}
-				}
-				if let (Some(req), Some(src)) = (&v.b_a, probe.b_a) {
-					if parse_bitrate(req).map_or(false, |r| src <= r) {
-						v.b_a = None;
-					}
-				}
-			}
+		// A thumbnail frame grab: format, size, crop, and *where* to grab
+		SourceKind::Video if targets_image => {
+			strip_video(v);
+			strip_audio(v);
+			v.cut = None;
+			v.fps = None;
 		},
+		// `ss` picks a single frame; for a video output that's `cut`'s job
+		SourceKind::Video => v.ss = None,
 		SourceKind::Audio => {
+			strip_video(v);
 			v.max = None;
-			v.c_v = None;
-			v.b_v = None;
-			if let (Some(req), Some(src)) = (&v.c_a, &probe.c_a) {
-				if codec_family(req) == codec_family(src) {
-					v.c_a = None;
-				}
-			}
-			if let (Some(req), Some(src)) = (&v.b_a, probe.b_a) {
-				if parse_bitrate(req).map_or(false, |r| src <= r) {
-					v.b_a = None;
-				}
-			}
+			v.crop = None;
+			v.ss = None;
+			v.fps = None;
 		},
+		// Nothing is meaningful yet; `_type` survives so `build()` can say why
 		SourceKind::Document | SourceKind::Unknown => {
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
 			v.max = None;
-			v.c_v = None;
-			v.c_a = None;
-			v.b_v = None;
-			v.b_a = None;
+			v.crop = None;
 		},
 	}
-	v
 }
 
-/// The pre-probe rules: what we can infer from the mime type alone.
-fn legacy_normalize(meta: &FileMeta, mut version: Version) -> Version {
-	if meta._type.starts_with("image") {
-		version.b_a = None;
-		version.b_v = None;
-		version.c_a = None;
-		version.c_v = None;
+/// Step 4: transforms clamped to measured reality. Unlike bounds these can be
+/// *unsatisfiable* (a crop outside the frame, a cut past the end), and that's a
+/// deterministic function of metadata — so it's a 400, never a cached error.
+fn clamp_transforms(v: &mut Version, probe: &Probe, video: bool) -> Result<(), DbError> {
+	if let (Some(crop), Some((w, h))) = (v.crop, probe.dims()) {
+		if crop.x >= w || crop.y >= h {
+			return Err("Crop starts outside the source.".into());
+		}
+		let mut cw = crop.w.min(w - crop.x);
+		let mut ch = crop.h.min(h - crop.y);
+		if video {
+			// yuv420 encoders reject odd dimensions
+			cw &= !1;
+			ch &= !1;
+		}
+		if cw == 0 || ch == 0 {
+			return Err("Crop is empty.".into());
+		}
+		// A full-frame crop isn't a crop, and must not fork the key
+		let full = crop.x == 0 && crop.y == 0 && cw == w && ch == h;
+		v.crop = (!full).then_some(Crop {
+			w: cw,
+			h: ch,
+			x: crop.x,
+			y: crop.y,
+		});
 	}
-	// A video sourced image target is a thumbnail frame grab,
-	// where a max constraint does make sense
-	let targets_image = version
-		._type
-		.as_deref()
-		.map_or(false, |t| t.starts_with("image"));
-	if meta._type.starts_with("video") && !targets_image {
-		version.max = None;
+
+	let duration_ms = probe
+		.duration
+		.filter(|d| *d > 0.)
+		.map(|d| (d * 1000.) as u64);
+
+	if let (Some(cut), Some(d)) = (v.cut, duration_ms) {
+		if cut.start >= d {
+			return Err("Cut starts past the end of the media.".into());
+		}
+		// An end at (or past) the duration *is* "to the end"
+		let end = cut.end.filter(|e| *e < d);
+		if end.map_or(false, |e| e <= cut.start) {
+			return Err("Cut ends before it starts.".into());
+		}
+		let full = cut.start == 0 && end.is_none();
+		v.cut = (!full).then_some(Cut {
+			start: cut.start,
+			end,
+		});
 	}
-	version
+
+	if let (Some(ss), Some(d)) = (v.ss, duration_ms) {
+		// Percentages are resolved here, so every request for "the middle frame"
+		// converges on one key. Probe-less media keep the `%` form and heal at
+		// convert time (a known canonicality leak, see the Gotchas).
+		let ms = match ss {
+			Ss::Ms(ms) => ms,
+			Ss::Percent(p) => d * p as u64 / 100,
+		};
+		// Seeking to the very last frame is a coin flip; stay inside the media
+		let ms = ms.min(d.saturating_sub(100));
+		// Frame 0 is what a plain frame grab does anyway
+		v.ss = (ms > 0).then_some(Ss::Ms(ms));
+	}
+	Ok(())
 }
+
+/// Step 5: snap bounds *up* to their ladders.
+///
+/// This is what makes the reachable artifact space per media finite.
+/// Normalization alone only merges no-op-equivalent requests: `max=1x` …
+/// `max=1999x` are 1999 distinct, real keys on a public endpoint that queues
+/// work. Up and not down because `max` is a display hint — rounding down
+/// degrades what the user sees, rounding up costs bytes the browser downscales
+/// away invisibly.
+fn quantize(v: &mut Version) {
+	v.max = v.max.take().map(quantize_max);
+	v.b_v = v.b_v.take().map(quantize_bitrate);
+	v.b_a = v.b_a.take().map(quantize_bitrate);
+	v.fps = v.fps.map(|f| ladder_up(f, &FPS_LADDER));
+}
+
+/// Next ladder value at or above `v`; above the top of the ladder, `v` itself
+/// (those requests are rare, and tightening almost always drops them).
+fn ladder_up<T: Copy + PartialOrd>(v: T, ladder: &[T]) -> T {
+	ladder.iter().copied().find(|l| *l >= v).unwrap_or(v)
+}
+fn quantize_dim(v: usize) -> usize { ladder_up(v.max(1), &DIM_LADDER) }
+fn quantize_max(max: Max) -> Max {
+	match max {
+		Max::Absolute(x, y) => Max::Absolute(x.map(quantize_dim), y.map(quantize_dim)),
+		// The *side* of an area bound is what walks the ladder, so `500_2`
+		// (the gallery grid) stays exactly `500_2`
+		Max::Area(a) => {
+			let side = quantize_dim((a as f64).sqrt().ceil() as usize);
+			Max::Area(side * side)
+		},
+	}
+}
+/// Unparseable bitrates pass through: dropping one would silently unbound the
+/// request instead of failing visibly at encode time.
+fn quantize_bitrate(b: String) -> String {
+	match parse_bitrate(&b) {
+		Some(n) => format_bitrate(ladder_up(n, &BITRATE_LADDER)),
+		None => b,
+	}
+}
+
+/// Step 6: drop what reality already satisfies.
+fn tighten(v: &mut Version, probe: &Probe) {
+	// The crop is the new reality: a `max` above the *cropped* dims is a no-op
+	// and must not fork the key
+	let dims = v.crop.map(|c| (c.w, c.h)).or_else(|| probe.dims());
+	if let Some(max) = v.max.take() {
+		v.max = match dims {
+			Some((w, h)) if probe.kind != SourceKind::Vector => tighten_max(max, w, h),
+			_ => Some(max),
+		};
+	}
+	if let (Some(req), Some(src)) = (&v.c_v, &probe.c_v) {
+		if codec_family(req) == codec_family(src) {
+			v.c_v = None;
+		}
+	}
+	if let (Some(req), Some(src)) = (&v.c_a, &probe.c_a) {
+		if codec_family(req) == codec_family(src) {
+			v.c_a = None;
+		}
+	}
+	// Bitrate ceilings above the source are dropped: re-encoding at a higher
+	// bitrate can't add quality, only cost
+	if let (Some(req), Some(src)) = (&v.b_v, probe.b_v) {
+		if parse_bitrate(req).map_or(false, |r| src <= r) {
+			v.b_v = None;
+		}
+	}
+	if let (Some(req), Some(src)) = (&v.b_a, probe.b_a) {
+		if parse_bitrate(req).map_or(false, |r| src <= r) {
+			v.b_a = None;
+		}
+	}
+	if let (Some(req), Some(src)) = (v.fps, probe.fps) {
+		if src <= req as f32 + FPS_EPSILON {
+			v.fps = None;
+		}
+	}
+	// No audio stream → every audio constraint is already satisfied, explicit
+	// silence included, so silent sources converge with `c_a=none` requests
+	if !probe.has_audio {
+		v.c_a = None;
+		v.b_a = None;
+	}
+}
+
+/// Frame rates are rationals (29.97, 23.976); compare with a little slack.
+const FPS_EPSILON: f32 = 0.01;
 
 /// Decides how a missing artifact gets built: remux when only the container
 /// differs, transcode otherwise. Fills container/codec defaults so the
@@ -217,7 +385,7 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 		.as_ref()
 		.map(|p| p.kind)
 		.unwrap_or_else(|| SourceKind::from_mime(&meta._type));
-	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
+	let targets_image = targets_image(&v);
 	match kind {
 		SourceKind::Raster => {
 			if v._type.is_some() && !targets_image {
@@ -233,11 +401,34 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 			}
 			let container = v._type.clone().unwrap_or_else(|| "video/mp4".into());
 			let probe = meta.probe.as_ref();
-			let only_container =
-				v.c_v.is_none() && v.c_a.is_none() && v.b_v.is_none() && v.b_a.is_none();
+			let drop_audio = v.c_a.as_deref() == Some("none");
+			let copy = v.c_v.as_deref() == Some("copy");
+			// A copy-cut hands ffmpeg the source's own packets; there is no filter
+			// graph to hang a scale, a crop or an fps cap off of
+			if copy && (v.max.is_some() || v.fps.is_some() || v.crop.is_some()) {
+				return Plan::Invalid(
+					"A 'copy' stream can't be scaled, cropped or re-timed.".into(),
+				);
+			}
+			// A container swap is the only thing a stream copy can do; an fps cap,
+			// a scale or a transform all mean real frames change.
+			let only_container = v.c_v.is_none()
+				&& (v.c_a.is_none() || drop_audio)
+				&& v.b_v.is_none()
+				&& v.b_a.is_none()
+				&& v.max.is_none()
+				&& v.fps.is_none()
+				&& !v.has_transform();
 			if only_container {
 				let ok = probe.map_or(false, |p| {
-					remux_ok(&container, p.c_v.as_deref(), p.c_a.as_deref())
+					remux_ok(
+						&container,
+						p.c_v.as_deref(),
+						// The audio stream is being deleted, so its compatibility with
+						// the target container is irrelevant — demanding it would force
+						// a pointless transcode
+						if drop_audio { None } else { p.c_a.as_deref() },
+					)
 				});
 				if ok {
 					v._type = Some(container);
@@ -249,8 +440,15 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 			}
 			// No audio stream → no audio codec, so silent sources converge
 			if v.c_a.is_none() && probe.map_or(true, |p| p.has_audio) {
-				v.c_a = Some(default_a_codec(&container).into());
+				// A copy-cut copies *both* streams: re-encoding the audio of a
+				// stream-copy trim would defeat the point of asking for one
+				v.c_a = Some(if copy {
+					"copy".into()
+				} else {
+					default_a_codec(&container).to_string()
+				});
 			}
+			pair_bitrate_with_resolution(meta, &mut v);
 			v._type = Some(container);
 			Plan::Transcode(v)
 		},
@@ -295,9 +493,11 @@ fn find_satisfying(
 	) {
 		return None;
 	}
-	let bound = src_probe
-		.dims()
-		.map(|(w, h)| bound_pixels(&effective.max, w, h));
+	let dims = effective
+		.crop
+		.map(|c| (c.w, c.h))
+		.or_else(|| src_probe.dims());
+	let bound = dims.map(|(w, h)| bound_pixels(&effective.max, w, h));
 	let mut best: Option<(u64, &VersionString)> = None;
 	for (key, info) in versions {
 		if info.error.is_some() {
@@ -306,12 +506,27 @@ fn find_satisfying(
 		let Some(aprobe) = &info.meta.probe else {
 			continue;
 		};
-		if !artifact_satisfies(meta, effective, &info.meta, aprobe) {
+		// What the artifact was *asked* to be. Its key is the only record of the
+		// bounds it was built under (a 15fps artifact of a 15fps source looks the
+		// same as an uncapped one).
+		let Ok(akey) = key.to_version() else {
+			continue;
+		};
+		// Transforms change content identity, so they must match exactly — as one
+		// tuple, so a new transform field can't silently skip its comparison
+		if akey.transform() != effective.transform() {
 			continue;
 		}
-		// Quality floor: don't serve less than a quarter of the bound's pixels
+		if !artifact_satisfies(meta, src_probe, effective, &info.meta, aprobe, &akey) {
+			continue;
+		}
+		// Quality floor: half the bound's pixels. With a doubling ladder,
+		// adjacent steps differ by exactly 4× pixels, so ½ makes cross-step
+		// substitution impossible — which leaves the floor doing only the job it
+		// should, admitting *near-misses* (a legacy `1600_2` artifact answering
+		// the new `2000_2` default instead of a stampede rebuild).
 		if let (Some(b), Some((w, h))) = (bound, aprobe.dims()) {
-			if b > 0 && (w as u64 * h as u64) * 4 < b {
+			if b > 0 && (w as u64 * h as u64) * 2 < b {
 				continue;
 			}
 		}
@@ -325,10 +540,17 @@ fn find_satisfying(
 
 fn artifact_satisfies(
 	src: &FileMeta,
+	src_probe: &Probe,
 	eff: &Version,
 	ameta: &FileMeta,
 	aprobe: &Probe,
+	akey: &Version,
 ) -> bool {
+	// A copy-cut's key carries `copy`, which family comparison can't reason
+	// about; those artifacts are reusable by exact key match only
+	if eff.c_v.as_deref() == Some("copy") || eff.c_a.as_deref() == Some("copy") {
+		return false;
+	}
 	// Format/container: unconstrained means "the source's format"
 	if ameta._type != eff._type.as_deref().unwrap_or(src._type.as_str()) {
 		return false;
@@ -347,7 +569,12 @@ fn artifact_satisfies(
 		}
 	}
 	if let Some(c) = &eff.c_a {
-		if aprobe.c_a.as_deref().map(codec_family) != Some(codec_family(c)) {
+		if c == "none" {
+			// Explicit silence is satisfied by an artifact with no audio stream
+			if aprobe.c_a.is_some() {
+				return false;
+			}
+		} else if aprobe.c_a.as_deref().map(codec_family) != Some(codec_family(c)) {
 			return false;
 		}
 	}
@@ -367,7 +594,56 @@ fn artifact_satisfies(
 			return false;
 		}
 	}
+	// fps is a bound: a slower artifact satisfies it, but not *much* slower. An
+	// unconstrained request is bounded by the source's own rate, so a `fps=5`
+	// artifact doesn't get to answer it.
+	//
+	// The floor is *strictly* above half, unlike the dimension floor: fps ladder
+	// steps are ~1.5–2× apart, so "strictly more than half the cap" is what
+	// admits exactly one step of slack (15 answers 24, but not 30).
+	let cap = eff.fps.map(|f| f as f32).or(src_probe.fps);
+	let art = aprobe.fps.or_else(|| akey.fps.map(|f| f as f32));
+	if let (Some(cap), Some(art)) = (cap, art) {
+		if art > cap + FPS_EPSILON || art * 2. <= cap {
+			return false;
+		}
+	}
 	true
+}
+
+/// Pairs a bitrate ceiling with the size class it actually looks good at:
+/// 2Mbps spread over 4k is visible starvation, 1080p-class at the same bits is
+/// sharp — the same thing a rendition ladder encodes.
+///
+/// Lives in `build()`, not normalize, deliberately: it only applies when a
+/// transcode is *already* happening (a 4k source whose bitrate passes the
+/// ceiling still collapses to `ServeOriginal` untouched), and an explicit `max`
+/// in the request always wins.
+fn pair_bitrate_with_resolution(meta: &FileMeta, v: &mut Version) {
+	if v.max.is_some() {
+		return;
+	}
+	let Some(bits) = v.b_v.as_deref().and_then(parse_bitrate) else {
+		return;
+	};
+	let side = if bits <= 1_000_000 {
+		1000
+	} else if bits <= 6_000_000 {
+		2000
+	} else if bits <= 16_000_000 {
+		4000
+	} else {
+		return;
+	};
+	let max = Max::Absolute(Some(side), Some(side));
+	let dims = v
+		.crop
+		.map(|c| (c.w, c.h))
+		.or_else(|| meta.probe.as_ref().and_then(|p| p.dims()));
+	v.max = match dims {
+		Some((w, h)) => tighten_max(max, w, h),
+		None => Some(max),
+	};
 }
 
 /// Clamps a max bound to the source's dims, dropping constraints that don't
@@ -453,9 +729,13 @@ pub fn codec_family(c: &str) -> &str {
 	}
 }
 
-/// Canonical encoder names, so equivalent requests converge on one cache key
-pub fn canonical_encoder(c: &str) -> String {
-	match codec_family(c) {
+/// Which encoder builds a given codec family.
+///
+/// Keys name families, so this is the *executor's* decision, and the seam a
+/// hardware-encoder probe plugs into (P5): `h264` → `h264_vaapi` when the box
+/// has it, `libx264` otherwise. Same artifact contract either way.
+pub fn encoder_for(family: &str) -> &str {
+	match codec_family(family) {
 		"h264" => "libx264",
 		"hevc" => "libx265",
 		"av1" => "libsvtav1",
@@ -464,10 +744,9 @@ pub fn canonical_encoder(c: &str) -> String {
 		"mp3" => "libmp3lame",
 		"opus" => "libopus",
 		"vorbis" => "libvorbis",
-		// aac's encoder is also "aac"; unknown names pass through
+		// aac's encoder is also "aac"; "copy" and unknown names pass through
 		other => other,
 	}
-	.to_string()
 }
 
 /// Can the source streams live in the target container without re-encoding?
@@ -485,13 +764,13 @@ fn remux_ok(container: &str, c_v: Option<&str>, c_a: Option<&str>) -> bool {
 
 fn default_v_codec(container: &str) -> &'static str {
 	match container {
-		"video/webm" => "libvpx-vp9",
-		_ => "libx264",
+		"video/webm" => "vp9",
+		_ => "h264",
 	}
 }
 fn default_a_codec(container: &str) -> &'static str {
 	match container {
-		"video/webm" => "libopus",
+		"video/webm" => "opus",
 		_ => "aac",
 	}
 }
@@ -518,10 +797,30 @@ pub fn parse_bitrate(s: &str) -> Option<u64> {
 	Some((num.parse::<f64>().ok()? * mult as f64) as u64)
 }
 
+/// One canonical spelling per bitrate, so `2000k` and `2M` are the same key.
+pub fn format_bitrate(bits: u64) -> String {
+	if bits >= 1_000_000 && bits % 1_000_000 == 0 {
+		format!("{}M", bits / 1_000_000)
+	} else if bits >= 1_000 && bits % 1_000 == 0 {
+		format!("{}k", bits / 1_000)
+	} else {
+		bits.to_string()
+	}
+}
+fn canonical_bitrate(b: String) -> String {
+	match parse_bitrate(&b) {
+		Some(n) => format_bitrate(n),
+		None => b,
+	}
+}
+
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::VersionInfo;
+	use crate::db::{
+		version::{Crop, Cut, Ss},
+		VersionInfo,
+	};
 
 	fn raster_meta(w: u32, h: u32, mime: &str) -> FileMeta {
 		let mut m = FileMeta::default();
@@ -545,14 +844,34 @@ mod test {
 			c_v: Some(c_v.into()),
 			c_a: c_a.map(|c| c.into()),
 			b_v: Some(b_v),
+			b_a: None,
+			fps: Some(30.0),
 			has_audio: c_a.is_some(),
 			kind: SourceKind::Video,
+		});
+		m
+	}
+
+	fn audio_meta(mime: &str, c_a: &str, b_a: u64) -> FileMeta {
+		let mut m = FileMeta::default();
+		m._type = mime.into();
+		m.probe = Some(Probe {
+			duration: Some(180.0),
+			c_a: Some(c_a.into()),
+			b_a: Some(b_a),
+			has_audio: true,
+			kind: SourceKind::Audio,
 			..Default::default()
 		});
 		m
 	}
 
 	fn request(s: &str) -> Version { VersionString::from(s).to_version().unwrap() }
+	fn norm(m: &FileMeta, s: &str) -> Version { normalize(m, &request(s)).unwrap() }
+
+	impl Plan {
+		fn is_original(&self) -> bool { matches!(self, Plan::ServeOriginal) }
+	}
 
 	fn raster_artifact(mime: &str, w: u32, h: u32) -> VersionInfo {
 		let mut info = VersionInfo::default();
@@ -566,31 +885,53 @@ mod test {
 		info
 	}
 
+	fn video_artifact(mime: &str, w: u32, h: u32, fps: Option<f32>) -> VersionInfo {
+		let mut info = VersionInfo::default();
+		info.meta._type = mime.into();
+		info.meta.probe = Some(Probe {
+			width: Some(w),
+			height: Some(h),
+			duration: Some(30.0),
+			c_v: Some("h264".into()),
+			c_a: Some("aac".into()),
+			fps,
+			has_audio: true,
+			kind: SourceKind::Video,
+			..Default::default()
+		});
+		info
+	}
+
 	// --- Legacy (probe-less) behavior, ported from version_mapping tests ---
 
 	#[test]
 	fn legacy_video_thumbnail_keeps_max() {
 		let mut m = FileMeta::default();
 		m._type = "video/mp4".into();
-		let v = normalize(&m, &request("type=image/webp&max=500_2"));
+		let v = norm(&m, "type=image/webp&max=500_2");
 		assert_eq!(v.max, Some(Max::Area(500 * 500)));
 		assert_eq!(v._type.as_deref(), Some("image/webp"));
 	}
 
 	#[test]
-	fn legacy_video_to_video_strips_max() {
+	fn legacy_video_to_video_keeps_max_and_families() {
 		let mut m = FileMeta::default();
 		m._type = "video/mp4".into();
-		let v = normalize(&m, &request("c_v=libsvtav1&max=500_2"));
-		assert_eq!(v.max, None);
-		assert_eq!(v.c_v.as_deref(), Some("libsvtav1"));
+		// P4: video `max` is a real scale, not a stripped field
+		let v = norm(&m, "c_v=libsvtav1&max=500_2");
+		assert_eq!(v.max, Some(Max::Area(500 * 500)));
+		assert_eq!(
+			v.c_v.as_deref(),
+			Some("av1"),
+			"keys name families, even without a probe"
+		);
 	}
 
 	#[test]
 	fn legacy_strips_same_type_and_codecs_for_images() {
 		let mut m = FileMeta::default();
 		m._type = "image/png".into();
-		let v = normalize(&m, &request("type=image/png&c_v=libx264"));
+		let v = norm(&m, "type=image/png&c_v=libx264");
 		assert!(v.is_empty(), "{v:?}");
 	}
 
@@ -621,13 +962,13 @@ mod test {
 	#[test]
 	fn oversized_max_tightens_but_real_resize_survives() {
 		let m = raster_meta(1000, 500, "image/png");
-		// 4000 wide is unconstrained, 250 high is real
-		let v = normalize(&m, &request("max=4000x250"));
+		// 4000 wide is unconstrained, 250 high is real (and a ladder value)
+		let v = norm(&m, "max=4000x250");
 		assert_eq!(v.max, Some(Max::Absolute(None, Some(250))));
 		// Format change still transcodes, but the size constraint dropped away
 		assert!(matches!(
 			plan(&m, &request("max=4000x4000&type=image/webp"), &Default::default()),
-			Plan::Transcode(v) if v.is_empty() == false && v.max.is_none()
+			Plan::Transcode(v) if !v.is_empty() && v.max.is_none()
 		));
 	}
 
@@ -661,20 +1002,31 @@ mod test {
 			plan(&m, &request("c_v=copy&c_a=copy"), &Default::default()),
 			Plan::ServeOriginal
 		));
+		// An fps cap at or above the source's rate is a no-op
+		assert!(matches!(
+			plan(&m, &request("fps=30"), &Default::default()),
+			Plan::ServeOriginal
+		));
+		// So is a max above the source, now that video keeps `max`
+		assert!(matches!(
+			plan(&m, &request("max=4000_2"), &Default::default()),
+			Plan::ServeOriginal
+		));
 	}
 
 	#[test]
 	fn video_bitrate_below_source_stays() {
 		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
-		let v = normalize(&m, &request("b_v=1M"));
-		assert_eq!(v.b_v.as_deref(), Some("1M"));
+		assert_eq!(norm(&m, "b_v=1M").b_v.as_deref(), Some("1M"));
 	}
 
 	#[test]
 	fn silent_video_strips_audio_constraints() {
 		let m = video_meta("video/mp4", "h264", None, 1_500_000);
-		let v = normalize(&m, &request("c_v=libx264&c_a=aac&b_a=128k"));
+		let v = norm(&m, "c_v=libx264&c_a=aac&b_a=128k");
 		assert!(v.is_empty(), "{v:?}");
+		// Explicit silence converges with an already-silent source
+		assert!(norm(&m, "c_a=none").is_empty());
 	}
 
 	// --- Remux vs transcode ---
@@ -693,14 +1045,63 @@ mod test {
 	}
 
 	#[test]
+	fn dropping_audio_stays_a_remux() {
+		// vp9 video with aac audio: aac can't live in webm, but the stream is
+		// being deleted, so demanding compatibility would force a transcode
+		let m = video_meta("video/mp4", "vp9", Some("aac"), 4_000_000);
+		match plan(
+			&m,
+			&request("type=video/webm&c_a=none"),
+			&Default::default(),
+		) {
+			Plan::Remux(v) => {
+				assert_eq!(v._type.as_deref(), Some("video/webm"));
+				assert_eq!(v.c_a.as_deref(), Some("none"));
+			},
+			other => panic!("expected remux, got {other:?}"),
+		}
+	}
+
+	#[test]
+	fn transforms_and_scaling_are_never_a_remux() {
+		let m = video_meta("video/quicktime", "h264", Some("aac"), 8_000_000);
+		for r in ["type=video/mp4&crop=800x600+0+0", "type=video/mp4&cut=1-10"] {
+			assert!(
+				matches!(
+					plan(&m, &request(r), &Default::default()),
+					Plan::Transcode(_)
+				),
+				"'{r}' changes frames, so a stream copy can't do it"
+			);
+		}
+		// ...but an explicit copy-cut can, and says so in its key
+		match plan(&m, &request("cut=1-10&c_v=copy"), &Default::default()) {
+			Plan::Transcode(v) => {
+				assert_eq!(v.c_v.as_deref(), Some("copy"));
+				assert_eq!(v.c_a.as_deref(), Some("copy"), "a copy-cut copies both");
+			},
+			other => panic!("expected transcode, got {other:?}"),
+		}
+		// A stream copy has no filter graph to scale with
+		assert!(matches!(
+			plan(
+				&m,
+				&request("cut=1-10&c_v=copy&max=500_2"),
+				&Default::default()
+			),
+			Plan::Invalid(_)
+		));
+	}
+
+	#[test]
 	fn incompatible_container_transcodes_with_defaults() {
 		// h264 can't live in webm
 		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
 		match plan(&m, &request("type=video/webm"), &Default::default()) {
 			Plan::Transcode(v) => {
 				assert_eq!(v._type.as_deref(), Some("video/webm"));
-				assert_eq!(v.c_v.as_deref(), Some("libvpx-vp9"));
-				assert_eq!(v.c_a.as_deref(), Some("libopus"));
+				assert_eq!(v.c_v.as_deref(), Some("vp9"));
+				assert_eq!(v.c_a.as_deref(), Some("opus"));
 			},
 			other => panic!("expected transcode, got {other:?}"),
 		}
@@ -712,12 +1113,170 @@ mod test {
 		match plan(&m, &request("b_v=1M"), &Default::default()) {
 			Plan::Transcode(v) => {
 				assert_eq!(v._type.as_deref(), Some("video/mp4"));
-				assert_eq!(v.c_v.as_deref(), Some("libx264"));
+				assert_eq!(v.c_v.as_deref(), Some("h264"));
 				assert_eq!(v.c_a.as_deref(), Some("aac"));
 				assert_eq!(v.b_v.as_deref(), Some("1M"));
 			},
 			other => panic!("expected transcode, got {other:?}"),
 		}
+	}
+
+	// --- Quantization ---
+
+	#[test]
+	fn dimension_bounds_snap_up_to_the_ladder() {
+		let m = raster_meta(4000, 4000, "image/png");
+		// The whole 501..=1000 range collapses onto one artifact
+		for s in ["max=501_2", "max=800_2", "max=1000_2"] {
+			assert_eq!(norm(&m, s).max, Some(Max::Area(1000 * 1000)), "{s}");
+		}
+		// The hot paths are ladder values, so they're never bumped
+		assert_eq!(norm(&m, "max=500_2").max, Some(Max::Area(500 * 500)));
+		assert_eq!(
+			norm(&m, "max=1000x1000").max,
+			Some(Max::Absolute(Some(1000), Some(1000)))
+		);
+		// Overshoot on tiny thumbs is cheap
+		assert_eq!(
+			norm(&m, "max=8x8").max,
+			Some(Max::Absolute(Some(125), Some(125)))
+		);
+		// Above the ladder, per-value keys are fine (and usually tighten away)
+		assert_eq!(norm(&m, "max=8000x8000").max, None);
+	}
+
+	#[test]
+	fn bitrate_and_fps_bounds_snap_up() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 20_000_000);
+		// One canonical spelling *and* one ladder step
+		assert_eq!(norm(&m, "b_v=2000k").b_v.as_deref(), Some("2M"));
+		assert_eq!(norm(&m, "b_v=2M").b_v.as_deref(), Some("2M"));
+		assert_eq!(norm(&m, "b_v=1700k").b_v.as_deref(), Some("2M"));
+		assert_eq!(norm(&m, "b_a=100k").b_a.as_deref(), Some("128k"));
+		assert_eq!(norm(&m, "fps=20").fps, Some(24));
+		assert_eq!(norm(&m, "fps=24").fps, Some(24));
+		// A bitrate we can't parse is kept, not silently unbounded
+		assert_eq!(norm(&m, "b_v=banana").b_v.as_deref(), Some("banana"));
+	}
+
+	// --- Transforms ---
+
+	#[test]
+	fn crop_is_clamped_to_the_source() {
+		let m = raster_meta(1000, 500, "image/png");
+		// Overhanging crops are trimmed to the frame
+		assert_eq!(
+			norm(&m, "crop=800x800+600+0&type=image/webp").crop,
+			Some(Crop {
+				w: 400,
+				h: 500,
+				x: 600,
+				y: 0
+			})
+		);
+		// A full-frame crop isn't a crop
+		assert!(plan(&m, &request("crop=1000x500+0+0"), &Default::default()).is_original());
+		assert!(plan(&m, &request("crop=4000x4000+0+0"), &Default::default()).is_original());
+		// Outside the frame there's nothing to serve
+		assert!(matches!(
+			plan(&m, &request("crop=10x10+1000+0"), &Default::default()),
+			Plan::Invalid(_)
+		));
+	}
+
+	#[test]
+	fn video_crops_are_even() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		// yuv420 encoders reject odd dimensions
+		assert_eq!(
+			norm(&m, "crop=101x51+1+1").crop,
+			Some(Crop {
+				w: 100,
+				h: 50,
+				x: 1,
+				y: 1
+			})
+		);
+	}
+
+	#[test]
+	fn crop_retightens_max() {
+		let m = raster_meta(4000, 4000, "image/png");
+		// The crop is the new reality: a 2000px bound on an 800px crop is a
+		// no-op and must not fork the key
+		let v = norm(&m, "crop=800x600+0+0&max=2000_2&type=image/webp");
+		assert!(v.max.is_none(), "{v:?}");
+		assert!(v.crop.is_some());
+		// A bound below the crop is still real
+		assert_eq!(
+			norm(&m, "crop=800x600+0+0&max=250_2&type=image/webp").max,
+			Some(Max::Area(250 * 250))
+		);
+	}
+
+	#[test]
+	fn cut_is_clamped_to_the_duration() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		// An end at or past the duration is "to the end"
+		assert_eq!(
+			norm(&m, "cut=5-60").cut,
+			Some(Cut {
+				start: 5000,
+				end: None
+			})
+		);
+		// A full-range cut isn't a cut
+		assert!(plan(&m, &request("cut=-60"), &Default::default()).is_original());
+		// Starting past the end can never be satisfied
+		assert!(matches!(
+			plan(&m, &request("cut=40-"), &Default::default()),
+			Plan::Invalid(_)
+		));
+	}
+
+	#[test]
+	fn ss_percentages_resolve_against_the_duration() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		// Every request for "the middle frame" converges on one key
+		assert_eq!(
+			norm(&m, "type=image/webp&ss=50%").ss,
+			norm(&m, "type=image/webp&ss=15").ss
+		);
+		// Clamped inside the media, never onto the last frame
+		assert_eq!(norm(&m, "type=image/webp&ss=100%").ss, Some(Ss::Ms(29_900)));
+		// Frame 0 is what a plain grab does anyway
+		assert!(norm(&m, "type=image/webp&ss=0").ss.is_none());
+		// Without a duration the percent form survives, and heals at convert time
+		let mut legacy = FileMeta::default();
+		legacy._type = "video/mp4".into();
+		assert_eq!(
+			norm(&legacy, "type=image/webp&ss=50%").ss,
+			Some(Ss::Percent(50))
+		);
+	}
+
+	#[test]
+	fn kind_gate_strips_meaningless_transforms() {
+		let raster = raster_meta(1000, 500, "image/png");
+		assert!(plan(&raster, &request("cut=1-5"), &Default::default()).is_original());
+		assert!(plan(&raster, &request("fps=5"), &Default::default()).is_original());
+		assert!(plan(&raster, &request("ss=5"), &Default::default()).is_original());
+		// `ss` picks one frame; for a video *output* that's `cut`'s job
+		let video = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		assert!(plan(&video, &request("ss=5"), &Default::default()).is_original());
+		// Audio has no frames to crop, scale or drop
+		let audio = audio_meta("audio/mpeg", "mp3", 192_000);
+		for r in ["max=500_2", "crop=10x10+0+0", "fps=5", "ss=5"] {
+			assert!(
+				plan(&audio, &request(r), &Default::default()).is_original(),
+				"'{r}' is meaningless for audio"
+			);
+		}
+		// ...but trimming it is real
+		assert!(matches!(
+			plan(&audio, &request("cut=1-5"), &Default::default()),
+			Plan::Transcode(_)
+		));
 	}
 
 	// --- Canonicalness & idempotence ---
@@ -727,18 +1286,33 @@ mod test {
 		let cases = [
 			"max=4000x4000&type=image/webp",
 			"max=250x",
+			"max=333_2&type=image/webp",
 			"c_v=libvpx-vp9&b_v=1M",
+			"c_v=libvpx-vp9&b_v=1700k&fps=20",
 			"type=video/webm",
+			"crop=101x51+1+1",
+			"crop=800x800+600+0&type=image/webp",
+			"cut=5-60",
+			"cut=1-10&c_v=copy",
+			"type=image/webp&ss=50%",
+			"c_a=none",
 			"",
 		];
 		let metas = [
 			raster_meta(1000, 500, "image/png"),
 			video_meta("video/mp4", "h264", Some("aac"), 1_500_000),
+			audio_meta("audio/flac", "flac", 900_000),
+			// Probe-less legacy media go through the same pipeline
+			{
+				let mut m = FileMeta::default();
+				m._type = "video/mp4".into();
+				m
+			},
 		];
 		for m in &metas {
 			for c in cases {
-				let once = normalize(m, &request(c));
-				let twice = normalize(m, &once);
+				let once = normalize(m, &request(c)).unwrap_or_default();
+				let twice = normalize(m, &once).unwrap_or_default();
 				assert_eq!(once, twice, "not idempotent for {c:?}");
 			}
 		}
@@ -747,16 +1321,20 @@ mod test {
 	#[test]
 	fn equivalent_requests_converge() {
 		let m = video_meta("video/webm", "vp9", Some("opus"), 1_500_000);
-		// Codec aliases canonicalize to the same encoder name
-		assert_eq!(
-			normalize(&m, &request("c_v=vp9")),
-			normalize(&m, &request("c_v=libvpx-vp9")),
-		);
+		// Codec aliases canonicalize to the same family
+		assert_eq!(norm(&m, "c_v=vp9"), norm(&m, "c_v=libvpx-vp9"));
+		// As do bitrate spellings
+		assert_eq!(norm(&m, "b_v=1000k"), norm(&m, "b_v=1M"));
 		// Oversized requests collapse onto the same key
 		let m = raster_meta(1000, 500, "image/png");
 		assert_eq!(
-			normalize(&m, &request("max=4000x&type=image/webp")),
-			normalize(&m, &request("max=8000x&type=image/webp")),
+			norm(&m, "max=4000x&type=image/webp"),
+			norm(&m, "max=8000x&type=image/webp"),
+		);
+		// And so does everything inside one ladder step
+		assert_eq!(
+			norm(&m, "max=126x&type=image/webp"),
+			norm(&m, "max=250x&type=image/webp"),
 		);
 	}
 
@@ -764,19 +1342,46 @@ mod test {
 
 	#[test]
 	fn smaller_existing_artifact_satisfies() {
-		let m = raster_meta(1000, 500, "image/png");
+		let m = raster_meta(4000, 2000, "image/png");
 		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
 		versions.insert(
-			VersionString::from("max=500x500&type=image/webp"),
-			raster_artifact("image/webp", 500, 250),
+			VersionString::from("max=1000x1000&type=image/webp"),
+			raster_artifact("image/webp", 1000, 500),
 		);
-		// 500px fits within the 800px bound
-		match plan(&m, &request("max=800x800&type=image/webp"), &versions) {
+		// A 1000x500 artifact is exactly the 1000px bound's output
+		match plan(&m, &request("max=1000x1000&type=image/webp"), &versions) {
 			Plan::ServeExisting(key) => {
-				assert_eq!(key, VersionString::from("max=500x500&type=image/webp"))
+				assert_eq!(key, VersionString::from("max=1000x1000&type=image/webp"))
 			},
 			other => panic!("expected serve-existing, got {other:?}"),
 		}
+	}
+
+	#[test]
+	fn the_floor_stops_cross_step_substitution() {
+		let m = raster_meta(4000, 4000, "image/png");
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("max=1000_2&type=image/webp"),
+			raster_artifact("image/webp", 1000, 1000),
+		);
+		// Adjacent ladder steps differ by 4x pixels, so a 1000_2 artifact must
+		// not permanently answer 2000_2 requests at half resolution
+		assert!(matches!(
+			plan(&m, &request("max=2000_2&type=image/webp"), &versions),
+			Plan::Transcode(_)
+		));
+		// A near-miss does substitute, which is what keeps migrations calm: a
+		// legacy 1600_2 artifact answers the retuned 2000_2 default
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("max=1600_2&type=image/webp"),
+			raster_artifact("image/webp", 1600, 1600),
+		);
+		assert!(matches!(
+			plan(&m, &request("max=2000_2&type=image/webp"), &versions),
+			Plan::ServeExisting(_)
+		));
 	}
 
 	#[test]
@@ -803,15 +1408,166 @@ mod test {
 			raster_artifact("image/webp", 21, 21),
 		);
 		versions.insert(
-			VersionString::from("max=500x500&type=image/webp"),
-			raster_artifact("image/webp", 500, 250),
+			VersionString::from("max=800x800&type=image/webp"),
+			raster_artifact("image/webp", 800, 400),
 		);
 		match plan(&m, &request("type=image/webp"), &versions) {
 			Plan::ServeExisting(key) => {
-				assert_eq!(key, VersionString::from("max=500x500&type=image/webp"))
+				assert_eq!(key, VersionString::from("max=800x800&type=image/webp"))
 			},
 			other => panic!("expected serve-existing, got {other:?}"),
 		}
+	}
+
+	#[test]
+	fn transform_variants_never_substitute() {
+		let m = raster_meta(4000, 4000, "image/png");
+		let built = "crop=1000x1000+0+0&type=image/webp";
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from(built),
+			raster_artifact("image/webp", 1000, 1000),
+		);
+		// Same artifact, same quality — but different content
+		for other in [
+			"crop=1000x1000+1+0&type=image/webp",
+			"crop=1000x1000+0+1&type=image/webp",
+			"crop=1000x1002+0+0&type=image/webp",
+			"crop=1002x1000+0+0&type=image/webp",
+			"type=image/webp",
+		] {
+			assert!(
+				matches!(plan(&m, &request(other), &versions), Plan::Transcode(_)),
+				"'{other}' must not be answered by '{built}'"
+			);
+		}
+		assert!(matches!(
+			plan(&m, &request(built), &versions),
+			Plan::ServeExisting(_)
+		));
+	}
+
+	#[test]
+	fn cut_and_ss_variants_never_substitute() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("cut=5-10&type=video/webm&c_v=vp9&c_a=opus"),
+			video_artifact("video/webm", 1920, 1080, Some(30.0)),
+		);
+		for other in [
+			"cut=5-11&type=video/webm",
+			"cut=6-10&type=video/webm",
+			"type=video/webm",
+		] {
+			assert!(
+				!matches!(plan(&m, &request(other), &versions), Plan::ServeExisting(_)),
+				"'{other}' is different content"
+			);
+		}
+		// Frame grabs differing only in `ss` are different frames
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("ss=1&type=image/webp"),
+			raster_artifact("image/webp", 1920, 1080),
+		);
+		assert!(matches!(
+			plan(&m, &request("ss=1&type=image/webp"), &versions),
+			Plan::ServeExisting(_)
+		));
+		assert!(matches!(
+			plan(&m, &request("ss=2&type=image/webp"), &versions),
+			Plan::Transcode(_)
+		));
+	}
+
+	#[test]
+	fn fps_is_a_bound_with_a_floor() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("fps=15&type=video/webm&c_v=vp9&c_a=opus"),
+			video_artifact("video/webm", 1920, 1080, Some(15.0)),
+		);
+		// A 15fps artifact satisfies a 24fps cap (fps is an upper bound)
+		assert!(matches!(
+			plan(&m, &request("fps=24&type=video/webm"), &versions),
+			Plan::ServeExisting(_)
+		));
+		// ...but not an unconstrained request, which is bounded by the source's
+		// own 30fps — same reasoning as the dimension floor
+		assert!(!matches!(
+			plan(&m, &request("type=video/webm"), &versions),
+			Plan::ServeExisting(_)
+		));
+		// And never a *higher* rate than it has
+		assert!(!matches!(
+			plan(&m, &request("fps=10&type=video/webm"), &versions),
+			Plan::ServeExisting(_)
+		));
+	}
+
+	#[test]
+	fn explicit_silence_needs_a_silent_artifact() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("type=video/webm&c_v=vp9&c_a=opus"),
+			video_artifact("video/webm", 1920, 1080, Some(30.0)),
+		);
+		assert!(
+			!matches!(
+				plan(&m, &request("type=video/webm&c_a=none"), &versions),
+				Plan::ServeExisting(_)
+			),
+			"an artifact with audio doesn't answer a request for silence"
+		);
+		let mut silent = video_artifact("video/webm", 1920, 1080, Some(30.0));
+		if let Some(p) = silent.meta.probe.as_mut() {
+			p.c_a = None;
+			p.has_audio = false;
+		}
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("type=video/webm&c_v=vp9&c_a=none"),
+			silent,
+		);
+		assert!(matches!(
+			plan(&m, &request("type=video/webm&c_a=none"), &versions),
+			Plan::ServeExisting(_)
+		));
+	}
+
+	#[test]
+	fn bitrate_gets_paired_with_a_resolution() {
+		// A 4k camera file at 50Mbps: the default's 2M ceiling bites
+		let mut m = video_meta("video/mp4", "h264", Some("aac"), 50_000_000);
+		if let Some(p) = m.probe.as_mut() {
+			p.width = Some(3840);
+			p.height = Some(2160);
+		}
+		match plan(&m, &request("b_v=2M"), &Default::default()) {
+			// 2Mbps spread over 4k is mush; 1080p-class at the same bits is sharp
+			Plan::Transcode(v) => {
+				assert_eq!(v.max, Some(Max::Absolute(Some(2000), Some(2000))), "{v:?}")
+			},
+			other => panic!("expected transcode, got {other:?}"),
+		}
+		// An explicit bound always wins (a bound the source already satisfies
+		// isn't one — it normalizes away before `build()` ever sees it)
+		match plan(&m, &request("b_v=2M&max=1000_2"), &Default::default()) {
+			Plan::Transcode(v) => assert_eq!(v.max, Some(Max::Area(1000 * 1000))),
+			other => panic!("expected transcode, got {other:?}"),
+		}
+		// A source already inside the paired size class isn't resized at all
+		let m = video_meta("video/mp4", "h264", Some("aac"), 50_000_000);
+		match plan(&m, &request("b_v=2M"), &Default::default()) {
+			Plan::Transcode(v) => assert!(v.max.is_none(), "{v:?}"),
+			other => panic!("expected transcode, got {other:?}"),
+		}
+		// And a source that passes the ceiling isn't touched at all
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		assert!(plan(&m, &request("b_v=2M"), &Default::default()).is_original());
 	}
 
 	#[test]
@@ -837,14 +1593,23 @@ mod test {
 		assert_eq!(parse_bitrate("1500000"), Some(1_500_000));
 		assert_eq!(parse_bitrate("2.5M"), Some(2_500_000));
 		assert_eq!(parse_bitrate("banana"), None);
+		assert_eq!(format_bitrate(2_000_000), "2M");
+		assert_eq!(format_bitrate(1_500_000), "1500k");
+		assert_eq!(format_bitrate(128_000), "128k");
+		assert_eq!(format_bitrate(999), "999");
 	}
 
 	#[test]
 	fn codec_families() {
 		assert_eq!(codec_family("libx264"), codec_family("h264"));
 		assert_eq!(codec_family("libsvtav1"), codec_family("av1"));
-		assert_eq!(canonical_encoder("vp9"), "libvpx-vp9");
-		assert_eq!(canonical_encoder("aac"), "aac");
+		// Keys name families; the executor maps them onto encoders
+		assert_eq!(encoder_for("vp9"), "libvpx-vp9");
+		assert_eq!(encoder_for("aac"), "aac");
+		assert_eq!(encoder_for("h264"), "libx264");
+		// These deliberately fall through the family mapping
+		assert_eq!(encoder_for("copy"), "copy");
+		assert_eq!(codec_family("none"), "none");
 	}
 
 	#[test]
@@ -898,9 +1663,7 @@ mod test {
 			Plan::Invalid(_)
 		));
 		// Constraints that get stripped collapse to the original
-		assert!(matches!(
-			plan(&m, &request("max=500x"), &Default::default()),
-			Plan::ServeOriginal
-		));
+		assert!(plan(&m, &request("max=500x"), &Default::default()).is_original());
+		assert!(plan(&m, &request("crop=10x10+0+0"), &Default::default()).is_original());
 	}
 }

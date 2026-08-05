@@ -2,8 +2,10 @@
 
 Where slepau is going: from one box behind nginx to a small federation of
 family-owned nodes — without consensus protocols, external databases, or
-giving up the minimalist core. Distilled from a design discussion (2026-08);
-grounded in the current codebase throughout.
+giving up the minimalist core. Second revision (2026-08): same goals, same
+refusals, redesigned after the first draft's three replication mechanisms,
+serving/vault modes, and service-level ownership turned out to be special
+cases of two simpler planes. Grounded in the current codebase throughout.
 
 The founding itch stays the priority: *make a note on your phone, anywhere,
 synced to your devices, without Google*. Everything below serves that first,
@@ -21,299 +23,754 @@ Short version: **self-hosted memory for a family — apps, files, and AI over
 data you actually own.**
 
 The unifying thread is custody, not microservices: every locked-in decision
-below (single writer, root key at home, vault replicas, conflict copies
-over merges, no cloud dependencies) is a custody decision first and a
-technical one second.
+below (single writer, root key at home, ciphertext everywhere, conflict
+copies over merges, no cloud dependencies) is a custody decision first and
+a technical one second.
+
+## The slepau
+
+What exists today (workspace members, standard `main/ends/db/socket`
+layout unless noted) and how each maps onto the federation:
+
+| slepau | job | federation profile |
+|---|---|---|
+| auth | identities, PASETO v4 tokens, admin UI | the one global dataset (`auth`), owner = root household; KBs |
+| chunk | notes/documents, diff collaboration — the founding itch | `X/chunk` per household; the heaviest journal user (the app, later dacru) |
+| media | photos/files, upload dedup, conversion planner | `X/media` per household; originals → pool, conversions derivable, serving via 307 |
+| samn | home sensor/radio network HQ (`samn-common` shared with firmware) | `X/samn` per node; **ownership is physical — it follows the antenna**, never checked out or failed over; history = sealed series segments |
+| vreji | activity log over sonnerie, log viewer | `X/vreji` per node; append-only union; also carries the federation's own `fed/*` telemetry |
+| lasna | reachability: phone anywhere → home box (tunnel/relay) | owns no datasets — pure connectivity on `public-ingress` nodes; a client of the doc for addresses, never in it as an owner; chapter-1 fix list in its `TO_FIX.md` |
+| zarci | store backend: products, inventory events, orders | `X/zarci` per household running a shop; catalog = tiny single-writer mutable, inventory/orders = append-only events; the public tier's first commercial customer |
+
+Web-only slepau — pure clients riding the release artifact, never
+owners: `login` (shared sign-in), `talebox` (the landing app — grows
+into the federation's front door and the installed app's home screen),
+`emojis` (utility). Four more are planned — tavla, dacru, lanli,
+progra — profiled in "How other projects fold in".
+
+Two roster notes worth locking in: samn is the proof that some ownership
+is *hardware-bound* (the doc records it, but no ceremony can move it away
+from the radio); zarci is the proof that the append-only class isn't just
+logs (money wants an event ledger + accumulator, which is exactly what
+survives replication trivially).
+
+## The shape
+
+Three sentences carry the whole design:
+
+- **Mutability is owned by people.** Every dataset has exactly one writing
+  node, chosen by a human, recorded in one signed file. Nodes own what they
+  mint.
+- **Immutability is owned by the pool.** Everything durable becomes
+  compressed, deduplicated, self-verifying ciphertext, placed across nodes
+  by math and healed by a dumb loop. Every byte at rest, on every box, is
+  sealed — and any K−1 boxes can burn.
+- **Disconnection is owned by journals.** Any device can write offline on
+  provisional "sticky notes" that replay at the owner when reachable; the
+  ones that no longer fit come back as conflict copies for a human — never
+  a machine merge.
+
+The write plane is tiny and human. The storage plane is large and
+automatic. Journals bridge the two across time. Transparent placement is
+safe *only* for immutable ciphertext — transparent placement of mutable
+state is leader election, which is consensus, which is the door that stays
+shut. That asymmetry is the whole architecture.
 
 ## Assumptions
 
-Everything in this plan follows from these. If one changes, revisit the plan.
+Everything follows from these. If one changes, revisit the plan.
 
 1. **Audience is a family** (plus selective public read access), not
    strangers, not planet scale. Federation is a handful of households.
-2. **Owning nodes are always on.** Home servers own data. Laptops and phones
-   are consumers — they may buffer writes offline (outbox) but never own or
-   merge data.
-3. **Node count is tiny** (≤10 always-on nodes). Placement is a human
-   decision recorded in a table, not an algorithm. "Discovery" is possession
-   of a small signed file, not a protocol (no mDNS/DHT/gossip).
-4. **Not every node is root.** Root capability (minting identities) stays on
-   one machine in the home household. Other nodes verify but cannot mint.
-5. **Single writer per dataset, forever.** Multi-writer mutable state is
-   designed out, not solved. Chunk's diff collaboration survives because all
-   writes serialize at the owning node.
-6. **Proquint IDs stay.** Global uniqueness comes from node-prefixing, not
-   bigger random IDs and not coordination.
-7. **A bounded loss window is acceptable.** Async replication with
-   minutes-scale RPO on a node that physically dies beats consensus
-   complexity at this scale. Client outboxes retry in-flight writes.
-8. **Failover is manual** (an admin promotes a replica). Automation, if
-   ever, comes later and only touches the control plane.
-9. **Data classes have different value.** Media originals and auth/chunk
-   state are precious; conversion caches are disposable; logs are cheap.
-10. **Service or client, nothing in between.** Every new project either
-    owns data as a service (placement-doc entry, a row in the data-class
-    table) or acts as a client (user token, caches, outbox — never owns,
-    never merges).
+2. **Write-plane owners are always on.** Storage-plane *holding* is looser:
+   a mobile node may hold blobs but never counts toward durability.
+   Laptops and phones are clients — they journal writes offline but never
+   own or merge data.
+3. **Node count is tiny** (≤10). Placement of *authority* is a human
+   decision recorded in a signed file; placement of *bytes* is a pure
+   function of that file. "Discovery" is possession of a small signed
+   artifact (invite, doc), not a protocol — no mDNS/DHT/gossip.
+4. **Not every node is root.** Root capability (minting identities,
+   signing the doc) stays in the home household. Other nodes verify.
+5. **Single writer per dataset, forever.** A dataset is `prefix/service`;
+   the node named by the prefix serializes all its writes. Multi-writer
+   mutable state is designed out, not solved. Journals buffer writes for
+   an unreachable owner but carry no authority.
+6. **Proquint IDs stay.** Global uniqueness comes from node-prefixing.
+   The prefix names the *serializer*, not the birthplace — IDs may be
+   minted offline by clients and validated at replay.
+7. **A bounded conflict window is acceptable.** Async replication plus
+   journals means a dead node loses nothing durable-acked, and offline
+   concurrency surfaces as explicit conflict copies — bounded, visible,
+   human-resolved. No zero-RPO, no CRDTs.
+8. **Failover is manual** (a human signs a doc flipping an owner).
+   Automation, if ever, touches the control plane only.
+9. **Data classes have different value.** Originals and DB state are
+   precious; conversion caches are derivable and never replicated; logs
+   are cheap; releases are root-signed pool tenants like everything else.
+10. **Service or client, nothing in between.** Every project either owns
+    datasets as a service or acts as a client (token, caches, journal —
+    never owns, never merges). One box may play both planes at once:
+    storage-plane holder and write-plane client (the camping Pi).
 
-## Why not CockroachDB (or any distributed DB)
+## Why not a distributed database
 
 - Every service's `db.rs` is an in-memory struct graph (`LockedAtomic<T>`)
-  serialized to JSON — adopting distributed SQL means rewriting the heart of
-  all services to gain multi-writer semantics assumption 5 already forbids.
-- Raft needs 3 replicas for any fault tolerance; with 1–2 always-on nodes it
-  gives *worse* availability than primary/backup, and cross-household quorum
-  puts 50–150ms inside every write.
+  serialized to JSON — distributed SQL means rewriting the heart of all
+  services to gain multi-writer semantics assumption 5 forbids anyway.
+- Raft needs 3 replicas for any fault tolerance; with 1–2 always-on nodes
+  it gives *worse* availability than primary/backup, and cross-household
+  quorum puts 50–150ms inside every write.
 - Blobs (the data that actually matters) wouldn't live in it anyway.
-- Multi-GB infrastructure under a stack that runs in tens of MB inverts the
-  "cheap offline cloud" pitch.
+- Multi-GB infrastructure under a stack that runs in tens of MB inverts
+  the "cheap offline cloud" pitch.
 
-Three ideas are stolen from that world instead: **epoch fencing** (leases
-without consensus), **control-/data-plane separation**, **follower reads**.
+Ideas stolen instead of adopted wholesale: **epoch fencing** (leases
+without consensus), **control-/data-plane separation**, **follower reads**
+(all from the consensus world); **rendezvous placement** (Ceph, minus the
+cluster daemons — our "cluster map" is a signed TOML file); **refs +
+objects** (git); **keyed convergent addressing** (borg/restic); **conflict
+copies** (Syncthing); **the outbox** (local-first apps).
 
-## Layer 1 — replication, not sharding
+## Write plane — one pen per dataset
 
-Nothing in slepau needs to shard for scale (auth KBs, chunk MBs, media a few
-TB — one disk holds it all). "Sharding" decomposes into **placement** (which
-node holds what, to use household resources) and **redundancy** (disks die,
-photos are irreplaceable).
+A **dataset** is `prefix/service`: `tuvok/chunk` is the tuvok household's
+notes, `kilim/media` their photos. Default rule: *nodes own what they
+mint* — dataset `X/svc` is owned by node `X` unless the doc says
+otherwise. The doc records only exceptions and policies, so it stays a
+page long. Node names are themselves valid proquints, so a full ID is a
+closed grammar: first quint ∈ doc → route; the rest is the local id.
 
-Replication difficulty follows *write semantics*, not size:
+Consequences, in decreasing order of importance:
 
-| Class | Data | Mechanism | Conflicts |
-|---|---|---|---|
-| Append-only | vreji, samn history | delta exchange by timestamp | impossible (union) |
-| Immutable blobs | media originals | hash-set diff + pull | impossible |
-| Derivable cache | media conversions | **not replicated** — planner rebuilds | n/a |
-| Single-writer mutable | chunk, auth, zarci, media metadata | snapshot shipping (v1) | impossible while fenced |
-| Multi-writer mutable | **empty by design** | would need Raft/CRDT | — |
+- **Partition degrades sharing, never authorship.** Your writes land on
+  your household's box over your own LAN. A WAN cut affects only *foreign*
+  data — and even that stays readable from locally held pool copies.
+- **One routing rule, total.** ID prefix → owner addr from the doc.
+  Dispatch stays sync; `common/src/socket.rs` is untouched. Whatever
+  terminates the client connection (nginx generated from the doc in v1, a
+  gateway binary only if generation chafes) resolves it per-connection.
+  Media blobs **redirect (307) to a holder, never proxy** — TBs must not
+  flow through a middleman.
+- **Every node runs the full stack — which is one binary.** Services,
+  web assets, pool, wire and updater ship as a single role-less artifact
+  tens of MB big; the doc is its entire role config (`owner != me` →
+  serve reads, refuse writes via one `common` middleware — `Err(Fenced)`
+  on socket messages carrying `value`, same guard as an axum layer).
+  Failover and checkout are doc flips, not deployments; RTO ≈ doc
+  propagation.
+- **auth is the exception that proves the rule**: one global dataset,
+  owned by the root household's box, because identity is federation-wide.
+  Verification is local everywhere, so auth's owner being down degrades
+  only mints (logins, password changes), never sessions.
+- **Users get a `home` field** in auth: which node mints their fresh IDs
+  and receives their journal replays by default.
+- **Views union across datasets.** A user's "my notes" is the union over
+  datasets they can read, served by whichever node they hit from its local
+  + replicated heads. This is the one place chunk's sharing model feels
+  the federation; acceptable at family scale, watched.
 
-### Mechanism A — snapshot shipping (owned state)
-
-Owner pushes its serialized DB to replicas on save (debounced ~60s). This is
-`backup_service` with a peer target; recovery already exists
-(`init::newest_backup()` boots from the newest valid backup). Promotion =
-start the service on the replica. RPO = snapshot cadence.
-
-v2 (only if the loss window bites): op-log shipping. **Ship effects, not
-commands** — dispatch mints random proquint IDs, so replaying requests on a
-replica is non-deterministic. Log "id X now has state S", never "create".
-
-### Mechanism B — blob pull (media originals)
-
-Originals are immutable, content-hashed (`by_hash`), named by id.
-Replica diffs hash sets against the owner, pulls missing originals, verifies.
-Conversions never cross the wire — the planner already self-heals missing
-files into re-conversion requests. Initial multi-TB seeding: sneakernet a
-disk, then delta-sync. Known caveat: the 64-bit content hash is fine between
-semi-trusted family nodes, thin against a malicious replica.
-
-### Mechanism C — time-series merge (vreji/samn)
-
-Per key, "send records after T", union at destination. Clock skew makes
-interleaving cosmetically imperfect; acceptable for logs. Build last.
-
-### Custody modes
-
-Per-replica setting in the placement doc:
-
-- `serving` — replica can read and serve the data; required to take over.
-- `vault` — ciphertext only; pure durability, host can't read it.
-
-Rule of thumb: chunk/auth replicas outside your own household are always
-vaults; media is a per-dataset choice.
-
-## Layer 2 — routing and discovery are one signed document
-
-Replication and routing must never disagree about ownership, so both read
-the same artifact: the **placement doc**.
+### The placement doc
 
 ```toml
-epoch = 47                          # monotonic — the split-brain story
+epoch = 48
 
 [nodes.tuvok]
 addrs = ["wg://10.11.0.1", "https://tuvok.tale.family"]
-node_pk = "ed25519:..."             # per-node transport identity
-caps = ["public-ingress"]           # placement hints, storage/network only
+node_pk = "ed25519:..."
+household = "north"
+caps = ["public-ingress"]
+weight = 4                  # relative disk offered to the pool
 
 [nodes.kilim]
 addrs = ["wg://10.11.0.2"]
 node_pk = "ed25519:..."
-caps = ["big-disk"]
+household = "south"
+weight = 16
 
-[services.chunk]
-owner = "tuvok"
-replicas = [{ node = "kilim", mode = "vault" }]
+[nodes.ridif]               # the raspberry pi
+node_pk = "ed25519:..."
+household = "north"
+caps = ["mobile"]           # holds blobs, never counts toward K
+pin = [{ dataset = "tuvok/chunk", closure = ["media"] }]
 
-[services.media]
-owner = "kilim"                     # the big-disk machine
-replicas = [{ node = "tuvok", mode = "serving" }]
+# Datasets default to `owner = prefix node`; only exceptions are listed.
+[datasets."tuvok/media"]
+owner = "kilim"             # homed on the big disk — placement freedom
 
-[services.auth]
-owner = "tuvok"                     # K_SECRET lives here and only here
+[datasets.auth]
+owner = "tuvok"             # the one global dataset; K_SECRET lives here
+
+[policy.default]
+redundancy = "copies:2"
+spread = "households"       # copies must land in distinct households
+keep = "90d,12m"            # snapshot retention: 90 daily, 12 monthly
 ```
 
 - **Signed by the root key.** `gen_key` already generates the Ed25519 pair
-  (`K_PUBLIC`/`K_SECRET`); every node verifies the doc with `K_PUBLIC` no
-  matter how it arrived (HTTP poll, file copy, USB). The doc is the CA:
-  enrollment = add a node's pubkey + bump epoch; eviction = remove it.
+  (`K_PUBLIC`/`K_SECRET`); every node verifies the doc no matter how it
+  arrived (wire push, file copy, USB). The doc is the CA: enrollment =
+  add a pubkey + bump epoch; eviction = remove it.
 - **Epoch fencing.** Every inter-node message carries the sender's epoch;
-  a higher one forces a doc refresh. An owner that reads a doc where it is
-  no longer owner stops accepting writes immediately. Failover = publish
-  epoch+1 with the owner flipped (manual, from the auth admin UI). A
-  partitioned-but-alive old owner fences itself on reconnect. Cost: one
-  integer comparison.
-- **Routing is per-connection, not per-message.** Dispatch stays sync;
-  `common/src/socket.rs` is untouched. Whatever terminates the client
-  connection (nginx with generated config in v1, a gateway binary later)
-  resolves `service → owner → addr` from the doc. Media blobs **redirect
-  (307) to the serving node, never proxy** — TBs must not flow through a
-  middleman.
-- **Tokens go public.** Mint with `K_SECRET` (auth node only), verify with
-  `K_PUBLIC` (everywhere) — the `public::verify` call is already written,
-  commented out, in `auth/src/validate/mod.rs`. Migration cost: one forced
-  re-login. A compromised node can serve what it hosts but cannot mint
-  identities. Wrinkle to resolve early: `validate_audience_with(host)` binds
-  tokens to a hostname — cross-node redirects need a federation-wide
-  audience (or the doc's canonical hostnames in the audience set).
-- **IDs get node prefixes.** `tuvok-babab-dabab` = node quint + locally
-  unique id. Collision-free by construction (local mint + local check, as
-  today), and the ID *is* the route — the routing table is `node → addr`.
-  Existing data keeps its IDs under the home node's prefix. Trade-off: IDs
-  reveal their home node (a feature at family scale). Migration keeps the
-  old prefix as a routing alias; never rewrite IDs.
-- **Cross-node invalidation pings.** Forward `ResourceMessage`s to peers
-  that serve/replicate the affected dataset over one persistent
-  authenticated connection per peer pair. Pings are loss-tolerant (clients
-  re-request views), so this is a dumb fanout — no broker.
+  a higher one forces a refresh. An owner that reads a doc where it no
+  longer owns a dataset stops accepting its writes immediately. Each node
+  persists its highest-seen epoch (one tiny file beside the DB) and
+  refuses lower docs — without that byte the control plane has a replay
+  attack. Cost: one integer comparison.
+- **Ownership flips only happen while connected.** Fencing works by
+  *delivering* the new doc to the old owner; a flip signed during a
+  partition manufactures the very split brain epochs exist to prevent.
+  The CLI refuses a checkout it cannot deliver. A dead owner is the
+  exception — see walkthrough 4 for why its tail is no longer lost.
+- **Tokens go public.** Mint with `K_SECRET` (auth owner only), verify
+  with `K_PUBLIC` everywhere — the `public::verify` call is already
+  written, commented out, in `auth/src/validate/mod.rs`. The audience
+  becomes `"talebox"`, matching the issuer already minted today —
+  `validate_audience_with(host)` binds tokens to hostnames, which would
+  break the first cross-node 307 on day one. Migration cost: one forced
+  re-login.
+
+## Storage plane — the pool
+
+One primitive under everything durable: an encrypted, compressed,
+content-addressed pool of immutable blobs, spread across nodes
+automatically. Backup, replication, vaulting, and sneakernet stop being
+separate systems — they are the same blobs in different places.
+
+- **Seal pipeline:** `zstd → AEAD (XChaCha20-Poly1305)`, nonce derived
+  from `keyed-blake3(family_key, plaintext)`, **address =
+  `blake3(ciphertext)`**. Deterministic encryption → same plaintext, same
+  key ⇒ same address, so dedup survives sealing; the keyed derivation
+  kills confirmation attacks; ciphertext addressing lets *keyless* nodes
+  verify every byte they hold. Replaces the 64-bit `by_hash` proquint as
+  the cross-node integrity story (it stays as media's local dedup index).
+- **Heads:** per dataset, a tiny signed record `(manifest addr, seq)`
+  published by the owner. Mutable state shrinks to this — the owner seals
+  a snapshot, the pool spreads it, the head names it. Recovery is
+  `init::newest_backup()` generalized: fetch head → fetch blobs →
+  deserialize → run.
+- **Placement is math, not config:** weighted rendezvous hashing over the
+  doc's node list — every node independently computes the same top-K
+  holders per blob (weights and `spread` from the doc). No coordinator;
+  doc changes move ~1/N of blobs. `mobile` nodes are excluded: **pins
+  hold, never count** — otherwise the pool believes blobs are safe and
+  then the Pi drives away.
+- **Scrub and heal:** a loop enumerates, verifies (blobs self-verify by
+  address), and copies until policy is met — with hysteresis ("missing
+  for X before repairing", so a reboot doesn't re-replicate TBs) and
+  rate-limited drains onto new nodes. Verify-on-read is a fast path;
+  **lazy repair is never the mechanism** — silent loss accumulates
+  exactly on the data nobody requests, which in a family archive is most
+  of it.
+- **Redundancy is a policy word, not an architecture.** `copies:K` is the
+  only implemented value. `parity:k+m` (Reed–Solomon on the redundancy
+  tail, owner keeps a full copy) is a *triggered deferral*: legal only at
+  ≥3 households — below that, surviving a house fire mathematically
+  forces ≈ mirroring anyway — and implemented only when the archive
+  tier's disk bill actually hurts. The pool's contract
+  (`ensure_durable(addr, policy)`) doesn't change either way.
+- **GC:** mark from all heads (each single-writer, so no races), sweep
+  unreferenced blobs after a grace window, retention per the `keep`
+  policy. This is the one place pool complexity is real (the borg/restic
+  prune problem, at family scale); it gets tests before it gets features.
+- **Pins are reachability closures:** a pinned dataset pulls its heads
+  plus everything reachable, optionally across service references
+  (`closure = ["media"]` — notes without their images are half a pin).
+  Pins are placement constraints, always *extra* copies, never trusted
+  for K.
+
+### Data classes
+
+| Class | Examples | Fate |
+|---|---|---|
+| Immutable precious blobs | media originals, git objects, sealed snapshots & series segments | the pool |
+| Tiny single-writer mutable | each service's DB graph, git refs | owner's RAM → sealed snapshot + signed head |
+| Append-only series | vreji, samn history, zarci inventory/order events | sealed segments post-compaction (`sonnerie::compact_service`); union view at readers |
+| Provisional journals | client outboxes, stage journals | device-local, cleared on durable-ack; never pooled |
+| Derivable caches | media conversions | not pooled — the planner already rebuilds missing files |
+| Releases | node binary per arch (web dist embedded) + app bundles | pool blobs + root-signed channel heads; self-update, readers-first |
+| Multi-writer mutable | **empty by design** | would need Raft/CRDT — |
+
+The empty row is the load-bearing wall. Everything above it is either
+trivially replicable (immutable) or owned by exactly one pen.
+
+### Adoption path
+
+On a single node the pool is simply a better `backup_service`: encrypted,
+deduplicated, verified, GC'd backups on its own disk — same 2-hourly
+trigger as today (`common/src/init/backup.rs`), plus a debounced
+seal-on-save for tight RPO once replicas exist. Federation then adds
+nothing new: it widens the same pool along the doc's node list.
+Sneakernet seeding of a multi-TB archive is `export` to a disk, drive,
+`import` — the same code path as any restore.
+
+## Journals — conflicts are for humans
+
+Three postures exist toward concurrent edits. The plan names all three
+and picks deliberately:
+
+| Posture | Mechanism | Verdict |
+|---|---|---|
+| Prevent | move the pen (checkout ceremony) | optional tool for long relocations |
+| **Surface** | journal + replay + conflict copies | **the default, everywhere** |
+| Hide | CRDTs, machine merge | refused — silent merges betray custody |
+
+The **stage** is the surface posture as a role any device can play: accept
+writes for an unreachable owner, journal them durably (op-id +
+base-version), serve an optimistic local view — canonical-as-of-last-sync
+plus the journal, pending entries visibly badged (the grey checkmark every
+family member already understands) — then replay FIFO on reconnect.
+Fast-forward when the base still matches; **conflict copy** when it
+doesn't (`My Note (babab-dabab).md`, the Syncthing answer). A stage never
+publishes heads, never merges, never claims ownership. Authority is what
+splits brains; the stage carries none.
+
+Mechanics that make it sound:
+
+1. **Op-ids.** The client mints a random proquint per queued write; the
+   owner keeps a dedupe ring (last N per user) *inside the DB struct*, so
+   it serializes and ships with everything else. Retries after ambiguous
+   failures cannot duplicate. This ships in chapter 1 — retrofitting
+   idempotency into a live protocol is miserable.
+2. **Client-minted IDs.** Offline creates mint their proquint locally;
+   the owner validates at replay (collision at family scale ≈ never, and
+   handled by re-mint). Creates are thereby conflict-free, and "guest
+   capture" stops being a special case — the prefix names the serializer,
+   not the birthplace.
+3. **Durable-ack.** Journal entries clear when the write is K-durable,
+   not merely owner-acked — so during a trip, each note's author's phone
+   silently remains its second copy.
+4. **Immutability is stage-proof by construction.** An offline photo
+   upload can't conflict, ever — its sealed address is the same no matter
+   who held it first. Staging costs exactly as much as data is mutable,
+   which in this system is almost nothing.
+
+One Rust crate, four consumers: the talebox app (its Tauri core embeds
+it), dacru's mount, shared stages (the Pi), and a **demoted ex-owner** —
+a fenced node that returns after failover diffs its divergent tail
+against canon and replays it as a journal: fast-forward or conflict
+copies, never silent loss. This replaces the first draft's
+op-log-shipping idea entirely; the "loss window" becomes a
+*conflict-copy window*. The browser is deliberately absent from the
+list — it's the guest door, online-first (see "The app").
+
+Not a mesh, though it feels like one from every chair: write anywhere,
+sync eventually, conflicts explicit. All journals drain to one serializer
+per dataset, so conflict detection stays a single base-version comparison
+at one place — no vector clocks, no peer-to-peer reconciliation, ever.
+
+## The wire
+
+One persistent authenticated connection per peer pair (node keys from the
+doc), carrying four message types — replacing what would otherwise be four
+protocols:
+
+| Message | Carries | Replaces |
+|---|---|---|
+| `Doc` | new placement doc, pushed on signing | HTTP polling; fencing latency → ~instant |
+| `Beacon` | epoch + build + liveness + scrub stats | peer-down detection, status, update waves |
+| `Head` | dataset head updates | snapshot-shipping transport |
+| `Ping` | cross-node `ResourceMessage` fanout | a broker |
+
+Pings are loss-tolerant (clients re-request views) and **terminal** —
+applied locally, never re-forwarded (hop count 1), so fanout can't loop.
+Ownership flips reuse the existing `close_for_users` machinery to drop
+client sockets so apps reconnect to the new owner. Blobs stay off the
+wire — pulled over HTTP with 307 semantics, because the wire is a
+middleman and TBs don't ride middlemen.
+
+Observability rides the cheapest data class: every sync, epoch
+observation, fence, scrub result is a vreji record under `fed/*` keys
+(`RecordValues::parse` already skips foreign schemas), union-merged across
+nodes like any series. `talebox status` reads the merged view — "is my
+replica current?" is a query, not a guess. This ships **with the first
+replica**, not last: operating a replica blind is how families lose data
+silently.
+
+## Custody = key distribution
+
+Sealing everything dissolved the serving/vault distinction: every remote
+byte is ciphertext, and *readability is key possession*. So custody
+tiers are literally key tiers, chosen by a human at invite time:
+
+- **Blind holder** — doc + root pubkey. Holds and verifies ciphertext,
+  adds durability, reads nothing. The cousin's house.
+- **Member node** — + the family key. Can materialize datasets, serve
+  reads, act as standby.
+- **Root** — + `K_SECRET`. Mints identities, signs docs. One household;
+  the key itself never travels.
+
+Apps and browsers sit below all three tiers: token-only. The family key
+never installs on a phone; a stolen device exposes its token's read
+rights, revocable in auth, with at-rest protection from the OS
+(keystore, sandbox, FDE).
+
+**The root key is pool object #0**: `K_SECRET` (and the family key)
+encrypted under a recovery passphrase and spread like any blob — so the
+federation's root of trust no longer dies with one machine. This starts
+as a manual ceremony (age/gpg + a USB stick at the cousin's) the day the
+plan lands, codified later. If both the root box *and* the passphrase are
+lost: existing sessions and docs keep verifying, but nothing new signs —
+re-key ceremony, re-enroll nodes, one family-wide re-login. Painful,
+survivable, documented.
+
+The disaster-recovery kit is two things in two places: **a sealed export
++ the recovery passphrase**. Together they reconstruct everything on
+blank hardware; separately each is useless.
+
+## UX
+
+Every screen below is a face on machinery the plan already has; nothing
+in this section invents a mechanism.
+
+### First boot — a ceremony, once
+
+The binary is role-less and the doc is its only config, so first boot
+asks exactly one question:
+
+```
+$ talebox
+No pool found on this machine.
+  [c]reate a new pool, or [j]oin one?
+
+c → Root key minted (this key IS the family) — recovery passphrase: ****
+    Escrow sealed as pool object #0. This node: tuvok. Epoch 1 signed.
+    A federation of one.
+
+j → Paste invite: tale1-fadok-tuvok-...-hodid
+    Contacting kilim... doc epoch 48 verified ✓
+    Waiting for approval from a root admin...     (shows up in auth's UI)
+    Approved as blind holder. Receiving placement... 214 GB assigned.
+```
+
+The invite is "discovery is possession of a small signed file", bootstrap
+edition: root-key fingerprint + one live address + a single-use
+enrollment secret, pasteable or QR. The joining node mints its keypair
+locally; a human holding root approves; approval = doc epoch+1. Keys
+beyond the doc arrive over the enrolled channel per the chosen tier —
+users never touch raw keys except the passphrase.
+
+**Joining is a ceremony (≤10 times ever); logging in is routine.** Nodes
+join pools; phones and laptops log in through auth, exactly as today.
+The flows should *feel* that different — weight for the first, nothing
+for the second. That keeps assumption 2 enforced by flow, not docs.
+
+### People join like nodes do, only lighter
+
+One account works at every node and every slepau (token `aud =
+"talebox"`). An admin generates an invite link/QR; the kid opens it on
+their phone, picks a password, their `home` node is pre-set. Password
+reset = the root household is the family's help desk — custody applied
+to humans. Sessions are listed and revocable in auth's UI. Passwords
+now; passkeys only when they earn their complexity.
+
+### The front door
+
+The `talebox` app grows into the launcher — in the browser and as the
+installed app's home screen: apps, family, search (lanli,
+later), and the one screen that answers *"is the family's data safe?"* —
+green/amber/red per dataset straight from the `fed/*` records: K-health,
+head age, disk, epoch, build skew, pending conflicts. Its **conflicts
+inbox** lists copies awaiting a human; conflicts surface in-place *and*
+in-inbox, because copies that only sit beside their originals rot
+unseen.
+
+### Universal links
+
+`/x/tuvok-babab-dabab` resolves at any node — 307 to the owner or served
+from a local replica. One URL scheme for every resource in every slepau;
+apps render each other's ids inline through one shared resolver
+component (media in chunks, chunks in tavla). The visible payoff of "the
+ID is the route."
+
+### Offline honesty
+
+One `web/common` header widget embedded by every app: connection state
+(owner ✓ / staging / offline), pending-write count, sync progress.
+Pending writes wear the grey check every family member already
+understands from messaging apps.
+
+### Export — the exit hatch is a feature
+
+Everything durable is heads + content-addressed blobs, so backup-to-a-file
+is mark-and-pack, not a subsystem:
+
+```
+$ talebox export --out family.tale            # everything, sealed
+$ talebox export --dataset tuvok/chunk ...    # one dataset
+$ talebox export --prefix tuvok ...           # one household
+$ talebox export --as-of 2026-01-01 ...       # point-in-time (retention)
+$ talebox export --decrypt --out ~/exit/      # materialized: plain files
+$ talebox verify family.tale                  # offline, no keys needed
+```
+
+- **Sealed** (default): ciphertext + signed heads + index. Self-verifying
+  end-to-end with no keys — anyone can check it, no one can read it. Safe
+  on any USB stick or cloud drive; incremental by construction
+  (re-export appends missing blobs); `import` is the same code backwards
+  and *is* the sneakernet mechanism.
+- **Materialized** (`--decrypt`, needs the family key): not an archive —
+  ordinary files. JSON DBs, photos in folders. The guarantee deserves its
+  name: **your data must remain readable with no talebox binary left in
+  the world.** "None of it rented" is only true if leaving is trivial.
+
+Honesty line: a cut across datasets is per-dataset consistent (single
+writer guarantees it) but not transactional — a tavla→media reference can
+dangle by one head cadence. That's the no-cross-node-transactions refusal
+showing up in export, accepted.
+
+Three companions:
+
+- **Self-service**: "Download my data" gives any user a materialized
+  export scoped to their read rights, no admin involved — the exit hatch
+  is a personal right, not an admin feature.
+- **Bulk import**: drag a folder into media/chunk; `by_hash` dedup makes
+  re-runs harmless.
+- **Drills, CLI-only**: `talebox drill --kit family.tale` materializes
+  onto a spare disk and prints what the family would actually get back.
+  A backup never restored is a hope, not a backup.
+
+### Releases — the system updates itself
+
+A release is a dataset like any other: the node binary per arch — web
+dist embedded, so that artifact is literally one file — plus the app
+bundles (desktop, Android APK; the iOS build rides the store lane),
+sealed into the pool with a root-signed head per channel (`stable`,
+`canary`). The updater is the pool client the node already runs:
+
+1. New head arrives over the wire → pull blob → the address
+   self-verifies, the head signature proves root.
+2. Write beside the current binary, re-exec in place. Clients blip and
+   reconnect (`SocketDB` already does); the front door toasts the
+   version.
+3. A crash-loop inside the grace window auto-rolls back to the kept
+   previous binary and writes a vreji record. Fleet-wide rollback =
+   point the head back — old release blobs are still pooled under
+   `keep`.
+
+Apps ride the same heads: desktop updates like a node, Android fetches
+its APK from the family's own node, iOS waits on its store.
+
+Ordering is **readers-first, writers-last, self-scheduled**: new code
+must read old data (cheap, mandatory — serde with defaults), old code
+cannot read new data (expensive, refused). So a node that owns nothing
+updates the moment it sees the head, and an owner waits until every
+holder of its datasets beacons the new build — grace-limited, so a dead
+peer can't pin the fleet. No coordinator: one comparison against
+beacons, the same shape as epoch fencing. Format versions ride heads, so
+an old binary never loads a snapshot from the future. Single-node, the
+same path is the chapter-2 self-updater; federation just widens the
+wave.
+
+### The app — one install, every slepau
+
+**Tauri 2, committed.** The Svelte SPAs remain the single UI codebase —
+the web is still the only minimalist abstraction that spans everything;
+every alternative bundles a rendering engine, a corporate toolchain, or
+a rewrite. But the installed experience is a thin Rust shell on the
+*system* webview, and it's committed now rather than deferred for one
+reason: the journal is chapter-1 foundational, and building it twice —
+TypeScript-on-browser-storage first, Rust later — is the only real
+waste on the table.
+
+- **One app, not nine.** The front door is its home screen; every
+  slepau is a view inside. Single install, single login, single
+  journal.
+- **The client core is server code.** The shell embeds the same Rust
+  crates nodes run — journal (op-ids, base-version, durable-ack),
+  socket protocol, resolver, read cache — and the webview only renders.
+  One implementation of the offline story for app, dacru, and shared
+  stages. Journals live in real files with real fsync; the
+  browser-storage eviction problem never gets to exist.
+- **Notifications carry nothing.** Platform push (APNs/FCM — the
+  unavoidable OS lane on phones) delivers an empty wake; the core
+  fetches content over its own socket, through lasna when away. The
+  carrier learns *when*, never *what*. Desktop Linux skips the vendor
+  entirely: own socket, native notifications.
+- **Custody at the edge is token-tier.** The family key never installs
+  on a phone; secrets sit in the OS keystore; at-rest protection is the
+  sandbox plus FDE. A stolen device exposes one token's read rights,
+  revocable in auth.
+- **Distribution, honestly.** Android: the federation serves its own
+  signed APK — install from the family's node, update from the release
+  head, no store. Desktop: bundles update from the same pool heads as
+  nodes. iOS: the one landlord that remains — the store lane (or EU
+  alt-distribution), named and accepted; nothing inside the app changes
+  for it.
+- **The toolchain tax is real** — Xcode, Android SDK, and signing keys
+  join the build. Paid once, encoded in `scripts/`.
+
+The browser stays as the **guest door**: every node serves the web apps
+for borrowed computers, public pages, and first contact — online-first,
+no durability promises. Capture-anywhere is the app's job.
+
+### Ceremonies have screens
+
+Everything a human signs gets a page in auth's admin (the CLI does the
+same): approve a joining node (tier picker), flip an owner (disabled
+unless the fence is deliverable), pin a dataset (progress = closure
+completeness), retention/GC preview ("frees 212 GB — these snapshots
+go"), evict a node, re-key.
 
 ## Failure walkthroughs
 
-1. **Media node's disk dies.** Serving replica has originals + metadata.
-   Publish epoch+1 with ownership flipped; planner rebuilds conversions on
-   demand. Lost: uploads in the last sync window; phone outboxes retry.
-2. **Auth node dies.** Every existing session keeps working everywhere
-   (verification is local). No fresh logins or password changes until
-   restore from vault. Graceful degradation.
-3. **Inter-household link drops.** Each side serves what it owns; foreign
-   resources error clearly; ownership never moves automatically → no split
-   brain, only staleness, repaired on reconnect.
+1. **Any disk dies.** The pool heals to K from surviving holders on its
+   own. If the node owned datasets: a human flips owners (epoch+1), the
+   standby — already running, already holding — materializes heads and
+   serves. Conversions rebuild via the planner. Lost: nothing
+   durable-acked; client journals replay the rest.
+2. **Auth node dies.** Every session keeps working everywhere
+   (verification is local). No fresh logins or password changes until a
+   human decrypts the root escrow on new hardware, materializes `auth`
+   from the pool, signs epoch+1. Graceful degradation.
+3. **Inter-household link drops.** Authorship is untouched — each side
+   writes its own prefixes on its own LAN. Foreign *shared* data: reads
+   served from locally held pool copies and last heads; writes stage and
+   drain on reconnect, conflict copies at worst. No split brain, only
+   staleness and stickies.
 4. **Dead owner returns after failover.** Sees the higher epoch, fences,
-   demotes to replica. Its divergent tail is the documented loss window
-   (v1 discards; a v2 op-log could reconcile).
+   demotes — then *becomes a stage*: its divergent tail replays as a
+   journal against the new owner. Fast-forward or conflict copies. The
+   first draft discarded this tail; now nothing silent is lost.
+5. **The camping trip** (worked example, and the design's acid test).
+   Before: pin `tuvok/chunk` with media closure onto the Pi — a
+   placement line, no ceremony. At the campsite: the Pi is a shared
+   stage + pinned holder. Phones' existing tokens verify against it
+   offline (public keys); campers see each other's new notes (client-
+   minted IDs serialize at the Pi's journal); the packing list works.
+   Editing *home-owned history* is provisional, badged, replayed later.
+   Return: journals drain — replication catch-up, not reconciliation.
+   For a summer at the cabin, where weeks of conflict copies would
+   grate: `talebox checkout tuvok/chunk --to ridif` while still
+   connected, and back again — the prevent posture, elected knowingly.
 
 ## What this refuses to provide
 
-No zero-RPO. No automatic failover. No multi-writer datasets. No cross-node
-transactions. Each refusal is the door through which consensus and
-distributed-DB complexity would re-enter. If auto-failover is ever truly
-needed: a third tiebreaker node running a lease protocol over the 2KB
+No consensus anywhere. No automatic movement of *authority* (scrub moves
+bytes, never pens). No multi-writer datasets. No machine merges — CRDTs
+hide exactly what families need surfaced. No cross-node transactions. No
+zero-RPO (the bound is durable-ack + head cadence). No discovery
+protocols. No proxying blobs. No erasure coding *yet* — a triggered
+deferral, not a refusal: `parity:k+m` unlocks at ≥3 households when the
+archive disk bill hurts, and the policy word is reserved so it can't
+sneak in earlier or demand a redesign later. If automatic failover is
+ever truly needed: a third tiebreaker node running a lease over the 2KB
 control plane only — the data plane never learns about consensus.
 
 ## How other projects fold in
 
-Assumption 10 classified all four newcomers without adding a row to the
-write-semantics table — the closest call is dacru, held off by the
-conflict-copy policy already committed to.
-
-Inference (LLM/image backends) is **not** a placement concern: tavla and
-lanli send requests to a configured URL, like any upstream. Pointed at a
-household box it fits the ethos; pointed at a cloud API it quietly
-reintroduces the landlord. A config-level choice — watched, not
-architected.
+Inference (LLM/image backends) is still not a placement concern: tavla
+and lanli send requests to a configured URL. Pointed at a household box
+it fits the ethos; pointed at a cloud API it quietly reintroduces the
+landlord. A config-level choice — watched, not architected.
 
 ### tavla — LLM chat + tool layer (exists, `~/p/tavla`)
 
-First onboarding of an external service; the named test of the service
-skeleton. Migrate actix→axum to get auth middleware, socket protocol and
-`common` for free. Conversations = single-writer mutable (a folder of
-one-line-per-message `.md`, ships as snapshots). Charts = derivable.
-Generated images are *not* derivable (same prompt ≠ same image) → store
-them in media and reference by node-prefixed id — the first cross-service
-composition. Must not slip: the `execute` tool is remote shell — tools
-become claims-gated capabilities (chapter 2); `execute` admin-only or
-nobody, `nsfw` a claim not a server config.
+First onboarding; the named test of the service skeleton (actix→axum for
+auth middleware, sockets, `common`). Conversations = per-household
+single-writer datasets (`tuvok/tavla`), snapshots + heads like everything
+else. Generated images are *not* derivable (same prompt ≠ same image) →
+store in media, reference by node-prefixed id — the first cross-service
+closure that pins and exports must follow. Must not slip: `execute` is a
+remote shell — tools become claims-gated capabilities (chapter 2),
+`execute` admin-only or nobody, `nsfw` a claim not a server config.
 
 ### dacru — filesystem mount (future)
 
-A client, not a service: the chapter-1 outbox pattern promoted to the OS.
-FUSE mount; title-based paths with proquint suffix only on clash
-(`My Note (babab-dabab).md`); rename = title edit. Pins are disposable
-read caches — never promotable replicas, never in the placement doc.
-Writes: file save → diff → owning node; offline → outbox replay; stale
-diff → conflict copy. Same spec as the PWA, written once, consumed twice.
-Stolen-laptop custody: pins limited to the token's read rights, vault
-datasets never pinnable, at-rest protection is the OS's job (FDE).
+A client, forever: the client core promoted to the OS. FUSE mount,
+title-based paths with proquint suffix only on clash, rename = title
+edit. Pins here are read caches limited to the token's rights — never
+pool holders, never in the doc (laptops aren't nodes). Writes: save →
+diff → journal → owner; conflicts → conflict copies beside the file,
+where a human already lives. Same crate as the app — written once,
+linked everywhere. At-rest custody on a stolen laptop is the OS's job
+(FDE).
 
 ### lanli — AI metadata/tags over everything (future)
 
-A service owning its own annotations DB (tags, embeddings, OCR,
-transcripts) keyed by node-prefixed resource ids, served as
-`lanli/tags/{id}`. Never writes into other services' DBs. Its data is
-derivable (recomputable at inference cost) → relaxed replication. Needs a
-broad read-only **service account** (chapter 2) and change notifications —
-lanli is the first real customer of cross-node invalidation fanout, which
-therefore stops being "polish, last" (interim: periodic view polling).
-Custody: a read-everything service runs on root-household nodes only.
+A service owning derivable annotation datasets (tags, embeddings, OCR)
+keyed by node-prefixed resource ids. Never writes into other services'
+DBs. Relaxed pool policy (recomputable at inference cost). Needs the
+broad read-only service account (chapter 2) and change notifications —
+lanli is the wire's first fanout customer (interim: view polling).
+Custody: a read-everything key runs on root-household nodes only.
 
 ### progra — code hosting + UI (future)
 
-The taxonomy's poster child: git objects = content-addressed immutable
-blobs (mechanism B, with real cryptographic hashes), refs = tiny
-single-writer mutable state (mechanism A). Pushes from many devices
-serialize at the owner — git's own central-remote model, nothing stressed.
-Public repos slot into the chapter-2 public tier (talebox can host slepau
-itself); best second vertical slice after media.
+The pool's poster child — git's model *is* refs + objects, so progra is
+nearly a pure pool client: objects are content-addressed immutable blobs
+(real crypto hashes, which the pool now has natively), refs are heads.
+Pushes serialize at the owner like git's own central remote. Public
+repos ride the chapter-2 public tier (talebox can host slepau itself).
 
 | Project | Kind | Data classes | Chapter |
 |---|---|---|---|
-| tavla | service | single-writer + derivable; image blobs → media | onboard in 2, federate in 3 |
-| dacru | client | none owned — pins are caches | 1 (shares outbox spec) |
-| lanli | service | derivable annotations | 3 (after fanout) |
-| progra | service | immutable blobs + tiny single-writer refs | 2 (public tier) / 3 (slice #2) |
+| tavla | service | single-writer datasets; image blobs → media | onboard in 2, federate in 3 |
+| dacru | client | none owned — journal + read cache | 1 (consumes the journal spec) |
+| lanli | service | derivable annotations | 3 (after the wire) |
+| progra | service | pool blobs + heads, natively | 2 (public tier) / 3 (slice #2) |
 
 ## Roadmap
 
 Chapters ship independently; each is a working product.
 
-**Chapter 1 — the itch** (product priority, none of the federation work
-blocks it):
+**Chapter 1 — the itch** (product priority; no federation work blocks it):
 
 1. Reachability: fix lasna per its `TO_FIX.md` (handshake auth, TLS,
-   panic) — its honest job is "phone anywhere → home box". WireGuard is an
-   acceptable stopgap but a third-party dependency the philosophy resists.
-2. Offline capture: chunk as installable PWA — service worker for the app
-   shell, IndexedDB outbox for writes, replay on reconnect. Conflict policy:
-   a queued diff that no longer applies cleanly becomes a conflict copy
-   (the Syncthing answer). No CRDTs; the server stays the single serializer.
-   The outbox + conflict-copy spec is written once, shared with dacru.
+   panic) — "phone anywhere → home box". Staging covers gaps; it doesn't
+   replace the wire. WireGuard stays an acceptable stopgap.
+2. The client core + the app: the journal crate in Rust (op-ids,
+   base-version, client-minted IDs, durable-ack clearing) shared
+   verbatim with nodes, inside a Tauri 2 shell wrapping the existing
+   Svelte bundles — offline chunk capture on Android, iOS and desktop,
+   pending badges, conflict copies + the conflicts inbox, the shared
+   offline-honesty widget. The browser stays the guest door. Written
+   once — app, dacru, shared stages, and demoted ex-owners all consume
+   it. The founding itch is complete at the end of this chapter.
 
 **Chapter 2 — the family:**
 
-3. Token switch `local → public` (step 1 of federation, useful alone).
-4. Public read tier for shared chunks/media (later: progra public repos).
-5. Service accounts + claims-gated capabilities — one mechanism, two
-   customers: lanli's read-only-everything token, tavla's tool whitelist.
+3. Token switch `local → public`, audience → `"talebox"` (one forced
+   re-login). Useful alone; prerequisite for every cross-node story.
+4. Pool v1, single node: seal/verify/GC/retention/export/import + the
+   restore drill, replacing `backup_service` internals (same 2h trigger
+   + debounced seal-on-save). Immediately valuable as encrypted,
+   deduped, verified backups — and the release channel rides it from day
+   one: the single-node binary updates itself from its own pool, and
+   Android installs the family's own signed APK from it. Federation
+   later widens both without new code paths.
+5. Key escrow ceremony: root + family keys sealed as pool object #0;
+   recovery kit documented (sealed export + passphrase). Manual, day one.
+6. Public read tier for shared chunks/media; user-invite links (people
+   join as lightly as logging in); service accounts + claims-gated
+   capabilities — one mechanism, two customers (lanli's
+   read-only-everything, tavla's tool whitelist).
 
 **Chapter 3 — the federation:**
 
-6. Placement doc + epoch + `common::federation` (load, verify,
-   `owner_of(service)`) — useful even single-node.
-7. Snapshot shipping (extend `backup_service` with push-to-peer + an
-   authenticated pull endpoint).
-8. Media blob hash-pull + serving replica — the family-photos insurance,
-   and the first cross-node vertical slice.
-9. Routing off the doc (generate nginx upstreams first; gateway binary only
-   if generation chafes).
-10. Node-prefixed IDs (also unlocks dacru's stable paths and tavla's
-    cross-service media references).
-11. Cross-node invalidation fanout — prerequisite for lanli, real-time
-    polish for everyone else.
-12. Onboardings, in whatever order they're wanted: tavla (skeleton test),
-    progra (slice #2), lanli (after 11), dacru (after 10 + lasna).
+7. Placement doc + epochs + `common::federation` (`load`, `verify`,
+   `owner_of(dataset)`, `holders_of(addr)`, persisted epoch high-water).
+   Useful even single-node.
+8. The wire: doc push, beacons, heads, terminal pings; `fed/*` vreji
+   records + `talebox status`. Observability ships with the first
+   replica, not last.
+9. Pool multi-node: rendezvous placement, scrub/heal with hysteresis,
+   rate-limited onboarding drains; invites + join ceremony + key tiers.
+   The release wave goes federation-wide here: readers-first,
+   owner-last, self-scheduled from beacons.
+10. Prefix ownership live: `home` field, doc-generated nginx routing,
+    307 blob redirects, universal links (`/x/{id}` resolves at any
+    node), dataset-default rule. Unlocks dacru's stable paths and
+    tavla's cross-service references.
+11. Stages beyond clients: shared-stage mode (the Pi), checkout/return
+    ceremony, ex-owner demotion replay.
+12. Onboardings, in whatever order they're wanted: tavla (skeleton
+    test), progra (slice #2), lanli (after 8), dacru (after 2 + lasna).
 
 ## One-sentence version
 
-Layer 1 is per-write-semantics replication with a bounded loss window and no
-consensus; layer 2 is a root-signed placement document with epoch fencing;
-the system stays small because both layers are the same file.
+One file decides, one key proves, one wire carries, one pool keeps:
+mutability is owned by people (one pen per dataset), immutability by the
+pool (sealed, spread, healed by math), and disconnection by journals
+(sticky notes that replay, with conflicts returned to humans as copies —
+never merged, never lost).

@@ -17,6 +17,8 @@ use self::{
 
 pub mod def;
 pub mod meta;
+pub mod plan;
+pub mod probe;
 pub mod task;
 pub mod version;
 pub mod view;
@@ -125,12 +127,22 @@ impl Default for DB {
 	fn default() -> Self {
 		Self {
 			allow_public_post: false,
-			initial_versions: Default::default(),
-			// initial_versions: serde_json::from_value(json!({"video": [{"version":"type=video/webm", "replace": false}]})).unwrap(),
-			// default_version: Default::default(),
+			// Defaults are pre-warmed at upload. Normalization makes them free
+			// when the source already qualifies (e.g. a phone's h264/aac mp4
+			// collapses to the original, a mov only remuxes).
+			initial_versions: serde_json::from_value(json!({
+				"image": [{"version": "type=image/webp&max=1600_2"}],
+				"video": [
+					{"version": "type=image/webp&max=1000_2"},
+					{"version": "type=video/mp4&c_v=libx264&c_a=aac&b_v=2M&b_a=128k"}
+				]
+			}))
+			.unwrap(),
+			// Picked to match what people actually upload, so the common case
+			// collapses to ServeOriginal/Remux instead of transcoding.
 			default_version: serde_json::from_value(json!({
-				"video": "c_v=libsvtav1&c_a=mp3",
-				"image": "type=image/webp&max=500_2"
+				"video": "type=video/mp4&c_v=libx264&c_a=aac&b_v=2M&b_a=128k",
+				"image": "type=image/webp&max=1600_2"
 			}))
 			.unwrap(),
 			media: Default::default(),

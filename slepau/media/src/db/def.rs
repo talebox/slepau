@@ -13,7 +13,8 @@ use media::{MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	task::{convert::version_mapping, Task, TaskCriteria, TaskQuery},
+	plan::{self, Plan},
+	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
 	Media, MediaId, MediaStats, DB,
 };
@@ -35,8 +36,10 @@ impl DB {
 		id
 	}
 
-	/// Resolves a version to a servable path, normalizing the version against the media's metadata.
-	/// Files that went missing (cache wipes, ...) transparently turn into a re-conversion request.
+	/// Resolves a version to a servable path, via the planner: the original when it
+	/// already satisfies the request, an existing artifact when one fits, a queued
+	/// conversion otherwise. Files that went missing (cache wipes, ...) transparently
+	/// turn into a re-conversion request.
 	pub fn version_path(&self, _ref: VersionReference) -> VersionPath {
 		let Some(media) = self.get(_ref.id) else {
 			return VersionPath::Failed(format!("Media {} not found", _ref.id).into());
@@ -44,30 +47,26 @@ impl DB {
 
 		let media = media.read().unwrap();
 
-		let version = version_mapping(&media.meta, _ref.version.to_version().unwrap());
-		if version.is_empty() {
-			return VersionPath::Ready(VersionReference::to_path_in(media.id));
+		let request = match _ref.version.to_version() {
+			Ok(v) => v,
+			Err(e) => return VersionPath::Failed(e),
+		};
+		match plan::plan(&media.meta, &request, &media.versions) {
+			Plan::ServeOriginal => VersionPath::Ready(VersionReference::to_path_in(media.id)),
+			Plan::Invalid(e) => VersionPath::Failed(e),
+			Plan::ServeExisting(key) => resolve_key(media.id, key),
+			Plan::Remux(v) | Plan::Transcode(v) => resolve_key(media.id, (&v).into()),
 		}
-		let version_string: VersionString = (&version).into();
-		let _ref = VersionReference::from((media.id, version_string.clone()));
+	}
 
-		match media.versions.get(&version_string) {
-			// Never attempted, needs conversion
-			None => VersionPath::Queue(_ref),
-			Some(v) => {
-				if let Some(err) = v.error.clone() {
-					VersionPath::Failed(err.into())
-				} else {
-					let path = _ref.path_out();
-					if path.exists() {
-						VersionPath::Ready(path)
-					} else {
-						// File went missing, rebuild it
-						VersionPath::Queue(_ref)
-					}
-				}
-			},
-		}
+	/// Ids of media that have no probe data yet (legacy uploads, pre-sweep)
+	pub fn unprobed(&self) -> Vec<MediaId> {
+		self
+			.media
+			.values()
+			.filter(|m| m.read().unwrap().meta.probe.is_none())
+			.map(|m| m.read().unwrap().id)
+			.collect()
 	}
 	/// Queues default version if it hasn't been built, returning the Path to the original.
 	/// Or returns the path to the default version. This is guranteed to always return a path.
@@ -263,6 +262,17 @@ impl DB {
 		self.by_hash.remove(&media.read().unwrap().meta.hash());
 
 		Ok(Some(media))
+	}
+}
+
+/// Serves a built version's cache file, or asks to (re)build it when missing
+fn resolve_key(id: MediaId, key: VersionString) -> VersionPath {
+	let _ref = VersionReference::from((id, key));
+	let path = _ref.path_out();
+	if path.exists() {
+		VersionPath::Ready(path)
+	} else {
+		VersionPath::Queue(_ref)
 	}
 }
 

@@ -3,6 +3,8 @@ use std::{io, path::PathBuf};
 use base64::Engine as _;
 use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
+
+use super::probe::Probe;
 // type my_engine = base64::engine::general_purpose;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct Exif(String);
@@ -58,6 +60,10 @@ pub struct FileMeta {
 	#[serde(rename = "type")]
 	pub _type: String,
 
+	/// Probed facts (dimensions, codecs, duration, ...), see `db::probe`.
+	/// None on legacy media until the sweep or a conversion fills it in.
+	pub probe: Option<Probe>,
+
 	#[serde(skip)]
 	pub exif: Option<Exif>,
 }
@@ -72,6 +78,7 @@ impl From<&Vec<u8>> for FileMeta {
 			hash: hash_stable(value),
 			size: value.len().try_into().unwrap(),
 			_type: mime_type.into(),
+			probe: None,
 			exif: extra,
 		}
 	}
@@ -99,6 +106,7 @@ impl FileMeta {
 				.or_else(|| std::fs::metadata(path).map(|v| v.len()).ok())
 				.unwrap_or_default(),
 			_type: mime_type.into(),
+			probe: None,
 			exif: extra,
 		}
 	}

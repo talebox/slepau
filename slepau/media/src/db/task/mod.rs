@@ -84,6 +84,7 @@ pub async fn conversion_service(
 	};
 	loop {
 		{
+			let db_handle = db.clone();
 			let mut db = db.write().unwrap();
 			let mut spawned = false;
 			// This loop fills the JoinSet with tasks.
@@ -95,12 +96,13 @@ pub async fn conversion_service(
 				if let Some(task) = db.task_queue.iter_mut().find(|v| v.started.is_none()) {
 					task.started = Some(Instant::now());
 					let _ref = task._ref.to_owned();
+					let db_handle = db_handle.clone();
 					// A panic in the conversion (corrupt EXIF, bad image data, ...) is
 					// turned into a normal task error so the task doesn't get stuck in the queue
 					handles.spawn(tokio::task::spawn_blocking(move || {
 						let _ref_panic = _ref.clone();
 						std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-							convert::do_convert(_ref)
+							convert::do_convert(db_handle, _ref)
 						}))
 						.unwrap_or_else(|_| Err((_ref_panic, DbError::from("Conversion panicked"))))
 					}));

@@ -66,9 +66,18 @@ pub async fn main() {
 	let load_existing_handle;
 	{
 		let db = db.clone();
-		load_existing_handle = tokio::task::spawn_blocking(move || {
-			db::def::load_existing(db.clone());
-			db::def::cache_sweep(&db.read().unwrap());
+		let mut shutdown_rx = shutdown_rx.clone();
+		load_existing_handle = tokio::spawn(async move {
+			let scan_db = db.clone();
+			tokio::task::spawn_blocking(move || {
+				db::def::load_existing(scan_db.clone());
+				db::def::cache_sweep(&scan_db.read().unwrap());
+			})
+			.await
+			.ok();
+			// Legacy media get probed in the background, so their future
+			// requests can be planned instead of blindly transcoded
+			db::probe::probe_sweep(db, &mut shutdown_rx).await;
 		});
 	}
 

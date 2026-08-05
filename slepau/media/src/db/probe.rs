@@ -1,0 +1,307 @@
+use std::{path::Path, time::Duration};
+
+use common::utils::LockedAtomic;
+use log::info;
+use media::MEDIA_FOLDER;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use super::{meta::Exif, DB};
+
+/// What family a source file belongs to: determines which extractor handles
+/// it and which version constraints are meaningful for it.
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+	Raster,
+	Vector,
+	Video,
+	Audio,
+	Document,
+	#[default]
+	Unknown,
+}
+impl SourceKind {
+	/// Kind from the mime type alone, no file sniffing. Pure — the planner
+	/// uses this as a fallback when no probe is available.
+	pub fn from_mime(mime: &str) -> Self {
+		if mime == "application/pdf" {
+			return Self::Document;
+		}
+		if mime == "image/svg+xml" {
+			return Self::Vector;
+		}
+		match mime.split('/').next() {
+			Some("image") => Self::Raster,
+			Some("video") => Self::Video,
+			Some("audio") => Self::Audio,
+			_ => Self::Unknown,
+		}
+	}
+}
+
+/// Facts about a file, probed once and persisted. All planner decisions are
+/// made against this — never against the file at request time.
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Probe {
+	/// Display-space dimensions (EXIF orientation already applied)
+	pub width: Option<u32>,
+	pub height: Option<u32>,
+	pub duration: Option<f32>,
+	/// Source codecs as ffmpeg codec names ("h264", "aac", ...)
+	pub c_v: Option<String>,
+	pub c_a: Option<String>,
+	/// Bits per second
+	pub b_v: Option<u64>,
+	pub b_a: Option<u64>,
+	pub has_audio: bool,
+	pub kind: SourceKind,
+}
+impl Probe {
+	pub fn dims(&self) -> Option<(u32, u32)> { self.width.zip(self.height) }
+	pub fn pixels(&self) -> u64 {
+		self.dims().map(|(w, h)| w as u64 * h as u64).unwrap_or(0)
+	}
+}
+
+/// Probes a file, returning what we could learn. Never fails hard:
+/// unknown/unreadable files just yield less information.
+pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe> {
+	let kind = kind_of(mime, path);
+	match kind {
+		SourceKind::Raster => probe_raster(path, exif),
+		SourceKind::Video | SourceKind::Audio => probe_av(path, kind),
+		_ => Some(Probe {
+			kind,
+			..Default::default()
+		}),
+	}
+}
+
+fn kind_of(mime: &str, path: &Path) -> SourceKind {
+	let kind = SourceKind::from_mime(mime);
+	if kind != SourceKind::Unknown {
+		return kind;
+	}
+	// infer is magic-byte based; svg is text and slips through as text/plain
+	if is_svg(path) {
+		SourceKind::Vector
+	} else {
+		kind
+	}
+}
+
+fn is_svg(path: &Path) -> bool {
+	use std::io::Read;
+	let mut buf = [0u8; 1024];
+	let Ok(mut f) = std::fs::File::open(path) else {
+		return false;
+	};
+	let Ok(n) = f.read(&mut buf) else {
+		return false;
+	};
+	String::from_utf8_lossy(&buf[..n]).contains("<svg")
+}
+
+fn probe_raster(path: &Path, exif: Option<&Exif>) -> Option<Probe> {
+	let (mut width, mut height) = image::image_dimensions(path).ok()?;
+	// EXIF orientation 5-8 swaps width/height in display space
+	let rotated = exif
+		.and_then(|e| e.to_exif())
+		.and_then(|e| {
+			e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+				.cloned()
+		})
+		.and_then(|f| f.value.get_uint(0))
+		.map_or(false, |v| (5..=8).contains(&v));
+	if rotated {
+		std::mem::swap(&mut width, &mut height);
+	}
+	Some(Probe {
+		width: Some(width),
+		height: Some(height),
+		kind: SourceKind::Raster,
+		..Default::default()
+	})
+}
+
+/// ffprobe JSON output (only the fields we use)
+#[derive(Deserialize)]
+struct FfProbe {
+	streams: Option<Vec<FfStream>>,
+	format: Option<FfFormat>,
+}
+#[derive(Deserialize)]
+struct FfStream {
+	codec_type: Option<String>,
+	codec_name: Option<String>,
+	width: Option<u32>,
+	height: Option<u32>,
+	bit_rate: Option<String>,
+	disposition: Option<FfDisposition>,
+}
+#[derive(Deserialize)]
+struct FfDisposition {
+	attached_pic: Option<u32>,
+}
+#[derive(Deserialize)]
+struct FfFormat {
+	duration: Option<String>,
+}
+
+fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
+	let out = std::process::Command::new("ffprobe")
+		.args([
+			"-v",
+			"error",
+			"-print_format",
+			"json",
+			"-show_format",
+			"-show_streams",
+		])
+		.arg(path)
+		.output()
+		.ok()?;
+	if !out.status.success() {
+		return None;
+	}
+	let ff: FfProbe = serde_json::from_slice(&out.stdout).ok()?;
+	let streams = ff.streams.unwrap_or_default();
+	// Attached pictures (cover art) are video streams too — skip them
+	let video = streams.iter().find(|s| {
+		s.codec_type.as_deref() == Some("video")
+			&& s
+				.disposition
+				.as_ref()
+				.and_then(|d| d.attached_pic)
+				.unwrap_or(0)
+				== 0
+	});
+	let audio = streams
+		.iter()
+		.find(|s| s.codec_type.as_deref() == Some("audio"));
+	let bitrate = |s: Option<&FfStream>| {
+		s.and_then(|s| s.bit_rate.as_ref())
+			.and_then(|b| b.parse::<u64>().ok())
+	};
+	Some(Probe {
+		width: video.and_then(|v| v.width),
+		height: video.and_then(|v| v.height),
+		duration: ff
+			.format
+			.and_then(|f| f.duration)
+			.and_then(|d| d.parse::<f32>().ok()),
+		c_v: video.and_then(|v| v.codec_name.clone()),
+		c_a: audio.and_then(|a| a.codec_name.clone()),
+		b_v: bitrate(video),
+		b_a: bitrate(audio),
+		has_audio: audio.is_some(),
+		kind,
+	})
+}
+
+/// Fills in probes for media that predate probing (legacy uploads).
+/// Sequential and paced — this is background maintenance, not a hurry.
+pub async fn probe_sweep(db: LockedAtomic<DB>, shutdown: &mut watch::Receiver<()>) {
+	loop {
+		let pending = db.read().unwrap().unprobed();
+		if pending.is_empty() {
+			break;
+		}
+		for id in pending {
+			if shutdown.has_changed().unwrap_or(true) {
+				return;
+			}
+			let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint());
+			let probed = tokio::task::spawn_blocking(move || {
+				let meta = super::meta::FileMeta::from_path(&path);
+				probe_path(&path, &meta._type, meta.exif.as_ref())
+			})
+			.await
+			.ok()
+			.flatten();
+			if let Some(m) = db.read().unwrap().get(id) {
+				let mut m = m.write().unwrap();
+				if m.meta.probe.is_none() {
+					// A failed probe still gets recorded (as an empty one)
+					// so we don't retry it on every boot
+					m.meta.probe = Some(probed.unwrap_or_default());
+				}
+			}
+			tokio::time::sleep(Duration::from_millis(100)).await;
+		}
+	}
+	info!("Probe sweep done.");
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	fn temp_path(name: &str) -> std::path::PathBuf {
+		let dir =
+			std::env::temp_dir().join(format!("media_probe_test_{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		dir.join(name)
+	}
+
+	#[test]
+	fn raster_probe_reads_dimensions() {
+		let path = temp_path("raster.png");
+		image::ImageBuffer::from_pixel(64, 32, image::Rgb([0u8; 3]))
+			.save(&path)
+			.unwrap();
+
+		let probe = probe_path(&path, "image/png", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Raster);
+		assert_eq!(probe.dims(), Some((64, 32)));
+
+		std::fs::remove_file(path).ok();
+	}
+
+	#[test]
+	fn video_probe_reads_streams() {
+		// ffmpeg is a required system dependency, but skip gracefully if absent
+		if std::process::Command::new("ffprobe")
+			.arg("-version")
+			.output()
+			.is_err()
+		{
+			return;
+		}
+		let path = temp_path("video.mp4");
+		let out = std::process::Command::new("ffmpeg")
+			.args([
+				"-y",
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc=duration=0.5:size=320x240:rate=10",
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:duration=0.5",
+				"-c:v",
+				"libx264",
+				"-c:a",
+				"aac",
+				"-pix_fmt",
+				"yuv420p",
+			])
+			.arg(&path)
+			.output()
+			.unwrap();
+		assert!(out.status.success(), "ffmpeg test video generation failed");
+
+		let probe = probe_path(&path, "video/mp4", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Video);
+		assert_eq!(probe.dims(), Some((320, 240)));
+		assert_eq!(probe.c_v.as_deref(), Some("h264"));
+		assert_eq!(probe.c_a.as_deref(), Some("aac"));
+		assert!(probe.has_audio);
+		assert!(probe.duration.unwrap() > 0.3);
+
+		std::fs::remove_file(path).ok();
+	}
+}

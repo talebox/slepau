@@ -26,6 +26,7 @@ type ClientIp = XRealIp;
 
 use crate::db::{
 	meta::{digest_to_quint, FileMeta},
+	probe,
 	task::Task,
 	version::{Version, VersionPath, VersionReference},
 	DBStats, Media, MediaId, DB,
@@ -434,10 +435,24 @@ pub async fn media_post(
 		)
 	})?;
 
+	// Probe once, here, so every later request can be planned without IO.
+	// ffprobe blocks, keep it off the runtime.
+	let mut meta = FileMeta::from_path_parts(&path, Some(hash), Some(size));
+	{
+		let path = path.clone();
+		let mime = meta._type.clone();
+		let exif = meta.exif.clone();
+		meta.probe =
+			tokio::task::spawn_blocking(move || probe::probe_path(&path, &mime, exif.as_ref()))
+				.await
+				.ok()
+				.flatten();
+	}
+
 	let media = db.write().unwrap().add(
 		Media {
 			id,
-			meta: FileMeta::from_path_parts(&path, Some(hash), Some(size)),
+			meta,
 			..Default::default()
 		},
 		user_claims.user.clone(),

@@ -20,6 +20,7 @@ pub mod meta;
 pub mod plan;
 pub mod probe;
 pub mod task;
+pub mod tool;
 pub mod version;
 pub mod view;
 

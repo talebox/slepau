@@ -7,10 +7,12 @@ retuned defaults, and a path to many more source file types.
 
 Status:
 
-- **Phases 1–2 implemented** (probe, planner, executor rewrite, atomic
-  writes, retuned image/video defaults, pre-warm).
-- **Phases 3–4 designed here, not implemented** (safety + throughput;
-  transforms + quantization + eviction).
+- **Phases 1–3 implemented** (probe, planner, executor rewrite, atomic
+  writes, retuned image/video defaults, pre-warm; bounded external tools,
+  weighted concurrency, decode limits, boot self-healing, honest cache
+  headers).
+- **Phase 4 designed here, not implemented** (transforms + quantization +
+  eviction).
 - Phases 5–6 sketched (extractor registry, serving endgame).
 
 ## Design principles
@@ -119,9 +121,12 @@ pub struct Probe {
   `<svg`; P5 generalizes to magic bytes + tool attempt).
 - **Failed probes are recorded as an empty `Probe`** so boots don't retry
   forever. Trap: empty means `kind: Unknown`, which normalizes every
-  constraint away → such media serve raw originals. P3 adds a boot re-probe
-  for entries whose recorded kind contradicts their mime (a transient
-  ffprobe failure must not permanently downgrade a video).
+  constraint away → such media serve raw originals. Boot therefore *forgets*
+  a probe whose recorded kind contradicts the mime type (`heal()` in
+  `db/def.rs`, on load) and the sweep re-probes it — a transient ffprobe
+  failure must not permanently downgrade a video. Sniffed kinds that the
+  mime can't know about (svg served as `text/plain`) are not contradictions
+  and survive.
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
 
@@ -293,11 +298,14 @@ untouched — and an explicit `max` in the request always wins.
   metadata; caching it would just be a bug with persistence. Immediate 400.
 - **Executor failures are recorded** on the version entry and replayed on
   request (protects against retry-hammering a crashing conversion).
-- *(P3)* **Recorded errors are cleared at boot** — a disk-full or OOM
-  yesterday must not poison a version forever. Cost: one retry per broken
-  file per boot, bounded and acceptable. (This also mirrors the P5
-  capability rule: "converter unavailable" is an `Invalid`, not a recorded
-  error, so installing a tool later Just Works.)
+- **Recorded errors are cleared at boot** — a disk-full or OOM yesterday must
+  not poison a version forever. Cost: one retry per broken file per boot,
+  bounded and acceptable. (This also mirrors the P5 capability rule:
+  "converter unavailable" is an `Invalid`, not a recorded error, so
+  installing a tool later Just Works.) Implemented by *dropping* the failed
+  version entry rather than nulling its error string: a failed entry has no
+  file, so "no artifact, no entry" keeps the index honest and the request
+  re-plans from scratch.
 
 ### Properties pinned by tests
 
@@ -312,7 +320,7 @@ untouched — and an explicit `max` in the request always wins.
   substitute for each other (one test per field, plus the tuple test).
 - **Total**: every request maps to exactly one plan.
 
-## Pillar 3 — The executor *(as built, P3/P4 deltas marked)*
+## Pillar 3 — The executor *(as built through P3, P4 deltas marked)*
 
 `do_convert` re-probes, writes the probe back if the DB lacked it, re-plans
 against fresh metadata, then executes:
@@ -324,7 +332,8 @@ against fresh metadata, then executes:
   vanished, *(P4)* re-enter `build()` rather than transcoding the bare
   normalized version — executor and planner must produce identical fully-
   specified versions or the artifact's key lies about its contents.
-- **Remux** → `ffmpeg -y -nostdin -i in -c copy -f <muxer> out.part`.
+- **Remux** → `ffmpeg -y -nostdin -i in -c copy -f <muxer>
+  [-movflags +faststart] out.part`.
   *(P4)* `c_a=none` adds `-an` — and remux legality must then ignore the
   source's *audio* codec entirely (a vp9+aac source → webm with `c_a=none`
   is a legal remux; requiring aac-in-webm compatibility for a stream being
@@ -335,7 +344,8 @@ against fresh metadata, then executes:
   ffmpeg -y -nostdin  [-ss {ss|cut.start}]  -i in  -threads {weight}
     [-vf "fps={fps},crop={w}:{h}:{x}:{y},scale={tw}:{th}"]
     [-t {cut.end - cut.start}]  [-an | -c:a {c_a} -b:a {b_a}]
-    [-c:v {c_v} -preset …] [-b:v {b_v}]  -f {muxer}  out.part
+    [-c:v {c_v} -preset …] [-b:v {b_v}]  -f {muxer}
+    [-movflags +faststart]  out.part
   && rename out.part → out
   ```
 
@@ -365,7 +375,7 @@ against fresh metadata, then executes:
 - **Atomicity**: everything writes `name.part`, then renames. A crash never
   leaves a servable-looking corpse; boot reaps `.part` leftovers; ffmpeg
   failures delete their partial before recording the error.
-- **mp4 outputs get `-movflags +faststart`** *(P3)*: the moov atom moves to
+- **mp4 outputs get `-movflags +faststart`**: the moov atom moves to
   the front, so playback starts before the download finishes. Without it,
   browsers must range-probe the file tail first (extra RTTs) and non-range
   clients must fetch everything. Costs one rewrite pass per remux/transcode
@@ -431,18 +441,19 @@ public API for CPU and disk unless bounded deliberately:
 
 | Surface | Bound |
 |---|---|
-| Quality request space | Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
-| Transform request space | Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 otherwise). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. |
-| Versions per media | Hard cap (64) as backstop. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never the default/initial keys or the just-inserted one; delete its cache file. |
-| `VersionInfo.count` | Currently dead (never incremented) — wire it: bump under the *media's own* write lock when `version_path` resolves an artifact to `Ready` (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
-| Image decode | `image::Limits` on every decode (≈1 GiB alloc, 32k per side) + probe-time ceiling (>250MP → `Invalid("source too large")` at *plan* time — reject in the pure layer, not deep in a worker). A 60000×60000 PNG bomb is currently a process-OOM for every route in the binary. |
-| External tools | Every spawn gets: `nice -n 10` (rebuild storms must not starve the web server), `-nostdin` (never block on a tty), stderr captured, and a **wall-clock kill**: `60s + 6×duration` capped at 1h for transcodes, 60s for thumbnails/remuxes, 15s for ffprobe. Generous multiples — the point is "never wedged forever", not tight SLAs. Poll `try_wait` + kill; no new dependency. |
-| Recorded errors | Cleared at boot (see error lifecycle) — bounded single retry, no permanent poison. |
-| Failed probes | Re-probed at boot when recorded kind contradicts mime (transient ffprobe failure must not permanently downgrade a video to "serve raw"). |
+| Quality request space | *(P4)* Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
+| Transform request space | *(P4)* Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 otherwise). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. |
+| Versions per media | *(P4)* Hard cap (64) as backstop. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never the default/initial keys or the just-inserted one; delete its cache file. |
+| `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
+| Image decode | ✅ `image::Limits` on every decode (1 GiB alloc, 32k per side; `convert::load_limited`) + source ceiling (>250MP raster → `Invalid` at *plan* time — rejected in the pure layer, not deep in a worker). The ceiling is checked where the plan would *build*, after the artifact search, so serving the original or an already-built version still costs no decode. A 60000×60000 PNG bomb was a process-OOM for every route in the binary. |
+| External tools | ✅ `db/tool.rs`: every spawn gets `nice -n 10` (rebuild storms must not starve the web server), stdin `/dev/null` + ffmpeg `-nostdin` (never block on a tty), stdout/stderr captured, and a **wall-clock kill** — `60s + 6×duration` capped at 1h for transcodes, `60s + duration` for remuxes (a faststart rewrite of a multi-GB camera file still moves real bytes), 60s for thumbnails, 15s for ffprobe. Generous multiples — the point is "never wedged forever", not tight SLAs. Poll `try_wait` + kill; no new dependency. |
+| Recorded errors | ✅ Cleared at boot (see error lifecycle) — bounded single retry, no permanent poison. |
+| Failed probes | ✅ Re-probed at boot when recorded kind contradicts mime (transient ffprobe failure must not permanently downgrade a video to "serve raw"). |
 
-Quota note: linked versions record `size = 0` (correct — a hard link is not
-new bytes), which means version *count*, not size, is the meaningful
-per-media abuse metric. Hence the cap above.
+Quota note: hard-linked versions record `size = 0` (correct — a hard link is
+not new bytes) while a cross-volume *copy* records its real size, which means
+version *count*, not size, is the meaningful per-media abuse metric on a
+single volume. Hence the cap above.
 
 ## Defaults, retuned
 
@@ -469,32 +480,34 @@ DBs or by editing the savefile. Old cached artifacts stay valid either way —
 the ½-floor serves legacy `1600_2` artifacts for new `2000_2` bounds instead
 of stampede-rebuilding.
 
-## Performance *(P3)*
+## Performance *(P3, as built)*
 
-1. **Weighted concurrency.** `conversion_service` currently runs up to
-   `num_cpus` blocking tasks — but ffmpeg self-threads, so N videos ≈ N×cpus
-   threads of oversubscription. Weight: raster/thumbnail = 1, video/audio =
-   `max(1, cpus/4)`. Spawn the first unstarted task whose weight fits the
-   free budget (always spawn when idle, so a heavy task can't starve
-   forever on a small machine); track in-flight weights in a map keyed by
-   `VersionReference` (the join path already recovers `_ref` from both
-   success and error arms — weights must be subtracted on *every* exit,
-   including panics). Pass the weight through as ffmpeg `-threads {weight}` —
-   the task's thread budget *is* its slot count, anything else re-creates
-   the oversubscription being fixed.
+1. **Weighted concurrency.** `conversion_service` ran up to `num_cpus`
+   blocking tasks — but ffmpeg self-threads, so N videos ≈ N×cpus threads of
+   oversubscription. Weight: raster/thumbnail = 1, video/audio =
+   `max(1, cpus/4)` (`task_weight`). It spawns the first unstarted task whose
+   weight fits the free budget (anything goes when nothing is running, so a
+   heavy task can't starve forever on a small machine) and tracks in-flight
+   weights in a map keyed by `VersionReference`. Weights must be released on
+   *every* exit, so the spawned future hands its `_ref` back alongside the
+   result instead of relying on the result arms carrying it. The weight is
+   passed through to ffmpeg as `-threads {weight}` — the task's thread budget
+   *is* its slot count, anything else re-creates the oversubscription being
+   fixed.
 2. **`nice -n 10`** on every tool spawn (also listed under bounds — it's
    both).
 3. **Streaming buffer**: `ReaderStream::with_capacity(file, 64 KiB)` in both
    `media_get` paths (full + range). 8KB default = syscall churn on
    video-range workloads.
 4. Encoder presets: already landed (phase 2).
-5. **Honest cache headers** *(P3)*: today every `media_get` response sends
+5. **Honest cache headers**: every `media_get` response used to send
    `max-age=31536000` — including the *original served as a fallback* while
-   the default version is still building, so a first viewer's browser pins
-   the heavyweight original for a year and never fetches the built default.
-   Send `public, max-age=31536000, immutable` only for resolved, final
-   artifacts; `no-cache` for fallback-while-building responses. (`immutable`
-   also kills revalidation requests on back/forward navigation.)
+   the default version is still building, so a first viewer's browser pinned
+   the heavyweight original for a year and never fetched the built default.
+   Now `public, max-age=31536000, immutable` only for resolved, final
+   artifacts; `no-cache` when we're standing in for one
+   (`default_version_path` returns that flag). (`immutable` also kills
+   revalidation requests on back/forward navigation.)
 
 ## File types: extractor registry + capability check *(P5)*
 
@@ -602,12 +615,13 @@ dismissed. What we skip, and what would change our mind:
    collapse, remux, hard-link, atomic writes, image/video defaults + pre-warm.
    *Not in it (contrary to earlier drafts): audio defaults, decode-source
    selection.*
-3. **Safety + throughput** — weighted concurrency + `-threads`; `nice` +
-   `-nostdin` + wall-clock kills; `image::Limits` + probe pixel ceiling;
-   boot error-clear + contradictory-probe re-probe; `ReaderStream` 64KiB;
-   wire `VersionInfo.count`; `-movflags +faststart` on mp4 outputs; honest
+3. ✅ **Safety + throughput** — weighted concurrency + `-threads`; `db/tool.rs`
+   harness (`nice`, no stdin, captured output, wall-clock kills);
+   `image::Limits` + 250MP source ceiling; boot error-clear +
+   contradictory-probe re-probe (`heal()`); `ReaderStream` 64KiB; wired
+   `VersionInfo.count`; `-movflags +faststart` on mp4-family outputs; honest
    cache headers (`immutable` for artifacts, `no-cache` for
-   fallback-while-building); record real size when `link_or_copy` had to
+   fallback-while-building); real size recorded when `link_or_copy` had to
    copy.
 4. **Transforms + finite space** — `crop`/`cut`/`ss`/`fps`/`c_a=none`; video
    `max` kept; quantization ladders (max/bitrate/fps); floor ¼ → ½;
@@ -662,8 +676,9 @@ workspace `check`, `cargo fmt --check`; web untouched until P6.
 - **Hard links need one volume** for `MEDIA_FOLDER`/`CACHE_FOLDER` (true in
   dev/prod layouts); `link_or_copy` falls back to copy. Splitting the two
   folders across volumes *is* the supported storage-tiering story (HDD
-  originals, SSD cache) — but then "links" are copies, and `finish()` must
-  record the real size instead of `0` or quotas undercount *(P3 fix)*.
+  originals, SSD cache) — but then "links" are copies, so `link_or_copy`
+  reports which one happened and `finish()` records the real size instead of
+  `0` (a copy that counted as zero bytes would undercount quotas).
 - **`.part` everywhere**: uploads and conversions; boot reaps stragglers;
   `cache_sweep` only trusts final names, and version keys are normalized at
   queue time so `filename_out` is stable.
@@ -679,6 +694,21 @@ workspace `check`, `cargo fmt --check`; web untouched until P6.
   downgrades a video to raw-serving.
 - **`nice` wrapper means the spawned binary is `nice`, not `ffmpeg`** —
   error text still says "ffmpeg failed", stderr passes through; fine, but
-  don't "fix" the process name check into existence.
+  don't "fix" the process name check into existence. Availability is probed
+  once per process (`HAS_NICE`); a box without coreutils loses the nicing,
+  not the feature.
+- **A timeout needs the pipes drained on threads.** Polling `try_wait` while
+  ffmpeg fills a 64KB stderr pipe deadlocks both sides — the "timeout" would
+  then be the only thing that ever ends a long transcode. `tool::run` spawns
+  a reader thread per pipe before it starts polling.
+- **`-threads` is an output option here** (placed after `-i`): it sizes the
+  *encoder's* thread pool, which is what the concurrency weight is paying
+  for. As an input option it would size the decoder instead.
+- **`image::load` applies no limits** — decoding must go through
+  `ImageReader` + `Limits` (`load_limited`), including the probe-less
+  thumbnail-shrink fallback, or the bomb protection has a second door.
+- **Cache headers now depend on *why* a path was chosen**, not just on the
+  path: the same original file is `immutable` when it satisfies the request
+  and `no-cache` when it's standing in for a version still being built.
 - **A local named `plan` doesn't shadow the `plan::` module path** —
   namespaces differ; it's valid and it's in the code. Read carefully.

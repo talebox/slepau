@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	plan::{self, Plan},
+	probe::SourceKind,
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
 	Media, MediaId, MediaStats, DB,
@@ -45,17 +46,23 @@ impl DB {
 			return VersionPath::Failed(format!("Media {} not found", _ref.id).into());
 		};
 
-		let media = media.read().unwrap();
-
-		let request = match _ref.version.to_version() {
-			Ok(v) => v,
-			Err(e) => return VersionPath::Failed(e),
+		// Plan under the read lock, then drop it: resolving a hit bumps the
+		// artifact's count, which needs the media's own write lock
+		let id;
+		let plan = {
+			let media = media.read().unwrap();
+			id = media.id;
+			let request = match _ref.version.to_version() {
+				Ok(v) => v,
+				Err(e) => return VersionPath::Failed(e),
+			};
+			plan::plan(&media.meta, &request, &media.versions)
 		};
-		match plan::plan(&media.meta, &request, &media.versions) {
-			Plan::ServeOriginal => VersionPath::Ready(VersionReference::to_path_in(media.id)),
+		match plan {
+			Plan::ServeOriginal => VersionPath::Ready(VersionReference::to_path_in(id)),
 			Plan::Invalid(e) => VersionPath::Failed(e),
-			Plan::ServeExisting(key) => resolve_key(media.id, key),
-			Plan::Remux(v) | Plan::Transcode(v) => resolve_key(media.id, (&v).into()),
+			Plan::ServeExisting(key) => resolve_key(&media, id, key),
+			Plan::Remux(v) | Plan::Transcode(v) => resolve_key(&media, id, (&v).into()),
 		}
 	}
 
@@ -70,7 +77,13 @@ impl DB {
 	}
 	/// Queues default version if it hasn't been built, returning the Path to the original.
 	/// Or returns the path to the default version. This is guranteed to always return a path.
-	pub fn default_version_path(&mut self, id: MediaId) -> PathBuf {
+	///
+	/// The flag says whether that path is the *final* answer for this request.
+	/// It isn't when we're falling back to the original while its default
+	/// version builds — and a fallback must not be cached for a year, or the
+	/// first viewer's browser pins the heavyweight original forever.
+	pub fn default_version_path(&mut self, id: MediaId) -> (PathBuf, bool) {
+		let mut is_final = true;
 		// Check if the media exists
 		if let Some(media) = self.get(id) {
 			let default_version;
@@ -87,14 +100,18 @@ impl DB {
 			// Check if there's any default version for this media
 			if let Some(default_version) = default_version {
 				match self.version_path((id, default_version.to_owned()).into()) {
-					VersionPath::Ready(path) => return path,
-					VersionPath::Queue(_ref) => self.queue((0, _ref).into()),
-					VersionPath::Failed(_) => {},
+					VersionPath::Ready(path) => return (path, true),
+					VersionPath::Queue(_ref) => {
+						self.queue((0, _ref).into());
+						is_final = false;
+					},
+					// A recorded failure is retried at next boot, so it may yet change
+					VersionPath::Failed(_) => is_final = false,
 				}
 			}
 		}
 
-		VersionReference::to_path_in(id)
+		(VersionReference::to_path_in(id), is_final)
 	}
 
 	pub fn queue(&mut self, task: Task) {
@@ -131,18 +148,24 @@ impl DB {
 		let id = media.read().unwrap().id;
 		let initial_versions = self.initial_versions.clone();
 
-		initial_versions.iter().for_each(|(criteria, queries)| {
-			if criteria.matches(&media.read().unwrap()) {
-				queries.iter().for_each(|query| {
-					// If the version isn't readily servable
-					if let VersionPath::Queue(_ref) =
-						self.version_path((id, query.version.clone()).into())
-					{
-						self.queue((0, _ref).into())
-					}
-				})
+		// Which criteria apply is decided up front, with the read guard scoped
+		// to that decision: `version_path` takes the media's *write* lock to
+		// bump counts, and std locks aren't reentrant.
+		let wanted = {
+			let m = media.read().unwrap();
+			initial_versions
+				.iter()
+				.filter(|(criteria, _)| criteria.matches(&m))
+				.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone()))
+				.collect::<Vec<_>>()
+		};
+
+		for version in wanted {
+			// If the version isn't readily servable
+			if let VersionPath::Queue(_ref) = self.version_path((id, version).into()) {
+				self.queue((0, _ref).into())
 			}
-		})
+		}
 	}
 	pub fn tick_all(&mut self) {
 		self.task_queue.clear();
@@ -265,11 +288,21 @@ impl DB {
 	}
 }
 
-/// Serves a built version's cache file, or asks to (re)build it when missing
-fn resolve_key(id: MediaId, key: VersionString) -> VersionPath {
+/// Serves a built version's cache file, or asks to (re)build it when missing.
+///
+/// Every artifact hit passes through here, so this is where the use count gets
+/// bumped — eviction (P4) needs real usage data more than it needs elegance.
+fn resolve_key(
+	media: &LockedAtomic<Media>,
+	id: MediaId,
+	key: VersionString,
+) -> VersionPath {
 	let _ref = VersionReference::from((id, key));
 	let path = _ref.path_out();
 	if path.exists() {
+		if let Some(info) = media.write().unwrap().versions.get_mut(&_ref.version) {
+			info.count += 1;
+		}
 		VersionPath::Ready(path)
 	} else {
 		VersionPath::Queue(_ref)
@@ -330,6 +363,27 @@ pub fn cache_sweep(db: &DB) {
 	}
 }
 
+/// Undoes yesterday's transient failures at load time. Both fixes cost at most
+/// one retry per broken file per boot — bounded, and the alternative is
+/// permanent poison.
+fn heal(media: &mut Media) {
+	// A disk-full or an OOM must not poison a version forever. A failed entry
+	// has no file anyway, so dropping it re-plans the request from scratch.
+	media.versions.retain(|_, info| info.error.is_none());
+
+	// A failed probe is recorded as an empty one (kind Unknown), which
+	// normalizes every constraint away — i.e. a transient ffprobe hiccup would
+	// permanently downgrade a video to "serve the original raw". When the
+	// recorded kind contradicts the mime type, forget it: the boot sweep
+	// re-probes anything without a probe.
+	if let Some(probe) = &media.meta.probe {
+		let by_mime = SourceKind::from_mime(&media.meta._type);
+		if by_mime != SourceKind::Unknown && probe.kind != by_mime {
+			media.meta.probe = None;
+		}
+	}
+}
+
 /**
  * DB data that will acutally get stored on disk
  */
@@ -351,7 +405,8 @@ impl From<DBData> for DB {
 		let media: HashMap<MediaId, LockedAtomic<Media>> = data
 			.media
 			.into_iter()
-			.map(|c| {
+			.map(|mut c| {
+				heal(&mut c);
 				let id = c.id;
 				let arc = Arc::new(RwLock::new(c));
 				(id, arc)
@@ -444,7 +499,7 @@ impl<'de> Deserialize<'de> for DB {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::{meta::FileMeta, task::Task};
+	use crate::db::{meta::FileMeta, task::Task, VersionInfo};
 
 	/// A media with real content-derived metadata (hash, size), like an upload would produce
 	fn test_media(id: u64, data: &Vec<u8>) -> Media {
@@ -602,6 +657,180 @@ mod test {
 			db.version_path((2u64.into(), VersionString::default()).into()),
 			VersionPath::Failed(_)
 		));
+	}
+
+	#[test]
+	fn default_version_path_marks_fallbacks() {
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![10u8, 11, 12]);
+		meta._type = "image/png".into();
+		let id = db
+			.add(
+				Media {
+					id: 1u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+
+		let (path, is_final) = db.default_version_path(id);
+		assert_eq!(path, VersionReference::to_path_in(id));
+		assert!(
+			!is_final,
+			"an original served while its default builds must not be cached forever"
+		);
+
+		// Nothing to build for this kind, so the original *is* the final answer
+		let mut meta = FileMeta::from(&vec![13u8]);
+		meta._type = "application/pdf".into();
+		let id = db
+			.add(
+				Media {
+					id: 2u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		assert!(db.default_version_path(id).1);
+	}
+
+	#[test]
+	fn resolved_artifact_bumps_count() {
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![14u8, 15]);
+		meta._type = "image/png".into();
+		let id = db
+			.add(
+				Media {
+					id: 3u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+
+		let key = VersionString::from("type=image/webp");
+		let _ref = VersionReference::from((id, key.clone()));
+		{
+			let media = db.get(id).unwrap();
+			media
+				.write()
+				.unwrap()
+				.versions
+				.insert(key.clone(), <_>::default());
+		}
+		// Stand in for a built artifact
+		let path = _ref.path_out();
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"artifact").unwrap();
+
+		assert!(matches!(
+			db.version_path(_ref.clone()),
+			VersionPath::Ready(_)
+		));
+		db.version_path(_ref);
+		let count = db
+			.get(id)
+			.unwrap()
+			.read()
+			.unwrap()
+			.versions
+			.get(&key)
+			.unwrap()
+			.count;
+		assert_eq!(count, 2, "every hit counts, eviction needs real usage data");
+
+		std::fs::remove_file(&path).ok();
+		std::fs::remove_dir(path.parent().unwrap()).ok();
+	}
+
+	/// Boot resolves every media's initial versions, so this path runs for
+	/// every already-built artifact on startup: if bumping the count re-entered
+	/// a lock still held by the tick, media would deadlock on load.
+	#[test]
+	fn tick_resolves_built_artifacts() {
+		let key = VersionString::from("max=1600_2&type=image/webp");
+		let _ref = VersionReference::from((4u64.into(), key));
+		let path = _ref.path_out();
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"artifact").unwrap();
+
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![16u8, 17]);
+		meta._type = "image/png".into();
+		db.add(
+			Media {
+				id: 4u64.into(),
+				meta,
+				..Default::default()
+			},
+			"alice".into(),
+		);
+		assert_eq!(db.tasks_len(), 0, "a built initial version isn't queued");
+
+		std::fs::remove_file(&path).ok();
+		std::fs::remove_dir(path.parent().unwrap()).ok();
+	}
+
+	#[test]
+	fn boot_heals_failures_and_bad_probes() {
+		use crate::db::probe::Probe;
+
+		let mut media = Media {
+			id: 1u64.into(),
+			..Default::default()
+		};
+		media.meta._type = "video/mp4".into();
+		// A transient ffprobe failure records an empty probe
+		media.meta.probe = Some(Probe::default());
+		let mut failed = VersionInfo::default();
+		failed.error = Some("disk full".into());
+		media
+			.versions
+			.insert(VersionString::from("max=100x100"), failed);
+		media
+			.versions
+			.insert(VersionString::from("max=200x200"), <_>::default());
+
+		heal(&mut media);
+
+		assert!(
+			media.meta.probe.is_none(),
+			"contradictory probe is forgotten"
+		);
+		assert!(media
+			.versions
+			.get(&VersionString::from("max=100x100"))
+			.is_none());
+		assert!(media
+			.versions
+			.get(&VersionString::from("max=200x200"))
+			.is_some());
+
+		// An svg sniffed as Vector while its mime says text/plain isn't a
+		// contradiction — from_mime knows nothing there
+		let mut media = Media {
+			id: 2u64.into(),
+			..Default::default()
+		};
+		media.meta._type = "text/plain".into();
+		media.meta.probe = Some(Probe {
+			kind: SourceKind::Vector,
+			..Default::default()
+		});
+		heal(&mut media);
+		assert!(media.meta.probe.is_some());
 	}
 
 	#[test]

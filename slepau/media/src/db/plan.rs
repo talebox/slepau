@@ -30,6 +30,13 @@ pub enum Plan {
 	Invalid(DbError),
 }
 
+/// Rasters are decoded whole into RAM, so past some size a "picture" is just a
+/// memory bomb: 250MP is ~1 GiB of RGBA before any work happens. Rejected in
+/// the pure layer, because an OOM deep in a worker takes every route in the
+/// binary with it — the original still serves raw, it's only *converting* that
+/// is refused.
+pub const MAX_SOURCE_PIXELS: u64 = 250_000_000;
+
 pub fn plan(
 	meta: &FileMeta,
 	request: &Version,
@@ -48,6 +55,19 @@ pub fn plan(
 	}
 	if let Some(other) = find_satisfying(meta, &effective, versions) {
 		return Plan::ServeExisting(other);
+	}
+	// Checked here, not earlier: serving the original or an artifact that
+	// somehow already exists costs no decode. It's *building* that we refuse.
+	if let Some(probe) = &meta.probe {
+		if probe.kind == SourceKind::Raster && probe.pixels() > MAX_SOURCE_PIXELS {
+			return Plan::Invalid(
+				format!(
+					"Source too large to convert ({} MP).",
+					probe.pixels() / 1_000_000
+				)
+				.into(),
+			);
+		}
 	}
 	build(meta, effective)
 }
@@ -833,6 +853,38 @@ mod test {
 		assert!(matches!(
 			plan(&m, &request("type=video/mp4"), &Default::default()),
 			Plan::Invalid(_)
+		));
+	}
+
+	#[test]
+	fn huge_raster_is_rejected_before_decoding() {
+		// 400MP: ~1.6 GiB of RGBA, i.e. a memory bomb, not a picture
+		let m = raster_meta(20_000, 20_000, "image/png");
+		assert!(matches!(
+			plan(&m, &request("type=image/webp"), &Default::default()),
+			Plan::Invalid(_)
+		));
+		// ...but serving the original decodes nothing, so it stays allowed
+		assert!(matches!(
+			plan(&m, &Version::default(), &Default::default()),
+			Plan::ServeOriginal
+		));
+		// An artifact that somehow already exists costs no decode to serve
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("type=image/webp"),
+			raster_artifact("image/webp", 20_000, 20_000),
+		);
+		assert!(matches!(
+			plan(&m, &request("type=image/webp"), &versions),
+			Plan::ServeExisting(_)
+		));
+
+		// A merely large image is still converted
+		let m = raster_meta(10_000, 10_000, "image/png");
+		assert!(matches!(
+			plan(&m, &request("type=image/webp"), &Default::default()),
+			Plan::Transcode(_)
 		));
 	}
 

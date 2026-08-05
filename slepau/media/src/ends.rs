@@ -52,6 +52,9 @@ pub async fn media_get(
 	let version = query.version;
 	let wants_raw = query.raw.as_deref() == Some("true");
 	let version_empty = version.is_empty();
+	// Is what we're about to serve the final answer for this URL, or a
+	// stand-in while a conversion runs? Decides the cache headers.
+	let mut is_final = true;
 
 	log_ip_user_id("media_get", ip.0, &user_claims.user, id.inner());
 
@@ -61,7 +64,9 @@ pub async fn media_get(
 	} else if version_empty {
 		// If default_version path exists, return that path,
 		// or schedule a default_version task and return original path
-		path = db.write().unwrap().default_version_path(id);
+		let resolved = db.write().unwrap().default_version_path(id);
+		path = resolved.0;
+		is_final = resolved.1;
 	} else {
 		// Wait for task, someone wants something specific
 		let _ref: VersionReference = (id, (&version).into()).into();
@@ -114,16 +119,27 @@ pub async fn media_get(
 			})
 			.unwrap_or_else(|_| HeaderValue::from_static("text/plain")),
 		);
-		// Makes browser cache for a year
+		// Version URLs are content-hashed, so a resolved artifact can be pinned
+		// forever (`immutable` also skips revalidation on back/forward). A
+		// fallback-while-building must not be: the browser would keep the
+		// heavyweight original for a year and never fetch the built version.
 		headers.insert(
 			header::CACHE_CONTROL,
-			HeaderValue::from_static("max-age=31536000"),
+			HeaderValue::from_static(if is_final {
+				"public, max-age=31536000, immutable"
+			} else {
+				"no-cache"
+			}),
 		);
 		headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
+		// 64 KiB reads instead of the 8 KiB default: video range requests are
+		// the hot path here, and syscall churn is the whole cost
+		const BUF: usize = 64 * 1024;
+
 		let full_response = |file, headers: &HeaderMap| {
 			// // convert the `AsyncRead` into a `Stream`
-			let stream = ReaderStream::new(file);
+			let stream = ReaderStream::with_capacity(file, BUF);
 			// // convert the `Stream` into an `axum::body::HttpBody`
 			let body = Body::from_stream(stream);
 
@@ -179,7 +195,7 @@ pub async fn media_get(
 						.into_response(),
 				);
 			}
-			let body = Body::from_stream(ReaderStream::new(file.take(len)));
+			let body = Body::from_stream(ReaderStream::with_capacity(file.take(len), BUF));
 			headers.insert(
 				header::CONTENT_RANGE,
 				HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))

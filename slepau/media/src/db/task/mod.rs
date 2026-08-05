@@ -1,4 +1,5 @@
 use std::{
+	collections::HashMap,
 	hash::{Hash, Hasher},
 	time::Instant,
 };
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::{
+	probe::SourceKind,
 	version::{VersionReference, VersionString},
 	Media, DB,
 };
@@ -68,6 +70,35 @@ impl Hash for Task {
 	fn hash<H: Hasher>(&self, state: &mut H) { self._ref.hash(state); }
 }
 
+/// How many conversion slots a task takes.
+///
+/// ffmpeg self-threads, so N video tasks at 1 slot each means N×cpus threads
+/// of oversubscription. A real audio/video encode is charged (and given, as
+/// `-threads`) a share of the box; a raster resize or a single frame grab is
+/// one decode and takes one slot.
+fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
+	let Some(media) = db.get(_ref.id) else {
+		return 1;
+	};
+	let media = media.read().unwrap();
+	let kind = media
+		.meta
+		.probe
+		.as_ref()
+		.map(|p| p.kind)
+		.unwrap_or_else(|| SourceKind::from_mime(&media.meta._type));
+	let targets_image = _ref
+		.version
+		.to_version()
+		.ok()
+		.and_then(|v| v._type)
+		.map_or(false, |t| t.starts_with("image"));
+	match kind {
+		SourceKind::Video | SourceKind::Audio if !targets_image => (cpus / 4).max(1),
+		_ => 1,
+	}
+}
+
 pub async fn conversion_service(
 	db: LockedAtomic<DB>,
 	mut shutdown_rx: watch::Receiver<()>,
@@ -75,6 +106,10 @@ pub async fn conversion_service(
 	mut task_rx: mpsc::Receiver<Task>,
 ) {
 	let mut handles = tokio::task::JoinSet::new();
+	// Slots currently taken, by task. Weights have to be released on *every*
+	// exit path, which is why the spawned future hands its reference back
+	// alongside the result.
+	let mut in_flight: HashMap<VersionReference, usize> = HashMap::new();
 
 	let cpus = num_cpus::get();
 	let send_tasks = |db: &DB| {
@@ -89,28 +124,42 @@ pub async fn conversion_service(
 			let mut spawned = false;
 			// This loop fills the JoinSet with tasks.
 			loop {
-				if handles.len() >= cpus {
-					break;
-				}
+				let used: usize = in_flight.values().sum();
+				let free = cpus.saturating_sub(used);
+				// First unstarted task that fits the free budget. When nothing is
+				// running anything goes, so a heavy task can't starve forever on a
+				// box with fewer cores than its weight.
+				let picked = db
+					.task_queue
+					.iter()
+					.filter(|t| t.started.is_none())
+					.map(|t| (t._ref.to_owned(), task_weight(&db, &t._ref, cpus)))
+					.find(|(_, weight)| used == 0 || *weight <= free);
+				let Some((_ref, weight)) = picked else { break };
 
-				if let Some(task) = db.task_queue.iter_mut().find(|v| v.started.is_none()) {
+				if let Some(task) = db.task_queue.iter_mut().find(|t| t._ref == _ref) {
 					task.started = Some(Instant::now());
-					let _ref = task._ref.to_owned();
-					let db_handle = db_handle.clone();
-					// A panic in the conversion (corrupt EXIF, bad image data, ...) is
-					// turned into a normal task error so the task doesn't get stuck in the queue
-					handles.spawn(tokio::task::spawn_blocking(move || {
-						let _ref_panic = _ref.clone();
+				}
+				in_flight.insert(_ref.clone(), weight);
+
+				let db_handle = db_handle.clone();
+				let _ref_task = _ref.clone();
+				let _ref_done = _ref.clone();
+				// A panic in the conversion (corrupt EXIF, bad image data, ...) is
+				// turned into a normal task error so the task doesn't get stuck in the queue
+				handles.spawn(async move {
+					let result = tokio::task::spawn_blocking(move || {
+						let _ref_panic = _ref_task.clone();
 						std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-							convert::do_convert(db_handle, _ref)
+							convert::do_convert(db_handle, _ref_task, weight)
 						}))
 						.unwrap_or_else(|_| Err((_ref_panic, DbError::from("Conversion panicked"))))
-					}));
-					info!("Spawned task {}", task._ref);
-					spawned = true;
-				} else {
-					break;
-				}
+					})
+					.await;
+					(_ref_done, result)
+				});
+				info!("Spawned task {_ref} at weight {weight}/{cpus}");
+				spawned = true;
 			}
 			if spawned {
 				send_tasks(&db);
@@ -122,7 +171,12 @@ pub async fn conversion_service(
 				break;
 			}
 			r = handles.join_next(), if !handles.is_empty() => {
-				match r.unwrap().flatten() {
+				let joined = r.unwrap().map(|(_ref_done, result)| {
+					// Release the slots first, whatever happened inside
+					in_flight.remove(&_ref_done);
+					result
+				}).flatten();
+				match joined {
 					Ok(v) => {
 
 						let _ref;
@@ -203,4 +257,52 @@ pub async fn conversion_service(
 	}
 
 	info!("Aborting all handles.");
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use crate::db::{meta::FileMeta, MediaId};
+
+	fn db_with_media(mime: &str) -> (DB, MediaId) {
+		let mut db = DB::default();
+		let mut meta = FileMeta::default();
+		meta._type = mime.into();
+		let media = Media {
+			id: 1u64.into(),
+			meta,
+			..Default::default()
+		};
+		let id = db.add(media, "alice".into()).read().unwrap().id;
+		(db, id)
+	}
+
+	#[test]
+	fn video_encodes_weigh_more_than_frame_grabs() {
+		let cpus = 8;
+		let (db, id) = db_with_media("video/mp4");
+		let encode =
+			VersionReference::from((id, VersionString::from("type=video/mp4&c_v=libx264")));
+		let poster =
+			VersionReference::from((id, VersionString::from("type=image/webp&max=1000_2")));
+		assert_eq!(task_weight(&db, &encode, cpus), 2);
+		assert_eq!(
+			task_weight(&db, &poster, cpus),
+			1,
+			"a frame grab is one decode"
+		);
+		assert_eq!(
+			task_weight(&db, &encode, 1),
+			1,
+			"a small box still runs heavy work, just one at a time"
+		);
+
+		let (db, id) = db_with_media("image/png");
+		let resize = VersionReference::from((id, VersionString::from("max=500_2")));
+		assert_eq!(task_weight(&db, &resize, cpus), 1);
+
+		// A reference to media we don't have costs nothing to (not) convert
+		let gone = VersionReference::from((9u64.into(), VersionString::default()));
+		assert_eq!(task_weight(&db, &gone, cpus), 1);
+	}
 }

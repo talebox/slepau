@@ -1,7 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::{
+	path::{Path, PathBuf},
+	time::Duration,
+};
 
 use common::utils::{DbError, LockedAtomic, CACHE_FOLDER};
-use image::{imageops::FilterType, ImageFormat};
+use image::{imageops::FilterType, DynamicImage, ImageFormat};
 use log::{error, info};
 use media::MEDIA_FOLDER;
 
@@ -9,9 +12,13 @@ use crate::db::{
 	meta::FileMeta,
 	plan::{self, Plan},
 	probe::{self, SourceKind},
+	tool,
 	version::{Version, VersionReference},
 	DB,
 };
+
+type Converted =
+	Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)>;
 
 /// Does conversion, this is the function spawned
 /// that actually does the conversion and updates accordingly
@@ -20,10 +27,15 @@ use crate::db::{
 /// request-time probe was missing (legacy media) or stale. When the fresh
 /// look says no conversion is needed at all, the output is hard-linked
 /// instead of transcoded.
+///
+/// `threads` is the task's slot count in the conversion service: ffmpeg is
+/// handed exactly that as `-threads`, or the weighting that bought the slots
+/// is undone by ffmpeg's own oversubscription.
 pub fn do_convert(
 	db: LockedAtomic<DB>,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+	threads: usize,
+) -> Converted {
 	let out_folder = std::path::Path::new(CACHE_FOLDER.as_str());
 	if !out_folder.exists() {
 		std::fs::create_dir(out_folder).expect("Should be able to mkdir?");
@@ -75,11 +87,14 @@ pub fn do_convert(
 					&path_part,
 					&path_out,
 					_ref,
+					threads,
 				)
 			}
 		},
-		Plan::Remux(v) => remux(&v, &path_in, &path_part, &path_out, _ref),
-		Plan::Transcode(v) => transcode(&meta, &v, &path_in, &path_part, &path_out, _ref),
+		Plan::Remux(v) => remux(&meta, &v, &path_in, &path_part, &path_out, _ref),
+		Plan::Transcode(v) => {
+			transcode(&meta, &v, &path_in, &path_part, &path_out, _ref, threads)
+		},
 	}
 }
 
@@ -91,40 +106,52 @@ fn link_or_copy(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+) -> Converted {
 	std::fs::remove_file(path_part).ok(); // stale .part from a crash
-	std::fs::hard_link(src, path_part)
-		.or_else(|_| std::fs::copy(src, path_part).map(|_| ()))
-		.map_err(|e| {
-			(
-				_ref.clone(),
-				format!("Couldn't reference '{}': {e}", src.to_string_lossy()).into(),
-			)
-		})?;
-	info!("Linked {_ref} instead of converting");
-	finish(path_part, path_out, _ref, true)
+	let linked = match std::fs::hard_link(src, path_part) {
+		Ok(()) => true,
+		// Cross-filesystem (the supported HDD-originals/SSD-cache tiering):
+		// a copy is real bytes, so it must be counted as such
+		Err(_) => {
+			std::fs::copy(src, path_part).map_err(|e| {
+				(
+					_ref.clone(),
+					format!("Couldn't reference '{}': {e}", src.to_string_lossy()).into(),
+				)
+			})?;
+			false
+		},
+	};
+	info!(
+		"{} {_ref} instead of converting",
+		if linked { "Linked" } else { "Copied" }
+	);
+	finish(path_part, path_out, _ref, linked)
 }
 
 /// Container swap without re-encoding: seconds instead of minutes, lossless
 fn remux(
+	meta: &FileMeta,
 	v: &Version,
 	path_in: &Path,
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+) -> Converted {
 	let container = v
 		._type
 		.as_deref()
 		.and_then(|t| t.split('/').last())
 		.unwrap_or("mp4");
-	let mut command = std::process::Command::new("ffmpeg");
+	let muxer = ffmpeg_format(container);
+	let mut command = ffmpeg();
 	command
-		.args(["-y", "-i"])
+		.arg("-i")
 		.arg(path_in)
-		.args(["-c", "copy", "-f", ffmpeg_format(container)])
-		.arg(path_part);
-	run_ffmpeg(command, path_part, &_ref)?;
+		.args(["-c", "copy", "-f", muxer]);
+	faststart(&mut command, muxer);
+	command.arg(path_part);
+	run_ffmpeg(command, path_part, &_ref, tool::remux(duration(meta)))?;
 	finish(path_part, path_out, _ref, false)
 }
 
@@ -135,7 +162,8 @@ fn transcode(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+	threads: usize,
+) -> Converted {
 	let kind = meta
 		.probe
 		.as_ref()
@@ -143,8 +171,12 @@ fn transcode(
 		.unwrap_or_else(|| SourceKind::from_mime(&meta._type));
 	match kind {
 		SourceKind::Raster => transcode_raster(meta, v, path_in, path_part, path_out, _ref),
-		SourceKind::Video => transcode_video(meta, v, path_in, path_part, path_out, _ref),
-		SourceKind::Audio => transcode_audio(v, path_in, path_part, path_out, _ref),
+		SourceKind::Video => {
+			transcode_video(meta, v, path_in, path_part, path_out, _ref, threads)
+		},
+		SourceKind::Audio => {
+			transcode_audio(meta, v, path_in, path_part, path_out, _ref, threads)
+		},
 		other => Err((
 			_ref.clone(),
 			format!("No extractor for {other:?} sources yet.").into(),
@@ -159,7 +191,7 @@ fn transcode_raster(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+) -> Converted {
 	let mut format = ImageFormat::from_mime_type(meta._type.clone()).ok_or_else(|| {
 		(
 			_ref.clone(),
@@ -167,14 +199,8 @@ fn transcode_raster(
 		)
 	})?;
 
-	let mut img = image::load(
-		std::io::BufReader::new(
-			std::fs::File::open(path_in)
-				.map_err(|err| (_ref.clone(), err.to_string().into()))?,
-		),
-		format,
-	)
-	.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+	let mut img =
+		load_limited(path_in, format).map_err(|err| (_ref.clone(), err.into()))?;
 
 	// Bake EXIF orientation in before anything else; probe dims are
 	// display-space, so downstream math never thinks about orientation
@@ -230,7 +256,8 @@ fn transcode_video(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+	threads: usize,
+) -> Converted {
 	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
 
 	info!(
@@ -239,8 +266,9 @@ fn transcode_video(
 		path_part.to_str().unwrap()
 	);
 
-	let mut command = std::process::Command::new("ffmpeg");
-	command.args(["-y", "-i"]).arg(path_in);
+	let mut command = ffmpeg();
+	command.arg("-i").arg(path_in);
+	command.args(["-threads", &threads.to_string()]);
 
 	if targets_image {
 		// Export first frame as an image
@@ -267,7 +295,7 @@ fn transcode_video(
 				.unwrap_or("webp"),
 		]);
 		command.arg(path_part);
-		run_ffmpeg(command, path_part, &_ref)?;
+		run_ffmpeg(command, path_part, &_ref, tool::THUMBNAIL)?;
 
 		// Probe-less legacy fallback: shrink the grabbed frame after the fact
 		if !scaled {
@@ -278,14 +306,8 @@ fn transcode_video(
 						DbError::from(format!("Unknown image type '{}'.", _type)),
 					)
 				})?;
-				let img = image::load(
-					std::io::BufReader::new(
-						std::fs::File::open(path_part)
-							.map_err(|err| (_ref.clone(), err.to_string().into()))?,
-					),
-					format,
-				)
-				.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+				let img =
+					load_limited(path_part, format).map_err(|err| (_ref.clone(), err.into()))?;
 				let (tw, th) = plan::target_dims(img.width(), img.height(), &max);
 				img
 					.resize_exact(tw, th, FilterType::Triangle)
@@ -312,25 +334,30 @@ fn transcode_video(
 			.as_deref()
 			.and_then(|t| t.split('/').last())
 			.unwrap_or("mp4");
-		command.args(["-f", ffmpeg_format(container)]);
+		let muxer = ffmpeg_format(container);
+		command.args(["-f", muxer]);
+		faststart(&mut command, muxer);
 		command.arg(path_part);
-		run_ffmpeg(command, path_part, &_ref)?;
+		run_ffmpeg(command, path_part, &_ref, tool::transcode(duration(meta)))?;
 	}
 
 	finish(path_part, path_out, _ref, false)
 }
 
 fn transcode_audio(
+	meta: &FileMeta,
 	v: &Version,
 	path_in: &Path,
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
-	let mut command = std::process::Command::new("ffmpeg");
+	threads: usize,
+) -> Converted {
+	let mut command = ffmpeg();
 	command
-		.args(["-y", "-i"])
+		.arg("-i")
 		.arg(path_in)
+		.args(["-threads", &threads.to_string()])
 		.arg("-vn")
 		.args(["-c:a", v.c_a.as_deref().unwrap_or("aac")]);
 	if let Some(b_a) = &v.b_a {
@@ -341,9 +368,11 @@ fn transcode_audio(
 		.as_deref()
 		.and_then(|t| t.split('/').last())
 		.unwrap_or("mp4");
-	command.args(["-f", ffmpeg_format(container)]);
+	let muxer = ffmpeg_format(container);
+	command.args(["-f", muxer]);
+	faststart(&mut command, muxer);
 	command.arg(path_part);
-	run_ffmpeg(command, path_part, &_ref)?;
+	run_ffmpeg(command, path_part, &_ref, tool::transcode(duration(meta)))?;
 	finish(path_part, path_out, _ref, false)
 }
 
@@ -371,28 +400,65 @@ fn ffmpeg_format(subtype: &str) -> &str {
 	}
 }
 
+/// mp4-family outputs put the moov atom up front, so playback starts before
+/// the download finishes instead of after a range-probe of the file tail.
+/// Costs one rewrite pass per build — seconds, once, cached forever.
+fn faststart(command: &mut std::process::Command, muxer: &str) {
+	if matches!(muxer, "mp4" | "mov" | "ipod" | "m4a") {
+		command.args(["-movflags", "+faststart"]);
+	}
+}
+
+/// Every ffmpeg invocation, with the flags that are never optional:
+/// niced (background work yields to the web server) and `-nostdin` (a tool
+/// waiting on a tty it doesn't have is a wedged task).
+fn ffmpeg() -> std::process::Command {
+	let mut command = tool::niced("ffmpeg");
+	command.args(["-y", "-nostdin"]);
+	command
+}
+
+fn duration(meta: &FileMeta) -> Option<f32> {
+	meta.probe.as_ref().and_then(|p| p.duration)
+}
+
+/// Decodes with resource limits: an image is attacker-supplied, and a
+/// 60000×60000 PNG would otherwise OOM the whole binary (every route in it),
+/// not just this task.
+fn load_limited(path: &Path, format: ImageFormat) -> Result<DynamicImage, String> {
+	let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+	let mut reader = image::ImageReader::with_format(std::io::BufReader::new(file), format);
+	let mut limits = image::Limits::default();
+	limits.max_alloc = Some(1 << 30); // 1 GiB
+	limits.max_image_width = Some(32_768);
+	limits.max_image_height = Some(32_768);
+	reader.limits(limits);
+	reader.decode().map_err(|e| e.to_string())
+}
+
 fn run_ffmpeg(
-	mut command: std::process::Command,
+	command: std::process::Command,
 	path_part: &Path,
 	_ref: &VersionReference,
+	timeout: Duration,
 ) -> Result<(), (VersionReference, DbError)> {
-	match command.output() {
+	let fail = |msg: String| {
+		error!("ffmpeg failed for {}: {}", _ref, msg);
+		// Don't keep a partial/corrupt output file around
+		std::fs::remove_file(path_part).ok();
+		(
+			_ref.clone(),
+			format!(
+				"ffmpeg failed: '{}'.",
+				msg.chars().take(500).collect::<String>()
+			)
+			.into(),
+		)
+	};
+	match tool::run(command, timeout) {
 		Ok(out) if out.status.success() => Ok(()),
-		Ok(out) => {
-			let stderr = String::from_utf8_lossy(&out.stderr);
-			error!("ffmpeg failed for {}: {}", _ref, stderr);
-			// Don't keep a partial/corrupt output file around
-			std::fs::remove_file(path_part).ok();
-			Err((
-				_ref.clone(),
-				format!(
-					"ffmpeg failed: '{}'.",
-					stderr.chars().take(500).collect::<String>()
-				)
-				.into(),
-			))
-		},
-		Err(err) => Err((_ref.clone(), format!("ffmpeg error: '{}'.", err).into())),
+		Ok(out) => Err(fail(String::from_utf8_lossy(&out.stderr).to_string())),
+		Err(err) => Err(fail(err)),
 	}
 }
 
@@ -401,14 +467,15 @@ fn finish(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
-	is_reference: bool,
-) -> Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)> {
+	is_link: bool,
+) -> Converted {
 	std::fs::rename(path_part, path_out)
 		.map_err(|e| (_ref.clone(), format!("Rename error: {e}").into()))?;
 	let mut meta_out = FileMeta::from_path(&path_out.to_path_buf());
 	meta_out.probe = probe::probe_path(path_out, &meta_out._type, None);
-	if is_reference {
-		// A link isn't new bytes: don't double-count the user quota
+	if is_link {
+		// A hard link isn't new bytes: don't double-count the user quota.
+		// A cross-volume *copy* is, and keeps its real size.
 		meta_out.size = 0;
 	}
 	Ok((_ref, meta_out, path_out.to_path_buf()))

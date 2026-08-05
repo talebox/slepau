@@ -6,7 +6,7 @@ use media::MEDIA_FOLDER;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::{meta::Exif, DB};
+use super::{meta::Exif, tool, DB};
 
 /// What family a source file belongs to: determines which extractor handles
 /// it and which version constraints are meaningful for it.
@@ -151,7 +151,8 @@ struct FfFormat {
 }
 
 fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
-	let out = std::process::Command::new("ffprobe")
+	let mut command = tool::niced("ffprobe");
+	command
 		.args([
 			"-v",
 			"error",
@@ -160,8 +161,9 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 			"-show_format",
 			"-show_streams",
 		])
-		.arg(path)
-		.output()
+		.arg(path);
+	let out = tool::run(command, tool::PROBE)
+		.map_err(|e| log::warn!("ffprobe on '{}': {e}", path.to_string_lossy()))
 		.ok()?;
 	if !out.status.success() {
 		return None;

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
-use self::chunk::ChunkId;
+use self::{chunk::ChunkId, ops::OpRing};
 
 /// Graphview allows for a tree structure to be represented
 /// - If there's a GraphView, there's a value
@@ -28,11 +28,14 @@ pub struct GraphView(
 pub struct DB {
 	chunks: DBMap<ChunkId, LockedAtomic<dbchunk::DBChunk>>,
 	// by_owner: DBMap<String, Vec<LockedWeak<dbchunk::DBChunk>>>,
+	/// Ops we've already applied, so a replay can't double-apply
+	ops: OpRing,
 }
 
 pub mod chunk;
 pub mod dbchunk;
 mod def;
+pub mod ops;
 pub mod user_access;
 pub mod view;
 

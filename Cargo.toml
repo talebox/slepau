@@ -1,5 +1,6 @@
 [workspace]
 members = [
+	"client",
 	"slepau/auth",
 	"slepau/chunk",
 	"slepau/media",
@@ -8,6 +9,10 @@ members = [
 	"slepau/lasna",
 	"slepau/zarci"
 ]
+# The Tauri shell is its own workspace: otherwise every service's
+# `cargo check` grows GTK/webkit system deps and mobile targets. It
+# consumes `client` by path; the seam between them is pure Rust.
+exclude = ["app"]
 resolver = "2"
 
 [workspace.package]
@@ -17,6 +22,7 @@ license = "MIT"
 
 [workspace.dependencies]
 common = { path = "common" }
+client = { path = "client" }
 axum = { version = "0.8.9", features = ["ws", "macros", "tracing"] }
 axum-extra = { version = "0.12.6", features = ["typed-header"] }
 axum-macros = "0.5.1"
@@ -45,6 +51,15 @@ time = {version = "0.3.36", features = ["local-offset", "macros", "formatting"]}
 regex = "1"
 futures = "0.3"
 futures-util = "0.3"
+# Client-side websocket + TLS (the app's one connection home).
+# Version pinned to axum's, so the tree stays shared.
+tokio-tungstenite = "0.29"
+tokio-rustls = { version = "0.26", default-features = false, features = [
+	"ring",
+	"logging",
+	"tls12",
+] }
+webpki-roots = "1"
 brotli = "8"
 chrono = "0.4"
 pasetors = "0.8"

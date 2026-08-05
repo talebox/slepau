@@ -6,12 +6,18 @@ import { fetchJson, fetchE } from "@utils/network"
 import { applyDiff } from "@utils/utils"
 import { setStatus } from "@stores/status"
 import { SocketDB } from "@stores/socket"
+import { make_socket } from "@stores/bridge"
+import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
 
 class ChunkDB extends SocketDB {
 	constructor() {
-		super("/chunk/stream")
+		// Inside the Talebox shell the socket is the core's, over Tauri IPC:
+		// writes land in the journal first and reads can be answered from the
+		// cache. In a browser there is no bridge, `make_socket` is undefined,
+		// and SocketDB uses the real WebSocket exactly as before.
+		super("/chunk/stream", make_socket)
 	}
 	/**
 	 * Request update for view subscribers with at least 1 listener
@@ -62,6 +68,34 @@ class ChunkDB extends SocketDB {
 }
 
 export const db = new ChunkDB()
+
+/**
+ * Conflict copies, watched app-wide.
+ *
+ * Subscribed here rather than in the inbox page so a copy landing while the
+ * app runs announces itself whatever page you're on. `maybe_request_views`
+ * refreshes it on every `chunks` ping, like the other views.
+ */
+export const conflicts$ = db.subscribeTo("views/conflicts")
+
+let conflict_ids
+conflicts$.subscribe((v) => {
+	if (!Array.isArray(v)) return
+	const ids = v.map((c) => c?.id)
+	// The first payload is history, not news
+	if (conflict_ids) {
+		const landed = ids.filter((id) => !conflict_ids.includes(id))
+		const copies = landed.length > 1 ? "copies" : "copy"
+		if (landed.length)
+			notifications.add({
+				// A fixed id, so a second copy updates the badge instead of stacking
+				id: "conflicts",
+				value: `${landed.length} conflict ${copies} landed, nothing merged. Open Conflicts to resolve.`,
+				timeout: 10000,
+			})
+	}
+	conflict_ids = ids
+})
 
 let notification_id;
 

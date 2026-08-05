@@ -1,22 +1,23 @@
-use std::{sync::Arc, time::Duration};
+//! The device leg of the tunnel: `:7000` on the server, and the client that
+//! dials it from the device.
 
-use common::proquint::Proquint;
-use log::{error, info, trace};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use log::{error, info, trace, warn};
 use socket2::TcpKeepalive;
 use tokio::{
-	io::{self, AsyncBufReadExt},
-	net::TcpListener,
+	io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+	net::{TcpListener, TcpStream},
 	select,
 	sync::RwLock,
-	time::sleep,
+	time::timeout,
 };
-
-type DeviceId = Proquint<u16>;
 
 use crate::{
-	error::Error, SessionId, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS,
+	error::Error,
+	handshake::{parse_handshake, read_handshake_line, Handshake, HANDSHAKE_TIMEOUT},
+	secret, DeviceId, Result, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS,
 };
-type Result<T> = std::result::Result<T, Error>;
 
 pub async fn accept_device_connections(
 	addr: &str,
@@ -26,11 +27,11 @@ pub async fn accept_device_connections(
 	loop {
 		select! {
 			r = listener.accept() => {
-				let (socket,_) = r?;
+				let (socket, peer) = r?;
 				let shutdown = shutdown.clone();
 				tokio::spawn(async move {
-					if let Err(e) = handle_device_connection(socket, shutdown).await {
-						error!("Error handling device connection: {}", e);
+					if let Err(e) = handle_device_connection(socket, peer, shutdown).await {
+						error!("Error handling device connection from {peer}: {e}");
 					}
 				});
 			}
@@ -43,105 +44,85 @@ pub async fn accept_device_connections(
 
 // Handle device connections (initial device connection or new connection for a session)
 async fn handle_device_connection(
-	mut socket: tokio::net::TcpStream,
+	mut socket: TcpStream,
+	peer: SocketAddr,
 	mut shutdown: tokio::sync::watch::Receiver<()>,
 ) -> Result<()> {
-	let mut reader = tokio::io::BufReader::new(&mut socket);
-	let mut first_line = String::new();
-	reader.read_line(&mut first_line).await?;
+	// TODO(ch3): wrap this leg in TLS (rustls) keyed by doc-delivered node
+	// keys. Until then LASNA_SECRET is the only authentication, and
+	// WireGuard stays the documented stopgap for confidentiality.
+	let line = timeout(HANDSHAKE_TIMEOUT, read_handshake_line(&mut socket))
+		.await
+		.map_err(|_| Error::HandshakeTimeout)??;
 
-	if first_line.starts_with("DEVICE ") {
-		// Initial device connection
-		let device_id_str = first_line.strip_prefix("DEVICE ").unwrap().trim();
-		let device_id = DeviceId::from_quint(device_id_str)?;
-
-		// Lower socket keepalive timings, just in case of network down
-		// or power supply issues.
-		{
-			let socket = socket2::SockRef::from(&socket);
-			// socket.set_tcp_user_timeout(timeout)
-			socket.set_tcp_keepalive(
-				&TcpKeepalive::new()
-					.with_time(Duration::from_secs(60))
-					.with_interval(Duration::from_secs(1))
-					.with_retries(3),
-			)?;
-		}
-
-		// Wrap the socket in an Arc<RwLock<>> as DeviceConnection
-		let device_conn = Arc::new(RwLock::new(socket));
-
-		// Store the device connection
-		{
-			let mut devices = DEVICE_CONNECTIONS.write().await;
-			devices.insert(device_id, device_conn.clone());
-			info!("Device connected: {}", device_id.to_quint());
-		}
-
-		// Monitor socket for when it closes
-		loop {
-			select! {
-				_ = sleep(Duration::from_secs(1)) => {}
-				_ = shutdown.changed() => {break;}
+	match parse_handshake(&line, secret()?)? {
+		Handshake::Device(device_id) => {
+			// Lower socket keepalive timings, just in case of network down
+			// or power supply issues.
+			{
+				let socket = socket2::SockRef::from(&socket);
+				socket.set_tcp_keepalive(
+					&TcpKeepalive::new()
+						.with_time(Duration::from_secs(60))
+						.with_interval(Duration::from_secs(1))
+						.with_retries(3),
+				)?;
 			}
 
-			let device_conn = device_conn.write().await;
+			// Client handlers only ever write, so the map holds the write half
+			// and this task keeps the read half — no lock, no polling.
+			let (mut read_half, write_half) = socket.into_split();
+			let device_conn = Arc::new(RwLock::new(write_half));
+
+			// Store the device connection
+			{
+				let mut devices = DEVICE_CONNECTIONS.write().await;
+				devices.insert(device_id, device_conn.clone());
+				info!("Device connected: {device_id} ({peer})");
+			}
+
+			// The device says nothing on the control channel, so a read that
+			// ends is our disconnect signal.
 			let mut buf = [0u8; 32];
-			// if device_conn.readable().await.is_err() {
-			//   break;
-			// }
-			match device_conn.try_read(&mut buf) {
-				Ok(0) => {
-					// Connection closed by the device
-					break;
-				},
-				Ok(_) => {
-					// Data received from the device (if any)
-					// Can be processed if necessary
-				},
-				Err(e) => {
-					if e.kind() == std::io::ErrorKind::WouldBlock {
-						// Only means the read would block
-					} else {
-						// An error occurred while reading, assume connection closed
-						break;
-					}
-				},
+			loop {
+				select! {
+					r = read_half.read(&mut buf) => match r {
+						Ok(0) => break,
+						Ok(n) => warn!("Device {device_id} sent {n} unexpected bytes"),
+						Err(err) => {
+							trace!("Device {device_id} read error: {err}");
+							break;
+						},
+					},
+					_ = shutdown.changed() => break,
+				}
 			}
-		}
 
-		info!("Device disconnected: {}", device_id.to_quint());
-		let mut devices = DEVICE_CONNECTIONS.write().await;
-		devices.remove(&device_id);
-
-		Ok(())
-	} else if first_line.starts_with("SESSION ") {
-		// New connection from device for a pending session
-		let session_id =
-			SessionId::from_quint(first_line.strip_prefix("SESSION ").unwrap().trim())?;
-
-		// Remove the session from PENDING_CONNECTIONS and send the socket
-		if let Some(tx) = PENDING_CONNECTIONS.write().await.remove(&session_id) {
-			// Send the socket over the oneshot channel
+			info!("Device disconnected: {device_id}");
+			// Only clear the entry if it's still ours; a reconnect may have
+			// replaced it while we were monitoring.
+			let mut devices = DEVICE_CONNECTIONS.write().await;
+			if devices
+				.get(&device_id)
+				.is_some_and(|v| Arc::ptr_eq(v, &device_conn))
+			{
+				devices.remove(&device_id);
+			}
+		},
+		Handshake::Session(session_id) => {
+			// Taken synchronously; nothing awaits while the map is locked.
+			let tx = PENDING_CONNECTIONS.write().unwrap().remove(&session_id);
+			let Some(tx) = tx else {
+				return Err(Error::NoPendingSession(session_id));
+			};
+			// Handing over the bare socket is safe: the handshake read stopped
+			// at the newline, so no client bytes were swallowed.
 			let _ = tx.send(socket);
-			trace!("Session connected: {}", session_id.to_quint());
-		} else {
-			// No pending session with this session_id
-			// Close the socket
-			error!(
-				"No pending session for session_id {}",
-				session_id.to_quint()
-			);
-			// You might want to send an error message to the device
-		}
-
-		Ok(())
-	} else {
-		// Unknown connection type
-		error!("Unknown connection type: {}", first_line.trim());
-		// Close the socket
-		Ok(())
+			trace!("Session connected: {session_id}");
+		},
 	}
+
+	Ok(())
 }
 
 pub async fn run_device_client(
@@ -149,19 +130,13 @@ pub async fn run_device_client(
 	device_id: DeviceId,
 	mut shutdown: tokio::sync::watch::Receiver<()>,
 ) -> Result<()> {
-	use log::{error, info};
-	use tokio::{
-		io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-		net::TcpStream,
-	};
-
 	// Connect to the server (control channel)
 	let mut control_stream = TcpStream::connect(server_addr)
 		.await
 		.map_err(Error::ServerConnection)?;
 
-	// Send the device ID to register
-	let register_message = format!("DEVICE {}\n", device_id.to_quint());
+	// Register with our id and the shared secret
+	let register_message = format!("DEVICE {device_id} {}\n", secret()?);
 	control_stream
 		.write_all(register_message.as_bytes())
 		.await?;
@@ -192,8 +167,8 @@ pub async fn run_device_client(
 								.await
 								.map_err(Error::ServerConnection)?;
 
-							// Send the SESSION message with the session ID
-							let session_message = format!("SESSION {}\n", session_id);
+							// Claim the session, proving we're the registered device
+							let session_message = format!("SESSION {session_id} {}\n", secret()?);
 							session_stream.write_all(session_message.as_bytes()).await?;
 							session_stream.flush().await?;
 							trace!("Session {session_id}: Opened");

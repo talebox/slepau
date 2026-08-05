@@ -1,0 +1,21 @@
+//! The Talebox client core.
+//!
+//! Everything the app needs to talk home, and nothing that only a server
+//! needs: no axum, no tower, no hyper — this crate builds for Android.
+//!
+//! - [`proto`] — the wire types + codec, shared with every service
+//!   (`common::socket` re-exports them).
+//! - [`journal`] — writes land here first, always. Online is just a
+//!   journal that drains instantly.
+//! - [`cache`] — last-known views/values, served instantly on open, with
+//!   the journal overlaid on top so pending edits are visible.
+//! - [`conn`] — the one connection to the configured home node.
+//! - [`secret`] — where the one token lives.
+
+pub mod cache;
+pub mod journal;
+pub mod secret;
+
+#[cfg(feature = "conn")]
+pub mod conn;
+pub mod proto;

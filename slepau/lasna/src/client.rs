@@ -1,16 +1,14 @@
+//! The client leg of the tunnel: `:7001`, where Nginx forwards world traffic
+//! aimed at a device's subdomain.
+
 use std::time::Duration;
 
-///
-/// Handles client connections from server <-> device.
-///
-use common::proquint::Proquint;
 use log::{error, trace};
 use tokio::{io::AsyncWriteExt, net::TcpListener, select, sync::oneshot, time::timeout};
 
-type DeviceId = Proquint<u16>;
-
-use crate::{error::Error, SessionId, DEVICE_CONNECTIONS, PENDING_CONNECTIONS};
-type Result<T> = std::result::Result<T, Error>;
+use crate::{
+	error::Error, DeviceId, Result, SessionId, DEVICE_CONNECTIONS, PENDING_CONNECTIONS,
+};
 
 // Accept client connections as raw TCP streams
 pub async fn accept_client_connections(
@@ -22,7 +20,6 @@ pub async fn accept_client_connections(
 		select! {
 			r = listener.accept() => {
 				let (socket,_) = r?;
-				// let shutdown = shutdown.clone();
 				tokio::spawn(async move {
 					if let Err(e) = handle_client_connection(socket).await {
 						error!("Error handling client connection: {}", e);
@@ -35,6 +32,21 @@ pub async fn accept_client_connections(
 		}
 	}
 }
+
+/// Owns a `PENDING_CONNECTIONS` entry and removes it on drop, so a device
+/// that never calls back (or a write that fails right after the insert)
+/// can't leak the entry forever.
+pub struct Pending(SessionId);
+impl Pending {
+	pub fn new(session_id: SessionId, tx: oneshot::Sender<tokio::net::TcpStream>) -> Self {
+		PENDING_CONNECTIONS.write().unwrap().insert(session_id, tx);
+		Self(session_id)
+	}
+}
+impl Drop for Pending {
+	fn drop(&mut self) { PENDING_CONNECTIONS.write().unwrap().remove(&self.0); }
+}
+
 // Handle client connections and forward data
 async fn handle_client_connection(mut client_conn: tokio::net::TcpStream) -> Result<()> {
 	// Read initial data from the client to extract the Host header
@@ -67,11 +79,7 @@ async fn handle_client_connection(mut client_conn: tokio::net::TcpStream) -> Res
 		// Create a oneshot channel to receive the new device connection
 		let (tx, rx) = oneshot::channel();
 
-		// Insert the sender into PENDING_CONNECTIONS with the session ID
-		{
-			let mut pending = PENDING_CONNECTIONS.write().await;
-			pending.insert(session_id, tx);
-		}
+		let pending = Pending::new(session_id, tx);
 
 		// Send a request over device_conn to the device, including the session ID
 		{
@@ -88,6 +96,8 @@ async fn handle_client_connection(mut client_conn: tokio::net::TcpStream) -> Res
 			.await
 			.map_err(|_| Error::DeviceStreamRequestFailed)?
 			.map_err(|_| Error::DeviceStreamRequestFailed)?;
+		// The device claimed the session, so the entry is already gone.
+		drop(pending);
 
 		// Forward data between client and device using the new connection
 		match tokio::io::copy_bidirectional(&mut client_conn, &mut device_stream).await {
@@ -110,7 +120,7 @@ async fn handle_client_connection(mut client_conn: tokio::net::TcpStream) -> Res
 }
 
 // Extract the Host header from the HTTP request
-fn extract_host_header(request_text: &str) -> Result<String> {
+pub fn extract_host_header(request_text: &str) -> Result<String> {
 	for line in request_text.lines() {
 		if line.to_lowercase().starts_with("host:") {
 			return Ok(line[5..].trim().to_string());
@@ -122,15 +132,15 @@ fn extract_host_header(request_text: &str) -> Result<String> {
 	}
 	Err(Error::MissingHostHeader)
 }
-fn decode_device_id_from_subdomain(host: &str) -> Result<DeviceId> {
-	let parts: Vec<&str> = host.split('.').collect();
-	if !parts.is_empty() {
-		// Pull proquint from part 0 or 1 after host split, allowing for both of these to work:
-		// 'losab.talebox.dev' and `chunk.losab.talebox.dev`
-		let device_id =
-			DeviceId::from_quint(parts[0]).or_else(|_| DeviceId::from_quint(parts[1]))?;
-		Ok(device_id)
-	} else {
-		Err(Error::InvalidHostFormat)
+
+/// Pulls the proquint from the first or second host label, so both
+/// 'losab.talebox.dev' and 'chunk.losab.talebox.dev' work. Hosts with no
+/// usable label (`localhost`) are an error, never a panic.
+pub fn decode_device_id_from_subdomain(host: &str) -> Result<DeviceId> {
+	let mut parts = host.split('.');
+	if let Ok(device_id) = DeviceId::from_quint(parts.next().unwrap_or_default()) {
+		return Ok(device_id);
 	}
+	let second = parts.next().ok_or(Error::InvalidHostFormat)?;
+	DeviceId::from_quint(second).map_err(|_| Error::InvalidHostFormat)
 }

@@ -1,4 +1,7 @@
-use std::{collections::VecDeque, net::SocketAddr};
+use std::{
+	collections::{HashSet, VecDeque},
+	net::SocketAddr,
+};
 
 use auth::UserClaims;
 use axum::{
@@ -12,7 +15,7 @@ use common::{
 		handle_socket, MessageType, ResourceMessage, ResourceSender, SocketCtx,
 		SocketMessage, SocketOpts,
 	},
-	utils::LockedAtomic,
+	utils::{fnv1a, LockedAtomic, REGEX_TITLE},
 	vreji::log_ip_user_id,
 };
 use log::info;
@@ -22,7 +25,9 @@ use tokio::sync::watch;
 use crate::db::{
 	chunk::ChunkId,
 	dbchunk::DBChunk,
-	view::{ChunkValue, ChunkVec, ChunkView, SortType, ViewType},
+	ops::{OpId, OpOutcome, Outcome},
+	user_access::Access,
+	view::{ChunkValue, ChunkVec, ChunkView, SortType, ViewType, CONFLICT_OF},
 	DB,
 };
 type ClientIp = XRealIp;
@@ -87,6 +92,25 @@ fn dispatch(
 		json!(subtree)
 	};
 
+	// The conflicts inbox: every copy the user can see, newest first.
+	// A conflict nobody surfaces is a conflict that rots unseen.
+	let get_conflicts = || {
+		let mut chunks: ChunkVec = db
+			.read()
+			.unwrap()
+			.get_chunks(user)
+			.into_iter()
+			.filter(|v| v.read().unwrap().get_prop::<String>(CONFLICT_OF).is_some())
+			.collect::<Vec<_>>()
+			.into();
+		chunks.sort(SortType::Modified);
+		json!(chunks
+			.0
+			.into_iter()
+			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Well)))
+			.collect::<Vec<_>>())
+	};
+
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
 	let mut piece = res.pop_front();
 
@@ -99,37 +123,29 @@ fn dispatch(
 
 			if piece == Some("value") {
 				if let Some(value) = m.value {
+					// A journaled write (op and/or base present) gets idempotent
+					// replay, client-minted creates and conflict copies. Today's
+					// browser sends neither field and keeps exactly the behavior
+					// below.
+					if m.op.is_some() || m.base.is_some() {
+						return write_journaled(
+							Write {
+								id,
+								value,
+								op: m.op,
+								base: m.base,
+							},
+							ctx,
+							db,
+							user,
+							ip,
+						);
+					}
 					// User wants to change a value
 					let db_chunk: DBChunk = (id, value.as_str()).into();
 					match db.write().unwrap().update_chunk(db_chunk, user) {
 						Ok((users_to_notify, diff, db_chunk)) => {
-							let users = db_chunk.read().unwrap().access_users();
-							// The diff's echo gets skipped (we already have the value),
-							// the full view does come back around to refresh everything else
-							ctx.notify(
-								(
-									format!("chunks/{}/value/diff", id).as_str(),
-									users.clone(),
-									&diff,
-								)
-									.into(),
-							);
-							ctx
-								.tx_resource
-								.send(ResourceMessage::from((
-									format!("chunks/{}", id).as_str(),
-									users,
-									&ChunkView::from((db_chunk, user.as_str(), ViewType::Edit)),
-								)))
-								.ok();
-
-							if !users_to_notify.is_empty() {
-								ctx
-									.tx_resource
-									.send(ResourceMessage::from(("chunks", users_to_notify)))
-									.ok();
-							}
-
+							broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user);
 							log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
 							return Ok(Some(MessageType::Ok.into()));
 						},
@@ -168,6 +184,8 @@ fn dispatch(
 		};
 		if piece == Some("notes") {
 			return Ok(Some((&get_notes()).into()));
+		} else if piece == Some("conflicts") {
+			return Ok(Some((&get_conflicts()).into()));
 		} else if piece == Some("well") {
 			return Ok(Some((&get_subtree(root_id, ViewType::Well)).into()));
 		} else if piece == Some("graph") {
@@ -205,6 +223,260 @@ fn dispatch(
 	}
 
 	Err(format!("Resource '{}' not recognized", m.resource))
+}
+
+/// Tells everyone with access that a chunk's value moved: the diff for
+/// anyone holding the old value, the full view to refresh the rest, and a
+/// `chunks` ping for anyone whose access changed with it.
+fn broadcast_edit(
+	ctx: &SocketCtx,
+	db_chunk: &LockedAtomic<DBChunk>,
+	id: ChunkId,
+	diff: &[String],
+	users_to_notify: HashSet<String>,
+	user: &str,
+) {
+	let users = db_chunk.read().unwrap().access_users();
+	// The diff's echo gets skipped (we already have the value),
+	// the full view does come back around to refresh everything else
+	ctx.notify(
+		(
+			format!("chunks/{}/value/diff", id).as_str(),
+			users.clone(),
+			&diff,
+		)
+			.into(),
+	);
+	ctx
+		.tx_resource
+		.send(ResourceMessage::from((
+			format!("chunks/{}", id).as_str(),
+			users,
+			&ChunkView::from((db_chunk, user, ViewType::Edit)),
+		)))
+		.ok();
+
+	if !users_to_notify.is_empty() {
+		ctx
+			.tx_resource
+			.send(ResourceMessage::from(("chunks", users_to_notify)))
+			.ok();
+	}
+}
+
+/// One journaled write, as it arrived
+struct Write {
+	id: ChunkId,
+	value: String,
+	op: Option<String>,
+	base: Option<String>,
+}
+
+/// Builds a conflict copy's value out of the write that lost the race:
+/// the writer's text verbatim, its title suffixed with the op so a human
+/// can tell the two apart, the original added as a parent (so the copy
+/// surfaces in place, under what it forked from), and the marker the
+/// inbox keys off.
+fn conflict_value(value: &str, original: ChunkId, op: &str) -> String {
+	let original = original.to_quint();
+	let mut out = match REGEX_TITLE.captures(value) {
+		Some(c) => {
+			let title = c.get(1).map(|m| m.as_str().trim()).unwrap_or("Conflict");
+			let mut parents = c
+				.get(2)
+				.map(|m| {
+					m.as_str()
+						.split(',')
+						.map(|v| v.trim().to_owned())
+						.filter(|v| !v.is_empty())
+						.collect::<Vec<_>>()
+				})
+				.unwrap_or_default();
+			if !parents.contains(&original) {
+				parents.push(original.clone());
+			}
+			let rest = &value[c.get(0).unwrap().end()..];
+			format!("# {title} ({op}) -> {}\n{rest}", parents.join(", "))
+		},
+		// No title line to hang the parent off: give the copy one
+		None => format!("# Conflict ({op}) -> {original}\n{value}"),
+	};
+	if !out.ends_with('\n') {
+		out.push('\n');
+	}
+	out.push_str(&format!("{CONFLICT_OF}: {original}\n"));
+	out
+}
+
+/// Ok reply for a journaled write. `outcome` is where K-durability slots
+/// in at chapter 2; until then it means owner-applied-and-persisted.
+fn outcome_reply(v: &OpOutcome) -> Result<Option<SocketMessage>, String> {
+	Ok(Some((&json!(v)).into()))
+}
+fn error_reply(err: &str) -> Result<Option<SocketMessage>, String> {
+	Ok(Some((MessageType::Error, &err.to_string()).into()))
+}
+
+/// A write that came out of a client journal:
+///
+/// 1. op already applied → hand back what we did then (idempotent);
+/// 1. id unknown, no base → create with the client-minted id;
+/// 1. id known, no base → `IdTaken`, the client re-mints (creates never
+///    conflict);
+/// 1. base matches the current value → apply, as today;
+/// 1. base stale → a conflict copy; the original is never touched.
+fn write_journaled(
+	w: Write,
+	ctx: &SocketCtx,
+	db: &LockedAtomic<DB>,
+	user: &str,
+	ip: ClientIp,
+) -> Result<Option<SocketMessage>, String> {
+	let Write {
+		id,
+		value,
+		op,
+		base,
+	} = w;
+	// The op id ends up in the dedupe ring and in a chunk's title, so it
+	// can't be arbitrary client-supplied text
+	if let Some(op) = &op {
+		if op.parse::<OpId>().is_err() {
+			return Err(format!("'{op}' is not an op id"));
+		}
+	}
+
+	// 1. A replay: the recorded outcome, relabelled so the client knows
+	// this attempt changed nothing while still learning where it landed
+	if let Some(op) = &op {
+		if let Some(recorded) = db.read().unwrap().op_seen(user, op) {
+			log_ip_user_id("chunk_replay", ip.0, user, id.inner().into());
+			return outcome_reply(&OpOutcome {
+				outcome: Outcome::Duplicate,
+				..recorded
+			});
+		}
+	}
+
+	let record = |db: &LockedAtomic<DB>, outcome: OpOutcome| {
+		if let Some(op) = &op {
+			db.write().unwrap().op_record(user, op, outcome.clone());
+		}
+		outcome
+	};
+
+	// `get_chunk_` ignores access on purpose: an id taken by someone
+	// else's note is still taken
+	let known = db.read().unwrap().get_chunk_(id).is_some();
+
+	// 2. Create with the id the client minted
+	if !known {
+		if base.is_some() {
+			// Editing something we've never had. Nothing to fork from
+			return error_reply("NotFound");
+		}
+		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
+		let users_to_notify = match db.write().unwrap().set_chunk(db_chunk, user) {
+			Ok(v) => v,
+			Err(err) => return error_reply(&format!("{err:?}")),
+		};
+		ctx
+			.tx_resource
+			.send(ResourceMessage::from(("chunks", users_to_notify)))
+			.ok();
+		log_ip_user_id("chunk_put", ip.0, user, id.inner().into());
+		return outcome_reply(&record(db, OpOutcome {
+			outcome: Outcome::Created,
+			id,
+			conflict_id: None,
+		}));
+	}
+
+	// 3. A create whose id someone else got to first
+	let Some(base) = base else {
+		return error_reply("IdTaken");
+	};
+
+	let Some(current) = db
+		.read()
+		.unwrap()
+		.get_chunk(id, user)
+		.map(|v| v.read().unwrap().chunk().value.clone())
+	else {
+		// Taken by a note this user can't see: same answer as missing
+		return error_reply("NotFound");
+	};
+
+	// 4. Fast-forward: the writer had the current value, as today
+	if base == fnv1a(&current).to_string() {
+		let db_chunk: DBChunk = (id, value.as_str()).into();
+		// Bound the write guard to this statement: recording the op below
+		// wants the same lock
+		let updated = db.write().unwrap().update_chunk(db_chunk, user);
+		match updated {
+			Ok((users_to_notify, diff, db_chunk)) => {
+				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user);
+				log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
+				return outcome_reply(&record(db, OpOutcome {
+					outcome: Outcome::Applied,
+					id,
+					conflict_id: None,
+				}));
+			},
+			Err(err) => {
+				log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
+				return error_reply(&format!("{err:?}"));
+			},
+		}
+	}
+
+	// 5. Stale base. Nothing is merged and nothing is lost: the write
+	// lands beside the original, as a copy the writer owns.
+	//
+	// Readers don't get a copy — offline or not, they were never allowed
+	// to write, and a copy would be a write we invented for them.
+	let writable = db
+		.read()
+		.unwrap()
+		.get_chunk(id, user)
+		.map(|v| {
+			v.read()
+				.unwrap()
+				.has_access(&(user.to_owned(), Access::Write).into())
+		})
+		.unwrap_or(false);
+	if !writable {
+		log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
+		return error_reply("AuthError");
+	}
+
+	// Without an op there's no name to tell the copies apart by
+	let op_name = op.clone().unwrap_or_else(common::socket::mint_op);
+	let copy = DBChunk::from((None, conflict_value(&value, id, &op_name).as_str(), user));
+	let conflict_id = copy.chunk().id;
+	let mut users = copy.access_users();
+	let users_to_notify = match db.write().unwrap().set_chunk(copy, user) {
+		Ok(v) => v,
+		Err(err) => return error_reply(&format!("{err:?}")),
+	};
+	users.extend(users_to_notify);
+	// Everyone who can see either side hears about it, the writer included
+	// (they're the one with an inbox to refresh)
+	if let Some(original) = db.read().unwrap().get_chunk_(id) {
+		users.extend(original.read().unwrap().access_users());
+	}
+	ctx
+		.tx_resource
+		.send(ResourceMessage::from(("chunks", users)))
+		.ok();
+
+	log_ip_user_id("chunk_conflict", ip.0, user, id.inner().into());
+	log_ip_user_id("chunk_put", ip.0, user, conflict_id.inner().into());
+	outcome_reply(&record(db, OpOutcome {
+		outcome: Outcome::Conflict,
+		id,
+		conflict_id: Some(conflict_id),
+	}))
 }
 
 #[cfg(test)]
@@ -272,6 +544,404 @@ mod tests {
 	/// Parses a reply's value as JSON
 	fn value_json(r: &SocketMessage) -> Value {
 		serde_json::from_str(r.value.as_deref().unwrap()).unwrap()
+	}
+
+	/// A journaled write, the way the app's journal sends one
+	fn write(
+		id: ChunkId,
+		value: &str,
+		op: Option<&str>,
+		base: Option<&str>,
+	) -> SocketMessage {
+		SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some(value.into()),
+			op: op.map(Into::into),
+			base: base.map(Into::into),
+			..Default::default()
+		}
+	}
+
+	/// The base marker a client holds for a chunk: its `value_hash`
+	fn base_of(db: &LockedAtomic<DB>, id: ChunkId) -> String {
+		fnv1a(
+			&db
+				.read()
+				.unwrap()
+				.get_chunk_(id)
+				.unwrap()
+				.read()
+				.unwrap()
+				.chunk()
+				.value,
+		)
+		.to_string()
+	}
+
+	fn value_of(db: &LockedAtomic<DB>, id: ChunkId) -> String {
+		db.read()
+			.unwrap()
+			.get_chunk_(id)
+			.unwrap()
+			.read()
+			.unwrap()
+			.chunk()
+			.value
+			.clone()
+	}
+
+	// Journaled writes: op-id dedupe, client-minted creates, conflicts
+
+	#[test]
+	fn a_create_uses_the_client_minted_id() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = ChunkId::default();
+		let r = dispatch(
+			write(id, "# Offline\n", Some("babab_dabab"), None),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(
+			value_json(&r),
+			json!({"outcome": "created", "id": id.to_quint()})
+		);
+		assert_eq!(value_of(&db, id), "# Offline\n");
+		// Access changed for john, so his views get a ping
+		let ping = rx.try_recv().unwrap();
+		assert_eq!(ping.message.resource, "chunks");
+	}
+
+	#[test]
+	fn a_replayed_op_applies_once() {
+		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::default();
+		let m = write(id, "# Offline\n", Some("babab_dabab"), None);
+		dispatch(m.clone(), &ctx, &db, &user("john"), test_ip()).unwrap();
+
+		// The retry after an ambiguous failure carries the same op. Even
+		// with a different value it must not apply again.
+		let r = dispatch(
+			write(id, "# Sent twice\n", Some("babab_dabab"), None),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		// Relabelled, but still says where the write landed
+		assert_eq!(
+			value_json(&r),
+			json!({"outcome": "duplicate", "id": id.to_quint()})
+		);
+		assert_eq!(value_of(&db, id), "# Offline\n");
+	}
+
+	#[test]
+	fn an_op_is_only_a_replay_for_its_own_user() {
+		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::default();
+		dispatch(
+			write(id, "# John's\n", Some("babab_dabab"), None),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap();
+		// nina minting the same op id is a different write entirely; the id
+		// is taken, so she re-mints
+		let r = dispatch(
+			write(id, "# Nina's\n", Some("babab_dabab"), None),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		assert_eq!(value_json(&r), json!("IdTaken"));
+	}
+
+	#[test]
+	fn a_create_on_a_taken_id_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(
+			write(id, "# Mine now\n", Some("babab_dabab"), None),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r), json!("IdTaken"));
+		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		// Refused writes aren't recorded: the client re-mints and retries
+		assert_eq!(db.read().unwrap().op_seen("john", "babab_dabab"), None);
+	}
+
+	#[test]
+	fn an_edit_against_an_unknown_id_is_not_found() {
+		let (db, ctx, _rx) = test_setup();
+		let r = dispatch(
+			write(
+				ChunkId::default(),
+				"# Ghost\n",
+				Some("babab_dabab"),
+				Some("1"),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r), json!("NotFound"));
+	}
+
+	#[test]
+	fn a_matching_base_fast_forwards() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		let value = "# Notes\nHello :)\nshare: nina r";
+		let r = dispatch(
+			write(id, value, Some("babab_dabab"), Some(&base_of(&db, id))),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(
+			value_json(&r),
+			json!({"outcome": "applied", "id": id.to_quint()})
+		);
+		assert_eq!(value_of(&db, id), value);
+		// Same broadcasts as a plain edit: diff then full view
+		assert_eq!(
+			rx.try_recv().unwrap().message.resource,
+			format!("chunks/{id}/value/diff")
+		);
+		assert_eq!(
+			rx.try_recv().unwrap().message.resource,
+			format!("chunks/{id}")
+		);
+	}
+
+	#[test]
+	fn a_stale_base_makes_a_conflict_copy() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		let original = value_of(&db, id);
+
+		let r = dispatch(
+			write(
+				id,
+				"# Notes\nwritten on the train\nshare: nina r",
+				Some("babab_dabab"),
+				Some(&fnv1a("something else").to_string()),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+
+		let v = value_json(&r);
+		assert_eq!(v["outcome"], "conflict");
+		assert_eq!(v["id"], id.to_quint());
+		let copy_id: ChunkId = v["conflict_id"].as_str().unwrap().parse().unwrap();
+
+		// The original is untouched: nothing merged, nothing lost
+		assert_eq!(value_of(&db, id), original);
+
+		// The copy is the writer's, carries the marker, keeps their text,
+		// and hangs off the original so it surfaces in place
+		let copy = db.read().unwrap().get_chunk(copy_id, "john").unwrap();
+		let copy = copy.read().unwrap();
+		assert_eq!(copy.chunk().owner, "john");
+		assert!(copy.chunk().value.contains("written on the train"));
+		assert_eq!(
+			copy.get_prop::<String>(CONFLICT_OF).as_deref(),
+			Some(id.to_quint().as_str())
+		);
+		assert_eq!(
+			copy
+				.get_prop::<String>("title")
+				.map(|v| v.trim().to_owned()),
+			Some("Notes (babab_dabab)".to_owned())
+		);
+		assert_eq!(
+			copy.parents(None)[0].read().unwrap().chunk().id,
+			id,
+			"the copy is a child of the original"
+		);
+
+		// Both sides' authors hear about it, the writer included: they're
+		// the one with an inbox to refresh
+		let ping = rx.try_recv().unwrap();
+		assert_eq!(ping.message.resource, "chunks");
+		assert_eq!(
+			ping.users,
+			Some(HashSet::from(["john".to_string(), "nina".to_string()]))
+		);
+	}
+
+	#[test]
+	fn a_second_stale_write_is_a_second_copy() {
+		// Coalescing keeps this to one copy per resource per reunion, but
+		// two genuinely separate ops must not overwrite each other
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let stale = fnv1a("something else").to_string();
+		for op in ["babab_dabab", "lusab_babad"] {
+			dispatch(
+				write(id, "# Notes\ndraft\nshare: nina r", Some(op), Some(&stale)),
+				&ctx,
+				&db,
+				&user("john"),
+				test_ip(),
+			)
+			.unwrap();
+		}
+		let r = dispatch(msg("views/conflicts"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 2);
+	}
+
+	#[test]
+	fn a_reader_gets_an_error_not_a_copy() {
+		// A copy for someone who was never allowed to write would be a
+		// write we invented for them
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(
+			write(
+				id,
+				"# Notes\nnina was here\nshare: nina r",
+				Some("babab_dabab"),
+				Some(&fnv1a("something else").to_string()),
+			),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r), json!("AuthError"));
+		assert_eq!(db.read().unwrap().get_chunks("nina").len(), 1);
+	}
+
+	#[test]
+	fn a_bad_op_id_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		// The op lands in the dedupe ring and in a copy's title, so it
+		// can't be arbitrary client text
+		assert_eq!(
+			dispatch(
+				write(seed_id(&db), "# x\n", Some("../../etc/passwd"), None),
+				&ctx,
+				&db,
+				&user("john"),
+				test_ip()
+			),
+			Err("'../../etc/passwd' is not an op id".into())
+		);
+	}
+
+	#[test]
+	fn a_base_without_an_op_still_conflicts() {
+		// Base checking doesn't require journaling; only dedupe does
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(
+			write(
+				id,
+				"# Notes\nstale\nshare: nina r",
+				None,
+				Some(&fnv1a("something else").to_string()),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "conflict");
+	}
+
+	#[test]
+	fn views_conflicts_only_lists_copies() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(msg("views/conflicts"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
+
+		dispatch(
+			write(
+				id,
+				"# Notes\nstale\nshare: nina r",
+				Some("babab_dabab"),
+				Some(&fnv1a("something else").to_string()),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap();
+
+		let r = dispatch(msg("views/conflicts"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v.as_array().unwrap().len(), 1);
+		assert_eq!(v[0]["conflict_of"], id.to_quint());
+
+		// The copy carries the writer's text verbatim, share line included,
+		// so the collaborator who has to help resolve it sees it too
+		let r = dispatch(msg("views/conflicts"), &ctx, &db, &user("nina"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 1);
+
+		// Someone with no access to either side sees nothing
+		let r = dispatch(msg("views/conflicts"), &ctx, &db, &user("poca"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
+	}
+
+	#[test]
+	fn conflict_value_keeps_existing_parents() {
+		let original: ChunkId = "lusab_babad".parse().unwrap();
+		let v = conflict_value("# Note -> kajir_kajir\nbody\n", original, "babab_dabab");
+		assert_eq!(
+			v,
+			"# Note (babab_dabab) -> kajir_kajir, lusab_babad\nbody\nconflict_of: lusab_babad\n"
+		);
+		// A value with no title line still gets a parent and a marker
+		let v = conflict_value("just text", original, "babab_dabab");
+		assert_eq!(
+			v,
+			"# Conflict (babab_dabab) -> lusab_babad\njust text\nconflict_of: lusab_babad\n"
+		);
 	}
 
 	#[test]

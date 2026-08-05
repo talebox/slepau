@@ -1,6 +1,5 @@
 use std::{
 	collections::HashSet,
-	io::BufWriter,
 	net::SocketAddr,
 	sync::{
 		atomic::{AtomicUsize, Ordering},
@@ -10,92 +9,17 @@ use std::{
 };
 
 use axum::extract::ws::{Message, WebSocket};
+/// The wire types live in `client::proto` (pure serde + brotli, so the
+/// app core can share them); this module keeps the axum loop and adapts
+/// the codec. Every `common::socket::SocketMessage` path still compiles.
+pub use client::proto::{mint_op, MessageType, SocketMessage};
 use futures::{SinkExt, StreamExt};
 use log::{error, info};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::{
 	sync::{broadcast, watch},
 	time,
 };
-
-/// A SocketMessage Type, either an Error, or Ok
-///
-/// (explicit confirmation, or explicit error)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum MessageType {
-	// Id + Ok + Value?
-	Ok,
-	// Id + Err + Value?
-	#[serde(rename = "Err")]
-	Error,
-}
-
-/// A transactional type for WebSocket messages
-///
-/// A simpler HTTP I guess...
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
-#[serde(default)]
-pub struct SocketMessage {
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub id: Option<usize>,
-	// Is this OK, or Error
-	#[serde(rename = "type", skip_serializing_if = "Option::is_none")]
-	pub _type: Option<MessageType>,
-	/// What resource are we sending/receiving
-	#[serde(skip_serializing_if = "String::is_empty")]
-	pub resource: String,
-	/// What value are we sending/receiving
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub value: Option<String>,
-}
-/**
- * (Value)
- */
-impl<T: Serialize> From<&T> for SocketMessage {
-	fn from(value: &T) -> Self {
-		Self {
-			value: serde_json::to_string(value).ok(),
-			..Default::default()
-		}
-	}
-}
-
-/**
- * (Resource, Value)
- */
-impl<T: Serialize> From<(&str, &T)> for SocketMessage {
-	fn from((resource, value): (&str, &T)) -> Self {
-		Self {
-			resource: resource.into(),
-			value: serde_json::to_string(value).ok(),
-			..Default::default()
-		}
-	}
-}
-
-/**
- * (Type, Value)
- */
-impl<T: Serialize> From<(MessageType, &T)> for SocketMessage {
-	fn from((_type, value): (MessageType, &T)) -> Self {
-		Self {
-			_type: Some(_type),
-			value: serde_json::to_string(value).ok(),
-			..Default::default()
-		}
-	}
-}
-/**
- * (Type)
- */
-impl From<MessageType> for SocketMessage {
-	fn from(_type: MessageType) -> Self {
-		Self {
-			_type: Some(_type),
-			..Default::default()
-		}
-	}
-}
 
 pub type ResourceSender = broadcast::Sender<ResourceMessage>;
 
@@ -217,17 +141,11 @@ impl SocketCtx {
 }
 
 fn decode(m: Message, brotli: bool) -> Option<SocketMessage> {
-	let text = match m {
-		Message::Text(t) => t.to_string(),
-		Message::Binary(b) if brotli => {
-			let mut r = &b[..];
-			let mut w = BufWriter::new(Vec::new());
-			brotli::BrotliDecompress(&mut r, &mut w).ok()?;
-			String::from_utf8(w.into_inner().ok()?).ok()?
-		},
-		_ => return None,
-	};
-	serde_json::from_str(&text).ok()
+	match m {
+		Message::Text(t) => client::proto::from_text(&t),
+		Message::Binary(b) if brotli => client::proto::from_brotli(&b),
+		_ => None,
+	}
 }
 
 /// Echoes the request's resource/id, reconciling the Ok type with id presence
@@ -250,15 +168,10 @@ fn reply(resource: &str, id: Option<usize>, mut v: SocketMessage) -> SocketMessa
 }
 
 fn encode(v: &SocketMessage, brotli: bool) -> Message {
-	let text = serde_json::to_string(v).unwrap();
 	if brotli {
-		let mut r = text.as_bytes();
-		let mut w = Vec::new();
-		brotli::BrotliCompress(&mut r, &mut w, &brotli::enc::BrotliEncoderParams::default())
-			.unwrap();
-		Message::Binary(w.into())
+		Message::Binary(client::proto::to_brotli(v).into())
 	} else {
-		Message::Text(text.into())
+		Message::Text(client::proto::to_text(v).into())
 	}
 }
 
@@ -411,26 +324,8 @@ mod tests {
 		list.iter().map(|v| v.to_string()).collect()
 	}
 
-	// Wire format
-
-	#[test]
-	fn wire_format_is_pinned() {
-		let m = SocketMessage {
-			id: Some(3),
-			_type: Some(MessageType::Error),
-			resource: "chunks".into(),
-			value: Some("\"bad\"".into()),
-		};
-		assert_eq!(
-			serde_json::to_string(&m).unwrap(),
-			r#"{"id":3,"type":"Err","resource":"chunks","value":"\"bad\""}"#
-		);
-		// Empty fields are omitted from the wire format
-		assert_eq!(
-			serde_json::to_string(&SocketMessage::default()).unwrap(),
-			"{}"
-		);
-	}
+	// The wire format itself is pinned by `client::proto`'s tests, which
+	// travel with the types.
 
 	// reply()
 

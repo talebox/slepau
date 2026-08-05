@@ -14,7 +14,7 @@ use axum::{
 use common::{
 	http::static_routes,
 	init::{backup::backup_service, save_db},
-	utils::{log_env, wait_terminate, SOCKET, URL},
+	utils::{log_env, rate_limit, wait_terminate, SOCKET, URL},
 	Cache,
 };
 use env_logger::Env;
@@ -73,19 +73,21 @@ async fn main() {
 	// 		.rate_limit(n, Duration::from_secs(secs))
 	// };
 
+	let (period, burst) = rate_limit(2, 5);
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
 			.key_extractor(SmartIpKeyExtractor)
-			.per_second(2)
-			.burst_size(5)
+			.per_millisecond(period)
+			.burst_size(burst)
 			.finish()
 			.unwrap(),
 	);
+	let (period, burst) = rate_limit(5, 30);
 	let governor_conf_relaxed = Arc::new(
 		GovernorConfigBuilder::default()
 			.key_extractor(SmartIpKeyExtractor)
-			.per_second(5)
-			.burst_size(30)
+			.per_millisecond(period)
+			.burst_size(burst)
 			.finish()
 			.unwrap(),
 	);

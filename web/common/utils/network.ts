@@ -1,3 +1,12 @@
+import { fetch as bridge_fetch } from "../stores/bridge.ts"
+
+/**
+ * The shell's transport when one is hosting us, the browser's `fetch`
+ * otherwise. Feature-detected once: with no bridge this *is* `fetch`, so the
+ * guest door's behaviour is unchanged down to the call it makes.
+ */
+const transport = bridge_fetch ?? ((input, init?) => fetch(input, init))
+
 /** 
  * Rejects with an "error string" if answer is not ok.
  * Otherwiser returns the response.
@@ -12,7 +21,7 @@ export const fetchE = (input, _init: any = {}) => {
 			.map(([key, value]) => encodeURIComponent(key) + '=' + encodeURIComponent(value)).join('&') :
 		""
 
-	return fetch(input + (_query ? "?" + _query : ""), init)
+	return transport(input + (_query ? "?" + _query : ""), init)
 		.then(v => Promise.all([Promise.resolve(v), v.ok ? Promise.resolve("") : v.text()]))
 		.then(([v, body]) => v.ok ? Promise.resolve(v) : Promise.reject(`${v.status} ${body ? body : v.statusText}`))
 }

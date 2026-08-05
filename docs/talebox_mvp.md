@@ -319,3 +319,53 @@ journal crate unit tests + headless e2e (M1), a lasna handshake test
 - The journal crate's next consumers in order: media offline upload
   (stage-proof by construction), dacru, shared stages, demoted
   ex-owners (ch. 3 item 11).
+
+## Decisions taken at implementation
+
+The questions this plan left open, answered. Each one is pinned by a test,
+so a future change has to argue with the suite rather than with prose.
+
+- **The conflict marker is a prop line, not a struct field.** A copy's
+  value carries `conflict_of: <original-id>`, which the existing property
+  extraction turns into `props.conflict_of` for free — no change to chunk
+  serialization, so no debug/release serde question to get wrong, and old
+  savefiles round-trip untouched. `ChunkView` *also* lifts it into a
+  `conflict_of` field so the prop-less Notes view can mark a copy in
+  place. It travels in the value the way `share:` and parents already do,
+  which is what makes resolving it human: deleting the line is how you say
+  "resolved".
+- **A replay is told `duplicate`, and still told where the write landed.**
+  The ring records the original outcome; a replay gets that record with
+  `outcome` relabelled `duplicate`, keeping `id`/`conflict_id`. So
+  `duplicate` means something, and an idempotent retry still learns the
+  id it created.
+- **`IdTaken`/`NotFound`/`AuthError` are not recorded in the ring.** They
+  aren't applied writes; the client re-mints (creates stay conflict-free)
+  or surfaces the refusal.
+- **Readers get an error, not a copy.** A conflict copy for someone who
+  was never allowed to write is a write we invented for them. A copy needs
+  write access to the original.
+- **A copy keeps the writer's text verbatim, `share:` line included**, so
+  the collaborator who has to help resolve it can see it.
+- **The journal's fifth outcome, `Dropped`, is client-only.** An owner
+  only ever says one of the four; `Dropped` is how the journal records "this
+  op left the queue because we re-minted a taken id", instead of lying with
+  one of the four.
+- **A refused write stays in the journal**, marked sent so the drain moves
+  on, and is retried on the next reconnect. Silently dropping someone's
+  note is the one thing this whole design exists to prevent.
+- **Signed-out is detected by asking.** A stale cookie is *downgraded to
+  `public`*, not rejected, so the core asks `user` on connect and treats
+  "we are public while holding a token" as signed out — the widget says
+  "signed out — tap to sync" and the journal keeps everything.
+- **The token is a `0600` file in the app data dir**, behind whatever FDE
+  the device has, with a `TokenStore` trait so a platform keystore drops in
+  per target. That's the honest floor the plan asks for; `keyring` has no
+  Android support, so it would have been a second mechanism, not a first.
+- **One TLS stack, no HTTP client dependency.** `conn` opens TCP/TLS itself
+  (`tokio-rustls` + webpki roots) and reuses it for both the websocket and
+  the login POST, so the cookie is handled exactly rather than
+  approximately, and the Android build stays lean.
+- **Rate limits are env-scalable** (`RATE_LIMIT_FACTOR`, default 1). The
+  e2e stack turns them off; without that the suite measures a token bucket
+  instead of the protocol.

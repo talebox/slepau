@@ -36,8 +36,14 @@ nu -c 'source scripts/source.nu; test_e2e'            # add --release to test re
 
 | Layer | What | Where | Status |
 |---|---|---|---|
-| Socket loop | `reply`/`encode`/`decode`/`handle_resource` (broadcast filtering, echo-skip, user scoping, brotli, wire-format pinning) | `common/src/socket.rs` tests | ✅ 16 tests |
-| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk (10), media (12), samn (9), zarci (7) — n/a vreji (no socket) |
+| Wire protocol | `SocketMessage`/`MessageType` + the text/brotli codec, incl. wire-format pinning (`op`/`base` omission) | `client/src/proto.rs` tests | ✅ 7 tests |
+| Socket loop | `reply`/`encode`/`decode`/`handle_resource` (broadcast filtering, echo-skip, user scoping, brotli) | `common/src/socket.rs` tests | ✅ 15 tests |
+| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk (24), media (12), samn (9), zarci (7) — n/a vreji (no socket) |
+| Journaled writes | Op-id dedupe ring (incl. backup roundtrip), client-minted creates, `IdTaken`, fast-forward, conflict copies, readers refused, `views/conflicts` | `chunk/src/db/ops.rs` + `chunk/src/socket.rs` tests | ✅ 18 tests |
+| Client journal | FIFO across resources, coalescing (oldest base, newest value, creates stay creates), in-flight entries untouched, every outcome clears, kill -9 + torn record replay, compaction | `client/src/journal.rs` tests | ✅ |
+| Client cache | Persist/reopen, corrupt file degrades to empty, optimistic overlay flags pending and prefers newest | `client/src/cache.rs` tests | ✅ |
+| Client connection | Node address parsing (incl. ipv6/WG), `auth` cookie extraction, id re-minting, outcome parsing | `client/src/conn.rs` tests | ✅ |
+| Token storage | One token, owner-only file, empty file is no token | `client/src/secret.rs` tests | ✅ |
 | Diff algorithm | `diff_calc` characterization; counter-loop rewrite proven equivalent | `common/src/utils.rs` tests | ✅ |
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
@@ -45,7 +51,8 @@ nu -c 'source scripts/source.nu; test_e2e'            # add --release to test re
 | Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media-planner.md` |
 | Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
 | Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
-| End-to-end | `scripts/e2e.nu`: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/*.test.js` | ✅ 5 tests |
+| End-to-end (stack) | `scripts/e2e.nu`: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
+| End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy, op replay | `web/e2e/core.test.js` | ✅ 4 tests |
 
 ## Conventions
 
@@ -101,16 +108,65 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 - Unauthenticated or bad-cookie requests are **downgraded to `public`**, not
   rejected (public notes are readable without login) — assert identity
   (`user` resource), not connection failure.
-- Both services rate-limit per IP (burst 5, 2/s). Auth calls are paced
-  400ms; chunk HTTP calls (upgrades + PUTs) need a refill pause mid-flow.
+- Both services rate-limit per IP (one cell per 2s, burst 5). The harness
+  sets `RATE_LIMIT_FACTOR=1000`, which is effectively off: the suite drives
+  the stack far harder than a family does, and a bucket firing mid-drain
+  tests the limiter instead of the protocol. `common::utils::rate_limit`
+  applies the factor; production defaults to 1.
+- Test **files run one at a time, in a fixed order** (two `node --test`
+  invocations in `e2e.nu`), because there is one stack, one rate limiter,
+  and the *first* register bootstraps the super admin. `node --test <glob>`
+  sorts files and runs them concurrently, which silently reorders that
+  bootstrap — the failure looks like an unrelated `AuthError`.
 - Close every `WebSocket` in tests (`t.after`) — an orphaned open socket
-  keeps Node's event loop alive and hangs the runner.
+  keeps Node's event loop alive and hangs the runner. The same goes for
+  spawned `client_headless` processes: `core.test.js` keeps a registry and
+  kills the survivors in a global `after`, so a *failing* test fails
+  instead of hanging.
+- Response bodies read once: an assertion message like
+  `` `got: ${await res.text()}` `` is built **eagerly**, so it consumes the
+  body even when the assertion passes. `core.test.js` has a `read(res)`
+  helper that reads once and returns `{status, text, json}`.
+
+### E2E: the client core (`web/e2e/core.test.js`)
+
+Drives `client_headless` (built by `e2e.nu`, path in `E2E_CORE_BIN`) — the
+client core with no webview attached. JSON lines in on stdin, JSON lines
+out on stdout, logs on stderr:
+
+```jsonc
+{"cmd": "login", "user": "carla", "pass": "…"}
+{"cmd": "write", "resource": "chunks/babab_dabab/value", "value": "# Note\n", "base": "…"}
+{"cmd": "pending"}   // → {"event":"pending","count":1,"resources":[…],"state":"offline"}
+```
+
+- `TALEBOX_NODE` is the home node and `TALEBOX_DATA` the app data dir
+  (journal + cache + token). **Airplane mode is just an unreachable node**
+  (`http://127.0.0.1:1`), and "the network returns" is a fresh process over
+  the *same* data dir — which is also how the journal's durability gets
+  tested for real.
+- Ids are proquint-encoded u32s: 16 consonants (`bdfghjklmnprstvz`, 4 bits)
+  alternating with 4 vowels (`aiou`, 2 bits), `cvcvc` per quint, two quints
+  joined by `_`. Get the alphabet wrong and chunk answers
+  `'…' is not a ChunkId`, which is the server being right.
+- The op-replay case drives the raw websocket rather than the core: a core
+  that retries correctly can't be made to fail ambiguously on demand, and
+  the property under test (same op twice → `created` then `duplicate`, same
+  id, applied once) is a property of the wire.
+- Filter socket replies by `id`: an edit also broadcasts, so an inbox count
+  is not a reply count.
 
 ### Wire contracts
 
-- The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` in
-  `common/src/socket.rs`. If a serde attribute changes, that test fails —
-  update it deliberately, the frontend depends on the shape.
+- The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` and
+  `journaled_write_wire_format_is_pinned` in `client/src/proto.rs` (the
+  types moved there so the app core can share them; `common::socket`
+  re-exports them). If a serde attribute changes, those tests fail —
+  update them deliberately, the frontend depends on the shape.
+- `op`/`base` are optional and omitted when absent, so a client that sends
+  neither gets exactly the old behavior. `legacy_message_parses_without_op_or_base`
+  pins that, and `chunk`'s `edit_broadcasts_diff_and_view` still exercises
+  the browser's path unchanged.
 - `web/tests/fixtures/diffs.json` is **generated** (see Commands); never
   hand-edit. JS asserts `applyDiff(left, diff) === right` for every case.
 - FNV-1a (`fnv1a`) exists in both `common/src/utils.rs` and
@@ -133,3 +189,11 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
   were verified by hand against a real nginx; they aren't in an automated
   suite, because media isn't in the e2e harness.
 - E2E covers auth+chunk only; media/samn/zarci aren't exercised end-to-end.
+- The Tauri shell (`app/`) has unit tests but no automated UI run: the
+  webview matrix (WebKitGTK, Android System WebView) is a manual tax, and
+  the Android lane needs an SDK/NDK the harness doesn't have. `core.test.js`
+  covers everything the shell delegates to the core, which is all the
+  network and all the durability.
+- `client`'s `conn` loop is covered by its pure parts plus the e2e suite;
+  the reconnect/backoff state machine has no unit test (it would need a
+  fake transport, and the e2e run exercises the real one).

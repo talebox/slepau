@@ -7,6 +7,8 @@ edition.workspace = true
 
 
 [dependencies]
+# `proto` only: `conn` is opt-in, so no service pulls a websocket client
+client.workspace = true
 hyper.workspace = true
 axum.workspace = true
 tower.workspace = true

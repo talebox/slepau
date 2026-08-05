@@ -1,0 +1,326 @@
+//! What the webview may ask the core for.
+//!
+//! Everything here is deliberately small: the bridge in `app/src/bridge.js`
+//! is the only caller, and it does no thinking of its own.
+
+use std::sync::Arc;
+
+use client::{
+	conn,
+	proto::{self, MessageType, SocketMessage},
+	secret::TokenStore,
+};
+use log::{debug, info};
+use serde::Serialize;
+use tauri::{AppHandle, State};
+
+use crate::{
+	core::{self, NodeInfo, Pending, Shell},
+	http::{self, HttpReply, HttpRequest},
+};
+
+/// The configured home node, and whether we hold a token for it.
+#[tauri::command]
+pub fn node_get(shell: State<'_, Arc<Shell>>) -> NodeInfo { shell.info() }
+
+/// First run, or a move (new domain, new WireGuard address). Restarts the
+/// core against the new node; the queue for the old one stays on disk,
+/// untouched, because journals are per node.
+#[tauri::command]
+pub async fn node_set(
+	app: AppHandle,
+	shell: State<'_, Arc<Shell>>,
+	node: String,
+) -> Result<NodeInfo, String> {
+	let shell = shell.inner().clone();
+	info!("Pointing the shell at {node}.");
+	shell.set_node(&app, &node).await
+}
+
+/// Logs in over HTTPS and hands the token to the core. Failure reasons come
+/// from `conn::login` and are shown to the member verbatim.
+#[tauri::command]
+pub async fn login(
+	shell: State<'_, Arc<Shell>>,
+	user: String,
+	pass: String,
+) -> Result<NodeInfo, String> {
+	let shell = shell.inner().clone();
+	let cfg = shell
+		.config()
+		.ok_or("No node configured yet — enter your home address first")?;
+	let token = conn::login(&cfg, &user, &pass).await?;
+	shell
+		.token()
+		.set(&token)
+		.map_err(|err| format!("Logged in, but couldn't save the token: {err}"))?;
+	if let Some(handle) = shell.handle() {
+		handle.set_token(Some(token));
+	}
+	Ok(shell.info())
+}
+
+/// Forgets the token. The journal is untouched: it is device-local and
+/// outlives the token by design, so a re-login drains it.
+#[tauri::command]
+pub fn logout(shell: State<'_, Arc<Shell>>) -> NodeInfo {
+	shell.token().clear().ok();
+	if let Some(handle) = shell.handle() {
+		handle.set_token(None);
+	}
+	shell.info()
+}
+
+/// What `SocketDB.send` produced, dispatched the way chunk's socket would:
+/// a write goes to the journal, a read goes to the node (with the cache as
+/// the answer of last resort).
+#[tauri::command]
+pub async fn socket_send(
+	app: AppHandle,
+	shell: State<'_, Arc<Shell>>,
+	text: String,
+) -> Result<(), String> {
+	let shell = shell.inner().clone();
+	let Some(m) = proto::from_text(&text) else {
+		return Err(format!("The shell couldn't read '{text}' as a message"));
+	};
+	let is_write = core::is_write(&m);
+	debug!(
+		"Webview → {} ({}).",
+		m.resource,
+		if is_write { "write" } else { "read" }
+	);
+	if is_write {
+		let value = m.value.unwrap_or_default();
+		let base = m.base.or_else(|| shell.base_for(&m.resource));
+		queue(&shell, &m.resource, &value, base.as_deref());
+		// The journal has it, durably, so the reply is honest now rather
+		// than whenever the node next hears about it. The grey check (the
+		// pending event) is what tells the truth about the drain.
+		if let Some(id) = m.id {
+			// The shape chunk answers a write with: Ok, no value
+			reply(&app, id, m.resource, Ok(None));
+		}
+		return Ok(());
+	}
+
+	let answer = read(&shell, &m.resource, m.value.as_deref()).await;
+	let Some(id) = m.id else {
+		// Fire-and-forget: the app wants the value on its subscription, not
+		// a reply. Mirror the node's broadcast shape (no id, no type).
+		if let Ok(Some(value)) = answer {
+			core::emit(
+				&app,
+				core::EV_SOCKET,
+				proto::to_text(&SocketMessage {
+					resource: m.resource,
+					value: Some(value),
+					..Default::default()
+				}),
+			);
+		}
+		return Ok(());
+	};
+	reply(&app, id, m.resource, answer);
+	Ok(())
+}
+
+/// Answers the webview in the node's own wire shape — built out of
+/// `SocketMessage` rather than by hand, so `id`/`type`/`value` are omitted
+/// exactly where the node omits them (`SocketDB` reads the difference: a
+/// missing `value` leaves a subscription alone, a `null` one clears it).
+fn reply(
+	app: &AppHandle,
+	id: usize,
+	resource: String,
+	answer: Result<Option<String>, String>,
+) {
+	let (_type, value) = match answer {
+		Ok(value) => (MessageType::Ok, value),
+		// Error values arrive JSON-encoded, the way `common::socket` sends
+		// them and `conn` reads them back
+		Err(reason) => (
+			MessageType::Error,
+			Some(serde_json::to_string(&reason).unwrap_or(reason)),
+		),
+	};
+	let out = SocketMessage {
+		id: Some(id),
+		_type: Some(_type),
+		resource,
+		value,
+		..Default::default()
+	};
+	core::emit(app, core::EV_SOCKET, proto::to_text(&out));
+}
+
+/// Queues a write explicitly, `base` and all. `socket_send` is the path the
+/// SPAs take; this one exists for anything that knows it is journaling.
+#[tauri::command]
+pub fn write(
+	shell: State<'_, Arc<Shell>>,
+	resource: String,
+	value: String,
+	base: Option<String>,
+) -> Result<(), String> {
+	let base = base.or_else(|| shell.base_for(&resource));
+	queue(&shell, &resource, &value, base.as_deref());
+	Ok(())
+}
+
+/// A read, answered by the node when there is one and by the cache when
+/// there isn't.
+#[tauri::command]
+pub async fn request(
+	shell: State<'_, Arc<Shell>>,
+	resource: String,
+	value: Option<String>,
+) -> Result<Option<String>, String> {
+	let shell = shell.inner().clone();
+	read(&shell, &resource, value.as_deref()).await
+}
+
+#[tauri::command]
+pub fn pending(shell: State<'_, Arc<Shell>>) -> Pending { shell.pending() }
+
+/// Canonical-as-of-last-sync with our own queued writes on top.
+#[tauri::command]
+pub fn cached(shell: State<'_, Arc<Shell>>, resource: String) -> Option<String> {
+	shell.cached(&resource)
+}
+
+/// The transport shim behind the bridge's `fetch`: one HTTP request to the
+/// configured node, with the core's cookie on it.
+#[tauri::command]
+pub async fn http_fetch(
+	shell: State<'_, Arc<Shell>>,
+	request: HttpRequest,
+) -> Result<HttpReply, String> {
+	let shell = shell.inner().clone();
+	http::forward(&shell, request).await
+}
+
+/// What the shell's own screen shows while it waits: node, token, queue.
+#[derive(Serialize)]
+pub struct ShellState {
+	pub node: NodeInfo,
+	pub pending: Pending,
+	pub version: &'static str,
+}
+
+#[tauri::command]
+pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
+	ShellState {
+		node: shell.info(),
+		pending: shell.pending(),
+		version: env!("CARGO_PKG_VERSION"),
+	}
+}
+
+/// Journals a write and mirrors it into the cache, so reopening the app
+/// offline shows what the member typed and not what the node last said.
+fn queue(shell: &Shell, resource: &str, value: &str, base: Option<&str>) {
+	shell.cache_set(resource, value);
+	match shell.handle() {
+		Some(handle) => handle.write(resource, value, base),
+		// No node configured: there is nowhere for this to drain to, and
+		// pretending otherwise is the one thing we don't do
+		None => debug!("No core yet; '{resource}' wasn't queued."),
+	}
+}
+
+/// The node first, the cache second. Offline is not an error for a read the
+/// cache can answer — that's the whole point of having one.
+async fn read(
+	shell: &Shell,
+	resource: &str,
+	value: Option<&str>,
+) -> Result<Option<String>, String> {
+	let handle = shell.handle();
+	let live = match &handle {
+		Some(handle) => handle.request(resource, value).await,
+		None => Err(NO_NODE.to_owned()),
+	};
+	match live {
+		Ok(Some(v)) => {
+			shell.cache_set(resource, &v);
+			Ok(Some(v))
+		},
+		Ok(None) => Ok(None),
+		Err(reason) => match shell.cached(resource).filter(|_| unreachable(&reason)) {
+			Some(v) => {
+				debug!("{resource} came from the cache ({reason}).");
+				Ok(Some(v))
+			},
+			// What the node actually said (NotFound, AuthError, …) is news,
+			// and a stale cached value would be us inventing an answer
+			None => Err(reason),
+		},
+	}
+}
+
+const NO_NODE: &str = "No node configured yet";
+
+/// Did the read fail because there was nobody to ask, rather than because the
+/// node answered? Only the first kind may be served from the cache. These are
+/// `conn`'s own words for "nobody to ask".
+fn unreachable(reason: &str) -> bool {
+	matches!(
+		reason,
+		"Offline" | "Signed out" | "Request timed out" | "Core stopped" | NO_NODE
+	)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn only_a_missing_node_lets_the_cache_answer() {
+		// `conn`'s words for "nobody to ask"
+		for reason in [
+			"Offline",
+			"Signed out",
+			"Request timed out",
+			"Core stopped",
+			NO_NODE,
+		] {
+			assert!(unreachable(reason), "{reason} means nobody answered");
+		}
+		// The node's own words are news, not a reason to serve a stale value
+		for reason in ["NotFound", "AuthError", "IdTaken", ""] {
+			assert!(!unreachable(reason), "{reason} is the node speaking");
+		}
+	}
+
+	#[test]
+	fn an_error_reply_carries_the_reason_the_way_the_node_would() {
+		// `common::socket` JSON-encodes error values; `conn::unquote` undoes
+		// it, and so does SocketDB's JSON.parse
+		let encoded = serde_json::to_string("NotFound").unwrap();
+		assert_eq!(encoded, "\"NotFound\"");
+		let out = SocketMessage {
+			id: Some(7),
+			_type: Some(MessageType::Error),
+			resource: "chunks/babab_dabab/value".into(),
+			value: Some(encoded),
+			..Default::default()
+		};
+		assert_eq!(
+			proto::to_text(&out),
+			r#"{"id":7,"type":"Err","resource":"chunks/babab_dabab/value","value":"\"NotFound\""}"#
+		);
+		// A write's ack: Ok, resource echoed, no value at all — so nothing
+		// overwrites the subscription the editor is holding
+		let ack = SocketMessage {
+			id: Some(8),
+			_type: Some(MessageType::Ok),
+			resource: "chunks/babab_dabab/value".into(),
+			..Default::default()
+		};
+		assert_eq!(
+			proto::to_text(&ack),
+			r#"{"id":8,"type":"Ok","resource":"chunks/babab_dabab/value"}"#
+		);
+	}
+}

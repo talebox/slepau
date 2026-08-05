@@ -1,6 +1,6 @@
 // main.rs
 
-use std::{collections::HashMap, env, sync::Arc, time::Duration};
+use std::{collections::HashMap, env, str::FromStr, sync::Arc, time::Duration};
 
 use client::accept_client_connections;
 use common::{
@@ -9,52 +9,103 @@ use common::{
 };
 use device::{accept_device_connections, run_device_client};
 use env_logger::Env;
+use error::Error;
 use lazy_static::lazy_static;
-use log::{error, info};
+use log::{error, info, warn};
 use server::spawn_server;
-use tokio::{sync::RwLock, time::sleep};
+use tokio::{
+	net::{tcp::OwnedWriteHalf, TcpStream},
+	sync::{oneshot, RwLock},
+	time::sleep,
+};
 
 type DeviceId = Proquint<u16>;
 type SessionId = Proquint<u32>;
-type DeviceConnection = Arc<RwLock<tokio::net::TcpStream>>;
+/// Only the write half: the read half stays with the task watching for the
+/// device to hang up (see `device::handle_device_connection`).
+type DeviceConnection = Arc<RwLock<OwnedWriteHalf>>;
+/// A std lock, not tokio's, because `client::Pending` removes its entry from
+/// `Drop`, which can't await. Nothing is awaited while it's held.
+type PendingConnections =
+	Arc<std::sync::RwLock<HashMap<SessionId, oneshot::Sender<TcpStream>>>>;
 type Result<T> = std::result::Result<T, error::Error>;
 
 lazy_static! {
 	static ref DEVICE_CONNECTIONS: Arc<RwLock<HashMap<DeviceId, DeviceConnection>>> =
 		Arc::new(RwLock::new(HashMap::new()));
-	static ref PENDING_CONNECTIONS: Arc<RwLock<HashMap<SessionId, tokio::sync::oneshot::Sender<tokio::net::TcpStream>>>> =
-		Arc::new(RwLock::new(HashMap::new()));
+	static ref PENDING_CONNECTIONS: PendingConnections = Default::default();
 	static ref LOCAL_ADDR: String =
 		env::var("LOCAL_ADDR").unwrap_or_else(|_| "127.0.0.1:80".into());
+	/// Shared secret both tunnel ends put on their handshake lines.
+	static ref LASNA_SECRET: Option<String> =
+		env::var("LASNA_SECRET").ok().filter(|v| !v.is_empty());
 }
 
 mod client;
 mod device;
 mod error;
+mod handshake;
 mod server;
+#[cfg(test)]
+mod tests;
 
-/// WARNING we need to change this later
-fn get_device_id() -> DeviceId {
-	env::var("DEVICE_ID")
-		.ok()
-		.and_then(|v| DeviceId::from_quint(&v).ok())
-		.unwrap_or_default()
+/// Without it neither leg can be authenticated, so both server and device
+/// mode refuse to start (see `main`).
+fn secret() -> Result<&'static str> { LASNA_SECRET.as_deref().ok_or(Error::SecretNotSet) }
+
+/// Device mode needs an explicit id: a random one would register the device
+/// under a subdomain nobody routes to.
+fn device_id() -> Result<DeviceId> {
+	let v = env::var("DEVICE_ID").map_err(|_| Error::MissingDeviceId)?;
+	DeviceId::from_quint(&v).map_err(|_| Error::InvalidDeviceId(v))
+}
+
+/// What this process does, from `LASNA_MODE`.
+enum Mode {
+	/// Relay half: devices on `:7000`, clients on `:7001`, plus status API.
+	Server,
+	/// Device half: dials the relay at this address.
+	Device(String),
+	/// Nothing. The binary ships in images that don't tunnel.
+	Idle,
+}
+
+impl FromStr for Mode {
+	type Err = Error;
+	fn from_str(v: &str) -> Result<Self> {
+		match v.trim() {
+			"server" => Ok(Self::Server),
+			"" | "none" | "idle" => Ok(Self::Idle),
+			v => {
+				let host = v.strip_prefix("device:").unwrap_or_else(|| {
+					warn!("LASNA_MODE='{v}' is the legacy form, prefer 'device:{v}'");
+					v
+				});
+				if host.is_empty() {
+					return Err(Error::InvalidMode(v.into()));
+				}
+				Ok(Self::Device(host.into()))
+			},
+		}
+	}
+}
+
+/// Misconfiguration shouldn't degrade into an unauthenticated tunnel.
+fn fatal(err: Error) -> ! {
+	error!("{err}");
+	std::process::exit(1);
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-	// LASNA_MODE can be:
-	// 'server'
-	// <domain> or <ip> (something that includes a '.')
-	// any other random string like 'none' which won't do anything
-	let lasna_mode = env::var("LASNA_MODE").unwrap_or("none".into());
-
+async fn main() {
 	let env = Env::default()
 		.filter_or("LOG_LEVEL", "info")
 		.write_style_or("LOG_STYLE", "auto");
 
 	env_logger::init_from_env(env);
 	log_env();
+
+	let lasna_mode = env::var("LASNA_MODE").unwrap_or("none".into());
 	print!(
 		"\
 	Hi, I'm Lasna ☄️!\n\
@@ -67,49 +118,64 @@ async fn main() -> Result<()> {
 	"
 	);
 
+	let mode = Mode::from_str(&lasna_mode).unwrap_or_else(|err| fatal(err));
+
 	let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
 
-	if lasna_mode == "server" {
-		// Spawn the device/client connection handlers
-		let device_addr = "0.0.0.0:7000"; // Port for devices to connect
-		let client_addr = "0.0.0.0:7001"; // Port for clients to connect (Nginx will forward to this port)
-
-		let shutdown_devices = shutdown_rx.clone();
-		let shutdown_clients = shutdown_rx.clone();
-		tokio::spawn(async move {
-			if let Err(e) = accept_device_connections(device_addr, shutdown_devices).await {
-				eprintln!("Error in device connection handler: {}", e);
+	match mode {
+		Mode::Server => {
+			// Refuse to relay without a secret; an open ':7000' lets anyone
+			// claim a device's subdomain or steal a pending session.
+			if let Err(err) = secret() {
+				fatal(err);
 			}
-		});
 
-		tokio::spawn(async move {
-			if let Err(e) = accept_client_connections(client_addr, shutdown_clients).await {
-				eprintln!("Error in client connection handler: {}", e);
-			}
-		});
+			// Spawn the device/client connection handlers
+			let device_addr = "0.0.0.0:7000"; // Port for devices to connect
+			let client_addr = "0.0.0.0:7001"; // Port for clients to connect (Nginx will forward to this port)
 
-		// Also spawn the server that replies with device statuses
-		spawn_server(shutdown_rx).await;
-	} else if lasna_mode.contains(".") {
-		let server_addr = lasna_mode + ":7000";
-		let device_id = get_device_id(); // Implement this function to retrieve the device's ID
-		info!("Device id: {device_id}");
-		tokio::spawn(async move {
-			while let Err(err) =
-				run_device_client(&server_addr, device_id, shutdown_rx.clone()).await
-			{
-				error!("{err}");
-				println!("Error connecting; waiting 10s to retry...");
-				sleep(Duration::from_secs(10)).await;
+			let shutdown_devices = shutdown_rx.clone();
+			let shutdown_clients = shutdown_rx.clone();
+			tokio::spawn(async move {
+				if let Err(e) = accept_device_connections(device_addr, shutdown_devices).await {
+					error!("Error in device connection handler: {e}");
+				}
+			});
+
+			tokio::spawn(async move {
+				if let Err(e) = accept_client_connections(client_addr, shutdown_clients).await {
+					error!("Error in client connection handler: {e}");
+				}
+			});
+
+			// Also spawn the server that replies with device statuses
+			spawn_server(shutdown_rx).await;
+		},
+		Mode::Device(host) => {
+			if let Err(err) = secret() {
+				fatal(err);
 			}
-			// OK means shutdown was called on client
-			// break;
-		});
+			let device_id = match device_id() {
+				Ok(v) => v,
+				Err(err) => fatal(err),
+			};
+			let server_addr = format!("{host}:7000");
+			info!("Device id: {device_id}");
+			tokio::spawn(async move {
+				while let Err(err) =
+					run_device_client(&server_addr, device_id, shutdown_rx.clone()).await
+				{
+					error!("{err}");
+					println!("Error connecting; waiting 10s to retry...");
+					sleep(Duration::from_secs(10)).await;
+				}
+				// OK means shutdown was called on client
+			});
+		},
+		Mode::Idle => {},
 	}
 
 	wait_terminate().await;
 	shutdown_tx.send(()).unwrap();
 	info!("Sent shutdown signal");
-
-	Ok(())
 }

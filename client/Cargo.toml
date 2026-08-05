@@ -1,0 +1,46 @@
+[package]
+name = "client"
+description = "Talebox client core: protocol, journal, cache, connection"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+# No axum, no server deps: this crate has to build for Android.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+brotli.workspace = true
+log.workspace = true
+proquint.workspace = true
+rand.workspace = true
+
+tokio = { workspace = true, optional = true }
+env_logger = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[features]
+# The network half is opt-in: `common` (and so every service) only wants
+# `proto`, and shouldn't drag a websocket client into its tree. The app
+# and the headless test binary ask for it explicitly.
+default = []
+conn = [
+	"tokio",
+	"tokio-tungstenite",
+	"tokio-rustls",
+	"webpki-roots",
+	"futures-util",
+	"env_logger",
+]
+
+# The core with no webview attached, for e2e
+[[bin]]
+name = "client_headless"
+path = "src/bin/headless.rs"
+required-features = ["conn"]
+
+

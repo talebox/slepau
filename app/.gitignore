@@ -1,0 +1,9 @@
+# Assembled by build.rs (the shell's screen) + scripts/app.nu (the Parcel
+# bundles). The repo already ignores `**/dist/**`; this says why.
+/dist
+
+# Its own workspace, so its own target dir (at the workspace root, here)
+/target
+
+# `cargo tauri android init` / `ios init` output: generated project files
+/src-tauri/gen

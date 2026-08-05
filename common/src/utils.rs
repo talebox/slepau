@@ -70,6 +70,27 @@ lazy_static! {
 	/// The URL is where users go to access this slepau.
 	pub static ref URL: String = env::var("URL").unwrap_or_else(|_| "http://localhost:4000".into());
 	pub static ref SECURE: bool = URL.starts_with("https");
+	/// Scales every per-ip rate limit, see [`rate_limit`]. Default 1.
+	pub static ref RATE_LIMIT_FACTOR: u32 = env::var("RATE_LIMIT_FACTOR")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.filter(|v| *v > 0)
+		.unwrap_or(1);
+}
+
+/// A per-ip rate limit, as `(period in millis, burst)` for
+/// `GovernorConfigBuilder::per_millisecond`/`burst_size`.
+///
+/// Arguments are the production numbers (one cell every `per_second`
+/// seconds, `burst` of them saved up); `RATE_LIMIT_FACTOR` divides the
+/// period and multiplies the burst. The e2e stack sets it high so the
+/// suite measures behavior instead of a token bucket.
+pub fn rate_limit(per_second: u64, burst: u32) -> (u64, u32) {
+	let factor = *RATE_LIMIT_FACTOR;
+	(
+		(per_second * 1000 / factor as u64).max(1),
+		burst.saturating_mul(factor),
+	)
 }
 
 /**

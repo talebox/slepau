@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::{
 	chunk::{Chunk, ChunkId},
 	dbchunk::DBChunk,
+	ops::OpRing,
 	user_access::{Access, UserAccess},
 	DBMap, GraphView, DB,
 };
@@ -26,6 +27,10 @@ use super::{
 #[serde(default)]
 pub struct DBData {
 	pub chunks: Vec<Chunk>,
+	/// Omitted while empty, so a db.json from before op ids existed
+	/// round-trips unchanged
+	#[serde(skip_serializing_if = "OpRing::is_empty")]
+	pub ops: OpRing,
 }
 
 // impl From<DBData> for DB {
@@ -415,7 +420,10 @@ impl From<DBData> for DB {
 			})
 			.collect();
 
-		let mut db = Self { chunks };
+		let mut db = Self {
+			chunks,
+			ops: data.ops,
+		};
 		db.link_all().unwrap();
 		db
 	}
@@ -431,6 +439,7 @@ impl From<&DB> for DBData {
 				.values()
 				.map(|v| v.read().unwrap().chunk().clone())
 				.collect(),
+			ops: db.ops.clone(),
 		}
 	}
 }

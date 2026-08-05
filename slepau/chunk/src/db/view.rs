@@ -44,7 +44,16 @@ pub struct ChunkView {
 	/// the value itself. Only set on the Edit view.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub value_hash: Option<String>,
+
+	/// Set on a conflict copy: the original this was forked from. Lifted
+	/// out of `props` so even the prop-less Notes view can mark a copy in
+	/// place, instead of a conflict rotting unseen.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub conflict_of: Option<chunk::ChunkId>,
 }
+
+/// The prop a conflict copy carries, naming the chunk it forked from
+pub const CONFLICT_OF: &str = "conflict_of";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum ViewType {
@@ -81,6 +90,9 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 				})
 				.collect::<String>()
 		};
+		let conflict_of = db_chunk
+			.get_prop::<String>(CONFLICT_OF)
+			.and_then(|v| v.trim().parse().ok());
 		if user == "public" {
 			Self {
 				id: db_chunk.chunk().id,
@@ -115,7 +127,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 						}
 					}),
 					value_hash: None,
-					// ..Default::default()
+					conflict_of,
 				},
 				ViewType::Graph => Self {
 					id: db_chunk.chunk().id,
@@ -128,6 +140,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 
 					parents: Some(db_chunk.parents(Some(&user.into())).len()),
 					children: Some(db_chunk.children(Some(&user.into())).len()),
+					conflict_of,
 					..Default::default()
 				},
 				ViewType::Notes => Self {
@@ -146,6 +159,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 							Some(a)
 						}
 					}),
+					conflict_of,
 					..Default::default()
 				},
 				ViewType::Edit => Self {
@@ -164,6 +178,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					// access: db_chunk
 					// 	.highest_access(user)
 					// 	.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
+					conflict_of,
 					..Default::default()
 				},
 				// ViewType::Search => Self {

@@ -1,0 +1,27 @@
+[package]
+name = "talebox-app"
+description = "Talebox app shell: the webview renders, the core owns the network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The standard Tauri 2 mobile-ready layout: `run()` lives in the lib behind
+# `#[cfg_attr(mobile, tauri::mobile_entry_point)]`, `main.rs` is the thin
+# desktop entry. Android links the cdylib, iOS the staticlib.
+[lib]
+name = "talebox_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+tauri.workspace = true
+client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+log.workspace = true
+env_logger.workspace = true
+reqwest.workspace = true
+rustls.workspace = true

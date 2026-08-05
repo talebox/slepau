@@ -20,7 +20,10 @@ export def test_e2e [--release] {
 	let profile = if $release { "release" } else { "debug" }
 	let build_args = if $release { ["--release"] } else { [] }
 	print "[e2e] building…"
+	# client_headless is the core with no webview attached: it drives the
+	# journal/replay/conflict flows the acceptance walkthrough describes
 	cargo build ...$build_args --bin auth --bin chunk --bin gen_key
+	cargo build ...$build_args -p client --features conn --bin client_headless
 
 	let root = $env.PWD
 	let t = ($root | path join $E2E_DIR)
@@ -95,6 +98,10 @@ http {
 			DB_BACKUP_FOLDER: $"($t)/($name)_back"
 			DB_PATH_LOG: $"($t)/vreji_($name)"
 			WEB_DIST: $"web/dist/($name)"
+			# Effectively off: the suite drives the stack far harder than a
+			# family does, and a token bucket firing mid-drain would test
+			# the limiter instead of the protocol
+			RATE_LIMIT_FACTOR: "1000"
 		}
 		with-env $svc_env {
 			^sh -c $"nohup '($root)/target/($profile)/($name)' > '($t)/logs/($name).log' 2>&1 & echo \$! > '($t)/logs/($name).pid'"
@@ -107,6 +114,7 @@ http {
 	let e2e_env = {
 		E2E_BASE: $"http://chunk.localhost:($NGINX_PORT)"
 		E2E_BASE_WS: $"ws://chunk.localhost:($NGINX_PORT)"
+		E2E_CORE_BIN: $"($root)/target/($profile)/client_headless"
 	}
 
 	let code = try {
@@ -137,7 +145,17 @@ http {
 				1
 			} else {
 				print "[e2e] running tests…"
-				try { with-env $e2e_env { ^node --test "web/e2e/*.test.js" }; 0 } catch { 1 }
+				# One invocation per file, in this order, on purpose: the
+				# *first* register on a fresh db bootstraps the super admin +
+				# Default site (stack.test.js's alice), and auth's rate
+				# limiter is per-ip for the whole run. `node --test <glob>`
+				# would sort the files and run them concurrently.
+				try {
+					with-env $e2e_env { ^node --test web/e2e/stack.test.js }
+					sleep 1sec
+					with-env $e2e_env { ^node --test web/e2e/core.test.js }
+					0
+				} catch { 1 }
 			}
 		}
 	} catch {|e|

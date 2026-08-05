@@ -15,6 +15,8 @@
     import Table from "../comps/Table.svelte";
     import Emojis from "@comps/Emojis.svelte";
     import TableHtml from "../comps/TableHTML.svelte";
+    import Conflicts from "./Conflicts.svelte";
+    import SyncStatus from "@comps/SyncStatus.svelte";
 
 	let user$ = db.subscribeToUser();
 	let user = get(user$);
@@ -52,7 +54,25 @@
 	<Route path="table" component={TableHtml} />
 	<Route path="emoji" component={Emojis} />
 
+	<Route path="conflicts" component={Conflicts} />
+
 	<Route path="well/:?id" component={Well} />
 	<Route path="graph/:?id" component={Graph} />
 </Router>
 <Search />
+
+<!-- Header widget: last in the DOM so it wins over the views' own top bars,
+     but under the editor overlay (z-index 2) -->
+<div class="sync-header">
+	<SyncStatus />
+</div>
+
+<style>
+	.sync-header {
+		position: fixed;
+		top: 0;
+		right: 0;
+		z-index: 1;
+		padding: 8px;
+	}
+</style>

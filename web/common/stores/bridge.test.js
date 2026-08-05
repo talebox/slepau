@@ -1,0 +1,104 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { get } from "svelte/store"
+import {
+	in_app,
+	is_pending,
+	make_pending_store,
+	normalize_pending,
+	pending$,
+	pending_default,
+	make_socket,
+	fetch as bridge_fetch,
+} from "./bridge.ts"
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+test("without a bridge nothing is in-app, nothing is pending", () => {
+	assert.equal(in_app, false)
+	assert.equal(make_socket, undefined)
+	assert.equal(bridge_fetch, undefined)
+
+	let latest
+	const unsub = pending$.subscribe((v) => (latest = v))
+	unsub()
+	assert.deepEqual(latest, { count: 0, resources: [], state: "ok" })
+	assert.deepEqual(get(pending$), pending_default())
+})
+
+test("a bridge's one-shot state, then its updates, reach the store", async () => {
+	let cb
+	let unsubscribed = false
+	const bridge = {
+		version: 1,
+		pending: async () => ({ count: 1, resources: ["chunks/a/value"], state: "syncing" }),
+		on_pending: (f) => {
+			cb = f
+			return () => (unsubscribed = true)
+		},
+	}
+	const store = make_pending_store(bridge)
+
+	let latest
+	const unsub = store.subscribe((v) => (latest = v))
+	await sleep(0)
+	assert.deepEqual(latest, {
+		count: 1,
+		resources: ["chunks/a/value"],
+		state: "syncing",
+	})
+
+	cb({ count: 0, resources: [], state: "ok", synced_at: 42 })
+	assert.deepEqual(latest, {
+		count: 0,
+		resources: [],
+		state: "ok",
+		synced_at: 42,
+	})
+
+	unsub()
+	assert.equal(unsubscribed, true, "the store must release the bridge")
+})
+
+test("a bridge that throws or answers garbage leaves the default", async () => {
+	const store = make_pending_store({
+		pending: () => Promise.reject("nope"),
+		on_pending: () => () => {},
+	})
+	let latest
+	const unsub = store.subscribe((v) => (latest = v))
+	await sleep(0)
+	assert.deepEqual(latest, pending_default())
+	unsub()
+})
+
+test("normalize_pending keeps only what it recognizes", () => {
+	assert.deepEqual(normalize_pending(undefined), pending_default())
+	assert.deepEqual(normalize_pending({ state: "wat", resources: "no" }), {
+		count: 0,
+		resources: [],
+		state: "ok",
+	})
+	// count falls back to the resource list, negatives never survive
+	assert.deepEqual(normalize_pending({ resources: ["a", 2, "b"] }), {
+		count: 2,
+		resources: ["a", "b"],
+		state: "ok",
+	})
+	assert.equal(normalize_pending({ count: -3 }).count, 0)
+	assert.equal(normalize_pending({ count: 2.7 }).count, 2)
+	assert.equal(normalize_pending({ synced_at: "soon" }).synced_at, undefined)
+	assert.equal(normalize_pending({ synced_at: 10 }).synced_at, 10)
+})
+
+test("is_pending matches a resource and anything under it", () => {
+	const state = normalize_pending({
+		resources: ["chunks/babab_dabab/value", "chunks/kabab_dabab"],
+	})
+	assert.equal(is_pending(state, "chunks/babab_dabab"), true, "parent of a pending write")
+	assert.equal(is_pending(state, "chunks/babab_dabab/value"), true, "exact match")
+	assert.equal(is_pending(state, "chunks/kabab_dabab"), true)
+	assert.equal(is_pending(state, "chunks/babab"), false, "not a path boundary")
+	assert.equal(is_pending(state, ""), false)
+	assert.equal(is_pending(undefined, "chunks/babab_dabab"), false)
+})

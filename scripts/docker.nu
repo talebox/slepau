@@ -57,6 +57,13 @@ def docker_args [name] {
 	}
 
 	if $name == "lasna" {
+		# Both legs authenticate the handshake with the same shared secret,
+		# and lasna refuses to start without it (see slepau/lasna/readme.md).
+		# Generate one with `openssl rand -hex 32` and export it.
+		if ($env.LASNA_SECRET? | is-empty) {
+			error make {msg: "LASNA_SECRET must be set to run lasna"}
+		}
+		$args = ($args | append [-e $"LASNA_SECRET=($env.LASNA_SECRET)"])
 		if $context == "anty" {
 			# Server config
 			$args = ($args | append [
@@ -72,7 +79,7 @@ def docker_args [name] {
 				-e DEVICE_ID=lasob
 			# -p "7000:7000"
 			# -p "127.0.0.1:7001:7001"
-			-e LASNA_MODE=talebox.dev 
+			-e LASNA_MODE=talebox.dev
 			-e LOCAL_ADDR=host.docker.internal:80
 		])}
 	}

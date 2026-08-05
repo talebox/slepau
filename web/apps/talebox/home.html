@@ -16,6 +16,15 @@
 	<link rel="stylesheet" href="npm:@styles/home.scss">
 	<link rel="stylesheet" href="home.scss">
 	<style>
+		/* Header slot for the offline-honesty widget; empty in a plain browser */
+		#app-sync {
+			position: fixed;
+			top: 0;
+			right: 0;
+			z-index: 5;
+			padding: 8px;
+		}
+
 		#app {
 			position: relative;
 			height: min(100vh, 100vw);
@@ -30,6 +39,7 @@
 </head>
 
 <body>
+	<div id="app-sync"></div>
 	<div class="sections">
 
 		<div id="app"></div>

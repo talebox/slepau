@@ -1,14 +1,18 @@
 <script>
 	import "./Chunk.css";
 	import { getContext, onDestroy } from "svelte";
+	import { navigate } from "@deps/routing";
 	import { chunkValueToHtml } from "@utils/formatting";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
 
 	import UserPhotos from "./UserPhotos.svelte";
+	import PendingCheck from "./PendingCheck.svelte";
 	export let chunk;
 	export let selected = false,
 		selectable = false;
 	const view_type = getContext("view_type");
+	// A conflict copy surfaces in place, right where its original lives
+	$: conflict_of = chunk?.conflict_of ?? chunk?.props?.conflict_of;
 	$: modified =
 		(view_type === "well" ? chunk?.props_dynamic?.modified : undefined) ??
 		chunk?.modified;
@@ -36,6 +40,7 @@
 	style={`border-radius: ${chunk?.children ? "2em" : ".7em"};`}
 	class:selected
 	class:selectable
+	class:conflict={conflict_of}
 >
 	{#if chunk?.value}
 		{@html chunkValueToHtml(chunk.value)}
@@ -44,6 +49,18 @@
 	<slot />
 
 	<div class="top-tags">
+		<PendingCheck id={chunk?.id} />
+		{#if conflict_of}
+			<a
+				class="conflict-tag"
+				href={`${globalThis.PREFIX}/app/conflicts`}
+				title={`Conflict copy of ${conflict_of}. Nothing was merged — resolve it in the inbox.`}
+				on:click|stopPropagation|preventDefault={() =>
+					navigate(`${globalThis.PREFIX}/app/conflicts`)}
+			>
+				⚠️
+			</a>
+		{/if}
 		<slot {chunk} name="top-tags" />
 	</div>
 	<div class="bottom-tags">
@@ -111,6 +128,10 @@
 	.chunk:hover {
 		background: var(--background);
 	}
+	.chunk.conflict {
+		outline: 2px dashed #d2b42d;
+		outline-offset: -2px;
+	}
 	.top-tags,
 	.bottom-tags {
 		pointer-events: none;
@@ -172,5 +193,13 @@
 	}
 	.tag.icon {
 		padding: 8px;
+	}
+	/* The tags row ignores the pointer; this one wants it */
+	.conflict-tag {
+		pointer-events: auto;
+		text-align: center;
+		text-decoration: none;
+		padding: 6px;
+		font-size: 1.1em;
 	}
 </style>

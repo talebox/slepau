@@ -1,0 +1,42 @@
+[workspace]
+members = ["src-tauri"]
+resolver = "2"
+
+# Deliberately *not* a member of the root workspace (which `exclude`s us):
+# otherwise every service's `cargo check` would grow GTK/webkit system deps
+# and mobile targets. We consume `client` by path; the seam is pure Rust.
+[workspace.package]
+version = "0.7.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# The client core stays in the root workspace: `conn` brings the websocket
+# + TLS half it keeps behind a feature flag.
+client = { path = "../client", features = ["conn"] }
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+log = "0.4"
+env_logger = "0.11"
+# The transport shim behind the bridge's `fetch`. rustls with *ring* (no
+# OpenSSL, no aws-lc-rs and so no cmake) so the Android build stays a
+# cross-compile and not an adventure — and so the app has exactly one crypto
+# provider, the same one `client`'s tokio-rustls picks.
+reqwest = { version = "0.13", default-features = false, features = [
+	"rustls-no-provider",
+	"webpki-roots",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+	"ring",
+	"logging",
+	"tls12",
+	"std",
+] }
+
+[profile.release]
+# Matches the root workspace: thin LTO, line tables for real backtraces.
+lto = "thin"
+debug = "line-tables-only"

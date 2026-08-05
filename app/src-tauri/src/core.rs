@@ -1,0 +1,625 @@
+//! The shell's half of the client core: what the webview is allowed to ask
+//! for, and what it hears back.
+//!
+//! Everything network-shaped lives here or in [`crate::http`]; the webview
+//! only renders. Writes go to the journal first, always — this file never
+//! sends one straight to the node.
+
+use std::{
+	path::{Path, PathBuf},
+	sync::{
+		atomic::{AtomicU64, Ordering},
+		Mutex,
+	},
+	time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use client::{
+	cache::Cache,
+	conn::{self, Config, Event, Handle, Status},
+	journal::Journal,
+	proto::{self, SocketMessage},
+	secret::{FileToken, TokenStore},
+};
+use log::{debug, info, warn};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+/// chunk's socket path on the node, and its brotli-binary replies. The MVP
+/// speaks to one service; `TALEBOX_STREAM`/`TALEBOX_BROTLI` exist so a dev
+/// loop can point somewhere else without a rebuild.
+const STREAM: &str = "/chunk/stream";
+
+/// Socket messages the bridge hands to `SocketDB`'s message listener
+pub const EV_SOCKET: &str = "talebox://socket";
+/// Connection state, for anything that wants it before the widget does
+pub const EV_STATUS: &str = "talebox://status";
+/// The queue: count, resources, state, synced_at
+pub const EV_PENDING: &str = "talebox://pending";
+/// A queued write landed (applied, created, conflict or duplicate)
+pub const EV_ACKED: &str = "talebox://acked";
+/// The owner refused a queued write. It stays queued, and it stays loud:
+/// silently dropping someone's note is what this design exists to prevent.
+pub const EV_REFUSED: &str = "talebox://refused";
+/// A client-minted id was taken, so the create was re-queued under a fresh one
+pub const EV_REMINTED: &str = "talebox://reminted";
+
+/// What the honesty widget is allowed to say, in `bridge.ts`'s language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingKind {
+	Ok,
+	Offline,
+	Syncing,
+	SignedOut,
+}
+
+/// `PendingState` from `web/common/stores/bridge.ts`, verbatim.
+#[derive(Clone, Debug, Serialize)]
+pub struct Pending {
+	pub count: usize,
+	pub resources: Vec<String>,
+	pub state: PendingKind,
+	/// Unix seconds of the last successful drain
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub synced_at: Option<u64>,
+}
+
+/// What the first-run screen needs to know
+#[derive(Clone, Debug, Serialize)]
+pub struct NodeInfo {
+	/// `https://…` — own domain, DDNS, or a WireGuard address
+	pub node: Option<String>,
+	/// Is there a token for that node? (not "is it still valid" — only the
+	/// node can answer that, and it says so via [`Pending::state`])
+	pub signed_in: bool,
+}
+
+/// The queue plus the connection state it has to be read against
+struct Live {
+	status: Status,
+	count: usize,
+	resources: Vec<String>,
+	synced_at: Option<u64>,
+}
+
+impl Live {
+	fn kind(&self, signed_in: bool) -> PendingKind {
+		if !signed_in {
+			return PendingKind::SignedOut;
+		}
+		match self.status {
+			Status::SignedOut => PendingKind::SignedOut,
+			// Connecting is offline until proven otherwise: a spinner that
+			// might mean "connected" is the lie we're avoiding
+			Status::Connecting | Status::Offline(_) => PendingKind::Offline,
+			Status::Online if self.count > 0 => PendingKind::Syncing,
+			Status::Online => PendingKind::Ok,
+		}
+	}
+}
+
+pub struct Shell {
+	/// The app data dir (`tauri::Manager::path().app_data_dir()`)
+	data: PathBuf,
+	/// The configured home node. Members type this once, on first run.
+	node: Mutex<Option<String>>,
+	/// Last-known values per resource, with our own queued writes laid over
+	/// them: what the UI sees when it opens with no network.
+	cache: Mutex<Cache>,
+	core: Mutex<Option<Handle>>,
+	live: Mutex<Live>,
+	/// Bumped on every (re)start, so a shutting-down core's events can't
+	/// speak for the current one
+	generation: AtomicU64,
+	pub http: reqwest::Client,
+}
+
+impl Shell {
+	/// Opens what's on disk. Nothing connects yet: [`Shell::start`] does
+	/// that, once we know there's a node to connect to.
+	pub fn open(data: PathBuf) -> Self {
+		let node = read_node(&data);
+		let cache = Cache::open(cache_path(&data, node.as_deref()))
+			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
+		let signed_in = node.is_some()
+			&& FileToken::new(token_path(&data, node.as_deref()))
+				.get()
+				.is_some();
+		Self {
+			data,
+			node: Mutex::new(node),
+			cache: Mutex::new(cache),
+			core: Mutex::new(None),
+			live: Mutex::new(Live {
+				// No token is honestly signed out; with one we're merely not
+				// connected yet
+				status: if signed_in {
+					Status::Connecting
+				} else {
+					Status::SignedOut
+				},
+				count: 0,
+				resources: Vec::new(),
+				synced_at: None,
+			}),
+			generation: AtomicU64::new(0),
+			http: reqwest::Client::builder()
+				.user_agent(concat!("talebox-app/", env!("CARGO_PKG_VERSION")))
+				.build()
+				.expect("an http client"),
+		}
+	}
+
+	pub fn node(&self) -> Option<String> { self.node.lock().unwrap().clone() }
+
+	pub fn info(&self) -> NodeInfo {
+		NodeInfo {
+			node: self.node(),
+			signed_in: self.token().get().is_some(),
+		}
+	}
+
+	/// One token, for the one configured node — so a node switch can never
+	/// hand somebody else's cookie to somebody else's server.
+	pub fn token(&self) -> FileToken {
+		FileToken::new(token_path(&self.data, self.node().as_deref()))
+	}
+
+	pub fn config(&self) -> Option<Config> {
+		self.node().map(|node| Config {
+			node,
+			stream: std::env::var("TALEBOX_STREAM").unwrap_or_else(|_| STREAM.into()),
+			// chunk speaks brotli-compressed binary replies
+			brotli: std::env::var("TALEBOX_BROTLI")
+				.map(|v| v != "0")
+				.unwrap_or(true),
+		})
+	}
+
+	/// The core's handle, when there is a node to talk to
+	pub fn handle(&self) -> Option<Handle> { self.core.lock().unwrap().clone() }
+
+	pub fn pending(&self) -> Pending {
+		let live = self.live.lock().unwrap();
+		Pending {
+			count: live.count,
+			resources: live.resources.clone(),
+			state: live.kind(self.token().get().is_some()),
+			synced_at: live.synced_at,
+		}
+	}
+
+	/// Canonical-as-of-last-sync with our own queued writes on top: the
+	/// cache is written at queue time, so what the user typed offline is
+	/// what the app shows them when it reopens.
+	pub fn cached(&self, resource: &str) -> Option<String> {
+		self.cache.lock().unwrap().get(resource).map(str::to_owned)
+	}
+
+	pub fn cache_set(&self, resource: &str, value: &str) {
+		self.cache.lock().unwrap().set(resource, value);
+	}
+
+	pub fn cache_flush(&self) {
+		if let Err(err) = self.cache.lock().unwrap().flush() {
+			warn!("Couldn't persist the cache: {err}");
+		}
+	}
+
+	/// The `value_hash` a write to `resource` is made against: the version
+	/// we last saw from the node (or last wrote ourselves). `None` — nothing
+	/// cached — means "a create", which is exactly what the node needs to
+	/// hear to accept a client-minted id.
+	pub fn base_for(&self, resource: &str) -> Option<String> {
+		self.cached(resource).map(|v| fnv1a(&v).to_string())
+	}
+
+	/// Points the shell at a node, persists it, and (re)starts the core.
+	pub async fn set_node(&self, app: &AppHandle, node: &str) -> Result<NodeInfo, String> {
+		let node = validate_node(node)?;
+		write_node(&self.data, &node)?;
+		{
+			// Journal and cache are per node, so switching them is opening
+			// different files, never sharing one
+			self.cache_flush();
+			*self.node.lock().unwrap() = Some(node.clone());
+			let cache = Cache::open(cache_path(&self.data, Some(&node)))
+				.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
+			*self.cache.lock().unwrap() = cache;
+		}
+		self.start(app).await;
+		Ok(self.info())
+	}
+
+	/// Starts (or restarts) the core against the configured node.
+	///
+	/// `async` because `conn::spawn` calls `tokio::spawn`: it needs a
+	/// runtime in scope. The previous core, if any, is told to stop and
+	/// exits on its own; the generation counter makes sure its last events
+	/// can't speak for this one.
+	pub async fn start(&self, app: &AppHandle) {
+		let Some(cfg) = self.config() else {
+			info!("No node configured yet; waiting for the first-run screen.");
+			return;
+		};
+		let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+		if let Some(old) = self.core.lock().unwrap().take() {
+			old.shutdown();
+		}
+		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
+			Ok(v) => v,
+			// A journal that can't persist is a promise we can't keep, so
+			// don't pretend to have a connection either
+			Err(err) => {
+				warn!("Couldn't open a journal for {}: {err}", cfg.node);
+				return;
+			},
+		};
+		let pending = journal.pending_count();
+		let (handle, events) = conn::spawn(cfg.clone(), self.token().get(), journal);
+		*self.core.lock().unwrap() = Some(handle);
+		info!(
+			"Core started against {}{} ({pending} queued).",
+			cfg.node, cfg.stream
+		);
+
+		let app = app.clone();
+		tokio::spawn(async move { pump(app, events, generation).await });
+	}
+
+	fn set_status(&self, status: Status) {
+		let mut live = self.live.lock().unwrap();
+		live.status = status;
+		live.mark_synced();
+	}
+
+	fn set_queue(&self, count: usize, resources: Vec<String>) {
+		let mut live = self.live.lock().unwrap();
+		live.count = count;
+		live.resources = resources;
+		live.mark_synced();
+	}
+
+	fn is_current(&self, generation: u64) -> bool {
+		self.generation.load(Ordering::SeqCst) == generation
+	}
+}
+
+impl Live {
+	/// Online with an empty queue *is* a successful drain, so that's when
+	/// the clock gets set. Everything else leaves it alone: a date the app
+	/// can't stand behind is worse than no date.
+	fn mark_synced(&mut self) {
+		if self.status == Status::Online && self.count == 0 {
+			self.synced_at = Some(now());
+		}
+	}
+}
+
+/// Everything the core pushes, forwarded to the webview.
+async fn pump(app: AppHandle, mut events: UnboundedReceiver<Event>, generation: u64) {
+	let shell = app.state::<std::sync::Arc<Shell>>().inner().clone();
+	while let Some(event) = events.recv().await {
+		if !shell.is_current(generation) {
+			debug!("A retired core still had something to say; dropping it.");
+			continue;
+		}
+		match event {
+			Event::Status(status) => {
+				let (state, reason) = match &status {
+					Status::Connecting => ("connecting", None),
+					Status::Online => ("online", None),
+					Status::Offline(reason) => ("offline", Some(reason.clone())),
+					Status::SignedOut => ("signed_out", None),
+				};
+				shell.set_status(status);
+				emit(
+					&app,
+					EV_STATUS,
+					serde_json::json!({"state": state, "reason": reason}),
+				);
+				emit(&app, EV_PENDING, shell.pending());
+			},
+			Event::Message(m) => on_message(&app, &shell, m),
+			Event::Acked {
+				op,
+				outcome,
+				id,
+				conflict_id,
+			} => {
+				debug!("Op {op} landed: {outcome:?} on {id:?} (copy {conflict_id:?}).");
+				emit(
+					&app,
+					EV_ACKED,
+					serde_json::json!({
+						"op": op,
+						"outcome": outcome,
+						"id": id,
+						"conflict_id": conflict_id,
+					}),
+				);
+			},
+			Event::Refused {
+				op,
+				resource,
+				reason,
+			} => {
+				warn!("The node refused op {op} on {resource}: {reason}. It stays queued.");
+				emit(
+					&app,
+					EV_REFUSED,
+					serde_json::json!({"op": op, "resource": resource, "reason": reason}),
+				);
+			},
+			Event::Reminted { from, to } => {
+				// The optimistic value follows the note to its new id, so a
+				// re-minted create doesn't blank the editor
+				if let Some(value) = shell.cached(&from) {
+					shell.cache_set(&to, &value);
+				}
+				emit(
+					&app,
+					EV_REMINTED,
+					serde_json::json!({"from": from, "to": to}),
+				);
+			},
+			Event::Pending { count, resources } => {
+				shell.set_queue(count, resources);
+				emit(&app, EV_PENDING, shell.pending());
+			},
+		}
+	}
+	debug!("Core generation {generation} stopped talking.");
+}
+
+/// A broadcast, or a reply nobody was holding: cache it and hand it to the
+/// webview as text (see `bridge.js` on why text and not binary).
+fn on_message(app: &AppHandle, shell: &Shell, m: SocketMessage) {
+	if let Some(value) = &m.value {
+		if !m.resource.is_empty() {
+			if let Some(resource) = m.resource.strip_suffix("/diff") {
+				// A diff is only meaningful to whoever holds the old value —
+				// the webview does, we don't, and re-implementing chunk's
+				// diff here would be a second source of truth. Re-read the
+				// value instead: the cache stays honest, and so does the
+				// `base` our next write is made against.
+				refresh(app, resource.to_owned());
+			} else {
+				shell.cache_set(&m.resource, value);
+			}
+		}
+	}
+	// A JSON *string*, not an object: `SocketDB.on_message` parses text, and
+	// the core has already un-brotli'd it (see `bridge.js`).
+	emit(app, EV_SOCKET, proto::to_text(&m));
+}
+
+/// Asks the node for a resource's current value, purely to keep the cache
+/// (and so the next write's `base`) truthful. Nothing is emitted: the
+/// webview already knows, it applied the diff itself.
+fn refresh(app: &AppHandle, resource: String) {
+	let app = app.clone();
+	tokio::spawn(async move {
+		let shell = app.state::<std::sync::Arc<Shell>>().inner().clone();
+		let Some(handle) = shell.handle() else { return };
+		match handle.request(&resource, None).await {
+			Ok(Some(value)) => shell.cache_set(&resource, &value),
+			Ok(None) => {},
+			Err(reason) => debug!("Couldn't refresh {resource}: {reason}"),
+		}
+	});
+}
+
+pub fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+	if let Err(err) = app.emit(event, payload) {
+		warn!("Couldn't emit {event}: {err}");
+	}
+}
+
+/// Persists the cache on a timer, so a kill -9 costs a round trip and never
+/// a value. (The journal fsyncs on every append; this doesn't need to.)
+pub async fn flush_loop(app: AppHandle) {
+	loop {
+		tokio::time::sleep(Duration::from_secs(10)).await;
+		app.state::<std::sync::Arc<Shell>>().cache_flush();
+	}
+}
+
+/// Is this message a write the journal must own?
+///
+/// chunk's only socket write is `chunks/<id>/value` carrying a value;
+/// `views/*`, `user` and a bare `chunks/<id>` are reads. Everything else
+/// would be a write we invented, so it isn't one.
+pub fn is_write(m: &SocketMessage) -> bool {
+	if m.value.is_none() {
+		return false;
+	}
+	let mut parts = m.resource.split('/');
+	parts.next() == Some("chunks")
+		&& parts.next().is_some_and(|id| !id.is_empty())
+		&& parts.next() == Some("value")
+		&& parts.next().is_none()
+}
+
+/// `common::utils::fnv1a`, copied rather than imported: `common` is a server
+/// crate (axum, tower) and this app has to build for Android. Same
+/// constants, pinned below by the same known vectors.
+pub fn fnv1a(v: &str) -> u64 {
+	let mut h: u64 = 0xcbf29ce484222325;
+	for b in v.as_bytes() {
+		h ^= *b as u64;
+		h = h.wrapping_mul(0x100000001b3);
+	}
+	h
+}
+
+/// `https://host[:port]`, the way the first-run screen asks for it.
+/// Rejected reasons are shown to a human verbatim, so they read like
+/// sentences.
+pub fn validate_node(node: &str) -> Result<String, String> {
+	let node = node.trim().trim_end_matches('/').to_owned();
+	if node.is_empty() {
+		return Err("A node address, like https://talebox.example".into());
+	}
+	let rest = match node.split_once("://") {
+		Some(("https", rest)) => rest,
+		Some(("http", rest)) => rest,
+		Some((scheme, _)) => return Err(format!("'{scheme}://' isn't http:// or https://")),
+		None => return Err(format!("'{node}' needs an https:// in front of it")),
+	};
+	if rest.is_empty() || rest.starts_with('/') {
+		return Err(format!("'{node}' has no host"));
+	}
+	if rest.contains('/') {
+		return Err(format!("'{node}' should be a host, with no path after it"));
+	}
+	Ok(node)
+}
+
+fn now() -> u64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0)
+}
+
+/// One directory per node, so switching nodes never mixes two queues, two
+/// caches or two tokens.
+fn node_dir(data: &Path, node: Option<&str>) -> PathBuf {
+	data.join("nodes").join(slug(node.unwrap_or("unset")))
+}
+fn journal_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("journal")
+}
+fn cache_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("cache.json")
+}
+fn token_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("token")
+}
+
+/// A node address as a directory name: readable, and never a path.
+fn slug(node: &str) -> String {
+	node
+		.chars()
+		.map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+		.collect()
+}
+
+/// The configured node lives next to the journals, in plain text: one line
+/// a human can read, edit, or delete to start over.
+fn read_node(data: &Path) -> Option<String> {
+	let stored = std::fs::read_to_string(data.join("node"))
+		.ok()
+		.map(|v| v.trim().to_owned())
+		.filter(|v| !v.is_empty());
+	// The dev loop (and `test_e2e`) point the app at a stack with an env
+	// var, exactly like the headless binary does
+	let node = stored.or_else(|| std::env::var("TALEBOX_NODE").ok());
+	node.and_then(|v| validate_node(&v).ok())
+}
+
+fn write_node(data: &Path, node: &str) -> Result<(), String> {
+	std::fs::create_dir_all(data)
+		.and_then(|_| std::fs::write(data.join("node"), node))
+		.map_err(|err| format!("Couldn't remember that node: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn msg(resource: &str, value: Option<&str>) -> SocketMessage {
+		SocketMessage {
+			resource: resource.into(),
+			value: value.map(Into::into),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn fnv1a_matches_the_server() {
+		// Same vectors as common::utils::fnv1a's own test: the base a write
+		// travels with has to hash the way the node hashes
+		assert_eq!(fnv1a(""), 0xcbf29ce484222325);
+		assert_eq!(fnv1a("a"), 0xaf63dc4c8601ec8c);
+		assert_eq!(fnv1a("foobar"), 0x85944171f73967e8);
+	}
+
+	#[test]
+	fn only_a_chunk_value_with_a_value_is_a_write() {
+		assert!(is_write(&msg("chunks/babab_dabab/value", Some("# Note\n"))));
+		// Reads, every one of them
+		assert!(!is_write(&msg("chunks/babab_dabab/value", None)));
+		assert!(!is_write(&msg("chunks/babab_dabab", Some("x"))));
+		assert!(!is_write(&msg("chunks/babab_dabab/value/diff", Some("x"))));
+		assert!(!is_write(&msg("views/notes", Some("x"))));
+		assert!(!is_write(&msg("user", Some("x"))));
+		assert!(!is_write(&msg("chunks//value", Some("x"))));
+	}
+
+	#[test]
+	fn node_addresses_read_like_sentences() {
+		assert_eq!(
+			validate_node(" https://talebox.example/ ").unwrap(),
+			"https://talebox.example"
+		);
+		assert_eq!(
+			validate_node("http://10.0.0.2:4002").unwrap(),
+			"http://10.0.0.2:4002"
+		);
+		assert!(validate_node("").is_err());
+		assert!(validate_node("talebox.example").is_err());
+		assert!(validate_node("ftp://talebox.example").is_err());
+		assert!(validate_node("https://").is_err());
+		assert!(validate_node("https://talebox.example/chunk").is_err());
+	}
+
+	#[test]
+	fn a_slug_is_never_a_path() {
+		let s = slug("https://talebox.example:8443");
+		assert!(!s.contains('/') && !s.contains('.') && !s.contains(':'));
+		assert_eq!(s, "https___talebox_example_8443");
+	}
+
+	#[test]
+	fn state_reads_the_queue_against_the_connection() {
+		let mut live = Live {
+			status: Status::Online,
+			count: 0,
+			resources: vec![],
+			synced_at: None,
+		};
+		assert_eq!(live.kind(true), PendingKind::Ok);
+		live.count = 2;
+		assert_eq!(live.kind(true), PendingKind::Syncing);
+		// No token: never "syncing", because nothing is going to drain
+		assert_eq!(live.kind(false), PendingKind::SignedOut);
+		live.status = Status::Connecting;
+		assert_eq!(live.kind(true), PendingKind::Offline);
+		live.status = Status::Offline("Connection lost".into());
+		assert_eq!(live.kind(true), PendingKind::Offline);
+		live.status = Status::SignedOut;
+		assert_eq!(live.kind(true), PendingKind::SignedOut);
+	}
+
+	#[test]
+	fn only_a_real_drain_dates_a_sync() {
+		let mut live = Live {
+			status: Status::Offline("nope".into()),
+			count: 1,
+			resources: vec![],
+			synced_at: None,
+		};
+		live.mark_synced();
+		assert_eq!(live.synced_at, None, "offline with a queue dates nothing");
+		live.status = Status::Online;
+		live.mark_synced();
+		assert_eq!(live.synced_at, None, "a queue that hasn't drained either");
+		live.count = 0;
+		live.mark_synced();
+		assert!(live.synced_at.is_some());
+	}
+}

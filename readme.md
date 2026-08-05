@@ -37,6 +37,23 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
 
 For more information, just read the scripts on `scripts` folder.
 
+<b>The app</b> (Talebox on the desktop and the phone)
+
+A note made on your phone, anywhere, lands home and syncs everywhere. The
+app is a Tauri 2 shell around the **same** Svelte bundles the browser gets;
+the difference is that all network belongs to the Rust core (`client/`):
+writes enter a journal first, always, and online is just a journal that
+drains instantly. The browser keeps talking straight to the node — it is
+the guest door, online-first, unchanged.
+
+- `run_app` — dev run on Linux desktop
+- `build_app` / `build_app_android`
+
+`app/` is its **own** cargo workspace (excluded from the root one), so no
+service's `cargo check` grows GTK/webkit system deps. It needs a toolchain
+you have to install once — see `app/readme.md` for exactly what, and for
+what's tested versus best-effort. Plan and scope: `docs/talebox_mvp.md`.
+
 # To build:
 
 ## On Linux
@@ -68,6 +85,16 @@ For more information, just read the scripts on `scripts` folder.
 ## Slepau 🔩
 
 Slepau rust projects.
+
+## Client 📝
+
+The Talebox client core: the wire protocol (shared with every service —
+`common::socket` re-exports it), the write journal, the read cache, and the
+one connection home. No axum, no server deps: it builds for Android.
+
+## App 📱
+
+The Tauri 2 shell. Its own workspace, consumes `client/` by path.
 
 ## Web 🪟
 

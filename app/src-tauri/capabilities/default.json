@@ -1,0 +1,8 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "default",
+	"description": "The shell's own window. `core:default` is what the bridge needs: invoke plus the event system it listens on. No plugins, because every byte that leaves the device belongs to the core, not to a JS plugin.",
+	"local": true,
+	"windows": ["main"],
+	"permissions": ["core:default"]
+}

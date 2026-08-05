@@ -20,7 +20,7 @@ use chunk::{
 use common::{
 	init::{backup::backup_service, save_db},
 	socket::ResourceMessage,
-	utils::{log_env, SOCKET, URL},
+	utils::{log_env, rate_limit, SOCKET, URL},
 	Cache,
 };
 use env_logger::Env;
@@ -71,11 +71,12 @@ async fn main() {
 	let (shutdown_tx, mut shutdown_rx) = watch::channel(());
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
 
+	let (period, burst) = rate_limit(2, 5);
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
 			.key_extractor(SmartIpKeyExtractor)
-			.per_second(2)
-			.burst_size(5)
+			.per_millisecond(period)
+			.burst_size(burst)
 			.finish()
 			.unwrap(),
 	);

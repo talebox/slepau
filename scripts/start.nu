@@ -82,6 +82,58 @@ export def run_zarci [] {
 	
 	cargo run --release --bin zarci
 }
+# The one binary (M3): every carried slepau in one process, on the same
+# ports nginx already proxies to, plus the web dist on :4000.
+#
+# The dev loop keeps `run_auth`/`run_chunk`/`run_media` — this is the
+# *release artifact*, run the way it ships. Its data lives under
+# .tmp/node, separate from the per-service dev dbs, so the two lanes
+# can't fight over a file. `--features` for the optional slepau:
+#
+#   run_node                       # auth, chunk, media, vreji
+#   run_node --features samn,zarci # …and the two behind cargo features
+#   run_node --release             # what a release actually runs
+export def run_node [--release, --features: string = ""] {
+	load_env_dev
+	open "config/talebox/dev.toml" | load-env
+
+	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
+
+	mut args = [--bin talebox]
+	if $release { $args = ($args | append "--release") }
+	if $features != "" { $args = ($args | append [--features $features]) }
+
+	cargo run ...$args
+}
+
+# The release artifact: one file, web dist baked in.
+#
+#   build_node                                  # this host
+#   build_node --target armv7-unknown-linux-gnueabihf
+#
+# Needs web/dist to exist (the `embed-web` feature reads it at compile
+# time and says so if it doesn't) — `build_web` or `run_web build` first.
+export def build_node [--target: string = "", --features: string = ""] {
+	load_env_prod
+
+	if not ("web/dist" | path exists) {
+		error make {msg: "web/dist is missing; run `build_web` (or `run_web build`) first."}
+	}
+	# include_bytes! wants absolute paths, and cargo runs build.rs from the
+	# crate dir
+	$env.WEB_DIST_EMBED = $"(pwd)/web/dist"
+
+	mut feats = "embed-web"
+	if $features != "" { $feats = $"($feats),($features)" }
+	mut args = [--release --bin talebox --features $feats]
+	let dir = if $target == "" { "out/bin_node" } else { $"out/bin_node_($target)" }
+	if $target != "" { $args = ($args | append [--target $target]) }
+
+	mkdir $dir
+	cargo build -Zunstable-options --artifact-dir $dir ...$args
+	print $"The node binary is ($dir)/talebox — one file."
+}
+
 export def build_media [] {
 	load_env_dev
 	open "config/media/dev.toml" | load-env

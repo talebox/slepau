@@ -15,13 +15,14 @@
 //! Kill it mid-queue and start it again: the journal is a real file, so
 //! the queue is exactly where it was.
 
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, sync::Arc};
 
 use client::{
 	cache::Cache,
-	conn::{self, Config, Event, Handle, Status},
+	conn::{self, Config, Event, Handle, NodeUploader, Status, Uploads, MEDIA_POST},
 	journal::Journal,
 	secret::{FileToken, TokenStore},
+	upload::Spool,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -42,6 +43,13 @@ enum Cmd {
 		value: String,
 		#[serde(default)]
 		base: Option<String>,
+	},
+	/// Queues a photo: the bytes are read from `path`, spooled beside the
+	/// journal and posted when there is somebody to post them to
+	Upload {
+		path: String,
+		#[serde(default)]
+		mime: Option<String>,
 	},
 	Request {
 		resource: String,
@@ -72,6 +80,8 @@ async fn run() {
 		stream: env::var("TALEBOX_STREAM").unwrap_or_else(|_| "/chunk/stream".into()),
 		// chunk speaks brotli-binary replies
 		brotli: env::var("TALEBOX_BROTLI").map(|v| v != "0").unwrap_or(true),
+		// The headless core carries one stream, and it's the journal's
+		primary: true,
 	};
 	let data: PathBuf = env::var("TALEBOX_DATA")
 		.unwrap_or_else(|_| ".tmp/talebox".into())
@@ -82,7 +92,18 @@ async fn run() {
 	let mut cache = Cache::open(data.join("cache.json")).expect("a writable cache");
 	out(json!({"event": "ready", "pending": journal.pending_count()}));
 
-	let (handle, mut events) = conn::spawn(cfg.clone(), token_store.get(), journal);
+	// Media uploads: spooled beside the journal, posted over plain HTTP.
+	// The app hands the core an uploader built on the bridge's transport;
+	// here the core carries its own, so the headless one is whole.
+	let uploads = Uploads::new(
+		Spool::open(data.join("spool")).expect("a writable spool"),
+		Arc::new(NodeUploader::new(
+			cfg.clone(),
+			env::var("TALEBOX_MEDIA_POST").unwrap_or_else(|_| MEDIA_POST.into()),
+		)),
+	);
+	let (handle, mut events) =
+		conn::spawn_with(cfg.clone(), token_store.get(), journal, Some(uploads));
 	// The journal lives in the core now; its state arrives as events
 	let mut pending = Pending::default();
 
@@ -151,6 +172,18 @@ async fn dispatch(
 		} => {
 			handle.write(&resource, &value, base.as_deref());
 			out(json!({"event": "queued", "resource": resource}));
+		},
+		Cmd::Upload { path, mime } => {
+			let mime = mime.unwrap_or_else(|| "application/octet-stream".into());
+			match std::fs::read(&path) {
+				Ok(bytes) => match handle.upload(bytes, &mime).await {
+					Ok(resource) => {
+						out(json!({"event": "queued", "resource": resource, "path": path}))
+					},
+					Err(reason) => out(json!({"event": "error", "reason": reason})),
+				},
+				Err(err) => out(json!({"event": "error", "reason": format!("{path}: {err}")})),
+			}
 		},
 		Cmd::Request { resource, value } => {
 			let r = handle.request(&resource, value.as_deref()).await;

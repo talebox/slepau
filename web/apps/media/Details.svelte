@@ -128,6 +128,22 @@
             <button>Download</button>
           </a>
 
+          <!-- The public tier, from the owner's side. Off means a
+               logged-out request gets a 404 no matter who has the id; on
+               means anyone with the link can read the original and
+               whatever conversions already exist — their requests never
+               build new ones. This is also what a picture inside a
+               public note needs. -->
+          <label class="share">
+            <input
+              type="checkbox"
+              checked={!!media.shared}
+              on:change={(e) =>
+                actions.media.patch({ id: media.id, shared: e.target.checked })}
+            />
+            Share link — readable logged-out
+          </label>
+
           {#if facts.length}
             <p class="facts">
               {#each facts as [fact, value] (fact)}
@@ -255,6 +271,13 @@
   }
   input {
     width: 100%;
+  }
+  .share input {
+    width: auto;
+  }
+  .share {
+    display: block;
+    margin-block: 0.6em;
   }
   .failed {
     color: #b93737;

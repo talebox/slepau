@@ -1,0 +1,1670 @@
+//! The release channel — publish, check, stage, promote, roll back.
+//!
+//! A release is a head like any other, with one difference that is the
+//! whole point: **the root key signs the document, not the node key.**
+//!
+//! | Key | Says | Held by |
+//! |---|---|---|
+//! | `node.k` | "this document is in my pool at this sequence" | every node |
+//! | `release.k` | "this is a release" | the publisher, and nobody else |
+//! | `release.pub` | (verifies the above) | every node |
+//!
+//! The node signature is what makes a channel monotonic, what GC marks
+//! from, and what an export packs — for free, because it is the same
+//! machinery every dataset already uses. The root signature is what a node
+//! checks before it writes a byte of somebody's binary beside its own. The
+//! two are not interchangeable: the payloads carry different domain strings
+//! (`talebox-head-v1`, `talebox-release-v1`), so one key wearing both hats
+//! still cannot swap its own signatures.
+//!
+//! **A family node holds only `release.pub`.** Everything except
+//! [`Channel::publish`] and [`Channel::roll_the_head_back`] works with
+//! nothing else — check, stage, promote, crash-loop rollback, handing a
+//! phone the family's own APK.
+//!
+//! ```text
+//! heads/release_stable/<seq>.json   node-signed, monotonic  ─┐
+//!   └── manifest ── chunks ── SignedRelease (root-signed)    │ one publish
+//!         └── artifacts: whole sealed blobs, by address     ─┘
+//! ```
+//!
+//! Artifacts are **whole sealed blobs**, not chunks of the document:
+//! the address is `blake3` of the ciphertext, so pulling one self-verifies
+//! for free, with no key and before any signature is consulted.
+//! [`Pool::release_artifacts`] is what keeps GC from sweeping them and what
+//! puts them in an export — the same trick escrow object #0 uses.
+//!
+//! ## Two format numbers, two jobs
+//!
+//! - [`Release::format`] is the document's own layout. A release from the
+//!   future is [`PoolError::FromTheFuture`], clearly and never a panic: a
+//!   node that bricks itself on an update it cannot read is worse than a
+//!   node that stays on the version it has.
+//! - [`Release::pool_format`] is the head format the *shipped build*
+//!   writes. It rides the head from the first release so a node can see,
+//!   before installing anything, whether rolling back off that build would
+//!   leave snapshots the older binary refuses to load.
+//!
+//! ## The supervisor's contract
+//!
+//! ```text
+//! <dir>/talebox               the binary the supervisor execs
+//! <dir>/talebox.next          staged, verified, executable
+//! <dir>/talebox.prev          the rollback target, kept
+//! <dir>/talebox.boots.json    boot attempts, healthy mark, poisoned versions
+//! ```
+//!
+//! [`Updater::mark_started`] at boot, [`Updater::boot_ok`] once the node is
+//! actually serving, [`Updater::should_roll_back`] and [`Updater::roll_back`]
+//! before anything else. Everything returns plain data — [`Rollback`],
+//! [`Promotion`], [`Staged`], [`Check`] — because `pool` does not know vreji
+//! exists; the caller writes the record. The `exec` is the caller's too:
+//! this module goes up to and including putting the binary in place.
+
+use std::{
+	cmp::Ordering,
+	fmt, fs,
+	path::{Path, PathBuf},
+	str::FromStr,
+};
+
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use log::warn;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+	exit::{human_bytes, stamp},
+	head::{Heads, SignedHead, HEAD_FORMAT},
+	now_secs,
+	seal::{read_key, write_key, Address},
+	store::mkdir,
+	Budget, Pool, PoolError, PoolResult,
+};
+
+/// Release-document layout version. A document from a newer publisher is
+/// refused, never guessed at.
+pub const RELEASE_FORMAT: u32 = 1;
+
+/// The channel every node follows unless it was told otherwise.
+pub const STABLE: &str = "stable";
+/// The one that goes first.
+pub const CANARY: &str = "canary";
+
+/// `release_<channel>` — a channel is a dataset, so heads, high-water,
+/// retention, GC and export all already work on it.
+pub const CHANNEL_PREFIX: &str = "release_";
+
+/// Failed starts inside [`BOOT_GRACE_SECS`] that make a crash-loop. Two
+/// starts are a bad day; three is a pattern.
+pub const BOOT_TRIES: u32 = 3;
+
+/// The grace window, in seconds. Ten minutes: long enough that three real
+/// boot attempts fit inside it, short enough that three failures a week
+/// apart are three bad days rather than a loop.
+pub const BOOT_GRACE_SECS: u64 = 10 * 60;
+
+/// How many crash-looped versions the boot state remembers. Bounded because
+/// this file is written on every boot and read on every stage.
+const POISON_KEPT: usize = 16;
+
+// ── the publisher's key ────────────────────────────────────────────────
+
+/// The release root's Ed25519 identity — the deliberate exception to
+/// "heads are signed by the node".
+///
+/// It signs release channel heads and the escrow object, and nothing else,
+/// ever. It lives at `K_RELEASE` on the *publisher's* machine; a family
+/// node needs [`root_public`] and nothing more, which is the same custody
+/// shape as `K_PUBLIC`.
+pub struct RootKey(SigningKey);
+
+impl RootKey {
+	pub fn mint() -> Self { Self(SigningKey::from_bytes(&rand::random())) }
+	pub fn from_bytes(bytes: [u8; 32]) -> Self { Self(SigningKey::from_bytes(&bytes)) }
+	pub fn public(&self) -> [u8; 32] { self.0.verifying_key().to_bytes() }
+
+	/// Reads the secret at `secret`, minting the pair if this is the first
+	/// publish. The public half is written beside it whenever the secret is
+	/// loaded, so the file a node needs can never quietly go stale.
+	pub fn load_or_mint(secret: &Path, public: &Path) -> PoolResult<Self> {
+		let key = match read_key::<32>(secret)? {
+			Some(bytes) => Self::from_bytes(bytes),
+			None => {
+				let key = Self::mint();
+				write_key(secret, &key.0.to_bytes())?;
+				log::info!(
+					"Minted a release root key at {secret:?}. It signs releases and \
+					 nothing else; escrow it today (docs/talebox_recovery.md)."
+				);
+				key
+			},
+		};
+		if read_key::<32>(public)? != Some(key.public()) {
+			write_key(public, &key.public())?;
+		}
+		Ok(key)
+	}
+
+	pub fn sign(&self, release: Release) -> SignedRelease {
+		let sig = self.0.sign(&release.signing_payload()).to_bytes();
+		SignedRelease {
+			release,
+			root: self.public(),
+			sig,
+		}
+	}
+}
+
+/// The 32 public bytes a node verifies releases with.
+///
+/// A node with no `release.pub` is told where to get one rather than left
+/// to guess: it is in the escrow object, which is in every export.
+pub fn root_public(path: &Path) -> PoolResult<[u8; 32]> {
+	let bytes = read_key::<32>(path)?.ok_or_else(|| {
+		PoolError::NotFound(format!(
+			"{path:?} \u{2014} this node has no release root key, so it can't tell a \
+			 release from a stranger's binary. Copy release.pub from the publisher, or \
+			 `escrow open` the recovery kit, which carries it."
+		))
+	})?;
+	VerifyingKey::from_bytes(&bytes)
+		.map_err(|_| PoolError::Signature("Release root key is not a valid Ed25519 key"))?;
+	Ok(bytes)
+}
+
+// ── the document ───────────────────────────────────────────────────────
+
+/// What a built file is for. The mode rides the kind: a node binary is
+/// executed, an APK is installed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+	/// The node binary, one per arch. What self-update replaces.
+	#[default]
+	Node,
+	/// A desktop app bundle (deb, AppImage, dmg, msi …).
+	Desktop,
+	/// The family's own signed Android package, installed from the node.
+	Apk,
+}
+
+impl Kind {
+	pub fn as_str(&self) -> &'static str {
+		match self {
+			Self::Node => "node",
+			Self::Desktop => "desktop",
+			Self::Apk => "apk",
+		}
+	}
+
+	/// The permission bits a staged artifact gets.
+	pub fn mode(&self) -> u32 {
+		match self {
+			Self::Node => 0o755,
+			Self::Desktop | Self::Apk => 0o644,
+		}
+	}
+
+	/// What a browser or a phone should be told this is.
+	pub fn content_type(&self) -> &'static str {
+		match self {
+			Self::Apk => "application/vnd.android.package-archive",
+			_ => "application/octet-stream",
+		}
+	}
+}
+
+impl FromStr for Kind {
+	type Err = PoolError;
+	fn from_str(v: &str) -> PoolResult<Self> {
+		match v {
+			"node" => Ok(Self::Node),
+			"desktop" => Ok(Self::Desktop),
+			"apk" => Ok(Self::Apk),
+			_ => Err(PoolError::Format(format!(
+				"'{v}' is not an artifact kind; want node, desktop or apk"
+			))),
+		}
+	}
+}
+
+impl fmt::Display for Kind {
+	// `pad`, not `write_str`: the artifact table gives this a width, and a
+	// Display that ignores one silently un-aligns every column after it.
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.pad(self.as_str()) }
+}
+
+/// One built file, in the pool.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+	pub kind: Kind,
+	/// A Rust triple for a binary, the platform for a bundle.
+	pub target: String,
+	/// The filename it is written as.
+	pub name: String,
+	/// `blake3` of the *sealed* bytes — the pool address, which is what
+	/// makes a pull self-verifying with no key at all.
+	pub address: Address,
+	/// Plaintext length.
+	pub bytes: u64,
+	/// `blake3` of the *plaintext* — what `b3sum` prints, so a human can
+	/// check a file they downloaded against the head.
+	#[serde(with = "hex::serde")]
+	pub digest: [u8; 32],
+	pub mode: u32,
+}
+
+/// **Chapter 3's beacon seam, deliberately inert.**
+///
+/// The readers-first wave is "install me only once this many readers have
+/// beaconed the previous version healthy". The field is root-signed from
+/// the first release so the wave is a value in a field that already exists
+/// rather than a format change; nothing here reads it, and a release that
+/// carries one is refused until it means something.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Gate {
+	/// Which beacon decides. Chapter 3 names them.
+	pub beacon: String,
+	/// How many healthy readers the wave waits for.
+	pub readers: u32,
+}
+
+/// What a channel points at.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+	/// First field on purpose: the version is the first thing a reader from
+	/// the future needs.
+	pub format: u32,
+	pub channel: String,
+	/// The channel sequence. This is what cannot go backwards, and it is
+	/// checked against the head this document rode in on.
+	pub seq: u64,
+	pub version: String,
+	/// The head format the shipped build writes.
+	pub pool_format: u32,
+	pub built_secs: u64,
+	pub artifacts: Vec<Artifact>,
+	/// A deliberate downgrade: an older version, published forward.
+	#[serde(default)]
+	pub rollback: bool,
+	/// Always `None` today. See [`Gate`].
+	#[serde(default)]
+	pub gate: Option<Gate>,
+	pub notes: String,
+}
+
+impl Release {
+	/// The artifact for one kind and target, if this release carries one.
+	pub fn pick(&self, kind: Kind, target: &str) -> Option<&Artifact> {
+		self
+			.artifacts
+			.iter()
+			.find(|a| a.kind == kind && a.target == target)
+	}
+
+	/// What the root key actually signs.
+	///
+	/// A byte concatenation rather than the document's JSON, for the same
+	/// reason [`crate::head::Head::signing_payload`] is: serde field order
+	/// is not a wire format. The domain string keeps these bytes from ever
+	/// verifying as a head, and a head's from ever verifying as a release.
+	pub fn signing_payload(&self) -> Vec<u8> {
+		let mut out = Vec::with_capacity(128 + 128 * self.artifacts.len());
+		out.extend_from_slice(b"talebox-release-v1");
+		out.extend_from_slice(&self.format.to_le_bytes());
+		push_str(&mut out, &self.channel);
+		out.extend_from_slice(&self.seq.to_le_bytes());
+		push_str(&mut out, &self.version);
+		out.extend_from_slice(&self.pool_format.to_le_bytes());
+		out.extend_from_slice(&self.built_secs.to_le_bytes());
+		out.extend_from_slice(&(self.artifacts.len() as u32).to_le_bytes());
+		for artifact in &self.artifacts {
+			push_str(&mut out, artifact.kind.as_str());
+			push_str(&mut out, &artifact.target);
+			push_str(&mut out, &artifact.name);
+			out.extend_from_slice(artifact.address.as_bytes());
+			out.extend_from_slice(&artifact.bytes.to_le_bytes());
+			out.extend_from_slice(&artifact.digest);
+			out.extend_from_slice(&artifact.mode.to_le_bytes());
+		}
+		out.push(self.rollback as u8);
+		match &self.gate {
+			None => out.push(0),
+			Some(gate) => {
+				out.push(1);
+				push_str(&mut out, &gate.beacon);
+				out.extend_from_slice(&gate.readers.to_le_bytes());
+			},
+		}
+		push_str(&mut out, &self.notes);
+		out
+	}
+}
+
+fn push_str(out: &mut Vec<u8>, value: &str) {
+	out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+	out.extend_from_slice(value.as_bytes());
+}
+
+/// A [`Release`] plus the root key that vouches for it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SignedRelease {
+	pub release: Release,
+	/// The release root's Ed25519 public key.
+	#[serde(with = "hex::serde")]
+	pub root: [u8; 32],
+	#[serde(with = "hex::serde")]
+	pub sig: [u8; 64],
+}
+
+/// Just enough of a document to read its format, for a document this build
+/// may not be able to parse at all.
+#[derive(Deserialize)]
+struct FormatPeek {
+	release: FormatOnly,
+}
+#[derive(Deserialize)]
+struct FormatOnly {
+	#[serde(default)]
+	format: u32,
+}
+
+impl SignedRelease {
+	/// Checks the signature against `root` — the key the *caller* trusts,
+	/// not the one the document carries.
+	pub fn verify(&self, root: &[u8; 32]) -> PoolResult<()> {
+		if self.root != *root {
+			return Err(PoolError::Signature(
+				"Release signed by a key that is not the family's release root",
+			));
+		}
+		if self.release.format > RELEASE_FORMAT {
+			return Err(PoolError::FromTheFuture {
+				what: "release",
+				found: self.release.format,
+				understood: RELEASE_FORMAT,
+			});
+		}
+		if self.release.gate.is_some() {
+			return Err(PoolError::FromTheFuture {
+				what: "release gate",
+				found: 1,
+				understood: 0,
+			});
+		}
+		let key = VerifyingKey::from_bytes(root)
+			.map_err(|_| PoolError::Signature("Release root key is not a valid Ed25519 key"))?;
+		key
+			.verify(
+				&self.release.signing_payload(),
+				&Signature::from_bytes(&self.sig),
+			)
+			.map_err(|_| PoolError::Signature("Release signature does not verify"))
+	}
+
+	/// The format is read before the document is parsed, so a release this
+	/// build is too old to understand says exactly that instead of "missing
+	/// field `channel` at line 1 column 37".
+	pub fn from_json(bytes: &[u8]) -> PoolResult<Self> {
+		if let Ok(peek) = serde_json::from_slice::<FormatPeek>(bytes) {
+			if peek.release.format > RELEASE_FORMAT {
+				return Err(PoolError::FromTheFuture {
+					what: "release",
+					found: peek.release.format,
+					understood: RELEASE_FORMAT,
+				});
+			}
+		}
+		serde_json::from_slice(bytes)
+			.map_err(|e| PoolError::Format(format!("release document: {e}")))
+	}
+
+	pub fn to_json(&self) -> PoolResult<Vec<u8>> {
+		serde_json::to_vec_pretty(self)
+			.map_err(|e| PoolError::Format(format!("release document: {e}")))
+	}
+}
+
+// ── naming ─────────────────────────────────────────────────────────────
+
+/// Channel names are dataset names with a prefix, so they're kept boring:
+/// 24 chars leaves `release_` room inside a 32-char dataset name.
+pub fn check_channel(channel: &str) -> PoolResult<()> {
+	let ok = (1..=24).contains(&channel.len())
+		&& channel
+			.bytes()
+			.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+	if ok {
+		Ok(())
+	} else {
+		Err(PoolError::Format(format!(
+			"Channel '{channel}' isn't 1-24 chars of [a-z0-9_]"
+		)))
+	}
+}
+
+pub fn channel_dataset(channel: &str) -> String { format!("{CHANNEL_PREFIX}{channel}") }
+
+/// Whether a dataset is a release channel. One string comparison, which is
+/// what lets [`Pool::blobs_of`] ask every head about artifacts for free.
+pub fn is_channel_dataset(dataset: &str) -> bool { dataset.starts_with(CHANNEL_PREFIX) }
+
+/// This machine's Rust target triple.
+///
+/// Composed from `cfg!` rather than read from a build script: the triple is
+/// a label matched against what a publisher typed, so being wrong is a
+/// "no artifact for this target" error, never a mis-installed binary.
+pub fn host_target() -> String {
+	const SUFFIX: &str = if cfg!(target_os = "android") {
+		"linux-android"
+	} else if cfg!(target_os = "linux") {
+		if cfg!(target_env = "musl") {
+			"unknown-linux-musl"
+		} else {
+			"unknown-linux-gnu"
+		}
+	} else if cfg!(target_os = "macos") {
+		"apple-darwin"
+	} else if cfg!(target_os = "ios") {
+		"apple-ios"
+	} else if cfg!(target_os = "windows") {
+		if cfg!(target_env = "gnu") {
+			"pc-windows-gnu"
+		} else {
+			"pc-windows-msvc"
+		}
+	} else {
+		"unknown-unknown"
+	};
+	format!("{}-{SUFFIX}", std::env::consts::ARCH)
+}
+
+/// Compares two version strings by their numeric parts, left to right.
+///
+/// Not semver: `0.4.2-rc1` sorts *after* `0.4.2` because its digits do.
+/// Deliberate — the alternative is a semver dependency for one comparison,
+/// and a channel that only ever ships plain `x.y.z` never notices.
+pub fn version_cmp(a: &str, b: &str) -> Ordering {
+	let (x, y) = (version_parts(a), version_parts(b));
+	for i in 0..x.len().max(y.len()) {
+		let ord = x
+			.get(i)
+			.copied()
+			.unwrap_or(0)
+			.cmp(&y.get(i).copied().unwrap_or(0));
+		if ord != Ordering::Equal {
+			return ord;
+		}
+	}
+	a.cmp(b)
+}
+
+fn version_parts(version: &str) -> Vec<u64> {
+	version
+		.split(|c: char| !c.is_ascii_digit())
+		.filter(|part| !part.is_empty())
+		.filter_map(|part| part.parse().ok())
+		.collect()
+}
+
+/// A version as one number, for a vreji column: `0.4.2` \u{2192} 4002.
+///
+/// vreji records are five `u64`s, so "rolled back from 0.2.0 to 0.1.0" has
+/// to be numbers or it isn't in the record at all.
+pub fn version_number(version: &str) -> u64 {
+	version_parts(version)
+		.into_iter()
+		.take(3)
+		.chain([0, 0, 0])
+		.take(3)
+		.fold(0u64, |acc, part| acc * 1000 + part.min(999))
+}
+
+// ── publishing ─────────────────────────────────────────────────────────
+
+/// A built file on the maintainer's disk, on its way into the pool.
+#[derive(Clone, Debug)]
+pub struct NewArtifact {
+	pub kind: Kind,
+	pub target: String,
+	pub path: PathBuf,
+	/// What it is installed as. Defaults to the file's own name.
+	pub name: Option<String>,
+}
+
+impl NewArtifact {
+	/// `<kind>:<target>:<path>` — the `--artifact` spelling.
+	pub fn parse(spec: &str) -> PoolResult<Self> {
+		let bad = || {
+			PoolError::Format(format!(
+				"'{spec}' isn't <kind>:<target>:<path>, e.g. \
+				 node:x86_64-unknown-linux-gnu:target/release/talebox"
+			))
+		};
+		let mut parts = spec.splitn(3, ':');
+		let (kind, target, path) = (
+			parts.next().ok_or_else(bad)?,
+			parts.next().ok_or_else(bad)?,
+			parts.next().ok_or_else(bad)?,
+		);
+		if target.is_empty() || path.is_empty() {
+			return Err(bad());
+		}
+		Ok(Self {
+			kind: kind.parse()?,
+			target: target.into(),
+			path: path.into(),
+			name: None,
+		})
+	}
+}
+
+/// `release publish` in struct form.
+#[derive(Clone, Debug)]
+pub struct PublishOptions {
+	pub version: String,
+	pub artifacts: Vec<NewArtifact>,
+	pub notes: String,
+	/// Publish a version that isn't newer, on purpose.
+	pub rollback: bool,
+	/// The head format the shipped build writes. Defaults to this build's.
+	pub pool_format: u32,
+}
+
+impl Default for PublishOptions {
+	fn default() -> Self {
+		Self {
+			version: String::new(),
+			artifacts: vec![],
+			notes: String::new(),
+			rollback: false,
+			pool_format: HEAD_FORMAT,
+		}
+	}
+}
+
+/// What one publish did. Everything a `release_publish` vreji record wants.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Published {
+	pub channel: String,
+	pub version: String,
+	pub seq: u64,
+	pub rollback: bool,
+	/// The version this one replaces, if the channel had ever moved.
+	pub replaced: Option<String>,
+	pub artifacts: Vec<Artifact>,
+	pub bytes: u64,
+	/// Artifacts the pool didn't already hold — a re-publish of the same
+	/// build costs nothing.
+	pub new_blobs: usize,
+	pub secs: u64,
+}
+
+// ── the channel ────────────────────────────────────────────────────────
+
+/// One channel of one pool, verified against one root key.
+pub struct Channel<'a> {
+	pool: &'a Pool,
+	root: [u8; 32],
+	name: String,
+	dataset: String,
+}
+
+impl<'a> Channel<'a> {
+	pub fn open(pool: &'a Pool, root: [u8; 32], name: &str) -> PoolResult<Self> {
+		check_channel(name)?;
+		let dataset = channel_dataset(name);
+		Heads::check_name(&dataset)?;
+		Ok(Self {
+			pool,
+			root,
+			name: name.into(),
+			dataset,
+		})
+	}
+
+	pub fn name(&self) -> &str { &self.name }
+	pub fn dataset(&self) -> &str { &self.dataset }
+	pub fn root(&self) -> [u8; 32] { self.root }
+	pub fn pool(&self) -> &Pool { self.pool }
+
+	/// The document one head carries, fully checked.
+	///
+	/// The root signature is checked against the key this channel was
+	/// opened with, and the document's own sequence against the head's: the
+	/// root signs the ordering, the node only carries it, so a genuine
+	/// release replayed at a sequence its publisher never signed for is
+	/// refused.
+	pub fn read(&self, head: &SignedHead) -> PoolResult<SignedRelease> {
+		let signed = SignedRelease::from_json(&self.pool.restore_head(head)?)?;
+		signed.verify(&self.root)?;
+		if signed.release.seq != head.head.seq {
+			return Err(PoolError::Refused(format!(
+				"Release {} of '{}' says seq {}, but rode in on head seq {} \u{2014} the \
+				 root signs the ordering, so this one is refused",
+				signed.release.version, self.name, signed.release.seq, head.head.seq
+			)));
+		}
+		if signed.release.channel != self.name {
+			return Err(PoolError::Refused(format!(
+				"Release {} says channel '{}', but it is in '{}'",
+				signed.release.version, signed.release.channel, self.name
+			)));
+		}
+		Ok(signed)
+	}
+
+	/// What the channel points at now. Strict: an unreadable newest head is
+	/// an error, because "run the second-newest release" is never right.
+	pub fn latest(&self) -> PoolResult<Option<SignedRelease>> {
+		match self.pool.latest_head(&self.dataset)? {
+			None => Ok(None),
+			Some(head) => self.read(&head).map(Some),
+		}
+	}
+
+	/// Every retained release, oldest first. Lenient, because this is the
+	/// history a human reads and one bad document must not hide the rest.
+	pub fn all(&self) -> PoolResult<Vec<SignedRelease>> {
+		let mut out = vec![];
+		for head in self.pool.heads().all(&self.dataset)? {
+			match self.read(&head) {
+				Ok(signed) => out.push(signed),
+				Err(e) => warn!("Ignoring {} seq {}: {e}", self.dataset, head.head.seq),
+			}
+		}
+		Ok(out)
+	}
+
+	/// Seals the built files into the pool and root-signs a channel head.
+	pub fn publish(&self, key: &RootKey, opts: &PublishOptions) -> PoolResult<Published> {
+		if key.public() != self.root {
+			return Err(PoolError::Signature(
+				"Publishing needs this channel's own release root key",
+			));
+		}
+		if opts.version.trim().is_empty() {
+			return Err(PoolError::Format("A release needs a --version".into()));
+		}
+		if opts.artifacts.is_empty() {
+			return Err(PoolError::Refused(
+				"A release with no artifacts is not a release".into(),
+			));
+		}
+		let current = self.latest()?;
+		if let Some(cur) = &current {
+			if !opts.rollback
+				&& version_cmp(&opts.version, &cur.release.version) != Ordering::Greater
+			{
+				return Err(PoolError::Refused(format!(
+					"'{}' already ships {}, and {} is not newer. Publish it with \
+					 --rollback if a rollback is what you mean; otherwise --version is a \
+					 typo.",
+					self.name, cur.release.version, opts.version
+				)));
+			}
+		}
+
+		let mut artifacts = vec![];
+		let (mut bytes, mut new_blobs) = (0u64, 0usize);
+		for new in &opts.artifacts {
+			let (artifact, fresh) = self.seal_artifact(new)?;
+			bytes += artifact.bytes;
+			new_blobs += usize::from(fresh);
+			artifacts.push(artifact);
+		}
+
+		let seq = self.pool.high_water(&self.dataset)?.seq + 1;
+		let signed = key.sign(Release {
+			format: RELEASE_FORMAT,
+			channel: self.name.clone(),
+			seq,
+			version: opts.version.clone(),
+			pool_format: opts.pool_format,
+			built_secs: now_secs(),
+			artifacts: artifacts.clone(),
+			rollback: opts.rollback,
+			gate: None,
+			notes: opts.notes.clone(),
+		});
+		self.put(&signed)?;
+
+		Ok(Published {
+			channel: self.name.clone(),
+			version: signed.release.version,
+			seq,
+			rollback: opts.rollback,
+			replaced: current.map(|c| c.release.version),
+			artifacts,
+			bytes,
+			new_blobs,
+			secs: now_secs(),
+		})
+	}
+
+	/// *"Fleet-wide rollback = point the head back."*
+	///
+	/// A rewind is somebody replaying an old head, and the high-water
+	/// refuses it. Pointing back moves the sequence **forward** to a new,
+	/// root-signed head carrying the build before this one, verbatim — so
+	/// every node takes it at its next check, and doing it twice puts you
+	/// back where you started. A `git revert`, not a stack.
+	pub fn roll_the_head_back(&self, key: &RootKey) -> PoolResult<Published> {
+		if key.public() != self.root {
+			return Err(PoolError::Signature(
+				"Pointing a channel back needs its own release root key",
+			));
+		}
+		let mut history = self.all()?;
+		let current = history.pop().ok_or_else(|| {
+			PoolError::Refused(format!("'{}' has never been published to", self.name))
+		})?;
+		let target = history
+			.iter()
+			.rev()
+			.find(|s| s.release.version != current.release.version)
+			.ok_or_else(|| {
+				PoolError::Refused(format!(
+					"'{}' has only ever shipped {} \u{2014} there is nothing behind it",
+					self.name, current.release.version
+				))
+			})?;
+
+		// A head that stages into a NotFound is worse than a refusal here
+		for artifact in &target.release.artifacts {
+			if !self.pool.store().has(&artifact.address) {
+				return Err(PoolError::Refused(format!(
+					"{} is the build before {}, but its {} artifact is no longer in the \
+					 pool \u{2014} publish that build again instead",
+					target.release.version, current.release.version, artifact.name
+				)));
+			}
+		}
+
+		let seq = self.pool.high_water(&self.dataset)?.seq + 1;
+		let signed = key.sign(Release {
+			format: RELEASE_FORMAT,
+			channel: self.name.clone(),
+			seq,
+			version: target.release.version.clone(),
+			pool_format: target.release.pool_format,
+			built_secs: now_secs(),
+			artifacts: target.release.artifacts.clone(),
+			rollback: true,
+			gate: None,
+			notes: format!(
+				"rollback: {} replaced {} at seq {}",
+				current.release.version, target.release.version, current.release.seq
+			),
+		});
+		self.put(&signed)?;
+
+		Ok(Published {
+			channel: self.name.clone(),
+			version: signed.release.version,
+			seq,
+			rollback: true,
+			replaced: Some(current.release.version),
+			bytes: signed.release.artifacts.iter().map(|a| a.bytes).sum(),
+			artifacts: signed.release.artifacts,
+			// Nothing was sealed: a rollback re-signs the artifacts a past
+			// release already put in the pool, byte for byte
+			new_blobs: 0,
+			secs: now_secs(),
+		})
+	}
+
+	/// Is there anything here that this node should be running?
+	///
+	/// Never fails: a channel it cannot read is [`Verdict::Refused`] with
+	/// the reason, and the node carries on with the build it has.
+	pub fn check(&self, running: &str, boots: Option<&Boots>) -> Check {
+		let mut check = Check {
+			channel: self.name.clone(),
+			running: running.into(),
+			verdict: Verdict::Unpublished,
+			head: None,
+		};
+		let release = match self.latest() {
+			Err(e) => {
+				check.verdict = Verdict::Refused(e.to_string());
+				return check;
+			},
+			Ok(None) => return check,
+			Ok(Some(signed)) => signed.release,
+		};
+
+		check.verdict = if boots.is_some_and(|b| b.is_poisoned(&release.version)) {
+			Verdict::Poisoned(release.version.clone())
+		} else if release.version == running {
+			Verdict::UpToDate
+		} else if release.rollback
+			|| version_cmp(&release.version, running) == Ordering::Greater
+		{
+			Verdict::Update {
+				version: release.version.clone(),
+				rollback: release.rollback,
+			}
+		} else {
+			Verdict::Ahead(release.version.clone())
+		};
+		check.head = Some(release);
+		check
+	}
+
+	/// Pull the artifact, check its address, check the root signature, and
+	/// write it beside the current binary. Nothing is executed.
+	///
+	/// `.part`-then-rename, so a torn stage never leaves anything that looks
+	/// complete enough to exec — and leftovers from one are cleared before
+	/// this one starts.
+	pub fn stage(&self, updater: &Updater, want: &Want) -> PoolResult<Staged> {
+		updater.clear_staged()?;
+		let release = self
+			.latest()?
+			.ok_or_else(|| {
+				PoolError::Refused(format!("'{}' has never been published to", self.name))
+			})?
+			.release;
+
+		if !want.force && updater.boots().is_poisoned(&release.version) {
+			return Err(PoolError::Refused(format!(
+				"{} is poisoned on this node: it crash-looped here and was rolled back. \
+				 Stage it with --force if the machine was the problem, or publish a fix.",
+				release.version
+			)));
+		}
+		let target = want.target.clone().unwrap_or_else(host_target);
+		let artifact = release
+			.pick(want.kind, &target)
+			.ok_or_else(|| {
+				PoolError::Refused(format!(
+					"{} {} carries no {} artifact for {target}",
+					self.name, release.version, want.kind
+				))
+			})?
+			.clone();
+
+		let bytes = self.artifact_bytes(&artifact)?;
+		let path = updater.write_next(&bytes, artifact.mode)?;
+		Ok(Staged {
+			channel: self.name.clone(),
+			version: release.version,
+			rollback: release.rollback,
+			pool_format: release.pool_format,
+			kind: artifact.kind,
+			target: artifact.target,
+			path,
+			address: artifact.address,
+			bytes: artifact.bytes,
+			mode: artifact.mode,
+		})
+	}
+
+	/// One artifact's plaintext, address-verified on the way out.
+	///
+	/// This is also the whole of "the node serves the family's APK": the
+	/// address check needs no key and consults no signature, because the
+	/// address *is* `blake3` of the bytes at rest.
+	pub fn artifact_bytes(&self, artifact: &Artifact) -> PoolResult<Vec<u8>> {
+		let plain = self.pool.get_sealed(&artifact.address)?;
+		if plain.len() as u64 != artifact.bytes
+			|| blake3::hash(&plain).as_bytes() != &artifact.digest
+		{
+			return Err(PoolError::Corrupt(artifact.address.to_string()));
+		}
+		Ok(plain)
+	}
+
+	fn seal_artifact(&self, new: &NewArtifact) -> PoolResult<(Artifact, bool)> {
+		let plain =
+			fs::read(&new.path).map_err(|e| PoolError::Io(format!("{:?}: {e}", new.path)))?;
+		if plain.is_empty() {
+			return Err(PoolError::Refused(format!(
+				"{:?} is empty \u{2014} that is a build that didn't happen",
+				new.path
+			)));
+		}
+		let name = new
+			.name
+			.clone()
+			.or_else(|| {
+				new
+					.path
+					.file_name()
+					.and_then(|n| n.to_str())
+					.map(String::from)
+			})
+			.ok_or_else(|| {
+				PoolError::Format(format!("{:?} has no usable filename", new.path))
+			})?;
+		let (address, fresh) = self.pool.put_artifact(&plain)?;
+		Ok((
+			Artifact {
+				kind: new.kind,
+				target: new.target.clone(),
+				name,
+				address,
+				bytes: plain.len() as u64,
+				digest: *blake3::hash(&plain).as_bytes(),
+				mode: new.kind.mode(),
+			},
+			fresh,
+		))
+	}
+
+	/// Snapshots the document, which is what puts it under a node-signed
+	/// head at the sequence it claims.
+	fn put(&self, signed: &SignedRelease) -> PoolResult<SignedHead> {
+		let (head, _) =
+			self
+				.pool
+				.snapshot(&self.dataset, &signed.to_json()?, &Budget::unlimited())?;
+		if head.head.seq != signed.release.seq {
+			return Err(PoolError::StaleSeq {
+				have: head.head.seq,
+				got: signed.release.seq,
+			});
+		}
+		Ok(head)
+	}
+}
+
+/// Which artifact a node wants.
+#[derive(Clone, Debug, Default)]
+pub struct Want {
+	pub kind: Kind,
+	/// `None` is this machine's triple.
+	pub target: Option<String>,
+	/// Stage a version that crash-looped here before.
+	pub force: bool,
+}
+
+/// What a check concluded.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+	/// The channel exists but has never moved.
+	Unpublished,
+	UpToDate,
+	/// The channel is *behind* what is running. Not an error and not an
+	/// action: a node that got ahead of its channel stays where it is.
+	Ahead(String),
+	Update {
+		version: String,
+		rollback: bool,
+	},
+	/// This exact version crash-looped here and was rolled back.
+	Poisoned(String),
+	/// Unreadable — from the future, unsigned, corrupt. The node carries on.
+	Refused(String),
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+	pub channel: String,
+	pub running: String,
+	pub verdict: Verdict,
+	/// The release the channel points at, when it could be read.
+	pub head: Option<Release>,
+}
+
+impl Check {
+	/// Whether there is something for a supervisor to do.
+	pub fn actionable(&self) -> bool { matches!(self.verdict, Verdict::Update { .. }) }
+
+	/// The version to move to, if any.
+	pub fn version(&self) -> Option<&str> {
+		match &self.verdict {
+			Verdict::Update { version, .. } => Some(version),
+			_ => None,
+		}
+	}
+}
+
+/// A verified binary, in place beside the running one but not yet in front
+/// of it.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Staged {
+	pub channel: String,
+	pub version: String,
+	pub rollback: bool,
+	/// The head format the staged build writes. A number higher than this
+	/// build's is the warning that rolling back off it will refuse to load
+	/// what it wrote.
+	pub pool_format: u32,
+	pub kind: Kind,
+	pub target: String,
+	pub path: PathBuf,
+	pub address: Address,
+	pub bytes: u64,
+	pub mode: u32,
+}
+
+// ── the supervisor's side ──────────────────────────────────────────────
+
+/// When a run of bad starts is a crash-loop.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootPolicy {
+	pub tries: u32,
+	pub grace_secs: u64,
+}
+
+impl Default for BootPolicy {
+	fn default() -> Self {
+		Self {
+			tries: BOOT_TRIES,
+			grace_secs: BOOT_GRACE_SECS,
+		}
+	}
+}
+
+/// The boot bookkeeping, beside the binary it is about.
+///
+/// Small on purpose: which version is in place, when it was installed, how
+/// many times it has started without reaching healthy, and which versions
+/// have already proved they can't run here.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Boots {
+	/// What the binary in place is believed to be.
+	pub version: String,
+	/// What `<binary>.prev` is — where a rollback lands.
+	pub previous: Option<String>,
+	/// UNIX seconds of each start that has not reported healthy.
+	pub attempts: Vec<u64>,
+	/// Versions that crash-looped here. Not staged again without `--force`.
+	pub poisoned: Vec<String>,
+	pub installed_secs: Option<u64>,
+	pub healthy_secs: Option<u64>,
+	pub last_rollback: Option<Rollback>,
+}
+
+impl Boots {
+	pub fn fresh() -> Self { Self::default() }
+
+	/// Reads the state, or a fresh one.
+	///
+	/// Boot state that can't be read is reset, never fatal: the file that
+	/// exists to stop a node wedging must not be the thing that wedges it.
+	pub fn read(path: &Path) -> Self {
+		let Ok(text) = fs::read(path) else {
+			return Self::fresh();
+		};
+		serde_json::from_slice(&text).unwrap_or_else(|e| {
+			warn!("Boot state at {path:?} is unreadable ({e}); starting it over.");
+			Self::fresh()
+		})
+	}
+
+	pub fn write(&self, path: &Path) -> PoolResult<()> {
+		if let Some(parent) = path.parent() {
+			mkdir(parent)?;
+		}
+		let text = serde_json::to_vec_pretty(self)
+			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+		let part = path.with_extension("part");
+		fs::write(&part, text).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
+		fs::rename(&part, path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+	}
+
+	/// Starts inside the grace window ending at `now`.
+	pub fn recent(&self, grace_secs: u64, now: u64) -> usize {
+		self
+			.attempts
+			.iter()
+			.filter(|secs| now.saturating_sub(**secs) < grace_secs)
+			.count()
+	}
+
+	pub fn is_poisoned(&self, version: &str) -> bool {
+		self.poisoned.iter().any(|v| v == version)
+	}
+}
+
+/// A crash-loop, as the supervisor sees it before acting.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Looping {
+	pub version: String,
+	pub attempts: usize,
+	pub grace_secs: u64,
+	/// The version a rollback would land on.
+	pub to: Option<String>,
+	/// Whether there is actually a kept binary to go back to.
+	pub can_roll_back: bool,
+}
+
+/// A rollback that happened. The caller writes the vreji record off this.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Rollback {
+	pub from: String,
+	pub to: Option<String>,
+	pub attempts: usize,
+	pub grace_secs: u64,
+	pub secs: u64,
+}
+
+impl Rollback {
+	/// The five `u64` columns of a `release_rollback` record:
+	/// from, to, failed starts, the window, when.
+	pub fn vreji(&self) -> [u64; 5] {
+		[
+			version_number(&self.from),
+			self.to.as_deref().map(version_number).unwrap_or(0),
+			self.attempts as u64,
+			self.grace_secs,
+			self.secs,
+		]
+	}
+}
+
+/// A staged binary put in front of the running one.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Promotion {
+	/// What was running, when the boot state knew.
+	pub from: Option<String>,
+	pub to: String,
+	pub path: PathBuf,
+	/// Where the build being replaced was kept.
+	pub previous: PathBuf,
+	pub secs: u64,
+}
+
+impl Promotion {
+	/// `release_update`: from, to, when, 0, 0.
+	pub fn vreji(&self) -> [u64; 5] {
+		[
+			self.from.as_deref().map(version_number).unwrap_or(0),
+			version_number(&self.to),
+			self.secs,
+			0,
+			0,
+		]
+	}
+}
+
+/// The binary, the ones beside it, and the boot state.
+///
+/// Every path is derived from one folder and one filename, so a node that
+/// was installed somewhere unusual needs no configuration beyond
+/// [`Updater::beside`].
+pub struct Updater {
+	dir: PathBuf,
+	binary: String,
+	policy: BootPolicy,
+}
+
+impl Updater {
+	pub fn at(dir: impl Into<PathBuf>, binary: &str) -> Self {
+		Self {
+			dir: dir.into(),
+			binary: binary.into(),
+			policy: BootPolicy::default(),
+		}
+	}
+
+	/// From `std::env::current_exe()` — what the running node calls.
+	pub fn beside(exe: &Path) -> PoolResult<Self> {
+		let dir = exe
+			.parent()
+			.ok_or_else(|| PoolError::Format(format!("{exe:?} is not in a folder")))?;
+		let binary = exe
+			.file_name()
+			.and_then(|n| n.to_str())
+			.ok_or_else(|| PoolError::Format(format!("{exe:?} has no usable filename")))?;
+		Ok(Self::at(dir, binary))
+	}
+
+	pub fn with_policy(mut self, policy: BootPolicy) -> Self {
+		self.policy = policy;
+		self
+	}
+
+	pub fn policy(&self) -> BootPolicy { self.policy }
+	pub fn dir(&self) -> &Path { &self.dir }
+	pub fn binary(&self) -> &str { &self.binary }
+
+	/// The binary a supervisor execs.
+	pub fn current(&self) -> PathBuf { self.dir.join(&self.binary) }
+	/// Staged, verified, executable, not yet in front.
+	pub fn next(&self) -> PathBuf { self.beside_named("next") }
+	/// The rollback target, kept until the grace window retires it.
+	pub fn previous(&self) -> PathBuf { self.beside_named("prev") }
+	pub fn boots_path(&self) -> PathBuf { self.beside_named("boots.json") }
+	fn part(&self) -> PathBuf { self.beside_named("next.part") }
+	fn beside_named(&self, suffix: &str) -> PathBuf {
+		self.dir.join(format!("{}.{suffix}", self.binary))
+	}
+
+	pub fn boots(&self) -> Boots { Boots::read(&self.boots_path()) }
+
+	/// Call at boot, the moment the process is alive.
+	pub fn mark_started(&self, version: &str) -> PoolResult<Boots> {
+		let now = now_secs();
+		let mut boots = self.boots();
+		// A binary nobody told us about is a clean slate, not somebody
+		// else's failures
+		if boots.version != version {
+			boots.version = version.into();
+			boots.attempts.clear();
+			boots.healthy_secs = None;
+		}
+		boots
+			.attempts
+			.retain(|secs| now.saturating_sub(*secs) < self.policy.grace_secs);
+		boots.attempts.push(now);
+		boots.write(&self.boots_path())?;
+		Ok(boots)
+	}
+
+	/// Call once the node is actually serving. Clears the attempt count — a
+	/// node that boots slowly three times in a row has not failed at
+	/// anything.
+	pub fn mark_healthy(&self, version: &str) -> PoolResult<Boots> {
+		let mut boots = self.boots();
+		boots.version = version.into();
+		boots.attempts.clear();
+		boots.healthy_secs = Some(now_secs());
+		boots.write(&self.boots_path())?;
+		Ok(boots)
+	}
+
+	/// [`Self::mark_healthy`] under the name the supervisor contract uses.
+	pub fn boot_ok(&self, version: &str) -> PoolResult<Boots> { self.mark_healthy(version) }
+
+	/// Whether the starts on record are a crash-loop rather than a bad day.
+	pub fn should_roll_back(&self) -> Option<Looping> {
+		let boots = self.boots();
+		let attempts = boots.recent(self.policy.grace_secs, now_secs());
+		if attempts < self.policy.tries as usize {
+			return None;
+		}
+		Some(Looping {
+			version: boots.version.clone(),
+			attempts,
+			grace_secs: self.policy.grace_secs,
+			can_roll_back: boots.previous.is_some() && self.previous().is_file(),
+			to: boots.previous,
+		})
+	}
+
+	/// Puts the kept binary back and poisons the one that wouldn't run.
+	pub fn roll_back(&self) -> PoolResult<Rollback> {
+		let previous = self.previous();
+		if !previous.is_file() {
+			return Err(PoolError::NotFound(format!(
+				"{previous:?} \u{2014} nothing was kept to roll back to"
+			)));
+		}
+		let mut boots = self.boots();
+		let record = Rollback {
+			from: boots.version.clone(),
+			to: boots.previous.clone(),
+			attempts: boots.recent(self.policy.grace_secs, now_secs()),
+			grace_secs: self.policy.grace_secs,
+			secs: now_secs(),
+		};
+		let current = self.current();
+		fs::rename(&previous, &current)
+			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+
+		if !record.from.is_empty() && !boots.is_poisoned(&record.from) {
+			boots.poisoned.push(record.from.clone());
+			if boots.poisoned.len() > POISON_KEPT {
+				boots.poisoned.remove(0);
+			}
+		}
+		boots.version = record.to.clone().unwrap_or_default();
+		boots.previous = None;
+		boots.attempts.clear();
+		boots.healthy_secs = None;
+		boots.installed_secs = Some(record.secs);
+		boots.last_rollback = Some(record.clone());
+		boots.write(&self.boots_path())?;
+		Ok(record)
+	}
+
+	/// Puts the staged binary in place, keeping the current one.
+	///
+	/// The supervisor re-execs; this does not. Renaming over the running
+	/// binary is fine on unix — the running process keeps its inode.
+	pub fn promote(&self, version: &str) -> PoolResult<Promotion> {
+		let next = self.next();
+		if !next.is_file() {
+			return Err(PoolError::NotFound(format!(
+				"{next:?} \u{2014} stage a release before promoting one"
+			)));
+		}
+		let mut boots = self.boots();
+		let from = (!boots.version.is_empty()).then(|| boots.version.clone());
+		let (current, previous) = (self.current(), self.previous());
+		// A first install has nothing to keep, and must not claim it does
+		let kept = current.is_file();
+		if kept {
+			fs::rename(&current, &previous)
+				.map_err(|e| PoolError::Io(format!("{previous:?}: {e}")))?;
+		}
+		fs::rename(&next, &current)
+			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+
+		let secs = now_secs();
+		boots.previous = kept.then(|| from.clone()).flatten();
+		boots.version = version.into();
+		boots.attempts.clear();
+		boots.healthy_secs = None;
+		boots.installed_secs = Some(secs);
+		// Promoting a version on purpose is a human saying the machine was
+		// the problem; the poison served its purpose
+		boots.poisoned.retain(|v| v != version);
+		boots.write(&self.boots_path())?;
+
+		Ok(Promotion {
+			from,
+			to: version.into(),
+			path: current,
+			previous,
+			secs,
+		})
+	}
+
+	/// Drops the kept binary once the running one has been healthy for
+	/// longer than the grace window.
+	///
+	/// After that window the rollback target is no longer the answer to
+	/// anything — a build that dies an hour in doesn't crash-loop, and
+	/// pointing the head back is the fleet-wide remedy for it.
+	pub fn retire_previous(&self) -> PoolResult<Option<String>> {
+		let mut boots = self.boots();
+		let Some(healthy) = boots.healthy_secs else {
+			return Ok(None);
+		};
+		if now_secs().saturating_sub(healthy) < self.policy.grace_secs {
+			return Ok(None);
+		}
+		let previous = self.previous();
+		if !previous.is_file() && boots.previous.is_none() {
+			return Ok(None);
+		}
+		if previous.is_file() {
+			fs::remove_file(&previous)
+				.map_err(|e| PoolError::Io(format!("{previous:?}: {e}")))?;
+		}
+		let retired = boots.previous.take();
+		boots.write(&self.boots_path())?;
+		Ok(retired)
+	}
+
+	/// Clears a staged binary and anything a torn stage left behind.
+	pub fn clear_staged(&self) -> PoolResult<()> {
+		for path in [self.next(), self.part()] {
+			match fs::remove_file(&path) {
+				Ok(()) => {},
+				Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+				Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
+			}
+		}
+		Ok(())
+	}
+
+	/// `.part`-then-rename, executable bit set before the rename so nothing
+	/// is ever both visible and not-yet-runnable.
+	fn write_next(&self, bytes: &[u8], mode: u32) -> PoolResult<PathBuf> {
+		mkdir(&self.dir)?;
+		let (part, next) = (self.part(), self.next());
+		fs::write(&part, bytes).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			if let Err(e) = fs::set_permissions(&part, fs::Permissions::from_mode(mode)) {
+				fs::remove_file(&part).ok();
+				return Err(PoolError::Io(format!("{part:?}: {e}")));
+			}
+		}
+		#[cfg(not(unix))]
+		let _ = mode;
+		if let Err(e) = fs::rename(&part, &next) {
+			fs::remove_file(&part).ok();
+			return Err(PoolError::Io(format!("{next:?}: {e}")));
+		}
+		Ok(next)
+	}
+}
+
+// ── what GC and export see ─────────────────────────────────────────────
+
+/// Just the addresses, from a document this build may not fully understand.
+#[derive(Deserialize)]
+struct MarkPeek {
+	release: MarkArtifacts,
+}
+#[derive(Deserialize)]
+struct MarkArtifacts {
+	#[serde(default)]
+	artifacts: Vec<MarkAddress>,
+}
+#[derive(Deserialize)]
+struct MarkAddress {
+	address: Address,
+}
+
+impl Pool {
+	/// The artifact blobs a release head names — empty for every other
+	/// dataset, for the price of a string comparison.
+	///
+	/// Parsed permissively on purpose: a release from the future must still
+	/// have its artifacts marked, because an incomplete mark set is what
+	/// turns a GC pass into data loss.
+	pub fn release_artifacts(&self, signed: &SignedHead) -> PoolResult<Vec<Address>> {
+		if !is_channel_dataset(&signed.head.dataset) {
+			return Ok(vec![]);
+		}
+		let bytes = self.restore_head(signed)?;
+		let peek: MarkPeek = serde_json::from_slice(&bytes).map_err(|e| {
+			PoolError::Format(format!(
+				"release head {} seq {}: {e}",
+				signed.head.dataset, signed.head.seq
+			))
+		})?;
+		Ok(
+			peek
+				.release
+				.artifacts
+				.into_iter()
+				.map(|a| a.address)
+				.collect(),
+		)
+	}
+
+	/// Seals one whole plaintext as one blob, saying whether it was new.
+	///
+	/// Artifacts are not chunked: a binary is fetched whole, so one address
+	/// over the whole thing is what makes the fetch self-verifying.
+	pub fn put_artifact(&self, plain: &[u8]) -> PoolResult<(Address, bool)> {
+		let sealed = self.family.seal(plain)?;
+		let address = Address::of(&sealed);
+		let fresh = !self.store.has(&address);
+		self.store.put(&sealed)?;
+		Ok((address, fresh))
+	}
+}
+
+// ── what a human sees ──────────────────────────────────────────────────
+
+impl fmt::Display for Release {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(
+			f,
+			"{} {}{}, seq {}, built {}",
+			self.channel,
+			self.version,
+			if self.rollback { " (rollback)" } else { "" },
+			self.seq,
+			stamp(self.built_secs)
+		)?;
+		if !self.notes.is_empty() {
+			writeln!(f, "  notes    {}", self.notes)?;
+		}
+		writeln!(
+			f,
+			"  formats  release {}, pool {}",
+			self.format, self.pool_format
+		)?;
+		for artifact in &self.artifacts {
+			writeln!(f, "  {artifact}")?;
+		}
+		write!(f, "  {} artifact(s)", self.artifacts.len())
+	}
+}
+
+impl fmt::Display for Artifact {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		write!(
+			f,
+			"{:<8} {:<28} {:<16} {:>10}  b3:{}",
+			self.kind,
+			self.target,
+			self.name,
+			human_bytes(self.bytes),
+			&hex::encode(self.digest)[..12]
+		)
+	}
+}
+
+impl fmt::Display for Published {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(
+			f,
+			"published {} to '{}' at seq {}{}",
+			self.version,
+			self.channel,
+			self.seq,
+			if self.rollback { " (rollback)" } else { "" }
+		)?;
+		for artifact in &self.artifacts {
+			writeln!(f, "  {artifact}")?;
+		}
+		if let Some(replaced) = &self.replaced {
+			writeln!(f, "  replaces {replaced}")?;
+		}
+		if self.rollback {
+			write!(
+				f,
+				"  reuses   {} in {} artifact(s) the pool already holds",
+				human_bytes(self.bytes),
+				self.artifacts.len()
+			)
+		} else {
+			write!(
+				f,
+				"  sealed   {} in {} artifact(s), {} new to the pool",
+				human_bytes(self.bytes),
+				self.artifacts.len(),
+				self.new_blobs
+			)
+		}
+	}
+}
+
+impl fmt::Display for Check {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		write!(f, "'{}', running {}: ", self.channel, self.running)?;
+		match &self.verdict {
+			Verdict::Unpublished => write!(f, "never published to."),
+			Verdict::UpToDate => write!(f, "up to date."),
+			Verdict::Ahead(version) => write!(
+				f,
+				"the channel is behind this node ({version}); staying put."
+			),
+			Verdict::Poisoned(version) => write!(
+				f,
+				"{version} crash-looped here and was rolled back. Publish a fix, or \
+				 `release stage --force` if the machine was the problem."
+			),
+			Verdict::Refused(why) => write!(f, "{why}\n  Staying on {}.", self.running),
+			Verdict::Update { version, rollback } => write!(
+				f,
+				"{} to {version}.\n  `release stage --channel {}`, then promote and \
+				 restart.",
+				if *rollback { "roll back" } else { "update" },
+				self.channel
+			),
+		}
+	}
+}
+
+impl fmt::Display for Staged {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(
+			f,
+			"staged {} {} for {} \u{2192} {:?}",
+			self.version, self.kind, self.target, self.path
+		)?;
+		writeln!(
+			f,
+			"  {}, mode {:o}, address verified against the head",
+			human_bytes(self.bytes),
+			self.mode
+		)?;
+		if self.pool_format > HEAD_FORMAT {
+			writeln!(
+				f,
+				"  note: it writes pool format {} and this build reads {} \u{2014} \
+				 rolling back off it will refuse what it wrote.",
+				self.pool_format, HEAD_FORMAT
+			)?;
+		}
+		write!(
+			f,
+			"  nothing has been executed; `release promote` puts it in place."
+		)
+	}
+}
+
+impl fmt::Display for Promotion {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(
+			f,
+			"promoted {}{} \u{2192} {:?}",
+			self.to,
+			match &self.from {
+				Some(from) => format!(" over {from}"),
+				None => String::new(),
+			},
+			self.path
+		)?;
+		write!(
+			f,
+			"  kept the previous build at {:?}. Restart to run it.",
+			self.previous
+		)
+	}
+}
+
+impl fmt::Display for Looping {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		write!(
+			f,
+			"{} has started {} time(s) in {}s without coming up",
+			self.version, self.attempts, self.grace_secs
+		)?;
+		match (&self.to, self.can_roll_back) {
+			(Some(to), true) => write!(f, " \u{2014} rolling back to {to}."),
+			_ => write!(
+				f,
+				" \u{2014} and nothing was kept to roll back to. Restore from an export."
+			),
+		}
+	}
+}
+
+impl fmt::Display for Rollback {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		write!(
+			f,
+			"rolled back from {} to {} after {} failed start(s) inside {}s",
+			self.from,
+			self.to.as_deref().unwrap_or("the kept build"),
+			self.attempts,
+			self.grace_secs
+		)
+	}
+}

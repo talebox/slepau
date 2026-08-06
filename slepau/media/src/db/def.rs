@@ -6,10 +6,10 @@ use std::{
 
 use common::{
 	proquint::Proquint,
-	utils::{get_secs, DbError, LockedAtomic, CACHE_FOLDER},
+	utils::{get_secs, DbError, LockedAtomic},
 };
 use log::info;
-use media::{MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
+use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -86,18 +86,7 @@ impl DB {
 		let mut is_final = true;
 		// Check if the media exists
 		if let Some(media) = self.get(id) {
-			let default_version;
-			{
-				let media = media.read().unwrap();
-				// Most specific criteria wins: with both `audio` and `audio/mpeg`
-				// present, a `find_map` over the HashMap would pick nondeterministically
-				default_version = self
-					.default_version
-					.iter()
-					.filter(|(criteria, _)| criteria.matches(&media))
-					.max_by_key(|(criteria, _)| criteria.specificity())
-					.map(|(_, version)| version.to_owned());
-			}
+			let default_version = self.default_version_of(&media.read().unwrap());
 			// Check if there's any default version for this media
 			if let Some(default_version) = default_version {
 				match self.version_path((id, default_version.to_owned()).into()) {
@@ -113,6 +102,77 @@ impl DB {
 		}
 
 		(VersionReference::to_path_in(id), is_final)
+	}
+
+	/// The version an empty request resolves to for this media, if any.
+	///
+	/// Most specific criteria wins: with both `audio` and `audio/mpeg`
+	/// present, a `find_map` over the HashMap would pick
+	/// nondeterministically.
+	fn default_version_of(&self, media: &Media) -> Option<VersionString> {
+		self
+			.default_version
+			.iter()
+			.filter(|(criteria, _)| criteria.matches(media))
+			.max_by_key(|(criteria, _)| criteria.specificity())
+			.map(|(_, version)| version.to_owned())
+	}
+
+	/// Is this media published as a share link?
+	///
+	/// The whole of media's public tier hangs off this one question; see
+	/// [`Media::shared`].
+	pub fn is_shared(&self, id: MediaId) -> bool {
+		self
+			.get(id)
+			.map(|media| media.read().unwrap().shared)
+			.unwrap_or(false)
+	}
+
+	/// What a logged-out request may be served — **originals and already
+	/// built artifacts, never a conversion**.
+	///
+	/// The hotlinking decision, made once and enforced by the signature:
+	/// this takes `&self`, so there is no queue to push to from here. A
+	/// public GET that could schedule planner work turns every crafted URL
+	/// on a shared file into CPU somebody else pays for; the reachable
+	/// artifact space per media is finite but far from free. So a planner
+	/// `Queue` degrades to the original instead of being enqueued, and the
+	/// `false` flag says the answer is provisional so no cache pins it for
+	/// a year.
+	///
+	/// The consequence is that the public tier's answer only ever improves:
+	/// the moment the owner (or the upload's own pre-warm) builds a
+	/// version, visitors get it. Nothing they do makes one exist.
+	///
+	/// `Err` is reserved for requests that can never be satisfied — an
+	/// unknown media, an impossible version — which are deterministic
+	/// answers about the URL, not "come back later".
+	pub fn public_version_path(
+		&self,
+		id: MediaId,
+		version: &VersionString,
+	) -> Result<(PathBuf, bool), DbError> {
+		let media = self.get(id).ok_or(DbError::NotFound)?;
+		let original = VersionReference::to_path_in(id);
+
+		let wanted = if version.0.is_empty() {
+			// An empty request means "whatever this media's default is";
+			// with no default there is nothing but the original
+			match self.default_version_of(&media.read().unwrap()) {
+				Some(v) => v,
+				None => return Ok((original, true)),
+			}
+		} else {
+			version.to_owned()
+		};
+
+		match self.version_path((id, wanted).into()) {
+			VersionPath::Ready(path) => Ok((path, true)),
+			VersionPath::Failed(e) => Err(e),
+			// The one branch that matters: not built, and we won't build it
+			VersionPath::Queue(_) => Ok((original, false)),
+		}
 	}
 
 	/// Roughly how long a cold build of `version` will take, for the long-build
@@ -590,8 +650,16 @@ impl<'de> Deserialize<'de> for DB {
 
 #[cfg(test)]
 mod test {
+	use media::test_env;
+
 	use super::*;
 	use crate::db::{meta::FileMeta, task::Task, VersionInfo};
+
+	// Every test in here can reach `MEDIA_FOLDER`/`CACHE_FOLDER`, directly or
+	// through one of `DB`'s path helpers. They default to paths relative to
+	// the cwd — the crate directory, under cargo — and the first deref in
+	// the process decides them for all the rest, so `test_env::init()` goes
+	// first in every one of them, reading or writing.
 
 	/// A media with real content-derived metadata (hash, size), like an upload would produce
 	fn test_media(id: u64, data: &Vec<u8>) -> Media {
@@ -604,6 +672,7 @@ mod test {
 
 	#[test]
 	fn ownership_and_delete() {
+		test_env::init();
 		let mut db = DB::default();
 		let data = vec![1u8, 2, 3];
 		let id = db
@@ -634,6 +703,7 @@ mod test {
 
 	#[test]
 	fn dedup_and_multi_owner() {
+		test_env::init();
 		let mut db = DB::default();
 		let data = vec![4u8, 5, 6];
 		let hash = FileMeta::from(&data).hash();
@@ -670,6 +740,7 @@ mod test {
 
 	#[test]
 	fn queue_merges_by_reference() {
+		test_env::init();
 		let mut db = DB::default();
 		let _ref = VersionReference::from((1u64.into(), VersionString::from("max=100x100")));
 
@@ -682,6 +753,7 @@ mod test {
 
 	#[test]
 	fn version_path_resolution() {
+		test_env::init();
 		let mut db = DB::default();
 		let data = vec![7u8, 8, 9];
 		let mut meta = FileMeta::from(&data);
@@ -753,6 +825,7 @@ mod test {
 
 	#[test]
 	fn default_version_path_marks_fallbacks() {
+		test_env::init();
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![10u8, 11, 12]);
 		meta._type = "image/png".into();
@@ -796,6 +869,7 @@ mod test {
 
 	#[test]
 	fn resolved_artifact_bumps_count() {
+		test_env::init();
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![14u8, 15]);
 		meta._type = "image/png".into();
@@ -843,8 +917,11 @@ mod test {
 			.count;
 		assert_eq!(count, 2, "every hit counts, eviction needs real usage data");
 
+		// Only the artifact this test made. The folder is `CACHE_FOLDER`,
+		// shared with every other test in the process — removing it when it
+		// happens to be empty pulls it out from under whoever is writing into
+		// it right now. `test_env::init` empties it once per run instead.
 		std::fs::remove_file(&path).ok();
-		std::fs::remove_dir(path.parent().unwrap()).ok();
 	}
 
 	/// Boot resolves every media's initial versions, so this path runs for
@@ -852,6 +929,7 @@ mod test {
 	/// a lock still held by the tick, media would deadlock on load.
 	#[test]
 	fn tick_resolves_built_artifacts() {
+		test_env::init();
 		let key = VersionString::from("max=2000_2&type=image/webp");
 		let _ref = VersionReference::from((4u64.into(), key));
 		let path = _ref.path_out();
@@ -871,12 +949,13 @@ mod test {
 		);
 		assert_eq!(db.tasks_len(), 0, "a built initial version isn't queued");
 
+		// Not the folder: see `resolved_artifact_bumps_count`
 		std::fs::remove_file(&path).ok();
-		std::fs::remove_dir(path.parent().unwrap()).ok();
 	}
 
 	#[test]
 	fn boot_heals_failures_and_bad_probes() {
+		test_env::init();
 		use crate::db::probe::Probe;
 
 		let mut media = Media {
@@ -941,6 +1020,7 @@ mod test {
 
 	#[test]
 	fn longest_criteria_wins_for_defaults() {
+		test_env::init();
 		let mut db = DB::default();
 		let mut add = |id: u64, mime: &str| {
 			let mut meta = FileMeta::from(&vec![id as u8]);
@@ -982,6 +1062,7 @@ mod test {
 	/// finished — which is worse than making them wait.
 	#[test]
 	fn policy_versions_are_exempt_from_the_transform_gate() {
+		test_env::init();
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![40u8]);
 		meta._type = "video/mp4".into();
@@ -1006,6 +1087,7 @@ mod test {
 
 	#[test]
 	fn versions_are_capped_and_the_least_used_is_evicted() {
+		test_env::init();
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![30u8]);
 		meta._type = "image/png".into();
@@ -1092,10 +1174,124 @@ mod test {
 
 	#[test]
 	fn task_from_priority_and_ref() {
+		test_env::init();
 		let _ref = VersionReference::from((1u64.into(), VersionString::from("max=100x100")));
 		let task = Task::from((3, _ref.clone()));
 		assert_eq!(task.priority, 3);
 		assert_eq!(task._ref, _ref);
 		assert!(task.callbacks.is_empty());
+	}
+
+	/// An image media owned by `alice`, unshared
+	fn png(db: &mut DB, id: u64) -> MediaId {
+		test_env::init();
+		let mut meta = FileMeta::from(&vec![id as u8, 20, 21]);
+		meta._type = "image/png".into();
+		db.add(
+			Media {
+				id: id.into(),
+				meta,
+				..Default::default()
+			},
+			"alice".into(),
+		)
+		.read()
+		.unwrap()
+		.id
+	}
+
+	#[test]
+	fn sharing_is_off_until_the_owner_says_so() {
+		test_env::init();
+		let mut db = DB::default();
+		let id = png(&mut db, 30);
+
+		assert!(!db.is_shared(id), "an id is not a credential");
+		assert!(!db.is_shared(999u64.into()), "nor is a made-up one");
+
+		db.get(id).unwrap().write().unwrap().shared = true;
+		assert!(db.is_shared(id));
+	}
+
+	/// The public tier's whole rule: originals + built artifacts, and the
+	/// planner is never touched.
+	#[test]
+	fn public_reads_never_schedule_a_conversion() {
+		test_env::init();
+		let mut db = DB::default();
+		let id = png(&mut db, 31);
+		let original = VersionReference::to_path_in(id);
+		// The upload's own pre-warm is already queued; what must not move is
+		// this number
+		let queued = db.tasks_len();
+
+		// An empty request whose default isn't built: the original, marked
+		// provisional — and *not* queued, where `default_version_path` would
+		// have queued it
+		assert_eq!(
+			db.public_version_path(id, &VersionString::default())
+				.unwrap(),
+			(original.clone(), false)
+		);
+		assert_eq!(db.tasks_len(), queued, "public traffic queues nothing");
+
+		// A specific version that isn't built: the original, same rule
+		let key = VersionString::from("type=image/webp");
+		assert_eq!(
+			db.public_version_path(id, &key).unwrap(),
+			(original.clone(), false)
+		);
+		assert_eq!(db.tasks_len(), queued);
+
+		// Once the artifact exists (the owner previewed it, or the upload
+		// pre-warmed it), the public gets the real thing
+		let _ref = VersionReference::from((id, key.clone()));
+		let path = _ref.path_out();
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"artifact").unwrap();
+		db.get(id)
+			.unwrap()
+			.write()
+			.unwrap()
+			.versions
+			.insert(key.clone(), <_>::default());
+
+		assert_eq!(
+			db.public_version_path(id, &key).unwrap(),
+			(path.clone(), true),
+			"an already-cached conversion is served, and is the final answer"
+		);
+		assert_eq!(db.tasks_len(), queued);
+
+		// `raw`-equivalent: the original itself is always servable
+		assert!(std::path::Path::new(&original).ends_with(id.to_quint()));
+
+		// An unknown media is a deterministic refusal, not a queued build
+		assert!(matches!(
+			db.public_version_path(999u64.into(), &key),
+			Err(DbError::NotFound)
+		));
+		assert_eq!(db.tasks_len(), queued);
+
+		std::fs::remove_file(&path).ok();
+	}
+
+	/// A version recorded as failed is an answer about the URL, and stays
+	/// one for the public — it must not fall back to handing out the
+	/// original for a request that can never mean the original.
+	#[test]
+	fn a_failed_version_still_refuses_for_public() {
+		test_env::init();
+		let mut db = DB::default();
+		let id = png(&mut db, 32);
+		let queued = db.tasks_len();
+		let key = VersionString::from("type=image/webp");
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.write().unwrap();
+			media.versions.entry(key.clone()).or_default().error = Some("boom".into());
+		}
+		assert!(db.public_version_path(id, &key).is_err());
+		assert_eq!(db.tasks_len(), queued);
 	}
 }

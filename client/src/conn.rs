@@ -7,6 +7,9 @@
 
 use std::{
 	collections::HashMap,
+	future::Future,
+	path::PathBuf,
+	pin::Pin,
 	sync::Arc,
 	time::{Duration, Instant},
 };
@@ -31,8 +34,9 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-	journal::{Journal, Outcome},
-	proto::{self, MessageType, SocketMessage},
+	journal::{Acked as JournalAcked, Entry, Journal, Outcome},
+	proto::{self, MessageType, Sealed, SocketMessage, SEALED},
+	upload::{self, Spool, Upload},
 };
 
 /// Mirrors `SocketDB.timeout_ms`
@@ -51,6 +55,15 @@ pub struct Config {
 	pub stream: String,
 	/// chunk speaks brotli-compressed binary replies; everyone else text
 	pub brotli: bool,
+	/// Is this the connection the journal belongs to?
+	///
+	/// The core holds one of those, and — since the app carries media's
+	/// stream as well as chunk's — possibly others that only carry reads.
+	/// A secondary connection skips the whoami probe and the seal poll:
+	/// both are questions about the *node*, already asked and answered on
+	/// the primary, and a service that doesn't recognize them would log an
+	/// error for a question nobody needed to ask twice.
+	pub primary: bool,
 }
 
 impl Config {
@@ -142,6 +155,14 @@ pub enum Command {
 		value: String,
 		base: Option<String>,
 	},
+	/// Queue a media upload: the bytes are spooled beside the journal and
+	/// the entry points at them. Answers with the resource it queued under,
+	/// so the caller can name what the grey check is counting.
+	Upload {
+		bytes: Vec<u8>,
+		mime: String,
+		reply: oneshot::Sender<Result<String, String>>,
+	},
 	/// A read. Answered with the node's value, or an error reason when
 	/// there's nobody to ask — the caller falls back to its cache.
 	Request {
@@ -167,6 +188,18 @@ impl Handle {
 			base: base.map(Into::into),
 		});
 	}
+	/// Queues an upload. Offline is not an error here either: the bytes go
+	/// to the spool and the entry to the journal, and the drain posts it
+	/// when there is somebody to post it to.
+	pub async fn upload(&self, bytes: Vec<u8>, mime: &str) -> Result<String, String> {
+		let (reply, rx) = oneshot::channel();
+		self.send(Command::Upload {
+			bytes,
+			mime: mime.into(),
+			reply,
+		});
+		rx.await.unwrap_or_else(|_| Err("Core stopped".into()))
+	}
 	pub async fn request(
 		&self,
 		resource: &str,
@@ -189,15 +222,83 @@ impl Handle {
 	}
 }
 
+/// What the node did with a spooled upload.
+///
+/// Deliberately not [`Outcome`]: a POST has no `base`, can't conflict and
+/// can't be re-minted, so three answers cover it.
+pub enum Posted {
+	/// The node holds the content. `duplicate` means this POST only told it
+	/// something it already had — which is exactly what an
+	/// ambiguous-failure retry looks like from the outside, and why media's
+	/// `by_hash` makes retrying safe rather than merely tolerable.
+	Landed {
+		/// The media id the content lives under, when the node named it
+		id: Option<String>,
+		duplicate: bool,
+		/// The snapshot sequence it will seal under, when the owner pools
+		seq: Option<u64>,
+	},
+	/// The node answered, and the answer won't change on a retry (over the
+	/// size limit, not allowed, unreadable). The entry stays queued and the
+	/// app is told: silently dropping somebody's photo is the one thing
+	/// this design exists to prevent.
+	Refused(String),
+	/// Nobody answered, or the answer was lost on the way back. The entry
+	/// stays queued and goes again on the next reconnect.
+	Unreachable(String),
+}
+
+/// Posts a spooled upload to the node.
+///
+/// A trait because the host owns the HTTP: the app hands the core an
+/// uploader built on the bridge's own transport (cookie, node resolution
+/// and all), and the headless core uses [`NodeUploader`].
+///
+/// `op` is the journal's op id, carried on the request so a retry is one
+/// request end to end wherever anybody is reading logs.
+pub trait Uploader: Send + Sync + 'static {
+	fn post(
+		&self,
+		token: Option<String>,
+		upload: Upload,
+		path: PathBuf,
+		op: String,
+	) -> Pin<Box<dyn Future<Output = Posted> + Send>>;
+}
+
+/// Everything the core needs to carry uploads: where the bytes live, and
+/// who posts them. A core without one journals no uploads and says so.
+pub struct Uploads {
+	pub spool: Spool,
+	pub uploader: Arc<dyn Uploader>,
+}
+
+impl Uploads {
+	pub fn new(spool: Spool, uploader: Arc<dyn Uploader>) -> Self {
+		Self { spool, uploader }
+	}
+}
+
 /// Starts the core against `cfg`, owning `journal` for the duration.
 pub fn spawn(
 	cfg: Config,
 	token: Option<String>,
 	journal: Journal,
 ) -> (Handle, mpsc::UnboundedReceiver<Event>) {
+	spawn_with(cfg, token, journal, None)
+}
+
+/// [`spawn`], plus the spool and uploader that make media uploads part of
+/// the same queue everything else is in.
+pub fn spawn_with(
+	cfg: Config,
+	token: Option<String>,
+	journal: Journal,
+	uploads: Option<Uploads>,
+) -> (Handle, mpsc::UnboundedReceiver<Event>) {
 	let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 	let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-	tokio::spawn(run(cfg, token, journal, cmd_rx, ev_tx));
+	tokio::spawn(run(cfg, token, journal, uploads, cmd_rx, ev_tx));
 	(Handle(cmd_tx), ev_rx)
 }
 
@@ -213,9 +314,13 @@ async fn run(
 	cfg: Config,
 	mut token: Option<String>,
 	mut journal: Journal,
+	uploads: Option<Uploads>,
 	mut cmd_rx: mpsc::UnboundedReceiver<Command>,
 	ev_tx: mpsc::UnboundedSender<Event>,
 ) {
+	// A kill between spooling a photo and journaling it leaves bytes with
+	// nothing pointing at them. Nobody will ever send those, so they go.
+	sweep(&journal, uploads.as_ref());
 	let mut backoff = BACKOFF_START;
 	loop {
 		ev_tx.send(Event::Status(Status::Connecting)).ok();
@@ -226,7 +331,16 @@ async fn run(
 			Ok(ws) => {
 				backoff = BACKOFF_START;
 				info!("Connected to {}{}", cfg.node, cfg.stream);
-				session(ws, &cfg, &mut journal, &mut token, &mut cmd_rx, &ev_tx).await
+				session(
+					ws,
+					&cfg,
+					&mut journal,
+					uploads.as_ref(),
+					&mut token,
+					&mut cmd_rx,
+					&ev_tx,
+				)
+				.await
 			},
 			Err(err) => {
 				ev_tx.send(Event::Status(Status::Offline(err.clone()))).ok();
@@ -253,7 +367,16 @@ async fn run(
 			);
 			// Offline is still open for business: writes keep landing in
 			// the journal while we wait
-			if !offline_wait(wait, &mut journal, &mut token, &mut cmd_rx, &ev_tx).await {
+			if !offline_wait(
+				wait,
+				&mut journal,
+				uploads.as_ref(),
+				&mut token,
+				&mut cmd_rx,
+				&ev_tx,
+			)
+			.await
+			{
 				break;
 			}
 		}
@@ -265,6 +388,7 @@ async fn run(
 async fn offline_wait(
 	wait: Duration,
 	journal: &mut Journal,
+	uploads: Option<&Uploads>,
 	token: &mut Option<String>,
 	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
 	ev_tx: &mpsc::UnboundedSender<Event>,
@@ -284,6 +408,11 @@ async fn offline_wait(
 				},
 				Some(Command::Write { resource, value, base }) => {
 					queue(journal, &resource, &value, base.as_deref(), ev_tx);
+				},
+				// The whole point: a photo picked in airplane mode is saved
+				// here, exactly as a note is
+				Some(Command::Upload { bytes, mime, reply }) => {
+					reply.send(queue_upload(journal, uploads, &bytes, &mime, ev_tx)).ok();
 				},
 				Some(Command::Request { reply, .. }) => {
 					reply.send(Err("Offline".into())).ok();
@@ -328,6 +457,77 @@ fn queue(
 	publish_pending(journal, ev_tx);
 }
 
+/// Spools the bytes, then journals a reference to them. Returns the
+/// resource the entry queued under, so the caller can name it.
+///
+/// Order matters: the file is on disk and fsync'd *before* anything
+/// points at it. The other order would leave an entry naming bytes that
+/// aren't there; this one leaves, at worst, bytes nobody names — and
+/// [`sweep`] takes those.
+fn queue_upload(
+	journal: &mut Journal,
+	uploads: Option<&Uploads>,
+	bytes: &[u8],
+	mime: &str,
+	ev_tx: &mpsc::UnboundedSender<Event>,
+) -> Result<String, String> {
+	let uploads = uploads.ok_or("This core doesn't carry uploads")?;
+	let upload = uploads
+		.spool
+		.add(bytes, mime)
+		.map_err(|err| format!("Couldn't save that upload: {err}"))?;
+	let value = serde_json::to_string(&upload).expect("an upload serializes");
+	let resource = upload.resource();
+	journal
+		.push(&resource, &value, None)
+		.map_err(|err| format!("Couldn't queue that upload: {err}"))?;
+	debug!(
+		"Queued {} bytes of {} as {resource}.",
+		upload.size, upload.mime
+	);
+	publish_pending(journal, ev_tx);
+	Ok(resource)
+}
+
+/// Keeps the spool to exactly the files the journal still refers to: the
+/// queue **and** the awaiting-durable tail. An entry that only moved
+/// along the tail hasn't finished leaving, so its bytes stay.
+fn sweep(journal: &Journal, uploads: Option<&Uploads>) {
+	if let Some(uploads) = uploads {
+		uploads
+			.spool
+			.sweep(journal.iter().chain(journal.awaiting()));
+	}
+}
+
+/// The next entry the **socket** should carry: the queue first, then
+/// whatever a crash left in the awaiting-durable tail. Uploads are not
+/// socket messages and are skipped here.
+fn next_wire(journal: &Journal) -> Option<Entry> {
+	journal
+		.iter()
+		.find(|e| !journal.is_sent(&e.op) && !upload::is_upload(&e.resource))
+		.or_else(|| {
+			journal
+				.next_redrain()
+				.filter(|e| !upload::is_upload(&e.resource))
+		})
+		.cloned()
+}
+
+/// The next entry the **HTTP** path should carry, same order.
+fn next_upload(journal: &Journal) -> Option<Entry> {
+	journal
+		.iter()
+		.find(|e| !journal.is_sent(&e.op) && upload::is_upload(&e.resource))
+		.or_else(|| {
+			journal
+				.next_redrain()
+				.filter(|e| upload::is_upload(&e.resource))
+		})
+		.cloned()
+}
+
 /// What we're waiting for a reply to
 enum Pending {
 	/// A drained journal entry
@@ -336,6 +536,9 @@ enum Pending {
 	Read(oneshot::Sender<Result<Option<String>, String>>),
 	/// The "who am I" probe below
 	Whoami,
+	/// The node's sealed sequence, asked for once on connect. After that
+	/// the node volunteers it on every seal.
+	SealedSeq,
 }
 
 /// The reply shape of a journaled write
@@ -344,12 +547,17 @@ struct OutcomeReply {
 	outcome: Outcome,
 	id: Option<String>,
 	conflict_id: Option<String>,
+	/// The snapshot sequence this write will seal under, when the owner
+	/// pools. Absent means there is nothing to wait for.
+	#[serde(default)]
+	seq: Option<u64>,
 }
 
 async fn session<S>(
 	ws: WebSocketStream<S>,
 	cfg: &Config,
 	journal: &mut Journal,
+	uploads: Option<&Uploads>,
 	token: &mut Option<String>,
 	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
 	ev_tx: &mpsc::UnboundedSender<Event>,
@@ -361,6 +569,11 @@ where
 	let mut next_id = 1usize;
 	let mut inflight: HashMap<usize, (Pending, Instant)> = HashMap::new();
 	let mut signed_out = false;
+	// An upload is a POST on its own task: a photo must never hold the
+	// socket — not while it uploads, and not while the node pings us.
+	// One at a time, so a camera roll can't open twenty connections.
+	let (up_tx, mut up_rx) = mpsc::unbounded_channel::<(String, String, Posted)>();
+	let mut uploading = false;
 
 	macro_rules! send {
 		($m:expr, $pending:expr) => {{
@@ -389,7 +602,8 @@ where
 	// A bad or expired cookie doesn't get rejected, it gets downgraded to
 	// `public` — so ask who we are before trusting the connection with a
 	// queue full of someone's notes.
-	if token.is_some()
+	if cfg.primary
+		&& token.is_some()
 		&& !send!(
 			SocketMessage {
 				resource: "user".into(),
@@ -407,13 +621,53 @@ where
 		ev_tx.send(Event::Status(Status::Online)).ok();
 	}
 
+	// How far the node has sealed. Pollable on connect (it broadcasts the
+	// same value on every seal after that), and the answer is what retires
+	// whatever the awaiting-durable tail is holding from a previous run.
+	if cfg.primary
+		&& !signed_out
+		&& !send!(
+			SocketMessage {
+				resource: SEALED.into(),
+				..Default::default()
+			},
+			Pending::SealedSeq
+		) {
+		return Exit::Reconnect { now: false };
+	}
+
 	publish_pending(journal, ev_tx);
 	// The journal drains on (re)connect before anything else
 	let mut draining = !signed_out;
 
 	loop {
 		if draining {
-			match journal.next_unsent().cloned() {
+			// Uploads leave over HTTP, not over this socket, so they drain
+			// beside it rather than in front of it: a photo on a slow link
+			// must not hold up a note typed on the train.
+			if !uploading {
+				if let Some(entry) = next_upload(journal) {
+					journal.mark_sent(&entry.op);
+					uploading = true;
+					if let Err(reason) = start_upload(&entry, uploads, token.as_deref(), &up_tx) {
+						uploading = false;
+						warn!("Couldn't post {}: {reason}", entry.resource);
+						ev_tx
+							.send(Event::Refused {
+								op: entry.op.clone(),
+								resource: entry.resource.clone(),
+								reason,
+							})
+							.ok();
+					}
+					continue;
+				}
+			}
+			// The queue first, then whatever a crash left in the
+			// awaiting-durable tail. Re-sending the latter is harmless by
+			// construction: the owner's op-id dedupe answers `duplicate` and
+			// tells us the sequence it recorded, which is the thing we lost.
+			match next_wire(journal) {
 				Some(entry) => {
 					let sent = send!(
 						SocketMessage {
@@ -439,68 +693,184 @@ where
 		}
 
 		tokio::select! {
-			m = rx.next() => {
-				let Some(m) = m else {
-					info!("Node closed the connection.");
-					return Exit::Reconnect { now: false };
-				};
-				let m = match m {
-					Ok(Message::Text(t)) => proto::from_text(&t),
-					Ok(Message::Binary(b)) => proto::from_brotli(&b),
-					// tungstenite answers pings for us
-					Ok(_) => None,
-					Err(err) => {
-						info!("Received {err} from the node.");
+				m = rx.next() => {
+					let Some(m) = m else {
+						info!("Node closed the connection.");
 						return Exit::Reconnect { now: false };
+					};
+					let m = match m {
+						Ok(Message::Text(t)) => proto::from_text(&t),
+						Ok(Message::Binary(b)) => proto::from_brotli(&b),
+						// tungstenite answers pings for us
+						Ok(_) => None,
+						Err(err) => {
+							info!("Received {err} from the node.");
+							return Exit::Reconnect { now: false };
+						},
+					};
+					if let Some(m) = m {
+						if let Some(exit) = on_message(m, journal, &mut inflight, &mut signed_out, ev_tx) {
+							return exit;
+						}
+					}
+				}
+				c = cmd_rx.recv() => match c {
+					None | Some(Command::Shutdown) => return Exit::Shutdown,
+					Some(Command::SetToken(v)) => {
+						*token = v;
+						// The cookie rides the handshake, so a new one means a
+						// new connection
+						return Exit::Reconnect { now: true };
 					},
-				};
-				if let Some(m) = m {
-					if let Some(exit) = on_message(m, journal, &mut inflight, &mut signed_out, ev_tx) {
-						return exit;
+					Some(Command::Write { resource, value, base }) => {
+						queue(journal, &resource, &value, base.as_deref(), ev_tx);
+						draining = !signed_out;
+					},
+					Some(Command::Upload { bytes, mime, reply }) => {
+						let queued = queue_upload(journal, uploads, &bytes, &mime, ev_tx);
+						draining = queued.is_ok() && !signed_out;
+						reply.send(queued).ok();
+					},
+					Some(Command::Request { resource, value, reply }) => {
+						if signed_out {
+							reply.send(Err("Signed out".into())).ok();
+						} else if !send!(
+							SocketMessage { resource, value, ..Default::default() },
+							Pending::Read(reply)
+						) {
+							return Exit::Reconnect { now: false };
+						}
+					},
+				},
+				// Nothing may latch: time out stale replies, and keep the
+				// proxy connection alive between them
+				_ = time::sleep(Duration::from_secs(20)) => {
+					let stale: Vec<usize> = inflight
+						.iter()
+						.filter(|(_, (_, at))| at.elapsed() > REPLY_TIMEOUT)
+						.map(|(id, _)| *id)
+						.collect();
+					for id in stale {
+						if let Some((pending, _)) = inflight.remove(&id) {
+							timed_out(pending);
+						}
 					}
-				}
-			}
-			c = cmd_rx.recv() => match c {
-				None | Some(Command::Shutdown) => return Exit::Shutdown,
-				Some(Command::SetToken(v)) => {
-					*token = v;
-					// The cookie rides the handshake, so a new one means a
-					// new connection
-					return Exit::Reconnect { now: true };
-				},
-				Some(Command::Write { resource, value, base }) => {
-					queue(journal, &resource, &value, base.as_deref(), ev_tx);
-					draining = !signed_out;
-				},
-				Some(Command::Request { resource, value, reply }) => {
-					if signed_out {
-						reply.send(Err("Signed out".into())).ok();
-					} else if !send!(
-						SocketMessage { resource, value, ..Default::default() },
-						Pending::Read(reply)
-					) {
+					if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
 						return Exit::Reconnect { now: false };
 					}
-				},
-			},
-			// Nothing may latch: time out stale replies, and keep the
-			// proxy connection alive between them
-			_ = time::sleep(Duration::from_secs(20)) => {
-				let stale: Vec<usize> = inflight
-					.iter()
-					.filter(|(_, (_, at))| at.elapsed() > REPLY_TIMEOUT)
-					.map(|(id, _)| *id)
-					.collect();
-				for id in stale {
-					if let Some((pending, _)) = inflight.remove(&id) {
-						timed_out(pending);
-					}
-				}
-				if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
-					return Exit::Reconnect { now: false };
-				}
+			}
+			Some((op, resource, posted)) = up_rx.recv() => {
+				uploading = false;
+				on_posted(op, resource, posted, journal, uploads, ev_tx);
+				// The next photo (and anything the socket skipped meanwhile)
+				draining = !signed_out;
 			}
 		}
+	}
+}
+
+/// Hands a spooled upload to the uploader, on a task of its own.
+///
+/// `Err` is a reason the entry can't be posted at all — no uploader, an
+/// unreadable entry, bytes that are gone — and the caller says so out
+/// loud rather than retrying it forever.
+fn start_upload(
+	entry: &Entry,
+	uploads: Option<&Uploads>,
+	token: Option<&str>,
+	up_tx: &mpsc::UnboundedSender<(String, String, Posted)>,
+) -> Result<(), String> {
+	let uploads = uploads.ok_or("this core doesn't carry uploads")?;
+	let upload = Upload::of(entry).ok_or("the journal entry isn't a readable upload")?;
+	let path = uploads.spool.path(&upload);
+	if !path.exists() {
+		return Err(format!("the spooled file '{}' is gone", path.display()));
+	}
+	// Read before we write it: this is what tells the *next* attempt that
+	// the answer to the last one was lost rather than never asked for.
+	let retry = uploads.spool.attempted(&upload);
+	uploads
+		.spool
+		.attempt(&upload)
+		.map_err(|err| format!("couldn't record the attempt: {err}"))?;
+
+	let uploader = uploads.uploader.clone();
+	let token = token.map(str::to_owned);
+	let op = entry.op.clone();
+	let resource = entry.resource.clone();
+	let up_tx = up_tx.clone();
+	debug!("Posting {resource} ({} bytes, retry={retry}).", upload.size);
+	tokio::spawn(async move {
+		let posted = uploader.post(token, upload, path, op.clone()).await;
+		// media answers a deduped POST exactly as it answers a stored one,
+		// so what makes this a *duplicate* is our own record of having
+		// asked before — the node can't tell us something it doesn't know.
+		let posted = match posted {
+			Posted::Landed { id, duplicate, seq } => Posted::Landed {
+				id,
+				duplicate: duplicate || retry,
+				seq,
+			},
+			other => other,
+		};
+		up_tx.send((op, resource, posted)).ok();
+	});
+	Ok(())
+}
+
+/// What the node said about a posted upload.
+fn on_posted(
+	op: String,
+	resource: String,
+	posted: Posted,
+	journal: &mut Journal,
+	uploads: Option<&Uploads>,
+	ev_tx: &mpsc::UnboundedSender<Event>,
+) {
+	match posted {
+		Posted::Landed { id, duplicate, seq } => {
+			let outcome = if duplicate {
+				Outcome::Duplicate
+			} else {
+				Outcome::Created
+			};
+			let acked = match journal.ack(&op, outcome, seq) {
+				Ok(v) => v,
+				Err(err) => {
+					error!("Couldn't clear upload {op} from the journal: {err}");
+					JournalAcked::Unknown
+				},
+			};
+			info!("{resource} is home as {id:?} ({outcome:?}).");
+			if acked.left_the_queue() {
+				ev_tx
+					.send(Event::Acked {
+						op,
+						outcome,
+						id,
+						conflict_id: None,
+					})
+					.ok();
+				publish_pending(journal, ev_tx);
+			}
+			// Only now, and only for what has finished leaving
+			sweep(journal, uploads);
+		},
+		Posted::Refused(reason) => {
+			warn!("The node refused {resource}: {reason}. It stays queued.");
+			ev_tx
+				.send(Event::Refused {
+					op,
+					resource,
+					reason,
+				})
+				.ok();
+		},
+		// Marked sent, so the drain moves on; the reconnect un-marks it and
+		// the op goes again. `by_hash` is what makes that free.
+		Posted::Unreachable(reason) => {
+			info!("{resource} didn't get through ({reason}); it stays queued.");
+		},
 	}
 }
 
@@ -516,6 +886,7 @@ fn timed_out(pending: Pending) {
 			warn!("No reply for op {op} on {resource}; it stays queued.");
 		},
 		Pending::Whoami => warn!("The node didn't say who we are."),
+		Pending::SealedSeq => warn!("The node didn't say how far it has sealed."),
 	}
 }
 
@@ -528,6 +899,14 @@ fn on_message(
 	ev_tx: &mpsc::UnboundedSender<Event>,
 ) -> Option<Exit> {
 	let Some((pending, _)) = m.id.and_then(|id| inflight.remove(&id)) else {
+		// The node sealed. Whatever the tail was waiting on at or below
+		// that sequence is durable; the app hears it as a plain message, so
+		// a widget can say "sealed n s ago" without a protocol of its own.
+		if m.resource == SEALED {
+			if let Some(v) = m.value.as_deref() {
+				on_sealed(v, journal, ev_tx);
+			}
+		}
 		// A broadcast, or a reply nobody's holding: the app decides
 		ev_tx.send(Event::Message(m)).ok();
 		return None;
@@ -543,6 +922,20 @@ fn on_message(
 				} else {
 					Ok(Some(value))
 				})
+				.ok();
+		},
+		Pending::SealedSeq => {
+			if !failed {
+				on_sealed(&value, journal, ev_tx);
+			}
+			// The app sees this one too, so it starts with a value rather
+			// than waiting for the next seal
+			ev_tx
+				.send(Event::Message(SocketMessage {
+					resource: SEALED.into(),
+					value: Some(value),
+					..Default::default()
+				}))
 				.ok();
 		},
 		Pending::Whoami => {
@@ -579,28 +972,56 @@ fn on_message(
 				outcome,
 				id,
 				conflict_id,
+				seq,
 			}) = serde_json::from_str::<OutcomeReply>(&value)
 			else {
 				warn!("Couldn't read the outcome of op {op}: '{value}'");
 				return None;
 			};
-			// Every outcome clears: a conflict copy *is* the write
-			// landing, as a copy
-			if let Err(err) = journal.ack(&op, outcome) {
-				error!("Couldn't clear op {op} from the journal: {err}");
+			// Every outcome leaves the queue — a conflict copy *is* the
+			// write landing, as a copy. With a sequence it waits in the
+			// awaiting-durable tail for the seal that covers it; the grey
+			// check fills either way.
+			let acked = match journal.ack(&op, outcome, seq) {
+				Ok(v) => v,
+				Err(err) => {
+					error!("Couldn't clear op {op} from the journal: {err}");
+					JournalAcked::Unknown
+				},
+			};
+			// A re-drained tail entry is not news: the app was told when it
+			// first landed, before the crash
+			if acked.left_the_queue() {
+				ev_tx
+					.send(Event::Acked {
+						op,
+						outcome,
+						id,
+						conflict_id,
+					})
+					.ok();
+				publish_pending(journal, ev_tx);
 			}
-			ev_tx
-				.send(Event::Acked {
-					op,
-					outcome,
-					id,
-					conflict_id,
-				})
-				.ok();
-			publish_pending(journal, ev_tx);
 		},
 	}
 	None
+}
+
+/// The node's sealed sequence, however it arrived: retire whatever it
+/// covers. A value we can't read is a node we don't understand, not a
+/// reason to drop anybody's tail.
+fn on_sealed(value: &str, journal: &mut Journal, ev_tx: &mpsc::UnboundedSender<Event>) {
+	let Ok(Some(sealed)) = serde_json::from_str::<Option<Sealed>>(value) else {
+		return;
+	};
+	match journal.sealed(sealed.seq) {
+		Ok(0) => {},
+		Ok(gone) => {
+			debug!("Seal {} made {gone} acked write(s) durable.", sealed.seq);
+			publish_pending(journal, ev_tx);
+		},
+		Err(err) => error!("Couldn't retire the awaiting-durable tail: {err}"),
+	}
 }
 
 /// Re-queues a create under a freshly minted id
@@ -617,9 +1038,11 @@ fn remint(
 		warn!("'{resource}' has no id to re-mint.");
 		return;
 	};
+	// `Dropped` carries no sequence on purpose: this op never landed, so
+	// no seal will ever cover it
 	if let Err(err) = journal
 		.push(&to, &entry.value, None)
-		.and_then(|_| journal.ack(op, Outcome::Dropped).map(|_| ()))
+		.and_then(|_| journal.ack(op, Outcome::Dropped, None).map(|_| ()))
 	{
 		error!("Couldn't re-mint {resource}: {err}");
 		return;
@@ -826,15 +1249,168 @@ fn auth_cookie(head: &str) -> Option<String> {
 		.find(|v| !v.is_empty())
 }
 
+/// Where media takes an upload on a monolithic node
+pub const MEDIA_POST: &str = "/media/media";
+
+/// Posts spooled uploads to the node over the same hand-rolled HTTP
+/// [`login`] uses, and for the same reason: one TLS stack for the whole
+/// core, and no HTTP client in a crate that has to build for a phone.
+///
+/// The app does **not** use this — it already owns the bridge's transport
+/// (cookie capture, node resolution, its own timeouts) and hands the core
+/// an [`Uploader`] built on that. This exists so the headless core is
+/// whole, which is what `test_e2e` drives.
+pub struct NodeUploader {
+	cfg: Config,
+	/// The upload endpoint, e.g. [`MEDIA_POST`]
+	path: String,
+}
+
+impl NodeUploader {
+	pub fn new(cfg: Config, path: impl Into<String>) -> Self {
+		Self {
+			cfg,
+			path: path.into(),
+		}
+	}
+}
+
+impl Uploader for NodeUploader {
+	fn post(
+		&self,
+		token: Option<String>,
+		upload: Upload,
+		path: PathBuf,
+		op: String,
+	) -> Pin<Box<dyn Future<Output = Posted> + Send>> {
+		let cfg = self.cfg.clone();
+		let endpoint = self.path.clone();
+		Box::pin(async move {
+			let bytes = match std::fs::read(&path) {
+				Ok(v) => v,
+				Err(err) => {
+					return Posted::Refused(format!("Couldn't read the spooled file: {err}"))
+				},
+			};
+			match post_bytes(&cfg, &endpoint, token.as_deref(), &upload.mime, &op, bytes).await
+			{
+				Ok((status, body)) => Posted::from_http(status, &body),
+				Err(reason) => Posted::Unreachable(reason),
+			}
+		})
+	}
+}
+
+/// One POST, hand-rolled the way [`login`] is. `Err` means the request
+/// never completed — which includes the ambiguous case, an answer lost on
+/// the way back.
+async fn post_bytes(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+	mime: &str,
+	op: &str,
+	bytes: Vec<u8>,
+) -> Result<(u16, String), String> {
+	let (_, host, port) = cfg.address()?;
+	let mut stream = open(cfg).await?;
+	let mime = if mime.is_empty() {
+		"application/octet-stream"
+	} else {
+		mime
+	};
+	// `x-talebox-op` carries the journal's op id, so a retry is one request
+	// end to end in the node's log. media dedups on content, not on this.
+	let mut head = format!(
+		"POST {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {mime}\r\n\
+		 content-length: {}\r\nx-talebox-op: {op}\r\nconnection: close\r\n",
+		bytes.len()
+	);
+	if let Some(token) = token {
+		head.push_str(&format!("cookie: auth={token}\r\n"));
+	}
+	head.push_str("\r\n");
+	stream
+		.write_all(head.as_bytes())
+		.await
+		.map_err(|err| format!("Couldn't ask {host} to take the upload: {err}"))?;
+	stream
+		.write_all(&bytes)
+		.await
+		.map_err(|err| format!("The upload to {host} stopped partway: {err}"))?;
+	stream.flush().await.ok();
+
+	// `connection: close` means read to EOF, as login does
+	let mut raw = Vec::new();
+	stream
+		.read_to_end(&mut raw)
+		.await
+		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	let text = String::from_utf8_lossy(&raw);
+	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+	let status = head
+		.lines()
+		.next()
+		.and_then(|l| l.split_whitespace().nth(1))
+		.and_then(|c| c.parse::<u16>().ok())
+		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	Ok((status, body.to_owned()))
+}
+
+impl Posted {
+	/// What an upload's HTTP answer means for the entry that produced it.
+	///
+	/// The split that matters is "retry" vs "don't": anything the node
+	/// could answer differently later leaves the photo queued, because a
+	/// queued photo is visible and a dropped one is not. Shared by both
+	/// uploaders — the node's answer means the same thing whichever HTTP
+	/// client carried it.
+	pub fn from_http(status: u16, body: &str) -> Self {
+		if (200..300).contains(&status) {
+			return Self::Landed {
+				id: media_id(body),
+				// media answers a `by_hash` hit exactly as it answers a store;
+				// `start_upload` is what knows this was a second attempt
+				duplicate: false,
+				seq: None,
+			};
+		}
+		let reason = body.trim();
+		let reason = if reason.is_empty() {
+			format!("the node answered {status}")
+		} else {
+			format!("{status}: {reason}")
+		};
+		// 401/408/429 and every 5xx are "ask again later"; a stale token is
+		// a login away, not a lost photo
+		if status >= 500 || matches!(status, 401 | 408 | 429) {
+			Self::Unreachable(reason)
+		} else {
+			Self::Refused(reason)
+		}
+	}
+}
+
+/// The `id` out of the `Media` json media answers an upload with
+fn media_id(body: &str) -> Option<String> {
+	serde_json::from_str::<serde_json::Value>(body)
+		.ok()?
+		.get("id")?
+		.as_str()
+		.map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::test_env::TmpDir;
 
 	fn cfg(node: &str) -> Config {
 		Config {
 			node: node.into(),
 			stream: "/chunk/stream".into(),
 			brotli: true,
+			primary: true,
 		}
 	}
 
@@ -885,15 +1461,322 @@ mod tests {
 
 	#[test]
 	fn an_outcome_reply_parses() {
-		let r: OutcomeReply =
-			serde_json::from_str(r#"{"outcome":"conflict","id":"a","conflict_id":"b"}"#)
-				.unwrap();
+		let r: OutcomeReply = serde_json::from_str(
+			r#"{"outcome":"conflict","id":"a","conflict_id":"b","seq":4}"#,
+		)
+		.unwrap();
 		assert_eq!(r.outcome, Outcome::Conflict);
 		assert_eq!(r.conflict_id.as_deref(), Some("b"));
-		// The other three carry no copy
+		assert_eq!(r.seq, Some(4));
+		// The other three carry no copy, and a node that doesn't seal (or
+		// predates the field) sends no sequence
 		let r: OutcomeReply =
 			serde_json::from_str(r#"{"outcome":"applied","id":"a"}"#).unwrap();
 		assert_eq!(r.outcome, Outcome::Applied);
 		assert_eq!(r.conflict_id, None);
+		assert_eq!(r.seq, None);
+	}
+
+	/// A node that stores content once and recognizes it forever after —
+	/// media's `by_hash`, in a struct — and that can be told to lose the
+	/// answer to a POST it has already applied. That lost answer is the
+	/// ambiguous failure acceptance item 8 is about.
+	#[derive(Default)]
+	struct FakeMedia {
+		/// Every POST it received, in order: (op, bytes)
+		posts: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+		/// What it holds: content -> media id
+		stored: std::sync::Mutex<std::collections::HashMap<Vec<u8>, String>>,
+		/// How many more answers to drop on the way back
+		lose: std::sync::Mutex<usize>,
+	}
+
+	impl FakeMedia {
+		fn photos(&self) -> usize { self.stored.lock().unwrap().len() }
+		fn ops(&self) -> Vec<String> {
+			self
+				.posts
+				.lock()
+				.unwrap()
+				.iter()
+				.map(|(op, _)| op.clone())
+				.collect()
+		}
+	}
+
+	impl Uploader for Arc<FakeMedia> {
+		fn post(
+			&self,
+			_token: Option<String>,
+			_upload: Upload,
+			path: PathBuf,
+			op: String,
+		) -> Pin<Box<dyn Future<Output = Posted> + Send>> {
+			let me = self.clone();
+			Box::pin(async move {
+				let bytes = std::fs::read(&path).expect("the spooled file");
+				me.posts.lock().unwrap().push((op, bytes.clone()));
+				let mut stored = me.stored.lock().unwrap();
+				let duplicate = stored.contains_key(&bytes);
+				let id = stored
+					.entry(bytes)
+					.or_insert_with(|| format!("babab_{}", proto::mint_op()))
+					.clone();
+				drop(stored);
+				// Applied either way; only the answer is lost
+				let mut lose = me.lose.lock().unwrap();
+				if *lose > 0 {
+					*lose -= 1;
+					return Posted::Unreachable("the answer never came back".into());
+				}
+				Posted::Landed {
+					id: Some(id),
+					duplicate,
+					seq: None,
+				}
+			})
+		}
+	}
+
+	fn upload_dir(test: &str) -> TmpDir { TmpDir::new("client_conn_upload", test) }
+
+	fn uploads_at(dir: &std::path::Path, node: &Arc<FakeMedia>) -> Uploads {
+		Uploads::new(
+			Spool::open(dir.join("spool")).unwrap(),
+			Arc::new(node.clone()),
+		)
+	}
+
+	#[test]
+	fn an_upload_is_the_only_entry_the_socket_skips() {
+		let dir = upload_dir("routing");
+		let node = Arc::new(FakeMedia::default());
+		let uploads = uploads_at(&dir, &node);
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		let (tx, _rx) = mpsc::unbounded_channel();
+
+		let note = j.push("chunks/a/value", "1", None).unwrap();
+		let photo =
+			queue_upload(&mut j, Some(&uploads), b"jpeg bytes", "image/jpeg", &tx).unwrap();
+		assert!(photo.starts_with(upload::PREFIX));
+
+		// Both are pending — one queue, one count, the same grey check
+		assert_eq!(j.pending_count(), 2);
+		assert_eq!(j.pending_resources(), vec![
+			"chunks/a/value".to_string(),
+			photo.clone()
+		]);
+
+		// …and each leaves by its own door
+		assert_eq!(next_wire(&j).unwrap().op, note);
+		assert_eq!(next_upload(&j).unwrap().resource, photo);
+		j.mark_sent(&note);
+		assert_eq!(next_wire(&j), None, "nothing else belongs on the socket");
+	}
+
+	#[tokio::test]
+	async fn a_photo_drains_over_http_and_its_bytes_leave_with_the_entry() {
+		let dir = upload_dir("drain");
+		let node = Arc::new(FakeMedia::default());
+		let uploads = uploads_at(&dir, &node);
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+		let (up_tx, mut up_rx) = mpsc::unbounded_channel();
+
+		let photo =
+			queue_upload(&mut j, Some(&uploads), b"a photo", "image/jpeg", &ev_tx).unwrap();
+		let entry = next_upload(&j).unwrap();
+		let spooled = uploads.spool.path(&Upload::of(&entry).unwrap());
+		assert!(
+			spooled.exists(),
+			"the bytes are on disk, not in the journal"
+		);
+
+		j.mark_sent(&entry.op);
+		start_upload(&entry, Some(&uploads), Some("tok"), &up_tx).unwrap();
+		let (op, resource, posted) = up_rx.recv().await.unwrap();
+		assert_eq!(
+			(op.as_str(), resource.as_str()),
+			(entry.op.as_str(), photo.as_str())
+		);
+		on_posted(op, resource, posted, &mut j, Some(&uploads), &ev_tx);
+
+		// It landed once, under the journal's op id, and left the queue
+		assert_eq!(node.photos(), 1);
+		assert_eq!(node.ops(), vec![entry.op.clone()]);
+		assert!(j.is_empty() && j.awaiting_count() == 0);
+		assert!(!spooled.exists(), "and its bytes went with it");
+
+		let acked = std::iter::from_fn(|| ev_rx.try_recv().ok())
+			.find(|e| matches!(e, Event::Acked { .. }))
+			.expect("an ack");
+		assert!(matches!(acked, Event::Acked {
+			outcome: Outcome::Created,
+			id: Some(_),
+			..
+		}));
+	}
+
+	#[tokio::test]
+	async fn an_ambiguous_failure_retries_and_leaves_one_photo() {
+		// Acceptance item 8's second half: the request went out, the answer
+		// was lost, the phone died. The retry must not make a second photo.
+		let dir = upload_dir("ambiguous");
+		let node = Arc::new(FakeMedia::default());
+		*node.lose.lock().unwrap() = 1;
+		let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+		let (up_tx, mut up_rx) = mpsc::unbounded_channel();
+
+		let (op, spooled) = {
+			let uploads = uploads_at(&dir, &node);
+			let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+			queue_upload(&mut j, Some(&uploads), b"a photo", "image/jpeg", &ev_tx).unwrap();
+			let entry = next_upload(&j).unwrap();
+			j.mark_sent(&entry.op);
+			start_upload(&entry, Some(&uploads), None, &up_tx).unwrap();
+			let (op, resource, posted) = up_rx.recv().await.unwrap();
+			assert!(
+				matches!(posted, Posted::Unreachable(_)),
+				"the answer was lost"
+			);
+			on_posted(op, resource, posted, &mut j, Some(&uploads), &ev_tx);
+			// The node applied it; we have no way of knowing that
+			assert_eq!(node.photos(), 1);
+			assert_eq!(j.pending_count(), 1, "so it stays queued, and stays grey");
+			let spooled = uploads.spool.path(&Upload::of(&entry).unwrap());
+			assert!(spooled.exists(), "the bytes are still needed");
+			(entry.op, spooled)
+		};
+
+		// kill -9, then a restart: the journal and the spool are real files
+		let uploads = uploads_at(&dir, &node);
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		let entry = next_upload(&j).expect("the photo re-drains from disk");
+		assert_eq!(entry.op, op, "under the same op id");
+
+		j.mark_sent(&entry.op);
+		start_upload(&entry, Some(&uploads), None, &up_tx).unwrap();
+		let (op, resource, posted) = up_rx.recv().await.unwrap();
+		on_posted(op, resource, posted, &mut j, Some(&uploads), &ev_tx);
+
+		// Two POSTs, one photo: `by_hash` is what makes the retry free
+		assert_eq!(node.ops(), vec![entry.op.clone(), entry.op.clone()]);
+		assert_eq!(node.photos(), 1, "no duplicate");
+		assert!(j.is_empty(), "and the queue is finally empty");
+		assert!(!spooled.exists(), "the spool follows the entry out");
+
+		// And the app is told the honest thing: this one was a duplicate
+		let acked = std::iter::from_fn(|| ev_rx.try_recv().ok())
+			.filter_map(|e| match e {
+				Event::Acked { outcome, .. } => Some(outcome),
+				_ => None,
+			})
+			.collect::<Vec<_>>();
+		assert_eq!(
+			acked,
+			vec![Outcome::Duplicate],
+			"acked once, as a duplicate"
+		);
+	}
+
+	#[tokio::test]
+	async fn the_bytes_outlive_the_ack_when_a_seal_is_still_owed() {
+		// A node that pools acks under a sequence, so the entry leaves the
+		// queue for the awaiting-durable tail. It hasn't finished leaving,
+		// so neither have its bytes.
+		let dir = upload_dir("sealed");
+		let node = Arc::new(FakeMedia::default());
+		let uploads = uploads_at(&dir, &node);
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+
+		queue_upload(&mut j, Some(&uploads), b"a photo", "image/jpeg", &ev_tx).unwrap();
+		let entry = next_upload(&j).unwrap();
+		let spooled = uploads.spool.path(&Upload::of(&entry).unwrap());
+		j.mark_sent(&entry.op);
+		on_posted(
+			entry.op.clone(),
+			entry.resource.clone(),
+			Posted::Landed {
+				id: Some("babab_dabab".into()),
+				duplicate: false,
+				seq: Some(9),
+			},
+			&mut j,
+			Some(&uploads),
+			&ev_tx,
+		);
+		assert!(j.is_empty(), "the grey check filled at ack, as always");
+		assert_eq!(j.awaiting_count(), 1);
+		assert!(spooled.exists(), "but the tail could still re-drain it");
+
+		// The seal that covers it is what finally frees the bytes
+		j.sealed(9).unwrap();
+		sweep(&j, Some(&uploads));
+		assert!(!spooled.exists());
+	}
+
+	#[test]
+	fn an_upload_with_no_uploader_is_refused_out_loud() {
+		let dir = upload_dir("refused");
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		let (tx, _rx) = mpsc::unbounded_channel();
+		assert!(queue_upload(&mut j, None, b"x", "image/png", &tx).is_err());
+		assert!(j.is_empty(), "nothing queued that nobody could ever send");
+
+		// And an entry whose bytes went missing says so rather than looping
+		let node = Arc::new(FakeMedia::default());
+		let uploads = uploads_at(&dir, &node);
+		queue_upload(&mut j, Some(&uploads), b"x", "image/png", &tx).unwrap();
+		let entry = next_upload(&j).unwrap();
+		std::fs::remove_file(uploads.spool.path(&Upload::of(&entry).unwrap())).unwrap();
+		let (up_tx, _up_rx) = mpsc::unbounded_channel();
+		let err = start_upload(&entry, Some(&uploads), None, &up_tx).unwrap_err();
+		assert!(err.contains("is gone"), "{err}");
+	}
+
+	#[test]
+	fn an_uploads_http_answer_decides_whether_it_waits() {
+		// Anything the node could answer differently later leaves the photo
+		// queued: a queued photo is visible, a dropped one is not
+		assert!(matches!(
+			Posted::from_http(200, r#"{"id":"babab_dabab","name":""}"#),
+			Posted::Landed { id: Some(id), duplicate: false, seq: None } if id == "babab_dabab"
+		));
+		// A 200 we can't read still landed; we just can't name where
+		assert!(matches!(
+			Posted::from_http(200, "not json"),
+			Posted::Landed { id: None, .. }
+		));
+		for status in [401, 408, 429, 500, 502] {
+			assert!(
+				matches!(Posted::from_http(status, ""), Posted::Unreachable(_)),
+				"{status} is worth asking again"
+			);
+		}
+		assert!(matches!(
+			Posted::from_http(413, "Body > 100 MB"),
+			Posted::Refused(r) if r.contains("100 MB")
+		));
+		assert!(matches!(Posted::from_http(403, ""), Posted::Refused(_)));
+	}
+
+	#[test]
+	fn a_seal_retires_the_tail_it_covers() {
+		let dir = TmpDir::new("client_conn", "seal");
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		let op = j.push("chunks/a/value", "1", None).unwrap();
+		j.ack(&op, Outcome::Created, Some(3)).unwrap();
+		assert_eq!(j.awaiting_count(), 1);
+
+		let (tx, _rx) = mpsc::unbounded_channel();
+		// Whatever the node says it can't seal, the tail keeps waiting
+		on_sealed("null", &mut j, &tx);
+		on_sealed("not json", &mut j, &tx);
+		on_sealed(r#"{"seq":2,"secs":10}"#, &mut j, &tx);
+		assert_eq!(j.awaiting_count(), 1);
+		// And the seal that covers it clears it
+		on_sealed(r#"{"seq":3,"secs":11}"#, &mut j, &tx);
+		assert_eq!(j.awaiting_count(), 0);
 	}
 }

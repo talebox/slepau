@@ -206,6 +206,7 @@ pub async fn chunks_put(
 	let users = db_chunk.access_users();
 	let id = db_chunk.chunk().id;
 	let users_to_notify = db.write().unwrap().set_chunk(db_chunk, &user_claims.user)?;
+	crate::serve::conf().notify_saved();
 
 	// Notifies users for which access has changed
 	// They should request an update of their active view that uses chunks
@@ -248,6 +249,7 @@ pub async fn chunks_del(
 		.write()
 		.unwrap()
 		.del_chunk(input.to_owned(), &user_claims.user)?;
+	crate::serve::conf().notify_saved();
 
 	input.into_iter().for_each(|id| {
 		log_ip_user_id("chunk_del", ip.0, &user_claims.user, id.inner().into());
@@ -258,4 +260,138 @@ pub async fn chunks_del(
 		.unwrap();
 
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use axum::response::IntoResponse;
+
+	use super::*;
+	use crate::db::dbchunk::DBChunk;
+
+	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	/// A DB with one chunk shared with `public` and one that isn't.
+	fn test_setup() -> (LockedAtomic<DB>, ChunkId, ChunkId) {
+		// Keep test vreji logging out of the dev database
+		crate::test_env::log_db();
+
+		let shared: DBChunk = "# Public\nHello world\nshare: public r".into();
+		let id_shared = shared.chunk().id;
+		let private: DBChunk = "# Private\nnot for you".into();
+		let id_private = private.chunk().id;
+
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		{
+			let mut db = db.write().unwrap();
+			db.set_chunk(shared, "john").unwrap();
+			db.set_chunk(private, "john").unwrap();
+		}
+		(db, id_shared, id_private)
+	}
+
+	/// Acceptance: "a public page reads logged-out while `get_chunks("public")`
+	/// stays empty" — the HTTP half.
+	#[tokio::test]
+	async fn a_public_page_reads_logged_out() {
+		let (db, id_shared, id_private) = test_setup();
+
+		let r = page_get_id(
+			Path(id_shared),
+			Extension(db.clone()),
+			Extension(user("public")),
+			test_ip(),
+		)
+		.await
+		.unwrap()
+		.into_response();
+		assert_eq!(r.status(), StatusCode::OK);
+
+		// ...and the private one is a not-found page, offering a login
+		let r = page_get_id(
+			Path(id_private),
+			Extension(db.clone()),
+			Extension(user("public")),
+			test_ip(),
+		)
+		.await
+		.unwrap()
+		.into_response();
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+		// The listing stays empty either way
+		assert_eq!(db.read().unwrap().get_chunks("public").len(), 0);
+	}
+
+	#[tokio::test]
+	async fn public_gets_a_shared_chunk_by_id_only() {
+		let (db, id_shared, id_private) = test_setup();
+
+		assert!(chunks_get_id(
+			Path(id_shared),
+			Extension(db.clone()),
+			Extension(user("public")),
+			test_ip(),
+		)
+		.await
+		.is_ok());
+
+		assert!(
+			chunks_get_id(
+				Path(id_private),
+				Extension(db.clone()),
+				Extension(user("public")),
+				test_ip(),
+			)
+			.await
+			.is_err(),
+			"a chunk nobody shared is not found for a logged-out reader"
+		);
+	}
+
+	/// Search walks `get_chunks`, which is empty for `public` — so a shared
+	/// chunk is reachable by link and undiscoverable by term.
+	#[tokio::test]
+	async fn search_finds_nothing_for_public() {
+		let (db, _shared, _private) = test_setup();
+
+		let r = search_post(
+			Extension(db.clone()),
+			Extension(user("public")),
+			"Hello".into(),
+		)
+		.await
+		.unwrap()
+		.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			String::from_utf8(body.to_vec()).unwrap(),
+			"[]",
+			"public search returns nothing, shared or not"
+		);
+
+		// The same term does find it for someone who can see it
+		let r = search_post(Extension(db), Extension(user("john")), "Hello".into())
+			.await
+			.unwrap()
+			.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_ne!(String::from_utf8(body.to_vec()).unwrap(), "[]");
+	}
 }

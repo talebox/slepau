@@ -6,6 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+	invite::Invite,
 	site::{Admin, AdminData, Site, SiteId},
 	DBAuth,
 };
@@ -15,6 +16,10 @@ pub struct DBAuthData {
 	pub sites: Vec<Site>,
 	pub hosts: Vec<(String, SiteId)>,
 	pub admins: Vec<AdminData>,
+	/// Defaulted + skipped so a DB written before invites existed still
+	/// reads, and one with none written today looks unchanged.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub invites: Vec<Invite>,
 }
 
 impl From<&DBAuth> for DBAuthData {
@@ -46,6 +51,7 @@ impl From<&DBAuth> for DBAuthData {
 				.iter()
 				.filter_map(|(h, s)| s.upgrade().map(|s| (h.to_owned(), s.read().unwrap().id)))
 				.collect(),
+			invites: value.invites.values().cloned().collect(),
 		}
 	}
 }
@@ -85,6 +91,7 @@ impl From<DBAuthData> for DBAuth {
 			sites,
 			admins,
 			hosts,
+			invites: value.invites.into_iter().map(|i| (i.id, i)).collect(),
 		}
 	}
 }

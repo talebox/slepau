@@ -166,7 +166,7 @@ pub struct ClaimPatch {
 }
 
 /// Try parsing string claims as JSON values, keep them as-is otherwise
-fn parse_claims(claims: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+pub(crate) fn parse_claims(claims: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
 	claims
 		.into_iter()
 		.map(|(k, v)| {

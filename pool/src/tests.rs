@@ -1,0 +1,702 @@
+use std::{
+	fs,
+	path::{Path, PathBuf},
+	time::{Duration, SystemTime},
+};
+
+use crate::{
+	chunker,
+	head::{Head, NodeKey, SignedHead, HEAD_FORMAT},
+	scrub::Retention,
+	seal::{Address, FamilyKey},
+	Budget, Node, Policy, Pool, PoolError, Spread, SECS_IN_DAY,
+};
+
+/// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
+/// so anything left behind is RAM held for the rest of the boot.
+///
+/// A *failing* test keeps its folder: `Drop` bails out while the thread is
+/// panicking, because the pool on disk at the moment of the assertion is
+/// exactly what a human needs for the post-mortem. That is the whole reason
+/// this is a guard and not an `fs::remove_dir_all` at the end of each test.
+pub struct TmpDir(PathBuf);
+
+impl TmpDir {
+	/// `<temp>/<prefix>_<pid>_<test>`, emptied first so a leftover from a
+	/// previous *failed* run can't be mistaken for this one's output.
+	pub fn new(prefix: &str, test: &str) -> Self {
+		let dir =
+			std::env::temp_dir().join(format!("{prefix}_{}_{test}", std::process::id()));
+		fs::remove_dir_all(&dir).ok();
+		fs::create_dir_all(&dir).unwrap();
+		Self(dir)
+	}
+}
+
+impl std::ops::Deref for TmpDir {
+	type Target = Path;
+	fn deref(&self) -> &Path { &self.0 }
+}
+
+impl AsRef<Path> for TmpDir {
+	fn as_ref(&self) -> &Path { &self.0 }
+}
+
+impl Drop for TmpDir {
+	fn drop(&mut self) {
+		if std::thread::panicking() {
+			eprintln!(
+				"test failed, keeping {} for the post-mortem",
+				self.0.display()
+			);
+			return;
+		}
+		fs::remove_dir_all(&self.0).ok();
+	}
+}
+
+/// A throwaway pool folder + keyring, one per test.
+fn tmp(test: &str) -> TmpDir { TmpDir::new("pool", test) }
+
+fn pool(test: &str) -> (Pool, TmpDir) {
+	let dir = tmp(test);
+	let pool = Pool::open_at(
+		dir.join("pool"),
+		&dir.join("keys/family.k"),
+		&dir.join("keys/node.k"),
+	)
+	.unwrap();
+	(pool, dir)
+}
+
+/// The node key a pool minted, re-opened so a test can sign heads by hand.
+fn node_key(dir: &Path) -> NodeKey {
+	NodeKey::load_or_mint(&dir.join("keys/node.k")).unwrap()
+}
+
+/// Backdates a blob's mtime — standing in for the passage of `secs`, so the
+/// sweep's "leave young blobs alone" rule can be tested without sleeping.
+fn age_out(pool: &Pool, address: &Address, secs: u64) {
+	let path = pool.store().path_of(address);
+	fs::File::options()
+		.write(true)
+		.open(path)
+		.unwrap()
+		.set_modified(SystemTime::now() - Duration::from_secs(secs))
+		.unwrap();
+}
+
+/// A deterministic DB-graph-ish blob: JSON-shaped records with pseudo-random
+/// payloads. Hand-rolled xorshift rather than `rand`, because a fixture has
+/// to mean the same thing on every machine and across dependency bumps.
+fn dbish(records: usize, seed: u64) -> Vec<u8> {
+	let mut x = seed | 1;
+	let mut out = String::from("[\n");
+	for i in 0..records {
+		x ^= x << 13;
+		x ^= x >> 7;
+		x ^= x << 17;
+		out.push_str(&format!(
+			"\t{{\"id\":{i},\"v\":\"{x:016x}{:016x}\"}},\n",
+			x.rotate_left(19)
+		));
+	}
+	out.push_str("]\n");
+	out.into_bytes()
+}
+
+#[test]
+fn seal_round_trips() {
+	let key = FamilyKey::mint();
+	for plain in [b"".to_vec(), b"hello".to_vec(), dbish(500, 3)] {
+		let sealed = key.seal(&plain).unwrap();
+		assert_ne!(sealed, plain, "the blob at rest is not the plaintext");
+		assert_eq!(key.unseal(&sealed).unwrap(), plain);
+	}
+	// A different family key is a different world
+	let stranger = FamilyKey::mint();
+	let sealed = key.seal(b"secret").unwrap();
+	assert!(matches!(
+		stranger.unseal(&sealed),
+		Err(PoolError::Seal("Decrypt failed (wrong key or tampering)"))
+	));
+	// And the tag covers the bytes
+	let mut torn = sealed.clone();
+	*torn.last_mut().unwrap() ^= 1;
+	assert!(key.unseal(&torn).is_err());
+}
+
+#[test]
+fn dedup_is_deterministic() {
+	let key = FamilyKey::mint();
+	let plain = dbish(2_000, 5);
+	let a = key.seal(&plain).unwrap();
+	let b = key.seal(&plain).unwrap();
+	assert_eq!(a, b, "identical plaintext seals to identical bytes");
+	assert_eq!(
+		Address::of(&a),
+		Address::of(&b),
+		"…and so to one address: this is the whole dedup story"
+	);
+	// The nonce is keyed, so a second family sealing the same plaintext
+	// produces a different address — no confirmation attack for outsiders.
+	let other = FamilyKey::mint().seal(&plain).unwrap();
+	assert_ne!(Address::of(&a), Address::of(&other));
+}
+
+#[test]
+fn chunker_parameters_are_pinned() {
+	// A parameter change re-splits every address in the world, so it has to
+	// be a deliberate edit here plus a CHUNKER_VERSION bump.
+	assert_eq!(
+		(
+			chunker::CHUNK_MIN,
+			chunker::CHUNK_AVG,
+			chunker::CHUNK_MAX,
+			chunker::CHUNKER_VERSION
+		),
+		(16 * 1024, 64 * 1024, 256 * 1024, 1)
+	);
+
+	let data = dbish(20_000, 7);
+	let cuts = chunker::cut(&data);
+	assert_eq!(cuts.first().map(|r| r.start), Some(0));
+	assert_eq!(cuts.last().map(|r| r.end), Some(data.len()));
+	for pair in cuts.windows(2) {
+		assert_eq!(pair[0].end, pair[1].start, "the cut is gapless");
+	}
+	for r in cuts.iter().take(cuts.len() - 1) {
+		assert!((chunker::CHUNK_MIN..=chunker::CHUNK_MAX).contains(&r.len()));
+	}
+
+	// The fixture: every boundary, in one hash
+	let boundaries: Vec<u8> = cuts
+		.iter()
+		.flat_map(|r| (r.end as u64).to_le_bytes())
+		.collect();
+	assert_eq!(
+		(cuts.len(), blake3::hash(&boundaries).to_hex().as_str()),
+		(
+			12,
+			"56b41b7874ccdfc612cd7efc9560c978e33684b5db2df5dc3f041b6d7ec1f846"
+		)
+	);
+
+	assert!(chunker::cut(&[]).is_empty());
+}
+
+#[test]
+fn a_snapshot_round_trips() {
+	let (pool, _dir) = pool("snapshot");
+	let data = dbish(5_000, 13);
+	let (head, stats) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+
+	assert_eq!(head.head.seq, 1);
+	assert_eq!(head.head.format, HEAD_FORMAT);
+	assert_eq!(head.head.epoch, 0, "the epoch byte exists and is 0 today");
+	assert_eq!(stats.plain_bytes, data.len() as u64);
+	assert_eq!(stats.new_chunks, stats.chunks, "a first seal is all new");
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
+	assert_eq!(pool.datasets().unwrap(), vec!["chunk".to_string()]);
+
+	// Re-sealing the identical graph writes nothing new
+	let (_, stats) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(stats.new_chunks, 0);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 2);
+
+	assert!(
+		pool
+			.snapshot("Not A Dataset", &data, &Budget::unlimited())
+			.is_err(),
+		"dataset names are directory names, so they stay boring"
+	);
+}
+
+#[test]
+fn an_insertion_moves_only_a_chunk_or_two() {
+	let (pool, _dir) = pool("insertion");
+	let before = dbish(70_000, 11);
+	let mut after = before.clone();
+	after.splice(
+		before.len() / 2..before.len() / 2,
+		br#"	{"id":999999,"v":"an edit in the middle of the graph"},"#
+			.iter()
+			.copied(),
+	);
+
+	let (h0, _) = pool
+		.snapshot("chunk", &before, &Budget::unlimited())
+		.unwrap();
+	let (h1, stats) = pool
+		.snapshot("chunk", &after, &Budget::unlimited())
+		.unwrap();
+
+	let a = pool.manifest_of(&h0).unwrap().chunks;
+	let b = pool.manifest_of(&h1).unwrap().chunks;
+	let shared = b.iter().filter(|c| a.contains(c)).count();
+	let ratio = shared as f64 / b.len() as f64;
+	assert!(
+		b.len() > 50,
+		"the fixture has to be big enough to mean something, got {} chunks",
+		b.len()
+	);
+	assert!(
+		ratio >= 0.95,
+		"an insertion re-cut {} of {} chunks ({ratio:.3} shared)",
+		b.len() - shared,
+		b.len()
+	);
+	assert!(
+		stats.new_chunks <= 3,
+		"only O(1) chunks should be new, got {}",
+		stats.new_chunks
+	);
+	assert_eq!(pool.restore("chunk").unwrap(), after);
+}
+
+#[test]
+fn scrub_flags_exactly_the_flipped_blob() {
+	let (pool, _dir) = pool("scrub");
+	let data = dbish(5_000, 17);
+	let (head, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+
+	let clean = pool.scrub().unwrap();
+	assert!(clean.is_clean());
+	assert!(clean.checked > 1 && clean.bytes > 0);
+
+	let victim = pool.manifest_of(&head).unwrap().chunks[1];
+	let path = pool.store().path_of(&victim);
+	let mut bytes = fs::read(&path).unwrap();
+	bytes[42] ^= 0x01;
+	fs::write(&path, &bytes).unwrap();
+
+	let dirty = pool.scrub().unwrap();
+	assert_eq!(dirty.corrupt, vec![victim]);
+	assert_eq!(dirty.checked, clean.checked);
+	assert!(matches!(pool.restore("chunk"), Err(PoolError::Corrupt(_))));
+}
+
+#[test]
+fn heads_only_move_forward() {
+	let (pool, dir) = pool("high_water");
+	let node = node_key(&dir);
+	let data = dbish(1_000, 19);
+	let (first, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
+
+	let at = |seq: u64, secs: u64| {
+		node.sign(Head {
+			format: HEAD_FORMAT,
+			dataset: "chunk".into(),
+			manifest: first.head.manifest,
+			seq,
+			secs,
+			epoch: 0,
+		})
+	};
+	let now = crate::now_secs();
+
+	assert_eq!(
+		pool.heads().accept(&at(1, now)),
+		Err(PoolError::StaleSeq { have: 1, got: 1 }),
+		"an equal seq is a rewind attempt"
+	);
+	assert_eq!(
+		pool.heads().accept(&at(0, now)),
+		Err(PoolError::StaleSeq { have: 1, got: 0 })
+	);
+	pool.heads().accept(&at(5, now)).unwrap();
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 5);
+	assert_eq!(pool.high_water("chunk").unwrap().epoch, 0);
+
+	// Recovery takes the highest *verified* seq: a stranger's head at 9 sits
+	// in the folder and is simply not believed.
+	let stranger = NodeKey::mint().sign(at(9, now).head);
+	fs::write(
+		pool.root().join("heads/chunk/00000000000000000009.json"),
+		serde_json::to_string(&stranger).unwrap(),
+	)
+	.unwrap();
+	assert_eq!(pool.latest_head("chunk").unwrap().unwrap().head.seq, 5);
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+#[test]
+fn a_head_signed_by_a_stranger_is_refused() {
+	let (pool, _dir) = pool("stranger");
+	let data = dbish(500, 23);
+	let (mine, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+
+	let mut head = mine.head.clone();
+	head.seq = 2;
+	let stranger = NodeKey::mint().sign(head);
+	assert_eq!(
+		pool.heads().accept(&stranger),
+		Err(PoolError::Signature("Head signed by an unknown node"))
+	);
+	assert!(pool.restore_head(&stranger).is_err());
+
+	// Right key, tampered payload: the signature stops covering it
+	let mut forged = mine.clone();
+	forged.head.seq = 7;
+	assert_eq!(
+		pool.heads().accept(&forged),
+		Err(PoolError::Signature("Head signature does not verify"))
+	);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
+}
+
+#[test]
+fn a_head_from_the_future_is_refused_clearly() {
+	let (pool, dir) = pool("future");
+	let node = node_key(&dir);
+	let data = dbish(500, 29);
+	let (mine, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+
+	let future = node.sign(Head {
+		format: HEAD_FORMAT + 1,
+		seq: 2,
+		..mine.head.clone()
+	});
+	let err = pool.heads().accept(&future).unwrap_err();
+	assert_eq!(err, PoolError::FromTheFuture {
+		what: "head",
+		found: HEAD_FORMAT + 1,
+		understood: HEAD_FORMAT,
+	});
+	assert!(
+		err.to_string().contains("upgrade first"),
+		"a refusal, with a remedy: {err}"
+	);
+	assert!(pool.restore_head(&future).is_err());
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
+
+	// Same for the epoch byte: it exists, it is 0, and a non-zero one is
+	// refused until chapter 3 gives it a meaning.
+	let epoch = node.sign(Head {
+		seq: 2,
+		epoch: 1,
+		..mine.head
+	});
+	assert!(matches!(
+		pool.heads().accept(&epoch),
+		Err(PoolError::FromTheFuture { .. })
+	));
+}
+
+#[test]
+fn a_stale_head_stops_the_sweep() {
+	let (pool, dir) = pool("stale_sweep");
+	let node = node_key(&dir);
+	let data = dbish(1_000, 31);
+	let (first, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+
+	// The newest head is ten days old; the pool has no business reaping a
+	// history whose owner can't currently speak for itself.
+	pool
+		.heads()
+		.accept(&node.sign(Head {
+			seq: 2,
+			secs: crate::now_secs() - 10 * SECS_IN_DAY,
+			..first.head
+		}))
+		.unwrap();
+
+	let before = pool.store().addresses().unwrap().len();
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	let skipped = result.skipped.expect("the gate should have tripped");
+	assert_eq!(skipped.dataset, "chunk");
+	assert!(skipped.head_age_secs.unwrap() > SECS_IN_DAY);
+	assert!(skipped.to_string().starts_with("skipped, stale head"));
+	assert_eq!((result.swept, result.heads_dropped), (0, 0));
+	assert_eq!(pool.store().addresses().unwrap().len(), before);
+	assert!(pool.store().has(&orphan), "nothing was deleted");
+}
+
+#[test]
+fn a_fresh_head_lets_the_sweep_run() {
+	let (pool, _dir) = pool("fresh_sweep");
+	let data = dbish(1_000, 37);
+	let (head, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+	// Blobs younger than the grace window survive too, so a snapshot in flight
+	// can't be swept out from under itself — age this one past it.
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
+
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.heads_kept, 1);
+	assert_eq!(result.swept, 1);
+	assert!(result.bytes_freed > 0);
+	assert!(!pool.store().has(&orphan));
+	for address in pool.blobs_of(&head).unwrap() {
+		assert!(pool.store().has(&address), "{address} was reachable");
+	}
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+#[test]
+fn retention_parses() {
+	assert_eq!("90d,12m".parse::<Retention>().unwrap(), Retention {
+		daily: 90,
+		monthly: 12
+	});
+	assert_eq!(Retention::default(), "90d,12m".parse().unwrap());
+	assert_eq!(" 7d , 3m ".parse::<Retention>().unwrap(), Retention {
+		daily: 7,
+		monthly: 3
+	});
+	assert_eq!("7d".parse::<Retention>().unwrap(), Retention {
+		daily: 7,
+		monthly: 0
+	});
+	assert_eq!(Retention::default().to_string(), "90d,12m");
+	for bad in ["", "90", "90x", "d", "0d,0m", "-1d"] {
+		assert!(
+			bad.parse::<Retention>().is_err(),
+			"'{bad}' should not parse"
+		);
+	}
+	// …and rides a Policy through serde as the string a config writes
+	let policy: Policy = serde_json::from_str(r#"{"copies":1,"keep":"30d,6m"}"#).unwrap();
+	assert_eq!(policy.copies, 1);
+	assert_eq!(policy.spread, Spread::Households);
+	assert_eq!(policy.keep.daily, 30);
+	assert!(serde_json::to_string(&policy)
+		.unwrap()
+		.contains(r#""30d,6m""#));
+}
+
+#[test]
+fn retention_drops_heads_without_moving_the_high_water() {
+	let (pool, dir) = pool("retention");
+	let node = node_key(&dir);
+	let data = dbish(1_000, 41);
+	let (first, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	let now = crate::now_secs();
+
+	for (seq, secs) in [
+		(2, now - 3 * SECS_IN_DAY),
+		(3, now - 2 * SECS_IN_DAY),
+		(4, now),
+	] {
+		pool
+			.heads()
+			.accept(&node.sign(Head {
+				seq,
+				secs,
+				..first.head.clone()
+			}))
+			.unwrap();
+	}
+
+	let policy = Policy {
+		keep: "1d".parse().unwrap(),
+		..Default::default()
+	};
+	let result = pool.gc(&policy, SECS_IN_DAY).unwrap();
+	assert_eq!((result.heads_kept, result.heads_dropped), (1, 3));
+	assert_eq!(pool.latest_head("chunk").unwrap().unwrap().head.seq, 4);
+	assert_eq!(
+		pool.high_water("chunk").unwrap().seq,
+		4,
+		"forgetting a head never rewinds the high-water"
+	);
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+#[test]
+fn a_shortfall_is_a_state_not_an_error() {
+	let (pool, _dir) = pool("durable");
+	let address = pool.put_sealed(b"the family album").unwrap();
+	let me = pool.self_node();
+
+	// The default policy is deliberately unsatisfiable on one box
+	let d = pool
+		.ensure_durable(&address, &Policy::default(), &[me.clone()])
+		.unwrap();
+	assert_eq!((d.copies, d.households, d.wanted), (1, 1, 2));
+	let shortfall = d.shortfall.expect("one household is the amber");
+	assert_eq!((shortfall.wanted, shortfall.have), (2, 1));
+
+	// A pool of one satisfies a policy of one
+	let one = Policy {
+		copies: 1,
+		..Default::default()
+	};
+	assert_eq!(
+		pool
+			.ensure_durable(&address, &one, &[me.clone()])
+			.unwrap()
+			.shortfall,
+		None
+	);
+
+	// A second household on paper doesn't hold anything yet: there is no
+	// wire until chapter 3, so it reports short rather than lying.
+	let cousin = Node {
+		key: NodeKey::mint().public(),
+		household: "cousins".into(),
+	};
+	let d = pool
+		.ensure_durable(&address, &Policy::default(), &[me, cousin])
+		.unwrap();
+	assert_eq!(d.copies, 1);
+	assert!(d.shortfall.is_some());
+
+	// A dedup hit is a claim, not a shortcut: the same content put twice is
+	// the same address, and still comes through ensure_durable.
+	assert_eq!(pool.put_sealed(b"the family album").unwrap(), address);
+	assert!(pool
+		.ensure_durable(&address, &one, &[pool.self_node()])
+		.is_ok());
+
+	// Claiming something the pool doesn't hold is a real error
+	let missing = Address::of(b"never sealed");
+	assert!(matches!(
+		pool.ensure_durable(&missing, &one, &[pool.self_node()]),
+		Err(PoolError::NotFound(_))
+	));
+}
+
+#[test]
+fn a_spent_budget_pauses_and_the_next_call_resumes() {
+	let (pool, _dir) = pool("budget");
+	let data = dbish(20_000, 43);
+	let budget = Budget {
+		max_new_blobs: Some(2),
+		pace: Some(Duration::from_millis(1)),
+		..Budget::unlimited()
+	};
+
+	let Err(PoolError::BudgetExhausted(stats)) = pool.snapshot("chunk", &data, &budget)
+	else {
+		panic!("the budget should have run out");
+	};
+	assert_eq!(stats.new_chunks, 2);
+	assert!(stats.sealed_bytes > 0);
+	assert_eq!(
+		pool.high_water("chunk").unwrap().seq,
+		0,
+		"a paused seal writes no head"
+	);
+
+	// The chunks it did write are in the store, so the retry only pays for
+	// the rest — this is what keeps a first seal off a Pi's critical path.
+	let (head, stats) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(stats.new_chunks, stats.chunks - 2);
+	assert_eq!(head.head.seq, 1);
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+#[test]
+fn a_crash_leaves_no_blob_that_looks_complete() {
+	let (pool, dir) = pool("partials");
+	let address = pool.put_sealed(b"whole").unwrap();
+	let leftover = pool
+		.store()
+		.path_of(&address)
+		.parent()
+		.unwrap()
+		.join("deadbeef.1234-0.part");
+	fs::write(&leftover, b"half a blob").unwrap();
+
+	assert_eq!(
+		pool.store().addresses().unwrap(),
+		vec![address],
+		"a .part is never mistaken for a blob"
+	);
+	// Re-opening reaps it
+	Pool::open_at(
+		dir.join("pool"),
+		&dir.join("keys/family.k"),
+		&dir.join("keys/node.k"),
+	)
+	.unwrap();
+	assert!(!leftover.exists());
+}
+
+#[test]
+fn keys_are_minted_once_and_then_reused() {
+	let dir = tmp("keys");
+	let (family, node) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let first = Pool::open_at(dir.join("pool"), &family, &node).unwrap();
+	assert_eq!(fs::read(&family).unwrap().len(), 32);
+	assert_eq!(fs::read(&node).unwrap().len(), 32);
+
+	let (head, _) = first
+		.snapshot("chunk", b"a graph", &Budget::unlimited())
+		.unwrap();
+	let again = Pool::open_at(dir.join("pool"), &family, &node).unwrap();
+	assert_eq!(again.node_public(), first.node_public());
+	assert_eq!(again.restore("chunk").unwrap(), b"a graph");
+	assert_eq!(again.latest_head("chunk").unwrap(), Some(head));
+}
+
+/// The doc's test-of-absence: the pool must never leak into `client`. The app
+/// holds no family key and never seals — if it did, "the phone was stolen"
+/// would become "the estate was stolen".
+#[test]
+fn the_pool_never_reaches_the_app() {
+	let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+	let mut checked = 0;
+	for manifest in [
+		"client/Cargo.toml",
+		"app/src-tauri/Cargo.toml",
+		"app/Cargo.toml",
+	] {
+		let path = PathBuf::from(root).join(manifest);
+		let Ok(text) = fs::read_to_string(&path) else {
+			continue;
+		};
+		checked += 1;
+		for line in text.lines().map(str::trim) {
+			assert!(
+				!line.starts_with("pool") && !line.contains("\"pool\""),
+				"{manifest} must not depend on the pool: '{line}'"
+			);
+		}
+	}
+	assert!(checked > 0, "no downstream manifest found to check");
+
+	// …and the pool stays a library: no axum, no services, nothing of ours
+	let mine = include_str!("../Cargo.toml");
+	for forbidden in ["axum", "client", "common", "tokio"] {
+		assert!(
+			!mine.lines().any(|l| l.trim().starts_with(forbidden)),
+			"pool must not depend on {forbidden}"
+		);
+	}
+}
+
+#[test]
+fn an_address_is_lowercase_hex_and_round_trips() {
+	let address = Address::of(b"blob");
+	let hex = address.to_hex();
+	assert_eq!(hex.len(), 64);
+	assert!(hex
+		.chars()
+		.all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+	assert_eq!(hex.parse::<Address>().unwrap(), address);
+	assert!("nope".parse::<Address>().is_err());
+	let json = serde_json::to_string(&address).unwrap();
+	assert_eq!(json, format!("\"{hex}\""));
+	assert_eq!(serde_json::from_str::<Address>(&json).unwrap(), address);
+	// A head serializes to something a human can read in a folder
+	assert!(serde_json::to_string(&SignedHead {
+		head: Head {
+			format: HEAD_FORMAT,
+			dataset: "chunk".into(),
+			manifest: address,
+			seq: 1,
+			secs: 0,
+			epoch: 0,
+		},
+		node: [0; 32],
+		sig: [0; 64],
+	})
+	.unwrap()
+	.contains(&hex));
+}

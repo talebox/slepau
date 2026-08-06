@@ -1,17 +1,30 @@
+use common::utils::get_secs;
 use serde::Serialize;
 
 use super::DBAuth;
 
+/// What auth can honestly tell a status reader about itself.
+///
+/// Served by the `status:read`-gated endpoint, which is the safety
+/// screen's only view of the auth door.
 #[derive(Serialize, PartialEq, Eq, Debug)]
 pub struct DBAuthStats {
 	pub sites: usize,
 	pub hosts: usize,
 	pub users: usize,
 	pub admins: usize,
+	/// Enrollment links still redeemable right now.
+	pub invites: usize,
+	/// Tokens handed out that would still verify — not devices, see
+	/// [`crate::user::Session`].
+	pub sessions: usize,
+	/// Users carrying a revocation watermark.
+	pub revoked: usize,
 }
 
 impl From<&DBAuth> for DBAuthStats {
 	fn from(value: &DBAuth) -> Self {
+		let now = get_secs();
 		Self {
 			sites: value.sites.len(),
 			hosts: value.hosts.len(),
@@ -20,6 +33,18 @@ impl From<&DBAuth> for DBAuthStats {
 				.sites
 				.values()
 				.fold(0, |a, s| a + s.read().unwrap().users.len()),
+			invites: value.invites.values().filter(|i| !i.expired(now)).count(),
+			sessions: value.sites.values().fold(0, |a, s| {
+				a + s
+					.read()
+					.unwrap()
+					.users
+					.values()
+					.fold(0, |a, u| a + u.sessions_live(now).len())
+			}) + value.admins.values().fold(0, |a, v| {
+				a + v.read().unwrap().user.sessions_live(now).len()
+			}),
+			revoked: value.revocations().len(),
 		}
 	}
 }

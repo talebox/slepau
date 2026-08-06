@@ -1,0 +1,54 @@
+[package]
+name = "talebox"
+description = "The node binary: every slepau's router in one process"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+# A bin, and only a bin. The services are the libraries; this is the
+# packaging of them, so nothing may depend on it.
+[[bin]]
+name = "talebox"
+path = "src/main.rs"
+
+[features]
+default = []
+# Bake `web/dist` into the binary (see `build.rs`). Off by default so a
+# dev build doesn't need the web bundles to exist; `build_node` turns it
+# on, which is what makes the release artifact one file.
+embed-web = []
+# The two slepau a family node doesn't have hardware or a use for. See
+# `src/serve.rs`'s table for why each is optional rather than carried.
+samn = ["dep:samn"]
+zarci = ["dep:zarci"]
+
+[dependencies]
+auth = { path = "../auth" }
+chunk = { path = "../chunk" }
+media = { path = "../media" }
+vreji = { path = "../vreji" }
+samn = { path = "../samn", optional = true }
+zarci = { path = "../zarci", optional = true }
+
+common.workspace = true
+pool.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+hyper.workspace = true
+clap.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde_json.workspace = true
+# The release lane's ETag: the plaintext digest a head carries, as hex
+hex.workspace = true
+
+[dev-dependencies]
+# `tests/one_binary.rs` mints the PASETO keys the node needs to boot.
+# No HTTP client: it writes the requests, so the test depends on nothing
+# the binary doesn't.
+pasetors.workspace = true
+# `tests/release.rs` reads the `release_rollback` record back out of the
+# node's own log — "the vreji record says so" is half of M3's acceptance,
+# so it is asserted rather than eyeballed.
+sonnerie.workspace = true

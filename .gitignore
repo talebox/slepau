@@ -7,6 +7,10 @@
 /backups
 /testing
 /media
+# media's MEDIA_FOLDER/CACHE_FOLDER defaults are `media_`/`cache`, relative
+# to the cwd — running from a crate dir drops them inside the source tree
+media_/
+/slepau/media/cache/
 
 **/keys/**
 **/dist/**
@@ -14,5 +18,8 @@
 # Runtime DB files when services run without a dev env (defaults in common/src/utils.rs)
 /db.json
 /cache.json
+# POOL_FOLDER's default is `<DB_PATH's folder>/<dataset>_pool`, which for
+# the bare `db.json` above lands right here
+/db_pool
 /out
 /.tmp

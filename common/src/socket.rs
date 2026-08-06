@@ -3,7 +3,7 @@ use std::{
 	net::SocketAddr,
 	sync::{
 		atomic::{AtomicUsize, Ordering},
-		Arc, RwLock,
+		Arc, OnceLock, RwLock,
 	},
 	time::Duration,
 };
@@ -12,7 +12,7 @@ use axum::extract::ws::{Message, WebSocket};
 /// The wire types live in `client::proto` (pure serde + brotli, so the
 /// app core can share them); this module keeps the axum loop and adapts
 /// the codec. Every `common::socket::SocketMessage` path still compiles.
-pub use client::proto::{mint_op, MessageType, SocketMessage};
+pub use client::proto::{mint_op, MessageType, Sealed, SocketMessage, SEALED};
 use futures::{SinkExt, StreamExt};
 use log::{error, info};
 use serde::Serialize;
@@ -20,6 +20,8 @@ use tokio::{
 	sync::{broadcast, watch},
 	time,
 };
+
+use crate::conf::Conf;
 
 pub type ResourceSender = broadcast::Sender<ResourceMessage>;
 
@@ -112,12 +114,24 @@ impl<T: Serialize> From<(&str, HashSet<String>, &T)> for ResourceMessage {
 static RESOURCE_ID: AtomicUsize = AtomicUsize::new(0);
 fn resource_id_next() -> usize { RESOURCE_ID.fetch_add(1, Ordering::Relaxed) }
 
+/// A sealed-sequence receiver that never fires, for a service with no
+/// pool. The sender is kept alive on purpose: a *dropped* one makes
+/// `changed()` return immediately, forever, which is a spin loop.
+fn never_sealed() -> watch::Receiver<Option<Sealed>> {
+	static NEVER: OnceLock<watch::Sender<Option<Sealed>>> = OnceLock::new();
+	NEVER.get_or_init(|| watch::channel(None).0).subscribe()
+}
+
 /// Options for [`handle_socket`]
 #[derive(Default)]
 pub struct SocketOpts {
 	/// Accept brotli-compressed binary requests and send brotli-compressed
 	/// binary replies (chunk's wire format). Broadcasts stay plain text.
 	pub brotli: bool,
+	/// Whose durability this connection reports. `None` sends no [`SEALED`]
+	/// broadcasts at all — which is what a service with no pool should do,
+	/// rather than repeating a neighbor's sequence.
+	pub conf: Option<&'static Conf>,
 }
 
 /// Per-connection context handed to the resource handler
@@ -208,6 +222,12 @@ fn handle_resource(
  *
  * The handler answers `Ok(Some(reply))` to reply, `Ok(None)` to stay
  * silent, or `Err(reason)` to log it and reply `Err(reason)`.
+ *
+ * One resource is handled here rather than by a service: [`SEALED`].
+ * It is a fact about the node, not about anything a service owns, and
+ * every connection needs it — the client's journal retires its
+ * awaiting-durable tail off these broadcasts. Services still answer a
+ * *request* for it from their dispatch, so it's pollable on connect too.
  */
 pub async fn handle_socket<F>(
 	socket: WebSocket,
@@ -223,6 +243,10 @@ pub async fn handle_socket<F>(
 	let user = user.as_str();
 	// Create a new receiver for our Broadcast
 	let mut rx_resource = tx_resource.subscribe();
+	let mut rx_sealed = match opts.conf {
+		Some(conf) => conf.sealed_watch(),
+		None => never_sealed(),
+	};
 	let ctx = SocketCtx::new(tx_resource);
 
 	let (mut tx_socket, mut rx_socket) = socket.split();
@@ -296,6 +320,18 @@ pub async fn handle_socket<F>(
 						break;
 					},
 				}
+			}
+			// The node sealed: tell everyone, so a journal can retire the
+			// entries that sequence covers. Plain text, like every broadcast.
+			_ = rx_sealed.changed() => {
+				let sealed = { *rx_sealed.borrow_and_update() };
+				let Some(sealed) = sealed else { continue };
+				let m = client::proto::to_text(&SocketMessage::from((SEALED, &sealed)));
+				if tx_socket.send(Message::Text(m.into())).await.is_err() {
+					info!("Failed sending to {address}, client disconnected");
+					break;
+				};
+				continue;
 			}
 			_ = rx_shutdown.changed() => {
 				break;

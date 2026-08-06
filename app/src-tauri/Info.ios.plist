@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+	Merged into the generated iOS Info.plist by tauri-build (gen/apple is
+	gitignored, so this is where an iOS-only key has to live).
+
+	Two keys, and both exist because a family's node is *theirs*:
+
+	- NSAllowsLocalNetworking lets the app reach a node on the LAN over
+	  plain http (`http://talebox.local`, a WireGuard address). It is the
+	  narrow exception, not NSAllowsArbitraryLoads: anything off the local
+	  network still has to be https, which is what a DDNS or own-domain
+	  node already is.
+	- NSLocalNetworkUsageDescription is the sentence iOS 14+ shows before
+	  it will let us talk to the LAN at all. It has to say something true.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Talebox talks to your family's own box. If it lives on this network, the app needs to reach it here; nothing is sent anywhere else.</string>
+</dict>
+</plist>

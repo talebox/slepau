@@ -68,22 +68,31 @@ pub fn log(level: String, message: String) {
 	}
 }
 
-/// What `SocketDB.send` produced, dispatched the way chunk's socket would:
-/// a write goes to the journal, a read goes to the node (with the cache as
-/// the answer of last resort).
+/// What `SocketDB.send` produced, dispatched the way that service's socket
+/// would: a write goes to the journal, a read goes to the node (with the
+/// cache as the answer of last resort).
+///
+/// `stream` names which connection the message belongs on — the app
+/// carries chunk's and media's, and a page holds a `SocketDB` for each.
+/// Both of them number their request ids from 1, so the stream is the only
+/// thing that keeps one from answering the other's questions.
 #[tauri::command]
 pub async fn socket_send(
 	app: AppHandle,
 	shell: State<'_, Arc<Shell>>,
 	text: String,
+	stream: Option<String>,
 ) -> Result<(), String> {
 	let shell = shell.inner().clone();
+	let stream = stream.unwrap_or_else(|| core::STREAM.to_owned());
 	let Some(m) = proto::from_text(&text) else {
 		return Err(format!("The shell couldn't read '{text}' as a message"));
 	};
-	let is_write = core::is_write(&m);
+	// Only chunk has socket writes. media's are uploads, and an upload is a
+	// POST through the bridge's `fetch` (see `http::queue_upload`).
+	let is_write = stream != core::MEDIA_STREAM && core::is_write(&m);
 	debug!(
-		"Webview → {} ({}).",
+		"Webview → {stream} {} ({}).",
 		m.resource,
 		if is_write { "write" } else { "read" }
 	);
@@ -96,20 +105,20 @@ pub async fn socket_send(
 		// pending event) is what tells the truth about the drain.
 		if let Some(id) = m.id {
 			// The shape chunk answers a write with: Ok, no value
-			reply(&app, id, m.resource, Ok(None));
+			reply(&app, &stream, id, m.resource, Ok(None));
 		}
 		return Ok(());
 	}
 
-	let answer = read(&shell, &m.resource, m.value.as_deref()).await;
+	let answer = read(&shell, &stream, &m.resource, m.value.as_deref()).await;
 	let Some(id) = m.id else {
 		// Fire-and-forget: the app wants the value on its subscription, not
 		// a reply. Mirror the node's broadcast shape (no id, no type).
 		if let Ok(Some(value)) = answer {
-			core::emit(
+			core::emit_socket(
 				&app,
-				core::EV_SOCKET,
-				proto::to_text(&SocketMessage {
+				&stream,
+				&proto::to_text(&SocketMessage {
 					resource: m.resource,
 					value: Some(value),
 					..Default::default()
@@ -118,7 +127,7 @@ pub async fn socket_send(
 		}
 		return Ok(());
 	};
-	reply(&app, id, m.resource, answer);
+	reply(&app, &stream, id, m.resource, answer);
 	Ok(())
 }
 
@@ -128,6 +137,7 @@ pub async fn socket_send(
 /// missing `value` leaves a subscription alone, a `null` one clears it).
 fn reply(
 	app: &AppHandle,
+	stream: &str,
 	id: usize,
 	resource: String,
 	answer: Result<Option<String>, String>,
@@ -148,7 +158,7 @@ fn reply(
 		value,
 		..Default::default()
 	};
-	core::emit(app, core::EV_SOCKET, proto::to_text(&out));
+	core::emit_socket(app, stream, &proto::to_text(&out));
 }
 
 /// Queues a write explicitly, `base` and all. `socket_send` is the path the
@@ -174,7 +184,7 @@ pub async fn request(
 	value: Option<String>,
 ) -> Result<Option<String>, String> {
 	let shell = shell.inner().clone();
-	read(&shell, &resource, value.as_deref()).await
+	read(&shell, core::STREAM, &resource, value.as_deref()).await
 }
 
 #[tauri::command]
@@ -228,23 +238,36 @@ fn queue(shell: &Shell, resource: &str, value: &str, base: Option<&str>) {
 
 /// The node first, the cache second. Offline is not an error for a read the
 /// cache can answer — that's the whole point of having one.
+///
+/// Only the core's own stream has a cache: resource names are per service
+/// (`user` and `views/…` exist on both chunk and media), so one map for
+/// two connections would answer each with the other's values. media reads
+/// therefore fail honestly offline, which is what they did before the app
+/// carried them at all.
 async fn read(
 	shell: &Shell,
+	stream: &str,
 	resource: &str,
 	value: Option<&str>,
 ) -> Result<Option<String>, String> {
-	let handle = shell.handle();
+	let handle = shell.handle_for(stream);
 	let live = match &handle {
 		Some(handle) => handle.request(resource, value).await,
 		None => Err(NO_NODE.to_owned()),
 	};
+	let cacheable = stream != core::MEDIA_STREAM;
 	match live {
 		Ok(Some(v)) => {
-			shell.cache_set_from_node(resource, &v);
+			if cacheable {
+				shell.cache_set_from_node(resource, &v);
+			}
 			Ok(Some(v))
 		},
 		Ok(None) => Ok(None),
-		Err(reason) => match shell.cached(resource).filter(|_| unreachable(&reason)) {
+		Err(reason) => match shell
+			.cached(resource)
+			.filter(|_| cacheable && unreachable(&reason))
+		{
 			Some(v) => {
 				debug!("{resource} came from the cache ({reason}).");
 				Ok(Some(v))

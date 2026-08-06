@@ -8,7 +8,7 @@ use axum::{
 };
 use common::{
 	proquint::Proquint,
-	socket::{handle_socket, ResourceSender, SocketMessage, SocketOpts},
+	socket::{handle_socket, ResourceSender, SocketMessage},
 	utils::LockedAtomic,
 };
 use log::info;
@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 use crate::{
 	db::{NodeUiData, DB},
+	serve::socket_opts,
 	views::{self, limb_history, LimbQuery},
 };
 
@@ -37,7 +38,7 @@ pub async fn websocket_handler(
 			address,
 			tx_resource,
 			rx_shutdown,
-			SocketOpts::default(),
+			socket_opts(),
 			move |m, _ctx| {
 				let start = Instant::now();
 				let resource = m.resource.clone();

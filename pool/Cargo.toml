@@ -1,0 +1,36 @@
+[package]
+name = "pool"
+description = "Talebox pool: sealed, content-addressed, self-verifying storage"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+# The library is the product; this bin is a shim over `pool::cli` so the exit
+# hatch is usable and testable before the `talebox` bin exists. `talebox`
+# mounts the same `Subcommand` enum.
+[[bin]]
+name = "pool"
+path = "src/main.rs"
+
+# No axum, no server deps: `common` consumes this for backup/recovery and the
+# `talebox` bin for its CLI. Nothing here may leak into `client` — the app
+# never seals; `tests::the_pool_never_reaches_the_app` pins the direction.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+lazy_static.workspace = true
+rand.workspace = true
+chrono.workspace = true
+clap.workspace = true
+
+blake3.workspace = true
+zstd.workspace = true
+chacha20poly1305.workspace = true
+fastcdc.workspace = true
+ed25519-dalek.workspace = true
+argon2.workspace = true
+hex.workspace = true

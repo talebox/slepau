@@ -53,6 +53,12 @@ nu -c 'source scripts/source.nu; test_e2e'            # add --release to test re
 | Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
 | End-to-end (stack) | `scripts/e2e.nu`: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
 | End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy, op replay | `web/e2e/core.test.js` | ✅ 4 tests |
+| Public read tier (chunk) | `share: public` reads **by id and only by id** — no listing, no search, no writes, over HTTP (`/page/{id}`, `/chunks/{id}`) *and* over a logged-out socket, which must answer exactly what HTTP does | `chunk/src/db/tests.rs`, `chunk/src/ends.rs`, `chunk/src/socket.rs` tests | ✅ |
+| Public tier (media) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `media/src/db/def.rs`, `media/src/ends.rs` tests | ✅ |
+| Safety screen | State/headline/reasons off real vreji records — seal age, scrub, GC, the one-household amber, the disk row when the pool folder isn't there yet — and the `status:read` gate (capless refused, status account and admin served) | `vreji/src/safety.rs` tests | ✅ 11 tests |
+| End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
+| One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/{one_binary,config_audit,cli}.rs`, and `test_e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
+| Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
 
 ## Conventions
 
@@ -187,8 +193,20 @@ out on stdout, logs on stderr:
 - `media_get`'s HTTP edges (X-Accel handoff, `type=auto` + `Vary`,
   `202 + Retry-After`) are covered by the pure functions underneath them and
   were verified by hand against a real nginx; they aren't in an automated
-  suite, because media isn't in the e2e harness.
-- E2E covers auth+chunk only; media/samn/zarci aren't exercised end-to-end.
+  suite.
+- **media is in the e2e harness but has no e2e suite of its own.**
+  `e2e.nu` starts it (port 4123, nginx `/media/`) because acceptance item 8
+  needs a real `by_hash` on the other end of a real POST — so what is
+  covered is the *upload drain*, from `media_offline.test.js`, and nothing
+  else media serves. samn and zarci aren't started at all.
+- The one-binary lane runs the *same* e2e suite, not a different one
+  (`test_e2e --one-binary`): it proves the packaging, not new behavior.
+  What only `tests/release.rs` covers is the release lane and the
+  self-update, and it drives the bin directly rather than through nginx.
+- A self-update's `release_update` record is written with
+  `vreji::log_node_now` because an `exec` doesn't flush the queued log
+  writer. Any *other* record still in that queue when a node re-execs is
+  lost, and nothing tests for it — the queue is deliberately best-effort.
 - The Tauri shell (`app/`) has unit tests but no automated UI run: the
   webview matrix (WebKitGTK, Android System WebView) is a manual tax, and
   the Android lane needs an SDK/NDK the harness doesn't have. `core.test.js`

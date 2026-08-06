@@ -1,20 +1,42 @@
+// `db`, `ends` and `socket` came out of `main.rs` so the `talebox` bin can
+// build media's router; they say `use media::…`, which inside the crate
+// resolves only through this alias.
+extern crate self as media;
+
+use common::conf::Conf;
 use lazy_static::lazy_static;
+
+pub mod db;
+pub mod ends;
+pub mod serve;
+pub mod socket;
+#[cfg(test)]
+pub mod test_env;
+
+/// `MEDIA_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule, for the
+/// names only media reads. They were never a one-binary collision (one
+/// media per process), but a config that scopes every other path and not
+/// these would be a trap.
+fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }
 
 lazy_static! {
 	pub static ref MEDIA_FOLDER: String =
-		std::env::var("MEDIA_FOLDER").unwrap_or_else(|_| "media_".into());
+		var("MEDIA_FOLDER").unwrap_or_else(|| "media_".into());
+	/// Where derivable conversions land. Never pooled — the planner
+	/// rebuilds them.
+	pub static ref CACHE_FOLDER: String =
+		var("CACHE_FOLDER").unwrap_or_else(|| "cache".into());
 	/// Owner assigned to media files discovered on disk that the DB doesn't know about
 	/// (e.g. after a crash where the DB wasn't saved). Defaults to the historical behavior.
 	pub static ref MEDIA_LEGACY_OWNER: String =
-		std::env::var("MEDIA_LEGACY_OWNER").unwrap_or_else(|_| "rubend".into());
+		var("MEDIA_LEGACY_OWNER").unwrap_or_else(|| "rubend".into());
 	/// Internal nginx location prefix to hand resolved files off to
 	/// (`X-Accel-Redirect`), e.g. `/_media/`.
 	///
 	/// Unset means this process streams the bytes itself. It has to be opt-in:
 	/// naming a location nginx doesn't declare turns every download into a 404,
 	/// and nothing in the binary can detect that. See `docs/media-planner.md`.
-	pub static ref MEDIA_XACCEL: Option<String> = std::env::var("MEDIA_XACCEL")
-		.ok()
+	pub static ref MEDIA_XACCEL: Option<String> = var("MEDIA_XACCEL")
 		.map(|v| v.trim().to_string())
 		.filter(|v| !v.is_empty())
 		.map(|v| if v.ends_with('/') { v } else { format!("{v}/") })

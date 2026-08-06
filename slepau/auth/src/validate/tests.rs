@@ -1,17 +1,127 @@
-use axum::{body::Body, http::Request, middleware, routing::get, Router};
+use axum::{
+	body::Body, extract::Extension, http::Request, middleware, routing::get, Json, Router,
+};
+use common::utils::get_secs;
 use hyper::StatusCode;
+use pasetors::{
+	claims::Claims,
+	keys::{AsymmetricKeyPair, Generate, SymmetricKey},
+	local, public,
+	version4::V4,
+};
+use serde_json::json;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tower::ServiceExt;
 
-use super::authenticate;
+use super::{authenticate, KP};
+use crate::{
+	revoke, test_env, token_max_age, UserClaims, CAP_STATUS_READ, TOKEN_MAX_AGE_CAP,
+};
 
 fn app() -> Router {
 	Router::new()
-		.route("/", get(|| async { "ok" }))
+		.route(
+			"/",
+			get(|Extension(claims): Extension<UserClaims>| async move { Json(claims) }),
+		)
 		.layer(middleware::from_fn(authenticate))
 }
 
+/// The process's ephemeral keypair, see [`test_env`].
+fn keys() -> &'static AsymmetricKeyPair<V4> {
+	test_env::init();
+	&KP
+}
+
+fn rfc3339(secs: u64) -> String {
+	OffsetDateTime::from_unix_timestamp(secs.try_into().unwrap())
+		.unwrap()
+		.format(&Rfc3339)
+		.unwrap()
+}
+
+/// Builds the same claims `ends::login` does.
+fn claims(user: &str, audience: &str, max_age: usize) -> Claims {
+	claims_full(user, audience, max_age, true, &[], get_secs())
+}
+
+fn claims_full(
+	user: &str,
+	audience: &str,
+	max_age: usize,
+	admin: bool,
+	caps: &[&str],
+	at: u64,
+) -> Claims {
+	let mut claims = Claims::new().unwrap();
+	claims.issuer("talebox").unwrap();
+	claims.audience(audience).unwrap();
+	claims.add_additional("user", user).unwrap();
+	if admin {
+		claims.add_additional("admin", true).unwrap();
+	}
+	if !caps.is_empty() {
+		claims.add_additional("caps", json!(caps)).unwrap();
+	}
+
+	let iat = rfc3339(at);
+	claims.not_before(&iat).unwrap();
+	claims.issued_at(&iat).unwrap();
+	claims.expiration(&rfc3339(at + max_age as u64)).unwrap();
+
+	claims
+}
+
+/// Mints the way we mint today: signed with the secret key.
+fn mint(user: &str, audience: &str, max_age: usize) -> String {
+	public::sign(&keys().secret, &claims(user, audience, max_age), None, None).unwrap()
+}
+
+/// A plain member, no roles, carrying `caps`.
+fn mint_caps(user: &str, caps: &[&str]) -> String {
+	let claims = claims_full(user, "talebox", 60 * 60, false, caps, get_secs());
+	public::sign(&keys().secret, &claims, None, None).unwrap()
+}
+
+/// A token that says it was issued `age` seconds ago.
+fn mint_aged(user: &str, age: u64) -> String {
+	let claims = claims_full(user, "talebox", 60 * 60 * 24, true, &[], get_secs() - age);
+	public::sign(&keys().secret, &claims, None, None).unwrap()
+}
+
+/// Mints the way we minted before the switch: encrypted with a symmetric key.
+fn mint_local(user: &str, audience: &str, max_age: usize) -> String {
+	keys();
+	let kpr = SymmetricKey::<V4>::generate().unwrap();
+	local::encrypt(&kpr, &claims(user, audience, max_age), None, None).unwrap()
+}
+
+/// Runs a request through `authenticate` and returns the claims it resolved.
+async fn resolve(cookie: Option<&str>) -> UserClaims {
+	let mut req = Request::builder().uri("/").header("Host", "chunk.local");
+	if let Some(cookie) = cookie {
+		req = req.header("Cookie", format!("auth={cookie}"));
+	}
+
+	let res = app()
+		.oneshot(req.body(Body::empty()).unwrap())
+		.await
+		.unwrap();
+	assert_eq!(res.status(), StatusCode::OK);
+
+	let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+		.await
+		.unwrap();
+	serde_json::from_slice(&body).unwrap()
+}
+
 #[tokio::test]
-async fn missing_host_header_is_bad_request() {
+async fn no_cookie_is_public() {
+	assert_eq!(resolve(None).await.user, "public");
+}
+
+#[tokio::test]
+async fn missing_host_header_is_fine() {
 	let res = app()
 		.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
 		.await
@@ -19,23 +129,163 @@ async fn missing_host_header_is_bad_request() {
 
 	assert_eq!(
 		res.status(),
-		StatusCode::BAD_REQUEST,
-		"A missing Host header returns 400 instead of panicking"
+		StatusCode::OK,
+		"Validation no longer reads Host, so a missing one isn't a 400"
 	);
 }
 
 #[tokio::test]
-async fn host_header_passes_through() {
-	let res = app()
-		.oneshot(
-			Request::builder()
-				.uri("/")
-				.header("Host", "example.com")
-				.body(Body::empty())
-				.unwrap(),
-		)
-		.await
-		.unwrap();
+async fn mint_verify_round_trip() {
+	let token = mint("john12", "talebox", 60 * 60);
+	let claims = resolve(Some(&token)).await;
 
-	assert_eq!(res.status(), StatusCode::OK);
+	assert_eq!(claims.user, "john12");
+	assert!(claims.admin, "Additional claims survive the round trip");
+	assert!(!claims.exp.is_empty());
+}
+
+#[tokio::test]
+async fn old_local_token_downgrades_to_public() {
+	let token = mint_local("john12", "talebox", 60 * 60);
+
+	assert_eq!(
+		resolve(Some(&token)).await.user,
+		"public",
+		"A pre-switch local token is refused, it doesn't 401"
+	);
+}
+
+#[tokio::test]
+async fn host_shaped_audience_is_refused() {
+	let token = mint("john12", "chunk.local", 60 * 60);
+
+	assert_eq!(
+		resolve(Some(&token)).await.user,
+		"public",
+		"Audience is pinned to the literal 'talebox', never the host"
+	);
+}
+
+#[tokio::test]
+async fn caps_round_trip() {
+	let claims = resolve(Some(&mint_caps("nina", &[
+		CAP_STATUS_READ,
+		"tavla:tool:ls",
+	])))
+	.await;
+
+	assert_eq!(claims.user, "nina");
+	assert!(!claims.admin && !claims._super);
+	assert!(
+		claims.can(CAP_STATUS_READ),
+		"A cap survives mint -> verify -> UserClaims"
+	);
+	assert!(claims.can("tavla:tool:ls"));
+	assert!(!claims.can("lanli:read"), "and only the caps granted");
+}
+
+#[tokio::test]
+async fn caps_default_to_empty() {
+	// A token minted before `caps` existed carries no such claim.
+	let claims = resolve(Some(&mint_caps("nina", &[]))).await;
+
+	assert!(claims.caps.is_empty());
+	assert!(!claims.can(CAP_STATUS_READ));
+
+	assert!(
+		resolve(None).await.caps.is_empty(),
+		"and so does the public non-token"
+	);
+}
+
+#[tokio::test]
+async fn admins_and_supers_can_anything() {
+	// `mint` sets admin, the same short-circuit `only_admins` relies on.
+	let claims = resolve(Some(&mint("john12", "talebox", 60 * 60))).await;
+	assert!(claims.admin && claims.caps.is_empty());
+	assert!(claims.can(CAP_STATUS_READ), "admins short-circuit true");
+
+	let _super = UserClaims {
+		_super: true,
+		..Default::default()
+	};
+	assert!(_super.can(CAP_STATUS_READ), "supers do too");
+}
+
+#[test]
+fn old_user_claims_still_deserialize() {
+	// Exactly what a pre-`caps`, pre-`iat` payload looked like.
+	let old = r#"{"user":"nina","exp":"2030-01-01T00:00:00Z"}"#;
+	let claims: UserClaims = serde_json::from_str(old).unwrap();
+
+	assert_eq!(claims.user, "nina");
+	assert!(claims.caps.is_empty());
+	assert!(claims.iat.is_empty());
+	assert!(!claims.can(CAP_STATUS_READ));
+
+	// And an empty set doesn't grow the token on the way back out.
+	let out = serde_json::to_string(&claims).unwrap();
+	assert!(!out.contains("caps"), "{out}");
+}
+
+#[tokio::test]
+async fn revoked_before_the_watermark_stops_authenticating() {
+	let _guard = test_env::revoked_guard();
+	let path = revoke::REVOKED_PATH.as_str();
+
+	let old = mint_aged("grandma", 60 * 60);
+	let fresh = mint("grandma", "talebox", 60 * 60);
+	assert_eq!(resolve(Some(&old)).await.user, "grandma");
+
+	// Watermark lands between the two.
+	std::fs::write(path, json!({ "grandma": get_secs() - 60 }).to_string()).unwrap();
+	revoke::refresh();
+
+	assert_eq!(
+		resolve(Some(&old)).await.user,
+		"public",
+		"An hour-old token falls behind the watermark and stops authenticating"
+	);
+	assert_eq!(
+		resolve(Some(&fresh)).await.user,
+		"grandma",
+		"A token issued after it still works, so re-login is the remedy"
+	);
+	assert_eq!(
+		resolve(Some(&mint_aged("john12", 60 * 60))).await.user,
+		"john12",
+		"and nobody else is touched"
+	);
+
+	// Publishing an empty table lifts it again.
+	revoke::publish(Default::default());
+	assert_eq!(resolve(Some(&old)).await.user, "grandma");
+}
+
+#[tokio::test]
+async fn ttl_is_capped() {
+	assert_eq!(TOKEN_MAX_AGE_CAP, 60 * 60 * 24 * 7);
+	assert_eq!(
+		token_max_age(60 * 60),
+		60 * 60,
+		"Shorter sites are left alone"
+	);
+	assert_eq!(
+		token_max_age(60 * 60 * 24 * 30),
+		TOKEN_MAX_AGE_CAP,
+		"No site mints a month-long token"
+	);
+
+	// And the capped lifetime is one a real token verifies with.
+	let token = mint("john12", "talebox", token_max_age(60 * 60 * 24 * 30));
+	let claims = resolve(Some(&token)).await;
+
+	assert_eq!(claims.user, "john12");
+	let exp = OffsetDateTime::parse(&claims.exp, &Rfc3339)
+		.unwrap()
+		.unix_timestamp();
+	assert!(
+		exp as u64 <= get_secs() + TOKEN_MAX_AGE_CAP as u64,
+		"exp never lands past the cap"
+	);
 }

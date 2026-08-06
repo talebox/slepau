@@ -154,22 +154,34 @@
 
 	// ── the socket ──────────────────────────────────────────────────────────
 	/**
-	 * The one stream the core carries — `STREAM` in `src-tauri/src/core.rs`.
+	 * The streams the core carries — `STREAM` and `MEDIA_STREAM` in
+	 * `src-tauri/src/core.rs`.
 	 *
-	 * A page can hold more than one `SocketDB`: chunk's editor pulls in
+	 * A page holds more than one `SocketDB`: chunk's editor pulls in
 	 * `AllSelectable.svelte`, which brings media's store and its
-	 * `/media/stream`. Those must not be quietly re-pointed at chunk's
-	 * connection: every message the core pushes reaches every bridge socket,
-	 * and two `SocketDB`s each numbering their ids from 1 would answer each
-	 * other's requests. So a stream we don't carry gets a socket that refuses
-	 * (see `_refuse`) rather than one that lies in either direction.
+	 * `/media/stream`. They can't simply share one channel — every core
+	 * message reaches every bridge socket, and two `SocketDB`s each
+	 * numbering their ids from 1 would answer each other's requests. So
+	 * every message names its **stream**, in both directions: `socket_send`
+	 * routes it to that service's connection, and a reply is delivered only
+	 * to the socket that stream belongs to.
+	 *
+	 * A stream we still don't carry (vreji, samn, zarci) gets a socket that
+	 * refuses (see `_refuse`) rather than one that lies in either direction.
 	 */
-	const CORE_STREAM = "/chunk/stream"
+	const CARRIED = ["/chunk/stream", "/media/stream"]
+	/** Which carried stream a url is, or `undefined` for one we don't hold */
+	const stream_of = (url) => {
+		const path = path_of(url)
+		return CARRIED.find((s) => path.endsWith(s))
+	}
 
 	/** Every live *carried* socket, so one IPC listener feeds them all */
 	const sockets = new Set()
-	listen("talebox://socket", (text) => {
-		for (const s of sockets) s._deliver(text)
+	listen("talebox://socket", (m) => {
+		// `{stream, text}` — see CARRIED on why the stream travels along
+		if (typeof m?.text !== "string") return
+		for (const s of sockets) if (s.stream === m.stream) s._deliver(m.text)
 	})
 
 	/**
@@ -186,14 +198,16 @@
 	 * widget renders and which can say "offline" without anybody spinning.
 	 */
 	class CoreSocket {
-		constructor(url, carried = true) {
+		constructor(url, stream) {
 			this.url = url
 			this.binaryType = "arraybuffer"
 			this.readyState = 0 // CONNECTING
 			this._listeners = { open: [], close: [], message: [], error: [] }
-			/** Does the core hold a connection this socket's messages belong on? */
-			this.carried = carried
-			if (carried) sockets.add(this)
+			/** Which core connection this socket's messages belong on */
+			this.stream = stream
+			/** Does the core hold one at all? */
+			this.carried = !!stream
+			if (this.carried) sockets.add(this)
 			// A microtask, so listeners added right after `new` are there
 			Promise.resolve().then(() => {
 				if (this.readyState !== 0) return
@@ -219,8 +233,9 @@
 		send(text) {
 			if (this.readyState !== 1) return
 			if (!this.carried) return this._refuse(String(text))
-			invoke("socket_send", { text: String(text) }).catch((reason) =>
-				console.warn("[talebox] the core refused a message:", reason)
+			invoke("socket_send", { text: String(text), stream: this.stream }).catch(
+				(reason) =>
+					console.warn("[talebox] the core refused a message:", reason)
 			)
 		}
 		/**
@@ -437,12 +452,14 @@
 	globalThis.__talebox__ = {
 		version: 1,
 		make_socket: (url) => {
-			const carried = path_of(url).endsWith(CORE_STREAM)
+			const stream = stream_of(url)
 			console.info(
 				`[talebox] the app asked for a socket (${url})` +
-					(carried ? "" : " — a stream the core doesn't carry; it will refuse")
+					(stream
+						? ` — carried on ${stream}`
+						: " — a stream the core doesn't carry; it will refuse")
 			)
-			return new CoreSocket(url, carried)
+			return new CoreSocket(url, stream)
 		},
 		fetch: bridge_fetch,
 		pending: () => invoke("pending").catch(() => last_pending),

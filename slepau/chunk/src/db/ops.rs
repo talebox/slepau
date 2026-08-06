@@ -36,6 +36,20 @@ pub struct OpOutcome {
 	/// The copy it landed in, when it conflicted
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub conflict_id: Option<ChunkId>,
+	/// The snapshot sequence this write will seal under
+	/// (`common::init::backup::pending_seq`). The client's journal keeps
+	/// the entry in its awaiting-durable tail until the node's sealed
+	/// sequence reaches it.
+	///
+	/// Absent from a node that doesn't pool, and from every `db.json`
+	/// written before this field existed — both mean "clears at ack",
+	/// which is exactly what those clients already did.
+	///
+	/// Recorded, never recomputed: a replay reports the sequence the write
+	/// was *originally* under, or a client would sit waiting on a seal
+	/// that has already happened.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub seq: Option<u64>,
 }
 
 /// Last [`RING_SIZE`] ops per user with their outcome.
@@ -82,6 +96,7 @@ mod tests {
 			outcome: Outcome::Applied,
 			id: id.parse().unwrap(),
 			conflict_id: None,
+			seq: Some(7),
 		}
 	}
 
@@ -130,5 +145,21 @@ mod tests {
 		// Every db.json written before op ids existed looks like this
 		let db: DB = serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
 		assert_eq!(db.op_seen("john", "babab_dabab"), None);
+	}
+
+	#[test]
+	fn an_outcome_recorded_before_the_pool_has_no_sequence() {
+		// A ring entry written by a build that had never heard of sequences,
+		// or by a node that doesn't seal: both mean "nothing to wait for",
+		// and both still load
+		let id = "lusab_babad".parse::<ChunkId>().unwrap();
+		let legacy = format!(r#"{{"outcome":"applied","id":"{}"}}"#, id.to_quint());
+		let recorded: OpOutcome = serde_json::from_str(&legacy).unwrap();
+		assert_eq!(recorded.seq, None);
+		assert_eq!(
+			serde_json::to_string(&recorded).unwrap(),
+			legacy,
+			"an absent sequence stays absent on the wire"
+		);
 	}
 }

@@ -7,17 +7,24 @@
 //! and it means a login form in any bundled SPA logs *the core* in, because
 //! we keep the `Set-Cookie` it comes back with.
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use client::secret::TokenStore;
-use log::{debug, info};
+use client::{
+	conn::{Posted, Uploader},
+	secret::TokenStore,
+	upload::Upload,
+};
+use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 
 use crate::core::Shell;
 
 /// A request that never answers must not hang the UI
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// …except a photo on a slow link, which is allowed to take a while
+/// before we decide nobody is listening
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Headers that describe *this* hop, not the answer. The webview rebuilds a
 /// `Response` from what we hand back, and a `content-length` that no longer
@@ -65,11 +72,20 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 	let method = reqwest::Method::from_bytes(req.method.to_uppercase().as_bytes())
 		.map_err(|_| format!("'{}' is not an HTTP method", req.method))?;
 
-	let mut out = shell.http.request(method, &url).timeout(TIMEOUT);
+	let upload = is_upload(&req);
+	let mut out = shell.http.request(method, &url).timeout(if upload {
+		UPLOAD_TIMEOUT
+	} else {
+		TIMEOUT
+	});
 	let mut has_cookie = false;
+	let mut mime = String::new();
 	for (k, v) in &req.headers {
 		if k.eq_ignore_ascii_case("cookie") {
 			has_cookie = true;
+		}
+		if k.eq_ignore_ascii_case("content-type") {
+			mime = v.clone();
 		}
 		out = out.header(k, v);
 	}
@@ -79,12 +95,18 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 			out = out.header("cookie", format!("auth={token}"));
 		}
 	}
+	// A photo we may have to queue. The copy is the price of being able to
+	// keep it when the node isn't there, and it is only paid for uploads.
+	let mut keep: Option<Vec<u8>> = None;
 	match (req.body, req.body_base64) {
 		(_, Some(b64)) => {
 			let bytes = STANDARD
 				.decode(b64.as_bytes())
 				.map_err(|err| format!("That upload didn't survive the trip: {err}"))?;
 			debug!("{} carries {} bytes.", req.url, bytes.len());
+			if upload {
+				keep = Some(bytes.clone());
+			}
 			out = out.body(bytes);
 		},
 		(Some(body), None) => out = out.body(body),
@@ -92,10 +114,21 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 	}
 
 	debug!("Forwarding {} to the node.", req.url);
-	let reply = out
-		.send()
-		.await
-		.map_err(|err| format!("Couldn't reach {node}: {}", reason(&err)))?;
+	let reply = match out.send().await {
+		Ok(reply) => reply,
+		// Nobody answered, or the answer was lost on the way back. For a
+		// photo that is not a failure, it is a queue: the bytes go to the
+		// journal's spool and the grey check counts them. media's `by_hash`
+		// is what makes the retry that follows harmless — including after
+		// the ambiguous case, where the node took it and we never heard.
+		Err(err) => {
+			let reason = reason(&err);
+			if let Some(bytes) = keep {
+				return queue_upload(shell, bytes, &mime, &reason).await;
+			}
+			return Err(format!("Couldn't reach {node}: {reason}"));
+		},
+	};
 
 	let status = reply.status();
 	let mut headers = Vec::new();
@@ -146,6 +179,115 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 		headers,
 		body,
 	})
+}
+
+/// The node wasn't there, so the photo goes into the journal instead of
+/// into the bin — the same queue a note typed in airplane mode lands in,
+/// counted by the same widget.
+///
+/// The answer is a real `202 Accepted`, not an invented `Media`: the app
+/// does not get to tell the webview a photo is at home when it isn't.
+async fn queue_upload(
+	shell: &Arc<Shell>,
+	bytes: Vec<u8>,
+	mime: &str,
+	reason: &str,
+) -> Result<HttpReply, String> {
+	let Some(handle) = shell.handle() else {
+		return Err(format!(
+			"Couldn't reach the node ({reason}), and there's no queue to hold it"
+		));
+	};
+	let size = bytes.len();
+	let resource = handle.upload(bytes, mime).await?;
+	info!("The node didn't take {size} bytes ({reason}); queued as {resource}.");
+	Ok(HttpReply {
+		status: 202,
+		status_text: "Accepted".into(),
+		headers: vec![("content-type".into(), "application/json".into())],
+		body: serde_json::json!({"queued": true, "resource": resource, "reason": reason})
+			.to_string(),
+	})
+}
+
+/// Is this the webview handing us a photo? Only media's upload endpoint
+/// counts, and only with bytes on it: a PATCH or a DELETE is a request
+/// that means nothing once it's stale, and journaling it would be us
+/// inventing a queue nobody asked for.
+fn is_upload(req: &HttpRequest) -> bool {
+	req.method.eq_ignore_ascii_case("POST")
+		&& req.body_base64.is_some()
+		&& path_of(&req.url).trim_end_matches('/') == client::conn::MEDIA_POST
+}
+
+/// The path of a url, absolute or relative, without its query
+fn path_of(url: &str) -> &str {
+	let path = match url.split_once("://") {
+		Some((_, rest)) => rest.find('/').map(|i| &rest[i..]).unwrap_or("/"),
+		None => url,
+	};
+	path.split(['?', '#']).next().unwrap_or(path)
+}
+
+/// The bridge's HTTP path, wearing the core's [`Uploader`] hat.
+///
+/// Same client, same cookie, same node the webview's own uploads go to:
+/// this is [`forward`] with the body coming off the journal's spool
+/// instead of out of the IPC. The core owns *when* a queued photo is
+/// posted; this owns *how*, and it is the only "how" the app has.
+pub struct ShellUploader {
+	http: reqwest::Client,
+	/// `https://host[:port]`, the configured node
+	node: String,
+}
+
+impl ShellUploader {
+	pub fn new(http: reqwest::Client, node: String) -> Self { Self { http, node } }
+}
+
+impl Uploader for ShellUploader {
+	fn post(
+		&self,
+		token: Option<String>,
+		upload: Upload,
+		path: PathBuf,
+		op: String,
+	) -> Pin<Box<dyn Future<Output = Posted> + Send>> {
+		let http = self.http.clone();
+		let url = format!("{}{}", self.node, client::conn::MEDIA_POST);
+		Box::pin(async move {
+			let bytes = match tokio::fs::read(&path).await {
+				Ok(v) => v,
+				Err(err) => {
+					warn!("Spooled upload {} is unreadable: {err}", path.display());
+					return Posted::Refused(format!("Couldn't read the queued photo: {err}"));
+				},
+			};
+			let mime = if upload.mime.is_empty() {
+				"application/octet-stream".to_owned()
+			} else {
+				upload.mime.clone()
+			};
+			let mut out = http
+				.post(&url)
+				.timeout(UPLOAD_TIMEOUT)
+				.header("content-type", mime)
+				// The journal's op id, so a retry is one request end to end
+				// wherever anybody is reading logs. media dedups on content.
+				.header("x-talebox-op", op)
+				.body(bytes);
+			if let Some(token) = token {
+				out = out.header("cookie", format!("auth={token}"));
+			}
+			let reply = match out.send().await {
+				Ok(v) => v,
+				Err(err) => return Posted::Unreachable(reason(&err)),
+			};
+			let status = reply.status().as_u16();
+			let body = reply.text().await.unwrap_or_default();
+			Posted::from_http(status, &body)
+		})
+	}
 }
 
 /// Paths resolve against the node; an absolute URL is only allowed if it
@@ -232,6 +374,46 @@ mod tests {
 		);
 		// Anywhere else is not ours to fetch
 		assert!(resolve(NODE, "https://example.invalid/steal").is_err());
+	}
+
+	fn req(method: &str, url: &str, bytes: bool) -> HttpRequest {
+		HttpRequest {
+			method: method.into(),
+			url: url.into(),
+			headers: vec![],
+			body: None,
+			body_base64: bytes.then(|| "AAEC".to_owned()),
+		}
+	}
+
+	#[test]
+	fn only_a_photo_post_is_worth_queueing() {
+		// The one request whose failure means "later", not "no"
+		assert!(is_upload(&req("POST", "/media/media", true)));
+		assert!(is_upload(&req("post", "/media/media/", true)));
+		assert!(is_upload(&req(
+			"POST",
+			"tauri://localhost/media/media",
+			true
+		)));
+		// A GET, a PATCH, a DELETE: stale the moment they fail, and a queue
+		// for them would be one we invented
+		assert!(!is_upload(&req("GET", "/media/media", true)));
+		assert!(!is_upload(&req("PATCH", "/media/media/babab_dabab", true)));
+		// A POST somewhere else, and a POST with no bytes
+		assert!(!is_upload(&req("POST", "/auth/login", true)));
+		assert!(!is_upload(&req("POST", "/media/media", false)));
+	}
+
+	#[test]
+	fn a_path_is_read_without_its_query() {
+		assert_eq!(path_of("/media/media?max=500"), "/media/media");
+		assert_eq!(
+			path_of("https://talebox.example/media/media"),
+			"/media/media"
+		);
+		assert_eq!(path_of("tauri://localhost/chunk/app#x"), "/chunk/app");
+		assert_eq!(path_of("https://talebox.example"), "/");
 	}
 
 	#[test]

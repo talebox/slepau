@@ -159,8 +159,35 @@ impl DB {
 	pub fn get_chunk_(&self, id: ChunkId) -> Option<LockedAtomic<DBChunk>> {
 		self.chunks.get(&id).cloned()
 	}
+	/// **The public read tier, in one function.**
+	///
+	/// A logged-out reader may read a chunk whose `share:` names `public`
+	/// — *by id, and only by id*. There is deliberately no listing: you
+	/// get what you were handed the link to, and nothing you weren't.
+	///
+	/// The complement is enforced where the operation lives, so no caller
+	/// can reach one half without the other:
+	///
+	/// - [`DB::get_chunks`] and [`DB::subtree`] return nothing for
+	///   `public`, which is also what empties search (it filters
+	///   `get_chunks`) and the socket's `views/*`.
+	/// - [`DB::set_chunk`] and [`DB::del_chunk`] refuse `public`, which is
+	///   what makes every write path — HTTP `PUT`/`DELETE`, the socket's
+	///   plain edit, and a journaled write's create/fast-forward/conflict
+	///   branches alike — refuse it.
+	pub fn get_chunk_public(&self, id: ChunkId) -> Option<LockedAtomic<DBChunk>> {
+		self
+			.chunks
+			.get(&id)
+			.filter(|chunk| chunk.read().unwrap().is_public())
+			.cloned()
+	}
 	///  Gets a chunk by id
 	pub fn get_chunk(&self, id: ChunkId, user: &str) -> Option<LockedAtomic<DBChunk>> {
+		// public assertion: one door, spelled out above
+		if user == "public" {
+			return self.get_chunk_public(id);
+		}
 		self.chunks.get(&id).and_then(|chunk_ref| {
 			let chunk = chunk_ref.write().unwrap();
 			if chunk.is_public() || chunk.has_access(&user.into()) {

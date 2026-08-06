@@ -1,6 +1,10 @@
-use std::sync::{Arc, RwLock};
+use std::{
+	collections::BTreeSet,
+	sync::{Arc, RwLock},
+};
 
 use common::utils::DbError;
+use serde_json::json;
 
 use super::{
 	site::{Admin, Site, SiteId},
@@ -51,6 +55,35 @@ impl DBAuth {
 			.unwrap()
 			.users
 			.insert(user.into(), user_instance);
+		Ok(())
+	}
+	/// A service account: a user with caps and nothing interactive about it.
+	///
+	/// Created in one step so it never exists without its grants — a
+	/// capless service account would silently be a member.
+	pub fn new_service(
+		&mut self,
+		admin: &str,
+		site_id: SiteId,
+		user: &str,
+		pass: &str,
+		caps: BTreeSet<String>,
+	) -> Result<(), DbError> {
+		{
+			let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
+			let admin = admin.read().unwrap();
+			self.assert_site_access(&admin, site_id)?;
+		}
+		self.new_user(user, pass, site_id)?;
+
+		let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
+		let mut site = site.write().unwrap();
+		site
+			.users
+			.get_mut(user)
+			.ok_or(DbError::NotFound)?
+			.claims
+			.insert("caps".into(), json!(caps));
 		Ok(())
 	}
 }

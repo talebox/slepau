@@ -1,6 +1,8 @@
 use axum::response::IntoResponse;
 use hyper::StatusCode;
 use lazy_static::lazy_static;
+use log::error;
+use pool::scrub::Retention;
 use proquint::Quintable;
 use rand::random;
 use regex::Regex;
@@ -13,8 +15,7 @@ use std::{
 	collections::hash_map::DefaultHasher,
 	env,
 	hash::{Hash, Hasher},
-	net::SocketAddr,
-	str::FromStr,
+	path::Path,
 	sync::{Arc, RwLock, Weak},
 	time::{SystemTime, UNIX_EPOCH},
 };
@@ -52,30 +53,108 @@ lazy_static! {
 	pub static ref REGEX_EVENT: Regex = Regex::new(env!("REGEX_EVENT")).unwrap();
 }
 
+// Config that is a fact about the *box*, not about a service: one value is
+// the right value even when five slepau share a process. Everything that
+// differs per service moved to [`crate::conf::Conf`] — see its docs for
+// why an ambient name couldn't work.
 lazy_static! {
 	pub static ref K_PRIVATE: String = env::var("K_PRIVATE").unwrap_or_else(|_| "keys/private.k".into());
 	pub static ref K_PUBLIC: String = env::var("K_PUBLIC").unwrap_or_else(|_| "keys/public.k".into());
 	pub static ref K_SECRET: String = env::var("K_SECRET").unwrap_or_else(|_| "keys/secret.k".into());
-	/// Use this file as your db storage
-	pub static ref DB_PATH: String = env::var("DB_PATH").unwrap_or_else(|_| "db.json".into());
-	/// Fetches magic bean if set
-	pub static ref DB_INIT: Option<String> = env::var("DB_INIT").ok();
-	pub static ref DB_BACKUP_FOLDER: String = env::var("DB_BACKUP_FOLDER").unwrap_or_else(|_| "backups".into());
-	pub static ref CACHE_PATH: String = env::var("CACHE_PATH").unwrap_or_else(|_| "cache.json".into());
-	pub static ref CACHE_FOLDER: String = env::var("CACHE_FOLDER").unwrap_or_else(|_| "cache".into());
+	// `DB_INIT` was here, and it is deliberately gone — see
+	// [`crate::init::init`]. One unprefixed URL that made *every* carried
+	// service boot an empty DB is the one-binary hazard this module's
+	// header is about, and the feature behind it was never mounted.
 	// pub static ref WEB_DIST: String = env::var("WEB_DIST").unwrap_or_else(|_| "web".into());
 	// pub static ref WEB_DIST_LOGIN: String = env::var("WEB_DIST_LOGIN").unwrap_or_else(|_| "web/login".into());
-	/// The socket is we listen to requests from.
-	pub static ref SOCKET: SocketAddr = SocketAddr::from_str(env::var("SOCKET").unwrap_or_else(|_| "0.0.0.0:4000".into()).as_str()).expect("Socket address to be valid");
-	/// The URL is where users go to access this slepau.
-	pub static ref URL: String = env::var("URL").unwrap_or_else(|_| "http://localhost:4000".into());
-	pub static ref SECURE: bool = URL.starts_with("https");
 	/// Scales every per-ip rate limit, see [`rate_limit`]. Default 1.
 	pub static ref RATE_LIMIT_FACTOR: u32 = env::var("RATE_LIMIT_FACTOR")
 		.ok()
 		.and_then(|v| v.parse().ok())
 		.filter(|v| *v > 0)
 		.unwrap_or(1);
+}
+
+// The pool this node seals into, see [`crate::init::backup`].
+lazy_static! {
+	/// Where sealed blobs and heads live.
+	///
+	/// **One pool per box**, not per service: the dataset names are already
+	/// distinct ([`crate::conf::Conf::pool_dataset`]), so the one binary
+	/// collapses five pools into this one folder with a config change and
+	/// nothing else. `common::init::pool()` opens it once per process and
+	/// every service seals through it.
+	///
+	/// Defaults *beside* the unscoped `DB_PATH` (`.tmp/chunk.db.json` →
+	/// `.tmp/chunk_pool`) rather than to the pool crate's bare `pool`,
+	/// which would land in whatever directory the binary was started from
+	/// — the source tree, for every `run_*` script. A one-binary node has
+	/// no unscoped `DB_PATH` to sit beside, and names this outright.
+	pub static ref POOL_FOLDER: String = env::var("POOL_FOLDER")
+		.unwrap_or_else(|_| default_pool_folder(
+			&env::var("DB_PATH").unwrap_or_else(|_| "db.json".into())
+		));
+	/// Keep writing the 2-hourly plaintext JSON dumps into
+	/// [`DB_BACKUP_FOLDER`]. On by default; an operator who trusts the
+	/// pool sets `DB_BACKUP_LEGACY=0` and the plaintext beside the
+	/// ciphertext stops appearing.
+	pub static ref DB_BACKUP_LEGACY: bool = env::var("DB_BACKUP_LEGACY")
+		.map(|v| !matches!(v.trim(), "" | "0" | "false" | "no" | "off"))
+		.unwrap_or(true);
+	/// How long those plaintext dumps are kept, in the pool's own
+	/// `"<n>d,<n>m"` retention shape — one policy, read in two places.
+	pub static ref DB_BACKUP_KEEP: Retention = env::var("DB_BACKUP_KEEP")
+		.ok()
+		.and_then(|v| v.parse().map_err(|err| error!("DB_BACKUP_KEEP: {err}")).ok())
+		.unwrap_or_default();
+}
+
+/// The pool dataset a `DB_PATH` implies: the file name's first
+/// dot-separated component, or the folder it sits in when that component
+/// is the generic `db`.
+///
+/// `.tmp/chunk.db.json` → `chunk`, `.tmp/chunk/db.json` → `chunk`,
+/// `db.json` → `db`. Normalized with [`standardize`] and cut to 32
+/// characters, which is exactly what `pool`'s `Heads::check_name`
+/// accepts — a DB path can never invent a folder name inside the pool.
+pub fn pool_dataset(db_path: &str) -> String {
+	let path = Path::new(db_path);
+	let folder = || {
+		path
+			.parent()
+			.and_then(|v| v.file_name())
+			.and_then(|v| v.to_str())
+			// `.tmp/` and friends are scaffolding, not a dataset
+			.filter(|v| !v.starts_with('.'))
+			.map(standardize)
+			.filter(|v| !v.is_empty())
+	};
+	let name = path
+		.file_name()
+		.and_then(|v| v.to_str())
+		.and_then(|v| v.split('.').find(|v| !v.is_empty()))
+		.map(standardize)
+		.filter(|v| !v.is_empty());
+	let name = match name {
+		// A generic file name says nothing; the folder usually does
+		Some(v) if v == "db" => folder().unwrap_or(v),
+		Some(v) => v,
+		None => folder().unwrap_or_else(|| "db".into()),
+	};
+	name.chars().take(32).collect()
+}
+
+/// `<DB_PATH's folder>/<dataset>_pool`, a sibling of the `_back` folder
+/// the plaintext dumps already use.
+fn default_pool_folder(db_path: &str) -> String {
+	let name = format!("{}_pool", pool_dataset(db_path));
+	match Path::new(db_path)
+		.parent()
+		.filter(|v| !v.as_os_str().is_empty())
+	{
+		Some(dir) => dir.join(name).to_string_lossy().into_owned(),
+		None => name,
+	}
 }
 
 /// A per-ip rate limit, as `(period in millis, burst)` for
@@ -253,7 +332,32 @@ pub async fn wait_terminate() {
 mod tests {
 	use serde_json::json;
 
-	use super::{diff_calc, fnv1a};
+	use super::{default_pool_folder, diff_calc, fnv1a, pool_dataset};
+
+	#[test]
+	fn a_db_path_names_its_dataset() {
+		// What the per-service dev/prod configs actually set
+		assert_eq!(pool_dataset(".tmp/chunk.db.json"), "chunk");
+		assert_eq!(pool_dataset(".tmp/auth.db.json"), "auth");
+		assert_eq!(pool_dataset(".tmp/samn.db.json"), "samn");
+		// The bare default, and a per-service folder instead of a prefix
+		assert_eq!(pool_dataset("db.json"), "db");
+		assert_eq!(pool_dataset(".tmp/chunk/db.json"), "chunk");
+		// Scaffolding folders don't get to name a dataset
+		assert_eq!(pool_dataset(".tmp/db.json"), "db");
+		// Whatever a path throws at it comes out as [a-z0-9_], 1..=32
+		assert_eq!(pool_dataset("/srv/Talebox Notes.db.json"), "talebox_notes");
+		assert_eq!(pool_dataset(""), "db");
+		assert_eq!(pool_dataset(&"x".repeat(64)).len(), 32);
+	}
+
+	#[test]
+	fn a_pool_lands_beside_the_db_it_seals() {
+		assert_eq!(default_pool_folder(".tmp/chunk.db.json"), ".tmp/chunk_pool");
+		// No folder to sit in: the pool crate's bare default would write
+		// into the source tree, this at least says whose it is
+		assert_eq!(default_pool_folder("db.json"), "db_pool");
+	}
 
 	#[test]
 	fn fnv1a_known_vectors() {

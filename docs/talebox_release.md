@@ -1,0 +1,226 @@
+# The release lane
+
+How the family ships itself a new binary, how a node installs one, and
+how a bad one gets off the box without anybody being woken up. This is
+workstream E points 2–5 of [the family plan](talebox_family.md) written
+down.
+
+The library is `pool/src/release.rs`. The CLI is a thin shim over it in
+`pool/src/cli.rs`, exactly as the exit hatch is — so `pool release …`
+and `talebox release …` are the same code, not two copies of it. The
+process supervisor and the `exec` live in the `talebox` binary; every
+*decision* they make is a call listed under
+[the supervisor's contract](#the-supervisors-contract) below.
+
+## Two keys, two sentences
+
+A release is a head like any other, with one difference that is the
+whole point: **the root key signs the document, not the node key.**
+
+| Key | Says | Held by |
+|---|---|---|
+| `node.k` | "this document is in my pool at this sequence" | every node |
+| `release.k` | "this is a release" | the publisher, and nobody else |
+| `release.pub` | (verifies the above) | every node |
+
+The node signature is what makes a channel monotonic, what GC marks
+from, and what an export packs — for free, because it is the same
+machinery every dataset already uses. The root signature is what a node
+checks before it writes a byte of a stranger's binary beside its own.
+
+They are not interchangeable. The two signing payloads carry different
+domain strings (`talebox-head-v1`, `talebox-release-v1`), so one key
+wearing both hats still cannot swap its own signatures; and each
+verifier compares against the key it already had a reason to believe.
+`tests_release.rs` pins both directions.
+
+**A family node holds only `release.pub`.** Everything except
+`publish` and `rollback` works with nothing else — check, stage,
+promote, crash-loop rollback, serving an APK to a phone. The secret
+never has to be on the box that runs the software.
+
+## What is in a channel head
+
+`stable` and `canary` are datasets: `release_<channel>`, one head per
+publish, high-water and retention like everything else. The head's blob
+is a `SignedRelease` — a JSON document, root-signed:
+
+```jsonc
+{
+  "release": {
+    "format": 1,              // the document layout; from the future ⇒ refused
+    "channel": "stable",
+    "seq": 7,                 // monotonic. THIS is what cannot go backwards
+    "version": "0.4.2",
+    "pool_format": 1,         // the head format the shipped build *writes*
+    "built_secs": 1767556923,
+    "artifacts": [{
+      "kind": "node",         // node | desktop | apk
+      "target": "x86_64-unknown-linux-gnu",
+      "name": "talebox",
+      "address": "…",         // blake3 of the SEALED bytes — the pool address
+      "bytes": 24117248,
+      "digest": "…",          // blake3 of the plaintext — what b3sum prints
+      "mode": 493             // 0o755
+    }],
+    "rollback": false,
+    "gate": null,             // chapter 3's beacon seam. Inert; a non-null is refused
+    "notes": "…"
+  },
+  "root": "…", "sig": "…"
+}
+```
+
+Artifacts are **whole sealed blobs**, not chunks of the document. That
+is deliberate: the address is `blake3` of the ciphertext, so pulling one
+self-verifies for free, with no key and before any signature is
+consulted. `Pool::blobs_of` asks a release head for the artifacts it
+names, which is what keeps GC from sweeping them and what puts them in
+an export — the same trick escrow object #0 uses to hang off a head.
+
+Two format numbers, two jobs:
+
+- **`format`** is the document's own layout. `format > RELEASE_FORMAT`
+  is refused with `PoolError::FromTheFuture` — clearly, and never as a
+  panic. A node that bricks itself on an update it cannot read is worse
+  than a node that stays on the version it has, so `check` reports this
+  as `Verdict::Refused` and the supervisor simply carries on.
+- **`pool_format`** is the head format the shipped build *writes*. It
+  rides the head from the first release so a node can see, before it
+  installs anything, whether rolling back off that build would leave
+  snapshots the older binary refuses to load.
+
+## Rollback is not a rewind
+
+A rewind is somebody replaying an old head. The high-water refuses it,
+the same way it refuses a stale snapshot: `StaleSeq`. Nothing about a
+release changes that.
+
+A rollback moves the channel **forward** — a new sequence, carrying an
+*older version*, with `rollback: true`. *"Fleet-wide rollback = point
+the head back"*, and this is what pointing back looks like when the
+sequence is not allowed to move backwards:
+
+```
+seq 1  0.1.0
+seq 2  0.2.0            ← the bad one
+seq 3  0.1.0  rollback  ← `pool release rollback`
+```
+
+`rollback: true` is root-signed, so a node can tell a deliberate
+downgrade from a mistake, and `check` says "roll back to 0.1.0" instead
+of "update to 0.1.0". Publishing a lower version **without** the flag is
+refused as the fat-fingered `--version` it usually is.
+
+`pool release rollback` re-signs the newest earlier release whose
+version differs from the current one, reusing its artifacts verbatim.
+Doing it twice takes you back where you were — this is a `git revert`,
+not a stack. If retention has already swept that build's artifacts the
+command says so and refuses, rather than publishing a head that stages
+into a `NotFound`.
+
+## The supervisor's contract
+
+The on-disk layout, beside the running binary and nowhere else:
+
+```text
+<dir>/talebox               the binary the supervisor execs
+<dir>/talebox.next          staged, verified, executable
+<dir>/talebox.prev          the rollback target, kept
+<dir>/talebox.boots.json    boot attempts, healthy mark, poisoned versions
+```
+
+`.part`-then-rename throughout, so a crash never leaves anything that
+looks complete enough to exec. Renaming over the running binary is fine
+on unix: the running process keeps its inode.
+
+```rust
+let updater = Updater::beside(&std::env::current_exe()?)?;
+let channel = Channel::open(&pool, root_public(Path::new(K_RELEASE_PUB.as_str()))?, STABLE)?;
+
+// at boot, the moment the process is alive
+updater.mark_started(env!("CARGO_PKG_VERSION"))?;
+if let Some(loop_) = updater.should_roll_back() {
+  let record = updater.roll_back()?;      // → vreji record, then re-exec
+}
+// …and once it is actually serving
+updater.mark_healthy(env!("CARGO_PKG_VERSION"))?;
+
+// on a timer
+let check = channel.check(env!("CARGO_PKG_VERSION"), Some(&updater.boots()));
+if check.actionable() {
+  let staged = channel.stage(&updater, &Want::default())?;
+  let promotion = updater.promote(&staged.version)?;
+  // re-exec here. This is the one thing the library will not do for you.
+}
+```
+
+Three failed starts inside ten minutes (`BOOT_TRIES`,
+`BOOT_GRACE_SECS`) is a crash-loop. A `mark_healthy` clears the count;
+so does promoting a different binary. A rollback poisons the version
+that would not run, and a poisoned version is not staged again — which
+is what keeps the same head from walking the node straight back into the
+loop it just climbed out of. `--force` is there for the case where the
+machine was broken and the build was not.
+
+Every one of these returns plain data — `Rollback`, `Promotion`,
+`Staged`, `Check` — because `pool` does not know vreji exists. The
+caller writes the record; the doc requires one on rollback.
+
+## The commands
+
+```sh
+pool release publish --channel stable --version 0.4.2 \
+  --artifact node:x86_64-unknown-linux-gnu:target/release/talebox \
+  --artifact node:aarch64-unknown-linux-gnu:target/aarch64/release/talebox \
+  --artifact apk:android:app/build/talebox.apk \
+  --notes "invites, safety screen"
+pool release show     --channel stable
+pool release check    --channel stable --into /opt/talebox
+pool release stage    --channel stable --into /opt/talebox
+pool release promote  --into /opt/talebox --version 0.4.2
+pool release rollback --channel stable
+```
+
+`publish` mints `keys/release.k` and `keys/release.pub` the first time
+it runs, and says out loud that they belong in the escrow ceremony. See
+[the recovery kit](talebox_recovery.md).
+
+## Android: the family's own APK, from the node
+
+The APK is an artifact kind like any other. It is sealed into the pool,
+named by the channel head, and served straight out of the store by
+`Channel::artifact_bytes` — which checks the address and the plaintext
+digest and consults no signature at all, because it does not need to.
+There is no store in this path and no account.
+
+What `pool` owns: the artifact, its custody, its address, its digest,
+and getting it to the phone. What `pool` does not own, and what
+`scripts/` must produce:
+
+1. **`scripts/` builds and signs the APK** with
+   `keys/apk-release.jks`, whose path is `K_APK_KEYSTORE`
+   (default `keys/apk-release.jks`). Android will not install an update
+   signed by a different key, so this keystore is generated **once**,
+   never rotated casually, and escrowed the same day.
+2. **The keystore password** is a secret like any other. Put it in
+   `keys/`, name it in the escrow ceremony (`--secret`), and never in
+   `config/`.
+3. **`scripts/` calls `pool release publish`** with one
+   `--artifact apk:android:<path>` alongside the node binaries, in the
+   same publish, so one head describes one release.
+4. **The node serves it** over HTTP from the channel head — a handler
+   over `Channel::artifact_bytes`, in the `talebox` bin, not here.
+
+Until (1) and (2) exist, the lane is complete and untested end to end:
+everything above works today with any file standing in for the APK, and
+`tests_release.rs` does exactly that.
+
+## What is deliberately not built
+
+`Gate` — the beacon field on every release, root-signed, always `null`,
+and refused if it is not. Chapter 3's readers-first wave is "install me
+only once this many readers have beaconed the previous version healthy",
+and when it arrives the artifact, the heads and the rollback are already
+here; the wave is a value in a field that already exists. Nothing in
+`release.rs` reads it today, on purpose.

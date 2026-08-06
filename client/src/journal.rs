@@ -5,10 +5,31 @@
 //! append — real files, real fsync, so the browser-storage eviction
 //! problem never gets to exist.
 //!
-//! Two record kinds: a full [`Entry`] (`Put`) and a tombstone (`Ack`,
-//! carrying the op + [`Outcome`]). Replay is "last `Put` per op wins, an
-//! `Ack` removes that op", which is what makes a coalescing push just
-//! another `Put` under the same op id.
+//! Record kinds: a full [`Entry`] (`Put`), a tombstone (`Ack`, carrying
+//! the op + [`Outcome`]), and the two the awaiting-durable tail needs
+//! (`Durable`, `Sealed`). Replay is "last `Put` per op wins, an `Ack`
+//! removes that op", which is what makes a coalescing push just another
+//! `Put` under the same op id.
+//!
+//! # The awaiting-durable tail
+//!
+//! An owner's `Ok` outcome can carry a **sequence**: the snapshot the
+//! write will be sealed under (`common::init::backup::pending_seq`).
+//! When it does, the entry doesn't vanish at ack — it moves to the tail
+//! and leaves when [`Journal::sealed`] is told the node reached that
+//! sequence. An outcome with no sequence clears at once, exactly as it
+//! always did: a node that doesn't seal has nothing to wait for.
+//!
+//! None of this changes the UX. [`Journal::pending_count`] and
+//! [`Journal::pending_resources`] count the *queue* only, so the grey
+//! check still fills at ack; the tail is the honesty behind it.
+//!
+//! Re-draining the tail after a crash is harmless by construction: the
+//! ops go back over the wire, chunk's op-id dedupe answers `duplicate`
+//! with the sequence it recorded the first time, and the tail clears when
+//! that sequence seals. [`Journal::next_redrain`] hands out only the
+//! entries this process read off disk, so a live reconnect doesn't
+//! re-send what it already knows about.
 
 use std::{
 	collections::HashSet,
@@ -29,6 +50,15 @@ use crate::proto::mint_op;
 /// writes doesn't rewrite anything.
 const COMPACT_MIN_DEAD: usize = 8;
 
+/// How many acked ops may sit in the awaiting-durable tail.
+///
+/// The tail drains on every seal (seconds, on a node that pools), so this
+/// is a bound on pathology, not on normal life: a client writing hard
+/// against a node whose seal loop has died. Dropping the oldest costs
+/// nothing anybody can see — the write itself landed and was acked; all
+/// that is lost is our wait for the confirmation it was sealed.
+const AWAITING_MAX: usize = 256;
+
 /// One queued write.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -43,10 +73,13 @@ pub struct Entry {
 	pub queued_at: u64,
 }
 
-/// What the owner did with a queued write. Every variant clears the
-/// entry — a conflict copy *is* the write landing, as a copy.
-/// (In chapter 2 this upgrades from owner-ack to K-durable; the clearing
-/// logic already keys on it, so only the meaning of the field changes.)
+/// What the owner did with a queued write. Every variant is the write
+/// *landing* — a conflict copy is the write landing, as a copy.
+///
+/// What decides how long the entry stays is the **sequence** beside it,
+/// not the variant (see [`Journal::ack`]): chapter 2 upgrades the meaning
+/// of that sequence from "sealed locally" to "K replicas hold it" and
+/// nothing here moves.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
@@ -65,8 +98,53 @@ pub enum Outcome {
 enum Record {
 	/// A queued write; supersedes any earlier `Put` with the same op
 	Put(Entry),
-	/// The owner spoke, so the op leaves the queue — whatever the outcome
+	/// The owner spoke and had nothing durable to promise, so the op
+	/// leaves for good — whatever the outcome
 	Ack { op: String, outcome: Outcome },
+	/// The owner acked under a snapshot sequence: the op leaves the queue
+	/// for the awaiting-durable tail. Repeats keep the highest sequence.
+	Durable { op: String, seq: u64 },
+	/// The node sealed up to here; everything in the tail at or below it
+	/// is durable and gone.
+	Sealed { seq: u64 },
+}
+
+/// One op in the awaiting-durable tail.
+struct Waiting {
+	/// Kept whole so a restart can re-drain it. Compaction writes one
+	/// record per op, and [`AWAITING_MAX`] bounds how many there are.
+	entry: Entry,
+	/// The highest sequence the owner has acked this op under
+	seq: u64,
+	/// Read off disk rather than acked in this process's lifetime, so
+	/// nobody here has seen the owner say so. Runtime only, like
+	/// [`Journal::sent`]: re-draining is a crash-recovery move.
+	redrain: bool,
+}
+
+/// What an [`Journal::ack`] did with the op — the caller decides what to
+/// tell the app from this, and an entry that only moved along the tail is
+/// not news.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Acked {
+	/// Not ours: a duplicate ack, or an op we never queued
+	Unknown,
+	/// The op left the journal for good
+	Cleared,
+	/// The op left the queue for the awaiting-durable tail, at this
+	/// sequence
+	Awaiting(u64),
+	/// The op was already in the tail (a re-drain being answered); its
+	/// sequence is now this
+	StillAwaiting(u64),
+}
+
+impl Acked {
+	/// Whether this ack is the one the app should hear about: the op left
+	/// the queue, so a grey check somewhere just filled.
+	pub fn left_the_queue(&self) -> bool {
+		matches!(self, Self::Cleared | Self::Awaiting(_))
+	}
 }
 
 pub struct Journal {
@@ -75,10 +153,14 @@ pub struct Journal {
 	file: File,
 	/// Queue order, oldest first. FIFO across resources.
 	entries: Vec<Entry>,
+	/// Acked under a sequence, waiting for the node to seal it. Not part
+	/// of the queue: nothing here is pending, it all landed.
+	awaiting: Vec<Waiting>,
 	/// Ops handed to the connection. Runtime only: nothing is in flight
 	/// after a restart, so this is deliberately never persisted.
 	sent: HashSet<String>,
-	/// Records currently in the file; `records - entries.len()` is dead
+	/// Records currently in the file; anything beyond what the live set
+	/// needs is dead
 	records: usize,
 }
 
@@ -92,19 +174,21 @@ impl Journal {
 				fs::create_dir_all(dir)?;
 			}
 		}
-		let (entries, records) = replay(&path)?;
+		let (entries, awaiting, records) = replay(&path)?;
 		let file = OpenOptions::new().append(true).create(true).open(&path)?;
 		let mut journal = Self {
 			path,
 			file,
 			entries,
+			awaiting,
 			sent: HashSet::new(),
 			records,
 		};
 		debug!(
-			"Journal '{}': {} pending, {} records.",
+			"Journal '{}': {} pending, {} awaiting durable, {} records.",
 			journal.path.display(),
 			journal.entries.len(),
+			journal.awaiting.len(),
 			journal.records
 		);
 		journal.maybe_compact()?;
@@ -186,21 +270,129 @@ impl Journal {
 	/// Whether `op` is in flight.
 	pub fn is_sent(&self, op: &str) -> bool { self.sent.contains(op) }
 
-	/// Clears the entry for `op`; every `Outcome` clears. `false` when
-	/// the op wasn't ours (a duplicate ack, say).
-	pub fn ack(&mut self, op: &str, outcome: Outcome) -> io::Result<bool> {
+	/// The owner spoke about `op`.
+	///
+	/// `seq` is the snapshot sequence the write will be sealed under, when
+	/// the owner pools. With one, the entry moves to the awaiting-durable
+	/// tail and leaves at [`Self::sealed`]; without one there is nothing
+	/// to wait for and it clears here, as every outcome always did.
+	///
+	/// The *field* decides, not the [`Outcome`]: an owner that seals
+	/// conflicts and creates alike says so by sending a sequence for both,
+	/// and a refusal never reaches this function at all.
+	pub fn ack(
+		&mut self,
+		op: &str,
+		outcome: Outcome,
+		seq: Option<u64>,
+	) -> io::Result<Acked> {
+		if let Some(w) = self.awaiting.iter_mut().find(|w| w.entry.op == op) {
+			// A re-drained op being answered. It already landed; all this
+			// changes is which seal we're waiting for.
+			w.redrain = false;
+			self.sent.remove(op);
+			let Some(seq) = seq else {
+				// The owner stopped pooling: nothing will ever seal it
+				return self.forget(op, outcome).map(|_| Acked::Cleared);
+			};
+			w.seq = w.seq.max(seq);
+			let seq = w.seq;
+			self.append(Record::Durable { op: op.into(), seq })?;
+			self.maybe_compact()?;
+			return Ok(Acked::StillAwaiting(seq));
+		}
+
 		let Some(i) = self.entries.iter().position(|e| e.op == op) else {
 			warn!("Journal ack for unknown op '{op}' ({outcome:?}), ignoring.");
-			return Ok(false);
+			return Ok(Acked::Unknown);
 		};
-		self.entries.remove(i);
+		self.sent.remove(op);
+		let Some(seq) = seq else {
+			self.entries.remove(i);
+			self.append(Record::Ack {
+				op: op.into(),
+				outcome,
+			})?;
+			self.maybe_compact()?;
+			return Ok(Acked::Cleared);
+		};
+		let entry = self.entries.remove(i);
+		self.awaiting.push(Waiting {
+			entry,
+			seq,
+			redrain: false,
+		});
+		self.append(Record::Durable { op: op.into(), seq })?;
+		self.trim_awaiting();
+		self.maybe_compact()?;
+		Ok(Acked::Awaiting(seq))
+	}
+
+	/// The node sealed up to `seq`: everything the tail was waiting on at
+	/// or below it is durable. Returns how many entries left.
+	pub fn sealed(&mut self, seq: u64) -> io::Result<usize> {
+		let before = self.awaiting.len();
+		self.awaiting.retain(|w| w.seq > seq);
+		let gone = before - self.awaiting.len();
+		if gone == 0 {
+			return Ok(0);
+		}
+		self.append(Record::Sealed { seq })?;
+		self.maybe_compact()?;
+		debug!("Seal {seq} retired {gone} awaiting-durable op(s).");
+		Ok(gone)
+	}
+
+	/// Ops acked but not yet known to be sealed.
+	pub fn awaiting_count(&self) -> usize { self.awaiting.len() }
+
+	/// The highest sequence the tail is waiting on, i.e. the seal that
+	/// would empty it.
+	pub fn awaiting_seq(&self) -> Option<u64> { self.awaiting.iter().map(|w| w.seq).max() }
+
+	/// The tail's entries, oldest first.
+	pub fn awaiting(&self) -> impl Iterator<Item = &Entry> {
+		self.awaiting.iter().map(|w| &w.entry)
+	}
+
+	/// The oldest tail entry this process read off disk and hasn't sent.
+	///
+	/// Only those: an op acked in *this* session is one whose sequence we
+	/// already have, and re-sending it would buy nothing. After a crash we
+	/// have no such luck, so they go back over the wire and the owner's
+	/// op-id dedupe answers `duplicate` with the sequence it recorded.
+	pub fn next_redrain(&self) -> Option<&Entry> {
+		self
+			.awaiting
+			.iter()
+			.find(|w| w.redrain && !self.sent.contains(&w.entry.op))
+			.map(|w| &w.entry)
+	}
+
+	/// Drops the op from wherever it is, for good.
+	fn forget(&mut self, op: &str, outcome: Outcome) -> io::Result<()> {
+		self.entries.retain(|e| e.op != op);
+		self.awaiting.retain(|w| w.entry.op != op);
 		self.sent.remove(op);
 		self.append(Record::Ack {
 			op: op.into(),
 			outcome,
 		})?;
-		self.maybe_compact()?;
-		Ok(true)
+		self.maybe_compact()
+	}
+
+	/// Keeps the tail under [`AWAITING_MAX`], oldest out first.
+	fn trim_awaiting(&mut self) {
+		if self.awaiting.len() <= AWAITING_MAX {
+			return;
+		}
+		let over = self.awaiting.len() - AWAITING_MAX;
+		warn!(
+			"Journal '{}': {over} acked op(s) waited too long to be sealed; \
+			they landed, we just stopped watching.",
+			self.path.display()
+		);
+		self.awaiting.drain(..over);
 	}
 
 	pub fn pending_count(&self) -> usize { self.entries.len() }
@@ -219,6 +411,8 @@ impl Journal {
 			.collect()
 	}
 
+	/// Whether the *queue* is empty. The awaiting-durable tail is not part
+	/// of it: those writes landed, and the UI already said so.
 	pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 
 	/// Unix seconds, never going backwards on us: a phone's clock can
@@ -240,15 +434,20 @@ impl Journal {
 		Ok(())
 	}
 
+	/// What a compacted file would hold: one `Put` per queued entry, plus
+	/// a `Put` and a `Durable` for each op in the awaiting-durable tail.
+	fn live(&self) -> usize { self.entries.len() + self.awaiting.len() * 2 }
+
 	/// Rewrites the file when dead records outnumber the live ones and
-	/// pass [`COMPACT_MIN_DEAD`], and whenever the queue has just
-	/// drained — an empty journal should be an empty file.
+	/// pass [`COMPACT_MIN_DEAD`], and whenever the journal has just
+	/// emptied — an empty journal should be an empty file.
 	fn maybe_compact(&mut self) -> io::Result<()> {
-		let dead = self.records.saturating_sub(self.entries.len());
+		let live = self.live();
+		let dead = self.records.saturating_sub(live);
 		if dead == 0 {
 			return Ok(());
 		}
-		if self.entries.is_empty() || (dead > self.entries.len() && dead > COMPACT_MIN_DEAD) {
+		if live == 0 || (dead > live && dead > COMPACT_MIN_DEAD) {
 			self.compact()?;
 		}
 		Ok(())
@@ -260,11 +459,22 @@ impl Journal {
 		let tmp = tmp_path(&self.path);
 		{
 			let mut file = File::create(&tmp)?;
-			for entry in &self.entries {
-				let mut line =
-					serde_json::to_string(&Record::Put(entry.clone())).expect("record serializes");
+			let mut write = |record: Record| -> io::Result<()> {
+				let mut line = serde_json::to_string(&record).expect("record serializes");
 				line.push('\n');
-				file.write_all(line.as_bytes())?;
+				file.write_all(line.as_bytes())
+			};
+			for entry in &self.entries {
+				write(Record::Put(entry.clone()))?;
+			}
+			// The tail keeps its entries so a restart can re-drain them, and
+			// exactly one sequence each — the highest it has been acked under
+			for w in &self.awaiting {
+				write(Record::Put(w.entry.clone()))?;
+				write(Record::Durable {
+					op: w.entry.op.clone(),
+					seq: w.seq,
+				})?;
 			}
 			file.sync_all()?;
 		}
@@ -278,12 +488,12 @@ impl Journal {
 			.append(true)
 			.create(true)
 			.open(&self.path)?;
+		self.records = self.live();
 		debug!(
 			"Journal '{}' compacted to {} records.",
 			self.path.display(),
-			self.entries.len()
+			self.records
 		);
-		self.records = self.entries.len();
 		Ok(())
 	}
 }
@@ -295,16 +505,20 @@ fn tmp_path(path: &Path) -> PathBuf {
 	path.with_file_name(name)
 }
 
-/// Replays the file into the queue, returning it plus how many records
-/// were read. Unparseable lines (a torn tail from a kill -9, most
-/// likely) are warned about and skipped; nothing here panics.
-fn replay(path: &Path) -> io::Result<(Vec<Entry>, usize)> {
+/// Replays the file into the queue and the awaiting-durable tail,
+/// returning both plus how many records were read. Unparseable lines (a
+/// torn tail from a kill -9, most likely) are warned about and skipped;
+/// nothing here panics.
+fn replay(path: &Path) -> io::Result<(Vec<Entry>, Vec<Waiting>, usize)> {
 	let file = match File::open(path) {
 		Ok(file) => file,
-		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => {
+			return Ok((Vec::new(), Vec::new(), 0))
+		},
 		Err(err) => return Err(err),
 	};
 	let mut entries: Vec<Entry> = Vec::new();
+	let mut awaiting: Vec<Waiting> = Vec::new();
 	let mut records = 0;
 	for (n, line) in BufReader::new(file).lines().enumerate() {
 		let line = line?;
@@ -328,28 +542,37 @@ fn replay(path: &Path) -> io::Result<(Vec<Entry>, usize)> {
 			},
 			Record::Ack { op, .. } => {
 				entries.retain(|e| e.op != op);
+				awaiting.retain(|w| w.entry.op != op);
 			},
+			// The queue entry becomes a tail entry, at the highest sequence
+			// anybody has acked it under
+			Record::Durable { op, seq } => {
+				if let Some(w) = awaiting.iter_mut().find(|w| w.entry.op == op) {
+					w.seq = w.seq.max(seq);
+				} else if let Some(i) = entries.iter().position(|e| e.op == op) {
+					awaiting.push(Waiting {
+						entry: entries.remove(i),
+						seq,
+						// Nobody in *this* process saw the owner say so
+						redrain: true,
+					});
+				}
+			},
+			Record::Sealed { seq } => awaiting.retain(|w| w.seq > seq),
 		}
 	}
-	Ok((entries, records))
+	Ok((entries, awaiting, records))
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::test_env::TmpDir;
 
 	/// A directory of our own under the OS temp dir, emptied first so a
-	/// panicking run doesn't poison the next one.
-	fn tmp_dir(test: &str) -> PathBuf {
-		let dir = std::env::temp_dir().join(format!(
-			"client_journal_{}_{}",
-			std::process::id(),
-			test
-		));
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		dir
-	}
+	/// panicking run doesn't poison the next one, and taken away again when
+	/// the test passes.
+	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("client_journal", test) }
 
 	fn ops(journal: &Journal) -> Vec<&str> {
 		journal.iter().map(|e| e.op.as_str()).collect()
@@ -376,7 +599,6 @@ mod tests {
 			a,
 			"a drop makes everything eligible"
 		);
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -407,7 +629,6 @@ mod tests {
 			"oldest base: one conflict copy"
 		);
 		assert_eq!(e.queued_at, 100, "queue position is the original's");
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -431,7 +652,6 @@ mod tests {
 		let j = Journal::open(dir.join("j.jsonl")).unwrap();
 		assert_eq!(j.iter().next().unwrap().base, None);
 		assert_eq!(j.iter().next().unwrap().value, "final");
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -456,11 +676,12 @@ mod tests {
 		assert_eq!(j.push("chunks/a/value", "3", Some("h3")).unwrap(), second);
 		assert_eq!(j.pending_count(), 2);
 		assert_eq!(j.iter().last().unwrap().value, "3");
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
-	fn every_outcome_clears() {
+	fn an_outcome_without_a_sequence_clears() {
+		// A node that doesn't seal has nothing to promise, so an ack is the
+		// end of the entry — exactly what every outcome used to do
 		let dir = tmp_dir("ack");
 		let path = dir.join("j.jsonl");
 		for outcome in [
@@ -472,16 +693,153 @@ mod tests {
 			let mut j = Journal::open(&path).unwrap();
 			let op = j.push("chunks/a/value", "1", None).unwrap();
 			j.mark_sent(&op);
-			assert!(j.ack(&op, outcome).unwrap(), "{outcome:?} clears");
+			assert_eq!(
+				j.ack(&op, outcome, None).unwrap(),
+				Acked::Cleared,
+				"{outcome:?} clears"
+			);
 			assert!(j.is_empty(), "{outcome:?} leaves nothing pending");
+			assert_eq!(j.awaiting_count(), 0, "and nothing awaiting durable");
 			assert!(!j.is_sent(&op));
-			assert!(!j.ack(&op, outcome).unwrap(), "a duplicate ack isn't ours");
-			assert!(!j.ack("babab_babab", outcome).unwrap(), "unknown op");
+			assert_eq!(
+				j.ack(&op, outcome, None).unwrap(),
+				Acked::Unknown,
+				"a duplicate ack isn't ours"
+			);
+			assert_eq!(j.ack("babab_babab", outcome, None).unwrap(), Acked::Unknown);
 			// Cleared for good, across a restart
 			drop(j);
 			assert!(Journal::open(&path).unwrap().is_empty());
 		}
-		fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn an_acked_write_waits_for_the_seal_that_covers_it() {
+		let dir = tmp_dir("durable");
+		let path = dir.join("j.jsonl");
+		let mut j = Journal::open(&path).unwrap();
+		let a = j.push("chunks/a/value", "1", None).unwrap();
+		let b = j.push("chunks/b/value", "2", None).unwrap();
+		j.mark_sent(&a);
+		j.mark_sent(&b);
+
+		assert_eq!(
+			j.ack(&a, Outcome::Created, Some(4)).unwrap(),
+			Acked::Awaiting(4)
+		);
+		assert_eq!(
+			j.ack(&b, Outcome::Applied, Some(5)).unwrap(),
+			Acked::Awaiting(5)
+		);
+		// The grey check still fills at ack: the queue is empty, the tail is
+		// where the honesty lives
+		assert!(j.is_empty() && j.pending_count() == 0);
+		assert!(j.pending_resources().is_empty());
+		assert_eq!(j.awaiting_count(), 2);
+		assert_eq!(j.awaiting_seq(), Some(5));
+
+		// A seal that doesn't reach them changes nothing
+		assert_eq!(j.sealed(3).unwrap(), 0);
+		assert_eq!(j.awaiting_count(), 2);
+		// One that reaches the first retires exactly it
+		assert_eq!(j.sealed(4).unwrap(), 1);
+		assert_eq!(
+			j.awaiting().map(|e| e.op.clone()).collect::<Vec<_>>(),
+			vec![b.clone()]
+		);
+		assert_eq!(j.sealed(9).unwrap(), 1, "a later seal covers the rest");
+		assert_eq!(j.awaiting_count(), 0);
+
+		// Drained empty means an empty file, tail included
+		assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+		drop(j);
+		let j = Journal::open(&path).unwrap();
+		assert!(j.is_empty() && j.awaiting_count() == 0);
+	}
+
+	#[test]
+	fn the_tail_redrains_as_duplicate_after_a_kill() {
+		let dir = tmp_dir("redrain");
+		let path = dir.join("j.jsonl");
+		let value = {
+			let mut j = Journal::open(&path).unwrap();
+			let op = j.push("chunks/a/value", "# On the train\n", None).unwrap();
+			j.mark_sent(&op);
+			j.ack(&op, Outcome::Created, Some(7)).unwrap();
+			// Nothing to re-drain: this process watched the owner ack it
+			assert!(j.next_redrain().is_none());
+			let value = j.awaiting().next().unwrap().value.clone();
+			value
+		};
+
+		// kill -9 is just a drop with no goodbyes. The write landed, but
+		// this process never learned whether the seal did.
+		let mut j = Journal::open(&path).unwrap();
+		assert!(
+			j.is_empty(),
+			"nothing pending: it was acked before the kill"
+		);
+		assert_eq!(j.awaiting_count(), 1, "the tail survived");
+		let entry = j.next_redrain().cloned().expect("a tail to re-drain");
+		assert_eq!(entry.value, value, "whole enough to send again");
+		assert_eq!(entry.resource, "chunks/a/value");
+
+		// Re-drained: the owner's op-id dedupe answers `duplicate`, carrying
+		// the sequence it recorded the first time. Harmless — nothing
+		// applies twice and nothing leaves the queue, because it already had.
+		j.mark_sent(&entry.op);
+		assert!(j.next_redrain().is_none(), "one at a time");
+		let acked = j.ack(&entry.op, Outcome::Duplicate, Some(7)).unwrap();
+		assert_eq!(acked, Acked::StillAwaiting(7));
+		assert!(!acked.left_the_queue(), "the app hears nothing new");
+		assert!(j.next_redrain().is_none(), "answered, so not again");
+		assert!(j.is_empty() && j.awaiting_count() == 1);
+
+		// And the seal it was waiting for clears it
+		assert_eq!(j.sealed(7).unwrap(), 1);
+		assert_eq!(j.awaiting_count(), 0);
+		drop(j);
+		let j = Journal::open(&path).unwrap();
+		assert!(j.is_empty() && j.awaiting_count() == 0, "cleared for good");
+	}
+
+	#[test]
+	fn a_node_that_stops_sealing_doesnt_strand_the_tail() {
+		let dir = tmp_dir("unsealed");
+		let path = dir.join("j.jsonl");
+		let mut j = Journal::open(&path).unwrap();
+		let op = j.push("chunks/a/value", "1", None).unwrap();
+		j.ack(&op, Outcome::Created, Some(2)).unwrap();
+		drop(j);
+
+		// The re-drain comes back from a node with no pool any more: there
+		// will never be a seal to wait for, so stop waiting
+		let mut j = Journal::open(&path).unwrap();
+		let entry = j.next_redrain().cloned().unwrap();
+		assert_eq!(
+			j.ack(&entry.op, Outcome::Duplicate, None).unwrap(),
+			Acked::Cleared
+		);
+		assert_eq!(j.awaiting_count(), 0);
+	}
+
+	#[test]
+	fn the_tail_is_bounded() {
+		let dir = tmp_dir("bounded");
+		let path = dir.join("j.jsonl");
+		let mut j = Journal::open(&path).unwrap();
+		// A node whose seal loop has died: acks keep coming, seals never do
+		for i in 0..(AWAITING_MAX + 50) {
+			let op = j.push(&format!("chunks/{i}/value"), "v", None).unwrap();
+			j.ack(&op, Outcome::Created, Some(1)).unwrap();
+		}
+		assert_eq!(j.awaiting_count(), AWAITING_MAX);
+		assert!(j.is_empty(), "and the queue never grew at all");
+		let size = fs::metadata(&path).unwrap().len();
+		assert!(
+			size < 64 * 1024,
+			"the file stays near the live set, got {size}"
+		);
 	}
 
 	#[test]
@@ -495,7 +853,7 @@ mod tests {
 			let acked = j.push("chunks/c/value", "3", Some("h3")).unwrap();
 			j.push("chunks/a/value", "1 edited", Some("h9")).unwrap();
 			j.mark_sent(&acked);
-			j.ack(&acked, Outcome::Applied).unwrap();
+			j.ack(&acked, Outcome::Applied, None).unwrap();
 			(j.iter().cloned().collect::<Vec<_>>(), acked)
 		};
 		// kill -9 is just a drop with no goodbyes
@@ -527,7 +885,6 @@ mod tests {
 			"torn tail dropped"
 		);
 		assert!(!j.is_pending("chunks/z/value"));
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -544,7 +901,7 @@ mod tests {
 			j.mark_sent(&op);
 			j.push("chunks/hot/value", &format!("v{i}"), Some("h"))
 				.unwrap();
-			j.ack(&op, Outcome::Applied).unwrap();
+			j.ack(&op, Outcome::Applied, None).unwrap();
 		}
 		let size = fs::metadata(&path).unwrap().len();
 		assert!(
@@ -555,7 +912,7 @@ mod tests {
 
 		// Drained empty means an empty file
 		let hot = j.iter().next().unwrap().op.clone();
-		j.ack(&hot, Outcome::Conflict).unwrap();
+		j.ack(&hot, Outcome::Conflict, None).unwrap();
 		assert_eq!(
 			fs::metadata(&path).unwrap().len(),
 			0,
@@ -570,7 +927,6 @@ mod tests {
 		let j = Journal::open(&path).unwrap();
 		assert_eq!(j.iter().cloned().collect::<Vec<_>>(), expect);
 		assert_eq!(ops(&j), [a.as_str(), b.as_str()]);
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -592,8 +948,7 @@ mod tests {
 			vec!["chunks/a/value".to_string(), "chunks/b/value".to_string()],
 			"deduped, in queue order"
 		);
-		j.ack(&b, Outcome::Duplicate).unwrap();
+		j.ack(&b, Outcome::Duplicate, None).unwrap();
 		assert_eq!(j.pending_resources(), vec!["chunks/a/value".to_string()]);
-		fs::remove_dir_all(&dir).ok();
 	}
 }

@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs"
 
 /** Everything the bridge asked the core to do, in order */
 const calls = []
-/** Pushes a message the way `core::emit(EV_SOCKET, …)` does */
+/** Pushes a message the way `core::emit_socket(stream, text)` does */
 let deliver
 
 // The globals an init script may assume, and nothing more
@@ -30,7 +30,8 @@ globalThis.__TAURI__ = {
 	},
 	event: {
 		listen: (event, cb) => {
-			if (event === "talebox://socket") deliver = (text) => cb({ payload: text })
+			if (event === "talebox://socket")
+				deliver = (stream, text) => cb({ payload: { stream, text } })
 			return Promise.resolve(() => {})
 		},
 	},
@@ -57,19 +58,79 @@ test("chunk's stream is carried: it reaches the core, and hears it", async () =>
 	await tick()
 	assert.equal(socket.readyState, 1, "open from birth")
 	assert.equal(socket.carried, true)
+	assert.equal(socket.stream, "/chunk/stream")
 
 	calls.length = 0
 	socket.send('{"id":1,"resource":"chunks"}')
-	assert.deepEqual(sent(), [["socket_send", { text: '{"id":1,"resource":"chunks"}' }]])
+	assert.deepEqual(sent(), [
+		[
+			"socket_send",
+			{ text: '{"id":1,"resource":"chunks"}', stream: "/chunk/stream" },
+		],
+	])
 
-	deliver('{"id":1,"type":"Ok","resource":"chunks"}')
+	deliver("/chunk/stream", '{"id":1,"type":"Ok","resource":"chunks"}')
 	assert.deepEqual(heard, ['{"id":1,"type":"Ok","resource":"chunks"}'])
 })
 
-test("a stream the core doesn't carry refuses, and never lies", async () => {
+test("media's stream rides the core, and the two never cross", async () => {
 	// chunk's editor pulls media's store in through AllSelectable.svelte, so
-	// this socket exists on the notes page whether or not the app does media
-	const socket = bridge.make_socket("ws://tauri.localhost/media/stream")
+	// this socket exists on the notes page as well as on media's own. It used
+	// to be refused ("the app doesn't carry media yet"); it is carried now,
+	// and what keeps the two apart is the *stream* on every message — both
+	// SocketDBs number their ids from 1, and one IPC channel feeds them both.
+	const notes = bridge.make_socket("ws://tauri.localhost/chunk/stream")
+	const photos = bridge.make_socket("ws://tauri.localhost/media/stream")
+	const heard = { notes: [], photos: [] }
+	const closed = []
+	notes.addEventListener("message", (e) => heard.notes.push(e.data))
+	photos.addEventListener("message", (e) => heard.photos.push(e.data))
+	photos.addEventListener("close", () => closed.push(1))
+	await tick()
+
+	assert.equal(photos.readyState, 1)
+	assert.equal(photos.carried, true, "no refusal any more")
+	assert.equal(photos.stream, "/media/stream")
+
+	calls.length = 0
+	photos.send('{"id":1,"resource":"views/all"}')
+	notes.send('{"id":1,"resource":"views/notes"}')
+	await tick()
+	assert.deepEqual(
+		sent(),
+		[
+			[
+				"socket_send",
+				{ text: '{"id":1,"resource":"views/all"}', stream: "/media/stream" },
+			],
+			[
+				"socket_send",
+				{ text: '{"id":1,"resource":"views/notes"}', stream: "/chunk/stream" },
+			],
+		],
+		"each message names the connection it belongs on"
+	)
+
+	// Same id, two answers: each reaches exactly the socket that asked
+	deliver("/media/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
+	deliver("/chunk/stream", '{"id":1,"type":"Ok","resource":"views/notes"}')
+	assert.deepEqual(heard.photos, ['{"id":1,"type":"Ok","resource":"views/all"}'])
+	assert.deepEqual(heard.notes, ['{"id":1,"type":"Ok","resource":"views/notes"}'])
+
+	// A broadcast on one stream is not news on the other
+	deliver("/media/stream", '{"resource":"media"}')
+	assert.equal(heard.notes.length, 1)
+	assert.equal(heard.photos.length, 2)
+
+	// And it never claims the connection died
+	assert.deepEqual(closed, [])
+})
+
+test("a stream the core still doesn't carry refuses, and never lies", async () => {
+	// vreji, samn, zarci: nothing in the shell hosts them yet, and a socket
+	// that pretended otherwise would strand every request on SocketDB's 15s
+	// timeout — or, worse, answer with data we made up.
+	const socket = bridge.make_socket("ws://tauri.localhost/vreji/stream")
 	const heard = []
 	const closed = []
 	socket.addEventListener("message", (e) => heard.push(e.data))
@@ -83,24 +144,25 @@ test("a stream the core doesn't carry refuses, and never lies", async () => {
 	assert.equal(socket.carried, false)
 
 	calls.length = 0
-	socket.send('{"id":4,"resource":"views/media"}')
+	socket.send('{"id":4,"resource":"views/logs"}')
 	await tick()
-	assert.deepEqual(sent(), [], "nothing is smuggled onto chunk's connection")
+	assert.deepEqual(sent(), [], "nothing is smuggled onto a carried connection")
 
 	assert.equal(heard.length, 1)
 	const m = JSON.parse(heard[0])
 	assert.equal(m.id, 4)
 	assert.equal(m.type, "Err")
-	assert.equal(m.resource, "views/media", "echoed, the way the node echoes it")
+	assert.equal(m.resource, "views/logs", "echoed, the way the node echoes it")
 	// JSON-encoded, the way `common::socket` sends error values
-	assert.match(JSON.parse(m.value), /doesn't carry media yet/)
+	assert.match(JSON.parse(m.value), /doesn't carry vreji yet/)
 
-	// The core's messages belong to the socket that asked for them
-	deliver('{"id":4,"type":"Ok","resource":"chunks"}')
-	assert.equal(heard.length, 1)
+	// The core's messages belong to the sockets that asked for them
+	deliver("/chunk/stream", '{"id":4,"type":"Ok","resource":"chunks"}')
+	deliver("/vreji/stream", '{"id":4,"type":"Ok","resource":"views/logs"}')
+	assert.equal(heard.length, 1, "an uncarried socket hears nothing from the core")
 
 	// Fire-and-forget gets no answer at all: a fake Ok would be invented data
-	socket.send('{"resource":"views/media"}')
+	socket.send('{"resource":"views/logs"}')
 	await tick()
 	assert.equal(heard.length, 1)
 

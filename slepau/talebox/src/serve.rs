@@ -1,0 +1,216 @@
+//! The one binary: every carried slepau's router, in one process.
+//!
+//! ## What it carries, and what it doesn't
+//!
+//! | slepau | carried | why |
+//! |---|---|---|
+//! | `auth` | always | the node's front door and every other service's authority |
+//! | `chunk` | always | the family's notes; the app's one connection home |
+//! | `media` | always | the family's photos |
+//! | `vreji` | always | the records the safety screen reads, and every service writes |
+//! | `samn` | `--features samn` | talks to an nRF24/CC1101 over `/dev/gpiochip0`; a family node has no radio, and `radio_service` on a box without one is a boot-time panic waiting to happen |
+//! | `zarci` | `--features zarci` | a store-management backend. Not family estate; nothing in the walkthrough touches it |
+//! | `lasna` | never | not a slepau: it is the tunnel daemon, mode-driven (`LASNA_MODE`), with its own `:7000`/`:7001` listeners and its own nginx server block. Carrying it would mean carrying a second lifecycle, not a router |
+//!
+//! ## One process, several listeners
+//!
+//! Each service keeps its own `SOCKET` and listens on it, exactly as it
+//! does today — one `tokio::spawn` per listener, one runtime. That is
+//! what "nginx unchanged" means literally: the proxy still finds chunk on
+//! `127.0.0.1:4002`. Merging them behind one port with path prefixes
+//! would have been a nginx change, and nginx is not in scope.
+//!
+//! ## One env, five services
+//!
+//! Five services cannot share one `DB_PATH`, so config resolution is
+//! per-service (`common::conf`): `CHUNK_DB_PATH` first, `DB_PATH` second.
+//! [`check_collisions`] refuses to boot when two carried services would
+//! write the same file anyway — an env that is *missing* a prefix is the
+//! failure mode, and it is silent unless something looks for it.
+
+use std::{collections::BTreeMap, future::Future, pin::Pin};
+
+use common::{conf::Conf, node::Slepau, utils::wait_terminate};
+use log::{error, info};
+use tokio::sync::watch;
+
+use crate::{update, web};
+
+type Built = Pin<Box<dyn Future<Output = Slepau> + Send>>;
+
+/// One carried slepau: its name, whether it owns a DB, and its library
+/// entry point — the very function its own `main.rs` shim calls.
+pub struct Carried {
+	pub name: &'static str,
+	/// Whether it writes a DB/cache/pool dataset of its own, i.e. whether
+	/// those names have to differ from every other carried service's.
+	pub has_db: bool,
+	pub build: fn(watch::Receiver<()>) -> Built,
+}
+
+pub fn carried() -> Vec<Carried> {
+	// `mut` only when a feature adds to it
+	#[allow(unused_mut)]
+	let mut v = vec![
+		Carried {
+			name: auth::serve::SERVICE,
+			has_db: true,
+			build: |rx| Box::pin(auth::serve::build(rx)),
+		},
+		Carried {
+			name: chunk::serve::SERVICE,
+			has_db: true,
+			build: |rx| Box::pin(chunk::serve::build(rx)),
+		},
+		Carried {
+			name: media::serve::SERVICE,
+			has_db: true,
+			build: |rx| Box::pin(media::serve::build(rx)),
+		},
+		Carried {
+			name: vreji::serve::SERVICE,
+			// vreji's records are sonnerie's, under the shared DB_PATH_LOG
+			has_db: false,
+			build: |rx| Box::pin(vreji::serve::build(rx)),
+		},
+	];
+	#[cfg(feature = "samn")]
+	v.push(Carried {
+		name: samn::serve::SERVICE,
+		has_db: true,
+		build: |rx| Box::pin(samn::serve::build(rx)),
+	});
+	#[cfg(feature = "zarci")]
+	v.push(Carried {
+		name: zarci::serve::SERVICE,
+		has_db: true,
+		build: |rx| Box::pin(zarci::serve::build(rx)),
+	});
+	v
+}
+
+/// Two services writing one file is data loss with a config file for a
+/// cause, so it is a refusal, listing the name that is missing a prefix.
+///
+/// Returns the offending pairs; empty is a clean env.
+pub fn check_collisions(services: &[Carried]) -> Vec<String> {
+	let mut seen: BTreeMap<(&str, String), &str> = BTreeMap::new();
+	let mut clashes = Vec::new();
+	for service in services {
+		let conf = Conf::of(service.name);
+		let mut names = vec![("SOCKET", conf.socket.to_string())];
+		if service.has_db {
+			names.push(("DB_PATH", conf.db_path.clone()));
+			names.push(("CACHE_PATH", conf.cache_path.clone()));
+			names.push(("DB_BACKUP_FOLDER", conf.db_backup_folder.clone()));
+			names.push(("POOL_DATASET", conf.pool_dataset.clone()));
+		}
+		for (name, value) in names {
+			if let Some(other) = seen.insert((name, value.clone()), service.name) {
+				clashes.push(format!(
+					"{other} and {} would both use {name}='{value}' \u{2014} \
+					set {}_{name} (and {}_{name}).",
+					service.name,
+					other.to_uppercase(),
+					service.name.to_uppercase()
+				));
+			}
+		}
+	}
+	clashes
+}
+
+/// Boots every carried service, serves the embedded dist, and shuts the
+/// lot down on one signal.
+///
+/// ## Shutdown fan-out
+///
+/// One `watch` channel, one signal handler, every service listening. On
+/// SIGINT/SIGTERM each carried service independently: stops accepting →
+/// joins its tasks, which is where its `backup_service` takes the
+/// **final seal** of the live DB → then writes the DB file and its cache
+/// (`common::node::Slepau::run`). `talebox` waits for all of them before
+/// it returns, so nothing exits with a DB unsaved or a snapshot unsealed
+/// — which is the difference between a self-update being safe and being
+/// a data-loss bug.
+///
+/// A self-update is that same shutdown with a re-exec on the end
+/// ([`crate::update`]), which is why it is one signal and not two paths.
+pub async fn run() {
+	let services = carried();
+	let clashes = check_collisions(&services);
+	if !clashes.is_empty() {
+		for clash in &clashes {
+			error!("{clash}");
+		}
+		panic!(
+			"Refusing to boot: {} config collision(s). One process is one \
+			env; see slepau/talebox/src/serve.rs.",
+			clashes.len()
+		);
+	}
+
+	let (shutdown_tx, shutdown_rx) = watch::channel(());
+	let mut running = Vec::new();
+
+	// Bound in order, before anything serves: a taken port is a boot
+	// failure, not a service that quietly isn't there.
+	for service in &services {
+		info!("[talebox] building {}\u{2026}", service.name);
+		let slepau = (service.build)(shutdown_rx.clone()).await;
+		running.push(tokio::spawn(slepau.run(shutdown_rx.clone())));
+	}
+	if let Some(web) = web::spawn(shutdown_rx.clone()).await {
+		running.push(web);
+	}
+	// Workstream E points 2-5 land in `update::poll_once`; everything
+	// around it — the interval, the shutdown it shares, the restart
+	// request and the re-exec below — is already wired.
+	if let Some(updater) = update::spawn(shutdown_tx.clone(), shutdown_rx.clone()) {
+		running.push(updater);
+	}
+
+	info!(
+		"[talebox] {} up: {}.",
+		crate::VERSION,
+		services
+			.iter()
+			.map(|v| v.name)
+			.collect::<Vec<_>>()
+			.join(", ")
+	);
+
+	// Healthy: this build came up, so it is not the one that crash-looped.
+	// Clears the start count and, past the grace window, retires the binary
+	// it replaced.
+	if let Ok(paths) = update::Paths::resolve() {
+		let updater = pool::release::Updater::at(&paths.dir, &paths.binary);
+		updater.boot_ok(crate::VERSION).ok();
+		updater.retire_previous().ok();
+	}
+
+	// A signal, or the updater asking for the very same shutdown
+	let mut restart_rx = shutdown_rx.clone();
+	tokio::select! {
+		_ = wait_terminate() => {},
+		_ = restart_rx.changed() => {},
+	}
+	info!("[talebox] Telling everyone to shutdown.");
+	shutdown_tx.send(()).ok();
+	for task in running {
+		if let Err(err) = task.await {
+			error!("[talebox] A service went down badly: {err}");
+		}
+	}
+	info!("[talebox] Everything saved and sealed. Goodbye!");
+
+	// Last, and only now: every DB is on disk and every snapshot is in the
+	// pool, so replacing the process loses nothing. `exec` doesn't return.
+	if update::restart_pending() {
+		if let Ok(paths) = update::Paths::resolve() {
+			let err = update::reexec(&paths);
+			update::reexec_failed(&err, &paths);
+		}
+		std::process::exit(70);
+	}
+}

@@ -16,6 +16,9 @@
 		"active": true,
 		"targets": ["deb", "appimage"],
 		"icon": ["icons/icon.png"],
+		"iOS": {
+			"minimumSystemVersion": "13.0"
+		},
 		"category": "Productivity",
 		"shortDescription": "Your notes, at home, offline-first",
 		"longDescription": "The Talebox shell: the existing Svelte apps in a webview, with the client core owning every byte that leaves the device. Writes land in a journal first, always."

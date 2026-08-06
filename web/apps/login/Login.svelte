@@ -5,10 +5,14 @@
 	import { notifications } from "/common/stores/notifications";
 	import { fetchJson } from "@utils/network";
 	import cnfc from "@utils/classname";
+	import Invite from "./Invite.svelte";
 	const c = cnfc(s);
 	const path = new URLSearchParams(window.location.search).get(
 		"path",
 	);
+	// An invitee arrives here from a link, not from a nav tab — the
+	// login/register/reset tabs would only be noise for them.
+	const is_invite = window.location.pathname.replace(/\/$/, "").endsWith("/invite");
 
 	/** Only allow internal paths — no protocol, no `//` */
 	function safe_path(p) {
@@ -58,11 +62,16 @@
 <Notifications />
 <Router basepath="/login">
 	<form class="container fc" bind:this={form}>
-		<nav class="frw grow-c" style="margin-block: 20px;">
-			<Link to="./" replace getProps={linkProps}>Login</Link>
-			<Link to="register" replace getProps={linkProps}>Register</Link>
-			<Link to="reset" replace getProps={linkProps}>Reset</Link>
-		</nav>
+		{#if !is_invite}
+			<nav class="frw grow-c" style="margin-block: 20px;">
+				<Link to="./" replace getProps={linkProps}>Login</Link>
+				<Link to="register" replace getProps={linkProps}>Register</Link>
+				<Link to="reset" replace getProps={linkProps}>Reset</Link>
+			</nav>
+		{/if}
+		<Route path="invite">
+			<Invite path={safe_path(path)} />
+		</Route>
 		<Route>
 			<input name="user" placeholder="Username 🙂" />
 			<input type="password" name="pass" placeholder="Password 🔑" />

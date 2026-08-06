@@ -12,6 +12,10 @@ fn main() {
 	Generates a private/public/secret key if nonexistent.\n\
 	On K_PRIVATE:'{}', K_PUBLIC:'{}', and K_SECRET:'{}'\n\
 	\n\
+	Tokens are signed with K_SECRET and verified with K_PUBLIC.\n\
+	K_PRIVATE (symmetric) is legacy, kept only so older slepau still boot;\n\
+	nothing mints or verifies with it anymore.\n\
+	\n\
 	--force  will generate and write always\n\
 	",
 		K_PRIVATE.as_str(),
@@ -23,6 +27,7 @@ fn main() {
 
 	fn generate() -> AsymmetricKeyPair<V4> {
 		eprint!("generating...");
+		// Legacy symmetric key, still written so older slepau boot.
 		let kpr = SymmetricKey::<V4>::generate().unwrap();
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
 		eprintln!("done!");

@@ -1,51 +1,30 @@
 use axum::{extract::Request, middleware::Next, response::Response, RequestPartsExt};
-use axum_extra::{
-	headers::{Cookie, Host},
-	TypedHeader,
-};
-use common::utils::{hostname_normalize, K_PRIVATE, K_PUBLIC, K_SECRET};
+use axum_extra::{headers::Cookie, TypedHeader};
+use common::utils::{K_PUBLIC, K_SECRET};
 use hyper::StatusCode;
 use lazy_static::lazy_static;
 use pasetors::{
 	claims::ClaimsValidationRules,
-	keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey, SymmetricKey},
-	local,
+	keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey},
+	public,
 	token::UntrustedToken,
 	version4::V4,
-	Local,
+	Public,
 };
 
 lazy_static! {
-	pub static ref KPR: SymmetricKey::<V4> = private_key();
+	/// Tokens are signed with `KP.secret` and verified with `KP.public`, so a
+	/// box needs only `K_PUBLIC` to verify — the shape blind holders need.
+	/// The old symmetric `K_PRIVATE` is out of the token path entirely.
 	pub static ref KP: AsymmetricKeyPair::<V4> = public_key();
 }
 
-use crate::UserClaims;
+use crate::{revoke, UserClaims};
 
 pub mod flow;
 
 #[cfg(test)]
 mod tests;
-
-fn private_key() -> SymmetricKey<V4> {
-	let kp;
-	if let Some(private) = std::fs::read(K_PRIVATE.as_str())
-		.ok()
-		.and_then(|b| SymmetricKey::<V4>::from(b.as_slice()).ok())
-	{
-		kp = private;
-		println!("Using key at K_PRIVATE:'{}'.", K_PRIVATE.as_str(),)
-	} else {
-		panic!(
-			"\
-			Keys not found at K_PRIVATE:'{}'.\n\
-			Check it exists or generate it with 'gen_key' otherwise.\n\
-			",
-			K_PRIVATE.as_str(),
-		)
-	}
-	kp
-}
 
 fn public_key() -> AsymmetricKeyPair<V4> {
 	let kp;
@@ -84,13 +63,8 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 	};
 
 	let (mut parts, body) = req.into_parts();
-	let TypedHeader(host): TypedHeader<Host> =
-		parts.extract().await.map_err(|_| StatusCode::BAD_REQUEST)?;
 	let cookies = parts.extract::<TypedHeader<Cookie>>().await;
 	let mut req = Request::from_parts(parts, body);
-
-	let host = host.hostname();
-	let host = hostname_normalize(host);
 
 	if let Some(auth_cookie) = cookies
 		.ok()
@@ -98,20 +72,22 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 	{
 		let mut validation_rules = ClaimsValidationRules::new();
 		validation_rules.validate_issuer_with("talebox");
-		validation_rules.validate_audience_with(host);
+		// Pinned to the literal, never the host: tokens verify by key, and a
+		// host-bound audience would break the first cross-node redirect.
+		validation_rules.validate_audience_with("talebox");
 
-		if let Ok(token) = UntrustedToken::<
-			// Public
-			Local,
-			V4,
-		>::try_from(&auth_cookie)
-		{
-			if let Ok(token) =
-				// public::verify(&KP.public, &token, &validation_rules, None, None)
-				local::decrypt(&KPR, &token, &validation_rules, None, None)
+		if let Ok(token) = UntrustedToken::<Public, V4>::try_from(&auth_cookie) {
+			if let Ok(token) = public::verify(&KP.public, &token, &validation_rules, None, None)
 			{
-				user_claims = UserClaims::from(&token.payload_claims().unwrap().clone());
-				req.extensions_mut().insert(token);
+				let claims = UserClaims::from(&token.payload_claims().unwrap().clone());
+				// A token issued at or before the holder's revocation watermark
+				// is refused, and the holder falls back to `public` exactly as an
+				// expired one does. Every slepau links this middleware, so the
+				// revocation is honoured at every door, not just auth's.
+				if revoke::accepts(&claims.user, &claims.iat) {
+					user_claims = claims;
+					req.extensions_mut().insert(token);
+				}
 			}
 		}
 	}

@@ -6,3 +6,22 @@ DB_PATH_LOG=".tmp/vreji_db"
 
 HOSTNAME_AUTH="auth.local"
 WEB_DIST_LOGIN="web/dist/login"
+
+# The pool (see common/src/init/backup.rs, docs/talebox_family.md).
+#
+# One family key and one node key for the whole box, in the gitignored
+# keys/ folder beside K_SECRET — and, since M3, one POOL_FOLDER for the
+# whole box too. The dataset names were already distinct (derived from
+# each service's DB_PATH), so collapsing five pools into one is a config
+# change and nothing else; it is also what makes vreji's safety screen
+# able to report the node's sealed bytes instead of its own.
+K_FAMILY="keys/family.k"
+K_NODE="keys/node.k"
+POOL_FOLDER=".tmp/pool"
+POOL_HOUSEHOLD="home"
+
+# The 2-hourly plaintext JSON dumps: still written, now bounded by the
+# pool's own retention shape. Set DB_BACKUP_LEGACY=0 to stop writing
+# plaintext beside the encrypted pool.
+DB_BACKUP_LEGACY="1"
+DB_BACKUP_KEEP="90d,12m"

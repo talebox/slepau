@@ -4,7 +4,7 @@ use common::{proquint::Proquint, utils::LockedWeak};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::user::User;
+use crate::user::{Session, User};
 
 #[derive(Clone, Debug)]
 pub struct Admin {
@@ -39,6 +39,9 @@ pub struct AdminView {
 	sites: Vec<SiteId>,
 	#[serde(rename = "super")]
 	_super: bool,
+	/// Tokens handed out that would still verify, see [`Session`].
+	sessions: Vec<Session>,
+	revoked_at: u64,
 }
 
 impl From<&Admin> for AdminView {
@@ -47,6 +50,8 @@ impl From<&Admin> for AdminView {
 			user: value.user.user.to_owned(),
 			active: value.user.active,
 			claims: value.user.claims.to_owned(),
+			sessions: value.user.sessions_live(common::utils::get_secs()),
+			revoked_at: value.user.revoked_at,
 			sites: value
 				.sites
 				.iter()

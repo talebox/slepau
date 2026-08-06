@@ -50,6 +50,26 @@ pub struct SocketMessage {
 	pub base: Option<String>,
 }
 
+/// The node-level resource carrying [`Sealed`]: broadcast on every seal,
+/// pollable on connect (`{"resource": "sealed"}` answers with the
+/// current value, or `null` from a node that doesn't seal).
+pub const SEALED: &str = "sealed";
+
+/// How far the node's pool has caught up with its DB.
+///
+/// A write acked with `seq <= this` is sealed — content-addressed,
+/// signed and on the owner's disk. The journal's awaiting-durable tail
+/// keys on exactly that; the grey check still fills at ack.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct Sealed {
+	/// The highest snapshot sequence sealed for the node's dataset
+	pub seq: u64,
+	/// Unix seconds of that seal, so a widget can say "sealed n s ago".
+	/// `0` means this node has never sealed.
+	pub secs: u64,
+}
+
 /// Mints an op id: a random 32-bit proquint (`babab_dabab`).
 ///
 /// Short on purpose — it ends up in a conflict copy's title, where a
@@ -190,6 +210,25 @@ mod tests {
 		assert_eq!(from_text("not json"), None);
 		assert_eq!(from_text("{}"), Some(Default::default()));
 		assert_eq!(from_brotli(b"not brotli"), None);
+	}
+
+	#[test]
+	fn the_sealed_resource_is_pinned() {
+		let m = SocketMessage::from((SEALED, &Sealed { seq: 7, secs: 12 }));
+		assert_eq!(
+			to_text(&m),
+			r#"{"resource":"sealed","value":"{\"seq\":7,\"secs\":12}"}"#
+		);
+		// A node that doesn't seal answers `null`, and an older one answers
+		// with fields this build may not have
+		assert_eq!(
+			serde_json::from_str::<Option<Sealed>>("null").unwrap(),
+			None
+		);
+		assert_eq!(
+			serde_json::from_str::<Sealed>(r#"{"seq":3}"#).unwrap(),
+			Sealed { seq: 3, secs: 0 }
+		);
 	}
 
 	#[test]

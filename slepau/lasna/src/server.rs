@@ -1,10 +1,10 @@
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 
-use auth::validate::KPR;
+use auth::validate::KP;
 use axum::{
 	error_handling::HandleErrorLayer, response::IntoResponse, Extension, Json, Router,
 };
-use common::utils::{SOCKET, URL};
+use common::conf::Conf;
 use hyper::StatusCode;
 use log::{error, info};
 use tower_governor::{
@@ -31,7 +31,7 @@ async fn get_devices() -> impl IntoResponse {
 pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 	{
 		// Check that keys exist
-		lazy_static::initialize(&KPR);
+		lazy_static::initialize(&KP);
 	}
 
 	let governor_conf = Arc::new(
@@ -65,11 +65,15 @@ pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 				.layer(Extension(shutdown_rx.clone())),
 		);
 
-	info!("Listening on '{}'.", SOCKET.to_string());
-	info!("Public url is on '{}'.", URL.as_str());
+	// lasna is the tunnel daemon, not a slepau the `talebox` bin carries
+	// (see `slepau/talebox`'s docs), but it reads its socket the same way:
+	// `LASNA_SOCKET`, else `SOCKET`.
+	let conf = Conf::of("lasna");
+	info!("Listening on '{}'.", conf.socket);
+	info!("Public url is on '{}'.", conf.url);
 
 	// Create server
-	let listener = tokio::net::TcpListener::bind(*SOCKET).await.unwrap();
+	let listener = tokio::net::TcpListener::bind(conf.socket).await.unwrap();
 	let server = axum::serve(
 		listener,
 		app.into_make_service_with_connect_info::<SocketAddr>(),

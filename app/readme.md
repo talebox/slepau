@@ -18,13 +18,15 @@ app/
 		Cargo.toml
 		build.rs            assembles app/dist from app/src (see "app/dist")
 		tauri.conf.json
+		Info.ios.plist      iOS-only keys, merged into the generated Info.plist
 		capabilities/       core:default, for the one window
 		icons/icon.png      placeholder — see "Icons"
 		src/lib.rs          run(): state, window, commands, event pump
 		src/main.rs         the desktop entry
 		src/core.rs         Shell state: journal, cache, token, pending, events
 		src/commands.rs     what the webview may ask for
-		src/http.rs         the transport behind the bridge's fetch
+		src/http.rs         the transport behind the bridge's fetch, and the
+		                    uploader that drains queued photos over it
 	dist/                 generated, gitignored
 ```
 
@@ -81,6 +83,61 @@ and says so out loud when they aren't:
 Without a keystore you get an unsigned build, which is fine for a phone you
 own: `build_app_android --debug` produces a sideloadable APK.
 
+### iOS (the store lane — macOS only)
+
+An external dependency with **zero architectural feedback**: nothing inside
+the app changes for it, which is the whole point of doing it last. One Apple
+account publishes for every family; what ships is the same shell, pinning
+*your* node and phoning home to nobody.
+
+Everything below needs a Mac. This repo develops on Linux, so `scripts/app.nu`
+refuses with a sentence rather than a missing-Xcode backtrace — `ios_ready`
+checks the OS, `xcrun`, `cargo tauri`, the rust targets and the icon source,
+and names whichever one is missing.
+
+In order, for a human with an Apple Developer account:
+
+1. Install Xcode from the App Store, then `xcode-select --install`.
+2. `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios`
+   and `cargo install tauri-cli --version '^2'`.
+3. In the Developer portal: register the bundle id `dev.talebox.app`, create
+   a distribution certificate and a provisioning profile for it, and note the
+   ten-character **Team ID**.
+4. Put the certificate in the login keychain yourself —
+   `security import <cert>.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign`.
+   The script checks (`security find-identity -v -p codesigning`) and says so
+   when it isn't there; it will not import somebody's `.p12` behind their back.
+5. Hand it the rest, from the environment or from `keys/ios/` (gitignored,
+   like every other key here):
+
+   | Variable | `keys/ios/` | What |
+   |---|---|---|
+   | `TALEBOX_APPLE_TEAM` | `team` | the Team ID. Exported as `APPLE_DEVELOPMENT_TEAM`, which is what `cargo tauri ios init/build` reads — it is never written into `tauri.conf.json`, because the account is the publisher's, not the repo's |
+   | `TALEBOX_IOS_PROFILE` | `*.mobileprovision` | copied into `~/Library/MobileDevice/Provisioning Profiles/` for Xcode to find |
+
+6. `init_app_ios` once (icon set + `cargo tauri ios init` → `gen/apple`,
+   gitignored like `gen/android`), then `build_app_ios` for the store or
+   `build_app_ios --debug` for a device you own. `run_app_ios` is the
+   simulator loop — and it is `cargo tauri dev` all over again, so anything
+   about routing, storage or asset resolution has to be seen under
+   `build_app_ios --debug` before it counts.
+7. Upload with Xcode's Organizer or `xcrun altool --upload-app -f <the .ipa>`.
+
+Two pieces of iOS-only configuration live in the repo, and neither changes
+how the app behaves anywhere else:
+
+- `tauri.conf.json`'s `bundle.iOS.minimumSystemVersion`.
+- `src-tauri/Info.ios.plist`, merged into the generated Info.plist:
+  `NSAllowsLocalNetworking` plus the usage description iOS 14+ requires
+  before an app may touch the LAN at all. A family's node is often at
+  `http://something.local`, and without this the app would simply never
+  reach it. It is the narrow exception — not `NSAllowsArbitraryLoads` — so
+  anything off the local network still has to be https.
+
+None of this has been run: there is no Mac here. It is written from the
+documentation and from what the Android lane already does, and the first
+person with an account should expect to correct a detail or two.
+
 ## Commands
 
 ```nu
@@ -94,6 +151,9 @@ run_app --bundled    # build a real binary and run *that* (asset protocol)
 stack_up / stack_down  # the throwaway node: auth + chunk + media + nginx :8123
 build_app            # release bundle (deb + AppImage) under src-tauri/target
 build_app_android    # APK; --debug for an unsigned sideload
+init_app_ios         # macOS only: icon set + `cargo tauri ios init`
+run_app_ios          # macOS only: the simulator/device dev loop
+build_app_ios        # macOS only: the .ipa; --debug for a device you own
 check_app            # bridge.test.js + cargo check + fmt --check + test
 ```
 
@@ -153,18 +213,25 @@ Two decisions worth knowing:
   text over IPC and the bridge delivers `{data: <string>}`. `on_message(text)`
   and chunk's `store.js` override behave exactly as in a browser, and the
   brotli path stays load-bearing there, where the node really does send bytes.
-- **The core carries one stream; the rest are refused, not re-pointed.** A
-  page can hold more than one `SocketDB`: chunk's editor pulls in
+- **The core carries chunk's stream and media's; the rest are refused, not
+  re-pointed.** A page holds more than one `SocketDB`: chunk's editor pulls in
   `AllSelectable.svelte`, which brings media's store and its `/media/stream`.
-  `make_socket` gives that one a socket that reports **open** (so `SocketDB`
-  neither backs off nor sets `socket_status$` — one store shared by every
-  `SocketDB` on the page, which would otherwise tell the member the *notes*
-  lost their connection) but answers every request expecting a reply with
-  `Err: The app doesn't carry media yet`. It is not quietly re-pointed at
-  chunk's connection: every core message reaches every bridge socket, and two
-  `SocketDB`s each numbering their ids from 1 would answer each other's
-  requests. Every app's store must therefore pass `make_socket` — the ones
-  that don't dial Tauri's own origin and die.
+  Both are carried, and **every message names its stream** in both directions
+  — `socket_send(text, stream)` on the way out, `{stream, text}` on
+  `talebox://socket` on the way back. That is not decoration: every core
+  message reaches every bridge socket, and two `SocketDB`s each numbering
+  their ids from 1 would otherwise answer each other's requests. media's is a
+  *secondary* connection (`Config::primary` is false): it carries reads, skips
+  the whoami probe and the seal poll, and feeds no cache — `user` and
+  `views/…` exist on both services, and one cache for two connections would
+  hand the editor somebody's photo stats as a note.
+  A stream the core still doesn't carry (vreji, samn, zarci) gets a socket
+  that reports **open** (so `SocketDB` neither backs off nor sets
+  `socket_status$` — one store shared by every `SocketDB` on the page, which
+  would otherwise tell the member the *notes* lost their connection) but
+  answers every request expecting a reply with `Err: The app doesn't carry
+  vreji yet`. Every app's store must pass `make_socket` — the ones that don't
+  dial Tauri's own origin and die.
 - **The bridge socket is open from birth and never closes itself.** It is a
   socket to the *core*, not to the network: the core accepts writes offline
   (they go to the journal) and answers reads from its cache. Reporting
@@ -185,7 +252,7 @@ Two decisions worth knowing:
 |---|---|
 | `node_get` / `node_set(node)` | the configured node + whether we hold a token |
 | `logout` | clears the token; the journal stays for a re-login drain |
-| `socket_send(text)` | nothing; replies arrive as `talebox://socket` |
+| `socket_send(text, stream?)` | nothing; replies arrive as `talebox://socket`. `stream` defaults to `/chunk/stream` |
 | `write(resource, value, base?)` | queues a journal entry |
 | `request(resource, value?)` | the node, or the cache when it can't be reached |
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
@@ -201,7 +268,7 @@ Reset, and the "as admin?" checkbox all come from the Svelte app unchanged.
 
 | Event | Payload |
 |---|---|
-| `talebox://socket` | a JSON `SocketMessage` **as text** |
+| `talebox://socket` | `{stream, text}` — the stream it belongs to, and a JSON `SocketMessage` **as text** |
 | `talebox://status` | `{state, reason?}` |
 | `talebox://pending` | `{count, resources, state, synced_at?}` |
 | `talebox://acked` | `{op, outcome, id, conflict_id}` |
@@ -257,16 +324,60 @@ whoever holds the old value, which is the webview — the shell re-reads the
 full value rather than re-implementing chunk's diff, so the next write's
 `base` stays honest.
 
+### A photo picked in airplane mode
+
+The journal's second consumer, and the first that isn't a note. It was chosen
+because it is stage-proof by construction: immutable content can't conflict,
+and media's `by_hash` dedup already makes a re-POST a no-op.
+
+An upload is a `POST /media/media`, so it goes through the bridge's `fetch`
+like every other request. The change is what happens when that POST *doesn't
+come back*:
+
+1. `http::forward` tries the node first — online behaviour is unchanged, down
+   to the `Media` json the webview gets back.
+2. If the transport fails (nobody answered, or the answer was lost), the bytes
+   are **spooled** into `nodes/<node>/spool/<minted proquint>` and a journal
+   entry is pushed under `media/uploads/<that name>`, carrying a reference —
+   `{file, mime, size}` — and never the photo. The journal is a record log,
+   fsync'd per append; a five-megabyte JPEG has no business inside it.
+3. The webview gets a real `202 Accepted` with `{queued: true, resource}`. Not
+   an invented `Media`: the app does not get to say a photo is at home when it
+   isn't. What it *does* say is the honesty widget's, unchanged — the entry is
+   in `pending.count` and in `pending.resources`, so it wears the same grey
+   check a note typed on the train does.
+4. On reconnect the core drains it over HTTP rather than over the socket, one
+   photo at a time and on a task of its own, so a slow upload never holds the
+   stream a note is waiting on. `client::conn::Uploader` is the seam; the app's
+   implementation (`http::ShellUploader`) is `forward` with the body coming off
+   the spool.
+5. The spooled file is deleted by a **sweep**, not by the ack: the spool is
+   trimmed to exactly the files the journal still refers to, queue *and*
+   awaiting-durable tail. An entry that only moved along the tail hasn't
+   finished leaving, so its bytes stay; an orphan from a kill between the
+   spool write and the journal append goes at the next open.
+
+Retrying is the point, not the risk. Before each POST the core writes a
+`<file>.try` marker, so a retry after a lost answer *knows* it is one and the
+app is told `duplicate` rather than `created` — media answers a `by_hash` hit
+exactly as it answers a store, so it can't tell us. The journal's op id rides
+along as `x-talebox-op`, which makes the two attempts one request wherever
+anybody is reading logs. Acceptance item 8 (`web/e2e/media_offline.test.js`)
+drives the whole thing against a live media: airplane mode, kill -9, reconnect,
+retry, one photo.
+
 ## Data on disk
 
 `tauri::Manager::path().app_data_dir()` (override with `TALEBOX_DATA`), which
 on Linux is `~/.local/share/dev.talebox.app`:
 
 ```
-node                      the configured home node, plain text
-nodes/<node-slug>/journal the queue (append-only, fsync per append)
+node                            the configured home node, plain text
+nodes/<node-slug>/journal       the queue (append-only, fsync per append)
 nodes/<node-slug>/cache.json
-nodes/<node-slug>/token   owner-only file (client::secret::FileToken)
+nodes/<node-slug>/token         owner-only file (client::secret::FileToken)
+nodes/<node-slug>/spool/        queued photos' bytes, one file per upload
+nodes/<node-slug>/media.journal media's connection needs one; it stays empty
 ```
 
 One directory per node, so pointing the app somewhere else never mixes two
@@ -383,10 +494,16 @@ from the browser.
   end-to-end by `web/e2e/core.test.js`, which drives the same `conn` against
   a live chunk.
 - **Media bytes.** `<img src="/media/…">` is an element load, not a `fetch`,
-  so it hits the asset protocol and doesn't resolve. Media offline is a later
-  journal consumer (see the plan); until then, images are a browser story.
-- **Uploads.** `post_progress` uses `XMLHttpRequest` for progress reporting;
-  the shim carries text bodies only, so uploads from inside the shell aren't
-  wired up yet.
+  so it hits the asset protocol and doesn't resolve. Media's *stream* and its
+  *uploads* are carried now (see "The bridge" and "A photo picked in airplane
+  mode"); the pixels of an already-stored photo are still a browser story,
+  and want a custom protocol handler rather than another shim.
+- **Offline media reads.** media's connection feeds no cache — resource names
+  collide with chunk's — so a photo *list* fails honestly with no network
+  instead of showing the last one. Queued uploads are unaffected: those live
+  in the journal.
+- **iOS.** Written, never run: there is no Mac in this repo. See the iOS
+  section above for what a human with an account has to do, and expect to
+  correct a detail or two.
 - **Icons.** `icons/icon.png` is a placeholder. `cargo tauri icon path/to.png`
   generates the real set (and the Android/iOS ones) when there is artwork.

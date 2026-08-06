@@ -34,6 +34,22 @@ pub type MediaId = Proquint<u64>;
 pub struct Media {
 	pub id: MediaId,
 	pub name: String,
+	/// Published as a share link.
+	///
+	/// The one bit that lets a logged-out request read this file — media
+	/// is otherwise an account's, and an id is not a credential. Off by
+	/// default, and `#[serde(default)]` on the struct means every media
+	/// stored before this existed loads as unshared.
+	///
+	/// What "public" then *gets* is deliberately narrower than what an
+	/// account gets; see [`DB::public_version_path`].
+	///
+	/// One consequence of `by_hash` dedup: a media can have several
+	/// owners, and this bit belongs to the file, not to an owner. Any of
+	/// them publishing publishes *the bytes* — which each of them already
+	/// holds and could have published by re-uploading. Per-owner shares
+	/// would mean per-owner copies, i.e. undoing the dedup.
+	pub shared: bool,
 	pub meta: meta::FileMeta,
 	pub versions: HashMap<version::VersionString, VersionInfo>,
 

@@ -1,0 +1,1247 @@
+//! The exit hatch — export, import, verify, drill.
+//!
+//! Everything durable is heads plus content-addressed blobs, so this is
+//! mark-and-pack, not a subsystem. An **archive is a pool folder with an
+//! index**: the same `blobs/<aa>/<bb>/<address>` fan-out, the same
+//! `heads/<dataset>/<seq>.json`, plus an `index.json` that says what is
+//! supposed to be in there and which node key signed it. Import is
+//! literally the copy run backwards.
+//!
+//! ```text
+//! family.tale/
+//!   index.json                     format version first, like a head
+//!   escrow.json                    object #0, armoured by its passphrase
+//!   blobs/<aa>/<bb>/<address>      sealed, self-verifying
+//!   heads/<dataset>/<seq>.json     signed
+//! ```
+//!
+//! A directory rather than a tarball on purpose: `verify` can walk it on a
+//! read-only disc, re-export appends only the blobs that are missing, and a
+//! human with `ls` can see what they have. `tar czf family.tale.tgz
+//! family.tale` if a single file has to travel.
+//!
+//! ## What a keyless verify proves
+//!
+//! Every blob re-hashes to its address (the address is over the
+//! *ciphertext*, which is the whole reason a keyless holder can check
+//! anything), the index matches what is on disk, and one key signed every
+//! head. It does **not** prove that key is yours — the archive carries the
+//! public key it was written with, and a forger writes their own. Compare
+//! it against the node key you know. [`VerifyReport`] says so in its own
+//! output rather than leaving it to a doc nobody reads at 2am.
+//!
+//! ## The honesty line
+//!
+//! A cut across datasets is per-dataset consistent, never transactional. A
+//! chunk→media reference can dangle by one head cadence. Accepted, stated,
+//! and printed by every report here.
+
+use std::{
+	collections::HashSet,
+	fmt, fs,
+	path::{Path, PathBuf},
+};
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use log::warn;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+	escrow::{Escrow, ESCROW_FILE},
+	head::{Heads, SignedHead},
+	now_secs,
+	seal::Address,
+	store::{mkdir, read_dir, Store},
+	tree, Pool, PoolError, PoolResult,
+};
+
+/// Archive layout version. `verify` refuses an archive from the future the
+/// same way heads already do.
+pub const ARCHIVE_FORMAT: u32 = 1;
+
+pub const INDEX_FILE: &str = "index.json";
+pub const README_FILE: &str = "README";
+
+/// Said in every report, because it is the one thing about an export that
+/// can surprise somebody a year later.
+pub const CONSISTENCY_NOTE: &str =
+	"A cut across datasets is per-dataset consistent, never transactional \u{2014} a\n\
+	 chunk\u{2192}media reference can dangle by one head cadence.";
+
+/// Filenames a drill prints so a human can recognize their own life.
+pub const DRILL_SAMPLE: usize = 8;
+
+// ── the index ──────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+	/// Ciphertext blobs, signed heads, an index. The default.
+	#[default]
+	Sealed,
+	/// Not an archive: ordinary files. Has no index — that is the point.
+	Materialized,
+}
+
+impl fmt::Display for Kind {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		f.write_str(match self {
+			Self::Sealed => "sealed",
+			Self::Materialized => "materialized",
+		})
+	}
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct IndexBlob {
+	pub address: Address,
+	pub bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct IndexHead {
+	pub dataset: String,
+	pub seq: u64,
+	pub secs: u64,
+	/// The same instant, for the human reading the file.
+	pub date: String,
+	pub manifest: Address,
+}
+
+impl From<&SignedHead> for IndexHead {
+	fn from(signed: &SignedHead) -> Self {
+		Self {
+			dataset: signed.head.dataset.clone(),
+			seq: signed.head.seq,
+			secs: signed.head.secs,
+			date: stamp(signed.head.secs),
+			manifest: signed.head.manifest,
+		}
+	}
+}
+
+/// What the archive claims to hold. Built by walking the archive *after*
+/// writing it, so it can never describe something that isn't there.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Index {
+	/// First field on purpose: the version is the first thing a reader from
+	/// the future needs.
+	pub format: u32,
+	pub kind: Kind,
+	pub created_secs: u64,
+	pub created: String,
+	/// The public key every head in here is signed with. Carried so a
+	/// keyless machine can check signatures; not a trust root — see
+	/// [`VerifyReport`].
+	#[serde(with = "hex::serde")]
+	pub node: [u8; 32],
+	/// Set when the export was a point-in-time cut.
+	pub as_of_secs: Option<u64>,
+	pub note: String,
+	pub heads: Vec<IndexHead>,
+	pub blobs: Vec<IndexBlob>,
+}
+
+impl Index {
+	/// Describes what is on disk at `root`, right now.
+	pub fn build(root: &Path, node: [u8; 32], as_of_secs: Option<u64>) -> PoolResult<Self> {
+		let blobs = Blobs::new(root);
+		let mut listed: Vec<IndexBlob> = blobs
+			.addresses()?
+			.0
+			.into_iter()
+			.map(|address| IndexBlob {
+				bytes: blobs.size_of(&address).unwrap_or(0),
+				address,
+			})
+			.collect();
+		listed.sort_by(|a, b| a.address.cmp(&b.address));
+
+		let secs = now_secs();
+		Ok(Self {
+			format: ARCHIVE_FORMAT,
+			kind: Kind::Sealed,
+			created_secs: secs,
+			created: stamp(secs),
+			node,
+			as_of_secs,
+			note: "A talebox export. Blobs are sealed and addressed by \
+			       blake3 of their ciphertext, so `talebox verify` checks \
+			       every byte of this folder without any keys. See \
+			       docs/talebox_recovery.md."
+				.into(),
+			heads: read_heads(root)?.iter().map(IndexHead::from).collect(),
+			blobs: listed,
+		})
+	}
+
+	pub fn read(path: &Path) -> PoolResult<Self> {
+		let bytes =
+			fs::read(path).map_err(|_| PoolError::NotFound(format!("{path:?}, no index")))?;
+		let index: Self = serde_json::from_slice(&bytes)
+			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+		if index.format > ARCHIVE_FORMAT {
+			return Err(PoolError::FromTheFuture {
+				what: "archive",
+				found: index.format,
+				understood: ARCHIVE_FORMAT,
+			});
+		}
+		Ok(index)
+	}
+
+	pub fn write(&self, path: &Path) -> PoolResult<()> {
+		let text = serde_json::to_vec_pretty(self)
+			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+		fs::write(path, text).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+	}
+}
+
+// ── archive IO ─────────────────────────────────────────────────────────
+
+/// The archive's blob folder, read-only.
+///
+/// [`Store`] is the same layout and would do, but it creates directories at
+/// open; `verify` has to work off a write-protected disc, which is exactly
+/// the disc a recovery kit lives on.
+struct Blobs {
+	root: PathBuf,
+}
+
+impl Blobs {
+	fn new(root: &Path) -> Self {
+		Self {
+			root: root.join("blobs"),
+		}
+	}
+
+	fn path_of(&self, address: &Address) -> PathBuf {
+		let hex = address.to_hex();
+		self.root.join(&hex[0..2]).join(&hex[2..4]).join(&hex)
+	}
+
+	fn size_of(&self, address: &Address) -> Option<u64> {
+		fs::metadata(self.path_of(address)).ok().map(|m| m.len())
+	}
+
+	/// Re-hashes on the way out, like [`Store::get`] does.
+	fn read(&self, address: &Address) -> PoolResult<Vec<u8>> {
+		let path = self.path_of(address);
+		let bytes = fs::read(&path).map_err(|_| PoolError::NotFound(address.to_string()))?;
+		if Address::of(&bytes) != *address {
+			return Err(PoolError::Corrupt(address.to_string()));
+		}
+		Ok(bytes)
+	}
+
+	/// Every address on disk, plus the names of files that aren't one.
+	fn addresses(&self) -> PoolResult<(Vec<Address>, Vec<String>)> {
+		let (mut out, mut strays) = (vec![], vec![]);
+		for a in read_dir(&self.root)? {
+			for b in read_dir(&a)? {
+				for blob in read_dir(&b)? {
+					let Some(name) = blob.file_name().and_then(|n| n.to_str()) else {
+						continue;
+					};
+					match name.parse() {
+						Ok(address) => out.push(address),
+						Err(_) => strays.push(name.to_string()),
+					}
+				}
+			}
+		}
+		Ok((out, strays))
+	}
+}
+
+fn head_path(root: &Path, dataset: &str, seq: u64) -> PathBuf {
+	root
+		.join("heads")
+		.join(dataset)
+		.join(format!("{seq:020}.json"))
+}
+
+fn write_head(root: &Path, signed: &SignedHead) -> PoolResult<()> {
+	let path = head_path(root, &signed.head.dataset, signed.head.seq);
+	mkdir(path.parent().expect("head path has a parent"))?;
+	let text = serde_json::to_vec_pretty(signed)
+		.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+	fs::write(&path, text).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+}
+
+/// Every head file in the archive, ascending by dataset then sequence.
+///
+/// Unlike [`Heads::all`] this does *not* quietly drop what it can't parse:
+/// a head file that isn't a head is something a human has to hear about.
+fn read_heads(root: &Path) -> PoolResult<Vec<SignedHead>> {
+	let mut out = vec![];
+	for dir in read_dir(&root.join("heads"))? {
+		if !dir.is_dir() {
+			continue;
+		}
+		for path in read_dir(&dir)? {
+			if path.extension().is_none_or(|e| e != "json") {
+				continue;
+			}
+			let bytes = fs::read(&path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+			out.push(
+				serde_json::from_slice::<SignedHead>(&bytes)
+					.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?,
+			);
+		}
+	}
+	out.sort_by(|a, b| (&a.head.dataset, a.head.seq).cmp(&(&b.head.dataset, b.head.seq)));
+	Ok(out)
+}
+
+// ── export ─────────────────────────────────────────────────────────────
+
+/// `talebox export` in struct form.
+#[derive(Clone, Debug, Default)]
+pub struct ExportOptions {
+	/// The archive directory (sealed) or the output folder (`decrypt`).
+	pub out: PathBuf,
+	/// Empty means every dataset the pool has.
+	pub datasets: Vec<String>,
+	/// Point-in-time: the newest head per dataset at or before this
+	/// instant. See [`parse_as_of`].
+	pub as_of_secs: Option<u64>,
+	/// Materialize instead: ordinary files, readable with no talebox
+	/// binary left in the world.
+	pub decrypt: bool,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportDataset {
+	pub dataset: String,
+	pub seq: u64,
+	pub secs: u64,
+	pub date: String,
+	/// Sealed: blobs packed. Materialized: files written.
+	pub blobs: usize,
+	pub bytes: u64,
+	/// Materialized only — paths relative to the output folder.
+	pub files: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportReport {
+	pub kind: Kind,
+	pub out: PathBuf,
+	pub as_of_secs: Option<u64>,
+	pub datasets: Vec<ExportDataset>,
+	/// Blobs this run actually wrote — the incremental cost.
+	pub blobs_written: usize,
+	/// Blobs the archive already held. Re-export appends only what's
+	/// missing; this is how much that saved.
+	pub blobs_present: usize,
+	pub bytes_written: u64,
+	/// Whether escrow object #0 rode along.
+	pub escrow: bool,
+}
+
+/// Packs the pool's heads and their blobs into `opts.out`.
+///
+/// Incremental by construction: the archive's blob folder is a
+/// content-addressed store, so re-exporting into an existing archive
+/// appends the blobs it is missing and nothing else.
+pub fn export(pool: &Pool, opts: &ExportOptions) -> PoolResult<ExportReport> {
+	if opts.decrypt {
+		return materialize(pool, opts);
+	}
+	let out = &opts.out;
+	mkdir(out)?;
+
+	// Re-export into somebody else's archive would produce a folder whose
+	// index can only describe half of it. Refuse before writing a byte.
+	let index_path = out.join(INDEX_FILE);
+	if index_path.is_file() {
+		let existing = Index::read(&index_path)?;
+		if existing.node != pool.node_public() {
+			return Err(PoolError::Format(format!(
+				"{out:?} was written by node {}; this pool's node is {}",
+				hex::encode(existing.node),
+				hex::encode(pool.node_public())
+			)));
+		}
+	}
+
+	let store = Store::new(out)?;
+	let mut report = ExportReport {
+		kind: Kind::Sealed,
+		out: out.clone(),
+		as_of_secs: opts.as_of_secs,
+		..Default::default()
+	};
+
+	for signed in select_heads(pool, &opts.datasets, opts.as_of_secs)? {
+		let mut entry = ExportDataset {
+			dataset: signed.head.dataset.clone(),
+			seq: signed.head.seq,
+			secs: signed.head.secs,
+			date: stamp(signed.head.secs),
+			..Default::default()
+		};
+		for address in pool.blobs_of(&signed)? {
+			// `get` re-hashes, so nothing corrupt is ever packed
+			let bytes = pool.store().get(&address)?;
+			entry.blobs += 1;
+			entry.bytes += bytes.len() as u64;
+			if store.has(&address) {
+				report.blobs_present += 1;
+			} else {
+				store.put(&bytes)?;
+				report.blobs_written += 1;
+				report.bytes_written += bytes.len() as u64;
+			}
+		}
+		write_head(out, &signed)?;
+		report.datasets.push(entry);
+	}
+
+	// Object #0 rides along in the clear: it is armoured by its own
+	// passphrase, and a kit you can't open without the keys it carries is
+	// not a kit.
+	match pool.escrow_get() {
+		Ok(Some(escrow)) => {
+			escrow.write(&out.join(ESCROW_FILE))?;
+			report.escrow = true;
+		},
+		Ok(None) => {},
+		Err(e) => warn!("This pool holds an escrow object the export can't read: {e}"),
+	}
+
+	Index::build(out, pool.node_public(), opts.as_of_secs)?.write(&index_path)?;
+	Ok(report)
+}
+
+/// `--decrypt`: ordinary files, no archive, no index.
+///
+/// Bytes are written **verbatim** — a JSON DB lands as the exact bytes the
+/// node had, not a re-serialization of them. Pretty-printing would be a
+/// nicety that costs the one guarantee this mode exists for.
+pub fn materialize(pool: &Pool, opts: &ExportOptions) -> PoolResult<ExportReport> {
+	let out = &opts.out;
+	mkdir(out)?;
+	let mut report = ExportReport {
+		kind: Kind::Materialized,
+		out: out.clone(),
+		as_of_secs: opts.as_of_secs,
+		..Default::default()
+	};
+
+	for signed in select_heads(pool, &opts.datasets, opts.as_of_secs)? {
+		let dataset = &signed.head.dataset;
+		let bytes = pool.restore_head(&signed)?;
+		let mut entry = ExportDataset {
+			dataset: dataset.clone(),
+			seq: signed.head.seq,
+			secs: signed.head.secs,
+			date: stamp(signed.head.secs),
+			..Default::default()
+		};
+
+		if tree::is_tree(&bytes) {
+			// A folder dataset — photos in folders, which is the promise
+			for path in tree::unpack_into(&bytes, &out.join(dataset))? {
+				entry.bytes += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+				entry.files.push(relative(out, &path));
+			}
+		} else {
+			let json = serde_json::from_slice::<serde_json::Value>(&bytes).is_ok();
+			let path = out.join(format!("{dataset}.{}", if json { "json" } else { "bin" }));
+			fs::write(&path, &bytes).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+			entry.bytes += bytes.len() as u64;
+			entry.files.push(relative(out, &path));
+		}
+
+		entry.blobs = entry.files.len();
+		report.blobs_written += entry.files.len();
+		report.bytes_written += entry.bytes;
+		report.datasets.push(entry);
+	}
+
+	let readme = out.join(README_FILE);
+	fs::write(&readme, readme_text(&report))
+		.map_err(|e| PoolError::Io(format!("{readme:?}: {e}")))?;
+	Ok(report)
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+	path
+		.strip_prefix(root)
+		.unwrap_or(path)
+		.to_string_lossy()
+		.replace('\\', "/")
+}
+
+/// The plain-text note that goes in a materialized folder. Addressed to
+/// somebody who has these files and nothing else.
+fn readme_text(report: &ExportReport) -> String {
+	let mut out = String::new();
+	out.push_str(
+		"\
+What this folder is
+===================
+
+This is a talebox export, decrypted. There is no archive here and no
+index: these are ordinary files, and they are readable with no talebox
+binary left in the world. Open them with anything.
+
+  *.json   a database, exactly as the node held it. Plain UTF-8 JSON.
+  *.bin    a dataset that was not JSON. Its bytes, unchanged.
+  <name>/  a folder dataset - photos, uploads - as real files in real
+           folders, with the names they had.
+
+Nothing here is encrypted and nothing here is compressed. The bytes are
+byte-for-byte what the node had, so a checksum you took before will
+still match.
+
+",
+	);
+	out.push_str("What is in it\n=============\n\n");
+	for entry in &report.datasets {
+		out.push_str(&format!(
+			"  {:<12} head {} of {}, {} file(s), {}\n",
+			entry.dataset,
+			entry.seq,
+			entry.date,
+			entry.files.len(),
+			human_bytes(entry.bytes)
+		));
+	}
+	if let Some(secs) = report.as_of_secs {
+		out.push_str(&format!(
+			"\nThis is a point-in-time cut: the newest state of each dataset at\nor before {}.\n",
+			stamp(secs)
+		));
+	}
+	out.push_str("\nOne honest caveat\n=================\n\n");
+	out.push_str(CONSISTENCY_NOTE);
+	out.push_str(
+		"\n\nEach dataset here is internally consistent - it is one snapshot, not a\n\
+		 smear. Across datasets, the snapshots were taken minutes apart, so a\n\
+		 note that points at a photo uploaded in that window may point at\n\
+		 nothing. Everything else is intact.\n",
+	);
+	out
+}
+
+// ── verify ─────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedHead {
+	pub dataset: String,
+	pub seq: u64,
+	pub secs: u64,
+	pub date: String,
+	pub manifest: Address,
+	/// `None` when the signature verifies against the key the archive
+	/// carries; `Some` says why not.
+	pub problem: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct EscrowSummary {
+	pub kdf: String,
+	pub created: String,
+	pub names: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct VerifyReport {
+	pub path: PathBuf,
+	pub format: u32,
+	pub kind: Kind,
+	pub created: String,
+	pub as_of_secs: Option<u64>,
+	/// Hex of the key the archive says signed its heads.
+	pub node: String,
+	pub blobs: usize,
+	pub bytes: u64,
+	/// Blobs whose bytes no longer hash to their address, named.
+	pub corrupt: Vec<Address>,
+	/// In the index, not on disk.
+	pub missing: Vec<Address>,
+	/// On disk, not in the index. A warning, not a failure.
+	pub extra: Vec<Address>,
+	/// Files in `blobs/` whose names aren't addresses at all.
+	pub strays: Vec<String>,
+	pub heads: Vec<VerifiedHead>,
+	/// Head files present but unlisted, or listed but absent.
+	pub index_mismatch: Vec<String>,
+	pub escrow: Option<EscrowSummary>,
+	pub ok: bool,
+}
+
+impl VerifyReport {
+	/// Every blob re-hashed, every head signature checked, no keys.
+	fn problems(&self) -> usize {
+		self.corrupt.len()
+			+ self.missing.len()
+			+ self.index_mismatch.len()
+			+ self.heads.iter().filter(|h| h.problem.is_some()).count()
+	}
+}
+
+/// Checks an archive offline. **Takes a path and nothing else** — no
+/// [`Pool`], no keys, no `keys/` folder on the machine at all.
+pub fn verify(path: &Path) -> PoolResult<VerifyReport> {
+	let index = Index::read(&path.join(INDEX_FILE))?;
+	let blobs = Blobs::new(path);
+
+	let mut report = VerifyReport {
+		path: path.to_path_buf(),
+		format: index.format,
+		kind: index.kind,
+		created: index.created.clone(),
+		as_of_secs: index.as_of_secs,
+		node: hex::encode(index.node),
+		blobs: 0,
+		bytes: 0,
+		corrupt: vec![],
+		missing: vec![],
+		extra: vec![],
+		strays: vec![],
+		heads: vec![],
+		index_mismatch: vec![],
+		escrow: None,
+		ok: false,
+	};
+
+	let listed: HashSet<Address> = index.blobs.iter().map(|b| b.address).collect();
+	for entry in &index.blobs {
+		report.blobs += 1;
+		match blobs.read(&entry.address) {
+			Ok(bytes) => {
+				report.bytes += bytes.len() as u64;
+				if bytes.len() as u64 != entry.bytes {
+					report.corrupt.push(entry.address);
+				}
+			},
+			Err(PoolError::Corrupt(_)) => report.corrupt.push(entry.address),
+			Err(_) => report.missing.push(entry.address),
+		}
+	}
+
+	let (on_disk, strays) = blobs.addresses()?;
+	report.strays = strays;
+	report.extra = on_disk
+		.into_iter()
+		.filter(|a| !listed.contains(a))
+		.collect();
+	report.extra.sort();
+
+	let found = read_heads(path)?;
+	let mut seen: HashSet<(String, u64)> = HashSet::new();
+	for signed in &found {
+		seen.insert((signed.head.dataset.clone(), signed.head.seq));
+		let problem = match signed.verify(&index.node) {
+			Ok(()) if !listed.contains(&signed.head.manifest) => Some(format!(
+				"manifest {} is not in this archive",
+				signed.head.manifest
+			)),
+			Ok(()) => None,
+			Err(e) => Some(e.to_string()),
+		};
+		report.heads.push(VerifiedHead {
+			dataset: signed.head.dataset.clone(),
+			seq: signed.head.seq,
+			secs: signed.head.secs,
+			date: stamp(signed.head.secs),
+			manifest: signed.head.manifest,
+			problem,
+		});
+	}
+	for head in &index.heads {
+		if !seen.remove(&(head.dataset.clone(), head.seq)) {
+			report.index_mismatch.push(format!(
+				"the index lists {}#{} but no head file is there",
+				head.dataset, head.seq
+			));
+		}
+	}
+	for (dataset, seq) in seen {
+		report
+			.index_mismatch
+			.push(format!("{dataset}#{seq} is on disk but not in the index"));
+	}
+
+	let escrow_path = path.join(ESCROW_FILE);
+	if escrow_path.is_file() {
+		match Escrow::read(&escrow_path) {
+			Ok(escrow) => {
+				report.escrow = Some(EscrowSummary {
+					kdf: escrow.kdf.to_string(),
+					created: escrow.created.clone(),
+					names: escrow.names.clone(),
+				})
+			},
+			Err(e) => report.index_mismatch.push(format!("{ESCROW_FILE}: {e}")),
+		}
+	}
+
+	report.ok = report.problems() == 0;
+	Ok(report)
+}
+
+// ── import ─────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportOptions {
+	pub kit: PathBuf,
+	/// Empty means every head in the kit. Blobs always come across whole:
+	/// they are content-addressed, and anything unreferenced is swept by
+	/// the next GC.
+	pub datasets: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct RefusedHead {
+	pub dataset: String,
+	pub seq: u64,
+	pub reason: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+	pub kit: PathBuf,
+	pub blobs_added: usize,
+	pub blobs_present: usize,
+	pub bytes_added: u64,
+	pub heads_accepted: Vec<IndexHead>,
+	/// Heads this pool already had, byte for byte. A re-import is a no-op.
+	pub heads_present: usize,
+	/// Refused, and why. A lower or equal sequence is the high-water rule
+	/// doing its job, not a failure of the import.
+	pub heads_refused: Vec<RefusedHead>,
+}
+
+/// The same code backwards — the sneakernet mechanism.
+///
+/// Verifies the whole kit first and refuses to import a byte of a kit that
+/// doesn't check out; then every blob is re-hashed again on its way in.
+/// Heads go through the pool's ordinary [`Heads::accept`], so the
+/// high-water rule holds: a kit can carry a dataset forward, never rewind
+/// it.
+pub fn import(pool: &Pool, opts: &ImportOptions) -> PoolResult<ImportReport> {
+	let verified = verify(&opts.kit)?;
+	if !verified.ok {
+		return Err(PoolError::Refused(format!(
+			"{:?} does not verify ({} problem(s)); refusing to import a byte of it",
+			opts.kit,
+			verified.problems()
+		)));
+	}
+	let index = Index::read(&opts.kit.join(INDEX_FILE))?;
+	let blobs = Blobs::new(&opts.kit);
+	let mut report = ImportReport {
+		kit: opts.kit.clone(),
+		..Default::default()
+	};
+
+	for entry in &index.blobs {
+		if pool.store().has(&entry.address) {
+			report.blobs_present += 1;
+			continue;
+		}
+		let bytes = blobs.read(&entry.address)?;
+		pool.store().put(&bytes)?;
+		report.blobs_added += 1;
+		report.bytes_added += bytes.len() as u64;
+	}
+
+	let mine = pool.node_public();
+	for signed in read_heads(&opts.kit)? {
+		let dataset = signed.head.dataset.clone();
+		if !opts.datasets.is_empty() && !opts.datasets.contains(&dataset) {
+			continue;
+		}
+		let refuse = |reason: String| RefusedHead {
+			dataset: dataset.clone(),
+			seq: signed.head.seq,
+			reason,
+		};
+		if signed.node != mine {
+			report.heads_refused.push(refuse(format!(
+				"signed by node {}; this pool's node is {}. Restore the node key \
+				 from the recovery kit first",
+				hex::encode(signed.node),
+				hex::encode(mine)
+			)));
+			continue;
+		}
+		if pool.heads().all(&dataset)?.contains(&signed) {
+			report.heads_present += 1;
+			continue;
+		}
+		match pool.heads().accept(&signed) {
+			Ok(()) => report.heads_accepted.push(IndexHead::from(&signed)),
+			Err(e) => report.heads_refused.push(refuse(e.to_string())),
+		}
+	}
+	Ok(report)
+}
+
+// ── drill ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, Default)]
+pub struct DrillOptions {
+	pub kit: PathBuf,
+	/// Where to rehearse. Beside the kit if `None` (see [`drill_into`]);
+	/// must not already exist.
+	pub into: Option<PathBuf>,
+	/// The family key. A drill that mints a fresh one is rehearsing
+	/// nothing, so this file has to be there.
+	pub family: PathBuf,
+	pub node: PathBuf,
+	/// Filenames to print per dataset. 0 uses [`DRILL_SAMPLE`].
+	pub sample: usize,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct DrillReport {
+	pub kit: PathBuf,
+	pub into: PathBuf,
+	pub files_at: PathBuf,
+	pub verify: VerifyReport,
+	pub import: ImportReport,
+	pub datasets: Vec<ExportDataset>,
+	pub files: usize,
+	pub bytes: u64,
+	pub sample: usize,
+}
+
+/// Where a drill rehearses when nobody says: beside the kit, named for the
+/// day.
+///
+/// Deliberately *not* `std::env::temp_dir()`. A drill materializes the whole
+/// estate — every photo, in the clear — so on a box where `/tmp` is tmpfs
+/// that is the family's archive copied into RAM, and nothing ever frees it.
+/// Beside the kit is the one place already known to hold an estate's worth
+/// of bytes, and it leaves the rehearsal somewhere a human can go look at it
+/// (which is the whole point) and delete it when they're done.
+pub fn drill_into(kit: &Path) -> PathBuf {
+	let stem = kit
+		.file_stem()
+		.map(|s| s.to_string_lossy().into_owned())
+		.unwrap_or_else(|| "family".into());
+	let day = stamp(now_secs());
+	let day = day.split('T').next().unwrap_or(&day).to_owned();
+	kit
+		.parent()
+		.unwrap_or_else(|| Path::new("."))
+		.join(format!("{stem}.drill-{day}"))
+}
+
+/// The yearly rehearsal: verify the kit, restore it into a throwaway pool
+/// for real, materialize it, and print what came back.
+///
+/// It runs the actual restore path — import, head verification, unseal,
+/// reassemble, write files — rather than summarizing the index, because
+/// the only drill worth doing is the one that would have caught the thing
+/// you didn't think of.
+pub fn drill(opts: &DrillOptions) -> PoolResult<DrillReport> {
+	for key in [&opts.family, &opts.node] {
+		if !key.is_file() {
+			return Err(PoolError::NotFound(format!(
+				"{key:?} \u{2014} a drill needs the family's keys; having them is \
+				 half of what it is rehearsing"
+			)));
+		}
+	}
+	let into = opts.into.clone().unwrap_or_else(|| drill_into(&opts.kit));
+	let pool_at = into.join("pool");
+	if pool_at.exists() {
+		return Err(PoolError::Format(format!(
+			"{pool_at:?} already exists; a drill starts from nothing"
+		)));
+	}
+
+	let verified = verify(&opts.kit)?;
+	if !verified.ok {
+		return Err(PoolError::Refused(format!(
+			"{:?} does not verify ({} problem(s)); the drill stops here, and this \
+			 is exactly what a drill is for",
+			opts.kit,
+			verified.problems()
+		)));
+	}
+
+	let pool = Pool::open_at(&pool_at, &opts.family, &opts.node)?;
+	let imported = import(&pool, &ImportOptions {
+		kit: opts.kit.clone(),
+		datasets: vec![],
+	})?;
+
+	let files_at = into.join("files");
+	let materialized = materialize(&pool, &ExportOptions {
+		out: files_at.clone(),
+		decrypt: true,
+		..Default::default()
+	})?;
+
+	Ok(DrillReport {
+		kit: opts.kit.clone(),
+		into,
+		files_at,
+		files: materialized.datasets.iter().map(|d| d.files.len()).sum(),
+		bytes: materialized.datasets.iter().map(|d| d.bytes).sum(),
+		datasets: materialized.datasets,
+		verify: verified,
+		import: imported,
+		sample: if opts.sample == 0 {
+			DRILL_SAMPLE
+		} else {
+			opts.sample
+		},
+	})
+}
+
+// ── shared helpers ─────────────────────────────────────────────────────
+
+/// The head each dataset is exported at: the newest, or with `as_of` the
+/// newest at or before that instant.
+pub fn select_heads(
+	pool: &Pool,
+	datasets: &[String],
+	as_of: Option<u64>,
+) -> PoolResult<Vec<SignedHead>> {
+	let available = pool.datasets()?;
+	let wanted: Vec<String> = if datasets.is_empty() {
+		available
+	} else {
+		for dataset in datasets {
+			Heads::check_name(dataset)?;
+			if !available.contains(dataset) {
+				return Err(PoolError::NotFound(format!("dataset '{dataset}'")));
+			}
+		}
+		datasets.to_vec()
+	};
+
+	let mut out = vec![];
+	for dataset in wanted {
+		let heads = pool.heads().all(&dataset)?;
+		let pick = match as_of {
+			None => heads.into_iter().max_by_key(|s| s.head.seq),
+			Some(at) => heads
+				.into_iter()
+				.filter(|s| s.head.secs <= at)
+				.max_by_key(|s| s.head.seq),
+		};
+		match pick {
+			Some(signed) => out.push(signed),
+			None => warn!("No head for '{dataset}' at this point in time; skipping it."),
+		}
+	}
+	out.sort_by(|a, b| a.head.dataset.cmp(&b.head.dataset));
+	Ok(out)
+}
+
+/// `2026-01-01`, `2026-01-01T13:45:00`, RFC 3339, or bare UNIX seconds.
+///
+/// A bare date means **midnight UTC at the start of that day** — "as of the
+/// first" is the state going into the first, not coming out of it.
+pub fn parse_as_of(value: &str) -> PoolResult<u64> {
+	let value = value.trim();
+	if value.len() >= 9 && value.bytes().all(|b| b.is_ascii_digit()) {
+		return value
+			.parse()
+			.map_err(|_| PoolError::Format(format!("Not a timestamp: '{value}'")));
+	}
+	if let Ok(t) = DateTime::parse_from_rfc3339(value) {
+		return Ok(t.timestamp().max(0) as u64);
+	}
+	for format in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+		if let Ok(t) = NaiveDateTime::parse_from_str(value, format) {
+			return Ok(t.and_utc().timestamp().max(0) as u64);
+		}
+	}
+	if let Ok(d) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+		return Ok(
+			d.and_hms_opt(0, 0, 0)
+				.unwrap_or_default()
+				.and_utc()
+				.timestamp()
+				.max(0) as u64,
+		);
+	}
+	Err(PoolError::Format(format!(
+		"Can't read '{value}' as a date. Try 2026-01-01, 2026-01-01T13:45:00 or \
+		 a full RFC 3339 timestamp."
+	)))
+}
+
+/// UTC, seconds, `Z`. Every date a human sees from the pool looks like this.
+pub fn stamp(secs: u64) -> String {
+	DateTime::from_timestamp(secs as i64, 0)
+		.map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+		.unwrap_or_else(|| format!("{secs}s since the epoch"))
+}
+
+pub fn human_bytes(bytes: u64) -> String {
+	const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+	let mut value = bytes as f64;
+	let mut unit = 0;
+	while value >= 1024.0 && unit + 1 < UNITS.len() {
+		value /= 1024.0;
+		unit += 1;
+	}
+	if unit == 0 {
+		format!("{bytes} B")
+	} else {
+		format!("{value:.1} {}", UNITS[unit])
+	}
+}
+
+// ── what a human sees ──────────────────────────────────────────────────
+
+impl fmt::Display for ExportReport {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(f, "{} export \u{2192} {:?}", self.kind, self.out)?;
+		if let Some(secs) = self.as_of_secs {
+			writeln!(f, "  as of  {}", stamp(secs))?;
+		}
+		for entry in &self.datasets {
+			writeln!(
+				f,
+				"  {:<12} head {}, sealed {}, {} {}, {}",
+				entry.dataset,
+				entry.seq,
+				entry.date,
+				entry.blobs,
+				match self.kind {
+					Kind::Sealed => "blob(s)",
+					Kind::Materialized => "file(s)",
+				},
+				human_bytes(entry.bytes)
+			)?;
+		}
+		if self.datasets.is_empty() {
+			writeln!(f, "  (nothing to export)")?;
+		}
+		match self.kind {
+			Kind::Sealed => {
+				writeln!(
+					f,
+					"  wrote {} new blob(s), {}; {} were already there",
+					self.blobs_written,
+					human_bytes(self.bytes_written),
+					self.blobs_present
+				)?;
+				writeln!(
+					f,
+					"  escrow object #0: {}",
+					if self.escrow {
+						"packed"
+					} else {
+						"none in this pool \u{2014} run `escrow seal` (see docs/talebox_recovery.md)"
+					}
+				)?;
+			},
+			Kind::Materialized => {
+				writeln!(
+					f,
+					"  wrote {} file(s), {}, plus {README_FILE}",
+					self.blobs_written,
+					human_bytes(self.bytes_written)
+				)?;
+			},
+		}
+		write!(f, "\n{CONSISTENCY_NOTE}")
+	}
+}
+
+impl fmt::Display for VerifyReport {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(f, "{:?}", self.path)?;
+		writeln!(
+			f,
+			"  format {}, {}, written {}",
+			self.format, self.kind, self.created
+		)?;
+		if let Some(secs) = self.as_of_secs {
+			writeln!(f, "  as of  {}", stamp(secs))?;
+		}
+		writeln!(f, "  node   {}", self.node)?;
+		writeln!(
+			f,
+			"  blobs  {} checked, {}, {} corrupt, {} missing",
+			self.blobs,
+			human_bytes(self.bytes),
+			self.corrupt.len(),
+			self.missing.len()
+		)?;
+		for address in &self.corrupt {
+			writeln!(f, "    corrupt {address}")?;
+		}
+		for address in &self.missing {
+			writeln!(f, "    missing {address}")?;
+		}
+		if !self.extra.is_empty() {
+			writeln!(
+				f,
+				"  extra  {} blob(s) on disk the index doesn't list",
+				self.extra.len()
+			)?;
+		}
+		for stray in &self.strays {
+			writeln!(f, "  stray  '{stray}' in blobs/ is not an address")?;
+		}
+		writeln!(f, "  heads  {}", self.heads.len())?;
+		for head in &self.heads {
+			writeln!(
+				f,
+				"    {:<12} seq {:<4} {}  {}",
+				head.dataset,
+				head.seq,
+				head.date,
+				match &head.problem {
+					None => "signature ok".to_string(),
+					Some(problem) => format!("PROBLEM: {problem}"),
+				}
+			)?;
+		}
+		for problem in &self.index_mismatch {
+			writeln!(f, "    PROBLEM: {problem}")?;
+		}
+		match &self.escrow {
+			Some(escrow) => {
+				writeln!(
+					f,
+					"  escrow object #0, sealed {}, {}",
+					escrow.created, escrow.kdf
+				)?;
+				writeln!(f, "         holds {}", escrow.names.join(", "))?;
+			},
+			None => writeln!(f, "  escrow no {ESCROW_FILE} here")?,
+		}
+		writeln!(
+			f,
+			"\n{}",
+			if self.ok {
+				"VERIFIED \u{2014} no keys were needed to say so."
+			} else {
+				"FAILED \u{2014} see the problems named above."
+			}
+		)?;
+		writeln!(
+			f,
+			"\nWhat that proves: every blob re-hashes to its address, the index\n\
+			 matches what is on disk, and one key signed every head in here.\n\
+			 What it does not prove: that the key is yours. The archive carries\n\
+			 the public key it was written with \u{2014} that is what makes this check\n\
+			 work with no keys, and it is not a trust root. Compare the node\n\
+			 above against the one in your recovery kit."
+		)?;
+		write!(f, "\n{CONSISTENCY_NOTE}")
+	}
+}
+
+impl fmt::Display for ImportReport {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(f, "imported {:?}", self.kit)?;
+		writeln!(
+			f,
+			"  blobs  {} landed ({}), {} already held",
+			self.blobs_added,
+			human_bytes(self.bytes_added),
+			self.blobs_present
+		)?;
+		writeln!(
+			f,
+			"  heads  {} accepted, {} already held, {} refused",
+			self.heads_accepted.len(),
+			self.heads_present,
+			self.heads_refused.len()
+		)?;
+		for head in &self.heads_accepted {
+			writeln!(
+				f,
+				"    + {:<12} seq {:<4} {}",
+				head.dataset, head.seq, head.date
+			)?;
+		}
+		for head in &self.heads_refused {
+			writeln!(
+				f,
+				"    - {:<12} seq {:<4} {}",
+				head.dataset, head.seq, head.reason
+			)?;
+		}
+		write!(f, "\n{CONSISTENCY_NOTE}")
+	}
+}
+
+impl fmt::Display for DrillReport {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(f, "drill of {:?}", self.kit)?;
+		writeln!(
+			f,
+			"  verify   ok \u{2014} {} blob(s), {}, {} head(s), node {}",
+			self.verify.blobs,
+			human_bytes(self.verify.bytes),
+			self.verify.heads.len(),
+			self.verify.node
+		)?;
+		writeln!(
+			f,
+			"  import   {} blob(s) landed, {} head(s) accepted",
+			self.import.blobs_added,
+			self.import.heads_accepted.len()
+		)?;
+		writeln!(f, "  restored into {:?}\n", self.files_at)?;
+		writeln!(f, "This is what you would get back:\n")?;
+		for entry in &self.datasets {
+			writeln!(
+				f,
+				"  {:<12} head {}, sealed {}",
+				entry.dataset, entry.seq, entry.date
+			)?;
+			writeln!(
+				f,
+				"  {:<12} {} file(s), {}",
+				"",
+				entry.files.len(),
+				human_bytes(entry.bytes)
+			)?;
+			for name in entry.files.iter().take(self.sample) {
+				writeln!(f, "  {:<12}   {name}", "")?;
+			}
+			if entry.files.len() > self.sample {
+				writeln!(
+					f,
+					"  {:<12}   \u{2026} and {} more",
+					"",
+					entry.files.len() - self.sample
+				)?;
+			}
+		}
+		writeln!(
+			f,
+			"\n  total    {} file(s), {}",
+			self.files,
+			human_bytes(self.bytes)
+		)?;
+		writeln!(
+			f,
+			"\n  The rehearsal is a full plaintext copy of the estate. When you\n  \
+			 are done recognizing it, delete {:?}.",
+			self.into
+		)?;
+		writeln!(
+			f,
+			"\nA passing drill is this list looking like your life. Open two or\n\
+			 three of those files. If you recognize them, the kit works; if the\n\
+			 list is short or the names are strange, it does not, and today is a\n\
+			 much better day to find that out."
+		)?;
+		writeln!(
+			f,
+			"\nNothing was deleted \u{2014} the rehearsal is still at {:?}.\nRemove it when you're done looking.",
+			self.into
+		)?;
+		write!(f, "\n{CONSISTENCY_NOTE}")
+	}
+}

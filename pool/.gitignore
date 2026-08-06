@@ -1,0 +1,6 @@
+# POOL_FOLDER defaults to `pool`, which is this crate's own folder — a
+# process started without it set writes blobs right here. Point it at
+# `.tmp/pool` (dev) or a real folder (prod) in `config/*.toml`; this just
+# keeps an accidental run out of `git status`.
+blobs/
+heads/

@@ -7,15 +7,18 @@ use axum::{
 	Extension,
 };
 use common::{
-	socket::{handle_socket, MessageType, ResourceSender, SocketMessage, SocketOpts},
+	socket::{handle_socket, MessageType, ResourceSender, SocketMessage},
 	utils::LockedAtomic,
 };
 use log::info;
 use tokio::sync::watch;
 
-use crate::store::{
-	defs::{ItemId, Product},
-	Store,
+use crate::{
+	serve::socket_opts,
+	store::{
+		defs::{ItemId, Product},
+		Store,
+	},
 };
 
 pub async fn websocket_handler(
@@ -34,7 +37,7 @@ pub async fn websocket_handler(
 			address,
 			tx_resource,
 			rx_shutdown,
-			SocketOpts::default(),
+			socket_opts(),
 			move |m, _ctx| dispatch(m, &db),
 		)
 	})

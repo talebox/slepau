@@ -1,53 +1,186 @@
-use std::{fs, path::PathBuf};
+use std::{
+	fs,
+	path::{Path, PathBuf},
+	sync::OnceLock,
+};
 
 /// Common data management functionality for the Slepau, initialization, backups etc...
-use log::{error, info, trace};
+use log::{error, info};
+use pool::{head::SignedHead, Pool, PoolError};
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::utils::{LockedAtomic, DB_BACKUP_FOLDER, DB_INIT, DB_PATH};
+use crate::{
+	conf::Conf,
+	utils::{LockedAtomic, POOL_FOLDER},
+};
 
 pub mod backup;
 pub mod magic_bean;
 
-pub async fn init<T: DeserializeOwned + Default>() -> T {
-	fn failover<T: Default>(path: &str) -> T {
-		info!("Reading {} failed, initializing empty DB", path);
-		T::default()
-	}
-
-	// If db_init present, then attempt to connect to it's URL and initialize from it
-	match DB_INIT.as_ref() {
-		Some(db_init) => {
-			trace!("Fetching {}", db_init);
-			failover(db_init)
-			// match reqwest::get(format!("{db_init}/api/mirror/{}", magic_bean::MAGIC_BEAN)).await {
-			// 	Ok(v) => {
-			// 		if v.status() != StatusCode::OK {
-			// 			return failover(db_init);
-			// 		}
-			// 		serde_json::from_slice::<T>(&v.bytes().await.unwrap()).unwrap()
-			// 	}
-			// 	_ => failover(db_init),
-			// }
-		},
-		None => {
-			let db_path = DB_PATH.clone();
-			match fs::read_to_string(&db_path) {
-				Ok(db_json) => match serde_json::from_str::<T>(db_json.as_str()) {
-					Ok(db_in) => {
-						info!("Read {}", &db_path);
-
-						db_in
-					},
-					Err(err) => {
-						error!("Failed parsing {db_path}: {err}. Trying the newest backup.");
-						newest_backup().unwrap_or_else(|| failover(&db_path))
-					},
+/// This node's pool, opened once per process.
+///
+/// `None` — loudly — when it can't be opened: a node that can't seal
+/// still has to serve. Both [`init`] (recovery) and
+/// [`backup::backup_service`] (sealing) come through here, so the family
+/// and node keys are minted exactly once and both see the same folder.
+///
+/// One per *process*, which under the `talebox` bin means one for every
+/// service it carries — the collapse M3 asks for. Datasets keep them
+/// apart ([`Conf::pool_dataset`]); blobs are content-addressed, so two
+/// services sealing at once share work instead of colliding.
+pub fn pool() -> Option<&'static Pool> {
+	static POOL: OnceLock<Option<Pool>> = OnceLock::new();
+	POOL
+		.get_or_init(|| {
+			let root = POOL_FOLDER.as_str();
+			match Pool::open_at(
+				root,
+				Path::new(pool::K_FAMILY.as_str()),
+				Path::new(pool::K_NODE.as_str()),
+			) {
+				Ok(v) => {
+					info!("Pool '{root}' open.");
+					Some(v)
 				},
-				_ => failover(&db_path),
+				Err(err) => {
+					error!(
+						"Couldn't open the pool at '{root}': {err}. \
+						This node will serve, but it will not seal."
+					);
+					None
+				},
 			}
+		})
+		.as_ref()
+}
+
+/// This service's DB, off the [`init_at`] ladder and nothing else.
+///
+/// There used to be a short-circuit here: `DB_INIT`, an unprefixed URL
+/// that skipped the ladder entirely. It is gone, and its absence is the
+/// point, so it is written down rather than quietly dropped:
+///
+/// - It was the last **one-binary hazard**. Every other per-service name
+///   moved onto [`Conf`] (`{SERVICE}_{NAME}`, then `{NAME}`) precisely so
+///   one env can carry five services; `DB_INIT` had no prefix, so one URL
+///   in one env would have answered for auth's, chunk's and media's DBs
+///   at once.
+/// - Its body had been commented out for a long time, so what it actually
+///   did was `T::default()` — boot **empty**, past the DB file, past the
+///   pool head, past the backups. Under M1's pool that is not a no-op: the
+///   empty DB is sealed over that head within the hour. It is the exact
+///   failure [`refuse_the_future`] exists to refuse.
+/// - The mechanism it fronted — `GET /api/mirror/{MAGIC_BEAN}`
+///   ([`magic_bean::mirror_bean`]) — is mounted by no service, so
+///   uncommenting could never have worked either.
+///
+/// Cloning a node from another node is the pool's job now: `export` /
+/// `import`, or recovery from a head (`docs/talebox_family.md`,
+/// workstreams B and C). If a URL-seeded boot is ever wanted again it is
+/// `Conf::var(service, "DB_INIT")` and a real endpoint, decided then.
+pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
+	init_at(
+		&conf.db_path,
+		pool(),
+		&conf.pool_dataset,
+		&conf.db_backup_folder,
+	)
+}
+
+/// [`init`]'s recovery ladder with its paths spelled out, so the order is
+/// testable without a process-wide environment.
+///
+/// 1. **The DB file.** Normally authoritative: it is what the last save
+///    wrote, and it is never older than the newest snapshot.
+/// 1. **The pool head.** The recovery path — taken when the file is
+///    missing or unreadable — at the highest sequence the node key
+///    verifies. M1's acceptance is this line: delete the DB and the
+///    legacy backups, and the node comes back from its own pool.
+/// 1. **The legacy plaintext backups.** Kept readable, so the pool is an
+///    addition and never a one-way door.
+///
+/// # Panics
+///
+/// On [`PoolError::FromTheFuture`]. Old code never loads a snapshot from
+/// the future, and it must not quietly boot empty over one either: an
+/// empty DB here would be saved back over that head within the hour.
+fn init_at<T: DeserializeOwned + Default>(
+	db_path: &str,
+	pool: Option<&Pool>,
+	dataset: &str,
+	backups: &str,
+) -> T {
+	if let Some(db) = read_db(db_path) {
+		info!("Read {db_path}");
+		return db;
+	}
+	if let Some(db) = pool.and_then(|pool| pool_head(pool, dataset)) {
+		return db;
+	}
+	if let Some(db) = newest_backup(backups) {
+		return db;
+	}
+	info!("Reading {db_path} failed, initializing empty DB");
+	T::default()
+}
+
+/// The DB file, or `None` when it isn't there or doesn't parse.
+fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
+	let text = fs::read_to_string(db_path).ok()?;
+	match serde_json::from_str(&text) {
+		Ok(v) => Some(v),
+		Err(err) => {
+			error!("Failed parsing {db_path}: {err}. Trying the pool head.");
+			None
 		},
 	}
+}
+
+/// The dataset's highest verified head, unsealed and parsed.
+fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
+	let head: SignedHead = match pool.latest_head(dataset) {
+		Ok(Some(v)) => v,
+		Ok(None) => {
+			info!("No pool head for '{dataset}' to recover from.");
+			return None;
+		},
+		Err(err) => {
+			error!("Couldn't read '{dataset}''s heads: {err}");
+			return None;
+		},
+	};
+	let plain = match pool.restore_head(&head) {
+		Ok(v) => v,
+		Err(err @ PoolError::FromTheFuture { .. }) => refuse_the_future(dataset, &err),
+		Err(err) => {
+			error!("Couldn't restore '{dataset}' seq {}: {err}", head.head.seq);
+			return None;
+		},
+	};
+	match serde_json::from_slice(&plain) {
+		Ok(v) => {
+			info!(
+				"Recovered '{dataset}' from the pool head at seq {}.",
+				head.head.seq
+			);
+			Some(v)
+		},
+		Err(err) => {
+			error!("The pool head for '{dataset}' doesn't parse: {err}");
+			None
+		},
+	}
+}
+
+/// Refusing to boot is the whole point, so it says why in one breath.
+fn refuse_the_future(dataset: &str, err: &PoolError) -> ! {
+	let message = format!(
+		"Pool dataset '{dataset}' was sealed by a newer build ({err}). \
+		Refusing to boot: starting empty here would overwrite that snapshot \
+		within the hour. Upgrade this node, or point it at another pool."
+	);
+	error!("{message}");
+	panic!("{message}");
 }
 
 /**
@@ -55,7 +188,18 @@ pub async fn init<T: DeserializeOwned + Default>() -> T {
  *
  * Only allow clearing poison if we're shutting down, otherwise leave it false.
  **/
-pub fn save_db<T: Serialize>(db: &LockedAtomic<T>, clear_poison: bool) {
+pub fn save_db<T: Serialize>(conf: &Conf, db: &LockedAtomic<T>, clear_poison: bool) {
+	save_db_quiet(conf, db, clear_poison);
+	conf.notify_saved();
+}
+
+/// [`save_db`] without waking the seal loop — what the seal loop itself
+/// uses, so its own save can't schedule another seal forever.
+pub(crate) fn save_db_quiet<T: Serialize>(
+	conf: &Conf,
+	db: &LockedAtomic<T>,
+	clear_poison: bool,
+) {
 	if db.is_poisoned() {
 		if clear_poison {
 			error!(
@@ -76,7 +220,7 @@ pub fn save_db<T: Serialize>(db: &LockedAtomic<T>, clear_poison: bool) {
 	#[cfg(not(debug_assertions))]
 	let data = serde_json::to_string(&*db.read().unwrap()).unwrap();
 
-	let db_path = DB_PATH.clone();
+	let db_path = conf.db_path.clone();
 	// Write to a temp file first, then rename atomically so a crash
 	// mid-write can't leave a truncated DB behind
 	let tmp_path = format!("{db_path}.tmp");
@@ -88,9 +232,9 @@ pub fn save_db<T: Serialize>(db: &LockedAtomic<T>, clear_poison: bool) {
 	};
 }
 
-/// Try loading the DB from the newest valid backup in DB_BACKUP_FOLDER
-fn newest_backup<T: DeserializeOwned>() -> Option<T> {
-	let mut backups = fs::read_dir(DB_BACKUP_FOLDER.as_str())
+/// Try loading the DB from the newest valid backup in `folder`
+fn newest_backup<T: DeserializeOwned>(folder: &str) -> Option<T> {
+	let mut backups = fs::read_dir(folder)
 		.ok()?
 		.filter_map(|e| e.ok())
 		.filter_map(|e| {
@@ -111,4 +255,193 @@ fn newest_backup<T: DeserializeOwned>() -> Option<T> {
 		}
 	}
 	None
+}
+
+#[cfg(test)]
+mod tests {
+	use pool::{
+		head::{Head, Manifest, NodeKey, HEAD_FORMAT, MANIFEST_FORMAT},
+		Budget,
+	};
+	use serde_json::{json, Value};
+
+	use super::*;
+	use crate::test_env::TmpDir;
+
+	/// A directory of our own, emptied first so a panicking run doesn't
+	/// poison the next one, and taken away again when the test passes.
+	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("common_init", test) }
+
+	/// The one directory a guard can't take away: the test below is
+	/// `#[should_panic]`, so its thread is *always* panicking by the time a
+	/// [`TmpDir`] would drop, and keeping every run's folder is the one
+	/// thing that rule must not do here.
+	///
+	/// So it sits at a *fixed* path in the repo's `.tmp/` (the documented
+	/// scratch area, gitignored) instead: one folder reused by every run, on
+	/// disk rather than in tmpfs, emptied at the start of the run that uses
+	/// it — so the last run's files are still there to be looked at.
+	fn fixed_dir(name: &str) -> PathBuf {
+		let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp")).join(name);
+		fs::remove_dir_all(&dir).ok();
+		fs::create_dir_all(&dir).unwrap();
+		dir
+	}
+
+	/// A pool with its own keys, so tests never touch `keys/`.
+	fn tmp_pool(dir: &Path) -> Pool {
+		Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k")).unwrap()
+	}
+
+	fn db(name: &str) -> Value { json!({ "notes": [name] }) }
+
+	#[test]
+	fn the_db_file_stays_authoritative() {
+		let dir = tmp_dir("authoritative");
+		let db_path = dir.join("chunk.db.json");
+		fs::write(&db_path, db("file").to_string()).unwrap();
+		let pool = tmp_pool(&dir);
+		pool
+			.snapshot(
+				"chunk",
+				db("head").to_string().as_bytes(),
+				&Budget::default(),
+			)
+			.unwrap();
+
+		let got: Value = init_at(
+			db_path.to_str().unwrap(),
+			Some(&pool),
+			"chunk",
+			dir.join("back").to_str().unwrap(),
+		);
+		assert_eq!(got, db("file"), "the file is newer than any snapshot");
+	}
+
+	#[test]
+	fn the_pool_head_recovers_a_deleted_db() {
+		let dir = tmp_dir("recover");
+		let pool = tmp_pool(&dir);
+		// Three snapshots: recovery takes the highest verified sequence,
+		// not the first head it happens to read
+		for i in 1..=3 {
+			pool
+				.snapshot(
+					"chunk",
+					db(&format!("seq {i}")).to_string().as_bytes(),
+					&Budget::default(),
+				)
+				.unwrap();
+		}
+		assert_eq!(pool.high_water("chunk").unwrap().seq, 3);
+
+		// The DB and the legacy backups are gone; nothing is left but the pool
+		let got: Value = init_at(
+			dir.join("chunk.db.json").to_str().unwrap(),
+			Some(&pool),
+			"chunk",
+			dir.join("back").to_str().unwrap(),
+		);
+		assert_eq!(got, db("seq 3"));
+	}
+
+	#[test]
+	fn a_corrupt_db_file_falls_through_to_the_pool() {
+		let dir = tmp_dir("corrupt");
+		let db_path = dir.join("chunk.db.json");
+		fs::write(&db_path, "{ this isn't json").unwrap();
+		let pool = tmp_pool(&dir);
+		pool
+			.snapshot(
+				"chunk",
+				db("head").to_string().as_bytes(),
+				&Budget::default(),
+			)
+			.unwrap();
+
+		let got: Value = init_at(
+			db_path.to_str().unwrap(),
+			Some(&pool),
+			"chunk",
+			dir.join("back").to_str().unwrap(),
+		);
+		assert_eq!(got, db("head"));
+	}
+
+	#[test]
+	fn legacy_backups_stay_readable() {
+		let dir = tmp_dir("legacy");
+		let backups = dir.join("back");
+		fs::create_dir_all(&backups).unwrap();
+		fs::write(backups.join("10.json"), db("old").to_string()).unwrap();
+		fs::write(backups.join("11.json"), db("new").to_string()).unwrap();
+		// A pool that has never sealed this dataset: migration is additive
+		let pool = tmp_pool(&dir);
+
+		let got: Value = init_at(
+			dir.join("chunk.db.json").to_str().unwrap(),
+			Some(&pool),
+			"chunk",
+			backups.to_str().unwrap(),
+		);
+		assert_eq!(got, db("new"), "the newest backup wins");
+	}
+
+	#[test]
+	fn nothing_anywhere_is_an_empty_db() {
+		let dir = tmp_dir("empty");
+		let got: Value = init_at(
+			dir.join("chunk.db.json").to_str().unwrap(),
+			Some(&tmp_pool(&dir)),
+			"chunk",
+			dir.join("back").to_str().unwrap(),
+		);
+		assert_eq!(got, Value::Null, "serde_json's Default");
+	}
+
+	#[test]
+	#[should_panic(expected = "sealed by a newer build")]
+	fn a_snapshot_from_the_future_refuses_to_boot() {
+		let dir = fixed_dir("test_common_future");
+		let pool = tmp_pool(&dir);
+		// A head this build's node key signs happily, pointing at a
+		// manifest from a format it has never heard of
+		let node = NodeKey::load_or_mint(&dir.join("node.k")).unwrap();
+		let manifest = pool
+			.put_sealed(
+				&serde_json::to_vec(&Manifest {
+					format: MANIFEST_FORMAT + 1,
+					chunker: 1,
+					len: 0,
+					chunks: vec![],
+				})
+				.unwrap(),
+			)
+			.unwrap();
+		pool
+			.heads()
+			.accept(&node.sign(Head {
+				format: HEAD_FORMAT,
+				dataset: "chunk".into(),
+				manifest,
+				seq: 1,
+				secs: pool::now_secs(),
+				epoch: 0,
+			}))
+			.unwrap();
+
+		// A legacy backup sitting right there must not tempt it into
+		// booting: a snapshot it can't read is a reason to stop, not to
+		// quietly pick something older and start overwriting.
+		let backups = dir.join("back");
+		fs::create_dir_all(&backups).unwrap();
+		fs::write(backups.join("10.json"), db("old").to_string()).unwrap();
+
+		let _: Value = init_at(
+			dir.join("chunk.db.json").to_str().unwrap(),
+			Some(&pool),
+			"chunk",
+			backups.to_str().unwrap(),
+		);
+	}
 }

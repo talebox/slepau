@@ -1,0 +1,32 @@
+# The one binary, in production. See config/talebox/dev.toml for why
+# every name carries a service prefix; the resolution rule is
+# {SERVICE}_{NAME} then {NAME} (common::conf).
+#
+# Ports unchanged from the per-service deployment, because nginx is
+# unchanged. Paths are the ones container/env.config and the standalone
+# layout already use, moved under one node/ folder.
+
+AUTH_SOCKET="0.0.0.0:4001"
+AUTH_DB_PATH="node/auth.db.json"
+AUTH_CACHE_PATH="node/auth.cache.json"
+AUTH_DB_BACKUP_FOLDER="node/auth_back"
+
+CHUNK_SOCKET="0.0.0.0:4002"
+CHUNK_DB_PATH="node/chunk.db.json"
+CHUNK_CACHE_PATH="node/chunk.cache.json"
+CHUNK_DB_BACKUP_FOLDER="node/chunk_back"
+
+MEDIA_SOCKET="0.0.0.0:4003"
+MEDIA_DB_PATH="node/media.db.json"
+MEDIA_CACHE_PATH="node/media.cache.json"
+MEDIA_DB_BACKUP_FOLDER="node/media_back"
+MEDIA_MEDIA_FOLDER="node/media"
+MEDIA_CACHE_FOLDER="node/media_cache"
+
+VREJI_SOCKET="0.0.0.0:4004"
+
+# One pool, one activity log, one box.
+POOL_FOLDER="node/pool"
+DB_PATH_LOG="node/vreji_db"
+
+TALEBOX_WEB_SOCKET="0.0.0.0:4000"

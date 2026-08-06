@@ -1,6 +1,8 @@
 <script>
 	import Confirm from "@comps/Confirm.svelte";
+	import PassedSince from "@comps/PassedSince.svelte";
 	import { debounce } from "@utils/timeout";
+	import { second_to_pretty } from "@utils/utils";
 	import CodeList from "../../common/comps/CodeList.svelte";
 	import { actions } from "./store";
 	import { notifications } from "/common/stores/notifications";
@@ -53,6 +55,13 @@
 		}
 		show_delete = false;
 		selected = undefined;
+	}
+	function revoke(username) {
+		actions
+			.revoke_admin(username)
+			.then(refresh)
+			.then(() => notifications.add(`${username}'s tokens refused.`))
+			.catch(notifications.addError);
 	}
 	function on_save(user) {
 		actions
@@ -129,16 +138,49 @@
 						</p>
 
 						<p>
-							Note that an <b>active token can't be revoked</b>.
-						</p>
-						<p>
-							For increased security, admins have a <code>1hr</code> token
-							<b>max age</b>.
+							Disabling stops <b>new</b> logins. Tokens already handed out keep
+							working until they expire, unless you revoke them below.
 						</p>
 						<button
 							style:color={admin.active ? "#f00" : "#0f0"}
 							on:click={() => (admin.active = !admin.active)}
 							>{admin.active ? "Disable" : "Enable"}</button
+						>
+					</details>
+
+					<details>
+						<summary
+							>Sessions: <code>{admin.sessions?.length ?? 0}</code></summary
+						>
+						<p>
+							Tokens auth handed out that <b>would still verify</b>. Not a
+							device list: a browser that threw its cookie away still shows
+							here until the token expires. Admin tokens last
+							<code>1 day</code>.
+						</p>
+						{#each admin.sessions || [] as session}
+							<div style="display:flex;gap:1em;align-items:center">
+								<code>{session.ip}</code>
+								<span style="font-size:.9em">
+									signed in <PassedSince epoch_seconds={session.at} /> ago,
+									expires in
+									{second_to_pretty(
+										Math.max(session.exp - Date.now() / 1000, 0),
+									)}
+								</span>
+							</div>
+						{:else}
+							<div>No outstanding tokens.</div>
+						{/each}
+						<p>
+							Revoking marks <b>now</b> as the watermark for the name
+							<code>{admin.user}</code>: every token issued up to this second
+							is refused the next time it's presented, at <b>every</b> slepau.
+							Because a token only carries the name, this also covers that
+							name as a member of any site.
+						</p>
+						<button class="bad" on:click={() => revoke(admin.user)}
+							>Revoke sessions</button
 						>
 					</details>
 

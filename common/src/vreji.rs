@@ -102,6 +102,15 @@ async fn writer_task(mut rx: UnboundedReceiver<LogJob>) {
 }
 
 fn write_batch(jobs: impl Iterator<Item = LogJob>) {
+	// `DB_PATH_LOG` is required config and `common::sonnerie`'s static
+	// panics without it. Logging must never be the thing that kills a
+	// process, and the sharpest case is `talebox`'s crash-loop rollback:
+	// it writes its record before any service has read any config, and a
+	// panic there would strand a node between two binaries.
+	if std::env::var_os("DB_PATH_LOG").is_none() {
+		error!("DB_PATH_LOG isn't set; dropping log record(s).");
+		return;
+	}
 	let mut t = match CreateTx::new(DB_PATH_LOG.as_path()) {
 		Ok(t) => t,
 		Err(err) => {
@@ -123,25 +132,32 @@ fn write_batch(jobs: impl Iterator<Item = LogJob>) {
 	}
 }
 
+/// One record, stamped now, ready for whichever path writes it.
+fn job(name: &str, values: impl RecordBuilder + Send + 'static) -> LogJob {
+	let name = name.to_owned();
+	let time = Utc::now().naive_utc();
+	let write_name = name.clone();
+	(
+		name,
+		Box::new(move |t: &mut CreateTx| t.add_record(&write_name, time, values)),
+	)
+}
+
 /// Writes a single record, best-effort.
 ///
 /// Logging must never crash business logic, so failures
 /// (full disk, corrupt db, ...) are logged, not propagated.
 fn log(name: &str, values: impl RecordBuilder + Send + 'static) {
-	let name = name.to_owned();
-	let time = Utc::now().naive_utc();
-	let write_name = name.clone();
-	let write: LogWrite = Box::new(move |t| t.add_record(&write_name, time, values));
-
+	let job = job(name, values);
 	match writer() {
 		Some(w) => {
-			if let Err(returned) = w.send((name, write)) {
+			if let Err(returned) = w.send(job) {
 				// Writer task is gone, fall back to a blocking write
 				write_batch(std::iter::once(returned.0));
 			}
 		},
 		// No runtime: blocking write
-		None => write_batch(std::iter::once((name, write))),
+		None => write_batch(std::iter::once(job)),
 	}
 }
 
@@ -159,24 +175,66 @@ pub fn log_ip_user_id_bytes(name: &str, ip: IpAddr, user: &str, id: u64, size: u
 	);
 }
 
+/// A record the node writes about itself — no ip, no user, five u64
+/// columns whose meaning is the record's name. What the pool loop and the
+/// release lane log:
+///
+/// | key | columns |
+/// |---|---|
+/// | `pool_seal` | seq, chunks, new chunks, sealed bytes, seconds |
+/// | `pool_shortfall` | seq, copies wanted, copies had, copies, households |
+/// | `pool_scrub` | blobs checked, bytes, corrupt, seconds, — |
+/// | `pool_gc` | heads kept, heads dropped, marked, swept, bytes freed |
+/// | `release_update` | version from, version to, when, —, — |
+/// | `release_rollback` | version from, version to, failed starts, grace window, when |
+///
+/// A column is a `u64`, so the two `release_` rows carry versions encoded
+/// by `pool::release::version_number` — `major`·10⁶ + `minor`·10³ +
+/// `patch`, so `0.4.2` is `4002` — and `0` for "there wasn't one".
+/// `Promotion::vreji` and `Rollback::vreji` build the arrays; the
+/// `talebox` bin writes them with [`log_node_now`] (`src/{update,main}.rs`),
+/// because both happen immediately before an `exec`.
+///
+/// Deliberately not the ip-log schema: [`RecordValues::parse`] skips
+/// these instead of reading a sequence number as an IPv4 address.
+pub fn log_node(name: &str, values: [u64; 5]) { log(name, node_record(values)); }
+
+/// [`log_node`], committed before this call returns.
+///
+/// The queued path is right for everything a *running* node logs: it keeps
+/// handlers off the disk and batches a burst into one transaction. It is
+/// wrong for the last record a process ever writes, because the two
+/// callers of this are on either side of an `exec` — and an `exec` does
+/// not unwind, run destructors, or flush anything, so the writer task and
+/// its half-built transaction simply cease to exist.
+///
+/// `release_update` and `release_rollback` are exactly that record: the
+/// node's account of why it is now running different software. Both are
+/// once-in-a-release events, so the blocking write costs nothing and the
+/// account survives.
+pub fn log_node_now(name: &str, values: [u64; 5]) {
+	write_batch(std::iter::once(job(name, node_record(values))));
+}
+
+fn node_record(values: [u64; 5]) -> impl RecordBuilder + Send + 'static {
+	record(values[0])
+		.add(values[1])
+		.add(values[2])
+		.add(values[3])
+		.add(values[4])
+}
+
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::{AtomicU64, Ordering};
-
 	use sonnerie::DatabaseReader;
 
 	use super::*;
+	use crate::test_env::TmpDir;
 
-	static TEST_DB_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-	/// A fresh sonnerie DB in a unique temp dir.
-	fn test_db() -> std::path::PathBuf {
-		let dir = std::env::temp_dir().join(format!(
-			"vreji-test-{}-{}",
-			std::process::id(),
-			TEST_DB_COUNTER.fetch_add(1, Ordering::Relaxed)
-		));
-		std::fs::create_dir_all(&dir).unwrap();
+	/// A fresh sonnerie DB in a temp dir of its own, taken away again when
+	/// the test passes.
+	fn test_db(test: &str) -> TmpDir {
+		let dir = TmpDir::new("vreji-test", test);
 		// sonnerie expects an (empty) main db file to exist
 		std::fs::write(dir.join("main"), "").unwrap();
 		dir
@@ -198,7 +256,7 @@ mod tests {
 
 	#[test]
 	fn parse_ip_only() {
-		let dir = test_db();
+		let dir = test_db("ip_only");
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record(
 			"a_log",
@@ -219,7 +277,7 @@ mod tests {
 
 	#[test]
 	fn parse_full_record() {
-		let dir = test_db();
+		let dir = test_db("full_record");
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record(
 			"b_log",
@@ -239,7 +297,7 @@ mod tests {
 
 	#[test]
 	fn parse_skips_foreign_schemas() {
-		let dir = test_db();
+		let dir = test_db("foreign_schemas");
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record("c_sensor", time(3000), record(21.5_f32))
 			.unwrap();

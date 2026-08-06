@@ -1,11 +1,18 @@
 <script>
+	import { navigate } from "@deps/routing";
 	import Confirm from "@comps/Confirm.svelte";
+	import Modal from "@comps/Modal.svelte";
+	import PassedSince from "@comps/PassedSince.svelte";
 	import { debounce } from "@utils/timeout";
+	import { second_to_pretty } from "@utils/utils";
 	import { actions } from "./store";
 	import { notifications } from "/common/stores/notifications";
 	import Loading from "@comps/Loading.svelte";
+	import InviteLink from "./InviteLink.svelte";
 
 	export let site_id;
+	/** A reset link we just minted, secret and all. */
+	let reset_link;
 	let filter;
 	let items, total;
 	let selected;
@@ -100,6 +107,22 @@
 		selected = [username, ""];
 		show_reset_pass = true;
 	}
+	/// The help desk that never learns the password: a one-use link the
+	/// member opens to pick their own.
+	function reset_link_for(username) {
+		actions
+			.new_invite(site_id, { user: username, kind: "reset" })
+			.then((v) => v.json())
+			.then((v) => (reset_link = v))
+			.catch(notifications.addError);
+	}
+	function revoke(username) {
+		actions
+			.revoke_user(site_id, username)
+			.then(() => refresh())
+			.then(() => notifications.add(`${username}'s tokens refused.`))
+			.catch(notifications.addError);
+	}
 
 	let fetching_more;
 	function on_scroll() {
@@ -118,7 +141,25 @@
 
 <svelte:window on:scroll={on_scroll} />
 
-<h1>Users of <code>{site_id}</code></h1>
+<h1>
+	Users of <code>{site_id}</code>
+	<button
+		class="icon"
+		title="Invite links"
+		style="float:right;width:1.6em;height:1.6em;padding:.2em"
+		on:click={() =>
+			navigate(`${globalThis.PREFIX}/app/sites/${site_id}/invites`)}
+	>
+		<svg fill="currentColor" viewBox="0 0 16 16">
+			<path
+				d="M4.715 6.542 3.343 7.914a3 3 0 1 0 4.243 4.243l1.828-1.829A3 3 0 0 0 8.586 5.5L8 6.086a1.002 1.002 0 0 0-.154.199 2 2 0 0 1 .861 3.337L6.88 11.45a2 2 0 1 1-2.83-2.83l.793-.792a4.018 4.018 0 0 1-.128-1.287z"
+			/>
+			<path
+				d="M6.586 4.672A3 3 0 0 0 7.414 9.5l.775-.776a2 2 0 0 1-.896-3.346L9.12 3.55a2 2 0 1 1 2.83 2.83l-.793.792c.112.42.155.855.128 1.287l1.372-1.372a3 3 0 1 0-4.243-4.243L6.586 4.672z"
+			/>
+		</svg>
+	</button>
+</h1>
 <div class="container">
 	<div style="display:flex;align-items:center;" class="fw">
 		<input
@@ -188,18 +229,66 @@
 							This user <b>{user.active ? "can" : "can't"}</b> perform
 							new logins.
 						</p>
-
 						<p>
-							Note that an <b>active token can't be revoked</b>.
-						</p>
-						<p>
-							Consider lowering <code>max_age</code> on site settings
-							if you're worried about this.
+							Disabling stops <b>new</b> logins. Tokens already handed
+							out keep working until they expire, unless you revoke
+							them below.
 						</p>
 						<button
 							style:color={user.active ? "#f00" : "#0f0"}
 							on:click={() => (user.active = !user.active)}
 							>{user.active ? "Disable" : "Enable"}</button
+						>
+					</details>
+
+					<details>
+						<summary>
+							Sessions: <code>{user.sessions?.length ?? 0}</code>
+						</summary>
+						<p>
+							Tokens auth handed out that <b>would still verify</b>.
+							Not a device list: a token is a signed string, so a
+							browser that threw its cookie away still shows here
+							until the token expires on its own.
+						</p>
+						{#each user.sessions || [] as session}
+							<div class="session">
+								<code>{session.ip}</code>
+								<span>
+									signed in <PassedSince
+										epoch_seconds={session.at}
+									/> ago, expires in
+									{second_to_pretty(
+										Math.max(
+											session.exp - Date.now() / 1000,
+											0,
+										),
+									)}
+								</span>
+							</div>
+						{:else}
+							<div>No outstanding tokens.</div>
+						{/each}
+
+						<p>
+							Revoking marks <b>now</b> as the watermark for the name
+							<code>{user.user}</code>: every token issued up to this
+							second is refused the next time it's presented, at
+							<b>every</b> slepau, not just this one. Because a token
+							only carries the name, this also covers that name on
+							other sites and on the admin door. Nothing is pushed to
+							the browser — it keeps a cookie that has stopped
+							working, and the member signs in again.
+						</p>
+						{#if user.revoked_at}
+							<p>
+								Last revoked <PassedSince
+									epoch_seconds={user.revoked_at}
+								/> ago.
+							</p>
+						{/if}
+						<button class="bad" on:click={() => revoke(user.user)}
+							>Revoke sessions</button
 						>
 					</details>
 
@@ -277,9 +366,16 @@
 
 					<div style="margin:auto;width:max-content">
 						<button
+							class="good"
+							title="One-use link, they pick the password"
+							on:click={() => reset_link_for(user.user)}
+							>Reset link 🔗</button
+						>
+						<button
 							class="bad"
+							title="You type it, so you know it"
 							on:click={() => reset_pass(user.user)}
-							>Reset 🔑</button
+							>Set pass 🔑</button
 						>
 						<button class="bad" on:click={reset}>Reset Changes</button>
 						<button class="good" on:click={() => on_save(user)}
@@ -318,13 +414,25 @@
 {#if show_reset_pass}
 	<Confirm action={on_reset_pass_confirm}>
 		<h2 style="text-align: center;">
-			Reset pass for "{selected[0]}"?
+			Set pass for "{selected[0]}"?
 		</h2>
+		<p style="max-width:24em">
+			You'll know this password, and so will they. Prefer
+			<b>Reset link</b> — a one-use link they open to pick their own.
+		</p>
 		<label>
 			Password:
 			<input type="password" autocomplete="off" bind:value={selected[1]} />
 		</label>
 	</Confirm>
+{/if}
+{#if reset_link}
+	<Modal on_close={() => (reset_link = undefined)}>
+		<InviteLink invite={reset_link} />
+		<div style="text-align:center;margin-top:1em">
+			<button on:click={() => (reset_link = undefined)}>Done</button>
+		</div>
+	</Modal>
 {/if}
 {#if show_new}
 	<Confirm action={on_new_confirm}>
@@ -343,6 +451,13 @@
 {/if}
 
 <style>
+	.session {
+		display: flex;
+		gap: 1em;
+		align-items: center;
+		flex-wrap: wrap;
+		font-size: 0.9em;
+	}
 	.scroll-hint {
 		margin-block: 1em;
 		padding-block: 20vh;

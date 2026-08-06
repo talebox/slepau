@@ -1,0 +1,214 @@
+//! auth, as a library.
+//!
+//! Everything that used to live in `main.rs` between the greeting and the
+//! signal handler. `main.rs` is a shim over [`build`] and the `talebox`
+//! bin calls the same function, so there is one copy of auth's wiring.
+
+use std::{
+	sync::{Arc, RwLock},
+	time::Duration,
+};
+
+use axum::{
+	error_handling::HandleErrorLayer,
+	routing::{delete, get, patch, post, put},
+	Extension, Router,
+};
+use common::{
+	conf::Conf,
+	http::static_routes,
+	init::{backup::backup_service, save_db},
+	node::Slepau,
+	utils::rate_limit,
+	Cache,
+};
+use hyper::StatusCode;
+use tokio::sync::watch;
+use tower_governor::{
+	governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+};
+use tower_http::timeout::TimeoutLayer;
+
+use crate::{db, ends, validate::KP};
+
+pub const SERVICE: &str = "auth";
+pub const GREETING: &str = "\
+	Hi, I'm Auth 🔐!\n\
+	Other slepau depend on me to tell them who you are.\n\
+	I'll give you cookie `auth` if your credentials are good.\n\
+	\n\
+	I'm a rusty HTTP slepau\n\
+	that aims to be self contained.\n\
+	\n\
+	";
+
+/// auth's slice of the environment: `AUTH_DB_PATH`, else `DB_PATH`, …
+pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
+
+pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
+	let conf = conf();
+	common::sonnerie::init();
+
+	{
+		// Check that keys exist. Minting needs K_SECRET, verifying needs
+		// K_PUBLIC; the old symmetric K_PRIVATE isn't in the token path anymore.
+		lazy_static::initialize(&KP);
+	}
+
+	// Read cache
+	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	let db = Arc::new(RwLock::new(common::init::init::<db::DBAuth>(conf).await));
+
+	// Republish the revocation watermarks the DB knows about, so a box that
+	// lost (or restored an older) `revoked.json` agrees with itself again.
+	// Every other slepau reads that file; the DB is the source of truth.
+	crate::revoke::publish(db.read().unwrap().revocations());
+
+	// let security_limit = |n, secs| {
+	// 	ServiceBuilder::new()
+	// 		.layer(HandleErrorLayer::new(|_| async { StatusCode::TOO_MANY_REQUESTS }))
+	// 		.buffer((n * secs + 5) as usize)
+	// 		.load_shed()
+	// 		.rate_limit(n, Duration::from_secs(secs))
+	// };
+
+	let (period, burst) = rate_limit(2, 5);
+	let governor_conf = Arc::new(
+		GovernorConfigBuilder::default()
+			.key_extractor(SmartIpKeyExtractor)
+			.per_millisecond(period)
+			.burst_size(burst)
+			.finish()
+			.unwrap(),
+	);
+	let (period, burst) = rate_limit(5, 30);
+	let governor_conf_relaxed = Arc::new(
+		GovernorConfigBuilder::default()
+			.key_extractor(SmartIpKeyExtractor)
+			.per_millisecond(period)
+			.burst_size(burst)
+			.finish()
+			.unwrap(),
+	);
+
+	// Build router
+	let app = Router::new()
+		// Admin Actions V
+		.merge(
+			Router::new()
+				// Get/Modify Admin
+				.route(
+					"/admins",
+					get(ends::admin::get_admins).post(ends::admin::post_admin),
+				)
+				.route(
+					"/admins/{id}",
+					put(ends::admin::put_admin).delete(ends::admin::del_admin),
+				)
+				.route("/admins/{id}/revoke", post(ends::admin::post_revoke_admin))
+				// Only Super ^as
+				.layer(axum::middleware::from_fn(
+					crate::validate::flow::only_supers,
+				))
+				// Get/Modify Site
+				.route(
+					"/sites",
+					get(ends::admin::get_sites).post(ends::admin::post_site),
+				)
+				.route(
+					"/sites/{site_id}",
+					put(ends::admin::put_site).delete(ends::admin::del_site),
+				)
+				// Get/Modify User
+				.route(
+					"/sites/{site_id}/users",
+					get(ends::admin::get_users).post(ends::admin::post_user),
+				)
+				.route(
+					"/sites/{site_id}/users/{id}",
+					patch(ends::admin::put_user).delete(ends::admin::del_user),
+				)
+				.route(
+					"/sites/{site_id}/users/{id}/revoke",
+					post(ends::admin::post_revoke_user),
+				)
+				// Service accounts, and the single-use enrollment links
+				.route("/sites/{site_id}/services", post(ends::admin::post_service))
+				.route(
+					"/sites/{site_id}/invites",
+					get(ends::admin::get_invites).post(ends::admin::post_invite),
+				)
+				.route(
+					"/sites/{site_id}/invites/{id}",
+					delete(ends::admin::del_invite),
+				)
+				// Only Admins ^
+				.layer(axum::middleware::from_fn(
+					crate::validate::flow::only_admins,
+				)),
+		)
+		// Gated on the `status:read` capability instead of a role, so the
+		// safety screen's service account reaches it without being an admin.
+		.route("/status", get(ends::admin::get_status))
+		// User Actions V
+		.merge(
+			Router::new()
+				.route("/reset", post(ends::reset))
+				.route("/register", post(ends::register)), // .layer(security_limit(1, 10)),
+		)
+		.merge(
+			Router::new()
+				.route("/user", get(ends::user).patch(ends::user_patch))
+				.route("/logout", get(ends::logout)), // .layer(security_limit(1, 1)),
+		)
+		.route("/login", post(ends::login))
+		// Public invite doors, rate limited with /login below
+		.route("/invite", get(ends::invite_peek).post(ends::invite_redeem))
+		// The request limiter :)
+		.layer(GovernorLayer::new(governor_conf.clone()))
+		.merge(
+			Router::new()
+				.route("/user/{user}/photo", get(ends::user_photo))
+				.layer(GovernorLayer::new(governor_conf_relaxed.clone())),
+		)
+		.layer(axum::middleware::from_fn(crate::validate::authenticate))
+		// Serves static assets
+		.fallback_service(static_routes())
+		.layer(TimeoutLayer::with_status_code(
+			StatusCode::REQUEST_TIMEOUT,
+			Duration::from_secs(30),
+		))
+		.layer(
+			tower::ServiceBuilder::new()
+				.layer(HandleErrorLayer::new(|_| async {
+					StatusCode::SERVICE_UNAVAILABLE
+				}))
+				.concurrency_limit(100)
+				.layer(Extension(db.clone()))
+				.layer(Extension(cache.clone()))
+				.layer(Extension(shutdown_rx.clone())), // .layer(Extension(resource_tx.clone())),
+		);
+	// If we're local, then allow cors
+	// if URL.domain().and_then(|v| Some(v == "localhost")) == Some(true) {
+	// }
+	// app = app.layer(CorsLayer::permissive());
+
+	// Backup service
+	let backup = tokio::spawn(backup_service(
+		conf,
+		cache.clone(),
+		db.clone(),
+		shutdown_rx.clone(),
+	));
+
+	Slepau::bind(
+		conf,
+		app,
+		vec![backup],
+		Box::new(move || {
+			save_db(conf, &db, true);
+			cache.read().unwrap().save(conf);
+		}),
+	)
+	.await
+}

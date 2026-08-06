@@ -7,16 +7,19 @@ use axum::{
 	Extension,
 };
 use common::{
-	socket::{handle_socket, ResourceSender, SocketMessage, SocketOpts},
+	socket::{handle_socket, ResourceSender, SocketMessage},
 	utils::LockedAtomic,
 };
 use log::info;
 use serde_json::json;
 use tokio::sync::watch;
 
-use crate::db::{
-	view::{Cursor, CursorQuery, MediaVec, SortType},
-	MediaId, DB,
+use crate::{
+	db::{
+		view::{Cursor, CursorQuery, MediaVec, SortType},
+		MediaId, DB,
+	},
+	serve::socket_opts,
 };
 
 /// Don't let clients ask for unbounded pages
@@ -39,7 +42,7 @@ pub async fn websocket_handler(
 			address,
 			tx_resource,
 			rx_shutdown,
-			SocketOpts::default(),
+			socket_opts(),
 			move |m, _ctx| dispatch(m, &db, &dispatch_user),
 		)
 	})

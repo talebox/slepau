@@ -12,13 +12,13 @@ use axum_client_ip::XRealIp;
 use axum_extra::{headers, TypedHeader};
 use common::{
 	socket::ResourceSender,
-	utils::{DbError, LockedAtomic, CACHE_FOLDER},
+	utils::{DbError, LockedAtomic},
 	vreji::{log_ip_user, log_ip_user_id},
 };
 use futures::{future::join_all, join};
 use hyper::StatusCode;
 use log::info;
-use media::{MEDIA_FOLDER, MEDIA_XACCEL};
+use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
@@ -56,6 +56,20 @@ pub async fn media_get(
 	let path;
 	let mut version = query.version;
 	let wants_raw = query.raw.as_deref() == Some("true");
+	// The public tier: a share link, or nothing. An id is not a
+	// credential, so a logged-out request only reaches media its owner
+	// published (`Media::shared`). 404 and not 403: whether an id exists
+	// is itself the owner's business.
+	let is_guest = user_claims.user == "public";
+	if is_guest && !db.read().unwrap().is_shared(id) {
+		return Err(
+			(
+				StatusCode::NOT_FOUND,
+				"No public share for this file. Ask its owner for a link, or log in.",
+			)
+				.into_response(),
+		);
+	}
 
 	// `type=auto`: the format is the client's to choose, from what we can
 	// actually encode. Resolved *here*, before anything is keyed on it, so the
@@ -79,6 +93,19 @@ pub async fn media_get(
 	if wants_raw {
 		// Return original path
 		path = VersionReference::to_path_in(id);
+	} else if is_guest {
+		// Originals + already built artifacts, and no planner work — the
+		// whole rule, and the reason it's one call: see
+		// `DB::public_version_path`. Deliberately reached before the
+		// transform gate below, which only ever mattered because the public
+		// path used to be able to queue at all.
+		let resolved = db
+			.read()
+			.unwrap()
+			.public_version_path(id, &(&version).into())
+			.map_err(version_error)?;
+		path = resolved.0;
+		is_final = resolved.1;
 	} else if version_empty {
 		// If default_version path exists, return that path,
 		// or schedule a default_version task and return original path
@@ -407,6 +434,11 @@ pub async fn media_delete(
 #[serde(default)]
 pub struct MediaPatch {
 	name: Option<String>,
+	/// Publish/unpublish as a share link (`Media::shared`).
+	///
+	/// Owner-only, like every other patch here: publishing somebody
+	/// else's file is not a thing.
+	shared: Option<bool>,
 }
 
 pub async fn media_patch(
@@ -425,6 +457,9 @@ pub async fn media_patch(
 
 	if let Some(v) = media_patch.name {
 		media.name = v
+	}
+	if let Some(v) = media_patch.shared {
+		media.shared = v
 	}
 
 	// Notify the item and the views (name is searchable)
@@ -625,4 +660,206 @@ pub async fn stats(
 	// Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
 	Json(DBStats::from(&*db.read().unwrap()))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		fs,
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use super::*;
+	use crate::db::{meta::FileMeta, version::VersionString};
+
+	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	/// A png owned by `alice`, with its original written to `MEDIA_FOLDER`
+	fn seed(db: &LockedAtomic<DB>, id: u64, shared: bool) -> MediaId {
+		// …which defaults to a path relative to the cwd, i.e. the source tree
+		crate::test_env::init();
+		// Keep test vreji logging out of the dev database
+		crate::test_env::log_db();
+
+		let data = vec![id as u8, 1, 2, 3];
+		let mut meta = FileMeta::from(&data);
+		meta._type = "image/png".into();
+		let media = db.write().unwrap().add(
+			Media {
+				id: id.into(),
+				meta,
+				shared,
+				..Default::default()
+			},
+			"alice".into(),
+		);
+		let id = media.read().unwrap().id;
+		let path = VersionReference::to_path_in(id);
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(&path, &data).unwrap();
+		id
+	}
+
+	async fn get(
+		db: &LockedAtomic<DB>,
+		id: MediaId,
+		as_user: &str,
+		query: MediaQuery,
+	) -> Response {
+		media_get(
+			Path(id),
+			None,
+			test_ip(),
+			HeaderMap::new(),
+			Query(query),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_or_else(|e| e)
+	}
+
+	fn version(v: &str) -> MediaQuery {
+		MediaQuery {
+			raw: None,
+			version: VersionString::from(v).to_version().unwrap(),
+		}
+	}
+
+	#[tokio::test]
+	async fn unshared_media_refuses_a_logged_out_request() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 40, false);
+
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND,
+			"an id is not a credential"
+		);
+		// `raw` isn't a way around it either
+		assert_eq!(
+			get(&db, id, "public", MediaQuery {
+				raw: Some("true".into()),
+				..Default::default()
+			})
+			.await
+			.status(),
+			StatusCode::NOT_FOUND
+		);
+		// The owner reads it exactly as before
+		assert_eq!(
+			get(&db, id, "alice", Default::default()).await.status(),
+			StatusCode::OK
+		);
+	}
+
+	#[tokio::test]
+	async fn shared_media_serves_bytes_without_scheduling_work() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 41, true);
+		let key = VersionString::from("type=image/webp");
+
+		// The pre-warm queued at upload; a public read must not add to it
+		let queued = db.read().unwrap().tasks_len();
+
+		// The original, and a version that isn't built yet: both 200, both
+		// provisional, neither queued
+		for query in [Default::default(), version("type=image/webp")] {
+			let r = get(&db, id, "public", query).await;
+			assert_eq!(r.status(), StatusCode::OK);
+			assert_eq!(
+				r.headers().get(header::CACHE_CONTROL).unwrap(),
+				"no-cache",
+				"a stand-in original must not be pinned for a year"
+			);
+			assert_eq!(
+				db.read().unwrap().tasks_len(),
+				queued,
+				"public traffic never schedules planner work"
+			);
+		}
+
+		// Now the artifact exists: the public gets the real thing, immutably
+		let _ref = VersionReference::from((id, key.clone()));
+		let path = _ref.path_out();
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(&path, b"RIFF____WEBPVP8 ").unwrap();
+		db.read()
+			.unwrap()
+			.get(id)
+			.unwrap()
+			.write()
+			.unwrap()
+			.versions
+			.insert(key, <_>::default());
+
+		let r = get(&db, id, "public", version("type=image/webp")).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			r.headers().get(header::CACHE_CONTROL).unwrap(),
+			"public, max-age=31536000, immutable"
+		);
+		assert_eq!(db.read().unwrap().tasks_len(), queued);
+
+		fs::remove_file(&path).ok();
+	}
+
+	/// A transform is the request the public could never make the planner
+	/// build — and now it can't make it build *anything*, so the answer is
+	/// the original, not a 403 and not a queued job.
+	#[tokio::test]
+	async fn a_public_transform_request_builds_nothing() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 42, true);
+		let queued = db.read().unwrap().tasks_len();
+
+		let r = get(&db, id, "public", version("type=image/webp&crop=10x10+1+2")).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(db.read().unwrap().tasks_len(), queued);
+	}
+
+	#[tokio::test]
+	async fn sharing_is_an_owner_only_patch() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 43, false);
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+
+		let patch = |user: &str, shared: bool| {
+			media_patch(
+				Path(id),
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(super::UserClaims {
+					user: user.into(),
+					..Default::default()
+				}),
+				Json(MediaPatch {
+					name: None,
+					shared: Some(shared),
+				}),
+			)
+		};
+
+		assert!(patch("mallory", true).await.is_err());
+		assert!(patch("public", true).await.is_err());
+		assert!(!db.read().unwrap().is_shared(id));
+
+		assert!(patch("alice", true).await.is_ok());
+		assert!(db.read().unwrap().is_shared(id));
+		assert!(patch("alice", false).await.is_ok());
+		assert!(!db.read().unwrap().is_shared(id));
+	}
 }

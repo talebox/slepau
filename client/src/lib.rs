@@ -10,11 +10,16 @@
 //! - [`cache`] — last-known views/values, served instantly on open, with
 //!   the journal overlaid on top so pending edits are visible.
 //! - [`conn`] — the one connection to the configured home node.
+//! - [`upload`] — media uploads: bytes in a spool, a reference in the
+//!   journal, drained over HTTP.
 //! - [`secret`] — where the one token lives.
 
 pub mod cache;
 pub mod journal;
 pub mod secret;
+#[cfg(test)]
+mod test_env;
+pub mod upload;
 
 #[cfg(feature = "conn")]
 pub mod conn;

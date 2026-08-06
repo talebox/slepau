@@ -37,7 +37,8 @@
     "frappe-charts": "^1.6.2",
     "geo-coordinates-parser": "1.5.8",
     "lodash": "^4.17.21",
-    "proquint": "https://github.com/rubend056/proquint-js"
+    "proquint": "https://github.com/rubend056/proquint-js",
+    "qrcode-generator": "^2.0.4"
   },
   "alias": {
     "@deps/*": "/deps/$1",

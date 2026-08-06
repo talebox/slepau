@@ -7,7 +7,7 @@ use common::utils::{
 };
 use rand_core::OsRng;
 
-use super::{blacklist::BLACKLIST, User};
+use super::{blacklist::BLACKLIST, Session, User, SESSIONS_MAX};
 
 #[allow(dead_code)]
 impl User {
@@ -59,7 +59,42 @@ impl User {
 			pass: Self::hash(pass)?,
 			active: true,
 			claims: Default::default(),
+			revoked_at: 0,
+			sessions: Default::default(),
 		})
+	}
+
+	/// The tokens we handed out that would still verify at `now`.
+	pub fn sessions_live(&self, now: u64) -> Vec<Session> {
+		self
+			.sessions
+			.iter()
+			.filter(|s| s.exp > now && s.at > self.revoked_at)
+			.cloned()
+			.collect()
+	}
+
+	/// Records a token we just handed out, dropping the ones that no longer
+	/// verify and keeping at most [`SESSIONS_MAX`] of the rest.
+	pub fn session_new(&mut self, at: u64, exp: u64, ip: &str) {
+		self.sessions = self.sessions_live(at);
+		self.sessions.push(Session {
+			at,
+			exp,
+			ip: ip.into(),
+		});
+		let extra = self.sessions.len().saturating_sub(SESSIONS_MAX);
+		self.sessions.drain(..extra);
+	}
+
+	/// Refuses every token handed out so far.
+	///
+	/// A login landing in the very same second as the revocation is refused
+	/// too (the comparison is `iat > revoked_at`); the member logs in again
+	/// a second later. Erring that way keeps revocation the strict winner.
+	pub fn revoke(&mut self, now: u64) {
+		self.revoked_at = now;
+		self.sessions.clear();
 	}
 
 	pub fn reset_pass(

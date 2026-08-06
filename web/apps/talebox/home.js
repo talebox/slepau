@@ -3,6 +3,7 @@
  */
 import Home from "./Home.svelte"
 import HomeLocal from "./HomeLocal.svelte"
+import Safety from "./Safety.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
 
 const appEl = document.getElementById("app");
@@ -19,6 +20,15 @@ if (syncEl) {
 		target: syncEl,
 		props: { watching_socket: false }
 	})
+}
+
+// The safety screen. Its data is capability-gated (`status:read`), and
+// the component renders nothing when the fetch is refused — so a guest
+// sees the same front door they always did, and the family sees whether
+// their data is safe.
+const safetyEl = document.getElementById("app-safety");
+if (safetyEl) {
+	new Safety({ target: safetyEl })
 }
 
 if (

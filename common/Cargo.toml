@@ -9,6 +9,9 @@ edition.workspace = true
 [dependencies]
 # `proto` only: `conn` is opt-in, so no service pulls a websocket client
 client.workspace = true
+# Backups and recovery seal into the pool; `client` deliberately doesn't
+# see it (`pool::tests::the_pool_never_reaches_the_app`)
+pool.workspace = true
 hyper.workspace = true
 axum.workspace = true
 tower.workspace = true

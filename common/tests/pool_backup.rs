@@ -1,0 +1,137 @@
+//! The seal loop, driven the way a service drives it.
+//!
+//! Its own test binary on purpose: `POOL_FOLDER` is a process-wide
+//! `lazy_static` and a [`Conf`] resolves once, so the environment has to
+//! be set before anything reads it. Two scenarios, in order, in one test:
+//!
+//! 1. a burst of saves produces exactly **one** seal (the debounce), and
+//! 1. M1's acceptance — the DB file and the legacy backups deleted, and
+//!    the node comes back from its own pool head.
+
+use std::{
+	fs,
+	sync::{Arc, RwLock},
+	time::Duration,
+};
+
+use common::{
+	conf::Conf,
+	init::{backup::backup_service, init},
+	utils::{get_secs, LockedAtomic},
+	Cache,
+};
+use serde_json::{json, Value};
+use test_env::TmpDir;
+use tokio::sync::watch;
+
+// An integration test is its own crate, so the guard comes in by path
+// rather than as a second copy of the same 30 lines.
+#[path = "../src/test_env.rs"]
+mod test_env;
+
+/// Everything this test owns, in one throwaway directory — taken away
+/// again when the test passes, kept when it doesn't.
+fn setup() -> TmpDir {
+	let dir = TmpDir::new("common_pool_backup", "seal_loop");
+	fs::create_dir_all(dir.join("vreji")).unwrap();
+	// sonnerie wants an (empty) main db file to exist
+	fs::write(dir.join("vreji/main"), "").unwrap();
+
+	// Prefixed, the way the one binary sets them; the unprefixed forms
+	// every `config/<svc>/dev.toml` still uses are the fallback, and
+	// `common::conf`'s own tests pin that half.
+	std::env::set_var("CHUNK_DB_PATH", dir.join("chunk.db.json"));
+	std::env::set_var("CHUNK_DB_BACKUP_FOLDER", dir.join("chunk_back"));
+	std::env::set_var("POOL_FOLDER", dir.join("chunk_pool"));
+	std::env::set_var("K_FAMILY", dir.join("family.k"));
+	std::env::set_var("K_NODE", dir.join("node.k"));
+	std::env::set_var("DB_PATH_LOG", dir.join("vreji"));
+	dir
+}
+
+/// Polls until the service's sealed sequence reaches `seq`, or gives up.
+async fn wait_for_seal(conf: &Conf, seq: u64) {
+	for _ in 0..300 {
+		if conf.sealed_seq().is_some_and(|v| v >= seq) {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	}
+	panic!(
+		"the node never sealed up to {seq} (it is at {:?})",
+		conf.sealed_seq()
+	);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_seal_loop_debounces_and_the_pool_recovers_the_db() {
+	let dir = setup();
+	let conf = Conf::of("chunk");
+	assert_eq!(conf.pool_dataset, "chunk", "named by CHUNK_DB_PATH");
+	// `last_backup` now, so the 2-hourly tick doesn't fire at boot: what
+	// is being measured here is the debounce, not the schedule
+	let cache: LockedAtomic<Cache> = Arc::new(RwLock::new(Cache {
+		last_backup: get_secs(),
+	}));
+	let db: LockedAtomic<Value> = Arc::new(RwLock::new(json!({"notes": ["one"]})));
+	let (shutdown_tx, shutdown_rx) = watch::channel(());
+	let loop_handle =
+		tokio::spawn(backup_service(conf, cache.clone(), db.clone(), shutdown_rx));
+
+	// The node can seal but hasn't: sequence 0, and the write landing now
+	// will be covered by seal 1. That pair is the whole durable-ack seam.
+	tokio::time::sleep(Duration::from_millis(300)).await;
+	assert_eq!(
+		conf.sealed_seq(),
+		Some(0),
+		"a fresh pool has sealed nothing"
+	);
+	assert_eq!(conf.pending_seq(), Some(1));
+	assert_eq!(conf.sealed().map(|v| v.secs), Some(0), "and never sealed");
+	assert_eq!(
+		Conf::of("auth").sealed_seq(),
+		None,
+		"and it is chunk's sequence, not the process's"
+	);
+
+	// A burst of saves, the way a person typing produces them
+	for i in 0..10 {
+		db.write().unwrap()["notes"] = json!([format!("edit {i}")]);
+		conf.notify_saved();
+		tokio::time::sleep(Duration::from_millis(60)).await;
+	}
+	assert_eq!(
+		conf.sealed_seq(),
+		Some(0),
+		"nothing seals while the burst is still going"
+	);
+
+	wait_for_seal(conf, 1).await;
+	// Long enough for a second debounce to have fired, if the burst had
+	// scheduled more than one
+	tokio::time::sleep(Duration::from_secs(7)).await;
+	assert_eq!(conf.sealed_seq(), Some(1), "ten saves, one seal");
+	assert!(
+		conf.sealed().is_some_and(|v| v.secs > 0),
+		"and it says when, so a widget can say 'sealed n s ago'"
+	);
+
+	// Shutting down seals once more: the last thing a node does is make
+	// the last thing it did durable
+	shutdown_tx.send(()).unwrap();
+	loop_handle.await.unwrap();
+	assert_eq!(conf.sealed_seq(), Some(2), "a graceful shutdown seals");
+
+	// M1's acceptance. The DB file and every legacy backup are gone; the
+	// pool head is all this node has left of itself.
+	fs::remove_file(dir.join("chunk.db.json")).ok();
+	fs::remove_dir_all(dir.join("chunk_back")).ok();
+	assert!(!dir.join("chunk.db.json").exists());
+
+	let recovered: Value = init(conf).await;
+	assert_eq!(
+		recovered,
+		json!({"notes": ["edit 9"]}),
+		"recovered from the pool head, at the highest verified seq"
+	);
+}

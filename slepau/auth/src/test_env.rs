@@ -1,0 +1,57 @@
+//! One scratch dir per test process for the two things this crate reads off
+//! disk: the signing keypair and the revocation watermarks.
+//!
+//! Tests never touch the repo's `keys/`, never need a running stack, and
+//! never revoke each other's users.
+
+use std::sync::{Mutex, MutexGuard, Once};
+
+static ONCE: Once = Once::new();
+static REVOKED: Mutex<()> = Mutex::new(());
+
+/// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH` at a freshly generated
+/// keypair in a temp dir.
+///
+/// Must run before anything dereferences [`KP`](crate::validate::KP) or
+/// [`REVOKED_PATH`](crate::revoke::REVOKED_PATH); every test that mints or
+/// revokes does.
+///
+/// The folder has to outlive every test in the process — the `lazy_static`s
+/// above read it whenever they are first touched — so there is no scope to
+/// hang a drop guard on. Instead it sits at a *fixed* path in the repo's
+/// `.tmp/` (the documented scratch area, gitignored) and is emptied here:
+/// one folder reused by every run, on disk rather than in tmpfs, instead of
+/// a `/tmp/auth-test-keys-<pid>` per run that nothing ever reclaimed. A
+/// failed run's keys are still there afterwards to be looked at.
+pub fn init() {
+	ONCE.call_once(|| {
+		use pasetors::{
+			keys::{AsymmetricKeyPair, Generate},
+			version4::V4,
+		};
+
+		let dir = std::path::Path::new(concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/../../.tmp/test_auth_keys"
+		));
+		std::fs::remove_dir_all(dir).ok();
+		std::fs::create_dir_all(dir).unwrap();
+
+		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
+		let public = dir.join("public.k");
+		let secret = dir.join("secret.k");
+		std::fs::write(&public, kp.public.as_bytes()).unwrap();
+		std::fs::write(&secret, kp.secret.as_bytes()).unwrap();
+
+		std::env::set_var("K_PUBLIC", public);
+		std::env::set_var("K_SECRET", secret);
+		std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
+	});
+}
+
+/// Serializes the tests that write the process-wide revocation file, so
+/// one of them can't wipe the watermark another is asserting on.
+pub fn revoked_guard() -> MutexGuard<'static, ()> {
+	init();
+	REVOKED.lock().unwrap_or_else(|err| err.into_inner())
+}

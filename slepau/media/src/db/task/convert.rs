@@ -3,10 +3,10 @@ use std::{
 	time::Duration,
 };
 
-use common::utils::{DbError, LockedAtomic, CACHE_FOLDER};
+use common::utils::{DbError, LockedAtomic};
 use image::{imageops::FilterType, DynamicImage, ImageFormat};
 use log::{error, info};
-use media::MEDIA_FOLDER;
+use media::{CACHE_FOLDER, MEDIA_FOLDER};
 
 use crate::db::{
 	extract::{self, Opener},
@@ -840,6 +840,8 @@ fn finish(
 
 #[cfg(test)]
 mod test {
+	use media::test_env::TmpDir;
+
 	use super::*;
 	use crate::db::{
 		probe::SourceKind,
@@ -1065,13 +1067,10 @@ mod test {
 		"endstream\nendobj\ntrailer<</Root 1 0 R>>\n"
 	);
 
-	fn temp_dir(name: &str) -> PathBuf {
-		let dir = std::env::temp_dir()
-			.join(format!("media_extract_test_{}_{name}", std::process::id()));
-		std::fs::remove_dir_all(&dir).ok();
-		std::fs::create_dir_all(&dir).unwrap();
-		dir
-	}
+	/// A throwaway folder for this test's fixtures. Removes itself unless
+	/// the test failed — see [`TmpDir`]. It also covers the early `return`s
+	/// below, which used to leak a folder every time a converter was absent.
+	fn temp_dir(name: &str) -> TmpDir { TmpDir::new("extract_test", name) }
 
 	/// Artifacts are named by hash, with no extension, so the format has to be
 	/// sniffed rather than guessed from the path.
@@ -1117,7 +1116,6 @@ mod test {
 			extracted_dims(&pdf, "type=image/webp&max=250_2", "pdftoppm"),
 			(250, 125)
 		);
-		std::fs::remove_dir_all(dir).ok();
 	}
 
 	#[test]
@@ -1141,7 +1139,6 @@ mod test {
 			extracted_dims(&svg, "type=image/webp&max=1000_2", tool),
 			(1000, 500)
 		);
-		std::fs::remove_dir_all(dir).ok();
 	}
 
 	/// ffmpeg is a required system dependency, but skip gracefully if it's absent
@@ -1176,7 +1173,6 @@ mod test {
 		let (_, meta_out, path) = converted.expect("waveform failed");
 		assert_eq!(meta_out._type, "image/webp");
 		assert_eq!(dims_of(&path), (500, 125));
-		std::fs::remove_dir_all(dir).ok();
 	}
 
 	#[test]
@@ -1217,7 +1213,6 @@ mod test {
 			.status()
 			.map_or(false, |s| s.success());
 		if !made {
-			std::fs::remove_dir_all(dir).ok();
 			return;
 		}
 
@@ -1253,8 +1248,6 @@ mod test {
 		)
 		.expect("waveform failed");
 		assert_eq!(dims_of(&path), (500, 125));
-
-		std::fs::remove_dir_all(dir).ok();
 	}
 
 	#[test]
@@ -1290,6 +1283,5 @@ mod test {
 		let (_, _, path) = converted.expect("sprite failed");
 		// 10×10 tiles of a 160-wide scale of a 320×240 source
 		assert_eq!(dims_of(&path), (1600, 1200));
-		std::fs::remove_dir_all(dir).ok();
 	}
 }

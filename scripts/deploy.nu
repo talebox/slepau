@@ -3,6 +3,11 @@
 use build.nu *
 use start.nu test
 use docker.nu deploy_docker
+# The release lane (workstream E, points 2/3/5): `publish_release`,
+# `release_show`, `release_check`, `release_rollback`, `deploy_release`.
+# Re-exported here rather than added to source.nu so one `use deploy.nu *`
+# still brings every deploy command into scope.
+export use release.nu *
 
 export def deploy_sites [host = 'anty.dev'] {
 	print $"Deploying static sites to ($host)."

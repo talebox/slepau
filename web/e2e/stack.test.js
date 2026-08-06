@@ -171,7 +171,9 @@ test("login sets a Domain-scoped auth cookie", () => {
 	const cookie = alice.cookies.get("auth")
 	assert.ok(cookie, "no auth cookie stored")
 	assert.equal(cookie.domain, "chunk.localhost")
-	assert.match(alice.header(`${BASE}/chunk/stream`), /^auth=v4\.local\./)
+	// v4.public: signed with K_SECRET, verified with K_PUBLIC. A box needs
+	// only the public key to verify — the shape blind holders need.
+	assert.match(alice.header(`${BASE}/chunk/stream`), /^auth=v4\.public\./)
 })
 
 test("login with a bad password sets no cookie", async () => {
@@ -196,7 +198,7 @@ test("a tampered cookie is downgraded to 'public', not authenticated", async (t)
 	const jar = new CookieJar()
 	jar.cookies.set("auth", {
 		name: "auth",
-		value: "v4.local.tampered",
+		value: "v4.public.tampered",
 		domain: "chunk.localhost",
 		path: "/",
 	})

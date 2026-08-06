@@ -1,4 +1,17 @@
-use auth::{validate::KPR, UserClaims};
+use std::collections::{BTreeMap, BTreeSet};
+
+use auth::{
+	caps_parse,
+	db::{
+		invite::{InviteId, InvitePeek, InviteRedeem},
+		site::{Site, SiteSet},
+		DBAuth,
+	},
+	token_max_age,
+	user::User,
+	validate::KP,
+	UserClaims,
+};
 use axum::{
 	extract::{Extension, Path, Query},
 	http::{header, HeaderMap},
@@ -13,16 +26,14 @@ use common::{
 };
 use hyper::StatusCode;
 use log::{error, info};
-use pasetors::{claims::Claims, local};
+use pasetors::{claims::Claims, public};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 type ClientIp = XRealIp;
 
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub mod admin;
-
-use crate::db::{site::SiteSet, DBAuth};
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -36,6 +47,101 @@ pub struct AuthBody {
 	user: String,
 	pass: String,
 	old_pass: Option<String>,
+}
+
+fn rfc3339(secs: u64) -> String {
+	OffsetDateTime::from_unix_timestamp(secs.try_into().unwrap())
+		.unwrap()
+		.format(&Rfc3339)
+		.unwrap()
+}
+
+/// A freshly signed token and the two instants that describe it.
+struct Minted {
+	/// Ready-to-serve `Set-Cookie` value.
+	cookie: String,
+	/// Second it was issued. The session record and the revocation
+	/// watermark both compare against this.
+	at: u64,
+	exp: u64,
+}
+
+/// Signs a login token and dresses it as the `auth` cookie.
+///
+/// Every door that logs someone in goes through here — `/login` and invite
+/// redemption both — so a member who arrived by link ends up holding a
+/// token indistinguishable from one who typed a password.
+fn mint(
+	host: &str,
+	user: &User,
+	site: Option<&Site>,
+	is_admin: bool,
+	is_super: bool,
+	max_age: usize,
+) -> Minted {
+	// The site says how long, the cap says how long at most.
+	let max_age = token_max_age(max_age);
+	// Create token
+	let mut claims = Claims::new().unwrap();
+	// Set Issuer
+	claims.issuer("talebox").unwrap();
+	// Set Audience, the literal, not the host. Tokens bind to the key.
+	claims.audience("talebox").unwrap();
+
+	// 'admin' and 'super' are decided by the login, never copied; 'caps' is
+	// unioned below instead of the user's map silently replacing the site's,
+	// because a site-wide grant and a personal one are both grants.
+	fn copied(k: &str) -> bool { k != "admin" && k != "super" && k != "caps" }
+
+	let mut caps: BTreeSet<String> = Default::default();
+	let mut add = |source: &BTreeMap<String, Value>| {
+		if let Some(v) = source.get("caps") {
+			caps.extend(caps_parse(v));
+		}
+		source.iter().filter(|(k, _)| copied(k)).for_each(|(k, v)| {
+			claims.add_additional(k, v.to_owned()).ok();
+		});
+	};
+
+	// Add site claims, then user claims on top
+	if let Some(site) = site {
+		add(&site.claims);
+	}
+	add(&user.claims);
+
+	claims.add_additional("user", user.user.to_owned()).unwrap();
+
+	if is_admin {
+		claims.add_additional("admin", is_admin).unwrap();
+	}
+	if is_super {
+		claims.add_additional("super", is_super).unwrap();
+	}
+	if !caps.is_empty() {
+		claims.add_additional("caps", json!(caps)).unwrap();
+	}
+
+	let at = get_secs();
+	let exp = at + max_age as u64;
+	let iat = rfc3339(at);
+
+	claims.not_before(&iat).unwrap();
+	claims.issued_at(&iat).unwrap();
+	claims.expiration(&rfc3339(exp)).unwrap();
+
+	// Sign the claims with the secret key; anyone with K_PUBLIC verifies.
+	let pub_token = public::sign(&KP.secret, &claims, None, None).unwrap();
+
+	Minted {
+		cookie: format!(
+			"auth={pub_token}; Domain={host}; Path=/; SameSite=Lax; Max-Age={max_age}; HttpOnly; {}",
+			// Allowing unsecure cookies, depending on URL for this is problematic :\
+			// if *SECURE { " Secure;" } else
+			{ "" }
+		),
+		at,
+		exp,
+	}
 }
 
 pub async fn login(
@@ -62,77 +168,90 @@ pub async fn login(
 
 	db.login(&user, &pass, site_id)
 		.map(|(user, site, is_admin, is_super, max_age)| {
-			// Create token
-			let mut claims = Claims::new().unwrap();
-			// Set Issuer
-			claims.issuer("talebox").unwrap();
-			// Set Audience
-			claims.audience(&host).unwrap();
-
-			// Add site claims except 'admin' and 'super'
-			if let Some(site) = site {
-				site
-					.claims
-					.into_iter()
-					.filter(|(k, _)| k != "admin" && k != "super")
-					.for_each(|(k, v)| {
-						claims.add_additional(&k, v).ok();
-					});
-			}
-
-			// Add user claims except 'admin' and 'super'
-			user
-				.claims
-				.into_iter()
-				.filter(|(k, _)| k != "admin" && k != "super")
-				.for_each(|(k, v)| {
-					claims.add_additional(&k, v).ok();
-				});
-
-			claims.add_additional("user", user.user.clone()).unwrap();
-
-			if is_admin {
-				claims.add_additional("admin", is_admin).unwrap();
-			}
-			if is_super {
-				claims.add_additional("super", is_super).unwrap();
-			}
-
-			let iat = OffsetDateTime::from_unix_timestamp(get_secs().try_into().unwrap())
-				.unwrap()
-				.format(&Rfc3339)
-				.unwrap();
-			let exp = get_secs() + max_age as u64; // 7 days
-			let exp = OffsetDateTime::from_unix_timestamp(exp.try_into().unwrap())
-				.unwrap()
-				.format(&Rfc3339)
-				.unwrap();
-
-			claims.not_before(&iat).unwrap();
-			claims.issued_at(&iat).unwrap();
-			claims.expiration(&exp).unwrap();
-
-			// Generate the keys and sign the claims.
-			// let pub_token = private::sign(&KP.secret, &claims, None, None).unwrap();
-			let pub_token = local::encrypt(&KPR, &claims, None, None).unwrap();
+			let minted = mint(&host, &user, site.as_ref(), is_admin, is_super, max_age);
+			// So auth's admin can list — and revoke — what we just handed out.
+			db.record_session(
+				&user.user,
+				site_id,
+				minted.at,
+				minted.exp,
+				&ip.0.to_string(),
+			);
 
 			log_ip_user("auth_login", ip.0, &user.user);
-			// let user_claims = UserClaims::from(&claims);
-			// (
-			[(
-				header::SET_COOKIE,
-				format!(
-					"auth={pub_token}; Domain={host}; Path=/; SameSite=Lax; Max-Age={max_age}; HttpOnly; {}",
-					// Allowing unsecure cookies, depending on URL for this is problematic :\
-					// if *SECURE { " Secure;" } else
-					{ "" }
-				),
-			)]
-			// )
+			[(header::SET_COOKIE, minted.cookie)]
 		})
 		.inspect_err(|err| {
 			error!("Failed login for '{}': {:?}.", &user, &err);
 			log_ip_user("auth_login_error", ip.0, &user);
+		})
+}
+
+#[derive(Deserialize)]
+pub struct InviteQuery {
+	/// Invite record id, the proquint half of the link.
+	i: InviteId,
+	/// Enrollment secret, the half that isn't stored.
+	s: String,
+}
+
+/// Public: what does this link let me do?
+///
+/// Costs the secret to read, so it tells a holder nothing they don't
+/// already have — but it lets the landing page greet the invitee by the
+/// name the admin picked instead of guessing.
+pub async fn invite_peek(
+	Query(query): Query<InviteQuery>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	ip: ClientIp,
+) -> Result<Json<InvitePeek>, DbError> {
+	db.read()
+		.unwrap()
+		.peek_invite(query.i, &query.s)
+		.map(Json)
+		.inspect_err(|err| {
+			error!("Failed invite peek '{}': {err:?}.", query.i);
+			log_ip_user("auth_invite_error", ip.0, "public");
+		})
+}
+
+/// Public: burn the link, create (or reset) the member, log them in.
+///
+/// The response is the same `Set-Cookie` `/login` writes, so nothing
+/// downstream can tell the two apart — which is the whole point: joining
+/// should be as light as logging in.
+pub async fn invite_redeem(
+	TypedHeader(host): TypedHeader<headers::Host>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	ip: ClientIp,
+	Json(body): Json<InviteRedeem>,
+) -> Result<impl IntoResponse, DbError> {
+	let mut db = db.write().unwrap();
+	let host = hostname_normalize(host.hostname()).to_owned();
+
+	// Its own statement: the burn needs `db` mutably, the minting below
+	// only needs it shared.
+	let redeemed = db.redeem_invite(body.id, &body.secret, &body.user, &body.pass);
+
+	redeemed
+		.map(|(user, site, max_age)| {
+			let site_id = site.id;
+			let minted = mint(&host, &user, Some(&site), false, false, max_age);
+			db.record_session(
+				&user.user,
+				Some(site_id),
+				minted.at,
+				minted.exp,
+				&ip.0.to_string(),
+			);
+
+			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
+			log_ip_user("auth_invite_redeem", ip.0, &user.user);
+			[(header::SET_COOKIE, minted.cookie)]
+		})
+		.inspect_err(|err| {
+			error!("Failed invite redeem '{}': {err:?}.", body.id);
+			log_ip_user("auth_invite_error", ip.0, &body.user);
 		})
 }
 
@@ -297,9 +416,277 @@ fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
-	use axum::http::HeaderValue;
+	use std::sync::{Arc, Once, RwLock};
+
+	use auth::{
+		db::{invite::InviteSet, site::SiteId},
+		CAP_STATUS_READ,
+	};
+	use axum::{
+		body::Body,
+		http::{HeaderValue, Request},
+		routing::get,
+		Router,
+	};
+	use tower::ServiceExt;
 
 	use super::*;
+
+	static KEYS: Once = Once::new();
+
+	/// The bin crate's copy of the lib's hermetic key harness (a
+	/// `#[cfg(test)]` module doesn't cross the crate boundary). Separate
+	/// test binary, separate process, so the two never collide.
+	///
+	/// Fixed path in the repo's gitignored `.tmp/`, emptied here, for the
+	/// reason `auth::test_env::init` spells out: the folder has to outlive
+	/// every test in the process, so one reused folder beats a
+	/// `/tmp/auth-ends-test-<pid>` per run that nothing ever reclaimed.
+	fn keys() {
+		KEYS.call_once(|| {
+			use pasetors::{
+				keys::{AsymmetricKeyPair, Generate},
+				version4::V4,
+			};
+
+			let dir = std::path::Path::new(concat!(
+				env!("CARGO_MANIFEST_DIR"),
+				"/../../.tmp/test_auth_ends_keys"
+			));
+			std::fs::remove_dir_all(dir).ok();
+			std::fs::create_dir_all(dir).unwrap();
+
+			let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
+			std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
+			std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
+
+			std::env::set_var("K_PUBLIC", dir.join("public.k"));
+			std::env::set_var("K_SECRET", dir.join("secret.k"));
+			std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
+		});
+	}
+
+	/// The public doors plus the two gated reads, wired the way `main`
+	/// wires them: `authenticate` underneath, no role middleware.
+	fn app(db: LockedAtomic<DBAuth>) -> Router {
+		Router::new()
+			.route("/login", axum::routing::post(login))
+			.route("/invite", get(invite_peek).post(invite_redeem))
+			.route("/user", get(user))
+			.route("/status", get(admin::get_status))
+			.layer(axum::middleware::from_fn(auth::validate::authenticate))
+			.layer(Extension(db))
+	}
+
+	/// A household with one admin, one site answering to any host, and a
+	/// service account holding nothing but `status:read`.
+	fn household() -> (LockedAtomic<DBAuth>, SiteId) {
+		keys();
+		let mut db = DBAuth::default();
+		db.new_admin("john12", "john12").unwrap();
+		let site_id = db.new_site("john12").unwrap();
+		db.mod_site("john12", site_id, SiteSet {
+			name: "Default Site".into(),
+			hosts: vec!["any".into()],
+			max_age: 60 * 60 * 24,
+			claims: Default::default(),
+		})
+		.unwrap();
+		db.new_user("grandma", "grandma's pass", site_id).unwrap();
+		db.new_service(
+			"john12",
+			site_id,
+			"screen",
+			"screen's pass",
+			[CAP_STATUS_READ.into()].into(),
+		)
+		.unwrap();
+		(Arc::new(RwLock::new(db)), site_id)
+	}
+
+	fn build(method: &str, uri: &str) -> axum::http::request::Builder {
+		Request::builder()
+			.method(method)
+			.uri(uri)
+			.header("Host", "auth.local")
+			.header("X-Real-Ip", "1.2.3.4")
+			.header("content-type", "application/json")
+	}
+
+	/// The `auth=<token>` part of a `Set-Cookie`, if there is one.
+	fn cookie_of(res: &axum::response::Response) -> Option<String> {
+		res
+			.headers()
+			.get(header::SET_COOKIE)?
+			.to_str()
+			.ok()?
+			.split(';')
+			.next()
+			.map(|v| v.to_owned())
+	}
+
+	async fn call(
+		db: &LockedAtomic<DBAuth>,
+		req: Request<Body>,
+	) -> axum::response::Response {
+		app(db.clone()).oneshot(req).await.unwrap()
+	}
+
+	async fn login_as(db: &LockedAtomic<DBAuth>, user: &str, pass: &str) -> String {
+		let res = call(
+			db,
+			build("POST", "/login")
+				.body(Body::from(
+					json!({ "user": user, "pass": pass }).to_string(),
+				))
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(res.status(), StatusCode::OK, "login as {user}");
+		cookie_of(&res).expect("a Set-Cookie")
+	}
+
+	async fn body_json(res: axum::response::Response) -> Value {
+		let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		serde_json::from_slice(&bytes).unwrap()
+	}
+
+	#[tokio::test]
+	async fn invite_redeem_lands_the_member_logged_in() {
+		let (db, site_id) = household();
+		let minted = db
+			.write()
+			.unwrap()
+			.new_invite("john12", site_id, InviteSet {
+				user: "nina".into(),
+				..Default::default()
+			})
+			.unwrap();
+
+		// The landing page asks what the link is for.
+		let peek = call(
+			&db,
+			build(
+				"GET",
+				&format!("/invite?i={}&s={}", minted.id, minted.secret),
+			)
+			.body(Body::empty())
+			.unwrap(),
+		)
+		.await;
+		assert_eq!(peek.status(), StatusCode::OK);
+		assert_eq!(body_json(peek).await["user"], json!("nina"));
+
+		// The invitee picks a password.
+		let redeem = || {
+			build("POST", "/invite")
+				.body(Body::from(
+					json!({
+						"id": minted.id.to_quint(),
+						"secret": minted.secret,
+						"pass": "nina's pass",
+					})
+					.to_string(),
+				))
+				.unwrap()
+		};
+		let res = call(&db, redeem()).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		let cookie = cookie_of(&res).expect("redeeming logs you in");
+
+		// ...and is a member from that same response on.
+		let who = call(
+			&db,
+			build("GET", "/user")
+				.header("Cookie", &cookie)
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(who.status(), StatusCode::OK);
+		let who = body_json(who).await;
+		assert_eq!(who["user"], json!("nina"));
+		assert_eq!(who["admin"], Value::Null, "a member, nothing more");
+
+		// The link is burned, and the password the admin never saw works.
+		assert_eq!(call(&db, redeem()).await.status(), StatusCode::FORBIDDEN);
+		login_as(&db, "nina", "nina's pass").await;
+
+		// And the login is visible in auth's admin.
+		let db = db.read().unwrap();
+		let site = db.sites.get(&site_id).unwrap().read().unwrap();
+		assert_eq!(
+			site
+				.users
+				.get("nina")
+				.unwrap()
+				.sessions_live(get_secs())
+				.len(),
+			2,
+			"the redeem's token and the login's, both listed"
+		);
+	}
+
+	#[tokio::test]
+	async fn status_is_gated_on_the_capability() {
+		let (db, _) = household();
+
+		let anonymous = call(&db, build("GET", "/status").body(Body::empty()).unwrap()).await;
+		assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
+
+		let capless = login_as(&db, "grandma", "grandma's pass").await;
+		let res = call(
+			&db,
+			build("GET", "/status")
+				.header("Cookie", &capless)
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(
+			res.status(),
+			StatusCode::FORBIDDEN,
+			"a member without the cap is refused"
+		);
+
+		// The safety screen's account, which is neither admin nor super.
+		let service = login_as(&db, "screen", "screen's pass").await;
+		let res = call(
+			&db,
+			build("GET", "/status")
+				.header("Cookie", &service)
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(res.status(), StatusCode::OK);
+		let stats = body_json(res).await;
+		assert_eq!(stats["sites"], json!(1));
+		assert_eq!(stats["users"], json!(2));
+
+		// And an admin still gets in, by short-circuit rather than by cap.
+		let admin = call(
+			&db,
+			build("POST", "/login?admin=true")
+				.body(Body::from(
+					json!({"user": "john12", "pass": "john12"}).to_string(),
+				))
+				.unwrap(),
+		)
+		.await;
+		let admin = cookie_of(&admin).unwrap();
+		let res = call(
+			&db,
+			build("GET", "/status")
+				.header("Cookie", &admin)
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(res.status(), StatusCode::OK);
+	}
 
 	#[test]
 	fn referer_same_host_only() {

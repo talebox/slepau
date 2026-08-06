@@ -386,6 +386,100 @@ fn circular() {
 	);
 }
 
+/// The public read tier: a link works, and nothing else does.
+///
+/// `visibility` above pins what `public` can *never* see; this pins the
+/// one thing it can, so the two together are the whole rule.
+#[test]
+fn public_reads_a_shared_chunk_by_id_and_nothing_else() {
+	let mut db = DB::default();
+
+	let shared: DBChunk = "# Public\nHello world\nshare: public r".into();
+	let id_shared = shared.chunk().id;
+	assert!(db.set_chunk(shared, "john").is_ok());
+
+	let private: DBChunk = "# Private\nnot for you".into();
+	let id_private = private.chunk().id;
+	assert!(db.set_chunk(private, "john").is_ok());
+
+	// The link works
+	assert!(
+		db.get_chunk(id_shared, "public").is_some(),
+		"a chunk shared with public reads logged-out"
+	);
+	assert!(
+		db.get_chunk_public(id_shared).is_some(),
+		"and the tier's own function agrees"
+	);
+
+	// Everything else doesn't
+	assert!(
+		db.get_chunk(id_private, "public").is_none(),
+		"a private chunk stays private to a logged-out reader"
+	);
+	assert!(db.get_chunk_public(id_private).is_none());
+	assert_eq!(
+		db.get_chunks("public").len(),
+		0,
+		"there is no listing: a public page doesn't put its chunk in a view"
+	);
+	assert_eq!(
+		db.subtree(
+			None,
+			&"public".into(),
+			&|v| v,
+			&|v| json!(ChunkId::from(v)),
+			1
+		),
+		GraphView(Value::Null, None),
+		"and no graph to walk from it"
+	);
+}
+
+/// Owning the link is not owning the note.
+#[test]
+fn public_cannot_write_a_chunk_it_can_read() {
+	let mut db = DB::default();
+
+	// `public a` is the most access a chunk can hand out, and it still
+	// isn't write access for a logged-out visitor
+	let shared: DBChunk = "# Public\nshare: public a".into();
+	let id = shared.chunk().id;
+	assert!(db.set_chunk(shared, "john").is_ok());
+	assert!(db.get_chunk(id, "public").is_some());
+
+	assert!(
+		db.set_chunk((id, "# Public\ndefaced\nshare: public a").into(), "public")
+			.is_err(),
+		"public can't edit a chunk shared with it"
+	);
+	assert!(
+		db.update_chunk((id, "# Public\ndefaced\nshare: public a").into(), "public")
+			.is_err(),
+		"nor through the socket's update path"
+	);
+	assert!(
+		db.del_chunk([id].into(), "public").is_err(),
+		"nor delete it"
+	);
+	assert!(
+		db.set_chunk("# New\nshare: public a".into(), "public")
+			.is_err(),
+		"nor create one of its own"
+	);
+
+	// The note is exactly as john left it
+	assert_eq!(
+		db.get_chunk(id, "john")
+			.unwrap()
+			.read()
+			.unwrap()
+			.chunk()
+			.value,
+		"# Public\nshare: public a"
+	);
+}
+
 fn init() -> DB {
 	let mut db = DB::default();
 	let chunk: DBChunk = ("# Todo \n").into();

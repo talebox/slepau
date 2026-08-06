@@ -76,17 +76,14 @@ fn restrict(_path: &Path) -> io::Result<()> { Ok(()) }
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::test_env::TmpDir;
 
-	fn tmp(name: &str) -> PathBuf {
-		let dir =
-			std::env::temp_dir().join(format!("client_secret_{}_{name}", std::process::id()));
-		fs::remove_dir_all(&dir).ok();
-		dir.join("token")
-	}
+	fn tmp(name: &str) -> TmpDir { TmpDir::new("client_secret", name) }
 
 	#[test]
 	fn holds_exactly_one_token() {
-		let path = tmp("one");
+		let dir = tmp("one");
+		let path = dir.join("token");
 		let store = FileToken::new(&path);
 		assert_eq!(store.get(), None, "nothing stored yet");
 
@@ -100,27 +97,24 @@ mod tests {
 		assert_eq!(store.get(), None);
 		// Clearing what isn't there is not an error
 		store.clear().unwrap();
-
-		fs::remove_dir_all(path.parent().unwrap()).ok();
 	}
 
 	#[cfg(unix)]
 	#[test]
 	fn the_file_is_owner_only() {
 		use std::os::unix::fs::PermissionsExt;
-		let path = tmp("perms");
+		let dir = tmp("perms");
+		let path = dir.join("token");
 		FileToken::new(&path).set("v4.local.tok").unwrap();
 		let mode = fs::metadata(&path).unwrap().permissions().mode();
 		assert_eq!(mode & 0o777, 0o600);
-		fs::remove_dir_all(path.parent().unwrap()).ok();
 	}
 
 	#[test]
 	fn an_empty_file_is_no_token() {
-		let path = tmp("empty");
-		let store = FileToken::new(&path);
+		let dir = tmp("empty");
+		let store = FileToken::new(&dir.join("token"));
 		store.set("   \n").unwrap();
 		assert_eq!(store.get(), None);
-		fs::remove_dir_all(path.parent().unwrap()).ok();
 	}
 }

@@ -156,14 +156,9 @@ fn read(path: &Path) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::test_env::TmpDir;
 
-	fn tmp_dir(test: &str) -> PathBuf {
-		let dir =
-			std::env::temp_dir().join(format!("client_cache_{}_{}", std::process::id(), test));
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		dir
-	}
+	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("client_cache", test) }
 
 	#[test]
 	fn roundtrips_through_the_file() {
@@ -189,7 +184,6 @@ mod tests {
 		let c = Cache::open(&path).unwrap();
 		assert_eq!(c.len(), 1);
 		assert_eq!(c.get("chunks/b/value"), None);
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -204,7 +198,6 @@ mod tests {
 		c.flush().unwrap();
 		drop(c);
 		assert_eq!(Cache::open(&path).unwrap().get("chunks/a/value"), Some("1"));
-		fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -244,11 +237,10 @@ mod tests {
 		// Acked: back to canonical, unflagged
 		j.reset_sent();
 		for op in j.iter().map(|e| e.op.clone()).collect::<Vec<_>>() {
-			j.ack(&op, crate::journal::Outcome::Applied).unwrap();
+			j.ack(&op, crate::journal::Outcome::Applied, None).unwrap();
 		}
 		c.set("chunks/a/value", "newer edit");
 		let v = c.overlay("chunks/a/value", &j).unwrap();
 		assert_eq!((v.value, v.pending), ("newer edit", false));
-		fs::remove_dir_all(&dir).ok();
 	}
 }

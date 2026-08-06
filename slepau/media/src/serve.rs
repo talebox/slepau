@@ -1,0 +1,179 @@
+//! media, as a library.
+//!
+//! Everything that used to live in `main.rs` between the greeting and the
+//! signal handler. `main.rs` is a shim over [`build`] and the `talebox`
+//! bin calls the same function, so there is one copy of media's wiring.
+
+use std::{
+	sync::{Arc, RwLock},
+	time::Duration,
+};
+
+use axum::{
+	error_handling::HandleErrorLayer,
+	middleware::from_fn,
+	routing::{get, post},
+	Extension, Router,
+};
+use common::{
+	conf::Conf,
+	init::save_db,
+	node::Slepau,
+	socket::{ResourceMessage, SocketOpts},
+};
+use hyper::StatusCode;
+use tokio::sync::{broadcast, mpsc, watch};
+use tower_http::timeout::TimeoutLayer;
+
+use crate::{db, ends, socket};
+
+pub const SERVICE: &str = "media";
+pub const GREETING: &str = "\
+	Hey, I'm Media!\n\
+	I hold all your files in a nice format.\n\
+	\n\
+	I'm a rusty HTTP slepau\n\
+	that aims to be self contained.\n\
+	\n\
+	Cookie `auth` tells me who you are 😉\n\
+	\n\
+	";
+
+/// media's slice of the environment: `MEDIA_DB_PATH`, else `DB_PATH`, …
+///
+/// `MEDIA_FOLDER` and [`crate::CACHE_FOLDER`] resolve the same way, in
+/// this crate: media is their only reader, so they were never a collision
+/// — but they are per-service names all the same.
+pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
+
+pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
+	let conf = conf();
+	// Which converters this box has decides which source kinds are convertible at
+	// all; probe once here so the planner only ever reads memory
+	db::extract::probe_capabilities();
+
+	// What media has changed, mainly used to inform the UI
+	// let (media_tx, media_rx) = broadcast::channel(5);
+	// Immediate tasks being requested from the task service
+	let (task_tx, task_rx) = mpsc::channel(5);
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
+
+	let db = common::init::init::<db::DB>(conf).await;
+	// info!("{db:?}");
+	let db = Arc::new(RwLock::new(db));
+	let load_existing_handle;
+	{
+		let db = db.clone();
+		let mut shutdown_rx = shutdown_rx.clone();
+		load_existing_handle = tokio::spawn(async move {
+			let scan_db = db.clone();
+			tokio::task::spawn_blocking(move || {
+				db::def::load_existing(scan_db.clone());
+				db::def::cache_sweep(&scan_db.read().unwrap());
+			})
+			.await
+			.ok();
+			// Legacy media get probed in the background, so their future
+			// requests can be planned instead of blindly transcoded
+			db::probe::probe_sweep(db, &mut shutdown_rx).await;
+		});
+	}
+
+	// Media routes get a generous timeout: uploads can be big and slow,
+	// and version-specific GETs wait on conversions (video can take minutes)
+	let media_timeout = || {
+		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(600))
+	};
+	let short_timeout = || {
+		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
+	};
+
+	// Build router
+	let app = Router::new()
+		.route(
+			"/{id}",
+			get(ends::media_get)
+				.patch(ends::media_patch)
+				.delete(ends::media_delete)
+				.layer(media_timeout()),
+		)
+		.route("/", post(ends::media_post).layer(media_timeout()))
+		.route(
+			"/media/{id}",
+			get(ends::media_get)
+				.patch(ends::media_patch)
+				.delete(ends::media_delete)
+				.layer(media_timeout()),
+		)
+		.route(
+			"/stream",
+			get(socket::websocket_handler)
+				.layer::<_, std::convert::Infallible>(from_fn(
+					auth::validate::flow::auth_required,
+				))
+				.layer(short_timeout()),
+		)
+		.route(
+			"/stats",
+			get(ends::stats)
+				.layer::<_, std::convert::Infallible>(from_fn(
+					auth::validate::flow::auth_required,
+				))
+				.layer(short_timeout()),
+		)
+		.route("/media", post(ends::media_post).layer(media_timeout()))
+		.layer(axum::middleware::from_fn(auth::validate::authenticate))
+		.layer(
+			tower::ServiceBuilder::new()
+				.layer(HandleErrorLayer::new(|_| async {
+					StatusCode::SERVICE_UNAVAILABLE
+				}))
+				.concurrency_limit(100)
+				.layer(Extension(shutdown_rx.clone()))
+				.layer(Extension(resource_tx.clone()))
+				.layer(Extension(task_tx.clone()))
+				.layer(Extension(db.clone())),
+		);
+
+	let conversion_service = tokio::spawn(db::task::conversion_service(
+		db.clone(),
+		shutdown_rx.clone(),
+		resource_tx,
+		task_rx,
+	));
+
+	// Periodically save the DB so a crash doesn't lose all state
+	let periodic_save = {
+		let db = db.clone();
+		let mut shutdown_rx = shutdown_rx.clone();
+		tokio::spawn(async move {
+			loop {
+				tokio::select! {
+					_ = tokio::time::sleep(Duration::from_secs(5 * 60)) => {
+						let db = db.clone();
+						// save_db does blocking IO, keep it off the runtime
+						tokio::task::spawn_blocking(move || save_db(conf, &db, false)).await.ok();
+					}
+					_ = shutdown_rx.changed() => break,
+				}
+			}
+		})
+	};
+
+	Slepau::bind(
+		conf,
+		app,
+		vec![conversion_service, load_existing_handle, periodic_save],
+		Box::new(move || save_db(conf, &db, true)),
+	)
+	.await
+}
+
+/// The socket options media's `/stream` runs with — plain text, and this
+/// service's own durability.
+pub fn socket_opts() -> SocketOpts {
+	SocketOpts {
+		conf: Some(conf()),
+		..Default::default()
+	}
+}

@@ -34,6 +34,30 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
 - `run_chunk`
 - `run_media`
 
+<b>The node</b> (all of them, in one process)
+
+- `run_node` — the `talebox` binary: auth, chunk, media and vreji in one
+  process, each still on its own port, plus the web dist on `:4000`.
+
+This is a *packaging* change, not an architecture one. The services are
+the same crates, the ports are the ones nginx already proxies to, and
+nginx doesn't change; the dev loop keeps the per-service binaries above.
+What differs is the environment: one process cannot give five services
+one `DB_PATH`, so every per-service name resolves as `{SERVICE}_{NAME}`
+first and `{NAME}` second (`CHUNK_DB_PATH`, then `DB_PATH`). The bare
+names in `config/<svc>/dev.toml` therefore mean exactly what they always
+meant; `config/talebox/dev.toml` is the prefixed list. `talebox` refuses
+to boot if two carried services would write the same file.
+
+- `build_node` — the release artifact: **one file**, web dist baked in
+  (`--features embed-web`, so a dev build needs no `web/dist`). Add
+  `--target <triple>` to cross-compile, `--features samn,zarci` for the
+  two optional slepau.
+- `talebox --version`, and `GET :4000/version`, say what a node is
+  running — with the pool's head/manifest format versions beside it.
+- `talebox export --out family.tale`, `verify`, `import`, `drill`,
+  `escrow …` — the exit hatch, mounted from `pool::cli`, so `pool …`
+  and `talebox …` are one implementation.
 
 For more information, just read the scripts on `scripts` folder.
 
@@ -79,6 +103,13 @@ what's tested versus best-effort. Plan and scope: `docs/talebox_mvp.md`.
     - `build_server bin_armv7hf ["--target", "armv7-unknown-linux-gnueabihf", "-Zbuild-std"]`
 	- `organize_out bin_armv7hf`
     - for each binrary name to deploy do: `deploy_docker <binary_name>`
+- The **one binary** takes the same triple and lands beside it, one file
+  per arch (which is what the release channel ships):
+    - `build_web` first — `embed-web` reads `web/dist` at compile time
+    - `build_node --target armv7-unknown-linux-gnueabihf`
+      → `out/bin_node_armv7-unknown-linux-gnueabihf/talebox`
+    - `container/talebox.dockerfile` is its image; the per-service
+      dockerfiles and `organize_out` are unchanged, so both lanes work.
 ---
 # Folder overview
 

@@ -1,10 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use common::utils::{hostname_normalize, DbError, LockedAtomic, LockedWeak};
+use common::utils::{get_secs, hostname_normalize, DbError, LockedAtomic, LockedWeak};
 
-use self::site::{Admin, Site, SiteId};
+use self::{
+	invite::{Invite, InviteId},
+	site::{Admin, Site, SiteId},
+};
 use crate::user::User;
 pub mod data;
+pub mod invite;
 pub mod site;
 pub mod stats;
 
@@ -21,6 +25,8 @@ pub struct DBAuth {
 	pub hosts: HashMap<String, LockedWeak<Site>>,
 	/// UserName -> Admin
 	pub admins: HashMap<String, LockedAtomic<Admin>>,
+	/// Invite Id -> outstanding single-use enrollment link
+	pub invites: HashMap<InviteId, Invite>,
 }
 
 impl DBAuth {
@@ -117,6 +123,82 @@ impl DBAuth {
 			admin.write().unwrap().user.reset_pass(old_pass, pass)
 		}
 	}
+	/// Records a token we just handed out, so auth's admin can list and
+	/// revoke it. Best-effort: a login is not worth failing over a name
+	/// that vanished between the check and here.
+	///
+	/// Takes `&self` — the user lives behind its own lock, so this doesn't
+	/// need the DB's write lock and logins stay concurrent.
+	pub fn record_session(
+		&self,
+		user: &str,
+		site: Option<SiteId>,
+		at: u64,
+		exp: u64,
+		ip: &str,
+	) {
+		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
+			if let Some(user) = site.write().unwrap().users.get_mut(user) {
+				user.session_new(at, exp, ip);
+			}
+		} else if let Some(admin) = self.admins.get(user) {
+			admin.write().unwrap().user.session_new(at, exp, ip);
+		}
+	}
+
+	/// Refuses every token already handed out to `user`.
+	///
+	/// `site` picks the member — owned by `admin`, as `mod_user` requires;
+	/// `None` means the admin of that name, which only a super may do.
+	pub fn revoke(
+		&self,
+		admin: &str,
+		user: &str,
+		site: Option<SiteId>,
+	) -> Result<(), DbError> {
+		let now = get_secs();
+		if let Some(site_id) = site {
+			let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
+			let admin = admin.read().unwrap();
+			let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
+			let mut site = site.write().unwrap();
+			site
+				.users
+				.get_mut(user)
+				.ok_or(DbError::NotFound)?
+				.revoke(now);
+		} else {
+			self.assert_super(admin)?;
+			let target = self.admins.get(user).ok_or(DbError::NotFound)?;
+			target.write().unwrap().user.revoke(now);
+		}
+		crate::revoke::publish(self.revocations());
+		Ok(())
+	}
+
+	/// Every non-zero watermark in the DB, keyed by username.
+	///
+	/// A name that is both an admin and a member of some site collapses to
+	/// the strictest of the two, because a token only carries the name.
+	pub fn revocations(&self) -> BTreeMap<String, u64> {
+		let mut out: BTreeMap<String, u64> = Default::default();
+		let mut add = |user: &User| {
+			if user.revoked_at > 0 {
+				let v = out.entry(user.user.to_owned()).or_default();
+				*v = (*v).max(user.revoked_at);
+			}
+		};
+		for admin in self.admins.values() {
+			add(&admin.read().unwrap().user);
+		}
+		for site in self.sites.values() {
+			for user in site.read().unwrap().users.values() {
+				add(user);
+			}
+		}
+		out
+	}
+
 	/// Try finding user photo in users from provided site
 	/// if none are found, search admin users instead
 	pub fn user_photo(&self, user: &str, site: Option<SiteId>) -> Result<String, DbError> {

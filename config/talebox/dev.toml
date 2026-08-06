@@ -1,0 +1,60 @@
+# The one binary — `run_node`, and the release artifact.
+#
+# One process, one env: five services cannot share one DB_PATH, so every
+# name that differs per service carries the service's own prefix.
+# `common::conf` resolves {SERVICE}_{NAME} first and {NAME} second, so the
+# per-service configs beside this one (config/<svc>/dev.toml, which set
+# the bare names) keep meaning exactly what they always meant.
+#
+# The ports are the ones nginx already proxies to — that is the whole
+# point of "nginx unchanged". The data lives under .tmp/node so a
+# one-binary run and the per-service dev loop can't fight over a DB.
+
+AUTH_SOCKET="0.0.0.0:4001"
+AUTH_URL="http://localhost:4001"
+AUTH_DB_PATH=".tmp/node/auth.db.json"
+AUTH_CACHE_PATH=".tmp/node/auth.cache.json"
+AUTH_DB_BACKUP_FOLDER=".tmp/node/auth_back"
+
+CHUNK_SOCKET="0.0.0.0:4002"
+CHUNK_URL="http://localhost:4002"
+CHUNK_DB_PATH=".tmp/node/chunk.db.json"
+CHUNK_CACHE_PATH=".tmp/node/chunk.cache.json"
+CHUNK_DB_BACKUP_FOLDER=".tmp/node/chunk_back"
+
+MEDIA_SOCKET="0.0.0.0:4003"
+MEDIA_URL="http://localhost:4003"
+MEDIA_DB_PATH=".tmp/node/media.db.json"
+MEDIA_CACHE_PATH=".tmp/node/media.cache.json"
+MEDIA_DB_BACKUP_FOLDER=".tmp/node/media_back"
+MEDIA_MEDIA_FOLDER=".tmp/node/media"
+MEDIA_CACHE_FOLDER=".tmp/node/media_cache"
+
+VREJI_SOCKET="0.0.0.0:4004"
+VREJI_URL="http://localhost:4004"
+
+# Optional, and off unless the binary was built --features samn/zarci.
+SAMN_SOCKET="0.0.0.0:4005"
+SAMN_URL="http://localhost:4005"
+SAMN_DB_PATH=".tmp/node/samn.db.json"
+SAMN_CACHE_PATH=".tmp/node/samn.cache.json"
+SAMN_DB_BACKUP_FOLDER=".tmp/node/samn_back"
+
+ZARCI_SOCKET="0.0.0.0:4007"
+ZARCI_URL="http://localhost:4007"
+ZARCI_DB_PATH=".tmp/node/zarci.db.json"
+ZARCI_CACHE_PATH=".tmp/node/zarci.cache.json"
+ZARCI_DB_BACKUP_FOLDER=".tmp/node/zarci_back"
+
+# One pool for the box, five datasets inside it (named after each
+# service's DB_PATH). This is M3's collapse.
+POOL_FOLDER=".tmp/node/pool"
+
+# One activity log for the box, which is what vreji's safety screen wants
+# to be reading.
+DB_PATH_LOG=".tmp/node/vreji_db"
+
+# The embedded dist, on the one port in the 400x block no slepau uses.
+# A debug build has nothing baked in, so it reads web/dist off disk;
+# `build_node` bakes it in and this keeps working unchanged.
+TALEBOX_WEB_SOCKET="0.0.0.0:4000"

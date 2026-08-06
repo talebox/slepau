@@ -16,22 +16,44 @@ use std::{
 
 use client::{
 	cache::Cache,
-	conn::{self, Config, Event, Handle, Status},
+	conn::{self, Config, Event, Handle, Status, Uploads},
 	journal::Journal,
 	proto::{self, SocketMessage},
 	secret::{FileToken, TokenStore},
+	upload::Spool,
 };
 use log::{debug, info, warn};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// chunk's socket path on the node, and its brotli-binary replies. The MVP
-/// speaks to one service; `TALEBOX_STREAM`/`TALEBOX_BROTLI` exist so a dev
-/// loop can point somewhere else without a rebuild.
-const STREAM: &str = "/chunk/stream";
+use crate::http::ShellUploader;
 
-/// Socket messages the bridge hands to `SocketDB`'s message listener
+/// chunk's socket path on the node, and its brotli-binary replies. This
+/// is the core's own stream: the journal drains over it, and it is the
+/// one the honesty widget speaks for.
+/// `TALEBOX_STREAM`/`TALEBOX_BROTLI` exist so a dev loop can point
+/// somewhere else without a rebuild.
+pub const STREAM: &str = "/chunk/stream";
+
+/// media's stream, carried as well.
+///
+/// A page holds more than one `SocketDB`: chunk's editor pulls media's
+/// store in through `AllSelectable.svelte`. The two used to be told apart
+/// by refusing the second, because every core message reached every
+/// bridge socket and two `SocketDB`s numbering their ids from 1 would
+/// answer each other's requests. They are told apart by **stream** now —
+/// each message names the connection it belongs to, both ways — so the
+/// refusal is gone and media reads work in the app.
+///
+/// It is a *secondary* connection ([`Config::primary`]): it carries reads
+/// and nothing else. Media's writes are uploads, and those are POSTs that
+/// go through the journal (see [`crate::http::ShellUploader`]).
+pub const MEDIA_STREAM: &str = "/media/stream";
+
+/// Socket messages the bridge hands to `SocketDB`'s message listener.
+/// Payload: `{stream, text}` — the stream is what routes a reply to the
+/// `SocketDB` that asked for it (see [`MEDIA_STREAM`]).
 pub const EV_SOCKET: &str = "talebox://socket";
 /// Connection state, for anything that wants it before the widget does
 pub const EV_STATUS: &str = "talebox://status";
@@ -109,6 +131,8 @@ pub struct Shell {
 	/// them: what the UI sees when it opens with no network.
 	cache: Mutex<Cache>,
 	core: Mutex<Option<Handle>>,
+	/// media's stream, read-only. Not the journal's connection.
+	media: Mutex<Option<Handle>>,
 	live: Mutex<Live>,
 	/// Bumped on every (re)start, so a shutting-down core's events can't
 	/// speak for the current one
@@ -132,6 +156,7 @@ impl Shell {
 			node: Mutex::new(node),
 			cache: Mutex::new(cache),
 			core: Mutex::new(None),
+			media: Mutex::new(None),
 			live: Mutex::new(Live {
 				// No token is honestly signed out; with one we're merely not
 				// connected yet
@@ -183,11 +208,35 @@ impl Shell {
 			brotli: std::env::var("TALEBOX_BROTLI")
 				.map(|v| v != "0")
 				.unwrap_or(true),
+			primary: true,
+		})
+	}
+
+	/// media's, on the same node. Plain text, and secondary: the whoami
+	/// probe and the seal poll are questions about the node, and the
+	/// primary connection has already asked them.
+	pub fn media_config(&self) -> Option<Config> {
+		self.node().map(|node| Config {
+			node,
+			stream: MEDIA_STREAM.into(),
+			brotli: false,
+			primary: false,
 		})
 	}
 
 	/// The core's handle, when there is a node to talk to
 	pub fn handle(&self) -> Option<Handle> { self.core.lock().unwrap().clone() }
+
+	/// The handle a stream's messages belong on. An unknown stream has
+	/// none, and the bridge is told so rather than being answered by the
+	/// wrong service.
+	pub fn handle_for(&self, stream: &str) -> Option<Handle> {
+		if stream == MEDIA_STREAM {
+			self.media.lock().unwrap().clone()
+		} else {
+			self.handle()
+		}
+	}
 
 	pub fn pending(&self) -> Pending {
 		let live = self.live.lock().unwrap();
@@ -269,8 +318,13 @@ impl Shell {
 			return;
 		};
 		let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-		if let Some(old) = self.core.lock().unwrap().take() {
-			old.shutdown();
+		for old in [
+			self.core.lock().unwrap().take(),
+			self.media.lock().unwrap().take(),
+		] {
+			if let Some(old) = old {
+				old.shutdown();
+			}
 		}
 		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
 			Ok(v) => v,
@@ -281,16 +335,55 @@ impl Shell {
 				return;
 			},
 		};
+		// Queued photos: the bytes beside the journal, posted over the same
+		// HTTP the webview's own uploads take. A spool we can't open costs
+		// offline uploads and nothing else, so it isn't fatal.
+		let uploads = match Spool::open(spool_path(&self.data, Some(&cfg.node))) {
+			Ok(spool) => Some(Uploads::new(
+				spool,
+				std::sync::Arc::new(ShellUploader::new(self.http.clone(), cfg.node.clone())),
+			)),
+			Err(err) => {
+				warn!(
+					"No upload spool for {} ({err}); photos need a network.",
+					cfg.node
+				);
+				None
+			},
+		};
 		let pending = journal.pending_count();
-		let (handle, events) = conn::spawn(cfg.clone(), self.token().get(), journal);
+		let (handle, events) =
+			conn::spawn_with(cfg.clone(), self.token().get(), journal, uploads);
 		*self.core.lock().unwrap() = Some(handle);
 		info!(
 			"Core started against {}{} ({pending} queued).",
 			cfg.node, cfg.stream
 		);
+		{
+			let app = app.clone();
+			let stream = cfg.stream.clone();
+			tokio::spawn(async move { pump(app, events, generation, stream).await });
+		}
 
-		let app = app.clone();
-		tokio::spawn(async move { pump(app, events, generation).await });
+		// media's stream, carried beside it. Its journal is opened and never
+		// written to: uploads belong to the core's queue above, and every
+		// other media message is a read.
+		let Some(media_cfg) = self.media_config() else {
+			return;
+		};
+		match Journal::open(media_journal_path(&self.data, Some(&cfg.node))) {
+			Ok(journal) => {
+				let (handle, events) =
+					conn::spawn_with(media_cfg.clone(), self.token().get(), journal, None);
+				*self.media.lock().unwrap() = Some(handle);
+				info!("Also carrying {}{}.", media_cfg.node, media_cfg.stream);
+				let app = app.clone();
+				tokio::spawn(
+					async move { pump(app, events, generation, MEDIA_STREAM.into()).await },
+				);
+			},
+			Err(err) => warn!("Couldn't carry {}: {err}", media_cfg.stream),
+		}
 	}
 
 	fn set_status(&self, status: Status) {
@@ -322,12 +415,26 @@ impl Live {
 	}
 }
 
-/// Everything the core pushes, forwarded to the webview.
-async fn pump(app: AppHandle, mut events: UnboundedReceiver<Event>, generation: u64) {
+/// Everything a core pushes, forwarded to the webview under the stream it
+/// belongs to.
+async fn pump(
+	app: AppHandle,
+	mut events: UnboundedReceiver<Event>,
+	generation: u64,
+	stream: String,
+) {
 	let shell = app.state::<std::sync::Arc<Shell>>().inner().clone();
+	// media's connection carries reads: its queue is always empty and its
+	// health is not what the honesty widget speaks for (chunk's is, and one
+	// widget saying two things would be worse than it saying one).
+	let primary = stream != MEDIA_STREAM;
 	while let Some(event) = events.recv().await {
 		if !shell.is_current(generation) {
 			debug!("A retired core still had something to say; dropping it.");
+			continue;
+		}
+		if !primary && !matches!(event, Event::Message(_)) {
+			debug!("{stream}: {event:?}");
 			continue;
 		}
 		match event {
@@ -346,7 +453,7 @@ async fn pump(app: AppHandle, mut events: UnboundedReceiver<Event>, generation: 
 				);
 				emit(&app, EV_PENDING, shell.pending());
 			},
-			Event::Message(m) => on_message(&app, &shell, m),
+			Event::Message(m) => on_message(&app, &shell, &stream, m),
 			Event::Acked {
 				op,
 				outcome,
@@ -395,29 +502,47 @@ async fn pump(app: AppHandle, mut events: UnboundedReceiver<Event>, generation: 
 			},
 		}
 	}
-	debug!("Core generation {generation} stopped talking.");
+	debug!("Core generation {generation} on {stream} stopped talking.");
 }
 
 /// A broadcast, or a reply nobody was holding: cache it and hand it to the
 /// webview as text (see `bridge.js` on why text and not binary).
-fn on_message(app: &AppHandle, shell: &Shell, m: SocketMessage) {
-	if let Some(value) = &m.value {
-		if !m.resource.is_empty() {
-			if let Some(resource) = m.resource.strip_suffix("/diff") {
-				// A diff is only meaningful to whoever holds the old value —
-				// the webview does, we don't, and re-implementing chunk's
-				// diff here would be a second source of truth. Re-read the
-				// value instead: the cache stays honest, and so does the
-				// `base` our next write is made against.
-				refresh(app, resource.to_owned());
-			} else {
-				shell.cache_set_from_node(&m.resource, value);
+fn on_message(app: &AppHandle, shell: &Shell, stream: &str, m: SocketMessage) {
+	// Only the core's own stream feeds the cache. Resource names are per
+	// service — `user` and `views/…` exist on both — so caching media's
+	// answers under chunk's keys would hand the editor somebody's photo
+	// stats as a note, and poison the `base` its next write travels with.
+	if stream != MEDIA_STREAM {
+		if let Some(value) = &m.value {
+			if !m.resource.is_empty() {
+				if let Some(resource) = m.resource.strip_suffix("/diff") {
+					// A diff is only meaningful to whoever holds the old value —
+					// the webview does, we don't, and re-implementing chunk's
+					// diff here would be a second source of truth. Re-read the
+					// value instead: the cache stays honest, and so does the
+					// `base` our next write is made against.
+					refresh(app, resource.to_owned());
+				} else {
+					shell.cache_set_from_node(&m.resource, value);
+				}
 			}
 		}
 	}
-	// A JSON *string*, not an object: `SocketDB.on_message` parses text, and
-	// the core has already un-brotli'd it (see `bridge.js`).
-	emit(app, EV_SOCKET, proto::to_text(&m));
+	emit_socket(app, stream, &proto::to_text(&m));
+}
+
+/// One socket message to the webview, named with the stream it belongs to.
+///
+/// A JSON *string* inside, not an object: `SocketDB.on_message` parses
+/// text, and the core has already un-brotli'd it (see `bridge.js`). The
+/// stream beside it is what lets two `SocketDB`s share one IPC channel
+/// without answering each other's requests.
+pub fn emit_socket(app: &AppHandle, stream: &str, text: &str) {
+	emit(
+		app,
+		EV_SOCKET,
+		serde_json::json!({"stream": stream, "text": text}),
+	);
 }
 
 /// Asks the node for a resource's current value, purely to keep the cache
@@ -535,6 +660,14 @@ fn cache_path(data: &Path, node: Option<&str>) -> PathBuf {
 }
 fn token_path(data: &Path, node: Option<&str>) -> PathBuf {
 	node_dir(data, node).join("token")
+}
+/// Queued photos: bytes beside the journal that names them
+fn spool_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("spool")
+}
+/// media's connection needs a journal to be handed; it never gets a write
+fn media_journal_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("media.journal")
 }
 
 /// A node address as a directory name: readable, and never a path.

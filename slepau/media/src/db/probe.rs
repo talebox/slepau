@@ -323,18 +323,18 @@ pub async fn probe_sweep(db: LockedAtomic<DB>, shutdown: &mut watch::Receiver<()
 
 #[cfg(test)]
 mod test {
+	use media::test_env::TmpDir;
+
 	use super::*;
 
-	fn temp_path(name: &str) -> std::path::PathBuf {
-		let dir =
-			std::env::temp_dir().join(format!("media_probe_test_{}", std::process::id()));
-		std::fs::create_dir_all(&dir).unwrap();
-		dir.join(name)
-	}
+	/// A throwaway folder for this test's fixtures. Removes itself unless
+	/// the test failed — see [`TmpDir`].
+	fn tmp(test: &str) -> TmpDir { TmpDir::new("probe_test", test) }
 
 	#[test]
 	fn raster_probe_reads_dimensions() {
-		let path = temp_path("raster.png");
+		let dir = tmp("raster");
+		let path = dir.join("raster.png");
 		image::ImageBuffer::from_pixel(64, 32, image::Rgb([0u8; 3]))
 			.save(&path)
 			.unwrap();
@@ -342,8 +342,6 @@ mod test {
 		let probe = probe_path(&path, "image/png", None).unwrap();
 		assert_eq!(probe.kind, SourceKind::Raster);
 		assert_eq!(probe.dims(), Some((64, 32)));
-
-		std::fs::remove_file(path).ok();
 	}
 
 	#[test]
@@ -356,7 +354,8 @@ mod test {
 		{
 			return;
 		}
-		let path = temp_path("video.mp4");
+		let dir = tmp("video");
+		let path = dir.join("video.mp4");
 		let out = std::process::Command::new("ffmpeg")
 			.args([
 				"-y",
@@ -389,8 +388,6 @@ mod test {
 		assert!(!probe.has_cover, "a real video stream isn't cover art");
 		assert!(probe.duration.unwrap() > 0.3);
 		assert_eq!(probe.fps, Some(10.0));
-
-		std::fs::remove_file(path).ok();
 	}
 
 	#[test]
@@ -402,11 +399,12 @@ mod test {
 		{
 			return;
 		}
-		let art = temp_path("cover.png");
+		let dir = tmp("cover");
+		let art = dir.join("cover.png");
 		image::ImageBuffer::from_pixel(32, 32, image::Rgb([200u8, 30, 30]))
 			.save(&art)
 			.unwrap();
-		let path = temp_path("withcover.mp3");
+		let path = dir.join("withcover.mp3");
 		let out = std::process::Command::new("ffmpeg")
 			.args(["-y", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1"])
 			.arg("-i")
@@ -428,7 +426,6 @@ mod test {
 			.unwrap();
 		if !out.status.success() {
 			// Old ffmpeg builds without `-disposition` support: nothing to assert
-			std::fs::remove_file(&art).ok();
 			return;
 		}
 
@@ -440,21 +437,18 @@ mod test {
 		assert_eq!(probe.c_v, None);
 		assert_eq!(probe.dims(), None);
 		assert!(probe.has_audio);
-
-		std::fs::remove_file(path).ok();
-		std::fs::remove_file(art).ok();
 	}
 
 	#[test]
 	fn unreadable_rasters_fall_back_to_an_external_reader() {
 		// The last step of the detection chain is a tool attempt, which is how a
 		// camera raw wearing a tiff header gets found
-		let path = temp_path("not-really.tiff");
+		let dir = tmp("raw");
+		let path = dir.join("not-really.tiff");
 		std::fs::write(&path, b"II*\0garbage that no tiff reader will take").unwrap();
 		let probe = probe_path(&path, "image/tiff", None).unwrap();
 		assert_eq!(probe.kind, SourceKind::Raw);
 		assert_eq!(probe.dims(), None, "a raw's size isn't measured");
-		std::fs::remove_file(path).ok();
 	}
 
 	#[test]
@@ -475,7 +469,8 @@ mod test {
 
 	#[test]
 	fn documents_are_probed_for_their_page_count() {
-		let path = temp_path("pages.pdf");
+		let dir = tmp("pages");
+		let path = dir.join("pages.pdf");
 		std::fs::write(
 			&path,
 			concat!(
@@ -494,7 +489,6 @@ mod test {
 		if extract::available("pdfinfo") {
 			assert_eq!(probe.pages, Some(1));
 		}
-		std::fs::remove_file(path).ok();
 	}
 
 	#[test]

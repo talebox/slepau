@@ -1,1 +1,26 @@
 # Production/Release
+
+# The pool (see common/src/init/backup.rs, docs/talebox_family.md).
+#
+# One pool for the box. POOL_FOLDER is deliberately unset here: a
+# per-service deployment still gets it beside its DB, as
+# `<DB_PATH's folder>/<dataset>_pool`, and the one binary names it
+# outright (config/talebox/*.toml) because it has no single DB_PATH to
+# sit beside. Dataset names come from each service's DB_PATH
+# (<SVC>_POOL_DATASET overrides), so one folder holds all of them
+# without a collision.
+K_FAMILY="keys/family.k"
+K_NODE="keys/node.k"
+POOL_HOUSEHOLD="home"
+
+# First seal on Pi-class hardware: new sealed bytes per pass before it
+# pauses and resumes, and an optional rest after each blob written.
+POOL_SEAL_MAX_BYTES="67108864"
+POOL_SEAL_PACE_MS="0"
+
+# Plaintext JSON dumps beside an encrypted pool. Kept for now — init()
+# still reads them, so the pool is an addition and not a one-way door —
+# and bounded by the pool's own retention shape. Flip to "0" once the
+# pool is trusted; M2's exit hatch is what earns deleting them.
+DB_BACKUP_LEGACY="1"
+DB_BACKUP_KEEP="90d,12m"

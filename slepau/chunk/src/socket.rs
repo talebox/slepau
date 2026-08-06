@@ -13,7 +13,7 @@ use axum_client_ip::XRealIp;
 use common::{
 	socket::{
 		handle_socket, MessageType, ResourceMessage, ResourceSender, SocketCtx,
-		SocketMessage, SocketOpts,
+		SocketMessage, SocketOpts, SEALED,
 	},
 	utils::{fnv1a, LockedAtomic, REGEX_TITLE},
 	vreji::log_ip_user_id,
@@ -22,13 +22,16 @@ use log::info;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use crate::db::{
-	chunk::ChunkId,
-	dbchunk::DBChunk,
-	ops::{OpId, OpOutcome, Outcome},
-	user_access::Access,
-	view::{ChunkValue, ChunkVec, ChunkView, SortType, ViewType, CONFLICT_OF},
-	DB,
+use crate::{
+	db::{
+		chunk::ChunkId,
+		dbchunk::DBChunk,
+		ops::{OpId, OpOutcome, Outcome},
+		user_access::Access,
+		view::{ChunkValue, ChunkVec, ChunkView, SortType, ViewType, CONFLICT_OF},
+		DB,
+	},
+	serve::conf,
 };
 type ClientIp = XRealIp;
 
@@ -49,7 +52,10 @@ pub async fn websocket_handler(
 			address,
 			tx_resource,
 			rx_shutdown,
-			SocketOpts { brotli: true },
+			SocketOpts {
+				brotli: true,
+				conf: Some(conf()),
+			},
 			move |m, ctx| dispatch(m, ctx, &db, &user, ip),
 		)
 	})
@@ -146,6 +152,7 @@ fn dispatch(
 					match db.write().unwrap().update_chunk(db_chunk, user) {
 						Ok((users_to_notify, diff, db_chunk)) => {
 							broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user);
+							conf().notify_saved();
 							log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
 							return Ok(Some(MessageType::Ok.into()));
 						},
@@ -220,6 +227,19 @@ fn dispatch(
 			user = json!(user_o);
 		}
 		return Ok(Some((&user).into()));
+	} else if piece == Some(SEALED) {
+		// How far this node's pool has caught up with its DB, pollable on
+		// connect. `common::socket` pushes the same value on every seal;
+		// `null` from a node that doesn't seal.
+		//
+		// Not for a logged-out socket: a public reader gets exactly what a
+		// logged-out HTTP request gets, and there is no HTTP route that
+		// hands out this node's sealed sequence. The safety screen asks for
+		// it with a token carrying `status:read`.
+		if user == "public" {
+			return Err(format!("'{SEALED}' needs an account"));
+		}
+		return Ok(Some((&json!(conf().sealed())).into()));
 	}
 
 	Err(format!("Resource '{}' not recognized", m.resource))
@@ -308,13 +328,27 @@ fn conflict_value(value: &str, original: ChunkId, op: &str) -> String {
 	out
 }
 
-/// Ok reply for a journaled write. `outcome` is where K-durability slots
-/// in at chapter 2; until then it means owner-applied-and-persisted.
+/// Ok reply for a journaled write. `outcome` says what the owner did;
+/// `seq` says which snapshot will make it durable, and is what the
+/// client's journal keys its awaiting-durable tail on. Chapter 3 upgrades
+/// that sequence from "sealed locally" to "K replicas hold it" without
+/// moving a field.
 fn outcome_reply(v: &OpOutcome) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((&json!(v)).into()))
 }
 fn error_reply(err: &str) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((MessageType::Error, &err.to_string()).into()))
+}
+
+/// A write that landed, before `write_journaled`'s `record` stamps it
+/// with the sequence that will seal it.
+fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutcome {
+	OpOutcome {
+		outcome,
+		id,
+		conflict_id,
+		seq: None,
+	}
 }
 
 /// A write that came out of a client journal:
@@ -351,6 +385,9 @@ fn write_journaled(
 	if let Some(op) = &op {
 		if let Some(recorded) = db.read().unwrap().op_seen(user, op) {
 			log_ip_user_id("chunk_replay", ip.0, user, id.inner().into());
+			// `..recorded` carries the *original* sequence: the replay is a
+			// no-op, so waiting on a fresh one would be waiting on a seal
+			// this write was never going to be in
 			return outcome_reply(&OpOutcome {
 				outcome: Outcome::Duplicate,
 				..recorded
@@ -358,10 +395,20 @@ fn write_journaled(
 		}
 	}
 
-	let record = |db: &LockedAtomic<DB>, outcome: OpOutcome| {
+	// Stamps a landed write with the sequence that will seal it, records
+	// it against the op, and wakes the seal loop so "seconds" is the RPO.
+	//
+	// The sequence is read *after* the write has committed, and that order
+	// is the whole correctness of durable-ack: a seal that lands between
+	// the commit and here snapshots a DB that already holds the write, so
+	// the number handed back names a seal it is genuinely in. Read a
+	// moment earlier and it could name the seal it just missed.
+	let record = |db: &LockedAtomic<DB>, mut outcome: OpOutcome| {
+		outcome.seq = conf().pending_seq();
 		if let Some(op) = &op {
 			db.write().unwrap().op_record(user, op, outcome.clone());
 		}
+		conf().notify_saved();
 		outcome
 	};
 
@@ -385,11 +432,7 @@ fn write_journaled(
 			.send(ResourceMessage::from(("chunks", users_to_notify)))
 			.ok();
 		log_ip_user_id("chunk_put", ip.0, user, id.inner().into());
-		return outcome_reply(&record(db, OpOutcome {
-			outcome: Outcome::Created,
-			id,
-			conflict_id: None,
-		}));
+		return outcome_reply(&record(db, landed(Outcome::Created, id, None)));
 	}
 
 	// 3. A create whose id someone else got to first
@@ -417,11 +460,7 @@ fn write_journaled(
 			Ok((users_to_notify, diff, db_chunk)) => {
 				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user);
 				log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
-				return outcome_reply(&record(db, OpOutcome {
-					outcome: Outcome::Applied,
-					id,
-					conflict_id: None,
-				}));
+				return outcome_reply(&record(db, landed(Outcome::Applied, id, None)));
 			},
 			Err(err) => {
 				log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
@@ -472,18 +511,18 @@ fn write_journaled(
 
 	log_ip_user_id("chunk_conflict", ip.0, user, id.inner().into());
 	log_ip_user_id("chunk_put", ip.0, user, conflict_id.inner().into());
-	outcome_reply(&record(db, OpOutcome {
-		outcome: Outcome::Conflict,
-		id,
-		conflict_id: Some(conflict_id),
-	}))
+	// A conflict copy *is* the write landing, as a copy — so it seals like
+	// any other write, and the entry waits for that seal like any other
+	outcome_reply(&record(
+		db,
+		landed(Outcome::Conflict, id, Some(conflict_id)),
+	))
 }
 
 #[cfg(test)]
 mod tests {
 	use std::{
 		collections::HashSet,
-		fs,
 		net::{IpAddr, Ipv4Addr},
 		sync::{Arc, RwLock},
 	};
@@ -501,9 +540,7 @@ mod tests {
 		broadcast::Receiver<ResourceMessage>,
 	) {
 		// Keep test vreji logging out of the dev database
-		let log_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_vreji_db");
-		fs::create_dir_all(log_dir).ok();
-		std::env::set_var("DB_PATH_LOG", log_dir);
+		crate::test_env::log_db();
 
 		let (tx_resource, rx_resource) = broadcast::channel(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
@@ -639,6 +676,63 @@ mod tests {
 			json!({"outcome": "duplicate", "id": id.to_quint()})
 		);
 		assert_eq!(value_of(&db, id), "# Offline\n");
+	}
+
+	#[test]
+	fn a_replay_reports_the_sequence_it_was_recorded_under() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		// What a node that seals recorded for this op the first time round
+		db.write()
+			.unwrap()
+			.op_record("john", "babab_dabab", OpOutcome {
+				outcome: Outcome::Applied,
+				id,
+				conflict_id: None,
+				seq: Some(5),
+			});
+		let r = dispatch(
+			write(id, "# Sent twice\n", Some("babab_dabab"), Some("1")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		// A fresh sequence here would have the client waiting on a seal this
+		// write was never going to be in
+		assert_eq!(
+			value_json(&r),
+			json!({"outcome": "duplicate", "id": id.to_quint(), "seq": 5})
+		);
+	}
+
+	#[test]
+	fn a_node_that_doesnt_seal_promises_nothing() {
+		let (db, ctx, _rx) = test_setup();
+		// No seal loop in this process, so the resource answers `null` and
+		// an outcome carries no sequence — which is exactly the pre-pool
+		// behavior: the client's entry clears at ack
+		let r = dispatch(msg("sealed"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r), json!(null));
+
+		let id = ChunkId::default();
+		let r = dispatch(
+			write(id, "# Offline\n", Some("babab_dabab"), None),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(
+			value_json(&r),
+			json!({"outcome": "created", "id": id.to_quint()})
+		);
 	}
 
 	#[test]
@@ -1151,5 +1245,139 @@ mod tests {
 		assert_eq!(v["notes_visible"], 1);
 		assert_eq!(v["notes_owned"], 1);
 		assert_eq!(v["notes_owned_public"], 0);
+	}
+
+	// The public tier over the socket. A logged-out socket must answer
+	// exactly what a logged-out HTTP request answers — no more.
+
+	/// Seeds a chunk shared with `public`, returns its id
+	fn seed_public(db: &LockedAtomic<DB>) -> ChunkId {
+		let chunk: DBChunk = "# Public\nHello world\nshare: public r".into();
+		let id = chunk.chunk().id;
+		db.write().unwrap().set_chunk(chunk, "john").unwrap();
+		id
+	}
+
+	#[test]
+	fn a_logged_out_socket_reads_a_shared_chunk_by_id() {
+		let (db, ctx, _rx) = test_setup();
+		// john's unshared note, before a second one muddies `seed_id`
+		let id_private = seed_id(&db);
+		let id_public = seed_public(&db);
+
+		let r = dispatch(
+			msg(&format!("chunks/{id_public}")),
+			&ctx,
+			&db,
+			&user("public"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["id"], json!(id_public.to_quint()));
+
+		let r = dispatch(
+			msg(&format!("chunks/{id_public}/value")),
+			&ctx,
+			&db,
+			&user("public"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert!(value_json(&r).as_str().unwrap().contains("Hello world"));
+
+		// Anything not shared is NotFound, same as over HTTP
+		let r = dispatch(
+			msg(&format!("chunks/{id_private}")),
+			&ctx,
+			&db,
+			&user("public"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+	}
+
+	#[test]
+	fn a_logged_out_socket_gets_no_views_and_no_writes() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_public(&db);
+		let before = value_of(&db, id);
+
+		// No listing, no graph, no inbox
+		for view in ["views/notes", "views/conflicts"] {
+			let r = dispatch(msg(view), &ctx, &db, &user("public"), test_ip())
+				.unwrap()
+				.unwrap();
+			assert_eq!(
+				value_json(&r).as_array().unwrap().len(),
+				0,
+				"'{view}' must stay empty for a logged-out socket"
+			);
+		}
+		let r = dispatch(msg("views/well"), &ctx, &db, &user("public"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&r),
+			json!([null]),
+			"the well has no children to walk for public"
+		);
+
+		// A plain edit, and a journaled one, both refused
+		let r = dispatch(
+			SocketMessage {
+				resource: format!("chunks/{id}/value"),
+				value: Some("# Public\ndefaced\nshare: public r".into()),
+				..Default::default()
+			},
+			&ctx,
+			&db,
+			&user("public"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+
+		let base = base_of(&db, id);
+		let r = dispatch(
+			write(id, "# Public\ndefaced\n", Some("babab_dabab"), Some(&base)),
+			&ctx,
+			&db,
+			&user("public"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+
+		// A create, too — an unknown id is the one write that doesn't need
+		// access to anything that already exists
+		let r = dispatch(
+			write(ChunkId::default(), "# Theirs\n", Some("babab_dabaf"), None),
+			&ctx,
+			&db,
+			&user("public"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+
+		assert_eq!(value_of(&db, id), before, "nothing public sent landed");
+		assert_eq!(db.read().unwrap().get_chunks("public").len(), 0);
+	}
+
+	#[test]
+	fn a_logged_out_socket_is_told_nothing_about_the_pool() {
+		let (db, ctx, _rx) = test_setup();
+		assert!(
+			dispatch(msg(SEALED), &ctx, &db, &user("public"), test_ip()).is_err(),
+			"the node's sealed sequence isn't public"
+		);
+		assert!(dispatch(msg(SEALED), &ctx, &db, &user("john"), test_ip()).is_ok());
 	}
 }

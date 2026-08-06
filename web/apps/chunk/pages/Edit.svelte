@@ -41,6 +41,11 @@
 
 	// Last value we know the server has (arrived whole, or saved successfully)
 	let last_sent_value = "";
+	// Was `last_sent_value` set by a save whose broadcast hasn't come back yet?
+	// While true, a view/value_hash mismatch is a stale view, not a lost diff —
+	// re-fetching now races our own write and can revert the editor to the
+	// pre-save value. Cleared once the view confirms our hash.
+	let last_sent_was_save = false;
 
 	// Subscribe to the view, for value reconciliation via value_hash
 	$: view$ = _id ? db.subscribeTo(`chunks/${_id}`, { request_on: false }) : undefined;
@@ -49,12 +54,19 @@
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
 	// our value won't match the server's. Only trust this when the editor
 	// is clean (no unsent local edits), otherwise we'd wipe ongoing typing.
+	// After a save the view's hash is stale until our write's broadcast
+	// comes back around — that's not a desync, so wait for the view to
+	// confirm (or move on) rather than re-fetching against a write that may
+	// not have landed yet.
 	$: if (view?.value_hash && editor && editor.value === last_sent_value) {
-		if (String(fnv1a(editor.value)) !== view.value_hash) {
+		if (String(fnv1a(editor.value)) === view.value_hash) {
+			last_sent_was_save = false;
+		} else if (!last_sent_was_save) {
 			db.send({ resource: `chunks/${_id}/value` }, (v) => {
 				if (editor) {
 					editor.value = v;
 					last_sent_value = v;
+					last_sent_was_save = false;
 				}
 			});
 		}
@@ -67,6 +79,7 @@
 		if (!editor.value) {
 			editor.value = value;
 			last_sent_value = value;
+			last_sent_was_save = false;
 		}
 	}
 
@@ -143,6 +156,7 @@
 			(v, sub) => {
 				sub?.set(value);
 				last_sent_value = value;
+				last_sent_was_save = true;
 				setStatus(Promise.resolve("Saved"));
 				on_success?.();
 			},
@@ -154,6 +168,7 @@
 				// Reset the editor to the last valid value
 				editor.value = v_;
 				last_sent_value = v_;
+				last_sent_was_save = false;
 			},
 		);
 	}

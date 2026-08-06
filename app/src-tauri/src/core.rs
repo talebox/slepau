@@ -147,6 +147,14 @@ impl Shell {
 			generation: AtomicU64::new(0),
 			http: reqwest::Client::builder()
 				.user_agent(concat!("talebox-app/", env!("CARGO_PKG_VERSION")))
+				// The bridge is a transport shim, not a browser: a 302 from the
+				// node carries `Set-Cookie` on the redirect response itself
+				// (auth's `/logout` is `302 + auth=; Max-Age=0 + Location: /`),
+				// and reqwest drops it when following to the final 200. Not
+				// following lets `http::forward` see the cookie and clear the
+				// token — the webview's `fetch` shim returns the 302 raw, and
+				// no caller acts on the `Location` anyway.
+				.redirect(reqwest::redirect::Policy::none())
 				.build()
 				.expect("an http client"),
 		}
@@ -200,6 +208,22 @@ impl Shell {
 
 	pub fn cache_set(&self, resource: &str, value: &str) {
 		self.cache.lock().unwrap().set(resource, value);
+	}
+
+	/// Records a value the **node** sent us, in the form the cache (and so
+	/// [`base_for`](Self::base_for)) needs: the raw value, not the wire form.
+	///
+	/// Every `value` on the wire is `serde_json::to_string(&T)` of whatever
+	/// the owner serialized — for `chunks/<id>/value` that's a `ChunkValue
+	/// (String)`, i.e. a JSON string. The node hashes the **raw** string for
+	/// a write's `base` (see `write_journaled`), and the SPA writes raw text,
+	/// so the cache has to hold raw too — otherwise `base_for` hashes the
+	/// JSON-encoded form and every edit after a read looks stale → a spurious
+	/// conflict copy. Decoding as a `String` undoes the wire encoding for
+	/// chunk values; anything that isn't a JSON string (views, `user`, …)
+	/// stays as-is, and `base_for` is never asked about those anyway.
+	pub fn cache_set_from_node(&self, resource: &str, wire: &str) {
+		self.cache_set(resource, &raw_from_wire(wire));
 	}
 
 	pub fn cache_flush(&self) {
@@ -387,7 +411,7 @@ fn on_message(app: &AppHandle, shell: &Shell, m: SocketMessage) {
 				// `base` our next write is made against.
 				refresh(app, resource.to_owned());
 			} else {
-				shell.cache_set(&m.resource, value);
+				shell.cache_set_from_node(&m.resource, value);
 			}
 		}
 	}
@@ -405,7 +429,7 @@ fn refresh(app: &AppHandle, resource: String) {
 		let shell = app.state::<std::sync::Arc<Shell>>().inner().clone();
 		let Some(handle) = shell.handle() else { return };
 		match handle.request(&resource, None).await {
-			Ok(Some(value)) => shell.cache_set(&resource, &value),
+			Ok(Some(value)) => shell.cache_set_from_node(&resource, &value),
 			Ok(None) => {},
 			Err(reason) => debug!("Couldn't refresh {resource}: {reason}"),
 		}
@@ -453,6 +477,19 @@ pub fn fnv1a(v: &str) -> u64 {
 		h = h.wrapping_mul(0x100000001b3);
 	}
 	h
+}
+
+/// The raw value a `value` field on the wire carries, undoing the JSON
+/// encoding every `From<(&str, &T: Serialize)> for SocketMessage` applies.
+///
+/// For `chunks/<id>/value` the node sends `ChunkValue(String)`, which
+/// serializes as a JSON string; `write_journaled` hashes the **raw** string
+/// for a write's `base`, so the cache has to hold raw — not the wire form —
+/// or `base_for` hashes the wrong bytes and every edit after a read looks
+/// stale. Anything that isn't a JSON string (views, `user`, …) is returned
+/// as-is; `base_for` is never asked about those.
+fn raw_from_wire(wire: &str) -> String {
+	serde_json::from_str::<String>(wire).unwrap_or_else(|_| wire.to_owned())
 }
 
 /// `https://host[:port]`, the way the first-run screen asks for it.
@@ -546,6 +583,29 @@ mod tests {
 		assert_eq!(fnv1a(""), 0xcbf29ce484222325);
 		assert_eq!(fnv1a("a"), 0xaf63dc4c8601ec8c);
 		assert_eq!(fnv1a("foobar"), 0x85944171f73967e8);
+	}
+
+	#[test]
+	fn base_for_hashes_the_raw_value_not_the_wire_form() {
+		// The node sends `value = serde_json::to_string(&ChunkValue(raw))`,
+		// i.e. a JSON string on the wire; the node's `write_journaled` hashes
+		// the **raw** value for the `base` comparison. A write's base must be
+		// `fnv1a(raw)`, so a value cached from the node (`cache_set_from_node`)
+		// has to be decoded before it's hashed — otherwise every edit after a
+		// read is a spurious conflict. (The e2e suite pins this contract:
+		// `base = fnv1a(raw)`.)
+		let raw = "# Shared\n\nthe original\n";
+		// what the node sends: `serde_json::to_string(&ChunkValue(raw))`
+		let wire = serde_json::to_string(raw).unwrap();
+		// `cache_set_from_node` decodes wire → raw before storing
+		let cached = raw_from_wire(&wire);
+		assert_eq!(cached, raw);
+		// and `base_for` is `fnv1a(cached)` — which must equal `fnv1a(raw)`,
+		// the bytes the node hashes
+		assert_eq!(fnv1a(&cached), fnv1a(raw));
+		// A JSON object (views, user) is left untouched, not mis-decoded
+		let view = serde_json::json!({"a": 1}).to_string();
+		assert_eq!(raw_from_wire(&view), view);
 	}
 
 	#[test]

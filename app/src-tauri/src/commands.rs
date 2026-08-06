@@ -240,7 +240,7 @@ async fn read(
 	};
 	match live {
 		Ok(Some(v)) => {
-			shell.cache_set(resource, &v);
+			shell.cache_set_from_node(resource, &v);
 			Ok(Some(v))
 		},
 		Ok(None) => Ok(None),

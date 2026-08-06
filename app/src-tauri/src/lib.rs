@@ -17,6 +17,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 mod commands;
 mod core;
 mod http;
+mod protocol;
 
 /// `window.__talebox__`, injected before the SPA boots so `SocketDB` and
 /// `fetchE` find a bridge the moment they look for one. An init script (not
@@ -45,6 +46,10 @@ The webview renders; the core owns the network.\n\n"
 	);
 
 	let app = tauri::Builder::default()
+		// Ours, not Tauri's: `/media/…` and friends are the node's, everything
+		// else is the embedded bundle. An `<img>` is not a `fetch` and never
+		// reaches the bridge, so the door has to be here.
+		.register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::front_door)
 		.invoke_handler(tauri::generate_handler![
 			commands::node_get,
 			commands::node_set,

@@ -27,6 +27,8 @@ app/
 		src/commands.rs     what the webview may ask for
 		src/http.rs         the transport behind the bridge's fetch, and the
 		                    uploader that drains queued photos over it
+		src/protocol.rs     the front door: tauri://localhost, routed the way
+		                    nginx routes (see "The front door")
 	dist/                 generated, gitignored
 ```
 
@@ -90,8 +92,9 @@ source scripts/source.nu
 
 app_web              # yarn build in web/ (the same --public-url /web bundles)
 app_dist             # assemble app/dist (shell + bundles, at the right URLs)
-app run              # app_web + app_dist + cargo tauri dev
+app run              # app_web + app_dist + cargo tauri dev, on the front door
 app run --node http://localhost:8000 --data .tmp/app
+app run --dev-server # the CLI's :1430 server instead (no node paths)
 app run --bundled    # build a real binary and run *that* (asset protocol)
 stack up / stack down  # the throwaway node: auth + chunk + media + nginx :8123
 app build            # release bundle (deb + AppImage) under src-tauri/target
@@ -140,6 +143,56 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
   `rerun-if-changed` input, so a reassembled bundle does rebuild the crate —
   but a bundle assembled *after* the build is still the old one inside the
   binary.
+
+## The front door
+
+`src-tauri/src/protocol.rs` **replaces** Tauri's `tauri://localhost` handler.
+Tauri registers its own only when the app hasn't (`manager/webview.rs`), so
+registering `tauri` is all it takes to own every request the webview makes,
+and to route the same table nginx does:
+
+| Request | Answered by |
+|---|---|
+| `/auth/…`, `/chunk/…`, `/media/…`, `/vreji/…`, `/zarci/…`, `/samn/…` | the node, over `client`'s HTTP client, with the core's cookie |
+| …minus `/chunk/app`, `/chunk/`, `/auth/app`, `/media/app` | the embedded bundle — these are pages we host |
+| everything else | the embedded bundle, resolved exactly as before |
+
+The reason it lives here and not in the bridge is that **an element load is
+not a `fetch`**. `<img src="/media/…">` never reaches `globalThis.fetch`, and
+neither does `srcset`, `<source>`, `<video poster>`, `<audio src>`,
+`<object data>`, a CSS `background-image: url(…)`, a `<a download>` click,
+`EventSource`, an XHR, or a `Request` object the fetch patch deliberately
+declines to touch. Patching each of those is a list to keep up with; owning
+the protocol is not a list at all. It is also every slepau at once rather than
+just media — `/auth/user/<id>/photo` and anything vreji or zarci embeds ride
+the same door.
+
+What it does with a request:
+
+- **Method, query and headers travel.** `Range` and the conditional headers go
+  out as they came in, so seeking a video and revalidating a thumbnail behave
+  the way they do in a browser, and the status comes back untouched — media's
+  `202 Accepted` + `Retry-After` for a build it predicts will be slow still
+  reaches `Media.svelte`'s `on_error`/`retry_after` loop.
+- **`accept-encoding` is dropped.** This client is built without the gzip and
+  brotli features, so asking for an encoding we can't undo would hand the
+  webview bytes it can't read. Hop-by-hop headers are stripped on the way
+  back for the same reason.
+- **The cookie is ours.** `Set-Cookie: auth=…` is absorbed by the core
+  (`http::take_headers`, shared with `http_fetch`) rather than handed to the
+  webview, so there is still exactly one token and it lives on the Rust side.
+- **Unreachable is `503` with the reason in it**, never an invented answer. An
+  element only ever says "error"; the sentence is for `retry_after` and the
+  log.
+
+The bridge's `fetch` patch stays, and not out of caution: `http_fetch` is what
+captures a login's `Set-Cookie` and what queues a photo the node didn't take.
+The door would carry those requests correctly, but it would carry them past
+the journal. The two share `is_node_path` — one rule, written twice, pinned on
+both sides (`protocol.rs`'s `the_door_routes_what_nginx_routes` and
+`bridge.test.js`'s `the patched global routes the table the front door
+routes`). A path only one of them claims is a request that behaves differently
+depending on which element made it.
 
 ## The bridge
 
@@ -390,21 +443,34 @@ back down.
 ### `cargo tauri dev` is not the app we ship
 
 With no `devUrl` in `tauri.conf.json`, the Tauri CLI starts **its own dev
-server** and points the webview at it. That is a different environment from a
-bundled build in ways that hide and create bugs:
+server** and points the webview at it — `http://127.0.0.1:1430`, an origin the
+front door never sees. Every difference below followed from that, and the last
+one is fatal now that the door exists: a custom protocol handler is not
+reached from an http origin, so `<img src="/media/…">` cannot resolve there at
+all.
 
-| | `app run` (dev) | `app run --bundled`, and every release |
+So `app run` passes **`--no-dev-server`**: the webview loads
+`tauri://localhost` off the embedded bundle, the same door a release uses. The
+frontend here is static and `app_dist` has already built it, so the dev server
+only ever bought a reload without a rebuild — and `--additional-watch-folders
+../dist` buys that back, since `build.rs` embeds `app/dist` at compile time.
+`app run --dev-server` puts the old lane back if you want it.
+
+| | `app run --dev-server` | `app run` and `--bundled`, and every release |
 |---|---|---|
 | origin | `http://127.0.0.1:1430` | `tauri://localhost` (Linux/macOS; `http://tauri.localhost` on Windows/Android) |
-| assets | HTTP, live-reloaded | embedded, Tauri's asset protocol |
+| assets | HTTP, live-reloaded | embedded, through `protocol.rs` |
+| node paths | the dev server's 404 | proxied to the node, cookie and all |
 | secure context | yes — service workers register | custom scheme — they don't |
 | `localStorage` | one origin's | a *different* one |
 | `history.pushState` | plain http, always allowed | a custom scheme; webview-dependent |
 
-So a routing, storage or asset bug can exist in exactly one of them. The
+A routing, storage or asset bug could exist in exactly one of them. The
 `PREFIX` bug below was invisible in dev and blanked the whole notes page in the
-bundle. **Anything touching those three has to be seen under `--bundled`
-before it counts as fixed.**
+bundle. That is what closing the gap is for — but `--bundled` is still a
+release build of the bundle that shipped, so **anything touching routing,
+storage or asset resolution is still worth seeing there before it counts as
+fixed.**
 
 The bridge logs what each webview reports, at `debug`, for exactly this reason:
 
@@ -445,15 +511,22 @@ from the browser.
   `client/src/conn.rs` (`generate_key()` + four headers) and covered
   end-to-end by `web/e2e/core.test.js`, which drives the same `conn` against
   a live chunk.
-- **Media bytes.** `<img src="/media/…">` is an element load, not a `fetch`,
-  so it hits the asset protocol and doesn't resolve. Media's *stream* and its
-  *uploads* are carried now (see "The bridge" and "A photo picked in airplane
-  mode"); the pixels of an already-stored photo are still a browser story,
-  and want a custom protocol handler rather than another shim.
+- ~~**Media bytes.** `<img src="/media/…">` is an element load, not a `fetch`,
+  so it hits the asset protocol and doesn't resolve.~~ Fixed by owning the
+  protocol instead of shimming the elements — see "The front door". Media's
+  stream, its uploads and now its pixels are all carried, and so is every
+  other slepau's.
 - **Offline media reads.** media's connection feeds no cache — resource names
   collide with chunk's — so a photo *list* fails honestly with no network
-  instead of showing the last one. Queued uploads are unaffected: those live
-  in the journal.
+  instead of showing the last one, and the front door answers an `<img>` with
+  a `503` rather than the bytes it fetched last week. Caching artifacts on
+  disk (keyed by path + query, with a budget) is the obvious next move and is
+  deliberately not in yet: it is a disk-eviction policy, not a protocol.
+  Queued uploads are unaffected — those live in the journal.
+- **The guest face.** `/page/<id>`, chunk's logged-out shared page, is on the
+  front door's table in `config/routes.toml` but not on the app's: neither
+  `is_node_path` claims it. Nothing in the bundles links to it from inside the
+  shell, and adding it would change what the `fetch` patch carries too.
 - **iOS.** No lane at all: there is no Mac in this repo, so the scripts don't
   pretend to have one. `tauri.conf.json`'s `bundle.iOS` and
   `src-tauri/Info.ios.plist` (`NSAllowsLocalNetworking`, for a node at

@@ -326,11 +326,17 @@
 	 * Paths the *node* serves, in the front-door layout `scripts/nginx.nu`
 	 * renders from `config/routes.toml` — and their exceptions, which are
 	 * pages this shell serves itself (`/chunk/app`, `/chunk/`, …). Anything
-	 * else is an app asset and belongs to Tauri's own protocol.
+	 * else is an app asset.
+	 *
+	 * Twin of `is_node_path` in `src-tauri/src/protocol.rs`, which routes the
+	 * same table for everything that isn't a `fetch`. The two must agree: a
+	 * path only one of them claims is a request that behaves differently
+	 * depending on which element made it.
 	 */
 	const NODE_PATH = /^\/(auth|chunk|media|vreji|zarci|samn)\//
 	const APP_PATH = /^\/(auth|chunk|media)\/(app|$)/
 	const is_node_path = (path) => NODE_PATH.test(path) && !APP_PATH.test(path)
+
 
 
 
@@ -417,9 +423,11 @@
 
 	/**
 	 * `web/common/stores/user.ts` (and anything else we don't own) calls the
-	 * bare global `fetch`, which in here would hit Tauri's asset protocol and
-	 * get index.html back with a cheerful 200. So the global is patched for
-	 * node paths only; assets keep the real one.
+	 * bare global `fetch`. The front door (`src-tauri/src/protocol.rs`) would
+	 * carry it correctly on its own — but only `http_fetch` keeps the
+	 * `Set-Cookie` a login answers with, and only it queues a photo the node
+	 * didn't take. So the global stays patched for node paths; assets keep the
+	 * real one.
 	 */
 	const real_fetch = globalThis.fetch?.bind(globalThis)
 	if (real_fetch) {

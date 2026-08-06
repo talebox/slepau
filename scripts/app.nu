@@ -50,15 +50,21 @@ export def app_dist [] {
 
 # Debug build + run with the webview attached — the desktop dev loop.
 #
-# `--bundled` is a different environment, not a nicety: the dev loop runs on
-# http://127.0.0.1:1430 over HTTP, a release runs on tauri://localhost off the
-# asset protocol — different storage origin, no service workers, pushState at
-# the webview's discretion. Routing, storage and asset bugs can exist in only
-# one of them.
+# `--no-dev-server` by default, so the webview loads `tauri://localhost` off
+# the front door in `src-tauri/src/protocol.rs` — the same door a release uses.
+# The frontend here is static and already built by `app_dist`, so the CLI's
+# dev server bought only a reload-without-rebuild, and cost a lane where
+# `<img src="/media/…">` couldn't resolve (the protocol handler isn't reached
+# from an http origin). `--dev-server` puts it back.
+#
+# `--bundled` is still a different environment: a release embeds the bundle
+# and is built in release mode. Routing and storage now match; build flags and
+# asset freshness don't.
 export def "app run" [
 	--node: string = $DEV_NODE
 	--data: string = ".tmp/app"
-	--bundled  # build a real binary and run that (asset protocol, no dev server)
+	--bundled     # build a real binary and run that
+	--dev-server  # the CLI's static server on :1430 instead of the front door
 ] {
 	load_env_dev
 	app_web
@@ -74,9 +80,14 @@ export def "app run" [
 		do { cd app/src-tauri; cargo tauri build --debug --no-bundle }
 		print "Running app/target/debug/talebox-app — this is the shipped environment."
 		^./app/target/debug/talebox-app
-	} else {
+	} else if $dev_server {
+		print "Dev server on :1430 — node paths won't resolve for element loads."
 		cd app/src-tauri
 		cargo tauri dev
+	} else {
+		cd app/src-tauri
+		# app/dist is embedded at compile time, so it has to be watched too
+		cargo tauri dev --no-dev-server --additional-watch-folders ../dist
 	}
 }
 

@@ -15,8 +15,15 @@ const calls = []
 /** Pushes a message the way `core::emit_socket(stream, text)` does */
 let deliver
 
+/** What the *real* fetch was handed — i.e. what the bridge declined to carry */
+const passed = []
+
 // The globals an init script may assume, and nothing more
 globalThis.addEventListener = () => {}
+globalThis.fetch = (input) => {
+	passed.push(String(input))
+	return Promise.resolve(new Response("an asset"))
+}
 globalThis.__TAURI__ = {
 	core: {
 		invoke: (cmd, args) => {
@@ -205,6 +212,31 @@ test("a body that is neither says so, and says what it was", async () => {
 		() => bridge.fetch("/media/media", { method: "POST", body: new FormData() }),
 		/carries text and bytes, not FormData/
 	)
+})
+
+test("the patched global routes the table the front door routes", async () => {
+	// Twin of `the_door_routes_what_nginx_routes` in
+	// `src-tauri/src/protocol.rs`: the door carries element loads, this carries
+	// `fetch`, and a path only one of them claims would behave differently
+	// depending on which one asked for it.
+	calls.length = 0
+	passed.length = 0
+	const node = [
+		"/media/babab_dabab",
+		"/media/media/babab_dabab?max=21x21",
+		"/auth/user/babab_dabab/photo",
+		"/chunk/chunks",
+		"/vreji/logs",
+	]
+	const ours = ["/", "/web/chunk/index.js", "/login", "/chunk/", "/chunk/app"]
+	for (const url of [...node, ...ours]) await globalThis.fetch(url)
+
+	assert.deepEqual(
+		calls.filter(([cmd]) => cmd === "http_fetch").map(([, a]) => a.request.url),
+		node,
+		"the node's, over the core's transport"
+	)
+	assert.deepEqual(passed, ours, "the bundle's, left to the webview")
 })
 
 test("the console is copied to the core, level and all", async () => {

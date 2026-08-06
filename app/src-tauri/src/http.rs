@@ -22,8 +22,8 @@ use crate::core::Shell;
 
 /// A request that never answers must not hang the UI
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// …except a photo on a slow link, which is allowed to take a while
-/// before we decide nobody is listening
+/// …except a photo on a slow link — going either way — which is allowed to
+/// take a while before we decide nobody is listening
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Headers that describe *this* hop, not the answer. The webview rebuilds a
@@ -131,10 +131,29 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 	};
 
 	let status = reply.status();
+	let headers = take_headers(shell, &reply);
+	let body = reply
+		.text()
+		.await
+		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
+
+	Ok(HttpReply {
+		status: status.as_u16(),
+		status_text: status.canonical_reason().unwrap_or("").to_owned(),
+		headers,
+		body,
+	})
+}
+
+/// The answer's headers, minus the ones that describe this hop — and with any
+/// `auth` cookie absorbed on the way past.
+///
+/// A login anywhere in the app logs the core in (we capture the `Set-Cookie`);
+/// a logout logs it out (`auth=; Max-Age=0`). Both the bridge's `fetch` and the
+/// front-door protocol come through here, so a bundled SPA manages the token
+/// whichever door it used.
+fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, String)> {
 	let mut headers = Vec::new();
-	// A login anywhere in the app logs the core in (we capture the Set-Cookie);
-	// a logout logs it out (auth=; Max-Age=0). Both come through the bridge's
-	// fetch, so any bundled SPA manages the token without a dedicated command.
 	let mut minted = None;
 	let mut cleared = false;
 	for (k, v) in reply.headers() {
@@ -151,10 +170,6 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 		}
 		headers.push((k.as_str().to_owned(), value));
 	}
-	let body = reply
-		.text()
-		.await
-		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
 
 	if let Some(token) = minted {
 		info!("The node handed us a token; the core is signed in.");
@@ -172,12 +187,61 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 			handle.set_token(None);
 		}
 	}
+	headers
+}
 
-	Ok(HttpReply {
-		status: status.as_u16(),
-		status_text: status.canonical_reason().unwrap_or("").to_owned(),
+/// What the node answered, in bytes.
+pub struct BytesReply {
+	pub status: u16,
+	pub headers: Vec<(String, String)>,
+	pub body: Vec<u8>,
+}
+
+/// One request to the node, answered in bytes: [`forward`]'s twin for
+/// [`crate::protocol`].
+///
+/// Same client, same cookie, same `resolve` — and no text conversion, because
+/// a photo is not a `String`. The caller owns the request headers (the
+/// protocol forwards the webview's `Range`, `Accept`, conditionals) and the
+/// cookie is ours to add, as always.
+pub async fn fetch_bytes(
+	shell: &Arc<Shell>,
+	method: reqwest::Method,
+	url: &str,
+	headers: Vec<(String, String)>,
+	body: Vec<u8>,
+) -> Result<BytesReply, String> {
+	let node = shell
+		.node()
+		.ok_or("No node configured yet — enter your home address first")?;
+	let url = resolve(&node, url)?;
+	// A video's first range on a slow link deserves the same patience an
+	// upload gets; the 20s budget is for an API call, not for bytes.
+	let mut out = shell.http.request(method, &url).timeout(UPLOAD_TIMEOUT);
+	for (k, v) in &headers {
+		out = out.header(k, v);
+	}
+	if let Some(token) = shell.token().get() {
+		out = out.header("cookie", format!("auth={token}"));
+	}
+	if !body.is_empty() {
+		out = out.body(body);
+	}
+
+	let reply = out
+		.send()
+		.await
+		.map_err(|err| format!("Couldn't reach {node}: {}", reason(&err)))?;
+	let status = reply.status().as_u16();
+	let headers = take_headers(shell, &reply);
+	let body = reply
+		.bytes()
+		.await
+		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
+	Ok(BytesReply {
+		status,
 		headers,
-		body,
+		body: body.to_vec(),
 	})
 }
 

@@ -47,7 +47,7 @@
 		{/if}
 		{#if synced_at}
 			<span class="detail" title="Last successful sync">
-				✓ <PassedSince epoch_seconds={synced_at} />
+				<PassedSince epoch_seconds={synced_at} />
 			</span>
 		{/if}
 	</svelte:element>

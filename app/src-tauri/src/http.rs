@@ -9,6 +9,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use client::secret::TokenStore;
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
@@ -36,9 +37,16 @@ pub struct HttpRequest {
 	pub url: String,
 	#[serde(default)]
 	pub headers: Vec<(String, String)>,
-	/// Text only — see the note in `bridge.js`; uploads go their own way
+	/// A text body: JSON APIs, form posts — everything `fetchE` sends
 	#[serde(default)]
 	pub body: Option<String>,
+	/// A binary body, base64. An upload is a `File`/`Blob` in the webview and
+	/// there is no honest way to make that text, so the bridge encodes it
+	/// (see `bytes_of` there). Base64 rather than Tauri's raw-body IPC because
+	/// this request also carries a method, a url and headers — one shape for
+	/// every request beats two.
+	#[serde(default)]
+	pub body_base64: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -71,8 +79,16 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 			out = out.header("cookie", format!("auth={token}"));
 		}
 	}
-	if let Some(body) = req.body {
-		out = out.body(body);
+	match (req.body, req.body_base64) {
+		(_, Some(b64)) => {
+			let bytes = STANDARD
+				.decode(b64.as_bytes())
+				.map_err(|err| format!("That upload didn't survive the trip: {err}"))?;
+			debug!("{} carries {} bytes.", req.url, bytes.len());
+			out = out.body(bytes);
+		},
+		(Some(body), None) => out = out.body(body),
+		(None, None) => {},
 	}
 
 	debug!("Forwarding {} to the node.", req.url);
@@ -83,13 +99,18 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 
 	let status = reply.status();
 	let mut headers = Vec::new();
+	// A login anywhere in the app logs the core in (we capture the Set-Cookie);
+	// a logout logs it out (auth=; Max-Age=0). Both come through the bridge's
+	// fetch, so any bundled SPA manages the token without a dedicated command.
 	let mut minted = None;
+	let mut cleared = false;
 	for (k, v) in reply.headers() {
 		let value = v.to_str().unwrap_or_default().to_owned();
 		if k.as_str().eq_ignore_ascii_case("set-cookie") {
-			// A login anywhere in the app is a login for the core
-			if let Some(token) = auth_cookie(&value) {
-				minted = Some(token);
+			match auth_cookie(&value) {
+				CookieAction::Set(token) => minted = Some(token),
+				CookieAction::Clear => cleared = true,
+				CookieAction::None => {},
 			}
 		}
 		if HOP_BY_HOP.contains(&k.as_str()) {
@@ -110,6 +131,12 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 		}
 		if let Some(handle) = shell.handle() {
 			handle.set_token(Some(token));
+		}
+	} else if cleared {
+		info!("The node cleared the token; the core is signed out.");
+		shell.token().clear().ok();
+		if let Some(handle) = shell.handle() {
+			handle.set_token(None);
 		}
 	}
 
@@ -145,11 +172,29 @@ fn resolve(node: &str, url: &str) -> Result<String, String> {
 	Err(format!("'{url}' isn't on {node}"))
 }
 
-/// `auth=<token>` out of one Set-Cookie line, the way `auth` sets it
-fn auth_cookie(line: &str) -> Option<String> {
-	let value = line.trim().strip_prefix("auth=")?;
-	let value = value.split(';').next().unwrap_or_default().trim();
-	(!value.is_empty()).then(|| value.to_owned())
+/// What a `Set-Cookie: auth=…` line tells us to do with the token
+enum CookieAction {
+	/// `auth=<value>` — store this token
+	Set(String),
+	/// `auth=; Max-Age=0` (or `Expires` in the past) — forget the token
+	Clear,
+	/// Not an `auth` cookie at all
+	None,
+}
+
+/// `auth=<token>` out of one Set-Cookie line, the way `auth` sets it on
+/// login (`auth=v4.local.…; …`) and clears it on logout
+/// (`auth=; Max-Age=0; …`).
+fn auth_cookie(line: &str) -> CookieAction {
+	let Some(rest) = line.trim().strip_prefix("auth=") else {
+		return CookieAction::None;
+	};
+	let value = rest.split(';').next().unwrap_or_default().trim();
+	if value.is_empty() {
+		CookieAction::Clear
+	} else {
+		CookieAction::Set(value.to_owned())
+	}
 }
 
 /// Human-readable, because this ends up in front of a member
@@ -191,11 +236,17 @@ mod tests {
 
 	#[test]
 	fn the_auth_cookie_is_read_the_way_auth_sets_it() {
-		assert_eq!(
-			auth_cookie("auth=v4.local.tok; Path=/; HttpOnly; SameSite=Lax").as_deref(),
-			Some("v4.local.tok")
-		);
-		assert_eq!(auth_cookie("other=1; Path=/"), None);
-		assert_eq!(auth_cookie("auth=; Path=/"), None);
+		assert!(matches!(
+			auth_cookie("auth=v4.local.tok; Path=/; HttpOnly; SameSite=Lax"),
+			CookieAction::Set(t) if t == "v4.local.tok"
+		));
+		assert!(matches!(auth_cookie("other=1; Path=/"), CookieAction::None));
+		// auth's logout: `auth=; Max-Age=0; HttpOnly; …`
+		assert!(matches!(
+			auth_cookie(
+				"auth=; Domain=chunk.localhost; Path=/; SameSite=Strict; Max-Age=0; HttpOnly"
+			),
+			CookieAction::Clear
+		));
 	}
 }

@@ -48,8 +48,8 @@ The webview renders; the core owns the network.\n\n"
 		.invoke_handler(tauri::generate_handler![
 			commands::node_get,
 			commands::node_set,
-			commands::login,
 			commands::logout,
+			commands::log,
 			commands::socket_send,
 			commands::write,
 			commands::request,

@@ -100,6 +100,21 @@ nu -c 'source scripts/source.nu; run_chunk'          # run_* / bench also work
 nu -c 'source scripts/source.nu; test_e2e'           # full-stack e2e (see docs/testing.md)
 ```
 
+The Talebox app has its own loop (see `app/readme.md`):
+
+```nu
+run_stack              # nginx + auth + chunk + media on :8123, then the app
+run_stack --bundled    # …running the binary we ship, on Tauri's asset protocol
+stack_up / stack_down  # the throwaway node alone, so both doors share one db
+check_app              # bridge.test.js + cargo check/fmt/test for app/
+```
+
+**`cargo tauri dev` is not the app we ship.** Without a `devUrl` the Tauri CLI
+serves the frontend itself, so the webview runs on `http://127.0.0.1:1430`; a
+release runs on `tauri://localhost` — different storage origin, no service
+workers, `history.pushState` at the webview's discretion. Anything touching
+routing, storage or asset resolution must be verified under `--bundled`.
+
 ```sh
 cargo check -p <service>      # fast type-check of one service (needs env, see above)
 cargo build -p <service>

@@ -54,9 +54,16 @@ export const retry_after = (url: string) =>
 /**
  * POSTs a body via XHR so upload progress can be reported.
  * Resolves with the parsed JSON body, rejects with an "error string".
+ *
+ * Inside the Talebox shell XHR is the wrong door: the global `fetch` patch
+ * doesn't cover it, so it would go to the webview's own origin and get
+ * `index.html` back with a cheerful 200. There it uses the bridge instead and
+ * reports progress **once**, at the end — the IPC hands the core a whole body,
+ * so a byte-by-byte curve would be an animation, not information.
  */
-export const post_progress = (input, body, on_progress?) =>
-	new Promise((resolve, reject) => {
+export const post_progress = (input, body, on_progress?) => {
+	if (bridge_fetch) return post_bridge(input, body, on_progress)
+	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest()
 		xhr.open("POST", input)
 		if (on_progress)
@@ -77,4 +84,18 @@ export const post_progress = (input, body, on_progress?) =>
 		xhr.onerror = () => reject("Network error")
 		xhr.send(body)
 	})
+}
+
+const post_bridge = async (input, body, on_progress?) => {
+	const reply = await bridge_fetch(input, { method: "POST", body })
+	const text = await reply.text()
+	if (!reply.ok) throw `${reply.status} ${text || reply.statusText}`
+	const total = body?.size ?? body?.byteLength
+	if (on_progress && total) on_progress(total, total)
+	try {
+		return JSON.parse(text)
+	} catch {
+		return text
+	}
+}
 

@@ -1,4 +1,5 @@
 import { SocketDB } from "../../common/stores/socket"
+import { make_socket } from "../../common/stores/bridge"
 import { fetchE } from "@utils/network"
 import { writable, get } from "svelte/store"
 import notifications from "../../common/stores/notifications"
@@ -12,7 +13,14 @@ export const search$ = writable("")
 
 class MediaDB extends SocketDB {
 	constructor() {
-		super("/media/stream")
+		// This store isn't only media's: chunk's editor pulls it in through
+		// `AllSelectable.svelte`, so inside the Talebox shell it must go through
+		// the bridge like every other socket. A real `WebSocket` there dials
+		// Tauri's own origin, dies, and — because `socket_status$` is one store
+		// shared by every `SocketDB` on the page — tells the member the *notes*
+		// lost their connection. The bridge answers a stream the core doesn't
+		// carry with an honest refusal instead.
+		super("/media/stream", make_socket)
 	}
 	/** Views are always requested with the active search */
 	request_for(sub) {

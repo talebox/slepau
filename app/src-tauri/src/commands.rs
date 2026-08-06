@@ -6,11 +6,10 @@
 use std::sync::Arc;
 
 use client::{
-	conn,
 	proto::{self, MessageType, SocketMessage},
 	secret::TokenStore,
 };
-use log::{debug, info};
+use log::{debug, error, info, warn};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -37,31 +36,9 @@ pub async fn node_set(
 	shell.set_node(&app, &node).await
 }
 
-/// Logs in over HTTPS and hands the token to the core. Failure reasons come
-/// from `conn::login` and are shown to the member verbatim.
-#[tauri::command]
-pub async fn login(
-	shell: State<'_, Arc<Shell>>,
-	user: String,
-	pass: String,
-) -> Result<NodeInfo, String> {
-	let shell = shell.inner().clone();
-	let cfg = shell
-		.config()
-		.ok_or("No node configured yet — enter your home address first")?;
-	let token = conn::login(&cfg, &user, &pass).await?;
-	shell
-		.token()
-		.set(&token)
-		.map_err(|err| format!("Logged in, but couldn't save the token: {err}"))?;
-	if let Some(handle) = shell.handle() {
-		handle.set_token(Some(token));
-	}
-	Ok(shell.info())
-}
-
-/// Forgets the token. The journal is untouched: it is device-local and
-/// outlives the token by design, so a re-login drains it.
+/// Forgets the token. Called by the shell's own sign-out button; a
+/// logout from inside a bundled SPA goes through the bridge's `fetch` and
+/// is captured by `http::forward` instead.
 #[tauri::command]
 pub fn logout(shell: State<'_, Arc<Shell>>) -> NodeInfo {
 	shell.token().clear().ok();
@@ -69,6 +46,26 @@ pub fn logout(shell: State<'_, Arc<Shell>>) -> NodeInfo {
 		handle.set_token(None);
 	}
 	shell.info()
+}
+
+/// The webview's `console.*` (and its uncaught errors), printed by the core.
+///
+/// WebKitGTK and Android's WebView keep console output to themselves, so a
+/// bug that only happens in the webview is invisible from the terminal that
+/// started the app — and on a phone there is no terminal to open devtools in
+/// at all. `bridge.js` still calls the real console first, so devtools loses
+/// nothing; this only adds a copy to the log everything else writes to.
+///
+/// `target: "webview"` so `LOG_LEVEL=warn,webview=debug` (and its inverse)
+/// work the way env_logger's filters already do.
+#[tauri::command]
+pub fn log(level: String, message: String) {
+	match level.as_str() {
+		"error" => error!(target: "webview", "{message}"),
+		"warn" => warn!(target: "webview", "{message}"),
+		"debug" => debug!(target: "webview", "{message}"),
+		_ => info!(target: "webview", "{message}"),
+	}
 }
 
 /// What `SocketDB.send` produced, dispatched the way chunk's socket would:

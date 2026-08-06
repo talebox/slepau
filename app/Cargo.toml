@@ -21,6 +21,9 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 log = "0.4"
 env_logger = "0.11"
+# Binary request bodies over the IPC (uploads). Same version the root
+# workspace pins, so the two halves of the repo agree.
+base64 = "0.23"
 # The transport shim behind the bridge's `fetch`. rustls with *ring* (no
 # OpenSSL, no aws-lc-rs and so no cmake) so the Android build stays a
 # cross-compile and not an adventure — and so the app has exactly one crypto

@@ -86,7 +86,8 @@
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
 	<script>
-		globalThis.PREFIX = globalThis.URL_IS_LOCAL ? "/auth" : "";
+		// Read off the path, not guessed from the hostname — see chunk/index.html
+		globalThis.PREFIX = location.pathname.startsWith("/auth") ? "/auth" : "";
 		localStorage.setItem("PREFIX", PREFIX)
 	</script>
 	<!-- Server interaction -->

@@ -13,6 +13,7 @@ app/
 		shell.js            …and nothing else it doesn't need
 		shell.css
 		bridge.js           window.__talebox__, injected as a Tauri init script
+		bridge.test.js      …and its suite (node --test, run by check_app)
 	src-tauri/
 		Cargo.toml
 		build.rs            assembles app/dist from app/src (see "app/dist")
@@ -40,6 +41,7 @@ where the commands live.
 
 ```sh
 cargo install tauri-cli --version '^2'    # provides `cargo tauri`
+# node is already here for the web build; `check_app` uses it for bridge.test.js
 # Arch:
 sudo pacman -S webkit2gtk-4.1 libsoup3 gtk3 librsvg patchelf pkgconf
 # Debian/Ubuntu:
@@ -88,9 +90,11 @@ app_web              # yarn build in web/ (the same --public-url /web bundles)
 app_dist             # assemble app/dist (shell + bundles, at the right URLs)
 run_app              # app_web + app_dist + cargo tauri dev
 run_app --node http://localhost --data .tmp/app
+run_app --bundled    # build a real binary and run *that* (asset protocol)
+stack_up / stack_down  # the throwaway node: auth + chunk + media + nginx :8123
 build_app            # release bundle (deb + AppImage) under src-tauri/target
 build_app_android    # APK; --debug for an unsigned sideload
-check_app            # cargo check + fmt --check + test, no webview involved
+check_app            # bridge.test.js + cargo check + fmt --check + test
 ```
 
 Plain cargo works too, from `app/src-tauri`: `cargo check`, `cargo fmt`,
@@ -107,7 +111,9 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
   contents changed so cargo doesn't rebuild forever.
 - `app_dist` (nushell) adds the Parcel output. Parcel builds with
   `--public-url /web`, so every asset is referenced absolutely as
-  `/web/<app>/…`, and chunk's router derives its basepath from the path. The
+  `/web/<app>/…`, and each app reads its router basepath off the path it is
+  served under (`globalThis.PREFIX`, set by an inline script in its html — see
+  `web/common/utils/prefix.test.js` for why it can't be a hostname guess). The
   bundles are therefore mirrored into the same URL layout nginx serves in
   `config/nginx/sites/monolithic.conf`:
 
@@ -147,6 +153,18 @@ Two decisions worth knowing:
   text over IPC and the bridge delivers `{data: <string>}`. `on_message(text)`
   and chunk's `store.js` override behave exactly as in a browser, and the
   brotli path stays load-bearing there, where the node really does send bytes.
+- **The core carries one stream; the rest are refused, not re-pointed.** A
+  page can hold more than one `SocketDB`: chunk's editor pulls in
+  `AllSelectable.svelte`, which brings media's store and its `/media/stream`.
+  `make_socket` gives that one a socket that reports **open** (so `SocketDB`
+  neither backs off nor sets `socket_status$` — one store shared by every
+  `SocketDB` on the page, which would otherwise tell the member the *notes*
+  lost their connection) but answers every request expecting a reply with
+  `Err: The app doesn't carry media yet`. It is not quietly re-pointed at
+  chunk's connection: every core message reaches every bridge socket, and two
+  `SocketDB`s each numbering their ids from 1 would answer each other's
+  requests. Every app's store must therefore pass `make_socket` — the ones
+  that don't dial Tauri's own origin and die.
 - **The bridge socket is open from birth and never closes itself.** It is a
   socket to the *core*, not to the network: the core accepts writes offline
   (they go to the journal) and answers reads from its cache. Reporting
@@ -166,13 +184,20 @@ Two decisions worth knowing:
 | Command | Answers with |
 |---|---|
 | `node_get` / `node_set(node)` | the configured node + whether we hold a token |
-| `login(user, pass)` / `logout` | verbatim reasons from `conn::login` |
+| `logout` | clears the token; the journal stays for a re-login drain |
 | `socket_send(text)` | nothing; replies arrive as `talebox://socket` |
 | `write(resource, value, base?)` | queues a journal entry |
 | `request(resource, value?)` | the node, or the cache when it can't be reached |
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
-| `http_fetch(request)` | the transport shim (status, headers, text body) |
+| `http_fetch(request)` | the transport shim (status, headers, text body) — captures `Set-Cookie: auth=` from login responses, clears on logout |
 | `shell_state` | node + pending + version, for the shell's own screen |
+| `log(level, message)` | nothing; prints the webview's console (see below) |
+
+Login is **not** a dedicated command: the Svelte `/login` app's
+`fetchJson('/auth/login')` goes through the bridge's `fetch` → `http_fetch`,
+which captures the `Set-Cookie: auth=<token>` response and stores it in the
+keystore. This is why the shell doesn't duplicate the login UI — Register,
+Reset, and the "as admin?" checkbox all come from the Svelte app unchanged.
 
 | Event | Payload |
 |---|---|
@@ -182,6 +207,44 @@ Two decisions worth knowing:
 | `talebox://acked` | `{op, outcome, id, conflict_id}` |
 | `talebox://refused` | `{op, resource, reason}` — the write stays queued |
 | `talebox://reminted` | `{from, to}` — a taken id, re-minted |
+
+### Seeing the webview's logs
+
+WebKitGTK keeps console output to itself, and a phone has no terminal to open
+devtools in — so the bridge **copies `console.*` into the core's log**, along
+with uncaught errors and unhandled rejections. One terminal holds the whole
+story:
+
+```
+[… INFO  talebox_app_lib::core] Core started against http://…/chunk/stream
+[… INFO  webview] [talebox] bridge up on /chunk/app
+[… INFO  webview] [talebox] the app asked for a socket (ws://…/chunk/stream)
+[… INFO  webview] [talebox] bridge socket open (ws://…/chunk/stream)
+```
+
+The real console is still called first, so devtools (right-click → *Inspect
+Element* in a `cargo tauri dev` build) loses nothing. The target is `webview`,
+so env_logger's filters work as usual:
+
+```sh
+LOG_LEVEL=info,webview=debug run_app     # the webview's console.debug too
+LOG_LEVEL=info,webview=warn  run_app     # only when it goes wrong
+```
+
+Those three bridge lines are the ones to read first when the app says
+"Connection lost, reconnecting…":
+
+| What the log says | What it means |
+|---|---|
+| no `bridge up` line | the init script never ran; nothing else will work either |
+| `a real WebSocket was opened` | some store didn't pass the bridge's `make_socket`, so it dialled Tauri's own origin — which serves assets, not streams. `cargo tauri dev`'s own `/__tauri_cli` socket is excluded. |
+| no `asked for a socket` at all | the app never tried; look at what threw before it |
+| `the app closed the bridge socket` | the bridge worked and something in the app hung up |
+
+The real-`WebSocket` warning is a standing invariant, not a debugging aid: in
+the shell **all network belongs to the core**, so a socket that isn't the
+bridge's is a bug by construction, and it fails looking exactly like a dead
+node.
 
 ### Where a write's `base` comes from
 
@@ -219,11 +282,79 @@ The token is a file behind whatever full-disk encryption the device has —
 
 ```nu
 source scripts/source.nu
+run_stack            # nginx + auth + chunk + media under .tmp/app_stack, then the app
+run_stack --bundled  # …running the app we *ship*, not the dev loop (read on)
+```
+
+The stack is also usable on its own, which is how you compare the two doors
+against one set of data:
+
+```nu
+stack_up             # -> http://chunk.localhost:8123 (auth+chunk+media+nginx)
+run_app --node http://chunk.localhost:8123 --bundled
+xdg-open http://chunk.localhost:8123/chunk/app        # the guest door, same db
+stack_down
+```
+
+`stack_up` does **not** write its own nginx config — it templates the one we
+ship (`config/nginx/nginx.conf` + `sites/monolithic.conf`), substituting only
+what has to differ: the listen port (so no sudo), the upstream ports (so a dev
+stack on 4001-4003 can keep running), the web/media roots (the same `#MARKER`
+comments `config/nginx/nginx.sh` substitutes for `run_nginx`), and unprivileged
+temp paths. The substitutions land on copies under `.tmp/app_stack/`; unlike
+`nginx.sh`, the stack never sed's the tracked files.
+
+That is not tidiness, it's the lesson from a real bug. An earlier version of
+`stack_up` hand-rolled a "minimal" config and omitted `include mime.types`, so
+nginx served every `.js` as its built-in `default_type` (`text/plain`) and the
+browser refused every module script — Firefox reports that as
+`NS_ERROR_CORRUPTED_CONTENT`, which reads like a compression bug. The app never
+noticed, because its assets come from Tauri's asset protocol; only the guest
+door broke. A second config is a second thing to keep in sync, and the drift is
+invisible from the door you happen to be testing. (If you hit it: hard-reload
+afterwards, since the browser cached the bad responses under the same hashed
+URLs.)
+
+or a piece at a time, the old way:
+
+```nu
 run_nginx      # terminal 1  (monolithic layout on :80)
 run_auth       # terminal 2
 run_chunk      # terminal 3
 run_app        # terminal 4  — node defaults to http://localhost
 ```
+
+### `cargo tauri dev` is not the app we ship
+
+With no `devUrl` in `tauri.conf.json`, the Tauri CLI starts **its own dev
+server** and points the webview at it. That is a different environment from a
+bundled build in ways that hide and create bugs:
+
+| | `run_app` (dev) | `run_app --bundled`, and every release |
+|---|---|---|
+| origin | `http://127.0.0.1:1430` | `tauri://localhost` (Linux/macOS; `http://tauri.localhost` on Windows/Android) |
+| assets | HTTP, live-reloaded | embedded, Tauri's asset protocol |
+| secure context | yes — service workers register | custom scheme — they don't |
+| `localStorage` | one origin's | a *different* one |
+| `history.pushState` | plain http, always allowed | a custom scheme; webview-dependent |
+
+So a routing, storage or asset bug can exist in exactly one of them. The
+`PREFIX` bug below was invisible in dev and blanked the whole notes page in the
+bundle. **Anything touching those three has to be seen under `--bundled`
+before it counts as fixed.**
+
+The bridge logs what each webview reports, at `debug`, for exactly this reason:
+
+```
+LOG_LEVEL=info,webview=debug run_stack --bundled
+[… DEBUG webview] [talebox] env: origin=tauri://localhost path=/chunk/app PREFIX=/chunk URL_IS_LOCAL=true
+[… DEBUG webview] [talebox] history.replaceState -> /chunk/app/well/
+```
+
+That first line is the one to read when a page renders its chrome and no
+content; `pushState`/`replaceState` are logged (and a refusal is an error)
+because a webview that silently refuses them leaves an SPA with no route and
+no complaint.
 
 `run_app` passes `TALEBOX_NODE`/`TALEBOX_DATA`, so first run skips straight to
 the sign-in form. Point it anywhere with `run_app --node https://talebox.example`.

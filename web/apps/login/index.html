@@ -19,7 +19,13 @@
 
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script>
-		globalThis.PREFIX = (globalThis.URL_IS_LOCAL && localStorage.getItem("PREFIX")) || "";
+		// `/login` carries no service prefix of its own, so it's the one page that
+		// has to be told. Whichever app page you last reached wrote its
+		// path-derived prefix here, and the Talebox shell seeds it before it
+		// redirects (see app/src/shell.js). The old `URL_IS_LOCAL &&` guard was
+		// dead code: hosts.js is a module, so it hadn't run yet and this always
+		// evaluated to "".
+		globalThis.PREFIX = localStorage.getItem("PREFIX") || "";
 	</script>
 
 	<script type="module" src="login.js"></script>

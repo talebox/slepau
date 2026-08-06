@@ -37,16 +37,13 @@
 			</form>
 		</section>
 
-		<!-- Second run: who are you? -->
+		<!-- Not signed in: the shell redirects to the Svelte /login app,
+		     which has Register/Reset/admin-checkbox. This placeholder only
+		     shows briefly (or not at all) before the redirect. If the node
+		     address was wrong, the link below lets you go back. -->
 		<section id="step-login" hidden>
-			<p class="lead">Sign in to <span class="node-name"></span></p>
-			<form id="form-login">
-				<label for="user">Username</label>
-				<input id="user" name="user" autocapitalize="none" spellcheck="false">
-				<label for="pass">Password</label>
-				<input id="pass" name="pass" type="password">
-				<button type="submit">Sign in</button>
-			</form>
+			<p class="lead">Taking you to the sign-in page…</p>
+			<p class="hint">If the address was wrong, use the link below.</p>
 			<button class="link" data-action="change-node">Use a different address</button>
 		</section>
 

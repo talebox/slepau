@@ -183,8 +183,16 @@ drive replay/conflict flows without any webview.
   `SocketDB`'s existing `make_socket` parameter; `fetchE`/`fetchJson`
   in `web/common/utils` get the same transport shim when running inside
   the shell (feature-detected, browser path untouched).
+- The bridge's `http_fetch` captures `Set-Cookie: auth=` from responses,
+  so **a login in any bundled SPA logs the core in** — the Svelte
+  `/login` app's Register/Reset/admin-checkbox work unchanged, no
+  dedicated login command or duplicated UI. Logout (`auth=; Max-Age=0`)
+  clears the token the same way.
 - First-run screen: node address (`https://…` — own domain, talebox.dev
-  DDNS, or WG address) → login → done. Members never type it again.
+  DDNS, or WG address) → redirect to the Svelte `/login` app → done.
+  The shell's own screen is plain HTML for the node address only;
+  everything else (login, register, reset) is the Svelte app's.
+  Members never type it again.
 - Targets: **Linux desktop first** (dev loop, no store), **Android
   second** (the phone is the itch). macOS/Windows best-effort, untested
   webview matrix accepted for the MVP.
@@ -369,3 +377,77 @@ so a future change has to argue with the suite rather than with prose.
 - **Rate limits are env-scalable** (`RATE_LIMIT_FACTOR`, default 1). The
   e2e stack turns them off; without that the suite measures a token bucket
   instead of the protocol.
+- **Login is the Svelte app's job, not the shell's.** The shell's own
+  screen is plain HTML for the node address only; once the node is set,
+  it redirects to the Svelte `/login` app, which has Register/Reset/
+  admin-checkbox already. The bridge's `http_fetch` captures the
+  `Set-Cookie: auth=` from `/auth/login` responses and stores the token
+  in the keystore; `auth=; Max-Age=0` (logout) clears it. There is no
+  dedicated `login` Tauri command — the headless binary still uses
+  `conn::login` directly, but the shell goes through the same `fetch`
+  path as everything else. This is the MVP plan's own principle — "the
+  webview renders the existing Svelte SPAs" — applied to login too;
+  an earlier draft duplicated the login UI as plain HTML and called
+  `conn::login` from a command, which is what made the bridge's
+  cookie-capture code (already present in `http::forward`) load-bearing
+  rather than vestigial.
+- **The webview's console is part of the log.** WebKitGTK keeps console
+  output to itself and a phone has no terminal to open devtools in, so
+  the bridge copies `console.*` (plus uncaught errors and unhandled
+  rejections) to the core through a `log` command, under env_logger's
+  `webview` target. The real console is still called first, so devtools
+  loses nothing. The bridge also announces itself once per page load and
+  **warns when anything opens a real `WebSocket`** — in the shell all
+  network belongs to the core, so a socket that isn't the bridge's is a
+  bug by construction, and it fails looking exactly like a dead node.
+  Written down because that ambiguity cost a debugging session: a UI
+  saying "Connection lost, reconnecting…" with a perfectly healthy core
+  in the log is unfalsifiable without these lines.
+- **The core carries one stream; the others are refused, not re-pointed.**
+  A page holds more than one `SocketDB`: chunk's editor pulls in
+  `AllSelectable.svelte`, which brings media's store and its
+  `/media/stream`. That socket has to go through the bridge too —
+  `socket_status$` is a single store shared by every `SocketDB` on the
+  page, so a dead auxiliary socket tells the member the *notes* lost
+  their connection (this was the MVP's first real bug, and it is latent
+  in the browser too whenever media isn't running). But it must not be
+  quietly re-pointed at chunk's connection either: every core message
+  reaches every bridge socket, and two `SocketDB`s each numbering ids
+  from 1 would answer each other's requests. So the bridge gives an
+  uncarried stream a socket that is **open** (no back-off, no lie about
+  the connection) and answers anything expecting a reply with
+  `Err: The app doesn't carry media yet`. Loud at the point of use,
+  silent everywhere else — which is exactly what "media offline is a
+  later journal consumer" should feel like. Pinned by
+  `app/src/bridge.test.js`.
+- **`cargo tauri dev` is not the app we ship, so `--bundled` exists.**
+  With no `devUrl`, the Tauri CLI serves the frontend from its own dev
+  server and the webview runs on `http://127.0.0.1:1430`. A release runs
+  on `tauri://localhost`: a custom scheme, a different storage origin,
+  no service workers, and `history.pushState` at the webview's
+  discretion. `run_app --bundled` / `run_stack --bundled` build a real
+  binary and run that instead. `stack_up`/`stack_down` split the
+  throwaway node out of `run_stack`, so the app and the *guest door* can
+  be driven against one set of data — which is the only way to check the
+  plan's claim that the browser is unchanged.
+- **`globalThis.PREFIX` is read off the path, not guessed from the
+  hostname.** Every app's router basepath comes from `PREFIX`, set by an
+  inline *classic* script in its html — which ran **before** `hosts.js`,
+  a module, had defined `URL_IS_LOCAL`. So the guess always evaluated to
+  `""`: right by accident for the subdomain layouts
+  (`chunk.talebox.dev/app`, `chunk.local/app`), silently wrong for every
+  path-prefixed one (`localhost/chunk/app` — the monolithic nginx config,
+  *and* the layout the shell mirrors). The symptom is not an error: the
+  router matches nothing, the app draws its chrome, and the page is
+  blank. Now `location.pathname.startsWith("/chunk")`, which is the only
+  thing that can tell the layouts apart, and which is what
+  `app/readme.md` already claimed happened. `/login` is the exception —
+  its own path carries no prefix, so it is *told* via `localStorage`,
+  which the app pages write and the shell seeds. Pinned by
+  `web/common/utils/prefix.test.js`. This also repairs the browser's
+  monolithic layout, which had the same blank page.
+- **The webview matrix gets logged, not remembered.** The bridge reports
+  `origin`/`path`/`PREFIX`/`URL_IS_LOCAL` once per page load and every
+  `pushState`/`replaceState` (a refusal is an error, not a shrug), both
+  at `debug`. The plan calls the webview matrix an *ongoing* tax; this is
+  what paying it looks like from a terminal, on a phone included.

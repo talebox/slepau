@@ -63,8 +63,110 @@
 		})
 	}
 
+	// ── the console ─────────────────────────────────────────────────────────
+	/**
+	 * The webview's console, copied into the core's log.
+	 *
+	 * WebKitGTK keeps console output to itself and a phone has no terminal to
+	 * open devtools in, so a bug that only happens in the webview would be
+	 * invisible from the one place that prints everything else. The real
+	 * console is still called first: devtools loses nothing.
+	 */
+	const LEVELS = {
+		log: "info",
+		info: "info",
+		warn: "warn",
+		error: "error",
+		debug: "debug",
+	}
+	const show = (v) => {
+		if (typeof v === "string") return v
+		if (v instanceof Error) return `${v}\n${v.stack ?? ""}`.trim()
+		try {
+			return JSON.stringify(v) ?? String(v)
+		} catch {
+			// Cyclic, or a Proxy that throws: its own name still beats nothing
+			return String(v)
+		}
+	}
+	/** Lines written before Tauri's API existed, flushed as soon as it does */
+	const backlog = []
+	let sending = false
+	let misses = 0
+	const flush = () => {
+		if (sending || !backlog.length) return
+		sending = true
+		const [level, message] = backlog[0]
+		invoke("log", { level, message }).then(
+			() => {
+				backlog.shift()
+				misses = 0
+				sending = false
+				flush()
+			},
+			() => {
+				sending = false
+				// A retry, but not forever: outside Tauri nobody is listening,
+				// and a timer that never stops is its own bug
+				if (++misses < 100) setTimeout(flush, 50)
+				else backlog.length = 0
+			}
+		)
+	}
+	const forward = (level, args) => {
+		// A cap, so a log loop can't eat the heap
+		if (backlog.length >= 500) backlog.shift()
+		backlog.push([level, args.map(show).join(" ")])
+		flush()
+	}
+	const console_ = globalThis.console
+	if (console_) {
+		for (const [name, level] of Object.entries(LEVELS)) {
+			const real = console_[name]?.bind(console_)
+			console_[name] = (...args) => {
+				real?.(...args)
+				forward(level, args)
+			}
+		}
+	}
+	// The two the console never hears about, and the two worth waking up for
+	addEventListener("error", (e) =>
+		forward("error", [
+			e.message ?? "Uncaught error",
+			`at ${e.filename ?? "?"}:${e.lineno ?? 0}`,
+			e.error?.stack ?? "",
+		])
+	)
+	addEventListener("unhandledrejection", (e) =>
+		forward("error", ["Unhandled rejection:", e.reason])
+	)
+
+	/** The path of anything url-shaped, absolute or relative, ws: or http: */
+	const path_of = (input) => {
+		const url = String(input)
+		if (url.startsWith("/")) return url.split(/[?#]/)[0]
+		try {
+			return new URL(url, globalThis.location?.href).pathname
+		} catch {
+			return url
+		}
+	}
+
 	// ── the socket ──────────────────────────────────────────────────────────
-	/** Every live bridge socket, so one IPC listener feeds them all */
+	/**
+	 * The one stream the core carries — `STREAM` in `src-tauri/src/core.rs`.
+	 *
+	 * A page can hold more than one `SocketDB`: chunk's editor pulls in
+	 * `AllSelectable.svelte`, which brings media's store and its
+	 * `/media/stream`. Those must not be quietly re-pointed at chunk's
+	 * connection: every message the core pushes reaches every bridge socket,
+	 * and two `SocketDB`s each numbering their ids from 1 would answer each
+	 * other's requests. So a stream we don't carry gets a socket that refuses
+	 * (see `_refuse`) rather than one that lies in either direction.
+	 */
+	const CORE_STREAM = "/chunk/stream"
+
+	/** Every live *carried* socket, so one IPC listener feeds them all */
 	const sockets = new Set()
 	listen("talebox://socket", (text) => {
 		for (const s of sockets) s._deliver(text)
@@ -84,16 +186,19 @@
 	 * widget renders and which can say "offline" without anybody spinning.
 	 */
 	class CoreSocket {
-		constructor(url) {
+		constructor(url, carried = true) {
 			this.url = url
 			this.binaryType = "arraybuffer"
 			this.readyState = 0 // CONNECTING
 			this._listeners = { open: [], close: [], message: [], error: [] }
-			sockets.add(this)
+			/** Does the core hold a connection this socket's messages belong on? */
+			this.carried = carried
+			if (carried) sockets.add(this)
 			// A microtask, so listeners added right after `new` are there
 			Promise.resolve().then(() => {
 				if (this.readyState !== 0) return
 				this.readyState = 1 // OPEN
+				console.info(`[talebox] bridge socket open (${url})`)
 				this._fire("open", { type: "open" })
 			})
 		}
@@ -113,12 +218,45 @@
 		}
 		send(text) {
 			if (this.readyState !== 1) return
+			if (!this.carried) return this._refuse(String(text))
 			invoke("socket_send", { text: String(text) }).catch((reason) =>
 				console.warn("[talebox] the core refused a message:", reason)
 			)
 		}
+		/**
+		 * A stream the core doesn't carry, answered in the node's own error
+		 * shape. Anything expecting a reply gets a sentence it can show; a
+		 * fire-and-forget subscription request simply stays empty, which is what
+		 * "the app doesn't do this yet" honestly looks like. Silence would strand
+		 * `SocketDB`'s callback until its 15s timeout, and a fake `Ok` would be
+		 * us inventing data.
+		 */
+		_refuse(text) {
+			let m
+			try {
+				m = JSON.parse(text)
+			} catch {
+				return
+			}
+			if (m?.id == null) return
+			const service = path_of(this.url).split("/")[1] || "that service"
+			const out = {
+				id: m.id,
+				type: "Err",
+				resource: m.resource,
+				// JSON-encoded, the way `common::socket` sends error values
+				value: JSON.stringify(`The app doesn't carry ${service} yet`),
+			}
+			// A microtask, so the answer never lands before `send` returns
+			Promise.resolve().then(() => this._deliver(JSON.stringify(out)))
+		}
 		close() {
 			if (this.readyState === 3) return
+			// Nothing in the core ever closes this; only the app can, and when it
+			// does `SocketDB` will report "Connection lost" and back off. Loud on
+			// purpose: that message with no line above it means the app never
+			// got a bridge socket in the first place.
+			console.warn("[talebox] the app closed the bridge socket")
 			this.readyState = 3
 			sockets.delete(this)
 			this._fire("close", { type: "close", code: 1000, wasClean: true })
@@ -140,6 +278,34 @@
 		}
 	}
 
+	/**
+	 * A real socket inside the shell can only fail — Tauri's origin serves
+	 * assets, not streams — and it fails looking exactly like a dead node.
+	 * So anything that opens one says so, loudly, instead of leaving a
+	 * "Connection lost, reconnecting…" with no explanation. The constructor
+	 * still works: diagnosing is our job, deciding isn't.
+	 */
+	const RealWebSocket = globalThis.WebSocket
+	if (RealWebSocket) {
+		const Patched = function (url, protocols) {
+			// `cargo tauri dev`'s own live-reload socket is not the app's doing
+			if (!path_of(url).startsWith("/__tauri"))
+				console.warn(
+					`[talebox] a real WebSocket was opened (${url}) — the core owns the` +
+						" network here, so this can only fail; something skipped the bridge"
+				)
+			return new RealWebSocket(url, protocols)
+		}
+		Patched.prototype = RealWebSocket.prototype
+		Object.assign(Patched, {
+			CONNECTING: 0,
+			OPEN: 1,
+			CLOSING: 2,
+			CLOSED: 3,
+		})
+		globalThis.WebSocket = Patched
+	}
+
 	// ── the transport ───────────────────────────────────────────────────────
 	/**
 	 * Paths the *node* serves, in the layout `config/nginx/sites/monolithic.conf`
@@ -151,27 +317,48 @@
 	const APP_PATH = /^\/(auth|chunk|media)\/(app|$)/
 	const is_node_path = (path) => NODE_PATH.test(path) && !APP_PATH.test(path)
 
-	const path_of = (input) => {
-		const url = String(input)
-		if (url.startsWith("/")) return url.split(/[?#]/)[0]
-		try {
-			return new URL(url, globalThis.location?.href).pathname
-		} catch {
-			return url
-		}
+
+
+	/**
+	 * The bytes of a binary body, or `undefined` when it isn't one.
+	 *
+	 * An upload is a `File` in the webview and there is no honest way to make
+	 * that text, so it rides as base64 (`body_base64` in `http.rs`).
+	 * `FormData` is deliberately not handled: encoding multipart by hand here
+	 * would be a second implementation of something the platform does, and
+	 * nothing in these bundles sends one to a node path.
+	 */
+	const bytes_of = async (body) => {
+		if (body instanceof ArrayBuffer) return new Uint8Array(body)
+		if (ArrayBuffer.isView(body))
+			return new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+		if (typeof Blob !== "undefined" && body instanceof Blob)
+			return new Uint8Array(await body.arrayBuffer())
+		return undefined
+	}
+	/** In chunks: `String.fromCharCode(...bytes)` blows the argument limit */
+	const to_base64 = (bytes) => {
+		let s = ""
+		for (let i = 0; i < bytes.length; i += 0x8000)
+			s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+		return btoa(s)
 	}
 
 	/**
-	 * fetch-shaped. Text bodies only: JSON APIs and form posts, which is
-	 * everything `fetchE`/`fetchJson` send. Uploads go through
-	 * `post_progress` (XHR) and media bytes are still a browser-only story —
-	 * a known gap, written down rather than papered over.
+	 * fetch-shaped, over the core's HTTP transport (cookie included).
+	 * Text bodies stay text — JSON APIs and form posts, which is everything
+	 * `fetchE`/`fetchJson` send — and a `File`/`Blob`/`ArrayBuffer` rides as
+	 * base64, so an upload from inside the shell works like one anywhere else.
 	 */
 	const bridge_fetch = async (input, init = {}) => {
-		const body = init.body
-		if (body != null && typeof body !== "string") {
+		const raw = init.body
+		const text = raw == null || typeof raw === "string"
+		const bytes = text ? undefined : await bytes_of(raw)
+		if (!text && !bytes) {
 			throw new TypeError(
-				"The shell's transport carries text bodies only (this one isn't)"
+				`The shell's transport carries text and bytes, not ${
+					raw?.constructor?.name ?? typeof raw
+				}`
 			)
 		}
 		const headers = []
@@ -183,11 +370,15 @@
 				for (const [k, v] of Array.isArray(h) ? h : Object.entries(h))
 					headers.push([String(k), String(v)])
 		}
+		// What the browser's `fetch` would have inferred from the Blob itself
+		if (bytes && raw?.type && !headers.some(([k]) => /^content-type$/i.test(k)))
+			headers.push(["content-type", raw.type])
 		const request = {
 			method: (init.method ?? "GET").toUpperCase(),
 			url: String(input),
 			headers,
-			body: body ?? null,
+			body: bytes ? null : raw ?? null,
+			body_base64: bytes ? to_base64(bytes) : null,
 		}
 		let reply
 		try {
@@ -245,7 +436,14 @@
 
 	globalThis.__talebox__ = {
 		version: 1,
-		make_socket: (url) => new CoreSocket(url),
+		make_socket: (url) => {
+			const carried = path_of(url).endsWith(CORE_STREAM)
+			console.info(
+				`[talebox] the app asked for a socket (${url})` +
+					(carried ? "" : " — a stream the core doesn't carry; it will refuse")
+			)
+			return new CoreSocket(url, carried)
+		},
 		fetch: bridge_fetch,
 		pending: () => invoke("pending").catch(() => last_pending),
 		on_pending(cb) {
@@ -259,4 +457,47 @@
 		invoke,
 		listen,
 	}
+
+	// Once per page load, at info: an init script that silently failed to run
+	// would send every debugging session down the wrong path
+	console.info(`[talebox] bridge up on ${globalThis.location?.pathname}`)
+
+	// ── the webview matrix ──────────────────────────────────────────────────
+	/**
+	 * `history.pushState` is how every SPA route change happens, and a custom
+	 * scheme (`tauri://localhost`) is exactly the kind of origin a webview may
+	 * refuse it on. Refused silently, the app renders its chrome and no page —
+	 * which looks like a data problem and isn't. So it's logged, and a refusal
+	 * is loud.
+	 */
+	for (const name of ["pushState", "replaceState"]) {
+		const real = globalThis.history?.[name]?.bind(globalThis.history)
+		if (!real) continue
+		globalThis.history[name] = (state, title, url) => {
+			console.debug(`[talebox] history.${name} -> ${url}`)
+			try {
+				return real(state, title, url)
+			} catch (err) {
+				console.error(`[talebox] history.${name}(${url}) was refused:`, err)
+				throw err
+			}
+		}
+	}
+
+	/**
+	 * What the bundles derive their routing from, in one line, once the page's
+	 * own scripts have run. `location.origin` is `null` for a non-special
+	 * scheme per the URL spec, `http://tauri.localhost` on Windows/Android, and
+	 * whatever each webview decides otherwise — and `web/common/utils/hosts.js`
+	 * turns it into `URL_IS_LOCAL`, which decides `PREFIX`, which decides every
+	 * router basepath in the app. When a page renders its chrome and no
+	 * content, this line is the first thing to read.
+	 */
+	addEventListener("DOMContentLoaded", () =>
+		console.debug(
+			`[talebox] env: origin=${globalThis.location?.origin}` +
+				` path=${globalThis.location?.pathname}` +
+				` PREFIX=${globalThis.PREFIX} URL_IS_LOCAL=${globalThis.URL_IS_LOCAL}`
+		)
+	)
 })()

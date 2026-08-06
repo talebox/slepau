@@ -4,9 +4,9 @@
 //! to a slepau, and the ones it reads off disk. The proxied half is
 //! nginx's job and stays nginx's job — replacing it is a chapter-3
 //! question (`docs/talebox_family.md`, scope honesty #3). This module is
-//! the *disk* half, moved into the binary so a node is one file:
-//! `config/nginx/sites/{monolithic,talebox}.conf`, `web.location` and
-//! `login.location`, rule for rule.
+//! the *disk* half, moved into the binary so a node is one file: the front
+//! door `scripts/nginx.nu` renders from `config/routes.toml` (its pages,
+//! `/web/` and `/login`), rule for rule.
 //!
 //! | request | file, under the dist root |
 //! |---|---|

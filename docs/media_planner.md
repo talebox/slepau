@@ -769,11 +769,13 @@ it runs, and what the frontend does with facts it has had all along.
   with native range handling. Off unless `MEDIA_XACCEL` names the internal
   location prefix (`/_media/`), because naming a location nginx doesn't declare
   turns every download into a 404 and nothing in the binary can detect that.
-  - **Two internal locations**, `original/` and `cache/`
-    (`config/nginx/sites/media.internal`, aliases substituted by `nginx.sh` from
-    `MEDIA_DIR`/`MEDIA_CACHE_DIR`): originals and artifacts are two folders, and
-    putting them on two volumes is the supported storage tiering, so one alias
-    could never cover both.
+  - **Two internal locations**, `original/` and `cache/` (`sites/media.internal`,
+    rendered by `scripts/nginx.nu` from `config/routes.toml` with the aliases
+    already pointed at the right folders — in dev at `config/media/dev.toml`'s
+    `MEDIA_FOLDER`/`CACHE_FOLDER`, elsewhere at `render_nginx <flavor>
+    --media-dir <path> --media-cache-dir <path>`): originals and artifacts are
+    two folders, and putting them on two volumes is the supported storage
+    tiering, so one alias could never cover both.
   - The **content-type sniff stays**. Artifacts are bare hashes and originals
     bare proquints — no extensions — so nginx would type every file
     `application/octet-stream`. nginx keeps an upstream `Content-Type` and
@@ -936,7 +938,7 @@ dismissed. What we skip, and what would change our mind:
    duration-derived interval and full-encode task weight; pdf/audio gallery
    pre-warm; unsatisfiable versions answer 400 instead of 500.
 6. ✅ **Endgame** — opt-in `X-Accel-Redirect` (`MEDIA_XACCEL` + two `internal`
-   nginx locations, aliases substituted at launch); `type=auto` content
+   nginx locations, aliases rendered with the rest of the config); `type=auto` content
    negotiation over an encodable-only offer list, with `Vary: Accept` and an
    explicit no-offload rule; `plan::build_eta` + `202 Accepted`/`Retry-After`
    for long cold builds, with a HEAD re-probe + bounded auto-retry in

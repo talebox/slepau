@@ -22,6 +22,11 @@ embed-web = []
 samn = ["dep:samn"]
 zarci = ["dep:zarci"]
 
+[build-dependencies]
+# `build.rs` generates the first-boot nginx config from config/routes.toml,
+# so the one routing table is authoritative for the binary too.
+toml.workspace = true
+
 [dependencies]
 auth = { path = "../auth" }
 chunk = { path = "../chunk" }
@@ -52,3 +57,6 @@ pasetors.workspace = true
 # node's own log — "the vreji record says so" is half of M3's acceptance,
 # so it is asserted rather than eyeballed.
 sonnerie.workspace = true
+# `tests/config_audit.rs` checks the shipped configs against the routing
+# table, so a port can't drift between config/talebox/*.toml and nginx.
+toml.workspace = true

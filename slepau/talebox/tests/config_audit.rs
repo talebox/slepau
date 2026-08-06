@@ -168,6 +168,136 @@ fn db_init_cannot_come_back_as_one_url_for_five_services() {
 	}
 }
 
+/// The one routing table (`config/routes.toml`), which `scripts/nginx.nu`
+/// renders every nginx config from and `build.rs` generates the first-boot
+/// config from.
+fn routes() -> toml::Table {
+	fs::read_to_string(repo("config/routes.toml"))
+		.expect("config/routes.toml should be readable")
+		.parse()
+		.expect("config/routes.toml should be valid TOML")
+}
+
+/// **nginx proxies to the table's ports.** A service configured to bind a
+/// different one is a 502 with no explanation in any log, so the shipped
+/// configs are checked against the table rather than against each other.
+///
+/// This is the last thread of docs/routing_plan.md: the table is
+/// authoritative for the renderer, for the binary's first boot, and for
+/// the env the services read.
+#[test]
+fn every_shipped_config_binds_the_routing_tables_port() {
+	let routes = routes();
+	let slepau = routes["slepau"].as_table().unwrap();
+
+	let ends_with_port = |socket: &str, port: i64| socket.ends_with(&format!(":{port}"));
+
+	for (name, svc) in slepau {
+		let port = svc["port"].as_integer().unwrap();
+
+		// The per-service deployment (config/<svc>/dev.toml)
+		let per = format!("config/{name}/dev.toml");
+		if repo(&per).is_file() {
+			if let Some(socket) = read_env(&per).get("SOCKET") {
+				assert!(
+					ends_with_port(socket, port),
+					"{per} binds {socket}, but config/routes.toml gives {name} port \
+					{port} — nginx proxies to the table."
+				);
+			}
+		}
+
+		// The one binary (config/talebox/{dev,prod}.toml)
+		let key = format!("{}_SOCKET", name.to_uppercase());
+		for node in ["config/talebox/dev.toml", "config/talebox/prod.toml"] {
+			if let Some(socket) = read_env(node).get(&key) {
+				assert!(
+					ends_with_port(socket, port),
+					"{node} sets {key}={socket}, but config/routes.toml gives \
+					{name} port {port}."
+				);
+			}
+		}
+	}
+
+	// And the node's own web listener, which is the only thing serving the
+	// dist on a box with no `web/dist` on disk
+	let web = routes["web"]["port"].as_integer().unwrap();
+	for node in ["config/talebox/dev.toml", "config/talebox/prod.toml"] {
+		let socket = read_env(node)
+			.get("TALEBOX_WEB_SOCKET")
+			.unwrap_or_else(|| panic!("{node} should set TALEBOX_WEB_SOCKET"))
+			.clone();
+		assert!(
+			ends_with_port(&socket, web),
+			"{node} serves the web dist on {socket}, but config/routes.toml \
+			says [web] port = {web}."
+		);
+	}
+}
+
+/// **No slepau serves static files**, so no config may say where they are.
+///
+/// `WEB_DIST` survived years of being read by nothing (`common::utils`
+/// commented it out; `common::http::static_routes` is an empty router),
+/// pointing at `web/dist/web` — a Parcel target that has never existed.
+/// Unread config is worse than no config: it reads like a fact.
+///
+/// nginx serves the dist from the roots `scripts/nginx.nu` renders, and
+/// the one binary serves it from `TALEBOX_WEB_DIST`, which is a different
+/// name on purpose. Anything else coming back means two places decide
+/// where the web bundles live.
+#[test]
+fn no_config_claims_to_know_where_the_web_dist_is() {
+	let mut files = vec![
+		"config/dev.toml".to_owned(),
+		"config/prod.toml".to_owned(),
+		"config/talebox/dev.toml".to_owned(),
+		"config/talebox/prod.toml".to_owned(),
+	];
+	let slepau = routes();
+	for name in slepau["slepau"].as_table().unwrap().keys() {
+		files.push(format!("config/{name}/dev.toml"));
+	}
+	for rest in files {
+		if !repo(&rest).is_file() {
+			continue;
+		}
+		for key in read_env(&rest).keys() {
+			assert!(
+				!(key == "WEB_DIST" || key == "WEB_DIST_LOGIN"),
+				"{rest} sets {key}. No slepau reads it — nginx serves the dist \
+				(scripts/nginx.nu) and the node serves it from TALEBOX_WEB_DIST."
+			);
+		}
+	}
+}
+
+/// The nginx config a fresh box writes for itself is *generated from the
+/// table* (`build.rs`), so it cannot name a port no service binds. Reading
+/// it back is the cheapest proof that the generation actually happened.
+#[test]
+fn the_first_boot_nginx_config_comes_from_the_table() {
+	let generated = include_str!(concat!(env!("OUT_DIR"), "/nginx.rs"));
+	let routes = routes();
+	for name in ["auth", "chunk", "media", "vreji"] {
+		let port = routes["slepau"][name]["port"].as_integer().unwrap();
+		assert!(
+			generated.contains(&format!("127.0.0.1:{port}")),
+			"first boot's nginx config never proxies to {name} on {port}"
+		);
+	}
+	let web = routes["web"]["port"].as_integer().unwrap();
+	assert!(
+		generated.contains(&format!("127.0.0.1:{web}")),
+		"first boot's nginx config never proxies to the web listener"
+	);
+	assert!(
+		!generated.contains("include sites/"),
+		"self-contained: a fresh box has no sites/ to include"
+	);
+}
+
 #[test]
 fn prod_carries_the_same_prefixes_dev_does() {
 	// A config that scopes the dev lane and not the release one is worse

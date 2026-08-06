@@ -156,7 +156,7 @@ fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, Str
 	let body = body.unwrap_or_default();
 	// `X-Real-IP` because the services take their client IP from it
 	// (`axum_client_ip::XRealIp`) and refuse a request without one. nginx
-	// sets it (`config/nginx/sites/slepau.part`); a request straight at a
+	// sets it (`config/nginx/parts/slepau.part`); a request straight at a
 	// service port has always had to say it itself, one binary or six.
 	let req = format!(
 		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\

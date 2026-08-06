@@ -51,7 +51,7 @@ nu -c 'source scripts/source.nu; test_e2e'            # add --release to test re
 | Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media-planner.md` |
 | Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
 | Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
-| End-to-end (stack) | `scripts/e2e.nu`: temp ports/keys/savefiles + real nginx + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
+| End-to-end (stack) | `scripts/e2e.nu` on top of `scripts/stack.nu`: temp ports/keys/savefiles + real nginx (`render_nginx stack`, the shipped front-door layout) + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
 | End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy, op replay | `web/e2e/core.test.js` | ✅ 4 tests |
 | Public read tier (chunk) | `share: public` reads **by id and only by id** — no listing, no search, no writes, over HTTP (`/page/{id}`, `/chunks/{id}`) *and* over a logged-out socket, which must answer exactly what HTTP does | `chunk/src/db/tests.rs`, `chunk/src/ends.rs`, `chunk/src/socket.rs` tests | ✅ |
 | Public tier (media) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `media/src/db/def.rs`, `media/src/ends.rs` tests | ✅ |
@@ -98,12 +98,19 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 
 ### E2E (`web/e2e/`)
 
-- Driven by `test_e2e` (`scripts/e2e.nu`): builds auth/chunk/gen_key, wipes
-  `.tmp/e2e`, generates throwaway PASETO keys, spawns the services on ports
-  4121/4122 with temp DB paths, starts a minimal nginx on 8123 (reusing the
-  real `sites/slepau.part` + `sites/stream.part`), waits for health, runs
-  `node --test web/e2e/*.test.js`, and always tears down. Leftovers from an
-  interrupted run are swept by port (`fuser -k`) on the next run.
+- Driven by `test_e2e` (`scripts/e2e.nu`), which brings the stack up through
+  `scripts/stack.nu` — the same harness `run_stack` uses: builds
+  auth/chunk/media/gen_key, wipes `.tmp/e2e`, generates throwaway PASETO keys,
+  spawns the services on ports 4121/4122/4123 (the `stack` lane, `+120` off
+  `config/routes.toml`) with temp DB paths, starts nginx on 8123, waits for
+  health, runs `node --test web/e2e/*.test.js`, and always tears down.
+  Leftovers from an interrupted run are swept by port (`fuser -k`) on the next
+  run.
+- The nginx config is `render_nginx stack` (`scripts/nginx.nu`) written fresh
+  into `.tmp/e2e` — the **same front-door layout** the app and the guest door
+  get, so the suite exercises the routing we ship instead of a hand-written
+  minimal conf. Hence the api lives under its service prefix:
+  `/chunk/chunks`, not `/chunks`.
 - Hostname is `chunk.localhost` — `*.localhost` resolves to loopback with no
   `/etc/hosts` dependency; nginx listens on IPv4+IPv6.
 - The cookie jar enforces `Domain` manually because Node's fetch doesn't —

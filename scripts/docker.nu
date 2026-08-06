@@ -1,3 +1,5 @@
+use nginx.nu [route_ports]
+
 def get_context [] {
 	let context = (docker context show)
 	if $context not-in ['anty', 'rpi', 'pi_local', 'nerd', 'geek'] {
@@ -11,14 +13,8 @@ def get_context [] {
 def docker_args [name] {
     let context = get_context
     
-    let ports = {
-		"auth": 4501,
-		"chunk": 4502,
-		"media": 4503,
-		"vreji": 4504,
-		"samn": 4505,
-		"lasna": 4506,
-	}
+    # config/routes.toml's docker lane: every slepau's port +500.
+    let ports = (route_ports "docker")
 	if $name not-in $ports {
 		error make {msg: $"'($name)' doesn't exist in deploy_docker."}
 	}
@@ -65,11 +61,14 @@ def docker_args [name] {
 		}
 		$args = ($args | append [-e $"LASNA_SECRET=($env.LASNA_SECRET)"])
 		if $context == "anty" {
-			# Server config
+			# Server config. The relay's two legs, from config/routes.toml —
+			# the client leg is what the rendered `0_lasna_relay.conf`
+			# proxies every `<proquint>.talebox` to.
+			let relay = (open config/routes.toml).slepau.lasna.relay
 			$args = ($args | append [
-			
-			-p "7000:7000"
-			-p "127.0.0.1:7001:7001"
+
+			-p $"($relay.device):($relay.device)"
+			-p $"127.0.0.1:($relay.client):($relay.client)"
 			-e LASNA_MODE=server
 			-e LOG_LEVEL=trace
 		])} else {

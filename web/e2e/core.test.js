@@ -15,6 +15,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 
+// The stack behind these is the *front door* nginx renders from
+// config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
+// app and the guest door get. So an api path is `/chunk/…`, not `/…`.
 const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
 const BASE_WS = process.env.E2E_BASE_WS || "ws://chunk.localhost:8123"
 const BIN = process.env.E2E_CORE_BIN
@@ -243,7 +246,7 @@ test("offline capture: queue with nobody home, drain on reunion", async (t) => {
 	await core.waitFor((e) => e.event === "pending" && e.count === 0, 8000, "an empty queue")
 
 	// 3. The note is at home, for a browser to read
-	const got = await read(await req(`/chunks/${id}`))
+	const got = await read(await req(`/chunk/chunks/${id}`))
 	assert.equal(got.status, 200, `chunk get: ${got.text}`)
 	assert.equal(got.json.value, note)
 })
@@ -310,7 +313,7 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 
 	// Meanwhile someone edited it at home
 	const home = await read(
-		await putJson("/chunks", { id, value: "# Shared\n\nedited at home\n" })
+		await putJson("/chunk/chunks", { id, value: "# Shared\n\nedited at home\n" })
 	)
 	assert.equal(home.status, 200, `home edit: ${home.text}`)
 
@@ -338,11 +341,11 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 	await core.waitFor((e) => e.event === "pending" && e.count === 0, 8000, "an empty queue")
 
 	// The original is untouched — nothing merged, nothing lost
-	const got = await read(await req(`/chunks/${id}`))
+	const got = await read(await req(`/chunk/chunks/${id}`))
 	assert.equal(got.json?.value, "# Shared\n\nedited at home\n", got.text)
 
 	// The copy is beside it, marked, and a child of the original
-	const copy = await read(await req(`/chunks/${acked.conflict_id}`))
+	const copy = await read(await req(`/chunk/chunks/${acked.conflict_id}`))
 	assert.equal(copy.status, 200, `copy: ${copy.text}`)
 	const copy_value = copy.json.value
 	assert.match(copy_value, /written on the train/)
@@ -395,6 +398,6 @@ test("an ambiguous failure mid-drain produces no duplicate", async (t) => {
 	assert.equal(second.outcome, "duplicate")
 	assert.equal(second.id, first.id)
 
-	const got = await read(await req(`/chunks/${id}`))
+	const got = await read(await req(`/chunk/chunks/${id}`))
 	assert.equal(got.json?.value, "# Sent once\n", `applied exactly once: ${got.text}`)
 })

@@ -65,8 +65,13 @@ lazy_static! {
 	// [`crate::init::init`]. One unprefixed URL that made *every* carried
 	// service boot an empty DB is the one-binary hazard this module's
 	// header is about, and the feature behind it was never mounted.
-	// pub static ref WEB_DIST: String = env::var("WEB_DIST").unwrap_or_else(|_| "web".into());
-	// pub static ref WEB_DIST_LOGIN: String = env::var("WEB_DIST_LOGIN").unwrap_or_else(|_| "web/login".into());
+	//
+	// `WEB_DIST`/`WEB_DIST_LOGIN` are gone too, and for the opposite
+	// reason: no slepau serves static files any more. nginx does, from the
+	// roots `scripts/nginx.nu` renders out of `config/routes.toml`, and the
+	// one binary does from `TALEBOX_WEB_DIST` (`talebox::web`). The shipped
+	// configs had been naming a Parcel target that never existed
+	// (`web/dist/web`), which is what unread config looks like.
 	/// Scales every per-ip rate limit, see [`rate_limit`]. Default 1.
 	pub static ref RATE_LIMIT_FACTOR: u32 = env::var("RATE_LIMIT_FACTOR")
 		.ok()

@@ -1,4 +1,3 @@
-WEB_DIST="web/dist/media"
 DB_BACKUP_FOLDER=".tmp/media_back"
 CACHE_PATH=".tmp/media.cache.json"
 CACHE_FOLDER=".tmp/media_cache"
@@ -9,7 +8,9 @@ SOCKET="0.0.0.0:4003"
 URL="http://localhost:4003"
 
 # Hand resolved files to nginx's sendfile() instead of streaming them from here.
-# Requires `config/nginx/sites/media.internal` to be included and its aliases
-# pointed at MEDIA_FOLDER/CACHE_FOLDER (run_nginx does that) — without it every
-# download is a 404, which is why it's opt-in. See docs/media-planner.md.
+# Requires nginx's rendered `sites/media.internal` with its aliases pointed at
+# MEDIA_FOLDER/CACHE_FOLDER — `run_dev`/`run_nginx` read the two folders from
+# this file, and other flavors take `render_nginx <flavor> --media-dir …
+# --media-cache-dir …`. Without it every download is a 404, which is why it's
+# opt-in on both sides. See docs/media_planner.md.
 #MEDIA_XACCEL="/_media/"

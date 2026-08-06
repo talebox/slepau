@@ -1,0 +1,99 @@
+# The one routing table.
+#
+# `scripts/nginx.nu` renders every nginx config from this file (dev, server,
+# device and stack flavors); `scripts/stack.nu`, `scripts/docker.nu` and
+# talebox's first boot read the same map. Nothing else should know a port
+# number, and nothing should hand-edit an nginx config again.
+#
+# TOML because that is this repo's convention for config shared across
+# languages (`config/regex.toml` already crosses Rust <-> JS; this one
+# crosses nu <-> Rust).
+#
+# Per-slepau keys:
+#   port           the dev/local port; every lane is this plus an offset
+#   pages          location matcher -> html file under the web dist. The
+#                  matcher is written for the *subdomain* shape; the path
+#                  shape gets `/<name>` spliced in by the renderer.
+#   stream         the service carries a websocket at /stream
+#   root_redirect  `/` bounces here instead of proxying (samn, vreji)
+#   media          this host also routes media (its app embeds photos)
+#   optional       only present behind a cargo feature; kept off the front
+#                  door so a missing service can't 502 the box
+#   relay          lasna's wildcard proquint server (server flavor only)
+
+# The node binary's embedded web listener (config/talebox/*.toml).
+[web]
+port = 4000
+
+[slepau.auth]
+port = 4001
+pages = { "= /" = "auth/home.html", "~ ^/app" = "auth/index.html" }
+
+[slepau.chunk]
+port = 4002
+stream = true
+media = true
+pages = { "= /" = "chunk/home.html", "~ ^/app" = "chunk/index.html", "~ ^/preview" = "chunk/preview.html" }
+
+[slepau.media]
+port = 4003
+stream = true
+max_body = "200M"
+pages = { "= /" = "media/home.html", "~ ^/app" = "media/index.html" }
+
+[slepau.vreji]
+port = 4004
+root_redirect = "/app"
+pages = { "~ ^/app" = "vreji/index.html" }
+
+[slepau.samn]
+port = 4005
+stream = true
+root_redirect = "/app"
+optional = true
+pages = { "~ ^/app" = "samn/index.html" }
+
+[slepau.lasna]
+port = 4006
+pages = { "= /" = "lasna/home.html", "~ ^/app" = "lasna/index.html" }
+# The wildcard proquint server: every `<device>.talebox` that isn't a
+# plajva name lands on the client leg. Server flavor only.
+relay = { device = 7000, client = 7001 }
+
+[slepau.zarci]
+port = 4007
+stream = true
+media = true
+optional = true
+pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
+
+# The front door: the default_server / `talebox` host, in the path shape.
+# The union of what `talebox.conf` and `monolithic.conf` exposed by hand,
+# minus the lasna relay (which is its own server block).
+[front]
+# `<web dist>/<root>` is the document root, i.e. the talebox app itself.
+root = "talebox"
+# Which slepau are routed by path here. Optional ones are deliberately
+# absent: a route to a service the build doesn't carry is a 502.
+slepau = ["auth", "chunk", "media", "vreji"]
+pages = { "~ ^/emojis/?$" = "emojis/index.html" }
+# Plain proxies with no prefix stripped. The guest face: chunk renders a
+# chunk shared with `public` here, logged-out.
+public = { "/page/" = "chunk" }
+
+# Port offsets and nginx ports per lane.
+[lanes.dev]
+offset = 0
+nginx = 8000
+[lanes.docker]
+# 4001 -> 4501: what the containers publish on the host.
+offset = 500
+nginx = 80
+[lanes.stack]
+# 4001 -> 4121: the throwaway stack (e2e, run_stack), unprivileged nginx.
+offset = 120
+nginx = 8123
+
+[tls]
+# Certbot's live directory, used by the server flavor.
+cert_dir = "/etc/letsencrypt/live/talebox.dev"

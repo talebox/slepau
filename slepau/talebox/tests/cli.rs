@@ -39,9 +39,18 @@ fn help_lists_the_exit_hatch() {
 	assert!(out.status.success(), "--help exits 0");
 	let text = stdout(&out);
 
-	// Workstream D's four, plus the three `pool::cli::Cmd` also carries
+	// Workstream D's four, plus the three `pool::cli::Cmd` also carries,
+	// plus the operator's nginx escape hatch
 	for cmd in [
-		"export", "verify", "import", "drill", "seal", "escrow", "release", "serve",
+		"export",
+		"verify",
+		"import",
+		"drill",
+		"seal",
+		"escrow",
+		"release",
+		"serve",
+		"print-nginx",
 	] {
 		assert!(
 			text.contains(cmd),
@@ -104,6 +113,49 @@ fn seal_export_verify_runs_through_the_bin() {
 		"verify needs no keys: {}",
 		String::from_utf8_lossy(&out.stderr)
 	);
+}
+
+/// **The conf is a function of the build, not a file in the data dir.**
+///
+/// First boot writes it once; after that the box moves, the file gets
+/// lost, or an upgrade changes a port — and digging the old copy out of
+/// the data dir is how an operator ends up serving a stale one. Printing
+/// it needs no keys, no pool and no data dir, so it works on a box that
+/// isn't up yet.
+#[test]
+fn print_nginx_hands_over_the_config_without_a_box_to_dig_it_out_of() {
+	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
+		.arg("print-nginx")
+		.env_remove("K_FAMILY")
+		.env_remove("K_NODE")
+		.env_remove("POOL_FOLDER")
+		.output()
+		.expect("talebox to run");
+	assert!(
+		out.status.success(),
+		"print-nginx: {}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+	let text = stdout(&out);
+
+	// Pipeable: the whole of stdout is the config, nothing else
+	// (`talebox print-nginx | sudo tee /etc/nginx/sites-enabled/…`)
+	assert!(
+		text.starts_with("# Talebox"),
+		"stdout is the config and only the config:\n{text}"
+	);
+	assert!(text.contains("server {"), "{text}");
+	assert!(
+		!text.contains("include sites/"),
+		"self-contained: a fresh box has no sites/ to include:\n{text}"
+	);
+	// And it is the same text first boot writes, from the same table
+	for port in ["4000", "4001", "4002", "4003", "4004"] {
+		assert!(
+			text.contains(&format!("127.0.0.1:{port}")),
+			"proxies to :{port}:\n{text}"
+		);
+	}
 }
 
 #[test]

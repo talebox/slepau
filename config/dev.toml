@@ -1,11 +1,15 @@
 # For compile/debug run usage
 #DB_INIT = "https://chunk.anty.dev"
-WEB_DIST = "web/dist/web"
 DB_PATH = "db.json"
 DB_PATH_LOG=".tmp/vreji_db"
 
-HOSTNAME_AUTH="auth.local"
-WEB_DIST_LOGIN="web/dist/login"
+# `WEB_DIST`, `WEB_DIST_LOGIN` and `HOSTNAME_AUTH` were here and are gone:
+# nothing read them. A slepau serves no static files — nginx does, from the
+# roots `scripts/nginx.nu` renders, and the one binary does from its own
+# `TALEBOX_WEB_DIST` (slepau/talebox/src/web.rs). `WEB_DIST` had pointed at
+# `web/dist/web`, a Parcel target that has never existed, for long enough
+# to prove it: docs/routing_plan.md flagged it, and the audit in
+# slepau/talebox/tests/config_audit.rs keeps it from coming back.
 
 # The pool (see common/src/init/backup.rs, docs/talebox_family.md).
 #

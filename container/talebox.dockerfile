@@ -7,7 +7,9 @@
 # (`build_node`, feature `embed-web`), so the image is a base plus one
 # file.
 #
-# Ports are the ones nginx already proxies to, unchanged:
+# Ports are the ones nginx already proxies to, and they come from the one
+# routing table (config/routes.toml, `route_ports`) — this comment is a
+# copy for a reader, not a source of truth:
 #   4000  the embedded web dist (TALEBOX_WEB_SOCKET)
 #   4001  auth   4002 chunk   4003 media   4004 vreji
 #

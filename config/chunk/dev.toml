@@ -1,4 +1,3 @@
-WEB_DIST="web/dist/chunk"
 DB_BACKUP_FOLDER=".tmp/chunk_back"
 CACHE_PATH=".tmp/chunk.cache.json"
 DB_PATH=".tmp/chunk.db.json"

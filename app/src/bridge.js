@@ -323,10 +323,10 @@
 
 	// ── the transport ───────────────────────────────────────────────────────
 	/**
-	 * Paths the *node* serves, in the layout `config/nginx/sites/monolithic.conf`
-	 * defines — and their exceptions, which are pages this shell serves
-	 * itself (`/chunk/app`, `/chunk/`, …). Anything else is an app asset and
-	 * belongs to Tauri's own protocol.
+	 * Paths the *node* serves, in the front-door layout `scripts/nginx.nu`
+	 * renders from `config/routes.toml` — and their exceptions, which are
+	 * pages this shell serves itself (`/chunk/app`, `/chunk/`, …). Anything
+	 * else is an app asset and belongs to Tauri's own protocol.
 	 */
 	const NODE_PATH = /^\/(auth|chunk|media|vreji|zarci|samn)\//
 	const APP_PATH = /^\/(auth|chunk|media)\/(app|$)/

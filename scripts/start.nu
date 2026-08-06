@@ -1,13 +1,7 @@
 
 use env.nu *
 use stop.nu *
-
-export def main [] {
-	stop_force
-	load_env_dev
-	
-	/bin/env scripts/start.sh
-}
+use nginx.nu *
 
 export def run [] {
 	load_env_dev
@@ -19,11 +13,11 @@ export def run [] {
 # For new clones of the repo
 export def dev_setup [] {
 	load_env_dev
-	
-	mkdir config/nginx/logs
+
 	mkdir keys
 	mkdir .tmp/vreji_db
 	cargo run --bin gen_key
+	print "Ready. `run_dev` brings the whole box up at http://talebox.localhost:8000."
 }
 
 export def run_web [script] {
@@ -40,48 +34,28 @@ export def run_web [script] {
 			yarn $script
 		}
 }
-export def run_auth [] {
+# One slepau, in the foreground, for focused work on it.
+#
+# The seven `run_*` below are one-line aliases for muscle memory. The
+# service's own config is loaded *if it exists* — `run_lasna` used to load
+# vreji's by copy-paste, and there is no config/lasna/.
+export def run_slepau [name: string, --release] {
 	load_env_dev
-	open "config/auth/dev.toml" | load-env
-	
-	cargo run --bin auth
+	let conf = $"config/($name)/dev.toml"
+	if ($conf | path exists) { open $conf | load-env }
+
+	mut args = [--bin $name]
+	if $release { $args = ($args | prepend "--release") }
+	cargo run ...$args
 }
-export def run_chunk [] {
-	load_env_dev
-	open "config/chunk/dev.toml" | load-env
-	
-	cargo run --bin chunk
-}
-export def run_media [] {
-	load_env_dev
-	open "config/media/dev.toml" | load-env
-	
-	cargo run --bin media
-}
-export def run_vreji [] {
-	load_env_dev
-	open "config/vreji/dev.toml" | load-env
-	
-	cargo run --bin vreji
-}
-export def run_lasna [] {
-	load_env_dev
-	open "config/vreji/dev.toml" | load-env
-	
-	cargo run --bin lasna
-}
-export def run_samn [] {
-	load_env_dev
-	open "config/samn/dev.toml" | load-env
-	
-	cargo run --release --bin samn
-}
-export def run_zarci [] {
-	load_env_dev
-	open "config/zarci/dev.toml" | load-env
-	
-	cargo run --release --bin zarci
-}
+export def run_auth [] { run_slepau auth }
+export def run_chunk [] { run_slepau chunk }
+export def run_media [] { run_slepau media }
+export def run_vreji [] { run_slepau vreji }
+export def run_lasna [] { run_slepau lasna }
+# The two that are unbearably slow unoptimized (radio timing, image work).
+export def run_samn [] { run_slepau samn --release }
+export def run_zarci [] { run_slepau zarci --release }
 # The one binary (M3): every carried slepau in one process, on the same
 # ports nginx already proxies to, plus the web dist on :4000.
 #
@@ -140,16 +114,23 @@ export def build_media [] {
 	
 	cargo build --bin media
 }
-export def run_nginx [] {
-	$env.WEB_DIR = $"(pwd)/web/dist"
-	# X-Accel-Redirect aliases (sites/media.internal) need absolute paths; the
-	# media config's folders are relative to the repo root
-	let media = (open "config/media/dev.toml")
-	$env.MEDIA_DIR = $"(pwd)/($media.MEDIA_FOLDER)"
-	$env.MEDIA_CACHE_DIR = $"(pwd)/($media.CACHE_FOLDER)"
-
-	enter config/nginx
-		sudo -E ./nginx.sh
+# nginx alone, in the foreground, against a freshly rendered dev config.
+#
+#   run_nginx              # unprivileged, on routes.toml's dev port (8000)
+#   run_nginx --port 80    # the real front door; needs sudo, hence --sudo
+#
+# Nothing is written outside .tmp/nginx/dev — the tracked configs are
+# templates now, not scratch space (docs/routing_plan.md).
+export def run_nginx [--port: int, --sudo] {
+	let dir = (render_nginx dev --listen ($port | default (route_ports "dev").nginx))
+	let listen = ($port | default (route_ports "dev").nginx)
+	let prefix = $"($env.PWD)/($dir)"
+	print $"\nTalebox -> http://talebox.localhost:($listen)\n"
+	if $sudo {
+		sudo nginx -g $"daemon off;pid /tmp/nginx.pid;user (whoami);" -p $prefix -c nginx.conf
+	} else {
+		^nginx -g "daemon off;pid logs/nginx.pid;" -p $prefix -c nginx.conf
+	}
 }
 
 export def test [package] {

@@ -32,6 +32,9 @@ axum-macros = "0.5.1"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
+# The one routing table (config/routes.toml), read by talebox's build.rs
+# and its config audit. See docs/routing_plan.md.
+toml = { version = "1" }
 log = { version = "0.4" }
 env_logger = "0.11"
 tower-http = { version = "0.7.0", features = ["full"] }

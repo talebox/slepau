@@ -20,19 +20,39 @@ The way this works requests reach Nginx, then get routed to either the static fi
 
 So for things to work, <b>Nginx</b> has to be running, there have to be some <b>web static files</b> built, and the <b>rust service</b> you're using has to be running.
 
+<b>The whole thing, in one command</b>
+
+- `run_dev` — renders the nginx config, starts `yarn watch`, and brings up
+  auth, chunk and media in the background, then nginx. The door is
+  <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
+  app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
+  and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
+    - `run_dev auth chunk` for just those, `run_dev --node` for the one
+      binary instead of per-service processes, `--port N` for another port.
+    - `dev_logs [name]` tails the logs, `dev_status` says what's up, and
+      `stop_dev` stops exactly what `run_dev` started.
+
+The pieces are still there for focused work on one of them:
+
 <b>Web Apps</b>
 
 - Build and watch for changes: `run_web watch`
 
 <b>Nginx</b>
 
-- `run_nginx`
+- `run_nginx` — nginx alone, in the foreground, against a freshly rendered
+  config (`run_nginx --port 80 --sudo` for the real front door).
 
 <b>Rust Services</b>
 
 - `run_auth`
 - `run_chunk`
 - `run_media`
+
+All routing — every port, page and proxy — comes from `config/routes.toml`,
+rendered into a throwaway nginx prefix by `scripts/nginx.nu`
+(`render_nginx dev|server|device|stack`, `check_nginx_all` to validate them).
+No nginx config is ever edited in place.
 
 <b>The node</b> (all of them, in one process)
 
@@ -89,12 +109,12 @@ what's tested versus best-effort. Plan and scope: `docs/talebox_mvp.md`.
   kind; see `docs/media-planner.md`.
 - Optional byte offload — set `MEDIA_XACCEL="/_media/"` for `media` and nginx
   serves resolved files itself (`sendfile()` + native ranges) instead of
-  streaming them through a Rust task. It needs
-  `config/nginx/sites/media.internal` included *and* its aliases pointed at
-  `MEDIA_FOLDER`/`CACHE_FOLDER` — `run_nginx` does that in dev; on prod, point
-  `MEDIA_DIR`/`MEDIA_CACHE_DIR` at the host paths before launching nginx.
+  streaming them through a Rust task. The other half is the rendered
+  `sites/media.internal`, whose aliases have to point at
+  `MEDIA_FOLDER`/`CACHE_FOLDER` — `run_dev`/`run_nginx` read those from
+  `config/media/dev.toml` for you; for the other flavors pass
+  `render_nginx <flavor> --media-dir <path> --media-cache-dir <path>`.
   Without both halves every download is a 404, hence opt-in.
-- (Optional, the script will add it automatically) Add this line to /etc/hosts `127.0.0.1 auth.local chunk.local media.local`
 - Run `curl --proto '=https' --tlsv1.2 -sSf https://talebox.dev/standalone.sh | sh` which will download, extract, and run the standalone project for the first time. That's it!
 
 ## For arm
@@ -137,7 +157,11 @@ Where all environment variables are set for running slepau on development/produc
 
 It also holds project regex. So they can be shared between rust and javascript.
 
-As well as nginx (an http reverse proxy server) configuration files.
+As well as the routing table `routes.toml` — every slepau's port, pages,
+websocket and per-lane offsets — and the nginx (an http reverse proxy server)
+templates it's rendered against (`nginx/nginx.conf`, `nginx/mime.types`,
+`nginx/parts/`). `scripts/nginx.nu` renders them into a disposable prefix
+directory; nothing tracked here is written to at runtime.
 
 ## Scripts 🗒
 

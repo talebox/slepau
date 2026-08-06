@@ -1,4 +1,3 @@
-WEB_DIST="web/dist/auth"
 DB_BACKUP_FOLDER=".tmp/auth_back"
 CACHE_PATH=".tmp/auth.cache.json"
 DB_PATH=".tmp/auth.db.json"

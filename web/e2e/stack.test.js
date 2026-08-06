@@ -3,6 +3,9 @@ import assert from "node:assert/strict"
 import { brotliDecompressSync } from "node:zlib"
 import { applyDiff } from "../common/utils/diff.js"
 
+// The stack behind these is the *front door* nginx renders from
+// config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
+// app and the guest door get. So an api path is `/chunk/…`, not `/…`.
 const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
 const BASE_WS = process.env.E2E_BASE_WS || "ws://chunk.localhost:8123"
 
@@ -219,7 +222,7 @@ test("chunk create, access scoping, share and live diff over the socket", async 
 	})
 
 	// Alice creates a note over HTTP PUT
-	const put = await req(alice, "/chunks", {
+	const put = await req(alice, "/chunk/chunks", {
 		method: "PUT",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ value: "# Secret Note\n\nbody one" }),
@@ -265,7 +268,7 @@ test("chunk create, access scoping, share and live diff over the socket", async 
 	// and PUTs drain that, so let the bucket refill before this PUT)
 	await sleep(1500)
 	b.forget()
-	const share = await req(alice, "/chunks", {
+	const share = await req(alice, "/chunk/chunks", {
 		method: "PUT",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({

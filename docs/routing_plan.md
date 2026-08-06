@@ -1,5 +1,32 @@
 # Routing simplification plan
 
+> **Status: implemented.** All five phases landed. `config/routes.toml` is
+> the table, `scripts/nginx.nu` the renderer, `scripts/stack.nu` the one
+> stack harness, `scripts/dev.nu` the one-command dev loop. The tracked
+> `config/nginx/sites/*.conf`, `config/nginx/nginx.sh` and
+> `scripts/start.sh` are gone; `config/nginx/` now holds only `nginx.conf`,
+> `mime.types` and `parts/{slepau,stream}.part`.
+>
+> Three things landed differently from the sketch below, all deliberate:
+>
+> - **`media.part` is rendered**, not tracked, so `max_body` lives in the
+>   table like every other parameter. Its content is byte-identical.
+> - **The e2e suite adopted the front-door shape.** Its old hand-written
+>   nginx proxied `/` to chunk, so the tests called `/chunks`; they now
+>   call `/chunk/chunks`, which is the URL a real client uses.
+> - **The relay keeps a regex stream location** (`~ /stream$`). What
+>   travels lasna's wildcard server is another box's whole path shape, so
+>   `/chunk/stream` has to upgrade too; the exact-match idiom applies to
+>   every other host.
+>
+> All four open questions below are answered by the implementation: the
+> dev port is **8000**; the front door is **the union**, minus the relay;
+> `WEB_DIST` was not stale but **dead** — no slepau has read it since
+> static serving moved to nginx, so it and `WEB_DIST_LOGIN` are deleted
+> from every config and an audit test keeps them out; and `talebox
+> print-nginx` exists, printing the same generated block on stdout so an
+> operator never has to dig the file out of a data dir.
+
 How requests reach slepau — nginx configs, the scripts that mangle them, and
 the dev loop around them — has grown six copies of the same truth and three
 engines for editing it. This plan collapses them into **one routing table and
@@ -373,6 +400,16 @@ is one command, zero sudo, zero `/etc/hosts`, and a permanently clean tree.
   expose; current plan: the union, minus the lasna relay.
 - **`web/dist/web` in `config/dev.toml`'s `WEB_DIST`** looks stale (no such
   Parcel target); worth confirming while touching the env story.
+  *Answered: worse than stale. `common::utils`' `WEB_DIST` is commented
+  out and `common::http::static_routes` is an empty router, so nothing has
+  read the name in years — nginx serves the dist, and the node serves it
+  from `TALEBOX_WEB_DIST`. `WEB_DIST` and `WEB_DIST_LOGIN` are gone from
+  every config;* `no_config_claims_to_know_where_the_web_dist_is` *keeps
+  them gone.*
 - **Whether `first_boot` should gain `--print-nginx`** so an operator can
   regenerate the conf after moving folders, instead of digging the file out
   of the data dir. Cheap once the config is a function of the table.
+  *Answered: yes —* `talebox print-nginx` *writes the generated block to
+  stdout and nothing else, so it pipes straight into
+  `/etc/nginx/sites-enabled/`. It needs no keys, no pool and no data dir,
+  which is the point: it works on a box that isn't up yet.*

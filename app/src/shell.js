@@ -108,9 +108,10 @@
 		}, show_error)
 
 	/**
-	 * The notes app, at the URL layout the browser uses (see
-	 * `config/nginx/sites/monolithic.conf`): chunk's router computes its
-	 * basepath from the path, so `/chunk/app` is the address it expects.
+	 * The notes app, at the URL layout the browser uses (the front-door
+	 * layout `scripts/nginx.nu` renders from `config/routes.toml`): chunk's
+	 * router computes its basepath from the path, so `/chunk/app` is the
+	 * address it expects.
 	 */
 	const NOTES = "/chunk/app"
 	const open_notes = () => {

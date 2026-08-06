@@ -10,6 +10,7 @@
 //! ```text
 //! talebox                       # serve: every carried slepau, one process
 //! talebox --version             # what this build is, and it rides the heads
+//! talebox print-nginx           # the nginx block this build wants, on stdout
 //! talebox export --out fam.tale # …and every `pool` subcommand, unduplicated
 //! ```
 //!
@@ -52,6 +53,14 @@ struct Cli {
 enum Cmd {
 	/// Serve. The default, spelled out for a systemd unit that prefers it.
 	Serve,
+	/// Print the nginx server block this build wants, on stdout.
+	///
+	/// First boot writes the same text beside the data dir; this is for
+	/// every time after — the box moved, the file was lost, the ports
+	/// changed under an upgrade:
+	///
+	/// `talebox print-nginx | sudo tee /etc/nginx/sites-enabled/talebox.conf`
+	PrintNginx,
 	/// export / verify / import / drill / seal / escrow — `pool::cli`,
 	/// mounted, so there is one implementation and one wording.
 	#[command(flatten)]
@@ -66,6 +75,7 @@ fn main() {
 	env_logger::init_from_env(env);
 
 	match cli.cmd {
+		Some(Cmd::PrintNginx) => print!("{}", first_boot::nginx_config()),
 		Some(Cmd::Pool(cmd)) => {
 			if let Err(err) = pool::cli::run(cmd) {
 				eprintln!("{err}");

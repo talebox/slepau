@@ -2,6 +2,7 @@
 
 use env.nu *
 use stop.nu *
+use nginx.nu *
 
 export def clean [] {
 	rm -rf out
@@ -16,6 +17,12 @@ export def clean [] {
 
 export def organize_out [bin_dir = "bin"] {
 	print $"Organizing all built files. bin_dir=($bin_dir)"
+
+	# nginx: rendered from config/routes.toml, not sed'ed out of the tracked
+	# configs. The armv7 lane is a device (front door only, device wildcard
+	# server_name, no lasna relay); everything else is the server.
+	let flavor = if $bin_dir == "bin_armv7hf" { "device" } else { "server" }
+	render_nginx $flavor --out out/nginx
 
 	enter out
 		rm -rf slepau
@@ -49,42 +56,7 @@ export def organize_out [bin_dir = "bin"] {
 			# }
 		};
 
-		cp -r ../config/nginx ./
-		enter nginx
-
-			# Remove SN_DEVELOPMENT
-			/bin/find ./sites -type f -print0 | xargs -0 sed -i -e 's/^.*#SN_DEVELOPMENT.*$//gm'
-			# Don't enable https, or change logs for arm build
-			if $bin_dir != bin_armv7hf {
-				# SERVER BUILD
-				/bin/find ./sites -type f -print0 | xargs -0 sed -i -e 's/ 80/ 443 ssl/g'
-				/bin/find ./sites -type f -print0 | xargs -0 sed -i -e 's$#KEYS$ssl_certificate /etc/letsencrypt/live/talebox.dev/fullchain.pem; # managed by Certbot\n\tssl_certificate_key /etc/letsencrypt/live/talebox.dev/privkey.pem; # managed by Certbot$g'
-				/bin/find ./sites -type f -print0 | xargs -0 sed -i -E 's/#(\w+)\.access/access_log logs\/\1\-access\.log compression;/g'
-
-				# Enable SN_SERVER
-				/bin/find ./sites -type f -print0 | xargs -0 sed -i -e 's/#SN_SERVER//g'
-			} else {
-				# DEVICE BUILD
-
-				# Remove the lasna server rerouting so packets get to the right location
-				rm ./sites/0_lasna_server.conf
-				# Enable SN_DEVICE
-				/bin/find ./sites -type f -print0 | xargs -0 sed -i -e 's/#SN_DEVICE//g'
-			}
-
-			/bin/find ./sites -type f -print0 | xargs -0 sed -i -E 's/400([0-9])/450\1/g'
-
-			/bin/find ./sites -type f -print0 | xargs -0 sed -i -E 's$root .*;#TALEBOX$root /srv/http/tale_web/talebox;#TALEBOX$g'
-			/bin/find ./sites -type f -print0 | xargs -0 sed -i -E 's$root .*;#GIBOS$root /srv/http/tale_web/gibos;#GIBOS$g'
-			/bin/find ./sites -type f -print0 | xargs -0 sed -i -E 's$root .*;#WEB_MONO$root /srv/http/tale_web;#WEB_MONO$g'
-			/bin/find ./sites -type f -print0 | xargs -0 sed -i -E 's$alias .*;#WEB_MONO$alias /srv/http/tale_web/;#WEB_MONO$g'
-
-		dexit
-
-
 	dexit
-
-
 
 	print "Seprating done."
 }
@@ -163,12 +135,20 @@ export def build_web [] {
 }
 # linux_x86_64 and musl_x86_64
 
-# Creates standalone compressed in out folder
-export def make_standalone [dir = "linux_x86_64"] {
+# Creates standalone compressed in out folder.
+#
+# The tarball carries its own nginx prefix, rendered with *relative* roots:
+# `nginx -p <extracted>/nginx` resolves them against the extraction dir, so
+# the archive works wherever it lands and nothing has to sed anything at
+# run time (which is what config/nginx/nginx.sh used to do).
+export def make_standalone [dir = "linux_x86_64", --port: int = 8080] {
+	rm -rf $"out/standalone_($dir)"
+	# Rendered before `enter out`, because the renderer reads the table
+	# relative to the repo root. Roots are relative to the nginx prefix.
+	render_nginx stack --out $"out/standalone_($dir)/nginx" --listen $port --offset 0 --web "../web" --media-dir "../media" --media-cache-dir "../media_cache" --quiet
+
 	enter out
 		print $"Making standalone_($dir)"
-		rm -rf $"standalone_($dir)"
-		mkdir $"standalone_($dir)"
 		enter $"standalone_($dir)"
 			mkdir keys
 			cp $"../bin_($dir)/gen_key" ./
@@ -179,8 +159,6 @@ export def make_standalone [dir = "linux_x86_64"] {
 					ln -s ../keys keys
 				dexit
 			};
-
-			cp -r ../../config/nginx ./
 
 			cp ../../standalone_readme.md ./readme.md
 			# In case i want to copy/replace inline.

@@ -1,4 +1,3 @@
-WEB_DIST="web/dist/log"
 DB_BACKUP_FOLDER=".tmp/log_back"
 CACHE_PATH=".tmp/log.cache.json"
 

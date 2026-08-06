@@ -26,8 +26,8 @@ Core principles:
 | `common/` | Shared Rust crate used by all services |
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
-| `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), Nginx configs |
-| `scripts/` | Nushell automation scripts (run/stop/build/deploy) |
+| `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), the routing table `routes.toml`, and the nginx templates it renders against (`nginx/nginx.conf`, `nginx/mime.types`, `nginx/parts/`) |
+| `scripts/` | Nushell automation scripts (run/stop/build/deploy), incl. `nginx.nu`, the one nginx renderer |
 | `container/` | Dockerfiles |
 | `out/` | Production build output (from `build_all`) |
 | `.tmp/` | Local savefiles/cache for debugging/testing |
@@ -39,7 +39,7 @@ Note: `samn-common/` is a git submodule — clone with
 ## Websocket Flow
 
 Every app keeps one WebSocket via `SocketDB` (`web/common/stores/socket.ts`)
-to `/<app>/stream` (nginx `sites/stream.part` adds upgrade headers; servers
+to `/<app>/stream` (nginx's `stream.part` adds upgrade headers; servers
 ping every 20s to keep the proxy connection alive). Protocol types and the
 server loop live in `common/src/socket.rs` (`handle_socket`):
 
@@ -62,27 +62,42 @@ picks up optional converters from the `PATH` at boot — poppler (`pdftoppm`,
 `pdfinfo`), `rsvg-convert`/`resvg`, `heif-convert`, `dcraw_emu`, `magick` — each
 of which unlocks a source kind (pdf, svg, heic/avif, camera raw). `media` also
 has one opt-in serving mode, `MEDIA_XACCEL` (nginx `sendfile()` offload), which
-needs `config/nginx/sites/media.internal` pointed at its folders — `run_nginx`
-does that. See `docs/media-planner.md`.
+needs the rendered `sites/media.internal` aliases pointed at its folders —
+`run_dev`/`run_nginx` read them from `config/media/dev.toml`; other flavors take
+`render_nginx <flavor> --media-dir <path> --media-cache-dir <path>`. See
+`docs/media_planner.md`.
+
+All routing lives in **`config/routes.toml`** (ports, pages, websockets, media
+routing, the front door's contents, per-lane port offsets: `dev` +0 with nginx
+on 8000, `docker` +500, `stack` +120 with nginx on 8123) and is rendered by
+**`scripts/nginx.nu`** (`render_nginx dev|server|device|stack`) into a
+disposable prefix directory. No nginx config is hand-edited or rewritten in
+place; `check_nginx_all` renders every flavor and runs `nginx -t` on it.
 
 ```nu
 # Bring scripts into scope (do this in every new terminal)
 source scripts/source.nu
 
-# Web apps: build and watch for changes
-run_web watch
+# The whole dev box in one command: renders nginx, starts `yarn watch`,
+# spawns auth+chunk+media in the background, then nginx on :8000.
+# No sudo, no /etc/hosts — `*.localhost` is loopback.
+run_dev                      # -> http://talebox.localhost:8000
+run_dev auth chunk           # just these; --node for the one binary
+dev_logs                     # tail .tmp/run/*.log
+dev_status                   # what's up, from the pid files
+stop_dev                     # stops exactly what run_dev started
 
-# Nginx reverse proxy (required for the stack to work)
-run_nginx
-
-# Run individual Rust services
+# Or the pieces, one terminal each, for focused work
+run_web watch                # web apps: build and watch for changes
+run_nginx                    # nginx alone (--port 80 --sudo for the real door)
 run_auth
 run_chunk
 run_media
 ```
 
 For the full set of commands, read the scripts in `scripts/`
-(`build.nu`, `start.nu`, `stop.nu`, `deploy.nu`, `docker.nu`, `status.nu`).
+(`dev.nu`, `nginx.nu`, `build.nu`, `start.nu`, `stop.nu`, `stack.nu`,
+`deploy.nu`, `docker.nu`, `status.nu`).
 
 Plain Cargo also works from the workspace root, **but only with the dev
 environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
@@ -162,8 +177,9 @@ written for LLM consumption. Key points:
 
 ## Gotchas
 
-- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI.
-- `/etc/hosts` needs `127.0.0.1 auth.local chunk.local media.local` for local dev (scripts can add it).
+- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`run_dev` is all three).
+- No `/etc/hosts` entries and no sudo for local dev: the doors are `*.localhost` (loopback by RFC 6761) on port 8000.
+- Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`, `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and re-render.
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
 - Release profile has `lto = true` and `debug = true` (full debug info kept intentionally).
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
@@ -176,3 +192,4 @@ Before considering a change done:
 2. `cargo fmt --check` passes.
 3. Run relevant tests if the touched crate has them (`cargo test -p <crate>`).
 4. For web changes, `yarn build` in `web/` succeeds.
+5. For routing changes, `check_nginx_all` passes (`nginx -t` on every flavor).

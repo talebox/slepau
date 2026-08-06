@@ -146,7 +146,7 @@ source scripts/source.nu
 app_web              # yarn build in web/ (the same --public-url /web bundles)
 app_dist             # assemble app/dist (shell + bundles, at the right URLs)
 run_app              # app_web + app_dist + cargo tauri dev
-run_app --node http://localhost --data .tmp/app
+run_app --node http://localhost:8000 --data .tmp/app
 run_app --bundled    # build a real binary and run *that* (asset protocol)
 stack_up / stack_down  # the throwaway node: auth + chunk + media + nginx :8123
 build_app            # release bundle (deb + AppImage) under src-tauri/target
@@ -174,8 +174,8 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
   `/web/<app>/…`, and each app reads its router basepath off the path it is
   served under (`globalThis.PREFIX`, set by an inline script in its html — see
   `web/common/utils/prefix.test.js` for why it can't be a hostname guess). The
-  bundles are therefore mirrored into the same URL layout nginx serves in
-  `config/nginx/sites/monolithic.conf`:
+  bundles are therefore mirrored into the same URL layout nginx serves — the
+  front-door layout `scripts/nginx.nu` renders from `config/routes.toml`:
 
 	| URL | File |
 	|---|---|
@@ -401,19 +401,24 @@ The stack is also usable on its own, which is how you compare the two doors
 against one set of data:
 
 ```nu
-stack_up             # -> http://chunk.localhost:8123 (auth+chunk+media+nginx)
+stack_up             # -> {node: http://chunk.localhost:8123, ws, dir, ports, …}
 run_app --node http://chunk.localhost:8123 --bundled
 xdg-open http://chunk.localhost:8123/chunk/app        # the guest door, same db
 stack_down
 ```
 
-`stack_up` does **not** write its own nginx config — it templates the one we
-ship (`config/nginx/nginx.conf` + `sites/monolithic.conf`), substituting only
-what has to differ: the listen port (so no sudo), the upstream ports (so a dev
-stack on 4001-4003 can keep running), the web/media roots (the same `#MARKER`
-comments `config/nginx/nginx.sh` substitutes for `run_nginx`), and unprivileged
-temp paths. The substitutions land on copies under `.tmp/app_stack/`; unlike
-`nginx.sh`, the stack never sed's the tracked files.
+`stack_up` (`scripts/stack.nu`, shared with the e2e suite) returns a record —
+`{node, ws, dir, ports, profile, names}` — and takes `--dir`, `--label` and
+`--seed "user:pass"` so two callers can each have their own corner and their
+own first user.
+
+It does **not** write its own nginx config, and it doesn't template anybody
+else's either: it calls `render_nginx stack`, the same renderer every other
+lane uses, which turns `config/routes.toml` into a complete disposable prefix
+dir under `.tmp/app_stack/`. Same front-door layout, ports from the table's
+`stack` lane (+120: auth 4121, chunk 4122, media 4123, vreji 4124), nginx
+unprivileged on 8123 — so a dev stack on 4001-4003 can keep running. No
+tracked file is touched.
 
 That is not tidiness, it's the lesson from a real bug. An earlier version of
 `stack_up` hand-rolled a "minimal" config and omitted `include mime.types`, so
@@ -422,18 +427,22 @@ browser refused every module script — Firefox reports that as
 `NS_ERROR_CORRUPTED_CONTENT`, which reads like a compression bug. The app never
 noticed, because its assets come from Tauri's asset protocol; only the guest
 door broke. A second config is a second thing to keep in sync, and the drift is
-invisible from the door you happen to be testing. (If you hit it: hard-reload
-afterwards, since the browser cached the bad responses under the same hashed
-URLs.)
+invisible from the door you happen to be testing. Rendering from the table is
+what makes that class of drift impossible: there is no second config to keep in
+sync. (If you hit something like it: hard-reload afterwards, since the browser
+cached the bad responses under the same hashed URLs.)
 
-or a piece at a time, the old way:
+or against the ordinary dev loop, which is one command now:
 
 ```nu
-run_nginx      # terminal 1  (monolithic layout on :80)
-run_auth       # terminal 2
-run_chunk      # terminal 3
-run_app        # terminal 4  — node defaults to http://localhost
+run_dev        # terminal 1 — web watch + nginx :8000 + auth/chunk/media
+run_app        # terminal 2 — node defaults to http://localhost:8000
 ```
+
+`run_dev` renders the dev nginx, spawns the services with pids and logs under
+`.tmp/run/`, and prints the door. No sudo (nginx on :8000, not :80) and no
+`/etc/hosts` — `*.localhost` is loopback by RFC 6761. `stop_dev` takes it
+back down.
 
 ### `cargo tauri dev` is not the app we ship
 

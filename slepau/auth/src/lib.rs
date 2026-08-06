@@ -103,6 +103,7 @@ impl UserClaims {
 
 pub mod db;
 pub mod ends;
+pub mod keys;
 pub mod revoke;
 pub mod serve;
 pub mod user;

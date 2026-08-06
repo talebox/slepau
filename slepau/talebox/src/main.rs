@@ -21,6 +21,7 @@
 use clap::{Parser, Subcommand};
 use env_logger::Env;
 
+mod first_boot;
 mod release;
 mod serve;
 mod update;
@@ -93,9 +94,13 @@ fn main() {
 					}
 				}
 			}
+			if let Err(err) = first_boot::run() {
+				eprintln!("[talebox] First boot failed: {err}");
+				std::process::exit(1);
+			}
 			print!(
 				"\
-	Hi, I'm Talebox 📦 {VERSION}!\n\
+					Hi, I'm Talebox 📦 {VERSION}!\n\
 	I'm every slepau this node runs, in one process.\n\
 	\n\
 	Same ports, same config, same nginx in front.\n\

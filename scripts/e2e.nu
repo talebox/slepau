@@ -171,6 +171,7 @@ http {
 			DB_PATH_LOG: $"($t)/vreji_node"
 			TALEBOX_WEB_SOCKET: $"127.0.0.1:($WEB_PORT)"
 			TALEBOX_WEB_DIST: $"($root)/web/dist"
+			TALEBOX_FIRST_BOOT: "0"
 			RATE_LIMIT_FACTOR: "1000"
 		}
 		with-env $node_env {

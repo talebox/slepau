@@ -126,6 +126,7 @@ fn node_command(dir: &Path, ports: &Ports) -> Command {
 		// and what a re-exec runs. Keeps every one of them in this folder
 		// instead of beside the shared `target/debug/talebox`.
 		.env("TALEBOX_BINARY", p("talebox"))
+		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("AUTH_SOCKET", format!("127.0.0.1:{}", ports.auth))
 		.env("AUTH_DB_PATH", p("auth.db.json"))
 		.env("AUTH_CACHE_PATH", p("auth.cache.json"))
@@ -587,6 +588,7 @@ fn a_crash_looping_build_rolls_itself_back_and_the_record_says_so() {
 		let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 		let out = cmd
 			.env("TALEBOX_BINARY", p("talebox"))
+			.env("TALEBOX_FIRST_BOOT", "0")
 			.env("DB_PATH_LOG", p("vreji_db"))
 			.env("POOL_FOLDER", p("pool"))
 			.env("K_FAMILY", p("family.k"))

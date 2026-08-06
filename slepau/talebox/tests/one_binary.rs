@@ -129,6 +129,7 @@ fn boot() -> Node {
 		.env("VREJI_SOCKET", format!("127.0.0.1:{}", ports.vreji))
 		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", ports.web))
 		.env("TALEBOX_WEB_DIST", p("dist"))
+		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("RATE_LIMIT_FACTOR", "1000")
 		.spawn()
 		.expect("talebox to start");
@@ -352,6 +353,7 @@ fn a_head_from_the_future_stops_the_whole_node() {
 		.env("DB_PATH_LOG", p("vreji_db"))
 		.env("POOL_FOLDER", p("pool"))
 		.env("TALEBOX_BINARY", p("talebox"))
+		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("TALEBOX_WEB", "0")
 		.env("AUTH_SOCKET", format!("127.0.0.1:{}", free_port()))
 		.env("AUTH_DB_PATH", p("auth.db.json"))
@@ -407,6 +409,7 @@ fn a_missing_prefix_is_a_refusal_not_a_shared_db() {
 		.env("DB_PATH_LOG", dir.join("vreji_db"))
 		.env("POOL_FOLDER", dir.join("pool"))
 		.env("TALEBOX_BINARY", dir.join("talebox"))
+		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("K_PUBLIC", dir.join("public.k"))
 		.env("K_SECRET", dir.join("secret.k"))
 		.output()

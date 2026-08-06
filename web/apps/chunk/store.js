@@ -53,6 +53,20 @@ class ChunkDB extends SocketDB {
 						})
 					}
 				}
+			} else if (!m.id) {
+				// A broadcast of a chunk's view (`chunks/<id>`, no id) means
+				// a chunk's content or metadata moved — possibly another
+				// client's edit, since our own write's view echo comes back
+				// around too. The list views (notes, well, graph) are
+				// server-computed and sorted by modified/etc, so re-request
+				// any that have listeners rather than trying to merge the
+				// Edit view into each list. `chunks/<id>/value` and
+				// `/value/diff` are handled above / by the value sub; only
+				// the bare `chunks/<id>` view qualifies.
+				const parts = m.resource.split("/")
+				if (parts[0] === "chunks" && parts.length === 2) {
+					this.maybe_request_views()
+				}
 			}
 		}
 

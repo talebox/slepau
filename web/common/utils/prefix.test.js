@@ -15,6 +15,12 @@
  * The symptom of getting this wrong is not an error: the router matches
  * nothing, the app renders its chrome, and the page is blank. So it gets a
  * test that reads the templates.
+ *
+ * **The login redirect contract:** `?path=` is the *complete* redirect target.
+ * The referring app passes its own `location.pathname` (prefix and all), and
+ * the login page uses it verbatim. Nothing is prepended, nothing is read from
+ * localStorage — the old contract (`PREFIX + path`) broke whenever the stale
+ * prefix belonged to a different app than the one that passed `?path=`.
  */
 
 import { test } from "node:test"
@@ -52,7 +58,6 @@ test("PREFIX is never derived from URL_IS_LOCAL", () => {
 
 test("an app page reads its prefix off the path", () => {
 	for (const [name, src] of templates) {
-		if (name.startsWith("login/")) continue // no prefix of its own; see below
 		const rhs = src.match(/globalThis\.PREFIX\s*=([^;\n]*)/)?.[1] ?? ""
 		assert.match(
 			rhs,
@@ -62,19 +67,40 @@ test("an app page reads its prefix off the path", () => {
 	}
 })
 
-test("/login is told, because its own path carries no prefix", () => {
-	const [, src] = templates.find(([name]) => name.startsWith("login/")) ?? []
-	assert.ok(src, "login has a template")
-	const rhs = src.match(/globalThis\.PREFIX\s*=([^;\n]*)/)?.[1] ?? ""
-	assert.match(rhs, /localStorage\.getItem\("PREFIX"\)/)
+test("no template reads PREFIX from localStorage", () => {
+	for (const [name, src] of templates) {
+		assert.ok(
+			!src.includes('localStorage.getItem("PREFIX")'),
+			`${name}: ?path= is self-contained; localStorage PREFIX is gone`
+		)
+	}
 })
 
-test("whoever knows its prefix leaves it for /login", () => {
-	const writers = templates.filter(([, src]) =>
-		src.includes('localStorage.setItem("PREFIX"')
-	)
+test("no template writes PREFIX to localStorage", () => {
+	for (const [name, src] of templates) {
+		assert.ok(
+			!src.includes('localStorage.setItem("PREFIX"'),
+			`${name}: login does not read localStorage PREFIX anymore`
+		)
+	}
+})
+
+test("login/index.html does not set PREFIX at all", () => {
+	const login = readdirSync(new URL("login/", APPS))
+		.filter((f) => f.endsWith(".html"))
+		.map((f) => readFileSync(new URL(`login/${f}`, APPS), "utf8"))
+	for (const src of login) {
+		assert.ok(
+			!src.includes("globalThis.PREFIX"),
+			"login's redirect target comes from ?path= verbatim, not PREFIX"
+		)
+	}
+})
+
+test("media/index.html sets PREFIX (its router needs it)", () => {
+	const src = readFileSync(new URL("media/index.html", APPS), "utf8")
 	assert.ok(
-		writers.some(([name]) => name.startsWith("chunk/")),
-		"chunk's app must store it: the shell's login redirect depends on it"
+		src.includes("globalThis.PREFIX"),
+		"media/Index.svelte builds its Router basepath from PREFIX"
 	)
 })

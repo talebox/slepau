@@ -10,6 +10,12 @@
 		"path",
 	);
 
+	/** Only allow internal paths — no protocol, no `//` */
+	function safe_path(p) {
+		if (!p || !p.startsWith("/") || p.startsWith("//")) return "/";
+		return p;
+	}
+
 	let as_admin = false;
 	let form;
 
@@ -25,7 +31,10 @@
 			body: getValues(),
 			query: { admin: as_admin },
 		}).then(() => {
-			location.href = `${globalThis.PREFIX}${path || "/app"}`;
+			// `?path=` is the complete redirect target — the referring app
+			// passes its own `location.pathname`, prefix and all. Never
+			// prepend anything to it.
+			location.href = safe_path(path);
 		}, notifications.addError);
 	}
 	function onReset() {

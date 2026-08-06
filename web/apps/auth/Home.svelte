@@ -8,7 +8,7 @@
 				() => {}
 			);
 		} else {
-			location.href = "/login";
+			location.href = `/login?path=${encodeURIComponent(location.pathname)}`;
 		}
 	}
 

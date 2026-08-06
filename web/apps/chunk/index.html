@@ -53,8 +53,6 @@
 		// this point. The old hostname guess therefore always evaluated to "",
 		// which silently broke every path-prefixed layout.
 		globalThis.PREFIX = location.pathname.startsWith("/chunk") ? "/chunk" : "";
-		// For /login, which has no prefix of its own to read
-		localStorage.setItem("PREFIX", PREFIX)
 	</script>
 	<script type="module" src="index.js"></script>
 </body>

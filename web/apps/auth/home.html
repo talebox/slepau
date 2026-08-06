@@ -88,7 +88,6 @@
 	<script>
 		// Read off the path, not guessed from the hostname — see chunk/index.html
 		globalThis.PREFIX = location.pathname.startsWith("/auth") ? "/auth" : "";
-		localStorage.setItem("PREFIX", PREFIX)
 	</script>
 	<!-- Server interaction -->
 	<script type="module" src="home.js"></script>

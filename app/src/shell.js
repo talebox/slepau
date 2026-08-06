@@ -120,23 +120,11 @@
 	/**
 	 * What to hand the login app as `?path=`.
 	 *
-	 * It redirects to `globalThis.PREFIX + path`, and on the login page PREFIX
-	 * is `localStorage.PREFIX` — which chunk's app *writes* (`"/chunk"`) the
-	 * first time you reach it. So a literal `/chunk/app` works exactly once and
-	 * becomes `/chunk/chunk/app` on every login after that. Pin the prefix to
-	 * the layout this shell actually serves, read back whatever stuck, and
-	 * subtract it: the sum is `/chunk/app` either way.
+	 * `?path=` is the complete redirect target — the login page uses it
+	 * verbatim, with no prefix prepended. So we pass the full path to the
+	 * notes app, exactly as the browser would see it.
 	 */
-	const login_path = () => {
-		let prefix = ""
-		try {
-			localStorage.setItem("PREFIX", "/chunk")
-			prefix = localStorage.getItem("PREFIX") ?? ""
-		} catch {
-			// Storage denied: PREFIX will read as "" there too, so "" is right
-		}
-		return prefix && NOTES.startsWith(prefix) ? NOTES.slice(prefix.length) : NOTES
-	}
+	const login_path = () => NOTES
 
 	const busy = (form, on) => {
 		for (const b of form.querySelectorAll("button")) b.disabled = on

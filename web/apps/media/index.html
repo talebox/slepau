@@ -47,6 +47,11 @@
 
     
     <div id="app"></div>
+    <script type="module" src="npm:@utils/hosts.js"></script>
+    <script>
+      // Read off the path, not guessed from the hostname — see chunk/index.html
+      globalThis.PREFIX = location.pathname.startsWith("/media") ? "/media" : "";
+    </script>
     <script type="module" src="index.js"></script>
 		
     

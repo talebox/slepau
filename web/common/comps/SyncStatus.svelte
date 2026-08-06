@@ -15,7 +15,8 @@
 	/** Does this app hold a socket at all? (the talebox landing doesn't) */
 	export let watching_socket = true;
 	/** What a signed-out state offers to do; a shell can pass its own flow */
-	export let on_sign_in = () => (window.location.href = "/login");
+	export let on_sign_in = () =>
+		(window.location.href = `/login?path=${encodeURIComponent(location.pathname)}`);
 
 	$: status = honesty_status({
 		in_app,

@@ -13,7 +13,7 @@ app/
 		shell.js            …and nothing else it doesn't need
 		shell.css
 		bridge.js           window.__talebox__, injected as a Tauri init script
-		bridge.test.js      …and its suite (node --test, run by check_app)
+		bridge.test.js      …and its suite (node --test, run by `app check`)
 	src-tauri/
 		Cargo.toml
 		build.rs            assembles app/dist from app/src (see "app/dist")
@@ -43,7 +43,7 @@ where the commands live.
 
 ```sh
 cargo install tauri-cli --version '^2'    # provides `cargo tauri`
-# node is already here for the web build; `check_app` uses it for bridge.test.js
+# node is already here for the web build; `app check` uses it for bridge.test.js
 # Arch:
 sudo pacman -S webkit2gtk-4.1 libsoup3 gtk3 librsvg patchelf pkgconf
 # Debian/Ubuntu:
@@ -69,7 +69,7 @@ export JAVA_HOME=<a JDK 17+>          # the Android Gradle Plugin needs it
 cd app/src-tauri && cargo tauri android init   # once; writes gen/ (gitignored)
 ```
 
-Signing a release APK/AAB — `build_app_android` writes these into
+Signing a release APK/AAB — `app android` writes these into
 `app/src-tauri/gen/android/keystore.properties` (gitignored) when they're set,
 and says so out loud when they aren't:
 
@@ -81,62 +81,7 @@ and says so out loud when they aren't:
 | `TALEBOX_KEY_PASS` | the key's password (defaults to the keystore's) |
 
 Without a keystore you get an unsigned build, which is fine for a phone you
-own: `build_app_android --debug` produces a sideloadable APK.
-
-### iOS (the store lane — macOS only)
-
-An external dependency with **zero architectural feedback**: nothing inside
-the app changes for it, which is the whole point of doing it last. One Apple
-account publishes for every family; what ships is the same shell, pinning
-*your* node and phoning home to nobody.
-
-Everything below needs a Mac. This repo develops on Linux, so `scripts/app.nu`
-refuses with a sentence rather than a missing-Xcode backtrace — `ios_ready`
-checks the OS, `xcrun`, `cargo tauri`, the rust targets and the icon source,
-and names whichever one is missing.
-
-In order, for a human with an Apple Developer account:
-
-1. Install Xcode from the App Store, then `xcode-select --install`.
-2. `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios`
-   and `cargo install tauri-cli --version '^2'`.
-3. In the Developer portal: register the bundle id `dev.talebox.app`, create
-   a distribution certificate and a provisioning profile for it, and note the
-   ten-character **Team ID**.
-4. Put the certificate in the login keychain yourself —
-   `security import <cert>.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign`.
-   The script checks (`security find-identity -v -p codesigning`) and says so
-   when it isn't there; it will not import somebody's `.p12` behind their back.
-5. Hand it the rest, from the environment or from `keys/ios/` (gitignored,
-   like every other key here):
-
-   | Variable | `keys/ios/` | What |
-   |---|---|---|
-   | `TALEBOX_APPLE_TEAM` | `team` | the Team ID. Exported as `APPLE_DEVELOPMENT_TEAM`, which is what `cargo tauri ios init/build` reads — it is never written into `tauri.conf.json`, because the account is the publisher's, not the repo's |
-   | `TALEBOX_IOS_PROFILE` | `*.mobileprovision` | copied into `~/Library/MobileDevice/Provisioning Profiles/` for Xcode to find |
-
-6. `init_app_ios` once (icon set + `cargo tauri ios init` → `gen/apple`,
-   gitignored like `gen/android`), then `build_app_ios` for the store or
-   `build_app_ios --debug` for a device you own. `run_app_ios` is the
-   simulator loop — and it is `cargo tauri dev` all over again, so anything
-   about routing, storage or asset resolution has to be seen under
-   `build_app_ios --debug` before it counts.
-7. Upload with Xcode's Organizer or `xcrun altool --upload-app -f <the .ipa>`.
-
-Two pieces of iOS-only configuration live in the repo, and neither changes
-how the app behaves anywhere else:
-
-- `tauri.conf.json`'s `bundle.iOS.minimumSystemVersion`.
-- `src-tauri/Info.ios.plist`, merged into the generated Info.plist:
-  `NSAllowsLocalNetworking` plus the usage description iOS 14+ requires
-  before an app may touch the LAN at all. A family's node is often at
-  `http://something.local`, and without this the app would simply never
-  reach it. It is the narrow exception — not `NSAllowsArbitraryLoads` — so
-  anything off the local network still has to be https.
-
-None of this has been run: there is no Mac here. It is written from the
-documentation and from what the Android lane already does, and the first
-person with an account should expect to correct a detail or two.
+own: `app android --debug` produces a sideloadable APK.
 
 ## Commands
 
@@ -145,16 +90,14 @@ source scripts/source.nu
 
 app_web              # yarn build in web/ (the same --public-url /web bundles)
 app_dist             # assemble app/dist (shell + bundles, at the right URLs)
-run_app              # app_web + app_dist + cargo tauri dev
-run_app --node http://localhost:8000 --data .tmp/app
-run_app --bundled    # build a real binary and run *that* (asset protocol)
-stack_up / stack_down  # the throwaway node: auth + chunk + media + nginx :8123
-build_app            # release bundle (deb + AppImage) under src-tauri/target
-build_app_android    # APK; --debug for an unsigned sideload
-init_app_ios         # macOS only: icon set + `cargo tauri ios init`
-run_app_ios          # macOS only: the simulator/device dev loop
-build_app_ios        # macOS only: the .ipa; --debug for a device you own
-check_app            # bridge.test.js + cargo check + fmt --check + test
+app run              # app_web + app_dist + cargo tauri dev
+app run --node http://localhost:8000 --data .tmp/app
+app run --bundled    # build a real binary and run *that* (asset protocol)
+stack up / stack down  # the throwaway node: auth + chunk + media + nginx :8123
+app build            # release bundle (deb + AppImage) under src-tauri/target
+app android          # APK; --debug for an unsigned sideload
+app keystore         # the family's Android signing keystore — once, ever
+app check            # bridge.test.js + cargo check + fmt --check + test
 ```
 
 Plain cargo works too, from `app/src-tauri`: `cargo check`, `cargo fmt`,
@@ -294,8 +237,8 @@ Element* in a `cargo tauri dev` build) loses nothing. The target is `webview`,
 so env_logger's filters work as usual:
 
 ```sh
-LOG_LEVEL=info,webview=debug run_app     # the webview's console.debug too
-LOG_LEVEL=info,webview=warn  run_app     # only when it goes wrong
+LOG_LEVEL=info,webview=debug app run     # the webview's console.debug too
+LOG_LEVEL=info,webview=warn  app run     # only when it goes wrong
 ```
 
 Those three bridge lines are the ones to read first when the app says
@@ -393,27 +336,27 @@ The token is a file behind whatever full-disk encryption the device has —
 
 ```nu
 source scripts/source.nu
-run_stack            # nginx + auth + chunk + media under .tmp/app_stack, then the app
-run_stack --bundled  # …running the app we *ship*, not the dev loop (read on)
+app stack            # nginx + auth + chunk + media under .tmp/app_stack, then the app
+app stack --bundled  # …running the app we *ship*, not the dev loop (read on)
 ```
 
 The stack is also usable on its own, which is how you compare the two doors
 against one set of data:
 
 ```nu
-stack_up             # -> {node: http://chunk.localhost:8123, ws, dir, ports, …}
-run_app --node http://chunk.localhost:8123 --bundled
+stack up             # -> {node: http://chunk.localhost:8123, ws, dir, ports, …}
+app run --node http://chunk.localhost:8123 --bundled
 xdg-open http://chunk.localhost:8123/chunk/app        # the guest door, same db
-stack_down
+stack down
 ```
 
-`stack_up` (`scripts/stack.nu`, shared with the e2e suite) returns a record —
+`stack up` (`scripts/stack.nu`, shared with the e2e suite) returns a record —
 `{node, ws, dir, ports, profile, names}` — and takes `--dir`, `--label` and
 `--seed "user:pass"` so two callers can each have their own corner and their
 own first user.
 
 It does **not** write its own nginx config, and it doesn't template anybody
-else's either: it calls `render_nginx stack`, the same renderer every other
+else's either: it calls `nginx render stack`, the same renderer every other
 lane uses, which turns `config/routes.toml` into a complete disposable prefix
 dir under `.tmp/app_stack/`. Same front-door layout, ports from the table's
 `stack` lane (+120: auth 4121, chunk 4122, media 4123, vreji 4124), nginx
@@ -421,7 +364,7 @@ unprivileged on 8123 — so a dev stack on 4001-4003 can keep running. No
 tracked file is touched.
 
 That is not tidiness, it's the lesson from a real bug. An earlier version of
-`stack_up` hand-rolled a "minimal" config and omitted `include mime.types`, so
+`stack up` hand-rolled a "minimal" config and omitted `include mime.types`, so
 nginx served every `.js` as its built-in `default_type` (`text/plain`) and the
 browser refused every module script — Firefox reports that as
 `NS_ERROR_CORRUPTED_CONTENT`, which reads like a compression bug. The app never
@@ -435,13 +378,13 @@ cached the bad responses under the same hashed URLs.)
 or against the ordinary dev loop, which is one command now:
 
 ```nu
-run_dev        # terminal 1 — web watch + nginx :8000 + auth/chunk/media
-run_app        # terminal 2 — node defaults to http://localhost:8000
+dev run        # terminal 1 — web watch + nginx :8000 + auth/chunk/media
+app run        # terminal 2 — node defaults to http://localhost:8000
 ```
 
-`run_dev` renders the dev nginx, spawns the services with pids and logs under
+`dev run` renders the dev nginx, spawns the services with pids and logs under
 `.tmp/run/`, and prints the door. No sudo (nginx on :8000, not :80) and no
-`/etc/hosts` — `*.localhost` is loopback by RFC 6761. `stop_dev` takes it
+`/etc/hosts` — `*.localhost` is loopback by RFC 6761. `dev stop` takes it
 back down.
 
 ### `cargo tauri dev` is not the app we ship
@@ -450,7 +393,7 @@ With no `devUrl` in `tauri.conf.json`, the Tauri CLI starts **its own dev
 server** and points the webview at it. That is a different environment from a
 bundled build in ways that hide and create bugs:
 
-| | `run_app` (dev) | `run_app --bundled`, and every release |
+| | `app run` (dev) | `app run --bundled`, and every release |
 |---|---|---|
 | origin | `http://127.0.0.1:1430` | `tauri://localhost` (Linux/macOS; `http://tauri.localhost` on Windows/Android) |
 | assets | HTTP, live-reloaded | embedded, Tauri's asset protocol |
@@ -466,7 +409,7 @@ before it counts as fixed.**
 The bridge logs what each webview reports, at `debug`, for exactly this reason:
 
 ```
-LOG_LEVEL=info,webview=debug run_stack --bundled
+LOG_LEVEL=info,webview=debug app stack --bundled
 [… DEBUG webview] [talebox] env: origin=tauri://localhost path=/chunk/app PREFIX=/chunk URL_IS_LOCAL=true
 [… DEBUG webview] [talebox] history.replaceState -> /chunk/app/well/
 ```
@@ -476,8 +419,8 @@ content; `pushState`/`replaceState` are logged (and a refusal is an error)
 because a webview that silently refuses them leaves an SPA with no route and
 no complaint.
 
-`run_app` passes `TALEBOX_NODE`/`TALEBOX_DATA`, so first run skips straight to
-the sign-in form. Point it anywhere with `run_app --node https://talebox.example`.
+`app run` passes `TALEBOX_NODE`/`TALEBOX_DATA`, so first run skips straight to
+the sign-in form. Point it anywhere with `app run --node https://talebox.example`.
 
 ## Tested vs best-effort
 
@@ -486,7 +429,7 @@ This is the plan's own position, not a promise:
 | Target | Status |
 |---|---|
 | **Linux desktop** | first-class. Where the dev loop runs, and smoke-tested against a live auth+chunk+nginx stack: window + bridge injection, `/auth/user` through the `fetch` shim, chunk mounting and subscribing over the bridge socket, and a full round trip — a note created from outside the app produced a `chunks` broadcast that reached the webview and made it re-request its views. Cache and journal files land where they should and survive a restart. |
-| **Android** | second, and the point of the exercise. The layout is mobile-ready (`mobile_entry_point` in the lib, cdylib/staticlib, ring TLS, no OpenSSL) and `build_app_android` encodes the toolchain — but **nothing here has been built or run on a device or an emulator**. Expect the usual first-run friction: SDK/NDK versions, `cargo tauri android init`, the Android System WebView on whatever the family phone runs. |
+| **Android** | second, and the point of the exercise. The layout is mobile-ready (`mobile_entry_point` in the lib, cdylib/staticlib, ring TLS, no OpenSSL) and `app android` encodes the toolchain — but **nothing here has been built or run on a device or an emulator**. Expect the usual first-run friction: SDK/NDK versions, `cargo tauri android init`, the Android System WebView on whatever the family phone runs. |
 | **macOS / Windows** | best-effort, untested webview matrix. Nothing in the code is platform-specific; `bundle.targets` would need the platform's own entries. |
 
 The named ongoing tax is the **webview matrix**: test on the oldest webview a
@@ -511,8 +454,10 @@ from the browser.
   collide with chunk's — so a photo *list* fails honestly with no network
   instead of showing the last one. Queued uploads are unaffected: those live
   in the journal.
-- **iOS.** Written, never run: there is no Mac in this repo. See the iOS
-  section above for what a human with an account has to do, and expect to
-  correct a detail or two.
+- **iOS.** No lane at all: there is no Mac in this repo, so the scripts don't
+  pretend to have one. `tauri.conf.json`'s `bundle.iOS` and
+  `src-tauri/Info.ios.plist` (`NSAllowsLocalNetworking`, for a node at
+  `http://something.local`) are all that survive of it — neither changes how
+  the app behaves anywhere else.
 - **Icons.** `icons/icon.png` is a placeholder. `cargo tauri icon path/to.png`
   generates the real set (and the Android/iOS ones) when there is artwork.

@@ -1,33 +1,25 @@
 #!/bin/nu
 
-# The dev loop, in one terminal.
+# The dev lane: the whole box in one command, and the pieces when you want
+# one on its own. Nothing is written outside `.tmp/`, no sudo (nginx on
+# :8000), no `/etc/hosts` (`*.localhost` is loopback by RFC 6761).
 #
-#   run_dev                  # web watch + nginx + auth + chunk + media
-#   run_dev auth chunk       # just these, behind nginx
-#   run_dev --node           # the one binary instead of per-service processes
-#   dev_logs [name]          # tail .tmp/run/*.log
-#   stop_dev                 # reads the pid files, kills only ours
-#
-# No sudo (nginx on :8000, not :80), no `/etc/hosts` (`*.localhost` is
-# loopback by RFC 6761), and nothing written outside `.tmp/` — the tracked
-# tree stays clean, which is the point of docs/routing_plan.md.
-#
-# `run_auth` & friends still exist for focused work on one service; this is
-# composition, not replacement.
+#   dev run                # web watch + nginx + auth + chunk + media
+#   dev run auth chunk     # just these, behind nginx
+#   dev logs / dev status / dev stop
 
 use env.nu *
 use nginx.nu *
 use stack.nu [spawn_service, pid_alive, pid_of]
 
-# Where the dev loop keeps its pids and logs.
+# Where the dev lane keeps its pids and logs.
 export def dev_run_dir []: nothing -> string { $env.PWD | path join ".tmp/run" }
 
-# The services `run_dev` starts when you don't name any.
+# The services `dev run` starts when you don't name any.
 const DEFAULT_SERVICES = [auth chunk media]
 
 # The runtime env for one service in the dev lane: the shared config, then
-# the service's own on top. `run_lasna` used to load vreji's config here;
-# reading `config/<name>/dev.toml` by name is what fixes that.
+# the service's own `config/<name>/dev.toml` on top if it has one.
 export def dev_env [name: string]: nothing -> record {
 	mut e = (open config/dev.toml)
 	let per = $"config/($name)/dev.toml"
@@ -36,8 +28,7 @@ export def dev_env [name: string]: nothing -> record {
 }
 
 # Optional converters `media` picks up from PATH at boot. Printed on start
-# because "why won't this pdf make a thumbnail" is otherwise a silent
-# mystery (docs/media-planner.md).
+# because "why won't this pdf make a thumbnail" is otherwise a silent mystery.
 def media_converters []: nothing -> record {
 	{
 		pdf: "pdftoppm"
@@ -58,7 +49,7 @@ def media_converters []: nothing -> record {
 }
 
 # Brings the whole dev stack up in the background and returns.
-export def run_dev [
+export def "dev run" [
 	...services: string # which slepau to start (default: auth chunk media)
 	--node # one `talebox` process instead of per-service ones
 	--release
@@ -74,14 +65,12 @@ export def run_dev [
 	let names = if $node { [talebox] } else if ($services | is-empty) { $DEFAULT_SERVICES } else { $services }
 	mkdir $run
 
-	# 1. The nginx config, always: it's cheap, and re-rendering is how a
-	#    change to config/routes.toml reaches the running box.
-	let conf_dir = (render_nginx dev --listen ($port | default $ports.nginx) --quiet)
+	# Re-rendering is how a change to config/routes.toml reaches the box.
+	let conf_dir = (nginx render dev --listen ($port | default $ports.nginx) --quiet)
 	let listen = ($port | default $ports.nginx)
 	print $"[dev] nginx config rendered to ($conf_dir)"
 
-	# 2. The web bundles. Missing dist means every page is a 404, and the
-	#    error you'd get instead is a puzzle, so build once, then watch.
+	# Missing dist means every page is a 404, so build once, then watch.
 	if not $no_web {
 		if not ("web/dist" | path exists) {
 			print "[dev] no web/dist yet — building it once \(this takes a minute\)…"
@@ -95,8 +84,8 @@ export def run_dev [
 		}
 	}
 
-	# 3. The services. Built, then spawned — a background `cargo run` hides
-	#    its compile errors in a log file nobody reads.
+	# Built, then spawned — a background `cargo run` hides its compile
+	# errors in a log file nobody reads.
 	print $"[dev] building ($names | str join ', ')…"
 	let build_args = if $release { ["--release"] } else { [] }
 	let bins = ($names | each {|n| [--bin $n] } | flatten)
@@ -124,10 +113,8 @@ export def run_dev [
 		}
 	}
 
-	# 4. nginx, unprivileged. The rendered nginx.conf names no `pid`
-	#    because the compiled default is /run/nginx.pid, which needs root.
-	#    A second `run_dev` reloads the one already running rather than
-	#    failing to bind — which is how a routes.toml change lands.
+	# A second `dev run` reloads the nginx already running rather than
+	# failing to bind — which is how a routes.toml change lands.
 	if (pid_alive $"($conf_dir)/logs/nginx.pid") {
 		^nginx -p $"($root)/($conf_dir)" -c nginx.conf -g "pid logs/nginx.pid;" -s reload
 		print "[dev] nginx reloaded"
@@ -136,7 +123,6 @@ export def run_dev [
 		print "[dev] nginx started"
 	}
 
-	# 5. Say where the door is, and what's behind it.
 	let conv = (media_converters)
 	print ""
 	print $"  Talebox is up  ->  http://talebox.localhost:($listen)"
@@ -146,13 +132,13 @@ export def run_dev [
 	if ($conv.missing | is-not-empty) {
 		print $"  …not found \(those source kinds won't convert\): ($conv.missing | str join ', ')"
 	}
-	print $"  logs           ->  dev_logs \(or tail -f ($run)/chunk.log\)"
-	print $"  stop           ->  stop_dev"
+	print $"  logs           ->  dev logs \(or tail -f ($run)/chunk.log\)"
+	print $"  stop           ->  dev stop"
 	print ""
 }
 
-# Tails the dev loop's logs. `dev_logs chunk` for one, no argument for all.
-export def dev_logs [name?: string] {
+# Tails the dev lane's logs. `dev logs chunk` for one, no argument for all.
+export def "dev logs" [name?: string] {
 	let run = (dev_run_dir)
 	let files = if ($name | is-empty) {
 		(glob $"($run)/*.log")
@@ -166,50 +152,163 @@ export def dev_logs [name?: string] {
 	^tail -n 40 -f ...$files
 }
 
-# Stops exactly what `run_dev` started: the pid files, then nginx's.
-export def stop_dev [] {
-	let run = (dev_run_dir)
-	for pidfile in (glob $"($run)/*.pid") {
-		let name = ($pidfile | path basename | str replace ".pid" "")
+# The pid files a lane writes. `--all` is every lane the repo has.
+def pidfiles [all: bool]: nothing -> list<string> {
+	let globs = if $all {
+		[
+			".tmp/run/*.pid" # this lane
+			".tmp/app_stack/logs/*.pid" # app stack
+			".tmp/e2e/logs/*.pid" # test e2e
+			".tmp/nginx/*/logs/*.pid" # every rendered nginx prefix
+		]
+	} else {
+		[".tmp/run/*.pid" ".tmp/nginx/dev/logs/*.pid"]
+	}
+	$globs | each {|g| glob $g } | flatten
+}
+
+# Every port config/routes.toml names, in any lane.
+def all_ports []: nothing -> list<int> {
+	[dev stack docker] | each {|lane| route_ports $lane | values } | flatten | uniq
+}
+
+# Is anything bound to this port? `fuser` exits non-zero when nothing is.
+def port_taken [port: int]: nothing -> bool {
+	(do -i { ^fuser $"($port)/tcp" } | complete | get exit_code) == 0
+}
+
+# Stops what we started, from the pid files — never `ps | find cargo`, which
+# kills every cargo on the box. `--all` also frees the table's ports, for the
+# leftover a missing pid file hides.
+export def "dev stop" [--all, --force] {
+	let signal = if $force { "-KILL" } else { "-TERM" }
+	for pidfile in (pidfiles $all) {
 		if (pid_alive $pidfile) {
 			let pid = (pid_of $pidfile)
-			print $"[dev] stopping ($name) \(($pid)\)"
-			# Negative pid: `yarn watch` is a shell that forks parcel, and
-			# killing only the shell leaves the watcher holding the port.
-			do -i { ^kill -TERM $"-($pid)" out+err> /dev/null }
-			do -i { ^kill -TERM $pid out+err> /dev/null }
+			print $"[dev] stopping ($pidfile | path basename | str replace '.pid' '') \(($pid)\)"
+			# The negative pid takes the process group with it: `yarn watch`
+			# is a shell that forks parcel, and killing the shell alone
+			# leaves the watcher holding its port.
+			do -i { ^kill $signal $"-($pid)" out+err> /dev/null }
+			do -i { ^kill $signal $pid out+err> /dev/null }
 		}
 		rm -f $pidfile
 	}
-	let nginx_pid = ".tmp/nginx/dev/logs/nginx.pid"
-	if (pid_alive $nginx_pid) {
-		print "[dev] stopping nginx"
-		do -i { ^nginx -p $"($env.PWD)/.tmp/nginx/dev" -c nginx.conf -g "pid logs/nginx.pid;" -s quit out+err> /dev/null }
-		sleep 300ms
+	if $all {
+		let specs = (all_ports | each {|p| $"($p)/tcp" })
+		do -i { ^fuser -k $signal ...$specs out+err> /dev/null }
 	}
-	rm -f $nginx_pid
+	sleep 300ms
 	print "[dev] stopped"
 }
 
-# What the dev loop is running right now, from the pid files — never from
-# `ps | find cargo`, which used to report (and kill) every cargo on the box.
-export def dev_status []: nothing -> table {
-	let run = (dev_run_dir)
-	let ports = (route_ports "dev")
-	let procs = (glob $"($run)/*.pid" | each {|pidfile|
-		let name = ($pidfile | path basename | str replace ".pid" "")
-		{
-			name: $name
-			pid: (pid_of $pidfile)
-			up: (pid_alive $pidfile)
-			port: ($ports | get -o $name)
+# What's running, from the pid files and the routing table's ports. `--all`
+# covers every lane, and adds any port answering that no pid file explains.
+export def "dev status" [--all]: nothing -> table {
+	let lanes = if $all {
+		{dev: ".tmp/run", stack: ".tmp/app_stack/logs", e2e: ".tmp/e2e/logs"}
+	} else {
+		{dev: ".tmp/run"}
+	}
+	let procs = ($lanes | transpose lane dir | each {|it|
+		# e2e runs on the stack lane's ports
+		let ports = (route_ports (if $it.lane == "e2e" { "stack" } else { $it.lane }))
+		glob $"($it.dir)/*.pid" | each {|f|
+			let name = ($f | path basename | str replace ".pid" "")
+			{lane: $it.lane, name: $name, pid: (pid_of $f), up: (pid_alive $f), port: ($ports | get -o $name)}
 		}
+	} | flatten)
+
+	let nginx_pids = if $all { (glob ".tmp/nginx/*/logs/nginx.pid") } else { [".tmp/nginx/dev/logs/nginx.pid"] }
+	let nginxes = ($nginx_pids | each {|f|
+		let lane = ($f | path dirname | path dirname | path basename)
+		{lane: $lane, name: "nginx", pid: (pid_of $f), up: (pid_alive $f), port: ((route_ports (if $lane in [dev stack docker] { $lane } else { "dev" })).nginx)}
 	})
-	let nginx_pid = ".tmp/nginx/dev/logs/nginx.pid"
-	$procs | append {
-		name: "nginx"
-		pid: (pid_of $nginx_pid)
-		up: (pid_alive $nginx_pid)
-		port: $ports.nginx
+
+	let known = ($procs | append $nginxes)
+	if not $all { return $known }
+
+	let seen = ($known | where up | get port | compact)
+	let strays = (all_ports | where {|p| ($p not-in $seen) and (port_taken $p) }
+		| each {|p| {lane: "?", name: "stray", pid: null, up: true, port: $p} })
+	$known | append $strays
+}
+
+# `cargo check` over the workspace. The REGEX_* vars are read at compile
+# time, which is why bare cargo can't build this repo without the env.
+export def check [] {
+	load_env_dev
+
+	cargo check
+}
+
+# Sets up a new clone: the keys and dirs a dev box needs.
+export def "dev setup" [] {
+	load_env_dev
+
+	mkdir keys
+	mkdir .tmp/vreji_db
+	cargo run --bin gen_key
+	print "Ready. `dev run` brings the whole box up at http://talebox.localhost:8000."
+}
+
+# A yarn script in web/: `watch`, `build`, `clean`.
+export def "dev web" [script: string] {
+	load_env_dev
+
+	enter web
+		if $script == 'clean' {
+			rm -rf .parcel-cache dist
+		} else if $script == 'watch' {
+			rm -rf dist
+			yarn $script
+		} else {
+			yarn $script
+		}
+	dexit
+}
+
+# One slepau, in the foreground, for focused work on it. Its own config is
+# loaded if it has one.
+export def "dev service" [name: string, --release] {
+	load_env_dev
+	let conf = $"config/($name)/dev.toml"
+	if ($conf | path exists) { open $conf | load-env }
+
+	mut args = [--bin $name]
+	if $release { $args = ($args | prepend "--release") }
+	cargo run ...$args
+}
+
+# The one binary in the foreground: every carried slepau in one process, on
+# the ports nginx already proxies to, plus the web dist on :4000. Its data
+# lives under .tmp/node, so the two lanes can't fight over a file.
+#
+#   dev node --features samn,zarci   # the two behind cargo features
+export def "dev node" [--release, --features: string = ""] {
+	load_env_dev
+	open "config/talebox/dev.toml" | load-env
+
+	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
+
+	mut args = [--bin talebox]
+	if $release { $args = ($args | append "--release") }
+	if $features != "" { $args = ($args | append [--features $features]) }
+
+	cargo run ...$args
+}
+
+# nginx alone, in the foreground, against a freshly rendered dev config.
+#
+#   dev nginx --port 80 --sudo   # the real front door
+export def "dev nginx" [--port: int, --sudo] {
+	let listen = ($port | default (route_ports "dev").nginx)
+	let dir = (nginx render dev --listen $listen)
+	let prefix = $"($env.PWD)/($dir)"
+	print $"\nTalebox -> http://talebox.localhost:($listen)\n"
+	if $sudo {
+		^sudo nginx -g $"daemon off;pid /tmp/nginx.pid;user (whoami);" -p $prefix -c nginx.conf
+	} else {
+		^nginx -g "daemon off;pid logs/nginx.pid;" -p $prefix -c nginx.conf
 	}
 }

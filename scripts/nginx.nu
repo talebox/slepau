@@ -1,30 +1,11 @@
 #!/bin/nu
 
 # The one renderer: `config/routes.toml` + `config/nginx/parts/` -> a complete,
-# disposable nginx prefix directory.
+# disposable nginx prefix directory. See docs/routing_plan.md.
 #
-# Nothing here ever edits a tracked file. Every config nginx reads is written
-# fresh into `.tmp/nginx/<flavor>/` (dev, stack) or `out/nginx*` (server,
-# device), which is why the tracked tree stays clean on every machine — the
-# thing `config/nginx/nginx.sh` used to get wrong by sed'ing the repo in place.
-#
-#   render_nginx dev                     # -> .tmp/nginx/dev, unprivileged :8000
-#   render_nginx server --out out/nginx  # TLS + subdomains + the lasna relay
-#   render_nginx device --out out/nginx  # an armv7 box: front door only
-#   render_nginx stack --out .tmp/e2e    # a throwaway stack, ports +120
-#   check_nginx_all                      # `nginx -t` on all four
-#
-# Four flavors, one function per shape. The subdomain layout
-# (`chunk.talebox.dev/app`) and the path layout (`talebox.local/chunk/app`)
-# come from the *same* per-service record, so they cannot drift: a location
-# block for chunk is emitted once, prefixed or not.
-#
-# Only `sites/` is rewritten on a re-render; `logs/` survives, because a
-# running nginx's pid file lives there and that is how `run_dev` reloads.
-#
-# See docs/routing_plan.md for why this exists.
-
-# ── the table ───────────────────────────────────────────────────────────────
+#   nginx render dev                     # -> .tmp/nginx/dev, unprivileged :8000
+#   nginx render server --out out/nginx  # TLS + subdomains + the lasna relay
+#   nginx check [flavor]                 # `nginx -t`, one flavor or all four
 
 # The routing table itself. Every script that needs a port asks here.
 export def load_routes []: nothing -> record {
@@ -38,8 +19,6 @@ export def lane_offset [lane: string = "dev"]: nothing -> int {
 }
 
 # Every port for a lane: `{auth: 4121, chunk: 4122, …, web: 4120, nginx: 8123}`.
-# Replaces `STACK_PORTS`, `docker.nu`'s `ports` record and the `400X -> 450X`
-# sed, all of which used to know the map independently.
 export def route_ports [lane: string = "dev"]: nothing -> record {
 	let r = load_routes
 	let lanes = $r.lanes
@@ -52,8 +31,6 @@ export def route_ports [lane: string = "dev"]: nothing -> record {
 	}
 }
 
-# ── little helpers ──────────────────────────────────────────────────────────
-
 def indent []: string -> string {
 	$in | lines | each {|l| if ($l | str trim | is-empty) { "" } else { $"\t($l)" } } | str join "\n"
 }
@@ -62,8 +39,7 @@ def join_blocks [blocks: list<string>]: nothing -> string {
 	$blocks | where {|b| not ($b | str trim | is-empty) } | str join "\n\n"
 }
 
-# A page matcher written for the subdomain shape (`= /`, `~ ^/app`), moved
-# into the path shape (`= /chunk/`, `~ ^/chunk/app`).
+# Moves a subdomain-shaped matcher (`= /`, `~ ^/app`) into the path shape.
 def page_matcher [matcher: string, prefix: string]: nothing -> string {
 	if ($matcher | str starts-with "= ") {
 		let p = ($matcher | str substring 2..)
@@ -76,9 +52,7 @@ def page_matcher [matcher: string, prefix: string]: nothing -> string {
 	}
 }
 
-# One html page off the web dist. `brotli_static` picks the .br twin Parcel
-# writes; the plain file is always beside it, so a box without the module
-# still serves.
+# One html page off the web dist; `brotli_static` picks the .br twin Parcel writes.
 def page_block [matcher: string, file: string, web: string]: nothing -> string {
 	$"location ($matcher) {
 	brotli_static on;
@@ -86,8 +60,6 @@ def page_block [matcher: string, file: string, web: string]: nothing -> string {
 	root ($web);
 }"
 }
-
-# ── the pieces every host is made of ────────────────────────────────────────
 
 # The service's api, at `prefix`.
 def api_location [svc: record, prefix: string, ctx: record]: nothing -> string {
@@ -104,33 +76,25 @@ def api_location [svc: record, prefix: string, ctx: record]: nothing -> string {
 }"
 }
 
-# Everything one slepau needs on a host, at `prefix`: "" for the subdomain
-# shape, "/<name>" for the path shape. This function is the reason the two
-# shapes cannot disagree.
+# Everything one slepau needs on a host, at `prefix`: "" subdomain, "/<name>" path.
 def svc_locations [name: string, svc: record, prefix: string, ctx: record]: nothing -> string {
 	let up = $"http://127.0.0.1:($svc.port + $ctx.offset)"
 	mut blocks = []
 
-	# `/` bounces to the app, for the slepau with no landing page
 	let redirect = ($svc | get -o root_redirect)
 	if $redirect != null {
 		$blocks = ($blocks | append $"rewrite ^($prefix)/?$ ($prefix)($redirect) redirect;")
 	}
 
-	# the html pages, straight off the dist
 	for page in ($svc | get -o pages | default {} | transpose matcher file) {
 		$blocks = ($blocks | append (page_block (page_matcher $page.matcher $prefix) $page.file $ctx.web))
 	}
 
 	$blocks = ($blocks | append (api_location $svc $prefix $ctx))
 
-	# the websocket. One idiom — an exact match — replacing the three the
-	# hand-written configs had grown, including `~ stream$`, which matched
-	# any uri *ending* in "stream".
-	#
-	# Both spellings on a subdomain host: the apps hardcode `/chunk/stream`
-	# and `/media/stream` (web/apps/*/store.js) even when they're served
-	# from chunk.<domain>, while samn's asks for `/stream`.
+	# An *exact* match, so it can't swallow any uri merely ending in "stream".
+	# Both spellings on a subdomain host: apps hardcode `/chunk/stream` even
+	# when served from chunk.<domain>, while samn's asks for `/stream`.
 	if ($svc | get -o stream | default false) {
 		let paths = if $prefix == "" { ["", $"/($name)"] } else { [$prefix] }
 		for p in $paths {
@@ -145,7 +109,6 @@ def svc_locations [name: string, svc: record, prefix: string, ctx: record]: noth
 	join_blocks $blocks
 }
 
-# The auth api, on every host: one login session for the whole box.
 def auth_location [ctx: record]: nothing -> string {
 	$"# The auth api, on every host \(one session for the box\)
 location /auth/ {
@@ -154,7 +117,6 @@ location /auth/ {
 }"
 }
 
-# Every hashed asset Parcel built, shared by every app.
 def web_location [ctx: record]: nothing -> string {
 	$"# Static assets \(js/css/fonts\), shared by every app
 location /web/ {
@@ -164,7 +126,6 @@ location /web/ {
 }"
 }
 
-# /login: POST is auth's api, GET is the login page.
 def login_location [ctx: record]: nothing -> string {
 	$"# /login: POST is auth's api, GET is the page
 location /login {
@@ -181,9 +142,7 @@ location /login {
 }"
 }
 
-# Media's routes on a host that isn't media's own: photos embedded in a note
-# come from here. Plus the internal sendfile() targets, inert unless the
-# service sets MEDIA_XACCEL.
+# Media's routes on a host that isn't media's own.
 def media_locations [ctx: record]: nothing -> string {
 	let media = $ctx.routes.slepau.media
 	let up = $"http://127.0.0.1:($media.port + $ctx.offset)"
@@ -202,7 +161,6 @@ location = /media/stream {
 include sites/media.internal;"
 }
 
-# TLS + per-host access log, the two things `build.nu`'s sed used to add.
 def host_head [name: string, ctx: record]: nothing -> string {
 	mut lines = []
 	if $ctx.access_log {
@@ -234,14 +192,10 @@ def server_block [name: string, server_name: string, default_server: bool, body:
 "
 }
 
-# ── the hosts ───────────────────────────────────────────────────────────────
-
 # One slepau on its own subdomain: `chunk.talebox.dev`, `chunk.localhost`.
 def subdomain_host [name: string, svc: record, ctx: record]: nothing -> string {
 	mut blocks = [(svc_locations $name $svc "" $ctx)]
-	# Its own path shape too: an app served from chunk.<domain> still asks
-	# for `/chunk/…` in places (its socket does), and a path-shaped url
-	# pasted from the front door has to keep working here.
+	# Its own path shape too, so urls pasted from the front door keep working.
 	$blocks = ($blocks | append (api_location $svc $"/($name)" $ctx))
 	if $name != "auth" { $blocks = ($blocks | append (auth_location $ctx)) }
 	$blocks = ($blocks | append (web_location $ctx))
@@ -252,8 +206,7 @@ def subdomain_host [name: string, svc: record, ctx: record]: nothing -> string {
 	server_block $name $"~^($name)" false (join_blocks $blocks) $ctx
 }
 
-# The front door: the box as one host, every slepau by path. This is the
-# only shape the app, the guest door and a device ever see.
+# The front door: the box as one host, every slepau by path.
 def front_host [ctx: record]: nothing -> string {
 	let front = $ctx.routes.front
 	mut blocks = [$"index home.html index.html;\nroot ($ctx.web)/($front.root);"]
@@ -287,15 +240,12 @@ location ($pub.path) {
 	server_block "front" $ctx.front_name true (join_blocks $blocks) $ctx
 }
 
-# lasna's relay: every `<proquint>.talebox` that isn't a plajva name is a
-# device on the other end of the tunnel, reached through the client leg.
-#
-# The stream location stays a *regex* here, on purpose: what travels this
-# server is another box's whole path shape, so `/chunk/stream` and
-# `/media/stream` have to upgrade too.
+# lasna's relay: every `<proquint>.talebox` is a device down the tunnel.
 def relay_host [ctx: record]: nothing -> string {
 	let lasna = $ctx.routes.slepau.lasna
 	let up = $"http://127.0.0.1:($lasna.relay.client)"
+	# A *regex* here on purpose: what travels this server is another box's
+	# whole path shape, so `/chunk/stream` and `/media/stream` upgrade too.
 	let body = $"location / {
 	proxy_pass ($up);
 	include sites/slepau.part;
@@ -308,16 +258,14 @@ location ~ /stream$ {
 	server_block "lasna_relay" $name false $body $ctx
 }
 
-# ── nginx.conf itself ───────────────────────────────────────────────────────
-
+# `config/nginx/nginx.conf`, adjusted for the flavor's capabilities.
 def render_nginx_conf [ctx: record]: nothing -> string {
 	mut conf = (open config/nginx/nginx.conf)
 	if not $ctx.brotli {
 		$conf = ($conf | str replace --all --regex '(?m)^load_module.*$' "# brotli_static module not installed; serving uncompressed assets")
 	}
 	if $ctx.unprivileged {
-		# nginx's default temp paths live under /var/lib/nginx and are
-		# http-context, so they can't ride along on `-g`.
+		# Default temp paths are http-context, so they can't ride along on `-g`.
 		$conf = ($conf | str replace "http {" "http {
   client_body_temp_path logs/body;
   proxy_temp_path logs/proxy;
@@ -328,18 +276,9 @@ def render_nginx_conf [ctx: record]: nothing -> string {
 	$conf
 }
 
-# ── the renderer ────────────────────────────────────────────────────────────
-
-# Renders a whole nginx prefix directory for one flavor.
-#
-#   flavor  dev     the dev loop: front door + every subdomain, unprivileged
-#           server  the deployment: TLS, per-host logs, docker ports, relay
-#           device  an armv7 box: front door only, device wildcard name
-#           stack   a throwaway test/app stack: front door only, temp paths
-#
-# Returns the directory it wrote, so callers can `nginx -p (render_nginx …)`.
-export def render_nginx [
-	flavor: string
+# Renders a whole nginx prefix directory for one flavor, and returns its path.
+export def "nginx render" [
+	flavor: string # dev, server, device or stack
 	--out: string # where to write it (default: .tmp/nginx/<flavor>)
 	--listen: int # override the flavor's listen port
 	--offset: int # override the lane's port offset
@@ -384,8 +323,7 @@ export def render_nginx [
 	let offset = ($offset | default (lane_offset $base.lane))
 	let web_root = ($web | default $base.web)
 
-	# The X-Accel aliases. Absolute, because nginx resolves an alias against
-	# its prefix and not against the service's working directory.
+	# Absolute: nginx resolves an alias against its prefix, not the service's cwd.
 	let media_conf = if $flavor == "dev" { (open config/media/dev.toml) } else { {} }
 	let m_dir = ($media_dir | default (
 		if $flavor == "dev" { $"($root)/($media_conf.MEDIA_FOLDER)" } else { "/srv/media" }
@@ -394,8 +332,7 @@ export def render_nginx [
 		if $flavor == "dev" { $"($root)/($media_conf.CACHE_FOLDER)" } else { "/srv/media_cache" }
 	))
 
-	# The brotli module is loaded by absolute path on nginx.conf's first
-	# line. A box without it degrades instead of refusing to start: Parcel
+	# A box without the module degrades instead of refusing to start: Parcel
 	# writes an uncompressed twin beside every .br.
 	let brotli_module = "/usr/lib/nginx/modules/ngx_http_brotli_static_module.so"
 	let brotli = if $flavor in ["server" "device"] { true } else { ($brotli_module | path exists) }
@@ -415,16 +352,14 @@ export def render_nginx [
 		ports: (route_ports $base.lane)
 	}
 
-	# `sites/` is rewritten from scratch — a stale rendered file is a bug
-	# nobody would find — but `logs/` survives: a running nginx's pid file
-	# lives there, and re-rendering under it is how `run_dev` reloads.
+	# Only `sites/` is rewritten; `logs/` survives, because a running nginx's
+	# pid file lives there and re-rendering under it is how `run_dev` reloads.
 	rm -rf $"($dir)/sites"
 	mkdir $"($dir)/sites" $"($dir)/logs"
 
 	render_nginx_conf $ctx | save --force $"($dir)/nginx.conf"
 	cp config/nginx/mime.types $"($dir)/mime.types"
-	# The parts are the good kind of dedup: copied beside the output so
-	# `include sites/slepau.part` keeps resolving under the prefix.
+	# Copied beside the output so `include sites/…` resolves under the prefix.
 	cp config/nginx/parts/slepau.part $"($dir)/sites/slepau.part"
 	cp config/nginx/parts/stream.part $"($dir)/sites/stream.part"
 
@@ -453,9 +388,7 @@ location /_media/cache/ {
 }
 " | save --force $"($dir)/sites/media.internal"
 
-	# 0_ keeps the front door first, the way 0_lasna_server.conf used to:
-	# nginx includes sites/*.conf in glob order, and the first matching
-	# server_name regex wins.
+	# 0_ keeps the front door first: nginx globs sites/*.conf, first match wins.
 	$"($banner)\n(front_host $ctx)" | save --force $"($dir)/sites/0_front.conf"
 
 	if $base.subdomains {
@@ -475,32 +408,30 @@ location /_media/cache/ {
 	$dir
 }
 
-# `nginx -t` on a rendered flavor. The renderer's first acceptance gate.
-export def check_nginx [flavor: string = "dev"] {
-	let dir = (render_nginx $flavor --quiet)
-	# The shipped nginx.conf names no `pid`, and the compiled default
-	# (/run/nginx.pid) needs root even for a syntax check.
-	^nginx -p $"($env.PWD)/($dir)" -c nginx.conf -g "pid logs/nginx.pid;" -t
-	print $"[nginx] ($flavor) config is valid"
-}
+# `nginx -t` on a rendered flavor, or on every flavor when none is named.
+export def "nginx check" [flavor?: string] {
+	if $flavor != null {
+		let dir = (nginx render $flavor --quiet)
+		# No `pid` in nginx.conf, and the compiled default needs root to check.
+		^nginx -p $"($env.PWD)/($dir)" -c nginx.conf -g "pid logs/nginx.pid;" -t
+		print $"[nginx] ($flavor) config is valid"
+		return
+	}
 
-# Every flavor, rendered and checked. Cheap enough to run before a commit.
-export def check_nginx_all [] {
-	for flavor in [dev server device stack] {
-		# `nginx -t` really binds the sockets and really opens the
-		# certificates, so the two deployed flavors are checked for *shape*:
-		# same render, on an unprivileged port, without certbot's files.
-		let dir = (render_nginx $flavor --out $".tmp/nginx/check_($flavor)" --listen 8999 --quiet)
-		if $flavor == "server" {
-			glob $"($dir)/sites/*.conf" | each {|f|
-				open --raw $f
+	for f in [dev server device stack] {
+		# `nginx -t` really binds sockets and opens certificates, so the deployed
+		# flavors are checked for shape: unprivileged port, no certbot files.
+		let dir = (nginx render $f --out $".tmp/nginx/check_($f)" --listen 8999 --quiet)
+		if $f == "server" {
+			glob $"($dir)/sites/*.conf" | each {|file|
+				open --raw $file
 				| str replace --all --regex '(?m)^\s*ssl_certificate.*$' ""
 				| str replace --all --regex '(?m)^(\s*listen [^;\n]*) ssl' '${1}'
-				| save --force $f
+				| save --force $file
 			}
 		}
 		^nginx -p $"($env.PWD)/($dir)" -c nginx.conf -g "pid logs/nginx.pid;" -t
-		print $"[nginx] ($flavor) ok"
+		print $"[nginx] ($f) ok"
 	}
 	rm -rf .tmp/nginx/check_dev .tmp/nginx/check_server .tmp/nginx/check_device .tmp/nginx/check_stack
 }

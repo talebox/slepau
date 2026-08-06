@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 default = []
 # Bake `web/dist` into the binary (see `build.rs`). Off by default so a
-# dev build doesn't need the web bundles to exist; `build_node` turns it
+# dev build doesn't need the web bundles to exist; `build node` turns it
 # on, which is what makes the release artifact one file.
 embed-web = []
 # The two slepau a family node doesn't have hardware or a use for. See

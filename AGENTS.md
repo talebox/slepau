@@ -27,9 +27,9 @@ Core principles:
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
 | `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), the routing table `routes.toml`, and the nginx templates it renders against (`nginx/nginx.conf`, `nginx/mime.types`, `nginx/parts/`) |
-| `scripts/` | Nushell automation scripts (run/stop/build/deploy), incl. `nginx.nu`, the one nginx renderer |
-| `container/` | Dockerfiles |
-| `out/` | Production build output (from `build_all`) |
+| `scripts/` | Nushell automation scripts (dev/test/build/app/release), incl. `nginx.nu`, the one nginx renderer |
+| `container/` | `talebox.dockerfile`, the one binary's image |
+| `out/` | Build artifacts (`build node` → `out/bin_node[_<target>]/talebox`) |
 | `.tmp/` | Local savefiles/cache for debugging/testing |
 | `keys/` | Secrets — **gitignored, never commit** |
 
@@ -63,41 +63,43 @@ picks up optional converters from the `PATH` at boot — poppler (`pdftoppm`,
 of which unlocks a source kind (pdf, svg, heic/avif, camera raw). `media` also
 has one opt-in serving mode, `MEDIA_XACCEL` (nginx `sendfile()` offload), which
 needs the rendered `sites/media.internal` aliases pointed at its folders —
-`run_dev`/`run_nginx` read them from `config/media/dev.toml`; other flavors take
-`render_nginx <flavor> --media-dir <path> --media-cache-dir <path>`. See
+`dev run`/`dev nginx` read them from `config/media/dev.toml`; other flavors take
+`nginx render <flavor> --media-dir <path> --media-cache-dir <path>`. See
 `docs/media_planner.md`.
 
 All routing lives in **`config/routes.toml`** (ports, pages, websockets, media
 routing, the front door's contents, per-lane port offsets: `dev` +0 with nginx
 on 8000, `docker` +500, `stack` +120 with nginx on 8123) and is rendered by
-**`scripts/nginx.nu`** (`render_nginx dev|server|device|stack`) into a
+**`scripts/nginx.nu`** (`nginx render dev|server|device|stack`) into a
 disposable prefix directory. No nginx config is hand-edited or rewritten in
-place; `check_nginx_all` renders every flavor and runs `nginx -t` on it.
+place; `nginx check` renders every flavor and runs `nginx -t` on it.
 
 ```nu
 # Bring scripts into scope (do this in every new terminal)
 source scripts/source.nu
+slepau_commands              # every command this gives you, with descriptions
+slepau_commands nginx        # …filtered; `help <command>` has the parameters
 
 # The whole dev box in one command: renders nginx, starts `yarn watch`,
 # spawns auth+chunk+media in the background, then nginx on :8000.
 # No sudo, no /etc/hosts — `*.localhost` is loopback.
-run_dev                      # -> http://talebox.localhost:8000
-run_dev auth chunk           # just these; --node for the one binary
-dev_logs                     # tail .tmp/run/*.log
-dev_status                   # what's up, from the pid files
-stop_dev                     # stops exactly what run_dev started
+dev run                      # -> http://talebox.localhost:8000
+dev run auth chunk           # just these; --node for the one binary
+dev logs                     # tail .tmp/run/*.log
+dev status                   # what's up, from the pid files (--all: every lane)
+dev stop                     # stops exactly what `dev run` started
 
 # Or the pieces, one terminal each, for focused work
-run_web watch                # web apps: build and watch for changes
-run_nginx                    # nginx alone (--port 80 --sudo for the real door)
-run_auth
-run_chunk
-run_media
+dev web watch                # web apps: build and watch for changes
+dev nginx                    # nginx alone (--port 80 --sudo for the real door)
+dev service auth
+dev service chunk
+dev service media
 ```
 
-For the full set of commands, read the scripts in `scripts/`
-(`dev.nu`, `nginx.nu`, `build.nu`, `start.nu`, `stop.nu`, `stack.nu`,
-`deploy.nu`, `docker.nu`, `status.nu`).
+For the full set of commands run `slepau_commands`, or read the scripts in
+`scripts/` (`env.nu`, `nginx.nu`, `dev.nu`, `stack.nu`, `build.nu`, `test.nu`,
+`app.nu`, `release.nu`, `help.nu`).
 
 Plain Cargo also works from the workspace root, **but only with the dev
 environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
@@ -109,19 +111,19 @@ environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
 nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common'
 
 # Or use the script wrappers, which load the env themselves:
-nu -c 'source scripts/source.nu; test common'        # cargo test -p common
+nu -c 'source scripts/source.nu; test unit common'   # cargo test -p common
 nu -c 'source scripts/source.nu; check'              # cargo check (workspace)
-nu -c 'source scripts/source.nu; run_chunk'          # run_* / bench also work
-nu -c 'source scripts/source.nu; test_e2e'           # full-stack e2e (see docs/testing.md)
+nu -c 'source scripts/source.nu; dev service chunk'  # test bench / dev * also work
+nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/testing.md)
 ```
 
 The Talebox app has its own loop (see `app/readme.md`):
 
 ```nu
-run_stack              # nginx + auth + chunk + media on :8123, then the app
-run_stack --bundled    # …running the binary we ship, on Tauri's asset protocol
-stack_up / stack_down  # the throwaway node alone, so both doors share one db
-check_app              # bridge.test.js + cargo check/fmt/test for app/
+app stack              # nginx + auth + chunk + media on :8123, then the app
+app stack --bundled    # …running the binary we ship, on Tauri's asset protocol
+stack up / stack down  # the throwaway node alone, so both doors share one db
+app check              # bridge.test.js + cargo check/fmt/test for app/
 ```
 
 **`cargo tauri dev` is not the app we ship.** Without a `devUrl` the Tauri CLI
@@ -177,7 +179,7 @@ written for LLM consumption. Key points:
 
 ## Gotchas
 
-- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`run_dev` is all three).
+- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`dev run` is all three).
 - No `/etc/hosts` entries and no sudo for local dev: the doors are `*.localhost` (loopback by RFC 6761) on port 8000.
 - Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`, `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and re-render.
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
@@ -192,4 +194,4 @@ Before considering a change done:
 2. `cargo fmt --check` passes.
 3. Run relevant tests if the touched crate has them (`cargo test -p <crate>`).
 4. For web changes, `yarn build` in `web/` succeeds.
-5. For routing changes, `check_nginx_all` passes (`nginx -t` on every flavor).
+5. For routing changes, `nginx check` passes (`nginx -t` on every flavor).

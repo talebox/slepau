@@ -388,11 +388,11 @@ checklist. The chapter is done when all nine pass:
 
 Per repo rules, each touched crate: `cargo check -p <crate>`,
 `cargo fmt --check`, `cargo test -p <crate>`; `yarn build` in `web/`;
-`nu -c 'source scripts/source.nu; test_e2e'` for the full stack;
-`check_app` for the shell. New coverage: pool property tests (seal
+`nu -c 'source scripts/source.nu; test e2e'` for the full stack;
+`app check` for the shell. New coverage: pool property tests (seal
 round-trip, dedup determinism, chunker stability across an
 insertion), the freshness-gated sweep, head high-water refusal,
-recovery-from-head in `test_e2e`, an update-then-rollback test driven
+recovery-from-head in `test e2e`, an update-then-rollback test driven
 against a throwaway node, token mint/verify pinning, and the journal's
 awaiting-durable re-drain.
 

@@ -51,5 +51,5 @@ openssl rand -hex 32
 ```
 
 Keep it in `keys/` (gitignored) or the deploy environment — never in the
-repo. Deploy plumbing that starts lasna (`scripts/docker.nu`, systemd units
+repo. Deploy plumbing that starts lasna (systemd units
 on devices) has to pass `LASNA_SECRET` through now, or the process exits.

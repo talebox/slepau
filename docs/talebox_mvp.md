@@ -282,7 +282,7 @@ seven pass:
 
 Per repo rules, each touched crate: `cargo check -p <crate>`,
 `cargo fmt --check`, `cargo test -p <crate>`; `yarn build` in `web/`;
-`nu -c 'source scripts/source.nu; test_e2e'` for the full stack. New
+`nu -c 'source scripts/source.nu; test e2e'` for the full stack. New
 coverage: proto wire-pinning tests move with the types (the pinned
 format now includes `op`/`base` omission), chunk dispatch tests (M0),
 journal crate unit tests + headless e2e (M1), a lasna handshake test

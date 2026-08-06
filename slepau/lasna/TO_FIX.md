@@ -122,9 +122,8 @@ once per connection. Covered by
 ## Follow-ups this change creates
 
 - Anything that starts lasna in `server` or `device` mode must now pass
-  `LASNA_SECRET` (`scripts/docker.nu` sets `LASNA_MODE=server` /
-  `LASNA_MODE=talebox.dev` without one) or the process exits with a clear
-  error. Deploy plumbing is outside lasna's tree, so it wasn't touched.
+  `LASNA_SECRET` or the process exits with a clear error. Deploy plumbing is
+  outside lasna's tree, so it wasn't touched.
 - The device's control channel read (`run_device_client`, `read_line` on
   server-sent `NEW_CONNECTION` lines) is still uncapped. The server is the
   authenticated peer there, so it's a much smaller surface than `:7000` was,

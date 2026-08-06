@@ -63,7 +63,7 @@ ship the family a new binary is half a kit:
 |---|---|---|
 | `release.k` | `K_RELEASE` | The release root's Ed25519 **secret**. Signs release channel heads, and signs nothing else ever. **Publisher only** — it does not belong on a family node. Without it the family can still *run* the node they have; they cannot ship themselves a new one. Minted on the first `pool release publish`. |
 | `release.pub` | `K_RELEASE_PUB` | Its public half. This is what a node verifies a release with, and the only half that should be on one. Written beside the secret whenever the secret is loaded. |
-| `apk-release.jks` | `K_APK_KEYSTORE` | The Android signing keystore. `pool` never reads it; it is escrowed because Android will not install an update signed by a different key, so losing this means every phone in the family uninstalls and reinstalls once. Generated once by `init_apk_keystore` (`scripts/app.nu`) and never rotated casually. |
+| `apk-release.jks` | `K_APK_KEYSTORE` | The Android signing keystore. `pool` never reads it; it is escrowed because Android will not install an update signed by a different key, so losing this means every phone in the family uninstalls and reinstalls once. Generated once by `app keystore` (`scripts/app.nu`) and never rotated casually. |
 | `apk-release.pass` | `K_APK_PASS` | The keystore's password, generated with it and stored beside it. One line. Escrowed in the same breath, because a keystore whose password is gone *is* a keystore that is gone. (`apk-release.alias` sits beside them, holds the key alias, and is not a secret — the default is `talebox`.) |
 
 The escrow object is a named map, not a fixed pair, so nothing about
@@ -363,7 +363,7 @@ its own node. What that costs is an evening of tapping: the app is a
 shell that pins your node, so what is lost with it is the node URL,
 the login, and whatever was still in the offline journal on that
 phone. Everything the family owns is on the node. Mint a new keystore
-with `init_apk_keystore`, publish the next release with it, escrow it
+with `app keystore`, publish the next release with it, escrow it
 the same day, and tell everyone to reinstall once.
 
 **The desktop bundles and the iOS build.** Neither is signed by

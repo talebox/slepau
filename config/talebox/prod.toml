@@ -3,8 +3,8 @@
 # {SERVICE}_{NAME} then {NAME} (common::conf).
 #
 # Ports unchanged from the per-service deployment, because nginx is
-# unchanged. Paths are the ones container/env.config and the standalone
-# layout already use, moved under one node/ folder.
+# unchanged. Paths are the ones container/env.config already uses, moved
+# under one node/ folder.
 
 AUTH_SOCKET="0.0.0.0:4001"
 AUTH_DB_PATH="node/auth.db.json"

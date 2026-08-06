@@ -308,6 +308,12 @@ from 2025).
 
 ### Build and deploy
 
+> **Superseded.** This lane — `build_all`/`organize_out`, the `deploy_*`
+> commands, the per-service docker images and the standalone tarball — was
+> deleted as dead code, and so was P4 below. Shipping is now the release
+> lane (`docs/talebox_release.md`) and the one binary. The rest of this
+> section is kept as the record of what P1–P3 were planned against.
+
 - `organize_out` drops its entire nginx sed section for `render_nginx server
   --out out/nginx` (and `render_nginx device --out out/nginx_device` for the
   armv7hf lane). `deploy_nginx` rsyncs the rendered dir exactly as it does

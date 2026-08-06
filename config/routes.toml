@@ -1,7 +1,7 @@
 # The one routing table.
 #
 # `scripts/nginx.nu` renders every nginx config from this file (dev, server,
-# device and stack flavors); `scripts/stack.nu`, `scripts/docker.nu` and
+# device and stack flavors); `scripts/dev.nu`, `scripts/stack.nu` and
 # talebox's first boot read the same map. Nothing else should know a port
 # number, and nothing should hand-edit an nginx config again.
 #
@@ -90,7 +90,7 @@ nginx = 8000
 offset = 500
 nginx = 80
 [lanes.stack]
-# 4001 -> 4121: the throwaway stack (e2e, run_stack), unprivileged nginx.
+# 4001 -> 4121: the throwaway stack (`test e2e`, `app stack`), unprivileged nginx.
 offset = 120
 nginx = 8123
 

@@ -1,110 +1,36 @@
 #!/bin/nu
 
-# The Talebox app (Tauri 2 shell in `app/`).
+# The Talebox app: a Tauri 2 shell in `app/`, its own cargo workspace.
+# Android needs ANDROID_HOME, NDK_HOME, JAVA_HOME and the android rust targets;
+# signing reads TALEBOX_KEYSTORE/_PASS and TALEBOX_KEY_ALIAS/_PASS, or keys/
+# apk-release.{jks,pass,alias}. Install details live in app/readme.md.
 #
-# `app/` is its own cargo workspace on purpose, so no service's `cargo check`
-# grows GTK/webkit. Everything here runs from the repo root.
-#
-# ── what a human has to install once ────────────────────────────────────────
-#
-# Desktop (Linux):
-#   cargo install tauri-cli --version '^2'      # provides `cargo tauri`
-#   webkit2gtk-4.1, libsoup-3, gtk3, librsvg, patchelf, pkg-config
-#   (Arch: webkit2gtk-4.1 libsoup3 gtk3 librsvg patchelf)
-#
-# Android (the second target, and the point of the exercise):
-#   ANDROID_HOME   the SDK root, e.g. ~/Android/Sdk
-#   NDK_HOME       the NDK, e.g. $ANDROID_HOME/ndk/<version>
-#   JAVA_HOME      a JDK 17+ (Android Gradle Plugin needs it)
-#   rustup target add aarch64-linux-android armv7-linux-androideabi \
-#                     i686-linux-android x86_64-linux-android
-#   cargo tauri android init                    # once, writes app/src-tauri/gen
-#
-#   Signing a release .apk/.aab (Gradle reads these):
-#   TALEBOX_KEYSTORE        path to the .jks/.keystore
-#   TALEBOX_KEYSTORE_PASS   its password
-#   TALEBOX_KEY_ALIAS       the key alias inside it
-#   TALEBOX_KEY_PASS        the key's password (often the same)
-#   `build_app_android` writes these into
-#   app/src-tauri/gen/android/keystore.properties, which is gitignored.
-#   Without them you get an unsigned build, which is fine for a phone you
-#   own (`--apk --debug` sideloads).
-#
-#   Any of these may also live in keys/ (gitignored) instead of the
-#   environment, which is where the escrow ceremony expects them:
-#   keys/apk-release.jks    the keystore \(K_APK_KEYSTORE's default\)
-#   keys/apk-release.pass   its password, one line
-#   keys/apk-release.alias  the alias, one line \(default: talebox\)
-#   `init_apk_keystore` generates all three, once, and `--signed` refuses
-#   to build without them. Android will not install an update signed by a
-#   different key, so this keystore is generated once, never rotated
-#   casually, and escrowed the same day \(docs/talebox_recovery.md\).
-#
-# iOS (the store lane — macOS only; everything here fails with a sentence
-# on Linux rather than an Xcode backtrace):
-#   a Mac, Xcode + its command line tools (`xcode-select --install`),
-#   an Apple Developer account, and:
-#   rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-#   cargo install tauri-cli --version '^2'
-#   cd app/src-tauri && cargo tauri ios init      # once; writes gen/apple
-#
-#   Signing a release .ipa (read from the environment, never committed):
-#   TALEBOX_APPLE_TEAM      Apple Developer Team ID, the 10-character one.
-#                           Exported as APPLE_DEVELOPMENT_TEAM, which is
-#                           what `cargo tauri ios init/build` reads.
-#   TALEBOX_IOS_PROFILE     path to the .mobileprovision, copied into
-#                           ~/Library/MobileDevice/Provisioning Profiles/
-#   The signing certificate itself has to be in the login keychain —
-#   `build_app_ios` checks (`security find-identity`) and says so when it
-#   isn't, because importing somebody's .p12 behind their back is not a
-#   thing a build script should do.
-#
-#   Any of these may also live in keys/ios/ (gitignored) rather than in the
-#   environment; see `ios_env` below for the exact names it looks for.
-#
-# ── pointing the app at a stack ─────────────────────────────────────────────
-#
-# The app asks for its home node on first run and remembers it. For a dev
-# loop, `TALEBOX_NODE` skips the typing (same variable the headless client
-# uses), and `TALEBOX_DATA` moves the journal/cache/token somewhere throwaway:
-#
-#   run_dev                                 # in another terminal
-#   run_app                                 # node defaults to :8000's door
-#
-# See app/readme.md for what's tested vs best-effort.
+#   app run                # dev loop against the :8000 door
+#   app run --bundled      # the binary we ship, on Tauri's asset protocol
+#   app stack              # throwaway auth+chunk+media+nginx, then the app
+#   app android --debug    # an unsigned APK you can sideload
 
 use env.nu *
-# The throwaway stack (temp dir, throwaway keys, rendered nginx) is shared
-# with the e2e suite; `run_stack` is app-specific glue on top of it.
-export use stack.nu [stack_up, stack_down, stack_dir, stack_ports]
+use stack.nu *
 
 # The dev stack behind nginx (front-door layout: /chunk/stream, /auth/login)
 const DEV_NODE = "http://localhost:8000"
 
-# The Parcel bundles the shell hosts. Same `--public-url /web` build the
-# browser gets: the app renders the *same* files, byte for byte.
+# Builds the Parcel bundles the shell hosts — the same `--public-url /web`
+# build the browser gets.
 export def app_web [] {
 	load_env_dev
 	cd web
 	yarn build
 }
 
-# Assembles app/dist: the shell's own screen (build.rs copies app/src) plus
-# the Parcel bundles, laid out at the URLs they were built for.
-#
-# Note: Tauri embeds `frontendDist` at *compile* time, so this has to run
-# before cargo does. `src-tauri/build.rs` declares `../dist` as a
-# rerun-if-changed input, so a reassembled bundle rebuilds the crate.
-#
-# Parcel's `--public-url /web` means every asset is referenced absolutely as
-# `/web/<app>/…`, and chunk's router computes its basepath from the path — so
-# the bundles are mirrored into the same URL layout nginx serves on the front
-# door (rendered by `scripts/nginx.nu` from `config/routes.toml`), and Tauri's
-# asset protocol resolves them unchanged. That's the "one early spike" the plan's webview-matrix risk
-# asks for, paid here in ten lines of copying.
+# Assembles app/dist: the shell's own screen (build.rs copies app/src) plus the
+# Parcel bundles, mirrored into the URL layout nginx serves so each router's
+# basepath resolves unchanged. Tauri embeds `frontendDist` at *compile* time,
+# so this has to run before cargo does.
 export def app_dist [] {
 	if not ("web/dist" | path exists) {
-		error make {msg: "web/dist is missing — run `run_web build` (or build_app) first"}
+		error make {msg: "web/dist is missing — run `dev web build` (or app build) first"}
 	}
 	mkdir app/dist
 	rm -rf app/dist/web app/dist/chunk app/dist/auth app/dist/media app/dist/login
@@ -122,22 +48,14 @@ export def app_dist [] {
 	print "app/dist assembled (shell + web bundles)."
 }
 
-# Debug build + run, with the webview attached (this is the dev loop).
+# Debug build + run with the webview attached — the desktop dev loop.
 #
-# `--bundled` runs **what we ship** instead of the dev loop, and the two are
-# materially different environments — this is not a nicety:
-#
-#   | | `cargo tauri dev` | `--bundled` (and every release) |
-#   |---|---|---|
-#   | origin | `http://127.0.0.1:1430` (the CLI's own dev server) | `tauri://localhost` |
-#   | assets | HTTP, live-reloaded | embedded, via Tauri's asset protocol |
-#   | secure context | yes — service workers register | custom scheme — they don't |
-#   | storage | one origin's localStorage | a *different* one |
-#   | history.pushState | plain http, always allowed | a custom scheme; webview-dependent |
-#
-# So a bug can exist in only one of them. Anything about routing, storage or
-# asset resolution has to be seen here before it counts as fixed.
-export def run_app [
+# `--bundled` is a different environment, not a nicety: the dev loop runs on
+# http://127.0.0.1:1430 over HTTP, a release runs on tauri://localhost off the
+# asset protocol — different storage origin, no service workers, pushState at
+# the webview's discretion. Routing, storage and asset bugs can exist in only
+# one of them.
+export def "app run" [
 	--node: string = $DEV_NODE
 	--data: string = ".tmp/app"
 	--bundled  # build a real binary and run that (asset protocol, no dev server)
@@ -151,8 +69,7 @@ export def run_app [
 	print $"Running the app against ($node), data in ($data)."
 
 	if $bundled {
-		# --no-bundle: we want the binary, not a deb/AppImage. --debug keeps the
-		# compile honest-length; the environment is what we're testing, not -O.
+		# --no-bundle: we want the binary, not a deb/AppImage.
 		print "Building the bundle (asset protocol, no dev server)…"
 		do { cd app/src-tauri; cargo tauri build --debug --no-bundle }
 		print "Running app/target/debug/talebox-app — this is the shipped environment."
@@ -163,44 +80,30 @@ export def run_app [
 	}
 }
 
-# One command: brings up nginx + auth + chunk in the background (no sudo,
-# port 8123, data under .tmp/app_stack) and runs the app against them. Tears
-# the stack down on exit — including Ctrl-C. Modeled on test_e2e's spawn
-# pattern, but leaves the stack up for the app instead of running tests.
-#
-#   run_stack                                  # everything, fresh data
-#   run_stack --data .tmp/mydata               # keep app data across runs
-#   run_stack --release                        # release services + app
-#   run_stack --bundled                        # run the *shipped* app, not the
-#                                              # dev loop — see run_app's table
-#   run_stack --one-binary                     # one `talebox` process instead of
-#                                              # three, on the same three ports —
-#                                              # the M3 release artifact, driven by
-#                                              # the same nginx and the same app
-export def run_stack [
+# Brings up a throwaway nginx + auth + chunk + media on :8123 and runs the app
+# against them, tearing the stack down on exit — including Ctrl-C.
+export def "app stack" [
 	--release
 	--data: string = ".tmp/app"
-	--bundled
-	--one-binary
+	--bundled     # run the shipped app, not the dev loop — see `app run`
+	--one-binary  # one `talebox` process instead of three, on the same ports
 ] {
 	# The box's owner, seeded so the door is usable without a terminal.
-	let stack = (stack_up --release=$release --one-binary=$one_binary --seed "rubend:rdpmzxqwer")
+	let stack = (stack up --release=$release --one-binary=$one_binary --seed "rubend:rdpmzxqwer")
 	let node = $stack.node
 	print $"[stack] the guest door is the same stack: ($node)/chunk/app"
 
 	let code = try {
 		print $"[stack] launching the app against ($node)."
-		# run_app builds the web bundles + app and launches the webview.
 		if $bundled {
-			run_app --node $node --data $data --bundled
+			app run --node $node --data $data --bundled
 		} else {
-			run_app --node $node --data $data
+			app run --node $node --data $data
 		}
 		0
 	} catch {|e|
-		# Ctrl-C (SIGINT) is the normal way to exit the app, not a failure.
-		# A real build/runtime error from cargo is already visible in its own
-		# output; the catch is here so cleanup always runs.
+		# Ctrl-C (SIGINT) is how you exit the app, not a failure; the catch is
+		# here so cleanup always runs.
 		let text = ($e | get -o msg | default ($e | into string))
 		if not ($text | str contains "signal") {
 			print $e
@@ -210,7 +113,7 @@ export def run_stack [
 		}
 	}
 
-	stack_down
+	stack down
 	if $code != 0 {
 		print $"Stack run failed, logs in (stack_dir)/logs/"
 		error make {msg: "stack run failed"}
@@ -219,7 +122,7 @@ export def run_stack [
 
 
 # Release bundle for this desktop (deb + AppImage, per tauri.conf.json).
-export def build_app [] {
+export def "app build" [] {
 	load_env_dev
 	app_web
 	app_dist
@@ -229,24 +132,14 @@ export def build_app [] {
 	print "App bundled under app/src-tauri/target/release/bundle/."
 }
 
-# ── the Android signing keystore ────────────────────────────────────────────
-#
-# The environment first, `keys/` second — the same shape as the iOS lane
-# below, for the same reason: a secret belongs in one of those two places
-# and in neither `config/` nor git.
-#
-# It is one more secret in `keys/`, and it is named in the escrow ceremony
-# because a recovery kit that rebuilds the estate but not the ability to
-# ship a phone an update is half a kit.
+# Where the Android signing keystore lives when it isn't in the environment.
+# Gitignored, and named in the escrow ceremony (docs/talebox_recovery.md).
 const APK_KEYSTORE = "keys/apk-release.jks"
 const APK_PASS = "keys/apk-release.pass"
 const APK_ALIAS = "keys/apk-release.alias"
 
-# TALEBOX_KEYSTORE, then $K_APK_KEYSTORE, then keys/apk-release.jks.
-#
-# K_APK_KEYSTORE is the variable `pool` names it by (it never reads it —
-# it escrows it), so the two halves of the release lane agree on one path
-# without either importing the other.
+# The keystore path: TALEBOX_KEYSTORE, then $K_APK_KEYSTORE (the name `pool`
+# escrows it under), then keys/apk-release.jks.
 def apk_keystore []: nothing -> string {
 	let from_env = ($env | get -o TALEBOX_KEYSTORE | default "")
 	if $from_env != "" { return $from_env }
@@ -269,18 +162,15 @@ def apk_alias []: nothing -> string {
 	"talebox"
 }
 
-# Puts Gradle's signing inputs where it looks, and says what is missing.
-#
-# Returns whether the build will be signed. With `required`, a missing
-# keystore is an error instead: an unsigned APK cannot update the one on
-# anybody's phone, so shipping one from the release lane would be a silent
-# dead end rather than a degraded mode.
+# Puts Gradle's signing inputs where it looks and returns whether the build
+# will be signed. With `required`, a missing keystore is an error instead: an
+# unsigned APK cannot update the one on anybody's phone.
 def apk_signing [required: bool]: nothing -> bool {
 	let store = (apk_keystore)
 	let pass = (apk_pass)
 	if not ($store | path exists) {
 		if $required {
-			error make {msg: $"No Android keystore at ($store). Generate the family's one with `init_apk_keystore`, or point TALEBOX_KEYSTORE at the one you already have — and escrow it \(docs/talebox_recovery.md\). Android will not install an update signed by a different key, so this cannot be skipped for a release."}
+			error make {msg: $"No Android keystore at ($store). Generate the family's one with `app keystore`, or point TALEBOX_KEYSTORE at the one you already have — and escrow it \(docs/talebox_recovery.md\). Android will not install an update signed by a different key, so this cannot be skipped for a release."}
 		}
 		print $"No keystore at ($store): this will be an unsigned build, good for a phone you own and for nothing else."
 		return false
@@ -288,8 +178,7 @@ def apk_signing [required: bool]: nothing -> bool {
 	if $pass == "" {
 		error make {msg: $"($store) is here but its password isn't. Set TALEBOX_KEYSTORE_PASS, or put it in ($APK_PASS) — one line, gitignored like every other key."}
 	}
-	# Gradle reads this file; it lives under gen/ which is gitignored, and it
-	# never holds a default.
+	# Gradle reads this file; it lives under gen/, which is gitignored.
 	let props = [
 		$"storeFile=($store | path expand)"
 		$"storePassword=($pass)"
@@ -301,13 +190,9 @@ def apk_signing [required: bool]: nothing -> bool {
 	true
 }
 
-# Generates the family's Android signing keystore. Once, ever.
-#
-# The toolchain tax, paid once and encoded: `keytool` ships with the JDK
-# the Android Gradle Plugin already needs. The password is generated rather
-# than invented — same reason the recovery passphrase is — and lands beside
-# the keystore so the escrow ceremony picks up both.
-export def init_apk_keystore [--alias: string = "talebox", --years: int = 30] {
+# Generates the family's Android signing keystore. Once, ever — rotating it
+# costs every phone an uninstall. Needs `keytool` from the JDK on PATH.
+export def "app keystore" [--alias: string = "talebox", --years: int = 30] {
 	let store = (apk_keystore)
 	if ($store | path exists) {
 		error make {msg: $"($store) already exists. There is exactly one of these per family and rotating it costs every phone an uninstall — if you meant to make a new one, move the old one aside deliberately."}
@@ -327,13 +212,9 @@ export def init_apk_keystore [--alias: string = "talebox", --years: int = 30] {
 	print $"\n  pool escrow seal --secret ($store) --secret ($APK_PASS)\n"
 }
 
-# Android. `--apk` alone is enough to sideload; `--aab` is for the store we
-# don't use. Needs the SDK/NDK env documented at the top of this file.
-#
-# `--signed` is the release lane's spelling: it refuses to build at all
-# without the family's keystore, and prints the path of the APK it made so
-# `publish_release` can seal exactly that file.
-export def build_app_android [--debug, --targets: string = "aarch64", --signed] {
+# Builds the Android APK and prints its path. Needs the SDK/NDK env from the
+# header; `--signed` refuses to build without the family's keystore.
+export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 	load_env_dev
 	app_web
 	app_dist
@@ -369,201 +250,11 @@ export def apk_path []: nothing -> string {
 	if ($found | is-empty) { "" } else { $found | last }
 }
 
-# ── iOS ─────────────────────────────────────────────────────────────────────
-#
-# The store lane. It is an external dependency (an account, a review, a
-# signing identity) with zero architectural feedback: nothing inside the app
-# changes for it, which is the whole point. What it costs is encoded here,
-# the way Android's keystore is, so nobody has to rediscover it.
-#
-# The build itself is macOS-only. This repo develops on Linux, so every
-# command below refuses with a sentence rather than a missing-Xcode
-# backtrace \(see `ios_ready`\).
-
-# Where iOS secrets may live instead of the environment. Gitignored, like
-# every other key in this repo, and never written to by anything here.
-const IOS_KEYS = "keys/ios"
-
-# Xcode's names for what a build is for. `debugging` is a device you own;
-# `app-store-connect` is the lane this workstream is about.
-const IOS_EXPORT = "app-store-connect"
-
-# Refuses, with a sentence, when this machine cannot build for iOS.
-#
-# Every item is a hard external requirement: Apple ships no cross-compiler
-# and no linker for anybody else. So the honest thing is to name the piece
-# that is missing, not to let `cargo tauri` die somewhere inside xcodebuild
-# with a stack trace about a tool that was never going to be there.
-def ios_ready [] {
-	let os = $nu.os-info.name
-	if $os != "macos" {
-		error make {msg: $"iOS builds need macOS; this is ($os). Apple ships no toolchain for anything else, so there is no degraded mode to offer — build the store lane on a Mac. Everything else in this repo keeps working here."}
-	}
-	if (which xcrun | is-empty) {
-		error make {msg: "No `xcrun` on PATH. Install Xcode from the App Store, then run `xcode-select --install`."}
-	}
-	if (which cargo-tauri | is-empty) {
-		error make {msg: "No `cargo tauri`. Run `cargo install tauri-cli --version '^2'`."}
-	}
-	let want = [aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios]
-	let have = (^rustup target list --installed | lines | str trim)
-	let missing = ($want | where {|t| not ($t in $have) })
-	if not ($missing | is-empty) {
-		error make {msg: $"Missing rust targets. Run: rustup target add ($missing | str join ' ')"}
-	}
-	if not ("app/src-tauri/icons/icon.png" | path exists) {
-		error make {msg: "app/src-tauri/icons/icon.png is missing; `cargo tauri icon` builds the iOS asset catalog from it."}
-	}
-}
-
-# The Apple Team ID: the environment first, `keys/ios/team` second.
-#
-# It is exported as APPLE_DEVELOPMENT_TEAM, which is the variable
-# `cargo tauri ios init/build` reads. It is never written into
-# tauri.conf.json: one Apple account publishes for every family, and the
-# account is the publisher's, not the repo's.
-def ios_team []: nothing -> string {
-	let from_env = ($env | get -o TALEBOX_APPLE_TEAM | default "")
-	if $from_env != "" { return $from_env }
-	let file = ($IOS_KEYS | path join "team")
-	if ($file | path exists) { return (open --raw $file | str trim) }
-	""
-}
-
-# The provisioning profile: the environment first, `keys/ios/` second.
-# Empty when there is none, which is a debug build's normal state.
-def ios_profile []: nothing -> string {
-	let from_env = ($env | get -o TALEBOX_IOS_PROFILE | default "")
-	if $from_env != "" { return $from_env }
-	let found = (glob $"($IOS_KEYS)/*.mobileprovision")
-	if ($found | is-empty) { "" } else { $found | first }
-}
-
-# Puts the signing inputs where Xcode looks, and says what is missing.
-#
-# Returns the env record the build runs under. Nothing here imports a
-# certificate: a .p12 belongs in a human's login keychain, put there by a
-# human who typed the password, and a build script that did it silently
-# would be the wrong kind of convenient.
-def ios_signing []: nothing -> record {
-	let team = (ios_team)
-	if $team == "" {
-		print "No TALEBOX_APPLE_TEAM (or keys/ios/team): this can only be a simulator build."
-		return {}
-	}
-	let identities = (do -i { ^security find-identity -v -p codesigning } | default "")
-	if not ($identities | str contains $team) {
-		print $"Team ($team) has no codesigning identity in this keychain."
-		print "  Import the .p12 yourself: security import <cert>.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign"
-		print "  Then run this again; `security find-identity -v -p codesigning` should list it."
-	}
-	let profile = (ios_profile)
-	if $profile == "" {
-		print "No TALEBOX_IOS_PROFILE (or keys/ios/*.mobileprovision); Xcode will look for one it already has."
-	} else if ($profile | path exists) {
-		let dest = ($nu.home-path | path join "Library/MobileDevice/Provisioning Profiles")
-		mkdir $dest
-		cp $profile $dest
-		print $"Installed ($profile | path basename) for Xcode to find."
-	} else {
-		error make {msg: $"TALEBOX_IOS_PROFILE points at ($profile), which isn't there."}
-	}
-	{APPLE_DEVELOPMENT_TEAM: $team}
-}
-
-# Creates gen/apple the first time, the way build_app_android does.
-def ios_init [] {
-	if ("app/src-tauri/gen/apple" | path exists) { return }
-	print "No iOS project yet; running `cargo tauri ios init`."
-	do { cd app/src-tauri; cargo tauri ios init }
-}
-
-# One-time setup for a Mac that has never built this: the Xcode project and
-# the icon set. Everything after it is `build_app_ios` / `run_app_ios`.
-export def init_app_ios [] {
-	load_env_dev
-	ios_ready
-	with-env (ios_signing) {
-		do { cd app/src-tauri; cargo tauri icon icons/icon.png }
-		ios_init
-	}
-	print "app/src-tauri/gen/apple is ready (gitignored, like gen/android)."
-}
-
-# The dev loop on a simulator or a plugged-in phone.
-#
-# The same caveat as everywhere else applies, harder: `cargo tauri ios dev`
-# is not the app we ship. Verify anything about routing, storage or asset
-# resolution with `build_app_ios --debug`, which uses the asset protocol.
-export def run_app_ios [
-	--node: string = $DEV_NODE
-	--data: string = ".tmp/app"
-	--device: string = ""      # a simulator or device name; empty asks
-] {
-	load_env_dev
-	ios_ready
-	app_web
-	app_dist
-	ios_init
-
-	$env.TALEBOX_NODE = $node
-	$env.TALEBOX_DATA = $"(pwd)/($data)"
-	print $"Running the app against ($node), data in ($data)."
-	let args = if $device == "" { [] } else { [$device] }
-	with-env (ios_signing) {
-		cd app/src-tauri
-		cargo tauri ios dev ...$args
-	}
-}
-
-# The .ipa. `--debug` is a build for a device you own; the default is the
-# store lane, which is what this workstream exists for.
-#
-# One Apple account publishes for every family: the binary is a shell that
-# pins *your* node and phones home to nobody, so the review is about the
-# shell, and the family's data never touches Apple.
-export def build_app_ios [
-	--debug
-	--export: string = ""      # override the Xcode export method
-	--targets: string = "aarch64"
-	--open                     # hand the project to Xcode instead of building
-] {
-	load_env_dev
-	ios_ready
-	app_web
-	app_dist
-	ios_init
-
-	let method = if $export != "" {
-		$export
-	} else if $debug {
-		"debugging"
-	} else {
-		$IOS_EXPORT
-	}
-	let args = ([
-		(if $debug { ["--debug"] } else { [] })
-		["--target" $targets "--export-method" $method]
-		(if $open { ["--open"] } else { [] })
-	] | flatten)
-
-	with-env (ios_signing) {
-		do { cd app/src-tauri; cargo tauri ios build ...$args }
-	}
-	print $"iOS build done \(($method)\); artifacts under app/src-tauri/gen/apple/build/."
-	if not $debug {
-		print "Upload with Xcode's Organizer, or `xcrun altool --upload-app -f <the .ipa>`."
-	}
-}
-
 # Type-check + fmt + unit tests of the shell, without a webview in sight.
-export def check_app [] {
+export def "app check" [] {
 	load_env_dev
-	# The bridge is plain JS with no bundler and no types, and it's the only
-	# thing between the webview and the core — so it has a suite of its own.
 	node --test app/src/bridge.test.js
-	# The Tauri macro embeds app/dist at compile time, and build.rs puts the
-	# shell's own screen there — so this works without the Parcel bundles.
+	# build.rs puts the shell's own screen in app/dist, so this needs no bundles.
 	cd app/src-tauri
 	cargo check
 	cargo fmt -- --check

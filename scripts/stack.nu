@@ -1,17 +1,10 @@
 #!/bin/nu
 
-# One throwaway stack, for every caller that needs one.
+# One throwaway stack — nginx + services on the `stack` lane (+120) — for
+# every caller that needs one: `app stack`, `test e2e`.
 #
-# `scripts/e2e.nu` and `scripts/app.nu` used to carry near-identical copies of
-# this: build, wipe a temp dir, mint throwaway keys, spawn services with a
-# merged env record, `fuser -k` leftovers, pid files, liveness, `wait_up`,
-# teardown. One copy templated the real nginx conf and the other hand-wrote a
-# minimal one, which is exactly the drift docs/routing_plan.md is about.
-#
-# Everything lives under one directory — config, keys, dbs, pidfiles, logs —
-# so `stack_down` can find it from a different shell than `stack_up`. Ports
-# come from `config/routes.toml`'s `stack` lane (+120), nginx from the same
-# table, and the conf is rendered by `scripts/nginx.nu` like every other.
+# Config, keys, dbs, pidfiles and logs all live under one directory, so
+# `stack down` can find it from a different shell than `stack up`.
 
 use env.nu *
 use nginx.nu *
@@ -22,10 +15,8 @@ export def stack_dir []: nothing -> string { $env.PWD | path join ".tmp/app_stac
 # The stack lane's ports: `{auth: 4121, …, web: 4120, nginx: 8123}`.
 export def stack_ports []: nothing -> record { route_ports "stack" }
 
-# The keys a throwaway stack seals into. All under `$t`: config/dev.toml
-# points K_FAMILY and K_NODE at the repo's real keys/, and a stack that
-# sealed into the family's actual sealing key would be neither throwaway
-# nor a thing you'd want to `rm -rf`.
+# The keys a throwaway stack seals into — all under `$t`, never the repo's
+# real `keys/`, which config/dev.toml would otherwise point them at.
 def stack_keys [t: string]: nothing -> record {
 	{
 		K_PRIVATE: $"($t)/private.k"
@@ -36,9 +27,8 @@ def stack_keys [t: string]: nothing -> record {
 	}
 }
 
-# One service, out of a temp dir. `RATE_LIMIT_FACTOR` is effectively off:
-# a suite drives the stack far harder than a family does, and a token
-# bucket firing mid-drain would test the limiter instead of the protocol.
+# One service, out of a temp dir. `RATE_LIMIT_FACTOR` is effectively off: a
+# suite drives a stack harder than a family does.
 def one_env [name: string, port: int, t: string, keys: record]: nothing -> record {
 	$keys | merge {
 		SOCKET: $"127.0.0.1:($port)"
@@ -51,10 +41,9 @@ def one_env [name: string, port: int, t: string, keys: record]: nothing -> recor
 	}
 }
 
-# The one binary carrying the same routers on the same ports. Every name
-# that differs per service carries its prefix (common::conf resolves
-# {SERVICE}_{NAME}, then {NAME}) — that is the whole of what the one
-# binary asks of an operator.
+# The one binary carrying the same routers on the same ports. Per-service
+# names carry their prefix (common::conf resolves {SERVICE}_{NAME}, then
+# {NAME}).
 def node_env [t: string, root: string, keys: record, ports: record]: nothing -> record {
 	mut e = $keys | merge {
 		POOL_FOLDER: $"($t)/pool"
@@ -87,8 +76,7 @@ def node_env [t: string, root: string, keys: record, ports: record]: nothing -> 
 }
 
 # Spawns a built binary in the background: stdout+stderr to
-# `<logs>/<bin>.log`, pid to `<logs>/<bin>.pid`. The one spawner — the dev
-# loop (scripts/dev.nu) uses it too, with its own env and its own log dir.
+# `<logs>/<bin>.log`, pid to `<logs>/<bin>.pid`.
 export def spawn_service [
 	bin: string # the binary under target/<profile>/
 	logs: string # the directory to write <bin>.log and <bin>.pid into
@@ -101,10 +89,8 @@ export def spawn_service [
 	}
 }
 
-# Is the process a pid file names still alive?
-#
-# A pid file is often *empty* rather than absent — nginx truncates its own
-# on `-s quit` — so an unparseable one means "not running", not an error.
+# Is the process a pid file names still alive? An unparseable file means
+# "not running", not an error: nginx truncates its own on `-s quit`.
 export def pid_alive [pidfile: string]: nothing -> bool {
 	let pid = (pid_of $pidfile)
 	if $pid == null { return false }
@@ -120,19 +106,13 @@ export def pid_of [pidfile: string]: nothing -> any {
 }
 
 # Brings up nginx + the services in the background and returns
-# `{node, ws, dir, ports, profile, names}`.
+# `{node, ws, dir, ports, profile, names}`. Wipes the previous stack's data:
+# a fresh db every time is the point.
 #
-# Wipes the previous stack's data: a fresh db every time is the point.
-#
-#   stack_up                                 # -> http://chunk.localhost:8123
-#   stack_up --one-binary                    # the M3 release artifact instead
-#   stack_up --dir .tmp/e2e --label e2e      # the suite's own corner
-#
-# `--one-binary` swaps the three service processes for one `talebox`
-# process carrying the same three routers on the same three ports. Nothing
-# else changes — not the nginx config, not the app, not the ports — which
-# is exactly the claim M3 makes and the cheapest way to check it.
-export def stack_up [
+#   stack up                              # -> http://chunk.localhost:8123
+#   stack up --one-binary                 # one `talebox` process instead
+#   stack up --dir .tmp/e2e --label e2e   # the suite's own corner
+export def "stack up" [
 	--dir: string # the stack's home (default .tmp/app_stack)
 	--release
 	--one-binary
@@ -156,18 +136,17 @@ export def stack_up [
 		cargo build ...$build_args --bin auth --bin chunk --bin media --bin gen_key
 	}
 
-	# The rendered nginx owns the directory, so it goes first: `render_nginx`
-	# wipes what it writes into, which is also how the stack's data is wiped.
+	# The renderer owns the directory and wipes what it writes into, which is
+	# also how the stack's data is wiped — so it goes first.
 	rm -rf $t
-	render_nginx stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/media" --media-cache-dir $"($t)/media_cache" --quiet
+	nginx render stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/media" --media-cache-dir $"($t)/media_cache" --quiet
 	mkdir $"($t)/vreji_auth" $"($t)/vreji_chunk" $"($t)/vreji_media" $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
 
 	let keys = (stack_keys $t)
 	with-env $keys { ^$"($root)/target/($profile)/gen_key" }
 	print $"[($label)] keys + dirs ready"
 
-	# Kill leftovers from a previous interrupted run: they'd hold our ports
-	# and the fresh services would die on bind.
+	# Leftovers from an interrupted run would hold our ports.
 	let taken = ($ports | values | each {|p| $"($p)/tcp" })
 	do -i { ^fuser -k -TERM ...$taken out+err> /dev/null }
 	sleep 300ms
@@ -179,9 +158,7 @@ export def stack_up [
 	} else {
 		spawn_service "auth" $logs (one_env "auth" $ports.auth $t $keys) --profile $profile
 		spawn_service "chunk" $logs (one_env "chunk" $ports.chunk $t $keys) --profile $profile
-		# media's own two folders; converters are picked up from PATH at
-		# boot, and MEDIA_XACCEL stays off so nothing depends on
-		# sites/media.internal
+		# MEDIA_XACCEL stays off, so nothing depends on sites/media.internal
 		spawn_service "media" $logs (
 			one_env "media" $ports.media $t $keys
 			| merge {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"}
@@ -189,8 +166,8 @@ export def stack_up [
 		print $"[($label)] services spawned"
 	}
 
-	# The rendered nginx.conf names no `pid`, because the compiled default
-	# is /run/nginx.pid and that needs root.
+	# The rendered nginx.conf names no `pid`: the compiled default is
+	# /run/nginx.pid, which needs root.
 	^nginx -p $t -c nginx.conf -g "pid logs/nginx.pid;"
 	print $"[($label)] nginx up on :($ports.nginx), checking liveness…"
 	sleep 500ms
@@ -198,7 +175,7 @@ export def stack_up [
 	# Fail fast if anything died on startup
 	for name in ($names | append "nginx") {
 		if not (pid_alive $"($t)/logs/($name).pid") {
-			stack_down --dir $t
+			stack down --dir $t
 			error make {msg: $"($name) died on startup, see ($t)/logs/($name).log"}
 		}
 	}
@@ -207,15 +184,14 @@ export def stack_up [
 	print $"[($label)] waiting for stack…"
 	let up = (try { with-env {E2E_BASE: $node} { ^node web/e2e/wait_up.mjs }; true } catch { false })
 	if not $up {
-		stack_down --dir $t
+		stack down --dir $t
 		error make {msg: $"Stack didn't come up, see ($t)/logs/"}
 	}
 	print $"[($label)] up at ($node)"
 
 	if ($seed | is-not-empty) {
-		# The auth service promotes the first registered user to super
-		# admin (slepau/auth/src/ends/mod.rs::register), and `stack_up`
-		# always runs against an empty db, so this is the box's owner.
+		# auth promotes the first registered user to super admin, and a
+		# stack always starts empty — so this is the box's owner.
 		let parts = ($seed | split row ":")
 		let body = ({user: $parts.0, pass: $parts.1} | to json -r)
 		print $"[($label)] seeding default super user '($parts.0)'…"
@@ -243,9 +219,9 @@ export def stack_up [
 	}
 }
 
-# Tears a stack down. Best-effort and silent by design: SIGINT propagates to
-# the process group, so the pids are often already gone by the time we look.
-export def stack_down [--dir: string] {
+# Tears a stack down. Best-effort: SIGINT propagates to the process group, so
+# the pids are often already gone by the time we look.
+export def "stack down" [--dir: string] {
 	let t = ($dir | default (stack_dir) | path expand)
 	print "[stack] cleaning up…"
 	for name in [auth chunk media talebox nginx] {

@@ -16,47 +16,51 @@ Development is currently happening on [Arch Linux](https://wiki.archlinux.org/),
 
 ## Always bring scripts into scope `source scripts/source.nu` for each terminal.
 
+`slepau_commands` lists what that gets you, with a description of each;
+`slepau_commands nginx` filters, and `help <command>` has the parameters.
+
 The way this works requests reach Nginx, then get routed to either the static files (web apps), or the running rust services (backend).
 
 So for things to work, <b>Nginx</b> has to be running, there have to be some <b>web static files</b> built, and the <b>rust service</b> you're using has to be running.
 
 <b>The whole thing, in one command</b>
 
-- `run_dev` — renders the nginx config, starts `yarn watch`, and brings up
+- `dev run` — renders the nginx config, starts `yarn watch`, and brings up
   auth, chunk and media in the background, then nginx. The door is
   <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
   app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
   and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
-    - `run_dev auth chunk` for just those, `run_dev --node` for the one
+    - `dev run auth chunk` for just those, `dev run --node` for the one
       binary instead of per-service processes, `--port N` for another port.
-    - `dev_logs [name]` tails the logs, `dev_status` says what's up, and
-      `stop_dev` stops exactly what `run_dev` started.
+    - `dev logs [name]` tails the logs, `dev status` says what's up, and
+      `dev stop` stops exactly what `dev run` started (`--all` for every
+      lane, `--force` for SIGKILL).
 
 The pieces are still there for focused work on one of them:
 
 <b>Web Apps</b>
 
-- Build and watch for changes: `run_web watch`
+- Build and watch for changes: `dev web watch`
 
 <b>Nginx</b>
 
-- `run_nginx` — nginx alone, in the foreground, against a freshly rendered
-  config (`run_nginx --port 80 --sudo` for the real front door).
+- `dev nginx` — nginx alone, in the foreground, against a freshly rendered
+  config (`dev nginx --port 80 --sudo` for the real front door).
 
 <b>Rust Services</b>
 
-- `run_auth`
-- `run_chunk`
-- `run_media`
+- `dev service auth`
+- `dev service chunk`
+- `dev service media`
 
 All routing — every port, page and proxy — comes from `config/routes.toml`,
 rendered into a throwaway nginx prefix by `scripts/nginx.nu`
-(`render_nginx dev|server|device|stack`, `check_nginx_all` to validate them).
+(`nginx render dev|server|device|stack`, `nginx check` to validate them all).
 No nginx config is ever edited in place.
 
 <b>The node</b> (all of them, in one process)
 
-- `run_node` — the `talebox` binary: auth, chunk, media and vreji in one
+- `dev node` — the `talebox` binary: auth, chunk, media and vreji in one
   process, each still on its own port, plus the web dist on `:4000`.
 
 This is a *packaging* change, not an architecture one. The services are
@@ -69,7 +73,7 @@ names in `config/<svc>/dev.toml` therefore mean exactly what they always
 meant; `config/talebox/dev.toml` is the prefixed list. `talebox` refuses
 to boot if two carried services would write the same file.
 
-- `build_node` — the release artifact: **one file**, web dist baked in
+- `build node` — the release artifact: **one file**, web dist baked in
   (`--features embed-web`, so a dev build needs no `web/dist`). Add
   `--target <triple>` to cross-compile, `--features samn,zarci` for the
   two optional slepau.
@@ -79,7 +83,10 @@ to boot if two carried services would write the same file.
   `escrow …` — the exit hatch, mounted from `pool::cli`, so `pool …`
   and `talebox …` are one implementation.
 
-For more information, just read the scripts on `scripts` folder.
+Shipping one of these to a node is the release lane — `release publish`,
+`release deploy`, and `docs/talebox_release.md`.
+
+For more information, run `slepau_commands` or read the `scripts` folder.
 
 <b>The app</b> (Talebox on the desktop and the phone)
 
@@ -90,8 +97,8 @@ writes enter a journal first, always, and online is just a journal that
 drains instantly. The browser keeps talking straight to the node — it is
 the guest door, online-first, unchanged.
 
-- `run_app` — dev run on Linux desktop
-- `build_app` / `build_app_android`
+- `app run` — dev run on Linux desktop
+- `app build` / `app android`
 
 `app/` is its **own** cargo workspace (excluded from the root one), so no
 service's `cargo check` grows GTK/webkit system deps. It needs a toolchain
@@ -111,25 +118,21 @@ what's tested versus best-effort. Plan and scope: `docs/talebox_mvp.md`.
   serves resolved files itself (`sendfile()` + native ranges) instead of
   streaming them through a Rust task. The other half is the rendered
   `sites/media.internal`, whose aliases have to point at
-  `MEDIA_FOLDER`/`CACHE_FOLDER` — `run_dev`/`run_nginx` read those from
+  `MEDIA_FOLDER`/`CACHE_FOLDER` — `dev run`/`dev nginx` read those from
   `config/media/dev.toml` for you; for the other flavors pass
-  `render_nginx <flavor> --media-dir <path> --media-cache-dir <path>`.
+  `nginx render <flavor> --media-dir <path> --media-cache-dir <path>`.
   Without both halves every download is a 404, hence opt-in.
-- Run `curl --proto '=https' --tlsv1.2 -sSf https://talebox.dev/standalone.sh | sh` which will download, extract, and run the standalone project for the first time. That's it!
+- `dev setup` once on a fresh clone (keys and dirs), then `dev run`.
 
 ## For arm
 - On arch, install aur cross-compile toolchain `https://aur.archlinux.org/arm-none-linux-gnueabihf-toolchain-bin.git`
-- Set docker to aur target context, then:
-    - `build_server bin_armv7hf ["--target", "armv7-unknown-linux-gnueabihf", "-Zbuild-std"]`
-	- `organize_out bin_armv7hf`
-    - for each binrary name to deploy do: `deploy_docker <binary_name>`
-- The **one binary** takes the same triple and lands beside it, one file
-  per arch (which is what the release channel ships):
-    - `build_web` first — `embed-web` reads `web/dist` at compile time
-    - `build_node --target armv7-unknown-linux-gnueabihf`
+- The **one binary** takes the triple, one file per arch — which is what
+  the release channel ships:
+    - `build web` first — `embed-web` reads `web/dist` at compile time
+    - `build node --target armv7-unknown-linux-gnueabihf`
       → `out/bin_node_armv7-unknown-linux-gnueabihf/talebox`
-    - `container/talebox.dockerfile` is its image; the per-service
-      dockerfiles and `organize_out` are unchanged, so both lanes work.
+    - `container/talebox.dockerfile` is its image, and
+      `release publish --targets …` is how it reaches a node.
 ---
 # Folder overview
 
@@ -165,7 +168,8 @@ directory; nothing tracked here is written to at runtime.
 
 ## Scripts 🗒
 
-Nushell scripts to automate run/stop/deploy actions.
+Nushell scripts to automate the dev, test, build, app and release lanes.
+`slepau_commands` is the index.
 
 ## Tmp 🧪
 
@@ -173,11 +177,11 @@ Slepau temporary savefiles/cache when running locally for debugging/testing.
 
 ## Out 📦
 
-All production files generated after `build_all` is executed.
+Build artifacts: `build node` writes `out/bin_node[_<target>]/talebox` here.
 
 ## Container ⚓
 
-Dockerfiles.
+`container/talebox.dockerfile` — the one binary's image.
 
 ---
 

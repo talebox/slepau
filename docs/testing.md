@@ -18,8 +18,8 @@ config, auth cookies). No test frameworks beyond what's built in:
 
 ```sh
 # Rust — needs the dev env (REGEX_* are compile-time env! vars)
-nu -c 'source scripts/source.nu; test common'     # cargo test -p common
-nu -c 'source scripts/source.nu; test chunk'      # cargo test -p chunk
+nu -c 'source scripts/source.nu; test unit common'   # cargo test -p common
+nu -c 'source scripts/source.nu; test unit chunk'    # cargo test -p chunk
 
 # Web — from web/, zero setup (unit tests only, see below for e2e)
 yarn test                                          # node --test "common/**/*.test.js"
@@ -29,7 +29,7 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_
 
 # End-to-end: builds + spawns auth/chunk/nginx on test ports (all state
 # under .tmp/e2e), runs web/e2e/*.test.js, tears everything down
-nu -c 'source scripts/source.nu; test_e2e'            # add --release to test release builds
+nu -c 'source scripts/source.nu; test e2e'            # add --release to test release builds
 ```
 
 ## Layers & status
@@ -51,13 +51,13 @@ nu -c 'source scripts/source.nu; test_e2e'            # add --release to test re
 | Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media-planner.md` |
 | Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
 | Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
-| End-to-end (stack) | `scripts/e2e.nu` on top of `scripts/stack.nu`: temp ports/keys/savefiles + real nginx (`render_nginx stack`, the shipped front-door layout) + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
+| End-to-end (stack) | `test e2e` (`scripts/test.nu`) on top of `scripts/stack.nu`: temp ports/keys/savefiles + real nginx (`nginx render stack`, the shipped front-door layout) + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
 | End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy, op replay | `web/e2e/core.test.js` | ✅ 4 tests |
 | Public read tier (chunk) | `share: public` reads **by id and only by id** — no listing, no search, no writes, over HTTP (`/page/{id}`, `/chunks/{id}`) *and* over a logged-out socket, which must answer exactly what HTTP does | `chunk/src/db/tests.rs`, `chunk/src/ends.rs`, `chunk/src/socket.rs` tests | ✅ |
 | Public tier (media) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `media/src/db/def.rs`, `media/src/ends.rs` tests | ✅ |
 | Safety screen | State/headline/reasons off real vreji records — seal age, scrub, GC, the one-household amber, the disk row when the pool folder isn't there yet — and the `status:read` gate (capless refused, status account and admin served) | `vreji/src/safety.rs` tests | ✅ 11 tests |
 | End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
-| One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/{one_binary,config_audit,cli}.rs`, and `test_e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
+| One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
 
 ## Conventions
@@ -98,15 +98,15 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 
 ### E2E (`web/e2e/`)
 
-- Driven by `test_e2e` (`scripts/e2e.nu`), which brings the stack up through
-  `scripts/stack.nu` — the same harness `run_stack` uses: builds
+- Driven by `test e2e` (`scripts/test.nu`), which brings the stack up through
+  `scripts/stack.nu` — the same harness `app stack` uses: builds
   auth/chunk/media/gen_key, wipes `.tmp/e2e`, generates throwaway PASETO keys,
   spawns the services on ports 4121/4122/4123 (the `stack` lane, `+120` off
   `config/routes.toml`) with temp DB paths, starts nginx on 8123, waits for
   health, runs `node --test web/e2e/*.test.js`, and always tears down.
   Leftovers from an interrupted run are swept by port (`fuser -k`) on the next
   run.
-- The nginx config is `render_nginx stack` (`scripts/nginx.nu`) written fresh
+- The nginx config is `nginx render stack` (`scripts/nginx.nu`) written fresh
   into `.tmp/e2e` — the **same front-door layout** the app and the guest door
   get, so the suite exercises the routing we ship instead of a hand-written
   minimal conf. Hence the api lives under its service prefix:
@@ -126,8 +126,8 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
   the stack far harder than a family does, and a bucket firing mid-drain
   tests the limiter instead of the protocol. `common::utils::rate_limit`
   applies the factor; production defaults to 1.
-- Test **files run one at a time, in a fixed order** (two `node --test`
-  invocations in `e2e.nu`), because there is one stack, one rate limiter,
+- Test **files run one at a time, in a fixed order** (one `node --test`
+  invocation per file in `test.nu`), because there is one stack, one rate limiter,
   and the *first* register bootstraps the super admin. `node --test <glob>`
   sorts files and runs them concurrently, which silently reorders that
   bootstrap — the failure looks like an unrelated `AuthError`.
@@ -143,7 +143,7 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 
 ### E2E: the client core (`web/e2e/core.test.js`)
 
-Drives `client_headless` (built by `e2e.nu`, path in `E2E_CORE_BIN`) — the
+Drives `client_headless` (built by `test e2e`, path in `E2E_CORE_BIN`) — the
 client core with no webview attached. JSON lines in on stdin, JSON lines
 out on stdout, logs on stderr:
 
@@ -193,7 +193,7 @@ out on stdout, logs on stderr:
   nginx + services with a headless client instead.
 - `cargo test` runs the debug profile; serde paths that differ in release
   are only covered by also running `cargo test --release` or
-  `test_e2e --release`.
+  `test e2e --release`.
 - The chunk markdown substitution is pinned on the Rust side only; its JS
   mirror (`web/common/utils/formatting.js`) is kept in step by hand. A shared
   fixture would be the `diffs.json` treatment, and hasn't been worth it yet.
@@ -202,12 +202,12 @@ out on stdout, logs on stderr:
   were verified by hand against a real nginx; they aren't in an automated
   suite.
 - **media is in the e2e harness but has no e2e suite of its own.**
-  `e2e.nu` starts it (port 4123, nginx `/media/`) because acceptance item 8
+  `stack up` starts it (port 4123, nginx `/media/`) because acceptance item 8
   needs a real `by_hash` on the other end of a real POST — so what is
   covered is the *upload drain*, from `media_offline.test.js`, and nothing
   else media serves. samn and zarci aren't started at all.
 - The one-binary lane runs the *same* e2e suite, not a different one
-  (`test_e2e --one-binary`): it proves the packaging, not new behavior.
+  (`test e2e --one-binary`): it proves the packaging, not new behavior.
   What only `tests/release.rs` covers is the release lane and the
   self-update, and it drives the bin directly rather than through nginx.
 - A self-update's `release_update` record is written with

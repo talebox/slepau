@@ -772,7 +772,7 @@ it runs, and what the frontend does with facts it has had all along.
   - **Two internal locations**, `original/` and `cache/` (`sites/media.internal`,
     rendered by `scripts/nginx.nu` from `config/routes.toml` with the aliases
     already pointed at the right folders — in dev at `config/media/dev.toml`'s
-    `MEDIA_FOLDER`/`CACHE_FOLDER`, elsewhere at `render_nginx <flavor>
+    `MEDIA_FOLDER`/`CACHE_FOLDER`, elsewhere at `nginx render <flavor>
     --media-dir <path> --media-cache-dir <path>`): originals and artifacts are
     two folders, and putting them on two volumes is the supported storage
     tiering, so one alias could never cover both.

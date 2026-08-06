@@ -1,11 +1,8 @@
-# The node, as one image.
+# The node, as one image — the only dockerfile left.
 #
-# The per-service dockerfiles (x86/armv7hf/slepau) are still what
-# `organize_out` writes, one per binary — the dev and per-service
-# deployment lane doesn't change. This is the M3 packaging: one binary
-# carrying auth, chunk, media and vreji, with the web dist baked in
-# (`build_node`, feature `embed-web`), so the image is a base plus one
-# file.
+# One binary carrying auth, chunk, media and vreji, with the web dist
+# baked in (`build node`, feature `embed-web`), so the image is a base
+# plus one file.
 #
 # Ports are the ones nginx already proxies to, and they come from the one
 # routing table (config/routes.toml, `route_ports`) — this comment is a

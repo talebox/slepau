@@ -9,8 +9,8 @@ URL="http://localhost:4003"
 
 # Hand resolved files to nginx's sendfile() instead of streaming them from here.
 # Requires nginx's rendered `sites/media.internal` with its aliases pointed at
-# MEDIA_FOLDER/CACHE_FOLDER — `run_dev`/`run_nginx` read the two folders from
-# this file, and other flavors take `render_nginx <flavor> --media-dir …
+# MEDIA_FOLDER/CACHE_FOLDER — `dev run`/`dev nginx` read the two folders from
+# this file, and other flavors take `nginx render <flavor> --media-dir …
 # --media-cache-dir …`. Without it every download is a 404, which is why it's
 # opt-in on both sides. See docs/media_planner.md.
 #MEDIA_XACCEL="/_media/"

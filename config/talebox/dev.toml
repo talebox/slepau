@@ -1,4 +1,4 @@
-# The one binary — `run_node`, and the release artifact.
+# The one binary — `dev node`, and the release artifact.
 #
 # One process, one env: five services cannot share one DB_PATH, so every
 # name that differs per service carries the service's own prefix.
@@ -56,5 +56,5 @@ DB_PATH_LOG=".tmp/node/vreji_db"
 
 # The embedded dist, on the one port in the 400x block no slepau uses.
 # A debug build has nothing baked in, so it reads web/dist off disk;
-# `build_node` bakes it in and this keeps working unchanged.
+# `build node` bakes it in and this keeps working unchanged.
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"

@@ -1,13 +1,13 @@
 
-use nginx.nu *
-use build.nu *
-use deploy.nu *
-use docker.nu *
-use start.nu *
-use dev.nu *
-use stack.nu [stack_up, stack_down, stack_dir, stack_ports]
-use e2e.nu *
-use app.nu *
-use status.nu *
-use stop.nu [stop_graceful,stop_force]
+# `source scripts/source.nu` in any shell that wants the repo's commands.
+# `slepau_commands` lists what that gets you.
+
 use env.nu *
+use nginx.nu *
+use dev.nu *
+use stack.nu *
+use build.nu *
+use test.nu *
+use app.nu *
+use release.nu *
+use help.nu *

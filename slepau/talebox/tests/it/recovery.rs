@@ -68,7 +68,7 @@ fn with_a_note(test: &str) -> (Node, String, String) {
 /// than on a word count: the surrounding prose is full of six-word lines, and
 /// a scrape that matches one of those tests nothing.
 fn passphrase_of(out: &str) -> String {
-	const HEADING: &str = "Your recovery passphrase";
+	const HEADING: &str = "Passphrase:";
 	let after = out
 		.split_once(HEADING)
 		.unwrap_or_else(|| panic!("the ceremony never printed a passphrase:\n{out}"))

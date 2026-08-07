@@ -93,11 +93,11 @@ fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 		"no escrow — the ceremony was refused"
 	);
 
-	// 5. The stdout reported what it did, and where the browser goes
-	assert!(stdout.contains("PASETO keys: generated"), "{stdout}");
-	assert!(stdout.contains("Pool keys: generated"), "{stdout}");
+	// 5. The stdout reported where the browser goes. The key/pool minting
+	// itself is silent on purpose — the filesystem checks above are the real
+	// assertion, and the ports and paths are noise a human skims past.
 	assert!(stdout.contains("Front door:"), "{stdout}");
-	assert!(stdout.contains("no nginx needed"), "{stdout}");
+	assert!(stdout.contains("For public access"), "{stdout}");
 }
 
 /// A second run finds the keys and the pool, so it skips straight to the
@@ -135,14 +135,13 @@ fn a_second_run_finds_what_the_first_made() {
 		.unwrap();
 
 	assert!(!out.status.success(), "still refuses without a TTY");
+	// The gate is silent on a second run: keys are found, so nothing is
+	// printed. The filesystem check below is the real assertion — the
+	// signing key must not be regenerated.
 	let stdout = String::from_utf8_lossy(&out.stdout);
 	assert!(
-		stdout.contains("PASETO keys: found"),
-		"second run finds the keys: {stdout}"
-	);
-	assert!(
-		stdout.contains("Pool keys: found"),
-		"second run finds the pool keys: {stdout}"
+		!stdout.contains("Recovery ceremony"),
+		"gate ran on a setup box: {stdout}"
 	);
 
 	let secret_after = fs::read(&dir.join("secret.k")).unwrap();

@@ -83,10 +83,6 @@ pub fn run() -> PoolResult<()> {
 	let data_dir = data_dir();
 	std::fs::create_dir_all(&data_dir).ok();
 
-	println!();
-	println!("┌─ Talebox first boot ──────────────────────────────────────");
-	println!("│ Data dir: {}", data_dir.display());
-
 	// A box that started a join on a previous run but hasn't received the doc
 	// yet (the admin hadn't approved, or the box rebooted before the doc
 	// landed). Resume polling rather than re-asking the question.
@@ -94,11 +90,12 @@ pub fn run() -> PoolResult<()> {
 		default_config(&data_dir);
 		ensure_paseto_keys()?;
 		let pool = ensure_pool()?;
-		println!("│ Resuming a join started on a previous run.");
+		println!();
+		println!("Resuming your join.");
 		resume_join(&data_dir, &pool)?;
 		announce_front_door();
-		println!("└─────────────────────────────────────────────────────────");
 		println!();
+		println!("You're live, have fun!");
 		return Ok(());
 	}
 
@@ -111,19 +108,22 @@ pub fn run() -> PoolResult<()> {
 		// that needs no input beyond the ceremony).
 		BootPath::NewHousehold
 	} else if is_fresh_box(&data_dir) {
-		println!("│");
-		println!("│ Is this a new household, or are you joining an existing one?");
-		println!("│   1) New household (mint fresh keys + a recovery kit)");
-		println!("│   2) Join an existing household (you have an invite link)");
-		println!("│   3) Restore from a recovery kit (the household was lost)");
-		print!("│ Type 1, 2, or 3: ");
+		println!();
+		println!("Welcome to Talebox!");
+		println!();
+		println!("Lets setup your tale :)");
+		println!();
+		println!("1) New household (mint fresh keys + a recovery kit)");
+		println!("2) Join an existing household (you have an invite link)");
+		println!("3) Restore from a recovery kit (the household was lost)");
+		print!("Type 1, 2, or 3: ");
 		io::stdout().flush().ok();
 		let line = io::stdin().lock().lines().next();
 		match line {
 			Some(Ok(s)) if s.trim() == "2" => BootPath::JoinExisting,
 			Some(Ok(s)) if s.trim() == "3" => BootPath::RestoreFromKit,
 			_ => {
-				println!("│ New household it is.");
+				println!("New household it is.");
 				BootPath::NewHousehold
 			},
 		}
@@ -132,18 +132,17 @@ pub fn run() -> PoolResult<()> {
 	};
 
 	if matches!(path, BootPath::RestoreFromKit) {
-		println!("│");
-		println!("│ Restore an existing household with the exit hatch:");
+		println!();
+		println!("Restore an existing household:");
 		println!(
-			"│   1. talebox escrow open --kit <family.tale> --out {}",
+			"  1. talebox escrow open --kit <family.tale> --out {}",
 			data_dir.display()
 		);
-		println!("│      (opens the kit's keyring with the recovery passphrase)");
-		println!("│   2. talebox import --kit <family.tale>");
-		println!("│      (restores the pool's heads onto this box)");
-		println!("│   3. Re-run talebox to boot.");
-		println!("│ See docs/talebox_recovery.md for the full ceremony.");
-		println!("└────────────────────────────────────────────────────");
+		println!("     (opens the kit's keyring with the recovery passphrase)");
+		println!("  2. talebox import --kit <family.tale>");
+		println!("     (brings your data back onto this box)");
+		println!("  3. Re-run talebox to boot.");
+		println!("See docs/talebox_recovery.md for the full ceremony.");
 		return Err(PoolError::Refused(
 			"Restore ceremony — open the kit, then re-run.".into(),
 		));
@@ -154,19 +153,26 @@ pub fn run() -> PoolResult<()> {
 	let pool = ensure_pool()?;
 
 	match path {
+		BootPath::AlreadySetup => {
+			// Everything's in place. Say nothing — serve's banner is the
+			// signal that the box is up.
+			ensure_doc(&pool)?;
+			ensure_escrow(&pool)?;
+			Ok(())
+		},
 		BootPath::JoinExisting => {
 			join_ceremony(&data_dir, &pool)?;
 			announce_front_door();
-			println!("└─────────────────────────────────────────────────────");
 			println!();
+			println!("You're live, have fun!");
 			Ok(())
 		},
-		BootPath::NewHousehold | BootPath::AlreadySetup => {
+		BootPath::NewHousehold => {
 			ensure_doc(&pool)?;
 			announce_front_door();
 			ensure_escrow(&pool)?;
-			println!("└─────────────────────────────────────────────────────");
 			println!();
+			println!("You're live, have fun!");
 			Ok(())
 		},
 		// Unreachable: it returned early above. The arm exists so the match is
@@ -197,12 +203,11 @@ enum BootPath {
 /// for a joiner) and [`ensure_escrow`] (a joining box isn't the root; the
 /// family's escrow object #0 replicates via the pool once enrolled).
 fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
-	println!("│");
-	println!("│ ── Join ceremony ─────────────────────────────────────");
-	println!("│ Paste the invite link from the root box's admin screen.");
-	println!("│   (the JSON blob: {{\"addr\":\"http://...\",\"root\":\"...\",");
-	println!("│    \"id\":\"...\",\"secret\":\"...\",\"tier\":\"...\"}})");
-	print!("│ Invite: ");
+	println!();
+	println!("Paste the invite link from the root box:");
+	println!("  (the JSON blob: {{\"addr\":\"http://...\",\"root\":\"...\",");
+	println!("   \"id\":\"...\",\"secret\":\"...\",\"tier\":\"...\"}})");
+	print!("Invite: ");
 	io::stdout().flush().ok();
 
 	let line = io::stdin().lock().lines().next();
@@ -219,7 +224,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	let root = join::decode_root(&invite.root)?;
 	join::pin_root(&root)?;
 	println!(
-		"│ Root key: pinned ({})",
+		"Root key saved: {}",
 		&invite.root.get(..8).unwrap_or(&invite.root)
 	);
 
@@ -232,10 +237,9 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	}
 	.write(data_dir)?;
 
-	println!("│ Posting join to {} …", invite.addr);
+	println!("Sending your join to {} …", invite.addr);
 	join::post_join(&invite, pool)?;
-	println!("│ Booked. An admin on the root box needs to approve this node.");
-	println!("│   (the approval screen is under Federation in auth's admin)");
+	println!("Booked. An admin needs to approve you.");
 
 	// The admin's click signs epoch+1; the doc appears on GET /fed/doc the
 	// moment after.
@@ -246,7 +250,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	let pending = Pending::read(data_dir)?;
 	let root = join::decode_root(&pending.root)?;
-	println!("│ Polling {} for the placement doc …", pending.addr);
+	println!("Waiting for the placement doc from {} …", pending.addr);
 	wait_at_the_door(&pending.addr, &root, &pending.id, pool, data_dir)
 }
 
@@ -270,33 +274,29 @@ fn wait_at_the_door(
 	};
 	match join::wait_for_doc(addr, root, join_id, pool, data_dir, &mut dot)? {
 		Waited::Enrolled(v) => {
-			println!("│");
-			println!("│ Placement doc: received (epoch {}).", v.epoch);
+			println!();
+			println!("Placement doc: received (epoch {}).", v.epoch);
 			println!(
-				"│   This box is '{}', tier {}, household '{}'.",
+				"  This box is '{}', tier {}, household '{}'.",
 				v.name, v.tier, v.household
 			);
-			println!("│   The family's root key is pinned; the doc is verified.");
 			Ok(())
 		},
 		Waited::Declined => {
-			println!("│");
-			println!("│ The admin on the root box declined this join.");
-			println!("│   The booking is no longer waiting, and no placement doc");
-			println!("│   enrols this box. Nothing to wait for.");
-			println!("│ Ask them for a fresh invite link and re-run.");
+			println!();
+			println!("The admin declined your join.");
+			println!("Ask them for a fresh invite link and re-run.");
 			Err(PoolError::Refused(format!(
 				"Join {join_id} was declined — ask for a fresh invite link."
 			)))
 		},
 		Waited::TimedOut(waited) => {
-			println!("│");
+			println!();
 			println!(
-				"│ The admin hasn't approved this node yet (waited {}s).",
+				"The admin hasn't approved you yet (waited {}s).",
 				waited.as_secs()
 			);
-			println!("│ Re-run talebox once they have — this box will resume polling.");
-			println!("│ (join.pending is on disk; nothing is lost.)");
+			println!("Re-run talebox once they have — it'll pick up where it left off.");
 			Err(PoolError::Refused(
 				"Join approval not received — re-run after the admin approves.".into(),
 			))
@@ -405,29 +405,13 @@ fn default_config(data: &Path) {
 	if std::env::var_os("K_PRIVATE").is_none() {
 		std::env::set_var("K_PRIVATE", data.join("private.k").display().to_string());
 	}
-
-	println!("│ Ports: auth :4001  chunk :4002  media :4003  vreji :4004  web :4000");
 }
 
 /// Mints the PASETO signing/verification keys if they're missing. The
 /// pool's own keys (`K_FAMILY`/`K_NODE`) are minted by `Pool::open_at`.
 fn ensure_paseto_keys() -> PoolResult<()> {
 	match auth::keys::generate(false) {
-		Ok(auth::keys::GeneratedKeys::AlreadyThere) => {
-			println!("│ PASETO keys: found");
-			Ok(())
-		},
-		Ok(auth::keys::GeneratedKeys::Minted {
-			secret,
-			public,
-			private,
-		}) => {
-			println!("│ PASETO keys: generated");
-			println!("│   {secret}");
-			println!("│   {public}");
-			println!("│   {private}");
-			Ok(())
-		},
+		Ok(_) => Ok(()),
 		Err(e) => Err(PoolError::Io(format!("PASETO key generation: {e}"))),
 	}
 }
@@ -440,18 +424,7 @@ fn ensure_pool() -> PoolResult<Pool> {
 	let node = env_or("K_NODE", K_NODE.as_str());
 	let family_path = Path::new(&family);
 	let node_path = Path::new(&node);
-	// Check before opening: open_at mints them, so after it they always exist
-	let fam_existed = family_path.is_file();
-	let node_existed = node_path.is_file();
 	let pool = Pool::open_at(&root, family_path, node_path)?;
-	if fam_existed && node_existed {
-		println!("│ Pool keys: found");
-	} else {
-		println!("│ Pool keys: generated");
-		println!("│   {}", family_path.display());
-		println!("│   {}", node_path.display());
-	}
-	println!("│ Pool: {root}");
 	Ok(pool)
 }
 
@@ -472,29 +445,15 @@ fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 	let secret = PathBuf::from(env_or("K_ROOT", K_ROOT.as_str()));
 	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
 	match crate::doc::bootstrap(pool, &POOL_HOUSEHOLD, &secret, &public)? {
-		Bootstrapped::Already { node, epoch } => {
-			println!("│ Placement doc: found (epoch {epoch}{})", match node {
-				Some(name) => format!(", this box is '{name}'"),
-				None => ", this box isn't in it".into(),
-			});
+		Bootstrapped::Already { .. } => {
+			// Found. Say nothing — a box that's already set up doesn't need
+			// its own state narrated back to it.
 		},
 		Bootstrapped::Written(doc) => {
-			if doc.minted {
-				println!("│ Family root key: generated");
-				println!("│   {}", doc.root_secret.display());
-				println!("│   {}", doc.root_public.display());
-			} else {
-				println!("│ Family root key: found");
-			}
-			println!("│ Placement doc: signed, epoch {}", doc.epoch);
 			println!(
-				"│   This box is '{}', household '{}'.",
-				doc.node, doc.household
+				"Placement doc: signed, epoch {} — this box is '{}', household '{}'",
+				doc.epoch, doc.node, doc.household
 			);
-			println!("│   That name is the first quint of every id it mints.");
-			for line in doc.body.lines() {
-				println!("│     {line}");
-			}
 		},
 	}
 	Ok(())
@@ -509,8 +468,8 @@ fn announce_front_door() {
 	let socket =
 		std::env::var("TALEBOX_WEB_SOCKET").unwrap_or_else(|_| "0.0.0.0:4000".into());
 	let port = socket.rsplit(':').next().unwrap_or("4000");
-	println!("│ Front door: http://<this-box>:{port}  (TALEBOX_WEB_SOCKET={socket})");
-	println!("│   the binary routes everything itself — no nginx needed");
+	println!("Front door: http://<this-box>:{port}");
+	println!("For public access use nginx with config at out/nginx");
 }
 
 /// The recovery ceremony, if it hasn't been done yet.
@@ -522,7 +481,7 @@ fn announce_front_door() {
 /// path is a footgun.
 fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	if pool.escrow_get()?.is_some() {
-		println!("│ Recovery kit: found (escrow object #0 present)");
+		// Already sealed. Say nothing.
 		return Ok(());
 	}
 
@@ -539,14 +498,12 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 		));
 	}
 
-	println!("│");
-	println!("│ ── Recovery ceremony ──────────────────────────────────────");
-	println!("│ This box's keys are about to be sealed into a recovery kit.");
-	println!("│ A passphrase will be generated — not invented by you — and");
-	println!("│ printed once. It is the only way to recover this box if the");
-	println!("│ hardware is lost. Write it on paper, twice, and keep the");
-	println!("│ paper somewhere safe. There is no other copy.");
-	println!("│");
+	println!();
+	println!("Recovery ceremony — sealing your keys into a kit.");
+	println!("A passphrase will be generated and printed once. ");
+	println!("It is the only way to recover your tale if the hardware is lost.");
+	println!();
+	println!("Write it on paper, TWICE.");
 
 	let secrets = collect_secrets()?;
 	if secrets.is_empty() {
@@ -556,29 +513,14 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 				.into(),
 		));
 	}
-	eprintln!("  Deriving the passphrase key (about a second)…");
 	let (escrow, passphrase) = escrow_seal_with(&secrets, &Kdf::sealing(), DICEWARE_WORDS)?;
-	let head = pool.escrow_put(&escrow)?;
+	let _ = pool.escrow_put(&escrow)?;
 
-	println!("│");
-	println!("│   Your recovery passphrase (printed once, stored nowhere):");
-	println!("│");
-	println!("│     {passphrase}");
-	println!("│");
-	println!(
-		"│   {:.0} bits. Write it down. Twice. On paper.",
-		passphrase.entropy_bits()
-	);
-	println!(
-		"│   Escrow sealed as {} seq {}.",
-		head.head.dataset, head.head.seq
-	);
-	println!("│");
-
-	// The one mandatory question. A blank line or anything but "yes" stops
-	// the boot — the box is not usable without a recovery path the human
-	// has acknowledged.
-	print!("│ Have you written the passphrase down? Type 'yes' to continue: ");
+	println!();
+	println!("Passphrase:");
+	println!("  {passphrase}");
+	println!();
+	print!("Type 'yes' to continue: ");
 	io::stdout().flush().ok();
 	let line = io::stdin().lock().lines().next();
 	let confirmed = matches!(
@@ -587,16 +529,15 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	);
 
 	if !confirmed {
-		eprintln!("│");
-		eprintln!("│ Recovery not confirmed. The escrow object is sealed in the");
-		eprintln!("│ pool, but the passphrase above is now gone — re-run with");
-		eprintln!("│ `talebox escrow seal --force` to mint a new one, or restore");
-		eprintln!("│ from an existing kit with `talebox escrow open`.");
+		eprintln!();
+		eprintln!("Recovery not confirmed. Re-run with `talebox escrow seal --force`");
+		eprintln!("to mint a new passphrase, or restore from an existing kit with");
+		eprintln!("`talebox escrow open`.");
 		return Err(PoolError::Refused(
 			"Recovery ceremony not confirmed — boot stopped.".into(),
 		));
 	}
-	println!("│ Recovery kit: sealed. Keep the paper safe.");
+	println!("Recovery kit: sealed.");
 	Ok(())
 }
 

@@ -1,7 +1,7 @@
 .parcel-cache
 dist
-dist_app
-.app_build
+dist_watch
+.prod_build
 node_modules
 src/icons
 *.log

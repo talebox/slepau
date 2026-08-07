@@ -90,9 +90,9 @@ own: `app android --debug` produces a sideloadable APK.
 ```nu
 source scripts/source.nu
 
-app_web              # yarn build in web/ (the same --public-url /web bundles)
+build web            # the canonical prod bundles, into web/dist
 app_dist             # assemble app/dist (shell + bundles, at the right URLs)
-app run              # app_web + app_dist + cargo tauri dev, on the front door
+app run              # build web + app_dist + cargo tauri dev, on the front door
 app run --node http://localhost:8000 --data .tmp/app
 app run --dev-server # the CLI's :1430 server instead (no node paths)
 app run --bundled    # build a real binary and run *that* (asset protocol)

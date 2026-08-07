@@ -51,7 +51,7 @@
   "targets": {
     "login": {
       "source": "apps/login/index.html",
-      "distDir": "./dist/login",
+      "distDir": "./dist_watch/login",
       "publicUrl": "/web/login"
     },
     "auth": {
@@ -59,7 +59,7 @@
         "apps/auth/index.html",
         "apps/auth/home.html"
       ],
-      "distDir": "./dist/auth",
+      "distDir": "./dist_watch/auth",
       "publicUrl": "/web/auth"
     },
     "chunk": {
@@ -69,35 +69,35 @@
         "apps/chunk/page.html",
         "apps/chunk/preview.html"
       ],
-      "distDir": "./dist/chunk",
+      "distDir": "./dist_watch/chunk",
       "publicUrl": "/web/chunk"
     },
     "talebox": {
       "source": [
         "apps/talebox/home.html"
       ],
-      "distDir": "./dist/talebox",
+      "distDir": "./dist_watch/talebox",
       "publicUrl": "/"
     },
     "emojis": {
       "source": [
         "apps/emojis/index.html"
       ],
-      "distDir": "./dist/emojis",
+      "distDir": "./dist_watch/emojis",
       "publicUrl": "/web/emojis"
     },
     "vreji": {
       "source": [
         "apps/vreji/index.html"
       ],
-      "distDir": "./dist/vreji",
+      "distDir": "./dist_watch/vreji",
       "publicUrl": "/web/vreji"
     },
     "samn": {
       "source": [
         "apps/samn/index.html"
       ],
-      "distDir": "./dist/samn",
+      "distDir": "./dist_watch/samn",
       "publicUrl": "/web/samn"
     },
     "media": {
@@ -105,14 +105,14 @@
         "apps/media/home.html",
         "apps/media/index.html"
       ],
-      "distDir": "./dist/media",
+      "distDir": "./dist_watch/media",
       "publicUrl": "/web/media"
     },
     "zarci": {
       "source": [
         "apps/zarci/index.html"
       ],
-      "distDir": "./dist/zarci",
+      "distDir": "./dist_watch/zarci",
       "publicUrl": "/web/zarci"
     }
   },

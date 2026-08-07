@@ -12,59 +12,12 @@
 
 use env.nu *
 use stack.nu *
+use build.nu *
 
 # The dev stack behind nginx (front-door layout: /chunk/stream, /auth/login)
 const DEV_NODE = "http://localhost:8000"
 
-# Production Parcel build for the Tauri binary. Separate from `yarn watch`'s HMR
-# output (which uses `getBundleURL` — broken under `tauri://`): writes to
-# `web/dist_app` with no cache, via a temp project dir with retargeted `distDir`.
-# Skipped when `web/dist_app` is already newer than every source — a no-op
-# rebuild still costs ~5s and cascades into `app_dist` + a cargo rebuild.
-export def app_web [] {
-	load_env_dev
-	if ("web/dist_app" | path exists) {
-		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
-			| where ($in | path type) == file
-			| each { ls -l $in | get modified | first }
-			| sort
-			| last)
-		let dist_built = (ls -af web/dist_app | get modified | sort | last)
-		if ($dist_built | into datetime) >= ($newest_src | into datetime) {
-			print "web/dist_app is up to date."
-			return
-		}
-	}
-	rm -rf web/dist_app web/.app_build
-	mkdir web/.app_build
 
-	# Symlink source, deps, and config into the temp project.
-	for f in [apps common deps node_modules .parcelrc .terserrc] {
-		if ($"web/($f)" | path exists) {
-			^ln -s $"../($f)" $"web/.app_build/($f)"
-		}
-	}
-
-	# Generated package.json: distDir → ../dist_app/<target> (--dist-dir can't
-	# override per-target distDir, so this is the only way).
-	let pkg = (open web/package.json)
-	mut targets = {}
-	for key in ($pkg.targets | columns) {
-		$targets = ($targets | upsert $key ($pkg.targets | get $key | update distDir $"../dist_app/($key)"))
-	}
-	$pkg | upsert targets $targets | to json | save -f web/.app_build/package.json
-
-	cd web/.app_build
-	try {
-		^../node_modules/.bin/parcel build --public-url /web --no-source-maps --no-cache
-	} catch {|err|
-		cd ../..
-		rm -rf web/.app_build
-		error make {msg: $"Parcel build failed: ($err)"}
-	}
-	cd ../..
-	rm -rf web/.app_build
-}
 
 # `cp` with a content check: only writes when the destination is missing or
 # differs. Returns true when it copied. Mirrors `build.rs`'s `copy_shell` — a
@@ -98,19 +51,17 @@ def mirror_if_changed [src: string, dst: string] {
 # so this has to run before cargo does — but only changed files are written,
 # so an unchanged bundle doesn't trigger a rebuild.
 export def app_dist [] {
-	if not ("web/dist_app" | path exists) {
-		error make {msg: "web/dist_app is missing — run `app_web` (or `app build`) first"}
-	}
+	build web
 	mkdir app/dist app/dist/web app/dist/chunk/app app/dist/login
 
 	# /web/<app>/… — every hashed asset, exactly as built
-	let n = (mirror_if_changed web/dist_app app/dist/web)
+	let n = (mirror_if_changed web/dist app/dist/web)
 
 	# The pages, at the paths their routers expect
 	mut n = $n
-	$n = $n + (if (copy_if_changed web/dist_app/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
-	$n = $n + (if (copy_if_changed web/dist_app/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
-	$n = $n + (if (copy_if_changed web/dist_app/login/index.html app/dist/login/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })
 
 	if $n > 0 {
 		print $"app/dist assembled ($n) files changed."
@@ -138,7 +89,6 @@ export def "app run" [
 	--dev-server  # the CLI's static server on :1430 instead of the front door
 ] {
 	load_env_dev
-	app_web
 	app_dist
 
 	$env.TALEBOX_NODE = $node
@@ -206,7 +156,6 @@ export def "app stack" [
 # Release bundle for this desktop (deb + AppImage, per tauri.conf.json).
 export def "app build" [] {
 	load_env_dev
-	app_web
 	app_dist
 
 	cd app/src-tauri
@@ -298,7 +247,6 @@ export def "app keystore" [--alias: string = "talebox", --years: int = 30] {
 # header; `--signed` refuses to build without the family's keystore.
 export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 	load_env_dev
-	app_web
 	app_dist
 
 	for v in ["ANDROID_HOME", "NDK_HOME"] {

@@ -8,6 +8,7 @@
 
 use env.nu *
 use nginx.nu *
+use build.nu *
 
 # Where a stack lives unless told otherwise.
 export def stack_dir []: nothing -> string { $env.PWD | path join ".tmp/app_stack" }
@@ -121,6 +122,10 @@ export def "stack up" [
 	--extra-bins: list<string> = [] # also build these (e2e wants client_headless)
 ]: nothing -> record {
 	load_env_dev
+
+	# The stack's nginx serves `web/dist`; ensure it's fresh (skip-if-newer
+	# no-ops when nothing changed).
+	build web
 
 	let root = $env.PWD
 	let t = ($dir | default (stack_dir) | path expand)

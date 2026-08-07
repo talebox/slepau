@@ -11,9 +11,30 @@
 use env.nu *
 use nginx.nu *
 use stack.nu [spawn_service, pid_alive, pid_of]
+use build.nu *
 
 # Where the dev lane keeps its pids and logs.
 export def dev_run_dir []: nothing -> string { $env.PWD | path join ".tmp/run" }
+
+# Kills any running `yarn watch` / `parcel watch`, whether we started it
+# (pidfile in the dev lane) or not (stray from a killed terminal, another
+# lane). A stale parcel cache silently drops entry files after config changes,
+# so callers follow this with `rm -rf .parcel-cache dist_watch`.
+def kill_stray_watch [] {
+	let run = (dev_run_dir)
+	let pidfile = $"($run)/web.pid"
+	if (pid_alive $pidfile) {
+		let pid = (pid_of $pidfile)
+		do -i { ^kill -TERM $"-($pid)" out+err> /dev/null }
+		do -i { ^kill -TERM $pid out+err> /dev/null }
+		sleep 200ms
+	}
+	# Catch strays the pidfile doesn't cover (killed terminal, other lane).
+	do -i { ^pkill -TERM -f 'parcel watch' out+err> /dev/null }
+	do -i { ^pkill -TERM -f 'yarn watch' out+err> /dev/null }
+	sleep 200ms
+	rm -f $pidfile
+}
 
 # The services `dev run` starts when you don't name any.
 const DEFAULT_SERVICES = [auth chunk media]
@@ -70,17 +91,26 @@ export def "dev run" [
 	let listen = ($port | default $ports.nginx)
 	print $"[dev] nginx config rendered to ($conf_dir)"
 
-	# `parcel watch` does its own initial build; a prior `yarn build` only leaves
-	# a stale mix (build and watch emit different bundles).
+	# `parcel watch` does its own initial build into `web/dist_watch` (the
+	# dev HMR lane); `web/dist` is the canonical prod build, kept separate.
 	if not $no_web {
-		if (pid_alive $"($run)/web.pid") {
-			print "[dev] web watch already running"
-		} else {
-			# `setsid` groups yarn + parcel watch so `dev stop` kills both;
-			# without it, parcel survives as an orphan that keeps rebuilding.
-			^sh -c $"cd '($root)/web' && setsid sh -c 'yarn watch' > '($run)/web.log' 2>&1 & echo $! > '($run)/web.pid'"
-			print "[dev] web watch started"
-		}
+		kill_stray_watch
+		rm -rf $"($root)/web/.parcel-cache" $"($root)/web/dist_watch"
+		# `setsid` puts yarn + parcel in their own process group so `dev stop`
+		# can kill both with one `kill -$pgid`. The pidfile must hold that
+		# group's leader — yarn, the session head — not the wrapper sh, which
+		# `setsid` forks away from and then exits (leaving the pidfile stale
+		# and `dev stop` nothing to kill). So the setsid'd shell writes its
+		# own `$$` (which `exec yarn` keeps as both PID and PGID), and `dev
+		# stop`'s `kill -$pid` reaches the whole group, parcel included.
+		^sh -c $"cd '($root)/web' && setsid sh -c 'echo \$\$ > ($run)/web.pid; exec yarn watch' > '($run)/web.log' 2>&1 &"
+		print "[dev] web watch started"
+	}
+
+	# `dev run --node` runs the one binary, which serves `web/dist` on :4000
+	# (nginx serves `dist_watch` on :8000). Ensure the prod build is fresh.
+	if $node {
+		build web
 	}
 
 	# Built, then spawned — a background `cargo run` hides its compile
@@ -255,11 +285,15 @@ export def "dev setup" [] {
 export def "dev web" [script: string] {
 	load_env_dev
 
+	if $script == 'watch' {
+		kill_stray_watch
+	}
+
 	enter web
 		if $script == 'clean' {
-			rm -rf .parcel-cache dist
+			rm -rf .parcel-cache dist dist_watch
 		} else if $script == 'watch' {
-			rm -rf dist
+			rm -rf .parcel-cache dist_watch
 			yarn $script
 		} else {
 			yarn $script
@@ -287,6 +321,10 @@ export def "dev service" [name: string, --release] {
 export def "dev node" [--release, --features: string = ""] {
 	load_env_dev
 	open "config/talebox/dev.toml" | load-env
+
+	# The binary serves `web/dist` on :4000 (nginx serves `dist_watch` on
+	# :8000); ensure the prod build is fresh.
+	build web
 
 	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
 

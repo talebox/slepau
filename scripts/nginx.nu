@@ -294,7 +294,7 @@ export def "nginx render" [
 		"dev" => {
 			listen: $routes.lanes.dev.nginx, lane: "dev", ipv6: true, ssl: false,
 			subdomains: true, relay: false, access_log: false, unprivileged: true,
-			web: $"($root)/web/dist", front_name: "~^talebox",
+			web: $"($root)/web/dist_watch", front_name: "~^talebox",
 			out: ".tmp/nginx/dev",
 		}
 		"server" => {

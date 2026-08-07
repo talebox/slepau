@@ -4,15 +4,64 @@
 
 use env.nu *
 
-# The production web bundles, into `web/dist`. Everything downstream — the
-# rendered nginx roots, `build node`'s embed — reads that one directory.
+# The production web bundles, into `web/dist` — the canonical UI every
+# downstream reads (the rendered nginx roots, `build node`'s embed, the
+# Tauri shell's `app/dist`). `web/package.json` targets `dist_watch` (the
+# dev HMR lane); this is the one-off that retargets `distDir` to `dist`,
+# because `--dist-dir` can't override a per-target `distDir`. Skipped when
+# `web/dist` is already newer than every source — a no-op rebuild still
+# costs ~5s and cascades into `app_dist` + a cargo rebuild.
+#
+# Env: `load_env` only — the UI build consumes REGEX_* (regex.toml) and
+# APP_VERSION/APP_BUILD_TIME, full stop. The prod/dev service config
+# (K_FAMILY, POOL_*, DB_*) is irrelevant to parcel, so `load_env_prod` is
+# wrong here: it would load service config the build never reads. Calling
+# this from a dev or stack flow is therefore safe — nothing flavor-specific
+# leaks into `$env`.
 export def "build web" [] {
-	load_env_prod
+	load_env
 
-	enter web
-		rm -rf dist
-		^yarn build
-	dexit
+	if ("web/dist" | path exists) {
+		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
+			| where ($in | path type) == file
+			| each { ls -l $in | get modified | first }
+			| sort
+			| last)
+		let dist_built = (ls -af web/dist | get modified | sort | last)
+		if ($dist_built | into datetime) >= ($newest_src | into datetime) {
+			print "web/dist is up to date."
+			return
+		}
+	}
+	rm -rf web/dist web/.prod_build
+	mkdir web/.prod_build
+
+	# Symlink source, deps, and config into the temp project.
+	for f in [apps common deps node_modules .parcelrc .terserrc] {
+		if ($"web/($f)" | path exists) {
+			^ln -s $"../($f)" $"web/.prod_build/($f)"
+		}
+	}
+
+	# Generated package.json: distDir → ../dist/<target> (--dist-dir can't
+	# override per-target distDir, so this is the only way).
+	let pkg = (open web/package.json)
+	mut targets = {}
+	for key in ($pkg.targets | columns) {
+		$targets = ($targets | upsert $key ($pkg.targets | get $key | update distDir $"../dist/($key)"))
+	}
+	$pkg | upsert targets $targets | to json | save -f web/.prod_build/package.json
+
+	cd web/.prod_build
+	try {
+		^../node_modules/.bin/parcel build --public-url /web --no-source-maps --no-cache
+	} catch {|err|
+		cd ../..
+		rm -rf web/.prod_build
+		error make {msg: $"Parcel build failed: ($err)"}
+	}
+	cd ../..
+	rm -rf web/.prod_build
 	print "web/dist built."
 }
 
@@ -23,9 +72,10 @@ export def "build web" [] {
 export def "build node" [--target: string = "", --features: string = ""] {
 	load_env_prod
 
-	if not ("web/dist" | path exists) {
-		error make {msg: "web/dist is missing; run `build web` first."}
-	}
+	# `build web` is skip-if-newer, so this is a no-op when the dist is
+	# fresh — and when it isn't, rebuilding here beats embedding a stale
+	# bundle (the old `path exists` guard couldn't tell the difference).
+	build web
 	# include_bytes! wants absolute paths, and cargo runs build.rs from the
 	# crate dir
 	$env.WEB_DIST_EMBED = $"(pwd)/web/dist"

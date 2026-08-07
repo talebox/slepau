@@ -311,12 +311,45 @@ already half-practised by the suite:
 **2.5 The harness goes on a diet after Part 3.** Once `talebox` has a
 `lib.rs` (§3.1), tests that don't need a *process* — everything currently
 booting a box just to reach a router — move in-process, and
-`tests/node/mod.rs` keeps only what genuinely needs pty/SIGTERM/re-exec:
+`tests/it/node/mod.rs` keeps only what genuinely needs pty/SIGTERM/re-exec:
 `Spawn`, `Node`, the pty, and the HTTP helpers. Target ≤ 500 LOC.
 
 **Targets:** suite wall time **≤ 90 s** debug (from ~330 s), red visible
 in ≤ 30 s for a hung ceremony, one link per test compile. Unit tests stay
 under 2 s.
+
+### Where it landed (2026-08-07, §2.1–2.4 done; §2.5 waits on Part 3)
+
+73 tests, **21.6 s**, four consecutive green runs. Per suite, before →
+after:
+
+| suite | before | after |
+|---|---|---|
+| `join_ceremony` | 158 s | 12.2 s |
+| `recovery` | 62 s | 3.4 s |
+| `revocation` | 34 s | 20.7 s |
+| `exit_readable` | 27 s | 0.6 s |
+| `first_boot` | 21 s | 0.5 s |
+| `doc` | 19 s | 0.2 s |
+| **whole suite** | **~330 s** | **21.6 s** |
+| `cargo test --workspace` | ~6 min | 52 s |
+
+`revocation` is now the whole suite: its 20 s is a real token TTL being
+waited out, which is the thing under test and not a tax. Everything else
+overlaps inside it — which is exactly what §2.1 bought, and the shape to
+keep: the suite should cost what its slowest *honest* deadline costs.
+
+Two things the merge forced that weren't in the plan, both consequences of
+one process rather than thirteen:
+
+- **`config_audit` stopped setting env vars.** A child inherits its
+  parent's environment, so pushing `config/talebox/dev.toml` into the test
+  runner handed every box another thread was spawning a `.tmp/node` pool.
+  `Conf::resolve_from(service, get)` resolves a config out of an explicit
+  environment; `Conf::of` is it over the process's own.
+- **`node::free_port` hands each number out once.** Bind-`:0`-and-release
+  is fine at four concurrent boxes and collides at twenty; the loser's
+  service dies and an unrelated assertion reads "connection refused".
 
 ---
 
@@ -391,7 +424,7 @@ big UX: the ceremony page's happy path becomes one click, which is what
 the plan promised the family.
 
 **3.5 One box-spawning harness.** Three things boot talebox nodes today:
-`tests/node/mod.rs` (Rust), `scripts/fed.nu`'s two-node lane, and
+`tests/it/node/mod.rs` (Rust), `scripts/fed.nu`'s two-node lane, and
 `web/e2e`'s stack. They can't be one program — one is Rust, one drives
 nginx doors, one drives a browser-shaped client — but they can stop
 overlapping: the fed lane's ceremony checks are now strictly weaker than

@@ -15,12 +15,7 @@ use std::{
 
 use pool::Pool;
 
-#[path = "node/mod.rs"]
-mod node;
-#[path = "tmp/mod.rs"]
-mod tmp;
-
-use tmp::TmpDir;
+use crate::{node, tmp::TmpDir};
 
 fn p(path: &Path, name: &str) -> String { path.join(name).to_string_lossy().into_owned() }
 

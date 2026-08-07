@@ -16,11 +16,9 @@
 
 use std::{fs, time::Duration};
 
-use node::{json, request, safety, until, write_note, Node, Spawn};
 use serde_json::json as j;
 
-mod node;
-mod tmp;
+use crate::node::{self, json, request, safety, until, write_note, Node, Spawn};
 
 /// A box whose policy asks for more copies than it can possibly have. Every
 /// seal it makes is short, so anything it calls durable is a claim it cannot

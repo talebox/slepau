@@ -56,7 +56,7 @@ const ROOT: [u8; 32] = [7u8; 32];
 
 /// A scratch folder that takes itself away again, unless the test failed —
 /// in which case the two nodes on disk at the moment of the assertion are
-/// exactly what a human needs. Same rule as `tests/tmp/mod.rs`, which lives
+/// exactly what a human needs. Same rule as `tests/it/tmp/mod.rs`, which lives
 /// on the other side of the crate boundary and can't be shared with `src/`.
 struct TmpDir(PathBuf);
 

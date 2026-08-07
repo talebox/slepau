@@ -22,9 +22,8 @@ use std::{
 
 use common::federation::{Doc, SignedDoc, Tier};
 use pool::{escrow::Escrow, seal::read_key32, Pool};
-use tmp::TmpDir;
 
-mod tmp;
+use crate::tmp::TmpDir;
 
 fn tmp(name: &str) -> TmpDir { TmpDir::new("doc", name) }
 
@@ -59,6 +58,10 @@ fn talebox(dir: &Path, args: &[&str]) -> Output {
 		.env("K_RELEASE_PUB", dir.join("release.pub"))
 		.env("K_APK_KEYSTORE", dir.join("apk-release.jks"))
 		.env("K_APK_PASS", dir.join("apk-release.pass"))
+		// `escrow seal` at hostile settings is a wall-clock second and 256 MiB
+		// per call. `env_clear` above means the harness's copy of this doesn't
+		// reach here, so it is set again — see `pool::escrow::argon2_light`.
+		.env("ARGON2_LIGHT", "1")
 		.stdin(Stdio::null())
 		.output()
 		.expect("talebox to run")

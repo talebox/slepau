@@ -252,7 +252,7 @@ prefixed or not.
 - `config/talebox/*.toml` keep their prefixed `*_SOCKET` lines for now (env
   is the services' config interface, and `common::conf`'s resolution rule is
   out of scope here) — but the config-audit test in
-  `slepau/talebox/tests/config_audit.rs` gains a check that they agree with
+  `slepau/talebox/tests/it/config_audit.rs` gains a check that they agree with
   `routes.toml`.
 
 ## The scripts, consolidated
@@ -390,7 +390,7 @@ build boots with the device flavor.
 `first_boot.rs` conf generated from the table (build-time render, or the
 pinning test if we choose the lighter path). `config_audit.rs` learns to
 check `config/talebox/*.toml` ports against the table. Gate: existing
-`slepau/talebox/tests/` suite, plus first-boot output diffed against
+`slepau/talebox/tests/it/` suite, plus first-boot output diffed against
 `render_nginx device`.
 
 ## Size of the win

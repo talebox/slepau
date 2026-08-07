@@ -31,7 +31,7 @@ impl User {
 
 		let salt = SaltString::generate(&mut OsRng);
 		Ok(
-			Argon2::default()
+			crate::hasher()
 				.hash_password(pass.as_bytes(), &salt)
 				.unwrap()
 				.to_string(),

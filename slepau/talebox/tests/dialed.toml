@@ -9,7 +9,7 @@
 #   3. the rendered nginx          scripts/nginx.nu × config/routes.toml
 #   4. the caller                  first_boot.rs, blob.rs, the app, a peer
 #
-# Read by `src/web/tests_dialed.rs` (artifact 2) and `tests/route_audit.rs`
+# Read by `src/web/tests_dialed.rs` (artifact 2) and `tests/it/route_audit.rs`
 # (artifacts 3 and 4). A path added here fails both until every door answers.
 #
 # **Two paths per row, never one.** A front door and a handler disagree about

@@ -9,7 +9,7 @@ DB_PATH_LOG=".tmp/vreji_db"
 # `TALEBOX_WEB_DIST` (slepau/talebox/src/web.rs). `WEB_DIST` had pointed at
 # `web/dist/web`, a Parcel target that has never existed, for long enough
 # to prove it: docs/routing_plan.md flagged it, and the audit in
-# slepau/talebox/tests/config_audit.rs keeps it from coming back.
+# slepau/talebox/tests/it/config_audit.rs keeps it from coming back.
 
 # The pool (see common/src/init/backup.rs, docs/talebox_family.md).
 #

@@ -16,10 +16,10 @@
 
 use std::{fs, path::Path, process::Command, time::Duration};
 
-use node::{chunk_read, founded, request, until, Node, Spawn};
-
-mod node;
-mod tmp;
+use crate::{
+	node::{self, chunk_read, founded, request, until, Node, Spawn},
+	tmp::TmpDir,
+};
 
 /// The exit hatch, run the way `docs/talebox_recovery.md` runs it: a
 /// subcommand, not a library call, because a human on blank hardware has a
@@ -121,7 +121,7 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 	// **The two things, in two places.** The kit goes to the fire safe; the
 	// passphrase stays at home. Nothing else survives — the original box is
 	// gone, and the recovered one starts with an empty folder.
-	let blank = tmp::TmpDir::new("recovery", "blank");
+	let blank = TmpDir::new("recovery", "blank");
 	let carried = blank.join("family.tale");
 	carry(&kit, &carried);
 	drop(original);
@@ -221,7 +221,7 @@ fn a_wrong_passphrase_leaves_the_blank_hardware_blank() {
 	let (ok, out) = cli(&original.dir, &["export", "--out", kit.to_str().unwrap()]);
 	assert!(ok, "{out}");
 
-	let blank = tmp::TmpDir::new("recovery", "wrong_pass_blank");
+	let blank = TmpDir::new("recovery", "wrong_pass_blank");
 	let carried = blank.join("family.tale");
 	carry(&kit, &carried);
 	drop(original);

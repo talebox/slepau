@@ -181,7 +181,7 @@ impl Invite {
 pub(crate) fn mint_secret() -> Result<(String, String), DbError> {
 	let secret = Alphanumeric.sample_string(&mut rand::rng(), SECRET_LEN);
 	let salt = SaltString::generate(&mut OsRng);
-	let hash = Argon2::default()
+	let hash = crate::hasher()
 		.hash_password(secret.as_bytes(), &salt)
 		.map_err(|_| DbError::Custom("Hashing the invite secret failed.".into()))?
 		.to_string();

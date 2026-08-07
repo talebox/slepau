@@ -29,7 +29,10 @@ use std::{
 	os::fd::{AsRawFd, FromRawFd, OwnedFd},
 	path::Path,
 	process::{Child, Command, Stdio},
-	sync::{Arc, Mutex},
+	sync::{
+		atomic::{AtomicU16, Ordering},
+		Arc, Mutex,
+	},
 	thread::JoinHandle,
 	time::{Duration, Instant},
 };
@@ -43,18 +46,48 @@ use serde_json::json as j;
 use crate::tmp::TmpDir;
 
 /// How long a leg of a ceremony may take before a suite calls it broken.
-/// Generous on purpose: argon2id at hostile settings runs during the escrow
-/// ceremony, and a joiner polls on a multi-second cadence.
-pub const CEREMONY: Duration = Duration::from_secs(120);
+///
+/// Thirty seconds, because [`Spawn::start`] takes both taxes off: the joiner
+/// polls five times a second instead of once every five (`TALEBOX_JOIN_POLL_MS`)
+/// and argon2 runs at test cost (`ARGON2_LIGHT`). It was 120 s while a single
+/// "not yet" cost five, and at that size a genuinely hung ceremony held a
+/// thread for two minutes before it read red. A deadline nobody waits out is
+/// worth having; one that turns a bug into a coffee break is not.
+pub const CEREMONY: Duration = Duration::from_secs(30);
 
-/// A port nothing is listening on, right now. Racy in principle; the
-/// alternative is a hard-coded port that collides with a dev stack.
+/// The port block these tests own, below Linux's ephemeral range
+/// (32768–60999) so nothing the kernel hands out lands in it, and clear of
+/// the dev lanes (4000–4007, 8000, 8123, 8140, 8160).
+const PORT_BASE: u16 = 21000;
+const PORT_SPAN: u16 = 2000;
+
+/// A port nothing is listening on **and nothing else in this process has
+/// been given**.
+///
+/// The obvious version — bind `:0`, read the port, drop the listener — was
+/// fine while each suite was its own process and four ran at a time. In one
+/// binary twenty tests boot boxes at once, five ports each, and that version
+/// can hand the same number to two of them: the kernel is free to re-offer a
+/// port the moment it is released, and a box takes hundreds of milliseconds
+/// to get from here to `bind`. The loser's service dies and the test reads
+/// "connection refused" from somewhere unrelated.
+///
+/// So: a counter, handed out once each, with a bind to prove the number is
+/// actually free right now. Still not airtight against another *process* —
+/// nothing is — but the collision this shape introduced is gone.
 pub fn free_port() -> u16 {
-	TcpListener::bind("127.0.0.1:0")
-		.unwrap()
-		.local_addr()
-		.unwrap()
-		.port()
+	static NEXT: AtomicU16 = AtomicU16::new(PORT_BASE);
+	loop {
+		let port = NEXT.fetch_add(1, Ordering::Relaxed);
+		assert!(
+			port < PORT_BASE + PORT_SPAN,
+			"ran out of test ports at {port}; {PORT_SPAN} were not enough, or \
+			 something is leaking boxes"
+		);
+		if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+			return port;
+		}
+	}
 }
 
 pub struct Ports {
@@ -309,6 +342,11 @@ impl Spawn {
 				if self.first_boot { "1" } else { "0" },
 			)
 			.env("RATE_LIMIT_FACTOR", "1000")
+			// The two test cadences. Both are knobs on the *shipped* loop, not
+			// alternative code paths — see `pool::escrow::argon2_light` and
+			// `talebox::first_boot::join_poll_interval` for why each exists.
+			.env("ARGON2_LIGHT", "1")
+			.env("TALEBOX_JOIN_POLL_MS", "200")
 			.stdout(Stdio::piped())
 			.stderr(Stdio::piped());
 		for (key, value) in &self.env {

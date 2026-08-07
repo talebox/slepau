@@ -10,6 +10,12 @@
 //! So this loads `config/talebox/{dev,prod}.toml` the way `run_node` does
 //! and resolves every carried service's [`Conf`] against it. Two services
 //! writing one file is silent data loss; here it is a failing test.
+//!
+//! The load is [`Conf::resolve_from`], not `set_var` + [`Conf::of`]: this
+//! shares a process with the suites that boot real boxes, and a child
+//! inherits its parent's environment. Pushing a shipped config into the
+//! test runner's own env would hand every box spawned on another thread a
+//! `.tmp/node` pool and a port in the 400x block.
 
 use std::{collections::HashMap, env, fs, path::PathBuf};
 
@@ -45,7 +51,7 @@ fn read_env(rest: &str) -> HashMap<String, String> {
 /// Every name that is a *file or a port* — i.e. every name where two
 /// services sharing a value is data loss or a failed bind, rather than a
 /// setting they are both meant to agree on.
-fn per_service(conf: &'static Conf) -> Vec<(&'static str, String)> {
+fn per_service(conf: &Conf) -> Vec<(&'static str, String)> {
 	vec![
 		("DB_PATH", conf.db_path.clone()),
 		("CACHE_PATH", conf.cache_path.clone()),
@@ -55,21 +61,29 @@ fn per_service(conf: &'static Conf) -> Vec<(&'static str, String)> {
 	]
 }
 
+/// `run_node`'s two loads, in its order: the shared env, then the
+/// one-binary env on top — as a map, which is the whole environment a
+/// carried service would see.
+fn node_env(flavor: &str) -> HashMap<String, String> {
+	let mut env = read_env(&format!("config/{flavor}.toml"));
+	env.extend(read_env(&format!("config/talebox/{flavor}.toml")));
+	env
+}
+
+/// One carried service's config, as the one binary would resolve it out of
+/// the shipped files.
+fn carried(service: &'static str, env: &HashMap<String, String>) -> Conf {
+	Conf::resolve_from(service, |key| env.get(key).cloned())
+}
+
 #[test]
 fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
-	// `run_node`'s two loads, in its order: the shared env, then the
-	// one-binary env on top
-	for (key, value) in read_env("config/dev.toml") {
-		env::set_var(key, value);
-	}
-	for (key, value) in read_env("config/talebox/dev.toml") {
-		env::set_var(key, value);
-	}
+	let env = node_env("dev");
 
 	let mut seen: HashMap<(&str, String), &str> = HashMap::new();
 	for service in CARRIED {
-		let conf = Conf::of(service);
-		for (name, value) in per_service(conf) {
+		let conf = carried(service, &env);
+		for (name, value) in per_service(&conf) {
 			// vreji has no DB of its own — its records are sonnerie's,
 			// under the one DB_PATH_LOG — so it is allowed to fall back
 			if service == "vreji" && name != "SOCKET" {
@@ -89,9 +103,9 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// And the datasets specifically, which is what the pool keys on: two
 	// services sealing into one dataset would overwrite each other's
 	// snapshots inside the one POOL_FOLDER
-	assert_eq!(Conf::of("auth").pool_dataset, "auth");
-	assert_eq!(Conf::of("chunk").pool_dataset, "chunk");
-	assert_eq!(Conf::of("media").pool_dataset, "media");
+	assert_eq!(carried("auth", &env).pool_dataset, "auth");
+	assert_eq!(carried("chunk", &env).pool_dataset, "chunk");
+	assert_eq!(carried("media", &env).pool_dataset, "media");
 }
 
 #[test]
@@ -271,6 +285,55 @@ fn no_config_claims_to_know_where_the_web_dist_is() {
 			);
 		}
 	}
+}
+
+/// **The test knobs stay test knobs.**
+///
+/// Two names make the shipped code cheaper on purpose, and both are only
+/// ever set by `tests/it/node/mod.rs`:
+///
+/// - `ARGON2_LIGHT` — argon2 at the cheapest legal parameters, so a suite
+///   about sockets doesn't pay a second per box for a password hash. In a
+///   shipped config it is a family's passwords hashed at m=8 KiB, t=1: not
+///   a slow login, an unprotected one.
+/// - `TALEBOX_JOIN_POLL_MS` — the joiner's poll cadence. Harmless
+///   comparatively, and still nothing a config should decide.
+///
+/// A knob that can be turned on by a file somebody copies is not a test
+/// knob; it is a setting. This is what keeps it from becoming one. Every
+/// file under `config/`, not just the ones the node loads: a name that
+/// appears anywhere in there is a name somebody will paste.
+#[test]
+fn no_shipped_config_can_turn_a_test_knob_on() {
+	let mut checked = 0;
+	let mut walk = vec![repo("config")];
+	while let Some(dir) = walk.pop() {
+		for entry in fs::read_dir(&dir).expect("config/ should be readable") {
+			let path = entry.unwrap().path();
+			if path.is_dir() {
+				walk.push(path);
+				continue;
+			}
+			if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+				continue;
+			}
+			checked += 1;
+			let text = fs::read_to_string(&path).unwrap();
+			for knob in ["ARGON2_LIGHT", "TALEBOX_JOIN_POLL_MS"] {
+				assert!(
+					!text.contains(knob),
+					"{} names {knob}. It is set by the test harness and by nothing \
+					else \u{2014} see pool::escrow::argon2_light.",
+					path.display()
+				);
+			}
+		}
+	}
+	assert!(
+		checked > 5,
+		"only {checked} config files were read; the walk \
+		has drifted and this test is asserting nothing"
+	);
 }
 
 /// The front door's routing table (`routing.rs`) is *generated from the

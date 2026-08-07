@@ -509,7 +509,7 @@ fn escrow(cmd: EscrowCmd) -> PoolResult<()> {
 					"no key files to escrow \u{2014} name them with --secret".into(),
 				));
 			}
-			let (escrow, passphrase) = escrow_seal_with(&secrets, &Kdf::hostile(), args.words)?;
+			let (escrow, passphrase) = escrow_seal_with(&secrets, &Kdf::sealing(), args.words)?;
 			let head = pool.escrow_put(&escrow)?;
 			if let Some(out) = &args.out {
 				escrow.write(out)?;

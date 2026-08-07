@@ -39,9 +39,8 @@ use pool::release::{
 	host_target, version_number, Boots, Channel, Kind, NewArtifact, PublishOptions,
 	RootKey, STABLE,
 };
-use tmp::TmpDir;
 
-mod tmp;
+use crate::tmp::TmpDir;
 
 /// What this build says it is — the same string the binary stamps into
 /// `--version` and into every boot mark.

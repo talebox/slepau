@@ -11,7 +11,7 @@
 # `Ceremony::with_wire` has no production caller, so no key a tier promises is
 # ever delivered, and eighteen federation tests pass over the hole.
 #
-# `slepau/talebox/tests/promises.rs` reads this file and fails when the plan
+# `slepau/talebox/tests/it/promises.rs` reads this file and fails when the plan
 # lists a promise this file doesn't, when a promise has no test at all, or when
 # a test named here is not in the tree — a rename that quietly unhooks a
 # promise is the same bug as deleting the test.
@@ -37,7 +37,7 @@ says = "nothing durable-acked is ever lost; at most a visible conflict copy"
 covers = [
 	"common/src/stage/tests.rs",
 	"client/src/demote/tests.rs",
-	"slepau/talebox/tests/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
+	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
 	"scripts/test.nu:fed_walk_3",
 	"scripts/test.nu:fed_walk_4",
 	"scripts/test.nu:fed_walk_5",
@@ -49,8 +49,8 @@ says = "durability is chosen, then enforced by math; lose any K−1 holders and 
 covers = [
 	"pool/src/tests_place.rs",
 	"slepau/vreji/src/safety.rs",
-	"slepau/talebox/tests/durable_ack.rs:a_box_that_cannot_reach_k_says_so_instead_of_reporting_green",
-	"slepau/talebox/tests/durable_ack.rs:a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it",
+	"slepau/talebox/tests/it/durable_ack.rs:a_box_that_cannot_reach_k_says_so_instead_of_reporting_green",
+	"slepau/talebox/tests/it/durable_ack.rs:a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it",
 	"scripts/test.nu:fed_walk_1",
 ]
 pending = [
@@ -75,8 +75,8 @@ says = "custody is key possession, chosen at invite time"
 covers = [
 	"slepau/auth/src/db/tests.rs:a_node_invite_carries_its_tier_to_the_join",
 	"slepau/auth/src/fed/tests.rs:a_blind_holder_invite_never_grants_member_caps",
-	"slepau/talebox/tests/join_ceremony.rs:the_tier_in_the_invite_is_the_tier_the_doc_grants",
-	"slepau/talebox/tests/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
+	"slepau/talebox/tests/it/join_ceremony.rs:the_tier_in_the_invite_is_the_tier_the_doc_grants",
+	"slepau/talebox/tests/it/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
 ]
 
 [[promise]]
@@ -103,7 +103,7 @@ n = 8
 says = "identity outlives its box; sessions survive auth's death up to their TTL"
 covers = [
 	"scripts/test.nu:fed_walk_2",
-	"slepau/talebox/tests/recovery.rs:a_session_outlives_its_box_but_not_its_ttl",
+	"slepau/talebox/tests/it/recovery.rs:a_session_outlives_its_box_but_not_its_ttl",
 ]
 
 [[promise]]
@@ -111,10 +111,10 @@ n = 9
 says = "leaving is trivial, forever; materialized exports are plain files and drills prove restores"
 covers = [
 	"pool/src/tests_exit.rs",
-	"slepau/talebox/tests/exit_readable.rs:a_materialized_export_is_readable_with_no_binary_left_in_the_world",
-	"slepau/talebox/tests/exit_readable.rs:an_exported_database_answers_a_question_without_a_schema",
-	"slepau/talebox/tests/exit_readable.rs:any_user_can_download_their_own_data_and_only_their_own",
-	"slepau/talebox/tests/recovery.rs:a_drill_prints_what_the_family_would_get_back_and_writes_nothing",
+	"slepau/talebox/tests/it/exit_readable.rs:a_materialized_export_is_readable_with_no_binary_left_in_the_world",
+	"slepau/talebox/tests/it/exit_readable.rs:an_exported_database_answers_a_question_without_a_schema",
+	"slepau/talebox/tests/it/exit_readable.rs:any_user_can_download_their_own_data_and_only_their_own",
+	"slepau/talebox/tests/it/recovery.rs:a_drill_prints_what_the_family_would_get_back_and_writes_nothing",
 ]
 pending = [
 	"the Google Takeout importer the plan names as the flagship migration has no code, so there is nothing to test. Unblocked when the importer lands; it needs an albums+JSON-sidecar fixture, and `by_hash` dedup means the re-run case has to be asserted too.",
@@ -126,8 +126,8 @@ says = "the system updates itself — readers first, auto-rollback on crash-loop
 covers = [
 	"pool/src/tests_release.rs",
 	"slepau/talebox/src/update.rs",
-	"slepau/talebox/tests/release.rs",
-	"slepau/talebox/tests/one_binary.rs:a_head_from_the_future_stops_the_whole_node",
+	"slepau/talebox/tests/it/release.rs",
+	"slepau/talebox/tests/it/one_binary.rs:a_head_from_the_future_stops_the_whole_node",
 	"slepau/talebox/src/fed/tests.rs:the_wave_orders_reader_before_owner",
 ]
 
@@ -150,7 +150,7 @@ says = "offline never lies; pending wears the grey check and staleness is badged
 covers = [
 	"web/common/utils/honesty.test.js",
 	"web/e2e/honesty.test.js",
-	"slepau/talebox/tests/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
+	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
 ]
 
 [[promise]]
@@ -158,9 +158,9 @@ n = 13
 says = "joining is rare and heavy; logging in is routine and light"
 covers = [
 	"slepau/auth/src/ends/fed/tests.rs",
-	"slepau/talebox/tests/join_ceremony.rs",
+	"slepau/talebox/tests/it/join_ceremony.rs",
 	"slepau/talebox/src/first_boot/tests.rs",
-	"slepau/talebox/tests/first_boot.rs",
+	"slepau/talebox/tests/it/first_boot.rs",
 ]
 pending = [
 	"the ≤10-ceremony budget: nothing counts ceremonies, so a flow could grow a sixth click and no test would notice.",
@@ -171,9 +171,9 @@ n = 14
 says = "two things in two places rebuild everything"
 covers = [
 	"pool/src/tests_escrow.rs",
-	"slepau/talebox/tests/doc.rs:the_recovery_kit_carries_the_key_that_signs_the_doc",
-	"slepau/talebox/tests/recovery.rs:a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware",
-	"slepau/talebox/tests/recovery.rs:a_wrong_passphrase_leaves_the_blank_hardware_blank",
+	"slepau/talebox/tests/it/doc.rs:the_recovery_kit_carries_the_key_that_signs_the_doc",
+	"slepau/talebox/tests/it/recovery.rs:a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware",
+	"slepau/talebox/tests/it/recovery.rs:a_wrong_passphrase_leaves_the_blank_hardware_blank",
 ]
 
 [[promise]]
@@ -203,7 +203,7 @@ says = "revocation is honest; live sockets drop on the wire's word, a stolen tok
 covers = [
 	"slepau/auth/src/revoke.rs",
 	"common/src/node.rs:close_sessions",
-	"slepau/talebox/tests/revocation.rs",
+	"slepau/talebox/tests/it/revocation.rs",
 	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
 ]
 pending = [

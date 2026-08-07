@@ -240,6 +240,25 @@ const DOC_PATH: &str = "/auth/fed/doc";
 /// [`poll_for_doc`].
 const JOIN_STATUS_PATH: &str = "/auth/fed/joins/";
 
+/// How long [`poll_for_doc`] waits between knocks. Five seconds for a human:
+/// an approval is a click somebody makes when they get to it, and a box that
+/// hammered the root box for hours would be rude for no gain.
+///
+/// `TALEBOX_JOIN_POLL_MS` moves it, and only the test harness does — at the
+/// shipped cadence a joiner suite spends its whole runtime asleep between
+/// knocks, and a genuinely hung ceremony takes minutes to read red instead of
+/// seconds. The knob is the interval, not a mode: the loop it drives is the
+/// one that ships.
+fn join_poll_interval() -> Duration {
+	Duration::from_millis(
+		std::env::var("TALEBOX_JOIN_POLL_MS")
+			.ok()
+			.and_then(|v| v.parse().ok())
+			.filter(|ms| *ms > 0)
+			.unwrap_or(5000),
+	)
+}
+
 /// **The join ceremony, inline.** Mints nothing the pool hasn't already
 /// minted; writes `root.pub` from the invite; POSTs `/fed/join`; polls
 /// `GET /fed/doc` until the admin's click signs epoch+1 and the doc enrolls
@@ -491,7 +510,7 @@ fn poll_for_doc(
 
 		print!(".");
 		io::stdout().flush().ok();
-		std::thread::sleep(Duration::from_secs(5));
+		std::thread::sleep(join_poll_interval());
 	}
 }
 
@@ -761,7 +780,7 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 		));
 	}
 	eprintln!("  Deriving the passphrase key (about a second)…");
-	let (escrow, passphrase) = escrow_seal_with(&secrets, &Kdf::hostile(), DICEWARE_WORDS)?;
+	let (escrow, passphrase) = escrow_seal_with(&secrets, &Kdf::sealing(), DICEWARE_WORDS)?;
 	let head = pool.escrow_put(&escrow)?;
 
 	println!("│");

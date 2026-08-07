@@ -31,6 +31,11 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_
 # under .tmp/e2e), runs web/e2e/*.test.js, tears everything down
 nu -c 'source scripts/source.nu; test e2e'            # add --release to test release builds
 
+# The one binary, for real: 73 tests that boot actual talebox processes,
+# drive ceremonies over a pty, and read real sockets. ~22s, one binary.
+nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox'
+nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox --test it revocation::'
+
 # Two nodes: two talebox boxes in two households on one placement doc,
 # each behind its own nginx (all state under .tmp/fed). ~70s, no TTY.
 nu -c 'source scripts/source.nu; test fed'            # --release works here too
@@ -67,8 +72,9 @@ nu -c 'source scripts/source.nu; fed down'
 | Public tier (media) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `media/src/db/def.rs`, `media/src/ends.rs` tests | ✅ |
 | Safety screen | State/headline/reasons off real vreji records — seal age, scrub, GC, the one-household amber, the disk row when the pool folder isn't there yet — and the `status:read` gate (capless refused, status account and admin served) | `vreji/src/safety.rs` tests | ✅ 11 tests |
 | End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
-| One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
-| Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
+| One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/it/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
+| Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/it/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
+| The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 73 tests in ~22 s |
 | Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and four named gaps, below |
 
 ## Conventions
@@ -264,6 +270,47 @@ wire, which is the part under test.
   file, and `build web` is a minute the lane doesn't need; the doors
   serve whatever dist is already there.
 
+### Red/green confidence
+
+The rules the `talebox` suites already half-practised, written down because
+they are what makes a green run mean something. They apply to every new
+test in the tree, Rust or JS.
+
+- **Positive controls stay.** Any suite whose assertions share one
+  instrument keeps one test that proves the instrument can say *failed*.
+  `revocation::the_reader_can_tell_a_closed_socket_from_a_quiet_one` is
+  the pattern: every other test there reads "the socket closed" off the
+  same helper, so one test kills the box outright and asserts the helper
+  notices. Without it, a helper that never reports anything makes the
+  whole suite green.
+- **No needle-in-the-log assertions on generic words.**
+  `join_ceremony`'s decline test documents the trap: `"refused"` matched
+  three unrelated lines, so the assertion passed on a box that had never
+  been declined. Prefer structured signals — exit codes, HTTP statuses —
+  and where a ceremony has only prose, assert a single line the code owns
+  verbatim (`first_boot: declined`), not a word it happens to contain.
+- **Deadlines are polls, not sleeps.** `until(...)` and
+  `Node::wait_for_line` everywhere; no new test gets a bare `sleep`. A
+  sleep is a guess that is either slow or flaky and usually both, and it
+  is the reason a suite drifts to minutes.
+- **Cadence and cost are knobs on the shipped loop, never a second
+  loop.** Two exist, both set only by `tests/it/node/mod.rs`:
+  `TALEBOX_JOIN_POLL_MS` (the joiner's 5 s poll, 200 ms under test) and
+  `ARGON2_LIGHT` (argon2 at the cheapest legal parameters, for the ~25
+  process tests that pay 2-4 production hashes each to reach a subject
+  about sockets or routing). `it::config_audit::no_shipped_config_can_turn_a_test_knob_on`
+  fails if either name appears anywhere under `config/`. A knob a config
+  can turn on is a setting, not a test knob.
+- **Ports come from `node::free_port`**, which hands each number out once
+  per process. Twenty boxes booting at once in one binary is enough for
+  bind-`:0`-and-release to collide, and a lost race reads as "connection
+  refused" from somewhere unrelated.
+- **No test may mutate the process environment.** Everything in
+  `tests/it` shares a process, and a child inherits its parent's env, so
+  a `set_var` hands every box another thread is spawning a config it
+  never asked for. `Conf::resolve_from` exists so the config audit can
+  resolve a shipped `.toml` without one.
+
 ### Wire contracts
 
 - The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` and
@@ -303,7 +350,7 @@ wire, which is the part under test.
   else media serves. samn and zarci aren't started at all.
 - The one-binary lane runs the *same* e2e suite, not a different one
   (`test e2e --one-binary`): it proves the packaging, not new behavior.
-  What only `tests/release.rs` covers is the release lane and the
+  What only `tests/it/release.rs` covers is the release lane and the
   self-update, and it drives the bin directly rather than through nginx.
 - A self-update's `release_update` record is written with
   `vreji::log_node_now` because an `exec` doesn't flush the queued log

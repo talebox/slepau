@@ -122,14 +122,50 @@ impl Conf {
 	/// value: a config that sets `MEDIA_XACCEL=""` means "unset for
 	/// media", not "shadow the shared one with nothing".
 	pub fn var(service: &str, name: &str) -> Option<String> {
-		env::var(format!("{}_{name}", service.to_uppercase()))
-			.ok()
+		Conf::var_from(service, name, |key| env::var(key).ok())
+	}
+
+	/// [`Conf::var`]'s rule over an environment given explicitly.
+	///
+	/// The rule and the process env are separable on purpose: `talebox`'s
+	/// config audit checks the *shipped* `config/**.toml` against it, and
+	/// it shares a process with tests that are booting real boxes, which
+	/// inherit whatever it would have had to `set_var` to be asked.
+	pub fn var_from(
+		service: &str,
+		name: &str,
+		get: impl Fn(&str) -> Option<String>,
+	) -> Option<String> {
+		get(&format!("{}_{name}", service.to_uppercase()))
 			.filter(|v| !v.is_empty())
-			.or_else(|| env::var(name).ok())
+			.or_else(|| get(name))
+	}
+
+	/// One service's config resolved out of an arbitrary environment —
+	/// [`Conf::of`] without the memo and without the process. Same defaults,
+	/// same order, so an audit that reads a `.toml` through this is asking
+	/// the real question.
+	///
+	/// # Panics
+	///
+	/// Same as [`Conf::of`].
+	pub fn resolve_from(
+		service: &'static str,
+		get: impl Fn(&str) -> Option<String>,
+	) -> Conf {
+		assert!(
+			SERVICES.contains(&service),
+			"'{service}' isn't a slepau; config would resolve to nothing. \
+			One of {SERVICES:?}."
+		);
+		Conf::build(service, |name| Conf::var_from(service, name, &get))
 	}
 
 	fn resolve(service: &'static str) -> Conf {
-		let var = |name: &str| Conf::var(service, name);
+		Conf::build(service, |name| Conf::var(service, name))
+	}
+
+	fn build(service: &'static str, var: impl Fn(&str) -> Option<String>) -> Conf {
 		let db_path = var("DB_PATH").unwrap_or_else(|| "db.json".into());
 		let url = var("URL").unwrap_or_else(|| "http://localhost:4000".into());
 		Conf {

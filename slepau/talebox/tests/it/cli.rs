@@ -12,9 +12,7 @@ use std::{
 	process::{Command, Output},
 };
 
-use tmp::TmpDir;
-
-mod tmp;
+use crate::tmp::TmpDir;
 
 fn talebox(dir: &Path, args: &[&str]) -> Output {
 	Command::new(env!("CARGO_BIN_EXE_talebox"))

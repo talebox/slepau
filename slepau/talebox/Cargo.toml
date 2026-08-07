@@ -66,19 +66,28 @@ webpki-roots.workspace = true
 # The release lane's ETag: the plaintext digest a head carries, as hex
 hex.workspace = true
 
+# One integration binary, not thirteen. cargo runs test *binaries* one
+# after another and links each one whole; libtest parallelizes only inside
+# one of them — and these suites are process orchestration, so overlapping
+# them is nearly free. `tests/it/main.rs` is the crate root; every former
+# `tests/*.rs` is a module of it. See its docs for the one rule this adds.
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
 [dev-dependencies]
-# `tests/one_binary.rs` mints the PASETO keys the node needs to boot.
+# `tests/it/one_binary.rs` mints the PASETO keys the node needs to boot.
 # No HTTP client: it writes the requests, so the test depends on nothing
 # the binary doesn't.
 pasetors.workspace = true
-# `tests/release.rs` reads the `release_rollback` record back out of the
+# `tests/it/release.rs` reads the `release_rollback` record back out of the
 # node's own log — "the vreji record says so" is half of M3's acceptance,
 # so it is asserted rather than eyeballed.
 sonnerie.workspace = true
-# `tests/config_audit.rs` checks the shipped configs against the routing
+# `tests/it/config_audit.rs` checks the shipped configs against the routing
 # table, so a port can't drift between config/talebox/*.toml and nginx.
 toml.workspace = true
-# `tests/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
+# `tests/it/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
 # non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
 # them — and driving them is the whole subject of the ceremony suites.
 libc.workspace = true

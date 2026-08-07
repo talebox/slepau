@@ -4,7 +4,7 @@ use std::fs;
 
 use crate::{
 	escrow::{
-		entropy_bits, escrow_open, escrow_seal_with, generate_passphrase,
+		argon2_light, entropy_bits, escrow_open, escrow_seal_with, generate_passphrase,
 		generate_passphrase_words, wordlist_len, Escrow, Kdf, Secrets, ARGON2_M_COST_KIB,
 		ARGON2_P_COST, ARGON2_T_COST, DICEWARE_WORDS, ENTROPY_FLOOR_BITS, ESCROW_DATASET,
 		ESCROW_FILE, ESCROW_FORMAT,
@@ -166,6 +166,12 @@ fn hostile_parameters_are_pinned() {
 	assert_eq!(kdf.algorithm, "argon2id");
 	assert_eq!(kdf.version, 0x13);
 	assert_eq!(kdf.to_string(), "argon2id v0x13, m=262144 KiB, t=8, p=1");
+
+	// And what a *new* kit is actually sealed with, which is the number that
+	// matters: `ARGON2_LIGHT` is a test knob, so an environment that hasn't
+	// set it — every environment that ships — must still get these.
+	assert!(!argon2_light(), "nothing shipped may set ARGON2_LIGHT");
+	assert_eq!(Kdf::sealing(), Kdf::hostile());
 }
 
 #[test]

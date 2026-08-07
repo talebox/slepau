@@ -23,9 +23,8 @@ use pasetors::{
 	keys::{AsymmetricKeyPair, Generate},
 	version4::V4,
 };
-use tmp::TmpDir;
 
-mod tmp;
+use crate::tmp::TmpDir;
 
 /// A port nothing is listening on, right now. Racy in principle; the
 /// alternative is a hard-coded port that collides with a dev stack.

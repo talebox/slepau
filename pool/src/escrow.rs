@@ -25,6 +25,7 @@ use std::{
 	collections::BTreeMap,
 	fmt, fs,
 	path::{Path, PathBuf},
+	sync::OnceLock,
 };
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -105,6 +106,30 @@ pub fn entropy_bits(words: usize) -> f64 { (WORDS.len() as f64).log2() * words a
 /// The number of words the embedded list actually holds.
 pub fn wordlist_len() -> usize { WORDS.len() }
 
+/// **A test knob, and nothing else.** `ARGON2_LIGHT=1` drops every argon2
+/// cost this tree pays *when creating* a secret — the escrow kit's KDF
+/// ([`Kdf::sealing`]) and auth's password and invite hashes — to the
+/// cheapest legal parameters.
+///
+/// It exists because argon2 at production cost is a second per call, and
+/// the integration suites run `super_admin` + `login` on every one of
+/// ~25 boxes to get to a test about sockets or routing. Correct in
+/// production, pure tax there.
+///
+/// Two things keep it from becoming a production setting by accident: the
+/// only place it is ever set is the test harness (`tests/it/node/mod.rs`),
+/// and `tests/it/config_audit.rs` fails if any file under `config/` names
+/// it. Read once — a box cannot change its mind about this mid-run.
+pub fn argon2_light() -> bool {
+	static LIGHT: OnceLock<bool> = OnceLock::new();
+	*LIGHT.get_or_init(|| {
+		matches!(
+			std::env::var("ARGON2_LIGHT").as_deref(),
+			Ok("1" | "on" | "true" | "yes")
+		)
+	})
+}
+
 /// The key-derivation parameters, carried inside the object they made.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Kdf {
@@ -130,6 +155,25 @@ impl Kdf {
 			m_cost_kib: ARGON2_M_COST_KIB,
 			t_cost: ARGON2_T_COST,
 			p_cost: ARGON2_P_COST,
+		}
+	}
+
+	/// What a *new* kit is sealed with: [`Kdf::hostile`], unless
+	/// [`argon2_light`] — the one place the knob may change a shipped
+	/// decision, and only ever for a kit made inside a test.
+	///
+	/// Opening needs no equivalent: the parameters ride inside the object,
+	/// so a light kit opens light and a hostile one opens hostile, whatever
+	/// the environment says.
+	pub fn sealing() -> Self {
+		if argon2_light() {
+			Self {
+				m_cost_kib: 8,
+				t_cost: 1,
+				..Self::hostile()
+			}
+		} else {
+			Self::hostile()
 		}
 	}
 
@@ -417,7 +461,7 @@ impl fmt::Display for Escrow {
 /// parameters. Returns the envelope and the passphrase — write the second
 /// one on paper, now, because nothing else in the system will ever know it.
 pub fn escrow_seal(secrets: &Secrets) -> PoolResult<(Escrow, Passphrase)> {
-	escrow_seal_with(secrets, &Kdf::hostile(), DICEWARE_WORDS)
+	escrow_seal_with(secrets, &Kdf::sealing(), DICEWARE_WORDS)
 }
 
 /// [`escrow_seal`] with explicit parameters and word count.

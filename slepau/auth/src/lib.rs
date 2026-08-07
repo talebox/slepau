@@ -161,6 +161,37 @@ impl UserClaims {
 	}
 }
 
+/// The argon2 auth hashes *with*, wherever it makes a new one — a
+/// password ([`user::User::hash`]) or an invite secret
+/// ([`db::invite::mint_secret`]).
+///
+/// `Argon2::default()` is the shipped answer, and the only reason this
+/// exists is [`pool::escrow::argon2_light`]: an integration test that boots
+/// twenty-five real boxes pays two to four production-cost hashes per box
+/// to reach a subject that is about sockets or routing. The knob is set by
+/// the test harness and by nothing else — `tests/it/config_audit.rs` fails
+/// if any shipped config so much as names it.
+///
+/// Verifying takes no equivalent: a PHC string carries the parameters it
+/// was made with, so `verify_password` is as cheap or as dear as the hash
+/// in front of it, whatever this says today.
+pub(crate) fn hasher() -> argon2::Argon2<'static> {
+	if !pool::escrow::argon2_light() {
+		return argon2::Argon2::default();
+	}
+	argon2::Argon2::new(
+		argon2::Algorithm::Argon2id,
+		argon2::Version::V0x13,
+		argon2::Params::new(
+			argon2::Params::MIN_M_COST,
+			argon2::Params::MIN_T_COST,
+			argon2::Params::MIN_P_COST,
+			None,
+		)
+		.expect("argon2's own minimums are legal parameters"),
+	)
+}
+
 pub mod db;
 pub mod ends;
 pub mod fed;

@@ -770,7 +770,7 @@ URL="http://localhost:4001"
 ```
 
 The port is the one `config/routes.toml` gives the service — that table is
-what nginx is rendered from, and `slepau/talebox/tests/config_audit.rs`
+what nginx is rendered from, and `slepau/talebox/tests/it/config_audit.rs`
 fails if a config drifts from it.
 
 ### Parcel Path Aliases

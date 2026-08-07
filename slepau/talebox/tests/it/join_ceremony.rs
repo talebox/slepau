@@ -20,11 +20,9 @@
 //! Slow on purpose: an approval is a human act, so every assertion here is an
 //! eventually. See `docs/talebox_plan.md`, "First boot — a ceremony, once".
 
-use node::{founded, json, request, until, Node, Spawn, CEREMONY};
 use serde_json::json as j;
 
-mod node;
-mod tmp;
+use crate::node::{self, founded, json, request, until, Node, Spawn, CEREMONY};
 
 /// north: a founding box, past its own first boot, with an admin to click
 /// with. The gate is on because the doc it signs at epoch 1 is what the whole

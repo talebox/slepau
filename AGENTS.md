@@ -208,8 +208,9 @@ plausibly break. Most edits never need anything past the second row.
 | | cost | what it is |
 |---|---|---|
 | `cargo test -p <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
-| `cargo test -p talebox --test <one>` | ~1 min | one integration binary — it spawns real processes |
-| `cargo test --workspace` | ~6 min | everything above, serialized by cargo |
+| `cargo test -p talebox --test it <module>::` | seconds | one suite of the integration binary — it spawns real processes |
+| `cargo test -p talebox` | ~25 s | all 73 of them, overlapped: they are one binary, so libtest runs them together |
+| `cargo test --workspace` | ~1 min | everything above, serialized by cargo |
 | **`test fed` / `test e2e`** | **many minutes** | full multi-box lanes: two boxes, two rendered nginx, real pools |
 
 **Do not run the fed lanes (`test fed`, `test fed --m1`, `fed up`, `test
@@ -218,8 +219,8 @@ placement docs, or cross-box routing.** They boot several real boxes with
 their own nginx and pools, take many minutes, hold ports, and leave state in
 `.tmp/`. They are the last gate before a release, not a feedback loop.
 
-For changes *inside* one slepau, `cargo test -p <crate>` plus the one
-`talebox` integration binary that covers the behaviour is the honest gate.
+For changes *inside* one slepau, `cargo test -p <crate>` plus the
+`tests/it` module that covers the behaviour is the honest gate.
 If you believe a fed lane is needed, say why first — and prefer
 `test fed --m1`, which stops after M1's acceptance and skips the five
 walkthroughs.

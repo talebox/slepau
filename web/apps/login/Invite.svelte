@@ -39,7 +39,8 @@
 		}).then(
 			() => {
 				// Same cookie /login writes, so the same landing rule applies.
-				location.href = path;
+				// `replace` keeps /invite out of history (see Login.svelte).
+				location.replace(path);
 			},
 			(err) => {
 				busy = false;

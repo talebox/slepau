@@ -174,6 +174,7 @@ class UserData {
 	 */
 	get_photos(users) {
 		return users.map(user => {
+			if (!user || typeof user !== "string") return { user, photo: undefined }
 			if (!this.user_photos[user] && !this.photo_requests[user]) {
 				this.photo_requests[user] = fetchE(`/auth/user/${user}/photo`)
 					.then(v => v.text())

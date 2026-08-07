@@ -38,7 +38,9 @@
 			// `?path=` is the complete redirect target — the referring app
 			// passes its own `location.pathname`, prefix and all. Never
 			// prepend anything to it.
-			location.href = safe_path(path);
+			// `replace` so login leaves no history entry — back button
+			// skips it and goes to wherever the user was before.
+			location.replace(safe_path(path));
 		}, notifications.addError);
 	}
 	function onReset() {

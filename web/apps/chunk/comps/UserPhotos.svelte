@@ -15,7 +15,7 @@
                 .sort((a, b) => access_map[b[1]] < access_map[a[1]] ? 1 : -1),
         );
         let users = new Set(access.map(({ user, access }) => user));
-        users.add(chunk?.owner); // Add chunk owner
+        if (chunk?.owner) users.add(chunk.owner); // Add chunk owner
         users.delete(user_claims.user); // Remove ourselves
         users = user_data
             .get_photos([...users].sort())

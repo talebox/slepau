@@ -2,11 +2,15 @@
 	import { onDestroy } from "svelte";
 	import { db } from "../store";
 	import { passed_since_pretty } from "@utils/utils";
-    import UserPhotos from "./UserPhotos.svelte";
+	import UserPhotos from "./UserPhotos.svelte";
 
 	export let id;
 	$: chunk$ = id ? db.subscribeTo(`chunks/${id}`) : undefined;
 	$: chunk = chunk$ ? $chunk$ : undefined;
+	// Edit.svelte subscribes to the same resource with `request_on: false`
+	// (to avoid racing its own writes), so the sub never auto-requests.
+	// Request it ourselves — the reply carries `resource` and sets the sub.
+	$: if (id) db.maybe_request_update(`chunks/${id}`);
 
 	$: modified = chunk?.modified;
 	$: created = chunk?.created;
@@ -24,75 +28,75 @@
 			mstring = v_d;
 			cstring = v_c;
 			const delay_ms = Math.min(delay_ms_d, delay_ms_c);
-			// if (process.env.NODE_ENV === "development") {
-			// 	console.log("Delaying ", delay_ms);
-			// }
 			clear = setTimeout(() => update(modified, created), delay_ms);
 		}
 	}
 	$: update(modified, created);
 	onDestroy(() => clearTimeout(clear));
-
-	$: values = Object.entries({
-		...chunk,
-		created: cstring,
-		modified: mstring,
-	});
 </script>
 
-<table class="table">
-	<tbody>
-		{#each values as [k, v]}
-			{#if ["string"].includes(typeof v)}
-				<tr><th>{k} </th><td>{v}</td></tr>
-			{/if}
-		{/each}
-	</tbody>
-</table><div style="display: flex; justify-content:space-evenly;">
-	<div title="Parents">
-		<svg fill="currentColor" viewBox="0 0 16 16">
-			<path
-				fill-rule="evenodd"
-				d="M8 15a.5.5 0 0 0 .5-.5V2.707l3.146 3.147a.5.5 0 0 0 .708-.708l-4-4a.5.5 0 0 0-.708 0l-4 4a.5.5 0 1 0 .708.708L7.5 2.707V14.5a.5.5 0 0 0 .5.5"
-			/>
-		</svg>
-		{chunk?.parents}
-	</div>
-	<div title="Children">
-		<svg fill="currentColor" viewBox="0 0 16 16">
-			<path
-				fill-rule="evenodd"
-				d="M8 1a.5.5 0 0 1 .5.5v11.793l3.146-3.147a.5.5 0 0 1 .708.708l-4 4a.5.5 0 0 1-.708 0l-4-4a.5.5 0 0 1 .708-.708L7.5 13.293V1.5A.5.5 0 0 1 8 1"
-			/>
-		</svg>
-		{chunk?.children}
-	</div>
-</div><div class="photos">
-	<UserPhotos {chunk}/>
+{#if chunk}
+<dl class="meta">
+	<div><dt>owner</dt><dd>{chunk.owner}</dd></div>
+	<div><dt>created</dt><dd>{cstring}</dd></div>
+	<div><dt>modified</dt><dd>{mstring}</dd></div>
+	{#if chunk.conflict_of}
+		<div><dt>conflict of</dt><dd>{chunk.conflict_of}</dd></div>
+	{/if}
+</dl>
+<div class="stats">
+	<span class="badge" title="Parents">↑ {chunk.parents}</span>
+	<span class="badge" title="Children">↓ {chunk.children}</span>
 </div>
+<div class="photos">
+	<UserPhotos {chunk} />
+</div>
+{/if}
 
 <style>
-	.table {
-		font-size: 0.9em;
-		margin-block: 8px;
+	.meta {
+		margin: 0;
+		padding: 8px;
+		font-size: 0.85em;
+		line-height: 1.6;
 	}
-	.table td,
-	.table th {
-		padding: 1px;
+	.meta > div {
+		display: flex;
+		gap: 6px;
 	}
-	.table th {
+	.meta dt {
+		margin: 0;
+		color: var(--text-muted);
+		font-weight: normal;
+		text-transform: lowercase;
+	}
+	.meta dd {
+		margin: 0;
+		flex: 1;
 		text-align: right;
+		overflow-wrap: anywhere;
 	}
-	.table tr {
-		background: none;
+	.stats {
+		display: flex;
+		justify-content: center;
+		gap: 8px;
+		padding: 4px 8px 8px;
 	}
-	.photos{
+	.badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 1px 6px;
+		border-radius: 99px;
+		background: var(--background-alt);
+		font-size: 0.8em;
+	}
+	.photos {
 		display: flex;
 		flex-flow: row wrap;
 		justify-content: center;
 		align-items: center;
 		gap: 8px;
-		margin: auto;
-		margin-block: 12px;
+		padding: 4px 8px 10px;
 	}
 </style>

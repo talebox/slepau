@@ -72,7 +72,7 @@
                         <div
                             class={s.right}
                             on:click|stopPropagation={() => {
-                                navigate(`/app/well/${chunk.id}`);
+                                navigate(`${globalThis.PREFIX}/app/well/${chunk.id}`);
                                 showing = false;
                             }}
                         />

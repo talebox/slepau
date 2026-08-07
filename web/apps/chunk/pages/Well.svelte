@@ -74,7 +74,7 @@
 				? "initial"
 				: "1px solid #8888"}
 		>
-			<Link to={"/app/well/" + (parent.id || "")}>
+			<Link to={`${globalThis.PREFIX}/app/well/${parent.id || ""}`}>
 				{parent.props?.title ??
 					"<" +
 						passed_since_pretty(

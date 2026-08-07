@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use client::secret::TokenStore;
 use log::{debug, warn};
 use tauri::{
 	http::{header, Request, Response, StatusCode},
@@ -116,10 +117,14 @@ async fn from_node<R: Runtime>(
 	let method =
 		reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
 
-	match http::fetch_bytes(&shell, method, target, headers, body).await {
-		Ok(reply) => node_response(reply),
+	let has_token = shell.token().get().is_some();
+	match http::fetch_bytes(&shell, method.clone(), target, headers, body).await {
+		Ok(reply) => {
+			debug!("{method} {target} -> {} (token={has_token})", reply.status);
+			node_response(reply)
+		},
 		Err(reason) => {
-			debug!("{target} didn't resolve: {reason}");
+			debug!("{method} {target} didn't resolve: {reason} (token={has_token})");
 			text(StatusCode::SERVICE_UNAVAILABLE, &reason)
 		},
 	}

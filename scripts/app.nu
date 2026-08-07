@@ -17,35 +17,77 @@ use stack.nu *
 const DEV_NODE = "http://localhost:8000"
 
 # Builds the Parcel bundles the shell hosts — the same `--public-url /web`
-# build the browser gets.
+# build the browser gets. Skipped when `web/dist` is already newer than every
+# source under `web/apps` and `web/common` — a no-op rebuild still costs ~2.5s
+# and rewrites `web/dist`, which would cascade into `app_dist` and a cargo
+# rebuild for nothing.
 export def app_web [] {
 	load_env_dev
+	let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
+		| where ($in | path type) == file
+		| each { ls -l $in | get modified | first }
+		| sort
+		| last)
+	let dist_built = (ls -af web/dist | get modified | sort | last)
+	if ($dist_built | into datetime) >= ($newest_src | into datetime) {
+		print "web/dist is up to date."
+		return
+	}
 	cd web
 	yarn build
+}
+
+# `cp` with a content check: only writes when the destination is missing or
+# differs. Returns true when it copied. Mirrors `build.rs`'s `copy_shell` — a
+# `rerun-if-changed` path is watching `app/dist`, so touching files we didn't
+# need to touch would rebuild the crate for nothing.
+def copy_if_changed [from: string, to: string] {
+	mkdir ( $to | path dirname)
+	let same = ($to | path exists) and ((open -r $from) == (open -r $to))
+	if $same { return false }
+	cp $from $to
+	true
+}
+
+# Recursively mirror `src/` into `dst/`, writing only changed files. Returns
+# the count of files written. A `rm -rf` + `cp -r` would bump every mtime and
+# force a cargo rebuild even when the bundle is byte-identical.
+def mirror_if_changed [src: string, dst: string] {
+	let n = (ls -af $src | each {|e|
+		if $e.type == dir {
+			mirror_if_changed $e.name ($dst | path join ($e.name | path basename))
+		} else {
+			if (copy_if_changed $e.name ($dst | path join ($e.name | path basename))) { 1 } else { 0 }
+		}
+	} | default 0 | math sum)
+	$n | into int
 }
 
 # Assembles app/dist: the shell's own screen (build.rs copies app/src) plus the
 # Parcel bundles, mirrored into the URL layout nginx serves so each router's
 # basepath resolves unchanged. Tauri embeds `frontendDist` at *compile* time,
-# so this has to run before cargo does.
+# so this has to run before cargo does — but only changed files are written,
+# so an unchanged bundle doesn't trigger a rebuild.
 export def app_dist [] {
 	if not ("web/dist" | path exists) {
 		error make {msg: "web/dist is missing — run `dev web build` (or app build) first"}
 	}
-	mkdir app/dist
-	rm -rf app/dist/web app/dist/chunk app/dist/auth app/dist/media app/dist/login
+	mkdir app/dist app/dist/web app/dist/chunk/app app/dist/login
 
 	# /web/<app>/… — every hashed asset, exactly as built
-	mkdir app/dist/web
-	cp -r web/dist/* app/dist/web/
+	let n = (mirror_if_changed web/dist app/dist/web)
 
 	# The pages, at the paths their routers expect
-	mkdir app/dist/chunk/app app/dist/login
-	cp web/dist/chunk/index.html app/dist/chunk/app/index.html
-	cp web/dist/chunk/home.html app/dist/chunk/index.html
-	cp web/dist/login/index.html app/dist/login/index.html
+	mut n = $n
+	$n = $n + (if (copy_if_changed web/dist/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })
 
-	print "app/dist assembled (shell + web bundles)."
+	if $n > 0 {
+		print $"app/dist assembled ($n) files changed."
+	} else {
+		print "app/dist is up to date."
+	}
 }
 
 # Debug build + run with the webview attached — the desktop dev loop.

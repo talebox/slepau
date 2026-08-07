@@ -19,14 +19,12 @@
 //! the family published on purpose, and nothing else — there is no
 //! listing, no other dataset, and no key involved.
 //!
-//! These ride the web listener ([`crate::web`]), beside `/version`, so
-//! they are on the one port the binary answers for that isn't a slepau's.
-//! `TALEBOX_WEB=0` turns that listener off and takes the release lane with
-//! it — a deployment that does this is one where nginx serves the dist off
-//! disk, and it has no node to fetch an APK from either.
-//!
-//! nginx is out of this crate's scope; the front door needs one location
-//! block pointing `/release/` at `TALEBOX_WEB_SOCKET`. See
+//! These ride the front door ([`crate::web`]), beside `/version`, so they
+//! are on the one port the binary answers for that isn't a slepau's —
+//! reachable directly, no proxy in the way. `TALEBOX_WEB=0` turns the
+//! door off and takes the release lane with it — a deployment that does
+//! this is one where nginx does all the routing itself, and it needs one
+//! location block pointing `/release/` at `TALEBOX_WEB_SOCKET`. See
 //! `docs/talebox_release.md`.
 
 use std::{path::Path as FsPath, str::FromStr};

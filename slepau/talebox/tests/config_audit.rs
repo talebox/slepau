@@ -169,8 +169,8 @@ fn db_init_cannot_come_back_as_one_url_for_five_services() {
 }
 
 /// The one routing table (`config/routes.toml`), which `scripts/nginx.nu`
-/// renders every nginx config from and `build.rs` generates the first-boot
-/// config from.
+/// renders every nginx config from and `build.rs` generates the front
+/// door's `routing.rs` from.
 fn routes() -> toml::Table {
 	fs::read_to_string(repo("config/routes.toml"))
 		.expect("config/routes.toml should be readable")
@@ -273,29 +273,82 @@ fn no_config_claims_to_know_where_the_web_dist_is() {
 	}
 }
 
-/// The nginx config a fresh box writes for itself is *generated from the
-/// table* (`build.rs`), so it cannot name a port no service binds. Reading
-/// it back is the cheapest proof that the generation actually happened.
+/// The front door's routing table (`routing.rs`) is *generated from the
+/// table* (`build.rs`), so a page or a service added there reaches the
+/// door without anyone editing Rust. This reads the generated source back
+/// against a fresh parse of `config/routes.toml` — the cheapest proof
+/// that the generation happened, and that it carried everything.
+///
+/// This is the successor to the regression test for the bug where
+/// `/chunk` 404'd on a deployed box: the door's decision table (redirects
+/// included) is now unit-tested in `src/web.rs`, and this test pins that
+/// the *inputs* to those decisions come from the table.
 #[test]
-fn the_first_boot_nginx_config_comes_from_the_table() {
-	let generated = include_str!(concat!(env!("OUT_DIR"), "/nginx.rs"));
+fn the_front_doors_routing_table_comes_from_the_table() {
+	let generated = include_str!(concat!(env!("OUT_DIR"), "/routing.rs"));
 	let routes = routes();
-	for name in ["auth", "chunk", "media", "vreji"] {
-		let port = routes["slepau"][name]["port"].as_integer().unwrap();
+	let front = routes["front"].as_table().unwrap();
+	let slepau = routes["slepau"].as_table().unwrap();
+
+	// The door's own document root
+	let root = front["root"].as_str().unwrap();
+	assert!(
+		generated.contains(&format!("pub static FRONT_ROOT: &str = {root:?};")),
+		"the door's root should be the table's [front].root"
+	);
+
+	for name in front["slepau"].as_array().unwrap() {
+		let name = name.as_str().unwrap();
+		let svc = slepau.get(name).and_then(|s| s.as_table()).unwrap();
+
 		assert!(
-			generated.contains(&format!("127.0.0.1:{port}")),
-			"first boot's nginx config never proxies to {name} on {port}"
+			generated.contains(&format!("name: {name:?}")),
+			"the door doesn't carry {name}"
 		);
+
+		// Every page, in the path shape (`/<svc>` spliced into the matcher)
+		if let Some(pages) = svc.get("pages").and_then(|p| p.as_table()) {
+			for (matcher, file) in pages {
+				let file = file.as_str().unwrap();
+				let (exact, path) = if let Some(p) = matcher.strip_prefix("= ") {
+					if p == "/" {
+						(true, format!("/{name}/"))
+					} else {
+						(true, format!("/{name}{p}"))
+					}
+				} else if let Some(p) = matcher.strip_prefix("~ ^") {
+					(false, format!("/{name}{p}"))
+				} else {
+					panic!("routes.toml: unknown page matcher '{matcher}'")
+				};
+				assert!(
+					generated.contains(&format!(
+						"Page {{ exact: {exact}, path: {path:?}, file: {file:?} }}"
+					)),
+					"the door is missing {name}'s page {path} -> {file}"
+				);
+			}
+		}
+
+		// `root_redirect`, e.g. vreji's `/vreji/` -> `/vreji/app`
+		if let Some(redirect) = svc.get("root_redirect").and_then(toml::Value::as_str) {
+			assert!(
+				generated.contains(&format!("root_redirect: Some({redirect:?})")),
+				"the door is missing {name}'s root_redirect"
+			);
+		}
 	}
-	let web = routes["web"]["port"].as_integer().unwrap();
-	assert!(
-		generated.contains(&format!("127.0.0.1:{web}")),
-		"first boot's nginx config never proxies to the web listener"
-	);
-	assert!(
-		!generated.contains("include sites/"),
-		"self-contained: a fresh box has no sites/ to include"
-	);
+
+	// The guest face: [front].public, proxied with nothing stripped
+	if let Some(public) = front.get("public").and_then(|p| p.as_table()) {
+		for (path, service) in public {
+			let service = service.as_str().unwrap();
+			assert!(
+				generated.contains(&format!("({path:?}, {service:?})")),
+				"the door is missing the public route {path} -> {service}"
+			);
+		}
+	}
 }
 
 #[test]

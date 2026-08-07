@@ -228,7 +228,7 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	let (status, _) = request(node.ports.vreji, "GET", "/safety", None);
 	assert_eq!(status, 403, "vreji answers on its own port");
 
-	// ── the embedded dist, on the paths nginx serves ───────────────────
+	// ── the front door: the dist, on the paths nginx used to serve ─────
 	let (status, body) = request(node.ports.web, "GET", "/", None);
 	assert_eq!(status, 200);
 	assert!(body.contains("front door"), "/ is talebox's home.html");
@@ -244,6 +244,42 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	let (status, body) = request(node.ports.web, "GET", "/chunk/", None);
 	assert!(body.contains("chunk home"), "and / is still the home page");
 	assert_eq!(status, 200);
+
+	// The tarak bug, pinned end to end: the front page links `/chunk`
+	// (no slash), and the door must redirect it, not 404
+	let (status, body) = request(node.ports.web, "GET", "/chunk", None);
+	assert_eq!(status, 301, "/chunk redirects to its slash: {body}");
+	assert!(
+		body.to_lowercase().contains("location: /chunk/"),
+		"…to /chunk/: {body}"
+	);
+
+	// vreji has no home page — its root bounces to the app
+	let (status, body) = request(node.ports.web, "GET", "/vreji/", None);
+	assert_eq!(status, 302, "/vreji/ is a root_redirect: {body}");
+	assert!(
+		body.to_lowercase().contains("location: /vreji/app"),
+		"…to /vreji/app: {body}"
+	);
+
+	// ── the front door: the proxy half, no nginx anywhere ─────────────
+	//
+	// A write chunk refuses is proof the request crossed the door, got
+	// its X-Real-IP stamped (chunk refuses a request without one), had
+	// its prefix stripped, and was answered by chunk itself.
+	let (status, _) = request(node.ports.web, "PUT", "/chunk/chunks", Some("{}"));
+	assert_eq!(status, 403, "the door hands /chunk/* to chunk");
+
+	// The guest face: /page/ proxied with nothing stripped
+	let (status, _) = request(node.ports.web, "GET", "/page/babab-dabab", None);
+	assert!(
+		matches!(status, 200 | 404),
+		"the door hands /page/* to chunk unchanged ({status})"
+	);
+
+	// …and media, gated on a token: a 403 is media's router answering
+	let (status, _) = request(node.ports.web, "GET", "/media/stats", None);
+	assert_eq!(status, 403, "the door hands /media/* to media");
 
 	// The version the front door toasts, and the formats that ride heads
 	let (status, body) = request(node.ports.web, "GET", "/version", None);

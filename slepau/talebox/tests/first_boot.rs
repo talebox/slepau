@@ -1,11 +1,11 @@
 //! The first-boot gate, end to end: a fresh box with no keys, no pool, no
-//! nginx config, no escrow — what `talebox` does on its very first run.
+//! escrow — what `talebox` does on its very first run.
 //!
 //! The ceremony needs a TTY (the human writes down a passphrase), and a
 //! test isn't one, so a fresh boot here refuses at the escrow step — but
-//! not before minting the keys, opening the pool, and writing the nginx
-//! config. That "everything before the ceremony landed" is the claim this
-//! test pins.
+//! not before minting the keys, opening the pool, and announcing the
+//! front door. That "everything before the ceremony landed" is the claim
+//! this test pins.
 
 use std::{
 	fs,
@@ -30,10 +30,10 @@ fn free_port() -> u16 {
 		.port()
 }
 
-/// A fresh boot, no TTY: the binary mints keys, opens the pool, writes the
-/// nginx config, then refuses at the ceremony with instructions.
+/// A fresh boot, no TTY: the binary mints keys, opens the pool, says where
+/// the browser reaches it, then refuses at the ceremony with instructions.
 #[test]
-fn a_fresh_boot_mints_keys_pool_and_nginx_then_asks_for_a_tty() {
+fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 	let dir = TmpDir::new("first_boot", "fresh");
 	let web = free_port();
 
@@ -80,19 +80,12 @@ fn a_fresh_boot_mints_keys_pool_and_nginx_then_asks_for_a_tty() {
 	assert!(dir.join("node.k").is_file(), "node.k minted by pool open");
 	assert!(dir.join("pool").is_dir(), "pool folder created");
 
-	// 3. The nginx config, self-contained, pointing at the right ports
-	let nginx = dir.join("talebox.nginx.conf");
-	assert!(nginx.is_file(), "nginx config written");
-	let conf = fs::read_to_string(&nginx).unwrap();
-	assert!(conf.contains("127.0.0.1:4001"), "proxies to auth: {conf}");
-	assert!(conf.contains("127.0.0.1:4002"), "proxies to chunk: {conf}");
+	// 3. The front door: announced, not installed. No nginx config is
+	// written any more — the binary routes itself (src/web.rs), so there
+	// is nothing beside the data dir to install or go stale.
 	assert!(
-		conf.contains("127.0.0.1:4000"),
-		"proxies to the web listener: {conf}"
-	);
-	assert!(
-		!conf.contains("include sites/"),
-		"self-contained, no includes a fresh box doesn't have: {conf}"
+		!dir.join("talebox.nginx.conf").exists(),
+		"no nginx config: the box is its own front door"
 	);
 
 	// 4. The pool is openable and has no escrow yet (the ceremony didn't run)
@@ -103,10 +96,11 @@ fn a_fresh_boot_mints_keys_pool_and_nginx_then_asks_for_a_tty() {
 		"no escrow — the ceremony was refused"
 	);
 
-	// 5. The stdout reported what it did
+	// 5. The stdout reported what it did, and where the browser goes
 	assert!(stdout.contains("PASETO keys: generated"), "{stdout}");
 	assert!(stdout.contains("Pool keys: generated"), "{stdout}");
-	assert!(stdout.contains("nginx config:"), "{stdout}");
+	assert!(stdout.contains("Front door:"), "{stdout}");
+	assert!(stdout.contains("no nginx needed"), "{stdout}");
 }
 
 /// A second run finds the keys and the pool, so it skips straight to the

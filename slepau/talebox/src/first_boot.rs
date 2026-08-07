@@ -12,7 +12,7 @@
 //! | config (ports, paths) | env unset | defaulted in-process, printed |
 //! | PASETO keys | files absent | minted by `auth::keys::generate` |
 //! | pool keys | files absent | minted by `Pool::open_at` (auto) |
-//! | nginx | no config beside the data dir | a self-contained block is written, with instructions |
+//! | the front door | — | nothing to install: the binary routes itself (`crate::web`); the URL is printed |
 //! | escrow (object #0) | absent from the pool | the ceremony: passphrase generated, printed once, human confirms |
 //!
 //! Federation's *join* ceremony is a different flow ("I'm a new node in an
@@ -39,11 +39,13 @@ const DEFAULT_PORTS: &[(&str, &str)] = &[
 	("CHUNK_SOCKET", "127.0.0.1:4002"),
 	("MEDIA_SOCKET", "127.0.0.1:4003"),
 	("VREJI_SOCKET", "127.0.0.1:4004"),
-	("TALEBOX_WEB_SOCKET", "127.0.0.1:4000"),
+	// The front door: the one socket a browser talks to, so the one that
+	// listens beyond loopback. The services stay behind it.
+	("TALEBOX_WEB_SOCKET", "0.0.0.0:4000"),
 ];
 
 /// Run the gate. Returns `Ok(())` when the box is ready to boot — keys
-/// present, pool open, escrow sealed, nginx explained.
+/// present, pool open, escrow sealed, the front door announced.
 ///
 /// Returns `Err` only for a failure that means boot is impossible (a key
 /// mint failed, the pool won't open, the human declined the ceremony). A
@@ -109,7 +111,7 @@ pub fn run() -> PoolResult<()> {
 	default_config(&data_dir);
 	ensure_paseto_keys()?;
 	let pool = ensure_pool()?;
-	ensure_nginx(&data_dir).map_err(|e| PoolError::Io(e))?;
+	announce_front_door();
 	ensure_escrow(&pool)?;
 	println!("└────────────────────────────────────────────────────────────");
 	println!();
@@ -252,40 +254,17 @@ fn ensure_pool() -> PoolResult<Pool> {
 	Ok(pool)
 }
 
-/// Writes a self-contained nginx server block beside the data dir and
-/// tells the human where to install it. nginx is the one external
-/// dependency the binary cannot bundle; this is explanation, not a
-/// question — the box boots either way, but it's unreachable from a
-/// browser without it.
-fn ensure_nginx(data: &Path) -> Result<(), String> {
-	let conf = data.join("talebox.nginx.conf");
-	let body = nginx_config();
-	std::fs::write(&conf, body).map_err(|e| format!("write {conf:?}: {e}"))?;
-	println!("│ nginx config: {}", conf.display());
-	println!(
-		"│   install it: sudo cp {conf_path} /etc/nginx/sites-enabled/talebox.conf",
-		conf_path = conf.display()
-	);
-	println!("│   then:       sudo nginx -s reload");
-	println!("│   again later: talebox print-nginx");
-	println!("│ (nginx is required for the browser to reach the box)");
-	Ok(())
-}
-
-/// A self-contained nginx server block — no `include sites/…`, because a
-/// fresh box doesn't have them. Static files proxy to the web listener
-/// (the node's own, which serves the embedded dist); API and stream go to
-/// their service ports.
-///
-/// Generated at build time from `config/routes.toml` (see `build.rs`), the
-/// same table `scripts/nginx.nu` renders every other nginx config from —
-/// so a port that moves in the table moves here too, instead of failing on
-/// a family member's first boot.
-pub fn nginx_config() -> String {
-	mod generated {
-		include!(concat!(env!("OUT_DIR"), "/nginx.rs"));
-	}
-	generated::NGINX_CONF.to_string()
+/// Says where the browser reaches the box. Nothing to install and nothing
+/// to keep in sync: the binary is its own front door (`crate::web`), routing
+/// the same `config/routes.toml` every nginx flavor is rendered from. A
+/// deployment that *wants* nginx in front (TLS, a public domain) proxies to
+/// this socket and the door behaves the same.
+fn announce_front_door() {
+	let socket =
+		std::env::var("TALEBOX_WEB_SOCKET").unwrap_or_else(|_| "0.0.0.0:4000".into());
+	let port = socket.rsplit(':').next().unwrap_or("4000");
+	println!("│ Front door: http://<this-box>:{port}  (TALEBOX_WEB_SOCKET={socket})");
+	println!("│   the binary routes everything itself — no nginx needed");
 }
 
 /// The recovery ceremony, if it hasn't been done yet.

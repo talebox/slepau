@@ -1,9 +1,11 @@
 # The one routing table.
 #
 # `scripts/nginx.nu` renders every nginx config from this file (dev, server,
-# device and stack flavors); `scripts/dev.nu`, `scripts/stack.nu` and
-# talebox's first boot read the same map. Nothing else should know a port
-# number, and nothing should hand-edit an nginx config again.
+# device and stack flavors); `scripts/dev.nu` and `scripts/stack.nu` read the
+# same map, and talebox's `build.rs` generates its built-in front door's
+# routing (`slepau/talebox/src/web.rs`) from it — which is why a family node
+# needs no nginx at all. Nothing else should know a port number, and nothing
+# should hand-edit an nginx config again.
 #
 # TOML because that is this repo's convention for config shared across
 # languages (`config/regex.toml` already crosses Rust <-> JS; this one
@@ -21,7 +23,8 @@
 #                  door so a missing service can't 502 the box
 #   relay          lasna's wildcard proquint server (server flavor only)
 
-# The node binary's embedded web listener (config/talebox/*.toml).
+# The node binary's built-in front door (config/talebox/*.toml): the dist,
+# /version, /release, and — with nothing in front — every slepau by path.
 [web]
 port = 4000
 

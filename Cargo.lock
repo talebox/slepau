@@ -3816,6 +3816,7 @@ dependencies = [
  "env_logger",
  "hex",
  "hyper 1.11.0",
+ "hyper-util",
  "log",
  "media",
  "pasetors",

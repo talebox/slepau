@@ -12,13 +12,15 @@
 //! | `zarci` | `--features zarci` | a store-management backend. Not family estate; nothing in the walkthrough touches it |
 //! | `lasna` | never | not a slepau: it is the tunnel daemon, mode-driven (`LASNA_MODE`), with its own `:7000`/`:7001` listeners and its own nginx server block. Carrying it would mean carrying a second lifecycle, not a router |
 //!
-//! ## One process, several listeners
+//! ## One process, several listeners, one door
 //!
 //! Each service keeps its own `SOCKET` and listens on it, exactly as it
-//! does today — one `tokio::spawn` per listener, one runtime. That is
-//! what "nginx unchanged" means literally: the proxy still finds chunk on
-//! `127.0.0.1:4002`. Merging them behind one port with path prefixes
-//! would have been a nginx change, and nginx is not in scope.
+//! does today — one `tokio::spawn` per listener, one runtime — so an
+//! nginx-fronted deployment still finds chunk on `127.0.0.1:4002`. On top
+//! of them the front door ([`crate::web`]) listens on `TALEBOX_WEB_SOCKET`
+//! and routes the whole box itself: the dist off its own bytes, the APIs
+//! and websockets over loopback. A family node needs nothing in front;
+//! nginx stays a choice (TLS, subdomains), not a requirement.
 //!
 //! ## One env, five services
 //!

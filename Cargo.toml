@@ -46,6 +46,10 @@ tower = { version = "0.5.3", features = [
 ] }
 tower_governor = "0.8.0"
 hyper = { version = "1", features = ["full"] }
+# The front door's proxy half (slepau/talebox/src/web.rs): the pooled
+# loopback client and the tokio<->hyper io adapters. Already in the tree
+# through axum.
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 lazy_static = "1.4.0"
 proquint = { git = "https://github.com/rubend056/proquint-rs", branch="master"}
 rand = "0.9"

@@ -55,6 +55,11 @@ Three scope honesty lines, said here rather than discovered later:
   in one process and embeds the web dist. nginx stays in front for TLS
   and routing, unchanged — replacing it is a chapter-3 question
   (doc-generated config), not this one.
+  *(Since answered, earlier than planned: the binary is its own front
+  door — `slepau/talebox/src/web.rs` routes the same `config/routes.toml`
+  the nginx flavors are rendered from, so a family node needs nothing
+  installed in front. nginx remains the door for TLS/subdomain/server
+  deployments, proxying to `TALEBOX_WEB_SOCKET`.)*
 
 ## What exists today (what we build on)
 

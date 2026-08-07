@@ -23,8 +23,9 @@ samn = ["dep:samn"]
 zarci = ["dep:zarci"]
 
 [build-dependencies]
-# `build.rs` generates the first-boot nginx config from config/routes.toml,
-# so the one routing table is authoritative for the binary too.
+# `build.rs` generates the front door's routing table (`routing.rs`) from
+# config/routes.toml — the same table `scripts/nginx.nu` renders the nginx
+# lanes from, so the one routing table is authoritative for the binary too.
 toml.workspace = true
 
 [dependencies]
@@ -41,6 +42,7 @@ axum.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
 hyper.workspace = true
+hyper-util.workspace = true
 clap.workspace = true
 log.workspace = true
 env_logger.workspace = true

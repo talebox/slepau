@@ -117,7 +117,7 @@ fn approve(box_: &Node, cookie: &str) -> serde_json::Value {
 
 #[test]
 fn a_pasted_invite_and_one_click_enrol_a_second_box() {
-	let mut north = north("enrol");
+	let north = north("enrol");
 	let cookie = admin_cookie(&north);
 	assert_eq!(north.epoch(), Some(1), "the founding box signs epoch 1");
 
@@ -198,7 +198,7 @@ fn a_pasted_invite_and_one_click_enrol_a_second_box() {
 /// ceremony door.
 #[test]
 fn a_member_logs_in_without_a_ceremony() {
-	let mut north = north("light");
+	let north = north("light");
 	let cookie = admin_cookie(&north);
 	let (status, res) =
 		request(north.ports.auth, "GET", "/fed/invites", None, Some(&cookie));
@@ -231,7 +231,7 @@ fn a_member_logs_in_without_a_ceremony() {
 /// puts "nobody stares at a first-boot spinner" in the notification table.
 #[test]
 fn an_unapproved_join_gives_up_with_a_sentence_and_keeps_its_place() {
-	let mut north = north("unapproved");
+	let north = north("unapproved");
 	let cookie = admin_cookie(&north);
 	let link = invite(&north, &cookie, "blind", "south");
 
@@ -261,7 +261,7 @@ fn an_unapproved_join_gives_up_with_a_sentence_and_keeps_its_place() {
 /// and must re-pin nothing it already has.
 #[test]
 fn a_reboot_mid_join_resumes_and_still_enrols() {
-	let mut north = north("resume");
+	let north = north("resume");
 	let cookie = admin_cookie(&north);
 	let link = invite(&north, &cookie, "member", "south");
 
@@ -296,7 +296,7 @@ fn a_reboot_mid_join_resumes_and_still_enrols() {
 /// is safe and taking one from a stranger is not.
 #[test]
 fn a_doc_from_a_stranger_is_refused_by_the_box_that_pinned_a_root() {
-	let mut north = north("stranger");
+	let north = north("stranger");
 	let cookie = admin_cookie(&north);
 	let mut link: serde_json::Value =
 		serde_json::from_str(&invite(&north, &cookie, "member", "south")).unwrap();
@@ -332,7 +332,7 @@ fn a_doc_from_a_stranger_is_refused_by_the_box_that_pinned_a_root() {
 /// on `/fed/doc` and must not be the same status code here.
 #[test]
 fn a_burned_invite_is_fatal_and_not_something_to_wait_through() {
-	let mut north = north("burned");
+	let north = north("burned");
 	let cookie = admin_cookie(&north);
 	let link = invite(&north, &cookie, "member", "south");
 
@@ -360,7 +360,7 @@ fn a_burned_invite_is_fatal_and_not_something_to_wait_through() {
 /// what it does.
 #[test]
 fn a_declined_join_stops_the_joiner_instead_of_polling_forever() {
-	let mut north = north("declined");
+	let north = north("declined");
 	let cookie = admin_cookie(&north);
 	let link = invite(&north, &cookie, "member", "south");
 	let mut south = joiner("declined_joiner", &link, &[(
@@ -408,7 +408,7 @@ fn a_declined_join_stops_the_joiner_instead_of_polling_forever() {
 /// first's entry.
 #[test]
 fn two_boxes_joining_at_once_become_two_nodes() {
-	let mut north = north("concurrent");
+	let north = north("concurrent");
 	let cookie = admin_cookie(&north);
 	let one = invite(&north, &cookie, "member", "south");
 	let two = invite(&north, &cookie, "blind", "east");
@@ -441,7 +441,7 @@ fn two_boxes_joining_at_once_become_two_nodes() {
 /// between the offer and the signature is invisible to the box being enrolled.
 #[test]
 fn the_tier_in_the_invite_is_the_tier_the_doc_grants() {
-	let mut north = north("tier");
+	let north = north("tier");
 	let cookie = admin_cookie(&north);
 	for (tier, test) in [("blind", "tier_blind"), ("member", "tier_member")] {
 		let link = invite(&north, &cookie, tier, "south");
@@ -489,7 +489,7 @@ fn the_tier_in_the_invite_is_the_tier_the_doc_grants() {
 /// read nothing — the doc would say otherwise.
 #[test]
 fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
-	let mut north = north("keys");
+	let north = north("keys");
 	let cookie = admin_cookie(&north);
 	let link = invite(&north, &cookie, "member", "south");
 	let mut south = joiner("keys_joiner", &link, &[]);

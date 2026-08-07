@@ -3842,6 +3842,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "toml",
+ "tower",
  "tower-http",
  "vreji",
  "webpki-roots",

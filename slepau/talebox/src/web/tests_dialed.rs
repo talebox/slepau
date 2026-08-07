@@ -195,7 +195,7 @@ fn the_bare_ceremony_paths_are_not_a_second_way_in() {
 				..
 			}),
 			"{prefixed} is the only address a box with no doc can reach auth's \
-			 ceremony doors at; first_boot must dial this and not {bare}"
+			 ceremony doors at; fed::join must dial this and not {bare}"
 		);
 		assert!(
 			!matches!(table(bare, &method), Route::Proxy {

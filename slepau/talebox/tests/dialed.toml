@@ -5,9 +5,9 @@
 # imports another:
 #
 #   1. the handler                 slepau/<svc>/src/ends/*.rs, or the node's own
-#   2. the node's own door         slepau/talebox/src/web.rs   (`route`/`table`)
+#   2. the node's own door         slepau/talebox/src/web.rs   (`route`, `door::table`)
 #   3. the rendered nginx          scripts/nginx.nu × config/routes.toml
-#   4. the caller                  first_boot.rs, blob.rs, the app, a peer
+#   4. the caller                  fed/join.rs, blob.rs, the app, a peer
 #
 # Read by `src/web/tests_dialed.rs` (artifact 2) and `tests/it/route_audit.rs`
 # (artifacts 3 and 4). A path added here fails both until every door answers.
@@ -34,7 +34,7 @@
 dialed = "/fed/stream"
 mounted = "/fed/stream"
 answers = "node"
-caller = "slepau/talebox/src/fed.rs"
+caller = "slepau/talebox/src/fed/transport.rs"
 front_key = "fed_stream"
 why = "the wire: one authenticated websocket per peer pair"
 
@@ -42,7 +42,7 @@ why = "the wire: one authenticated websocket per peer pair"
 dialed = "/auth/fed/join"
 mounted = "/fed/join"
 answers = "auth"
-caller = "slepau/talebox/src/first_boot.rs"
+caller = "slepau/talebox/src/fed/join.rs"
 why = """a joining box redeems its enrollment secret. It has no account and no \
 doc, so this is a plain HTTP POST at whatever address the invite carried — \
 which is a front door, not a service port."""
@@ -51,7 +51,7 @@ which is a front door, not a service port."""
 dialed = "/auth/fed/doc"
 mounted = "/fed/doc"
 answers = "auth"
-caller = "slepau/talebox/src/first_boot.rs"
+caller = "slepau/talebox/src/fed/join.rs"
 why = """a joining box fetches its first signed doc. The wire's handshake wants \
 a doc on both sides, so the joiner cannot use the wire to get the thing the \
 wire requires."""
@@ -60,7 +60,7 @@ wire requires."""
 dialed = "/auth/fed/joins/babab-dabab"
 mounted = "/fed/joins/babab-dabab"
 answers = "auth"
-caller = "slepau/talebox/src/first_boot.rs"
+caller = "slepau/talebox/src/fed/join.rs"
 why = """a joining box asks whether its own booking is still on the approver's \
 screen. Without it a decline and an admin who hasn't clicked yet are the same \
 404 on /fed/doc, and the box waits out its timeout on a 'no'."""

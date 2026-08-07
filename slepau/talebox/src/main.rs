@@ -1,11 +1,7 @@
-//! **The node binary.** Every slepau's router in one process, the web
-//! dist inside it, and the exit hatch's CLI on the front.
-//!
-//! This is a *packaging* change and nothing else (`docs/talebox_family.md`,
-//! workstream E point 1): the services stay exactly the crates they are,
-//! keep their own ports, and read the same config. `main.rs` per service
-//! still exists and still works — the dev loop runs those. This is the
-//! release artifact: one file per arch.
+//! **The node binary.** The clap surface over [`talebox`], and nothing
+//! else: parse, dispatch, exit code. Every line of behaviour behind these
+//! subcommands lives in the library beside this file, so a test can ask it
+//! a question without spawning a process.
 //!
 //! ```text
 //! talebox                       # serve: every carried slepau, one process
@@ -23,23 +19,7 @@
 
 use clap::{Parser, Subcommand};
 use env_logger::Env;
-
-mod blob;
-mod doc;
-mod fed;
-mod first_boot;
-mod heal;
-mod release;
-mod serve;
-mod status;
-mod update;
-mod web;
-
-/// What this build is. Stamped into `--version`, into `GET /version` on
-/// the web listener (E point 3's toast), and \u2014 through
-/// `pool::head::HEAD_FORMAT` \u2014 into every head it signs, which is what
-/// lets an older build refuse a snapshot from the future (E point 4).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+use talebox::{doc, first_boot, serve, status, update, VERSION};
 
 #[derive(Parser)]
 #[command(

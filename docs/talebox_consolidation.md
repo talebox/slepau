@@ -314,6 +314,25 @@ booting a box just to reach a router — move in-process, and
 `tests/it/node/mod.rs` keeps only what genuinely needs pty/SIGTERM/re-exec:
 `Spawn`, `Node`, the pty, and the HTTP helpers. Target ≤ 500 LOC.
 
+> **Landed differently, and the difference is the finding.** The 500-LOC
+> target assumed a pile of tests booting a box to reach a router; there
+> wasn't one. `route_audit`, `config_audit` and `promises` were already
+> in-process, and every suite that spawns a box does so for a pty, a
+> SIGTERM seal, a socket's lifetime or an exit code — things `lib.rs`
+> cannot make cheaper. So the diet was a *split* rather than a cut:
+> `node/api.rs` (201) is the family vocabulary — `super_admin`, `login`,
+> `new_member`, `write_note` — and `node/mod.rs` (721) is the process. And
+> the three hand-rolled `Instant::now() + within` loops became one
+> `node::poll`, which `until` and `wait_for_line` and the connect retry are
+> now written in terms of.
+>
+> What `lib.rs` did buy is the thing that was missing rather than
+> expensive: `tests/it/door.rs`, six tests that `oneshot` the real front
+> door router and assert on *responses* — `/version`'s format numbers, the
+> `301` to `/chunk/`, a deep SPA route reloading into its shell, and the
+> brotli twin carrying `Content-Encoding` with the original's
+> `Content-Type`. None of that was assertable before, at any price.
+
 **Targets:** suite wall time **≤ 90 s** debug (from ~330 s), red visible
 in ≤ 30 s for a hung ceremony, one link per test compile. Unit tests stay
 under 2 s.
@@ -485,6 +504,39 @@ individually-green commits.
 4. Routing or dialed-path changes: `nginx check` + `route_audit`/
    `config_audit` green.
 5. Web changes: `yarn build` in `web/`.
+
+### Where Part 3 landed (2026-08-07)
+
+All of it, with two deliberate deviations named below. 124 unit tests in
+1.0 s, 79 in the one integration binary in 21.7 s (73 before — the six new
+ones are `door.rs`), `cargo test --workspace` green, `cargo fmt --check`
+and `nginx check` clean.
+
+| § | what happened |
+|---|---|
+| 3.1 | `src/lib.rs` — ten `pub mod`s and `VERSION`; `main.rs` is 143 lines of clap over it. `Cargo.toml` grew a `[lib]` and its comment now says why |
+| 3.2 | `fed.rs` 2,168 → `fed.rs` (the map, 144) + `node` 934 + `transport` 915 + `gate` 259. `web.rs` 1,619 → `web.rs` (`route`, the seam, 404) + `door` 405 + `plane` 203 + `tests` 677 |
+| 3.3 | `fed/join.rs` (408) is the joiner's client — `Invite`, `Pending`, the three doors, `wait_for_doc`'s decline rule. `first_boot.rs` 915 → 657 and is now the terminal: prompts, printing, three outcomes worded |
+| 3.4 | `keys_for(tier, wired)` names a channel instead of a workaround; `Approved.delivered`'s doc says the wire is the normal case; the approve screen's happy path says the doc *went out on this click* |
+| 3.5 | the two log-grep checks `fed::tests` now pins positively are gone from `test fed`; `docs/testing.md` gained the cost-ordered ownership table that stops them coming back |
+| 3.6 | `Plane::broadcast` / `Plane::send_to` are the primitives; `close_sessions` and `close_moved_sessions` are callers of them |
+| 2.5 | see the note in Part 2 — a split and a `poll`, plus the in-process door suite `lib.rs` was for |
+
+Two things the plan asked for that the code didn't want:
+
+- **`common::utils::poll` stayed out of `common`.** §3.6 called it three
+  shapes of one thing. It isn't: `common::wire::Backoff` is a *jittered
+  reconnect schedule* and already shared, the joiner's loop returns a
+  three-way outcome per tick rather than a bool, and the remaining three
+  copies were all inside the test harness. So the dedupe happened there,
+  as `node::poll`, and nothing test-shaped moved into a shipped crate.
+- **`fed.nu`'s join is setup, not an assertion.** §3.5 read it as a weaker
+  copy of `join_ceremony.rs`; it is a different ceremony — the
+  out-of-band doc edit, which is exactly what the lane exists to exercise
+  and which nothing else does. What *was* strictly weaker were two log
+  greps in `test fed`'s M1 block, and those are what got deleted. The
+  −200 LOC of nu the plan estimated was −15; the rest of that file earns
+  its keep.
 
 ## One-sentence version
 

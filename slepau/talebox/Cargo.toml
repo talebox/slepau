@@ -5,8 +5,15 @@ license = "MIT"
 version.workspace = true
 edition.workspace = true
 
-# A bin, and only a bin. The services are the libraries; this is the
-# packaging of them, so nothing may depend on it.
+# The node, as a library. It is still the *packaging* of the services
+# rather than a service — nothing else in the workspace may depend on it —
+# but a library is the difference between a test asking the front door's
+# router a question and a test booting five listeners to ask it. `main.rs`
+# is the clap surface over this and holds no behaviour of its own.
+[lib]
+name = "talebox"
+path = "src/lib.rs"
+
 [[bin]]
 name = "talebox"
 path = "src/main.rs"
@@ -87,6 +94,14 @@ sonnerie.workspace = true
 # `tests/it/config_audit.rs` checks the shipped configs against the routing
 # table, so a port can't drift between config/talebox/*.toml and nginx.
 toml.workspace = true
+# `tests/it/door.rs` asks the front door's router questions in this process
+# instead of booting a box — the same `oneshot` pattern `auth::ends` and
+# `auth::validate` already test their routers with. It is what `src/lib.rs`
+# exists for.
+tower.workspace = true
+# …and a runtime to `.await` those answers on. The suites that spawn boxes
+# need none, which is why this is a dev-dependency and not a wider one.
+tokio.workspace = true
 # `tests/it/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
 # non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
 # them — and driving them is the whole subject of the ceremony suites.

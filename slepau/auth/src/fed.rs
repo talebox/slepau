@@ -430,7 +430,7 @@ impl Ceremony {
 			household: join.grant.household.clone(),
 			epoch,
 			delivered: self.wired(),
-			keys: keys_for(join.grant.tier),
+			keys: keys_for(join.grant.tier, self.wired()),
 		})
 	}
 
@@ -843,8 +843,14 @@ pub struct Approved {
 	pub tier: Tier,
 	pub household: String,
 	pub epoch: u64,
-	/// Could the new doc leave this box on its own? When `false` the peers
-	/// take it as a file, and the screen says so.
+	/// Did the new doc leave this box on the click that signed it?
+	///
+	/// True on any box in a federation — [`crate::serve`] hands the ceremony
+	/// the node's own [`WireHandle`], so signing *is* delivery. `false` is a
+	/// box with no wire at all (the standalone `auth` binary, a node whose
+	/// plane failed to open), and there the peers take the doc as a file. The
+	/// screen says which happened, because "signed" and "the others know" are
+	/// different facts and only one of them is what the admin came for.
 	pub delivered: bool,
 	/// What still has to reach the new node, and how. **The seam.**
 	pub keys: Vec<KeyDelivery>,
@@ -854,8 +860,9 @@ pub struct Approved {
 ///
 /// Named rather than sent: the enrolled channel is the wire
 /// (`common::wire`), and building a second delivery path in an HTTP endpoint
-/// would be a path that has to be deleted the day the wire lands — and until
-/// then, the one everybody actually used.
+/// would be a path that has to be deleted the day the wire lands. The wire
+/// has landed; this page still names rather than sends, and that is the
+/// point — a key that travelled through an admin screen is a key in a log.
 #[derive(Serialize, Debug)]
 pub struct KeyDelivery {
 	pub key: &'static str,
@@ -864,7 +871,14 @@ pub struct KeyDelivery {
 }
 
 /// The keys each tier needs beyond the doc.
-fn keys_for(tier: Tier) -> Vec<KeyDelivery> {
+///
+/// `wired` is the difference between naming a *channel* and naming a
+/// *workaround*. Before [`Ceremony::with_wire`] had a production caller the
+/// second was the only honest wording, because a box that could not push its
+/// own signed doc certainly could not push a key; now the wire is the answer
+/// on a federated box and carrying a file by hand is the fallback it always
+/// should have been.
+fn keys_for(tier: Tier, wired: bool) -> Vec<KeyDelivery> {
 	let root_pub = KeyDelivery {
 		key: "root.pub",
 		what: "the family's root public key \u{2014} without it the new box can't tell \
@@ -875,8 +889,12 @@ fn keys_for(tier: Tier) -> Vec<KeyDelivery> {
 		key: "family.k",
 		what: "the family sealing key \u{2014} what turns held ciphertext into readable \
 		       photos",
-		how: "over the enrolled channel once the wire is up; until then, by hand, and \
-		      never through this page",
+		how: if wired {
+			"over the enrolled channel \u{2014} the wire this box is on, never through \
+			 this page"
+		} else {
+			"by hand until this box has a wire, and never through this page"
+		},
 	};
 	match tier {
 		Tier::Blind => vec![root_pub],

@@ -458,6 +458,31 @@ impl Plane {
 		tokio::spawn(fanout(service, self.wire.clone(), rx, shutdown))
 	}
 
+	/// **Puts one message on every carried service's fanout.**
+	///
+	/// The primitive under every "tell all of this box's clients something"
+	/// there is. A send that nobody is subscribed to is not an error and
+	/// never a reason to stop: a box carrying four services with no browser
+	/// open on three of them is the normal case.
+	pub fn broadcast(&self, message: ResourceMessage) {
+		for tx in self.resources.read().unwrap().values() {
+			tx.send(message.clone()).ok();
+		}
+	}
+
+	/// Puts one message on **one** carried service's fanout, if this box
+	/// carries it. `false` is a slepau this binary doesn't run — normal, and
+	/// nothing to do, because it is holding none of that service's sockets.
+	pub fn send_to(&self, service: &str, message: ResourceMessage) -> bool {
+		match self.resource(service) {
+			Some(tx) => {
+				tx.send(message).ok();
+				true
+			},
+			None => false,
+		}
+	}
+
 	/// **Drops every socket these users are holding, on every carried
 	/// service.** The instant half of revocation.
 	///
@@ -472,13 +497,10 @@ impl Plane {
 	/// picking a subset here would mean guessing which app the phone in
 	/// somebody's pocket has open.
 	pub fn close_sessions(&self, users: HashSet<String>) {
-		for tx in self.resources.read().unwrap().values() {
-			tx.send(ResourceMessage {
-				close_for_users: Some(users.clone()),
-				..Default::default()
-			})
-			.ok();
-		}
+		self.broadcast(ResourceMessage {
+			close_for_users: Some(users),
+			..Default::default()
+		});
 	}
 
 	/// Applies a peer's ping to the fanout of the service it names.

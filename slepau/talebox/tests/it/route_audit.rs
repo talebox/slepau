@@ -138,7 +138,8 @@ fn the_rendered_nginx_answers_every_path_a_caller_dials() {
 
 /// **The caller dials the form that resolves.** The bug was here and nowhere
 /// else: the handler was right, the routing table was right, and the string in
-/// `first_boot.rs` was the unprefixed one.
+/// the joiner (`fed/join.rs`, `first_boot.rs` when the bug landed) was the
+/// unprefixed one.
 ///
 /// Textual rather than behavioural because the caller is a `&str` literal in a
 /// synchronous ceremony that runs before tokio exists. Cheap, and it fails on

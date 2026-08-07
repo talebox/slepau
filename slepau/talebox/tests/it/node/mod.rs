@@ -17,6 +17,11 @@
 //! pty, which is what a human over SSH has and what the gate is written for.
 //!
 //! A binary that uses this must also declare `mod tmp;`.
+//!
+//! The vocabulary the suites actually assert in — `super_admin`, `login`,
+//! `new_member`, `write_note`, `safety` — is [`api`], re-exported here so a
+//! suite still writes `node::login(…)`. This file is the process: the pty,
+//! the ports, the boot, and one HTTP request with no client library.
 
 #![allow(dead_code)]
 
@@ -41,9 +46,13 @@ use pasetors::{
 	keys::{AsymmetricKeyPair, Generate},
 	version4::V4,
 };
-use serde_json::json as j;
 
 use crate::tmp::TmpDir;
+
+// One function per thing a human does through a screen. Glob-re-exported so
+// `node::` stays the one name a suite has to know.
+mod api;
+pub use api::*;
 
 /// How long a leg of a ceremony may take before a suite calls it broken.
 ///
@@ -490,18 +499,21 @@ impl Node {
 	/// multi-megabyte buffer each time churns gigabytes and eventually takes
 	/// the machine out.
 	pub fn wait_for_line(&mut self, needle: &str, within: Duration) -> String {
-		let deadline = Instant::now() + within;
-		loop {
+		let found = poll(within, Duration::from_millis(100), || {
 			if self.out.lock().unwrap().contains(needle) {
-				return self.output();
+				return Some(());
 			}
+			// A box that exited is never going to print it. Read the corpse
+			// here rather than waiting out the deadline for a process that is
+			// already gone — a suite that takes thirty seconds to report a
+			// crash is a suite nobody runs.
 			if let Some(child) = self.child.as_mut() {
 				if let Ok(Some(status)) = child.try_wait() {
 					// Let the drains finish before quoting the output, or the
 					// panic message is missing the last thing it printed.
 					std::thread::sleep(Duration::from_millis(100));
 					if self.out.lock().unwrap().contains(needle) {
-						return self.output();
+						return Some(());
 					}
 					panic!(
 						"the box exited ({status}) before printing {needle:?}:\n{}",
@@ -509,13 +521,14 @@ impl Node {
 					);
 				}
 			}
-			assert!(
-				Instant::now() < deadline,
-				"waited {within:?} for {needle:?} and got:\n{}",
-				self.output()
-			);
-			std::thread::sleep(Duration::from_millis(100));
-		}
+			None
+		});
+		assert!(
+			found.is_some(),
+			"waited {within:?} for {needle:?} and got:\n{}",
+			self.output()
+		);
+		self.output()
 	}
 
 	/// Pulls the plug. Used as a positive control: whatever a test is watching
@@ -603,196 +616,6 @@ pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	box_
 }
 
-// ── the family, as a test needs it ─────────────────────────────────────
-
-/// The first `POST /register` on an empty DB is the bootstrap: it mints the
-/// super admin *and* the "Default Site" that answers any host. It hands back a
-/// sentence, not a session — the login is separate, and a super logs in with
-/// `?admin=true` because a super is not a member of any site.
-pub fn super_admin(box_: &Node, user: &str, pass: &str) -> String {
-	let body = j!({ "user": user, "pass": pass }).to_string();
-	let (status, res) = request(box_.ports.auth, "POST", "/register", Some(&body), None);
-	assert_eq!(status, 200, "bootstrapping the super admin:\n{res}");
-	login_admin(box_, user, pass)
-}
-
-pub fn login_admin(box_: &Node, user: &str, pass: &str) -> String {
-	let body = j!({ "user": user, "pass": pass }).to_string();
-	let (status, res) = request(
-		box_.ports.auth,
-		"POST",
-		"/login?admin=true",
-		Some(&body),
-		None,
-	);
-	assert_eq!(status, 200, "admin login:\n{res}");
-	cookie_of(&res)
-}
-
-pub fn login(box_: &Node, user: &str, pass: &str) -> String {
-	let body = j!({ "user": user, "pass": pass }).to_string();
-	let (status, res) = request(box_.ports.auth, "POST", "/login", Some(&body), None);
-	assert_eq!(status, 200, "{user} logs in:\n{res}");
-	cookie_of(&res)
-}
-
-/// The household's one site, as the bootstrap made it. Every user endpoint is
-/// under `/sites/{id}/`, so a test that touches a member needs this first.
-///
-/// The listing is a `DataSlice`, so the sites are under `items` — not the bare
-/// array a reader would guess.
-pub fn site_id(box_: &Node, admin: &str) -> String {
-	let (status, res) = request(box_.ports.auth, "GET", "/sites", None, Some(admin));
-	assert_eq!(status, 200, "listing sites:\n{res}");
-	json(&res)["items"][0]["id"]
-		.as_str()
-		.map(str::to_owned)
-		.unwrap_or_else(|| panic!("the bootstrap should have left one site:\n{res}"))
-}
-
-/// How long a token minted here lives.
-///
-/// There is no env var for this: `mint` takes the *site's* `max_age`, and the
-/// bootstrap hardcodes the Default Site to 24 hours. So a test that wants a
-/// TTL it can wait out has to set it the way the admin screen does — a whole
-/// `SiteSet`, because the endpoint is a PUT and not a patch.
-pub fn set_site_max_age(box_: &Node, admin: &str, site: &str, secs: usize) {
-	let (status, res) = request(
-		box_.ports.auth,
-		"PUT",
-		&format!("/sites/{site}"),
-		Some(
-			&j!({
-				"name": "Default Site",
-				"hosts": ["any"],
-				"max_age": secs,
-				"claims": {},
-			})
-			.to_string(),
-		),
-		Some(admin),
-	);
-	assert!(
-		status == 200 || status == 204,
-		"setting the site's token TTL:\n{res}"
-	);
-}
-
-/// A member of the household. The body is the `(user, pass)` tuple
-/// `post_user` deserializes, which is a JSON array and not an object.
-pub fn new_member(box_: &Node, admin: &str, site: &str, user: &str, pass: &str) {
-	let (status, res) = request(
-		box_.ports.auth,
-		"POST",
-		&format!("/sites/{site}/users"),
-		Some(&j!([user, pass]).to_string()),
-		Some(admin),
-	);
-	assert!(status == 200 || status == 201, "creating {user}:\n{res}");
-}
-
-pub fn revoke_member(box_: &Node, admin: &str, site: &str, user: &str) {
-	let (status, res) = request(
-		box_.ports.auth,
-		"POST",
-		&format!("/sites/{site}/users/{user}/revoke"),
-		None,
-		Some(admin),
-	);
-	assert!(
-		status == 200 || status == 204,
-		"revoking {user} through the admin door:\n{res}"
-	);
-}
-
-/// The help desk resetting somebody's password: a `UserSet` patch, which is
-/// the surface the admin screen uses.
-pub fn set_password(box_: &Node, admin: &str, site: &str, user: &str, pass: &str) {
-	let (status, res) = request(
-		box_.ports.auth,
-		"PATCH",
-		&format!("/sites/{site}/users/{user}"),
-		Some(&j!({ "pass": pass }).to_string()),
-		Some(admin),
-	);
-	assert!(
-		status == 200 || status == 204,
-		"resetting {user}'s password:\n{res}"
-	);
-}
-
-/// An authenticated read on chunk.
-///
-/// There is no `GET /chunks` — the app reads over `/stream` — so search is the
-/// smallest read the HTTP door offers behind `auth_required`. Returned rather
-/// than asserted: half the callers want the status code itself.
-pub fn chunk_read(box_: &Node, cookie: &str, term: &str) -> (u16, String) {
-	request(
-		box_.ports.chunk,
-		"GET",
-		&format!("/search/{}", escaped(term)),
-		None,
-		Some(cookie),
-	)
-}
-
-/// Percent-encodes everything a request line can't carry literally. A term
-/// with a space in it is a 400 before it ever reaches a handler, which reads
-/// as "the search refused me" rather than "the test wrote a bad URL".
-fn escaped(term: &str) -> String {
-	term
-		.bytes()
-		.map(|b| match b {
-			b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-				(b as char).to_string()
-			},
-			_ => format!("%{b:02X}"),
-		})
-		.collect()
-}
-
-/// Writes a note.
-///
-/// The reply is empty on purpose: a create's id reaches the author over
-/// `/stream`, not in the response body, so an HTTP-only caller writes blind
-/// and looks the note up by its words. [`find_note`] is that lookup.
-pub fn write_note(box_: &Node, cookie: &str, value: &str) {
-	let (status, res) = request(
-		box_.ports.chunk,
-		"PUT",
-		"/chunks",
-		Some(&j!({ "value": value }).to_string()),
-		Some(cookie),
-	);
-	assert_eq!(
-		status,
-		200,
-		"writing a note:\n{res}\n— the box said —\n{}",
-		box_.output()
-	);
-}
-
-/// The id of the one note matching `term`. Search answers a bare array of
-/// `ChunkView`, capped at ten.
-pub fn find_note(box_: &Node, cookie: &str, term: &str) -> String {
-	let (status, res) = chunk_read(box_, cookie, term);
-	assert_eq!(status, 200, "searching for {term:?}:\n{res}");
-	json(&res)[0]["id"]
-		.as_str()
-		.unwrap_or_else(|| panic!("no note matching {term:?}:\n{res}"))
-		.to_owned()
-}
-
-/// The safety screen. Gated on `status:read`, which an admin short-circuits —
-/// a plain member cannot see it, and that is the point of the capability.
-pub fn safety(box_: &Node, admin: &str) -> serde_json::Value {
-	let (status, res) = request(box_.ports.vreji, "GET", "/safety", None, Some(admin));
-	assert_eq!(status, 200, "the safety view:\n{res}");
-	json(&res)
-}
-
-// ── the wire, by hand ──────────────────────────────────────────────────
-
 /// One HTTP/1.1 request, no client library. `cookie` is the whole header
 /// value, which is how a browser sends it.
 pub fn request(
@@ -802,17 +625,12 @@ pub fn request(
 	body: Option<&str>,
 	cookie: Option<&str>,
 ) -> (u16, String) {
-	let deadline = Instant::now() + Duration::from_secs(30);
-	let mut stream = loop {
-		match TcpStream::connect(("127.0.0.1", port)) {
-			Ok(v) => break v,
-			Err(err) if Instant::now() < deadline => {
-				std::thread::sleep(Duration::from_millis(100));
-				let _ = err;
-			},
-			Err(err) => panic!("nothing answered on {port}: {err}"),
-		}
-	};
+	// A box that is still binding its listeners is not a box that is down, so
+	// the connect is an eventually like everything else here.
+	let mut stream = poll(Duration::from_secs(30), Duration::from_millis(100), || {
+		TcpStream::connect(("127.0.0.1", port)).ok()
+	})
+	.unwrap_or_else(|| panic!("nothing answered on {port} within 30s"));
 	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
 
 	let body = body.unwrap_or_default();
@@ -869,18 +687,35 @@ pub fn cookie_of(response: &str) -> String {
 		.unwrap_or_else(|| panic!("no Set-Cookie in:\n{response}"))
 }
 
+/// **The one deadline shape in this harness.** Calls `look` on `cadence`
+/// until it answers `Some`, or the deadline passes.
+///
+/// Written once because the three places that wanted it — waiting for a
+/// ceremony line, waiting for a port to answer, waiting for an assertion to
+/// come true — each grew their own `Instant::now() + within` loop, and three
+/// copies is three chances to write `<=` where `<` was meant. It is also the
+/// rule `docs/testing.md` states: **deadlines are polls, not sleeps**, and a
+/// named poll is what makes a bare `sleep` in a new test obvious.
+pub fn poll<T>(
+	within: Duration,
+	cadence: Duration,
+	mut look: impl FnMut() -> Option<T>,
+) -> Option<T> {
+	let deadline = Instant::now() + within;
+	loop {
+		if let Some(v) = look() {
+			return Some(v);
+		}
+		if Instant::now() >= deadline {
+			return None;
+		}
+		std::thread::sleep(cadence);
+	}
+}
+
 /// Polls until `check` holds. The ceremonies are asynchronous by design — a
 /// human clicks when a human clicks — so every assertion about one has to be
 /// an eventually.
 pub fn until(within: Duration, mut check: impl FnMut() -> bool) -> bool {
-	let deadline = Instant::now() + within;
-	loop {
-		if check() {
-			return true;
-		}
-		if Instant::now() >= deadline {
-			return false;
-		}
-		std::thread::sleep(Duration::from_millis(250));
-	}
+	poll(within, Duration::from_millis(250), || check().then_some(())).is_some()
 }

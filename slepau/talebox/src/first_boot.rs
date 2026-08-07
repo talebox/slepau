@@ -25,27 +25,29 @@
 //! requires a doc on both sides, and the joiner has none until that click
 //! lands. Recovery-kit restore (a lost household) is the third path, and it
 //! *does* use the exit hatch — see [`run`].
+//!
+//! **This file is the terminal and nothing else**: the menu, the prompts,
+//! the passphrase gate, and the printing. The joiner's actual conversation
+//! — the invite, the three doors, the poll loop and its decline rule — is
+//! [`crate::fed::join`], beside the transport it hands over to. A ceremony
+//! that owns its own HTTP client is a ceremony only a pty can test.
 
 use std::{
 	io::{self, BufRead, Write},
 	path::{Path, PathBuf},
-	time::Duration,
 };
 
-use common::{
-	federation::{Fed, SignedDoc},
-	utils::{K_PRIVATE, K_PUBLIC, K_SECRET},
-};
-use log::debug;
+use common::utils::{K_PRIVATE, K_PUBLIC, K_SECRET};
 use pool::{
 	escrow::{escrow_seal_with, Kdf, Secrets, DICEWARE_WORDS},
-	seal::write_key32,
 	Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_RELEASE, K_RELEASE_PUB, K_ROOT,
 	K_ROOT_PUB, POOL_HOUSEHOLD,
 };
-use serde::{Deserialize, Serialize};
 
-use crate::{blob::Http, doc::Bootstrapped};
+use crate::{
+	doc::Bootstrapped,
+	fed::join::{self, Invite, Pending, Waited},
+};
 
 /// The ports and paths a fresh box uses when nothing is configured. These
 /// are the same ones `config/talebox/*.toml` ships; first-boot sets them
@@ -88,7 +90,7 @@ pub fn run() -> PoolResult<()> {
 	// A box that started a join on a previous run but hasn't received the doc
 	// yet (the admin hadn't approved, or the box rebooted before the doc
 	// landed). Resume polling rather than re-asking the question.
-	if join_pending_file(&data_dir).is_file() {
+	if join::pending_file(&data_dir).is_file() {
 		default_config(&data_dir);
 		ensure_paseto_keys()?;
 		let pool = ensure_pool()?;
@@ -167,102 +169,29 @@ pub fn run() -> PoolResult<()> {
 			println!();
 			Ok(())
 		},
-		// Unreachable: RestoreFromKit returns early above, and PendingJoin
-		// is handled before the fresh-box question.
-		BootPath::RestoreFromKit | BootPath::PendingJoin => unreachable!(),
+		// Unreachable: it returned early above. The arm exists so the match is
+		// exhaustive by cases rather than by a catch-all that would swallow a
+		// path somebody adds later.
+		BootPath::RestoreFromKit => unreachable!(),
 	}
 }
 
-/// The three first-boot paths plus the two a re-run can land on.
+/// The three first-boot paths, plus the one a re-run of a set-up box lands
+/// on.
 ///
-/// `PendingJoin` is never chosen here — it's detected at the top of [`run`]
-/// and resumes inline — but it's part of the enum so the match is exhaustive
-/// and the unreachable arm says *why* it's unreachable rather than silently
-/// omitting a case.
+/// A join already in progress is not one of them: it is detected at the very
+/// top of [`run`] from `join.pending` and resumed before this question is
+/// ever asked.
 enum BootPath {
 	NewHousehold,
 	JoinExisting,
 	RestoreFromKit,
-	PendingJoin,
 	AlreadySetup,
 }
 
-/// The pasteable invite: what `NodeInviteLink.svelte` puts in the QR code and
-/// the copy button. Four fields — where to call, who to trust, the secret,
-/// and the tier being offered. Everything the joining box needs to verify the
-/// first document it ever sees, and nothing it could learn later.
-#[derive(Deserialize)]
-struct Invite {
-	/// `http(s)://host:port` — the root box's front door.
-	addr: String,
-	/// The root public key, hex. The joining box pins this and refuses every
-	/// doc that isn't signed by it.
-	root: String,
-	/// The invite id (a proquint) and its one-time secret.
-	id: String,
-	secret: String,
-	#[serde(default)]
-	tier: String,
-}
-
-/// What `join.pending` holds between runs: the root box's address, the root
-/// fingerprint to verify the doc against, and the id of the booking we are
-/// waiting on. Written when the join is posted, deleted when the doc lands.
-#[derive(Serialize, Deserialize)]
-struct JoinPending {
-	addr: String,
-	root: String,
-	/// The invite id, which *is* the join id — [`JOIN_STATUS_PATH`] is how a
-	/// resumed poll tells a decline from an admin who hasn't clicked yet.
-	///
-	/// `default` because a `join.pending` written by an older binary has no
-	/// id, and losing the resume would be a worse regression than losing the
-	/// decline signal on one upgrade.
-	#[serde(default)]
-	id: String,
-}
-
-/// The file that marks a join in progress. Its presence at the top of [`run`]
-/// means "don't ask the question again — resume polling."
-fn join_pending_file(data_dir: &Path) -> PathBuf { data_dir.join("join.pending") }
-
-/// The two doors this ceremony knocks on, at the address the invite carried.
-///
-/// Prefixed, because that address is a front door and a front door reaches a
-/// slepau only under its own name — nginx writes `location /auth/` and the
-/// binary's own table strips `/auth` before proxying. Named constants so the
-/// registry in `tests/dialed.toml` has something to check against a literal
-/// somebody could otherwise quietly shorten.
-const JOIN_PATH: &str = "/auth/fed/join";
-const DOC_PATH: &str = "/auth/fed/doc";
-/// `GET /auth/fed/joins/{id}` — *"is my booking still on the screen?"*. The
-/// third door, and the only one that makes a decline audible: see
-/// [`poll_for_doc`].
-const JOIN_STATUS_PATH: &str = "/auth/fed/joins/";
-
-/// How long [`poll_for_doc`] waits between knocks. Five seconds for a human:
-/// an approval is a click somebody makes when they get to it, and a box that
-/// hammered the root box for hours would be rude for no gain.
-///
-/// `TALEBOX_JOIN_POLL_MS` moves it, and only the test harness does — at the
-/// shipped cadence a joiner suite spends its whole runtime asleep between
-/// knocks, and a genuinely hung ceremony takes minutes to read red instead of
-/// seconds. The knob is the interval, not a mode: the loop it drives is the
-/// one that ships.
-fn join_poll_interval() -> Duration {
-	Duration::from_millis(
-		std::env::var("TALEBOX_JOIN_POLL_MS")
-			.ok()
-			.and_then(|v| v.parse().ok())
-			.filter(|ms| *ms > 0)
-			.unwrap_or(5000),
-	)
-}
-
-/// **The join ceremony, inline.** Mints nothing the pool hasn't already
-/// minted; writes `root.pub` from the invite; POSTs `/fed/join`; polls
-/// `GET /fed/doc` until the admin's click signs epoch+1 and the doc enrolls
-/// this box; accepts it. No second command, no exit hatch.
+/// **The join ceremony, inline.** The terminal half: ask for the invite,
+/// pin the root it names, post the join, and stand at the door printing
+/// what [`crate::fed::join`] learns until it learns something final.
 ///
 /// Skips [`ensure_doc`] (which would bootstrap a federation-of-one — wrong
 /// for a joiner) and [`ensure_escrow`] (a joining box isn't the root; the
@@ -278,253 +207,101 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 
 	let line = io::stdin().lock().lines().next();
 	let text = match line {
-		Some(Ok(s)) => s.trim().to_string(),
+		Some(Ok(s)) => s,
 		_ => {
 			return Err(PoolError::Refused(
 				"No invite pasted — re-run and paste the link from the root box.".into(),
 			))
 		},
 	};
-	let invite: Invite = serde_json::from_str(&text).map_err(|e| {
-		PoolError::Refused(format!(
-			"That isn't a valid invite: {e}.\n\
-			 The invite is the JSON blob from the root box's admin screen — \
-			 the one the QR encodes and the Copy button writes."
-		))
-	})?;
+	let invite = Invite::parse(&text)?;
 
-	// Pin the root: write root.pub so the fed layer can verify the doc when
-	// it arrives. The joining box does NOT mint root.k — only the root-tier
-	// box holds the pen.
-	let root_bytes = decode_root(&invite.root)?;
-	let root_pub_path = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
-	write_key32(&root_pub_path, &root_bytes)?;
+	let root = join::decode_root(&invite.root)?;
+	join::pin_root(&root)?;
 	println!(
 		"│ Root key: pinned ({})",
 		&invite.root.get(..8).unwrap_or(&invite.root)
 	);
 
-	// Save the join state so a reboot or a timeout doesn't lose the
-	// address to poll.
-	let pending = JoinPending {
+	// Save the join state before posting, so a reboot or a timeout doesn't
+	// lose the address to poll.
+	Pending {
 		addr: invite.addr.clone(),
 		root: invite.root.clone(),
 		id: invite.id.clone(),
-	};
-	std::fs::write(
-		join_pending_file(data_dir),
-		serde_json::to_vec(&pending).map_err(|e| PoolError::Io(e.to_string()))?,
-	)
-	.map_err(|e| PoolError::Io(e.to_string()))?;
-
-	// POST /fed/join: present the secret and this box's node key. The secret
-	// burns here; the node key is public and never travels again.
-	let node_pk = hex::encode(pool.node_public());
-	println!("│ Posting join to {} …", invite.addr);
-	let join_body = serde_json::json!({
-		"id": invite.id,
-		"secret": invite.secret,
-		"node_pk": node_pk,
-		"addrs": [],
-	});
-	// `/auth/fed/join`, not `/fed/join`. The invite's address is a *front door*,
-	// and every front door — nginx's and the binary's own — exposes auth only
-	// under its own prefix. The bare form is a filesystem lookup under the dist:
-	// a 404 that this ceremony's poll loop reads as "not approved yet".
-	// `tests/dialed.toml` is the registry that keeps the two ends agreeing.
-	let (status, body) = http_request(
-		&invite.addr,
-		"POST",
-		JOIN_PATH,
-		Some(join_body.to_string().into_bytes()),
-	)
-	.map_err(|e| PoolError::Refused(format!("{} — is the root box running?", e)))?;
-	if status != 200 {
-		let why = String::from_utf8_lossy(&body);
-		return Err(PoolError::Refused(format!(
-			"The root box refused the join (HTTP {status}): {why}\n\
-			 Check that the invite is fresh and the address is right."
-		)));
 	}
+	.write(data_dir)?;
+
+	println!("│ Posting join to {} …", invite.addr);
+	join::post_join(&invite, pool)?;
 	println!("│ Booked. An admin on the root box needs to approve this node.");
 	println!("│   (the approval screen is under Federation in auth's admin)");
 
-	// Poll for the doc. The admin's click signs epoch+1; the doc appears on
-	// GET /fed/doc the moment after.
-	poll_for_doc(&invite.addr, &root_bytes, &invite.id, pool, data_dir)?;
-	Ok(())
+	// The admin's click signs epoch+1; the doc appears on GET /fed/doc the
+	// moment after.
+	wait_at_the_door(&invite.addr, &root, &invite.id, pool, data_dir)
 }
 
 /// Resume a join started on a previous run: read the pending state and poll.
 fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
-	let pending: JoinPending = serde_json::from_slice(
-		&std::fs::read(join_pending_file(data_dir))
-			.map_err(|e| PoolError::Io(e.to_string()))?,
-	)
-	.map_err(|e| PoolError::Format(format!("join.pending: {e}")))?;
-	let root_bytes = decode_root(&pending.root)?;
+	let pending = Pending::read(data_dir)?;
+	let root = join::decode_root(&pending.root)?;
 	println!("│ Polling {} for the placement doc …", pending.addr);
-	poll_for_doc(&pending.addr, &root_bytes, &pending.id, pool, data_dir)?;
-	Ok(())
+	wait_at_the_door(&pending.addr, &root, &pending.id, pool, data_dir)
 }
 
-/// One look at `GET /fed/doc`. `true` once the doc enrolls this box and has
-/// been accepted; `false` for every answer that means *"not yet"*.
+/// [`join::wait_for_doc`], with a human watching.
 ///
-/// Its own function because [`poll_for_doc`] asks twice: once per tick, and
-/// once more the moment the booking disappears — approval signs the doc
-/// *before* deleting the join (`auth/src/ends/fed.rs`'s `post_join_approve`),
-/// so that second look is what makes "gone" mean *declined* and nothing else.
-fn accept_doc_if_enrolled(
-	addr: &str,
-	root: &[u8; 32],
-	pool: &Pool,
-	data_dir: &Path,
-) -> PoolResult<bool> {
-	let me = pool.node_public();
-	match http_request(addr, "GET", DOC_PATH, None) {
-		Ok((200, body)) => {
-			let signed: SignedDoc = serde_json::from_slice(&body)
-				.map_err(|e| PoolError::Format(format!("the doc from the root box: {e}")))?;
-			let doc = signed.verify(root).map_err(|e| {
-				PoolError::Refused(format!(
-					"The doc from the root box doesn't verify against the pinned \
-					 root key: {e}.\n\
-					 Either the invite's root fingerprint is wrong, or the root box \
-					 is serving a stranger's doc."
-				))
-			})?;
-			let Some((name, entry)) = doc.node_by_key(&me) else {
-				// The doc is real but doesn't enroll us yet — the admin hasn't
-				// clicked approve.
-				return Ok(false);
-			};
-			// Accept the doc — the one door a doc comes in through, whether from
-			// the wire, the CLI, or here.
-			let fed = Fed::open(pool.root(), *root)?;
-			fed.accept(&signed)?;
-			let _ = std::fs::remove_file(join_pending_file(data_dir));
-			println!("│");
-			println!("│ Placement doc: received (epoch {}).", doc.doc_epoch);
-			println!(
-				"│   This box is '{}', tier {}, household '{}'.",
-				name,
-				entry.tier().as_str(),
-				entry.household
-			);
-			println!("│   The family's root key is pinned; the doc is verified.");
-			Ok(true)
-		},
-		// No doc yet, or the box isn't in any doc.
-		Ok((404, _)) => Ok(false),
-		Ok((status, body)) => {
-			let why = String::from_utf8_lossy(&body);
-			Err(PoolError::Refused(format!(
-				"The root box answered HTTP {status} for /fed/doc: {why}"
-			)))
-		},
-		Err(e) => {
-			// Network errors are transient — the root box might be rebooting.
-			// Keep polling rather than aborting on the first failure.
-			debug!("poll /fed/doc: {e}");
-			Ok(false)
-		},
-	}
-}
-
-/// Polls until the doc enrolls this box — or until the admin's *no* arrives.
-///
-/// The admin's approval is asynchronous: they might click in seconds or in
-/// hours, so this waits generously (5 minutes by default) and then tells the
-/// human to re-run rather than hanging forever. A re-run picks up where this
-/// left off via `join.pending`.
-///
-/// **"No" and "not yet" are different events.** `/fed/doc` cannot tell them
-/// apart — a decline and an unclicked approval are the same 404 — so the loop
-/// also watches its own booking at [`JOIN_STATUS_PATH`]. Booked: keep
-/// waiting. Gone: look at the doc once more (approval signs before it
-/// deletes, so that ordering is what makes this race-free) and, if we are
-/// still not in it, say *declined* by name and stop. Otherwise a family that
-/// was told no waits out a timeout and then blames their wifi.
-fn poll_for_doc(
+/// All three of its outcomes are printed here rather than raised as an
+/// error message alone, because the difference between them is exactly what
+/// the family needs on the screen in front of them: a doc that landed says
+/// which box this now is, a decline says to ask for a fresh link, and a
+/// timeout says nothing is lost and to re-run.
+fn wait_at_the_door(
 	addr: &str,
 	root: &[u8; 32],
 	join_id: &str,
 	pool: &Pool,
 	data_dir: &Path,
 ) -> PoolResult<()> {
-	let timeout = Duration::from_secs(
-		std::env::var("TALEBOX_JOIN_TIMEOUT_SECS")
-			.ok()
-			.and_then(|v| v.parse().ok())
-			.unwrap_or(300),
-	);
-	let started = std::time::Instant::now();
-	let status_path = format!("{JOIN_STATUS_PATH}{join_id}");
-
-	loop {
-		if started.elapsed() >= timeout {
+	let mut dot = || {
+		print!(".");
+		io::stdout().flush().ok();
+	};
+	match join::wait_for_doc(addr, root, join_id, pool, data_dir, &mut dot)? {
+		Waited::Enrolled(v) => {
+			println!("│");
+			println!("│ Placement doc: received (epoch {}).", v.epoch);
+			println!(
+				"│   This box is '{}', tier {}, household '{}'.",
+				v.name, v.tier, v.household
+			);
+			println!("│   The family's root key is pinned; the doc is verified.");
+			Ok(())
+		},
+		Waited::Declined => {
+			println!("│");
+			println!("│ The admin on the root box declined this join.");
+			println!("│   The booking is no longer waiting, and no placement doc");
+			println!("│   enrols this box. Nothing to wait for.");
+			println!("│ Ask them for a fresh invite link and re-run.");
+			Err(PoolError::Refused(format!(
+				"Join {join_id} was declined — ask for a fresh invite link."
+			)))
+		},
+		Waited::TimedOut(waited) => {
 			println!("│");
 			println!(
 				"│ The admin hasn't approved this node yet (waited {}s).",
-				timeout.as_secs()
+				waited.as_secs()
 			);
 			println!("│ Re-run talebox once they have — this box will resume polling.");
 			println!("│ (join.pending is on disk; nothing is lost.)");
-			return Err(PoolError::Refused(
+			Err(PoolError::Refused(
 				"Join approval not received — re-run after the admin approves.".into(),
-			));
-		}
-
-		if accept_doc_if_enrolled(addr, root, pool, data_dir)? {
-			return Ok(());
-		}
-
-		// The doc doesn't enrol us. Is that "not yet", or "no"? Only our own
-		// booking knows. An id we never recorded (a `join.pending` from an older
-		// binary) skips the question rather than guessing an answer.
-		if !join_id.is_empty() {
-			match http_request(addr, "GET", &status_path, None) {
-				// Still on the approver's screen.
-				Ok((200, _)) => {},
-				Ok((404, _)) => {
-					if accept_doc_if_enrolled(addr, root, pool, data_dir)? {
-						return Ok(());
-					}
-					println!("│");
-					println!("│ The admin on the root box declined this join.");
-					println!("│   The booking is no longer waiting, and no placement doc");
-					println!("│   enrols this box. Nothing to wait for.");
-					println!("│ Ask them for a fresh invite link and re-run.");
-					let _ = std::fs::remove_file(join_pending_file(data_dir));
-					return Err(PoolError::Refused(format!(
-						"Join {join_id} was declined — ask for a fresh invite link."
-					)));
-				},
-				// Anything else is the root box being unreachable or unhappy, not
-				// a human saying no. Keep polling; the timeout is the backstop.
-				Ok((status, _)) => debug!("poll {status_path}: HTTP {status}"),
-				Err(e) => debug!("poll {status_path}: {e}"),
-			}
-		}
-
-		print!(".");
-		io::stdout().flush().ok();
-		std::thread::sleep(join_poll_interval());
+			))
+		},
 	}
-}
-
-/// Decodes the root fingerprint from the invite — 32 bytes of hex.
-fn decode_root(hex_str: &str) -> PoolResult<[u8; 32]> {
-	let mut out = [0u8; 32];
-	hex::decode_to_slice(hex_str.trim(), &mut out).map_err(|_| {
-		PoolError::Refused(format!(
-			"The invite's 'root' isn't 32 bytes of hex: '{}'.\n\
-			 It should be 64 hex characters — the family's root public key fingerprint.",
-			hex_str
-		))
-	})?;
-	Ok(out)
 }
 
 #[cfg(test)]
@@ -832,7 +609,7 @@ fn is_fresh_box(data: &Path) -> bool {
 }
 
 /// One environment name, or the compiled-in default behind it.
-fn env_or(name: &str, default: &str) -> String {
+pub(crate) fn env_or(name: &str, default: &str) -> String {
 	std::env::var(name).unwrap_or_else(|_| default.into())
 }
 
@@ -877,39 +654,4 @@ fn default_secret_paths() -> Vec<(&'static str, PathBuf)> {
 		("release.k", path("K_RELEASE", K_RELEASE.as_str())),
 		("release.pub", path("K_RELEASE_PUB", K_RELEASE_PUB.as_str())),
 	]
-}
-
-// ── the HTTP client for the join ceremony ───────────────────────────────
-
-/// One HTTP request to the root box: `method {addr}{path}` with an optional
-/// JSON body. Returns `(status, body)`. The `addr` carries its own scheme —
-/// `http://` or `https://` — so TLS is decided per call, exactly as the wire
-/// decides it.
-///
-/// [`Http`] rather than a client of its own, and it is worth saying why: this
-/// was a fourth hand-rolled copy of the same TCP-or-TLS-then-hyper exchange
-/// (after `blob.rs`, `fed.rs` and `doc.rs`), and the copy was written against
-/// hyper 0.14 while the tree is on 1.x. [`Http::block_on`] also solves a
-/// problem a fresh current-thread runtime does not: this runs before tokio
-/// exists on a normal boot, but `escrow open`'s and the tests' paths reach it
-/// from *inside* a runtime, where building a nested one is a panic. That
-/// function already carries the three-way flavour check and the comment
-/// explaining it.
-fn http_request(
-	addr: &str,
-	method: &str,
-	path: &str,
-	body: Option<Vec<u8>>,
-) -> Result<(u16, Vec<u8>), String> {
-	// No `Authorization`: both doors are public, because the box presenting the
-	// secret has no account yet.
-	Http::block_on(Http::fetch(
-		addr,
-		method,
-		path,
-		None,
-		body.unwrap_or_default(),
-	))
-	.map_err(|err| err.to_string())?
-	.map(|(status, bytes)| (status.as_u16(), bytes))
 }

@@ -689,10 +689,16 @@ export def fed_until [check: closure, --within: duration = 90sec, --every: durat
 #
 # `talebox status` (below) is the right surface for anything the wire
 # *observes*, and the lane uses it. What is left here is what has no column
-# in the merged view and would need one invented to get it: a second
-# connection dropped on sight, a peer refused at the door, a pen lost. Those
-# are log lines by design — see `vreji::fed`'s module docs on the two writers
-# it deliberately does not have.
+# in the merged view and would need one invented to get it — a pen lost, a
+# stage elected, a census refused — and only where the *walkthrough* is the
+# thing under test. Those are log lines by design; see `vreji::fed`'s module
+# docs on the two writers it deliberately does not have.
+#
+# **Not a substitute for a test.** "One connection per pair" and "the
+# handshake refused a stranger" were greps here until `fed::tests` pinned
+# both over real sockets in a second. A grep for a generic phrase is the
+# trap `docs/testing.md` names, and a lane that re-proves what `cargo test`
+# already did is minutes spent buying nothing.
 export def fed_log [t: string, node: string]: nothing -> list<string> {
 	let path = $"(fed_home $t $node)/logs/talebox.log"
 	if not ($path | path exists) { return [] }

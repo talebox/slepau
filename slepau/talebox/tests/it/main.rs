@@ -39,6 +39,7 @@ mod tmp;
 mod cli;
 mod config_audit;
 mod doc;
+mod door;
 mod durable_ack;
 mod exit_readable;
 mod first_boot;

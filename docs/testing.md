@@ -311,6 +311,29 @@ test in the tree, Rust or JS.
   never asked for. `Conf::resolve_from` exists so the config audit can
   resolve a shipped `.toml` without one.
 
+### Each harness keeps only the assertions it alone can make
+
+Four things can prove something about `talebox`, and they cost between a
+millisecond and several minutes. **A claim belongs to the cheapest one that
+can make it honestly**, and the expensive ones stop restating it — a lane
+that re-proves what `cargo test` already did buys nothing and is charged
+for in minutes every time somebody runs it.
+
+| harness | can only it say it | cost |
+|---|---|---|
+| `cargo test -p talebox --lib` | every *decision*: the door's routing table, the doc layer, the wire's dispatch and dial rules, the joiner's parse — plus real sockets, in-process, through two channels | ~1 s |
+| `--test it` in-process (`door.rs`) | what the router *answers*: status, headers, bytes, off `talebox::web::routes` with no listener. This is what `src/lib.rs` is for | ~0 s |
+| `--test it` process suites | what only a real process has: a pty ceremony, SIGTERM sealing, a socket's lifetime, the CLI's exit code | ~22 s total |
+| `test fed` / `test e2e` | what only several boxes behind **rendered nginx** have: `/x/{id}` at real doors, cross-node blobs, a walkthrough end to end | minutes |
+
+Worked example, and the one that set the rule: "exactly one connection per
+pair" and "the handshake refused a stranger" were log greps in `test fed`
+until `fed::tests::{exactly_one_side_of_a_pair_dials,
+a_second_connection_to_the_same_peer_is_dropped,
+the_handshake_refuses_an_unenrolled_key}` pinned all three over real
+sockets in a second — and pinned them *positively*, where the lane could
+only assert the absence of a phrase. They are gone from the lane.
+
 ### Wire contracts
 
 - The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` and

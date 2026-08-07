@@ -62,7 +62,7 @@ n = 4
 says = "every remote byte is sealed; a keyless holder verifies everything and reads nothing"
 covers = [
 	"common/src/blob/tests.rs",
-	"slepau/talebox/src/web.rs:a_blind_holder_refuses_a_plaintext_path_even_if_asked",
+	"slepau/talebox/src/web/tests.rs:a_blind_holder_refuses_a_plaintext_path_even_if_asked",
 	"slepau/talebox/src/blob/tests.rs:a_blind_holder_may_still_be_claimed_into",
 ]
 pending = [
@@ -135,7 +135,7 @@ covers = [
 n = 11
 says = "one install, one login, every slepau — and one URL scheme that resolves at any node"
 covers = [
-	"slepau/talebox/src/web.rs:a_universal_link_to_a_foreign_id_goes_to_its_owner",
+	"slepau/talebox/src/web/tests.rs:a_universal_link_to_a_foreign_id_goes_to_its_owner",
 	"slepau/talebox/src/web/tests_dialed.rs",
 	"app/src/bridge.test.js",
 	"web/e2e/one_login.test.js",

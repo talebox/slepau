@@ -23,29 +23,41 @@
 //! against subscribers the test itself takes.
 
 use std::{
+	collections::{BTreeMap, BTreeSet},
 	fs,
+	net::SocketAddr,
 	path::PathBuf,
 	sync::{
 		atomic::{AtomicU32, Ordering},
-		OnceLock,
+		Arc, OnceLock,
 	},
+	time::Duration,
 };
 
 use common::{
-	federation::{DatasetEntry, NodeEntry, SignedDoc, CAP_MEMBER, CAP_ROOT},
+	federation::{DatasetEntry, Doc, Fed, NodeEntry, SignedDoc, CAP_MEMBER, CAP_ROOT},
 	fenced::Fence,
 	node::Plane,
 	socket::{ResourceMessage, ResourceSender, SocketMessage, PEN_MOVED},
-	stage::Reach,
-	wire::Ping,
+	stage::{self, Reach, StageJournal},
+	wire::{Beacon, Ping, Wire, WireHandle, WireKey, WIRE_QUEUE},
 };
 use pool::{
-	head::{Head, NodeKey, Pen, HEAD_FORMAT},
-	release::RootKey,
+	head::{Head, NodeKey, Pen, SignedHead, HEAD_FORMAT},
+	release::{Gate, RootKey},
 	seal::{write_key32, Address},
-	Pool,
+	Pool, PoolError,
 };
+use tokio::{
+	sync::{broadcast, watch},
+	time,
+};
+use vreji::fed::PEER_DOWN_SECS;
 
+// `fed.rs` re-exports all three files, so this reaches `node`, `transport`
+// and `gate` alike — including the `pub(super)` pieces a test is entitled
+// to (`fit`, `should_dial`, `inbound`), which is the visibility they have
+// precisely because the split is an internal one.
 use super::*;
 
 // ── two nodes on disk ──────────────────────────────────────────────────

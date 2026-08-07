@@ -286,7 +286,13 @@
 				It is a <b>{approved.tier}</b> in household
 				<code>{approved.household}</code>.
 			</p>
-			{#if !approved.delivered}
+			{#if approved.delivered}
+				<p>
+					The new document went out to the other boxes on this click.
+					Any that were off take it the moment they reconnect — nothing
+					to carry, nothing to run.
+				</p>
+			{:else}
 				<p class="warn-text">
 					This box has no wire, so the new document hasn't left it. Copy
 					<code>&lt;pool&gt;/fed/doc.json</code> onto the other boxes, or

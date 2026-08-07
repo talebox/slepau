@@ -181,19 +181,20 @@ export def "test fed" [
 		$bad = $bad + (fed_check "`talebox status` says whether the replica is current" $agreed
 			$"north sees ((($both | get 0).peers | length)) peer\(s\) at epoch ((($both | get 0).epoch)), south ((($both | get 1).peers | length)) at ((($both | get 1).epoch))")
 
-		# The two facts the merged view has no column for and would need one
-		# invented to get: a second connection dropped on sight, and a peer
-		# refused at the door. `vreji::fed`'s module docs name both as writers
-		# it deliberately does not have, so these two stay on the log.
-		let n_links = (fed_log_count $t north $"Wired to ($south.name)")
-		let s_links = (fed_log_count $t south $"Wired to ($north.name)")
-		let dupes = ($FED_NODES | each {|n| fed_log_count $t $n "Dropping a second connection" } | math sum)
-		$bad = $bad + (fed_check "exactly one connection per pair"
-			($n_links == 1 and $s_links == 1 and $dupes == 0)
-			$"north ($n_links), south ($s_links), duplicates dropped ($dupes)")
-		let refused = ($FED_NODES | each {|n| fed_log_count $t $n "Refusing a peer" } | math sum)
-		$bad = $bad + (fed_check "neither box refused the other" ($refused == 0)
-			$"($refused) refusal\(s\)")
+		# **Not asserted here, on purpose:** "exactly one connection per pair"
+		# and "neither box refused the other" used to be two log greps in this
+		# block. Both are now pinned by `cargo test -p talebox --lib` —
+		# `fed::tests::{exactly_one_side_of_a_pair_dials,
+		# a_second_connection_to_the_same_peer_is_dropped,
+		# the_handshake_refuses_an_unenrolled_key,
+		# two_enrolled_nodes_prove_themselves_to_each_other}` — over real
+		# sockets, in a second, with the *refusal* asserted rather than the
+		# absence of a log line. A needle-in-the-log check on a generic phrase
+		# is the thing `docs/testing.md` names as the trap, and a lane that
+		# re-proves what `cargo test` already did costs minutes for nothing.
+		# What only this lane can say is above and below: two OS processes, two
+		# rendered nginx, one wire between them.
+
 
 		# ── 2. a doc signed on one fences the other ───────────────────
 		#

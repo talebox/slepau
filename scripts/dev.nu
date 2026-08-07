@@ -4,9 +4,9 @@
 # one on its own. Nothing is written outside `.tmp/`, no sudo (nginx on
 # :8000), no `/etc/hosts` (`*.localhost` is loopback by RFC 6761).
 #
-#   dev run                # web watch + nginx + auth + chunk + media
-#   dev run auth chunk     # just these, behind nginx
-#   dev logs / dev status / dev stop
+#   dev up                 # web watch + nginx + auth + chunk + media
+#   dev up auth chunk      # just these, behind nginx
+#   dev logs / dev status / dev down
 
 use env.nu *
 use nginx.nu *
@@ -36,7 +36,7 @@ def kill_stray_watch [] {
 	rm -f $pidfile
 }
 
-# The services `dev run` starts when you don't name any.
+# The services `dev up` starts when you don't name any.
 const DEFAULT_SERVICES = [auth chunk media]
 
 # The runtime env for one service in the dev lane: the shared config, then
@@ -70,7 +70,7 @@ def media_converters []: nothing -> record {
 }
 
 # Brings the whole dev stack up in the background and returns.
-export def "dev run" [
+export def "dev up" [
 	...services: string # which slepau to start (default: auth chunk media)
 	--node # one `talebox` process instead of per-service ones
 	--release
@@ -96,18 +96,18 @@ export def "dev run" [
 	if not $no_web {
 		kill_stray_watch
 		rm -rf $"($root)/web/.parcel-cache" $"($root)/web/dist_watch"
-		# `setsid` puts yarn + parcel in their own process group so `dev stop`
+		# `setsid` puts yarn + parcel in their own process group so `dev down`
 		# can kill both with one `kill -$pgid`. The pidfile must hold that
 		# group's leader — yarn, the session head — not the wrapper sh, which
 		# `setsid` forks away from and then exits (leaving the pidfile stale
-		# and `dev stop` nothing to kill). So the setsid'd shell writes its
+		# and `dev down` nothing to kill). So the setsid'd shell writes its
 		# own `$$` (which `exec yarn` keeps as both PID and PGID), and `dev
-		# stop`'s `kill -$pid` reaches the whole group, parcel included.
+		# down`'s `kill -$pid` reaches the whole group, parcel included.
 		^sh -c $"cd '($root)/web' && setsid sh -c 'echo \$\$ > ($run)/web.pid; exec yarn watch' > '($run)/web.log' 2>&1 &"
 		print "[dev] web watch started"
 	}
 
-	# `dev run --node` runs the one binary, which serves `web/dist` on :4000
+	# `dev up --node` runs the one binary, which serves `web/dist` on :4000
 	# (nginx serves `dist_watch` on :8000). Ensure the prod build is fresh.
 	if $node {
 		build web
@@ -142,7 +142,7 @@ export def "dev run" [
 		}
 	}
 
-	# A second `dev run` reloads the nginx already running rather than
+	# A second `dev up` reloads the nginx already running rather than
 	# failing to bind — which is how a routes.toml change lands.
 	if (pid_alive $"($conf_dir)/logs/nginx.pid") {
 		^nginx -p $"($root)/($conf_dir)" -c nginx.conf -g "pid logs/nginx.pid;" -s reload
@@ -162,7 +162,7 @@ export def "dev run" [
 		print $"  …not found \(those source kinds won't convert\): ($conv.missing | str join ', ')"
 	}
 	print $"  logs           ->  dev logs \(or tail -f ($run)/chunk.log\)"
-	print $"  stop           ->  dev stop"
+	print $"  down           ->  dev down"
 	print ""
 }
 
@@ -210,10 +210,10 @@ def port_taken [port: int]: nothing -> bool {
 	(do -i { ^fuser $"($port)/tcp" } | complete | get exit_code) == 0
 }
 
-# Stops what we started, from the pid files — never `ps | find cargo`, which
-# kills every cargo on the box. `--all` also frees the table's ports, for the
-# leftover a missing pid file hides.
-export def "dev stop" [--all, --force] {
+# Tears the dev lane down, from the pid files — never `ps | find cargo`,
+# which kills every cargo on the box. `--all` also frees the table's ports,
+# for the leftover a missing pid file hides.
+export def "dev down" [--all, --force] {
 	let signal = if $force { "-KILL" } else { "-TERM" }
 	for pidfile in (pidfiles $all) {
 		if (pid_alive $pidfile) {
@@ -288,7 +288,7 @@ export def "dev setup" [] {
 	mkdir keys
 	mkdir .tmp/vreji_db
 	cargo run --bin gen_key
-	print "Ready. `dev run` brings the whole box up at http://talebox.localhost:8000."
+	print "Ready. `dev up` brings the whole box up at http://talebox.localhost:8000."
 }
 
 # A yarn script in web/: `watch`, `build`, `clean`.

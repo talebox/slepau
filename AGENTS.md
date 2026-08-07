@@ -63,7 +63,7 @@ picks up optional converters from the `PATH` at boot — poppler (`pdftoppm`,
 of which unlocks a source kind (pdf, svg, heic/avif, camera raw). `media` also
 has one opt-in serving mode, `MEDIA_XACCEL` (nginx `sendfile()` offload), which
 needs the rendered `sites/media.internal` aliases pointed at its folders —
-`dev run`/`dev nginx` read them from `config/media/dev.toml`; other flavors take
+`dev up`/`dev nginx` read them from `config/media/dev.toml`; other flavors take
 `nginx render <flavor> --media-dir <path> --media-cache-dir <path>`. See
 `docs/media_planner.md`.
 
@@ -77,17 +77,17 @@ place; `nginx check` renders every flavor and runs `nginx -t` on it.
 ```nu
 # Bring scripts into scope (do this in every new terminal)
 source scripts/source.nu
-slepau_commands              # every command this gives you, with descriptions
-slepau_commands nginx        # …filtered; `help <command>` has the parameters
+commands                     # every command this gives you, with descriptions
+commands nginx               # …filtered; `help <command>` has the parameters
 
 # The whole dev box in one command: renders nginx, starts `yarn watch`,
 # spawns auth+chunk+media in the background, then nginx on :8000.
 # No sudo, no /etc/hosts — `*.localhost` is loopback.
-dev run                      # -> http://talebox.localhost:8000
-dev run auth chunk           # just these; --node for the one binary
+dev up                       # -> http://talebox.localhost:8000
+dev up auth chunk            # just these; --node for the one binary
 dev logs                     # tail .tmp/run/*.log
 dev status                   # what's up, from the pid files (--all: every lane)
-dev stop                     # stops exactly what `dev run` started
+dev down                     # tears down exactly what `dev up` started
 
 # Or the pieces, one terminal each, for focused work
 dev web watch                # web apps: build and watch for changes
@@ -97,7 +97,7 @@ dev service chunk
 dev service media
 ```
 
-For the full set of commands run `slepau_commands`, or read the scripts in
+For the full set of commands run `commands`, or read the scripts in
 `scripts/` (`env.nu`, `nginx.nu`, `dev.nu`, `stack.nu`, `build.nu`, `test.nu`,
 `app.nu`, `release.nu`, `help.nu`).
 
@@ -179,7 +179,7 @@ written for LLM consumption. Key points:
 
 ## Gotchas
 
-- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`dev run` is all three).
+- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`dev up` is all three).
 - No `/etc/hosts` entries and no sudo for local dev: the doors are `*.localhost` (loopback by RFC 6761) on port 8000.
 - Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`, `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and re-render.
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.

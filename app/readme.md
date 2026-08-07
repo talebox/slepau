@@ -431,13 +431,13 @@ cached the bad responses under the same hashed URLs.)
 or against the ordinary dev loop, which is one command now:
 
 ```nu
-dev run        # terminal 1 — web watch + nginx :8000 + auth/chunk/media
+dev up         # terminal 1 — web watch + nginx :8000 + auth/chunk/media
 app run        # terminal 2 — node defaults to http://localhost:8000
 ```
 
-`dev run` renders the dev nginx, spawns the services with pids and logs under
+`dev up` renders the dev nginx, spawns the services with pids and logs under
 `.tmp/run/`, and prints the door. No sudo (nginx on :8000, not :80) and no
-`/etc/hosts` — `*.localhost` is loopback by RFC 6761. `dev stop` takes it
+`/etc/hosts` — `*.localhost` is loopback by RFC 6761. `dev down` takes it
 back down.
 
 ### `cargo tauri dev` is not the app we ship

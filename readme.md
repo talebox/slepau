@@ -16,8 +16,8 @@ Development is currently happening on [Arch Linux](https://wiki.archlinux.org/),
 
 ## Always bring scripts into scope `source scripts/source.nu` for each terminal.
 
-`slepau_commands` lists what that gets you, with a description of each;
-`slepau_commands nginx` filters, and `help <command>` has the parameters.
+`commands` lists what that gets you, with a description of each;
+`commands nginx` filters, and `help <command>` has the parameters.
 
 The way this works requests reach Nginx, then get routed to either the static files (web apps), or the running rust services (backend).
 
@@ -25,15 +25,15 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
 
 <b>The whole thing, in one command</b>
 
-- `dev run` — renders the nginx config, starts `yarn watch`, and brings up
+- `dev up` — renders the nginx config, starts `yarn watch`, and brings up
   auth, chunk and media in the background, then nginx. The door is
   <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
   app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
   and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
-    - `dev run auth chunk` for just those, `dev run --node` for the one
+    - `dev up auth chunk` for just those, `dev up --node` for the one
       binary instead of per-service processes, `--port N` for another port.
     - `dev logs [name]` tails the logs, `dev status` says what's up, and
-      `dev stop` stops exactly what `dev run` started (`--all` for every
+      `dev down` tears down exactly what `dev up` started (`--all` for every
       lane, `--force` for SIGKILL).
 
 The pieces are still there for focused work on one of them:
@@ -86,7 +86,7 @@ to boot if two carried services would write the same file.
 Shipping one of these to a node is the release lane — `release publish`,
 `release deploy`, and `docs/talebox_release.md`.
 
-For more information, run `slepau_commands` or read the `scripts` folder.
+For more information, run `commands` or read the `scripts` folder.
 
 <b>The app</b> (Talebox on the desktop and the phone)
 
@@ -97,7 +97,7 @@ writes enter a journal first, always, and online is just a journal that
 drains instantly. The browser keeps talking straight to the node — it is
 the guest door, online-first, unchanged.
 
-- `app run` — dev run on Linux desktop
+- `app run` — dev up on Linux desktop
 - `app build` / `app android`
 
 `app/` is its **own** cargo workspace (excluded from the root one), so no
@@ -118,11 +118,11 @@ what's tested versus best-effort. Plan and scope: `docs/talebox_mvp.md`.
   serves resolved files itself (`sendfile()` + native ranges) instead of
   streaming them through a Rust task. The other half is the rendered
   `sites/media.internal`, whose aliases have to point at
-  `MEDIA_FOLDER`/`CACHE_FOLDER` — `dev run`/`dev nginx` read those from
+  `MEDIA_FOLDER`/`CACHE_FOLDER` — `dev up`/`dev nginx` read those from
   `config/media/dev.toml` for you; for the other flavors pass
   `nginx render <flavor> --media-dir <path> --media-cache-dir <path>`.
   Without both halves every download is a 404, hence opt-in.
-- `dev setup` once on a fresh clone (keys and dirs), then `dev run`.
+- `dev setup` once on a fresh clone (keys and dirs), then `dev up`.
 
 ## For arm
 - On arch, install aur cross-compile toolchain `https://aur.archlinux.org/arm-none-linux-gnueabihf-toolchain-bin.git`
@@ -169,7 +169,7 @@ directory; nothing tracked here is written to at runtime.
 ## Scripts 🗒
 
 Nushell scripts to automate the dev, test, build, app and release lanes.
-`slepau_commands` is the index.
+`commands` is the index.
 
 ## Tmp 🧪
 

@@ -1,6 +1,6 @@
 
 # `source scripts/source.nu` in any shell that wants the repo's commands.
-# `slepau_commands` lists what that gets you.
+# `commands` lists what that gets you.
 
 use env.nu *
 use nginx.nu *

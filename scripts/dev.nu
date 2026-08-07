@@ -70,16 +70,15 @@ export def "dev run" [
 	let listen = ($port | default $ports.nginx)
 	print $"[dev] nginx config rendered to ($conf_dir)"
 
-	# Missing dist means every page is a 404, so build once, then watch.
+	# `parcel watch` does its own initial build; a prior `yarn build` only leaves
+	# a stale mix (build and watch emit different bundles).
 	if not $no_web {
-		if not ("web/dist" | path exists) {
-			print "[dev] no web/dist yet — building it once \(this takes a minute\)…"
-			do { cd web; ^yarn build }
-		}
 		if (pid_alive $"($run)/web.pid") {
 			print "[dev] web watch already running"
 		} else {
-			^sh -c $"cd '($root)/web' && nohup yarn watch > '($run)/web.log' 2>&1 & echo $! > '($run)/web.pid'"
+			# `setsid` groups yarn + parcel watch so `dev stop` kills both;
+			# without it, parcel survives as an orphan that keeps rebuilding.
+			^sh -c $"cd '($root)/web' && setsid sh -c 'yarn watch' > '($run)/web.log' 2>&1 & echo $! > '($run)/web.pid'"
 			print "[dev] web watch started"
 		}
 	}

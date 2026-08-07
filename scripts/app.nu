@@ -16,25 +16,54 @@ use stack.nu *
 # The dev stack behind nginx (front-door layout: /chunk/stream, /auth/login)
 const DEV_NODE = "http://localhost:8000"
 
-# Builds the Parcel bundles the shell hosts — the same `--public-url /web`
-# build the browser gets. Skipped when `web/dist` is already newer than every
-# source under `web/apps` and `web/common` — a no-op rebuild still costs ~2.5s
-# and rewrites `web/dist`, which would cascade into `app_dist` and a cargo
-# rebuild for nothing.
+# Production Parcel build for the Tauri binary. Separate from `yarn watch`'s HMR
+# output (which uses `getBundleURL` — broken under `tauri://`): writes to
+# `web/dist_app` with no cache, via a temp project dir with retargeted `distDir`.
+# Skipped when `web/dist_app` is already newer than every source — a no-op
+# rebuild still costs ~5s and cascades into `app_dist` + a cargo rebuild.
 export def app_web [] {
 	load_env_dev
-	let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
-		| where ($in | path type) == file
-		| each { ls -l $in | get modified | first }
-		| sort
-		| last)
-	let dist_built = (ls -af web/dist | get modified | sort | last)
-	if ($dist_built | into datetime) >= ($newest_src | into datetime) {
-		print "web/dist is up to date."
-		return
+	if ("web/dist_app" | path exists) {
+		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
+			| where ($in | path type) == file
+			| each { ls -l $in | get modified | first }
+			| sort
+			| last)
+		let dist_built = (ls -af web/dist_app | get modified | sort | last)
+		if ($dist_built | into datetime) >= ($newest_src | into datetime) {
+			print "web/dist_app is up to date."
+			return
+		}
 	}
-	cd web
-	yarn build
+	rm -rf web/dist_app web/.app_build
+	mkdir web/.app_build
+
+	# Symlink source, deps, and config into the temp project.
+	for f in [apps common deps node_modules .parcelrc .terserrc] {
+		if ($"web/($f)" | path exists) {
+			^ln -s $"../($f)" $"web/.app_build/($f)"
+		}
+	}
+
+	# Generated package.json: distDir → ../dist_app/<target> (--dist-dir can't
+	# override per-target distDir, so this is the only way).
+	let pkg = (open web/package.json)
+	mut targets = {}
+	for key in ($pkg.targets | columns) {
+		$targets = ($targets | upsert $key ($pkg.targets | get $key | update distDir $"../dist_app/($key)"))
+	}
+	$pkg | upsert targets $targets | to json | save -f web/.app_build/package.json
+
+	cd web/.app_build
+	try {
+		^../node_modules/.bin/parcel build --public-url /web --no-source-maps --no-cache
+	} catch {|err|
+		cd ../..
+		rm -rf web/.app_build
+		error make {msg: $"Parcel build failed: ($err)"}
+	}
+	cd ../..
+	rm -rf web/.app_build
 }
 
 # `cp` with a content check: only writes when the destination is missing or
@@ -69,19 +98,19 @@ def mirror_if_changed [src: string, dst: string] {
 # so this has to run before cargo does — but only changed files are written,
 # so an unchanged bundle doesn't trigger a rebuild.
 export def app_dist [] {
-	if not ("web/dist" | path exists) {
-		error make {msg: "web/dist is missing — run `dev web build` (or app build) first"}
+	if not ("web/dist_app" | path exists) {
+		error make {msg: "web/dist_app is missing — run `app_web` (or `app build`) first"}
 	}
 	mkdir app/dist app/dist/web app/dist/chunk/app app/dist/login
 
 	# /web/<app>/… — every hashed asset, exactly as built
-	let n = (mirror_if_changed web/dist app/dist/web)
+	let n = (mirror_if_changed web/dist_app app/dist/web)
 
 	# The pages, at the paths their routers expect
 	mut n = $n
-	$n = $n + (if (copy_if_changed web/dist/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
-	$n = $n + (if (copy_if_changed web/dist/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
-	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist_app/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist_app/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
+	$n = $n + (if (copy_if_changed web/dist_app/login/index.html app/dist/login/index.html) { 1 } else { 0 })
 
 	if $n > 0 {
 		print $"app/dist assembled ($n) files changed."

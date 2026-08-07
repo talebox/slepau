@@ -78,3 +78,7 @@ sonnerie.workspace = true
 # `tests/config_audit.rs` checks the shipped configs against the routing
 # table, so a port can't drift between config/talebox/*.toml and nginx.
 toml.workspace = true
+# `tests/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
+# non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
+# them — and driving them is the whole subject of the ceremony suites.
+libc.workspace = true

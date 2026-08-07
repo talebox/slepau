@@ -15,6 +15,8 @@ use std::{
 
 use pool::Pool;
 
+#[path = "node/mod.rs"]
+mod node;
 #[path = "tmp/mod.rs"]
 mod tmp;
 
@@ -152,6 +154,43 @@ fn a_second_run_finds_what_the_first_made() {
 	assert_eq!(
 		secret_before, secret_after,
 		"the signing key is not regenerated on a second run"
+	);
+}
+
+/// **One `root.pub`, three resolvers.** The gate resolves it with `env_or`,
+/// `pool` resolves it with a lazy_static, and `doc::resolve` resolves it
+/// again; they agree only because `default_config` runs before any of them
+/// touches it. A joiner that pins one path and boots against another comes up
+/// unfederated *with no error* — the quietest possible failure.
+///
+/// This has to be a process, not a unit test: a lazy_static resolves once per
+/// process, so in-process the answer depends on which test ran first. Here the
+/// ordering is the real one.
+#[test]
+fn the_key_the_gate_pins_is_the_key_the_node_reads() {
+	let box_ = node::founded("first_boot", "resolve", &[]);
+
+	// The gate wrote it where it said it would.
+	assert!(
+		box_.file("root.pub").is_file(),
+		"the founding ceremony mints the family root and pins its public half"
+	);
+
+	// …and the node that came up behind it found that same file. `serve`
+	// refuses to bring the federation wire up when it can't resolve the root
+	// key, and says so by name — which is the symptom of the three resolvers
+	// disagreeing, and the only visible one.
+	let said = box_.output();
+	assert!(
+		!said.contains("No federation wire"),
+		"the gate pinned a root key and the node still couldn't find one, so \
+		 the two resolved different paths:\n{said}"
+	);
+	assert_eq!(
+		box_.epoch(),
+		Some(1),
+		"a founded box is federated with itself at epoch 1; anything else means \
+		 the doc was signed against a key the node then couldn't read"
 	);
 }
 

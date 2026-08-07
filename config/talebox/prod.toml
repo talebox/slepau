@@ -30,3 +30,10 @@ POOL_FOLDER="node/pool"
 DB_PATH_LOG="node/vreji_db"
 
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"
+
+# How long a joining box polls for the placement doc before giving up, in
+# seconds. The wait is a human one — an admin has to click Approve on the root
+# box — so the default is generous. Giving up is not destructive: `join.pending`
+# stays on disk and the next run resumes polling without burning a second
+# invite. Shorten it only for a box you are watching.
+TALEBOX_JOIN_TIMEOUT_SECS="600"

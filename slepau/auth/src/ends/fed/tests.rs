@@ -5,6 +5,7 @@
 //! route this gating test covers without anybody remembering to add it.
 
 use std::{
+	collections::BTreeSet,
 	fs,
 	path::PathBuf,
 	sync::{Arc, RwLock},
@@ -12,7 +13,7 @@ use std::{
 
 use auth::db::{invite::NodeGrant, site::SiteSet};
 use axum::{body::Body, http::Request, Router};
-use common::federation::{Doc, Fed, Tier};
+use common::federation::{Doc, Fed, SignedDoc, Tier};
 use hyper::StatusCode;
 use pool::release::RootKey;
 use serde_json::{json, Value};
@@ -288,8 +289,71 @@ async fn an_enrollment_secret_is_single_use() {
 			.unwrap()
 			.node(&Doc::node_name(&key(2)))
 			.is_none(),
-		"redeeming enrols nothing \u{2014} a human still has to sign"
+		"redeeming enrols nothing — a human still has to sign"
 	);
+}
+
+/// `GET /fed/doc` is public and serves the signed envelope — the one a
+/// joining box fetches to get its first doc, because the wire it would
+/// normally arrive over requires a doc on both sides and the joiner has none.
+#[tokio::test]
+async fn the_signed_doc_is_public_and_verifies() {
+	let (db, ceremony) = household("doc_public");
+
+	// No account, no cookie — the joining box has neither yet.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body("GET", "/fed/doc", &Value::Null, None),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK, "the doc door is public");
+
+	let v = body_json(res).await;
+	// The three fields of a `SignedDoc` — the TOML body, the root fingerprint,
+	// and the signature over both.
+	assert!(
+		v["doc"].is_string(),
+		"the body is the signed TOML text: {v}"
+	);
+	assert_eq!(
+		v["root"].as_str().unwrap().len(),
+		64,
+		"root is 32 bytes hex"
+	);
+	assert_eq!(v["sig"].as_str().unwrap().len(), 128, "sig is 64 bytes hex");
+
+	// And it verifies against the root key this box minted at setup — the
+	// same root fingerprint an invite carries and a joining box pins.
+	let signed: SignedDoc = serde_json::from_value(v).unwrap();
+	let doc = signed.verify(&signed.root).unwrap();
+	assert_eq!(doc.doc_epoch, 1, "the household fixture signs epoch 1");
+	// The doc the door served is the doc the ceremony holds — byte for byte.
+	assert_eq!(
+		signed.doc,
+		ceremony.signed().unwrap().unwrap().doc,
+		"the HTTP door serves the same envelope that's on disk"
+	);
+}
+
+/// A box with no doc answers 404, not 500 or 409 — the state a joining box
+/// is polling through before the admin's click has landed.
+#[tokio::test]
+async fn a_box_with_no_doc_answers_not_found() {
+	let dir = tmp("doc_empty");
+	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
+	let _root = RootKey::load_or_mint(&secret, &public).unwrap();
+	// A ceremony with a root key but no doc signed — a federation of zero.
+	let ceremony = Arc::new(Ceremony::at(&dir, &public, &secret, key(1)));
+	let db = Arc::new(RwLock::new(DBAuth::default()));
+
+	let res = call(
+		&db,
+		&ceremony,
+		with_body("GET", "/fed/doc", &Value::Null, None),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::NOT_FOUND, "no doc yet is 404");
 }
 
 #[tokio::test]
@@ -426,4 +490,181 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 		ceremony.doc().unwrap().owner_of(&dataset),
 		Some(me.as_str())
 	);
+}
+
+// ── the invite blob, which crosses a language boundary ────────────────
+//
+// `NodeInviteLink.svelte` reads this mint response and writes five of its
+// fields into the blob a human pastes; `talebox`'s `first_boot::Invite` reads
+// that blob back. Two files, two languages, one shape, and until now no
+// assertion in either — the producer test above checked `root.len()` and
+// `grant.tier` and stopped there.
+
+/// Every field the admin screen reads off a mint, named here so removing one
+/// breaks this test instead of breaking a QR code.
+const READ_BY_THE_SCREEN: [&str; 6] =
+	["id", "secret", "root", "grant", "expires", "addrs"];
+
+/// The five the joining box requires, which is a *subset* on purpose: the blob
+/// carries what a box cannot learn later and nothing else.
+const READ_BY_THE_JOINER: [&str; 5] = ["addr", "root", "id", "secret", "tier"];
+
+async fn mint(
+	db: &LockedAtomic<DBAuth>,
+	ceremony: &Arc<Ceremony>,
+	admin: &str,
+	tier: &str,
+	household: &str,
+) -> Value {
+	let res = call(
+		db,
+		ceremony,
+		with_body(
+			"POST",
+			"/fed/invites",
+			&json!({"grant": {"tier": tier, "household": household}}),
+			Some(admin),
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK);
+	body_json(res).await
+}
+
+/// The mint carries everything the screen reads. A `#[serde(flatten)]` of two
+/// structs is easy to reshape without noticing, and the screen reaches through
+/// the flattening (`invite.grant.tier`) rather than at it.
+#[tokio::test]
+async fn a_mint_carries_every_field_the_admin_screen_reads() {
+	let (db, ceremony) = household("mint_shape");
+	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
+
+	for field in READ_BY_THE_SCREEN {
+		assert!(
+			minted.get(field).is_some(),
+			"web/apps/auth/NodeInviteLink.svelte reads `invite.{field}` and the mint \
+			 doesn't carry it: {minted}"
+		);
+	}
+	// The two the screen reaches *through* the flattening.
+	assert!(
+		minted["grant"]["tier"].is_string(),
+		"the screen writes `tier: invite.grant.tier` into the blob: {minted}"
+	);
+	assert!(
+		minted["grant"]["household"].is_string(),
+		"the screen prints the household in its own sentence: {minted}"
+	);
+	// Lowercase, because the Rust reader compares against `"blind"|"member"`.
+	let tier = minted["grant"]["tier"].as_str().unwrap();
+	assert_eq!(tier, tier.to_lowercase(), "Tier serializes lowercase");
+	// 64 lowercase hex: the joiner's `decode_root` is exact-length, so 63 or 65
+	// is a refusal about the wrong thing.
+	let root = minted["root"].as_str().unwrap();
+	assert_eq!(root.len(), 64, "{minted}");
+	assert!(
+		root
+			.chars()
+			.all(|c| c.is_ascii_hexdigit() && !c.is_uppercase()),
+		"a root fingerprint is lowercase hex: {root}"
+	);
+}
+
+/// A founding box has no address in its own doc entry (`Doc::bootstrap` writes
+/// `addrs: vec![]`), so the invite structurally cannot carry one and the
+/// screen's `location.origin` fallback is the only source there has ever been.
+/// Asserted rather than worked around, because it means an invite minted on a
+/// box behind a reverse proxy hands out the proxy's URL by luck.
+#[tokio::test]
+async fn a_founding_box_mints_an_invite_with_no_address_in_it() {
+	let (db, ceremony) = household("mint_addrs");
+	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
+	assert_eq!(
+		minted["addrs"],
+		json!([]),
+		"the screen's `invite.addrs?.[0] || location.origin` is not a fallback \
+		 here, it is the whole mechanism: {minted}"
+	);
+}
+
+/// The blob the screen builds, built here the same way, and required to be
+/// exactly what `first_boot::Invite` deserializes — no more fields (a secret
+/// in a QR code is one thing, a whole mint response is another) and no fewer.
+#[tokio::test]
+async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
+	let (db, ceremony) = household("blob_shape");
+	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let minted = mint(&db, &ceremony, &admin, "blind", "south").await;
+
+	// web/apps/auth/NodeInviteLink.svelte, lines 17-23.
+	let blob = json!({
+		"addr": "http://north.example:4000",
+		"root": minted["root"],
+		"id": minted["id"],
+		"secret": minted["secret"],
+		"tier": minted["grant"]["tier"],
+	});
+
+	let keys: BTreeSet<&str> = blob
+		.as_object()
+		.unwrap()
+		.keys()
+		.map(String::as_str)
+		.collect();
+	assert_eq!(
+		keys,
+		READ_BY_THE_JOINER.into_iter().collect::<BTreeSet<_>>(),
+		"the blob is five fields: what a box cannot learn later, and nothing else"
+	);
+	for (name, value) in blob.as_object().unwrap() {
+		assert!(
+			value.is_string(),
+			"'{name}' has to be a string in the blob — the QR code is text and the \
+			 Rust reader takes String: {value}"
+		);
+	}
+	// The id survives as a string on both sides: it is a `Proquint<u32>` on the
+	// wire and a `String` in the joiner, which only works because Proquint's
+	// Deserialize takes a str.
+	assert!(
+		blob["id"].as_str().unwrap().contains('-') || blob["id"].as_str().unwrap().len() >= 5,
+		"an invite id is a proquint, not a number: {blob}"
+	);
+}
+
+/// The fixture `web/apps/auth/invite_blob.test.js` reads, so the JS half of
+/// this contract is checked against real mint responses instead of a
+/// hand-written object that drifts.
+///
+/// Two cases on purpose: one with an address and one without, because the
+/// screen's fallback only has a branch to test if both exist. The same shape
+/// `common`'s `generate_js_fixtures` writes for the diff fixtures.
+#[tokio::test]
+async fn generate_js_fixtures() {
+	let (db, ceremony) = household("js_fixtures");
+	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+
+	let mut cases = vec![];
+	// A founding box's mint: `addrs` empty, which is every real first invite.
+	cases.push(mint(&db, &ceremony, &admin, "blind", "south").await);
+	// …and one with an address, which is what a mint looks like once the box has
+	// an entry with `addrs` in the doc. Injected rather than staged through a
+	// second ceremony: what the JS asserts is the *shape*, and the shape of a
+	// non-empty `addrs` is a list of strings.
+	let mut with_addr = mint(&db, &ceremony, &admin, "member", "north").await;
+	with_addr["addrs"] = json!(["http://north.example:4000"]);
+	cases.push(with_addr);
+
+	let path = PathBuf::from(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/../../web/tests/fixtures"
+	));
+	fs::create_dir_all(&path).unwrap();
+	fs::write(
+		path.join("invite.json"),
+		serde_json::to_string_pretty(&cases).unwrap(),
+	)
+	.unwrap();
 }

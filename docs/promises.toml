@@ -1,0 +1,210 @@
+# The plan's 17 promises, each mapped to the tests that keep it.
+#
+# `docs/talebox_plan.md` already claims this file's contents, in prose:
+#
+#   "The contract, collected. Each promise names the machinery that keeps it
+#    and the walkthrough that tests it. Revisions may weaken a promise — but
+#    only here, out loud, never silently in a mechanism section."
+#
+# Nothing enforced that. A promise could be weakened by deleting a call site
+# and the suite stayed green — which is what happened to promise 5:
+# `Ceremony::with_wire` has no production caller, so no key a tier promises is
+# ever delivered, and eighteen federation tests pass over the hole.
+#
+# `slepau/talebox/tests/promises.rs` reads this file and fails when the plan
+# lists a promise this file doesn't, when a promise has no test at all, or when
+# a test named here is not in the tree — a rename that quietly unhooks a
+# promise is the same bug as deleting the test.
+#
+# `covers` is the assertion. `pending` is a leg the tree cannot reach yet, with
+# the reason and the unblocker; it is a *named absence*, not a pass, the same
+# convention `scripts/test.nu`'s `fed_pending` uses.
+
+[[promise]]
+n = 1
+says = "a note made on your phone, anywhere, lands home and syncs everywhere"
+covers = [
+	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
+	"web/e2e/sync.test.js",
+]
+pending = [
+	"the *phone* half: every lane drives a headless Rust client or a node process, and no lane runs a webview. Unblocked by a lane that boots the Tauri shell under `--bundled` (see app/readme.md — `cargo tauri dev` is not what ships).",
+]
+
+[[promise]]
+n = 2
+says = "nothing durable-acked is ever lost; at most a visible conflict copy"
+covers = [
+	"common/src/stage/tests.rs",
+	"client/src/demote/tests.rs",
+	"slepau/talebox/tests/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
+	"scripts/test.nu:fed_walk_3",
+	"scripts/test.nu:fed_walk_4",
+	"scripts/test.nu:fed_walk_5",
+]
+
+[[promise]]
+n = 3
+says = "durability is chosen, then enforced by math; lose any K−1 holders and nothing is gone"
+covers = [
+	"pool/src/tests_place.rs",
+	"slepau/vreji/src/safety.rs",
+	"slepau/talebox/tests/durable_ack.rs:a_box_that_cannot_reach_k_says_so_instead_of_reporting_green",
+	"slepau/talebox/tests/durable_ack.rs:a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it",
+	"scripts/test.nu:fed_walk_1",
+]
+pending = [
+	"K−1 losses recovering a *user-visible* thing: every test asserts at the blob layer, and nothing kills holders and then opens the photo. Unblocked by a three-box lane, since K−1 of two is one.",
+]
+
+[[promise]]
+n = 4
+says = "every remote byte is sealed; a keyless holder verifies everything and reads nothing"
+covers = [
+	"common/src/blob/tests.rs",
+	"slepau/talebox/src/web.rs:a_blind_holder_refuses_a_plaintext_path_even_if_asked",
+	"slepau/talebox/src/blob/tests.rs:a_blind_holder_may_still_be_claimed_into",
+]
+pending = [
+	"'reads nothing' as a property of the disk rather than of a route: no test walks a blind holder's pool and asserts no plaintext is in it. Unblocked by a fixture with known plaintext sealed into a blind box's pool.",
+]
+
+[[promise]]
+n = 5
+says = "custody is key possession, chosen at invite time"
+covers = [
+	"slepau/auth/src/db/tests.rs:a_node_invite_carries_its_tier_to_the_join",
+	"slepau/auth/src/fed/tests.rs:a_blind_holder_invite_never_grants_member_caps",
+	"slepau/talebox/tests/join_ceremony.rs:the_tier_in_the_invite_is_the_tier_the_doc_grants",
+	"slepau/talebox/tests/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
+]
+
+[[promise]]
+n = 6
+says = "no machine merges your words; conflicts return as named copies in an inbox a human empties"
+covers = [
+	"common/src/stage/tests.rs:a_note_home_moved_lands_beside_it_never_on_it",
+	"client/src/demote/tests.rs:forty_edits_to_one_note_make_one_conflict_copy",
+	"web/e2e/core.test.js:a stale base comes back as a copy beside the original",
+	"web/e2e/inbox.test.js",
+]
+
+[[promise]]
+n = 7
+says = "partition never blocks authorship"
+covers = [
+	"common/src/fenced/tests.rs",
+	"scripts/test.nu:fed_walk_3",
+	"scripts/test.nu:fed_walk_5",
+]
+
+[[promise]]
+n = 8
+says = "identity outlives its box; sessions survive auth's death up to their TTL"
+covers = [
+	"scripts/test.nu:fed_walk_2",
+	"slepau/talebox/tests/recovery.rs:a_session_outlives_its_box_but_not_its_ttl",
+]
+
+[[promise]]
+n = 9
+says = "leaving is trivial, forever; materialized exports are plain files and drills prove restores"
+covers = [
+	"pool/src/tests_exit.rs",
+	"slepau/talebox/tests/exit_readable.rs:a_materialized_export_is_readable_with_no_binary_left_in_the_world",
+	"slepau/talebox/tests/exit_readable.rs:an_exported_database_answers_a_question_without_a_schema",
+	"slepau/talebox/tests/exit_readable.rs:any_user_can_download_their_own_data_and_only_their_own",
+	"slepau/talebox/tests/recovery.rs:a_drill_prints_what_the_family_would_get_back_and_writes_nothing",
+]
+pending = [
+	"the Google Takeout importer the plan names as the flagship migration has no code, so there is nothing to test. Unblocked when the importer lands; it needs an albums+JSON-sidecar fixture, and `by_hash` dedup means the re-run case has to be asserted too.",
+]
+
+[[promise]]
+n = 10
+says = "the system updates itself — readers first, auto-rollback on crash-loop, old code never reads data from the future"
+covers = [
+	"pool/src/tests_release.rs",
+	"slepau/talebox/src/update.rs",
+	"slepau/talebox/tests/release.rs",
+	"slepau/talebox/tests/one_binary.rs:a_head_from_the_future_stops_the_whole_node",
+	"slepau/talebox/src/fed/tests.rs:the_wave_orders_reader_before_owner",
+]
+
+[[promise]]
+n = 11
+says = "one install, one login, every slepau — and one URL scheme that resolves at any node"
+covers = [
+	"slepau/talebox/src/web.rs:a_universal_link_to_a_foreign_id_goes_to_its_owner",
+	"slepau/talebox/src/web/tests_dialed.rs",
+	"app/src/bridge.test.js",
+	"web/e2e/one_login.test.js",
+]
+pending = [
+	"the *install*: no lane runs a webview, so `tauri://localhost` storage, service workers and pushState are verified by hand. Unblocked by an `app check --bundled` lane.",
+]
+
+[[promise]]
+n = 12
+says = "offline never lies; pending wears the grey check and staleness is badged"
+covers = [
+	"web/common/utils/honesty.test.js",
+	"web/e2e/honesty.test.js",
+	"slepau/talebox/tests/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
+]
+
+[[promise]]
+n = 13
+says = "joining is rare and heavy; logging in is routine and light"
+covers = [
+	"slepau/auth/src/ends/fed/tests.rs",
+	"slepau/talebox/tests/join_ceremony.rs",
+	"slepau/talebox/src/first_boot/tests.rs",
+	"slepau/talebox/tests/first_boot.rs",
+]
+pending = [
+	"the ≤10-ceremony budget: nothing counts ceremonies, so a flow could grow a sixth click and no test would notice.",
+]
+
+[[promise]]
+n = 14
+says = "two things in two places rebuild everything"
+covers = [
+	"pool/src/tests_escrow.rs",
+	"slepau/talebox/tests/doc.rs:the_recovery_kit_carries_the_key_that_signs_the_doc",
+	"slepau/talebox/tests/recovery.rs:a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware",
+	"slepau/talebox/tests/recovery.rs:a_wrong_passphrase_leaves_the_blank_hardware_blank",
+]
+
+[[promise]]
+n = 15
+says = "safety is one screen; currency is one query"
+covers = [
+	"slepau/vreji/src/safety.rs",
+	"slepau/vreji/src/fed.rs",
+	"scripts/test.nu:test fed",
+]
+pending = [
+	"the screen itself: `web/apps/*` renders the safety view and has no test. Partly unblocked now that `web/package.json` runs `apps/**/*.test.js`.",
+	"'amber 3+ days, or any red' notifying root admins: `safety.rs` computes the state but nothing watches it over time, so there is no trigger to assert. Unblocked once promise 16's transport exists, and it needs a clock a test can move or the 3-day threshold cannot be asserted at all.",
+]
+
+[[promise]]
+n = 16
+says = "the carrier learns when, never what; notifications are few and chosen"
+pending = [
+	"all six rows of the plan's notification table are unbuilt: there is no empty-push transport, no audience default per event, and no attention budget. Nothing to test yet, and named here so 'untested' and 'unbuilt' stop being indistinguishable. Closing it needs three things, in this order: an empty-push endpoint the node calls and a client that composes the body locally (that is the whole privacy claim \u2014 the carrier learns when, never what, and it is only assertable once a body exists to check is empty); an audience resolver that maps each of the six events to root admins / the authors / the recipient, so 'defaults are quiet' has a function to test rather than a paragraph; and an injectable clock, because 'amber 3+ days' and 'restore drill yearly' are unassertable against a wall clock.",
+	"'nobody stares at a first-boot spinner' (row 3) is contradicted by the join ceremony, which has no notification to send and so polls in a print loop for its whole timeout. Pinned negatively by join_ceremony.rs's unhappy-path tests, which assert the refusal is a sentence rather than a hang. It would be closed by the same audience resolver above plus one call at `post_join`: the admins of the root household get a push the moment a box books a join, and the assertion becomes 'the admin was told' rather than 'the joiner gave up politely'.",
+]
+
+[[promise]]
+n = 17
+says = "revocation is honest; live sockets drop on the wire's word, a stolen token dies at its TTL"
+covers = [
+	"slepau/auth/src/revoke.rs",
+	"slepau/talebox/tests/revocation.rs",
+	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
+]
+pending = [
+	"'on the wire's word': revocation.rs closes sockets on one box, because the wire has no revocation message \u2014 its four messages carry docs, claims, journal entries and pings, and none of them says 'this session is dead'. A revoke at one node dropping a socket held at *another* needs that fifth message plus the two-box lane to assert it across, and until both exist the promise holds only within a single box.",
+]

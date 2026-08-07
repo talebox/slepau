@@ -51,12 +51,12 @@ use std::{
 
 use axum::{response::IntoResponse, Json};
 use common::{
-	federation::{Doc, Fed, NodeEntry, Pin, Tier},
+	federation::{Doc, Fed, NodeEntry, Pin, SignedDoc, Tier},
 	utils::DbError,
 	wire::WireHandle,
 };
 use hyper::StatusCode;
-use pool::{head::Heads, release::RootKey, seal::read_key32, PoolError};
+use pool::{head::Heads, release::RootKey, seal::read_key32, PoolError, PoolResult};
 use serde::{Deserialize, Serialize};
 
 use crate::db::node::Join;
@@ -90,6 +90,14 @@ impl Refused {
 	}
 	pub fn hint(mut self, hint: impl Into<String>) -> Self {
 		self.hint = hint.into();
+		self
+	}
+	/// Override the status code. `new` defaults to 409 Conflict, which is
+	/// right for most ceremony refusals; the one that isn't is "no doc yet"
+	/// on the public `GET /fed/doc` door, where a joining box polling before
+	/// its approval has landed should see 404, not 409.
+	pub fn status(mut self, status: StatusCode) -> Self {
+		self.status = status;
 		self
 	}
 }
@@ -236,6 +244,15 @@ impl Ceremony {
 
 	pub fn doc(&self) -> Option<Arc<Doc>> { self.fed.as_ref().and_then(|f| f.doc()) }
 	pub fn me(&self) -> Option<String> { self.fed.as_ref().and_then(|f| f.me()) }
+	/// The signed envelope on disk — what the wire re-sends to a stale peer
+	/// and what a joining box fetches over HTTP to get its first doc. `None`
+	/// when this box has no doc (a federation of zero) or no federation at all.
+	pub fn signed(&self) -> PoolResult<Option<SignedDoc>> {
+		match &self.fed {
+			Some(fed) => fed.signed(),
+			None => Ok(None),
+		}
+	}
 	/// Is the root secret on this box? The one thing that decides whether a
 	/// ceremony button does anything at all.
 	pub fn holds_root(&self) -> bool { self.root_secret.is_file() }

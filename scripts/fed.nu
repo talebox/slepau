@@ -1,11 +1,12 @@
 #!/bin/nu
 
-# **Two boxes, one family.** The `fed` lane: two `talebox` binaries with
-# separate pools, separate DBs, separate node keys and different households,
-# each behind its own nginx, joined into one placement doc by the real
-# ceremony.
+# **Two boxes, one family — and a Pi in the glovebox.** The `fed` lane:
+# `talebox` binaries with separate pools, separate DBs, separate node keys and
+# different households, joined into one placement doc by the real ceremony.
 #
 #   fed up                 # -> north on :8140, south on :8160
+#   fed up --pi            # …and the campsite Pi on :4180, its own front door
+#   fed pi up              # the Pi alone, later, onto a lane already running
 #   fed logs / fed status / fed doc / fed down
 #   test fed               # …the same lane, with assertions (scripts/test.nu)
 #
@@ -13,6 +14,13 @@
 # bookkeeping, same "everything under one directory so `fed down` can find it
 # from another shell" — on the `fed_north` and `fed_south` lanes of
 # config/routes.toml (+140 and +160).
+#
+# The third box is the camping trip's (docs/talebox_plan.md, walkthrough 5):
+# `FED_PI_BOX`, household `campsite`, mobile, address-less, shared-stage mode
+# on, and running the node binary's own front door instead of an nginx — which
+# is what a Raspberry Pi in a glovebox actually is. It is enrolled by the same
+# join ceremony from the first second and *started* only when somebody drives
+# somewhere, because M1 asserts one peer per box.
 #
 # ## What makes it a federation and not two boxes
 #
@@ -23,6 +31,7 @@
 # | `K_SECRET`/`K_PUBLIC`/`K_PRIVATE` | shared | one family, one session: a token minted at north verifies at south |
 # | `K_NODE` | **per node** | the node key **signs heads** and proves the box on the wire; two nodes sharing one are one node with two addresses, and `Doc::check` refuses the doc outright |
 # | `POOL_HOUSEHOLD` | **per node** | the unit `spread` counts — same household and `copies:2 × households` can never be satisfied |
+# | `TALEBOX_STAGE` | **the Pi's alone** | shared-stage mode is one box's local posture, not a `caps` the doc grants; on a household it would set `Pen::Stage` and stop it sealing its own notes |
 #
 # Getting that table wrong is the one bug this lane can't detect for you, so
 # it is written down rather than implied by the code below.
@@ -34,20 +43,23 @@
 # 1. `talebox doc init --household north` on north's pool. Mints the family
 #    key, north's node key and the family root key, and signs an epoch-1 doc
 #    naming north (root tier).
-# 2. `talebox doc init --household south` on south's pool, **with the same
-#    root key**. Mints south's node key and signs its own epoch-1 doc. This
-#    step exists to get south's `node_pk` out of the tool that owns it; the
-#    doc it writes is replaced two steps later.
-# 3. `talebox doc show --body` on both — the signed TOML, which is the thing
+# 2. `talebox doc init --household south` on south's pool, then the same on the
+#    Pi's with `--household campsite`, **all under the same root key**. Each
+#    mints its own node key and signs its own epoch-1 doc. The step exists to
+#    get each `node_pk` out of the tool that owns it; the docs it writes are
+#    replaced two steps later. The Pi is here even though nothing starts it —
+#    a key written down in this file is a node that cannot prove itself on the
+#    wire the day something asks it to.
+# 3. `talebox doc show --body` on each — the signed TOML, which is the thing
 #    you redirect, edit, and hand back to `doc sign --file`.
-# 4. The edit: one body naming both nodes, north keeping `addrs` and south
-#    having none, so `fed::should_dial` sends south out to north and exactly
-#    one connection exists per pair.
+# 4. The edit: one body naming all three nodes, north keeping `addrs` and the
+#    Pi having none, so `fed::should_dial` sends the address-less side out and
+#    exactly one connection exists per pair.
 # 5. `talebox doc sign --file join.toml` on north → epoch 2.
 # 6. `talebox doc push` on north, then the delivery it names: copy north's
-#    `fed/doc.json` into south's `fed/`. `push` has no wire to hand a doc to
-#    *yet* (see `deliver` in slepau/talebox/src/doc.rs), and it says so — so
-#    the lane does what it says, and both boxes boot already enrolled.
+#    `fed/doc.json` into the others' `fed/`. `push` has no wire to hand a doc
+#    to *yet* (see `deliver` in slepau/talebox/src/doc.rs), and it says so — so
+#    the lane does what it says, and every box boots already enrolled.
 #
 # Only after that do the processes start, because the handshake is checked
 # against the doc: a south that isn't in north's doc is refused at the door,
@@ -61,28 +73,72 @@ use stack.nu [spawn_service, pid_alive, pid_of]
 # Where the lane lives unless told otherwise.
 export def fed_dir []: nothing -> string { $env.PWD | path join ".tmp/fed" }
 
-# The two boxes, in the one order everything iterates them: north first,
-# because north holds the pen.
+# The two households `fed up` raises, in the one order everything iterates
+# them: north first, because north holds the pen.
 export const FED_NODES = [north south]
 
-# The third name in the doc, which is not a box this lane runs: the camping
-# trip's Pi, mobile and address-less. It exists so the lane can ask two
-# questions of a real doc that two addressed boxes cannot answer — see
-# `fed_join_body`. Nothing dials it, nothing spawns it, and `placement_nodes()`
-# refuses to count it.
+# **The camping trip's Pi** (docs/talebox_plan.md, walkthrough 5): a third
+# real box, in a third household, mobile and address-less.
+#
+# `FED_PI_BOX` is what this lane calls it wherever a directory, a log, a pid
+# file or a `POOL_HOUSEHOLD` is meant — the same "named for the household it
+# runs" rule north and south follow.
+export const FED_PI_BOX = "campsite"
+
+# The Pi's one quint **in the doc**. Chosen rather than derived, which is
+# legal: `Doc::check` asks only that a node name be one proquint and that no
+# two nodes share a key, and `Fed::me` finds a box by its **key**, never by
+# its name. Fixed rather than minted so the id shapes the lane asks about
+# (`ridif-babab`, in M1's `/x/` checks) can be written down.
 export const FED_PI = "ridif"
 
-# Its node key. A constant and not a mint: no process ever holds the secret
-# half, because nothing ever has to prove it is this node. It only has to be
-# 32 valid bytes and distinct from the two real ones (`Doc::check` refuses a
-# shared key, and nothing checks a name against its key).
-export const FED_PI_PK = "9d1f7c0a4b6e2d8f35a07194c3be5028d6f4917ab2c05e83716d4faa09c2b3e5"
+# Every box this lane can raise, in the order everything iterates them.
+#
+# The Pi is on disk, in the doc and in `lane.json` from the first second; its
+# *process* starts only when somebody drives to a campsite (`fed pi up`, or
+# `fed up --pi`). Kept out of `FED_NODES` because M1 asserts one peer per box,
+# and a third node beaconing from boot would make that two.
+export const FED_BOXES = [north south campsite]
+
+# The Pi's port offset. config/routes.toml has no `fed_campsite` lane and this
+# script may not add one, so it lives here — add:
+#
+#   [lanes.fed_campsite]
+#   # 4001 -> 4181. No `nginx` key: the Pi runs none, see `fed_pi_ports`.
+#   offset = 180
+#
+# …and this constant, `fed_pi_ports` and `fed_ports`' branch all go away.
+export const FED_PI_OFFSET = 180
 
 # A node's lane in config/routes.toml. `north` -> `fed_north`.
 export def fed_lane [node: string]: nothing -> string { $"fed_($node)" }
 
-# A node's ports: `{web: 4140, auth: 4141, …, nginx: 8140}`.
-export def fed_ports [node: string]: nothing -> record { route_ports (fed_lane $node) }
+# A box's ports: `{web: 4140, auth: 4141, …, nginx: 8140}`.
+export def fed_ports [box: string]: nothing -> record {
+	if $box == $FED_PI_BOX { return (fed_pi_ports) }
+	route_ports (fed_lane $box)
+}
+
+# The Pi's ports: the `dev` row plus `FED_PI_OFFSET`, because
+# config/routes.toml has no lane for it (see above).
+#
+# **`nginx` is the web port, and that is not a fudge.** The Pi runs no nginx —
+# the node binary carries its own front door, generated by talebox's
+# `build.rs` from the same config/routes.toml, and a Raspberry Pi in a
+# glovebox is exactly the box that table means when it says a family node
+# needs no nginx at all. So on this one box "the door" and "the binary's own
+# listener" are the same port, and every reader that asks for either
+# (`fed_alive`, `fed_door_answers`, `lane.nodes.campsite.door`) gets the right
+# answer without learning that the Pi is special.
+def fed_pi_ports []: nothing -> record {
+	let dev = (route_ports "dev")
+	let web = ($dev.web + $FED_PI_OFFSET)
+	$dev
+	| transpose name port
+	| reduce -f {} {|it, acc|
+		$acc | insert $it.name (if $it.name == "nginx" { $web } else { $it.port + $FED_PI_OFFSET })
+	}
+}
 
 # The keys the whole family shares, all under `<t>/keys` — never the repo's
 # real `keys/`, which config/dev.toml would otherwise point them at.
@@ -151,6 +207,15 @@ export def fed_env [t: string, node: string, name?: string]: nothing -> record {
 		TALEBOX_HEAL_SECS: "10"
 		TALEBOX_HEAL_MISSING_SECS: "0"
 	}
+	# **The campsite Pi is the one box a human elected as a shared stage**
+	# (`common::stage::STAGE_VAR`). Deliberately not the two households: a doc
+	# delivery would then give them `pool::head::Pen::Stage`, and a box that may
+	# only sign heads for what it owns while it *is* the owner of nothing yet
+	# cannot seal its own first snapshot. That is not a fence, it is an outage —
+	# `fed::Node::set_pen` says the same thing from the other side.
+	if $node == $FED_PI_BOX {
+		$e = ($e | merge {TALEBOX_STAGE: "1"})
+	}
 	for name in [auth chunk media vreji] {
 		let p = ($name | str uppercase)
 		let port = ($ports | get $name)
@@ -203,10 +268,26 @@ def fed_spawn [t: string, node: string, name: string, --profile: string = "debug
 	}
 }
 
+# One box's nginx prefix, rendered from config/routes.toml.
+#
+# The Pi gets none: it answers on the node binary's own front door (see
+# `fed_pi_ports`), which is also why `fed link down` has no meaning for it and
+# why cutting the campsite off means dropping the *households'* doors.
+def fed_nginx_render [t: string, box: string] {
+	if $box == $FED_PI_BOX { return }
+	let home = (fed_home $t $box)
+	nginx render (fed_lane $box) --out $home --web $"($env.PWD)/web/dist" --media-dir $"($home)/media" --media-cache-dir $"($home)/media_cache" --quiet
+}
+
 # One box's nginx — the household's front door, and the address the doc
 # advertises for north, which is what makes stopping it a *link* drop rather
 # than a box death.
+#
+# A no-op for the Pi, which has nothing rendered to start: the pair of guards
+# here and in `fed_nginx_render` is what lets every loop over `FED_BOXES` stay
+# a plain loop.
 def fed_nginx_start [t: string, node: string] {
+	if $node == $FED_PI_BOX { return }
 	let home = (fed_home $t $node)
 	# The rendered nginx.conf names no `pid`: the compiled default is
 	# /run/nginx.pid, which needs root.
@@ -231,6 +312,16 @@ export def fed_body [t: string, node: string, --profile: string = "debug"]: noth
 	fed_cli $profile doc show "--body" ...(fed_flags $t $node) | from toml
 }
 
+# One box's whole `talebox doc show` report, as text.
+#
+# `fed_epoch` and `fed_owner` read one fact each out of this; what wants the
+# whole thing is an assertion about the *report* — a per-node placement verdict
+# a human is meant to read before signing. Re-deriving it from the body would
+# assert the rule and not the sentence.
+export def fed_show [t: string, node: string, --profile: string = "debug"]: nothing -> string {
+	fed_cli $profile doc show ...(fed_flags $t $node)
+}
+
 # The epoch a box is fenced at, off its own `doc show`. The reporting surface
 # a human uses, on purpose: a lane that read `fed/epoch.json` directly would
 # pass on a box whose `doc show` lies.
@@ -247,13 +338,20 @@ export def fed_epoch [t: string, node: string, --profile: string = "debug"]: not
 # quint of every id it mints.
 def fed_name [body: record]: nothing -> string { $body.nodes | columns | first }
 
+# The node key `doc init` minted for this box, hex, out of the tool that owns
+# it. Never invented here: a made-up key is a node that cannot prove itself on
+# the wire the day something asks it to.
+def fed_node_pk [body: record]: nothing -> string {
+	$body.nodes | get (fed_name $body) | get node_pk
+}
+
 # The join: one signed body naming both boxes.
 #
 # North keeps an address and south has none, which is not a detail — it is
 # what `fed::should_dial` reads. A peer with no `addrs` cannot be dialed, a
 # node with no `addrs` of its own dials everyone, so south dials north and
 # north only ever accepts. One connection per pair, decided by the doc.
-def fed_join_body [north: record, south: record, addr: string]: nothing -> string {
+def fed_join_body [north: record, south: record, pi: record, addr: string]: nothing -> string {
 	let n = (fed_name $north)
 	let s = (fed_name $south)
 	let south_addr = $"http://127.0.0.1:((fed_ports 'south').nginx)"
@@ -286,16 +384,19 @@ def fed_join_body [north: record, south: record, addr: string]: nothing -> strin
 		"weight = 1"
 		""
 		$"[nodes.($FED_PI)]"
-		"# The camping-trip Pi (docs/talebox_plan.md, walkthrough 5): mobile, and"
-		"# so with no address anybody could dial even at home. It is here to keep"
-		"# two properties honest that two addressed boxes cannot show on their own:"
-		"# an owner the doc gives no address for is served from a replica rather"
-		"# than 307'd at a box nobody can reach, and a `mobile` node is excluded"
-		"# from `placement_nodes()` entirely — pins hold, never count — so `copies`"
-		"# below still means the two real households and not three."
+		"# The camping-trip Pi (docs/talebox_plan.md, walkthrough 5). A real box"
+		"# with a real minted key, in a third household, that nothing starts until"
+		"# somebody drives to a campsite (`fed pi up`). Mobile, and so with no"
+		"# address anybody could dial even at home — it dials out, like a client."
+		"# Two properties ride on that pair and no two addressed boxes can show"
+		"# them: an owner the doc gives no address for is served from a replica"
+		"# rather than 307'd at a box nobody can reach, and a `mobile` node is"
+		"# excluded from `placement_nodes()` entirely — pins hold, never count — so"
+		"# `copies` below still means the two real households and not three."
+		"# The name is chosen, not derived; `Fed::me` matches on the key below."
 		"addrs = []"
-		$"node_pk = \"($FED_PI_PK)\""
-		'household = "campsite"'
+		$"node_pk = \"(fed_node_pk $pi)\""
+		$"household = \"($FED_PI_BOX)\""
 		'caps = ["member", "mobile"]'
 		"weight = 1"
 		""
@@ -309,8 +410,8 @@ def fed_join_body [north: record, south: record, addr: string]: nothing -> strin
 	] | str join "\n"
 }
 
-# Runs the join ceremony against two empty directories and returns
-# `{north: <quint>, south: <quint>, epoch: 2, addr: <north's door>}`.
+# Runs the join ceremony against three empty directories and returns
+# `{north: <quint>, south: <quint>, campsite: <quint>, epoch: 2, addr: <north's door>}`.
 export def "fed join" [
 	--dir: string # the lane's home (default .tmp/fed)
 	--profile: string = "debug"
@@ -319,30 +420,40 @@ export def "fed join" [
 	let addr = $"http://127.0.0.1:((fed_ports 'north').nginx)"
 	# Self-contained, so the ceremony can be run against a bare directory
 	# without `fed up` having laid one out first.
-	mkdir $"($t)/keys" $"($t)/ceremony" ...($FED_NODES | each {|n| fed_home $t $n })
+	mkdir $"($t)/keys" $"($t)/ceremony" ...($FED_BOXES | each {|b| fed_home $t $b })
 
-	# 1 + 2 — each box writes its own epoch-1 doc, under one root key.
-	for node in $FED_NODES {
-		fed_cli $profile doc init ...(fed_flags $t $node) "--household" $node | ignore
+	# 1 + 2 — each box writes its own epoch-1 doc, under one root key. Three
+	# boxes and not two: the Pi's node key has to come out of the tool that owns
+	# it as well, even though nothing starts its process until walkthrough 5.
+	# The alternative — a key written down in this file — is a node that cannot
+	# prove itself on the wire the day the lane asks it to.
+	for box in $FED_BOXES {
+		fed_cli $profile doc init ...(fed_flags $t $box) "--household" $box | ignore
 	}
 	# 3 — the signed bodies, out of the tool that owns them.
 	let north = (fed_body $t north --profile $profile)
 	let south = (fed_body $t south --profile $profile)
+	let pi = (fed_body $t $FED_PI_BOX --profile $profile)
 	# 4 — the edit.
 	let join = $"($t)/ceremony/join.toml"
-	fed_join_body $north $south $addr | save --force $join
+	fed_join_body $north $south $pi $addr | save --force $join
 	# 5 — epoch+1, root key required.
 	fed_cli $profile doc sign "--file" $join ...(fed_flags $t north) | ignore
 	# 6 — push says who it would reach and how a peer takes it today; then
 	# the lane does exactly that.
 	fed_cli $profile doc push ...(fed_flags $t north) | ignore
-	cp $"($t)/north/pool/fed/doc.json" $"($t)/south/pool/fed/doc.json"
-
-	let epoch = (fed_epoch $t south --profile $profile)
-	if $epoch < 2 {
-		error make {msg: $"The join didn't take: south is at epoch ($epoch), expected 2. See ($t)/ceremony/join.toml."}
+	for box in [south $FED_PI_BOX] {
+		cp $"($t)/north/pool/fed/doc.json" $"($t)/($box)/pool/fed/doc.json"
 	}
-	{north: (fed_name $north), south: (fed_name $south), epoch: $epoch, addr: $addr}
+
+	for box in [south $FED_PI_BOX] {
+		let epoch = (fed_epoch $t $box --profile $profile)
+		if $epoch < 2 {
+			error make {msg: $"The join didn't take: ($box) is at epoch ($epoch), expected 2. See ($t)/ceremony/join.toml."}
+		}
+	}
+	{north: (fed_name $north), south: (fed_name $south), epoch: (fed_epoch $t south --profile $profile), addr: $addr}
+	| insert $FED_PI_BOX $FED_PI
 }
 
 # Is the box's own listener answering right now? `/version` is the node's,
@@ -359,7 +470,10 @@ def fed_up_yet [node: string]: nothing -> bool {
 }
 
 # Brings the whole lane up in the background and returns
-# `{dir, profile, epoch, addr, nodes: {north: {…}, south: {…}}}`.
+# `{dir, profile, epoch, addr, nodes: {north: {…}, south: {…}, campsite: {…}}}`.
+#
+# All three boxes are laid out, enrolled and written into `lane.json`; only the
+# two households are *started* unless `--pi`. See `FED_BOXES`.
 #
 # Wipes the previous lane first: a cold start every time is the point, and a
 # federation that only works on a directory it has already run in is a
@@ -368,6 +482,7 @@ export def "fed up" [
 	--dir: string # the lane's home (default .tmp/fed)
 	--release
 	--label: string = "fed"
+	--pi # start the campsite Pi too (docs/talebox_plan.md, walkthrough 5)
 ]: nothing -> record {
 	load_env_dev
 
@@ -375,12 +490,15 @@ export def "fed up" [
 	let t = ($dir | default (fed_dir) | path expand)
 	let profile = if $release { "release" } else { "debug" }
 	let build_args = if $release { ["--release"] } else { [] }
+	# The Pi is a box on disk either way; this is only whether it is running.
+	let started = if $pi { $FED_BOXES } else { $FED_NODES }
 
 	print $"[($label)] building the node binary…"
 	cargo build ...$build_args --bin talebox --bin gen_key
 
-	# Leftovers from an interrupted run would hold our ports.
-	let taken = ($FED_NODES | each {|n| fed_ports $n | values } | flatten | uniq | each {|p| $"($p)/tcp" })
+	# Leftovers from an interrupted run would hold our ports — every box's, not
+	# just the started ones, because the previous run may have raised the Pi.
+	let taken = ($FED_BOXES | each {|b| fed_ports $b | values } | flatten | uniq | each {|p| $"($p)/tcp" })
 	do -i { ^fuser -k -TERM ...$taken out+err> /dev/null }
 	sleep 300ms
 
@@ -388,39 +506,42 @@ export def "fed up" [
 	# `fed join` lays out the rest; this one is needed before it, because
 	# `gen_key` writes the family's PASETO keyring into it.
 	mkdir $"($t)/keys"
-	for node in $FED_NODES {
-		let home = (fed_home $t $node)
-		nginx render (fed_lane $node) --out $home --web $"($root)/web/dist" --media-dir $"($home)/media" --media-cache-dir $"($home)/media_cache" --quiet
-		mkdir $"($home)/vreji_db" $"($home)/media" $"($home)/media_cache"
+	for box in $FED_BOXES {
+		let home = (fed_home $t $box)
+		fed_nginx_render $t $box
+		mkdir $"($home)/logs" $"($home)/vreji_db" $"($home)/media" $"($home)/media_cache"
 	}
 	# One PASETO keyring for the family: a session minted at either door
-	# verifies at the other, which is what "one family" means to a phone.
+	# verifies at the other, which is what "one family" means to a phone — and
+	# what lets a token minted at home verify at a campsite with no WAN.
 	with-env (fed_keys $t) { ^$"($root)/target/($profile)/gen_key" }
 	print $"[($label)] keys + dirs ready"
 
 	let doc = (fed join --dir $t --profile $profile)
-	print $"[($label)] joined: north is '($doc.north)', south is '($doc.south)', doc epoch ($doc.epoch)"
+	print $"[($label)] joined: north is '($doc.north)', south is '($doc.south)', the Pi is '($doc | get $FED_PI_BOX)', doc epoch ($doc.epoch)"
 
-	for node in $FED_NODES {
-		fed_spawn $t $node ($doc | get $node) --profile $profile
-		fed_nginx_start $t $node
+	for box in $started {
+		fed_spawn $t $box ($doc | get $box) --profile $profile
+		fed_nginx_start $t $box
 	}
-	print $"[($label)] two boxes spawned, checking liveness…"
+	print $"[($label)] ($started | length) boxes spawned, checking liveness…"
 	sleep 500ms
 
-	for node in $FED_NODES {
-		let home = (fed_home $t $node)
-		for name in [talebox nginx] {
+	for box in $started {
+		let home = (fed_home $t $box)
+		# The Pi has no nginx: its front door is the binary's own (`fed_pi_ports`).
+		let parts = if $box == $FED_PI_BOX { [talebox] } else { [talebox nginx] }
+		for name in $parts {
 			if not (pid_alive $"($home)/logs/($name).pid") {
 				fed down --dir $t
-				error make {msg: $"($node)'s ($name) died on startup, see ($home)/logs/($name).log"}
+				error make {msg: $"($box)'s ($name) died on startup, see ($home)/logs/($name).log"}
 			}
 		}
 	}
-	for node in $FED_NODES {
-		if not (fed_up_yet $node) {
+	for box in $started {
+		if not (fed_up_yet $box) {
 			fed down --dir $t
-			error make {msg: $"($node) never answered on :((fed_ports $node).web), see (fed_home $t $node)/logs/"}
+			error make {msg: $"($box) never answered on :((fed_ports $box).web), see (fed_home $t $box)/logs/"}
 		}
 	}
 
@@ -429,14 +550,15 @@ export def "fed up" [
 		profile: $profile
 		epoch: $doc.epoch
 		addr: $doc.addr
-		nodes: ($FED_NODES | reduce -f {} {|node, acc|
-			$acc | insert $node {
-				name: ($doc | get $node)
-				household: $node
-				home: (fed_home $t $node)
-				ports: (fed_ports $node)
-				door: $"http://127.0.0.1:((fed_ports $node).nginx)"
-				node: $"http://127.0.0.1:((fed_ports $node).web)"
+		nodes: ($FED_BOXES | reduce -f {} {|box, acc|
+			$acc | insert $box {
+				name: ($doc | get $box)
+				household: $box
+				home: (fed_home $t $box)
+				ports: (fed_ports $box)
+				# The Pi's `nginx` *is* its web port, so this reads right for it too.
+				door: $"http://127.0.0.1:((fed_ports $box).nginx)"
+				node: $"http://127.0.0.1:((fed_ports $box).web)"
 			}
 		})
 	}
@@ -446,6 +568,9 @@ export def "fed up" [
 
 	print $"[($label)] north  ($doc.north)  ($lane.nodes.north.door)   logs: ($lane.nodes.north.home)/logs/"
 	print $"[($label)] south  ($doc.south)  ($lane.nodes.south.door)   logs: ($lane.nodes.south.home)/logs/"
+	let pi_box = ($lane.nodes | get $FED_PI_BOX)
+	let pi_state = if $pi { "up" } else { "enrolled, not started — `fed pi up`" }
+	print $"[($label)] pi     ($pi_box.name)  ($pi_box.door)   ($pi_state)"
 	print $"[($label)] beacons ride a 20s cadence, so the wire settles within (wire_round)."
 	$lane
 }
@@ -463,9 +588,9 @@ export def fed_lane_state [--dir: string]: nothing -> any {
 export def "fed down" [--dir: string] {
 	let t = ($dir | default (fed_dir) | path expand)
 	print "[fed] cleaning up…"
-	for node in $FED_NODES {
+	for box in $FED_BOXES {
 		for name in [talebox nginx] {
-			let pidfile = ($t | path join $"($node)/logs/($name).pid")
+			let pidfile = ($t | path join $"($box)/logs/($name).pid")
 			if ($pidfile | path exists) {
 				do -i { ^kill (open $pidfile | into int) out+err> /dev/null }
 			}
@@ -478,13 +603,16 @@ export def "fed down" [--dir: string] {
 export def "fed status" [--dir: string]: nothing -> table {
 	let t = ($dir | default (fed_dir) | path expand)
 	let state = (fed_lane_state --dir $t)
-	$FED_NODES | each {|node|
-		let ports = (fed_ports $node)
-		[talebox nginx] | each {|name|
-			let f = $"($t)/($node)/logs/($name).pid"
+	$FED_BOXES | each {|box|
+		let ports = (fed_ports $box)
+		# No nginx row for the Pi: it runs none, and an always-`false` row would
+		# read as a door that died rather than one that never existed.
+		let parts = if $box == $FED_PI_BOX { [talebox] } else { [talebox nginx] }
+		$parts | each {|name|
+			let f = $"($t)/($box)/logs/($name).pid"
 			{
-				box: $node
-				who: ($state | get -o nodes | get -o $node | get -o name)
+				box: $box
+				who: ($state | get -o nodes | get -o $box | get -o name)
 				name: $name
 				pid: (pid_of $f)
 				up: (pid_alive $f)
@@ -494,10 +622,10 @@ export def "fed status" [--dir: string]: nothing -> table {
 	} | flatten
 }
 
-# Tails the lane's logs. `fed logs north` for one box, no argument for both.
+# Tails the lane's logs. `fed logs north` for one box, no argument for all.
 export def "fed logs" [box?: string, --dir: string] {
 	let t = ($dir | default (fed_dir) | path expand)
-	let boxes = if ($box | is-empty) { $FED_NODES } else { [$box] }
+	let boxes = if ($box | is-empty) { $FED_BOXES } else { [$box] }
 	let files = ($boxes | each {|n| glob $"($t)/($n)/logs/*.log" } | flatten)
 	if ($files | is-empty) {
 		print $"nothing running \(no logs under ($t)\)"
@@ -506,19 +634,19 @@ export def "fed logs" [box?: string, --dir: string] {
 	^tail -n 40 -f ...$files
 }
 
-# What each box believes: `talebox doc show`, twice, side by side. The first
-# thing to run when the lane surprises you.
+# What each box believes: `talebox doc show`, once per box, side by side. The
+# first thing to run when the lane surprises you.
 export def "fed doc" [box?: string, --dir: string] {
 	let t = ($dir | default (fed_dir) | path expand)
 	let state = (fed_lane_state --dir $t)
 	let profile = ($state | get -o profile | default "debug")
-	for node in (if ($box | is-empty) { $FED_NODES } else { [$box] }) {
+	for node in (if ($box | is-empty) { $FED_BOXES } else { [$box] }) {
 		print $"── ($node) ────────────────────────────────────────────────────"
 		print (fed_cli $profile doc show ...(fed_flags $t $node))
 	}
 }
 
-# Is each box's replica current? `talebox status` on both, side by side — the
+# Is each box's replica current? `talebox status` per box, side by side — the
 # merged `fed/*` view, which is the surface M1 asks that question with and the
 # one `test fed` asserts on. `fed doc` is what a box *believes*; this is what
 # it has *heard*.
@@ -527,7 +655,7 @@ export def "fed current" [box?: string, --dir: string] {
 	let state = (fed_lane_state --dir $t)
 	let profile = ($state | get -o profile | default "debug")
 	let exe = ($env.PWD | path join $"target/($profile)/talebox")
-	for node in (if ($box | is-empty) { $FED_NODES } else { [$box] }) {
+	for node in (if ($box | is-empty) { $FED_BOXES } else { [$box] }) {
 		print $"── ($node) ────────────────────────────────────────────────────"
 		with-env {DB_PATH_LOG: $"(fed_home $t $node)/vreji_db"} { ^$exe status }
 	}
@@ -576,6 +704,15 @@ export def fed_log_count [t: string, node: string, pattern: string]: nothing -> 
 	fed_log $t $node | where {|l| $l | str contains $pattern } | length
 }
 
+# Every blob address one box's store holds, by name. The store fans out two
+# bytes at a time (`pool::store::Store::path_of`), so the basenames are the
+# addresses and the layout doesn't have to be known here.
+export def fed_pool_addresses [t: string, node: string]: nothing -> list<string> {
+	glob $"(fed_home $t $node)/pool/blobs/**/*"
+	| where {|p| ($p | path type) == "file" }
+	| each {|p| $p | path basename }
+}
+
 # One address this box's store really holds, or "" if the pool is empty.
 #
 # Needed because `[front].blob` only *authenticates* a pull it could answer:
@@ -583,11 +720,7 @@ export def fed_log_count [t: string, node: string, pattern: string]: nothing -> 
 # a 404 is exactly what a missing nginx location looks like. Asking for a
 # blob the box has is what makes the 401 mean something.
 export def fed_blob_address [t: string, node: string]: nothing -> string {
-	glob $"(fed_home $t $node)/pool/blobs/**/*"
-	| where {|p| ($p | path type) == "file" }
-	| get -o 0
-	| default ""
-	| path basename
+	fed_pool_addresses $t $node | get -o 0 | default ""
 }
 
 # A dataset's high-water on one box, or 0 if it has never heard of it.
@@ -717,6 +850,23 @@ export def "fed box up" [box: string, --dir: string] {
 	}
 }
 
+# **The Pi arrives.** Starts the campsite box — already enrolled, already laid
+# out, deliberately not started by `fed up`.
+#
+# One line, and worth a name: it is `fed box up` on one box, but *which* box
+# and *when* are the whole of docs/talebox_plan.md walkthrough 5's first move.
+# The Pi comes up at home, on the LAN, before it comes up at a campsite — the
+# pin is signed while it can still hear the owner.
+export def "fed pi up" [--dir: string] {
+	fed box up $FED_PI_BOX --dir ($dir | default (fed_dir) | path expand)
+}
+
+# …and it drives away for good. No `fed link down` twin: the Pi runs no nginx,
+# so cutting the campsite off means dropping the *households'* doors.
+export def "fed pi down" [--dir: string] {
+	fed box down $FED_PI_BOX --dir ($dir | default (fed_dir) | path expand)
+}
+
 # **The link drops.** Stops one household's nginx and leaves the box running.
 #
 # That is a link drop and not a box death because the doc advertises north's
@@ -840,4 +990,165 @@ export def fed_owner [t: string, node: string, dataset: string, --profile: strin
 	# owned by nobody in particular.
 	let prefix = (if ($dataset | str contains "/") { $dataset | split row "/" | first } else { "" })
 	if ($prefix | is-not-empty) and ($prefix in ($body.nodes | columns)) { $prefix } else { "" }
+}
+
+# ── pinning a dataset onto a box ──────────────────────────────────
+
+# What the doc in force at `node` says the node `of` pins: `[{dataset, closure}]`.
+export def fed_pins [t: string, node: string, of: string, --profile: string = "debug"]: nothing -> list {
+	fed_body $t $node --profile $profile
+	| get -o nodes | default {}
+	| get -o $of | default {}
+	| get -o pin | default []
+}
+
+# **Pins a dataset onto a node: one `pin = […]` line, signed.**
+#
+# There is no `talebox doc pin`. `DocCmd` (slepau/talebox/src/doc.rs) is
+# show/init/sign/push/checkout, and `NodeEntry.pin` is an ordinary field of the
+# body — so a human writes this with `doc show --body`, one line, `doc sign
+# --file`, and so does the lane. `fed_checkout` is the counterexample and the
+# contrast worth keeping: moving a *pen* got a verb because it can split a
+# brain; adding a copy cannot.
+#
+# A line-level edit of the body's own text rather than a re-serialization of
+# the parsed record, because the walkthroughs leave `[datasets.*]` exception
+# lines behind and a round-trip through `to toml` is a chance to reorder or
+# drop one. The insert goes right under the node's table header, which is
+# valid wherever that table's other keys sit.
+export def fed_pin [
+	t: string
+	node: string # the box the ceremony is run on — it needs the root key
+	on: string # the node taking the pin, by its quint
+	dataset: string
+	--closure # follow references out of the dataset (chunks → their media)
+	--profile: string = "debug"
+]: nothing -> record {
+	let body = (fed_cli $profile doc show "--body" ...(fed_flags $t $node))
+	let header = $"[nodes.($on)]"
+	if not ($body | str contains $header) {
+		error make {msg: $"The doc in force at ($node) has no ($header) to pin onto."}
+	}
+	# Two `pin` keys in one table is a TOML error, not a second pin — refuse here
+	# rather than hand `doc sign` a body it will reject for a confusing reason.
+	if (($body | str contains "pin = [") or ($body | str contains $"[[nodes.($on).pin]]")) {
+		error make {msg: $"($on) is already pinned in the doc at ($node); amending a pin isn't what this writes."}
+	}
+	let line = $"pin = [{ dataset = \"($dataset)\", closure = ($closure) }]"
+	let next = (
+		$body
+		| lines
+		| each {|l| if ($l | str trim) == $header { [$l, $line] } else { [$l] } }
+		| flatten
+		| str join "\n"
+	)
+	let path = $"($t)/ceremony/pin-(random chars --length 6).toml"
+	$next | save --force $path
+	let exe = ($env.PWD | path join $"target/($profile)/talebox")
+	let r = (^$exe doc sign "--file" $path ...(fed_flags $t $node) | complete)
+	{ok: ($r.exit_code == 0), out: $"($r.stdout)($r.stderr)", file: $path}
+}
+
+# **Is a pin's closure complete?** `{held, wanted, missing, complete}` — what
+# `box` holds of what `owner` holds.
+#
+# Named for what walkthrough 5 needs and honest about what it can see. Nothing
+# in the tree *reads* `NodeEntry.pin`: `heal::Plan::of` skips a `mobile` box by
+# name (*pins hold, never count*), and no planner walks a dataset's references
+# out to the media they embed. So there is no closure progress to read, and a
+# manifest is a sealed blob a script could not walk anyway.
+#
+# What is observable is set difference over the two pools' addresses, which for
+# a Pi whose pool exists only to hold one pin is exactly the question — and is
+# what a pin planner would have to make true. `fed_missing` in scripts/test.nu
+# asks the same shape between the two *counted* households, where it is M2's
+# acceptance rather than a pin's.
+export def fed_pin_closure [t: string, box: string, owner: string]: nothing -> record {
+	let mine = (fed_pool_addresses $t $box)
+	let theirs = (fed_pool_addresses $t $owner)
+	let missing = ($theirs | where {|a| $a not-in $mine })
+	{
+		held: ($mine | length)
+		wanted: ($theirs | length)
+		missing: ($missing | length)
+		complete: (($theirs | is-not-empty) and ($missing | is-empty))
+	}
+}
+
+# ── the writes a shared stage is holding ──────────────────────────────
+
+# Where a shared stage holds writes taken on an unreachable owner's behalf:
+# chunk's `serve::stage_dir`, which is `<db dir>/stage/`. This lane's
+# `CHUNK_DB_PATH` is `<home>/chunk.db.json`, so it is `<home>/stage` — and the
+# path the box's own boot warning prints, which is what an assertion compares
+# against rather than trusting this arithmetic.
+export def fed_stage_dir [t: string, box: string]: nothing -> string {
+	$"(fed_home $t $box)/stage"
+}
+
+# **What one box's stage journal still owes an owner**, as
+# `[{user, op, resource, base}]`.
+#
+# `common::stage::StageJournal` is one `client::journal::Journal` per user, one
+# JSON record per line, externally tagged — `{"Put": …}`, `{"Ack": …}`,
+# `{"Durable": …}`, `{"Sealed": …}`. `journal::replay`'s rule is "last `Put`
+# per op, minus every op an `Ack` or a `Durable` named", restated here because
+# `talebox status` has no stage column: `vreji::fed::Status` reports epochs,
+# heads and peers, and held-on-behalf writes are not among them. The day it
+# grows one, this reader goes and the assertions move onto it.
+#
+# Depth is all the lane asserts on, so which of several `Put`s for one op
+# survives doesn't matter here — hence `uniq-by op` rather than a replay.
+export def fed_journal [t: string, box: string]: nothing -> list {
+	glob $"(fed_stage_dir $t $box)/*.journal"
+	| each {|path|
+		let user = ($path | path basename | str replace ".journal" "")
+		let records = (
+			open --raw $path
+			| lines
+			| where {|l| ($l | str trim) | is-not-empty }
+			| each {|l| try { $l | from json } catch { null } }
+			| compact
+		)
+		let gone = (
+			$records
+			| each {|r|
+				let acked = ($r | get -o Ack | get -o op)
+				if ($acked | is-not-empty) { $acked } else { $r | get -o Durable | get -o op }
+			}
+			| compact
+		)
+		$records
+		| each {|r| $r | get -o Put }
+		| compact
+		| uniq-by op
+		| where {|e| $e.op not-in $gone }
+		| each {|e| {user: $user, op: $e.op, resource: $e.resource, base: ($e | get -o base)} }
+	}
+	| flatten
+}
+
+# How many writes one box is holding for an owner it can't reach. Zero on every
+# box a human never elected as a stage — and zero on a stage nothing has
+# written to, which is not the same fact, so callers print it rather than
+# asserting it means anything on its own.
+export def fed_journal_depth [t: string, box: string]: nothing -> int {
+	fed_journal $t $box | length
+}
+
+# **Does this box serve this note itself?** `/x/<id>` at one door, answered
+# here rather than handed on: not a 307 (which is "ask the owner") and not a
+# 5xx (which is "there is nothing behind this door").
+#
+# The campsite's promise in one request — a replica resolves the ids of the
+# family it is holding, from a field with no signal — and the half of it a lane
+# can ask without a session. `fed_x` in scripts/test.nu asks the *routing* half
+# of the same question and keeps the `Location`; this keeps the verdict.
+export def fed_serves [door: string, id: string, --cookie: string = ""]: nothing -> bool {
+	let r = if ($cookie | is-empty) {
+		fed_req $"($door)/x/($id)"
+	} else {
+		fed_req $"($door)/x/($id)" --cookie $cookie
+	}
+	$r.up and $r.status != 307 and $r.status < 500
 }

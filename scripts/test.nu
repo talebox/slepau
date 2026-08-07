@@ -77,6 +77,17 @@ export def "test e2e" [--release, --one-binary] {
 		with-env $e2e_env { ^node --test web/e2e/core.test.js }
 		sleep 1sec
 		with-env $e2e_env { ^node --test web/e2e/media_offline.test.js }
+		# The promise-level files, after the three acceptance ones for the same
+		# reason they run in a fixed order: each registers its own site user and
+		# needs the super admin stack.test.js bootstrapped.
+		sleep 1sec
+		with-env $e2e_env { ^node --test web/e2e/sync.test.js }
+		sleep 1sec
+		with-env $e2e_env { ^node --test web/e2e/honesty.test.js }
+		sleep 1sec
+		with-env $e2e_env { ^node --test web/e2e/inbox.test.js }
+		sleep 1sec
+		with-env $e2e_env { ^node --test web/e2e/one_login.test.js }
 		0
 	} catch {|e|
 		print $e
@@ -119,19 +130,20 @@ def fed_pending [name: string, why: string]: nothing -> int {
 	0
 }
 
-# Two `talebox` boxes in two households on one placement doc, M1's acceptance
-# and the plan's four failure walkthroughs run against them. Brings the lane
-# up, asserts, always tears it down, and exits non-zero on any failure.
+# Two `talebox` boxes in two households on one placement doc — plus, for
+# walkthrough 5, a third in a glovebox — M1's acceptance and the plan's five
+# failure walkthroughs run against them. Brings the lane up, asserts, always
+# tears it down, and exits non-zero on any failure.
 #
 # Slow by nature, not by accident: the wire's beacon cadence is 20s
 # (`fed::BEACON_SECS`) and doc/head convergence is two of them, so a run is
 # minutes rather than seconds. Nothing here needs a TTY.
 #
-#   test fed          M1 + walkthroughs 1-4  (~4 min)
+#   test fed          M1 + walkthroughs 1-5  (~7 min)
 #   test fed --m1     M1 only, the fast smoke (~70 s)
 export def "test fed" [
 	--release
-	--m1 # stop after M1's acceptance; skip the four walkthroughs
+	--m1 # stop after M1's acceptance; skip the five walkthroughs
 ] {
 	load_env_dev
 
@@ -262,7 +274,7 @@ export def "test fed" [
 		# nginxes holding the lane's ports. Learned the hard way.
 		if $m1 {
 			print ""
-			print "  · walkthroughs 1-4 skipped \(--m1\)"
+			print "  · walkthroughs 1-5 skipped \(--m1\)"
 		} else {
 			# The dataset the walkthroughs move a pen on — chunk's own, prefixed
 			# per box by `fed_env`, because ownership follows the prefix and a
@@ -274,6 +286,10 @@ export def "test fed" [
 			# dies exactly once in a run.
 			$bad = $bad + (fed_walk_2 $lane)
 			$bad = $bad + (fed_walk_4 $lane $pen)
+			# 5 last: it needs north back up (4 restarts it), the pen home (4 hands
+			# it back) and `FED_USER` already registered at north (2 minted it — a
+			# register of its own would take the super-admin slot 2 depends on).
+			$bad = $bad + (fed_walk_5 $lane $pen)
 		}
 
 		$bad
@@ -369,12 +385,13 @@ def fed_read [door: string, --cookie: string = ""]: nothing -> record {
 	}
 }
 
-# ── the plan's failure walkthroughs ─────────────────────────────────
+# ── the plan's failure walkthroughs ─────────────────────────────
 #
 # docs/talebox_plan.md, "## Failure walkthroughs", one function each, in the
 # order the lane runs them rather than the order they are numbered: 1 and 3
 # want both boxes up, 2 kills north and 4 needs it dead, so north dies once
-# per run and comes back once.
+# per run and comes back once — and 5 wants everything the other four leave
+# behind, so it goes last and raises the third box itself.
 
 # **1. Any disk dies.** The pool heals to K from surviving holders on its
 # own; if the node owned datasets, a human flips owners and the standby
@@ -637,4 +654,286 @@ def fed_walk_4 [lane: record, pen: string]: nothing -> int {
       the log rather than dressing up as \"nothing was lost\". Reconstructing
       the tail from sealed snapshots past the new owner's last head is named
       in that function and is not built.")
+}
+
+# **5. The camping trip** — docs/talebox_plan.md's worked example, and the one
+# it calls the design's acid test. Raises the third box, pins home's dataset
+# onto it, drives it out of range, brings it back, and then elects the prevent
+# posture instead.
+#
+# Runs last and leaves the lane as it found it, except for the pin — which
+# stays, because the Pi is still pinned.
+def fed_walk_5 [lane: record, pen: string]: nothing -> int {
+	let t = $lane.dir
+	let north = $lane.nodes.north
+	let south = $lane.nodes.south
+	let pi = ($lane.nodes | get $FED_PI_BOX)
+	print ""
+	print "[fed] walkthrough 5 — the camping trip:"
+	mut bad = 0
+
+	# Walkthrough 4 handed the pen back at south and did not wait for the doc to
+	# reach north. Settle first: an assertion that read "south" here would be
+	# reporting 4's timing as 5's failure.
+	fed_until --within (wire_round) {
+		(fed_owner $t north $pen --profile $lane.profile) == $north.name
+	} | ignore
+
+	# ── before: the Pi is a box on the family's LAN ────────────────
+	#
+	# Enrolled since epoch 2 with a key `doc init` minted for it (fed.nu's `fed
+	# join`); only the process starts here. It has no `addrs`, so it dials both
+	# households and neither dials it, and its door is the node binary's own — a
+	# Pi in a glovebox is the box config/routes.toml means when it says a family
+	# node needs no nginx.
+	fed pi up --dir $t
+	let wired = (fed_until --within (wire_round) {
+		(fed_peer $t $FED_PI_BOX $north.name --profile $lane.profile) != null
+	})
+	$bad = $bad + (fed_check "the Pi comes up in a third household and dials home"
+		($wired and (fed_alive $FED_PI_BOX))
+		$"($pi.name) on ($pi.door), household ($pi.household)")
+
+	# ── the pin: a placement line, and nothing else ───────────────
+	#
+	# `NodeEntry.pin` and emphatically not a `[datasets.*]` owner line. That
+	# distinction is the whole of "no ceremony": `fed::pens_moved` compares
+	# `Doc::owner_of` before and after, so a pin moves nothing there — no box is
+	# fenced, no box demotes, no socket is dropped. Written as an ownership
+	# exception instead it would hand north's history to a box that is about to
+	# drive away, which is the one thing a pin must never be able to do.
+	let demotions = ($FED_BOXES | each {|b| fed_log_count $t $b "has lost the pen" } | math sum)
+	let pinned = (fed_pin $t north $FED_PI $pen --closure --profile $lane.profile)
+	let pins = (fed_pins $t north $FED_PI --profile $lane.profile)
+	let pinned_names = ($pins | each {|p| $p.dataset } | str join ", ")
+	$bad = $bad + (fed_check "the pin is one placement line on the Pi's node entry"
+		($pinned.ok and ($pins | any {|p| $p.dataset == $pen and $p.closure }))
+		$"($FED_PI) pins ($pins | length): ($pinned_names)")
+
+	# …and it travels like any other doc, which is what makes it *placement* and
+	# not local config: the campsite learns what it is holding from the family.
+	let arrived = (fed_until --within (wire_round) {
+		((fed_pins $t $FED_PI_BOX $FED_PI --profile $lane.profile) | is-not-empty)
+	})
+	$bad = $bad + (fed_check "…and reaches the Pi on the wire, not by hand" $arrived
+		$"the campsite reads ((fed_pins $t $FED_PI_BOX $FED_PI --profile $lane.profile) | length) pin\(s\)")
+	$bad = $bad + (fed_check "…and moves no pen: nobody is fenced, nobody demotes"
+		((fed_owner $t north $pen --profile $lane.profile) == $north.name
+			and (fed_owner $t $FED_PI_BOX $pen --profile $lane.profile) == $north.name
+			and ($FED_BOXES | each {|b| fed_log_count $t $b "has lost the pen" } | math sum) == $demotions)
+		$"'($pen)' is still ($north.name)'s at every box; ($demotions) demotion\(s\), unchanged")
+
+	$bad = $bad + (fed_pending "a pin lands without spending an epoch"
+		"there is no pin verb. `DocCmd` in slepau/talebox/src/doc.rs is
+      show/init/sign/push/checkout, so the only way to write a `NodeEntry.pin`
+      is `doc sign --file`, and `Fed::sign` is the one thing that bumps an
+      epoch — the lane spends one and asserts what a pin must *not* do instead.
+      Re-signing at the same epoch is not the fix: a peer only accepts a doc
+      strictly newer than the one it holds, so a placement change that costs no
+      fence needs either a `DocCmd::Pin` that is explicitly not a fence, or a
+      separately signed placement side-file the epoch comparison ignores.")
+
+	let closure = (fed_pin_closure $t $FED_PI_BOX north)
+	$bad = $bad + (fed_pending "the Pi's pin closure completes before the car leaves"
+		$"nothing in the tree *reads* `NodeEntry.pin`. `heal::Plan::of` skips a
+      `mobile` box by name \(*pins hold, never count* — asserted below\), and no
+      planner walks a dataset's references out to the media they embed, so
+      there is no closure to complete and no progress to report. The Pi holds
+      ($closure.held) of the ($closure.wanted) addresses north's pool has.
+      Reachable the day a pin planner exists — the screen the plan calls
+      \"progress = closure completeness\" — and it has to report its own
+      progress rather than be counted from outside, because a manifest is a
+      sealed blob nothing here can walk.")
+
+	# **Pins hold, never count.** `Doc::placement_nodes` filters `is_mobile`, so
+	# the campsite is a third household that can never satisfy a copy: `copies =
+	# 2` still means north and south. Asked of the report a human reads before
+	# signing, and of the Pi's own log — `heal::Plan::of` refuses to run a census
+	# from a box whose copies don't count, because one that did would read the
+	# entire pool as short, four times a day, forever.
+	let report = (fed_show $t north --profile $lane.profile)
+	let refused_census = (fed_log_count $t $FED_PI_BOX "Pins hold")
+	$bad = $bad + (fed_check "the Pi is mobile: pins hold, never count"
+		(($report | str contains "mobile: pins hold, never counts") and $refused_census > 0)
+		$"`doc show` says so; the campsite declined the census ($refused_census) time\(s\)")
+	# …so K is still decided by the two counted households. A third household
+	# holding nothing must not read as a satisfied copy, and the two that are
+	# counted must not read as short because of it. A wait, not a snapshot: the
+	# four walkthroughs above sealed and registered, and those blobs spread on
+	# `TALEBOX_HEAL_SECS`.
+	let in_step = (fed_until --within (wire_round) {
+		((fed_missing $t north south | is-empty) and (fed_missing $t south north | is-empty))
+	})
+	$bad = $bad + (fed_check "…so K stays a question about north and south only" $in_step
+		$"north/south in step; the campsite holds ($closure.held)")
+
+	# ── the posture, from the box's own mouth ────────────────────
+	#
+	# Both lines, not either: `Stage::from_env` shouts when the switch is on, and
+	# chunk's `serve::staging` names the journal it opened — and a stage whose
+	# journal *won't* open turns itself back off, so the first line alone would
+	# pass on a box that is not a stage at all.
+	let elected = (fed_log_count $t $FED_PI_BOX "SHARED STAGE")
+	let journaled = (fed_log_count $t $FED_PI_BOX "Shared stage: writes for owners")
+	$bad = $bad + (fed_check "the campsite box is the shared stage, with a journal open"
+		($elected > 0 and $journaled > 0 and ((fed_stage_dir $t $FED_PI_BOX) | path exists))
+		$"journal at (fed_stage_dir $t $FED_PI_BOX), holding ((fed_journal_depth $t $FED_PI_BOX)) write\(s\)")
+	# And neither household is one. `Heads::stage` would give them `Pen::Stage`,
+	# and a box that may only sign heads for what it owns cannot seal its own
+	# first snapshot — that is an outage, not a fence.
+	let homes = ($FED_NODES | each {|n| fed_log_count $t $n "SHARED STAGE" } | math sum)
+	$bad = $bad + (fed_check "…and neither household is" ($homes == 0)
+		$"($homes) at north+south")
+
+	# ── at the campsite: no WAN ────────────────────────────────
+	#
+	# The phone's token is minted before the car leaves, at home, which is the
+	# only place it can be. Both households' doors then go: the Pi lists no
+	# `addrs`, so it is the side that dials, and it dials whichever box has one —
+	# dropping one door would leave it talking to the other.
+	let session = (fed_session $north.door $FED_USER $FED_PASS)
+	for box in $FED_NODES { fed link down $box --dir $t }
+	$bad = $bad + (fed_check "the campsite keeps its own door with home unreachable"
+		((fed_alive $FED_PI_BOX) and (not (fed_door_answers north)) and (not (fed_door_answers south)))
+		$"the Pi on :($pi.ports.web), north and south dark")
+
+	# **Verification is local.** The Pi's auth DB never heard of this user and
+	# there is no auth to ask; the family's `K_PUBLIC` is on every box, so the
+	# token reads. The anonymous 403 beside it is what makes the 200 mean "the
+	# token was verified" rather than "this door lets everybody in".
+	let anon = (fed_read $pi.door)
+	let camper = (fed_read $pi.door --cookie $session)
+	$bad = $bad + (fed_check "a token minted at home verifies at the campsite, offline"
+		($anon.status == 403 and $camper.status == 200)
+		$"anonymous ($anon.status), with home's token ($camper.status)")
+	# The other half of "offline", and the honest limit of it: reading a token is
+	# local, minting one is not — same shape as walkthrough 2's deadline.
+	let fresh = (fed_req $"($pi.door)/login?admin=true" --method POST
+		--json {user: $FED_USER, pass: $FED_PASS})
+	$bad = $bad + (fed_check "…and the campsite mints nothing: there is no auth to reach"
+		($fresh.status != 200) $"($fresh.status) at the Pi's door")
+	# The Pi lists no `addrs`, so `web.rs` resolves a `ridif-…` here instead of
+	# 307ing it at a box nobody can dial. A *northern* id is still a 307 for the
+	# first two minutes of any partition — see the pending below.
+	$bad = $bad + (fed_check "…and serves the campsite's own ids while home is dark"
+		(fed_serves $pi.door $"($FED_PI)-babab" --cookie $session)
+		$"/x/($FED_PI)-babab at ($pi.door)")
+
+	# **Staged is not owned.** An HTTP `PUT /chunks` carries no client-minted op
+	# id, and `common::stage::Ask.journaled` is a *condition* of staging — so the
+	# door that cannot journal is refused exactly as a plain replica's is, and
+	# told where the pen went. Same claim as `common::stage::tests::
+	# the_doors_that_cannot_journal_are_unchanged`, one layer up.
+	let plain = (fed_write $pi.door)
+	$bad = $bad + (fed_check "an un-journaled write at the stage is fenced, and names home"
+		($plain.status == 409 and ($plain.body | str contains $north.name))
+		$"($plain.status) ($plain.body)")
+	# …and whatever it holds, it never claims: the doc at the campsite still says
+	# north, and `pool::head::Pen::Stage` refuses this box's own signature on
+	# somebody else's history, so its high-water for the pen only ever moves by
+	# replication. A stage that signed one head would be a second author of a
+	# single-writer dataset, and no later reconciliation could undo it.
+	let claimed = (fed_owner $t $FED_PI_BOX $pen --profile $lane.profile)
+	$bad = $bad + (fed_check "the stage never claims the pen it holds writes for"
+		($claimed == $north.name) $"the campsite says '($pen)' is ($claimed)'s")
+
+	$bad = $bad + (fed_pending "a client-minted id serializes at the Pi's journal, and a second camper reads it back"
+		$"two blockers, both real. \(1\) Only chunk's **socket** carries `op`/`base`
+      \(`client::proto`'s journaled write\), and `Ask.journaled` gates staging, so
+      HTTP can only ever see the fence asserted above — this lane holds no
+      websocket client. `test e2e` already builds one \(`cargo build -p client
+      --features conn --bin client_headless`\); two of them on
+      ($pi.door)/chunk/stream with home's cookie is what this leg wants.
+      \(2\) `Ask.owner_reachable` has to be false too, and that is
+      `vreji::fed::PEER_DOWN_SECS` — a hard 120s with no env knob — so for the
+      first two minutes of any partition the Pi reads home as up and fences on
+      purpose \(`fed::Node`'s `Reach` impl explains why un-polled must mean
+      reachable\). `wire_round` is 90s. The same 120s is why a *northern* id at
+      the campsite is still a 307 above.")
+	$bad = $bad + (fed_pending "editing home-owned history is acked provisional and badged"
+		"`OpOutcome.staged` \(true, with **no** sequence\) and the badge set both ride
+      the socket reply out of `chunk::socket::write_journaled`, which is the
+      client the leg above is missing. Pinned today one layer down, by
+      `chunk::socket::tests::a_staged_write_is_acked_provisional_never_durable`
+      and `…_is_held_for_the_drive_home`; what only this lane could add is that
+      a *second* camper's read of the same box carries the badge too.")
+
+	# ── the drive home ──────────────────────────────────────
+	#
+	# Home writes its own history while the car is away, so there is something to
+	# catch up *to*. This is the half of "journals drain" the plan calls
+	# replication catch-up rather than reconciliation, and the half that has a
+	# wire behind it: the head is signed by the owner and the stage accepts it
+	# like any other holder.
+	fed_seal $t north $pen "home, while the car is away" --profile $lane.profile
+	let home_high = (fed_high $t north $pen)
+	$bad = $bad + (fed_check "the campsite is behind home while parted, not wrong about it"
+		((fed_high $t $FED_PI_BOX $pen) < $home_high)
+		$"the Pi at ((fed_high $t $FED_PI_BOX $pen)), home at ($home_high), journal ((fed_journal_depth $t $FED_PI_BOX))")
+
+	for box in $FED_NODES { fed link up $box --dir $t }
+	let caught = (fed_until --within (wire_round) {
+		(fed_high $t $FED_PI_BOX $pen) >= $home_high
+	})
+	$bad = $bad + (fed_check "coming home moves the high-water: catch-up, not reconciliation"
+		$caught
+		$"the Pi now at ((fed_high $t $FED_PI_BOX $pen)), home at ($home_high)")
+
+	$bad = $bad + (fed_pending "the conflict-copy count the plan predicts: zero on a fast-forward, exactly one named copy on a moved base"
+		"the drain *trigger* is real — `fed::Node::drain_stages` fires when a peer
+      leaves the down set — but with an empty journal it plans nothing, and a
+      0/0/0 asserted here would read as \"a fast-forward happened\" when what
+      happened is that nothing was ever staged. Two things behind it are named
+      in that function rather than glossed: canon is `fed::Unread`, which
+      answers \"I don't know\" and therefore *forecasts* a conflict copy for any
+      run with a base rather than judging one; and delivering the re-queued
+      writes needs a client connection home that a stage does not have. The
+      counts themselves are pinned at the mechanism, in
+      `common::stage::tests::a_note_home_moved_lands_beside_it_never_on_it` and
+      `…forty_edits_to_one_note_are_one_write_home`.")
+
+	# ── a summer at the cabin: the prevent posture ────────────────
+	#
+	# Weeks of conflict copies would grate, so move the pen instead — knowingly,
+	# by ceremony, while the two boxes can still see each other. Run at north
+	# because north is the box *losing* the pen and `checkout` delivers to that
+	# one; here that is itself, so there is no socket and no partition to survive.
+	# `plan_move` has no `mobile` guard on purpose: a mobile node may hold a pen,
+	# it just may not be counted for durability, and the plan names this exact
+	# command.
+	let was = (fed_epoch $t north --profile $lane.profile)
+	let out = (fed_checkout $t north $pen $FED_PI --profile $lane.profile)
+	let now = (fed_epoch $t north --profile $lane.profile)
+	$bad = $bad + (fed_check "`checkout --to <pi>` moves the pen, and costs exactly one epoch"
+		($out.ok and (fed_owner $t north $pen --profile $lane.profile) == $FED_PI
+			and $now == $was + 1)
+		$"'($pen)' → ((fed_owner $t north $pen --profile $lane.profile)), epoch ($was) → ($now)")
+
+	# And now the Pi writes for *real* rather than provisionally — which the HTTP
+	# door can say for once, and only here: `stage::decide` answers `Write` the
+	# moment the owner is me, so a non-409 *at the owner* cannot be a staged
+	# write. `fed::pens_held` puts the dataset on the allow-list `Pen::Stage`
+	# signs heads under, so this box may now seal it too. Home is the fenced
+	# side, which is the trade being elected: the prevent posture costs home its
+	# own writes for as long as the pen is away.
+	let cabin = (fed_until --within (wire_round) { (fed_write $pi.door).status != 409 })
+	let fenced = (fed_until --within (wire_round) { (fed_write $north.door).status == 409 })
+	let refusal = (fed_write $north.door)
+	$bad = $bad + (fed_check "the Pi holds the pen for real: it takes the write, home refuses it"
+		($cabin and $fenced and ($refusal.body | str contains $FED_PI))
+		$"the Pi ((fed_write $pi.door).status), home ($refusal.status) ($refusal.body)")
+
+	# …and back again, while still connected. `plan_move`'s `returning` branch
+	# deletes the exception rather than writing a second one, so a doc that has
+	# been checked out and back reads exactly like one that never moved. The
+	# epoch is read at the Pi — the box that signed it — so this asserts the
+	# ceremony's cost and not the wire's latency; north's side is `$restored`.
+	let back = (fed_checkout $t $FED_PI_BOX $pen $north.name --profile $lane.profile)
+	let restored = (fed_until --within (wire_round) { (fed_write $north.door).status != 409 })
+	let still_pinned = ((fed_pins $t north $FED_PI --profile $lane.profile) | is-not-empty)
+	$bad + (fed_check "…and back again: one epoch each way, and the pin outlives the pen"
+		($back.ok and $restored and $still_pinned
+			and (fed_owner $t north $pen --profile $lane.profile) == $north.name
+			and (fed_epoch $t $FED_PI_BOX --profile $lane.profile) == $now + 1)
+		$"'($pen)' back with ($north.name) at epoch ((fed_epoch $t $FED_PI_BOX --profile $lane.profile)); the pin stayed")
 }

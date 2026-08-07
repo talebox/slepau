@@ -211,9 +211,16 @@ pub async fn chunks_put(
 	// Notifies users for which access has changed
 	// They should request an update of their active view that uses chunks
 	// upon this request
+	//
+	// `.ok()`, not `.unwrap()`: a broadcast send fails for exactly one reason,
+	// which is that nobody is subscribed — the ordinary state of a box whose
+	// clients are all speaking HTTP. Unwrapping it panicked the handler and
+	// dropped the connection with no response at all, so a write that landed
+	// looked to the caller like the service had died. Every other call site in
+	// the tree (`socket.rs`, `fed.rs`) already ignores it.
 	tx_r
 		.send(ResourceMessage::from(("chunks", users_to_notify)))
-		.unwrap();
+		.ok();
 	log_ip_user_id("chunk_put", ip.0, &user_claims.user, id.inner().into());
 	// Notifies users which already have access, of the note's new content
 	//
@@ -232,7 +239,7 @@ pub async fn chunks_put(
 				users,
 				&chunk,
 			)))
-			.unwrap();
+			.ok();
 	}
 
 	Ok(())
@@ -257,7 +264,7 @@ pub async fn chunks_del(
 
 	tx_r
 		.send(ResourceMessage::from(("chunks", users_to_notify)))
-		.unwrap();
+		.ok();
 
 	Ok(())
 }

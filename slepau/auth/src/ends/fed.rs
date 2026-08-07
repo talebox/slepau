@@ -7,6 +7,7 @@
 //! GET    /fed/invites              outstanding ones    (admin)
 //! DELETE /fed/invites/{id}         revoke one          (admin)
 //! POST   /fed/join                 PUBLIC: a box redeems its secret
+//! GET    /fed/doc                  PUBLIC: the signed doc — a joiner's first
 //! GET    /fed/joins                boxes waiting on a human   (admin)
 //! POST   /fed/joins/{id}/approve   the click *is* the signature (admin)
 //! DELETE /fed/joins/{id}           decline                     (admin)
@@ -14,17 +15,23 @@
 //! PUT    /fed/nodes/{name}/pins    rewrite a node's pins       (admin)
 //! ```
 //!
-//! `/fed/join` is the one public door, and it is public for the same reason
-//! `/invite` is: the thing presenting the secret has no account yet. The
-//! secret is the whole credential, it burns on use, and redeeming it enrolls
-//! *nothing* — it books a request a human still has to sign.
+//! `/fed/join` and `/fed/doc` are the public doors, and they are public for
+//! the same reason `/invite` is: the thing presenting the secret has no
+//! account yet. The secret is the whole credential, it burns on use, and
+//! redeeming it enrolls *nothing* — it books a request a human still has to
+//! sign. `/fed/doc` serves the signed placement doc — a routing table, not a
+//! secret — so a joining box can fetch its first doc over HTTP rather than
+//! wait for a wire it cannot speak yet (the handshake requires a doc on both
+//! sides, and the joiner has none until the admin's click lands).
 //!
 //! **Its caller is not in this crate.** The joining box mints its own
 //! `NodeKey` at pool open and posts the invite it was handed; that is first
 //! boot's `[j]oin` branch in the `talebox` bin. This is the door it knocks
 //! on, and it is a plain HTTP POST on purpose — a box that isn't in the doc
 //! yet cannot speak the wire, whose whole handshake is "prove you are a key
-//! the doc enrols".
+//! the doc enrols". The same box fetches the signed doc from `GET /fed/doc`
+//! once the admin's click has signed it, because the wire it would normally
+//! arrive over is the very thing the doc unlocks.
 
 use std::sync::Arc;
 
@@ -44,6 +51,7 @@ use axum::{
 	Json, Router,
 };
 use common::{federation::Pin, utils::LockedAtomic, vreji::log_ip_user};
+use hyper::StatusCode;
 use log::info;
 use serde::Serialize;
 
@@ -67,8 +75,16 @@ pub fn admin_routes() -> Router {
 		.route("/fed/nodes/{name}/pins", put(put_pins))
 }
 
-/// The one public door: a joining box redeeming its enrollment secret.
-pub fn public_routes() -> Router { Router::new().route("/fed/join", post(post_join)) }
+/// The public doors: a joining box redeeming its enrollment secret, and a
+/// joining box fetching the signed doc it needs to boot. Both are public for
+/// the same reason `/invite` is — the thing presenting the secret has no
+/// account yet, and the doc is self-authenticating (signed by the root key
+/// the joiner already pinned from the invite).
+pub fn public_routes() -> Router {
+	Router::new()
+		.route("/fed/join", post(post_join))
+		.route("/fed/doc", get(get_signed_doc))
+}
 
 /// The doc in force. Never an error: a box with no federation answers with
 /// the reason, because a ceremony screen that 404s teaches nobody anything.
@@ -148,6 +164,37 @@ pub async fn post_join(
 	);
 	log_ip_user("auth_fed_join", ip.0, "public");
 	Ok(Json(join))
+}
+
+/// **Public.** The signed placement doc — the TOML body, the root key's
+/// fingerprint, and the signature over both. What the wire re-sends to a
+/// stale peer; what a joining box fetches over HTTP to get its first doc.
+///
+/// The doc is a routing table, not a secret: every node in it is named, and
+/// every address in it is the address a peer dials. Serving it over HTTP to
+/// a box that proves nothing is fine because the signature is the
+/// authentication — the joining box already pinned the root fingerprint from
+/// its invite, so a stranger's doc is refused by `verify`, not by the door.
+///
+/// 404 when this box has no doc (a federation of zero, or no federation at
+/// all): a joining box polling before its approval has landed gets a 404,
+/// keeps polling, and takes the doc the moment the admin's click signs it.
+pub async fn get_signed_doc(
+	Extension(ceremony): Extension<Arc<Ceremony>>,
+) -> Result<impl IntoResponse, Refused> {
+	match ceremony.signed()? {
+		Some(signed) => Ok(Json(signed)),
+		None => Err(
+			Refused::new(
+				"fetch the doc",
+				String::from(
+					"This box has no placement doc yet. A joining box sees this until the \
+				 admin on the root box approves its join and signs epoch+1.",
+				),
+			)
+			.status(StatusCode::NOT_FOUND),
+		),
+	}
 }
 
 pub async fn get_joins(

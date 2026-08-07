@@ -938,6 +938,13 @@ fn forwarding_headers(req: &mut Request) {
 	headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
 }
 
+/// The registry half of the door's tests: `tests/dialed.toml` against
+/// [`route`], asking whether a path some caller really types is reachable
+/// rather than whether the table implements the rules. See that file.
+#[cfg(test)]
+#[path = "web/tests_dialed.rs"]
+mod tests_dialed;
+
 #[cfg(test)]
 mod tests {
 	use axum::http::Method;

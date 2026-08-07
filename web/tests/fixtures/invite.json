@@ -1,0 +1,34 @@
+[
+  {
+    "addrs": [],
+    "epoch": 1,
+    "expires": 1786202414,
+    "grant": {
+      "household": "south",
+      "mobile": false,
+      "tier": "blind",
+      "weight": 1
+    },
+    "id": "valaj_dapah",
+    "node": "bahok",
+    "root": "12d4b98c6e299021f0149a7e4ae2270921bdf917acb8a1d082dd7332f21de90e",
+    "secret": "TUWuvfBwefULYh6nTS8D7MpzGhjihHbS9dD8DVWK4po"
+  },
+  {
+    "addrs": [
+      "http://north.example:4000"
+    ],
+    "epoch": 1,
+    "expires": 1786202415,
+    "grant": {
+      "household": "north",
+      "mobile": false,
+      "tier": "member",
+      "weight": 1
+    },
+    "id": "kafuz_varuh",
+    "node": "bahok",
+    "root": "12d4b98c6e299021f0149a7e4ae2270921bdf917acb8a1d082dd7332f21de90e",
+    "secret": "QOoHkAbKvz7bKBpggRVs9BHZOGndAew7YXoQwt2fXGd"
+  }
+]

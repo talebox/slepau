@@ -3829,6 +3829,7 @@ dependencies = [
  "hex",
  "hyper 1.11.0",
  "hyper-util",
+ "libc",
  "log",
  "media",
  "pasetors",

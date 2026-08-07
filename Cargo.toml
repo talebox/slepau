@@ -59,6 +59,10 @@ sonnerie = { git = "https://github.com/rubend056/sonnerie.git", branch = "master
 nb = "1.1.0"
 time = {version = "0.3.36", features = ["local-offset", "macros", "formatting"]}
 regex = "1"
+# Only ever a dev-dependency: `talebox/tests/node/mod.rs` allocates a pty so
+# the first-boot ceremonies (which refuse a non-terminal by design) can be
+# driven by a test the way a human drives them over SSH.
+libc = "0.2"
 futures = "0.3"
 futures-util = "0.3"
 # Client-side websocket + TLS (the app's one connection home).

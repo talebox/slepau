@@ -1,0 +1,106 @@
+# Every path a *client outside this repo's control* dials, and who answers it.
+#
+# The registry exists because a door can be perfectly tested and unreachable.
+# Four artifacts have to agree on each of these strings and none of them
+# imports another:
+#
+#   1. the handler                 slepau/<svc>/src/ends/*.rs, or the node's own
+#   2. the node's own door         slepau/talebox/src/web.rs   (`route`/`table`)
+#   3. the rendered nginx          scripts/nginx.nu × config/routes.toml
+#   4. the caller                  first_boot.rs, blob.rs, the app, a peer
+#
+# Read by `src/web/tests_dialed.rs` (artifact 2) and `tests/route_audit.rs`
+# (artifacts 3 and 4). A path added here fails both until every door answers.
+#
+# **Two paths per row, never one.** A front door and a handler disagree about
+# what a path is called, and collapsing that into a single `path` field is the
+# bug this registry was written to catch: `/auth/fed/join` is what a joining
+# box types, `/fed/join` is where auth mounts the handler, and the ceremony
+# shipped dialing the second one. So:
+#
+#   `dialed`   what a caller types at a front door — the literal in the caller
+#   `mounted`  the path the handler is registered at, after any prefix strip
+#
+# For a route the node answers itself the two are the same, and `front_key`
+# names the `[front]` key in config/routes.toml that renders it.
+#
+# `answers`:
+#   node   — the binary's own listener; nginx proxies, decides nothing
+#   <svc>  — a carried slepau; nginx strips the `/<svc>/` prefix
+#   file   — the dist
+# `caller` is the file that dials it, so a wrong path has one place to fix.
+
+[[path]]
+dialed = "/fed/stream"
+mounted = "/fed/stream"
+answers = "node"
+caller = "slepau/talebox/src/fed.rs"
+front_key = "fed_stream"
+why = "the wire: one authenticated websocket per peer pair"
+
+[[path]]
+dialed = "/auth/fed/join"
+mounted = "/fed/join"
+answers = "auth"
+caller = "slepau/talebox/src/first_boot.rs"
+why = """a joining box redeems its enrollment secret. It has no account and no \
+doc, so this is a plain HTTP POST at whatever address the invite carried — \
+which is a front door, not a service port."""
+
+[[path]]
+dialed = "/auth/fed/doc"
+mounted = "/fed/doc"
+answers = "auth"
+caller = "slepau/talebox/src/first_boot.rs"
+why = """a joining box fetches its first signed doc. The wire's handshake wants \
+a doc on both sides, so the joiner cannot use the wire to get the thing the \
+wire requires."""
+
+[[path]]
+dialed = "/pool/blob/babab"
+mounted = "/pool/blob/babab"
+answers = "node"
+caller = "slepau/talebox/src/blob.rs"
+front_key = "blob"
+why = "a holder pulls ciphertext it was claimed into"
+
+[[path]]
+dialed = "/pool/holds/babab"
+mounted = "/pool/holds/babab"
+answers = "node"
+caller = "slepau/talebox/src/blob.rs"
+front_key = "holds"
+why = "the census: does this box hold that address, yes or no"
+
+[[path]]
+dialed = "/pool/claim"
+mounted = "/pool/claim"
+answers = "node"
+caller = "slepau/talebox/src/blob.rs"
+front_key = "claim"
+why = "ensure_durable pushes a claim rather than the bytes"
+
+[[path]]
+dialed = "/x/babab-dabab"
+mounted = "/x/babab-dabab"
+answers = "node"
+# No web caller: `/x/` is a scheme humans and peers type, not one an app
+# builds — nothing under web/ constructs it. The lane is what exercises it.
+caller = "scripts/test.nu"
+front_key = "x"
+why = "universal links: one scheme for every resource in every slepau"
+
+[[path]]
+dialed = "/login"
+mounted = "/login"
+answers = "auth"
+caller = "web/apps/login"
+why = """the shared sign-in POST. The one slepau path nginx does *not* prefix: \
+every app's login form posts here, so the path is unchanged on the way in."""
+
+[[path]]
+dialed = "/auth/invite"
+mounted = "/invite"
+answers = "auth"
+caller = "web/apps/auth/Invites.svelte"
+why = "a person redeems an invite link; no account yet, same as /fed/join"

@@ -37,7 +37,7 @@
 //! simply absent in every dev binary.
 
 use std::{
-	collections::{BTreeMap, BTreeSet},
+	collections::{BTreeMap, BTreeSet, HashSet},
 	future::{Future, IntoFuture},
 	sync::{Arc, OnceLock, RwLock},
 };
@@ -458,6 +458,29 @@ impl Plane {
 		tokio::spawn(fanout(service, self.wire.clone(), rx, shutdown))
 	}
 
+	/// **Drops every socket these users are holding, on every carried
+	/// service.** The instant half of revocation.
+	///
+	/// Auth can name the user it just refused, but not the connections: those
+	/// live in whichever services this box carries, behind fanouts only this
+	/// type can reach. So the close goes out the way any other broadcast
+	/// does, scoped by name — [`crate::socket::handle_socket`] does the
+	/// matching per connection, so nobody else's session is touched.
+	///
+	/// Every service, not one, because a token carries a username and nothing
+	/// else: a revoked name is revoked at chunk, media and samn alike, and
+	/// picking a subset here would mean guessing which app the phone in
+	/// somebody's pocket has open.
+	pub fn close_sessions(&self, users: HashSet<String>) {
+		for tx in self.resources.read().unwrap().values() {
+			tx.send(ResourceMessage {
+				close_for_users: Some(users.clone()),
+				..Default::default()
+			})
+			.ok();
+		}
+	}
+
 	/// Applies a peer's ping to the fanout of the service it names.
 	///
 	/// **Terminal, by both rules.** [`WireHandle::deliver_ping`] refuses
@@ -529,6 +552,19 @@ pub fn fence(conf: &Conf) -> Fence {
 /// error and not a refusal: whoever asks is expected to have a local answer
 /// ready, and to give exactly the answer it gave before there were docs.
 pub fn doc() -> Option<Arc<Doc>> { Plane::current().and_then(Plane::doc) }
+
+/// [`Plane::close_sessions`] for a caller that has no plane to ask — which
+/// is auth, whose DB cannot name the node type it is carried by.
+///
+/// A no-op without a plane, and that is not a hole: a split deployment's
+/// sockets close on the watermark check in
+/// [`crate::socket::SocketOpts::valid`], one ping tick later. This is the
+/// fast path, never the only one.
+pub fn close_sessions(users: HashSet<String>) {
+	if let Some(plane) = Plane::current() {
+		plane.close_sessions(users);
+	}
+}
 
 /// The node's wire. An inert handle when there is no node: every send is an
 /// uncontended lock and a push nobody receives.

@@ -9,7 +9,7 @@ use axum_extra::TypedHeader;
 use common::{
 	socket::{ResourceMessage, ResourceSender},
 	utils::{DbError, LockedAtomic},
-	vreji::log_ip_user_id,
+	vreji::{log_ip_user, log_ip_user_id},
 };
 use headers::ContentType;
 type ClientIp = XRealIp;
@@ -23,7 +23,7 @@ use crate::{
 	db::{
 		chunk::ChunkId,
 		dbchunk::DBChunk,
-		view::{ChunkView, ViewType},
+		view::{ChunkExport, ChunkView, ViewType},
 		DB,
 	},
 	format::value_to_html,
@@ -187,6 +187,41 @@ pub async fn search_post(
 	term: String,
 ) -> Result<impl IntoResponse, DbError> {
 	search_(db, user_claims, term).await
+}
+
+/// **"Download my data."** Promise 9's self-service half: the exit hatch is a
+/// personal right, not an admin feature.
+///
+/// The CLI `talebox export` is the whole box, and only somebody holding the
+/// machine can run it. This is the same promise at the door a member already
+/// has a cookie for — and it is **scoped by construction**, because
+/// [`DB::get_chunks`] is the read authority every other read here goes
+/// through: it returns the caller's readable set and nothing else, and
+/// nothing at all for `public`. An export that handed a member the family's
+/// notes would be a data breach with a friendly name, so the scope is not
+/// re-derived here.
+///
+/// Logged, because an exit hatch nobody can audit is its own kind of leak.
+pub async fn export(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+) -> Result<impl IntoResponse, DbError> {
+	// The router's `auth_required` says this too; repeated because the promise
+	// is about *whose* data, and a door that leaks the anonymous tier's view
+	// of the house is the one mistake this endpoint must not make.
+	if user_claims.user == "public" {
+		return Err(DbError::AuthError);
+	}
+	let chunks: Vec<ChunkExport> = db
+		.read()
+		.unwrap()
+		.get_chunks(&user_claims.user)
+		.iter()
+		.map(ChunkExport::from)
+		.collect();
+	log_ip_user("chunk_export", ip.0, &user_claims.user);
+	Ok(Json(chunks))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -400,5 +435,56 @@ mod tests {
 			.await
 			.unwrap();
 		assert_ne!(String::from_utf8(body.to_vec()).unwrap(), "[]");
+	}
+
+	async fn exported(db: &LockedAtomic<DB>, who: &str) -> String {
+		let r = export(Extension(db.clone()), Extension(user(who)), test_ip())
+			.await
+			.expect("'download my data' is a personal right")
+			.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		String::from_utf8(body.to_vec()).unwrap()
+	}
+
+	/// Promise 9's self-service half, at the door: **the whole value, and only
+	/// the caller's own.** Both halves matter and the second is the one that
+	/// gets forgotten — an export that hands a member the family's notes is a
+	/// data breach with a friendly name.
+	#[tokio::test]
+	async fn an_export_carries_the_words_and_only_the_callers_own() {
+		let (db, _shared, _private) = test_setup();
+
+		let mine = exported(&db, "john").await;
+		assert!(
+			mine.contains("Hello world") && mine.contains("not for you"),
+			"the author's export has to carry the words in full — every\
+			 app-facing view truncates or omits the value, and an export has\
+			 nobody left to ask:\n{mine}"
+		);
+
+		let theirs = exported(&db, "nina").await;
+		assert_eq!(
+			theirs, "[]",
+			"a member with nothing of their own exports nothing of anybody\
+			 else's"
+		);
+	}
+
+	/// The anonymous tier has no data to download, and must not learn the
+	/// house's shape by asking. `get_chunks` already answers nothing for
+	/// `public`; the refusal is stated at the door too, because this is the one
+	/// endpoint whose whole subject is handing data out.
+	#[tokio::test]
+	async fn public_has_nothing_to_download() {
+		let (db, _shared, _private) = test_setup();
+		assert!(
+			matches!(
+				export(Extension(db), Extension(user("public")), test_ip()).await,
+				Err(DbError::AuthError)
+			),
+			"a logged-out reader gets a link's worth of the house, never an export"
+		);
 	}
 }

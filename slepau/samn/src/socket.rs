@@ -32,13 +32,14 @@ pub async fn websocket_handler(
 ) -> Response {
 	info!("Opening Websocket with {} on {}.", &user.user, address);
 	ws.on_upgrade(move |socket| {
+		let opts = socket_opts(&user);
 		handle_socket(
 			socket,
 			user.user,
 			address,
 			tx_resource,
 			rx_shutdown,
-			socket_opts(),
+			opts,
 			move |m, _ctx| {
 				let start = Instant::now();
 				let resource = m.resource.clone();

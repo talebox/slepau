@@ -43,9 +43,10 @@ pub const GREETING: &str = "\
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The socket options zarci's `/stream` runs with.
-pub fn socket_opts() -> SocketOpts {
+pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
 	SocketOpts {
 		conf: Some(conf()),
+		valid: Some(auth::revoke::still_valid(user)),
 		..Default::default()
 	}
 }

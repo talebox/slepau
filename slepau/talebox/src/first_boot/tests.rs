@@ -130,6 +130,7 @@ fn a_pending_join_round_trips_through_its_file() {
 	let pending = JoinPending {
 		addr: "http://north.example:4000".into(),
 		root: root_hex(9),
+		id: "babab-dabab".into(),
 	};
 	fs::write(
 		join_pending_file(&dir),
@@ -141,6 +142,11 @@ fn a_pending_join_round_trips_through_its_file() {
 		serde_json::from_slice(&fs::read(join_pending_file(&dir)).unwrap()).unwrap();
 	assert_eq!(read.addr, pending.addr);
 	assert_eq!(read.root, pending.root);
+	assert_eq!(
+		read.id, pending.id,
+		"a resumed poll asks /fed/joins/{{id}} whether it was declined, so the id \
+		 has to survive the file too"
+	);
 	assert_eq!(
 		decode_root(&read.root).unwrap(),
 		[9u8; 32],

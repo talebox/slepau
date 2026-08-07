@@ -64,10 +64,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// federation: `Ceremony::view` explains itself, so the admin screens get
 	// a reason instead of a 404.
 	//
-	// The wire is the seam — `Ceremony::with_wire` is where the `talebox`
-	// bin hands over the handle its transport drains, and a signed doc then
-	// reaches the peers on the click that signs it.
-	let ceremony = Arc::new(Ceremony::open());
+	// The wire is taken from the node, not built here. In the one binary
+	// `talebox::serve` installs the plane before any service is built, so this
+	// is the very handle its transport drains: a signed doc reaches the peers
+	// on the click that signs it, and a flip stops demanding `--dead` for a
+	// peer that is plainly up. In the standalone `auth` binary there is no
+	// plane, so this is the default inert handle and `wired()` stays false —
+	// which is the honest answer for a box with no peers.
+	let ceremony = Arc::new(Ceremony::open().with_wire(common::node::wire()));
 
 	// Republish the revocation watermarks the DB knows about, so a box that
 	// lost (or restored an older) `revoked.json` agrees with itself again.

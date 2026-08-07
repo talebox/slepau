@@ -225,6 +225,45 @@ impl From<(LockedAtomic<DBChunk>, &str)> for ChunkView {
 	}
 }
 
+/// **One note, on the way out of the house.** Promise 9's *"leaving is
+/// trivial, forever"*, at the service door.
+///
+/// Not a [`ViewType`], because it is not a view an app renders: no `access`
+/// badge, no parent/child counts, no `props_dynamic` — none of which mean
+/// anything to a family reading a folder in five years. What it does carry is
+/// the whole `value`, which every app-facing view either truncates
+/// ([`ViewType::Well`], [`ViewType::Notes`]) or omits in favour of a hash
+/// ([`ViewType::Edit`]), because a client is expected to ask again. An export
+/// has nobody to ask.
+#[derive(Serialize, Debug)]
+pub struct ChunkExport {
+	pub id: chunk::ChunkId,
+	pub owner: String,
+	pub created: u64,
+	pub modified: u64,
+	/// The words the family typed, in full and as text — the bar
+	/// `exit_readable.rs` holds the CLI export to.
+	pub value: String,
+	/// The extracted statics (title, refs), so a reader has the same handles
+	/// on a note that the app had.
+	pub props: Value,
+}
+
+impl From<&LockedAtomic<DBChunk>> for ChunkExport {
+	fn from(rc: &LockedAtomic<DBChunk>) -> Self {
+		let db_chunk = rc.read().unwrap();
+		let chunk = db_chunk.chunk();
+		Self {
+			id: chunk.id,
+			owner: chunk.owner.clone(),
+			created: chunk.created,
+			modified: chunk.modified,
+			value: chunk.value.clone(),
+			props: Value::Object(Map::from_iter(db_chunk.props())),
+		}
+	}
+}
+
 /**
  * ChunkId is meant for Views
  * It turns an Rc<DBChunk> to an Id String

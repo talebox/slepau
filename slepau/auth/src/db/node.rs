@@ -257,6 +257,17 @@ impl DBAuth {
 		self.joins.get(&id).cloned().ok_or(DbError::NotFound)
 	}
 
+	/// **Is this join still booked?** No admin, and no record either — the
+	/// answer is one bit.
+	///
+	/// The joining box has no account, so it cannot ask [`Self::get_join`];
+	/// and until it can ask *something*, a decline and an admin who hasn't
+	/// clicked yet are the same 404 on `/fed/doc`. Existence is all it needs
+	/// to tell those apart, and existence is all this gives: the id was minted
+	/// onto a link that already travelled by text message, and the secret
+	/// burned at redemption.
+	pub fn join_pending(&self, id: InviteId) -> bool { self.joins.contains_key(&id) }
+
 	/// Forgets a join — after it was signed into the doc, or because a human
 	/// declined it. Either way the secret is already gone.
 	pub fn del_join(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {

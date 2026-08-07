@@ -674,6 +674,74 @@ fn revoke_watermarks_the_user() {
 	crate::revoke::publish(Default::default());
 }
 
+/// **A password change is a revocation.** The one a family performs by
+/// accident, and the one the help desk performs on purpose — both because
+/// something was stolen. `reset_pass` alone leaves every token minted against
+/// the old password verifying until its TTL, which is the thief still
+/// reading.
+#[test]
+fn changing_a_password_watermarks_the_user_it_belongs_to() {
+	let _guard = test_env::revoked_guard();
+	let (mut db, site_id) = household();
+	crate::revoke::publish(Default::default());
+
+	// The help desk's surface: a `UserSet` patch with a password in it.
+	db.mod_user("john12", site_id, "grandma", UserSet {
+		active: None,
+		claims: None,
+		pass: Some("a new one entirely".into()),
+	})
+	.unwrap();
+	assert!(
+		db.revocations().get("grandma").copied().unwrap_or(0) > 0,
+		"the old sessions have to stop, or a reset password leaves the thief \
+		 connected"
+	);
+	crate::revoke::refresh();
+	assert!(
+		crate::revoke::revoked_at("grandma") > 0,
+		"and every other slepau has to be able to read it"
+	);
+	assert!(
+		db.login("grandma", "a new one entirely", Some(site_id))
+			.is_ok(),
+		"the new password still works — revoking tokens is not locking the \
+		 member out"
+	);
+
+	// A patch that touches no password revokes nobody: promise 13's help desk
+	// has to be usable, and 'the admin toggled active and logged the family
+	// out' is how it stops being.
+	db.new_user("nina", "nina's pass", site_id).unwrap();
+	db.mod_user("john12", site_id, "nina", UserSet {
+		active: Some(true),
+		claims: None,
+		pass: None,
+	})
+	.unwrap();
+	assert_eq!(
+		db.revocations().get("nina"),
+		None,
+		"toggling `active` is not a revocation"
+	);
+
+	// And the self-service door, which is the same event by another name.
+	crate::revoke::publish(Default::default());
+	db.reset(
+		"grandma",
+		"third one",
+		Some("a new one entirely"),
+		Some(site_id),
+	)
+	.unwrap();
+	assert!(
+		db.revocations().get("grandma").copied().unwrap_or(0) > 0,
+		"changing your own password ends the sessions that used the old one"
+	);
+
+	crate::revoke::publish(Default::default());
+}
+
 #[test]
 fn sessions_are_only_the_tokens_that_still_verify() {
 	let (db, site_id) = household();

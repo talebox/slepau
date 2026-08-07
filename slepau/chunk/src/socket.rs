@@ -67,6 +67,9 @@ pub async fn websocket_handler(
 			SocketOpts {
 				brotli: true,
 				conf: Some(conf()),
+				// A stream stays open long after the request that authenticated
+				// it; without this a revoked phone keeps reading until its TTL.
+				valid: Some(auth::revoke::still_valid(&user)),
 			},
 			// The same [`Fence`] the router's `fence_writes` layer holds, and
 			// the same decision — now with the stage's third answer in it. A

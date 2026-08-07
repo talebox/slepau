@@ -252,6 +252,51 @@ async fn a_ping_carries_no_id_across_the_codec() {
 	assert!(text.contains("\"service\":\"chunk\""));
 }
 
+// ── revocation reaching the sockets it names ────────────────────────
+
+/// A revoke names a user; the sockets live in every carried service. Promise
+/// 17's *"live sockets drop"* is that hop, and it is the one nobody could
+/// make before: `close_for_users` existed with no caller on the revoke path.
+#[tokio::test]
+async fn a_revoke_closes_that_users_sockets_on_every_carried_service() {
+	let plane = plane();
+	let (_shutdown, shutdown_rx) = watch::channel(());
+	let chunk: ResourceSender = broadcast::channel(8).0;
+	let media: ResourceSender = broadcast::channel(8).0;
+	let (mut to_chunk, mut to_media) = (chunk.subscribe(), media.subscribe());
+	plane.join("chunk", chunk, shutdown_rx.clone());
+	plane.join("media", media, shutdown_rx);
+
+	plane.close_sessions(users(&["grandma"]));
+
+	// Both, because a token carries a username and nothing else: whichever
+	// app the stolen phone has open is the one that has to let go.
+	for (service, rx) in [("chunk", &mut to_chunk), ("media", &mut to_media)] {
+		let m = rx
+			.try_recv()
+			.unwrap_or_else(|err| panic!("{service} heard nothing: {err}"));
+		assert_eq!(
+			m.close_for_users,
+			Some(users(&["grandma"])),
+			"{service}'s sockets have to be told, by name"
+		);
+		assert!(
+			!m.close_all,
+			"a revocation is one person's. Closing everything would log the \
+			 whole family out because the help desk reset one password"
+		);
+	}
+}
+
+#[test]
+fn a_revoke_with_no_plane_falls_back_to_the_watermark_and_says_nothing() {
+	// The split deployment: auth is its own process and reaches no fanout, so
+	// this must be a silent no-op rather than a panic. The bound there is the
+	// ping-tick check in `SocketOpts::valid`, which reads the same file.
+	assert!(Plane::current().is_none());
+	close_sessions(users(&["grandma"]));
+}
+
 // ── a federation of zero is chapter two ────────────────────────────────
 
 #[test]

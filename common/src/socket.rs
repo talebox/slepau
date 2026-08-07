@@ -155,6 +155,21 @@ pub struct SocketOpts {
 	/// broadcasts at all — which is what a service with no pool should do,
 	/// rather than repeating a neighbor's sequence.
 	pub conf: Option<&'static Conf>,
+	/// **Is this connection's credential still good?** Checked on every ping
+	/// tick; `false` closes the socket.
+	///
+	/// A websocket is authenticated once, at upgrade, and never again — so a
+	/// revocation that only lands at the next HTTP request never reaches the
+	/// device that is holding a stream open. [`ResourceMessage::
+	/// close_for_users`] is the instant answer, and it only works where the
+	/// revoking process can reach this one's fanout (see
+	/// [`crate::node::close_sessions`]). This is the floor underneath it: it
+	/// costs one throttled `stat` per twenty seconds and it holds in *every*
+	/// deployment, including separate processes behind nginx.
+	///
+	/// `None` never closes anything, which is right for a socket whose
+	/// service does not authenticate.
+	pub valid: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// Per-connection context handed to the resource handler
@@ -364,6 +379,13 @@ pub async fn handle_socket<F>(
 			}
 			// Send a ping message
 			_ = time::sleep(Duration::from_secs(20u64)) => {
+				// The credential first: a socket we are about to ping is a socket
+				// we are about to keep, and a revoked one must not be kept.
+				if opts.valid.as_ref().is_some_and(|valid| !valid()) {
+					info!("{user}'s credential no longer verifies, closing {address}");
+					tx_socket.close().await.ok();
+					break;
+				}
 				if tx_socket.send(Message::Ping(vec![50u8].into())).await.is_err() {
 					info!("Failed pinging {address}, client disconnected");
 					break;

@@ -114,6 +114,10 @@ impl DBAuth {
 	}
 	/// Reset a user password
 	/// Admins should call with no old_pass to skip password check.
+	///
+	/// **A new password is a revocation.** Whoever is holding a token minted
+	/// against the old one has to stop reading, or the reset a family performs
+	/// *because* a phone went missing leaves the thief connected until TTL.
 	pub fn reset(
 		&mut self,
 		user: &str,
@@ -128,12 +132,17 @@ impl DBAuth {
 				.ok_or(DbError::NotFound)?
 				.write()
 				.unwrap();
-			let user = site.users.get_mut(user).ok_or(DbError::AuthError)?;
-			user.reset_pass(old_pass, pass)
+			let target = site.users.get_mut(user).ok_or(DbError::AuthError)?;
+			target.reset_pass(old_pass, pass)?;
+			target.revoke(get_secs());
 		} else {
 			let admin = self.admins.get(user).ok_or(DbError::AuthError)?;
-			admin.write().unwrap().user.reset_pass(old_pass, pass)
+			let mut admin = admin.write().unwrap();
+			admin.user.reset_pass(old_pass, pass)?;
+			admin.user.revoke(get_secs());
 		}
+		self.revoked(user);
+		Ok(())
 	}
 	/// Records a token we just handed out, so auth's admin can list and
 	/// revoke it. Best-effort: a login is not worth failing over a name
@@ -184,8 +193,19 @@ impl DBAuth {
 			let target = self.admins.get(user).ok_or(DbError::NotFound)?;
 			target.write().unwrap().user.revoke(now);
 		}
-		crate::revoke::publish(self.revocations());
+		self.revoked(user);
 		Ok(())
+	}
+
+	/// Publishes the watermark and drops the sockets `user` is holding.
+	///
+	/// The two halves of one event, so no caller gets to do half of it. The
+	/// file is what every slepau's [`authenticate`](crate::validate::
+	/// authenticate) reads at the *next* request; the close is what reaches
+	/// the stream a device is holding open right now.
+	pub(crate) fn revoked(&self, user: &str) {
+		crate::revoke::publish(self.revocations());
+		common::node::close_sessions([user.to_owned()].into());
 	}
 
 	/// Every non-zero watermark in the DB, keyed by username.

@@ -202,9 +202,10 @@ n = 17
 says = "revocation is honest; live sockets drop on the wire's word, a stolen token dies at its TTL"
 covers = [
 	"slepau/auth/src/revoke.rs",
+	"common/src/node.rs:close_sessions",
 	"slepau/talebox/tests/revocation.rs",
 	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
 ]
 pending = [
-	"'on the wire's word': revocation.rs closes sockets on one box, because the wire has no revocation message \u2014 its four messages carry docs, claims, journal entries and pings, and none of them says 'this session is dead'. A revoke at one node dropping a socket held at *another* needs that fifth message plus the two-box lane to assert it across, and until both exist the promise holds only within a single box.",
+	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. `common::node::close_sessions` puts the close on every carried service's fanout, and the fanout task does hand it to the wire as a ping carrying `close_for_users` — but nothing asserts it lands, and the watermark file it would have to agree with does not travel, so a user closed at a peer could reconnect there. Needs the two-box lane to assert the close across, and a revocation the wire itself carries so the peer refuses the reconnection too.",
 ]

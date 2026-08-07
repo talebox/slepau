@@ -262,6 +262,49 @@ async fn revoked_before_the_watermark_stops_authenticating() {
 	assert_eq!(resolve(Some(&old)).await.user, "grandma");
 }
 
+/// **The same question, asked by a socket that is already open.**
+///
+/// A websocket authenticates once, at upgrade, and then holds. Without a
+/// check it can outlive its credential by the whole TTL, which is a revoked
+/// phone that keeps streaming. `SocketOpts::valid` asks this on every ping
+/// tick, so what it has to be is [`authenticate`]'s answer and not a second
+/// opinion.
+#[tokio::test]
+async fn a_live_connections_own_check_is_the_one_the_door_uses() {
+	let _guard = test_env::revoked_guard();
+	let path = revoke::REVOKED_PATH.as_str();
+	revoke::publish(Default::default());
+
+	let old = resolve(Some(&mint_aged("grandma", 60 * 60))).await;
+	let fresh = resolve(Some(&mint("grandma", "talebox", 60 * 60))).await;
+	let bystander = resolve(Some(&mint_aged("john12", 60 * 60))).await;
+	let (old, fresh, bystander) = (
+		revoke::still_valid(&old),
+		revoke::still_valid(&fresh),
+		revoke::still_valid(&bystander),
+	);
+	assert!(old() && fresh() && bystander(), "nothing is revoked yet");
+
+	// The closure is a live question, not a snapshot: these were built before
+	// the watermark existed, and they have to notice it.
+	std::fs::write(path, json!({ "grandma": get_secs() - 60 }).to_string()).unwrap();
+	revoke::refresh();
+
+	assert!(!old(), "a revoked member's socket has to close");
+	assert!(
+		fresh(),
+		"a token issued after the watermark keeps its socket"
+	);
+	assert!(
+		bystander(),
+		"and nobody else's, or the help desk resetting one password logs the \
+		 whole family out"
+	);
+
+	revoke::publish(Default::default());
+	assert!(old(), "lifting the watermark lifts this too");
+}
+
 #[tokio::test]
 async fn ttl_is_capped() {
 	assert_eq!(TOKEN_MAX_AGE_CAP, 60 * 60 * 24 * 7);

@@ -205,13 +205,21 @@ struct Invite {
 	tier: String,
 }
 
-/// What `join.pending` holds between runs: the root box's address and the
-/// root fingerprint to verify the doc against. Written when the join is
-/// posted, deleted when the doc lands.
+/// What `join.pending` holds between runs: the root box's address, the root
+/// fingerprint to verify the doc against, and the id of the booking we are
+/// waiting on. Written when the join is posted, deleted when the doc lands.
 #[derive(Serialize, Deserialize)]
 struct JoinPending {
 	addr: String,
 	root: String,
+	/// The invite id, which *is* the join id — [`JOIN_STATUS_PATH`] is how a
+	/// resumed poll tells a decline from an admin who hasn't clicked yet.
+	///
+	/// `default` because a `join.pending` written by an older binary has no
+	/// id, and losing the resume would be a worse regression than losing the
+	/// decline signal on one upgrade.
+	#[serde(default)]
+	id: String,
 }
 
 /// The file that marks a join in progress. Its presence at the top of [`run`]
@@ -227,6 +235,10 @@ fn join_pending_file(data_dir: &Path) -> PathBuf { data_dir.join("join.pending")
 /// somebody could otherwise quietly shorten.
 const JOIN_PATH: &str = "/auth/fed/join";
 const DOC_PATH: &str = "/auth/fed/doc";
+/// `GET /auth/fed/joins/{id}` — *"is my booking still on the screen?"*. The
+/// third door, and the only one that makes a decline audible: see
+/// [`poll_for_doc`].
+const JOIN_STATUS_PATH: &str = "/auth/fed/joins/";
 
 /// **The join ceremony, inline.** Mints nothing the pool hasn't already
 /// minted; writes `root.pub` from the invite; POSTs `/fed/join`; polls
@@ -278,6 +290,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	let pending = JoinPending {
 		addr: invite.addr.clone(),
 		root: invite.root.clone(),
+		id: invite.id.clone(),
 	};
 	std::fs::write(
 		join_pending_file(data_dir),
@@ -319,7 +332,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 
 	// Poll for the doc. The admin's click signs epoch+1; the doc appears on
 	// GET /fed/doc the moment after.
-	poll_for_doc(&invite.addr, &root_bytes, pool, data_dir)?;
+	poll_for_doc(&invite.addr, &root_bytes, &invite.id, pool, data_dir)?;
 	Ok(())
 }
 
@@ -332,23 +345,95 @@ fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	.map_err(|e| PoolError::Format(format!("join.pending: {e}")))?;
 	let root_bytes = decode_root(&pending.root)?;
 	println!("│ Polling {} for the placement doc …", pending.addr);
-	poll_for_doc(&pending.addr, &root_bytes, pool, data_dir)?;
+	poll_for_doc(&pending.addr, &root_bytes, &pending.id, pool, data_dir)?;
 	Ok(())
 }
 
-/// Polls `GET /fed/doc` until the doc enrolls this box, then accepts it.
+/// One look at `GET /fed/doc`. `true` once the doc enrolls this box and has
+/// been accepted; `false` for every answer that means *"not yet"*.
 ///
-/// The admin's approval is asynchronous — they might click in seconds or in
-/// hours. This loop waits generously (5 minutes by default) and, if the
-/// approval hasn't landed, tells the human to re-run rather than hanging
-/// forever. A re-run picks up where this left off via `join.pending`.
-fn poll_for_doc(
+/// Its own function because [`poll_for_doc`] asks twice: once per tick, and
+/// once more the moment the booking disappears — approval signs the doc
+/// *before* deleting the join (`auth/src/ends/fed.rs`'s `post_join_approve`),
+/// so that second look is what makes "gone" mean *declined* and nothing else.
+fn accept_doc_if_enrolled(
 	addr: &str,
 	root: &[u8; 32],
 	pool: &Pool,
 	data_dir: &Path,
-) -> PoolResult<()> {
+) -> PoolResult<bool> {
 	let me = pool.node_public();
+	match http_request(addr, "GET", DOC_PATH, None) {
+		Ok((200, body)) => {
+			let signed: SignedDoc = serde_json::from_slice(&body)
+				.map_err(|e| PoolError::Format(format!("the doc from the root box: {e}")))?;
+			let doc = signed.verify(root).map_err(|e| {
+				PoolError::Refused(format!(
+					"The doc from the root box doesn't verify against the pinned \
+					 root key: {e}.\n\
+					 Either the invite's root fingerprint is wrong, or the root box \
+					 is serving a stranger's doc."
+				))
+			})?;
+			let Some((name, entry)) = doc.node_by_key(&me) else {
+				// The doc is real but doesn't enroll us yet — the admin hasn't
+				// clicked approve.
+				return Ok(false);
+			};
+			// Accept the doc — the one door a doc comes in through, whether from
+			// the wire, the CLI, or here.
+			let fed = Fed::open(pool.root(), *root)?;
+			fed.accept(&signed)?;
+			let _ = std::fs::remove_file(join_pending_file(data_dir));
+			println!("│");
+			println!("│ Placement doc: received (epoch {}).", doc.doc_epoch);
+			println!(
+				"│   This box is '{}', tier {}, household '{}'.",
+				name,
+				entry.tier().as_str(),
+				entry.household
+			);
+			println!("│   The family's root key is pinned; the doc is verified.");
+			Ok(true)
+		},
+		// No doc yet, or the box isn't in any doc.
+		Ok((404, _)) => Ok(false),
+		Ok((status, body)) => {
+			let why = String::from_utf8_lossy(&body);
+			Err(PoolError::Refused(format!(
+				"The root box answered HTTP {status} for /fed/doc: {why}"
+			)))
+		},
+		Err(e) => {
+			// Network errors are transient — the root box might be rebooting.
+			// Keep polling rather than aborting on the first failure.
+			debug!("poll /fed/doc: {e}");
+			Ok(false)
+		},
+	}
+}
+
+/// Polls until the doc enrolls this box — or until the admin's *no* arrives.
+///
+/// The admin's approval is asynchronous: they might click in seconds or in
+/// hours, so this waits generously (5 minutes by default) and then tells the
+/// human to re-run rather than hanging forever. A re-run picks up where this
+/// left off via `join.pending`.
+///
+/// **"No" and "not yet" are different events.** `/fed/doc` cannot tell them
+/// apart — a decline and an unclicked approval are the same 404 — so the loop
+/// also watches its own booking at [`JOIN_STATUS_PATH`]. Booked: keep
+/// waiting. Gone: look at the doc once more (approval signs before it
+/// deletes, so that ordering is what makes this race-free) and, if we are
+/// still not in it, say *declined* by name and stop. Otherwise a family that
+/// was told no waits out a timeout and then blames their wifi.
+fn poll_for_doc(
+	addr: &str,
+	root: &[u8; 32],
+	join_id: &str,
+	pool: &Pool,
+	data_dir: &Path,
+) -> PoolResult<()> {
 	let timeout = Duration::from_secs(
 		std::env::var("TALEBOX_JOIN_TIMEOUT_SECS")
 			.ok()
@@ -356,6 +441,7 @@ fn poll_for_doc(
 			.unwrap_or(300),
 	);
 	let started = std::time::Instant::now();
+	let status_path = format!("{JOIN_STATUS_PATH}{join_id}");
 
 	loop {
 		if started.elapsed() >= timeout {
@@ -371,56 +457,36 @@ fn poll_for_doc(
 			));
 		}
 
-		match http_request(addr, "GET", DOC_PATH, None) {
-			Ok((200, body)) => {
-				let signed: SignedDoc = serde_json::from_slice(&body)
-					.map_err(|e| PoolError::Format(format!("the doc from the root box: {e}")))?;
-				let doc = signed.verify(root).map_err(|e| {
-					PoolError::Refused(format!(
-						"The doc from the root box doesn't verify against the pinned \
-						 root key: {e}.\n\
-						 Either the invite's root fingerprint is wrong, or the root box \
-						 is serving a stranger's doc."
-					))
-				})?;
-				match doc.node_by_key(&me) {
-					Some((name, entry)) => {
-						// This box is enrolled. Accept the doc — the one door a doc
-						// comes in through, whether from the wire, the CLI, or here.
-						let fed = Fed::open(pool.root(), *root)?;
-						fed.accept(&signed)?;
-						let _ = std::fs::remove_file(join_pending_file(data_dir));
-						println!("│");
-						println!("│ Placement doc: received (epoch {}).", doc.doc_epoch);
-						println!(
-							"│   This box is '{}', tier {}, household '{}'.",
-							name,
-							entry.tier().as_str(),
-							entry.household
-						);
-						println!("│   The family's root key is pinned; the doc is verified.");
+		if accept_doc_if_enrolled(addr, root, pool, data_dir)? {
+			return Ok(());
+		}
+
+		// The doc doesn't enrol us. Is that "not yet", or "no"? Only our own
+		// booking knows. An id we never recorded (a `join.pending` from an older
+		// binary) skips the question rather than guessing an answer.
+		if !join_id.is_empty() {
+			match http_request(addr, "GET", &status_path, None) {
+				// Still on the approver's screen.
+				Ok((200, _)) => {},
+				Ok((404, _)) => {
+					if accept_doc_if_enrolled(addr, root, pool, data_dir)? {
 						return Ok(());
-					},
-					None => {
-						// The doc is real but doesn't enroll us yet — the admin
-						// hasn't clicked approve. Keep polling.
-					},
-				}
-			},
-			Ok((404, _)) => {
-				// No doc yet, or the box isn't in any doc. Keep polling.
-			},
-			Ok((status, body)) => {
-				let why = String::from_utf8_lossy(&body);
-				return Err(PoolError::Refused(format!(
-					"The root box answered HTTP {status} for /fed/doc: {why}"
-				)));
-			},
-			Err(e) => {
-				// Network errors are transient — the root box might be rebooting.
-				// Keep polling rather than aborting on the first failure.
-				debug!("poll /fed/doc: {e}");
-			},
+					}
+					println!("│");
+					println!("│ The admin on the root box declined this join.");
+					println!("│   The booking is no longer waiting, and no placement doc");
+					println!("│   enrols this box. Nothing to wait for.");
+					println!("│ Ask them for a fresh invite link and re-run.");
+					let _ = std::fs::remove_file(join_pending_file(data_dir));
+					return Err(PoolError::Refused(format!(
+						"Join {join_id} was declined — ask for a fresh invite link."
+					)));
+				},
+				// Anything else is the root box being unreachable or unhappy, not
+				// a human saying no. Keep polling; the timeout is the backstop.
+				Ok((status, _)) => debug!("poll {status_path}: HTTP {status}"),
+				Err(e) => debug!("poll {status_path}: {e}"),
+			}
 		}
 
 		print!(".");

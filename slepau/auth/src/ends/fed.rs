@@ -8,6 +8,7 @@
 //! DELETE /fed/invites/{id}         revoke one          (admin)
 //! POST   /fed/join                 PUBLIC: a box redeems its secret
 //! GET    /fed/doc                  PUBLIC: the signed doc — a joiner's first
+//! GET    /fed/joins/{id}           PUBLIC: is my booking still there
 //! GET    /fed/joins                boxes waiting on a human   (admin)
 //! POST   /fed/joins/{id}/approve   the click *is* the signature (admin)
 //! DELETE /fed/joins/{id}           decline                     (admin)
@@ -84,6 +85,7 @@ pub fn public_routes() -> Router {
 	Router::new()
 		.route("/fed/join", post(post_join))
 		.route("/fed/doc", get(get_signed_doc))
+		.route("/fed/joins/{id}", get(get_join_status))
 }
 
 /// The doc in force. Never an error: a box with no federation answers with
@@ -195,6 +197,46 @@ pub async fn get_signed_doc(
 			.status(StatusCode::NOT_FOUND),
 		),
 	}
+}
+
+/// **Public.** *"Is my booking still on the admin's screen?"*
+///
+/// The joiner's own id, and a yes/no. It exists because a decline and an
+/// admin who has not clicked yet are otherwise the same event: both are a
+/// 404 on `/fed/doc`, and a box that cannot tell them apart polls out its
+/// timeout and blames the network.
+///
+/// Public for the same reason `/fed/join` is — the asker has no account.
+/// Existence only: the record names a key, a tier and a household, and none
+/// of that is owed to whoever guesses a quint. 404 is *"not booked"*, which
+/// [`crate::fed::Ceremony`]'s side of the ceremony makes unambiguous by
+/// signing the doc **before** deleting the join — so a joiner that sees this
+/// 404 can ask `/fed/doc` once more and know which of the two happened.
+pub async fn get_join_status(
+	Path(id): Path<InviteId>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+) -> Result<Json<JoinStatus>, Refused> {
+	if db.read().unwrap().join_pending(id) {
+		Ok(Json(JoinStatus { pending: true }))
+	} else {
+		Err(
+			Refused::new(
+				"find that join",
+				String::from(
+					"No join is booked under that id. Either it was signed into the \
+					 placement doc, or a human declined it — ask GET /fed/doc which.",
+				),
+			)
+			.status(StatusCode::NOT_FOUND),
+		)
+	}
+}
+
+/// The whole of [`get_join_status`]'s 200. A struct rather than a bare bool
+/// so the joiner reads a named field instead of a literal.
+#[derive(Serialize)]
+pub struct JoinStatus {
+	pub pending: bool,
 }
 
 pub async fn get_joins(

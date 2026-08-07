@@ -117,6 +117,10 @@ nu -c 'source scripts/source.nu; dev service chunk'  # test bench / dev * also w
 nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/testing.md)
 ```
 
+`test e2e` and `test fed` are the expensive lanes — many minutes, several
+real boxes, real nginx. Reach for them only when the change is about
+federation or cross-box routing; see [Validation](#validation).
+
 The Talebox app has its own loop (see `app/readme.md`):
 
 ```nu
@@ -195,3 +199,27 @@ Before considering a change done:
 3. Run relevant tests if the touched crate has them (`cargo test -p <crate>`).
 4. For web changes, `yarn build` in `web/` succeeds.
 5. For routing changes, `nginx check` passes (`nginx -t` on every flavor).
+
+### Cost-ordered, and stop at the cheapest thing that can fail
+
+Start as narrow as the change and widen only when something below it could
+plausibly break. Most edits never need anything past the second row.
+
+| | cost | what it is |
+|---|---|---|
+| `cargo test -p <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
+| `cargo test -p talebox --test <one>` | ~1 min | one integration binary — it spawns real processes |
+| `cargo test --workspace` | ~6 min | everything above, serialized by cargo |
+| **`test fed` / `test e2e`** | **many minutes** | full multi-box lanes: two boxes, two rendered nginx, real pools |
+
+**Do not run the fed lanes (`test fed`, `test fed --m1`, `fed up`, `test
+walk`, `test e2e`) unless the change is actually about federation, the wire,
+placement docs, or cross-box routing.** They boot several real boxes with
+their own nginx and pools, take many minutes, hold ports, and leave state in
+`.tmp/`. They are the last gate before a release, not a feedback loop.
+
+For changes *inside* one slepau, `cargo test -p <crate>` plus the one
+`talebox` integration binary that covers the behaviour is the honest gate.
+If you believe a fed lane is needed, say why first — and prefer
+`test fed --m1`, which stops after M1's acceptance and skips the five
+walkthroughs.

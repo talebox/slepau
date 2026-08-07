@@ -57,6 +57,15 @@ a doc on both sides, so the joiner cannot use the wire to get the thing the \
 wire requires."""
 
 [[path]]
+dialed = "/auth/fed/joins/babab-dabab"
+mounted = "/fed/joins/babab-dabab"
+answers = "auth"
+caller = "slepau/talebox/src/first_boot.rs"
+why = """a joining box asks whether its own booking is still on the approver's \
+screen. Without it a decline and an admin who hasn't clicked yet are the same \
+404 on /fed/doc, and the box waits out its timeout on a 'no'."""
+
+[[path]]
 dialed = "/pool/blob/babab"
 mounted = "/pool/blob/babab"
 answers = "node"

@@ -78,6 +78,10 @@ pub fn router(
 	Router::new()
 		.route("/search/{term}", get(ends::search_get))
 		.route("/search", post(ends::search_post))
+		// "Download my data": promise 9's self-service half. Here rather than
+		// behind an admin gate on purpose — the exit hatch is a personal right,
+		// and the read scope it exports is the one this service already owns.
+		.route("/export", get(ends::export))
 		// ONLY if NOT public ^
 		.route_layer(from_fn(auth::validate::flow::auth_required))
 		// `/chunks` carries its own copy of that gate rather than joining the

@@ -35,6 +35,7 @@ pub async fn websocket_handler(
 ) -> Response {
 	info!("Opening Websocket with {} on {}.", &user.user, address);
 	ws.on_upgrade(move |socket| {
+		let opts = socket_opts(&user);
 		let dispatch_user = user.user.clone();
 		handle_socket(
 			socket,
@@ -42,7 +43,7 @@ pub async fn websocket_handler(
 			address,
 			tx_resource,
 			rx_shutdown,
-			socket_opts(),
+			opts,
 			move |m, _ctx| dispatch(m, &db, &dispatch_user),
 		)
 	})

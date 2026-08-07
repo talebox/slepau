@@ -187,9 +187,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 /// The socket options media's `/stream` runs with — plain text, and this
 /// service's own durability.
-pub fn socket_opts() -> SocketOpts {
+pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
 	SocketOpts {
 		conf: Some(conf()),
+		valid: Some(auth::revoke::still_valid(user)),
 		..Default::default()
 	}
 }

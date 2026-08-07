@@ -70,7 +70,13 @@ fn registry() -> Vec<Dialed> {
 /// the door test has something to route; the caller only ever writes the
 /// prefix, so that is what is searched for.
 fn dialable_prefix(path: &str) -> &str {
-	for prefix in ["/x/", "/pool/blob/", "/pool/holds/"] {
+	for prefix in [
+		"/x/",
+		"/pool/blob/",
+		"/pool/holds/",
+		"/auth/fed/joins/",
+		"/fed/joins/",
+	] {
 		if path.starts_with(prefix) && path.len() > prefix.len() {
 			return prefix;
 		}

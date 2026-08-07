@@ -26,6 +26,8 @@ use lazy_static::lazy_static;
 use log::error;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+use crate::UserClaims;
+
 lazy_static! {
 	/// Where the watermarks live.
 	///
@@ -114,6 +116,19 @@ pub fn accepts(user: &str, iat: &str) -> bool {
 		// trusted. Every token we mint carries an `iat`.
 		Err(_) => false,
 	}
+}
+
+/// The same question a live websocket has to keep asking about itself.
+///
+/// A socket authenticates once, at upgrade; [`accepts`] is what
+/// [`authenticate`](crate::validate::authenticate) asks per request, and
+/// this hands the identical check to [`common::socket::SocketOpts::valid`]
+/// so a connection that outlives its credential closes instead of streaming
+/// on. Cheap by construction: [`revoked_at`] stats the file at most once a
+/// second, and the ping tick is every twenty.
+pub fn still_valid(claims: &UserClaims) -> Box<dyn Fn() -> bool + Send + Sync> {
+	let (user, iat) = (claims.user.clone(), claims.iat.clone());
+	Box::new(move || accepts(&user, &iat))
 }
 
 /// Writes the table out, tmp-then-rename like `common::init::save_db`, and

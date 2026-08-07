@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use common::{proquint::Proquint, utils::DbError};
+use common::{
+	proquint::Proquint,
+	utils::{get_secs, DbError},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -118,18 +121,29 @@ impl DBAuth {
 		let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
 
 		// Modify user
+		let mut revoked = false;
 		{
 			let mut site = site.write().unwrap();
-			let user = site.users.get_mut(user).ok_or(DbError::NotFound)?;
+			let target = site.users.get_mut(user).ok_or(DbError::NotFound)?;
 			if let Some(active) = v.active {
-				user.active = active;
+				target.active = active;
 			}
 			if let Some(claims) = v.claims {
-				user.claims = parse_claims(claims)?;
+				target.claims = parse_claims(claims)?;
 			}
 			if let Some(pass) = v.pass {
-				user.reset_pass(None, &pass)?;
+				target.reset_pass(None, &pass)?;
+				// The help desk's password reset is a revocation: the sessions
+				// the old password opened stop, here and on the wire.
+				target.revoke(get_secs());
+				revoked = true;
 			}
+		}
+		// Outside every guard above: `revocations()` reads each site, and the
+		// admin whose lock got us here is one of the readers.
+		drop(admin);
+		if revoked {
+			self.revoked(user);
 		}
 
 		Ok(())

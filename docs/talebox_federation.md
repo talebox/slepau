@@ -1,0 +1,534 @@
+# Talebox federation — implementation plan
+
+Chapter 3 of [the federation plan](talebox_plan.md), scoped for building:
+**the federation**. The itch is retired ([chapter 1](talebox_mvp.md)),
+one node is worth trusting ([chapter 2](talebox_family.md)); this
+chapter makes *two or more* nodes one system — a signed doc that
+decides, a wire that carries, a pool that spreads and heals, and
+ownership that moves only by ceremony. It implements roadmap items
+7–12, in that order, because that is their dependency order.
+
+Everything below widens a mechanism chapter 2 already built; nothing
+redesigns one. The deferred hooks were kept deliberately — this
+document names each hook by file and turns it into work.
+
+Definition of done is a walkthrough, not a feature list — see
+[Acceptance](#acceptance-the-camping-trip).
+
+## Scope
+
+| In | Out (deferred to / refused) |
+|---|---|
+| Placement doc: TOML, root-signed, epoch-fenced; `common::federation` (`load`, `verify`, `owner_of`, `holders_of`) | consensus, automatic authority movement (refused forever) |
+| The wire: one authenticated connection per peer pair; `Doc` / `Beacon` / `Head` / `Ping` | a broker, blob proxying (refused) |
+| `fed/*` vreji records + `talebox status`; the safety screen's K-health / replica currency / build skew columns go live | — |
+| Pool multi-node: rendezvous placement, remote holders, scrub/heal with hysteresis, rate-limited onboarding drains | `parity:k+m` (triggered deferral: ≥3 households *and* the disk bill hurts) |
+| Node invites + join ceremony + key tiers (blind holder / member / root) | per-household sealing keys, guest pools / mutual blind holding (triggered deferral: a real trust boundary) |
+| The release wave goes federation-wide: readers-first, owner-last, beacon-gated | — |
+| Prefix ownership live: `home` claim, doc-driven routing at the front door, 307 blob redirects, `/x/{id}` universal links, `Fenced` middleware | cross-node transactions (refused) |
+| Checkout/return ceremony (`--dead` flip), ex-owner demotion replay, shared-stage mode (the Pi) | automatic failover (a third-node lease, only if ever truly needed) |
+| lasna device leg TLS keyed by doc-delivered node keys (the `TODO(ch3)` in `device.rs`) | WebPKI on the wire (the doc is the CA; WebPKI stays a guest-door concern) |
+| Onboardings float: tavla / progra / lanli / dacru in whatever order they're wanted | their own repos' work — only the seams here are scope |
+
+Three scope honesty lines, said here rather than discovered later:
+
+- **Two households survive the fire, not the failure after it.**
+  `copies:2` × `spread = "households"` puts one copy in each house; a
+  fire leaves one copy and no second household to heal into. The
+  safety screen stays amber until a third household or `copies:3` —
+  this chapter makes the amber *accurate*, it does not make it green.
+- **The wire is a control plane, ~2 KB messages.** Blobs never ride
+  it — they are pulled over HTTP against the holder, 307 semantics,
+  because TBs don't ride middlemen. If a message wants to grow past a
+  doc, a head, a beacon or a ping, it is in the wrong plane.
+- **Ownership flips are ceremonies, never reactions.** Nothing in this
+  chapter moves a pen automatically. Scrub moves bytes; humans move
+  pens; the CLI refuses a flip it cannot fence (deliver the new doc to
+  the old owner) unless a human attests death (`--dead`).
+
+## What exists today (what we build on)
+
+Chapter 2 landed in full (commit `5cfa001` and after), and left every
+chapter-3 seam named in the code:
+
+- `pool/src/head.rs` — node-signed heads (`NodeKey`, minted at pool
+  init — deliberately *not* the root key, so the join ceremony adds
+  keys to a doc instead of redesigning signatures), per-dataset `seq`
+  high-water, and the epoch byte already in `Head` and `HighWater`
+  (always 0, non-zero refused with `FromTheFuture` — a pinned test).
+  `Heads::new(root, node)` verifies against one key today; the doc's
+  enrolled set replaces that argument without moving anything else.
+- `pool/src/lib.rs` — `ensure_durable(addr, policy, nodes)` already
+  takes a node list; `Node { key, household }`, `Spread::Households`,
+  `Durability`/`Shortfall` as reported state. `rank()` is the named
+  rendezvous seam ("`score = blake3(address ‖ node.key)`, descending —
+  and no caller notices"); `place()` is the named remote-holder seam.
+  `Budget` already rate-limits (a Pi's first seal doesn't look like a
+  hang) — onboarding drains reuse it.
+- `pool/src/release.rs` — the release channel, self-update, crash-loop
+  rollback, and `Gate { beacon, readers }`: "chapter 3's beacon seam,
+  deliberately inert."
+- `slepau/vreji/src/safety.rs` — the safety screen with its
+  federation columns *named, not forgotten* (`Deferred`: K-health,
+  replica currency, build skew — pinned by a test that says so).
+- `slepau/talebox/src/first_boot.rs` — the create ceremony (root key,
+  pool, escrow, epoch-1 shape); the join flow is documented as "not
+  built here". `src/web.rs` + `build.rs` — the front door routes
+  itself from `config/routes.toml` (one table, two consumers); the doc
+  adds a *runtime* layer for foreign prefixes on top of the build-time
+  local table.
+- `slepau/chunk/src/socket.rs` — durable-ack carries `seq`; the
+  comment names the upgrade: "'sealed locally' → 'K replicas hold it'
+  without the journal logic or the protocol fields moving."
+- `slepau/auth` — tokens are `public::verify` with `K_PUBLIC` alone,
+  `aud = "talebox"`, host binding gone: the first cross-node 307
+  already works token-wise. `User.claims` is an open `BTreeMap` — the
+  `home` field is a claim, same pattern as `caps`. Revocation
+  watermark (`revoked_at`) is honoured by every service.
+- `slepau/lasna` — hardened per `TO_FIX.md` (items 1–6 fixed);
+  `device.rs` carries the one deliberate deferral:
+  `TODO(ch3): wrap this leg in TLS (rustls) keyed by doc-delivered
+  node keys.` `tokio-rustls` + `webpki-roots` are already workspace
+  deps (the client core uses them).
+- `common/src/socket.rs` — `ResourceMessage` with `users` scoping and
+  `close_for_users` (the flip's session-drop mechanism, already
+  tested); `common/src/node.rs` — `Slepau::bind/run`, the one wiring
+  both the dev binaries and the talebox bin share.
+- `client/` — journal (op-ids, base-version, awaiting-durable tail,
+  idempotent re-drain), conn, cache: the crate the ex-owner demotion
+  and the shared stage consume verbatim — written once in chapter 1
+  for exactly this reason.
+- `pool/src/exit.rs` — `export`/`import` *is* sneakernet seeding;
+  nothing new is needed to seed a multi-TB archive at the cousin's.
+
+## The chapter-3 slice
+
+```
+	 household north                      household south
+	┌─ tuvok (talebox bin) ─────┐        ┌─ kilim ────────────────┐
+	│ auth ▪ chunk ▪ media ▪ …  │  wire  │ auth-verify ▪ replicas │
+	│ pool ── heads ── doc ─────┼════════┼── doc ── heads ── pool │
+	│   epoch 48, signed root   │ 4 msgs │   epoch 48, verified   │
+	└───────────┬───────────────┘        └───────────┬────────────┘
+	            │ front door: own prefixes local,    │
+	            │ foreign prefixes → owner (307/proxy)│
+	         clients                              clients
+	              blobs: HTTP pull, member holders only
+```
+
+One file decides (the doc), one key proves (root signs it, node keys
+sign heads), one wire carries (four messages), one pool keeps (now
+spread by math). Every box runs the same role-less binary; the doc is
+its entire role config.
+
+## Workstreams
+
+A first (everything reads the doc). B rides A; C rides B; D rides A+B;
+E rides C+D. F floats throughout.
+
+### A. The doc — `common::federation` (item 7)
+
+The placement doc from the plan, verbatim (`epoch`, `[nodes.*]` with
+`addrs`/`node_pk`/`household`/`caps`/`weight`/`pin`, `[datasets.*]`
+exceptions, `[policy.default]`). Useful even single-node: first boot
+already signs "epoch 1, a federation of one" in spirit — now it does
+so in fact.
+
+1. **Format + signature.** TOML body, signed by the root key over a
+   domain-separated byte payload (`talebox-doc-v1` — the
+   `Head::signing_payload` pattern, reused not re-invented; serde
+   field order is not a wire format). The signed doc is a pool-style
+   JSON envelope `{doc, sig}`, stored beside the pool
+   (`<pool>/fed/doc.json`), `.part`-then-rename like everything else.
+2. **Epoch fencing.** The doc's `epoch` is a `u64` counter; each node
+   persists its highest-seen epoch (`<pool>/fed/epoch.json`, beside the
+   high-waters it already writes) and refuses lower docs — without
+   that byte the control plane has a replay attack. Distinct from and
+   unrelated to `Head.epoch: u8`, which stays the *key* epoch reserve
+   (always 0 until per-household keys) — the two are named apart in
+   code and doc so nobody ever conflates them.
+3. **The API**: `load()`, `verify(root_pk)`, `owner_of(dataset)`
+   (the default rule — *nodes own what they mint*, first quint of an
+   ID ∈ doc → route; `[datasets.*]` records only exceptions),
+   `holders_of(addr)` (rendezvous over the doc's nodes — the one
+   implementation, which `pool::rank` calls), `members()` /
+   `blind_holders()` (key tiers by `caps`). Dispatch stays sync;
+   `common/src/socket.rs` is untouched.
+4. **Dataset grammar widens.** Pool dataset names become
+   `prefix/service`; `Heads::check_name` currently allows
+   `[a-z0-9_]{1,32}` — it grows exactly one `/` (stored as a nested
+   directory), refused elsewhere. Node names are valid proquints, so
+   a full ID stays a closed grammar. Bare chapter-2 names (`chunk`,
+   `auth`) keep reading — migration is additive, `auth` stays the one
+   global unprefixed dataset.
+5. **CLI + screen**: `talebox doc show|sign|push` (sign = epoch+1,
+   root key required); the ceremony pages in auth's admin land with
+   their mechanism (workstream C's join, D's flip). First boot's
+   create path now writes the epoch-1 doc it already prints.
+
+Tests: sign/verify round-trip, lower-epoch refusal, `owner_of` default
+rule + exception, unknown-prefix = not-federated (local), tampered doc
+refused, the epoch file survives a crash between write and use.
+
+### B. The wire — four messages, one connection (item 8)
+
+One persistent authenticated connection per peer pair, carrying
+`Doc` / `Beacon` / `Head` / `Ping` — replacing what would otherwise be
+four protocols. Observability ships *with the first replica, not
+last*: operating a replica blind is how families lose data silently.
+
+1. **Transport**: a websocket on the node's own front door
+   (`/fed/stream` in `config/routes.toml`, so both nginx lanes and the
+   binary's door route it identically). Server side is axum's ws
+   (already everywhere); dial-out side reuses `client/`'s
+   `tokio-tungstenite` + rustls stack. Handshake is node-key mutual
+   proof: each side signs a random challenge with its `NodeKey`, the
+   other side checks the pubkey against the doc. No WebPKI — the doc
+   is the CA; a lower-epoch peer is answered with the newer doc
+   (fencing by delivery). The wire lives in the `talebox` bin as a
+   node-level task (a solo dev service has no peers); `common` carries
+   the message types and a `WireHandle` services consume, mirroring
+   `ResourceSender`.
+2. **`Doc`** — pushed on signing; receiver verifies, persists, fences.
+   An owner that reads a doc where it no longer owns a dataset stops
+   accepting writes immediately (workstream D's middleware).
+3. **`Beacon`** — epoch + build + liveness + scrub stats, periodic
+   (ride the existing 20s ping cadence). Feeds peer-down detection,
+   the safety screen, and the release gate (`pool::release::Gate`
+   comes alive: `readers` counted from beacons).
+4. **`Head`** — dataset head updates; receiver runs
+   `Heads::accept` against the doc's enrolled keys (the `node`
+   argument generalizes from one key to the set — the seam named in
+   `head.rs`). High-water still refuses rollback; recovery takes the
+   highest verified `seq` across reachable holders.
+5. **`Ping`** — cross-node `ResourceMessage` fanout, loss-tolerant
+   (clients re-request views) and **terminal**: applied to the local
+   `ResourceSender`, never re-forwarded (hop count 1), so fanout
+   cannot loop. Ownership flips reuse `close_for_users` verbatim to
+   drop client sockets so apps reconnect to the new owner.
+6. **Observability**: every sync, epoch observation, fence, remote
+   scrub result is a vreji record under `fed/*` keys
+   (`RecordValues::parse` already skips foreign schemas), union-merged
+   across nodes like any series. `talebox status` reads the merged
+   view; `safety.rs` retires its `Deferred` struct — K-health, replica
+   currency and build skew become real columns (and the
+   named-not-forgotten test flips into the columns' own tests).
+7. **lasna's deferred TLS** lands here, not separately: the device leg
+   wraps in rustls keyed by doc-delivered node keys (the `TODO(ch3)`),
+   and `LASNA_SECRET` demotes from the only auth to belt-and-braces.
+   WireGuard retires as the documented confidentiality stopgap.
+
+Tests: handshake refuses an unenrolled key; a stale peer is fenced by
+doc delivery; a ping never travels two hops (pinned, not assumed);
+`Head` over the wire hits the same high-water refusals as local; a
+dropped wire reconnects with backoff and re-syncs heads by high-water
+comparison, not by replay.
+
+### C. Pool multi-node — spread, heal, join, wave (item 9)
+
+The pool's contract does not move: `ensure_durable(addr, policy,
+nodes)` keeps its signature; this workstream replaces two private
+bodies and adds the loop.
+
+1. **Rendezvous placement**: `rank()` becomes weighted rendezvous
+   hashing over the doc's node list (weights + `spread` from the doc)
+   — every node independently computes the same top-K holders per
+   blob; no coordinator; doc changes move ~1/N of blobs. `mobile`
+   nodes are excluded: **pins hold, never count** — otherwise the pool
+   believes blobs are safe and then the Pi drives away.
+2. **Remote holders**: `place()` on a foreign node becomes a claim
+   over the wire + an HTTP blob pull *by the holder* (holder fetches
+   from a node that has it — blobs never ride the wire). Blob GET is a
+   new pool endpoint on the front door, node-key authenticated;
+   everything self-verifies by address on arrival, so a keyless
+   (blind) holder verifies every byte it stores.
+3. **Scrub and heal**: the chapter-2 scrub loop grows the heal half —
+   enumerate, verify, copy until policy is met — with hysteresis
+   ("missing for X before repairing", so a reboot doesn't
+   re-replicate TBs) and rate-limited drains onto new nodes
+   (`Budget`, reused). Lazy repair is never the mechanism. GC's
+   freshness gate now has teeth: sweep runs only while *every* owner's
+   head is younger than the grace window — a partition pauses sweeps,
+   never marking; GC starvation during a long partition is the
+   accepted cost. Pins are reachability closures
+   (`pin = [{ dataset, closure }]`): heads plus everything reachable,
+   optionally across service references — always extra copies, never
+   trusted for K.
+4. **Join ceremony + invites + key tiers.** The `[j]oin` branch of
+   first boot, finally: invite = root-key fingerprint + one live
+   address + single-use enrollment secret + tier, pasteable or QR
+   (the chapter-2 invite plumbing generalizes from users to nodes).
+   The joining node mints its `NodeKey` locally; a human holding root
+   approves in auth's admin — the click *is* the doc signature
+   (epoch+1). Tiers are key possession: **blind holder** (doc + root
+   pubkey — holds and verifies ciphertext, serves nothing plaintext),
+   **member** (+ family key — materializes, serves reads, standby),
+   **root** (+ `K_SECRET` — mints, signs; the key never travels).
+   Keys beyond the doc arrive over the enrolled channel per tier.
+   The invite ceremony says the custody line out loud: if you
+   wouldn't hand them the family albums, invite their node as a blind
+   holder. Escrow object #0 spreads with the pool automatically the
+   day the second node joins — the ceremony doesn't change.
+5. **Durable-ack earns its meaning.** The durable sequence upgrades
+   from "sealed locally" to "K replicas hold it": the `sealed`
+   resource broadcast waits on `ensure_durable` reporting no
+   shortfall (single-node behaviour unchanged — `[self]`, shortfall
+   reported, seal still bumps). Journal logic and protocol fields
+   don't move — the chunk `socket.rs` comment, cashed in.
+6. **The release wave**: `Gate` gates on beacons — readers-first,
+   owner-last, self-scheduled, grace-limited so a dead peer can't pin
+   the fleet. A node that owns nothing updates on sight of the head;
+   an owner waits until every holder of its datasets beacons the new
+   build. Format versions already ride heads (chapter 2), so old code
+   refusing future snapshots is a `FromTheFuture`, not a mystery.
+   Build skew is a safety-screen column, accepted at this scale.
+
+Tests: rendezvous stability (doc ±1 node moves ~1/N addresses, pinned
+with a fixture); spread honoured across households; a mobile node
+never counts toward K; heal waits out hysteresis; the freshness gate
+blocks sweep during a simulated partition; join end-to-end against a
+throwaway second node; the wave orders reader-before-owner.
+
+### D. Prefix ownership live — the ID is the route (item 10)
+
+1. **`home` claim** in auth (`User.claims`, the `caps` pattern —
+   respecting `style.md`'s debug/release serde notes): the node whose
+   prefix a user's fresh IDs carry and where their journals replay by
+   default. Clients still mint offline — home is the serializer that
+   validates at replay, not the birthplace of the ID.
+2. **Doc-driven routing at the front door.** `web.rs` keeps its
+   build-time table for local services and gains a runtime doc layer:
+   an ID whose first quint names a foreign node routes to that owner
+   — page requests proxy or 307 per the doc's `addrs`. One routing
+   rule, total; the nginx lanes stay dumb TLS fronts proxying to
+   `TALEBOX_WEB_SOCKET`, so nothing is rendered twice.
+3. **307 blob redirects, member-only.** Media blobs redirect to a
+   *member* holder, never proxy — TBs must not flow through a
+   middleman, and serving means unsealing: the client-facing 307 set
+   is the member-tier subset of a blob's holders (durability placement
+   counts every holder; serving placement counts keys). This is where
+   chapter 2's "member-only serving, decided now" is finally
+   exercised — and it already works token-wise because host binding
+   died in the token switch.
+4. **Universal links**: `/x/{prefix-id}` resolves at any node — 307 to
+   the owner or served from a local replica. One scheme for every
+   resource in every slepau; one shared resolver component in
+   `web/common` renders foreign ids inline (media in chunks, chunks in
+   tavla). Joins `config/routes.toml` under `front`, so every door
+   answers it identically.
+5. **`Fenced` middleware in `common`**: `owner_of(dataset) != me` →
+   serve reads, refuse writes — `Err(Fenced)` on socket messages
+   carrying `value`, the same guard as an axum layer. Wired to doc
+   receipt: fencing is what makes flips safe, so it lands with the
+   first flip, not after it.
+
+Tests: the front door's decision-table tests grow the doc layer
+(foreign prefix → 307/proxy, unknown prefix → local); a fenced node
+refuses a socket write and an HTTP write with the same error; `/x/`
+resolves locally, remotely, and for a replica-held read while the
+owner is down; a 307 never lands on a blind holder (pinned).
+
+### E. Stages beyond clients — moving pens, returning owners (item 11)
+
+All three consumers of the client crate that aren't the app, in
+ascending order of ceremony:
+
+1. **Ex-owner demotion replay.** A fenced node that returns after
+   failover diffs its divergent tail against canon and replays it
+   through the journal: fast-forward or conflict copies, never silent
+   loss. The "loss window" becomes a conflict-copy window — this is
+   walkthrough 4, and it is the reason the journal was written once in
+   Rust in chapter 1.
+2. **Checkout/return ceremony**: `talebox checkout <dataset> --to
+   <node>` — the prevent posture, elected knowingly for long
+   relocations. The CLI refuses a flip it cannot fence (deliver the
+   new doc to the old owner over the wire); the one override is
+   `--dead`, a human attesting death — flipping away from a corpse
+   can't split a brain that isn't there, and if the corpse was merely
+   sleeping, item 1 is the net. `close_for_users` drops the moved
+   dataset's client sessions so apps reconnect to the new owner.
+   Screens: the flip page in auth's admin, disabled unless deliverable
+   or attested.
+3. **Shared-stage mode** — the Pi at the campsite: accept writes for
+   an unreachable owner, journal them durably (op-id + base-version),
+   serve the optimistic local view with pending entries badged, replay
+   FIFO on reconnect with per-resource coalescing. A stage never
+   publishes heads, never merges, never claims ownership — authority
+   is what splits brains, and the stage carries none. Phones' existing
+   tokens verify against it offline (`K_PUBLIC` is everywhere).
+
+Tests: demotion replay produces fast-forwards and conflict copies,
+never a lost write (property test over divergent tails); a checkout
+during a partition is refused without `--dead`; the stage's journal
+drains as `duplicate` on re-drain; a stage refuses to publish a head
+(pinned, because it is the load-bearing refusal).
+
+### F. Onboardings — these float (item 12)
+
+Named so their seams stay honest, not scheduled here: **tavla**
+(needs nothing federated; its datasets become `prefix/tavla` like
+everyone's; `execute` stays claims-gated), **progra** (nearly a pure
+pool client — objects are blobs, refs are heads), **lanli** (after
+workstream B: it is the wire's first fanout customer, consuming the
+same terminal pings apps do — if the ping's shape can't carry it, fix
+the ping, never add a broker), **dacru** (a client forever — consumes
+the journal crate + lasna; pins are read caches, never in the doc).
+
+Chapter-2 loose ends ride along where they belong: APK signing keys
+(the lane refuses rather than ships unsigned — unblocked by minting
+keys, an errand not a design), the public-media flip for embedded
+images (chunk telling media what a public page references), and the
+"blip and toast" self-update test (workstream C's throwaway second
+node makes it automatable).
+
+## Milestones
+
+Each lands independently and leaves the stack shippable.
+
+**M0 — the doc.** Workstream A. *Accept:* first boot writes a signed
+epoch-1 doc; `talebox doc show` prints it; a lower-epoch doc is
+refused with a clear error; `owner_of` answers the default rule and
+the exception; single-node behaviour is otherwise byte-for-byte
+chapter 2's.
+
+**M1 — the wire, observed.** Workstream B. *Accept:* two dev nodes
+hold one connection; a doc signed on one fences the other ~instantly;
+heads propagate and refuse rollback; a ping re-requests a view across
+nodes and never loops; `talebox status` answers "is my replica
+current?" from merged `fed/*` records; the safety screen shows real
+K-health/currency/skew; lasna's device leg speaks TLS keyed by doc
+node keys.
+
+**M2 — the pool spreads and heals.** Workstream C. *Accept:* a blob
+sealed at north appears at south per policy without a human; pulling
+a disk → heal restores K after hysteresis, rate-limited; a join
+ceremony takes a blank box to blind holder with one root click; the
+durable-ack tail clears only at K; a release head moves the reader
+node first and the owner last; the safety screen goes green on
+`copies:2 × households` for the first time.
+
+**M3 — the ID is the route.** Workstream D. *Accept:* a note created
+at north opens from a client pointed at south (proxy/307); a media
+blob 307s to a member holder and never to a blind one; `/x/{id}`
+resolves at any node; a fenced node refuses writes with `Fenced` and
+serves reads; users mint under their `home` prefix.
+
+**M4 — pens move like they mean it.** Workstream E. *Accept:*
+checkout/return round-trips with clients dropped and reconnected; a
+flip during a partition is refused without `--dead`; a dead owner's
+replacement serves within doc-propagation time; the returning corpse
+fences, demotes, and replays its tail as conflict copies — walkthrough
+4 verbatim; the Pi runs the camping trip.
+
+**M5 — the walkthroughs, as tests.** The plan's failure walkthroughs
+1–4 and the camping trip encoded in `test e2e`'s two-node lane, so
+the acid tests stop being prose.
+
+## Acceptance — the camping trip
+
+The plan's worked example, run as a checklist against real hardware
+(two boxes, one Pi, two phones). The chapter is done when all nine
+pass:
+
+1. Before: `pin tuvok/chunk` with media closure onto the Pi — a
+   placement line, no ceremony; closure completeness visible on the
+   pin screen.
+2. At the campsite (no WAN): phones' existing tokens verify against
+   the Pi offline; campers see each other's new notes; the packing
+   list works; edits to home-owned history are provisional and badged.
+3. Return: journals drain — replication catch-up, not reconciliation;
+   at most one conflict copy per resource per reunion.
+4. A disk dies at south → the pool heals to K on its own; nothing
+   durable-acked is lost; the safety screen narrates the whole arc.
+5. The auth box dies → every session keeps working to TTL; recovery
+   ceremony on new hardware (escrow + sealed export) restores mints;
+   epoch+1 signs.
+6. The WAN drops between households → both sides write their own
+   prefixes on their own LANs; foreign shared data reads from local
+   pool copies; no split brain, only staleness and stickies.
+7. A dead owner returns after a `--dead` flip → fences, demotes,
+   replays; nothing silent is lost.
+8. A release: pointed at `stable`, the reader node updates first, the
+   owner last, a deliberately broken build rolls back — across both
+   households, no human scheduling.
+9. `talebox export` at north → `import` at a brand-new third
+   household → heal drains into it rate-limited; the safety screen's
+   amber (two households) finally goes green.
+
+## Validation
+
+Per repo rules, each touched crate: `cargo check -p <crate>`,
+`cargo fmt --check`, `cargo test -p <crate>`; `yarn build` in `web/`;
+`nginx check` for the `/fed/stream` and `/x/` routing additions;
+`app check` for the shell. New coverage as listed per workstream,
+plus:
+
+- **A two-node e2e lane.** `test e2e` today drives one node; this
+  chapter needs `stack`/e2e to spawn two talebox bins with separate
+  pool/DB dirs and distinct port offsets (the lane-offset mechanism
+  in `config/routes.toml` already exists — add a `fed` lane rather
+  than inventing a harness). This is M1's first deliverable, not an
+  afterthought: every subsequent milestone's acceptance runs on it.
+- Rendezvous placement gets a *fixture* test (addresses → holders
+  pinned), so a hashing change can never silently re-place the world
+  — the chunker-parameters lesson, reapplied.
+- The wire gets loss tests (dropped, reordered, duplicated messages)
+  — pings are loss-tolerant by design; prove it.
+
+## Risks and open questions
+
+- **The doc's `addrs` vs. reality.** Dialing peers needs reachable
+  addresses; households behind NAT reach each other through lasna.
+  The wire must dial through lasna's tunnel exactly like clients do —
+  if that coupling turns out awkward, the fallback is both nodes
+  dialing a relay, which smells like a broker. Resolve in M1 with the
+  real network, not on localhost.
+- **Two epochs, one word.** The doc epoch (u64, fencing) and the head
+  key-epoch (u8, re-keying reserve) must never be conflated — naming
+  in code (`doc_epoch` vs `key_epoch`) is the cheap insurance; do it
+  at the first collision, not after.
+- **Dataset rename migration.** Widening `chunk` → `tuvok/chunk`
+  touches head directories, high-waters, GC marking and exports.
+  Additive reading is easy; deciding *when* a chapter-2 pool's
+  datasets adopt the prefix (at first doc? at first join?) needs one
+  answer before M2 — provisionally: at first join, since a federation
+  of one has no ambiguity.
+- **Heal storms.** Hysteresis and `Budget` bound repair, but the
+  interaction (a node returning from two weeks off) should be measured
+  on the Pi before defaults are pinned — same lesson as the first
+  seal.
+- **Clock skew** feeds the freshness gate and beacon liveness. Family
+  boxes run NTP in practice, but the gate should tolerate hours of
+  skew (compare against the *newest observed* head, not local now) —
+  decide in M2, test with a skewed node.
+- **Blind-holder blob serving discipline**: the 307 set must be
+  computed from key tiers, and a blind holder must *refuse* plaintext
+  paths even if asked (defense in depth, since it holds only
+  ciphertext anyway). Pin with a test, not a comment.
+- **View unions across datasets** (a user's "my notes" spanning
+  prefixes) is the one place chunk's sharing model feels the
+  federation — acceptable at family scale, watched; if it chafes, the
+  fix is in chunk's view layer, not in routing.
+- **Third-party webview/browser behaviour on 307s** for media inside
+  the app's asset protocol — verify under `--bundled` per repo rule,
+  early in M3.
+
+## Deferred hooks (so what comes after is a diff, not a redesign)
+
+- `parity:k+m` stays a reserved policy word; unlocks at ≥3 households
+  when the archive disk bill hurts. `ensure_durable`'s contract
+  doesn't change either way.
+- Per-household sealing keys: the head's key-epoch byte and the
+  convergence-secret split are already shaped; built only when a
+  federation actually spans a trust boundary. Cross-household dedup
+  as a confirmation oracle stays the accepted floor inside one family.
+- Guest pools / mutual blind holding (the semi-trusted relative):
+  needs only the foreign doc + root pubkey — the blind-holder tier
+  built here is deliberately sufficient.
+- The tiebreaker lease (automatic failover): refused until truly
+  needed; if ever built, it runs over the 2 KB control plane only —
+  the data plane never learns about consensus.
+- lanli's fanout is the terminal ping, dataset-scoped; if the shape
+  can't carry it, the fix is the ping's shape, never a broker.
+- Passkeys, when they earn their complexity; talebox.dev DDNS remains
+  the optional, leavable second landlord.

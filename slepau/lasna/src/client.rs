@@ -7,7 +7,8 @@ use log::{error, trace};
 use tokio::{io::AsyncWriteExt, net::TcpListener, select, sync::oneshot, time::timeout};
 
 use crate::{
-	error::Error, DeviceId, Result, SessionId, DEVICE_CONNECTIONS, PENDING_CONNECTIONS,
+	error::Error, tls::Leg, DeviceId, Result, SessionId, DEVICE_CONNECTIONS,
+	PENDING_CONNECTIONS,
 };
 
 // Accept client connections as raw TCP streams
@@ -38,7 +39,7 @@ pub async fn accept_client_connections(
 /// can't leak the entry forever.
 pub struct Pending(SessionId);
 impl Pending {
-	pub fn new(session_id: SessionId, tx: oneshot::Sender<tokio::net::TcpStream>) -> Self {
+	pub fn new(session_id: SessionId, tx: oneshot::Sender<Leg>) -> Self {
 		PENDING_CONNECTIONS.write().unwrap().insert(session_id, tx);
 		Self(session_id)
 	}

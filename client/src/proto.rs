@@ -76,6 +76,21 @@ pub struct Sealed {
 /// human has to read it.
 pub fn mint_op() -> String { rand::random::<u32>().to_quint() }
 
+/// `chunks/<id>/value` → `chunks/<fresh id>/value`. Every id in the stack
+/// is a proquint, so minting one is minting the other.
+///
+/// Two callers, one rule: [`conn`](crate::conn) re-mints a create whose id
+/// the owner says is taken, and [`demote`](crate::demote) re-mints a
+/// conflict copy the owner has nothing to fork from. Both are "put this
+/// content somewhere the owner has no opinion about", and both must agree
+/// on where the id lives in a resource path.
+pub fn remint_resource(resource: &str) -> Option<String> {
+	let mut parts: Vec<&str> = resource.split('/').collect();
+	let fresh = mint_op();
+	*parts.get_mut(1)? = &fresh;
+	Some(parts.join("/"))
+}
+
 /**
  * (Value)
  */

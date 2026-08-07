@@ -10,6 +10,9 @@
 //! ```text
 //! talebox                       # serve: every carried slepau, one process
 //! talebox --version             # what this build is, and it rides the heads
+//! talebox doc show              # the placement doc this box is running on
+//! talebox status --json         # is my replica current?
+//! talebox checkout D --to N     # move a dataset's pen, or refuse to
 //! talebox export --out fam.tale # …and every `pool` subcommand, unduplicated
 //! ```
 //!
@@ -21,9 +24,14 @@
 use clap::{Parser, Subcommand};
 use env_logger::Env;
 
+mod blob;
+mod doc;
+mod fed;
 mod first_boot;
+mod heal;
 mod release;
 mod serve;
+mod status;
 mod update;
 mod web;
 
@@ -52,6 +60,20 @@ struct Cli {
 enum Cmd {
 	/// Serve. The default, spelled out for a systemd unit that prefers it.
 	Serve,
+	/// The placement doc — show it, sign the next one, push it to the peers.
+	/// Federation's control surface, and the only thing that mints an epoch.
+	#[command(subcommand)]
+	Doc(doc::DocCmd),
+	/// Is my replica current? The merged `fed/*` view: peers, their epochs,
+	/// their builds, and how far behind this box's datasets are.
+	Status(status::StatusArgs),
+	/// Move a dataset's pen to another node — the spelling the plan uses.
+	///
+	/// The same command as `talebox doc checkout`, which is where the code
+	/// lives and which is honest about the fact that a flip mints an epoch.
+	/// Two spellings because a human relocating the family's notes reaches
+	/// for the verb, and a human reading the ceremony reaches for the noun.
+	Checkout(doc::CheckoutArgs),
 	/// export / verify / import / drill / seal / escrow — `pool::cli`,
 	/// mounted, so there is one implementation and one wording.
 	#[command(flatten)]
@@ -66,6 +88,29 @@ fn main() {
 	env_logger::init_from_env(env);
 
 	match cli.cmd {
+		// Synchronous on purpose: a doc is a file, a signature and a fence,
+		// and none of the three want a runtime spun up under them.
+		Some(Cmd::Doc(cmd)) => {
+			if let Err(err) = doc::run(cmd) {
+				eprintln!("{err}");
+				std::process::exit(1);
+			}
+		},
+		// The alias, delegating rather than reimplementing: `doc::run` is the
+		// one place a checkout's report is printed, so the two spellings
+		// cannot end up wording a refusal differently.
+		Some(Cmd::Checkout(args)) => {
+			if let Err(err) = doc::run(doc::DocCmd::Checkout(args)) {
+				eprintln!("{err}");
+				std::process::exit(1);
+			}
+		},
+		Some(Cmd::Status(args)) => {
+			if let Err(err) = status::run(args) {
+				eprintln!("{err}");
+				std::process::exit(1);
+			}
+		},
 		Some(Cmd::Pool(cmd)) => {
 			if let Err(err) = pool::cli::run(cmd) {
 				eprintln!("{err}");

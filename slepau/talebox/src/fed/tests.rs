@@ -1,0 +1,1496 @@
+//! The wire's transport, pinned.
+//!
+//! `common::wire::tests` pins the *decisions* — the handshake arithmetic,
+//! the hop guard, the high-water diff — without a socket. These pin the
+//! **transport around them**, which is the half that can be right in a unit
+//! test and wrong on a wire: two real nodes, a real websocket, a real
+//! placement doc each verifies against, and the failures the plan names by
+//! hand.
+//!
+//! Every socket test builds two whole nodes on disk under `.tmp/`, because
+//! the things being asserted (a head landing, a doc epoch moving, a fence)
+//! are files. Nothing here touches the developer's `keys/` or pool.
+//!
+//! ## The one plane
+//!
+//! [`common::node::Plane::install`] is process-global and once-only — by
+//! design, because the echo suppression is per-[`WireHandle`] and swapping
+//! the handle out from under joined services is the loop it exists to
+//! prevent. `cargo test` runs this whole file in one process, so there is
+//! exactly one plane here and [`plane`] is how a test gets at it. Tests stay
+//! independent because the plane carries no per-test state: it holds a wire
+//! handle and one registered `chunk` fanout, and every assertion is made
+//! against subscribers the test itself takes.
+
+use std::{
+	fs,
+	path::PathBuf,
+	sync::{
+		atomic::{AtomicU32, Ordering},
+		OnceLock,
+	},
+};
+
+use common::{
+	federation::{DatasetEntry, NodeEntry, SignedDoc, CAP_MEMBER, CAP_ROOT},
+	fenced::Fence,
+	node::Plane,
+	socket::{ResourceMessage, ResourceSender, SocketMessage, PEN_MOVED},
+	stage::Reach,
+	wire::Ping,
+};
+use pool::{
+	head::{Head, NodeKey, Pen, HEAD_FORMAT},
+	release::RootKey,
+	seal::{write_key32, Address},
+	Pool,
+};
+
+use super::*;
+
+// ── two nodes on disk ──────────────────────────────────────────────────
+
+/// The one root key every fixture federation is signed by. A constant, not
+/// a random: a test that can't say which key it trusted proves nothing.
+const ROOT: [u8; 32] = [7u8; 32];
+
+/// A scratch folder that takes itself away again, unless the test failed —
+/// in which case the two nodes on disk at the moment of the assertion are
+/// exactly what a human needs. Same rule as `tests/tmp/mod.rs`, which lives
+/// on the other side of the crate boundary and can't be shared with `src/`.
+struct TmpDir(PathBuf);
+
+impl TmpDir {
+	fn new(what: &str) -> Self {
+		static N: AtomicU32 = AtomicU32::new(0);
+		let dir =
+			PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp")).join(format!(
+				"test_talebox_fed_{}_{what}_{}",
+				std::process::id(),
+				N.fetch_add(1, Ordering::SeqCst)
+			));
+		fs::remove_dir_all(&dir).ok();
+		fs::create_dir_all(&dir).unwrap();
+		Self(dir)
+	}
+}
+
+impl Drop for TmpDir {
+	fn drop(&mut self) {
+		if std::thread::panicking() {
+			eprintln!(
+				"test failed, keeping {} for the post-mortem",
+				self.0.display()
+			);
+			return;
+		}
+		fs::remove_dir_all(&self.0).ok();
+	}
+}
+
+/// One box: its own pool, its own node key, and the federation's root
+/// public half beside it.
+struct Box_ {
+	_tmp: TmpDir,
+	dir: PathBuf,
+	node_pk: [u8; 32],
+	name: String,
+	node: Option<Arc<Node>>,
+	shutdown: watch::Sender<()>,
+}
+
+impl Box_ {
+	fn new(what: &str) -> Self {
+		let tmp = TmpDir::new(what);
+		let dir = tmp.0.clone();
+		// `open_at` mints family.k and node.k, exactly as first boot does.
+		let pool =
+			Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))
+				.expect("a pool");
+		let node_pk = pool.node_public();
+		write_key32(&dir.join("root.pub"), &RootKey::from_bytes(ROOT).public()).unwrap();
+		let (shutdown, _) = watch::channel(());
+		Self {
+			_tmp: tmp,
+			dir,
+			node_pk,
+			name: Doc::node_name(&node_pk),
+			node: None,
+			shutdown,
+		}
+	}
+
+	fn pool_root(&self) -> PathBuf { self.dir.join("pool") }
+	fn node_key(&self) -> PathBuf { self.dir.join("node.k") }
+
+	/// Accepts a doc and opens the wire's state against it. Split from
+	/// [`Box_::new`] because the doc names both boxes, so neither exists
+	/// until both keys do.
+	fn open(&mut self, signed: &SignedDoc) -> Arc<Node> {
+		self.open_with(signed, WireHandle::new())
+	}
+
+	/// …with a wire handle of the caller's choosing, which is how a test puts
+	/// a node and the installed [`Plane`] on the *same* handle — the shape
+	/// `serve.rs` produces, and the one the loop guard depends on.
+	fn open_with(&mut self, signed: &SignedDoc, wire: WireHandle) -> Arc<Node> {
+		let fed = Fed::open(&self.pool_root(), RootKey::from_bytes(ROOT).public()).unwrap();
+		fed.accept(signed).expect("the fixture doc to verify");
+		let node = Node::at(
+			&self.pool_root(),
+			&self.dir.join("root.pub"),
+			&self.node_key(),
+			wire,
+			self.shutdown.subscribe(),
+		)
+		.unwrap();
+		self.node = Some(node.clone());
+		node
+	}
+
+	/// Signs a head for one of this box's datasets, with this box's own key
+	/// — the very key the doc enrolls.
+	fn head(&self, dataset: &str, seq: u64) -> SignedHead {
+		NodeKey::load_or_mint(&self.node_key()).unwrap().sign(Head {
+			format: HEAD_FORMAT,
+			dataset: dataset.into(),
+			manifest: Address::of(&seq.to_le_bytes()),
+			seq,
+			secs: 0,
+			key_epoch: 0,
+		})
+	}
+}
+
+fn entry(node_pk: [u8; 32], household: &str, addrs: &[String], root: bool) -> NodeEntry {
+	let mut caps: BTreeSet<String> = [CAP_MEMBER.to_string()].into_iter().collect();
+	if root {
+		caps.insert(CAP_ROOT.to_string());
+	}
+	NodeEntry {
+		addrs: addrs.to_vec(),
+		node_pk,
+		household: household.into(),
+		caps,
+		weight: 1,
+		pin: vec![],
+	}
+}
+
+/// A doc naming both boxes at `epoch`, with `a`'s address set to `a_addr`.
+fn doc_of(a: &Box_, b: &Box_, epoch: u64, a_addr: Option<String>) -> SignedDoc {
+	let mut doc = Doc {
+		doc_epoch: epoch,
+		..Doc::bootstrap(&a.name, a.node_pk, "north")
+	};
+	doc.nodes.insert(
+		a.name.clone(),
+		entry(
+			a.node_pk,
+			"north",
+			&a_addr.map(|v| vec![v]).unwrap_or_default(),
+			true,
+		),
+	);
+	doc
+		.nodes
+		.insert(b.name.clone(), entry(b.node_pk, "south", &[], false));
+	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
+}
+
+// ── the one plane ───────────────────────────────────────────────
+
+/// This test binary's installed [`Plane`], and the pieces a test asserts
+/// against.
+struct Installed {
+	/// The handle the plane holds. A [`Node`] opened with this one *is* the
+	/// node `serve.rs` would have built.
+	wire: WireHandle,
+	/// A carried service's fanout, standing in for chunk's.
+	chunk: ResourceSender,
+	/// The runtime the one fanout task lives on, and the shutdown it is
+	/// listening to. Held so neither is dropped: a dropped runtime cancels
+	/// its tasks, and this one has to outlive every test.
+	_runtime: tokio::runtime::Runtime,
+	_shutdown: watch::Sender<()>,
+}
+
+/// The one [`Plane`] this binary installs, with **exactly one** `chunk`
+/// fanout task on a runtime of its own.
+///
+/// Two facts force this shape, and the second one is the interesting one.
+/// [`Plane::install`] is once per process, so the install is a `OnceLock`.
+/// And [`Plane::join`] *spawns* the fanout task, which then belongs to the
+/// runtime that spawned it — but `#[tokio::test]` builds a fresh runtime per
+/// test, so joining from inside a test would leave a dead task behind it and
+/// a live one beside the next test's.
+///
+/// **Two fanout tasks on one channel is not a slower version of one.** Both
+/// see the echo of a delivered ping and both ask
+/// [`WireHandle::broadcast_ping_from`] about it; the first consumes the
+/// remembered id and stops, the second finds nothing and sends it straight
+/// back out. That is the loop, reintroduced by the harness. In the one
+/// binary there is exactly one fanout per carried service, so the test gets
+/// exactly one too — on a runtime that lives as long as the binary does.
+fn plane() -> &'static Installed {
+	static INSTALLED: OnceLock<Installed> = OnceLock::new();
+	INSTALLED.get_or_init(|| {
+		let wire = WireHandle::new();
+		Plane::install(Plane::new(wire.clone(), None));
+		let chunk: ResourceSender = broadcast::channel(WIRE_QUEUE).0;
+		let (shutdown, shutdown_rx) = watch::channel(());
+		let runtime = tokio::runtime::Builder::new_multi_thread()
+			.worker_threads(1)
+			.enable_all()
+			.build()
+			.expect("a runtime for the fanout");
+		{
+			// `join` calls `tokio::spawn`, which lands wherever the current
+			// context points — so point it here rather than at the test's own.
+			let _guard = runtime.enter();
+			Plane::current()
+				.unwrap()
+				.join("chunk", chunk.clone(), shutdown_rx);
+		}
+		Installed {
+			wire,
+			chunk,
+			_runtime: runtime,
+			_shutdown: shutdown,
+		}
+	})
+}
+
+/// Did a ping for `resource` leave this handle within `ms`?
+///
+/// **By name, never by emptiness.** Beacons ride the same channel, and the
+/// plane's `chunk` fanout is shared by every test in this binary while
+/// `cargo test` runs them at once — a test that asserted "nothing came out"
+/// would be asserting on its neighbours. Every test below therefore uses a
+/// resource name of its own, and asks about that one.
+async fn ping_out(
+	rx: &mut broadcast::Receiver<Wire>,
+	resource: &str,
+	ms: u64,
+) -> Option<Ping> {
+	let deadline = time::Instant::now() + Duration::from_millis(ms);
+	while let Ok(Ok(message)) = time::timeout_at(deadline, rx.recv()).await {
+		if let Wire::Ping(ping) = message {
+			if ping.message.resource == resource {
+				return Some(ping);
+			}
+		}
+	}
+	None
+}
+
+/// …and the same question of a service's own fanout: did `resource` reach
+/// the clients within `ms`?
+async fn heard(
+	rx: &mut broadcast::Receiver<ResourceMessage>,
+	resource: &str,
+	ms: u64,
+) -> bool {
+	let deadline = time::Instant::now() + Duration::from_millis(ms);
+	while let Ok(Ok(message)) = time::timeout_at(deadline, rx.recv()).await {
+		if message.message.resource == resource {
+			return true;
+		}
+	}
+	false
+}
+
+/// …and the sharper question: did a *session close* for `resource` reach
+/// the clients?
+///
+/// **By the close flag, not by the resource name alone.** A broadcast on a
+/// carried service's channel is fanned out to the peers as a
+/// [`common::wire::Ping`], which does not carry `close_all` — deliberately,
+/// because every node works the ownership diff out for itself. So while
+/// `cargo test` runs this file's sockets concurrently, one test's close can
+/// come back around a neighbour's live wire as a plain nudge under the very
+/// same name, and a check that only looked at the name would call that a
+/// close. It is the opposite: it is the proof the close stayed home.
+async fn closed(
+	rx: &mut broadcast::Receiver<ResourceMessage>,
+	resource: &str,
+	ms: u64,
+) -> bool {
+	let deadline = time::Instant::now() + Duration::from_millis(ms);
+	while let Ok(Ok(message)) = time::timeout_at(deadline, rx.recv()).await {
+		if message.message.resource == resource && message.close_all {
+			return true;
+		}
+	}
+	false
+}
+
+/// The same fixture doc, with one dataset's pen handed to somebody by an
+/// explicit `[datasets.*]` line — the exception table, which wins over the
+/// prefix rule.
+fn doc_owning(
+	a: &Box_,
+	b: &Box_,
+	epoch: u64,
+	a_addr: Option<String>,
+	dataset: &str,
+	owner: &str,
+) -> SignedDoc {
+	let mut doc = doc_of(a, b, epoch, a_addr).parse().unwrap();
+	doc.datasets.insert(dataset.to_owned(), DatasetEntry {
+		owner: owner.to_owned(),
+		policy: None,
+	});
+	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
+}
+
+/// Serves one node's `/fed/stream` on a loopback port and returns its
+/// address. The very router the front door merges, with the connect info
+/// the handler extracts.
+async fn serve_at(node: Arc<Node>, listener: tokio::net::TcpListener) -> SocketAddr {
+	let addr = listener.local_addr().unwrap();
+	tokio::spawn(async move {
+		axum::serve(
+			listener,
+			routes(Some(node)).into_make_service_with_connect_info::<SocketAddr>(),
+		)
+		.await
+		.ok();
+	});
+	addr
+}
+
+async fn serve(node: Arc<Node>) -> SocketAddr {
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	serve_at(node, listener).await
+}
+
+/// Dials `addr` as `node` and runs the session in the background — what
+/// [`dialer`] does, without the reconnect loop, so a test can drive the
+/// disconnect itself.
+async fn wire_to(node: Arc<Node>, addr: SocketAddr) {
+	let mut link = dial(&format!("http://{addr}")).await.expect("to dial");
+	let doc = node.doc().unwrap();
+	let peer = handshake(&mut link, &node.key, &doc)
+		.await
+		.expect("to prove");
+	tokio::spawn(session(node, peer, link));
+}
+
+/// Polls until `check` holds, or gives up. Sockets are asynchronous and a
+/// fixed sleep is either flaky or slow; this is neither.
+async fn until(what: &str, mut check: impl FnMut() -> bool) {
+	for _ in 0..400 {
+		if check() {
+			return;
+		}
+		time::sleep(Duration::from_millis(25)).await;
+	}
+	panic!("timed out waiting for: {what}");
+}
+
+// ── the handshake ──────────────────────────────────────────────────────
+
+/// **An unenrolled key is refused, however good its signature.**
+///
+/// The doc is the CA. This runs both halves of a real handshake over a link
+/// pair, with a stranger holding a perfectly valid node key that no doc
+/// names — which is the only interesting case, because a *bad* signature
+/// was never going to work.
+#[tokio::test]
+async fn the_handshake_refuses_an_unenrolled_key() {
+	let (mut a, mut b) = Link::pair();
+	let mine = WireKey::from_bytes([1u8; 32]);
+	let stranger = WireKey::from_bytes([9u8; 32]);
+	let mut doc = Doc::bootstrap(&Doc::node_name(&mine.public()), mine.public(), "north");
+	doc.doc_epoch = 3;
+	let theirs = doc.clone();
+
+	let (ours, theirs) = tokio::join!(
+		handshake(&mut a, &mine, &doc),
+		handshake(&mut b, &stranger, &theirs),
+	);
+	match ours {
+		Err(PoolError::Refused(why)) => assert!(
+			why.contains("isn't enrolled") && why.contains("join ceremony"),
+			"the refusal has to say what would fix it: {why}"
+		),
+		other => panic!("enrollment is the only way onto this plane, got {other:?}"),
+	}
+	// The asymmetry is the interesting half: the stranger's own check of *us*
+	// passes, because we are in the doc it happens to be holding. Proving
+	// yourself and being let in are two different questions, and only the
+	// second one is the doc's.
+	assert!(
+		theirs.is_ok(),
+		"a stranger can verify an enrolled node perfectly well; it still \
+		 doesn't get on the plane"
+	);
+}
+
+#[tokio::test]
+async fn two_enrolled_nodes_prove_themselves_to_each_other() {
+	let (mut link_a, mut link_b) = Link::pair();
+	let (ka, kb) = (
+		WireKey::from_bytes([1u8; 32]),
+		WireKey::from_bytes([2u8; 32]),
+	);
+	let (na, nb) = (Doc::node_name(&ka.public()), Doc::node_name(&kb.public()));
+	let mut doc = Doc::bootstrap(&na, ka.public(), "north");
+	doc
+		.nodes
+		.insert(nb.clone(), entry(kb.public(), "south", &[], false));
+	let other = doc.clone();
+
+	let (a, b) = tokio::join!(
+		handshake(&mut link_a, &ka, &doc),
+		handshake(&mut link_b, &kb, &other),
+	);
+	assert_eq!(a.unwrap().name, nb, "a saw b");
+	assert_eq!(b.unwrap().name, na, "b saw a");
+}
+
+// ── who dials whom ─────────────────────────────────────────────────────
+
+#[test]
+fn exactly_one_side_of_a_pair_dials() {
+	let addr = vec!["https://north.example:4000".to_string()];
+	let other = vec!["https://south.example:4000".to_string()];
+	// The lexicographically lower name dials. Both sides compute the same
+	// answer from the same file, which is why there is no coordination.
+	assert!(should_dial("babab", &addr, "dabab", &other));
+	assert!(!should_dial("dabab", &other, "babab", &addr));
+
+	// A peer with no address can't be dialed: it reaches out, as a client
+	// behind NAT does.
+	assert!(!should_dial("babab", &addr, "dabab", &[]));
+	// …and if *we* are the unreachable one, the duty is ours whatever the
+	// names say, or a NAT'd node with the higher name waits forever.
+	assert!(should_dial("dabab", &[], "babab", &addr));
+	// Two unreachable nodes cannot be wired at all, and neither pretends.
+	assert!(!should_dial("babab", &[], "dabab", &[]));
+}
+
+#[tokio::test]
+async fn a_second_connection_to_the_same_peer_is_dropped() {
+	let (mut a, mut b) = (Box_::new("dup_a"), Box_::new("dup_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let addr = serve(na.clone()).await;
+
+	wire_to(nb.clone(), addr).await;
+	until("the first connection", || na.links.holds(&nb.me().unwrap())).await;
+	// The registry is the belt to the dial rule's braces: whoever opened
+	// the second one, it closes, and the first keeps beaconing.
+	wire_to(nb.clone(), addr).await;
+	time::sleep(Duration::from_millis(200)).await;
+	assert!(
+		na.links.holds(&nb.me().unwrap()),
+		"the surviving connection is still the one wired"
+	);
+}
+
+// ── fencing by delivery ────────────────────────────────────────────────
+
+/// **A stale peer is fenced by delivery, over a real socket.**
+///
+/// `b` holds epoch 1, `a` holds epoch 2. Nobody asks for anything: `b`
+/// beacons its epoch, `a` recognizes it as behind and hands it the newer
+/// doc. That is the whole propagation mechanism — no gossip round, no
+/// anti-entropy pass.
+#[tokio::test]
+async fn a_stale_peer_is_fenced_by_doc_delivery() {
+	let (mut a, mut b) = (Box_::new("fence_a"), Box_::new("fence_b"));
+	let old = doc_of(&a, &b, 1, None);
+	let new = doc_of(&a, &b, 2, None);
+	let (na, nb) = (a.open(&new), b.open(&old));
+	assert_eq!(nb.fed.seen_epoch(), 1, "b starts behind");
+
+	let addr = serve(na).await;
+	wire_to(nb.clone(), addr).await;
+
+	until("b to take the newer doc", || nb.fed.seen_epoch() == 2).await;
+	assert_eq!(
+		nb.doc().unwrap().doc_epoch,
+		2,
+		"and it is the doc in force, not merely a file"
+	);
+}
+
+/// The fence only ever pushes forward. A node ahead of us is not corrected
+/// downward, because this plane resolves nothing by itself.
+#[tokio::test]
+async fn a_peer_ahead_of_us_is_not_dragged_back() {
+	let (mut a, mut b) = (Box_::new("ahead_a"), Box_::new("ahead_b"));
+	let (na, nb) = (
+		a.open(&doc_of(&a, &b, 1, None)),
+		b.open(&doc_of(&a, &b, 4, None)),
+	);
+
+	let addr = serve(na.clone()).await;
+	wire_to(nb.clone(), addr).await;
+
+	until("a to catch up", || na.fed.seen_epoch() == 4).await;
+	assert_eq!(nb.fed.seen_epoch(), 4, "b never moved backwards");
+}
+
+// ── a ping never travels two hops ──────────────────────────────────────
+
+/// **End to end, over a real socket pair, across the whole seam.**
+///
+/// `common::wire` pins the guard at the unit level and `common::node` pins
+/// the plane's half. What only a socket can prove is that the *transport*
+/// puts a peer's ping onto the very channel whose fanout reads the same
+/// [`WireHandle`] the transport sends on. Get that wrong and the guard is
+/// armed against a handle nobody uses: every unit test still passes, and
+/// two nodes trade one ping until one of them falls over.
+///
+/// So the node that receives is opened on the plane's handle — which is
+/// what `serve.rs` builds — and the assertion is made at the wire itself:
+/// the ping lands on the service's channel, and **nothing goes back out**.
+///
+/// The third step is what gives the second one teeth. "Nothing came out" is
+/// only worth asserting beside "and this did": a locally-born broadcast on
+/// that same channel *does* reach the peers, so the guard is narrow rather
+/// than a wire somebody switched off.
+#[tokio::test]
+async fn a_ping_never_travels_two_hops_over_the_wire() {
+	let p = plane();
+	let (mut a, mut b) = (Box_::new("ping_a"), Box_::new("ping_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	// `b` is the node with the plane on it: its wire handle *is* the one the
+	// plane's fanout broadcasts on, exactly as in the one binary.
+	let nb = b.open_with(&signed, p.wire.clone());
+	let na = a.open(&signed);
+
+	let mut clients = p.chunk.subscribe();
+	let mut outbound = p.wire.subscribe();
+
+	let addr = serve(nb.clone()).await;
+	wire_to(na.clone(), addr).await;
+	until("b to accept the connection", || {
+		nb.links.holds(&na.me().unwrap())
+	})
+	.await;
+	// …and for a's *session* to be draining a's handle. A broadcast is not a
+	// queue: one sent before the session subscribed reaches nobody, and the
+	// far side's link registry is claimed a few instructions earlier than
+	// the subscribe that follows it.
+	until("a's session to be draining its wire", || na.wire.is_wired()).await;
+
+	// A local broadcast at `a`, tagged with the service it came off, exactly
+	// as the plane's fanout would tag it there.
+	na.wire
+		.broadcast_ping_from("chunk", &ResourceMessage::from("crossed"));
+
+	// 1. It crossed, and it reached the *service's own* channel — the thing
+	//    that was missing before `Plane` existed.
+	assert!(
+		heard(&mut clients, "crossed", 5000).await,
+		"a peer's ping has to land on chunk's own fanout, or no client ever \
+		 re-requests the view it names"
+	);
+
+	// 2. …and it did not come back out. The delivered broadcast reappears on
+	//    chunk's channel, the plane's fanout task sees it, and
+	//    `broadcast_ping_from` recognizes the id it just minted.
+	assert!(
+		ping_out(&mut outbound, "crossed", 500).await.is_none(),
+		"a delivered ping is terminal; fanning it out again is how two nodes \
+		 trade one ping forever"
+	);
+
+	// 3. A locally-born broadcast on that same channel still goes out. A
+	//    different resource name on purpose: if step 2 had merely been slow
+	//    rather than suppressed, this would catch the leak instead of
+	//    mistaking it for the new one.
+	p.chunk.send(ResourceMessage::from("born-here")).unwrap();
+	let out = ping_out(&mut outbound, "born-here", 2000)
+		.await
+		.expect("a local broadcast still reaches the peers");
+	assert_eq!(out.hops, 0);
+	assert_eq!(
+		out.service, "chunk",
+		"tagged, or the far side can't place it"
+	);
+}
+
+/// A peer that forwards a ping it was handed is refused, not obeyed. The
+/// hop count is the belt to the delivered-id braces, and it has to survive
+/// the codec.
+#[tokio::test]
+async fn a_forwarded_ping_is_refused_on_arrival() {
+	let p = plane();
+	let (mut a, mut b) = (Box_::new("hop_a"), Box_::new("hop_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let na = a.open(&signed);
+	b.open(&signed);
+	let mut clients = p.chunk.subscribe();
+	let forwarded = Wire::Ping(Ping {
+		hops: 1,
+		..Ping::of("chunk", &ResourceMessage::from("two-hops"))
+	});
+	inbound(&na, &b.name, &forwarded.encode().unwrap());
+	assert!(
+		!heard(&mut clients, "two-hops", 300).await,
+		"a ping that already crossed a wire reaches nobody"
+	);
+}
+
+/// A ping for a slepau this box doesn't carry is dropped, not guessed at.
+/// Normal while a federation is mid-upgrade, and the alternative is waking
+/// the wrong app's clients while the right one's ask nothing.
+#[tokio::test]
+async fn a_ping_for_a_service_we_dont_carry_is_dropped() {
+	let p = plane();
+	let (mut a, mut b) = (Box_::new("unk_a"), Box_::new("unk_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let na = a.open(&signed);
+	b.open(&signed);
+	let mut clients = p.chunk.subscribe();
+	let stranger = Wire::Ping(Ping::of("zarci", &ResourceMessage::from("not-ours")));
+	inbound(&na, &b.name, &stranger.encode().unwrap());
+	assert!(
+		!heard(&mut clients, "not-ours", 300).await,
+		"chunk's clients are not woken for a service this box doesn't carry"
+	);
+}
+
+// ── heads over the wire ────────────────────────────────────────────────
+
+/// **The same high-water refusals as local**, because it is the same
+/// `Heads::accept` — not a second implementation that agrees for now.
+#[tokio::test]
+async fn a_head_over_the_wire_hits_the_same_high_water_refusals() {
+	let (mut a, mut b) = (Box_::new("head_a"), Box_::new("head_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let dataset = format!("{}/chunk", b.name);
+
+	// b seals twice; a has never heard of the dataset.
+	nb.heads.accept(&b.head(&dataset, 1)).unwrap();
+	nb.heads.accept(&b.head(&dataset, 5)).unwrap();
+
+	let addr = serve(na.clone()).await;
+	wire_to(nb.clone(), addr).await;
+
+	until("a to learn b's head", || {
+		na.heads.high_water(&dataset).unwrap().seq == 5
+	})
+	.await;
+
+	// A head below the high-water is refused on arrival exactly as it would
+	// be locally: same error, same file untouched.
+	let stale = b.head(&dataset, 3);
+	assert!(matches!(
+		na.heads.accept(&stale),
+		Err(PoolError::StaleSeq { have: 5, got: 3 })
+	));
+	na.take_head(&b.name, &stale);
+	assert_eq!(
+		na.heads.high_water(&dataset).unwrap().seq,
+		5,
+		"a rollback over the wire is still a rollback"
+	);
+}
+
+/// **Re-sync is a comparison, not a replay.** `heard` answers a peer's
+/// beacon with exactly the heads it is behind on — nothing for the ones it
+/// is level with, and nothing at all for a peer that is current.
+#[tokio::test]
+async fn a_reconnect_asks_for_exactly_what_moved() {
+	let (mut a, mut b) = (Box_::new("resync_a"), Box_::new("resync_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let na = a.open(&signed);
+	b.open(&signed);
+	let (moved, still) = (format!("{}/chunk", a.name), format!("{}/media", a.name));
+	na.heads.accept(&a.head(&moved, 9)).unwrap();
+	na.heads.accept(&a.head(&still, 2)).unwrap();
+
+	// A peer level on one dataset and behind on the other.
+	let mut beacon = Beacon::now(&b.name, 1, 0);
+	beacon.heads.insert(still.clone(), 2);
+	beacon.heads.insert(moved.clone(), 4);
+	let answer = na.heard(&beacon);
+	let sent: Vec<&str> = answer
+		.iter()
+		.filter_map(|m| match m {
+			Wire::Head(h) => Some(h.head.dataset.as_str()),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(sent, vec![moved.as_str()], "only what actually moved");
+
+	// …and a peer that is level costs one comparison and no bytes.
+	let mut current = Beacon::now(&b.name, 1, 0);
+	current.heads.insert(moved, 9);
+	current.heads.insert(still, 2);
+	assert!(
+		na.heard(&current)
+			.iter()
+			.all(|m| !matches!(m, Wire::Head(_))),
+		"a quiet minute costs nothing, which is why this is not a replay"
+	);
+}
+
+/// **A dropped wire reconnects with backoff and re-syncs by comparison.**
+///
+/// The address is dead when the dialer starts, so it fails, backs off, and
+/// keeps trying; when the far side finally comes up the two converge from
+/// the on-connect beacon alone — no replay, no catch-up protocol, just the
+/// high-water diff.
+#[tokio::test]
+async fn a_dropped_wire_reconnects_and_resyncs() {
+	let (mut a, mut b) = (Box_::new("recon_a"), Box_::new("recon_b"));
+	// Take a port and give it straight back, so the first dials are refused
+	// immediately rather than hanging in a backlog.
+	let addr = {
+		let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		l.local_addr().unwrap()
+	};
+	let signed = doc_of(&a, &b, 1, Some(format!("http://{addr}")));
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let dataset = format!("{}/chunk", a.name);
+	na.heads.accept(&a.head(&dataset, 7)).unwrap();
+
+	// b dials a, which isn't listening yet.
+	tokio::spawn(dialer(nb.clone(), a.name.clone()));
+	time::sleep(Duration::from_millis(300)).await;
+	assert_eq!(
+		nb.heads.high_water(&dataset).unwrap().seq,
+		0,
+		"nothing to learn from a box that isn't there"
+	);
+
+	// …and now it is.
+	let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+	serve_at(na, listener).await;
+	until("b to reconnect and catch up", || {
+		nb.heads.high_water(&dataset).unwrap().seq == 7
+	})
+	.await;
+}
+
+// ── loss is survivable by design ───────────────────────────────────────
+
+/// **Dropped, reordered and duplicated messages all land in the same
+/// place.**
+///
+/// The wire runs over a domestic uplink and a broadcast queue that is
+/// allowed to drop: none of the four messages may depend on arriving once,
+/// in order. Heads carry a sequence and a high-water, docs carry an epoch
+/// and a fence, and a ping is loss-tolerant because clients re-request
+/// views. This drives `inbound` directly with an abused stream and asserts
+/// the end state is the clean one.
+#[tokio::test]
+async fn dropped_reordered_and_duplicated_messages_converge() {
+	let (mut a, mut b) = (Box_::new("loss_a"), Box_::new("loss_b"));
+	let e1 = doc_of(&a, &b, 1, None);
+	// Signed, and deliberately never delivered: the gap is the point.
+	let _lost = doc_of(&a, &b, 2, None);
+	let e3 = doc_of(&a, &b, 3, None);
+	let p = plane();
+	let na = a.open(&e1);
+	b.open(&e1);
+	let dataset = format!("{}/chunk", b.name);
+	let mut clients = p.chunk.subscribe();
+
+	// Out of order, twice over, with a gap in the middle. `e2` never
+	// arrives at all — the epoch fence takes `e3` regardless, which is why
+	// a missed doc is not a missed federation.
+	let abused = vec![
+		Wire::Head(b.head(&dataset, 5)),
+		Wire::Head(b.head(&dataset, 2)),
+		Wire::Head(b.head(&dataset, 5)),
+		Wire::Doc(e3.clone()),
+		Wire::Doc(e1.clone()),
+		Wire::Doc(e3.clone()),
+		Wire::Ping(Ping::of("chunk", &ResourceMessage::from("lossy"))),
+		Wire::Head(b.head(&dataset, 4)),
+	];
+	for message in &abused {
+		inbound(&na, &b.name, &message.encode().unwrap());
+	}
+
+	assert_eq!(
+		na.heads.high_water(&dataset).unwrap().seq,
+		5,
+		"the highest head wins whatever order it arrived in, and a duplicate \
+		 is a no-op"
+	);
+	assert_eq!(
+		na.fed.seen_epoch(),
+		3,
+		"the fence takes the newest doc and refuses the replay of an old one, \
+		 even with e2 lost entirely"
+	);
+	assert!(
+		heard(&mut clients, "lossy", 2000).await,
+		"and the ping still reached the clients"
+	);
+
+	// The clean run, for comparison: same end state, fewer messages.
+	let (mut c, mut d) = (Box_::new("loss_c"), Box_::new("loss_d"));
+	let clean1 = doc_of(&c, &d, 1, None);
+	let clean3 = doc_of(&c, &d, 3, None);
+	let nc = c.open(&clean1);
+	d.open(&clean1);
+	let clean_dataset = format!("{}/chunk", d.name);
+	for message in [Wire::Head(d.head(&clean_dataset, 5)), Wire::Doc(clean3)] {
+		inbound(&nc, &d.name, &message.encode().unwrap());
+	}
+	assert_eq!(nc.heads.high_water(&clean_dataset).unwrap().seq, 5);
+	assert_eq!(nc.fed.seen_epoch(), 3);
+}
+
+// ── the ceiling ────────────────────────────────────────────────────────
+
+/// The 4 KiB ceiling does not bend, so the beacon does: a node with
+/// hundreds of datasets still beacons, because a beacon that can't be sent
+/// is a peer the screen calls dead.
+#[test]
+fn a_beacon_too_big_for_the_wire_is_trimmed_not_dropped() {
+	let mut beacon = Beacon::now("babab", 1, 0);
+	for i in 0..500u64 {
+		beacon.heads.insert(format!("babab/dataset_{i}"), i + 1);
+	}
+	assert!(Wire::Beacon(beacon.clone()).encode().is_err());
+	let trimmed = fit(beacon);
+	assert!(
+		Wire::Beacon(trimmed.clone()).encode().is_ok(),
+		"it fits now"
+	);
+	assert!(!trimmed.heads.is_empty(), "and it still says something");
+	// The busiest datasets survive: a peer is likeliest to be behind on
+	// those, and the rest ride the next comparison.
+	assert!(
+		trimmed.heads.values().min().unwrap() > &1,
+		"the quietest datasets are the ones dropped"
+	);
+}
+
+// ── the release wave ─────────────────────────────────────────────
+
+/// A gate wanting `readers` holders on `0.8.0`, with the defaults a
+/// publisher gets without typing anything: six hours of grace, owner last.
+fn gate(readers: u32) -> Gate {
+	Gate {
+		beacon: "0.8.0".into(),
+		readers,
+		grace_secs: 6 * 60 * 60,
+		owner_last: true,
+	}
+}
+
+fn beacon(node: &str, build: &str) -> Beacon {
+	Beacon {
+		node: node.into(),
+		build: build.into(),
+		..Default::default()
+	}
+}
+
+/// **Readers first, owner last.** The one ordering the wave exists for.
+///
+/// The rule itself is [`Gate::satisfied`] — root-signed, so no node can
+/// talk itself into going first. What is pinned here is the half that is
+/// this crate's: counting the holders reporting the gate's build, out of
+/// the beacons the wire actually heard.
+#[test]
+fn the_wave_orders_reader_before_owner() {
+	let gate = gate(1);
+	let holders = vec!["dabab".to_string()];
+	let mut beacons = BTreeMap::new();
+	beacons.insert("dabab".to_string(), beacon("dabab", "0.7.0"));
+
+	// The reader owns nothing, so it goes on sight of the head.
+	let reader = wave_ready(Some(&gate), "0.8.0", false, &[], &beacons, 0);
+	assert!(reader.ready, "{}", reader.why);
+
+	// The owner waits, because its holder is still on the old build.
+	let owner = wave_ready(Some(&gate), "0.8.0", true, &holders, &beacons, 0);
+	assert!(!owner.ready, "the owner goes last");
+	assert!(owner.why.contains("dabab"), "and says who it waits on");
+
+	// …and moves once that holder beacons the new one.
+	beacons.get_mut("dabab").unwrap().build = "0.8.0".into();
+	let owner = wave_ready(Some(&gate), "0.8.0", true, &holders, &beacons, 0);
+	assert!(owner.ready, "{}", owner.why);
+}
+
+/// **A dead peer must not pin the fleet.** The wave is an ordering
+/// preference, not a safety property — the safety property is that format
+/// versions ride heads, so an old build refusing a future snapshot is a
+/// `FromTheFuture` and not a mystery.
+#[test]
+fn the_grace_window_releases_an_owner_from_a_corpse() {
+	let gate = gate(1);
+	let holders = vec!["dabab".to_string()];
+	let beacons = BTreeMap::new();
+	assert!(!wave_ready(Some(&gate), "0.8.0", true, &holders, &beacons, 0).ready);
+	let past = wave_ready(
+		Some(&gate),
+		"0.8.0",
+		true,
+		&holders,
+		&beacons,
+		gate.grace_secs,
+	);
+	assert!(past.ready, "{}", past.why);
+	assert!(
+		past.why.contains("grace"),
+		"and says why it stopped waiting: {}",
+		past.why
+	);
+}
+
+/// **An ungated release is not gated.** The publisher didn't sign an order,
+/// so this node does not invent one — deciding its own release policy is
+/// exactly what the signed field exists to prevent.
+#[test]
+fn a_release_with_no_gate_goes_straight_through() {
+	let holders = vec!["dabab".to_string()];
+	let beacons = BTreeMap::new();
+	let owner = wave_ready(None, "0.8.0", true, &holders, &beacons, 0);
+	assert!(owner.ready, "{}", owner.why);
+	assert!(owner.why.contains("no release gate"), "{}", owner.why);
+}
+
+/// A gate counts healthy readers *from beacons* — the field
+/// `pool::release::Gate` reserved and nothing could read until now.
+///
+/// It bars the owner, never a reader: a gate that could hold a reader is a
+/// gate no reader could ever satisfy, which is a fleet that never updates.
+#[test]
+fn a_gate_counts_healthy_readers_from_beacons() {
+	let gate = gate(2);
+	let holders = vec!["dabab".to_string(), "fabab".to_string()];
+	let mut beacons: BTreeMap<String, Beacon> = holders
+		.iter()
+		.map(|name| (name.clone(), beacon(name, "0.7.0")))
+		.collect();
+
+	assert!(
+		wave_ready(Some(&gate), "0.8.0", false, &holders, &beacons, 0).ready,
+		"a reader is never gated, or nobody could ever be the first one"
+	);
+
+	let owner = |beacons: &BTreeMap<String, Beacon>| {
+		wave_ready(Some(&gate), "0.8.0", true, &holders, beacons, 0)
+	};
+	let held = owner(&beacons);
+	assert!(!held.ready, "nobody is running it yet");
+	assert!(held.why.contains("2 holder(s) on 0.8.0"), "{}", held.why);
+	beacons.get_mut("dabab").unwrap().build = "0.8.0".into();
+	assert!(!owner(&beacons).ready, "one holder is not two");
+	beacons.get_mut("fabab").unwrap().build = "0.8.0".into();
+	assert!(owner(&beacons).ready, "{}", owner(&beacons).why);
+
+	// …and a corpse still can't pin it.
+	beacons.get_mut("fabab").unwrap().build = "0.7.0".into();
+	assert!(
+		wave_ready(
+			Some(&gate),
+			"0.8.0",
+			true,
+			&holders,
+			&beacons,
+			gate.grace_secs
+		)
+		.ready
+	);
+}
+
+/// `owner_last = false` is a publisher saying "no ordering on this one" —
+/// a hotfix everyone should take at once. Honoured, because it is signed.
+#[test]
+fn a_gate_that_doesnt_want_the_owner_last_doesnt_get_it() {
+	let gate = Gate {
+		owner_last: false,
+		..gate(3)
+	};
+	let holders = vec!["dabab".to_string()];
+	let beacons = BTreeMap::new();
+	assert!(wave_ready(Some(&gate), "0.8.0", true, &holders, &beacons, 0).ready);
+}
+
+/// The two halves the wave reads out of the doc: who holds our datasets,
+/// and whether we hold a pen at all.
+#[test]
+fn the_wave_reads_its_holders_and_its_ownership_from_the_doc() {
+	let (me, peer, pi) = (
+		Doc::node_name(&[1u8; 32]),
+		Doc::node_name(&[2u8; 32]),
+		Doc::node_name(&[3u8; 32]),
+	);
+	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
+	doc
+		.nodes
+		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
+	let mut mobile = entry([3u8; 32], "road", &[], false);
+	mobile.caps.insert(common::federation::CAP_MOBILE.into());
+	doc.nodes.insert(pi.clone(), mobile);
+
+	// **Pins hold, never count** — a Pi that drives away must not be able to
+	// hold an owner on last month's build.
+	assert_eq!(my_holders(&doc, &me), vec![peer]);
+
+	// Nodes own what they mint: the prefix rule, straight off the doc.
+	let mine = format!("{me}/chunk");
+	let theirs = format!("{}/chunk", Doc::node_name(&[2u8; 32]));
+	assert!(owns_anything(&doc, &me, &[mine.clone()]));
+	assert!(!owns_anything(&doc, &me, &[theirs]));
+	// An unprefixed dataset is nobody's in particular, so it makes nobody an
+	// owner and nobody wait.
+	assert!(!owns_anything(&doc, &me, &["auth".to_string()]));
+}
+
+// ── moving a pen ─────────────────────────────────────────────────
+
+/// **The diff that decides whose sessions get dropped**, in both
+/// directions and with the negative case that gives the other two teeth.
+///
+/// A pen this box never held and never gains is not this box's business,
+/// however loudly it moved: dropping every session on every doc receipt
+/// would make an epoch bump feel like an outage, and a family that
+/// experiences a ceremony as an outage stops running ceremonies.
+#[test]
+fn only_the_pens_that_moved_under_us_count() {
+	let (me, peer, third) = (
+		Doc::node_name(&[1u8; 32]),
+		Doc::node_name(&[2u8; 32]),
+		Doc::node_name(&[3u8; 32]),
+	);
+	let mut was = Doc::bootstrap(&me, [1u8; 32], "north");
+	was
+		.nodes
+		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
+	was
+		.nodes
+		.insert(third.clone(), entry([3u8; 32], "east", &[], false));
+	let (mine, theirs) = (format!("{me}/chunk"), format!("{peer}/chunk"));
+
+	// Nothing changed: an epoch that only fences is not a flip.
+	let same = Doc {
+		doc_epoch: 2,
+		..was.clone()
+	};
+	assert!(pens_moved(&was, &same, &me, &[mine.clone()]).is_empty());
+
+	// Losing one: ours goes to the peer, and only ours.
+	let mut lost = was.clone();
+	lost.datasets.insert(mine.clone(), DatasetEntry {
+		owner: peer.clone(),
+		policy: None,
+	});
+	assert_eq!(
+		pens_moved(&was, &lost, &me, &[mine.clone(), theirs.clone()]),
+		[mine.clone()].into_iter().collect::<BTreeSet<_>>()
+	);
+
+	// Gaining one counts just as much: the sessions this box is already
+	// holding were opened against a node that could only serve reads.
+	let mut gained = was.clone();
+	gained.datasets.insert(theirs.clone(), DatasetEntry {
+		owner: me.clone(),
+		policy: None,
+	});
+	assert_eq!(
+		pens_moved(&was, &gained, &me, &[]),
+		[theirs.clone()].into_iter().collect::<BTreeSet<_>>()
+	);
+
+	// …and a pen moving between two other households is real, and none of
+	// our clients' business.
+	let mut elsewhere = was.clone();
+	elsewhere.datasets.insert(theirs.clone(), DatasetEntry {
+		owner: third.clone(),
+		policy: None,
+	});
+	assert!(pens_moved(&was, &elsewhere, &me, &[theirs]).is_empty());
+}
+
+/// **Doc receipt drops the moved dataset's sessions, and no others.**
+///
+/// Over the real [`Node::take_doc`] and the real [`Plane`], because the
+/// thing under test is a broadcast landing on one carried service's fanout
+/// — which is exactly the part that can be right in a pure function and
+/// wrong in the process.
+#[tokio::test]
+async fn a_doc_that_moves_a_pen_closes_that_datasets_sessions() {
+	let p = plane();
+	let (mut a, mut b) = (Box_::new("close_a"), Box_::new("close_b"));
+	let e1 = doc_of(&a, &b, 1, None);
+	let na = a.open(&e1);
+	b.open(&e1);
+	let mine = format!("{}/chunk", a.name);
+	let moved = format!("{PEN_MOVED}/{mine}");
+	let mut clients = p.chunk.subscribe();
+
+	// Epoch 2 hands a's chunk dataset to b. a is the node losing the pen.
+	na.take_doc(&b.name, &doc_owning(&a, &b, 2, None, &mine, &b.name));
+	assert_eq!(na.fed.seen_epoch(), 2);
+
+	assert!(
+		closed(&mut clients, &moved, 500).await,
+		"the pen moved off this box and nobody's socket was dropped \u{2014} a nudge \
+		 is not enough, an app holding a socket against a fenced owner has to \
+		 reconnect, and only a close makes it"
+	);
+
+	// Epoch 3 says the same thing again. Fencing every peer is what an epoch
+	// does; closing every session is not, and a doc that moves no pen must
+	// cost nobody their connection.
+	na.take_doc(&b.name, &doc_owning(&a, &b, 3, None, &mine, &b.name));
+	assert_eq!(na.fed.seen_epoch(), 3);
+	assert!(
+		!closed(&mut clients, &moved, 300).await,
+		"an epoch bump that changes no owner is not an outage"
+	);
+}
+
+/// The other direction. A node *gaining* a pen has been serving reads of
+/// that dataset as a fenced replica; its clients have to come back and find
+/// out they may write now.
+#[tokio::test]
+async fn a_doc_that_hands_us_a_pen_closes_them_too() {
+	let p = plane();
+	let (mut a, mut b) = (Box_::new("gain_a"), Box_::new("gain_b"));
+	let e1 = doc_of(&a, &b, 1, None);
+	a.open(&e1);
+	let nb = b.open(&e1);
+	let theirs = format!("{}/chunk", a.name);
+	let mut clients = p.chunk.subscribe();
+
+	nb.take_doc(&a.name, &doc_owning(&a, &b, 2, None, &theirs, &b.name));
+	assert!(
+		closed(&mut clients, &format!("{PEN_MOVED}/{theirs}"), 500).await,
+		"the pen landed here and the sockets held against the old owner \
+		 were left open"
+	);
+}
+
+/// **"Sent" is not "took it"**, over a real socket.
+///
+/// The whole checkout ceremony rests on this: a fence is only a fence if the
+/// node losing the pen *read* the doc, so a peer answers a doc it accepted
+/// with a beacon carrying the epoch it ended up on, and [`fence_owner`]
+/// refuses to call anything else a delivery.
+#[tokio::test]
+async fn the_old_owner_confirms_the_epoch_it_ended_up_on() {
+	let (mut a, mut b) = (Box_::new("fence_ok_a"), Box_::new("fence_ok_b"));
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = format!("http://{}", listener.local_addr().unwrap());
+	let e1 = doc_of(&a, &b, 1, Some(addr.clone()));
+	let na = a.open(&e1);
+	b.open(&e1);
+	serve_at(na.clone(), listener).await;
+
+	// b hands a the doc that takes a's pen away, the way the CLI's ceremony
+	// does: one short connection, and an answer or a refusal.
+	let signed = doc_owning(&a, &b, 2, Some(addr), &format!("{}/chunk", a.name), &b.name);
+	let doc = signed.parse().unwrap();
+	let key = WireKey::load(&b.node_key()).unwrap();
+	let confirmed = fence_owner(&a.name, &doc, &signed, &key)
+		.await
+		.expect("the old owner to say where it ended up");
+
+	assert!(confirmed.contains("confirmed epoch 2"), "{confirmed}");
+	assert_eq!(na.fed.seen_epoch(), 2, "and to actually be fenced by it");
+}
+
+/// A peer that cannot be dialed at all is not a peer that took anything, and
+/// [`deliver_to`] says so before a doc is ever handed over. This is the
+/// partition the CLI refuses on — `doc.rs`'s tests pin the refusal it turns
+/// into.
+#[tokio::test]
+async fn a_peer_that_cannot_be_dialed_never_confirms() {
+	let (mut a, mut b) = (Box_::new("fence_no_a"), Box_::new("fence_no_b"));
+	// A port taken and given straight back: refused now, not hanging.
+	let addr = {
+		let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		format!("http://{}", l.local_addr().unwrap())
+	};
+	let e1 = doc_of(&a, &b, 1, Some(addr.clone()));
+	a.open(&e1);
+	b.open(&e1);
+
+	let signed = doc_owning(&a, &b, 2, Some(addr), &format!("{}/chunk", a.name), &b.name);
+	let doc = signed.parse().unwrap();
+	let key = WireKey::load(&b.node_key()).unwrap();
+	assert!(fence_owner(&a.name, &doc, &signed, &key).await.is_err());
+
+	// …and a node the doc gives no address to cannot be told at all: it
+	// dials us, and it has no reason to.
+	let why = fence_owner(&b.name, &doc, &signed, &key).await.unwrap_err();
+	assert!(why.contains("no address"), "{why}");
+}
+
+// ── the pen, the stage, and coming home ────────────────────────────────
+
+/// **What the doc leaves this box a pen for**, which is the allow-list a
+/// stage signs heads under — and which is the fence's own predicate, so a
+/// stage can never refuse to seal a write it just accepted.
+#[test]
+fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
+	let (me, peer) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
+	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
+	doc
+		.nodes
+		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
+	let theirs = format!("{peer}/chunk");
+	doc.datasets.insert(theirs.clone(), DatasetEntry {
+		owner: peer.clone(),
+		policy: None,
+	});
+
+	let held = pens_held(&doc, &me, &[theirs.clone()]);
+	assert!(
+		!held.contains(&theirs),
+		"a dataset this box merely holds a replica of is not a pen it may sign"
+	);
+	assert!(
+		held.contains(&format!("{me}/chunk")) && held.contains(&format!("{me}/media")),
+		"our own datasets are ours by the prefix rule, table entry or not, and \
+		 with no head sealed yet: {held:?}"
+	);
+	assert!(
+		held.contains("chunk") && held.contains("auth"),
+		"and the unprefixed names the default config actually uses: nobody \
+		 owns those, so everybody may write them and everybody may seal them"
+	);
+
+	// …and the exception table wins over all of it, in the direction that
+	// matters: a pen checked out to south stops being ours when the doc says.
+	doc.datasets.insert(format!("{me}/chunk"), DatasetEntry {
+		owner: peer.clone(),
+		policy: None,
+	});
+	assert!(!pens_held(&doc, &me, &[]).contains(&format!("{me}/chunk")));
+}
+
+/// **A box that is not a stage publishes heads exactly as it always did.**
+///
+/// The load-bearing negative. [`Heads::stage`] is set from the doc now, and
+/// a wiring that set it on every box would leave every non-owner unable to
+/// seal — which is not a fence, it is an outage, and it would look like one
+/// only under partition. So this asserts today's behaviour verbatim,
+/// *including* the part that surprises: an ordinary box signs a head for a
+/// dataset it does not own, because a holder sealing its own snapshot of
+/// somebody else's notes is what a replica has always done. The fence stops
+/// writes; it was never the thing that stopped seals.
+#[test]
+fn a_box_that_is_not_a_stage_publishes_heads_exactly_as_before() {
+	let (mut a, b) = (Box_::new("pen_held_a"), Box_::new("pen_held_b"));
+	let (mine, theirs) = (format!("{}/chunk", a.name), format!("{}/chunk", b.name));
+	let na = a.open(&doc_owning(&a, &b, 1, None, &theirs, &b.name));
+
+	assert_eq!(na.heads.pen(), Pen::Held, "nobody elected this box a stage");
+	na.heads
+		.accept(&a.head(&mine, 1))
+		.expect("its own dataset, obviously");
+	na.heads.accept(&a.head(&theirs, 1)).expect(
+		"and a dataset south owns: this box holds a replica of it and seals \
+		 snapshots of what it holds, exactly as it did in chapter 2",
+	);
+}
+
+/// **A stage signs heads for what it owns and refuses everything else.**
+///
+/// The pen comes off the doc, on the same delivery that enrolls the peers'
+/// keys — so it needs no restart and cannot drift from the fence's idea of
+/// who owns what. The last assertion is the one that keeps a stage useful:
+/// refusing to *replicate* the owner's head would turn a stage into a box
+/// that cannot hold what it was pinned to hold.
+#[test]
+fn a_stage_signs_heads_only_for_the_pens_the_doc_leaves_it() {
+	let (mut a, b) = (Box_::new("pen_stage_a"), Box_::new("pen_stage_b"));
+	let (mine, theirs) = (format!("{}/chunk", a.name), format!("{}/chunk", b.name));
+	let signed = doc_owning(&a, &b, 1, None, &theirs, &b.name);
+	let na = a.open(&signed);
+
+	na.elect_stage(true);
+	// A pen is a doc receipt like any other, so re-delivering the doc in
+	// force is all it takes — no restart, which is the whole property.
+	na.enroll(&signed.parse().unwrap());
+	assert!(na.heads.pen().is_stage());
+
+	na.heads
+		.accept(&a.head(&mine, 1))
+		.expect("a stage still holds its own pens");
+	match na.heads.accept(&a.head(&theirs, 1)) {
+		Err(PoolError::Refused(why)) => assert!(
+			why.contains("shared stage") && why.contains(&theirs),
+			"the refusal has to name what happened to the writes: {why}"
+		),
+		other => panic!("a stage that signs a foreign head is a second author: {other:?}"),
+	}
+	na.heads
+		.accept(&b.head(&theirs, 1))
+		.expect("the owner's own head is replication, and a stage replicates");
+}
+
+/// **"We have not looked yet" reads as reachable**, and the WAN coming back
+/// changes the answer with no restart.
+///
+/// Three postures over one fence, in the order a campsite meets them. The
+/// first is the one that only shows up at boot: [`Node::down`] is empty
+/// until the first sweep, and reading that as "everyone is down" would have
+/// a freshly rebooted stage journal writes on behalf of an owner sitting
+/// there perfectly healthy — two writers on one dataset, arriving by way of
+/// a boot sequence.
+#[test]
+fn a_stage_stages_only_once_the_sweep_has_seen_the_owner_go_quiet() {
+	let (mut a, b) = (Box_::new("reach_a"), Box_::new("reach_b"));
+	let theirs = format!("{}/chunk", b.name);
+	let na = a.open(&doc_owning(&a, &b, 1, None, &theirs, &b.name));
+
+	let fence = Fence::of(na.fed.clone(), theirs.clone())
+		.with_stage(stage::Stage::on().with_reach(na.clone()));
+	let write = SocketMessage {
+		resource: "chunks/lusab_babad/value".into(),
+		value: Some("packing list".into()),
+		op: Some("babab_dabab".into()),
+		..Default::default()
+	};
+
+	// 1. Fresh box, no sweep yet.
+	assert!(na.down().is_empty(), "no sweep has run");
+	assert!(
+		na.reachable(&b.name),
+		"un-polled has to read as reachable, or a reboot invents a partition"
+	);
+	assert!(
+		matches!(fence.verdict_socket(&write), stage::Verdict::Fenced(_)),
+		"so a stage that has just come up fences and says where the pen went"
+	);
+
+	// 2. The peer beaconed once and then went silent past the down window.
+	na.peers.write().unwrap().insert(b.name.clone(), Seen {
+		beacon: Beacon::now(b.name.clone(), 1, 0),
+		at: pool::now_secs().saturating_sub(PEER_DOWN_SECS + 1),
+		down_logged: false,
+	});
+	assert!(
+		na.sweep_down().is_empty(),
+		"nothing came back on this sweep"
+	);
+	assert!(!na.reachable(&b.name));
+	assert_eq!(fence.verdict_socket(&write), stage::Verdict::Staged {
+		owner: b.name.clone()
+	});
+
+	// 3. The WAN comes back. Asked per call, never cached, so the very next
+	// write is fenced again — no restart, which is the point of `Reach`.
+	na.peers.write().unwrap().get_mut(&b.name).unwrap().at = pool::now_secs();
+	assert!(
+		na.sweep_down().contains(&b.name),
+		"the sweep has to report the peer that came back \u{2014} it is the stage \
+		 drain's only trigger"
+	);
+	assert!(matches!(
+		fence.verdict_socket(&write),
+		stage::Verdict::Fenced(_)
+	));
+}
+
+/// **A doc that takes our pen triggers exactly one demotion replay; a doc
+/// that moves no pen triggers none.**
+///
+/// The trigger, not the tail: see [`Node::demote`] for what is and is not
+/// built behind it. What is pinned here is the condition — detected on the
+/// same delivery that fences the box, once per pen actually lost, and never
+/// on an epoch bump or on a pen this box *gained*.
+#[test]
+fn a_doc_that_takes_our_pen_is_what_triggers_a_demotion_replay() {
+	let (mut a, b) = (Box_::new("demote_a"), Box_::new("demote_b"));
+	let mine = format!("{}/chunk", a.name);
+	let na = a.open(&doc_of(&a, &b, 1, None));
+
+	// An epoch that only fences everybody behind it moves no pen.
+	na.take_doc(&b.name, &doc_of(&a, &b, 2, None));
+	assert!(
+		na.demotions().is_empty(),
+		"an epoch bump that changes no owner is not a demotion"
+	);
+
+	na.take_doc(&b.name, &doc_owning(&a, &b, 3, None, &mine, &b.name));
+	let lost = na.demotions();
+	assert_eq!(lost.len(), 1, "exactly one pen left this box: {lost:?}");
+	assert_eq!(lost[0].dataset, mine);
+	assert_eq!(lost[0].to, b.name);
+
+	// The doc says the same thing again: still one demotion, because the pen
+	// moved once. A ceremony re-delivered is not a second ceremony.
+	na.take_doc(&b.name, &doc_owning(&a, &b, 4, None, &mine, &b.name));
+	assert_eq!(na.demotions().len(), 1);
+
+	// …and *gaining* a pen is the other half of the same diff. It drops
+	// sessions; it replays nothing, because nothing was owed to anybody.
+	let theirs = format!("{}/chunk", b.name);
+	na.take_doc(&b.name, &doc_owning(&a, &b, 5, None, &theirs, &a.name));
+	assert_eq!(
+		na.demotions().len(),
+		1,
+		"a pen arriving owes nobody a replay"
+	);
+}
+
+/// **A peer leaving the down set is what drains a stage**, and the drain
+/// forecasts a visible copy rather than a silent fast-forward.
+///
+/// Canon is [`Unread`] — nothing on this box can read the owner's current
+/// versions yet — so a held write whose base is *something* lands as a
+/// conflict copy. That is the safe direction and it is asserted here rather
+/// than described, because the unsafe direction (guess a version, forecast
+/// a fast-forward, overwrite what the owner wrote while we were away) is
+/// the one this whole chapter exists to refuse.
+#[test]
+fn a_peer_coming_back_drains_the_stage_and_never_guesses_canon() {
+	plane();
+	let (mut a, b) = (Box_::new("drain_a"), Box_::new("drain_b"));
+	let na = a.open(&doc_of(&a, &b, 1, None));
+
+	let mut journal = StageJournal::open(a.dir.join("stage")).unwrap();
+	journal
+		.accept(
+			"nina",
+			"babab_dabab",
+			"chunks/lusab_babad/value",
+			"# Packing list",
+			Some("1234"),
+		)
+		.unwrap();
+	assert_eq!(journal.pending_count(), 1);
+	Plane::current()
+		.unwrap()
+		.register_stage("chunk", Arc::new(std::sync::Mutex::new(journal)));
+
+	let done = na.drain_stages(&b.name);
+	assert_eq!(
+		(done.fast_forwards, done.conflict_copies),
+		(0, 1),
+		"canon is unread, so the only honest forecast is a visible copy"
+	);
+	assert!(
+		done.duplicates == 0,
+		"and nothing may be acked out of the queue on a canon that said nothing"
+	);
+}
+
+// ── the plane's shape ──────────────────────────────────────────────────
+
+#[test]
+fn a_doc_address_parses_the_way_a_client_reads_one() {
+	assert_eq!(
+		address("https://south.example").unwrap(),
+		(true, "south.example".into(), 443)
+	);
+	assert_eq!(
+		address("http://127.0.0.1:4000/").unwrap(),
+		(false, "127.0.0.1".into(), 4000)
+	);
+	// A scheme-less address is ambiguous about TLS, and guessing wrong is
+	// either a failed dial or a plaintext one.
+	assert!(address("south.example:4000").is_err());
+}

@@ -17,6 +17,7 @@ use axum::{
 };
 use common::{
 	conf::Conf,
+	fenced::fence_writes,
 	init::save_db,
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
@@ -122,6 +123,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(short_timeout()),
 		)
 		.route("/media", post(ends::media_post).layer(media_timeout()))
+		// Every route, unlike chunk's: media has no read that arrives as an
+		// unsafe method, so "unsafe method = write" is exactly right here and
+		// a per-route mount would only be four places to forget one.
+		//
+		// HTTP only, and deliberately. media's socket dispatch writes
+		// nothing — but `views/all/paged` carries its query in `value`, and
+		// `Fence::check_socket` reads a `value` as a write, so guarding the
+		// socket too would refuse a *read* on a fenced node. Reads are always
+		// served; see `common::fenced`.
+		.layer(from_fn(fence_writes))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		.layer(
 			tower::ServiceBuilder::new()
@@ -132,13 +143,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(Extension(shutdown_rx.clone()))
 				.layer(Extension(resource_tx.clone()))
 				.layer(Extension(task_tx.clone()))
-				.layer(Extension(db.clone())),
+				.layer(Extension(db.clone()))
+				.layer(Extension(common::node::fence(conf))),
 		);
 
 	let conversion_service = tokio::spawn(db::task::conversion_service(
 		db.clone(),
 		shutdown_rx.clone(),
-		resource_tx,
+		resource_tx.clone(),
 		task_rx,
 	));
 
@@ -167,6 +179,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		Box::new(move || save_db(conf, &db, true)),
 	)
 	.await
+	// The ping plane: a conversion finishing on another node re-requests a
+	// view here. Inert without a `common::node::Plane`, which is every dev
+	// binary.
+	.with_resource(resource_tx, shutdown_rx)
 }
 
 /// The socket options media's `/stream` runs with — plain text, and this

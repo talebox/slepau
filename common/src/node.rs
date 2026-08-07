@@ -27,15 +27,39 @@
 //! Seal before save is deliberate. Both read the same in-memory DB, so
 //! both are complete; doing the seal first means a kill during the save
 //! still leaves the snapshot in the pool.
+//!
+//! ## The node around it
+//!
+//! A service also has to reach *out* of itself: onto the node's wire, so a
+//! save here re-requests a view over there, and at the node's placement
+//! doc, so a write it no longer owns is refused. Both hang off [`Plane`],
+//! which the one binary installs before it builds anything and which is
+//! simply absent in every dev binary.
 
-use std::future::{Future, IntoFuture};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	future::{Future, IntoFuture},
+	sync::{Arc, OnceLock, RwLock},
+};
 
 use axum::Router;
 use env_logger::Env;
-use log::{error, info};
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+use log::{debug, error, info};
+use tokio::{
+	net::TcpListener,
+	sync::{broadcast, watch},
+	task::JoinHandle,
+};
 
-use crate::{conf::Conf, utils::wait_terminate};
+use crate::{
+	conf::Conf,
+	federation::{Doc, Fed},
+	fenced::Fence,
+	socket::{ResourceMessage, ResourceSender},
+	stage::{Reach, Stage, StageJournal},
+	utils::wait_terminate,
+	wire::{Ping, WireHandle},
+};
 
 /// Run at shutdown, after every task has stopped: save the DB, flush the
 /// cache. Boxed because each service saves a different type.
@@ -47,6 +71,11 @@ pub type Finish = Box<dyn FnOnce() + Send>;
 /// `talebox` fail on a port collision *before* any service starts serving.
 pub struct Slepau {
 	pub conf: &'static Conf,
+	/// This service's resource fanout — the channel its sockets broadcast
+	/// on — once [`Slepau::with_resource`] has been told about it. `None`
+	/// for a service that has no socket layer, and for one that hasn't been
+	/// joined to the ping plane.
+	resource: Option<ResourceSender>,
 	listener: TcpListener,
 	router: Router,
 	tasks: Vec<JoinHandle<()>>,
@@ -69,6 +98,7 @@ impl Slepau {
 		info!("[{}] Public url is on '{}'.", conf.service, conf.url);
 		Self {
 			conf,
+			resource: None,
 			listener,
 			router,
 			tasks,
@@ -76,11 +106,42 @@ impl Slepau {
 		}
 	}
 
+	/// Joins this service's resource fanout to the node's ping plane.
+	///
+	/// One line in a service's `build`, beside the `Extension` that hands
+	/// the same channel to its sockets — and a no-op with no [`Plane`]
+	/// installed, which is every dev binary: no task, no extra receiver on
+	/// the channel, nothing registered. That is the "federation of zero is
+	/// chapter 2" property, and it is the absence of an install rather than
+	/// a flag anyone has to remember.
+	///
+	/// `shutdown` is the very receiver `build` was handed: the fanout task
+	/// goes into this service's task list, so [`Slepau::run`] waits for it
+	/// like any other.
+	pub fn with_resource(
+		mut self,
+		tx: ResourceSender,
+		shutdown: watch::Receiver<()>,
+	) -> Self {
+		if let Some(plane) = Plane::current() {
+			self
+				.tasks
+				.push(plane.join(self.conf.service, tx.clone(), shutdown));
+		}
+		self.resource = Some(tx);
+		self
+	}
+
+	/// This service's resource fanout, for whoever carries it — the one
+	/// thing `talebox` could not reach before [`Plane`] existed.
+	pub fn resource(&self) -> Option<&ResourceSender> { self.resource.as_ref() }
+
 	/// Serves until `shutdown_rx` fires, then joins, then finishes. See
 	/// the module docs for why the order is seal-then-save.
 	pub async fn run(self, mut shutdown_rx: watch::Receiver<()>) {
 		let Self {
 			conf,
+			resource: _,
 			listener,
 			router,
 			tasks,
@@ -138,3 +199,344 @@ where
 	shutdown_tx.send(()).ok();
 	run.await.ok();
 }
+
+// ── the join between the two planes ────────────────────────────────────
+
+/// **Where a carried service meets the node carrying it.**
+///
+/// Two fanouts run side by side in the one binary and used not to know
+/// about each other. Services broadcast on a [`ResourceSender`] — one per
+/// service, the channel a websocket re-requests views off. The wire
+/// broadcasts on a [`WireHandle`] — one per *node*, the connection to the
+/// peers. With no join between them a chunk saved at north did not
+/// re-request a view at south, because the wire's end of the ping plane
+/// was a channel with nothing on it.
+///
+/// ```text
+///  a carried service         the Plane            the peers
+///  ─────────────────        ─────────          ─────────
+///  tx_resource  ─join()─►  fanout          ────────►  Ping
+///  tx_resource  ◄────────  deliver_ping    ◄────────  Ping
+///  fence()      ◄────────  the doc in force ◄────────  Doc
+/// ```
+///
+/// ## Installed by the one binary, absent everywhere else
+///
+/// [`Plane::install`] is called once by `talebox`, before it builds a
+/// single service. No other process calls it — not one `run_*` dev binary
+/// — so [`Plane::current`] stays `None` and nothing here runs: no task, no
+/// second receiver on anyone's channel, and a [`Fence`] with no doc behind
+/// it. A federation of zero is chapter 2 byte for byte, and it is that way
+/// because nothing was installed, not because a flag says so.
+///
+/// ## One wire handle, or the loop guard never fires
+///
+/// [`WireHandle::deliver_ping`] and [`WireHandle::broadcast_ping_from`]
+/// have to be the same handle: delivery remembers the local id it minted,
+/// and the fanout task forgets it again when that broadcast comes back
+/// around. Two handles and two nodes trade one ping until one of them
+/// falls over. So the wire lives here, once, rather than in a field each
+/// service builds for itself — which is also why [`Plane::deliver_ping`]
+/// exists at all instead of callers pairing a handle with a channel and
+/// hoping they picked the matching pair.
+pub struct Plane {
+	wire: WireHandle,
+	/// The federation state this node's fences read. `None` is a box that
+	/// carries services but never joined a federation.
+	fed: Option<Arc<Fed>>,
+	/// This box's shared-stage posture, built once at install and handed to
+	/// every fence [`Plane::fence`] makes.
+	///
+	/// Once, not per fence, for two reasons: [`Stage::from_env`] shouts a
+	/// warning when the switch is on and a box that is a stage should say so
+	/// once rather than once per carried service; and the reachability behind
+	/// it is the node's one wire, so building it per service would invite two
+	/// answers to "is the owner up".
+	stage: Stage,
+	/// Every carried service's fanout, by [`Conf::service`].
+	resources: RwLock<BTreeMap<&'static str, ResourceSender>>,
+	/// Every carried service's stage journal, by [`Conf::service`] — empty
+	/// on every box that is not a stage.
+	///
+	/// Here rather than in the service that opened it because the thing that
+	/// learns a missing owner has come back is the node's wire, and the wire
+	/// cannot name `chunk`'s types any more than `chunk` can name the wire's.
+	/// Same reason [`Plane::live_peers`] is a slot rather than a channel.
+	stages: RwLock<BTreeMap<&'static str, Arc<std::sync::Mutex<StageJournal>>>>,
+	/// Peers whose beacon is current, last time the transport looked.
+	///
+	/// `None` until something publishes one, and the distinction matters: a
+	/// box that has never been told is not a box every peer is dead on.
+	/// [`Plane::live_peers`]'s one reader — auth's flip ceremony — treats
+	/// `None` as "no liveness to go on" and falls back to the weaker test it
+	/// had before, rather than refusing every flip on a box whose wire
+	/// nobody drains.
+	live: RwLock<Option<Arc<BTreeSet<String>>>>,
+}
+
+/// Where a peer's ping ended up. Three outcomes because two of them are
+/// worth different log lines: one is a peer misbehaving, the other is this
+/// node not carrying what the peer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivered {
+	/// On the named service's fanout, and going no further.
+	Applied,
+	/// It had already crossed a wire. A ping is terminal, so whoever sent
+	/// this is fanning out when it shouldn't — log it, never pass it on.
+	Forwarded,
+	/// No carried service answers to [`Ping::service`]. Normal while a
+	/// federation is mid-upgrade, or when the peer carries a slepau this box
+	/// doesn't; dropping it is right either way, because the alternative is
+	/// guessing whose clients to wake.
+	Unknown,
+}
+
+static PLANE: OnceLock<Plane> = OnceLock::new();
+
+impl Plane {
+	pub fn new(wire: WireHandle, fed: Option<Arc<Fed>>) -> Self {
+		Self {
+			wire,
+			fed,
+			stage: Stage::from_env(),
+			resources: Default::default(),
+			stages: Default::default(),
+			live: Default::default(),
+		}
+	}
+
+	/// **Hands the wire's knowledge of who is down to the stage.**
+	///
+	/// Without this a [`Stage`] answers [`crate::stage::Everyone`] — nothing
+	/// is down, so it stages nothing and behaves as a plain fence. Safe, and
+	/// also useless: the only thing in the process that knows a peer has gone
+	/// quiet is the node's wire, and `talebox::fed::Node` is what implements
+	/// [`Reach`] over it.
+	///
+	/// Called by `talebox::serve` on the plane it is about to install, before
+	/// any service is built — a fence made from a plane that learned this
+	/// afterwards would be a fence that still thinks everyone is up.
+	pub fn reaching(mut self, reach: Arc<dyn Reach>) -> Self {
+		self.stage = self.stage.with_reach(reach);
+		self
+	}
+
+	/// Installs this process's plane, once, **before any service is built**
+	/// — [`Slepau::with_resource`] reads it, so a service built first would
+	/// silently join nothing.
+	///
+	/// A second install keeps the first and says so rather than replacing
+	/// it: the echo suppression is per-[`WireHandle`], so swapping the
+	/// handle out from under the services already joined to it is exactly
+	/// the loop this plane is built to prevent.
+	pub fn install(plane: Plane) -> &'static Plane {
+		let mut mine = false;
+		let current = PLANE.get_or_init(|| {
+			mine = true;
+			plane
+		});
+		if !mine {
+			error!(
+				"A second node plane was installed; keeping the first. Services \
+				already joined hold the first one's wire, and a ping the two \
+				handles don't share is a ping that loops."
+			);
+		}
+		current
+	}
+
+	/// This process's plane, or `None` on a box that carries one service and
+	/// no federation.
+	pub fn current() -> Option<&'static Plane> { PLANE.get() }
+
+	/// The node's one wire handle.
+	pub fn wire(&self) -> &WireHandle { &self.wire }
+
+	pub fn fed(&self) -> Option<&Arc<Fed>> { self.fed.as_ref() }
+
+	/// **The placement doc in force**, or `None` on a box that is in no
+	/// federation *or* has joined one and not been handed a doc yet.
+	///
+	/// Both of those are one answer on purpose. A caller reaching through
+	/// [`Plane::fed`] has two `Option`s to get right and only ever wants the
+	/// conjunction — and the seal path is one of the callers, where forgetting
+	/// the second half would mean ranking a snapshot over a doc that hasn't
+	/// arrived instead of over this box alone.
+	pub fn doc(&self) -> Option<Arc<Doc>> { self.fed.as_ref().and_then(|fed| fed.doc()) }
+
+	/// A fence for the dataset `conf`'s service writes, carrying this box's
+	/// shared-stage posture.
+	///
+	/// Cheap and clonable, and it caches no decision: see
+	/// [`crate::fenced`]. The stage rides on the fence rather than beside it
+	/// because it is an amendment to the same answer, off the same doc and
+	/// the same node name — two objects would be two places to ask.
+	///
+	/// [`Fence::solo`] gets none of it, and needs none: no doc means nothing
+	/// is ever fenced, so there is no refusal for a stage to soften.
+	pub fn fence(&self, conf: &Conf) -> Fence {
+		match &self.fed {
+			Some(fed) => {
+				Fence::of(fed.clone(), &conf.pool_dataset).with_stage(self.stage.clone())
+			},
+			None => Fence::solo("", &conf.pool_dataset),
+		}
+	}
+
+	/// This box's shared-stage posture, for a caller that wants the switch
+	/// without a fence around it.
+	pub fn stage(&self) -> &Stage { &self.stage }
+
+	/// One carried service's stage journal, so the wire can drain it when the
+	/// owner it was holding writes for comes back.
+	///
+	/// Registered by the service that opened it (`chunk::serve::build`), for
+	/// the same reason its fanout is: the service owns the file, the node
+	/// owns the event that empties it.
+	pub fn register_stage(
+		&self,
+		service: &'static str,
+		journal: Arc<std::sync::Mutex<StageJournal>>,
+	) {
+		self.stages.write().unwrap().insert(service, journal);
+	}
+
+	/// Every registered stage journal, by service. Empty on every box a human
+	/// did not elect as a stage.
+	pub fn stages(&self) -> Vec<(&'static str, Arc<std::sync::Mutex<StageJournal>>)> {
+		self
+			.stages
+			.read()
+			.unwrap()
+			.iter()
+			.map(|(service, journal)| (*service, journal.clone()))
+			.collect()
+	}
+
+	/// One carried service's fanout — what `talebox` could not reach before
+	/// this type existed.
+	pub fn resource(&self, service: &str) -> Option<ResourceSender> {
+		self.resources.read().unwrap().get(service).cloned()
+	}
+
+	/// **Who is actually up**, as the node's wire last counted it.
+	///
+	/// Published by the transport's down-sweep and read by the one ceremony
+	/// that must not guess: a flip is safe because the node losing the pen
+	/// *reads* the new doc, so "the doc lists an address for it" is not the
+	/// question — "has it said anything lately" is. A doc address for a box
+	/// that has been off for a week is exactly the flip that manufactures
+	/// two pens.
+	///
+	/// The set travels between two things in the same process, which is why
+	/// it is a slot here rather than a second channel: the transport lives
+	/// in the `talebox` bin and the ceremony lives in `auth`, and neither
+	/// can name the other's type.
+	pub fn live_peers(&self) -> Option<Arc<BTreeSet<String>>> {
+		self.live.read().unwrap().clone()
+	}
+
+	/// The transport's end of [`Plane::live_peers`]. Called on every sweep,
+	/// so a peer that went quiet stops being deliverable within one sweep
+	/// rather than at the next restart.
+	pub fn set_live_peers(&self, live: BTreeSet<String>) {
+		*self.live.write().unwrap() = Some(Arc::new(live));
+	}
+
+	/// Joins one carried service's fanout to this plane, both ways at once.
+	///
+	/// Returns the task that carries that service's local broadcasts out to
+	/// the peers; the caller keeps it so shutdown joins it like any other.
+	pub fn join(
+		&self,
+		service: &'static str,
+		tx: ResourceSender,
+		shutdown: watch::Receiver<()>,
+	) -> JoinHandle<()> {
+		let rx = tx.subscribe();
+		self.resources.write().unwrap().insert(service, tx);
+		tokio::spawn(fanout(service, self.wire.clone(), rx, shutdown))
+	}
+
+	/// Applies a peer's ping to the fanout of the service it names.
+	///
+	/// **Terminal, by both rules.** [`WireHandle::deliver_ping`] refuses
+	/// anything that already crossed a wire, and the [`fanout`] task that
+	/// sees the result recognizes the id this call just minted and stops it
+	/// going back out. There is deliberately nothing here to forward with.
+	pub fn deliver_ping(&self, ping: Ping) -> Delivered {
+		let Some(tx) = self.resource(&ping.service) else {
+			return Delivered::Unknown;
+		};
+		if self.wire.deliver_ping(ping, &tx) {
+			Delivered::Applied
+		} else {
+			Delivered::Forwarded
+		}
+	}
+}
+
+/// One service's local broadcasts, crossing to the peers.
+///
+/// Reads the very channel [`WireHandle::deliver_ping`] writes to, which is
+/// what arms the echo suppression: a ping delivered from a peer reappears
+/// here like any other broadcast, and [`WireHandle::broadcast_ping_from`]
+/// recognizes its own id and drops it.
+///
+/// **Loss-tolerant on purpose.** A receiver that fell behind skips what it
+/// missed and keeps going. Clients re-request views, so a dropped ping
+/// costs a round trip and never a write — which is why there is no retry,
+/// no queue of our own, and no ack.
+async fn fanout(
+	service: &'static str,
+	wire: WireHandle,
+	mut rx: broadcast::Receiver<ResourceMessage>,
+	mut shutdown: watch::Receiver<()>,
+) {
+	loop {
+		tokio::select! {
+			_ = shutdown.changed() => return,
+			message = rx.recv() => match message {
+				Ok(message) => { wire.broadcast_ping_from(service, &message); },
+				Err(broadcast::error::RecvError::Lagged(n)) => {
+					debug!("[{service}] {n} local broadcast(s) went out un-fanned.");
+				},
+				Err(broadcast::error::RecvError::Closed) => return,
+			},
+		}
+	}
+}
+
+/// This service's fence — one line in a `build`, and the same line whether
+/// or not this box is part of a federation.
+///
+/// Without a [`Plane`] this is [`Fence::solo`]: no doc, so nothing is ever
+/// refused, so a dev binary's routers behave exactly as they did before the
+/// fence was mounted on them.
+pub fn fence(conf: &Conf) -> Fence {
+	match Plane::current() {
+		Some(plane) => plane.fence(conf),
+		None => Fence::solo("", &conf.pool_dataset),
+	}
+}
+
+/// The placement doc this process runs on — the free-function twin of
+/// [`fence`], for the callers that want the doc itself rather than one
+/// dataset's decision off it.
+///
+/// `None` is **a federation of zero**, which is every dev binary, every unit
+/// test in the tree, and every box that has not joined one. It is not an
+/// error and not a refusal: whoever asks is expected to have a local answer
+/// ready, and to give exactly the answer it gave before there were docs.
+pub fn doc() -> Option<Arc<Doc>> { Plane::current().and_then(Plane::doc) }
+
+/// The node's wire. An inert handle when there is no node: every send is an
+/// uncontended lock and a push nobody receives.
+pub fn wire() -> WireHandle {
+	Plane::current()
+		.map(|plane| plane.wire.clone())
+		.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests;

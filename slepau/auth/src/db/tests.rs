@@ -1,14 +1,16 @@
 use std::sync::{Arc, RwLock};
 
+use common::federation::Tier;
 use rand::distr::{Alphanumeric, SampleString};
 use serde_json::json;
 
 use super::{
-	invite::{InviteKind, InviteSet},
+	invite::{InviteKind, InviteSet, NodeGrant},
+	node::{JoinRequest, NodeInviteSet},
 	stats::DBAuthStats,
 	*,
 };
-use crate::{test_env, CAP_STATUS_READ};
+use crate::{test_env, user::UserSet, CAP_STATUS_READ, CLAIM_HOME};
 
 #[test]
 fn users() {
@@ -353,6 +355,269 @@ fn only_an_admin_of_the_site_mints_invites() {
 		db.get_invites("nosy12", site_id),
 		Err(DbError::AuthError)
 	));
+}
+
+// ── the `home` claim ─────────────────────────────────────────────────
+
+#[test]
+fn home_round_trips_and_absent_is_chapter_two() {
+	let (mut db, site_id) = household();
+
+	// Absent: exactly what it was before `home` existed.
+	assert_eq!(db.user_home("grandma", Some(site_id)), None);
+	assert!(
+		!serde_json::to_string(&db).unwrap().contains(CLAIM_HOME),
+		"and a DB with no home in it writes no home out"
+	);
+
+	db.mod_user("john12", site_id, "grandma", UserSet {
+		active: None,
+		claims: Some([(CLAIM_HOME.into(), json!("lusab"))].into()),
+		pass: None,
+	})
+	.unwrap();
+	assert_eq!(
+		db.user_home("grandma", Some(site_id)).as_deref(),
+		Some("lusab")
+	);
+
+	// Through the DB's own serialization, both ways.
+	let text = serde_json::to_string(&db).unwrap();
+	let db: DBAuth = serde_json::from_str(&text).unwrap();
+	assert_eq!(
+		db.user_home("grandma", Some(site_id)).as_deref(),
+		Some("lusab"),
+		"a home survives a restart"
+	);
+}
+
+#[test]
+fn a_site_wide_home_is_a_default_the_member_overrides() {
+	let (mut db, site_id) = household();
+	db.mod_site("john12", site_id, site::SiteSet {
+		name: "Home".into(),
+		hosts: vec![],
+		max_age: 60,
+		claims: [(CLAIM_HOME.into(), json!("lusab"))].into(),
+	})
+	.unwrap();
+	assert_eq!(
+		db.user_home("grandma", Some(site_id)).as_deref(),
+		Some("lusab"),
+		"the household's default reaches a member with no home of their own"
+	);
+
+	db.mod_user("john12", site_id, "grandma", UserSet {
+		active: None,
+		claims: Some([(CLAIM_HOME.into(), json!("tusaf"))].into()),
+		pass: None,
+	})
+	.unwrap();
+	assert_eq!(
+		db.user_home("grandma", Some(site_id)).as_deref(),
+		Some("tusaf"),
+		"and their own wins"
+	);
+}
+
+#[test]
+fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
+	let (mut db, site_id) = household();
+	let set = |v: serde_json::Value| UserSet {
+		active: None,
+		claims: Some([(CLAIM_HOME.into(), v)].into()),
+		pass: None,
+	};
+
+	for bad in [json!("north"), json!("lusab-babab"), json!(""), json!(7)] {
+		assert!(
+			db.mod_user("john12", site_id, "grandma", set(bad.clone()))
+				.is_err(),
+			"'{bad}' is not one proquint"
+		);
+	}
+	assert_eq!(
+		db.user_home("grandma", Some(site_id)),
+		None,
+		"and none of them stuck"
+	);
+
+	// A site claim meets the same refusal, and so does an admin's.
+	assert!(db
+		.mod_site("john12", site_id, site::SiteSet {
+			name: "Home".into(),
+			hosts: vec![],
+			max_age: 60,
+			claims: [(CLAIM_HOME.into(), json!("nowhere"))].into(),
+		})
+		.is_err());
+	assert!(db
+		.mod_admin(
+			"john12",
+			"john12",
+			serde_json::from_value(json!({
+				"active": true,
+				"claims": {"home": "nowhere"},
+				"sites": [],
+				"super": true
+			}))
+			.unwrap()
+		)
+		.is_err());
+}
+
+// ── node invites: the same plumbing, enrolling a box ─────────────────
+
+fn node_key(n: u8) -> [u8; 32] {
+	let mut k = [0u8; 32];
+	k[0] = n;
+	k[1] = n.wrapping_mul(31).wrapping_add(7);
+	k
+}
+
+fn node_invite(db: &mut DBAuth, tier: Tier) -> (invite::InviteId, String) {
+	let out = db
+		.new_node_invite("john12", NodeInviteSet {
+			grant: NodeGrant {
+				tier,
+				household: "south".into(),
+				..Default::default()
+			},
+			max_age: 0,
+		})
+		.unwrap();
+	(out.id, out.secret)
+}
+
+#[test]
+fn a_node_invite_is_single_use_under_concurrency() {
+	let (mut db, _) = household();
+	let (id, secret) = node_invite(&mut db, Tier::Blind);
+	let db = Arc::new(RwLock::new(db));
+
+	// Every racer presents a *different* node key, so what stops the losers
+	// is the burned secret and not a name collision.
+	let racers: Vec<_> = (0..8u8)
+		.map(|i| {
+			let db = db.clone();
+			let secret = secret.clone();
+			std::thread::spawn(move || {
+				db.write()
+					.unwrap()
+					.redeem_node_invite(JoinRequest {
+						id,
+						secret,
+						node_pk: hex::encode(node_key(i + 1)),
+						addrs: vec![],
+					})
+					.is_ok()
+			})
+		})
+		.collect();
+
+	let won = racers
+		.into_iter()
+		.map(|r| r.join().unwrap())
+		.filter(|won| *won)
+		.count();
+	assert_eq!(won, 1, "exactly one of eight boxes redeems");
+
+	let db = db.read().unwrap();
+	assert!(db.invites.is_empty(), "and the link is gone");
+	assert_eq!(db.joins.len(), 1);
+}
+
+#[test]
+fn a_node_invite_carries_its_tier_to_the_join() {
+	let (mut db, _) = household();
+	let (id, secret) = node_invite(&mut db, Tier::Blind);
+
+	let join = db
+		.redeem_node_invite(JoinRequest {
+			id,
+			secret,
+			node_pk: hex::encode(node_key(9)),
+			addrs: vec!["  https://south.example:4000 ".into(), "  ".into()],
+		})
+		.unwrap();
+
+	assert_eq!(join.grant.tier, Tier::Blind);
+	assert_eq!(join.grant.household, "south");
+	assert_eq!(
+		join.name,
+		common::federation::Doc::node_name(&node_key(9)),
+		"the box doesn't get to pick its own name"
+	);
+	assert_eq!(join.addrs, vec!["https://south.example:4000"]);
+	assert_eq!(db.get_joins("john12").unwrap().len(), 1);
+}
+
+#[test]
+fn a_node_invite_needs_a_household_and_a_real_key() {
+	let (mut db, _) = household();
+	assert!(
+		db.new_node_invite("john12", Default::default()).is_err(),
+		"`spread` counts households; a box with no house can't be counted \
+		 away from another"
+	);
+	assert!(
+		matches!(
+			db.new_node_invite("nobody", NodeInviteSet {
+				grant: NodeGrant {
+					household: "south".into(),
+					..Default::default()
+				},
+				max_age: 0,
+			}),
+			Err(DbError::AuthError)
+		),
+		"and an admin who doesn't exist mints nothing"
+	);
+
+	let (id, secret) = node_invite(&mut db, Tier::Member);
+	assert!(db
+		.redeem_node_invite(JoinRequest {
+			id,
+			secret: secret.clone(),
+			node_pk: hex::encode([0u8; 32]),
+			addrs: vec![],
+		})
+		.is_err());
+	assert!(db
+		.redeem_node_invite(JoinRequest {
+			id,
+			secret,
+			node_pk: "not hex".into(),
+			addrs: vec![],
+		})
+		.is_err());
+	assert!(
+		db.invites.contains_key(&id),
+		"a bounced attempt doesn't burn the link"
+	);
+}
+
+#[test]
+fn a_node_invite_is_not_a_member_invite() {
+	let (mut db, site_id) = household();
+	let (id, secret) = node_invite(&mut db, Tier::Blind);
+
+	assert!(
+		db.redeem_invite(id, &secret, "nina", "nina's pass")
+			.is_err(),
+		"a box does not enrol by picking a password"
+	);
+	assert!(db.peek_invite(id, &secret).is_err());
+	assert_eq!(
+		db.get_invites("john12", site_id).unwrap().total,
+		0,
+		"and it isn't in the site's list"
+	);
+	assert_eq!(db.get_node_invites("john12").unwrap().total, 1);
+
+	// The site's own housekeeping doesn't sweep the federation's links away.
+	db.prune_invites(get_secs());
+	assert!(db.invites.contains_key(&id));
 }
 
 #[test]

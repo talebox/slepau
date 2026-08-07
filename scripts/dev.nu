@@ -188,6 +188,7 @@ def pidfiles [all: bool]: nothing -> list<string> {
 			".tmp/run/*.pid" # this lane
 			".tmp/app_stack/logs/*.pid" # app stack
 			".tmp/e2e/logs/*.pid" # test e2e
+			".tmp/fed/*/logs/*.pid" # the two-node lane's boxes, nginx included
 			".tmp/nginx/*/logs/*.pid" # every rendered nginx prefix
 		]
 	} else {
@@ -198,7 +199,10 @@ def pidfiles [all: bool]: nothing -> list<string> {
 
 # Every port config/routes.toml names, in any lane.
 def all_ports []: nothing -> list<int> {
-	[dev stack docker] | each {|lane| route_ports $lane | values } | flatten | uniq
+	[dev stack docker fed_north fed_south]
+	| each {|lane| route_ports $lane | values }
+	| flatten
+	| uniq
 }
 
 # Is anything bound to this port? `fuser` exits non-zero when nothing is.
@@ -235,12 +239,18 @@ export def "dev stop" [--all, --force] {
 # covers every lane, and adds any port answering that no pid file explains.
 export def "dev status" [--all]: nothing -> table {
 	let lanes = if $all {
-		{dev: ".tmp/run", stack: ".tmp/app_stack/logs", e2e: ".tmp/e2e/logs"}
+		{
+			dev: ".tmp/run"
+			stack: ".tmp/app_stack/logs"
+			e2e: ".tmp/e2e/logs"
+			fed_north: ".tmp/fed/north/logs"
+			fed_south: ".tmp/fed/south/logs"
+		}
 	} else {
 		{dev: ".tmp/run"}
 	}
 	let procs = ($lanes | transpose lane dir | each {|it|
-		# e2e runs on the stack lane's ports
+		# e2e runs on the stack lane's ports; the fed lanes are their own
 		let ports = (route_ports (if $it.lane == "e2e" { "stack" } else { $it.lane }))
 		glob $"($it.dir)/*.pid" | each {|f|
 			let name = ($f | path basename | str replace ".pid" "")
@@ -251,7 +261,7 @@ export def "dev status" [--all]: nothing -> table {
 	let nginx_pids = if $all { (glob ".tmp/nginx/*/logs/nginx.pid") } else { [".tmp/nginx/dev/logs/nginx.pid"] }
 	let nginxes = ($nginx_pids | each {|f|
 		let lane = ($f | path dirname | path dirname | path basename)
-		{lane: $lane, name: "nginx", pid: (pid_of $f), up: (pid_alive $f), port: ((route_ports (if $lane in [dev stack docker] { $lane } else { "dev" })).nginx)}
+		{lane: $lane, name: "nginx", pid: (pid_of $f), up: (pid_alive $f), port: ((route_ports (if $lane in [dev stack docker fed_north fed_south] { $lane } else { "dev" })).nginx)}
 	})
 
 	let known = ($procs | append $nginxes)

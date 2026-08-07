@@ -1,6 +1,7 @@
 use std::{
 	collections::{HashSet, VecDeque},
 	net::SocketAddr,
+	sync::{Arc, Mutex},
 };
 
 use auth::UserClaims;
@@ -11,14 +12,16 @@ use axum::{
 };
 use axum_client_ip::XRealIp;
 use common::{
+	fenced::Fence,
 	socket::{
 		handle_socket, MessageType, ResourceMessage, ResourceSender, SocketCtx,
 		SocketMessage, SocketOpts, SEALED,
 	},
+	stage::{StageJournal, Verdict},
 	utils::{fnv1a, LockedAtomic, REGEX_TITLE},
 	vreji::log_ip_user_id,
 };
-use log::info;
+use log::{info, warn};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
@@ -35,12 +38,21 @@ use crate::{
 };
 type ClientIp = XRealIp;
 
+/// This node's stage journal, when a human elected shared-stage mode.
+///
+/// `None` on every ordinary box — which is every box, unless somebody put
+/// this one in a glovebox and drove it to a campsite. See
+/// [`common::stage`], and `serve::build` for where the `Some` comes from.
+pub type Staging = Option<Arc<Mutex<StageJournal>>>;
+
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
 	Extension(user): Extension<UserClaims>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
+	Extension(fence): Extension<Fence>,
+	Extension(staging): Extension<Staging>,
 	ip: ClientIp,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
@@ -56,27 +68,71 @@ pub async fn websocket_handler(
 				brotli: true,
 				conf: Some(conf()),
 			},
-			move |m, ctx| dispatch(m, ctx, &db, &user, ip),
+			// The same [`Fence`] the router's `fence_writes` layer holds, and
+			// the same decision — now with the stage's third answer in it. A
+			// write to a dataset this node no longer owns is refused here
+			// before dispatch ever sees it, in the wording `Fenced`'s
+			// `Display` gives the HTTP door too, *unless* this box is a stage
+			// and the owner is unreachable, in which case dispatch is told
+			// whose pen it is holding the write for.
+			move |m, ctx| {
+				let staged = match fence.verdict_socket(&m) {
+					Verdict::Write => None,
+					Verdict::Fenced(fenced) => return Err(fenced.into()),
+					Verdict::Staged { owner } => Some(owner),
+				};
+				dispatch(m, ctx, &db, &user, ip, &staging, staged)
+			},
 		)
 	})
 }
 
+/// Chunks this user has a staged write held for, as ids.
+///
+/// Read once per message and handed to every view built from it, so a
+/// list badges in one lock rather than one per row. Empty is the answer
+/// on an ordinary box, and it costs a `None` check to get there.
+fn staged_ids(staging: &Staging, user: &str) -> HashSet<ChunkId> {
+	let Some(journal) = staging else {
+		return HashSet::new();
+	};
+	let Ok(journal) = journal.lock() else {
+		return HashSet::new();
+	};
+	journal
+		.pending(user)
+		.iter()
+		// `chunks/<id>/value` — the same shape `client::proto` re-mints
+		.filter_map(|resource| resource.split('/').nth(1))
+		.filter_map(|id| id.parse::<ChunkId>().ok())
+		.collect()
+}
+
 /// Resource dispatch: turns a request into a reply, or an error reason
+///
+/// `staged` is the owner this node is holding writes for, when the fence's
+/// verdict was [`Verdict::Staged`] — `None` on every ordinary write, which
+/// is every write on a box that holds its own pen.
 fn dispatch(
 	m: SocketMessage,
 	ctx: &SocketCtx,
 	db: &LockedAtomic<DB>,
 	user_claims: &UserClaims,
 	ip: ClientIp,
+	staging: &Staging,
+	staged: Option<String>,
 ) -> Result<Option<SocketMessage>, String> {
 	let user = &user_claims.user;
+	// Reads at a stage include its pending writes — campers must see each
+	// other's notes — and every one of them says so.
+	let badges = staged_ids(staging, user);
 	let get_notes = || {
 		let mut chunks: ChunkVec = db.read().unwrap().get_chunks(user).into();
 		chunks.sort(SortType::Modified);
 		let chunks = chunks.0;
 		let chunks = chunks
 			.into_iter()
-			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Notes)))
+			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Notes)).badge(&badges))
 			.collect::<Vec<_>>();
 		json!(chunks)
 	};
@@ -92,7 +148,7 @@ fn dispatch(
 				vec.sort(SortType::ModifiedDynamic(user.as_str().into()));
 				vec.into()
 			},
-			&|v| json!(ChunkView::from((v, user.as_str(), view_type))),
+			&|v| json!(ChunkView::from((v, user.as_str(), view_type)).badge(&badges)),
 			1,
 		);
 		json!(subtree)
@@ -113,7 +169,7 @@ fn dispatch(
 		json!(chunks
 			.0
 			.into_iter()
-			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Well)))
+			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Well)).badge(&badges))
 			.collect::<Vec<_>>())
 	};
 
@@ -137,6 +193,9 @@ fn dispatch(
 						return write_journaled(
 							Write {
 								id,
+								// The resource exactly as it arrived: what the stage
+								// journal replays home, and what the owner will see.
+								resource: m.resource.clone(),
 								value,
 								op: m.op,
 								base: m.base,
@@ -145,13 +204,16 @@ fn dispatch(
 							db,
 							user,
 							ip,
+							staging,
+							staged,
+							&badges,
 						);
 					}
 					// User wants to change a value
 					let db_chunk: DBChunk = (id, value.as_str()).into();
 					match db.write().unwrap().update_chunk(db_chunk, user) {
 						Ok((users_to_notify, diff, db_chunk)) => {
-							broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user);
+							broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
 							conf().notify_saved();
 							log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
 							return Ok(Some(MessageType::Ok.into()));
@@ -170,7 +232,7 @@ fn dispatch(
 			} else if piece.is_none() {
 				if let Some(v) = db.read().unwrap().get_chunk(id, user) {
 					return Ok(Some(
-						(&ChunkView::from((v, user.as_str(), ViewType::Edit))).into(),
+						(&ChunkView::from((v, user.as_str(), ViewType::Edit)).badge(&badges)).into(),
 					));
 				}
 			}
@@ -255,6 +317,7 @@ fn broadcast_edit(
 	diff: &[String],
 	users_to_notify: HashSet<String>,
 	user: &str,
+	badges: &HashSet<ChunkId>,
 ) {
 	let users = db_chunk.read().unwrap().access_users();
 	// The diff's echo gets skipped (we already have the value),
@@ -267,12 +330,14 @@ fn broadcast_edit(
 		)
 			.into(),
 	);
+	// Badged like any read: the echo that refreshes everyone else's copy
+	// must not be the one message that says a staged write is settled.
 	ctx
 		.tx_resource
 		.send(ResourceMessage::from((
 			format!("chunks/{}", id).as_str(),
 			users,
-			&ChunkView::from((db_chunk, user, ViewType::Edit)),
+			&ChunkView::from((db_chunk, user, ViewType::Edit)).badge(badges),
 		)))
 		.ok();
 
@@ -287,6 +352,10 @@ fn broadcast_edit(
 /// One journaled write, as it arrived
 struct Write {
 	id: ChunkId,
+	/// `chunks/<id>/value`, verbatim. Kept whole because a stage replays
+	/// the write *as it arrived*, not as it landed here: if it conflicted
+	/// locally that is this replica's opinion, and the owner forms its own.
+	resource: String,
 	value: String,
 	op: Option<String>,
 	base: Option<String>,
@@ -348,6 +417,7 @@ fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutc
 		id,
 		conflict_id,
 		seq: None,
+		staged: false,
 	}
 }
 
@@ -359,19 +429,48 @@ fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutc
 ///    conflict);
 /// 1. base matches the current value → apply, as today;
 /// 1. base stale → a conflict copy; the original is never touched.
+///
+/// At a **stage** (`common::stage`) all five rules still run — the local
+/// view is the point of the exercise, and a camper's note has to appear.
+/// Two things change, and only two: the write is appended to this node's
+/// stage journal on its way through, and the ack comes back marked
+/// `staged` with **no sequence**. See [`OpOutcome::staged`] for why those
+/// two go together and can never come apart.
 fn write_journaled(
 	w: Write,
 	ctx: &SocketCtx,
 	db: &LockedAtomic<DB>,
 	user: &str,
 	ip: ClientIp,
+	staging: &Staging,
+	staged: Option<String>,
+	badges: &HashSet<ChunkId>,
 ) -> Result<Option<SocketMessage>, String> {
 	let Write {
 		id,
+		resource,
 		value,
 		op,
 		base,
 	} = w;
+
+	// A verdict of `Staged` with nowhere to put the write is not a lesser
+	// version of staging, it is silent loss. Refuse instead — `serve::build`
+	// makes this unreachable by only electing the stage once the journal is
+	// open, and the day that stops being true this says so.
+	if staged.is_some() && staging.is_none() {
+		return Err(
+			"This node is a stage with no journal open, so it cannot take a write \
+			 it would have to replay. Nothing was changed."
+				.into(),
+		);
+	}
+	// The write about to be taken is staged too, and the echo that refreshes
+	// everyone else's copy must not be the one message that looks settled.
+	let mut badges = badges.clone();
+	if staged.is_some() {
+		badges.insert(id);
+	}
 	// The op id ends up in the dedupe ring and in a chunk's title, so it
 	// can't be arbitrary client-supplied text
 	if let Some(op) = &op {
@@ -403,13 +502,49 @@ fn write_journaled(
 	// the commit and here snapshots a DB that already holds the write, so
 	// the number handed back names a seal it is genuinely in. Read a
 	// moment earlier and it could name the seal it just missed.
+	//
+	// The staged half is the same order for the same reason: the write is
+	// journaled after it has landed locally and before the client is told
+	// anything. A crash in that window loses the entry here, and the
+	// client's own journal — which has had no ack — sends it again.
+	let journal_base = base.clone();
 	let record = |db: &LockedAtomic<DB>, mut outcome: OpOutcome| {
-		outcome.seq = conf().pending_seq();
+		match (&staged, staging) {
+			(Some(owner), Some(journal)) => {
+				outcome.staged = true;
+				// Deliberately not `pending_seq()`. A sequence is this node
+				// promising a seal of its own will cover the write, and a stage's
+				// seals cover nothing: it never publishes the head that would
+				// make one true.
+				outcome.seq = None;
+				if let Some(op) = &op {
+					let held = journal.lock().map_err(|_| ()).and_then(|mut j| {
+						j.accept(user, op, &resource, &value, journal_base.as_deref())
+							.map_err(|err| {
+								warn!("Stage journal refused {op} for {user}: {err}");
+							})
+					});
+					if held.is_err() {
+						// The write is in the local view and nowhere durable. Say so
+						// rather than acking it: an entry the client clears on our
+						// word and we cannot replay is exactly the silent loss
+						// promise 2 refuses.
+						return Err(format!(
+							"This node took '{resource}' for {owner}, which it can't \
+							 reach, but couldn't write it to its stage journal. The \
+							 edit is on screen and is NOT held — keep it in your own \
+							 journal."
+						));
+					}
+				}
+			},
+			_ => outcome.seq = conf().pending_seq(),
+		}
 		if let Some(op) = &op {
 			db.write().unwrap().op_record(user, op, outcome.clone());
 		}
 		conf().notify_saved();
-		outcome
+		Ok(outcome)
 	};
 
 	// `get_chunk_` ignores access on purpose: an id taken by someone
@@ -432,7 +567,7 @@ fn write_journaled(
 			.send(ResourceMessage::from(("chunks", users_to_notify)))
 			.ok();
 		log_ip_user_id("chunk_put", ip.0, user, id.inner().into());
-		return outcome_reply(&record(db, landed(Outcome::Created, id, None)));
+		return outcome_reply(&record(db, landed(Outcome::Created, id, None))?);
 	}
 
 	// 3. A create whose id someone else got to first
@@ -458,9 +593,9 @@ fn write_journaled(
 		let updated = db.write().unwrap().update_chunk(db_chunk, user);
 		match updated {
 			Ok((users_to_notify, diff, db_chunk)) => {
-				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user);
+				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
 				log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
-				return outcome_reply(&record(db, landed(Outcome::Applied, id, None)));
+				return outcome_reply(&record(db, landed(Outcome::Applied, id, None))?);
 			},
 			Err(err) => {
 				log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
@@ -516,7 +651,7 @@ fn write_journaled(
 	outcome_reply(&record(
 		db,
 		landed(Outcome::Conflict, id, Some(conflict_id)),
-	))
+	)?)
 }
 
 #[cfg(test)]
@@ -532,6 +667,19 @@ mod tests {
 	use super::*;
 
 	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	/// An ordinary node's dispatch: it holds its own pen, so no stage and
+	/// no journal. Shadows the real one so every test that isn't about
+	/// shared-stage mode reads exactly as it did before there was one.
+	fn dispatch(
+		m: SocketMessage,
+		ctx: &SocketCtx,
+		db: &LockedAtomic<DB>,
+		user_claims: &UserClaims,
+		ip: ClientIp,
+	) -> Result<Option<SocketMessage>, String> {
+		super::dispatch(m, ctx, db, user_claims, ip, &None, None)
+	}
 
 	/// DB with one chunk owned by john, readable by nina, invisible to poca
 	fn test_setup() -> (
@@ -690,6 +838,7 @@ mod tests {
 				id,
 				conflict_id: None,
 				seq: Some(5),
+				staged: false,
 			});
 		let r = dispatch(
 			write(id, "# Sent twice\n", Some("babab_dabab"), Some("1")),
@@ -1379,5 +1528,205 @@ mod tests {
 			"the node's sealed sequence isn't public"
 		);
 		assert!(dispatch(msg(SEALED), &ctx, &db, &user("john"), test_ip()).is_ok());
+	}
+
+	// ── the Pi at the campsite ───────────────────────────────────────
+	//
+	// The fence's verdict is `common::stage`'s business and is pinned
+	// there; what these pin is what chunk *does* with a `Staged` one — the
+	// write lands, the journal holds it, and the ack says provisional.
+
+	/// A stage's dispatch: a scratch journal and a foreign owner.
+	fn staging_at(what: &str) -> (Staging, std::path::PathBuf) {
+		let dir =
+			std::env::temp_dir().join(format!("chunk_stage_{}_{what}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let journal = StageJournal::open(&dir).unwrap();
+		(Some(Arc::new(Mutex::new(journal))), dir)
+	}
+
+	fn staged_dispatch(
+		m: SocketMessage,
+		ctx: &SocketCtx,
+		db: &LockedAtomic<DB>,
+		user_claims: &UserClaims,
+		staging: &Staging,
+	) -> Result<Option<SocketMessage>, String> {
+		super::dispatch(
+			m,
+			ctx,
+			db,
+			user_claims,
+			test_ip(),
+			staging,
+			Some("kilim".to_string()),
+		)
+	}
+
+	#[test]
+	fn a_staged_write_is_acked_provisional_never_durable() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("provisional");
+		let id = seed_id(&db);
+		let base = base_of(&db, id);
+
+		let r = staged_dispatch(
+			write(
+				id,
+				"# Packing list\ntent\n",
+				Some("babab_dabab"),
+				Some(&base),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			&staging,
+		)
+		.unwrap()
+		.unwrap();
+		let out = value_json(&r);
+
+		assert_eq!(out["outcome"], json!("applied"), "campers see their notes");
+		assert_eq!(
+			out["staged"],
+			json!(true),
+			"editing home-owned history is provisional and badged"
+		);
+		assert_eq!(
+			out.get("seq"),
+			None,
+			"a sequence is this node promising a seal of its own will cover the \
+			 write, and a stage never publishes the head that would make one \
+			 true: {out}"
+		);
+		assert!(
+			value_of(&db, id).contains("tent"),
+			"the optimistic local view is the whole point"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_staged_write_is_held_for_the_drive_home() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("held");
+		let id = seed_id(&db);
+		let base = base_of(&db, id);
+
+		staged_dispatch(
+			write(
+				id,
+				"# Packing list\ntent\n",
+				Some("babab_dabab"),
+				Some(&base),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			&staging,
+		)
+		.unwrap();
+
+		// On disk, under this camper's name, as it arrived — the resource and
+		// base the *owner* will judge, not the one this replica landed on.
+		let held = StageJournal::open(&dir).unwrap();
+		let tail = held.tail("john");
+		assert_eq!(tail.len(), 1);
+		assert_eq!(tail[0].op, "babab_dabab");
+		assert_eq!(tail[0].resource, format!("chunks/{id}/value"));
+		assert_eq!(tail[0].base.as_deref(), Some(base.as_str()));
+		assert!(tail[0].value.contains("tent"));
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn reads_at_a_stage_include_the_pending_writes_badged() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("badge");
+		let id = seed_id(&db);
+		let base = base_of(&db, id);
+
+		let before = dispatch(msg("views/notes"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&before)[0].get("staged"),
+			None,
+			"an ordinary note carries no badge and no extra bytes"
+		);
+
+		staged_dispatch(
+			write(
+				id,
+				"# Packing list\ntent\n",
+				Some("babab_dabab"),
+				Some(&base),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			&staging,
+		)
+		.unwrap();
+
+		let after = super::dispatch(
+			msg("views/notes"),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+			&staging,
+			None,
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(
+			value_json(&after)[0]["staged"],
+			json!(true),
+			"campers see each other's notes, and see that they aren't home yet"
+		);
+
+		// The single-chunk view a phone opens to edit says it too.
+		let edit = super::dispatch(
+			msg(&format!("chunks/{id}")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+			&staging,
+			None,
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&edit)["staged"], json!(true));
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_stage_with_no_journal_refuses_rather_than_eats_the_write() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+		let err = super::dispatch(
+			write(
+				id,
+				"# Nowhere\n",
+				Some("babab_dabab"),
+				Some(&base_of(&db, id)),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+			&None,
+			Some("kilim".into()),
+		)
+		.unwrap_err();
+		assert!(err.contains("journal"), "{err}");
+		assert_eq!(
+			value_of(&db, id),
+			before,
+			"a write it cannot replay is a write it must not take"
+		);
 	}
 }

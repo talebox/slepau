@@ -20,6 +20,13 @@ tower_governor.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The placement doc's body (`common::federation`): TOML because a human
+# signs it and a human should be able to read what they signed.
+toml.workspace = true
+# Node keys, root keys and signatures, as hex in JSON envelopes — the same
+# `hex::serde` shape `pool`'s signed heads already use.
+hex.workspace = true
+ed25519-dalek.workspace = true
 log.workspace = true
 lazy_static.workspace = true
 rand.workspace = true

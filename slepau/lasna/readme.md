@@ -8,10 +8,15 @@ the client. Pure connectivity — lasna stores nothing.
 
 Two halves of one binary:
 
-- **server** — `:7000` for devices, `:7001` for clients, plus an
-  authenticated status API (`GET /` lists connected device ids).
+- **server** — `:7000` for devices (TLS, keyed by doc-enrolled node keys),
+  `:7001` for clients, plus an authenticated status API (`GET /` lists
+  connected device ids).
 - **device** — dials `<host>:7000`, forwards each session to `LOCAL_ADDR`
   (the device's own Nginx).
+
+`:7001` is plaintext and stays that way: nginx is the only thing that talks
+to it, over loopback, and the browser-facing TLS it terminates is a
+different plane with a different trust root.
 
 ## Handshake
 
@@ -22,15 +27,47 @@ DEVICE <device_id> <secret>\n     # register the control channel
 SESSION <session_id> <secret>\n   # claim a client waiting on that session
 ```
 
-The line is read a byte at a time, capped at 256 bytes with a 10s deadline,
-and nothing past the `\n` is consumed (the socket is handed straight to the
-waiting client). `<secret>` is `LASNA_SECRET`, compared in constant time;
-a missing or wrong secret closes the connection and logs the peer address.
+The line is read a byte at a time, capped at 256 bytes, and nothing past the
+`\n` is consumed (the leg is handed straight to the waiting client).
+`<secret>` is `LASNA_SECRET`, compared in constant time; a missing or wrong
+secret closes the connection and logs the peer address. The TLS handshake
+below and this line share one 10s deadline, so a peer that starts a
+handshake and then stalls can't park a task either.
 
-The secret is the MVP mechanism — it authenticates, it does not encrypt.
-Confidentiality is still WireGuard's job until the device leg is wrapped in
-TLS with doc-delivered node keys (chapter 3; see the `TODO(ch3)` in
-`src/device.rs`).
+## TLS on the device leg — the doc is the CA
+
+On a federated box the whole exchange above happens **inside TLS 1.3**
+(`src/tls.rs`). There is no X.509 and no WebPKI: both ends present their
+Ed25519 node key as an RFC 7250 raw public key, and each admits the other
+only if that key appears in the root-signed placement doc
+(`<pool>/fed/doc.json`, verified against `K_ROOT_PUB`). A relay refusing an
+unenrolled peer names the key and the doc epoch it looked in.
+
+- **`LASNA_SECRET` demotes.** It still authenticates — it is what says
+  *which* device id or pending session an enrolled peer may claim — but it
+  is no longer the only thing between the tunnel and the internet.
+- **WireGuard retires** as the documented confidentiality stopgap. Keep it
+  if you want it; nothing here depends on it any more.
+- **The doc is re-read when it changes**, so a doc at epoch+1 that drops a
+  node stops that node's next connection without restarting the relay.
+- **A box with no doc keeps chapter 2's tunnel**: plaintext, `LASNA_SECRET`
+  only, logged loudly at boot. A relay does not refuse to start because the
+  box it runs on hasn't been federated.
+
+Because a TLS record starts `0x16` and a handshake line starts `D` or `S`,
+one peeked byte tells them apart — so in the default `auto` mode a relay
+accepts both and can be upgraded before the devices dialling it are. Flip
+to `require` once they have followed.
+
+A refused peer only ever sees a TLS `handshake_failure` alert; the reason is
+on the *refusing* side's log, which is where to look when a tunnel won't
+come up.
+
+One caveat worth knowing before you debug the wrong thing: **whether the leg
+is wrapped is decided at boot.** The doc's contents are re-read live, but a
+box that had no doc when lasna started stays plaintext until it is
+restarted — so a device that joins the federation while lasna is running
+needs a bounce.
 
 ## Configuration
 
@@ -40,9 +77,30 @@ lasna has no `config/lasna/*.toml`; it reads plain environment variables.
 |---|---|---|
 | `LASNA_MODE` | all | `server`, `device:<host>` or `none`/unset (idle). A bare `<host>` still works but warns. |
 | `LASNA_SECRET` | server, device | Shared secret, same value on both ends. **Required** — lasna exits with an error without it, because an open `:7000` lets anyone claim a device's subdomain or steal a pending session. |
+| `LASNA_TLS` | server, device | `off`, `auto` (default) or `require`. See below. |
+| `POOL_FOLDER`, `K_ROOT_PUB`, `K_NODE` | server, device | Where `auto`/`require` look for the placement doc and this box's node key. Same defaults as everywhere else (`pool`, `keys/root.pub`, `keys/node.k`). |
 | `DEVICE_ID` | device | This device's proquint (e.g. `lasob`). Required; no default. |
 | `LOCAL_ADDR` | device | Where sessions are forwarded, default `127.0.0.1:80`. |
 | `SOCKET`, `URL` | server | Status API, as in every slepau. |
+
+`LASNA_TLS`, following `TALEBOX_UPDATE` / `TALEBOX_WEB`'s convention:
+
+| Value | Means |
+|---|---|
+| `off` / `0` / `false` / `no` | Never wrap. Chapter 2's tunnel, byte for byte. |
+| *unset* / `auto` | Wrap **if** this box holds a doc that enrolls its own node key. Otherwise plaintext, with a warning saying which piece was missing. The relay accepts plaintext peers too. |
+| `require` / `on` / `1` | Wrap, or don't boot. A plaintext peer on `:7000` is refused by name. The intended steady state. |
+
+`auto` decides from **local** configuration only — never from what the peer
+answered. A downgrade the far end can trigger is the attack, not a
+compatibility feature.
+
+Both halves log which way they came up:
+
+```
+Devices on 0.0.0.0:7000 over TLS as node lusab (LASNA_TLS=auto)
+Registered over TLS as node lusaf (LASNA_TLS=require)
+```
 
 Generate a secret:
 

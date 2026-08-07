@@ -370,7 +370,7 @@ fn a_head_from_the_future_stops_the_whole_node() {
 			manifest,
 			seq: 1,
 			secs: now_secs(),
-			epoch: 0,
+			key_epoch: 0,
 		}))
 		.unwrap();
 	drop(pool);

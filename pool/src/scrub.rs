@@ -4,17 +4,34 @@
 //! doesn't know vreji exists, and the caller writes `pool_scrub` / `pool_gc`
 //! records straight off these fields.
 
-use std::{collections::HashSet, fmt, str::FromStr};
+use std::{
+	collections::{BTreeMap, HashSet},
+	fmt, fs,
+	path::Path,
+	str::FromStr,
+};
 
 use chrono::DateTime;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{seal::Address, store::Store, PoolError, PoolResult};
+use crate::{seal::Address, store::Store, Budget, PoolError, PoolResult};
 
-/// How long a head may be older than *now* before the sweep refuses to run.
-/// One day: comfortably longer than the 2-hourly seal cadence, short enough
-/// that a wedged owner is noticed within a day.
+/// How long a head may be older than the pool's reference clock before the
+/// sweep refuses to run. One day: comfortably longer than the 2-hourly seal
+/// cadence, short enough that a wedged owner is noticed within a day.
 pub const GC_GRACE_SECS: u64 = crate::SECS_IN_DAY;
+
+/// How long a blob must have been *seen* short before heal copies anything.
+/// One hour: longer than any reboot, shorter than a working day, so a node
+/// that comes back up does not re-replicate terabytes to answer a question
+/// that answers itself the moment its peers are reachable again.
+pub const HEAL_MISSING_FOR_SECS: u64 = 60 * 60;
+
+/// `<pool>/heal.json` — the observation ledger [`HEAL_MISSING_FOR_SECS`]
+/// is measured against. Beside the blobs rather than inside `fed/`, because
+/// hysteresis is the pool's own bookkeeping and `fed/` is the placement
+/// doc's room.
+pub const HEAL_FILE: &str = "heal.json";
 
 /// What a scrub pass found. `corrupt` is the point of the whole exercise —
 /// operating even one pool blind is how data dies silently.
@@ -151,9 +168,12 @@ fn buckets(secs: u64) -> (String, String) {
 /// What a GC pass did — or, when `skipped` is set, deliberately didn't.
 #[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct GcResult {
+	/// Heads that survived the pass. A *skipped* pass keeps every one of
+	/// them: retiring a head is a deletion, and a partition pauses those.
 	pub heads_kept: usize,
 	pub heads_dropped: usize,
-	/// Blobs reachable from the kept heads.
+	/// Blobs reachable from the kept heads — counted even when the pass is
+	/// skipped, because a partition pauses the sweep, not the looking.
 	pub marked: usize,
 	pub swept: usize,
 	pub bytes_freed: u64,
@@ -181,5 +201,100 @@ impl fmt::Display for GcSkipped {
 			None => write!(f, "never")?,
 		}
 		write!(f, " (grace {}s)", self.grace_secs)
+	}
+}
+
+/// What one heal pass may spend, and how patient it is before it spends it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealOpts {
+	/// A blob must have been observed short for at least this long before a
+	/// single byte is copied. `0` repairs on sight, which is what a test or
+	/// a human draining a node on purpose wants and what a scheduled pass
+	/// must never be given.
+	pub missing_for_secs: u64,
+	/// The same [`Budget`] a seal takes, for the same reason: onboarding a
+	/// node means dragging the whole pool across a domestic uplink, and the
+	/// box has to keep answering HTTP while it happens.
+	pub budget: Budget,
+}
+
+impl Default for HealOpts {
+	fn default() -> Self {
+		Self {
+			missing_for_secs: HEAL_MISSING_FOR_SECS,
+			budget: Budget::unlimited(),
+		}
+	}
+}
+
+/// What one heal pass did. Everything a `fed_heal` vreji record wants, and
+/// nothing that knows vreji exists.
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct HealResult {
+	pub checked: usize,
+	/// Blobs found below their policy — before hysteresis has any say.
+	pub short: usize,
+	/// The fewest copies any one checked blob was down to, *after* whatever
+	/// this pass managed to repair.
+	///
+	/// The one number that separates "seven files are a copy short" from "one
+	/// file is down to its last copy", which are the same `short` count and
+	/// very different evenings. `0` means the pass checked nothing — the
+	/// safety screen reads a zero here as "the pass didn't say" and stays
+	/// quiet rather than inventing a worst case.
+	pub worst_copies: usize,
+	/// Copies actually placed, which is not the same as blobs made whole: a
+	/// blob two copies short and repaired once counts one here and stays
+	/// short.
+	pub repaired: usize,
+	pub bytes_copied: u64,
+	/// Short, but not for long enough yet. A first sighting always lands
+	/// here — that is the whole point of the ledger.
+	pub deferred: usize,
+	/// The [`Budget`] ran out with blobs left to check. A pause, not a
+	/// failure: the ledger remembers, so the next pass picks up where this
+	/// one stopped.
+	pub budget_exhausted: bool,
+	pub secs: u64,
+}
+
+/// When each address was first *seen* short, so that "missing" can mean
+/// missing rather than "missing since the last time this process started".
+///
+/// Without this on disk, hysteresis resets on every boot and a node that
+/// restarts hourly repairs nothing, ever — or, with the window turned down
+/// to compensate, repairs everything on every restart. The file is small
+/// (one line per blob that is currently short, pruned on every complete
+/// pass), and losing it costs one window's delay and nothing else.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct HealLedger {
+	/// Address → UNIX seconds of the first sighting.
+	pub since: BTreeMap<Address, u64>,
+}
+
+impl HealLedger {
+	/// Reads the ledger, or an empty one.
+	///
+	/// A ledger that won't parse is discarded rather than fatal, exactly
+	/// like [`crate::release::Boots`]: the file whose job is to *delay*
+	/// repairs must not be the file that stops a pool maintaining itself.
+	pub fn read(path: &Path) -> Self {
+		let Ok(text) = fs::read(path) else {
+			return Self::default();
+		};
+		serde_json::from_slice(&text).unwrap_or_else(|e| {
+			log::warn!("Ignoring unreadable heal ledger {path:?}: {e}");
+			Self::default()
+		})
+	}
+
+	/// `.part`-then-rename, like every other small file here.
+	pub fn write(&self, path: &Path) -> PoolResult<()> {
+		let text = serde_json::to_vec(self)
+			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+		let part = path.with_extension("part");
+		fs::write(&part, text).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
+		fs::rename(&part, path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
 	}
 }

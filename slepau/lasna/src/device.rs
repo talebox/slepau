@@ -1,5 +1,9 @@
 //! The device leg of the tunnel: `:7000` on the server, and the client that
 //! dials it from the device.
+//!
+//! Both ends go through [`crate::tls`] before a byte of the handshake line is
+//! read, so on a federated box everything below this line is already inside
+//! TLS keyed by doc-enrolled node keys.
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -16,21 +20,34 @@ use tokio::{
 use crate::{
 	error::Error,
 	handshake::{parse_handshake, read_handshake_line, Handshake, HANDSHAKE_TIMEOUT},
-	secret, DeviceId, Result, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS,
+	secret,
+	tls::Tls,
+	DeviceId, Result, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS,
 };
 
 pub async fn accept_device_connections(
 	addr: &str,
+	tls: Arc<Tls>,
+	shutdown: tokio::sync::watch::Receiver<()>,
+) -> Result<()> {
+	serve_device_connections(TcpListener::bind(addr).await?, tls, shutdown).await
+}
+
+/// The loop, over a listener somebody else bound — which is how a test can
+/// take port 0 and still know where to dial.
+pub async fn serve_device_connections(
+	listener: TcpListener,
+	tls: Arc<Tls>,
 	mut shutdown: tokio::sync::watch::Receiver<()>,
 ) -> Result<()> {
-	let listener = TcpListener::bind(addr).await?;
 	loop {
 		select! {
 			r = listener.accept() => {
 				let (socket, peer) = r?;
 				let shutdown = shutdown.clone();
+				let tls = tls.clone();
 				tokio::spawn(async move {
-					if let Err(e) = handle_device_connection(socket, peer, shutdown).await {
+					if let Err(e) = handle_device_connection(socket, peer, tls, shutdown).await {
 						error!("Error handling device connection from {peer}: {e}");
 					}
 				});
@@ -44,23 +61,28 @@ pub async fn accept_device_connections(
 
 // Handle device connections (initial device connection or new connection for a session)
 async fn handle_device_connection(
-	mut socket: TcpStream,
+	socket: TcpStream,
 	peer: SocketAddr,
+	tls: Arc<Tls>,
 	mut shutdown: tokio::sync::watch::Receiver<()>,
 ) -> Result<()> {
-	// TODO(ch3): wrap this leg in TLS (rustls) keyed by doc-delivered node
-	// keys. Until then LASNA_SECRET is the only authentication, and
-	// WireGuard stays the documented stopgap for confidentiality.
-	let line = timeout(HANDSHAKE_TIMEOUT, read_handshake_line(&mut socket))
-		.await
-		.map_err(|_| Error::HandshakeTimeout)??;
+	// The TLS handshake is inside the deadline with the line read: a peer that
+	// starts one and then stalls would otherwise park a task with no bound,
+	// which is the same hole the line read's timeout closed.
+	let (socket, line) = timeout(HANDSHAKE_TIMEOUT, async {
+		let mut socket = tls.accept(socket).await?;
+		let line = read_handshake_line(&mut socket).await?;
+		Ok::<_, Error>((socket, line))
+	})
+	.await
+	.map_err(|_| Error::HandshakeTimeout)??;
 
 	match parse_handshake(&line, secret()?)? {
 		Handshake::Device(device_id) => {
 			// Lower socket keepalive timings, just in case of network down
 			// or power supply issues.
 			{
-				let socket = socket2::SockRef::from(&socket);
+				let socket = socket2::SockRef::from(socket.tcp());
 				socket.set_tcp_keepalive(
 					&TcpKeepalive::new()
 						.with_time(Duration::from_secs(60))
@@ -70,15 +92,20 @@ async fn handle_device_connection(
 			}
 
 			// Client handlers only ever write, so the map holds the write half
-			// and this task keeps the read half — no lock, no polling.
-			let (mut read_half, write_half) = socket.into_split();
+			// and this task keeps the read half — no lock, no polling. A TLS
+			// stream has one shared state, so this is `io::split` rather than
+			// `TcpStream::into_split`; the control channel carries one short
+			// line per session, so the split's internal lock is never hot.
+			let wrapped = socket.is_tls();
+			let (mut read_half, write_half) = io::split(socket);
 			let device_conn = Arc::new(RwLock::new(write_half));
 
 			// Store the device connection
 			{
 				let mut devices = DEVICE_CONNECTIONS.write().await;
 				devices.insert(device_id, device_conn.clone());
-				info!("Device connected: {device_id} ({peer})");
+				let how = if wrapped { "TLS" } else { "plaintext" };
+				info!("Device connected: {device_id} ({peer}, {how})");
 			}
 
 			// The device says nothing on the control channel, so a read that
@@ -115,8 +142,9 @@ async fn handle_device_connection(
 			let Some(tx) = tx else {
 				return Err(Error::NoPendingSession(session_id));
 			};
-			// Handing over the bare socket is safe: the handshake read stopped
-			// at the newline, so no client bytes were swallowed.
+			// Handing over the leg is safe: the handshake read stopped at the
+			// newline, so no client bytes were swallowed — and under TLS the
+			// record layer's buffered plaintext travels with the stream.
 			let _ = tx.send(socket);
 			trace!("Session connected: {session_id}");
 		},
@@ -128,12 +156,14 @@ async fn handle_device_connection(
 pub async fn run_device_client(
 	server_addr: &str,
 	device_id: DeviceId,
+	tls: Arc<Tls>,
 	mut shutdown: tokio::sync::watch::Receiver<()>,
 ) -> Result<()> {
 	// Connect to the server (control channel)
-	let mut control_stream = TcpStream::connect(server_addr)
+	let control_stream = TcpStream::connect(server_addr)
 		.await
 		.map_err(Error::ServerConnection)?;
+	let mut control_stream = tls.connect(control_stream).await?;
 
 	// Register with our id and the shared secret
 	let register_message = format!("DEVICE {device_id} {}\n", secret()?);
@@ -141,7 +171,7 @@ pub async fn run_device_client(
 		.write_all(register_message.as_bytes())
 		.await?;
 	control_stream.flush().await?;
-	info!("Registered");
+	info!("Registered {}", tls.describe());
 
 	// Create a BufReader to read lines from the control stream
 	let mut control_reader = BufReader::new(control_stream);
@@ -163,9 +193,10 @@ pub async fn run_device_client(
 							let session_id = message.strip_prefix("NEW_CONNECTION ").unwrap().trim().to_string();
 
 							// Open a new connection to the server for this session
-							let mut session_stream = TcpStream::connect(server_addr)
+							let session_stream = TcpStream::connect(server_addr)
 								.await
 								.map_err(Error::ServerConnection)?;
+							let mut session_stream = tls.connect(session_stream).await?;
 
 							// Claim the session, proving we're the registered device
 							let session_message = format!("SESSION {session_id} {}\n", secret()?);

@@ -32,12 +32,13 @@
 //! deletes them for anybody automatically, because the honest moment to
 //! earn that is M2's exit hatch, not a flag flip.
 
-use std::{fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 pub use client::proto::Sealed;
 use log::{error, info, warn};
 use pool::{
-	head::SignedHead, scrub::GC_GRACE_SECS, seal::Address, Budget, Policy, Pool, PoolError,
+	head::SignedHead, scrub::GC_GRACE_SECS, seal::Address, Budget, Node, Policy, Pool,
+	PoolError,
 };
 use serde::Serialize;
 use tokio::{sync::watch, time};
@@ -263,20 +264,58 @@ async fn seal<T: Serialize>(
 	}
 }
 
+/// **Where a dataset's copies may live, and how many of them.**
+///
+/// One answer with two callers — this module's [`durability`] claim at seal
+/// time, and the node's heal pass (`talebox::heal`) afterwards. They have to
+/// rank over the same set or the seal places a copy the heal pass then reads
+/// as an extra, and the pool argues with itself about what K is.
+///
+/// - **With a doc**: [`crate::federation::Doc::placement_nodes`] — enrolled,
+///   weighted, and not `mobile`, because **pins hold, never count**: a pool
+///   that believes a blob is safe and then watches it leave in a rucksack is
+///   worse than one that admits a shortfall. And
+///   [`crate::federation::Doc::policy_for`], so a dataset the family gave its
+///   own `copies` gets that one rather than the table's default.
+/// - **Without one**: `[self_node()]` and [`Policy::default`]. Not a
+///   fallback in the apologetic sense — *a box with no doc is not an error
+///   and not a refusal, it is a federation of zero*. It is chapter 2's box,
+///   it is nearly every test in this tree, and this branch is deliberately
+///   the same two values that used to be written inline at the one call
+///   site.
+pub fn placement(pool: &Pool, dataset: &str) -> (Policy, Vec<Node>) {
+	match crate::node::doc() {
+		Some(doc) => (doc.policy_for(dataset).clone(), doc.placement_nodes()),
+		None => (Policy::default(), vec![pool.self_node()]),
+	}
+}
+
 /// Claims the new head's manifest against the placement policy.
 ///
 /// A pool of one is always short of `copies: 2` across households. That
 /// is a **state**, not an error — it is the amber the safety screen reads
 /// — so it is logged at info and recorded, never raised.
+///
+/// With a doc naming a second household this is also the call that *moves
+/// the bytes*: [`Pool::ensure_durable`] ranks the manifest over every
+/// placement node by rendezvous and asks the pool's `Placer` for the copies
+/// it is missing. A blob sealed at north appears at south from here, and the
+/// heal pass exists for the ones that didn't answer.
 fn durability(pool: &Pool, head: &SignedHead) {
 	let manifest: Address = head.head.manifest;
-	match pool.ensure_durable(&manifest, &Policy::default(), &[pool.self_node()]) {
+	let (policy, nodes) = placement(pool, &head.head.dataset);
+	let roofs: BTreeSet<&str> = nodes.iter().map(|n| n.household.as_str()).collect();
+	match pool.ensure_durable(&manifest, &policy, &nodes) {
 		Ok(d) => {
 			let Some(short) = &d.shortfall else { return };
 			info!(
-				"'{}' seq {} has {} of {} copies across {} household(s) — \
-				a pool of one is amber, not broken.",
-				head.head.dataset, head.head.seq, short.have, short.wanted, d.households
+				"'{}' seq {} has {} of {} copies across {} household(s) — {}",
+				head.head.dataset,
+				head.head.seq,
+				short.have,
+				short.wanted,
+				d.households,
+				why_short(roofs.len(), short.wanted)
 			);
 			// (seq, wanted, have, copies, households)
 			log_node("pool_shortfall", [
@@ -289,6 +328,31 @@ fn durability(pool: &Pool, head: &SignedHead) {
 		},
 		Err(err) => error!("Couldn't claim {manifest}: {err}"),
 	}
+}
+
+/// The tail of the shortfall line: **why** this one is short, in the one
+/// sentence a family reads.
+///
+/// "A pool of one is amber, not broken" was true of every box that ever ran
+/// this code and stops being true the moment a second household is enrolled.
+/// Saying it anyway would tell somebody staring at a shortfall that the box
+/// they plugged in at their sister's is imaginary — so the sentence is
+/// chosen from what the doc actually names, and the one-household wording is
+/// kept verbatim because on a federation of zero the log line must not move
+/// at all.
+fn why_short(roofs: usize, wanted: usize) -> String {
+	if roofs <= 1 {
+		return "a pool of one is amber, not broken.".into();
+	}
+	if roofs < wanted {
+		return format!(
+			"the doc names {roofs} household(s) and the policy asks for {wanted} — \
+			amber until another one joins, not broken."
+		);
+	}
+	"a household the doc does name didn't take its copy; the heal pass \
+	will keep trying."
+		.into()
 }
 
 async fn scrub(pool: Option<&'static Pool>) {
@@ -457,6 +521,46 @@ mod tests {
 			dir.join("not-a-backup.txt").is_file(),
 			"a backup folder is a place humans drop things"
 		);
+	}
+
+	/// **The federation of zero, pinned.** No `Plane` is ever installed in
+	/// this binary, so [`placement`] must answer exactly the two values that
+	/// used to be written inline at the seal: this box, and the default
+	/// policy. Dozens of tests in this tree seal against a pool of one, and
+	/// every one of them is downstream of this assertion.
+	#[test]
+	fn a_box_with_no_doc_ranks_over_itself_and_nothing_else() {
+		let dir = tmp_dir("placement");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+
+		// The dataset is read off the doc, so with no doc it must not matter
+		// which one is asked about.
+		for dataset in ["chunk", "media", "tuvok/chunk", ""] {
+			let (policy, nodes) = placement(&pool, dataset);
+			assert_eq!(policy, Policy::default());
+			assert_eq!(nodes, vec![pool.self_node()]);
+		}
+	}
+
+	/// The log line a family reads, and the one word of it that used to lie.
+	#[test]
+	fn the_shortfall_sentence_says_which_situation_it_is_in() {
+		// A federation of zero: byte for byte what it always said.
+		assert_eq!(why_short(1, 2), "a pool of one is amber, not broken.");
+		assert_eq!(why_short(0, 2), "a pool of one is amber, not broken.");
+		// Two households, three copies wanted: still amber, and now it says
+		// what would fix it instead of denying the second house exists.
+		assert!(why_short(2, 3).contains("names 2 household(s)"));
+		assert!(!why_short(2, 3).contains("pool of one"));
+		// Enough households enrolled, so this shortfall is a peer that didn't
+		// answer — which is the heal pass's job, not the doc's.
+		assert!(why_short(2, 2).contains("heal pass"));
+		assert!(why_short(3, 2).contains("heal pass"));
 	}
 
 	#[test]

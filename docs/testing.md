@@ -30,6 +30,16 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_
 # End-to-end: builds + spawns auth/chunk/nginx on test ports (all state
 # under .tmp/e2e), runs web/e2e/*.test.js, tears everything down
 nu -c 'source scripts/source.nu; test e2e'            # add --release to test release builds
+
+# Two nodes: two talebox boxes in two households on one placement doc,
+# each behind its own nginx (all state under .tmp/fed). ~70s, no TTY.
+nu -c 'source scripts/source.nu; test fed'            # --release works here too
+
+# …or the same lane by hand, to poke at it
+nu -c 'source scripts/source.nu; fed up'              # -> :8140 and :8160
+nu -c 'source scripts/source.nu; fed doc'             # what each box believes
+nu -c 'source scripts/source.nu; fed status'
+nu -c 'source scripts/source.nu; fed down'
 ```
 
 ## Layers & status
@@ -59,6 +69,7 @@ nu -c 'source scripts/source.nu; test e2e'            # add --release to test re
 | End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
 | One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
+| Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and four named gaps, below |
 
 ## Conventions
 
@@ -169,6 +180,90 @@ out on stdout, logs on stderr:
 - Filter socket replies by `id`: an edit also broadcasts, so an inbox count
   is not a reply count.
 
+### The two-node lane (`fed up`, `test fed`)
+
+M1's first deliverable, and every later federation milestone's acceptance
+runs on it. Two `talebox` binaries, two households, one placement doc —
+not a harness: two more entries in `config/routes.toml`'s lane table
+(`fed_north` +140 / nginx 8140, `fed_south` +160 / nginx 8160), two more
+`nginx render` flavors, and `scripts/fed.nu` on top of the same
+`spawn_service` / pid-file bookkeeping `stack.nu` already had.
+
+| | north | south |
+|---|---|---|
+| lane | `fed_north` | `fed_south` |
+| node door (`TALEBOX_WEB_SOCKET`) | 4140 | 4160 |
+| auth / chunk / media / vreji | 4141-4144 | 4161-4164 |
+| nginx | **8140** | **8160** |
+| household | `north` | `south` |
+| tier | root — holds the pen | member |
+| `addrs` in the doc | `http://127.0.0.1:8140` | none |
+
+Two lane entries and not one: a lane *is* one offset (`lane_offset`
+returns a scalar, `route_ports` builds one map from it), so two boxes on
+one host are two lanes by construction. The table says so where the
+numbers are.
+
+**What is shared and what isn't** is the one thing this lane can't detect
+for you, so it is a table in `scripts/fed.nu`'s header: `K_FAMILY`
+(seals), `K_ROOT`/`K_ROOT_PUB` (signs the doc) and the PASETO keyring are
+**one family's**, shared; `K_NODE` (signs heads, proves the box on the
+wire) and `POOL_HOUSEHOLD` are **per box**. Same node key and `Doc::check`
+refuses the doc outright; same household and `copies:2 × households` can
+never be satisfied, which is why the two are named for their households.
+
+**The join is out-of-band, and deliberately so.** `fed up` runs the real
+ceremony before either process starts:
+
+1. `talebox doc init --household north` — mints the family key, north's
+   node key and the family root key, signs epoch 1.
+2. `talebox doc init --household south`, **same root key** — this is how
+   south's `node_pk` comes out of the tool that owns it rather than
+   being invented.
+3. `talebox doc show --body` on both — the signed TOML.
+4. The edit: one body naming both, north keeping `addrs` and south having
+   none. That is not decoration — `fed::should_dial` reads it, and it is
+   what makes south dial north and north never dial south.
+5. `talebox doc sign --file join.toml` on north → epoch 2.
+6. `talebox doc push` on north, then the delivery it prints: copy north's
+   `fed/doc.json` into south's `fed/`.
+
+Step 6 is a file copy because `deliver` in `slepau/talebox/src/doc.rs`
+has no wire behind it yet and says so. It could not be a wire push in any
+case: the handshake checks a peer against *the doc*, so before the join
+each box would refuse the other. Everything after the join is on the
+wire, which is the part under test.
+
+- **A run is ~70 s and that is the floor.** Beacons ride a 20 s cadence
+  (`fed::BEACON_SECS`) and a doc converges by *delivery* — north re-reads
+  the signed file on its own tick, then hands it over when it next hears
+  south beacon an older epoch. Two independent ticks, so anything under
+  ~40 s is a pass that would flake; `wire_round` is 90 s and every wait
+  goes through `fed_until`.
+- **Assertions are Nushell, not `node --test`.** Nothing here needs a
+  websocket client: the observable surfaces are `talebox doc show`, the
+  pool's `heads/<dataset>/high.json`, the two rendered nginx doors and the
+  wire's own log lines. A JS runner would have bought a second language
+  for zero coverage.
+- **The lane reads `talebox.log` for the connection checks** because
+  `vreji::fed` writes the right records and nothing yet *reads* them out
+  (see the gaps below). When `talebox status` lands, those two checks
+  should move onto it.
+- Every check runs even after one fails (`fed_check` returns 0/1 and the
+  suite sums them), because on a lane this slow "and the other five?" is
+  worth the wait. One non-zero exit at the end, teardown always.
+- `fed up` wipes `.tmp/fed` first: a cold start every time, so a
+  federation that only works on a directory it has already run in fails
+  here rather than in a year.
+- The rollback check winds north's high-water back to 1 behind its own
+  back — a restored backup, a rolled-back disk — and asserts two things:
+  south does **not** follow it down (its high-water is a floor;
+  `Heads::accept` refuses anything at or below it) and south carries
+  north back up on the next comparison.
+- The lane does **not** build `web/dist`. Nothing it asserts is a static
+  file, and `build web` is a minute the lane doesn't need; the doors
+  serve whatever dist is already there.
+
 ### Wire contracts
 
 - The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` and
@@ -222,3 +317,30 @@ out on stdout, logs on stderr:
 - `client`'s `conn` loop is covered by its pure parts plus the e2e suite;
   the reconnect/backoff state machine has no unit test (it would need a
   fake transport, and the e2e run exercises the real one).
+- **Four things the two-node lane is named for and does not assert**, in
+  the order they are worth having:
+  - *"A ping re-requests a view across nodes"* — the ping plane reaches
+    `fed::Node::resource` and stops there: the carried services' own
+    `ResourceSender`s aren't exposed by `common::node::Slepau`, so a
+    chunk saved at north does not yet re-request a view at south. Said
+    out loud in `slepau/talebox/src/fed.rs`'s module docs too. Nothing to
+    assert until that field exists.
+  - *`talebox status`* ("is my replica current?", off merged `fed/*`
+    records) **is not a command**. The records are written as they
+    happen; nothing reads them back. That is also why the lane's
+    connection checks read `talebox.log` — the honest surface today.
+  - *A blob sealed at north appearing at south* is M2: there is no heal
+    loop, so each pool holds only its own blobs. The lane prints both
+    counts and asserts nothing about them.
+  - *The doc-fence timing* is asserted as "within 90 s", not "~instantly".
+    Delivery is one beacon comparison away by design; a tighter bound
+    would be testing the scheduler.
+- The lane runs **one** `/x/{id}` shape per direction against ids that
+  don't exist (`<node>-babab`), so what it pins is the *routing* decision
+  — 307 to the owner, served locally when the owner is us or has no
+  address. That a real note opens through it is `web.rs`'s unit tests plus
+  M3's acceptance, and wants a logged-in client the lane doesn't have.
+- Nothing in the two-node lane exercises the **wire's loss behaviour**
+  (dropped, reordered, duplicated messages), and it shouldn't: a real
+  socket is the wrong place to inject a drop on purpose. That lives in
+  `slepau/talebox/src/fed/tests.rs` over a `Link::pair`.

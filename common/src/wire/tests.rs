@@ -1,0 +1,383 @@
+//! The wire's load-bearing refusals, pinned.
+//!
+//! The plan names these by hand: a ping never travels two hops (pinned, not
+//! assumed), the handshake refuses an unenrolled key, a stale peer is
+//! fenced by doc delivery, and a dropped wire re-syncs by high-water
+//! comparison rather than by replay.
+
+use std::collections::BTreeMap;
+
+use pool::{
+	head::{Head, SignedHead, HEAD_FORMAT},
+	release::RootKey,
+	seal::Address,
+};
+
+use super::*;
+use crate::federation::{NodeEntry, CAP_MEMBER};
+
+// ── scaffolding ────────────────────────────────────────────────────────
+
+fn secret(byte: u8) -> [u8; 32] { [byte; 32] }
+
+fn wire_key(byte: u8) -> WireKey { WireKey::from_bytes(secret(byte)) }
+
+fn entry(pk: [u8; 32], household: &str) -> NodeEntry {
+	NodeEntry {
+		addrs: vec![],
+		node_pk: pk,
+		household: household.into(),
+		caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
+		weight: 1,
+		pin: vec![],
+	}
+}
+
+/// A two-node doc holding both wire keys, plus their names.
+fn federation() -> (Doc, WireKey, WireKey) {
+	let (a, b) = (wire_key(1), wire_key(2));
+	let mut doc = Doc::bootstrap(&Doc::node_name(&a.public()), a.public(), "north");
+	doc
+		.nodes
+		.insert(Doc::node_name(&b.public()), entry(b.public(), "south"));
+	(doc, a, b)
+}
+
+fn heads(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
+	pairs.iter().map(|(d, s)| (d.to_string(), *s)).collect()
+}
+
+fn users(list: &[&str]) -> std::collections::HashSet<String> {
+	list.iter().map(|v| v.to_string()).collect()
+}
+
+/// Round-trips a ping through the codec, so these tests assert on what a
+/// peer would actually read rather than on a struct copy.
+fn round_trip(p: Ping) -> Ping {
+	match Wire::decode(&Wire::Ping(p).encode().unwrap()).unwrap() {
+		Wire::Ping(p) => p,
+		other => panic!("a ping decoded as {}", other.kind()),
+	}
+}
+
+// ── a ping never travels two hops ──────────────────────────────────────
+
+#[test]
+fn a_ping_never_travels_two_hops() {
+	let wire = WireHandle::new();
+	let mut out = wire.subscribe();
+	let tx_resource: ResourceSender = broadcast::channel(8).0;
+	let mut local = tx_resource.subscribe();
+
+	// A peer's ping lands, and reaches this node's clients.
+	assert!(wire.deliver_ping(Ping::from(&ResourceMessage::from("chunks")), &tx_resource));
+	let delivered = local.try_recv().expect("clients hear a peer's ping");
+	assert_eq!(delivered.message.resource, "chunks");
+
+	// The transport now sees that very broadcast on the local channel — the
+	// exact shape that would loop — and must not put it back on the wire.
+	assert!(
+		!wire.broadcast_ping(&delivered),
+		"a delivered ping is terminal; fanning it out again is how two nodes \
+		 trade one ping forever"
+	);
+	assert!(out.try_recv().is_err(), "nothing went out");
+
+	// And a locally-born broadcast still does go out, so the guard is
+	// narrow rather than a switch that turned the wire off.
+	let mine = ResourceMessage::from("chunks");
+	assert!(wire.broadcast_ping(&mine));
+	assert!(matches!(out.try_recv(), Ok(Wire::Ping(p)) if p.hops == 0));
+}
+
+#[test]
+fn a_ping_that_already_crossed_a_wire_is_refused_outright() {
+	let wire = WireHandle::new();
+	let tx_resource: ResourceSender = broadcast::channel(8).0;
+	let mut local = tx_resource.subscribe();
+	let forwarded = Ping {
+		hops: 1,
+		..Ping::from(&ResourceMessage::from("chunks"))
+	};
+	assert!(
+		!wire.deliver_ping(forwarded, &tx_resource),
+		"the hop count is the belt to the delivered-id braces"
+	);
+	assert!(local.try_recv().is_err(), "and nothing reached the clients");
+}
+
+#[test]
+fn a_ping_carries_the_scoping_a_flip_needs() {
+	// Ownership flips reuse `close_for_users` verbatim to drop client
+	// sockets, so it has to survive the crossing.
+	let m = ResourceMessage {
+		close_for_users: Some(users(&["anna"])),
+		..ResourceMessage::from(("chunks", users(&["bob"])))
+	};
+	let there = round_trip(Ping::from(&m));
+	assert_eq!(there.close_for_users, m.close_for_users);
+	assert_eq!(there.users, m.users);
+	assert_eq!(there.message.resource, "chunks");
+}
+
+// ── the handshake ──────────────────────────────────────────────────────
+
+#[test]
+fn an_enrolled_peer_proves_itself() {
+	let (doc, a, b) = federation();
+	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let peer = verify_proof(&hello, &b.prove(&hello), &doc).unwrap();
+	assert_eq!(peer.name, Doc::node_name(&b.public()));
+	assert_eq!(peer.tier, Tier::Member);
+}
+
+#[test]
+fn an_unenrolled_key_is_refused() {
+	let (doc, a, _) = federation();
+	let stranger = wire_key(9);
+	let hello = Hello::new(a.public(), doc.doc_epoch);
+	// The signature is perfectly valid. The doc is the CA, so it is refused
+	// anyway — enrollment is the only way onto this plane.
+	assert!(matches!(
+		verify_proof(&hello, &stranger.prove(&hello), &doc),
+		Err(PoolError::Refused(_))
+	));
+}
+
+#[test]
+fn a_proof_over_the_wrong_challenge_is_refused() {
+	let (doc, a, b) = federation();
+	let ours = Hello::new(a.public(), doc.doc_epoch);
+	let elsewhere = Hello::new(a.public(), doc.doc_epoch);
+	assert!(
+		matches!(
+			verify_proof(&ours, &b.prove(&elsewhere), &doc),
+			Err(PoolError::Signature(_))
+		),
+		"a proof harvested from another connection is not a credential"
+	);
+}
+
+#[test]
+fn a_peer_cannot_answer_with_our_own_key() {
+	let (doc, a, _) = federation();
+	let ours = Hello::new(a.public(), doc.doc_epoch);
+	let reflected = a.prove(&ours);
+	assert!(matches!(
+		verify_proof(&ours, &reflected, &doc),
+		Err(PoolError::Signature(_))
+	));
+}
+
+#[test]
+fn a_wire_proof_can_never_verify_as_a_head_or_a_doc() {
+	let (doc, a, b) = federation();
+	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let proof = b.prove(&hello);
+
+	// Same key, same 64 bytes, offered as a head.
+	let forged = SignedHead {
+		head: a_head(),
+		node: proof.node_pk,
+		sig: proof.sig,
+	};
+	assert!(
+		forged.verify_any(&[proof.node_pk]).is_err(),
+		"a handshake signature is not a durability record"
+	);
+
+	// …and offered as a placement doc.
+	let forged = SignedDoc {
+		doc: doc.to_toml().unwrap(),
+		root: proof.node_pk,
+		sig: proof.sig,
+	};
+	assert!(
+		forged.verify(&proof.node_pk).is_err(),
+		"a handshake signature is not a federation membership decision"
+	);
+
+	// The reverse direction, for the same reason: the domains differ in
+	// their first bytes, so no two payloads can ever collide.
+	let payload = challenge_payload(&hello.nonce, &proof.node_pk);
+	assert!(payload.starts_with(WIRE_DOMAIN));
+	assert!(!payload.starts_with(crate::federation::DOC_DOMAIN));
+	assert!(!payload.starts_with(b"talebox-head-v1"));
+}
+
+// ── fencing by delivery ────────────────────────────────────────────────
+
+fn signed(doc: &Doc) -> SignedDoc {
+	SignedDoc::sign(&RootKey::from_bytes([7u8; 32]), doc).unwrap()
+}
+
+fn a_head() -> Head {
+	Head {
+		format: HEAD_FORMAT,
+		dataset: "chunk".into(),
+		manifest: Address::of(&[0u8; 32]),
+		seq: 1,
+		secs: 0,
+		key_epoch: 0,
+	}
+}
+
+#[test]
+fn a_stale_peer_is_answered_with_the_doc() {
+	let (mut doc, _, _) = federation();
+	doc.doc_epoch = 5;
+	let ours = signed(&doc);
+	match fence_by_delivery(4, Some(&ours)) {
+		Some(Wire::Doc(sent)) => assert_eq!(sent, ours),
+		other => panic!("a peer behind us gets the doc, got {other:?}"),
+	}
+}
+
+#[test]
+fn a_current_or_ahead_peer_is_left_alone() {
+	let (mut doc, _, _) = federation();
+	doc.doc_epoch = 5;
+	let ours = signed(&doc);
+	assert!(fence_by_delivery(5, Some(&ours)).is_none());
+	assert!(
+		fence_by_delivery(6, Some(&ours)).is_none(),
+		"a peer ahead of us is not corrected downward \u{2014} the fence only \
+		 ever pushes forward"
+	);
+}
+
+#[test]
+fn a_federation_of_zero_sends_nothing() {
+	assert!(fence_by_delivery(0, None).is_none());
+}
+
+// ── the cap ────────────────────────────────────────────────────────────
+
+#[test]
+fn the_cap_refuses_an_oversized_message() {
+	let mut beacon = Beacon::now("babab", 1, 0);
+	for i in 0..500u32 {
+		beacon.heads.insert(format!("babab/dataset_{i}"), i as u64);
+	}
+	let message = Wire::Beacon(beacon);
+	assert!(
+		serde_json::to_string(&message).unwrap().len() > WIRE_MAX_BYTES,
+		"the fixture has to actually be too big"
+	);
+	assert!(matches!(message.encode(), Err(PoolError::Refused(_))));
+}
+
+#[test]
+fn the_cap_applies_on_the_way_in_too() {
+	let text = format!("{:width$}", "", width = WIRE_MAX_BYTES + 1);
+	assert!(matches!(Wire::decode(&text), Err(PoolError::Refused(_))));
+}
+
+#[test]
+fn every_message_round_trips() {
+	let (doc, a, b) = federation();
+	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let proof = b.prove(&hello);
+	for message in [
+		Wire::Doc(signed(&doc)),
+		Wire::Beacon(Beacon::now(Doc::node_name(&a.public()), 3, 0)),
+		Wire::Head(SignedHead {
+			head: a_head(),
+			node: proof.node_pk,
+			sig: proof.sig,
+		}),
+		Wire::Ping(Ping::from(&ResourceMessage::from("chunks"))),
+	] {
+		let text = message.encode().unwrap();
+		assert!(
+			text.starts_with("{\"type\":\""),
+			"the tag reads like a SocketMessage's: {text}"
+		);
+		assert_eq!(Wire::decode(&text).unwrap(), message);
+	}
+	// And the handshake, which rides the same connection before any of them.
+	let text = serde_json::to_string(&hello).unwrap();
+	assert_eq!(serde_json::from_str::<Hello>(&text).unwrap(), hello);
+	let text = serde_json::to_string(&proof).unwrap();
+	assert_eq!(serde_json::from_str::<Proof>(&text).unwrap(), proof);
+}
+
+// ── re-sync by high-water comparison ───────────────────────────────────
+
+#[test]
+fn the_high_water_diff_picks_exactly_what_is_behind() {
+	let mine = heads(&[("north/chunk", 9), ("north/auth", 4), ("south/chunk", 2)]);
+	let peer = Beacon {
+		heads: heads(&[
+			// behind us
+			("north/chunk", 7),
+			// level with us
+			("north/auth", 4),
+			// ahead of us
+			("south/chunk", 5),
+			// we've never heard of it
+			("west/media", 1),
+		]),
+		..Default::default()
+	};
+	assert_eq!(datasets_behind(&mine, &peer), vec![
+		"south/chunk".to_string(),
+		"west/media".to_string()
+	]);
+}
+
+#[test]
+fn a_peer_with_nothing_new_costs_one_comparison() {
+	let mine = heads(&[("north/chunk", 9)]);
+	let peer = Beacon {
+		heads: heads(&[("north/chunk", 9)]),
+		..Default::default()
+	};
+	assert!(
+		datasets_behind(&mine, &peer).is_empty(),
+		"a reconnect after a quiet minute asks for nothing, which is why this \
+		 is a comparison and not a replay"
+	);
+}
+
+// ── backoff ────────────────────────────────────────────────────────────
+
+#[test]
+fn backoff_doubles_and_then_stops_doubling() {
+	let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
+	let mut windows = vec![];
+	for _ in 0..8 {
+		windows.push(b.window());
+		let waited = b.next_wait();
+		let window = *windows.last().unwrap();
+		assert!(
+			waited >= window / 2 && waited <= window,
+			"jitter stays inside the window: {waited:?} in {window:?}"
+		);
+	}
+	assert_eq!(&windows[..5], &[
+		Duration::from_secs(1),
+		Duration::from_secs(2),
+		Duration::from_secs(4),
+		Duration::from_secs(8),
+		Duration::from_secs(16),
+	]);
+	assert!(
+		windows[5..].iter().all(|w| *w == Duration::from_secs(30)),
+		"a whole household's uplink coming back must not become an \
+		 un-capped dial storm"
+	);
+	assert_eq!(b.attempts(), 8);
+	b.reset();
+	assert_eq!(b.window(), Duration::from_secs(1));
+}
+
+// ── the handle is free when nobody is listening ────────────────────────
+
+#[test]
+fn a_solo_service_has_no_wire_and_does_not_care() {
+	let wire = WireHandle::new();
+	assert!(!wire.is_wired());
+	assert!(!wire.broadcast_ping(&ResourceMessage::from("chunks")));
+	assert!(!wire.beacon(Beacon::default()));
+}

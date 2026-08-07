@@ -14,6 +14,16 @@ log.workspace = true
 env_logger.workspace = true
 socket2 = "0.6"
 
+# The device leg's TLS (`src/tls.rs`). RFC 7250 raw public keys keyed by
+# the placement doc — no root store, so no `webpki-roots` here: WebPKI is a
+# guest-door concern and must not creep onto this plane.
+tokio-rustls.workspace = true
+# `Fed` / `SignedDoc` read `<pool>/fed/doc.json`, and `K_NODE` is read with
+# the same `read_key32` every other key file in the tree uses.
+pool.workspace = true
+# Node keys in refusal messages, hex like every other 32-byte field here.
+hex.workspace = true
+
 # For server
 auth = { path = "../auth" }
 axum.workspace = true
@@ -24,3 +34,8 @@ tower_governor.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum-client-ip.workspace = true
+
+[dev-dependencies]
+# Tests mint node keys and sign placement docs; the crate itself never
+# touches an Ed25519 primitive directly.
+ed25519-dalek.workspace = true

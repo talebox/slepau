@@ -32,11 +32,15 @@
 
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
-use common::{conf::Conf, node::Slepau, utils::wait_terminate};
+use common::{
+	conf::Conf,
+	node::{Plane, Slepau},
+	utils::wait_terminate,
+};
 use log::{error, info};
 use tokio::sync::watch;
 
-use crate::{update, web};
+use crate::{blob, fed, heal, update, web};
 
 type Built = Pin<Box<dyn Future<Output = Slepau> + Send>>;
 
@@ -155,6 +159,64 @@ pub async fn run() {
 	let (shutdown_tx, shutdown_rx) = watch::channel(());
 	let mut running = Vec::new();
 
+	// The federation, **before the services**: a service registers its own
+	// fanout channel and its fence at build time (`Slepau::with_resource`
+	// reads `Plane::current()`), so a plane installed afterwards would be a
+	// plane nobody joined — a cross-node ping would arrive and find no
+	// channel to land on. It is also before the door, which mounts
+	// `/fed/stream` and reads the doc for every foreign id.
+	//
+	// `None` is a box that isn't in a federation, and every rule downstream
+	// of it is skipped — which is byte-for-byte chapter 2's behaviour.
+	let node = match fed::open(shutdown_rx.clone()) {
+		Ok(v) => v,
+		Err(err) => {
+			// Never fatal. A node that can't open its wire still serves its own
+			// family; refusing to boot over a peer plane would turn a key
+			// permission problem into an outage.
+			error!("[talebox] No federation wire: {err}");
+			None
+		},
+	};
+	if let Some(node) = &node {
+		// `reaching` is what makes shared-stage mode more than a warning: the
+		// only thing in this process that knows a peer has gone quiet is the
+		// wire, and `fed::Node` answers `common::stage::Reach` off its
+		// down-sweep. Handed over here, before the first fence is built, so no
+		// carried service ends up holding a stage that thinks everyone is up.
+		Plane::install(
+			Plane::new(node.wire.clone(), Some(node.fed.clone())).reaching(node.clone()),
+		);
+	}
+
+	// The blob plane, on the same doc. **Before the services**, for the same
+	// reason the wire is: the first thing a service does at build time is
+	// recover from its pool head and start sealing, and a pool that learns
+	// how to reach a peer only afterwards reports a shortfall on every blob
+	// it wrote in between and then waits for a heal pass to notice.
+	//
+	// `pool::Pool::set_placer` takes `&self` and the pool is a `&'static` —
+	// see its doc comment, and `pool::head::Heads::enroll`, which took `&self`
+	// first and for the same reason: the wire comes up after the pool does.
+	let blob = match node
+		.as_ref()
+		.map(|node| blob::Plane::open(node.fed.clone()))
+	{
+		Some(Ok(plane)) => plane,
+		Some(Err(err)) => {
+			// Never fatal, exactly as a missing wire isn't: a box that can't read
+			// its node key still serves its own family, and turning a file
+			// permission into an outage helps nobody.
+			error!("[talebox] No blob plane: {err}");
+			None
+		},
+		None => None,
+	};
+	if let (Some(plane), Some(pool)) = (&blob, common::init::pool()) {
+		pool.set_placer(plane.clone());
+		info!("[talebox] The pool can reach its peers: claims go out over HTTP.");
+	}
+
 	// Bound in order, before anything serves: a taken port is a boot
 	// failure, not a service that quietly isn't there.
 	for service in &services {
@@ -162,15 +224,30 @@ pub async fn run() {
 		let slepau = (service.build)(shutdown_rx.clone()).await;
 		running.push(tokio::spawn(slepau.run(shutdown_rx.clone())));
 	}
-	if let Some(web) = web::spawn(shutdown_rx.clone()).await {
+	running.extend(fed::spawn(node.clone()));
+	// The pool's maintenance pass. After the services, because it ranks over
+	// the very heads their first seal writes, and on the same shutdown as
+	// everything else: a node on its way out must not open a drain, and
+	// `run` below joins this handle before it returns. See [`crate::heal`]
+	// for why the loop is here and not beside the seal in `common`.
+	running.extend(heal::spawn(node.clone(), shutdown_rx.clone()));
+	if let Some(web) = web::spawn(shutdown_rx.clone(), node.clone(), blob).await {
 		running.push(web);
 	}
 	// Workstream E points 2-5 land in `update::poll_once`; everything
 	// around it — the interval, the shutdown it shares, the restart
 	// request and the re-exec below — is already wired.
-	if let Some(updater) = update::spawn(shutdown_tx.clone(), shutdown_rx.clone()) {
-		running.push(updater);
-	}
+	//
+	// It runs *behind the wave* ([`fed::wave_gate`]): on a federated box the
+	// updater doesn't start until the release's root-signed
+	// `pool::release::Gate` says it is this node's turn, so the box the
+	// family types into is the last one to move. With no wire, or no gate on
+	// the release, this is `update::spawn` and nothing else.
+	running.extend(fed::wave_gate(
+		node,
+		shutdown_tx.clone(),
+		shutdown_rx.clone(),
+	));
 
 	info!(
 		"[talebox] {} up: {}.",

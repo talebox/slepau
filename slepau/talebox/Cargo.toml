@@ -38,6 +38,11 @@ zarci = { path = "../zarci", optional = true }
 
 common.workspace = true
 pool.workspace = true
+# The journal and the demotion planner, for the two drains `src/fed.rs`
+# triggers: an ex-owner replaying its divergent tail, and a stage replaying
+# what it took while the owner was away. Written once in chapter 1 for
+# exactly this, so the node consumes it rather than restating it.
+client.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
@@ -46,7 +51,18 @@ hyper-util.workspace = true
 clap.workspace = true
 log.workspace = true
 env_logger.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# The federation wire's transport (`src/fed.rs`). The dial-out half is the
+# same tokio-tungstenite + rustls stack `client/src/conn.rs` dials home
+# with — one TLS stack for the tree, not two. The server half is axum's ws,
+# which is already here. WebPKI buys confidentiality on a hop that may
+# cross the open internet; it authenticates nobody, because the placement
+# doc is the CA.
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
 # The release lane's ETag: the plaintext digest a head carries, as hex
 hex.workspace = true
 

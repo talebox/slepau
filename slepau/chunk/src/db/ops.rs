@@ -50,7 +50,28 @@ pub struct OpOutcome {
 	/// that has already happened.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub seq: Option<u64>,
+	/// **Provisional, not durable.** This node took the write for an owner
+	/// it cannot reach (`common::stage`): it is in the local view, it is in
+	/// this node's stage journal, and it has not been seen by the node that
+	/// owns the dataset.
+	///
+	/// It travels beside an *absent* [`OpOutcome::seq`], and that pairing is
+	/// the whole promise: a sequence is this node saying "a seal of mine
+	/// will cover this", and a stage's seal covers nothing, because a stage
+	/// never publishes heads. Letting a staged write claim a sequence would
+	/// be a durable ack for a write no owner has heard of — promise 2 broken
+	/// at its root, and broken silently, which is the only way it is ever
+	/// really broken.
+	///
+	/// Absent means `false`: every outcome any build ever wrote, and every
+	/// write on a node that holds its own pen.
+	#[serde(default, skip_serializing_if = "not")]
+	pub staged: bool,
 }
+
+/// `skip_serializing_if` wants a predicate over a reference; `bool`'s own
+/// `Not` takes it by value.
+fn not(v: &bool) -> bool { !v }
 
 /// Last [`RING_SIZE`] ops per user with their outcome.
 ///
@@ -97,6 +118,7 @@ mod tests {
 			id: id.parse().unwrap(),
 			conflict_id: None,
 			seq: Some(7),
+			staged: false,
 		}
 	}
 
@@ -161,5 +183,33 @@ mod tests {
 			legacy,
 			"an absent sequence stays absent on the wire"
 		);
+	}
+
+	#[test]
+	fn a_staged_outcome_never_carries_a_sequence() {
+		// The pairing is the promise: provisional and un-sealed, or durable
+		// and sealed — never a staged write claiming a seal no owner will make
+		let id = "lusab_babad".parse::<ChunkId>().unwrap();
+		let staged = OpOutcome {
+			outcome: Outcome::Applied,
+			id,
+			conflict_id: None,
+			seq: None,
+			staged: true,
+		};
+		let json = serde_json::to_string(&staged).unwrap();
+		assert!(json.contains(r#""staged":true"#), "{json}");
+		assert!(!json.contains("seq"), "{json}");
+		assert_eq!(serde_json::from_str::<OpOutcome>(&json).unwrap(), staged);
+
+		// And an ordinary durable ack is unchanged, byte for byte
+		let durable = OpOutcome {
+			staged: false,
+			seq: Some(7),
+			..staged
+		};
+		let json = serde_json::to_string(&durable).unwrap();
+		assert!(!json.contains("staged"), "{json}");
+		assert!(json.contains(r#""seq":7"#), "{json}");
 	}
 }

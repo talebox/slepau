@@ -1,4 +1,4 @@
-use std::sync::RwLockWriteGuard;
+use std::{collections::HashSet, sync::RwLockWriteGuard};
 
 use common::utils::{fnv1a, LockedAtomic};
 use serde::Serialize;
@@ -50,6 +50,34 @@ pub struct ChunkView {
 	/// place, instead of a conflict rotting unseen.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub conflict_of: Option<chunk::ChunkId>,
+
+	/// **Provisional.** This node took the last write to this chunk for an
+	/// owner it couldn't reach and is holding it in its stage journal
+	/// (`common::stage`). It is in the local view because campers must see
+	/// each other's notes; it is flagged because it has not been seen by
+	/// the node that owns the dataset, and an edit a human believes is safe
+	/// when it isn't is the only kind of staleness that hurts.
+	///
+	/// Lifted out of `props` for the same reason `conflict_of` is: even the
+	/// prop-less Notes view has to be able to badge one in place.
+	#[serde(skip_serializing_if = "not")]
+	pub staged: bool,
+}
+
+/// `skip_serializing_if` wants a predicate over a reference; `bool`'s own
+/// `Not` takes it by value.
+fn not(v: &bool) -> bool { !v }
+
+impl ChunkView {
+	/// Badges this view if the stage is holding a write for it.
+	///
+	/// Takes the whole set rather than a bool so a caller badging a list
+	/// looks the journal up once, and so the call site reads the same in
+	/// every view.
+	pub fn badge(mut self, staged: &HashSet<chunk::ChunkId>) -> Self {
+		self.staged = staged.contains(&self.id);
+		self
+	}
 }
 
 /// The prop a conflict copy carries, naming the chunk it forked from
@@ -128,6 +156,7 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					}),
 					value_hash: None,
 					conflict_of,
+					staged: false,
 				},
 				ViewType::Graph => Self {
 					id: db_chunk.chunk().id,

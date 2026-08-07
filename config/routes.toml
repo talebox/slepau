@@ -84,6 +84,51 @@ pages = { "~ ^/emojis/?$" = "emojis/index.html" }
 # chunk shared with `public` here, logged-out.
 public = { "/page/" = "chunk" }
 
+# ── what the *node* answers, not a slepau ──
+#
+# Both of these are decided from the placement doc, which is runtime state:
+# they cannot be rendered into an nginx config, so an nginx lane proxies
+# them to the binary's own door ([web].port) and the door decides. That is
+# the whole point of "one routing rule, total" — the lanes stay dumb TLS
+# fronts and nothing is rendered twice. On a box where the node isn't
+# running these 502 like any other proxied route.
+
+# The federation wire (`slepau/talebox/src/fed.rs`): one authenticated
+# websocket per peer pair, carrying doc/beacon/head/ping. It belongs to the
+# node, not to a slepau, which is why it isn't a `stream = true` on one.
+fed_stream = "/fed/stream"
+# `/x/{id}` universal links — one scheme for every resource in every slepau.
+# The door reads the id's first quint: a foreign node's is a 307 to its
+# owner, ours (or a prefix no doc knows) resolves here.
+x = "/x/"
+# …and where "resolves here" lands. The guest face, because that is the one
+# public resolver a replica can answer from while the owner is down. Must be
+# a prefix `public` above already routes, or a local `/x/` would 404.
+x_local = "/page/"
+
+# ── the blob plane (`slepau/talebox/src/blob.rs`) ──
+#
+# The other half of "blobs never ride the wire": a holder pulls the bytes
+# over HTTP, by address, and verifies every one of them against that address
+# before it stores them. Node-key authenticated (`common::blob`) — the doc is
+# the CA here too — and the node's own, not a slepau's, for the same reason
+# the wire is: which box holds a blob is a runtime question the placement doc
+# answers, so an nginx lane proxies and decides nothing.
+
+# `<blob><address>` — the raw ciphertext of a blob this box holds. Also the
+# client-facing blob path: a box that does *not* hold it answers 307 to a
+# member-tier holder (`Doc::serving_holders`), never a proxy, because TBs
+# must not flow through a middleman.
+blob = "/pool/blob/"
+# `<holds><address>` — 200 or 404, and nothing else. The census half, so
+# scrub/heal can count copies without asking for one. A separate path from
+# `blob` on purpose: that one may answer 307, and a census that counted a
+# redirect would count a copy that lives somewhere else.
+holds = "/pool/holds/"
+# The claim: "you are a holder of this address, here is where to get it."
+# The receiving node pulls the bytes itself and answers once it holds them.
+claim = "/pool/claim"
+
 # Port offsets and nginx ports per lane.
 [lanes.dev]
 offset = 0
@@ -96,6 +141,30 @@ nginx = 80
 # 4001 -> 4121: the throwaway stack (`test e2e`, `app stack`), unprivileged nginx.
 offset = 120
 nginx = 8123
+
+# ── the two-node federation lane (`fed up`, `test fed`) ──
+#
+# Two entries and not one, because a lane *is* one offset: `lane_offset`
+# returns a scalar and `route_ports` builds one map out of it, so two boxes
+# on one host are two lanes by construction. Trying to express them as one
+# lane with a per-node offset would mean every reader of the table
+# (scripts/nginx.nu, scripts/dev.nu, talebox's build.rs) learning a second
+# shape for the sake of one test, and the renderer's `ctx.ports` and
+# `ctx.offset` would have to be kept in step by hand — which is exactly the
+# drift this file exists to prevent.
+#
+# They are named for the households they run, so the ports, the ceremony and
+# the logs all say the same word. `north` holds the pen (root tier) and is
+# the one with an address, so the dial rule in slepau/talebox/src/fed.rs
+# sends `south` out to it and nobody dials twice.
+[lanes.fed_north]
+# 4001 -> 4141, front door on 8140.
+offset = 140
+nginx = 8140
+[lanes.fed_south]
+# 4001 -> 4161, front door on 8160.
+offset = 160
+nginx = 8160
 
 [tls]
 # Certbot's live directory, used by the server flavor.

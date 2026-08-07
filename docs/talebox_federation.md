@@ -15,6 +15,79 @@ document names each hook by file and turns it into work.
 Definition of done is a walkthrough, not a feature list — see
 [Acceptance](#acceptance-the-camping-trip).
 
+## Where this stands
+
+**M0–M5 are built.** What follows in this document is the plan as
+written, and it stayed accurate — nothing below was redesigned in the
+building, which is the outcome the deferred hooks were for. Three legs
+of the acceptance lane are named as pending rather than quietly
+omitted; they are listed under the table and printed by `test fed` on
+every run.
+
+Validation as of this writing: **704 workspace tests + 138 in `common`,
+0 failing**; `cargo fmt --check` clean in both trees; `nginx check` ok
+on all six flavors; `yarn build` ok; and `test fed` green on two real
+boxes — 11 M1 assertions plus 24 across the four walkthroughs.
+
+| | Landed | Notes |
+|---|---|---|
+| **M0** the doc | ✅ | `common::federation` (`Doc`, `SignedDoc`, `Fed`), `<pool>/fed/{doc,epoch}.json`, `talebox doc show\|init\|sign\|push`, first boot signs epoch 1. Node names are **one quint**, derived from the node key. The family root key is `K_ROOT`/`K_ROOT_PUB` — distinct from the publisher's `K_RELEASE`, and escrowed with everything else. |
+| **M1** the wire, observed | ✅ | `common::wire` (four messages + every pure decision), `slepau/talebox/src/fed.rs` (the transport), `/fed/stream`, `fed/*` vreji records, the safety screen's three columns live. The two-node lane (`test fed`) runs M1's acceptance and passes. |
+| **M2** the pool spreads and heals | ✅ | Rendezvous placement, spread-aware `ensure_durable`, `Pool::heal` with hysteresis + `Budget`, the freshness gate with teeth, the join ceremony, and the release wave (`Gate::satisfied`) were already in; the **HTTP blob plane** now closes it. `common::blob` (the signed-request arithmetic) + `slepau/talebox/src/blob.rs` (`GET /pool/blob/{address}`, `GET /pool/holds/{address}`, `POST /pool/claim`) is the real `Placer`: a claim goes over HTTP, the holder pulls the bytes itself and re-derives the address before writing them, so a blind holder verifies every byte. The seal now ranks over `Doc::placement_nodes()` with the doc's per-dataset policy, and `slepau/talebox/src/heal.rs` runs the census on a cadence. The lane asserts M2's own sentence: **a blob sealed at north appears at south, with no human.** |
+| **M3** the ID is the route | ✅ | The `home` claim, doc-driven routing, `/x/{id}` and `Fenced` were in; **member-only 307 blob redirects** land with the blob plane, computed from `Doc::serving_holders` and never `holders_of`. Pinned: a 307 never lands on a blind holder, and a blind box refuses a plaintext path even when asked. |
+| **M4** pens move like they mean it | ✅ | `talebox checkout <dataset> --to <node> [--dead] [--dry-run]`, which **refuses a flip it cannot fence** — deliverability means the old owner beaconed the new epoch back, not that a frame left the box. `close_for_users` fires at doc receipt in the owning service, narrowed to the datasets whose owner actually changed. Ex-owner demotion replay is `client::demote` (fast-forward / conflict copy / duplicate, at most one copy per resource per reunion, property-tested over divergent tails). Shared-stage mode is `common::stage` + `pool::head::Pen`: opt-in via `TALEBOX_STAGE`, writes journalled durably and acked **provisional, never durable**, badged in chunk's views — and a stage **refuses to publish a head**, pinned three ways. |
+| **M5** the walkthroughs, as tests | ✅ | `test fed` runs M1's eleven assertions and the plan's four failure walkthroughs against two real boxes on the `fed_north`/`fed_south` lanes, through each lane's *rendered* nginx rather than the binary's socket. `test fed --m1` is the ~70s smoke. Three legs are printed as **pending** rather than silently skipped — see below. |
+
+### The three pending legs, named
+
+`test fed` prints each of these on every run, with the reason and the
+thing that would make it reachable. A walkthrough encoded up to its
+last leg and then quietly stopping is a passing test that asserts
+nothing, which is worse than no test: it reads like coverage.
+
+- **Walkthrough 2's deadline** — that a session stops working at its
+  token's TTL. The TTL is the site's `max_age`, a day for the Default
+  site, and a lane can neither wait a day nor move the clock of a box
+  it didn't start with a faked one. `auth`'s own tests pin expiry;
+  what is federation-specific (that the *other* household honours it)
+  wants a mintable short-TTL site, which is an auth change.
+- **Walkthrough 3's staging leg.** Shared-stage mode only takes a
+  *journalled* write — a write with no client-minted op id cannot be
+  replayed idempotently, so it is fenced exactly as before — and the
+  only door carrying one is chunk's socket. The lane speaks HTTP, so
+  it sees the fence and not the third answer. Driving it wants the
+  headless client `test e2e` already builds, pointed at a box booted
+  with `TALEBOX_STAGE=1`.
+- **Walkthrough 4's replay.** The trigger is real and fires in the
+  lane; the *tail* is not. A node's own accepted writes go into its
+  service's DB and are journalled nowhere a demotion can read them, so
+  `fed::Node::replay_owed` finds no `<pool>/demote/<owner>/` and
+  reports 0/0/0 — which it says out loud rather than dressing up as
+  "nothing was lost". Reconstructing the tail from sealed snapshots
+  past the new owner's last head is named in that function and is not
+  built. Relatedly, both drains plan against `fed::Unread`, a `Canon`
+  that **guesses nothing**: with canon unknown every run becomes a
+  conflict copy, which is the safe direction (visible, loses nothing)
+  where a wrong fast-forward would silently overwrite.
+
+Two smaller things that are built but not yet load-bearing:
+`NodeKey::sign_as` is belt without braces (the refusal is enforced in
+`Heads::accept`, which every published head passes), and a heal pass
+measures against the doc's *default* policy because a blob doesn't
+carry the dataset it was sealed under — a dataset with a stricter
+override is topped up by its next seal instead.
+
+lasna's device-leg TLS (workstream B item 7) **is built**: RFC 7250 raw
+public keys over TLS 1.3, mutual, admitted only if the peer's key is in
+the doc — the doc is the CA, and no WebPKI reaches this plane.
+`LASNA_SECRET` demotes to belt-and-braces, checked inside TLS.
+`LASNA_TLS` defaults to `auto` (wrap iff this box holds a doc enrolling
+its own key), and the relay demuxes plaintext from TLS on one peeked
+byte so a fleet can be upgraded without a flag day. What only a real
+network can confirm is unchanged: NAT traversal through the relay,
+handshake cost on a Pi, and behaviour against a genuinely half-upgraded
+fleet.
+
 ## Scope
 
 | In | Out (deferred to / refused) |

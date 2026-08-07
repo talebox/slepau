@@ -34,7 +34,7 @@ impl DBAuth {
 			.extend(v.hosts.into_iter().map(|h| (h, site_weak.to_owned())));
 
 		// Parse claims
-		let claims = parse_claims(v.claims);
+		let claims = parse_claims(v.claims)?;
 
 		// Modify site
 		{
@@ -53,6 +53,10 @@ impl DBAuth {
 	) -> Result<(), DbError> {
 		// Figure out if it's a super admin
 		self.assert_super(super_admin)?;
+		// An admin's claims aren't run through `parse_claims` (they arrive as
+		// JSON values already), but they are still claims and still mint
+		// tokens, so they meet the same refusals.
+		check_claims(&v.claims)?;
 
 		// Find admin
 		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
@@ -121,7 +125,7 @@ impl DBAuth {
 				user.active = active;
 			}
 			if let Some(claims) = v.claims {
-				user.claims = parse_claims(claims);
+				user.claims = parse_claims(claims)?;
 			}
 			if let Some(pass) = v.pass {
 				user.reset_pass(None, &pass)?;
@@ -165,9 +169,12 @@ pub struct ClaimPatch {
 	photo: Option<Proquint<u64>>,
 }
 
-/// Try parsing string claims as JSON values, keep them as-is otherwise
-pub(crate) fn parse_claims(claims: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
-	claims
+/// Try parsing string claims as JSON values, keep them as-is otherwise,
+/// then refuse the ones a login couldn't act on.
+pub(crate) fn parse_claims(
+	claims: BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, DbError> {
+	let claims: BTreeMap<String, Value> = claims
 		.into_iter()
 		.map(|(k, v)| {
 			(
@@ -179,7 +186,31 @@ pub(crate) fn parse_claims(claims: BTreeMap<String, Value>) -> BTreeMap<String, 
 				},
 			)
 		})
-		.collect()
+		.collect();
+	check_claims(&claims)?;
+	Ok(claims)
+}
+
+/// The few claims auth knows the shape of. Everything else stays opaque —
+/// `claims` is an open map and the point of an open map is that services
+/// add meanings without auth learning them.
+///
+/// `home` is checked *here*, at the write, and not at login: a value that
+/// isn't a node name is silently dropped on the way into a token
+/// ([`crate::home_parse`]), so an admin who fat-fingers it would otherwise
+/// see a saved claim, a green tick, and a member who mints nothing routable
+/// — with the refusal arriving days later at somebody else's front door.
+pub(crate) fn check_claims(claims: &BTreeMap<String, Value>) -> Result<(), DbError> {
+	if let Some(v) = claims.get(crate::CLAIM_HOME) {
+		let name = v.as_str().unwrap_or_default();
+		if !crate::is_node_name(name) {
+			return Err(DbError::Custom(format!(
+				"'home' is a node name \u{2014} one proquint like 'lusab', which becomes \
+				 the first quint of every id this member mints. '{name}' isn't one."
+			)));
+		}
+	}
+	Ok(())
 }
 
 #[cfg(test)]
@@ -198,7 +229,8 @@ mod tests {
 			]
 			.into_iter()
 			.collect(),
-		);
+		)
+		.unwrap();
 		// JSON-looking strings are parsed
 		assert_eq!(claims.get("num"), Some(&json!(123)));
 		// Plain strings are kept as-is

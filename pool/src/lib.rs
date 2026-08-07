@@ -17,6 +17,7 @@
 //!   heads/<dataset>/<seq>.json       signed heads, zero-padded seq
 //!   heads/<dataset>/high.json        the seq high-water (+ the epoch byte)
 //!   heads/release_<channel>/         a release channel, like any other dataset
+//!   heal.json                        blobs seen short, and since when
 //! <K_FAMILY>                         32 raw bytes, the symmetric sealing key
 //! <K_NODE>                           32 raw bytes, the Ed25519 node key
 //! <K_RELEASE_PUB>                    32 raw bytes, the release root's public half
@@ -78,6 +79,7 @@ use std::{
 	collections::HashSet,
 	env, fmt,
 	path::{Path, PathBuf},
+	sync::{Arc, OnceLock},
 	thread,
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -104,13 +106,18 @@ mod tests_escrow;
 #[cfg(test)]
 mod tests_exit;
 #[cfg(test)]
+mod tests_place;
+#[cfg(test)]
 mod tests_release;
 
 use crate::{
 	head::{
 		Head, Heads, HighWater, Manifest, NodeKey, SignedHead, HEAD_FORMAT, MANIFEST_FORMAT,
 	},
-	scrub::{scrub, GcResult, GcSkipped, Retention, ScrubResult},
+	scrub::{
+		scrub, GcResult, GcSkipped, HealLedger, HealOpts, HealResult, Retention, ScrubResult,
+		HEAL_FILE,
+	},
 	seal::{Address, FamilyKey},
 	store::Store,
 };
@@ -123,6 +130,17 @@ lazy_static! {
 	/// The node's Ed25519 signing key, minted at pool open. Heads sign with
 	/// this and never with the root key.
 	pub static ref K_NODE: String = env::var("K_NODE").unwrap_or_else(|_| "keys/node.k".into());
+	/// The **family root's** Ed25519 secret — what signs the placement doc
+	/// (`common::federation`). Minted at first boot on the founding node and
+	/// escrowed with everything else; it never travels, and a node that
+	/// doesn't hold it simply can't sign a doc, which is the whole point.
+	///
+	/// Distinct from [`K_RELEASE`], which is the *publisher's*: one says
+	/// "this is our federation", the other says "this is a Talebox release".
+	pub static ref K_ROOT: String = env::var("K_ROOT").unwrap_or_else(|_| "keys/root.k".into());
+	/// Its public half — what every node verifies the doc with, and the only
+	/// half that belongs on a node that isn't root-tier.
+	pub static ref K_ROOT_PUB: String = env::var("K_ROOT_PUB").unwrap_or_else(|_| "keys/root.pub".into());
 	/// The release root's Ed25519 **secret**, held by the publisher alone.
 	/// Signs release channel heads and nothing else, ever.
 	pub static ref K_RELEASE: String = env::var("K_RELEASE").unwrap_or_else(|_| "keys/release.k".into());
@@ -241,12 +259,112 @@ pub enum Spread {
 	Nodes,
 }
 
-/// A placement candidate. Single-node the list is `[pool.self_node()]`.
+/// A placement candidate. Single-node the list is `[pool.self_node()]`;
+/// federated it is `Doc::placement_nodes()`, which is where mobile nodes
+/// get left out (pins hold, never count).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Node {
 	#[serde(with = "hex::serde")]
 	pub key: [u8; 32],
 	pub household: String,
+	/// Relative share of the address space, for weighted rendezvous. A node
+	/// with twice the disk carries twice the blobs; `0` opts out of new
+	/// placement entirely without leaving the doc (a box being drained).
+	#[serde(default = "one")]
+	pub weight: u32,
+}
+
+fn one() -> u32 { 1 }
+
+impl Node {
+	/// The plain, unweighted candidate — what single-node callers and tests
+	/// build.
+	pub fn new(key: [u8; 32], household: impl Into<String>) -> Self {
+		Self {
+			key,
+			household: household.into(),
+			weight: 1,
+		}
+	}
+}
+
+/// Weighted rendezvous (highest-random-weight) hashing over a node list.
+///
+/// `score = blake3("talebox-place-v1" ‖ address ‖ node.key)` read as a
+/// fraction in (0,1), then `-weight / ln(fraction)` — the standard weighted
+/// HRW draw. Every node computes the same order for the same address with
+/// no coordinator, and adding or removing one node from a doc of `N` moves
+/// only ~1/N of the addresses. That last property is the entire reason this
+/// is rendezvous and not "sort by hash of the node": a doc edit must not
+/// re-place the world.
+///
+/// Ties (identical scores, which floats make possible) break on the key, so
+/// the order is total and reproducible across machines.
+pub fn rendezvous<'a>(address: &Address, nodes: &'a [Node]) -> Vec<&'a Node> {
+	let mut scored: Vec<(f64, &Node)> = nodes
+		.iter()
+		.filter(|n| n.weight > 0)
+		.map(|n| (draw(address, n), n))
+		.collect();
+	scored.sort_by(|a, b| {
+		b.0
+			.partial_cmp(&a.0)
+			.unwrap_or(std::cmp::Ordering::Equal)
+			.then_with(|| a.1.key.cmp(&b.1.key))
+	});
+	scored.into_iter().map(|(_, n)| n).collect()
+}
+
+/// One node's draw for one address. Split out so the fixture test can pin
+/// the arithmetic rather than only the resulting order.
+fn draw(address: &Address, node: &Node) -> f64 {
+	let mut hasher = blake3::Hasher::new();
+	hasher.update(b"talebox-place-v1");
+	hasher.update(address.as_bytes());
+	hasher.update(&node.key);
+	let mut bytes = [0u8; 8];
+	bytes.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+	// Map into (0,1): never 0 (ln(0) is -inf), never 1 (ln(1) is 0).
+	let fraction = (u64::from_le_bytes(bytes) as f64 + 1.0) / (u64::MAX as f64 + 2.0);
+	-(node.weight as f64) / fraction.ln()
+}
+
+/// How a copy reaches a node that isn't this one.
+///
+/// The pool decides *where* a blob belongs ([`rendezvous`]) and *whether* it
+/// is there ([`Pool::heal`]); it deliberately has no idea what a wire is. A
+/// federated build hands it one of these; a solo node never does, and gets
+/// [`NoWire`] — which is byte-for-byte the behaviour a pool of one had
+/// before this trait existed.
+///
+/// **Blobs never ride the control plane.** An implementation is expected to
+/// send the holder a *claim* — "you are a holder of this address" — and let
+/// the holder pull the bytes over HTTP from a node that has them. That is
+/// not a performance choice: the address is `blake3` of the ciphertext, so a
+/// holder verifies every byte it stores against the name it was given, which
+/// is exactly what lets a keyless blind holder be trusted with content it
+/// cannot read. A blob pushed down a signalling channel arrives vouched for
+/// by the sender instead of by itself, and that is the property worth
+/// keeping.
+pub trait Placer: Send + Sync {
+	/// Ask `node` to hold `address`. `Ok(true)` means it does now.
+	fn place(&self, address: &Address, node: &Node) -> PoolResult<bool>;
+	/// Does `node` already hold it? Used by scrub/heal to count copies
+	/// without asking for a copy.
+	fn holds(&self, address: &Address, node: &Node) -> PoolResult<bool>;
+}
+
+/// The placer a pool has until something gives it a real one: every foreign
+/// node answers "no", to both questions.
+///
+/// Answering `false` rather than pretending is the whole contract. A pool of
+/// one that claimed a cousin's box held a copy would report green and lose
+/// the album; reporting short is the amber the shortfall exists to raise.
+pub struct NoWire;
+
+impl Placer for NoWire {
+	fn place(&self, _address: &Address, _node: &Node) -> PoolResult<bool> { Ok(false) }
+	fn holds(&self, _address: &Address, _node: &Node) -> PoolResult<bool> { Ok(false) }
 }
 
 /// Where a blob actually ended up, and how far short of the policy that is.
@@ -309,6 +427,19 @@ pub struct Pool {
 	heads: Heads,
 	family: FamilyKey,
 	node: NodeKey,
+	/// How a copy reaches a node that isn't this one. Unset is [`NoWire`]:
+	/// a pool that was never handed a wire behaves exactly as it did before
+	/// there was one to hand.
+	///
+	/// A [`OnceLock`] rather than a plain field because the pool is handed
+	/// out as `&'static Pool` (`common::init::pool`), so there is never a
+	/// `&mut` to set it through — the wire comes up after the pool does, and
+	/// requiring `&mut` here would mean either a lock around the whole pool
+	/// or a second `Pool` over the same folder. [`head::Heads::enroll`] took
+	/// `&self` for exactly this reason and is the precedent followed here.
+	/// Write-once: two wires over one pool is two answers to "who holds a
+	/// copy", and a second `set_placer` is a caller bug, not a hand-over.
+	placer: OnceLock<Arc<dyn Placer>>,
 }
 
 impl Pool {
@@ -344,7 +475,31 @@ impl Pool {
 			heads,
 			family,
 			node,
+			placer: OnceLock::new(),
 		})
+	}
+
+	/// Gives the pool a wire, at open time. See [`Placer`].
+	pub fn with_placer(self, placer: Arc<dyn Placer>) -> Self {
+		self.set_placer(placer);
+		self
+	}
+
+	/// The same, later: the wire comes up after the pool does (the doc has
+	/// to be read before there is anyone to dial), and a pool that refused
+	/// to learn about it afterwards would force the whole node to be built
+	/// in the wrong order.
+	///
+	/// `&self` and not `&mut self`: see the field's own comment. Setting it
+	/// twice is ignored and logged rather than silently swapped, because the
+	/// second wire would be a second answer to "who holds a copy".
+	pub fn set_placer(&self, placer: Arc<dyn Placer>) {
+		if self.placer.set(placer).is_err() {
+			log::warn!(
+				"This pool already has a placer; keeping the first. Two wires over \
+				 one pool is two answers to who holds a copy."
+			);
+		}
 	}
 
 	pub fn root(&self) -> &Path { &self.root }
@@ -354,11 +509,25 @@ impl Pool {
 
 	/// This node as a placement candidate.
 	pub fn self_node(&self) -> Node {
-		Node {
-			key: self.node_public(),
-			household: POOL_HOUSEHOLD.clone(),
-		}
+		Node::new(self.node_public(), POOL_HOUSEHOLD.clone())
 	}
+
+	/// Trusts these node keys' heads too — the doc's enrolled set, applied on
+	/// every doc delivery. Idempotent, and `&self` on purpose: a doc arrives
+	/// long after every service took its shared handle on the pool.
+	pub fn enroll(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
+		self.heads.enroll(keys);
+	}
+
+	/// `<pool>/fed/` — where the placement doc and the doc-epoch fence live,
+	/// beside the high-waters they are the control-plane twin of. The
+	/// directory is `pool`'s to name and `common::federation`'s to fill:
+	/// `pool` has no business parsing a doc, and the doc has no business
+	/// guessing where a pool keeps things.
+	pub fn fed_dir(&self) -> PathBuf { self.root.join("fed") }
+
+	/// `<pool>/heal.json` — the hysteresis ledger. See [`scrub::HEAL_FILE`].
+	pub fn heal_ledger_path(&self) -> PathBuf { self.root.join(HEAL_FILE) }
 
 	/// Seals one plaintext into the pool and returns its address.
 	pub fn put_sealed(&self, plain: &[u8]) -> PoolResult<Address> {
@@ -440,7 +609,7 @@ impl Pool {
 			manifest,
 			seq,
 			secs: now_secs(),
-			epoch: 0,
+			key_epoch: 0,
 		});
 		self.heads.accept(&signed)?;
 		Ok((signed, stats))
@@ -520,11 +689,19 @@ impl Pool {
 		nodes: &[Node],
 	) -> PoolResult<Durability> {
 		let mut placed: Vec<&Node> = vec![];
+		let mut used: HashSet<&str> = HashSet::new();
 		for node in self.rank(address, nodes) {
 			if placed.len() >= policy.copies {
 				break;
 			}
+			// `spread` is a placement rule, not just a report: two copies in
+			// one house are one fire, so a second candidate under the same
+			// roof is skipped rather than counted and then apologized for.
+			if policy.spread == Spread::Households && used.contains(node.household.as_str()) {
+				continue;
+			}
 			if self.place(address, node)? {
+				used.insert(node.household.as_str());
 				placed.push(node);
 			}
 		}
@@ -547,22 +724,29 @@ impl Pool {
 		})
 	}
 
-	/// Placement order. Today: self first, then the caller's order — with one
-	/// node there is nothing to choose. Chapter 3 replaces this body with
-	/// rendezvous hashing (`score = blake3(address ‖ node.key)`, descending)
-	/// and no caller notices.
-	fn rank<'a>(&self, _address: &Address, nodes: &'a [Node]) -> Vec<&'a Node> {
-		let me = self.node_public();
-		let (mine, theirs): (Vec<&Node>, Vec<&Node>) =
-			nodes.iter().partition(|n| n.key == me);
-		mine.into_iter().chain(theirs).collect()
+	/// Placement order: weighted rendezvous over the candidate list, so
+	/// every node in the federation independently computes the same top-K
+	/// holders for the same address, with no coordinator and no gossip.
+	///
+	/// One node is the degenerate case and comes out of the same arithmetic,
+	/// which is why the caller never noticed the swap.
+	fn rank<'a>(&self, address: &Address, nodes: &'a [Node]) -> Vec<&'a Node> {
+		rendezvous(address, nodes)
 	}
 
-	/// Puts one copy on one node. Remote nodes are chapter 3: there is no
-	/// wire yet, so they simply don't hold it and the shortfall says so.
+	/// Puts one copy on one node.
+	///
+	/// This node is a file test and nothing more — claiming a blob the store
+	/// doesn't hold is a caller bug, not a shortfall, so it is an error.
+	/// Every other node is the [`Placer`]'s business, and a pool without one
+	/// answers `false`: no wire, no copy, and the shortfall says so rather
+	/// than the pool inventing a holder.
 	fn place(&self, address: &Address, node: &Node) -> PoolResult<bool> {
 		if node.key != self.node_public() {
-			return Ok(false);
+			return match self.placer.get() {
+				Some(placer) => placer.place(address, node),
+				None => Ok(false),
+			};
 		}
 		if !self.store.has(address) {
 			return Err(PoolError::NotFound(address.to_string()));
@@ -570,41 +754,236 @@ impl Pool {
 		Ok(true)
 	}
 
+	/// Does `node` hold `address` already? The census half of [`Self::heal`]:
+	/// counting copies must never be done by asking for one.
+	fn holds(&self, address: &Address, node: &Node) -> PoolResult<bool> {
+		if node.key == self.node_public() {
+			return Ok(self.store.has(address));
+		}
+		match self.placer.get() {
+			Some(placer) => placer.holds(address, node),
+			None => Ok(false),
+		}
+	}
+
 	/// Re-hashes every blob. No keys needed, which is the point.
 	pub fn scrub(&self) -> PoolResult<ScrubResult> { scrub(&self.store) }
+
+	/// Every blob reachable from every verified head, sorted.
+	///
+	/// Sorted rather than in readdir order so that two passes visit the same
+	/// blobs in the same sequence: a heal that stops on a spent budget then
+	/// resumes over a stable list, instead of re-rolling the dice and
+	/// starving the tail of the pool.
+	fn reachable(&self) -> PoolResult<Vec<Address>> {
+		let mut seen: HashSet<Address> = HashSet::new();
+		for dataset in self.datasets()? {
+			for signed in self.heads.all(&dataset)? {
+				seen.extend(self.blobs_of(&signed)?);
+			}
+		}
+		let mut out: Vec<Address> = seen.into_iter().collect();
+		out.sort();
+		Ok(out)
+	}
+
+	/// The other half of scrub: enumerate what the heads reach, count who
+	/// holds each blob, and copy until the policy is met.
+	///
+	/// Three refusals hold this pass together, and each of them is a bill
+	/// somebody would otherwise pay:
+	///
+	/// - **Hysteresis.** A blob has to have been *seen* short for
+	///   `opts.missing_for_secs` before a byte moves, and the sightings live
+	///   on disk ([`HealLedger`]). A node that reboots finds its peers
+	///   briefly unreachable; without the window that is indistinguishable
+	///   from data loss, and the cure is re-replicating the whole pool over
+	///   somebody's uplink to fix nothing.
+	/// - **A [`Budget`].** Onboarding a new node is a deliberate, paced
+	///   drain, not a stampede. Exhausting it returns a partial result with
+	///   `budget_exhausted` set — a pause, like a spent seal, so the caller
+	///   schedules the next pass instead of handling a failure.
+	/// - **Explicitness.** Heal is a pass a caller runs. Repairing lazily on
+	///   read would make durability depend on what somebody happened to
+	///   look at, which is the same as not having any.
+	pub fn heal(
+		&self,
+		policy: &Policy,
+		nodes: &[Node],
+		opts: &HealOpts,
+	) -> PoolResult<HealResult> {
+		let now = now_secs();
+		let mut result = HealResult {
+			secs: now,
+			..Default::default()
+		};
+		let path = self.heal_ledger_path();
+		let mut ledger = HealLedger::read(&path);
+		let reachable = self.reachable()?;
+		// The budget counts copies the way a seal counts new chunks, because
+		// to the uplink and the disk they are the same bytes
+		let mut spent = SealStats::default();
+		// `None` until a blob has actually been counted, so "nothing checked"
+		// and "a blob nobody holds" don't both come out as a confident zero
+		let mut worst: Option<usize> = None;
+
+		for address in &reachable {
+			// Checked at the top, so a budget that runs out on the last blob
+			// has finished the job rather than announcing a pause into an
+			// empty room
+			if opts.budget.spent(&spent) {
+				result.budget_exhausted = true;
+				break;
+			}
+			result.checked += 1;
+
+			// The census, once: asking a remote twice per blob is a round trip
+			// per blob per pass, and this loop runs over the whole pool
+			let ranked = self.rank(address, nodes);
+			let mut held = Vec::with_capacity(ranked.len());
+			for node in &ranked {
+				held.push(self.holds(address, node)?);
+			}
+			let mut used: HashSet<&str> = HashSet::new();
+			let mut have = 0usize;
+			for (node, held) in ranked.iter().zip(&held) {
+				if !held {
+					continue;
+				}
+				// Two copies in one house are one fire: the second doesn't count
+				let fresh = used.insert(node.household.as_str());
+				if fresh || policy.spread == Spread::Nodes {
+					have += 1;
+				}
+			}
+
+			// A labelled block rather than three `continue`s, so that the one
+			// line below it — the census that the safety screen reads — cannot be
+			// skipped by a blob that took an early exit.
+			'blob: {
+				if have >= policy.copies {
+					ledger.since.remove(address);
+					break 'blob;
+				}
+				result.short += 1;
+				let since = *ledger.since.entry(*address).or_insert(now);
+				if now.saturating_sub(since) < opts.missing_for_secs {
+					result.deferred += 1;
+					break 'blob;
+				}
+
+				for (node, held) in ranked.iter().zip(&held) {
+					if have >= policy.copies {
+						break;
+					}
+					if *held {
+						continue;
+					}
+					if policy.spread == Spread::Households && used.contains(node.household.as_str())
+					{
+						continue;
+					}
+					// Heal pushes claims outward; it cannot conjure a local copy of
+					// content this node never had. Ranked here, missing here, left
+					// short and reported as short.
+					if node.key == self.node_public() {
+						continue;
+					}
+					if !self.place(address, node)? {
+						continue;
+					}
+					used.insert(node.household.as_str());
+					have += 1;
+					result.repaired += 1;
+					let bytes = self.store.size_of(address).unwrap_or(0);
+					result.bytes_copied += bytes;
+					spent.new_chunks += 1;
+					spent.sealed_bytes += bytes;
+					if let Some(pace) = opts.budget.pace {
+						thread::sleep(pace);
+					}
+				}
+				if have >= policy.copies {
+					ledger.since.remove(address);
+				}
+			}
+			// After the repairs, not before: the number worth recording is where
+			// the pool actually stands when the pass ends, and a blob this pass
+			// topped back up is not one anybody should be woken about.
+			worst = Some(worst.map_or(have, |w: usize| w.min(have)));
+		}
+		result.worst_copies = worst.unwrap_or(0);
+
+		// Only a completed pass may prune: a pass that stopped early hasn't
+		// looked at the tail, and forgetting a sighting restarts its window
+		if !result.budget_exhausted {
+			let live: HashSet<&Address> = reachable.iter().collect();
+			ledger.since.retain(|address, _| live.contains(address));
+		}
+		ledger.write(&path)?;
+		Ok(result)
+	}
 
 	/// Retention, then mark-from-heads, then sweep — behind the freshness
 	/// gate.
 	///
-	/// Nothing is deleted while any dataset's newest head is older than
-	/// `grace_secs` ([`scrub::GC_GRACE_SECS`] is the sane default): a wedged owner
-	/// must not have its history reaped while it can't speak for itself.
-	/// Blobs younger than the grace window survive too, so a snapshot in
-	/// flight can't be swept out from under itself.
+	/// Nothing is *deleted* while any dataset's newest head lags the pool's
+	/// reference clock by more than `grace_secs` ([`scrub::GC_GRACE_SECS`] is
+	/// the sane default): a wedged owner must not have its history reaped
+	/// while it can't speak for itself, and a partition is exactly what that
+	/// looks like from here. Blobs younger than the grace window survive
+	/// too, so a snapshot in flight can't be swept out from under itself.
+	///
+	/// **A partition pauses the sweep, never the marking.** A skipped pass
+	/// still walks the heads and reports `marked`, because the whole reason
+	/// to look is to know what is reachable — and because a pass that
+	/// reports nothing is indistinguishable from a pass that never ran.
+	/// Retention is deletion too, so it waits with the sweep.
+	///
+	/// The reference clock is the *later* of `now` and the newest head this
+	/// pool can see, not `now` alone. A node whose clock is behind (a Pi
+	/// with no RTC, a laptop that slept through a timezone) would otherwise
+	/// read a peer's perfectly fresh head as being from the future,
+	/// `saturating_sub` it to an age of zero, and sweep in the middle of a
+	/// partition — which is the one thing this gate exists to prevent. Skew
+	/// the other way still refuses, and deliberately: a wrong clock should
+	/// fail towards keeping data.
 	pub fn gc(&self, policy: &Policy, grace_secs: u64) -> PoolResult<GcResult> {
 		let now = now_secs();
 		let mut result = GcResult::default();
-		let datasets = self.datasets()?;
 
-		// The gate first: one stale head and this whole pass is a no-op
 		let mut all: Vec<(String, Vec<SignedHead>)> = vec![];
-		for dataset in datasets {
+		for dataset in self.datasets()? {
 			let heads = self.heads.all(&dataset)?;
-			let age = heads.last().map(|s| now.saturating_sub(s.head.secs));
+			all.push((dataset, heads));
+		}
+		let newest = all
+			.iter()
+			.filter_map(|(_, heads)| heads.last().map(|s| s.head.secs))
+			.max();
+		let reference = newest.map_or(now, |secs| secs.max(now));
+
+		// The gate: one lagging head and every deletion in this pass is off
+		for (dataset, heads) in &all {
+			let age = heads.last().map(|s| reference.saturating_sub(s.head.secs));
 			if age.is_none_or(|age| age > grace_secs) {
 				result.skipped = Some(GcSkipped {
-					dataset,
+					dataset: dataset.clone(),
 					head_age_secs: age,
 					grace_secs,
 				});
-				return Ok(result);
+				break;
 			}
-			all.push((dataset, heads));
 		}
+		let gated = result.skipped.is_some();
 
 		// Retention decides which heads survive; the high-water never moves
 		let mut keep: Vec<SignedHead> = vec![];
 		for (dataset, heads) in all {
+			if gated {
+				keep.extend(heads);
+				continue;
+			}
 			let ages: Vec<(u64, u64)> =
 				heads.iter().map(|s| (s.head.seq, s.head.secs)).collect();
 			let kept = policy.keep.select(&ages);
@@ -626,6 +1005,9 @@ impl Pool {
 			marked.extend(self.blobs_of(signed)?);
 		}
 		result.marked = marked.len();
+		if gated {
+			return Ok(result);
+		}
 
 		// Sweep
 		for address in self.store.addresses()? {

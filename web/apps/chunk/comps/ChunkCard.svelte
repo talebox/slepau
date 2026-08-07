@@ -13,6 +13,11 @@
 	const view_type = getContext("view_type");
 	// A conflict copy surfaces in place, right where its original lives
 	$: conflict_of = chunk?.conflict_of ?? chunk?.props?.conflict_of;
+	// This node took the last write for an owner it couldn't reach and is
+	// holding it (shared-stage mode). It is on screen because campers must
+	// see each other's notes; it is badged because the node that owns this
+	// dataset has not seen it yet.
+	$: staged = chunk?.staged;
 	$: modified =
 		(view_type === "well" ? chunk?.props_dynamic?.modified : undefined) ??
 		chunk?.modified;
@@ -41,6 +46,7 @@
 	class:selected
 	class:selectable
 	class:conflict={conflict_of}
+	class:staged
 >
 	{#if chunk?.value}
 		{@html chunkValueToHtml(chunk.value)}
@@ -50,6 +56,14 @@
 
 	<div class="top-tags">
 		<PendingCheck id={chunk?.id} />
+		{#if staged}
+			<span
+				class="staged-tag"
+				title="Held here for the box that owns it, which this one can't reach. It will be sent when they meet again — nothing is merged in the meantime."
+			>
+				⛺
+			</span>
+		{/if}
 		{#if conflict_of}
 			<a
 				class="conflict-tag"
@@ -132,6 +146,12 @@
 		outline: 2px dashed #d2b42d;
 		outline-offset: -2px;
 	}
+	/* Provisional, not lost: dotted rather than the conflict's dashed, and
+		 a cooler colour, so the two states never read as the same warning. */
+	.chunk.staged {
+		outline: 2px dotted #4d8fd2;
+		outline-offset: -2px;
+	}
 	.top-tags,
 	.bottom-tags {
 		pointer-events: none;
@@ -199,6 +219,13 @@
 		pointer-events: auto;
 		text-align: center;
 		text-decoration: none;
+		padding: 6px;
+		font-size: 1.1em;
+	}
+	/* No link behind it: there is nothing for a human to resolve, only
+		 something to know. */
+	.staged-tag {
+		text-align: center;
 		padding: 6px;
 		font-size: 1.1em;
 	}

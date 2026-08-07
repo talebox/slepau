@@ -29,7 +29,7 @@ use tower_governor::{
 };
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, validate::KP};
+use crate::{db, ends, fed::Ceremony, validate::KP};
 
 pub const SERVICE: &str = "auth";
 pub const GREETING: &str = "\
@@ -58,6 +58,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// Read cache
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	let db = Arc::new(RwLock::new(common::init::init::<db::DBAuth>(conf).await));
+
+	// The placement doc beside the pool, and the root key that can sign the
+	// next one. Always present, even on a box that has never joined a
+	// federation: `Ceremony::view` explains itself, so the admin screens get
+	// a reason instead of a 404.
+	//
+	// The wire is the seam — `Ceremony::with_wire` is where the `talebox`
+	// bin hands over the handle its transport drains, and a signed doc then
+	// reaches the peers on the click that signs it.
+	let ceremony = Arc::new(Ceremony::open());
 
 	// Republish the revocation watermarks the DB knows about, so a box that
 	// lost (or restored an older) `revoked.json` agrees with itself again.
@@ -142,6 +152,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 					"/sites/{site_id}/invites/{id}",
 					delete(ends::admin::del_invite),
 				)
+				// The three ceremonies. Thin endpoints over `crate::fed`,
+				// which is thin over `common::federation` — the click that
+				// lands on any of these *is* the doc signature.
+				.merge(ends::fed::admin_routes())
 				// Only Admins ^
 				.layer(axum::middleware::from_fn(
 					crate::validate::flow::only_admins,
@@ -162,8 +176,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.route("/logout", get(ends::logout)), // .layer(security_limit(1, 1)),
 		)
 		.route("/login", post(ends::login))
-		// Public invite doors, rate limited with /login below
+		// Public invite doors, rate limited with /login below.
+		//
+		// `/fed/join` is public for the same reason `/invite` is: the box
+		// presenting the secret has no account yet. It burns the secret and
+		// enrols nothing — a human holding root still has to sign.
 		.route("/invite", get(ends::invite_peek).post(ends::invite_redeem))
+		.merge(ends::fed::public_routes())
 		// The request limiter :)
 		.layer(GovernorLayer::new(governor_conf.clone()))
 		.merge(
@@ -185,6 +204,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				}))
 				.concurrency_limit(100)
 				.layer(Extension(db.clone()))
+				.layer(Extension(ceremony))
 				.layer(Extension(cache.clone()))
 				.layer(Extension(shutdown_rx.clone())), // .layer(Extension(resource_tx.clone())),
 		);

@@ -9,12 +9,16 @@
 //!   journal that drains instantly.
 //! - [`cache`] — last-known views/values, served instantly on open, with
 //!   the journal overlaid on top so pending edits are visible.
+//! - [`demote`] — an ex-owner that comes back after a failover replays
+//!   its divergent tail through that same journal: fast-forwards and
+//!   conflict copies, never a silent loss (failure walkthrough 4).
 //! - [`conn`] — the one connection to the configured home node.
 //! - [`upload`] — media uploads: bytes in a spool, a reference in the
 //!   journal, drained over HTTP.
 //! - [`secret`] — where the one token lives.
 
 pub mod cache;
+pub mod demote;
 pub mod journal;
 pub mod secret;
 #[cfg(test)]

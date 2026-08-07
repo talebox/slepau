@@ -9,6 +9,8 @@ use crate::{
 	DeviceId, Result, SessionId, PENDING_CONNECTIONS,
 };
 
+mod tls;
+
 /// Stand-in for a real 256-bit `LASNA_SECRET`.
 const SECRET: &str = "3f7a1c9e5b2d804661aa73c0fe19d8b425c6e70918f3ad5cbb42e60d7a1c93f8";
 

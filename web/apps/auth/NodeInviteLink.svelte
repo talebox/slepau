@@ -1,0 +1,113 @@
+<script>
+	import qrcode from "qrcode-generator";
+	import { notifications } from "@stores/notifications";
+	import { second_to_pretty } from "@utils/utils";
+
+	/** `{id, secret, grant, expires, root, node, addrs, epoch}` from the mint. */
+	export let invite;
+
+	// The box may answer on a name that isn't the one this admin typed into
+	// their own address bar, so the address the new box will dial stays
+	// editable — and it goes in the invite, not in a follow-up message.
+	let addr = invite.addrs?.[0] || location.origin;
+
+	// One line, four fields: where to call, who to trust, the secret, and
+	// the tier being offered. Everything the joining box needs to verify the
+	// first document it ever sees, and nothing it could learn later.
+	$: text = JSON.stringify({
+		addr,
+		root: invite.root,
+		id: invite.id,
+		secret: invite.secret,
+		tier: invite.grant.tier,
+	});
+	$: qr = qr_svg(text);
+	$: left = second_to_pretty(
+		Math.max(invite.expires - Date.now() / 1000, 0),
+	);
+
+	function qr_svg(v) {
+		const q = qrcode(0, "M");
+		q.addData(v);
+		q.make();
+		return q.createSvgTag({ scalable: true, margin: 1 });
+	}
+	function copy() {
+		navigator.clipboard.writeText(text).then(
+			() => notifications.add("Invite copied."),
+			() => notifications.addError("Couldn't copy, select it by hand."),
+		);
+	}
+</script>
+
+<div class="node-invite fc">
+	<p>
+		<b>Node invite</b> — good once, for {left}, as a
+		<b>{invite.grant.tier}</b> in household
+		<code>{invite.grant.household}</code>.
+	</p>
+	<p class="hint">
+		This is the only time the secret is readable — auth keeps a hash of it
+		and nothing else. Paste it into the new box's join screen, or point its
+		camera at the square. Redeeming it books a request; you still have to
+		approve it here, and that click is what signs the document.
+	</p>
+
+	<div class="qr">{@html qr}</div>
+
+	<label>
+		Address the new box should call:
+		<input class="border" bind:value={addr} />
+	</label>
+
+	<p class="hint">
+		The fingerprint below is this family's root public key. The new box
+		pins it and refuses every document that isn't signed by it — so if you
+		read the invite out over the phone, read that part out too.
+	</p>
+	<code class="fingerprint">{invite.root}</code>
+
+	<textarea class="paste" readonly rows="4" value={text} />
+	<button class="good" on:click={copy}>Copy invite</button>
+</div>
+
+<style>
+	.node-invite {
+		gap: 0.6em;
+		align-items: stretch;
+		max-width: 26em;
+		margin: auto;
+	}
+	.node-invite p {
+		margin: 0;
+		text-align: center;
+	}
+	.hint {
+		font-size: 0.85em;
+		opacity: 0.75;
+	}
+	.fingerprint {
+		word-break: break-all;
+		font-size: 0.75em;
+		text-align: center;
+	}
+	.qr {
+		background: #fff;
+		padding: 0.6em;
+		border-radius: 8px;
+		width: 14em;
+		margin: auto;
+	}
+	.qr :global(svg) {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.paste {
+		width: 100%;
+		font-family: monospace;
+		font-size: 0.8em;
+		word-break: break-all;
+		resize: vertical;
+	}
+</style>

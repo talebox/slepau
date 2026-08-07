@@ -43,6 +43,14 @@
 	{#if chunk.conflict_of}
 		<div><dt>conflict of</dt><dd>{chunk.conflict_of}</dd></div>
 	{/if}
+	{#if chunk.staged}
+		<div>
+			<dt>staged</dt>
+			<dd title="This box is holding the last write for the box that owns it, which it can't reach right now.">
+				not home yet ⛺
+			</dd>
+		</div>
+	{/if}
 </dl>
 <div class="stats">
 	<span class="badge" title="Parents">↑ {chunk.parents}</span>

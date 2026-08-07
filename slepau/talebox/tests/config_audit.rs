@@ -349,6 +349,93 @@ fn the_front_doors_routing_table_comes_from_the_table() {
 			);
 		}
 	}
+
+	// The node's own routes — the wire and the universal link. These have no
+	// slepau behind them: the placement doc decides where they go, which is
+	// why nginx proxies them here instead of rendering the rule twice.
+	for (key, name) in [
+		("fed_stream", "FED_STREAM"),
+		("x", "X"),
+		("x_local", "X_LOCAL"),
+		// The blob plane: where a holder pulls bytes from and where a claim
+		// lands. Same story — the doc decides who holds what, so the door
+		// answers and nothing is rendered twice.
+		("blob", "BLOB"),
+		("holds", "HOLDS"),
+		("claim", "CLAIM"),
+	] {
+		let value = front
+			.get(key)
+			.and_then(toml::Value::as_str)
+			.unwrap_or_else(|| panic!("routes.toml: [front].{key} must be a string"));
+		assert!(
+			generated.contains(&format!("pub static {name}: &str = {value:?};")),
+			"the door is missing [front].{key} = {value}"
+		);
+	}
+}
+
+/// **Both doors answer the node's own routes identically.**
+///
+/// `/fed/stream`, `/x/` and the three blob-plane paths are decided from the
+/// placement doc, which is runtime state — an nginx lane cannot render any
+/// of those rules, so it proxies them to the binary's own door and decides
+/// nothing. If a lane ever stopped doing that, a federated box behind nginx
+/// would answer a peer's knock with a 404, its universal links would 404,
+/// and a heal looking for the bytes of a blob would be told nobody holds
+/// them — on exactly the deployments where those matter most.
+///
+/// The blob half of this is not hypothetical: it shipped broken. A box that
+/// advertises its own `[web].port` served blobs fine, and a box that
+/// advertises an nginx address (which is what `scripts/fed.nu`'s ceremony
+/// writes) 404'd every pull. Same binary, same doc, different door.
+#[test]
+fn every_nginx_lane_hands_the_nodes_own_routes_to_the_node() {
+	let routes = routes();
+	let front = routes["front"].as_table().unwrap();
+	let renderer = fs::read_to_string(repo("scripts/nginx.nu"))
+		.expect("scripts/nginx.nu should be readable");
+
+	for key in ["fed_stream", "x", "blob", "holds", "claim"] {
+		assert!(
+			front.contains_key(key),
+			"config/routes.toml: [front].{key} is the node's own route; both the \
+			 renderer and build.rs read it from there"
+		);
+		assert!(
+			renderer.contains(&format!("get -o {key}"))
+				|| renderer.contains(&format!("\"{key}\"")),
+			"scripts/nginx.nu never reads [front].{key}, so the nginx lanes would \
+			 404 a route the binary's own door answers"
+		);
+	}
+	// …and it proxies them to the node's listener, not to a slepau's.
+	assert!(
+		renderer.contains("$ctx.routes.web.port + $ctx.offset"),
+		"the node's routes have to reach [web].port — no slepau has ever heard \
+		 of /fed/stream"
+	);
+	// A blob may be 128 MiB (`blob::BLOB_MAX_BYTES`) and this door is a TLS
+	// terminator, never the path the bytes are *supposed* to take. Proxy
+	// buffering spools an upstream response to a temp file on the way past —
+	// on a family box, onto the same disk the pool lives on — which turns the
+	// relay we tolerate into the middleman the design refuses. The settings
+	// live in one reviewable part rather than inline, so this checks the part
+	// exists, says no, and is what the blob locations include.
+	let part = fs::read_to_string(repo("config/nginx/parts/blob.part")).expect(
+		"config/nginx/parts/blob.part should exist — the blob plane's proxy settings",
+	);
+	assert!(
+		part.contains("proxy_buffering off;"),
+		"config/nginx/parts/blob.part must turn proxy buffering off: blobs never \
+		 flow through a middleman, and a middleman that also spools them onto \
+		 the pool's disk is the worst version of one"
+	);
+	assert!(
+		renderer.contains("sites/blob.part"),
+		"the blob locations have to include sites/blob.part, or the deliberate \
+		 buffering answer above is a file nothing reads"
+	);
 }
 
 #[test]

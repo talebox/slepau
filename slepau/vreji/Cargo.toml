@@ -7,6 +7,10 @@ edition.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
+# `fed.rs` reads a heal pass straight off `pool::scrub::HealResult` and
+# encodes builds with `pool::release::version_number`, the same way the
+# `release_*` records already do — one encoding, not two.
+pool.workspace = true
 hyper.workspace = true
 tower = { workspace = true, features = [] }
 tower-http.workspace = true

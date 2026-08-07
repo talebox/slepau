@@ -140,7 +140,10 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 	assert_eq!(signed.root, key.public());
 	assert_eq!(signed.release.format, RELEASE_FORMAT);
 	assert_eq!(signed.release.pool_format, HEAD_FORMAT);
-	assert_eq!(signed.release.gate, None, "the beacon seam is inert");
+	assert_eq!(
+		signed.release.gate, None,
+		"an ungated release is the default: one box updates on sight of the head"
+	);
 	let head = pool.latest_head(channel.dataset()).unwrap().unwrap();
 	assert_eq!(head.node, pool.node_public());
 	assert_eq!(head.head.seq, signed.release.seq);
@@ -184,7 +187,7 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 	});
 	assert_eq!(
 		pool.heads().accept(&forged),
-		Err(PoolError::Signature("Head signed by an unknown node"))
+		Err(PoolError::Signature("Head signed by an unenrolled node"))
 	);
 
 	// One key wearing both hats still cannot swap its own signatures: the
@@ -361,19 +364,73 @@ fn a_release_from_the_future_is_refused_not_panicked() {
 		})
 	);
 
-	// The gate is signed, inert, and refused until it means something
+	// The gate is signed by the root and read by the node — the wave is the
+	// publisher's decision, so a node cannot talk itself into going first.
+	let gate = crate::release::Gate {
+		beacon: "0.2.0".into(),
+		readers: 2,
+		grace_secs: 6 * 60 * 60,
+		owner_last: true,
+	};
 	let gated = key.sign(Release {
 		seq: 3,
-		gate: Some(crate::release::Gate {
-			beacon: "readers".into(),
-			readers: 2,
-		}),
+		gate: Some(gate.clone()),
 		..signed.release.clone()
 	});
+	assert_eq!(gated.verify(&key.public()), Ok(()));
+
+	// …and the gate's own fields are covered by that signature: flipping
+	// `owner_last` on the wire must not verify.
+	let mut tampered = gated.clone();
+	tampered.release.gate = Some(crate::release::Gate {
+		owner_last: false,
+		..gate.clone()
+	});
 	assert!(matches!(
-		gated.verify(&key.public()),
-		Err(PoolError::FromTheFuture { .. })
+		tampered.verify(&key.public()),
+		Err(PoolError::Signature(_))
 	));
+}
+
+#[test]
+fn the_wave_moves_the_reader_first_and_the_owner_last() {
+	let gate = crate::release::Gate {
+		beacon: "0.2.0".into(),
+		readers: 2,
+		grace_secs: 6 * 60 * 60,
+		owner_last: true,
+	};
+
+	// A node that owns nothing is the reader: it goes on sight of the head,
+	// with nobody to wait for and nothing to take down but itself.
+	assert!(gate.satisfied(0, 0, false));
+
+	// An owner waits for the readers it was told to wait for.
+	assert!(!gate.satisfied(0, 0, true));
+	assert!(!gate.satisfied(1, 0, true));
+	assert!(gate.satisfied(2, 0, true));
+
+	// A dead peer must not pin the fleet: past the grace window the owner
+	// proceeds unwitnessed, because one box under a bed keeping a security
+	// fix off every other box is the worse failure.
+	assert!(gate.satisfied(0, 6 * 60 * 60, true));
+	assert!(!gate.satisfied(0, 6 * 60 * 60 - 1, true));
+
+	// A publisher who types the grace out to zero gets no escape hatch,
+	// which is exactly what typing it out should mean.
+	let forever = crate::release::Gate {
+		grace_secs: 0,
+		..gate.clone()
+	};
+	assert!(!forever.satisfied(1, u64::MAX, true));
+
+	// `owner_last: false` is a fleet that updates all at once — available,
+	// and refused nowhere, because it is the publisher's call to make.
+	let together = crate::release::Gate {
+		owner_last: false,
+		..gate
+	};
+	assert!(together.satisfied(0, 0, true));
 }
 
 #[test]

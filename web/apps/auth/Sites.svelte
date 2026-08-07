@@ -61,6 +61,24 @@
 <h1>
 	Sites
 
+	<button
+		class="icon admin-edit"
+		title="Federation — nodes, pens and pins"
+		on:click={() => {
+			navigate(`${globalThis.PREFIX}/app/fed`);
+		}}
+	>
+		<svg
+			fill="currentColor"
+			viewBox="0 0 16 16"
+			style="display:inline;width:unset"
+		>
+			<path
+				d="M8 0a2 2 0 0 1 1 3.732V6h3a2 2 0 0 1 2 2v1.268a2 2 0 1 1-1 0V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v1.268a2 2 0 1 1-1 0V8a2 2 0 0 1 2-2h3V3.732A2 2 0 0 1 8 0Z"
+			/>
+		</svg>
+	</button>
+
 	{#if claims.super}
 		<button
 			class="icon admin-edit"

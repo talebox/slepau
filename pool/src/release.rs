@@ -109,13 +109,20 @@ const POISON_KEPT: usize = 16;
 
 // ── the publisher's key ────────────────────────────────────────────────
 
-/// The release root's Ed25519 identity — the deliberate exception to
-/// "heads are signed by the node".
+/// A root Ed25519 identity — the deliberate exception to "heads are signed
+/// by the node".
 ///
-/// It signs release channel heads and the escrow object, and nothing else,
-/// ever. It lives at `K_RELEASE` on the *publisher's* machine; a family
-/// node needs [`root_public`] and nothing more, which is the same custody
-/// shape as `K_PUBLIC`.
+/// Two live in this tree, same shape, different custody:
+///
+/// | Key | Signs | Held by |
+/// |---|---|---|
+/// | `K_RELEASE` | release channel heads (`talebox-release-v1`) | the publisher |
+/// | `K_ROOT` | the family's placement doc (`talebox-doc-v1`) | the family's root node |
+///
+/// The domain strings keep them apart even if a box somehow held both: a
+/// release signature can never verify as a doc. A family node needs only
+/// the public halves ([`root_public`], `K_ROOT_PUB`), which is the same
+/// custody shape as `K_PUBLIC`.
 pub struct RootKey(SigningKey);
 
 impl RootKey {
@@ -144,6 +151,18 @@ impl RootKey {
 		}
 		Ok(key)
 	}
+
+	/// Loads the secret half without minting one. `None` means this box
+	/// isn't the one that signs — which is the normal case for every node
+	/// that isn't root-tier.
+	pub fn load(secret: &Path) -> PoolResult<Option<Self>> {
+		Ok(read_key::<32>(secret)?.map(Self::from_bytes))
+	}
+
+	/// Signs an arbitrary domain-separated payload. The placement doc is the
+	/// second thing a root key signs; `common::federation` builds the bytes,
+	/// this puts a signature on them, and neither knows the other's format.
+	pub fn sign_bytes(&self, payload: &[u8]) -> [u8; 64] { self.0.sign(payload).to_bytes() }
 
 	pub fn sign(&self, release: Release) -> SignedRelease {
 		let sig = self.0.sign(&release.signing_payload()).to_bytes();
@@ -254,19 +273,73 @@ pub struct Artifact {
 	pub mode: u32,
 }
 
-/// **Chapter 3's beacon seam, deliberately inert.**
+/// **The readers-first wave**, root-signed so the publisher decides it and
+/// no node can talk itself into going first.
 ///
-/// The readers-first wave is "install me only once this many readers have
-/// beaconed the previous version healthy". The field is root-signed from
-/// the first release so the wave is a value in a field that already exists
-/// rather than a format change; nothing here reads it, and a release that
-/// carries one is refused until it means something.
+/// "Install me only once this many readers have beaconed the previous
+/// version healthy." The field was reserved and refused in chapter 2 so
+/// that turning the wave on would be a *value* in a field that already
+/// exists rather than a format change; chapter 3 spends that reserve.
+///
+/// `pool` does not know what a beacon is — counting them is the wire's job
+/// ([`Gate::satisfied`] takes the count). What lives here is the rule the
+/// publisher signed, so a node cannot rewrite its own release order.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Gate {
-	/// Which beacon decides. Chapter 3 names them.
+	/// Which beacon decides — the build string a reader must be reporting
+	/// before it counts as having survived this release.
 	pub beacon: String,
 	/// How many healthy readers the wave waits for.
 	pub readers: u32,
+	/// Seconds after which the wave proceeds anyway.
+	///
+	/// **A dead peer must not pin the fleet.** Without this, one box under a
+	/// bed keeps a security fix off every other box in the family forever,
+	/// which is a worse failure than an unwitnessed update. `0` means "no
+	/// grace", which is the one setting a publisher should have to type out.
+	#[serde(default = "default_grace")]
+	pub grace_secs: u64,
+	/// Whether the node that *owns* a dataset goes last. It should: an owner
+	/// that breaks takes writes down with it, a reader that breaks takes
+	/// only itself.
+	#[serde(default = "yes")]
+	pub owner_last: bool,
+}
+
+fn default_grace() -> u64 { 6 * 60 * 60 }
+fn yes() -> bool { true }
+
+impl Gate {
+	/// May this node install now?
+	///
+	/// `healthy_readers` is how many *other* nodes have beaconed
+	/// [`Gate::beacon`]; `waited_secs` is how long this node has been
+	/// waiting. `i_own_something` is what makes the owner go last.
+	///
+	/// Deliberately a pure function over counts: the wire counts beacons,
+	/// `pool` decides, and neither has to know how the other works. That is
+	/// also what makes the ordering testable without a network.
+	pub fn satisfied(
+		&self,
+		healthy_readers: u32,
+		waited_secs: u64,
+		i_own_something: bool,
+	) -> bool {
+		// The grace window is the escape hatch, and it is checked first so a
+		// fleet with a corpse in it still converges.
+		if self.grace_secs > 0 && waited_secs >= self.grace_secs {
+			return true;
+		}
+		// A node that owns nothing updates on sight of the head: it is the
+		// reader whose survival everyone else is waiting to see.
+		if !i_own_something {
+			return true;
+		}
+		if !self.owner_last {
+			return true;
+		}
+		healthy_readers >= self.readers
+	}
 }
 
 /// What a channel points at.
@@ -287,7 +360,7 @@ pub struct Release {
 	/// A deliberate downgrade: an older version, published forward.
 	#[serde(default)]
 	pub rollback: bool,
-	/// Always `None` today. See [`Gate`].
+	/// The wave's rule, if the publisher set one. See [`Gate`].
 	#[serde(default)]
 	pub gate: Option<Gate>,
 	pub notes: String,
@@ -328,12 +401,19 @@ impl Release {
 			out.extend_from_slice(&artifact.mode.to_le_bytes());
 		}
 		out.push(self.rollback as u8);
+		// The `None` branch is byte-identical to chapter 2's, so every
+		// signature published before the wave existed still verifies. The
+		// `Some` branch grew two fields, which costs nothing: a gate was
+		// refused outright until now, so no signed release in the world
+		// carries one.
 		match &self.gate {
 			None => out.push(0),
 			Some(gate) => {
 				out.push(1);
 				push_str(&mut out, &gate.beacon);
 				out.extend_from_slice(&gate.readers.to_le_bytes());
+				out.extend_from_slice(&gate.grace_secs.to_le_bytes());
+				out.push(gate.owner_last as u8);
 			},
 		}
 		push_str(&mut out, &self.notes);
@@ -383,13 +463,6 @@ impl SignedRelease {
 				what: "release",
 				found: self.release.format,
 				understood: RELEASE_FORMAT,
-			});
-		}
-		if self.release.gate.is_some() {
-			return Err(PoolError::FromTheFuture {
-				what: "release gate",
-				found: 1,
-				understood: 0,
 			});
 		}
 		let key = VerifyingKey::from_bytes(root)

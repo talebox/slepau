@@ -1,29 +1,43 @@
-//! The safety screen, single-node.
+//! The safety screen.
 //!
 //! One question — *is the family's data safe?* — answered from the
 //! records the node writes about itself. Everything here is read out of
 //! the local vreji DB (`pool_seal`, `pool_scrub`, `pool_gc`,
-//! `pool_shortfall`, and chunk's `chunk_conflict`), plus one `df` for
-//! the disk row. No new source of truth, no second query path.
+//! `pool_shortfall`, chunk's `chunk_conflict`, and the `fed/*` family in
+//! [`crate::fed`]), plus one `df` for the disk row. No new source of
+//! truth, no second query path.
 //!
 //! Three states, and the middle one is the point:
 //!
-//! - **green** — sealed recently, last scrub clean, policy satisfied.
+//! - **green** — sealed recently, last scrub clean, policy satisfied,
+//!   and a spare household to heal into.
 //! - **amber** — a *visible state, never an error*. `copies: 2` ×
 //!   `spread: "households"` is unsatisfiable on one box, so the screen
 //!   says "one household" and explains the shortfall in a sentence a
 //!   family member understands.
-//! - **red** — scrub found a blob that doesn't match its address. The
-//!   remedy is stated and it is honest: restore from a sealed export.
-//!   Healing needs a second household; this node cannot repair itself
-//!   and the screen must not imply that it can.
+//! - **red** — scrub found a blob that doesn't match its address, or a
+//!   file in a real federation is down to its last copy. The remedy is
+//!   stated and it is honest.
 //!
-//! ## Deliberately absent
+//! ## The federation columns
 //!
-//! K-health, replica currency and build skew are chapter-3 columns
-//! (federation). They are missing because there is nothing to put in
-//! them on a pool of one, not because they were forgotten — the screen
-//! says so in [`Deferred`] rather than leaving a reader to wonder.
+//! Chapter 2 named these and left them empty; the wire fills them:
+//!
+//! - **K-health** ([`KHealth`]) — copies held against copies wanted, and
+//!   across how many households. Two households on `copies: 2` is
+//!   **amber**, not green: a fire leaves one copy and nowhere to heal it
+//!   back to. This column makes that amber *accurate*; it never turns it
+//!   green.
+//! - **Replica currency** ([`crate::fed::Peer`]) — for each peer, how far
+//!   behind its head high-water is, in seconds of this pool's own seal
+//!   history. "Is my replica current?" is answerable from this row alone.
+//! - **Build skew** ([`BuildSkew`]) — which build each node beacons.
+//!   Amber at worst and usually not even that: nodes update one at a
+//!   time, so skew for an hour after a release is the wave working.
+//!
+//! All three are quiet on a pool of one. There are no beacons to read, and
+//! a column that invented a green from no evidence would be worse than a
+//! column that isn't there.
 
 use std::{path::Path, process::Command};
 
@@ -35,7 +49,9 @@ use common::{
 	vreji::RecordValues,
 };
 use serde::Serialize;
-use sonnerie::{DatabaseReader, Record};
+use sonnerie::DatabaseReader;
+
+use crate::fed::{self, BuildSkew, KHealth, Peer, REPLICA_STALE_SECS};
 
 /// How stale a seal may be before the screen stops calling it recent.
 ///
@@ -122,22 +138,6 @@ pub struct Disk {
 	pub total_bytes: u64,
 }
 
-/// The columns chapter 3 adds, named so their absence reads as a
-/// decision rather than an oversight.
-#[derive(Serialize, Debug, PartialEq)]
-pub struct Deferred {
-	pub columns: [&'static str; 3],
-	pub why: &'static str,
-}
-impl Default for Deferred {
-	fn default() -> Self {
-		Self {
-			columns: ["K-health", "replica currency", "build skew"],
-			why: "one household — federation columns arrive with the second",
-		}
-	}
-}
-
 #[derive(Serialize, Debug)]
 pub struct Safety {
 	pub state: State,
@@ -151,7 +151,12 @@ pub struct Safety {
 	pub shortfall: Option<Shortfall>,
 	pub disk: Option<Disk>,
 	pub conflicts: Conflicts,
-	pub deferred: Deferred,
+	/// K-health: the placement policy, actually met or not.
+	pub k_health: Option<KHealth>,
+	/// Replica currency: one row per peer, empty on a pool of one.
+	pub replicas: Vec<Peer>,
+	/// Build skew, informational.
+	pub builds: Option<BuildSkew>,
 }
 
 /// The newest `log_node` record under `key`: (seconds, five columns).
@@ -160,18 +165,7 @@ pub struct Safety {
 /// the same key is somebody else's schema and is skipped rather than
 /// read as a number it isn't.
 fn newest_node(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
-	let last: Option<Record> = db.get(key).into_iter().last();
-	let r = last?;
-	if r.format() != "UUUUU" {
-		return None;
-	}
-	Some((r.timestamp_nanos() / 1_000_000_000, [
-		r.get::<u64>(0),
-		r.get::<u64>(1),
-		r.get::<u64>(2),
-		r.get::<u64>(3),
-		r.get::<u64>(4),
-	]))
+	fed::node_records(db, key).into_iter().next_back()
 }
 
 /// Bytes held under `path`, walked. A pool folder is heads plus blobs in
@@ -348,11 +342,118 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		);
 	}
 
+	// ── the federation columns ──────────────────────────────────────────
+
+	let fed = fed::status(db, now);
+	let k_health = fed::k_health(db);
+	let builds = fed.builds();
+
+	// K-health. `pool_shortfall` above is this node's account of one seal;
+	// this is where the federation actually stands.
+	let last_copy = k_health.as_ref().is_some_and(one_copy);
+	// Only true when it is the *whole* story: a pool that is also short has
+	// a louder thing to say, and a headline must not name the quieter one.
+	let mut no_spare_household = false;
+	if let Some(k) = &k_health {
+		if last_copy {
+			worry(
+				State::Red,
+				format!(
+					"A sealed file is down to a single copy, in a federation with \
+					{} households to spread across ({} of {} file(s) hold fewer \
+					than the {} copies asked for). Healing hasn't caught up: check \
+					that every household is switched on and reachable, and keep a \
+					sealed export until it does.",
+					k.households, k.short, k.checked, k.wanted
+				),
+			);
+		} else if k.short > 0 {
+			worry(
+				State::Amber,
+				format!(
+					"{} of {} sealed file(s) hold fewer copies than asked for.{} \
+					The pool copies these across on its own once the households \
+					that should hold them are reachable.",
+					k.short,
+					k.checked,
+					k.heal
+						.as_ref()
+						.map(|h| format!(
+							" The last pass placed {} copy(ies) and is still waiting on {}.",
+							h.repaired, h.deferred
+						))
+						.unwrap_or_default()
+				),
+			);
+		} else if nowhere_to_heal(k) {
+			// The chapter's honesty line, said out loud. Two households
+			// survive the fire, not the failure after it.
+			no_spare_household = true;
+			worry(
+				State::Amber,
+				format!(
+					"Every sealed file has its {} copies, one per household — but \
+					{} households is all there is. A fire in one leaves a single \
+					copy and nowhere to heal it back to. A third household, or a \
+					third copy, is what turns this green.",
+					k.wanted, k.households
+				),
+			);
+		}
+	}
+
+	// Replica currency, one peer at a time. Never red: the data is here, a
+	// second copy of it is merely old or briefly unreachable — K-health
+	// above is where "down to one copy" becomes red, and it says so.
+	for p in &fed.peers {
+		if p.down {
+			worry(
+				State::Amber,
+				format!(
+					"{} hasn't checked in for {}. Its copy of your files is still \
+					there; the household it lives in probably isn't online.",
+					p.node,
+					pretty_secs(p.silent_secs)
+				),
+			);
+		} else if p.behind_secs > REPLICA_STALE_SECS {
+			worry(
+				State::Amber,
+				format!(
+					"{}'s copy is {} behind this one, so anything changed since \
+					then is only saved here so far.",
+					p.node,
+					pretty_secs(p.behind_secs)
+				),
+			);
+		}
+	}
+
+	// Build skew. Amber at worst, on purpose: the release wave promotes one
+	// node at a time, so a version apart is what a working update looks
+	// like from the middle. Worth knowing, never worth alarming.
+	if let Some(b) = &builds {
+		if b.skewed() {
+			worry(
+				State::Amber,
+				format!(
+					"The boxes aren't all on the same version yet ({}). They update \
+					one after another, so this is normal for an hour after a \
+					release — and worth a look if it lasts a day.",
+					b.listed()
+				),
+			);
+		}
+	}
+
+	let corrupt = scrub.as_ref().map(|s| s.corrupt > 0).unwrap_or(false);
 	let headline = match state {
 		State::Green => "Your family's data is safe.".to_string(),
 		State::Amber if shortfall.is_some() => "One household.".to_string(),
+		State::Amber if no_spare_household => "Nowhere to heal.".to_string(),
 		State::Amber => "Worth a look.".to_string(),
-		State::Red => "Something in the pool is damaged.".to_string(),
+		State::Red if corrupt => "Something in the pool is damaged.".to_string(),
+		State::Red => "A file is down to its last copy.".to_string(),
 	};
 
 	Safety {
@@ -365,12 +466,36 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		shortfall,
 		disk,
 		conflicts,
-		deferred: Default::default(),
+		k_health,
+		replicas: fed.peers,
+		builds,
 	}
 }
 
+/// Is some blob down to its last copy, in a federation that has somewhere
+/// else to put one?
+///
+/// The `households > 1` guard is the whole difference between red and the
+/// chapter-2 amber. On a pool of one *everything* is at one copy, and that
+/// is the known, explained, sealed-export-your-way-out amber the shortfall
+/// row already carries. Red is reserved for the case where the federation
+/// was supposed to have spread this and didn't.
+fn one_copy(k: &KHealth) -> bool {
+	k.wanted > 1 && k.households > 1 && k.worst_copies == 1
+}
+
+/// Enough households to hold the copies, and not one to spare.
+///
+/// `copies: 2` across two households survives the fire and not the failure
+/// after it: the surviving house holds the only copy and there is no third
+/// roof to heal onto. A spare household — `households > wanted` — is what
+/// makes recovery possible rather than merely survival.
+fn nowhere_to_heal(k: &KHealth) -> bool {
+	k.wanted > 0 && k.households > 0 && k.households <= k.wanted
+}
+
 /// Seconds as something a person reads, for the sentences above.
-fn pretty_secs(secs: u64) -> String {
+pub(crate) fn pretty_secs(secs: u64) -> String {
 	if secs >= SECS_IN_DAY {
 		format!("{} day(s)", secs / SECS_IN_DAY)
 	} else if secs >= SECS_IN_HOUR {
@@ -405,6 +530,7 @@ mod tests {
 	use std::sync::atomic::{AtomicU64, Ordering};
 
 	use chrono::NaiveDateTime;
+	use pool::release::version_number;
 	use sonnerie::{record, CreateTx};
 
 	use super::*;
@@ -473,10 +599,12 @@ mod tests {
 			.naive_utc()
 	}
 
-	/// Writes the node records a test needs, in key order
+	/// Writes the node records a test needs, in key then time order — what
+	/// sonnerie wants inside one transaction, so a test can list its rows in
+	/// whatever order reads best.
 	fn write(dir: &Path, records: &[(&str, u64, [u64; 5])]) {
 		let mut sorted = records.to_vec();
-		sorted.sort_by(|a, b| a.0.cmp(b.0));
+		sorted.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
 		let mut t = CreateTx::new(dir).unwrap();
 		for (key, at, v) in sorted {
 			t.add_record(
@@ -646,14 +774,401 @@ mod tests {
 		);
 	}
 
-	/// The chapter-3 columns are absent on purpose, and say so.
+	// ── the federation columns ──────────────────────────────────────────
+	//
+	// These replace `the_federation_columns_are_named_not_forgotten`, which
+	// pinned their deliberate absence. The absence is cashed in; what is
+	// pinned now is what they say.
+
+	/// A pool of one has no beacons and no placement passes, so the three
+	/// federation columns are empty — and, crucially, silent. A column that
+	/// invented a green from no evidence would be worse than no column.
 	#[test]
-	fn the_federation_columns_are_named_not_forgotten() {
+	fn the_federation_columns_are_quiet_on_a_pool_of_one() {
 		let dir = test_db();
-		write(&dir, &[("pool_seal", NOW - 30, [1, 1, 1, 1, 1])]);
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+		]);
+
 		let s = read_at(&dir);
-		assert!(s.deferred.columns.contains(&"K-health"));
-		assert!(s.deferred.why.contains("one household"));
+		assert_eq!(s.state, State::Green);
+		assert!(s.k_health.is_none());
+		assert!(s.replicas.is_empty());
+		assert!(s.builds.is_none(), "a federation of one cannot skew");
+	}
+
+	/// K-health green: every file at policy, *and* a household to spare.
+	#[test]
+	fn k_health_is_green_with_a_household_to_spare() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// checked, below policy, worst copies, wanted, households
+			("fed_khealth", NOW - 60, [900, 0, 2, 2, 3]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Green, "{:?}", s.reasons);
+		let k = s.k_health.unwrap();
+		assert_eq!((k.wanted, k.worst_copies, k.households), (2, 2, 3));
+	}
+
+	/// **Pinned.** Two households on `copies: 2` is amber, and stays amber.
+	///
+	/// The plan says this out loud, so the test does too: two households
+	/// survive the fire, not the failure after it. Everything is at policy
+	/// here — nothing is short, nothing is corrupt — and it is still not
+	/// green, because a fire in one house leaves the last copy with nowhere
+	/// to heal to. Only a third household or a third copy clears it.
+	#[test]
+	fn two_households_on_copies_two_stays_amber() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_khealth", NOW - 60, [900, 0, 2, 2, 2]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
+		assert_eq!(s.headline, "Nowhere to heal.");
+		let why = s.reasons.join(" ");
+		assert!(why.contains("nowhere to heal it back to"), "{why}");
+		assert!(
+			why.contains("third household"),
+			"and it says what clears it: {why}"
+		);
+	}
+
+	/// Short of policy is amber, and the heal pass is quoted so the sentence
+	/// says "the machine is already on it".
+	#[test]
+	fn k_health_is_amber_while_blobs_are_short() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_khealth", NOW - 60, [900, 7, 2, 2, 3]),
+			// checked, short, copies placed, deferred, bytes copied
+			("fed_heal", NOW - 60, [900, 7, 4, 3, 1_000_000]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
+		let why = s.reasons.join(" ");
+		assert!(why.contains("7 of 900"), "{why}");
+		assert!(
+			why.contains("placed 4") && why.contains("waiting on 3"),
+			"{why}"
+		);
+		assert_eq!(s.k_health.unwrap().heal.unwrap().bytes_copied, 1_000_000);
+	}
+
+	/// K-health red: a file down to one copy in a federation that had
+	/// somewhere else to put it.
+	#[test]
+	fn k_health_is_red_when_a_file_is_down_to_one_copy() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_khealth", NOW - 60, [900, 5, 1, 2, 2]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Red, "{:?}", s.reasons);
+		assert_eq!(s.headline, "A file is down to its last copy.");
+		let why = s.reasons.join(" ");
+		assert!(why.contains("single copy"), "{why}");
+		assert!(
+			why.contains("sealed export"),
+			"the remedy has to be stated: {why}"
+		);
+	}
+
+	/// The chapter-2 amber must not become the chapter-3 red. On a pool of
+	/// one every file is at one copy and that is the *known* state, already
+	/// explained by the shortfall row — red is for a federation that was
+	/// supposed to spread this and didn't.
+	#[test]
+	fn one_household_at_one_copy_is_still_only_amber() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
+			("fed_khealth", NOW - 60, [900, 900, 1, 2, 1]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
+		assert_eq!(s.headline, "One household.");
+	}
+
+	/// Replica currency, the whole question: is my replica current, and if
+	/// not, how far back does it stop — in seconds, from records alone.
+	#[test]
+	fn replica_currency_answers_current_and_how_far_behind() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			// The ruler: this pool's own seal history, seq → when.
+			("pool_seal", NOW - 7200, [10, 800, 3, 30_000, 1]),
+			("pool_seal", NOW - 3600, [11, 850, 3, 35_000, 1]),
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// peer, epoch, build, head high-water, free bytes
+			("fed_beacon", NOW - 31, [
+				fed::node_id("kilim"),
+				48,
+				build,
+				12,
+				8,
+			]),
+			("fed_beacon", NOW - 30, [
+				fed::node_id("ravok"),
+				48,
+				build,
+				10,
+				9,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		let kilim = &s.replicas[0];
+		assert_eq!(kilim.node, "kilim");
+		assert!(kilim.current, "it holds our newest seal");
+		assert_eq!(kilim.behind_secs, 0);
+
+		let ravok = &s.replicas[1];
+		assert_eq!(ravok.node, "ravok");
+		assert!(!ravok.current);
+		assert_eq!(
+			ravok.behind_secs, 7200,
+			"it stops at seq 10, which this pool sealed two hours ago"
+		);
+		assert!(!ravok.down, "behind is not the same as gone");
+
+		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
+		let why = s.reasons.join(" ");
+		assert!(why.contains("ravok's copy is 2 hour(s) behind"), "{why}");
+		assert!(
+			!why.contains("kilim"),
+			"a current replica says nothing: {why}"
+		);
+	}
+
+	/// A peer whose copy is current says nothing at all.
+	#[test]
+	fn a_current_replica_is_green() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_beacon", NOW - 30, [
+				fed::node_id("kilim"),
+				48,
+				build,
+				12,
+				8,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Green, "{:?}", s.reasons);
+		assert!(s.replicas[0].current);
+	}
+
+	/// Silence past the liveness window is a peer that is down — whether or
+	/// not anybody got to write the record saying so.
+	#[test]
+	fn a_peer_that_stopped_beaconing_is_down_after_the_window() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		let silent = fed::PEER_DOWN_SECS + 480;
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_beacon", NOW - silent, [
+				fed::node_id("tuvok"),
+				48,
+				build,
+				12,
+				8,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		let tuvok = &s.replicas[0];
+		assert!(tuvok.down, "silent for {silent}s");
+		assert_eq!(tuvok.silent_secs, silent);
+		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
+		let why = s.reasons.join(" ");
+		assert!(
+			why.contains("tuvok hasn't checked in for 10 minute(s)"),
+			"{why}"
+		);
+		assert!(
+			why.contains("isn't online"),
+			"down is a household off, not data lost: {why}"
+		);
+	}
+
+	/// One beacon inside the window is not down, so the window is a window
+	/// and not "anything older than the last one".
+	#[test]
+	fn a_peer_inside_the_liveness_window_is_not_down() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_beacon", NOW - (fed::PEER_DOWN_SECS - 1), [
+				fed::node_id("tuvok"),
+				48,
+				build,
+				12,
+				8,
+			]),
+		]);
+
+		assert!(!read_at(&dir).replicas[0].down);
+	}
+
+	/// A peer nobody has heard from since before this log started is still a
+	/// row: `fed_peer_down` is the account that survives into a merged log.
+	#[test]
+	fn a_peer_known_only_from_its_down_record_still_shows() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// peer, last beacon heard, seconds silent, its epoch, its build
+			("fed_peer_down", NOW - 60, [
+				fed::node_id("tuvok"),
+				NOW - 7200,
+				7140,
+				47,
+				4002,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		let tuvok = &s.replicas[0];
+		assert_eq!(tuvok.node, "tuvok");
+		assert!(tuvok.down);
+		assert_eq!(tuvok.silent_secs, 7200);
+		assert_eq!(tuvok.build, "0.4.2");
+		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
+	}
+
+	/// Build skew is visible, sayable, and never red — the release wave
+	/// promotes one node at a time, so a version apart is what a working
+	/// update looks like from the middle.
+	#[test]
+	fn build_skew_is_visible_and_never_red() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// One ahead of us, one behind: both directions, one column.
+			("fed_beacon", NOW - 31, [
+				fed::node_id("kilim"),
+				48,
+				version_number("999.0.0"),
+				12,
+				8,
+			]),
+			("fed_beacon", NOW - 30, [
+				fed::node_id("ravok"),
+				48,
+				version_number("0.0.1"),
+				12,
+				9,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Amber, "never red: {:?}", s.reasons);
+		let b = s.builds.unwrap();
+		assert_eq!(b.newest, "999.0.0");
+		assert_eq!(b.behind, vec!["ravok".to_string()]);
+		assert!(b.local_behind, "this process is behind kilim too");
+		assert_eq!(b.peers.get("kilim").unwrap(), "999.0.0");
+		let why = s.reasons.join(" ");
+		assert!(why.contains("aren't all on the same version"), "{why}");
+		assert!(
+			why.contains("normal for an hour after a release"),
+			"informational, not alarming: {why}"
+		);
+	}
+
+	/// Every node on the same build says nothing.
+	#[test]
+	fn no_build_skew_is_green() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("fed_beacon", NOW - 30, [
+				fed::node_id("kilim"),
+				48,
+				build,
+				12,
+				8,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		assert_eq!(s.state, State::Green, "{:?}", s.reasons);
+		assert!(!s.builds.unwrap().skewed());
+	}
+
+	/// What `talebox status` prints, from the same merged records the screen
+	/// reads — one view, not two.
+	#[test]
+	fn the_status_block_answers_is_my_replica_current() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			("pool_seal", NOW - 7200, [10, 800, 3, 30_000, 1]),
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("fed_epoch", NOW - 600, [
+				fed::node_id("kilim"),
+				48,
+				47,
+				1,
+				0,
+			]),
+			("fed_sync", NOW - 25, [fed::node_id("kilim"), 48, 3, 2, 900]),
+			("fed_beacon", NOW - 30, [
+				fed::node_id("kilim"),
+				48,
+				build,
+				10,
+				812_000_000_000,
+			]),
+			("fed_fence", NOW - 90, [fed::node_id("ravok"), 48, 4, 0, 0]),
+		]);
+
+		let status = fed::status(&DatabaseReader::new(&dir).unwrap(), NOW);
+		assert_eq!(status.seq, 12);
+		assert_eq!(status.epoch, 48);
+		assert_eq!(status.stale().len(), 1);
+		assert_eq!(status.peers[0].synced_at, Some(NOW - 25));
+		assert_eq!(status.fence.as_ref().unwrap().owner, "ravok");
+
+		let printed = status.to_string();
+		assert!(printed.contains("doc epoch 48"), "{printed}");
+		assert!(printed.contains("local head 12"), "{printed}");
+		assert!(printed.contains("kilim"), "{printed}");
+		assert!(printed.contains("2 hour(s) behind"), "{printed}");
+		assert!(printed.contains("812.0 GB free"), "{printed}");
+		assert!(printed.contains("ravok holds the pen"), "{printed}");
 	}
 
 	// The gate. `can()` is auth's; what's pinned here is that this route

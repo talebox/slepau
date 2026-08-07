@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
 	chunker,
-	head::{Head, NodeKey, SignedHead, HEAD_FORMAT},
+	head::{Head, NodeKey, Pen, SignedHead, HEAD_FORMAT},
 	scrub::Retention,
 	seal::{Address, FamilyKey},
 	Budget, Node, Policy, Pool, PoolError, Spread, SECS_IN_DAY,
@@ -58,7 +58,7 @@ impl Drop for TmpDir {
 /// A throwaway pool folder + keyring, one per test.
 fn tmp(test: &str) -> TmpDir { TmpDir::new("pool", test) }
 
-fn pool(test: &str) -> (Pool, TmpDir) {
+pub fn pool(test: &str) -> (Pool, TmpDir) {
 	let dir = tmp(test);
 	let pool = Pool::open_at(
 		dir.join("pool"),
@@ -70,13 +70,13 @@ fn pool(test: &str) -> (Pool, TmpDir) {
 }
 
 /// The node key a pool minted, re-opened so a test can sign heads by hand.
-fn node_key(dir: &Path) -> NodeKey {
+pub fn node_key(dir: &Path) -> NodeKey {
 	NodeKey::load_or_mint(&dir.join("keys/node.k")).unwrap()
 }
 
 /// Backdates a blob's mtime — standing in for the passage of `secs`, so the
 /// sweep's "leave young blobs alone" rule can be tested without sleeping.
-fn age_out(pool: &Pool, address: &Address, secs: u64) {
+pub fn age_out(pool: &Pool, address: &Address, secs: u64) {
 	let path = pool.store().path_of(address);
 	fs::File::options()
 		.write(true)
@@ -89,7 +89,7 @@ fn age_out(pool: &Pool, address: &Address, secs: u64) {
 /// A deterministic DB-graph-ish blob: JSON-shaped records with pseudo-random
 /// payloads. Hand-rolled xorshift rather than `rand`, because a fixture has
 /// to mean the same thing on every machine and across dependency bumps.
-fn dbish(records: usize, seed: u64) -> Vec<u8> {
+pub fn dbish(records: usize, seed: u64) -> Vec<u8> {
 	let mut x = seed | 1;
 	let mut out = String::from("[\n");
 	for i in 0..records {
@@ -193,7 +193,10 @@ fn a_snapshot_round_trips() {
 
 	assert_eq!(head.head.seq, 1);
 	assert_eq!(head.head.format, HEAD_FORMAT);
-	assert_eq!(head.head.epoch, 0, "the epoch byte exists and is 0 today");
+	assert_eq!(
+		head.head.key_epoch, 0,
+		"the key-epoch byte exists and is 0 today"
+	);
 	assert_eq!(stats.plain_bytes, data.len() as u64);
 	assert_eq!(stats.new_chunks, stats.chunks, "a first seal is all new");
 	assert_eq!(pool.restore("chunk").unwrap(), data);
@@ -292,7 +295,7 @@ fn heads_only_move_forward() {
 			manifest: first.head.manifest,
 			seq,
 			secs,
-			epoch: 0,
+			key_epoch: 0,
 		})
 	};
 	let now = crate::now_secs();
@@ -308,7 +311,7 @@ fn heads_only_move_forward() {
 	);
 	pool.heads().accept(&at(5, now)).unwrap();
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 5);
-	assert_eq!(pool.high_water("chunk").unwrap().epoch, 0);
+	assert_eq!(pool.high_water("chunk").unwrap().key_epoch, 0);
 
 	// Recovery takes the highest *verified* seq: a stranger's head at 9 sits
 	// in the folder and is simply not believed.
@@ -333,7 +336,7 @@ fn a_head_signed_by_a_stranger_is_refused() {
 	let stranger = NodeKey::mint().sign(head);
 	assert_eq!(
 		pool.heads().accept(&stranger),
-		Err(PoolError::Signature("Head signed by an unknown node"))
+		Err(PoolError::Signature("Head signed by an unenrolled node"))
 	);
 	assert!(pool.restore_head(&stranger).is_err());
 
@@ -376,7 +379,7 @@ fn a_head_from_the_future_is_refused_clearly() {
 	// refused until chapter 3 gives it a meaning.
 	let epoch = node.sign(Head {
 		seq: 2,
-		epoch: 1,
+		key_epoch: 1,
 		..mine.head
 	});
 	assert!(matches!(
@@ -536,10 +539,7 @@ fn a_shortfall_is_a_state_not_an_error() {
 
 	// A second household on paper doesn't hold anything yet: there is no
 	// wire until chapter 3, so it reports short rather than lying.
-	let cousin = Node {
-		key: NodeKey::mint().public(),
-		household: "cousins".into(),
-	};
+	let cousin = Node::new(NodeKey::mint().public(), "cousins");
 	let d = pool
 		.ensure_durable(&address, &Policy::default(), &[me, cousin])
 		.unwrap();
@@ -671,6 +671,171 @@ fn the_pool_never_reaches_the_app() {
 	}
 }
 
+// ── a stage never publishes a head ───────────────────────────────────
+//
+// Pinned, because it is the reason shared-stage mode cannot split a
+// brain. Everything else about a stage is recoverable — a staged note
+// replays, or at worst becomes a visible conflict copy. A head signed by
+// a node that doesn't own the dataset is a second author of a
+// single-writer history, signed and verifying, that no later
+// reconciliation can undo.
+
+/// **The load-bearing refusal.** A stage cannot seal a dataset it does
+/// not own — not by calling the high-level path, not by signing by hand.
+#[test]
+fn a_stage_refuses_to_publish_a_head() {
+	let (pool, dir) = pool("stage_head");
+
+	// Before: an ordinary box, sealing an ordinary dataset.
+	pool
+		.snapshot("tuvok/chunk", b"before the trip", &Budget::unlimited())
+		.expect("a box that holds the pen publishes heads");
+
+	// The Pi goes in the glovebox.
+	pool.heads().stage(Vec::new());
+	assert!(pool.heads().pen().is_stage());
+
+	let refused = pool
+		.snapshot("tuvok/chunk", b"at the campsite", &Budget::unlimited())
+		.expect_err("a stage never publishes heads");
+	let PoolError::Refused(why) = &refused else {
+		panic!("the stage's refusal is a decision, not a corruption: {refused:?}");
+	};
+	assert!(
+		why.contains("tuvok/chunk") && why.contains("shared stage"),
+		"a refusal a human reads in a log with no signal has to say what \
+		 happened to their writes: {why}"
+	);
+
+	// By hand, past the pool: the same answer, and no signature to misuse.
+	let key = node_key(&dir);
+	assert!(matches!(
+		key.sign_as(&pool.heads().pen(), Head {
+			format: HEAD_FORMAT,
+			dataset: "tuvok/chunk".into(),
+			manifest: Address::of(b"whatever"),
+			seq: 99,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+		}),
+		Err(PoolError::Refused(_))
+	));
+
+	// And signing anyway doesn't help: nothing accepts it, so nothing
+	// publishes it. The refusal is on the path, not on the politeness.
+	let forged = key.sign(Head {
+		format: HEAD_FORMAT,
+		dataset: "tuvok/chunk".into(),
+		manifest: Address::of(b"whatever"),
+		seq: 99,
+		secs: crate::now_secs(),
+		key_epoch: 0,
+	});
+	assert!(matches!(
+		pool.heads().accept(&forged),
+		Err(PoolError::Refused(_))
+	));
+	assert_eq!(
+		pool.heads().high_water("tuvok/chunk").unwrap().seq,
+		1,
+		"the dataset's history is exactly where the owner left it"
+	);
+}
+
+/// A stage is still a holder: the owner's heads land here like anywhere
+/// else. Refusing them would make a stage a box that can't hold what it
+/// was pinned to hold, which is the opposite of the point.
+#[test]
+fn a_stage_still_accepts_the_owners_heads() {
+	let (pool, _dir) = pool("stage_replicates");
+	pool.heads().stage(Vec::new());
+
+	let owner = NodeKey::mint();
+	pool.heads().enroll([owner.public()]);
+	let theirs = owner.sign(Head {
+		format: HEAD_FORMAT,
+		dataset: "tuvok/chunk".into(),
+		manifest: Address::of(b"home's bytes"),
+		seq: 4,
+		secs: crate::now_secs(),
+		key_epoch: 0,
+	});
+	pool
+		.heads()
+		.accept(&theirs)
+		.expect("a head the owner signed is replication, not publication");
+	assert_eq!(pool.heads().high_water("tuvok/chunk").unwrap().seq, 4);
+}
+
+/// A stage that still holds pens of its own keeps using them. Staging is
+/// per dataset, because ownership is.
+#[test]
+fn a_stage_still_publishes_what_it_does_own() {
+	let (pool, _dir) = pool("stage_own");
+	pool.heads().stage(["ridif/chunk".to_string()]);
+
+	pool
+		.snapshot("ridif/chunk", b"mine", &Budget::unlimited())
+		.expect("the stage owns this one");
+	assert!(pool
+		.snapshot("tuvok/chunk", b"not mine", &Budget::unlimited())
+		.is_err());
+}
+
+/// **A stage never claims ownership.** There is no code path from "I
+/// accepted a staged write" to "I am the owner", and none from "I hold
+/// the owner's head" to it either. `owns` only ever changes when a human
+/// or a placement doc says so, through [`crate::head::Heads::stage`].
+#[test]
+fn a_stage_never_claims_ownership() {
+	let (pool, _dir) = pool("stage_ownership");
+	pool.heads().stage(Vec::new());
+
+	let owner = NodeKey::mint();
+	pool.heads().enroll([owner.public()]);
+	for seq in 1..=5 {
+		pool
+			.heads()
+			.accept(&owner.sign(Head {
+				format: HEAD_FORMAT,
+				dataset: "tuvok/chunk".into(),
+				manifest: Address::of(format!("seq {seq}").as_bytes()),
+				seq,
+				secs: crate::now_secs(),
+				key_epoch: 0,
+			}))
+			.unwrap();
+	}
+	assert_eq!(
+		pool.heads().pen(),
+		Pen::stage(),
+		"holding five of the owner's heads is holding bytes, never a pen"
+	);
+	assert!(pool
+		.snapshot("tuvok/chunk", b"still not mine", &Budget::unlimited())
+		.is_err());
+}
+
+/// The refusal is a value, not a signature check: it says the same thing
+/// with no pool, no disk and no keys behind it.
+#[test]
+fn the_pens_decision_is_pure() {
+	let held = Pen::Held;
+	let stage = Pen::staging(["ridif/chunk".to_string()]);
+	for dataset in ["tuvok/chunk", "ridif/chunk", "auth", ""] {
+		held
+			.may_publish(dataset)
+			.expect("a box that never elected stage mode is chapter 2");
+	}
+	stage.may_publish("ridif/chunk").unwrap();
+	for dataset in ["tuvok/chunk", "auth", "", "ridif/media"] {
+		assert!(
+			stage.may_publish(dataset).is_err(),
+			"an allow-list fails closed: '{dataset}' was never granted"
+		);
+	}
+}
+
 #[test]
 fn an_address_is_lowercase_hex_and_round_trips() {
 	let address = Address::of(b"blob");
@@ -692,7 +857,7 @@ fn an_address_is_lowercase_hex_and_round_trips() {
 			manifest: address,
 			seq: 1,
 			secs: 0,
-			epoch: 0,
+			key_epoch: 0,
 		},
 		node: [0; 32],
 		sig: [0; 64],

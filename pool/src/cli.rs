@@ -37,7 +37,7 @@ use crate::{
 		Updater, Want, STABLE,
 	},
 	tree, Budget, Pool, PoolError, PoolResult, K_APK_KEYSTORE, K_APK_PASS, K_FAMILY,
-	K_NODE, K_RELEASE, K_RELEASE_PUB, POOL_FOLDER,
+	K_NODE, K_RELEASE, K_RELEASE_PUB, K_ROOT, K_ROOT_PUB, POOL_FOLDER,
 };
 
 /// Where the keyring lives. Separate from [`PoolArgs`] because `drill`
@@ -224,7 +224,7 @@ pub struct EscrowSealArgs {
 	pub pool: PoolArgs,
 	/// A secret to include, as `PATH` or `NAME=PATH`. Repeatable. Without
 	/// any, the family's standard keyring is used — and this is how the
-	/// release and APK signing keys join the kit.
+	/// family root, release and APK signing keys join the kit.
 	#[arg(long = "secret", value_name = "NAME=PATH")]
 	pub secrets: Vec<String>,
 	/// Also write the envelope here. An export always carries one anyway.
@@ -741,7 +741,9 @@ fn escrow_path(kit: &Path) -> PathBuf {
 /// (`K_SECRET`, `K_PUBLIC`, `K_PRIVATE`); `pool` depends on no crate of
 /// ours, but the environment is a contract both ends already share. The
 /// release lane's four join it here — a kit that rebuilds the estate but
-/// not the ability to ship the family a new binary is half a kit.
+/// not the ability to ship the family a new binary is half a kit — and so
+/// does the family root (`K_ROOT`), without which a restored estate can no
+/// longer say who is in the federation.
 fn named_secrets(
 	args: &EscrowSealArgs,
 	pool: &Pool,
@@ -782,6 +784,8 @@ fn named_secrets(
 			.into(),
 		keys.family(),
 		keys.node(),
+		K_ROOT.as_str().into(),
+		K_ROOT_PUB.as_str().into(),
 		K_RELEASE.as_str().into(),
 		K_RELEASE_PUB.as_str().into(),
 		K_APK_KEYSTORE.as_str().into(),

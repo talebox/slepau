@@ -367,7 +367,7 @@ fn as_of_picks_the_head_at_or_before_the_instant() {
 				manifest: manifests[i],
 				seq: i as u64 + 1,
 				secs,
-				epoch: 0,
+				key_epoch: 0,
 			}))
 			.unwrap(),
 		)

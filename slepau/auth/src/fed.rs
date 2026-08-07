@@ -1,0 +1,916 @@
+//! **The ceremonies.** Three screens in auth's admin, and the one doc
+//! signature behind each.
+//!
+//! ```text
+//! join     a blank box becomes a node      → epoch+1, at the offered tier
+//! flip     a dataset changes owner         → epoch+1, or a refusal
+//! pin      a node keeps extra copies       → epoch+1, no pen moves
+//! ```
+//!
+//! The mechanism is entirely [`common::federation`]; this module is thin on
+//! purpose, and the thing it adds is *refusals a family can read*. The same
+//! three ceremonies exist on the command line (`talebox doc sign`), and the
+//! two faces sign the same bytes with the same key — a click here is not a
+//! lighter-weight kind of signature, it is the signature.
+//!
+//! ## Nothing here moves a pen by itself
+//!
+//! Ownership flips are ceremonies, never reactions. There is no code path
+//! in this module that a timer, a health check or a missed beacon can
+//! reach: every function that reaches [`Fed::sign`] is called from an
+//! endpoint a person clicked, and [`Ceremony::flip`] refuses outright when
+//! it cannot fence the node losing the pen.
+//!
+//! ## What this module deliberately does not do
+//!
+//! - **Deliver the doc.** [`Ceremony::sign`] hands the signed envelope to
+//!   [`WireHandle::push_doc`] and that is the whole seam: until the
+//!   transport in the `talebox` bin subscribes, the call reports "nobody
+//!   listening" and peers take the doc as a file. One call site.
+//! - **Deliver keys.** The doc says which tier a node is; the *keys* for
+//!   that tier (`root.pub`, `family.k`) arrive over the enrolled channel,
+//!   which is the wire. [`Approved::keys`] names exactly what still has to
+//!   travel and by what means, so the gap is on the screen instead of in
+//!   somebody's memory.
+//! - **Drop client sessions.** A flip closes the moved dataset's client
+//!   sockets so apps reconnect to the new owner, and that is deliberately
+//!   not here: auth holds no client sockets for chunk's dataset and does not
+//!   know which members were reading it. It happens at **doc receipt in the
+//!   node carrying the dataset** — `talebox`'s `fed::Node::take_doc`, which
+//!   diffs the old doc's ownership against the new one and broadcasts a
+//!   session close on exactly the affected service's fanout. Every node
+//!   works that diff out for itself from the doc it accepted, so the close
+//!   never crosses the wire; putting it here would mean auth guessing at
+//!   chunk's reader set, and guessing wrong quietly.
+
+use std::{
+	collections::BTreeSet,
+	path::{Path, PathBuf},
+	sync::Arc,
+};
+
+use axum::{response::IntoResponse, Json};
+use common::{
+	federation::{Doc, Fed, NodeEntry, Pin, Tier},
+	utils::DbError,
+	wire::WireHandle,
+};
+use hyper::StatusCode;
+use pool::{head::Heads, release::RootKey, seal::read_key32, PoolError};
+use serde::{Deserialize, Serialize};
+
+use crate::db::node::Join;
+
+// ── refusals ───────────────────────────────────────────────────────────
+
+/// Why a ceremony didn't happen, in a sentence a family can act on.
+///
+/// A ceremony page that can't say what stopped it is a page that gets
+/// clicked again, harder. Every refusal carries what was attempted, what is
+/// true right now, and the next thing to do about it; the screens render
+/// all three verbatim rather than inventing their own wording, which is how
+/// the CLI's refusals and the admin's stay one story.
+#[derive(Serialize, Clone, Debug)]
+pub struct Refused {
+	pub what: &'static str,
+	pub why: String,
+	pub hint: String,
+	#[serde(skip)]
+	pub status: StatusCode,
+}
+
+impl Refused {
+	pub fn new(what: &'static str, why: impl Into<String>) -> Self {
+		Self {
+			what,
+			why: why.into(),
+			hint: String::new(),
+			status: StatusCode::CONFLICT,
+		}
+	}
+	pub fn hint(mut self, hint: impl Into<String>) -> Self {
+		self.hint = hint.into();
+		self
+	}
+}
+
+impl IntoResponse for Refused {
+	/// **409 Conflict**, the same answer `common::fenced::Fenced` gives, and
+	/// for the same reason: the request was well formed and the world's
+	/// state is what says no. A 500 would send somebody reading logs for a
+	/// bug that isn't there.
+	fn into_response(self) -> axum::response::Response {
+		(self.status, Json(self)).into_response()
+	}
+}
+
+impl From<DbError> for Refused {
+	/// On a ceremony door, **403 means "not you"** and nothing else.
+	///
+	/// `DbError`'s own response collapses everything that isn't a `Custom`
+	/// into a 403, which is right for auth's CRUD and wrong here: an invite
+	/// that has already been redeemed answering 403 reads as a permission
+	/// problem, and sends somebody to check their account instead of the
+	/// link. So the two states a human confuses — "you may not" and "it
+	/// isn't there" — are kept apart.
+	fn from(v: DbError) -> Self {
+		let status = match v {
+			DbError::AuthError => StatusCode::FORBIDDEN,
+			DbError::NotFound => StatusCode::NOT_FOUND,
+			_ => StatusCode::CONFLICT,
+		};
+		Self {
+			what: "ceremony",
+			why: match v {
+				DbError::Custom(m) => m,
+				v => serde_json::to_string(&v).unwrap_or_else(|_| format!("{v:?}")),
+			},
+			hint: String::new(),
+			status,
+		}
+	}
+}
+
+impl From<PoolError> for Refused {
+	fn from(v: PoolError) -> Self { Self::new("the placement doc", v.to_string()) }
+}
+
+// ── the handle ─────────────────────────────────────────────────────────
+
+/// This box's end of the placement doc: the doc in force, the root key that
+/// can sign the next one, and the wire that would carry it.
+///
+/// Always present as an axum extension, even on a box that has no
+/// federation at all, so the screens get [`Ceremony::view`]'s explanation
+/// instead of a blank page and a 404.
+pub struct Ceremony {
+	fed: Option<Arc<Fed>>,
+	/// The family root's *secret*. Read at every signature rather than held,
+	/// so a key that arrives on a USB stick starts working without a restart
+	/// — and a key that is taken away stops.
+	root_secret: PathBuf,
+	/// Why there is no federation here, when there isn't.
+	unfederated: String,
+	wire: WireHandle,
+	/// Peers whose beacon is current, pinned for a test. Production reads
+	/// [`common::node::Plane::live_peers`] at every flip instead, because
+	/// liveness is a fact about right now and a value carried here would be
+	/// a fact about process start.
+	live: Option<BTreeSet<String>>,
+}
+
+impl Ceremony {
+	/// This box's ceremony state, off the process pool and `K_ROOT_PUB`.
+	pub fn open() -> Self {
+		let Some(pool) = common::init::pool() else {
+			return Self::none(
+				"This box has no pool open, so there is nowhere for a placement doc to \
+				 live. Federation state sits beside the blobs, in <pool>/fed/.",
+			);
+		};
+		Self::at(
+			pool.root(),
+			Path::new(pool::K_ROOT_PUB.as_str()),
+			Path::new(pool::K_ROOT.as_str()),
+			pool.node_public(),
+		)
+	}
+
+	/// [`Ceremony::open`] with its paths spelled out — what tests use, and
+	/// what a box with a hand-placed pool would use.
+	pub fn at(
+		pool_root: &Path,
+		root_public: &Path,
+		root_secret: &Path,
+		node_pk: [u8; 32],
+	) -> Self {
+		let root = match read_key32(root_public) {
+			Ok(Some(v)) => v,
+			_ => {
+				return Self::none(format!(
+					"No federation root key at {root_public:?}, so this box can't tell its \
+					 family's placement doc from a stranger's. It is written at first boot \
+					 (`talebox doc init`), carried in the recovery kit, and handed over by \
+					 the join ceremony."
+				))
+			},
+		};
+		match Fed::open(pool_root, root) {
+			Ok(fed) => Self {
+				fed: Some(Arc::new(fed.as_node(node_pk))),
+				root_secret: root_secret.to_path_buf(),
+				unfederated: String::new(),
+				wire: WireHandle::new(),
+				live: None,
+			},
+			Err(err) => Self::none(format!("The placement doc here doesn't read: {err}")),
+		}
+	}
+
+	fn none(why: impl Into<String>) -> Self {
+		Self {
+			fed: None,
+			root_secret: PathBuf::new(),
+			unfederated: why.into(),
+			wire: WireHandle::new(),
+			live: None,
+		}
+	}
+
+	/// **The seam.** Hands this box's ceremonies the wire the `talebox` bin
+	/// drains, so a signed doc reaches the peers on the same click that
+	/// signs it. Without it, [`Ceremony::sign`] reports "nobody listening"
+	/// and every flip needs an explicit death attestation, which is the
+	/// correct behaviour for a box that genuinely cannot reach anybody.
+	pub fn with_wire(mut self, wire: WireHandle) -> Self {
+		self.wire = wire;
+		self
+	}
+
+	/// Pins the answer to "who is up", for the tests that are about what a
+	/// flip does with it rather than about where it comes from.
+	pub fn with_live(mut self, live: BTreeSet<String>) -> Self {
+		self.live = Some(live);
+		self
+	}
+
+	pub fn doc(&self) -> Option<Arc<Doc>> { self.fed.as_ref().and_then(|f| f.doc()) }
+	pub fn me(&self) -> Option<String> { self.fed.as_ref().and_then(|f| f.me()) }
+	/// Is the root secret on this box? The one thing that decides whether a
+	/// ceremony button does anything at all.
+	pub fn holds_root(&self) -> bool { self.root_secret.is_file() }
+	/// Is a transport draining the wire? Not "is this peer up" — see
+	/// [`Ceremony::live_peers`].
+	pub fn wired(&self) -> bool { self.wire.is_wired() }
+
+	/// **Which peers have said anything lately.**
+	///
+	/// `None` means nobody has counted, which is not the same as nobody
+	/// being up — a box whose wire nobody drains has no beacons to go on,
+	/// and answering "everyone is dead" there would refuse every flip on
+	/// evidence that was never gathered.
+	///
+	/// The transport publishes this onto [`common::node::Plane`] on every
+	/// sweep. It is read *fresh at every flip* rather than held, for the same
+	/// reason the root secret is: a peer that dropped off two minutes ago has
+	/// to change the answer without a restart.
+	fn live_peers(&self) -> Option<BTreeSet<String>> {
+		if let Some(pinned) = &self.live {
+			return Some(pinned.clone());
+		}
+		common::node::Plane::current()
+			.and_then(|plane| plane.live_peers())
+			.map(|set| (*set).clone())
+	}
+
+	fn fed(&self) -> Result<&Arc<Fed>, Refused> {
+		self.fed.as_ref().ok_or_else(|| {
+			Refused::new("this box's federation", self.unfederated.clone()).hint(
+				"Run `talebox doc init` on the box that holds the family root key, or \
+				 finish the join ceremony that hands this one its doc.",
+			)
+		})
+	}
+
+	fn in_force(&self) -> Result<Arc<Doc>, Refused> {
+		let fed = self.fed()?;
+		fed.doc().ok_or_else(|| {
+			Refused::new(
+				"the placement doc",
+				"There is no placement doc in force on this box, so there is nothing to \
+				 amend.",
+			)
+			.hint(
+				"`talebox doc init` writes the first one \u{2014} epoch 1, this box, root tier.",
+			)
+		})
+	}
+
+	/// The root secret, read fresh.
+	///
+	/// A missing one is not a misconfiguration, it is the federation
+	/// working: exactly one box holds the pen, and the refusal says which,
+	/// so nobody goes hunting for a bug instead of walking to the other
+	/// machine.
+	fn root_key(&self) -> Result<RootKey, Refused> {
+		match RootKey::load(&self.root_secret) {
+			Ok(Some(key)) => Ok(key),
+			Ok(None) => Err(
+				Refused::new(
+					"signing the placement doc",
+					format!(
+						"This box has no family root key at {:?}, so it cannot sign. That \
+						 is the design: the doc decides who is in the federation, so \
+						 exactly one box holds the pen.",
+						self.root_secret
+					),
+				)
+				.hint(match self.root_nodes() {
+					names if names.is_empty() => "This doc names no root-tier node at all, \
+					                              which means the key that signed it is off \
+					                              this federation \u{2014} in a recovery kit, \
+					                              most likely."
+						.to_string(),
+					names => format!("Do this on {}.", names.join(", ")),
+				}),
+			),
+			Err(err) => Err(err.into()),
+		}
+	}
+
+	/// Root-tier nodes, named with their addresses — who to walk to.
+	fn root_nodes(&self) -> Vec<String> {
+		let Some(doc) = self.doc() else { return vec![] };
+		doc
+			.nodes
+			.iter()
+			.filter(|(_, e)| e.tier() == Tier::Root)
+			.map(|(name, e)| match e.addrs.first() {
+				Some(addr) => format!("{name} ({addr})"),
+				None => name.to_owned(),
+			})
+			.collect()
+	}
+
+	/// Signs the next doc, accepts it here, hands it to the wire.
+	///
+	/// [`Fed::sign`] is the only thing in the tree that bumps an epoch, and
+	/// it accepts what it signed before returning — so this box is fenced by
+	/// its own signature before the request that caused it has finished.
+	fn sign(&self, doc: &Doc) -> Result<u64, Refused> {
+		let fed = self.fed()?;
+		let key = self.root_key()?;
+		let signed = fed.sign(&key, doc)?;
+		let epoch = signed.parse()?.doc_epoch;
+		// The wire's one call site. `false` means nothing is draining it
+		// yet, which is a fact about this box and not a failure of the
+		// ceremony: the doc is signed, on disk, and in force locally.
+		self.wire.push_doc(signed);
+		Ok(epoch)
+	}
+
+	// ── a. the join ceremony ─────────────────────────────────────────────
+
+	/// Everything a pasteable node invite needs beyond its secret.
+	pub fn invite_facts(&self) -> Result<InviteFacts, Refused> {
+		let doc = self.in_force()?;
+		let me = self.me();
+		let addrs = me
+			.as_deref()
+			.and_then(|me| doc.node(me))
+			.map(|e| e.addrs.clone())
+			.unwrap_or_default();
+		Ok(InviteFacts {
+			root: hex::encode(self.fed()?.root()),
+			node: me.unwrap_or_default(),
+			addrs,
+			epoch: doc.doc_epoch,
+		})
+	}
+
+	/// **The click is the doc signature.** Epoch+1, the new node at the tier
+	/// its invite offered, and nothing else moved.
+	pub fn approve(&self, join: &Join) -> Result<Approved, Refused> {
+		let doc = self.in_force()?;
+		let mut next = (*doc).clone();
+
+		if let Some((name, _)) = next.node_by_key(&join.node_pk) {
+			return Err(Refused::new(
+				"approving a join",
+				format!(
+					"That node key is already enrolled as '{name}'. Approving it twice \
+					 would be two names for one box."
+				),
+			));
+		}
+		if next.nodes.contains_key(&join.name) {
+			return Err(Refused::new(
+				"approving a join",
+				format!(
+					"'{}' is already a node in this doc with a different key. A node name \
+					 is the first quint of every id it mints, so two boxes cannot share \
+					 one.",
+					join.name
+				),
+			));
+		}
+
+		next.nodes.insert(join.name.clone(), NodeEntry {
+			addrs: join.addrs.clone(),
+			node_pk: join.node_pk,
+			household: join.grant.household.clone(),
+			caps: join.grant.caps(),
+			weight: join.grant.weight,
+			// Pins are a separate ceremony, and a separate screen. A join
+			// that also placed data would be two decisions on one click.
+			pin: vec![],
+		});
+
+		let epoch = self.sign(&next)?;
+		Ok(Approved {
+			node: join.name.clone(),
+			tier: join.grant.tier,
+			household: join.grant.household.clone(),
+			epoch,
+			delivered: self.wired(),
+			keys: keys_for(join.grant.tier),
+		})
+	}
+
+	// ── b. the flip ──────────────────────────────────────────────────────
+
+	/// Checkout/return: writes a `[datasets.*]` ownership exception, or
+	/// removes one, and signs epoch+1.
+	///
+	/// `dry_run` answers "what would this do" without signing, which is what
+	/// the screen shows before the button is live. Same code path, so the
+	/// preview and the act cannot drift.
+	pub fn flip(
+		&self,
+		dataset: &str,
+		to: &str,
+		dead: bool,
+		dry_run: bool,
+	) -> Result<FlipPlan, Refused> {
+		let doc = self.in_force()?;
+		Heads::check_name(dataset).map_err(Refused::from)?;
+
+		let Some(taking) = doc.node(to) else {
+			return Err(
+				Refused::new(
+					"the flip",
+					format!("'{to}' is not a node in this doc, so it cannot hold a pen."),
+				)
+				.hint("Enrol it first \u{2014} the join ceremony is the other screen."),
+			);
+		};
+		// Serving means unsealing, and a blind holder has no key to unseal
+		// with. An owner that cannot read its own dataset is a dataset nobody
+		// can write and nobody can serve — said here, before the signature,
+		// rather than discovered as a dead dataset at epoch+1.
+		if !taking.serves() {
+			return Err(
+				Refused::new(
+					"the flip",
+					format!(
+						"'{to}' is a {} \u{2014} it holds ciphertext and has no key to unseal \
+						 it with, so it cannot be an owner. Owning means serving reads and \
+						 taking writes in plaintext.",
+						taking.tier().as_str()
+					),
+				)
+				.hint(
+					"Give it the member tier first, or pick a node that already has it. \
+					 A blind holder is a place to keep copies, not a place to write.",
+				),
+			);
+		}
+		let Some(from) = doc.owner_of(dataset).map(|v| v.to_owned()) else {
+			return Err(Refused::new(
+				"the flip",
+				format!(
+					"'{dataset}' has no owner in this doc, so there is no pen to move. \
+					 Ownership follows the prefix: a dataset whose first quint names no \
+					 node is local everywhere, which is chapter 2 and works fine."
+				),
+			));
+		};
+		if from == to {
+			return Err(Refused::new(
+				"the flip",
+				format!("'{to}' already holds '{dataset}'. Nothing to do."),
+			));
+		}
+
+		let deliverable = self.deliverable(&doc, &from);
+		if !deliverable.ok && !dead && !dry_run {
+			return Err(Refused::new("the flip", deliverable.why.clone()).hint(
+				"A flip the old owner never reads is two pens on one page. Either make \
+					 it deliverable, or attest that the box is dead \u{2014} flipping away \
+					 from a corpse can't split a brain that isn't there, and flipping away \
+					 from a box that was merely asleep is what ex-owner demotion replay \
+					 exists to clean up afterwards.",
+			));
+		}
+
+		// The *return* half: putting a dataset back with the node that mints
+		// its prefix deletes the exception rather than writing a second one,
+		// so a doc that has been checked out and back reads exactly like one
+		// that never moved.
+		let returning =
+			doc.owner_of_prefix(Heads::prefix_of(dataset).unwrap_or_default()) == Some(to);
+		let mut next = (*doc).clone();
+		if returning {
+			match next.datasets.get_mut(dataset) {
+				// A policy override is a different decision and survives the
+				// flip; only the owner line goes.
+				Some(entry) if entry.policy.is_some() => entry.owner.clear(),
+				_ => {
+					next.datasets.remove(dataset);
+				},
+			}
+		} else {
+			let entry = next.datasets.entry(dataset.to_owned()).or_default();
+			entry.owner = to.to_owned();
+		}
+
+		let epoch = if dry_run {
+			doc.doc_epoch
+		} else {
+			self.sign(&next)?
+		};
+		Ok(FlipPlan {
+			dataset: dataset.to_owned(),
+			from,
+			to: to.to_owned(),
+			returning,
+			deliverable,
+			dead,
+			signed: !dry_run,
+			epoch,
+		})
+	}
+
+	/// **Can the new doc reach the node losing the pen?**
+	///
+	/// This is the whole safety of a flip: an ex-owner stops writing the
+	/// moment it reads the doc (`common::fenced`), so a flip it never reads
+	/// is two pens on one page and a split brain nobody notices until the
+	/// journals meet. Four questions, in order, and every one of them has to
+	/// answer yes:
+	///
+	/// 1. Is the ex-owner *this* box? Then [`Fed::sign`] fences it before the
+	///    request returns — no delivery required, and this is the common case
+	///    (checking your own dataset out to another box before a trip).
+	/// 2. Is a transport draining the wire at all?
+	/// 3. Does the doc name an address to reach the ex-owner at?
+	/// 4. **Has that box said anything lately?**
+	///
+	/// The fourth one is the difference between a screen that is honest and a
+	/// screen that is merely cautious. A doc address for a box that has been
+	/// off for a week satisfies the first three and is exactly the flip that
+	/// manufactures two pens: the push goes out, nothing takes it, and the
+	/// page says "delivered". Per-peer liveness comes off the beacons the
+	/// transport already counts and publishes onto
+	/// [`common::node::Plane`]; a box where nothing publishes it has no
+	/// evidence either way, and "no evidence" must not become "dead" — see
+	/// [`Ceremony::live_peers`].
+	fn deliverable(&self, doc: &Doc, from: &str) -> Deliverable {
+		let no = |why: String| Deliverable { ok: false, why };
+		if self.me().as_deref() == Some(from) {
+			return Deliverable {
+				ok: true,
+				why: format!(
+					"'{from}' is this box. Signing fences it here, before this page \
+					 reloads."
+				),
+			};
+		}
+		if !self.wired() {
+			return no(format!(
+				"This box has no wire to any peer, so it cannot deliver the new doc to \
+				 '{from}'. Until it reads one, '{from}' keeps writing."
+			));
+		}
+		if doc.node(from).map(|e| e.addrs.len()).unwrap_or(0) == 0 {
+			return no(format!(
+				"The doc lists no address for '{from}', so this box cannot hand it the \
+				 doc that takes its pen away \u{2014} it would have to dial us, and it has \
+				 no reason to."
+			));
+		}
+		if let Some(live) = self.live_peers() {
+			if !live.contains(from) {
+				return no(format!(
+					"'{from}' has an address in the doc but has not beaconed lately, so \
+					 there is nobody there to hand it to. An address is where a box \
+					 would answer, not evidence that it does."
+				));
+			}
+			return Deliverable {
+				ok: true,
+				why: format!(
+					"'{from}' is beaconing and the doc names an address for it, so the \
+					 new doc reaches it and fences it."
+				),
+			};
+		}
+		Deliverable {
+			ok: true,
+			why: format!(
+				"The wire is up and the doc names an address for '{from}'. Nothing on \
+				 this box counts beacons, so this is not a claim that '{from}' answered \
+				 one."
+			),
+		}
+	}
+
+	// ── c. the pins ──────────────────────────────────────────────────────
+
+	/// Rewrites one node's pins and signs.
+	///
+	/// Pins are a placement line, not a ceremony — they move bytes and never
+	/// a pen — but they live in the doc, so writing one is still epoch+1 and
+	/// still needs the root key.
+	pub fn set_pins(&self, node: &str, pins: Vec<Pin>) -> Result<u64, Refused> {
+		let doc = self.in_force()?;
+		if !doc.nodes.contains_key(node) {
+			return Err(Refused::new(
+				"pinning",
+				format!("'{node}' is not a node in this doc."),
+			));
+		}
+		for pin in &pins {
+			Heads::check_name(&pin.dataset).map_err(Refused::from)?;
+		}
+		let mut next = (*doc).clone();
+		if let Some(entry) = next.nodes.get_mut(node) {
+			entry.pin = pins;
+		}
+		self.sign(&next)
+	}
+
+	// ── what the screens read ────────────────────────────────────────────
+
+	/// The doc in force, shaped for a page rather than for a parser.
+	pub fn view(&self) -> DocView {
+		let Some(fed) = &self.fed else {
+			return DocView {
+				why: self.unfederated.clone(),
+				..Default::default()
+			};
+		};
+		let Some(doc) = fed.doc() else {
+			return DocView {
+				root: hex::encode(fed.root()),
+				holds_root: self.holds_root(),
+				why: "This box verifies docs against a root key it has, but no doc has \
+				      ever arrived. Everything here is local, which is chapter 2 and \
+				      works."
+					.into(),
+				..Default::default()
+			};
+		};
+		let me = self.me().unwrap_or_default();
+		DocView {
+			federated: true,
+			why: String::new(),
+			epoch: doc.doc_epoch,
+			root: hex::encode(fed.root()),
+			me: me.clone(),
+			my_tier: fed
+				.my_tier()
+				.map(|t| t.as_str().to_owned())
+				.unwrap_or_default(),
+			holds_root: self.holds_root(),
+			wired: self.wired(),
+			copies: doc.policy.default.copies,
+			spread: format!("{:?}", doc.policy.default.spread).to_lowercase(),
+			nodes: doc
+				.nodes
+				.iter()
+				.map(|(name, entry)| NodeView {
+					name: name.clone(),
+					node_pk: hex::encode(entry.node_pk),
+					tier: entry.tier().as_str().to_owned(),
+					household: entry.household.clone(),
+					weight: entry.weight,
+					addrs: entry.addrs.clone(),
+					mobile: entry.is_mobile(),
+					serves: entry.serves(),
+					is_me: *name == me,
+					pins: entry.pin.iter().map(|p| PinView::of(&doc, p)).collect(),
+				})
+				.collect(),
+			datasets: doc
+				.datasets
+				.iter()
+				.filter(|(_, entry)| !entry.owner.is_empty())
+				.map(|(dataset, entry)| DatasetView {
+					default_owner: Heads::prefix_of(dataset)
+						.and_then(|p| doc.owner_of_prefix(p))
+						.unwrap_or_default()
+						.to_owned(),
+					dataset: dataset.clone(),
+					owner: entry.owner.clone(),
+				})
+				.collect(),
+		}
+	}
+}
+
+// ── views ──────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Default)]
+pub struct DocView {
+	/// Is there a doc in force at all? `false` is not an error — it is a
+	/// box that hasn't joined a federation, which behaves exactly as it did
+	/// before there were any.
+	pub federated: bool,
+	/// Why not, when not.
+	pub why: String,
+	pub epoch: u64,
+	/// The federation's root public key, hex — the fingerprint an invite
+	/// carries and a joining box pins.
+	pub root: String,
+	pub me: String,
+	pub my_tier: String,
+	pub holds_root: bool,
+	pub wired: bool,
+	pub copies: usize,
+	pub spread: String,
+	pub nodes: Vec<NodeView>,
+	/// Ownership *exceptions* only. An empty list is the healthy case:
+	/// nodes own what they mint.
+	pub datasets: Vec<DatasetView>,
+}
+
+#[derive(Serialize)]
+pub struct NodeView {
+	pub name: String,
+	pub node_pk: String,
+	pub tier: String,
+	pub household: String,
+	pub weight: u32,
+	pub addrs: Vec<String>,
+	pub mobile: bool,
+	/// Can it hand a browser plaintext? A blind holder can't, by key
+	/// possession and not by policy.
+	pub serves: bool,
+	pub is_me: bool,
+	pub pins: Vec<PinView>,
+}
+
+#[derive(Serialize)]
+pub struct DatasetView {
+	pub dataset: String,
+	pub owner: String,
+	/// Who would own it with no exception written — the node that mints its
+	/// prefix. Flipping back to this one is a *return*, and deletes the
+	/// exception.
+	pub default_owner: String,
+}
+
+/// One pin, and whether it is a whole campsite or half of one.
+#[derive(Serialize)]
+pub struct PinView {
+	pub dataset: String,
+	pub closure: bool,
+	pub complete: bool,
+	pub why: String,
+}
+
+impl PinView {
+	/// Closure completeness, as far as the doc alone can answer it.
+	///
+	/// A pin whose closure is incomplete is a campsite with half the photos,
+	/// and the two ways to get one are both visible from here: pinning a
+	/// dataset the doc can't resolve (nothing says what to copy), and
+	/// pinning heads without following what they reference (the notes
+	/// arrive, the pictures in them don't).
+	///
+	/// What this cannot answer is whether the bytes actually landed — that
+	/// is the scrub's count against the pinned closure, and it arrives with
+	/// the wire's `fed/*` records. Saying "complete" about a plan and
+	/// "complete" about a disk in the same word would be the worse kind of
+	/// wrong, so this one is explicitly about the plan.
+	fn of(doc: &Doc, pin: &Pin) -> Self {
+		let resolves = Heads::prefix_of(&pin.dataset)
+			.and_then(|p| doc.owner_of_prefix(p))
+			.is_some();
+		let (complete, why) = match (resolves, pin.closure) {
+			(false, _) => (
+				false,
+				format!(
+					"'{}' names no node in this doc, so nothing here says what to copy.",
+					pin.dataset
+				),
+			),
+			(true, false) => (
+				false,
+				"Heads only. What they reference \u{2014} the media a note embeds \u{2014} \
+				 is not pinned, so this campsite gets the words and none of the pictures."
+					.into(),
+			),
+			(true, true) => (
+				true,
+				"Heads plus everything they reach, across services.".into(),
+			),
+		};
+		Self {
+			dataset: pin.dataset.clone(),
+			closure: pin.closure,
+			complete,
+			why,
+		}
+	}
+}
+
+/// Everything a pasteable node invite needs beyond its secret.
+#[derive(Serialize)]
+pub struct InviteFacts {
+	/// The root public key, hex. The joining box pins exactly this and
+	/// verifies every doc it will ever see against it.
+	pub root: String,
+	/// This box's name in the doc.
+	pub node: String,
+	/// Where the joining box can reach us.
+	pub addrs: Vec<String>,
+	pub epoch: u64,
+}
+
+/// What an approval did, and what it deliberately did not do.
+#[derive(Serialize, Debug)]
+pub struct Approved {
+	pub node: String,
+	pub tier: Tier,
+	pub household: String,
+	pub epoch: u64,
+	/// Could the new doc leave this box on its own? When `false` the peers
+	/// take it as a file, and the screen says so.
+	pub delivered: bool,
+	/// What still has to reach the new node, and how. **The seam.**
+	pub keys: Vec<KeyDelivery>,
+}
+
+/// One key a tier needs beyond the doc, and the channel it travels on.
+///
+/// Named rather than sent: the enrolled channel is the wire
+/// (`common::wire`), and building a second delivery path in an HTTP endpoint
+/// would be a path that has to be deleted the day the wire lands — and until
+/// then, the one everybody actually used.
+#[derive(Serialize, Debug)]
+pub struct KeyDelivery {
+	pub key: &'static str,
+	pub what: &'static str,
+	pub how: &'static str,
+}
+
+/// The keys each tier needs beyond the doc.
+fn keys_for(tier: Tier) -> Vec<KeyDelivery> {
+	let root_pub = KeyDelivery {
+		key: "root.pub",
+		what: "the family's root public key \u{2014} without it the new box can't tell \
+		       this doc from a stranger's",
+		how: "goes with the invite: it is the fingerprint printed on it",
+	};
+	let family = KeyDelivery {
+		key: "family.k",
+		what: "the family sealing key \u{2014} what turns held ciphertext into readable \
+		       photos",
+		how: "over the enrolled channel once the wire is up; until then, by hand, and \
+		      never through this page",
+	};
+	match tier {
+		Tier::Blind => vec![root_pub],
+		Tier::Member => vec![root_pub, family],
+		Tier::Root => vec![root_pub, family, KeyDelivery {
+			key: "root.k",
+			what: "the family root secret \u{2014} the pen that signs this doc",
+			how: "never travels. A second root-tier box gets it from the recovery kit, \
+			      in person, or it does not get it",
+		}],
+	}
+}
+
+/// Can the new doc reach the node losing the pen? See
+/// [`Ceremony::deliverable`].
+#[derive(Serialize, Clone, Debug)]
+pub struct Deliverable {
+	pub ok: bool,
+	pub why: String,
+}
+
+/// What a flip would do, or did.
+#[derive(Serialize, Clone, Debug)]
+pub struct FlipPlan {
+	pub dataset: String,
+	/// Who holds the pen now.
+	pub from: String,
+	pub to: String,
+	/// True when this puts the dataset back with the node that mints its
+	/// prefix — the *return* half, which removes the exception.
+	pub returning: bool,
+	pub deliverable: Deliverable,
+	/// A human attested that the old owner is dead.
+	pub dead: bool,
+	/// `false` for a dry run: nothing was signed.
+	pub signed: bool,
+	pub epoch: u64,
+}
+
+/// What the flip screen posts.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct FlipSet {
+	pub dataset: String,
+	pub to: String,
+	/// The `--dead` override, wearing a checkbox. A human attesting that
+	/// the box losing the pen is not coming back.
+	pub dead: bool,
+	/// Ask what this would do without doing it.
+	pub dry_run: bool,
+}
+
+#[cfg(test)]
+mod tests;

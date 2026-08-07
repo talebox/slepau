@@ -251,6 +251,60 @@ impl Journal {
 		Ok(op)
 	}
 
+	/// Queues a write under an **op id the caller already holds**, folding
+	/// it into nothing and minting nothing.
+	///
+	/// [`Self::push`] mints an id and coalesces into whatever is
+	/// accumulating for the resource, which is right for a human typing. A
+	/// replay is the other case: [`crate::demote`] hands over ops that
+	/// already exist, and the owner's op-id dedupe is the only thing between
+	/// a retried reunion and a second conflict copy. Mint a fresh id here
+	/// and that dedupe has nothing to match on.
+	///
+	/// Returns whether the queue now carries the op. `false` means it landed
+	/// before and is only waiting to be sealed, so re-queuing it would ask
+	/// the owner about a write it has already answered.
+	///
+	/// An op already queued keeps its resource, base and queue position —
+	/// only the value moves, exactly as coalescing does — so running the
+	/// same replay twice queues one write, not two. An op already **in
+	/// flight** is untouchable for the same reason it is in [`Self::push`]:
+	/// the owner may have recorded it under that id already.
+	pub fn push_op(
+		&mut self,
+		op: &str,
+		resource: &str,
+		value: &str,
+		base: Option<&str>,
+		queued_at: u64,
+	) -> io::Result<bool> {
+		if self.awaiting.iter().any(|w| w.entry.op == op) {
+			debug!("Op {op} already landed; not re-queuing it.");
+			return Ok(false);
+		}
+		let entry = match self.entries.iter().position(|e| e.op == op) {
+			Some(_) if self.sent.contains(op) => return Ok(true),
+			Some(i) => {
+				self.entries[i].value = value.into();
+				self.entries[i].clone()
+			},
+			None => {
+				let entry = Entry {
+					op: op.into(),
+					resource: resource.into(),
+					value: value.into(),
+					base: base.map(Into::into),
+					queued_at,
+				};
+				self.entries.push(entry.clone());
+				entry
+			},
+		};
+		self.append(Record::Put(entry))?;
+		self.maybe_compact()?;
+		Ok(true)
+	}
+
 	/// FIFO across resources: entries in queue order, oldest first.
 	pub fn iter(&self) -> impl Iterator<Item = &Entry> { self.entries.iter() }
 

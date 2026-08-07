@@ -5,7 +5,8 @@
 #
 #   nginx render dev                     # -> .tmp/nginx/dev, unprivileged :8000
 #   nginx render server --out out/nginx  # TLS + subdomains + the lasna relay
-#   nginx check [flavor]                 # `nginx -t`, one flavor or all four
+#   nginx render fed_north               # one of the two-node lane's doors
+#   nginx check [flavor]                 # `nginx -t`, one flavor or all six
 
 # The routing table itself. Every script that needs a port asks here.
 export def load_routes []: nothing -> record {
@@ -225,6 +226,63 @@ def front_host [ctx: record]: nothing -> string {
 		$blocks = ($blocks | append $"# Internal-only sendfile\(\) targets, inert unless media sets MEDIA_XACCEL\ninclude sites/media.internal;")
 	}
 
+	# The node's own routes: what the talebox binary answers for itself, on
+	# [web].port. Both are decided from the placement doc — runtime state, so
+	# there is nothing to render — which is why the lane proxies instead of
+	# duplicating the rule. A box running no node 502s here, like any proxy.
+	let node_up = $"http://127.0.0.1:($ctx.routes.web.port + $ctx.offset)"
+	let fed_stream = ($front | get -o fed_stream)
+	if $fed_stream != null {
+		# Exact, like every other stream location: it can't swallow a uri that
+		# merely starts with it.
+		$blocks = ($blocks | append $"# The federation wire \(slepau/talebox/src/fed.rs\): one authenticated
+# websocket per peer pair, carrying doc/beacon/head/ping. The node's own,
+# not a slepau's, so nginx stays a dumb TLS front and the door decides.
+location = ($fed_stream) {
+	proxy_pass ($node_up)($fed_stream);
+	include sites/stream.part;
+}")
+	}
+	let x = ($front | get -o x)
+	if $x != null {
+		$blocks = ($blocks | append $"# `/x/\{id\}` universal links: the door reads the id's first quint and 307s
+# to the node that owns it, or resolves it here from a replica. The doc
+# decides, so this is proxied rather than rendered — one routing rule.
+location ($x) {
+	proxy_pass ($node_up);
+	include sites/slepau.part;
+}")
+	}
+
+	# The blob plane, same rule for the same reason: which box holds a blob is
+	# a runtime question the placement doc answers, so the lane proxies and
+	# decides nothing. Without these three a federated box that advertises an
+	# *nginx* address — which is what `scripts/fed.nu`'s ceremony writes —
+	# answers a peer's blob pull with a 404, while a box advertising its own
+	# [web].port works fine. That difference is invisible until the day a disk
+	# dies and the heal can't find the bytes.
+	#
+	# `sites/blob.part` and not `slepau.part`: a blob is up to 128 MiB and the
+	# proxy must not spool it onto the pool's own disk on the way past. The
+	# part says why at length.
+	let blob_paths = (["blob" "holds" "claim"] | each {|key| $front | get -o $key } | compact)
+	if ($blob_paths | is-not-empty) {
+		$blocks = ($blocks | append $"# The blob plane \(slepau/talebox/src/blob.rs\): a holder pulls the ciphertext
+# by address, a census asks who holds it, and a claim says \"you hold this now\".
+# Node-key authenticated against the doc, so the door decides and this stays a
+# proxy. Buffering is off here on purpose — see sites/blob.part.")
+	}
+	for path in $blob_paths {
+		# A path ending in `/` takes an address after it and is a prefix; one
+		# that doesn't is a single endpoint, matched exactly so it can't swallow
+		# a uri that merely starts with it — the same discipline `/stream` gets.
+		let matcher = if ($path | str ends-with "/") { $path } else { $"= ($path)" }
+		$blocks = ($blocks | append $"location ($matcher) {
+	proxy_pass ($node_up);
+	include sites/blob.part;
+}")
+	}
+
 	for pub in ($front | get -o public | default {} | transpose path service) {
 		let svc = ($ctx.routes.slepau | get $pub.service)
 		# No trailing slash on proxy_pass: the service owns this path itself
@@ -316,7 +374,23 @@ export def "nginx render" [
 			web: $"($root)/web/dist", front_name: "~^talebox",
 			out: ".tmp/nginx/stack",
 		}
-		_ => { error make {msg: $"unknown nginx flavor '($flavor)'; try dev, server, device or stack"} }
+		# The two-node federation lane's doors (scripts/fed.nu). The `stack`
+		# shape twice over on two offsets — same front door, same `/fed/stream`
+		# and `/x/` proxies — because what the lane is testing is precisely that
+		# the routing we ship carries a peer wire and a universal link.
+		"fed_north" => {
+			listen: $routes.lanes.fed_north.nginx, lane: "fed_north", ipv6: true, ssl: false,
+			subdomains: false, relay: false, access_log: false, unprivileged: true,
+			web: $"($root)/web/dist", front_name: "~^talebox",
+			out: ".tmp/nginx/fed_north",
+		}
+		"fed_south" => {
+			listen: $routes.lanes.fed_south.nginx, lane: "fed_south", ipv6: true, ssl: false,
+			subdomains: false, relay: false, access_log: false, unprivileged: true,
+			web: $"($root)/web/dist", front_name: "~^talebox",
+			out: ".tmp/nginx/fed_south",
+		}
+		_ => { error make {msg: $"unknown nginx flavor '($flavor)'; try dev, server, device, stack, fed_north or fed_south"} }
 	}
 
 	let dir = ($out | default $base.out)
@@ -362,6 +436,7 @@ export def "nginx render" [
 	# Copied beside the output so `include sites/…` resolves under the prefix.
 	cp config/nginx/parts/slepau.part $"($dir)/sites/slepau.part"
 	cp config/nginx/parts/stream.part $"($dir)/sites/stream.part"
+	cp config/nginx/parts/blob.part $"($dir)/sites/blob.part"
 
 	let banner = $"# Rendered by scripts/nginx.nu from config/routes.toml \(flavor: ($flavor)\).\n# Do not edit — edit the table.\n"
 
@@ -418,7 +493,7 @@ export def "nginx check" [flavor?: string] {
 		return
 	}
 
-	for f in [dev server device stack] {
+	for f in [dev server device stack fed_north fed_south] {
 		# `nginx -t` really binds sockets and opens certificates, so the deployed
 		# flavors are checked for shape: unprivileged port, no certbot files.
 		let dir = (nginx render $f --out $".tmp/nginx/check_($f)" --listen 8999 --quiet)
@@ -433,5 +508,7 @@ export def "nginx check" [flavor?: string] {
 		^nginx -p $"($env.PWD)/($dir)" -c nginx.conf -g "pid logs/nginx.pid;" -t
 		print $"[nginx] ($f) ok"
 	}
-	rm -rf .tmp/nginx/check_dev .tmp/nginx/check_server .tmp/nginx/check_device .tmp/nginx/check_stack
+	for f in [dev server device stack fed_north fed_south] {
+		rm -rf $".tmp/nginx/check_($f)"
+	}
 }

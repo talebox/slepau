@@ -426,7 +426,7 @@ mod tests {
 				manifest,
 				seq: 1,
 				secs: pool::now_secs(),
-				epoch: 0,
+				key_epoch: 0,
 			}))
 			.unwrap();
 

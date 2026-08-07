@@ -184,7 +184,55 @@ fn routing(out_dir: &Path) {
 			src.push_str(&format!("\t({path:?}, {service:?}),\n"));
 		}
 	}
-	src.push_str("];\n");
+	src.push_str("];\n\n");
+
+	// The node's own routes. Not a slepau's: the doc decides where they go,
+	// and the doc is runtime state, so an nginx lane proxies these here
+	// rather than rendering the same decision a second time.
+	let node_route = |key: &str, name: &str, doc: &str| {
+		let value = front
+			.get(key)
+			.and_then(toml::Value::as_str)
+			.unwrap_or_else(|| panic!("routes.toml: [front].{key} must be a string"));
+		format!("{doc}pub static {name}: &str = {value:?};\n\n")
+	};
+	src.push_str(&node_route(
+		"fed_stream",
+		"FED_STREAM",
+		"/// The federation wire's websocket ([front].fed_stream). The node's\n\
+		 /// own, not a slepau's \u{2014} see `src/fed.rs`.\n",
+	));
+	src.push_str(&node_route(
+		"x",
+		"X",
+		"/// The universal-link prefix ([front].x): `/x/{id}` resolves at any\n\
+		 /// node, whichever one it is pointed at.\n",
+	));
+	src.push_str(&node_route(
+		"x_local",
+		"X_LOCAL",
+		"/// Where a `/x/{id}` this node can answer is rewritten to\n\
+		 /// ([front].x_local), before re-entering the table above.\n",
+	));
+	src.push_str(&node_route(
+		"blob",
+		"BLOB",
+		"/// `<BLOB><address>` ([front].blob): the ciphertext of a blob this\n\
+		 /// box holds, or a 307 to a member-tier holder \u{2014} see `src/blob.rs`.\n",
+	));
+	src.push_str(&node_route(
+		"holds",
+		"HOLDS",
+		"/// `<HOLDS><address>` ([front].holds): the census question, 200 or\n\
+		 /// 404. Never a redirect \u{2014} counting copies must not count somebody\n\
+		 /// else's.\n",
+	));
+	src.push_str(&node_route(
+		"claim",
+		"CLAIM",
+		"/// ([front].claim) \"You are a holder of this address\"; the receiving\n\
+		 /// node pulls the bytes itself and answers once it holds them.\n",
+	));
 
 	fs::write(out_dir.join("routing.rs"), src).unwrap();
 }

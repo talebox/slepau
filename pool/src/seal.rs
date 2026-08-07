@@ -162,6 +162,16 @@ pub(crate) fn read_key<const N: usize>(path: &Path) -> PoolResult<Option<[u8; N]
 	Ok(Some(bytes))
 }
 
+/// The 32-byte flavour, public: `common::federation` reads the family root's
+/// public half the same way every other key file is read, rather than
+/// inventing a second on-disk convention for the same 32 bytes.
+pub fn read_key32(path: &Path) -> PoolResult<Option<[u8; 32]>> { read_key::<32>(path) }
+
+/// Its counterpart, `0600` like every other key this repo writes.
+pub fn write_key32(path: &Path, bytes: &[u8; 32]) -> PoolResult<()> {
+	write_key(path, bytes)
+}
+
 pub(crate) fn write_key(path: &Path, bytes: &[u8]) -> PoolResult<()> {
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent).map_err(|e| PoolError::Io(format!("{parent:?}: {e}")))?;

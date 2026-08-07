@@ -1,0 +1,542 @@
+//! **Shared-stage mode** — the Pi at the campsite.
+//!
+//! A family drives to a campsite with a Raspberry Pi in the glovebox. It
+//! holds a pinned replica of `tuvok/chunk`; the house box that owns that
+//! dataset is two hundred miles away behind a WAN that isn't there. The
+//! phones' tokens still verify (`K_PUBLIC` is on every box), so everyone
+//! can read. Under [`crate::fenced`] alone, nobody could write for a
+//! week — the packing list would be a photograph.
+//!
+//! This module is the third answer, between "write" and "refuse":
+//!
+//! ```text
+//! owner is me                                  -> Write
+//! owner is elsewhere, and reachable            -> Fenced   (go ask it)
+//! owner is elsewhere, unreachable, stage off   -> Fenced   (unchanged)
+//! owner is elsewhere, unreachable, stage on    -> Staged
+//! ```
+//!
+//! **Staged is not owned.** A stage accepts the write, journals it
+//! durably, shows it in the local view with a badge that says *provisional*,
+//! and replays it to the real owner when the WAN comes back. It never
+//! publishes a head, never merges, and never claims the pen. Authority is
+//! what splits brains, and the stage carries none — [`pool::head`] holds
+//! the refusal that makes that structural rather than a promise in prose.
+//!
+//! ## Why a journaled write, and only a journaled write
+//!
+//! [`Ask::journaled`] is a condition of staging, not a detail of the
+//! caller. A write with no client-minted op id cannot be deduplicated by
+//! the owner when it is replayed, and a write that cannot be replayed
+//! idempotently is a write a stage would either lose or double. Accepting
+//! one would be the silent loss promise 2 refuses, dressed up as
+//! helpfulness — so a plain `PUT /chunks` at a stage is fenced exactly as
+//! it is today, and told where the pen went.
+//!
+//! That is also what keeps the two doors of [`crate::fenced`] honest. The
+//! HTTP layer and the socket guard still ask *one* function; they differ
+//! only in an input they genuinely differ in, and the answer for an
+//! un-journaled write is byte-for-byte the one they gave before this
+//! module existed.
+//!
+//! ## Opt-in, explicit, and loud
+//!
+//! [`STAGE_VAR`] — an environment variable, in the shape
+//! `TALEBOX_UPDATE`/`TALEBOX_WEB` already use. A box does not start
+//! accepting writes it has no authority for because a doc said so: the
+//! doc *is* authority, and putting a `caps` entry there would make the
+//! stage a thing the federation grants rather than a thing a human at the
+//! campsite elected. It is one box's local posture, so it is one box's
+//! local config, and [`Stage::from_env`] shouts a `warn!` at boot when it
+//! is on.
+//!
+//! ## Reachability comes from the wire
+//!
+//! Whether the owner is up is `talebox::fed::Node::down()`'s knowledge,
+//! and `common` cannot depend on `talebox`. So it arrives as [`Reach`],
+//! injected — and asked *per call*, never cached, for the same reason
+//! [`crate::fenced::Fence::me`] re-reads the doc: the WAN coming back is
+//! precisely the event that must change the answer without a restart.
+//!
+//! The injection site is [`crate::node::Plane::reaching`], called by
+//! `talebox::serve` on the plane it installs *before any service is
+//! built* — `talebox::fed::Node` implements [`Reach`] over its own
+//! down-sweep, and every [`crate::node::Plane::fence`] a carried service
+//! takes carries it from there.
+//!
+//! The default is [`Everyone`], which says every node is up, so a stage
+//! that was never handed the wire's knowledge stages nothing. Safe is the
+//! right way for that wire to be missing, and it is what every dev binary
+//! gets, since none of them installs a plane at all.
+//!
+//! One asymmetry in `Node`'s answer is load-bearing and lives there: a
+//! peer that has not been *polled* yet reads as **reachable**, not as
+//! down. A freshly rebooted stage that read the other way would journal
+//! writes on behalf of an owner sitting there perfectly healthy.
+//!
+//! ## Where the writes go
+//!
+//! [`StageJournal`], which is [`client::journal::Journal`] — the same
+//! append-only, fsync'd, `.part`-then-rename file the phones have used
+//! since chapter 1, one per user. One format, one set of bugs, and a
+//! reboot at a campsite with no power finds its writes exactly where a
+//! phone finds its own.
+//!
+//! ## Coming home
+//!
+//! [`StageJournal::drain`] is [`client::demote::plan`] and
+//! [`client::demote::execute`], unchanged. A returning corpse and a
+//! returning stage are the same problem seen twice: a tail of writes made
+//! while somebody else held the pen, replayed FIFO with per-resource
+//! coalescing, landing as fast-forwards or as at most one conflict copy
+//! per resource. `demote`'s module docs named this as its next consumer;
+//! this is that consumer, and it adds exactly the one thing that module
+//! said it would — *whose* writes are in the tail.
+//!
+//! **The trigger is `talebox::fed`'s**, off the down-sweep: a peer leaving
+//! the down set is the WAN coming back, and that is when the drain runs.
+//! Two things behind it are honestly incomplete and are named there rather
+//! than glossed here — canon is `talebox::fed::Unread`, which answers
+//! "I don't know" and therefore plans conflict copies rather than guessing
+//! a version; and *delivering* the re-queued writes to the owner is a
+//! connection a stage does not yet have, so today the drain is a truthful
+//! forecast and an unmoved queue.
+
+use std::{
+	collections::BTreeMap,
+	env, fmt, fs, io,
+	path::{Path, PathBuf},
+	sync::Arc,
+	time::{SystemTime, UNIX_EPOCH},
+};
+
+use client::{
+	demote::{self, Canon, Op, Replay, Replayed},
+	journal::{Journal, Outcome},
+};
+use log::{info, warn};
+
+use crate::{
+	federation::Doc,
+	fenced::{check, Fenced},
+};
+
+/// The one switch. Anything but unset/`0`/`off`/`false`/`no` turns shared-
+/// stage mode on, matching `talebox::update::channel_from_env`.
+pub const STAGE_VAR: &str = "TALEBOX_STAGE";
+
+// ── the decision ───────────────────────────────────────────────────────
+
+/// What to do with one write. Three-valued, because "yes" and "no" were
+/// the two answers that made the camping trip impossible.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+	/// This node holds the pen (or nobody does). Chapter 2, byte for byte.
+	Write,
+	/// Taken on behalf of `owner`, which we cannot reach. Journal it, badge
+	/// it, replay it — and do not, under any circumstance, publish a head
+	/// for it.
+	Staged { owner: String },
+	/// Somebody else holds the pen and can be asked. Unchanged.
+	Fenced(Fenced),
+}
+
+impl Verdict {
+	pub fn is_staged(&self) -> bool { matches!(self, Self::Staged { .. }) }
+
+	/// The node whose pen this write is waiting on, when it is waiting on
+	/// one — for the journal's log line and the badge's sentence.
+	pub fn owner(&self) -> Option<&str> {
+		match self {
+			Self::Write => None,
+			Self::Staged { owner } => Some(owner),
+			Self::Fenced(f) => Some(&f.owner),
+		}
+	}
+}
+
+/// Everything the verdict is made of, and nothing else — so [`decide`]
+/// stays a function of its arguments and the tests can enumerate the
+/// whole space.
+pub struct Ask<'a> {
+	/// The placement doc in force. `None` is a box that never joined a
+	/// federation, and it fences nothing.
+	pub doc: Option<&'a Doc>,
+	pub dataset: &'a str,
+	/// This node's name in that doc.
+	pub me: &'a str,
+	/// Does this request change anything? A read is served, always, by
+	/// every posture — see [`crate::fenced`].
+	pub write: bool,
+	/// Does the write carry a client-minted op id, so the owner's dedupe
+	/// can recognize it on replay? Only such a write can be staged; see
+	/// the module docs.
+	pub journaled: bool,
+	/// Can the owner be reached right now? A reachable owner is asked, not
+	/// staged for — staging past a live owner would be inventing a
+	/// partition, and two writers on one dataset is the one failure this
+	/// design exists to prevent.
+	pub owner_reachable: bool,
+	/// Has a human at this box elected shared-stage mode?
+	pub enabled: bool,
+}
+
+/// The one decision. [`crate::fenced::Fence`] is its caller, and
+/// [`crate::fenced::check`] is the half of it that predates this module —
+/// called here rather than restated, so a stage and a fence can never
+/// disagree about who owns what.
+pub fn decide(ask: Ask) -> Verdict {
+	let Err(fenced) = check(ask.doc, ask.dataset, ask.me, ask.write) else {
+		return Verdict::Write;
+	};
+	if !ask.enabled || !ask.journaled || ask.owner_reachable {
+		return Verdict::Fenced(fenced);
+	}
+	Verdict::Staged {
+		owner: fenced.owner,
+	}
+}
+
+// ── reachability, injected ─────────────────────────────────────────────
+
+/// Who is answering right now. The wire's knowledge, reaching `common`
+/// without `common` learning that `talebox` exists.
+pub trait Reach: Send + Sync {
+	/// Asked once per write, deliberately. Caching this is caching the
+	/// partition, and the WAN coming back is the whole event.
+	fn reachable(&self, node: &str) -> bool;
+}
+
+/// Nobody is down. The default, and what every box that was never handed
+/// the wire's knowledge gets: a stage that stages nothing is a fence, and
+/// a fence is the safe way to be missing a fact.
+pub struct Everyone;
+
+impl Reach for Everyone {
+	fn reachable(&self, _node: &str) -> bool { true }
+}
+
+/// [`Stage::reaching`]'s wrapper, so a caller can hand over a closure
+/// without declaring a type for it.
+struct Asking<F>(F);
+
+impl<F: Fn(&str) -> bool + Send + Sync> Reach for Asking<F> {
+	fn reachable(&self, node: &str) -> bool { (self.0)(node) }
+}
+
+/// A box's standing posture: is it a stage, and who can it reach?
+///
+/// Cheap to clone and it caches no decision — the same contract
+/// [`crate::fenced::Fence`] keeps, and for the same reason.
+#[derive(Clone)]
+pub struct Stage {
+	enabled: bool,
+	reach: Arc<dyn Reach>,
+}
+
+impl Default for Stage {
+	fn default() -> Self { Self::off() }
+}
+
+impl fmt::Debug for Stage {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "Stage({})", if self.enabled { "on" } else { "off" })
+	}
+}
+
+impl Stage {
+	/// Not a stage. Every box, unless a human said otherwise.
+	pub fn off() -> Self {
+		Self {
+			enabled: false,
+			reach: Arc::new(Everyone),
+		}
+	}
+
+	/// A stage, for tests and for a caller that already read the switch.
+	pub fn on() -> Self {
+		Self {
+			enabled: true,
+			reach: Arc::new(Everyone),
+		}
+	}
+
+	/// Reads [`STAGE_VAR`], and says so out loud when it is on.
+	///
+	/// Loud because a box quietly accepting writes it has no authority for
+	/// is the one thing about this feature a human must never discover by
+	/// surprise. One line in a service's `build`.
+	pub fn from_env() -> Self {
+		let enabled = on_in_env();
+		if enabled {
+			warn!(
+				"{STAGE_VAR} is on: this box is a SHARED STAGE. It will accept \
+				 journaled writes for datasets owned by nodes it cannot reach, hold \
+				 them on disk, serve them badged as provisional, and replay them to \
+				 the owner on reconnect. It does not own those datasets, it will not \
+				 publish heads for them, and nothing here is durable until the owner \
+				 says so."
+			);
+		}
+		Self {
+			enabled,
+			reach: Arc::new(Everyone),
+		}
+	}
+
+	/// Hands over the wire's knowledge of who is down, as a closure — the
+	/// shape a test reaches for.
+	///
+	/// The production wiring goes through [`Stage::with_reach`] instead,
+	/// from [`crate::node::Plane::reaching`]: `talebox::fed::Node` already
+	/// tracks who has gone silent, so it implements [`Reach`] itself rather
+	/// than being wrapped in a closure that reads it.
+	pub fn reaching<F>(mut self, reachable: F) -> Self
+	where
+		F: Fn(&str) -> bool + Send + Sync + 'static,
+	{
+		self.reach = Arc::new(Asking(reachable));
+		self
+	}
+
+	/// The same, for a caller with a type of its own to answer with — which
+	/// is what `talebox::fed::Node` is. [`crate::node::Plane::reaching`] is
+	/// the one production caller.
+	pub fn with_reach(mut self, reach: Arc<dyn Reach>) -> Self {
+		self.reach = reach;
+		self
+	}
+
+	pub fn enabled(&self) -> bool { self.enabled }
+
+	pub fn reachable(&self, node: &str) -> bool { self.reach.reachable(node) }
+}
+
+// ── the journal of writes taken on somebody else's behalf ──────────────
+
+/// Where a stage's accepted-on-behalf writes live: one
+/// [`client::journal::Journal`] per user, under one directory.
+///
+/// **Per user, because a filename is the honest place for it.** The
+/// journal's [`Op`] carries op id, base, resource, value and received-at
+/// — everything the replay needs except *whose* write it is, which is the
+/// one thing `client::demote` said a stage would add. Widening [`Op`]
+/// would change a format four other things read; a directory listing
+/// costs nothing and reads the same after a reboot.
+///
+/// Durability is the journal's, unchanged: append-only, one JSON record
+/// per line, `sync_data` after **every** append, compaction through a
+/// sibling temp file and a rename. A campsite Pi losing power mid-write
+/// discards a torn final line and keeps the rest.
+pub struct StageJournal {
+	dir: PathBuf,
+	users: BTreeMap<String, Journal>,
+}
+
+/// The file extension, so [`StageJournal::open`] can tell its own files
+/// from a `.tmp` a killed compaction left behind.
+const SUFFIX: &str = ".journal";
+
+impl StageJournal {
+	/// Opens the directory, replaying every journal already in it.
+	///
+	/// Reboot recovery is exactly this: the constructor. Nothing has to
+	/// remember to call a recovery path, because there isn't one.
+	pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
+		let dir = dir.into();
+		fs::create_dir_all(&dir)?;
+		let mut users = BTreeMap::new();
+		for entry in fs::read_dir(&dir)? {
+			let path = entry?.path();
+			let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+				continue;
+			};
+			let Some(user) = name.strip_suffix(SUFFIX) else {
+				continue;
+			};
+			if !safe_name(user) {
+				warn!("Stage journal '{name}' isn't a user name; leaving it alone.");
+				continue;
+			}
+			users.insert(user.to_owned(), Journal::open(&path)?);
+		}
+		let held: usize = users.values().map(|j| j.pending_count()).sum();
+		if held > 0 {
+			info!(
+				"Stage journal '{}': {held} write(s) held for {} user(s), waiting for \
+				 an owner to come back.",
+				dir.display(),
+				users.len()
+			);
+		}
+		Ok(Self { dir, users })
+	}
+
+	/// Takes one write on the owner's behalf. Returns the op id it is held
+	/// under, which is the id the owner will dedupe on at drain time.
+	///
+	/// `op` is the client's, never minted here. A stage that mints its own
+	/// ids has broken the only thing that makes a retried reunion produce
+	/// one note instead of two.
+	pub fn accept(
+		&mut self,
+		user: &str,
+		op: &str,
+		resource: &str,
+		value: &str,
+		base: Option<&str>,
+	) -> io::Result<()> {
+		let now = now_secs();
+		self
+			.journal(user)?
+			.push_op(op, resource, value, base, now)?;
+		Ok(())
+	}
+
+	/// Whether a resource has a staged write on it — what a read consults
+	/// to badge an entry as provisional.
+	pub fn is_pending(&self, user: &str, resource: &str) -> bool {
+		self.users.get(user).is_some_and(|j| j.is_pending(resource))
+	}
+
+	/// Every resource this user has a staged write on, for a view that
+	/// badges a whole list in one pass.
+	pub fn pending(&self, user: &str) -> Vec<String> {
+		self
+			.users
+			.get(user)
+			.map(|j| j.pending_resources())
+			.unwrap_or_default()
+	}
+
+	pub fn pending_count(&self) -> usize {
+		self.users.values().map(|j| j.pending_count()).sum()
+	}
+
+	pub fn is_empty(&self) -> bool { self.pending_count() == 0 }
+
+	/// Everyone with a journal here, in name order.
+	pub fn users(&self) -> Vec<&str> { self.users.keys().map(String::as_str).collect() }
+
+	/// One user's tail, FIFO across resources — the input
+	/// [`client::demote::plan`] takes.
+	pub fn tail(&self, user: &str) -> Vec<Op> {
+		self
+			.users
+			.get(user)
+			.map(|j| j.iter().cloned().collect())
+			.unwrap_or_default()
+	}
+
+	/// What coming home would do, without doing any of it.
+	///
+	/// The screen that says "returning will make 3 conflict copies" reads
+	/// this; so does the test that pins re-drain as
+	/// [`Replay::Duplicate`](client::demote::Replay::Duplicate).
+	pub fn plan<C: Canon + ?Sized>(&self, user: &str, canon: &C) -> Vec<Replay> {
+		demote::plan(&self.tail(user), canon)
+	}
+
+	/// Coming home, for one user.
+	///
+	/// [`client::demote::execute`] against this user's own journal, which
+	/// is both the tail and the queue: a run folds its resource's ops into
+	/// the one write that carries them, under the *first* op's id and
+	/// base, and the entry it rewrites is the entry it read. Running it
+	/// twice queues one write, not two.
+	///
+	/// A [`Replay::Duplicate`](client::demote::Replay::Duplicate) is acked
+	/// out of the journal here rather than left in it. Canon has the op —
+	/// it said so — and an entry the drain will keep re-planning as a
+	/// duplicate is a queue that never empties. That is the named test:
+	/// **the stage's journal drains as `duplicate` on re-drain.**
+	pub fn drain<C: Canon + ?Sized>(
+		&mut self,
+		user: &str,
+		canon: &C,
+	) -> io::Result<Replayed> {
+		let plan = self.plan(user, canon);
+		let journal = self.journal(user)?;
+		let done = demote::execute(&plan, journal)?;
+		for step in &plan {
+			if let Replay::Duplicate(op) = step {
+				journal.ack(op, Outcome::Duplicate, None)?;
+			}
+		}
+		Ok(done)
+	}
+
+	/// The owner spoke about a staged write while the queue was draining:
+	/// the entry leaves, exactly as it does in a phone's journal.
+	pub fn ack(
+		&mut self,
+		user: &str,
+		op: &str,
+		outcome: Outcome,
+		seq: Option<u64>,
+	) -> io::Result<()> {
+		self.journal(user)?.ack(op, outcome, seq)?;
+		Ok(())
+	}
+
+	/// This user's journal, opened on first use.
+	///
+	/// A name that couldn't be a file name is an error, never a silent
+	/// normalization: two users sharing one journal because their names
+	/// collided after sanitizing would be one camper's notes replaying as
+	/// another's.
+	fn journal(&mut self, user: &str) -> io::Result<&mut Journal> {
+		if !self.users.contains_key(user) {
+			if !safe_name(user) {
+				return Err(io::Error::new(
+					io::ErrorKind::InvalidInput,
+					format!("'{user}' can't name a stage journal file"),
+				));
+			}
+			let journal = Journal::open(self.path_of(user))?;
+			self.users.insert(user.to_owned(), journal);
+		}
+		Ok(self.users.get_mut(user).expect("just inserted"))
+	}
+
+	fn path_of(&self, user: &str) -> PathBuf { self.dir.join(format!("{user}{SUFFIX}")) }
+
+	pub fn dir(&self) -> &Path { &self.dir }
+}
+
+/// Has a human elected shared-stage mode on this box?
+///
+/// [`Stage::from_env`] answers the same question and shouts about it; this
+/// is for the callers that need the fact without the sermon — chiefly
+/// `pool::head::Pen`'s wiring, which sets the pen once per doc delivery and
+/// would otherwise reprint the warning every twenty seconds.
+pub fn on_in_env() -> bool { enabled_in(env::var(STAGE_VAR).ok().as_deref()) }
+
+/// The switch's grammar, kept apart from the environment so a test can say
+/// what it means without racing every other test in the process.
+fn enabled_in(set: Option<&str>) -> bool {
+	match set {
+		Some(v) => !matches!(v.trim(), "" | "0" | "off" | "false" | "no"),
+		None => false,
+	}
+}
+
+/// A user name that is also a safe file name — the grammar `REGEX_USERNAME`
+/// already enforces, checked here so this module doesn't depend on a regex
+/// compiled from `config/regex.toml` to stay safe on disk.
+fn safe_name(user: &str) -> bool {
+	(1..=32).contains(&user.len())
+		&& user
+			.bytes()
+			.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn now_secs() -> u64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests;

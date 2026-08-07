@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	invite::Invite,
+	node::Join,
 	site::{Admin, AdminData, Site, SiteId},
 	DBAuth,
 };
@@ -20,6 +21,14 @@ pub struct DBAuthData {
 	/// reads, and one with none written today looks unchanged.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub invites: Vec<Invite>,
+	/// Boxes that redeemed a node link and are waiting on a human.
+	///
+	/// Persisted, because the secret is already burned by the time one of
+	/// these exists: losing them on a restart would mean re-inviting a box
+	/// that did nothing wrong. Defaulted + skipped for the same reason
+	/// `invites` is.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub joins: Vec<Join>,
 }
 
 impl From<&DBAuth> for DBAuthData {
@@ -52,6 +61,7 @@ impl From<&DBAuth> for DBAuthData {
 				.filter_map(|(h, s)| s.upgrade().map(|s| (h.to_owned(), s.read().unwrap().id)))
 				.collect(),
 			invites: value.invites.values().cloned().collect(),
+			joins: value.joins.values().cloned().collect(),
 		}
 	}
 }
@@ -92,6 +102,7 @@ impl From<DBAuthData> for DBAuth {
 			admins,
 			hosts,
 			invites: value.invites.into_iter().map(|i| (i.id, i)).collect(),
+			joins: value.joins.into_iter().map(|j| (j.id, j)).collect(),
 		}
 	}
 }

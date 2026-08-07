@@ -12,6 +12,8 @@
 //! | config (ports, paths) | env unset | defaulted in-process, printed |
 //! | PASETO keys | files absent | minted by `auth::keys::generate` |
 //! | pool keys | files absent | minted by `Pool::open_at` (auto) |
+//! | family root key | file absent | minted by `RootKey::load_or_mint` |
+//! | the placement doc | absent from the pool | epoch 1, this node, root tier — signed and printed |
 //! | the front door | — | nothing to install: the binary routes itself (`crate::web`); the URL is printed |
 //! | escrow (object #0) | absent from the pool | the ceremony: passphrase generated, printed once, human confirms |
 //!
@@ -28,8 +30,11 @@ use std::{
 use common::utils::{K_PRIVATE, K_PUBLIC, K_SECRET};
 use pool::{
 	escrow::{escrow_seal_with, Kdf, Secrets, DICEWARE_WORDS},
-	Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_RELEASE, K_RELEASE_PUB,
+	Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_RELEASE, K_RELEASE_PUB, K_ROOT,
+	K_ROOT_PUB, POOL_HOUSEHOLD,
 };
+
+use crate::doc::Bootstrapped;
 
 /// The ports and paths a fresh box uses when nothing is configured. These
 /// are the same ones `config/talebox/*.toml` ships; first-boot sets them
@@ -111,6 +116,7 @@ pub fn run() -> PoolResult<()> {
 	default_config(&data_dir);
 	ensure_paseto_keys()?;
 	let pool = ensure_pool()?;
+	ensure_doc(&pool)?;
 	announce_front_door();
 	ensure_escrow(&pool)?;
 	println!("└────────────────────────────────────────────────────────────");
@@ -121,7 +127,10 @@ pub fn run() -> PoolResult<()> {
 /// Where the box lives. `TALEBOX_DATA` wins; otherwise `node/` beside the
 /// binary — the same name `config/talebox/prod.toml` uses, so a box
 /// booting under either comes to the same place.
-fn data_dir() -> PathBuf {
+///
+/// `crate::doc` resolves against this too: the keys first boot writes here
+/// are the ones `talebox doc …` has to find in a later, plainer shell.
+pub fn data_dir() -> PathBuf {
 	std::env::var("TALEBOX_DATA")
 		.map(PathBuf::from)
 		.unwrap_or_else(|_| PathBuf::from("node"))
@@ -193,6 +202,15 @@ fn default_config(data: &Path) {
 	if std::env::var_os("K_NODE").is_none() {
 		std::env::set_var("K_NODE", data.join("node.k").display().to_string());
 	}
+	// The family root, which signs the placement doc. Same treatment, same
+	// folder: it is a secret of this box like any other, and the recovery
+	// ceremony below can only escrow what it can find.
+	if std::env::var_os("K_ROOT").is_none() {
+		std::env::set_var("K_ROOT", data.join("root.k").display().to_string());
+	}
+	if std::env::var_os("K_ROOT_PUB").is_none() {
+		std::env::set_var("K_ROOT_PUB", data.join("root.pub").display().to_string());
+	}
 	// The PASETO keys default to keys/ too — same fix, so a fresh box keeps
 	// every secret in one place: the data dir.
 	if std::env::var_os("K_SECRET").is_none() {
@@ -234,9 +252,9 @@ fn ensure_paseto_keys() -> PoolResult<()> {
 /// Opens the pool, which mints `K_FAMILY`/`K_NODE` on first open. Returns
 /// the handle so the escrow check can use it.
 fn ensure_pool() -> PoolResult<Pool> {
-	let root = std::env::var("POOL_FOLDER").unwrap_or_else(|_| "node/pool".into());
-	let family = std::env::var("K_FAMILY").unwrap_or_else(|_| K_FAMILY.as_str().into());
-	let node = std::env::var("K_NODE").unwrap_or_else(|_| K_NODE.as_str().into());
+	let root = env_or("POOL_FOLDER", "node/pool");
+	let family = env_or("K_FAMILY", K_FAMILY.as_str());
+	let node = env_or("K_NODE", K_NODE.as_str());
 	let family_path = Path::new(&family);
 	let node_path = Path::new(&node);
 	// Check before opening: open_at mints them, so after it they always exist
@@ -252,6 +270,51 @@ fn ensure_pool() -> PoolResult<Pool> {
 	}
 	println!("│ Pool: {root}");
 	Ok(pool)
+}
+
+/// The epoch-1 placement doc — "a federation of one", in fact rather than
+/// in spirit — and the family root key that signs it.
+///
+/// No new human question: the root key is minted exactly the way the pool's
+/// keys are, because a box that can hold photos and cannot say who is in
+/// the family is a half-built box. Writing the doc on day one means every
+/// mechanism downstream — routing, placement, fencing — has something to
+/// read from the first second, and the second node is a diff rather than a
+/// migration.
+///
+/// The node's name is printed because it is the first quint of every ID
+/// this box will ever mint. The human should meet it now, not the first
+/// time they see it in a URL.
+fn ensure_doc(pool: &Pool) -> PoolResult<()> {
+	let secret = PathBuf::from(env_or("K_ROOT", K_ROOT.as_str()));
+	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
+	match crate::doc::bootstrap(pool, &POOL_HOUSEHOLD, &secret, &public)? {
+		Bootstrapped::Already { node, epoch } => {
+			println!("│ Placement doc: found (epoch {epoch}{})", match node {
+				Some(name) => format!(", this box is '{name}'"),
+				None => ", this box isn't in it".into(),
+			});
+		},
+		Bootstrapped::Written(doc) => {
+			if doc.minted {
+				println!("│ Family root key: generated");
+				println!("│   {}", doc.root_secret.display());
+				println!("│   {}", doc.root_public.display());
+			} else {
+				println!("│ Family root key: found");
+			}
+			println!("│ Placement doc: signed, epoch {}", doc.epoch);
+			println!(
+				"│   This box is '{}', household '{}'.",
+				doc.node, doc.household
+			);
+			println!("│   That name is the first quint of every id it mints.");
+			for line in doc.body.lines() {
+				println!("│     {line}");
+			}
+		},
+	}
+	Ok(())
 }
 
 /// Says where the browser reaches the box. Nothing to install and nothing
@@ -362,6 +425,11 @@ fn is_fresh_box(data: &Path) -> bool {
 	!has_keys
 }
 
+/// One environment name, or the compiled-in default behind it.
+fn env_or(name: &str, default: &str) -> String {
+	std::env::var(name).unwrap_or_else(|_| default.into())
+}
+
 /// Is stdin a terminal? The ceremony needs one; under systemd or a test
 /// it isn't, and the right answer is to refuse with instructions rather
 /// than seal a kit whose passphrase nobody saw.
@@ -388,15 +456,18 @@ fn collect_secrets() -> PoolResult<Secrets> {
 /// The keyring, in the same order `pool::cli::named_secrets` uses, so a
 /// first-boot escrow and a manual `escrow seal` hold the same things.
 fn default_secret_paths() -> Vec<(&'static str, PathBuf)> {
-	let path = |env: &str, default: &str| {
-		PathBuf::from(std::env::var(env).unwrap_or_else(|_| default.into()))
-	};
+	let path = |env: &str, default: &str| PathBuf::from(env_or(env, default));
 	vec![
 		("secret.k", path("K_SECRET", K_SECRET.as_str())),
 		("public.k", path("K_PUBLIC", K_PUBLIC.as_str())),
 		("private.k", path("K_PRIVATE", K_PRIVATE.as_str())),
 		("family.k", path("K_FAMILY", K_FAMILY.as_str())),
 		("node.k", path("K_NODE", K_NODE.as_str())),
+		// The family root. A kit that restores every photo and not the
+		// ability to sign a placement doc is not a kit: the estate comes
+		// back and nobody can say who is in the family any more.
+		("root.k", path("K_ROOT", K_ROOT.as_str())),
+		("root.pub", path("K_ROOT_PUB", K_ROOT_PUB.as_str())),
 		("release.k", path("K_RELEASE", K_RELEASE.as_str())),
 		("release.pub", path("K_RELEASE_PUB", K_RELEASE_PUB.as_str())),
 	]

@@ -1,4 +1,4 @@
-//! Single-use enrollment links.
+//! Single-use enrollment links — for members, and for **nodes**.
 //!
 //! An admin mints one; the link carries the record's proquint id *and* a
 //! high-entropy secret. The DB only ever holds an argon2 hash of that
@@ -8,14 +8,29 @@
 //! Redemption is a single `&mut self` call, which is what makes "single
 //! use" true under concurrency: find, verify, create, burn all happen
 //! inside one write lock on the DB.
+//!
+//! ## One mechanism, two things it enrolls
+//!
+//! The join ceremony ([`super::node`]) wanted exactly this shape, so it got
+//! *this* one rather than a second: [`InviteKind::Node`] is a third kind in
+//! the same record, in the same map, minted by the same [`mint_secret`] and
+//! burned by the same `remove`. A parallel implementation would have been
+//! two places for "single use" to stop being true, and only one of them
+//! would have had the concurrency test.
+//!
+//! What differs is only what the invite *carries*: a member invite names a
+//! site and the claims the member starts with; a node invite names no site
+//! at all (a node joins the federation, not a site) and carries a
+//! [`NodeGrant`] — the tier the human is offering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use argon2::{
 	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
 	Argon2,
 };
 use common::{
+	federation::{Tier, CAP_MOBILE},
 	proquint::Proquint,
 	utils::{get_secs, DataSlice, DbError},
 };
@@ -53,6 +68,66 @@ pub enum InviteKind {
 	/// Resets an existing member's password, so the help desk never
 	/// learns it.
 	Reset,
+	/// Enrolls a **box**, at a tier. Redeemed by the joining node with the
+	/// node key it minted itself, not by a browser with a password — see
+	/// [`super::node`].
+	Node,
+}
+
+/// What a node invite offers the box that redeems it.
+///
+/// Held on the *invite* rather than decided at approval time, on purpose:
+/// the tier a human offered when they handed out the link is the tier they
+/// are later asked to sign. An invite that says "blind holder" and approves
+/// as a member is the custody line breaking quietly, in the one place
+/// nobody re-reads.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct NodeGrant {
+	/// Key possession, and nothing else.
+	pub tier: Tier,
+	/// The unit `spread` counts. Two copies in one house are one fire.
+	pub household: String,
+	/// Relative share of new blobs. `0` enrolls a box and gives it none.
+	pub weight: u32,
+	/// Drives away. Excluded from placement entirely: **pins hold, never
+	/// count**.
+	pub mobile: bool,
+}
+
+impl Default for NodeGrant {
+	/// **Blind.** The answer to "I'm not sure" has to be the safe one, and
+	/// the safe one is a box that holds ciphertext and can read none of it.
+	/// A default that leaked the family key would be a default nobody
+	/// noticed until the albums were already at the cousin's.
+	fn default() -> Self {
+		Self {
+			tier: Tier::Blind,
+			household: String::new(),
+			weight: 1,
+			mobile: false,
+		}
+	}
+}
+
+impl NodeGrant {
+	pub(crate) fn is_default(&self) -> bool { *self == Self::default() }
+
+	/// The doc caps this grant becomes.
+	///
+	/// Exactly one tier cap, never a union: `NodeEntry::tier` reads the
+	/// highest cap present, so root implies member implies blind by
+	/// *reading*, and writing them all would only give a later editor a way
+	/// to strip one and change the tier. A blind holder therefore never
+	/// carries `member`, which is the single thing this function exists to
+	/// make hard to get wrong.
+	pub fn caps(&self) -> BTreeSet<String> {
+		let mut caps: BTreeSet<String> = [self.tier.as_str().to_owned()].into();
+		if self.mobile {
+			caps.insert(CAP_MOBILE.to_owned());
+		}
+		caps
+	}
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -61,15 +136,25 @@ pub struct Invite {
 	/// Argon2 hash of the secret. The secret itself is shown once, at
 	/// creation, and never stored.
 	pub secret: String,
-	pub site: SiteId,
+	/// The site a member invite enrolls into. `None` for a node invite: a
+	/// node joins the federation, and the federation has no site.
+	///
+	/// Defaulted so every invite written before nodes existed — all of which
+	/// carry a site — reads back unchanged.
+	#[serde(default)]
+	pub site: Option<SiteId>,
 	pub kind: InviteKind,
 	/// The username the admin picked. `Enroll` may leave it empty and let
 	/// the invitee choose; `Reset` always names its user.
 	#[serde(default)]
 	pub user: String,
-	/// Claims — `caps` included — the redeemed user starts with.
+	/// Claims — `caps` and `home` included — the redeemed user starts with.
 	#[serde(default)]
 	pub claims: BTreeMap<String, Value>,
+	/// What a node invite offers. Skipped when it is the default, so a
+	/// member invite still serializes to exactly the bytes it always did.
+	#[serde(default, skip_serializing_if = "NodeGrant::is_default")]
+	pub node: NodeGrant,
 	/// Admin that minted it, for the audit trail.
 	pub issuer: String,
 	pub created: u64,
@@ -79,11 +164,39 @@ pub struct Invite {
 impl Invite {
 	pub fn expired(&self, now: u64) -> bool { self.expires <= now }
 
-	fn verify(&self, secret: &str) -> Result<(), DbError> {
+	pub(crate) fn verify(&self, secret: &str) -> Result<(), DbError> {
 		let parsed = PasswordHash::new(&self.secret).map_err(|_| DbError::AuthError)?;
 		Argon2::default()
 			.verify_password(secret.as_bytes(), &parsed)
 			.map_err(|_| DbError::AuthError)
+	}
+}
+
+/// The half every invite shares: a high-entropy secret, and the argon2 hash
+/// that is all the DB ever keeps of it.
+///
+/// One implementation because "single use" is a property of this pair — a
+/// second mint-and-verify grown for nodes would be a second place for it to
+/// stop being true, and only one of the two would have had the racing test.
+pub(crate) fn mint_secret() -> Result<(String, String), DbError> {
+	let secret = Alphanumeric.sample_string(&mut rand::rng(), SECRET_LEN);
+	let salt = SaltString::generate(&mut OsRng);
+	let hash = Argon2::default()
+		.hash_password(secret.as_bytes(), &salt)
+		.map_err(|_| DbError::Custom("Hashing the invite secret failed.".into()))?
+		.to_string();
+	Ok((secret, hash))
+}
+
+/// Clamps a requested lifetime with [`INVITE_MAX_AGE`], defaulting an
+/// unset one to [`INVITE_DEFAULT_AGE`]. Shared by both kinds: the bound on
+/// how long a leaked link is worth anything doesn't depend on what it
+/// enrolls.
+pub(crate) fn invite_age(max_age: u64) -> u64 {
+	if max_age == 0 {
+		INVITE_DEFAULT_AGE
+	} else {
+		max_age.min(INVITE_MAX_AGE)
 	}
 }
 
@@ -114,7 +227,7 @@ pub struct InviteSecret {
 #[derive(Serialize)]
 pub struct InviteView {
 	pub id: InviteId,
-	pub site: SiteId,
+	pub site: Option<SiteId>,
 	pub kind: InviteKind,
 	pub user: String,
 	pub claims: BTreeMap<String, Value>,
@@ -163,9 +276,12 @@ impl DBAuth {
 	/// Drops invites nobody can redeem anymore.
 	pub fn prune_invites(&mut self, now: u64) {
 		let sites = &self.sites;
+		// A node invite has no site to outlive, so `None` survives — the
+		// alternative silently deletes the federation's join links the first
+		// time anybody mints anything.
 		self
 			.invites
-			.retain(|_, i| !i.expired(now) && sites.contains_key(&i.site));
+			.retain(|_, i| !i.expired(now) && i.site.map_or(true, |s| sites.contains_key(&s)));
 	}
 
 	pub fn new_invite(
@@ -196,33 +312,30 @@ impl DBAuth {
 						return Err(DbError::UserTaken);
 					}
 				},
+				InviteKind::Node => {
+					return Err(DbError::Custom(
+						"A node invite enrolls a box in the federation, not a member in a \
+						 site. Mint it from the federation screen."
+							.into(),
+					))
+				},
 			}
 		}
 
 		let now = get_secs();
-		let max_age = if v.max_age == 0 {
-			INVITE_DEFAULT_AGE
-		} else {
-			v.max_age.min(INVITE_MAX_AGE)
-		};
-
-		let secret = Alphanumeric.sample_string(&mut rand::rng(), SECRET_LEN);
-		let salt = SaltString::generate(&mut OsRng);
-		let hash = Argon2::default()
-			.hash_password(secret.as_bytes(), &salt)
-			.map_err(|_| DbError::Custom("Hashing the invite secret failed.".into()))?
-			.to_string();
+		let (secret, hash) = mint_secret()?;
 
 		let invite = Invite {
 			id: Default::default(),
 			secret: hash,
-			site: site_id,
+			site: Some(site_id),
 			kind: v.kind,
 			user: v.user,
-			claims: parse_claims(v.claims),
+			claims: parse_claims(v.claims)?,
+			node: Default::default(),
 			issuer: admin.into(),
 			created: now,
-			expires: now + max_age,
+			expires: now + invite_age(v.max_age),
 		};
 		let out = InviteSecret {
 			id: invite.id,
@@ -250,7 +363,7 @@ impl DBAuth {
 		let invites = self
 			.invites
 			.values()
-			.filter(|i| i.site == site_id && !i.expired(now));
+			.filter(|i| i.site == Some(site_id) && !i.expired(now));
 
 		Ok(DataSlice {
 			items: invites.clone().take(10).map(InviteView::from).collect(),
@@ -272,7 +385,7 @@ impl DBAuth {
 		self
 			.invites
 			.get(&id)
-			.filter(|i| i.site == site_id)
+			.filter(|i| i.site == Some(site_id))
 			.ok_or(DbError::NotFound)?;
 		self.invites.remove(&id);
 		Ok(())
@@ -287,7 +400,10 @@ impl DBAuth {
 		}
 		invite.verify(secret)?;
 
-		let site = self.sites.get(&invite.site).ok_or(DbError::NotFound)?;
+		let site = invite
+			.site
+			.and_then(|s| self.sites.get(&s))
+			.ok_or(DbError::NotFound)?;
 		Ok(InvitePeek {
 			kind: invite.kind,
 			user: invite.user.to_owned(),
@@ -320,7 +436,7 @@ impl DBAuth {
 			}
 			invite.verify(secret)?;
 			(
-				invite.site,
+				invite.site.ok_or(DbError::NotFound)?,
 				invite.kind,
 				if invite.user.is_empty() {
 					user.to_owned()
@@ -347,6 +463,10 @@ impl DBAuth {
 				let u = site.users.get_mut(&user).ok_or(DbError::NotFound)?;
 				u.reset_pass(None, pass)?;
 			},
+			// Unreachable through the public door (a node invite carries no
+			// site, so the `ok_or` above already refused), and spelled out
+			// anyway: a box does not enrol by picking a password.
+			InviteKind::Node => return Err(DbError::NotFound),
 		}
 
 		// Burned. Same write lock as everything above it, so two racing

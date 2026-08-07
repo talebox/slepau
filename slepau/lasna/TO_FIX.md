@@ -4,13 +4,13 @@ Known issues found during review (2026-08). Lasna is currently **dormant**
 (not deployed on devices), so nothing here was urgent — fix before ever
 re-enabling the tunnel.
 
-**Status (2026-08): items 1–6 and the nits are fixed** (see notes under each).
-Deferred, clearly marked below: TLS on the device leg, and the repo ↔ device
-nginx drift. Env vars are documented in `readme.md`.
+**Status: items 1–6 and the nits are fixed** (see notes under each). One
+thing is still deferred and clearly marked below: the repo ↔ device nginx
+drift. Env vars are documented in `readme.md`.
 
 ## Critical (before exposing `:7000` to the internet)
 
-### 1. No authentication or encryption on the tunnel ports — FIXED (auth part)
+### 1. No authentication or encryption on the tunnel ports — FIXED
 
 `device.rs` (`handle_device_connection`): anyone who can reach `:7000` could:
 
@@ -31,12 +31,28 @@ probe which ids exist; rejections log the peer address
 to start when `LASNA_SECRET` is unset (`main.rs::secret` + `fatal`) — a
 silently unauthenticated tunnel was the bug.
 
-**Deferred — TLS (rustls) on the device leg.** Not added here: it is a large
-dependency addition, and `LASNA_SECRET` authenticates while WireGuard remains
-the documented stopgap for confidentiality. The right shape is TLS keyed by
-doc-delivered node keys, which is a chapter-3 change — marked in the code
-with `TODO(ch3)` at the top of `device.rs::handle_device_connection`.
-Doc-verified node keys / PASETO deliberately **not** implemented here.
+**Fixed (encryption part), chapter 3:** the device leg wraps in rustls
+(`tls.rs`), keyed by doc-delivered node keys. Both ends present their
+Ed25519 `K_NODE` as an RFC 7250 raw public key and admit the other only if
+that key is enrolled in the root-signed placement doc — the doc is the CA,
+there is no WebPKI on this plane, and a doc at epoch+1 that drops a node is
+re-read without a restart. `LASNA_SECRET` **demotes**: it still says which
+id an enrolled peer may claim, it is no longer the only thing between the
+tunnel and the internet, and WireGuard is no longer the documented
+confidentiality stopgap.
+
+The switch is `LASNA_TLS` (`off` / `auto` / `require`, default `auto`),
+logged at boot by both halves. `auto` decides from local configuration only
+— a box with no doc keeps chapter 2's plaintext tunnel exactly, loudly
+logged, because a relay that refuses to boot on an unfederated box would be
+a regression. Because a TLS record starts `0x16` and a handshake line starts
+`D`/`S`, `auto` accepts both, so a relay can be upgraded before its devices;
+`require` closes that door. Covered by `src/tests/tls.rs`, including a
+loopback round trip through the relay's own listener.
+
+Still true, and only a real deployment can close it: the doc's `addrs` vs.
+NAT (`docs/talebox_federation.md`, "Risks and open questions") is untested
+off localhost.
 
 ### 2. Panic on single-label Host headers — FIXED
 
@@ -128,3 +144,25 @@ once per connection. Covered by
   server-sent `NEW_CONNECTION` lines) is still uncapped. The server is the
   authenticated peer there, so it's a much smaller surface than `:7000` was,
   but it could get the same treatment.
+- `tls.rs` inlines two things that belong in `common` once that tree is
+  free to edit: `TunnelKey` (a fourth newtype over the same `K_NODE` bytes,
+  beside `wire::WireKey` and `blob::BlobKey`) and `DocSource` (a `Fed` that
+  re-reads itself when the file on disk changes — every long-lived doc
+  reader wants that, not just this one).
+- Deploy plumbing should move relays and devices to `LASNA_TLS=require`
+  once both ends hold a doc. `auto` exists so that flip needn't be a flag
+  day, not so it can be left forever.
+- **Wrapped-or-not is decided once, at boot.** The doc's *contents* are
+  re-read live, but a box that had no doc when lasna started stays
+  plaintext until it is restarted, because `Tls::open` builds the rustls
+  configs (and therefore the key) up front. That is the right shape for a
+  relay, which is enrolled long before it is deployed; it is the wrong
+  shape for a device that gets its doc from the join ceremony while lasna
+  is already running. Re-running `Tls::open` on the device's reconnect
+  backoff would close it.
+- **Only a real network can confirm the rest.** Everything here was tested
+  on loopback. What is untested: two households behind NAT reaching each
+  other through the relay, MTU/keepalive behaviour of a long-lived TLS
+  control channel over a real link, and the doc's `addrs` matching what a
+  peer can actually dial (`docs/talebox_federation.md`, "Risks and open
+  questions").

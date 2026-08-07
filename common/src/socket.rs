@@ -25,12 +25,34 @@ use crate::conf::Conf;
 
 pub type ResourceSender = broadcast::Sender<ResourceMessage>;
 
+/// The resource a node broadcasts under when a placement doc it just
+/// accepted moved a dataset's pen on or off this box.
+///
+/// Suffixed with the dataset (`fed/owner/lusab/chunk`) so a client can see
+/// *what* moved, and so two datasets changing hands in one epoch are two
+/// broadcasts rather than one ambiguous nudge.
+pub const PEN_MOVED: &str = "fed/owner";
+
 #[derive(Clone, Debug)]
 pub struct ResourceMessage {
 	pub id: usize,
 	pub users: Option<HashSet<String>>,
 	/// If this is Some, sockets that have contained users will close.
 	pub close_for_users: Option<HashSet<String>>,
+	/// Close every session on this channel, whoever is holding it.
+	///
+	/// [`ResourceMessage::close_for_users`] needs names, and the one caller
+	/// that has to drop sessions has none: when a node accepts a doc that
+	/// takes a dataset's pen away, *every* socket that service is holding is
+	/// talking to the wrong owner, and the doc says nothing about who those
+	/// people are. Guessing a user set there would close some of the sockets
+	/// that must reconnect and leave the rest writing at a fenced node.
+	///
+	/// Deliberately **not** a field on [`crate::wire::Ping`]: every node
+	/// works the same ownership diff out of the same doc for itself, so a
+	/// close that crossed the wire would drop the sessions of the node the
+	/// clients are about to land on.
+	pub close_all: bool,
 
 	pub message: SocketMessage,
 }
@@ -41,6 +63,7 @@ impl Default for ResourceMessage {
 			users: Default::default(),
 			message: Default::default(),
 			close_for_users: Default::default(),
+			close_all: false,
 		}
 	}
 }
@@ -197,6 +220,9 @@ fn handle_resource(
 	ctx: &SocketCtx,
 	message: ResourceMessage,
 ) -> Result<Option<String>, ()> {
+	if message.close_all {
+		return Err(());
+	}
 	if let Some(users) = &message.close_for_users {
 		if users.contains(user) {
 			return Err(());
@@ -452,6 +478,29 @@ mod tests {
 			handle_resource("anna", &test_ctx(), m),
 			Ok(Some(_))
 		));
+	}
+
+	#[test]
+	fn close_all_closes_whoever_is_holding_it() {
+		// Doc receipt has no user set to name: the pen moved, so every
+		// session on this service's channel is talking to the wrong owner.
+		let m = ResourceMessage {
+			close_all: true,
+			..ResourceMessage::from("fed/owner/lusab/chunk")
+		};
+		assert_eq!(handle_resource("anna", &test_ctx(), m.clone()), Err(()));
+		assert_eq!(handle_resource("bob", &test_ctx(), m), Err(()));
+	}
+
+	#[test]
+	fn close_all_beats_own_echo() {
+		let ctx = test_ctx();
+		let m = ResourceMessage {
+			close_all: true,
+			..ResourceMessage::from("fed/owner/lusab/chunk")
+		};
+		ctx.own_ids.write().unwrap().insert(m.id);
+		assert_eq!(handle_resource("anna", &ctx, m), Err(()));
 	}
 
 	#[test]

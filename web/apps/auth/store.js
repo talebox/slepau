@@ -23,4 +23,56 @@ export const actions = {
 	new_admin: (admin) => fetchJson(`/auth/admins`, { method: "POST", body: admin }),
 	mod_admin: (user_id, admin) => fetchJson(`/auth/admins/${user_id}`, { method: "PUT", body: admin }),
 	del_admin: (user_id) => fetchE(`/auth/admins/${user_id}`, { method: "DELETE" }),
-}
+
+	// The three ceremonies. Every write below signs the placement doc at
+	// epoch+1 with the family root key — the click *is* the signature.
+	get_fed: () => fetchE(`/auth/fed`),
+	get_node_invites: () => fetchE(`/auth/fed/invites`),
+	new_node_invite: (invite) => fetchJson(`/auth/fed/invites`, { body: invite }),
+	del_node_invite: (id) => fetchE(`/auth/fed/invites/${id}`, { method: "DELETE" }),
+	get_joins: () => fetchE(`/auth/fed/joins`),
+	approve_join: (id) => fetchE(`/auth/fed/joins/${id}/approve`, { method: "POST" }),
+	del_join: (id) => fetchE(`/auth/fed/joins/${id}`, { method: "DELETE" }),
+	flip: (v) => fetchJson(`/auth/fed/flip`, { body: v }),
+	set_pins: (node, pins) => fetchJson(`/auth/fed/nodes/${node}/pins`, { method: "PUT", body: pins }),
+};
+
+/**
+ * Turns a ceremony's refusal back into the sentence it was written as.
+ *
+ * `fetchE` rejects with `"<status> <body>"`, and a ceremony's body is
+ * `{what, why, hint}` — three sentences chosen server-side so the CLI's
+ * wording and the admin's stay one story. Re-wording them here would be a
+ * second story, so this only unwraps.
+ */
+export const refusal = (e) => {
+	const body = String(e).replace(/^\d+\s*/, "");
+	try {
+		const { what, why, hint } = JSON.parse(body);
+		return [what && `${what} —`, why, hint].filter(Boolean).join(" ");
+	} catch {
+		return String(e);
+	}
+};
+
+/** What each tier means, said the same way everywhere it is offered. */
+export const TIERS = [
+	{
+		tier: "blind",
+		name: "Blind holder",
+		means: "Holds and verifies ciphertext. Serves nothing in plaintext, because it has no key to unseal with.",
+		gets: "The doc and the root public key.",
+	},
+	{
+		tier: "member",
+		name: "Member",
+		means: "Holds the family key: materialises photos and notes, serves reads, stands by to take over.",
+		gets: "The doc, the root public key, and the family sealing key.",
+	},
+	{
+		tier: "root",
+		name: "Root",
+		means: "Mints ids and signs this document. There is normally exactly one.",
+		gets: "All of the above, plus the root secret — which never travels over a wire.",
+	},
+];

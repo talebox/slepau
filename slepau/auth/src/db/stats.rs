@@ -13,7 +13,14 @@ pub struct DBAuthStats {
 	pub hosts: usize,
 	pub users: usize,
 	pub admins: usize,
-	/// Enrollment links still redeemable right now.
+	/// Enrollment links still redeemable right now — members *and* nodes
+	/// ([`crate::db::invite::InviteKind`]), since chapter 3 they are one
+	/// record in one map.
+	///
+	/// Deliberately still one number and not two: the safety screen's
+	/// question is "how many single-use secrets are outstanding", and that
+	/// question doesn't care what they enrol. Splitting it would change the
+	/// shape every reader of `/status` already parses.
 	pub invites: usize,
 	/// Tokens handed out that would still verify — not devices, see
 	/// [`crate::user::Session`].

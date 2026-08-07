@@ -13,8 +13,9 @@ use error::Error;
 use lazy_static::lazy_static;
 use log::{error, info, warn};
 use server::spawn_server;
+use tls::{Leg, Tls};
 use tokio::{
-	net::{tcp::OwnedWriteHalf, TcpStream},
+	io::WriteHalf,
 	sync::{oneshot, RwLock},
 	time::sleep,
 };
@@ -23,11 +24,11 @@ type DeviceId = Proquint<u16>;
 type SessionId = Proquint<u32>;
 /// Only the write half: the read half stays with the task watching for the
 /// device to hang up (see `device::handle_device_connection`).
-type DeviceConnection = Arc<RwLock<OwnedWriteHalf>>;
+type DeviceConnection = Arc<RwLock<WriteHalf<Leg>>>;
 /// A std lock, not tokio's, because `client::Pending` removes its entry from
 /// `Drop`, which can't await. Nothing is awaited while it's held.
 type PendingConnections =
-	Arc<std::sync::RwLock<HashMap<SessionId, oneshot::Sender<TcpStream>>>>;
+	Arc<std::sync::RwLock<HashMap<SessionId, oneshot::Sender<Leg>>>>;
 type Result<T> = std::result::Result<T, error::Error>;
 
 lazy_static! {
@@ -48,6 +49,7 @@ mod handshake;
 mod server;
 #[cfg(test)]
 mod tests;
+mod tls;
 
 /// Without it neither leg can be authenticated, so both server and device
 /// mode refuse to start (see `main`).
@@ -125,19 +127,26 @@ async fn main() {
 	match mode {
 		Mode::Server => {
 			// Refuse to relay without a secret; an open ':7000' lets anyone
-			// claim a device's subdomain or steal a pending session.
+			// claim a device's subdomain or steal a pending session. TLS keyed
+			// by the doc is the outer layer now, but the secret still says
+			// which id an enrolled peer may claim.
 			if let Err(err) = secret() {
 				fatal(err);
 			}
+			let tls = Arc::new(Tls::from_env().unwrap_or_else(|err| fatal(err)));
 
 			// Spawn the device/client connection handlers
 			let device_addr = "0.0.0.0:7000"; // Port for devices to connect
 			let client_addr = "0.0.0.0:7001"; // Port for clients to connect (Nginx will forward to this port)
 
+			info!("Devices on {device_addr} {}", tls.describe());
+
 			let shutdown_devices = shutdown_rx.clone();
 			let shutdown_clients = shutdown_rx.clone();
 			tokio::spawn(async move {
-				if let Err(e) = accept_device_connections(device_addr, shutdown_devices).await {
+				if let Err(e) =
+					accept_device_connections(device_addr, tls, shutdown_devices).await
+				{
 					error!("Error in device connection handler: {e}");
 				}
 			});
@@ -159,11 +168,13 @@ async fn main() {
 				Ok(v) => v,
 				Err(err) => fatal(err),
 			};
+			let tls = Arc::new(Tls::from_env().unwrap_or_else(|err| fatal(err)));
 			let server_addr = format!("{host}:7000");
 			info!("Device id: {device_id}");
 			tokio::spawn(async move {
 				while let Err(err) =
-					run_device_client(&server_addr, device_id, shutdown_rx.clone()).await
+					run_device_client(&server_addr, device_id, tls.clone(), shutdown_rx.clone())
+						.await
 				{
 					error!("{err}");
 					println!("Error connecting; waiting 10s to retry...");

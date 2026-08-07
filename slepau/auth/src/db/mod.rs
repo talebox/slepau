@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, HashMap};
 
 use common::utils::{get_secs, hostname_normalize, DbError, LockedAtomic, LockedWeak};
+use serde_json::Value;
 
 use self::{
 	invite::{Invite, InviteId},
+	node::Join,
 	site::{Admin, Site, SiteId},
 };
 use crate::user::User;
 pub mod data;
 pub mod invite;
+pub mod node;
 pub mod site;
 pub mod stats;
 
@@ -25,8 +28,17 @@ pub struct DBAuth {
 	pub hosts: HashMap<String, LockedWeak<Site>>,
 	/// UserName -> Admin
 	pub admins: HashMap<String, LockedAtomic<Admin>>,
-	/// Invite Id -> outstanding single-use enrollment link
+	/// Invite Id -> outstanding single-use enrollment link. Members *and*
+	/// nodes: one record, one secret mechanism, one burn (see
+	/// [`invite::InviteKind`]).
 	pub invites: HashMap<InviteId, Invite>,
+	/// Invite Id -> a node that redeemed its secret and is waiting for a
+	/// human holding root to sign it into the placement doc.
+	///
+	/// Ordered, unlike the invites: this is a list a person approves from,
+	/// and a list that reshuffles between two page loads is a list somebody
+	/// eventually clicks the wrong row in.
+	pub joins: BTreeMap<InviteId, Join>,
 }
 
 impl DBAuth {
@@ -197,6 +209,36 @@ impl DBAuth {
 			}
 		}
 		out
+	}
+
+	/// **Which node's prefix do this member's fresh ids carry?**
+	///
+	/// The DB-side twin of [`crate::UserClaims::home_node`], which is the
+	/// same answer read off a token. Site claim first, the member's own on
+	/// top — the exact layering [`crate::ends`]'s `mint` does, so what this
+	/// says and what a token carries can never disagree.
+	///
+	/// `None` is the honest answer for a federation of one, and every caller
+	/// has to treat it as "local": home names where IDs are *validated at
+	/// replay*, not where they are made, so a member with no home mints
+	/// exactly as they did in chapter 2.
+	pub fn user_home(&self, user: &str, site: Option<SiteId>) -> Option<String> {
+		let mut home = None;
+		let mut layer = |claims: &BTreeMap<String, Value>| {
+			if let Some(v) = claims.get(crate::CLAIM_HOME).and_then(crate::home_parse) {
+				home = Some(v);
+			}
+		};
+		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
+			let site = site.read().unwrap();
+			layer(&site.claims);
+			if let Some(user) = site.users.get(user) {
+				layer(&user.claims);
+			}
+		} else if let Some(admin) = self.admins.get(user) {
+			layer(&admin.read().unwrap().user.claims);
+		}
+		home
 	}
 
 	/// Try finding user photo in users from provided site

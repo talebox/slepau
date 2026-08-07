@@ -314,6 +314,15 @@
 								>groups: ["expert", "founder"]</code
 							>.
 						</p>
+						<p>
+							<code>home</code> is the one claim with a shape: a
+							node name, one proquint like <code>"lusab"</code>. It
+							names the box this member's new ids belong to — not
+							where they're made. Their phone still writes offline
+							and invents its own ids; home is who checks them when
+							they finally arrive. Leave it empty and everything
+							stays local, which is right until there are two boxes.
+						</p>
 						{#each Object.entries(user.claims) as [k, v], i}
 							<div
 								style="display:flex;gap:1em;align-items:center"

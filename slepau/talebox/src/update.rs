@@ -13,8 +13,8 @@
 //!
 //! - [`Paths`] — where this binary is, and the `<binary>.next` /
 //!   `<binary>.prev` names `pool::release::Updater` writes beside it.
-//! - the poll loop ([`spawn`]) — ticks on an interval, stops on the same
-//!   shutdown every service listens to.
+//! - the poll loop ([`spawn_gated`]) — ticks on an interval, stops on the
+//!   same shutdown every service listens to.
 //! - [`request_restart`] — asks the node to come down *properly*. Not a
 //!   detail: a re-exec that skips the shutdown skips every service's
 //!   final seal and its DB write, which turns an update into data loss.
@@ -30,6 +30,13 @@
 //! [`poll_once`] is check → stage → promote against `pool::release`, and
 //! nothing else. It returns [`Outcome::Promoted`], which makes [`spawn`]
 //! call [`request_restart`], and the node comes up on the new binary.
+//!
+//! One seam runs through it: [`spawn_gated`]'s predicate, asked between
+//! the stage and the promote. That is where chapter 3's release wave hangs
+//! (`fed::wave_gate`), and the position is the whole point — a node whose
+//! turn hasn't come still downloads and verifies its binary, so when the
+//! wave opens it is a rename away from the new build rather than a
+//! download away.
 //!
 //! The crash-loop half of the same contract is *not* here, because it
 //! must run before anything else does: `main.rs` marks the boot and rolls
@@ -55,12 +62,22 @@ use std::{
 };
 
 use log::{error, info, warn};
+use pool::release::Release;
 use tokio::{sync::watch, task::JoinHandle};
 
 /// The default channel poll interval. A release is a rare event and a
 /// pool read is not free; an hour is often enough that a family node is
 /// never more than a day behind, and rare enough to be invisible.
 pub const CHECK_SECS: u64 = 3600;
+
+/// How soon a loop that has already staged asks its gate again.
+///
+/// Not [`CHECK_SECS`]: the download is done and the only thing left is one
+/// question, so an owner that waited another hour after its last reader
+/// came back healthy would make the release wave feel broken on a fleet of
+/// three. Re-asking is a channel head read against a local pool, it is
+/// cheap, and it only happens while something is actually being held back.
+const HELD_SECS: u64 = 60;
 
 /// Set by [`request_restart`], read by `serve::run` after everything has
 /// been saved and sealed. Process-global because the process is what
@@ -131,8 +148,18 @@ pub enum Outcome {
 /// release for another arch: all of those are [`Outcome::Unchanged`],
 /// logged and no more. Refusing to update is safe; refusing to *run*
 /// because an update check failed is not.
-async fn poll_once(paths: &Paths, channel: &str) -> Outcome {
-	use pool::release::{root_public, Channel, Updater, Want};
+///
+/// `may_install` is asked once, between the stage and the promote — see
+/// [`poll_channel`], which is this function with the pool already opened.
+async fn poll_once(
+	paths: &Paths,
+	channel: &str,
+	// `Sync`, so a reference to it can cross the `tokio::spawn` in
+	// [`spawn_gated`] — the same bound that signature already asks for
+	may_install: &(dyn Fn(&Release) -> bool + Sync),
+	staged: &mut Option<String>,
+) -> Outcome {
+	use pool::release::{root_public, Channel, Updater};
 	let Some(node_pool) = common::init::pool() else {
 		return Outcome::Unchanged;
 	};
@@ -150,21 +177,72 @@ async fn poll_once(paths: &Paths, channel: &str) -> Outcome {
 			return Outcome::Unchanged;
 		},
 	};
-	let updater = Updater::at(&paths.dir, &paths.binary);
+	poll_channel(
+		&chan,
+		&Updater::at(&paths.dir, &paths.binary),
+		may_install,
+		staged,
+	)
+}
+
+/// [`poll_once`] against a channel somebody else opened — the decision
+/// itself, so it can be tested against a pool in a temp folder instead of
+/// the process-wide one `common::init::pool()` hands out.
+///
+/// `staged` is what this loop last wrote to `<binary>.next`, and it is here
+/// because `Channel::stage` is *not* idempotent: it clears the staged
+/// binary and downloads again. A node held by a gate for six hours would
+/// otherwise pull the same artifact six times, which is a bug wearing a
+/// correct answer's clothes. Held across ticks and not across restarts: a
+/// process that comes up to a `.next` it didn't write has no way to know
+/// what is in it, and staging once is cheaper than trusting a filename.
+fn poll_channel(
+	chan: &pool::release::Channel<'_>,
+	updater: &pool::release::Updater,
+	may_install: &(dyn Fn(&Release) -> bool + Sync),
+	staged: &mut Option<String>,
+) -> Outcome {
+	use pool::release::Want;
 	let check = chan.check(crate::VERSION, Some(&updater.boots()));
+	// Nothing to install is nothing worth keeping staged: the next release
+	// stages from scratch rather than promoting a build this channel has
+	// stopped pointing at.
 	if !check.actionable() {
 		info!("[talebox] {check}");
+		*staged = None;
 		return Outcome::Unchanged;
 	}
-	let staged = match chan.stage(&updater, &Want::default()) {
-		Ok(v) => v,
-		Err(err) => {
-			warn!("[talebox] Not staging: {err}");
-			return Outcome::Unchanged;
-		},
+	// `head` is the document the verdict was read from, and an actionable
+	// verdict is never reached without one
+	let Some(release) = check.head.clone() else {
+		*staged = None;
+		return Outcome::Unchanged;
 	};
-	info!("[talebox] {staged}");
-	match updater.promote(&staged.version) {
+
+	let held = staged.as_deref() == Some(release.version.as_str());
+	let version = if held && updater.next().is_file() {
+		release.version.clone()
+	} else {
+		match chan.stage(updater, &Want::default()) {
+			Ok(v) => {
+				info!("[talebox] {v}");
+				v.version
+			},
+			Err(err) => {
+				warn!("[talebox] Not staging: {err}");
+				*staged = None;
+				return Outcome::Unchanged;
+			},
+		}
+	};
+	*staged = Some(version.clone());
+
+	// The gate, at the last possible moment: the bytes are already down and
+	// verified, so a no costs nothing and a yes costs one rename.
+	if !may_install(&release) {
+		return Outcome::Staged(version);
+	}
+	match updater.promote(&version) {
 		Ok(promotion) => {
 			// `_now`: the next thing this process does is re-exec, and an
 			// exec doesn't flush the log writer's task or its transaction
@@ -173,7 +251,7 @@ async fn poll_once(paths: &Paths, channel: &str) -> Outcome {
 		},
 		Err(err) => {
 			error!("[talebox] Staged but not promoted: {err}");
-			Outcome::Staged(staged.version)
+			Outcome::Staged(version)
 		},
 	}
 }
@@ -240,11 +318,36 @@ pub fn reexec(paths: &Paths) -> std::io::Error {
 
 /// The poll loop, or `None` when this node doesn't follow a channel.
 ///
-/// One `tokio::spawn` alongside the services, sharing their shutdown, so
-/// a node that is going down doesn't start an update on the way out.
+/// [`spawn_gated`] with nothing to wait for. A single-node box, and a
+/// federated one whose release carries no gate, take a new build the moment
+/// they see it — which is chapter 2's behaviour, unchanged.
 pub fn spawn(
 	shutdown_tx: watch::Sender<()>,
+	shutdown_rx: watch::Receiver<()>,
+) -> Option<JoinHandle<()>> {
+	spawn_gated(shutdown_tx, shutdown_rx, |_| true)
+}
+
+/// The poll loop with something standing between the stage and the promote.
+///
+/// One `tokio::spawn` alongside the services, sharing their shutdown, so
+/// a node that is going down doesn't start an update on the way out.
+///
+/// `may_install` is asked *after* the binary has been pulled, verified and
+/// written to `<binary>.next`, and it is asked again on every tick until it
+/// says yes. That ordering is the contract: the answer decides when a build
+/// goes in, never whether it gets fetched, so a node held back by
+/// chapter 3's release wave spends the wait ready rather than idle. Its
+/// [`Outcome`] while held is [`Outcome::Staged`], which is what that
+/// variant has always meant.
+///
+/// The predicate is a plain `Fn`, so anything it wants to remember across
+/// ticks it must own — the loop keeps no state on its behalf beyond the
+/// version it has staged.
+pub fn spawn_gated(
+	shutdown_tx: watch::Sender<()>,
 	mut shutdown_rx: watch::Receiver<()>,
+	may_install: impl Fn(&Release) -> bool + Send + Sync + 'static,
 ) -> Option<JoinHandle<()>> {
 	let channel = channel_from_env()?;
 	let paths = match Paths::resolve() {
@@ -267,19 +370,32 @@ pub fn spawn(
 		paths.current
 	);
 	Some(tokio::spawn(async move {
-		let mut tick = tokio::time::interval(Duration::from_secs(secs));
-		// The first tick is immediate; a restart shouldn't re-check before
-		// the node has finished coming up
-		tick.tick().await;
+		let mut staged: Option<String> = None;
+		let mut announced: Option<String> = None;
 		loop {
+			// Sleep first: a restart shouldn't re-check before the node has
+			// finished coming up. A loop holding a staged build asks again
+			// on `HELD_SECS`, because all that is left to do is ask.
+			let wait = match staged.is_some() {
+				true => HELD_SECS.min(secs),
+				false => secs,
+			};
 			tokio::select! {
 				_ = shutdown_rx.changed() => return,
-				_ = tick.tick() => {},
+				_ = tokio::time::sleep(Duration::from_secs(wait)) => {},
 			}
-			match poll_once(&paths, &channel).await {
-				Outcome::Unchanged => {},
+			match poll_once(&paths, &channel, &may_install, &mut staged).await {
+				Outcome::Unchanged => announced = None,
 				Outcome::Staged(version) => {
-					info!("[talebox] {version} is staged at {:?}.", paths.next())
+					// Once per build, not once a tick: a held node saying the
+					// same thing every minute is how a log stops being read.
+					if announced.as_deref() != Some(version.as_str()) {
+						info!(
+							"[talebox] {version} is staged at {:?}, not in place yet.",
+							paths.next()
+						);
+						announced = Some(version);
+					}
 				},
 				Outcome::Promoted(version) => {
 					request_restart(&shutdown_tx, &format!("{version} is in place"));
@@ -303,7 +419,152 @@ pub fn reexec_failed(err: &std::io::Error, paths: &Paths) {
 
 #[cfg(test)]
 mod tests {
+	use std::{fs, path::Path, sync::atomic::AtomicU32};
+
+	use pool::{
+		release::{
+			host_target, Channel, Kind, NewArtifact, PublishOptions, RootKey, Updater,
+		},
+		Pool,
+	};
+
 	use super::*;
+
+	/// The publisher, for the length of one test. Not `K_RELEASE`: these
+	/// tests open every key and every pool inside their own folder, because
+	/// the alternative is a test that passes or fails depending on what the
+	/// box it runs on happens to have in `keys/`.
+	const ROOT: [u8; 32] = [7u8; 32];
+	/// Newer than anything this repo will ship, so `check` is actionable
+	/// without the test having to know what `VERSION` is today.
+	const NEXT: &str = "99.0.0";
+
+	struct TmpDir(PathBuf);
+
+	impl TmpDir {
+		fn new(what: &str) -> Self {
+			static N: AtomicU32 = AtomicU32::new(0);
+			let dir =
+				PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp")).join(format!(
+					"test_talebox_update_{}_{what}_{}",
+					std::process::id(),
+					N.fetch_add(1, Ordering::SeqCst)
+				));
+			fs::remove_dir_all(&dir).ok();
+			fs::create_dir_all(&dir).unwrap();
+			Self(dir)
+		}
+	}
+
+	impl Drop for TmpDir {
+		fn drop(&mut self) {
+			if std::thread::panicking() {
+				eprintln!(
+					"test failed, keeping {} for the post-mortem",
+					self.0.display()
+				);
+				return;
+			}
+			fs::remove_dir_all(&self.0).ok();
+		}
+	}
+
+	/// A pool of this box's own with one release published to it.
+	///
+	/// The channel borrows the pool, so the pool comes back and the caller
+	/// opens the channel — which is also what [`poll_channel`] exists for:
+	/// the join is testable precisely because the pool is an argument here
+	/// and a process-wide `common::init::pool()` only in [`poll_once`].
+	fn published(dir: &Path, bytes: &[u8]) -> Pool {
+		let pool =
+			Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))
+				.expect("a pool");
+		let built = dir.join("built-talebox");
+		fs::write(&built, bytes).unwrap();
+		let key = RootKey::from_bytes(ROOT);
+		Channel::open(&pool, key.public(), "test")
+			.unwrap()
+			.publish(&key, &PublishOptions {
+				version: NEXT.into(),
+				artifacts: vec![NewArtifact {
+					kind: Kind::Node,
+					target: host_target(),
+					path: built,
+					name: None,
+				}],
+				..Default::default()
+			})
+			.expect("to publish");
+		pool
+	}
+
+	/// **The wave's whole point.** A node whose turn hasn't come still
+	/// downloads and verifies the binary; what it doesn't do is put it in
+	/// front of the running one.
+	#[test]
+	fn a_gated_poll_stages_but_puts_nothing_in_place() {
+		let tmp = TmpDir::new("gated");
+		let pool = published(&tmp.0, b"the new build");
+		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
+		let updater = Updater::at(&tmp.0, "talebox");
+		let mut staged = None;
+
+		let outcome = poll_channel(&chan, &updater, &|_| false, &mut staged);
+
+		assert_eq!(outcome, Outcome::Staged(NEXT.into()));
+		assert_eq!(fs::read(updater.next()).unwrap(), b"the new build");
+		assert!(
+			!updater.current().is_file(),
+			"the gate said no, so nothing may have been promoted"
+		);
+		assert_eq!(staged.as_deref(), Some(NEXT));
+	}
+
+	/// `Channel::stage` clears and re-downloads, so a held owner would pull
+	/// the same artifact once a tick for as long as the wave holds it. The
+	/// marker written over `.next` is how the test can tell a download from
+	/// a decision.
+	#[test]
+	fn a_held_loop_does_not_download_what_it_already_staged() {
+		let tmp = TmpDir::new("held");
+		let pool = published(&tmp.0, b"the new build");
+		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
+		let updater = Updater::at(&tmp.0, "talebox");
+		let mut staged = None;
+		poll_channel(&chan, &updater, &|_| false, &mut staged);
+		fs::write(updater.next(), b"not fetched again").unwrap();
+
+		let outcome = poll_channel(&chan, &updater, &|_| false, &mut staged);
+
+		assert_eq!(outcome, Outcome::Staged(NEXT.into()));
+		assert_eq!(
+			fs::read(updater.next()).unwrap(),
+			b"not fetched again",
+			"the second tick staged again instead of just asking"
+		);
+	}
+
+	/// …and when the turn comes, the wait cost one rename and no download.
+	#[test]
+	fn an_open_gate_promotes_what_was_already_staged() {
+		let tmp = TmpDir::new("open");
+		let pool = published(&tmp.0, b"the new build");
+		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
+		let updater = Updater::at(&tmp.0, "talebox");
+		let mut staged = None;
+		poll_channel(&chan, &updater, &|_| false, &mut staged);
+
+		// The predicate is handed the release it is deciding about, which is
+		// what lets `fed::wave_gate` answer per version rather than per boot.
+		let outcome = poll_channel(&chan, &updater, &|r| r.version == NEXT, &mut staged);
+
+		assert_eq!(outcome, Outcome::Promoted(NEXT.into()));
+		assert_eq!(fs::read(updater.current()).unwrap(), b"the new build");
+		assert!(
+			!updater.next().is_file(),
+			"the staged binary moved, not copied"
+		);
+	}
 
 	#[test]
 	fn the_updater_gets_the_names_it_writes_beside() {

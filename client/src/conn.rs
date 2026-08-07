@@ -35,7 +35,7 @@ use tokio_tungstenite::{
 
 use crate::{
 	journal::{Acked as JournalAcked, Entry, Journal, Outcome},
-	proto::{self, MessageType, Sealed, SocketMessage, SEALED},
+	proto::{self, remint_resource, MessageType, Sealed, SocketMessage, SEALED},
 	upload::{self, Spool, Upload},
 };
 
@@ -551,6 +551,18 @@ struct OutcomeReply {
 	/// pools. Absent means there is nothing to wait for.
 	#[serde(default)]
 	seq: Option<u64>,
+	/// The node that answered is a **shared stage** (`common::stage`): it
+	/// took this write for an owner it cannot reach and is holding it in a
+	/// journal of its own until they meet again.
+	///
+	/// It always travels with an absent `seq`, and that is the whole of the
+	/// promise: nothing here is durable-acked, so nothing here is claiming
+	/// to be. The entry still leaves this journal — responsibility moved
+	/// from one durable journal to another, it did not evaporate — and the
+	/// badge a human sees comes off the *view*, which the stage flags on
+	/// every read.
+	#[serde(default)]
+	staged: bool,
 }
 
 async fn session<S>(
@@ -973,11 +985,19 @@ fn on_message(
 				id,
 				conflict_id,
 				seq,
+				staged,
 			}) = serde_json::from_str::<OutcomeReply>(&value)
 			else {
 				warn!("Couldn't read the outcome of op {op}: '{value}'");
 				return None;
 			};
+			if staged {
+				info!(
+					"Op {op} on {resource} was taken by a shared stage, not by the \
+					 owner: it is held there and replays when they meet. Provisional \
+					 until then."
+				);
+			}
 			// Every outcome leaves the queue — a conflict copy *is* the
 			// write landing, as a copy. With a sequence it waits in the
 			// awaiting-durable tail for the seal that covers it; the grey
@@ -1055,15 +1075,6 @@ fn remint(
 		})
 		.ok();
 	publish_pending(journal, ev_tx);
-}
-
-/// `chunks/<id>/value` → `chunks/<fresh id>/value`. Every id in the
-/// stack is a proquint, so minting one is minting the other.
-fn remint_resource(resource: &str) -> Option<String> {
-	let mut parts: Vec<&str> = resource.split('/').collect();
-	let fresh = proto::mint_op();
-	*parts.get_mut(1)? = &fresh;
-	Some(parts.join("/"))
 }
 
 #[derive(Deserialize)]

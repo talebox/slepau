@@ -1,0 +1,604 @@
+# Talebox implementation — one journal, one pen
+
+`talebox_plan.md` says what the system promises; `talebox_consolidation.md`
+says how the code stops regrowing. This document says what the code
+converges *to*: four abstractions and one transport rule that replace the
+plan's role taxonomy (client outbox, shared stage, demoted ex-owner,
+owner intake) with two types the tree already has —
+`client::journal::Journal` and `pool::head::Pen` — plus the smallest set
+of deltas (D1–D7) that makes them general. The end state is one mesh with
+one pen per dataset. Every promise survives; what gets spent — and it is
+not nothing — is itemized out loud in "What this spends".
+
+The test for everything below: it must *delete* mechanisms without
+weakening a promise. An abstraction that adds a layer to unify two things
+that were each one line does not get in.
+
+## The map — two layers, three tiers
+
+```mermaid
+flowchart TD
+    subgraph phones["Phone tier — token + identity key, never the family key"]
+        PJ["Journal<br/>(own signed entries, D1)"]
+        PC["Plaintext cache<br/>(own readable views)"]
+        PK["Carried class<br/>(sealed containers + others' entries<br/>verify-without-read)"]
+        PB["Budgeted store — one eviction ladder<br/>own unacked > carried > tail > pins > cache"]
+        PJ --> PB
+        PC --> PB
+        PK --> PB
+    end
+
+    subgraph nodes["Node tier — full stack, one role-less binary"]
+        SJ["Stage journals<br/>(one per user)"]
+        POOL["Pool replica<br/>(sealed, compressed,<br/>content-addressed containers)"]
+        REG["Registers<br/>(doc epoch, heads, releases,<br/>applied-set, revocation watermark)"]
+        KEEP["Keeper loop<br/>(scrub, heal, GC, retention,<br/>repack — one Budget)"]
+        POOL --- KEEP
+        REG --- KEEP
+    end
+
+    subgraph owner["Owner of a dataset — a node holding its pen"]
+        PEN["The pen (one per dataset)"]
+        APPLY["apply — base compare,<br/>same arithmetic everywhere"]
+        SEAL["compress then seal to pool<br/>sign head, bump high-water"]
+        PEN --> APPLY --> SEAL
+    end
+
+    DOC["Placement doc — root-signed register<br/>who owns what, who may sign, epochs fence"]
+
+    phones -- "entry union (D2)<br/>any authenticated edge" --> nodes
+    nodes -- "entry union / wire" --> owner
+    phones -- "pocket carry:<br/>entries, heads, envelopes (D5-D7)" --> owner
+    owner -- "signed heads + applied-set<br/>ride back any path" --> nodes
+    nodes -- "views under read rights<br/>grey checks fill" --> phones
+    DOC -. "names every edge's endpoint<br/>authority never travels" .-> owner
+    DOC -.-> nodes
+```
+
+Phones and nodes both run journals — one abstraction, two tiers of the
+same shape. Only a doc-listed node holds a pen; the doc is the register
+that says who signs the other registers. Facts flow up any edge;
+authority never moves. The rest of this document fills in the four
+abstractions and the one transport rule this map elides.
+
+## How these were found (so the next one is found sooner)
+
+The plan's second revision collapsed three replication mechanisms into two
+planes, then stopped one level above the journals. The detector that finds
+the remaining collapses, run over the plan and the tree:
+
+1. **Role-named concepts.** "Stage", "demoted ex-owner", "client outbox"
+   are situations, not data. Name the data and the roles merge.
+2. **An assumption forbidding the general case.** "Clients are token-only"
+   means entries can't be authenticated apart from the socket that carried
+   them, means journals must be pipes to the owner, means every situation
+   needs its own pipe. One custody line quietly forced a taxonomy.
+3. **The same mechanism described twice.** "Heads get the epoch treatment"
+   is one primitive wearing two names. So is a seal budget and a heal
+   budget (the code caught that one: `pool::Budget` serves both).
+
+## Ground truth — what the tree already says
+
+The implementation is further along this road than the plan reads. The
+roles have already half-collapsed, in these words:
+
+| Plan role | What it is in the tree today |
+|---|---|
+| client outbox | `client::journal::Journal` — "every write lands here first, always. Online is just a journal that drains instantly" (`journal.rs` line 1) |
+| shared stage | `common::stage::StageJournal` — "which **is** `client::journal::Journal` … one format, one set of bugs" (its own module docs) |
+| demoted ex-owner | `client::demote::{plan, execute}` over the same `Journal` |
+| owner intake | `chunk::write_journaled` (op-id dedupe, base-version rules 4/5) |
+| the pen | `pool::head::Pen` — `Heads::accept` structurally refuses a stage-signed head |
+| anti-rollback | `pool::head::HighWater` per dataset + `Fed`'s epoch file |
+| pacing/retention | `pool::Budget` (seal, heal, onboarding), `Retention::select`, the heal hysteresis ledger, `AWAITING_MAX`, the cache's "losing it costs a round trip, not data" |
+
+And the tree names its own gaps, honestly, in three places:
+
+- `common/src/stage.rs`: "*delivering* the re-queued writes to the owner
+  is a connection a stage does not yet have, so today the drain is a
+  truthful forecast and an unmoved queue."
+- `client/src/demote.rs`: canon is `talebox::fed::Unread`, "a `Canon` that
+  answers 'I don't know' to every question", so every plan is a conflict
+  copy; and "a node's own accepted writes are not journaled anywhere a
+  demotion can read them."
+- `client/src/journal.rs`: acks travel only down the connection that
+  queued the write (`Outcome` + seq as a socket reply), so nothing but the
+  author's own live socket can ever clear an entry.
+
+Read together, the three gaps are one gap: **there is no way to move
+entries between journals except the socket a client happens to hold.**
+That is where the first abstraction lands — not as new work on top of
+finishing the plan, but as the same work done once instead of three times.
+
+## Abstraction 1 — Journal + Pen
+
+**Everything that stores writes is a Journal. Per dataset, exactly one
+journal also holds the Pen and turns entries into canon.** Stage, outbox,
+ex-owner, owner intake stop being roles; they are one struct in four
+situations, two of which (`StageJournal`, demote) already say so.
+
+What makes it safe is what a journal entry already is:
+`Entry { op, resource, value, base, queued_at }` — an immutable,
+op-id'd fact. The plan's load-bearing asymmetry says transparent placement
+is safe only for immutable data; entries qualify. So journals may exchange
+entries by **set union with any authenticated peer** — store-and-forward,
+any edge, any direction, no clocks, no vector anything — because union of
+immutable facts is trivially convergent, and *applying* them stays behind
+the one Pen, where conflict detection remains a single base-version
+comparison (rules 4/5, unchanged).
+
+The scenario this buys, concretely: John and Anna both write at the
+campsite Pi. John walks out and reaches home. Today his journal drains his
+writes; Anna's sit at the Pi until *it* comes home. With union, John's
+journal picked up Anna's entries at the campsite (they were already
+visible to him — see the custody rule below), his drain delivers both,
+chunk's existing op-id dedupe makes the Pi's later replay a no-op, and
+Anna's grey check fills while she's still off-grid. Before durable-ack,
+the whole campsite is silently the backup, not just each author's phone —
+promise 2 gets *stronger*.
+
+The deltas, smallest first:
+
+- **D1 — entries get author signatures.** Today authorship is implicit in
+  the authenticated socket; the moment John relays Anna's entry, the owner
+  cannot take his word for it. So the client core mints a device Ed25519
+  key at login (`client::secret` already owns the "where secrets live"
+  question), auth records the pubkey against the user, and entries are
+  signed with the same length-prefixed, domain-separated payload shape
+  every other signature in the tree uses (`talebox-entry-v1`). This is an
+  *identity* key, never a read key — custody tiers do not move (see "What
+  this spends").
+- **D2 — one entry-union verb, on any authenticated connection.** "Here
+  are the (dataset, op) pairs I hold; send me what I lack." At family
+  scale this is an id-list exchange, not Willow's range fingerprints. It
+  runs over the client socket (phone ↔ Pi, phone ↔ owner) and, when both
+  ends are nodes, over the wire's connection with the wire's handshake.
+  **This verb *is* the stage's missing delivery connection** — the gap
+  `stage.rs` names — and building it as the general verb instead of a
+  stage-shaped pipe is the whole point of this document.
+- **D3 — the applied-set rides the head.** chunk's dedupe ring already
+  lives inside the DB struct and ships with every snapshot; expose it (as
+  a high-water per author-device plus a recent-ops window) so any journal
+  that sees a new head learns which of its entries landed and clears them.
+  This is what lets a *carrier* clear entries it relayed, and lets an
+  author's entry clear via a path other than her own socket. The
+  `Durable`/`Sealed` records and `AWAITING_MAX` tail in `journal.rs` don't
+  move; the head becomes one more way to hear the same news.
+- **D4 — runs relay whole.** Campsite ordering already exists as value-
+  hash chains: Anna's write at the Pi is based on the hash of John's
+  result, because the Pi applies staged writes to its local view before
+  journaling. Union must not tear a run: a journal offers a resource's
+  entries as the run it holds, oldest base to newest value, and
+  `demote::plan`'s coalescing collapses it to one write on the wire as it
+  always has. A partial carry (John left before Anna's last edit) is
+  still safe — at worst the owner answers `conflict` where the plan said
+  `applied`, which is the "planner predicts, owner decides" contract
+  verbatim, and the Pi's later drain is a `duplicate`. Never loss.
+
+What does **not** change: the Pen (`pool::head` refuses exactly as it
+does), fencing (`common::fenced`, `Verdict` is untouched — union moves
+*entries*, never authority), the wire's four messages (D2 is a verb on the
+existing connection, not a fifth protocol), and `common/src/socket.rs`.
+
+## Abstraction 2 — the budgeted store
+
+A device holds four hoards today: the journal (fsync'd, precious), the
+awaiting-durable tail (bounded at 256 by `AWAITING_MAX`), the cache
+("losing it costs a round trip"), and — on the Pi — pinned replicas. With
+union, a fifth appears: carried entries. These are one store with one
+eviction loop over a **class ladder**, where the class is a *type*, not a
+weight — "never evict" enforced by construction, because the day an
+eviction heuristic can outbid an unacked write is the day promise 2 dies:
+
+| Class | What | Rule |
+|---|---|---|
+| own unacked entries | your queue | **never evicted**; quota pressure here refuses new writes, visibly — backpressure the grey check can explain |
+| carried entries | others' writes in your pocket | best-effort: evict before anything of your own, and never count toward anyone's durability ("pins hold, never count", the client edition) |
+| awaiting-durable tail | acked, not yet sealed/K-durable | bounded, as today |
+| pinned closures | the packing list and its photos | policy-driven |
+| read cache | everything else | freely, LRU |
+| derivable | thumbnails | first |
+
+Anna's phone gets 1 GB: one constructor argument on the store, one loop,
+no per-hoard negotiation. And the symmetry worth saying out loud: the
+doc's `weight` field is the *same knob at node tier* — a node's keeper
+loop (scrub, heal, GC, retention) and a phone's eviction ladder are one
+loop shape over one budget vocabulary, which the tree has already
+standardized as `pool::Budget`.
+
+This is also where the plan's refused policy DSL gets its honest second
+half. The refusal stands **at the doc surface** — `copies:2`,
+`spread = "households"`, `keep = "90d,12m"` stay words a human reads on
+one page. But underneath, the evaluator pieces already exist scattered:
+`Budget` paces three different drains, `Retention::select` is pure, the
+heal ledger is hysteresis, `HealOpts.missing_for_secs` is a demand with a
+grace window. The move is to let **one keeper loop** evaluate all demands
+— placement (rendezvous + pins), retention, quota, hysteresis — instead of
+five loops each owning one. Refuse the language, unify the evaluator.
+
+## Abstraction 3 — the signed register
+
+Four things in the tree are `(name, monotonic counter, value, signature)`
+with the rules *higher wins, lower refused, persist the high-water*: the
+doc (epoch, root-signed), dataset heads (seq, node-signed), release
+channels, and — after D3 — the applied-set.
+
+This one is two-thirds built, and the built part already proves it pays:
+`Heads::accept` + `HighWater` is the register, and `pool/src/release.rs`
+says the rest — "a channel is a dataset, so heads, high-water, retention,
+GC and export all already work on it." Releases got anti-rollback, GC and
+export *for free* by riding the register instead of minting a mechanism.
+
+Remaining deltas, deliberately modest:
+
+- The applied-set (D3) publishes as a register value inside the head it
+  already rides — nothing new to verify or persist.
+- `Fed::accept`'s epoch file folds into the same accept shape (verify →
+  compare high-water → persist head then high-water, in that crash-safe
+  order) when someone is next in that file. Opportunistic, not urgent.
+- The doc keeps its one specialness and is not forced further: it is the
+  register that says who may sign the other registers. Two-tier
+  verification, root bootstraps, exactly as `SignedDoc`/`Fed` do today.
+
+The payoff is not code deleted this month; it is that anti-rollback — the
+subtlest correctness property in the system — has **one test surface**,
+and every future signed pointer (progra's refs are literally this) is a
+register name, not a design meeting.
+
+## Abstraction 4 — one `apply`
+
+`demote.rs` already states the invariant: "planner predicts, owner
+decides … they agree because they are the same arithmetic on the same two
+strings." Make that literally true: extract the base-version comparison
+that lives in chunk's `write_journaled` (rules 4/5) into the shared crate,
+and have `demote::plan`, the client's optimistic overlay
+(`client::cache`), and the owner call **the same function**. The owner
+persists the result and signs a head; everyone else renders it and throws
+it away. The owner is just the journal whose overlay drains instantly —
+`journal.rs` line 1, promoted from comment to architecture.
+
+The gain is not lines; it is that the preview and the verdict *cannot*
+diverge — the classic local-first bug (phone shows a result the server
+later contradicts) becomes unrepresentable. Conflict copies stop being a
+mechanism and become `apply`'s second return value.
+
+This is also what retires `Unread`: a `CanonView` built from the newest
+verified head (fetch head → manifest → the values the plan needs — the
+recovery path, reused) drops in as the `Canon` impl, and `demote.rs`'s
+"the day a node can read the new owner's versions over HTTP" arrives with
+no call-site moving. Plans stop forecasting a conflict copy for every
+resource and start forecasting the truth.
+
+## The transport rule — everything self-verifying rides every edge
+
+Abstraction 1 freed one data class to travel; running the same detector
+over *every* class finds the general law. Classify by "is it safe to hop
+through an untrusted pocket?":
+
+| Class | Safety property | Hops today | Should it |
+|---|---|---|---|
+| journal entries | immutable, signed (D1), idempotent | after D2: yes | ✓ |
+| heads, docs, release channels | signed + monotonic + high-water | wire edges only | yes — D5 |
+| append-only series (vreji, `fed/*`) | union-merge by construction | wire only | yes — D5 |
+| blob payloads | content-addressed, or plaintext under read rights | node HTTP only | budget-gated — D6 |
+| bearer secrets (tokens, invites) | none — until sealed to a device key | can't exist off a live TLS hop | yes — D7 |
+| the pen, `K_SECRET` | — | never | **never** |
+
+**Anything self-verifying may travel any edge; only authority stays
+home — and D1 leaves no secret without an address.** Every edge still
+terminates at a doc-listed node (see "What this spends"): a pocket syncs
+when it touches a node, never by discovering another pocket.
+
+- **D5 — registers and series gossip on any authenticated connection.**
+  The return trip of the campsite story: writes already ride pockets
+  outbound, but freshness never rides back. A returning phone carries
+  the new heads (the stale album un-stales), the applied-set (grey
+  checks fill, stage journals clear), and home's `fed/*` records (the
+  Pi's safety screen says "home was green as of 6pm" instead of
+  shrugging). Every property that makes this safe is already built —
+  `pool::head::HighWater` exists precisely so a stale or malicious
+  carrier can *delay* a dataset, never rewind it. It also fixes a wire
+  asymmetry nobody ordered: doc fencing and release waves stop assuming
+  a direct signer→target edge — a doc fences and a wave completes across
+  any *path* of connections. Epidemic propagation of registers is not a
+  protocol; it is permission to use `accept` off the wire.
+- **D6 — payloads ride under the carried class.** Entries gossip
+  eagerly; their payloads follow only as far as budget × demand allows.
+  **Carry is want-driven, never a firehose**: the carrier computes a
+  want list from what it knows of the destination — and it knows plenty,
+  because it was just there (last heads seen, pin list, the free-space a
+  `Beacon` already carries). Truth always rides (heads are KBs and are
+  never budgeted out); bytes ride by priority: pinned closures, then
+  recently-viewed, then derivable small variants before originals. The
+  40 GB album uploaded after the family left camp travels as: one head
+  (the campsite now *knows* it is 40 GB behind — the staleness badge
+  gets numbers), 200 MB of thumbnails so the family can browse, and
+  originals on demand up to budget. The failure mode is never "campsite
+  believes stale data is current"; it is "campsite knows exactly what it
+  is missing" — the grey-check promise, read direction.
+- **D7 — addressed envelopes.** A value sealed to a device's public key
+  (D1's registry), riding entry-union like any fact, cleared on
+  receipt-ack. Carriers hold ciphertext they cannot spend — bearer
+  secrets were the one class with no hop-safety property, and device
+  keys *give* them one. First customer: **asynchronous token refresh**.
+  A mint-request is a journal entry draining to auth's owner (a write to
+  the one global dataset — existing machinery); the fresh token rides
+  back as an envelope in whatever pocket comes home. Second customer:
+  pre-minted invites in the glovebox. Mint-requests carry freshness
+  windows (see "What this spends").
+
+### The cabin — the walkthrough that needs all three
+
+Walkthrough 5, sharpened from a weekend to five weeks. John drives to
+town every Saturday for groceries and an hour of signal.
+
+```mermaid
+sequenceDiagram
+    participant A as Anna's phone (cabin)
+    participant P as Pi (auth replica, K_PUBLIC)
+    participant J as John's phone (courier)
+    participant H as Home (auth's pen)
+
+    Note over A,P: Week at the cabin — partition holds
+    A->>P: entries + mint-request<br/>(signed by device key, freshness window)
+    P->>P: apply to local view, badge provisional
+    P->>J: union — entries, mint-requests,<br/>Pi's own mint-request
+
+    Note over J,H: Saturday, in town
+    J->>H: drain — everyone's entries + requests
+    H->>H: verify device sigs, check watermark,<br/>apply, seal, sign heads
+    H->>J: heads + applied-set + revocation watermark (D5)<br/>tokens sealed to recipients' keys (D7)<br/>album bytes up to budget (D6)
+
+    Note over J: carries ciphertext it cannot spend
+
+    Note over J,P: Saturday evening, back at the cabin
+    J->>P: union — heads, applied-set,<br/>watermark, envelopes, bytes
+    P->>P: unseal own envelope — fresh session<br/>journals clear, badges resolve
+    P->>A: her envelope + applied-set
+    A->>A: unseal token, grey checks fill
+
+    Note over A,H: Sessions renewed. Nobody did anything.
+```
+
+Without D5–D7, week 2 is a cliff, not a degradation: **tokens expire and
+the Pi refuses everyone — reads included.** The packing list, which
+survived the partition as a staged, badged, honest document, dies
+because a TTL elapsed. And the plan's escape hatch doesn't reach:
+`checkout tuvok/chunk` moves chunk's pen, but minting is *auth's* pen,
+and auth never travels. Meanwhile every byte needed exists — the Pi
+holds auth's replica, `K_PUBLIC` verifies locally, and John touches
+auth's owner every Saturday. Today that hour refreshes exactly one
+thing: his own token. The pocket exists; the architecture won't load it.
+
+With them, one town trip is a full bidirectional sync for the whole
+cabin: the family's entries ride out (D2), mint-requests ride out and
+sealed tokens ride back (D7), heads and the applied-set ride back (D5 —
+grey checks fill, the album un-stales, the Pi's journals clear), the
+safety screen on both ends tells the truth with a timestamp, and as
+many album bytes follow as John's budget allows (D6). Sessions renew
+because John bought groceries.
+
+### The proving consumer — dacru
+
+The FS mount is the client core promoted to the OS, and it adds almost
+nothing of its own — which is the evidence the abstractions are right.
+FUSE glue, xattr badges for the pending state, and two rules:
+
+- **Quota pressure is `ENOSPC`.** The class ladder's "never evict
+  unacked writes; refuse new ones visibly" maps onto an error every
+  program already handles. No silent queue into the void.
+- **Placeholder reads never fault-in implicitly.** A thumbnailer,
+  indexer or `grep -r` walking the mount gets metadata and derivable
+  small variants, never a 40 GB fault-in — full payloads move only on an
+  explicit open or a pin. This is D6's want-driven rule applied to a
+  syscall: *the want list comes from a human gesture, not a crawler.*
+
+Everything else — placeholders, fault-in on open, offline edits,
+conflict copies as files beside their originals — it inherits.
+
+## What this spends — said out loud
+
+The plan's rule for revisions: weaken nothing silently. Ledger:
+
+- **"Clients are token-only" gains a word: token-and-identity.** A device
+  holds a signing key that proves *who wrote this entry* — it reads
+  nothing, unseals nothing, and custody tiers (blind / member / root) do
+  not move. A stolen phone can spend its token's read rights and sign as
+  itself until revoked in auth — the same bounded, visible revocation
+  story tokens already have (promise 17's wording covers it). What the
+  family buys: relay, and a signed provenance trail on every write.
+- **Carried plaintext follows read rights — and enforcing that moves
+  authorization to the edge.** This is the biggest line on the bill.
+  Today read rights are checked in exactly one place: a service checking
+  a token on its own socket. A journal that *serves* union is making an
+  authorization decision — the Pi filtering what a phone may receive, a
+  phone deciding what to hand back at home. One sentence here, a
+  distributed enforcement problem in the code, and a bug in it is a
+  privacy leak inside the family, not a sync glitch. It gets tests
+  before the mesh gets a second edge, and every union answer is computed
+  by the same one function a service's socket already asks. What stays
+  true: Anna's private note never rides John's pocket; it waits for the
+  Pi.
+- **Mesh edges terminate at doc-listed nodes.** Assumption 3 refuses
+  discovery protocols, and this document does not spend that: a pocket
+  syncs when it touches a *node* (the Pi, home, any member box), whose
+  addr it has from the doc. Pure client↔client edges — two phones at a
+  café with no node between them — would need local discovery (mDNS or
+  worse) and therefore wait, indefinitely, as a named deferral. The
+  campsite and the Saturday-in-town stories all survive: a node anchors
+  every edge in them.
+- **Retraction weakens, bounded.** Today an unsent write lives on your
+  device and dies there if you delete it. In the mesh, a shared-readable
+  entry may already sit in three carried classes; deletion propagates as
+  a superseding fact, so "unsend" becomes eventual rather than local.
+  Same trust floor — they could already read it — but the copies exist,
+  until the applied-set clears them.
+- **The owner grows a small held-runs buffer** for out-of-order arrivals
+  (bounded, ages out to the normal conflict path). New state that can
+  fill or misbehave; the price of carriers.
+- **The applied-set touches the head format** — the most
+  correctness-critical bytes in the system (anti-rollback). D3 is small
+  but lands in the file where smallness matters most.
+- **Async mints need freshness windows (D7).** A password change
+  journaled at the cabin and arriving nine days later must expire, not
+  apply. Mint-requests carry a validity window the owner enforces;
+  token-refresh requests are the lenient case, credential changes the
+  strict one.
+- **The revocation watermark is D5's first passenger.** `auth`'s
+  per-user watermark (`revoke::accepts`, an `iat` vs `revoked_at`
+  compare) is already a monotonic per-user max — register-shaped — but
+  today it travels only as a file the slepau on one box share; across
+  the wire only `close_for_users` rides. So a revoked token reconnects
+  at any other box until TTL. The day D5 lands, the watermark gossips
+  like any series and a pocket carries the boot to the campsite; when
+  D1 lands, the table gains a device axis.
+- **One doctrinal line is spent.** The plan says "not a mesh … all
+  journals drain to one serializer — no peer-to-peer reconciliation,
+  ever." The *authority* half survives fully; the *transport* half is
+  now false, and the code grows peer-to-peer paths it was proudly
+  refusing. Union of immutable facts still needs no vector clocks and no
+  reconciliation of canon — but "no p2p anything" was a real simplicity
+  claim, and this trades it, out loud.
+- **Carrying costs other people's devices.** Storage and battery in the
+  carried class are spent on someone else's data — budget-bounded,
+  evicted first, and visible in the store's accounting, but families
+  notice battery.
+- **Promises: all 17 kept.** Promise 2 strengthens (more silent backups
+  before durable-ack). Assumptions 2 and 10 get one clause each ("clients
+  journal, carry, and sign — never own, never merge"). Assumption 3 is
+  *not* touched — see the edge rule above.
+
+Device signatures, for the record, are the cheapest item here — the
+expensive ones are edge authorization and the test surface it drags in.
+
+## Sequencing — each step pays alone
+
+Ordered so every step closes a named gap or red test on its own, and none
+blocks the itch:
+
+1. **Device keys + signed entries (D1).** auth grows the registry; the
+   client core signs what it already journals. Pays alone: provenance in
+   vreji, and the precondition for everything below.
+2. **Entry union (D2), stage → owner first.** This is the stage's missing
+   delivery connection — the drain stops being "a truthful forecast and an
+   unmoved queue." Pays alone: walkthrough 5 actually completes.
+3. **Applied-set on the head (D3).** Acks reach carriers and stages
+   without the author's socket. Pays alone: a stage's journal clears even
+   if the authors never reconnect through it.
+4. **`CanonView` from heads; retire `Unread`.** Pays alone: demotion and
+   drain plans stop over-forecasting conflict copies.
+5. **Peer union (phone ↔ Pi ↔ phone).** The campsite mesh. Only now does
+   John's pocket carry Anna's writes — everything before this was owed to
+   the existing plan anyway.
+6. **Register and series gossip (D5).** Heads, docs, release channels,
+   `fed/*` records accepted off any authenticated edge. Pays alone:
+   freshness rides pockets home*ward and camp*ward, and fencing stops
+   assuming a direct edge.
+7. **The budgeted store**: classes as types on the client core first
+   (quota for Anna's phone), then merge the node's keeper loops. Pays
+   alone at each tier.
+8. **Payload carry (D6).** Needs the carried class; want-driven from the
+   start. Pays alone: photos ride pockets, dacru's mount gets its two
+   rules.
+9. **Envelopes + async mints (D7).** Pays alone: the cabin's token cliff
+   closes; invites work from the glovebox.
+10. **Register folds** (epoch file, applied-set): opportunistic, when the
+    files are next open.
+
+## What this refuses
+
+Same doors, still shut, plus the new ones this discussion opened and
+closed:
+
+- **A policy DSL at the doc surface.** The doc stays a page a human
+  reads. The keeper unifies the *evaluator*, never the vocabulary.
+- **Pooling the journals.** Entries are immutable, but sealing needs keys
+  phones must not hold. Same shape as the pool, different plane, forever.
+- **Merging the wire and the client socket.** Union is a verb available
+  on both, not a merger of either; `socket.rs` stays untouched and the
+  guest-door browser inherits nothing.
+- **Newest-wins across authors** (Willow's resolution rule): that is a
+  machine merge and promise 6 refuses it. Newest-wins applies only within
+  one author's own unacked run — which is coalescing, already built.
+- **Conflicts living in journal-space.** Copies must be canon: exportable,
+  visible in-place, surviving journal GC. Promise 9 wants files.
+- **Range-fingerprint set reconciliation.** Id lists suffice for a
+  family. The day they don't, the verb's *implementation* changes and its
+  callers don't.
+- **Firehose carry.** A carrier moves what the destination *wants*
+  (heads first, then demand × budget), never "everything newer than X".
+  The want-driven rule is what keeps a pocket a pocket.
+- **Client↔client discovery.** Every mesh edge terminates at a
+  doc-listed node. Two phones with no node between them wait —
+  indefinitely — rather than spend assumption 3 on mDNS.
+
+## Relatives — what this resembles, and the one question they all answer wrong
+
+Each relative got one plane right: **DTN** (store-carry-forward as a
+first-class transport — but bundles are opaque and trusted, ours are
+self-verifying), **Secure Scuttlebutt** (signed facts gossiping on any
+edge — but no canon, ever: feeds are the truth, where our journals are
+outboxes that exist to be drained and emptied), **git** (immutable
+objects + tiny signed refs — but its answer to concurrency is merge),
+**Syncthing** (conflict copies, taken whole — but state syncs with no
+authority anywhere, so detection needs version vectors), **Willow**
+(entries + set reconciliation — but newest-wins is a machine merge by
+timestamp), **Ceph** (placement by math — but cluster daemons where we
+have a signed TOML file). The one question every relative answers wrong
+is "what happens when two writers disagree?": automatic merge, timestamp
+wins, no-canon-so-no-problem, or version-vector surprise. This design is
+the only one whose answer is *a human, cheaply*: at most one copy per
+resource per reunion, badged, in an inbox. The second thing none of them
+have: custody as key tiers — durability and readability are fused
+everywhere else.
+
+## The model, finally — one mesh, one pen per name
+
+After the deltas land, the role vocabulary compiles away. Every device
+runs the same program — journal + budgeted store + union + apply — and
+what used to be *kinds* become *degrees*, a config tuple:
+
+| Axis | Values | Decided by |
+|---|---|---|
+| identity | device key / node key | login vs. join ceremony |
+| keys held | none / family / root | invite tier (custody) |
+| uptime promise | mobile / always-on | physics |
+| budget | 1 GB … 16 TB | the human |
+| pens held | zero or more datasets | the doc |
+
+"Owner" is a device whose tuple includes a pen. "Blind holder" is a big
+budget with no keys. Will's laptop is a device key, no pens, 20 GB; the
+Pi is the same plus a node key and a pin. The node binary is the client
+core plus three optional planes (pool, wire, pens), gated by the tuple —
+`client` consumed by `common::stage` was the first brick of exactly
+this.
+
+Exactly three stratifications refuse to collapse, and each traces to a
+physical or custody fact, never to architecture:
+
+1. **Two membership registries with different churn.** Doc-enrolled
+   nodes vs. auth-enrolled devices. The doc is the CA — ≤10 ceremonies
+   ever; phones churn yearly. If every phone were a doc node, every
+   cracked screen would be an epoch bump. Churn lives in auth (which is
+   just a dataset); stability lives in the doc.
+2. **Counting toward K.** Only always-on, doc-listed, non-mobile holders
+   count — the campsite's three copies ride home in one car past one
+   bear. The mesh makes everyone a *holder*; it must never make everyone
+   *count*.
+3. **Key possession bounds pen eligibility.** A pen seals snapshots and
+   signs heads, which takes keys custody forbids on phones. A phone can
+   carry every fact in the federation and never be eligible for a pen.
+
+Nothing else on the old role list survives: who may write, hold, carry,
+serve, or sync with whom is uniform. Uniform verbs, stratified nouns —
+and the words "node" and "device" stay distinct in docs and UI because
+the family experiences them differently (a ceremony vs. a tap), even
+though the software converges.
+
+## One-sentence version
+
+One mesh, one pen per name: anyone may add immutable, self-verifying
+facts and any pocket may carry them, but per dataset exactly one
+human-chosen pen turns facts into canon in a sealed pool — durability is
+arithmetic, authority is a signature, freshness is whoever drove to town,
+and conflicts are for people.

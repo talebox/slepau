@@ -197,6 +197,71 @@ impl DBAuth {
 		Ok(())
 	}
 
+	/// Records the device `user` just enrolled and publishes the registry.
+	///
+	/// Takes `&self` for the same reason [`Self::record_session`] does: the
+	/// user lives behind its own lock, so a login doesn't need the DB's.
+	///
+	/// A key that isn't one is refused rather than stored — a registry row
+	/// nothing can ever verify against is a row that only confuses the
+	/// screen showing it.
+	pub fn enroll_device(
+		&self,
+		user: &str,
+		site: Option<SiteId>,
+		key: &str,
+	) -> Result<bool, DbError> {
+		if !crate::device::is_key(key) {
+			return Err(DbError::InvalidUsername("That isn't a device key."));
+		}
+		let now = get_secs();
+		let fresh = if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
+			let mut site = site.write().unwrap();
+			let user = site.users.get_mut(user).ok_or(DbError::NotFound)?;
+			user.device_new(key, now)
+		} else {
+			let admin = self.admins.get(user).ok_or(DbError::NotFound)?;
+			let mut admin = admin.write().unwrap();
+			admin.user.device_new(key, now)
+		};
+		crate::device::publish(self.devices());
+		Ok(fresh)
+	}
+
+	/// Every enrolled device in the DB, keyed by its public half.
+	///
+	/// The projection [`crate::device`] serves to every other slepau. A key
+	/// enrolled under two names is a contradiction the *table* can't hold,
+	/// so it resolves the way a signature would want: last writer wins and
+	/// the collision is logged. In practice it cannot happen — a device
+	/// mints its key once and only ever enrols as itself.
+	pub fn devices(&self) -> BTreeMap<String, String> {
+		let mut out: BTreeMap<String, String> = Default::default();
+		let mut add = |user: &User| {
+			for device in &user.devices {
+				if let Some(other) = out.insert(device.key.clone(), user.user.clone()) {
+					if other != user.user {
+						log::warn!(
+							"Device {} is enrolled to both '{other}' and '{}'; the latter \
+							 wins.",
+							device.id(),
+							user.user
+						);
+					}
+				}
+			}
+		};
+		for admin in self.admins.values() {
+			add(&admin.read().unwrap().user);
+		}
+		for site in self.sites.values() {
+			for user in site.read().unwrap().users.values() {
+				add(user);
+			}
+		}
+		out
+	}
+
 	/// Publishes the watermark and drops the sockets `user` is holding.
 	///
 	/// The two halves of one event, so no caller gets to do half of it. The
@@ -205,6 +270,9 @@ impl DBAuth {
 	/// the stream a device is holding open right now.
 	pub(crate) fn revoked(&self, user: &str) {
 		crate::revoke::publish(self.revocations());
+		// A revocation clears the member's devices too, so the registry every
+		// other slepau reads has to hear about it in the same breath.
+		crate::device::publish(self.devices());
 		common::node::close_sessions([user.to_owned()].into());
 	}
 

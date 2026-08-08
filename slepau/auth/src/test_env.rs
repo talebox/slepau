@@ -1,5 +1,6 @@
-//! One scratch dir per test process for the two things this crate reads off
-//! disk: the signing keypair and the revocation watermarks.
+//! One scratch dir per test process for the three things this crate reads
+//! off disk: the signing keypair, the revocation watermarks and the device
+//! registry.
 //!
 //! Tests never touch the repo's `keys/`, never need a running stack, and
 //! never revoke each other's users.
@@ -8,9 +9,10 @@ use std::sync::{Mutex, MutexGuard, Once};
 
 static ONCE: Once = Once::new();
 static REVOKED: Mutex<()> = Mutex::new(());
+static DEVICES: Mutex<()> = Mutex::new(());
 
-/// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH` at a freshly generated
-/// keypair in a temp dir.
+/// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH` at a freshly
+/// generated keypair in a temp dir.
 ///
 /// Must run before anything dereferences [`KP`](crate::validate::KP) or
 /// [`REVOKED_PATH`](crate::revoke::REVOKED_PATH); every test that mints or
@@ -46,6 +48,7 @@ pub fn init() {
 		std::env::set_var("K_PUBLIC", public);
 		std::env::set_var("K_SECRET", secret);
 		std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
+		std::env::set_var("DEVICES_PATH", dir.join("devices.json"));
 	});
 }
 
@@ -54,4 +57,12 @@ pub fn init() {
 pub fn revoked_guard() -> MutexGuard<'static, ()> {
 	init();
 	REVOKED.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// The same, for the device registry: it is one file per process too, and
+/// a test asserting who owns a key can't have another test republishing
+/// the table underneath it.
+pub fn devices_guard() -> MutexGuard<'static, ()> {
+	init();
+	DEVICES.lock().unwrap_or_else(|err| err.into_inner())
 }

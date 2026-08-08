@@ -119,6 +119,7 @@ fn node_command(dir: &Path, ports: &Ports) -> Command {
 		.env("K_NODE", p("node.k"))
 		.env("K_RELEASE_PUB", p("release.pub"))
 		.env("REVOKED_PATH", p("revoked.json"))
+		.env("DEVICES_PATH", p("devices.json"))
 		.env("DB_PATH_LOG", p("vreji_db"))
 		.env("POOL_FOLDER", p("pool"))
 		// Where the supervisor writes `.next`, `.prev` and `.boots.json`,

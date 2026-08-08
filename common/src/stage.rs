@@ -372,25 +372,43 @@ impl StageJournal {
 		Ok(Self { dir, users })
 	}
 
-	/// Takes one write on the owner's behalf. Returns the op id it is held
-	/// under, which is the id the owner will dedupe on at drain time.
+	/// Takes one write on the owner's behalf, as it arrived.
 	///
-	/// `op` is the client's, never minted here. A stage that mints its own
-	/// ids has broken the only thing that makes a retried reunion produce
-	/// one note instead of two.
-	pub fn accept(
+	/// `entry.op` is the client's, never minted here. A stage that mints its
+	/// own ids has broken the only thing that makes a retried reunion
+	/// produce one note instead of two — and the same goes for the author's
+	/// signature, which is held verbatim or not at all: a stage signs
+	/// nothing, because a stage wrote nothing.
+	pub fn accept(&mut self, user: &str, entry: &Op) -> io::Result<()> {
+		self.journal(user)?.push_op(entry)?;
+		Ok(())
+	}
+
+	/// [`Self::accept`] from loose fields, stamping the arrival time — what
+	/// a door has when a write comes off a socket.
+	#[allow(clippy::too_many_arguments)]
+	pub fn accept_write(
 		&mut self,
 		user: &str,
 		op: &str,
 		resource: &str,
 		value: &str,
 		base: Option<&str>,
+		device: Option<&str>,
+		sig: Option<&str>,
+		queued_at: Option<u64>,
 	) -> io::Result<()> {
-		let now = now_secs();
-		self
-			.journal(user)?
-			.push_op(op, resource, value, base, now)?;
-		Ok(())
+		self.accept(user, &Op {
+			op: op.into(),
+			resource: resource.into(),
+			value: value.into(),
+			base: base.map(Into::into),
+			// The author's clock when they wrote it, because that is what the
+			// signature covers; ours only when nobody signed anything.
+			queued_at: queued_at.unwrap_or_else(now_secs),
+			device: device.map(Into::into),
+			sig: sig.map(Into::into),
+		})
 	}
 
 	/// Whether a resource has a staged write on it — what a read consults

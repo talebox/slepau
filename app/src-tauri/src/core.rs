@@ -9,7 +9,7 @@ use std::{
 	path::{Path, PathBuf},
 	sync::{
 		atomic::{AtomicU64, Ordering},
-		Mutex,
+		Arc, Mutex,
 	},
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -19,7 +19,7 @@ use client::{
 	conn::{self, Config, Event, Handle, Status, Uploads},
 	journal::Journal,
 	proto::{self, SocketMessage},
-	secret::{FileToken, TokenStore},
+	secret::{DeviceKey, FileToken, TokenStore},
 	upload::Spool,
 };
 use log::{debug, info, warn};
@@ -125,6 +125,10 @@ impl Live {
 pub struct Shell {
 	/// The app data dir (`tauri::Manager::path().app_data_dir()`)
 	data: PathBuf,
+	/// This device's name, shared by every journal it writes and enrolled
+	/// at every node it logs into. Never behind the `Mutex` the node is:
+	/// it does not change, ever, for as long as the data dir survives.
+	device: Arc<DeviceKey>,
 	/// The configured home node. Members type this once, on first run.
 	node: Mutex<Option<String>>,
 	/// Last-known values per resource, with our own queued writes laid over
@@ -151,8 +155,18 @@ impl Shell {
 			&& FileToken::new(token_path(&data, node.as_deref()))
 				.get()
 				.is_some();
+		// A key we can't keep on disk still signs everything this run
+		// queues; it just enrols again next time. Losing it costs a
+		// re-enrolment, never a note — so it is not worth refusing to start
+		// over, the way an unwritable cache is.
+		let device = Arc::new(DeviceKey::open(device_path(&data)).unwrap_or_else(|err| {
+			warn!("Couldn't keep this device's key ({err}); minting one for now.");
+			DeviceKey::mint()
+		}));
+		info!("This device is {}.", device.id());
 		Self {
 			data,
+			device,
 			node: Mutex::new(node),
 			cache: Mutex::new(cache),
 			core: Mutex::new(None),
@@ -186,6 +200,10 @@ impl Shell {
 	}
 
 	pub fn node(&self) -> Option<String> { self.node.lock().unwrap().clone() }
+
+	/// This device's identity key — what signs the journals and what
+	/// [`crate::http`] enrols at a node when a login mints a token.
+	pub fn device(&self) -> &Arc<DeviceKey> { &self.device }
 
 	pub fn info(&self) -> NodeInfo {
 		NodeInfo {
@@ -327,7 +345,10 @@ impl Shell {
 			}
 		}
 		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
-			Ok(v) => v,
+			// Everything queued from here on says who wrote it, so a note that
+			// reaches the owner by way of another phone still carries its own
+			// proof instead of leaning on the socket it arrived on
+			Ok(v) => v.signed_by(self.device.clone()),
 			// A journal that can't persist is a promise we can't keep, so
 			// don't pretend to have a connection either
 			Err(err) => {
@@ -341,7 +362,7 @@ impl Shell {
 		let uploads = match Spool::open(spool_path(&self.data, Some(&cfg.node))) {
 			Ok(spool) => Some(Uploads::new(
 				spool,
-				std::sync::Arc::new(ShellUploader::new(self.http.clone(), cfg.node.clone())),
+				Arc::new(ShellUploader::new(self.http.clone(), cfg.node.clone())),
 			)),
 			Err(err) => {
 				warn!(
@@ -371,7 +392,9 @@ impl Shell {
 		let Some(media_cfg) = self.media_config() else {
 			return;
 		};
-		match Journal::open(media_journal_path(&self.data, Some(&cfg.node))) {
+		match Journal::open(media_journal_path(&self.data, Some(&cfg.node)))
+			.map(|j| j.signed_by(self.device.clone()))
+		{
 			Ok(journal) => {
 				let (handle, events) =
 					conn::spawn_with(media_cfg.clone(), self.token().get(), journal, None);
@@ -669,6 +692,12 @@ fn spool_path(data: &Path, node: Option<&str>) -> PathBuf {
 fn media_journal_path(data: &Path, node: Option<&str>) -> PathBuf {
 	node_dir(data, node).join("media.journal")
 }
+
+/// The device key, deliberately **above** `nodes/`: a token is a node's to
+/// issue and honour, but this is the phone's own name. Filing it per node
+/// would mint a second identity on a node switch, and one phone reading as
+/// two devices is exactly what a signature is supposed to prevent.
+fn device_path(data: &Path) -> PathBuf { data.join("device.key") }
 
 /// A node address as a directory name: readable, and never a path.
 fn slug(node: &str) -> String {

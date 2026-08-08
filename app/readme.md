@@ -253,7 +253,7 @@ Two decisions worth knowing:
 | `request(resource, value?)` | the node, or the cache when it can't be reached |
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
 | `http_fetch(request)` | the transport shim (status, headers, text body) — captures `Set-Cookie: auth=` from login responses, clears on logout |
-| `shell_state` | node + pending + version, for the shell's own screen |
+| `shell_state` | node + pending + version + this device's short id, for the shell's own screen |
 | `log(level, message)` | nothing; prints the webview's console (see below) |
 
 Login is **not** a dedicated command: the Svelte `/login` app's

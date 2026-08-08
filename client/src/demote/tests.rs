@@ -30,6 +30,7 @@ fn op(n: u32, resource: &str, value: &str, base: Option<&str>) -> Op {
 		value: value.into(),
 		base: base.map(Into::into),
 		queued_at: 1_000 + n as u64,
+		..Default::default()
 	}
 }
 

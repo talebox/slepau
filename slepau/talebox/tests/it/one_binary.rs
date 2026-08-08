@@ -103,6 +103,7 @@ fn boot() -> Node {
 		.env("K_FAMILY", p("family.k"))
 		.env("K_NODE", p("node.k"))
 		.env("REVOKED_PATH", p("revoked.json"))
+		.env("DEVICES_PATH", p("devices.json"))
 		.env("DB_PATH_LOG", p("vreji_db"))
 		// One pool for the box, one dataset per service — M3's collapse
 		.env("POOL_FOLDER", p("pool"))
@@ -385,6 +386,7 @@ fn a_head_from_the_future_stops_the_whole_node() {
 		.env("K_FAMILY", p("family.k"))
 		.env("K_NODE", p("node.k"))
 		.env("REVOKED_PATH", p("revoked.json"))
+		.env("DEVICES_PATH", p("devices.json"))
 		.env("DB_PATH_LOG", p("vreji_db"))
 		.env("POOL_FOLDER", p("pool"))
 		.env("TALEBOX_BINARY", p("talebox"))

@@ -387,6 +387,14 @@ pub fn plan<C: Canon + ?Sized>(tail: &[Op], canon: &C) -> Vec<Replay> {
 		// The first op's base, the last op's value: the version we forked
 		// from carrying the net effect. Exactly `Journal::push`'s rule, and
 		// exactly what makes forty edits one copy.
+		//
+		// A run of one *is* its op, signature and all. A fold of several is a
+		// write nobody signed — the head's id and base, the last one's value —
+		// so it travels unsigned rather than wearing a proof of something
+		// else. (Relaying a run whole, so the proofs survive the fold, is D4;
+		// `Journal::store` refuses the lie in the meantime.)
+		let signed = (run.len() == 1).then(|| (head.device.clone(), head.sig.clone()));
+		let (device, sig) = signed.unwrap_or_default();
 		let folded = Run {
 			op: Op {
 				op: head.op.clone(),
@@ -394,6 +402,8 @@ pub fn plan<C: Canon + ?Sized>(tail: &[Op], canon: &C) -> Vec<Replay> {
 				value: last.value.clone(),
 				base: head.base.clone(),
 				queued_at: head.queued_at,
+				device,
+				sig,
 			},
 			covers: run.iter().map(|o| o.op.clone()).collect(),
 		};
@@ -458,13 +468,7 @@ pub fn execute(plan: &[Replay], journal: &mut Journal) -> io::Result<Replayed> {
 				debug!("Reunion: {op} is already at the new owner, skipping.");
 			},
 			Replay::FastForward(run) => {
-				let queued = journal.push_op(
-					&run.op.op,
-					&run.op.resource,
-					&run.op.value,
-					run.op.base.as_deref(),
-					run.op.queued_at,
-				)?;
+				let queued = journal.push_op(&run.op)?;
 				done.fast_forwards += 1;
 				if queued {
 					done.queued.push(run.op.op.clone());
@@ -497,15 +501,16 @@ pub fn execute(plan: &[Replay], journal: &mut Journal) -> io::Result<Replayed> {
 						},
 					},
 				};
-				let resource = fresh.as_deref().unwrap_or(&run.op.resource);
 				// A fresh landing is a create, so it carries no base: there is
-				// nothing at canon for it to claim it was edited from
-				let base = match fresh {
-					Some(_) => None,
-					None => run.op.base.as_deref(),
-				};
-				let queued =
-					journal.push_op(&run.op.op, resource, &run.op.value, base, run.op.queued_at)?;
+				// nothing at canon for it to claim it was edited from. Both edits
+				// move the entry out from under its author's signature, and
+				// `Journal::push_op` drops it for exactly that reason.
+				let mut copy = run.op.clone();
+				if let Some(fresh) = &fresh {
+					copy.resource = fresh.clone();
+					copy.base = None;
+				}
+				let queued = journal.push_op(&copy)?;
 				done.conflict_copies += 1;
 				if queued {
 					done.queued.push(run.op.op.clone());

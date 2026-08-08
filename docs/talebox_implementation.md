@@ -505,6 +505,48 @@ blocks the itch:
 10. **Register folds** (epoch file, applied-set): opportunistic, when the
     files are next open.
 
+### Where step 1 landed (2026-08-08)
+
+D1 is in, end to end, and nothing above it moved:
+
+- **The device's name.** `client::secret::DeviceKey` — an Ed25519 pair,
+  raw 32 bytes at `0600`, the same on-disk convention every other key in
+  this repo uses. It signs and opens nothing; custody tiers did not move.
+  `device_id` is its short proquint label (`babab-dabab`), for logs and
+  screens, never for verification.
+- **The entry proves itself.** `journal::Entry` grew `device`/`sig` over a
+  `talebox-entry-v1` payload built like every other signature here
+  (domain string, each field length-prefixed, the device *inside* the
+  payload so a signature can't be lifted onto another name). One verb
+  answers the only question a reader has: `Entry::signed_by()` — `None`
+  for unsigned *and* for a signature that doesn't verify, never a third
+  answer. `Journal::signed_by(device)` signs what a device queues;
+  `Journal::push_op` takes a whole entry and **refuses to store a proof
+  that doesn't cover what it stores**, which is what makes a fold, a
+  re-minted resource and a forgery one rule instead of three.
+- **The registry.** `auth::device` is `auth::revoke` again: a
+  `keys/devices.json` auth writes and every slepau reads, cached against
+  its mtime. `POST /auth/user/device` enrols whoever holds the token, at
+  every login. **Revoking a member clears their devices**, because a key
+  has no TTL of its own — that is the whole answer to "a stolen phone can
+  sign until revoked in auth".
+- **The owner checks.** chunk attributes every journaled write before
+  rule 1 (`auth::device::attribute`) and logs `chunk_signed` beside the
+  landing record, with the device in the id column. The rule, said once:
+  an **unknown** device is not a refusal — a member writing at a box that
+  has never met their phone is a Saturday at the campsite, and the token
+  still says who they are — while a proof that is *wrong*, or a key this
+  box knows is somebody else's, is refused before anything is touched.
+- **The stage holds the camper's proof verbatim**, clock included (the
+  signature covers `queued_at`), and signs nothing as itself. That is
+  D2's cargo, sitting on disk, waiting for the verb.
+
+What this deliberately did **not** buy yet: nothing verifies *instead* of
+the socket. Until D2 there is no relayed entry to verify, so an unknown
+device stays a shrug rather than a door. When the mesh grows its second
+edge, that shrug becomes the decision the ledger warned about — and it is
+one function, in one place, to change.
+
 ## What this refuses
 
 Same doors, still shut, plus the new ones this discussion opened and

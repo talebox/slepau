@@ -77,6 +77,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// lost (or restored an older) `revoked.json` agrees with itself again.
 	// Every other slepau reads that file; the DB is the source of truth.
 	crate::revoke::publish(db.read().unwrap().revocations());
+	// And the device registry, for the same reason: a box that restored an
+	// older `devices.json` would otherwise call the family's own phones
+	// strangers until each of them logged in again.
+	crate::device::publish(db.read().unwrap().devices());
 
 	// let security_limit = |n, secs| {
 	// 	ServiceBuilder::new()
@@ -177,6 +181,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.merge(
 			Router::new()
 				.route("/user", get(ends::user).patch(ends::user_patch))
+				// One member, one door for their own devices. Authenticated like
+				// the rest of this group: a device enrols as whoever is holding
+				// the token, and can never enrol as anybody else.
+				.route("/user/device", post(ends::user_device))
 				.route("/logout", get(ends::logout)), // .layer(security_limit(1, 1)),
 		)
 		.route("/login", post(ends::login))

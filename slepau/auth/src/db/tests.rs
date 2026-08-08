@@ -742,6 +742,89 @@ fn changing_a_password_watermarks_the_user_it_belongs_to() {
 	crate::revoke::publish(Default::default());
 }
 
+/// A device key is a **name**, not a grant: it says who wrote something
+/// and buys nothing else. What the registry has to get right is the one
+/// question every other slepau asks it — whose key is this?
+#[test]
+fn a_device_enrols_under_whoever_is_holding_the_token() {
+	let _guard = test_env::devices_guard();
+	let (db, site_id) = household();
+	crate::device::publish(Default::default());
+	let phone = client::secret::DeviceKey::mint();
+
+	assert!(
+		db.enroll_device("grandma", Some(site_id), phone.public())
+			.unwrap(),
+		"a key nobody has seen is news"
+	);
+	assert!(
+		!db
+			.enroll_device("grandma", Some(site_id), phone.public())
+			.unwrap(),
+		"and the same phone logging in again is a heartbeat, not a second device"
+	);
+	assert!(
+		db.enroll_device("grandma", Some(site_id), "not a key")
+			.is_err(),
+		"a row nothing could ever verify against only confuses the screen \
+		 showing it"
+	);
+	assert!(db
+		.enroll_device("nobody", Some(site_id), phone.public())
+		.is_err());
+
+	// Published for every other slepau to read: the whole point is that
+	// chunk can attribute a write without asking auth anything.
+	assert_eq!(
+		crate::device::user_of(phone.public()).as_deref(),
+		Some("grandma")
+	);
+	assert_eq!(crate::device::user_of("a key we never met"), None);
+
+	// A login loop can't grow the record without bound; the oldest keys
+	// fall off, and those devices enrol again next time they log in.
+	for _ in 0..40 {
+		let key = client::secret::DeviceKey::mint();
+		db.enroll_device("grandma", Some(site_id), key.public())
+			.unwrap();
+	}
+	let site = db.sites.get(&site_id).unwrap().read().unwrap();
+	assert_eq!(
+		site.users.get("grandma").unwrap().devices.len(),
+		crate::device::DEVICES_MAX
+	);
+	drop(site);
+
+	crate::device::publish(Default::default());
+}
+
+/// **Revoking is what stops a stolen phone signing.** A token's TTL is the
+/// revocation latency for reading; without this, a thief's device would
+/// keep proving authorship of writes forever, because a key has no TTL at
+/// all.
+#[test]
+fn revoking_a_member_takes_their_devices_with_it() {
+	let _revoked = test_env::revoked_guard();
+	let _devices = test_env::devices_guard();
+	let (db, site_id) = household();
+	crate::device::publish(Default::default());
+	let phone = client::secret::DeviceKey::mint();
+	db.enroll_device("grandma", Some(site_id), phone.public())
+		.unwrap();
+
+	db.revoke("john12", "grandma", Some(site_id)).unwrap();
+	assert!(db.devices().is_empty());
+	assert_eq!(
+		crate::device::user_of(phone.public()),
+		None,
+		"and every other slepau stops attributing writes to it in the same \
+		 breath the tokens stop verifying"
+	);
+
+	crate::device::publish(Default::default());
+	crate::revoke::publish(Default::default());
+}
+
 #[test]
 fn sessions_are_only_the_tokens_that_still_verify() {
 	let (db, site_id) = household();
@@ -798,6 +881,7 @@ fn old_db_records_still_deserialize() {
 
 	assert_eq!(grandma.revoked_at, 0);
 	assert!(grandma.sessions.is_empty());
+	assert!(grandma.devices.is_empty());
 	assert!(db.invites.is_empty());
 
 	// And a DB with nothing new in it writes nothing new out.
@@ -806,6 +890,7 @@ fn old_db_records_still_deserialize() {
 	assert!(!out.contains("invites"), "{out}");
 	assert!(!out.contains("sessions"), "{out}");
 	assert!(!out.contains("revoked_at"), "{out}");
+	assert!(!out.contains("devices"), "{out}");
 }
 
 #[test]

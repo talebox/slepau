@@ -202,6 +202,9 @@ fn dispatch(
 								value,
 								op: m.op,
 								base: m.base,
+								device: m.device,
+								sig: m.sig,
+								at: m.at,
 							},
 							ctx,
 							db,
@@ -362,6 +365,13 @@ struct Write {
 	value: String,
 	op: Option<String>,
 	base: Option<String>,
+	/// The author's proof, as it arrived: the device's public half, the
+	/// signature, and the clock the signature covers. All three or none —
+	/// a client that doesn't journal sends none, and gets the door it had
+	/// before D1.
+	device: Option<String>,
+	sig: Option<String>,
+	at: Option<u64>,
 }
 
 /// Builds a conflict copy's value out of the write that lost the race:
@@ -433,6 +443,16 @@ fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutc
 /// 1. base matches the current value → apply, as today;
 /// 1. base stale → a conflict copy; the original is never touched.
 ///
+/// Before any of them: **who wrote this?** An entry that carries a
+/// signature is checked against `auth`'s registry, and an *unknown* device
+/// is not a refusal — a member writing at a box that has never met their
+/// phone is a Saturday at the campsite, not an intrusion, and the token is
+/// still what says who they are. A proof that is *wrong* is the other
+/// thing entirely: a signature that doesn't cover what it rode with, or a
+/// key this box knows belongs to somebody else. Those are the two cheats a
+/// carrier could try, and both are refused before anything is touched
+/// (`auth::device::attribute`).
+///
 /// At a **stage** (`common::stage`) all five rules still run — the local
 /// view is the point of the exercise, and a camper's note has to appear.
 /// Two things change, and only two: the write is appended to this node's
@@ -455,6 +475,9 @@ fn write_journaled(
 		value,
 		op,
 		base,
+		device,
+		sig,
+		at,
 	} = w;
 
 	// A verdict of `Staged` with nowhere to put the write is not a lesser
@@ -481,6 +504,27 @@ fn write_journaled(
 			return Err(format!("'{op}' is not an op id"));
 		}
 	}
+
+	// Whose write is this, before we touch anything. The entry has to be
+	// the author's byte for byte — the payload they signed is these fields
+	// and a resource we tidied would verify against nothing.
+	let entry = client::journal::Entry {
+		op: op.clone().unwrap_or_default(),
+		resource,
+		value,
+		base: base.clone(),
+		queued_at: at.unwrap_or_default(),
+		device,
+		sig,
+	};
+	let signed = auth::device::attribute(&entry, user)?;
+	let client::journal::Entry {
+		resource,
+		value,
+		device,
+		sig,
+		..
+	} = entry;
 
 	// 1. A replay: the recorded outcome, relabelled so the client knows
 	// this attempt changed nothing while still learning where it landed
@@ -522,10 +566,22 @@ fn write_journaled(
 				outcome.seq = None;
 				if let Some(op) = &op {
 					let held = journal.lock().map_err(|_| ()).and_then(|mut j| {
-						j.accept(user, op, &resource, &value, journal_base.as_deref())
-							.map_err(|err| {
-								warn!("Stage journal refused {op} for {user}: {err}");
-							})
+						// The author's proof rides along verbatim, clock included: a
+						// stage that dropped it would hand the owner an entry nobody
+						// can attribute, signed by nothing and carried by a Pi.
+						j.accept_write(
+							user,
+							op,
+							&resource,
+							&value,
+							journal_base.as_deref(),
+							device.as_deref(),
+							sig.as_deref(),
+							at,
+						)
+						.map_err(|err| {
+							warn!("Stage journal refused {op} for {user}: {err}");
+						})
 					});
 					if held.is_err() {
 						// The write is in the local view and nowhere durable. Say so
@@ -545,6 +601,18 @@ fn write_journaled(
 		}
 		if let Some(op) = &op {
 			db.write().unwrap().op_record(user, op, outcome.clone());
+		}
+		// Provenance, once per landed write: the id column here is the
+		// *device*, not the chunk — which note it was is already in the
+		// `chunk_put`/`chunk_edit`/`chunk_conflict` beside it, and what this
+		// record answers is which phone put it there.
+		if let Some(device) = &signed {
+			log_ip_user_id(
+				"chunk_signed",
+				ip.0,
+				user,
+				client::secret::device_num(device).unwrap_or(0) as u64,
+			);
 		}
 		conf().notify_saved();
 		Ok(outcome)
@@ -665,6 +733,7 @@ mod tests {
 		sync::{Arc, RwLock},
 	};
 
+	use client::secret::DeviceKey;
 	use tokio::sync::broadcast;
 
 	use super::*;
@@ -692,6 +761,10 @@ mod tests {
 	) {
 		// Keep test vreji logging out of the dev database
 		crate::test_env::log_db();
+		// …and enrolled devices out of the dev box's keys/. Here rather than
+		// in the signing tests alone, so the file is wiped before any test in
+		// this binary can enrol into it.
+		crate::test_env::devices();
 
 		let (tx_resource, rx_resource) = broadcast::channel(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
@@ -748,6 +821,35 @@ mod tests {
 			base: base.map(Into::into),
 			..Default::default()
 		}
+	}
+
+	/// The same write, signed — the way a phone that has a key sends one.
+	/// Built as the entry the author journals, because that is the thing a
+	/// signature covers.
+	fn signed_write(
+		id: ChunkId,
+		value: &str,
+		op: &str,
+		base: Option<&str>,
+		key: &DeviceKey,
+	) -> SocketMessage {
+		let mut entry = client::journal::Entry {
+			op: op.into(),
+			resource: format!("chunks/{id}/value"),
+			value: value.into(),
+			base: base.map(Into::into),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(key);
+		SocketMessage::write(&entry)
+	}
+
+	/// A device this box knows is `user`'s
+	fn device_of(user: &str) -> DeviceKey {
+		let key = DeviceKey::mint();
+		auth::device::enroll(key.public(), user);
+		key
 	}
 
 	/// The base marker a client holds for a chunk: its `value_hash`
@@ -1128,6 +1230,140 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert_eq!(value_json(&r)["outcome"], "conflict");
+	}
+
+	// Signed writes: the signature buys provenance, and refuses the two
+	// things a carrier could try
+
+	#[test]
+	fn a_signed_write_lands_like_any_other() {
+		let (db, ctx, _rx) = test_setup();
+		let key = device_of("john");
+		let id = seed_id(&db);
+		let base = base_of(&db, id);
+		let r = dispatch(
+			signed_write(
+				id,
+				"# Notes\ntent\nshare: nina r",
+				"babab_dabab",
+				Some(&base),
+				&key,
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(
+			value_json(&r)["outcome"],
+			"applied",
+			"a proof buys provenance, never a different code path"
+		);
+		assert!(value_of(&db, id).contains("tent"));
+	}
+
+	#[test]
+	fn a_forged_signature_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let key = device_of("john");
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+		let mut m = signed_write(
+			id,
+			"# Notes\ntent\nshare: nina r",
+			"babab_dabab",
+			Some(&base_of(&db, id)),
+			&key,
+		);
+		// Somebody rewrites the note on the way home. The signature covers
+		// the value, so it stops covering this one.
+		m.value = Some("# Notes\nno tent\nshare: nina r".into());
+
+		let err = dispatch(m, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		assert!(err.contains("prove"), "{err}");
+		assert_eq!(value_of(&db, id), before, "nothing was changed");
+		assert!(
+			db.read().unwrap().op_seen("john", "babab_dabab").is_none(),
+			"and the op is still unspent, so the real write can still land"
+		);
+	}
+
+	#[test]
+	fn a_device_that_is_someone_elses_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let key = device_of("nina");
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+		// John's token, nina's phone: one of them is lying, and the box
+		// doesn't have to guess which to know it isn't taking this.
+		let err = dispatch(
+			signed_write(
+				id,
+				"# Notes\ntent\nshare: nina r",
+				"babab_dabab",
+				Some(&base_of(&db, id)),
+				&key,
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap_err();
+		assert!(err.contains("nina"), "{err}");
+		assert_eq!(value_of(&db, id), before, "nothing was changed");
+	}
+
+	#[test]
+	fn a_device_this_box_has_never_seen_still_writes() {
+		let (db, ctx, _rx) = test_setup();
+		// Minted, never enrolled here: john's phone at a box it has never
+		// logged into is a Saturday at the campsite, not an intrusion.
+		let key = DeviceKey::mint();
+		let id = seed_id(&db);
+		let r = dispatch(
+			signed_write(
+				id,
+				"# Notes\ntent\nshare: nina r",
+				"babab_dabab",
+				Some(&base_of(&db, id)),
+				&key,
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+		assert!(value_of(&db, id).contains("tent"));
+	}
+
+	#[test]
+	fn an_unsigned_write_is_the_one_it_was_before_d1() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		// No device, no signature, no clock — today's browser, and the token
+		// is still the whole of what says who this is.
+		let r = dispatch(
+			write(
+				id,
+				"# Notes\ntent\nshare: nina r",
+				Some("babab_dabab"),
+				Some(&base_of(&db, id)),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+		assert!(value_of(&db, id).contains("tent"));
 	}
 
 	#[test]
@@ -1702,6 +1938,39 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert_eq!(value_json(&edit)["staged"], json!(true));
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_stage_holds_the_campers_own_proof() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("signed");
+		let key = device_of("john");
+		let id = seed_id(&db);
+		let base = base_of(&db, id);
+
+		staged_dispatch(
+			signed_write(
+				id,
+				"# Notes\ntent\nshare: nina r",
+				"babab_dabab",
+				Some(&base),
+				&key,
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			&staging,
+		)
+		.unwrap();
+
+		// What comes off the disk still proves itself, clock and all. The
+		// owner attributes the note to the camper who wrote it, not to the Pi
+		// that drove it home.
+		let held = StageJournal::open(&dir).unwrap();
+		let tail = held.tail("john");
+		assert_eq!(tail.len(), 1);
+		assert_eq!(tail[0].signed_by(), Some(key.public()));
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

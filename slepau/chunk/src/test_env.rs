@@ -1,8 +1,10 @@
-//! Where chunk's tests send their vreji log records.
+//! Where chunk's tests send their vreji log records, and which device
+//! registry they enrol into.
 
 use std::sync::Once;
 
 static ONCE: Once = Once::new();
+static DEVICES: Once = Once::new();
 
 /// Points `DB_PATH_LOG` at a throwaway sonnerie DB, so test logging neither
 /// touches the dev database nor panics on a missing folder.
@@ -22,5 +24,24 @@ pub fn log_db() {
 		std::fs::remove_dir_all(dir).ok();
 		std::fs::create_dir_all(dir).ok();
 		std::env::set_var("DB_PATH_LOG", dir);
+	});
+}
+
+/// Points `DEVICES_PATH` at a throwaway registry, so signing tests enrol
+/// devices without naming anybody in the dev box's `keys/`.
+///
+/// `Once` for the same reason as [`log_db`], plus one of its own: the file
+/// is *removed* first, and a table left from a previous run would name
+/// keys this run never minted — while several tests in this run share it,
+/// which is why they enrol (`auth::device::enroll` merges) instead of
+/// publishing.
+pub fn devices() {
+	DEVICES.call_once(|| {
+		let path = concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/../../.tmp/test_chunk_devices.json"
+		);
+		std::fs::remove_file(path).ok();
+		std::env::set_var("DEVICES_PATH", path);
 	});
 }

@@ -213,6 +213,10 @@ pub struct ShellState {
 	pub node: NodeInfo,
 	pub pending: Pending,
 	pub version: &'static str,
+	/// This device's short name (`babab-dabab`), the one every entry it
+	/// queues is signed under. A label to read out loud when two phones
+	/// disagree about who wrote something — never a credential.
+	pub device: String,
 }
 
 #[tauri::command]
@@ -221,6 +225,7 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 		node: shell.info(),
 		pending: shell.pending(),
 		version: env!("CARGO_PKG_VERSION"),
+		device: shell.device().id(),
 	}
 }
 

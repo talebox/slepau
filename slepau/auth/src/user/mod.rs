@@ -28,6 +28,28 @@ pub struct Session {
 /// the DB without bound. Older ones fall off the front.
 pub const SESSIONS_MAX: usize = 8;
 
+/// A device that signs this member's writes.
+///
+/// Unlike a [`Session`], this **is** a device list: a key is a thing that
+/// exists on a phone until somebody deletes it, so saying so is honest.
+/// It reads nothing and unseals nothing — see [`crate::device`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+	/// Public half, hex. The name auth's registry is keyed by.
+	pub key: String,
+	/// Second it was first enrolled.
+	pub at: u64,
+	/// Second we last heard from it — an enrolment is a heartbeat, since a
+	/// device re-enrols at every login.
+	pub seen: u64,
+}
+
+impl Device {
+	/// The short name a human reads (`babab-dabab`), as the family's screens
+	/// and vreji's provenance records show it.
+	pub fn id(&self) -> String { client::secret::device_id(&self.key).unwrap_or_default() }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct User {
 	pub user: String,
@@ -42,6 +64,11 @@ pub struct User {
 	pub revoked_at: u64,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub sessions: Vec<Session>,
+
+	/// The keys this member's writes are signed with, oldest first.
+	/// Defaulted + skipped, like everything added after the DB existed.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub devices: Vec<Device>,
 }
 #[derive(Serialize, Clone, Debug)]
 pub struct UserView {
@@ -50,6 +77,9 @@ pub struct UserView {
 	claims: BTreeMap<String, String>,
 	sessions: Vec<Session>,
 	revoked_at: u64,
+	/// What is signing as this member, so an admin screen can show it — and
+	/// so a family can see a phone they don't recognise.
+	devices: Vec<Device>,
 }
 #[allow(dead_code)]
 #[derive(Deserialize)]
@@ -71,6 +101,7 @@ impl From<&User> for UserView {
 				.collect(),
 			sessions: value.sessions_live(common::utils::get_secs()),
 			revoked_at: value.revoked_at,
+			devices: value.devices.clone(),
 		}
 	}
 }

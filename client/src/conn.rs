@@ -681,19 +681,10 @@ where
 			// tells us the sequence it recorded, which is the thing we lost.
 			match next_wire(journal) {
 				Some(entry) => {
-					let sent = send!(
-						SocketMessage {
-							resource: entry.resource.clone(),
-							value: Some(entry.value.clone()),
-							op: Some(entry.op.clone()),
-							base: entry.base.clone(),
-							..Default::default()
-						},
-						Pending::Op {
-							op: entry.op.clone(),
-							resource: entry.resource.clone(),
-						}
-					);
+					let sent = send!(SocketMessage::write(&entry), Pending::Op {
+						op: entry.op.clone(),
+						resource: entry.resource.clone(),
+					});
 					if !sent {
 						return Exit::Reconnect { now: false };
 					}

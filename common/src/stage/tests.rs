@@ -10,7 +10,10 @@ use std::{
 	},
 };
 
-use client::demote::{CanonView, Landing, Replay};
+use client::{
+	demote::{CanonView, Landing, Replay},
+	secret::DeviceKey,
+};
 use pool::release::RootKey;
 
 use super::*;
@@ -244,11 +247,14 @@ fn a_stage_never_claims_ownership() {
 			"write {i} — accepting writes never turns into holding the pen"
 		);
 		journal
-			.accept(
+			.accept_write(
 				"john",
 				&format!("op{i:03}"),
 				"chunks/babab-babab/value",
 				"hi",
+				None,
+				None,
+				None,
 				None,
 			)
 			.unwrap();
@@ -399,7 +405,16 @@ fn the_doors_that_cannot_journal_are_unchanged() {
 
 fn wrote(journal: &mut StageJournal, user: &str, op: &str, id: &str, value: &str) {
 	journal
-		.accept(user, op, &format!("chunks/{id}/value"), value, None)
+		.accept_write(
+			user,
+			op,
+			&format!("chunks/{id}/value"),
+			value,
+			None,
+			None,
+			None,
+			None,
+		)
 		.unwrap();
 }
 
@@ -450,7 +465,7 @@ fn a_name_that_cannot_be_a_file_is_an_error_not_a_normalization() {
 	for bad in ["../root", "a/b", "John", ""] {
 		assert!(
 			journal
-				.accept(bad, "babab", "chunks/x/value", "hi", None)
+				.accept_write(bad, "babab", "chunks/x/value", "hi", None, None, None, None)
 				.is_err(),
 			"'{bad}' silently becoming another user's journal is one camper's \
 			 notes replaying as another's"
@@ -494,12 +509,15 @@ fn a_note_home_moved_lands_beside_it_never_on_it() {
 	let dir = tmp("conflict");
 	let mut journal = StageJournal::open(&*dir).unwrap();
 	journal
-		.accept(
+		.accept_write(
 			"john",
 			"babab",
 			"chunks/babab-babab/value",
 			"ours",
 			Some("v0"),
+			None,
+			None,
+			None,
 		)
 		.unwrap();
 	let canon = CanonView::new().holds("chunks/babab-babab/value", "v1", Some("kilim"));
@@ -576,4 +594,37 @@ fn a_drained_write_leaves_when_home_acks_it() {
 		.unwrap();
 	assert!(journal.is_empty());
 	assert!(!journal.is_pending("john", "chunks/babab-babab/value"));
+}
+
+/// A stage holds the camper's proof verbatim and signs nothing as itself.
+#[test]
+fn a_staged_write_keeps_the_phones_proof_across_a_reboot() {
+	let dir = tmp("proof");
+	let phone = DeviceKey::mint();
+	let mut entry = Op {
+		op: "lusab_babad".into(),
+		resource: "chunks/babab-babab/value".into(),
+		value: "# Packing list\n".into(),
+		base: None,
+		queued_at: 1_700_000_000,
+		..Default::default()
+	};
+	entry.sign(&phone);
+	{
+		let mut journal = StageJournal::open(&*dir).unwrap();
+		journal.accept("john", &entry).unwrap();
+	}
+
+	// The power bank dies, and what comes back off the disk is still john's
+	// phone's word — not the Pi's. A stage that re-signed what it relayed
+	// would be inventing provenance for a write it never made, and the owner
+	// would have no way to tell the two apart.
+	let journal = StageJournal::open(&*dir).unwrap();
+	let held = &journal.tail("john")[0];
+	assert_eq!(held.signed_by(), Some(phone.public()));
+	assert_eq!(
+		held.queued_at, 1_700_000_000,
+		"the signature covers the author's clock, so stamping ours here would \
+		 make the proof stop verifying"
+	);
 }

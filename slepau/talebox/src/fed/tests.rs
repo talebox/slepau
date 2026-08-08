@@ -1465,12 +1465,15 @@ fn a_peer_coming_back_drains_the_stage_and_never_guesses_canon() {
 
 	let mut journal = StageJournal::open(a.dir.join("stage")).unwrap();
 	journal
-		.accept(
+		.accept_write(
 			"nina",
 			"babab_dabab",
 			"chunks/lusab_babad/value",
 			"# Packing list",
 			Some("1234"),
+			None,
+			None,
+			None,
 		)
 		.unwrap();
 	assert_eq!(journal.pending_count(), 1);

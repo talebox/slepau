@@ -386,6 +386,49 @@ pub async fn user_photo(
 	db.user_photo(&user, site_id)
 }
 
+#[derive(Deserialize)]
+pub struct DeviceEnroll {
+	/// The public half of this device's signing key, hex.
+	pub key: String,
+}
+
+/// Enrols the device this member is holding.
+///
+/// Called at every login, because a login is the one moment a device is
+/// certainly holding a good token; re-enrolling a key we know is a
+/// heartbeat, not news.
+///
+/// What it grants: nothing. The key reads nothing and unseals nothing —
+/// all it does is let a write say who made it without the socket it
+/// arrived on having to vouch for it (`crate::device`).
+pub async fn user_device(
+	TypedHeader(host): TypedHeader<headers::Host>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(body): Json<DeviceEnroll>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	let (_, mut site_id) = db.host_to_site_id(host.hostname());
+	if site_id.is_none() && !user_claims.admin {
+		return Err(DbError::NotFound);
+	}
+	if user_claims.admin {
+		site_id = None;
+	}
+
+	let fresh = db.enroll_device(&user_claims.user, site_id, &body.key)?;
+	if fresh {
+		info!(
+			"Device {} now signs for '{}'.",
+			client::secret::device_id(&body.key).unwrap_or_default(),
+			user_claims.user
+		);
+		log_ip_user("auth_device_new", ip.0, &user_claims.user);
+	}
+	Ok(())
+}
+
 /// Allows users to modify certain whitelisted claims.
 pub async fn user_patch(
 	TypedHeader(host): TypedHeader<headers::Host>,
@@ -499,6 +542,7 @@ mod tests {
 			std::env::set_var("K_PUBLIC", dir.join("public.k"));
 			std::env::set_var("K_SECRET", dir.join("secret.k"));
 			std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
+			std::env::set_var("DEVICES_PATH", dir.join("devices.json"));
 		});
 	}
 
@@ -509,6 +553,7 @@ mod tests {
 			.route("/login", axum::routing::post(login))
 			.route("/invite", get(invite_peek).post(invite_redeem))
 			.route("/user", get(user))
+			.route("/user/device", axum::routing::post(user_device))
 			.route("/status", get(admin::get_status))
 			.layer(axum::middleware::from_fn(auth::validate::authenticate))
 			.layer(Extension(db))
@@ -663,6 +708,64 @@ mod tests {
 			2,
 			"the redeem's token and the login's, both listed"
 		);
+	}
+
+	/// The one door a device knocks on, and the one thing it changes: a key
+	/// gets a name. It reads nothing, unseals nothing, and can only ever
+	/// enrol as whoever the token in its hand already is.
+	#[tokio::test]
+	async fn a_device_enrols_as_whoever_holds_the_token() {
+		let (db, site_id) = household();
+		crate::device::publish(Default::default());
+		let phone = client::secret::DeviceKey::mint();
+		let enroll = |cookie: Option<String>| {
+			let mut req = build("POST", "/user/device");
+			if let Some(cookie) = cookie {
+				req = req.header("Cookie", cookie);
+			}
+			req
+				.body(Body::from(json!({ "key": phone.public() }).to_string()))
+				.unwrap()
+		};
+
+		// Nobody in particular enrols nothing: there is no name to file it
+		// under, and "public" is not a member.
+		assert_ne!(call(&db, enroll(None)).await.status(), StatusCode::OK);
+		assert_eq!(crate::device::user_of(phone.public()), None);
+
+		let cookie = login_as(&db, "grandma", "grandma's pass").await;
+		let res = call(&db, enroll(Some(cookie.clone()))).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert_eq!(
+			crate::device::user_of(phone.public()).as_deref(),
+			Some("grandma"),
+			"and every other slepau can now attribute what this phone signs"
+		);
+
+		// Every login re-enrols; saying so twice is a heartbeat, not an error
+		// a member would ever see.
+		assert_eq!(
+			call(&db, enroll(Some(cookie))).await.status(),
+			StatusCode::OK
+		);
+		let db_r = db.read().unwrap();
+		let site = db_r.sites.get(&site_id).unwrap().read().unwrap();
+		assert_eq!(site.users.get("grandma").unwrap().devices.len(), 1);
+		drop(site);
+		drop(db_r);
+
+		// Nonsense is refused rather than filed.
+		let bad = call(
+			&db,
+			build("POST", "/user/device")
+				.header("Cookie", login_as(&db, "grandma", "grandma's pass").await)
+				.body(Body::from(json!({ "key": "nope" }).to_string()))
+				.unwrap(),
+		)
+		.await;
+		assert_ne!(bad.status(), StatusCode::OK);
+
+		crate::device::publish(Default::default());
 	}
 
 	#[tokio::test]

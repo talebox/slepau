@@ -193,6 +193,7 @@ pub(crate) fn hasher() -> argon2::Argon2<'static> {
 }
 
 pub mod db;
+pub mod device;
 pub mod ends;
 pub mod fed;
 pub mod keys;

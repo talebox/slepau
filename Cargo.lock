@@ -233,6 +233,7 @@ dependencies = [
  "axum",
  "axum-client-ip",
  "axum-extra",
+ "client",
  "common",
  "env_logger",
  "futures-util",
@@ -699,6 +700,7 @@ dependencies = [
  "axum-client-ip",
  "axum-extra",
  "brotli",
+ "client",
  "common",
  "env_logger",
  "futures",
@@ -773,8 +775,10 @@ name = "client"
 version = "0.7.0"
 dependencies = [
  "brotli",
+ "ed25519-dalek",
  "env_logger",
  "futures-util",
+ "hex",
  "log",
  "proquint",
  "rand 0.9.5",

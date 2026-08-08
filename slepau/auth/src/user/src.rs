@@ -7,7 +7,8 @@ use common::utils::{
 };
 use rand_core::OsRng;
 
-use super::{blacklist::BLACKLIST, Session, User, SESSIONS_MAX};
+use super::{blacklist::BLACKLIST, Device, Session, User, SESSIONS_MAX};
+use crate::device::DEVICES_MAX;
 
 #[allow(dead_code)]
 impl User {
@@ -61,6 +62,7 @@ impl User {
 			claims: Default::default(),
 			revoked_at: 0,
 			sessions: Default::default(),
+			devices: Default::default(),
 		})
 	}
 
@@ -87,14 +89,40 @@ impl User {
 		self.sessions.drain(..extra);
 	}
 
-	/// Refuses every token handed out so far.
+	/// Records a device that just enrolled, or refreshes one we know.
+	///
+	/// Returns whether this is a key we hadn't seen — a login re-enrolling
+	/// the same phone is a heartbeat, not news. At most [`DEVICES_MAX`]
+	/// keys, oldest out first.
+	pub fn device_new(&mut self, key: &str, now: u64) -> bool {
+		if let Some(device) = self.devices.iter_mut().find(|d| d.key == key) {
+			device.seen = now;
+			return false;
+		}
+		self.devices.push(Device {
+			key: key.to_owned(),
+			at: now,
+			seen: now,
+		});
+		let extra = self.devices.len().saturating_sub(DEVICES_MAX);
+		self.devices.drain(..extra);
+		true
+	}
+
+	/// Refuses every token handed out so far, **and every signature**.
 	///
 	/// A login landing in the very same second as the revocation is refused
 	/// too (the comparison is `iat > revoked_at`); the member logs in again
 	/// a second later. Erring that way keeps revocation the strict winner.
+	///
+	/// The devices go with the tokens, and that is the whole answer to "a
+	/// stolen phone can sign as itself until revoked in auth": revoking is
+	/// what stops it. The member's own devices enrol again at their next
+	/// login, which is the round trip a revocation already costs them.
 	pub fn revoke(&mut self, now: u64) {
 		self.revoked_at = now;
 		self.sessions.clear();
+		self.devices.clear();
 	}
 
 	pub fn reset_pass(

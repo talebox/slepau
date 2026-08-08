@@ -36,13 +36,17 @@ use std::{
 	fs::{self, File, OpenOptions},
 	io::{self, BufRead, BufReader, Write},
 	path::{Path, PathBuf},
+	sync::Arc,
 	time::{SystemTime, UNIX_EPOCH},
 };
 
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 
-use crate::proto::mint_op;
+use crate::{
+	proto::mint_op,
+	secret::{self, DeviceKey},
+};
 
 /// Dead records have to outnumber the live ones *and* pass this before we
 /// rewrite the file. "More than a handful": small enough that a phone's
@@ -59,8 +63,21 @@ const COMPACT_MIN_DEAD: usize = 8;
 /// that is lost is our wait for the confirmation it was sealed.
 const AWAITING_MAX: usize = 256;
 
+/// What an entry signature covers, prefixed to the fields so these bytes
+/// can never verify as a head, a doc, a release, a blob or a wire
+/// handshake. Same shape as every other signature in the tree
+/// (`pool::head::Head::signing_payload`): domain string, then each field
+/// length-prefixed so no two different entries can produce the same bytes
+/// by concatenation.
+pub const ENTRY_DOMAIN: &[u8] = b"talebox-entry-v1";
+
 /// One queued write.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+///
+/// Immutable, op-id'd, and — once a device has a key — **self-verifying**:
+/// the entry says which device wrote it and proves it, so it no longer
+/// needs the socket it arrived on to vouch for it. That is the whole
+/// point: a fact anyone may carry (`docs/talebox_implementation.md`, D1).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Entry {
 	/// Client-minted op id (see `proto::mint_op`)
 	pub op: String,
@@ -71,6 +88,79 @@ pub struct Entry {
 	pub base: Option<String>,
 	/// Unix seconds
 	pub queued_at: u64,
+
+	/// The public half of the [`DeviceKey`] that signed this, hex.
+	///
+	/// Absent on everything queued before this device had a key, and on
+	/// every replayed entry whose value has since been folded — a signature
+	/// covers a value, so a coalesced run is not the thing that was signed.
+	/// Defaulted and skipped, so a journal written by either build reads in
+	/// the other.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub device: Option<String>,
+	/// The signature over [`Entry::signing_payload`], hex.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub sig: Option<String>,
+}
+
+impl Entry {
+	/// `talebox-entry-v1 ‖ device ‖ op ‖ resource ‖ value ‖ base ‖ queued_at`,
+	/// each string length-prefixed.
+	///
+	/// The device is *in* the payload, so a signature can't be lifted onto
+	/// another device's name; `base` carries a presence byte, because "a
+	/// create" and "an edit against the empty version" are different writes.
+	pub fn signing_payload(&self, device: &str) -> Vec<u8> {
+		let mut out = Vec::with_capacity(
+			ENTRY_DOMAIN.len() + 64 + self.resource.len() + self.value.len(),
+		);
+		out.extend_from_slice(ENTRY_DOMAIN);
+		let mut push = |v: &str| {
+			out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+			out.extend_from_slice(v.as_bytes());
+		};
+		push(device);
+		push(&self.op);
+		push(&self.resource);
+		push(&self.value);
+		match &self.base {
+			Some(base) => {
+				out.push(1);
+				out.extend_from_slice(&(base.len() as u32).to_le_bytes());
+				out.extend_from_slice(base.as_bytes());
+			},
+			None => out.push(0),
+		}
+		out.extend_from_slice(&self.queued_at.to_le_bytes());
+		out
+	}
+
+	/// Signs this entry as `key`'s device, replacing whatever was there.
+	pub fn sign(&mut self, key: &DeviceKey) {
+		let sig = key.sign(&self.signing_payload(key.public()));
+		self.device = Some(key.public().to_owned());
+		self.sig = Some(sig);
+	}
+
+	/// Drops the signature: what a caller does when it changes the value
+	/// under someone else's name (a stage folding a run, a replay rewriting
+	/// a resource). An entry with a signature that doesn't cover it would be
+	/// worse than an unsigned one.
+	pub fn unsign(&mut self) {
+		self.device = None;
+		self.sig = None;
+	}
+
+	/// **The device that wrote this, if the entry proves it.**
+	///
+	/// The one question a reader of a carried entry asks. Unsigned is
+	/// `None`; so is a signature that doesn't verify — there is no third
+	/// answer, and no error to log-and-continue past. Who that device
+	/// *belongs* to is auth's registry to say, never this crate's.
+	pub fn signed_by(&self) -> Option<&str> {
+		let (device, sig) = (self.device.as_deref()?, self.sig.as_deref()?);
+		secret::verify(device, &self.signing_payload(device), sig).then_some(device)
+	}
 }
 
 /// What the owner did with a queued write. Every variant is the write
@@ -149,6 +239,10 @@ impl Acked {
 
 pub struct Journal {
 	path: PathBuf,
+	/// This device's identity, when it has one. Every write *this* journal
+	/// mints is signed with it; nothing it merely holds for somebody else
+	/// ever is.
+	device: Option<Arc<DeviceKey>>,
 	/// Open in append mode for the life of the journal
 	file: File,
 	/// Queue order, oldest first. FIFO across resources.
@@ -178,6 +272,7 @@ impl Journal {
 		let file = OpenOptions::new().append(true).create(true).open(&path)?;
 		let mut journal = Self {
 			path,
+			device: None,
 			file,
 			entries,
 			awaiting,
@@ -194,6 +289,18 @@ impl Journal {
 		journal.maybe_compact()?;
 		Ok(journal)
 	}
+
+	/// Signs everything this journal queues from here on with this device.
+	///
+	/// Builder form, for the one line an app writes at startup:
+	/// `Journal::open(path)?.signed_by(device)`.
+	pub fn signed_by(mut self, device: Arc<DeviceKey>) -> Self {
+		self.device = Some(device);
+		self
+	}
+
+	/// The device this journal signs as, if any (hex public key).
+	pub fn device(&self) -> Option<&str> { self.device.as_deref().map(DeviceKey::public) }
 
 	/// Queues a write, coalescing with a pending, not-yet-sent entry for
 	/// the same resource. Returns the op id the write will travel under.
@@ -224,6 +331,9 @@ impl Journal {
 			.entries
 			.iter()
 			.position(|e| e.resource == resource && !self.sent.contains(&e.op));
+		// Cloned out first so the entry below can borrow itself mutably; an
+		// `Arc` clone, not a key copy.
+		let device = self.device.clone();
 		let entry = if let Some(i) = pending {
 			let entry = &mut self.entries[i];
 			// Net effect wins, but the *oldest* base stays: the version
@@ -233,15 +343,25 @@ impl Journal {
 			// entry that started as one. Op id and queue position are the
 			// original's; nobody has seen either yet.
 			entry.value = value.into();
+			// The signature covers the value, so the fold re-signs: it is this
+			// device's own write either way, under the id nobody has seen yet.
+			match &device {
+				Some(key) => entry.sign(key),
+				None => entry.unsign(),
+			}
 			entry.clone()
 		} else {
-			let entry = Entry {
+			let mut entry = Entry {
 				op: mint_op(),
 				resource: resource.into(),
 				value: value.into(),
 				base: base.map(Into::into),
 				queued_at,
+				..Default::default()
 			};
+			if let Some(key) = &device {
+				entry.sign(key);
+			}
 			self.entries.push(entry.clone());
 			entry
 		};
@@ -270,39 +390,58 @@ impl Journal {
 	/// same replay twice queues one write, not two. An op already **in
 	/// flight** is untouchable for the same reason it is in [`Self::push`]:
 	/// the owner may have recorded it under that id already.
-	pub fn push_op(
-		&mut self,
-		op: &str,
-		resource: &str,
-		value: &str,
-		base: Option<&str>,
-		queued_at: u64,
-	) -> io::Result<bool> {
+	///
+	/// It takes a whole [`Entry`] because an entry may carry its author's
+	/// signature, and a signature is only worth anything travelling *with*
+	/// the fields it covers. This journal never signs here: what a stage or
+	/// a returning node replays is somebody else's write, and a box that
+	/// signed those as itself would be inventing provenance. What arrives
+	/// unsigned, or signed over something else, is stored unsigned — see
+	/// [`Self::store`].
+	pub fn push_op(&mut self, entry: &Entry) -> io::Result<bool> {
+		let op = entry.op.as_str();
 		if self.awaiting.iter().any(|w| w.entry.op == op) {
 			debug!("Op {op} already landed; not re-queuing it.");
 			return Ok(false);
 		}
-		let entry = match self.entries.iter().position(|e| e.op == op) {
+		let stored = match self.entries.iter().position(|e| e.op == op) {
 			Some(_) if self.sent.contains(op) => return Ok(true),
 			Some(i) => {
-				self.entries[i].value = value.into();
-				self.entries[i].clone()
+				let stored = &mut self.entries[i];
+				stored.value = entry.value.clone();
+				stored.device = entry.device.clone();
+				stored.sig = entry.sig.clone();
+				Self::store(stored);
+				stored.clone()
 			},
 			None => {
-				let entry = Entry {
-					op: op.into(),
-					resource: resource.into(),
-					value: value.into(),
-					base: base.map(Into::into),
-					queued_at,
-				};
-				self.entries.push(entry.clone());
-				entry
+				let mut fresh = entry.clone();
+				Self::store(&mut fresh);
+				self.entries.push(fresh.clone());
+				fresh
 			},
 		};
-		self.append(Record::Put(entry))?;
+		self.append(Record::Put(stored))?;
 		self.maybe_compact()?;
 		Ok(true)
+	}
+
+	/// Drops a signature that doesn't cover the entry it is on.
+	///
+	/// One rule instead of a case per caller: a replay that re-mints a
+	/// resource, a stage that folds a run, an entry that arrived with a
+	/// forged signature — all of them are "the proof doesn't match the
+	/// fields", and all of them end up honestly unsigned rather than
+	/// carrying a lie a later carrier would be blamed for.
+	fn store(entry: &mut Entry) {
+		if entry.device.is_some() && entry.signed_by().is_none() {
+			warn!(
+				"Entry {} came with a signature that doesn't cover it; storing it \
+				 unsigned.",
+				entry.op
+			);
+			entry.unsign();
+		}
 	}
 
 	/// FIFO across resources: entries in queue order, oldest first.
@@ -1004,5 +1143,150 @@ mod tests {
 		);
 		j.ack(&b, Outcome::Duplicate, None).unwrap();
 		assert_eq!(j.pending_resources(), vec!["chunks/a/value".to_string()]);
+	}
+
+	// ── signed entries (D1) ───────────────────────────────────────────
+
+	fn device() -> Arc<DeviceKey> { Arc::new(DeviceKey::mint()) }
+
+	#[test]
+	fn a_signed_entry_says_who_wrote_it_after_a_restart() {
+		let dir = tmp_dir("signed");
+		let path = dir.join("j.jsonl");
+		let key = device();
+		{
+			let mut j = Journal::open(&path).unwrap().signed_by(key.clone());
+			assert_eq!(j.device(), Some(key.public()));
+			j.push("chunks/a/value", "# Packing list\n", None).unwrap();
+			j.push("chunks/b/value", "# Firewood\n", Some("h1"))
+				.unwrap();
+		}
+		// The proof is on disk, not in the process that made it: a phone that
+		// reboots at the campsite still has writes anyone can attribute
+		let j = Journal::open(&path).unwrap();
+		for entry in j.iter() {
+			assert_eq!(entry.signed_by(), Some(key.public()));
+		}
+	}
+
+	#[test]
+	fn a_fold_re_signs_what_it_folded() {
+		let dir = tmp_dir("signed_fold");
+		let key = device();
+		let mut j = Journal::open(dir.join("j.jsonl"))
+			.unwrap()
+			.signed_by(key.clone());
+		j.push("chunks/a/value", "v1", Some("h1")).unwrap();
+		j.push("chunks/a/value", "v2", Some("h1")).unwrap();
+		let entry = j.iter().next().unwrap();
+		assert_eq!(entry.value, "v2");
+		assert_eq!(
+			entry.signed_by(),
+			Some(key.public()),
+			"forty edits are one write, and the one write is signed"
+		);
+	}
+
+	#[test]
+	fn a_journal_with_no_key_writes_exactly_what_it_always_did() {
+		let dir = tmp_dir("unsigned");
+		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
+		j.push("chunks/a/value", "1", None).unwrap();
+		let entry = j.iter().next().unwrap();
+		assert_eq!(j.device(), None);
+		assert_eq!(
+			(entry.device.as_deref(), entry.sig.as_deref()),
+			(None, None)
+		);
+		assert_eq!(entry.signed_by(), None);
+	}
+
+	#[test]
+	fn an_entry_signature_lives_on_its_own_plane() {
+		let key = DeviceKey::mint();
+		let payload = Entry {
+			op: "lusab_babad".into(),
+			resource: "chunks/a/value".into(),
+			value: "1".into(),
+			..Default::default()
+		}
+		.signing_payload(key.public());
+		assert!(payload.starts_with(ENTRY_DOMAIN));
+		// A device key is not a node key, and these bytes must never verify as
+		// anything a node signs — the domain string is what makes that true by
+		// construction rather than by everyone remembering.
+		for other in [
+			&b"talebox-head-v1"[..],
+			b"talebox-doc-v1",
+			b"talebox-release-v1",
+			b"talebox-wire-v1",
+			b"talebox-blob-v1",
+		] {
+			assert!(!payload.starts_with(other));
+		}
+	}
+
+	#[test]
+	fn two_different_writes_can_never_share_a_payload() {
+		// The length prefixes are the reason: without them "ab"+"c" and
+		// "a"+"bc" are the same bytes, and one signature covers two writes.
+		let key = DeviceKey::mint();
+		let of = |resource: &str, value: &str| {
+			Entry {
+				op: "lusab_babad".into(),
+				resource: resource.into(),
+				value: value.into(),
+				..Default::default()
+			}
+			.signing_payload(key.public())
+		};
+		assert_ne!(of("chunks/ab/value", "c"), of("chunks/a/value", "bc"));
+
+		// And a create is not an edit against nothing
+		let create = Entry {
+			op: "lusab_babad".into(),
+			base: None,
+			..Default::default()
+		};
+		let edit = Entry {
+			base: Some(String::new()),
+			..create.clone()
+		};
+		assert_ne!(
+			create.signing_payload(key.public()),
+			edit.signing_payload(key.public())
+		);
+	}
+
+	#[test]
+	fn a_carried_entry_keeps_its_authors_proof_and_never_gains_ours() {
+		let dir = tmp_dir("carried");
+		let anna = DeviceKey::mint();
+		let mut entry = Entry {
+			op: "lusab_babad".into(),
+			resource: "chunks/a/value".into(),
+			value: "# Firewood\n".into(),
+			base: None,
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(&anna);
+
+		// The Pi has a key of its own, and it is nobody's alibi
+		let mut j = Journal::open(dir.join("j.jsonl"))
+			.unwrap()
+			.signed_by(device());
+		assert!(j.push_op(&entry).unwrap());
+		assert_eq!(j.iter().next().unwrap().signed_by(), Some(anna.public()));
+
+		// A forged proof is stored as no proof at all, never as a proof
+		let mut forged = entry.clone();
+		forged.op = "babab_babab".into();
+		forged.value = "# Firewood, and take the car\n".into();
+		assert!(j.push_op(&forged).unwrap());
+		let stored = j.iter().find(|e| e.op == "babab_babab").unwrap();
+		assert_eq!(stored.signed_by(), None);
+		assert_eq!(stored.device, None, "an unproven claim isn't kept either");
+		assert_eq!(stored.value, "# Firewood, and take the car\n");
 	}
 }

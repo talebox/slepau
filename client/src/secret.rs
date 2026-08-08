@@ -1,4 +1,4 @@
-//! Where the token lives.
+//! Where the token — and the device's own name — live.
 //!
 //! The core holds exactly **one** token: the one for the configured home
 //! node. That's what makes chapter 2's switch to public verification a
@@ -10,6 +10,11 @@
 //! Keystore, Secret Service, Keychain) are strictly better where they
 //! exist and vary wildly where they don't; the app layer swaps them in by
 //! implementing [`TokenStore`], so nothing above this file has to care.
+//!
+//! Beside it lives the other thing this device holds: a [`DeviceKey`].
+//! A token says *what you may read*; the key says *who wrote this*. They
+//! are deliberately different questions — see [`DeviceKey`] for the line
+//! this key never crosses.
 
 use std::{
 	fs,
@@ -17,7 +22,9 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use log::warn;
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use log::{info, warn};
+use proquint::Quintable;
 
 /// Read/write access to the one token, whoever ends up holding it
 pub trait TokenStore {
@@ -73,6 +80,137 @@ fn restrict(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn restrict(_path: &Path) -> io::Result<()> { Ok(()) }
 
+// ── the device's own name ──────────────────────────────────────────────
+
+/// This device's identity key: an Ed25519 pair minted once and kept for
+/// as long as the app data dir survives.
+///
+/// **It signs, and it never opens anything.** Authorship is implicit in an
+/// authenticated socket only for as long as every write arrives on the
+/// socket that made it; the moment one phone relays another's entry the
+/// owner cannot take the carrier's word for it. So the entry carries its
+/// own proof and the socket stops being the evidence.
+///
+/// Custody does not move a millimetre for this: this is an *identity* key,
+/// never a read key. A device holding one can prove what it wrote and can
+/// still unseal nothing — the family key and the pen stay where they were
+/// (`docs/talebox_implementation.md`, "What this spends").
+///
+/// Raw 32 bytes at `0600`, the same on-disk convention as every other key
+/// this repo writes (`pool::seal::write_key`); one `keys/` grammar, not
+/// two.
+pub struct DeviceKey {
+	key: SigningKey,
+	/// The public half, lowercase hex — what auth's registry is keyed by
+	/// and what rides on every entry.
+	public: String,
+}
+
+impl DeviceKey {
+	/// A fresh identity, on nobody's disk yet.
+	pub fn mint() -> Self { Self::from(SigningKey::from_bytes(&rand::random())) }
+
+	/// Opens the key at `path`, minting and persisting one if there isn't a
+	/// readable key there.
+	///
+	/// A file we can't read as a key is re-minted, loudly, rather than
+	/// fatal: this device then enrols again at its next login and life goes
+	/// on. Nothing a person can see is lost — a device key proves who wrote
+	/// something, and losing it costs a re-enrolment, not data.
+	pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+		let path = path.as_ref();
+		match fs::read(path) {
+			Ok(bytes) => match <[u8; 32]>::try_from(bytes.as_slice()) {
+				Ok(bytes) => return Ok(Self::from(SigningKey::from_bytes(&bytes))),
+				Err(_) => warn!(
+					"Device key at '{}' isn't 32 bytes; minting a fresh one.",
+					path.display()
+				),
+			},
+			Err(err) if err.kind() != ErrorKind::NotFound => warn!(
+				"Couldn't read the device key at '{}': {err}. Minting a fresh one.",
+				path.display()
+			),
+			Err(_) => {},
+		}
+		let key = Self::mint();
+		if let Some(dir) = path.parent() {
+			if !dir.as_os_str().is_empty() {
+				fs::create_dir_all(dir)?;
+			}
+		}
+		fs::write(path, key.key.to_bytes())?;
+		restrict(path)?;
+		info!("Minted device {} at '{}'.", key.id(), path.display());
+		Ok(key)
+	}
+
+	/// The public half, lowercase hex. This is the name auth records.
+	pub fn public(&self) -> &str { &self.public }
+
+	/// The short name a human (or a log line) reads: [`device_id`] of the
+	/// public half.
+	pub fn id(&self) -> String { device_id(&self.public).unwrap_or_default() }
+
+	/// Signs `payload`, hex.
+	pub fn sign(&self, payload: &[u8]) -> String {
+		hex::encode(self.key.sign(payload).to_bytes())
+	}
+}
+
+impl From<SigningKey> for DeviceKey {
+	fn from(key: SigningKey) -> Self {
+		let public = hex::encode(key.verifying_key().to_bytes());
+		Self { key, public }
+	}
+}
+
+impl std::fmt::Debug for DeviceKey {
+	/// The public half only — a secret that prints itself ends up in a log.
+	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+		write!(f, "DeviceKey({})", self.id())
+	}
+}
+
+/// Does `sig` (hex) verify over `payload` under `public` (hex)?
+///
+/// Anything malformed — either string, either length — is a plain `false`.
+/// A verifier's answer to garbage is "no", never a panic and never an
+/// error a caller might log and continue past.
+pub fn verify(public: &str, payload: &[u8], sig: &str) -> bool {
+	let (Some(public), Some(sig)) = (key_bytes(public), sig_bytes(sig)) else {
+		return false;
+	};
+	let Ok(key) = VerifyingKey::from_bytes(&public) else {
+		return false;
+	};
+	key.verify(payload, &Signature::from_bytes(&sig)).is_ok()
+}
+
+/// The short, human-readable name of a device: the first four bytes of its
+/// public key as a proquint (`babab-dabab`).
+///
+/// A public key is already 32 random-looking bytes, so no hash buys
+/// anything here. It is a *label*, never a credential — verification
+/// always uses the whole key — and it exists because vreji's provenance
+/// records and the family's screens have to name a device in something a
+/// person can read out loud. `None` if the key isn't one.
+pub fn device_id(public: &str) -> Option<String> { Some(device_num(public)?.to_quint()) }
+
+/// [`device_id`] as the number behind it, for the one consumer that needs
+/// a number: vreji's records are columns, and its id column is a `u64`
+/// that renders as a proquint on the way out.
+pub fn device_num(public: &str) -> Option<u32> {
+	let bytes = key_bytes(public)?;
+	Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn key_bytes(public: &str) -> Option<[u8; 32]> {
+	hex::decode(public).ok()?.try_into().ok()
+}
+
+fn sig_bytes(sig: &str) -> Option<[u8; 64]> { hex::decode(sig).ok()?.try_into().ok() }
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -116,5 +254,67 @@ mod tests {
 		let store = FileToken::new(&dir.join("token"));
 		store.set("   \n").unwrap();
 		assert_eq!(store.get(), None);
+	}
+
+	#[test]
+	fn a_device_keeps_its_name_across_restarts() {
+		let dir = tmp("device");
+		let path = dir.join("device.key");
+		let first = DeviceKey::open(&path).unwrap();
+		// The app restarts; the device is the same device, or every entry it
+		// ever signed stops being attributable to it
+		let again = DeviceKey::open(&path).unwrap();
+		assert_eq!(first.public(), again.public());
+		assert_eq!(first.id(), again.id());
+		assert_eq!(first.public().len(), 64, "32 bytes, hex");
+		assert_ne!(first.public(), DeviceKey::mint().public());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn the_device_key_is_owner_only() {
+		use std::os::unix::fs::PermissionsExt;
+		let dir = tmp("device_perms");
+		let path = dir.join("device.key");
+		DeviceKey::open(&path).unwrap();
+		let mode = fs::metadata(&path).unwrap().permissions().mode();
+		assert_eq!(mode & 0o777, 0o600);
+		assert_eq!(fs::read(&path).unwrap().len(), 32, "raw bytes, like keys/");
+	}
+
+	#[test]
+	fn a_key_file_we_cant_read_is_re_minted_not_fatal() {
+		let dir = tmp("device_torn");
+		let path = dir.join("device.key");
+		fs::write(&path, b"half a key").unwrap();
+		let key = DeviceKey::open(&path).unwrap();
+		// And it persisted, so the *next* boot is stable again
+		assert_eq!(DeviceKey::open(&path).unwrap().public(), key.public());
+	}
+
+	#[test]
+	fn a_signature_verifies_only_over_what_was_signed() {
+		let key = DeviceKey::mint();
+		let sig = key.sign(b"the packing list");
+		assert!(verify(key.public(), b"the packing list", &sig));
+		// Different bytes, another device, a mangled signature: all "no"
+		assert!(!verify(key.public(), b"the packing lisT", &sig));
+		assert!(!verify(
+			DeviceKey::mint().public(),
+			b"the packing list",
+			&sig
+		));
+		assert!(!verify(key.public(), b"the packing list", "ff"));
+		assert!(!verify("not a key", b"the packing list", &sig));
+		assert!(!verify("", b"", ""));
+	}
+
+	#[test]
+	fn a_device_id_is_a_proquint_a_human_can_read() {
+		let key = DeviceKey::mint();
+		let id = device_id(key.public()).unwrap();
+		assert_eq!(id.len(), 11, "u32 proquint is 2 quints + separator");
+		assert_eq!(id, key.id());
+		assert_eq!(device_id("nonsense"), None);
 	}
 }

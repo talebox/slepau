@@ -22,6 +22,9 @@ use crate::core::Shell;
 
 /// A request that never answers must not hang the UI
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// Where a device tells a node its name. auth records it against whoever
+/// the token names, and grants it nothing.
+const DEVICE_ENROLL: &str = "/auth/user/device";
 /// …except a photo on a slow link — going either way — which is allowed to
 /// take a while before we decide nobody is listening
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -178,16 +181,58 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 			info!("Couldn't save the token ({err}); it lives in memory only.");
 		}
 		if let Some(handle) = shell.handle() {
-			handle.set_token(Some(token));
+			handle.set_token(Some(token.clone()));
 		}
+		// A login is the one moment we certainly hold a good token, so it is
+		// when this device says its name. Off this request's path, because
+		// the answer here is the login's and nothing about enrolling may
+		// delay or fail it.
+		tauri::async_runtime::spawn(enroll(shell.clone(), token));
 	} else if cleared {
 		info!("The node cleared the token; the core is signed out.");
 		shell.token().clear().ok();
 		if let Some(handle) = shell.handle() {
 			handle.set_token(None);
 		}
+		// The key stays. It is this device's name, not a credential: a
+		// signed-out phone is the same phone, and the entries it queued
+		// before are still its own.
 	}
 	headers
+}
+
+/// Tells the node which device this is.
+///
+/// Best-effort by design. A device the node hasn't heard of yet writes
+/// perfectly well — its entries simply read as unsigned to the owner until
+/// the next login gets through — so nothing here is worth a failed login or
+/// a message in front of a member.
+async fn enroll(shell: Arc<Shell>, token: String) {
+	let Some(node) = shell.node() else { return };
+	let Ok(url) = resolve(&node, DEVICE_ENROLL) else {
+		return;
+	};
+	let device = shell.device();
+	let sent = shell
+		.http
+		.post(&url)
+		.timeout(TIMEOUT)
+		.header("content-type", "application/json")
+		.header("cookie", format!("auth={token}"))
+		.body(serde_json::json!({ "key": device.public() }).to_string())
+		.send()
+		.await;
+	match sent {
+		Ok(reply) if reply.status().is_success() => {
+			debug!("{node} knows this device ({}).", device.id())
+		},
+		Ok(reply) => debug!(
+			"{node} didn't take this device ({}); writes still land, they just \
+			 won't say who made them.",
+			reply.status()
+		),
+		Err(err) => debug!("Couldn't tell {node} about this device: {}", reason(&err)),
+	}
 }
 
 /// What the node answered, in bytes.

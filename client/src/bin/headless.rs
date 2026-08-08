@@ -21,7 +21,7 @@ use client::{
 	cache::Cache,
 	conn::{self, Config, Event, Handle, NodeUploader, Status, Uploads, MEDIA_POST},
 	journal::Journal,
-	secret::{FileToken, TokenStore},
+	secret::{DeviceKey, FileToken, TokenStore},
 	upload::Spool,
 };
 use serde::Deserialize;
@@ -88,9 +88,20 @@ async fn run() {
 		.into();
 
 	let token_store = FileToken::new(data.join("token"));
-	let journal = Journal::open(data.join("journal")).expect("a writable journal");
+	// One key per data dir, beside the journal it signs for: a walkthrough
+	// that kills this binary and starts it again is the same device coming
+	// back, so the entries it queued stay attributable to it.
+	let device =
+		Arc::new(DeviceKey::open(data.join("device.key")).expect("a writable device key"));
+	let journal = Journal::open(data.join("journal"))
+		.expect("a writable journal")
+		.signed_by(device.clone());
 	let mut cache = Cache::open(data.join("cache.json")).expect("a writable cache");
-	out(json!({"event": "ready", "pending": journal.pending_count()}));
+	out(json!({
+		"event": "ready",
+		"pending": journal.pending_count(),
+		"device": device.id(),
+	}));
 
 	// Media uploads: spooled beside the journal, posted over plain HTTP.
 	// The app hands the core an uploader built on the bridge's transport;

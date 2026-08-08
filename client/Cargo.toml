@@ -15,6 +15,11 @@ brotli.workspace = true
 log.workspace = true
 proquint.workspace = true
 rand.workspace = true
+# The device identity key (`secret::DeviceKey`) and the signature every
+# journal entry carries. Pure Rust, no system deps: it builds for Android
+# like the rest of this crate.
+ed25519-dalek.workspace = true
+hex.workspace = true
 
 tokio = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }

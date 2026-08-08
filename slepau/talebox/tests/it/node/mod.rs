@@ -323,6 +323,7 @@ impl Spawn {
 			.env("K_ROOT", p("root.k"))
 			.env("K_ROOT_PUB", p("root.pub"))
 			.env("REVOKED_PATH", p("revoked.json"))
+			.env("DEVICES_PATH", p("devices.json"))
 			.env("DB_PATH_LOG", p("vreji_db"))
 			.env("POOL_FOLDER", p("pool"))
 			.env("TALEBOX_BINARY", p("talebox"))

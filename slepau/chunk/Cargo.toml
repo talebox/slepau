@@ -9,6 +9,11 @@ edition.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
+# A signed write arrives here as loose socket fields, and only the entry the
+# author actually signed verifies — so the door rebuilds a
+# `client::journal::Entry` to hand `auth::device`, and names the device in
+# vreji with `client::secret`.
+client.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 tokio.workspace = true

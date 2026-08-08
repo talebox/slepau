@@ -249,6 +249,7 @@ mod tests {
 			value: "not json".into(),
 			base: None,
 			queued_at: 0,
+			..Default::default()
 		};
 		assert_eq!(Upload::of(&entry), None);
 	}

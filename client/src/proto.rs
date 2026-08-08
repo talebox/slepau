@@ -48,6 +48,62 @@ pub struct SocketMessage {
 	/// writer believed it was editing. Absent means "no opinion".
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub base: Option<String>,
+
+	/// The three fields that make a write **self-verifying**: when they are
+	/// all here, the owner can check who wrote it without taking the
+	/// socket's word for it (`client::journal::Entry::signed_by`).
+	///
+	/// `at` is the author's `queued_at` — part of what the signature covers,
+	/// so it has to travel with it. All three are absent for a client that
+	/// doesn't journal (today's browser) and for a device that has no key
+	/// yet, and a door that gets none of them behaves exactly as it did
+	/// before there were any: the token is still what says who you are.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub device: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub sig: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub at: Option<u64>,
+}
+
+impl SocketMessage {
+	/// A queued write, on its way out. Everything the owner needs to answer
+	/// it, and everything it needs to know who wrote it.
+	///
+	/// Not a `From` impl: this module already blanket-converts every
+	/// `Serialize` into a value message, and an entry is one.
+	pub fn write(entry: &crate::journal::Entry) -> Self {
+		Self {
+			resource: entry.resource.clone(),
+			value: Some(entry.value.clone()),
+			op: Some(entry.op.clone()),
+			base: entry.base.clone(),
+			device: entry.device.clone(),
+			sig: entry.sig.clone(),
+			// Only where it means something: an unsigned entry's clock is
+			// nobody's business but its own journal's.
+			at: entry.sig.is_some().then_some(entry.queued_at),
+			..Default::default()
+		}
+	}
+
+	/// The write this message carries, as the journal entry it was.
+	///
+	/// The round trip that makes provenance possible: an author's journal
+	/// signs an [`Entry`](crate::journal::Entry), the fields ride here, and
+	/// the owner rebuilds the same entry to ask it who signed it. Missing
+	/// `op` means this isn't a journaled write at all.
+	pub fn entry(&self) -> Option<crate::journal::Entry> {
+		Some(crate::journal::Entry {
+			op: self.op.clone()?,
+			resource: self.resource.clone(),
+			value: self.value.clone().unwrap_or_default(),
+			base: self.base.clone(),
+			queued_at: self.at.unwrap_or_default(),
+			device: self.device.clone(),
+			sig: self.sig.clone(),
+		})
+	}
 }
 
 /// The node-level resource carrying [`Sealed`]: broadcast on every seal,
@@ -175,8 +231,7 @@ mod tests {
 			_type: Some(MessageType::Error),
 			resource: "chunks".into(),
 			value: Some("\"bad\"".into()),
-			op: None,
-			base: None,
+			..Default::default()
 		};
 		assert_eq!(
 			to_text(&m),
@@ -206,6 +261,39 @@ mod tests {
 		let m = from_text(r#"{"resource":"chunks","value":"1"}"#).unwrap();
 		assert_eq!(m.op, None);
 		assert_eq!(m.base, None);
+		assert_eq!(m.device, None);
+		assert_eq!(m.sig, None);
+		assert_eq!(m.at, None);
+	}
+
+	#[test]
+	fn a_signed_write_carries_its_own_proof() {
+		use crate::{journal::Entry, secret::DeviceKey};
+		let key = DeviceKey::mint();
+		let mut entry = Entry {
+			op: "lusab_babad".into(),
+			resource: "chunks/babab_dabab/value".into(),
+			value: "\"# Note\"".into(),
+			base: Some("1234".into()),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(&key);
+
+		let m = SocketMessage::write(&entry);
+		// Everything the signature covers rides with it, so the owner can
+		// rebuild the entry byte for byte and ask it who wrote it
+		let back = from_text(&to_text(&m)).unwrap().entry().unwrap();
+		assert_eq!(back, entry);
+		assert_eq!(back.signed_by(), Some(key.public()));
+
+		// An unsigned write says nothing about its clock: same bytes as before
+		// any of this existed
+		entry.unsign();
+		assert_eq!(
+			to_text(&SocketMessage::write(&entry)),
+			r##"{"resource":"chunks/babab_dabab/value","value":"\"# Note\"","op":"lusab_babad","base":"1234"}"##
+		);
 	}
 
 	#[test]

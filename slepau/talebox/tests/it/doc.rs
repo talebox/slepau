@@ -166,7 +166,7 @@ fn first_boot_signs_an_epoch_one_doc_naming_this_box_root() {
 		"first boot says what it wrote:\n{printed}"
 	);
 	assert!(
-		printed.contains(&format!("This box is '{name}'")),
+		printed.contains(&format!("this box is '{name}'")),
 		"first boot introduces the node by name:\n{printed}"
 	);
 }

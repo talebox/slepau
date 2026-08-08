@@ -445,9 +445,8 @@ fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 	let secret = PathBuf::from(env_or("K_ROOT", K_ROOT.as_str()));
 	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
 	match crate::doc::bootstrap(pool, &POOL_HOUSEHOLD, &secret, &public)? {
-		Bootstrapped::Already { .. } => {
-			// Found. Say nothing — a box that's already set up doesn't need
-			// its own state narrated back to it.
+		Bootstrapped::Already { epoch, .. } => {
+			println!("Placement doc: found (epoch {epoch})");
 		},
 		Bootstrapped::Written(doc) => {
 			println!(

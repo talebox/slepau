@@ -63,7 +63,7 @@ fn unfederated(path: &str, method: &Method) -> Route {
 /// `POST` for the doors that only exist as writes; `GET` otherwise.
 fn method_for(row: &Dialed) -> Method {
 	match row.mounted.as_str() {
-		"/fed/join" | "/pool/claim" | "/login" => Method::POST,
+		"/fed/join" | "/pool/claim" | "/pool/union/offer" | "/login" => Method::POST,
 		_ => Method::GET,
 	}
 }
@@ -76,6 +76,7 @@ fn mounted_by_the_node(path: &str) -> bool {
 		|| path == routing::CLAIM
 		|| path.starts_with(routing::BLOB)
 		|| path.starts_with(routing::HOLDS)
+		|| path.starts_with(routing::UNION)
 		|| path.starts_with(routing::X)
 }
 

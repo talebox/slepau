@@ -94,9 +94,11 @@ roles have already half-collapsed, in these words:
 
 And the tree names its own gaps, honestly, in three places:
 
-- `common/src/stage.rs`: "*delivering* the re-queued writes to the owner
+- ~~`common/src/stage.rs`: "*delivering* the re-queued writes to the owner
   is a connection a stage does not yet have, so today the drain is a
-  truthful forecast and an unmoved queue."
+  truthful forecast and an unmoved queue."~~ **Closed by step 2** — that
+  connection is `client::union` + `talebox::union`, built as the general
+  verb rather than a stage-shaped pipe. See "Where step 2 landed".
 - `client/src/demote.rs`: canon is `talebox::fed::Unread`, "a `Canon` that
   answers 'I don't know' to every question", so every plan is a conflict
   copy; and "a node's own accepted writes are not journaled anywhere a
@@ -109,6 +111,10 @@ Read together, the three gaps are one gap: **there is no way to move
 entries between journals except the socket a client happens to hold.**
 That is where the first abstraction lands — not as new work on top of
 finishing the plan, but as the same work done once instead of three times.
+
+The first of the three is closed. The other two are steps 4 and 3, and
+neither needed a mechanism of its own once the verb existed — which is the
+argument, tested.
 
 ## Abstraction 1 — Journal + Pen
 
@@ -546,6 +552,75 @@ the socket. Until D2 there is no relayed entry to verify, so an unknown
 device stays a shrug rather than a door. When the mesh grows its second
 edge, that shrug becomes the decision the ledger warned about — and it is
 one function, in one place, to change.
+
+### Where step 2 landed (2026-08-08)
+
+D2 is in, stage → owner. The three gaps that were one gap are one
+connection now, and it was built as the general verb rather than as a
+stage-shaped pipe — which was the whole argument of this document:
+
+- **The verb is a file, not a protocol.** `client::union` is four types
+  and two pure functions — `Offer` → `Want` → `Cargo` → `Landings`,
+  `wanted()` and `duplicates()` — with no transport, no I/O and no
+  `async` anywhere in it. An id list, as promised: the day a family's
+  journal stops fitting in one, that file changes and its callers don't.
+- **The offer's cheap half pays for the round trip.** `Want` carries
+  `known` beside `want`, spelled out rather than left as a subtraction
+  two sides have to agree on. An op the owner already applied clears a
+  camper's queue with one 32-bit proquint crossing and no entry at all —
+  a phone that came home through another door, a delivery whose answer
+  was lost, a re-drain after a reboot, all of them free.
+- **Whole runs, and a filter that cannot tear one.** `StageJournal::cargo`
+  ships in the *journal's* order, never the asker's, and the only thing
+  the want list removes is an op the pen has already applied. Before a
+  cargo goes out, `demote::plan`'s coalescing folds each resource's run
+  into the one write that carries it — that fold is not an optimisation:
+  without it, forty campsite edits arriving at an owner that moved are
+  forty conflict copies instead of the one promise 6 allows.
+- **A landing and a refusal are different facts.** `Landing::outcome` is
+  an `Option`. Every *outcome* is the write landing (a conflict copy is
+  the write landing, as a copy) and clears the entry; `None` is the pen
+  refusing, and it clears nothing. The camper keeps their write, in the
+  pending count, where a human can see it. A wedged entry is visible; a
+  discarded one is not.
+- **The owner's end is not a second door.** `common::node::Intake` is a
+  two-question seam on the plane the carried services already share, and
+  `chunk::relay` answers it by calling `write_journaled` — the same five
+  rules, the same op-id dedupe, the same `auth::device::attribute`. There
+  is no relay-shaped copy of the base-version comparison, because the day
+  there are two of them is the day they disagree.
+- **It rides HTTP, not the wire.** `talebox::union` mounts
+  `POST /pool/union/{offer,cargo}` on the node's door, authenticated by
+  `common::blob`'s one function against the doc. The wire's four messages
+  did not change, and `common/src/socket.rs` was not opened.
+- **A box that lost the pen refuses the union**, with `Fenced`'s own
+  sentence and the owner's addresses in it. Taking the entries anyway
+  would make the receiver a second carrier for writes it can only relay
+  again, and a relay chain is how one refusal becomes three copies of a
+  note nobody can account for. Union moves entries; it never moves
+  authority and never acquires any.
+- **Delivery is a pass, not only an event.** The down-sweep is still what
+  *notices* the WAN came back, but a Pi that lost power at the campsite
+  and boots at home never sees a peer leave a down set it was never in.
+  So `union::deliver_held` sweeps whatever is actually on disk, every
+  beacon tick, to whichever owner is answering — and a journal with
+  nothing in it makes no request at all, which is every box that is not a
+  Pi in a glovebox.
+
+**What this spent, out loud.** On this path there is no token: the claimed
+user is vouched for by the doc-enrolled node that handed the entry over,
+plus the entry's own signature where it has one. That is the ledger's
+"authorization moves to the edge", arriving — bounded, for now, by the one
+edge that exists. The carrying node is trusted to have checked read rights
+before it offered; this end checks the proof, the rules, and nothing about
+the pocket. Step 5 (peer union) is where that trust needs its own tests,
+and it is one function, in one place.
+
+What this deliberately did **not** buy: canon is still `Unread`, so a plan
+still forecasts a conflict copy for every resource whether or not one is
+coming. The owner decides and the owner is right — but the number a human
+reads beforehand is pessimistic. That is step 4, and nothing here has to
+move for it.
 
 ## What this refuses
 

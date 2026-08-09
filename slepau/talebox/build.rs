@@ -233,6 +233,14 @@ fn routing(out_dir: &Path) {
 		"/// ([front].claim) \"You are a holder of this address\"; the receiving\n\
 		 /// node pulls the bytes itself and answers once it holds them.\n",
 	));
+	src.push_str(&node_route(
+		"union",
+		"UNION",
+		"/// `<UNION>offer` and `<UNION>cargo` ([front].union): entry union, the\n\
+		 /// one verb that moves journal entries between boxes \u{2014} see\n\
+		 /// `src/union.rs`. The node's, not a slepau's, because which box holds a\n\
+		 /// dataset's pen is the doc's runtime answer.\n",
+	));
 
 	fs::write(out_dir.join("routing.rs"), src).unwrap();
 }

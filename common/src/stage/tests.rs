@@ -628,3 +628,175 @@ fn a_staged_write_keeps_the_phones_proof_across_a_reboot() {
 		 make the proof stop verifying"
 	);
 }
+
+// ── the union verb ──────────────────────────────────────────────────
+//
+// `client::union` pins the verb's arithmetic; these pin *this journal's*
+// end of it — the half that reads and writes a disk, and the half that
+// decides what a camper still owns after the owner has spoken.
+
+// `Landed`, because `client::demote::Landing` is already `Landing` up
+// there. Two different answers to "what happened to this write" — one is
+// what a plan forecasts, one is what the owner said — and the day they
+// share a name in one file is the day a test asserts the wrong one.
+use client::union::{duplicates, wanted, Landing as Landed, Offer, Took};
+
+#[test]
+fn the_offer_is_every_campers_queue_in_the_order_it_will_ship() {
+	let dir = tmp("offer");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(
+		&mut journal,
+		"john",
+		"babab",
+		"babab-babab",
+		"# Packing list\n",
+	);
+	wrote(&mut journal, "john", "dabab", "dabab-dabab", "# Firewood\n");
+	wrote(&mut journal, "nina", "gutuk", "gutuk-gutuk", "# Tides\n");
+
+	assert_eq!(journal.held(), vec![
+		Held::new("john", "babab"),
+		Held::new("john", "dabab"),
+		Held::new("nina", "gutuk"),
+	]);
+}
+
+#[test]
+fn a_cargo_ships_in_the_queues_order_and_never_in_the_askers() {
+	let dir = tmp("cargo");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(&mut journal, "john", "babab", "babab-babab", "first");
+	wrote(&mut journal, "john", "dabab", "babab-babab", "second");
+
+	// The owner asks for them backwards. Queue order *is* the run — the
+	// second write is based on the value the first produced — so a cargo
+	// assembled in the order somebody asked would arrive inside out.
+	let cargo = journal.cargo(&[Held::new("john", "dabab"), Held::new("john", "babab")]);
+	assert_eq!(
+		cargo
+			.iter()
+			.map(|c| c.entry.op.as_str())
+			.collect::<Vec<_>>(),
+		vec!["babab", "dabab"]
+	);
+	assert!(cargo.iter().all(|c| c.user == "john"));
+
+	// And an op nobody asked for stays home.
+	assert!(
+		journal.cargo(&[Held::new("nina", "babab")]).is_empty(),
+		"one camper's op id is not another's"
+	);
+}
+
+/// **The round trip, end to end.** What the owner already had clears with
+/// nothing crossing; what it lacked rides over and lands.
+#[test]
+fn a_union_empties_the_queue_and_the_free_half_costs_no_entries() {
+	let dir = tmp("union");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(
+		&mut journal,
+		"john",
+		"babab",
+		"babab-babab",
+		"# Packing list\n",
+	);
+	wrote(&mut journal, "nina", "gutuk", "gutuk-gutuk", "# Tides\n");
+
+	// John came home through another door last week, so the owner's dedupe
+	// ring already holds his op.
+	let offer = Offer {
+		dataset: "home/chunk".into(),
+		held: journal.held(),
+	};
+	let want = wanted(&offer, |held| held.op == "babab");
+	assert_eq!(want.known, vec![Held::new("john", "babab")]);
+	assert_eq!(want.want, vec![Held::new("nina", "gutuk")]);
+
+	// The free half: one proquint crossed, and a camper's queue is shorter.
+	assert_eq!(journal.land(&duplicates(&want.known)).unwrap(), 1);
+	assert!(!journal.is_pending("john", "chunks/babab-babab/value"));
+
+	// The other half: the entry itself rides, and the owner's answer clears
+	// it — without the author's socket, which is the whole point.
+	let cargo = journal.cargo(&want.want);
+	assert_eq!(cargo.len(), 1);
+	let landed = Landed::landed(
+		&Held::new("nina", "gutuk"),
+		Took::new(Outcome::Applied, None),
+	);
+	assert_eq!(journal.land(&[landed]).unwrap(), 1);
+	assert!(journal.is_empty());
+
+	// On disk, not just in this process: the power bank may die next.
+	assert!(StageJournal::open(&*dir).unwrap().is_empty());
+}
+
+#[test]
+fn a_write_the_owner_refused_is_still_the_campers_write() {
+	let dir = tmp("refused");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(
+		&mut journal,
+		"john",
+		"babab",
+		"babab-babab",
+		"# Packing list\n",
+	);
+
+	let refused = Landed::refused(&Held::new("john", "babab"), "not a chunk id");
+	assert_eq!(journal.land(&[refused]).unwrap(), 0);
+	assert_eq!(
+		journal.pending_count(),
+		1,
+		"dropping somebody's note on the strength of one error string is the \
+		 silent loss promise 2 refuses \u{2014} and on disk it would look exactly \
+		 like having delivered it"
+	);
+	assert!(journal.is_pending("john", "chunks/babab-babab/value"));
+}
+
+#[test]
+fn a_write_acked_under_a_sequence_waits_for_the_seal_that_covers_it() {
+	let dir = tmp("sealed");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(&mut journal, "john", "babab", "babab-babab", "hi");
+
+	// The owner's sequence rides the landing unchanged, so a relayed write
+	// keeps the same durable-ack story a write off a socket has.
+	let landed = Landed::landed(
+		&Held::new("john", "babab"),
+		Took::new(Outcome::Created, Some(9)),
+	);
+	assert_eq!(journal.land(&[landed]).unwrap(), 1);
+	assert!(journal.is_empty(), "the queue is what a grey check reads");
+}
+
+/// The cargo is the author's entry, byte for byte — a proof that arrived
+/// at the owner covering anything else is a proof the owner refuses.
+#[test]
+fn what_rides_home_is_what_the_phone_signed() {
+	let dir = tmp("cargo_proof");
+	let phone = DeviceKey::mint();
+	let mut entry = Op {
+		op: "lusab_babad".into(),
+		resource: "chunks/babab-babab/value".into(),
+		value: "# Packing list\n".into(),
+		base: None,
+		queued_at: 1_700_000_000,
+		..Default::default()
+	};
+	entry.sign(&phone);
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	journal.accept("john", &entry).unwrap();
+
+	let cargo = journal.cargo(&journal.held());
+	assert_eq!(cargo[0].entry, entry);
+	assert_eq!(cargo[0].entry.signed_by(), Some(phone.public()));
+	assert_eq!(
+		cargo[0].user, "john",
+		"whose write it is rides beside the entry, because that is where the \
+		 file name already kept it"
+	);
+}

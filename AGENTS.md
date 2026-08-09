@@ -117,6 +117,8 @@ nu -c 'source scripts/source.nu; dev service chunk'  # test bench / dev * also w
 nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/testing.md)
 ```
 
+When running tests and using `nu -c` in bash commands you can do this `nu -c 'source scripts/source.nu; load_env_dev; cargo test --workspace out+err>| find --regex "^test result|FAILED|^failures"'`
+
 `test e2e` and `test fed` are the expensive lanes — many minutes, several
 real boxes, real nginx. Reach for them only when the change is about
 federation or cross-box routing; see [Validation](#validation).

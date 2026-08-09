@@ -25,6 +25,7 @@
 //! | [`web`] | the front door — the build-time table and the runtime doc layer |
 //! | [`fed`] | the federation wire: transport, node, and the release wave gate |
 //! | [`blob`] | the blob plane: placement, claims, and the bytes themselves |
+//! | [`union`] | entry union: a carrier's journal, offered to the pen that owns it |
 //! | [`doc`] | the placement doc's CLI — show, sign, push, checkout |
 //! | [`first_boot`] | the terminal ceremony that turns a binary into a box |
 //! | [`heal`] | the pool's maintenance pass |
@@ -40,6 +41,7 @@ pub mod heal;
 pub mod release;
 pub mod serve;
 pub mod status;
+pub mod union;
 pub mod update;
 pub mod web;
 

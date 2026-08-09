@@ -426,6 +426,9 @@ fn the_front_doors_routing_table_comes_from_the_table() {
 		("blob", "BLOB"),
 		("holds", "HOLDS"),
 		("claim", "CLAIM"),
+		// …and entry union, on the same door for the same reason: who holds a
+		// dataset's pen is the doc's runtime answer.
+		("union", "UNION"),
 	] {
 		let value = front
 			.get(key)
@@ -440,7 +443,7 @@ fn the_front_doors_routing_table_comes_from_the_table() {
 
 /// **Both doors answer the node's own routes identically.**
 ///
-/// `/fed/stream`, `/x/` and the three blob-plane paths are decided from the
+/// `/fed/stream`, `/x/` and the four node-plane paths are decided from the
 /// placement doc, which is runtime state — an nginx lane cannot render any
 /// of those rules, so it proxies them to the binary's own door and decides
 /// nothing. If a lane ever stopped doing that, a federated box behind nginx
@@ -459,7 +462,7 @@ fn every_nginx_lane_hands_the_nodes_own_routes_to_the_node() {
 	let renderer = fs::read_to_string(repo("scripts/nginx.nu"))
 		.expect("scripts/nginx.nu should be readable");
 
-	for key in ["fed_stream", "x", "blob", "holds", "claim"] {
+	for key in ["fed_stream", "x", "blob", "holds", "claim", "union"] {
 		assert!(
 			front.contains_key(key),
 			"config/routes.toml: [front].{key} is the node's own route; both the \

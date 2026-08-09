@@ -595,18 +595,25 @@ fn a_blob_address_is_never_read_as_an_id() {
 	assert_eq!(f.get(&Blobs::path(&address)), Route::Blob(address));
 }
 
-/// The census endpoint and the claim are the node's own axum routes, so
-/// the fallback table must never claim them — exactly as it must never
-/// claim the wire.
+/// The census endpoint, the claim and both union endpoints are the node's
+/// own axum routes, so the fallback table must never claim them — exactly
+/// as it must never claim the wire.
 #[test]
 fn the_node_plane_routes_are_not_in_the_fallback_table() {
 	assert_eq!(routing::BLOB, "/pool/blob/");
 	assert_eq!(routing::HOLDS, "/pool/holds/");
 	assert_eq!(routing::CLAIM, "/pool/claim");
-	for path in [routing::HOLDS, routing::CLAIM] {
+	assert_eq!(routing::UNION, "/pool/union/");
+	for path in [
+		routing::HOLDS.to_owned(),
+		routing::CLAIM.to_owned(),
+		format!("{}offer", routing::UNION),
+		format!("{}cargo", routing::UNION),
+	] {
 		assert!(
-			matches!(get(path), Route::NotFound),
-			"{path} is answered by crate::blob's handler, above the fallback"
+			matches!(get(&path), Route::NotFound),
+			"{path} is answered by crate::blob's or crate::union's handler, above \
+			 the fallback"
 		);
 	}
 }

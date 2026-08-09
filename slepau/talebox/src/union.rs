@@ -1,0 +1,483 @@
+//! **The union plane** — entry union, over the node's authenticated HTTP.
+//!
+//! [`client::union`] is the verb: `Offer` → `Want` → `Cargo` → `Landings`,
+//! four immutable types and two pure functions, testable without a socket.
+//! This module is the hop those four types take between two boxes, and the
+//! loop that decides to take it. Two endpoints, both of them the *node's*
+//! rather than a slepau's, because *which* box holds a dataset's pen is a
+//! runtime question the placement doc answers — which is the very question
+//! that made the sender a carrier:
+//!
+//! ```text
+//! POST /pool/union/offer   Offer  -> Want      "here is what I hold"
+//! POST /pool/union/cargo   Cargo  -> Landings  "here they are"
+//! ```
+//!
+//! ## Why HTTP, and not a fifth wire message
+//!
+//! [`common::wire`] is a 4 KiB control plane and says so at length: doc,
+//! beacon, head, ping, and [`common::wire::Wire::encode`] refuses anything
+//! larger in both directions. A stage's journal is a family's *writes* —
+//! whole values, a run at a time — so it belongs where the blobs already
+//! went, on the node-key-authenticated HTTP hop [`crate::blob`] built. The
+//! wire's four messages do not change (`docs/talebox_implementation.md`,
+//! D2), and nothing here is a second protocol: it is
+//! [`crate::blob::Plane::caller`]'s authentication, [`crate::blob::Http`]'s
+//! transport, and a different body.
+//!
+//! ## The pen is checked before the entries are
+//!
+//! A box that does not hold the offered dataset's pen refuses the whole
+//! union with [`common::fenced::Fenced`] — the same 409 and the same
+//! sentence every other fenced write gets, addresses included. Taking the
+//! entries anyway would make this box a second carrier for writes it can
+//! only relay again, and a relay chain is how one refusal turns into three
+//! copies of somebody's note nobody can account for. Union moves entries.
+//! It never moves authority, and it never *acquires* any either.
+//!
+//! ## The half that costs nothing, and pays anyway
+//!
+//! The offer's answer has two lists. `want` is the interesting one; `known`
+//! is the one that makes the round trip worth making even when the wire is
+//! slow: an op the owner already applied clears a camper's queue with
+//! nothing but its id crossing. A phone that came home through some other
+//! door, a stage that already delivered and lost the answer, a re-drain
+//! after a reboot — all of them are `known`, and all of them empty a
+//! journal for the price of one 32-bit proquint.
+//!
+//! ## Refusals are held, not dropped
+//!
+//! [`client::union::Landing::outcome`] is an `Option` and `None` clears
+//! nothing ([`common::stage::StageJournal::land`] is where that is
+//! enforced). A wedged entry is visible in a pending count; a discarded one
+//! is not.
+
+use std::sync::{Arc, Mutex};
+
+use axum::{
+	http::{HeaderMap, Method, StatusCode},
+	response::{IntoResponse, Response},
+	routing::post,
+	Json, Router,
+};
+use client::union::{
+	duplicates, wanted, Cargo, Held, Landing, Landings, Offer, Unioned, Want, UNION_MAX,
+};
+use common::{node::Intake, stage::StageJournal};
+use log::{debug, error, info, warn};
+use serde::{de::DeserializeOwned, Serialize};
+
+use crate::blob::{Http, Plane};
+
+/// `<UNION>offer` — where a carrier says what it holds.
+///
+/// Built rather than a `const` because [`crate::web::routing::UNION`] is
+/// generated from `config/routes.toml` and `concat!` won't take a static.
+/// One function per path so the router, the signature and the client all
+/// spell it the same way — a path signed one way and dialed another is a
+/// 403 with nothing to read.
+fn offer_path() -> String { format!("{}offer", crate::web::routing::UNION) }
+
+/// `<UNION>cargo` — where the entries themselves land.
+fn cargo_path() -> String { format!("{}cargo", crate::web::routing::UNION) }
+
+/// A refusal with its reason in the body, exactly as [`crate::blob`]'s is.
+/// Every one of these is read by a human staring at a queue that isn't
+/// emptying.
+fn refuse(status: StatusCode, why: &str) -> Response {
+	(status, format!("{why}\n")).into_response()
+}
+
+// ── the endpoints ──────────────────────────────────────────────────────
+
+/// Both halves of the verb, on the plane that already knows who is enrolled.
+///
+/// `None` — a box with no pool and so no node key — mounts nothing, which
+/// is right: there is no doc to recognise a caller against, and a union
+/// endpoint that answered anyway would take a stranger's writes.
+pub fn routes(plane: Option<Arc<Plane>>) -> Router {
+	let Some(plane) = plane else {
+		return Router::new();
+	};
+	let cargo = plane.clone();
+	Router::new()
+		.route(
+			&offer_path(),
+			post(move |headers: HeaderMap, Json(offer): Json<Offer>| {
+				let plane = plane.clone();
+				async move { offer_endpoint(&plane, offer, &headers) }
+			}),
+		)
+		.route(
+			&cargo_path(),
+			post(move |headers: HeaderMap, Json(body): Json<Cargo>| {
+				let plane = cargo.clone();
+				async move { cargo_endpoint(&plane, body, &headers) }
+			}),
+		)
+}
+
+/// **Who is asking, and may this box answer for that dataset at all** — the
+/// two questions both endpoints ask before they read a single entry.
+///
+/// Authentication then the fence, in that order and both before anything
+/// else: a box that has lost the pen must refuse the union with the doc's
+/// own sentence rather than with "I don't carry that slepau", which would
+/// send a carrier looking for a bug in its own deployment.
+fn allowed(
+	plane: &Plane,
+	dataset: &str,
+	path: &str,
+	headers: &HeaderMap,
+) -> Result<String, Response> {
+	let (name, _) = plane.caller(&Method::POST, path, headers)?;
+	if let Err(fenced) = common::fenced::check(
+		plane.doc().as_deref(),
+		dataset,
+		&plane.me(),
+		// Always a write: every reason to union is a write arriving.
+		true,
+	) {
+		// By name and by reason, because a carrier reads this as "my queue
+		// isn't moving" and the answer is in the sentence.
+		info!("[union] Refused {name}'s union of '{dataset}': {fenced}");
+		return Err(fenced.into_response());
+	}
+	Ok(name)
+}
+
+/// Where a relayed entry for this dataset lands, or a 404-shaped refusal
+/// saying this box doesn't carry that slepau.
+///
+/// Looked up *after* the fence, and after the cargo's ceiling where there
+/// is one, because it is the only one of the checks that is about this
+/// box's build rather than about the caller — and a deployment answer given
+/// in place of an authority answer is the one a carrier acts on wrongly.
+fn intake_of(dataset: &str, name: &str) -> Result<Arc<dyn Intake>, Response> {
+	let service = crate::fed::service_of(dataset).ok_or_else(|| {
+		warn!("[union] {name} offered '{dataset}', which names no slepau.");
+		refuse(
+			StatusCode::NOT_FOUND,
+			"That dataset doesn't name a slepau this box could carry.",
+		)
+	})?;
+	common::node::Plane::current()
+		.and_then(|plane| plane.intake(service))
+		.ok_or_else(|| {
+			warn!("[union] {name} offered '{dataset}' and this box carries no {service}.");
+			refuse(
+				StatusCode::NOT_FOUND,
+				&format!(
+					"This box doesn't carry {service}, so there is nothing here to take \
+					 those writes."
+				),
+			)
+		})
+}
+
+/// `POST <UNION>offer` — "here is every (user, op) I hold for this dataset."
+fn offer_endpoint(plane: &Plane, offer: Offer, headers: &HeaderMap) -> Response {
+	let name = match allowed(plane, &offer.dataset, &offer_path(), headers) {
+		Ok(v) => v,
+		Err(response) => return response,
+	};
+	let intake = match intake_of(&offer.dataset, &name) {
+		Ok(v) => v,
+		Err(response) => return response,
+	};
+	let want = wanted(&offer, |held| intake.seen(&held.user, &held.op));
+	debug!(
+		"[union] {name} offers {} write(s) for '{}': {} wanted, {} already here.",
+		offer.held.len(),
+		offer.dataset,
+		want.want.len(),
+		want.known.len()
+	);
+	Json(want).into_response()
+}
+
+/// `POST <UNION>cargo` — the entries, and what the pen did with each.
+fn cargo_endpoint(plane: &Plane, cargo: Cargo, headers: &HeaderMap) -> Response {
+	let name = match allowed(plane, &cargo.dataset, &cargo_path(), headers) {
+		Ok(v) => v,
+		Err(response) => return response,
+	};
+	// The same ceiling `Wire::decode` has, arrived at from the other side: an
+	// enrolled peer may not make this box parse and apply an unbounded body,
+	// and a carrier holding more delivers the rest on the next round anyway.
+	if cargo.entries.len() > UNION_MAX {
+		warn!(
+			"[union] {name} sent {} entries for '{}', over the {UNION_MAX} ceiling.",
+			cargo.entries.len(),
+			cargo.dataset
+		);
+		return refuse(
+			StatusCode::PAYLOAD_TOO_LARGE,
+			&format!(
+				"{UNION_MAX} entries is the ceiling on one union; send the rest on the \
+				 next round."
+			),
+		);
+	}
+	let intake = match intake_of(&cargo.dataset, &name) {
+		Ok(v) => v,
+		Err(response) => return response,
+	};
+	let landings = cargo
+		.entries
+		.iter()
+		.map(|carried| {
+			let took = intake.take(&name, &carried.user, &carried.entry);
+			if let Err(why) = &took {
+				// The one a human has to see: this box is about to tell a carrier
+				// to keep holding somebody's write.
+				warn!(
+					"[union] Refused {}'s write {} from {name}: {why}",
+					carried.user, carried.entry.op
+				);
+			}
+			// The carrier's bookkeeping, restated here and nowhere else: a slepau
+			// that had to name the user and the op again would be a second place
+			// for them to be wrong.
+			Landing::of(&Held::new(&carried.user, &carried.entry.op), took)
+		})
+		.collect::<Vec<_>>();
+	let refused = landings.iter().filter(|l| l.outcome.is_none()).count();
+	info!(
+		"[union] Took {} of {name}'s {} write(s) for '{}'{}.",
+		landings.len() - refused,
+		landings.len(),
+		cargo.dataset,
+		if refused > 0 {
+			format!(", refused {refused}")
+		} else {
+			String::new()
+		}
+	);
+	Json(Landings { landings }).into_response()
+}
+
+// ── the carrier's half ─────────────────────────────────────────────────
+
+/// One dataset's journal, offered to the node that holds its pen.
+///
+/// The whole exchange, and the only thing in this file that changes a
+/// journal: offer, ack what the owner already had, ship what it lacks, land
+/// the answers. Every failure short-circuits to "nothing moved", which is
+/// the honest report — an unreachable owner is a queue that waits, and the
+/// beacon loop will be back in twenty seconds.
+///
+/// **The mutex is never held across an `.await`.** [`StageJournal`] sits
+/// behind a `std::sync::Mutex` (the wire's drain holds it too), and a guard
+/// that survived a suspension point would stop the beacon loop the first
+/// time an owner was slow. [`with`] is what makes that structural rather
+/// than a rule to remember.
+pub async fn deliver(
+	plane: &Plane,
+	addrs: &[String],
+	dataset: &str,
+	journal: &Arc<Mutex<StageJournal>>,
+) -> Unioned {
+	let mut count = Unioned::default();
+	let Some(held) = with(journal, dataset, |journal| journal.held()) else {
+		return count;
+	};
+	if held.is_empty() {
+		// Not a request. A box that is a stage and has nothing held is the
+		// commonest box there is, and it must not cost a round trip per peer
+		// per beacon to say so.
+		return count;
+	}
+	count.offered = held.len();
+	let offer = Offer {
+		dataset: dataset.to_owned(),
+		held,
+	};
+	let want: Want = match post_json(plane, addrs, &offer_path(), &offer).await {
+		Ok(v) => v,
+		Err(why) => {
+			debug!("[union] Couldn't offer '{dataset}': {why}");
+			return count;
+		},
+	};
+	count.sent = want.want.len();
+	count.known = want.known.len();
+
+	// **The half that pays for itself.** An op the owner already applied
+	// clears this box's queue without a single entry crossing the wire — a
+	// camper who came home through another door, or a delivery whose answer
+	// we lost, costs one proquint instead of one whole write.
+	if !want.known.is_empty() {
+		let landed = duplicates(&want.known);
+		count.cleared += land(journal, dataset, &landed);
+	}
+	let Some(entries) = with(journal, dataset, |journal| journal.cargo(&want.want)) else {
+		return count;
+	};
+	if entries.is_empty() {
+		return count;
+	}
+	let cargo = Cargo {
+		dataset: dataset.to_owned(),
+		entries,
+	};
+	let landings: Landings = match post_json(plane, addrs, &cargo_path(), &cargo).await {
+		Ok(v) => v,
+		Err(why) => {
+			// The entries are still here, and still queued. Nothing was lost;
+			// the next round offers them again and the owner's dedupe ring
+			// answers `known` for any that did land.
+			warn!("[union] Couldn't deliver '{dataset}': {why}");
+			return count;
+		},
+	};
+	count.refused = landings
+		.landings
+		.iter()
+		.filter(|l| l.outcome.is_none())
+		.count();
+	count.cleared += land(journal, dataset, &landings.landings);
+	count
+}
+
+/// **Everything this box is still holding, taken to whichever owner is
+/// answering.** One pass, called every beacon tick.
+///
+/// A pass and not an event, and that distinction is the whole of this
+/// function. [`crate::fed::Node::drain_stages`] fires when a peer *leaves*
+/// the down set — the WAN coming back, which is the right moment and is
+/// not the only one. A Pi that lost power at the campsite and boots at home
+/// with the WAN already up never sees a peer leave a down set it was never
+/// in, and its held writes would wait for the owner to go down and come
+/// back once before anybody noticed. So the trigger stays an event and the
+/// *delivery* is a sweep over what is on disk.
+///
+/// It costs nothing on an ordinary box: a journal with nothing in it makes
+/// no request at all (see [`deliver`]), and every box that is not a Pi in a
+/// glovebox has no journal at all.
+///
+/// **Plan, then move, per journal.** [`crate::fed::drain_every_user`] is
+/// [`client::demote::plan`] + `execute`: it folds each resource's run into
+/// the one write that carries it, under the first op's id. That fold is not
+/// an optimisation — without it, forty edits to one note arriving at an
+/// owner that moved are forty conflict copies instead of the one
+/// `client::demote` promises. It is pure and idempotent, so running it once
+/// a tick against a journal whose owner is still away changes nothing.
+pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
+	let mut total = Unioned::default();
+	let (Some(current), Some(doc)) = (common::node::Plane::current(), node.doc()) else {
+		return total;
+	};
+	let down = node.down();
+	for (service, journal) in current.stages() {
+		// The dataset a stage staged *for*: `Fence::verdict_socket` decides
+		// off `Conf::pool_dataset` and the journal is what it wrote into, so
+		// asking the same config here is asking the same question.
+		let dataset = &common::conf::Conf::of(service).pool_dataset;
+		let Some(owner) = doc.owner_of(dataset) else {
+			// Nobody owns it, so nobody was ever fenced out of it and nothing
+			// here was staged for anyone.
+			continue;
+		};
+		if down.contains(owner) {
+			// Still away. The queue waits, which is what a queue is for.
+			continue;
+		}
+		let addrs = doc.node(owner).map(|e| e.addrs.clone()).unwrap_or_default();
+		if addrs.is_empty() {
+			// A NAT'd owner dials us; this direction has nowhere to go. Said out
+			// loud rather than skipped silently, because "my queue never empties"
+			// deserves a line that names the reason.
+			debug!(
+				"[union] {owner} owns '{dataset}' and the doc lists no address for \
+				 it, so {service}'s held writes have nowhere to go from here. It has \
+				 to dial us."
+			);
+			continue;
+		}
+		if with(&journal, dataset, |journal| journal.is_empty()).unwrap_or(true) {
+			continue;
+		}
+		with(&journal, dataset, |journal| {
+			crate::fed::drain_every_user(journal, &format!("{service}'s stage"))
+		});
+		let count = deliver(plane, &addrs, dataset, &journal).await;
+		if count.moved() {
+			info!("[union] {service} \u{2192} {owner}: {count}");
+		}
+		total.add(count);
+	}
+	total
+}
+
+/// Lock, take a value, unlock. The one place a [`StageJournal`] guard is
+/// created on this path, so "never across an `.await`" is a property of the
+/// shape rather than of everybody's care.
+fn with<T>(
+	journal: &Mutex<StageJournal>,
+	dataset: &str,
+	f: impl FnOnce(&mut StageJournal) -> T,
+) -> Option<T> {
+	match journal.lock() {
+		Ok(mut journal) => Some(f(&mut journal)),
+		Err(_) => {
+			error!(
+				"[union] The stage journal for '{dataset}' is poisoned; its held \
+				 writes are still on disk and a restart will replay them."
+			);
+			None
+		},
+	}
+}
+
+/// [`StageJournal::land`], with the io error swallowed into "nothing left
+/// the queue" — which is exactly what happened.
+fn land(journal: &Mutex<StageJournal>, dataset: &str, landings: &[Landing]) -> usize {
+	with(journal, dataset, |journal| match journal.land(landings) {
+		Ok(cleared) => cleared,
+		Err(err) => {
+			error!("[union] Couldn't ack '{dataset}' off the stage journal: {err}");
+			0
+		},
+	})
+	.unwrap_or(0)
+}
+
+/// One signed POST against the first of a peer's addresses that answers.
+///
+/// The async twin of [`crate::blob::Plane`]'s `ask`, and it keeps the
+/// error instead of flattening it to a bool: `ask`'s callers are durability
+/// questions where "unreachable" honestly means *no*, and this one's caller
+/// has a journal to report on — "the owner refused" and "the owner was
+/// asleep" are the same non-delivery and very different log lines.
+async fn post_json<T: DeserializeOwned>(
+	plane: &Plane,
+	addrs: &[String],
+	path: &str,
+	body: &impl Serialize,
+) -> Result<T, String> {
+	let body = serde_json::to_vec(body).map_err(|err| format!("encoding it: {err}"))?;
+	let mut why = vec![];
+	for addr in addrs {
+		let addr = addr.trim_end_matches('/');
+		let auth = plane
+			.key()
+			.authorize("POST", path, pool::now_secs())
+			.header();
+		match Http::fetch(addr, "POST", path, Some(auth), body.clone()).await {
+			Ok((StatusCode::OK, answer)) => {
+				return serde_json::from_slice(&answer)
+					.map_err(|err| format!("{addr} answered something else: {err}"))
+			},
+			Ok((status, answer)) => why.push(format!(
+				"{addr} answered {status}: {}",
+				String::from_utf8_lossy(&answer).trim()
+			)),
+			Err(err) => why.push(format!("{addr}: {err}")),
+		}
+	}
+	Err(why.join("; "))
+}
+
+#[cfg(test)]
+mod tests;

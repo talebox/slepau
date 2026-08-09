@@ -129,6 +129,21 @@ holds = "/pool/holds/"
 # The receiving node pulls the bytes itself and answers once it holds them.
 claim = "/pool/claim"
 
+# ── entry union (`slepau/talebox/src/union.rs`) ──
+#
+# `<union>offer` and `<union>cargo` — a carrier says which (user, op) pairs
+# it holds for a dataset, and ships the ones the pen lacks. The same
+# node-key authentication the three paths above use, on the same door, for
+# the same reason: the wire is a 4 KiB control plane and a journal's worth
+# of entries is not a control message.
+#
+# The node's route and not a slepau's, even though the entries land in a
+# slepau's DB. *Which* box holds a dataset's pen is a runtime question the
+# placement doc answers — the very question that makes a carrier a carrier
+# — so the box that answers has to be the one reading the doc, and an nginx
+# lane proxies and decides nothing.
+union = "/pool/union/"
+
 # Port offsets and nginx ports per lane.
 [lanes.dev]
 offset = 0

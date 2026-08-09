@@ -744,13 +744,21 @@ impl Node {
 	/// changes nothing: [`client::demote::plan`] is pure, and an entry the
 	/// owner has not answered stays queued.
 	///
-	/// **What this does not do yet: deliver.** `drain` plans and re-queues
-	/// against the stage's own journal; putting those writes on a socket to
-	/// the owner and acking them off is the connection's job, and a stage has
-	/// no client connection home. With [`Unread`] canon nothing is acked out
-	/// either, so today this is an honest forecast in the log and an unmoved
-	/// queue on disk. The trigger is the part that was missing; the delivery
-	/// is named here rather than implied.
+	/// **What this does, and what delivers it.** `drain` plans and re-queues
+	/// against the stage's own journal, and nothing more — the writes leave
+	/// this box in [`crate::union::deliver_stages`], which the same down-sweep
+	/// calls next: one node-authenticated HTTP hop to the owner, whose pen
+	/// answers each entry, and every answer that is an outcome is acked off
+	/// the journal here. Plan, then move; the two are separate because only
+	/// the first of them is safe to run against an owner that is still away.
+	///
+	/// **What is still missing.** Canon here is [`Unread`], which answers "I
+	/// don't know" to every question, so a plan still forecasts a conflict
+	/// copy for every resource whether or not one is coming. The owner decides
+	/// and the owner is right — `client::demote`'s contract verbatim — but
+	/// the number a human reads before it happens is pessimistic. That is step
+	/// 4 of `docs/talebox_implementation.md`'s sequencing (a `CanonView` built
+	/// from the newest verified head), not this one.
 	pub(super) fn drain_stages(&self, peer: &str) -> Replayed {
 		let mut total = Replayed::default();
 		// A peer that is back *and* took a pen from us is walkthrough 4 seen
@@ -791,10 +799,15 @@ impl Node {
 
 /// Every user's tail in one journal, replayed against [`Unread`] canon.
 ///
-/// Both triggers share this body rather than agreeing for now: a returning
-/// corpse and a returning stage differ only in *which* journal they hand
-/// over, which is `client::demote`'s whole point.
-pub(super) fn drain_every_user(journal: &mut StageJournal, what: &str) -> Replayed {
+/// All three callers share this body rather than agreeing for now: a
+/// returning corpse, a returning stage, and [`crate::union::deliver_held`]
+/// planning a journal it is about to put on the wire differ only in *which*
+/// journal they hand over, which is `client::demote`'s whole point.
+///
+/// Pure and idempotent, which is what makes the third caller safe: running
+/// it once a tick against a journal whose owner is still away costs a
+/// re-plan and changes nothing.
+pub(crate) fn drain_every_user(journal: &mut StageJournal, what: &str) -> Replayed {
 	let mut total = Replayed::default();
 	let users: Vec<String> = journal.users().into_iter().map(str::to_owned).collect();
 	for user in users {
@@ -812,14 +825,16 @@ pub(super) fn drain_every_user(journal: &mut StageJournal, what: &str) -> Replay
 	total
 }
 
-/// Which carried slepau's fanout a dataset's clients are on.
+/// Which carried slepau a dataset belongs to — its clients' fanout, and
+/// (since [`crate::union`]) the intake a relayed entry for it lands in.
 ///
 /// `<node>/<service>` by construction ([`Heads::check_name`]), so the suffix
 /// *is* the service. An unprefixed chapter-2 name (`auth`) is its own
 /// service, and anything that isn't one of [`common::conf::SERVICES`] is not
 /// a channel this box has — answered here rather than guessed at, because
-/// guessing would wake the wrong app's clients.
-pub(super) fn service_of(dataset: &str) -> Option<&'static str> {
+/// guessing would wake the wrong app's clients, and on the union plane it
+/// would hand somebody's writes to the wrong pen.
+pub(crate) fn service_of(dataset: &str) -> Option<&'static str> {
 	let tail = dataset.rsplit('/').next()?;
 	common::conf::SERVICES
 		.iter()

@@ -12,6 +12,8 @@
 //! - [`demote`] — an ex-owner that comes back after a failover replays
 //!   its divergent tail through that same journal: fast-forwards and
 //!   conflict copies, never a silent loss (failure walkthrough 4).
+//! - [`union`] — the one verb that moves entries *between* journals, so a
+//!   write no longer needs the socket its author happened to be holding.
 //! - [`conn`] — the one connection to the configured home node.
 //! - [`upload`] — media uploads: bytes in a spool, a reference in the
 //!   journal, drained over HTTP.
@@ -23,6 +25,7 @@ pub mod journal;
 pub mod secret;
 #[cfg(test)]
 mod test_env;
+pub mod union;
 pub mod upload;
 
 #[cfg(feature = "conn")]

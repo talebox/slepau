@@ -246,7 +246,16 @@ impl Plane {
 		}
 	}
 
-	fn doc(&self) -> Option<Arc<Doc>> { self.fed.doc() }
+	/// The doc in force. `pub(crate)` because [`crate::union`] fences on the
+	/// very same one: a plane that authenticated a caller against one doc and
+	/// then asked a *different* object who holds the pen is two answers to a
+	/// question that has one.
+	pub(crate) fn doc(&self) -> Option<Arc<Doc>> { self.fed.doc() }
+
+	/// This box's name in the doc in force, or the empty string — which owns
+	/// nothing, and is exactly the answer [`common::fenced::check`] wants from
+	/// a box no doc has named yet.
+	pub(crate) fn me(&self) -> String { self.fed.me().unwrap_or_default() }
 
 	/// Does *this* box have the bytes? Named `has` and not `holds` so it can
 	/// never be confused with [`Placer::holds`], which asks the same question
@@ -259,7 +268,12 @@ impl Plane {
 	/// plane's only notion of "allowed" *is* the doc, so without one there
 	/// is nothing to check against, and answering anyway would make an
 	/// unfederated box an open blob server.
-	fn caller(
+	///
+	/// [`crate::union`] authenticates through this one function too, rather
+	/// than growing its own: two node-auth implementations is one too many,
+	/// and the second one is always the one that forgets the challenge header
+	/// or the `warn!` with the caller's name in it.
+	pub(crate) fn caller(
 		&self,
 		method: &Method,
 		path: &str,
@@ -298,6 +312,14 @@ impl Plane {
 			},
 		}
 	}
+
+	/// This box's key, for a plane that signs its own requests with it.
+	///
+	/// An accessor and not a public field: [`crate::union`] is the one caller
+	/// outside this module, it wants exactly [`BlobKey::authorize`], and a
+	/// `pub` field would be an invitation to hold the node's signing key
+	/// somewhere it can't be found by grepping for this name.
+	pub(crate) fn key(&self) -> &BlobKey { &self.key }
 
 	/// Where a peer should come back to for our copies. The doc's own
 	/// spelling of this box's addresses, so a claim names us the way every

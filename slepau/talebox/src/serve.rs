@@ -224,7 +224,10 @@ pub async fn run() {
 		let slepau = (service.build)(shutdown_rx.clone()).await;
 		running.push(tokio::spawn(slepau.run(shutdown_rx.clone())));
 	}
-	running.extend(fed::spawn(node.clone()));
+	// …and the blob plane goes with it: the beacon loop's down-sweep is
+	// where a stage's held writes go home (`crate::union`), and that hop is
+	// signed with the very node key this plane holds.
+	running.extend(fed::spawn(node.clone(), blob.clone()));
 	// The pool's maintenance pass. After the services, because it ranks over
 	// the very heads their first seal writes, and on the same shutdown as
 	// everything else: a node on its way out must not open a drain, and

@@ -201,6 +201,7 @@ pub fn routes(
 		.merge(crate::release::routes())
 		.merge(crate::fed::routes(node.clone()))
 		.merge(crate::blob::routes(blob.clone()))
+		.merge(crate::union::routes(blob.clone()))
 		.fallback(move |req: Request| {
 			let dist = dist.clone();
 			let client = client.clone();

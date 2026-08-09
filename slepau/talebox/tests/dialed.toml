@@ -90,6 +90,14 @@ front_key = "claim"
 why = "ensure_durable pushes a claim rather than the bytes"
 
 [[path]]
+dialed = "/pool/union/offer"
+mounted = "/pool/union/offer"
+answers = "node"
+caller = "slepau/talebox/src/union.rs"
+front_key = "union"
+why = "a stage offers the writes it holds to the box holding the pen"
+
+[[path]]
 dialed = "/x/babab-dabab"
 mounted = "/x/babab-dabab"
 answers = "node"

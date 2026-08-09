@@ -34,7 +34,7 @@ use tower_governor::{
 };
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, socket, socket::Staging};
+use crate::{db, ends, relay, socket, socket::Staging};
 
 pub const SERVICE: &str = "chunk";
 pub const GREETING: &str = "\
@@ -211,6 +211,24 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let db = Arc::new(RwLock::new(common::init::init::<db::DB>(conf).await));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
+
+	// Where an entry that arrived in somebody's pocket becomes a write. Same
+	// reason the stage journal is registered on the plane rather than kept
+	// here: the thing that *receives* a union is the node's door, and the
+	// door cannot name this service's DB any more than this service can name
+	// the door's router.
+	//
+	// Unconditionally, not only on a box that owns the dataset — who holds a
+	// pen is the doc's runtime answer, and an intake registered off a doc
+	// read at build time would stop taking relayed writes the moment a flip
+	// made this box the owner. The fence is what refuses a write this box may
+	// not take, on this path as on every other.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(
+			SERVICE,
+			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
+		);
+	}
 
 	// The stage rides on the fence: three answers where there were two, off
 	// the same doc, the same node name and the same wire. See

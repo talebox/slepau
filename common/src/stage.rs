@@ -95,15 +95,26 @@
 //!
 //! **The trigger is `talebox::fed`'s**, off the down-sweep: a peer leaving
 //! the down set is the WAN coming back, and that is when the drain runs.
-//! Two things behind it are honestly incomplete and are named there rather
-//! than glossed here — canon is `talebox::fed::Unread`, which answers
-//! "I don't know" and therefore plans conflict copies rather than guessing
-//! a version; and *delivering* the re-queued writes to the owner is a
-//! connection a stage does not yet have, so today the drain is a truthful
-//! forecast and an unmoved queue.
+//!
+//! **And then it is delivered.** [`StageJournal::held`],
+//! [`StageJournal::cargo`] and [`StageJournal::land`] are this journal's
+//! end of [`client::union`] — the one verb that moves entries between
+//! journals. The stage offers every (user, op) it holds, the owner names
+//! what it lacks, the entries ride over, and the owner's answers ack them
+//! off exactly as a phone's own socket would. That connection is the gap
+//! this module used to name here and no longer has; `talebox::union` is
+//! the transport, and it is the *general* verb rather than a stage-shaped
+//! pipe, which is the whole point (`docs/talebox_implementation.md`, D2).
+//!
+//! One thing behind the drain is still honestly incomplete and is named in
+//! `talebox::fed` rather than glossed here: canon is `talebox::fed::Unread`,
+//! which answers "I don't know" and therefore plans conflict copies rather
+//! than guessing a version. The owner decides either way — a forecast of a
+//! conflict copy that the owner answers as a fast-forward costs a plan, not
+//! a note.
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, HashSet},
 	env, fmt, fs, io,
 	path::{Path, PathBuf},
 	sync::Arc,
@@ -113,6 +124,7 @@ use std::{
 use client::{
 	demote::{self, Canon, Op, Replay, Replayed},
 	journal::{Journal, Outcome},
+	union::{Carried, Held, Landing},
 };
 use log::{info, warn};
 
@@ -482,6 +494,84 @@ impl StageJournal {
 			}
 		}
 		Ok(done)
+	}
+
+	// ── the union verb, this journal's end ───────────────────────────────
+
+	/// **Every entry this stage holds, as (user, op)** — the offer.
+	///
+	/// FIFO within a user, users in name order. The order matters twice: it
+	/// is the order [`Self::cargo`] will ship the entries in, and
+	/// [`client::union::wanted`] caps a want list by taking the front of it,
+	/// so an offer that reordered a queue would hand the owner the middle of
+	/// somebody's run.
+	pub fn held(&self) -> Vec<Held> {
+		self
+			.users
+			.iter()
+			.flat_map(|(user, journal)| {
+				journal.iter().map(move |entry| Held::new(user, &entry.op))
+			})
+			.collect()
+	}
+
+	/// **The entries the owner asked for**, in the order [`Self::held`]
+	/// offered them.
+	///
+	/// Built by walking the journals and keeping what was wanted, never by
+	/// looking each want up in turn: the queue's order *is* the run, and a
+	/// cargo assembled in the order somebody asked would arrive with Anna's
+	/// third edit in front of her first. See [`client::union`] on why the
+	/// filter cannot tear a run — the only thing it removes is an op the
+	/// owner has already applied.
+	pub fn cargo(&self, want: &[Held]) -> Vec<Carried> {
+		let wanted: HashSet<&Held> = want.iter().collect();
+		let mut cargo = Vec::new();
+		for (user, journal) in &self.users {
+			for entry in journal.iter() {
+				if wanted.contains(&Held::new(user, &entry.op)) {
+					cargo.push(Carried {
+						user: user.clone(),
+						entry: entry.clone(),
+					});
+				}
+			}
+		}
+		cargo
+	}
+
+	/// **The owner spoke about a batch.** Returns how many entries left the
+	/// queue.
+	///
+	/// One [`Landing`] with an outcome is [`Self::ack`] — the entry leaves,
+	/// with or without a sequence to wait on, exactly as it does in a phone's
+	/// journal. A landing with *no* outcome is a refusal, and it clears
+	/// nothing: the write stays on this box's disk and in this box's pending
+	/// count, where a human can see it. Dropping a camper's note because one
+	/// error string came back is the silent loss promise 2 refuses, and it
+	/// would be indistinguishable on disk from having delivered it.
+	pub fn land(&mut self, landings: &[Landing]) -> io::Result<usize> {
+		let mut cleared = 0;
+		for landing in landings {
+			let Some(outcome) = landing.outcome else {
+				warn!(
+					"The owner refused {}'s write {}: {}. It is still held here, \
+					 unchanged \u{2014} nothing this box can do to it would be honest.",
+					landing.user,
+					landing.op,
+					landing.why.as_deref().unwrap_or("no reason given")
+				);
+				continue;
+			};
+			if self
+				.journal(&landing.user)?
+				.ack(&landing.op, outcome, landing.seq)?
+				.left_the_queue()
+			{
+				cleared += 1;
+			}
+		}
+		Ok(cleared)
 	}
 
 	/// The owner spoke about a staged write while the queue was draining:

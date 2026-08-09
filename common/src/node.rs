@@ -43,6 +43,7 @@ use std::{
 };
 
 use axum::Router;
+use client::{journal::Entry, union::Took};
 use env_logger::Env;
 use log::{debug, error, info};
 use tokio::{
@@ -263,6 +264,14 @@ pub struct Plane {
 	/// cannot name `chunk`'s types any more than `chunk` can name the wire's.
 	/// Same reason [`Plane::live_peers`] is a slot rather than a channel.
 	stages: RwLock<BTreeMap<&'static str, Arc<std::sync::Mutex<StageJournal>>>>,
+	/// Every carried service's [`Intake`], by [`Conf::service`] — what turns
+	/// an entry that arrived off a carrier into a write.
+	///
+	/// The mirror image of `stages`, and here for the mirror-image reason:
+	/// the thing that *receives* a union is the node's HTTP door, and the
+	/// door cannot name `chunk`'s DB any more than `chunk` can name the
+	/// door's router.
+	intakes: RwLock<BTreeMap<&'static str, Arc<dyn Intake>>>,
 	/// Peers whose beacon is current, last time the transport looked.
 	///
 	/// `None` until something publishes one, and the distinction matters: a
@@ -272,6 +281,33 @@ pub struct Plane {
 	/// had before, rather than refusing every flip on a box whose wire
 	/// nobody drains.
 	live: RwLock<Option<Arc<BTreeSet<String>>>>,
+}
+
+/// **What a carried service does with an entry that arrived off a carrier
+/// instead of off its own socket.**
+///
+/// The owner's end of [`client::union`]. Two questions, because the verb
+/// asks two: *do you already have this op* (the offer), and *take this one*
+/// (the cargo). Both are the service's to answer — the dedupe ring and the
+/// base-version rules live in the slepau that owns the pen, and a node that
+/// re-implemented either would be a second opinion about whether a write
+/// applied.
+///
+/// **Nothing here is a new door.** [`Intake::take`] is the same function a
+/// journaled write goes through when it arrives on a socket, with the same
+/// five rules, the same op-id dedupe and the same `auth::device::attribute`
+/// in front of it. What changes is only who carried it: `from` is the
+/// doc-enrolled node that handed it over, and it is there for the log line
+/// and for the day an unknown device stops being a shrug — see
+/// `docs/talebox_implementation.md`, "What this spends".
+pub trait Intake: Send + Sync {
+	/// Has this box already applied this op for this user? The pen's own
+	/// dedupe question, asked once per offered entry.
+	fn seen(&self, user: &str, op: &str) -> bool;
+
+	/// Apply one relayed entry **as its author's write**, and say what
+	/// happened. `Err` is a refusal: the carrier keeps the entry.
+	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String>;
 }
 
 /// Where a peer's ping ended up. Three outcomes because two of them are
@@ -301,6 +337,7 @@ impl Plane {
 			stage: Stage::from_env(),
 			resources: Default::default(),
 			stages: Default::default(),
+			intakes: Default::default(),
 			live: Default::default(),
 		}
 	}
@@ -417,6 +454,26 @@ impl Plane {
 	/// this type existed.
 	pub fn resource(&self, service: &str) -> Option<ResourceSender> {
 		self.resources.read().unwrap().get(service).cloned()
+	}
+
+	/// **Where a relayed entry lands.** Registered by the service that owns
+	/// the pen (`chunk::serve::build`), read by the node's union endpoint.
+	///
+	/// Registered unconditionally, not only on a box that owns the dataset:
+	/// who holds a pen is the doc's runtime answer, and a service that
+	/// registered its intake based on a doc read at build time would stop
+	/// accepting relayed writes the moment a flip made it the owner. The
+	/// fence is what refuses a write this box may not take, on this path as
+	/// on every other.
+	pub fn register_intake(&self, service: &'static str, intake: Arc<dyn Intake>) {
+		self.intakes.write().unwrap().insert(service, intake);
+	}
+
+	/// One carried service's intake, or `None` for a slepau this box doesn't
+	/// carry — the same shrug [`Delivered::Unknown`] is, and right for the
+	/// same reason.
+	pub fn intake(&self, service: &str) -> Option<Arc<dyn Intake>> {
+		self.intakes.read().unwrap().get(service).cloned()
 	}
 
 	/// **Who is actually up**, as the node's wire last counted it.

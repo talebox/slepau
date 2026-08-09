@@ -193,7 +193,10 @@ fn dispatch(
 					// browser sends neither field and keeps exactly the behavior
 					// below.
 					if m.op.is_some() || m.base.is_some() {
-						return write_journaled(
+						// The outcome is a value; this is the one place that turns it
+						// into the reply a socket reads. A relayed entry takes the
+						// same value down a different road (`crate::relay`).
+						return match write_journaled(
 							Write {
 								id,
 								// The resource exactly as it arrived: what the stage
@@ -213,7 +216,10 @@ fn dispatch(
 							staging,
 							staged,
 							&badges,
-						);
+						)? {
+							Journaled::Landed(outcome) => outcome_reply(&outcome),
+							Journaled::Refused(why) => error_reply(&why),
+						};
 					}
 					// User wants to change a value
 					let db_chunk: DBChunk = (id, value.as_str()).into();
@@ -356,22 +362,22 @@ fn broadcast_edit(
 }
 
 /// One journaled write, as it arrived
-struct Write {
-	id: ChunkId,
+pub(crate) struct Write {
+	pub id: ChunkId,
 	/// `chunks/<id>/value`, verbatim. Kept whole because a stage replays
 	/// the write *as it arrived*, not as it landed here: if it conflicted
 	/// locally that is this replica's opinion, and the owner forms its own.
-	resource: String,
-	value: String,
-	op: Option<String>,
-	base: Option<String>,
+	pub resource: String,
+	pub value: String,
+	pub op: Option<String>,
+	pub base: Option<String>,
 	/// The author's proof, as it arrived: the device's public half, the
 	/// signature, and the clock the signature covers. All three or none —
 	/// a client that doesn't journal sends none, and gets the door it had
 	/// before D1.
-	device: Option<String>,
-	sig: Option<String>,
-	at: Option<u64>,
+	pub device: Option<String>,
+	pub sig: Option<String>,
+	pub at: Option<u64>,
 }
 
 /// Builds a conflict copy's value out of the write that lost the race:
@@ -422,6 +428,22 @@ fn error_reply(err: &str) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((MessageType::Error, &err.to_string()).into()))
 }
 
+/// What a journaled write did, before it becomes a socket reply.
+///
+/// [`write_journaled`] used to hand back a message, which meant the only
+/// thing that could ask "what happened?" was something holding a socket to
+/// answer on. An entry that arrived in somebody's pocket has no socket and
+/// still needs the answer — so the outcome is the value and the reply is
+/// what one caller makes of it.
+pub(crate) enum Journaled {
+	/// The write landed — applied, created, a conflict copy, or a
+	/// duplicate the ring already had.
+	Landed(OpOutcome),
+	/// It didn't land, and the reason is the client's to read:
+	/// `NotFound`, `IdTaken`, `AuthError`, or a db error.
+	Refused(String),
+}
+
 /// A write that landed, before `write_journaled`'s `record` stamps it
 /// with the sequence that will seal it.
 fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutcome {
@@ -459,7 +481,11 @@ fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutc
 /// stage journal on its way through, and the ack comes back marked
 /// `staged` with **no sequence**. See [`OpOutcome::staged`] for why those
 /// two go together and can never come apart.
-fn write_journaled(
+///
+/// An entry that arrived in somebody's pocket rather than on a socket
+/// comes through here too, unchanged ([`crate::relay`]). What it does not
+/// get is a second set of rules.
+pub(crate) fn write_journaled(
 	w: Write,
 	ctx: &SocketCtx,
 	db: &LockedAtomic<DB>,
@@ -468,7 +494,7 @@ fn write_journaled(
 	staging: &Staging,
 	staged: Option<String>,
 	badges: &HashSet<ChunkId>,
-) -> Result<Option<SocketMessage>, String> {
+) -> Result<Journaled, String> {
 	let Write {
 		id,
 		resource,
@@ -534,10 +560,10 @@ fn write_journaled(
 			// `..recorded` carries the *original* sequence: the replay is a
 			// no-op, so waiting on a fresh one would be waiting on a seal
 			// this write was never going to be in
-			return outcome_reply(&OpOutcome {
+			return Ok(Journaled::Landed(OpOutcome {
 				outcome: Outcome::Duplicate,
 				..recorded
-			});
+			}));
 		}
 	}
 
@@ -626,24 +652,27 @@ fn write_journaled(
 	if !known {
 		if base.is_some() {
 			// Editing something we've never had. Nothing to fork from
-			return error_reply("NotFound");
+			return Ok(Journaled::Refused("NotFound".into()));
 		}
 		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
 		let users_to_notify = match db.write().unwrap().set_chunk(db_chunk, user) {
 			Ok(v) => v,
-			Err(err) => return error_reply(&format!("{err:?}")),
+			Err(err) => return Ok(Journaled::Refused(format!("{err:?}"))),
 		};
 		ctx
 			.tx_resource
 			.send(ResourceMessage::from(("chunks", users_to_notify)))
 			.ok();
 		log_ip_user_id("chunk_put", ip.0, user, id.inner().into());
-		return outcome_reply(&record(db, landed(Outcome::Created, id, None))?);
+		return Ok(Journaled::Landed(record(
+			db,
+			landed(Outcome::Created, id, None),
+		)?));
 	}
 
 	// 3. A create whose id someone else got to first
 	let Some(base) = base else {
-		return error_reply("IdTaken");
+		return Ok(Journaled::Refused("IdTaken".into()));
 	};
 
 	let Some(current) = db
@@ -653,7 +682,7 @@ fn write_journaled(
 		.map(|v| v.read().unwrap().chunk().value.clone())
 	else {
 		// Taken by a note this user can't see: same answer as missing
-		return error_reply("NotFound");
+		return Ok(Journaled::Refused("NotFound".into()));
 	};
 
 	// 4. Fast-forward: the writer had the current value, as today
@@ -666,11 +695,14 @@ fn write_journaled(
 			Ok((users_to_notify, diff, db_chunk)) => {
 				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
 				log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
-				return outcome_reply(&record(db, landed(Outcome::Applied, id, None))?);
+				return Ok(Journaled::Landed(record(
+					db,
+					landed(Outcome::Applied, id, None),
+				)?));
 			},
 			Err(err) => {
 				log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
-				return error_reply(&format!("{err:?}"));
+				return Ok(Journaled::Refused(format!("{err:?}")));
 			},
 		}
 	}
@@ -692,7 +724,7 @@ fn write_journaled(
 		.unwrap_or(false);
 	if !writable {
 		log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
-		return error_reply("AuthError");
+		return Ok(Journaled::Refused("AuthError".into()));
 	}
 
 	// Without an op there's no name to tell the copies apart by
@@ -702,7 +734,7 @@ fn write_journaled(
 	let mut users = copy.access_users();
 	let users_to_notify = match db.write().unwrap().set_chunk(copy, user) {
 		Ok(v) => v,
-		Err(err) => return error_reply(&format!("{err:?}")),
+		Err(err) => return Ok(Journaled::Refused(format!("{err:?}"))),
 	};
 	users.extend(users_to_notify);
 	// Everyone who can see either side hears about it, the writer included
@@ -719,10 +751,10 @@ fn write_journaled(
 	log_ip_user_id("chunk_put", ip.0, user, conflict_id.inner().into());
 	// A conflict copy *is* the write landing, as a copy — so it seals like
 	// any other write, and the entry waits for that seal like any other
-	outcome_reply(&record(
+	Ok(Journaled::Landed(record(
 		db,
 		landed(Outcome::Conflict, id, Some(conflict_id)),
-	)?)
+	)?))
 }
 
 #[cfg(test)]

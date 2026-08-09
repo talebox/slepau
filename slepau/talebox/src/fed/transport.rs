@@ -622,7 +622,16 @@ async fn attempt(node: &Arc<Node>, name: &str, mut link: Link) -> bool {
 // ── the tasks ──────────────────────────────────────────────────────────
 
 /// Every node-level task the wire needs. Empty when this box has no wire.
-pub fn spawn(node: Option<Arc<Node>>) -> Vec<JoinHandle<()>> {
+///
+/// `blob` is the node's HTTP plane, and it is here because the beacon
+/// loop's down-sweep is where a stage's held writes go home: the sweep sees
+/// the WAN come back, and [`crate::union::deliver_stages`] needs a key to
+/// sign the hop with. `serve.rs` builds it after the wire, which is why it
+/// arrives as an argument rather than off the node.
+pub fn spawn(
+	node: Option<Arc<Node>>,
+	blob: Option<Arc<crate::blob::Plane>>,
+) -> Vec<JoinHandle<()>> {
 	let Some(node) = node else {
 		return vec![];
 	};
@@ -641,13 +650,14 @@ pub fn spawn(node: Option<Arc<Node>>) -> Vec<JoinHandle<()>> {
 	// service is built. Two producers on one loop guard would be one
 	// producer too many.
 	vec![
-		tokio::spawn(beacons(node.clone())),
+		tokio::spawn(beacons(node.clone(), blob)),
 		tokio::spawn(supervisor(node)),
 	]
 }
 
-/// The 20s cadence: re-read the doc, beacon, and notice who went quiet.
-async fn beacons(node: Arc<Node>) {
+/// The 20s cadence: re-read the doc, beacon, notice who went quiet, and
+/// take a returning owner what was held for it.
+async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 	let mut shutdown = node.shutdown.clone();
 	let mut tick = time::interval(Duration::from_secs(BEACON_SECS));
 	tick.tick().await;
@@ -671,6 +681,16 @@ async fn beacons(node: Arc<Node>) {
 		// been journaled through.
 		for peer in node.sweep_down() {
 			node.drain_stages(&peer);
+		}
+		// The sweep above is the *event* — the WAN coming back — and it is not
+		// the only opportunity: a Pi that lost power at the campsite and boots
+		// at home never sees a peer leave a down set it was never in. So the
+		// delivery is a pass over what is actually still held, every tick, and
+		// it makes no request at all when there is nothing to say. `None` is a
+		// box with no pool and so no node key — nothing to sign a union with,
+		// and nothing federated to deliver to.
+		if let Some(blob) = &blob {
+			crate::union::deliver_held(&node, blob).await;
 		}
 	}
 }

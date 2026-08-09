@@ -254,23 +254,27 @@ location ($x) {
 }")
 	}
 
-	# The blob plane, same rule for the same reason: which box holds a blob is
-	# a runtime question the placement doc answers, so the lane proxies and
-	# decides nothing. Without these three a federated box that advertises an
-	# *nginx* address — which is what `scripts/fed.nu`'s ceremony writes —
-	# answers a peer's blob pull with a 404, while a box advertising its own
-	# [web].port works fine. That difference is invisible until the day a disk
-	# dies and the heal can't find the bytes.
+	# The node plane, same rule for the same reason: which box holds a blob,
+	# and which box holds a dataset's pen, are runtime questions the placement
+	# doc answers, so the lane proxies and decides nothing. Without these four a
+	# federated box that advertises an *nginx* address — which is what
+	# `scripts/fed.nu`'s ceremony writes — answers a peer's blob pull with a
+	# 404, while a box advertising its own [web].port works fine. That
+	# difference is invisible until the day a disk dies and the heal can't find
+	# the bytes, or a campsite's held writes have nowhere to land.
 	#
 	# `sites/blob.part` and not `slepau.part`: a blob is up to 128 MiB and the
 	# proxy must not spool it onto the pool's own disk on the way past. The
-	# part says why at length.
-	let blob_paths = (["blob" "holds" "claim"] | each {|key| $front | get -o $key } | compact)
+	# part says why at length, and a cargo of entries rides the same settings
+	# rather than a second set nobody would keep in step.
+	let blob_paths = (["blob" "holds" "claim" "union"] | each {|key| $front | get -o $key } | compact)
 	if ($blob_paths | is-not-empty) {
-		$blocks = ($blocks | append $"# The blob plane \(slepau/talebox/src/blob.rs\): a holder pulls the ciphertext
-# by address, a census asks who holds it, and a claim says \"you hold this now\".
-# Node-key authenticated against the doc, so the door decides and this stays a
-# proxy. Buffering is off here on purpose — see sites/blob.part.")
+		$blocks = ($blocks | append $"# The node plane: bytes by address \(slepau/talebox/src/blob.rs\) and entries by
+# op id \(slepau/talebox/src/union.rs\). A holder pulls the ciphertext by address, a
+# census asks who holds it, a claim says \"you hold this now\", and a union offers a
+# journal to the box holding the pen. Node-key authenticated against the doc, so the
+# door decides and this stays a proxy. Buffering is off here on purpose — see
+# sites/blob.part.")
 	}
 	for path in $blob_paths {
 		# A path ending in `/` takes an address after it and is a prefix; one

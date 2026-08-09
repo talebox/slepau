@@ -36,6 +36,16 @@
 //! carrying node is trusted to have checked read rights before it offered
 //! the entry; this end checks the proof, the rules, and nothing about the
 //! pocket.
+//!
+//! ## The other end of the same bill
+//!
+//! [`Relay::readable`] is where *this* box does that checking, when it is
+//! the one being asked to hand entries over. It is one line, and the line
+//! is a call to `DB::get_chunk` — the same lookup a `views/*` request goes
+//! through — because "every union answer is computed by the same one
+//! function a service's socket already asks" is the sentence that keeps a
+//! distributed authorization problem from becoming a distributed
+//! authorization *implementation*.
 
 use std::{
 	collections::HashSet,
@@ -133,6 +143,35 @@ impl Intake for Relay {
 	/// questions. See [`crate::canon`].
 	fn canon(&self, snapshot: &[u8]) -> Option<CanonSnapshot> {
 		crate::canon::read(snapshot)
+	}
+
+	/// **What this box will hand a pocket** — read rights, asked of the one
+	/// function that already answers them.
+	///
+	/// `DB::get_chunk(id, user)` is the socket's own lookup: owner
+	/// short-circuit, then the `share:` set, then the public tier, all of it
+	/// in `DBChunk::has_access` where it has always lived. A predicate
+	/// written here instead would be a second opinion about who may read a
+	/// note, and the day it disagreed with the first would be a privacy leak
+	/// inside a family rather than a sync glitch —
+	/// `docs/talebox_implementation.md`, "What this spends".
+	///
+	/// A resource this pen has no answer for is refused, exactly as
+	/// [`Intake::take`] refuses to write one. It arrived over a wire, in
+	/// somebody's pocket, from a journal this box did not write — the one
+	/// place a guess would be cheapest is the one place it costs the most.
+	///
+	/// **`false` here is not "this write is stuck".** A chunk that does not
+	/// exist yet has nobody with rights over it, so a *create* reads `false`
+	/// — and its author still carries it, because
+	/// [`common::stage::StageJournal::held_for`] offers a camper their own
+	/// entries without asking. This answers exactly one question: may this
+	/// asker be handed *somebody else's* write.
+	fn readable(&self, user: &str, resource: &str) -> bool {
+		let Ok(id) = chunk_id(resource) else {
+			return false;
+		};
+		self.db.read().unwrap().get_chunk(id, user).is_some()
 	}
 
 	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String> {
@@ -430,6 +469,70 @@ mod tests {
 			.unwrap();
 		assert_eq!(took.outcome, client::journal::Outcome::Applied);
 		assert!(value_of(&db, id).contains("tent"));
+	}
+
+	// ── the offering end: what this box will hand a pocket ─────────────
+
+	/// **`readable` is `get_chunk`, and that is the whole assertion.** Not
+	/// "agrees with it on these three users" as a coincidence — the same
+	/// call, so the day sharing grows a tier, the union answer grows it too
+	/// without anybody remembering to come here.
+	#[test]
+	fn readable_is_the_answer_the_socket_already_gives() {
+		let (db, relay) = owner();
+		let id = seed_id(&db);
+		let resource = format!("chunks/{id}/value");
+
+		// john wrote it, nina is named in its `share:`, anna is a stranger —
+		// and each of them gets the answer their own socket would get.
+		for user in ["john", "nina", "anna"] {
+			let socket = db.read().unwrap().get_chunk(id, user).is_some();
+			assert_eq!(
+				relay.readable(user, &resource),
+				socket,
+				"a second opinion about who may read a note is a privacy leak \
+				 inside the family, not a sync glitch — {user}"
+			);
+		}
+		assert!(relay.readable("john", &resource), "the owner");
+		assert!(relay.readable("nina", &resource), "shared with, read");
+		assert!(
+			!relay.readable("anna", &resource),
+			"anna's phone offering to carry does not make her a reader"
+		);
+	}
+
+	#[test]
+	fn a_resource_this_pen_has_no_answer_for_is_not_readable() {
+		let (db, relay) = owner();
+		let id = seed_id(&db);
+		for resource in [
+			"",
+			"chunks",
+			&format!("chunks/{id}"),
+			&format!("chunks/{id}/value/../../value"),
+			&format!("chunks/{id}/props"),
+			"chunks/not-an-id/value",
+			"media/babab-babab/value",
+		] {
+			assert!(
+				!relay.readable("john", resource),
+				"'{resource}' came off a wire in somebody's pocket; the pen has \
+				 no rights to look up and no business guessing"
+			);
+		}
+	}
+
+	/// A create names a chunk nothing holds yet, so nobody has rights over
+	/// it — including its author. What carries it home is
+	/// `StageJournal::held_for`'s first clause (your own entries are yours),
+	/// not this.
+	#[test]
+	fn a_chunk_that_doesnt_exist_yet_is_readable_by_nobody() {
+		let (db, relay) = owner();
+		let unmade: ChunkId = "lusab-babad".parse().unwrap();
+		assert!(db.read().unwrap().get_chunk_(unmade).is_none());
+		assert!(!relay.readable("john", &format!("chunks/{unmade}/value")));
 	}
 
 	#[test]

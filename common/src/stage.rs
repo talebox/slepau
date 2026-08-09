@@ -106,6 +106,14 @@
 //! the transport, and it is the *general* verb rather than a stage-shaped
 //! pipe, which is the whole point (`docs/talebox_implementation.md`, D2).
 //!
+//! **And not to everybody.** [`StageJournal::held_for`] and
+//! [`StageJournal::cargo_for`] are the same two verbs asked by somebody who
+//! is not the pen — a phone, at the campsite, offering to carry. A queue is
+//! every camper's plaintext, so what it offers *that* asker is their own
+//! entries plus the ones they may read, and the reading is answered by the
+//! slepau that owns the pen (`common::node::Intake::readable`), never here.
+//! Anna's private note does not ride John's pocket; it waits for the Pi.
+//!
 //! [`StageJournal::landed`] and [`StageJournal::sealed`] are the same
 //! journal's end of the *other* direction, and they need no connection at
 //! all: the owner's signed head says which ops it applied and how far it
@@ -508,20 +516,72 @@ impl StageJournal {
 
 	// ── the union verb, this journal's end ───────────────────────────────
 
-	/// **Every entry this stage holds, as (user, op)** — the offer.
+	/// Every entry under this directory, once, in the one order the offer
+	/// and the cargo both walk.
 	///
 	/// FIFO within a user, users in name order. The order matters twice: it
 	/// is the order [`Self::cargo`] will ship the entries in, and
 	/// [`client::union::wanted`] caps a want list by taking the front of it,
 	/// so an offer that reordered a queue would hand the owner the middle of
-	/// somebody's run.
-	pub fn held(&self) -> Vec<Held> {
+	/// somebody's run. One traversal for both halves, so they cannot drift.
+	fn entries(&self) -> impl Iterator<Item = (&str, &Op)> {
 		self
 			.users
 			.iter()
-			.flat_map(|(user, journal)| {
-				journal.iter().map(move |entry| Held::new(user, &entry.op))
-			})
+			.flat_map(|(user, journal)| journal.iter().map(move |entry| (user.as_str(), entry)))
+	}
+
+	/// **Every entry this stage holds, as (user, op)** — the offer, to an
+	/// asker entitled to all of it.
+	///
+	/// **Unfiltered, and that is the node-to-node path on purpose.** The
+	/// asker here is not a person: it is the doc-enrolled node that holds
+	/// this dataset's pen, come to collect writes it is about to *apply*.
+	/// There is no user to be the asker, so a per-user read-rights predicate
+	/// has nothing to say — the authority check on that path is the doc's
+	/// (`talebox::union` asks `pen_key` before it offers anything), and it
+	/// happens before this is called. Making the filter mandatory would mean
+	/// inventing a user for the pen and passing a predicate whose only
+	/// honest production value is "yes", which is a checkbox rather than a
+	/// check — and a checkbox is what people tick without reading.
+	///
+	/// **Anything whose asker is a person calls [`Self::held_for`].** That is
+	/// the whole of the rule: a pocket is a person, the wire is the pen.
+	pub fn held(&self) -> Vec<Held> {
+		self
+			.entries()
+			.map(|(user, entry)| Held::new(user, &entry.op))
+			.collect()
+	}
+
+	/// **The offer, filtered to what `asker` may be handed** — the same
+	/// queue [`Self::held`] returns, minus everybody else's business.
+	///
+	/// The rule, once, and it is the only place it is written:
+	///
+	/// > An entry is offerable to `asker` **iff** it is `asker`'s own, **or**
+	/// > `may_read` says `asker` may read its resource.
+	///
+	/// **The first clause is not a convenience.** A create carries `base:
+	/// None` and names a resource nothing holds yet — it is the write that
+	/// will *make* it — so a predicate built out of a real read (`chunk`'s is
+	/// `DB::get_chunk(id, user)`) answers `false` for it, correctly, because
+	/// there is nothing there to have rights over. Without the first clause a
+	/// camper's own new note would be the one thing their own phone couldn't
+	/// carry home. Whose write it is has always been a fact this journal keeps
+	/// (it is the file name); rights are the question that needs asking.
+	///
+	/// **`may_read` is a pure closure, and this crate keeps it that way.** The
+	/// answer belongs to the slepau that owns the pen — `common::node::Intake::readable`
+	/// is the seam, `chunk::relay` is today's only implementor — and a stage
+	/// that learned what a `chunks/<id>/value` is would be a second opinion
+	/// about who may read one. It also means this filter is testable with a
+	/// closure and no database, which is why the tests below exist at all.
+	pub fn held_for(&self, asker: &str, may_read: impl Fn(&str) -> bool) -> Vec<Held> {
+		self
+			.entries()
+			.filter(|&(user, entry)| offerable(asker, user, entry, &may_read))
+			.map(|(user, entry)| Held::new(user, &entry.op))
 			.collect()
 	}
 
@@ -534,20 +594,43 @@ impl StageJournal {
 	/// third edit in front of her first. See [`client::union`] on why the
 	/// filter cannot tear a run — the only thing it removes is an op the
 	/// owner has already applied.
-	pub fn cargo(&self, want: &[Held]) -> Vec<Carried> {
+	pub fn cargo(&self, want: &[Held]) -> Vec<Carried> { self.shipping(want, |_, _| true) }
+
+	/// **The entries `asker` asked for, of the ones `asker` may have** — the
+	/// cargo half of [`Self::held_for`], filtered by the same rule, again.
+	///
+	/// Again, and not "already": a want list is the *asker's* sentence, and an
+	/// asker that names an op it was never offered must get nothing back. If
+	/// this trusted the offer it handed out, the filter would be advice —
+	/// enforced against a polite caller and against nobody else.
+	///
+	/// And it filters **entries**, which is where the plaintext is. A design
+	/// that filtered a list of ids and shipped the values beside it would have
+	/// leaked Anna's note while looking, in every log and every test, exactly
+	/// like this one.
+	pub fn cargo_for(
+		&self,
+		asker: &str,
+		want: &[Held],
+		may_read: impl Fn(&str) -> bool,
+	) -> Vec<Carried> {
+		self.shipping(want, |user, entry| offerable(asker, user, entry, &may_read))
+	}
+
+	/// The cargo both halves ship, walked once: queue order, wanted, and
+	/// offerable.
+	fn shipping(&self, want: &[Held], offer: impl Fn(&str, &Op) -> bool) -> Vec<Carried> {
 		let wanted: HashSet<&Held> = want.iter().collect();
-		let mut cargo = Vec::new();
-		for (user, journal) in &self.users {
-			for entry in journal.iter() {
-				if wanted.contains(&Held::new(user, &entry.op)) {
-					cargo.push(Carried {
-						user: user.clone(),
-						entry: entry.clone(),
-					});
-				}
-			}
-		}
-		cargo
+		self
+			.entries()
+			.filter(|&(user, entry)| {
+				wanted.contains(&Held::new(user, &entry.op)) && offer(user, entry)
+			})
+			.map(|(user, entry)| Carried {
+				user: user.to_owned(),
+				entry: entry.clone(),
+			})
+			.collect()
 	}
 
 	/// **The owner spoke about a batch.** Returns how many entries left the
@@ -665,6 +748,19 @@ impl StageJournal {
 	fn path_of(&self, user: &str) -> PathBuf { self.dir.join(format!("{user}{SUFFIX}")) }
 
 	pub fn dir(&self) -> &Path { &self.dir }
+}
+
+/// **Whether one entry may be handed to one asker.** The rule
+/// [`StageJournal::held_for`] states in prose, and the only expression of
+/// it — the offer and the cargo call this same line, so the queue an asker
+/// is shown and the queue they can collect cannot come apart.
+fn offerable(
+	asker: &str,
+	user: &str,
+	entry: &Op,
+	may_read: &impl Fn(&str) -> bool,
+) -> bool {
+	user == asker || may_read(&entry.resource)
 }
 
 /// Has a human elected shared-stage mode on this box?

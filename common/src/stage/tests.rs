@@ -843,6 +843,182 @@ fn a_head_retires_the_tail_the_stage_had_no_other_way_to_empty() {
 	assert_eq!(journal.sealed(12).unwrap(), 1);
 }
 
+// ── who may be handed somebody else's write ─────────────────────────
+//
+// The offer above answers the pen, which is entitled to the whole queue.
+// These answer a *phone*, which is entitled to its owner's writes and to
+// whatever the pen says its owner may read — `held_for`/`cargo_for`, the
+// filter the mesh's second edge hangs on
+// (`docs/talebox_implementation.md`, "What this spends").
+//
+// Pure closures, no database: the predicate is the pen's answer
+// (`common::node::Intake::readable`, `chunk::relay`'s `DB::get_chunk`),
+// and this crate must be able to pin the *rule* without owning any of it.
+
+/// Anna's private note and john's packing list, at the same campsite.
+fn campers(journal: &mut StageJournal) {
+	wrote(journal, "anna", "gutuk", "gutuk-gutuk", "# Therapy\n");
+	wrote(journal, "john", "babab", "babab-babab", "# Packing list\n");
+}
+
+/// What `chunk` answers for a resource this asker has no rights to — and
+/// what it answers for a create, whose chunk does not exist yet.
+fn nothing(_resource: &str) -> bool { false }
+
+/// **The line the whole feature is about.** John offers to carry, and what
+/// he is offered is his own writing.
+#[test]
+fn annas_private_note_never_rides_johns_pocket() {
+	let dir = tmp("private");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	campers(&mut journal);
+
+	let offer = journal.held_for("john", nothing);
+	assert_eq!(offer, vec![Held::new("john", "babab")]);
+
+	// And byte for byte the offer he would have got if anna had never
+	// written at all — not a shortened list with a hole in it, which would
+	// still say "somebody else wrote something here".
+	let alone = tmp("private_alone");
+	let mut only_john = StageJournal::open(&*alone).unwrap();
+	wrote(
+		&mut only_john,
+		"john",
+		"babab",
+		"babab-babab",
+		"# Packing list\n",
+	);
+	assert_eq!(offer, only_john.held_for("john", nothing));
+	assert_eq!(
+		journal.cargo_for("john", &offer, nothing),
+		only_john.cargo_for("john", &offer, nothing),
+		"the cargo too \u{2014} the filter is on the entry, where the plaintext is"
+	);
+
+	// The pen's own path is untouched: an owner collecting writes it is
+	// about to apply still gets every camper's queue.
+	assert_eq!(journal.held().len(), 2);
+}
+
+/// Not its name, not its op id, not a count of it. A leak does not have to
+/// be a value to be a leak.
+#[test]
+fn nothing_of_annas_note_appears_in_what_john_is_offered() {
+	let dir = tmp("private_trace");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	campers(&mut journal);
+
+	let offer = journal.held_for("john", nothing);
+	let cargo = journal.cargo_for("john", &journal.held(), nothing);
+	let said = format!("{offer:?}{cargo:?}");
+	for secret in ["gutuk", "anna", "Therapy"] {
+		assert!(
+			!said.contains(secret),
+			"'{secret}' reached john's pocket: {said}"
+		);
+	}
+}
+
+/// The pen says john may read it, so it rides — value and all. Read rights
+/// are the whole of the question; nothing else about the entry changes.
+#[test]
+fn a_note_anna_shared_is_offered_to_john() {
+	let dir = tmp("shared");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	campers(&mut journal);
+	wrote(&mut journal, "anna", "lusab", "lusab-babad", "# Firewood\n");
+
+	let shared = |resource: &str| resource == "chunks/lusab-babad/value";
+	let offer = journal.held_for("john", shared);
+	assert_eq!(offer, vec![
+		Held::new("anna", "lusab"),
+		Held::new("john", "babab"),
+	]);
+
+	let cargo = journal.cargo_for("john", &offer, shared);
+	assert_eq!(cargo.len(), 2);
+	assert_eq!(cargo[0].user, "anna", "whose write it is rides beside it");
+	assert_eq!(cargo[0].entry.value, "# Firewood\n");
+	assert_eq!(
+		cargo[0].entry,
+		journal.tail("anna")[1],
+		"the entry a phone carries is the entry the author queued, unedited"
+	);
+}
+
+/// **The sharp edge.** A create names a resource nothing holds yet, so a
+/// predicate built out of a real read says `false` about it — correctly.
+/// The own-entries clause is what keeps a camper's new note carryable, and
+/// it is not an accident.
+#[test]
+fn a_camper_is_offered_their_own_including_a_create_nothing_holds_yet() {
+	let dir = tmp("create");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	campers(&mut journal);
+
+	assert_eq!(
+		journal.tail("anna")[0].base,
+		None,
+		"a create: there is nothing to have rights over, and `nothing` says so"
+	);
+	let offer = journal.held_for("anna", nothing);
+	assert_eq!(offer, vec![Held::new("anna", "gutuk")]);
+	assert_eq!(
+		journal.cargo_for("anna", &offer, nothing)[0].entry.value,
+		"# Therapy\n",
+		"anna's own phone carries anna's own new note, or the first write to \
+		 every note is the one write that can never leave the campsite"
+	);
+}
+
+/// A pen with no answer at all — `Intake::readable`'s default — still
+/// delivers. It costs relay, never delivery.
+#[test]
+fn a_predicate_that_refuses_everything_offers_a_camper_exactly_their_own() {
+	let dir = tmp("refuse_all");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	campers(&mut journal);
+	wrote(
+		&mut journal,
+		"john",
+		"dabab",
+		"babab-babab",
+		"# Packing list\ntent",
+	);
+
+	assert_eq!(journal.held_for("anna", nothing), vec![Held::new(
+		"anna", "gutuk"
+	)]);
+	assert_eq!(journal.held_for("john", nothing), vec![
+		Held::new("john", "babab"),
+		Held::new("john", "dabab"),
+	]);
+	assert_eq!(
+		journal.held_for("nina", nothing),
+		vec![],
+		"and a camper who wrote nothing carries nothing, rather than everything"
+	);
+}
+
+/// The want list is the asker's sentence, so the cargo asks the rule again
+/// rather than trusting the offer it handed out.
+#[test]
+fn a_want_list_cannot_ask_past_the_filter() {
+	let dir = tmp("want_past");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	campers(&mut journal);
+
+	// John's phone asks for an op it was never offered. It knows the id
+	// because it made one up; op ids are 32 bits.
+	let want = [Held::new("anna", "gutuk")];
+	assert!(journal.cargo_for("john", &want, nothing).is_empty());
+	assert_eq!(
+		journal.cargo(&want).len(),
+		1,
+		"and it is the filter refusing it, not the queue lacking it"
+	);
+}
+
 /// The cargo is the author's entry, byte for byte — a proof that arrived
 /// at the owner covering anything else is a proof the owner refuses.
 #[test]

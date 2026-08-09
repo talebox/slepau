@@ -297,6 +297,11 @@ pub struct Plane {
 /// re-implemented either would be a second opinion about whether a write
 /// applied.
 ///
+/// [`Intake::readable`] is the same seam turned around: what this box may
+/// *hand out*, rather than what it will take in. Same reason it is here —
+/// who may read `chunks/<id>/value` is chunk's arithmetic, and a second
+/// opinion about it is a privacy leak rather than a sync glitch.
+///
 /// **Nothing here is a new door.** [`Intake::take`] is the same function a
 /// journaled write goes through when it arrives on a socket, with the same
 /// five rules, the same op-id dedupe and the same `auth::device::attribute`
@@ -352,6 +357,41 @@ pub trait Intake: Send + Sync {
 	fn canon(&self, snapshot: &[u8]) -> Option<CanonSnapshot> {
 		let _ = snapshot;
 		None
+	}
+
+	/// **May `user` read `resource`?** — the *offering* end of the union
+	/// verb, and the one question on this trait that is asked before any
+	/// plaintext leaves this box.
+	///
+	/// Until step 5 the only thing that ever asked a stage for its entries
+	/// was the doc-enrolled owner of the pen, coming to collect writes it
+	/// was going to apply. From step 5 the asker can be a phone in somebody's
+	/// pocket, and handing it a queue means handing it every camper's
+	/// plaintext. So the Pi filtering what a phone may receive is an
+	/// authorization decision, made here, per resource, per asker —
+	/// `docs/talebox_implementation.md`, "What this spends": *carried
+	/// plaintext follows read rights*.
+	///
+	/// **The answer must be the same function the service's own socket
+	/// asks**, not a union-shaped copy of it. Two predicates for one question
+	/// disagree eventually, and the write they disagree about is the one that
+	/// got out — for `chunk` that is `DB::get_chunk(id, user)`, the very
+	/// lookup a `views/*` request goes through.
+	///
+	/// **The default refuses.** A service that has never thought about read
+	/// rights must not have its campers' writes handed to a pocket because
+	/// nobody got round to implementing this — and today `chunk` is the only
+	/// slepau with per-resource rights to check at all (media checks sharing
+	/// inline per endpoint; auth, vreji and zarci are capability-gated). A
+	/// permissive default would be a leak that compiles.
+	///
+	/// Refusing everything is not "nothing moves": the filter that asks this
+	/// ([`crate::stage::StageJournal::held_for`]) offers a camper their own
+	/// entries unconditionally, so a service with no answer here still lets
+	/// everyone carry their own writes home. It costs relay, never delivery.
+	fn readable(&self, user: &str, resource: &str) -> bool {
+		let _ = (user, resource);
+		false
 	}
 }
 

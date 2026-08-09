@@ -106,18 +106,35 @@ environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
 `common/src/utils.rs`), so bare `cargo` fails without them. From a non-nushell
 (e.g. an agent's `sh`), wrap commands like this:
 
-```sh
-# Loads config/regex.toml + config/dev.toml into the env, then runs the command
-nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common'
+**Agents: use the `agent *` commands** — they load the env themselves and
+keep output plain (no color, no progress bars) and small: warnings are
+dropped, compile errors and full failure details are kept. A clean `agent
+check` prints nothing. Pass `--warnings` to `agent check`/`agent test` only
+when the task is actually about warnings:
 
-# Or use the script wrappers, which load the env themselves:
-nu -c 'source scripts/source.nu; test unit common'   # cargo test -p common
-nu -c 'source scripts/source.nu; check'              # cargo check (workspace)
-nu -c 'source scripts/source.nu; dev service chunk'  # test bench / dev * also work
-nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/testing.md)
+```sh
+nu -c 'source scripts/source.nu; agent check'                       # cargo check --workspace
+nu -c 'source scripts/source.nu; agent check media'                 # …one package
+nu -c 'source scripts/source.nu; agent test'                        # cargo test --workspace
+nu -c 'source scripts/source.nu; agent test common'                 # …one package
+nu -c 'source scripts/source.nu; agent test talebox first_boot::'   # …one module
+nu -c 'source scripts/source.nu; agent fmt'                         # cargo fmt --check
+nu -c 'source scripts/source.nu; agent web'                         # production web bundles
+nu -c 'source scripts/source.nu; agent nginx'                       # nginx -t on every flavor
 ```
 
-When running tests and using `nu -c` in bash commands you can do this `nu -c 'source scripts/source.nu; load_env_dev; cargo test --workspace out+err>| find --regex "^test result|FAILED|^failures"'`
+They live in `scripts/agent.nu` and are not in `commands`' index — that one
+is for the dev. For anything else (dev lanes, e2e, benches), call the dev
+wrappers the same way:
+
+```sh
+nu -c 'source scripts/source.nu; dev service chunk'  # dev * / test * also work
+nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/testing.md)
+
+# Raw cargo needs the env loaded first — prefer `agent check`/`agent test`,
+# which do this and keep the transcript clean:
+nu -c 'source scripts/source.nu; load_env_dev; cargo build -p media'
+```
 
 `test e2e` and `test fed` are the expensive lanes — many minutes, several
 real boxes, real nginx. Reach for them only when the change is about
@@ -151,6 +168,10 @@ Web (inside `web/`, uses yarn + Parcel):
 yarn watch    # parcel watch --public-url /web
 yarn build    # production build, no source maps
 ```
+
+Agents: use `agent web` instead, or prefix with `FORCE_COLOR=0` (e.g.
+`FORCE_COLOR=0 yarn build`) — parcel otherwise colors and redraws its
+progress into the transcript.
 
 Note: if a Parcel build fails with a cryptic `hashReferences` error, its
 cache is stale — `rm -rf .parcel-cache dist` and build again.

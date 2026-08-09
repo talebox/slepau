@@ -12,3 +12,4 @@ use test.nu *
 use app.nu *
 use release.nu *
 use help.nu *
+use agent.nu *

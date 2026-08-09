@@ -113,12 +113,15 @@
 //! — D3. A camper who came home through another door clears this box's
 //! copy of their write without either of them ever meeting.
 //!
-//! One thing behind the drain is still honestly incomplete and is named in
-//! `talebox::fed` rather than glossed here: canon is `talebox::fed::Unread`,
-//! which answers "I don't know" and therefore plans conflict copies rather
-//! than guessing a version. The owner decides either way — a forecast of a
-//! conflict copy that the owner answers as a fast-forward costs a plan, not
-//! a note.
+//! And the drain plans against the truth: canon is `talebox::canon`, built
+//! from the newest head the placement doc's owner signed and reassembled
+//! through the pool's own recovery path, so a run the owner will take
+//! cleanly is forecast as a fast-forward instead of as the conflict copy
+//! every run used to be. Where that can't be read — no doc, no head, or a
+//! blob this box doesn't hold — it degrades to "I don't know" and forecasts
+//! the copy, which is the safe direction and was the only direction before
+//! step 4. The owner decides either way: a forecast of a conflict copy that
+//! the owner answers as a fast-forward costs a plan, not a note.
 
 use std::{
 	collections::{BTreeMap, HashSet},

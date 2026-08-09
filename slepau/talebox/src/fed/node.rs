@@ -18,7 +18,7 @@ use std::{
 	},
 };
 
-use client::demote::{Canon, Replayed};
+use client::demote::Replayed;
 use common::{
 	federation::{Doc, Fed, SignedDoc},
 	node::Delivered,
@@ -597,36 +597,6 @@ pub fn pens_held(doc: &Doc, me: &str, local: &[String]) -> BTreeSet<String> {
 /// so, and one format is one set of bugs.
 pub const DEMOTE_DIR: &str = "demote";
 
-/// **Canon, unread.** What both drains plan against until a node can read
-/// the new owner's current versions over HTTP.
-///
-/// This is deliberately an *honest gap*, not a stand-in. A real
-/// [`Canon`] answers "what version does the owner hold for this resource"
-/// per resource, which needs a node-key-authenticated read against the
-/// owner — the auth scheme [`crate::blob`] already carries, over an
-/// endpoint nothing exposes yet. The wire is four messages and must stay
-/// four, so canon comes over HTTP or it does not come at all, and today it
-/// does not.
-///
-/// So this says **"I do not know"** to every question, and
-/// [`client::demote::plan`] does the safe thing with that answer: a run
-/// that forked from a known base lands as a visible conflict copy rather
-/// than a fast-forward, because a copy loses nothing and a wrong
-/// fast-forward silently overwrites whatever the new owner wrote while we
-/// were away. The one case it still forecasts as a fast-forward is a run
-/// whose head op carries **no base at all** — a create — and that is not a
-/// guess either: a create claims to overwrite nothing, and the owner
-/// refuses or conflicts it by op-id and by id-taken, exactly as it does for
-/// a phone. The planner forecasts; the owner decides.
-///
-/// **Nothing here guesses a version.** The day the read exists, this type
-/// is replaced by a `CanonView` built from it and no call site moves.
-pub struct Unread;
-
-impl Canon for Unread {
-	fn version(&self, _resource: &str) -> Option<&str> { None }
-}
-
 /// One pen this box lost, and what replaying its tail did about it.
 #[derive(Clone, Debug)]
 pub struct Demotion {
@@ -684,7 +654,10 @@ impl Node {
 	/// "0 conflict copies" would read as "nothing was lost", and the honest
 	/// sentence is "nothing was replayed, because nothing was recorded".
 	///
-	/// Canon is [`Unread`]; see it for why that is safe and what replaces it.
+	/// Canon is [`crate::canon`]: the newest head the *new* owner signed,
+	/// reassembled out of this box's own pool. Where that can't be read, it
+	/// degrades to "I don't know" and the plan is the conflict copy it always
+	/// was.
 	fn demote(&self, was: Option<&Doc>, now: &Doc) {
 		let (Some(was), Some(me)) = (was, self.fed.me()) else {
 			// A box taking its first doc has held no pen anybody could have
@@ -708,7 +681,7 @@ impl Node {
 				 and refuses writes. Whatever tail it owes {to} replays next, as \
 				 conflict copies, never as a silent merge."
 			);
-			let replayed = self.replay_owed(&to);
+			let replayed = self.replay_owed(&to, &dataset);
 			let demotion = Demotion {
 				dataset,
 				to,
@@ -721,7 +694,15 @@ impl Node {
 
 	/// The tail this box owes `owner`, replayed through the journal that
 	/// holds it. See [`Node::demote`] for why it is usually empty.
-	fn replay_owed(&self, owner: &str) -> Replayed {
+	///
+	/// `dataset` is the pen that just moved, and it is what canon is read for.
+	/// The journal is keyed by *owner* rather than by dataset — one flip can
+	/// hand one node several pens — so this plans a possibly-mixed tail against
+	/// the dataset that triggered it. It is the same widening
+	/// [`Node::drain_stages`] names for the same reason, and it costs nothing
+	/// until the tail exists at all: a resource canon has never heard of is
+	/// "I don't know", which is what every entry in that directory gets today.
+	fn replay_owed(&self, owner: &str, dataset: &str) -> Replayed {
 		let dir = self.pool_root.join(DEMOTE_DIR).join(owner);
 		if !dir.is_dir() {
 			info!(
@@ -734,7 +715,7 @@ impl Node {
 		}
 		match StageJournal::open(&dir) {
 			Ok(mut journal) => {
-				drain_every_user(&mut journal, &format!("the tail owed {owner}"))
+				drain_every_user(&mut journal, &format!("the tail owed {owner}"), dataset)
 			},
 			Err(err) => {
 				error!("[fed] Can't open {:?} to replay it to {owner}: {err}", dir);
@@ -763,13 +744,13 @@ impl Node {
 	/// the journal here. Plan, then move; the two are separate because only
 	/// the first of them is safe to run against an owner that is still away.
 	///
-	/// **What is still missing.** Canon here is [`Unread`], which answers "I
-	/// don't know" to every question, so a plan still forecasts a conflict
-	/// copy for every resource whether or not one is coming. The owner decides
-	/// and the owner is right — `client::demote`'s contract verbatim — but
-	/// the number a human reads before it happens is pessimistic. That is step
-	/// 4 of `docs/talebox_implementation.md`'s sequencing (a `CanonView` built
-	/// from the newest verified head), not this one.
+	/// **And it plans against the truth now.** Canon is [`crate::canon`] — the
+	/// newest head the dataset's owner signed, reassembled out of this box's
+	/// own pool — so a run the owner will take cleanly is forecast as the
+	/// fast-forward it is, rather than as the copy every run used to be. Where
+	/// there is no doc, no head or no bytes, it degrades to "I don't know" and
+	/// the forecast is the pessimistic one it always was. The owner still
+	/// decides, on both paths.
 	pub(super) fn drain_stages(&self, peer: &str) -> Replayed {
 		let mut total = Replayed::default();
 		// A peer that is back *and* took a pen from us is walkthrough 4 seen
@@ -797,7 +778,11 @@ impl Node {
 				 {service}'s stage journal ({} write(s) held).",
 				journal.pending_count()
 			);
-			let done = drain_every_user(&mut journal, &format!("{service}'s stage"));
+			let done = drain_every_user(
+				&mut journal,
+				&format!("{service}'s stage"),
+				&common::conf::Conf::of(service).pool_dataset,
+			);
 			total.fast_forwards += done.fast_forwards;
 			total.conflict_copies += done.conflict_copies;
 			total.duplicates += done.duplicates;
@@ -808,21 +793,35 @@ impl Node {
 	}
 }
 
-/// Every user's tail in one journal, replayed against [`Unread`] canon.
+/// Every user's tail in one journal, replayed against `dataset`'s canon.
 ///
 /// All three callers share this body rather than agreeing for now: a
 /// returning corpse, a returning stage, and [`crate::union::deliver_held`]
 /// planning a journal it is about to put on the wire differ only in *which*
 /// journal they hand over, which is `client::demote`'s whole point.
 ///
-/// Pure and idempotent, which is what makes the third caller safe: running
-/// it once a tick against a journal whose owner is still away costs a
-/// re-plan and changes nothing.
-pub(crate) fn drain_every_user(journal: &mut StageJournal, what: &str) -> Replayed {
+/// **Canon is read once per journal and viewed per camper.**
+/// [`crate::canon::of`] reassembles the owner's newest snapshot, which is
+/// real work; doing it inside the loop would redo it per user for one
+/// answer. [`CanonSnapshot::of`](client::demote::CanonSnapshot::of) is the
+/// per-user half, and it is per-user
+/// because an op id is 32 bits minted on a phone and an absorbed op is an
+/// entry acked out of a queue — two campers colliding on one id must not
+/// make one of their writes disappear.
+///
+/// Still idempotent, which is what makes the third caller safe: running it
+/// once a tick against a journal whose owner is still away costs a re-plan
+/// and changes nothing.
+pub(crate) fn drain_every_user(
+	journal: &mut StageJournal,
+	what: &str,
+	dataset: &str,
+) -> Replayed {
 	let mut total = Replayed::default();
+	let canon = crate::canon::of(dataset);
 	let users: Vec<String> = journal.users().into_iter().map(str::to_owned).collect();
 	for user in users {
-		match journal.drain(&user, &Unread) {
+		match journal.drain(&user, &canon.of(&user)) {
 			Ok(done) => {
 				total.fast_forwards += done.fast_forwards;
 				total.conflict_copies += done.conflict_copies;

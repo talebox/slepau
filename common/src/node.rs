@@ -44,6 +44,7 @@ use std::{
 
 use axum::Router;
 use client::{
+	demote::CanonSnapshot,
 	journal::Entry,
 	union::{Held, Took},
 };
@@ -325,6 +326,33 @@ pub trait Intake: Send + Sync {
 	/// A service with no pen, or none of this bookkeeping, says nothing and
 	/// its heads stay exactly the heads it always signed.
 	fn applied(&self) -> Vec<Held> { Vec::new() }
+
+	/// **One of this service's sealed snapshots, read as canon** — the
+	/// versions a plan compares a queued write's `base` against, and the ops
+	/// the pen that sealed it had already absorbed.
+	///
+	/// `snapshot` is the plaintext [`crate::init::backup`] sealed: this
+	/// service's whole DB as JSON. Which means turning it back into resource
+	/// versions is **necessarily** the service's own arithmetic — for `chunk`
+	/// a resource is `chunks/<id>/value` and its version is `fnv1a` of the raw
+	/// value — and neither this crate nor `client` may learn that, the same
+	/// way neither of them knows what [`Intake::take`]'s five rules are.
+	///
+	/// Extending this trait rather than adding a sibling one is deliberate:
+	/// the seam is *per carried service*, [`Plane`] already has exactly one
+	/// such registry, and a second one would be a second answer to "which
+	/// slepau owns this dataset's format" — registered in a second place, and
+	/// therefore forgettable in one of them. Three questions about one pen's
+	/// format belong on one trait.
+	///
+	/// `None` is "I can't read that", and it is not a failure: the caller
+	/// falls back to the empty [`CanonSnapshot`], which answers "I don't know"
+	/// to everything and costs a pessimistic forecast rather than a wrong
+	/// fast-forward.
+	fn canon(&self, snapshot: &[u8]) -> Option<CanonSnapshot> {
+		let _ = snapshot;
+		None
+	}
 }
 
 /// Where a peer's ping ended up. Three outcomes because two of them are

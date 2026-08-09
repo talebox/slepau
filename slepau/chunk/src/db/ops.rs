@@ -112,7 +112,11 @@ impl OpRing {
 	/// nobody applied — promise 2 broken silently, which is the only way it
 	/// is ever really broken. It is the same pairing
 	/// [`OpOutcome::staged`] already keeps with [`OpOutcome::seq`].
-	fn applied(&self) -> Vec<Held> {
+	///
+	/// `pub` because [`crate::canon`] asks the same question of a ring that
+	/// came back out of a *snapshot* rather than off the live DB — the same
+	/// filter, or a staged write would be canon on one path and not the other.
+	pub fn applied(&self) -> Vec<Held> {
 		let mut cursors: Vec<_> = self
 			.0
 			.iter()

@@ -140,5 +140,9 @@ pub use gate::*;
 pub use node::*;
 pub use transport::*;
 
+// `pub(crate)` so `crate::canon::tests` can take *this* binary's one
+// installed [`common::node::Plane`] rather than racing to install a second:
+// the plane's fanout is per-[`common::wire::WireHandle`], and a suite that
+// installed its own would leave `tests::plane`'s handle joined to nothing.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -674,6 +674,26 @@ impl Heads {
 		Ok(self.all(dataset)?.pop())
 	}
 
+	/// The highest verified head for a dataset **that `node` signed**.
+	///
+	/// Not the same question as [`Heads::latest`], and the difference is the
+	/// whole of it: chapter 2 lets any holder seal its own snapshot of
+	/// somebody else's dataset, and that head is perfectly legal and may sit
+	/// at a higher sequence than the owner's. Legal is not authoritative — a
+	/// holder's snapshot is its local view, and a caller reading canon off it
+	/// would be taking a replica's word for what the pen did. So the key is an
+	/// argument rather than a filter applied afterwards, and *which* key is
+	/// the doc's answer, one layer up (`talebox::union::pen_key`).
+	pub fn latest_by(
+		&self,
+		dataset: &str,
+		node: &[u8; 32],
+	) -> PoolResult<Option<SignedHead>> {
+		let mut all = self.all(dataset)?;
+		all.retain(|signed| &signed.node == node);
+		Ok(all.pop())
+	}
+
 	/// Verifies, refuses anything at or below the high-water, then persists.
 	///
 	/// The head file lands before the high-water file: a crash between them

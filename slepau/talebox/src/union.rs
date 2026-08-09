@@ -372,8 +372,14 @@ pub async fn deliver(
 /// the one write that carries it, under the first op's id. That fold is not
 /// an optimisation — without it, forty edits to one note arriving at an
 /// owner that moved are forty conflict copies instead of the one
-/// `client::demote` promises. It is pure and idempotent, so running it once
-/// a tick against a journal whose owner is still away changes nothing.
+/// `client::demote` promises. It is idempotent, so running it once a tick
+/// against a journal whose owner is still away changes nothing.
+///
+/// It plans against [`crate::canon`] now, which reassembles the owner's
+/// newest sealed snapshot out of this box's own pool. That is real work, so
+/// it happens after the three cheap refusals above — owner down, no address,
+/// nothing held — and therefore only on the ticks where something is
+/// actually about to be delivered.
 pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 	let mut total = Unioned::default();
 	let (Some(current), Some(doc)) = (common::node::Plane::current(), node.doc()) else {
@@ -410,7 +416,7 @@ pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 			continue;
 		}
 		with(&journal, dataset, |journal| {
-			crate::fed::drain_every_user(journal, &format!("{service}'s stage"))
+			crate::fed::drain_every_user(journal, &format!("{service}'s stage"), dataset)
 		});
 		let count = deliver(plane, &addrs, dataset, &journal).await;
 		if count.moved() {
@@ -483,20 +489,30 @@ pub fn heard(doc: &Doc, signed: &SignedHead) -> usize {
 	cleared
 }
 
-/// **Did the pen sign this?** The owner's *key*, out of the doc, against
-/// the key on the head — and nothing else. Not who delivered it, which is a
-/// pocket and says nothing.
+/// **Whose key is the pen for this dataset**, out of the doc — the one
+/// ownership question anything on this box asks about a head, in one place.
 ///
-/// The key and not the name. A node's name is
-/// [`Doc::node_name`] — sixteen bits of its public key — which is a fine
-/// thing to print and a poor thing to authenticate with: two enrolled keys
-/// sharing two bytes is a birthday party, not an attack, and the decision
-/// on the other side of this `bool` empties a camper's queue.
-fn from_the_pen(doc: &Doc, signed: &SignedHead) -> bool {
+/// The key and not the name. A node's name is [`Doc::node_name`] — sixteen
+/// bits of its public key — which is a fine thing to print and a poor thing
+/// to authenticate with: two enrolled keys sharing two bytes is a birthday
+/// party, not an attack, and the decisions on the other side of this
+/// `Option` are emptying a camper's queue ([`from_the_pen`]) and telling a
+/// plan what the owner holds ([`crate::canon`]).
+///
+/// `None` is a dataset the doc gives nobody — which by the doc's own rule is
+/// writable everywhere, so there is no single box whose word could be canon
+/// and no head that could be an ack.
+pub(crate) fn pen_key(doc: &Doc, dataset: &str) -> Option<[u8; 32]> {
 	doc
-		.owner_of(&signed.head.dataset)
+		.owner_of(dataset)
 		.and_then(|owner| doc.node(owner))
-		.is_some_and(|owner| owner.node_pk == signed.node)
+		.map(|owner| owner.node_pk)
+}
+
+/// **Did the pen sign this?** [`pen_key`] against the key on the head — and
+/// nothing else. Not who delivered it, which is a pocket and says nothing.
+fn from_the_pen(doc: &Doc, signed: &SignedHead) -> bool {
+	pen_key(doc, &signed.head.dataset) == Some(signed.node)
 }
 
 /// What one head does to one journal: `(cleared, retired)`.

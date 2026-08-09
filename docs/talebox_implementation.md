@@ -99,10 +99,14 @@ And the tree names its own gaps, honestly, in three places:
   truthful forecast and an unmoved queue."~~ **Closed by step 2** — that
   connection is `client::union` + `talebox::union`, built as the general
   verb rather than a stage-shaped pipe. See "Where step 2 landed".
-- `client/src/demote.rs`: canon is `talebox::fed::Unread`, "a `Canon` that
+- ~~`client/src/demote.rs`: canon is `talebox::fed::Unread`, "a `Canon` that
   answers 'I don't know' to every question", so every plan is a conflict
-  copy; and "a node's own accepted writes are not journaled anywhere a
-  demotion can read them."
+  copy~~ — **Closed by step 4**: canon is `talebox::canon`, built from the
+  newest head the doc's owner signed and reassembled through the pool's own
+  recovery path. `Unread` is gone; "I don't know" is what the same type
+  degrades *to*. See "Where step 4 landed". The other half of that bullet is
+  not closed and is not this abstraction's: "a node's own accepted writes are
+  not journaled anywhere a demotion can read them."
 - ~~`client/src/journal.rs`: acks travel only down the connection that
   queued the write (`Outcome` + seq as a socket reply), so nothing but the
   author's own live socket can ever clear an entry.~~ **Closed by step 3**
@@ -116,9 +120,11 @@ entries between journals except the socket a client happens to hold.**
 That is where the first abstraction lands — not as new work on top of
 finishing the plan, but as the same work done once instead of three times.
 
-Two of the three are closed. The one left is step 4, and neither of the
-closed ones needed a mechanism of its own once the verb and the register
-existed — which is the argument, tested.
+All three are closed, and **not one of them needed a mechanism of its own**
+once the verb, the register and the recovery path existed: step 2 is
+`client::union`, step 3 is one field on a head, step 4 is
+`Pool::restore_head` with a different key argument. That is the argument,
+tested.
 
 ## Abstraction 1 — Journal + Pen
 
@@ -706,6 +712,90 @@ What this deliberately did **not** buy: heads still travel node to node,
 so a phone's own journal still learns from its socket. The day a head
 rides a pocket is D5 (step 6), and this is the field it will be carrying —
 nothing here has to move for it.
+
+### Where step 4 landed (2026-08-08)
+
+`Unread` is gone, and what replaced it is not a new mechanism — it is the
+recovery path with one argument changed. The third of the three gaps, and
+the cheapest of them:
+
+- **Canon is a head, and the head is the owner's or it is nothing.**
+  `talebox::canon` is four lookups in a row — the doc says whose key holds
+  the pen, `Pool::latest_head_by` finds that key's newest head *here*,
+  `Pool::restore_head_by` reassembles it, the service reads it. The `_by`
+  is the whole correctness argument: chapter 2 lets any holder seal its own
+  snapshot of somebody else's dataset, so a replica's head is legal and
+  routinely *newer* — it seals on its own schedule. Selecting by sequence
+  would have planned a family's writes against a bystander's view of them.
+  And it is selected by **key**, not by name, because a node's name is
+  sixteen bits of its key: the same one check `union::heard` already made,
+  now spelled once as `union::pen_key` and asked by both.
+- **`restore_head` grew a second trust anchor, not a second body.**
+  `Pool::restore_head` verified against `self.node_public()` — right for
+  recovery, wrong for a head somebody else signed. So it became
+  `restore_head_by(head, key)` with the old one calling it. The format
+  checks, the manifest check and every byte's address check stay in one
+  place; a second reassembly written for canon would have been a second,
+  quieter answer to "are these the bytes the head points at".
+- **Six ways to have nothing, one answer.** No doc, no owner, no slepau, no
+  head from that owner, a blob this box doesn't hold, a snapshot that won't
+  parse — every one of them lands on the empty `CanonSnapshot`, which
+  answers `None` to every version and `false` to every op. That is `Unread`,
+  exactly, which is why the type could retire rather than be kept as a
+  fallback: "I don't know" was never a *kind* of canon, it was canon with
+  nothing in it. Losing canon costs a pessimistic number on a screen; it
+  cannot cost a wrong fast-forward, and there is a test per way of losing it.
+- **A missing blob is a fallback, said out loud, and not a fetch.** Heads
+  reach everybody and blobs are placed, so a box holding the owner's head
+  without its bytes is ordinary rather than broken — it logs at `debug` and
+  shrugs, where a signature that doesn't verify or an address that is wrong
+  logs at `warn`, because one is a placement fact and the other is a human's
+  problem. Pulling the manifest's chunks over `blob`'s HTTP to answer a
+  *forecast* would put a round trip, a want list and a budget inside a
+  planning step; the carrier is about to speak to the owner anyway, and the
+  owner decides. That is D6's business.
+- **The snapshot is old, and staleness is spent in the safe direction.** A
+  head points at the last seal, so canon lags the owner's live DB. It cannot
+  change what lands: the owner re-runs rules 4 and 5 on arrival and answers
+  `conflict` where this said `applied` — "planner predicts, owner decides",
+  verbatim, and the *reverse* error is what every plan did before step 4.
+  The dedupe ring lags the same way: every op a snapshot names was genuinely
+  applied, and one applied after the seal is simply missing, so it rides
+  again and comes back `duplicate`. Under-reporting costs a round trip;
+  over-reporting would ack a write nobody applied out of somebody's queue.
+- **Canon is keyed by camper, and that is not fussiness.** `CanonSnapshot`
+  holds the versions once and the absorbed ops per user; `of(user)` is a
+  borrow, not a clone. An op id is a 32-bit proquint minted on a phone and
+  `absorbed` turns into *ack this out of the queue* — so a shared op set
+  would let anna's id landing empty john's entry, silently. It is the same
+  reason `Intake::seen` has always taken a user, held to on the read side.
+- **The seam is a third question on the same trait.** `Intake::canon` sits
+  beside `seen` and `take` (D2) and `applied` (D3), because a snapshot's
+  plaintext is one slepau's whole DB as JSON: what a resource is called and
+  what its version is are that slepau's arithmetic. `chunk::canon` answers it
+  with `fnv1a` of the raw value — the very string `write_journaled`'s rule 4
+  compares against — read out of `DBData` rather than a restatement of its
+  shape, and *through* `OpRing::applied`, so a staged write is not canon on
+  this path either. A sibling trait would have been a second per-service
+  registry on `Plane` and therefore a second place to forget to register.
+  `common` and `client` learned nothing about chunk.
+- **The call sites moved by one argument.** `drain_every_user` takes the
+  dataset it is planning against; the three callers already had it. Canon is
+  read once per journal and viewed per camper, and it is read after the three
+  cheap refusals `deliver_held` already made — owner down, no address,
+  nothing held — so a box that is not a stage with a queue pays nothing.
+
+What this deliberately did **not** buy. There is still **no tail** for a
+returning ex-owner to replay: a node's own accepted writes go into its
+service's DB and are journaled nowhere `demote` can read them, so
+`replay_owed` is a real trigger over an empty directory and says so. Canon
+was the half of walkthrough 4 that could be closed by reusing something;
+the tail wants sealed snapshots diffed past the new owner's last head, which
+is work, not a seam. And canon is only ever as fresh as the newest head this
+box happens to hold — no pull, no subscription, no HTTP. A box that has been
+off for a week plans against a week-old snapshot and forecasts pessimistically,
+which is precisely what it did before this step, and precisely what the owner
+corrects.
 
 ## What this refuses
 

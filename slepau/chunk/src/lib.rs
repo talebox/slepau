@@ -1,4 +1,5 @@
 #![feature(test)]
+pub mod canon;
 pub mod db;
 pub mod ends;
 mod format;

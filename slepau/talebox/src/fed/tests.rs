@@ -220,7 +220,7 @@ fn doc_of(a: &Box_, b: &Box_, epoch: u64, a_addr: Option<String>) -> SignedDoc {
 
 /// This test binary's installed [`Plane`], and the pieces a test asserts
 /// against.
-struct Installed {
+pub(crate) struct Installed {
 	/// The handle the plane holds. A [`Node`] opened with this one *is* the
 	/// node `serve.rs` would have built.
 	wire: WireHandle,
@@ -250,7 +250,12 @@ struct Installed {
 /// back out. That is the loop, reintroduced by the harness. In the one
 /// binary there is exactly one fanout per carried service, so the test gets
 /// exactly one too — on a runtime that lives as long as the binary does.
-fn plane() -> &'static Installed {
+///
+/// `pub(crate)` because it is the binary's *only* installer: every other
+/// suite in here that needs a plane takes this one, or it wins the install
+/// race with a plane holding a different wire handle and this file's fanout
+/// assertions start failing at random.
+pub(crate) fn plane() -> &'static Installed {
 	static INSTALLED: OnceLock<Installed> = OnceLock::new();
 	INSTALLED.get_or_init(|| {
 		let wire = WireHandle::new();
@@ -1480,17 +1485,21 @@ fn a_head_carrying_news_rides_the_wire_like_any_other() {
 	);
 }
 
-/// **A peer leaving the down set is what drains a stage**, and the drain
-/// forecasts a visible copy rather than a silent fast-forward.
+/// **A peer leaving the down set is what drains a stage** — and a box that
+/// cannot read canon forecasts a visible copy rather than inventing one.
 ///
-/// Canon is [`Unread`] — nothing on this box can read the owner's current
-/// versions yet — so a held write whose base is *something* lands as a
-/// conflict copy. That is the safe direction and it is asserted here rather
-/// than described, because the unsafe direction (guess a version, forecast
-/// a fast-forward, overwrite what the owner wrote while we were away) is
-/// the one this whole chapter exists to refuse.
+/// This is the *degradation* half of step 4, kept because it is the half
+/// that must never rot. Since [`crate::canon`] the drain plans against the
+/// newest head the dataset's owner signed; this box has no placement doc on
+/// its plane and no pool of its own, so canon comes back empty and the plan
+/// is exactly what it was before there was one: a held write whose base is
+/// *something* lands as a conflict copy. That is the safe direction, and the
+/// unsafe direction (invent a version, forecast a fast-forward, overwrite
+/// what the owner wrote while we were away) is the one this whole chapter
+/// exists to refuse. What canon does when it *can* be read is asserted where
+/// there are real heads to read it off — `crate::canon::tests`.
 #[test]
-fn a_peer_coming_back_drains_the_stage_and_never_guesses_canon() {
+fn a_peer_coming_back_drains_the_stage_and_an_unread_canon_makes_a_copy() {
 	plane();
 	let (mut a, b) = (Box_::new("drain_a"), Box_::new("drain_b"));
 	let na = a.open(&doc_of(&a, &b, 1, None));
@@ -1517,7 +1526,8 @@ fn a_peer_coming_back_drains_the_stage_and_never_guesses_canon() {
 	assert_eq!(
 		(done.fast_forwards, done.conflict_copies),
 		(0, 1),
-		"canon is unread, so the only honest forecast is a visible copy"
+		"with no doc and no pool there is nothing to read canon off, so the only \
+		 honest forecast is a visible copy"
 	);
 	assert!(
 		done.duplicates == 0,

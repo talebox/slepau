@@ -884,14 +884,16 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 		"the drain *trigger* is real — `fed::Node::drain_stages` fires when a peer
       leaves the down set — but with an empty journal it plans nothing, and a
       0/0/0 asserted here would read as \"a fast-forward happened\" when what
-      happened is that nothing was ever staged. Two things behind it are named
-      in that function rather than glossed: canon is `fed::Unread`, which
-      answers \"I don't know\" and therefore *forecasts* a conflict copy for any
-      run with a base rather than judging one; and delivering the re-queued
-      writes needs a client connection home that a stage does not have. The
-      counts themselves are pinned at the mechanism, in
-      `common::stage::tests::a_note_home_moved_lands_beside_it_never_on_it` and
-      `…forty_edits_to_one_note_are_one_write_home`.")
+      happened is that nothing was ever staged. Staging a write needs a
+      client-minted op id, and the only door carrying one is chunk's socket,
+      which this lane doesn't speak. Both halves behind the count are built:
+      the writes leave in `talebox::union::deliver_held`, and canon is
+      `talebox::canon` — the owner's newest head, reassembled here — so a run
+      the owner will take cleanly is forecast as a fast-forward and only a
+      moved base is a copy. The counts themselves are pinned at the mechanism,
+      in `common::stage::tests::a_note_home_moved_lands_beside_it_never_on_it`,
+      `…forty_edits_to_one_note_are_one_write_home` and
+      `talebox::canon::tests::a_matching_base_fast_forwards_and_a_forked_one_is_still_a_copy`.")
 
 	# ── a summer at the cabin: the prevent posture ────────────────
 	#

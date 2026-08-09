@@ -44,6 +44,7 @@ use std::{
 
 use axum_client_ip::XRealIp;
 use client::{
+	demote::CanonSnapshot,
 	journal::Entry,
 	union::{Held, Took},
 };
@@ -123,6 +124,16 @@ impl Intake for Relay {
 	/// seal puts on the head so a carrier's journal clears with nobody's
 	/// socket in the middle (D3).
 	fn applied(&self) -> Vec<Held> { self.db.read().unwrap().applied() }
+
+	/// **The same DB, read the other way round**: not this box's live one but
+	/// a snapshot of *the owner's*, which is what a carrier plans against
+	/// before it offers anything (`talebox::canon`). Nothing of `self` comes
+	/// into it — it is chunk's format, not this box's state — and it is on
+	/// this trait because the format is the pen's and so are the other two
+	/// questions. See [`crate::canon`].
+	fn canon(&self, snapshot: &[u8]) -> Option<CanonSnapshot> {
+		crate::canon::read(snapshot)
+	}
 
 	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String> {
 		let id = chunk_id(&entry.resource)?;

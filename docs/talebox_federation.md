@@ -65,10 +65,15 @@ nothing, which is worse than no test: it reads like coverage.
   reports 0/0/0 — which it says out loud rather than dressing up as
   "nothing was lost". Reconstructing the tail from sealed snapshots
   past the new owner's last head is named in that function and is not
-  built. Relatedly, both drains plan against `fed::Unread`, a `Canon`
-  that **guesses nothing**: with canon unknown every run becomes a
-  conflict copy, which is the safe direction (visible, loses nothing)
-  where a wrong fast-forward would silently overwrite.
+  built. What *is* built now is the other half both drains needed:
+  canon is `talebox::canon`, the newest head the doc's owner signed,
+  reassembled through the pool's own recovery path — so a run the
+  owner will take cleanly is forecast as a fast-forward instead of as
+  a copy. Where there is no doc, no head from that owner, or a blob
+  this box doesn't hold, it degrades to **guessing nothing** and every
+  run becomes a conflict copy again, which is the safe direction
+  (visible, loses nothing) where a wrong fast-forward would silently
+  overwrite.
 
 Two smaller things that are built but not yet load-bearing:
 `NodeKey::sign_as` is belt without braces (the refusal is enforced in

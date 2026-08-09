@@ -103,16 +103,21 @@
 //! it held, and it replays the tail it owes the new owner through a
 //! journal pointed at that owner.
 //!
-//! Two halves of that site are honestly incomplete, and both are named
-//! there rather than here: the **tail** (a node's own accepted writes are
-//! not journaled anywhere a demotion can read them, so the tail is
-//! whatever was put in `<pool>/demote/<owner>/`), and **canon** — which is
-//! `talebox::fed::Unread`, a [`Canon`] that answers "I don't know" to
-//! every question rather than guessing a version. [`plan`] turns that into
-//! conflict copies, which is the safe direction: a copy is visible and
-//! loses nothing, where a wrong fast-forward silently overwrites. The day
-//! a node can read the new owner's versions over HTTP, a [`CanonView`]
-//! built from it drops in and no call site moves.
+//! One half of that site is honestly incomplete and is named there rather
+//! than here: the **tail**. A node's own accepted writes are not journaled
+//! anywhere a demotion can read them, so the tail is whatever was put in
+//! `<pool>/demote/<owner>/`.
+//!
+//! The other half — **canon** — arrived: `talebox::canon` builds a
+//! [`CanonSnapshot`] out of the newest head the placement doc's owner
+//! signed, reassembled through the pool's own recovery path, and each
+//! user's drain reads it through [`CanonSnapshot::of`]. When any of that is
+//! missing — no doc, no owner, no head, a blob this box doesn't hold — it
+//! degrades to the empty snapshot, which answers "I don't know" to every
+//! question exactly as the old `talebox::fed::Unread` did. [`plan`] turns
+//! that into conflict copies, which is the safe direction: a copy is
+//! visible and loses nothing, where a wrong fast-forward silently
+//! overwrites.
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -207,6 +212,79 @@ impl Canon for CanonView {
 		self.holds.get(resource).and_then(|h| h.writer.as_deref())
 	}
 	fn absorbed(&self, op: &str) -> bool { self.took.contains(op) }
+}
+
+/// **Canon as one snapshot of the owner's DB holds it** — every resource's
+/// version, plus the ops its pen absorbed, still keyed by the camper who
+/// wrote them.
+///
+/// A [`Canon`] is asked per journal and a journal is per user
+/// (`common::stage`), so this is what a *reader* of somebody's snapshot
+/// produces and [`CanonSnapshot::of`] is how each user's drain gets its own
+/// view of it. That keying is the entire reason this exists rather than a
+/// bare [`CanonView`]: an op id is a 32-bit proquint minted on a phone, and
+/// [`Canon::absorbed`] turns into "ack this out of the queue" — so two
+/// campers colliding on one id would make one of their writes disappear
+/// without a line anywhere. It is the same reason
+/// `common::node::Intake::seen` takes a user and not just an op.
+///
+/// Empty is the honest answer, and it is the *old* answer: a snapshot that
+/// couldn't be read at all answers `None` to every version and `false` to
+/// every op, which is what `talebox::fed::Unread` used to be. Losing canon
+/// costs a pessimistic forecast; it can never cost a wrong fast-forward.
+#[derive(Default, Clone, Debug)]
+pub struct CanonSnapshot {
+	/// What canon holds, the same for everybody who reads it.
+	holds: CanonView,
+	/// The pen's dedupe ring: user → the ops it remembers applying.
+	took: HashMap<String, HashSet<String>>,
+}
+
+impl CanonSnapshot {
+	/// The versions canon holds, with nothing absorbed yet.
+	pub fn new(holds: CanonView) -> Self {
+		Self {
+			holds,
+			took: HashMap::new(),
+		}
+	}
+
+	/// Canon's dedupe already holds `user`'s `op`.
+	pub fn took(mut self, user: &str, op: &str) -> Self {
+		self
+			.took
+			.entry(user.to_owned())
+			.or_default()
+			.insert(op.into());
+		self
+	}
+
+	/// **Canon as `user`'s drain must read it.** Borrows rather than clones:
+	/// the versions are shared by everybody with a journal here, and only the
+	/// absorbed set is theirs alone.
+	pub fn of<'a>(&'a self, user: &'a str) -> CanonOf<'a> {
+		CanonOf {
+			holds: &self.holds,
+			took: self.took.get(user),
+		}
+	}
+
+	/// Whether anything was read at all — for the caller that wants to say
+	/// "canon is unread" in a log line rather than only behave like it.
+	pub fn is_empty(&self) -> bool { self.holds.holds.is_empty() && self.took.is_empty() }
+}
+
+/// One camper's view of a [`CanonSnapshot`], and the [`Canon`] a plan is
+/// actually handed.
+pub struct CanonOf<'a> {
+	holds: &'a CanonView,
+	took: Option<&'a HashSet<String>>,
+}
+
+impl Canon for CanonOf<'_> {
+	fn version(&self, resource: &str) -> Option<&str> { self.holds.version(resource) }
+	fn writer(&self, resource: &str) -> Option<&str> { self.holds.writer(resource) }
+	fn absorbed(&self, op: &str) -> bool { self.took.is_some_and(|took| took.contains(op)) }
 }
 
 /// A run of tail ops on one resource, folded into the single write that

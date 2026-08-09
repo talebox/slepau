@@ -549,6 +549,16 @@ impl Pool {
 		self.heads.latest(dataset)
 	}
 
+	/// …and the highest one **`node` signed**, for a reader that needs one
+	/// box's word rather than the newest word here. See [`Heads::latest_by`].
+	pub fn latest_head_by(
+		&self,
+		dataset: &str,
+		node: &[u8; 32],
+	) -> PoolResult<Option<SignedHead>> {
+		self.heads.latest_by(dataset, node)
+	}
+
 	pub fn datasets(&self) -> PoolResult<Vec<String>> { self.heads.datasets() }
 
 	/// Chunk → seal → manifest → head, with no news for anybody's journal.
@@ -643,8 +653,27 @@ impl Pool {
 
 	/// Head → manifest → chunks → plaintext, verifying the signature, the
 	/// formats and every byte's address along the way.
+	///
+	/// Against **this** node's key, which is what recovery wants: a box coming
+	/// back from its own pool is reading its own history.
 	pub fn restore_head(&self, signed: &SignedHead) -> PoolResult<Vec<u8>> {
-		signed.verify(&self.node_public())?;
+		self.restore_head_by(signed, &self.node_public())
+	}
+
+	/// The same reassembly, against a key the caller names.
+	///
+	/// One path and two trust anchors, rather than two paths: the reassembly
+	/// is where the format checks and every byte's address check live, and a
+	/// second copy of it would be a second, quieter answer to "are these the
+	/// bytes the head points at". The only thing that moves is *whose*
+	/// signature has to cover the head — which for canon is the node the
+	/// placement doc says holds the pen, and never this box.
+	pub fn restore_head_by(
+		&self,
+		signed: &SignedHead,
+		node: &[u8; 32],
+	) -> PoolResult<Vec<u8>> {
+		signed.verify(node)?;
 		let manifest = self.manifest_of(signed)?;
 		let mut out = Vec::with_capacity(manifest.len as usize);
 		for address in &manifest.chunks {

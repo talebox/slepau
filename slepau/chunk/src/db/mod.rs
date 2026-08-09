@@ -34,7 +34,10 @@ pub struct DB {
 
 pub mod chunk;
 pub mod dbchunk;
-mod def;
+/// The on-disk shape, and the operations that keep the live one in step.
+/// Public because [`def::DBData`] **is** what a pool snapshot contains, and
+/// [`crate::canon`] reads one back out rather than restating its fields.
+pub mod def;
 pub mod ops;
 pub mod user_access;
 pub mod view;

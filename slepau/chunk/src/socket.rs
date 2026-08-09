@@ -11,13 +11,14 @@ use axum::{
 	Extension,
 };
 use axum_client_ip::XRealIp;
+use client::journal::Journal;
 use common::{
 	fenced::Fence,
 	socket::{
 		handle_socket, MessageType, ResourceMessage, ResourceSender, SocketCtx,
 		SocketMessage, SocketOpts, SEALED,
 	},
-	stage::{StageJournal, Verdict},
+	stage::Verdict,
 	utils::{fnv1a, LockedAtomic, REGEX_TITLE},
 	vreji::log_ip_user_id,
 };
@@ -43,7 +44,7 @@ type ClientIp = XRealIp;
 /// `None` on every ordinary box — which is every box, unless somebody put
 /// this one in a glovebox and drove it to a campsite. See
 /// [`common::stage`], and `serve::build` for where the `Some` comes from.
-pub type Staging = Option<Arc<Mutex<StageJournal>>>;
+pub type Staging = Option<Arc<Mutex<Journal>>>;
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
@@ -103,7 +104,7 @@ fn staged_ids(staging: &Staging, user: &str) -> HashSet<ChunkId> {
 		return HashSet::new();
 	};
 	journal
-		.pending(user)
+		.carried(user)
 		.iter()
 		// `chunks/<id>/value` — the same shape `client::proto` re-mints
 		.filter_map(|resource| resource.split('/').nth(1))
@@ -1812,7 +1813,7 @@ mod tests {
 		let dir =
 			std::env::temp_dir().join(format!("chunk_stage_{}_{what}", std::process::id()));
 		std::fs::remove_dir_all(&dir).ok();
-		let journal = StageJournal::open(&dir).unwrap();
+		let journal = Journal::open(&dir).unwrap();
 		(Some(Arc::new(Mutex::new(journal))), dir)
 	}
 
@@ -1900,7 +1901,7 @@ mod tests {
 
 		// On disk, under this camper's name, as it arrived — the resource and
 		// base the *owner* will judge, not the one this replica landed on.
-		let held = StageJournal::open(&dir).unwrap();
+		let held = Journal::open(&dir).unwrap();
 		let tail = held.tail("john");
 		assert_eq!(tail.len(), 1);
 		assert_eq!(tail[0].op, "babab_dabab");
@@ -1999,7 +2000,7 @@ mod tests {
 		// What comes off the disk still proves itself, clock and all. The
 		// owner attributes the note to the camper who wrote it, not to the Pi
 		// that drove it home.
-		let held = StageJournal::open(&dir).unwrap();
+		let held = Journal::open(&dir).unwrap();
 		let tail = held.tail("john");
 		assert_eq!(tail.len(), 1);
 		assert_eq!(tail[0].signed_by(), Some(key.public()));

@@ -3,7 +3,7 @@
 //! The pen is a fake and everything else is real: two [`crate::blob::Plane`]s
 //! in one process, one signed doc naming both, a front door
 //! ([`crate::web::routes`], so the union rows are reached through the very
-//! decision table a peer hits), a [`StageJournal`] on disk, and
+//! decision table a peer hits), a [`Journal`] on disk, and
 //! [`deliver`] driving the whole verb over HTTP.
 //!
 //! **The pen is a fake on purpose.** `chunk`'s intake is `chunk`'s to test —
@@ -290,9 +290,9 @@ async fn pair(test: &str) -> (Box_, Box_) {
 
 /// A stage journal on disk with one write per `(user, op)`, in the order
 /// given — the order is the run, and the run is what must not be torn.
-fn staged(test: &str, writes: &[(&str, &str)]) -> (TmpDir, Arc<Mutex<StageJournal>>) {
+fn staged(test: &str, writes: &[(&str, &str)]) -> (TmpDir, Arc<Mutex<Journal>>) {
 	let dir = TmpDir::new(test);
-	let mut journal = StageJournal::open(&dir.0).unwrap();
+	let mut journal = Journal::open(&dir.0).unwrap();
 	for (user, op) in writes {
 		journal
 			.accept_write(
@@ -354,7 +354,7 @@ async fn what_the_pen_lacks_rides_over_and_what_it_already_had_clears_for_free()
 	assert_eq!(count.cleared, 2, "both left the queue");
 	assert_eq!(count.refused, 0);
 	assert_eq!(
-		journal.lock().unwrap().pending_count(),
+		journal.lock().unwrap().carried_count(),
 		0,
 		"the stage is empty: the campers' grey checks fill while they're off-grid"
 	);
@@ -498,7 +498,7 @@ async fn a_refused_landing_leaves_the_write_on_the_carriers_disk() {
 	assert_eq!(count.refused, 1);
 	assert_eq!(count.cleared, 0);
 	assert_eq!(
-		journal.lock().unwrap().pending_count(),
+		journal.lock().unwrap().carried_count(),
 		1,
 		"the carrier is still holding it, which is the only honest thing to do"
 	);
@@ -551,7 +551,7 @@ async fn a_head_clears_the_queue_with_nobody_in_the_middle() {
 	let head = north.head(&north.dataset("chunk"), 5, applied);
 	assert_eq!(news(&head.head, &journal), (1, 1));
 	assert_eq!(
-		journal.lock().unwrap().pending_count(),
+		journal.lock().unwrap().carried_count(),
 		0,
 		"anna's grey check fills at a campsite with no signal, off a signature \
 		 that drove past in somebody's pocket"

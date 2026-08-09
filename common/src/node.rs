@@ -45,7 +45,7 @@ use std::{
 use axum::Router;
 use client::{
 	demote::CanonSnapshot,
-	journal::Entry,
+	journal::{Entry, Journal},
 	union::{Held, Took},
 };
 use env_logger::Env;
@@ -61,7 +61,7 @@ use crate::{
 	federation::{Doc, Fed},
 	fenced::Fence,
 	socket::{ResourceMessage, ResourceSender},
-	stage::{Reach, Stage, StageJournal},
+	stage::{Reach, Stage},
 	utils::wait_terminate,
 	wire::{Ping, WireHandle},
 };
@@ -267,7 +267,7 @@ pub struct Plane {
 	/// learns a missing owner has come back is the node's wire, and the wire
 	/// cannot name `chunk`'s types any more than `chunk` can name the wire's.
 	/// Same reason [`Plane::live_peers`] is a slot rather than a channel.
-	stages: RwLock<BTreeMap<&'static str, Arc<std::sync::Mutex<StageJournal>>>>,
+	stages: RwLock<BTreeMap<&'static str, Arc<std::sync::Mutex<Journal>>>>,
 	/// Every carried service's [`Intake`], by [`Conf::service`] — what turns
 	/// an entry that arrived off a carrier into a write.
 	///
@@ -386,7 +386,7 @@ pub trait Intake: Send + Sync {
 	/// permissive default would be a leak that compiles.
 	///
 	/// Refusing everything is not "nothing moves": the filter that asks this
-	/// ([`crate::stage::StageJournal::held_for`]) offers a camper their own
+	/// ([`client::journal::Journal::held_for`]) offers a camper their own
 	/// entries unconditionally, so a service with no answer here still lets
 	/// everyone carry their own writes home. It costs relay, never delivery.
 	fn readable(&self, user: &str, resource: &str) -> bool {
@@ -518,14 +518,14 @@ impl Plane {
 	pub fn register_stage(
 		&self,
 		service: &'static str,
-		journal: Arc<std::sync::Mutex<StageJournal>>,
+		journal: Arc<std::sync::Mutex<Journal>>,
 	) {
 		self.stages.write().unwrap().insert(service, journal);
 	}
 
 	/// Every registered stage journal, by service. Empty on every box a human
 	/// did not elect as a stage.
-	pub fn stages(&self) -> Vec<(&'static str, Arc<std::sync::Mutex<StageJournal>>)> {
+	pub fn stages(&self) -> Vec<(&'static str, Arc<std::sync::Mutex<Journal>>)> {
 		self
 			.stages
 			.read()

@@ -247,7 +247,7 @@ impl Fence {
 
 	/// The three-valued answer, for a door that can honour a
 	/// [`Verdict::Staged`] — that is, one that will write the accepted
-	/// entry into a [`crate::stage::StageJournal`] before it acks.
+	/// entry into a [`client::journal::Journal`] before it acks.
 	///
 	/// `journaled` is whether the write carries a client-minted op id.
 	/// [`Fence::check`] is this function with `journaled: false`, which is

@@ -48,7 +48,7 @@
 //! ## Refusals are held, not dropped
 //!
 //! [`client::union::Landing::outcome`] is an `Option` and `None` clears
-//! nothing ([`common::stage::StageJournal::land`] is where that is
+//! nothing ([`client::journal::Journal::land`] is where that is
 //! enforced). A wedged entry is visible in a pending count; a discarded one
 //! is not.
 //!
@@ -70,10 +70,13 @@ use axum::{
 	routing::post,
 	Json, Router,
 };
-use client::union::{
-	duplicates, wanted, Cargo, Held, Landing, Landings, Offer, Unioned, Want, UNION_MAX,
+use client::{
+	journal::Journal,
+	union::{
+		duplicates, wanted, Cargo, Held, Landing, Landings, Offer, Unioned, Want, UNION_MAX,
+	},
 };
-use common::{federation::Doc, node::Intake, stage::StageJournal};
+use common::{federation::Doc, node::Intake};
 use log::{debug, error, info, warn};
 use pool::head::SignedHead;
 use serde::{de::DeserializeOwned, Serialize};
@@ -278,7 +281,7 @@ fn cargo_endpoint(plane: &Plane, cargo: Cargo, headers: &HeaderMap) -> Response 
 /// the honest report — an unreachable owner is a queue that waits, and the
 /// beacon loop will be back in twenty seconds.
 ///
-/// **The mutex is never held across an `.await`.** [`StageJournal`] sits
+/// **The mutex is never held across an `.await`.** [`Journal`] sits
 /// behind a `std::sync::Mutex` (the wire's drain holds it too), and a guard
 /// that survived a suspension point would stop the beacon loop the first
 /// time an owner was slow. [`with`] is what makes that structural rather
@@ -287,7 +290,7 @@ pub async fn deliver(
 	plane: &Plane,
 	addrs: &[String],
 	dataset: &str,
-	journal: &Arc<Mutex<StageJournal>>,
+	journal: &Arc<Mutex<Journal>>,
 ) -> Unioned {
 	let mut count = Unioned::default();
 	let Some(held) = with(journal, dataset, |journal| journal.held()) else {
@@ -433,9 +436,9 @@ pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 /// box's held writes, in two sentences the owner already signed:
 ///
 /// - the ops its pen applied clear the entries that name them
-///   ([`StageJournal::landed`]);
+///   ([`Journal::landed`]);
 /// - the sequence it sealed at retires the awaiting-durable tail
-///   ([`StageJournal::sealed`]), which until now nothing on a stage could
+///   ([`Journal::sealed`]), which until now nothing on a stage could
 ///   ever say.
 ///
 /// Returns how many entries left the queue — the log line, and what a test
@@ -520,7 +523,7 @@ fn from_the_pen(doc: &Doc, signed: &SignedHead) -> bool {
 /// An io error either way is "nothing left the queue", which is exactly
 /// what happened — the entries are still on disk, and the next head says
 /// the same thing.
-fn news(head: &pool::head::Head, journal: &Mutex<StageJournal>) -> (usize, usize) {
+fn news(head: &pool::head::Head, journal: &Mutex<Journal>) -> (usize, usize) {
 	let applied: Vec<Held> = head
 		.applied
 		.iter()
@@ -544,13 +547,13 @@ fn news(head: &pool::head::Head, journal: &Mutex<StageJournal>) -> (usize, usize
 	.unwrap_or_default()
 }
 
-/// Lock, take a value, unlock. The one place a [`StageJournal`] guard is
+/// Lock, take a value, unlock. The one place a [`Journal`] guard is
 /// created on this path, so "never across an `.await`" is a property of the
 /// shape rather than of everybody's care.
 fn with<T>(
-	journal: &Mutex<StageJournal>,
+	journal: &Mutex<Journal>,
 	dataset: &str,
-	f: impl FnOnce(&mut StageJournal) -> T,
+	f: impl FnOnce(&mut Journal) -> T,
 ) -> Option<T> {
 	match journal.lock() {
 		Ok(mut journal) => Some(f(&mut journal)),
@@ -564,9 +567,9 @@ fn with<T>(
 	}
 }
 
-/// [`StageJournal::land`], with the io error swallowed into "nothing left
+/// [`Journal::land`], with the io error swallowed into "nothing left
 /// the queue" — which is exactly what happened.
-fn land(journal: &Mutex<StageJournal>, dataset: &str, landings: &[Landing]) -> usize {
+fn land(journal: &Mutex<Journal>, dataset: &str, landings: &[Landing]) -> usize {
 	with(journal, dataset, |journal| match journal.land(landings) {
 		Ok(cleared) => cleared,
 		Err(err) => {

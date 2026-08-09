@@ -34,12 +34,13 @@ use std::{
 	time::Duration,
 };
 
+use client::journal::Journal;
 use common::{
 	federation::{DatasetEntry, Doc, Fed, NodeEntry, SignedDoc, CAP_MEMBER, CAP_ROOT},
 	fenced::Fence,
 	node::Plane,
 	socket::{ResourceMessage, ResourceSender, SocketMessage, PEN_MOVED},
-	stage::{self, Reach, StageJournal},
+	stage::{self, Reach},
 	wire::{Beacon, Ping, Wire, WireHandle, WireKey, WIRE_QUEUE},
 };
 use pool::{
@@ -1504,7 +1505,7 @@ fn a_peer_coming_back_drains_the_stage_and_an_unread_canon_makes_a_copy() {
 	let (mut a, b) = (Box_::new("drain_a"), Box_::new("drain_b"));
 	let na = a.open(&doc_of(&a, &b, 1, None));
 
-	let mut journal = StageJournal::open(a.dir.join("stage")).unwrap();
+	let mut journal = Journal::open(a.dir.join("stage")).unwrap();
 	journal
 		.accept_write(
 			"nina",
@@ -1517,7 +1518,7 @@ fn a_peer_coming_back_drains_the_stage_and_an_unread_canon_makes_a_copy() {
 			None,
 		)
 		.unwrap();
-	assert_eq!(journal.pending_count(), 1);
+	assert_eq!(journal.carried_count(), 1);
 	Plane::current()
 		.unwrap()
 		.register_stage("chunk", Arc::new(std::sync::Mutex::new(journal)));

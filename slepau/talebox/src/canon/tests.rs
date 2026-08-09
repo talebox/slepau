@@ -24,13 +24,12 @@ use std::{
 
 use client::{
 	demote::{Canon, CanonSnapshot, CanonView},
-	journal::Entry,
+	journal::{Entry, Journal},
 	union::Took,
 };
 use common::{
 	federation::{Doc, NodeEntry, CAP_MEMBER},
 	node::{Intake, Plane as NodePlane},
-	stage::StageJournal,
 };
 use pool::{
 	head::{Applied, Head, NodeKey, SignedHead},
@@ -370,7 +369,7 @@ fn a_matching_base_fast_forwards_and_a_forked_one_is_still_a_copy() {
 	let canon = read(&b.doc, &b.pool, &dataset);
 
 	let dir = TmpDir::new("drain_journal");
-	let mut journal = StageJournal::open(&dir.0).unwrap();
+	let mut journal = Journal::open(&dir.0).unwrap();
 	for (op, resource, base) in [
 		("babab_dabab", kept, "where nina left it"),
 		("lusab_babad", moved, "where nina left that one"),

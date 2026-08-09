@@ -164,7 +164,7 @@ impl Intake for Relay {
 	/// **`false` here is not "this write is stuck".** A chunk that does not
 	/// exist yet has nobody with rights over it, so a *create* reads `false`
 	/// — and its author still carries it, because
-	/// [`common::stage::StageJournal::held_for`] offers a camper their own
+	/// [`client::journal::Journal::held_for`] offers a camper their own
 	/// entries without asking. This answers exactly one question: may this
 	/// asker be handed *somebody else's* write.
 	fn readable(&self, user: &str, resource: &str) -> bool {
@@ -525,7 +525,7 @@ mod tests {
 
 	/// A create names a chunk nothing holds yet, so nobody has rights over
 	/// it — including its author. What carries it home is
-	/// `StageJournal::held_for`'s first clause (your own entries are yours),
+	/// `Journal::held_for`'s first clause (your own entries are yours),
 	/// not this.
 	#[test]
 	fn a_chunk_that_doesnt_exist_yet_is_readable_by_nobody() {

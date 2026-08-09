@@ -1,7 +1,7 @@
 //! The write journal: every write lands here first, always. Online is
 //! just a journal that drains instantly.
 //!
-//! Append-only file, one JSON record per line, fsync'd after **every**
+//! Append-only files, one JSON record per line, fsync'd after **every**
 //! append — real files, real fsync, so the browser-storage eviction
 //! problem never gets to exist.
 //!
@@ -10,6 +10,26 @@
 //! (`Durable`, `Sealed`). Replay is "last `Put` per op wins, an `Ack`
 //! removes that op", which is what makes a coalescing push just another
 //! `Put` under the same op id.
+//!
+//! # One struct, four situations
+//!
+//! A [`Journal`] is a **directory** of those files, one per author: a
+//! private `Log` for what this device queued itself, and one for each
+//! other person whose writes it is holding. Stage, client outbox, ex-owner
+//! and owner intake stop being roles — they are this one struct with a
+//! different mix of the two (`docs/talebox_implementation.md`,
+//! Abstraction 1). A phone has only its own; a Pi in a glovebox at a
+//! campsite has only other people's; a node that lost a pen has the tail it
+//! owes whoever took it; a pocket carrying a friend's note home has both.
+//!
+//! The two halves never mix, and that is structural rather than checked:
+//! coalescing folds a resource's run and **re-signs** it as this device,
+//! which is right for forty keystrokes on one note and is forgery on
+//! anybody else's write. Only `mine` is ever coalesced into; a carried
+//! entry arrives whole through [`Journal::accept`], keeps its author's
+//! proof verbatim or none at all, and is counted apart
+//! ([`Journal::carried_count`], never [`Journal::pending_count`]) because a
+//! write John is carrying for Anna is not John's promise.
 //!
 //! # The awaiting-durable tail
 //!
@@ -30,9 +50,54 @@
 //! that sequence seals. [`Journal::next_redrain`] hands out only the
 //! entries this process read off disk, so a live reconnect doesn't
 //! re-send what it already knows about.
+//!
+//! # Coming home
+//!
+//! [`Journal::drain`] is [`crate::demote::plan`] and
+//! `demote::execute` over one author's log. A returning corpse and
+//! a returning stage are the same problem seen twice: a tail of writes made
+//! while somebody else held the pen, replayed FIFO with per-resource
+//! coalescing, landing as fast-forwards or as at most one conflict copy per
+//! resource. What a directory adds is the one thing `demote` said it would
+//! need — *whose* writes are in the tail.
+//!
+//! The plan is against the truth, not against a shrug: canon is
+//! `talebox::canon`, built from the newest head the placement doc's owner
+//! signed and reassembled through the pool's own recovery path, so a run
+//! the owner will take cleanly is forecast as a fast-forward instead of as
+//! the conflict copy every run used to be. Where that can't be read — no
+//! doc, no head, or a blob this box doesn't hold — it degrades to "I don't
+//! know" and forecasts the copy, which is the safe direction. The owner
+//! decides either way: a forecast of a conflict copy that the owner answers
+//! as a fast-forward costs a plan, not a note.
+//!
+//! # And then it is delivered
+//!
+//! [`Journal::held`], [`Journal::cargo`] and [`Journal::land`] are this
+//! journal's end of [`crate::union`] — the one verb that moves entries
+//! *between* journals. The carrier offers every (user, op) it holds, the
+//! owner names what it lacks, the entries ride over, and the owner's
+//! answers ack them off exactly as the author's own socket would. The
+//! transport is `talebox::union`, and it is the *general* verb rather than
+//! a stage-shaped pipe, which is the whole point (D2).
+//!
+//! **And not to everybody.** [`Journal::held_for`] and
+//! [`Journal::cargo_for`] are the same two verbs asked by somebody who is
+//! not the pen — a phone, at the campsite, offering to carry. A queue is
+//! every camper's plaintext, so what it offers *that* asker is their own
+//! entries plus the ones they may read, and the reading is answered by the
+//! slepau that owns the pen (`common::node::Intake::readable`), never here.
+//! Anna's private note does not ride John's pocket; it waits for the Pi.
+//!
+//! [`Journal::landed`] and [`Journal::sealed`] are the same journal's end
+//! of the *other* direction, and they need no connection at all: the
+//! owner's signed head says which ops it applied and how far it has sealed,
+//! so a queue empties on news that arrived by any path — D3. A camper who
+//! came home through another door clears the campsite's copy of their write
+//! without the two boxes ever meeting.
 
 use std::{
-	collections::HashSet,
+	collections::{BTreeMap, HashSet},
 	fs::{self, File, OpenOptions},
 	io::{self, BufRead, BufReader, Write},
 	path::{Path, PathBuf},
@@ -40,12 +105,14 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-use log::{debug, warn};
+use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+	demote::{self, Canon, Replay, Replayed},
 	proto::mint_op,
 	secret::{self, DeviceKey},
+	union::{duplicates, Carried, Held, Landing},
 };
 
 /// Dead records have to outnumber the live ones *and* pass this before we
@@ -237,13 +304,658 @@ impl Acked {
 	}
 }
 
+/// **Everything that stores writes is a Journal** — a directory of `Log`s,
+/// one per author, in the four situations the module docs list.
+///
+/// Opening it *is* the recovery path: a campsite Pi that lost power finds
+/// its writes by construction, because nothing has to remember to call one.
 pub struct Journal {
-	path: PathBuf,
-	/// This device's identity, when it has one. Every write *this* journal
-	/// mints is signed with it; nothing it merely holds for somebody else
-	/// ever is.
+	dir: PathBuf,
+	/// Signs what this device queues. `None` on a box that mints nothing.
 	device: Option<Arc<DeviceKey>>,
-	/// Open in append mode for the life of the journal
+	/// This device's own queue. `None` on a box that only ever holds other
+	/// people's writes — a shared stage, an ex-owner's tail.
+	///
+	/// **Apart from `theirs` structurally, and that is the whole of it.**
+	/// [`Log::push_at`] coalesces on `resource` alone and re-signs what it
+	/// folds, so if a carried entry could share this queue, John typing on a
+	/// note Anna also edited would silently rewrite her write and sign it as
+	/// his. Keeping the two apart is what makes that unrepresentable rather
+	/// than checked.
+	mine: Option<Log>,
+	/// Who `mine`'s entries belong to, when this device knows. Learned at
+	/// login, so it can be `None` while the queue is not.
+	me: Option<String>,
+	/// Everybody else's, by author.
+	///
+	/// **Per author, because a file name is the honest place for it.** An
+	/// [`Entry`] carries op id, base, resource, value and queued-at —
+	/// everything a replay needs except *whose* write it is. Widening it
+	/// would change a format four other things read; a directory listing
+	/// costs nothing and reads the same after a reboot.
+	theirs: BTreeMap<String, Log>,
+}
+
+/// The extension a carried author's log wears, so [`Journal::open`] can
+/// tell its own files from a `.tmp` a killed compaction left behind.
+const SUFFIX: &str = ".journal";
+
+/// This device's own queue, whatever its user turns out to be called.
+///
+/// A fixed name because a device has to queue its own writes before it
+/// knows whose they are — offline first boot, with the name arriving at
+/// login — and a queue that waited for a name would be a write lost to a
+/// lock screen. The leading dot is what keeps it safe: [`safe_name`]
+/// refuses it, so no camper's file can ever be this one.
+const MINE: &str = ".mine.journal";
+
+impl Journal {
+	/// Opens (or creates) the directory, replaying every log already in it.
+	pub fn open(dir: impl Into<PathBuf>) -> io::Result<Self> {
+		let dir = dir.into();
+		fs::create_dir_all(&dir)?;
+		let (mut mine, mut theirs) = (None, BTreeMap::new());
+		for entry in fs::read_dir(&dir)? {
+			let path = entry?.path();
+			let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+				continue;
+			};
+			if name == MINE {
+				mine = Some(Log::open(&path)?);
+				continue;
+			}
+			let Some(user) = name.strip_suffix(SUFFIX) else {
+				continue;
+			};
+			if !safe_name(user) {
+				warn!("Journal '{name}' isn't a user name; leaving it alone.");
+				continue;
+			}
+			theirs.insert(user.to_owned(), Log::open(&path)?);
+		}
+		let journal = Self {
+			dir,
+			device: None,
+			mine,
+			me: None,
+			theirs,
+		};
+		let held = journal.carried_count();
+		if held > 0 {
+			info!(
+				"Journal '{}': {held} write(s) held for {} other author(s), waiting \
+				 for an owner to come back.",
+				journal.dir.display(),
+				journal.theirs.len()
+			);
+		}
+		Ok(journal)
+	}
+
+	/// Signs everything this device queues from here on.
+	///
+	/// Builder form, for the one line an app writes at startup:
+	/// `Journal::open(dir)?.signed_by(device)`.
+	pub fn signed_by(mut self, device: Arc<DeviceKey>) -> Self {
+		self.device = Some(device);
+		self
+	}
+
+	/// Whose the writes in `mine` are. Not a constructor argument: the name
+	/// arrives at login, which is after the queue.
+	pub fn as_user(mut self, me: impl Into<String>) -> Self {
+		self.me = Some(me.into());
+		self
+	}
+
+	/// The device this journal signs as, if any (hex public key).
+	pub fn device(&self) -> Option<&str> { self.device.as_deref().map(DeviceKey::public) }
+
+	/// Who `mine` belongs to, if this device has been told.
+	pub fn me(&self) -> Option<&str> { self.me.as_deref() }
+
+	/// This device's own queue, opened on first use.
+	pub(crate) fn mine(&mut self) -> io::Result<&mut Log> {
+		if self.mine.is_none() {
+			self.mine = Some(Log::open(self.dir.join(MINE))?);
+		}
+		Ok(self.mine.as_mut().expect("just opened"))
+	}
+
+	/// `user`'s log, opened on first use — `mine`, when that user is us and
+	/// nothing was already carried under their name.
+	///
+	/// A name that couldn't be a file name is an error, never a silent
+	/// normalization: two users sharing one log because their names collided
+	/// after sanitizing would be one camper's notes replaying as another's.
+	pub(crate) fn log(&mut self, user: &str) -> io::Result<&mut Log> {
+		if self.me.as_deref() == Some(user) && !self.theirs.contains_key(user) {
+			return self.mine();
+		}
+		if !self.theirs.contains_key(user) {
+			if !safe_name(user) {
+				return Err(io::Error::new(
+					io::ErrorKind::InvalidInput,
+					format!("'{user}' can't name a journal file"),
+				));
+			}
+			let log = Log::open(self.dir.join(format!("{user}{SUFFIX}")))?;
+			self.theirs.insert(user.to_owned(), log);
+		}
+		Ok(self.theirs.get_mut(user).expect("just inserted"))
+	}
+
+	/// The same to read, and `None` rather than an error: a question about a
+	/// user who never wrote here has an answer, and it is "nothing".
+	fn log_of(&self, user: &str) -> Option<&Log> {
+		match self.theirs.get(user) {
+			Some(log) => Some(log),
+			None if self.me.as_deref() == Some(user) => self.mine.as_ref(),
+			None => None,
+		}
+	}
+
+	/// Every log here under the name its entries belong to, in name order —
+	/// because [`Self::held`] and [`Self::cargo`] both walk this and
+	/// [`crate::union::wanted`] caps a want list by taking the front of it, so
+	/// an offer that reordered a queue would hand the owner the middle of
+	/// somebody's run.
+	///
+	/// **A device that hasn't been told its name offers nothing of its own.**
+	/// Those writes go home the way they always have, down an authenticated
+	/// socket that attributes them from the token; an entry offered under a
+	/// name nobody vouched for is one the owner would have to guess about.
+	fn logs(&self) -> Vec<(&str, &Log)> {
+		let mut logs: Vec<(&str, &Log)> = self
+			.theirs
+			.iter()
+			.map(|(user, log)| (user.as_str(), log))
+			.collect();
+		if let (Some(me), Some(mine)) = (self.me.as_deref(), self.mine.as_ref()) {
+			logs.insert(logs.partition_point(|(user, _)| *user < me), (me, mine));
+		}
+		logs
+	}
+
+	/// Every entry here, once, in the one order the offer and the cargo both
+	/// walk: FIFO within an author, authors in name order. One traversal for
+	/// both halves, so they cannot drift.
+	fn entries(&self) -> impl Iterator<Item = (&str, &Entry)> {
+		self
+			.logs()
+			.into_iter()
+			.flat_map(|(user, log)| log.iter().map(move |entry| (user, entry)))
+	}
+
+	// ── what this device queued itself ───────────────────────────────────
+
+	/// Queues a write, coalescing with a pending, not-yet-sent entry for the
+	/// same resource. Returns the op id the write will travel under.
+	pub fn push(
+		&mut self,
+		resource: &str,
+		value: &str,
+		base: Option<&str>,
+	) -> io::Result<String> {
+		let now = self.mine()?.now();
+		self.push_at(resource, value, base, now)
+	}
+
+	/// [`Self::push`] with the clock supplied, for callers (and tests) that
+	/// need a deterministic `queued_at`.
+	pub fn push_at(
+		&mut self,
+		resource: &str,
+		value: &str,
+		base: Option<&str>,
+		queued_at: u64,
+	) -> io::Result<String> {
+		// Cloned out first so the log below can be borrowed mutably; an `Arc`
+		// clone, not a key copy.
+		let device = self.device.clone();
+		self
+			.mine()?
+			.push_at(resource, value, base, queued_at, device.as_ref())
+	}
+
+	/// One of this device's own writes under an op id it already holds —
+	/// `Log::push_op`. Somebody else's is [`Self::accept`].
+	pub fn push_op(&mut self, entry: &Entry) -> io::Result<bool> {
+		self.mine()?.push_op(entry)
+	}
+
+	pub fn iter(&self) -> impl Iterator<Item = &Entry> {
+		self.mine.iter().flat_map(Log::iter)
+	}
+
+	pub fn next_unsent(&self) -> Option<&Entry> { self.mine.as_ref()?.next_unsent() }
+
+	pub fn mark_sent(&mut self, op: &str) {
+		if let Some(mine) = &mut self.mine {
+			mine.mark_sent(op);
+		}
+	}
+
+	pub fn reset_sent(&mut self) {
+		if let Some(mine) = &mut self.mine {
+			mine.reset_sent();
+		}
+	}
+
+	pub fn is_sent(&self, op: &str) -> bool {
+		self.mine.as_ref().is_some_and(|l| l.is_sent(op))
+	}
+
+	/// The owner spoke about one of this device's own ops. A device that has
+	/// queued nothing has nothing to ack, which is [`Acked::Unknown`].
+	pub fn ack(
+		&mut self,
+		op: &str,
+		outcome: Outcome,
+		seq: Option<u64>,
+	) -> io::Result<Acked> {
+		match &mut self.mine {
+			Some(mine) => mine.ack(op, outcome, seq),
+			None => Ok(Acked::Unknown),
+		}
+	}
+
+	pub fn awaiting_count(&self) -> usize {
+		self.mine.as_ref().map_or(0, Log::awaiting_count)
+	}
+
+	pub fn awaiting_seq(&self) -> Option<u64> { self.mine.as_ref()?.awaiting_seq() }
+
+	pub fn awaiting(&self) -> impl Iterator<Item = &Entry> {
+		self.mine.iter().flat_map(Log::awaiting)
+	}
+
+	pub fn next_redrain(&self) -> Option<&Entry> { self.mine.as_ref()?.next_redrain() }
+
+	/// **How many writes of this device's own are still queued.**
+	///
+	/// The grey check on somebody's screen, and it counts `mine` and nothing
+	/// else — a write John is carrying for Anna is not John's promise, and
+	/// inflating his count with it would be a lie his own phone told him.
+	/// [`Self::carried_count`] is where those are counted, and so are
+	/// [`Self::is_pending`] and [`Self::pending_resources`].
+	pub fn pending_count(&self) -> usize {
+		self.mine.as_ref().map_or(0, Log::pending_count)
+	}
+
+	pub fn is_pending(&self, resource: &str) -> bool {
+		self.mine.as_ref().is_some_and(|l| l.is_pending(resource))
+	}
+
+	pub fn pending_resources(&self) -> Vec<String> {
+		self
+			.mine
+			.as_ref()
+			.map(Log::pending_resources)
+			.unwrap_or_default()
+	}
+
+	/// Whether **anything** is queued here, ours or anybody's. The
+	/// awaiting-durable tail is not part of it: those writes landed, and the
+	/// UI already said so.
+	pub fn is_empty(&self) -> bool {
+		self
+			.mine
+			.iter()
+			.chain(self.theirs.values())
+			.all(Log::is_empty)
+	}
+
+	// ── what it holds for other people ───────────────────────────────────
+
+	/// **How many writes this box is holding for other people.** Not a
+	/// promise this device made — a promise it is carrying.
+	pub fn carried_count(&self) -> usize {
+		self.theirs.values().map(Log::pending_count).sum()
+	}
+
+	/// Whether a write is held for `user` on `resource` — what a read at a
+	/// stage consults to badge an entry as provisional.
+	pub fn carries(&self, user: &str, resource: &str) -> bool {
+		self.log_of(user).is_some_and(|l| l.is_pending(resource))
+	}
+
+	/// Every resource `user` has a write held on here, for a view that badges
+	/// a whole list in one pass.
+	pub fn carried(&self, user: &str) -> Vec<String> {
+		self
+			.log_of(user)
+			.map(Log::pending_resources)
+			.unwrap_or_default()
+	}
+
+	/// Everyone with a log here, in name order.
+	pub fn users(&self) -> Vec<&str> {
+		self.logs().into_iter().map(|(user, _)| user).collect()
+	}
+
+	/// One user's tail, FIFO across resources — the input [`demote::plan`]
+	/// takes.
+	pub fn tail(&self, user: &str) -> Vec<Entry> {
+		self
+			.log_of(user)
+			.map(|l| l.iter().cloned().collect())
+			.unwrap_or_default()
+	}
+
+	/// Takes one write on somebody else's behalf, as it arrived.
+	///
+	/// `entry.op` is the author's, never minted here. A carrier that mints
+	/// ids of its own has broken the only thing that makes a retried reunion
+	/// produce one note instead of two — and the same goes for the author's
+	/// signature, which is held verbatim or not at all: a stage signs
+	/// nothing, because a stage wrote nothing.
+	pub fn accept(&mut self, user: &str, entry: &Entry) -> io::Result<()> {
+		self.log(user)?.push_op(entry)?;
+		Ok(())
+	}
+
+	/// [`Self::accept`] from loose fields, stamping the arrival time — what a
+	/// door has when a write comes off a socket.
+	#[allow(clippy::too_many_arguments)]
+	pub fn accept_write(
+		&mut self,
+		user: &str,
+		op: &str,
+		resource: &str,
+		value: &str,
+		base: Option<&str>,
+		device: Option<&str>,
+		sig: Option<&str>,
+		queued_at: Option<u64>,
+	) -> io::Result<()> {
+		self.accept(user, &Entry {
+			op: op.into(),
+			resource: resource.into(),
+			value: value.into(),
+			base: base.map(Into::into),
+			// The author's clock when they wrote it, because that is what the
+			// signature covers; ours only when nobody signed anything.
+			queued_at: queued_at.unwrap_or_else(now_secs),
+			device: device.map(Into::into),
+			sig: sig.map(Into::into),
+		})
+	}
+
+	/// The owner spoke about a write held for `user`: the entry leaves,
+	/// exactly as it does in this device's own queue.
+	pub fn ack_for(
+		&mut self,
+		user: &str,
+		op: &str,
+		outcome: Outcome,
+		seq: Option<u64>,
+	) -> io::Result<()> {
+		self.log(user)?.ack(op, outcome, seq)?;
+		Ok(())
+	}
+
+	// ── coming home ──────────────────────────────────────────────────────
+
+	/// What coming home would do, without doing any of it.
+	///
+	/// The screen that says "returning will make 3 conflict copies" reads
+	/// this; so does the test that pins re-drain as [`Replay::Duplicate`].
+	pub fn plan<C: Canon + ?Sized>(&self, user: &str, canon: &C) -> Vec<Replay> {
+		demote::plan(&self.tail(user), canon)
+	}
+
+	/// Coming home, for one user.
+	///
+	/// `demote::execute` against that user's own log, which is both the
+	/// tail and the queue: a run folds its resource's ops into the one write
+	/// that carries them, under the *first* op's id and base, and the entry
+	/// it rewrites is the entry it read. Running it twice queues one write,
+	/// not two.
+	///
+	/// A [`Replay::Duplicate`] is acked out of the log here rather than left
+	/// in it. Canon has the op — it said so — and an entry the drain will
+	/// keep re-planning as a duplicate is a queue that never empties. That is
+	/// the named test: **the journal drains as `duplicate` on re-drain.**
+	pub fn drain<C: Canon + ?Sized>(
+		&mut self,
+		user: &str,
+		canon: &C,
+	) -> io::Result<Replayed> {
+		let plan = self.plan(user, canon);
+		let log = self.log(user)?;
+		let done = demote::execute(&plan, log)?;
+		for step in &plan {
+			if let Replay::Duplicate(op) = step {
+				log.ack(op, Outcome::Duplicate, None)?;
+			}
+		}
+		Ok(done)
+	}
+
+	// ── the union verb, this journal's end ───────────────────────────────
+
+	/// **Every entry this journal holds, as (user, op)** — the offer, to an
+	/// asker entitled to all of it.
+	///
+	/// **Unfiltered, and that is the node-to-node path on purpose.** The
+	/// asker here is not a person: it is the doc-enrolled node that holds
+	/// this dataset's pen, come to collect writes it is about to *apply*.
+	/// There is no user to be the asker, so a per-user read-rights predicate
+	/// has nothing to say — the authority check on that path is the doc's
+	/// (`talebox::union` asks `pen_key` before it offers anything), and it
+	/// happens before this is called. Making the filter mandatory would mean
+	/// inventing a user for the pen and passing a predicate whose only honest
+	/// production value is "yes", which is a checkbox rather than a check —
+	/// and a checkbox is what people tick without reading.
+	///
+	/// **Anything whose asker is a person calls [`Self::held_for`].** That is
+	/// the whole of the rule: a pocket is a person, the wire is the pen.
+	pub fn held(&self) -> Vec<Held> {
+		self
+			.entries()
+			.map(|(user, entry)| Held::new(user, &entry.op))
+			.collect()
+	}
+
+	/// **The offer, filtered to what `asker` may be handed** — the same queue
+	/// [`Self::held`] returns, minus everybody else's business.
+	///
+	/// The rule, once, and it is the only place it is written:
+	///
+	/// > An entry is offerable to `asker` **iff** it is `asker`'s own, **or**
+	/// > `may_read` says `asker` may read its resource.
+	///
+	/// **The first clause is not a convenience.** A create carries `base:
+	/// None` and names a resource nothing holds yet — it is the write that
+	/// will *make* it — so a predicate built out of a real read (`chunk`'s is
+	/// `DB::get_chunk(id, user)`) answers `false` for it, correctly, because
+	/// there is nothing there to have rights over. Without the first clause a
+	/// camper's own new note would be the one thing their own phone couldn't
+	/// carry home. Whose write it is has always been a fact this journal keeps
+	/// (it is the file name); rights are the question that needs asking.
+	///
+	/// **`may_read` is a pure closure, and this crate keeps it that way.** The
+	/// answer belongs to the slepau that owns the pen —
+	/// `common::node::Intake::readable` is the seam, `chunk::relay` is today's
+	/// only implementor — and a carrier that learned what a
+	/// `chunks/<id>/value` is would be a second opinion about who may read
+	/// one. It also means this filter is testable with a closure and no
+	/// database, which is why the tests below exist at all.
+	pub fn held_for(&self, asker: &str, may_read: impl Fn(&str) -> bool) -> Vec<Held> {
+		self
+			.entries()
+			.filter(|&(user, entry)| offerable(asker, user, entry, &may_read))
+			.map(|(user, entry)| Held::new(user, &entry.op))
+			.collect()
+	}
+
+	/// **The entries the owner asked for**, in the order [`Self::held`]
+	/// offered them.
+	///
+	/// Built by walking the logs and keeping what was wanted, never by
+	/// looking each want up in turn: a queue's order *is* the run, and a
+	/// cargo assembled in the order somebody asked would arrive with Anna's
+	/// third edit in front of her first. See [`crate::union`] on why the
+	/// filter cannot tear a run — the only thing it removes is an op the
+	/// owner has already applied.
+	pub fn cargo(&self, want: &[Held]) -> Vec<Carried> { self.shipping(want, |_, _| true) }
+
+	/// **The entries `asker` asked for, of the ones `asker` may have** — the
+	/// cargo half of [`Self::held_for`], filtered by the same rule, again.
+	///
+	/// Again, and not "already": a want list is the *asker's* sentence, and an
+	/// asker that names an op it was never offered must get nothing back. If
+	/// this trusted the offer it handed out, the filter would be advice —
+	/// enforced against a polite caller and against nobody else.
+	///
+	/// And it filters **entries**, which is where the plaintext is. A design
+	/// that filtered a list of ids and shipped the values beside it would have
+	/// leaked Anna's note while looking, in every log and every test, exactly
+	/// like this one.
+	pub fn cargo_for(
+		&self,
+		asker: &str,
+		want: &[Held],
+		may_read: impl Fn(&str) -> bool,
+	) -> Vec<Carried> {
+		self.shipping(want, |user, entry| offerable(asker, user, entry, &may_read))
+	}
+
+	/// The cargo both halves ship, walked once: queue order, wanted, and
+	/// offerable.
+	fn shipping(
+		&self,
+		want: &[Held],
+		offer: impl Fn(&str, &Entry) -> bool,
+	) -> Vec<Carried> {
+		let wanted: HashSet<&Held> = want.iter().collect();
+		self
+			.entries()
+			.filter(|&(user, entry)| {
+				wanted.contains(&Held::new(user, &entry.op)) && offer(user, entry)
+			})
+			.map(|(user, entry)| Carried {
+				user: user.to_owned(),
+				entry: entry.clone(),
+			})
+			.collect()
+	}
+
+	/// **The owner spoke about a batch.** Returns how many entries left the
+	/// queue.
+	///
+	/// One [`Landing`] with an outcome is [`Self::ack_for`] — the entry
+	/// leaves, with or without a sequence to wait on, exactly as it does in a
+	/// phone's own queue. A landing with *no* outcome is a refusal, and it
+	/// clears nothing: the write stays on this box's disk and in this box's
+	/// counts, where a human can see it. Dropping a camper's note because one
+	/// error string came back is the silent loss promise 2 refuses, and it
+	/// would be indistinguishable on disk from having delivered it.
+	pub fn land(&mut self, landings: &[Landing]) -> io::Result<usize> {
+		let mut cleared = 0;
+		for landing in landings {
+			let Some(outcome) = landing.outcome else {
+				warn!(
+					"The owner refused {}'s write {}: {}. It is still held here, \
+					 unchanged \u{2014} nothing this box can do to it would be honest.",
+					landing.user,
+					landing.op,
+					landing.why.as_deref().unwrap_or("no reason given")
+				);
+				continue;
+			};
+			if self
+				.log(&landing.user)?
+				.ack(&landing.op, outcome, landing.seq)?
+				.left_the_queue()
+			{
+				cleared += 1;
+			}
+		}
+		Ok(cleared)
+	}
+
+	/// **A head is an ack.** Clears every entry this journal holds that the
+	/// owner's signed head says it already applied, and returns how many
+	/// left.
+	///
+	/// The other half of D3, and the half with no round trip in it: the ops
+	/// come off `pool::head::Applied`, which the owner signed and this box
+	/// verified before it ever got here, so a camper's write clears on a
+	/// signature rather than on a pocket's say-so. `Duplicate` and no
+	/// sequence, because that is what "the pen already had this" *is* — the
+	/// same word [`crate::union::duplicates`] uses for the same fact, so
+	/// there is one path out of a journal and not two.
+	///
+	/// **Only ops we actually hold.** A head names what the pen applied for
+	/// everybody, and most of those were never staged here; landing them
+	/// blind would open a log for every user in the family on every head that
+	/// arrives.
+	pub fn landed(&mut self, applied: &[Held]) -> io::Result<usize> {
+		let held: HashSet<Held> = self.held().into_iter().collect();
+		let mine: Vec<Held> = applied
+			.iter()
+			.filter(|h| held.contains(h))
+			.cloned()
+			.collect();
+		if mine.is_empty() {
+			return Ok(0);
+		}
+		self.land(&duplicates(&mine))
+	}
+
+	/// **The node sealed up to `seq`.** Retires everything at or below it in
+	/// every log here; returns how many entries left.
+	///
+	/// Every author's tail and not just ours: a seal is a fact about the
+	/// dataset, and the logs under one directory are all one dataset's. A
+	/// carried tail had no other way to empty — an entry acked with a
+	/// sequence leaves the queue and waits for the seal that covers it, and
+	/// until D3 the only thing that ever said "sealed" was the *author's own
+	/// socket* to the owner. A signed head is that sentence, from the one box
+	/// entitled to say it, arriving on whatever path it arrived on.
+	pub fn sealed(&mut self, seq: u64) -> io::Result<usize> {
+		let mut gone = 0;
+		for log in self.mine.iter_mut().chain(self.theirs.values_mut()) {
+			gone += log.sealed(seq)?;
+		}
+		Ok(gone)
+	}
+}
+
+/// **Whether one entry may be handed to one asker.** The rule
+/// [`Journal::held_for`] states in prose, and the only expression of it —
+/// the offer and the cargo call this same line, so the queue an asker is
+/// shown and the queue they can collect cannot come apart.
+fn offerable(
+	asker: &str,
+	user: &str,
+	entry: &Entry,
+	may_read: &impl Fn(&str) -> bool,
+) -> bool {
+	user == asker || may_read(&entry.resource)
+}
+
+/// A user name that is also a safe file name — the grammar `REGEX_USERNAME`
+/// already enforces, checked here so this crate doesn't depend on a regex
+/// compiled from `config/regex.toml` to stay safe on disk.
+fn safe_name(user: &str) -> bool {
+	(1..=32).contains(&user.len())
+		&& user
+			.bytes()
+			.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// **One author's log**, and the whole of the file format.
+///
+/// Private, and the public [`Journal`] is a fan over a directory of them.
+/// Every method here is the one the single-file journal always had: a
+/// queue, a tail, an fsync per append and a compaction. What decides
+/// *whose* writes are in it is the file name, one level up.
+pub(crate) struct Log {
+	path: PathBuf,
+	/// Open in append mode for the life of the log
 	file: File,
 	/// Queue order, oldest first. FIFO across resources.
 	entries: Vec<Entry>,
@@ -258,21 +970,15 @@ pub struct Journal {
 	records: usize,
 }
 
-impl Journal {
-	/// Opens (or creates) the journal at `path`, replaying what's there.
+impl Log {
+	/// Opens (or creates) the log at `path`, replaying what's there.
 	/// A torn final record from a kill -9 is discarded, not fatal.
 	pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
 		let path = path.into();
-		if let Some(dir) = path.parent() {
-			if !dir.as_os_str().is_empty() {
-				fs::create_dir_all(dir)?;
-			}
-		}
 		let (entries, awaiting, records) = replay(&path)?;
 		let file = OpenOptions::new().append(true).create(true).open(&path)?;
-		let mut journal = Self {
+		let mut log = Self {
 			path,
-			device: None,
 			file,
 			entries,
 			awaiting,
@@ -281,46 +987,28 @@ impl Journal {
 		};
 		debug!(
 			"Journal '{}': {} pending, {} awaiting durable, {} records.",
-			journal.path.display(),
-			journal.entries.len(),
-			journal.awaiting.len(),
-			journal.records
+			log.path.display(),
+			log.entries.len(),
+			log.awaiting.len(),
+			log.records
 		);
-		journal.maybe_compact()?;
-		Ok(journal)
+		log.maybe_compact()?;
+		Ok(log)
 	}
-
-	/// Signs everything this journal queues from here on with this device.
-	///
-	/// Builder form, for the one line an app writes at startup:
-	/// `Journal::open(path)?.signed_by(device)`.
-	pub fn signed_by(mut self, device: Arc<DeviceKey>) -> Self {
-		self.device = Some(device);
-		self
-	}
-
-	/// The device this journal signs as, if any (hex public key).
-	pub fn device(&self) -> Option<&str> { self.device.as_deref().map(DeviceKey::public) }
 
 	/// Queues a write, coalescing with a pending, not-yet-sent entry for
 	/// the same resource. Returns the op id the write will travel under.
-	pub fn push(
-		&mut self,
-		resource: &str,
-		value: &str,
-		base: Option<&str>,
-	) -> io::Result<String> {
-		self.push_at(resource, value, base, self.now())
-	}
-
-	/// [`Self::push`] with the clock supplied, for callers (and tests)
-	/// that need a deterministic `queued_at`.
+	///
+	/// `device` signs what it folds, so it is handed in rather than held:
+	/// only [`Journal::mine`] ever passes one, and that is what makes
+	/// "nothing carried is ever re-signed as ours" a fact about the shape.
 	pub fn push_at(
 		&mut self,
 		resource: &str,
 		value: &str,
 		base: Option<&str>,
 		queued_at: u64,
+		device: Option<&Arc<DeviceKey>>,
 	) -> io::Result<String> {
 		// Coalesce into the accumulating entry for this resource, if any.
 		// An already-sent entry is untouchable: the server may have
@@ -331,9 +1019,6 @@ impl Journal {
 			.entries
 			.iter()
 			.position(|e| e.resource == resource && !self.sent.contains(&e.op));
-		// Cloned out first so the entry below can borrow itself mutably; an
-		// `Arc` clone, not a key copy.
-		let device = self.device.clone();
 		let entry = if let Some(i) = pending {
 			let entry = &mut self.entries[i];
 			// Net effect wins, but the *oldest* base stays: the version
@@ -345,7 +1030,7 @@ impl Journal {
 			entry.value = value.into();
 			// The signature covers the value, so the fold re-signs: it is this
 			// device's own write either way, under the id nobody has seen yet.
-			match &device {
+			match device {
 				Some(key) => entry.sign(key),
 				None => entry.unsign(),
 			}
@@ -359,7 +1044,7 @@ impl Journal {
 				queued_at,
 				..Default::default()
 			};
-			if let Some(key) = &device {
+			if let Some(key) = device {
 				entry.sign(key);
 			}
 			self.entries.push(entry.clone());
@@ -374,7 +1059,7 @@ impl Journal {
 	/// Queues a write under an **op id the caller already holds**, folding
 	/// it into nothing and minting nothing.
 	///
-	/// [`Self::push`] mints an id and coalesces into whatever is
+	/// [`Journal::push`] mints an id and coalesces into whatever is
 	/// accumulating for the resource, which is right for a human typing. A
 	/// replay is the other case: [`crate::demote`] hands over ops that
 	/// already exist, and the owner's op-id dedupe is the only thing between
@@ -388,15 +1073,17 @@ impl Journal {
 	/// An op already queued keeps its resource, base and queue position —
 	/// only the value moves, exactly as coalescing does — so running the
 	/// same replay twice queues one write, not two. An op already **in
-	/// flight** is untouchable for the same reason it is in [`Self::push`]:
-	/// the owner may have recorded it under that id already.
+	/// flight** is untouchable for the same reason it is in
+	/// [`Journal::push`]: the owner may have recorded it under that id
+	/// already.
 	///
 	/// It takes a whole [`Entry`] because an entry may carry its author's
 	/// signature, and a signature is only worth anything travelling *with*
 	/// the fields it covers. This journal never signs here: what a stage or
-	/// a returning node replays is somebody else's write, and a box that
-	/// signed those as itself would be inventing provenance. What arrives
-	/// unsigned, or signed over something else, is stored unsigned — see
+	/// Nothing signs here: what a stage or a
+	/// returning node replays is somebody else's write, and a box that signed
+	/// those as itself would be inventing provenance. What arrives unsigned,
+	/// or signed over something else, is stored unsigned — see
 	/// [`Self::store`].
 	pub fn push_op(&mut self, entry: &Entry) -> io::Result<bool> {
 		let op = entry.op.as_str();
@@ -460,7 +1147,6 @@ impl Journal {
 	/// whole queue is eligible again on reconnect.
 	pub fn reset_sent(&mut self) { self.sent.clear(); }
 
-	/// Whether `op` is in flight.
 	pub fn is_sent(&self, op: &str) -> bool { self.sent.contains(op) }
 
 	/// The owner spoke about `op`.
@@ -543,7 +1229,6 @@ impl Journal {
 	/// would empty it.
 	pub fn awaiting_seq(&self) -> Option<u64> { self.awaiting.iter().map(|w| w.seq).max() }
 
-	/// The tail's entries, oldest first.
 	pub fn awaiting(&self) -> impl Iterator<Item = &Entry> {
 		self.awaiting.iter().map(|w| &w.entry)
 	}
@@ -604,18 +1289,12 @@ impl Journal {
 			.collect()
 	}
 
-	/// Whether the *queue* is empty. The awaiting-durable tail is not part
-	/// of it: those writes landed, and the UI already said so.
 	pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 
 	/// Unix seconds, never going backwards on us: a phone's clock can
 	/// jump, and queue order is the truth we care about.
 	fn now(&self) -> u64 {
-		let now = SystemTime::now()
-			.duration_since(UNIX_EPOCH)
-			.map(|d| d.as_secs())
-			.unwrap_or(0);
-		now.max(self.entries.last().map(|e| e.queued_at).unwrap_or(0))
+		now_secs().max(self.entries.last().map(|e| e.queued_at).unwrap_or(0))
 	}
 
 	fn append(&mut self, record: Record) -> io::Result<()> {
@@ -691,6 +1370,13 @@ impl Journal {
 	}
 }
 
+fn now_secs() -> u64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0)
+}
+
 /// `<name>.tmp`, a sibling so the rename stays inside one filesystem.
 fn tmp_path(path: &Path) -> PathBuf {
 	let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -758,535 +1444,4 @@ fn replay(path: &Path) -> io::Result<(Vec<Entry>, Vec<Waiting>, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::test_env::TmpDir;
-
-	/// A directory of our own under the OS temp dir, emptied first so a
-	/// panicking run doesn't poison the next one, and taken away again when
-	/// the test passes.
-	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("client_journal", test) }
-
-	fn ops(journal: &Journal) -> Vec<&str> {
-		journal.iter().map(|e| e.op.as_str()).collect()
-	}
-
-	#[test]
-	fn fifo_across_resources() {
-		let dir = tmp_dir("fifo");
-		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
-		let a = j.push("chunks/a/value", "1", Some("h1")).unwrap();
-		let b = j.push("chunks/b/value", "2", None).unwrap();
-		let c = j.push("chunks/c/value", "3", Some("h3")).unwrap();
-		assert_eq!(
-			ops(&j),
-			[a.as_str(), b.as_str(), c.as_str()],
-			"queue order, oldest first"
-		);
-		assert_eq!(j.next_unsent().unwrap().op, a);
-		j.mark_sent(&a);
-		assert_eq!(j.next_unsent().unwrap().op, b, "sent entries are skipped");
-		j.reset_sent();
-		assert_eq!(
-			j.next_unsent().unwrap().op,
-			a,
-			"a drop makes everything eligible"
-		);
-	}
-
-	#[test]
-	fn edits_to_a_resource_coalesce() {
-		let dir = tmp_dir("coalesce");
-		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
-		let a = j
-			.push_at("chunks/a/value", "1", Some("base_1"), 100)
-			.unwrap();
-		let other = j
-			.push_at("chunks/b/value", "x", Some("base_b"), 101)
-			.unwrap();
-		let second = j
-			.push_at("chunks/a/value", "2", Some("base_2"), 102)
-			.unwrap();
-		let third = j
-			.push_at("chunks/a/value", "3", Some("base_3"), 103)
-			.unwrap();
-		assert_eq!(second, a, "the op nobody has seen is kept");
-		assert_eq!(third, a);
-		assert_eq!(j.pending_count(), 2, "three edits, one net write");
-		assert_eq!(ops(&j), [a.as_str(), other.as_str()], "position preserved");
-		let e = j.iter().next().unwrap();
-		assert_eq!(e.value, "3", "newest value: the net effect");
-		assert_eq!(
-			e.base.as_deref(),
-			Some("base_1"),
-			"oldest base: one conflict copy"
-		);
-		assert_eq!(e.queued_at, 100, "queue position is the original's");
-	}
-
-	#[test]
-	fn creates_coalesce_into_one_create() {
-		let dir = tmp_dir("create");
-		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
-		// A create, then edits to the same brand new id. `base` is what
-		// the *later* edits were made against, and must not stick.
-		let op = j.push("chunks/new/value", "draft", None).unwrap();
-		assert_eq!(
-			j.push("chunks/new/value", "draft 2", Some("h1")).unwrap(),
-			op
-		);
-		assert_eq!(j.push("chunks/new/value", "final", Some("h2")).unwrap(), op);
-		assert_eq!(j.pending_count(), 1);
-		let e = j.iter().next().unwrap();
-		assert_eq!(e.value, "final");
-		assert_eq!(e.base, None, "a create stays a create");
-		// And it survives a restart as one create
-		drop(j);
-		let j = Journal::open(dir.join("j.jsonl")).unwrap();
-		assert_eq!(j.iter().next().unwrap().base, None);
-		assert_eq!(j.iter().next().unwrap().value, "final");
-	}
-
-	#[test]
-	fn a_sent_entry_is_never_mutated() {
-		let dir = tmp_dir("sent");
-		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
-		let first = j.push("chunks/a/value", "1", Some("h1")).unwrap();
-		j.mark_sent(&first);
-		let second = j.push("chunks/a/value", "2", Some("h2")).unwrap();
-		assert_ne!(second, first, "in flight: a new op, not a mutation");
-		assert_eq!(j.pending_count(), 2, "one in flight + one accumulating");
-		let e: Vec<_> = j.iter().collect();
-		assert_eq!(
-			(e[0].op.as_str(), e[0].value.as_str()),
-			(first.as_str(), "1")
-		);
-		assert_eq!(
-			(e[1].op.as_str(), e[1].value.as_str()),
-			(second.as_str(), "2")
-		);
-		// The accumulating one still coalesces
-		assert_eq!(j.push("chunks/a/value", "3", Some("h3")).unwrap(), second);
-		assert_eq!(j.pending_count(), 2);
-		assert_eq!(j.iter().last().unwrap().value, "3");
-	}
-
-	#[test]
-	fn an_outcome_without_a_sequence_clears() {
-		// A node that doesn't seal has nothing to promise, so an ack is the
-		// end of the entry — exactly what every outcome used to do
-		let dir = tmp_dir("ack");
-		let path = dir.join("j.jsonl");
-		for outcome in [
-			Outcome::Applied,
-			Outcome::Created,
-			Outcome::Conflict,
-			Outcome::Duplicate,
-		] {
-			let mut j = Journal::open(&path).unwrap();
-			let op = j.push("chunks/a/value", "1", None).unwrap();
-			j.mark_sent(&op);
-			assert_eq!(
-				j.ack(&op, outcome, None).unwrap(),
-				Acked::Cleared,
-				"{outcome:?} clears"
-			);
-			assert!(j.is_empty(), "{outcome:?} leaves nothing pending");
-			assert_eq!(j.awaiting_count(), 0, "and nothing awaiting durable");
-			assert!(!j.is_sent(&op));
-			assert_eq!(
-				j.ack(&op, outcome, None).unwrap(),
-				Acked::Unknown,
-				"a duplicate ack isn't ours"
-			);
-			assert_eq!(j.ack("babab_babab", outcome, None).unwrap(), Acked::Unknown);
-			// Cleared for good, across a restart
-			drop(j);
-			assert!(Journal::open(&path).unwrap().is_empty());
-		}
-	}
-
-	#[test]
-	fn an_acked_write_waits_for_the_seal_that_covers_it() {
-		let dir = tmp_dir("durable");
-		let path = dir.join("j.jsonl");
-		let mut j = Journal::open(&path).unwrap();
-		let a = j.push("chunks/a/value", "1", None).unwrap();
-		let b = j.push("chunks/b/value", "2", None).unwrap();
-		j.mark_sent(&a);
-		j.mark_sent(&b);
-
-		assert_eq!(
-			j.ack(&a, Outcome::Created, Some(4)).unwrap(),
-			Acked::Awaiting(4)
-		);
-		assert_eq!(
-			j.ack(&b, Outcome::Applied, Some(5)).unwrap(),
-			Acked::Awaiting(5)
-		);
-		// The grey check still fills at ack: the queue is empty, the tail is
-		// where the honesty lives
-		assert!(j.is_empty() && j.pending_count() == 0);
-		assert!(j.pending_resources().is_empty());
-		assert_eq!(j.awaiting_count(), 2);
-		assert_eq!(j.awaiting_seq(), Some(5));
-
-		// A seal that doesn't reach them changes nothing
-		assert_eq!(j.sealed(3).unwrap(), 0);
-		assert_eq!(j.awaiting_count(), 2);
-		// One that reaches the first retires exactly it
-		assert_eq!(j.sealed(4).unwrap(), 1);
-		assert_eq!(
-			j.awaiting().map(|e| e.op.clone()).collect::<Vec<_>>(),
-			vec![b.clone()]
-		);
-		assert_eq!(j.sealed(9).unwrap(), 1, "a later seal covers the rest");
-		assert_eq!(j.awaiting_count(), 0);
-
-		// Drained empty means an empty file, tail included
-		assert_eq!(fs::metadata(&path).unwrap().len(), 0);
-		drop(j);
-		let j = Journal::open(&path).unwrap();
-		assert!(j.is_empty() && j.awaiting_count() == 0);
-	}
-
-	#[test]
-	fn the_tail_redrains_as_duplicate_after_a_kill() {
-		let dir = tmp_dir("redrain");
-		let path = dir.join("j.jsonl");
-		let value = {
-			let mut j = Journal::open(&path).unwrap();
-			let op = j.push("chunks/a/value", "# On the train\n", None).unwrap();
-			j.mark_sent(&op);
-			j.ack(&op, Outcome::Created, Some(7)).unwrap();
-			// Nothing to re-drain: this process watched the owner ack it
-			assert!(j.next_redrain().is_none());
-			let value = j.awaiting().next().unwrap().value.clone();
-			value
-		};
-
-		// kill -9 is just a drop with no goodbyes. The write landed, but
-		// this process never learned whether the seal did.
-		let mut j = Journal::open(&path).unwrap();
-		assert!(
-			j.is_empty(),
-			"nothing pending: it was acked before the kill"
-		);
-		assert_eq!(j.awaiting_count(), 1, "the tail survived");
-		let entry = j.next_redrain().cloned().expect("a tail to re-drain");
-		assert_eq!(entry.value, value, "whole enough to send again");
-		assert_eq!(entry.resource, "chunks/a/value");
-
-		// Re-drained: the owner's op-id dedupe answers `duplicate`, carrying
-		// the sequence it recorded the first time. Harmless — nothing
-		// applies twice and nothing leaves the queue, because it already had.
-		j.mark_sent(&entry.op);
-		assert!(j.next_redrain().is_none(), "one at a time");
-		let acked = j.ack(&entry.op, Outcome::Duplicate, Some(7)).unwrap();
-		assert_eq!(acked, Acked::StillAwaiting(7));
-		assert!(!acked.left_the_queue(), "the app hears nothing new");
-		assert!(j.next_redrain().is_none(), "answered, so not again");
-		assert!(j.is_empty() && j.awaiting_count() == 1);
-
-		// And the seal it was waiting for clears it
-		assert_eq!(j.sealed(7).unwrap(), 1);
-		assert_eq!(j.awaiting_count(), 0);
-		drop(j);
-		let j = Journal::open(&path).unwrap();
-		assert!(j.is_empty() && j.awaiting_count() == 0, "cleared for good");
-	}
-
-	#[test]
-	fn a_node_that_stops_sealing_doesnt_strand_the_tail() {
-		let dir = tmp_dir("unsealed");
-		let path = dir.join("j.jsonl");
-		let mut j = Journal::open(&path).unwrap();
-		let op = j.push("chunks/a/value", "1", None).unwrap();
-		j.ack(&op, Outcome::Created, Some(2)).unwrap();
-		drop(j);
-
-		// The re-drain comes back from a node with no pool any more: there
-		// will never be a seal to wait for, so stop waiting
-		let mut j = Journal::open(&path).unwrap();
-		let entry = j.next_redrain().cloned().unwrap();
-		assert_eq!(
-			j.ack(&entry.op, Outcome::Duplicate, None).unwrap(),
-			Acked::Cleared
-		);
-		assert_eq!(j.awaiting_count(), 0);
-	}
-
-	#[test]
-	fn the_tail_is_bounded() {
-		let dir = tmp_dir("bounded");
-		let path = dir.join("j.jsonl");
-		let mut j = Journal::open(&path).unwrap();
-		// A node whose seal loop has died: acks keep coming, seals never do
-		for i in 0..(AWAITING_MAX + 50) {
-			let op = j.push(&format!("chunks/{i}/value"), "v", None).unwrap();
-			j.ack(&op, Outcome::Created, Some(1)).unwrap();
-		}
-		assert_eq!(j.awaiting_count(), AWAITING_MAX);
-		assert!(j.is_empty(), "and the queue never grew at all");
-		let size = fs::metadata(&path).unwrap().len();
-		assert!(
-			size < 64 * 1024,
-			"the file stays near the live set, got {size}"
-		);
-	}
-
-	#[test]
-	fn survives_a_kill_mid_queue() {
-		let dir = tmp_dir("crash");
-		let path = dir.join("j.jsonl");
-		let (before, acked) = {
-			let mut j = Journal::open(&path).unwrap();
-			j.push("chunks/a/value", "1", Some("h1")).unwrap();
-			j.push("chunks/b/value", "2", None).unwrap();
-			let acked = j.push("chunks/c/value", "3", Some("h3")).unwrap();
-			j.push("chunks/a/value", "1 edited", Some("h9")).unwrap();
-			j.mark_sent(&acked);
-			j.ack(&acked, Outcome::Applied, None).unwrap();
-			(j.iter().cloned().collect::<Vec<_>>(), acked)
-		};
-		// kill -9 is just a drop with no goodbyes
-		let j = Journal::open(&path).unwrap();
-		assert_eq!(
-			j.iter().cloned().collect::<Vec<_>>(),
-			before,
-			"nothing lost"
-		);
-		assert_eq!(
-			j.pending_count(),
-			2,
-			"nothing doubled: the coalesced pair is one"
-		);
-		assert!(j.iter().all(|e| e.op != acked), "an acked op stays gone");
-		drop(j);
-
-		// Now a torn final record, as a kill mid-append leaves behind
-		let mut file = OpenOptions::new().append(true).open(&path).unwrap();
-		file
-			.write_all(b"{\"Put\":{\"op\":\"lusab_babad\",\"resource\":\"chunks/z/v")
-			.unwrap();
-		file.sync_data().unwrap();
-		drop(file);
-		let j = Journal::open(&path).unwrap();
-		assert_eq!(
-			j.iter().cloned().collect::<Vec<_>>(),
-			before,
-			"torn tail dropped"
-		);
-		assert!(!j.is_pending("chunks/z/value"));
-	}
-
-	#[test]
-	fn compaction_bounds_the_file() {
-		let dir = tmp_dir("compact");
-		let path = dir.join("j.jsonl");
-		let mut j = Journal::open(&path).unwrap();
-		// A long drain: push/ack cycles, plus a resource being edited over
-		// and over (each coalescing push appends a record too).
-		for i in 0..200 {
-			let op = j
-				.push(&format!("chunks/{i}/value"), "v", Some("h"))
-				.unwrap();
-			j.mark_sent(&op);
-			j.push("chunks/hot/value", &format!("v{i}"), Some("h"))
-				.unwrap();
-			j.ack(&op, Outcome::Applied, None).unwrap();
-		}
-		let size = fs::metadata(&path).unwrap().len();
-		assert!(
-			size < 4096,
-			"file stays near the live set, got {size} bytes"
-		);
-		assert_eq!(j.pending_count(), 1);
-
-		// Drained empty means an empty file
-		let hot = j.iter().next().unwrap().op.clone();
-		j.ack(&hot, Outcome::Conflict, None).unwrap();
-		assert_eq!(
-			fs::metadata(&path).unwrap().len(),
-			0,
-			"empty journal, empty file"
-		);
-
-		// And a reopen after all that still gives the right queue
-		let a = j.push("chunks/a/value", "1", Some("h1")).unwrap();
-		let b = j.push("chunks/b/value", "2", None).unwrap();
-		let expect = j.iter().cloned().collect::<Vec<_>>();
-		drop(j);
-		let j = Journal::open(&path).unwrap();
-		assert_eq!(j.iter().cloned().collect::<Vec<_>>(), expect);
-		assert_eq!(ops(&j), [a.as_str(), b.as_str()]);
-	}
-
-	#[test]
-	fn pending_state_for_the_ui() {
-		let dir = tmp_dir("pending");
-		// A fresh path in a directory that doesn't exist yet
-		let path = dir.join("nested/deeper/j.jsonl");
-		let mut j = Journal::open(&path).unwrap();
-		assert!(j.is_empty() && j.pending_count() == 0);
-		assert!(j.pending_resources().is_empty());
-		j.push("chunks/a/value", "1", Some("h1")).unwrap();
-		let b = j.push("chunks/b/value", "2", None).unwrap();
-		j.push("chunks/a/value", "1 again", Some("h1")).unwrap();
-		assert_eq!(j.pending_count(), 2);
-		assert!(j.is_pending("chunks/a/value") && j.is_pending("chunks/b/value"));
-		assert!(!j.is_pending("chunks/c/value"));
-		assert_eq!(
-			j.pending_resources(),
-			vec!["chunks/a/value".to_string(), "chunks/b/value".to_string()],
-			"deduped, in queue order"
-		);
-		j.ack(&b, Outcome::Duplicate, None).unwrap();
-		assert_eq!(j.pending_resources(), vec!["chunks/a/value".to_string()]);
-	}
-
-	// ── signed entries (D1) ───────────────────────────────────────────
-
-	fn device() -> Arc<DeviceKey> { Arc::new(DeviceKey::mint()) }
-
-	#[test]
-	fn a_signed_entry_says_who_wrote_it_after_a_restart() {
-		let dir = tmp_dir("signed");
-		let path = dir.join("j.jsonl");
-		let key = device();
-		{
-			let mut j = Journal::open(&path).unwrap().signed_by(key.clone());
-			assert_eq!(j.device(), Some(key.public()));
-			j.push("chunks/a/value", "# Packing list\n", None).unwrap();
-			j.push("chunks/b/value", "# Firewood\n", Some("h1"))
-				.unwrap();
-		}
-		// The proof is on disk, not in the process that made it: a phone that
-		// reboots at the campsite still has writes anyone can attribute
-		let j = Journal::open(&path).unwrap();
-		for entry in j.iter() {
-			assert_eq!(entry.signed_by(), Some(key.public()));
-		}
-	}
-
-	#[test]
-	fn a_fold_re_signs_what_it_folded() {
-		let dir = tmp_dir("signed_fold");
-		let key = device();
-		let mut j = Journal::open(dir.join("j.jsonl"))
-			.unwrap()
-			.signed_by(key.clone());
-		j.push("chunks/a/value", "v1", Some("h1")).unwrap();
-		j.push("chunks/a/value", "v2", Some("h1")).unwrap();
-		let entry = j.iter().next().unwrap();
-		assert_eq!(entry.value, "v2");
-		assert_eq!(
-			entry.signed_by(),
-			Some(key.public()),
-			"forty edits are one write, and the one write is signed"
-		);
-	}
-
-	#[test]
-	fn a_journal_with_no_key_writes_exactly_what_it_always_did() {
-		let dir = tmp_dir("unsigned");
-		let mut j = Journal::open(dir.join("j.jsonl")).unwrap();
-		j.push("chunks/a/value", "1", None).unwrap();
-		let entry = j.iter().next().unwrap();
-		assert_eq!(j.device(), None);
-		assert_eq!(
-			(entry.device.as_deref(), entry.sig.as_deref()),
-			(None, None)
-		);
-		assert_eq!(entry.signed_by(), None);
-	}
-
-	#[test]
-	fn an_entry_signature_lives_on_its_own_plane() {
-		let key = DeviceKey::mint();
-		let payload = Entry {
-			op: "lusab_babad".into(),
-			resource: "chunks/a/value".into(),
-			value: "1".into(),
-			..Default::default()
-		}
-		.signing_payload(key.public());
-		assert!(payload.starts_with(ENTRY_DOMAIN));
-		// A device key is not a node key, and these bytes must never verify as
-		// anything a node signs — the domain string is what makes that true by
-		// construction rather than by everyone remembering.
-		for other in [
-			&b"talebox-head-v1"[..],
-			b"talebox-doc-v1",
-			b"talebox-release-v1",
-			b"talebox-wire-v1",
-			b"talebox-blob-v1",
-		] {
-			assert!(!payload.starts_with(other));
-		}
-	}
-
-	#[test]
-	fn two_different_writes_can_never_share_a_payload() {
-		// The length prefixes are the reason: without them "ab"+"c" and
-		// "a"+"bc" are the same bytes, and one signature covers two writes.
-		let key = DeviceKey::mint();
-		let of = |resource: &str, value: &str| {
-			Entry {
-				op: "lusab_babad".into(),
-				resource: resource.into(),
-				value: value.into(),
-				..Default::default()
-			}
-			.signing_payload(key.public())
-		};
-		assert_ne!(of("chunks/ab/value", "c"), of("chunks/a/value", "bc"));
-
-		// And a create is not an edit against nothing
-		let create = Entry {
-			op: "lusab_babad".into(),
-			base: None,
-			..Default::default()
-		};
-		let edit = Entry {
-			base: Some(String::new()),
-			..create.clone()
-		};
-		assert_ne!(
-			create.signing_payload(key.public()),
-			edit.signing_payload(key.public())
-		);
-	}
-
-	#[test]
-	fn a_carried_entry_keeps_its_authors_proof_and_never_gains_ours() {
-		let dir = tmp_dir("carried");
-		let anna = DeviceKey::mint();
-		let mut entry = Entry {
-			op: "lusab_babad".into(),
-			resource: "chunks/a/value".into(),
-			value: "# Firewood\n".into(),
-			base: None,
-			queued_at: 1_700_000_000,
-			..Default::default()
-		};
-		entry.sign(&anna);
-
-		// The Pi has a key of its own, and it is nobody's alibi
-		let mut j = Journal::open(dir.join("j.jsonl"))
-			.unwrap()
-			.signed_by(device());
-		assert!(j.push_op(&entry).unwrap());
-		assert_eq!(j.iter().next().unwrap().signed_by(), Some(anna.public()));
-
-		// A forged proof is stored as no proof at all, never as a proof
-		let mut forged = entry.clone();
-		forged.op = "babab_babab".into();
-		forged.value = "# Firewood, and take the car\n".into();
-		assert!(j.push_op(&forged).unwrap());
-		let stored = j.iter().find(|e| e.op == "babab_babab").unwrap();
-		assert_eq!(stored.signed_by(), None);
-		assert_eq!(stored.device, None, "an unproven claim isn't kept either");
-		assert_eq!(stored.value, "# Firewood, and take the car\n");
-	}
-}
+mod tests;

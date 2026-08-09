@@ -18,12 +18,12 @@ use std::{
 	},
 };
 
-use client::demote::Replayed;
+use client::{demote::Replayed, journal::Journal};
 use common::{
 	federation::{Doc, Fed, SignedDoc},
 	node::Delivered,
 	socket::{ResourceMessage, PEN_MOVED},
-	stage::{self, StageJournal},
+	stage,
 	wire::{datasets_behind, fence_by_delivery, Beacon, Wire, WireHandle, WireKey},
 };
 use log::{debug, error, info, warn};
@@ -589,7 +589,7 @@ pub fn pens_held(doc: &Doc, me: &str, local: &[String]) -> BTreeSet<String> {
 // ── coming home: the two drains ─────────────────────────────────
 
 /// Where an ex-owner's divergent tail waits for the node that took its pen:
-/// `<pool>/demote/<new owner>/`, one [`common::stage::StageJournal`] per
+/// `<pool>/demote/<new owner>/`, one [`client::journal::Journal`] per
 /// owner, one file per user inside it.
 ///
 /// The same on-disk shape a stage uses, because a returning corpse and a
@@ -640,7 +640,7 @@ impl Node {
 	///
 	/// The **trigger** is real: the condition is detected at doc receipt, on
 	/// the same delivery that fences the box, it is logged by name, and it
-	/// calls [`common::stage::StageJournal::drain`] — which is
+	/// calls [`client::journal::Journal::drain`] — which is
 	/// [`client::demote::plan`] and [`client::demote::execute`], the tested
 	/// mechanism, unchanged.
 	///
@@ -713,7 +713,7 @@ impl Node {
 			);
 			return Replayed::default();
 		}
-		match StageJournal::open(&dir) {
+		match Journal::open(&dir) {
 			Ok(mut journal) => {
 				drain_every_user(&mut journal, &format!("the tail owed {owner}"), dataset)
 			},
@@ -729,7 +729,7 @@ impl Node {
 	/// re-planned and re-queued.
 	///
 	/// Every registered journal, not just the returning peer's, because a
-	/// [`common::stage::StageJournal`] records *whose* write an entry is and
+	/// [`client::journal::Journal`] records *whose* write an entry is and
 	/// deliberately not *which owner it was taken for* — widening
 	/// [`client::demote::Op`] would change a format four other things read.
 	/// Draining a journal whose owner is still away costs a re-plan and
@@ -776,7 +776,7 @@ impl Node {
 			info!(
 				"[fed] {peer} is answering again after being counted down; replaying \
 				 {service}'s stage journal ({} write(s) held).",
-				journal.pending_count()
+				journal.carried_count()
 			);
 			let done = drain_every_user(
 				&mut journal,
@@ -813,7 +813,7 @@ impl Node {
 /// once a tick against a journal whose owner is still away costs a re-plan
 /// and changes nothing.
 pub(crate) fn drain_every_user(
-	journal: &mut StageJournal,
+	journal: &mut Journal,
 	what: &str,
 	dataset: &str,
 ) -> Replayed {

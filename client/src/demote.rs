@@ -66,8 +66,8 @@
 //! Forty edits to one note during the divergence window are forty ops in
 //! the tail and **one** write on the wire: the run's first `base` (the
 //! version it forked from) carrying the run's last value (the net
-//! effect). This is [`Journal::push`]'s existing rule, applied to a tail
-//! that was journaled somewhere else.
+//! effect). This is the journal's existing coalescing rule, applied to a
+//! tail that was journaled somewhere else.
 //!
 //! The alternative — replaying all forty — makes forty conflict copies of
 //! one note, thirty-nine of which are drafts of the fortieth. That is not
@@ -82,18 +82,18 @@
 //! The Pi at the campsite (workstream E item 3) has the same problem with
 //! a friendlier name: a journal of writes taken on behalf of an owner
 //! that couldn't be reached, replayed FIFO with per-resource coalescing
-//! when it can be. That is [`plan`] and [`execute`] unchanged — a stage
+//! when it can be. That is [`plan`] and `execute` unchanged — a stage
 //! differs from a returning corpse only in never having held the pen, and
 //! neither this module nor the journal ever asks.
 //!
-//! It landed, and it does call these: `common::stage::StageJournal::drain`
-//! is [`plan`] then [`execute`] against the stage's own journal, plus one
-//! thing a returning corpse has no use for — a [`Replay::Duplicate`] is
-//! acked out of the queue there, because a stage's tail *is* its queue and
-//! an entry that re-plans as a duplicate forever is a drain that never
-//! finishes. The only other thing it added is the one this paragraph
-//! predicted: *whose* writes are in the tail, which it spells as one
-//! journal file per user.
+//! It landed, and it does call these:
+//! [`Journal::drain`](crate::journal::Journal::drain) is [`plan`] then
+//! `execute` against one author's log, plus one thing a returning corpse
+//! has no use for — a [`Replay::Duplicate`] is acked out of the queue
+//! there, because a stage's tail *is* its queue and an entry that re-plans
+//! as a duplicate forever is a drain that never finishes. The only other
+//! thing it added is the one this paragraph predicted: *whose* writes are
+//! in the tail, which the journal spells as one file per author.
 //!
 //! # Where this is called from
 //!
@@ -134,7 +134,7 @@ use log::{debug, info, warn};
 /// thing, and a second struct would be two definitions of "a write" to
 /// keep in step.
 pub use crate::journal::Entry as Op;
-use crate::{journal::Journal, proto::remint_resource};
+use crate::{journal::Log, proto::remint_resource};
 
 /// What the new owner holds, as far as the returning node can tell.
 ///
@@ -431,7 +431,7 @@ impl Replay {
 /// different resources have no ordering between them (each resource is
 /// its own document, and canon serializes them independently), so folding
 /// a resource's later ops forward to its first position is the same
-/// reordering [`Journal::push`] does every time a user types.
+/// reordering the journal does every time a user types.
 ///
 /// A run whose **head** op canon already absorbed is wholly duplicate:
 /// the head is the id a previous attempt would have sent, and it carried
@@ -463,14 +463,14 @@ pub fn plan<C: Canon + ?Sized>(tail: &[Op], canon: &C) -> Vec<Replay> {
 		}
 
 		// The first op's base, the last op's value: the version we forked
-		// from carrying the net effect. Exactly `Journal::push`'s rule, and
-		// exactly what makes forty edits one copy.
+		// from carrying the net effect. Exactly the journal's coalescing
+		// rule, and exactly what makes forty edits one copy.
 		//
 		// A run of one *is* its op, signature and all. A fold of several is a
 		// write nobody signed — the head's id and base, the last one's value —
 		// so it travels unsigned rather than wearing a proof of something
 		// else. (Relaying a run whole, so the proofs survive the fold, is D4;
-		// `Journal::store` refuses the lie in the meantime.)
+		// the journal refuses the lie in the meantime.)
 		let signed = (run.len() == 1).then(|| (head.device.clone(), head.sig.clone()));
 		let (device, sig) = signed.unwrap_or_default();
 		let folded = Run {
@@ -526,7 +526,8 @@ pub struct Replayed {
 	pub renamed: Vec<(String, String)>,
 }
 
-/// Walks a [`plan`] into `journal`, in plan order, and nothing else.
+/// Walks a [`plan`] into one author's log, in plan order, and nothing
+/// else.
 ///
 /// Thin on purpose: every decision was made above, so this can't disagree
 /// with the forecast the human was shown. What it adds is the one thing a
@@ -537,7 +538,13 @@ pub struct Replayed {
 /// job, unchanged: these are ordinary journal entries carrying ordinary
 /// op ids and ordinary bases, and the owner answers them with ordinary
 /// outcomes. A reunion is not a protocol.
-pub fn execute(plan: &[Replay], journal: &mut Journal) -> io::Result<Replayed> {
+///
+/// One log and not a whole [`Journal`](crate::journal::Journal), because
+/// *whose* tail this is was decided before the plan was: a replay that
+/// could pick a queue would be a replay that could put one camper's notes
+/// in another's. [`Journal::drain`](crate::journal::Journal::drain) is the
+/// one caller, and it names the user once.
+pub(crate) fn execute(plan: &[Replay], journal: &mut Log) -> io::Result<Replayed> {
 	let mut done = Replayed::default();
 	for step in plan {
 		match step {
@@ -582,7 +589,7 @@ pub fn execute(plan: &[Replay], journal: &mut Journal) -> io::Result<Replayed> {
 				// A fresh landing is a create, so it carries no base: there is
 				// nothing at canon for it to claim it was edited from. Both edits
 				// move the entry out from under its author's signature, and
-				// `Journal::push_op` drops it for exactly that reason.
+				// the journal's `push_op` drops it for exactly that reason.
 				let mut copy = run.op.clone();
 				if let Some(fresh) = &fresh {
 					copy.resource = fresh.clone();
@@ -606,20 +613,6 @@ pub fn execute(plan: &[Replay], journal: &mut Journal) -> io::Result<Replayed> {
 		done.fast_forwards, done.conflict_copies, done.duplicates
 	);
 	Ok(done)
-}
-
-/// [`plan`] then [`execute`] — the whole reunion, for the caller that has
-/// no reason to look at the plan first.
-///
-/// The one that *does* have a reason is the screen: "returning will make
-/// 3 conflict copies" is a sentence worth showing a human before anything
-/// is queued, and [`plan`] alone answers it without touching disk.
-pub fn replay_tail<C: Canon + ?Sized>(
-	tail: &[Op],
-	canon: &C,
-	journal: &mut Journal,
-) -> io::Result<Replayed> {
-	execute(&plan(tail, canon), journal)
 }
 
 #[cfg(test)]

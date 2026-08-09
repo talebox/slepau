@@ -35,7 +35,7 @@ pending = [
 n = 2
 says = "nothing durable-acked is ever lost; at most a visible conflict copy"
 covers = [
-	"common/src/stage/tests.rs",
+	"client/src/journal/tests.rs",
 	"client/src/demote/tests.rs",
 	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
 	"scripts/test.nu:fed_walk_3",
@@ -83,7 +83,7 @@ covers = [
 n = 6
 says = "no machine merges your words; conflicts return as named copies in an inbox a human empties"
 covers = [
-	"common/src/stage/tests.rs:a_note_home_moved_lands_beside_it_never_on_it",
+	"client/src/journal/tests.rs:a_note_home_moved_lands_beside_it_never_on_it",
 	"client/src/demote/tests.rs:forty_edits_to_one_note_make_one_conflict_copy",
 	"web/e2e/core.test.js:a stale base comes back as a copy beside the original",
 	"web/e2e/inbox.test.js",

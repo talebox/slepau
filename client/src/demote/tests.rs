@@ -13,11 +13,14 @@
 use proquint::Quintable;
 
 use super::*;
-use crate::{journal::Outcome, test_env::TmpDir};
+use crate::{
+	journal::{Journal, Outcome},
+	test_env::TmpDir,
+};
 
 fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("client_demote", test) }
 
-fn journal(dir: &TmpDir) -> Journal { Journal::open(dir.join("j.jsonl")).unwrap() }
+fn journal(dir: &TmpDir) -> Journal { Journal::open(dir.join("j")).unwrap() }
 
 /// Op ids are proquints everywhere in this stack — including here, where a
 /// counter would read as an id nobody could ever have minted.
@@ -63,7 +66,7 @@ fn a_tail_canon_never_touched_fast_forwards() {
 		"canon hasn't moved, so nothing has to be copied: {p:?}"
 	);
 
-	let done = replay_tail(&tail, &canon, &mut j).unwrap();
+	let done = execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
 	assert_eq!((done.fast_forwards, done.conflict_copies), (2, 0));
 	assert!(done.renamed.is_empty(), "a fast-forward keeps its resource");
 	assert_eq!(
@@ -108,7 +111,7 @@ fn a_tail_canon_moved_past_becomes_a_conflict_copy() {
 	assert_eq!(because.writer.as_deref(), Some("ridif"));
 	assert_eq!(because.ops, 1);
 
-	let done = replay_tail(&tail, &canon, &mut j).unwrap();
+	let done = execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
 	assert_eq!((done.fast_forwards, done.conflict_copies), (0, 1));
 	assert!(
 		done.renamed.is_empty(),
@@ -155,7 +158,7 @@ fn an_empty_tail_is_a_reunion_with_nothing_to_say() {
 	let mut j = journal(&dir);
 	assert!(plan(&[], &CanonView::new()).is_empty());
 	assert_eq!(
-		replay_tail(&[], &CanonView::new(), &mut j).unwrap(),
+		execute(&plan(&[], &CanonView::new()), j.mine().unwrap()).unwrap(),
 		Replayed::default()
 	);
 	assert!(
@@ -177,7 +180,7 @@ fn an_op_canon_already_absorbed_is_a_duplicate_not_a_second_copy() {
 	let canon = CanonView::new().holds("chunks/babab_dabab/value", "h1", None);
 
 	// A reunion that got as far as the wire before the link went again
-	let done = replay_tail(&tail, &canon, &mut j).unwrap();
+	let done = execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
 	assert_eq!(done.queued, [op_id(1)], "two ops, one write");
 	for e in j.iter().map(|e| e.op.clone()).collect::<Vec<_>>() {
 		j.ack(&e, Outcome::Applied, None).unwrap();
@@ -193,7 +196,7 @@ fn an_op_canon_already_absorbed_is_a_duplicate_not_a_second_copy() {
 		[Replay::Duplicate(op_id(1)), Replay::Duplicate(op_id(2))],
 		"the run is accounted for and nothing is queued again"
 	);
-	let done = execute(&p, &mut j).unwrap();
+	let done = execute(&p, j.mine().unwrap()).unwrap();
 	assert_eq!((done.duplicates, done.conflict_copies), (2, 0));
 	assert!(
 		j.is_empty(),
@@ -211,15 +214,15 @@ fn replaying_twice_queues_one_write_per_run() {
 
 	// The same plan run twice without the owner having spoken at all: the
 	// op id is the same, so it is the same queue entry, not a second one
-	replay_tail(&tail, &canon, &mut j).unwrap();
-	replay_tail(&tail, &canon, &mut j).unwrap();
+	execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
+	execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
 	assert_eq!(j.pending_count(), 1);
 
 	// And once it has landed and is only waiting for a seal, a third
 	// attempt doesn't drag it back onto the queue
 	j.ack(&op_id(1), Outcome::Conflict, Some(9)).unwrap();
 	assert_eq!((j.pending_count(), j.awaiting_count()), (0, 1));
-	let done = replay_tail(&tail, &canon, &mut j).unwrap();
+	let done = execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
 	assert!(done.queued.is_empty());
 	assert_eq!((j.pending_count(), j.awaiting_count()), (0, 1));
 }
@@ -274,7 +277,7 @@ fn forty_edits_to_one_note_make_one_conflict_copy() {
 	assert_eq!(run.covers.len(), 40, "every op is accounted for");
 	assert_eq!(because.ops, 40, "and the badge can say so");
 
-	let done = execute(&p, &mut j).unwrap();
+	let done = execute(&p, j.mine().unwrap()).unwrap();
 	assert_eq!(done.conflict_copies, 1);
 	assert_eq!(j.pending_count(), 1);
 	assert_eq!(j.iter().next().unwrap().value, "draft 39");
@@ -290,7 +293,7 @@ fn a_run_that_fast_forwards_goes_as_one_write_too() {
 		op(3, "chunks/babab_dabab/value", "three", Some("h_two")),
 	];
 	let canon = CanonView::new().holds("chunks/babab_dabab/value", "h_fork", None);
-	let done = replay_tail(&tail, &canon, &mut j).unwrap();
+	let done = execute(&plan(&tail, &canon), j.mine().unwrap()).unwrap();
 	assert_eq!((done.fast_forwards, done.queued.len()), (1, 1));
 	assert_eq!(queued(&j), [(
 		"chunks/babab_dabab/value".into(),
@@ -321,7 +324,7 @@ fn a_run_canon_never_heard_of_lands_as_a_fresh_note() {
 	assert_eq!(*landing, Landing::Fresh);
 	assert_eq!(because.canon, None);
 
-	let done = execute(&p, &mut j).unwrap();
+	let done = execute(&p, j.mine().unwrap()).unwrap();
 	let (was, now) = &done.renamed[0];
 	assert_eq!(was, "chunks/babab_dabab/value");
 	assert!(now.starts_with("chunks/") && now.ends_with("/value"));
@@ -364,7 +367,7 @@ fn a_create_whose_id_canon_took_lands_under_a_fresh_one() {
 	);
 	assert_eq!(because.base, None);
 
-	let done = execute(&p, &mut j).unwrap();
+	let done = execute(&p, j.mine().unwrap()).unwrap();
 	assert_eq!(done.renamed.len(), 1);
 	assert_eq!(j.iter().next().unwrap().base, None);
 }
@@ -374,7 +377,7 @@ fn a_resource_with_no_id_to_remint_goes_as_it_stands() {
 	let dir = tmp_dir("no_id");
 	let mut j = journal(&dir);
 	let tail = vec![op(1, "chunks", "mine", Some("h_old"))];
-	let done = replay_tail(&tail, &CanonView::new(), &mut j).unwrap();
+	let done = execute(&plan(&tail, &CanonView::new()), j.mine().unwrap()).unwrap();
 	assert_eq!(done.conflict_copies, 1);
 	assert!(done.renamed.is_empty());
 	// Refused on arrival, and therefore still in the journal and still on
@@ -626,7 +629,7 @@ fn no_write_is_lost_over_divergent_tails() {
 
 		// And the executor lands exactly that
 		let mut j = journal(&dir);
-		let done = execute(&p, &mut j).unwrap();
+		let done = execute(&p, j.mine().unwrap()).unwrap();
 		let surviving = p.len() - done.duplicates;
 		assert_eq!(
 			j.pending_count(),
@@ -652,7 +655,7 @@ fn no_write_is_lost_over_divergent_tails() {
 			);
 		}
 		drop(j);
-		std::fs::remove_file(dir.join("j.jsonl")).unwrap();
+		std::fs::remove_dir_all(dir.join("j")).unwrap();
 	}
 	assert!(
 		ffs > 50 && forked > 50 && freshed > 50 && dups > 50,

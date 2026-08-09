@@ -17,13 +17,14 @@ use axum::{
 	routing::{get, post, put},
 	Extension, Router,
 };
+use client::journal::Journal;
 use common::{
 	conf::Conf,
 	fenced::{fence_writes, Fence},
 	init::{backup::backup_service, save_db},
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
-	stage::{Stage, StageJournal},
+	stage::Stage,
 	utils::{rate_limit, LockedAtomic},
 	Cache,
 };
@@ -166,7 +167,7 @@ fn staging(conf: &Conf, fence: Fence) -> (Fence, Staging) {
 		return (fence, None);
 	}
 	let dir = stage_dir(conf);
-	match StageJournal::open(&dir) {
+	match Journal::open(&dir) {
 		Ok(journal) => {
 			log::warn!(
 				"[{}] Shared stage: writes for owners this box can't reach are held \

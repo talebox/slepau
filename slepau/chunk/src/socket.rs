@@ -80,12 +80,22 @@ pub async fn websocket_handler(
 			// and the owner is unreachable, in which case dispatch is told
 			// whose pen it is holding the write for.
 			move |m, ctx| {
-				let staged = match fence.verdict_socket(&m) {
-					Verdict::Write => None,
-					Verdict::Fenced(fenced) => return Err(fenced.into()),
-					Verdict::Staged { owner } => Some(owner),
+				let staged = match m.resource.split('/').next() {
+					// The union edge asks the fence by name, inside the arm
+					// (`crate::union`): pickup and offer are reads that *carry* a
+					// value — the offer rides in it — and `verdict_socket` reads any
+					// value as a write, which would fence a pocket off the entries a
+					// stage exists to hand it. And cargo, the one real write of the
+					// three, must never be `Staged`: taking it would make this box a
+					// second carrier.
+					Some("union") => None,
+					_ => match fence.verdict_socket(&m) {
+						Verdict::Write => None,
+						Verdict::Fenced(fenced) => return Err(fenced.into()),
+						Verdict::Staged { owner } => Some(owner),
+					},
 				};
-				dispatch(m, ctx, &db, &user, ip, &staging, staged)
+				dispatch(m, ctx, &db, &user, ip, &staging, staged, &fence)
 			},
 		)
 	})
@@ -125,6 +135,7 @@ fn dispatch(
 	ip: ClientIp,
 	staging: &Staging,
 	staged: Option<String>,
+	fence: &Fence,
 ) -> Result<Option<SocketMessage>, String> {
 	let user = &user_claims.user;
 	// Reads at a stage include its pending writes — campers must see each
@@ -315,6 +326,12 @@ fn dispatch(
 			return Err(format!("'{SEALED}' needs an account"));
 		}
 		return Ok(Some((&json!(conf().sealed())).into()));
+	} else if piece == Some("union") {
+		// Peer union, the client edge. The fence was deliberately *not* asked
+		// on the way in — `verdict_socket` reads any `value` as a write, and
+		// all three of these carry one — so the arms ask it themselves, by
+		// name. See `crate::union`.
+		return crate::union::dispatch(res.pop_front(), &m, ctx, db, user, staging, fence);
 	}
 
 	Err(format!("Resource '{}' not recognized", m.resource))
@@ -776,6 +793,11 @@ mod tests {
 	/// An ordinary node's dispatch: it holds its own pen, so no stage and
 	/// no journal. Shadows the real one so every test that isn't about
 	/// shared-stage mode reads exactly as it did before there was one.
+	/// The fence the shadow dispatch and the staged one hold: a box named
+	/// kilim that owns `north/chunk` outright and fences nothing — which is
+	/// every test box except the one in `flipped` below.
+	fn fence() -> Fence { Fence::solo("kilim", "north/chunk") }
+
 	fn dispatch(
 		m: SocketMessage,
 		ctx: &SocketCtx,
@@ -783,7 +805,7 @@ mod tests {
 		user_claims: &UserClaims,
 		ip: ClientIp,
 	) -> Result<Option<SocketMessage>, String> {
-		super::dispatch(m, ctx, db, user_claims, ip, &None, None)
+		super::dispatch(m, ctx, db, user_claims, ip, &None, None, &fence())
 	}
 
 	/// DB with one chunk owned by john, readable by nina, invisible to poca
@@ -1832,6 +1854,7 @@ mod tests {
 			test_ip(),
 			staging,
 			Some("kilim".to_string()),
+			&fence(),
 		)
 	}
 
@@ -1949,6 +1972,7 @@ mod tests {
 			test_ip(),
 			&staging,
 			None,
+			&fence(),
 		)
 		.unwrap()
 		.unwrap();
@@ -1967,6 +1991,7 @@ mod tests {
 			test_ip(),
 			&staging,
 			None,
+			&fence(),
 		)
 		.unwrap()
 		.unwrap();
@@ -2025,6 +2050,7 @@ mod tests {
 			test_ip(),
 			&None,
 			Some("kilim".into()),
+			&fence(),
 		)
 		.unwrap_err();
 		assert!(err.contains("journal"), "{err}");
@@ -2033,5 +2059,406 @@ mod tests {
 			before,
 			"a write it cannot replay is a write it must not take"
 		);
+	}
+
+	// ── peer union, the client edge ──────────────────────────────────
+	//
+	// `client::union` pins the types and their wire format; what these pin
+	// is what this box *does* with them on a token-authenticated socket —
+	// including the one check the node-to-node edge never needed: vouching.
+
+	use client::union::{Cargo, Carried, Held, Landings, Offer};
+
+	/// A union message, the way the client's driver sends one: the payload
+	/// in `value`, nothing else set.
+	fn union_msg(resource: &str, body: &impl serde::Serialize) -> SocketMessage {
+		SocketMessage {
+			resource: resource.into(),
+			value: Some(serde_json::to_string(body).unwrap()),
+			..Default::default()
+		}
+	}
+
+	/// A union reply's payload, parsed.
+	fn body_as<T: serde::de::DeserializeOwned>(r: &SocketMessage) -> T {
+		serde_json::from_str(r.value.as_deref().unwrap()).unwrap()
+	}
+
+	/// What `name` picks up from `staging`.
+	fn pickup_as(
+		db: &LockedAtomic<DB>,
+		ctx: &SocketCtx,
+		staging: &Staging,
+		name: &str,
+		offer: &Offer,
+	) -> Cargo {
+		let r = super::dispatch(
+			union_msg("union/pickup", offer),
+			ctx,
+			db,
+			&user(name),
+			test_ip(),
+			staging,
+			None,
+			&fence(),
+		)
+		.unwrap()
+		.unwrap();
+		body_as(&r)
+	}
+
+	/// One carried write, signed by `key` when there is one.
+	fn carried(
+		user: &str,
+		id: ChunkId,
+		op: &str,
+		value: &str,
+		key: Option<&DeviceKey>,
+	) -> Carried {
+		let mut entry = client::journal::Entry {
+			op: op.into(),
+			resource: format!("chunks/{id}/value"),
+			value: value.into(),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		if let Some(key) = key {
+			entry.sign(key);
+		}
+		Carried {
+			user: user.into(),
+			entry,
+		}
+	}
+
+	/// What this box answered to one cargo arriving on `name`'s token.
+	fn cargo_as(
+		db: &LockedAtomic<DB>,
+		ctx: &SocketCtx,
+		name: &str,
+		cargo: &Cargo,
+	) -> Landings {
+		let r = super::dispatch(
+			union_msg("union/cargo", cargo),
+			ctx,
+			db,
+			&user(name),
+			test_ip(),
+			&None,
+			None,
+			&fence(),
+		)
+		.unwrap()
+		.unwrap();
+		body_as(&r)
+	}
+
+	#[test]
+	fn a_pocket_carries_only_what_it_may_read() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("campsite");
+		let (shared, private) = (ChunkId::from(41u32), ChunkId::from(42u32));
+
+		// Anna writes two notes at the Pi: one she shares with John, one hers
+		// alone.
+		staged_dispatch(
+			write(
+				shared,
+				"# Trip\nshare: john r\ntent\n",
+				Some("babab_dabaf"),
+				None,
+			),
+			&ctx,
+			&db,
+			&user("anna"),
+			&staging,
+		)
+		.unwrap();
+		staged_dispatch(
+			write(private, "# Diary\nmine alone\n", Some("babab_dabag"), None),
+			&ctx,
+			&db,
+			&user("anna"),
+			&staging,
+		)
+		.unwrap();
+
+		// John picks up: the shared note rides his pocket, the diary never
+		// does.
+		let cargo = pickup_as(&db, &ctx, &staging, "john", &Offer::default());
+		assert_eq!(cargo.dataset, "north/chunk", "the node echoes its own name");
+		assert_eq!(
+			cargo.entries.len(),
+			1,
+			"only what John may read: {:?}",
+			cargo.entries
+		);
+		assert_eq!(cargo.entries[0].user, "anna");
+		assert_eq!(
+			cargo.entries[0].entry.resource,
+			format!("chunks/{shared}/value")
+		);
+		assert!(cargo.entries[0].entry.value.contains("tent"));
+
+		// Anna picks up: her own writes are hers to carry, shared or not.
+		let cargo = pickup_as(&db, &ctx, &staging, "anna", &Offer::default());
+		assert_eq!(
+			cargo.entries.len(),
+			2,
+			"a camper carries her own queue home"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_box_with_no_stage_hands_back_an_empty_cargo() {
+		let (db, ctx, _rx) = test_setup();
+		let cargo = pickup_as(&db, &ctx, &None, "john", &Offer::default());
+		assert_eq!(cargo.dataset, "north/chunk");
+		assert!(
+			cargo.entries.is_empty(),
+			"nothing to pick up from — an answer, not an error"
+		);
+	}
+
+	#[test]
+	fn a_second_helping_is_not_the_first_one_handed_over_again() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("seconds");
+		let id = ChunkId::from(43u32);
+		staged_dispatch(
+			write(
+				id,
+				"# Trip\nshare: john r\ntent\n",
+				Some("babab_dabaf"),
+				None,
+			),
+			&ctx,
+			&db,
+			&user("anna"),
+			&staging,
+		)
+		.unwrap();
+
+		let offer = Offer {
+			dataset: String::new(),
+			held: vec![Held::new("anna", "babab_dabaf")],
+		};
+		let cargo = pickup_as(&db, &ctx, &staging, "john", &offer);
+		assert!(
+			cargo.entries.is_empty(),
+			"John already holds it — re-handing it is how one note becomes two"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn an_offer_is_answered_out_of_the_one_ring() {
+		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::from(47u32);
+		dispatch(
+			write(id, "# Offline\n", Some("babab_dabaf"), None),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap();
+
+		let offer = Offer {
+			dataset: String::new(),
+			held: vec![
+				Held::new("john", "babab_dabaf"),
+				Held::new("john", "babab_dabag"),
+				Held::new("anna", "babab_dabaf"),
+			],
+		};
+		let r = dispatch(
+			union_msg("union/offer", &offer),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let want: client::union::Want = body_as(&r);
+		assert_eq!(
+			want.known,
+			vec![Held::new("john", "babab_dabaf")],
+			"the ring is per user, and so is this answer"
+		);
+		assert_eq!(want.want, vec![
+			Held::new("john", "babab_dabag"),
+			Held::new("anna", "babab_dabaf")
+		]);
+	}
+
+	#[test]
+	fn a_carried_write_claiming_somebody_else_needs_that_somebodys_proof() {
+		let (db, ctx, _rx) = test_setup();
+		let (johns, annas) = (device_of("john"), device_of("anna"));
+		let id = ChunkId::from(44u32);
+
+		// Unsigned: John's token vouches for John, not for Anna.
+		let landings = cargo_as(&db, &ctx, "john", &Cargo {
+			dataset: String::new(),
+			entries: vec![carried("anna", id, "babab_dabaf", "# Forged\n", None)],
+		});
+		assert_eq!(
+			landings.landings[0].outcome, None,
+			"refused: nothing proves it is hers"
+		);
+		assert!(landings.landings[0]
+			.why
+			.as_deref()
+			.unwrap()
+			.contains("anna"));
+		assert!(
+			db.read().unwrap().get_chunk_(id).is_none(),
+			"and nothing landed"
+		);
+
+		// Signed — by the carrier's own device. The proof is real, and it is
+		// his, not hers.
+		let landings = cargo_as(&db, &ctx, "john", &Cargo {
+			dataset: String::new(),
+			entries: vec![carried(
+				"anna",
+				id,
+				"babab_dabag",
+				"# Forged\n",
+				Some(&johns),
+			)],
+		});
+		assert_eq!(landings.landings[0].outcome, None);
+		assert!(landings.landings[0]
+			.why
+			.as_deref()
+			.unwrap()
+			.contains("john"));
+		assert!(db.read().unwrap().get_chunk_(id).is_none());
+
+		// Signed by Anna's enrolled device: the entry vouches for itself, and
+		// lands as her write — whoever carried it.
+		let landings = cargo_as(&db, &ctx, "john", &Cargo {
+			dataset: String::new(),
+			entries: vec![carried(
+				"anna",
+				id,
+				"babab_dabah",
+				"# Notes\n",
+				Some(&annas),
+			)],
+		});
+		assert_eq!(
+			landings.landings[0].outcome,
+			Some(client::journal::Outcome::Created)
+		);
+		let chunk = db.read().unwrap().get_chunk_(id).unwrap();
+		assert_eq!(
+			chunk.read().unwrap().chunk().owner,
+			"anna",
+			"it landed as Anna's write, not as her carrier's"
+		);
+	}
+
+	#[test]
+	fn a_carriers_own_entries_land_as_a_journaled_socket_write_would() {
+		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::from(45u32);
+		let cargo = Cargo {
+			dataset: String::new(),
+			entries: vec![carried("john", id, "babab_dabaf", "# Mine\n", None)],
+		};
+		let landings = cargo_as(&db, &ctx, "john", &cargo);
+		assert_eq!(
+			landings.landings[0].outcome,
+			Some(client::journal::Outcome::Created)
+		);
+		assert_eq!(value_of(&db, id), "# Mine\n");
+
+		// Re-sent after an ambiguous failure, the same op is a duplicate —
+		// the dedupe is the socket's own ring, not a union-shaped second one.
+		let landings = cargo_as(&db, &ctx, "john", &cargo);
+		assert_eq!(
+			landings.landings[0].outcome,
+			Some(client::journal::Outcome::Duplicate)
+		);
+	}
+
+	/// The flip, as a doc: this box owns `kilim/chunk` no longer — the node
+	/// at `south.example` does. The same doc `serve.rs`'s fence tests sign.
+	fn flipped(dir: &std::path::Path) -> Fence {
+		use common::federation::{DatasetEntry, Doc, Fed, NodeEntry, CAP_MEMBER};
+		use pool::release::RootKey;
+		let (kilim, south) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
+		let mut doc = Doc::bootstrap(&kilim, [1u8; 32], "kilim");
+		doc.nodes.insert(south.clone(), NodeEntry {
+			addrs: vec!["https://south.example:4000".into()],
+			node_pk: [2u8; 32],
+			household: "south".into(),
+			caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
+			weight: 1,
+			pin: vec![],
+		});
+		doc.datasets.insert(format!("{kilim}/chunk"), DatasetEntry {
+			owner: south,
+			policy: None,
+		});
+		let root = RootKey::from_bytes([7u8; 32]);
+		let fed = Arc::new(Fed::open(dir, root.public()).unwrap().as_node([1u8; 32]));
+		fed.sign(&root, &doc).unwrap();
+		Fence::of(fed, format!("{kilim}/chunk"))
+	}
+
+	#[test]
+	fn a_box_without_the_pen_refuses_the_whole_batch() {
+		let (db, ctx, _rx) = test_setup();
+		let dir =
+			std::env::temp_dir().join(format!("chunk_union_{}_fenced", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let fence = flipped(&dir);
+		let id = ChunkId::from(46u32);
+
+		let err = super::dispatch(
+			union_msg("union/cargo", &Cargo {
+				dataset: String::new(),
+				entries: vec![carried("john", id, "babab_dabaf", "# Notes\n", None)],
+			}),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+			&None,
+			None,
+			&fence,
+		)
+		.unwrap_err();
+		assert!(err.contains("owned by"), "the fence's own sentence: {err}");
+		assert!(
+			err.contains("south.example:4000"),
+			"and where the pen went: {err}"
+		);
+		assert!(
+			db.read().unwrap().get_chunk_(id).is_none(),
+			"nothing taken — a second carrier is how one refusal becomes three copies"
+		);
+
+		// The two reads, meanwhile, are served exactly as reads always are.
+		let r = super::dispatch(
+			union_msg("union/pickup", &Offer::default()),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+			&None,
+			None,
+			&fence,
+		)
+		.unwrap()
+		.unwrap();
+		assert!(body_as::<Cargo>(&r).entries.is_empty());
+		std::fs::remove_dir_all(&dir).ok();
 	}
 }

@@ -111,6 +111,30 @@ fn chunk_id(resource: &str) -> Result<ChunkId, String> {
 	Ok(id)
 }
 
+/// **May `user` read `resource`, as this pen answers it** — one function,
+/// because there is one question.
+///
+/// `DB::get_chunk(id, user)` is the socket's own lookup: owner
+/// short-circuit, then the `share:` set, then the public tier, all of it in
+/// `DBChunk::has_access` where it has always lived. A predicate written
+/// anywhere else would be a second opinion about who may read a note, and
+/// the day it disagreed with this one would be a privacy leak inside a
+/// family rather than a sync glitch — `docs/talebox_implementation.md`,
+/// "What this spends". Hence a free function both union edges share:
+/// [`Intake::readable`] answers the node-to-node door with it, and
+/// `crate::union`'s `union/pickup` answers the client socket with it.
+///
+/// A resource this pen has no answer for is refused, exactly as
+/// [`Intake::take`] refuses to write one. It arrived over a wire, in
+/// somebody's pocket, from a journal this box did not write — the one
+/// place a guess would be cheapest is the one place it costs the most.
+pub(crate) fn readable(db: &LockedAtomic<DB>, user: &str, resource: &str) -> bool {
+	let Ok(id) = chunk_id(resource) else {
+		return false;
+	};
+	db.read().unwrap().get_chunk(id, user).is_some()
+}
+
 /// chunk's word for what it did, in the word the carrier's journal acks
 /// off. One to one, and deliberately exhaustive rather than a blanket
 /// conversion: `client::journal::Outcome` has a fifth variant an owner
@@ -146,20 +170,9 @@ impl Intake for Relay {
 	}
 
 	/// **What this box will hand a pocket** — read rights, asked of the one
-	/// function that already answers them.
-	///
-	/// `DB::get_chunk(id, user)` is the socket's own lookup: owner
-	/// short-circuit, then the `share:` set, then the public tier, all of it
-	/// in `DBChunk::has_access` where it has always lived. A predicate
-	/// written here instead would be a second opinion about who may read a
-	/// note, and the day it disagreed with the first would be a privacy leak
-	/// inside a family rather than a sync glitch —
-	/// `docs/talebox_implementation.md`, "What this spends".
-	///
-	/// A resource this pen has no answer for is refused, exactly as
-	/// [`Intake::take`] refuses to write one. It arrived over a wire, in
-	/// somebody's pocket, from a journal this box did not write — the one
-	/// place a guess would be cheapest is the one place it costs the most.
+	/// function that already answers them. The body is [`readable`], the free
+	/// function the client-socket edge (`crate::union`) calls too: two doors,
+	/// one predicate, or the day they disagree is the day a note gets out.
 	///
 	/// **`false` here is not "this write is stuck".** A chunk that does not
 	/// exist yet has nobody with rights over it, so a *create* reads `false`
@@ -168,10 +181,7 @@ impl Intake for Relay {
 	/// entries without asking. This answers exactly one question: may this
 	/// asker be handed *somebody else's* write.
 	fn readable(&self, user: &str, resource: &str) -> bool {
-		let Ok(id) = chunk_id(resource) else {
-			return false;
-		};
-		self.db.read().unwrap().get_chunk(id, user).is_some()
+		readable(&self.db, user, resource)
 	}
 
 	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String> {

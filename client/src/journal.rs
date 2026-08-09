@@ -404,9 +404,14 @@ impl Journal {
 	/// Whose the writes in `mine` are. Not a constructor argument: the name
 	/// arrives at login, which is after the queue.
 	pub fn as_user(mut self, me: impl Into<String>) -> Self {
-		self.me = Some(me.into());
+		self.name(me);
 		self
 	}
+
+	/// The same fact, on a journal that is already running. The session owns
+	/// it by the time whoami answers, and a name is no reason to reopen a
+	/// directory.
+	pub fn name(&mut self, me: impl Into<String>) { self.me = Some(me.into()); }
 
 	/// The device this journal signs as, if any (hex public key).
 	pub fn device(&self) -> Option<&str> { self.device.as_deref().map(DeviceKey::public) }

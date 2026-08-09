@@ -797,6 +797,90 @@ off for a week plans against a week-old snapshot and forecasts pessimistically,
 which is precisely what it did before this step, and precisely what the owner
 corrects.
 
+### Where step 5 landed (2026-08-08)
+
+Peer union is in — the campsite mesh has its second edge, and it is a
+phone's. It cost one consolidation first, which was the document's own
+test applied to the document's own abstraction:
+
+- **The pocket was already built; the type was in the wrong crate.**
+  `common::stage::StageJournal` was a directory of
+  `client::journal::Journal`s keyed by author, living in a crate a phone
+  can never import — so step 5 would have minted a third implementation
+  of the same file format, which is detector #3 firing on this document's
+  own plan. So the two folded into one: `Journal` is now a directory of
+  per-author `Log`s — `mine` (this device's queue: signed, coalesced,
+  never evicted) plus `theirs` (carried authors: proof verbatim, counted
+  apart) — and stage, outbox, ex-owner and pocket are the one struct in
+  four situations, as promised. The split that matters is structural:
+  coalescing folds on `resource` alone and re-signs what it folds, so a
+  carried entry that could share the local queue would let John typing on
+  Anna's note silently rewrite and re-sign her write as his. `mine` and
+  `theirs` being different fields is what makes that unrepresentable
+  rather than checked. The consolidation deleted ~1,000 lines; the two
+  steps it enabled added back less than half of that.
+- **Read rights moved to the edge, and they answer the same question the
+  socket already asks.** `Intake::readable(user, resource)` — defaulting
+  to *refuse*, because a service that has never thought about read rights
+  must not have its campers' writes handed to a pocket by omission — is
+  answered by chunk with `DB::get_chunk`, the very lookup a `views/*`
+  request goes through. `Journal::held_for`/`cargo_for` carry the one
+  rule, written once: an entry is offerable to an asker iff it is theirs,
+  or the predicate says they may read its resource. The first clause is
+  load-bearing — a create names a resource nothing holds yet, so a real
+  read answers false for it, and without the clause a camper's own new
+  note would be the one thing their own phone couldn't carry home. The
+  cargo re-asks the rule rather than trusting the want list it handed
+  out, and filters entries rather than ids, because a design that
+  filtered ids and shipped values beside them would leak the note while
+  looking exactly like this one in every log.
+- **The verb rides the socket the phone already holds.**
+  `union/pickup|offer|cargo` on chunk's dispatch — `client::union`'s four
+  types verbatim, brotli and all; `common/src/socket.rs` was not opened
+  and the wire's four messages did not change. The fence's message-level
+  verdict reads any `value` as a write and all three resources carry one,
+  so the arms ask the fence by name: pickup and offer are reads served by
+  every posture; cargo asks the two-valued `check`, never the stage's
+  third answer — a box without the pen refuses the whole batch with
+  `Fenced`'s own sentence, because taking it would make this box a second
+  carrier, and a relay chain is how one refusal becomes three copies of a
+  note nobody can account for.
+- **The shrug became the decision, exactly where the ledger said it
+  would.** Step 2 left an unknown device as a shrug, "bounded, for now,
+  by the one edge that exists" — and said the mesh's second edge is where
+  that trust needs its own tests, one function, in one place. That place
+  is `chunk::union::vouch`: an entry carried for the token user is
+  unchanged (the token already says who they are), and an entry carried
+  for *somebody else* must prove itself — a signature that verifies, by a
+  device auth's registry says is the claimed user's. Unsigned,
+  unverifying, unknown, or somebody else's device is a refusal with
+  `outcome: None`, which clears nothing on the carrier: the write stays
+  in John's pocket and reaches Anna's box some other way, rather than
+  being lost or forged.
+- **The client side added no storage at all.** The pocket *is*
+  `Journal.theirs`. `conn`'s session runs pickup → offer → cargo once per
+  connect, after the own-queue drain, and the legs are three journal
+  transitions over three answers with no socket in them — so the tests
+  run the same code the session does, against a fake node that is three
+  closures over `union`'s pure functions. `me` arrives at `whoami`, and
+  until it does the offer carries only what this device holds for others
+  — honest, not a gap, because the own queue just drained down this same
+  socket. A socket that dies mid-exchange abandons it; nothing was
+  cleared that wasn't answered, and the next connect re-runs from the
+  journal on disk, where a delivered entry whose answer was lost reads as
+  `known` and clears for free. `pending_count` did not move: a write John
+  carries for Anna is not John's promise, and the grey check still counts
+  only his own.
+
+What this deliberately did **not** buy. Freshness still does not ride
+pockets: a phone at the campsite picks up *entries*, but heads, docs and
+revocation watermarks still travel node to node only — that is D5, step
+6, and every field it needs is already on disk. The carried class grows
+unbounded until step 7's eviction ladder exists; a pocket today is as big
+as the campsite wrote. And two phones at a café with no node between them
+still wait, indefinitely — every mesh edge terminates at a doc-listed
+node, and this step did not spend assumption 3.
+
 ## What this refuses
 
 Same doors, still shut, plus the new ones this discussion opened and

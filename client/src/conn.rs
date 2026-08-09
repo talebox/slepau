@@ -4,6 +4,13 @@
 //! the app and the browser behave the same way when the network goes.
 //! On every (re)connect the journal drains **before anything else**: the
 //! owner hears what happened offline before it hears what we want now.
+//!
+//! After the drain, the pocket speaks (`crate::union`): `union/pickup`
+//! collects whatever the node was holding for us, then `union/offer` and
+//! `union/cargo` deliver what we carry for other people. The own-queue
+//! path is untouched — a carried entry rides the exchange, never the
+//! drain, and [`Event::Pending`] counts this device's own writes exactly
+//! as before, because a write John carries for Anna is not John's promise.
 
 use std::{
 	collections::HashMap,
@@ -36,6 +43,7 @@ use tokio_tungstenite::{
 use crate::{
 	journal::{Acked as JournalAcked, Entry, Journal, Outcome},
 	proto::{self, remint_resource, MessageType, Sealed, SocketMessage, SEALED},
+	union::{Cargo, Landings, Offer, Want},
 	upload::{self, Spool, Upload},
 };
 
@@ -45,6 +53,12 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A reply that never comes must not latch the drain
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The campsite exchange's three resources, on the journal's own socket
+/// (chunk's). Pinned with the node half in `slepau/chunk/src/socket.rs`.
+const UNION_PICKUP: &str = "union/pickup";
+const UNION_OFFER: &str = "union/offer";
+const UNION_CARGO: &str = "union/cargo";
 
 /// The configured home node. Members type this once, on first run.
 #[derive(Clone, Debug)]
@@ -531,7 +545,10 @@ fn next_upload(journal: &Journal) -> Option<Entry> {
 /// What we're waiting for a reply to
 enum Pending {
 	/// A drained journal entry
-	Op { op: String, resource: String },
+	Op {
+		op: String,
+		resource: String,
+	},
 	/// A read the app is holding a channel for
 	Read(oneshot::Sender<Result<Option<String>, String>>),
 	/// The "who am I" probe below
@@ -539,6 +556,13 @@ enum Pending {
 	/// The node's sealed sequence, asked for once on connect. After that
 	/// the node volunteers it on every seal.
 	SealedSeq,
+	/// One leg of the campsite exchange. A reply correlates to its request
+	/// exactly the way `Read` does; a leg that never answers is abandoned
+	/// with the session, and the next connect re-runs the exchange from the
+	/// journal on disk.
+	UnionPickup,
+	UnionOffer,
+	UnionCargo,
 }
 
 /// The reply shape of a journaled write
@@ -651,6 +675,11 @@ where
 	publish_pending(journal, ev_tx);
 	// The journal drains on (re)connect before anything else
 	let mut draining = !signed_out;
+	// The pocket runs once per connect, after the own-queue drain. The
+	// dataset's authoritative name is learned from the pickup's answer —
+	// this client keeps no dataset registry of its own.
+	let mut union_started = false;
+	let mut union_dataset = String::new();
 
 	loop {
 		if draining {
@@ -691,7 +720,40 @@ where
 					journal.mark_sent(&entry.op);
 					continue;
 				},
-				None => draining = false,
+				None => {
+					draining = false;
+					// The own queue is home; now the pocket. Once per connect, on
+					// the journal's own connection, and only as somebody.
+					//
+					// A socket that dies mid-exchange abandons it: the legs go
+					// with the session, and nothing was cleared that wasn't
+					// answered. The journal is on disk, so the next connect
+					// re-runs the whole exchange idempotently — a delivered entry
+					// whose answer was lost reads as `known` then, and clears for
+					// free.
+					if cfg.primary && !signed_out && !union_started {
+						union_started = true;
+						// `me` may still be unknown (whoami hasn't answered), and
+						// then the offer carries only what we hold for others.
+						// That is honest rather than a gap: this device's own queue
+						// just drained down this same socket, so nothing is missing.
+						let offer = Offer {
+							dataset: String::new(),
+							held: journal.held(),
+						};
+						let value = serde_json::to_string(&offer).expect("an offer serializes");
+						if !send!(
+							SocketMessage {
+								resource: UNION_PICKUP.into(),
+								value: Some(value),
+								..Default::default()
+							},
+							Pending::UnionPickup
+						) {
+							return Exit::Reconnect { now: false };
+						}
+					}
+				},
 			}
 		}
 
@@ -712,7 +774,71 @@ where
 						},
 					};
 					if let Some(m) = m {
-						if let Some(exit) = on_message(m, journal, &mut inflight, &mut signed_out, ev_tx) {
+						// A union reply drives the next leg of the exchange — a send
+						// — so it is answered here where the socket lives, not in
+						// `on_message`. The journal transitions themselves are the
+						// three functions below, shared with the tests.
+						let leg = m.id.and_then(|id| {
+							matches!(
+								inflight.get(&id),
+								Some((
+									Pending::UnionPickup | Pending::UnionOffer | Pending::UnionCargo,
+									_,
+								))
+							)
+							.then_some(id)
+						});
+						if let Some(id) = leg {
+							let (pending, _) = inflight.remove(&id).expect("classified a moment ago");
+							let failed = m._type == Some(MessageType::Error);
+							let value = m.value.unwrap_or_default();
+							match pending {
+								Pending::UnionPickup => {
+									picked_up(failed, &value, journal, &mut union_dataset);
+									// Deliver: everything we now hold, post-pickup. The
+									// dataset name is the node's own, learned from the
+									// pickup — or "", which the node ignores.
+									let offer = Offer {
+										dataset: union_dataset.clone(),
+										held: journal.held(),
+									};
+									let value =
+										serde_json::to_string(&offer).expect("an offer serializes");
+									if !send!(
+										SocketMessage {
+											resource: UNION_OFFER.into(),
+											value: Some(value),
+											..Default::default()
+										},
+										Pending::UnionOffer
+									) {
+										return Exit::Reconnect { now: false };
+									}
+								},
+								Pending::UnionOffer => {
+									if let Some(cargo) =
+										offered(failed, &value, journal, &union_dataset)
+									{
+										let value =
+											serde_json::to_string(&cargo).expect("a cargo serializes");
+										if !send!(
+											SocketMessage {
+												resource: UNION_CARGO.into(),
+												value: Some(value),
+												..Default::default()
+											},
+											Pending::UnionCargo
+										) {
+											return Exit::Reconnect { now: false };
+										}
+									}
+								},
+								Pending::UnionCargo => delivered(failed, &value, journal),
+								_ => unreachable!("only the three union legs classify"),
+							}
+						} else if let Some(exit) =
+							on_message(m, journal, &mut inflight, &mut signed_out, ev_tx)
+						{
 							return exit;
 						}
 					}
@@ -890,6 +1016,13 @@ fn timed_out(pending: Pending) {
 		},
 		Pending::Whoami => warn!("The node didn't say who we are."),
 		Pending::SealedSeq => warn!("The node didn't say how far it has sealed."),
+		Pending::UnionPickup | Pending::UnionOffer | Pending::UnionCargo => {
+			warn!(
+				"[union] A leg of the campsite exchange never answered; the next \
+				 connect re-runs it, and whatever the owner applied meanwhile reads \
+				 as `known`."
+			);
+		},
 	}
 }
 
@@ -918,6 +1051,9 @@ fn on_message(
 	let value = m.value.unwrap_or_default();
 
 	match pending {
+		// The session answers union replies itself, where the socket is — one
+		// landing here would be a leg nobody sent.
+		Pending::UnionPickup | Pending::UnionOffer | Pending::UnionCargo => {},
 		Pending::Read(reply) => {
 			reply
 				.send(if failed {
@@ -950,6 +1086,12 @@ fn on_message(
 				warn!("The node doesn't know us (as '{me}'); waiting for a login.");
 				*signed_out = true;
 				ev_tx.send(Event::Status(Status::SignedOut)).ok();
+			} else {
+				// The pocket learns its name here: `held()` offers this device's
+				// own queue only once the journal knows whose it is. Anything
+				// queued before this moment already went home down this socket,
+				// so an offer that missed it is honest, not a gap.
+				journal.name(me);
 			}
 		},
 		Pending::Op { op, resource } => {
@@ -1016,6 +1158,115 @@ fn on_message(
 		},
 	}
 	None
+}
+
+// ── the pocket: pickup, deliver, land ────────────────────────────────────
+//
+// The campsite story's client half (`crate::union`), as three journal
+// transitions over three answers — no socket in sight, so the session's
+// wiring and the tests run the same code, and a fake node is three
+// closures over `union`'s pure functions.
+
+/// **Pickup, answered.** Every entry the node held for us lands in the
+/// journal through [`Journal::accept`] — the author's proof verbatim, or
+/// unsigned when the proof doesn't cover what it rode with (`Log::store`'s
+/// rule; this is just its caller). An `Err` is ordinary — a box with
+/// nothing to hand us — and the deliver leg still runs: what we carry was
+/// never that answer's business.
+fn picked_up(failed: bool, value: &str, journal: &mut Journal, dataset: &mut String) {
+	if failed {
+		info!("[union] Pickup: {}", unquote(value));
+		return;
+	}
+	let cargo: Cargo = match serde_json::from_str(value) {
+		Ok(v) => v,
+		Err(err) => {
+			warn!("[union] Couldn't read the pickup's cargo: {err}");
+			return;
+		},
+	};
+	// The node's name for the dataset, not ours — we sent "" because we
+	// didn't know it, and the answer is authoritative.
+	*dataset = cargo.dataset.clone();
+	let mut took = 0;
+	for carried in &cargo.entries {
+		match journal.accept(&carried.user, &carried.entry) {
+			Ok(()) => took += 1,
+			Err(err) => warn!(
+				"[union] Couldn't hold {}'s write {}: {err}",
+				carried.user, carried.entry.op
+			),
+		}
+	}
+	if took > 0 {
+		info!("[union] Picked up {took} write(s) from '{dataset}'.");
+	}
+}
+
+/// **Offer, answered.** The `known` half lands first — an op the owner
+/// already applied clears with nothing but its id crossing — then the
+/// cargo for what it lacks, whole runs in the journal's own order. `None`
+/// ends the exchange without a cargo leg: an `Err` (the fenced sentence,
+/// say) leaves the journal untouched, and the owner said why in its own
+/// words.
+fn offered(
+	failed: bool,
+	value: &str,
+	journal: &mut Journal,
+	dataset: &str,
+) -> Option<Cargo> {
+	if failed {
+		info!(
+			"[union] The node wouldn't take the offer: {}",
+			unquote(value)
+		);
+		return None;
+	}
+	let want: Want = match serde_json::from_str(value) {
+		Ok(v) => v,
+		Err(err) => {
+			warn!("[union] Couldn't read the node's want: {err}");
+			return None;
+		},
+	};
+	match journal.landed(&want.known) {
+		Ok(0) => {},
+		Ok(gone) => info!("[union] {gone} write(s) the owner already had cleared for free."),
+		Err(err) => error!("[union] Couldn't clear what the owner already had: {err}"),
+	}
+	let entries = journal.cargo(&want.want);
+	if entries.is_empty() {
+		return None;
+	}
+	Some(Cargo {
+		dataset: dataset.to_owned(),
+		entries,
+	})
+}
+
+/// **Cargo, answered.** Every landing with an outcome clears its entry; a
+/// refusal (`outcome: None`) clears nothing — a wedged entry stays visible
+/// in `carried_count`, never silently dropped. An `Err` here leaves the
+/// journal exactly as it was: the entries are still held, the next connect
+/// offers them again, and the owner's dedupe answers `known` for any that
+/// did land.
+fn delivered(failed: bool, value: &str, journal: &mut Journal) {
+	if failed {
+		warn!("[union] The cargo was refused: {}", unquote(value));
+		return;
+	}
+	let landings: Landings = match serde_json::from_str(value) {
+		Ok(v) => v,
+		Err(err) => {
+			warn!("[union] Couldn't read the landings: {err}");
+			return;
+		},
+	};
+	match journal.land(&landings.landings) {
+		Ok(0) => {},
+		Ok(cleared) => info!("[union] Delivered; {cleared} write(s) left the journal."),
+		Err(err) => error!("[union] Couldn't land the answers: {err}"),
+	}
 }
 
 /// The node's sealed sequence, however it arrived: retire whatever it
@@ -1780,5 +2031,244 @@ mod tests {
 		// And the seal that covers it clears it
 		on_sealed(r#"{"seq":3,"secs":11}"#, &mut j, &tx);
 		assert_eq!(j.awaiting_count(), 0);
+	}
+
+	// ── the pocket, against a fake node ────────────────────────────────────
+
+	use std::collections::HashSet;
+
+	use crate::{
+		secret::DeviceKey,
+		union::{wanted, Carried, Held, Landing, Took},
+	};
+
+	/// The node half of the campsite exchange, as closures over `union`'s
+	/// pure functions — no socket, which is the whole reason the legs are
+	/// shaped as journal-transitions-over-answers.
+	#[derive(Default)]
+	struct FakeHome {
+		/// What pickup hands out (what the campsite held for us)
+		hands_out: Vec<Carried>,
+		/// Ops the pen already applied: `chunk`'s dedupe ring, as a set
+		seen: HashSet<Held>,
+		/// Ops the pen refuses outright
+		refuses: HashSet<Held>,
+		/// Everything the pen took
+		taken: Vec<Carried>,
+		/// When set, every resource answers `Err` with this sentence — the
+		/// box we are talking to does not hold the pen
+		fenced: Option<String>,
+	}
+
+	impl FakeHome {
+		/// A reply as the session sees one: `(failed, value)`.
+		fn answer(&mut self, resource: &str, value: &str) -> (bool, String) {
+			if let Some(sentence) = &self.fenced {
+				return (true, sentence.clone());
+			}
+			match resource {
+				UNION_PICKUP => {
+					let cargo = Cargo {
+						dataset: "home/chunk".into(),
+						entries: std::mem::take(&mut self.hands_out),
+					};
+					(false, serde_json::to_string(&cargo).unwrap())
+				},
+				UNION_OFFER => {
+					let offer: Offer = serde_json::from_str(value).unwrap();
+					let want = wanted(&offer, |held| self.seen.contains(held));
+					(false, serde_json::to_string(&want).unwrap())
+				},
+				UNION_CARGO => {
+					let cargo: Cargo = serde_json::from_str(value).unwrap();
+					let landings = cargo
+						.entries
+						.iter()
+						.map(|carried| {
+							let held = Held::new(&carried.user, &carried.entry.op);
+							if self.refuses.contains(&held) {
+								Landing::refused(&held, "not a chunk id")
+							} else {
+								self.taken.push(carried.clone());
+								Landing::landed(&held, Took::new(Outcome::Applied, None))
+							}
+						})
+						.collect();
+					(
+						false,
+						serde_json::to_string(&Landings { landings }).unwrap(),
+					)
+				},
+				_ => panic!("the exchange only asks three resources"),
+			}
+		}
+	}
+
+	/// The session's three legs, run against any answerer in the session's
+	/// own order: pickup, then offer, then cargo. An empty pickup still
+	/// offers, because the answer is what clears a journal.
+	fn pocket_round(journal: &mut Journal, home: &mut FakeHome) {
+		let mut dataset = String::new();
+		let offer = Offer {
+			dataset: String::new(),
+			held: journal.held(),
+		};
+		let (failed, value) =
+			home.answer(UNION_PICKUP, &serde_json::to_string(&offer).unwrap());
+		picked_up(failed, &value, journal, &mut dataset);
+		let offer = Offer {
+			dataset: dataset.clone(),
+			held: journal.held(),
+		};
+		let (failed, value) =
+			home.answer(UNION_OFFER, &serde_json::to_string(&offer).unwrap());
+		if let Some(cargo) = offered(failed, &value, journal, &dataset) {
+			let (failed, value) =
+				home.answer(UNION_CARGO, &serde_json::to_string(&cargo).unwrap());
+			delivered(failed, &value, journal);
+		}
+	}
+
+	/// One of Anna's writes, signed as her own device — the thing John's
+	/// pocket is about to carry.
+	fn annas_entry() -> (TmpDir, Entry) {
+		let dir = TmpDir::new("client_conn_union", "anna");
+		let mut anna = Journal::open(&*dir)
+			.unwrap()
+			.signed_by(Arc::new(DeviceKey::mint()))
+			.as_user("anna");
+		anna
+			.push("chunks/babab_dabab/value", "# Packing list\n", None)
+			.unwrap();
+		let entry = anna.iter().next().unwrap().clone();
+		assert!(
+			entry.signed_by().is_some(),
+			"self-verifying before it rides"
+		);
+		(dir, entry)
+	}
+
+	#[test]
+	fn annas_write_rides_johns_pocket_home() {
+		// Anna wrote at the campsite Pi. John's phone picks the write up,
+		// offers it at home, delivers it, and clears it.
+		let (_anna_dir, entry) = annas_entry();
+		let dir = TmpDir::new("client_conn_union", "pocket");
+		let mut john = Journal::open(&*dir).unwrap().as_user("john");
+		let mut home = FakeHome {
+			hands_out: vec![Carried {
+				user: "anna".into(),
+				entry,
+			}],
+			..Default::default()
+		};
+
+		// Pickup: her write comes aboard, counted apart and never his.
+		assert_eq!(john.carried_count(), 0);
+		let mut dataset = String::new();
+		let offer = Offer {
+			dataset: String::new(),
+			held: john.held(),
+		};
+		let (failed, value) =
+			home.answer(UNION_PICKUP, &serde_json::to_string(&offer).unwrap());
+		picked_up(failed, &value, &mut john, &mut dataset);
+		assert_eq!(john.carried_count(), 1);
+		assert_eq!(john.pending_count(), 0, "her write is not John's promise");
+		assert!(
+			john.tail("anna")[0].signed_by().is_some(),
+			"and the proof rode verbatim"
+		);
+
+		// Deliver: the pen lacks it, takes it, and the pocket empties.
+		let offer = Offer {
+			dataset: dataset.clone(),
+			held: john.held(),
+		};
+		let (failed, value) =
+			home.answer(UNION_OFFER, &serde_json::to_string(&offer).unwrap());
+		let cargo = offered(failed, &value, &mut john, &dataset).expect("the pen lacks it");
+		let (failed, value) =
+			home.answer(UNION_CARGO, &serde_json::to_string(&cargo).unwrap());
+		delivered(failed, &value, &mut john);
+		assert_eq!(john.carried_count(), 0);
+		assert_eq!(home.taken.len(), 1);
+		assert!(
+			home.taken[0].entry.signed_by().is_some(),
+			"the pen got the proof, not the pocket's word"
+		);
+	}
+
+	#[test]
+	fn a_refused_landing_clears_nothing_and_survives_a_reopen() {
+		let (_anna_dir, entry) = annas_entry();
+		let held = Held::new("anna", &entry.op);
+		let dir = TmpDir::new("client_conn_union", "refused");
+		let mut john = Journal::open(&*dir).unwrap().as_user("john");
+		john.accept("anna", &entry).unwrap();
+		let mut home = FakeHome {
+			refuses: [held].into_iter().collect(),
+			..Default::default()
+		};
+
+		pocket_round(&mut john, &mut home);
+		assert!(home.taken.is_empty());
+		assert_eq!(john.carried_count(), 1, "a refusal clears nothing");
+
+		// kill -9, then a restart: the journal is a real file
+		drop(john);
+		let john = Journal::open(&*dir).unwrap();
+		assert_eq!(john.carried_count(), 1, "and the wedge is still visible");
+	}
+
+	#[test]
+	fn what_the_owner_already_applied_clears_without_the_entry_crossing() {
+		// Anna came home through her own door; John's pocket still holds its
+		// copy. The pen answers `known`, and the entry clears on its id alone.
+		let (_anna_dir, entry) = annas_entry();
+		let dir = TmpDir::new("client_conn_union", "known");
+		let mut john = Journal::open(&*dir).unwrap().as_user("john");
+		john.accept("anna", &entry).unwrap();
+		let mut home = FakeHome {
+			seen: [Held::new("anna", &entry.op)].into_iter().collect(),
+			..Default::default()
+		};
+
+		pocket_round(&mut john, &mut home);
+		assert_eq!(john.carried_count(), 0, "cleared for free");
+		assert!(home.taken.is_empty(), "nothing but the id crossed");
+	}
+
+	#[test]
+	fn a_fenced_box_leaves_the_pocket_untouched() {
+		let (_anna_dir, entry) = annas_entry();
+		let dir = TmpDir::new("client_conn_union", "fenced");
+		let mut john = Journal::open(&*dir).unwrap().as_user("john");
+		john.accept("anna", &entry).unwrap();
+		let mut home = FakeHome {
+			fenced: Some("The pen for 'home/chunk' lives elsewhere; ask there.".into()),
+			..Default::default()
+		};
+
+		pocket_round(&mut john, &mut home);
+		assert_eq!(john.carried_count(), 1, "nothing moved, nothing was lost");
+	}
+
+	#[test]
+	fn a_carried_write_never_moves_the_pending_count() {
+		let (_anna_dir, entry) = annas_entry();
+		let dir = TmpDir::new("client_conn_union", "pending");
+		let mut john = Journal::open(&*dir).unwrap().as_user("john");
+		john.push("chunks/zulab_babad/value", "mine", None).unwrap();
+		john.accept("anna", &entry).unwrap();
+
+		let (tx, mut rx) = mpsc::unbounded_channel();
+		publish_pending(&john, &tx);
+		match rx.try_recv() {
+			Ok(Event::Pending { count, .. }) => {
+				assert_eq!(count, 1, "his own, and only his own")
+			},
+			other => panic!("expected a Pending event, got {other:?}"),
+		}
 	}
 }

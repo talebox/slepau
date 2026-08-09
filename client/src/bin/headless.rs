@@ -82,10 +82,17 @@ async fn run() {
 		brotli: env::var("TALEBOX_BROTLI").map(|v| v != "0").unwrap_or(true),
 		// The headless core carries one stream, and it's the journal's
 		primary: true,
+		pocket: None,
 	};
 	let data: PathBuf = env::var("TALEBOX_DATA")
 		.unwrap_or_else(|_| ".tmp/talebox".into())
 		.into();
+	// The pocket rides beside the journal: registers, envelopes and wanted
+	// bytes, carried between whatever nodes this device visits (D5–D7).
+	let cfg = Config {
+		pocket: Some(data.join("pocket")),
+		..cfg
+	};
 
 	let token_store = FileToken::new(data.join("token"));
 	// One key per data dir, beside the journal it signs for: a walkthrough
@@ -136,7 +143,7 @@ async fn run() {
 			}
 			ev = events.recv() => {
 				let Some(ev) = ev else { break };
-				report(ev, &mut cache, &mut pending);
+				report(ev, &token_store, &mut cache, &mut pending);
 			}
 		}
 	}
@@ -223,7 +230,7 @@ async fn dispatch(
 	true
 }
 
-fn report(ev: Event, cache: &mut Cache, pending: &mut Pending) {
+fn report(ev: Event, token_store: &FileToken, cache: &mut Cache, pending: &mut Pending) {
 	match ev {
 		Event::Status(s) => {
 			let (state, reason) = match s {
@@ -281,6 +288,12 @@ fn report(ev: Event, cache: &mut Cache, pending: &mut Pending) {
 				"resources": pending.resources,
 				"state": pending.state,
 			}));
+		},
+		// A fresh session arrived by pocket (D7). The core is already using
+		// it; this end just makes it survive a restart.
+		Event::Token(token) => {
+			token_store.set(&token).ok();
+			out(json!({"event": "token_renewed"}));
 		},
 	}
 }

@@ -15,29 +15,28 @@
 
 use std::{
 	collections::{BTreeMap, HashMap},
-	env, fs,
+	fs,
 	path::Path,
 	sync::RwLock,
 	time::SystemTime,
 };
 
+/// Where the watermarks live.
+///
+/// Beside the keys, because `keys/` is the one folder every slepau
+/// already resolves identically (see `K_PUBLIC`) and every slepau needs
+/// to read this. A missing file means "nothing revoked", so a box that
+/// never had one behaves exactly as it did before.
+///
+/// Owned by `common::gossip` since D5, because the gossip plane max-merges
+/// a carried watermark into the same file — one path, defined once.
+pub use common::gossip::REVOKED_PATH;
 use common::utils::get_secs;
 use lazy_static::lazy_static;
 use log::error;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::UserClaims;
-
-lazy_static! {
-	/// Where the watermarks live.
-	///
-	/// Beside the keys, because `keys/` is the one folder every slepau
-	/// already resolves identically (see `K_PUBLIC`) and every slepau needs
-	/// to read this. A missing file means "nothing revoked", so a box that
-	/// never had one behaves exactly as it did before.
-	pub static ref REVOKED_PATH: String =
-		env::var("REVOKED_PATH").unwrap_or_else(|_| "keys/revoked.json".into());
-}
 
 #[derive(Default)]
 struct Cache {

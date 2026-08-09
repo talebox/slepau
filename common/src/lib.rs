@@ -6,6 +6,7 @@ pub mod cache;
 pub mod conf;
 pub mod federation;
 pub mod fenced;
+pub mod gossip;
 pub mod http;
 pub mod init;
 pub mod node;

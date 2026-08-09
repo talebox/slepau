@@ -72,6 +72,7 @@ use axum::{
 };
 use client::{
 	journal::Journal,
+	pocket::Bundle,
 	union::{
 		duplicates, wanted, Cargo, Held, Landing, Landings, Offer, Unioned, Want, UNION_MAX,
 	},
@@ -95,6 +96,10 @@ fn offer_path() -> String { format!("{}offer", crate::web::routing::UNION) }
 /// `<UNION>cargo` — where the entries themselves land.
 fn cargo_path() -> String { format!("{}cargo", crate::web::routing::UNION) }
 
+/// `<UNION>gossip` — where a node's pocket exchanges freshness with a
+/// peer's (D5–D7): registers, mint-requests, envelopes, receipts.
+fn gossip_path() -> String { format!("{}gossip", crate::web::routing::UNION) }
+
 /// A refusal with its reason in the body, exactly as [`crate::blob`]'s is.
 /// Every one of these is read by a human staring at a queue that isn't
 /// emptying.
@@ -114,6 +119,7 @@ pub fn routes(plane: Option<Arc<Plane>>) -> Router {
 		return Router::new();
 	};
 	let cargo = plane.clone();
+	let gossip = plane.clone();
 	Router::new()
 		.route(
 			&offer_path(),
@@ -127,6 +133,13 @@ pub fn routes(plane: Option<Arc<Plane>>) -> Router {
 			post(move |headers: HeaderMap, Json(body): Json<Cargo>| {
 				let plane = cargo.clone();
 				async move { cargo_endpoint(&plane, body, &headers) }
+			}),
+		)
+		.route(
+			&gossip_path(),
+			post(move |headers: HeaderMap, Json(body): Json<Bundle>| {
+				let plane = gossip.clone();
+				async move { gossip_endpoint(&plane, body, &headers) }
 			}),
 		)
 }
@@ -271,7 +284,88 @@ fn cargo_endpoint(plane: &Plane, cargo: Cargo, headers: &HeaderMap) -> Response 
 	Json(Landings { landings }).into_response()
 }
 
-// ── the carrier's half ─────────────────────────────────────────────────
+/// `POST <UNION>gossip` — one pocket bundle in, one out, between two
+/// enrolled nodes.
+///
+/// Authenticated like every hop on this plane, and **not fenced**:
+/// registers move facts, never authority, and a fenced box needs fresh
+/// registers most of all. The heavy lifting — the accepts, the watermark,
+/// the minting, the spool — is [`common::gossip::exchange`], the same
+/// function chunk's socket arm calls, so the phone door and the node door
+/// cannot drift.
+fn gossip_endpoint(plane: &Plane, bundle: Bundle, headers: &HeaderMap) -> Response {
+	let name = match plane.caller(&Method::POST, &gossip_path(), headers) {
+		Ok((name, _)) => name,
+		Err(response) => return response,
+	};
+	let answer = common::gossip::exchange(&name, &bundle);
+	debug!(
+		"[union] Gossiped with {name}: {} request(s), {} envelope(s), {} head(s) back.",
+		answer.requests.len(),
+		answer.envelopes.len(),
+		answer.heads.len()
+	);
+	Json(answer).into_response()
+}
+
+/// **This node's pocket, taken to auth's pen** — one exchange per pass,
+/// from the beacon loop.
+///
+/// The node edge of the cabin walkthrough's return trip: a Pi that
+/// spooled the family's mint-requests through a WAN outage hands them
+/// over the moment the owner answers, and carries back the envelopes,
+/// the watermark and whatever registers are newer. Cheap when there is
+/// nothing to say — the caller decides the cadence — and silent when the
+/// owner is away: the spool waits, which is what a spool is for.
+pub async fn gossip_sweep(node: &crate::fed::Node, plane: &Plane) {
+	let Some(doc) = node.doc() else {
+		return;
+	};
+	let dataset = &common::conf::Conf::of("auth").pool_dataset;
+	let Some(owner) = doc.owner_of(dataset) else {
+		return;
+	};
+	if Some(owner) == node.me().as_deref() {
+		// The pen is here; every exchange comes to us.
+		return;
+	}
+	if node.down().contains(owner) {
+		return;
+	}
+	let addrs = doc.node(owner).map(|e| e.addrs.clone()).unwrap_or_default();
+	if addrs.is_empty() {
+		return;
+	}
+	let Some(pocket) = common::gossip::pocket() else {
+		return;
+	};
+	let handout = {
+		let Ok(mut pocket) = pocket.lock() else {
+			return;
+		};
+		let now = pool::now_secs();
+		pocket.sweep(now);
+		pocket.handout(now)
+	};
+	let bundle = client::pocket::Bundle {
+		requests: handout.requests,
+		envelopes: handout.envelopes,
+		received: handout.received,
+		..Default::default()
+	};
+	let answer: Bundle = match post_json(plane, &addrs, &gossip_path(), &bundle).await {
+		Ok(v) => v,
+		Err(why) => {
+			debug!("[union] Couldn't gossip with {owner}: {why}");
+			return;
+		},
+	};
+	// The answer goes through the same door an inbound bundle does: the
+	// registers through their accepts, the small stuff into the spool.
+	common::gossip::take(owner, &answer, pool::now_secs());
+}
+
+// ── the carrier's half ─────────────────────────────────────────
 
 /// One dataset's journal, offered to the node that holds its pen.
 ///

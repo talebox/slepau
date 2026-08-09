@@ -21,6 +21,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
@@ -41,9 +42,11 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-	journal::{Acked as JournalAcked, Entry, Journal, Outcome},
+	envelope::MintRequest,
+	journal::{now_secs, Acked as JournalAcked, Entry, Journal, Outcome},
+	pocket::{self, Bundle, Pocket, BLOB_CARRY_MAX},
 	proto::{self, remint_resource, MessageType, Sealed, SocketMessage, SEALED},
-	union::{Cargo, Landings, Offer, Want},
+	union::{Cargo, Held, Landings, Offer, Want},
 	upload::{self, Spool, Upload},
 };
 
@@ -54,11 +57,20 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The campsite exchange's three resources, on the journal's own socket
+/// The campsite exchange's resources, on the journal's own socket
 /// (chunk's). Pinned with the node half in `slepau/chunk/src/socket.rs`.
 const UNION_PICKUP: &str = "union/pickup";
 const UNION_OFFER: &str = "union/offer";
 const UNION_CARGO: &str = "union/cargo";
+const UNION_REGISTERS: &str = "union/registers";
+const UNION_BLOBS: &str = "union/blobs";
+
+/// How close to expiry a token asks for its successor (D7). Two days:
+/// wide enough that one Saturday in town renews the whole cabin's week,
+/// narrow enough that a phone at home never bothers.
+const REFRESH_AHEAD_SECS: u64 = 2 * 24 * 3600;
+/// The freshness window a refresh request rides under.
+const REFRESH_WINDOW_SECS: u64 = 7 * 24 * 3600;
 
 /// The configured home node. Members type this once, on first run.
 #[derive(Clone, Debug)]
@@ -78,6 +90,12 @@ pub struct Config {
 	/// the primary, and a service that doesn't recognize them would log an
 	/// error for a question nobody needed to ask twice.
 	pub primary: bool,
+	/// Where this device's [`Pocket`] lives — the registers, requests,
+	/// envelopes and payload bytes it carries between nodes (D5–D7).
+	/// `None` is a core that syncs its own writes and carries no freshness,
+	/// which is every secondary connection and every caller from before
+	/// there were pockets.
+	pub pocket: Option<std::path::PathBuf>,
 }
 
 impl Config {
@@ -160,6 +178,10 @@ pub enum Event {
 		count: usize,
 		resources: Vec<String>,
 	},
+	/// A fresh session arrived by pocket (D7) and the core is already using
+	/// it. The app persists it in its [`crate::secret::TokenStore`] — no
+	/// `set_token` needed, the reconnect is already happening.
+	Token(String),
 }
 
 pub enum Command {
@@ -335,6 +357,15 @@ async fn run(
 	// A kill between spooling a photo and journaling it leaves bytes with
 	// nothing pointing at them. Nobody will ever send those, so they go.
 	sweep(&journal, uploads.as_ref());
+	// The pocket, when the app gave this device one: opened once, survives
+	// reconnects — what it carries is the whole point of the next trip.
+	let mut pocket = cfg.pocket.as_ref().and_then(|dir| match Pocket::open(dir) {
+		Ok(pocket) => Some(pocket),
+		Err(err) => {
+			error!("Couldn't open the pocket at '{}': {err}", dir.display());
+			None
+		},
+	});
 	let mut backoff = BACKOFF_START;
 	loop {
 		ev_tx.send(Event::Status(Status::Connecting)).ok();
@@ -349,6 +380,7 @@ async fn run(
 					ws,
 					&cfg,
 					&mut journal,
+					&mut pocket,
 					uploads.as_ref(),
 					&mut token,
 					&mut cmd_rx,
@@ -563,6 +595,11 @@ enum Pending {
 	UnionPickup,
 	UnionOffer,
 	UnionCargo,
+	/// The freshness exchange (D5–D7), after the entries: registers,
+	/// requests and envelopes out, the node's bundle back.
+	UnionRegisters,
+	/// Carried payload bytes the node's want list asked for (D6).
+	UnionBlobs,
 }
 
 /// The reply shape of a journaled write
@@ -589,10 +626,12 @@ struct OutcomeReply {
 	staged: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn session<S>(
 	ws: WebSocketStream<S>,
 	cfg: &Config,
 	journal: &mut Journal,
+	pocket: &mut Option<Pocket>,
 	uploads: Option<&Uploads>,
 	token: &mut Option<String>,
 	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
@@ -680,6 +719,11 @@ where
 	// this client keeps no dataset registry of its own.
 	let mut union_started = false;
 	let mut union_dataset = String::new();
+	// …and the freshness exchange once after that (D5–D7), on the same
+	// socket. The host rides mint-requests, so auth can resolve the site
+	// the way a login's `Host` header does.
+	let mut registers_started = false;
+	let host = cfg.address().map(|(_, host, _)| host).unwrap_or_default();
 
 	loop {
 		if draining {
@@ -782,7 +826,11 @@ where
 							matches!(
 								inflight.get(&id),
 								Some((
-									Pending::UnionPickup | Pending::UnionOffer | Pending::UnionCargo,
+									Pending::UnionPickup
+										| Pending::UnionOffer
+										| Pending::UnionCargo
+										| Pending::UnionRegisters
+										| Pending::UnionBlobs,
 									_,
 								))
 							)
@@ -792,6 +840,10 @@ where
 							let (pending, _) = inflight.remove(&id).expect("classified a moment ago");
 							let failed = m._type == Some(MessageType::Error);
 							let value = m.value.unwrap_or_default();
+							// The entry exchange is over once the offer comes back empty
+							// or the cargo lands; either way, the freshness exchange runs
+							// next, once, on the same socket.
+							let mut entries_done = false;
 							match pending {
 								Pending::UnionPickup => {
 									picked_up(failed, &value, journal, &mut union_dataset);
@@ -831,10 +883,71 @@ where
 										) {
 											return Exit::Reconnect { now: false };
 										}
+									} else {
+										entries_done = true;
 									}
 								},
-								Pending::UnionCargo => delivered(failed, &value, journal),
-								_ => unreachable!("only the three union legs classify"),
+								Pending::UnionCargo => {
+									delivered(failed, &value, journal);
+									entries_done = true;
+								},
+								Pending::UnionRegisters => {
+									let news = registered(
+										failed,
+										&value,
+										journal,
+										pocket.as_mut(),
+										&union_dataset,
+									);
+									publish_pending(journal, ev_tx);
+									if let Some(fresh) = news.token {
+										// The core starts using it now; the app hears about it
+										// and persists it. The cookie rides the handshake, so a
+										// fresh one means a fresh connection — the carried
+										// payloads still in the pocket ride the next session.
+										*token = Some(fresh.clone());
+										ev_tx.send(Event::Token(fresh)).ok();
+										return Exit::Reconnect { now: true };
+									}
+									if let Some(blobs) = news.blobs {
+										let value =
+											serde_json::to_string(&blobs).expect("a bundle serializes");
+										if !send!(
+											SocketMessage {
+												resource: UNION_BLOBS.into(),
+												value: Some(value),
+												..Default::default()
+											},
+											Pending::UnionBlobs
+										) {
+											return Exit::Reconnect { now: false };
+										}
+									}
+								},
+								Pending::UnionBlobs => blobs_taken(failed, &value, pocket.as_mut()),
+								_ => unreachable!("only the union legs classify"),
+							}
+							// The freshness exchange, once per connect, after the entries
+							// have gone home. It rides only where a pocket exists and only
+							// as somebody — registers are family facts, not lobby reading.
+							if entries_done && !registers_started && !signed_out {
+								if let Some(pocket) = pocket.as_mut() {
+									registers_started = true;
+									let bundle =
+										registers_handout(pocket, journal, token.as_deref(), &host);
+									let value =
+										serde_json::to_string(&bundle).expect("a bundle serializes");
+									if !send!(
+										SocketMessage {
+											resource: UNION_REGISTERS.into(),
+											value: Some(value),
+											..Default::default()
+										},
+										Pending::UnionRegisters
+									) {
+										return Exit::Reconnect { now: false };
+									}
+								}
 							}
 						} else if let Some(exit) =
 							on_message(m, journal, &mut inflight, &mut signed_out, ev_tx)
@@ -1016,7 +1129,11 @@ fn timed_out(pending: Pending) {
 		},
 		Pending::Whoami => warn!("The node didn't say who we are."),
 		Pending::SealedSeq => warn!("The node didn't say how far it has sealed."),
-		Pending::UnionPickup | Pending::UnionOffer | Pending::UnionCargo => {
+		Pending::UnionPickup
+		| Pending::UnionOffer
+		| Pending::UnionCargo
+		| Pending::UnionRegisters
+		| Pending::UnionBlobs => {
 			warn!(
 				"[union] A leg of the campsite exchange never answered; the next \
 				 connect re-runs it, and whatever the owner applied meanwhile reads \
@@ -1053,7 +1170,11 @@ fn on_message(
 	match pending {
 		// The session answers union replies itself, where the socket is — one
 		// landing here would be a leg nobody sent.
-		Pending::UnionPickup | Pending::UnionOffer | Pending::UnionCargo => {},
+		Pending::UnionPickup
+		| Pending::UnionOffer
+		| Pending::UnionCargo
+		| Pending::UnionRegisters
+		| Pending::UnionBlobs => {},
 		Pending::Read(reply) => {
 			reply
 				.send(if failed {
@@ -1267,6 +1388,191 @@ fn delivered(failed: bool, value: &str, journal: &mut Journal) {
 		Ok(cleared) => info!("[union] Delivered; {cleared} write(s) left the journal."),
 		Err(err) => error!("[union] Couldn't land the answers: {err}"),
 	}
+}
+
+// ── the freshness exchange: registers, envelopes, payload bytes ───────
+
+/// **What this pocket says on this connection** — its whole handout, plus
+/// a mint-request when this device's own session is close to its cliff
+/// (D7). Asked once per connect, after the entries have gone home.
+fn registers_handout(
+	pocket: &mut Pocket,
+	journal: &Journal,
+	token: Option<&str>,
+	host: &str,
+) -> Bundle {
+	let now = now_secs();
+	pocket.sweep(now);
+	// The refresh request, minted *before* the cliff: it needs a working
+	// socket to ride out on, so a token allowed to expire first has missed
+	// its window. Signed by this device, addressed back to this device.
+	if let (Some(me), Some(key), Some(token)) = (journal.me(), journal.device_key(), token)
+	{
+		let expiring =
+			token_exp(token).is_some_and(|exp| exp.saturating_sub(now) < REFRESH_AHEAD_SECS);
+		if expiring && !host.is_empty() && !pocket.asking(key.public(), now) {
+			let request = MintRequest::new(me, host, key, now, REFRESH_WINDOW_SECS);
+			info!(
+				"This session is near its cliff; asking for a fresh one ({}). The \
+				 request rides any pocket that gets near auth's pen.",
+				request.id
+			);
+			pocket.ask(request).ok();
+		}
+	}
+	pocket.handout(now)
+}
+
+/// What [`registered`] found in the node's answer.
+#[derive(Default)]
+struct Registered {
+	/// A fresh session, unsealed from an envelope addressed to this device.
+	token: Option<String>,
+	/// The carried payload bytes the node's want list asked for — the blobs
+	/// leg's body, when there is one.
+	blobs: Option<Bundle>,
+}
+
+/// **The node's bundle, absorbed.** Registers and the small stuff into the
+/// pocket; the heads that name this journal's dataset also clear it — the
+/// owner's applied-set and seal, arriving on this authenticated socket the
+/// same way a plain ack does; envelopes addressed to this device open, and
+/// the receipt rides from here on.
+fn registered(
+	failed: bool,
+	value: &str,
+	journal: &mut Journal,
+	pocket: Option<&mut Pocket>,
+	dataset: &str,
+) -> Registered {
+	let mut news = Registered::default();
+	let Some(pocket) = pocket else {
+		return news;
+	};
+	if failed {
+		info!("[union] Registers: {}", unquote(value));
+		return news;
+	}
+	let bundle: Bundle = match serde_json::from_str(value) {
+		Ok(v) => v,
+		Err(err) => {
+			warn!("[union] Couldn't read the node's bundle: {err}");
+			return news;
+		},
+	};
+	let now = now_secs();
+	if let Err(err) = pocket.absorb(&bundle, now) {
+		error!("[union] Couldn't pocket the node's bundle: {err}");
+	}
+	// A head for *our* dataset is an ack: what its pen applied clears the
+	// queue, and its seal retires the tail — same trust as the socket's own
+	// acks, because this socket authenticated the node that handed it over.
+	for head in &bundle.heads {
+		if pocket::head_dataset(head) != Some(dataset) {
+			continue;
+		}
+		let applied: Vec<Held> = pocket::head_applied(head)
+			.into_iter()
+			.map(|(user, op)| Held::new(user, op))
+			.collect();
+		match journal.landed(&applied) {
+			Ok(0) => {},
+			Ok(gone) => {
+				info!("[union] A carried head cleared {gone} write(s). Nobody had to ask.")
+			},
+			Err(err) => error!("[union] Couldn't clear against a carried head: {err}"),
+		}
+		if let Some(seq) = pocket::head_seq(head) {
+			journal.sealed(seq).ok();
+		}
+	}
+	// Envelopes addressed to this device open here and nowhere else.
+	if let Some(key) = journal.device_key().cloned() {
+		for (id, kind, plain) in pocket.open_mine(&key, now) {
+			match (kind.as_str(), String::from_utf8(plain)) {
+				("token", Ok(fresh)) => {
+					info!("A fresh session arrived by pocket ({id}). Nobody did anything.");
+					news.token = Some(fresh);
+				},
+				(kind, _) => warn!("An envelope of a kind this build doesn't know: {kind}"),
+			}
+		}
+	}
+	// The payload leg, want-driven: only what this node said it lacks, of
+	// what this pocket carries, bounded.
+	let blobs = pocket.blobs_for(&bundle.wants, BLOB_CARRY_MAX);
+	if !blobs.is_empty() {
+		news.blobs = Some(Bundle {
+			blobs,
+			..Default::default()
+		});
+	}
+	news
+}
+
+/// **The blobs leg, answered.** `taken` names what the node now holds, and
+/// the pocket stops carrying it.
+fn blobs_taken(failed: bool, value: &str, pocket: Option<&mut Pocket>) {
+	let Some(pocket) = pocket else {
+		return;
+	};
+	if failed {
+		warn!("[union] The blobs leg was refused: {}", unquote(value));
+		return;
+	}
+	let bundle: Bundle = match serde_json::from_str(value) {
+		Ok(v) => v,
+		Err(err) => {
+			warn!("[union] Couldn't read the blobs answer: {err}");
+			return;
+		},
+	};
+	if let Err(err) = pocket.absorb(&bundle, now_secs()) {
+		error!("[union] Couldn't clear delivered blobs: {err}");
+	}
+}
+
+/// When a PASETO v4.public token expires, in seconds — read, not verified:
+/// the claims ride in the clear beside their signature, and the only thing
+/// this answers is "should I ask for a fresh one", which a forged answer
+/// could only make needlessly eager.
+fn token_exp(token: &str) -> Option<u64> {
+	let payload = token.strip_prefix("v4.public.")?.split('.').next()?;
+	let bytes = BASE64_URL_SAFE_NO_PAD.decode(payload).ok()?;
+	// The last 64 bytes are the signature; the rest is the claims JSON.
+	let claims = bytes.get(..bytes.len().checked_sub(64)?)?;
+	let claims: serde_json::Value = serde_json::from_slice(claims).ok()?;
+	rfc3339_secs(claims.get("exp")?.as_str()?)
+}
+
+/// RFC3339 → UNIX seconds, UTC. Tiny on purpose: this crate builds for
+/// Android and doesn't carry a date library for one comparison a day.
+/// Offsets other than `Z`/`+00:00` are read as UTC, which for a two-day
+/// refresh horizon errs by at most a timezone.
+fn rfc3339_secs(s: &str) -> Option<u64> {
+	let (date, time) = s.split_once('T')?;
+	let mut date = date.split('-');
+	let (y, m, d) = (
+		date.next()?.parse::<i64>().ok()?,
+		date.next()?.parse::<u64>().ok()?,
+		date.next()?.parse::<u64>().ok()?,
+	);
+	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+		return None;
+	}
+	let (h, min, sec) = (
+		time.get(0..2)?.parse::<u64>().ok()?,
+		time.get(3..5)?.parse::<u64>().ok()?,
+		time.get(6..8)?.parse::<u64>().ok()?,
+	);
+	// Days since the epoch, by the civil-from-days arithmetic everyone uses.
+	let y = if m <= 2 { y - 1 } else { y };
+	let era = if y >= 0 { y } else { y - 399 } / 400;
+	let yoe = (y - era * 400) as u64;
+	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	let days = era * 146_097 + doe as i64 - 719_468;
+	u64::try_from(days * 86_400 + (h * 3_600 + min * 60 + sec) as i64).ok()
 }
 
 /// The node's sealed sequence, however it arrived: retire whatever it
@@ -1664,6 +1970,7 @@ mod tests {
 			stream: "/chunk/stream".into(),
 			brotli: true,
 			primary: true,
+			pocket: None,
 		}
 	}
 
@@ -2270,5 +2577,204 @@ mod tests {
 			},
 			other => panic!("expected a Pending event, got {other:?}"),
 		}
+	}
+
+	// ── the freshness exchange (D5–D7), against canned answers ──────────
+
+	use crate::envelope::Envelope;
+
+	#[test]
+	fn a_carried_head_clears_the_journal_and_seals_the_tail() {
+		let dir = TmpDir::new("client_conn_union", "registers_head");
+		let mut john = Journal::open(dir.join("j")).unwrap().as_user("john");
+		let mut pocket = Pocket::open(dir.join("pocket")).unwrap();
+		let cleared = john.push("chunks/a/value", "1", None).unwrap();
+		let sealed = john.push("chunks/b/value", "2", None).unwrap();
+		john.ack(&sealed, Outcome::Created, Some(4)).unwrap();
+		assert_eq!((john.pending_count(), john.awaiting_count()), (1, 1));
+
+		let bundle = serde_json::json!({
+			"node": "home",
+			"heads": [{
+				"head": {"dataset": "home/chunk", "seq": 5,
+								 "applied": {"john": [cleared]}},
+				"node": "aa", "sig": "bb",
+			}],
+		});
+		let news = registered(
+			false,
+			&bundle.to_string(),
+			&mut john,
+			Some(&mut pocket),
+			"home/chunk",
+		);
+		assert!(news.token.is_none() && news.blobs.is_none());
+		// The applied-set cleared the queue; the sequence retired the tail.
+		assert_eq!((john.pending_count(), john.awaiting_count()), (0, 0));
+		// …and the head rides on in the pocket, for the next box.
+		assert_eq!(pocket.heads().len(), 1);
+	}
+
+	#[test]
+	fn a_token_envelope_opens_and_receipts_ride_on() {
+		let dir = TmpDir::new("client_conn_union", "registers_token");
+		let key = Arc::new(DeviceKey::mint());
+		let mut john = Journal::open(dir.join("j"))
+			.unwrap()
+			.as_user("john")
+			.signed_by(key.clone());
+		let mut pocket = Pocket::open(dir.join("pocket")).unwrap();
+		let until = now_secs() + 1000;
+		let sealed =
+			Envelope::seal("kajad", key.public(), "token", b"v4.public.fresh", until).unwrap();
+		let bundle = serde_json::json!({"node": "home", "envelopes": [sealed]});
+		let news = registered(
+			false,
+			&bundle.to_string(),
+			&mut john,
+			Some(&mut pocket),
+			"home/chunk",
+		);
+		assert_eq!(news.token.as_deref(), Some("v4.public.fresh"));
+		// The receipt is what clears every other carrier's copy.
+		assert_eq!(pocket.handout(now_secs()).received, vec![
+			"kajad".to_string()
+		]);
+	}
+
+	#[test]
+	fn the_blobs_leg_moves_only_what_was_wanted_and_stops_carrying_what_landed() {
+		let dir = TmpDir::new("client_conn_union", "registers_blobs");
+		let mut john = Journal::open(dir.join("j")).unwrap().as_user("john");
+		let mut pocket = Pocket::open(dir.join("pocket")).unwrap();
+		let addr = |fill: u8| hex::encode([fill; 32]);
+		let blob = |fill: u8| crate::pocket::Blob {
+			address: addr(fill),
+			b64: {
+				use base64::prelude::BASE64_STANDARD;
+				BASE64_STANDARD.encode(vec![fill; 64])
+			},
+		};
+		// Carrying two blobs, picked up somewhere better stocked.
+		pocket
+			.absorb(
+				&Bundle {
+					blobs: vec![blob(1), blob(2)],
+					..Default::default()
+				},
+				now_secs(),
+			)
+			.unwrap();
+		// The node wants one of them.
+		let bundle = serde_json::json!({"node": "pi", "wants": [addr(1)]});
+		let news = registered(
+			false,
+			&bundle.to_string(),
+			&mut john,
+			Some(&mut pocket),
+			"home/chunk",
+		);
+		let leg = news.blobs.expect("one wanted blob rides");
+		assert_eq!(leg.blobs.len(), 1);
+		assert_eq!(leg.blobs[0].address, addr(1));
+		// The node answers `taken`, and the pocket stops carrying it.
+		let answer = serde_json::json!({"taken": [addr(1)]});
+		blobs_taken(false, &answer.to_string(), Some(&mut pocket));
+		let carrying = pocket.handout(now_secs()).carrying;
+		assert_eq!(carrying, vec![addr(2)]);
+	}
+
+	#[test]
+	fn an_expiring_token_asks_once_and_a_fresh_one_never_asks() {
+		let dir = TmpDir::new("client_conn_union", "registers_ask");
+		let key = Arc::new(DeviceKey::mint());
+		let john = Journal::open(dir.join("j"))
+			.unwrap()
+			.as_user("john")
+			.signed_by(key.clone());
+		let mut pocket = Pocket::open(dir.join("pocket")).unwrap();
+		let token_until = |secs: u64| {
+			let claims = serde_json::json!({"exp": rfc3339_of(secs)}).to_string();
+			let mut bytes = claims.into_bytes();
+			bytes.extend_from_slice(&[0u8; 64]);
+			format!("v4.public.{}", BASE64_URL_SAFE_NO_PAD.encode(bytes))
+		};
+		// Plenty of life left: no request rides.
+		let fresh = token_until(now_secs() + 30 * 24 * 3600);
+		let out = registers_handout(&mut pocket, &john, Some(&fresh), "tale.box");
+		assert!(out.requests.is_empty());
+		// Near the cliff: exactly one request, signed by this device, and a
+		// second handout doesn't stack another.
+		let dying = token_until(now_secs() + 3600);
+		let out = registers_handout(&mut pocket, &john, Some(&dying), "tale.box");
+		assert_eq!(out.requests.len(), 1);
+		assert_eq!(out.requests[0].user, "john");
+		assert_eq!(out.requests[0].host, "tale.box");
+		assert!(out.requests[0].verified());
+		let again = registers_handout(&mut pocket, &john, Some(&dying), "tale.box");
+		assert_eq!(again.requests.len(), 1, "asked once, not per connect");
+	}
+
+	/// RFC3339 the way auth writes it, for the parser test.
+	fn rfc3339_of(secs: u64) -> String {
+		// Round-trip through our own parser's arithmetic, verified against a
+		// couple of known instants in `the_token_clock_reads_rfc3339`.
+		let days = secs / 86_400;
+		let (mut y, mut rest) = (1970u64, days);
+		loop {
+			let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+			let len = if leap { 366 } else { 365 };
+			if rest < len {
+				break;
+			}
+			rest -= len;
+			y += 1;
+		}
+		let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+		let months = [
+			31,
+			if leap { 29 } else { 28 },
+			31,
+			30,
+			31,
+			30,
+			31,
+			31,
+			30,
+			31,
+			30,
+			31,
+		];
+		let mut m = 0;
+		while rest >= months[m] {
+			rest -= months[m];
+			m += 1;
+		}
+		format!(
+			"{y:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+			m + 1,
+			rest + 1,
+			secs % 86_400 / 3_600,
+			secs % 3_600 / 60,
+			secs % 60
+		)
+	}
+
+	#[test]
+	fn the_token_clock_reads_rfc3339() {
+		assert_eq!(rfc3339_secs("1970-01-01T00:00:00Z"), Some(0));
+		assert_eq!(rfc3339_secs("2026-08-09T12:00:00Z"), Some(1_786_276_800));
+		assert_eq!(
+			rfc3339_secs("2026-08-09T12:00:00.123456Z"),
+			Some(1_786_276_800),
+			"fractional seconds are noise here"
+		);
+		assert_eq!(
+			rfc3339_secs("2026-08-09T12:00:00+00:00"),
+			Some(1_786_276_800)
+		);
+		assert_eq!(rfc3339_secs("not a date"), None);
+		// And our test-side formatter agrees with the parser.
+		assert_eq!(rfc3339_of(1_786_276_800), "2026-08-09T12:00:00Z");
 	}
 }

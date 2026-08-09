@@ -50,7 +50,7 @@ pub struct AuthBody {
 	old_pass: Option<String>,
 }
 
-fn rfc3339(secs: u64) -> String {
+pub(crate) fn rfc3339(secs: u64) -> String {
 	OffsetDateTime::from_unix_timestamp(secs.try_into().unwrap())
 		.unwrap()
 		.format(&Rfc3339)
@@ -58,13 +58,31 @@ fn rfc3339(secs: u64) -> String {
 }
 
 /// A freshly signed token and the two instants that describe it.
-struct Minted {
-	/// Ready-to-serve `Set-Cookie` value.
-	cookie: String,
+pub(crate) struct Minted {
+	/// The raw signed token — what a cookie dresses and what an envelope
+	/// seals (`crate::refresh`).
+	pub(crate) token: String,
 	/// Second it was issued. The session record and the revocation
 	/// watermark both compare against this.
-	at: u64,
-	exp: u64,
+	pub(crate) at: u64,
+	pub(crate) exp: u64,
+	/// What the site allowed, kept beside the token so the cookie's
+	/// `Max-Age` and the token's `exp` cannot come apart.
+	max_age: usize,
+}
+
+impl Minted {
+	/// Ready-to-serve `Set-Cookie` value.
+	fn cookie(&self, host: &str) -> String {
+		format!(
+			"auth={}; Domain={host}; Path=/; SameSite=Lax; Max-Age={}; HttpOnly; {}",
+			self.token,
+			self.max_age,
+			// Allowing unsecure cookies, depending on URL for this is problematic :\
+			// if *SECURE { " Secure;" } else
+			{ "" }
+		)
+	}
 }
 
 /// Signs a login token and dresses it as the `auth` cookie.
@@ -72,8 +90,7 @@ struct Minted {
 /// Every door that logs someone in goes through here — `/login` and invite
 /// redemption both — so a member who arrived by link ends up holding a
 /// token indistinguishable from one who typed a password.
-fn mint(
-	host: &str,
+pub(crate) fn mint(
 	user: &User,
 	site: Option<&Site>,
 	is_admin: bool,
@@ -168,14 +185,10 @@ fn mint(
 	let pub_token = public::sign(&KP.secret, &claims, None, None).unwrap();
 
 	Minted {
-		cookie: format!(
-			"auth={pub_token}; Domain={host}; Path=/; SameSite=Lax; Max-Age={max_age}; HttpOnly; {}",
-			// Allowing unsecure cookies, depending on URL for this is problematic :\
-			// if *SECURE { " Secure;" } else
-			{ "" }
-		),
+		token: pub_token,
 		at,
 		exp,
+		max_age,
 	}
 }
 
@@ -203,7 +216,7 @@ pub async fn login(
 
 	db.login(&user, &pass, site_id)
 		.map(|(user, site, is_admin, is_super, max_age)| {
-			let minted = mint(&host, &user, site.as_ref(), is_admin, is_super, max_age);
+			let minted = mint(&user, site.as_ref(), is_admin, is_super, max_age);
 			// So auth's admin can list — and revoke — what we just handed out.
 			db.record_session(
 				&user.user,
@@ -214,7 +227,7 @@ pub async fn login(
 			);
 
 			log_ip_user("auth_login", ip.0, &user.user);
-			[(header::SET_COOKIE, minted.cookie)]
+			[(header::SET_COOKIE, minted.cookie(&host))]
 		})
 		.inspect_err(|err| {
 			error!("Failed login for '{}': {:?}.", &user, &err);
@@ -271,7 +284,7 @@ pub async fn invite_redeem(
 	redeemed
 		.map(|(user, site, max_age)| {
 			let site_id = site.id;
-			let minted = mint(&host, &user, Some(&site), false, false, max_age);
+			let minted = mint(&user, Some(&site), false, false, max_age);
 			db.record_session(
 				&user.user,
 				Some(site_id),
@@ -282,7 +295,7 @@ pub async fn invite_redeem(
 
 			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
 			log_ip_user("auth_invite_redeem", ip.0, &user.user);
-			[(header::SET_COOKIE, minted.cookie)]
+			[(header::SET_COOKIE, minted.cookie(&host))]
 		})
 		.inspect_err(|err| {
 			error!("Failed invite redeem '{}': {err:?}.", body.id);
@@ -715,6 +728,7 @@ mod tests {
 	/// enrol as whoever the token in its hand already is.
 	#[tokio::test]
 	async fn a_device_enrols_as_whoever_holds_the_token() {
+		let _devices = crate::test_env::devices_guard();
 		let (db, site_id) = household();
 		crate::device::publish(Default::default());
 		let phone = client::secret::DeviceKey::mint();

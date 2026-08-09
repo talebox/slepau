@@ -20,6 +20,13 @@ rand.workspace = true
 # like the rest of this crate.
 ed25519-dalek.workspace = true
 hex.workspace = true
+# The pocket's addressed envelopes (`envelope`, D7): the same identity key
+# read as X25519, XChaCha20-Poly1305 over the payload, blake3 as the KDF.
+# All pure Rust; the Android constraint holds.
+curve25519-dalek.workspace = true
+chacha20poly1305.workspace = true
+blake3.workspace = true
+base64.workspace = true
 
 tokio = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }

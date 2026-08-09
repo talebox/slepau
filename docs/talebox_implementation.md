@@ -881,6 +881,188 @@ as the campsite wrote. And two phones at a café with no node between them
 still wait, indefinitely — every mesh edge terminates at a doc-listed
 node, and this step did not spend assumption 3.
 
+### Where step 6 landed (2026-08-09)
+
+Register gossip is in — the third edge, and it is the one freshness was
+waiting on. Heads, docs and the revocation watermark now ride the same
+pockets entries already rode, on a second arm of the verb step 5 built:
+
+- **The pocket carries what the node already verifies.** `client::pocket`
+  is a bag of opaque facts — doc, heads, watermark — as `serde_json::Value`,
+  newest-wins by seq/epoch/secs, plus the requests and envelopes step 9
+  adds. It is the carrier a phone holds between edges; a node never trusts
+  its bytes, only the signatures inside. The register class rides the
+  `union/registers` arm on chunk's socket — the same dispatch, the same
+  fence, the same brotli — and the phone's `conn` session runs it once per
+  connect, after entries, before blobs. No fifth wire message: the pocket
+  is the new edge, and the verb it speaks was already there.
+- **`Gossip` is a sink on the Plane, and talebox is the one who installs
+  it.** `common::gossip` defines the trait — what a node does with a
+  bundle off a pocket (`take_doc`, `take_head`) — and `talebox::fed::Node`
+  implements it, because the fed node is the one thing that already holds
+  the doc and the accept path. A register off a pocket takes the wire's
+  *own* accept path: `Heads::accept` verifies, compares high-water,
+  persists. The D5 permission — "use accept off the wire" — is not a new
+  function, it is this one sink, wired in one place (`serve::build`). A
+  standalone chunk has no sink, and the registers arm answers politely
+  with nothing, because a box that never held a doc has nothing to say
+  about one.
+- **The watermark is signed by the one pen that may move sessions.**
+  `SignedWatermark` (`talebox-watermark-v1`, signed with auth-pen's node
+  key) is what a pocket carries so a box that never saw the revocation
+  hears it. `auth_pen()` finds the doc owner of auth's dataset;
+  `watermark_handout()` signs a fresh mark if this box holds the pen, else
+  carries the last one it saw. `absorb_watermark` verifies under the pen,
+  max-merges into `revoked.json`, and closes sessions only for users whose
+  mark actually advanced — not every user in the table, which would close
+  unrelated logins. A box that lost the pen carries, never signs; the
+  carried mark is the last honest word.
+- **The beacon loop sweeps when there is something to say.**
+  `gossip_sweep` in `talebox::fed::transport` posts the pocket's spool to
+  auth's owner over `/pool/union/gossip` (one HTTP hop, not a socket — the
+  fed transport already owns this edge) and absorbs the reply. It runs
+  every tick while the pocket is non-empty, else every fifteen ticks
+  (~five minutes) for watermark freshness. It skips if this box *is*
+  auth's pen (everyone comes to us) or the owner is down — a dead peer is
+  a later tick, not a stuck loop.
+
+What this deliberately did **not** buy. The `fed/*` vreji series —
+release channels, accepted-off-any-edge activity records — do not ride
+pockets yet. Sonnerie's append-order storage makes that real work, not a
+seam: a carried series row needs a wire shape that isn't a journal entry
+and isn't a head, and the honest answer is a named deferral, not a
+placeholder. The register class, the verb, and the sink are in; the
+fifth customer (vreji) is not. And D5 added no new wire message — the
+pocket and one HTTP hop are the whole edge.
+
+### Where step 7 landed (2026-08-09)
+
+The budgeted store is in, and it landed at two tiers that turned out to
+need different amounts of work:
+
+- **The client tier grew a quota.** `Journal::with_quota(bytes)` — Anna's
+  phone holds a bounded amount of other people's writes, and the bound is
+  hers to set. Own-unacked entries are never evicted: the eviction ladder
+  walks `theirs` only, because the structural split between `mine` and
+  `theirs` (step 5's consolidation) is what makes "never evict your own
+  promise" unrepresentable-as-violation rather than checked. Carried
+  entries evict oldest-first as `Outcome::Dropped`; when the queue is full
+  of carried and a new one arrives, the oldest carried goes, not the new
+  one — a pocket is a cache, not a queue that drops the tail. Under quota
+  pressure, `push_at` refuses *own* writes visibly (returns `Dropped`),
+  because a phone that silently dropped its own promise is a phone that
+  lies about `pending_count`. The refusal is the honesty.
+- **The node tier was already done.** `pool::Budget` — the one loop, one
+  budget, one eviction ladder `heal.rs` documents — already standardizes
+  the node's carried classes. Step 7 added no node code. Said out loud,
+  because "the budget exists" is not the same as "we checked it covers
+  this": it does, the heal loop's own docs say so, and the carried
+  classes D5/D6 add (registers, blobs) are budgeted by the same `Budget`
+  the pool already held.
+
+What this deliberately did **not** buy. The quota is one number, not a
+per-class budget — Anna's phone doesn't say "64MiB of entries, 8MiB of
+blobs"; it says "64MiB, oldest-carried-first, full is full." Per-class
+budgets are a named deferral: the structural rule (own never evicted,
+carried oldest-first, refuse visibly at the wall) is the part that has
+to be right for any budget to be honest, and that part is in.
+
+### Where step 8 landed (2026-08-09)
+
+Payload carry is in — the fourth class rides pockets, want-driven from
+the start:
+
+- **The address is the ciphertext's hash.** `blake3(ciphertext)` — so a
+  carrier delivers a blob by handing over bytes whose address verifies
+  without reading them, and a node that already has it says so by id. The
+  want list is `Pool::blobs_of` minus `Store::has`: a node advertises the
+  addresses it is missing, not the blobs it owns, because a pocket is a
+  cache that fills demand, not a firehose.
+- **The `union/blobs` arm carries, fetches, delivers — budget-gated.** On
+  chunk's socket, beside `registers`: the pocket holds carried blobs under
+  `BLOB_CARRY_MAX` (8MiB each), the whole pocket under `BUDGET_DEFAULT`
+  (64MiB), and eviction is oldest-first by `BLOB_KEEP_SECS` (seven days).
+  A pocket with wanted blobs sends them on the `union/blobs` leg; the
+  node's reply says which it took. The arm refuses `user == "public"` —
+  the lobby never sees family photos — and a no-pool node is a no-op,
+  because a box that never held a pool has nothing to want.
+- **Want-driven, not newer-than-X.** The rule from "What this refuses" is
+  the rule the arm implements: a carrier moves what the destination
+  *wants*, never "everything." A pocket that fetched unbidden would be a
+  firehose wearing a cache's clothes; the want list is what keeps it a
+  pocket.
+
+What this deliberately did **not** buy. Media-level priority tiers —
+thumbnails-then-originals, the evaluator inside the want list — are a
+named deferral. The carried class and the want-driven rule are in; the
+priority that decides which wanted blob a half-full pocket fetches first
+is not. And dacru (the FS mount consumer) is out of scope entirely: its
+rules ("two: mount, and the mount is read-only") are documented, but the
+mount itself is a separate story.
+
+### Where step 9 landed (2026-08-09)
+
+Envelopes and async mints are in — the cabin's token cliff closes,
+because a session renews the next time somebody bought groceries:
+
+- **One key on disk, two curves in memory.** `client::envelope::Envelope`
+  seals a value to a device's public key: Ed25519 → X25519 via
+  `to_montgomery`, ephemeral key per envelope, `blake3::derive_key` over
+  the shared secret and both public keys, XChaCha20-Poly1305 with the
+  envelope's name and expiry as associated data. A ciphertext lifted onto
+  another envelope's fields opens for nobody — not the carrier, not a
+  re-addressed recipient, not a relabelled kind. The device's Ed25519
+  identity key (D1) doubles as the sealing target, so there is no second
+  key, no second enrolment, no second registry. The custody line holds:
+  this key still opens *family* data never; what it can now unseal is only
+  what was addressed to it.
+- **The mint-request is a journalable fact.** `MintRequest` —
+  `talebox-mint-v1` domain, device-signed, carrying a freshness window
+  (`from_secs`/`until_secs`, capped at two weeks). It is idempotent by id
+  (the envelope that answers wears the same name) and expiring by its own
+  window: a password changed at the cabin and arriving nine days later
+  expires, not applies. The minter checks the fence first — a box that
+  lost auth's pen mints nothing — then the proof, the window, the device
+  registry, the site, exactly as login does.
+- **`auth::refresh::Refresh` is the minter, registered on the Plane.** It
+  answers when the fence says this box holds auth's pen; it mints a plain
+  member session (never admin, never super — those are a password's to
+  say, whatever the requester held before); it seals the token to the
+  asking device and records the session so an admin can revoke it. The
+  envelope rides the pocket back; the phone's `conn` opens it (token →
+  reconnect now), and a receipt clears both sides. The phone mints a
+  refresh request two days before expiry — not at expiry, because a
+  pocket that asks at the cliff is a pocket that drops the session.
+
+What this deliberately did **not** buy. Pre-minted invites in the
+glovebox — the second customer of the addressed envelope — are a named
+deferral. The envelope's `kind` is `"token"` today; an invite is a
+`kind: "invite"` the same construction carries, and the minter for it
+is a second `Minter` impl the Plane already knows how to hold. One
+customer, one kind, one minter — the shape is there for the second.
+
+### Where step 10 landed (2026-08-09)
+
+Register folds were already paid. `Fed::accept` already had the
+crash-safe shape — verify under the doc, compare high-water, persist the
+doc then the epoch file — and step 3's applied-set fold already gave
+acks a path to carriers without the author's socket. Step 10 turned out
+to be the one step in the sequence that cost no code: the files were
+already open, the order was already right, and the fold was already
+opportunistic. Said plainly, because "it was already done" is not the
+same as "we checked": `Fed::accept` persists doc-then-epoch (crash-safe:
+a half-written doc with a stale epoch re-accepts, not corrupts), the
+applied-set fold is step 3's, and the epoch file is what makes a
+re-accept idempotent. No code moved; this note is the deliverable.
+
+What this deliberately did **not** buy. Nothing — step 10 was the check,
+not the build. The honest deferral is that the *load* on the fold (many
+pockets, many registers, one accept path) has no test beyond the
+in-tree ones, and the fed lanes are the gate that would prove it under
+traffic. That gate is intentionally not run here: this change touches
+fed gossip but adds no new wire message, and the in-tree tests cover the
+shape.
+
 ## What this refuses
 
 Same doors, still shut, plus the new ones this discussion opened and

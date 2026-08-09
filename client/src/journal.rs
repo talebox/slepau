@@ -313,6 +313,10 @@ pub struct Journal {
 	dir: PathBuf,
 	/// Signs what this device queues. `None` on a box that mints nothing.
 	device: Option<Arc<DeviceKey>>,
+	/// The one storage knob (D7 of the ladder — see [`Self::with_quota`]).
+	/// `None` is unlimited, which is every server and every test that
+	/// doesn't ask.
+	quota: Option<u64>,
 	/// This device's own queue. `None` on a box that only ever holds other
 	/// people's writes — a shared stage, an ex-owner's tail.
 	///
@@ -376,6 +380,7 @@ impl Journal {
 		let journal = Self {
 			dir,
 			device: None,
+			quota: None,
 			mine,
 			me: None,
 			theirs,
@@ -413,8 +418,30 @@ impl Journal {
 	/// directory.
 	pub fn name(&mut self, me: impl Into<String>) { self.me = Some(me.into()); }
 
+	/// **The eviction ladder's one knob**: how many bytes of queued writes
+	/// this journal may hold, across every author.
+	///
+	/// The ladder is structural, not weighted ("the day an eviction
+	/// heuristic can outbid an unacked write is the day promise 2 dies"):
+	///
+	/// - **own unacked writes are never evicted** — nothing here walks
+	///   `mine` to make room. Quota pressure refuses *new* writes instead,
+	///   visibly, with an error a grey check can explain;
+	/// - **carried entries evict first**, oldest first — best-effort by
+	///   contract, and they never counted toward anyone's durability;
+	/// - the awaiting-durable tail stays bounded by [`AWAITING_MAX`], as
+	///   it always was.
+	pub fn with_quota(mut self, bytes: u64) -> Self {
+		self.quota = Some(bytes);
+		self
+	}
+
 	/// The device this journal signs as, if any (hex public key).
 	pub fn device(&self) -> Option<&str> { self.device.as_deref().map(DeviceKey::public) }
+
+	/// The device key itself, for the one caller that has to open envelopes
+	/// addressed to it ([`crate::pocket::Pocket::open_mine`]).
+	pub fn device_key(&self) -> Option<&Arc<DeviceKey>> { self.device.as_ref() }
 
 	/// Who `mine` belongs to, if this device has been told.
 	pub fn me(&self) -> Option<&str> { self.me.as_deref() }
@@ -515,6 +542,30 @@ impl Journal {
 		base: Option<&str>,
 		queued_at: u64,
 	) -> io::Result<String> {
+		// The quota, before the disk: a coalescing edit replaces its pending
+		// entry, so what it *adds* is the difference — charging the full cost
+		// would refuse the one write a full queue can always afford, editing
+		// what is already in it.
+		if let Some(quota) = self.quota {
+			let replacing = self
+				.mine
+				.as_ref()
+				.map_or(0, |mine| mine.queued_cost(resource));
+			let adding = entry_cost_of(resource, value).saturating_sub(replacing);
+			let over = (self.held_bytes() + adding).saturating_sub(quota);
+			if over > 0 {
+				// Carried entries go first — best-effort by contract — and this
+				// device's own queue is refused, never trimmed.
+				self.evict_carried(over)?;
+			}
+			if self.held_bytes() + adding > quota {
+				return Err(io::Error::new(
+					io::ErrorKind::Other,
+					"Your queue is full. Nothing was written \u{2014} reconnect so it \
+					 can drain, or raise the budget.",
+				));
+			}
+		}
 		// Cloned out first so the log below can be borrowed mutably; an `Arc`
 		// clone, not a key copy.
 		let device = self.device.clone();
@@ -619,6 +670,53 @@ impl Journal {
 		self.theirs.values().map(Log::pending_count).sum()
 	}
 
+	/// Queued bytes across every author here — what the quota compares
+	/// against. The awaiting-durable tail isn't in it: those writes landed,
+	/// and [`AWAITING_MAX`] already bounds them.
+	pub fn held_bytes(&self) -> u64 {
+		self
+			.mine
+			.iter()
+			.chain(self.theirs.values())
+			.map(Log::pending_bytes)
+			.sum()
+	}
+
+	/// Drops carried entries, oldest first, until `need` bytes are freed or
+	/// there is nothing carried left to drop. Only `theirs` — by the shape
+	/// of the loop, this device's own queue cannot be evicted.
+	fn evict_carried(&mut self, need: u64) -> io::Result<()> {
+		let mut oldest: Vec<(u64, String, String, u64)> = self
+			.theirs
+			.iter()
+			.flat_map(|(user, log)| {
+				log.iter().map(move |entry| {
+					(
+						entry.queued_at,
+						user.clone(),
+						entry.op.clone(),
+						entry_cost(entry),
+					)
+				})
+			})
+			.collect();
+		oldest.sort();
+		let mut freed = 0;
+		for (_, user, op, cost) in oldest {
+			if freed >= need {
+				break;
+			}
+			warn!(
+				"Dropping {user}'s carried write {op} for room. Best-effort by \
+				 contract: it never counted toward their durability, and it still \
+				 exists wherever it was picked up from."
+			);
+			self.log(&user)?.ack(&op, Outcome::Dropped, None)?;
+			freed += cost;
+		}
+		Ok(())
+	}
+
 	/// Whether a write is held for `user` on `resource` — what a read at a
 	/// stage consults to badge an entry as provisional.
 	pub fn carries(&self, user: &str, resource: &str) -> bool {
@@ -655,7 +753,21 @@ impl Journal {
 	/// produce one note instead of two — and the same goes for the author's
 	/// signature, which is held verbatim or not at all: a stage signs
 	/// nothing, because a stage wrote nothing.
+	///
+	/// A quota'd journal that is full **refuses** a carried entry rather
+	/// than evicting anything for it: carrying is best-effort, and churning
+	/// one camper's write out for another's is motion, not room. The entry
+	/// stays wherever it was offered from — refusal at this rung never
+	/// loses anything, by the same contract as a pen's.
 	pub fn accept(&mut self, user: &str, entry: &Entry) -> io::Result<()> {
+		if let Some(quota) = self.quota {
+			if self.held_bytes() + entry_cost(entry) > quota {
+				return Err(io::Error::new(
+					io::ErrorKind::Other,
+					"The pocket is full; carrying no more. Nothing was taken.",
+				));
+			}
+		}
 		self.log(user)?.push_op(entry)?;
 		Ok(())
 	}
@@ -927,6 +1039,16 @@ impl Journal {
 		}
 		Ok(gone)
 	}
+}
+
+/// What one queued entry costs the quota: its two variable-length fields,
+/// plus a flat allowance for the rest of the record. Approximate on
+/// purpose — this is a budget, not accounting — and always a little over,
+/// never under.
+fn entry_cost(entry: &Entry) -> u64 { entry_cost_of(&entry.resource, &entry.value) }
+
+fn entry_cost_of(resource: &str, value: &str) -> u64 {
+	(resource.len() + value.len() + 256) as u64
 }
 
 /// **Whether one entry may be handed to one asker.** The rule
@@ -1280,6 +1402,20 @@ impl Log {
 
 	pub fn pending_count(&self) -> usize { self.entries.len() }
 
+	/// Queued bytes, by [`entry_cost`]'s arithmetic.
+	pub fn pending_bytes(&self) -> u64 { self.entries.iter().map(entry_cost).sum() }
+
+	/// What a coalescing push to `resource` would replace: the cost of its
+	/// pending, not-yet-sent entry, or nothing.
+	pub fn queued_cost(&self, resource: &str) -> u64 {
+		self
+			.entries
+			.iter()
+			.find(|e| e.resource == resource && !self.sent.contains(&e.op))
+			.map(entry_cost)
+			.unwrap_or(0)
+	}
+
 	pub fn is_pending(&self, resource: &str) -> bool {
 		self.entries.iter().any(|e| e.resource == resource)
 	}
@@ -1375,7 +1511,7 @@ impl Log {
 	}
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map(|d| d.as_secs())

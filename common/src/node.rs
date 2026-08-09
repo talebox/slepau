@@ -276,6 +276,14 @@ pub struct Plane {
 	/// door cannot name `chunk`'s DB any more than `chunk` can name the
 	/// door's router.
 	intakes: RwLock<BTreeMap<&'static str, Arc<dyn Intake>>>,
+	/// Where a register off a pocket goes — the same accepts the wire
+	/// runs, installed by the binary that owns them (`talebox::fed::Node`).
+	/// Empty on a box with no wire, where a carried doc or head has no
+	/// accept to take and is politely ignored.
+	gossip: RwLock<Option<Arc<dyn crate::gossip::Gossip>>>,
+	/// What answers a mint-request — registered by auth, asked by
+	/// [`crate::gossip::exchange`]. Empty everywhere auth isn't carried.
+	minter: RwLock<Option<Arc<dyn crate::gossip::Minter>>>,
 	/// Peers whose beacon is current, last time the transport looked.
 	///
 	/// `None` until something publishes one, and the distinction matters: a
@@ -423,6 +431,8 @@ impl Plane {
 			resources: Default::default(),
 			stages: Default::default(),
 			intakes: Default::default(),
+			gossip: Default::default(),
+			minter: Default::default(),
 			live: Default::default(),
 		}
 	}
@@ -539,6 +549,27 @@ impl Plane {
 	/// this type existed.
 	pub fn resource(&self, service: &str) -> Option<ResourceSender> {
 		self.resources.read().unwrap().get(service).cloned()
+	}
+
+	/// **Where a register off a pocket goes.** Registered by the node binary
+	/// once its wire exists, read by [`crate::gossip::exchange`] — so a doc
+	/// or head off a pocket takes exactly the path one off the wire takes.
+	pub fn register_gossip(&self, gossip: Arc<dyn crate::gossip::Gossip>) {
+		*self.gossip.write().unwrap() = Some(gossip);
+	}
+
+	pub fn gossip(&self) -> Option<Arc<dyn crate::gossip::Gossip>> {
+		self.gossip.read().unwrap().clone()
+	}
+
+	/// **What answers a mint-request.** Registered by auth's `serve`, asked
+	/// by the gossip exchange wherever a request comes off a pocket.
+	pub fn register_minter(&self, minter: Arc<dyn crate::gossip::Minter>) {
+		*self.minter.write().unwrap() = Some(minter);
+	}
+
+	pub fn minter(&self) -> Option<Arc<dyn crate::gossip::Minter>> {
+		self.minter.read().unwrap().clone()
 	}
 
 	/// **Where a relayed entry lands.** Registered by the service that owns

@@ -1294,3 +1294,70 @@ fn typing_on_a_note_a_camper_also_edited_never_touches_their_entry() {
 		"two entries on one resource, and neither ate the other"
 	);
 }
+
+// ── the quota: one knob, a ladder of types ─────────────────────────
+
+fn carried(op: &str, queued_at: u64) -> Entry {
+	Entry {
+		op: op.into(),
+		resource: format!("chunks/{op}/value"),
+		value: "# Somebody's note\n".into(),
+		queued_at,
+		..Default::default()
+	}
+}
+
+#[test]
+fn quota_pressure_refuses_own_writes_visibly_and_never_trims_them() {
+	let dir = tmp_dir("quota_own");
+	// Room for roughly two entries and no more.
+	let mut j = Journal::open(dir.join("j")).unwrap().with_quota(700);
+	j.push("chunks/a/value", "1", None).unwrap();
+	j.push("chunks/b/value", "2", None).unwrap();
+	let refused = j.push("chunks/c/value", "3", None);
+	assert!(refused.is_err(), "backpressure, not a silent queue");
+	assert!(refused.unwrap_err().to_string().contains("full"));
+	// Nothing already queued moved: promise 2's floor.
+	assert_eq!(j.pending_count(), 2);
+	// The write a full queue can always afford: editing what is in it.
+	j.push("chunks/a/value", "1, longer now", None).unwrap();
+	assert_eq!(j.pending_count(), 2);
+}
+
+#[test]
+fn carried_entries_evict_first_and_own_never_do() {
+	let dir = tmp_dir("quota_ladder");
+	let mut j = Journal::open(dir.join("j"))
+		.unwrap()
+		.as_user("john")
+		.with_quota(700);
+	j.accept("anna", &carried("babab", 100)).unwrap();
+	j.accept("anna", &carried("dabab", 200)).unwrap();
+	assert_eq!(j.carried_count(), 2);
+	// John's own write arrives at a full journal: Anna's oldest carried
+	// entry makes room. Best-effort by contract — it still exists wherever
+	// it was picked up from.
+	j.push("chunks/own/value", "mine", None).unwrap();
+	assert_eq!(j.pending_count(), 1);
+	assert_eq!(j.carried_count(), 1);
+	assert!(
+		!j.carries("anna", "chunks/babab/value"),
+		"oldest went first"
+	);
+	assert!(j.carries("anna", "chunks/dabab/value"));
+	// A further carried entry is refused, not churned in: evicting one
+	// camper's write for another's is motion, not room.
+	assert!(j.accept("anna", &carried("fabab", 300)).is_err());
+	assert_eq!((j.pending_count(), j.carried_count()), (1, 1));
+}
+
+#[test]
+fn a_journal_without_the_knob_is_the_journal_it_always_was() {
+	let dir = tmp_dir("quota_none");
+	let mut j = Journal::open(dir.join("j")).unwrap();
+	for i in 0..50 {
+		j.push(&format!("chunks/{i}/value"), "x", None).unwrap();
+	}
+	assert_eq!(j.pending_count(), 50);
+	assert!(j.held_bytes() > 0);
+}

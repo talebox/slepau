@@ -184,9 +184,14 @@ pub async fn run() {
 		// wire, and `fed::Node` answers `common::stage::Reach` off its
 		// down-sweep. Handed over here, before the first fence is built, so no
 		// carried service ends up holding a stage that thinks everyone is up.
-		Plane::install(
+		let plane = Plane::install(
 			Plane::new(node.wire.clone(), Some(node.fed.clone())).reaching(node.clone()),
 		);
+		// …and registers off pockets take the wire's own accepts (D5): a doc
+		// or head a phone carried in goes through `take_doc`/`take_head`,
+		// fencing, demoting and clearing journals exactly as one off a peer
+		// connection does.
+		plane.register_gossip(node.clone());
 	}
 
 	// The blob plane, on the same doc. **Before the services**, for the same

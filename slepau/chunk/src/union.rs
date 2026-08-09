@@ -4,12 +4,15 @@
 //!
 //! `client::union` is the verb; `talebox::union` is its node-to-node hop over
 //! authenticated HTTP. This module is the same verb on chunk's existing
-//! socket dispatch — three resources, answered for this box's own dataset:
+//! socket dispatch — the entry exchange, answered for this box's own
+//! dataset, and the freshness exchange beside it (D5–D7):
 //!
 //! ```text
-//! union/pickup   Offer -> Cargo     "hand my pocket what it may carry"
-//! union/offer    Offer -> Want      "here is what I hold; what do you lack?"
-//! union/cargo    Cargo -> Landings  "here they are"
+//! union/pickup     Offer  -> Cargo     "hand my pocket what it may carry"
+//! union/offer      Offer  -> Want      "here is what I hold; what do you lack?"
+//! union/cargo      Cargo  -> Landings  "here they are"
+//! union/registers  Bundle -> Bundle    registers, requests, envelopes, wants
+//! union/blobs      Bundle -> Bundle    carried payload bytes, delivered
 //! ```
 //!
 //! The `dataset` a client names in its [`Offer`] is ignored: the socket it
@@ -103,6 +106,8 @@ pub(crate) fn dispatch(
 		Some("pickup") => pickup(m, db, user, staging, fence),
 		Some("offer") => offer(m, db),
 		Some("cargo") => cargo(m, ctx, db, user, fence),
+		Some("registers") => registers(m, user),
+		Some("blobs") => blobs(m, user),
 		_ => Err(format!("Resource '{}' not recognized", m.resource)),
 	}
 }
@@ -259,6 +264,57 @@ fn cargo(
 		}
 	);
 	Ok(Some((&json!(Landings { landings })).into()))
+}
+
+/// `union/registers` — the pocket's freshness exchange (D5–D7), on the
+/// socket the phone already holds.
+///
+/// **No fence question, on purpose.** Registers move facts, never
+/// authority: every carried doc and head goes through the same signed,
+/// high-watered `accept` the wire uses (`common::gossip`), a carried
+/// watermark is verified against auth's pen, and requests and envelopes
+/// prove or seal themselves. A *fenced* box wants this exchange most of
+/// all — fresh registers are how it learns the doc that un-fences it —
+/// and refusing it would keep a stale box stale.
+///
+/// And nothing here consults read rights, because nothing here is
+/// per-resource plaintext: heads and the doc are family-public facts,
+/// envelopes are ciphertext, and payload bytes are sealed and
+/// content-addressed. The offering rule that guards *entries*
+/// (`Journal::held_for`) guards a class this exchange never carries.
+///
+/// **But never for the lobby.** A guest-door browser holds no pocket, and
+/// registers name the family's members, datasets and addresses — facts a
+/// member may carry and a stranger may not read.
+fn registers(m: &SocketMessage, user: &str) -> Result<Option<SocketMessage>, String> {
+	if user == "public" {
+		return Err("A pocket needs an account".into());
+	}
+	let bundle: client::pocket::Bundle = body(m)?;
+	let answer = common::gossip::exchange(&format!("{user}'s pocket"), &bundle);
+	Ok(Some((&json!(answer)).into()))
+}
+
+/// `union/blobs` — carried payload bytes, delivered (D6). Content
+/// addresses are the whole verification: bytes that hash elsewhere are
+/// dropped, and `taken` names what this box now holds so the pocket can
+/// stop carrying it.
+fn blobs(m: &SocketMessage, user: &str) -> Result<Option<SocketMessage>, String> {
+	if user == "public" {
+		return Err("A pocket needs an account".into());
+	}
+	let bundle: client::pocket::Bundle = body(m)?;
+	let taken = common::gossip::take_blobs(&bundle.blobs);
+	if !taken.is_empty() {
+		info!("[union] {user}'s pocket delivered {} blob(s).", taken.len());
+	}
+	Ok(Some(
+		(&json!(client::pocket::Bundle {
+			taken,
+			..Default::default()
+		}))
+			.into(),
+	))
 }
 
 /// **May this carrier speak for this entry's claimed author?** — the check

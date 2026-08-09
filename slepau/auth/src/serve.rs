@@ -82,6 +82,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// strangers until each of them logged in again.
 	crate::device::publish(db.read().unwrap().devices());
 
+	// Mint-requests off pockets land here — where this box holds auth's pen,
+	// they come back as sessions sealed to the asking device (D7).
+	crate::refresh::register(db.clone());
+
 	// let security_limit = |n, secs| {
 	// 	ServiceBuilder::new()
 	// 		.layer(HandleErrorLayer::new(|_| async { StatusCode::TOO_MANY_REQUESTS }))

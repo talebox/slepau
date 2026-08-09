@@ -14,6 +14,11 @@
 //!   conflict copies, never a silent loss (failure walkthrough 4).
 //! - [`union`] — the one verb that moves entries *between* journals, so a
 //!   write no longer needs the socket its author happened to be holding.
+//! - [`pocket`] — the freshness that rides back: registers, mint-requests,
+//!   envelopes and wanted payload bytes, carried between nodes by whoever
+//!   drove to town.
+//! - [`envelope`] — values sealed to a device key, so bearer secrets can
+//!   ride a pocket that cannot spend them.
 //! - [`conn`] — the one connection to the configured home node.
 //! - [`upload`] — media uploads: bytes in a spool, a reference in the
 //!   journal, drained over HTTP.
@@ -21,7 +26,9 @@
 
 pub mod cache;
 pub mod demote;
+pub mod envelope;
 pub mod journal;
+pub mod pocket;
 pub mod secret;
 #[cfg(test)]
 mod test_env;

@@ -220,6 +220,10 @@ impl Shell {
 
 	pub fn config(&self) -> Option<Config> {
 		self.node().map(|node| Config {
+			// The pocket rides beside the journal, per node: registers and
+			// envelopes from one family never hand themselves to another's
+			// door (D5–D7).
+			pocket: Some(node_dir(&self.data, Some(&node)).join("pocket")),
 			node,
 			stream: std::env::var("TALEBOX_STREAM").unwrap_or_else(|_| STREAM.into()),
 			// chunk speaks brotli-compressed binary replies
@@ -239,6 +243,8 @@ impl Shell {
 			stream: MEDIA_STREAM.into(),
 			brotli: false,
 			primary: false,
+			// A read-only connection carries no freshness; the primary does.
+			pocket: None,
 		})
 	}
 
@@ -522,6 +528,12 @@ async fn pump(
 			Event::Pending { count, resources } => {
 				shell.set_queue(count, resources);
 				emit(&app, EV_PENDING, shell.pending());
+			},
+			// A fresh session arrived by pocket (D7). The core is already
+			// using it; this end makes it survive a restart.
+			Event::Token(token) => {
+				info!("A fresh session arrived by pocket; keeping it.");
+				shell.token().set(&token).ok();
 			},
 		}
 	}

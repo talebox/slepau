@@ -132,10 +132,12 @@ claim = "/pool/claim"
 # ── entry union (`slepau/talebox/src/union.rs`) ──
 #
 # `<union>offer` and `<union>cargo` — a carrier says which (user, op) pairs
-# it holds for a dataset, and ships the ones the pen lacks. The same
-# node-key authentication the three paths above use, on the same door, for
-# the same reason: the wire is a 4 KiB control plane and a journal's worth
-# of entries is not a control message.
+# it holds for a dataset, and ships the ones the pen lacks. `<union>gossip`
+# is the freshness exchange beside them (D5–D7): registers, mint-requests,
+# envelopes and receipts, one bundle each way. The same node-key
+# authentication the three paths above use, on the same door, for the same
+# reason: the wire is a 4 KiB control plane and a journal's worth of
+# entries is not a control message.
 #
 # The node's route and not a slepau's, even though the entries land in a
 # slepau's DB. *Which* box holds a dataset's pen is a runtime question the

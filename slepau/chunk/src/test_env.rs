@@ -5,6 +5,7 @@ use std::sync::Once;
 
 static ONCE: Once = Once::new();
 static DEVICES: Once = Once::new();
+static POCKET: Once = Once::new();
 
 /// Points `DB_PATH_LOG` at a throwaway sonnerie DB, so test logging neither
 /// touches the dev database nor panics on a missing folder.
@@ -43,5 +44,16 @@ pub fn devices() {
 		);
 		std::fs::remove_file(path).ok();
 		std::env::set_var("DEVICES_PATH", path);
+	});
+}
+
+/// Points `POCKET_DIR` at a throwaway spool, so gossip tests never write a
+/// `pocket/` into the repo. Wiped once per run, same reasoning as the two
+/// above — `common::gossip::pocket()` opens it once into a `OnceLock`.
+pub fn pocket() {
+	POCKET.call_once(|| {
+		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_chunk_pocket");
+		std::fs::remove_dir_all(dir).ok();
+		std::env::set_var("POCKET_DIR", dir);
 	});
 }

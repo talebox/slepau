@@ -86,6 +86,9 @@ zstd = "0.13"
 chacha20poly1305 = "0.11"
 fastcdc = "4"
 ed25519-dalek = "3"
+# Ed25519 identity keys double as X25519 sealing targets (`client::envelope`,
+# D7): same curve, one key on disk, and the conversion lives in one module.
+curve25519-dalek = "5"
 # Escrow object #0 (pool object under a recovery passphrase, workstream C).
 argon2 = "0.5"
 hex = { version = "0.4", features = ["serde"] }

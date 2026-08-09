@@ -510,6 +510,27 @@ impl stage::Reach for Node {
 	fn reachable(&self, node: &str) -> bool { !self.down().contains(node) }
 }
 
+// ── registers off pockets, as the gossip plane asks them ───────────
+
+impl common::gossip::Gossip for Node {
+	/// **A doc off a pocket is a doc off the wire.** Same accept, same
+	/// fencing, same session-closing, same demotion — which is what lets a
+	/// fence complete across any *path* of connections instead of assuming a
+	/// direct signer→target edge (D5).
+	fn take_doc(&self, from: &str, signed: &SignedDoc) -> bool {
+		Node::take_doc(self, from, signed)
+	}
+
+	/// **A head off a pocket is a head off the wire.** [`Heads::accept`]
+	/// refuses anything at or below the high-water, so a stale carrier can
+	/// delay this news and never rewind it — and `union::heard` clears the
+	/// stage journals it always cleared.
+	fn take_head(&self, from: &str, signed: &SignedHead) -> bool {
+		Node::take_head(self, from, signed);
+		true
+	}
+}
+
 // ── which pens moved ───────────────────────────────────────────────
 
 /// **The ownership diff between two docs, as `me` experiences it.**

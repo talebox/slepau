@@ -2461,4 +2461,80 @@ mod tests {
 		assert!(body_as::<Cargo>(&r).entries.is_empty());
 		std::fs::remove_dir_all(&dir).ok();
 	}
+
+	// ── the freshness exchange, on the same socket ───────────────────
+
+	use client::pocket::Bundle;
+
+	#[test]
+	fn a_pocket_bundle_spools_and_a_receipt_clears_it() {
+		crate::test_env::pocket();
+		let (db, ctx, _rx) = test_setup();
+		let key = DeviceKey::mint();
+		let now = common::utils::get_secs();
+		let request =
+			client::envelope::MintRequest::new("anna", "tale.box", &key, now, 3_600);
+		let id = request.id.clone();
+
+		// John's pocket hands the box Anna's mint-request. No plane, no pool,
+		// no minter in a unit test — the box spools it for whoever comes next.
+		let r = dispatch(
+			union_msg("union/registers", &Bundle {
+				requests: vec![request],
+				..Default::default()
+			}),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let answer: Bundle = body_as(&r);
+		assert_eq!(answer.requests.len(), 1, "spooled, and offered onward");
+
+		// A receipt arrives in somebody else's pocket: the spool drops its
+		// copy, and the receipt itself rides on.
+		let r = dispatch(
+			union_msg("union/registers", &Bundle {
+				received: vec![id.clone()],
+				..Default::default()
+			}),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let answer: Bundle = body_as(&r);
+		assert!(answer.requests.is_empty(), "answered requests stop riding");
+		assert!(answer.received.contains(&id), "the receipt rides on");
+	}
+
+	#[test]
+	fn the_blobs_arm_takes_nothing_a_box_with_no_pool_could_hold() {
+		crate::test_env::pocket();
+		let (db, ctx, _rx) = test_setup();
+		let r = dispatch(
+			union_msg("union/blobs", &Bundle {
+				blobs: vec![client::pocket::Blob {
+					address: "aa".repeat(32),
+					b64: "bm9wZQ==".into(),
+				}],
+				..Default::default()
+			}),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let answer: Bundle = body_as(&r);
+		assert!(
+			answer.taken.is_empty(),
+			"no pool, nothing taken, nothing lied about"
+		);
+	}
 }

@@ -156,6 +156,18 @@ impl DeviceKey {
 	pub fn sign(&self, payload: &[u8]) -> String {
 		hex::encode(self.key.sign(payload).to_bytes())
 	}
+
+	/// X25519 agreement against another party's point — the receiving half
+	/// of [`crate::envelope::Envelope::unseal`], kept here so the raw key
+	/// never leaves this module. Identity keys double as sealing targets
+	/// (same curve, one key on disk); what this device can now open is only
+	/// what was addressed to it, so custody does not move for this either.
+	pub(crate) fn agree(
+		&self,
+		theirs: &curve25519_dalek::MontgomeryPoint,
+	) -> curve25519_dalek::MontgomeryPoint {
+		theirs.mul_clamped(self.key.to_scalar_bytes())
+	}
 }
 
 impl From<SigningKey> for DeviceKey {

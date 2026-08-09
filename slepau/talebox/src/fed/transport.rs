@@ -74,6 +74,12 @@ pub(super) const CONNECT_SECS: u64 = 15;
 /// federation membership needs a reboot.
 pub(super) const SCAN_SECS: u64 = BEACON_SECS;
 
+/// Beacon ticks between *idle* gossip sweeps — an empty spool still asks
+/// auth's pen for freshness (the revocation watermark, mostly) every five
+/// minutes or so, which is what bounds how long a revoked token outlives
+/// its revocation on a box no pocket visits.
+pub(super) const GOSSIP_IDLE_TICKS: u64 = 15;
+
 /// The live connections, one per peer name.
 ///
 /// A `BTreeSet` and not a map of handles on purpose: this answers exactly
@@ -660,6 +666,7 @@ pub fn spawn(
 async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 	let mut shutdown = node.shutdown.clone();
 	let mut tick = time::interval(Duration::from_secs(BEACON_SECS));
+	let mut ticks: u64 = 0;
 	tick.tick().await;
 	loop {
 		tokio::select! {
@@ -691,7 +698,19 @@ async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 		// and nothing federated to deliver to.
 		if let Some(blob) = &blob {
 			crate::union::deliver_held(&node, blob).await;
+			// …and the node's pocket goes to auth's pen: spooled mint-requests
+			// out, envelopes and the revocation watermark back (D5/D7). Every
+			// tick while the spool has something to say; a few minutes apart
+			// otherwise, so freshness still crosses a quiet WAN for the price
+			// of one tiny POST.
+			let carrying = common::gossip::pocket()
+				.and_then(|p| p.lock().ok().map(|p| p.carrying()))
+				.unwrap_or(0);
+			if carrying > 0 || ticks % GOSSIP_IDLE_TICKS == 0 {
+				crate::union::gossip_sweep(&node, blob).await;
+			}
 		}
+		ticks += 1;
 	}
 }
 

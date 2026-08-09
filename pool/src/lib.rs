@@ -112,7 +112,7 @@ mod tests_release;
 
 use crate::{
 	head::{
-		Head, Heads, HighWater, Manifest, NodeKey, SignedHead, HEAD_FORMAT, MANIFEST_FORMAT,
+		Applied, Head, Heads, HighWater, Manifest, NodeKey, SignedHead, MANIFEST_FORMAT,
 	},
 	scrub::{
 		scrub, GcResult, GcSkipped, HealLedger, HealOpts, HealResult, Retention, ScrubResult,
@@ -551,7 +551,7 @@ impl Pool {
 
 	pub fn datasets(&self) -> PoolResult<Vec<String>> { self.heads.datasets() }
 
-	/// Chunk → seal → manifest → head. The one call `backup_service` makes.
+	/// Chunk → seal → manifest → head, with no news for anybody's journal.
 	///
 	/// Chunks already in the store are counted and skipped, so a re-seal of a
 	/// barely-changed dataset writes O(edit) bytes, and an interrupted seal
@@ -561,6 +561,21 @@ impl Pool {
 		dataset: &str,
 		plain: &[u8],
 		budget: &Budget,
+	) -> PoolResult<(SignedHead, SealStats)> {
+		self.snapshot_with(dataset, plain, budget, Applied::default())
+	}
+
+	/// The same seal, with the ops this pen applied riding the head (D3).
+	///
+	/// The one call `backup_service` makes. A dataset whose service has no
+	/// pen — or nothing to report — hands over an empty [`Applied`] and gets
+	/// chapter 2's head back, byte for byte.
+	pub fn snapshot_with(
+		&self,
+		dataset: &str,
+		plain: &[u8],
+		budget: &Budget,
+		applied: Applied,
 	) -> PoolResult<(SignedHead, SealStats)> {
 		Heads::check_name(dataset)?;
 		let mut stats = SealStats {
@@ -604,12 +619,15 @@ impl Pool {
 
 		let seq = self.heads.high_water(dataset)?.seq + 1;
 		let signed = self.node.sign(Head {
-			format: HEAD_FORMAT,
+			// The head's own layout, decided by what it carries: a seal with no
+			// news is still a head every box in the federation can verify.
+			format: applied.head_format(),
 			dataset: dataset.into(),
 			manifest,
 			seq,
 			secs: now_secs(),
 			key_epoch: 0,
+			applied,
 		});
 		self.heads.accept(&signed)?;
 		Ok((signed, stats))

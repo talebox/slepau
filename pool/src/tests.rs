@@ -6,7 +6,10 @@ use std::{
 
 use crate::{
 	chunker,
-	head::{Head, NodeKey, Pen, SignedHead, HEAD_FORMAT},
+	head::{
+		Applied, Head, NodeKey, Pen, SignedHead, APPLIED_MAX_BYTES, HEAD_FORMAT,
+		HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
+	},
 	scrub::Retention,
 	seal::{Address, FamilyKey},
 	Budget, Node, Policy, Pool, PoolError, Spread, SECS_IN_DAY,
@@ -192,7 +195,12 @@ fn a_snapshot_round_trips() {
 	let (head, stats) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
 
 	assert_eq!(head.head.seq, 1);
-	assert_eq!(head.head.format, HEAD_FORMAT);
+	assert_eq!(
+		head.head.format, HEAD_FORMAT_PLAIN,
+		"a seal with no news for anybody's journal is chapter 2's head, byte for \
+		 byte — which is what keeps a peer on last month's binary replicating"
+	);
+	assert!(head.head.applied.is_empty());
 	assert_eq!(
 		head.head.key_epoch, 0,
 		"the key-epoch byte exists and is 0 today"
@@ -296,6 +304,7 @@ fn heads_only_move_forward() {
 			seq,
 			secs,
 			key_epoch: 0,
+			applied: Applied::default(),
 		})
 	};
 	let now = crate::now_secs();
@@ -385,6 +394,196 @@ fn a_head_from_the_future_is_refused_clearly() {
 	assert!(matches!(
 		pool.heads().accept(&epoch),
 		Err(PoolError::FromTheFuture { .. })
+	));
+}
+
+// ── the applied set (D3) ───────────────────────────────────────────
+
+/// **The ack a journal can believe.** The pen's news rides the head it was
+/// already signing, so an entry clears on a signature and never on a
+/// pocket's say-so.
+#[test]
+fn a_head_carries_what_the_pen_applied_and_the_signature_covers_it() {
+	let (pool, _dir) = pool("applied");
+	let applied: Applied = [
+		("anna".to_owned(), "lusab_babad".to_owned()),
+		("john".to_owned(), "babab_dabab".to_owned()),
+	]
+	.into_iter()
+	.collect();
+	let (head, _) = pool
+		.snapshot_with("chunk", &dbish(500, 41), &Budget::unlimited(), applied)
+		.unwrap();
+
+	assert_eq!(head.head.format, HEAD_FORMAT_APPLIED);
+	assert!(head.head.applied.has("anna", "lusab_babad"));
+	assert!(head.head.applied.has("john", "babab_dabab"));
+	assert!(
+		!head.head.applied.has("john", "lusab_babad"),
+		"one camper's op is not another's, here as in the ring it came from"
+	);
+	assert!(head.verify(&pool.node_public()).is_ok());
+
+	// The whole reason it is *inside* the head: an ack empties a queue, so an
+	// ack a carrier could add one line to is a write nobody applied
+	// disappearing off somebody's phone.
+	let mut forged = head.clone();
+	forged.head.applied.push("nina", "gutuk_lusab");
+	assert_eq!(
+		pool.heads().accept(&forged),
+		Err(PoolError::Signature("Head signature does not verify"))
+	);
+
+	// And it survives the round trip through the folder it lives in
+	let back = pool.latest_head("chunk").unwrap().unwrap();
+	assert_eq!(back, head);
+}
+
+/// **The one property the whole thing rests on**: no two applied sets sign
+/// the same bytes. Every level is length-prefixed for exactly this — a
+/// concatenation that could be read two ways is a signature that covers a
+/// set nobody wrote.
+#[test]
+fn no_two_applied_sets_sign_the_same_payload() {
+	let payload = |pairs: &[(&str, &str)]| {
+		let applied: Applied = pairs
+			.iter()
+			.map(|(u, o)| ((*u).to_owned(), (*o).to_owned()))
+			.collect();
+		Head {
+			format: applied.head_format(),
+			dataset: "chunk".into(),
+			manifest: Address::of(b"whatever"),
+			seq: 1,
+			secs: 0,
+			key_epoch: 0,
+			applied,
+		}
+		.signing_payload()
+	};
+	let mut seen = std::collections::BTreeSet::new();
+	for pairs in [
+		&[][..],
+		&[("ab", "c")],
+		&[("a", "bc")],
+		&[("a", "b"), ("a", "c")],
+		&[("a", "b"), ("c", "")],
+		&[("a", "bc"), ("", "")],
+	] {
+		assert!(
+			seen.insert(payload(pairs)),
+			"two payloads collided: {pairs:?}"
+		);
+	}
+}
+
+/// The size estimate is what refuses a stranger's head, so it may be
+/// generous and may never be short.
+#[test]
+fn the_size_estimate_is_never_under_what_serde_writes() {
+	for pairs in [
+		&[("anna", "lusab_babad")][..],
+		&[("anna", "lusab_babad"), ("anna", "babab_dabab")],
+		&[("a", "x"), ("b", "y"), ("c", "z")],
+		&[("a_user_with_a_long_enough_name__", "gutuk_lusab")],
+	] {
+		let applied: Applied = pairs
+			.iter()
+			.map(|(u, o)| ((*u).to_owned(), (*o).to_owned()))
+			.collect();
+		let written = serde_json::to_string(&applied).unwrap();
+		assert!(
+			applied.size() >= written.len(),
+			"{} estimated for {written}",
+			applied.size()
+		);
+	}
+}
+
+/// A head with nothing to say is the head chapter 2 signed — same bytes,
+/// same format, and no field in the JSON. That is what a box still on last
+/// month's binary keeps verifying while a release wave rolls.
+#[test]
+fn a_head_with_no_news_is_byte_for_byte_the_old_one() {
+	let (pool, dir) = pool("applied_compat");
+	let node = node_key(&dir);
+	let (plain, _) = pool
+		.snapshot("chunk", &dbish(500, 43), &Budget::unlimited())
+		.unwrap();
+	let json = serde_json::to_string(&plain).unwrap();
+	assert!(!json.contains("applied"), "{json}");
+
+	// A head written before this field existed: it reads, and it verifies,
+	// because an empty set signs nothing at all.
+	let old = format!(
+		r#"{{"format":{HEAD_FORMAT_PLAIN},"dataset":"chunk","manifest":"{}","seq":9,"secs":{},"epoch":0}}"#,
+		plain.head.manifest,
+		crate::now_secs()
+	);
+	let old: Head = serde_json::from_str(&old).unwrap();
+	assert!(old.applied.is_empty());
+	pool.heads().accept(&node.sign(old)).unwrap();
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 9);
+}
+
+/// A head that carries news says so in its format — so the box that can't
+/// read it refuses a *version* rather than a signature.
+#[test]
+fn news_in_an_old_format_is_refused_as_a_format() {
+	let (pool, dir) = pool("applied_format");
+	let node = node_key(&dir);
+	let (plain, _) = pool
+		.snapshot("chunk", &dbish(500, 47), &Budget::unlimited())
+		.unwrap();
+
+	let mut head = plain.head.clone();
+	head.seq = 2;
+	head.applied.push("anna", "lusab_babad");
+	let err = pool.heads().accept(&node.sign(head)).unwrap_err();
+	assert!(
+		matches!(&err, PoolError::Format(why) if why.contains("applied set")),
+		"{err}"
+	);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
+}
+
+/// **A window, not a ledger.** A head rides a 4 KiB control plane, so the
+/// news stops where the room does and the rest rides the next one.
+#[test]
+fn the_applied_set_stops_at_the_ceiling_and_the_head_still_fits_the_wire() {
+	let (pool, dir) = pool("applied_ceiling");
+	// Newest first, which is the order a pen hands them over in: what falls
+	// off the end is the oldest news, and the least missed.
+	let applied: Applied = (0..500)
+		.map(|i| ("anna".to_owned(), format!("op_{i:06}")))
+		.collect();
+	assert!(applied.size() <= APPLIED_MAX_BYTES);
+	assert!(applied.has("anna", "op_000000"), "the newest made it");
+	assert!(!applied.has("anna", "op_000499"), "the oldest waits");
+
+	let (head, _) = pool
+		.snapshot_with("chunk", &dbish(500, 53), &Budget::unlimited(), applied)
+		.unwrap();
+	// `common::wire::WIRE_MAX_BYTES`, spelled out because `pool` can't name
+	// it: a head that doesn't fit the wire is a dataset that stops
+	// replicating, which is a much worse failure than news arriving late.
+	assert!(
+		serde_json::to_string(&head).unwrap().len() < 4096,
+		"a head has to stay a control-plane message"
+	);
+
+	// And a stranger's oversized one is refused. Built the way one would
+	// actually arrive — off a wire, as JSON — because the ceiling exists for
+	// the head this box did *not* write.
+	let ops: Vec<String> = (0..500).map(|i| format!("\"fat_{i:06}\"")).collect();
+	let mut fat = head.head.clone();
+	fat.seq += 1;
+	fat.applied =
+		serde_json::from_str(&format!("{{\"anna\":[{}]}}", ops.join(","))).unwrap();
+	assert!(fat.applied.size() > APPLIED_MAX_BYTES);
+	assert!(matches!(
+		pool.heads().accept(&node_key(&dir).sign(fat)),
+		Err(PoolError::Refused(_))
 	));
 }
 
@@ -717,6 +916,7 @@ fn a_stage_refuses_to_publish_a_head() {
 			seq: 99,
 			secs: crate::now_secs(),
 			key_epoch: 0,
+			applied: Applied::default(),
 		}),
 		Err(PoolError::Refused(_))
 	));
@@ -730,6 +930,7 @@ fn a_stage_refuses_to_publish_a_head() {
 		seq: 99,
 		secs: crate::now_secs(),
 		key_epoch: 0,
+		applied: Applied::default(),
 	});
 	assert!(matches!(
 		pool.heads().accept(&forged),
@@ -759,6 +960,7 @@ fn a_stage_still_accepts_the_owners_heads() {
 		seq: 4,
 		secs: crate::now_secs(),
 		key_epoch: 0,
+		applied: Applied::default(),
 	});
 	pool
 		.heads()
@@ -803,6 +1005,7 @@ fn a_stage_never_claims_ownership() {
 				seq,
 				secs: crate::now_secs(),
 				key_epoch: 0,
+				applied: Applied::default(),
 			}))
 			.unwrap();
 	}
@@ -858,6 +1061,7 @@ fn an_address_is_lowercase_hex_and_round_trips() {
 			seq: 1,
 			secs: 0,
 			key_epoch: 0,
+			applied: Applied::default(),
 		},
 		node: [0; 32],
 		sig: [0; 64],

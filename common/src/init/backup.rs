@@ -37,8 +37,10 @@ use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 pub use client::proto::Sealed;
 use log::{error, info, warn};
 use pool::{
-	head::SignedHead, scrub::GC_GRACE_SECS, seal::Address, Budget, Node, Policy, Pool,
-	PoolError,
+	head::{Applied, SignedHead},
+	scrub::GC_GRACE_SECS,
+	seal::Address,
+	Budget, Node, Policy, Pool, PoolError,
 };
 use serde::Serialize;
 use tokio::{sync::watch, time};
@@ -204,6 +206,13 @@ async fn seal<T: Serialize>(
 	db: &LockedAtomic<T>,
 ) -> Option<Paused> {
 	let pool = pool?;
+	// **Before the bytes, and that order is the promise.** Every op named
+	// here has to be *in* the snapshot this head points at, because the head
+	// clears it out of somebody's journal for good — read the ring second and
+	// a write that landed in the gap would be acked by a snapshot that never
+	// held it, which is silent loss with a signature on it. Reading it first
+	// can only under-report, and an op that misses this head rides the next.
+	let applied = applied(conf);
 	let plain = {
 		let Ok(db) = db.read() else {
 			error!("DB is poisoned; not sealing a snapshot we can't trust.");
@@ -221,8 +230,10 @@ async fn seal<T: Serialize>(
 	let name = dataset.to_owned();
 	let budget = budget();
 	// zstd + AEAD over the whole DB is not something to do on the runtime
-	let done =
-		tokio::task::spawn_blocking(move || pool.snapshot(&name, &plain, &budget)).await;
+	let done = tokio::task::spawn_blocking(move || {
+		pool.snapshot_with(&name, &plain, &budget, applied)
+	})
+	.await;
 
 	match done {
 		Ok(Ok((head, stats))) => {
@@ -262,6 +273,33 @@ async fn seal<T: Serialize>(
 			None
 		},
 	}
+}
+
+/// **What this pen applied lately, for the head to carry** (D3).
+///
+/// Asked of the service's own [`crate::node::Intake`] — the thing that
+/// already answers "have you seen this op" for the union verb — because the
+/// dedupe ring belongs to the slepau that holds the pen, and a second copy
+/// of it here would be a second opinion about what landed. A box with no
+/// node plane, a service that registered no intake, and a pen with nothing
+/// to say all give the same answer, and it is the same head they always
+/// signed.
+///
+/// **Nobody has to be the owner for this to be safe.** A head is only news
+/// where the doc says its signer holds the pen (`talebox::union::heard`),
+/// so a holder's own snapshot of somebody else's dataset clears nothing
+/// anywhere — the check is on the reading end, once, where the doc is.
+fn applied(conf: &Conf) -> Applied {
+	crate::node::Plane::current()
+		.and_then(|plane| plane.intake(conf.service))
+		.map(|intake| {
+			intake
+				.applied()
+				.into_iter()
+				.map(|held| (held.user, held.op))
+				.collect()
+		})
+		.unwrap_or_default()
 }
 
 /// **Where a dataset's copies may live, and how many of them.**

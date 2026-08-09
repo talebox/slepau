@@ -1,7 +1,7 @@
 //! Manifests, signed heads, and the per-dataset sequence high-water.
 
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	fs,
 	path::{Path, PathBuf},
 	sync::RwLock,
@@ -19,9 +19,32 @@ use crate::{
 
 /// Manifest layout version. A manifest from a newer pool is refused.
 pub const MANIFEST_FORMAT: u32 = 1;
+
+/// A head with nothing but a manifest to point at — the head chapter 2
+/// signed, byte for byte.
+pub const HEAD_FORMAT_PLAIN: u32 = 1;
+/// A head carrying an [`Applied`] set (D3).
+///
+/// The split is the whole compatibility story. A head that says nothing new
+/// still says it in the old layout, so a box still on last month's binary
+/// keeps replicating every dataset that has no news for a journal; and the
+/// one head it cannot verify it refuses by **version** rather than by
+/// signature, which is the difference between a release to finish and a key
+/// bug to hunt at midnight.
+pub const HEAD_FORMAT_APPLIED: u32 = 2;
 /// Head layout version — "format versions ride heads" from the first release,
 /// so old code never loads a snapshot from the future.
-pub const HEAD_FORMAT: u32 = 1;
+pub const HEAD_FORMAT: u32 = HEAD_FORMAT_APPLIED;
+
+/// How many bytes of a head an [`Applied`] set may be.
+///
+/// A head rides [`common::wire::WIRE_MAX_BYTES`] — 4 KiB, a control plane on
+/// purpose — and everything else in one is a few hundred bytes, so this is
+/// the room there is with the margin a signature and a JSON envelope need.
+/// A ceiling and not a page size: news that doesn't fit rides the next head,
+/// and the entries it would have cleared clear on the union that was always
+/// going to happen anyway.
+pub const APPLIED_MAX_BYTES: usize = 2048;
 
 /// The ordered chunk list a snapshot reassembles from. Sealed like any other
 /// blob, so a keyless holder learns nothing from it.
@@ -35,6 +58,148 @@ pub struct Manifest {
 	/// Plaintext length, checked on reassembly.
 	pub len: u64,
 	pub chunks: Vec<Address>,
+}
+
+/// **What the pen applied, riding the head it already signs.**
+///
+/// `(user, op)` pairs, exactly as `client::union::Held` names them, because
+/// a dedupe ring is keyed per user and two campers colliding on a 32-bit
+/// proquint must not make one of them invisible.
+///
+/// A journal that hears a head learns which of its entries landed — without
+/// the socket that queued them, and without asking anybody. That is the
+/// whole of D3 (`docs/talebox_implementation.md`): a carrier clears what it
+/// relayed, a stage clears what a camper drained through some other door,
+/// and neither costs a round trip.
+///
+/// **Why it is inside the head and not beside it.** An ack empties a queue,
+/// so an ack anybody could mint is silent loss — the one failure promise 2
+/// exists to refuse. Riding *inside* the head means the owner's signature
+/// already covers it ([`Head::signing_payload`]), the high-water already
+/// orders it, and [`Heads::accept`] already persists it: nothing new to
+/// verify, nothing new to store, and one anti-rollback rule instead of two.
+///
+/// **A window, not a ledger.** [`APPLIED_MAX_BYTES`] of news, newest first;
+/// what doesn't fit rides the next head. The complete answer is still the
+/// union verb asking the pen directly — this is the half that costs
+/// nothing.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Applied(BTreeMap<String, Vec<String>>);
+
+impl Applied {
+	pub fn is_empty(&self) -> bool { self.0.is_empty() }
+
+	/// Ops named here, across everybody.
+	pub fn len(&self) -> usize { self.0.values().map(Vec::len).sum() }
+
+	/// Roughly what this costs a head, in the JSON it will be sent as —
+	/// always a little over, never under.
+	///
+	/// Counted rather than serialized, because the one caller that must not
+	/// be fooled is [`SignedHead::verify_any`] deciding whether a stranger's
+	/// head is over the ceiling — and a check that has to build the thing it
+	/// is bounding first is not a bound.
+	///
+	/// **Over-counts because every name here is `[a-z0-9_]`**: ops are
+	/// proquints and user names are `common::stage`'s file-safe grammar, so
+	/// no string a pen puts in this map costs serde more than its own length.
+	/// A name that needed escaping would cost up to six bytes a character and
+	/// this would be an under-count — which is the second reason a head off a
+	/// wire is bounded there too (`common::wire::WIRE_MAX_BYTES`), by the
+	/// bytes that actually arrived rather than by anybody's arithmetic.
+	pub fn size(&self) -> usize {
+		2 + self
+			.0
+			.iter()
+			.map(|(user, ops)| {
+				// "user":[],  and  "op",
+				user.len() + 6 + ops.iter().map(|op| op.len() + 3).sum::<usize>()
+			})
+			.sum::<usize>()
+	}
+
+	/// Adds one op if there is room for it. `false` is a full head, and the
+	/// caller stops — it was handing them over newest first, so what is left
+	/// is the oldest news and the least missed.
+	pub fn push(&mut self, user: &str, op: &str) -> bool {
+		if self.has(user, op) {
+			return true;
+		}
+		if self.size() + user.len() + op.len() + 9 > APPLIED_MAX_BYTES {
+			return false;
+		}
+		self
+			.0
+			.entry(user.to_owned())
+			.or_default()
+			.push(op.to_owned());
+		true
+	}
+
+	pub fn has(&self, user: &str, op: &str) -> bool {
+		self
+			.0
+			.get(user)
+			.is_some_and(|ops| ops.iter().any(|v| v == op))
+	}
+
+	/// Every `(user, op)` in it, in the order a head signs them.
+	pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+		self
+			.0
+			.iter()
+			.flat_map(|(user, ops)| ops.iter().map(move |op| (user.as_str(), op.as_str())))
+	}
+
+	/// The lowest head format that can carry this set.
+	///
+	/// An empty one asks for nothing new, and asking for nothing new is what
+	/// keeps a peer that hasn't taken the release yet replicating.
+	pub fn head_format(&self) -> u32 {
+		if self.is_empty() {
+			HEAD_FORMAT_PLAIN
+		} else {
+			HEAD_FORMAT_APPLIED
+		}
+	}
+
+	/// What a head signs of this, appended to the rest of the payload.
+	///
+	/// **Nothing at all when it is empty**, and that is not an optimisation:
+	/// every head already on a disk somewhere was signed without these bytes,
+	/// and a payload that grew a zero byte would make this build unable to
+	/// verify the history it is holding.
+	fn sign_into(&self, out: &mut Vec<u8>) {
+		if self.is_empty() {
+			return;
+		}
+		out.extend_from_slice(&(self.0.len() as u32).to_le_bytes());
+		for (user, ops) in &self.0 {
+			out.extend_from_slice(&(user.len() as u32).to_le_bytes());
+			out.extend_from_slice(user.as_bytes());
+			out.extend_from_slice(&(ops.len() as u32).to_le_bytes());
+			for op in ops {
+				out.extend_from_slice(&(op.len() as u32).to_le_bytes());
+				out.extend_from_slice(op.as_bytes());
+			}
+		}
+	}
+}
+
+impl FromIterator<(String, String)> for Applied {
+	/// **The window, built newest first.** Takes `(user, op)` pairs until the
+	/// head is full and drops the rest — which is why the caller hands them
+	/// over in the order the pen applied them, newest first.
+	fn from_iter<I: IntoIterator<Item = (String, String)>>(ops: I) -> Self {
+		let mut applied = Self::default();
+		for (user, op) in ops {
+			if !applied.push(&user, &op) {
+				break;
+			}
+		}
+		applied
+	}
 }
 
 /// The tiny record everything durable hangs from: which manifest, at which
@@ -58,6 +223,12 @@ pub struct Head {
 	/// reserved in chapter 2 and a rename is not a format change.
 	#[serde(default, rename = "epoch")]
 	pub key_epoch: u8,
+
+	/// **What this pen applied lately** — the ack that reaches a journal with
+	/// nobody's socket in the middle (D3). Empty on every head that has no
+	/// news, which is most of them and all of chapter 2's.
+	#[serde(default, skip_serializing_if = "Applied::is_empty")]
+	pub applied: Applied,
 }
 
 impl Head {
@@ -77,6 +248,7 @@ impl Head {
 		out.extend_from_slice(&self.seq.to_le_bytes());
 		out.extend_from_slice(&self.secs.to_le_bytes());
 		out.push(self.key_epoch);
+		self.applied.sign_into(&mut out);
 		out
 	}
 }
@@ -120,6 +292,26 @@ impl SignedHead {
 				found: self.head.key_epoch as u32,
 				understood: 0,
 			});
+		}
+		// A head that carries news has to say so in its format, or the box that
+		// can't read it would refuse it with "signature does not verify" — the
+		// scariest line in the log, spent on a peer that is merely newer.
+		if self.head.format < self.head.applied.head_format() {
+			return Err(PoolError::Format(format!(
+				"A head carrying an applied set is format {HEAD_FORMAT_APPLIED}, and \
+				 this one says {}",
+				self.head.format
+			)));
+		}
+		// The same ceiling the wire has, arrived at from the other side: a head
+		// is a control-plane message, and freshness that costs a peer an
+		// unbounded parse is not freshness.
+		if self.head.applied.size() > APPLIED_MAX_BYTES {
+			return Err(PoolError::Refused(format!(
+				"A head naming {} op(s) is over the {APPLIED_MAX_BYTES}-byte ceiling on \
+				 what a head may say; the rest rides the next one.",
+				self.head.applied.len()
+			)));
 		}
 		let key = VerifyingKey::from_bytes(&self.node)
 			.map_err(|_| PoolError::Signature("Node key is not a valid Ed25519 key"))?;

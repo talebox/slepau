@@ -371,6 +371,7 @@ fn a_head_from_the_future_stops_the_whole_node() {
 			seq: 1,
 			secs: now_secs(),
 			key_epoch: 0,
+			applied: Default::default(),
 		}))
 		.unwrap();
 	drop(pool);

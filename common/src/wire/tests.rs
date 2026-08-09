@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use pool::{
-	head::{Head, SignedHead, HEAD_FORMAT},
+	head::{Applied, Head, SignedHead, HEAD_FORMAT},
 	release::RootKey,
 	seal::Address,
 };
@@ -219,6 +219,7 @@ fn a_head() -> Head {
 		seq: 1,
 		secs: 0,
 		key_epoch: 0,
+		applied: Default::default(),
 	}
 }
 
@@ -265,6 +266,45 @@ fn the_cap_refuses_an_oversized_message() {
 		"the fixture has to actually be too big"
 	);
 	assert!(matches!(message.encode(), Err(PoolError::Refused(_))));
+}
+
+/// **The fullest head this design can produce still rides the wire.**
+///
+/// `pool` sets [`pool::head::APPLIED_MAX_BYTES`] against this number and
+/// cannot name it, so the arithmetic is checked here, where
+/// [`Wire::encode`] is the thing that would refuse: a head that doesn't fit
+/// is a dataset that stops replicating, which is a far worse failure than
+/// news arriving late. Worst case on every axis at once — the longest legal
+/// dataset name, and an applied set filled by names as long as a user name
+/// can be.
+#[test]
+fn the_fullest_head_still_fits_the_wire() {
+	let applied: Applied = (0..500)
+		.map(|i| (format!("{i:0>32}"), format!("op_{i:0>8}")))
+		.collect();
+	assert!(!applied.is_empty());
+	let head = Head {
+		format: applied.head_format(),
+		// 32 + 1 + 32, the longest `Heads::check_name` allows
+		dataset: format!("{}/{}", "n".repeat(32), "s".repeat(32)),
+		manifest: Address::of(&[0u8; 32]),
+		seq: u64::MAX,
+		secs: u64::MAX,
+		key_epoch: 0,
+		applied,
+	};
+	// The signature is 64 bytes and the key 32 whoever made them, so a
+	// fixture's are as heavy as an owner's.
+	let message = Wire::Head(SignedHead {
+		head,
+		node: [0xab; 32],
+		sig: [0xcd; 64],
+	});
+	let text = message
+		.encode()
+		.expect("a full head is still a wire message");
+	assert!(text.len() < WIRE_MAX_BYTES, "{} bytes", text.len());
+	assert_eq!(Wire::decode(&text).unwrap(), message);
 }
 
 #[test]

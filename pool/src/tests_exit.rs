@@ -8,7 +8,7 @@ use crate::{
 		DrillOptions, ExportOptions, ImportOptions, Index, ARCHIVE_FORMAT, INDEX_FILE,
 		README_FILE,
 	},
-	head::{Head, NodeKey, HEAD_FORMAT},
+	head::{Applied, Head, NodeKey, HEAD_FORMAT},
 	seal::Address,
 	tests::TmpDir,
 	tree, Budget, Pool, PoolError, SECS_IN_DAY,
@@ -368,6 +368,7 @@ fn as_of_picks_the_head_at_or_before_the_instant() {
 				seq: i as u64 + 1,
 				secs,
 				key_epoch: 0,
+				applied: Applied::default(),
 			}))
 			.unwrap(),
 		)

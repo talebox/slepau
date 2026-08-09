@@ -427,6 +427,7 @@ mod tests {
 				seq: 1,
 				secs: pool::now_secs(),
 				key_epoch: 0,
+				applied: Default::default(),
 			}))
 			.unwrap();
 

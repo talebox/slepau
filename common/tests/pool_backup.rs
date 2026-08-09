@@ -4,7 +4,8 @@
 //! `lazy_static` and a [`Conf`] resolves once, so the environment has to
 //! be set before anything reads it. Two scenarios, in order, in one test:
 //!
-//! 1. a burst of saves produces exactly **one** seal (the debounce), and
+//! 1. a burst of saves produces exactly **one** seal (the debounce),
+//! 1. the head that seal signs carries what the pen applied (D3), and
 //! 1. M1's acceptance — the DB file and the legacy backups deleted, and
 //!    the node comes back from its own pool head.
 
@@ -14,10 +15,16 @@ use std::{
 	time::Duration,
 };
 
+use client::{
+	journal::Entry,
+	union::{Held, Took},
+};
 use common::{
 	conf::Conf,
-	init::{backup::backup_service, init},
+	init::{backup::backup_service, init, pool},
+	node::{Intake, Plane},
 	utils::{get_secs, LockedAtomic},
+	wire::WireHandle,
 	Cache,
 };
 use serde_json::{json, Value};
@@ -49,6 +56,23 @@ fn setup() -> TmpDir {
 	dir
 }
 
+/// A pen with nothing but a memory: what it applied is what the next head
+/// has to say, and the rest of [`Intake`] is the union verb's business and
+/// has its own suite.
+struct Pen;
+
+impl Intake for Pen {
+	fn seen(&self, _user: &str, _op: &str) -> bool { false }
+
+	fn take(&self, _from: &str, _user: &str, _entry: &Entry) -> Result<Took, String> {
+		Err("nothing is carried in this test".into())
+	}
+
+	fn applied(&self) -> Vec<Held> {
+		vec![Held::new("john", "babab_dabab"), Held::new("nina", "gutuk")]
+	}
+}
+
 /// Polls until the service's sealed sequence reaches `seq`, or gives up.
 async fn wait_for_seal(conf: &Conf, seq: u64) {
 	for _ in 0..300 {
@@ -68,6 +92,10 @@ async fn the_seal_loop_debounces_and_the_pool_recovers_the_db() {
 	let dir = setup();
 	let conf = Conf::of("chunk");
 	assert_eq!(conf.pool_dataset, "chunk", "named by CHUNK_DB_PATH");
+	// The pen this box holds, as the seal loop will find it: the same seam
+	// the union verb asks "have you seen this op", asked the other way round.
+	Plane::install(Plane::new(WireHandle::new(), None))
+		.register_intake("chunk", Arc::new(Pen));
 	// `last_backup` now, so the 2-hourly tick doesn't fire at boot: what
 	// is being measured here is the debounce, not the schedule
 	let cache: LockedAtomic<Cache> = Arc::new(RwLock::new(Cache {
@@ -107,6 +135,18 @@ async fn the_seal_loop_debounces_and_the_pool_recovers_the_db() {
 	);
 
 	wait_for_seal(conf, 1).await;
+
+	// **D3.** The head that seal signed says what the pen applied, so a
+	// journal on some other box clears itself off a signature instead of a
+	// round trip. Read back off disk, verified, like any other holder would.
+	let head = pool()
+		.expect("the seal loop opened one")
+		.latest_head("chunk")
+		.unwrap()
+		.expect("seq 1 is on disk");
+	assert!(head.head.applied.has("john", "babab_dabab"));
+	assert!(head.head.applied.has("nina", "gutuk"));
+
 	// Long enough for a second debounce to have fired, if the burst had
 	// scheduled more than one
 	tokio::time::sleep(Duration::from_secs(7)).await;

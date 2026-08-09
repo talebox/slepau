@@ -103,18 +103,22 @@ And the tree names its own gaps, honestly, in three places:
   answers 'I don't know' to every question", so every plan is a conflict
   copy; and "a node's own accepted writes are not journaled anywhere a
   demotion can read them."
-- `client/src/journal.rs`: acks travel only down the connection that
+- ~~`client/src/journal.rs`: acks travel only down the connection that
   queued the write (`Outcome` + seq as a socket reply), so nothing but the
-  author's own live socket can ever clear an entry.
+  author's own live socket can ever clear an entry.~~ **Closed by step 3**
+  for every journal that sees a head, which is every journal on a node: the
+  owner's signed head says what its pen applied and how far it has sealed.
+  A phone still learns from its own socket until registers ride pockets
+  (D5, step 6). See "Where step 3 landed".
 
 Read together, the three gaps are one gap: **there is no way to move
 entries between journals except the socket a client happens to hold.**
 That is where the first abstraction lands — not as new work on top of
 finishing the plan, but as the same work done once instead of three times.
 
-The first of the three is closed. The other two are steps 4 and 3, and
-neither needed a mechanism of its own once the verb existed — which is the
-argument, tested.
+Two of the three are closed. The one left is step 4, and neither of the
+closed ones needed a mechanism of its own once the verb and the register
+existed — which is the argument, tested.
 
 ## Abstraction 1 — Journal + Pen
 
@@ -621,6 +625,87 @@ still forecasts a conflict copy for every resource whether or not one is
 coming. The owner decides and the owner is right — but the number a human
 reads beforehand is pessimistic. That is step 4, and nothing here has to
 move for it.
+
+### Where step 3 landed (2026-08-08)
+
+D3 is in. The ack stopped needing the socket that queued the write, and it
+cost one field — which is the register abstraction paying for itself:
+
+- **The ack is a field, not a message.** `pool::head::Applied` is
+  `(user, op)` pairs *inside* the head the owner was already signing. So
+  the owner's signature already covers it, the high-water already orders
+  it, `Heads::accept` already persists it, and there is nothing new to
+  verify and nothing new to store. An ack anybody could mint would empty a
+  queue on a stranger's say-so, which is the one failure promise 2 exists
+  to refuse — riding inside the head is what makes that unrepresentable
+  rather than checked.
+- **A head with no news is chapter 2's head, byte for byte.** An empty set
+  signs *zero* bytes, so every head already on a disk still verifies, and a
+  head that carries news says so in its format (`HEAD_FORMAT_APPLIED`) so
+  that a box which cannot read it refuses a **version** rather than a
+  signature. "Signature does not verify" from an enrolled peer is the
+  scariest line in the log, and it is not being spent on a peer that is
+  merely newer.
+
+  Said honestly, though: a dataset anybody is *writing* has news on nearly
+  every seal, so once the owner takes this release, a holder that hasn't
+  refuses its heads and its copy of that dataset stops advancing until it
+  does. Ordering that is exactly what `pool::release`'s wave
+  (`Gate { owner_last: true }`) is for, and it is the first release where
+  skipping the gate costs something.
+- **A window, not a ledger.** 2 KiB of a head (`APPLIED_MAX_BYTES`), which
+  is the room a 4 KiB control plane has. chunk hands its ring over newest
+  first and **round-robin across campers**, so one person's afternoon can
+  never fill a head and make somebody else invisible. The newest ~150 ops,
+  re-offered on every head rather than a per-seal delta — deliberately: a
+  peer only ever gets sent the *latest* head, so a delta would be news a
+  box that missed two seals never hears. Union is still the complete
+  answer; this is the half that costs nothing.
+- **Read before the bytes, or the ack is a lie.** The pen's ring is read
+  *before* the DB is serialized, so every op a head names is inside the
+  snapshot that head points at. The other order leaves a gap — a write that
+  lands between the two would be cleared out of somebody's journal by a
+  snapshot that never held it, which is silent loss with a signature on it.
+  One statement, and the only reason it is the right one is written beside
+  it.
+- **A staged write is never news.** The load-bearing line, and it is one
+  filter: a write this box took *for* an owner it couldn't reach is in the
+  local view and in this box's journal, and no pen has seen it. Naming one
+  in a head would tell a carrier to drop a write nobody applied. It is the
+  same pairing `OpOutcome.staged` already keeps with `seq`.
+- **News is only news from the pen.** Chapter 2 lets any holder seal its
+  own snapshot of somebody else's dataset, and that head is perfectly
+  legal; what a holder may not do is tell a camper their write landed. So
+  `talebox::union::heard` looks the owner's **key** up in the doc and
+  compares it to the key on the head — the key and not the name, because a
+  node's name is sixteen bits of its key, which is a fine thing to print
+  and a poor thing to authenticate with. One check, on the reading end,
+  which is why the *writing* end needs no ownership question at all.
+- **And a head is also the seal.** An entry acked under a sequence leaves
+  the queue for the awaiting-durable tail and waits for a sentence that,
+  until now, only the author's own socket to the owner could say — so a
+  stage's tail had no way to empty at all. `StageJournal::sealed(head.seq)`
+  is that sentence, from the one box entitled to say it, arriving on
+  whatever path it arrived on.
+- **It pays alone today, and not only as D5's precondition.** Anna's write
+  rode home in her own phone; the campsite Pi is still holding its copy of
+  it, and the thing that clears that copy is a round trip the Pi may not be
+  able to make — a stage whose owner the doc gives no address for (the
+  NAT'd owner that dials *us*) can never run a union at all, and
+  `deliver_held` says so out loud and skips. That journal now empties on
+  the heads the owner is already pushing down the connection it opened.
+  Everywhere else it is the same clearing for one field instead of a round
+  trip — plus the tail, which had no other way home.
+
+The seam it added is one method: `Intake::applied()`, the same trait the
+union verb asks "have you seen this op", asked the other way round. The
+dedupe ring stays inside the slepau that holds the pen, and a second copy
+of it in the seal loop would be a second opinion about what landed.
+
+What this deliberately did **not** buy: heads still travel node to node,
+so a phone's own journal still learns from its socket. The day a head
+rides a pocket is D5 (step 6), and this is the field it will be carrying —
+nothing here has to move for it.
 
 ## What this refuses
 

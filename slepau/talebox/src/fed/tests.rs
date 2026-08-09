@@ -43,7 +43,7 @@ use common::{
 	wire::{Beacon, Ping, Wire, WireHandle, WireKey, WIRE_QUEUE},
 };
 use pool::{
-	head::{Head, NodeKey, Pen, SignedHead, HEAD_FORMAT},
+	head::{Applied, Head, NodeKey, Pen, SignedHead},
 	release::{Gate, RootKey},
 	seal::{write_key32, Address},
 	Pool, PoolError,
@@ -163,13 +163,19 @@ impl Box_ {
 	/// Signs a head for one of this box's datasets, with this box's own key
 	/// — the very key the doc enrolls.
 	fn head(&self, dataset: &str, seq: u64) -> SignedHead {
+		self.head_saying(dataset, seq, Applied::default())
+	}
+
+	/// The same head, with news for whoever is holding writes for it (D3).
+	fn head_saying(&self, dataset: &str, seq: u64, applied: Applied) -> SignedHead {
 		NodeKey::load_or_mint(&self.node_key()).unwrap().sign(Head {
-			format: HEAD_FORMAT,
+			format: applied.head_format(),
 			dataset: dataset.into(),
 			manifest: Address::of(&seq.to_le_bytes()),
 			seq,
 			secs: 0,
 			key_epoch: 0,
+			applied,
 		})
 	}
 }
@@ -1445,6 +1451,32 @@ fn a_doc_that_takes_our_pen_is_what_triggers_a_demotion_replay() {
 		na.demotions().len(),
 		1,
 		"a pen arriving owes nobody a replay"
+	);
+}
+
+/// **A head that carries news is a head like any other on the wire.**
+///
+/// D3 put an applied set inside the most correctness-critical bytes in the
+/// system, so this pins the boring half: the owner's head still decodes off
+/// a 4 KiB control plane, still verifies, and still moves the high-water
+/// and nothing else. What the news *does* to a journal is
+/// [`crate::union::heard`]'s, and is asserted where the journal is.
+#[test]
+fn a_head_carrying_news_rides_the_wire_like_any_other() {
+	plane();
+	let (mut a, b) = (Box_::new("news_a"), Box_::new("news_b"));
+	let dataset = format!("{}/chunk", b.name);
+	let na = a.open(&doc_owning(&a, &b, 1, None, &dataset, &b.name));
+
+	let applied: Applied = [("nina".to_owned(), "babab_dabab".to_owned())]
+		.into_iter()
+		.collect();
+	let head = b.head_saying(&dataset, 3, applied);
+	inbound(&na, &b.name, &Wire::Head(head).encode().unwrap());
+	assert_eq!(
+		na.heads.high_water(&dataset).unwrap().seq,
+		3,
+		"the news is extra; the head is still what it always was"
 	);
 }
 

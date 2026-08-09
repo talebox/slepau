@@ -43,7 +43,10 @@ use std::{
 };
 
 use axum::Router;
-use client::{journal::Entry, union::Took};
+use client::{
+	journal::Entry,
+	union::{Held, Took},
+};
 use env_logger::Env;
 use log::{debug, error, info};
 use tokio::{
@@ -308,6 +311,20 @@ pub trait Intake: Send + Sync {
 	/// Apply one relayed entry **as its author's write**, and say what
 	/// happened. `Err` is a refusal: the carrier keeps the entry.
 	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String>;
+
+	/// **The same dedupe question, asked the other way round**: not "did this
+	/// one land" but "which ones did", newest first.
+	///
+	/// What [`crate::init::backup`] puts on the next head
+	/// (`pool::head::Applied`), so a journal on some other box learns what
+	/// landed without the socket that queued it and without asking anybody —
+	/// D3 in `docs/talebox_implementation.md`. Newest first because the head
+	/// has room for a window and not for a ledger, so what falls off the end
+	/// has to be the oldest news.
+	///
+	/// A service with no pen, or none of this bookkeeping, says nothing and
+	/// its heads stay exactly the heads it always signed.
+	fn applied(&self) -> Vec<Held> { Vec::new() }
 }
 
 /// Where a peer's ping ended up. Three outcomes because two of them are

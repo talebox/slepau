@@ -43,7 +43,10 @@ use std::{
 };
 
 use axum_client_ip::XRealIp;
-use client::{journal::Entry, union::Took};
+use client::{
+	journal::Entry,
+	union::{Held, Took},
+};
 use common::{
 	node::Intake,
 	socket::{ResourceSender, SocketCtx},
@@ -115,6 +118,11 @@ impl Intake for Relay {
 	fn seen(&self, user: &str, op: &str) -> bool {
 		self.db.read().unwrap().op_seen(user, op).is_some()
 	}
+
+	/// The same ring, read whole instead of one op at a time — what the next
+	/// seal puts on the head so a carrier's journal clears with nobody's
+	/// socket in the middle (D3).
+	fn applied(&self) -> Vec<Held> { self.db.read().unwrap().applied() }
 
 	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String> {
 		let id = chunk_id(&entry.resource)?;

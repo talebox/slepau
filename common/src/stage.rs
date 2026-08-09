@@ -106,6 +106,13 @@
 //! the transport, and it is the *general* verb rather than a stage-shaped
 //! pipe, which is the whole point (`docs/talebox_implementation.md`, D2).
 //!
+//! [`StageJournal::landed`] and [`StageJournal::sealed`] are the same
+//! journal's end of the *other* direction, and they need no connection at
+//! all: the owner's signed head says which ops it applied and how far it
+//! has sealed, so a stage's queue empties on news that arrived by any path
+//! — D3. A camper who came home through another door clears this box's
+//! copy of their write without either of them ever meeting.
+//!
 //! One thing behind the drain is still honestly incomplete and is named in
 //! `talebox::fed` rather than glossed here: canon is `talebox::fed::Unread`,
 //! which answers "I don't know" and therefore plans conflict copies rather
@@ -124,7 +131,7 @@ use std::{
 use client::{
 	demote::{self, Canon, Op, Replay, Replayed},
 	journal::{Journal, Outcome},
-	union::{Carried, Held, Landing},
+	union::{duplicates, Carried, Held, Landing},
 };
 use log::{info, warn};
 
@@ -572,6 +579,51 @@ impl StageJournal {
 			}
 		}
 		Ok(cleared)
+	}
+
+	/// **A head is an ack.** Clears every entry this stage holds that the
+	/// owner's signed head says it already applied, and returns how many
+	/// left.
+	///
+	/// The other half of D3, and the half with no round trip in it: the ops
+	/// come off `pool::head::Applied`, which the owner signed and this box
+	/// verified before it ever got here, so a camper's write clears on a
+	/// signature rather than on a pocket's say-so. `Duplicate` and no
+	/// sequence, because that is what "the pen already had this" *is* — the
+	/// same word [`client::union::duplicates`] uses for the same fact, so
+	/// there is one path out of a journal and not two.
+	///
+	/// **Only ops we actually hold.** A head names what the pen applied for
+	/// everybody, and most of those were never staged here; landing them
+	/// blind would open a journal file for every user in the family on every
+	/// head that arrives.
+	pub fn landed(&mut self, applied: &[Held]) -> io::Result<usize> {
+		let held: HashSet<Held> = self.held().into_iter().collect();
+		let mine: Vec<Held> = applied
+			.iter()
+			.filter(|h| held.contains(h))
+			.cloned()
+			.collect();
+		if mine.is_empty() {
+			return Ok(0);
+		}
+		self.land(&duplicates(&mine))
+	}
+
+	/// **The owner sealed up to `seq`.** Retires everything in every user's
+	/// awaiting-durable tail at or below it; returns how many entries left.
+	///
+	/// A stage's tail had no way to empty before this. An entry acked with a
+	/// sequence leaves the queue and waits for the seal that covers it, and
+	/// the only thing that ever said "sealed" was the *author's own socket*
+	/// to the owner. A signed head is that sentence, from the one box
+	/// entitled to say it, arriving on whatever path it arrived on.
+	pub fn sealed(&mut self, seq: u64) -> io::Result<usize> {
+		let mut gone = 0;
+		for journal in self.users.values_mut() {
+			gone += journal.sealed(seq)?;
+		}
+		Ok(gone)
 	}
 
 	/// The owner spoke about a staged write while the queue was draining:

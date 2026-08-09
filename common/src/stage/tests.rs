@@ -773,6 +773,76 @@ fn a_write_acked_under_a_sequence_waits_for_the_seal_that_covers_it() {
 	assert!(journal.is_empty(), "the queue is what a grey check reads");
 }
 
+// ── what a head says (D3) ─────────────────────────────────────────
+
+/// **The ack with no round trip in it.** John drove home and drained his
+/// own write there; the campsite's copy of it clears off the owner's next
+/// head, with the two boxes never speaking about it.
+#[test]
+fn a_head_clears_what_the_owner_already_applied() {
+	let dir = tmp("landed");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(
+		&mut journal,
+		"john",
+		"babab",
+		"babab-babab",
+		"# Packing list\n",
+	);
+	wrote(&mut journal, "nina", "gutuk", "gutuk-gutuk", "# Tides\n");
+
+	// What the owner's head names: john's op, and a stranger's the pen also
+	// applied for somebody who never staged anything here.
+	let applied = [Held::new("john", "babab"), Held::new("anna", "lusab")];
+	assert_eq!(journal.landed(&applied).unwrap(), 1);
+	assert!(!journal.is_pending("john", "chunks/babab-babab/value"));
+	assert_eq!(
+		journal.pending_count(),
+		1,
+		"nina's write is not news yet, and a head that didn't mention it says \
+		 nothing about it"
+	);
+	assert_eq!(
+		journal.users(),
+		vec!["john", "nina"],
+		"a head names what the pen applied for the whole family; opening a \
+		 journal file for every one of them is how a stage grows a queue \
+		 nobody ever wrote to"
+	);
+
+	// On disk, not just in this process: the power bank may die next.
+	assert_eq!(StageJournal::open(&*dir).unwrap().pending_count(), 1);
+}
+
+/// **A head is also the seal.** An entry acked under a sequence leaves the
+/// queue and waits; until D3 the only thing that could ever say "sealed"
+/// was the author's own socket to the owner, which a stage does not have.
+#[test]
+fn a_head_retires_the_tail_the_stage_had_no_other_way_to_empty() {
+	let dir = tmp("head_sealed");
+	let mut journal = StageJournal::open(&*dir).unwrap();
+	wrote(&mut journal, "john", "babab", "babab-babab", "hi");
+	wrote(&mut journal, "nina", "gutuk", "gutuk-gutuk", "tides");
+	for (user, op, seq) in [("john", "babab", 9), ("nina", "gutuk", 11)] {
+		journal
+			.land(&[Landed::landed(
+				&Held::new(user, op),
+				Took::new(Outcome::Applied, Some(seq)),
+			)])
+			.unwrap();
+	}
+	assert!(journal.is_empty(), "the queue is what a grey check reads");
+
+	// The owner's heads, arriving as they do — the one before it covers
+	// nothing, the one that covers it retires it, and saying so twice is free.
+	// Every camper's tail, not the first one's: a seal is a fact about the
+	// dataset, and the journals under this directory are all one dataset's.
+	assert_eq!(journal.sealed(8).unwrap(), 0);
+	assert_eq!(journal.sealed(9).unwrap(), 1);
+	assert_eq!(journal.sealed(9).unwrap(), 0);
+	assert_eq!(journal.sealed(12).unwrap(), 1);
+}
+
 /// The cargo is the author's entry, byte for byte — a proof that arrived
 /// at the owner covering anything else is a proof the owner refuses.
 #[test]

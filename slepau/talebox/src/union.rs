@@ -51,6 +51,16 @@
 //! nothing ([`common::stage::StageJournal::land`] is where that is
 //! enforced). A wedged entry is visible in a pending count; a discarded one
 //! is not.
+//!
+//! ## The direction with no round trip in it
+//!
+//! [`heard`] is the other half, and it costs nothing at all: the owner's
+//! signed head already says which ops its pen applied and how far it has
+//! sealed, so a head arriving on the wire empties this box's queue with no
+//! offer, no cargo and nobody's socket in the middle
+//! (`docs/talebox_implementation.md`, D3). A camper who came home through
+//! another door clears the campsite's copy of their write without the two
+//! boxes ever speaking about it.
 
 use std::sync::{Arc, Mutex};
 
@@ -63,8 +73,9 @@ use axum::{
 use client::union::{
 	duplicates, wanted, Cargo, Held, Landing, Landings, Offer, Unioned, Want, UNION_MAX,
 };
-use common::{node::Intake, stage::StageJournal};
+use common::{federation::Doc, node::Intake, stage::StageJournal};
 use log::{debug, error, info, warn};
+use pool::head::SignedHead;
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::blob::{Http, Plane};
@@ -408,6 +419,113 @@ pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 		total.add(count);
 	}
 	total
+}
+
+// ── the half with no round trip in it ─────────────────────────────────
+
+/// **A head is an ack.** What a verified head off the wire does to this
+/// box's held writes, in two sentences the owner already signed:
+///
+/// - the ops its pen applied clear the entries that name them
+///   ([`StageJournal::landed`]);
+/// - the sequence it sealed at retires the awaiting-durable tail
+///   ([`StageJournal::sealed`]), which until now nothing on a stage could
+///   ever say.
+///
+/// Returns how many entries left the queue — the log line, and what a test
+/// asserts on.
+///
+/// ## Only from the pen
+///
+/// A head is news only where the doc says its **signer** owns the dataset.
+/// Every other box's head for the same dataset is an ordinary holder's
+/// snapshot of somebody else's notes — chapter 2 has always let a replica
+/// seal one — and its idea of what "applied" means is its own local view,
+/// which is exactly the say-so that must never empty a queue. One check,
+/// on the reading end, where the doc is: that is why the *writing* end
+/// (`common::init::backup`) needs no ownership question at all.
+///
+/// ## The clock does not come into it
+///
+/// Nothing here compares times or sequences of its own. [`Heads::accept`]
+/// has already refused anything at or below the high-water, so a stale
+/// carrier can delay this news and never rewind it — and the two things it
+/// says are both monotonic anyway: an op that landed stays landed, and a
+/// seal that happened stays happened.
+///
+/// [`Heads::accept`]: pool::head::Heads::accept
+pub fn heard(doc: &Doc, signed: &SignedHead) -> usize {
+	if !from_the_pen(doc, signed) {
+		return 0;
+	}
+	let Some(plane) = common::node::Plane::current() else {
+		return 0;
+	};
+	let head = &signed.head;
+	let mut cleared = 0;
+	for (service, journal) in plane.stages() {
+		// The dataset this stage staged *for* — the same question
+		// [`deliver_held`] asks of the same config, so the journal a head
+		// empties is the journal that would have been delivered to it.
+		if common::conf::Conf::of(service).pool_dataset != head.dataset {
+			continue;
+		}
+		let (landed, durable) = news(head, &journal);
+		if landed > 0 || durable > 0 {
+			info!(
+				"[union] '{}' at {} says {landed} of {service}'s held write(s) landed \
+				 and {durable} are sealed. Nobody had to ask.",
+				head.dataset, head.seq
+			);
+		}
+		cleared += landed;
+	}
+	cleared
+}
+
+/// **Did the pen sign this?** The owner's *key*, out of the doc, against
+/// the key on the head — and nothing else. Not who delivered it, which is a
+/// pocket and says nothing.
+///
+/// The key and not the name. A node's name is
+/// [`Doc::node_name`] — sixteen bits of its public key — which is a fine
+/// thing to print and a poor thing to authenticate with: two enrolled keys
+/// sharing two bytes is a birthday party, not an attack, and the decision
+/// on the other side of this `bool` empties a camper's queue.
+fn from_the_pen(doc: &Doc, signed: &SignedHead) -> bool {
+	doc
+		.owner_of(&signed.head.dataset)
+		.and_then(|owner| doc.node(owner))
+		.is_some_and(|owner| owner.node_pk == signed.node)
+}
+
+/// What one head does to one journal: `(cleared, retired)`.
+///
+/// An io error either way is "nothing left the queue", which is exactly
+/// what happened — the entries are still on disk, and the next head says
+/// the same thing.
+fn news(head: &pool::head::Head, journal: &Mutex<StageJournal>) -> (usize, usize) {
+	let applied: Vec<Held> = head
+		.applied
+		.iter()
+		.map(|(user, op)| Held::new(user, op))
+		.collect();
+	let note = |done: std::io::Result<usize>| {
+		done.unwrap_or_else(|err| {
+			error!(
+				"[union] Couldn't clear '{}' off the stage journal: {err}",
+				head.dataset
+			);
+			0
+		})
+	};
+	with(journal, &head.dataset, |journal| {
+		(
+			note(journal.landed(&applied)),
+			note(journal.sealed(head.seq)),
+		)
+	})
+	.unwrap_or_default()
 }
 
 /// Lock, take a value, unlock. The one place a [`StageJournal`] guard is

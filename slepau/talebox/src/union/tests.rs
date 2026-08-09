@@ -37,7 +37,12 @@ use common::{
 	node::Plane as NodePlane,
 	wire::WireHandle,
 };
-use pool::{release::RootKey, seal::write_key32, Pool};
+use pool::{
+	head::{Applied, Head, NodeKey, SignedHead},
+	release::RootKey,
+	seal::write_key32,
+	Pool,
+};
 
 use super::*;
 use crate::web::Dist;
@@ -233,6 +238,23 @@ impl Box_ {
 	/// A dataset this box owns by the doc's prefix rule: `<node>/<service>`,
 	/// which is what [`crate::fed::service_of`] reads the service off.
 	fn dataset(&self, service: &str) -> String { format!("{}/{service}", self.name) }
+
+	/// A head signed with this box's own key — the very key the doc enrolls.
+	/// The manifest points at nothing: what is under test here is what a head
+	/// *says*, never what it stores.
+	fn head(&self, dataset: &str, seq: u64, applied: Applied) -> SignedHead {
+		NodeKey::load_or_mint(&self._dir.0.join("keys/node.k"))
+			.unwrap()
+			.sign(Head {
+				format: applied.head_format(),
+				dataset: dataset.into(),
+				manifest: pool::seal::Address::of(&seq.to_le_bytes()),
+				seq,
+				secs: pool::now_secs(),
+				key_epoch: 0,
+				applied,
+			})
+	}
 }
 
 /// Two boxes, both serving, both holding the same signed doc. North owns
@@ -502,6 +524,70 @@ async fn an_empty_journal_asks_nobody_anything() {
 	)
 	.await;
 	assert_eq!(count, Unioned::default());
+}
+
+// ── the half with no round trip in it ─────────────────────────────────
+
+/// **D3, on the journal it empties.** North's head names one of the two
+/// writes south is holding and a sequence that covers what south already
+/// delivered. Nothing is asked, nothing crosses, and a camper's queue is
+/// shorter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_head_clears_the_queue_with_nobody_in_the_middle() {
+	let (north, _south) = pair("heard").await;
+	let (_dir, journal) = staged("heard", &[("anna", "a"), ("john", "b")]);
+	// John's write went home in his own pocket last Saturday, and was acked
+	// under a sequence this box has been waiting on ever since.
+	journal
+		.lock()
+		.unwrap()
+		.land(&[Landing::landed(
+			&Held::new("john", "b"),
+			Took::new(Outcome::Applied, Some(4)),
+		)])
+		.unwrap();
+
+	let applied: Applied = [("anna".to_owned(), "a".to_owned())].into_iter().collect();
+	let head = north.head(&north.dataset("chunk"), 5, applied);
+	assert_eq!(news(&head.head, &journal), (1, 1));
+	assert_eq!(
+		journal.lock().unwrap().pending_count(),
+		0,
+		"anna's grey check fills at a campsite with no signal, off a signature \
+		 that drove past in somebody's pocket"
+	);
+
+	// Saying it twice is free: the entries are gone and a re-announced head
+	// is what every reconnect looks like.
+	assert_eq!(news(&head.head, &journal), (0, 0));
+}
+
+/// **News is only news from the pen.** A holder's own snapshot of somebody
+/// else's dataset is a legal head, and its idea of what "applied" means is
+/// its local view — which is exactly the say-so that must never empty a
+/// queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_head_from_a_box_that_doesnt_hold_the_pen_is_not_news() {
+	let (north, south) = pair("heard_pen").await;
+	let doc = north.plane.doc().expect("both boxes took the doc");
+	let dataset = north.dataset("chunk");
+	let applied: Applied = [("anna".to_owned(), "a".to_owned())].into_iter().collect();
+
+	assert!(from_the_pen(
+		&doc,
+		&north.head(&dataset, 5, applied.clone())
+	));
+	assert!(
+		!from_the_pen(&doc, &south.head(&dataset, 5, applied)),
+		"south holds a replica of north's notes and may seal one; what it may \
+		 not do is tell a camper their write landed"
+	);
+	// And who *carried* it never comes into it — that is a pocket, and a
+	// pocket says nothing.
+	assert!(!from_the_pen(
+		&doc,
+		&north.head(&south.dataset("chunk"), 5, Applied::default())
+	));
 }
 
 /// One entry, as a carrier would ship it.

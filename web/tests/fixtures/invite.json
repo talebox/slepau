@@ -2,33 +2,33 @@
   {
     "addrs": [],
     "epoch": 1,
-    "expires": 1786324104,
+    "expires": 1786328063,
     "grant": {
       "household": "south",
       "mobile": false,
       "tier": "blind",
       "weight": 1
     },
-    "id": "rijuv_guruk",
+    "id": "jobot_hutus",
     "node": "bahok",
-    "root": "b7837eee74dc2e1deb4e887a0683fb66b5d9fc316d3c10746af8f0d07379ec33",
-    "secret": "XVrpRD6RB7sJNOx78v4aKaU024A8jQhpIeg1SqYNGKF"
+    "root": "bd9ccfab6ec1cb3a5b9e484de28a3871722c4ee227a59d1f8b3acc072a64da22",
+    "secret": "tu78rPpuzuMkF6UVEJaHzHn5elbPqj1pNiAmPiwinHD"
   },
   {
     "addrs": [
       "http://north.example:4000"
     ],
     "epoch": 1,
-    "expires": 1786324104,
+    "expires": 1786328063,
     "grant": {
       "household": "north",
       "mobile": false,
       "tier": "member",
       "weight": 1
     },
-    "id": "garoj_vodab",
+    "id": "hodan_mahid",
     "node": "bahok",
-    "root": "b7837eee74dc2e1deb4e887a0683fb66b5d9fc316d3c10746af8f0d07379ec33",
-    "secret": "WpG63qyVrMjRGuoQeICbvSwPeNvX0D2cU9CtxIU0lHO"
+    "root": "bd9ccfab6ec1cb3a5b9e484de28a3871722c4ee227a59d1f8b3acc072a64da22",
+    "secret": "g8353CJFzPelcHpqk2vSWyAqfl6oWwyKQV8GsHYA97C"
   }
 ]

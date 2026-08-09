@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use client::union::Held;
 use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +97,41 @@ impl OpRing {
 			ring.pop_front();
 		}
 	}
+
+	/// **Everything this pen applied, newest first, one camper at a time.**
+	///
+	/// Round-robin across users rather than user by user, because the head
+	/// this feeds has room for a window and the front of it must not belong
+	/// to whoever happens to sort first. Anna's newest write and John's
+	/// newest write are both news; Anna's two-hundredth is not.
+	///
+	/// **Staged outcomes are left out, and that is the load-bearing line.** A
+	/// staged write is one this box took for an owner it could not reach: it
+	/// is in the local view and in this box's stage journal, and no pen has
+	/// seen it. Naming it in a head would tell a carrier to drop a write
+	/// nobody applied — promise 2 broken silently, which is the only way it
+	/// is ever really broken. It is the same pairing
+	/// [`OpOutcome::staged`] already keeps with [`OpOutcome::seq`].
+	fn applied(&self) -> Vec<Held> {
+		let mut cursors: Vec<_> = self
+			.0
+			.iter()
+			.map(|(user, ring)| (user, ring.iter().rev()))
+			.collect();
+		let mut out = vec![];
+		while !cursors.is_empty() {
+			cursors.retain_mut(|(user, ops)| match ops.next() {
+				Some((op, outcome)) => {
+					if !outcome.staged {
+						out.push(Held::new(user.as_str(), op));
+					}
+					true
+				},
+				None => false,
+			});
+		}
+		out
+	}
 }
 
 impl DB {
@@ -106,6 +142,10 @@ impl DB {
 	pub fn op_record(&mut self, user: &str, op: &str, outcome: OpOutcome) {
 		self.ops.record(user, op, outcome);
 	}
+
+	/// What this pen has applied lately, newest first — what the next head
+	/// carries so a journal somewhere else can clear itself (D3).
+	pub fn applied(&self) -> Vec<Held> { self.ops.applied() }
 }
 
 #[cfg(test)]
@@ -167,6 +207,42 @@ mod tests {
 		// Every db.json written before op ids existed looks like this
 		let db: DB = serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
 		assert_eq!(db.op_seen("john", "babab_dabab"), None);
+	}
+
+	/// **What the next head will say**, and the order it says it in: newest
+	/// first, one camper at a time, so a head's window is never one person's.
+	#[test]
+	fn the_applied_window_is_newest_first_and_fair() {
+		let mut db = DB::default();
+		for op in ["a1", "a2", "a3"] {
+			db.op_record("anna", op, outcome("lusab_babad"));
+		}
+		for op in ["j1", "j2"] {
+			db.op_record("john", op, outcome("lusab_babad"));
+		}
+		assert_eq!(
+			db.applied()
+				.iter()
+				.map(|held| held.op.as_str())
+				.collect::<Vec<_>>(),
+			vec!["a3", "j2", "a2", "j1", "a1"]
+		);
+		assert_eq!(db.applied()[0], Held::new("anna", "a3"));
+	}
+
+	/// **A staged write is nobody's canon**, so it is never news. Naming one
+	/// in a head would tell a carrier to drop a write no pen has seen — the
+	/// same pairing [`OpOutcome::staged`] already keeps with the sequence.
+	#[test]
+	fn a_staged_write_never_rides_a_head() {
+		let mut db = DB::default();
+		db.op_record("anna", "landed", outcome("lusab_babad"));
+		db.op_record("anna", "held", OpOutcome {
+			seq: None,
+			staged: true,
+			..outcome("lusab_babad")
+		});
+		assert_eq!(db.applied(), vec![Held::new("anna", "landed")]);
 	}
 
 	#[test]

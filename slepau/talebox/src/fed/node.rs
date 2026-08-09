@@ -392,11 +392,22 @@ impl Node {
 	/// A head off the wire. The same [`Heads::accept`] a local seal calls,
 	/// so the high-water refusals are identical by construction rather than
 	/// by a second implementation that agrees for now.
+	///
+	/// **And a head is an ack.** A head the owner signed says which ops its
+	/// pen applied and how far it has sealed, so accepting one empties this
+	/// box's held writes for that dataset with no round trip and no socket
+	/// — [`crate::union::heard`], D3. Here rather than inside `accept`
+	/// because `pool` cannot name a stage journal, and should not learn to.
 	pub(super) fn take_head(&self, from: &str, signed: &SignedHead) {
 		let dataset = signed.head.dataset.clone();
 		let seq = signed.head.seq;
 		match self.heads.accept(signed) {
-			Ok(()) => debug!("[fed] {from}: {dataset} at {seq}"),
+			Ok(()) => {
+				debug!("[fed] {from}: {dataset} at {seq}");
+				if let Some(doc) = self.doc() {
+					crate::union::heard(&doc, signed);
+				}
+			},
 			// Not an error: a peer re-announcing a head we already hold is
 			// what a reconnect looks like, and the high-water is what makes
 			// it free.

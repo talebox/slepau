@@ -47,3 +47,8 @@ body {
 	background: #8882;
 }
 
+
+// One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
+:root {
+	--hue-offset: -45;
+}

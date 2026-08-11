@@ -68,20 +68,20 @@
 	}
 	.actionable {
 		cursor: pointer;
-		outline: 2px solid #d2b42d;
+		outline: 2px solid var(--tone-warn, #d2b42d);
 	}
 	.dot {
 		width: 12px;
 		height: 12px;
 		border-radius: 99px;
-		background: green;
+		background: var(--tone-ok, green);
 		flex-shrink: 0;
 	}
 	.dot.warn {
-		background: #d2b42d;
+		background: var(--tone-warn, #d2b42d);
 	}
 	.dot.bad {
-		background: red;
+		background: var(--tone-bad, red);
 	}
 	.detail {
 		opacity: 0.7;

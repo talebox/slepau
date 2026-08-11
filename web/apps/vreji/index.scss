@@ -75,3 +75,8 @@ svg.frappe-chart {
 		text-align: left;
 	}
 }
+
+// One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
+:root {
+	--hue-offset: -30;
+}

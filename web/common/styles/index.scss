@@ -1,14 +1,14 @@
 @import './cindex';
 
 :root {
-	--background-transparent: #efefefCC;
-	--background-transparent-2: #efefef22;
+	--background-transparent: oklch(0.955 0.024 var(--h) / 0.8);
+	--background-transparent-2: oklch(0.955 0.024 var(--h) / 0.13);
 }
 
 @media (prefers-color-scheme: dark) {
 	:root {
-		--background-transparent: #161f27CC;
-		--background-transparent-2: #161f2722;
+		--background-transparent: oklch(0.23 0.024 var(--h) / 0.8);
+		--background-transparent-2: oklch(0.23 0.024 var(--h) / 0.13);
 	}
 }
 

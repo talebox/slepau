@@ -33,11 +33,11 @@
 
 <style>
 	.status {
-		background: green;
+		background: var(--tone-ok, green);
 		border-radius: 99px;
 	}
 	.status.bad {
-		background: red;
+		background: var(--tone-bad, red);
 	}
 	.container {
 		position: fixed;

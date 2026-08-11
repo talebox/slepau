@@ -1,0 +1,311 @@
+# The UI plan — one machine, many islands
+
+> The `talebox` app grows into the launcher — in the browser and as the
+> installed app's home screen. — `docs/talebox_plan.md`, "Everyday UX"
+
+This is the plan for the whole web surface: the front door, the shell
+that makes nine apps feel like one system, and the revamp each app needs
+to stand in it while still feeling like its own island. It supersedes
+the first draft of `docs/ui/frontdoor.md`; the per-app inventory at the
+bottom is the index future `docs/ui/` entries hang off.
+
+## The rules
+
+The plan's principles, translated to pixels. Stated once, referenced
+everywhere:
+
+1. **Every element answers a question the person at that tier actually
+   has.** Guest: *what is this, can I trust it, how do I run it?*
+   Member: *open my stuff, find a thing, is our data safe, is anything
+   waiting on me?* Admin: member + *is anyone waiting on ME?* An element
+   that answers nobody's question is removed, not restyled.
+2. **Silence over ceremony.** `Safety.svelte` is the house pattern: a
+   capability-gated fetch that renders **nothing at all** when refused.
+   No "log in to see more" teasers; the guest door stays byte-for-byte
+   the guest door.
+3. **One mechanism per job, and the deep screen lives with its data.**
+   Conflicts in chunk, ceremonies in auth, logs in vreji. The system
+   layer badges, links and embeds — it never re-implements. (Corollary:
+   a view two apps carry copies of is in the wrong place — see the
+   dedup table.)
+4. **Green is quiet, red is the only loud color.** Holds for screens
+   exactly as the plan's notification table holds for pushes. A healthy
+   system is one line; detail is a tap away, not a default.
+
+## The shape — shell + islands
+
+Today: nine Parcel entries, and crossing apps is a full page load into a
+page that doesn't know the others exist. The intertwining has no home.
+The fix is not a lobby in front of nine buildings; it's shared
+architecture every app stands on.
+
+**One long-lived shell page owns the system. Each app mounts inside it
+as a lazy, isolated island.**
+
+- **The shell** owns the chrome (gear mark, search, identity + honesty,
+  badges), the top-level router, shared stores and socket lifecycles.
+  It is a plain web page — static HTML + split JS bundles served by
+  nginx or the binary's door like everything else; lazy islands are
+  plain `import()`, a browser feature Tauri merely inherits.
+- **An island** is one app's UI, mounted as its **own Svelte root**
+  (`new App({target})`), not a component in the shell's tree. Svelte 4
+  has no error boundaries; roots are the isolation. A throwing island
+  cannot unmount the shell or its siblings — the shell catches, shows
+  the island sank, offers reload and the standalone door.
+- **The view registry** is the one file the shell reads: per app a tiny
+  eager manifest — name, gear, hue offset, route prefix — plus two lazy
+  imports: the island root, and inline views by resource kind. The
+  registry powers **both** cross-app navigation and `Resolve.svelte`
+  (below): moving between apps and rendering one app's resource inside
+  another are the same mechanism.
+- **The destroy contract** is the per-app revamp, given a precise
+  meaning: an island must be mountable *and unmountable* — release its
+  sockets, remove its global listeners, scope its stores. Today every
+  app assumes it owns the page forever. This is the same discipline the
+  Tauri shell needs; one investment, two payoffs. Sockets themselves
+  move up a level: `SocketDB` instances become registry-owned,
+  refcounted singletons, so crossing chunk → media doesn't tear down
+  chunk's socket and back-navigation is instant. (The Tauri bridge
+  already multiplexes chunk's and media's sockets on one page — this
+  architecture is half-proven in-tree.)
+- **Guest doors stay static MPA.** `home.html`, `run.html`,
+  `what.html`, public `/page/{id}` — no shell, no requirement beyond
+  today's. The split is not app-vs-app; it is *guest door vs. the
+  system*.
+- **Standalone doors survive.** Each app's own entry keeps working on
+  its subdomain shape — the dev loop, deep links, and the door that
+  still opens if the shell regresses.
+
+Why this and not the two neighbors: the MPA's one real argument —
+independent deployment — is a phantom here, because the web dist ships
+as **one release artifact** already; and the hard mono-SPA's one real
+hazard — blast radius — is solved by roots, not by page loads.
+
+### Routing
+
+One `routes.toml` edit, both consumers (the nginx flavors and
+`web.rs`'s built-in door) pick it up:
+
+- Front door path shape: `/app`, `/chunk/app/…`, `/media/app/…`, … all
+  serve the **shell's** html, catch-all style — the same pattern
+  chunk's `~ ^/app` uses today, so refresh and deep links work with no
+  new machinery. The shell router reads the path and mounts the island.
+- Subdomain shape (`chunk.<host>/app`): unchanged, serves the
+  standalone entry.
+- `home.html` stays `= /` on the front door: the guest door. A
+  logged-in visit quietly bounces to `/app` (whoami via
+  `@stores/user`, the auth-home pattern); no cookie, no JS, no cap —
+  the guest door renders, byte-stable.
+
+## The gears — the mural becomes the mechanism
+
+The gear metaphor is literally the answer to "intertwined": meshed
+gears are apps working as one machine. So the gears stop being a
+decorative diagram on one page and become **the app switcher,
+everywhere**:
+
+- **Live, from truth.** One gear per slepau *this box actually
+  carries* (probed the way `hosts.js` builds `HOSTS`), meshed around
+  the talebox ring. Spinning = up and connected; stopped =
+  unreachable; absent = not in this build. The current hardcoded
+  `inactive: true` on media is exactly the outdatedness this retires —
+  state comes from probes and socket status, never from a constant.
+- **"You are here."** Inside chunk, the masthead mark is *chunk's
+  gear* meshing with a fragment of the talebox ring, in chunk's hue.
+  Tap it → the whole gear system opens as an overlay: the switcher.
+  Labels at readable size, thumb-tappable — gears are navigation now,
+  so they meet navigation's bar.
+- **Hero-sized on the front door.** The guest door keeps the full
+  machine as its hero (for a guest, the page is the pitch); the
+  member's home island shows the same component, alive. The gears
+  *are* the launcher — no separate tile grid.
+- **One component.** `web/common` owns it; layout for n gears meshed
+  around a ring is computed (the math already lives in
+  `utils_svg.js`), so the component scales when tavla, dacru, lanli
+  and progra arrive — the current hand-placed three would not.
+
+## Color — one hue, small offsets
+
+One **MAIN hue** for the whole box — a `--hue` token on `:root`, and a
+family-configurable one at that: *your* talebox can be green-ish, the
+cousin's amber-ish. Each island sets only `--hue-offset`; every color
+token derives via OKLCH (`oklch` keeps perceived lightness constant
+across hue rotation, so islands differ in *temperature*, never in
+legibility). Independent islands, one sea.
+
+This means rethinking the token layer over `water.css`, and that was
+**played before it was tokenized**: the palette was chosen by eye in
+the `/hue` playground and is now **locked in** — `hue: 150`, ground
+chroma `0.024`, accent chroma `0.2`, islands fanned ±15 (auth +15,
+chunk −15, media +30, vreji −30, samn +45, zarci −45; talebox, login
+and emojis sit on the main hue). The tokens live in
+`web/common/water.css` (`--hue` / `--hue-offset` / `--h`, every color
+derived in OKLCH), which every page already bundles; each island sets
+only `--hue-offset` in its own entry stylesheet. The status tones
+(`--tone-ok/warn/bad`) never rotate with the hue — green must always
+mean safe — but share its lightness/chroma recipe;
+`Status.svelte`, `SyncStatus.svelte` and the safety screen now read
+them instead of mixing their own greens and reds. Auth's ad-hoc role
+colors (`super`/`admin`/`user` in `Home.svelte`) still owe a fold into
+the same vocabulary.
+
+## Search — one overlay, scoped by island
+
+chunk's Ctrl-F `Search.svelte` generalizes into the chrome: the same
+overlay on every screen, **scoped to the island you're standing on**,
+one gesture to widen to everything. Day one sources: chunk title
+search (`actions.chunks.search` exists) and media filename search;
+results grouped by app, every hit a `/x/{id}` universal link so results
+keep working when a resource's owner is another node. lanli's semantic
+layer slots in behind the same input later; the input never changes.
+
+## Resolve — content intertwines, not just navigation
+
+`Resolve.svelte` in `web/common`: give it any `/x/{id}` and it asks the
+view registry *who renders this kind of resource*, lazy-loads that
+island's inline view, and renders it in place — media inside chunk
+notes, chunks inside zarci, later everything inside tavla. Phased
+honestly:
+
+1. **Local resolution first** — same-box fetch, registry-rendered.
+   Ships with the shell; needs no federation machinery.
+2. **307-following later** — when the doc layer lands
+   (`talebox_federation.md`, workstream D), the same component follows
+   the owner redirect. No call site moves.
+
+Fallback is always a plain link: no view registered, bundle failed to
+load, resource refused — degrade to `<a href="/x/{id}">`, never to a
+broken hole.
+
+## The front door — the island where the machine shows whole
+
+With the shell carrying the system onto every screen, the front door
+itself gets small — which is the point:
+
+- **Guest door** (`home.html`, static): gears hero, the pitch scroll
+  (Truly yours / Local / Flexible / Crazy Fast / Philosophy),
+  `run.html`, `what.html`, the `HomeLocal` fireworks. Unchanged for
+  guests, invisible to members (rule 1: by the tenth visit, "Crazy
+  Fast ⚡" answers nobody's question).
+- **Home island** (`/app`, in the shell), top to bottom:
+  - the machine, hero-sized and alive — the launcher;
+  - **safety, one line when green**: `● Your data is safe — backed up
+    2h ago`, expandable to the current `<dl>`; amber/red arrive
+    pre-expanded, reason first. Post-D5 the line carries its honesty
+    timestamp when stale — *"as of 6pm"*, a replica that can't reach
+    home says when it last knew, never shrugs. A refactor of
+    `Safety.svelte`, not a rewrite: same fetch, same gating, a
+    `<details>` around the table;
+  - **conflicts badge**: `2 copies waiting for you` → chunk's inbox.
+    The count is already in the `/vreji/safety` payload
+    (`conflicts.copies`) — no new endpoint. Zero renders nothing;
+  - **family line** (claims-gated): `4 people · 3 nodes · 1 waiting` →
+    auth's panel, where every ceremony already has its screen (`fed`,
+    `fed/invites`, `fed/flip`, `fed/pins`, `sites/…`). The
+    pending-node badge is the one thing that must not be missable — a
+    joining node is a human staring at `Waiting for approval…`;
+  - **Download my data** — the exit hatch is a right, one tap from
+    home (`talebox_family.md`, workstream D).
+
+## The revamp, per app
+
+What each island sheds (its private copies of system concerns), and
+what it keeps or gains. The destroy contract applies to every row.
+
+| App | Sheds | Keeps / gains |
+|---|---|---|
+| **chunk** | its second login page (`pages/Login.svelte` — deleted; bounce to `/login?path=…`); its drawer wrapper; private Ctrl-F (donates it to the chrome); the `Apps.svelte` name (→ `Views.svelte` — it switches chunk's views, not apps) | all its views; `Conflicts.svelte` stays **the** inbox, badged by the chrome; first island through the door — it proves the contract |
+| **media** | `Drawer.svelte`/`User.svelte` near-copies | its grid; the quota card moves into the chrome's identity popover; proves two refcounted sockets on one page |
+| **auth** | ad-hoc role colors (→ hue vocabulary) | its state-aware home stays the guest-door pattern; the panel is the people/nodes island; the chrome badges its approvals |
+| **vreji** | — | island; stays the truth the safety line reads |
+| **samn**, **zarci** | ad-hoc headers | islands, light adoption; zarci's `Icon.svelte` (named inline SVGs) promotes to `@comps/Icon.svelte`, filled as files are touched — no big-bang migration |
+| **login** | — | **not an island**: it's the threshold, crossed before the shell exists. Standalone, gets the hue language |
+| **emojis** | — | its picker already lives at `@comps/Emojis.svelte`; the page stays a utility |
+| **talebox** | marketing-first layout for members | guest door + shell entry + home island |
+
+Cross-cutting chores, folded in as files are touched: the
+`login?path=` URL is hand-built in six places
+(`{auth,chunk,media,samn}/index.js`, `auth/Home.svelte`,
+`media/store.js`) — one `@utils` helper; chunk's profile-photo upload
+in `Settings.svelte` PATCHes auth, so it belongs in auth's UI
+eventually; the drawer/user-card pattern lands once in the chrome
+instead of a third copy.
+
+**The hole in the map:** `config/routes.toml` routes `lasna/home.html`
+and `lasna/index.html`, but `web/apps/lasna` does not exist — those
+locations 404 today. Create even a media-grade placeholder or pull the
+routes; decided with lasna's chapter-1 fix list, recorded here so it
+stops being invisible.
+
+## What this spends — said out loud
+
+- **The destroy contract is a retrofit.** Every app today leaks
+  listeners and owns its sockets for life. Budget real per-app work;
+  chunk first because it's the richest and proves the pattern.
+- **`SocketDB` grows a lifecycle** (refcount, release, keep-alive
+  grace). `web/common/stores/socket.ts` is load-bearing for every app
+  and the bridge — this is the change to review hardest.
+- **The webview matrix tax applies.** The shell must be verified under
+  `app stack --bundled`, per `app/readme.md` — anything touching
+  routing, storage or asset resolution behaves differently on Tauri's
+  asset protocol.
+- **One `routes.toml` change** (path shape → shell html) — cheap, but
+  it must pass `nginx check` on every flavor and the binary's door
+  together.
+- **The hue rework touches every stylesheet eventually.** The
+  playground step exists precisely so the expensive part happens once,
+  after the palette is chosen by eye, not twice.
+
+## What this refuses
+
+- **A hard mono-SPA** — one eager bundle, one Svelte tree. Roots and
+  lazy islands or nothing; the blast-radius and payload cons are only
+  solved by that structure.
+- **Killing the standalone doors.** The subdomain entries stay. An
+  island reachable only through the shell is an island the shell can
+  sink.
+- **Gears as decoration.** If a gear can't be tapped, labeled and
+  state-truthful, it doesn't ship in the chrome.
+- **A guest-visible "log in to see more".** Rule 2.
+- **A cross-app inbox framework.** The safety line + conflicts badge
+  answer "is anything waiting on me?"; an aggregation layer does not
+  pay for itself at family scale.
+- **Tokenizing the palette before the playground.** Choosing OKLCH
+  offsets in a code review instead of by eye is how a rethink becomes
+  a repaint.
+
+## Sequencing — each step pays alone
+
+1. **Hue playground.** The utility page with live sliders, on real
+   components. **Built and harvested**: `web/apps/hue`, served at
+   `/hue` (a `[front].pages` route beside `/emojis`). The chosen
+   palette is locked into `web/common/water.css` (see "Color" above);
+   the playground stays for the next repaint — its `RECIPES` table and
+   the shipped tokens are the same recipe, and its defaults are the
+   locked values.
+2. **Shell skeleton + registry + home island.** Chrome masthead
+   (mark, identity, honesty slot), router, whoami bounce from
+   `home.html`. Mounts only the home island; the guest door must not
+   change by a byte.
+3. **The gear component, rebuilt.** Computed n-gear layout, live
+   states, overlay switcher; lands in the chrome and swaps into the
+   guest hero. The old hand-placed three retire.
+4. **chunk becomes the first island.** Destroy contract, socket
+   refcounting in `SocketDB`, login page deleted, `Apps.svelte`
+   renamed, drawer folded into the chrome. This step proves the
+   architecture; nothing else adopts until it's green.
+5. **media follows.** Two sockets refcounted on one page, quota into
+   the identity popover.
+6. **Home island grows its strips.** Safety folds to one line,
+   conflicts badge, family line, export link — mostly rearranging
+   already-built work.
+7. **Search overlay** generalized from chunk's, scoped-then-widen.
+8. **`Resolve.svelte`, local-first.** Registry-rendered inline views;
+   the 307 phase waits for the doc layer.
+9. **vreji, samn, zarci adopt**; dedup chores land as their files are
+   touched.
+
+Validation per step: `agent web`; the guest door diffed logged-out
+(byte-stable); `nginx check` when `routes.toml` moves (step 2); `app
+stack --bundled` for anything the shell touches (steps 2–5); the
+standalone doors opened by hand after each adoption.

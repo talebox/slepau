@@ -1,25 +1,25 @@
 @import './fonts/fonts.css';
 
 body {
-  font-family: 
-    -apple-system, 
+  font-family:
+    -apple-system,
     BlinkMacSystemFont,
     OpenSans,
-    'Roboto', 
+    'Roboto',
     sans-serif,
     'Apple Color Emoji',
-    ColorEmojiCOLRv1, 
+    ColorEmojiCOLRv1,
     ColorEmoji,
 
-    system-ui, 
-    'Segoe UI', 
-    
-    'Oxygen', 
-    'Ubuntu', 
-    'Cantarell', 
-    'Fira Sans', 
-    'Droid Sans', 
-    'Helvetica Neue', 
+    system-ui,
+    'Segoe UI',
+
+    'Oxygen',
+    'Ubuntu',
+    'Cantarell',
+    'Fira Sans',
+    'Droid Sans',
+    'Helvetica Neue',
     'Segoe UI Emoji';
   line-height: 1.4;
   max-width: 800px;
@@ -40,51 +40,70 @@ body {
  */
 
 :root {
-  --background-body: #fff;
-  --background: #efefef;
-  --background-alt: #f7f7f7;
-  --selection: #9e9e9e;
-  --text-main: #363636;
-  --text-bright: #000;
-  --text-muted: #70777f;
-  --links: #0076d1;
-  --focus: #0096bfab;
-  --border: #dbdbdb;
-  --code: #000;
+  /* Talebox palette — one hue, a small offset per island.
+     Chosen by eye in /web/hue (docs/ui/plan.md); islands set only
+     --hue-offset. OKLCH keeps lightness constant across the tilt. */
+  --hue: 150;
+  --hue-offset: 0;
+  --h: calc(var(--hue) + var(--hue-offset));
+  /* The two chroma knobs — ground and accent. Islands don't touch
+     these; retune here (or in /hue) and everything follows. */
+  --c-bg: 0.015;
+  --c-acc: 0.2;
+  --c-btn: calc(var(--c-bg) * 1.5); /* buttons ride ground, slightly louder */
+  --background-body: oklch(0.99 var(--c-bg) var(--h));
+  --background: oklch(0.955 var(--c-bg) var(--h));
+  --background-alt: oklch(0.975 var(--c-bg) var(--h));
+  --selection: oklch(0.85 calc(var(--c-acc) * 0.5) var(--h));
+  --text-main: oklch(0.32 var(--c-bg) var(--h));
+  --text-bright: oklch(0.13 var(--c-bg) var(--h));
+  --text-muted: oklch(0.55 var(--c-bg) var(--h));
+  --links: oklch(0.55 var(--c-acc) var(--h));
+  --focus: oklch(0.6 var(--c-acc) var(--h) / 0.67);
+  --border: oklch(0.88 var(--c-bg) var(--h));
+  --code: oklch(0.45 var(--c-acc) var(--h));
   --animation-duration: 0.1s;
-  --button-base: #d0cfcf;
-  --button-hover: #9b9b9b;
-  --scrollbar-thumb: rgb(170, 170, 170);
+  --button-base: oklch(0.9 var(--c-btn) var(--h));
+  --button-hover: oklch(0.8 var(--c-btn) var(--h));
+  --scrollbar-thumb: oklch(0.75 var(--c-bg) var(--h));
   --scrollbar-thumb-hover: var(--button-hover);
-  --form-placeholder: #949494;
-  --form-text: #1d1d1d;
+  --form-placeholder: oklch(0.6 var(--c-bg) var(--h));
+  --form-text: oklch(0.2 var(--c-bg) var(--h));
   --variable: #39a33c;
   --highlight: #ff0;
+  /* Status tones never rotate with the hue — green must always mean
+     safe — but share its lightness/chroma so they sit in the palette. */
+  --tone-ok: oklch(0.55 0.16 150);
+  --tone-warn: oklch(0.55 0.16 85);
+  --tone-bad: oklch(0.55 0.16 25);
   --select-arrow: url("data:image/svg+xml;charset=utf-8,%3C?xml version='1.0' encoding='utf-8'?%3E %3Csvg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' height='62.5' width='116.9' fill='%23161f27'%3E %3Cpath d='M115.3,1.6 C113.7,0 111.1,0 109.5,1.6 L58.5,52.7 L7.4,1.6 C5.8,0 3.2,0 1.6,1.6 C0,3.2 0,5.8 1.6,7.4 L55.5,61.3 C56.3,62.1 57.3,62.5 58.4,62.5 C59.4,62.5 60.5,62.1 61.3,61.3 L115.2,7.4 C116.9,5.8 116.9,3.2 115.3,1.6Z'/%3E %3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background-body: #202b38;
-    --background: #161f27;
-    --background-alt: #1a242f;
-    --selection: #1c76c5;
-    --text-main: #dbdbdb;
-    --text-bright: #fff;
-    --text-muted: #a9b1ba;
-    --links: #41adff;
-    --focus: #0096bfab;
-    --border: #526980;
-    --code: #ffbe85;
+    --background-body: oklch(0.27 var(--c-bg) var(--h));
+    --background: oklch(0.23 var(--c-bg) var(--h));
+    --background-alt: oklch(0.25 var(--c-bg) var(--h));
+    --selection: oklch(0.5 calc(var(--c-acc) * 0.7) var(--h));
+    --text-main: oklch(0.87 calc(var(--c-bg) * 0.5) var(--h));
+    --text-bright: oklch(0.98 calc(var(--c-bg) * 0.3) var(--h));
+    --text-muted: oklch(0.68 var(--c-bg) var(--h));
+    --links: oklch(0.72 var(--c-acc) var(--h));
+    --focus: oklch(0.68 var(--c-acc) var(--h) / 0.67);
+    --border: oklch(0.45 var(--c-bg) var(--h));
+    --code: oklch(0.8 var(--c-acc) var(--h));
     --animation-duration: 0.1s;
-    --button-base: #0c151c;
-    --button-hover: #040a0f;
-    --scrollbar-thumb: var(--button-hover);
-    --scrollbar-thumb-hover: rgb(0, 0, 0);
-    --form-placeholder: #a9a9a9;
-    --form-text: #fff;
+    --button-base: oklch(0.33 var(--c-btn) var(--h));
+    --button-hover: oklch(0.4 var(--c-btn) var(--h));
+    --scrollbar-thumb: oklch(0.35 var(--c-bg) var(--h));
+    --scrollbar-thumb-hover: oklch(0.3 var(--c-btn) var(--h));
+    --form-placeholder: oklch(0.6 var(--c-bg) var(--h));
+    --form-text: oklch(0.95 calc(var(--c-bg) * 0.3) var(--h));
     --variable: #d941e2;
     --highlight: #efdb43;
+    --tone-ok: oklch(0.72 0.15 150);
+    --tone-warn: oklch(0.72 0.15 85);
+    --tone-bad: oklch(0.72 0.15 25);
     --select-arrow: url("data:image/svg+xml;charset=utf-8,%3C?xml version='1.0' encoding='utf-8'?%3E %3Csvg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' height='62.5' width='116.9' fill='%23efefef'%3E %3Cpath d='M115.3,1.6 C113.7,0 111.1,0 109.5,1.6 L58.5,52.7 L7.4,1.6 C5.8,0 3.2,0 1.6,1.6 C0,3.2 0,5.8 1.6,7.4 L55.5,61.3 C56.3,62.1 57.3,62.5 58.4,62.5 C59.4,62.5 60.5,62.1 61.3,61.3 L115.2,7.4 C116.9,5.8 116.9,3.2 115.3,1.6Z'/%3E %3C/svg%3E");
   }
 }

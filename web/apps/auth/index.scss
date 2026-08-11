@@ -59,3 +59,7 @@ details[open].slice>summary::before {
 .good {
 	outline: 1px solid #0F08
 }
+// One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
+:root {
+	--hue-offset: 15;
+}

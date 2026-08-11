@@ -141,14 +141,14 @@
 		width: 0.7em;
 		height: 0.7em;
 		border-radius: 99px;
-		background: green;
+		background: var(--tone-ok, green);
 		flex-shrink: 0;
 	}
 	.dot.warn {
-		background: #d2b42d;
+		background: var(--tone-warn, #d2b42d);
 	}
 	.dot.bad {
-		background: red;
+		background: var(--tone-bad, red);
 	}
 	.reason {
 		margin-block: 0.6em;

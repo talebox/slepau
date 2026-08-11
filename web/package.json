@@ -114,6 +114,13 @@
       ],
       "distDir": "./dist_watch/zarci",
       "publicUrl": "/web/zarci"
+    },
+    "hue": {
+      "source": [
+        "apps/hue/index.html"
+      ],
+      "distDir": "./dist_watch/hue",
+      "publicUrl": "/web/hue"
     }
   },
   "parcelIgnore": [

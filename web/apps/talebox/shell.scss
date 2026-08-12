@@ -1,0 +1,32 @@
+// The shell page. water.css's body has `margin: 20px auto; max-width: 800px`
+// — fine for the guest door's centered column, wrong for a full-bleed shell.
+// Reset to full width, no margin, and make the page a column so the island
+// gets exactly the viewport that the chrome leaves it.
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	max-width: none;
+}
+
+html {
+	height: 100%;
+}
+
+body {
+	display: flex;
+	flex-direction: column;
+	min-height: 100dvh;
+	height: 100%;
+}
+
+// The island is the rest of the page, and it is a *box*: positioned, with a
+// real height. An island that wants all of it insets itself into this — a
+// percentage-height chain would collapse here, since this height comes from
+// flex rather than from the `height` property.
+#island {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}

@@ -25,13 +25,16 @@
 			padding: 8px;
 		}
 
+		/* The machine's box. It insets itself into this and solves its layout
+		   from the shape, so this only has to be positioned and real — not
+		   square. Full width, flush with the top of the page — the door pose
+		   runs the racks straight off the top edge — and a height that stops
+		   short of a screenful so the pitch below it stays in view. */
 		#app {
 			position: relative;
-			height: min(100vh, 100vw);
-			width: min(100vh, 100vw);
-			max-width: 100%;
-			margin-block: calc(max(0px, calc(100vh - 100vw)) / 3);
-			margin-inline: auto;
+			width: 100%;
+			height: min(82vh, 40rem);
+			margin-block: 0;
 			opacity: 0;
 			transition: opacity 1s;
 		}

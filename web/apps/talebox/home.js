@@ -5,11 +5,22 @@ import Home from "./Home.svelte"
 import HomeLocal from "./HomeLocal.svelte"
 import Safety from "./Safety.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
+import { user_promise } from "@stores/user"
+
+// A logged-in visit quietly bounces to the shell. The guest door renders
+// unchanged for everyone else — whoami resolves with logged_in: false for a
+// guest, so nothing here fires for them (docs/ui/plan.md, "byte-stable").
+user_promise.then((u) => {
+	if (u.logged_in) location.replace("/app");
+});
 
 const appEl = document.getElementById("app");
 appEl.style.opacity = 1;
 const app = new Home({
-	target: appEl
+	target: appEl,
+	// the door pose: the train's teeth run from the very top edge and fade
+	// out at the bottom, into the pitch below
+	props: { door: true }
 })
 
 // The honesty widget. This page holds no socket, so with no app bridge it has

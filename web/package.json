@@ -121,6 +121,13 @@
       ],
       "distDir": "./dist_watch/hue",
       "publicUrl": "/web/hue"
+    },
+    "shell": {
+      "source": [
+        "apps/talebox/shell.html"
+      ],
+      "distDir": "./dist_watch/shell",
+      "publicUrl": "/web/shell"
     }
   },
   "parcelIgnore": [

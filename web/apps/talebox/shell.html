@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>Talebox</title>
+	<link rel="icon" type="image/png" href="./assets/favicon.png?width=64&height=64">
+	<meta charset="UTF-8">
+	<meta name="viewport"
+		content="width=device-width, height=device-height,  initial-scale=1.0;" />
+
+	<meta name="description"
+		content="Talebox — your boxes, your data, your story.">
+
+	<!-- Style -->
+	<link rel="stylesheet" href="/common/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.scss">
+	<link rel="stylesheet" href="shell.scss">
+</head>
+
+<body>
+	<!-- The shell chrome: gear mark, identity, honesty slot. -->
+	<div id="chrome"></div>
+	<!-- The island mounts here, as its own Svelte root. -->
+	<main id="island"></main>
+
+	<script type="module" src="npm:@utils/hosts.js"></script>
+	<script>
+		// The shell lives at the front door root, no path prefix. Read off the
+		// path like every other app (hosts.js is a module, deferred; the path is
+		// the only thing available in this classic script).
+		globalThis.PREFIX = location.pathname.startsWith("/shell") ? "/shell" : "";
+	</script>
+	<script type="module" src="shell.js"></script>
+</body>
+
+</html>

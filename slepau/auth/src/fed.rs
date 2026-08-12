@@ -683,6 +683,9 @@ impl Ceremony {
 			wired: self.wired(),
 			copies: doc.policy.default.copies,
 			spread: format!("{:?}", doc.policy.default.spread).to_lowercase(),
+			// The DB's, not the doc's — `get_doc` fills them in.
+			people: 0,
+			waiting: 0,
 			nodes: doc
 				.nodes
 				.iter()
@@ -736,6 +739,16 @@ pub struct DocView {
 	pub wired: bool,
 	pub copies: usize,
 	pub spread: String,
+	/// How many people are in this family, and how many boxes are waiting on
+	/// a human. Not the doc's — the DB's, so [`Ceremony::view`] leaves them at
+	/// zero and the endpoint fills them in.
+	///
+	/// They live here so that "who is in this family" is **one** request. The
+	/// home island's family line and the panel's own header both used to ask
+	/// three doors for one sentence, which on a box rate-limiting 2/s per IP
+	/// is a 429 waiting for a slow phone.
+	pub people: usize,
+	pub waiting: usize,
 	pub nodes: Vec<NodeView>,
 	/// Ownership *exceptions* only. An empty list is the healthy case:
 	/// nodes own what they mint.

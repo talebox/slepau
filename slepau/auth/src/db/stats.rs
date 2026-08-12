@@ -29,6 +29,27 @@ pub struct DBAuthStats {
 	pub revoked: usize,
 }
 
+impl DBAuth {
+	/// How many **humans** this box knows.
+	///
+	/// Not [`DBAuthStats::users`], which is site users and carries `admins`
+	/// beside it as a second number. This is the front door's question — *how
+	/// many people are at this box* — and an admin is a person: on a family box
+	/// the one human present is usually an admin and nothing else, so counting
+	/// only site users answers "1 person" to a household of two.
+	///
+	/// By name, deduped: the same person may hold an admin record and a site
+	/// account, and they are still one person.
+	pub fn people(&self) -> usize {
+		let mut names: std::collections::HashSet<String> =
+			self.admins.keys().cloned().collect();
+		for site in self.sites.values() {
+			names.extend(site.read().unwrap().users.keys().cloned());
+		}
+		names.len()
+	}
+}
+
 impl From<&DBAuth> for DBAuthStats {
 	fn from(value: &DBAuth) -> Self {
 		let now = get_secs();
@@ -36,6 +57,9 @@ impl From<&DBAuth> for DBAuthStats {
 			sites: value.sites.len(),
 			hosts: value.hosts.len(),
 			admins: value.admins.len(),
+			// Site users, and only those — `admins` above is the other half, and
+			// a reader parsing both would double-count if this grew to mean
+			// "humans". That question has its own answer in `DBAuth::people`.
 			users: value
 				.sites
 				.values()

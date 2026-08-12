@@ -12,27 +12,35 @@ lazy_static! {
 		std::path::PathBuf::from(std::env::var("DB_PATH_LOG").unwrap().as_str());
 }
 
-/// Creates a new sonnerie DB at DB_PATH_LOG if non-existent.
+/// Creates a new sonnerie DB at DB_PATH_LOG if non-existent, **directory
+/// included**.
 ///
-/// Make sure DB_PATH_LOG resolves to an existing directory tho.
+/// The folder used to be someone else's job — an unenforced precondition that
+/// four callers knew about (`dev setup`, `dev up --node`, `fed.nu`,
+/// `stack.nu`) and any new one didn't. Missing it was the worst shape a
+/// failure can have: this printed, boot carried on, the port bound, the
+/// service announced itself up, and then every request that logged panicked a
+/// worker thread for the life of the process.
+///
+/// So it makes its own folder, and if it cannot, it says so **here** — a box
+/// that can't write its log is broken at boot, and that is when a human is
+/// looking.
 pub fn init() {
-	let mut main = DB_PATH_LOG.clone();
-	main.push("main");
-	if !main.exists() {
-		match std::fs::OpenOptions::new()
-			.create(true)
-			.write(true)
-			.truncate(true)
-			.open(main.clone())
-		{
-			Ok(_) => {
-				println!("Created new db at {:?}", main);
-			},
-			Err(err) => {
-				println!("Coudn't create db at {:?} because {:?}", main, err);
-			},
-		}
+	let dir = DB_PATH_LOG.as_path();
+	std::fs::create_dir_all(dir)
+		.unwrap_or_else(|err| panic!("Can't make the log folder at {dir:?}: {err}"));
+
+	let main = dir.join("main");
+	if main.exists() {
+		return;
 	}
+	std::fs::OpenOptions::new()
+		.create(true)
+		.write(true)
+		.truncate(true)
+		.open(&main)
+		.unwrap_or_else(|err| panic!("Can't make the log db at {main:?}: {err}"));
+	println!("Created new db at {main:?}");
 }
 
 pub fn transaction() -> CreateTx {

@@ -4,22 +4,18 @@
 	import { actions, refusal } from "./store";
 
 	let doc;
-	// A joining node is a human staring at "Waiting for approval…" —
-	// the count must not be missable from here.
-	let joins = [];
+	// A joining node is a human staring at "Waiting for approval…", so the
+	// count must not be missable from here. It rides on the doc view rather
+	// than a second request: auth rate-limits 2/s per IP, and a page that asks
+	// twice for one header is a page that 429s on a slow phone.
+	$: waiting = doc?.waiting ?? 0;
 
 	function refresh() {
-		return Promise.all([
-			actions
-				.get_fed()
-				.then((v) => v.json())
-				.then((v) => (doc = v)),
-			actions
-				.get_joins()
-				.then((v) => v.json())
-				.then((v) => (joins = v))
-				.catch(() => {}),
-		]).catch((e) => notifications.addError(refusal(e)));
+		return actions
+			.get_fed()
+			.then((v) => v.json())
+			.then((v) => (doc = v))
+			.catch((e) => notifications.addError(refusal(e)));
 	}
 
 	const go = (path) => navigate(`${globalThis.PREFIX}/app/fed/${path}`);
@@ -41,7 +37,7 @@
 				page only starts having answers once there are two.
 			</p>
 			<button on:click={() => go("invites")}>
-				Invite a node{joins.length ? ` — ${joins.length} waiting` : ""}
+				Invite a node{waiting ? ` — ${waiting} waiting` : ""}
 			</button>
 			<p class="hint">Inviting your first node is what starts a family.</p>
 		</div>
@@ -98,7 +94,7 @@
 
 		<div class="ceremonies">
 			<button on:click={() => go("invites")}>
-				Invite a node{joins.length ? ` — ${joins.length} waiting` : ""}
+				Invite a node{waiting ? ` — ${waiting} waiting` : ""}
 			</button>
 			<button on:click={() => go("flip")}>Move a pen</button>
 			<button on:click={() => go("pins")}>Pin copies</button>

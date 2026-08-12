@@ -20,6 +20,20 @@ export const REGISTRY = [
 	},
 ];
 
+/**
+ * A link into another island, in whichever shape this box is served in.
+ *
+ * `hosts.js` already decided that: a subdomain per app when we're on a real
+ * `talebox.` host, a path prefix when we're not. Until an app is an island
+ * (step 4+) crossing to it is a page load, but the *call site* shouldn't have
+ * to know which — so every cross-app link in the shell goes through here.
+ */
+export function app_href(name, path = "") {
+	const base = globalThis.HOSTS?.[name]?.href;
+	if (!base) return `/${name}${path}`;
+	return base.replace(/\/$/, "") + path;
+}
+
 // Match a path against the registry. The home island is the default — an
 // unmapped path under /app lands there rather than blanking the shell.
 export function match_route(path) {

@@ -3,7 +3,6 @@
  */
 import Home from "./Home.svelte"
 import HomeLocal from "./HomeLocal.svelte"
-import Safety from "./Safety.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
 import { user_promise } from "@stores/user"
 
@@ -33,14 +32,11 @@ if (syncEl) {
 	})
 }
 
-// The safety screen. Its data is capability-gated (`status:read`), and
-// the component renders nothing when the fetch is refused — so a guest
-// sees the same front door they always did, and the family sees whether
-// their data is safe.
-const safetyEl = document.getElementById("app-safety");
-if (safetyEl) {
-	new Safety({ target: safetyEl })
-}
+// The safety screen used to mount here. It doesn't any more: this page is the
+// *guest* door, and a guest is exactly who its capability gate refuses. The
+// member who could read it is bounced to /app above, where it is a strip on
+// the home island — one screen, one copy (docs/ui/plan.md, rule 3).
+
 
 if (
 	globalThis.URL_IS_LOCAL

@@ -90,8 +90,24 @@ pub fn public_routes() -> Router {
 
 /// The doc in force. Never an error: a box with no federation answers with
 /// the reason, because a ceremony screen that 404s teaches nobody anything.
-pub async fn get_doc(Extension(ceremony): Extension<Arc<Ceremony>>) -> Json<DocView> {
-	Json(ceremony.view())
+///
+/// Carries the two counts the doc doesn't know (how many people, how many
+/// boxes waiting) so that "who is in this family" is one request rather than
+/// three. Same promise as the rest: a count this caller may not have is a
+/// zero, not a failure.
+pub async fn get_doc(
+	Extension(ceremony): Extension<Arc<Ceremony>>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Json<DocView> {
+	let mut view = ceremony.view();
+	let db = db.read().unwrap();
+	view.people = db.people();
+	view.waiting = db
+		.get_joins(&user_claims.user)
+		.map(|v| v.len())
+		.unwrap_or(0);
+	Json(view)
 }
 
 /// A minted node invite: the DB's half (id, secret, tier) plus the box's

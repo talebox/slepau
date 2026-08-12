@@ -30,6 +30,11 @@
 	let max_age = 86400;
 
 	$: tier_of = (t) => TIERS.find((v) => v.tier === t);
+	/**
+	 * Only what a link can actually hand over. Root is missing on purpose:
+	 * see TIERS in ./store.js.
+	 */
+	const MINTABLE = TIERS.filter((t) => t.by_link);
 	$: weight_says =
 		WEIGHT_SAYS[grant.weight] ?? `${grant.weight} times a normal share.`;
 
@@ -135,7 +140,7 @@
 
 	{#if doc && !doc.holds_root}
 		<div class="slice warn">
-			<b>The pen isn't on this box.</b>
+			<b>The root key isn't on this box.</b>
 			<p>
 				Approving a join signs the document, and the family root secret
 				isn't here. You can mint links and read this page; the signature
@@ -166,7 +171,7 @@
 
 		<div class="field">
 			<span class="field-label">Tier</span>
-			{#each TIERS as t}
+			{#each MINTABLE as t}
 				<label class="choice">
 					<input type="radio" bind:group={grant.tier} value={t.tier} />
 					<span>
@@ -176,6 +181,11 @@
 					</span>
 				</label>
 			{/each}
+			<p class="hint">
+				Signing for the family is not something a link can hand over — the
+				root secret never travels. You carry it in person, from the
+				recovery kit, to a box that has been a member for a while.
+			</p>
 		</div>
 
 		<div class="field">

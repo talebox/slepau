@@ -68,7 +68,7 @@
 					<code class="fingerprint">{doc.root}</code>
 					<br />
 					{#if doc.holds_root}
-						<b>The pen is here.</b> This box can sign the next epoch.
+						<b>The root key is here.</b> This box can sign the next epoch.
 					{:else}
 						The secret half is not on this box, so nothing on this page
 						can be signed from here.

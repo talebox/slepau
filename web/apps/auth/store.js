@@ -61,6 +61,14 @@ export const refusal = (e) => {
  * `means` is what the box can do; `gets` is which keys actually move,
  * said as a consequence rather than an inventory — a tier is not a
  * permission setting, and the form must not read like one.
+ *
+ * `by_link` is whether a link can actually deliver it. All three are
+ * named everywhere a tier is *shown* — badges, the approve dialog, the
+ * node list — but the mint form offers only the deliverable ones.
+ * `root.k` never travels: a link granting root would write a document
+ * saying that box may sign while the thing that lets it sign stays
+ * here. Root is a hand-over, in person, and it has its own ceremony
+ * (docs/ui/federation.md).
  */
 export const TIERS = [
 	{
@@ -69,6 +77,7 @@ export const TIERS = [
 		means:
 			"Keeps a full, verified copy of everything and can read none of it. The right answer for a cousin with a spare disk.",
 		gets: "Gets nothing that opens anything.",
+		by_link: true,
 	},
 	{
 		tier: "member",
@@ -76,6 +85,7 @@ export const TIERS = [
 		means:
 			"Can open what it holds: shows photos and notes to a browser, and stands by to take over.",
 		gets: "Gets the family key. You can't take that back.",
+		by_link: true,
 	},
 	{
 		tier: "root",
@@ -83,6 +93,7 @@ export const TIERS = [
 		means:
 			"Hands out ids and signs this document. There is normally exactly one.",
 		gets: "Gets everything, except the root secret — that never travels.",
+		by_link: false,
 	},
 ];
 

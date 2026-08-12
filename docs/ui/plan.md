@@ -192,8 +192,12 @@ itself gets small — which is the point:
 - **Home island** (`/app`, in the shell), top to bottom:
   - the machine, hero-sized and alive — the launcher;
   - **safety, one line when green**: `● Your data is safe — backed up
-    2h ago`, expandable to the current `<dl>`; amber/red arrive
-    pre-expanded, reason first. Post-D5 the line carries its honesty
+    2h ago`, expandable to the current `<dl>`. **Always one line**,
+    amber and red included: a fresh box is amber for its whole first
+    day (nothing sealed, first scrub 24h out), so pre-expanding on
+    amber means expanded on every visit — which teaches the eye to
+    skip the strip. vreji's headline *is* the reason (`A file is down
+    to its last copy.`); the detail is one tap. Post-D5 the line carries its honesty
     timestamp when stale — *"as of 6pm"*, a replica that can't reach
     home says when it last knew, never shrugs. A refactor of
     `Safety.svelte`, not a rewrite: same fetch, same gating, a

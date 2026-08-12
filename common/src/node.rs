@@ -42,7 +42,7 @@ use std::{
 	sync::{Arc, OnceLock, RwLock},
 };
 
-use axum::Router;
+use axum::{routing::get, Json, Router};
 use client::{
 	demote::CanonSnapshot,
 	journal::{Entry, Journal},
@@ -69,6 +69,39 @@ use crate::{
 /// Run at shutdown, after every task has stopped: save the DB, flush the
 /// cache. Boxed because each service saves a different type.
 pub type Finish = Box<dyn FnOnce() + Send>;
+
+/// `GET /health` — "this service is answering", and nothing else.
+///
+/// Grafted on in [`Slepau::bind`] so every slepau has it by construction,
+/// and **merged rather than layered**: the service's own router already
+/// carries its rate limiter, its authenticator and its timeouts, and a
+/// liveness probe must sit outside all three. Outside the limiter
+/// especially — auth allows 2 requests a second per IP, and a chrome that
+/// spends that budget asking whether auth is up has made the answer no.
+///
+/// Deliberately says nothing a stranger could use: the service's name, and
+/// that it is up. No version, no build, no counts. That is also why
+/// `access-control-allow-origin: *` is safe here and nowhere else — and it
+/// is needed, because in the subdomain shape the chrome asking is on
+/// `talebox.…` and the box answering is on `auth.talebox.…`.
+///
+/// The point of the endpoint is the *absence* of an answer. A 502 from the
+/// proxy, a refused connection or a timeout are all "that gear is stopped";
+/// only a 200 from this route turns it.
+fn health_route(conf: &'static Conf) -> Router {
+	Router::new().route(
+		"/health",
+		get(move || async move {
+			(
+				[
+					("access-control-allow-origin", "*"),
+					("cache-control", "no-store"),
+				],
+				Json(serde_json::json!({ "service": conf.service, "up": true })),
+			)
+		}),
+	)
+}
 
 /// A service with its port already bound and its tasks already spawned.
 ///
@@ -100,6 +133,7 @@ impl Slepau {
 			panic!("{} couldn't bind {}: {err}", conf.service, conf.socket)
 		});
 		info!("[{}] Listening on '{}'.", conf.service, conf.socket);
+		let router = router.merge(health_route(conf));
 		info!("[{}] Public url is on '{}'.", conf.service, conf.url);
 		Self {
 			conf,

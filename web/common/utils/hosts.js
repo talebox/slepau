@@ -14,7 +14,7 @@ function make_app(v, href) {
 		url.pathname = "/" + (v === "talebox" ? "" : v);
 	} else {
 		// Match specific app names
-		url.hostname = url.hostname.replace(/^(samn|chunk|media|auth|gibos|vreji|lasna)\./, "");
+		url.hostname = url.hostname.replace(/^(samn|chunk|media|auth|gibos|vreji|lasna|zarci)\./, "");
 		if (v !== 'talebox') {
 			url.hostname = v + "." + url.hostname;
 		}
@@ -40,6 +40,10 @@ globalThis.HOSTS = {
 	chunk: make_app("chunk"),
 	media: make_app("media"),
 	gibos: make_app("gibos"),
+	// vreji has a door like the rest of them. It was missing here, so anything
+	// asking HOSTS for it (the gear machine) fell back to a path-shaped link,
+	// which is only right on the front door and 404s from any other origin.
+	vreji: make_app("vreji"),
 };
 
 Object.entries(globalThis.HOSTS).forEach(([k, v]) => {

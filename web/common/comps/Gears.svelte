@@ -43,9 +43,20 @@
 	 *              switcher overlay).
 	 *   - "mark" — unlabelled, non-navigating.
 	 *
-	 * Liveness (turning = up, stopped = unreachable) needs a same-origin
-	 * health signal; a cross-origin fetch to an app's door is CORS-blocked.
-	 * The probe lands with a real endpoint; until then every gear turns.
+	 * Liveness: every slepau answers `GET /health` — grafted on in
+	 * `Slepau::bind`, so it exists by construction and sits outside every
+	 * service's rate limiter, authenticator and timeout. It carries
+	 * `access-control-allow-origin: *` because in the subdomain shape the
+	 * chrome asking is a different origin from the box answering.
+	 *
+	 * What we read is the *absence* of an answer: a 502 from the proxy, a
+	 * refused connection or a timeout all mean that gear is down. Only a 200
+	 * says up. A gear we haven't heard about yet is drawn as up — the machine
+	 * must not flash a dead box on every load.
+	 *
+	 * A down gear dims; it does not stop. Stopping one gear of a mesh draws a
+	 * jam — a claim about the whole machine — when what happened is that one
+	 * service isn't answering.
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { solve_ring, solve_train, STEP, P, PAD, ADD, DED, BACK } from "@utils/gears";
@@ -82,21 +93,50 @@
 	};
 
 	const cap = (s) => s[0].toUpperCase() + s.slice(1);
+	/** An app's door with no trailing slash, in whichever shape we're served. */
+	const door_of = (n) =>
+		(globalThis.HOSTS?.[n]?.href ?? `/${n}/`).replace(/\/$/, "");
 	const host = globalThis.location?.host ?? "";
 
 	// ── which islands this box carries ──
 	const carry = (() => {
 		const hosts = globalThis.HOSTS ?? {};
 		return ["auth", "chunk", "media", "vreji"]
-			.filter((n) => hosts[n] || n === "vreji")
+			.filter((n) => hosts[n])
 			.map((n) => ({
 				name: n,
 				label: cap(n),
-				href: hosts[n]?.href ?? `/${n}/app`,
+				// Straight to the app, never the app's front door: a gear is a
+				// member's way into the thing, and `/` is the guest pitch they'd
+				// only be bounced off. Every carried slepau answers `~ ^/app`.
+				// When these become islands this suffix is the registry's prefix
+				// and the whole link stops being a page load.
+				href: door_of(n) + "/app",
+				health: door_of(n) + "/health",
 				hue: HUE[n] ?? 0,
 			}));
 	})();
+	/** name → true/false. Missing means "not asked yet", which draws as up. */
 	let up = {};
+
+	/**
+	 * One round of probes. Cheap (a tiny no-store GET each), but not free, so
+	 * it runs on mount, on a slow interval, and when the tab comes back —
+	 * never while hidden, where the answer can't be seen anyway.
+	 */
+	const PROBE_EVERY = 30000;
+	let probe_timer;
+	async function probe() {
+		if (globalThis.document?.hidden) return;
+		await Promise.all(
+			carry.map((a) =>
+				fetch(a.health, { cache: "no-store" })
+					.then((r) => (up[a.name] = r.ok))
+					.catch(() => (up[a.name] = false)),
+			),
+		);
+		up = up;
+	}
 
 	$: apps = carry.map((a) => ({
 		...a,
@@ -109,13 +149,39 @@
 	let on_mq;
 	let box_w = 0;
 	let box_h = 0;
+	/**
+	 * Whether a re-solve should *glide*.
+	 *
+	 * The train is solved from the measured box, and a box is only measured
+	 * after the first paint — so the very first train is solved against 0×0
+	 * and lands somewhere degenerate. With the glide on from the start, the
+	 * arrival of the real size read as a re-solve and the gears flew in from
+	 * off-screen on every load. The ring never showed it because it doesn't
+	 * depend on the box at all, which is why this only ever happened narrow.
+	 *
+	 * So: the first placement is a cut, every one after it is a glide. Two
+	 * frames, because the truthful position has to be painted before the
+	 * transition is allowed to have an opinion about leaving it.
+	 */
+	let settled = false;
+	$: if (box_w && box_h && !settled) {
+		requestAnimationFrame(() => requestAnimationFrame(() => (settled = true)));
+	}
 	onMount(() => {
 		mq = window.matchMedia(`(max-width: ${narrow_at}px)`);
 		narrow = mq.matches;
 		on_mq = (e) => (narrow = e.matches);
 		mq.addEventListener("change", on_mq);
+
+		probe();
+		probe_timer = setInterval(probe, PROBE_EVERY);
+		document.addEventListener("visibilitychange", probe);
 	});
-	onDestroy(() => mq?.removeEventListener?.("change", on_mq));
+	onDestroy(() => {
+		mq?.removeEventListener?.("change", on_mq);
+		clearInterval(probe_timer);
+		globalThis.document?.removeEventListener?.("visibilitychange", probe);
+	});
 
 	// ── the one clock (see header). Time-based fractions, so a paused tab
 	// resumes ahead but never apart; frozen outright for reduced motion,
@@ -203,6 +269,7 @@
 		viewBox="0 0 {vb[0]} {vb[1]}"
 		preserveAspectRatio="xMidYMid meet"
 		stroke-width={vb[0] * 0.0025}
+		class:glide={settled}
 		bind:this={svg}
 	>
 		{#if narrow}
@@ -348,7 +415,11 @@
 		{/if}
 
 		{#each gears as g (g.name)}
-			<a href={variant === "hero" ? g.href : undefined} class="app">
+			<a
+				href={variant === "hero" ? g.href : undefined}
+				class="app"
+				title={up[g.name] === false ? `${g.label} isn't answering` : g.label}
+			>
 				<g class="place" style="transform:translate({g.at[0]}px,{g.at[1]}px)">
 					<g
 						class="gear"
@@ -442,7 +513,7 @@
 	   below keeps turning. Layout *switches* also reuse these nodes (the
 	   keyed each), morphing gear positions; the viewBox tween is the part
 	   still to come. */
-	.place {
+	.glide .place {
 		transition: transform 0.6s ease;
 	}
 	/* every path is centred on its own origin, so the turn is about 0 0 —
@@ -496,7 +567,8 @@
 	   leaves the solved frame; the glide goes quietly too. Nothing is moving,
 	   so the compositor layers above aren't earning their keep — drop them. */
 	@media (prefers-reduced-motion: reduce) {
-		.place {
+		/* specific enough to beat `.glide .place` above, which it must */
+		.glide .place {
 			transition: none;
 		}
 		.gear,

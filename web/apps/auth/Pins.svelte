@@ -1,5 +1,5 @@
 <script>
-	import { Link } from "@deps/routing";
+	import { Link } from "routing";
 	import { at } from "./base";
 	import { notifications } from "@stores/notifications";
 	import { actions, refusal } from "./store";
@@ -168,9 +168,9 @@
 		background: #8884;
 	}
 	.badge.warn {
-		background: #fa04;
+		background: color-mix(in oklab, var(--tone-warn) 25%, transparent);
 	}
 	.warn-text {
-		color: #fa0;
+		color: var(--tone-warn);
 	}
 </style>

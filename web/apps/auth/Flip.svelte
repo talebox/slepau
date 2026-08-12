@@ -1,5 +1,5 @@
 <script>
-	import { Link } from "@deps/routing";
+	import { Link } from "routing";
 	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import { notifications } from "@stores/notifications";
@@ -253,13 +253,13 @@
 		max-width: 32em;
 	}
 	.warn {
-		border-left: 4px solid #f60;
+		border-left: 4px solid var(--tone-warn);
 	}
 	.danger {
-		border-left: 4px solid #f33;
+		border-left: 4px solid var(--tone-bad);
 	}
 	.attestation {
-		background: #f3300018;
+		background: color-mix(in oklab, var(--tone-bad) 10%, transparent);
 		border-radius: 8px;
 		padding: 0.8em;
 		margin-block: 1em;

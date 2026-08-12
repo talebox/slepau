@@ -1,5 +1,5 @@
 <script>
-  import { Link } from "@deps/routing";
+  import { Link } from "routing";
   import { actions, db } from "./store";
   import nots from "@stores/notifications";
   import BatteryIcon from "./icons/BatteryIcon.svelte";

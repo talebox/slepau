@@ -1,0 +1,224 @@
+/**
+ * The shared utility layer: flex/grid helpers, .round/.border, buttons,
+ * selection outlines — everything water.css (the element layer) does not
+ * cover. Plain CSS on purpose: this is the frozen output of the old sass
+ * tree (common/styles/common/**), whose 2k lines of machinery emitted
+ * exactly this and nothing else. New styles go here as css, or in a
+ * component — never a new preprocessor layer.
+ */
+:root {
+  --background-transparent: oklch(0.955 0.024 var(--h) / 0.8);
+  --background-transparent-2: oklch(0.955 0.024 var(--h) / 0.13);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background-transparent: oklch(0.23 0.024 var(--h) / 0.8);
+    --background-transparent-2: oklch(0.23 0.024 var(--h) / 0.13);
+  }
+}
+.round {
+  border-radius: 10px;
+}
+
+.border {
+  border: 1px solid var(--border);
+}
+
+img {
+  display: block;
+}
+
+:root {
+  --button-icon-size: 64px;
+}
+
+html {
+  font-size: min(15px + 0.25vw, 19px);
+}
+
+svg {
+  height: 1.5em;
+  width: 1.5em;
+}
+
+a.button {
+  display: inline-block;
+  padding: 0.7em;
+  border-radius: 10px;
+  border: 2px solid;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.grid-r {
+  display: grid;
+  --cols: 1;
+  grid-template-columns: repeat(var(--cols), 1fr);
+}
+
+@media (min-width: 36rem) {
+  .grid-r {
+    --cols: 2;
+  }
+}
+@media (min-width: 56rem) {
+  .grid-r {
+    --cols: 3;
+  }
+}
+@media (min-width: 72rem) {
+  .grid-r {
+    --cols: 4;
+  }
+}
+@media (min-width: 92em) {
+  .grid-r {
+    --cols: 5;
+  }
+}
+.page {
+  max-width: 800px;
+  margin: auto;
+}
+
+.f,
+.fr,
+.fc,
+.frw,
+.fcw {
+  display: flex;
+}
+
+.fr {
+  flex-direction: row;
+}
+
+.fc {
+  flex-direction: column;
+}
+
+.frw {
+  flex-flow: row wrap;
+}
+
+.fcw {
+  flex-flow: column wrap;
+}
+
+.fac {
+  align-items: center;
+}
+
+.fjc {
+  justify-content: center;
+}
+
+.tac {
+  text-align: center;
+}
+
+.fw {
+  width: 100%;
+}
+
+.tip {
+  outline: 3px dashed rgba(136, 136, 136, 0.5333333333);
+  border-radius: 12px;
+  padding: 1em;
+  margin-block: 1em;
+  margin-inline: auto;
+  width: fit-content;
+  text-align: center;
+  align-items: center;
+  gap: 1em;
+}
+
+.app-info {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.flex-center {
+  display: flex;
+  height: 100%;
+  flex-flow: column nowrap;
+  justify-content: center;
+  align-items: center;
+}
+
+ul {
+  padding-left: 20px;
+}
+
+.grow-c * {
+  flex-grow: 1;
+}
+
+button.icon {
+  position: relative;
+  padding: 16px;
+}
+
+button.icon.fixed {
+  position: fixed;
+  margin: 0;
+  width: var(--button-icon-size);
+  height: var(--button-icon-size);
+}
+
+.icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+svg {
+  height: 1em;
+}
+
+.selectable, .selected {
+  cursor: pointer;
+}
+
+.selectable {
+  outline: 1px dashed #238dea;
+}
+
+.selectable:hover {
+  outline: 1px solid #238dea;
+}
+
+.selectable.selected, .selected {
+  outline: 2px solid #27af49;
+}
+
+.side-actions {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--button-icon-size) + 30px);
+}
+
+.action {
+  margin: 0;
+  border-radius: 0;
+  width: var(--button-icon-size);
+  height: var(--button-icon-size);
+}
+
+.action:first-of-type {
+  border-top-left-radius: 24px;
+}
+
+.action:last-of-type {
+  border-bottom-left-radius: 24px;
+}
+
+.chunk h1 {
+  margin-top: 0;
+}

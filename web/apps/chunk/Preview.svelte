@@ -1,5 +1,5 @@
 <script>
-	import { Router, Route } from "@deps/routing";
+	import { Router, Route } from "routing";
 	
 	import Preview from "./pages/Preview.svelte";
 </script>

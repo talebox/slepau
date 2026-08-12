@@ -1,5 +1,5 @@
 <script>
-	import { Link } from "@deps/routing";
+	import { Link } from "routing";
 	import { BASE } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";

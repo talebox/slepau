@@ -14,7 +14,7 @@
 	 * with no island left to take it down.
 	 */
 	import { onDestroy } from "svelte";
-	import { Router, Route, Link } from "@deps/routing";
+	import { Router, Route, Link } from "routing";
 	import { BASE } from "./base";
 	import Status from "@comps/Status.svelte";
 

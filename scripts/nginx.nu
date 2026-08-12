@@ -87,6 +87,25 @@ def svc_locations [name: string, svc: record, prefix: string, ctx: record]: noth
 		$blocks = ($blocks | append $"rewrite ^($prefix)/?$ ($prefix)($redirect) redirect;")
 	}
 
+	# `app = true`: the member UI is a shell island, so the old member-door
+	# urls bounce to the one member url, `/app/<name>…`. On a subdomain the
+	# shell lives on the *front* host, so the bounce crosses hosts; `$http_host`
+	# keeps the port, which `server_name` would drop.
+	if ($svc | get -o app | default false) {
+		if $prefix == "" {
+			$blocks = ($blocks | append $"location ~ ^/app\(?<rest>$|/.*$\) {
+	if \($http_host ~ ^($name)\\.\(?<front>.+\)$\) {
+		return 302 $scheme://$front/app/($name)$rest;
+	}
+	return 302 /app/($name)$rest;
+}")
+		} else {
+			$blocks = ($blocks | append $"location ~ ^($prefix)/app\(?<rest>$|/.*$\) {
+	return 302 /app/($name)$rest;
+}")
+		}
+	}
+
 	for page in ($svc | get -o pages | default {} | transpose matcher file) {
 		$blocks = ($blocks | append (page_block (page_matcher $page.matcher $prefix) $page.file $ctx.web))
 	}

@@ -2,6 +2,14 @@ import { fetchE } from "@utils/network";
 import { writable } from "svelte/store";
 
 /**
+ * Vreji's api, namespaced the way every other island's is (`/vreji/…`).
+ * Behind its own subdomain door these were bare (`/keys`, `/ips`); the shell
+ * proved that was always wrong — the front door routes vreji under `/vreji/`,
+ * and so does the subdomain's path shape.
+ */
+const API = "/vreji";
+
+/**
  * All timestamps in vreji's API are in **seconds** since UNIX epoch.
  * (Exception: GET /:key serializes raw records in nanos,
  * a format shared with samn — don't use it for this UI.)
@@ -12,19 +20,19 @@ const by_last_time_desc = (a, b) => b[1][0] - a[1][0];
 const entries_sorted = (v) => Object.entries(v).sort(by_last_time_desc);
 
 export const actions = {
-	keys: () => fetchE("/keys").then((v) => v.json()),
+	keys: () => fetchE(`${API}/keys`).then((v) => v.json()),
 	/** Unique service prefixes (auth, chunk, media, ...) derived from /keys */
 	services: () =>
 		actions
 			.keys()
 			.then((keys) => [...new Set(keys.map((k) => k.split("_")[0]))].sort()),
-	ips: () => fetchE("/ips").then((v) => v.json()).then(entries_sorted),
-	users: () => fetchE("/by_user").then((v) => v.json()).then(entries_sorted),
+	ips: () => fetchE(`${API}/ips`).then((v) => v.json()).then(entries_sorted),
+	users: () => fetchE(`${API}/by_user`).then((v) => v.json()).then(entries_sorted),
 	/** Most recent records matching {ip, user, id, limit} */
 	records: (query = {}) =>
-		fetchE(`/anything?${new URLSearchParams(query)}`).then((v) => v.json()),
+		fetchE(`${API}/anything?${new URLSearchParams(query)}`).then((v) => v.json()),
 	stats_data: (query = {}) =>
-		fetchE(`/stats?${new URLSearchParams(query)}`)
+		fetchE(`${API}/stats?${new URLSearchParams(query)}`)
 			.then((v) => v.json())
 			.then((v) => {
 				const period = query.period ?? 3600;

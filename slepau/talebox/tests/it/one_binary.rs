@@ -64,9 +64,9 @@ fn fake_dist(root: &Path) {
 	for (path, body) in [
 		("talebox/home.html", "<h1>front door</h1>"),
 		("chunk/home.html", "<h1>chunk home</h1>"),
-		("chunk/index.html", "<h1>chunk app</h1>"),
 		("chunk/index.abc.js", "export const a = 1;"),
 		("login/index.html", "<h1>login</h1>"),
+		("shell/shell.html", "<h1>shell</h1>"),
 	] {
 		let file = root.join(path);
 		fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -237,10 +237,22 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	assert_eq!(status, 200);
 	assert!(body.contains("text/javascript"), "a module script's type");
 
-	// The deep SPA route: a reload of /chunk/app/<id> gets the app back
+	// The old member door bounces to the one member url, deep route and all
 	let (status, body) = request(node.ports.web, "GET", "/chunk/app/babab-dabab", None);
+	assert_eq!(status, 302, "/chunk/app… is the shell's now: {body}");
+	assert!(
+		body
+			.to_lowercase()
+			.contains("location: /app/chunk/babab-dabab"),
+		"…deep route and all: {body}"
+	);
+	// The one member url: the shell answers, deep routes reload
+	let (status, body) = request(node.ports.web, "GET", "/app/chunk/babab-dabab", None);
 	assert_eq!(status, 200);
-	assert!(body.contains("chunk app"), "deep routes reload");
+	assert!(
+		body.contains("shell"),
+		"deep routes reload the shell: {body}"
+	);
 	let (status, body) = request(node.ports.web, "GET", "/chunk/", None);
 	assert!(body.contains("chunk home"), "and / is still the home page");
 	assert_eq!(status, 200);

@@ -1,5 +1,5 @@
 <script>
-	import { Router, Route, Link, navigate } from "@deps/routing";
+	import { Router, Route, Link, navigate } from "routing";
 	import * as s from "./Login.module.scss";
 	import Notifications from "@comps/Notifications.svelte";
 	import { notifications } from "/common/stores/notifications";

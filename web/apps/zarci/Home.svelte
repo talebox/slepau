@@ -1,7 +1,7 @@
 <script>
 	import Chip from './Chip.svelte';
 	import Icon from './Icon.svelte';
-	import { Link } from '@deps/routing';
+	import { Link } from 'routing';
 	import observeAll from '@utils/appear_on_scroll';
 	import { onMount } from 'svelte';
 

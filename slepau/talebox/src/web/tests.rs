@@ -106,12 +106,32 @@ fn web_is_the_whole_dist() {
 
 #[test]
 fn a_deep_spa_route_reloads_into_the_apps_index() {
-	// The rule commit dc6784c depends on: `location ~ ^/chunk/app`
-	for path in ["/chunk/app", "/chunk/app/", "/chunk/app/babab-dabab"] {
-		assert_eq!(file(path).as_deref(), Some("chunk/index.html"), "{path}");
+	// The rule commit dc6784c depends on: `location ~ ^/app` serves the
+	// shell, deep route and all
+	for path in ["/app", "/app/chunk", "/app/chunk/babab-dabab"] {
+		assert_eq!(file(path).as_deref(), Some("shell/shell.html"), "{path}");
 	}
-	assert_eq!(file("/media/app/xyz").as_deref(), Some("media/index.html"));
-	assert_eq!(file("/auth/app").as_deref(), Some("auth/index.html"));
+	// …and the old member doors bounce to the one member url (`app = true`)
+	for (path, to) in [
+		("/chunk/app", "/app/chunk"),
+		("/chunk/app/babab-dabab", "/app/chunk/babab-dabab"),
+		("/media/app/xyz", "/app/media/xyz"),
+		("/auth/app", "/app/auth"),
+	] {
+		assert_eq!(
+			get(path),
+			Route::Redirect {
+				permanent: false,
+				to: to.into()
+			},
+			"{path}"
+		);
+	}
+	// `/chunk/apple` is not the member door — it's chunk's api
+	assert!(
+		!matches!(get("/chunk/apple"), Route::Redirect { .. }),
+		"/chunk/apple must not match the app bounce"
+	);
 }
 
 #[test]
@@ -150,9 +170,11 @@ fn a_root_redirect_bounces_instead_of_serving_a_home() {
 			"{path}"
 		);
 	}
-	for path in ["/vreji/app", "/vreji/app/babab-dabab"] {
-		assert_eq!(file(path).as_deref(), Some("vreji/index.html"), "{path}");
-	}
+	// …and vreji's old member door bounces like every `app = true` slepau's
+	assert_eq!(get("/vreji/app"), Route::Redirect {
+		permanent: false,
+		to: "/app/vreji".into()
+	});
 }
 
 #[test]

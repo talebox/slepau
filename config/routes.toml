@@ -16,6 +16,10 @@
 #   pages          location matcher -> html file under the web dist. The
 #                  matcher is written for the *subdomain* shape; the path
 #                  shape gets `/<name>` spliced in by the renderer.
+#   app            the member UI is a shell island: `/app…` on this
+#                  slepau's doors redirects to the front door's
+#                  `/app/<name>…`. One member URL, one shape — the app has
+#                  no standalone member door to drift from the shell.
 #   stream         the service carries a websocket at /stream
 #   root_redirect  `/` bounces here instead of proxying (samn, vreji)
 #   media          this host also routes media (its app embeds photos)
@@ -30,24 +34,27 @@ port = 4000
 
 [slepau.auth]
 port = 4001
-pages = { "= /" = "auth/home.html", "~ ^/app" = "auth/index.html" }
+app = true
+pages = { "= /" = "auth/home.html" }
 
 [slepau.chunk]
 port = 4002
 stream = true
 media = true
-pages = { "= /" = "chunk/home.html", "~ ^/app" = "chunk/index.html", "~ ^/preview" = "chunk/preview.html" }
+app = true
+pages = { "= /" = "chunk/home.html", "~ ^/preview" = "chunk/preview.html" }
 
 [slepau.media]
 port = 4003
 stream = true
 max_body = "200M"
-pages = { "= /" = "media/home.html", "~ ^/app" = "media/index.html" }
+app = true
+pages = { "= /" = "media/home.html" }
 
 [slepau.vreji]
 port = 4004
+app = true
 root_redirect = "/app"
-pages = { "~ ^/app" = "vreji/index.html" }
 
 [slepau.samn]
 port = 4005
@@ -58,7 +65,7 @@ pages = { "~ ^/app" = "samn/index.html" }
 
 [slepau.lasna]
 port = 4006
-pages = { "= /" = "lasna/home.html", "~ ^/app" = "lasna/index.html" }
+# No pages: lasna has no web app yet — routing one here would 404.
 # The wildcard proquint server: every `<device>.talebox` that isn't a
 # plajva name lands on the client leg. Server flavor only.
 relay = { device = 7000, client = 7001 }

@@ -1,5 +1,5 @@
 <script>
-	import { Link, navigate } from "@deps/routing";
+	import { Link, navigate } from "routing";
 	import { BASE, at } from "./base";
 	import { notifications } from "@stores/notifications";
 	import { actions, refusal } from "./store";
@@ -189,7 +189,7 @@
 		opacity: 0.75;
 	}
 	.bad-text {
-		color: #fa0;
+		color: var(--tone-warn);
 	}
 	.row {
 		display: flex;
@@ -211,10 +211,10 @@
 		background: #8884;
 	}
 	.tier.member {
-		background: #08f6;
+		background: color-mix(in oklab, var(--links) 40%, transparent);
 	}
 	.tier.root {
-		background: #f806;
+		background: color-mix(in oklab, var(--tone-warn) 40%, transparent);
 	}
 	dl {
 		display: grid;

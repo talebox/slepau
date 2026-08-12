@@ -29,9 +29,16 @@
 		logged_in = v.logged_in;
 	});
 
-	$: color = claims?.super ? "#B3664C" : claims?.admin ? "#4C99B3" : "#4AB595";
+	// The role's tone, from the shared vocabulary (water.css): a super admin
+	// carries the warn tone (weight), an admin the accent, a user the ok tone.
+	$: color = claims?.super
+		? "var(--tone-warn)"
+		: claims?.admin
+			? "var(--links)"
+			: "var(--tone-ok)";
 
-	const color_alpha = (color, a) => (color && a ? color + a : color);
+	const color_alpha = (color, pct) =>
+		`color-mix(in oklab, ${color} ${pct}%, transparent)`;
 	setTimeout(resize, 50);
 </script>
 
@@ -142,7 +149,7 @@
 			<span
 				style={`padding:2.5px 5px;background:${color_alpha(
 					color,
-					"60"
+					40
 				)};border-radius:6px`}
 				>{claims.super ? "super admin" : claims.admin ? "admin" : "user"}</span
 			> <code>{claims.user}</code></b
@@ -156,7 +163,7 @@
 
 {#if claims.admin}
 	<a href={BASE}>
-		<button style:background={color_alpha(color, "80")}>
+		<button style:background={color_alpha(color, 55)}>
 			Open the panel <svg
 				fill="currentColor"
 				viewBox="0 0 16 16"

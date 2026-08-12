@@ -4,7 +4,7 @@
     import * as s from "./Well.module.scss";
     import { debounce } from "@utils/timeout";
     import { actions, editing_id$ } from "../store";
-    import { navigate } from "@deps/routing";
+    import { navigate } from "routing";
     import Loading from "@comps/Loading.svelte";
 
     let showing = false;

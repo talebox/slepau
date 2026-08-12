@@ -2,7 +2,7 @@
 	import { at } from "../base";
 	import "./Chunk.css";
 	import { getContext, onDestroy } from "svelte";
-	import { navigate } from "@deps/routing";
+	import { navigate } from "routing";
 	import { chunkValueToHtml } from "@utils/formatting";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
 

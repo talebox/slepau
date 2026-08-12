@@ -110,6 +110,9 @@ fn routing(out_dir: &Path) {
 		\t/// `/<name>` and `/<name>/` bounce here (a path under the prefix)\n\
 		\t/// instead of serving a home page.\n\
 		\tpub root_redirect: Option<&'static str>,\n\
+		\t/// The member UI is a shell island: `/<name>/app…` bounces to\n\
+		\t/// the one member url, `/app/<name>…`.\n\
+		\tpub app: bool,\n\
 		\tpub pages: &'static [Page],\n\
 		}\n\
 		\n",
@@ -140,8 +143,12 @@ fn routing(out_dir: &Path) {
 			Some(v) => format!("Some({v:?})"),
 			None => "None".into(),
 		};
+		let app = svc
+			.get("app")
+			.and_then(toml::Value::as_bool)
+			.unwrap_or(false);
 		src.push_str(&format!(
-			"\tService {{ name: {name:?}, root_redirect: {root_redirect}, pages: &[\n"
+			"\tService {{ name: {name:?}, root_redirect: {root_redirect}, app: {app}, pages: &[\n"
 		));
 		if let Some(pages) = svc.get("pages").and_then(|p| p.as_table()) {
 			for (matcher, file) in pages {

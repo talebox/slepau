@@ -1,10 +1,9 @@
 <script>
 	import { slide } from "svelte/transition";
 	import { flip } from "svelte/animate";
-	import { navigate } from "@deps/routing";
+	import { navigate } from "routing";
 	import { db, local_settings$, editing_id$, actions } from "../store";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
-	import "./ChunkPage.scss";
 	import { setContext } from "svelte";
     import { passed_since_pretty } from "@utils/utils";
 

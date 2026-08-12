@@ -8,7 +8,7 @@
 	 * there on purpose: crossing to another island and back is not emptying
 	 * your basket.
 	 */
-	import { Link, Router, Route, navigate } from '@deps/routing';
+	import { Link, Router, Route, navigate } from 'routing';
 	import { BASE } from './base';
 	import Nrf24 from './Nrf24.svelte';
 	import Home from './Home.svelte';

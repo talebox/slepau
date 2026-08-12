@@ -9,7 +9,7 @@
 
 	<!-- Style -->
 	<link rel="stylesheet" href="/common/water.css">
-	<link rel="stylesheet" href="npm:@styles/index.scss">
+	<link rel="stylesheet" href="npm:@styles/index.css">
 	<link rel="stylesheet" href="npm:@styles/home.scss">
 	<link rel="stylesheet" href="home.scss">
 
@@ -86,7 +86,7 @@
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
 	<script>
-		// The door shape, read off the path — same line everywhere, see chunk/index.html
+		// The door shape, read off the path — same line everywhere, see @utils/base.js
 		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|media|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
 	</script>
 	<!-- Server interaction -->

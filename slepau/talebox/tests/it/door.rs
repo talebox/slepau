@@ -122,17 +122,35 @@ async fn a_service_root_without_its_slash_is_a_permanent_redirect() {
 	);
 }
 
-/// **A deep SPA route survives a reload.** `/chunk/app/babab-dabab` is a
+/// **A deep SPA route survives a reload.** `/app/chunk/babab-dabab` is a
 /// prefix match onto the shell, which is what makes a bookmarked note open
 /// instead of 404ing — and the reason commit `dc6784c` made the shell's own
-/// assets absolute.
+/// assets absolute. The *old* member door (`/chunk/app…`) bounces to the one
+/// member url instead of serving a second copy of the app.
 #[tokio::test]
 async fn a_deep_app_route_is_answered_by_the_shell_it_reloads_into() {
 	let (_dir, router) = door("spa");
-	for path in ["/chunk/app", "/chunk/app/babab-dabab", "/chunk/app/a/b/c"] {
+	for path in [
+		"/app",
+		"/app/chunk",
+		"/app/chunk/babab-dabab",
+		"/app/chunk/a/b/c",
+	] {
 		let (status, body) = get(router.clone(), path).await;
 		assert_eq!(status, StatusCode::OK, "{path}");
-		assert!(body.contains("chunk app"), "{path} got: {body:?}");
+		assert!(body.contains("shell"), "{path} got: {body:?}");
+	}
+	for (path, to) in [
+		("/chunk/app", "/app/chunk"),
+		("/chunk/app/babab-dabab", "/app/chunk/babab-dabab"),
+	] {
+		let res = door("spa")
+			.1
+			.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+			.await
+			.unwrap();
+		assert_eq!(res.status(), StatusCode::FOUND, "{path}");
+		assert_eq!(res.headers().get("location").unwrap(), to, "{path}");
 	}
 }
 

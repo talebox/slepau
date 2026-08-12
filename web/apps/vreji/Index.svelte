@@ -6,10 +6,14 @@
 	 * **The destroy contract.** Nothing to release: vreji holds no socket, and
 	 * every fetch it makes belongs to a component under this one. What it does
 	 * need that chunk doesn't is a gate — this is the box's activity log, and
-	 * only a super admin may read it. Behind its own door `index.js` asks
-	 * before mounting; in the shell there is no such moment, so the root asks.
+	 * only a super admin may read it. The shell has no moment to ask at, so
+	 * the root asks (`Gate`).
 	 */
-	import { Router, Route, Link } from "@deps/routing";
+	import { Router, Route, Link } from "routing";
+	// The island's own furniture (nav, filters, chart tweaks). Imported here —
+	// not by a door's html — so it rides the island's lazy bundle through the
+	// only door there is.
+	import "./island.scss";
 	import { BASE } from "./base";
 	import Gate from "@comps/Gate.svelte";
 	import { user_assert_super } from "@stores/user";

@@ -2,14 +2,14 @@
 	import { at } from "../base";
 	import { slide, fade } from "svelte/transition";
 	import { flip } from "svelte/animate";
-	import { navigate } from "@deps/routing";
+	import { navigate } from "routing";
 	import { actions, db, editing_id$ } from "../store";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import * as s from "./Well.module.scss";
 	import Chunks from "../comps/Chunks.svelte";
 	import { setContext } from "svelte";
 	import { passed_since_pretty } from "@utils/utils";
-	import { Link } from "@deps/routing";
+	import { Link } from "routing";
 
 	// VVVVV This is Common to Views VVVVV
 	export let id = "";

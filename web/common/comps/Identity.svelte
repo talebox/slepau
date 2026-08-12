@@ -28,7 +28,7 @@
 	import { identity$ } from "@stores/chrome";
 	import { logout, login } from "@utils/utils";
 	import UserImg from "@comps/UserImg.svelte";
-	import { navigate } from "@deps/routing";
+	import { navigate } from "routing";
 
 	/** "chrome" | "panel" */
 	export let variant = "chrome";

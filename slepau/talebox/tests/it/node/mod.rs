@@ -124,10 +124,9 @@ pub fn fake_dist(root: &Path) {
 	for (path, body) in [
 		("talebox/home.html", "<h1>front door</h1>"),
 		("chunk/home.html", "<h1>chunk home</h1>"),
-		("chunk/index.html", "<h1>chunk app</h1>"),
 		("auth/home.html", "<h1>auth home</h1>"),
-		("auth/index.html", "<h1>auth app</h1>"),
 		("login/index.html", "<h1>login</h1>"),
+		("shell/shell.html", "<h1>shell</h1>"),
 	] {
 		let file = root.join(path);
 		std::fs::create_dir_all(file.parent().unwrap()).unwrap();

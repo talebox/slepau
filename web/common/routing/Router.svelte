@@ -3,7 +3,7 @@
   import { writable, derived } from "svelte/store";
   import { LOCATION, ROUTER } from "./contexts.js";
   import { globalHistory } from "./history.js";
-  import { pick, match, stripSlashes, combinePaths } from "./utils.js";
+  import { pick, combinePaths } from "./utils.js";
 
   export let basepath = "/";
   export let url = null;
@@ -13,7 +13,6 @@
 
   const routes = writable([]);
   const activeRoute = writable(null);
-  let hasActiveRoute = false; // Used in SSR to synchronously set that a Route is active.
 
   // If locationContext is not set, this is the topmost Router in the tree.
   // If the `url` prop is given we force the location to it.
@@ -57,25 +56,10 @@
     route._path = path;
     route.path = combinePaths(basepath, path);
 
-    if (typeof window === "undefined") {
-      // In SSR we should set the activeRoute immediately if it is a match.
-      // If there are more Routes being registered after a match is found,
-      // we just skip them.
-      if (hasActiveRoute) {
-        return;
-      }
-
-      const matchingRoute = match(route, $location.pathname);
-      if (matchingRoute) {
-        activeRoute.set(matchingRoute);
-        hasActiveRoute = true;
-      }
-    } else {
-      routes.update(rs => {
-        rs.push(route);
-        return rs;
-      });
-    }
+    routes.update(rs => {
+      rs.push(route);
+      return rs;
+    });
   }
 
   function unregisterRoute(route) {
@@ -97,8 +81,7 @@
   }
   // This reactive statement will be run when the Router is created
   // when there are no Routes and then again the following tick, so it
-  // will not find an active Route in SSR and in the browser it will only
-  // pick an active Route after all Routes have been registered.
+  // will only pick an active Route after all Routes have been registered.
   $: {
     const bestMatch = pick($routes, $location.pathname);
     activeRoute.set(bestMatch);

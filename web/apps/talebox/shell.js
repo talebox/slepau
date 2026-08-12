@@ -11,8 +11,9 @@
  * here — the entry doesn't change, so nothing is torn down.
  */
 import Shell from "./Shell.svelte";
-import { navigate } from "@deps/routing";
-import { REGISTRY, match_route, mount_island, owns } from "@stores/registry";
+import { navigate } from "routing";
+import { REGISTRY, match_route, owns } from "@stores/registry";
+import { mount_island } from "@stores/islands";
 
 new Shell({
 	target: document.getElementById("chrome"),
@@ -83,14 +84,10 @@ addEventListener("click", (e) => {
 	if (!REGISTRY.some((r) => owns(r, url.pathname))) return;
 
 	e.preventDefault();
-	// Through the router's history, not `history.pushState`.
-	//
-	// `@deps/routing` keeps its own cached copy of the location, refreshed only
-	// by its own `navigate` or by a popstate. A raw pushState leaves that cache
-	// stale, so an island's Router initialises against the URL we were on
-	// *before* the click — which doesn't match its basepath, so it matches
-	// nothing and renders nothing. One history for the whole page, or the shell
-	// and its islands disagree about where they are.
+	// Through the router's history, not `history.pushState`: `routing`'s
+	// listeners are how the islands' Routers hear about the move — one history
+	// for the whole page, or the shell and its islands disagree about where
+	// they are.
 	//
 	// It is also why there is no "only crossings" case here: because this is the
 	// islands' own history, a link *within* the island the user is already on is

@@ -53,7 +53,7 @@ as a lazy, isolated island.**
   (`new App({target})`), not a component in the shell's tree. Svelte 4
   has no error boundaries; roots are the isolation. A throwing island
   cannot unmount the shell or its siblings — the shell catches, shows
-  the island sank, offers reload and the standalone door.
+  the island sank, offers reload.
 - **The view registry** is the one file the shell reads: per app a tiny
   eager manifest — name, gear, hue offset, route prefix — plus two lazy
   imports: the island root, and inline views by resource kind. The
@@ -74,9 +74,16 @@ as a lazy, isolated island.**
   `what.html`, public `/page/{id}` — no shell, no requirement beyond
   today's. The split is not app-vs-app; it is *guest door vs. the
   system*.
-- **Standalone doors survive.** Each app's own entry keeps working on
-  its subdomain shape — the dev loop, deep links, and the door that
-  still opens if the shell regresses.
+- **The shell is the only member door.** (Revised — this plan first said
+  "standalone doors survive", and the surviving doors turned out to be
+  where every routing, bundling and Tauri-consistency bug bred: each app
+  lived in two mount contexts, and the dual-homed entries are what broke
+  Parcel's lazy islands. `app = true` in `config/routes.toml` is the
+  contract now: the old member urls — `/chunk/app…`, `chunk.<host>/app…`
+  — 302 to `/app/chunk…` from every door.) samn and zarci are the
+  exception, deliberately: they are `optional` and not routed on the
+  front door, so the shell's origin can't reach their apis — they keep
+  their standalone doors and stay out of the registry.
 
 Why this and not the two neighbors: the MPA's one real argument —
 independent deployment — is a phantom here, because the web dist ships
@@ -88,12 +95,12 @@ hazard — blast radius — is solved by roots, not by page loads.
 One `routes.toml` edit, both consumers (the nginx flavors and
 `web.rs`'s built-in door) pick it up:
 
-- Front door path shape: `/app`, `/chunk/app/…`, `/media/app/…`, … all
-  serve the **shell's** html, catch-all style — the same pattern
-  chunk's `~ ^/app` uses today, so refresh and deep links work with no
-  new machinery. The shell router reads the path and mounts the island.
-- Subdomain shape (`chunk.<host>/app`): unchanged, serves the
-  standalone entry.
+- Front door path shape: `/app`, `/app/chunk/…`, `/app/media/…` all
+  serve the **shell's** html, catch-all style, so refresh and deep links
+  work with no new machinery. The shell router reads the path and mounts
+  the island. The old member-door shapes (`/chunk/app…` and subdomain
+  `chunk.<host>/app…`) 302 to it — rendered from the table's `app = true`
+  by both consumers.
 - `home.html` stays `= /` on the front door: the guest door. A
   logged-in visit quietly bounces to `/app` (whoami via
   `@stores/user`, the auth-home pattern); no cookie, no JS, no cap —
@@ -230,7 +237,7 @@ what it keeps or gains. The destroy contract applies to every row.
 | **media** | `Drawer.svelte`/`User.svelte` near-copies | its grid; the quota card moves into the chrome's identity popover; proves two refcounted sockets on one page |
 | **auth** | ad-hoc role colors (→ hue vocabulary); the ceremonies' long theory (→ `/app/fed/how`) | its state-aware home stays the guest-door pattern; the panel is the people/nodes island; the chrome badges its approvals; gains the one federation map — `docs/ui/federation.md` |
 | **vreji** | — | island; stays the truth the safety line reads |
-| **samn**, **zarci** | ad-hoc headers | islands, light adoption; zarci's `Icon.svelte` (named inline SVGs) promotes to `@comps/Icon.svelte`, filled as files are touched — no big-bang migration |
+| **samn**, **zarci** | ad-hoc headers | **not islands** (revised): they are `optional` and not routed on the front door, so the shell's origin can't reach their apis — they keep their standalone doors; zarci's `Icon.svelte` (named inline SVGs) promotes to `@comps/Icon.svelte`, filled as files are touched — no big-bang migration |
 | **login** | — | **not an island**: it's the threshold, crossed before the shell exists. Standalone, and **achromatic** — `--c-bg`/`--c-acc` zeroed in its entry stylesheet. It is the one page every slepau lands you on, so it tilts toward none of them; color returns the moment you're through |
 | **emojis** | — | its picker already lives at `@comps/Emojis.svelte`; the page stays a utility |
 | **talebox** | marketing-first layout for members | guest door + shell entry + home island |
@@ -244,18 +251,15 @@ is exactly what a person who forgot it doesn't have (the admin-minted
 reset link exists, but nothing on /login points to it).
 
 Cross-cutting chores, folded in as files are touched: the
-`login?path=` URL is hand-built in six places
-(`{auth,chunk,media,samn}/index.js`, `auth/Home.svelte`,
-`media/store.js`) — one `@utils` helper; chunk's profile-photo upload
-in `Settings.svelte` PATCHes auth, so it belongs in auth's UI
-eventually; the drawer/user-card pattern lands once in the chrome
-instead of a third copy.
+`login?path=` URL is hand-built in several places (`samn/index.js`,
+`auth/Home.svelte`, `media/store.js`) — one `@utils` helper; chunk's
+profile-photo upload in `Settings.svelte` PATCHes auth, so it belongs
+in auth's UI eventually; the drawer/user-card pattern lands once in
+the chrome instead of a third copy.
 
-**The hole in the map:** `config/routes.toml` routes `lasna/home.html`
-and `lasna/index.html`, but `web/apps/lasna` does not exist — those
-locations 404 today. Create even a media-grade placeholder or pull the
-routes; decided with lasna's chapter-1 fix list, recorded here so it
-stops being invisible.
+**The hole in the map** — closed: lasna's phantom `pages` were pulled
+from `config/routes.toml`; when lasna grows a web app it gets routed
+then.
 
 ## What this spends — said out loud
 
@@ -281,9 +285,14 @@ stops being invisible.
 - **A hard mono-SPA** — one eager bundle, one Svelte tree. Roots and
   lazy islands or nothing; the blast-radius and payload cons are only
   solved by that structure.
-- **Killing the standalone doors.** The subdomain entries stay. An
-  island reachable only through the shell is an island the shell can
-  sink.
+- ~~**Killing the standalone doors.**~~ Revised — killed on purpose.
+  The fear was "an island reachable only through the shell is an island
+  the shell can sink"; what actually sank things was every app living in
+  two mount contexts (routing drift, the Tauri table fork, and the
+  bundler assert that blocked lazy islands all traced back to it). The
+  islands' `/app` route serves one static html; if the shell regresses,
+  everything regresses together and loudly — which is the failure mode
+  we can actually notice and fix.
 - **Gears as decoration.** If a gear can't be tapped, labeled and
   state-truthful, it doesn't ship in the chrome.
 - **A guest-visible "log in to see more".** Rule 2.
@@ -333,22 +342,23 @@ stops being invisible.
      only a super admin may open, carry `@comps/Gate.svelte`. Through
      their own doors it costs a frame of nothing: `user_promise` is one
      shared promise and is already settled by then.
-   - **The eager registry has a number now.** Six entries make the
-     shell's bundle 700 KB where the first three made it 502 KB — these
-     three add 198 KB to every load, and two of them are for admins.
-     Real `import()`s still hit `@parcel/bundler-default`'s
-     `assert(assets.length === 1)`, and making the roots async in their
-     own targets too doesn't move it, so the trigger isn't the
-     sync/async mix. Until that is fixed, "a member who never opens
-     samn never downloads it" is a promise this plan cannot keep; the
-     measurement is in `registry.js` beside the workaround.
+   - **The registry went lazy for real** (revised — the eager registry
+     was a 700 KB bundle and a documented bundler assert). Every island
+     is a true `() => import(...)` now: the shell's sync JS is ~33 KB
+     and each island's ~30–220 KB loads on first visit. Two things made
+     it possible: killing the standalone member doors (an island root
+     that is also another target's entry was half the trigger), and the
+     manifest/loader split — `registry.js` (shared, loader-free, safe
+     for the guest door's Gears) vs `islands.js` (shell-only, the
+     `import()`s, each through the app's one-line `island.js` seam —
+     see its comment for the bundler reason).
 
-   No gears point at these three: `HOSTS` has no entry for samn or
-   zarci, and that stays true — a box shouldn't advertise a door it may
-   not be carrying. Being an island is still what makes a link that
-   *does* reach them stay in the shell.
+   No gears point at samn or zarci: `HOSTS` has no entry for them, and
+   that stays true — a box shouldn't advertise a door it may not be
+   carrying.
 
 Validation per step: `agent web`; the guest door diffed logged-out
-(byte-stable); `nginx check` when `routes.toml` moves (step 2); `app
-stack --bundled` for anything the shell touches (steps 2–5); the
-standalone doors opened by hand after each adoption.
+(byte-stable); `nginx check` when `routes.toml` moves; `app stack
+--bundled` for anything the shell touches. When touching the registry
+or islands, cold-build (`rm -rf .parcel-cache`) before trusting it: a
+warm parcel re-run after a bundler crash reports success from cache.

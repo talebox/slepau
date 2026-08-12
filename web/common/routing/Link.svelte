@@ -2,7 +2,7 @@
   import { getContext, createEventDispatcher } from "svelte";
   import { ROUTER, LOCATION } from "./contexts.js";
   import { navigate } from "./history.js";
-  import { startsWith, resolve, shouldNavigate } from "./utils.js";
+  import { resolve, shouldNavigate } from "./utils.js";
 
   export let to = "#";
   export let replace = false;
@@ -15,7 +15,7 @@
 
   let href, isPartiallyCurrent, isCurrent, props;
   $: href = to === "/" ? $base.uri : resolve(to, $base.uri);
-  $: isPartiallyCurrent = startsWith($location.pathname, href);
+  $: isPartiallyCurrent = $location.pathname.startsWith(href);
   $: isCurrent = href === $location.pathname;
   $: ariaCurrent = isCurrent ? "page" : undefined;
   $: props = getProps({

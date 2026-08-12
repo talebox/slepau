@@ -1,5 +1,5 @@
 <script>
-	import { Link } from "@deps/routing";
+	import { Link } from "routing";
 	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
@@ -399,13 +399,13 @@
 		margin: 0;
 	}
 	.custody {
-		border-left: 4px solid #fa0;
+		border-left: 4px solid var(--tone-warn);
 	}
 	.warn {
-		border-left: 4px solid #f60;
+		border-left: 4px solid var(--tone-warn);
 	}
 	.warn-text {
-		color: #fa0;
+		color: var(--tone-warn);
 	}
 	.about {
 		max-width: 32em;
@@ -427,9 +427,9 @@
 		background: #8884;
 	}
 	.tier.member {
-		background: #08f6;
+		background: color-mix(in oklab, var(--links) 40%, transparent);
 	}
 	.tier.root {
-		background: #f806;
+		background: color-mix(in oklab, var(--tone-warn) 40%, transparent);
 	}
 </style>

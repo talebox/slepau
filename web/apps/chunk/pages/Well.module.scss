@@ -1,5 +1,3 @@
-@use "sass:color";
-@import "@styles/cindex.scss";
 
 .left,
 .right {
@@ -11,12 +9,12 @@
 }
 
 .left {
-	background: get-color-material(red);
+	background: #f44336 /* material red, was get-color-material(red) */;
 	opacity: 0;
 }
 
 .right {
-	background: get-color-material(blue);
+	background: #2196f3 /* material blue, was get-color-material(blue) */;
 
 	left: 50%;
 	opacity: 0.03;

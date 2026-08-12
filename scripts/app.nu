@@ -52,7 +52,10 @@ def mirror_if_changed [src: string, dst: string] {
 # so an unchanged bundle doesn't trigger a rebuild.
 export def app_dist [] {
 	build web
-	mkdir app/dist app/dist/web app/dist/app app/dist/chunk/app app/dist/login
+	mkdir app/dist app/dist/web app/dist/app app/dist/login
+	# The member app used to be mirrored here; it is a shell island now
+	# (/app/chunk), and a stale copy would ship a second, drifting member UI.
+	rm -rf app/dist/chunk/app
 
 	# /web/<app>/… — every hashed asset, exactly as built
 	let n = (mirror_if_changed web/dist app/dist/web)
@@ -63,8 +66,12 @@ export def app_dist [] {
 	# segment deeper (/app/chunk, /app/media); `protocol.rs` walks up to this
 	# file for all of them, the way nginx's `~ ^/app` does.
 	$n = $n + (if (copy_if_changed web/dist/shell/shell.html app/dist/app/index.html) { 1 } else { 0 })
-	$n = $n + (if (copy_if_changed web/dist/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
-	$n = $n + (if (copy_if_changed web/dist/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
+	# The guest face(s) from the table ([front].public — chunk today): the one
+	# guest home the bundle holds. `protocol.rs`'s generated `routing::PAGES`
+	# reads the same key, so the door and the bundle agree by construction.
+	for svc in (open config/routes.toml | get front.public | values | uniq) {
+		$n = $n + (if (copy_if_changed $"web/dist/($svc)/home.html" $"app/dist/($svc)/index.html") { 1 } else { 0 })
+	}
 	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })
 
 	if $n > 0 {
@@ -127,7 +134,7 @@ export def "app stack" [
 	# The box's owner, seeded so the door is usable without a terminal.
 	let stack = (stack up --release=$release --one-binary=$one_binary --seed "rubend:rdpmzxqwer")
 	let node = $stack.node
-	print $"[stack] the guest door is the same stack: ($node)/chunk/app"
+	print $"[stack] the browser door is the same stack: ($node)/app/chunk"
 
 	let code = try {
 		print $"[stack] launching the app against ($node)."

@@ -14,7 +14,7 @@
 	 * the shell there is no such moment.
 	 */
 	import { onDestroy } from "svelte";
-	import { Router, Route, Link, navigate } from "@deps/routing";
+	import { Router, Route, Link, navigate } from "routing";
 	import { BASE } from "./base";
 	import Gate from "@comps/Gate.svelte";
 	import { user_assert_super } from "@stores/user";

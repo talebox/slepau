@@ -149,6 +149,18 @@ pub(super) fn table(path: &str, method: &Method) -> Route {
 				};
 			}
 		}
+		// `app`: the member UI is a shell island — the old member-door url
+		// bounces to the one member url, deep route and all.
+		if svc.app {
+			if let Some(deep) = rest.strip_prefix("/app") {
+				if deep.is_empty() || deep.starts_with('/') {
+					return Route::Redirect {
+						permanent: false,
+						to: format!("/app/{}{deep}", svc.name),
+					};
+				}
+			}
+		}
 		// The pages: `= /<svc>/` exact, `~ ^/<svc>/app` prefix (the SPA rule)
 		for page in svc.pages {
 			if page_matches(page, path) {

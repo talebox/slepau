@@ -14,16 +14,6 @@ const SPLAT_PENALTY = 1;
 const ROOT_POINTS = 1;
 
 /**
- * Check if `string` starts with `search`
- * @param {string} string
- * @param {string} search
- * @return {boolean}
- */
-export function startsWith(string, search) {
-  return string.substr(0, search.length) === search;
-}
-
-/**
  * Check if `segment` is a root segment
  * @param {string} segment
  * @return {boolean}
@@ -182,10 +172,10 @@ function pick(routes, uri) {
           .join("/");
         break;
       }
-			
-			let dynamicMatch = paramRe.exec(routeSegment);
-			let optionalDynamic = routeSegment?.startsWith(":?");
-			
+
+      let dynamicMatch = paramRe.exec(routeSegment);
+      let optionalDynamic = routeSegment?.startsWith(":?");
+
       if (uriSegment === undefined && !optionalDynamic) {
         // URI is shorter than the route, no match
         // uri:   /users
@@ -195,7 +185,7 @@ function pick(routes, uri) {
       }
 
       if (dynamicMatch && !isRootUri) {
-        const value = decodeURIComponent(uriSegment??"");
+        const value = decodeURIComponent(uriSegment ?? "");
         params[dynamicMatch[1]] = value;
       } else if (routeSegment !== uriSegment) {
         // Current segments don't match, not dynamic, not splat, so no match
@@ -217,16 +207,6 @@ function pick(routes, uri) {
   }
 
   return match || default_ || null;
-}
-
-/**
- * Check if the `path` matches the `uri`.
- * @param {string} path
- * @param {string} uri
- * @return {?object}
- */
-function match(route, uri) {
-  return pick([route], uri);
 }
 
 /**
@@ -269,7 +249,7 @@ function addQuery(pathname, query) {
  */
 function resolve(to, base) {
   // /foo/bar, /baz/qux => /foo/bar
-  if (startsWith(to, "/")) {
+  if (to.startsWith("/")) {
     return to;
   }
 
@@ -284,7 +264,7 @@ function resolve(to, base) {
   }
 
   // profile, /users/789 => /users/789/profile
-  if (!startsWith(toSegments[0], ".")) {
+  if (!toSegments[0].startsWith(".")) {
     const pathname = baseSegments.concat(toSegments).join("/");
 
     return addQuery((basePathname === "/" ? "" : "/") + pathname, toQuery);
@@ -332,14 +312,4 @@ function shouldNavigate(event) {
   );
 }
 
-function hostMatches(anchor) {
-  const host = location.host
-  return (
-    anchor.host == host ||
-    // svelte seems to kill anchor.host value in ie11, so fall back to checking href
-    anchor.href.indexOf(`https://${host}`) === 0 ||
-    anchor.href.indexOf(`http://${host}`) === 0
-  )
-}
-
-export { stripSlashes, pick, match, resolve, combinePaths, shouldNavigate, hostMatches };
+export { pick, resolve, combinePaths, shouldNavigate };

@@ -1,11 +1,8 @@
 <script>
 	/**
-	 * Chunk's root — the same component through either door.
-	 *
-	 * Standalone it is mounted by `index.js` after the login gate; in the
-	 * shell the registry mounts it into `#island` (docs/ui/plan.md, step 4).
-	 * Nothing here knows which: `BASE` answers where its routes live, and the
-	 * chrome above it is either the page's or the shell's.
+	 * Chunk's root — an island. The shell mounts it into `#island`
+	 * (docs/ui/plan.md, step 4); there is no other member door
+	 * (config/routes.toml `app = true`). `BASE` answers where its routes live.
 	 *
 	 * **The destroy contract.** Nothing here releases a socket, because
 	 * nothing here holds one: chunk's connection is open exactly as long as
@@ -22,7 +19,7 @@
 	 * it on the way out. Same contract, other direction.
 	 */
 	import { onDestroy } from "svelte";
-	import { Router, Route } from "@deps/routing";
+	import { Router, Route } from "routing";
 
 	import { BASE, at } from "./base";
 	import { db, watch_conflicts } from "./store";

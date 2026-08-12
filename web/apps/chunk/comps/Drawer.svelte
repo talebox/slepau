@@ -7,7 +7,7 @@
    * (`@comps/Identity.svelte`). What's left is what only chunk can offer.
    */
   import { at } from "../base"
-  import { navigate } from "@deps/routing"
+  import { navigate } from "routing"
   import { conflicts$, local_settings$ } from "../store"
   import { IN_SHELL } from "@utils/base"
   import Drawer from "@comps/Drawer.svelte"

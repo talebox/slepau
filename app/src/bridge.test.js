@@ -227,8 +227,11 @@ test("the patched global routes the table the front door routes", async () => {
 		"/auth/user/babab_dabab/photo",
 		"/chunk/chunks",
 		"/vreji/logs",
+		// The old member-door url: the node's now, which answers 302 to
+		// /app/chunk — the bundle stopped carrying it (`app_dist`)
+		"/chunk/app",
 	]
-	const ours = ["/", "/web/chunk/index.js", "/login", "/chunk/", "/chunk/app"]
+	const ours = ["/", "/web/chunk/index.js", "/login", "/chunk/", "/app/chunk"]
 	for (const url of [...node, ...ours]) await globalThis.fetch(url)
 
 	assert.deepEqual(
@@ -237,6 +240,71 @@ test("the patched global routes the table the front door routes", async () => {
 		"the node's, over the core's transport"
 	)
 	assert.deepEqual(passed, ours, "the bundle's, left to the webview")
+})
+
+test("the bridge's regexes are the routing table's", () => {
+	// `NODE_PATH`/`GUEST_PATH` are hand-written twins of the lists
+	// `src-tauri/build.rs` generates from `config/routes.toml` — an init
+	// script can't read a file at runtime, so this pins them to the table
+	// instead. A light regex scan, not a TOML parser: the shapes it reads
+	// (`[slepau.<name>]`, `app = true`, `relay = …`, `[front].public`) are
+	// the same ones build.rs consumes.
+	const table = readFileSync(
+		new URL("../../config/routes.toml", import.meta.url),
+		"utf8"
+	)
+	const services = []
+	let guest = []
+	let current
+	for (const raw of table.split("\n")) {
+		const line = raw.trim()
+		const header = line.match(/^\[(.+)\]$/)
+		if (header) {
+			const svc = header[1].match(/^slepau\.(\w+)$/)
+			current = svc ? { name: svc[1], relay: false, app: false } : undefined
+			if (current) services.push(current)
+			if (header[1] === "front") current = "front"
+			continue
+		}
+		if (current === "front") {
+			// public = { "/page/" = "chunk" } — the guest face(s), which are
+			// the homes `app_dist` (scripts/app.nu) puts in the bundle
+			const pub_ = line.match(/^public\s*=\s*\{(.*)\}/)
+			if (pub_)
+				guest = [...pub_[1].matchAll(/=\s*"(\w+)"/g)].map((m) => m[1])
+		} else if (current) {
+			if (/^relay\s*=/.test(line)) current.relay = true
+			if (/^app\s*=\s*true/.test(line)) current.app = true
+		}
+	}
+	assert.ok(services.length >= 6, "the table scan found the slepau")
+
+	// The regexes, out of the source the harness already read
+	const source = readFileSync(new URL("./bridge.js", import.meta.url), "utf8")
+	const names_in = (name) => {
+		const m = source.match(new RegExp(`const ${name} = /\\^\\\\/\\((.+?)\\)`))
+		assert.ok(m, `${name} is where this test expects it`)
+		return m[1].split("|").sort()
+	}
+
+	// NODE_PATH: every slepau except the relay (lasna), whose wildcard host
+	// is its own server block — a path can't mean it
+	assert.deepEqual(
+		names_in("NODE_PATH"),
+		services.filter((s) => !s.relay).map((s) => s.name).sort()
+	)
+	// GUEST_PATH: the guest face's home, and nothing else
+	assert.deepEqual(names_in("GUEST_PATH"), guest.sort())
+
+	// And the member-door urls of every `app = true` slepau go to the node,
+	// which answers 302 to /app/<name> — mirror of
+	// `the_old_member_doors_go_home_via_the_node` in protocol.rs
+	const NODE = new RegExp(source.match(/const NODE_PATH = \/(.+)\//)[1])
+	const GUEST = new RegExp(source.match(/const GUEST_PATH = \/(.+)\//)[1])
+	for (const { name } of services.filter((s) => s.app)) {
+		const path = `/${name}/app`
+		assert.ok(NODE.test(path) && !GUEST.test(path), `${path} is the node's`)
+	}
 })
 
 test("the console is copied to the core, level and all", async () => {

@@ -1,5 +1,5 @@
 <script>
-	import { navigate } from "@deps/routing";
+	import { navigate } from "routing";
 	import Loading from "../comps/Loading.svelte";
 	import { chunkValueToHtml } from "@utils/formatting";
 	import { fetchE } from "@utils/network";

@@ -121,7 +121,10 @@ test("every router basepath comes from a base module", () => {
 
 test("PREFIX is set by the identical snippet in every template", () => {
 	const setters = html.filter(([, src]) => src.includes("globalThis.PREFIX"))
-	assert.ok(setters.length >= 9, `found ${setters.length} templates setting PREFIX`)
+	// The shell, samn's and zarci's doors, and the guest pages that link into
+	// the member side. Fewer than before on purpose: the member doors of
+	// auth/chunk/media/vreji are the shell now (config/routes.toml `app`).
+	assert.ok(setters.length >= 5, `found ${setters.length} templates setting PREFIX`)
 	const lines = new Set(
 		setters.map(([, src]) =>
 			src.match(/globalThis\.PREFIX\s*=[^\n]*/)[0].trim()

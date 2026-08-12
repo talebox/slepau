@@ -1,7 +1,7 @@
 <script>
 	import { at } from "../base";
 	import { IN_SHELL } from "@utils/base";
-	import { Router, Route, navigate } from "@deps/routing";
+	import { Router, Route, navigate } from "routing";
 	import Notes from "./Notes.svelte";
 	import Edit from "./Edit.svelte";
 	import Well from "./Well.svelte";

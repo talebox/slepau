@@ -9,11 +9,10 @@
 	 * whole of it.
 	 *
 	 * The gate is here because this is the panel: sites, people, and the
-	 * ceremonies that rewrite the placement doc. Behind its own door `index.js`
-	 * asks before mounting; in the shell there is no such moment.
+	 * ceremonies that rewrite the placement doc. The shell is the only door,
+	 * and it has no moment to ask at — so the root asks.
 	 *
-	 * **The wrapper.** `index.scss` is auth's own door only — the shell links
-	 * its own stylesheet — so the panel's shared furniture (the slices, the way
+	 * **The wrapper.** The panel's shared furniture (the slices, the way
 	 * back up, the two verdict buttons) lives in this component's style block
 	 * instead, scoped to `.panel`. Global because the markup wearing those
 	 * classes belongs to the pages below this one; scoped to the wrapper
@@ -21,7 +20,7 @@
 	 * outline leaking onto chunk's dot is not a thing anyone would think to
 	 * look for.
 	 */
-	import { Router, Route } from "@deps/routing";
+	import { Router, Route } from "routing";
 	import { BASE } from "./base";
 	import Gate from "@comps/Gate.svelte";
 	import { user_assert_admin } from "@stores/user";

@@ -1,5 +1,5 @@
 <script>
-    import { Link } from "@deps/routing";
+    import { Link } from "routing";
     import PassedSince from "@comps/PassedSince.svelte";
     import Error from "./Error.svelte";
     import { actions, refresh } from "./store";

@@ -1,5 +1,5 @@
 <script>
-    import { Link } from "@deps/routing";
+    import { Link } from "routing";
     import PassedSince from "@comps/PassedSince.svelte";
 
     /** Entries of [name, [last_time_secs, count, byAction, byOther]] */

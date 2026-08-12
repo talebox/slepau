@@ -28,13 +28,9 @@
 
   registerRoute(route);
 
-  // There is no need to unregister Routes in SSR since it will all be
-  // thrown away anyway.
-  if (typeof window !== "undefined") {
-    onDestroy(() => {
-      unregisterRoute(route);
-    });
-  }
+  onDestroy(() => {
+    unregisterRoute(route);
+  });
 </script>
 
 {#if $activeRoute !== null && $activeRoute.route === route}

@@ -1,5 +1,5 @@
 <script>
-	import { navigate } from "@deps/routing";
+	import { navigate } from "routing";
 	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import { debounce } from "@utils/timeout";

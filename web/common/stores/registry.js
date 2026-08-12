@@ -28,6 +28,7 @@
 // the plan's "a member who never opens samn never downloads it", and it is a
 // bundler bug, not a shape we chose.
 import { APP, IN_SHELL, island_prefix } from "@utils/base";
+import AuthIsland from "../../apps/auth/Index.svelte";
 import ChunkIsland from "../../apps/chunk/Index.svelte";
 import VrejiIsland from "../../apps/vreji/Index.svelte";
 import SamnIsland from "../../apps/samn/Index.svelte";
@@ -44,6 +45,15 @@ export const REGISTRY = [
 		hue_offset: 0,
 		prefix: island_prefix("talebox"),
 		island: async () => ({ default: Home }),
+	},
+	// The panel. It gates itself (`@comps/Gate.svelte`, admin) because in the
+	// shell there is no door to ask at, and it is the last gear that used to
+	// leave the shell — every federation ceremony now happens under the chrome.
+	{
+		name: "auth",
+		hue_offset: 15,
+		prefix: island_prefix("auth"),
+		island: async () => ({ default: AuthIsland }),
 	},
 	{
 		name: "chunk",

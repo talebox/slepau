@@ -1,72 +1,9 @@
-.slices {
-	display: flex;
-	flex-flow: column;
-	gap: 1em;
-	align-items: center;
-	width: 100%;
-	justify-content: stretch;
-}
+// Auth's own door only. Inside the shell this file is not loaded — the shell
+// links its own — so the panel's furniture (slices, the way back up, the two
+// verdict buttons) moved into `Index.svelte`, which is mounted through either
+// door. The hue tilt below is stated twice for the same reason, and the
+// registry's `hue_offset` is the copy the shell reads.
 
-.slice {
-	margin: 0;
-	width: 100%;
-	padding: 0.5em 1em;
-	border-radius: 6px;
-	outline: 1px solid grey;
-}
-
-.slice>summary {
-	width: 100%;
-	display: flex;
-	flex-flow: row;
-	gap: 0.5em;
-	align-items: center;
-	padding: 0;
-	margin: 0;
-	background: initial;
-}
-
-details {
-	margin: 0;
-}
-
-details[open].slice>summary {
-	margin-bottom: 1em;
-}
-
-details.slice>summary::before {
-	content: "🔺";
-	transform: rotate(90deg);
-}
-
-details[open].slice>summary::before {
-	transform: rotate(180deg);
-}
-
-.new {
-	/* outline: 1px dashed grey; */
-	background: initial;
-}
-
-.search {
-	/* width: 100%; */
-}
-
-// The way back up — every panel page below the root carries one.
-a.back {
-	display: inline-block;
-	margin-bottom: 0.5em;
-	font-size: 0.9em;
-	opacity: 0.8;
-}
-
-.bad {
-	outline: 1px solid #F008
-}
-
-.good {
-	outline: 1px solid #0F08
-}
 // One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
 :root {
 	--hue-offset: 15;

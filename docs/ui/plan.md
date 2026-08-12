@@ -204,7 +204,13 @@ itself gets small — which is the point:
     `<details>` around the table;
   - **conflicts badge**: `2 copies waiting for you` → chunk's inbox.
     The count is already in the `/vreji/safety` payload
-    (`conflicts.copies`) — no new endpoint. Zero renders nothing;
+    (`conflicts.copies`) — no new endpoint. Zero renders nothing.
+    **It is a strip on this island, not a badge in the chrome.** A
+    chrome badge would have to be live, and live means the chrome
+    holding `/chunk/stream` open on every page of the shell — which
+    undoes the whole point of a socket that is open exactly while
+    something watches it (step 4). One request on the island that
+    already makes it says the same thing and costs nothing to leave;
   - **family line** (claims-gated): `4 people · 3 nodes · 1 waiting` →
     auth's panel, where every ceremony already has its screen (`fed`,
     `fed/invites`, `fed/flip`, `fed/pins`, `sites/…`). The
@@ -317,7 +323,30 @@ stops being invisible.
 8. **`Resolve.svelte`, local-first.** Registry-rendered inline views;
    the 307 phase waits for the doc layer.
 9. **vreji, samn, zarci adopt**; dedup chores land as their files are
-   touched.
+   touched. **Done.** Two things it settled that the earlier steps had
+   left open:
+
+   - **An island gates itself.** Behind its own door an app asks who
+     you are in `index.js`, against the loading screen in its html, and
+     mounts nothing until the answer is yes. The shell has no such
+     moment — the registry mounts the root — so vreji and samn, which
+     only a super admin may open, carry `@comps/Gate.svelte`. Through
+     their own doors it costs a frame of nothing: `user_promise` is one
+     shared promise and is already settled by then.
+   - **The eager registry has a number now.** Six entries make the
+     shell's bundle 700 KB where the first three made it 502 KB — these
+     three add 198 KB to every load, and two of them are for admins.
+     Real `import()`s still hit `@parcel/bundler-default`'s
+     `assert(assets.length === 1)`, and making the roots async in their
+     own targets too doesn't move it, so the trigger isn't the
+     sync/async mix. Until that is fixed, "a member who never opens
+     samn never downloads it" is a promise this plan cannot keep; the
+     measurement is in `registry.js` beside the workaround.
+
+   No gears point at these three: `HOSTS` has no entry for samn or
+   zarci, and that stays true — a box shouldn't advertise a door it may
+   not be carrying. Being an island is still what makes a link that
+   *does* reach them stay in the shell.
 
 Validation per step: `agent web`; the guest door diffed logged-out
 (byte-stable); `nginx check` when `routes.toml` moves (step 2); `app

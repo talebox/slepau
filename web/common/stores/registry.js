@@ -16,8 +16,22 @@
 // So the shape below is the lazy one — `island()` is async and awaited at the
 // call site — and only the body is eager. When the bundler question is
 // settled these become real dynamic imports and nothing else moves.
+//
+// **What it costs, measured** (step 9, six entries): the shell's bundle is
+// 700 KB where five eager entries would be 502 KB. vreji, samn and zarci add
+// 198 KB to every page load of the shell, and two of the three are
+// super-admin-only. Making all three real `import()`s builds until it doesn't:
+// `@parcel/bundler-default` throws `assert(assets.length === 1)` out of
+// `skipUnusedDependencies`. Importing them asynchronously from their own
+// doors too — so the asset is async in both targets — doesn't move it either,
+// so the trigger isn't the sync/async mix. This is the one thing in the way of
+// the plan's "a member who never opens samn never downloads it", and it is a
+// bundler bug, not a shape we chose.
 import { APP, IN_SHELL, island_prefix } from "@utils/base";
 import ChunkIsland from "../../apps/chunk/Index.svelte";
+import VrejiIsland from "../../apps/vreji/Index.svelte";
+import SamnIsland from "../../apps/samn/Index.svelte";
+import ZarciIsland from "../../apps/zarci/Index.svelte";
 import MediaIsland from "../../apps/media/Index.svelte";
 import Home from "../../apps/talebox/Home.svelte";
 
@@ -42,6 +56,28 @@ export const REGISTRY = [
 		hue_offset: 30,
 		prefix: island_prefix("media"),
 		island: async () => ({ default: MediaIsland }),
+	},
+	// The three below gate themselves (`@comps/Gate.svelte`) or need no gate
+	// at all. They have no entry in `HOSTS`, so no gear points at them and
+	// nothing advertises a door this box may not carry — but a link that does
+	// reach them now stays in the shell like every other island.
+	{
+		name: "vreji",
+		hue_offset: -30,
+		prefix: island_prefix("vreji"),
+		island: async () => ({ default: VrejiIsland }),
+	},
+	{
+		name: "samn",
+		hue_offset: 45,
+		prefix: island_prefix("samn"),
+		island: async () => ({ default: SamnIsland }),
+	},
+	{
+		name: "zarci",
+		hue_offset: -45,
+		prefix: island_prefix("zarci"),
+		island: async () => ({ default: ZarciIsland }),
 	},
 ];
 

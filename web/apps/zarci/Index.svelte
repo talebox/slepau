@@ -1,4 +1,13 @@
 <script>
+	/**
+	 * Zarci's root — the same component through either door (docs/ui/plan.md,
+	 * step 9). See `chunk/Index.svelte` for the contract.
+	 *
+	 * **The destroy contract.** Nothing to release: zarci holds no socket and
+	 * gates nobody — it's the storefront. `cart` lives in the module and stays
+	 * there on purpose: crossing to another island and back is not emptying
+	 * your basket.
+	 */
 	import { Link, Router, Route, navigate } from '@deps/routing';
 	import { BASE } from './base';
 	import Nrf24 from './Nrf24.svelte';
@@ -9,6 +18,9 @@
 
 	$: n_items = Object.values($cart).reduce((a, v) => a + v, 0);
 
+	// A door opened at `/zarci` with no `/app` on it; the router lives under
+	// BASE, so send it there. In the shell the path already starts with BASE
+	// (the registry only mounts us for paths we own), so this never fires.
 	if (!location.pathname.startsWith(BASE)) navigate(BASE);
 </script>
 

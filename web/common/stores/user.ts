@@ -1,4 +1,8 @@
 
+// The rejections are plain sentences, not markup. A door renders them into
+// its loading screen with `innerHTML`, and the shell's `@comps/Gate.svelte`
+// renders them as text — so the one thing they must not carry is a tag with a
+// username interpolated into it.
 export let user_claims = {};
 export let user_promise = fetch("/auth/user")
 	.then((r) => r.ok ? r.json() : Promise.reject(`Error ${r.status}`))
@@ -15,11 +19,11 @@ export let user_assert_logged_in = () => user_promise.then(u =>
 export let user_assert_admin = () => user_promise.then(u => 
 	u.claims.admin ?
 		Promise.resolve(`Hello ${u.claims.user} (ʘ‿ʘ)╯`)
-		: Promise.reject(`<code>${u.claims.user}</code> is not an <code><b>admin</b></code> (⊙_⊙')`)
+		: Promise.reject(`${u.claims.user} isn't an admin (⊙_⊙')`)
 )
 export let user_assert_super = () =>  user_promise.then(u => 
 	u.claims.super ?
 		Promise.resolve(`Hello ${u.claims.user} (ʘ‿ʘ)╯`)
-		: Promise.reject(`<code>${u.claims.user}</code> is not a <code><b>super</b></code> (⊙_⊙')`)
+		: Promise.reject(`${u.claims.user} isn't a super admin (⊙_⊙')`)
 
 )

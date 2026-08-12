@@ -128,11 +128,22 @@
 	let raf;
 	let reduce;
 	let conv_dur = 1;
+	// Nothing is under the pointer or the eye without one of these, and the
+	// tick is pure JS + style writes — worth skipping outright rather than
+	// discovering it's cheap. Both are just gates on the same clock, so
+	// pausing/resuming can never desync it (see the header).
+	let visible = true;
+	let hidden = false;
 	onMount(() => {
 		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting));
+		io.observe(svg);
+		const on_vis = () => (hidden = document.hidden);
+		document.addEventListener("visibilitychange", on_vis);
+
 		const t0 = performance.now();
 		const tick = (t) => {
-			if (!reduce.matches) {
+			if (!reduce.matches && visible && !hidden) {
 				const s = (t - t0) / 1000;
 				svg.style.setProperty("--phi", (s / DUR) % 1);
 				svg.style.setProperty("--phiu", s / DUR);
@@ -141,6 +152,11 @@
 			raf = requestAnimationFrame(tick);
 		};
 		raf = requestAnimationFrame(tick);
+
+		return () => {
+			io.disconnect();
+			document.removeEventListener("visibilitychange", on_vis);
+		};
 	});
 	onDestroy(() => cancelAnimationFrame(raf));
 
@@ -169,6 +185,16 @@
 	$: conv_dur = conveyor.dur;
 	// the door's veil covers one rack column: gutter, backing, tooth tips
 	$: veil_w = PAD + DED + BACK + ADD + 0.5;
+
+	// The train's instance badge, sized off the frame rather than a hole
+	// (see the ring's host_font) — shrinks for a long hostname, capped so a
+	// short one doesn't loom.
+	$: train_host_font = narrow
+		? Math.min(
+				Math.min(train.w, train.h) * 0.06,
+				(Math.min(train.w, train.h) * 0.55) / Math.max(host.length, 1)
+			)
+		: 0;
 </script>
 
 <div class="gears-box" bind:clientWidth={box_w} bind:clientHeight={box_h}>
@@ -194,7 +220,7 @@
 						id="rack-fade"
 						gradientUnits="userSpaceOnUse"
 						x1="0"
-						y1={train.h * 0.55}
+						y1={train.h * 0.8}
 						x2="0"
 						y2={train.h * 0.98}
 					>
@@ -278,7 +304,7 @@
 		{:else}
 			<!-- the planetary ring -->
 			<g class="place" style="transform:translate({ring.c[0]}px,{ring.c[1]}px)">
-				<g class="gear ring" style="--hue-offset:{HUE.talebox};--turn:{ring.turn}deg">
+				<g class="gear ring" style="--turn:{ring.turn}deg">
 					<path d={ring.path} />
 				</g>
 
@@ -307,13 +333,27 @@
 			</g>
 		{/if}
 
+		{#if narrow && variant === "hero" && host}
+			<!-- the train has no hole like the ring's to sit in, so this rides the
+			     bottom of the frame instead, and — drawn before the gears, not
+			     after — sits behind them rather than papering over one. -->
+			<g transform="translate({train.w / 2},{train.h - train_host_font * 1.6})">
+				<text
+					y={-train_host_font * 0.5}
+					font-size={train_host_font * 0.85}
+					class="label">Instance at</text
+				>
+				<text y={train_host_font} font-size={train_host_font} class="host">{host}</text>
+			</g>
+		{/if}
+
 		{#each gears as g (g.name)}
 			<a href={variant === "hero" ? g.href : undefined} class="app">
 				<g class="place" style="transform:translate({g.at[0]}px,{g.at[1]}px)">
 					<g
 						class="gear"
 						class:down={up[g.name] === false}
-						style="--hue-offset:{g.hue};--turn:{g.turn}deg"
+						style="--h:calc(var(--hue) + {g.hue});--turn:{g.turn}deg"
 					>
 						<path d={g.path} />
 					</g>
@@ -406,11 +446,15 @@
 		transition: transform 0.6s ease;
 	}
 	/* every path is centred on its own origin, so the turn is about 0 0 —
-	   which must be said, since CSS's default origin is the box's middle */
+	   which must be said, since CSS's default origin is the box's middle.
+	   will-change promotes each to its own compositor layer, so the clock's
+	   per-frame write only moves a layer's matrix instead of repainting the
+	   gear's (often large) path on the main thread every tick. */
 	.gear,
 	.rim-spin {
 		transform-origin: 0 0;
 		transform: rotate(calc(var(--phiu) * var(--turn)));
+		will-change: transform;
 	}
 	.gear {
 		stroke: var(--text-main);
@@ -418,24 +462,48 @@
 	.rack {
 		transform: translateY(calc(var(--phi) * var(--slide)));
 		stroke: var(--text-main);
+		will-change: transform;
 	}
 	.conveyor {
 		transform: translateY(calc(var(--phi2) * var(--slide)));
+		will-change: transform;
 	}
+	/* each app's own tilt of the one hue (docs/ui/plan.md, "Color") — same
+	   look as before (stroke only at rest, filled on hover), just tinted.
+	   `--h` is redeclared right on the gear (see the markup) rather than
+	   through --selection: --selection is built from --h once, at :root,
+	   and inherits as that already-substituted value — a descendant
+	   overriding --hue-offset never gets to rejoin that calc(). Only a
+	   property that references var(--h) directly, on the same element
+	   that redeclares it, actually picks up the override. */
 	.app .gear {
-		stroke: var(--selection);
+		stroke: oklch(var(--sel-l, 0.85) calc(var(--c-acc) * var(--sel-cm, 0.5)) var(--h));
 	}
 	.app:hover .gear {
-		fill: var(--selection);
+		fill: oklch(var(--sel-l, 0.85) calc(var(--c-acc) * var(--sel-cm, 0.5)) var(--h));
+	}
+	/* mirrors --selection's own dark-mode retune (water.css) */
+	@media (prefers-color-scheme: dark) {
+		.gears {
+			--sel-l: 0.5;
+			--sel-cm: 0.7;
+		}
 	}
 	.gear.down {
 		opacity: 0.4;
 	}
 	/* the clock itself is frozen for reduced motion (see the rAF loop), which
-	   leaves the solved frame; the glide goes quietly too */
+	   leaves the solved frame; the glide goes quietly too. Nothing is moving,
+	   so the compositor layers above aren't earning their keep — drop them. */
 	@media (prefers-reduced-motion: reduce) {
 		.place {
 			transition: none;
+		}
+		.gear,
+		.rim-spin,
+		.rack,
+		.conveyor {
+			will-change: auto;
 		}
 	}
 </style>

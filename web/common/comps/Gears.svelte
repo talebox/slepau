@@ -24,6 +24,15 @@
 	 * everything keeps turning. That is the groundwork for the full morph;
 	 * what remains of it is tweening the viewBox between the two shapes.
 	 *
+	 * There is exactly one clock. Every turn and slide is a pure function of
+	 * --phi, the machine-cycle fraction a rAF loop advances — never a CSS
+	 * animation. An element with its own timeline gets its own epoch, and two
+	 * epochs that disagree by a quarter tooth is a machine that grinds: it
+	 * happened on layout switches, when recreated racks restarted at t=0
+	 * against gears that had been turning since page load. One clock makes
+	 * desync unrepresentable — re-solves, branch swaps and background tabs
+	 * all stay meshed, because the solver's guarantee holds at *every* phi.
+	 *
 	 * The machine measures its box to choose a fold, so it needs a real one.
 	 * The contract is one line: **put it in a positioned box of the size you
 	 * want** — it insets itself into that and takes all of it. `#app` on the
@@ -39,7 +48,7 @@
 	 * The probe lands with a real endpoint; until then every gear turns.
 	 */
 	import { onMount, onDestroy } from "svelte";
-	import { solve_ring, solve_train, STEP, P } from "@utils/gears";
+	import { solve_ring, solve_train, STEP, P, PAD, ADD, DED, BACK } from "@utils/gears";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
 	export let variant = "hero";
@@ -108,6 +117,33 @@
 	});
 	onDestroy(() => mq?.removeEventListener?.("change", on_mq));
 
+	// ── the one clock (see header). Time-based fractions, so a paused tab
+	// resumes ahead but never apart; frozen outright for reduced motion,
+	// which leaves a readable, still-meshed frame at phi = 0. Rotations run
+	// on the *unbounded* fraction (--phiu): a gear's cycle is a whole number
+	// of teeth so the wrap is invisible either way, but the rim's name only
+	// comes back around after a full revolution — wrapping it per machine
+	// cycle would snap it home mid-spin.
+	let svg;
+	let raf;
+	let reduce;
+	let conv_dur = 1;
+	onMount(() => {
+		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const t0 = performance.now();
+		const tick = (t) => {
+			if (!reduce.matches) {
+				const s = (t - t0) / 1000;
+				svg.style.setProperty("--phi", (s / DUR) % 1);
+				svg.style.setProperty("--phiu", s / DUR);
+				svg.style.setProperty("--phi2", (s / conv_dur) % 1);
+			}
+			raf = requestAnimationFrame(tick);
+		};
+		raf = requestAnimationFrame(tick);
+	});
+	onDestroy(() => cancelAnimationFrame(raf));
+
 	$: ring = solve_ring(apps);
 	$: train = solve_train(apps, box_w, box_h, door ? "top" : "center");
 	$: host_font = Math.min(3, (3.2 * ring.hole) / Math.max(host.length, 1));
@@ -116,18 +152,23 @@
 	$: vb = narrow ? train.vb : [ring.size, ring.size];
 	$: gears = narrow ? train.gears : ring.planets;
 
-	// The rim names ride the machine. On the ring they turn with it — over a
-	// *full* revolution, since letters (unlike teeth) aren't periodic every
-	// tooth, so that is the loop that is seamless. On the train they ride the
-	// racks: copies at a fixed spacing D, slid by exactly D per loop.
+	// The rim names ride the machine. On the ring they turn with it (on the
+	// unbounded fraction — see the clock). On the train each rack carries its
+	// word the way the ring carries its own: one copy, travelling the rack's
+	// whole length and wrapping around the end. The spacing D is the wrap
+	// period — longer than the visible rack plus the word itself, so there is
+	// never more than one on screen; slid by exactly D per loop, seamlessly.
 	$: conveyor = (() => {
-		const D = train.rim.font * 9;
+		const D = train.h + train.rim.font * 14;
 		return {
 			D,
-			n: Math.ceil(train.h / D) + 2,
-			dur: (DUR * D) / (P * STEP), // same speed as the teeth
+			y0: train.h / 2,
+			dur: (DUR * D) / (P * STEP), // the teeth's own speed
 		};
 	})();
+	$: conv_dur = conveyor.dur;
+	// the door's veil covers one rack column: gutter, backing, tooth tips
+	$: veil_w = PAD + DED + BACK + ADD + 0.5;
 </script>
 
 <div class="gears-box" bind:clientWidth={box_w} bind:clientHeight={box_h}>
@@ -136,24 +177,38 @@
 		viewBox="0 0 {vb[0]} {vb[1]}"
 		preserveAspectRatio="xMidYMid meet"
 		stroke-width={vb[0] * 0.0025}
-		style="--dur:{DUR}s"
+		bind:this={svg}
 	>
 		{#if narrow}
 			<!-- the ring, unrolled: two racks and the serpentine between them -->
-			{#if door}
-				<defs>
-					<linearGradient id="rack-fade" x1="0" y1="0" x2="0" y2="1">
-						<stop offset="0.55" stop-color="#fff" />
-						<stop offset="0.98" stop-color="#fff" stop-opacity="0" />
+			<defs>
+				{#if door}
+					<!-- the fade is *painted*, not masked — a mask makes the browser
+					     re-rasterise the sliding racks into an offscreen tile every
+					     frame, and leaves a one-pixel seam at that tile's edge. And it
+					     is painted in the *page's* background — the door's backdrop is
+					     --background-body, not the machine's own --background fill —
+					     and only over the rack columns, so the middle of the box is
+					     left alone. -->
+					<linearGradient
+						id="rack-fade"
+						gradientUnits="userSpaceOnUse"
+						x1="0"
+						y1={train.h * 0.55}
+						x2="0"
+						y2={train.h * 0.98}
+					>
+						<stop offset="0" class="veil-out" />
+						<stop offset="1" class="veil-in" />
 					</linearGradient>
-					<mask id="rack-fade-mask" maskUnits="userSpaceOnUse">
-						<rect width={train.w} height={train.h} fill="url(#rack-fade)" />
-					</mask>
-				</defs>
-			{/if}
-			<!-- the mask sits on a still wrapper, not the sliding parts —
-			     a mask on an animated group would ride along with it -->
-			<g mask={door ? "url(#rack-fade-mask)" : undefined}>
+				{/if}
+			</defs>
+			<!-- the racks are drawn past both ends so the slide never shows a gap;
+			     no explicit clip needed — the outer <svg>'s own viewBox is that
+			     frame already (train.vb *is* [train.w, train.h]), and stacking a
+			     second clip on the exact same edge is what left Firefox a
+			     wobbling seam: two independent float roundings of one boundary. -->
+			<g>
 				<g class="rack" style="--slide:{train.left_slide}px">
 					<path d={train.left} />
 				</g>
@@ -169,14 +224,15 @@
 						style="--slide:{Math.sign(train.left_slide) *
 							conveyor.D}px;--cdur:{conveyor.dur}s"
 					>
-						{#each Array(conveyor.n) as _, i}
+						{#each [-1, 0, 1] as i}
 							<text
 								class="rim-name"
 								font-size={train.rim.font}
 								dominant-baseline="central"
-								transform="rotate(-90 {train.rim.x[0]} {(i - 1) * conveyor.D})"
+								transform="rotate(-90 {train.rim.x[0]} {conveyor.y0 +
+									i * conveyor.D})"
 								x={train.rim.x[0]}
-								y={(i - 1) * conveyor.D}>Talebox</text
+								y={conveyor.y0 + i * conveyor.D}>Talebox</text
 							>
 						{/each}
 					</g>
@@ -185,17 +241,38 @@
 						style="--slide:{Math.sign(train.right_slide) *
 							conveyor.D}px;--cdur:{conveyor.dur}s"
 					>
-						{#each Array(conveyor.n) as _, i}
+						{#each [-1, 0, 1] as i}
 							<text
 								class="rim-sub"
 								font-size={train.rim.font}
 								dominant-baseline="central"
-								transform="rotate(90 {train.rim.x[1]} {(i - 1) * conveyor.D})"
+								transform="rotate(90 {train.rim.x[1]} {conveyor.y0 +
+									i * conveyor.D})"
 								x={train.rim.x[1]}
-								y={(i - 1) * conveyor.D}>your story</text
+								y={conveyor.y0 + i * conveyor.D}>your story</text
 							>
 						{/each}
 					</g>
+				{/if}
+				{#if door}
+					<!-- over each rack and its word, under the gears. stroke="none"
+					     matters — the svg's default stroke inherits to every child,
+					     and a rect would otherwise show it as a frame. -->
+					<rect
+						width={veil_w}
+						height={train.h + 4}
+						fill="url(#rack-fade)"
+						stroke="none"
+						pointer-events="none"
+					/>
+					<rect
+						x={train.w - veil_w}
+						width={veil_w}
+						height={train.h + 4}
+						fill="url(#rack-fade)"
+						stroke="none"
+						pointer-events="none"
+					/>
 				{/if}
 			</g>
 		{:else}
@@ -208,8 +285,9 @@
 				{#if variant === "hero"}
 					<!-- the rim's name turns with the rim — one full revolution
 					     per loop, the only period at which letters come back
-					     around seamlessly — at the teeth's angular speed -->
-					<g class="rim-spin" style="--turn:-360deg;--rev:{ring.teeth / STEP}">
+					     around seamlessly — at the teeth's angular speed, which
+					     is what the ring's own --turn already is -->
+					<g class="rim-spin" style="--turn:{ring.turn}deg">
 						<path id="rim-top" d={ring.top} class="pin" />
 						<path id="rim-bottom" d={ring.bottom} class="pin" />
 						<text font-size={ring.font} class="rim-name" dominant-baseline="central">
@@ -291,6 +369,15 @@
 	.rim-sub {
 		fill: var(--text-muted);
 	}
+	/* the door's veil, in the page's own background — classes, not inline
+	   var(), so the stops resolve identically everywhere */
+	.veil-out {
+		stop-color: var(--background-body);
+		stop-opacity: 0;
+	}
+	.veil-in {
+		stop-color: var(--background-body);
+	}
 	/* drawn for its geometry only — a text guide */
 	.pin {
 		fill: none;
@@ -301,15 +388,14 @@
 		stroke: none;
 	}
 
-	@keyframes gear-spin {
-		to {
-			transform: rotate(var(--turn));
-		}
-	}
-	@keyframes rack-slide {
-		to {
-			transform: translateY(var(--slide));
-		}
+	/* --phi/--phi2: the one clock, advanced by rAF (see header). Everything
+	   that moves is a pure function of these — no element has a timeline of
+	   its own, so none can fall out of step. Zero until the clock first
+	   ticks, which is the solved, meshed frame. */
+	.gears {
+		--phi: 0;
+		--phiu: 0;
+		--phi2: 0;
 	}
 	/* Placement is a transform of an origin-centred path, so a re-solve —
 	   resize, an island growing — glides instead of jumping, while the spin
@@ -324,20 +410,17 @@
 	.gear,
 	.rim-spin {
 		transform-origin: 0 0;
-		animation: gear-spin var(--dur) infinite linear;
+		transform: rotate(calc(var(--phiu) * var(--turn)));
 	}
 	.gear {
 		stroke: var(--text-main);
 	}
-	.rim-spin {
-		animation-duration: calc(var(--dur) * var(--rev));
-	}
 	.rack {
-		animation: rack-slide var(--dur) infinite linear;
+		transform: translateY(calc(var(--phi) * var(--slide)));
 		stroke: var(--text-main);
 	}
 	.conveyor {
-		animation: rack-slide var(--cdur) infinite linear;
+		transform: translateY(calc(var(--phi2) * var(--slide)));
 	}
 	.app .gear {
 		stroke: var(--selection);
@@ -347,16 +430,10 @@
 	}
 	.gear.down {
 		opacity: 0.4;
-		animation: none;
 	}
-	/* motion is the liveness signal, not decoration — so it goes quietly */
+	/* the clock itself is frozen for reduced motion (see the rAF loop), which
+	   leaves the solved frame; the glide goes quietly too */
 	@media (prefers-reduced-motion: reduce) {
-		.gear,
-		.rack,
-		.rim-spin,
-		.conveyor {
-			animation: none;
-		}
 		.place {
 			transition: none;
 		}

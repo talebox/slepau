@@ -1,5 +1,5 @@
 <script>
-	import { navigate } from "@deps/routing";
+	import { Link, navigate } from "@deps/routing";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -48,7 +48,7 @@
 				.mod_user(site_id, username, {pass})
 				.then(() => refresh())
 				.then(() => {
-					notifications.add(`${username} pass reset.`);
+					notifications.add(`Password set for ${username}.`);
 					show_reset_pass = false;
 					selected = undefined;
 				})
@@ -81,7 +81,7 @@
 			actions
 				.del_user(site_id, selected.user)
 				.then(() => refresh())
-				.then(() => notifications.add(`${username} removed.`))
+				.then(() => notifications.add(`${username} deleted.`))
 				.catch(notifications.addError);
 		}
 		show_delete = false;
@@ -141,6 +141,7 @@
 
 <svelte:window on:scroll={on_scroll} />
 
+<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
 <h1>
 	Users of <code>{site_id}</code>
 	<button
@@ -196,13 +197,16 @@
 
 						<code>{Object.entries(user.claims).length} claims</code>
 						<svg
-							fill={user.active ? "#0f08" : "#f008"}
+							style:fill={user.active
+								? "var(--tone-ok)"
+								: "var(--tone-bad)"}
 							viewBox="0 0 100 100"
 						>
 							<circle cx="50%" cy="50%" r="50" />
 						</svg>
 						<button
 							class="icon delete"
+							title="Delete user"
 							on:click={() => {
 								selected = user;
 								show_delete = true;
@@ -219,26 +223,28 @@
 						<summary
 							>Active:
 							{#if user.active}
-								<b style="color:#0f0">true</b>
+								<b style="color:var(--tone-ok)">yes</b>
 							{:else}
-								<b style="color:#f00">false</b>
+								<b style="color:var(--tone-bad)">no</b>
 							{/if}
 						</summary>
 
 						<p>
-							This user <b>{user.active ? "can" : "can't"}</b> perform
-							new logins.
+							This user <b>{user.active ? "can" : "can't"}</b> sign in.
 						</p>
 						<p>
-							Disabling stops <b>new</b> logins. Tokens already handed
+							Disabling stops <b>new</b> sign-ins. Tokens already handed
 							out keep working until they expire, unless you revoke
 							them below.
 						</p>
 						<button
-							style:color={user.active ? "#f00" : "#0f0"}
+							style:color={user.active
+								? "var(--tone-bad)"
+								: "var(--tone-ok)"}
 							on:click={() => (user.active = !user.active)}
 							>{user.active ? "Disable" : "Enable"}</button
 						>
+						<p class="hint">Takes effect when you Save below.</p>
 					</details>
 
 					<details>
@@ -273,8 +279,8 @@
 						<p>
 							Revoking marks <b>now</b> as the watermark for the name
 							<code>{user.user}</code>: every token issued up to this
-							second is refused the next time it's presented, at
-							<b>every</b> slepau, not just this one. Because a token
+							second is refused the next time it's presented,
+							<b>everywhere</b> — not just this app. Because a token
 							only carries the name, this also covers that name on
 							other sites and on the admin door. Nothing is pushed to
 							the browser — it keeps a cookie that has stopped
@@ -298,21 +304,12 @@
 								>{Object.entries(user.claims).length}</code
 							>
 						</summary>
-						<p>What claims will the user have?</p>
 						<p>
-							Claims will be parsed to JSON, so you can use it's
-							data structures.
-						</p>
-						<p>
-							We override claims <code>user</code>,
-							<code>admin</code>, and
-							<code>super</code>.
-						</p>
-						<p>
-							Example: A flower expert and founder in the flower
-							shop might have claim: <code
-								>groups: ["expert", "founder"]</code
-							>.
+							The claims this user carries. Values are parsed as
+							JSON, so lists and objects work:
+							<code>groups: ["expert", "founder"]</code>.
+							<code>user</code>, <code>admin</code> and
+							<code>super</code> are ours and get overwritten.
 						</p>
 						<p>
 							<code>home</code> is the one claim with a shape: a
@@ -384,9 +381,9 @@
 							class="bad"
 							title="You type it, so you know it"
 							on:click={() => reset_pass(user.user)}
-							>Set pass 🔑</button
+							>Set password 🔑</button
 						>
-						<button class="bad" on:click={reset}>Reset Changes</button>
+						<button class="bad" on:click={reset}>Reset changes</button>
 						<button class="good" on:click={() => on_save(user)}
 							>Save</button
 						>
@@ -395,7 +392,7 @@
 			{/each}
 		{/if}
 		{#if items?.length === 0}
-			<div>No users</div>
+			<div>No users yet.</div>
 		{/if}
 	</div>
 
@@ -405,10 +402,7 @@
 				<Loading size="48px" />
 			</div>
 		{:else}
-			<div class="scroll-hint">
-				---------------------- <br />
-				Scroll for more 👇
-			</div>
+			<div class="scroll-hint">Scroll for more 👇</div>
 		{/if}
 	{/if}
 </div>
@@ -423,7 +417,7 @@
 {#if show_reset_pass}
 	<Confirm action={on_reset_pass_confirm}>
 		<h2 style="text-align: center;">
-			Set pass for "{selected[0]}"?
+			Set password for "{selected[0]}"?
 		</h2>
 		<p style="max-width:24em">
 			You'll know this password, and so will they. Prefer
@@ -445,9 +439,7 @@
 {/if}
 {#if show_new}
 	<Confirm action={on_new_confirm}>
-		<h2 style="text-align: center;">
-			New user "{selected[0]}"?
-		</h2>
+		<h2 style="text-align: center;">New user</h2>
 		<label>
 			Username:
 			<input bind:value={selected[0]} />
@@ -460,6 +452,10 @@
 {/if}
 
 <style>
+	.hint {
+		font-size: 0.85em;
+		opacity: 0.75;
+	}
 	.session {
 		display: flex;
 		gap: 1em;
@@ -490,21 +486,11 @@
 		width: 2.8em;
 		height: 2.8em;
 	}
-	button.icon.edit {
-		width: unset;
-		display: flex;
-		align-items: center;
-		gap: 1em;
-		/* height: unset; */
-	}
 	button.icon.new:hover {
-		background: #00ff5178;
-	}
-	button.icon.edit:hover {
-		background: #08f8;
+		background: color-mix(in oklch, var(--tone-ok) 45%, transparent);
 	}
 	button.icon.delete:hover {
-		background: #f008;
+		background: color-mix(in oklch, var(--tone-bad) 45%, transparent);
 	}
 	.container {
 		display: flex;

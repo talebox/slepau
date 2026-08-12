@@ -52,6 +52,14 @@ details[open].slice>summary::before {
 	/* width: 100%; */
 }
 
+// The way back up — every panel page below the root carries one.
+a.back {
+	display: inline-block;
+	margin-bottom: 0.5em;
+	font-size: 0.9em;
+	opacity: 0.8;
+}
+
 .bad {
 	outline: 1px solid #F008
 }

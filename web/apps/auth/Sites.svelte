@@ -2,8 +2,9 @@
 	import { navigate } from "@deps/routing";
 	import Confirm from "@comps/Confirm.svelte";
 	import { debounce } from "@utils/timeout";
-	import { actions } from "./store";
-	import { second_to_pretty, parse_seconds } from "@utils/utils";
+	import { actions, SITE_AGES } from "./store";
+	import Duration from "./Duration.svelte";
+	import { second_to_pretty } from "@utils/utils";
 	import { notifications } from "/common/stores/notifications";
 	import CodeList from "../../common/comps/CodeList.svelte";
 	import { user_claims } from "../../common/stores/user";
@@ -54,7 +55,10 @@
 		debounce(() => refresh(name));
 	}
 	function new_site() {
-		actions.new_site().then(() => refresh());
+		actions
+			.new_site()
+			.then(refresh)
+			.then(() => notifications.add("Site created."), notifications.addError);
 	}
 </script>
 
@@ -82,6 +86,7 @@
 	{#if claims.super}
 		<button
 			class="icon admin-edit"
+			title="Admins"
 			on:click={() => {
 				navigate(`${globalThis.PREFIX}/app/admins`);
 			}}
@@ -132,6 +137,7 @@
 
 						<button
 							class="icon edit"
+							title="Users"
 							on:click={() => {
 								navigate(`${globalThis.PREFIX}/app/sites/${site.id}/users`);
 							}}
@@ -171,6 +177,7 @@
 
 						<button
 							class="icon delete"
+							title="Delete site"
 							on:click={() => {
 								selected = site;
 								show_delete_confirm = true;
@@ -184,11 +191,6 @@
 						</button>
 					</summary>
 
-					<!-- Deatils -->
-					<!-- <label>
-						Name: <input bind:value={site.name} placeholder="..." />
-					</label> -->
-
 					<details>
 						<summary>Name: <code><b>{site.name}</b></code></summary>
 						<p>A human name for this site.</p>
@@ -201,54 +203,28 @@
 
 					<details>
 						<summary
-							>Key max age: <code
-								>{typeof site.max_age === "string"
-									? "click outside to parse"
-									: second_to_pretty(site.max_age)}</code
+							>Key max age: <code>{second_to_pretty(site.max_age)}</code
 							></summary
 						>
-						<p>
-							This is how long the browser will rememeber the key for (in
-							seconds).
+						<p>How long a sign-in lasts before the browser forgets it.</p>
+						<Duration bind:value={site.max_age} presets={SITE_AGES} custom />
+						<p class="hint">
+							The box takes seconds, or a shorthand like <code>12d</code>.
 						</p>
-						<p>
-							<b>1 to 2 digits</b>, followed by <b>a multiplier m/h/d/w/M/y</b>
-							<br />
-							to represent min/hours/days/weeks/Months/years accordingly.
-						</p>
-						<p>
-							Example: <code>12d</code> would be parsed to <code>1036800</code> seconds.
-						</p>
-						<p>
-							For details, this regex is used <code>{"\\d{1,2}[smhdwMY]"}</code>
-						</p>
-						<input
-							class="border"
-							bind:value={site.max_age}
-							on:blur={() =>
-								(site.max_age = parse_seconds(site.max_age, 86400))}
-						/>
 					</details>
 					<details>
 						<summary>
 							Claims: <code>{Object.entries(site.claims).length}</code>
 						</summary>
-						<p>What are the global claims for this site?</p>
 						<p>
-							These get applied to users on every login. But users can override
-							them.
+							Claims every user of this site gets on login — a user's own
+							claims override them.
 						</p>
 						<p>
-							Claims will be parsed to JSON, so you can use it's data
-							structures.
-						</p>
-						<p>
-							We override claims <code>user</code>, <code>admin</code>, and
-							<code>super</code>.
-						</p>
-						<p>
-							Example: A flower expert and founder in the flower shop might have
-							claim: <code>groups: ["expert", "founder"]</code>.
+							Values are parsed as JSON, so lists and objects work:
+							<code>groups: ["expert", "founder"]</code>.
+							<code>user</code>, <code>admin</code> and <code>super</code>
+							are ours and get overwritten.
 						</p>
 						{#each Object.entries(site.claims) as [k, v], i}
 							<div style="display:flex;gap:1em;align-items:center">
@@ -322,7 +298,7 @@
 							on:click={() => {
 								selected = site;
 								on_save_confirm(false);
-							}}>Reset Changes</button
+							}}>Reset changes</button
 						>
 						<button
 							class="good"
@@ -336,7 +312,7 @@
 			{/each}
 		{/if}
 		{#if sites_slice?.items.length === 0}
-			<div>No sites</div>
+			<div>No sites yet.</div>
 		{/if}
 	</div>
 	<button
@@ -359,10 +335,15 @@
 		<h2 style="text-align: center;">
 			Delete site "{selected.name || selected.id}"?
 		</h2>
+		<p style="text-align:center">Its users and invites go with it.</p>
 	</Confirm>
 {/if}
 
 <style>
+	.hint {
+		font-size: 0.85em;
+		opacity: 0.75;
+	}
 	button.icon.admin-edit {
 		float: right;
 		width: 1.3em;
@@ -396,13 +377,13 @@
 		/* height: unset; */
 	}
 	button.icon.new:hover {
-		background: #00ff5178;
+		background: color-mix(in oklch, var(--tone-ok) 45%, transparent);
 	}
 	button.icon.edit:hover {
 		background: #08f8;
 	}
 	button.icon.delete:hover {
-		background: #f008;
+		background: color-mix(in oklch, var(--tone-bad) 45%, transparent);
 	}
 	.container {
 		display: flex;

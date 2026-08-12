@@ -1,10 +1,18 @@
 <script>
+	import { Link } from "@deps/routing";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
-	import { second_to_pretty, parse_seconds } from "@utils/utils";
-	import { actions, refusal, TIERS } from "./store";
+	import { second_to_pretty } from "@utils/utils";
+	import {
+		actions,
+		refusal,
+		TIERS,
+		INVITE_AGES,
+		WEIGHT_SAYS,
+	} from "./store";
+	import Duration from "./Duration.svelte";
 	import NodeInviteLink from "./NodeInviteLink.svelte";
 
 	let doc;
@@ -22,6 +30,8 @@
 	let max_age = 86400;
 
 	$: tier_of = (t) => TIERS.find((v) => v.tier === t);
+	$: weight_says =
+		WEIGHT_SAYS[grant.weight] ?? `${grant.weight} times a normal share.`;
 
 	function refresh() {
 		return Promise.all([
@@ -92,37 +102,10 @@
 	refresh();
 </script>
 
+<Link to={`${globalThis.PREFIX}/app/fed`} class="back">← Federation</Link>
 <h1>Invite a node</h1>
 
 <div class="container">
-	<div class="slice custody">
-		<h2>Before you pick a tier</h2>
-		<p>
-			<b
-				>If you wouldn't hand them the family albums, invite their node as
-				a blind holder.</b
-			>
-		</p>
-		<p>
-			A tier is not a permission setting — it is which keys the box ends up
-			holding, and a key you have handed over is handed over. A blind
-			holder is genuinely useful: it keeps a full, verified copy of
-			everything and can read none of it. That is the right answer for a
-			cousin with a spare disk.
-		</p>
-	</div>
-
-	{#if doc && !doc.holds_root}
-		<div class="slice warn">
-			<b>The pen isn't on this box.</b>
-			<p>
-				Approving a join signs the document, and the family root secret
-				isn't here. You can mint links and read this page; the signature
-				has to happen on the box that holds it.
-			</p>
-		</div>
-	{/if}
-
 	{#if joins.length}
 		<div class="slice">
 			<h2>Waiting for you</h2>
@@ -150,66 +133,102 @@
 		</div>
 	{/if}
 
+	{#if doc && !doc.holds_root}
+		<div class="slice warn">
+			<b>The pen isn't on this box.</b>
+			<p>
+				Approving a join signs the document, and the family root secret
+				isn't here. You can mint links and read this page; the signature
+				has to happen on the box that holds it.
+			</p>
+		</div>
+	{/if}
+
+	<div class="slice custody">
+		<h2>Before you pick a tier</h2>
+		<p>
+			<b
+				>If you wouldn't hand them the family albums, invite their node as
+				a blind holder.</b
+			>
+		</p>
+		<p>
+			A tier is not a permission setting — it is which keys the box ends up
+			holding, and a key you have handed over is handed over. A blind
+			holder is genuinely useful: it keeps a full, verified copy of
+			everything and can read none of it. That is the right answer for a
+			cousin with a spare disk.
+		</p>
+	</div>
+
 	<details class="slice" open>
 		<summary><b>Mint a link</b></summary>
 
-		<fieldset>
-			<legend>Tier</legend>
+		<div class="field">
+			<span class="field-label">Tier</span>
 			{#each TIERS as t}
-				<label class="tier-choice">
+				<label class="choice">
 					<input type="radio" bind:group={grant.tier} value={t.tier} />
 					<span>
 						<b>{t.name}</b> — {t.means}
 						<br />
-						<span class="hint">Receives: {t.gets}</span>
+						<span class="hint">{t.gets}</span>
 					</span>
 				</label>
 			{/each}
-		</fieldset>
+		</div>
 
-		<label>
-			Household
+		<div class="field">
+			<label class="field-label" for="household">Household</label>
 			<input
-				class="border"
+				id="household"
+				class="border wide"
 				bind:value={grant.household}
-				placeholder="south, the cousin's, the shed..."
+				placeholder="south"
 			/>
-		</label>
-		<p class="hint">
-			The unit copies are spread across. Two copies in one house are one
-			fire, so a box in its own house is worth more than a second box in
-			this one.
-		</p>
+			<p class="hint">
+				The unit copies are spread across — a house, a flat, the shed. Two
+				copies in one house are one fire, so a box in its own house is
+				worth more than a second box in this one.
+			</p>
+		</div>
 
-		<label>
-			Share of new data
-			<input class="border" type="number" min="0" bind:value={grant.weight} />
-		</label>
-		<p class="hint">
-			Relative, not a percentage. <code>0</code> enrols the box and sends it
-			nothing new — useful for a machine you're draining.
-		</p>
-
-		<label class="row">
-			<input type="checkbox" bind:checked={grant.mobile} />
-			<span>
-				It travels (a Pi in a rucksack). Pins on it hold copies, and none
-				of them count toward safety — otherwise the pool believes data is
-				safe and then it drives away.
-			</span>
-		</label>
-
-		<label>
-			Good for <code>{second_to_pretty(Number(max_age) || 0)}</code>
+		<div class="field">
+			<label class="field-label" for="weight">Share of new data</label>
 			<input
-				class="border"
-				bind:value={max_age}
-				on:blur={() => (max_age = parse_seconds(max_age, 86400))}
+				id="weight"
+				type="range"
+				min="0"
+				max="4"
+				step="1"
+				bind:value={grant.weight}
 			/>
-		</label>
-		<p class="hint">At most 7 days, whatever you type here.</p>
+			<p><b>{grant.weight}</b> — {weight_says}</p>
+		</div>
 
-		<button class="good" on:click={mint}>Mint node invite</button>
+		<div class="field">
+			<label class="choice">
+				<input type="checkbox" bind:checked={grant.mobile} />
+				<span>
+					<b>It travels</b> — a Pi in a rucksack.
+					<br />
+					<span class="hint"
+						>Pins on it hold copies, and none of them count toward
+						safety — otherwise the pool believes data is safe and then
+						it drives away.</span
+					>
+				</span>
+			</label>
+		</div>
+
+		<div class="field">
+			<span class="field-label">Good for</span>
+			<Duration bind:value={max_age} presets={INVITE_AGES} />
+		</div>
+
+		<div class="field">
+			<button class="good" on:click={mint}>Mint node invite</button>
+		</div>
 	</details>
 
 	{#if invites?.items?.length}
@@ -328,6 +347,46 @@
 		font-size: 0.85em;
 		opacity: 0.75;
 	}
+	/* A change of subject, not a rule: 8% of the text color reads as a
+	   seam in both schemes. No <hr>. */
+	.field {
+		padding-block: 1em;
+		border-top: 1px solid color-mix(in oklch, var(--text-main) 8%, transparent);
+	}
+	.field:first-of-type {
+		border-top: none;
+	}
+	.field > p:last-child {
+		margin-bottom: 0;
+	}
+	.field-label {
+		display: block;
+		font-weight: bold;
+		opacity: 0.8;
+		margin-bottom: 0.5em;
+	}
+	/* Grid, not flex: the text column can be any length without the
+	   control dropping onto its own line, and every control lines up. */
+	label.choice {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 0.6em;
+		align-items: start;
+		margin-block: 0.8em;
+	}
+	label.choice input {
+		margin: 0.25em 0 0 0;
+	}
+	input.wide {
+		width: 100%;
+		max-width: 22em;
+		margin: 0;
+	}
+	input[type="range"] {
+		width: 100%;
+		max-width: 22em;
+		margin: 0;
+	}
 	.custody {
 		border-left: 4px solid #fa0;
 	}
@@ -350,12 +409,6 @@
 		display: block;
 		margin-block: 0.5em;
 	}
-	label.tier-choice {
-		display: flex;
-		gap: 0.6em;
-		align-items: baseline;
-		margin-block: 0.8em;
-	}
 	.tier {
 		border-radius: 6px;
 		padding: 0.1em 0.5em;
@@ -367,9 +420,5 @@
 	}
 	.tier.root {
 		background: #f806;
-	}
-	fieldset {
-		border: 1px solid #8886;
-		border-radius: 8px;
 	}
 </style>

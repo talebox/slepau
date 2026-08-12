@@ -55,24 +55,60 @@ export const refusal = (e) => {
 	}
 };
 
-/** What each tier means, said the same way everywhere it is offered. */
+/**
+ * What each tier means, said the same way everywhere it is offered.
+ *
+ * `means` is what the box can do; `gets` is which keys actually move,
+ * said as a consequence rather than an inventory — a tier is not a
+ * permission setting, and the form must not read like one.
+ */
 export const TIERS = [
 	{
 		tier: "blind",
 		name: "Blind holder",
-		means: "Holds and verifies ciphertext. Serves nothing in plaintext, because it has no key to unseal with.",
-		gets: "The doc and the root public key.",
+		means:
+			"Keeps a full, verified copy of everything and can read none of it. The right answer for a cousin with a spare disk.",
+		gets: "Gets nothing that opens anything.",
 	},
 	{
 		tier: "member",
 		name: "Member",
-		means: "Holds the family key: materialises photos and notes, serves reads, stands by to take over.",
-		gets: "The doc, the root public key, and the family sealing key.",
+		means:
+			"Can open what it holds: shows photos and notes to a browser, and stands by to take over.",
+		gets: "Gets the family key. You can't take that back.",
 	},
 	{
 		tier: "root",
 		name: "Root",
-		means: "Mints ids and signs this document. There is normally exactly one.",
-		gets: "All of the above, plus the root secret — which never travels over a wire.",
+		means:
+			"Hands out ids and signs this document. There is normally exactly one.",
+		gets: "Gets everything, except the root secret — that never travels.",
 	},
+];
+
+/** The lifetimes worth a tap on an invite. The server caps at 7 days. */
+export const INVITE_AGES = [
+	[60 * 60, "1h"],
+	[60 * 60 * 6, "6h"],
+	[60 * 60 * 24, "1d"],
+	[60 * 60 * 24 * 2, "2d"],
+	[60 * 60 * 24 * 7, "7d"],
+];
+
+/** The lifetimes worth a tap on a site's login. No cap on this one. */
+export const SITE_AGES = [
+	[60 * 60, "1h"],
+	[60 * 60 * 8, "8h"],
+	[60 * 60 * 24, "1d"],
+	[60 * 60 * 24 * 7, "1w"],
+	[60 * 60 * 24 * 30, "30d"],
+];
+
+/** What a node's share of new data actually means, per step. */
+export const WEIGHT_SAYS = [
+	"Takes nothing new. It keeps what it already has — for a box you're draining.",
+	"A normal share, the same as every other box.",
+	"Twice a normal share — for a box with twice the disk.",
+	"Three times a normal share.",
+	"Four times a normal share.",
 ];

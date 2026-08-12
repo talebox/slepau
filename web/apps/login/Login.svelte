@@ -46,13 +46,13 @@
 	function onReset() {
 		fetchJson(`/auth/reset`, { body: getValues() }).then(() => {
 			navigate("/login");
-			notifications.add("Reset!");
+			notifications.add("Password changed — sign in with the new one.");
 		}, notifications.addError);
 	}
 	function onRegister() {
 		fetchJson(`/auth/register`, { body: getValues() }).then(() => {
 			navigate("/login");
-			notifications.add("Registered!");
+			notifications.add("You're registered — sign in.");
 		}, notifications.addError);
 	}
 

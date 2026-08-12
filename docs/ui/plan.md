@@ -7,7 +7,9 @@ This is the plan for the whole web surface: the front door, the shell
 that makes nine apps feel like one system, and the revamp each app needs
 to stand in it while still feeling like its own island. It supersedes
 the first draft of `docs/ui/frontdoor.md`; the per-app inventory at the
-bottom is the index future `docs/ui/` entries hang off.
+bottom is the index future `docs/ui/` entries hang off. First of those:
+`docs/ui/federation.md` — auth's map, and the one visualization the
+whole surface gets.
 
 ## The rules
 
@@ -216,12 +218,20 @@ what it keeps or gains. The destroy contract applies to every row.
 |---|---|---|
 | **chunk** | its second login page (`pages/Login.svelte` — deleted; bounce to `/login?path=…`); its drawer wrapper; private Ctrl-F (donates it to the chrome); the `Apps.svelte` name (→ `Views.svelte` — it switches chunk's views, not apps) | all its views; `Conflicts.svelte` stays **the** inbox, badged by the chrome; first island through the door — it proves the contract |
 | **media** | `Drawer.svelte`/`User.svelte` near-copies | its grid; the quota card moves into the chrome's identity popover; proves two refcounted sockets on one page |
-| **auth** | ad-hoc role colors (→ hue vocabulary) | its state-aware home stays the guest-door pattern; the panel is the people/nodes island; the chrome badges its approvals |
+| **auth** | ad-hoc role colors (→ hue vocabulary); the ceremonies' long theory (→ `/app/fed/how`) | its state-aware home stays the guest-door pattern; the panel is the people/nodes island; the chrome badges its approvals; gains the one federation map — `docs/ui/federation.md` |
 | **vreji** | — | island; stays the truth the safety line reads |
 | **samn**, **zarci** | ad-hoc headers | islands, light adoption; zarci's `Icon.svelte` (named inline SVGs) promotes to `@comps/Icon.svelte`, filled as files are touched — no big-bang migration |
-| **login** | — | **not an island**: it's the threshold, crossed before the shell exists. Standalone, gets the hue language |
+| **login** | — | **not an island**: it's the threshold, crossed before the shell exists. Standalone, and **achromatic** — `--c-bg`/`--c-acc` zeroed in its entry stylesheet. It is the one page every slepau lands you on, so it tilts toward none of them; color returns the moment you're through |
 | **emojis** | — | its picker already lives at `@comps/Emojis.svelte`; the page stays a utility |
 | **talebox** | marketing-first layout for members | guest door + shell entry + home island |
+
+**login's open questions**, parked for their own session: does the
+"as admin?" checkbox belong on the form at all, or is the admin door
+something the panel link implies; does an open Register tab survive in
+a world where enrollment is invites; and what is the
+forgot-password flow — today's Reset tab needs the old password, which
+is exactly what a person who forgot it doesn't have (the admin-minted
+reset link exists, but nothing on /login points to it).
 
 Cross-cutting chores, folded in as files are touched: the
 `login?path=` URL is hand-built in six places

@@ -1,10 +1,11 @@
 <script>
-	import { navigate } from "@deps/routing";
+	import { Link, navigate } from "@deps/routing";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
-	import { second_to_pretty, parse_seconds } from "@utils/utils";
-	import { actions } from "./store";
+	import { second_to_pretty } from "@utils/utils";
+	import { actions, INVITE_AGES } from "./store";
+	import Duration from "./Duration.svelte";
 	import InviteLink from "./InviteLink.svelte";
 
 	export let site_id;
@@ -76,6 +77,7 @@
 	refresh();
 </script>
 
+<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
 <h1>
 	Invites of <code>{site_id}</code>
 	<button
@@ -102,34 +104,38 @@
 	<details class="slice" open>
 		<summary><b>Mint one</b></summary>
 
-		<label>
-			Username
+		<div class="field">
+			<label class="field-label" for="invite-user">Username</label>
 			<input
-				class="border"
+				id="invite-user"
+				class="border wide"
 				bind:value={user}
 				pattern={process.env.REGEX_USERNAME}
 				placeholder="leave empty to let them pick"
 			/>
-		</label>
-		<label>
-			Capabilities
-			<input
-				class="border"
-				bind:value={caps}
-				placeholder="status:read, ... (usually none)"
-			/>
-		</label>
-		<label>
-			Good for <code>{second_to_pretty(Number(max_age) || 0)}</code>
-			<input
-				class="border"
-				bind:value={max_age}
-				on:blur={() => (max_age = parse_seconds(max_age, 86400))}
-			/>
-		</label>
-		<p class="hint">At most 7 days, whatever you type here.</p>
+		</div>
 
-		<button class="good" on:click={create}>Mint invite</button>
+		<div class="field">
+			<label class="field-label" for="invite-caps">Capabilities</label>
+			<input
+				id="invite-caps"
+				class="border wide"
+				bind:value={caps}
+				placeholder="usually none"
+			/>
+			<p class="hint">
+				Space or comma separated, like <code>status:read</code>.
+			</p>
+		</div>
+
+		<div class="field">
+			<span class="field-label">Good for</span>
+			<Duration bind:value={max_age} presets={INVITE_AGES} />
+		</div>
+
+		<div class="field">
+			<button class="good" on:click={create}>Mint invite</button>
+		</div>
 	</details>
 
 	{#if minted}
@@ -207,6 +213,9 @@
 			Capabilities
 			<input bind:value={service.caps} />
 		</label>
+		<p class="hint" style="max-width:24em">
+			Space or comma separated, like <code>status:read</code>.
+		</p>
 	</Confirm>
 {/if}
 
@@ -222,6 +231,28 @@
 	.hint {
 		font-size: 0.85em;
 		opacity: 0.75;
+	}
+	/* A change of subject, not a rule. No <hr>. */
+	.field {
+		padding-block: 1em;
+		border-top: 1px solid color-mix(in oklch, var(--text-main) 8%, transparent);
+	}
+	.field:first-of-type {
+		border-top: none;
+	}
+	.field > p:last-child {
+		margin-bottom: 0;
+	}
+	.field-label {
+		display: block;
+		font-weight: bold;
+		opacity: 0.8;
+		margin-bottom: 0.5em;
+	}
+	input.wide {
+		width: 100%;
+		max-width: 22em;
+		margin: 0;
 	}
 	.row {
 		display: flex;

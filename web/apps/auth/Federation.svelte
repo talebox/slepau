@@ -1,16 +1,25 @@
 <script>
-	import { navigate } from "@deps/routing";
+	import { Link, navigate } from "@deps/routing";
 	import { notifications } from "@stores/notifications";
 	import { actions, refusal } from "./store";
 
 	let doc;
+	// A joining node is a human staring at "Waiting for approval…" —
+	// the count must not be missable from here.
+	let joins = [];
 
 	function refresh() {
-		return actions
-			.get_fed()
-			.then((v) => v.json())
-			.then((v) => (doc = v))
-			.catch((e) => notifications.addError(refusal(e)));
+		return Promise.all([
+			actions
+				.get_fed()
+				.then((v) => v.json())
+				.then((v) => (doc = v)),
+			actions
+				.get_joins()
+				.then((v) => v.json())
+				.then((v) => (joins = v))
+				.catch(() => {}),
+		]).catch((e) => notifications.addError(refusal(e)));
 	}
 
 	const go = (path) => navigate(`${globalThis.PREFIX}/app/fed/${path}`);
@@ -18,18 +27,23 @@
 	refresh();
 </script>
 
+<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
 <h1>Federation</h1>
 
 <div class="container">
 	{#if doc && !doc.federated}
 		<div class="slice">
-			<h2>This box isn't in a federation.</h2>
+			<h2>Your box is on its own.</h2>
 			<p>{doc.why}</p>
 			<p class="hint">
 				That is not a fault. One box on its own owns everything it holds,
 				routes everything locally, and needs no document to say so — this
 				page only starts having answers once there are two.
 			</p>
+			<button on:click={() => go("invites")}>
+				Invite a node{joins.length ? ` — ${joins.length} waiting` : ""}
+			</button>
+			<p class="hint">Inviting your first node is what starts a family.</p>
 		</div>
 	{:else if doc}
 		<div class="slice">
@@ -80,6 +94,14 @@
 				<dt>Copies</dt>
 				<dd>{doc.copies} across {doc.spread}</dd>
 			</dl>
+		</div>
+
+		<div class="ceremonies">
+			<button on:click={() => go("invites")}>
+				Invite a node{joins.length ? ` — ${joins.length} waiting` : ""}
+			</button>
+			<button on:click={() => go("flip")}>Move a pen</button>
+			<button on:click={() => go("pins")}>Pin copies</button>
 		</div>
 
 		<div class="slices">
@@ -154,12 +176,6 @@
 			{:else}
 				<div class="hint">No exceptions. Everything is where it was made.</div>
 			{/each}
-		</div>
-
-		<div class="ceremonies">
-			<button on:click={() => go("invites")}>Invite a node</button>
-			<button on:click={() => go("flip")}>Move a pen</button>
-			<button on:click={() => go("pins")}>Pins</button>
 		</div>
 	{/if}
 </div>

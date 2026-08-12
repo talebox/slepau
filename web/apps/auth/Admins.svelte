@@ -1,4 +1,5 @@
 <script>
+	import { Link } from "@deps/routing";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { debounce } from "@utils/timeout";
@@ -46,10 +47,7 @@
 		if (yes && selected) {
 			actions
 				.del_admin(selected.user)
-				.then(
-					() => notifications.add(`${username} removed.`)
-					
-				)
+				.then(() => notifications.add(`${username} deleted.`))
 				.then(refresh)
 				.catch(notifications.addError);
 		}
@@ -83,6 +81,7 @@
 	}
 </script>
 
+<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
 <h1>Admins</h1>
 <div class="container">
 	<div style="display:flex;align-items:center;" class="fw">
@@ -106,11 +105,17 @@
 						<div style="flex-grow:1" />
 
 						<code>{admin.sites.length} sites</code>
-						<svg fill={admin.active ? "#0f08" : "#f008"} viewBox="0 0 100 100">
+						<svg
+							style:fill={admin.active
+								? "var(--tone-ok)"
+								: "var(--tone-bad)"}
+							viewBox="0 0 100 100"
+						>
 							<circle cx="50%" cy="50%" r="50" />
 						</svg>
 						<button
 							class="icon delete"
+							title="Delete admin"
 							on:click={() => {
 								selected = admin;
 								show_delete = true;
@@ -127,25 +132,28 @@
 						<summary
 							>Active:
 							{#if admin.active}
-								<b style="color:#0f0">true</b>
+								<b style="color:var(--tone-ok)">yes</b>
 							{:else}
-								<b style="color:#f00">false</b>
+								<b style="color:var(--tone-bad)">no</b>
 							{/if}
 						</summary>
 
 						<p>
-							This admin <b>{admin.active ? "can" : "can't"}</b> perform new logins.
+							This admin <b>{admin.active ? "can" : "can't"}</b> sign in.
 						</p>
 
 						<p>
-							Disabling stops <b>new</b> logins. Tokens already handed out keep
-							working until they expire, unless you revoke them below.
+							Disabling stops <b>new</b> sign-ins. Tokens already handed out
+							keep working until they expire, unless you revoke them below.
 						</p>
 						<button
-							style:color={admin.active ? "#f00" : "#0f0"}
+							style:color={admin.active
+								? "var(--tone-bad)"
+								: "var(--tone-ok)"}
 							on:click={() => (admin.active = !admin.active)}
 							>{admin.active ? "Disable" : "Enable"}</button
 						>
+						<p class="hint">Takes effect when you Save below.</p>
 					</details>
 
 					<details>
@@ -175,7 +183,7 @@
 						<p>
 							Revoking marks <b>now</b> as the watermark for the name
 							<code>{admin.user}</code>: every token issued up to this second
-							is refused the next time it's presented, at <b>every</b> slepau.
+							is refused the next time it's presented, <b>everywhere</b>.
 							Because a token only carries the name, this also covers that
 							name as a member of any site.
 						</p>
@@ -189,18 +197,12 @@
 							>Claims: <code>{Object.entries(admin.claims).length}</code
 							></summary
 						>
-						<p>What claims will the admin have?</p>
 						<p>
-							Claims will be parsed to JSON, so you can use it's data
-							structures.
-						</p>
-						<p>
-							We override claims <code>user</code>, <code>admin</code>, and
-							<code>super</code>.
-						</p>
-						<p>
-							Example: A flower expert and founder in the flower shop might have
-							claim: <code>groups: ["expert", "founder"]</code>.
+							The claims this admin carries. Values are parsed as JSON, so
+							lists and objects work:
+							<code>groups: ["expert", "founder"]</code>.
+							<code>user</code>, <code>admin</code> and <code>super</code>
+							are ours and get overwritten.
 						</p>
 						{#each Object.entries(admin.claims) as [k, v], i}
 							<div style="display:flex;gap:1em;align-items:center">
@@ -245,27 +247,27 @@
 						<summary
 							>Super:
 							{#if admin.super}
-								<b style="color:#0f0">true</b>
+								<b style="color:var(--tone-ok)">yes</b>
 							{:else}
-								<b style="color:#f00">false</b>
+								<b style="color:var(--tone-bad)">no</b>
 							{/if}
 						</summary>
 						<p>
 							This <b>{admin.super ? "is" : "isn't"}</b> a super admin.
 						</p>
 						<p>
-							Note that supers have <b>complete control over all data</b> managed
-							by this instance, including removing other's super admin status.
-						</p>
-						<p>
-							Also note that supers <b>cannot remove their own super status</b>.
-							Ensuring that there's always at least 1 super admin per instance.
+							Supers have <b>complete control over everything here</b>,
+							including removing others' super status. They can't remove
+							their own — there is always at least one.
 						</p>
 						<button
-							style:color={admin.super ? "#f00" : "#0f0"}
+							style:color={admin.super
+								? "var(--tone-bad)"
+								: "var(--tone-ok)"}
 							on:click={() => (admin.super = !admin.super)}
-							>{admin.super ? "Remove Super" : "Make Super"}</button
+							>{admin.super ? "Remove super" : "Make super"}</button
 						>
+						<p class="hint">Takes effect when you Save below.</p>
 					</details>
 					<details>
 						<summary
@@ -296,14 +298,14 @@
 					</details>
 
 					<div style="margin:auto;width:max-content">
-						<button class="bad" on:click={reset}>Reset</button>
+						<button class="bad" on:click={reset}>Reset changes</button>
 						<button class="good" on:click={() => on_save(admin)}>Save</button>
 					</div>
 				</details>
 			{/each}
 		{/if}
 		{#if slice?.items.length === 0}
-			<div>No users</div>
+			<div>No admins yet.</div>
 		{/if}
 	</div>
 	<button
@@ -324,15 +326,13 @@
 {#if show_delete}
 	<Confirm action={on_delete_confirm} inverted>
 		<h2 style="text-align: center;">
-			Delete user "{selected.user}"?
+			Delete admin "{selected.user}"?
 		</h2>
 	</Confirm>
 {/if}
 {#if show_new}
 	<Confirm action={on_new_confirm}>
-		<h2 style="text-align: center;">
-			New user "{selected[0]}"?
-		</h2>
+		<h2 style="text-align: center;">New admin</h2>
 		<label>
 			Username:
 			<input bind:value={selected[0]} />
@@ -345,6 +345,10 @@
 {/if}
 
 <style>
+	.hint {
+		font-size: 0.85em;
+		opacity: 0.75;
+	}
 	button.icon {
 		width: 2.4em;
 		height: 2.4em;
@@ -358,21 +362,11 @@
 		width: 2.8em;
 		height: 2.8em;
 	}
-	button.icon.edit {
-		width: unset;
-		display: flex;
-		align-items: center;
-		gap: 1em;
-		/* height: unset; */
-	}
 	button.icon.new:hover {
-		background: #00ff5178;
-	}
-	button.icon.edit:hover {
-		background: #08f8;
+		background: color-mix(in oklch, var(--tone-ok) 45%, transparent);
 	}
 	button.icon.delete:hover {
-		background: #f008;
+		background: color-mix(in oklch, var(--tone-bad) 45%, transparent);
 	}
 	.container {
 		display: flex;

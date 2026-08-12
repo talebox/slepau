@@ -31,12 +31,6 @@
 
 	const color_alpha = (color, a) => (color && a ? color + a : color);
 	setTimeout(resize, 50);
-
-	let domain;
-	{
-		const temp = location.host.split(".").reverse();
-		domain = temp[1] + "." + temp[0];
-	}
 </script>
 
 <svelte:window on:resize={resize} />
@@ -81,8 +75,6 @@
 				{claims.user}
 			</text>
 		</svg>
-		<!-- <h1 style="position:absolute;top:calc(50%);left:calc(44%);transform:translate(-0%,0%)" style:font-size={font}>
-		</h1> -->
 	</div>
 {/if}
 
@@ -93,7 +85,7 @@
 		style="padding: 0.2em;margin-inline: .3em;"
 		style:outline={logged_in ? "1px solid #F008" : "2px solid #0F0A"}
 		on:click={auth_click}
-		title={logged_in ? "Break Key" : "Create Key"}
+		title={logged_in ? "Sign out" : "Sign in"}
 	>
 		{#if logged_in}
 			<svg
@@ -143,7 +135,7 @@
 
 <p>
 	{#if logged_in}
-		This key <strong>identifies</strong><br />
+		You're signed in as
 		<b>
 			<span
 				style={`padding:2.5px 5px;background:${color_alpha(
@@ -153,22 +145,17 @@
 				>{claims.super ? "super admin" : claims.admin ? "admin" : "user"}</span
 			> <code>{claims.user}</code></b
 		><br />
+		Every app on <b>Talebox</b> knows you by this one key.
 	{:else}
-		The key<br />
-		<strong>identifies</strong><br />
-		<span id="user">an <b>entity</b> that <strong>interacts</strong> 📡</span>
-		<br />
+		This is where keys live 🔑<br />
+		Sign in once and every app on <b>Talebox</b> knows you.
 	{/if}
-	with 
-	<!-- <code>{domain}</code> -->
-	<b>Talebox</b>
-	.
 </p>
 
 {#if claims.admin}
 	<a href={`${globalThis.PREFIX}/app`}>
 		<button style:background={color_alpha(color, "80")}>
-			Go to panel <svg
+			Open the panel <svg
 				fill="currentColor"
 				viewBox="0 0 16 16"
 				style="position:relative;top:.14em"

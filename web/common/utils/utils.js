@@ -86,21 +86,24 @@ export function second_to_pretty(seconds, precision = 0) {
 	}
 }
 /**
- * Turns `\d{1,2}[smhdwMY]` into seconds. Ex `1m` -> `60`
+ * Turns `<n><unit>` into seconds, where unit is one of `smhdwMY`.
+ * Ex `1m` -> `60`, `3d` -> `259200`. A bare number is already seconds and
+ * comes back as-is, so an admin can type either.
  * If `default` is supplied, this will be returned when the string can't be parsed
  */
 export function parse_seconds(v, _default = undefined) {
 	if (_default === undefined) _default = v
 	if (typeof v !== "string") return v
-	let match = /(\d{1,2})([smhdwMY])/.exec(v)
+	const s = v.trim()
+	const match = /^(\d+(?:\.\d+)?)\s*([smhdwMY])$/.exec(s)
 	if (match) {
-		let [a, _d, _m] = match
-		const m = SECONDS[_m]
-		const d = Number(d)
-		if (m && Number.isFinite(_d)) {
-			return _d * m
-		}
+		const n = Number(match[1])
+		const m = SECONDS[match[2]]
+		if (m && Number.isFinite(n)) return Math.round(n * m)
 	}
+	// No unit: it's already seconds.
+	const n = Number(s)
+	if (s !== "" && Number.isFinite(n)) return Math.round(n)
 	return _default
 }
 

@@ -25,9 +25,11 @@ MEDIA_CACHE_FOLDER="node/media_cache"
 
 VREJI_SOCKET="0.0.0.0:4004"
 
-# One pool, one activity log, one box.
+# One pool, one activity log, one gossip spool, one box. Relative to the
+# folder the box runs from, the way every other path here is.
 POOL_FOLDER="node/pool"
 DB_PATH_LOG="node/vreji_db"
+POCKET_DIR="node/pocket"
 
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"
 

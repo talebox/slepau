@@ -21,6 +21,9 @@ media_/
 # POOL_FOLDER's default is `<DB_PATH's folder>/<dataset>_pool`, which for
 # the bare `db.json` above lands right here
 /db_pool
+# POCKET_DIR's default is a bare relative `pocket` (common/src/gossip.rs).
+# The dev lane pins it under .tmp; this catches a service started elsewhere.
+pocket/
 /out
 /.tmp
 

@@ -50,6 +50,10 @@ ZARCI_DB_BACKUP_FOLDER=".tmp/node/zarci_back"
 # service's DB_PATH). This is M3's collapse.
 POOL_FOLDER=".tmp/node/pool"
 
+# One gossip spool too. Unset, it defaults to a bare relative `pocket`
+# (common/src/gossip.rs) — which in this lane is the repo root.
+POCKET_DIR=".tmp/node/pocket"
+
 # One activity log for the box, which is what vreji's safety screen wants
 # to be reading.
 DB_PATH_LOG=".tmp/node/vreji_db"

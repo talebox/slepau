@@ -11,11 +11,18 @@
 	 * Two layouts, picked by viewport:
 	 *   - wide   → the planetary ring: app gears mesh *inside* the talebox
 	 *              ring, all turning the same way (internal meshing).
-	 *   - narrow → the ring unrolled: two vertical racks with the app gears in
-	 *              rows between them. The solver picks the row count and the
-	 *              fold that draw the biggest gears in the box it is given — a
-	 *              wide box gets one flat row, a tall narrow one gets a column
-	 *              of rows taking turns at the two racks.
+	 *   - narrow → the ring unrolled: two vertical racks with the app gears
+	 *              chained between them — one serpentine, so nothing is
+	 *              disjoint. The solver picks the rack spacing and fold that
+	 *              draw the biggest gears in the box it is given.
+	 *
+	 * Both layouts speak the same units (the gear module), render in the one
+	 * <svg> below, and place every gear by a transform of a path centred on
+	 * its own origin — so a gear's size is identical across layouts by
+	 * construction, its DOM node survives a layout switch (the {#each} is
+	 * keyed by name), and any re-solve glides there via `transition` while
+	 * everything keeps turning. That is the groundwork for the full morph;
+	 * what remains of it is tweening the viewBox between the two shapes.
 	 *
 	 * The machine measures its box to choose a fold, so it needs a real one.
 	 * The contract is one line: **put it in a positioned box of the size you
@@ -32,7 +39,7 @@
 	 * The probe lands with a real endpoint; until then every gear turns.
 	 */
 	import { onMount, onDestroy } from "svelte";
-	import { solve_ring, solve_train, STEP } from "@utils/gears";
+	import { solve_ring, solve_train, STEP, P } from "@utils/gears";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
 	export let variant = "hero";
@@ -104,18 +111,35 @@
 	$: ring = solve_ring(apps);
 	$: train = solve_train(apps, box_w, box_h, door ? "top" : "center");
 	$: host_font = Math.min(3, (3.2 * ring.hole) / Math.max(host.length, 1));
+
+	// the active layout, in the shared units both solvers speak
+	$: vb = narrow ? train.vb : [ring.size, ring.size];
+	$: gears = narrow ? train.gears : ring.planets;
+
+	// The rim names ride the machine. On the ring they turn with it — over a
+	// *full* revolution, since letters (unlike teeth) aren't periodic every
+	// tooth, so that is the loop that is seamless. On the train they ride the
+	// racks: copies at a fixed spacing D, slid by exactly D per loop.
+	$: conveyor = (() => {
+		const D = train.rim.font * 9;
+		return {
+			D,
+			n: Math.ceil(train.h / D) + 2,
+			dur: (DUR * D) / (P * STEP), // same speed as the teeth
+		};
+	})();
 </script>
 
 <div class="gears-box" bind:clientWidth={box_w} bind:clientHeight={box_h}>
-	{#if narrow}
-		<!-- the ring, unrolled: two racks and a folded train -->
-		<svg
-			class="gears"
-			viewBox="0 0 {train.vb[0]} {train.vb[1]}"
-			preserveAspectRatio="xMidYMid meet"
-			stroke-width={train.w * 0.0025}
-			style="--dur:{DUR}s"
-		>
+	<svg
+		class="gears"
+		viewBox="0 0 {vb[0]} {vb[1]}"
+		preserveAspectRatio="xMidYMid meet"
+		stroke-width={vb[0] * 0.0025}
+		style="--dur:{DUR}s"
+	>
+		{#if narrow}
+			<!-- the ring, unrolled: two racks and the serpentine between them -->
 			{#if door}
 				<defs>
 					<linearGradient id="rack-fade" x1="0" y1="0" x2="0" y2="1">
@@ -127,8 +151,8 @@
 					</mask>
 				</defs>
 			{/if}
-			<!-- the mask sits on a still wrapper, not the sliding rack itself —
-			     a mask on the animated group would ride along with it -->
+			<!-- the mask sits on a still wrapper, not the sliding parts —
+			     a mask on an animated group would ride along with it -->
 			<g mask={door ? "url(#rack-fade-mask)" : undefined}>
 				<g class="rack" style="--slide:{train.left_slide}px">
 					<path d={train.left} />
@@ -136,102 +160,93 @@
 				<g class="rack" style="--slide:{train.right_slide}px">
 					<path d={train.right} />
 				</g>
-			</g>
-
-			{#if variant === "hero"}
-				<!-- the rim's name, unrolled with the rim: it rides the gutters
-				     outside the racks' backs and stays put, like on the ring —
-				     the teeth carry the motion. Left reads up, right reads down,
-				     the way the racks themselves run. -->
-				<text
-					font-size={train.rim.font}
-					class="rim-name"
-					dominant-baseline="central"
-					transform="rotate(-90 {train.rim.x[0]} {train.rim.y})"
-					x={train.rim.x[0]}
-					y={train.rim.y}>Talebox</text
-				>
-				<text
-					font-size={train.rim.font}
-					class="rim-sub"
-					dominant-baseline="central"
-					transform="rotate(90 {train.rim.x[1]} {train.rim.y})"
-					x={train.rim.x[1]}
-					y={train.rim.y}>your story</text
-				>
-			{/if}
-
-			{#each train.gears as g (g.name)}
-				<a href={variant === "hero" ? g.href : undefined} class="app">
-					<g class="gear" class:down={up[g.name] === false} style="--hue-offset:{g.hue};--turn:{g.turn}deg">
-						<path d={g.path} />
-						<!-- pins the box we turn about to the gear's true centre -->
-						<circle cx={g.at[0]} cy={g.at[1]} r={g.tip} class="pin" />
-					</g>
-					{#if variant === "hero"}
-						<circle cx={g.at[0]} cy={g.at[1]} r={g.r} class="hit" />
-						<text x={g.at[0]} y={g.at[1]} font-size={g.font} dominant-baseline="central">
-							{g.label}
-						</text>
-					{/if}
-				</a>
-			{/each}
-		</svg>
-	{:else}
-		<!-- the planetary ring -->
-		<svg
-			class="gears"
-			viewBox="0 0 {ring.size} {ring.size}"
-			preserveAspectRatio="xMidYMid meet"
-			stroke-width={ring.size * 0.002}
-			style="--dur:{DUR}s"
-		>
-			<g class="gear ring" style="--hue-offset:{HUE.talebox};--turn:{ring.turn}deg">
-				<path d={ring.path} />
-			</g>
-
-			{#if variant === "hero"}
-				<!-- the rim's name stays put: the teeth carry the motion, and a
-				     looping rotation would make the letters jump back. -->
-				<path id="rim-top" d={ring.top} class="pin" />
-				<path id="rim-bottom" d={ring.bottom} class="pin" />
-				<text font-size={ring.font} class="rim-name" dominant-baseline="central">
-					<textPath href="#rim-top" startOffset="50%">Talebox</textPath>
-				</text>
-				<text font-size={ring.font} class="rim-sub" dominant-baseline="central">
-					<textPath href="#rim-bottom" startOffset="50%">your story</textPath>
-				</text>
-				{#if host}
-					<text
-						x={ring.c[0]}
-						y={ring.c[1] - host_font * 0.5}
-						font-size={host_font * 0.85}
-						class="label"
+				{#if variant === "hero"}
+					<!-- the rim's name, moving with the rim it is written on:
+					     down the gutter each rack's own way, at the teeth's
+					     own speed -->
+					<g
+						class="conveyor"
+						style="--slide:{Math.sign(train.left_slide) *
+							conveyor.D}px;--cdur:{conveyor.dur}s"
 					>
-						Instance at
-					</text>
-					<text x={ring.c[0]} y={ring.c[1] + host_font} font-size={host_font} class="host">
-						{host}
-					</text>
+						{#each Array(conveyor.n) as _, i}
+							<text
+								class="rim-name"
+								font-size={train.rim.font}
+								dominant-baseline="central"
+								transform="rotate(-90 {train.rim.x[0]} {(i - 1) * conveyor.D})"
+								x={train.rim.x[0]}
+								y={(i - 1) * conveyor.D}>Talebox</text
+							>
+						{/each}
+					</g>
+					<g
+						class="conveyor"
+						style="--slide:{Math.sign(train.right_slide) *
+							conveyor.D}px;--cdur:{conveyor.dur}s"
+					>
+						{#each Array(conveyor.n) as _, i}
+							<text
+								class="rim-sub"
+								font-size={train.rim.font}
+								dominant-baseline="central"
+								transform="rotate(90 {train.rim.x[1]} {(i - 1) * conveyor.D})"
+								x={train.rim.x[1]}
+								y={(i - 1) * conveyor.D}>your story</text
+							>
+						{/each}
+					</g>
 				{/if}
-			{/if}
+			</g>
+		{:else}
+			<!-- the planetary ring -->
+			<g class="place" style="transform:translate({ring.c[0]}px,{ring.c[1]}px)">
+				<g class="gear ring" style="--hue-offset:{HUE.talebox};--turn:{ring.turn}deg">
+					<path d={ring.path} />
+				</g>
 
-			{#each ring.planets as g (g.name)}
-				<a href={variant === "hero" ? g.href : undefined} class="app">
-					<g class="gear" class:down={up[g.name] === false} style="--hue-offset:{g.hue};--turn:{g.turn}deg">
+				{#if variant === "hero"}
+					<!-- the rim's name turns with the rim — one full revolution
+					     per loop, the only period at which letters come back
+					     around seamlessly — at the teeth's angular speed -->
+					<g class="rim-spin" style="--turn:-360deg;--rev:{ring.teeth / STEP}">
+						<path id="rim-top" d={ring.top} class="pin" />
+						<path id="rim-bottom" d={ring.bottom} class="pin" />
+						<text font-size={ring.font} class="rim-name" dominant-baseline="central">
+							<textPath href="#rim-top" startOffset="50%">Talebox</textPath>
+						</text>
+						<text font-size={ring.font} class="rim-sub" dominant-baseline="central">
+							<textPath href="#rim-bottom" startOffset="50%">your story</textPath>
+						</text>
+					</g>
+					{#if host}
+						<text y={-host_font * 0.5} font-size={host_font * 0.85} class="label">
+							Instance at
+						</text>
+						<text y={host_font} font-size={host_font} class="host">{host}</text>
+					{/if}
+				{/if}
+			</g>
+		{/if}
+
+		{#each gears as g (g.name)}
+			<a href={variant === "hero" ? g.href : undefined} class="app">
+				<g class="place" style="transform:translate({g.at[0]}px,{g.at[1]}px)">
+					<g
+						class="gear"
+						class:down={up[g.name] === false}
+						style="--hue-offset:{g.hue};--turn:{g.turn}deg"
+					>
 						<path d={g.path} />
-						<circle cx={g.at[0]} cy={g.at[1]} r={g.tip} class="pin" />
 					</g>
 					{#if variant === "hero"}
-						<circle cx={g.at[0]} cy={g.at[1]} r={g.r} class="hit" />
-						<text x={g.at[0]} y={g.at[1]} font-size={g.font} dominant-baseline="central">
-							{g.label}
-						</text>
+						<circle r={g.r} class="hit" />
+						<text font-size={g.font} dominant-baseline="central">{g.label}</text>
 					{/if}
-				</a>
-			{/each}
-		</svg>
-	{/if}
+				</g>
+			</a>
+		{/each}
+	</svg>
 </div>
 
 <style>
@@ -276,7 +291,7 @@
 	.rim-sub {
 		fill: var(--text-muted);
 	}
-	/* drawn for its geometry only — a text guide, or a turning centre */
+	/* drawn for its geometry only — a text guide */
 	.pin {
 		fill: none;
 		stroke: none;
@@ -296,16 +311,33 @@
 			transform: translateY(var(--slide));
 		}
 	}
-	.gear {
-		/* fill-box, so the turn survives the quarter-turn `flip` above */
-		transform-box: fill-box;
-		transform-origin: center;
+	/* Placement is a transform of an origin-centred path, so a re-solve —
+	   resize, an island growing — glides instead of jumping, while the spin
+	   below keeps turning. Layout *switches* also reuse these nodes (the
+	   keyed each), morphing gear positions; the viewBox tween is the part
+	   still to come. */
+	.place {
+		transition: transform 0.6s ease;
+	}
+	/* every path is centred on its own origin, so the turn is about 0 0 —
+	   which must be said, since CSS's default origin is the box's middle */
+	.gear,
+	.rim-spin {
+		transform-origin: 0 0;
 		animation: gear-spin var(--dur) infinite linear;
+	}
+	.gear {
 		stroke: var(--text-main);
+	}
+	.rim-spin {
+		animation-duration: calc(var(--dur) * var(--rev));
 	}
 	.rack {
 		animation: rack-slide var(--dur) infinite linear;
 		stroke: var(--text-main);
+	}
+	.conveyor {
+		animation: rack-slide var(--cdur) infinite linear;
 	}
 	.app .gear {
 		stroke: var(--selection);
@@ -320,8 +352,13 @@
 	/* motion is the liveness signal, not decoration — so it goes quietly */
 	@media (prefers-reduced-motion: reduce) {
 		.gear,
-		.rack {
+		.rack,
+		.rim-spin,
+		.conveyor {
 			animation: none;
+		}
+		.place {
+			transition: none;
 		}
 	}
 </style>

@@ -26,6 +26,8 @@ const rot = (pts, c, th) =>
 		];
 	});
 const slide = (pts, dy) => pts.map(([x, y]) => [x, y + dy]);
+// paths are centred on their own origin; `at` places them (as the svg does)
+const place = (pts, at) => pts.map(([x, y]) => [x + at[0], y + at[1]]);
 
 function inside(p, pts) {
 	let n = false;
@@ -76,8 +78,10 @@ for (const teeth of CASES) {
 		const ps = r.planets.map((p) => ({ ...p, poly: poly(p.path) }));
 		for (let f = 0; f < FRAMES; f++) {
 			const s = (STEP * f) / FRAMES;
-			const rr = rot(ring, r.c, (-2 * Math.PI * s) / r.teeth);
-			const spun = ps.map((p) => rot(p.poly, p.at, (-2 * Math.PI * s) / p.teeth));
+			const rr = place(rot(ring, [0, 0], (-2 * Math.PI * s) / r.teeth), r.c);
+			const spun = ps.map((p) =>
+				place(rot(p.poly, [0, 0], (-2 * Math.PI * s) / p.teeth), p.at)
+			);
 			spun.forEach((pp, i) => {
 				assert.equal(overlap(rr, pp, true, false), null, `ring↔planet${i} f${f}`);
 				if (spun.length > 1) {
@@ -111,7 +115,7 @@ for (const teeth of CASES) {
 				const all = [];
 				runs.forEach((r, ri) => {
 					const spun = r.gears.map((g) =>
-						rot(g.poly, g.at, (-2 * Math.PI * STEP * s * g.dir) / g.teeth)
+						place(rot(g.poly, [0, 0], (-2 * Math.PI * STEP * s * g.dir) / g.teeth), g.at)
 					);
 					// the rack that drives this row…
 					const [drive, dslide] =
@@ -121,12 +125,16 @@ for (const teeth of CASES) {
 						null,
 						`row${ri} ${r.anchor} rack↔first f${f}`
 					);
-					// …and, when it reaches both, the far one too
+					// …and, when it reaches both, the far one too — at the chain's
+					// appointed rider, or a lone row's tail
 					if (r.both)
 						assert.equal(
-							overlap(slide(R, t.right_slide * s), spun[spun.length - 1]),
+							overlap(
+								slide(R, t.right_slide * s),
+								spun[r.rider ?? spun.length - 1]
+							),
 							null,
-							`row${ri} right rack↔last f${f}`
+							`row${ri} right rack↔rider f${f}`
 						);
 					for (let i = 0; i + 1 < spun.length; i++)
 						assert.equal(overlap(spun[i], spun[i + 1]), null, `row${ri} ${i}↔${i + 1} f${f}`);

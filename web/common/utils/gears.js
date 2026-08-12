@@ -112,6 +112,9 @@ export function ring_teeth(rs) {
  * Nothing here is tuned by eye.
  *
  * `apps` is [{ name, label, teeth, … }]; every field is carried through.
+ * Paths — the ring's and every planet's — are centred on their own origin;
+ * `c` and `at` say where they go. Same contract as solve_train, and for the
+ * same reason: placement is a transform, so it can be tweened.
  */
 export function solve_ring(apps) {
 	const rs = apps.map((a) => pitch_r(a.teeth));
@@ -132,7 +135,7 @@ export function solve_ring(apps) {
 			tip: rs[i] + ADD,
 			at,
 			phase,
-			path: gear(a.teeth, phase, at),
+			path: gear(a.teeth, phase, [0, 0]),
 			turn: turn(a.teeth, 1),
 			font: fit(rs[i], a.label ?? a.name ?? ""),
 		};
@@ -142,8 +145,8 @@ export function solve_ring(apps) {
 	// across their side of the circle, so both read upright.
 	const tr = R + DED + RIM / 2;
 	const arc = (a0, a1, sweep) =>
-		`M ${polarToCartesian(a0, tr, c).join(" ")} A ${tr} ${tr} 0 0 ${sweep} ` +
-		polarToCartesian(a1, tr, c).join(" ");
+		`M ${polarToCartesian(a0, tr, [0, 0]).join(" ")} A ${tr} ${tr} 0 0 ${sweep} ` +
+		polarToCartesian(a1, tr, [0, 0]).join(" ");
 
 	return {
 		size,
@@ -153,8 +156,8 @@ export function solve_ring(apps) {
 		// rim, then the inward teeth — wound the other way, so the middle is a
 		// hole and not a disc
 		path:
-			`M ${c[0] - outer} ${c[1]} a ${outer} ${outer} 0 1 1 ${2 * outer} 0 ` +
-			`a ${outer} ${outer} 0 1 1 ${-2 * outer} 0 z ${gear(N, 0, c, true)}`,
+			`M ${-outer} 0 a ${outer} ${outer} 0 1 1 ${2 * outer} 0 ` +
+			`a ${outer} ${outer} 0 1 1 ${-2 * outer} 0 z ${gear(N, 0, [0, 0], true)}`,
 		turn: turn(N, 1),
 		top: arc(Math.PI * 0.88, Math.PI * 0.12, 1),
 		bottom: arc(Math.PI * 1.12, Math.PI * 1.88, 0),
@@ -242,12 +245,25 @@ const lo_of = (g) => Math.min(...g.map((x) => x.c[1] - x.tip));
 const hi_of = (g) => Math.max(...g.map((x) => x.c[1] + x.tip));
 
 /**
- * Lay `rows` rows of gears out between two racks whose pitch lines are `W`
- * apart. Local frame: the left rack is x = 0, the stack starts at y = 0.
- * Returns null if any row can't be made to fit. The fold is not a parameter:
- * each row's fold is whatever makes it reach the length it needs to.
+ * Lay the gears out between two racks whose pitch lines are `W` apart.
+ * Local frame: the left rack is x = 0, the stack starts at y = 0. Returns
+ * null if it can't be made to fit; the search just moves on.
+ *
+ * Two shapes come out of here, and the split is not aesthetic — it is what
+ * the phase equations allow (see solve_train's header):
+ *   - `build_rows` — independent rows, for the two cases where they work:
+ *     the single flat row, and the column of lone gears each spanning both
+ *     racks (the phone layout).
+ *   - `build_snake` — everything in between is one serpentine chain, so no
+ *     part of the machine is ever disjoint from the rest.
  */
 function build(apps, rows, W) {
+	return rows === 1 || rows >= apps.length
+		? build_rows(apps, rows, W)
+		: build_snake(apps, rows, W);
+}
+
+function build_rows(apps, rows, W) {
 	const gs = [];
 	const chunks = split(apps, rows);
 	for (let i = 0; i < chunks.length; i++) {
@@ -297,11 +313,104 @@ function build(apps, rows, W) {
 		y = ry + hi_of(g) + ROWGAP;
 	}
 	return {
+		kind: "rows",
 		gs,
 		W,
 		w: W + 2 * (DED + BACK) + 2 * PAD,
 		cross: y - ROWGAP + 2 * PAD,
 		spans: gs.filter((g) => g.both).length,
+	};
+}
+
+/**
+ * One chain, folded into `rows` passes that alternate direction — the ring
+ * unrolled *and* still whole. Every gear meshes the next (the fold between
+ * passes is just one more link), the head meshes the left rack, and the
+ * right rack rides one gear at a right edge.
+ *
+ * Why a chain is always solvable where separate rows are not: each rack
+ * equation eats one free phase, and separate rows share the two racks — so
+ * only the first row gets them for free. A single chain brings exactly one
+ * free phase and finds *both* rack phases still unclaimed: two equations,
+ * three unknowns. No height quantisation, no parity condition.
+ *
+ * Why the rider must sit at an even chain index: direction alternates along
+ * a chain, and a rack can only serve gears turning one way. The head (index
+ * 0) takes the left rack, so the right rack's gear must match its parity —
+ * which is also exactly what makes the right rack run opposite the left,
+ * i.e. what unrolling a ring means. A right edge is the last gear of a
+ * left-to-right pass or the first of a right-to-left one; two consecutive
+ * edges straddle the parity, so a rider always exists.
+ */
+function build_snake(apps, rows, W) {
+	const chunks = split(apps, rows);
+	// the rider: the topmost even-indexed right-edge gear (never the head)
+	let rider = -1;
+	for (let k = 0, at = 0; k < chunks.length; at += chunks[k++].length) {
+		const e = k % 2 === 0 ? at + chunks[k].length - 1 : at;
+		if (rider < 0 && e > 0 && e % 2 === 0) rider = e;
+	}
+	const chain = [];
+	for (let k = 0, at = 0; k < chunks.length; at += chunks[k++].length) {
+		const c = chunks[k];
+		const dirx = k % 2 ? -1 : 1;
+		const rs = c.map((a) => pitch_r(a.teeth));
+		const sum = chain_len(rs);
+		// The pass's start: the head's rack seat, the rider's, or just clear of
+		// the near rack. Its far end: the rider's exact seat, else across —
+		// stopping REACH short of the far rack, which also lands it right where
+		// the next pass has to start.
+		const x0 =
+			k === 0
+				? rs[0]
+				: rider === at
+					? W - rs[0]
+					: dirx > 0
+						? rs[0] + REACH
+						: W - rs[0] - REACH;
+		const last = rs[rs.length - 1];
+		const xe =
+			rider === at + c.length - 1 && dirx > 0
+				? W - last
+				: dirx > 0
+					? W - last - REACH
+					: last + REACH;
+		const t = sum ? ((xe - x0) * dirx) / sum : 0;
+		if (rider === at + c.length - 1 && Math.abs(t) > 1 + 1e-9) return null; // seat out of reach
+		const g = row(c, Math.acos(clamp(t)), dirx);
+		// hang the pass off the previous one — the fold is one more mesh, so
+		// the link is exactly centre-distance long, like every other
+		let y0 = 0;
+		if (k) {
+			const e = chain[chain.length - 1];
+			const d = e.r + g[0].r;
+			const dd = d * d - (x0 - e.c[0]) * (x0 - e.c[0]);
+			if (dd < 0) return null; // the fold can't reach
+			y0 = e.c[1] + Math.sqrt(dd);
+			g[0].b = Math.atan2(-(y0 - e.c[1]), x0 - e.c[0]);
+		}
+		for (const gg of g) gg.c = [gg.c[0] + x0, gg.c[1] + y0];
+		chain.push(...g);
+	}
+	const top = Math.min(...chain.map((g) => g.c[1] - g.tip));
+	chain.forEach((g) => (g.c = [g.c[0], g.c[1] - top]));
+	if (!clears(chain)) return null;
+	// nothing but the head may foul the left rack, nothing but the rider the right
+	for (let i = 0; i < chain.length; i++) {
+		if (i > 0 && chain[i].c[0] - chain[i].tip < ADD + 0.3) return null;
+		if (i !== rider && chain[i].c[0] + chain[i].tip > W - ADD - 0.3) return null;
+	}
+	chain.origin = [0, 0];
+	chain.out = 1;
+	chain.both = true;
+	chain.rider = rider;
+	return {
+		kind: "snake",
+		gs: [chain],
+		W,
+		w: W + 2 * (DED + BACK) + 2 * PAD,
+		cross: Math.max(...chain.map((g) => g.c[1] + g.tip)) + 2 * PAD,
+		spans: 1,
 	};
 }
 
@@ -318,27 +427,31 @@ function build(apps, rows, W) {
  *     q_left  = y/P + p − N/2 − ½          p = q_left  − y/P + N/2 + ½
  *     q_right = y/P − p − ½                p = y/P − q_right − ½
  *
- * Either alone is solvable at *any* height, because the row's first gear has a
- * free phase to spend on it. A row reaching **both** racks has to satisfy both
- * with that one phase — and whether it can comes down to its gear count:
+ * Either alone is solvable at *any* height, because a chain's first gear has
+ * a free phase to spend on it. Who gets to span both racks comes down to
+ * counting unknowns:
  *
- *   - **odd** — yes. The two equations then differ by their *sum* rather than
- *     cancelling, and it comes out as
- *         2·y₀/P ≡ N₀/2 + C + 1 − Δ/P   (mod 1)
- *     so the row is free to reach both, at heights quantised to half a tooth.
- *     That is why a column of one gear per row — the phone layout — has every
- *     gear touching both racks.
- *   - **even** — no. The phase cancels out of the pair and what is left is a
- *     condition on the row's shape, which the rack spacing has already fixed.
- *     Such a row hangs off one rack, and rows take turns for balance.
- *   - **one row on its own** — always yes, whatever the count: nothing else is
- *     using the far rack, so its phase is ours to set too.
+ *   - **one chain** (a lone flat row, or the serpentine) — always. It brings
+ *     one free phase and finds both rack phases unclaimed: two equations,
+ *     three unknowns.
+ *   - **stacked lone gears** (the phone column) — the racks' phases are spent
+ *     after the first, so each further gear pays with the only coin left, its
+ *     height: solving both equations at once quantises it to half a tooth,
+ *         2·y₀/P ≡ N₀/2 + C + 1 − Δ/P   (mod 1),
+ *     which is solvable exactly because a lone gear is an *odd* chain. Even
+ *     chains cancel the phase out of the pair and can't pay at all — which is
+ *     why the in-between layouts are one serpentine, not stacked rows.
  *
- * The rack spacing is the one thing searched (with the row count); each row's
- * fold then follows from how far it has to reach, so there is no second knob.
- * We keep what draws the biggest gears in the box we were handed, with a small
- * bonus for rows that reach both racks — a machine that closes on both sides
- * reads as one machine, and that is worth a little size.
+ * The rack spacing is the one thing searched (with the row count); each
+ * pass's fold then follows from how far it has to reach, so there is no
+ * second knob. We keep what draws the biggest gears in the box we were
+ * handed, with a small bonus for layouts that close on both racks — a
+ * machine shut on both sides reads as one machine, and that is worth a
+ * little size.
+ *
+ * Every gear's `path` is emitted centred on its own origin, and `at` says
+ * where it goes — placement is a transform, not baked coordinates, so
+ * layouts can be tweened (docs/ui/plan.md, "The gears": the morph).
  */
 export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 	const n = apps.length;
@@ -355,7 +468,7 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 			right: "",
 			left_slide: 0,
 			right_slide: 0,
-			rim: { x: [0, 0], y: 5, font: 1 },
+			rim: { x: [0, 0], font: 1 },
 		};
 	const bw = box_w || 400;
 	const bh = box_h || 700;
@@ -382,39 +495,36 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 			if (!best || score > best.score + 1e-9) best = { s, score, t, rows };
 		}
 
-	const { gs, W, w } = best.t;
+	const { gs, W, w, kind } = best.t;
 	// the racks want the whole box, so the viewBox takes the box's shape
 	const h = Math.max(best.t.cross, (w * bh) / bw);
 	const dx = PAD + edge;
 	// The stack sits centred, or — `align: "top"` — snapped up under the box's
 	// top edge, the guest door's pose. Either way the shift is nudged to a
-	// half-tooth: the grid both-racks rows were solved on, so moving the whole
-	// machine can't shake one off its height.
+	// half-tooth: the grid the column's heights were solved on, so moving the
+	// whole machine can't shake a gear off its height.
 	const dy =
 		(align === "top"
 			? Math.round((2 * PAD) / P)
 			: Math.round((h - (best.t.cross - 2 * PAD)) / P)) *
 		(P / 2);
 
+	// One chain gets the free start — both racks take what they are given.
+	// The column's gears spend theirs paying q_left = 0 (or q_right = 0), the
+	// heights having settled the far equation already.
+	const free = kind === "snake" || best.rows === 1;
 	const gears = [];
 	for (const g of gs) {
 		g.forEach((k) => {
 			k.at = [k.c[0] + g.origin[0] + dx, k.c[1] + g.origin[1] + dy];
 		});
-		// Gear 0 spends its free phase on the rack that drives it, against
-		// q_left = q_right = 0. A row reaching both racks has already been placed
-		// at a height that makes the far one come out right. One row on its own is
-		// the exception: nothing else is using either rack, so its phase starts at
-		// zero and both racks take what they are given.
-		// Every first gear turns the same way, which is what keeps one rack
-		// running up and the other down no matter how the rows are arranged.
 		const a = g[0];
-		if (best.rows === 1) wind(g, 0, -1);
+		if (free) wind(g, 0, -1);
 		else if (g.out > 0) wind(g, a.teeth / 2 + 0.5 - a.at[1] / P, -1);
 		else wind(g, a.at[1] / P - 0.5, -1);
 
 		g.forEach((k) => {
-			k.path = gear(k.teeth, k.phase, k.at);
+			k.path = gear(k.teeth, k.phase, [0, 0]);
 			k.turn = turn(k.teeth, k.dir);
 			k.font = fit(k.r, k.label ?? k.name ?? "");
 			gears.push(k);
@@ -422,12 +532,15 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 	}
 
 	const one = gs[0];
-	const end = one[one.length - 1];
-	// whichever gear the right rack actually rides on: a both-racks row's last,
-	// or a right-hand row's first. Every candidate agrees — that is the point.
-	const rider = gs.flatMap((g) =>
-		g.both ? [g[g.length - 1]] : g.out < 0 ? [g[0]] : []
-	)[0];
+	// the gear the right rack rides: the chain's appointed rider, a lone
+	// row's tail, or — in the column — whichever spanning gear it drives.
+	// Every candidate agrees; that is the point.
+	const rider =
+		kind === "snake"
+			? one[one.rider]
+			: best.rows === 1
+				? one[one.length - 1]
+				: gs.flatMap((g) => (g.both ? [g[g.length - 1]] : g.out < 0 ? [g[0]] : []))[0];
 	return {
 		w,
 		h,
@@ -437,6 +550,7 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 		runs: gs.map((g) => ({
 			anchor: g.out > 0 ? "left" : "right",
 			both: !!g.both,
+			rider: g.rider,
 			gears: g,
 		})),
 		left: rack(
@@ -446,22 +560,15 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 			0,
 			h
 		),
-		right: rack(
-			W + dx,
-			-1,
-			best.rows === 1 ? wrap(end.at[1] / P - end.phase - 0.5) : 0,
-			0,
-			h
-		),
+		right: rack(W + dx, -1, free ? wrap(rider.at[1] / P - rider.phase - 0.5) : 0, 0, h),
 		// travel per cycle, +y down. A rack runs opposite the gear it rides on,
 		// so these come out of the gears rather than being decided here.
 		left_slide: P * STEP * one[0].dir,
-		right_slide: -P * STEP * (best.rows === 1 ? end.dir : rider.dir),
+		right_slide: -P * STEP * rider.dir,
 		// the unrolled rim: the ring's name rides the gutters outside the racks'
-		// backs, level with the middle of the stack
+		// backs
 		rim: {
 			x: [PAD / 2, w - PAD / 2],
-			y: dy + (best.t.cross - 2 * PAD) / 2,
 			font: PAD * 0.88,
 		},
 	};

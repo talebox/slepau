@@ -1,5 +1,6 @@
 <script>
 	import { navigate } from "@deps/routing";
+	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import { debounce } from "@utils/timeout";
 	import { actions, SITE_AGES } from "./store";
@@ -69,7 +70,7 @@
 		class="icon admin-edit"
 		title="Federation — nodes, pens and pins"
 		on:click={() => {
-			navigate(`${globalThis.PREFIX}/app/fed`);
+			navigate(at("/fed"));
 		}}
 	>
 		<svg
@@ -88,7 +89,7 @@
 			class="icon admin-edit"
 			title="Admins"
 			on:click={() => {
-				navigate(`${globalThis.PREFIX}/app/admins`);
+				navigate(at("/admins"));
 			}}
 		>
 			<svg
@@ -139,7 +140,7 @@
 							class="icon edit"
 							title="Users"
 							on:click={() => {
-								navigate(`${globalThis.PREFIX}/app/sites/${site.id}/users`);
+								navigate(at(`/sites/${site.id}/users`));
 							}}
 						>
 							{site.users}
@@ -158,7 +159,7 @@
 							class="icon edit"
 							title="Invite links"
 							on:click={() => {
-								navigate(`${globalThis.PREFIX}/app/sites/${site.id}/invites`);
+								navigate(at(`/sites/${site.id}/invites`));
 							}}
 						>
 							<svg

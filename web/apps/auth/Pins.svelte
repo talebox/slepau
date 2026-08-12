@@ -1,5 +1,6 @@
 <script>
 	import { Link } from "@deps/routing";
+	import { at } from "./base";
 	import { notifications } from "@stores/notifications";
 	import { actions, refusal } from "./store";
 
@@ -50,7 +51,7 @@
 	refresh();
 </script>
 
-<Link to={`${globalThis.PREFIX}/app/fed`} class="back">← Federation</Link>
+<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Pins</h1>
 
 <div class="container">

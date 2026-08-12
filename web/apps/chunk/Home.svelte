@@ -1,4 +1,5 @@
 <script>
+	import { at } from "./base";
   import {
     polarToCartesianForSvg as _pc,
     polarToCartesian,
@@ -56,7 +57,7 @@
 	A{arcR} {arcR} 0 0 0 {pc(Math.PI * 1.4, arcR)}
 	"
   />
-  <a href={`${globalThis.PREFIX}/app`}>
+  <a href={at()}>
     <path
       fill="var(--selection)"
       stroke="none"

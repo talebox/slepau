@@ -1,4 +1,5 @@
 <script>
+	import { at } from "../base";
 	import { slide, fade } from "svelte/transition";
 	import { flip } from "svelte/animate";
 	import { navigate } from "@deps/routing";
@@ -74,7 +75,7 @@
 				? "initial"
 				: "1px solid #8888"}
 		>
-			<Link to={`${globalThis.PREFIX}/app/well/${parent.id || ""}`}>
+			<Link to={at(`/well/${parent.id || ""}`)}>
 				{parent.props?.title ??
 					"<" +
 						passed_since_pretty(
@@ -158,7 +159,7 @@
 		height: 70px;
 		/* padding-block: 1em; */
 		gap: 0.7em;
-		width: 100vw;
+		width: 100%;
 		display: flex;
 		flex-flow: row nowrap;
 		justify-content: center;

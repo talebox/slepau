@@ -34,6 +34,12 @@
 
 <body>
 	<div id="app"></div>
+	<script>
+		// The door shape, read off the path — same line everywhere, see
+		// chunk/index.html. Vreji had no such line and a `basepath="app"`, so its
+		// router matched nothing wherever it is served by path (localhost/vreji).
+		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|media|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
+	</script>
 	<script type="module" src="index.js"></script>
 </body>
 

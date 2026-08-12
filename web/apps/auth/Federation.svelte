@@ -1,5 +1,6 @@
 <script>
 	import { Link, navigate } from "@deps/routing";
+	import { BASE, at } from "./base";
 	import { notifications } from "@stores/notifications";
 	import { actions, refusal } from "./store";
 
@@ -18,12 +19,12 @@
 			.catch((e) => notifications.addError(refusal(e)));
 	}
 
-	const go = (path) => navigate(`${globalThis.PREFIX}/app/fed/${path}`);
+	const go = (path) => navigate(at(`/fed/${path}`));
 
 	refresh();
 </script>
 
-<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
+<Link to={BASE} class="back">← Sites</Link>
 <h1>Federation</h1>
 
 <div class="container">

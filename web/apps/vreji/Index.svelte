@@ -1,5 +1,6 @@
 <script>
 	import { Router, Route, Link } from "@deps/routing";
+	import { BASE } from "./base";
 	import Notifications from "@comps/Notifications.svelte";
 	import Status from "./Status.svelte";
 	import Ips from "./Ips.svelte";
@@ -20,7 +21,7 @@
 
 <Notifications />
 {#await services then services}
-	<Router basepath="app">
+	<Router basepath={BASE}>
 		<nav class="nav">
 			<Link {getProps} to="./">Dash</Link>
 			{#each services as service}

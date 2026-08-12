@@ -1,4 +1,5 @@
 <script>
+	import { at } from "../base";
     import Chunks from "../comps/Chunks.svelte";
     import * as s from "./Well.module.scss";
     import { debounce } from "@utils/timeout";
@@ -72,7 +73,7 @@
                         <div
                             class={s.right}
                             on:click|stopPropagation={() => {
-                                navigate(`${globalThis.PREFIX}/app/well/${chunk.id}`);
+                                navigate(at(`/well/${chunk.id}`));
                                 showing = false;
                             }}
                         />
@@ -121,8 +122,8 @@
         position: fixed;
         left: 0;
         top: 0;
-        width: 100vw;
-        height: 100vh;
+        width: 100%;
+        height: 100%;
         background: var(--background-body);
         display: flex;
         flex-direction: column;

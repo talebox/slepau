@@ -1,4 +1,5 @@
 <script>
+	import { at } from "../base";
 	import "./Chunk.css";
 	import { getContext, onDestroy } from "svelte";
 	import { navigate } from "@deps/routing";
@@ -67,10 +68,10 @@
 		{#if conflict_of}
 			<a
 				class="conflict-tag"
-				href={`${globalThis.PREFIX}/app/conflicts`}
+				href={at("/conflicts")}
 				title={`Conflict copy of ${conflict_of}. Nothing was merged — resolve it in the inbox.`}
 				on:click|stopPropagation|preventDefault={() =>
-					navigate(`${globalThis.PREFIX}/app/conflicts`)}
+					navigate(at("/conflicts"))}
 			>
 				⚠️
 			</a>

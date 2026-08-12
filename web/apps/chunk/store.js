@@ -84,16 +84,21 @@ class ChunkDB extends SocketDB {
 export const db = new ChunkDB()
 
 /**
- * Conflict copies, watched app-wide.
+ * Conflict copies, watched app-wide — so a copy landing while you work
+ * announces itself whatever view you're on. `maybe_request_views` refreshes
+ * it on every `chunks` ping, like the other views.
  *
- * Subscribed here rather than in the inbox page so a copy landing while the
- * app runs announces itself whatever page you're on. `maybe_request_views`
- * refreshes it on every `chunks` ping, like the other views.
+ * "App-wide" is the island's life, not the page's: `watch_conflicts` is
+ * called by chunk's root and unsubscribes when it unmounts. It used to
+ * subscribe here, at module scope, which is a subscriber that never leaves —
+ * and since a socket is open exactly as long as something is watching (see
+ * `@stores/socket`), that one line would have held chunk's connection open
+ * on every page that so much as imports this module.
  */
 export const conflicts$ = db.subscribeTo("views/conflicts")
 
 let conflict_ids
-conflicts$.subscribe((v) => {
+export const watch_conflicts = () => conflicts$.subscribe((v) => {
 	if (!Array.isArray(v)) return
 	const ids = v.map((c) => c?.id)
 	// The first payload is history, not news

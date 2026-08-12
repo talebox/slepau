@@ -48,6 +48,10 @@ class FakeWebSocket {
 const makeDb = (t) => {
 	FakeWebSocket.instances = []
 	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	// Constructing no longer dials — a socket is open exactly while something
+	// is watching. These tests are about what happens *on* a connection, so
+	// they ask for one; the lifecycle itself is tested at the bottom.
+	db.connect()
 	const socket = FakeWebSocket.instances[0]
 	t.after(() => {
 		clearTimeout(db.timeout)
@@ -227,4 +231,71 @@ test("brotli-encoded binary messages are decompressed and handled", async (t) =>
 	})
 	await sleep(10)
 	assert.deepEqual(latest, [3])
+})
+
+// ── the lifecycle ──
+//
+// A socket is open exactly when a subscription is being listened to. These
+// four tests are the whole contract; there is nothing to acquire or release.
+
+test("constructing does not dial — importing a store must not open a socket", (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	t.after(() => db.detach())
+	assert.equal(FakeWebSocket.instances.length, 0)
+	// Subscribing without *listening* is still nobody watching
+	db.subscribeTo("chunks")
+	assert.equal(FakeWebSocket.instances.length, 0)
+})
+
+test("the first listener dials, and the last one leaving lets go", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	db.grace_ms = 20
+	t.after(() => db.detach())
+
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	assert.equal(FakeWebSocket.instances.length, 1)
+	assert.equal(db.detached, false)
+
+	stop()
+	// Still up: the grace is the point — crossing away and back is common
+	assert.equal(db.detached, false)
+	await sleep(40)
+	assert.equal(db.detached, true)
+	assert.equal(FakeWebSocket.instances[0].readyState, 3)
+})
+
+test("coming back inside the grace reuses the connection", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	db.grace_ms = 50
+	t.after(() => db.detach())
+
+	db.subscribeTo("chunks").subscribe(() => {})()
+	await sleep(10)
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	await sleep(60)
+	assert.equal(FakeWebSocket.instances.length, 1, "no second socket")
+	assert.equal(db.detached, false, "still watched, so still up")
+	stop()
+})
+
+test("letting go stops the reconnect loop and frees pending callbacks", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	db.grace_ms = 10
+	const socket = (db.connect(), FakeWebSocket.instances[0])
+	socket.open()
+
+	let err
+	db.send({ resource: "chunks" }, undefined, (v) => (err = v))
+	db.detach()
+	assert.ok(err, "a reply that can no longer arrive must not latch the caller")
+
+	// A close *after* we let go is not a reason to redial
+	socket.closed()
+	await sleep(30)
+	assert.equal(FakeWebSocket.instances.length, 1)
+	t.after(() => clearTimeout(db.timeout))
 })

@@ -19,14 +19,37 @@ body {
 	flex-direction: column;
 	min-height: 100dvh;
 	height: 100%;
+	// The chrome stays; the island scrolls inside itself (see below). A page
+	// that also scrolled would drag the masthead off the top.
+	overflow: hidden;
 }
 
 // The island is the rest of the page, and it is a *box*: positioned, with a
 // real height. An island that wants all of it insets itself into this — a
 // percentage-height chain would collapse here, since this height comes from
 // flex rather than from the `height` property.
+//
+// **`contain` is what makes an island an island**, and it is the whole
+// integration. Every app was written as the entire page, so its own furniture
+// is `position: fixed; top: 0` — chunk's breadcrumb, its search bar, its
+// drawer, the editor overlay. `fixed` means *the viewport*, so under the
+// shell every one of them slid beneath the masthead: the top bar covered the
+// breadcrumb and cut the drawer's head off.
+//
+// `contain: paint` makes this element the containing block for fixed and
+// absolutely positioned descendants. So `top: 0` inside an island means the
+// top of the island — right under the chrome — and `height: 100%` means the
+// island's height, not the viewport's. One property, and every fixed thing in
+// every app lands where it meant to, including the ones nobody has written
+// yet. The alternative was teaching each of them a `--chrome-h` offset, which
+// is a rule every future view has to remember.
+//
+// It also means the island owns its scrolling, which is what makes the
+// masthead persistent rather than merely sticky.
 #island {
 	position: relative;
 	flex: 1;
 	min-height: 0;
+	contain: layout paint;
+	overflow: auto;
 }

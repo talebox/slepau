@@ -1,5 +1,6 @@
 <script>
 	import { Router, Route, Link } from "@deps/routing";
+	import { BASE } from "./base";
 	import Status from "@comps/Status.svelte";
 
 	import Notifications from "@comps/Notifications.svelte";
@@ -74,7 +75,7 @@
 <Status />
 <Drawer />
 
-<Router basepath={`${globalThis.PREFIX}/app`}>
+<Router basepath={BASE}>
 	<Route component={All} />
 </Router>
 

@@ -91,6 +91,36 @@ export class SocketDB {
 	}
 	next_id = 1
 
+	/**
+	 * ── Lifecycle (docs/ui/plan.md, step 4) ──
+	 *
+	 * **A socket is open exactly when a subscription is being listened to**,
+	 * which is what a socket is for. Nothing acquires it, nothing releases it,
+	 * and no component has a lifecycle call to forget: Svelte's own store
+	 * contract already tracks this. `subscribeTo` builds a `writable(init,
+	 * start)`, so the browser tells us when a view's subscriber count goes 0→1
+	 * and 1→0 — `$store` auto-unsubscribes on destroy, and that *is* the
+	 * release.
+	 *
+	 * This used to be "open from the moment the module is imported", which was
+	 * honest when an app was the page: you had loaded chunk, chunk wanted its
+	 * socket. In the shell a module can be in the bundle for reasons that have
+	 * nothing to do with the member — the registry names every island's root,
+	 * so merely *knowing chunk exists* dialled /chunk/stream from the home
+	 * screen, and media's too, because chunk's editor can reach a picker.
+	 *
+	 * The last listener leaving starts a **grace** rather than closing:
+	 * crossing to another island and back is the common move, and tearing a
+	 * connection down to rebuild it two seconds later is worse than holding
+	 * it. Coming back inside the grace costs nothing and shows nothing.
+	 */
+	/** How long an unwatched socket stays up before letting go. */
+	grace_ms = 30000
+	grace_timer
+	/** True while there is no connection: before the first one, and after a
+	 * grace expires. */
+	detached = true
+
 	constructor(url = "/stream", make_socket?: (url: string) => WebSocket) {
 		// Absolute urls skip window so this also constructs outside a browser
 		this.url = url.startsWith("ws")
@@ -104,7 +134,6 @@ export class SocketDB {
 		this.on_open = this.on_open.bind(this)
 		this.on_close = this.on_close.bind(this)
 		this._on_message = this._on_message.bind(this)
-		this.attach()
 	}
 
 	/** Socket fires this event when the connection opens */
@@ -137,8 +166,66 @@ export class SocketDB {
 		this.timeout_ms = Math.min(this.timeout_ms * 1.3, 60000)
 	}
 
+	/**
+	 * Dial, if we aren't already. The one way back from `detach` — whether we
+	 * got there by a grace expiring or by never having connected at all.
+	 */
+	connect() {
+		clearTimeout(this.grace_timer)
+		if (!this.detached) return
+		this.detached = false
+		this.attach()
+	}
+	/** Is anything on this page actually watching a view? */
+	watched() {
+		return Object.values(this.subs).some((v) => v.listening)
+	}
+	/**
+	 * Called when a subscription's last subscriber goes away. If it was the
+	 * last one on the socket, start the grace.
+	 */
+	maybe_let_go() {
+		if (this.watched()) return
+		clearTimeout(this.grace_timer)
+		this.grace_timer = setTimeout(() => this.detach(), this.grace_ms)
+	}
+	/**
+	 * Actually let the connection go: no listeners, no reconnect timer, no
+	 * queued messages, no callbacks left waiting for a reply that can no
+	 * longer arrive — those get their error, so nothing awaiting one latches.
+	 *
+	 * Subscriptions survive: they are the app's shape, not the connection's,
+	 * and `on_open` re-requests every listening one. That is the same path a
+	 * reconnect already took, which is why this needs no special case.
+	 *
+	 * Public because a test wants it, and because closing the tab's socket on
+	 * purpose is a reasonable thing to be able to say. Nothing in an app
+	 * should need to.
+	 */
+	detach() {
+		if (this.detached) return
+		this.detached = true
+		clearTimeout(this.timeout)
+		clearTimeout(this.grace_timer)
+		if (this.socket) {
+			this.socket.removeEventListener("open", this.on_open)
+			this.socket.removeEventListener("close", this.on_close)
+			this.socket.removeEventListener("message", this._on_message)
+			this.socket.close()
+		}
+		this.messages = []
+		Object.values(this.callbacks).forEach((cbs) => {
+			clearTimeout(cbs?.[2])
+			cbs?.[1]?.("Connection released")
+		})
+		this.callbacks = {}
+		// Not an error state: nobody is watching, which is why we let go.
+		socket_status$.set(undefined)
+	}
+
 	/** Clears up last connection/buffers and attemps a new one */
 	attach() {
+		if (this.detached) return
 		// Clear last timeout and close connection
 		if (this.socket) {
 			clearTimeout(this.timeout)
@@ -172,6 +259,9 @@ export class SocketDB {
 		on_ok?: (v?: any, sub?: Subscription) => any,
 		on_err?: (v?: string | null, sub?: Subscription) => any
 	) {
+		// Something to say is something to connect for — a one-off write from a
+		// page that watches nothing must not sit in the queue forever.
+		this.connect()
 		// Set message id if a callback was supplied
 		if (on_ok || on_err) {
 			const id = this.next_id++
@@ -280,13 +370,17 @@ export class SocketDB {
 			sub = { resource, listening: 0, request_on }
 
 			let { subscribe, set, update } = writable(init_with, () => {
-				// This function gets executed when subscriber count goes from 0 to 1
+				// 0 → 1 subscribers. This is the whole lifecycle: somebody is
+				// watching, so there is a reason to be connected.
+				sub.listening = true
+				this.connect()
 				if (request_on === "subscription" || (request_on === 'undefined' && get(sub) === undefined)) {
 					this.send(this.request_for(sub))
 				}
-				sub.listening = true
 				return () => {
+					// 1 → 0. Svelte calls this on component destroy, for free.
 					sub.listening = false
+					this.maybe_let_go()
 				}
 			})
 			Object.assign(sub, {

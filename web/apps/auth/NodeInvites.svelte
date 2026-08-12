@@ -1,5 +1,6 @@
 <script>
 	import { Link } from "@deps/routing";
+	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -107,7 +108,7 @@
 	refresh();
 </script>
 
-<Link to={`${globalThis.PREFIX}/app/fed`} class="back">← Federation</Link>
+<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Invite a node</h1>
 
 <div class="container">

@@ -59,8 +59,12 @@
 	}
 
 	.back {
-		width: 100vw;
-		height: 100vh;
+		/* 100% of whatever this is fixed *to*, not of the viewport. Behind an
+		   app's own door those are the same thing; inside the shell the island
+		   is the containing block (see shell.scss), and a viewport-sized
+		   backdrop would hang below it by the height of the chrome. */
+		width: 100%;
+		height: 100%;
 		background: var(--background-transparent);
 		/* z-index: 0; */
 	}

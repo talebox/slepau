@@ -1,5 +1,6 @@
 <script>
 	import { Link, Router, Route, navigate } from '@deps/routing';
+	import { BASE } from './base';
 	import Nrf24 from './Nrf24.svelte';
 	import Home from './Home.svelte';
 	import Icon from './Icon.svelte';
@@ -8,11 +9,10 @@
 
 	$: n_items = Object.values($cart).reduce((a, v) => a + v, 0);
 
-	if (!location.pathname.startsWith(`${globalThis.PREFIX || ''}/app`))
-		navigate(`${globalThis.PREFIX || ''}/app`);
+	if (!location.pathname.startsWith(BASE)) navigate(BASE);
 </script>
 
-<Router basepath={`${globalThis.PREFIX || ''}/app`}>
+<Router basepath={BASE}>
 	<div class="page" style="padding: 20px;">
 		<nav style="display:flex;width:100%">
 			<Link to="products/nrf24">NRF24</Link>

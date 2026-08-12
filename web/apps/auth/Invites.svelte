@@ -1,5 +1,6 @@
 <script>
 	import { Link, navigate } from "@deps/routing";
+	import { BASE, at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
@@ -77,14 +78,14 @@
 	refresh();
 </script>
 
-<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
+<Link to={BASE} class="back">← Sites</Link>
 <h1>
 	Invites of <code>{site_id}</code>
 	<button
 		class="icon"
 		title="Users of this site"
 		on:click={() =>
-			navigate(`${globalThis.PREFIX}/app/sites/${site_id}/users`)}
+			navigate(at(`/sites/${site_id}/users`))}
 	>
 		<svg fill="currentColor" viewBox="0 0 16 16">
 			<path

@@ -1,4 +1,5 @@
 <script>
+	    import { at } from "../base";
   import { navigate } from "@deps/routing"
   import { conflicts$, db, local_settings$ } from "../store"
   import User from "./User.svelte"
@@ -29,7 +30,7 @@
   </div>
 
   {#if user?.user !== "public"}
-    <button class="menu" on:click={() => navigate(`${globalThis.PREFIX}/app/settings/`)}>
+    <button class="menu" on:click={() => navigate(at("/settings/"))}>
       <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
         <path
           d="M9.405 1.05c-.413-1.4-2.397-1.4-2.81 0l-.1.34a1.464 1.464 0 0 1-2.105.872l-.31-.17c-1.283-.698-2.686.705-1.987 1.987l.169.311c.446.82.023 1.841-.872 2.105l-.34.1c-1.4.413-1.4 2.397 0 2.81l.34.1a1.464 1.464 0 0 1 .872 2.105l-.17.31c-.698 1.283.705 2.686 1.987 1.987l.311-.169a1.464 1.464 0 0 1 2.105.872l.1.34c.413 1.4 2.397 1.4 2.81 0l.1-.34a1.464 1.464 0 0 1 2.105-.872l.31.17c1.283.698 2.686-.705 1.987-1.987l-.169-.311a1.464 1.464 0 0 1 .872-2.105l.34-.1c1.4-.413 1.4-2.397 0-2.81l-.34-.1a1.464 1.464 0 0 1-.872-2.105l.17-.31c.698-1.283-.705-2.686-1.987-1.987l-.311.169a1.464 1.464 0 0 1-2.105-.872l-.1-.34zM8 10.93a2.929 2.929 0 1 1 0-5.86 2.929 2.929 0 0 1 0 5.858z"
@@ -51,7 +52,11 @@
       Logout
     </button>
   {:else}
-    <button class="menu" on:click={() => navigate("/login")}>
+    <button
+      class="menu"
+      on:click={() =>
+        (location.href = `/login?path=${encodeURIComponent(location.pathname)}`)}
+    >
       <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
         <path
           fill-rule="evenodd"
@@ -88,21 +93,21 @@
 		>
 			Calendar</button
 		> -->
-    <!-- <button class="menu experimental" on:click={() => navigate(`${globalThis.PREFIX}/app/alarms/`)}>
+    <!-- <button class="menu experimental" on:click={() => navigate(at("/alarms/"))}>
       Alarms</button
     > -->
-    <button class="menu experimental" on:click={() => navigate(`${globalThis.PREFIX}/app/clock/`)}>
+    <button class="menu experimental" on:click={() => navigate(at("/clock/"))}>
       Clock</button
     >
-    <button class="menu experimental" on:click={() => navigate(`${globalThis.PREFIX}/app/table/`)}>
+    <button class="menu experimental" on:click={() => navigate(at("/table/"))}>
       Table</button
     >
-    <button class="menu experimental" on:click={() => navigate(`${globalThis.PREFIX}/app/emoji/`)}>
+    <button class="menu experimental" on:click={() => navigate(at("/emoji/"))}>
       Emoji</button
     >
   {/if}
 
-  <button class="menu" on:click={() => navigate(`${globalThis.PREFIX}/app/well/`)}>
+  <button class="menu" on:click={() => navigate(at("/well/"))}>
     <!-- <span class="icon">🕳️</span>  -->
     <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
       <path
@@ -115,7 +120,7 @@
     Well</button
   >
   {#if conflict_count}
-    <button class="menu" on:click={() => navigate(`${globalThis.PREFIX}/app/conflicts`)}>
+    <button class="menu" on:click={() => navigate(at("/conflicts"))}>
       <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
         <path
           d="M7.938 2.016A.13.13 0 0 1 8.002 2a.13.13 0 0 1 .063.016.146.146 0 0 1 .054.057l6.857 11.667c.036.06.035.124.002.183a.163.163 0 0 1-.054.06.116.116 0 0 1-.066.017H1.146a.115.115 0 0 1-.066-.017.163.163 0 0 1-.054-.06.176.176 0 0 1 .002-.183L7.884 2.073a.147.147 0 0 1 .054-.057zm1.044-.45a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.437-.99.98-1.767L8.982 1.566z"
@@ -128,7 +133,7 @@
     >
   {/if}
 
-  <button class="menu" on:click={() => navigate(`${globalThis.PREFIX}/app/graph/`)}>
+  <button class="menu" on:click={() => navigate(at("/graph/"))}>
     <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
       <path
         fill-rule="evenodd"

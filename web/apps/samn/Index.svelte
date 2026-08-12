@@ -1,5 +1,6 @@
 <script>
 	import { Router, Route, Link, navigate } from "@deps/routing";
+	import { BASE } from "./base";
 	import Status from "@comps/Status.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import NodeDetails from "./NodeDetails.svelte";
@@ -32,7 +33,7 @@
 
 <Status />
 <Notifications />
-<Router basepath="app">
+<Router basepath={BASE}>
 	<nav class="nav">
 		<Link {getProps} to="./">Dash</Link>
 		<Link {getProps} to="schedule">Schedule</Link>

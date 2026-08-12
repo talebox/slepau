@@ -59,6 +59,7 @@
 	 * service isn't answering.
 	 */
 	import { onMount, onDestroy } from "svelte";
+	import { app_href } from "@stores/registry";
 	import { solve_ring, solve_train, STEP, P, PAD, ADD, DED, BACK } from "@utils/gears";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
@@ -108,10 +109,17 @@
 				label: cap(n),
 				// Straight to the app, never the app's front door: a gear is a
 				// member's way into the thing, and `/` is the guest pitch they'd
-				// only be bounced off. Every carried slepau answers `~ ^/app`.
-				// When these become islands this suffix is the registry's prefix
-				// and the whole link stops being a page load.
-				href: door_of(n) + "/app",
+				// only be bounced off.
+				//
+				// Through the registry, so that inside the shell a gear for an
+				// app that has *become* an island stays in the shell. Otherwise
+				// the most obvious way to reach chunk is the one way that
+				// guarantees a cross-origin page load — new document, new
+				// bundle, new socket — and the island machinery never gets
+				// asked. Apps that haven't adopted still get their own door.
+				href: app_href(n, "/app"),
+				// The probe is always the real door: it asks whether *that*
+				// service is answering, not whether this page can render it.
 				health: door_of(n) + "/health",
 				hue: HUE[n] ?? 0,
 			}));

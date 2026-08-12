@@ -1,5 +1,6 @@
 <script>
 	import { user_promise } from "@stores/user";
+	import { BASE } from "./base";
 
 	function auth_click() {
 		if (logged_in) {
@@ -153,7 +154,7 @@
 </p>
 
 {#if claims.admin}
-	<a href={`${globalThis.PREFIX}/app`}>
+	<a href={BASE}>
 		<button style:background={color_alpha(color, "80")}>
 			Open the panel <svg
 				fill="currentColor"

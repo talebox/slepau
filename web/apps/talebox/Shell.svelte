@@ -81,7 +81,12 @@
 		on:click|self={() => (switcher_open = false)}
 		on:keydown={(e) => e.key === "Escape" && (switcher_open = false)}
 	>
-		<div class="switcher-gears"><Gears variant="hero" /></div>
+		<!-- Picking a gear for an island no longer leaves the page, so the
+		     overlay has to get out of the way itself — otherwise the switcher
+		     sits on top of the island it just opened. -->
+		<div class="switcher-gears" on:click={() => (switcher_open = false)}>
+			<Gears variant="hero" />
+		</div>
 		<button class="switcher-close" on:click={() => (switcher_open = false)}>
 			Close
 		</button>

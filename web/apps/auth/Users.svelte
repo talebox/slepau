@@ -1,5 +1,6 @@
 <script>
 	import { Link, navigate } from "@deps/routing";
+	import { BASE, at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -141,7 +142,7 @@
 
 <svelte:window on:scroll={on_scroll} />
 
-<Link to={`${globalThis.PREFIX}/app`} class="back">← Sites</Link>
+<Link to={BASE} class="back">← Sites</Link>
 <h1>
 	Users of <code>{site_id}</code>
 	<button
@@ -149,7 +150,7 @@
 		title="Invite links"
 		style="float:right;width:1.6em;height:1.6em;padding:.2em"
 		on:click={() =>
-			navigate(`${globalThis.PREFIX}/app/sites/${site_id}/invites`)}
+			navigate(at(`/sites/${site_id}/invites`))}
 	>
 		<svg fill="currentColor" viewBox="0 0 16 16">
 			<path

@@ -1,5 +1,6 @@
 <script>
 	import { Link } from "@deps/routing";
+	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import { notifications } from "@stores/notifications";
 	import { debounce } from "@utils/timeout";
@@ -87,7 +88,7 @@
 	refresh();
 </script>
 
-<Link to={`${globalThis.PREFIX}/app/fed`} class="back">← Federation</Link>
+<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Move a pen</h1>
 
 <div class="container">

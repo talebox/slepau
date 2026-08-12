@@ -126,8 +126,8 @@
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
 	<script>
-		// Read off the path, not guessed from the hostname — see index.html
-		globalThis.PREFIX = location.pathname.startsWith("/chunk") ? "/chunk" : "";
+		// The door shape, read off the path — same line everywhere, see index.html
+		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|media|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
 	</script>
 	<!-- Server interaction -->
 	<script type="module" src="home.js"></script>

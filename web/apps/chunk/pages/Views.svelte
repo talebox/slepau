@@ -1,4 +1,6 @@
 <script>
+	import { at } from "../base";
+	import { IN_SHELL } from "@utils/base";
 	import { Router, Route, navigate } from "@deps/routing";
 	import Notes from "./Notes.svelte";
 	import Edit from "./Edit.svelte";
@@ -30,15 +32,9 @@
 	// }
 	export let location;
 	$: {
-		if (
-			[`${globalThis.PREFIX}/app`, `${globalThis.PREFIX}/app/`].includes(
-				location?.pathname
-			)
-		) {
-			setTimeout(
-				() => navigate(`${globalThis.PREFIX}/app/well/`, { replace: true }),
-				50
-			);
+		// The app's root has no view of its own — land on the well.
+		if ([at(), at("/")].includes(location?.pathname)) {
+			setTimeout(() => navigate(at("/well/"), { replace: true }), 50);
 		}
 	}
 </script>
@@ -62,10 +58,14 @@
 <Search />
 
 <!-- Header widget: last in the DOM so it wins over the views' own top bars,
-     but under the editor overlay (z-index 2) -->
-<div class="sync-header">
-	<SyncStatus />
-</div>
+     but under the editor overlay (z-index 2). In the shell the chrome carries
+     the honesty slot for every island, so this is the app door's copy only —
+     two of them on one screen is the duplication the shell exists to end. -->
+{#if !IN_SHELL}
+	<div class="sync-header">
+		<SyncStatus />
+	</div>
+{/if}
 
 <style>
 	.sync-header {

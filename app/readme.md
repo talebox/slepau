@@ -126,18 +126,49 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
 	| URL | File |
 	|---|---|
 	| `/` (and anything unknown) | the shell's own screen |
+	| `/app`, `/app/…` | `web/dist/shell/shell.html` — the machine, islands and all |
 	| `/chunk/app` | `web/dist/chunk/index.html` |
 	| `/chunk/` | `web/dist/chunk/home.html` |
 	| `/login` | `web/dist/login/index.html` |
 	| `/web/…` | `web/dist/…` (every hashed asset, untouched) |
 
+	**`/app` is where the app lands**, once there's a node and a token — the
+	same front door a browser gets, with chunk and media as islands inside it
+	rather than doors of their own. Their standalone pages stay embedded: they
+	are what `?path=` and an old link still resolve to.
+
 	Tauri's asset resolution falls back `path` → `path.html` →
-	`path/index.html` → `index.html`, which is why `/chunk/app` resolves and
-	why any path we don't serve lands on the shell's screen instead of a
-	blank 404. The honesty widget's "Signed out — tap to sync" goes to
+	`path/index.html` → `index.html`, which is why `/app` and `/chunk/app`
+	resolve and why any path we don't serve lands on the shell's screen instead
+	of a blank 404. The honesty widget's "Signed out — tap to sync" goes to
 	`/login`, and the shell's screen shows the sign-in form when it's opened
-	there — never a redirect back to the notes, or a stale token would bounce
-	the app between the two forever.
+	there — never a redirect back in, or a stale token would bounce the app
+	between the two forever.
+
+	**This table is a hand copy of `config/routes.toml`, and that is the bug
+	under most of what goes wrong here.** In a browser one file decides which
+	paths are pages, which are assets and which belong to a service;
+	`scripts/nginx.nu` renders it and nginx serves it. The app has no nginx, so
+	`app_dist` and `protocol.rs` restate the same table by hand — the one place
+	in the tree where routing lives twice. Everything the two copies disagree
+	about shows up as a puzzle:
+
+	- a page we *don't* embed (vreji, samn, zarci, and auth and media until
+	  they are islands) arrives from the node referring to the node's assets,
+	  and in the dev lane those aren't even the same files — nginx serves
+	  `web/dist_watch`, the binary embeds `web/dist`, so the hashes differ.
+	  The bundle answers `index.html` to the miss and the webview gets HTML
+	  where it expected a module: `SyntaxError: Unexpected token '<'`;
+	- `PAGES` in `protocol.rs` lists `/auth/app` and `/media/app` as ours
+	  while `app_dist` embeds neither, so they fall through to the root
+	  `index.html` — the first-run screen, which is signed in, which hands
+	  over to `/app`. An app that bounces you home for no visible reason.
+
+	Both get much smaller as the islands land (`docs/ui/plan.md`): when every
+	app is an island the binary embeds essentially one page, and the two copies
+	have little left to disagree about. The fix, once that settles, is to read
+	`config/routes.toml` here too — one table, both doors. Until then, treat
+	the app lane as the release gate it is rather than a feedback loop.
 
 - **`app_dist` has to run before cargo.** `build.rs` declares `../dist` as a
   `rerun-if-changed` input, so a reassembled bundle does rebuild the crate —

@@ -197,6 +197,10 @@ test("close sets socket_status$, backs off, and reconnects", async (t) => {
 	const [db, socket] = makeDb(t)
 	socket.open()
 	db.timeout_ms = 10 // after open: on_open resets the backoff to 10000
+	// Somebody has to be relying on this connection for its loss to be the
+	// page's news — see the two tests at the bottom.
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
 
 	let status_value
 	const unsub = socket_status$.subscribe((v) => (status_value = v))
@@ -279,6 +283,85 @@ test("coming back inside the grace reuses the connection", async (t) => {
 	assert.equal(FakeWebSocket.instances.length, 1, "no second socket")
 	assert.equal(db.detached, false, "still watched, so still up")
 	stop()
+})
+
+// ── the page's honesty, with more than one connection ──
+//
+// The shell keeps two islands' sockets alive at once (one on its grace), so
+// "the socket status" is no longer a thing there is one of.
+
+test("a socket nobody is relying on does not speak for the page", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://left-behind/stream", (url) => new FakeWebSocket(url))
+	db.grace_ms = 1000
+	t.after(() => db.detach())
+
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	FakeWebSocket.instances[0].open()
+	stop() // the island was left; the connection is in its grace
+
+	let page
+	const unsub = socket_status$.subscribe((v) => (page = v))
+	t.after(unsub)
+
+	FakeWebSocket.instances[0].closed()
+	assert.equal(db.status, "Connection lost, reconnecting…", "its own truth")
+	assert.equal(page, undefined, "but not the page's: nothing was counting on it")
+	t.after(() => clearTimeout(db.timeout))
+})
+
+test("two sockets on one page: the watched one is the one reported", async (t) => {
+	FakeWebSocket.instances = []
+	const left = new SocketDB("ws://left/stream", (url) => new FakeWebSocket(url))
+	const here = new SocketDB("ws://here/stream", (url) => new FakeWebSocket(url))
+	left.grace_ms = 1000
+	t.after(() => (left.detach(), here.detach()))
+
+	const stop_left = left.subscribeTo("a").subscribe(() => {})
+	const sock_left = FakeWebSocket.instances[0]
+	sock_left.open()
+	stop_left()
+
+	const stop_here = here.subscribeTo("b").subscribe(() => {})
+	t.after(stop_here)
+	const sock_here = FakeWebSocket.instances[1]
+	sock_here.open()
+
+	let page
+	const unsub = socket_status$.subscribe((v) => (page = v))
+	t.after(unsub)
+
+	// The island we left drops. The one we're on is fine, and that is what the
+	// chrome must say — the old single global reported the last writer.
+	sock_left.closed()
+	assert.equal(page, undefined)
+
+	// And when the one we're actually on drops, it is heard.
+	sock_here.closed()
+	assert.match(page, /reconnecting/i)
+	t.after(() => (clearTimeout(left.timeout), clearTimeout(here.timeout)))
+})
+
+test("an unwatched socket still speaks while a write waits on it", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://writing/stream", (url) => new FakeWebSocket(url))
+	db.grace_ms = 1000
+	t.after(() => db.detach())
+
+	db.connect()
+	FakeWebSocket.instances[0].open()
+	db.send({ resource: "chunks", value: "x" }, () => {}, () => {})
+
+	let page
+	const unsub = socket_status$.subscribe((v) => (page = v))
+	t.after(unsub)
+
+	FakeWebSocket.instances[0].closed()
+	assert.match(page, /reconnecting/i, "a write in flight is something to lose")
+	t.after(() => {
+		clearTimeout(db.timeout)
+		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
+	})
 })
 
 test("letting go stops the reconnect loop and frees pending callbacks", async (t) => {

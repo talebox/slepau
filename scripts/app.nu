@@ -52,13 +52,17 @@ def mirror_if_changed [src: string, dst: string] {
 # so an unchanged bundle doesn't trigger a rebuild.
 export def app_dist [] {
 	build web
-	mkdir app/dist app/dist/web app/dist/chunk/app app/dist/login
+	mkdir app/dist app/dist/web app/dist/app app/dist/chunk/app app/dist/login
 
 	# /web/<app>/… — every hashed asset, exactly as built
 	let n = (mirror_if_changed web/dist app/dist/web)
 
 	# The pages, at the paths their routers expect
 	mut n = $n
+	# /app — the shell, which is where the app lands. Its islands live one
+	# segment deeper (/app/chunk, /app/media); `protocol.rs` walks up to this
+	# file for all of them, the way nginx's `~ ^/app` does.
+	$n = $n + (if (copy_if_changed web/dist/shell/shell.html app/dist/app/index.html) { 1 } else { 0 })
 	$n = $n + (if (copy_if_changed web/dist/chunk/index.html app/dist/chunk/app/index.html) { 1 } else { 0 })
 	$n = $n + (if (copy_if_changed web/dist/chunk/home.html app/dist/chunk/index.html) { 1 } else { 0 })
 	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })

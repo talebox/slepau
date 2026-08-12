@@ -18,6 +18,7 @@
 // settled these become real dynamic imports and nothing else moves.
 import { APP, IN_SHELL, island_prefix } from "@utils/base";
 import ChunkIsland from "../../apps/chunk/Index.svelte";
+import MediaIsland from "../../apps/media/Index.svelte";
 import Home from "../../apps/talebox/Home.svelte";
 
 // `prefix` is never written out: `island_prefix` is the same function the app
@@ -35,6 +36,12 @@ export const REGISTRY = [
 		hue_offset: -15,
 		prefix: island_prefix("chunk"),
 		island: async () => ({ default: ChunkIsland }),
+	},
+	{
+		name: "media",
+		hue_offset: 30,
+		prefix: island_prefix("media"),
+		island: async () => ({ default: MediaIsland }),
 	},
 ];
 
@@ -96,6 +103,12 @@ export function match_route(path) {
 export async function mount_island(host, path = location.pathname) {
 	const entry = match_route(path);
 	const mod = await entry.island();
+	// The island's hue tilt. `hue_offset` has been in this manifest since the
+	// registry existed and nothing read it: behind its own door an app tilts in
+	// its `index.scss`, and that stylesheet isn't loaded here — the shell links
+	// its own. So the offset comes from the entry, and `.hue-scope` on the host
+	// is what makes the palette recompute (see water.css).
+	host.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
 	const instance = new mod.default({ target: host, props: entry.props ?? {} });
 	return { entry, destroy: () => instance.$destroy() };
 }

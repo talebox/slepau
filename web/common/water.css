@@ -39,7 +39,14 @@ body {
  * if a system-wide theme preference is set on the user's device.
  */
 
-:root {
+/* `.hue-scope` is the same palette, recomputed on an element that overrides
+   --hue-offset. It has to be the whole block: every token below is built from
+   --h once and inherits as an already-substituted color, so a descendant that
+   only changes --hue-offset never rejoins the calc() (the gears learned this
+   the hard way). The shell puts this on #island and sets the offset from the
+   registry; an app's own door still tilts at :root, in its index.scss. */
+:root,
+.hue-scope {
   /* Talebox palette — one hue, a small offset per island.
      Chosen by eye in /web/hue (docs/ui/plan.md); islands set only
      --hue-offset. OKLCH keeps lightness constant across the tilt. */
@@ -80,7 +87,8 @@ body {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root,
+  .hue-scope {
     --background-body: oklch(0.27 var(--c-bg) var(--h));
     --background: oklch(0.23 var(--c-bg) var(--h));
     --background-alt: oklch(0.25 var(--c-bg) var(--h));

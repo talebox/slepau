@@ -7,6 +7,7 @@
 	 * Layout-neutral on purpose: the embedding app places it.
 	 */
 	import { socket_status$ } from "../stores/socket";
+	import { login } from "../utils/utils";
 	import { in_app, pending$ } from "../stores/bridge";
 	import { honesty_status } from "../utils/honesty";
 	import Loading from "./Loading.svelte";
@@ -15,8 +16,7 @@
 	/** Does this app hold a socket at all? (the talebox landing doesn't) */
 	export let watching_socket = true;
 	/** What a signed-out state offers to do; a shell can pass its own flow */
-	export let on_sign_in = () =>
-		(window.location.href = `/login?path=${encodeURIComponent(location.pathname)}`);
+	export let on_sign_in = login;
 
 	$: status = honesty_status({
 		in_app,

@@ -2,11 +2,9 @@
   import Drawer from "../comps/Drawer.svelte";
   import Status from "@comps/Status.svelte";
   import {notifications} from '/common/stores/notifications';
-  import User from "../comps/User.svelte";
   import { actions, db, local_settings$ } from "../store";
   import { parseDate } from "chrono-node";
   import { convert as parse_coordinate } from "geo-coordinates-parser";
-  import { logout } from "@utils/utils";
   let photoInput;
 
   function photoUpload() {
@@ -43,9 +41,14 @@
   <hr />
 
   <div class="sections">
+    <!-- Who you are, and signing out, are the identity card's — in the chrome,
+         or in this door's drawer. This was the third copy of it. What's left is
+         the one thing that is actually a setting.
+
+         (It PATCHes auth, so it belongs in auth's UI eventually; plan.md,
+         "Cross-cutting chores".) -->
     <section class="user">
-      <h2>User</h2>
-      <User />
+      <h2>Profile photo</h2>
       <input
         bind:this={photoInput}
         on:change={photoUpload}
@@ -64,8 +67,6 @@
         </svg>
         Set Profile Photo
       </button>
-
-      <button on:click={logout}>Logout</button>
     </section>
     <section>
       <h2>Preferences</h2>

@@ -1,54 +1,22 @@
 <script>
-	import { navigate } from "@deps/routing";
-	import { db } from "./store";
-	import { get } from "svelte/store";
-	import { user_promise as _user } from "/common/stores/user";
-	import { logout } from "@utils/utils";
-	import Drawer from "/common/comps/Drawer.svelte";
-	import User from "./User.svelte";
-
-	let user_info$ = db.subscribeToUser();
-	let user_info = get(user_info$);
-	$: {
-		user_info = $user_info$;
-	}
-
-	let user = {};
-	_user.then((u) => (user = u));
+	/**
+	 * Media's drawer. Like chunk's, it used to carry a user card and a Logout
+	 * that were the system's, not media's — those are `@comps/Identity.svelte`
+	 * now, in the chrome, or here when this door is opened on its own.
+	 *
+	 * What's left is nothing yet: media has one view. It stays because the
+	 * drawer is where media's views will hang, and because a standalone door
+	 * still needs a way out.
+	 */
+	import { IN_SHELL } from "@utils/base";
+	import Drawer from "@comps/Drawer.svelte";
+	import Identity from "@comps/Identity.svelte";
 </script>
 
-<Drawer>
-	<User />
-	{#if user.logged_in}
-		<button class="menu" on:click={logout}>
-			<svg fill="currentColor" viewBox="0 0 16 16" class="icon">
-				<path
-					fill-rule="evenodd"
-					d="M10 12.5a.5.5 0 0 1-.5.5h-8a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5h8a.5.5 0 0 1 .5.5v2a.5.5 0 0 0 1 0v-2A1.5 1.5 0 0 0 9.5 2h-8A1.5 1.5 0 0 0 0 3.5v9A1.5 1.5 0 0 0 1.5 14h8a1.5 1.5 0 0 0 1.5-1.5v-2a.5.5 0 0 0-1 0v2z"
-				/>
-				<path
-					fill-rule="evenodd"
-					d="M15.854 8.354a.5.5 0 0 0 0-.708l-3-3a.5.5 0 0 0-.708.708L14.293 7.5H5.5a.5.5 0 0 0 0 1h8.793l-2.147 2.146a.5.5 0 0 0 .708.708l3-3z"
-				/>
-			</svg>
-			Logout
-		</button>
-	{:else}
-		<button class="menu" on:click={() => navigate("/login")}>
-			<svg fill="currentColor" viewBox="0 0 16 16" class="icon">
-				<path
-					fill-rule="evenodd"
-					d="M10 3.5a.5.5 0 0 0-.5-.5h-8a.5.5 0 0 0-.5.5v9a.5.5 0 0 0 .5.5h8a.5.5 0 0 0 .5-.5v-2a.5.5 0 0 1 1 0v2A1.5 1.5 0 0 1 9.5 14h-8A1.5 1.5 0 0 1 0 12.5v-9A1.5 1.5 0 0 1 1.5 2h8A1.5 1.5 0 0 1 11 3.5v2a.5.5 0 0 1-1 0v-2z"
-				/>
-				<path
-					fill-rule="evenodd"
-					d="M4.146 8.354a.5.5 0 0 1 0-.708l3-3a.5.5 0 1 1 .708.708L5.707 7.5H14.5a.5.5 0 0 1 0 1H5.707l2.147 2.146a.5.5 0 0 1-.708.708l-3-3z"
-				/>
-			</svg>
-			Login
-		</button>
-	{/if}
-</Drawer>
-
-<style>
-</style>
+{#if !IN_SHELL}
+	<Drawer>
+		<div style="font-size:1rem">
+			<Identity variant="panel" />
+		</div>
+	</Drawer>
+{/if}

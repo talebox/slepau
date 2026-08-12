@@ -1,4 +1,6 @@
 <script>
+    import { login_href } from "@utils/utils";
+
     /** A fetchE rejection: "<status> <body>" */
     export let err = "";
 
@@ -8,6 +10,6 @@
 <p class="error">
     <slot />{err}
     {#if status === 401 || status === 403}
-        — <a href="/login?path={window.location.pathname}">log in again</a>
+        — <a href={login_href()}>log in again</a>
     {/if}
 </p>

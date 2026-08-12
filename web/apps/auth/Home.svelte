@@ -1,5 +1,6 @@
 <script>
 	import { user_promise } from "@stores/user";
+	import { login } from "@utils/utils";
 	import { BASE } from "./base";
 
 	function auth_click() {
@@ -9,7 +10,7 @@
 				() => {}
 			);
 		} else {
-			location.href = `/login?path=${encodeURIComponent(location.pathname)}`;
+			login();
 		}
 	}
 

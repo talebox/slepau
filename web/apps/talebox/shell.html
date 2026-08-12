@@ -20,8 +20,11 @@
 <body>
 	<!-- The shell chrome: gear mark, identity, honesty slot. -->
 	<div id="chrome"></div>
-	<!-- The island mounts here, as its own Svelte root. -->
-	<main id="island"></main>
+	<!-- The island mounts here, as its own Svelte root. `hue-scope` lets the
+	     registry tilt the palette per island (see water.css); the chrome above
+	     keeps the base hue, so the machine stays one colour and the room you
+	     are in leans. -->
+	<main id="island" class="hue-scope"></main>
 
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script>

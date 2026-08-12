@@ -3,6 +3,7 @@
  */
 import Index from "./Index.svelte"
 import remove_loading from "@utils/remove_loading"
+import { login_href } from "@utils/utils"
 import { user_assert_super } from "@stores/user"
 
 const message = document.getElementById("loading-message")
@@ -27,6 +28,6 @@ user_assert_super().then(
 		message.innerHTML = err_m
 		icon.style.display = "none"
 		login.style.display = "initial"
-		login.href = `/login?path=${window.location.pathname}`
+		login.href = login_href()
 	}
 )

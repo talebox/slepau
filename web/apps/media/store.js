@@ -3,7 +3,7 @@ import { make_socket } from "../../common/stores/bridge"
 import { fetchE } from "@utils/network"
 import { writable, get } from "svelte/store"
 import notifications from "../../common/stores/notifications"
-import { batch_upload } from "../../common/utils/utils"
+import { batch_upload, login } from "../../common/utils/utils"
 import { fetchJson } from "../../common/utils/network"
 import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
@@ -16,10 +16,8 @@ class MediaDB extends SocketDB {
 		// This store isn't only media's: chunk's editor pulls it in through
 		// `AllSelectable.svelte`, so inside the Talebox shell it must go through
 		// the bridge like every other socket. A real `WebSocket` there dials
-		// Tauri's own origin, dies, and — because `socket_status$` is one store
-		// shared by every `SocketDB` on the page — tells the member the *notes*
-		// lost their connection. The bridge answers a stream the core doesn't
-		// carry with an honest refusal instead.
+		// Tauri's own origin and dies; the bridge answers a stream the core
+		// doesn't carry with an honest refusal instead.
 		super("/media/stream", make_socket)
 	}
 	/** Views are always requested with the active search */
@@ -51,9 +49,7 @@ class MediaDB extends SocketDB {
 			fetch("/auth/user")
 				.then((r) => (r.ok ? r.json() : Promise.reject()))
 				.then((claims) => {
-					if (!claims.user || claims.user === "public") {
-						window.location.href = `/login?path=${window.location.pathname}`
-					}
+					if (!claims.user || claims.user === "public") login()
 				})
 				.catch(() => {})
 		}

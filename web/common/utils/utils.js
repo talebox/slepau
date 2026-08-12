@@ -175,6 +175,24 @@ export function logout() {
 	fetch(`/auth/logout`).then(() => location.href = "/")
 }
 
+/**
+ * Where to send someone to sign in, and back.
+ *
+ * `?path=` is the *complete* redirect target: login uses it verbatim, so the
+ * caller passes its own pathname, base and all (see
+ * `common/utils/base.test.js`). It was hand-built in ten places, half of them
+ * forgetting to encode it — which is a redirect that breaks on the first `?`
+ * or `#` in the path it was supposed to return you to.
+ */
+export function login_href(path = location.pathname + location.search) {
+	return `/login?path=${encodeURIComponent(path)}`
+}
+
+/** Go sign in, and come back here. */
+export function login() {
+	location.href = login_href()
+}
+
 const UPLOADS = {}
 /**
  *

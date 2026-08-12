@@ -52,4 +52,8 @@ body {
 	min-height: 0;
 	contain: layout paint;
 	overflow: auto;
+	// It paints its own ground, so the island's hue tilt is actually visible
+	// (`.hue-scope` in the markup, the offset from the registry). Without this
+	// the body's colour shows through and every island looks the same.
+	background: var(--background-body);
 }

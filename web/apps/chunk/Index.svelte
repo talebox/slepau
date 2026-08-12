@@ -16,18 +16,34 @@
 	 * The one subscription that isn't a view's is conflicts, watched app-wide
 	 * so a copy landing announces itself whatever page you're on. It belongs
 	 * to the island's life, so it starts here and ends with it.
+	 *
+	 * It also tells the chrome what only chunk knows about you — how much you
+	 * can see, own and have made public — for the identity popover, and clears
+	 * it on the way out. Same contract, other direction.
 	 */
 	import { onDestroy } from "svelte";
 	import { Router, Route } from "@deps/routing";
 
-	import { BASE } from "./base";
-	import { watch_conflicts } from "./store";
+	import { BASE, at } from "./base";
+	import { db, watch_conflicts } from "./store";
+	import { identity$ } from "@stores/chrome";
 	import Views from "./pages/Views.svelte";
 	import Edit from "./pages/Edit.svelte";
 	import Settings from "./pages/Settings.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 
 	onDestroy(watch_conflicts());
+
+	const user$ = db.subscribeToUser();
+	$: identity$.set({
+		settings: at("/settings/"),
+		lines: [
+			["Visible", $user$?.notes_visible],
+			["Owned", $user$?.notes_owned],
+			["Public", $user$?.notes_owned_public],
+		],
+	});
+	onDestroy(() => identity$.set(null));
 </script>
 
 <Notifications />

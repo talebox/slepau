@@ -1,14 +1,32 @@
 <script>
+	/**
+	 * Media's root — the same component through either door (docs/ui/plan.md,
+	 * step 5). See `chunk/Index.svelte`: the contract is the same one.
+	 *
+	 * **The destroy contract.** No socket is released here because none is
+	 * held: the `tasks` subscription below is this component's, so unmounting
+	 * it lets the connection go on its own (`@stores/socket`). What does need
+	 * saying goodbye is the state that outlives a mount — `editing_id$` and
+	 * `search$` live in the module, so coming back to media would otherwise
+	 * reopen the lightbox on whatever you were last looking at and filter the
+	 * grid by a search you can no longer see — and the queued-tasks
+	 * notification, which has `timeout: 0` and would sit in the chrome forever
+	 * with no island left to take it down.
+	 */
+	import { onDestroy } from "svelte";
 	import { Router, Route, Link } from "@deps/routing";
 	import { BASE } from "./base";
 	import Status from "@comps/Status.svelte";
 
 	import Notifications from "@comps/Notifications.svelte";
 	import All from "./All.svelte";
-	import { actions, db } from "./store";
+	import { actions, db, editing_id$, search$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
 	import Drawer from "./Drawer.svelte";
+	import { identity$ } from "@stores/chrome";
+	import { user_claims } from "@stores/user";
+	import { bytes_to_pretty } from "@utils/utils";
 
 	const tasks$ = db.subscribeTo("tasks", { init_with: 0 });
 	$: tasks = $tasks$;
@@ -32,6 +50,31 @@
 			});
 		}
 	}
+
+	// What only media knows about you, for the chrome's identity popover: the
+	// quota card that used to be a drawer of its own (plan.md, step 5).
+	const user$ = db.subscribeToUser();
+	$: identity$.set({
+		lines: [
+			[
+				"Media",
+				$user$?.size == null
+					? undefined
+					: `${bytes_to_pretty($user$.size)} / ${
+							user_claims.media_limit
+								? bytes_to_pretty(user_claims.media_limit)
+								: "\u221e"
+						}`,
+			],
+		],
+	});
+
+	onDestroy(() => {
+		identity$.set(null);
+		editing_id$.set(undefined);
+		search$.set("");
+		if (not_id) notifications.remove(not_id);
+	});
 
 	let dragging = 0;
 	function dragenter(ev) {

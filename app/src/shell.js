@@ -12,8 +12,8 @@
  * responses, see `http::forward`).
  *
  * Two behaviours worth knowing:
- *   - configured *and* signed in, opened at `/` -> straight to the notes app.
- *     Members never type any of this again.
+	 *   - configured *and* signed in, opened at `/` -> straight to the shell.
+	 *     Members never type any of this again.
  *   - opened at `/login` (which is where the honesty widget's "Signed out —
  *     tap to sync" sends you, and which Tauri's asset fallback resolves to
  *     this page) -> the sign-in form, never a redirect back to the notes.
@@ -108,14 +108,14 @@
 		}, show_error)
 
 	/**
-	 * The notes app, at the URL layout the browser uses (the front-door
-	 * layout `scripts/nginx.nu` renders from `config/routes.toml`): chunk's
-	 * router computes its basepath from the path, so `/chunk/app` is the
-	 * address it expects.
+	 * The shell, at the URL layout the browser uses (the front-door layout
+	 * `scripts/nginx.nu` renders from `config/routes.toml`): `/app` is the
+	 * whole machine — home, and the islands one segment deeper. Every router
+	 * computes its basepath from the path, so this is the address they expect.
 	 */
-	const NOTES = "/chunk/app"
+	const HOME = "/app"
 	const open_notes = () => {
-		location.href = NOTES
+		location.href = HOME
 	}
 
 	/**
@@ -123,9 +123,9 @@
 	 *
 	 * `?path=` is the complete redirect target — the login page uses it
 	 * verbatim, with no prefix prepended. So we pass the full path to the
-	 * notes app, exactly as the browser would see it.
+	 * shell, exactly as the browser would see it.
 	 */
-	const login_path = () => NOTES
+	const login_path = () => HOME
 
 	const busy = (form, on) => {
 		for (const b of form.querySelectorAll("button")) b.disabled = on

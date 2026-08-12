@@ -15,10 +15,46 @@ interface SocketMessage {
 }
 
 /**
- * `undefined` when connected, a human-readable reason otherwise.
- * Status.svelte surfaces this so a dead socket doesn't look like loading.
+ * Every connection currently up on this page. One per app, so this is small —
+ * but it is no longer always one, which is the whole reason the honesty below
+ * is computed rather than assigned.
  */
-export const socket_status$ = writable<string | undefined>(undefined)
+const sockets = new Set<SocketDB>()
+const page_status = writable<string | undefined>(undefined)
+
+/**
+ * `undefined` when every connection the page is *relying on* is fine, a
+ * human-readable reason otherwise. Status.svelte and the shell's honesty slot
+ * surface this, so that a dead socket doesn't look like loading.
+ *
+ * This used to be a single writable that every `SocketDB` assigned to, which
+ * was true while an app was the page. In the shell it is not: crossing from
+ * chunk to media leaves chunk's socket up for its grace, so two connections
+ * exist at once and the last one to write won the slot — a reconnect on the
+ * island you *left* would report the island you are on as offline.
+ *
+ * So each socket keeps its own status and the page's is derived, over the
+ * sockets something actually depends on: a view being watched, or a write
+ * still waiting for its reply. A connection nobody is using cannot be lost,
+ * because nothing was counting on it — saying so would train the eye to
+ * ignore the one time it matters.
+ *
+ * Read-only on purpose: the page's honesty is the sum of its connections, not
+ * something a component may declare.
+ */
+export const socket_status$ = { subscribe: page_status.subscribe }
+
+function refresh_page_status() {
+	let worst: string | undefined
+	for (const s of sockets) {
+		if (!s.relied_on()) continue
+		if (s.status) {
+			worst = s.status
+			break
+		}
+	}
+	page_status.set(worst)
+}
 
 /**
  * Resource Subscriber
@@ -121,6 +157,34 @@ export class SocketDB {
 	 * grace expires. */
 	detached = true
 
+	/**
+	 * This connection's own health: `undefined` when fine, else why not. The
+	 * page's is the sum of these (see `socket_status$`); an app that wants to
+	 * speak for its own socket alone reads `status$`.
+	 */
+	status: string | undefined
+	status$ = writable<string | undefined>(undefined)
+
+	set_status(v: string | undefined) {
+		this.status = v
+		this.status$.set(v)
+		refresh_page_status()
+	}
+
+	/**
+	 * Is anything depending on this connection right now? A watched view, or a
+	 * write that hasn't been answered yet. Neither means the socket is idle,
+	 * and an idle socket has no news worth interrupting anyone with.
+	 */
+	relied_on() {
+		if (this.detached) return false
+		return (
+			this.watched() ||
+			this.messages.length > 0 ||
+			Object.keys(this.callbacks).length > 0
+		)
+	}
+
 	constructor(url = "/stream", make_socket?: (url: string) => WebSocket) {
 		// Absolute urls skip window so this also constructs outside a browser
 		this.url = url.startsWith("ws")
@@ -140,7 +204,7 @@ export class SocketDB {
 	on_open() {
 		this.timeout_ms = 10000
 		this.ever_opened = true
-		socket_status$.set(undefined)
+		this.set_status(undefined)
 
 		Object.entries(this.subs).forEach(([k, v]) => {
 			if (v.listening && !!v.request_on) {
@@ -152,7 +216,7 @@ export class SocketDB {
 	}
 	/** Socket fires this event when the connection closes */
 	on_close() {
-		socket_status$.set("Connection lost, reconnecting…")
+		this.set_status("Connection lost, reconnecting…")
 		this.timeout = setTimeout(() => {
 			if (process.env.NODE_ENV === "development") {
 				console.log(
@@ -172,9 +236,14 @@ export class SocketDB {
 	 */
 	connect() {
 		clearTimeout(this.grace_timer)
-		if (!this.detached) return
-		this.detached = false
-		this.attach()
+		if (this.detached) {
+			this.detached = false
+			sockets.add(this)
+			this.attach()
+		}
+		// Also for the already-connected case: a new watcher on a socket that was
+		// sitting out its grace with bad news makes that news the page's again.
+		refresh_page_status()
 	}
 	/** Is anything on this page actually watching a view? */
 	watched() {
@@ -188,6 +257,10 @@ export class SocketDB {
 		if (this.watched()) return
 		clearTimeout(this.grace_timer)
 		this.grace_timer = setTimeout(() => this.detach(), this.grace_ms)
+		// It stops speaking for the page the moment nothing is watching it, not
+		// when the grace runs out: the grace is a courtesy to the *next* view,
+		// not a licence to keep reporting on a screen nobody is looking at.
+		refresh_page_status()
 	}
 	/**
 	 * Actually let the connection go: no listeners, no reconnect timer, no
@@ -219,8 +292,9 @@ export class SocketDB {
 			cbs?.[1]?.("Connection released")
 		})
 		this.callbacks = {}
+		sockets.delete(this)
 		// Not an error state: nobody is watching, which is why we let go.
-		socket_status$.set(undefined)
+		this.set_status(undefined)
 	}
 
 	/** Clears up last connection/buffers and attemps a new one */
@@ -273,6 +347,7 @@ export class SocketDB {
 				const cbs = this.callbacks[id]
 				delete this.callbacks[id]
 				cbs?.[1]?.("Request timed out")
+				refresh_page_status()
 			}, this.reply_timeout_ms)
 			this.callbacks[id] = [(v) => on_ok?.(v, sub), (v) => on_err?.(v, sub), timer]
 		}
@@ -351,6 +426,9 @@ export class SocketDB {
 			}
 			clearTimeout(this.callbacks[m.id]?.[2])
 			delete this.callbacks[m.id]
+			// The last thing waiting on this socket just got its answer, which may
+			// be the last thing relying on it at all.
+			refresh_page_status()
 		}
 
 		return m

@@ -8,28 +8,9 @@
 	 * the honesty slot (connection / sync state). Islands mount below this,
 	 * as their own Svelte roots.
 	 */
-	import { user_promise } from "@stores/user";
 	import SyncStatus from "@comps/SyncStatus.svelte";
 	import Gears from "@comps/Gears.svelte";
-
-	let claims = {};
-	let logged_in = false;
-	// `pending` so the identity slot doesn't flash "Sign in" before whoami
-	// resolves — a logged-in user bounced here from the guest door should
-	// never see the logged-out chrome, even for a frame.
-	let pending = true;
-	user_promise.then((v) => {
-		claims = v.claims;
-		logged_in = v.logged_in;
-		pending = false;
-	});
-
-	function sign_out() {
-		fetch("/auth/logout").then(() => (location.href = "/"));
-	}
-	function sign_in() {
-		location.href = `/login?path=${encodeURIComponent(location.pathname)}`;
-	}
+	import Identity from "@comps/Identity.svelte";
 
 	let switcher_open = false;
 </script>
@@ -56,18 +37,11 @@
 		<SyncStatus watching_socket={false} />
 	</div>
 
+	<!-- Identity is one component for the whole system; the popover it opens is
+	     positioned against this header, which is why the header is the
+	     containing block. -->
 	<div class="slot identity">
-		{#if pending}
-			<span class="identity-pending">…</span>
-		{:else if logged_in}
-			<button class="identity-btn" on:click={sign_out} title="Sign out">
-				<code>{claims.user}</code>
-			</button>
-		{:else}
-			<button class="identity-btn" on:click={sign_in} title="Sign in">
-				Sign in
-			</button>
-		{/if}
+		<Identity variant="chrome" />
 	</div>
 </header>
 
@@ -105,6 +79,10 @@
 		background: var(--background);
 		border-bottom: 1px solid var(--border);
 	}
+	.slot.identity {
+		/* the identity popover hangs off this, not off the page */
+		position: relative;
+	}
 	.grow {
 		flex: 1;
 	}
@@ -125,25 +103,7 @@
 		display: flex;
 		align-items: center;
 	}
-	.identity-pending {
-		color: var(--text-muted);
-		font-size: 0.9em;
-	}
-	.identity-btn {
-		font: inherit;
-		cursor: pointer;
-		background: var(--button-base);
-		border: 1px solid var(--border);
-		border-radius: 20px;
-		padding: 0.3em 0.7em;
-		color: var(--text-main);
-	}
-	.identity-btn:hover {
-		background: var(--button-hover);
-	}
-	.identity-btn code {
-		font-size: 0.9em;
-	}
+
 
 	.switcher {
 		position: fixed;

@@ -183,6 +183,6 @@
 		transition: font-size 0.5s;
 	}
 	.container {
-		padding-top: 70px;
+		padding-top: 80px;
 	}
 </style>

@@ -109,7 +109,6 @@
 	refresh();
 </script>
 
-<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Hand over the root key</h1>
 
 <div class="container">

@@ -106,7 +106,6 @@
 	refresh();
 </script>
 
-<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Move a pen</h1>
 
 <div class="container">

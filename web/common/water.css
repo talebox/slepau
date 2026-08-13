@@ -43,10 +43,22 @@ body {
    --hue-offset. It has to be the whole block: every token below is built from
    --h once and inherits as an already-substituted color, so a descendant that
    only changes --hue-offset never rejoins the calc() (the gears learned this
-   the hard way). The shell puts this on #island and sets the offset from the
-   registry; an app's own door still tilts at :root, in its index.scss. */
+   the hard way). The shell puts this on <body> (so the chrome tilts with the
+   island, not just the island) and sets the offset from the registry on
+   :root; an app's own door still tilts at :root, in its index.scss. */
+/* Registering --hue-offset as a number is what lets it animate: a registered
+   custom property interpolates frame-by-frame, recomputing the calc() into
+   oklch() so the whole palette fades instead of snapping when the island
+   changes. */
+@property --hue-offset {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 :root,
 .hue-scope {
+  /* The hue tilt fades when the island changes. */
+  transition: --hue-offset 0.3s ease;
   /* Talebox palette — one hue, a small offset per island.
      Chosen by eye in /web/hue (docs/ui/plan.md); islands set only
      --hue-offset. OKLCH keeps lightness constant across the tilt. */

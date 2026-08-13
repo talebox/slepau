@@ -1,5 +1,5 @@
 <script>
-	import { Link, navigate } from "routing";
+	import { navigate } from "routing";
 	import { BASE, at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -78,7 +78,6 @@
 	refresh();
 </script>
 
-<Link to={BASE} class="back">← Sites</Link>
 <h1>
 	Invites of <code>{site_id}</code>
 	<button

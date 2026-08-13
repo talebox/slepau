@@ -44,16 +44,22 @@ body {
 // yet. The alternative was teaching each of them a `--chrome-h` offset, which
 // is a rule every future view has to remember.
 //
-// It also means the island owns its scrolling, which is what makes the
-// masthead persistent rather than merely sticky.
+// It also means the island is the fixed positioning context for its own
+// chrome — but it must NOT itself scroll. A scroll container that is also a
+// fixed containing block (via `contain`/`transform`) makes `position: fixed`
+// descendants scroll with the content instead of staying put — so chunk's
+// breadcrumb and FABs would slide off-screen the moment a folder had enough
+// chunks to scroll. The island clips (`overflow: hidden`); each view scrolls
+// its own inner container (chunk's `.main`, see `Index.svelte`).
 #island {
 	position: relative;
 	flex: 1;
 	min-height: 0;
 	contain: layout paint;
-	overflow: auto;
+	overflow: hidden;
 	// It paints its own ground, so the island's hue tilt is actually visible
-	// (`.hue-scope` in the markup, the offset from the registry). Without this
-	// the body's colour shows through and every island looks the same.
+	// (`.hue-scope` is on <body>, the offset set on :root by `mount_island`).
+	// Without this the body's colour shows through and every island looks the
+	// same.
 	background: var(--background-body);
 }

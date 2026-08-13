@@ -26,7 +26,6 @@
 	refresh();
 </script>
 
-<Link to={BASE} class="back">← Sites</Link>
 <h1>Federation</h1>
 
 <div class="container">

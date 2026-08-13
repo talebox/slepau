@@ -1,5 +1,5 @@
 <script>
-	import { Link, navigate } from "routing";
+	import { navigate } from "routing";
 	import { BASE, at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
@@ -142,7 +142,6 @@
 
 <svelte:window on:scroll={on_scroll} />
 
-<Link to={BASE} class="back">← Sites</Link>
 <h1>
 	Users of <code>{site_id}</code>
 	<button

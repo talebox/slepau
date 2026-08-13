@@ -1,6 +1,4 @@
 <script>
-	import { Link } from "routing";
-	import { BASE } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { debounce } from "@utils/timeout";
@@ -82,7 +80,6 @@
 	}
 </script>
 
-<Link to={BASE} class="back">← Sites</Link>
 <h1>Admins</h1>
 <div class="container">
 	<div style="display:flex;align-items:center;" class="fw">

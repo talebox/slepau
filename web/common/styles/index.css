@@ -84,6 +84,21 @@ a.button {
   margin: auto;
 }
 
+/* A document-style island root (auth, vreji): the centered 800px column
+   water.css used to give `body`, restored at the island level now that the
+   shell's body is full-bleed. Also the island's scroll container — `#island`
+   itself can't scroll (it's the fixed-positioning containing block via
+   `contain`), so a document island scrolls here instead. `position: absolute`
+   so the percentage-height chain from `#island`'s flex height doesn't collapse. */
+.doc {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  max-width: 800px;
+  margin: 0px auto;
+  padding: 20px;
+}
+
 .f,
 .fr,
 .fc,
@@ -168,6 +183,12 @@ button.icon.fixed {
   margin: 0;
   width: var(--button-icon-size);
   height: var(--button-icon-size);
+  /* Pure icon buttons (SVG, no text). Without this, holding the mouse down
+     on one at the viewport's bottom edge starts a drag-selection, and the
+     browser's auto-scroll-on-select kicks in and scrolls the page down —
+     surfacing a scrollbar that isn't otherwise there. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .icon svg {

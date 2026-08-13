@@ -23,8 +23,6 @@
 	import { fetchE, fetchJson } from "@utils/network";
 	import UserImg from "@comps/UserImg.svelte";
 	import { parseDate } from "chrono-node";
-	import { at } from "./base";
-	import { navigate } from "routing";
 
 	let photoInput;
 	let birthday = user_claims.birthday ?? "";
@@ -54,8 +52,6 @@
 		);
 	}
 </script>
-
-<a class="back" href={at("/")}>← Back to the panel</a>
 
 <div class="page">
 	<h1>Your account</h1>
@@ -118,11 +114,5 @@
 		font-size: 0.85em;
 		opacity: 0.6;
 		margin: 0;
-	}
-	.back {
-		display: inline-block;
-		margin: 0.5em 1em;
-		font-size: 0.9em;
-		opacity: 0.8;
 	}
 </style>

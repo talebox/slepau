@@ -134,7 +134,6 @@
 	refresh();
 </script>
 
-<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Invite a node</h1>
 
 <div class="container">

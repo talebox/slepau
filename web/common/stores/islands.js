@@ -37,9 +37,13 @@ const ISLANDS = {
 export async function mount_island(host, path = location.pathname) {
 	const entry = match_route(path);
 	const mod = await ISLANDS[entry.name]();
-	// The island's hue tilt: the offset comes from the entry, and `.hue-scope`
-	// on the host is what makes the palette recompute (see water.css).
-	host.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
+	// The hue tilt is set on <body> — the `.hue-scope` element — not on the
+	// island host or :root. `.hue-scope` re-runs the palette block, and it
+	// declares its own `--hue-offset: 0`, so the offset must be set *on* that
+	// element (inline beats the rule) for the tilt to take; setting it on :root
+	// would be overridden by `.hue-scope`'s own `0`. Registering
+	// --hue-offset (water.css) makes this fade the palette, not snap it.
+	document.body.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
 	const instance = new mod.default({ target: host, props: entry.props ?? {} });
 	return { entry, destroy: () => instance.$destroy() };
 }

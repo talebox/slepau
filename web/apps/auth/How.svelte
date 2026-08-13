@@ -59,7 +59,6 @@
 	$: focus = { nodes: Object.keys(frame.holds), households: [] };
 </script>
 
-<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>How this family works</h1>
 
 <div class="container">

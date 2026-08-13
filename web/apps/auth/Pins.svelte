@@ -1,6 +1,4 @@
 <script>
-	import { Link } from "routing";
-	import { at } from "./base";
 	import { notifications } from "@stores/notifications";
 	import { actions, refusal } from "./store";
 
@@ -51,7 +49,6 @@
 	refresh();
 </script>
 
-<Link to={at("/fed")} class="back">← Federation</Link>
 <h1>Pins</h1>
 
 <div class="container">

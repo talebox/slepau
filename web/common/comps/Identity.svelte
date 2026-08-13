@@ -29,12 +29,19 @@
 	import { logout, login } from "@utils/utils";
 	import { app_href } from "@stores/registry";
 	import UserImg from "@comps/UserImg.svelte";
-	import { navigate } from "routing";
 
 	// Settings is one page for the whole system — your auth-owned account. It
 	// doesn't depend on which island you're in, so it lives here rather than
 	// being published per-island through `identity$`.
-	const settings_href = () => app_href("auth", "/app/account");
+	//
+	// An ordinary <a>, not a button + navigate(): the shell's click delegation
+	// (shell.js) is what swaps islands on a cross-island link — it calls
+	// navigate() *and* show(). Calling navigate() alone, as this used to, leaves
+	// the current island mounted; its router has no route for the auth path and
+	// renders nothing — the empty-page bug. A plain <a> is picked up by the
+	// delegation in the shell, and becomes a real page load on a standalone
+	// door, which is the only way across apps there.
+	const settings_href = app_href("auth", "/app/account");
 
 	/** "chrome" | "panel" */
 	export let variant = "chrome";
@@ -55,11 +62,6 @@
 
 	let open = false;
 	$: card_open = variant === "panel" || open;
-
-	function go_settings() {
-		open = false;
-		navigate(settings_href());
-	}
 </script>
 
 {#if variant === "chrome"}
@@ -113,9 +115,13 @@
 			{/if}
 
 			<div class="fc acts">
-				<button class="act" on:click={go_settings}>
+				<a
+					class="act"
+					href={settings_href}
+					on:click={() => (open = false)}
+				>
 					Settings
-				</button>
+				</a>
 				<button class="act" on:click={logout}>Sign out</button>
 			</div>
 		{:else}
@@ -200,6 +206,8 @@
 		font: inherit;
 		cursor: pointer;
 		text-align: left;
+		text-decoration: none;
+		display: block;
 		background: var(--button-base);
 		border: 1px solid var(--border);
 		border-radius: 6px;

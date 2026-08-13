@@ -28,7 +28,9 @@
 </script>
 
 <Notifications />
-<Router basepath={BASE}>
-	<Route path="account" component={Account} />
-	<Route component={AdminPanel} />
-</Router>
+<div class="doc">
+	<Router basepath={BASE}>
+		<Route path="account" component={Account} />
+		<Route component={AdminPanel} />
+	</Router>
+</div>

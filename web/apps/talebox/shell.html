@@ -17,14 +17,13 @@
 	<link rel="stylesheet" href="shell.scss">
 </head>
 
-<body>
-	<!-- The shell chrome: gear mark, identity, honesty slot. -->
+<body class="hue-scope">
+	<!-- The shell chrome: gear mark, identity, honesty slot. `.hue-scope` is
+	     on <body> so the chrome tilts with the island too — the offset is set
+	     on :root by `mount_island`, and the palette fades between islands. -->
 	<div id="chrome"></div>
-	<!-- The island mounts here, as its own Svelte root. `hue-scope` lets the
-	     registry tilt the palette per island (see water.css); the chrome above
-	     keeps the base hue, so the machine stays one colour and the room you
-	     are in leans. -->
-	<main id="island" class="hue-scope"></main>
+	<!-- The island mounts here, as its own Svelte root. -->
+	<main id="island"></main>
 
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script>

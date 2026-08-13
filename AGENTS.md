@@ -54,6 +54,25 @@ Service `socket.rs` should only contain resource dispatch — the loop, reply
 bookkeeping, ping and broadcast filtering come from `common`. chunk speaks
 brotli-binary replies (`SocketOpts.brotli`), everyone else plain text.
 
+## Shell & island navigation
+
+The shell (`web/apps/talebox/shell.js`) is one Svelte root for the chrome,
+plus a separate root per island swapped into `#island`. **Island swaps happen
+in `show()`** — called on boot, on `popstate`, and by the document-level
+`<a>`-click delegator, which calls `navigate()` *and* `show()` together.
+
+The footgun: `navigate()` alone only does `pushState` — it does **not** swap
+islands. Calling it to reach another island changes the URL but leaves the
+old island mounted; its router has no route for the new path and renders
+nothing (blank page, fixed on reload because boot calls `show()`).
+
+Rule: **a cross-island link is an ordinary `<a href>`** built with
+`app_href(name, "/app/...")` (`@stores/registry`), never `button` +
+`navigate()`. The shell's delegation calls `show()` and keeps middle-click /
+new-tab working; on a standalone door `app_href` returns the cross-app URL and
+the `<a>` becomes a real page load. See `Identity.svelte`'s Settings and the
+mark in `Shell.svelte`.
+
 ## Setup & Commands
 
 Automation uses [Nushell](https://nushell.sh/). Development happens on Linux
@@ -226,6 +245,7 @@ The first-boot gate (`slepau/talebox/src/first_boot.rs`) is the reference. Match
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
 - Release profile has `lto = true` and `debug = true` (full debug info kept intentionally).
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
+- Cross-island links must be plain `<a href>` (via `app_href`), not `button` + `navigate()` — see "Shell & island navigation"; `navigate()` alone doesn't swap islands.
 
 ## Validation
 

@@ -24,6 +24,7 @@
 	import Federation from "./Federation.svelte";
 	import NodeInvites from "./NodeInvites.svelte";
 	import Flip from "./Flip.svelte";
+	import How from "./How.svelte";
 	import Pins from "./Pins.svelte";
 </script>
 
@@ -37,6 +38,7 @@
 			<!-- The ceremonies. Each page rewrites the placement doc and signs
 			     the next epoch — see web/apps/auth/store.js. -->
 			<Route path="fed" component={Federation} />
+			<Route path="fed/how" component={How} />
 			<Route path="fed/invites" component={NodeInvites} />
 			<Route path="fed/flip" component={Flip} />
 			<Route path="fed/pins" component={Pins} />
@@ -92,14 +94,6 @@
 
 	.panel :global(.new) {
 		background: initial;
-	}
-
-	/* The way back up — every panel page below the root carries one. */
-	.panel :global(a.back) {
-		display: inline-block;
-		margin-bottom: 0.5em;
-		font-size: 0.9em;
-		opacity: 0.8;
 	}
 
 	.panel :global(.bad) {

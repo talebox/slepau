@@ -55,6 +55,8 @@
 
 <style>
 	.main {
-		position: relative;
+		position: absolute;
+		inset: 0;
+		overflow: auto;
 	}
 </style>

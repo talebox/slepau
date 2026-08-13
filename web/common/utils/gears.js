@@ -19,11 +19,11 @@ export const P = Math.PI * M; // one tooth, along any pitch line
 export const ADD = 0.85; // tooth reach above the pitch line
 export const DED = 1.05; // …and below it (deeper, so tips clear roots)
 export const TOOTH = 0.6; // tooth width at the root, in pitch units
-export const BACK = 1.4; // backing behind a rack's root line
+export const BACK = 4; //  backing behind a rack's root line — wide enough to carry a name, like the ring's RIM
 export const RIM = 6; //   the ring's rim — wide enough to carry a name
-export const PAD = 2.5; // breathing room inside the viewBox
+export const PAD = 1.5; // breathing room inside the viewBox
 export const STEP = 4; //  teeth travelled per cycle; the loop is seamless
-export const SPACE = 1; // planet-to-planet gap, as a fraction of radius
+export const SPACE = 0.5; // planet-to-planet gap, as a fraction of radius
 export const FOLD = 78; // steepest fold a row will try, in degrees
 export const ROWGAP = 1.2; // between stacked rows
 export const REACH = 2 * ADD + 0.6; // a hanging row's far tip to the far rack
@@ -565,11 +565,11 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 		// so these come out of the gears rather than being decided here.
 		left_slide: P * STEP * one[0].dir,
 		right_slide: -P * STEP * rider.dir,
-		// the unrolled rim: the ring's name rides the gutters outside the racks'
-		// backs
+		// the unrolled rim: the ring's name rides inside the racks' backs,
+		// the way it rides the ring's rim band
 		rim: {
-			x: [PAD / 2, w - PAD / 2],
-			font: PAD * 0.88,
+			x: [PAD + BACK / 2, w - PAD - BACK / 2],
+			font: BACK * 0.55,
 		},
 	};
 }

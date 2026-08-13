@@ -237,7 +237,7 @@
 
 	$: ring = solve_ring(apps);
 	$: train = solve_train(apps, box_w, box_h, door ? "top" : "center");
-	$: host_font = Math.min(3, (3.2 * ring.hole) / Math.max(host.length, 1));
+	$: host_font = Math.min(ring.size * 0.06, (ring.size * 0.55) / Math.max(host.length, 1));
 
 	// the active layout, in the shared units both solvers speak
 	$: vb = narrow ? train.vb : [ring.size, ring.size];
@@ -284,26 +284,23 @@
 		{#if narrow}
 			<!-- the ring, unrolled: two racks and the serpentine between them -->
 			<defs>
-				{#if door}
-					<!-- the fade is *painted*, not masked — a mask makes the browser
-					     re-rasterise the sliding racks into an offscreen tile every
-					     frame, and leaves a one-pixel seam at that tile's edge. And it
-					     is painted in the *page's* background — the door's backdrop is
-					     --background-body, not the machine's own --background fill —
-					     and only over the rack columns, so the middle of the box is
-					     left alone. -->
-					<linearGradient
-						id="rack-fade"
-						gradientUnits="userSpaceOnUse"
-						x1="0"
-						y1={train.h * 0.8}
-						x2="0"
-						y2={train.h * 0.98}
-					>
-						<stop offset="0" class="veil-out" />
-						<stop offset="1" class="veil-in" />
-					</linearGradient>
-				{/if}
+				<!-- the fade is *painted*, not masked — a mask makes the browser
+				     re-rasterise the sliding racks into an offscreen tile every
+				     frame, and leaves a one-pixel seam at that tile's edge. And it
+				     is painted in the *page's* background — not the machine's own
+				     --background fill — and only over the rack columns, so the
+				     middle of the box is left alone. -->
+				<linearGradient
+					id="rack-fade"
+					gradientUnits="userSpaceOnUse"
+					x1="0"
+					y1={train.h * 0.8}
+					x2="0"
+					y2={train.h * 0.98}
+				>
+					<stop offset="0" class="veil-out" />
+					<stop offset="1" class="veil-in" />
+				</linearGradient>
 			</defs>
 			<!-- the racks are drawn past both ends so the slide never shows a gap;
 			     no explicit clip needed — the outer <svg>'s own viewBox is that
@@ -356,26 +353,24 @@
 						{/each}
 					</g>
 				{/if}
-				{#if door}
-					<!-- over each rack and its word, under the gears. stroke="none"
-					     matters — the svg's default stroke inherits to every child,
-					     and a rect would otherwise show it as a frame. -->
-					<rect
-						width={veil_w}
-						height={train.h + 4}
-						fill="url(#rack-fade)"
-						stroke="none"
-						pointer-events="none"
-					/>
-					<rect
-						x={train.w - veil_w}
-						width={veil_w}
-						height={train.h + 4}
-						fill="url(#rack-fade)"
-						stroke="none"
-						pointer-events="none"
-					/>
-				{/if}
+				<!-- over each rack and its word, under the gears. stroke="none"
+				     matters — the svg's default stroke inherits to every child,
+				     and a rect would otherwise show it as a frame. -->
+				<rect
+					width={veil_w}
+					height={train.h + 4}
+					fill="url(#rack-fade)"
+					stroke="none"
+					pointer-events="none"
+				/>
+				<rect
+					x={train.w - veil_w}
+					width={veil_w}
+					height={train.h + 4}
+					fill="url(#rack-fade)"
+					stroke="none"
+					pointer-events="none"
+				/>
 			</g>
 		{:else}
 			<!-- the planetary ring -->
@@ -489,7 +484,7 @@
 	.rim-sub {
 		fill: var(--text-muted);
 	}
-	/* the door's veil, in the page's own background — classes, not inline
+	/* the rack veil, in the page's own background — classes, not inline
 	   var(), so the stops resolve identically everywhere */
 	.veil-out {
 		stop-color: var(--background-body);

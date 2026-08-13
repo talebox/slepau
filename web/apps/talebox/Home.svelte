@@ -89,11 +89,19 @@
 {#if door}
 	<!-- The guest door: the machine is the whole pitch, and the page around it
 	     is static HTML. Nothing below belongs to a guest. -->
-	<Gears variant="hero" {door} />
+	<Gears
+		variant="hero"
+		{door}
+		sizes={{ auth: 20/26, chunk: 24/26, media: 1, vreji: 18/26 }}
+	/>
 {:else}
 	<div class="home">
 		<!-- The machine needs a positioned box of the size we want; this is it. -->
-		<div class="hero"><Gears variant="hero" /></div>
+		<div class="hero"
+			><Gears
+				variant="hero"
+				sizes={{ auth: 20/26, chunk: 24/26, media: 1, vreji: 18/26 }}
+			/></div>
 
 		<div class="strips">
 			{#if safety_down}

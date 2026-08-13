@@ -39,8 +39,9 @@
 	 * guest door and `#island` in the shell are both exactly that.
 	 *
 	 * `variant`:
-	 *   - "hero" — labelled, tappable. The launcher (home, guest door, the
-	 *              switcher overlay).
+	 *   - "hero" — labelled, tappable. The launcher: the home island and the
+	 *              guest door. Note that only the *planets* are anchors — the
+	 *              ring is talebox, and the way to it is the chrome's mark.
 	 *   - "mark" — unlabelled, non-navigating.
 	 *
 	 * Liveness: every slepau answers `GET /health` — grafted on in

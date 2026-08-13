@@ -282,37 +282,72 @@ Something like `POST /fed/root/handover { to, keep_signing, dry_run }`,
 with the same `dry_run` the flip endpoint already has, so the map's
 morph works on it the day it lands.
 
+**Built**, at exactly that shape: `Ceremony::handover` in
+`slepau/auth/src/fed.rs`, mounted by `admin_routes()`. The four rules are
+in its doc comment and each one is a refusal a family can read. The last
+one is enforced by the *request shape* rather than a check — a taker is
+required, so "step down" without somebody to step down to is not a thing
+the endpoint can be asked for. It answers with a `HandoverPlan`, whose
+`owed` field is the walk the signature cannot do, taken verbatim from the
+same string the approve screen's "still owed" list uses.
+
 ## Sequencing
+
+**All seven are built.** What each one turned out to be:
 
 1. **Root leaves the picker.** `TIERS` keeps all three — the badges and
    the approve dialog still name them — and gains a `by_link` flag the
    mint form filters on, so the tiers stay "said the same way
    everywhere". The "pen"/"root key" split lands in the same edit.
    Pays alone, and nothing below depends on it.
-2. **The hand-over ceremony** — endpoint, then `/app/fed/root`. The
-   only step here that is not web-only.
-3. **`FedMap.svelte` in `web/common`**, static, doc in → SVG out.
-   Mounted first at the `/app/fed` empty state with the example doc
-   (**A**), then at the top of the federated page (**B**). No motion
-   yet.
-4. **`/app/fed/how`**, prose + the example map. The custody and
-   split-brain theory move here; `NodeInvites` and `Flip` each keep one
-   line and a link.
-5. **The morph**, driven by `flip`'s existing `dry_run`. The "what this
-   would do" slice becomes a picture with the prose beneath it.
-6. **The teaching loop** on `/how`.
-7. **The guest-door still**, when the door is rebuilt (plan, steps
-   2–3).
+2. **The hand-over ceremony** — endpoint, then `/app/fed/root`
+   (`RootKey.svelte`). The only step here that is not web-only. The
+   page leads with what the signature *doesn't* do, and the
+   second-signer path is behind a typed attestation, the way a flip
+   this box can't fence is.
+3. **`FedMap.svelte` in `web/common`**, static, doc in → SVG out. The
+   geometry is `@utils/fed_map`, so the constraint that makes the morph
+   mean anything is a test rather than a review note —
+   `fed_map.test.js` holds the layout to "the same doc always draws the
+   same picture, and inserting a node moves the others predictably",
+   and to labels that never cross a mark. Mounted at the `/app/fed`
+   empty state with the example doc (**A**) and at the top of the
+   federated page (**B**).
+4. **`/app/fed/how`** (`How.svelte`), prose + the example map. The
+   custody theory left `NodeInvites` and the split-brain theory left
+   `Flip`; each kept one line and a link, which is the whole of what
+   this page was supposed to buy.
+5. **The morph**, driven by `flip`'s existing `dry_run` — and by
+   `handover`'s, which was built with one for this reason. Approving a
+   join morphs too, computed client-side from the grant the admin is
+   already looking at (`with_node`), because the whole change is in
+   front of them. Pins were left alone: they are in the focus table,
+   not in "where it appears".
+6. **The teaching loop** on `/how`. It plays when scrolled to, once,
+   with a *Show me again* control. The doc never changes across its
+   three frames — only where the copies are — so a box going dark is
+   the absence of a dot plus the tone plus one sentence, never a
+   seventh mark.
+7. **The guest-door still** — `GuestFed.svelte`, a section on
+   `home.html`. The page did not move; the component travelled, which
+   is what `web/common` is for.
 
 Each step is shippable alone and none of them block the shell work.
 
 ## Validation
 
 - `agent web` per step.
+- `yarn test` — `fed_map.test.js` is where "identical across two renders
+  of the same doc" and "inserting a node moves the others predictably"
+  actually live. Eyeballing cannot decide either one.
 - The empty state and the federated page opened by hand against a real
   `dev up auth` — the map must be legible at phone width with labels
-  on, and identical across two renders of the same doc.
+  on. Note that `auth` has to be **restarted** for the hand-over door
+  to exist; a running dev lane is serving the binary it started with.
 - `prefers-reduced-motion: reduce` set in the browser: every screen
   still says the same thing.
 - Steps 4–5 verified under `app stack --bundled`, per `app/readme.md`
-  — SVG and asset resolution differ on Tauri's protocol.
+  — SVG and asset resolution differ on Tauri's protocol. **Still
+  owed**: it needs a webview and a human, and nothing in the map uses
+  an external asset (every mark is an inline path), so the risk is the
+  page's, not the component's.

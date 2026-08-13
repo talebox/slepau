@@ -27,8 +27,14 @@
 	import { user_promise } from "@stores/user";
 	import { identity$ } from "@stores/chrome";
 	import { logout, login } from "@utils/utils";
+	import { app_href } from "@stores/registry";
 	import UserImg from "@comps/UserImg.svelte";
 	import { navigate } from "routing";
+
+	// Settings is one page for the whole system — your auth-owned account. It
+	// doesn't depend on which island you're in, so it lives here rather than
+	// being published per-island through `identity$`.
+	const settings_href = () => app_href("auth", "/app/account");
 
 	/** "chrome" | "panel" */
 	export let variant = "chrome";
@@ -50,9 +56,9 @@
 	let open = false;
 	$: card_open = variant === "panel" || open;
 
-	function go_settings(href) {
+	function go_settings() {
 		open = false;
-		navigate(href);
+		navigate(settings_href());
 	}
 </script>
 
@@ -66,7 +72,8 @@
 			aria-expanded={open}
 			title="You"
 		>
-			<code>{claims.user}</code>
+			<UserImg size={28} />
+			<span class="who-name">{claims.user}</span>
 		</button>
 	{:else}
 		<button class="who" on:click={login} title="Sign in">Sign in</button>
@@ -106,11 +113,9 @@
 			{/if}
 
 			<div class="fc acts">
-				{#if $identity$?.settings}
-					<button class="act" on:click={() => go_settings($identity$.settings)}>
-						Settings
-					</button>
-				{/if}
+				<button class="act" on:click={go_settings}>
+					Settings
+				</button>
 				<button class="act" on:click={logout}>Sign out</button>
 			</div>
 		{:else}
@@ -136,7 +141,12 @@
 	.who:hover {
 		background: var(--button-hover);
 	}
-	.who code {
+	.who {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+	}
+	.who-name {
 		font-size: 0.9em;
 	}
 

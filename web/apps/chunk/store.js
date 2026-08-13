@@ -203,8 +203,14 @@ export const store = {
 		const _default = {
 			wants_preview: false,
 			editing_id: undefined,
+			showing_details: false,
 			zoom: 1,
+			clock_force_apes: false,
 			alarms: [],
+			// The clock's suncalc needs a location. There's no UI to change it
+			// anymore — the setting was removed — so this default (Miami) is
+			// what every install uses. Kept here, not on the token, because
+			// "where is this device" is a device-local question.
 			location: [25.70627, -80.1999],
 		}
 		function get_settings() {

@@ -3,6 +3,7 @@
  */
 import Home from "./Home.svelte"
 import HomeLocal from "./HomeLocal.svelte"
+import GuestFed from "./GuestFed.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
 import { user_promise } from "@stores/user"
 
@@ -30,6 +31,14 @@ if (syncEl) {
 		target: syncEl,
 		props: { watching_socket: false }
 	})
+}
+
+// The federation still: the fictional family, drawn by the same component
+// auth's panel uses (docs/ui/federation.md, D). Fictional and gate-free, so
+// unlike every other strip on this page a guest is exactly who it is for.
+const fedEl = document.getElementById("app-fed");
+if (fedEl) {
+	new GuestFed({ target: fedEl })
 }
 
 // The safety screen used to mount here. It doesn't any more: this page is the

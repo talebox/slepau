@@ -181,6 +181,10 @@ impl DBAuth {
 pub struct ClaimPatch {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	photo: Option<Proquint<u64>>,
+	/// A free-form birthdate string the clock parses with chrono-node. Rides
+	/// the token so it follows the member across devices.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	birthday: Option<String>,
 }
 
 /// Try parsing string claims as JSON values, keep them as-is otherwise,

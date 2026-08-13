@@ -1,4 +1,4 @@
-//! The three ceremony screens' endpoints. Thin by construction: every one
+//! The four ceremony screens' endpoints. Thin by construction: every one
 //! of them reads a body, calls one [`Ceremony`] method, and logs.
 //!
 //! ```text
@@ -13,6 +13,7 @@
 //! POST   /fed/joins/{id}/approve   the click *is* the signature (admin)
 //! DELETE /fed/joins/{id}           decline                     (admin)
 //! POST   /fed/flip                 checkout/return, or a dry run (admin)
+//! POST   /fed/root/handover        another box may sign         (admin)
 //! PUT    /fed/nodes/{name}/pins    rewrite a node's pins       (admin)
 //! ```
 //!
@@ -42,7 +43,10 @@ use auth::{
 		node::{Join, JoinRequest, NodeInviteSecret, NodeInviteSet},
 		DBAuth,
 	},
-	fed::{Approved, Ceremony, DocView, FlipPlan, FlipSet, InviteFacts, Refused},
+	fed::{
+		Approved, Ceremony, DocView, FlipPlan, FlipSet, HandoverPlan, HandoverSet,
+		InviteFacts, Refused,
+	},
 	UserClaims,
 };
 use axum::{
@@ -73,6 +77,7 @@ pub fn admin_routes() -> Router {
 		.route("/fed/joins/{id}", delete(del_join))
 		.route("/fed/joins/{id}/approve", post(post_join_approve))
 		.route("/fed/flip", post(post_flip))
+		.route("/fed/root/handover", post(post_handover))
 		.route("/fed/nodes/{name}/pins", put(put_pins))
 }
 
@@ -320,6 +325,34 @@ pub async fn post_flip(
 			plan.epoch
 		);
 		log_ip_user("auth_fed_flip", ip.0, &user_claims.user);
+	}
+	Ok(Json(plan))
+}
+
+/// The root hand-over. `dry_run` fills in "this is what is about to happen";
+/// the act itself signs a doc saying another box may sign, and sends nothing
+/// — [`HandoverPlan::owed`] is the walk that follows.
+pub async fn post_handover(
+	Extension(ceremony): Extension<Arc<Ceremony>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(v): Json<HandoverSet>,
+) -> Result<Json<HandoverPlan>, Refused> {
+	let plan = ceremony.handover(&v.to, v.keep_signing, v.dry_run)?;
+	if plan.signed {
+		info!(
+			"'{}' may sign the placement doc from epoch {} on, set by {}{} \u{2014} the root \
+			 secret itself was not sent",
+			plan.to,
+			plan.epoch,
+			user_claims.user,
+			if plan.stepping_down {
+				format!(" ('{}' stepped down)", plan.from)
+			} else {
+				format!(" (a second signer: {})", plan.signers_after.join(", "))
+			}
+		);
+		log_ip_user("auth_fed_handover", ip.0, &user_claims.user);
 	}
 	Ok(Json(plan))
 }

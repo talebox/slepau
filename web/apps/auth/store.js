@@ -24,7 +24,7 @@ export const actions = {
 	mod_admin: (user_id, admin) => fetchJson(`/auth/admins/${user_id}`, { method: "PUT", body: admin }),
 	del_admin: (user_id) => fetchE(`/auth/admins/${user_id}`, { method: "DELETE" }),
 
-	// The three ceremonies. Every write below signs the placement doc at
+	// The four ceremonies. Every write below signs the placement doc at
 	// epoch+1 with the family root key — the click *is* the signature.
 	get_fed: () => fetchE(`/auth/fed`),
 	get_node_invites: () => fetchE(`/auth/fed/invites`),
@@ -34,6 +34,9 @@ export const actions = {
 	approve_join: (id) => fetchE(`/auth/fed/joins/${id}/approve`, { method: "POST" }),
 	del_join: (id) => fetchE(`/auth/fed/joins/${id}`, { method: "DELETE" }),
 	flip: (v) => fetchJson(`/auth/fed/flip`, { body: v }),
+	// Signs "that box may sign", and sends nothing: `root.k` is carried by
+	// hand, from the recovery kit, in person. See RootKey.svelte.
+	handover: (v) => fetchJson(`/auth/fed/root/handover`, { body: v }),
 	set_pins: (node, pins) => fetchJson(`/auth/fed/nodes/${node}/pins`, { method: "PUT", body: pins }),
 };
 

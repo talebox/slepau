@@ -2,9 +2,11 @@
 	import { Link } from "routing";
 	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
+	import FedMap from "@comps/FedMap.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
+	import { with_node } from "@utils/fed_map";
 	import { second_to_pretty } from "@utils/utils";
 	import {
 		actions,
@@ -38,6 +40,30 @@
 	const MINTABLE = TIERS.filter((t) => t.by_link);
 	$: weight_says =
 		WEIGHT_SAYS[grant.weight] ?? `${grant.weight} times a normal share.`;
+
+	/**
+	 * The approval's "after", computed here rather than asked for: the whole
+	 * change is in the grant the admin is already looking at, so this is
+	 * honest — `doc` → `doc + this node`.
+	 */
+	let showing = false;
+	$: joining = approving
+		? {
+				name: approving.name,
+				tier: approving.grant.tier,
+				household: approving.grant.household,
+				weight: approving.grant.weight,
+				mobile: approving.grant.mobile,
+				serves: approving.grant.tier !== "blind",
+				is_me: false,
+				addrs: approving.addrs ?? [],
+				pins: [],
+			}
+		: null;
+	$: next = joining && doc?.federated ? with_node(doc, joining) : null;
+	// One transition, on a real change, and it settles.
+	$: if (approving) setTimeout(() => (showing = true), 80);
+	else showing = false;
 
 	function refresh() {
 		return Promise.all([
@@ -151,19 +177,14 @@
 	{/if}
 
 	<div class="slice custody">
-		<h2>Before you pick a tier</h2>
-		<p>
-			<b
-				>If you wouldn't hand them the family albums, invite their node as
-				a blind holder.</b
-			>
-		</p>
-		<p>
-			A tier is not a permission setting — it is which keys the box ends up
-			holding, and a key you have handed over is handed over. A blind
-			holder is genuinely useful: it keeps a full, verified copy of
-			everything and can read none of it. That is the right answer for a
-			cousin with a spare disk.
+		<b
+			>If you wouldn't hand them the family albums, invite their node as a
+			blind holder.</b
+		>
+		<p class="hint">
+			A tier is which keys that box ends up holding, and a key you have
+			handed over is handed over —
+			<Link to={at("/fed/how")}>how this family works</Link>.
 		</p>
 	</div>
 
@@ -184,8 +205,9 @@
 			{/each}
 			<p class="hint">
 				Signing for the family is not something a link can hand over — the
-				root secret never travels. You carry it in person, from the
-				recovery kit, to a box that has been a member for a while.
+				root secret never travels. It has
+				<Link to={at("/fed/root")}>its own ceremony</Link>, in person, from
+				the recovery kit.
 			</p>
 		</div>
 
@@ -280,6 +302,20 @@
 			Sign <code>{approving.name}</code> into the document?
 		</h2>
 		<div class="about">
+			{#if next}
+				<FedMap
+					{doc}
+					{next}
+					{showing}
+					max="18rem"
+					focus={{
+						nodes: [approving.name],
+						households: [approving.grant.household],
+					}}
+				>
+					The box appearing, and the household it lands in.
+				</FedMap>
+			{/if}
 			<p>This click <b>is</b> the signature. It will:</p>
 			<ul>
 				<li>

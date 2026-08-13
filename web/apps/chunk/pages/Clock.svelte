@@ -1,5 +1,6 @@
 <script>
   import { is_phone$, local_settings$ } from "../store";
+  import { user_claims } from "@stores/user";
   import { SECONDS, second_to_pretty } from "@utils/utils";
   import { parse } from "chrono-node";
   import { fade, slide } from "svelte/transition";
@@ -91,10 +92,11 @@
 
   // Updates values
   let clear;
+  $: settings = { ...$local_settings$, birthday: user_claims?.birthday };
   $: {
-    update($local_settings$, offset);
+    update(settings, offset);
     clearInterval(clear);
-    clear = setInterval(() => update($local_settings$, offset), 10000);
+    clear = setInterval(() => update(settings, offset), 10000);
   }
 
   onDestroy(() => clearInterval(clear));

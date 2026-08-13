@@ -1,7 +1,9 @@
 <script>
 	import { Link, navigate } from "routing";
 	import { BASE, at } from "./base";
+	import FedMap from "@comps/FedMap.svelte";
 	import { notifications } from "@stores/notifications";
+	import { EXAMPLE } from "@utils/fed_map";
 	import { actions, refusal } from "./store";
 
 	let doc;
@@ -37,12 +39,34 @@
 				routes everything locally, and needs no document to say so — this
 				page only starts having answers once there are two.
 			</p>
+			<!-- The decision is live right here, so this is where the picture
+			     has to be. Fictional boxes, the real renderer. -->
+			<FedMap doc={EXAMPLE}>
+				What two more boxes would look like: home, the shed, the cousin's.
+			</FedMap>
+			<p>
+				Your photos would live on your boxes. Your cousin's box could hold
+				a copy it cannot read — a hollow circle above, keeping a full,
+				verified copy of everything and opening none of it.
+			</p>
 			<button on:click={() => go("invites")}>
 				Invite a node{waiting ? ` — ${waiting} waiting` : ""}
 			</button>
-			<p class="hint">Inviting your first node is what starts a family.</p>
+			<p class="hint">
+				Inviting your first node is what starts a family.
+				<Link to={at("/fed/how")}>How this family works</Link> says what the
+				picture means before you commit to one.
+			</p>
 		</div>
 	{:else if doc}
+		<div class="slice">
+			<FedMap {doc} title="The boxes in this family, and the households they sit in.">
+				{doc.nodes.length}
+				{doc.nodes.length === 1 ? "box" : "boxes"}, and every new thing is
+				kept in {doc.copies} places across {doc.spread}.
+				<Link to={at("/fed/how")}>What this means</Link>
+			</FedMap>
+		</div>
 		<div class="slice">
 			<h2>
 				Epoch <code>{doc.epoch}</code>
@@ -89,7 +113,10 @@
 					{/if}
 				</dd>
 				<dt>Copies</dt>
-				<dd>{doc.copies} across {doc.spread}</dd>
+				<dd>
+					{doc.copies} across {doc.spread} —
+					<Link to={at("/fed/how")}>what that buys you</Link>
+				</dd>
 			</dl>
 		</div>
 
@@ -99,6 +126,7 @@
 			</button>
 			<button on:click={() => go("flip")}>Move a pen</button>
 			<button on:click={() => go("pins")}>Pin copies</button>
+			<button on:click={() => go("root")}>Hand over the root key</button>
 		</div>
 
 		<div class="slices">

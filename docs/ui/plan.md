@@ -121,9 +121,19 @@ everywhere**:
   state comes from probes and socket status, never from a constant.
 - **"You are here."** Inside chunk, the masthead mark is *chunk's
   gear* meshing with a fragment of the talebox ring, in chunk's hue.
-  Tap it → the whole gear system opens as an overlay: the switcher.
   Labels at readable size, thumb-tappable — gears are navigation now,
   so they meet navigation's bar.
+- ~~**Tap the mark → the machine opens as an overlay: the
+  switcher.**~~ Revised, and deleted. The overlay could not get you
+  *home*: only the app gears are anchors, and talebox is the ring they
+  mesh inside — so once you left the home island, nothing but the URL
+  bar went back to it, and the launcher (safety, conflicts, the family
+  line, the export) was unreachable. **The mark is a link to `/app`**
+  instead. One tap reaches the launcher and a second reaches any
+  island, which is one tap more than the overlay for a crossing and
+  infinitely fewer for going home. It also leaves exactly one copy of
+  the machine on screen at a time, in the two places it is the whole
+  point of the screen (rule 3).
 - **Hero-sized on the front door.** The guest door keeps the full
   machine as its hero (for a guest, the page is the pitch); the
   member's home island shows the same component, alive. The gears
@@ -317,8 +327,10 @@ then.
    `home.html`. Mounts only the home island; the guest door must not
    change by a byte.
 3. **The gear component, rebuilt.** Computed n-gear layout, live
-   states, overlay switcher; lands in the chrome and swaps into the
-   guest hero. The old hand-placed three retire.
+   states; lands in the chrome and swaps into the guest hero. The old
+   hand-placed three retire. (The overlay switcher this step shipped is
+   gone — see "The gears" above: the chrome's mark goes home, and the
+   home island is the launcher.)
 4. **chunk becomes the first island.** Destroy contract, socket
    refcounting in `SocketDB`, login page deleted, `Apps.svelte`
    renamed, drawer folded into the chrome. This step proves the

@@ -8,7 +8,7 @@
    */
   import { at } from "../base"
   import { navigate } from "routing"
-  import { conflicts$, local_settings$ } from "../store"
+  import { conflicts$ } from "../store"
   import { IN_SHELL } from "@utils/base"
   import Drawer from "@comps/Drawer.svelte"
   import Identity from "@comps/Identity.svelte"
@@ -50,26 +50,24 @@
 		</svg>
 		Notes</button
 	> -->
-  {#if $local_settings$?.experimental_features}
-    <!-- <button
+  <!-- <button
 			class="menu experimental"
 			on:click={() => navigate("/app/calendar/")}
 		>
 			Calendar</button
 		> -->
-    <!-- <button class="menu experimental" on:click={() => navigate(at("/alarms/"))}>
-      Alarms</button
-    > -->
-    <button class="menu experimental" on:click={() => navigate(at("/clock/"))}>
-      Clock</button
-    >
-    <button class="menu experimental" on:click={() => navigate(at("/table/"))}>
-      Table</button
-    >
-    <button class="menu experimental" on:click={() => navigate(at("/emoji/"))}>
-      Emoji</button
-    >
-  {/if}
+  <!-- <button class="menu experimental" on:click={() => navigate(at("/alarms/"))}>
+    Alarms</button
+  > -->
+  <button class="menu" on:click={() => navigate(at("/clock/"))}>
+    Clock</button
+  >
+  <button class="menu" on:click={() => navigate(at("/table/"))}>
+    Table</button
+  >
+  <button class="menu" on:click={() => navigate(at("/emoji/"))}>
+    Emoji</button
+  >
 
   <button class="menu" on:click={() => navigate(at("/well/"))}>
     <!-- <span class="icon">🕳️</span>  -->

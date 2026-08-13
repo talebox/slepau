@@ -3,33 +3,41 @@
 	 * The shell chrome — the masthead that is the same everywhere
 	 * (docs/ui/plan.md, "The shape — shell + islands").
 	 *
-	 * Owns the gear mark (tapping it opens the gear switcher overlay — the
-	 * machine, hero-sized, with labels), the identity slot (who you are) and
-	 * the honesty slot (connection / sync state). Islands mount below this,
-	 * as their own Svelte roots.
+	 * Owns the gear mark (**the way home**), the identity slot (who you are) and
+	 * the honesty slot (connection / sync state). Islands mount below this, as
+	 * their own Svelte roots.
+	 *
+	 * **The mark is a link home, not a switcher.** It used to open the machine
+	 * as an overlay, and that overlay could not get you *home*: only the app
+	 * gears are anchors, and talebox is the ring they mesh inside — so once you
+	 * left the home island there was no way back to it but the URL bar. The
+	 * launcher is the home island itself (`Home.svelte`: the machine, hero-sized
+	 * and alive), which means one tap reaches it and a second reaches any
+	 * island. One copy of the machine, in the one place it is the whole point of
+	 * the screen (plan, rule 3).
+	 *
+	 * `HOME.prefix` rather than a literal, and rather than `app_href`: this
+	 * component only ever mounts inside the shell, and the registry is what the
+	 * router matches against — so the mark and `match_route` cannot disagree
+	 * about where home is.
 	 */
 	import SyncStatus from "@comps/SyncStatus.svelte";
-	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
-
-	let switcher_open = false;
+	import { HOME } from "@stores/registry";
 </script>
 
-	<header class="chrome">
-	<button
-		class="mark"
-		on:click={() => (switcher_open = true)}
-		title="Apps"
-		aria-label="Apps"
-	>
-		<!-- A single static gear as the chrome mark. The full machine lives
-		     in the switcher overlay (tap this) and the home/guest hero. -->
+<header class="chrome">
+	<!-- An ordinary <a>, so the shell's click delegation carries it as
+	     navigation and a middle-click still opens a tab. -->
+	<a class="mark" href={HOME.prefix} title="Home" aria-label="Home">
+		<!-- A single static gear as the chrome mark. The machine that turns
+		     lives on the home island this points at, and on the guest door. -->
 		<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 			<path
 				d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.05-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.03-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"
 			/>
 		</svg>
-	</button>
+	</a>
 
 	<div class="grow"></div>
 
@@ -44,28 +52,6 @@
 		<Identity variant="chrome" />
 	</div>
 </header>
-
-{#if switcher_open}
-	<!-- The switcher overlay: the whole machine, hero-sized, labelled and
-	     tappable. Gears are navigation now, so they meet navigation's bar. -->
-	<div
-		class="switcher"
-		role="dialog"
-		aria-label="Apps"
-		on:click|self={() => (switcher_open = false)}
-		on:keydown={(e) => e.key === "Escape" && (switcher_open = false)}
-	>
-		<!-- Picking a gear for an island no longer leaves the page, so the
-		     overlay has to get out of the way itself — otherwise the switcher
-		     sits on top of the island it just opened. -->
-		<div class="switcher-gears" on:click={() => (switcher_open = false)}>
-			<Gears variant="hero" />
-		</div>
-		<button class="switcher-close" on:click={() => (switcher_open = false)}>
-			Close
-		</button>
-	</div>
-{/if}
 
 <style>
 	.chrome {
@@ -93,51 +79,33 @@
 		border: none;
 		cursor: pointer;
 		color: var(--text-main);
+		text-decoration: none;
 		padding: 0.2em;
+		border-radius: 6px;
+	}
+	.mark:hover {
+		background: var(--background-alt);
 	}
 	.mark svg {
 		width: 2.4em;
 		height: 2.4em;
+		/* The gear leans a little on hover — enough to say "this does
+		   something", not enough to be a thing that moves on its own. */
+		transition: transform 0.2s ease;
+	}
+	.mark:hover svg {
+		transform: rotate(20deg);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.mark svg {
+			transition: none;
+		}
+		.mark:hover svg {
+			transform: none;
+		}
 	}
 	.slot {
 		display: flex;
 		align-items: center;
-	}
-
-
-	.switcher {
-		position: fixed;
-		inset: 0;
-		z-index: 50;
-		background: var(--background-body);
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 1em;
-		padding: 1em;
-	}
-	/* the machine insets itself into this, so it is the box — positioned, and
-	   sized here rather than negotiated (see Gears.svelte) */
-	.switcher-gears {
-		position: relative;
-		width: min(92vw, 92vh);
-		height: min(92vw, 92vh);
-	}
-	@media (max-width: 800px) {
-		.switcher-gears {
-			width: 100%;
-			height: auto;
-			flex: 1;
-			min-height: 0;
-		}
-	}
-	.switcher-close {
-		font: inherit;
-		cursor: pointer;
-		background: var(--button-base);
-		border: 1px solid var(--border);
-		border-radius: 20px;
-		padding: 0.5em 1.5em;
 	}
 </style>

@@ -167,6 +167,11 @@ fn ceremonies() -> Vec<(&'static str, &'static str, Value)> {
 			"/fed/flip",
 			json!({"dataset": "lusab/chunk", "to": "lusab", "dry_run": true}),
 		),
+		(
+			"POST",
+			"/fed/root/handover",
+			json!({"to": "lusab", "dry_run": true}),
+		),
 		("PUT", "/fed/nodes/lusab/pins", json!([])),
 	]
 }

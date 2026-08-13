@@ -2,7 +2,9 @@
 	import { Link } from "routing";
 	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
+	import FedMap from "@comps/FedMap.svelte";
 	import { notifications } from "@stores/notifications";
+	import { with_owner } from "@utils/fed_map";
 	import { debounce } from "@utils/timeout";
 	import { actions, refusal } from "./store";
 
@@ -15,6 +17,8 @@
 	/** The death attestation: the node name, typed out. */
 	let attest = "";
 	let confirming;
+	/** The map's morph. Off until the preview lands, then it settles. */
+	let showing = false;
 
 	$: suggestions = doc
 		? [
@@ -32,6 +36,15 @@
 	 */
 	$: takers = (doc?.nodes || []).filter((n) => n.serves);
 	$: blind = (doc?.nodes || []).filter((n) => !n.serves);
+	/**
+	 * The "after", from the plan the server answered with — never guessed at
+	 * here, which is the same rule the prose below already follows.
+	 */
+	$: next = plan && doc ? with_owner(doc, plan.dataset, plan.to) : null;
+	/** The pen, and the two boxes it crosses. Everything else dims. */
+	$: focus = plan
+		? { nodes: [plan.from, plan.to], households: [] }
+		: null;
 
 	function refresh() {
 		return actions
@@ -46,11 +59,15 @@
 		plan = undefined;
 		blocked = undefined;
 		attest = "";
+		showing = false;
 		if (!dataset.trim() || !to.trim()) return;
 		actions
 			.flip({ dataset: dataset.trim(), to: to.trim(), dry_run: true })
 			.then((v) => v.json())
-			.then((v) => (plan = v))
+			.then((v) => {
+				plan = v;
+				setTimeout(() => (showing = true), 60);
+			})
 			.catch((e) => (blocked = refusal(e)));
 	}
 
@@ -71,6 +88,7 @@
 				);
 				plan = undefined;
 				attest = "";
+				showing = false;
 				return refresh();
 			})
 			.catch((e) => notifications.addError(refusal(e)));
@@ -93,16 +111,13 @@
 
 <div class="container">
 	<div class="slice">
-		<p>
-			A dataset belongs to the box that mints it. Moving it is a
-			<b>checkout</b>: you decide, ahead of time, that another box holds
-			the pen for a while. Moving it back is a <b>return</b>, and leaves no
-			trace in the document.
-		</p>
+		<b
+			>A dataset belongs to the box that mints it. Moving the pen is a
+			checkout, decided ahead of time.</b
+		>
 		<p class="hint">
-			This is never automatic. Nothing in Talebox takes a pen because a box
-			looks down — a machine that guesses wrong here writes two histories
-			of the same thing.
+			Never automatic, and refusable —
+			<Link to={at("/fed/how")}>how this family works</Link>.
 		</p>
 	</div>
 
@@ -148,6 +163,17 @@
 	{#if plan}
 		<div class="slice" class:danger={!plan.deliverable.ok}>
 			<h2>What this would do</h2>
+			<FedMap
+				{doc}
+				{next}
+				{showing}
+				{focus}
+				tone={plan.deliverable.ok ? "" : "bad"}
+				title="The two boxes the pen crosses."
+			>
+				The pen for <code>{plan.dataset}</code> crosses from
+				<code>{plan.from}</code> to <code>{plan.to}</code>.
+			</FedMap>
 			<p>
 				<code>{plan.dataset}</code> moves from <code>{plan.from}</code> to
 				<code>{plan.to}</code>, at
@@ -180,18 +206,13 @@
 					<p>
 						<b>This is the dangerous one.</b> Taking a pen from a box
 						that never learns it lost it means both of them accept
-						writes, and the two histories only meet later — as
-						conflicts, if you're lucky.
-					</p>
-					<p>
-						Flipping away from a box that is genuinely <b>dead</b> can't
-						split a brain that isn't there. Flipping away from one that
-						is merely <b>asleep</b> — unplugged, rebooting, on the wrong
-						side of a dropped link — can, and will.
+						writes — a <Link to={at("/fed/how")}>split brain</Link>, and
+						the two histories only meet later.
 					</p>
 					<p>
 						Only continue if you know <code>{plan.from}</code> is not
-						coming back. Type its name to say so:
+						coming back — not asleep, not on the wrong side of a dropped
+						link. Type its name to say so:
 					</p>
 					<input
 						class="border"

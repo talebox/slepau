@@ -1,16 +1,17 @@
-//! **The ceremonies.** Three screens in auth's admin, and the one doc
+//! **The ceremonies.** Four screens in auth's admin, and the one doc
 //! signature behind each.
 //!
 //! ```text
 //! join     a blank box becomes a node      → epoch+1, at the offered tier
 //! flip     a dataset changes owner         → epoch+1, or a refusal
 //! pin      a node keeps extra copies       → epoch+1, no pen moves
+//! handover another box may sign the doc    → epoch+1, and a key you carry
 //! ```
 //!
 //! The mechanism is entirely [`common::federation`]; this module is thin on
 //! purpose, and the thing it adds is *refusals a family can read*. The same
-//! three ceremonies exist on the command line (`talebox doc sign`), and the
-//! two faces sign the same bytes with the same key — a click here is not a
+//! ceremonies exist on the command line (`talebox doc sign`), and the two
+//! faces sign the same bytes with the same key — a click here is not a
 //! lighter-weight kind of signature, it is the signature.
 //!
 //! ## Nothing here moves a pen by itself
@@ -51,7 +52,7 @@ use std::{
 
 use axum::{response::IntoResponse, Json};
 use common::{
-	federation::{Doc, Fed, NodeEntry, Pin, SignedDoc, Tier},
+	federation::{Doc, Fed, NodeEntry, Pin, SignedDoc, Tier, CAP_MEMBER, CAP_ROOT},
 	utils::DbError,
 	wire::WireHandle,
 };
@@ -647,6 +648,175 @@ impl Ceremony {
 		self.sign(&next)
 	}
 
+	// ── d. the root hand-over ────────────────────────────────────────────
+
+	/// **Writes "that box may sign", and sends nothing.**
+	///
+	/// The one ceremony whose *whole point* is the half it cannot do. A
+	/// signature here amends the doc; `root.k` — the thing that actually
+	/// lets a box sign — never travels, so the human carries it from the
+	/// recovery kit, in person, and until they do the doc names a signer
+	/// that cannot sign. [`HandoverPlan::owed`] is that gap, on the screen
+	/// instead of in somebody's memory.
+	///
+	/// Ceremony-shaped rather than a generic cap editor, and for a reason: a
+	/// `PATCH /fed/nodes/{name}/caps` lets a client write states nobody
+	/// vetted — a blind holder straight to root, the last signer demoted to
+	/// nothing. The four rules below are the vetting, and they only exist if
+	/// the shape of the request cannot express their violation:
+	///
+	/// 1. **Only member-tier takers.** Root implies member ([`NodeEntry::tier`]),
+	///    so promoting a blind holder writes a signer with no family key — a
+	///    state nobody wants and no screen offers.
+	/// 2. **Already a signer is nothing to do**, not a second signature.
+	/// 3. **`keep_signing` is the dangerous path**, named as what it does.
+	///    Two boxes that can both sign epoch+1 are two constitutions with
+	///    valid signatures on them — the same shape as [`Ceremony::flip`]'s
+	///    split brain, and it needs the same deliberate flag.
+	/// 4. **The last signer cannot step down.** There is always at least
+	///    one, the way there is always at least one super admin. The request
+	///    shape enforces it: a taker is required, so a hand-over is one
+	///    signer before and one after — there is no "step down" without
+	///    somebody to step down *to*.
+	///
+	/// `dry_run` answers "what would this do" without signing, same as the
+	/// flip, so the preview and the act cannot drift.
+	pub fn handover(
+		&self,
+		to: &str,
+		keep_signing: bool,
+		dry_run: bool,
+	) -> Result<HandoverPlan, Refused> {
+		let doc = self.in_force()?;
+		let signers: Vec<String> = doc
+			.nodes
+			.iter()
+			.filter(|(_, e)| e.tier() == Tier::Root)
+			.map(|(name, _)| name.clone())
+			.collect();
+
+		if to.trim().is_empty() {
+			return Err(
+				Refused::new(
+					"handing over the root key",
+					"No box was named to hand it to. A hand-over needs a taker — there \
+					 is always at least one signer, so stepping down on its own is not \
+					 a thing this doc can say.",
+				)
+				.hint("Pick a member-tier box to take it."),
+			);
+		}
+		let Some(taker) = doc.node(to) else {
+			return Err(
+				Refused::new(
+					"handing over the root key",
+					format!("'{to}' is not a node in this doc, so it cannot sign it."),
+				)
+				.hint("Enrol it first — the join ceremony is the other screen."),
+			);
+		};
+		if taker.tier() == Tier::Root {
+			return Err(Refused::new(
+				"handing over the root key",
+				format!(
+					"'{to}' is already a signer in this doc. Nothing to do here — if it \
+					 has never been handed the secret, that is a walk, not a signature."
+				),
+			));
+		}
+		if !taker.serves() {
+			return Err(
+				Refused::new(
+					"handing over the root key",
+					format!(
+						"'{to}' is a {} — it holds ciphertext and no key to open it. Signing \
+						 for the family means holding the family key too, so this would \
+						 write a signer that can't read what it signs about.",
+						taker.tier().as_str()
+					),
+				)
+				.hint(
+					"Nobody hands the pen to a box that joined five minutes ago. A taker \
+					 is a member that has been one for a while.",
+				),
+			);
+		}
+
+		// Who stops signing: the root-tier node this box *is*. A box holding
+		// the secret out of a recovery kit is not named as a signer, so it has
+		// nothing to step down from — said here rather than silently signing a
+		// doc with two signers when the admin asked for one.
+		let me = self.me().unwrap_or_default();
+		let stepping_down = !keep_signing && signers.contains(&me);
+		if !keep_signing && !stepping_down {
+			return Err(
+				Refused::new(
+					"handing over the root key",
+					format!(
+						"This box isn't named as a signer in this doc — it holds the root \
+						 key from a recovery kit. There is nothing here to step down from, \
+						 so this would add '{to}' beside {}.",
+						if signers.is_empty() {
+							"nobody".to_owned()
+						} else {
+							signers.join(", ")
+						}
+					),
+				)
+				.hint(
+					"Hand it over from the box that signs today, or say plainly that you \
+					 are adding a second signer.",
+				),
+			);
+		}
+
+		let mut next = (*doc).clone();
+		if let Some(entry) = next.nodes.get_mut(to) {
+			entry.caps.insert(CAP_MEMBER.to_owned());
+			entry.caps.insert(CAP_ROOT.to_owned());
+		}
+		if stepping_down {
+			if let Some(entry) = next.nodes.get_mut(&me) {
+				// It stays a member: the family key does not come back either.
+				entry.caps.remove(CAP_ROOT);
+				entry.caps.insert(CAP_MEMBER.to_owned());
+			}
+		}
+		let after: Vec<String> = next
+			.nodes
+			.iter()
+			.filter(|(_, e)| e.tier() == Tier::Root)
+			.map(|(name, _)| name.clone())
+			.collect();
+		// Rule 4, as an invariant rather than a comment. Unreachable by
+		// construction — the taker always gains root — and cheap enough that a
+		// future edit cannot quietly make it reachable.
+		if after.is_empty() {
+			return Err(Refused::new(
+				"handing over the root key",
+				"This would leave the family with nobody who can sign its document, \
+				 which is the one state it cannot recover from on its own.",
+			));
+		}
+
+		let epoch = if dry_run {
+			doc.doc_epoch
+		} else {
+			self.sign(&next)?
+		};
+		Ok(HandoverPlan {
+			to: to.to_owned(),
+			from: if stepping_down { me } else { String::new() },
+			stepping_down,
+			split: after.len() > 1,
+			signers_before: signers,
+			signers_after: after,
+			owed: root_carry(),
+			signed: !dry_run,
+			epoch,
+		})
+	}
+
 	// ── what the screens read ────────────────────────────────────────────
 
 	/// The doc in force, shaped for a page rather than for a parser.
@@ -876,7 +1046,7 @@ pub struct Approved {
 /// would be a path that has to be deleted the day the wire lands. The wire
 /// has landed; this page still names rather than sends, and that is the
 /// point — a key that travelled through an admin screen is a key in a log.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct KeyDelivery {
 	pub key: &'static str,
 	pub what: &'static str,
@@ -912,12 +1082,21 @@ fn keys_for(tier: Tier, wired: bool) -> Vec<KeyDelivery> {
 	match tier {
 		Tier::Blind => vec![root_pub],
 		Tier::Member => vec![root_pub, family],
-		Tier::Root => vec![root_pub, family, KeyDelivery {
-			key: "root.k",
-			what: "the family root secret \u{2014} the pen that signs this doc",
-			how: "never travels. A second root-tier box gets it from the recovery kit, \
-			      in person, or it does not get it",
-		}],
+		Tier::Root => vec![root_pub, family, root_carry()],
+	}
+}
+
+/// The root secret's delivery, which is a walk.
+///
+/// One string, two callers: the approve screen's "still owed" list and the
+/// hand-over ceremony, whose entire subject this is. Said twice in two
+/// wordings, it would be two claims about the same key.
+fn root_carry() -> KeyDelivery {
+	KeyDelivery {
+		key: "root.k",
+		what: "the family root secret \u{2014} what signs this document",
+		how: "never travels. A second root-tier box gets it from the recovery kit, in \
+		      person, or it does not get it",
 	}
 }
 
@@ -945,6 +1124,41 @@ pub struct FlipPlan {
 	/// `false` for a dry run: nothing was signed.
 	pub signed: bool,
 	pub epoch: u64,
+}
+
+/// What a hand-over would do, or did — including the half it can't do.
+#[derive(Serialize, Clone, Debug)]
+pub struct HandoverPlan {
+	/// The box that may sign from epoch+1 on.
+	pub to: String,
+	/// The box that stops. Empty when this is a second signer rather than a
+	/// hand-over.
+	pub from: String,
+	pub stepping_down: bool,
+	/// **Two boxes can sign epoch+1.** The dangerous shape, named: two
+	/// constitutions with valid signatures on them.
+	pub split: bool,
+	pub signers_before: Vec<String>,
+	pub signers_after: Vec<String>,
+	/// The secret this signature does **not** send. See [`root_carry`].
+	pub owed: KeyDelivery,
+	/// `false` for a dry run: nothing was signed.
+	pub signed: bool,
+	pub epoch: u64,
+}
+
+/// What the hand-over screen posts.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct HandoverSet {
+	/// The member-tier box taking the pen.
+	pub to: String,
+	/// Keep signing here too — the split-brain path, wearing a checkbox and
+	/// an attestation. `false` is the safe shape: one signer before, one
+	/// after.
+	pub keep_signing: bool,
+	/// Ask what this would do without doing it.
+	pub dry_run: bool,
 }
 
 /// What the flip screen posts.

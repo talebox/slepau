@@ -21,19 +21,17 @@
 	import { onDestroy } from "svelte";
 	import { Router, Route } from "routing";
 
-	import { BASE, at } from "./base";
+	import { BASE } from "./base";
 	import { db, watch_conflicts } from "./store";
 	import { identity$ } from "@stores/chrome";
 	import Views from "./pages/Views.svelte";
 	import Edit from "./pages/Edit.svelte";
-	import Settings from "./pages/Settings.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 
 	onDestroy(watch_conflicts());
 
 	const user$ = db.subscribeToUser();
 	$: identity$.set({
-		settings: at("/settings/"),
 		lines: [
 			["Visible", $user$?.notes_visible],
 			["Owned", $user$?.notes_owned],
@@ -47,7 +45,6 @@
 <div class="main">
 	<Router basepath={BASE}>
 		<Route component={Views} />
-		<Route path="settings/*" component={Settings} />
 
 		<!-- Edit URL -->
 		<Route path="edit/:id" component={Edit} />

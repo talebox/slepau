@@ -15,14 +15,13 @@
  * clear it on destroy, or the chrome will report the last island's numbers as
  * if they were this one's.
  *
- *     $: identity$.set({ settings: at("/settings/"), lines: [["Owned", n]] })
+ *     $: identity$.set({ lines: [["Owned", n]] })
  *     onDestroy(() => identity$.set(null))
  */
 import { writable } from "svelte/store";
 
 /**
  * `null`, or:
- *   `settings`  where this island keeps your settings, if it has such a page
- *   `lines`     `[label, value]` pairs about you *in this island*
+ *   `lines`  `[label, value]` pairs about you *in this island*
  */
 export const identity$ = writable(null);

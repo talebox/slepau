@@ -401,6 +401,123 @@ fn a_pin_says_whether_its_closure_is_whole() {
 }
 
 #[test]
+fn a_hand_over_is_one_signer_before_and_one_after() {
+	let (dir, ceremony) = founded("handover", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = join(key(6), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+	let epoch = ceremony.doc().unwrap().doc_epoch;
+
+	// The dry run first: what the screen shows before the button is live.
+	let plan = ceremony.handover(&peer.name, false, true).unwrap();
+	assert!(
+		!plan.signed && plan.epoch == epoch,
+		"a dry run signs nothing"
+	);
+	assert!(plan.stepping_down && !plan.split);
+	assert_eq!(plan.from, me);
+	assert_eq!(plan.signers_before, vec![me.clone()]);
+	assert_eq!(plan.signers_after, vec![peer.name.clone()]);
+	assert_eq!(
+		as_verified(&dir).node(&peer.name).unwrap().tier(),
+		Tier::Member,
+		"and the doc on disk is untouched"
+	);
+
+	let plan = ceremony.handover(&peer.name, false, false).unwrap();
+	assert_eq!(plan.epoch, epoch + 1, "one click, one epoch");
+	assert!(
+		plan.owed.key == "root.k" && plan.owed.how.contains("never travels"),
+		"the half it cannot do is on the screen: {:?}",
+		plan.owed
+	);
+
+	let doc = as_verified(&dir);
+	assert_eq!(doc.node(&peer.name).unwrap().tier(), Tier::Root);
+	let mine = doc.node(&me).unwrap();
+	assert_eq!(mine.tier(), Tier::Member, "this box stopped signing");
+	assert!(
+		mine.has(CAP_MEMBER) && !mine.has(CAP_ROOT),
+		"and stayed a member — the family key doesn't come back either"
+	);
+}
+
+#[test]
+fn a_second_signer_is_named_as_the_split_it_is() {
+	let (dir, ceremony) = founded("handover_split", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = join(key(7), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+
+	let plan = ceremony.handover(&peer.name, true, false).unwrap();
+	assert!(plan.split, "two boxes can sign epoch+1");
+	assert!(!plan.stepping_down && plan.from.is_empty());
+	assert_eq!(plan.signers_after.len(), 2);
+
+	let doc = as_verified(&dir);
+	assert_eq!(doc.node(&me).unwrap().tier(), Tier::Root);
+	assert_eq!(doc.node(&peer.name).unwrap().tier(), Tier::Root);
+
+	// Twice is nothing to do, not a third signature.
+	let refused = ceremony.handover(&peer.name, true, false).unwrap_err();
+	assert!(refused.why.contains("already a signer"), "{refused:?}");
+}
+
+#[test]
+fn only_a_member_can_be_handed_the_root_key() {
+	let (dir, ceremony) = founded("handover_blind", key(1));
+	let me = ceremony.me().unwrap();
+	let blind = join(key(8), grant(Tier::Blind, "east"));
+	ceremony.approve(&blind).unwrap();
+	let epoch = ceremony.doc().unwrap().doc_epoch;
+
+	// A blind holder has no family key, so promoting one writes a signer
+	// that cannot read what it signs about.
+	let refused = ceremony.handover(&blind.name, false, true).unwrap_err();
+	assert!(refused.why.contains("ciphertext"), "{refused:?}");
+	assert!(refused.hint.contains("five minutes"), "{}", refused.hint);
+
+	// A box that isn't in the doc at all, and the empty taker: a hand-over
+	// with nobody to hand to would be the last signer stepping down.
+	assert!(ceremony
+		.handover("lusab", false, true)
+		.unwrap_err()
+		.why
+		.contains("not a node"));
+	let refused = ceremony.handover("  ", false, true).unwrap_err();
+	assert!(refused.why.contains("always at least one"), "{refused:?}");
+
+	let doc = as_verified(&dir);
+	assert_eq!(doc.doc_epoch, epoch, "three refusals, no signature");
+	assert_eq!(doc.node(&me).unwrap().tier(), Tier::Root);
+}
+
+#[test]
+fn a_recovery_kit_box_cannot_step_down_from_a_doc_it_is_not_in() {
+	let (dir, _) = founded("handover_kit", key(1));
+	let root_name = Doc::node_name(&key(1));
+	// This box holds the secret but is not the node that signs — the shape a
+	// recovery kit produces.
+	let ceremony = Ceremony::at(&dir, &dir.join("root.pub"), &dir.join("root.k"), key(9));
+	assert!(ceremony.holds_root() && ceremony.me().is_none());
+
+	let peer = join(key(6), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+
+	let refused = ceremony.handover(&peer.name, false, true).unwrap_err();
+	assert!(refused.why.contains("recovery kit"), "{refused:?}");
+	assert!(
+		refused.why.contains(&root_name),
+		"it names who signs today: {}",
+		refused.why
+	);
+
+	// Saying "a second signer" out loud works, and says so.
+	let plan = ceremony.handover(&peer.name, true, true).unwrap();
+	assert!(plan.split && !plan.stepping_down);
+}
+
+#[test]
 fn a_box_that_cannot_sign_says_who_can() {
 	let (dir, _) = founded("no_root", key(1));
 	// The recovery-kit shape: this box verifies docs, and holds no pen.

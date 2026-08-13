@@ -9,7 +9,10 @@ to stand in it while still feeling like its own island. It supersedes
 the first draft of `docs/ui/frontdoor.md`; the per-app inventory at the
 bottom is the index future `docs/ui/` entries hang off. First of those:
 `docs/ui/federation.md` — auth's map, and the one visualization the
-whole surface gets.
+whole surface gets. Second: `docs/ui/interiors.md` — one level down,
+what each island is like inside: its noun, its genre, what its first
+screen owes the person walking in — and the motion layer (atoms, the
+gear dive) that carries them across the threshold.
 
 ## The rules
 
@@ -142,6 +145,9 @@ everywhere**:
   around a ring is computed (the math already lives in
   `utils_svg.js`), so the component scales when tavla, dacru, lanli
   and progra arrive — the current hand-placed three would not.
+- **Entering an island is a dive into its gear** — the container
+  transform, its traps and its sequencing live in
+  `docs/ui/interiors.md`, "The gear dive".
 
 ## Color — one hue, small offsets
 

@@ -36,6 +36,11 @@ use crate::db::{
 /// The header that hands a resolved file to nginx's `sendfile()`.
 const X_ACCEL_REDIRECT: &str = "x-accel-redirect";
 
+/// Rides along on a stand-in (a smaller rung served while the real one
+/// builds): seconds until the build should be done, so a viewer can upgrade
+/// in place instead of keeping the small rung until the next visit.
+const X_UPGRADE_ETA: &str = "x-upgrade-eta";
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct MediaQuery {
@@ -87,6 +92,9 @@ pub async fn media_get(
 	// Is what we're about to serve the final answer for this URL, or a
 	// stand-in while a conversion runs? Decides the cache headers.
 	let mut is_final = true;
+	// Set when the stand-in came off the ladder with a build queued behind
+	// it — becomes the `x-upgrade-eta` header.
+	let mut upgrade_eta: Option<f32> = None;
 
 	log_ip_user_id("media_get", ip.0, &user_claims.user, id.inner());
 
@@ -139,30 +147,43 @@ pub async fn media_get(
 							.into_response(),
 					);
 				}
-				// A cold build of a long video takes minutes. Holding the connection
-				// toward the route's 600s timeout risks spending all of it and *still*
-				// answering an error; queue the work and say when to come back instead.
+				// The ladder's promise: a display URL never answers with nothing.
+				// If any rung of the same family already exists — a smaller build,
+				// or a web-safe original — serve it *now* as a stand-in and queue
+				// the real build behind it. Only a genuinely cold item still gets
+				// the 202-or-wait dance below.
+				let standin = db.read().unwrap().standin_path(&_ref);
 				let eta = db.read().unwrap().build_eta(id, &_ref.version);
-				if eta > plan::LONG_BUILD_SECS {
+				if let Some(standin) = standin {
+					db.write().unwrap().queue((10, _ref).into());
+					path = standin;
+					is_final = false;
+					upgrade_eta = Some(eta);
+				} else if eta > plan::LONG_BUILD_SECS {
+					// A cold build of a long video takes minutes. Holding the connection
+					// toward the route's 600s timeout risks spending all of it and *still*
+					// answering an error; queue the work and say when to come back instead.
 					db.write().unwrap().queue((10, _ref).into());
 					return Err(building_response(eta));
+				} else {
+					let (sender, receiver) = tokio::sync::oneshot::channel();
+					let task = Task::from((10, _ref.clone(), sender));
+					db.write().unwrap().queue(task);
+					receiver
+						.await
+						.map_err(|_| "Receiver error".into())
+						.flatten()
+						.map_err(|e| e.into_response())?;
+					path = match db.read().unwrap().version_path(_ref) {
+						VersionPath::Ready(_path) => _path,
+						_ => {
+							return Err(
+								(StatusCode::NOT_FOUND, "Version missing after conversion")
+									.into_response(),
+							)
+						},
+					};
 				}
-				let (sender, receiver) = tokio::sync::oneshot::channel();
-				let task = Task::from((10, _ref.clone(), sender));
-				db.write().unwrap().queue(task);
-				receiver
-					.await
-					.map_err(|_| "Receiver error".into())
-					.flatten()
-					.map_err(|e| e.into_response())?;
-				path = match db.read().unwrap().version_path(_ref) {
-					VersionPath::Ready(_path) => _path,
-					_ => {
-						return Err(
-							(StatusCode::NOT_FOUND, "Version missing after conversion").into_response(),
-						)
-					},
-				};
 			},
 		}
 	}
@@ -202,6 +223,12 @@ pub async fn media_get(
 				"no-cache"
 			}),
 		);
+		// A stand-in says when to look again, so a viewer can upgrade in place
+		// instead of keeping the small rung until the next visit
+		if let Some(eta) = upgrade_eta {
+			let secs = (eta.ceil().max(1.) as u64).min(300);
+			headers.insert(X_UPGRADE_ETA, HeaderValue::from(secs));
+		}
 		// `type=auto` is the one query whose *answer* depends on a request header,
 		// so it's the one URL that isn't content-addressed by itself. Without this,
 		// a shared cache would hand a webp to a client that can't read one.
@@ -218,9 +245,10 @@ pub async fn media_get(
 		// `Cache-Control` across an internal redirect but *drops* `Vary` (verified
 		// against nginx 1.30), and a `Vary`-less negotiated response is a cache
 		// poisoning waiting to happen. `auto` is thumbnails; sendfile buys nothing
-		// there anyway.
+		// there anyway. Nor for a ladder stand-in: the redirect would drop
+		// `x-upgrade-eta` too, and a stand-in is transient by definition.
 		let accel = accel_uri(&path)
-			.filter(|_| !negotiated)
+			.filter(|_| !negotiated && upgrade_eta.is_none())
 			// A URI we can't put in a header means we stream it, not that we fail
 			.and_then(|uri| HeaderValue::from_str(&uri).ok());
 		if let Some(uri) = accel {
@@ -231,6 +259,24 @@ pub async fn media_get(
 		}
 
 		headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+
+		// The size is the header seeking depends on: a chunked answer with no
+		// Content-Length leaves the player guessing where the file ends — and
+		// after a fallback→artifact switch under this URL, Firefox guesses the
+		// *old* size and asks for bytes the new file doesn't have.
+		let file_size = match file.metadata().await {
+			Ok(m) => m.len(),
+			Err(err) => {
+				return Err(
+					(
+						StatusCode::INTERNAL_SERVER_ERROR,
+						format!("Stat error: {err}"),
+					)
+						.into_response(),
+				)
+			},
+		};
+		headers.insert(header::CONTENT_LENGTH, HeaderValue::from(file_size));
 
 		// 64 KiB reads instead of the 8 KiB default: video range requests are
 		// the hot path here, and syscall churn is the whole cost
@@ -246,7 +292,7 @@ pub async fn media_get(
 		};
 
 		if let Some(TypedHeader(range)) = range {
-			let file_size = file.metadata().await.unwrap().len();
+			let last_byte = file_size.saturating_sub(1);
 			let byte_bounds = range
 				.satisfiable_ranges(file_size)
 				.map(|(a, b)| {
@@ -256,17 +302,18 @@ pub async fn media_get(
 							Included(v) => v,
 							Excluded(v) => v.saturating_add(1),
 						},
+						// A last-byte-pos past the end means "through the end" (RFC 7233)
 						match b {
-							Unbounded => file_size.saturating_sub(1),
-							Included(v) => v,
-							Excluded(v) => v.saturating_sub(1),
+							Unbounded => last_byte,
+							Included(v) => v.min(last_byte),
+							Excluded(v) => v.saturating_sub(1).min(last_byte),
 						},
 					)
 				})
 				.collect::<Vec<_>>();
 			// If bounds are empty or span the whole file, return whole file
 			if byte_bounds.is_empty()
-				|| (byte_bounds[0].0 == 0 && byte_bounds[0].1 == file_size - 1)
+				|| (byte_bounds[0].0 == 0 && byte_bounds[0].1 == last_byte)
 			{
 				return full_response(file, &headers);
 			}
@@ -282,8 +329,25 @@ pub async fn media_get(
 				);
 			}
 
-			// Seek to the range and stream only those bytes, no full-file buffering
 			let (start, end) = byte_bounds[0];
+			// `satisfiable_ranges` (headers 0.4) only vets *suffix* ranges
+			// (`bytes=-N`); a start past the file sails through. And that request
+			// really arrives: this URL serves the original as a stand-in while the
+			// default version builds, so a player that buffered against the big
+			// original keeps asking the smaller finished artifact for offsets it
+			// doesn't have. The RFC's answer is a 416 the player can recover from;
+			// the underflow's answer was a panic — a dead connection, nginx's 502.
+			if start > end {
+				return Err(
+					(StatusCode::RANGE_NOT_SATISFIABLE, [(
+						header::CONTENT_RANGE,
+						format!("bytes */{file_size}"),
+					)])
+						.into_response(),
+				);
+			}
+
+			// Seek to the range and stream only those bytes, no full-file buffering
 			let len = end - start + 1;
 			if let Err(err) = file.seek(std::io::SeekFrom::Start(start)).await {
 				return Err(
@@ -300,6 +364,8 @@ pub async fn media_get(
 				HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))
 					.expect("Range header is always valid ASCII"),
 			);
+			// A 206's length is the slice's, not the file's
+			headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
 
 			Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response())
 		} else {
@@ -456,7 +522,7 @@ pub async fn media_patch(
 	let mut media = media.write().unwrap();
 
 	if let Some(v) = media_patch.name {
-		media.name = v
+		media.name = sanitize_filename(&v)
 	}
 	if let Some(v) = media_patch.shared {
 		media.shared = v
@@ -476,6 +542,76 @@ pub async fn media_patch(
 
 use futures::StreamExt;
 
+/// Pull a filename out of a `Content-Disposition` header. Handles the RFC 5987
+/// extended form (`filename*=UTF-8''<pct-encoded>`) and the legacy ASCII
+/// `filename="..."`; the extended form wins when both are present.
+fn filename_from_disposition(value: &str) -> Option<String> {
+	let value = value.trim();
+	if let Some(rest) = value
+		.find("filename*=")
+		.map(|i| &value[i + "filename*=".len()..])
+	{
+		// `filename*=charset'lang'value` — the value is after the second `'`
+		let rest = rest.split(';').next()?.trim();
+		let encoded = rest.splitn(3, '\'').nth(2)?;
+		return Some(percent_decode_utf8(encoded));
+	}
+	if let Some(rest) = value
+		.find("filename=")
+		.map(|i| &value[i + "filename=".len()..])
+	{
+		let rest = rest.split(';').next()?.trim();
+		let name = rest
+			.strip_prefix('"')
+			.and_then(|r| r.strip_suffix('"'))
+			.unwrap_or(rest);
+		return Some(name.to_string());
+	}
+	None
+}
+
+/// Percent-decodes UTF-8 (`%xx` → bytes, then lossy). No crate, no allocation
+/// beyond the one `String`.
+fn percent_decode_utf8(s: &str) -> String {
+	fn hex(b: u8) -> Option<u8> {
+		match b {
+			b'0'..=b'9' => Some(b - b'0'),
+			b'a'..=b'f' => Some(b - b'a' + 10),
+			b'A'..=b'F' => Some(b - b'A' + 10),
+			_ => None,
+		}
+	}
+	let bytes = s.as_bytes();
+	let mut out = Vec::with_capacity(bytes.len());
+	let mut i = 0;
+	while i < bytes.len() {
+		if bytes[i] == b'%' && i + 2 < bytes.len() {
+			if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+				out.push((h << 4) | l);
+				i += 3;
+				continue;
+			}
+		}
+		out.push(bytes[i]);
+		i += 1;
+	}
+	String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Light cleanup for a stored filename: take the leaf (strip any path), drop
+/// control chars, cap length. Keeps case, unicode and the extension — this is
+/// a display label, not an identifier, so it stays legible.
+fn sanitize_filename(name: &str) -> String {
+	let leaf = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("");
+	let cleaned: String = leaf
+		.trim()
+		.chars()
+		.filter(|c| !c.is_control())
+		.take(200)
+		.collect();
+	cleaned.trim().to_string()
+}
+
 /// Body arrives, we write to disk and return id
 ///
 /// Conversion happens after.
@@ -484,8 +620,15 @@ pub async fn media_post(
 	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
+	headers: HeaderMap,
 	body: Body,
 ) -> Result<impl IntoResponse, impl IntoResponse> {
+	let name = headers
+		.get(header::CONTENT_DISPOSITION)
+		.and_then(|v| v.to_str().ok())
+		.and_then(filename_from_disposition)
+		.map(|n| sanitize_filename(&n))
+		.unwrap_or_default();
 	if user_claims.user == "public" && !db.read().unwrap().allow_public_post {
 		// body.count().await;
 		return Err((
@@ -596,6 +739,19 @@ pub async fn media_post(
 	if let Some(existing) = existing {
 		tokio::fs::remove_file(&temp_path).await.ok();
 		let existing_id = existing.read().unwrap().id;
+		// Fill an empty name from this upload's filename — don't overwrite a
+		// name an owner already set.
+		let filled_name = if !name.is_empty() {
+			let mut e = existing.write().unwrap();
+			if e.name.is_empty() {
+				e.name = name.clone();
+				true
+			} else {
+				false
+			}
+		} else {
+			false
+		};
 		let media = db
 			.write()
 			.unwrap()
@@ -607,6 +763,17 @@ pub async fn media_post(
 		tx_resource
 			.send(("media", [user_claims.user.to_owned()].into()).into())
 			.ok();
+		if filled_name {
+			tx_resource
+				.send(
+					(
+						format!("media/{existing_id}").as_str(),
+						[user_claims.user.to_owned()].into(),
+					)
+						.into(),
+				)
+				.ok();
+		}
 
 		log_ip_user_id("media_post", ip.0, &user_claims.user, existing_id.inner());
 
@@ -638,6 +805,7 @@ pub async fn media_post(
 	let media = db.write().unwrap().add(
 		Media {
 			id,
+			name,
 			meta,
 			..Default::default()
 		},
@@ -735,6 +903,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn filename_from_disposition_reads_both_forms() {
+		// RFC 5987 extended form: unicode + space
+		let cd = "attachment; filename*=UTF-8''Caf%C3%A9%20Photo.jpg";
+		assert_eq!(filename_from_disposition(cd), Some("Café Photo.jpg".into()));
+		// Legacy ASCII form
+		assert_eq!(
+			filename_from_disposition("attachment; filename=\"notes.txt\""),
+			Some("notes.txt".into()),
+		);
+		// Extended wins over legacy
+		assert_eq!(
+			filename_from_disposition("attachment; filename=\"x\"; filename*=UTF-8''y.txt"),
+			Some("y.txt".into()),
+		);
+		// Nothing useful
+		assert_eq!(filename_from_disposition("attachment"), None);
+	}
+
+	#[test]
+	fn sanitize_strips_paths_and_controls_keeps_unicode() {
+		assert_eq!(sanitize_filename("../etc/passwd"), "passwd");
+		assert_eq!(sanitize_filename("a\\b\\c.txt"), "c.txt");
+		// control chars dropped, unicode + extension kept
+		assert_eq!(sanitize_filename("Café\tPhoto.jpg"), "CaféPhoto.jpg");
+		// capped length
+		let long = "a".repeat(300);
+		assert_eq!(sanitize_filename(&long).len(), 200);
+		// whitespace-only stays empty
+		assert_eq!(sanitize_filename("   "), "");
+	}
+
 	#[tokio::test]
 	async fn unshared_media_refuses_a_logged_out_request() {
 		crate::test_env::init();
@@ -828,6 +1028,65 @@ mod tests {
 		let r = get(&db, id, "public", version("type=image/webp&crop=10x10+1+2")).await;
 		assert_eq!(r.status(), StatusCode::OK);
 		assert_eq!(db.read().unwrap().tasks_len(), queued);
+	}
+
+	/// The player's resume-after-the-switch request: this URL served the big
+	/// original while the default version built, then the same URL became the
+	/// smaller finished artifact — so offsets past its end really arrive.
+	/// `satisfiable_ranges` (headers 0.4) only vets suffix ranges, and the old
+	/// mapping underflowed: a panic, a dead connection, nginx's 502.
+	#[tokio::test]
+	async fn a_range_past_the_end_answers_416_not_a_dead_connection() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 44, false); // 4 bytes on disk
+
+		let get_range = |range: headers::Range| {
+			let db = db.clone();
+			async move {
+				media_get(
+					Path(id),
+					Some(TypedHeader(range)),
+					test_ip(),
+					HeaderMap::new(),
+					Query(Default::default()),
+					Extension(db),
+					Extension(user("alice")),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap_or_else(|e| e)
+			}
+		};
+
+		// Start past the end: 416, telling the client the size to re-ask about
+		let r = get_range(headers::Range::bytes(4096..).unwrap()).await;
+		assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+		assert_eq!(r.headers().get(header::CONTENT_RANGE).unwrap(), "bytes */4");
+
+		// An in-range request still gets its slice, sized as the slice
+		let r = get_range(headers::Range::bytes(1..3).unwrap()).await;
+		assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+		assert_eq!(
+			r.headers().get(header::CONTENT_RANGE).unwrap(),
+			"bytes 1-2/4"
+		);
+		assert_eq!(r.headers().get(header::CONTENT_LENGTH).unwrap(), "2");
+
+		// A last-byte-pos past the end means "through the end", not an overflow
+		let r = get_range(headers::Range::bytes(2..=100).unwrap()).await;
+		assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+		assert_eq!(
+			r.headers().get(header::CONTENT_RANGE).unwrap(),
+			"bytes 2-3/4"
+		);
+
+		// A whole-file answer declares its size — the header seeking hangs off.
+		// Without it the response goes out chunked and the player can only
+		// guess where the file ends (the guess that found the panic above).
+		let r = get_range(headers::Range::bytes(0..).unwrap()).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_LENGTH).unwrap(), "4");
 	}
 
 	#[tokio::test]

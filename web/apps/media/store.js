@@ -10,6 +10,30 @@ import { setStatus } from "../../common/stores/status"
 
 export const editing_id$ = writable()
 export const search$ = writable("")
+/** Kind facet ("" = all): image | video | audio | document | other */
+export const kind$ = writable("")
+/** "created" (newest first) or "size" (biggest first — take stock) */
+export const sort$ = writable("created")
+/** The ids the counter currently shows, in order — what the lightbox
+ * walks with ←/→ so you never have to go back to the grid to move on. */
+export const view_list$ = writable([])
+
+/**
+ * The one place a view query is built, so every path to the server —
+ * subscription refresh, search, facet click, pagination — asks for the
+ * same slice of the warehouse.
+ */
+export const view_query = (extra = {}) => {
+	const search = get(search$)
+	const kind = get(kind$)
+	const sort = get(sort$)
+	return JSON.stringify({
+		...(search ? { search } : {}),
+		...(kind ? { kind } : {}),
+		...(sort !== "created" ? { sort } : {}),
+		...extra,
+	})
+}
 
 class MediaDB extends SocketDB {
 	constructor() {
@@ -20,13 +44,12 @@ class MediaDB extends SocketDB {
 		// doesn't carry with an honest refusal instead.
 		super("/media/stream", make_socket)
 	}
-	/** Views are always requested with the active search */
+	/** Views are always requested with the active search/facet/sort */
 	request_for(sub) {
 		if (sub.resource.startsWith("views")) {
-			const search = get(search$)
 			return {
 				resource: sub.resource,
-				value: JSON.stringify(search ? { search } : {}),
+				value: view_query(),
 			}
 		}
 		return super.request_for(sub)

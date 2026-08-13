@@ -50,6 +50,31 @@ export function dims_of(media) {
 	return probe?.width && probe?.height ? [probe.width, probe.height] : undefined
 }
 
+/**
+ * Tile shape bounds for the gallery's justified rows. Cropping only ever
+ * happens past these — a 10:1 panorama would otherwise eat its whole row and
+ * a 9:16 phone clip becomes a needle; the middle of the catalogue keeps its
+ * exact shape and is never cropped at all.
+ */
+export const AR_MIN = 3 / 4
+export const AR_MAX = 5 / 2
+
+/**
+ * The shape of a media's gallery tile, width over height.
+ *
+ * Known from the probe before any picture arrives, which is what makes the
+ * justified layout deterministic — no reflow on load. Real pictures get their
+ * own shape (clamped); kinds without one get an assigned shape, and the shape
+ * itself is the hint: audio is a strip (the waveform's own 5:2), cover art and
+ * binaries are square cards, an unmeasured page is portrait.
+ */
+export function aspect_of(media) {
+	if (kind_of(media) === "audio") return probe_of(media)?.has_cover ? 1 : AR_MAX
+	const [w, h] = dims_of(media) ?? []
+	if (!(w > 0 && h > 0)) return kind_of(media) === "document" ? AR_MIN : 1
+	return Math.min(AR_MAX, Math.max(AR_MIN, w / h))
+}
+
 /** `1:05`, `1:02:03` — the shape a player uses, not "3723 s". */
 export function duration_pretty(seconds) {
 	if (!(seconds > 0)) return undefined

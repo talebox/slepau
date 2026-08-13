@@ -294,10 +294,10 @@ blockers are *decisions*, not code.
 | Ancestry scent + breadcrumb | ✗ | search payload + well view | settled: the canonical lineage |
 | Sync ladder merge | mostly | one rung in `honesty.ts` | — |
 | Media kind-aware cells | ✓ | — (payload has it all) | — |
-| Media time sections | ✓ | — (`created` is in the payload) | — |
-| Media kind facets | ✗ | `CursorQuery` grows `kind` beside `search` | facet taxonomy |
+| Media time sections | **shipped** | — (`created` is in the payload) | — |
+| Media kind facets | **shipped** | `CursorQuery` grew `kind` + `sort` (`view::KindFacet`) | settled: Images / Video / Audio / Docs / Other, probe-first with mime fallback |
 | PDF first-page thumbs | likely ✓ | verify the version query rasters PDFs (`pdftoppm` is registered) | — |
-| Moments lens | ✗ | time-sectioned image view | later |
+| Moments lens | **shipped** | — (it's the Images facet: day sections, month headers) | — |
 | Orphans filter | ✗ | reverse-reference index | explicitly deferred |
 | vreji Dash reorder | ✓ | — (`stats`, `by_user`, `by_ip` exist) | — |
 | vreji countries | ✗ | offline geoip database | **ship or drop** |

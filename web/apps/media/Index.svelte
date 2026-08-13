@@ -6,12 +6,12 @@
 	 * **The destroy contract.** No socket is released here because none is
 	 * held: the `tasks` subscription below is this component's, so unmounting
 	 * it lets the connection go on its own (`@stores/socket`). What does need
-	 * saying goodbye is the state that outlives a mount — `editing_id$` and
-	 * `search$` live in the module, so coming back to media would otherwise
-	 * reopen the lightbox on whatever you were last looking at and filter the
-	 * grid by a search you can no longer see — and the queued-tasks
-	 * notification, which has `timeout: 0` and would sit in the chrome forever
-	 * with no island left to take it down.
+	 * saying goodbye is the state that outlives a mount — `editing_id$`,
+	 * `search$`, `kind$` and `sort$` live in the module, so coming back to
+	 * media would otherwise reopen the lightbox on whatever you were last
+	 * looking at and filter the grid by a search or facet you can no longer
+	 * see — and the queued-tasks notification, which has `timeout: 0` and
+	 * would sit in the chrome forever with no island left to take it down.
 	 */
 	import { onDestroy } from "svelte";
 	import { Router, Route, Link } from "routing";
@@ -20,7 +20,7 @@
 
 	import Notifications from "@comps/Notifications.svelte";
 	import All from "./All.svelte";
-	import { actions, db, editing_id$, search$ } from "./store";
+	import { actions, db, editing_id$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
 	import Drawer from "./Drawer.svelte";
@@ -73,6 +73,9 @@
 		identity$.set(null);
 		editing_id$.set(undefined);
 		search$.set("");
+		kind$.set("");
+		sort$.set("created");
+		view_list$.set([]);
 		if (not_id) notifications.remove(not_id);
 	});
 

@@ -472,7 +472,9 @@ fn waveform(
 		.arg(path_in)
 		.args([
 			"-filter_complex",
-			&format!("showwavespic=s={w}x{h}:colors={WAVEFORM_COLOR}"),
+			// sqrt + peak, or a quiet track draws as a flat line: perceptual
+			// amplitude, and the loudest sample per column instead of the mean
+			&format!("showwavespic=s={w}x{h}:colors={WAVEFORM_COLOR}:scale=sqrt:filter=peak"),
 		])
 		.args(["-frames:v", "1", "-f", "image2", "-c:v", "png"])
 		.arg(&tmp);
@@ -488,11 +490,13 @@ fn waveform(
 
 const WAVEFORM_COLOR: &str = "#8ab4f8";
 
-/// A waveform is a strip, not a square: 4:1 is the shape of the thing being
-/// drawn. The bound is honoured by the raster pass either way.
+/// A waveform is a strip, not a square: 5:2 is the gallery's widest tile
+/// shape (`AR_MAX` in `web/common/utils/media.js`), so the strip fills its
+/// cell edge-to-edge with nothing cropped and nothing letterboxed. The bound
+/// is honoured by the raster pass either way.
 fn waveform_size(max: Option<&Max>) -> (usize, usize) {
 	let side = render_side(max).unwrap_or(1000).clamp(64, 4000);
-	(side, (side / 4).max(1))
+	(side, (side * 2 / 5).max(1))
 }
 
 /// Where to seek to before decoding: the frame a thumbnail wants, or the start
@@ -984,11 +988,11 @@ mod test {
 
 	#[test]
 	fn a_waveform_is_a_strip() {
-		// The gallery's key, in the shape of the thing being drawn
-		assert_eq!(waveform_size(Some(&Max::Area(500 * 500))), (500, 125));
-		assert_eq!(waveform_size(None), (1000, 250));
+		// The gallery's key, in the shape of the tile it lands in (5:2)
+		assert_eq!(waveform_size(Some(&Max::Area(500 * 500))), (500, 200));
+		assert_eq!(waveform_size(None), (1000, 400));
 		// Never a zero-height image, never a gigapixel one
-		assert_eq!(waveform_size(Some(&Max::Area(4))), (64, 16));
+		assert_eq!(waveform_size(Some(&Max::Area(4))), (64, 25));
 		assert_eq!(waveform_size(Some(&Max::Area(100_000 * 100_000))).0, 4000);
 	}
 
@@ -1172,15 +1176,15 @@ mod test {
 		);
 		let (_, meta_out, path) = converted.expect("waveform failed");
 		assert_eq!(meta_out._type, "image/webp");
-		assert_eq!(dims_of(&path), (500, 125));
+		assert_eq!(dims_of(&path), (500, 200));
 	}
 
 	#[test]
 	fn cover_art_beats_a_waveform_when_there_is_one() {
 		let dir = temp_dir("cover");
 		let art = dir.join("art.png");
-		// A 64×32 cover: not 4:1, so the output shape alone tells the two paths
-		// apart (a waveform of the same bound would be 500×125)
+		// A 64×32 cover: not 5:2, so the output shape alone tells the two paths
+		// apart (a waveform of the same bound would be 500×200)
 		image::ImageBuffer::from_pixel(64, 32, image::Rgb([10u8, 200, 40]))
 			.save(&art)
 			.unwrap();
@@ -1247,7 +1251,7 @@ mod test {
 			VersionReference::default(),
 		)
 		.expect("waveform failed");
-		assert_eq!(dims_of(&path), (500, 125));
+		assert_eq!(dims_of(&path), (500, 200));
 	}
 
 	#[test]

@@ -170,9 +170,42 @@ impl DB {
 		match self.version_path((id, wanted).into()) {
 			VersionPath::Ready(path) => Ok((path, true)),
 			VersionPath::Failed(e) => Err(e),
-			// The one branch that matters: not built, and we won't build it
-			VersionPath::Queue(_) => Ok((original, false)),
+			// The one branch that matters: not built, and we won't build it.
+			// A rung that already exists still beats the heavyweight original
+			VersionPath::Queue(_ref) => {
+				Ok((self.standin_path(&_ref).unwrap_or(original), false))
+			},
 		}
+	}
+
+	/// The best already-built stand-in for a queued version, or `None` when
+	/// the item is genuinely cold — see [`plan::standin`] for what qualifies.
+	///
+	/// `&self` on purpose: serving a stand-in must never schedule work. The
+	/// caller decides whether the real build gets queued behind it.
+	pub fn standin_path(&self, _ref: &VersionReference) -> Option<PathBuf> {
+		let media = self.get(_ref.id)?;
+		let request = _ref.version.to_version().ok()?;
+		let standin = {
+			let media = media.read().unwrap();
+			plan::standin(&media.meta, &request, &media.versions)?
+		};
+		let path = match &standin {
+			plan::Standin::Artifact(key) => {
+				VersionReference::from((_ref.id, key.clone())).path_out()
+			},
+			plan::Standin::Original => VersionReference::to_path_in(_ref.id),
+		};
+		if !path.exists() {
+			return None;
+		}
+		// Serving it is usage: keep the eviction ledger honest
+		if let plan::Standin::Artifact(key) = &standin {
+			if let Some(info) = media.write().unwrap().versions.get_mut(key) {
+				info.count += 1;
+			}
+		}
+		Some(path)
 	}
 
 	/// Roughly how long a cold build of `version` will take, for the long-build
@@ -865,6 +898,74 @@ mod test {
 			.unwrap()
 			.id;
 		assert!(db.default_version_path(id).1);
+	}
+
+	#[test]
+	fn standin_path_serves_smaller_rung_and_counts_it() {
+		test_env::init();
+		use crate::db::probe::Probe;
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![21u8, 22]);
+		meta._type = "image/png".into();
+		meta.probe = Some(Probe {
+			width: Some(4000),
+			height: Some(4000),
+			kind: SourceKind::Raster,
+			..Default::default()
+		});
+		let id = db
+			.add(
+				Media {
+					id: 5u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+
+		let rung = VersionString::from("max=500_2&type=image/webp");
+		let rung_ref = VersionReference::from((id, rung.clone()));
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.write().unwrap();
+			let info = media.versions.entry(rung.clone()).or_default();
+			info.meta._type = "image/webp".into();
+			info.meta.probe = Some(Probe {
+				width: Some(500),
+				height: Some(500),
+				kind: SourceKind::Raster,
+				..Default::default()
+			});
+		}
+		let path = rung_ref.path_out();
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"rung").unwrap();
+
+		let want =
+			VersionReference::from((id, VersionString::from("max=2000_2&type=image/webp")));
+		assert!(
+			matches!(db.version_path(want.clone()), VersionPath::Queue(_)),
+			"the 2000 must still be a real build — stand-ins are not answers"
+		);
+		assert_eq!(db.standin_path(&want), Some(path.clone()));
+		let count = db
+			.get(id)
+			.unwrap()
+			.read()
+			.unwrap()
+			.versions
+			.get(&rung)
+			.unwrap()
+			.count;
+		assert_eq!(count, 1, "serving a stand-in is usage too");
+
+		// A rung whose file is gone isn't a stand-in (and the original isn't
+		// on disk in this test either)
+		std::fs::remove_file(&path).ok();
+		assert_eq!(db.standin_path(&want), None);
 	}
 
 	#[test]

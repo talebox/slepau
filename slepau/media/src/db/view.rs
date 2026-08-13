@@ -4,7 +4,7 @@
 use common::utils::LockedAtomic;
 use serde::{Deserialize, Serialize};
 
-use super::Media;
+use super::{probe::SourceKind, Media};
 
 // #[derive(Serialize, Debug, Default)]
 // pub struct MediaView {
@@ -49,9 +49,50 @@ impl From<&LockedAtomic<Media>> for MediaId {
 	fn from(rc: &LockedAtomic<Media>) -> Self { Self(rc.read().unwrap().id) }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum SortType {
+	#[default]
 	Created,
 	Size,
+}
+
+/// The counter's kind facets (docs/ui/interiors.md, "media — the warehouse").
+///
+/// Coarser than [`SourceKind`] on purpose: a raster, a camera raw and a
+/// vector are all "an image" to the person at the counter — the split only
+/// matters to the extractors. Matching mirrors the frontend's `kind_of`
+/// (`web/common/utils/media.js`): the probe is authoritative when it's
+/// there, the mime is the fallback for media that predate probing.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum KindFacet {
+	Image,
+	Video,
+	Audio,
+	Document,
+	Other,
+}
+impl KindFacet {
+	pub fn matches(self, media: &Media) -> bool {
+		let kind = media
+			.meta
+			.probe
+			.as_ref()
+			.map(|p| p.kind)
+			.filter(|k| *k != SourceKind::Unknown)
+			.unwrap_or_else(|| SourceKind::from_mime(&media.meta._type));
+		match self {
+			Self::Image => matches!(
+				kind,
+				SourceKind::Raster | SourceKind::Raw | SourceKind::Vector
+			),
+			Self::Video => kind == SourceKind::Video,
+			Self::Audio => kind == SourceKind::Audio,
+			Self::Document => kind == SourceKind::Document,
+			Self::Other => kind == SourceKind::Unknown,
+		}
+	}
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -67,6 +108,10 @@ pub struct CursorQuery {
 	pub limit: usize,
 	/// Case-insensitive substring matched against name and id
 	pub search: Option<String>,
+	/// Kind facet, applied before the cursor so pages stay dense
+	pub kind: Option<KindFacet>,
+	/// Newest first by default; `size` answers "what's big?"
+	pub sort: SortType,
 }
 impl Default for CursorQuery {
 	fn default() -> Self {
@@ -74,6 +119,8 @@ impl Default for CursorQuery {
 			cursor: None,
 			limit: 10,
 			search: None,
+			kind: None,
+			sort: SortType::default(),
 		}
 	}
 }

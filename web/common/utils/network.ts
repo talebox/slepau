@@ -52,6 +52,35 @@ export const retry_after = (url: string) =>
 		.catch(() => undefined)
 
 /**
+ * Asks a media URL whether the bytes it serves are a stand-in — a smaller
+ * rung handed out while the real one builds (`x-upgrade-eta`). Resolves with
+ * seconds until the build should be done, or `undefined` when the answer was
+ * already final.
+ */
+export const upgrade_eta = (url: string) =>
+	fetch(url, { method: "HEAD" })
+		.then((r) =>
+			r.ok && r.headers.has("x-upgrade-eta")
+				? Math.min(Math.max(Number(r.headers.get("x-upgrade-eta")) || 5, 1), 60)
+				: undefined
+		)
+		.catch(() => undefined)
+
+/**
+ * The `filename*` (RFC 5987) value for a `Content-Disposition` header, so the
+ * media service can store the file's name on upload. `encodeURIComponent`
+ * covers everything except `'` (a delimiter char), which we encode by hand.
+ */
+export const disposition_for = (body): Record<string, string> =>
+	body?.name
+		? {
+			"Content-Disposition":
+				"attachment; filename*=UTF-8''" +
+				encodeURIComponent(body.name).replace(/'/g, "%27"),
+		}
+		: {}
+
+/**
  * POSTs a body via XHR so upload progress can be reported.
  * Resolves with the parsed JSON body, rejects with an "error string".
  *
@@ -62,10 +91,12 @@ export const retry_after = (url: string) =>
  * so a byte-by-byte curve would be an animation, not information.
  */
 export const post_progress = (input, body, on_progress?) => {
-	if (bridge_fetch) return post_bridge(input, body, on_progress)
+	const headers = disposition_for(body)
+	if (bridge_fetch) return post_bridge(input, body, on_progress, headers)
 	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest()
 		xhr.open("POST", input)
+		for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v)
 		if (on_progress)
 			xhr.upload.onprogress = (e) => {
 				if (e.lengthComputable) on_progress(e.loaded, e.total)
@@ -86,8 +117,8 @@ export const post_progress = (input, body, on_progress?) => {
 	})
 }
 
-const post_bridge = async (input, body, on_progress?) => {
-	const reply = await bridge_fetch(input, { method: "POST", body })
+const post_bridge = async (input, body, on_progress?, headers = {}) => {
+	const reply = await bridge_fetch(input, { method: "POST", body, headers })
 	const text = await reply.text()
 	if (!reply.ok) throw `${reply.status} ${text || reply.statusText}`
 	const total = body?.size ?? body?.byteLength

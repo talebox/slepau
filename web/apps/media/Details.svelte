@@ -1,8 +1,19 @@
-<!-- Preview/Editor of query parameters and Image metadata -->
+<!--
+	The lightbox. What the old details page got wrong is nameable: it opened
+	as a form — the file subordinate to its metadata, half the screen a
+	developer tool, and *two* viewers showing the same bytes. A viewer owes
+	the opposite: the matter is the hero, the facts are on demand, and there
+	is exactly one stage.
+
+	- The stage fills the screen; ←/→ walks the grid you came from.
+	- The inspector (sidebar / bottom sheet) holds facts, actions, versions.
+	- The query editor survives as "Transform", collapsed: one input that
+	  changes what the stage shows — and what "Copy link" carries.
+-->
 <script>
   import { debounce } from "@utils/timeout"
   import Media from "./Media.svelte"
-  import { editing_id$, db, make_query, actions } from "./store"
+  import { editing_id$, db, make_query, actions, view_list$ } from "./store"
   import { bytes_to_pretty } from "@utils/utils"
   import { duration_pretty, kind_of, probe_of } from "@utils/media"
   import notifications from "../../common/stores/notifications"
@@ -12,13 +23,14 @@
 
   $: media$ = _id && db.subscribeTo(`media/${_id}`)
   $: media = media$ && $media$
-  // $: console.log(media)
+  $: kind = kind_of(media)
 
+  // The transform drives the one stage — no second viewer
   let query = ""
   let query_typed = ""
   let query_pending = false
 
-  // Reset the editor when switching items
+  // Reset the transform when switching items
   let last_id
   $: if (_id !== last_id) {
     last_id = _id
@@ -40,256 +52,411 @@
   }
 
   function copy_path() {
-    navigator.clipboard.writeText(`/media/${media.id}${make_query(query)}`)
-    notifications.add("Path copied.")
+    // A link is for pasting elsewhere, so it's absolute — a bare path only
+    // means something to this app
+    navigator.clipboard.writeText(
+      new URL(`/media/media/${media.id}${make_query(query)}`, location.origin)
+        .href
+    )
+    notifications.add("Link copied.")
   }
   function close() {
     $editing_id$ = undefined
   }
-  
+
+  // Walk the grid without going back to it. Only when we were opened
+  // *from* the grid — a fixed `id` prop means someone embedded us.
+  $: list = $view_list$
+  $: idx = list.indexOf(_id)
+  $: can_walk = !id && idx >= 0 && list.length > 1
+  function go(d) {
+    const next = list[idx + d]
+    if (next) $editing_id$ = next
+  }
+
+  function on_key(e) {
+    if (e.key === "Escape") {
+      close()
+      e.stopPropagation()
+      return
+    }
+    // Arrows keep their meaning inside a field or a player's controls
+    const tag = document.activeElement?.tagName
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "VIDEO" || tag === "AUDIO")
+      return
+    if (!can_walk) return
+    if (e.key === "ArrowLeft") go(-1)
+    else if (e.key === "ArrowRight") go(1)
+  }
+
   let name_input
   $: name = media?.name
   $: {
     if (media && name_input) name_input.value = media.name ?? ""
   }
+  function on_name_input(e) {
+    name = e.target.value
+    if (!media) return
+    debounce(() => actions.media.patch({ id: media.id, name }), 200, media.id)
+  }
 
   // What the server measured once, so this view can stop inferring it from a
   // mime type. Only the facts that exist for this kind are listed — a document
-  // has pages and no pixel size, a raw has neither (there's no cheap way to
-  // measure one), and printing `null` for the rest would read like a bug.
+  // has pages and no pixel size, a raw has neither, and printing `null` for
+  // the rest would read like a bug.
   const bits_pretty = (bits) =>
     bits > 0 ? `${(bits / 1000).toFixed(0)}k` : undefined
 
   $: probe = probe_of(media)
-  $: facts = probe
+  $: facts = media
     ? [
-        ["kind", kind_of(media)],
+        ["kind", kind !== "unknown" ? kind : undefined],
         [
           "size",
-          probe.width > 0 && probe.height > 0 && `${probe.width} × ${probe.height}`,
+          probe?.width > 0 &&
+            probe?.height > 0 &&
+            `${probe.width} × ${probe.height}`,
         ],
-        ["duration", duration_pretty(probe.duration)],
-        ["pages", probe.pages],
-        ["fps", probe.fps && probe.fps.toFixed(2).replace(/\.00$/, "")],
-        ["video", probe.c_v],
-        ["audio", probe.c_a || (probe.has_audio ? "yes" : undefined)],
-        ["bitrate", bits_pretty(probe.b_v) ?? bits_pretty(probe.b_a)],
-        ["cover art", probe.has_cover ? "yes" : undefined],
+        ["length", duration_pretty(probe?.duration)],
+        ["pages", probe?.pages],
+        ["fps", probe?.fps && probe.fps.toFixed(2).replace(/\.00$/, "")],
+        ["video", probe?.c_v],
+        ["audio", probe?.c_a || (probe?.has_audio ? "yes" : undefined)],
+        ["bitrate", bits_pretty(probe?.b_v) ?? bits_pretty(probe?.b_a)],
+        ["cover art", probe?.has_cover ? "yes" : undefined],
+        ["file", bytes_to_pretty(media.meta?.size)],
+        ["mime", media.meta?.type || undefined],
       ].filter(([, v]) => v !== undefined && v !== null && v !== false)
     : []
 </script>
 
-<svelte:window
-	on:keydown={(v) => {
-		if (v.key == "Escape") {
-			close();
-			v.stopPropagation();
-		}
-	}}
-/>
+<svelte:window on:keydown={on_key} />
 
 {#if media}
-  <div class="container">
-    <div style="max-width:800px;margin:auto;position:relative">
-      <h1>{name || media.id}</h1>
-      {#if name}
-        <p><b style="margin-block:1em">{media.id}</b></p>
-      {/if}
-      <button
-        style="position:absolute;top:0;right:0"
-        on:click={close}>Close</button
-      >
+  <div class="lightbox">
+    <header>
+      <input
+        class="name"
+        placeholder="A name"
+        title="Rename"
+        bind:this={name_input}
+        on:input={on_name_input}
+      />
+      <code class="id">{media.id}</code>
+      <button class="close" title="Close (Esc)" on:click={close}>✕</button>
+    </header>
 
-      <div class="original">
-        <div style="position: relative;min-height:300px;">
+    <div class="body">
+      <div
+        class="stage"
+        on:click={(e) => e.target === e.currentTarget && close()}
+      >
+        <div class="stage-media">
           <!-- Scrub previews only here: minting a storyboard sheet is a
                transform, so it needs an account — the owner builds it by
                watching, exactly like a crop. -->
-          <Media {media} scrub />
+          <Media {media} {query} scrub grid={kind === "unknown"} />
         </div>
-        <div>
-          <label>
-            Name: <input
-              placeholder="A name"
-              bind:this={name_input}
-              on:input={(e) => {
-                name = e.target.value
-                if (!media) return
-                debounce(
-                  () => actions.media.patch({ id: media.id, name }),
-                  200,
-                  media.id
-                )
-              }}
-            />
-          </label>
-          <br />
-          <a href="/media/media/{media.id}" download={media.name || media.id}>
+        {#if can_walk}
+          <button
+            class="walk prev"
+            title="Previous (←)"
+            disabled={idx <= 0}
+            on:click={() => go(-1)}>‹</button
+          >
+          <button
+            class="walk next"
+            title="Next (→)"
+            disabled={idx >= list.length - 1}
+            on:click={() => go(1)}>›</button
+          >
+        {/if}
+        {#if query_pending}
+          <span class="applying">Applying…</span>
+        {/if}
+      </div>
+
+      <aside class="inspector">
+        {#if facts.length}
+          <p class="facts">
+            {#each facts as [fact, value] (fact)}
+              <span><small>{fact}</small> <b>{value}</b></span>
+            {/each}
+          </p>
+        {/if}
+
+        <div class="actions">
+          <!-- `raw`: a download is taking your bytes back, not the web-friendly
+               conversion the viewer streams -->
+          <a
+            href="/media/media/{media.id}?raw=true"
+            download={media.name || media.id}
+            title="The original file, exactly as uploaded"
+          >
             <button>Download</button>
           </a>
+          <button
+            on:click={copy_path}
+            title="A link to this view{query ? ', transform included' : ''}"
+            >Copy link</button
+          >
+        </div>
 
-          <!-- The public tier, from the owner's side. Off means a
-               logged-out request gets a 404 no matter who has the id; on
-               means anyone with the link can read the original and
-               whatever conversions already exist — their requests never
-               build new ones. This is also what a picture inside a
-               public note needs. -->
-          <label class="share">
-            <input
-              type="checkbox"
-              checked={!!media.shared}
-              on:change={(e) =>
-                actions.media.patch({ id: media.id, shared: e.target.checked })}
-            />
-            Share link — readable logged-out
-          </label>
-
-          {#if facts.length}
-            <p class="facts">
-              {#each facts as [fact, value] (fact)}
-                <span><small>{fact}</small> <b>{value}</b></span>
-              {/each}
-            </p>
+        <!-- The public tier, from the owner's side. Off means a logged-out
+             request gets a 404 no matter who has the id; on means anyone
+             with the link can read the original and whatever conversions
+             already exist — their requests never build new ones. This is
+             also what a picture inside a public note needs. -->
+        <label class="share">
+          <input
+            type="checkbox"
+            checked={!!media.shared}
+            on:change={(e) =>
+              actions.media.patch({ id: media.id, shared: e.target.checked })}
+          />
+          Share with a link
+        </label>
+        <p class="hint">
+          {#if media.shared}
+            Anyone with the link can view this — no login needed. Turn it off
+            and the link goes back to answering "not found".
+          {:else}
+            This file is yours alone: its link answers "not found" to anyone
+            logged out. Turn this on to make the link viewable — a picture in
+            a public note needs it too.
           {/if}
+        </p>
 
-          <details>
-            <summary>
-              <b>Meta</b>
-              <code
-                >{media.meta.type}
-                <b>{bytes_to_pretty(media.meta.size)}</b></code
-              >
-            </summary>
-            <code>
-              hash: {media.meta.hash}<br />
-              size: {media.meta.size}<br />
-              type: {media.meta.type}<br />
-            </code>
-            {#if !probe}
-              <small
-                >Not probed yet — legacy uploads are swept in the background, and
-                anything served from here heals at its first conversion.</small
-              >
-            {/if}
-          </details>
-          <details open>
-            <summary>
-              <b>Versions</b>
-              <code
-                >count: {Object.values(media.versions).length}, hits: {Object.values(
-                  media.versions
-                ).reduce((a, v) => a + v.count, 0)}</code
-              >
-            </summary>
-            {#each Object.entries(media.versions) as [version, info] (version)}
-              <div>
-                <code>{version}</code>
-                {info.meta.type}
-                {#if info.error}
-                  <b class="failed" title={info.error}>Failed ⚠️</b>
-                {:else}
-                  <b>{info.time.toFixed(1)}s {bytes_to_pretty(info.meta.size)}</b>
-                  <small>{info.count} hits</small>
-                {/if}
-              </div>
-            {:else}
-              <div>No conversions yet.</div>
-            {/each}
-          </details>
-        </div>
-      </div>
-      <hr />
-      <h2>Query Editor</h2>
-      <div class="original">
-        <div style="position: relative;height:inherit;min-height:300px;">
-          <Media {media} {query} />
-        </div>
-        <div>
-          <label>
-            Query:
-            <input
-              bind:value={query_typed}
-              on:input={on_query_input}
-              on:keydown={on_query_keydown}
-              on:blur={apply_query}
-              placeholder="max=100"
-            />
-          </label>
-          {#if query_pending}<small>Applying…</small>{/if}
-          <br />
-          <button on:click={copy_path}>Copy Path</button>
-          <p>
-            You can test query parameters here.<br />
-            This is really only something for development, but if you're feeling
-            up to it, go right ahead 🙃.
-          </p>
-          <p>
-            Keep in mind have to chain properties with <code>&</code>. Like you
-            would on a normal query.
-          </p>
-          <p>
-            Try <code>type=auto</code> (your browser's <code>Accept</code> picks
-            the format), <code>max=800x</code>, <code>crop=800x600+10+20</code>,
-            <code>ss=50%</code>, <code>cut=10-20</code>, <code>page=2</code> or
-            <code>sprite=160</code>.
-          </p>
-          <p>
-            For more details take a look at specs for <a
-              href="https://url.spec.whatwg.org/">URL</a
+        <details>
+          <summary>
+            <b>Versions</b>
+            <code
+              >{Object.values(media.versions).length} built, {Object.values(
+                media.versions
+              ).reduce((a, v) => a + v.count, 0)} hits</code
             >
-            and <a href="https://www.ietf.org/rfc/rfc3986.txt">URI</a>, and/or
-            <a href="https://github.com/talebox/slepau">our code</a>.
+          </summary>
+          {#each Object.entries(media.versions) as [version, info] (version)}
+            <div class="version">
+              <code>{version}</code>
+              {info.meta.type}
+              {#if info.error}
+                <b class="failed" title={info.error}>Failed ⚠️</b>
+              {:else}
+                <b>{info.time.toFixed(1)}s {bytes_to_pretty(info.meta.size)}</b>
+                <small>{info.count} hits</small>
+              {/if}
+            </div>
+          {:else}
+            <div>No conversions yet.</div>
+          {/each}
+          <small class="hash">hash: {media.meta.hash}</small>
+          {#if !probe}
+            <small
+              >Not probed yet — legacy uploads are swept in the background, and
+              anything served from here heals at its first conversion.</small
+            >
+          {/if}
+        </details>
+
+        <details>
+          <summary>
+            <b>Transform</b>
+            {#if query}<code>{query}</code>{/if}
+          </summary>
+          <input
+            bind:value={query_typed}
+            on:input={on_query_input}
+            on:keydown={on_query_keydown}
+            on:blur={apply_query}
+            placeholder="max=800x&type=auto"
+          />
+          <p class="hint">
+            Changes what the stage shows — and what Copy link carries. Try
+            <code>max=800x</code>, <code>crop=800x600+10+20</code>,
+            <code>ss=50%</code>, <code>cut=10-20</code>, <code>page=2</code>.
           </p>
-        </div>
-      </div>
+        </details>
+      </aside>
     </div>
   </div>
 {/if}
 
 <style>
-  .original {
-    /* height: 400px; */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
     display: grid;
-    grid-template-columns: 1fr;
-    gap: 12px;
+    grid-template-rows: auto minmax(0, 1fr);
+    background: var(--background-body);
   }
-  @media (min-width: 799px) {
-    .original {
-      grid-template-columns: 1fr 1fr;
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    font-size: 1.1em;
+    font-weight: bold;
+    background: none;
+    border: none;
+    border-bottom: 1px dashed transparent;
+    border-radius: 0;
+    padding: 4px 0;
+    margin: 0;
+  }
+  .name:hover,
+  .name:focus {
+    border-bottom-color: var(--border);
+  }
+  .id {
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .close {
+    background: none;
+    border: none;
+    font-size: 1.2em;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+
+  .body {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-height: 0;
+  }
+  @media (min-width: 900px) {
+    .body {
+      grid-template-rows: none;
+      grid-template-columns: minmax(0, 1fr) 340px;
     }
   }
-  .container {
-    position: fixed;
-    top: -2px;
-    left: -2px;
-    height: calc(100% + 4px);
-    width: 100%;
-    z-index: 2;
+
+  .stage {
+    position: relative;
+    background: #000;
+    display: grid;
+    padding: 8px;
+    min-height: 0;
+  }
+  .stage-media {
+    position: relative;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    /* The stage is black; a placeholder here keys off that, not the page */
+    --place-bg: #0c0c0c;
+    --place-fg: #9a9a9a;
+  }
+
+  .walk {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 44px;
+    height: 64px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2em;
+    line-height: 1;
+    color: #fff;
+    background: #0006;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .walk:hover:not(:disabled) {
+    background: #000a;
+  }
+  .walk:disabled {
+    opacity: 0.25;
+    cursor: default;
+  }
+  .walk.prev {
+    left: 8px;
+  }
+  .walk.next {
+    right: 8px;
+  }
+  .applying {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    padding: 2px 10px;
+    font-size: 0.85em;
+    color: #fff;
+    background: #000a;
+    border-radius: 999px;
+    pointer-events: none;
+  }
+
+  .inspector {
+    min-height: 0;
+    max-height: 45vh;
     overflow-y: auto;
-    background: var(--background-body);
-    padding-bottom: 20vh;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
   }
-  input {
-    width: 100%;
+  @media (min-width: 900px) {
+    .inspector {
+      max-height: none;
+      border-top: none;
+      border-left: 1px solid var(--border);
+    }
   }
-  .share input {
-    width: auto;
+
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-block: 0.4em;
+  }
+  .facts small {
+    opacity: 0.7;
+  }
+  .actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-block: 0.4em;
   }
   .share {
     display: block;
     margin-block: 0.6em;
   }
+  .share input {
+    width: auto;
+  }
+  details {
+    margin-block: 0.6em;
+  }
+  details input {
+    width: 100%;
+  }
+  .version code {
+    word-break: break-all;
+  }
   .failed {
     color: #b93737;
     cursor: help;
   }
-  .facts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    margin-block: 0.6em;
+  .hash {
+    display: block;
+    color: var(--text-muted);
+    word-break: break-all;
+    margin-top: 0.4em;
   }
-  .facts small {
-    opacity: 0.7;
+  .hint {
+    font-size: 0.85em;
+    color: var(--text-muted);
+    margin-block: 0.4em;
   }
 </style>

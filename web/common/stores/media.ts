@@ -1,4 +1,4 @@
-import { fetchE, post_progress } from "../utils/network"
+import { fetchE, post_progress, disposition_for } from "../utils/network"
 import { batch_upload, bytes_to_pretty } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
@@ -8,7 +8,11 @@ let notification_id
 const media = {
 	post: (v) =>
 		setStatus(
-			fetchE("/media/media", { method: "POST", body: v }).then((v) => v.json()),
+			fetchE("/media/media", {
+				method: "POST",
+				body: v,
+				headers: disposition_for(v),
+			}).then((v) => v.json()),
 			{
 				timeout: 40000,
 				on_resolve: "Upload success!",

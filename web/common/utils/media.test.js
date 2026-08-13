@@ -1,8 +1,11 @@
 import test from "node:test"
 import assert from "node:assert"
 import {
+	AR_MAX,
+	AR_MIN,
 	IMAGE_LADDER,
 	SPRITE_COLS,
+	aspect_of,
 	dims_of,
 	duration_pretty,
 	fit_width,
@@ -27,6 +30,25 @@ test("kind comes from the probe, and falls back to the mime", () => {
 	assert.equal(kind_of(media({ type: "image/svg+xml" })), "vector")
 	assert.equal(kind_of(media({ type: "application/zip" })), "unknown")
 	assert.equal(kind_of(undefined), "unknown")
+})
+
+test("a tile's shape is the media's own, clamped at the extremes", () => {
+	assert.equal(aspect_of(raster(1600, 900)), 16 / 9)
+	// Only past the clamp does cover-cropping ever happen
+	assert.equal(aspect_of(raster(10000, 1000)), AR_MAX)
+	assert.equal(aspect_of(raster(1000, 10000)), AR_MIN)
+	// Assigned shapes are themselves the hint: audio is the waveform's strip,
+	// cover art and binaries are square cards, an unmeasured page is portrait
+	assert.equal(aspect_of(media({ type: "audio/mpeg", probe: { kind: "audio" } })), AR_MAX)
+	assert.equal(
+		aspect_of(media({ type: "audio/mpeg", probe: { kind: "audio", has_cover: true } })),
+		1
+	)
+	assert.equal(aspect_of(media({ type: "application/zip" })), 1)
+	assert.equal(aspect_of(media({ type: "application/pdf" })), AR_MIN)
+	// Legacy media (no probe) degrade to a square, never to a broken layout
+	assert.equal(aspect_of(media({ type: "image/jpeg" })), 1)
+	assert.equal(aspect_of(undefined), 1)
 })
 
 test("durations read like a player, not like a number", () => {

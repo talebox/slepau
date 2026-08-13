@@ -64,7 +64,7 @@ fn dispatch(
 	// Like get_all, but paged
 	let get_paged = |query: CursorQuery| {
 		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
-		chunks.sort(SortType::Created);
+		chunks.sort(query.sort);
 		let limit = query.limit.min(MAX_PAGE_LIMIT);
 		let search = query
 			.search
@@ -75,11 +75,12 @@ fn dispatch(
 			.0
 			.iter()
 			.filter(|v| {
-				search.as_ref().map_or(true, |s| {
-					let m = v.read().unwrap();
-					m.name.to_lowercase().contains(s.as_str())
-						|| m.id.to_quint().contains(s.as_str())
-				})
+				let m = v.read().unwrap();
+				query.kind.map_or(true, |k| k.matches(&m))
+					&& search.as_ref().map_or(true, |s| {
+						m.name.to_lowercase().contains(s.as_str())
+							|| m.id.to_quint().contains(s.as_str())
+					})
 			})
 			.collect::<Vec<_>>();
 		let iter = items.iter();
@@ -150,7 +151,9 @@ mod tests {
 	use super::*;
 	use crate::db::{
 		meta::FileMeta,
+		probe::{Probe, SourceKind},
 		version::{VersionReference, VersionString},
+		view::KindFacet,
 		Media,
 	};
 
@@ -190,6 +193,13 @@ mod tests {
 	/// Parses a reply's value as JSON
 	fn value_json(r: &SocketMessage) -> Value {
 		serde_json::from_str(r.value.as_deref().unwrap()).unwrap()
+	}
+
+	/// Post-add surgery on a media's meta — the socket layer reads whatever
+	/// the DB holds, so tests shape it directly.
+	fn edit_meta(db: &LockedAtomic<DB>, id: MediaId, f: impl FnOnce(&mut FileMeta)) {
+		let m = db.read().unwrap().get(id).unwrap();
+		f(&mut m.write().unwrap().meta);
 	}
 
 	fn paged_msg(query: &CursorQuery) -> SocketMessage {
@@ -297,6 +307,94 @@ mod tests {
 			.collect::<Vec<_>>();
 		// 'c' isn't in the proquint alphabet, so no id can accidentally match
 		assert_eq!(names, ["Wildcat", "Cat Picture"]);
+	}
+
+	#[test]
+	fn views_all_paged_kind_facet_filters() {
+		let db = test_db();
+		let picture = add_media(&db, 1, "Picture", "john", 1);
+		let song = add_media(&db, 2, "Song", "john", 2);
+		let mystery = add_media(&db, 3, "Mystery", "john", 3);
+		let clip = add_media(&db, 4, "Clip", "john", 4);
+		// Kind by mime alone (legacy, unprobed)
+		edit_meta(&db, picture, |m| m._type = "image/png".into());
+		edit_meta(&db, song, |m| m._type = "audio/mpeg".into());
+		// The probe is authoritative over a useless mime...
+		edit_meta(&db, clip, |m| {
+			m._type = "application/octet-stream".into();
+			m.probe = Some(Probe {
+				kind: SourceKind::Video,
+				..Default::default()
+			});
+		});
+		// ...but an empty (failed) probe falls back to the mime
+		edit_meta(&db, mystery, |m| m.probe = Some(Probe::default()));
+
+		let names_for = |kind: KindFacet| {
+			let r = dispatch(
+				paged_msg(&CursorQuery {
+					kind: Some(kind),
+					..Default::default()
+				}),
+				&db,
+				"john",
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)["data"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|m| m["name"].as_str().unwrap().to_string())
+				.collect::<Vec<_>>()
+		};
+
+		assert_eq!(names_for(KindFacet::Image), ["Picture"]);
+		assert_eq!(names_for(KindFacet::Audio), ["Song"]);
+		assert_eq!(names_for(KindFacet::Video), ["Clip"]);
+		assert_eq!(names_for(KindFacet::Other), ["Mystery"]);
+		assert!(names_for(KindFacet::Document).is_empty());
+	}
+
+	#[test]
+	fn views_all_paged_sorts_by_size_on_request() {
+		let db = test_db();
+		let a = add_media(&db, 1, "A", "john", 1);
+		let b = add_media(&db, 2, "B", "john", 2);
+		let c = add_media(&db, 3, "C", "john", 3);
+		// Sizes inverted against creation order, so the two sorts disagree
+		edit_meta(&db, a, |m| m.size = 300);
+		edit_meta(&db, b, |m| m.size = 200);
+		edit_meta(&db, c, |m| m.size = 100);
+
+		let names_for = |query: CursorQuery| {
+			let r = dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
+			value_json(&r)["data"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|m| m["name"].as_str().unwrap().to_string())
+				.collect::<Vec<_>>()
+		};
+
+		// Default stays newest-first
+		assert_eq!(names_for(CursorQuery::default()), ["C", "B", "A"]);
+		assert_eq!(
+			names_for(CursorQuery {
+				sort: SortType::Size,
+				..Default::default()
+			}),
+			["A", "B", "C"]
+		);
+		// The cursor pages within the sorted, filtered list
+		assert_eq!(
+			names_for(CursorQuery {
+				sort: SortType::Size,
+				cursor: Some(Cursor::After(b)),
+				..Default::default()
+			}),
+			["B", "C"]
+		);
 	}
 
 	#[test]

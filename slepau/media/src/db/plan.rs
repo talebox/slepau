@@ -768,6 +768,105 @@ fn artifact_satisfies(
 	true
 }
 
+/// A queued build's provisional answer — the rung of the ladder to serve
+/// *today*, while the real one builds.
+#[derive(Clone, Debug)]
+pub enum Standin {
+	/// An already-built smaller (or other-format) member of the same family
+	Artifact(VersionString),
+	/// The original file, when a browser can render it as-is
+	Original,
+}
+
+/// Rasters every mainstream browser decodes natively — what lets an original
+/// stand in for its own conversion.
+const WEB_SAFE_RASTERS: [&str; 5] = [
+	"image/jpeg",
+	"image/png",
+	"image/webp",
+	"image/gif",
+	"image/avif",
+];
+/// Originals above this many bytes don't stand in: past it, "something now"
+/// stops being now on a slow link, and the 202 dance is honest again.
+const STANDIN_WIRE_CAP: u64 = 20_000_000;
+/// The original only stands in for stage-class requests (the poster key and
+/// up). A *grid* of cold thumbs answering with dozens of full originals is a
+/// bandwidth spike, and a thumb build blocks for ~2s anyway.
+const STANDIN_STAGE_PIXELS: u64 = 1000 * 1000;
+
+/// The best answer a queued request can get *today* — the ladder's promise
+/// that a display URL never returns nothing.
+///
+/// Deliberately not `find_satisfying`: that one asks "is this artifact *the*
+/// answer?" and keeps its quality floor. This asks "what's the best rung that
+/// exists right now?", where anything beats a blank stage — so the floor is
+/// dropped, and even the raster format may differ (the served content-type is
+/// sniffed from the bytes). What may never differ is *content*: the transform
+/// tuple must match exactly, and cross-family (a waveform for a video) is
+/// nonsense.
+pub fn standin(
+	meta: &FileMeta,
+	request: &Version,
+	versions: &HashMap<VersionString, VersionInfo>,
+) -> Option<Standin> {
+	let effective = normalize(meta, request).ok()?;
+	if effective.is_empty() {
+		return None;
+	}
+	// Copy-cuts are exact-key-only, same as in `artifact_satisfies`
+	if effective.c_v.as_deref() == Some("copy") || effective.c_a.as_deref() == Some("copy")
+	{
+		return None;
+	}
+	let target = effective._type.as_deref().unwrap_or(meta._type.as_str());
+	let family = target.split('/').next().unwrap_or_default();
+	let mut best: Option<(u64, &VersionString)> = None;
+	for (key, info) in versions {
+		if info.error.is_some() {
+			continue;
+		}
+		let Some(aprobe) = &info.meta.probe else {
+			continue;
+		};
+		let Ok(akey) = key.to_version() else {
+			continue;
+		};
+		if akey.transform() != effective.transform() {
+			continue;
+		}
+		if info.meta._type.split('/').next().unwrap_or_default() != family {
+			continue;
+		}
+		// Never *bigger* than asked: a stand-in that outweighs the answer on
+		// the wire defeats the point
+		if let (Some(max), Some((w, h))) = (&effective.max, aprobe.dims()) {
+			if !fits(w, h, max) {
+				continue;
+			}
+		}
+		let pixels = aprobe.pixels();
+		if best.map_or(true, |(bp, _)| pixels > bp) {
+			best = Some((pixels, key));
+		}
+	}
+	if let Some((_, key)) = best {
+		return Some(Standin::Artifact(key.clone()));
+	}
+	// No rung at all. The original itself then, when a browser could render
+	// it as-is: same content (no transform), a raster it decodes natively,
+	// asked at stage size, and light enough that "now" stays true on the wire.
+	(!effective.has_transform()
+		&& family == "image"
+		&& WEB_SAFE_RASTERS.contains(&meta._type.as_str())
+		&& meta.size <= STANDIN_WIRE_CAP
+		&& effective
+			.max
+			.as_ref()
+			.map_or(true, |m| max_pixels(m) >= STANDIN_STAGE_PIXELS))
+	.then_some(Standin::Original)
+}
+
 /// Pairs a bitrate ceiling with the size class it actually looks good at:
 /// 2Mbps spread over 4k is visible starvation, 1080p-class at the same bits is
 /// sharp — the same thing a rendition ladder encodes.
@@ -1625,6 +1724,101 @@ mod test {
 		assert!(matches!(
 			plan(&m, &request(built), &versions),
 			Plan::ServeExisting(_)
+		));
+	}
+
+	// --- The ladder: stand-ins for queued builds ---
+
+	#[test]
+	fn standin_serves_smaller_rung_below_the_floor() {
+		let m = raster_meta(4000, 4000, "image/png");
+		let rung = "max=500_2&type=image/webp";
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from(rung),
+			raster_artifact("image/webp", 500, 500),
+		);
+		// The floor keeps this a Transcode for `plan` — 8× under the bound —
+		// which is exactly when the ladder has to answer with the 500
+		let req = request("type=image/webp&max=2000_2");
+		assert!(matches!(plan(&m, &req, &versions), Plan::Transcode(_)));
+		assert!(matches!(
+			standin(&m, &req, &versions),
+			Some(Standin::Artifact(key)) if key == VersionString::from(rung)
+		));
+	}
+
+	#[test]
+	fn standin_never_crosses_transforms_or_families() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("max=500_2&ss=1&type=image/webp"),
+			raster_artifact("image/webp", 500, 281),
+		);
+		// The poster (`ss=1`) is different content from a plain frame-less ask,
+		// and a video original can't stand in for an image
+		assert!(standin(&m, &request("type=image/webp&max=2000_2"), &versions).is_none());
+		// …but it *is* the right stand-in for a bigger ask of the same frame
+		assert!(matches!(
+			standin(&m, &request("ss=1&type=image/webp&max=2000_2"), &versions),
+			Some(Standin::Artifact(_))
+		));
+	}
+
+	#[test]
+	fn original_stands_in_for_stage_asks_only() {
+		let m = raster_meta(4000, 4000, "image/jpeg");
+		let none: HashMap<VersionString, VersionInfo> = Default::default();
+		// A stage-class ask on a web-safe raster: the original beats a blank
+		assert!(matches!(
+			standin(&m, &request("type=image/webp&max=2000_2"), &none),
+			Some(Standin::Original)
+		));
+		// A grid thumb doesn't get it: dozens of full originals is a bandwidth
+		// spike, and a thumb build blocks briefly anyway
+		assert!(standin(&m, &request("type=image/webp&max=500_2"), &none).is_none());
+		// A source the browser can't render never stands in for its own page
+		let mut pdf = FileMeta::default();
+		pdf._type = "application/pdf".into();
+		pdf.probe = Some(Probe {
+			kind: SourceKind::Document,
+			..Default::default()
+		});
+		assert!(standin(&pdf, &request("type=image/webp&max=2000_2"), &none).is_none());
+	}
+
+	#[test]
+	fn standin_skips_errored_and_oversized_rungs() {
+		let m = raster_meta(8000, 8000, "image/png");
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		let mut errored = raster_artifact("image/webp", 500, 500);
+		errored.error = Some("boom".into());
+		versions.insert(VersionString::from("max=500_2&type=image/webp"), errored);
+		// Bigger than asked outweighs the answer on the wire — not a stand-in
+		versions.insert(
+			VersionString::from("max=4000_2&type=image/webp"),
+			raster_artifact("image/webp", 4000, 4000),
+		);
+		assert!(matches!(
+			standin(&m, &request("type=image/webp&max=2000_2"), &versions),
+			Some(Standin::Original)
+		));
+	}
+
+	#[test]
+	fn video_rung_stands_in_but_video_original_never_does() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 8_000_000);
+		let none: HashMap<VersionString, VersionInfo> = Default::default();
+		assert!(standin(&m, &request("max=1000_2"), &none).is_none());
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("max=500_2"),
+			video_artifact("video/mp4", 960, 540, Some(30.0)),
+		);
+		assert!(matches!(
+			standin(&m, &request("max=1000_2"), &versions),
+			Some(Standin::Artifact(_))
 		));
 	}
 

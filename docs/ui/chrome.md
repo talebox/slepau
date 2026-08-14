@@ -437,6 +437,56 @@ Treatments (free ground — the docs are silent on typography):
 
 Labels stay readable and thumb-tappable (`plan.md:127-128`).
 
+### What the metal turned out to want — built
+
+Tuned by eye on `/hue`, which paints both themes at once. Five
+decisions, and one thing shelved:
+
+- **The rim left `--background` for a mid tone (`--rim-l`).** An
+  engraving needs headroom either side of its ground; 0.955 has 0.045
+  of it upward, where oklch can barely hold chroma anyway, and 0.23 has
+  the same problem pointing the other way. In the middle the cut can go
+  both ways in both themes.
+- **Light and dark are decided in one place.** `water.css` ships
+  *scalars* — `--rim-l`, `--etch-*`, `--grain-*`, `--sel-*`, `--hov-*` —
+  and the element that knows the hue composes the `oklch()`. They have
+  to be scalars: the rim takes safety's hue and a gear takes its
+  island's, so a colour built up there would bake `--h` in and no
+  descendant could rejoin it. It is also the only reason a page can
+  show both themes side by side; a component reading
+  `prefers-color-scheme` can only ever show you the one you are in. The
+  per-component dark blocks are gone.
+- **`--sel-l`/`--sel-cm` are no longer `--selection`'s twins.** They
+  paint a gear's line, not a text highlight. Don't retune them
+  together.
+- **The finish is scattered notches, seeded.** Concentric turning marks
+  were the first try and were wrong — rotationally symmetric, so they
+  held dead still while the ring turned and read as a drawn diagram.
+  Scattered marks turn with the metal. They keep off the rim's words (a
+  fixed wedge; the words turn with the rim too), and on the train they
+  ride the *word's* conveyor rather than the rack: same speed either
+  way, but each pattern is only seamless across the loop it repeats on,
+  and the gap left for a word has to come back around on the word's
+  beat. Density carries over from the ring, so unrolling doesn't change
+  how finely the metal is worked.
+- **The etch is written and defaulted off.** Three copies within a
+  whisker of the metal's own tone is the only version that reads as
+  *cut* rather than as ink on it — give the body its own colour and the
+  walls turn into a drop shadow — but at this cap height cut and
+  legible never quite met. The knob (`cut`) is geometry and stays a
+  prop: a `<text>` on a `<textPath>` has its own x/y ignored, so the
+  relief is three arcs. That is how it spent a while looking like a
+  knob that did nothing.
+
+And two things the ring hid and the train didn't. A stopped gear kept
+following the clock — `held = phiu` in a reactive statement makes phiu
+a dependency, so the frozen frame was recomputed every frame it was
+meant to be ignoring; it is a per-name map read through a call now. And
+a jam anywhere used to stop everything to its right: the right rack is
+a **driver** — both racks are the one rim, unrolled — so the walk runs
+from every end a run is driven from, and a gear only stops when the jam
+cuts it off from all of them.
+
 ## Link hygiene on the gears
 
 Symptom: Chromium paints a visited gear black; underlines appear.

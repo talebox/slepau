@@ -32,6 +32,34 @@ const SPANS = 36; //       how finely we search the rack spacing
 
 export const pitch_r = (n) => (M * n) / 2;
 const wrap = (x) => x - Math.floor(x);
+/** an angle folded into (-π, π] — for "how far apart", not "which way round" */
+const wrap_angle = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+
+/**
+ * The finish, in both poses: short notches scattered over a band.
+ *
+ * Scattered, and therefore *seeded* — same machine, same speckle, every time.
+ * This file's contract is that the layout is a pure function of its input (see
+ * the test of the same name), and a texture that reshuffled itself on every
+ * re-solve would be a surface that crawled whenever the window moved. The
+ * generator is the plainest LCG there is; nothing here needs randomness to be
+ * good, only to be repeatable.
+ */
+const seeded = (s) => () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+/**
+ * One notch: a short segment along `way` — the direction the surface travels
+ * — leaned off it by `j`. Along the travel, because that is how a part is
+ * worked as it moves; marks square to it would read as knurling, which is a
+ * grip, not a finish.
+ */
+const notch = (p, way, half, j) => {
+	const n = [way[1], -way[0]];
+	const d = [
+		(Math.cos(j) * way[0] + Math.sin(j) * n[0]) * half,
+		(Math.cos(j) * way[1] + Math.sin(j) * n[1]) * half,
+	];
+	return `M ${p[0] - d[0]} ${p[1] - d[1]} L ${p[0] + d[0]} ${p[1] + d[1]} `;
+};
 /** degrees turned per cycle, as css sees them. dir +1 = CCW on screen. */
 const turn = (n, dir) => (-dir * 360 * STEP) / n;
 /** label size that fits inside a gear of pitch radius r */
@@ -81,6 +109,149 @@ export function rack(x, dir, q, y0, y1) {
 }
 
 /**
+ * A horizontal rack — the vertical one turned a quarter, and the serration's
+ * shape (docs/ui/chrome.md, "The anatomy"). Teeth point along `dir` in y (+1
+ * = downwards, which puts the backing above and the gear below), centres at
+ * x = P·(j + q). Drawn well past [x0, x1], same as `rack`, so the travel loop
+ * never shows an end.
+ */
+export function rack_h(y, dir, q, x0, x1) {
+	const root = y - dir * DED;
+	const tip = y + dir * ADD;
+	const back = y - dir * (DED + BACK);
+	const w = TOOTH * P;
+	const over = (STEP + 2) * P;
+	const [a, b] = [x0 - over, x1 + over];
+	let d = `M ${a} ${back} L ${a} ${root}`;
+	for (let j = Math.ceil(a / P - q); P * (j + q) - w / 2 < b; j++) {
+		const c = P * (j + q);
+		d += ` L ${c - w / 2} ${root} L ${c - w / 4} ${tip}`;
+		d += ` L ${c + w / 4} ${tip} L ${c + w / 2} ${root}`;
+	}
+	return d + ` L ${b} ${root} L ${b} ${back} Z`;
+}
+
+/**
+ * Where a gear's teeth must sit to mesh a horizontal rack it rides at centre
+ * x — the chrome's one equation (docs/ui/chrome.md, "The anatomy"). The rack's
+ * pitch line is one pitch radius above the centre, its teeth at x = P·(j + q):
+ *
+ *     p = x/P − q + N/4 + ½        (mod 1)
+ *
+ * The N/4 is where the contact point sits on a gear whose phase is counted
+ * from the +x axis; the ½ is the half-pitch stagger that lands a rack tooth in
+ * a gear gap. What matters more than either is the *shape*: p is linear in x
+ * with slope 1/P, which is rolling without slipping, exactly — one pitch of
+ * travel is one tooth of turn, at every x, with nothing tuned by eye. Hold x
+ * and turn the gear instead and the same equation runs the other way: one
+ * tooth of turn is one pitch of rack travel, which is the tick.
+ */
+export const seat_h = (n, x, q = 0) => wrap(x / P - q + n / 4 + 0.5);
+
+/**
+ * How much room a partner leaves a gear of tip radius `tip` standing at `at`:
+ * ≥ 0 is clear, < 0 is meshed (or crashed). Three kinds, because the machine
+ * has three: an ordinary gear, the ring it sits *inside*, and a rack.
+ */
+function clearance(at, tip, p) {
+	if (p.kind === "rack") return p.dir * (at[0] - p.x) - tip - ADD;
+	const d = Math.hypot(at[0] - p.c[0], at[1] - p.c[1]);
+	return p.internal ? p.tip - d - tip : d - p.tip - tip;
+}
+
+/**
+ * How wide the gap has to be to *read* as one, and the whole of the disengage's
+ * taste: one tooth's reach, which is a little under half a tooth's height. In
+ * module units, so it is the same fraction of a tooth at every pitch and there
+ * is no pixel knob to drift.
+ */
+export const GAP = ADD;
+
+/**
+ * The smallest step along `u` that leaves every partner `margin` clear, or null
+ * if no step does. Scanned, then bisected, rather than bisected outright:
+ * clearance is *not* monotone in the distance — a planet leaving its ring
+ * inwards clears at 2·ADD and fouls it again on the far side, and a gear
+ * stepping off a rack walks into its neighbour — so what we want is the first
+ * crossing, and only that one is well defined. Asking for the margin *here*,
+ * rather than adding it to the answer afterwards, is the difference: some of
+ * these openings are thin, and a distance nudged past one lands back in mesh.
+ */
+function reach(at, tip, u, ps, margin, far) {
+	const gap = (d) =>
+		Math.min(...ps.map((p) => clearance([at[0] + u[0] * d, at[1] + u[1] * d], tip, p)));
+	const step = far / 192;
+	let lo = 0;
+	for (let d = step; d <= far; d += step) {
+		if (gap(d) < margin) {
+			lo = d;
+			continue;
+		}
+		let hi = d;
+		for (let i = 0; i < 40; i++) {
+			const m = (lo + hi) / 2;
+			if (gap(m) >= margin) hi = m;
+			else lo = m;
+		}
+		return hi;
+	}
+	return null;
+}
+
+/**
+ * The disengage (docs/ui/chrome.md, "Home is the machine unfolded"): where a
+ * gear goes when it drops out of mesh, and how far. Both are geometry, so both
+ * are solved here — against the very partners the mesh was solved against —
+ * rather than being a hand-picked offset that stops being true the first time
+ * an island changes size.
+ *
+ * The rule is the only one that needs no taste: **the shortest displacement, in
+ * any direction, that leaves every partner a visible `GAP` — and it has to be
+ * short.** So we sweep the directions rather than guess a few: a gear mid-chain
+ * has a partner on each side and leaves sideways, a planet falls into the
+ * ring's hole, a gear on a rack steps off it, and none of those three had to be
+ * written down.
+ *
+ * The bound is not decoration. Without it the sweep will happily *pass through*
+ * a neighbour and report the clearance on its far side — which is a real gap,
+ * three radii away, and reads as the gear having left the building rather than
+ * having dropped out of mesh. A disengage is a hop off the bearing, so nothing
+ * further than the gear's own tip radius counts as one.
+ *
+ * `strangers` are the gears this one was never meshed with: they can't say
+ * where it goes, but they can veto an escape that would crash into them.
+ * `away` breaks the many ties — a chain's two sideways escapes cost exactly
+ * the same — towards the side of the line the rest of the machine isn't on.
+ *
+ * **`d = 0` means pinned**, and it is a real answer, not a failure. A lone gear
+ * with a rack on each side has nowhere to go, and a chain hemmed in by both
+ * racks has nowhere *short*: sideways is a rack and lengthways is a neighbour.
+ * The train is honestly tighter than the ring, and a machine that can't
+ * disengage a gear has to say so some other way — which is exactly the question
+ * docs/ui/chrome.md leaves to the playground.
+ */
+export function retract(at, tip, ps, away = at, strangers = []) {
+	if (!ps.length) return { u: [0, 1], d: 2 * ADD };
+	const TRIES = 96;
+	const outs = [];
+	for (let i = 0; i < TRIES; i++) {
+		const a = (2 * Math.PI * i) / TRIES;
+		const u = [Math.cos(a), Math.sin(a)];
+		const d = reach(at, tip, u, ps, GAP, tip);
+		if (d === null) continue;
+		if (strangers.some((g) => clearance([at[0] + u[0] * d, at[1] + u[1] * d], tip, g) < 0))
+			continue;
+		outs.push({ u, d, free: -((away[0] - at[0]) * u[0] + (away[1] - at[1]) * u[1]) });
+	}
+	if (!outs.length) return { u: [0, 0], d: 0 };
+	const least = Math.min(...outs.map((o) => o.d));
+	const { u, d } = outs
+		.filter((o) => o.d <= least * 1.02)
+		.reduce((a, b) => (b.free > a.free ? b : a));
+	return { u, d };
+}
+
+/**
  * The smallest ring that still lets every planet clear its neighbours — so
  * adding an island, or growing one, widens the ring instead of overlapping
  * it.
@@ -115,8 +286,19 @@ export function ring_teeth(rs) {
  * Paths — the ring's and every planet's — are centred on their own origin;
  * `c` and `at` say where they go. Same contract as solve_train, and for the
  * same reason: placement is a transform, so it can be tweened.
+ *
+ * `grain` scatters short notches across the rim band — a worked surface, in
+ * the same units as everything else. `grain_len` is their length as a fraction
+ * of the band's width.
+ *
+ * `cut` is the etch's relief, as a fraction of the rim word's cap height — how
+ * far the groove's two walls sit either side of its floor. It is here and not
+ * in CSS because it is *geometry*: a `<text>` carrying a `<textPath>` has its
+ * own x/y ignored, so each wall needs its own arc. It is a parameter and not a
+ * constant because it and the etch's *tones* have to be judged together — loud
+ * tones on a hairline offset is the trap that ate an afternoon (see /web/hue).
  */
-export function solve_ring(apps) {
+export function solve_ring(apps, cut = 0.1, grain = 100, grain_len = 0.18, clear = 0.2) {
 	const rs = apps.map((a) => pitch_r(a.teeth));
 	const N = ring_teeth(rs.length ? rs : [pitch_r(26)]);
 	const R = pitch_r(N);
@@ -140,13 +322,81 @@ export function solve_ring(apps) {
 			font: fit(rs[i], a.label ?? a.name ?? ""),
 		};
 	});
+	// Where each planet goes if it drops out of mesh: inwards, towards the hole,
+	// which is the one place a planetary ring is guaranteed to have room. The
+	// solver is told so rather than told the answer (docs/ui/chrome.md).
+	const inner = { c, tip: R - ADD, internal: true };
+	planets.forEach((p, i) => {
+		p.retract = retract(
+			p.at,
+			p.tip,
+			[inner],
+			c,
+			planets.flatMap((o, j) => (j === i ? [] : [{ c: o.at, tip: o.tip }]))
+		);
+	});
 
 	// the rim's name arcs, centred top and bottom. Both run left → right
 	// across their side of the circle, so both read upright.
 	const tr = R + DED + RIM / 2;
-	const arc = (a0, a1, sweep) =>
-		`M ${polarToCartesian(a0, tr, [0, 0]).join(" ")} A ${tr} ${tr} 0 0 ${sweep} ` +
-		polarToCartesian(a1, tr, [0, 0]).join(" ");
+	const arc = (a0, a1, sweep, dr = 0) => {
+		const r = tr + dr;
+		return (
+			`M ${polarToCartesian(a0, r, [0, 0]).join(" ")} A ${r} ${r} 0 0 ${sweep} ` +
+			polarToCartesian(a1, r, [0, 0]).join(" ")
+		);
+	};
+	// …and the same arcs either side, for the etch's two walls to ride: `hi`
+	// under the letters, `lo` over them. Upright at the top means glyphs grow
+	// outward, so their underside is inward; at the bottom, the reverse.
+	const font = RIM * 0.62;
+	const ETCH = font * cut;
+	// …and the sub-line rides a hair up from the band's centre — "up" from the
+	// letters' own point of view, which at the bottom of the circle is inward.
+	// By eye: it sat low against the wordmark opposite it.
+	const SUB = RIM * 0.15;
+
+	/**
+	 * The rim's finish (see `notch`), one path for the lot of them.
+	 *
+	 * The two word arcs are kept clear. The rim's words turn with the rim, so
+	 * the exclusion is a fixed wedge in the ring's own frame — no texture ever
+	 * drifts behind a letter. `clear` is how much of each word arc it takes,
+	 * centred on the arc, because the arcs are the only measure of the words
+	 * this file has: the glyphs are laid out by the browser, not here.
+	 */
+	const notches = (() => {
+		if (grain <= 0) return "";
+		const rand = seeded(20250814);
+		const inner = R + DED;
+		const band = outer - inner;
+		const len = band * grain_len;
+		// the word arcs above span 0.76π each, centred on top and bottom
+		const keep = Math.max(0, clear) * 0.38 * Math.PI;
+		const behind = (a) => {
+			if (keep <= 0) return false;
+			const d = Math.abs(wrap_angle(a - Math.PI / 2));
+			return d < keep || Math.PI - d < keep;
+		};
+		let d = "";
+		for (let i = 0; i < grain; i++) {
+			// a notch that lands on a word is re-drawn rather than dropped, so the
+			// knob still means "this many marks" once the words have their room
+			let a = rand() * 2 * Math.PI;
+			for (let t = 0; t < 8 && behind(a); t++) a = rand() * 2 * Math.PI;
+			if (behind(a)) continue;
+			// inset from both edges: a notch straddling the silhouette reads as a
+			// nick in the part, not a mark on it
+			const p = polarToCartesian(a, inner + band * (0.1 + 0.8 * rand()), [0, 0]);
+			const m = Math.hypot(p[0], p[1]) || 1;
+			// the ring travels along its tangent — taken from the point rather than
+			// the angle, so this owes nothing to polar conventions
+			const way = [-p[1] / m, p[0] / m];
+			const j = (rand() - 0.5) * 0.9;
+			d += notch(p, way, (len * (0.35 + 0.65 * rand())) / 2, j);
+		}
+		return d;
+	})();
 
 	return {
 		size,
@@ -160,8 +410,14 @@ export function solve_ring(apps) {
 			`a ${outer} ${outer} 0 1 1 ${-2 * outer} 0 z ${gear(N, 0, [0, 0], true)}`,
 		turn: turn(N, 1),
 		top: arc(Math.PI * 0.88, Math.PI * 0.12, 1),
-		bottom: arc(Math.PI * 1.12, Math.PI * 1.88, 0),
-		font: RIM * 0.62,
+		bottom: arc(Math.PI * 1.12, Math.PI * 1.88, 0, -SUB),
+		top_hi: arc(Math.PI * 0.88, Math.PI * 0.12, 1, -ETCH),
+		top_lo: arc(Math.PI * 0.88, Math.PI * 0.12, 1, ETCH),
+		bottom_hi: arc(Math.PI * 1.12, Math.PI * 1.88, 0, ETCH - SUB),
+		bottom_lo: arc(Math.PI * 1.12, Math.PI * 1.88, 0, -ETCH - SUB),
+		font,
+		cut,
+		grain: notches,
 		// what the planets leave free in the middle — the centre label's box
 		hole: R - 2 * Math.max(...rs, 0) - ADD,
 		planets,
@@ -453,7 +709,15 @@ function build_snake(apps, rows, W) {
  * where it goes — placement is a transform, not baked coordinates, so
  * layouts can be tweened (docs/ui/plan.md, "The gears": the morph).
  */
-export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
+export function solve_train(
+	apps,
+	box_w = 0,
+	box_h = 0,
+	align = "center",
+	grain = 100,
+	grain_len = 0.18,
+	clear = 0.2
+) {
 	const n = apps.length;
 	const edge = DED + BACK;
 	if (!n)
@@ -468,7 +732,7 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 			right: "",
 			left_slide: 0,
 			right_slide: 0,
-			rim: { x: [0, 0], font: 1 },
+			rim: { x: [0, 0], font: 1, D: 1, grain: ["", ""] },
 		};
 	const bw = box_w || 400;
 	const bh = box_h || 700;
@@ -531,6 +795,74 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 		});
 	}
 
+	// …and where each one goes if it drops out of mesh. The chain names its own
+	// partners; a gear that rides a rack answers to that too, and every gear it
+	// was never meshed with gets a veto on the escape (docs/ui/chrome.md, "Home
+	// is the machine unfolded"). Unlike the ring's planets there is no hole to
+	// fall into here, so most of these leave sideways, off the line of the
+	// chain — which is what "breaks the chain" has to look like.
+	const racks = {
+		left: { kind: "rack", x: dx, dir: 1 },
+		right: { kind: "rack", x: W + dx, dir: -1 },
+	};
+	const mid = gears
+		.reduce((s, k) => [s[0] + k.at[0], s[1] + k.at[1]], [0, 0])
+		.map((v) => v / gears.length);
+	for (const g of gs) {
+		const ride = g.rider ?? g.length - 1;
+		g.forEach((k, i) => {
+			// `at`, never `c`: a gear's own `c` is where it sits inside its run.
+			const nb = [g[i - 1], g[i + 1]].filter(Boolean);
+			const ps = nb.map((o) => ({ c: o.at, tip: o.tip }));
+			if (i === 0) ps.push(g.out > 0 ? racks.left : racks.right);
+			if (g.both && i === ride) ps.push(racks.right);
+			// a rack this gear doesn't ride still gets a veto: in a stacked
+			// layout the far one is close enough to be walked into
+			k.retract = retract(k.at, k.tip, ps, mid, [
+				...gears.flatMap((o) =>
+					o === k || nb.includes(o) ? [] : [{ c: o.at, tip: o.tip }]
+				),
+				...[racks.left, racks.right].filter((r) => !ps.includes(r)),
+			]);
+		});
+	}
+
+	// The unrolled rim: font, wrap period, and the finish on the racks' backs.
+	//
+	// The notches ride the *words'* conveyor and not the rack. Both travel at
+	// the teeth's speed, so nothing drifts either way — but each pattern is only
+	// seamless across the loop it repeats on, and the rack's is a few pitches
+	// while the word's is D. A texture has to come back around on the same beat
+	// as the thing it keeps clear of, or the gap it left would land somewhere
+	// else every loop.
+	const rim_font = BACK * 0.55;
+	const D = h + rim_font * 14;
+	const rack_grain = (x0, seed) => {
+		if (grain <= 0) return "";
+		const rand = seeded(seed);
+		// the ring's own density, per unit of band — unrolling the machine
+		// shouldn't change how finely its metal is worked
+		const tr = pitch_r(ring_teeth(rs)) + DED + RIM / 2;
+		const count = Math.round((grain / (2 * Math.PI * tr * RIM)) * D * BACK);
+		const len = BACK * grain_len;
+		const mid = h / 2; // the word's own place in the period
+		// what a ten-glyph rim word takes at this cap height, plus the air `clear`
+		// buys it — the same knob the ring's arcs spend
+		const keep = rim_font * 6 * (0.5 + Math.max(0, clear));
+		let d = "";
+		for (let i = 0; i < count; i++) {
+			let y = mid + (rand() - 0.5) * D;
+			for (let t = 0; t < 8 && Math.abs(y - mid) < keep; t++)
+				y = mid + (rand() - 0.5) * D;
+			if (Math.abs(y - mid) < keep) continue;
+			// inset from both edges of the backing, as on the rim
+			const x = x0 + BACK * (0.1 + 0.8 * rand());
+			const j = (rand() - 0.5) * 0.9;
+			d += notch([x, y], [0, 1], (len * (0.35 + 0.65 * rand())) / 2, j);
+		}
+		return d;
+	};
+
 	const one = gs[0];
 	// the gear the right rack rides: the chain's appointed rider, a lone
 	// row's tail, or — in the column — whichever spanning gear it drives.
@@ -569,7 +901,11 @@ export function solve_train(apps, box_w = 0, box_h = 0, align = "center") {
 		// the way it rides the ring's rim band
 		rim: {
 			x: [PAD + BACK / 2, w - PAD - BACK / 2],
-			font: BACK * 0.55,
+			font: rim_font,
+			D,
+			// one period each, the component tiles them; different seeds, or the
+			// two backs would come out mirrored
+			grain: [rack_grain(PAD, 20250814), rack_grain(w - PAD - BACK, 611)],
 		},
 	};
 }

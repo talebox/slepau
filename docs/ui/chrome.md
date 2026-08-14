@@ -524,7 +524,7 @@ the knob the machine already designed in: `sizes` from how much each
 island actually holds (`Gears.svelte:74-78`) instead of the hardcoded
 `Home.svelte:89-104`.
 
-## The playground
+## The playground — built, at `/play`
 
 The one animation that wracked brains — how the chrome shows work and
 trouble without crowding the eyes — is settled in a sandbox, not in
@@ -544,6 +544,43 @@ button plus a **Fail** toggle.
 **Scene 2 — the machine.** Per-gear disengage vs. whole-machine stop;
 the train's honest half-stop; ring-hue-as-safety readability; the
 disengage's static readability in the frozen (reduced-motion) frame.
+
+It mounts the real `Chrome.svelte` and `Gears.svelte` and speaks through
+the real `work$` channel, so nothing it teaches is a claim about a copy.
+A **Copy KNOBS** button writes the settled values out; when they stop
+moving they land in `@utils/chrome` and the page can go.
+
+### What it has already falsified — open
+
+Two sentences above did not survive contact with the geometry. Both are
+left in place with this note rather than quietly edited, because the
+decision is the reader's:
+
+- **"An ~8px tooth-sliver … visually merging with the serration's
+  end."** It doesn't merge, and it can't. A gear meshing a rack rides
+  one pitch radius *below* its pitch line — that is what meshing is — so
+  what shows at rest is the gear's right edge, half a diameter down the
+  left border, not a nub tucked against the serration's end. The rest
+  pose is real and self-teaching; the sentence that justified it was
+  describing a picture the mesh does not draw. Turn *Rest sliver* and
+  decide whether it reads as one object or two.
+- **The train often cannot disengage at all.** "Disengage: the jammed
+  gear drops out of mesh" is free on the ring — every planet falls into
+  the hole, the same short drop, always. In the train a gear is hemmed
+  in by a rack on each side: sideways is a rack, lengthways is a
+  neighbour, and there is no *short* way out. `retract` reports `d = 0`
+  for those (a lone gear spanning both racks always; two of four on a
+  phone-shaped box) rather than inventing a direction, and the machine
+  has to say it another way. This sharpens "it does make narrow louder
+  than wide" into something stronger: **narrow may have to answer with
+  the stop**, and the disengage may be a wide-layout vocabulary that
+  the train borrows only where it has room.
+
+The bound is worth naming, because removing it looks like a fix and
+isn't: a direction search with no cap will happily pass *through* a
+neighbour and report the daylight on its far side. That is a real gap,
+three radii away, and it reads as the gear having left the building.
+Nothing further than the gear's own tip radius counts as a disengage.
 
 ## What this refuses
 
@@ -572,15 +609,16 @@ disengage's static readability in the frozen (reduced-motion) frame.
 
 | Move | Frontend-only? | Backend work | Blocked on |
 |---|---|---|---|
-| Gear link hygiene (`:visited`, underline) | ✓ | — | confirm the Chromium mechanism |
-| `--h` up to `.place`; etch + graffiti treatments | ✓ | — | chroma loudness (knob) |
+| ~~Gear link hygiene (`:visited`, underline)~~ | ✓ | — | **written**; confirm in a browser |
+| ~~`--h` up to the `<a>`; etch + graffiti treatments~~ | ✓ | — | **built**; chroma loudness is a knob on `/play` |
 | Download my data → `Account.svelte` | ✓ | — | — |
 | Machine → shell singleton (out of the home island) | ✓ | — | the `contain` seam |
-| Serration component (rack pose, safety hue) | ✓ | — | — |
-| Safe-area variables + corner decree | ✓ | — | — |
-| Tick contract store (`web/common`, islands report) | ✓ | — | — |
-| Transient gear (rest/visit/jam, coalescing, whirr) | ✓ | — | playground first |
-| Playground page (two scenes) | ✓ | — | — |
+| ~~Serration component (rack pose, safety hue)~~ | ✓ | — | **built** — `Chrome.svelte` |
+| ~~Safe-area variables + corner decree~~ | ✓ | — | **built**; `expose` lifts them to `:root` |
+| ~~Tick contract store (`web/common`, islands report)~~ | ✓ | — | **built** — `work$` in `@stores/chrome` |
+| ~~Transient gear (rest/visit/jam, coalescing, whirr)~~ | ✓ | — | **built**; the knobs want a person |
+| ~~Playground page (two scenes)~~ | ✓ | — | **built** — `/play` |
+| Islands actually reporting (`fired`/`landed`/`failed`) | ✓ | — | one call site per island |
 | Overlay (blur+tint, ring anchor, back-state) | ✓ | — | verify blur under `--bundled` |
 | Entrance roll-in + drive-order solver output | ✓ | — | δ knob |
 | Recency store (entrance order) | ✓ | — | order vs. stable position (open) |
@@ -600,3 +638,29 @@ per-gear progress plumbing the entrance and the dive need — build the
 plumbing once, under the playground, and the overlay and dive inherit
 it. The machine-to-shell move can land before or with the playground;
 nothing else starts until the singleton exists.
+
+That gate is now open in the sense that matters: the plumbing exists
+and can be turned. What it still wants is a person turning it — the
+knobs ship at the values this doc proposed, which is a guess with a
+slider attached, not a decision. The two findings above are the first
+things to look at.
+
+Where it lives:
+
+| | |
+|---|---|
+| `web/common/utils/gears.js` | `rack_h`, `seat_h`, `retract` — the serration, the seat, the disengage |
+| `web/common/utils/chrome.js` | the knobs, the poses, the visit/jam/whirr schedule |
+| `web/common/stores/chrome.js` | `work$` and the four events |
+| `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |
+| `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` |
+| `web/apps/play/` | the two scenes |
+
+Proved rather than eyeballed, in the file that already does that:
+`gears.test.js` rolls a gear the length of the serration and through
+its ticks and asserts the outlines never touch, and drops every gear of
+every layout out of mesh and asserts it lands in daylight.
+`chrome.test.js` runs the schedule a frame at a time and asserts the
+things the tick contract actually claims — whole teeth, one visit per
+burst, the cap, the uncapped backlog behind a jam, and the same picture
+from the same events.

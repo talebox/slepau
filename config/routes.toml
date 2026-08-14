@@ -86,7 +86,10 @@ root = "talebox"
 # Which slepau are routed by path here. Optional ones are deliberately
 # absent: a route to a service the build doesn't carry is a 502.
 slepau = ["auth", "chunk", "media", "vreji"]
-pages = { "~ ^/emojis/?$" = "emojis/index.html", "~ ^/hue/?$" = "hue/index.html", "~ ^/app" = "shell/shell.html" }
+# `/hue` and `/play` are the two sandboxes the design docs are settled in —
+# the palette and the chrome's motion. Gates, not destinations: when their
+# knobs stop moving the values land in the code and the pages can go.
+pages = { "~ ^/emojis/?$" = "emojis/index.html", "~ ^/hue/?$" = "hue/index.html", "~ ^/play/?$" = "play/index.html", "~ ^/app" = "shell/shell.html" }
 # Plain proxies with no prefix stripped. The guest face: chunk renders a
 # chunk shared with `public` here, logged-out.
 public = { "/page/" = "chunk" }

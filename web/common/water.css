@@ -67,7 +67,7 @@ body {
   --h: calc(var(--hue) + var(--hue-offset));
   /* The two chroma knobs — ground and accent. Islands don't touch
      these; retune here (or in /hue) and everything follows. */
-  --c-bg: 0.015;
+  --c-bg: 0.024;
   --c-acc: 0.2;
   --c-btn: calc(var(--c-bg) * 1.5); /* buttons ride ground, slightly louder */
   --background-body: oklch(0.99 var(--c-bg) var(--h));
@@ -95,6 +95,37 @@ body {
   --tone-ok: oklch(0.55 0.16 150);
   --tone-warn: oklch(0.55 0.16 85);
   --tone-bad: oklch(0.55 0.16 25);
+  /* …and the same three as bare hues, for paints that have to be composed
+     rather than used: the machine's rim takes the safety hue and shades
+     itself around it. */
+  --tone-ok-h: 150;
+  --tone-warn-h: 85;
+  --tone-bad-h: 25;
+  /* The machine (docs/ui/chrome.md), as scalars rather than colours.
+
+     They have to be scalars: the rim's hue follows safety and each gear's
+     follows its island, so the final oklch() can only be composed on the
+     element that knows the hue — a colour built here would bake --h in and
+     no descendant could rejoin it.
+
+     The rim is deliberately a *mid* tone and not --background. An engraving
+     needs headroom on both sides of its ground, and 0.955 has 0.045 of room
+     upward; at that lightness oklch can barely hold chroma either. Move the
+     metal to the middle of the range and the cut has somewhere to go, in
+     both directions, in both themes. */
+  --rim-l: 0.8;
+  --rim-cm: 0.25;
+  --etch-floor-d: -0.26; /* the groove's floor, below the metal */
+  --etch-d: 0.44; /*       and its two walls, either side of the floor */
+  --etch-cm: 0.55;
+  --grain-d: -0.1; /*       the finish: how far a notch sits from the metal,
+                            and how wide it is scored (module units) */
+  --grain-w: 0.5;
+  --sel-l: 0.5; /*          a gear's own line — it started as --selection's
+                            twin and no longer is, so don't retune it there */
+  --sel-cm: 2.3;
+  --hov-l: 0.8; /*          …and the breath of hue it takes on hover */
+  --hov-cm: 0.9;
   --select-arrow: url("data:image/svg+xml;charset=utf-8,%3C?xml version='1.0' encoding='utf-8'?%3E %3Csvg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' height='62.5' width='116.9' fill='%23161f27'%3E %3Cpath d='M115.3,1.6 C113.7,0 111.1,0 109.5,1.6 L58.5,52.7 L7.4,1.6 C5.8,0 3.2,0 1.6,1.6 C0,3.2 0,5.8 1.6,7.4 L55.5,61.3 C56.3,62.1 57.3,62.5 58.4,62.5 C59.4,62.5 60.5,62.1 61.3,61.3 L115.2,7.4 C116.9,5.8 116.9,3.2 115.3,1.6Z'/%3E %3C/svg%3E");
 }
 
@@ -124,6 +155,22 @@ body {
     --tone-ok: oklch(0.72 0.15 150);
     --tone-warn: oklch(0.72 0.15 85);
     --tone-bad: oklch(0.72 0.15 25);
+    /* the metal goes up against a 0.23 ground, not down: same move as light
+       mode's, in the direction that theme has room in */
+    --rim-l: 0.3;
+    --rim-cm: 0.3;
+    /* positive here, and that is not a typo: on dark metal the word reads as
+       raised rather than cut, because a floor below 0.3 has nowhere to go */
+    --etch-floor-d: 0.12;
+    --etch-d: 0.31;
+    --etch-cm: 0.7;
+    /* on dark metal the mark catches light rather than losing it */
+    --grain-d: 0.1;
+    --grain-w: 0.5;
+    --sel-l: 0.68;
+    --sel-cm: 1.4;
+    --hov-l: 0.3;
+    --hov-cm: 0.65;
     --select-arrow: url("data:image/svg+xml;charset=utf-8,%3C?xml version='1.0' encoding='utf-8'?%3E %3Csvg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' height='62.5' width='116.9' fill='%23efefef'%3E %3Cpath d='M115.3,1.6 C113.7,0 111.1,0 109.5,1.6 L58.5,52.7 L7.4,1.6 C5.8,0 3.2,0 1.6,1.6 C0,3.2 0,5.8 1.6,7.4 L55.5,61.3 C56.3,62.1 57.3,62.5 58.4,62.5 C59.4,62.5 60.5,62.1 61.3,61.3 L115.2,7.4 C116.9,5.8 116.9,3.2 115.3,1.6Z'/%3E %3C/svg%3E");
   }
 }

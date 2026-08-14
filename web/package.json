@@ -114,6 +114,13 @@
       "distDir": "./dist_watch/hue",
       "publicUrl": "/web/hue"
     },
+    "play": {
+      "source": [
+        "apps/play/index.html"
+      ],
+      "distDir": "./dist_watch/play",
+      "publicUrl": "/web/play"
+    },
     "shell": {
       "source": [
         "apps/talebox/shell.html"

@@ -25,3 +25,48 @@ import { writable } from "svelte/store";
  *   `lines`  `[label, value]` pairs about you *in this island*
  */
 export const identity$ = writable(null);
+
+/**
+ * The tick contract (docs/ui/chrome.md, "The tick contract").
+ *
+ * The other thing only the island knows: whether its work is landing. The
+ * chrome turns that into the one ambient fact it carries — the gear pays a
+ * visit when something happened, and squats on the corner when something
+ * broke. Four events, and they are the four an island already has:
+ *
+ *     fired()      an action left — a save, a delete, an upload
+ *     landed()     …and the server took it. One pitch.
+ *     failed()     …and it didn't. The gear drops out of mesh.
+ *     resolved()   the failure is dealt with; catch up and go home.
+ *
+ * `remote()` is the fifth and it isn't the island's: it is another member's
+ * save arriving over the socket as a resource ping. Same forward pitch — the
+ * gear doesn't care whose hand turned the machine — counted separately only so
+ * the chrome can be told to ignore them if co-editing turns out noisy.
+ *
+ * Counters, not a queue, and monotonic ones: the chrome reads the difference
+ * since the frame before, so a reader that misses a frame (a background tab,
+ * a slow phone) coalesces instead of losing the news. `jams` counts the
+ * *outstanding* failures, so the gear stays parked while any of them is.
+ *
+ * Nothing here knows what a gear is, and the chrome never calls back into an
+ * island. If a second kind of news ever turns up it wants a fifth counter on
+ * this payload, not a second mechanism — same rule as `identity$` above.
+ */
+export const work$ = writable({ inflight: 0, ticks: 0, remotes: 0, jams: 0 });
+
+const bump = (d) => work$.update((w) => ({ ...w, ...d(w) }));
+
+/** an action left the island */
+export const fired = () => bump((w) => ({ inflight: w.inflight + 1 }));
+/** …and landed. `n` for a batch that was always one action to the person. */
+export const landed = (n = 1) =>
+	bump((w) => ({ inflight: Math.max(0, w.inflight - 1), ticks: w.ticks + n }));
+/** …or didn't */
+export const failed = () =>
+	bump((w) => ({ inflight: Math.max(0, w.inflight - 1), jams: w.jams + 1 }));
+/** …and was sorted out. The save it was carrying counts, late. */
+export const resolved = () =>
+	bump((w) => ({ jams: Math.max(0, w.jams - 1), ticks: w.ticks + 1 }));
+/** somebody else in the household saved something */
+export const remote = (n = 1) => bump((w) => ({ remotes: w.remotes + n }));

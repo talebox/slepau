@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	plan::{self, Plan, VERSIONS_CAP},
-	probe::SourceKind,
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
 	Media, MediaId, MediaStats, VersionInfo, DB,
@@ -560,10 +559,7 @@ fn heal(media: &mut Media) {
 	// recorded kind contradicts the mime type, forget it: the boot sweep
 	// re-probes anything without a probe.
 	if let Some(probe) = &media.meta.probe {
-		if !probe
-			.kind
-			.agrees_with(SourceKind::from_mime(&media.meta._type))
-		{
+		if !probe.kind.agrees_with(&media.meta._type) {
 			media.meta.probe = None;
 		}
 	}
@@ -686,7 +682,7 @@ mod test {
 	use media::test_env;
 
 	use super::*;
-	use crate::db::{meta::FileMeta, task::Task, VersionInfo};
+	use crate::db::{meta::FileMeta, probe::SourceKind, task::Task, VersionInfo};
 
 	// Every test in here can reach `MEDIA_FOLDER`/`CACHE_FOLDER`, directly or
 	// through one of `DB`'s path helpers. They default to paths relative to

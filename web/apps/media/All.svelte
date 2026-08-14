@@ -10,9 +10,8 @@
 	 * hierarchy is chunk's job; the counter stays flat with facets.
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
-	import { actions, db, editing_id$, search$, kind$, sort$, view_list$, view_query } from "./store";
-	import { beforeUpdate, afterUpdate, onMount, onDestroy } from "svelte";
-	import { flip } from "svelte/animate";
+	import { actions, db, editing_id$, search$, kind$, sort$, view_list$, view_query, PAGE } from "./store";
+	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
 	import Media from "./Media.svelte";
 	import Loading from "@comps/Loading.svelte";
@@ -42,44 +41,121 @@
 	let medias = [],
 		done_after = false,
 		loaded_once = false;
-	// Deliberately outside the reactive graph, all three: anything the block
-	// below *reads* becomes a dependency of it, and `refresh()` setting a flag
-	// would then re-run it against the very slice we're replacing. The block
-	// only ever assigns `fresh` a new token — never reads it — so it stays out
-	// of the dirty mask, and `beforeUpdate` does the reading.
 	/** Does the next fresh slice belong at the top? (a new lens does) */
 	let to_top = false;
-	/** A new token per whole-list answer, so an update can tell one landed */
-	let fresh = {};
-	let seen = fresh;
 	let incoming = db.subscribeTo("views/all/paged", {
 		request_on: "subscription",
 	});
 
-	$: {
-		if ($incoming) {
-			const {
-				query: { cursor, limit },
-			} = $incoming;
-			// Reuse objects already on screen; fresh server clones would make
-			// Media.svelte re-render and churn the grid for no visual gain
-			const by_id = new Map(medias.map((v) => [v.id, v]));
-			const merged = $incoming.data.map((v) => by_id.get(v.id) ?? v);
-			if (cursor?.after) {
-				let i = medias.findIndex((v) => v.id === cursor.after);
-				if (i >= 0) {
-					// Server data starts at the cursor, so it replaces the list from there on
-					medias = [...medias.slice(0, i), ...merged];
-					if (merged.length < limit) done_after = true;
-				}
-			} else {
+	$: if ($incoming) on_answer($incoming);
+
+	function on_answer(answer) {
+		const {
+			query: { cursor, limit },
+		} = answer;
+		// Reuse objects already on screen; fresh server clones would make
+		// Media.svelte re-render and churn the grid for no visual gain
+		const by_id = new Map(medias.map((v) => [v.id, v]));
+		const merged = answer.data.map((v) => by_id.get(v.id) ?? v);
+		if (cursor?.after) {
+			let i = medias.findIndex((v) => v.id === cursor.after);
+			if (i >= 0) {
+				// Server data starts at the cursor, so it replaces the list from
+				// there on. No transition: a page landing under your scroll isn't
+				// a scene change, it's the floor extending. The one thing it does
+				// get is a fade, so the next page doesn't appear out of thin air.
+				appending = true;
+				medias = [...medias.slice(0, i), ...merged];
+				if (merged.length < limit) done_after = true;
+				tick().then(() => (appending = false));
+			}
+		} else {
+			// A whole-list answer is a scene change — one swap, one transition
+			swap(() => {
 				loaded_once = true;
 				done_after = merged.length < limit;
-				fresh = {};
 				medias = merged;
-			}
+				// What the rows on screen *actually* follow. The chips and the
+				// Moments sections wait for this rather than the buttons: acting
+				// on the click re-arranged the old list — a whole spurious layout
+				// animating — with the real answer landing on top mid-flight.
+				shown_sort = answer.query.sort ?? "created";
+				shown_kind = answer.query.kind ?? "";
+			});
 		}
 	}
+
+	/**
+	 * Every scene change walks through one door: a browser View Transition.
+	 * The browser snapshots the old state, we mutate and settle, it snapshots
+	 * the new one — then every *named* cell morphs from its old rect to its
+	 * new one (position and size both), leavers fade out, arrivals fade in.
+	 * Lens, sort, search, a delete's re-request: same door, same behavior.
+	 * A transition started while one runs skips the old one to its end — the
+	 * interruption handoff we used to hand-roll. The scroll jump happens
+	 * *inside* the mutation, so a lens landing at its top is one continuous
+	 * move. No browser support (or reduced motion) degrades to the swap alone.
+	 */
+	async function swap(mutate) {
+		const settle = async () => {
+			mutate();
+			await tick();
+			if (to_top && scroller) scroller.scrollTop = 0;
+			to_top = false;
+		};
+		if (
+			!document.startViewTransition ||
+			matchMedia("(prefers-reduced-motion: reduce)").matches
+		)
+			return settle();
+		name_cells();
+		transitioning = true;
+		const vt = document.startViewTransition(async () => {
+			await settle();
+			name_cells();
+		});
+		// A page landing mid-flight re-packs every row underneath the overlay,
+		// and the whole re-pack pops into view the moment it lifts. The floor
+		// can wait 300ms.
+		vt_current = vt;
+		const done = () => {
+			// A swap that interrupted this one owns the flag now
+			if (vt_current !== vt) return;
+			transitioning = false;
+			maybe_fetch_more();
+		};
+		vt.finished.then(done, done);
+	}
+	/**
+	 * The only cells that fade in on their own are the ones a page appends —
+	 * a swap's arrivals are already being faded in by the view transition,
+	 * and two fades over the same pixels is the double-animation that reads
+	 * as jank. It shows up exactly where nothing is shared between the two
+	 * lenses (audio → docs: every cell is an arrival), and not at all where
+	 * most cells survive the change (all → images).
+	 */
+	let appending = false;
+	const cell_in = (node) => (appending ? fade(node, { duration: 180 }) : { duration: 0 });
+	/**
+	 * A name is capture cost and every named cell is animated whether anyone
+	 * can see it or not — so only cells within reach of the viewport carry
+	 * one into the snapshot. Named on both sides = a morph; named on one =
+	 * an exit or an entrance; unnamed = part of the background crossfade.
+	 */
+	function name_cells() {
+		if (!flow_el || !scroller) return;
+		const h = scroller.clientHeight;
+		const top = scroller.scrollTop;
+		for (const el of flow_el.children) {
+			const near =
+				el.offsetTop + el.offsetHeight > top - h / 2 &&
+				el.offsetTop < top + h * 1.5;
+			el.style.viewTransitionName = near ? el.dataset.vt : "none";
+		}
+	}
+	// Stable across swaps (the media id / header text) and a valid CSS
+	// custom-ident — keys carry spaces and colons
+	const vt_name = (key) => "vt-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
 
 	// What the lightbox walks with ←/→
 	$: view_list$.set(medias.map((v) => v.id));
@@ -106,8 +182,9 @@
 
 	// Moments: the Images facet is time-narrated — day sections under
 	// month headers. Only there: the mixed grid keeps its flow, and a
-	// size sort is its own narration.
-	$: sectioned = $kind$ === "image" && $sort$ === "created";
+	// size sort is its own narration. Derived from what arrived, not from
+	// the clicked button (see the incoming block).
+	$: sectioned = shown_kind === "image" && shown_sort === "created";
 	$: items = make_items(medias, sectioned);
 
 	/**
@@ -149,63 +226,9 @@
 		return out;
 	}
 
-	// Distance-proportional, so a cell nudging one column over doesn't take
-	// as long as one crossing the screen
-	const travel = (d) => Math.min(450, 40 + 22 * Math.sqrt(d));
-
-	/**
-	 * The gap between the list changing and the DOM changing — `beforeUpdate`
-	 * runs after the statements above, before a thing is measured or moved.
-	 * Both of the grid's scroll problems live in it.
-	 */
-	let scroll_before = 0;
-	beforeUpdate(() => {
-		// A new lens starts at its top, and jumping *here* is what puts the
-		// scroll and the new cells in one frame. On the click instead, the old
-		// list's top rows get painted for a frame — items you were never looking
-		// at, showing up only to be swept away. After, it lands mid-animation.
-		if (fresh !== seen) {
-			seen = fresh;
-			if (to_top && scroller) scroller.scrollTop = 0;
-			to_top = false;
-		}
-		// And this is the offset `flip` is about to measure against (see `move`)
-		scroll_before = scroller?.scrollTop ?? 0;
-	});
-	/**
-	 * `flip` measures in *viewport* coordinates, which is a lie the moment an
-	 * update also moves the scroll. A lens change while scrolled deep does
-	 * exactly that: the grid shrinks, the browser clamps scrollTop to fit, and
-	 * every cell's "before" is off by the clamp — so a cell slides from a place
-	 * it never was and then snaps when the animation ends (the double jump).
-	 *
-	 * Svelte hands us `from` (taken before the DOM changed) and `to` (taken
-	 * after — that `getBoundingClientRect` is what applies the clamp). The
-	 * difference between the two scroll offsets is known above, so subtract it
-	 * and `from` means the same place it meant when it was taken.
-	 */
-	function move(node, { from, to }, params) {
-		const shift = (scroller?.scrollTop ?? 0) - scroll_before;
-		if (shift)
-			from = { ...from, top: from.top - shift, bottom: from.bottom - shift };
-		const box = scroller?.getBoundingClientRect();
-		// A cell arriving from off-screen has no journey anyone watched. Sliding
-		// it hundreds of pixels from a place nobody was looking at is noise; it
-		// simply appears, like the cells that are genuinely new.
-		if (box && (from.bottom < box.top || from.top > box.bottom))
-			return { duration: 180, css: (t) => `opacity: ${t}` };
-		// Justified rows re-pack on any change, so cells resize as well as move —
-		// and `flip` animates a size change with a scale that distorts the
-		// picture. Worse, an interrupted scale-flip re-measures mid-flight and
-		// ends on a stale transform: the double jump, again. Only a cell that
-		// kept its size gets a slide; a resized one crossfades in place.
-		if (
-			Math.abs(from.width - to.width) > 1.5 ||
-			Math.abs(from.height - to.height) > 1.5
-		)
-			return { duration: 180, css: (t) => `opacity: ${t}` };
-		return flip(node, { from, to }, params);
-	}
+	/** What the rows on screen actually follow (see `on_answer`) */
+	let shown_sort = "created";
+	let shown_kind = "";
 
 	let selected;
 
@@ -242,7 +265,10 @@
 	}
 
 	let fetching_after;
+	let transitioning = false;
+	let vt_current;
 	let scroller;
+	let flow_el;
 	/**
 	 * The same condition covers both cases: near the bottom of a long list,
 	 * and a list that never filled the scroller at all (scrollTop 0,
@@ -250,7 +276,8 @@
 	 * call it after data lands and when the viewport resizes too.
 	 */
 	function maybe_fetch_more() {
-		if (done_after || fetching_after || !medias.length || !scroller) return;
+		if (done_after || fetching_after || transitioning || !medias.length || !scroller)
+			return;
 		if (scroller.scrollTop + scroller.clientHeight + 30 > scroller.scrollHeight) {
 			fetching_after = true;
 			db.send(
@@ -258,6 +285,9 @@
 					resource: "views/all/paged",
 					value: view_query({
 						cursor: { after: medias[medias.length - 1].id },
+						// One page at a time: the screenful-sized limit is for
+						// whole-list swaps, not for every scroll notch
+						limit: PAGE,
 					}),
 				},
 				() => (fetching_after = false),
@@ -370,12 +400,17 @@
 	     proportion to that same ratio — one scale factor per row, so the row
 	     stays one height. The probe knows every shape up front, which is what
 	     makes this deterministic: no reflow when thumbs land. -->
-	<div class="flow">
-		<!-- `animate:` has to sit on the each block's immediate child, so every
-		     slot — header or cell — is one element that knows which it is. -->
+	<div class="flow" bind:this={flow_el}>
+		<!-- `data-vt` is the cell's identity across a swap — `name_cells` promotes
+		     it to a real view-transition-name for cells near the viewport. -->
 		{#each items as item (item.key)}
+			<!-- The fade is for pages landing under your scroll only — during a
+			     swap the entrance belongs to the view transition, and layering a
+			     second one on top of it is what jank is made of (see `cell_in`). -->
 			<div
 				style={item.media ? `--ar: ${aspect_of(item.media)}` : ""}
+				data-vt={vt_name(item.key)}
+				in:cell_in
 				class:head={!item.media}
 				class:element={item.media}
 				class:clickable={item.media && !selected}
@@ -383,8 +418,6 @@
 				class:selectable={item.media &&
 					selected &&
 					!selected.includes(item.media.id)}
-				animate:move={{ duration: travel }}
-				in:fade={{ duration: 180 }}
 				on:click={() => item.media && on_click(item.media)}
 			>
 				{#if item.month}
@@ -402,7 +435,7 @@
 						sizes="{Math.round(aspect_of(item.media) * 320)}px"
 						grid
 					/>
-					{#if $sort$ === "size"}
+					{#if shown_sort === "size"}
 						<span class="size-chip">
 							{bytes_to_pretty(item.media.meta?.size)}
 						</span>
@@ -448,6 +481,12 @@
 		position: absolute;
 		inset: 0;
 		overflow: auto;
+		/* A swap collapses the list to its first page; if that page doesn't
+		   overfill the scroller the scrollbar blinks out until the next page
+		   lands — and a classic scrollbar is layout width, so every justified
+		   row re-packs twice in a blink. Reserve the gutter and the width
+		   never moves. (Overlay-scrollbar platforms: a no-op.) */
+		scrollbar-gutter: stable;
 	}
 	.toolbar {
 		position: sticky;
@@ -598,5 +637,28 @@
 		background: #000a;
 		border-radius: 3px;
 		pointer-events: none;
+	}
+	/* Only the named cells animate. The root is opted out entirely: letting
+	   the browser snapshot the whole page had everything that *wasn't moving*
+	   (toolbar included) re-rendered as a bitmap a hair off-scale for the
+	   duration, snapping true at teardown. Opted out, the page underneath
+	   stays live — pixel-identical — and only the cell groups fly over it. */
+	:global(:root) {
+		view-transition-name: none;
+	}
+	/* One beat for everything: the morph and both fades end together */
+	:global(::view-transition-group(*)),
+	:global(::view-transition-old(*)),
+	:global(::view-transition-new(*)) {
+		animation-duration: 300ms;
+	}
+	/* The overlay lives in the top layer, so the *only* way anything stays
+	   visible through a swap is to be a group of its own — the fixed buttons
+	   are (SelectedButtons names them). Which group paints over which is
+	   otherwise left to capture order; say it instead. */
+	:global(::view-transition-group(sb-add)),
+	:global(::view-transition-group(sb-select)),
+	:global(::view-transition-group(sb-del)) {
+		z-index: 10;
 	}
 </style>

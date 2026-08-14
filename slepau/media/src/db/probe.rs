@@ -47,18 +47,24 @@ impl SourceKind {
 	/// Sources with no intrinsic resolution: for them `max` is a real render
 	/// size, never a bound to tighten away against measured dims.
 	pub fn scalable(self) -> bool { matches!(self, Self::Vector | Self::Document) }
-	/// Could a probe recorded as `self` belong to a file whose mime says
-	/// `by_mime`?
+	/// Could a probe recorded as `self` belong to a file of this mime?
 	///
 	/// Boot forgets probes that contradict the mime, because a failed probe is
 	/// recorded as an empty one (kind `Unknown`) and that would downgrade a video
 	/// to raw-serving forever. Kinds the mime *can't* know about are not
 	/// contradictions: an svg served as `text/plain`, or a camera raw hiding
 	/// inside `image/tiff`.
-	pub fn agrees_with(self, by_mime: SourceKind) -> bool {
+	///
+	/// The raw-under-raster excuse is only good for mimes a camera raw can
+	/// actually wear. A png or a gif recorded as raw doesn't mean "a raw in
+	/// disguise", it means the raster probe *failed* — and keeping it would
+	/// route the file to ImageMagick forever with no dimensions, which is
+	/// exactly the bug this pairing was hiding.
+	pub fn agrees_with(self, mime: &str) -> bool {
+		let by_mime = Self::from_mime(mime);
 		self == by_mime
 			|| by_mime == Self::Unknown
-			|| matches!((by_mime, self), (Self::Raster, Self::Raw))
+			|| (by_mime == Self::Raster && self == Self::Raw && extract::is_camera_raw(mime))
 	}
 }
 
@@ -179,7 +185,17 @@ fn parse_rate(s: &str) -> Option<f32> {
 }
 
 fn probe_raster(path: &Path, exif: Option<&Exif>) -> Option<Probe> {
-	let (mut width, mut height) = image::image_dimensions(path).ok()?;
+	// Sniffed from the bytes, never from the path: originals are named by
+	// proquint and artifacts by hash, so neither has an extension to guess
+	// from. `image::image_dimensions` guesses from the path — here that is
+	// always a guess with nothing to go on, so it failed for *every* raster
+	// and dropped the lot into the `Raw` fallback below.
+	let (mut width, mut height) = image::ImageReader::open(path)
+		.ok()?
+		.with_guessed_format()
+		.ok()?
+		.into_dimensions()
+		.ok()?;
 	// EXIF orientation 5-8 swaps width/height in display space
 	let rotated = exif
 		.and_then(|e| e.to_exif())
@@ -455,12 +471,18 @@ mod test {
 	fn kinds_the_mime_cant_know_about_are_not_contradictions() {
 		// Boot forgets a probe that contradicts the mime, so a transient ffprobe
 		// failure (recorded as kind Unknown) can't permanently downgrade a video
-		assert!(!SourceKind::Unknown.agrees_with(SourceKind::Video));
-		assert!(SourceKind::Video.agrees_with(SourceKind::Video));
+		assert!(!SourceKind::Unknown.agrees_with("video/mp4"));
+		assert!(SourceKind::Video.agrees_with("video/mp4"));
 		// ...but a sniffed kind the mime has no way of naming survives
-		assert!(SourceKind::Vector.agrees_with(SourceKind::Unknown));
-		assert!(SourceKind::Raw.agrees_with(SourceKind::Raster));
-		assert!(!SourceKind::Raw.agrees_with(SourceKind::Video));
+		assert!(SourceKind::Vector.agrees_with("text/plain"));
+		// A camera raw wearing a tiff header is the one raw-under-raster case
+		assert!(SourceKind::Raw.agrees_with("image/tiff"));
+		assert!(SourceKind::Raw.agrees_with("image/x-sony-arw"));
+		// A png/gif recorded as raw is a failed probe, not a disguise — boot
+		// must forget it so the file gets measured again
+		assert!(!SourceKind::Raw.agrees_with("image/png"));
+		assert!(!SourceKind::Raw.agrees_with("image/gif"));
+		assert!(!SourceKind::Raw.agrees_with("video/mp4"));
 		// heic/cr2 are raws by mime alone
 		assert_eq!(SourceKind::from_mime("image/heif"), SourceKind::Raw);
 		assert_eq!(SourceKind::from_mime("image/x-canon-cr2"), SourceKind::Raw);

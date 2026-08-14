@@ -50,14 +50,20 @@
 	.chunk-new {
 		right: 0;
 		border-radius: 0;
+		/* Named so a view transition (media's grid swaps) can't fly cells over
+		   them: a name makes each its own layer, stacked above the grid's like
+		   the live buttons are. Inert anywhere no transition runs (chunk). */
+		view-transition-name: sb-add;
 	}
 	.chunk-select {
 		right: var(--button-icon-size);
 		border-radius: 20px 0 0 0;
+		view-transition-name: sb-select;
 	}
 	.chunk-del {
 		right: 0;
 		color: #b93737;
 		border-radius: 0;
+		view-transition-name: sb-del;
 	}
 </style>

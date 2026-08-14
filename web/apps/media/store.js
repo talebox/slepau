@@ -18,19 +18,33 @@ export const sort$ = writable("created")
  * walks with ←/→ so you never have to go back to the grid to move on. */
 export const view_list$ = writable([])
 
+/** One comfortable screenful — the paging unit. */
+export const PAGE = 48
+
+/** How long a burst of `media` pings folds into one view request. Must stay
+ * above the grid's swap animation (300ms) so two never run at once. */
+const VIEWS_COALESCE_MS = 400
+
 /**
  * The one place a view query is built, so every path to the server —
  * subscription refresh, search, facet click, pagination — asks for the
  * same slice of the warehouse.
+ *
+ * A whole-list answer *replaces* the list, so it asks for as much as is
+ * on screen (capped): a swap that shrank below the viewport blinked the
+ * scrollbar out and refilled in bursts, re-packing the rows mid-
+ * transition. Pagination overrides with one PAGE via `extra`.
  */
 export const view_query = (extra = {}) => {
 	const search = get(search$)
 	const kind = get(kind$)
 	const sort = get(sort$)
+	const limit = Math.min(Math.max(PAGE, get(view_list$).length), 4 * PAGE)
 	return JSON.stringify({
 		...(search ? { search } : {}),
 		...(kind ? { kind } : {}),
 		...(sort !== "created" ? { sort } : {}),
+		limit,
 		...extra,
 	})
 }
@@ -55,14 +69,31 @@ class MediaDB extends SocketDB {
 		return super.request_for(sub)
 	}
 	/**
-	 * Request update for view subscribers with at least 1 listener
+	 * Request update for view subscribers with at least 1 listener.
+	 *
+	 * Coalesced, because every mutation the server sees broadcasts its own
+	 * `media` ping and a batch sends one per item: twenty deletes answered one
+	 * at a time is twenty whole-list swaps, each interrupting the last one's
+	 * animation. Lead with the first (a single change should land instantly),
+	 * then let the rest of the burst collapse into one more. The window is
+	 * wider than the grid's transition so two can never overlap.
 	 */
 	maybe_request_views() {
+		if (this.views_cooling) {
+			this.views_pending = true
+			return
+		}
 		Object.entries(this.subs).forEach(([k, v]) => {
 			if (k.startsWith("views") && v.request_on && v.listening) {
 				this.send(this.request_for(v))
 			}
 		})
+		this.views_cooling = setTimeout(() => {
+			this.views_cooling = undefined
+			if (!this.views_pending) return
+			this.views_pending = false
+			this.maybe_request_views()
+		}, VIEWS_COALESCE_MS)
 	}
 	on_close() {
 		super.on_close()

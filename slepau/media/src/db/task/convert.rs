@@ -379,7 +379,14 @@ fn extract_command(
 		},
 		// ImageMagick is the catch-all: psd, jxr, and whatever else it delegates
 		_ => {
-			command.arg(path_in).arg(tmp);
+			// A multi-frame source (an animated gif, a layered psd, a multi-page
+			// tiff) makes it write one file *per frame* — `out.png.0`, `.1`, … —
+			// and none at the name we asked for. It still exits 0, so the failure
+			// surfaces as the raster pass opening a file that was never written.
+			// `[0]` is its frame selector: one file, the still we came for.
+			let mut first_frame = path_in.as_os_str().to_owned();
+			first_frame.push("[0]");
+			command.arg(first_frame).arg(tmp);
 		},
 	}
 	command

@@ -1,0 +1,602 @@
+# Chrome — the serration, the visiting gear, and the machine's poses
+
+`docs/ui/plan.md` owns the system and `docs/ui/interiors.md` owns the
+inside of each island. This doc is the *seam* between them: the chrome
+that wraps every island, the launcher you reach from it, and the motion
+that gets you between the two.
+
+This is the second major revision. The first costed the chrome bar and
+proposed replacements; a design session then converged on something
+stronger, and this rewrite records it. Decisions made in that session
+are marked **decided**; things the playground must settle are marked
+**knob**; genuinely open questions are marked **open**. Search is
+explicitly deferred — not designed, not refused.
+
+## The vocabulary
+
+- **Chrome rent.** Persistent furniture is paid by every island on
+  every screen, forever. The old bar charged ~51px (7.6% of a 667px
+  phone). The design below charges a serrated hairline.
+- **Ambient vs. on-demand.** A fact you must be able to *check* wants
+  a place; a fact you already know wants no pixels. "Everything is
+  saved" is the default fact of your life in this app — it deserves
+  zero pixels. This one sentence is what dissolved the chrome.
+- **The frame.** The talebox element the app gears mesh against: the
+  ring in the wide machine, the racks in the narrow one, the serration
+  in the parked chrome. Exactly one frame element is on screen at a
+  time; transitions conserve it.
+- **Two channels.** Motion is the *sync* channel (this app's work,
+  carried by the gear). Hue is the *safety* channel (the household,
+  carried by the frame). They live on different elements and different
+  physical properties, so the two greens can never be confused.
+- **The visit.** The gear rolls into view when something happens,
+  ticks, and rolls back out. Presence is the signal.
+- **Tick.** One save (or one remote member's save) = the gear turns by
+  an integer number of tooth pitches. Integer, so the teeth end every
+  tick in a state identical to rest — motion is visible during the
+  event and invisible after.
+- **Jam = disengage.** The broken state is a gear dropped 2–3px out of
+  mesh, parked, with a visible gap. Statically readable, so it is also
+  the reduced-motion answer. "Frozen mid-pitch" is only the *moment*
+  of jamming, never the resting form (a periodic rack frozen mid-pitch
+  looks identical to one at rest — there is nothing to be off-register
+  against).
+- **Phase debt / rolling in.** A gear moved to a new position owes
+  rotation; a gear that arrives by rolling along its final mesh has no
+  debt at contact. Its acceleration is the constraint, not an easing
+  curve.
+- **One clock.** Every motion is a pure function of a progress value
+  advanced by the one rAF loop (`interiors.md:277-278`). Restated
+  because most of this doc is animation.
+- **The cheat family.** Teeth are periodic; text is not. Wherever text
+  rides a moving toothed element, the teeth move and the text sits on
+  a stationary layer styled as part of the assembly. Three members:
+  the integer-pitch tick, the etched face plate, the gear's axle cap.
+
+## The spine: one machine, four poses — decided
+
+There is exactly one machine, it lives in the shell above `#island`,
+and it never unmounts. What used to be "the chrome", "the launcher",
+"the home hero" and "the transition" are poses of it:
+
+1. **Parked (chrome).** Inside any app: the serration along the top
+   edge plus the transient gear at the top-left corner. The gear *is*
+   the current app's gear — same tooth count, same DOM node.
+2. **Overlay (launcher).** The machine blooms over the blurred island:
+   the frame unfolds from serration to ring (wide) or racks (narrow),
+   the app gears fly to their bearings, your gear leads.
+3. **Home.** The machine fully unfolded as the island itself, with the
+   home strips around it. **Home has no chrome** — the chrome is the
+   machine seen through a slot, and home is the machine, so a chrome
+   there would be a duplicate slice of a thing already on screen.
+4. **Diving (transient).** The chosen gear grows to cover the screen —
+   the cheap view swap — then recedes into the corner as the parked
+   pose of the *new* island.
+
+Architectural consequence: `Gears.svelte` moves out of the home island
+and up into the shell. The keyed `{#each}` (`Gears.svelte:421`) means
+a gear's DOM node survives every pose change — which is the whole
+point. The risk to watch: `shell.scss:54-59` sets
+`contain: layout paint` on `#island` so island furniture lands inside
+it; the machine must live *outside* that containment, above the
+islands. If a stacking-context bug lives anywhere, it lives here.
+
+This is also the brief's own first instinct, recovered: "one gear that
+morphs into different slepau and is persistent in the entire app."
+
+## The chrome: a serration and a visiting gear — decided
+
+### Why not the things we tried first
+
+The route matters, because each dead end left a constraint behind:
+
+- **The bar** (built today, `Shell.svelte:29-54`): ~51px of rent with
+  half the tenants never moved in (`plan.md:50` promised five, two are
+  built). Dead on rent alone.
+- **A single zoomed gear as a flat strip:** an app gear has 18–26
+  teeth (below), so "nearly linear" means showing ~1/10 of its
+  circumference — *one tooth* spanning the bar. A gear cannot be both
+  itself and a strip.
+- **A ring fragment as the strip:** the ring is ~70 teeth with today's
+  four apps, and the sag of a strip of t ring teeth over a 400px chord
+  is (w/2)·tan(span/4):
+
+  | ring teeth shown | arc span | sag |
+  |---|---|---|
+  | 2 | 10° | ~9px |
+  | 6 | 31° | ~27px |
+  | 10 | 51° | ~45px |
+
+  Flat means two teeth. The ring can't donate linearity either.
+- **A rack strip + a hanging gear:** the rack *is* linear (a gear of
+  infinite radius, `gears.js:62-66`), but rack-and-gear mesh at a
+  point, so the gear hangs below the strip by its full diameter — a
+  66–100px pendant. Rejected as two objects in a trench coat.
+
+The resolution keeps the rack's honesty and kills the pendant with
+edge-cropping — both elements are mostly *outside the screen*:
+
+### The anatomy
+
+- **The serration** — a horizontal rack whose pitch line sits at the
+  screen's top edge, so only the teeth poke down: **4–8px tall, full
+  width**. It is the frame's parked pose: household hue, and the one
+  ambient surface every screen keeps. Tooth translation machinery
+  exists (`--phi`, `Gears.svelte:537-541`); racks are drawn past the
+  visible range so no end ever shows (`gears.js:62-66`).
+- **The gear** — the current app's actual gear, center off-screen past
+  the top-left corner, meshing the serration. Its rest, visit and jam
+  poses are below. Seat-phase equations for a gear on a rack exist
+  (`wind`, `gears.js:522-524`); rolling along the rack is phase-exact
+  by construction.
+
+Real tooth counts (`BASE_TEETH = 26`, clamped 10–64,
+`Gears.svelte:76-85`, `:150-153`; sizes hardcoded at
+`Home.svelte:89-104`): **vreji 18, auth 20, chunk 24, media 26**.
+Ring: `ring_teeth` (`gears.js:88-98`) floors at 55 and planet spacing
+pushes it to **≈70**. Pixel sizes at radius = N·pitch/2π:
+
+| tooth pitch | serration | vreji 18t (r / half-gear) | media 26t (r / half-gear) |
+|---|---|---|---|
+| 10px | ~6px | 29px / 29×57px | 41px / 41×83px |
+| 14px | ~8px | 40px / 40×80px | 58px / 58×116px |
+
+One tick = one pitch = 360/N of rotation (media 13.8°, vreji 20°) and
+one pitch of serration travel. Pitch is the one scale **knob**; 8px is
+probably the floor before teeth read as noise.
+
+### The transient gear — decided
+
+The gear's presence is the signal. Three poses:
+
+- **Rest:** an ~8px tooth-sliver peeking at the corner, visually
+  merging with the serration's end. Overlap: effectively zero. It
+  seeds a generous invisible hitbox — the launcher affordance.
+- **Visit:** on a tick — yours or a household member's — the gear
+  **rolls in along the serration** to center-on-or-inside the left
+  edge, far enough that the mesh contact point is comfortably
+  on-screen (decided: contact must be visible in the visit pose),
+  turns its pitch(es), lingers a beat, rolls back out. Rolling without
+  slipping; the rack equation gives the rotation at every x.
+- **Jam:** it rolls in, drops 2–3px out of mesh, and **stays parked**
+  — half-gear, visible gap, squatting on the corner until resolved.
+  Here overlap is *correct*: an alarm is supposed to cost pixels.
+  Resolve → re-engage, catch-up whirr through the backlog, roll away.
+
+What this buys: the permanent rent of the entire chrome is one
+serrated hairline; the three states are unmistakable without reading
+color (hidden = all well, visiting = working, parked-with-gap = needs
+you); and the tap target is **self-teaching** — the thing that keeps
+appearing in that corner is the thing you learn to tap.
+
+Costs, named: the launcher affordance is a sliver, not a button —
+mitigated by the constant self-teaching, watched with real household
+members (**open**, but shipped this way first). Visit linger duration
+is a **knob**: too brief reads as flicker, too long re-creates
+furniture.
+
+Tap contract: the corner hitbox opens the overlay. The
+tap-the-serration-goes-home idea is dropped — 6px is not a target;
+home is one tap inside the overlay via the ring anchor.
+
+### The tick contract — decided
+
+- **Sources.** Local saves/actions, and remote members' changes
+  arriving as resource pings over the socket. A remote tick is the
+  same forward pitch — the gear doesn't care whose hand turned the
+  machine. This makes the chrome ambient **household presence**:
+  someone editing in another room = your gear pays a little visit. No
+  presence feature, no avatars. Remote ticks are a **knob** (on/off,
+  and possibly a shallower visit) in case heavy co-editing gets noisy.
+- **Coalescing.** An autosave burst is *one* visit with several
+  pitches, never a gear popping in and out like a cuckoo clock. A tick
+  in flight absorbs new events; pending pitches cap at ~2–3; speed
+  caps. One counter, consumed by the one clock.
+- **Direction.** Meshed neighbours alternate, so each gear has a
+  canonical spin; the chrome tick matches it for phase continuity
+  through the dive. Some apps tick left, some right — charm, not bug,
+  and one more reason the jam is the disengage rather than a
+  back-tick (a "backwards = error" reading can't survive per-app
+  direction).
+- **Failure.** Jam = disengage, as above. The needed events from the
+  islands: *action fired / landed / failed / resolved*. This is a
+  small shared store in `web/common` next to `SocketDB` — islands
+  report, the shell renders. New plumbing, deliberately tiny.
+
+### The cheat family — decided
+
+Anything textual near moving teeth sits on a stationary layer:
+
+- The serration's etched face (if it ever carries a word) does not
+  translate with the teeth.
+- The gear's graffiti label sits on a **stationary axle cap** — teeth
+  ring turns around it. Otherwise 13.8° per tick leaves the app's name
+  tilted essentially always.
+
+Teeth may move because they are periodic; text may not because it
+isn't. That's the whole rule.
+
+## Overlap: the notch discipline — decided
+
+A shell intrusion that islands must lay out around is the camera-notch
+problem, and it has the camera-notch answer:
+
+- The shell declares the intrusion as CSS variables —
+  `--serration-h`, `--gear-notch-w/h` — and islands consume them.
+  Chunk's breadcrumb starts at `left: var(--gear-notch-w)`; everyone
+  pads `--serration-h` like a status bar (it is status-bar-class,
+  4–8px).
+- The **top-left corner is reserved**, by decree, for the sliver and
+  its hitbox only. Written here so it dies by decision, not by a
+  thousand overlaps. The old inventory of corner tenants
+  (`shell.scss:33-37`: chunk's breadcrumb, search bar, drawer, FABs)
+  is why the reservation must be explicit.
+- The visit and the jam overlap content *on purpose* — the visit for
+  a beat, the jam because it is an alarm. Nothing permanent is bigger
+  than a hairline.
+
+Standalone doors (an app served without the shell): no machine, the
+chrome degrades to a static serration + sliver whose tap is a real
+`app_href` page-load home. One line so nobody "fixes" it later.
+
+## Home is the machine unfolded — decided
+
+No chrome on home. The audit of the bar's old jobs, each landing
+natively:
+
+| Chrome job | Where it lands on home |
+|---|---|
+| Switcher handle | Redundant — the machine *is* the switcher |
+| Wordmark | Already etched on the ring's rim / the racks (`Gears.svelte:387-396`, `:246-250`) |
+| Safety hue | The **ring itself** — the frame is the household, everywhere |
+| Sync tick / jam | Per-gear, on the machine (below) |
+| Identity | The family line strip — you are one of the members on it; tapping yourself goes to account. Identity through belonging, not a badge in a corner |
+| Search | Deferred |
+
+**Per-gear state on the machine:** the jam vocabulary scales up. An
+app with unsaved/conflicted work shows as *its gear disengaged* —
+retracted off its bearing, off-pitch, still — while the rest turn.
+Home then answers "is everything saved, everywhere" at a glance with
+zero new vocabulary. Two variants to feel out (**knob**, leaning
+disengage):
+
+- **Stop the machine:** in a real mesh one jammed gear stops
+  everything. Honest, dramatic, possibly too alarming for one unsaved
+  draft.
+- **Disengage:** the jammed gear drops out of mesh; the rest keep
+  turning. In the *train* layout a disengaged gear breaks the chain
+  and downstream gears honestly stop — accept it; a half-stopped train
+  reads "something upstream is stuck" and is layout-truthful. It does
+  make narrow louder than wide for the same state.
+
+The trap either way: **the reduced-motion frame is already a frozen
+machine** (`Gears.svelte:195-197`, `:570-584`). Stillness alone can
+never be the signal; the retraction/off-pitch geometry has to carry
+it, with stillness as reinforcement only. The disengage satisfies this
+by construction.
+
+Also retired with the bar: the profile picture. `UserImg.svelte:20`'s
+2px `#ef6c00` admin outline was the only ambient admin cue; it is
+duplicated as a text tag in the identity card (`Identity.svelte:102`),
+so an *ambient* signal is lost but no *checkable* one — and an ad-hoc
+hex `plan.md:254` wanted folded into the hue vocabulary goes with it.
+
+## The overlay — decided, including the old crux
+
+**The ring is an anchor.** This reverses `plan.md:129-139` (struck
+through there), whose reason — the overlay could not get you home —
+was sound and is now dissolved rather than argued with: the ring is
+already labelled (`rim-name`, `Gears.svelte:390-392`) and
+state-truthful, satisfying `plan.md:312-313`. The metaphor flattens a
+little ("talebox is one of the things you can tap"); paid knowingly.
+
+- **Opening:** tap the corner. The frame is conserved: the serration
+  fades as the ring blooms (wide) or slides to become a rack (narrow);
+  your gear rolls out of the corner and **leads** — it enters first,
+  already spinning, phase-continuous because it is the same node.
+- **Your gear is the driver:** the solver holds at any β
+  (`gears.js:172-182` — "That holds at *any* β — which is the whole
+  trick"), so the overlay's β is solved *from your gear's current
+  phase*. Everything else lands relative to you; the arriving gear
+  owes no debt, ever.
+- **Background:** faint blur + talebox-hue tint. `--hue`/`oklch` are
+  in scope (`Gears.svelte:546-559`); `backdrop-filter` is the cheap
+  route; verify under Tauri's asset protocol (`app stack --bundled`,
+  per `interiors.md:245-247`).
+- **Overlay → home is not a navigation.** Tap the ring and the machine
+  is already on screen: the blur resolves into the home background,
+  the strips fade in. The machine *settles*.
+- **Back button:** opening pushes a history state; back closes the
+  overlay. Miserable retrofitted, so it ships with the overlay.
+- The overlay inherits the bar's on-demand jobs: identity (the card),
+  badges if they ever un-refuse (`plan.md:231-236`), search when it is
+  designed.
+
+## The entrance — rolling in, from the mesh math
+
+The solver's central property is an animation contract, not just a
+layout one. `solve_ring`'s planet phase (`gears.js:104-114`):
+
+    p = ½ + (N_planet − N_ring)·γ/2π   (mod 1)
+
+is a closed-form function of position along the mesh — a planet
+travelling from γ+δ to γ has a *known* rotation at every point of the
+trip. That is "fade in a few degrees counter-rotation-wise and speed
+up into the resting position", and it has a name: **rolling without
+slipping**. The angular velocity during the roll is N_ring/N_planet of
+the carrier's — faster than the resting spin — so "speeds up, then
+settles" *is the gear ratio*. Nothing tuned by eye.
+
+- **δ is the one free parameter** (**knob**): per gear, or one number
+  scaled by stagger index.
+- **Free flight is free.** Before contact nothing is meshing; carry
+  current spin. The gear arrives phase-correct because it rolled the
+  last stretch — no discontinuity to hide.
+- **Provable.** `gears.test.js` already turns paths into polygons and
+  asserts no two outlines overlap through a whole cycle; an entrance
+  is more frames with a second parameter.
+
+### Choreography — decided where marked
+
+- **Your gear first** (decided — it rolls out of the corner), then the
+  rest at a couple hundred ms apart in **last-used order**. Recency
+  needs a store; nothing tracks it today (one `localStorage` key).
+- **Recency drives entrance order; positions stay stable** (standing
+  suggestion, **open** until felt): a launcher whose items move is a
+  launcher you can't learn, and the first-item shortcut is already
+  yours — you're in that app.
+- **The final narrow shape** — the brief's bezier from bottom-right to
+  top-left — is a third layout, and a layout the solver doesn't own is
+  a layout that rots. If the gears sit on a curve, the solver puts
+  them there (`build_snake`, `gears.js:345-415`, already walks a
+  serpentine). First cut: reuse the existing train and stagger it
+  (**open**: new layout kind vs. train).
+- **Racks never enter.** An entering rack is a large moving path with
+  no natural start (`gears.js:62-66`). The serration is *already
+  there*; the overlay's racks fade or slide, never fly.
+- **Drive order** is the one thing the solver lacks: which elements
+  drive (racks, ring) and the dependency depth of the rest. A small
+  additive output, and what stagger timings are derived from rather
+  than authored.
+
+### One clock, and the bug not to re-create
+
+1. Entrance progress is a value advanced by the *same* rAF tick as
+   `--phi` (`Gears.svelte:220-228`) — never a parallel CSS animation
+   (`interiors.md:239-242`). This is the same plumbing as
+   `interiors.md:254-258`'s `zoom_to(name, progress)`: **the entrance,
+   the dive, and the visit are one piece of infrastructure.**
+2. Gears flying in on every load was a **bug** (`Gears.svelte:161-178`
+   — the first measured solve read as a fly-in). "The first placement
+   is a cut, every one after it is a glide" survives; an intentional
+   entrance is triggered by *the overlay opening*, never by the first
+   solve. `settled` stays.
+3. `prefers-reduced-motion`: the machine is already frozen at a
+   solved, meshed frame; the entrance's answer is a crossfade
+   (`interiors.md:243-244`), the visit's is a sliver↔half-gear
+   crossfade, the jam's is already static.
+
+### Ring ↔ train, mid-entrance
+
+Both layouts speak the same units and place every gear by a transform
+of a path centred on its own origin (`Gears.svelte:19-25`), so a
+mid-entrance layout switch is: carry over whatever has arrived (the
+keyed each + `.glide .place` already tween it), let the not-yet-arrived
+finish their roll-in against the new layout. One boolean and one
+progress value per gear. Ring → train drops the ring (fade), racks
+slide; train → ring fades the ring in, gears glide to bearings. The
+shared remaining cost is the viewBox tween, also owed to the dive
+(`interiors.md:231-238`).
+
+### The dive
+
+Selecting an app in the overlay: its gear grows to cover the screen —
+the cheap main-view swap — then recedes into the top-left corner and
+parks as the sliver of the new island. Leaving to home is the reverse
+shape: the machine unfolds and settles. One object, pure transforms,
+phase-continuous throughout.
+
+## Not a physics engine — decided, again
+
+What exists is a *closed-form kinematic solver* — positions, phases,
+speeds, rack travel, all analytic from one integer per gear, proved by
+polygon intersection. A physics engine would lose on all three axes
+that matter: determinism (integrated state is path-dependent — two
+visits, two pictures, and nothing for `gears.test.js` to assert), the
+one clock (an integrator's output depends on its history, which makes
+it a second clock even inside the same rAF tick), and correctness
+(teeth would interpenetrate at some ratio on someone's phone). The
+animation problem is *scheduling*, not dynamics, and the scheduling
+inputs (drive order) are a small additive solver output.
+
+## The mark, the wordmark, and the etch
+
+**The chrome is the planned mark, realized.** `plan.md:125-128` wants
+"chunk's gear meshing with a fragment of the talebox ring, in chunk's
+hue" — the serration + visiting gear *is* that image, live, in every
+app. The hardcoded Material path in `Shell.svelte:33-39` retires with
+the bar.
+
+Treatments (free ground — the docs are silent on typography):
+
+- **The frame's word: etched.** Inverted bevel via geometry, **never
+  an SVG `filter`** — the rim text lives inside a per-frame-transformed,
+  `will-change` promoted layer (`Gears.svelte:528-533`), and a filter
+  there re-evaluates every frame. Two copies of the same `textPath`,
+  one offset a fraction of a unit and lighter. Both from the tone
+  vocabulary so the dark-mode retune (`Gears.svelte:561-566`)
+  survives.
+- **The app gears' labels: graffiti.** Higher chroma, less engrained —
+  and in the chrome, on the stationary axle cap. Gotcha that blocks
+  it: the label `<text>` (`Gears.svelte:437`) is a *sibling* of
+  `.gear`, and `--h` is declared on `.gear` (`:431`) — the hue is out
+  of scope. `--h` moves up to `.place` or the `<a>`
+  (`Gears.svelte:546-553` explains why it must be redeclared on the
+  consuming element). "Higher chroma" walks toward loud, and loud is
+  reserved for state (`plan.md:36-38`) — **knob**.
+
+Labels stay readable and thumb-tappable (`plan.md:127-128`).
+
+## Link hygiene on the gears
+
+Symptom: Chromium paints a visited gear black; underlines appear.
+`Gears.svelte:422-426` emits `<a class="app">` and the stylesheet
+never touches `color`, `text-decoration`, `:link` or `:visited`;
+water.css's unqualified `a` rules apply inside SVG too. The likely
+mechanism (**unverified in a browser**): Chromium's visited-link pass
+ignores custom properties, `fill`/`stroke` are on its allowed list,
+and every paint in the machine goes through `var()` — dropped var,
+SVG-initial fill, black. If so a `var()`-based fix cannot work; use
+water.css's own literal-then-var pattern:
+
+```css
+.app, .app:visited { color: inherit; text-decoration: none; }
+/* literal first, so the visited pass has something that survives */
+.app .gear path { fill: #fff; fill: var(--background); }
+```
+
+Cheap to confirm: set one literal and click a gear.
+
+## Relocations
+
+### Download my data → the account page — decided
+
+From the home strip (`Home.svelte:135-143`) to
+`web/apps/auth/Account.svelte` — "Your account", not admin-gated,
+already where the identity card's Settings points. Carry the caveat
+that `download` is honoured in the path shape and ignored cross-origin
+(`Home.svelte:130-133`); `app_href` already handles chunk-endpoint-on-
+auth-page. This argues with `plan.md:242-243` ("the exit hatch is a
+right, one tap from home"): the *right* is discoverability, "one tap"
+was its expression — restated here deliberately, because that sentence
+is what put it on home.
+
+### Safety: ambient everywhere, detail in auth — decided
+
+The session's synthesis, stronger than either "keep the strip" or
+"move it":
+
+- **Ambient:** the serration's hue *is* the safety channel, on every
+  screen of every app, and the ring's hue is the same statement on
+  home. This answers the old argument that bites ("an absent safety
+  strip reads as a safe one, which is the one lie this page cannot
+  tell", `Home.svelte:18-22`) better than the strip did — the frame is
+  always present, so safety is never absent, and the day it turns
+  amber it turns amber *everywhere*.
+- **Detail:** lives where the docs already put it — safety links to
+  the fed map in auth rather than embedding it
+  (`federation.md:183-184`; duplication refused by `plan.md:33-35`).
+- The home strip's fate (fold into one household line, shrink, or keep
+  while trust builds): **open**, now low-stakes, because the ambient
+  job no longer depends on it. Not into the admin panel, ever — it is
+  a member's question (`plan.md:24-25`).
+
+## Resources per node — and the field that already exists
+
+Auth is where the *page* belongs; vreji is where the *number* comes
+from. The whole path is built and one line short: `Beacon` carries
+`free_bytes` (`common/src/wire.rs:176-179`), vreji logs it
+(`vreji/src/fed.rs:200-208`), reads it back (`:628`), the CLI prints
+it (`:533-542`), `GET /vreji/safety` ships it in `replicas[]` — and
+**nothing ever fills it** (`Beacon::now` leaves it `Default`;
+`Node::beacon`, `talebox/src/fed/node.rs:241-248`, sets only `heads`).
+Real measurement exists once, local-only
+(`vreji/src/safety.rs:127-223`).
+
+Smallest honest path: lift the free-space read into `common`, fill
+`beacon.free_bytes`, and every consumer above becomes true. Render
+where a peer row already exists — `Safety.svelte:167-186` iterates
+`safety.replicas` and ignores the `peer.free_bytes` already in its
+payload; guard on `> 0` (old builds beacon zeros).
+
+Constraints that stand: no dashboard (`federation.md:199-204` — a
+number is a sentence or a row, not a grid); the wire is broadcast-only
+by design, so per-node numbers are self-reported and gossiped, and
+live polling is a protocol change; auth's `DocView` is a pure
+projection of the signed doc, so join client-side rather than teaching
+auth to read vreji's database; and label the number as pool-only —
+`pool_bytes` walks `POOL_FOLDER`, media never seals, and on a photo
+box the pool is a small fraction of the truth.
+
+The onward link is nearly free (`GET /vreji/pool_scrub` is a per-pass
+series with blob count and byte total). And per-island bytes unlock
+the knob the machine already designed in: `sizes` from how much each
+island actually holds (`Gears.svelte:74-78`) instead of the hardcoded
+`Home.svelte:89-104`.
+
+## The playground
+
+The one animation that wracked brains — how the chrome shows work and
+trouble without crowding the eyes — is settled in a sandbox, not in
+argument. A throwaway page (dev-only entry) mounting the shell machine
+in two scenes, everything a pure function of one progress value so
+whatever survives transplants without rework:
+
+**Scene 1 — the chrome.** Serration + gear with knobs: tooth pitch
+(8–16px sweep), rest sliver depth, visit depth (with the
+visible-contact threshold marked on the slider), linger duration, tick
+duration and its ratio-derived ease, coalescing cap, disengage gap
+(2–4px), catch-up whirr speed, remote-tick toggle, safety hue states
+(good/degraded/bad from the tone vocabulary), etch and graffiti
+treatments on/off, `prefers-reduced-motion` toggle, and a **Save**
+button plus a **Fail** toggle.
+
+**Scene 2 — the machine.** Per-gear disengage vs. whole-machine stop;
+the train's honest half-stop; ring-hue-as-safety readability; the
+disengage's static readability in the frozen (reduced-motion) frame.
+
+## What this refuses
+
+- **A second clock.** Every value — tick, visit, entrance, dive — is
+  advanced by the one rAF tick.
+- **A physics engine.** The solver is exact and proved; dynamics would
+  be approximate and untestable.
+- **A second machine.** One instance, four poses, in the shell. Two
+  machines is two answers to "where am I".
+- **Permanent furniture for known facts.** No bar, no status LED, no
+  persistent gear. The serrated hairline is the entire standing rent;
+  everything else appears only when there is news.
+- **Conflating the two greens.** Motion is sync, hue is safety,
+  different elements. A green that means two things means nothing.
+- **Text on moving teeth.** Teeth are periodic, text is not — the
+  cheat family, always.
+- **A hand-authored curve for any layout.** If gears sit on a curve,
+  the solver owns the curve.
+- **Motion on the first solve.** The first placement is a cut
+  (`Gears.svelte:161-178`); entrances are triggered by intent.
+- **Safety behind the admin gate.** A member's question, and now an
+  ambient one.
+- **A per-node dashboard.** `federation.md:199-204`.
+
+## Implementation notes — the route
+
+| Move | Frontend-only? | Backend work | Blocked on |
+|---|---|---|---|
+| Gear link hygiene (`:visited`, underline) | ✓ | — | confirm the Chromium mechanism |
+| `--h` up to `.place`; etch + graffiti treatments | ✓ | — | chroma loudness (knob) |
+| Download my data → `Account.svelte` | ✓ | — | — |
+| Machine → shell singleton (out of the home island) | ✓ | — | the `contain` seam |
+| Serration component (rack pose, safety hue) | ✓ | — | — |
+| Safe-area variables + corner decree | ✓ | — | — |
+| Tick contract store (`web/common`, islands report) | ✓ | — | — |
+| Transient gear (rest/visit/jam, coalescing, whirr) | ✓ | — | playground first |
+| Playground page (two scenes) | ✓ | — | — |
+| Overlay (blur+tint, ring anchor, back-state) | ✓ | — | verify blur under `--bundled` |
+| Entrance roll-in + drive-order solver output | ✓ | — | δ knob |
+| Recency store (entrance order) | ✓ | — | order vs. stable position (open) |
+| Narrow overlay shape | ✓ | — | solver layout vs. reused train (open) |
+| viewBox tween (shared with the dive) | ✓ | — | — |
+| Home strips: safety line's final form | ✓ | — | open, low-stakes |
+| Fill `beacon.free_bytes` | ✗ | free-space read into `common`; one line in `Node::beacon` | — |
+| Free space on the peer row | ✓ | — (payload has it) | — |
+| Per-island bytes → gear `sizes` | ✗ | per-dataset attribution the pool records lack | is "pool only" honest enough |
+
+Sequencing. The first block still pays row by row — link hygiene and
+the label hue are an afternoon, and `beacon.free_bytes` is the
+cheapest true thing on the list, independent of everything. The new
+gate is **the playground**: the tick/visit/jam is the one piece taste
+must sign off before the chrome ships, and it exercises the same
+per-gear progress plumbing the entrance and the dive need — build the
+plumbing once, under the playground, and the overlay and dive inherit
+it. The machine-to-shell move can land before or with the playground;
+nothing else starts until the singleton exists.

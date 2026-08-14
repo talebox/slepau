@@ -12,7 +12,11 @@ bottom is the index future `docs/ui/` entries hang off. First of those:
 whole surface gets. Second: `docs/ui/interiors.md` — one level down,
 what each island is like inside: its noun, its genre, what its first
 screen owes the person walking in — and the motion layer (atoms, the
-gear dive) that carries them across the threshold.
+gear dive) that carries them across the threshold. Third:
+`docs/ui/chrome.md` — the seam between the two: what the chrome costs
+per island, the launcher's shape on a phone, and the machine's
+entrance. It revisits the deleted overlay below, with the reason
+restated.
 
 ## The rules
 
@@ -136,7 +140,10 @@ everywhere**:
   island, which is one tap more than the overlay for a crossing and
   infinitely fewer for going home. It also leaves exactly one copy of
   the machine on screen at a time, in the two places it is the whole
-  point of the screen (rule 3).
+  point of the screen (rule 3). Reopened, on a phone only, in
+  `docs/ui/chrome.md`: the overlay becomes viable exactly when the
+  *ring* becomes an anchor, which is the one thing that answers the
+  objection above. Undecided — and the objection stands until it is.
 - **Hero-sized on the front door.** The guest door keeps the full
   machine as its hero (for a guest, the page is the pitch); the
   member's home island shows the same component, alive. The gears

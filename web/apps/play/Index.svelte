@@ -325,6 +325,7 @@
 		<select bind:value={m_layout}>
 			<option value="ring">ring (wide)</option>
 			<option value="train">train (narrow)</option>
+			<option value="curve">curve (overlay, narrow)</option>
 		</select>
 	</label>
 

@@ -1,7 +1,8 @@
 // The shell page. water.css's body has `margin: 20px auto; max-width: 800px`
 // — fine for the guest door's centered column, wrong for a full-bleed shell.
 // Reset to full width, no margin, and make the page a column so the island
-// gets exactly the viewport that the chrome leaves it.
+// gets the viewport — all of it, now that the machine is a layer rather than
+// a masthead.
 
 html,
 body {
@@ -19,9 +20,68 @@ body {
 	flex-direction: column;
 	min-height: 100dvh;
 	height: 100%;
-	// The chrome stays; the island scrolls inside itself (see below). A page
-	// that also scrolled would drag the masthead off the top.
+	// The machine stays; the island scrolls inside itself (see below). A page
+	// that also scrolled would drag it off the top.
 	overflow: hidden;
+}
+
+// The machine's host. A fixed layer, not a row in the body's column: the
+// serration sits *on* the island's top edge and the gear crosses into its
+// corner, so it cannot be something the island is laid out below. It has no
+// height of its own — `Chrome.svelte` insets itself into the top of it and
+// declares what it covers as `--serration-h` / `--gear-notch-*` for islands
+// to lay out around (the notch discipline).
+//
+// It is transparent to the pointer **except for what you can actually tap**:
+// its corner hitbox parked, its gears on home. This layer covers the island's
+// top edge, so anything else here would eat the island's clicks and its
+// scroll gestures.
+#chrome {
+	position: fixed;
+	inset: 0 0 auto 0;
+	z-index: 5;
+	pointer-events: none;
+
+	:is(a, button) {
+		pointer-events: auto;
+	}
+}
+
+// **Home is the machine unfolded**, which inverts the layer: everywhere else
+// the machine is *on* the island, but on home the machine *is* the island and
+// the strips are a sheet that slides up over it. So it takes the hero's
+// height, drops behind, and the island stops painting its own ground over it.
+//
+// `data-island` rather than a class from either root: #chrome and #island are
+// two separate Svelte roots' hosts, and neither component owns the other's
+// element. `mount_island` sets it in the one place that knows.
+body {
+	// How tall the machine stands on home. Here rather than in either
+	// component because two elements in two roots have to agree on it: this
+	// layer's height, and where the home island's strips begin.
+	--machine-h: min(72vh, 34rem);
+}
+
+// A phone is mostly machine at 72vh, and the strips would be reading through a
+// letterbox. The machine is the launcher, not the screen.
+@media (max-height: 700px), (max-width: 600px) {
+	body {
+		--machine-h: min(52vh, 20rem);
+	}
+}
+
+// **Home is the machine unfolded**: it takes a hero's worth of the layer and
+// the island's strips begin underneath it (see `Home.svelte`).
+//
+// The machine stays *above* the island even here, which is the one thing this
+// layout cannot do the other way round: an island covers the viewport, so a
+// machine behind it is a machine whose gears cannot be tapped — and making the
+// island transparent to the pointer to fix that hands every scroll gesture
+// over the machine to a layer that has nothing to scroll. Above, plus
+// `pointer-events` discipline, is the only arrangement where both the gears
+// and the wheel work.
+body[data-island="talebox"] #chrome {
+	height: var(--machine-h);
 }
 
 // The island is the rest of the page, and it is a *box*: positioned, with a
@@ -45,7 +105,7 @@ body {
 // is a rule every future view has to remember.
 //
 // It also means the island is the fixed positioning context for its own
-// chrome — but it must NOT itself scroll. A scroll container that is also a
+// furniture — but it must NOT itself scroll. A scroll container that is also a
 // fixed containing block (via `contain`/`transform`) makes `position: fixed`
 // descendants scroll with the content instead of staying put — so chunk's
 // breadcrumb and FABs would slide off-screen the moment a folder had enough

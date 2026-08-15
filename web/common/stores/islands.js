@@ -11,8 +11,45 @@
 //
 // Each import points at the app's `island.js` seam, never its Index.svelte
 // directly — see the seam's own comment for the (bundler) reason.
+import { writable } from "svelte/store";
 import { match_route } from "./registry";
 import Home from "../../apps/talebox/Home.svelte";
+
+/**
+ * Which island is on screen — the registry entry, not the path.
+ *
+ * The shell's machine is the one thing outside an island that has to know
+ * which island it is wrapping: its gear is *that* app's gear, in that app's
+ * hue, and on home it is the island (docs/ui/chrome.md, "one machine, four
+ * poses"). `show()` is imperative, so the pose needs somewhere reactive to
+ * read; this is it, and it is set in the one place a mount actually happens.
+ */
+export const island$ = writable();
+
+/**
+ * Publish the island three ways, because three different things need it and
+ * only one of them is a Svelte component: the palette (an inline custom
+ * property on the `.hue-scope` element), the machine's pose (a `data-` hook
+ * for `shell.scss`, since `#chrome` and `#island` are separate roots' hosts
+ * and neither component owns the other's element), and the shell's own tree.
+ */
+function announce(entry) {
+	// The hue tilt is set on <body> — the `.hue-scope` element — not on the
+	// island host or :root. `.hue-scope` re-runs the palette block, and it
+	// declares its own `--hue-offset: 0`, so the offset must be set *on* that
+	// element (inline beats the rule) for the tilt to take; setting it on :root
+	// would be overridden by `.hue-scope`'s own `0`. Registering
+	// --hue-offset (water.css) makes this fade the palette, not snap it.
+	document.body.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
+	document.body.dataset.island = entry.name;
+	island$.set(entry);
+	return entry;
+}
+
+// Before the first mount, which is async: the machine renders on the shell's
+// first paint and would otherwise spend a frame or two in the wrong pose — on
+// home, in a layer with no height, which is a machine you cannot see.
+announce(match_route(location.pathname));
 
 const ISLANDS = {
 	// Eager on purpose: home is the shell's fallback island — it renders on
@@ -37,13 +74,10 @@ const ISLANDS = {
 export async function mount_island(host, path = location.pathname) {
 	const entry = match_route(path);
 	const mod = await ISLANDS[entry.name]();
-	// The hue tilt is set on <body> — the `.hue-scope` element — not on the
-	// island host or :root. `.hue-scope` re-runs the palette block, and it
-	// declares its own `--hue-offset: 0`, so the offset must be set *on* that
-	// element (inline beats the rule) for the tilt to take; setting it on :root
-	// would be overridden by `.hue-scope`'s own `0`. Registering
-	// --hue-offset (water.css) makes this fade the palette, not snap it.
-	document.body.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
+	// After the await, as the palette always has been: the tilt is a crossfade
+	// into the island you are about to see, not into a lazy import you are
+	// still waiting on.
+	announce(entry);
 	const instance = new mod.default({ target: host, props: entry.props ?? {} });
 	return { entry, destroy: () => instance.$destroy() };
 }

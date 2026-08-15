@@ -18,7 +18,7 @@
  *     $: identity$.set({ lines: [["Owned", n]] })
  *     onDestroy(() => identity$.set(null))
  */
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 
 /**
  * `null`, or:
@@ -70,3 +70,39 @@ export const resolved = () =>
 	bump((w) => ({ jams: Math.max(0, w.jams - 1), ticks: w.ticks + 1 }));
 /** somebody else in the household saved something */
 export const remote = (n = 1) => bump((w) => ({ remotes: w.remotes + n }));
+
+/**
+ * The four events as one call, because almost every action an island takes is
+ * a promise and the bookkeeping is the same every time.
+ *
+ * The part worth stating out loud is what a success does to an *older*
+ * failure. A jam is outstanding until something clears it, and nothing else
+ * can: the write that failed is gone, and no island is going to retry it on
+ * your behalf. What proves the trouble is over is **the next write that
+ * lands** — so one does, and the backlog it was holding goes with it, ticking
+ * as it clears. That is the catch-up whirr, and it is why `resolved()` says
+ * the save it was carrying "counts, late".
+ *
+ * A save is not required to be the *same* save. You edit, you go through a
+ * tunnel, the save fails and the gear parks; you come back, save anything at
+ * all, and the machine re-engages. Insisting on the original write would
+ * leave the gear squatting on the corner over a draft the person has since
+ * moved on from.
+ *
+ * Rejections pass straight through — every caller's `catch` still runs, and
+ * nothing here changes what an island does about its own errors.
+ */
+export function report(promise) {
+	fired();
+	return promise.then(
+		(v) => {
+			landed();
+			for (let n = get(work$).jams; n > 0; n--) resolved();
+			return v;
+		},
+		(e) => {
+			failed();
+			throw e;
+		}
+	);
+}

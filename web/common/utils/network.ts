@@ -1,4 +1,19 @@
 import { fetch as bridge_fetch } from "../stores/bridge.ts"
+import { report } from "../stores/chrome.js"
+
+/**
+ * What counts as "an action left the island" (docs/ui/chrome.md, the tick
+ * contract): a save, a delete, an upload. The method is the honest test — it
+ * is what the *server* uses to decide the same question — and it means a write
+ * added to any island a year from now reports without anyone remembering to
+ * wire it up.
+ *
+ * Reads are silent, which is the whole point: "everything is saved" is the
+ * default fact of your life here and deserves zero pixels. A read expressed
+ * as a POST because it carries a body — chunk's search is the one — passes
+ * `quiet: true` and says so at the call site.
+ */
+const A_WRITE = /^(POST|PUT|PATCH|DELETE)$/i
 
 /**
  * The shell's transport when one is hosting us, the browser's `fetch`
@@ -12,7 +27,7 @@ const transport = bridge_fetch ?? ((input, init?) => fetch(input, init))
  * Otherwiser returns the response.
  */
 export const fetchE = (input, _init: any = {}) => {
-	const { query, ...init } = _init
+	const { query, quiet, ...init } = _init
 	const _query = typeof query === 'object' ?
 		Object.entries(query)
 			// Remove all strings that are empty
@@ -21,9 +36,14 @@ export const fetchE = (input, _init: any = {}) => {
 			.map(([key, value]) => encodeURIComponent(key) + '=' + encodeURIComponent(value)).join('&') :
 		""
 
-	return transport(input + (_query ? "?" + _query : ""), init)
+	const answer = transport(input + (_query ? "?" + _query : ""), init)
 		.then(v => Promise.all([Promise.resolve(v), v.ok ? Promise.resolve("") : v.text()]))
 		.then(([v, body]) => v.ok ? Promise.resolve(v) : Promise.reject(`${v.status} ${body ? body : v.statusText}`))
+
+	// Reported here rather than at each island's call sites: this is the one
+	// door every write in the system already goes through, and a contract kept
+	// in one place is a contract that can't be half-kept.
+	return !quiet && A_WRITE.test(init.method ?? "GET") ? report(answer) : answer
 }
 
 export const fetchJson = (input, init: any = {}) =>
@@ -90,7 +110,12 @@ export const disposition_for = (body): Record<string, string> =>
  * reports progress **once**, at the end — the IPC hands the core a whole body,
  * so a byte-by-byte curve would be an animation, not information.
  */
-export const post_progress = (input, body, on_progress?) => {
+export const post_progress = (input, body, on_progress?) =>
+	// An upload is an action leaving the island like any other — it just takes
+	// its own door, because `fetch` cannot report progress.
+	report(post_raw(input, body, on_progress))
+
+const post_raw = (input, body, on_progress?) => {
 	const headers = disposition_for(body)
 	if (bridge_fetch) return post_bridge(input, body, on_progress, headers)
 	return new Promise((resolve, reject) => {

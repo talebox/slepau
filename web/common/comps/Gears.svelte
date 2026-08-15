@@ -39,10 +39,13 @@
 	 * guest door and `#island` in the shell are both exactly that.
 	 *
 	 * `variant`:
-	 *   - "hero" — labelled, tappable. The launcher: the home island and the
-	 *              guest door. Note that only the *planets* are anchors — the
-	 *              ring is talebox, and the way to it is the chrome's mark.
+	 *   - "hero" — labelled, tappable. The launcher: the home island, the
+	 *              overlay and the guest door.
 	 *   - "mark" — unlabelled, non-navigating.
+	 *
+	 * The planets are always the anchors; the *frame* is one too wherever it
+	 * has somewhere to go (`frame_href`), which is the overlay's answer to the
+	 * old crux — see docs/ui/chrome.md, "The overlay".
 	 *
 	 * Liveness: every slepau answers `GET /health` — grafted on in
 	 * `Slepau::bind`, so it exists by construction and sits outside every
@@ -60,8 +63,18 @@
 	 * service isn't answering.
 	 */
 	import { onMount, onDestroy } from "svelte";
-	import { app_href } from "@stores/registry";
-	import { solve_ring, solve_train, STEP, P, PAD, ADD, DED, BACK } from "@utils/gears";
+	import { app_href, BASE_TEETH } from "@stores/registry";
+	import {
+		solve_ring,
+		solve_train,
+		solve_curve,
+		STEP,
+		P,
+		PAD,
+		ADD,
+		DED,
+		BACK,
+	} from "@utils/gears";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
 	export let variant = "hero";
@@ -78,6 +91,34 @@
 	export let sizes = {};
 	/** Below this width the ring unrolls into the train. */
 	export let narrow_at = 800;
+	/**
+	 * Narrow, hang the gears off **one** rack along a curve instead of running
+	 * them between two — the overlay's pose (docs/ui/chrome.md, "The overlay").
+	 *
+	 * Not a third layout on a whim: the overlay's frame is the *serration*,
+	 * conserved, and a serration is one rack. One rack is one driver, one
+	 * driver is one free phase, and a chain with one free phase can be laid
+	 * along any shape at all — which is what lets the curve be drawn rather
+	 * than solved for. The two-rack train can't take a drawn shape, because its
+	 * second rack is a second equation and the layout is what pays it.
+	 *
+	 * Off everywhere else, and deliberately not on home: two racks running
+	 * opposite ways is what unrolling a ring *means*, and home is the ring.
+	 */
+	export let curve = false;
+	/**
+	 * Whose gear leads — the island you are in. On the curve it takes the head:
+	 * the seat on the rack at the bottom-right, which is the corner a thumb is
+	 * already in and the one the entrance comes from.
+	 *
+	 * Only the curve reorders. The ring and the train keep registry order on
+	 * purpose: a launcher whose items move is a launcher you can't learn, and
+	 * the shortcut to the app you're in is that you're already in it. The curve
+	 * is the exception because its head isn't a position, it is a *seat* — the
+	 * one gear that meshes the driver — and the nearest thing to hand should be
+	 * the thing you came from.
+	 */
+	export let lead = null;
 	/**
 	 * Force a layout: "ring" | "train", or null to ask the viewport, which is
 	 * what every real caller does. The playground sets it, because comparing the
@@ -155,8 +196,23 @@
 	export let clear = 0.2;
 	/** and the gears' labels, graffiti: how far towards loud they go (0…1) */
 	export let graffiti = 0.5;
+	/**
+	 * Where the frame goes — the ring, or the racks it unrolls into. Null
+	 * leaves it what it has always been: the machine's own body, not a link.
+	 *
+	 * This is the overlay's crux, reversed (docs/ui/chrome.md, "The overlay").
+	 * The old rule was that the ring is talebox and the *chrome's* mark is the
+	 * way to it — which stops being true the moment the chrome's mark is what
+	 * opened the launcher. So inside the overlay the ring is the anchor: it is
+	 * already labelled and already state-truthful, and the metaphor flattening
+	 * a little ("talebox is one of the things you can tap") is paid knowingly.
+	 *
+	 * On home it stays null — you are already standing in it.
+	 */
+	export let frame_href = null;
 
-	const BASE_TEETH = 26; // a size-1 gear
+	// BASE_TEETH (a size-1 gear) is the registry's: the chrome draws one of
+	// these gears on its own and has to arrive at the same tooth count.
 	const DUR = STEP * 0.85; // seconds per cycle — one cycle is STEP teeth
 
 	// Hue offsets per app (docs/ui/plan.md, "Color"). Talebox sits on the
@@ -370,8 +426,8 @@
 	$: jammed = new Set(jams);
 	$: stopped = (() => {
 		const out = new Set(jams);
-		if (!unrolled || !jams.length) return out;
-		for (const run of train.runs) {
+		if (!runs.length || !jams.length) return out;
+		for (const run of runs) {
 			const n = run.gears.length;
 			// where the run touches a rack: its head always, and the appointed
 			// rider too when it reaches across
@@ -392,10 +448,28 @@
 	const frozen = (name, held) => (name in held ? `--phiu:${held[name]};` : "");
 	$: host_font = Math.min(ring.size * 0.06, (ring.size * 0.55) / Math.max(host.length, 1));
 
-	// the active layout, in the shared units both solvers speak
-	$: unrolled = layout ? layout === "train" : narrow;
-	$: vb = unrolled ? train.vb : [ring.size, ring.size];
-	$: gears = unrolled ? train.gears : ring.planets;
+	// the active layout, in the shared units all three solvers speak.
+	//
+	// The curve is asked *first* and answers null when the chain won't sit on
+	// it — there is no search to widen, on purpose (one rack, one shape) — so
+	// `curved` is the solver's answer and not the caller's wish, and a decline
+	// falls through to the train exactly as it would have without the knob.
+	$: want_curve = layout ? layout === "curve" : curve && narrow;
+	// `solve_curve` seats apps[0] on the rack, so the order it is handed is the
+	// design: your gear first, the rest climbing away from your hand.
+	$: chain_apps = (() => {
+		const i = lead ? apps.findIndex((a) => a.name === lead) : -1;
+		return i > 0 ? [apps[i], ...apps.filter((_, j) => j !== i)] : apps;
+	})();
+	$: crv = want_curve ? solve_curve(chain_apps, box_w, box_h) : null;
+	$: curved = !!crv;
+	$: unrolled = curved ? false : layout ? layout !== "ring" : narrow;
+	$: vb = curved ? crv.vb : unrolled ? train.vb : [ring.size, ring.size];
+	$: gears = curved ? crv.gears : unrolled ? train.gears : ring.planets;
+	// who a jam takes down with it. One run per driven chain — the curve brings
+	// exactly one, which is why its answer is the simple one: a jam is a wall
+	// and everything past it stops.
+	$: runs = curved ? crv.runs : unrolled ? train.runs : [];
 
 	// The rim names ride the machine. On the ring they turn with it (on the
 	// unbounded fraction — see the clock). On the train each rack carries its
@@ -439,7 +513,21 @@
 			: `--graffiti:${graffiti}`}
 		bind:this={svg}
 	>
-		{#if unrolled}
+		{#if curved}
+			<!-- The overlay's narrow pose: one rack up the right edge — the thumb's
+			     edge — with the gears hung off it along a curve that sweeps to the
+			     top-left. One driver, so the shape was drawn rather than solved for
+			     (see `solve_curve`); the head is your own gear, at the bottom. -->
+			<a
+				class="frame"
+				href={frame_href ?? undefined}
+				title={frame_href ? "Talebox" : undefined}
+			>
+				<g class="rack" style="--slide:{crv.rack_slide}px">
+					<path d={crv.rack} />
+				</g>
+			</a>
+		{:else if unrolled}
 			<!-- the ring, unrolled: two racks and the serpentine between them -->
 			<defs>
 				<!-- the fade is *painted*, not masked — a mask makes the browser
@@ -465,7 +553,11 @@
 			     frame already (train.vb *is* [train.w, train.h]), and stacking a
 			     second clip on the exact same edge is what left Firefox a
 			     wobbling seam: two independent float roundings of one boundary. -->
-			<g>
+			<!-- an <a> rather than a <g> when the frame has somewhere to go: the
+			     racks *are* the rim, so the whole band is the target, and the veils
+			     over them are already pointer-transparent. Inert without an href,
+			     exactly like a planet's anchor in "mark". -->
+			<a class="frame" href={frame_href ?? undefined} title={frame_href ? "Talebox" : undefined}>
 				<g class="rack" style="--slide:{train.left_slide}px">
 					<path d={train.left} />
 				</g>
@@ -543,7 +635,7 @@
 									transform="rotate(90 {train.rim.x[1]} {conveyor.y0 +
 										i * conveyor.D})"
 									x={train.rim.x[1]}
-									y={conveyor.y0 + i * conveyor.D + b * train.rim.font * cut}
+									y={conveyor.y0 + i * conveyor.D + b * train.rim.font * cut - 0.2}
 									>your story</text
 								>
 							{/each}
@@ -568,21 +660,27 @@
 					stroke="none"
 					pointer-events="none"
 				/>
-			</g>
+			</a>
 		{:else}
 			<!-- the planetary ring -->
 			<g class="place" style="transform:translate({ring.c[0]}px,{ring.c[1]}px)">
-				<g class="gear ring" style="--turn:{ring.turn}deg">
-					<path d={ring.path} />
-					<!-- the finish, inside the ring's own group so it turns with the
-					     metal, and one path for the lot of them. Drawn before the rim's
-					     words, so they sit on the surface rather than under it. -->
-					{#if ring.grain}
-						<path class="grain" d={ring.grain} />
-					{/if}
-				</g>
+				<!-- the rim and its word are one object, so they are one target -->
+				<a
+					class="frame"
+					href={frame_href ?? undefined}
+					title={frame_href ? "Talebox" : undefined}
+				>
+					<g class="gear ring" style="--turn:{ring.turn}deg">
+						<path d={ring.path} />
+						<!-- the finish, inside the ring's own group so it turns with the
+						     metal, and one path for the lot of them. Drawn before the rim's
+						     words, so they sit on the surface rather than under it. -->
+						{#if ring.grain}
+							<path class="grain" d={ring.grain} />
+						{/if}
+					</g>
 
-				{#if variant === "hero"}
+					{#if variant === "hero"}
 					<!-- the rim's name turns with the rim — one full revolution
 					     per loop, the only period at which letters come back
 					     around seamlessly — at the teeth's angular speed, which
@@ -630,12 +728,15 @@
 							<textPath href="#rim-bottom" startOffset="50%">your story</textPath>
 						</text>
 					</g>
-					{#if host}
-						<text y={-host_font * 0.5} font-size={host_font * 0.85} class="label">
-							Instance at
-						</text>
-						<text y={host_font} font-size={host_font} class="host">{host}</text>
 					{/if}
+				</a>
+				<!-- outside the anchor: the badge sits in the ring's hole, which is
+				     not the rim, and reads as a fact rather than a destination -->
+				{#if variant === "hero" && host}
+					<text y={-host_font * 0.5} font-size={host_font * 0.85} class="label">
+						Instance at
+					</text>
+					<text y={host_font} font-size={host_font} class="host">{host}</text>
 				{/if}
 			</g>
 		{/if}
@@ -863,6 +964,7 @@
 		stroke: var(--text-main);
 		will-change: transform;
 	}
+
 	.conveyor {
 		transform: translateY(calc(var(--phi2) * var(--slide)));
 		will-change: transform;
@@ -930,6 +1032,32 @@
 	.app .gear path {
 		fill: #fff;
 		fill: var(--background);
+	}
+	/* …and the frame, when it is one. Same hygiene, same reason: the metal is
+	   painted through var(--rim), which Chromium's visited-link pass drops, so
+	   a visited ring would come out SVG's initial black. Literal first. */
+	.frame,
+	.frame:visited {
+		color: inherit;
+		text-decoration: none;
+	}
+	.frame .ring path,
+	.frame .rack path {
+		fill: #ccc;
+		fill: var(--rim);
+	}
+	/* only when it actually goes somewhere — on home the frame is where you
+	   already are, and a hand cursor over it would be a lie */
+	.frame[href] {
+		cursor: pointer;
+	}
+	.frame[href]:hover .ring path,
+	.frame[href]:hover .rack path {
+		fill: #e0e0e0;
+		fill: oklch(
+			calc(var(--rim-l) + var(--grain-d)) calc(var(--c-acc) * var(--rim-cm))
+				var(--rim-h)
+		);
 	}
 	/* the clock itself is frozen for reduced motion (see the rAF loop), which
 	   leaves the solved frame; the glide goes quietly too. Nothing is moving,

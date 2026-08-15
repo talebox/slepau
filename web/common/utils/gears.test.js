@@ -3,6 +3,7 @@ import assert from "node:assert";
 import {
 	solve_ring,
 	solve_train,
+	solve_curve,
 	gear,
 	rack_h,
 	seat_h,
@@ -169,6 +170,164 @@ for (const teeth of CASES) {
 		});
 	}
 }
+
+// The overlay's narrow pose: one rack and a chain hung off it along a curve.
+// The shape is an *input* here, which is only allowed because there is one
+// driver — so the thing to prove is that a hand-drawn curve really does leave
+// the teeth meshed, at every frame, the same way the solved layouts do.
+for (const teeth of CASES) {
+	for (const [bw, bh] of [
+		[390, 780],
+		[320, 1200],
+		[500, 500],
+	]) {
+		test(`curve [${teeth}] meshes in ${bw}×${bh}`, () => {
+			const c = solve_curve(apps(teeth), bw, bh);
+			if (!c) return; // it declined; the caller takes the train
+			const R = poly(c.rack);
+			const gs = c.gears.map((g) => ({ ...g, poly: poly(g.path) }));
+			for (let f = 0; f < FRAMES; f++) {
+				const s = f / FRAMES;
+				const spun = gs.map((g) =>
+					place(rot(g.poly, [0, 0], (-2 * Math.PI * STEP * s * g.dir) / g.teeth), g.at)
+				);
+				// the rack up the right edge drives the head, and only the head
+				assert.equal(
+					overlap(slide(R, c.rack_slide * s), spun[0]),
+					null,
+					`rack↔head f${f}`
+				);
+				for (let i = 0; i + 1 < spun.length; i++)
+					assert.equal(overlap(spun[i], spun[i + 1]), null, `${i}↔${i + 1} f${f}`);
+				// …and the curvature floor: nothing but neighbours may touch
+				for (let i = 0; i < spun.length; i++)
+					for (let j = i + 2; j < spun.length; j++)
+						assert.equal(overlap(spun[i], spun[j]), null, `${i}↔${j} f${f}`);
+			}
+		});
+	}
+}
+
+test("every gear on the curve sits exactly on it, a link apart", () => {
+	const c = solve_curve(apps([18, 34, 26, 41, 22]), 390, 780);
+	assert.ok(c, "five islands fit a phone");
+	for (let i = 0; i + 1 < c.gears.length; i++) {
+		const [a, b] = [c.gears[i], c.gears[i + 1]];
+		assert.ok(
+			Math.abs(Math.hypot(b.at[0] - a.at[0], b.at[1] - a.at[1]) - (a.r + b.r)) < 1e-6,
+			`link ${i} is off the pitch`
+		);
+	}
+	// The head is your gear, seated on the rack up the right edge — the corner
+	// a thumb is already in, and the one the entrance leads from.
+	const head = c.gears[0];
+	assert.ok(
+		Math.abs(head.at[0] - (c.vb[0] - DED - head.r)) < 1e-9,
+		"the head is off its seat on the rack"
+	);
+	// …and the chain climbs away from it, towards the far corner
+	const tail = c.gears[c.gears.length - 1];
+	assert.ok(tail.at[1] < head.at[1], "the curve runs bottom-right to top-…");
+	assert.ok(tail.at[0] < head.at[0], "…left");
+});
+
+test("the curve is a shape you give it, and the scale is what gives", () => {
+	// The bargain: adding an island makes the gears smaller rather than
+	// breaking the layout — the same one the ring makes when it widens.
+	const four = solve_curve(apps([26, 26, 26, 26]), 390, 780);
+	const six = solve_curve(apps([26, 26, 26, 26, 26, 26]), 390, 780);
+	const px = (c) => (390 / c.vb[0]) * c.gears[0].r;
+	assert.ok(px(six) < px(four), "six islands draw smaller gears");
+	// …and `fill` is the knob it claims to be, in the direction it claims:
+	// letting the chain eat *more* of the curve tightens the frame around it,
+	// which is the same thing as drawing the gears bigger. Turning it down
+	// buys the tail room at the far corner and pays in size.
+	const shy = solve_curve(apps([26, 26, 26, 26]), 390, 780, { fill: 0.6 });
+	assert.ok(px(shy) < px(four), "a chain kept off the corner draws smaller");
+});
+
+test("on the curve every gear off the rack has somewhere to go", () => {
+	// The train's finding, escaped (docs/ui/chrome.md). Between two racks a
+	// gear is hemmed on both sides and comes back pinned; a curve that leaves
+	// its rack has daylight on the outside of every bend, so the disengage —
+	// the vocabulary the whole machine says "unsaved" in — is available again.
+	// The head keeps one foot on the rack whatever the shape, so it is the one
+	// seat that may still pin.
+	for (const teeth of [
+		[26, 26, 26, 26],
+		[18, 34, 26, 41, 22],
+		[26, 26, 26, 26, 26, 26],
+	])
+		for (const [bw, bh] of [
+			[390, 780],
+			[320, 1200],
+			[500, 500],
+		]) {
+			const c = solve_curve(apps(teeth), bw, bh);
+			assert.ok(c, `[${teeth}] fits ${bw}×${bh}`);
+			c.gears.forEach((g, i) => {
+				const where = `[${teeth}] ${bw}×${bh} ${g.name}`;
+				// the head is the one seat that can still be pinned: its rack spans
+				// the whole width, so its only escape is off the rack — and whether
+				// that is into its neighbour is the *curve's* call, not geometry's
+				if (i > 0) assert.ok(g.retract.d > 0, `${where} has nowhere to go`);
+				assert.ok(g.retract.d <= g.tip, `${where} left the building`);
+			});
+		}
+});
+
+test("it is leaving the rack, not being a curve, that frees the machine", () => {
+	// The knob behind the finding above — and the reason it is worth a test of
+	// its own: a curve drawn *along* the rack reproduces the train's problem
+	// exactly. The gears hemmed between the rack and two neighbours are the
+	// ones in the **middle**, which is the same place the train loses them.
+	const run = (shape) => solve_curve(apps([26, 26, 26, 26]), 390, 780, { shape });
+	const hug = run([
+		[null, 0.94],
+		[1.0, 0.6],
+		[1.0, 0.3],
+		[0.06, 0.06],
+	]);
+	assert.ok(
+		hug.gears.slice(1, -1).some((g) => g.retract.d === 0),
+		"a chain up the rack's face is hemmed against it, like the train's"
+	);
+	// …and the shipped shape, which goes somewhere, keeps all of them
+	assert.ok(
+		run(undefined)
+			.gears.slice(1)
+			.every((g) => g.retract.d > 0),
+		"a curve that leaves the rack keeps the disengage"
+	);
+});
+
+test("the curve is a pure function of the machine", () => {
+	const a = solve_curve(apps([18, 34, 26]), 390, 780);
+	const b = solve_curve(apps([18, 34, 26]), 390, 780);
+	assert.deepEqual(
+		a.gears.map((g) => g.at),
+		b.gears.map((g) => g.at)
+	);
+	assert.equal(a.rack, b.rack);
+});
+
+test("a curve the chain can't fit declines instead of lying", () => {
+	// there is no search to widen: one rack, one shape. Asked for something
+	// that doesn't fit, it says so and the caller takes the train.
+	assert.equal(solve_curve([], 390, 780), null);
+	assert.equal(
+		solve_curve(apps([26, 26, 26, 26]), 390, 780, {
+			// a curve that doubles back on itself inside one gear's radius
+			shape: [
+				[0.5, null],
+				[0.95, 0.02],
+				[0.05, 0.02],
+				[0.5, 0.04],
+			],
+		}),
+		null
+	);
+});
 
 test("the train's links are exactly centre-distance long", () => {
 	for (const [bw, bh] of [

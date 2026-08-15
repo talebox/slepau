@@ -18,12 +18,18 @@
 </head>
 
 <body class="hue-scope">
-	<!-- The shell chrome: gear mark, identity, honesty slot. `.hue-scope` is
-	     on <body> so the chrome tilts with the island too — the offset is set
-	     on :root by `mount_island`, and the palette fades between islands. -->
-	<div id="chrome"></div>
-	<!-- The island mounts here, as its own Svelte root. -->
+	<!-- The island mounts here, as its own Svelte root. It is the whole page:
+	     the machine below is a layer, not a masthead, so nothing above it
+	     takes height away (docs/ui/chrome.md, "one machine, four poses"). -->
 	<main id="island"></main>
+	<!-- The machine: the serration and its visiting gear over an island, the
+	     whole unfolded machine on home. A *sibling* of #island and never a
+	     descendant — #island is `contain: layout paint`, which would trap a
+	     fixed layer inside it. Last, so it stacks above without a z-index
+	     fight. `.hue-scope` is on <body> so the machine tilts with the island
+	     too — the offset is set there by `mount_island`, and the palette
+	     fades between islands. -->
+	<div id="chrome"></div>
 
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script>

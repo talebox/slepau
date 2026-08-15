@@ -127,7 +127,9 @@ export const actions = {
 	chunks: {
 		del: (v) =>
 			setStatus(fetchJson("/chunk/chunks", { body: v, method: "DELETE" })),
-		search: (term) => setStatus(fetchJson("/chunk/search", { body: term, headers: { 'content-type': "text/plain" } }).then((v) => v.json())),
+		// `quiet`: a POST because it carries a body, but a *read* — nothing was
+		// saved, so the chrome's gear must not visit on every search.
+		search: (term) => setStatus(fetchJson("/chunk/search", { body: term, quiet: true, headers: { 'content-type': "text/plain" } }).then((v) => v.json())),
 		new: (value) =>
 			setStatus(
 				fetchJson("/chunk/chunks", {

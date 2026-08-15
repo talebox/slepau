@@ -27,7 +27,12 @@ globalThis.__talebox__ = {
 	on_pending: () => () => {},
 }
 
-const { post_progress } = await import("./network.ts")
+const { post_progress, fetchE } = await import("./network.ts")
+const { work$ } = await import("../stores/chrome.js")
+const { get } = await import("svelte/store")
+
+const ok = () => new Response("{}", { status: 200, statusText: "OK" })
+const quiet_machine = () => work$.set({ inflight: 0, ticks: 0, remotes: 0, jams: 0 })
 
 test("in the shell an upload goes through the bridge, not XHR", async () => {
 	sent.length = 0
@@ -53,6 +58,41 @@ test("in the shell an upload goes through the bridge, not XHR", async () => {
 	// Once, at the end: the IPC hands the core a whole body, so a curve would
 	// be an animation rather than information
 	assert.deepEqual(progress, [[5, 5]])
+})
+
+/**
+ * The tick contract's discriminator (docs/ui/chrome.md). The method is the
+ * test, because it is the same question the server answers, and because a
+ * write added to any island later then reports without anyone wiring it up.
+ */
+test("a read is silent; a write turns the gear", async () => {
+	answer = ok
+
+	quiet_machine()
+	await fetchE("/chunk/chunks")
+	assert.equal(get(work$).ticks, 0, "'everything is saved' deserves zero pixels")
+
+	for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+		quiet_machine()
+		await fetchE("/chunk/chunks", { method })
+		assert.equal(get(work$).ticks, 1, `${method} is an action leaving the island`)
+	}
+})
+
+test("a read that has to be a POST can say so", async () => {
+	answer = ok
+	quiet_machine()
+	// chunk's search carries a body, so it is a POST — but nothing was saved,
+	// and a gear that visits on every search is furniture again.
+	await fetchE("/chunk/search", { method: "POST", quiet: true })
+	assert.deepEqual(get(work$), { inflight: 0, ticks: 0, remotes: 0, jams: 0 })
+})
+
+test("a write the server refuses parks the gear", async () => {
+	answer = () => new Response("nope", { status: 500, statusText: "Error" })
+	quiet_machine()
+	await assert.rejects(() => fetchE("/chunk/chunks", { method: "PUT" }))
+	assert.equal(get(work$).jams, 1)
 })
 
 test("a refusal is the same error string the XHR path rejects with", async () => {

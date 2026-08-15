@@ -81,6 +81,33 @@ point. The risk to watch: `shell.scss:54-59` sets
 it; the machine must live *outside* that containment, above the
 islands. If a stacking-context bug lives anywhere, it lives here.
 
+**Built, and what the layer turned out to demand.** `#chrome` is a
+fixed layer and a *sibling* of `#island` — containment only reaches
+descendants, so that is the whole answer to the seam. Two things were
+not obvious until it was on screen:
+
+- **The machine is above the island in every pose, including home.**
+  "Home is the machine, so the strips are a sheet sliding over it"
+  wants the machine *behind* the island, and that arrangement cannot
+  work: an island covers the viewport, so a machine behind it has gears
+  that cannot be tapped — and making the island transparent to the
+  pointer to fix that hands every wheel and swipe over the machine to a
+  layer with nothing to scroll. On a phone, where the machine is most
+  of the screen, that is most of the screen not scrolling. So the
+  machine keeps its band, the island's content **begins below it**
+  (`--machine-h`, shared by both), and nothing ever scrolls under a
+  turning gear.
+- **`pointer-events` is the discipline that makes an overlaying machine
+  survivable.** The layer is `none`; its links and buttons are `auto`.
+  Without that the serration's invisible box eats the island's top
+  edge — exactly the crowding the notch discipline exists to prevent.
+
+The pose swap is a **cut**, and the two poses are still two components
+(`Chrome.svelte` parked, `Gears.svelte` on home), so a gear does *not*
+yet keep its DOM node across the change. That is the dive's
+precondition, not the singleton's: what the singleton buys today is
+one machine, in the shell, that no island can unmount.
+
 This is also the brief's own first instinct, recovered: "one gear that
 morphs into different slepau and is persistent in the entire app."
 
@@ -189,7 +216,7 @@ Tap contract: the corner hitbox opens the overlay. The
 tap-the-serration-goes-home idea is dropped — 6px is not a target;
 home is one tap inside the overlay via the ring anchor.
 
-### The tick contract — decided
+### The tick contract — decided, and wired
 
 - **Sources.** Local saves/actions, and remote members' changes
   arriving as resource pings over the socket. A remote tick is the
@@ -202,6 +229,26 @@ home is one tap inside the overlay via the ring anchor.
   pitches, never a gear popping in and out like a cuckoo clock. A tick
   in flight absorbs new events; pending pitches cap at ~2–3; speed
   caps. One counter, consumed by the one clock.
+- **What clears a jam — built.** A jam is outstanding until something
+  clears it, and the write that failed is gone: no island retries it on
+  your behalf. So the thing that proves the trouble is over is **the
+  next write that lands**, whichever write it is. One does, and the
+  backlog goes with it, ticking as it clears — that is the catch-up
+  whirr, and it is why `resolved()` says the save it was carrying
+  "counts, late". Insisting on the *original* write would leave the
+  gear squatting over a draft the person has moved on from.
+- **Who reports — built, and not where this doc guessed.** The route
+  below said "one call site per island", which would have been four
+  contracts to keep and four to forget. There are two, because there
+  are two transports: **`fetchE`** reports any request whose method is
+  a write (`POST`/`PUT`/`PATCH`/`DELETE`), which is the same question
+  the server answers and covers every island at once, including ones
+  not written yet; and **chunk's editor**, whose save is the one write
+  that goes over the socket. A read that must be a POST because it
+  carries a body — chunk's search — says `quiet: true` at the call
+  site. `remote()` is the socket's own: a bare `{resource}` ping, which
+  the server already declines to echo to the connection that caused it
+  (`SocketCtx::own_ids`), so your own save can never tick twice.
 - **Direction.** Meshed neighbours alternate, so each gear has a
   canonical spin; the chrome tick matches it for phase continuity
   through the dive. Some apps tick left, some right — charm, not bug,
@@ -262,6 +309,15 @@ natively:
 | Sync tick / jam | Per-gear, on the machine (below) |
 | Identity | The family line strip — you are one of the members on it; tapping yourself goes to account. Identity through belonging, not a badge in a corner |
 | Search | Deferred |
+
+**As built:** identity landed as the *first* strip, and as the whole
+`Identity.svelte` card (`variant="panel"`) rather than a name on the
+family line — because Settings and **Sign out** live inside it, and the
+account page has no sign-out of its own. So the way out of the system
+is one component, mounted on home and on the standalone doors, and
+there is exactly one answer to "how do I get out". Folding it into the
+family line is still the nicer end state; it needs the account page to
+grow a sign-out first.
 
 **Per-gear state on the machine:** the jam vocabulary scales up. An
 app with unsaved/conflicted work shows as *its gear disengaged* —
@@ -355,12 +411,60 @@ settles" *is the gear ratio*. Nothing tuned by eye.
   suggestion, **open** until felt): a launcher whose items move is a
   launcher you can't learn, and the first-item shortcut is already
   yours — you're in that app.
-- **The final narrow shape** — the brief's bezier from bottom-right to
-  top-left — is a third layout, and a layout the solver doesn't own is
-  a layout that rots. If the gears sit on a curve, the solver puts
-  them there (`build_snake`, `gears.js:345-415`, already walks a
-  serpentine). First cut: reuse the existing train and stagger it
-  (**open**: new layout kind vs. train).
+- **~~The final narrow shape~~ — settled, and it is the bezier.**
+  `solve_curve` is built. The orientation *is* the design:
+
+  - the rack stands **vertical on the right edge**, bottom-right to
+    top-right — the thumb's edge
+  - the **head is your own gear**, seated on that rack at the
+    **bottom-right**, in the corner the hand is already in; it is the
+    one the entrance leads from
+  - the curve sweeps from that seat up and across to the **top-left**,
+    and the rest of the machine lands along it, arriving from the top
+
+  So `apps[0]` is not "the first island", it is *the island you are
+  in*. This is the one place the launcher reorders, and it is not a
+  breach of "positions stay stable": the head is not a position, it is
+  a **seat** — the single gear that meshes the driver. Ring and train
+  keep registry order.
+
+  This looked like the expensive option and wasn't, once the right
+  question was asked. The objection was that a hand-drawn shape can't
+  be meshed, and that is true **of the train and only of the train**.
+  A chain's phases all follow from its head's plus the bearing of
+  every link (`wind`, `gears.js:466-478`), and fixing the curve is
+  exactly fixing those bearings — so the whole machine hangs on one
+  free number, the head's own phase. Spend it on **one** driver and
+  the shape goes back to being an *input*. `solve_train` closes on two
+  racks because two racks is what unrolling a ring means; that second
+  equation is what forces it to buy the layout instead of being given
+  one (rack spacing searched, folds an output, `gears.js:701-706`).
+  The overlay never needed the second rack — the frame it conserves is
+  the serration, which is one rack. So the third layout costs *less*
+  code than the second, not more.
+
+  What actually has no slack is **length**: a chain is `Σ(rᵢ + rᵢ₊₁)`
+  long, dictated by tooth counts, and the curve is as long as the box.
+  The scale gives — `fill` says how much of the curve the chain may
+  eat, and the frame is bisected until that holds. Adding an island
+  draws smaller gears instead of breaking the layout, which is the
+  bargain the ring already makes when `ring_teeth` widens.
+
+  Two things that had to be got wrong first, both recorded in the
+  tests: **a link is a chord and `fill` is a share of the parameter**
+  (matching the *arc* length looks equivalent and isn't — a bendy
+  enough curve measures long while the chord between its ends is
+  shorter than one link, and the chain runs off the end of a curve
+  that measured fine, so the frame search bisects on the seating
+  itself); and **the shape's fractions place centres, so they must be
+  inset by a tip radius** or the first and last gear hang off the
+  screen.
+
+  The curvature floor everyone worries about turned out not to bind:
+  `clears` allows a deviation of 102–114° per joint at these tooth
+  counts, which is a radius of curvature of about *one gear*. It is
+  still checked, because an S-bend brings far pairs into play; it just
+  never fires on a sweep.
 - **Racks never enter.** An entering rack is a large moving path with
   no natural start (`gears.js:62-66`). The serration is *already
   there*; the overlay's racks fade or slide, never fly.
@@ -640,6 +744,25 @@ rewritten to match; the second is still the reader's:
   the stop**, and the disengage may be a wide-layout vocabulary that
   the train borrows only where it has room.
 
+  **Escaped for the overlay, by the curve — and the reason is not what
+  it looks like.** `solve_curve` hangs the gears off *one* rack, and
+  every gear past the head retracts, at every box shape tested. But it
+  is **not** "a curve has room": a curve drawn *along* its rack
+  reproduces the train's problem exactly, and the gears it pins are the
+  ones in the **middle** — hemmed between the rack and two neighbours,
+  which is the same place and the same reason the train loses them.
+
+  What buys the daylight is the curve **leaving** the rack. The
+  disengage is available not because the layout is curved but because
+  the shape is one you get to draw, and the shipped one goes somewhere.
+  `gears.test.js` holds both readings — hugging pins, leaving doesn't —
+  so the knob can't be turned back by accident.
+
+  It survives for home, whose narrow pose is still the two-rack train,
+  and that is the right place for it to survive: home is the ring, and
+  the train is the ring unrolled. The head keeps one foot on the rack
+  whatever the shape, so it alone can still pin at some sizes.
+
 The bound is worth naming, because removing it looks like a fix and
 isn't: a direction search with no cap will happily pass *through* a
 neighbour and report the daylight on its far side. That is a real gap,
@@ -676,17 +799,17 @@ Nothing further than the gear's own tip radius counts as a disengage.
 | ~~Gear link hygiene (`:visited`, underline)~~ | ✓ | — | **written**; confirm in a browser |
 | ~~`--h` up to the `<a>`; etch + graffiti treatments~~ | ✓ | — | **built**; chroma loudness is a knob on `/play` |
 | Download my data → `Account.svelte` | ✓ | — | — |
-| Machine → shell singleton (out of the home island) | ✓ | — | the `contain` seam |
+| ~~Machine → shell singleton (out of the home island)~~ | ✓ | — | **built** — `Shell.svelte` is the machine; the bar is gone |
 | ~~Serration component (rack pose, safety hue)~~ | ✓ | — | **built** — `Chrome.svelte` |
 | ~~Safe-area variables + corner decree~~ | ✓ | — | **built**; `expose` lifts them to `:root` |
 | ~~Tick contract store (`web/common`, islands report)~~ | ✓ | — | **built** — `work$` in `@stores/chrome` |
 | ~~Transient gear (rest/visit/jam, coalescing, whirr)~~ | ✓ | — | **built**, and the knobs are **turned** — `KNOBS` is a decision now |
 | ~~Playground page (two scenes)~~ | ✓ | — | **built** — `/play`; retire it after the train's jam is answered |
-| Islands actually reporting (`fired`/`landed`/`failed`) | ✓ | — | one call site per island |
-| Overlay (blur+tint, ring anchor, back-state) | ✓ | — | verify blur under `--bundled` |
+| ~~Islands actually reporting (`fired`/`landed`/`failed`)~~ | ✓ | — | **built** — two transport seams, not four islands |
+| ~~Overlay (blur+tint, ring anchor, back-state)~~ | ✓ | — | **built** — the pose swap is still a crossfade, not the roll-out; verify blur under `--bundled` |
 | Entrance roll-in + drive-order solver output | ✓ | — | δ knob |
 | Recency store (entrance order) | ✓ | — | order vs. stable position (open) |
-| Narrow overlay shape | ✓ | — | solver layout vs. reused train (open) |
+| ~~Narrow overlay shape~~ | ✓ | — | **built** — `solve_curve`: one rack, a drawn curve, `fill` the knob |
 | viewBox tween (shared with the dive) | ✓ | — | — |
 | Home strips: safety line's final form | ✓ | — | open, low-stakes |
 | Fill `beacon.free_bytes` | ✗ | free-space read into `common`; one line in `Node::beacon` | — |
@@ -719,11 +842,14 @@ Where it lives:
 
 | | |
 |---|---|
-| `web/common/utils/gears.js` | `rack_h`, `seat_h`, `retract` — the serration, the seat, the disengage |
+| `web/common/utils/gears.js` | `rack_h`, `seat_h`, `retract` — the serration, the seat, the disengage; `solve_curve` — the overlay's narrow pose |
 | `web/common/utils/chrome.js` | the knobs, the poses, the visit/jam/whirr schedule |
 | `web/common/stores/chrome.js` | `work$` and the four events |
 | `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |
-| `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` |
+| `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` / `curve` / `frame_href` |
+| `web/apps/talebox/Shell.svelte` | the machine: which pose, and the island it belongs to |
+| `web/apps/talebox/shell.scss` | the layer — `#chrome` over `#island`, and `--machine-h` |
+| `web/common/stores/islands.js` | `island$`, and the `data-island` the layer keys off |
 | `web/apps/play/` | the two scenes |
 
 Proved rather than eyeballed, in the file that already does that:

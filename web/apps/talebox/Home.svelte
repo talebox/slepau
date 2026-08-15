@@ -1,13 +1,24 @@
 <script>
 	/**
 	 * The home island (`docs/ui/plan.md`, "The front door"): the machine, and
-	 * then the four things a member actually asks when they land.
+	 * then the things a member actually asks when they land.
 	 *
 	 *   the machine        — hero-sized and alive. The launcher.
+	 *   you                — who you're signed in as, and the way out.
 	 *   safety             — one line when green, the table a tap away.
 	 *   conflicts          — copies waiting for a human. Zero shows nothing.
 	 *   the family         — people, nodes, and anyone waiting to join.
 	 *   download my data   — the exit hatch is a right, one tap from home.
+	 *
+	 * **The machine is no longer here.** It is the shell's, and it never
+	 * unmounts (docs/ui/chrome.md, "one machine, four poses"). This island
+	 * begins *below* it — `--machine-h`, set in `shell.scss`, is the one number
+	 * both agree on — and scrolls within what's left. Home is the one island
+	 * that doesn't wear the chrome, because home *is* the machine and a chrome
+	 * there would be a second slice of a thing already on screen.
+	 *
+	 * The guest door below (`door`) still mounts its own: that page is served
+	 * without the shell, so there is no machine to belong to.
 	 *
 	 * Every strip below the machine is **capability-gated and silent when
 	 * refused** (rule 2): the fetch fails, the strip isn't there, and nothing
@@ -32,8 +43,9 @@
 	 */
 	import { onMount } from "svelte";
 	import { fetchE } from "@utils/network";
-	import { app_href } from "@stores/registry";
+	import { app_href, SIZES } from "@stores/registry";
 	import Gears from "@comps/Gears.svelte";
+	import Identity from "@comps/Identity.svelte";
 	import Safety from "./Safety.svelte";
 
 	/** true on the guest door: the train snaps to the top and fades below */
@@ -89,78 +101,76 @@
 {#if door}
 	<!-- The guest door: the machine is the whole pitch, and the page around it
 	     is static HTML. Nothing below belongs to a guest. -->
-	<Gears
-		variant="hero"
-		{door}
-		sizes={{ auth: 20/26, chunk: 24/26, media: 1, vreji: 18/26 }}
-	/>
+	<Gears variant="hero" {door} sizes={SIZES} />
 {:else}
 	<div class="home">
-		<!-- The machine needs a positioned box of the size we want; this is it. -->
-		<div class="hero"
-			><Gears
-				variant="hero"
-				sizes={{ auth: 20/26, chunk: 24/26, media: 1, vreji: 18/26 }}
-			/></div>
+		<div class="sheet">
+			<div class="strips">
+				<!-- Who you are, where the bar used to keep it. Identity through
+				     belonging: you are one of the members of this household, and
+				     the line below says how many there are. Settings and Sign out
+				     are inside it — the same component the standalone doors mount,
+				     so there is exactly one answer to "how do I get out". -->
+				<div class="strip"><Identity variant="panel" /></div>
 
-		<div class="strips">
-			{#if safety_down}
-				<div class="strip"><Safety down /></div>
-			{:else if safety}
-				<div class="strip"><Safety {safety} /></div>
-			{/if}
+				{#if safety_down}
+					<div class="strip"><Safety down /></div>
+				{:else if safety}
+					<div class="strip"><Safety {safety} /></div>
+				{/if}
 
-			{#if conflicts}
-				<a class="strip line warn" href={app_href("chunk", "/app/conflicts")}>
-					<div class="dot bad" />
-					<span
-						>{plural(conflicts, "copy", "copies")} waiting for you</span
-					>
+				{#if conflicts}
+					<a class="strip line warn" href={app_href("chunk", "/app/conflicts")}>
+						<div class="dot bad" />
+						<span>{plural(conflicts, "copy", "copies")} waiting for you</span>
+						<div class="grow" />
+						<span class="go">Resolve →</span>
+					</a>
+				{/if}
+
+				{#if family}
+					<a class="strip line" href={app_href("auth", "/app/fed")}>
+						<span>{family}</span>
+						<div class="grow" />
+						<span class="go">Your family →</span>
+					</a>
+				{/if}
+
+				<!-- `download` is honoured in the path shape and ignored
+				     cross-origin (the subdomain shape), where the browser shows the
+				     JSON instead. Either way the bytes are the member's. -->
+				<a
+					class="strip line quiet"
+					href={app_href("chunk", "/export")}
+					download="talebox-export.json"
+				>
+					<span>Download my data</span>
 					<div class="grow" />
-					<span class="go">Resolve →</span>
+					<span class="go">Everything you wrote, as one file</span>
 				</a>
-			{/if}
-
-			{#if family}
-				<a class="strip line" href={app_href("auth", "/app/fed")}>
-					<span>{family}</span>
-					<div class="grow" />
-					<span class="go">Your family →</span>
-				</a>
-			{/if}
-
-			<!-- `download` is honoured in the path shape and ignored cross-origin
-			     (the subdomain shape), where the browser shows the JSON instead.
-			     Either way the bytes are the member's, which is the promise. -->
-			<a
-				class="strip line quiet"
-				href={app_href("chunk", "/export")}
-				download="talebox-export.json"
-			>
-				<span>Download my data</span>
-				<div class="grow" />
-				<span class="go">Everything you wrote, as one file</span>
-			</a>
+			</div>
 		</div>
 	</div>
 {/if}
 
 <style>
-	/* The island is a positioned box (see shell.scss) and this takes all of
-	   it, scrolling — the machine wants a screenful and the strips live under
-	   it, so the island is taller than the viewport by design. */
+	/* The island is a positioned box (see shell.scss) and this takes what the
+	   machine leaves of it, scrolling. Inset rather than a spacer at the top:
+	   the machine is a fixed layer above this one, so content that scrolled
+	   *under* it would be read through a set of turning gears. */
 	.home {
 		position: absolute;
-		inset: 0;
+		inset: var(--machine-h, 0) 0 0 0;
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
 	}
-	.hero {
-		position: relative;
-		width: 100%;
-		height: min(72vh, 34rem);
-		flex-shrink: 0;
+	/* One sheet, so the strips are a surface the machine stands on rather than
+	   cards floating in the island's ground, and so scrolling to the end doesn't
+	   run out of surface halfway down. */
+	.sheet {
+		background: var(--background-body);
+		flex: 1 0 auto;
 	}
 	.strips {
 		display: flex;

@@ -37,8 +37,27 @@ html {
   font-size: min(15px + 0.25vw, 19px);
 }
 
-svg {
-  height: 1.5em;
+/* The icon default — and *only* a default.
+
+   `:where()` carries no specificity, so this loses to every other rule in the
+   system: a component that sizes its own <svg> in CSS simply wins, with no
+   `!important` and nothing to know about. It used to be a bare `svg`
+   selector, which beat any element-level rule and, worse, beat the `width`
+   and `height` *attributes* on the element itself — those are presentation
+   attributes and lose to every stylesheet declaration. A solved, measured,
+   full-width machine was silently rendered at 24x16px by an icon rule it had
+   never heard of (docs/ui/chrome.md; `Chrome.svelte`'s `.mach`).
+
+   `:not([width])` is the other half: an <svg> that states its own size in
+   attributes has said what it wants, and this stops arguing. The two are
+   split so that stating one dimension doesn't silently free the other.
+
+   The geometry is deliberately unchanged, contradiction and all: `width` here
+   and `height` below (the two rules were far apart and disagreed), so an icon
+   in a square viewBox has always drawn 1em tall, centred in a 1.5em box. Made
+   square, every icon in every app grows by half — a visual decision, not a
+   cleanup, so it isn't smuggled in here. */
+:where(svg:not([width])) {
   width: 1.5em;
 }
 
@@ -191,13 +210,17 @@ button.icon.fixed {
   -webkit-user-select: none;
 }
 
+/* Sized by its box, so it beats the default above on specificity alone. */
 .icon svg {
   display: block;
   width: 100%;
   height: 100%;
 }
 
-svg {
+/* The other half of the icon default — see the note beside the width rule.
+   This one is later, which is why 1em and not the 1.5em stated up there is
+   what icons have actually been drawing at. */
+:where(svg:not([height])) {
   height: 1em;
 }
 

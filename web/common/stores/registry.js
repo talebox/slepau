@@ -15,6 +15,8 @@ import { APP, IN_SHELL, island_prefix } from "@utils/base";
 // itself calls to build its `BASE` (`@utils/base`), so the shell and the island
 // cannot disagree about where the island lives.
 export const REGISTRY = [
+	// talebox has no `teeth`: it is the *frame*, not a gear — the ring the app
+	// gears mesh inside, and the serration in the parked chrome.
 	{
 		name: "talebox",
 		hue_offset: 0,
@@ -26,16 +28,19 @@ export const REGISTRY = [
 	{
 		name: "auth",
 		hue_offset: 15,
+		teeth: 20,
 		prefix: island_prefix("auth"),
 	},
 	{
 		name: "chunk",
 		hue_offset: -15,
+		teeth: 24,
 		prefix: island_prefix("chunk"),
 	},
 	{
 		name: "media",
 		hue_offset: 30,
+		teeth: 26,
 		prefix: island_prefix("media"),
 	},
 	// vreji gates itself (`@comps/Gate.svelte`). It has no entry in `HOSTS`,
@@ -44,12 +49,29 @@ export const REGISTRY = [
 	{
 		name: "vreji",
 		hue_offset: -30,
+		teeth: 18,
 		prefix: island_prefix("vreji"),
 	},
 ];
 
 /** The island a path with no home of its own falls back to. */
 export const HOME = REGISTRY.find((e) => e.prefix === APP);
+
+/**
+ * An island's gear, in teeth — the one number the whole machine is solved
+ * from, and now the registry's, because two places need the same answer and
+ * they are not the same screen: the machine sizes every gear from it, and the
+ * chrome draws *this* island's gear alone (docs/ui/chrome.md, "The anatomy").
+ * They used to be a literal in `Home.svelte`, which is a hard place for the
+ * chrome to read.
+ */
+export const BASE_TEETH = 26; // a size-1 gear
+export const teeth_of = (name) =>
+	REGISTRY.find((e) => e.name === name)?.teeth ?? BASE_TEETH;
+/** …and the same table in the relative units `Gears` takes. */
+export const SIZES = Object.fromEntries(
+	REGISTRY.filter((e) => e.teeth).map((e) => [e.name, e.teeth / BASE_TEETH])
+);
 
 /**
  * A link into another island, in whichever shape this box is served in.

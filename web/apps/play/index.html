@@ -9,8 +9,15 @@
 	<meta name="description"
 		content="Talebox chrome playground. The serration, the visiting gear, and the machine's poses. Turn the knobs until the tick, the visit and the jam feel right.">
 
-	<!-- Style -->
+	<!-- Style: **both** sheets, exactly what the shell loads. This page mounts
+	     the real components so that nothing it teaches is a claim about a copy
+	     - and it was loading half the CSS, which made it a copy in the one way
+	     nobody thought to check. `@styles/index.css` has a global
+	     `svg { width: 1.5em }` icon rule that shrank the chrome's machine to
+	     24x16px the moment it went into the shell, and this page could not have
+	     shown that. -->
 	<link rel="stylesheet" href="/common/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.css">
 </head>
 
 <body>

@@ -15,6 +15,7 @@
 	import TableHtml from "../comps/TableHTML.svelte";
 	import { get } from "svelte/store";
 	import { setStatus } from "@stores/status";
+	import { report } from "@stores/chrome";
 	import { onMount } from "svelte";
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
@@ -150,17 +151,26 @@
 		notifications.add("Id copied.");
 	}
 
+	/**
+	 * The save. It is the one write in the system that goes over the socket
+	 * rather than through `fetchE`, so it reports to the chrome by hand —
+	 * `send_promise` for exactly that reason, since `report` takes a promise
+	 * and the callbacks below are otherwise unchanged.
+	 *
+	 * This is *the* tick: an autosave landing here is what rolls the gear into
+	 * the corner for a beat, and a save that doesn't land is what parks it
+	 * there (docs/ui/chrome.md, "The tick contract").
+	 */
 	function update_value(value, on_success) {
-		db.send(
-			{ resource: `chunks/${_id}/value`, value },
-			(v, sub) => {
+		report(db.send_promise({ resource: `chunks/${_id}/value`, value })).then(
+			([v, sub]) => {
 				sub?.set(value);
 				last_sent_value = value;
 				last_sent_was_save = true;
 				setStatus(Promise.resolve("Saved"));
 				on_success?.();
 			},
-			(v, sub) => {
+			([v, sub]) => {
 				// Get last value
 				const v_ = get(sub);
 				// Reset to that, triggering events

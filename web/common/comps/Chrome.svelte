@@ -260,8 +260,21 @@
 		--gy: 0;
 		--turn: 0;
 	}
+	/* The size is stated *in CSS*, not left to the `width`/`height` attributes
+	   this element also carries. Those are presentation attributes, and they
+	   lose to any stylesheet rule at all — including `@styles/index.css`'s
+	   `svg { width: 1.5em; height: 1.5em }`, an icon rule that every app door
+	   loads and that silently shrank the whole machine to 24×16px. A class
+	   beats a bare element selector, so this is the fix and `.gears` in
+	   `Gears.svelte` is the same fix for the same reason.
+
+	   `height: auto` rather than a number: with a viewBox the aspect ratio is
+	   the box's own, so the height that comes out is exactly the `h_px` the
+	   solver asked for, and it stays right when the box is re-measured. */
 	.mach {
 		display: block;
+		width: 100%;
+		height: auto;
 		fill: var(--background);
 		stroke: var(--text-main);
 	}
@@ -269,6 +282,7 @@
 	   which carries sync. Two greens on one element is one green too many. */
 	.serration {
 		fill: var(--tone);
+		fill-opacity: 0.2;
 		stroke: var(--tone);
 		transform: translateX(calc(var(--slide) * 1px));
 		will-change: transform;

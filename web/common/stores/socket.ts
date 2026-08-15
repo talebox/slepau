@@ -5,6 +5,7 @@
 import { get, writable } from "svelte/store"
 import type { Writable } from "svelte/store"
 import { setStatus } from "./status.ts"
+import { remote } from "./chrome.js"
 import decompress from 'brotli/decompress.js';
 
 interface SocketMessage {
@@ -410,6 +411,18 @@ export class SocketDB {
 		// `resource + value`
 		if (m.resource && m.type != "Err" && typeof m.value !== 'undefined') {
 			this.subs[m.resource]?.set(m.value)
+		}
+
+		// A resource ping: a bare `{resource}`, no id and no type, which is the
+		// server telling every *other* member's page that something changed
+		// (`common/src/socket.rs`). That is somebody else in the household
+		// saving something, and the gear turns for it too — the machine doesn't
+		// care whose hand turned it (docs/ui/chrome.md, the tick contract).
+		//
+		// Counted apart from your own saves, so co-editing can be told to be
+		// quiet later without touching this.
+		if (m.resource && !m.id && !m.type && typeof m.value === 'undefined') {
+			remote()
 		}
 
 		// Execute and remove respective callbacks

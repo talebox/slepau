@@ -105,11 +105,47 @@ export function route(g, seated, rails, pref, frame, k) {
 	 */
 	const locked_gear = a.kind === "pivot" ? a.after : null;
 	const locked_rail = (rl) => Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) <= EPS;
-	const ride_at = (locked) => lift;
+	/** where every seated gear's teeth end, whoever is riding what */
+	const kiss_of = seated.map((o) => ({ c: o.at, R: g.r + o.r + KISS, gear: o }));
+	/**
+	 * Ride a surface as tight as `lift` asks — **unless riding it that tight
+	 * would put the gear inside somebody else's teeth on the way past.**
+	 *
+	 * Rolling settles the phase against the surface underneath and nothing
+	 * else, and against a third party it is not even a constant: on a rack the
+	 * gear turns at a fixed rate while the phase that would mesh a gear it is
+	 * passing swings with the bearing. Those are different functions, so no
+	 * retiming reconciles them (`schedule.js`'s `tune` can only cancel a
+	 * constant). The only honest answer is to not be there: stand this surface
+	 * off to the kiss, where tangent tip circles cannot intersect at any phase.
+	 *
+	 * Asked of the metal rather than assumed, so a surface that passes nothing
+	 * keeps its tight ride and its interlock. At the default `lift = 2·ADD`
+	 * every ride is already the kiss and this can change nothing.
+	 */
+	const clears = (pt, self) =>
+		kiss_of.every(
+			(o) =>
+				o.gear === self ||
+				Math.hypot(pt[0] - o.c[0], pt[1] - o.c[1]) >= o.R - 1e-6
+		);
+	// `self` is the gear whose own crest this is, and the only one the licence
+	// to be inside covers — it belongs to the surface being *ridden*, not to
+	// whoever happens to be the driver. Miss that and a gear slides along a
+	// rack straight through its own driver on the grounds that it means to
+	// land on it later, which is exactly the train's g0/g1 foul.
+	const ride_at = (self, pts) =>
+		lift >= KISS || pts.every((p) => clears(p, self)) ? lift : Math.max(lift, KISS);
 
 	const circles = seated.map((o) => {
 		const locked = o.name === locked_gear;
-		const h = ride_at(locked);
+		// the ride circle this crest would have at full tightness, all the way round
+		const probe = [];
+		for (let i = 0; i < 72; i++) {
+			const b = (TAU * i) / 72;
+			probe.push(at_b(o.at, g.r + o.r + lift, b));
+		}
+		const h = ride_at(o, probe);
 		return {
 			/** does this gear's seat mesh it? then its phase is ours, everywhere */
 			locked,
@@ -126,7 +162,17 @@ export function route(g, seated, rails, pref, frame, k) {
 	});
 	const lines = rails.map((rl) => {
 		const locked = locked_rail(rl);
-		const h = ride_at(locked);
+		const ax = rl.axis;
+		const tv = 1 - ax;
+		// …and the ride line, along the whole of the frame it could be walked on
+		const probe = [];
+		for (let i = 0; i <= 120; i++) {
+			const p = [0, 0];
+			p[ax] = rl.x + rl.dir * (g.r + lift);
+			p[tv] = (-g.tip * 2) + ((frame[tv] + g.tip * 4) * i) / 120;
+			probe.push(p);
+		}
+		const h = ride_at(null, probe);
 		return {
 			locked,
 			rail: rl,

@@ -1,43 +1,60 @@
-import { ADD } from "../gears.js";
+import { ADD, STEP } from "../gears.js";
 
 /**
- * The knobs. The shape of the motion is the machine's, so what is left to turn
- * is how far off the metal it rides, how long it takes, and how it settles.
+ * The knobs. The shape of the motion is the machine's — the contact law
+ * decides every angle in the animation and none of it is authorable, which
+ * is the point. What is left to turn is how far off the metal it rides, how
+ * fast it goes, where it hesitates, and how it fades.
  */
 export const KNOBS = {
 	/**
 	 * How far outside mesh the walk rides, in module units. `2 * ADD` is tip
 	 * circle on tip circle — the crests just kissing, which is the largest
 	 * value that still reads as contact and the smallest that can never
-	 * overlap. Below it the teeth start to interpenetrate (there is no phase
-	 * out here to keep them out of each other's way); above it the gear
-	 * visibly hovers.
+	 * overlap. That second property is doing real work: tangent tip circles
+	 * cannot intersect *at any phase*, so out here the walk is collision-free
+	 * by geometry alone and needs no phase argument to be safe.
 	 */
 	lift: 2 * ADD,
 	/**
-	 * The approach margin, in module units: how much gap is left when a
-	 * passing gear's teeth begin lining up with the thing it is nearing. The
-	 * spin everywhere is a proximity blend of the machine's own phase fields
-	 * (route.js) — whatever the gear touches it tracks exactly, which is what
-	 * rolling over a *running* machine means; `near` is how early the next
-	 * surface starts to matter. Too small snaps the last degrees in; too large
-	 * couples it to metal it visibly isn't near.
+	 * Seconds per machine cycle — the one number tying the entrance's clock
+	 * to the machine's, and `Gears.svelte`'s `DUR`.
+	 *
+	 * The walk needs it because the crest it is riding is *turning*: how fast
+	 * decides how much of the walker's own rotation is already being handed
+	 * to it for free, and getting that wrong is a skid (see `roll.js`). It
+	 * lives here rather than in `gears/` because `gears/` may not own a
+	 * timeline — nothing in there has an epoch, which is what keeps a
+	 * re-solved machine meshed with one that has been turning since load.
 	 */
-	near: 3,
+	cycle: STEP * 0.85,
 	/** the share of the last leg spent dropping that `lift` into the slot */
 	drop: 0.45,
 	/**
 	 * How fast a gear turns on its way in, in **teeth per second** — the one
 	 * speed a rolling body has, since rolling locks travel to turn. In this
-	 * unit big gears cover more ground per second than small ones, which reads
-	 * as mass, and `glide` makes it the trip's *average*: fastest in the
-	 * middle, zero at both ends, settling into the machine's own rate exactly
-	 * as it seats.
+	 * unit big gears cover more ground per second than small ones, which
+	 * reads as mass, and the trip is eased, so it is the trip's *average*:
+	 * fastest in the middle, zero at both ends.
 	 */
-	tps: 60,
+	tps: 8,
+	/**
+	 * Teeth of pause at each engagement — the gear coming up on the next
+	 * piece of metal, catching, and going on.
+	 *
+	 * In teeth, like `tps`, so it reads the same at every size and keeps its
+	 * proportion when the trip's speed changes. It is not a freeze: the crest
+	 * underneath is still turning and still driving, so the gear stands there
+	 * being carried round, visibly engaged, which is the whole reason to want
+	 * it. 0 turns it off exactly — the trip is then the plain eased one, to
+	 * the last digit.
+	 */
+	dwell: 0.6,
+	/** the share of a dwell spent easing in and out rather than held still */
+	dwell_ease: 0.55,
 	/** …but no gear's trip is shorter than this, however near it seats */
 	min: 0.18,
-	/** s between one gear seating and the next setting off */
+	/** s between one gear setting off and the next being allowed to */
 	stagger: 0.06,
 	/**
 	 * s for the frame to arrive. It **fades**: a rack has no natural start

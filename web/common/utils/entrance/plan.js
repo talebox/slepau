@@ -6,11 +6,21 @@
  * that lands on its driver's crest lands after the driver (a rack is always
  * there, so a gear whose seat meshes one owes nobody). The list order is the
  * caller's taste — recency, the head first — so it is *preferred*, and only
- * departed from when it must be: seat the next gear the list wants whenever
- * a way in exists for it, and when seating someone would cage someone else,
- * back up and try another order. Failed seated-sets are memoised — a route
- * depends on the set, not the sequence — so the search is 2^n at the very
- * worst, over the handful of gears a layout holds.
+ * departed from when it must be: the search maximises **how many roll**, and
+ * the list breaks the draws. Seated sets are memoised — a route depends on
+ * the set, not the sequence — so it is 2^n at the very worst, over the
+ * handful of gears a layout holds, and it short-circuits the moment an order
+ * takes everybody.
+ *
+ * A gear with no way in is a *position in that order*, not a wall across it.
+ * It fades where it stands and the search carries on behind it, so one
+ * undeliverable seat costs exactly itself. It used to cost everything: the
+ * old fallback benched whichever gear was stuck and seated it, which turned
+ * it into an obstacle for every gear that still had a way in — one refusal
+ * cascaded into refusing the lot (4 gears, 0 rolled, where 3 was available).
+ * That a gear is also a *surface* is why the fade's position is searched
+ * rather than pushed to the end: seating one early sometimes opens a crest
+ * for somebody behind it.
  *
  * The racks are schedulable too. A pinion between two racks moving against
  * each other cannot roll anywhere — the two constraints sum to standing
@@ -28,44 +38,7 @@
  * honest answer for a layout with no way in.
  */
 import { route } from "./route.js";
-import { sample } from "./segments.js";
-
-/**
- * Sanity, cheaply: a walk that ends up inside something is worse than no
- * walk at all. The route's spans are each proven at a point and its drops
- * sampled, so this is the belt to those braces — everything out here is
- * tangent-circle geometry, and a handful of samples per segment is enough
- * to catch anything that slipped between the proofs.
- */
-function clear(segs, g, seated, rails, k) {
-	const N = 12;
-	for (const s of segs) {
-		// riding at full lift is the strict regime; anything nearer the metal —
-		// a descent, or a lane sliding in at the seat's own depth — is on the
-		// machine's own phase (route.js's `blend`) and may come as near
-		// everything as the seat itself does, that arrangement being the one
-		// the layout proved
-		const eased = s.off[1] < s.off[0] || s.off[0] < k.lift - 1e-9;
-		for (let i = 0; i <= N; i++) {
-			const { at } = sample(s, i / N);
-			for (const o of seated) {
-				const d = Math.hypot(at[0] - o.at[0], at[1] - o.at[1]);
-				const floor = eased
-					? Math.min(g.r + o.r, Math.hypot(g.at[0] - o.at[0], g.at[1] - o.at[1]))
-					: g.r + o.r + k.lift;
-				if (d < floor - 1e-3) return false;
-			}
-			for (const r of rails) {
-				const d = r.dir * (at[r.axis] - r.x);
-				const floor = eased
-					? Math.min(g.r, r.dir * (g.at[r.axis] - r.x))
-					: g.r + k.lift;
-				if (d < floor - 1e-3) return false;
-			}
-		}
-	}
-	return true;
-}
+import { clear } from "./clearance.js";
 
 /**
  * Plan the walkers' assembly: which order, each one's segments (null for a
@@ -77,50 +50,61 @@ function clear(segs, g, seated, rails, k) {
  */
 export function plan(gears, walkers, rails, pref, frame, k) {
 	const assemble = (rs) => {
-		const segs = new Map();
-		const stuck = new Set();
-		/** a route is a function of the seated *set*; the mask is that set */
-		const attempt = (mask, seated) => {
-			if (mask === (1 << walkers.length) - 1) return [];
-			if (stuck.has(mask)) return null;
-			for (let w = 0; w < walkers.length; w++) {
+		const n = walkers.length;
+		const full = (1 << n) - 1;
+		/** everything that never walks — no `arrive`, or another kind of arrival
+		 *  — is part of the machine from the first frame, so it starts seated */
+		const fixed = gears.filter((_, i) => !walkers.includes(i));
+		const seat_of = (mask) => {
+			const out = [...fixed];
+			for (let w = 0; w < n; w++) if (mask & (1 << w)) out.push(gears[walkers[w]]);
+			return out;
+		};
+		const left_of = (mask) => {
+			let c = 0;
+			for (let w = 0; w < n; w++) if (!(mask & (1 << w))) c++;
+			return c;
+		};
+		/**
+		 * The most that can still roll from here, and an order that gets them.
+		 * Memoised on the seated *set*, since that is all a route depends on.
+		 *
+		 * Every walker is tried in this position, whether or not it has a way in
+		 * from here — one that hasn't fades *there*, and the search goes on
+		 * behind it. That is the whole of it: a gear nobody can deliver costs
+		 * exactly itself, never the ones it happens to be standing near.
+		 */
+		const memo = new Map();
+		const from = (mask) => {
+			if (mask === full) return { n: 0, order: [], segs: [] };
+			const hit = memo.get(mask);
+			if (hit) return hit;
+			const seated = seat_of(mask);
+			const left = left_of(mask);
+			let best = null;
+			for (let w = 0; w < n; w++) {
 				if (mask & (1 << w)) continue;
 				const i = walkers[w];
 				const g = gears[i];
 				const s = route(g, seated, rs, pref, frame, k);
-				if (!s || !clear(s, g, seated, rs, k)) continue;
-				const rest = attempt(mask | (1 << w), [...seated, g]);
-				if (rest) {
-					segs.set(i, s);
-					return [i, ...rest];
-				}
+				const won = s && clear(s, g, seated, rs, k) ? s : null;
+				const rest = from(mask | (1 << w));
+				const got = rest.n + (won ? 1 : 0);
+				// strictly better only, so the caller's order survives as the
+				// tie-break: the list is taste, and taste decides the draws
+				if (!best || got > best.n)
+					best = {
+						n: got,
+						order: [i, ...rest.order],
+						segs: won ? [[i, won], ...rest.segs] : rest.segs,
+					};
+				if (best.n === left) break; // everyone left gets in; nothing beats that
 			}
-			stuck.add(mask);
-			return null;
+			memo.set(mask, best);
+			return best;
 		};
-		/** …and whoever no order delivers fades, seated, and the search goes on.
-		 * Everything that never walks — no `arrive`, or another kind of arrival
-		 * — is part of the machine from the first frame, so it starts seated. */
-		let mask = 0;
-		let seated = gears.filter((_, i) => !walkers.includes(i));
-		const order = [];
-		for (;;) {
-			const rest = attempt(mask, seated);
-			if (rest) return { order: [...order, ...rest], segs };
-			// fade someone — one that genuinely can't route from here, so a gear
-			// with a way in is never benched while a stuck one takes its place
-			const out = walkers.map((_, w) => w).filter((w) => !(mask & (1 << w)));
-			if (!out.length) return { order, segs };
-			const w =
-				out.find((w) => {
-					const s = route(gears[walkers[w]], seated, rs, pref, frame, k);
-					return !s || !clear(s, gears[walkers[w]], seated, rs, k);
-				}) ?? out[0];
-			mask |= 1 << w;
-			seated = [...seated, gears[walkers[w]]];
-			order.push(walkers[w]);
-			stuck.clear(); // the world changed; old dead ends may be doors now
-		}
+		const r = from(0);
+		return { order: r.order, segs: new Map(r.segs) };
 	};
 	const fades = (r) => walkers.length - r.segs.size;
 	let best = { ...assemble(rails), defer: -1 };

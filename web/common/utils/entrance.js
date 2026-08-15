@@ -29,12 +29,15 @@
  * construction, not by luck), and there is no phase to obey, because riding on
  * the crests of a tooth is friction, not engagement.
  *
- * Then, and only at the end, it drops the `lift` into its slot, on its
- * driver's own equation, which is the one moment the eye is reading teeth —
- * and that moment is exact. Deflating along the line of centres with the phase
- * already right only ever *increases* engagement, so the drop cannot clash
- * either. It is how a gear goes on by hand: ride the crests until you find the
- * gap.
+ * Then, and only at the end, it drops the `lift` into its slot — and there is
+ * no second equation for that moment, because there is no seam. The rolling
+ * radius simply walks from the tip circle to the pitch circle as the teeth
+ * interleave (`roll.js`), so the walk, the descent and the landing are one
+ * regime with `off` running down to zero. The phase comes out right for the
+ * same reason it is right everywhere else: a rolling gear that is correctly
+ * phased anywhere is correctly phased everywhere, and the schedule reads
+ * backwards from the seat, where it is pinned. It is how a gear goes on by
+ * hand: ride the crests until you find the gap.
  *
  * Two consequences worth stating, because both look like bugs and neither is:
  *
@@ -55,12 +58,20 @@
  *     already there. That is the layout's fact, not the animation's: the trips
  *     grow because the machine does.
  *
- * One import site, five rooms:
+ * One import site, nine rooms:
  *
- *   - `entrance/knobs.js`    — the tuning surface: lift, timing, the drop.
+ *   - `entrance/knobs.js`    — the tuning surface: lift, timing, the dwell.
  *   - `entrance/segments.js` — what a piece of a trip *is*: a stretch of
- *     rolling on a straight or an arc, with the turn it owes, and the one
- *     rolling law (`roll_rate`) both shapes share.
+ *     rolling on a straight or an arc, carrying the two rates the contact
+ *     law gives it and nothing else.
+ *   - `entrance/roll.js`     — the contact law itself, which is the only
+ *     physics in here: the touching point must have one velocity, which
+ *     splits into a term proportional to travel and a term proportional to
+ *     *time*, because the metal underneath is a running machine. Missing
+ *     the second is a skid, and it is the skid this design was rebuilt to
+ *     end — invisible against a carrier turning the other way, gross
+ *     against one turning the same way.
+ *   - `entrance/clearance.js` — may the gear be here, asked once.
  *   - `entrance/route.js`    — the way in, found rather than walked: shortest
  *     path over the exact contact graph of crest circles and ride lines,
  *     from any door (a rail end, or a crest that pokes off the frame) down
@@ -75,6 +86,17 @@
  *     possible), and may hold one rack back — a corridor exactly one mesh
  *     wide is rigid with both walls up, so the last wall is lowered onto
  *     the gears, which is how the real thing is assembled.
+ *   - `entrance/tempo.js`    — how the trip is *spent*, as opposed to where
+ *     it goes. Rotation is slaved to travel, so any monotone map from time
+ *     to distance is exactly as correct as any other and all the expression
+ *     can live here: notably a **dwell**, a tooth of pause at each
+ *     engagement, during which the gear does not freeze but stands being
+ *     carried by the crest beneath it — which is what a part being fitted
+ *     by hand actually does.
+ *   - `entrance/release.js`  — when each one is let go. Not a queue: a gear
+ *     waits only for the surfaces it will actually lean on, and only until
+ *     it reaches them, so several are in the air at once and none of them
+ *     ever meet.
  *   - `entrance/schedule.js` — the ring's orbit (its planets are inside their
  *     driver from the first frame; one arc, in mesh, exact), the timeline,
  *     and `pose`/`rack_in` — everything as a pure function of `t`, advanced

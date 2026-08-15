@@ -30,28 +30,25 @@
  *     gear in along the rack, in the seated pattern, at the seat's own
  *     depth; so does this.
  *
- * **The spin.** A gear rolling over a *running* machine cannot take its turn
- * from static rolling — the thing under it is moving, and against a
- * predecessor turning the same way the mismatch reads as a skid. Instead,
- * every surface carries the machine's own **phase field**: the extra spin,
- * anchored to zero at the seat, that keeps this gear's teeth arranged
- * against that surface exactly as its seated self is, wherever it stands —
- * well-defined because the whole layout is one chain locked at one module.
- * The trip's spin at any point is the **proximity blend** of the fields:
- * whatever the gear is touching or inside dominates; anything it is merely
- * *approaching* fades in over the last `near` units of gap, so its teeth
- * line up before they can touch. The fields disagree away from the seat
- * (measured 0.02–0.37 tooth) and the blend absorbs that in the open, where
- * teeth touch nothing and spin is friction's to give — the leeway a hand
- * takes, and nobody downstream knows a drop from a walk from a lane.
+ * **The turn.** Not this file's opinion. Every segment carries the two rates
+ * the contact law gives it (`roll.js`) — degrees per unit travelled, and
+ * degrees per second from the surface's own motion — and that is all anyone
+ * downstream ever needs. There used to be a phase field here, blended by
+ * proximity, trying to keep the gear's teeth arranged as its seated self
+ * would be; it is gone, and with it the disagreement it existed to smear.
+ * A rolling gear that is correctly phased *anywhere* is correctly phased
+ * *everywhere*, because that is what rolling means, and the schedule pins
+ * the phase true at the seat. So the walk, the descent and the lane are all
+ * simply rolling, and nobody downstream knows one from another.
  *
  * The old greedy walk wedged in the train's crevices and called them cages.
  * The search proves a cage instead of assuming one: a null here means there
  * is genuinely no way in, given who is seated — and *who is seated* is the
  * planner's lever (`plan.js`), not this function's problem.
  */
-import { rack_k, TOOTH, ADD, DED } from "../gears.js";
 import { TAU, fold, bear, at_b, line_seg, arc_seg, sample } from "./segments.js";
+import { rack_vel, rates } from "./roll.js";
+import { clear, fits } from "./clearance.js";
 
 const EPS = 1e-6;
 const clamp1 = (x) => (x < -1 ? -1 : x > 1 ? 1 : x);
@@ -80,6 +77,8 @@ export function route(g, seated, rails, pref, frame, k) {
 		mesh: g.r + o.r,
 		teeth: o.teeth,
 		name: o.name,
+		/** the metal itself, because the walk has to know how fast it turns */
+		gear: o,
 	}));
 	const lines = rails.map((rl) => ({
 		rail: rl,
@@ -95,82 +94,30 @@ export function route(g, seated, rails, pref, frame, k) {
 		circles.every((o) => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) >= o.R - EPS) &&
 		lines.every((l) => l.rail.dir * (p[l.ax] - l.rail.x) >= g.r + lift - EPS);
 
-	// ── the phase fields: the machine's own arrangement, anchored at the seat ──
-	//
-	// `pen` is signed depth past the crest kiss (positive = tip circles
-	// interleaved); `E` the extra spin (deg) that keeps the gear true to this
-	// surface at p, zero at the seat. All fields agree at the seat — one
-	// locked chain — which is what lets the landing owe nothing to anyone.
-	const fields = [...circles, ...lines].map((s) => {
-		if (s.rail) {
-			const kq = rack_k(s.rail);
-			return {
-				s,
-				pen: (p) => g.r + lift - s.rail.dir * (p[s.ax] - s.rail.x),
-				seat_pen: g.r + lift - s.rail.dir * (g.at[s.ax] - s.rail.x),
-				E: (p) => -kq * (p[s.tv] - g.at[s.tv]) * (360 / g.teeth),
-			};
-		}
-		const ko = (s.teeth + g.teeth) / TAU;
-		const b0 = bear(g.at, s.c);
-		return {
-			s,
-			pen: (p) => s.R - Math.hypot(p[0] - s.c[0], p[1] - s.c[1]),
-			seat_pen: s.R - Math.hypot(g.at[0] - s.c[0], g.at[1] - s.c[1]),
-			E: (p) => -ko * fold(bear(p, s.c) - b0) * (360 / g.teeth),
-		};
-	});
 	/**
-	 * The blended extra spin at `p`. The weights are the mechanism: on
-	 * approach (gap < `near`) a surface fades in from nothing, so teeth line
-	 * up *before* they can meet; once interleaved (`pen` > 0) its weight grows
-	 * steeply with depth, because two disagreeing bands can't be averaged —
-	 * whoever actually holds the teeth wins, and the fields only all agree at
-	 * the seat, which is where a deep-in-two-bands gear is allowed to be.
-	 */
-	const weigh = (pen) =>
-		pen <= 0 ? Math.max(0, 1 + pen / k.near) : 1 + (49 * pen) / lift;
-	const field = (p) => {
-		let sw = 0;
-		let se = 0;
-		for (const f of fields) {
-			const w = weigh(f.pen(p));
-			sw += w;
-			se += w * f.E(p);
-		}
-		return sw > 1e-9 ? se / sw : 0;
-	};
-	/**
-	 * May the gear actually *be* here, teeth and all? Interleave is allowed
-	 * no deeper into anyone than the seat itself goes (everything shown is an
-	 * arrangement the seated machine exhibits, moved along a surface), and
-	 * off-phase by at most what the teeth themselves forgive. That is not a
-	 * guess: the teeth are trapezoids, `TOOTH·P` wide at the root and half
-	 * that at the tip, so two of them interleaved `pen` deep leave, per side,
+	 * A stretch of surface as a rolling segment, carrying the contact law's
+	 * two rates — which is the whole of what it owes anybody downstream.
 	 *
-	 *     slack(pen) = ½·(1 − TOOTH − TOOTH·pen / 2(ADD+DED))   teeth
-	 *
-	 * (the flanks' widths sum independently of where the planes cross — the x
-	 * cancels). Tips are pointy: at a graze ±0.2 of a tooth passes; at full
-	 * mesh ±0.07. Nine tenths of it, for the corners the linear flank ignores;
-	 * the polygon oracle referees the same truth in the tests.
+	 * The rates are read at the segment's midpoint. On a crest they are
+	 * constant along it and that is exact; in a descent the rolling radius
+	 * creeps from tip to pitch, and taking the middle of a slice is the
+	 * midpoint rule, whose error over slices this short is smaller than the
+	 * numbers it is made of.
 	 */
-	const slack = (pen) =>
-		0.45 * (1 - TOOTH - (TOOTH * pen) / (2 * (ADD + DED)));
-	const held = (p) => {
-		const e = field(p);
-		for (const f of fields) {
-			const d = f.pen(p);
-			if (d <= 1e-9) continue;
-			if (d > Math.max(f.seat_pen, 0) + 1e-3) return false;
-			if (Math.abs(e - f.E(p)) * (g.teeth / 360) > slack(d)) return false;
-		}
-		return true;
-	};
-	/** a stretch of surface as a bare rolling segment; the spin comes later,
-	 *  from the field, which is the whole point */
 	const seg_of = (s, q0, dq, off) => {
-		if (!s.rail) return arc_seg(s.c, s.mesh, q0, dq, off, 0);
+		const mid = (off[0] + off[1]) / 2;
+		if (!s.rail) {
+			// riding the outside of a crest: the surface lies inward along the
+			// bearing, and the travel is round it, so both follow from b alone
+			const b = q0 + dq / 2;
+			const n = [-Math.cos(b), Math.sin(b)];
+			const e = Math.sign(dq);
+			const v = [-e * Math.sin(b), -e * Math.cos(b)];
+			return arc_seg(s.c, s.mesh, q0, dq, off, {
+				...rates(g, { gear: s.gear, side: -1 }, mid, v, n, k),
+				on: s,
+			});
+		}
 		const v = [0, 0];
 		v[s.tv] = Math.sign(dq);
 		const n = [0, 0];
@@ -178,12 +125,28 @@ export function route(g, seated, rails, pref, frame, k) {
 		const p0 = [0, 0];
 		p0[s.ax] = s.rail.x + s.rail.dir * g.r;
 		p0[s.tv] = q0;
-		return line_seg(p0, v, n, Math.abs(dq), off, 0);
+		return line_seg(p0, v, n, Math.abs(dq), off, {
+			...rates(g, { vel: s.rail.vel ?? rack_vel(s.rail, seated, k) }, mid, v, n, k),
+			on: s,
+		});
 	};
-	/** a run of surface cut into ~unit slices, so the field can bend in it */
+	/**
+	 * A run of surface cut into slices.
+	 *
+	 * Two things set how fine. Length, so a long arc is not one straight
+	 * thought; and **how much the slice descends**, because the rolling radius
+	 * walks from tip to pitch as `off` runs down and each slice holds it at
+	 * one value. That is the midpoint rule, whose error is square in the step
+	 * — so a step small enough in `off` makes the descent as exact as the
+	 * crest, and the descent is the part the eye is actually reading teeth in.
+	 */
 	const sliced = (s, q0, dq, off0, off1) => {
 		const len = Math.abs(dq) * (s.rail ? 1 : s.R);
-		const M = Math.max(1, Math.ceil(len / 1.5));
+		const M = Math.max(
+			1,
+			Math.ceil(len / 1.5),
+			Math.ceil(Math.abs(off1 - off0) / (lift / 32))
+		);
 		const segs = [];
 		for (let i = 0; i < M; i++)
 			segs.push(
@@ -194,11 +157,14 @@ export function route(g, seated, rails, pref, frame, k) {
 			);
 		return segs;
 	};
-	/** every station of a list of segments passes `held` — midpoints too, the
-	 *  fields bend fast enough near a seat to matter between the slices */
+	/**
+	 * A candidate descent or lane: it must clear what it is not touching, and
+	 * its teeth must fit whatever it *is* down inside. The second only ever
+	 * has anything to say where a seat is interleaved with two surfaces at
+	 * once — the train's wedge — and there it is the whole question.
+	 */
 	const guarded = (segs) =>
-		segs.every((s) => held(sample(s, 0).at) && held(sample(s, 0.5).at)) &&
-		held(sample(segs[segs.length - 1], 1).at);
+		clear(segs, g, seated, rails, k) && fits(segs, g, seated, rails, k);
 
 	// ── homes ──
 	const homes = [];
@@ -316,24 +282,58 @@ export function route(g, seated, rails, pref, frame, k) {
 			const from = sp.m0 === h.node ? sp.m1 : sp.m0;
 			const q0 = sp.m0 === h.node ? sp.q0 + sp.dq : sp.q0;
 			const dq = sp.m0 === h.node ? -sp.dq : sp.dq;
-			// ride the crest as far as it stays free — the steeper the descent,
-			// the less phase there is left to place — but never past the drop
-			// share, which is what keeps a plain landing from snapping
+			// Ride the crest as far as it stays free, then drop. How far to ride
+			// is not taste. A descent rolls on the surface it is landing on, so
+			// its phase comes out exact against *that* one — and drifts against
+			// anything else it is down inside, the further the longer it runs.
+			//
+			// In the open nothing else is down there and the drop is the full
+			// `k.drop` share, which is what keeps a plain landing from snapping.
+			// In a **wedge** — the train's own arrangement, where a seat meshes
+			// its neighbour *and* sits inside a rack's band — a long descent
+			// grinds on the wall it is not landing on. So shorten it until the
+			// teeth fit: ride further, drop later, arrive down the last of the
+			// line of centres where every field is near enough zero. The metal
+			// decides how much of the trip is a descent, which is the same rule
+			// as everywhere else here.
 			const whole = seg_of(h.s, q0, dq, [lift, lift]);
-			let u = 0;
-			for (let i = 1; i <= N && free(sample(whole, i / N).at); i++) u = i / N;
-			u = Math.min(u, 1 - k.drop);
-			const tail = sliced(h.s, q0 + dq * u, dq * (1 - u), lift, 0);
-			if (!guarded(tail)) continue;
+			let far = 0;
+			for (let i = 1; i <= N && free(sample(whole, i / N).at); i++) far = i / N;
+			let tail = null;
+			let u = Math.min(far, 1 - k.drop);
+			for (let i = 0; i <= N; i++) {
+				const v = u + ((far - u) * i) / N;
+				const t = sliced(h.s, q0 + dq * v, dq * (1 - v), lift, 0);
+				if (guarded(t)) {
+					[tail, u] = [t, v];
+					break;
+				}
+			}
+			if (!tail) continue;
 			edges[from.id].push({ to: V + hi, s: h.s, q0, dq: dq * u, len: sp.len, tail });
 		}
 	});
 
 	// ── lanes: straight in along a rack whose band the seat sits inside ──
+	//
+	// A lane is the one construct that spends its *whole* length with its teeth
+	// down inside somebody — so it is the one place the module's opening line
+	// bites: a gear can be phase-exact with one driver at a time. Rolling the
+	// lane keeps it true to the rack it rides, and that is the end of what it
+	// can be true to. If the corridor is narrow enough that it is *also* down
+	// inside the far rack — the pinion between two counter-moving walls — then
+	// no arrangement of it satisfies both, and there is no lane, whatever the
+	// geometry of the centres says. That refusal is not a failure: it is what
+	// sends the planner to lower a wall on last instead (`plan.js`), which is
+	// how the real thing is assembled.
 	const lanes = [];
 	for (const l of lines) {
 		const d = l.rail.dir * (g.at[l.ax] - l.rail.x);
 		if (d > g.r + lift + EPS) continue; // the seat is out of this band
+		const walled = lines.some(
+			(o) => o !== l && o.rail.dir * (g.at[o.ax] - o.rail.x) < g.r + lift - EPS
+		);
+		if (walled) continue;
 		for (const e of [-1, 1]) {
 			const t0 = e < 0 ? lo[l.tv] : hi[l.tv];
 			const dqL = g.at[l.tv] - t0;
@@ -395,15 +395,5 @@ export function route(g, seated, rails, pref, frame, k) {
 			if (allowed(c.end) && c.len < (lane ? lane.len : Infinity)) lane = c;
 		return lane ? lane.segs : null;
 	};
-	const segs = (pref ? pick((e) => e === pref) : null) ?? pick(() => true);
-	if (!segs) return null;
-
-	// ── the spin, in one pass: the field, read along the whole trip ──
-	let prev = field(sample(segs[0], 0).at);
-	for (const s of segs) {
-		const next = field(sample(s, 1).at);
-		s.spin = next - prev;
-		prev = next;
-	}
-	return segs;
+	return (pref ? pick((e) => e === pref) : null) ?? pick(() => true);
 }

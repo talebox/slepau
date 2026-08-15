@@ -127,10 +127,11 @@
 	// ── the entrance ──
 	/**
 	 * The roll-in, which is the one animation whose *shape* nobody gets to
-	 * choose: the path is the machine's own outline, walked. What is left to
-	 * turn is how far off the metal it rides (`lift`), how it puts itself down
-	 * (`drop`), and how long the whole thing takes — so those are the sliders,
-	 * and `sweep` is the doc's δ, which now belongs to the ring alone.
+	 * choose: the path is the machine's own outline, walked, and every angle in
+	 * it is the contact law's. What is left to turn is how far off the metal it
+	 * rides (`lift`), how fast it goes (`tps`), where it hesitates (`dwell`),
+	 * how it puts itself down (`drop`) and how it fades — so those are the
+	 * sliders, and `sweep` is the doc's δ, which belongs to the ring alone.
 	 *
 	 * Replay is a **nonce**, and that is the contract, not a playground trick:
 	 * the machine rolls in when somebody asks and never when it merely re-solves
@@ -140,17 +141,17 @@
 	const E_KEY = "entrance-playground";
 	let e = kept(E_KEY, ENT);
 	$: localStorage.setItem(E_KEY, JSON.stringify(e));
-	$: ent_knobs = {
-		lift: +e.lift,
-		near: +e.near,
-		drop: +e.drop,
-		tps: +e.tps,
-		min: +e.min,
-		stagger: +e.stagger,
-		frame: +e.frame,
-		fade: +e.fade,
-		sweep: +e.sweep,
-	};
+	/**
+	 * Every knob `KNOBS` has, coerced — read off the knob set rather than listed
+	 * out here, because a hand-copied list is a list that goes stale, and this
+	 * one did: it went on passing a `near` the contact law had retired and
+	 * omitting the `cycle` it had grown. That is not a cosmetic drift. This
+	 * object **replaces** `KNOBS` rather than merging into it, so one missing
+	 * name is an undefined in the arithmetic and a NaN in every pose — the whole
+	 * stage below simply stops. Derived, a knob added in `entrance/knobs.js`
+	 * arrives here on its own; it just has no slider until somebody wants one.
+	 */
+	$: ent_knobs = Object.fromEntries(Object.keys(ENT).map((n) => [n, +e[n]]));
 	$: e_moved = Object.entries(ent_knobs).filter(([n, v]) => ENT[n] !== v);
 
 	/**
@@ -433,6 +434,24 @@
 		is in mesh, and that one is exact to the tooth.
 	</p>
 	<p class="note">
+		The crest a gear rolls over is <b>turning</b>, and that is the other half of
+		the law. The rotation the gear owes splits in two: a part paid <i>by the
+		inch</i>, for the distance it travelled, and a part paid <i>by the second</i>,
+		handed to it for free by the metal running underneath. Miss the second and
+		it skids — near-invisibly against a carrier turning the other way, grossly
+		against one turning with it, which is why it hid for so long.
+	</p>
+	<p class="note">
+		That second term is what makes <b>Dwell</b> possible at all. Ask for a tooth
+		of pause at each engagement and the gear eases to a stop as it comes up on
+		the next piece of metal, waits, and goes on — but it does not <i>freeze</i>
+		while it waits, because the crest beneath it is still turning and still
+		driving it. It stands there being carried round, visibly engaged, which is
+		exactly what a part being fitted by hand does. Nobody authored that; it is
+		what the law says happens. <b>0 turns it off</b> and the trip is the plain
+		eased one again, to the last digit.
+	</p>
+	<p class="note">
 		So <b>they all come in from the same end</b>, whatever they will turn like
 		when they get there — half of them roll against their resting direction on
 		the way in and settle through zero, which is what happens to a part you roll
@@ -444,11 +463,19 @@
 		<b>Drive order is why the shapes differ.</b> A planet's driver is the
 		<i>ring</i> — on screen from the first frame and wrapped around everything —
 		so planets may all come at once and <i>Stagger</i> is purely for the look of
-		it. A gear that walked in went over the whole machine, so it waits for every
-		one of them to land. Later gears travel further, not less, and the last one
-		climbs the lot. The train is the exception and an honest one: racks on both
-		sides and neighbours on the others, so some of its gears can't be rolled in
-		at all and fade in place, in turn.
+		it. A gear that walked in waits only for the surfaces it will actually lean
+		on, and only until it <i>reaches</i> them — so several are usually in the air
+		at once. Later gears travel further, not less, and the last one climbs the
+		lot.
+	</p>
+	<p class="note">
+		<b>The train is the exception, and an honest one.</b> Racks on both sides and
+		neighbours on the others, so some of its gears cannot be rolled in at all and
+		fade in place, in turn. A seat sitting <i>deeper than mesh</i> inside a rack's
+		band is the same refusal for a subtler reason: a gear dropping onto its driver
+		is phase-true to the driver, and down there the rack wants a different phase.
+		It fades rather than grinding — the old code's way of "succeeding" there was
+		to split the difference and satisfy neither, which is the skid above.
 	</p>
 	<p class="note">
 		Replay is a nonce, and that is the contract rather than a playground trick:
@@ -484,13 +511,41 @@
 			/>
 		</label>
 		<label title="how fast a gear turns on its way in — its own teeth per second">
-			Speed <code>{e.tps}t/s</code>
+			Speed <code>{(+e.tps).toFixed(1)}t/s</code>
 			<input
 				type="range"
-				min="5"
-				max="150"
-				step="5"
+				min="1"
+				max="40"
+				step="0.5"
 				bind:value={e.tps}
+				on:change={replay}
+			/>
+		</label>
+		<label title="teeth of pause at each engagement — it is carried, not frozen">
+			Dwell <code>{(+e.dwell).toFixed(2)}t</code>
+			<input
+				type="range"
+				min="0"
+				max="3"
+				step="0.05"
+				bind:value={e.dwell}
+				on:change={replay}
+			/>
+			<small>
+				{+e.dwell > 0
+					? `${((+e.dwell / (+e.tps || 1)) * 1000).toFixed(0)}ms of catch`
+					: "off — the plain eased trip"}
+			</small>
+		</label>
+		<label title="the share of a dwell spent easing in and out rather than held still">
+			Dwell ease <code>{(+e.dwell_ease).toFixed(2)}</code>
+			<input
+				type="range"
+				min="0"
+				max="1"
+				step="0.05"
+				bind:value={e.dwell_ease}
+				disabled={!(+e.dwell > 0)}
 				on:change={replay}
 			/>
 		</label>
@@ -549,6 +604,16 @@
 				on:change={replay}
 			/>
 			<small>{((+e.sweep * 180) / Math.PI).toFixed(0)}° of its own turn</small>
+		</label>
+		<label class="wide" title="not a knob — the machine's own rate">
+			Cycle <code>{(+e.cycle).toFixed(2)}s</code>
+			<small>
+				the machine's own rate, and the one number the walk has to agree with —
+				<code>Gears.svelte</code> turns on this too, which is why it lives in
+				<code>KNOBS</code>. Deliberately not a slider: a walk timed against a rate
+				the machine is not turning at is precisely the skid above, dialled in by
+				hand.
+			</small>
 		</label>
 
 		<span class="actions">
@@ -628,6 +693,9 @@
 	}
 	.wide input[type="range"] {
 		width: min(24em, 60vw);
+	}
+	.knobs small {
+		color: var(--text-muted);
 	}
 	.marked small {
 		color: var(--text-muted);

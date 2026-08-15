@@ -3,7 +3,22 @@
  *
  * A segment is a stretch of surface the gear rolls on, with the whole of its
  * motion in it: where it is, how far off the metal (`off`, so the last one
- * can put it down), and how much of its own turn it owes over the length.
+ * can put it down), and the two rates the contact law gives it —
+ *
+ *   `roll`   degrees of its own turn per unit of travel along the path
+ *   `drive`  degrees per second, from the surface's own motion
+ *
+ * Keeping those apart is the point. One is a fact about *distance* and one
+ * is a fact about *time*, and the whole reason the animation can be retimed
+ * freely — dwells, keyframes, anything monotone — without ever slipping is
+ * that the first survives any reparametrisation and the second is a
+ * constant. See `roll.js` for where they come from and `tempo.js` for what
+ * that freedom is worth.
+ *
+ * `on` is whose surface this is, which nobody needs in order to *draw* the
+ * segment and the scheduler needs in order to know whom this gear is about
+ * to lean on (`release.js`).
+ *
  * Two shapes — a rack's straight and a gear's arc — and nothing downstream
  * cares which is which.
  */
@@ -47,25 +62,36 @@ export const at_b = (c, R, b) => [c[0] + R * Math.cos(b), c[1] - R * Math.sin(b)
  */
 export const roll_rate = (v, n, R) => ((v[0] * n[1] - v[1] * n[0]) / R) * DEG;
 
-export const line_seg = (p0, v, n, len, off, spin) => ({
+export const line_seg = (p0, v, n, len, off, m = {}) => ({
 	arc: false,
 	p0,
 	v,
 	n,
 	len,
 	off,
-	spin,
+	roll: m.roll ?? 0,
+	drive: m.drive ?? 0,
+	on: m.on ?? null,
 });
-export const arc_seg = (c, rad, b0, db, off, spin) => ({
+export const arc_seg = (c, rad, b0, db, off, m = {}) => ({
 	arc: true,
 	c,
 	/** the distance between centres at **mesh**; `off` is what holds it out */
 	rad,
 	b0,
 	db,
-	len: Math.abs(db) * (rad + off[0]),
+	/**
+	 * How far the centre actually goes. A stretch at constant `off` is a plain
+	 * arc and this is `|db|·r`; a descent is a *spiral*, and it is longer than
+	 * its mean arc by exactly the amount it also falls. Ignoring that is a
+	 * first-order error in the travel, and travel is what the rotation is
+	 * slaved to — so it is a first-order skid, which is not a rounding.
+	 */
+	len: Math.hypot(off[1] - off[0], db * (rad + (off[0] + off[1]) / 2)),
 	off,
-	spin,
+	roll: m.roll ?? 0,
+	drive: m.drive ?? 0,
+	on: m.on ?? null,
 });
 
 /** where a segment puts the gear, and how much turn it still owes there */

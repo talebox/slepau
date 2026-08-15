@@ -249,7 +249,12 @@
 
 	// BASE_TEETH (a size-1 gear) is the registry's: the chrome draws one of
 	// these gears on its own and has to arrive at the same tooth count.
-	const DUR = STEP * 0.85; // seconds per cycle — one cycle is STEP teeth
+	//
+	// Seconds per cycle — one cycle is STEP teeth. It lives in the entrance's
+	// knobs because the entrance is the one thing that needs it as a *number*:
+	// a gear rolling in over a crest has to know how fast that crest is
+	// turning, or it skids (see `entrance/roll.js`). One clock, one place.
+	const DUR = ENT.cycle;
 
 	const host = globalThis.location?.host ?? "";
 	/**

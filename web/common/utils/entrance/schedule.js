@@ -4,16 +4,50 @@
  * Everything is a pure function of `t`, which the caller's one rAF loop
  * advances (docs/ui/chrome.md, "One clock"). Nothing in here integrates, and
  * two entrances from the same solve draw the same frames. The *order* is the
- * planner's (`plan.js`); this file only turns it into a timeline.
+ * planner's (`plan.js`) and the departures are the release's
+ * (`release.js`); this file turns a route into a timeline and reads it.
+ *
+ * The one piece of real arithmetic is the spin, and it is short, because
+ * `roll.js` split the contact law into a part that depends on distance and a
+ * part that depends on time:
+ *
+ *     spin(t) = [ Θ(s) − Θ(end) ]  +  [ D(t) − D(end) ]  −  free·(t − end)
+ *
+ * Θ is the rotation the path itself owes, banked per segment; D is what the
+ * turning metal underneath has handed over; `free` is what the machine gives
+ * every gear for nothing, which `Gears.svelte` is already applying as
+ * `phiu · turn` and which this therefore has to give back. Every term is
+ * written against the *end* of the trip, which is the whole trick: read
+ * backwards from the seat, `spin` is exactly zero there by construction
+ * rather than by cancellation, so the caller may drop an entrance on any
+ * frame and nothing moves.
+ *
+ * It falls out that the landing is smooth in the rate as well as the angle.
+ * At the seat the travel term is spent and the drive term has become the
+ * gear's own seated turn — `−ω_o·r_o/r_g`, which is what `turn()` says it
+ * is — so `spin` arrives at zero with zero slope, without anyone easing it
+ * there.
  */
+import { turn } from "../gears.js";
 import { KNOBS } from "./knobs.js";
-import { TAU, clamp01, glide, sample, arc_seg } from "./segments.js";
+import { TAU, DEG, clamp01, sample, arc_seg } from "./segments.js";
+import { gear_rate, rack_vel } from "./roll.js";
 import { plan } from "./plan.js";
+import { tempo } from "./tempo.js";
+import { release } from "./release.js";
 
 /**
  * The ring's one arc: no rail, no walk, no drop. A planet is inside its driver
  * already, so it rolls round in mesh from `sweep` radians of its own turn away
  * and that is the entire trip.
+ *
+ * The same law as everywhere else, with the two signs an *internal* mesh
+ * turns over: the rim lies outward from the planet rather than inward, and
+ * it drives from the far side of nothing — so the planet turns the ring's
+ * way instead of against it. Worth checking by hand, because it is the one
+ * place the conventions could hide in each other: stand the planet still and
+ * the drive term alone comes to `turn(teeth, 1)`, its own seated rate,
+ * exactly.
  */
 function orbit(g, k) {
 	const a = g.arrive;
@@ -26,8 +60,96 @@ function orbit(g, k) {
 	// and the one way round it can come: a gear in mesh rolls in the way it
 	// turns, or it spins backwards on approach and flips as it seats
 	const s = -Math.sign(a.dir ?? 1) * Math.sign(a.k) * far;
-	return [arc_seg(a.c, a.rad, a.b + s, -s, [0, 0], a.k * s * (360 / g.teeth))];
+	const db = -s;
+	// the rim's pitch radius, read off the geometry rather than plumbed in:
+	// the planet's centre rides `R − r` from the middle
+	const R = a.rad + g.r;
+	const rim = { teeth: 2 * R, r: R, dir: 1 };
+	return [
+		arc_seg(a.c, a.rad, a.b + s, db, [0, 0], {
+			roll: (Math.sign(db) * DEG) / g.r,
+			drive: (gear_rate(rim, k) * R) / g.r,
+			on: null, // the rim is on screen from the first frame; nobody waits
+		}),
+	];
 }
+
+/**
+ * Turn a route into a leg: where it is at `dt` into its trip, what it owes
+ * there, and how long the whole thing takes.
+ *
+ * Three passes, none of them clever. Bank the geometry along the path — paid
+ * by the inch, so it needs no clock at all. Hand the path to `tempo`, which
+ * decides how the time is spent. Then bank the drive, which is paid by the
+ * second and so has to wait for the tempo to exist.
+ *
+ * The drive is banked off `first_at` — the moment the trip *reaches* each
+ * segment, which is the same instant `seg_at` starts answering with it — and
+ * each segment's opening balance is the one before it, carried. Chaining it
+ * that way rather than measuring each segment's span independently is what
+ * makes `spin` continuous at a handoff **by construction**: at the join,
+ * both segments' formulae are the same number, whatever the tempo did in
+ * between. A dwell sits exactly on such a join, and holds the gear there,
+ * so this is not a nicety.
+ */
+function fly(g, segs, k) {
+	let len = 0;
+	let theta = 0;
+	for (const s of segs) {
+		s.s0 = len;
+		s.th0 = theta;
+		theta += s.roll * s.len;
+		len += s.len;
+	}
+	// where the metal underfoot changes hands — the engagements, and so the
+	// places a dwell belongs
+	const stops = [];
+	for (let i = 1; i < segs.length; i++)
+		if (segs[i].on !== segs[i - 1].on) stops.push(segs[i].s0);
+	const turned = segs.reduce((a, s) => a + Math.abs(s.roll * s.len), 0);
+	const seg_at = (d) => {
+		let hit = segs[0];
+		for (const s of segs) {
+			hit = s;
+			if (d < s.s0 + s.len) break;
+		}
+		return hit;
+	};
+	const tp = tempo(len, (turned * g.teeth) / 360, stops, k);
+	let bank = 0;
+	let was = null;
+	for (const s of segs) {
+		s.enter = tp.first_at(s.s0);
+		if (was) bank += was.drive * (s.enter - was.enter);
+		s.bank = bank;
+		was = s;
+	}
+	bank += was.drive * (tp.dur - was.enter);
+	return {
+		segs,
+		len,
+		dur: tp.dur,
+		tp,
+		seg_at,
+		/** whose crest it is on `dt` into the trip, if anyone's — all the
+		 *  release needs to tell a landing from a collision */
+		on_at: (dt) =>
+			seg_at(tp.len_at(Math.max(0, Math.min(tp.dur, dt)))).on?.gear ?? null,
+		/** the path's whole turn, and the whole of what the metal handed over —
+		 *  both read at the end, because that is where `spin` is pinned to zero */
+		theta,
+		bank,
+		/** what the machine turns this gear for nothing, per second */
+		free: turn(g.teeth, g.dir) / k.cycle,
+	};
+}
+
+/** where a leg is, `dt` into its trip — the one thing `release.js` needs */
+const walk_at = (l, dt) => {
+	const d = l.tp.len_at(Math.max(0, Math.min(l.dur, dt)));
+	const s = l.seg_at(d);
+	return sample(s, s.len > 0 ? clamp01((d - s.s0) / s.len) : 1).at;
+};
 
 /**
  * Set one up. `sol` is a solved layout — `{ gears, rails, frame, entry }` — or
@@ -45,8 +167,13 @@ function orbit(g, k) {
 export function start(sol, k = KNOBS) {
 	const gears = Array.isArray(sol) ? sol : sol?.gears;
 	if (!gears?.length) return null;
-	const rails = (Array.isArray(sol) ? null : sol.rails) ?? [];
+	const raw = (Array.isArray(sol) ? null : sol.rails) ?? [];
 	const frame = (Array.isArray(sol) ? null : sol.frame) ?? [0, 0];
+	// A rack travels, and a gear riding it has to know how fast — so each rail
+	// is copied carrying the speed its own metal runs at, read off whichever
+	// gear the finished machine seats on it (`roll.js`). Copied, not written
+	// through: the solver's output is the solver's.
+	const rails = raw.map((r) => ({ ...r, vel: rack_vel(r, gears, k) }));
 	/** which end of the rails this layout hands its gears in from, if it says.
 	 * The curve means it: up out of the bottom corner, whatever the gear will
 	 * do when it gets there; every other door stays as fallback. A layout that
@@ -67,51 +194,35 @@ export function start(sol, k = KNOBS) {
 		const a = g.arrive;
 		if (!a) return null;
 		const segs = a.kind === "orbit" ? orbit(g, k) : (found.get(i) ?? null);
+		const after = a.after == null ? null : (index.get(a.after) ?? null);
 		// Nobody could deliver it — a layout with no rails, or a seat no order
 		// can reach over the crests. It still takes its turn — it just takes it
 		// standing still, fading up in its own slot. Letting it simply *be
 		// there* from the first frame would be worse than dull: the gears that
 		// do roll would roll straight through it, since a walk only goes round
 		// what the schedule says has already arrived.
-		const after = a.after == null ? null : (index.get(a.after) ?? null);
 		if (!segs?.length)
-			return { segs: null, seat: g.at, len: 0, dur: k.min, walked: true, after };
-		// turn still owed, read backwards from the seat, where it is zero — so
-		// what a gear owes at the *start* of a leg is what it owed at the end,
-		// less the turn the leg is about to do
-		let owed = 0;
-		for (let j = segs.length - 1; j >= 0; j--) {
-			segs[j].owed = owed;
-			owed -= segs[j].spin;
-		}
-		const len = segs.reduce((s, x) => s + x.len, 0);
-		// its clock is its own turn: `tps` teeth per second, averaged over the
-		// trip — so the speed is the gear's, not the frame's, and tuning it is
-		// tuning the one physical rate the animation has
-		const turned = segs.reduce((s, x) => s + Math.abs(x.spin), 0) * (g.teeth / 360);
-		return {
-			segs,
-			len,
-			dur: Math.max(k.min, turned / (k.tps || 1e-9)),
-			/** it came in over the machine, so the machine has to be there first */
-			walked: a.kind !== "orbit",
-			after,
-		};
+			return {
+				segs: null,
+				seat: g.at,
+				len: 0,
+				dur: k.min,
+				at: () => g.at,
+				on_at: () => null,
+				after,
+			};
+		const l = fly(g, segs, k);
+		l.at = (dt) => walk_at(l, dt);
+		l.after = after;
+		return l;
 	});
 	if (!legs.some(Boolean)) return null;
-	// Drive order, and it is not a stagger knob. A gear that **walked** in came
-	// over everything seated before it — not just the one it seats on, the
-	// whole of what was there — so it may not set off until all of them have
-	// landed. That is what makes the machine assemble in order rather than
-	// through itself. The order is the planner's; a planet walked over nothing
-	// and is merely staggered.
-	let landed = 0;
-	order.forEach((i, j) => {
-		const l = legs[i];
-		l.t0 = j ? landed + k.stagger : 0;
-		l.t1 = l.t0 + l.dur;
-		landed = Math.max(landed, l.t1);
-	});
+	// Departures. A gear that walked came over the machine, so the machine has
+	// to be under it — but only the parts it actually touches, and only by the
+	// time it gets to them. That is `release.js`, and it is what lets several
+	// gears be in the air at once without any of them ever meeting.
+	const flying = order.filter((i) => legs[i]);
+	release(gears, legs, flying, k);
 	legs.forEach((l, i) => {
 		if (!l || l.t0 != null) return;
 		l.t0 = i * k.stagger;
@@ -129,7 +240,7 @@ export function start(sol, k = KNOBS) {
 		!legs[i]?.segs &&
 		Math.abs(rl.dir * (gears[i].at[rl.axis] - rl.x) - gears[i].r) < 1e-6;
 	const rolled = order.filter((i) => !married(i));
-	const all_in = Math.max(0, ...rolled.map((i) => legs[i].t1));
+	const all_in = Math.max(0, ...rolled.map((i) => legs[i]?.t1 ?? 0));
 	const rack_t0 = defer < 0 ? 0 : all_in + k.stagger;
 	for (const i of order)
 		if (married(i)) {
@@ -185,22 +296,26 @@ export function pose(st, i) {
 	const l = st?.legs?.[i];
 	if (!l || st.t >= l.t1) return null;
 	const k = st.k;
-	const u = l.dur > 0 ? clamp01((st.t - l.t0) / l.dur) : 1;
-	const fade = { opacity: st.t < l.t0 ? 0 : clamp01(u / (k.fade || 1e-9)) };
+	const dt = st.t - l.t0;
+	const u = l.dur > 0 ? clamp01(dt / l.dur) : 1;
 	// nobody could roll it in: it arrives by simply being there, in its turn —
 	// fading over its whole leg, which is what lets one lowered *with* the
 	// deferred rack (see `start`) track the rack's own coming-down exactly
 	if (!l.segs) return { at: l.seat, spin: 0, opacity: st.t < l.t0 ? 0 : u };
-	// one speed for the whole trip, eased at both ends — the walk is a rolling
-	// body and a rolling body doesn't restart at every handoff
-	let s = glide(u) * l.len;
-	let seg = l.segs[0];
-	for (const x of l.segs) {
-		seg = x;
-		if (s <= x.len || x === l.segs[l.segs.length - 1]) break;
-		s -= x.len;
-	}
-	const p = seg.len > 0 ? clamp01(s / seg.len) : 1;
-	const { at } = sample(seg, p);
-	return { at, spin: seg.owed - seg.spin * (1 - p), ...fade };
+	const d = l.tp.len_at(dt);
+	const s = l.seg_at(d);
+	const p = s.len > 0 ? clamp01((d - s.s0) / s.len) : 1;
+	return {
+		at: sample(s, p).at,
+		// …the path's own turn, plus what the metal underneath handed over,
+		// less what the machine is giving away for free — all read backwards
+		// from the seat, where every one of them is spent
+		spin:
+			s.th0 +
+			s.roll * (d - s.s0) -
+			l.theta +
+			(s.bank + s.drive * (dt - s.enter) - l.bank) -
+			l.free * (dt - l.dur),
+		opacity: st.t < l.t0 ? 0 : clamp01(u / (k.fade || 1e-9)),
+	};
 }

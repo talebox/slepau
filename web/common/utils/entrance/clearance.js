@@ -8,7 +8,7 @@
  *     cannot intersect at any phase whatsoever — so out here clearance is
  *     pure geometry and the answer is exact, which is why the walk's graph
  *     lives at this height (`route.js`'s `T`).
- *   - **anything nearer the metal** — a hug, a descent into a slot, or a lane
+ *   - **anything nearer the metal** — a mesh, a descent into a slot, or a lane
  *     sliding in at the seat's own depth — may come as near everything as
  *     the seat itself does, and no nearer. That is not a licence: every such
  *     arrangement is one the seated machine already exhibits, moved along a
@@ -28,9 +28,9 @@ import { rack_k, TOOTH, ADD, DED } from "../gears.js";
 import { TAU, DEG, fold, bear, sample } from "./segments.js";
 
 const N = 12;
-/** tip circle tangent to tip circle — the metal's own boundary. The knob
- * (`k.lift`) says where the walk *rides*; where teeth start to interleave is
- * not the knob's to move, and everything here measures from the metal. */
+/** tip circle tangent to tip circle — the metal's own boundary. The walk
+ * *rides* wherever the route's depth field says; where teeth start to
+ * interleave is the metal's alone, and everything here measures from it. */
 const KISS = 2 * ADD;
 
 /** how near this segment is allowed to get, given how far out it rides */
@@ -122,7 +122,7 @@ const slack = (pen) => 0.45 * (1 - TOOTH - (TOOTH * pen) / (2 * (ADD + DED)));
  * carrying a phase error of `err` teeth — `slack` solved for `pen`, with a
  * bit held back (the error must fit in 85% of the gap) for the corners the
  * linear flank ignores. Negative means not even a graze: the schedule uses
- * this to cap a hug whose gap the dwell could not buy (`schedule.js`).
+ * this to cap a mesh whose gap the clock could not buy (`schedule.js`).
  */
 export const bite_cap = (err) =>
 	(((0.45 * (1 - TOOTH) - Math.abs(err) / 0.85) / (0.45 * TOOTH)) * 2 * (ADD + DED));

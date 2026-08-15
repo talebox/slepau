@@ -8,6 +8,8 @@ import {
 	mesh_phase,
 	rack_seat,
 	ADD,
+	DED,
+	TOOTH,
 	P,
 } from "./gears.js";
 import { KNOBS, start, advance, pose, done, frame_in, rack_in } from "./entrance.js";
@@ -48,8 +50,9 @@ import { sample, bear } from "./entrance/segments.js";
  * can drop the entrance mid-frame and nothing moves.
  */
 
-const NICK = 1e-4; // the walk rides *exactly* tangent; touching isn't overlapping
+const NICK = 1e-4; // transfers ride *exactly* tangent; touching isn't overlapping
 const FRAMES = 40;
+const KISS = 2 * ADD; // tip circle on tip circle — below it, teeth interleave
 const CASES = [
 	// The machine the chrome actually draws, in the order it actually chains
 	// them: auth, chunk, media, vreji (`Home.svelte`, and `/play`). Sorting it
@@ -187,19 +190,17 @@ for (const teeth of CASES) {
 		for (const [bw, bh] of BOXES) {
 			const t = solve_train(apps(teeth), bw, bh);
 			const st = untouched(t, train_rails(t), `train ${bw}x${bh}`);
-			// …and *everyone* got in: the planner picks the order and may hold a
-			// rack back, so a refusal is a bug — with one proven exception. A
-			// pinion between two counter-moving racks meshes both, and no motion
-			// can bring it: such a gear is lowered *with* the deferred rack,
-			// already on its teeth, which is how a hand assembles it too.
-			const rl = st.defer < 0 ? null : t.rails[st.defer];
-			const married = (g) =>
-				rl && Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) < 1e-6;
+			// …and whoever did not get in is the wedge's own case: the racks are
+			// never held back (both walls are up from the first frame, and the
+			// walks lean on them), so a seat locked *behind* a wall — inside a
+			// rack's band, where only lowering the wall could have delivered it —
+			// fades in place, in its turn. Anything else refusing is a bug.
+			const walled = (g) =>
+				t.rails.some((r) => r.dir * (g.at[r.axis] - r.x) - g.r < KISS - 1e-9);
 			st.legs.forEach((l, i) => {
 				const g = t.gears[i];
 				if (!l?.segs) {
-					assert.ok(married(g), `[${teeth}] ${bw}×${bh}: ${g.name} was refused`);
-					assert.equal(l.t0, st.rack_t0); // …and comes down with the rack
+					assert.ok(walled(g), `[${teeth}] ${bw}×${bh}: ${g.name} was refused`);
 					return;
 				}
 				// …while every trip starts hidden: off the frame, however it came in
@@ -289,7 +290,7 @@ function slid(sol, gs, st) {
 			const on = A.seg.on?.gear;
 			// one surface, and the crests kissing: the claim's own domain
 			if (!on || A.seg !== B.seg) continue;
-			if (A.seg.off[0] < KNOBS.lift - 1e-9 || A.seg.off[1] < KNOBS.lift - 1e-9) continue;
+			if (A.seg.off[0] < KISS - 1e-9 || A.seg.off[1] < KISS - 1e-9) continue;
 			const d = Math.hypot(A.at[0] - on.at[0], A.at[1] - on.at[1]);
 			const u = [(on.at[0] - A.at[0]) / d, (on.at[1] - A.at[1]) / d];
 			const tg = [-u[1], u[0]];
@@ -324,49 +325,53 @@ test("it rolls: the contact point does not slide", () => {
 	}
 });
 
-test("a gear held still on a turning crest is still driven", () => {
-	// The dwell's whole reason for being, and the one thing the model this
-	// replaced could not do at all: stop the travel and the *drive* term does
-	// not stop, because the metal underneath has not stopped. A gear that
-	// froze there would be skidding at the full rim speed — which is what a
-	// position-only spin would have given.
-	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
-	const st = start(layout(c), { ...KNOBS, dwell: 3, dwell_ease: 0 });
-	let held = 0;
-	c.gears.forEach((g, i) => {
-		const l = st.legs[i];
-		if (!l?.segs) return;
-		const N = 400;
-		for (let f = 0; f < N; f++) {
-			const t = l.t0 + (l.dur * f) / N;
-			const a = pose({ ...st, t }, i);
-			const b = pose({ ...st, t: t + l.dur / N }, i);
-			if (!a || !b) continue;
-			const went = Math.hypot(b.at[0] - a.at[0], b.at[1] - a.at[1]);
-			if (went > 1e-6) continue; // moving: not the moment in question
-			held++;
-			// standing still, and still turning — at exactly the rate the crest
-			// beneath it hands over, which is what `spin` has to make up for
-			const seg = l.seg_at(l.tp.len_at(t - l.t0));
-			const rate = (b.spin - a.spin) / (l.dur / N) + l.free;
-			assert.ok(
-				Math.abs(rate - seg.drive) < 1e-3,
-				`${g.name} held still turned at ${rate.toFixed(3)}, not ${seg.drive.toFixed(3)}`
-			);
+test("the way in is a mesh: teeth in, nearly the whole way", () => {
+	// The design's headline claim, and the one the eye checks first: a gear
+	// on its way in is *engaged* with the machine — teeth interleaved with
+	// the metal underfoot, at full mesh in the open — not floating over it.
+	// The only air left is the transfers (the graph lives at the kiss, where
+	// safety is geometry) and whatever an intruder's kiss band forces.
+	for (const teeth of [
+		[20, 24, 26, 18],
+		[18, 20, 24, 26],
+	]) {
+		for (const [what, sol] of [
+			["curve", solve_curve(apps(teeth), 390, 780)],
+			["train", solve_train(apps(teeth), 380, 760)],
+		]) {
+			if (!sol) continue;
+			const st = start(layout(sol));
+			st.legs.forEach((l, i) => {
+				if (!l?.segs) return;
+				let inn = 0;
+				let tot = 0;
+				let deep = Infinity;
+				for (const s of l.segs) {
+					tot += s.len;
+					if ((s.off[0] + s.off[1]) / 2 < KISS - 1e-6) inn += s.len;
+					deep = Math.min(deep, s.off[0], s.off[1]);
+				}
+				const g = sol.gears[i];
+				assert.ok(
+					inn / tot > 0.7,
+					`${what} [${teeth}]: ${g.name} only meshed ${((100 * inn) / tot).toFixed(1)}% of its way in`
+				);
+				assert.ok(deep < 1e-6, `${what} [${teeth}]: ${g.name} never reached full mesh (${deep})`);
+			});
 		}
-	});
-	assert.ok(held > 10, `the dwell never actually held anything (${held})`);
+	}
 });
 
 test("retiming cannot change the geometry, only the pace", () => {
 	// The point of splitting the law into a part paid by the inch and a part
 	// paid by the second: any monotone tempo is as physically correct as any
-	// other. So a trip with dwells passes through exactly the same *places*
-	// as one without, and only the clock differs.
+	// other. So the same trip at half the speed passes through exactly the
+	// same *places* — only the clock differs, and with it what the phase
+	// purchases cost, which are time too.
 	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
-	const a = start(layout(c), { ...KNOBS, dwell: 0 });
-	const b = start(layout(c), { ...KNOBS, dwell: 2 });
-	assert.ok(b.dur > a.dur * 1.05, "a dwell has to cost time");
+	const a = start(layout(c), { ...KNOBS, tps: 8 });
+	const b = start(layout(c), { ...KNOBS, tps: 4 });
+	assert.ok(b.dur > a.dur * 1.2, "half the speed has to cost time");
 	c.gears.forEach((g, i) => {
 		const la = a.legs[i];
 		const lb = b.legs[i];
@@ -393,7 +398,7 @@ test("retiming cannot change the geometry, only the pace", () => {
 	});
 });
 
-test("the walk rides the crests: tip circles kiss, and never more", () => {
+test("the walk is a mesh, never an embedding: nothing crosses mesh depth", () => {
 	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
 	const st = start(layout(c));
 	for (let f = 0; f <= FRAMES; f++) {
@@ -404,15 +409,12 @@ test("the walk rides the crests: tip circles kiss, and never more", () => {
 			c.gears.forEach((o, j) => {
 				if (j === i || pose({ ...st, t }, j)) return;
 				const d = Math.hypot(e.at[0] - o.at[0], e.at[1] - o.at[1]);
-				// never closer than mesh — and only that close at the very end,
-				// where it is dropping into the one slot it belongs in
+				// never closer than mesh — which is the seat's own distance, and
+				// the deepest interleaved teeth can be
 				assert.ok(d >= g.r + o.r - 1e-6, `${g.name} inside ${o.name}: ${d}`);
 			});
 		});
 	}
-	// …and `lift` is what holds it out there: at 2·ADD the tip circles are
-	// exactly tangent, which is the largest gap that still reads as contact
-	assert.equal(KNOBS.lift, 2 * ADD);
 });
 
 // ── 3. what the component relies on ──
@@ -490,7 +492,16 @@ test("the drive it lands on *is* the machine's own turn", () => {
  * gear half gets from `g.phase`. On the seated machine the residual is then
  * 3e-15 and does not move as the rack travels, which is what says the
  * calibration took nothing real with it.
+ *
+ * The bound is the metal's own contract, not an epsilon. Nearly every mesh
+ * is bought exact by the retiming (`schedule.js`'s `tune`) — but a gap
+ * whose price the clock refuses is *allowed to stand*, refereed to the
+ * depth its residual still fits: `err ≤ 0.85·slack(pen)`, the same line
+ * `clearance.js` draws (`bite_cap`). So that is what is asserted, sample
+ * by sample, at the depth actually ridden — and the polygon oracle above
+ * referees the same truth without borrowing the formula.
  */
+const slack_at = (pen) => 0.45 * (1 - TOOTH - (TOOTH * pen) / (2 * (ADD + DED)));
 function drifted(sol, parts, label, worst) {
 	const st = start(layout(sol));
 	const key = (r) => `${r.axis}|${r.dir}|${r.x}`;
@@ -512,9 +523,9 @@ function drifted(sol, parts, label, worst) {
 			const e = pose({ ...st, t }, i);
 			if (!e) continue;
 			const s = l.seg_at(l.tp.len_at(t - l.t0));
-			// out at full lift the crests merely kiss and the phase is nobody's
-			// business — which is what `lift` is for, and `slid`'s domain
-			if (Math.max(s.off[0], s.off[1]) > KNOBS.lift - 1e-9) continue;
+			// at or above the kiss the crests merely touch and the phase is
+			// nobody's business — that is `slid`'s domain
+			if (Math.max(s.off[0], s.off[1]) > KISS - 1e-9) continue;
 			const o = s.on?.gear;
 			const rl = s.on?.rail;
 			const r = rl && rails.get(key(rl));
@@ -523,13 +534,16 @@ function drifted(sol, parts, label, worst) {
 				? mesh_phase(tooth_phase(o, spun_by(o, t)), o.teeth, g.teeth, bear(e.at, o.at))
 				: rack_seat(g.teeth, e.at, rl, (phi(t) * r.dy) / P) + r.q0;
 			const d = Math.abs(fold_t(tooth_phase(g, spun_by(g, t) + e.spin) - want));
+			const pen = KISS - Math.min(s.off[0], s.off[1]);
 			const who = `${label}: ${g.name} into ${o ? o.name : "the rack"}`;
-			if (d > (worst.get(who) ?? -1)) worst.set(who, d);
+			const over = d - 0.85 * slack_at(pen);
+			const was = worst.get(who);
+			if (!was || over > was.over) worst.set(who, { over, d, pen });
 		}
 	});
 }
 
-test("the descent is a mesh: every tooth stays in its gap", () => {
+test("the mesh holds: every tooth stays within what its gap forgives", () => {
 	const worst = new Map();
 	for (const teeth of CASES) {
 		for (const [bw, bh] of BOXES) {
@@ -545,9 +559,12 @@ test("the descent is a mesh: every tooth stays in its gap", () => {
 	// long: the old oracle skipped every rack segment and the entire descent,
 	// so it measured 0% of the first gear's trip in every layout on the board
 	// and reported it as clean. A silent domain is worse than a loose bound.
-	assert.ok(worst.size > 40, `only ${worst.size} descents were measured at all`);
-	for (const [who, d] of worst)
-		assert.ok(d < 1e-6, `${who} drifted ${d.toExponential(2)} teeth out of its gap`);
+	assert.ok(worst.size > 40, `only ${worst.size} meshes were measured at all`);
+	for (const [who, w] of worst)
+		assert.ok(
+			w.over < 1e-6,
+			`${who} drifted ${w.d.toExponential(2)} teeth, ${w.pen.toFixed(2)} deep — past what the gap forgives`
+		);
 });
 
 test("a gear waits for what it leans on, and for nothing else", () => {
@@ -597,27 +614,29 @@ test("several are in the air at once, and it is not an accident", () => {
 	assert.ok(together >= 2, `never more than ${together} gear in flight`);
 });
 
-test("a rack the planner held back arrives last, and fades", () => {
+test("the racks are never held back: the corridor's pinion fades in place", () => {
 	// A pinion between two racks moving against each other cannot roll
 	// anywhere — the two constraints sum to standing still — so the one-gear
-	// train's corridor is rigid while both walls are up. The planner lowers
-	// one wall on last instead, which is how the real thing is assembled.
+	// train's corridor is rigid, and both walls are up from the first frame:
+	// racks are what the walks lean on, and they are never deferred. The
+	// pinion arrives the one honest way left — by being there, in its turn.
 	const t = solve_train(apps([26]), 380, 760);
 	const st = start(layout(t));
-	assert.ok(st.defer >= 0, "the corridor case must defer a rack");
-	assert.ok(st.legs[0].segs, "deferring is what buys the entrance");
-	// off the board until everything has landed…
-	const landed = Math.max(...st.legs.map((l) => l.t1));
-	assert.ok(st.rack_t0 >= landed, "the rack came down on a gear still moving");
-	assert.equal(rack_in({ ...st, t: landed }, st.defer), 0);
-	// …then in, by fading — racks never fly — while the other one was always
-	// the frame's own arrival
-	assert.equal(rack_in({ ...st, t: st.dur }, st.defer), 1);
-	assert.equal(rack_in({ ...st, t: st.dur }, 1 - st.defer), 1);
-	assert.equal(
-		rack_in({ ...st, t: st.k.frame }, 1 - st.defer),
-		frame_in({ ...st, t: st.k.frame })
-	);
+	assert.equal(st.defer, -1, "no rack may be held back");
+	assert.equal(st.legs[0].segs, null, "the corridor's pinion cannot roll");
+	assert.ok(st.legs[0].dur > 0);
+	// invisible before its turn, fully there by the end…
+	assert.equal(pose({ ...st, t: st.legs[0].t0 - 1e-9 }, 0)?.opacity ?? 0, 0);
+	assert.equal(pose({ ...st, t: st.legs[0].t1 - 1e-9 }, 0).opacity, 1);
+	// …while both racks were always the frame's own arrival
+	for (const j of [0, 1]) {
+		assert.equal(rack_in({ ...st, t: 0 }, j), 0);
+		assert.equal(
+			rack_in({ ...st, t: st.k.frame / 2 }, j),
+			frame_in({ ...st, t: st.k.frame / 2 })
+		);
+		assert.equal(rack_in({ ...st, t: st.dur }, j), 1);
+	}
 	assert.ok(done({ ...st, t: st.dur }));
 });
 
@@ -635,34 +654,25 @@ test("a gear nobody can deliver still takes its turn", () => {
 	}
 });
 
-test("everybody rolls in, and the one who cannot is the one who never could", () => {
-	// Two failures met here, and both are gone, so the claim is now the strong
-	// one: on every layout in every box, a gear that does not roll is a gear
-	// that *cannot* — a pinion married to the deferred rack, meshing two
-	// counter-moving racks at once, which no motion can deliver and which the
-	// machine therefore lowers with the rack, as a hand would.
-	//
-	// It used to be weaker in two directions. The planner benched a stuck gear
-	// by *seating it as an obstacle*, so one refusal took the rest down with
-	// it (0 of 4 where 3 were available). And the train's "wedge" — a seat
-	// meshing a neighbour while also down inside a rack's band — refused three
-	// more, because `fits` was being charged a fifth of a tooth of drift
-	// against the very gear the descent was rolling on. That drift was the
-	// contact law using pitch circles that were not touching (`roll.js`); with
-	// the operating radii it is 1e-14, the wedge fits, and the exception list
-	// is down to the one arrangement that is genuinely impossible.
+test("whoever rolls, rolls — and a refusal always means a wall", () => {
+	// With the racks up from the first frame and never held back, the one
+	// honest refusal left is the wedge: a seat locked *behind* a wall —
+	// inside a rack's band, where only lowering the wall could have
+	// delivered it — and it fades in place, in its turn. Every curve seat
+	// rides in over the chain, so on the curve a refusal is always a bug.
 	for (const teeth of CASES)
 		for (const [bw, bh] of [...BOXES, ...CURVE_BOXES])
 			for (const sol of [solve_train(apps(teeth), bw, bh), solve_curve(apps(teeth), bw, bh)]) {
 				if (!sol) continue;
 				const s = start(layout(sol));
-				const rl = s.defer < 0 ? null : sol.rails[s.defer];
 				s.legs.forEach((l, i) => {
 					if (l?.segs) return;
 					const g = sol.gears[i];
 					assert.ok(
-						rl && Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) < 1e-6,
-						`[${teeth}] ${bw}×${bh}: ${g.name} was refused, and not by marriage`
+						sol.rails.some(
+							(r) => r.dir * (g.at[r.axis] - r.x) - g.r < KISS - 1e-9
+						),
+						`[${teeth}] ${bw}×${bh}: ${g.name} was refused, and not by a wall`
 					);
 				});
 			}
@@ -698,19 +708,23 @@ test("a planet arrives at its own seated rate, which pins the ring's signs", () 
 	});
 });
 
-test("sweep is radians of the planet's own turn", () => {
-	// The ring's one knob, and the reason it is in *this* unit: an 18-tooth
-	// planet and a 26-tooth one must arrive having turned the same amount of
-	// themselves, or the small ones look flung and the big ones look nudged.
+test("the ring's sweep is radians of the planet's own turn", () => {
+	// Not a knob — the schedule's own 1.6 — but the *unit* is the claim: an
+	// 18-tooth planet and a 26-tooth one must arrive having turned the same
+	// amount of themselves, or the small ones look flung and the big ones
+	// look nudged.
 	const r = solve_ring(apps([18, 20, 24, 26]));
-	const st = start(layout(r, r.planets), { ...KNOBS, sweep: 1, dwell: 0 });
+	const st = start(layout(r, r.planets));
 	r.planets.forEach((g, i) => {
 		const l = st.legs[i];
 		if (Math.abs(l.segs[0].db) >= g.arrive.max - 1e-9) return;
-		// the path's own turn, which is what `sweep` speaks of — the drive it
+		// the path's own turn, which is what the sweep speaks of — the drive it
 		// also collects on the way is the machine's, not the trip's
 		const rolled = Math.abs(l.theta);
-		assert.ok(Math.abs(rolled - 180 / Math.PI) < 1e-6, `${g.name} rolled ${rolled}deg`);
+		assert.ok(
+			Math.abs(rolled - (1.6 * 180) / Math.PI) < 1e-6,
+			`${g.name} rolled ${rolled}deg`
+		);
 	});
 });
 

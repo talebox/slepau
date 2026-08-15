@@ -4,10 +4,9 @@
  *
  * **The geometry.** Everything the gear can ride is a one-dimensional
  * surface — each seated gear's **crest circle** and each rack's **ride
- * line**, both at the transit height `T`: the tip-kiss, or `lift` when it
- * asks for more air. For the moving gear's *centre*, these surfaces are also
- * exactly the floors it may not cross, so the graph is exact rather than
- * sampled:
+ * line**, both at the transit height `T`: the tip-kiss. For the moving
+ * gear's *centre*, these surfaces are also exactly the floors it may not
+ * cross, so the graph is exact rather than sampled:
  *
  *   - **nodes** are points, and a point on two surfaces is one node — that
  *     is the transfer, and it costs nothing;
@@ -55,6 +54,8 @@ import { clear, fits } from "./clearance.js";
 const EPS = 1e-6;
 /** tip circle tangent to tip circle — the metal's own number (`clearance.js`) */
 const KISS = 2 * ADD;
+/** the share of the last leg spent dropping into the slot, in the open */
+const DROP = 0.45;
 const clamp1 = (x) => (x < -1 ? -1 : x > 1 ? 1 : x);
 /** bearings where circle `o` meets the line `coord[ax] = val`, if it does */
 const cut = (o, ax, val) => {
@@ -76,46 +77,42 @@ const meet = (A, RA, B, RB) => {
  * Roll `g` in over `seated` and along `rails`, or null when no way in exists.
  * `pref` biases the doors (the curve hands every gear in up out of the bottom
  * corner — taste, honoured first); every other door stays as fallback.
- * `caps`, when given, raises the hug floor over named gears — the schedule's
- * verdict on engagements whose gap the dwell could not buy (`schedule.js`);
- * it changes how deep the same walk rides, and nothing else about it.
+ * `caps`, when given, raises the ride floor over named carriers — the
+ * schedule's verdict on engagements whose gap the clock could not buy
+ * (`schedule.js`); it changes how deep the same walk rides, nothing else.
  */
 export function route(g, seated, rails, pref, frame, k, caps) {
 	const a = g.arrive;
 	if (!a || (a.kind !== "pivot" && a.kind !== "slide")) return null;
 	if (!rails.length) return null;
-	const lift = k.lift;
 	/**
 	 * The two heights of the whole design.
 	 *
-	 * `T` is the **transit** height: the walk's graph — nodes, spans, doors,
-	 * transfers, and every dwell — lives at the tip-kiss or above, where
-	 * tangent tip circles cannot intersect at any phase whatsoever, so
-	 * connectivity and safety are pure geometry. Turning `lift` below the
-	 * kiss cannot move the graph, and that is the invariant this file keeps:
-	 * a transfer taken below the kiss would have the gear crossing the next
-	 * surface's teeth while its phase still belongs to the last one — an
-	 * error that grows with travel, which no dwell can retime, because a
-	 * dwell can only cancel a constant (`schedule.js`'s `tune`).
+	 * `T` is the **transit** height: the walk's graph — nodes, spans, doors
+	 * and transfers — lives at the tip-kiss, where tangent tip circles
+	 * cannot intersect at any phase whatsoever, so connectivity and safety
+	 * are pure geometry. A transfer taken below the kiss would have the gear
+	 * crossing the next surface's teeth while its phase still belongs to the
+	 * last one, so the graph never moves; and that is the invariant this
+	 * file keeps.
 	 *
-	 * `lift` below the kiss is a **hug**, and it is a *field*, not a verdict:
-	 * at every point of a licensed stretch the gear rides `depth`'s floor —
-	 * down at the surface's hug height in the open, pushed back out exactly
-	 * where somebody else's kiss band intrudes, which pins every transfer at
-	 * `T` of its own accord, because the neighbour that makes it a transfer
-	 * is what holds it up there. The licence is phase, and phase is either
-	 * **owned** or **bought**. Owned means nothing but this surface separates
-	 * the stretch from the seat — the trip's last stretch on the seat's own
-	 * surface, and the tail: rolling is exact and the seat pins it, whatever
-	 * the clock does. Anything earlier is only bought: the stretch begins at
-	 * an engagement, whose dwell `tune` lengthens until the teeth land in the
-	 * carrier's gap (`schedule.js`) — which works for a gear's crest, whose
-	 * gap is measured and paid there, and never for a rack, whose gap has no
-	 * price in gear-time (`off_gap` speaks gear). Everything else — a trip's
-	 * first surface, any rack away from the seat, dwell turned off — rides
-	 * the kiss.
+	 * Below the kiss the teeth are interleaved, and interleaved teeth are a
+	 * **mesh** — which is where the walk actually rides, because a gear on
+	 * its way in should be engaged with the machine, not floating over it.
+	 * The ride height is a *field*, not a number: at every point of a
+	 * stretch the gear rides `depth`'s floor — full mesh in the open, pushed
+	 * back out exactly where somebody *else's* kiss band intrudes, which
+	 * pins every transfer at `T` of its own accord, because the neighbour
+	 * that makes it a transfer is what holds it up there. The licence is
+	 * phase: rolling pins it against the surface underfoot for free, and the
+	 * schedule makes it true at every engagement by retiming alone
+	 * (`schedule.js`'s `tune`) — so every gear surface may be meshed, and
+	 * every rack with a phase to be true to (one the machine seats a gear
+	 * on). A rack nobody seats on has no phase at all, so it is ridden at
+	 * the kiss; and `caps` is the schedule's word on the rare gap whose
+	 * price the clock could not pay.
 	 */
-	const T = Math.max(lift, KISS);
+	const T = KISS;
 	const locked_gear = a.kind === "pivot" ? a.after : null;
 	const locked_rail = (rl) => Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) <= EPS;
 
@@ -125,9 +122,9 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 		c: o.at,
 		R: g.r + o.r + T,
 		mesh: g.r + o.r,
-		/** how deep this surface may be hugged, phase and metal allowing —
-		 * `caps` is the schedule's word on gaps the dwell could not buy */
-		lift: Math.min(Math.max(lift, caps?.get(o.name) ?? 0), T),
+		/** how near mesh this surface may be ridden — full mesh, unless
+		 * `caps` is holding it out (a gap the clock could not pay for) */
+		lift: Math.min(caps?.get(o.name) ?? 0, T),
 		teeth: o.teeth,
 		name: o.name,
 		/** the metal itself, because the walk has to know how fast it turns */
@@ -140,13 +137,11 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 			rail: rl,
 			ax: rl.axis,
 			tv: 1 - rl.axis,
-			/** a rack's gap has a price too, once it has a phase to be out of
+			/** a rack is meshed once it has a phase to be true to
 			 * (`schedule.js` anchors `q0` off whoever seats on it) — one with
-			 * no anchor has no gap to buy, so it is never hugged */
+			 * no anchor has no gap to land in, so it is ridden at the kiss */
 			lift:
-				locked || rl.q0 != null
-					? Math.min(Math.max(lift, caps?.get(rl) ?? 0), T)
-					: T,
+				locked || rl.q0 != null ? Math.min(caps?.get(rl) ?? 0, T) : T,
 			/** the centre's coordinate across the rack while riding it */
 			ride: rl.x + rl.dir * (g.r + T),
 		};
@@ -161,14 +156,14 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 		return p;
 	};
 	/**
-	 * The hug keeps this much air off everybody *else's* kiss, so a ride
+	 * The ride keeps this much air off everybody *else's* kiss, so a stretch
 	 * sampled between exact points never quite grazes the boundary it was
 	 * solved on. Invisible next to a tooth, decisive next to a tolerance.
 	 */
 	const SKIN = 0.05;
 	/**
 	 * The floor under the walk at one point of `s`: the deepest the centre
-	 * may ride at `q`, reaching for the surface's own hug height and pushed
+	 * may ride at `q`, reaching for the surface's own mesh and pushed
 	 * back out exactly where somebody *else's* teeth would be entered. Per
 	 * neighbour the forbidden ride heights are one interval — a crest cuts
 	 * the centre's ray in a chord, a rack caps it with a half-plane — so the
@@ -240,7 +235,7 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 		return segs;
 	};
 	/** a centre point is free when it violates no surface's floor. `self` is
-	 *  the surface being ridden: the one floor a hug is licensed inside */
+	 *  the surface being ridden: the one floor the ride is licensed inside */
 	const free = (p, self) =>
 		circles.every(
 			(o) => o === self || Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) >= o.R - EPS
@@ -318,7 +313,7 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 		const M = Math.max(
 			1,
 			Math.ceil(len / 1.5),
-			Math.ceil(Math.abs(off1 - off0) / (lift / 32))
+			Math.ceil(Math.abs(off1 - off0) / (KISS / 32))
 		);
 		const segs = [];
 		for (let i = 0; i < M; i++)
@@ -458,7 +453,7 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 			// anything else it is down inside, the further the longer it runs.
 			//
 			// In the open nothing else is down there and the drop is the full
-			// `k.drop` share, which is what keeps a plain landing from snapping.
+			// `DROP` share, which is what keeps a plain landing from snapping.
 			// In a **wedge** — the train's own arrangement, where a seat meshes
 			// its neighbour *and* sits inside a rack's band — a long descent
 			// grinds on the wall it is not landing on. So shorten it until the
@@ -467,32 +462,36 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 			// decides how much of the trip is a descent, which is the same rule
 			// as everywhere else here.
 			//
-			// Below the kiss, the approach is a **hug**: a home surface is always
+			// Below the kiss, the approach is a mesh: a home surface is always
 			// the seat's own, so from the moment the walk turns onto it the gear
-			// may ride `depth`'s floor, teeth in gaps the whole way down — and in
+			// rides `depth`'s floor, teeth in gaps the whole way down — and in
 			// a wedge that floor never leaves `T`, so the wedge keeps the
 			// kiss-high approach it always had.
-			const may = h.s.lift < T - 1e-9;
 			const whole = seg_of(h.s, q0, dq, [T, T]);
 			let far = 0;
 			for (let i = 1; i <= N && free(sample(whole, i / N).at, h.s); i++) far = i / N;
 			let tail = null;
-			let u = Math.min(far, 1 - k.drop);
-			for (let i = 0; i <= N; i++) {
-				const v = u + ((far - u) * i) / N;
-				const hv = may && v > 1e-9 ? depth(h.s, q0 + dq * v) : T;
-				const t = [
-					...(v > 1e-9
-						? may
-							? contour(h.s, q0, dq * v)
-							: sliced(h.s, q0, dq * v, T, T)
-						: []),
-					...sliced(h.s, q0 + dq * v, dq * (1 - v), hv, 0),
-				];
-				if (guarded(t)) {
-					tail = t;
-					break;
+			let u = Math.min(far, 1 - DROP);
+			// …meshed if the metal allows it, and at the kiss if it must: a tail
+			// the mesh cannot guard is still the walk that was always safe
+			for (const may of h.s.lift < T - 1e-9 ? [true, false] : [false]) {
+				for (let i = 0; i <= N; i++) {
+					const v = u + ((far - u) * i) / N;
+					const hv = may && v > 1e-9 ? depth(h.s, q0 + dq * v) : T;
+					const t = [
+						...(v > 1e-9
+							? may
+								? contour(h.s, q0, dq * v)
+								: sliced(h.s, q0, dq * v, T, T)
+							: []),
+						...sliced(h.s, q0 + dq * v, dq * (1 - v), hv, 0),
+					];
+					if (guarded(t)) {
+						tail = t;
+						break;
+					}
 				}
+				if (tail) break;
 			}
 			if (!tail) continue;
 			// the whole approach lives in the tail (it changes height, which a
@@ -567,23 +566,17 @@ export function route(g, seated, rails, pref, frame, k, caps) {
 				last.dq += e.dq;
 			else stretches.push({ s: e.s, q0: e.q0, dq: e.dq });
 		}
-		// the surface the tail rolls down — the seat's own, where phase is free
-		const seat_s = run[run.length - 1].s;
 		const segs = [];
-		stretches.forEach(({ s, q0, dq }, j) => {
-			// The hug, mid-walk. **Owned**: the last stretch, when it is already
-			// the tail's surface — nothing but rolling separates it from the seat,
-			// which pins it, whatever the clock does. **Bought**: any stretch that
-			// begins at an engagement, whose dwell `tune` lengthens until the
-			// teeth land in the carrier's gap — so it needs the dwell to exist at
-			// all, and a carrier with no phase to be out of (a rack nobody seats
-			// on) has no gap to buy. The trip's first surface rides the kiss. A
-			// licensed stretch rides `depth`'s floor: biting wherever there is
-			// room, lifted over exactly what intrudes, back at `T` for every
-			// transfer of its own accord, because the graph lives there.
-			const owned = j === stretches.length - 1 && s === seat_s;
-			const bought = j > 0 && k.dwell > 0 && (!s.rail || s.rail.q0 != null);
-			const may = s.lift < T - 1e-9 && (owned || bought);
+		stretches.forEach(({ s, q0, dq }) => {
+			// Every stretch with a phase to be true to is a mesh — the schedule
+			// makes it true by retiming (`tune`): the departure buys the first,
+			// each engagement's extra buys the next, and rolling carries it in
+			// between. So a stretch rides `depth`'s floor: teeth in, lifted over
+			// exactly what intrudes, back at `T` for every transfer of its own
+			// accord, because the graph lives there. Only a surface with no
+			// phase at all (an unanchored rack) or one the referee capped out
+			// (`caps`) stays at the kiss.
+			const may = s.lift < T - 1e-9;
 			segs.push(...(may ? contour(s, q0, dq) : sliced(s, q0, dq, T, T)));
 		});
 		segs.push(...run[run.length - 1].tail);

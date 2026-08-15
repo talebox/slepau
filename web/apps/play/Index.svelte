@@ -442,6 +442,19 @@
 		against one turning with it, which is why it hid for so long.
 	</p>
 	<p class="note">
+		<b>The drop had a second one, and it hid behind the first.</b> Two circles
+		that roll on each other have to be <i>touching</i> — that is what makes them
+		rolling circles. Partway down a drop the gear is still <i>Lift</i> above its
+		slot, so its pitch circle and its driver's are not touching: there is a gap
+		of exactly that much between them. Roll on them anyway and the gear turns
+		a few percent too fast, all the way down, and sheds about <b>a fifth of a
+		tooth</b> — in precisely the frames where the teeth have gone into each
+		other's gaps and your eye is reading them. That is the grind. The fix is
+		not to close the gap but to roll on the circles that <i>are</i> touching,
+		which for real teeth keeps the ratio exactly: the drop is now right to
+		fourteen decimal places rather than to a fifth of a tooth.
+	</p>
+	<p class="note">
 		That second term is what makes <b>Dwell</b> possible at all. Ask for a tooth
 		of pause at each engagement and the gear eases to a stop as it comes up on
 		the next piece of metal, waits, and goes on — but it does not <i>freeze</i>
@@ -469,13 +482,20 @@
 		lot.
 	</p>
 	<p class="note">
-		<b>The train is the exception, and an honest one.</b> Racks on both sides and
-		neighbours on the others, so some of its gears cannot be rolled in at all and
-		fade in place, in turn. A seat sitting <i>deeper than mesh</i> inside a rack's
-		band is the same refusal for a subtler reason: a gear dropping onto its driver
-		is phase-true to the driver, and down there the rack wants a different phase.
-		It fades rather than grinding — the old code's way of "succeeding" there was
-		to split the difference and satisfy neither, which is the skid above.
+		<b>The train has one gear that genuinely cannot be rolled in</b>, and only
+		one: a pinion caught between two racks that run <i>opposite ways</i>. It
+		meshes both, so no motion on earth brings it in — it is lowered with the
+		rack, already on its teeth, which is how a hand does it too. Watch for the
+		rack that arrives last.
+	</p>
+	<p class="note">
+		It used to refuse a handful of others as well, where a seat sits
+		<i>deeper than mesh</i> inside a rack's band: dropping onto its driver, a
+		gear is phase-true to the driver, and down there the rack wants a phase of
+		its own. That looked like a real conflict and it was not — most of the
+		disagreement was the drop's own error above, being charged against the
+		very gear the gear was rolling on. With the drop exact the teeth fit, and
+		those gears roll in like everybody else.
 	</p>
 	<p class="note">
 		Replay is a nonce, and that is the contract rather than a playground trick:

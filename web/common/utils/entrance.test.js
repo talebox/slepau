@@ -1,9 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert";
-import { solve_ring, solve_train, solve_curve, turn, ADD, P } from "./gears.js";
+import {
+	solve_ring,
+	solve_train,
+	solve_curve,
+	turn,
+	mesh_phase,
+	rack_seat,
+	ADD,
+	P,
+} from "./gears.js";
 import { KNOBS, start, advance, pose, done, frame_in, rack_in } from "./entrance.js";
 import { poly, place, slide, overlap, drawn, apps } from "./mesh_oracle.js";
-import { sample } from "./entrance/segments.js";
+import { sample, bear } from "./entrance/segments.js";
 
 /**
  * The entrance, proved the way the layout is (`gears.test.js`).
@@ -42,7 +51,14 @@ import { sample } from "./entrance/segments.js";
 const NICK = 1e-4; // the walk rides *exactly* tangent; touching isn't overlapping
 const FRAMES = 40;
 const CASES = [
-	[18, 20, 24, 26], // the real machine
+	// The machine the chrome actually draws, in the order it actually chains
+	// them: auth, chunk, media, vreji (`Home.svelte`, and `/play`). Sorting it
+	// is not the same machine — the chain alternates direction, so the order
+	// decides which pairs *co-rotate*, and a co-rotating carrier is the case
+	// the drive term is worst at. The suite used to carry only the sorted
+	// version, and so never once tested the thing on the front page.
+	[20, 24, 26, 18],
+	[18, 20, 24, 26],
 	[26, 26, 26],
 	[18, 34, 26, 41, 22], // islands of wildly different size
 	[26, 26],
@@ -52,6 +68,12 @@ const BOXES = [
 	[380, 760],
 	[800, 260],
 	[500, 500],
+	[720, 650], // the playground's own stage
+];
+const CURVE_BOXES = [
+	[390, 780],
+	[360, 640],
+	[720, 650],
 ];
 const layout = (sol, gs = sol.gears) => ({
 	gears: gs,
@@ -66,6 +88,18 @@ const layout = (sol, gs = sol.gears) => ({
 const phi = (t) => t / KNOBS.cycle;
 /** …and what it has turned a settled gear by, in degrees */
 const spun_by = (g, t) => phi(t) * turn(g.teeth, g.dir);
+/** a count of teeth folded into (−0.5, 0.5] — "how far out of its gap" */
+const fold_t = (x) => x - Math.round(x);
+/**
+ * Where a gear's teeth *are* on the drawn frame, in pitch units.
+ *
+ * `gear_path` puts tooth `p` at bearing 2πp/n in the same y-flipped
+ * convention `bear` uses, and an svg `rotate(θ)` turns clockwise on screen —
+ * which is decreasing bearing. So the phase runs down as θ runs up, and this
+ * is the drawing's own tooth position rather than anybody's model of it.
+ */
+const tooth_phase = (g, th) =>
+	((x) => x - Math.floor(x))(g.phase - (th * g.teeth) / 360);
 
 /**
  * Every gear on screen at `t`, as the component would draw it: seated ones
@@ -113,11 +147,19 @@ function untouched(sol, parts, label) {
 		const on = cast(sol, st, t);
 		const racks = rails_at(parts, st, t);
 		on.forEach((a, i) => {
-			if (!a.flying) return; // two settled gears are the layout's own claim
+			if (!a.flying) return;
 			for (const r of racks)
 				assert.equal(overlap(r, a.pts), null, `${label}: ${a.g.name} in a rack at t=${t.toFixed(3)}`);
+		});
+		// Every unordered pair with at least one gear in the air. Driving this
+		// off the flying gear *and* skipping `j <= i` — as this did — compares a
+		// walker only against gears later in the array, and gears arrive in
+		// array order. So the last gear in is checked against **nothing at all**,
+		// which is precisely the gear a viewer sees fouling. Two settled gears
+		// are still the layout's own claim, not the entrance's.
+		on.forEach((a, i) => {
 			on.forEach((b, j) => {
-				if (j <= i) return;
+				if (j <= i || (!a.flying && !b.flying)) return;
 				assert.equal(
 					overlap(a.pts, b.pts),
 					null,
@@ -210,8 +252,11 @@ for (const teeth of CASES) {
  *     roll on two things at once anyway.
  *   - only at *tip* contact, where the crests kiss. Once the teeth
  *     interleave the contact is the pitch point and the claim there is a
- *     different one, checked separately (`the drop is on the lander's own
- *     equation`).
+ *     different one — not about a point at all, but about a tooth staying in
+ *     its gap — which `drifted` below asks in teeth. Between them they cover
+ *     the whole of every trip, and it is worth saying why that had to be
+ *     said: this one alone measured 0% of the first gear's journey in every
+ *     layout on the board, and reported it clean.
  *
  * The bound is generous by three orders of magnitude on purpose: the fault
  * this replaced slid a whole tooth and more per crest, and what is left is a
@@ -421,27 +466,88 @@ test("the drive it lands on *is* the machine's own turn", () => {
 	}
 });
 
-test("the drop is on the lander's own equation, to the tooth", () => {
-	// The one stretch with a phase to be right about. On the crests there is
-	// none — that is the whole trick — but the last of the trip descends in
-	// mesh, and there the turn owed is exactly the solver's own `k` times how
-	// far round it still is. Anything else and the teeth land in each other.
-	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
-	const st = start(layout(c));
-	c.gears.forEach((g, i) => {
-		const a = g.arrive;
-		if (a.kind !== "pivot") return;
+/**
+ * The descent, which is the half of every trip nobody was looking at.
+ *
+ * `slid` above measures the crests, and only the crests: it wants a gear
+ * under the walker and it wants the tips merely kissing. Below `lift` the
+ * teeth are **interleaved**, and there the claim is not about a contact
+ * point at all — it is that a tooth is in a gap and stays in it. That is 9
+ * to 45% of every trip, it is the moment of engagement, and it is what the
+ * eye calls slipping when it goes wrong.
+ *
+ * So ask the layout. An involute pair's phase relation is `mesh_phase`, and
+ * a rack's is `rack_seat`; both come from `gears/core.js`, both are proved
+ * by `gears.test.js`, and — the property this rests on — **neither contains
+ * a centre distance**, because an involute ratio does not depend on one. So
+ * they are as true `off` above mesh, mid-descent, as they are at the seat.
+ * Read the teeth off the composed frame, ask the layout where they should
+ * be, and difference the two. Units: teeth.
+ *
+ * A rack is drawn at a `q` of its own choosing, which is a fact about the
+ * picture and not about rolling, so it is calibrated away against whatever
+ * the finished machine seats on that rail — the same free calibration the
+ * gear half gets from `g.phase`. On the seated machine the residual is then
+ * 3e-15 and does not move as the rack travels, which is what says the
+ * calibration took nothing real with it.
+ */
+function drifted(sol, parts, label, worst) {
+	const st = start(layout(sol));
+	const key = (r) => `${r.axis}|${r.dir}|${r.x}`;
+	const rails = new Map();
+	(sol.rails ?? []).forEach((rl, j) => {
+		const g = sol.gears.find((x) => Math.abs(rl.dir * (x.at[rl.axis] - rl.x) - x.r) < 1e-6);
+		if (!g) return; // a rack nothing has seated on has no phase to be true to
+		rails.set(key(rl), {
+			q0: fold_t(tooth_phase(g, 0) - rack_seat(g.teeth, g.at, rl, 0)),
+			dy: parts[j][1],
+		});
+	});
+	const N = 500;
+	sol.gears.forEach((g, i) => {
 		const l = st.legs[i];
-		for (const u of [0.99, 0.995, 0.999]) {
-			const e = pose({ ...st, t: l.t0 + l.dur * u }, i);
-			const b = Math.atan2(-(e.at[1] - a.c[1]), e.at[0] - a.c[0]);
-			const owed = -(a.k * (b - a.b) * 360) / g.teeth;
-			assert.ok(
-				Math.abs(e.spin - owed) < 0.5,
-				`${g.name} at u=${u} owes ${e.spin.toFixed(2)}° where the mesh says ${owed.toFixed(2)}°`
-			);
+		if (!l?.segs) return;
+		for (let f = 0; f <= N; f++) {
+			const t = l.t0 + (l.dur * f) / N;
+			const e = pose({ ...st, t }, i);
+			if (!e) continue;
+			const s = l.seg_at(l.tp.len_at(t - l.t0));
+			// out at full lift the crests merely kiss and the phase is nobody's
+			// business — which is what `lift` is for, and `slid`'s domain
+			if (Math.max(s.off[0], s.off[1]) > KNOBS.lift - 1e-9) continue;
+			const o = s.on?.gear;
+			const rl = s.on?.rail;
+			const r = rl && rails.get(key(rl));
+			if (!o && !r) continue;
+			const want = o
+				? mesh_phase(tooth_phase(o, spun_by(o, t)), o.teeth, g.teeth, bear(e.at, o.at))
+				: rack_seat(g.teeth, e.at, rl, (phi(t) * r.dy) / P) + r.q0;
+			const d = Math.abs(fold_t(tooth_phase(g, spun_by(g, t) + e.spin) - want));
+			const who = `${label}: ${g.name} into ${o ? o.name : "the rack"}`;
+			if (d > (worst.get(who) ?? -1)) worst.set(who, d);
 		}
 	});
+}
+
+test("the descent is a mesh: every tooth stays in its gap", () => {
+	const worst = new Map();
+	for (const teeth of CASES) {
+		for (const [bw, bh] of BOXES) {
+			const t = solve_train(apps(teeth), bw, bh);
+			if (t) drifted(t, train_rails(t), `train ${bw}×${bh} [${teeth}]`, worst);
+		}
+		for (const [bw, bh] of CURVE_BOXES) {
+			const c = solve_curve(apps(teeth), bw, bh);
+			if (c) drifted(c, curve_rails(c), `curve ${bw}×${bh} [${teeth}]`, worst);
+		}
+	}
+	// The check that the check ran. This is the whole reason the fault lived so
+	// long: the old oracle skipped every rack segment and the entire descent,
+	// so it measured 0% of the first gear's trip in every layout on the board
+	// and reported it as clean. A silent domain is worse than a loose bound.
+	assert.ok(worst.size > 40, `only ${worst.size} descents were measured at all`);
+	for (const [who, d] of worst)
+		assert.ok(d < 1e-6, `${who} drifted ${d.toExponential(2)} teeth out of its gap`);
 });
 
 test("a gear waits for what it leans on, and for nothing else", () => {
@@ -529,28 +635,36 @@ test("a gear nobody can deliver still takes its turn", () => {
 	}
 });
 
-test("a seat nobody can reach costs exactly itself", () => {
-	// A gear with no way in is a *position in the order*, not a wall across it:
-	// the planner fades it where it stands and keeps going behind it. It used
-	// to seat the stuck one and carry on from there, which made it an obstacle
-	// for everyone who still had a way in — one refusal took the whole machine
-	// down with it (this layout rolled 0 of 4, where 3 were available).
-	const t = solve_train(apps([18, 20, 24, 26]), 500, 500);
-	const st = start(layout(t));
-	const rolled = st.legs.filter((l) => l?.segs).length;
-	assert.equal(rolled, 3, "one unreachable seat benched the rest");
-	// …and that is the shape of it everywhere: whatever a box does to a layout,
-	// at most one seat in it is out of reach. More than one is the cascade back.
+test("everybody rolls in, and the one who cannot is the one who never could", () => {
+	// Two failures met here, and both are gone, so the claim is now the strong
+	// one: on every layout in every box, a gear that does not roll is a gear
+	// that *cannot* — a pinion married to the deferred rack, meshing two
+	// counter-moving racks at once, which no motion can deliver and which the
+	// machine therefore lowers with the rack, as a hand would.
+	//
+	// It used to be weaker in two directions. The planner benched a stuck gear
+	// by *seating it as an obstacle*, so one refusal took the rest down with
+	// it (0 of 4 where 3 were available). And the train's "wedge" — a seat
+	// meshing a neighbour while also down inside a rack's band — refused three
+	// more, because `fits` was being charged a fifth of a tooth of drift
+	// against the very gear the descent was rolling on. That drift was the
+	// contact law using pitch circles that were not touching (`roll.js`); with
+	// the operating radii it is 1e-14, the wedge fits, and the exception list
+	// is down to the one arrangement that is genuinely impossible.
 	for (const teeth of CASES)
-		for (const [bw, bh] of [...BOXES, [390, 780], [360, 640]])
+		for (const [bw, bh] of [...BOXES, ...CURVE_BOXES])
 			for (const sol of [solve_train(apps(teeth), bw, bh), solve_curve(apps(teeth), bw, bh)]) {
 				if (!sol) continue;
 				const s = start(layout(sol));
-				const fades = s.legs.filter((l) => l && !l.segs);
-				assert.ok(
-					fades.length <= 1,
-					`[${teeth}] ${bw}\u00d7${bh}: ${fades.length} refused at once`
-				);
+				const rl = s.defer < 0 ? null : sol.rails[s.defer];
+				s.legs.forEach((l, i) => {
+					if (l?.segs) return;
+					const g = sol.gears[i];
+					assert.ok(
+						rl && Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) < 1e-6,
+						`[${teeth}] ${bw}×${bh}: ${g.name} was refused, and not by marriage`
+					);
+				});
 			}
 });
 

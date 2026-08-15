@@ -46,11 +46,14 @@
  * is genuinely no way in, given who is seated — and *who is seated* is the
  * planner's lever (`plan.js`), not this function's problem.
  */
+import { ADD } from "../gears.js";
 import { TAU, fold, bear, at_b, line_seg, arc_seg, sample } from "./segments.js";
 import { rack_vel, rates } from "./roll.js";
 import { clear, fits } from "./clearance.js";
 
 const EPS = 1e-6;
+/** tip circle tangent to tip circle — the metal's own number (`clearance.js`) */
+const KISS = 2 * ADD;
 const clamp1 = (x) => (x < -1 ? -1 : x > 1 ? 1 : x);
 /** bearings where circle `o` meets the line `coord[ax] = val`, if it does */
 const cut = (o, ax, val) => {
@@ -58,6 +61,14 @@ const cut = (o, ax, val) => {
 	if (Math.abs(q) > 1 + 1e-9) return [];
 	const w = ax ? Math.asin(clamp1(q)) : Math.acos(clamp1(q));
 	return ax ? [w, Math.PI - w] : [w, -w];
+};
+/** bearings on circle `A` (radius `RA`) where it meets circle `B` (radius `RB`) */
+const meet = (A, RA, B, RB) => {
+	const D = Math.hypot(B.c[0] - A.c[0], B.c[1] - A.c[1]);
+	if (D < 1e-9 || D > RA + RB + 1e-9 || D < Math.abs(RA - RB) - 1e-9) return [];
+	const bd = bear(B.c, A.c);
+	const w = Math.acos(clamp1((RA * RA + D * D - RB * RB) / (2 * RA * D)));
+	return [bd + w, bd - w];
 };
 
 /**
@@ -71,38 +82,90 @@ export function route(g, seated, rails, pref, frame, k) {
 	if (!rails.length) return null;
 	const lift = k.lift;
 
-	const circles = seated.map((o) => ({
-		c: o.at,
-		R: g.r + o.r + lift,
-		mesh: g.r + o.r,
-		teeth: o.teeth,
-		name: o.name,
-		/** the metal itself, because the walk has to know how fast it turns */
-		gear: o,
-	}));
-	const lines = rails.map((rl) => ({
-		rail: rl,
-		ax: rl.axis,
-		tv: 1 - rl.axis,
-		/** the centre's coordinate across the rack while riding it */
-		ride: rl.x + rl.dir * (g.r + lift),
-	}));
+	/**
+	 * How far out to ride **this** surface — which is not one number, because
+	 * it is not one question.
+	 *
+	 * Below the crest kiss the teeth are interleaved, and interleaved teeth
+	 * are a mesh: a tooth is in a gap and has to stay in it. Rolling keeps a
+	 * phase it already has and the schedule pins the phase true at the
+	 * **seat**, so the gear is phase-exact against the one surface it lands
+	 * on, all the way along it — and carries a *fixed* offset against every
+	 * other crest it crosses. Measured on the curve: 0.0000 against its own
+	 * driver, and 0.064, 0.26, 0.4975 against the rest.
+	 *
+	 * So a surface it will seat on may be ridden as tight as `lift` asks. Any
+	 * other surface it is merely passing over gets ridden at the **kiss**,
+	 * where tangent tip circles cannot intersect at any phase whatsoever and
+	 * the question does not arise.
+	 *
+	 * At the default `lift = 2·ADD` the two are the same number and this is
+	 * the walk that was always here; turn `lift` down and only the final
+	 * approach tightens, which is the only place it is earned.
+	 */
+	const locked_gear = a.kind === "pivot" ? a.after : null;
+	const locked_rail = (rl) => Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) <= EPS;
+	const ride_at = (locked) => (locked ? lift : Math.max(lift, KISS));
+
+	const circles = seated.map((o) => {
+		const locked = o.name === locked_gear;
+		const h = ride_at(locked);
+		return {
+			/** does this gear's seat mesh it? then its phase is ours, everywhere */
+			locked,
+			c: o.at,
+			R: g.r + o.r + h,
+			mesh: g.r + o.r,
+			/** how far out the walk rides *this* one */
+			lift: h,
+			teeth: o.teeth,
+			name: o.name,
+			/** the metal itself, because the walk has to know how fast it turns */
+			gear: o,
+		};
+	});
+	const lines = rails.map((rl) => {
+		const locked = locked_rail(rl);
+		const h = ride_at(locked);
+		return {
+			locked,
+			rail: rl,
+			ax: rl.axis,
+			tv: 1 - rl.axis,
+			lift: h,
+			/** the centre's coordinate across the rack while riding it */
+			ride: rl.x + rl.dir * (g.r + h),
+		};
+	});
 	const at_line = (l, t) => (l.ax ? [t, l.ride] : [l.ride, t]);
 	/** a centre point is free when it violates no surface's floor; its own
 	 *  surface holds it at exactly the floor, which the tolerance forgives */
 	const free = (p) =>
 		circles.every((o) => Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) >= o.R - EPS) &&
-		lines.every((l) => l.rail.dir * (p[l.ax] - l.rail.x) >= g.r + lift - EPS);
+		lines.every((l) => l.rail.dir * (p[l.ax] - l.rail.x) >= g.r + l.lift - EPS);
 
 	/**
 	 * A stretch of surface as a rolling segment, carrying the contact law's
 	 * two rates — which is the whole of what it owes anybody downstream.
 	 *
-	 * The rates are read at the segment's midpoint. On a crest they are
-	 * constant along it and that is exact; in a descent the rolling radius
-	 * creeps from tip to pitch, and taking the middle of a slice is the
-	 * midpoint rule, whose error over slices this short is smaller than the
-	 * numbers it is made of.
+	 * The rates are read at the segment's midpoint, which is exact rather than
+	 * merely close: the rolling radius grows with `off` by precisely the
+	 * factor the path's own radius does, so the two cancel and a slice's turn
+	 * comes to `dq·mesh/r` whatever it is holding `off` at. That is the
+	 * layout's own mesh equation differentiated (`clearance.js`'s `E`), which
+	 * is the check that the walk and the mesh are one physics and not two
+	 * stories about it.
+	 *
+	 * `roll` is per unit of the path the gear's centre actually walks, because
+	 * that is the unit the segment's `len` is in and the unit the schedule
+	 * spends it in. On a crest the path is an arc and the travel is all
+	 * tangential; in a descent it is a **spiral**, part of which is the gear
+	 * falling, and falling towards a gear does not turn it. Handing `rates`
+	 * the true direction is what keeps the two agreeing: the radial part lies
+	 * along `n`, so the contact law drops it of its own accord, and what comes
+	 * back is degrees per unit of spiral rather than degrees per unit of arc.
+	 * Pass the tangent alone and every descent over-turns by the ratio between
+	 * them — a fifth of a percent, spent entirely on interleaved teeth.
 	 */
 	const seg_of = (s, q0, dq, off) => {
 		const mid = (off[0] + off[1]) / 2;
@@ -111,12 +174,17 @@ export function route(g, seated, rails, pref, frame, k) {
 			// bearing, and the travel is round it, so both follow from b alone
 			const b = q0 + dq / 2;
 			const n = [-Math.cos(b), Math.sin(b)];
-			const e = Math.sign(dq);
-			const v = [-e * Math.sin(b), -e * Math.cos(b)];
-			return arc_seg(s.c, s.mesh, q0, dq, off, {
-				...rates(g, { gear: s.gear, side: -1 }, mid, v, n, k),
-				on: s,
-			});
+			const seg = arc_seg(s.c, s.mesh, q0, dq, off, { on: s });
+			// the way the centre truly goes: round by `dq·(rad+off)`, and out by
+			// however much this slice descends
+			const L = seg.len || 1;
+			const around = (dq * (s.mesh + mid)) / L;
+			const out = (off[1] - off[0]) / L;
+			const v = [
+				-around * Math.sin(b) + out * Math.cos(b),
+				-around * Math.cos(b) - out * Math.sin(b),
+			];
+			return Object.assign(seg, rates(g, { gear: s.gear, side: -1 }, mid, v, n, k));
 		}
 		const v = [0, 0];
 		v[s.tv] = Math.sign(dq);
@@ -194,14 +262,11 @@ export function route(g, seated, rails, pref, frame, k) {
 	for (let i = 0; i < circles.length; i++)
 		for (let j = i + 1; j < circles.length; j++) {
 			const [A, B] = [circles[i], circles[j]];
-			const D = Math.hypot(B.c[0] - A.c[0], B.c[1] - A.c[1]);
 			// tangency (inner or outer) counts: one shared point is a transfer
-			if (D < 1e-9 || D > A.R + B.R + 1e-9 || D < Math.abs(A.R - B.R) - 1e-9)
-				continue;
-			const bd = bear(B.c, A.c);
-			const w = Math.acos(clamp1((A.R * A.R + D * D - B.R * B.R) / (2 * A.R * D)));
-			for (const b of [bd + w, bd - w]) mark_c(B, mark_c(A, at_b(A.c, A.R, b)).p);
+			for (const b of meet(A, A.R, B, B.R))
+				mark_c(B, mark_c(A, at_b(A.c, A.R, b)).p);
 		}
+
 	for (const o of circles)
 		for (const l of lines)
 			for (const b of cut(o, l.ax, l.ride)) {
@@ -268,7 +333,7 @@ export function route(g, seated, rails, pref, frame, k) {
 	const edges = nodes.map(() => []);
 	for (const { m0, m1, s, q0, dq, len } of spans) {
 		if (len < 1e-9) continue;
-		const mid = sample(seg_of(s, q0, dq, [lift, lift]), 0.5).at;
+		const mid = sample(seg_of(s, q0, dq, [s.lift, s.lift]), 0.5).at;
 		if (!free(mid)) continue;
 		edges[m0.id].push({ to: m1.id, s, q0, dq, len });
 		edges[m1.id].push({ to: m0.id, s, q0: q0 + dq, dq: -dq, len });
@@ -296,14 +361,14 @@ export function route(g, seated, rails, pref, frame, k) {
 			// line of centres where every field is near enough zero. The metal
 			// decides how much of the trip is a descent, which is the same rule
 			// as everywhere else here.
-			const whole = seg_of(h.s, q0, dq, [lift, lift]);
+			const whole = seg_of(h.s, q0, dq, [h.s.lift, h.s.lift]);
 			let far = 0;
 			for (let i = 1; i <= N && free(sample(whole, i / N).at); i++) far = i / N;
 			let tail = null;
 			let u = Math.min(far, 1 - k.drop);
 			for (let i = 0; i <= N; i++) {
 				const v = u + ((far - u) * i) / N;
-				const t = sliced(h.s, q0 + dq * v, dq * (1 - v), lift, 0);
+				const t = sliced(h.s, q0 + dq * v, dq * (1 - v), h.s.lift, 0);
 				if (guarded(t)) {
 					[tail, u] = [t, v];
 					break;
@@ -329,9 +394,9 @@ export function route(g, seated, rails, pref, frame, k) {
 	const lanes = [];
 	for (const l of lines) {
 		const d = l.rail.dir * (g.at[l.ax] - l.rail.x);
-		if (d > g.r + lift + EPS) continue; // the seat is out of this band
+		if (d > g.r + l.lift + EPS) continue; // the seat is out of this band
 		const walled = lines.some(
-			(o) => o !== l && o.rail.dir * (g.at[o.ax] - o.rail.x) < g.r + lift - EPS
+			(o) => o !== l && o.rail.dir * (g.at[o.ax] - o.rail.x) < g.r + o.lift - EPS
 		);
 		if (walled) continue;
 		for (const e of [-1, 1]) {
@@ -380,7 +445,7 @@ export function route(g, seated, rails, pref, frame, k) {
 				last.dq += e.dq;
 			else stretches.push({ s: e.s, q0: e.q0, dq: e.dq });
 		}
-		const segs = stretches.flatMap(({ s, q0, dq }) => sliced(s, q0, dq, lift, lift));
+		const segs = stretches.flatMap(({ s, q0, dq }) => sliced(s, q0, dq, s.lift, s.lift));
 		segs.push(...run[run.length - 1].tail);
 		return segs;
 	};

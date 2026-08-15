@@ -29,15 +29,26 @@
  * construction, not by luck), and there is no phase to obey, because riding on
  * the crests of a tooth is friction, not engagement.
  *
- * Then, and only at the end, it drops the `lift` into its slot — and there is
- * no second equation for that moment, because there is no seam. The rolling
- * radius simply walks from the tip circle to the pitch circle as the teeth
- * interleave (`roll.js`), so the walk, the descent and the landing are one
- * regime with `off` running down to zero. The phase comes out right for the
- * same reason it is right everywhere else: a rolling gear that is correctly
- * phased anywhere is correctly phased everywhere, and the schedule reads
- * backwards from the seat, where it is pinned. It is how a gear goes on by
- * hand: ride the crests until you find the gap.
+ * Then, and only at the end, it drops the `lift` into its slot. There is one
+ * seam in the whole trip and it is at that instant: out on the crests the
+ * tips are what touch, and the moment the teeth interleave the contact
+ * becomes the pitch point instead. That is not a simplification to be
+ * smoothed away — it is the **engagement**, the instant the teeth take over
+ * from the tips, and running a ramp through it would have the gear rolling on
+ * its tips while its teeth were already down inside the other's, which is a
+ * grind (`roll.js` argues this out).
+ *
+ * Below the seam the rule is the one every gear pair obeys: the circles that
+ * roll on each other are the ones that are **touching**, which partway down a
+ * drop are not the nominal pitch circles — those still have `off` of daylight
+ * between them — but the *operating* ones, tangent, in the tooth ratio. Get
+ * that wrong and every descent turns a few percent too fast and sheds a fifth
+ * of a tooth exactly where the teeth have started to interleave. Get it right
+ * and the phase comes out right for the same reason it is right everywhere
+ * else: a rolling gear correctly phased anywhere is correctly phased
+ * everywhere, and the schedule reads backwards from the seat, where it is
+ * pinned. It is how a gear goes on by hand: ride the crests until you find
+ * the gap.
  *
  * Two consequences worth stating, because both look like bugs and neither is:
  *
@@ -70,7 +81,9 @@
  *     *time*, because the metal underneath is a running machine. Missing
  *     the second is a skid, and it is the skid this design was rebuilt to
  *     end — invisible against a carrier turning the other way, gross
- *     against one turning the same way.
+ *     against one turning the same way. It also decides *which* radii are
+ *     rolling, which is the same question asked about geometry rather than
+ *     velocity, and has the same answer: whatever is actually in contact.
  *   - `entrance/clearance.js` — may the gear be here, asked once.
  *   - `entrance/route.js`    — the way in, found rather than walked: shortest
  *     path over the exact contact graph of crest circles and ride lines,

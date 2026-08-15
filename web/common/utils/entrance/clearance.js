@@ -1,15 +1,14 @@
 /**
  * May the gear be here? — asked once, of everybody who needs to ask it.
  *
- * Two regimes, and the line between them is `off`, how far the segment is
- * held out from mesh:
+ * Two regimes, and the line between them is the **kiss** — tip circle on tip
+ * circle, the metal's own boundary, not the knob's:
  *
- *   - **riding at full lift** is the strict one. Tip circle on tip circle,
- *     and tangent tip circles cannot intersect at any phase whatsoever — so
- *     out here clearance is pure geometry and the answer is exact. This is
- *     what `KNOBS.lift` is *for*, and it is why the walk needs no phase
- *     argument to be safe.
- *   - **anything nearer the metal** — a descent into a slot, or a lane
+ *   - **riding at or above the kiss** is the strict one. Tangent tip circles
+ *     cannot intersect at any phase whatsoever — so out here clearance is
+ *     pure geometry and the answer is exact, which is why the walk's graph
+ *     lives at this height (`route.js`'s `T`).
+ *   - **anything nearer the metal** — a hug, a descent into a slot, or a lane
  *     sliding in at the seat's own depth — may come as near everything as
  *     the seat itself does, and no nearer. That is not a licence: every such
  *     arrangement is one the seated machine already exhibits, moved along a
@@ -29,9 +28,13 @@ import { rack_k, TOOTH, ADD, DED } from "../gears.js";
 import { TAU, DEG, fold, bear, sample } from "./segments.js";
 
 const N = 12;
+/** tip circle tangent to tip circle — the metal's own boundary. The knob
+ * (`k.lift`) says where the walk *rides*; where teeth start to interleave is
+ * not the knob's to move, and everything here measures from the metal. */
+const KISS = 2 * ADD;
 
 /** how near this segment is allowed to get, given how far out it rides */
-const floors = (s, g, k) => s.off[1] < s.off[0] || s.off[0] < k.lift - 1e-9;
+const floors = (s) => s.off[1] < s.off[0] || s.off[0] < KISS - 1e-9;
 
 /**
  * Every station of `segs` clears everything on the board. Sampled rather than
@@ -41,21 +44,25 @@ const floors = (s, g, k) => s.off[1] < s.off[0] || s.off[0] < k.lift - 1e-9;
  */
 export function clear(segs, g, seated, rails, k) {
 	for (const s of segs) {
-		const eased = floors(s, g, k);
+		const eased = floors(s);
 		for (let i = 0; i <= N; i++) {
 			const { at } = sample(s, i / N);
 			for (const o of seated) {
+				// the surface being rolled on holds the gear at exactly `off` —
+				// that distance is the segment's own geometry, not a question
+				if (s.on?.gear === o) continue;
 				const d = Math.hypot(at[0] - o.at[0], at[1] - o.at[1]);
 				const floor = eased
 					? Math.min(g.r + o.r, Math.hypot(g.at[0] - o.at[0], g.at[1] - o.at[1]))
-					: g.r + o.r + k.lift;
+					: g.r + o.r + KISS;
 				if (d < floor - 1e-3) return false;
 			}
 			for (const r of rails) {
+				if (s.on?.rail === r) continue;
 				const d = r.dir * (at[r.axis] - r.x);
 				const floor = eased
 					? Math.min(g.r, r.dir * (g.at[r.axis] - r.x))
-					: g.r + k.lift;
+					: g.r + KISS;
 				if (d < floor - 1e-3) return false;
 			}
 		}
@@ -76,7 +83,7 @@ export function clear(segs, g, seated, rails, k) {
  */
 const fields = (g, seated, rails, k) => [
 	...seated.map((o) => {
-		const R = g.r + o.r + k.lift;
+		const R = g.r + o.r + KISS;
 		const ko = ((o.teeth + g.teeth) / TAU) * (360 / g.teeth);
 		const b0 = bear(g.at, o.at);
 		return {
@@ -89,7 +96,7 @@ const fields = (g, seated, rails, k) => [
 		const tv = 1 - ax;
 		const kq = rack_k(rl) * (360 / g.teeth);
 		return {
-			pen: (p) => g.r + k.lift - rl.dir * (p[ax] - rl.x),
+			pen: (p) => g.r + KISS - rl.dir * (p[ax] - rl.x),
 			E: (p) => -kq * (p[tv] - g.at[tv]),
 		};
 	}),
@@ -109,6 +116,16 @@ const fields = (g, seated, rails, k) => [
  * polygon oracle referees the same truth in the tests.
  */
 const slack = (pen) => 0.45 * (1 - TOOTH - (TOOTH * pen) / (2 * (ADD + DED)));
+
+/**
+ * The same line, run backwards: the deepest the tips may interleave while
+ * carrying a phase error of `err` teeth — `slack` solved for `pen`, with a
+ * bit held back (the error must fit in 85% of the gap) for the corners the
+ * linear flank ignores. Negative means not even a graze: the schedule uses
+ * this to cap a hug whose gap the dwell could not buy (`schedule.js`).
+ */
+export const bite_cap = (err) =>
+	(((0.45 * (1 - TOOTH) - Math.abs(err) / 0.85) / (0.45 * TOOTH)) * 2 * (ADD + DED));
 
 /**
  * Do the teeth fit, all the way down?

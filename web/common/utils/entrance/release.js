@@ -58,7 +58,13 @@ export function release(gears, legs, order, k) {
 		if (!l) return;
 		const g = gears[i];
 		// ── (1) every carrier this route leans on, home before it is leaned on ──
-		let floor = nth ? flown[flown.length - 1].t0 + k.stagger : 0;
+		// …and never earlier than a departure the tune has spent money at. A
+		// dwell buys phase in *absolute* time — hold the gear, the carrier
+		// turns on underneath — and lengthening a trip loosens the very floors
+		// computed below, so an unpinned deal would slide the departure earlier
+		// by exactly the dwell bought and hand the whole purchase back
+		// (`schedule.js`'s deal loop sets the pin).
+		let floor = Math.max(nth ? flown[flown.length - 1].t0 + k.stagger : 0, l.pin ?? 0);
 		for (const s of l.segs ?? []) {
 			const o = s.on?.gear;
 			const j = o ? gears.indexOf(o) : -1;

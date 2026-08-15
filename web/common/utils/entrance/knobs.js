@@ -8,12 +8,22 @@ import { ADD, STEP } from "../gears.js";
  */
 export const KNOBS = {
 	/**
-	 * How far outside mesh the walk rides, in module units. `2 * ADD` is tip
-	 * circle on tip circle — the crests just kissing, which is the largest
-	 * value that still reads as contact and the smallest that can never
-	 * overlap. That second property is doing real work: tangent tip circles
-	 * cannot intersect *at any phase*, so out here the walk is collision-free
-	 * by geometry alone and needs no phase argument to be safe.
+	 * How far outside mesh the walk rides, in module units.
+	 *
+	 * `2 * ADD` is tip circle on tip circle — the crests just kissing, the
+	 * largest value that still reads as contact and the height the walk's
+	 * *graph* always lives at: out there tangent tip circles cannot intersect
+	 * at any phase, so transfers, doors and dwells are collision-free by
+	 * geometry alone.
+	 *
+	 * Below it the teeth interleave, and interleaved teeth are a **mesh** —
+	 * so a smaller `lift` is a *hug*, honoured stretch by stretch where the
+	 * phase is owned or bought (`route.js`): along the surface the gear will
+	 * seat on, whose phase is pinned through the seat; and past any
+	 * engagement, whose dwell buys the carrier's gap (`tune`). Everywhere
+	 * else — a rack it doesn't seat on, a trip's first surface, anywhere the
+	 * metal vetoes — the walk stays at the kiss. Turning it down tightens
+	 * exactly what can be tightened, and nothing else.
 	 */
 	lift: 2 * ADD,
 	/**

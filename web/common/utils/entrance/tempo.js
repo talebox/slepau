@@ -130,12 +130,34 @@ export function tempo(len, turned, stops, k) {
 		const w = xs[hi] - xs[lo];
 		return w > 0 ? ys[lo] + ((ys[hi] - ys[lo]) * (x - xs[lo])) / w : ys[lo];
 	};
+	// Both crossings are interpolated, not snapped to the table's grid: the
+	// spin bookkeeping (`schedule.js`'s `fly`) bills whole dwells against
+	// these moments, and a grid-snapped answer puts up to one grid step of a
+	// carrier's drive on the wrong side of a handoff — a tenth of a tooth,
+	// right where the teeth have started to interleave.
 	return {
 		dur,
 		len_at: (t) => lerp_at(ts, ss, t),
 		first_at: (s) => {
-			for (let i = 0; i <= N; i++) if (ss[i] >= s - 1e-12) return ts[i];
+			if (s <= ss[0] + 1e-12) return 0;
+			for (let i = 1; i <= N; i++)
+				if (ss[i] >= s - 1e-12) {
+					const w = ss[i] - ss[i - 1];
+					return w > 1e-12 ? ts[i - 1] + ((s - ss[i - 1]) / w) * dt : ts[i];
+				}
 			return dur;
+		},
+		/** …and the *last* moment there — past a dwell, when the wait ends. The
+		 * other end of the same interval, for the caller billing the wait to
+		 * the metal it is spent on (`schedule.js`'s `fly`). */
+		last_at: (s) => {
+			if (s >= ss[N] - 1e-12) return dur;
+			for (let i = N - 1; i >= 0; i--)
+				if (ss[i] <= s + 1e-12) {
+					const w = ss[i + 1] - ss[i];
+					return w > 1e-12 ? ts[i] + ((s - ss[i]) / w) * dt : ts[i + 1];
+				}
+			return 0;
 		},
 	};
 }

@@ -28,13 +28,18 @@
  * is — so `spin` arrives at zero with zero slope, without anyone easing it
  * there.
  */
-import { turn, mesh_phase } from "../gears.js";
+import { turn, mesh_phase, rack_seat, ADD, P } from "../gears.js";
 import { KNOBS } from "./knobs.js";
 import { TAU, DEG, clamp01, sample, arc_seg, bear } from "./segments.js";
 import { gear_rate, rack_vel } from "./roll.js";
 import { plan } from "./plan.js";
+import { route } from "./route.js";
+import { bite_cap } from "./clearance.js";
 import { tempo } from "./tempo.js";
 import { release } from "./release.js";
+
+/** tip circle tangent to tip circle — the metal's boundary (`clearance.js`) */
+const KISS = 2 * ADD;
 
 /**
  * The ring's one arc: no rail, no walk, no drop. A planet is inside its driver
@@ -101,11 +106,24 @@ function fly(g, segs, k, extras) {
 		theta += s.roll * s.len;
 		len += s.len;
 	}
-	// where the metal underfoot changes hands — the engagements, and so the
+	// Where the metal underfoot changes hands — the engagements, and so the
 	// places a dwell belongs. `extras` lengthens them one at a time; see `tune`.
+	// A dip below the kiss on the *same* metal is a bite too: at and above the
+	// kiss the gear rolls on its tips, whose rate is not the mesh's, so every
+	// time the teeth go back in, the phase question is open again — one hug
+	// stretch can engage its own carrier several times, over each intruder it
+	// rose to clear (`route.js`'s contour), and each re-entry is caught,
+	// bought and paid for on its own.
 	const bites = [];
-	for (let i = 1; i < segs.length; i++)
-		if (segs[i].on !== segs[i - 1].on) bites.push(i);
+	for (let i = 1; i < segs.length; i++) {
+		const hand = segs[i].on !== segs[i - 1].on;
+		const dip =
+			!hand &&
+			segs[i].on &&
+			segs[i].off[0] >= KISS - 1e-6 &&
+			segs[i].off[1] < KISS - 1e-6;
+		if (hand || dip) bites.push(i);
+	}
 	const stops = bites.map((i, j) => ({ s: segs[i].s0, extra: extras?.[j] ?? 0 }));
 	const turned = segs.reduce((a, s) => a + Math.abs(s.roll * s.len), 0);
 	const seg_at = (d) => {
@@ -123,15 +141,28 @@ function fly(g, segs, k, extras) {
 		from: segs[i].s0,
 		to: (bites[j + 1] != null ? segs[bites[j + 1]].s0 : len),
 	}));
+	// A dwell makes the trip flat in arc length, so a join under one has two
+	// moments: when the wait begins and when it ends. `enter` is the first —
+	// when contact with the new metal *could* begin, which is what the release
+	// holds departures against. But the wait itself is spent leaning on the
+	// **old** metal: the gear stands at the transfer, at the kiss, idled by
+	// the crest it just left while the next one's teeth sweep past underneath
+	// — which is the entire mechanism by which a dwell buys phase (`tune`).
+	// Billed to the new metal instead, the wait would turn the gear at
+	// exactly the rate that keeps its offset against that carrier constant,
+	// and no amount of waiting could ever buy anything — by definition. So
+	// each segment's drive is billed from `bill`, the moment its wait ends.
 	let bank = 0;
 	let was = null;
-	for (const s of segs) {
+	segs.forEach((s, i) => {
 		s.enter = tp.first_at(s.s0);
-		if (was) bank += was.drive * (s.enter - was.enter);
+		s.bill = bites.includes(i) ? tp.last_at(s.s0) : s.enter;
+		s.prev = was;
+		if (was) bank += was.drive * (s.bill - was.bill);
 		s.bank = bank;
 		was = s;
-	}
-	bank += was.drive * (tp.dur - was.enter);
+	});
+	bank += was.drive * (tp.dur - was.bill);
 	return {
 		segs,
 		len,
@@ -153,6 +184,17 @@ function fly(g, segs, k, extras) {
 	};
 }
 
+/** the least height a run rides off its own metal — what, if anything, of
+ *  it is actually interleaved, and so whether its phase is anyone's business */
+const run_low = (l, run) => {
+	let low = Infinity;
+	for (const s of l.segs) {
+		if (s.s0 < run.from - 1e-9 || s.s0 >= run.to - 1e-9) continue;
+		low = Math.min(low, s.off[0], s.off[1]);
+	}
+	return low;
+};
+
 const frac = (x) => x - Math.floor(x);
 const fold_t = (x) => x - Math.round(x);
 /** where a gear's teeth are on the drawn frame, in pitch units */
@@ -161,33 +203,59 @@ const teeth_at = (g, th) => frac(g.phase - (th * g.teeth) / 360);
 /** the composed rotation of a flying gear, `dt` into a leg that left at `t0` */
 function turned_by(g, l, dt, k) {
 	const d = l.tp.len_at(dt);
-	const s = l.seg_at(d);
+	let s = l.seg_at(d);
+	// under a dwell the clock is before the new segment's `bill`: the wait
+	// still belongs to the old metal, so read the old segment's formula — the
+	// two agree exactly at `bill`, which is the step onto the new crest
+	while (s.prev && dt < s.bill) s = s.prev;
 	const spin =
 		s.th0 +
 		s.roll * (d - s.s0) -
 		l.theta +
-		(s.bank + s.drive * (dt - s.enter) - l.bank) -
+		(s.bank + s.drive * (dt - s.bill) - l.bank) -
 		l.free * (dt - l.dur);
 	return { spin, at: sample(s, s.len > 0 ? (d - s.s0) / s.len : 0).at };
 }
 
 /**
  * How far this leg's teeth sit out of the gap of the carrier it is entering,
- * in teeth, on the frame the browser actually composites.
+ * in teeth, on the frame the browser actually composites. Speaks gear *and*
+ * rack — a rack's gap is anchored by whichever gear the solved machine seats
+ * on it (`start` writes `q0`/`flow` onto the rail), so a rack nothing seats
+ * on has no phase to be out of, and answers null.
+ *
+ * Measured at the run's **deepest** point, not its middle: below the kiss the
+ * offset is pinned by rolling and constant, but a run may end riding back up
+ * on its tips — whose rate is not the mesh's — and the middle can land
+ * there. The deepest point is where the teeth actually interleave, which is
+ * the only place the answer matters.
  */
 function off_gap(g, l, t0, run, k) {
 	const o = run.on?.gear;
-	if (!o) return null;
-	const dt = l.tp.first_at((run.from + run.to) / 2);
+	const rl = run.on?.rail;
+	if (!o && (!rl || rl.q0 == null)) return null;
+	let d = (run.from + run.to) / 2;
+	let low = Infinity;
+	for (const s of l.segs) {
+		if (s.s0 < run.from - 1e-9 || s.s0 >= run.to - 1e-9) continue;
+		const h = Math.min(s.off[0], s.off[1]);
+		if (h < low - 1e-9) {
+			low = h;
+			d = s.s0 + s.len / 2;
+		}
+	}
+	const dt = l.tp.first_at(d);
 	const { spin, at } = turned_by(g, l, dt, k);
 	const phi = (t0 + dt) / k.cycle;
 	const mine = teeth_at(g, phi * turn(g.teeth, g.dir) + spin);
-	const want = mesh_phase(
-		teeth_at(o, phi * turn(o.teeth, o.dir)),
-		o.teeth,
-		g.teeth,
-		bear(at, o.at)
-	);
+	const want = o
+		? mesh_phase(
+				teeth_at(o, phi * turn(o.teeth, o.dir)),
+				o.teeth,
+				g.teeth,
+				bear(at, o.at)
+			)
+		: rack_seat(g.teeth, at, rl, (t0 + dt) * rl.flow) + rl.q0;
 	return fold_t(mine - want);
 }
 
@@ -228,48 +296,73 @@ function tune(g, l, k, t0, rebuild) {
 		const t = rebuild(xs);
 		return t.runs.map((r) => (r.on?.gear ? off_gap(g, t, t0, r, k) : null));
 	};
-	const score = (es) => es.reduce((a, e) => a + (e == null ? 0 : Math.abs(e)), 0);
 	let now = errs(extras);
-	for (let pass = 0; pass < 3; pass++) {
+	// The coupling runs one way: an extra delays its own engagement and
+	// everything after it, and touches nothing before. So the system is
+	// triangular, and the honest sweep is greedy — zero each engagement's own
+	// gap in trip order, and let the later extras pay for whatever the shift
+	// did downstream, exactly as they were going to anyway. (Judging every
+	// trial on the *total* error deadlocks here: fixing the first engagement
+	// unsettles all the later, still-untuned ones, the sum goes up, and the
+	// one move that mattered gets refused.)
+	for (let pass = 0; pass < 2; pass++) {
 		let moved = false;
 		for (let j = 0; j < extras.length; j++) {
-			const o = l.runs[j].on?.gear;
-			if (!o || now[j] == null || Math.abs(now[j]) < 2e-3) continue;
-			// one tooth of this carrier's own turn, in seconds — the period of the
-			// whole correction, and the most it can ever cost
-			const per = Math.abs(360 / ((turn(o.teeth, o.dir) / k.cycle) * o.teeth));
+			const on = l.runs[j].on;
+			const o = on?.gear;
+			if ((!o && on?.rail?.q0 == null) || now[j] == null || Math.abs(now[j]) < 2e-3)
+				continue;
+			// a run that never puts its teeth in has no phase to buy
+			if (run_low(l, l.runs[j]) >= KISS - 1e-6) continue;
+			// one tooth of this carrier's turn, in seconds — the scale of the
+			// hunt, though not its period: a dwelling gear is still being driven,
+			// so the *purchase rate* — teeth of gap per second of dwell — is the
+			// carrier's rate less what the drive hands back, and only measuring
+			// it tells you what a second buys
+			const per = o
+				? Math.abs(360 / ((turn(o.teeth, o.dir) / k.cycle) * o.teeth))
+				: 1 / Math.max(Math.abs(on.rail.flow), 1e-9);
 			const try_at = (add) => {
 				const xs = extras.slice();
 				xs[j] = Math.max(0, add);
 				const es = errs(xs);
-				return { at: score(es), xs, es, add: xs[j] };
+				return { at: es[j] == null ? Infinity : Math.abs(es[j]), xs, es, add: xs[j] };
 			};
-			let pick = null;
-			// the gate is an integral and the runs are coupled, so read the whole
-			// response rather than solve it, and judge it on every engagement
-			const step = per / 20;
-			for (let i = 1; i <= 20; i++) {
-				const t = try_at(extras[j] + step * i);
-				if (!pick || t.at < pick.at) pick = t;
-			}
-			// …then close on it, because "within a twentieth of a tooth" is still a
-			// twentieth of a tooth, and the whole point is to land in the gap
-			if (pick) {
-				let [lo, hi] = [pick.add - step, pick.add + step];
-				for (let i = 0; i < 24 && hi - lo > 1e-6; i++) {
-					const a = lo + (hi - lo) / 3;
-					const b = hi - (hi - lo) / 3;
-					const [ta, tb] = [try_at(a), try_at(b)];
-					if (ta.at < tb.at) {
-						hi = b;
-						if (ta.at < pick.at) pick = ta;
-					} else {
-						lo = a;
-						if (tb.at < pick.at) pick = tb;
-					}
+			// the response is exactly linear in the extra — every rate in it is a
+			// constant — so read the gain off one probe and walk straight to the
+			// zero, re-reading only for the fold's wraps
+			let gain = 0;
+			for (const h of [per / 8, per / 2]) {
+				const p = try_at(extras[j] + h);
+				const d = p.es[j] == null ? 0 : p.es[j] - now[j];
+				if (Math.abs(d) > 5e-3) {
+					gain = d / h;
+					break;
 				}
 			}
-			if (pick && pick.at < score(now) - 1e-4) {
+			if (!gain) continue; // this dwell buys nothing; the kiss was the walk's
+			// what the whole correction may cost: a purchase period much longer
+			// than a tooth of the carrier's time means the drive is handing back
+			// nearly everything the wait buys — a gap with a price, but not one
+			// worth a visible freeze. Leave it; the depth referee in `start`
+			// will keep the teeth out of what was never paid for.
+			const lim = Math.min(3 * per, 1.5 * k.cycle);
+			let pick = null;
+			let at = extras[j];
+			let err = now[j];
+			for (let i = 0; i < 6 && Math.abs(err) > 1e-3; i++) {
+				let d = -err / gain;
+				// dwells only lengthen: a cut that would go negative wraps forward
+				// by the true period, one whole tooth of purchase
+				if (at + d < 0) d += 1 / Math.abs(gain);
+				if (at + d > lim) break;
+				const t = try_at(at + d);
+				if (t.es[j] == null) break;
+				at = t.add;
+				err = t.es[j];
+				pick = t;
+			}
+			if (pick && Math.abs(err) < Math.abs(now[j]) - 1e-4) {
 				extras = pick.xs;
 				now = pick.es;
 				moved = true;
@@ -309,7 +402,24 @@ export function start(sol, k = KNOBS) {
 	// is copied carrying the speed its own metal runs at, read off whichever
 	// gear the finished machine seats on it (`roll.js`). Copied, not written
 	// through: the solver's output is the solver's.
-	const rails = raw.map((r) => ({ ...r, vel: rack_vel(r, gears, k) }));
+	const rails = raw.map((r) => {
+		const rl = { ...r, vel: rack_vel(r, gears, k) };
+		// …and its *phase*: a rack's teeth are where the machine says they are,
+		// anchored by whichever gear the solved layout seats on it — seated or
+		// not yet arrived, the seat is the layout's own claim. `off_gap` reads
+		// these to price a rack's gap, which is what lets a walk hug one.
+		const ax = rl.axis ?? 0;
+		const anchor = gears.find(
+			(g) => Math.abs(rl.dir * (g.at[ax] - rl.x) - g.r) < 1e-6
+		);
+		if (anchor) {
+			rl.flow = rl.vel[1 - ax] / P;
+			rl.q0 = fold_t(
+				teeth_at(anchor, 0) - rack_seat(anchor.teeth, anchor.at, rl, 0)
+			);
+		}
+		return rl;
+	});
 	/** which end of the rails this layout hands its gears in from, if it says.
 	 * The curve means it: up out of the bottom corner, whatever the gear will
 	 * do when it gets there; every other door stays as fallback. A layout that
@@ -406,21 +516,92 @@ export function start(sol, k = KNOBS) {
 	 * untouched, so every clearance already proved still holds, and the
 	 * landing is pinned to zero by construction rather than by arithmetic.
 	 * Only the durations move, so the departures are simply worked out again.
+	 *
+	 * But a phase bought is bought **at a departure time**, and tuning moves
+	 * durations, which moves departures — so a tuning done before the deal is
+	 * final is money down the drain, and it is exactly the money the hug
+	 * spends (`route.js`). The release is causal: a gear's departure reads
+	 * only the legs released before it. So settle them in that order — tune
+	 * one, re-deal, and if its own departure moved under it (its tempo is
+	 * part of its own release), tune it again at the time it actually got.
+	 * Once it holds still it is final: nothing later can move it.
+	 *
+	 * And when it holds still, the metal referees the purchase. Some gaps
+	 * genuinely have no price — a carrier whose drive matches the last one's
+	 * hands back during the wait exactly what the wait was for — and a
+	 * residual the teeth cannot forgive at the depth the walk rides is a hug
+	 * that was never really licensed. So cap that carrier's ride at the depth
+	 * the residual *does* fit (`bite_cap`), walk the same path again at the
+	 * capped heights, and re-deal: the route is deterministic, so nothing
+	 * moves but how deep it dares. At worst a cap reaches the kiss, which is
+	 * the walk that was always safe.
 	 */
-	if (k.dwell > 0)
+	if (k.dwell > 0) {
+		const rs = defer < 0 ? rails : rails.filter((_, j) => j !== defer);
+		const fixed = gears.filter((_, j) => !walkers.includes(j));
+		const seated_for = (i) => {
+			const p = order.indexOf(i);
+			return [...fixed, ...order.slice(0, p).map((j) => gears[j])];
+		};
 		for (const i of flying) {
-			const l = legs[i];
-			if (!l?.segs) continue;
-			const rebuild = (extras) => {
-				const t = fly(gears[i], l.segs, k, extras);
-				t.at = (dt) => walk_at(t, dt);
-				t.after = l.after;
-				return t;
-			};
-			const tuned = tune(gears[i], l, k, l.t0, rebuild);
-			if (tuned !== l) legs[i] = tuned;
+			if (!legs[i]?.segs) continue;
+			// keyed by a gear's name or the rail object itself (`route` reads both)
+			const caps = new Map();
+			for (let deal = 0; deal < 6; deal++) {
+				const l = legs[i];
+				const at = l.t0;
+				const rebuild = (extras) => {
+					const t = fly(gears[i], l.segs, k, extras);
+					t.at = (dt) => walk_at(t, dt);
+					t.after = l.after;
+					return t;
+				};
+				const tuned = tune(gears[i], l, k, at, rebuild);
+				if (tuned !== l) legs[i] = tuned;
+				// the purchase is in absolute time, so pin the departure it was made
+				// at — lengthening the trip loosens this gear's own floors, and an
+				// unpinned re-deal slides it earlier by exactly the dwell bought,
+				// refunding the phase (`release.js` honours the pin)
+				legs[i].pin = at;
+				depart();
+				if (Math.abs(legs[i].t0 - at) > 1e-9) continue; // moved: tune there
+				// ── the deal stands; now every bought hug answers to the metal ──
+				const t = legs[i];
+				let vetoed = false;
+				for (const r of t.runs) {
+					const who = r.on?.gear?.name ?? r.on?.rail;
+					if (who == null) continue;
+					const err = off_gap(gears[i], t, at, r, k);
+					if (err == null) continue;
+					// how deep this run actually rides into the carrier's teeth
+					const deep = t.segs.reduce(
+						(m, s) =>
+							s.s0 >= r.from - 1e-9 && s.s0 < r.to - 1e-9
+								? Math.max(m, KISS - Math.min(s.off[0], s.off[1]))
+								: m,
+						0
+					);
+					const cap = Math.max(0, bite_cap(err));
+					if (globalThis.__DEAL_DEBUG)
+						console.log(`  ${gears[i].name} deal${deal} run on ${r.on?.gear?.name ?? "rack"}: err=${err.toFixed(3)} deep=${deep.toFixed(2)} cap=${cap.toFixed(2)}`);
+					if (deep > cap + 1e-3) {
+						caps.set(who, Math.max(caps.get(who) ?? 0, KISS - cap));
+						vetoed = true;
+					}
+				}
+				if (!vetoed) break;
+				const pref_i = typeof doors === "function" ? doors(i) : doors;
+				const segs = route(gears[i], seated_for(i), rs, pref_i, frame, k, caps);
+				if (!segs) break; // cannot happen; keep the tuned leg regardless
+				const nl = fly(gears[i], segs, k);
+				nl.at = (dt) => walk_at(nl, dt);
+				nl.after = legs[i].after;
+				nl.pin = at;
+				legs[i] = nl;
+				depart();
+			}
 		}
-	depart();
+	}
 	// a deferred rack is lowered on last — it fades, as racks do, once
 	// everything that needed its absence has landed. A gear nobody could roll
 	// in whose seat meshes that rack comes down *with* it, already on its
@@ -496,7 +677,9 @@ export function pose(st, i) {
 	// deferred rack (see `start`) track the rack's own coming-down exactly
 	if (!l.segs) return { at: l.seat, spin: 0, opacity: st.t < l.t0 ? 0 : u };
 	const d = l.tp.len_at(dt);
-	const s = l.seg_at(d);
+	let s = l.seg_at(d);
+	// under a dwell, the wait belongs to the old metal — see `turned_by`
+	while (s.prev && dt < s.bill) s = s.prev;
 	const p = s.len > 0 ? clamp01((d - s.s0) / s.len) : 1;
 	return {
 		at: sample(s, p).at,
@@ -507,7 +690,7 @@ export function pose(st, i) {
 			s.th0 +
 			s.roll * (d - s.s0) -
 			l.theta +
-			(s.bank + s.drive * (dt - s.enter) - l.bank) -
+			(s.bank + s.drive * (dt - s.bill) - l.bank) -
 			l.free * (dt - l.dur),
 		opacity: st.t < l.t0 ? 0 : clamp01(u / (k.fade || 1e-9)),
 	};

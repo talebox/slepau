@@ -105,7 +105,7 @@ export function route(g, seated, rails, pref, frame, k) {
 	 */
 	const locked_gear = a.kind === "pivot" ? a.after : null;
 	const locked_rail = (rl) => Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) <= EPS;
-	const ride_at = (locked) => (locked ? lift : Math.max(lift, KISS));
+	const ride_at = (locked) => lift;
 
 	const circles = seated.map((o) => {
 		const locked = o.name === locked_gear;

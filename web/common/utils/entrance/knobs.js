@@ -57,6 +57,55 @@ export const KNOBS = {
 	/** s between one gear setting off and the next being allowed to */
 	stagger: 0.06,
 	/**
+	 * How many may be in the air at once, **at most**.
+	 *
+	 * 0 is "as many as the metal allows", which is the honest default: the
+	 * release already refuses any departure that would touch something still
+	 * moving, so the number in flight is normally decided by the machine
+	 * rather than by a policy. This is the policy — for when you want the
+	 * assembly read as deliberate rather than as a swarm. It can only ever
+	 * make the entrance *more* serial, so it cannot make one unsafe: 1 is
+	 * exactly the old one-at-a-time rule.
+	 */
+	at_once: 0,
+	/**
+	 * How often a gear ignores the layout's preferred door and comes in the
+	 * other way, 0 to 1.
+	 *
+	 * The solver has a taste — the curve hands everything up out of one
+	 * corner — and at 0 that taste is obeyed exactly, as it always was. Turn
+	 * it up and each gear tosses for its end, which on the curve means some
+	 * arrive over the top and some from below. It is only ever a *preference*:
+	 * a gear that cannot get in the way it drew still takes any door it can,
+	 * so this can change the picture but never the count.
+	 */
+	scatter: 0,
+	/**
+	 * The toss's seed. Anything at all, but the same number twice gives the
+	 * same entrance twice — which the whole module depends on (`schedule.js`:
+	 * two entrances from the same solve draw the same frames), so the dice are
+	 * hashed from this rather than from `Math.random`.
+	 */
+	seed: 1,
+	/**
+	 * May a rack be held back and lowered on last?
+	 *
+	 * A corridor exactly one mesh wide is **rigid**: a pinion between two
+	 * racks moving against each other cannot roll anywhere, because the two
+	 * constraints sum to standing still. No order of the gears fixes that. So
+	 * the machine is assembled the way a hand assembles it — lay the gears on
+	 * one rack, lower the other onto them at the end — and a rack can do it
+	 * gracefully because racks fade rather than fly.
+	 *
+	 * The cost is that one of the drivers is missing for most of the
+	 * entrance, which reads oddly when the corridor was not that tight. At 0
+	 * both racks are there from the first frame and whoever the corridor
+	 * genuinely traps fades in place instead. It is only ever used when it
+	 * *strictly* buys somebody their entrance, so at 1 it costs nothing where
+	 * it is not needed.
+	 */
+	defer_rack: 1,
+	/**
 	 * s for the frame to arrive. It **fades**: a rack has no natural start
 	 * (`gears.js` draws them past both ends, so no end ever shows) and a ring
 	 * that flew would be the one thing on screen not meshing anything.

@@ -86,7 +86,9 @@ export function plan(gears, walkers, rails, pref, frame, k) {
 				if (mask & (1 << w)) continue;
 				const i = walkers[w];
 				const g = gears[i];
-				const s = route(g, seated, rs, pref, frame, k);
+				// `pref` may be one door for everybody, or a gear's own — see
+				// `doors` in `schedule.js`, which is where `scatter` tosses for it
+				const s = route(g, seated, rs, typeof pref === "function" ? pref(i) : pref, frame, k);
 				const won = s && clear(s, g, seated, rs, k) ? s : null;
 				const rest = from(mask | (1 << w));
 				const got = rest.n + (won ? 1 : 0);
@@ -108,6 +110,12 @@ export function plan(gears, walkers, rails, pref, frame, k) {
 	};
 	const fades = (r) => walkers.length - r.segs.size;
 	let best = { ...assemble(rails), defer: -1 };
+	// The caller may forbid it outright. Deferring is physically the honest
+	// answer to a rigid corridor — it is how a hand assembles one — but it also
+	// means a *driver* is missing for most of the entrance, which reads oddly
+	// when the corridor was not that tight to begin with. At 0 the racks are
+	// all there from the first frame and whoever cannot get in fades in place.
+	if (k.defer_rack === 0) return best;
 	for (let j = 0; j < rails.length && fades(best) > 0; j++) {
 		if (rails.length < 2) break; // the last rack is the only way in at all
 		const r = assemble(rails.filter((_, i) => i !== j));

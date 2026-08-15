@@ -28,9 +28,9 @@
  * is — so `spin` arrives at zero with zero slope, without anyone easing it
  * there.
  */
-import { turn } from "../gears.js";
+import { turn, mesh_phase } from "../gears.js";
 import { KNOBS } from "./knobs.js";
-import { TAU, DEG, clamp01, sample, arc_seg } from "./segments.js";
+import { TAU, DEG, clamp01, sample, arc_seg, bear } from "./segments.js";
 import { gear_rate, rack_vel } from "./roll.js";
 import { plan } from "./plan.js";
 import { tempo } from "./tempo.js";
@@ -92,7 +92,7 @@ function orbit(g, k) {
  * between. A dwell sits exactly on such a join, and holds the gear there,
  * so this is not a nicety.
  */
-function fly(g, segs, k) {
+function fly(g, segs, k, extras) {
 	let len = 0;
 	let theta = 0;
 	for (const s of segs) {
@@ -102,10 +102,11 @@ function fly(g, segs, k) {
 		len += s.len;
 	}
 	// where the metal underfoot changes hands — the engagements, and so the
-	// places a dwell belongs
-	const stops = [];
+	// places a dwell belongs. `extras` lengthens them one at a time; see `tune`.
+	const bites = [];
 	for (let i = 1; i < segs.length; i++)
-		if (segs[i].on !== segs[i - 1].on) stops.push(segs[i].s0);
+		if (segs[i].on !== segs[i - 1].on) bites.push(i);
+	const stops = bites.map((i, j) => ({ s: segs[i].s0, extra: extras?.[j] ?? 0 }));
 	const turned = segs.reduce((a, s) => a + Math.abs(s.roll * s.len), 0);
 	const seg_at = (d) => {
 		let hit = segs[0];
@@ -116,6 +117,12 @@ function fly(g, segs, k) {
 		return hit;
 	};
 	const tp = tempo(len, (turned * g.teeth) / 360, stops, k);
+	// the run each engagement opens, so `tune` knows whose teeth it is entering
+	const runs = bites.map((i, j) => ({
+		on: segs[i].on,
+		from: segs[i].s0,
+		to: (bites[j + 1] != null ? segs[bites[j + 1]].s0 : len),
+	}));
 	let bank = 0;
 	let was = null;
 	for (const s of segs) {
@@ -130,6 +137,8 @@ function fly(g, segs, k) {
 		len,
 		dur: tp.dur,
 		tp,
+		runs,
+		extras: extras ?? runs.map(() => 0),
 		seg_at,
 		/** whose crest it is on `dt` into the trip, if anyone's — all the
 		 *  release needs to tell a landing from a collision */
@@ -142,6 +151,133 @@ function fly(g, segs, k) {
 		/** what the machine turns this gear for nothing, per second */
 		free: turn(g.teeth, g.dir) / k.cycle,
 	};
+}
+
+const frac = (x) => x - Math.floor(x);
+const fold_t = (x) => x - Math.round(x);
+/** where a gear's teeth are on the drawn frame, in pitch units */
+const teeth_at = (g, th) => frac(g.phase - (th * g.teeth) / 360);
+
+/** the composed rotation of a flying gear, `dt` into a leg that left at `t0` */
+function turned_by(g, l, dt, k) {
+	const d = l.tp.len_at(dt);
+	const s = l.seg_at(d);
+	const spin =
+		s.th0 +
+		s.roll * (d - s.s0) -
+		l.theta +
+		(s.bank + s.drive * (dt - s.enter) - l.bank) -
+		l.free * (dt - l.dur);
+	return { spin, at: sample(s, s.len > 0 ? (d - s.s0) / s.len : 0).at };
+}
+
+/**
+ * How far this leg's teeth sit out of the gap of the carrier it is entering,
+ * in teeth, on the frame the browser actually composites.
+ */
+function off_gap(g, l, t0, run, k) {
+	const o = run.on?.gear;
+	if (!o) return null;
+	const dt = l.tp.first_at((run.from + run.to) / 2);
+	const { spin, at } = turned_by(g, l, dt, k);
+	const phi = (t0 + dt) / k.cycle;
+	const mine = teeth_at(g, phi * turn(g.teeth, g.dir) + spin);
+	const want = mesh_phase(
+		teeth_at(o, phi * turn(o.teeth, o.dir)),
+		o.teeth,
+		g.teeth,
+		bear(at, o.at)
+	);
+	return fold_t(mine - want);
+}
+
+/**
+ * Buy the phase with **time**, which is the one currency the entrance has
+ * spare.
+ *
+ * The geometry is already solved: the path is the path, and a gear rolling
+ * along it is phase-exact against the surface it seats on and carries some
+ * fixed offset against every other crest it crosses. That offset cannot be
+ * argued with by moving the gear — rolling preserves it, and the handoffs
+ * are geometric intersections with no slack in them.
+ *
+ * But it *can* be argued with by waiting. The contact law is split into a
+ * part paid by the inch and a part paid by the second, so pausing the gear
+ * does not pause the machine: hold it a moment longer before it comes down
+ * on a crest and that crest turns on underneath it, arriving with a
+ * different tooth presented. The relation is exact and linear — the carrier
+ * advances at its own seated rate — and it is periodic in one tooth, so the
+ * correction is never more than one tooth of the carrier's time, a few tens
+ * of milliseconds. It reads as the gear catching, which is what a dwell is
+ * for anyway.
+ *
+ * Nothing about the geometry moves, so nothing that was proved about it
+ * needs proving again; and `spin` is pinned to zero at the seat by
+ * construction rather than by cancellation, so no amount of retiming can
+ * disturb the landing. That is why this is cheap: it is the one knob that
+ * cannot break anything.
+ */
+function tune(g, l, k, t0, rebuild) {
+	if (!l.segs || !l.runs?.length) return l;
+	// `fly` writes the tempo's bookkeeping onto the segments themselves, which
+	// every trial shares — so a leg is only valid until the next rebuild. Keep
+	// the numbers, not the leg, and rebuild to read anything.
+	let extras = l.extras.slice();
+	/** every engagement's error at once, on a leg built for exactly these */
+	const errs = (xs) => {
+		const t = rebuild(xs);
+		return t.runs.map((r) => (r.on?.gear ? off_gap(g, t, t0, r, k) : null));
+	};
+	const score = (es) => es.reduce((a, e) => a + (e == null ? 0 : Math.abs(e)), 0);
+	let now = errs(extras);
+	for (let pass = 0; pass < 3; pass++) {
+		let moved = false;
+		for (let j = 0; j < extras.length; j++) {
+			const o = l.runs[j].on?.gear;
+			if (!o || now[j] == null || Math.abs(now[j]) < 2e-3) continue;
+			// one tooth of this carrier's own turn, in seconds — the period of the
+			// whole correction, and the most it can ever cost
+			const per = Math.abs(360 / ((turn(o.teeth, o.dir) / k.cycle) * o.teeth));
+			const try_at = (add) => {
+				const xs = extras.slice();
+				xs[j] = Math.max(0, add);
+				const es = errs(xs);
+				return { at: score(es), xs, es, add: xs[j] };
+			};
+			let pick = null;
+			// the gate is an integral and the runs are coupled, so read the whole
+			// response rather than solve it, and judge it on every engagement
+			const step = per / 20;
+			for (let i = 1; i <= 20; i++) {
+				const t = try_at(extras[j] + step * i);
+				if (!pick || t.at < pick.at) pick = t;
+			}
+			// …then close on it, because "within a twentieth of a tooth" is still a
+			// twentieth of a tooth, and the whole point is to land in the gap
+			if (pick) {
+				let [lo, hi] = [pick.add - step, pick.add + step];
+				for (let i = 0; i < 24 && hi - lo > 1e-6; i++) {
+					const a = lo + (hi - lo) / 3;
+					const b = hi - (hi - lo) / 3;
+					const [ta, tb] = [try_at(a), try_at(b)];
+					if (ta.at < tb.at) {
+						hi = b;
+						if (ta.at < pick.at) pick = ta;
+					} else {
+						lo = a;
+						if (tb.at < pick.at) pick = tb;
+					}
+				}
+			}
+			if (pick && pick.at < score(now) - 1e-4) {
+				extras = pick.xs;
+				now = pick.es;
+				moved = true;
+			}
+		}
+		if (!moved) break;
+	}
+	return rebuild(extras);
 }
 
 /** where a leg is, `dt` into its trip — the one thing `release.js` needs */
@@ -181,6 +317,31 @@ export function start(sol, k = KNOBS) {
 	 * that pokes off the frame — and the shortest trip wins. */
 	const ends = (Array.isArray(sol) ? null : sol.entry) ?? null;
 	const pref = ends?.w ? (ends.w > 0 ? -1 : 1) : 0;
+	/**
+	 * …and `scatter` lets a gear toss for the other end instead.
+	 *
+	 * Hashed from `seed` and the gear's index rather than drawn from
+	 * `Math.random`, because this file's first promise is that two entrances
+	 * from the same solve draw the same frames — a replay has to be a replay.
+	 * Two draws per gear: one for whether to ignore the layout's taste, one
+	 * for which way to go instead.
+	 */
+	const dice = (n) => {
+		let x = Math.imul((n ^ 0x9e3779b9) >>> 0, 0x85ebca6b);
+		x = (x ^ (x >>> 13)) >>> 0;
+		x = Math.imul(x, 0xc2b2ae35);
+		return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+	};
+	const salt = Math.round((k.seed ?? 0) * 1e4) * 0x2545f49;
+	const doors =
+		k.scatter > 0
+			? (i) =>
+					dice(salt + i * 2 + 1) < k.scatter
+						? dice(salt + i * 2 + 2) < 0.5
+							? -1
+							: 1
+						: pref
+			: pref;
 	const index = new Map(gears.map((g, i) => [g.name, i]));
 
 	const walkers = [];
@@ -188,7 +349,7 @@ export function start(sol, k = KNOBS) {
 		const kind = g.arrive?.kind;
 		if (kind === "pivot" || kind === "slide") walkers.push(i);
 	});
-	const { order, segs: found, defer } = plan(gears, walkers, rails, pref, frame, k);
+	const { order, segs: found, defer } = plan(gears, walkers, rails, doors, frame, k);
 
 	const legs = gears.map((g, i) => {
 		const a = g.arrive;
@@ -222,12 +383,44 @@ export function start(sol, k = KNOBS) {
 	// time it gets to them. That is `release.js`, and it is what lets several
 	// gears be in the air at once without any of them ever meeting.
 	const flying = order.filter((i) => legs[i]);
-	release(gears, legs, flying, k);
-	legs.forEach((l, i) => {
-		if (!l || l.t0 != null) return;
-		l.t0 = i * k.stagger;
-		l.t1 = l.t0 + l.dur;
-	});
+	const depart = () => {
+		legs.forEach((l) => {
+			if (l) l.t0 = l.t1 = null;
+		});
+		release(gears, legs, flying, k);
+		legs.forEach((l, i) => {
+			if (!l || l.t0 != null) return;
+			l.t0 = i * k.stagger;
+			l.t1 = l.t0 + l.dur;
+		});
+	};
+	depart();
+	/**
+	 * …and now buy the phase with the dwell (`tune`). A gear's teeth meet a
+	 * crest it is only crossing at whatever offset the geometry left it; that
+	 * offset is fixed against the path, but not against the *clock*, because
+	 * the crest turns while the gear waits. So hold it a little longer at
+	 * each engagement until the tooth it comes down on is the right one.
+	 *
+	 * Retiming is the one change that cannot cost anything: the geometry is
+	 * untouched, so every clearance already proved still holds, and the
+	 * landing is pinned to zero by construction rather than by arithmetic.
+	 * Only the durations move, so the departures are simply worked out again.
+	 */
+	if (k.dwell > 0)
+		for (const i of flying) {
+			const l = legs[i];
+			if (!l?.segs) continue;
+			const rebuild = (extras) => {
+				const t = fly(gears[i], l.segs, k, extras);
+				t.at = (dt) => walk_at(t, dt);
+				t.after = l.after;
+				return t;
+			};
+			const tuned = tune(gears[i], l, k, l.t0, rebuild);
+			if (tuned !== l) legs[i] = tuned;
+		}
+	depart();
 	// a deferred rack is lowered on last — it fades, as racks do, once
 	// everything that needed its absence has landed. A gear nobody could roll
 	// in whose seat meshes that rack comes down *with* it, already on its

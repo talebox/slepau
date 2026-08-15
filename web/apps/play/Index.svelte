@@ -591,6 +591,68 @@
 				on:change={replay}
 			/>
 		</label>
+		<label title="how many gears may be in the air at the same time">
+			At once <code>{+e.at_once === 0 ? "free" : e.at_once}</code>
+			<input
+				type="range"
+				min="0"
+				max="8"
+				step="1"
+				bind:value={e.at_once}
+				on:change={replay}
+			/>
+			<small>
+				{+e.at_once === 0
+					? "as many as the metal allows — the release decides"
+					: +e.at_once === 1
+						? "strictly one at a time"
+						: `never more than ${e.at_once} flying`}
+			</small>
+		</label>
+		<label class="wide" title="how often a gear ignores the layout's preferred door">
+			Scatter <code>{(+e.scatter).toFixed(2)}</code>
+			<input
+				type="range"
+				min="0"
+				max="1"
+				step="0.05"
+				bind:value={e.scatter}
+				on:change={replay}
+			/>
+			<small>
+				{+e.scatter > 0
+					? `${Math.round(+e.scatter * 100)}% toss for the other end — on the curve, some over the top and some from below`
+					: "off — every gear takes the door the layout prefers"}
+			</small>
+		</label>
+		<label title="the toss's seed — same number, same entrance">
+			Seed <code>{e.seed}</code>
+			<input
+				type="range"
+				min="1"
+				max="64"
+				step="1"
+				bind:value={e.seed}
+				disabled={!(+e.scatter > 0)}
+				on:change={replay}
+			/>
+		</label>
+		<label class="wide" title="may a rack be held back and lowered on last?">
+			Defer rack <code>{+e.defer_rack ? "allowed" : "never"}</code>
+			<input
+				type="range"
+				min="0"
+				max="1"
+				step="1"
+				bind:value={e.defer_rack}
+				on:change={replay}
+			/>
+			<small>
+				{+e.defer_rack
+					? "a one-mesh corridor is rigid — lay the gears on one rack, lower the other last"
+					: "both racks from the first frame; whoever the corridor traps fades in place"}
+			</small>
+		</label>
 		<label title="the frame fades — racks never fly">
 			Frame fade <code>{e.frame}s</code>
 			<input

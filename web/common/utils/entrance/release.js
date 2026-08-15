@@ -66,6 +66,12 @@ export function release(gears, legs, order, k) {
 			// `enter` is time-into-the-trip, so the bound is on the departure
 			if (t1 > 0) floor = Math.max(floor, t1 - s.enter);
 		}
+		// …and, if the caller asked for it, no more than `at_once` in the air.
+		// Purely a policy on top of the physics: it can only push a departure
+		// later, never earlier, so nothing proved above can come undone. 1 is
+		// the old serial rule exactly.
+		if (k.at_once > 0 && flown.length >= k.at_once)
+			floor = Math.max(floor, flown[flown.length - k.at_once].t1);
 		// a gear that merely fades still may not do it through somebody
 		const ceiling = Math.max(floor, landed + (nth ? k.stagger : 0));
 		// ── (2) …and nobody is standing, or walking, where it is going ──

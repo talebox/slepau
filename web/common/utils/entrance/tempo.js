@@ -68,6 +68,10 @@ const dip = (t, at, hold, ease) => {
  * is what both callers actually mean.
  */
 export function tempo(len, turned, stops, k) {
+	// a stop is an arc length, or an arc length carrying its own extra hold —
+	// see `phase_stops` in `schedule.js` for who asks for one and why
+	const at_of = (x) => (typeof x === "number" ? x : x.s);
+	const extra_of = (x) => (typeof x === "number" ? 0 : Math.max(0, x.extra ?? 0));
 	// the moving part of the trip: its own turn, at the one speed a rolling
 	// body has. Teeth per second, so a big gear covers more ground than a
 	// small one for the same number — which is what reads as mass.
@@ -81,14 +85,18 @@ export function tempo(len, turned, stops, k) {
 	// stop be placed at the moment the gear *arrives*, in one pass: everything
 	// before it runs at full speed, so its own arrival is simply its share of
 	// the path plus the cost of every stop before it.
-	const cost = core + ease;
 	const ats = [];
-	stops.forEach((s, j) => {
+	let spent = 0;
+	stops.forEach((x) => {
+		const s = at_of(x);
 		if (s <= 1e-9 || s >= len - 1e-9) return;
-		ats.push(move * unglide(s / len) + ats.length * cost);
+		// this stop's own hold: the knob's, plus whatever the phase asked for
+		const mine = Math.max(0, hold + extra_of(x) - ease);
+		ats.push({ at: move * unglide(s / len) + spent, core: mine });
+		spent += mine + ease;
 	});
-	const dur = move + ats.length * cost;
-	const gate = (t) => ats.reduce((m, at) => Math.min(m, dip(t, at, core, ease)), 1);
+	const dur = move + spent;
+	const gate = (t) => ats.reduce((m, a) => Math.min(m, dip(t, a.at, a.core, ease)), 1);
 
 	// the gate, integrated — read rather than solved, so the gate above may be
 	// anything at all without a line of this changing

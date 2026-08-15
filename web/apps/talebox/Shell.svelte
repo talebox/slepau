@@ -195,9 +195,12 @@
 		on:keydown={on_key}
 		transition:fade={{ duration: bloom }}
 	>
+		<!-- No `in:` here any more: the way the machine arrives is the *entrance*
+		     (docs/ui/chrome.md), which is the mesh rolling in on the one clock, not
+		     a box scaling up. The way out is still a crossfade — leaving is the
+		     dive's, and the dive isn't built. -->
 		<div
 			class="stage"
-			in:scale={{ duration: bloom, start: 0.94, opacity: 0, easing: cubicOut }}
 			out:scale={{ duration: bloom, start: 0.94, opacity: 0, easing: cubicOut }}
 		>
 			<!-- The ring is the anchor, which reverses the old rule that the ring
@@ -211,12 +214,16 @@
 			     the right edge, and the gear seated on it at the bottom-right — in
 			     the thumb's corner — is *this island's*. The rest climb away from
 			     your hand towards the top-left. -->
+			<!-- `entrance`: a bare 1 is enough because this mounts fresh every time
+			     the launcher opens, and a mount here *is* the intent — you tapped the
+			     corner. Home passes nothing, so home never rolls in. -->
 			<Gears
 				variant="hero"
 				sizes={SIZES}
 				frame_href={HOME.prefix}
 				curve
 				lead={entry.name}
+				entrance={1}
 			/>
 		</div>
 	</div>

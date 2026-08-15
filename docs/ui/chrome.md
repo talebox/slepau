@@ -389,8 +389,10 @@ is a closed-form function of position along the mesh — a planet
 travelling from γ+δ to γ has a *known* rotation at every point of the
 trip. That is "fade in a few degrees counter-rotation-wise and speed
 up into the resting position", and it has a name: **rolling without
-slipping**. The angular velocity during the roll is N_ring/N_planet of
-the carrier's — faster than the resting spin — so "speeds up, then
+slipping**. The angular velocity during the roll is
+~~N_ring/N_planet~~ **(N_ring − N_planet)/N_planet** of the carrier's
+(Willis, with the ring held — the doc was one out) — still 1.7–2.7× at
+real tooth counts, so "speeds up, then settles" *is* the gear ratio.faster than the resting spin — so "speeds up, then
 settles" *is the gear ratio*. Nothing tuned by eye.
 
 - **δ is the one free parameter** (**knob**): per gear, or one number

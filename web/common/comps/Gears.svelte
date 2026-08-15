@@ -75,6 +75,14 @@
 		DED,
 		BACK,
 	} from "@utils/gears";
+	import {
+		KNOBS as ENT,
+		start as ent_start,
+		advance as ent_advance,
+		pose as ent_pose,
+		done as ent_done,
+		frame_in,
+	} from "@utils/entrance";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
 	export let variant = "hero";
@@ -210,6 +218,22 @@
 	 * On home it stays null — you are already standing in it.
 	 */
 	export let frame_href = null;
+	/**
+	 * Roll the machine in (docs/ui/chrome.md, "The entrance").
+	 *
+	 * A **nonce**, not a flag, and that is the whole of the doc's "motion on the
+	 * first solve is a bug": a boolean would make the entrance a property of
+	 * *being open*, and every re-solve — a resize, a size arriving, a layout
+	 * switch — would be indistinguishable from intent. A number the caller bumps
+	 * can only mean somebody did something. Zero never plays, so home doesn't.
+	 */
+	export let entrance = 0;
+	/**
+	 * …and what to roll it in with. Null takes the settled ones; `/play` passes
+	 * its sliders. Same split as the chrome's `knobs`, for the same reason — the
+	 * shell should end up passing none of them.
+	 */
+	export let ent_knobs = null;
 
 	// BASE_TEETH (a size-1 gear) is the registry's: the chrome draws one of
 	// these gears on its own and has to arrive at the same tooth count.
@@ -350,13 +374,27 @@
 		document.addEventListener("visibilitychange", on_vis);
 
 		const t0 = performance.now();
+		let prev = t0;
 		const tick = (t) => {
+			// the same clock's *step*. The turning wants a reading and the entrance
+			// wants a delta, but there is still only one of them — which is the
+			// point: a schedule advanced by its own timer is the second epoch the
+			// header is about. Capped, so a backgrounded tab doesn't return and
+			// land the whole entrance in one frame.
+			const dt = Math.min(0.05, (t - prev) / 1000);
+			prev = t;
 			if (!reduce.matches && visible && !hidden && !stop) {
 				const s = (t - t0) / 1000;
 				phiu = s / DUR;
 				svg.style.setProperty("--phi", phiu % 1);
 				svg.style.setProperty("--phiu", phiu);
 				svg.style.setProperty("--phi2", (s / conv_dur) % 1);
+			}
+			if (ent) {
+				ent = ent_advance(ent, dt, reduce.matches);
+				// …and then it is simply gone, which is what puts every gear back on
+				// the solved frame: `pose` at t = dur *is* the seat, exactly.
+				if (ent_done(ent)) ent = null;
 			}
 			raf = requestAnimationFrame(tick);
 		};
@@ -387,6 +425,52 @@
 	 * - **It is per name, not one number.** A second jam ten seconds later must
 	 *   not shunt the first gear forward to catch up with it.
 	 */
+	/**
+	 * The entrance in flight, or null when the machine is simply sitting there.
+	 *
+	 * **The solve is passed in, and that is load-bearing.** Svelte orders
+	 * reactive statements by what they *reference*, so a version of this that
+	 * only mentioned the nonce had no reason to run after `gears` was
+	 * recomputed — and didn't. Switching layout bumps the nonce and re-solves in
+	 * the same flush, so the roll was built from the layout you just left and
+	 * every gear flew to a seat that no longer existed. Naming `gears` here is
+	 * what puts this downstream of the solve; the nonce is what stops it
+	 * restarting on one.
+	 */
+	let ent = null;
+	let played = 0;
+	/** …and which solve the roll in flight was built from */
+	let ent_of = null;
+	$: begin(entrance, settled, gears, sol, ent_knobs);
+	function begin(n, ready, gs, s, knobs) {
+		if (!ready) return;
+		if (n !== played) {
+			played = n;
+			ent_of = gs;
+			// reduced motion cuts: the machine is already at a solved, meshed frame,
+			// and the entrance's answer to that is to not happen
+			ent =
+				!n || reduce?.matches
+					? null
+					: ent_start(
+							{ gears: gs, rails: s?.rails, frame: s?.frame, entry: s?.entry },
+							knobs ?? ENT,
+						);
+		} else if (ent && gs !== ent_of) {
+			// The machine re-solved under a roll already in flight — a resize, an
+			// island arriving. What that roll describes is gone, and finishing it
+			// would walk every gear to a seat from the old picture, so drop it and
+			// let them land. A placement nobody asked for is a cut, which is the
+			// same rule `settled` keeps.
+			ent_of = gs;
+			ent = null;
+		}
+	}
+	/** every gear's place and extra turn this frame, or null for "seated" */
+	$: eposes = ent ? gears.map((_, i) => ent_pose(ent, i)) : null;
+	/** the frame fades in, and goes first. Racks never fly. */
+	$: fin = ent ? frame_in(ent) : 1;
+
 	let phiu = 0;
 	let held = {};
 	$: held = stopped_at(stopped);
@@ -466,6 +550,10 @@
 	$: unrolled = curved ? false : layout ? layout !== "ring" : narrow;
 	$: vb = curved ? crv.vb : unrolled ? train.vb : [ring.size, ring.size];
 	$: gears = curved ? crv.gears : unrolled ? train.gears : ring.planets;
+	// …and the solve behind them, for the one thing that needs more than the
+	// gears: the entrance, which has to know what rails it may roll them in on.
+	// The ring has none — its planets are inside their driver already.
+	$: sol = curved ? crv : unrolled ? train : ring;
 	// who a jam takes down with it. One run per driven chain — the curve brings
 	// exactly one, which is why its answer is the simple one: a jam is a wall
 	// and everything past it stops.
@@ -508,6 +596,7 @@
 		preserveAspectRatio="xMidYMid meet"
 		stroke-width={vb[0] * 0.0025}
 		class:glide={settled}
+		class:entering={!!ent}
 		style={safety
 			? `--tone:var(--tone-${safety});--rim-h:var(--tone-${safety}-h);--graffiti:${graffiti}`
 			: `--graffiti:${graffiti}`}
@@ -522,6 +611,7 @@
 				class="frame"
 				href={frame_href ?? undefined}
 				title={frame_href ? "Talebox" : undefined}
+				style="opacity:{fin}"
 			>
 				<g class="rack" style="--slide:{crv.rack_slide}px">
 					<path d={crv.rack} />
@@ -663,7 +753,10 @@
 			</a>
 		{:else}
 			<!-- the planetary ring -->
-			<g class="place" style="transform:translate({ring.c[0]}px,{ring.c[1]}px)">
+			<g
+				class="place"
+				style="transform:translate({ring.c[0]}px,{ring.c[1]}px);opacity:{fin}"
+			>
 				<!-- the rim and its word are one object, so they are one target -->
 				<a
 					class="frame"
@@ -755,7 +848,8 @@
 			</g>
 		{/if}
 
-		{#each gears as g (g.name)}
+		{#each gears as g, i (g.name)}
+			{@const e = eposes?.[i]}
 			<!-- `--h` is declared here and not on `.gear`, because the label is
 			     `.gear`'s *sibling*: down there the hue is out of scope, and a
 			     property only picks up an override if it references var(--h)
@@ -764,7 +858,7 @@
 				href={variant === "hero" ? g.href : undefined}
 				class="app"
 				class:jammed={jammed.has(g.name)}
-				style="--h:calc(var(--hue) + {g.hue})"
+				style="--h:calc(var(--hue) + {g.hue}){e ? `;opacity:${e.opacity}` : ''}"
 				title={jammed.has(g.name)
 					? `${g.label} has work that isn't saved`
 					: up[g.name] === false
@@ -777,14 +871,24 @@
 				     machine -->
 				<g
 					class="place"
-					style="transform:translate({g.at[0] +
-						(jammed.has(g.name) ? g.retract.u[0] * g.retract.d : 0)}px,{g.at[1] +
-						(jammed.has(g.name) ? g.retract.u[1] * g.retract.d : 0)}px)"
+					style="transform:translate({e
+						? e.at[0]
+						: g.at[0] +
+							(jammed.has(g.name) ? g.retract.u[0] * g.retract.d : 0)}px,{e
+						? e.at[1]
+						: g.at[1] +
+							(jammed.has(g.name) ? g.retract.u[1] * g.retract.d : 0)}px)"
 				>
+					<!-- `--spin` is the entrance's, *added* to the machine's own turn:
+					     the gear rolled here, so what it owes is a real rotation and not
+					     a correction. It is exactly zero the moment it seats. -->
 					<g
 						class="gear"
 						class:down={up[g.name] === false}
-						style="--turn:{g.turn}deg;{frozen(g.name, held)}"
+						style="--turn:{g.turn}deg;{e ? `--spin:${e.spin}deg;` : ''}{frozen(
+							g.name,
+							held
+						)}"
 					>
 						<path d={g.path} />
 					</g>
@@ -910,6 +1014,8 @@
 		--phi: 0;
 		--phiu: 0;
 		--phi2: 0;
+		/* the entrance's extra turn, per gear — nothing at rest */
+		--spin: 0deg;
 		/* the metal's hue: the household's, unless safety has something to say
 		   — the frame is where safety lives (see .safe below) */
 		--rim-h: var(--h);
@@ -945,6 +1051,18 @@
 	.glide .place {
 		transition: transform 0.6s ease;
 	}
+	/* …and the entrance turns it off, because it is already moving these every
+	   frame off the one clock. A transition on top would be a second timeline
+	   chasing the first, which is the whole thing the header refuses — and it
+	   would smear the roll into a lag. Later than `.glide`, so it wins. */
+	.entering .place {
+		transition: none;
+	}
+	/* a gear in flight is not a target: it is somewhere it doesn't belong yet,
+	   and at the start of its leg it isn't even drawn */
+	.entering .app {
+		pointer-events: none;
+	}
 	/* every path is centred on its own origin, so the turn is about 0 0 —
 	   which must be said, since CSS's default origin is the box's middle.
 	   will-change promotes each to its own compositor layer, so the clock's
@@ -953,7 +1071,7 @@
 	.gear,
 	.rim-spin {
 		transform-origin: 0 0;
-		transform: rotate(calc(var(--phiu) * var(--turn)));
+		transform: rotate(calc(var(--phiu) * var(--turn) + var(--spin)));
 		will-change: transform;
 	}
 	.gear {

@@ -302,6 +302,8 @@ export function ring_teeth(rs) {
  * tones on a hairline offset is the trap that ate an afternoon (see /web/hue).
  */
 export function solve_ring(apps, cut = 0.1, grain = 100, grain_len = 0.18, clear = 0.2) {
+	// (no `rails`: a planet is inside its driver from the first frame, so there
+	// is no outside to be delivered from — see `entrance.js`)
 	const rs = apps.map((a) => pitch_r(a.teeth));
 	const N = ring_teeth(rs.length ? rs : [pitch_r(26)]);
 	const R = pitch_r(N);
@@ -323,6 +325,29 @@ export function solve_ring(apps, cut = 0.1, grain = 100, grain_len = 0.18, clear
 			path: gear(a.teeth, phase, [0, 0]),
 			turn: turn(a.teeth, 1),
 			font: fit(rs[i], a.label ?? a.name ?? ""),
+			// How it gets here (docs/ui/chrome.md, "The entrance"): around the
+			// ring it will sit in, which is the only path along which its phase is
+			// known at every point. The equation above *is* that path — `k` is it,
+			// differentiated, and nothing else about the trip has to be authored.
+			arrive: {
+				kind: "orbit",
+				c,
+				rad: R - rs[i],
+				b: g,
+				/** teeth of phase per radian of bearing */
+				k: (a.teeth - N) / (2 * Math.PI),
+				/** every planet turns the ring's way (internal mesh) */
+				dir: 1,
+				// No `after` and no `frame`, and both for the same reason: a planet's
+				// driver is the *ring*, which is on screen from the first frame and
+				// wraps the whole layout. There is nothing to wait for, and no
+				// outside to fly in from that isn't through the rim. So they may all
+				// come at once, and the stagger is purely for the look of it.
+				//
+				// Never a whole spacing, though, or a planet sets off from the seat of
+				// the one before it and they arrive through each other.
+				max: Math.PI / Math.max(n, 1),
+			},
 		};
 	});
 	// Where each planet goes if it drops out of mesh: inwards, towards the hole,
@@ -403,6 +428,7 @@ export function solve_ring(apps, cut = 0.1, grain = 100, grain_len = 0.18, clear
 
 	return {
 		size,
+		frame: [size, size],
 		c,
 		teeth: N,
 		outer,
@@ -902,6 +928,44 @@ export function solve_curve(apps, box_w = 0, box_h = 0, opts = {}) {
 		g.turn = turn(g.teeth, g.dir);
 		g.font = fit(g.r, g.label ?? g.name ?? "");
 	});
+	// …and the slot each of them drops into (docs/ui/chrome.md, "The entrance").
+	//
+	// This is the *last* thing that happens on the way in, not the whole trip:
+	// `entrance.js` rolls a gear down the rack and over whatever is already
+	// seated, on the crests, where there is no phase to obey — and then hands it
+	// to this, the one equation it has to land on. So what a solver owes the
+	// entrance is exactly what it owes the layout: which driver, and where on it.
+	//
+	// The head's driver is the rack, which is why its arrival reads as the
+	// parked gear having come with you: one pitch of travel, one tooth of turn,
+	// the same equation the chrome's visit uses.
+	chain[0].arrive = {
+		kind: "slide",
+		at: chain[0].at,
+		u: [0, 1],
+		/** the right rack's equation, differentiated: p = y/P − q − ½ */
+		k: 1 / P,
+		dir: chain[0].dir,
+		/** far enough to be off the frame whichever way it is sent */
+		max: Math.max(chain[0].at[1], h - chain[0].at[1]) + chain[0].tip,
+		frame: [w, h],
+	};
+	for (let i = 1; i < n; i++)
+		chain[i].arrive = {
+			kind: "pivot",
+			c: chain[i - 1].at,
+			rad: rs[i - 1] + rs[i],
+			b: chain[i].b,
+			/** `wind`'s recurrence, differentiated in β */
+			k: (chain[i - 1].teeth + chain[i].teeth) / (2 * Math.PI),
+			dir: chain[i].dir,
+			max: Math.PI / 2,
+			// …and it may not roll over a gear that hasn't landed. A chain is
+			// *serial*, which is the whole reason it can't share the ring's
+			// schedule: there, every planet's driver is on screen from the start.
+			after: chain[i - 1].name,
+			frame: [w, h],
+		};
 	// …and where each drops out of mesh. On an open curve there is daylight on
 	// the outside of the bend, which is the one thing the train cannot offer —
 	// so unlike the train, nothing here comes back pinned.
@@ -927,6 +991,19 @@ export function solve_curve(apps, box_w = 0, box_h = 0, opts = {}) {
 		// stops. No `both`, no rider — that whole question was the second rack's.
 		runs: [{ anchor: "right", both: false, gears: chain }],
 		rack: rack(rack_x(w), -1, 0, 0, h),
+		// The one rail anything can be delivered on, and the end it comes from:
+		// **up out of the bottom corner**, the same one the parked gear lives in.
+		//
+		// That direction is the layout's, not a taste. The chain *climbs away*
+		// from the rack, so its seats are all up-and-left of the gear that drives
+		// them. A gear sent down the rack meets the chain's near flank moving
+		// downwards, rolls the wrong way round it, and ends up in the crevice
+		// between the chain and the rack with nowhere to go — you cannot climb a
+		// ladder by falling past it. Sent up, it rolls up the flank the way the
+		// seats go and arrives at every one of them.
+		rails: [{ axis: 0, x: rack_x(w), dir: -1 }],
+		frame: [w, h],
+		entry: { w: -1 },
 		// the rack runs against the gear it drives, at the teeth's own speed
 		rack_slide: -P * STEP * chain[0].dir,
 		// the shape it walked, for the playground to draw and nobody else
@@ -1091,6 +1168,44 @@ export function solve_train(
 		});
 	}
 
+	// …and the slot each of them drops into (docs/ui/chrome.md, "The entrance").
+	// Same two kinds as the curve's, because a run *is* a chain: its head lands
+	// on the rack that drives it, everything after it on the gear before it, and
+	// `entrance.js` gets them there. The far rack is the one thing this can't
+	// honour on the way in — a spanning run meshes it at the rider, who hasn't
+	// arrived yet — and it costs nothing, since the debt is zero by the time
+	// anyone is seated.
+	//
+	// Home doesn't play this: an entrance is triggered by intent, never by a
+	// solve. It is here because the train is one of the poses the overlay can
+	// fall back to, and because `/play` compares the three.
+	for (const g of gs) {
+		g[0].arrive = {
+			kind: "slide",
+			at: g[0].at,
+			u: [0, 1],
+			// the head's own rack equation, differentiated. The two racks face each
+			// other, so their gears' phases run against y opposite ways.
+			k: (g.out > 0 ? -1 : 1) / P,
+			dir: g[0].dir,
+			/** far enough to be off the frame whichever way it is sent */
+			max: Math.max(g[0].at[1], h - g[0].at[1]) + g[0].tip,
+			frame: [w, h],
+		};
+		for (let i = 1; i < g.length; i++)
+			g[i].arrive = {
+				kind: "pivot",
+				c: g[i - 1].at,
+				rad: g[i - 1].r + g[i].r,
+				b: g[i].b,
+				k: (g[i - 1].teeth + g[i].teeth) / (2 * Math.PI),
+				dir: g[i].dir,
+				max: Math.PI / 2,
+				after: g[i - 1].name,
+				frame: [w, h],
+			};
+	}
+
 	// The unrolled rim: font, wrap period, and the finish on the racks' backs.
 	//
 	// The notches ride the *words'* conveyor and not the rack. Both travel at
@@ -1161,6 +1276,14 @@ export function solve_train(
 		// so these come out of the gears rather than being decided here.
 		left_slide: P * STEP * one[0].dir,
 		right_slide: -P * STEP * rider.dir,
+		// both rails deliver, from either end: a train's runs face both ways, so
+		// there is no one side of it to come in on and no reason to invent one.
+		// The entrance takes whichever gets each gear there in the shortest roll.
+		rails: [
+			{ axis: 0, x: dx, dir: 1 },
+			{ axis: 0, x: W + dx, dir: -1 },
+		],
+		frame: [w, h],
 		// the unrolled rim: the ring's name rides inside the racks' backs,
 		// the way it rides the ring's rim band
 		rim: {

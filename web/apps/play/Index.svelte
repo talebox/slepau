@@ -28,7 +28,25 @@
 	import Chrome from "@comps/Chrome.svelte";
 	import Gears from "@comps/Gears.svelte";
 	import { KNOBS } from "@utils/chrome";
+	import { KNOBS as ENT } from "@utils/entrance";
+	import { ADD } from "@utils/gears";
 	import { landed, failed, resolved, remote, work$ } from "@stores/chrome";
+
+	/** a knob set, remembered between reloads */
+	const kept = (key, defaults) => {
+		try {
+			const s = JSON.parse(localStorage.getItem(key));
+			if (s) return { ...defaults, ...s };
+		} catch {}
+		return { ...defaults };
+	};
+	/** …and the paste-back, which is the only output this page has */
+	const clip = (name, knobs, then) => {
+		const body = Object.entries(knobs)
+			.map(([n, v]) => `\t${n}: ${JSON.stringify(v)},`)
+			.join("\n");
+		navigator.clipboard.writeText(`export const ${name} = {\n${body}\n};\n`).then(then);
+	};
 
 	// ── scene 1: the chrome ──
 
@@ -41,13 +59,8 @@
 		still: false,
 		label: "chunk",
 	};
-	let k = { ...DEFAULTS };
-
 	const KEY = "chrome-playground";
-	try {
-		const s = JSON.parse(localStorage.getItem(KEY));
-		if (s) k = { ...k, ...s };
-	} catch {}
+	let k = kept(KEY, DEFAULTS);
 	$: localStorage.setItem(KEY, JSON.stringify(k));
 
 	/** the four events an island has, and the only way in here */
@@ -80,15 +93,11 @@
 	$: moved = Object.entries(knobs).filter(([n, v]) => KNOBS[n] !== v);
 
 	let copied = false;
-	function copy() {
-		const body = Object.entries(knobs)
-			.map(([n, v]) => `\t${n}: ${JSON.stringify(v)},`)
-			.join("\n");
-		navigator.clipboard.writeText(`export const KNOBS = {\n${body}\n};\n`).then(() => {
+	const copy = () =>
+		clip("KNOBS", knobs, () => {
 			copied = true;
 			setTimeout(() => (copied = false), 1500);
 		});
-	}
 	const reset = () => {
 		localStorage.removeItem(KEY);
 		k = { ...DEFAULTS };
@@ -114,6 +123,67 @@
 
 	const toggle = (name) =>
 		(jams = jams.includes(name) ? jams.filter((n) => n !== name) : [...jams, name]);
+
+	// ── the entrance ──
+	/**
+	 * The roll-in, which is the one animation whose *shape* nobody gets to
+	 * choose: the path is the machine's own outline, walked. What is left to
+	 * turn is how far off the metal it rides (`lift`), how it puts itself down
+	 * (`drop`), and how long the whole thing takes — so those are the sliders,
+	 * and `sweep` is the doc's δ, which now belongs to the ring alone.
+	 *
+	 * Replay is a **nonce**, and that is the contract, not a playground trick:
+	 * the machine rolls in when somebody asks and never when it merely re-solves
+	 * (docs/ui/chrome.md, "the bug not to re-create"). Drag the stage width and
+	 * watch nothing fly.
+	 */
+	const E_KEY = "entrance-playground";
+	let e = kept(E_KEY, ENT);
+	$: localStorage.setItem(E_KEY, JSON.stringify(e));
+	$: ent_knobs = {
+		lift: +e.lift,
+		drop: +e.drop,
+		roll: +e.roll,
+		min: +e.min,
+		stagger: +e.stagger,
+		frame: +e.frame,
+		fade: +e.fade,
+		sweep: +e.sweep,
+	};
+	$: e_moved = Object.entries(ent_knobs).filter(([n, v]) => ENT[n] !== v);
+
+	/**
+	 * The entrance gets its own stage, and it is not a duplicate machine — it is
+	 * the same component under the knobs that drive it. The one above is a
+	 * screenful away by the time you reach Replay, and a knob whose effect you
+	 * cannot see while you turn it is not a knob.
+	 *
+	 * Narrow and curved by default, because that is the pose the entrance was
+	 * built for: the overlay's, hung off one rack, with your own gear leading.
+	 * Both stages answer the same nonce, so Replay rolls them in together and
+	 * the two shapes can be compared on one press.
+	 */
+	let e_layout = "curve";
+	let e_w = 390;
+	let e_h = 720;
+
+	let nonce = 0;
+	const replay = () => (nonce += 1);
+	// a layout switch is a different machine arriving, and the comparison is the
+	// point of having the switch
+	$: m_layout, replay();
+
+	let e_copied = false;
+	const e_copy = () =>
+		clip("KNOBS", ent_knobs, () => {
+			e_copied = true;
+			setTimeout(() => (e_copied = false), 1500);
+		});
+	const e_reset = () => {
+		localStorage.removeItem(E_KEY);
+		e = { ...ENT };
+		replay();
+	};
 </script>
 
 <header>
@@ -340,6 +410,177 @@
 			safety={m_safety}
 			etch={m_etch}
 			graffiti={+k.graffiti}
+			entrance={nonce}
+			{ent_knobs}
+		/>
+	</div>
+
+	<h3>the entrance</h3>
+	<p class="note">
+		Nobody authored a path here. A gear comes in <b>on the rack</b>, rolls along
+		the machine that is already there, and drops into its own slot. Nothing
+		crosses open air, and the <i>speeding up, then settling</i> is not an ease:
+		it is the gear ratio, and it decays to exactly nothing as the gear seats.
+	</p>
+	<p class="note">
+		The walk rides the <b>crests</b> — tip circle on tip circle, <i>Lift</i>
+		further out than mesh. That is not a fudge, it is the only way in: a gear
+		can be phase-exact with <b>one</b> driver, and the instant it touches a
+		second one the two disagree by up to half a tooth. Out on the crests there
+		is no phase to obey, and tangent tip circles cannot overlap — the whole path
+		is collision-free by construction. Only the last stretch, the <i>Drop</i>,
+		is in mesh, and that one is exact to the tooth.
+	</p>
+	<p class="note">
+		So <b>they all come in from the same end</b>, whatever they will turn like
+		when they get there — half of them roll against their resting direction on
+		the way in and settle through zero, which is what happens to a part you roll
+		into a running machine. On the curve that end is the <i>bottom</i>: the
+		chain climbs away from the rack, and you cannot climb a ladder by falling
+		past it.
+	</p>
+	<p class="note">
+		<b>Drive order is why the shapes differ.</b> A planet's driver is the
+		<i>ring</i> — on screen from the first frame and wrapped around everything —
+		so planets may all come at once and <i>Stagger</i> is purely for the look of
+		it. A gear that walked in went over the whole machine, so it waits for every
+		one of them to land. Later gears travel further, not less, and the last one
+		climbs the lot. The train is the exception and an honest one: racks on both
+		sides and neighbours on the others, so some of its gears can't be rolled in
+		at all and fade in place, in turn.
+	</p>
+	<p class="note">
+		Replay is a nonce, and that is the contract rather than a playground trick:
+		the machine rolls in when somebody asks and never when it merely re-solves.
+		Drag the stage width and watch nothing fly.
+	</p>
+
+	<div class="knobs">
+		<label class="wide" title="how far outside mesh the walk rides">
+			Lift <code>{(+e.lift).toFixed(2)}</code>
+			<input
+				type="range"
+				min="0"
+				max="4"
+				step="0.05"
+				bind:value={e.lift}
+				on:change={replay}
+			/>
+			<small>
+				{(+e.lift / (2 * ADD)).toFixed(2)}× tip-to-tip — below 1 the teeth
+				interpenetrate, above it the gear hovers
+			</small>
+		</label>
+		<label title="the share of the last leg spent dropping into the slot">
+			Drop <code>{e.drop}</code>
+			<input
+				type="range"
+				min="0.05"
+				max="1"
+				step="0.05"
+				bind:value={e.drop}
+				on:change={replay}
+			/>
+		</label>
+		<label title="seconds to walk the long side of the frame — one speed for all">
+			Roll <code>{e.roll}s</code>
+			<input
+				type="range"
+				min="0.1"
+				max="2"
+				step="0.05"
+				bind:value={e.roll}
+				on:change={replay}
+			/>
+		</label>
+		<label title="…but no gear's trip is shorter than this">
+			Floor <code>{e.min}s</code>
+			<input
+				type="range"
+				min="0"
+				max="0.8"
+				step="0.02"
+				bind:value={e.min}
+				on:change={replay}
+			/>
+		</label>
+		<label title="between one gear seating and the next setting off">
+			Stagger <code>{e.stagger}s</code>
+			<input
+				type="range"
+				min="0"
+				max="0.6"
+				step="0.01"
+				bind:value={e.stagger}
+				on:change={replay}
+			/>
+		</label>
+		<label title="the frame fades — racks never fly">
+			Frame fade <code>{e.frame}s</code>
+			<input
+				type="range"
+				min="0"
+				max="1.5"
+				step="0.05"
+				bind:value={e.frame}
+				on:change={replay}
+			/>
+		</label>
+		<label title="the share of its own trip a gear spends fading up">
+			Gear fade <code>{e.fade}</code>
+			<input
+				type="range"
+				min="0.05"
+				max="1"
+				step="0.05"
+				bind:value={e.fade}
+				on:change={replay}
+			/>
+		</label>
+		<label class="wide" title="the ring's alone: how much of itself a planet turns">
+			Sweep <code>{(+e.sweep).toFixed(2)}</code>
+			<input
+				type="range"
+				min="0.2"
+				max="6.28"
+				step="0.02"
+				bind:value={e.sweep}
+				on:change={replay}
+			/>
+			<small>{((+e.sweep * 180) / Math.PI).toFixed(0)}° of its own turn</small>
+		</label>
+
+		<span class="actions">
+			<button class="accent" on:click={replay}>Replay</button>
+			<button on:click={e_copy}>{e_copied ? "Copied!" : "Copy KNOBS"}</button>
+			<button on:click={e_reset} disabled={!e_moved.length}>
+				Reset{e_moved.length ? ` (${e_moved.length} moved)` : ""}
+			</button>
+		</span>
+	</div>
+
+	<label class="wide">
+		Box <code>{e_w}×{e_h}</code>
+		<input type="range" min="300" max="900" step="10" bind:value={e_w} />
+		<input type="range" min="360" max="1000" step="10" bind:value={e_h} />
+		<select bind:value={e_layout} on:change={replay}>
+			<option value="curve">curve (overlay, narrow)</option>
+			<option value="train">train (narrow)</option>
+			<option value="ring">ring (wide)</option>
+		</select>
+	</label>
+
+	<!-- the same component, under the knobs that drive it — see e_layout -->
+	<div class="stage machine" style="width:{e_w}px;height:{e_h}px">
+		<Gears
+			variant="hero"
+			sizes={SIZES}
+			layout={e_layout}
+			safety={m_safety}
+			etch={m_etch}
+			graffiti={+k.graffiti}
+			entrance={nonce}
+			{ent_knobs}
 		/>
 	</div>
 
@@ -426,6 +667,7 @@
 		max-width: 100%;
 		background: var(--background-body);
 	}
+
 	/* the island's own furniture, laying out around the shell's intrusion the
 	   way the notch discipline says it should */
 	.fake {

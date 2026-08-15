@@ -142,8 +142,9 @@
 	$: localStorage.setItem(E_KEY, JSON.stringify(e));
 	$: ent_knobs = {
 		lift: +e.lift,
+		near: +e.near,
 		drop: +e.drop,
-		roll: +e.roll,
+		tps: +e.tps,
 		min: +e.min,
 		stagger: +e.stagger,
 		frame: +e.frame,
@@ -482,14 +483,14 @@
 				on:change={replay}
 			/>
 		</label>
-		<label title="seconds to walk the long side of the frame — one speed for all">
-			Roll <code>{e.roll}s</code>
+		<label title="how fast a gear turns on its way in — its own teeth per second">
+			Speed <code>{e.tps}t/s</code>
 			<input
 				type="range"
-				min="0.1"
-				max="2"
-				step="0.05"
-				bind:value={e.roll}
+				min="5"
+				max="150"
+				step="5"
+				bind:value={e.tps}
 				on:change={replay}
 			/>
 		</label>

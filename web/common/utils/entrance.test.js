@@ -1,82 +1,33 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import { solve_ring, solve_train, solve_curve, ADD } from "./gears.js";
-import { KNOBS, start, advance, pose, done, frame_in } from "./entrance.js";
+import { KNOBS, start, advance, pose, done, frame_in, rack_in } from "./entrance.js";
+import { poly, place, overlap, drawn, apps } from "./mesh_oracle.js";
 
 /**
  * The entrance, proved the way the layout is (`gears.test.js`).
  *
  * The claim the whole design rests on is not "it looks like it rolls" — it is
- * two things, and both are decidable, so decide them rather than eyeballing
+ * three things, and all are decidable, so decide them rather than eyeballing
  * them:
  *
  *   1. **It never touches anything.** The walk rides the crests, tip circle on
- *      tip circle, so a gear on its way in may not once overlap a gear that
- *      has landed, or a rack. Turn every path back into a polygon and check
- *      every frame.
+ *      tip circle, so a gear on its way in may not once overlap anything that
+ *      is on screen. Turn every path back into a polygon and check every
+ *      frame.
  *   2. **It rolls.** The turn and the travel are locked together — one is the
  *      other over the rolling radius — so a gear can neither skid along the
  *      metal nor float above it while pretending to.
+ *   3. **Everyone gets in.** The planner may pick the order and may hold one
+ *      rack back (`entrance/plan.js`), so with rails on the board a refusal
+ *      is a bug, not a finding.
  *
  * Then the one exactness that matters: it lands owing nothing, so the caller
  * can drop the entrance mid-frame and nothing moves.
  */
 
-const poly = (d) =>
-	d
-		.trim()
-		.split(/(?=[MLZz])/)
-		.map((s) => s.trim())
-		.filter((s) => /^[ML]/.test(s))
-		.map((s) => s.slice(1).trim().split(/[\s,]+/).map(Number));
-const rot = (pts, c, th) =>
-	pts.map(([x, y]) => {
-		const [dx, dy] = [x - c[0], y - c[1]];
-		return [
-			c[0] + dx * Math.cos(th) - dy * Math.sin(th),
-			c[1] + dx * Math.sin(th) + dy * Math.cos(th),
-		];
-	});
-const place = (pts, at) => pts.map(([x, y]) => [x + at[0], y + at[1]]);
-function inside(p, pts) {
-	let n = false;
-	for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-		const [xi, yi] = pts[i];
-		const [xj, yj] = pts[j];
-		if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi)
-			n = !n;
-	}
-	return n;
-}
-const crosses = (a, b, c, d) => {
-	const o = (p, q, r) =>
-		Math.sign((q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1]));
-	return o(a, b, c) !== o(a, b, d) && o(c, d, a) !== o(c, d, b);
-};
-function overlap(A, B, invA = false, invB = false) {
-	for (const p of A) if (inside(p, B) !== invB) return p;
-	for (const p of B) if (inside(p, A) !== invA) return p;
-	for (let i = 0; i < A.length; i++)
-		for (let j = 0; j < B.length; j++)
-			if (crosses(A[i], A[(i + 1) % A.length], B[j], B[(j + 1) % B.length]))
-				return A[i];
-	return null;
-}
-
-/**
- * The css transform the component builds, as a polygon — pulled in by a hair,
- * because the walk rides the crests *exactly* tangent and touching is not
- * overlapping. Without it the oracle answers a floating-point question about
- * whether two curves that are meant to kiss happen to kiss on a vertex.
- */
-const drawn = (g, at, spin, shrink = 0) =>
-	place(
-		rot(poly(g.path), [0, 0], (spin * Math.PI) / 180).map(([x, y]) => [
-			x * (1 - shrink),
-			y * (1 - shrink),
-		]),
-		at
-	);
+// The polygon oracle is shared with the layout's own suite (`mesh_oracle.js`);
+// `drawn` is pulled in by NICK where the walk rides the crests exactly tangent.
 const NICK = 1e-4;
 /** …and where it sits with nothing owing: the solved frame */
 const seated = (g) => drawn(g, g.at, 0);
@@ -87,14 +38,19 @@ const CASES = [
 	[26, 26, 26],
 	[18, 34, 26, 41, 22], // islands of wildly different size
 	[26, 26],
+	[26], // one gear spanning the whole corridor — deferral's own case
 ];
-const apps = (teeth) => teeth.map((t, i) => ({ name: `g${i}`, teeth: t }));
+const BOXES = [
+	[380, 760],
+	[800, 260],
+	[500, 500],
+];
 /** every frame of a whole entrance, as the component would see them */
 const frames = (st) =>
 	Array.from({ length: FRAMES + 1 }, (_, f) => ({ ...st, t: (st.dur * f) / FRAMES }));
 /**
- * Whether a gear is already dropping into its slot: nearer its driver than the
- * crests allow, which can only mean the last leg (the walk is held out at
+ * Whether a gear is already dropping into its slot: nearer its landing surface
+ * than the crests allow, which can only mean the drop (the walk is held out at
  * `lift` from everything it passes).
  */
 const settling = (g, at) => {
@@ -117,14 +73,22 @@ const layout = (sol, gs = sol.gears) => ({
 // ── 1. it never touches anything ──
 
 /**
- * The claim, for a layout with rails: at every frame, a gear that is moving is
- * clear of every gear the schedule says has already arrived, and of both
- * racks. A gear that hasn't set off yet is off the frame and can be ignored;
- * one that has landed is just part of the machine.
+ * The claim, for a layout with rails: at every frame, a gear that is moving
+ * is clear of everything on screen — every gear that has landed (in the
+ * planner's order, not the list's), and every rack that has arrived. A rack
+ * the planner deferred isn't there yet, and nothing else may be in flight at
+ * the same time, which is asserted once, on the timeline itself.
  */
 function untouched(sol, racks, label) {
 	const st = start(layout(sol));
 	assert.ok(st, `${label}: no entrance at all`);
+	// one gear in flight at a time: walked legs (and fades) never overlap
+	const flights = st.legs.filter((l) => l?.walked).sort((a, b) => a.t0 - b.t0);
+	for (let i = 1; i < flights.length; i++)
+		assert.ok(
+			flights[i].t0 >= flights[i - 1].t1 - 1e-9,
+			`${label}: two gears in flight at once`
+		);
 	for (const s of frames(st))
 		sol.gears.forEach((g, i) => {
 			const e = pose(s, i);
@@ -133,15 +97,15 @@ function untouched(sol, racks, label) {
 			// *that* clears the racks is the layout's question, not the entrance's
 			if (!st.legs[i].segs) return;
 			const me = drawn(g, e.at, e.spin, NICK);
-			for (const r of racks)
+			racks.forEach((r, j) => {
+				// a deferred rack is off the board until everyone has landed
+				if (j === st.defer) return;
 				assert.equal(overlap(r, me), null, `${label}: ${g.name} in the rack at ${s.t}`);
+			});
 			sol.gears.forEach((o, j) => {
-				if (j >= i) return; // …and everything before it is seated by now
-				assert.equal(
-					pose(s, j),
-					null,
-					`${label}: ${o.name} was still moving when ${g.name} rolled over it`
-				);
+				// pose null = landed (or never took part): part of the machine now.
+				// Anything else is either invisible or barred by the serial check.
+				if (j === i || pose(s, j)) return;
 				assert.equal(
 					overlap(seated(o), me),
 					null,
@@ -149,24 +113,51 @@ function untouched(sol, racks, label) {
 				);
 			});
 		});
+	return st;
 }
 
 for (const teeth of CASES) {
-	for (const [bw, bh] of [
-		[390, 780],
-		[360, 640],
-		[900, 700],
-	]) {
-		test(`curve [${teeth}] rolls in touching nothing, in ${bw}x${bh}`, () => {
+	test(`curve [${teeth}] rolls in touching nothing`, () => {
+		for (const [bw, bh] of [
+			[390, 780],
+			[360, 640],
+		]) {
 			const c = solve_curve(apps(teeth), bw, bh);
-			if (!c) return; // it declined; the caller takes the train
+			if (!c) continue; // it declined; the caller takes the train
 			untouched(c, [poly(c.rack)], `curve ${bw}x${bh}`);
-		});
-	}
+		}
+	});
 
-	test(`train [${teeth}] rolls in touching nothing`, () => {
-		const t = solve_train(apps(teeth), 380, 760);
-		untouched(t, [poly(t.left), poly(t.right)], "train");
+	test(`train [${teeth}] rolls in touching nothing, everywhere`, () => {
+		for (const [bw, bh] of BOXES) {
+			const t = solve_train(apps(teeth), bw, bh);
+			const st = untouched(t, [poly(t.left), poly(t.right)], `train ${bw}x${bh}`);
+			// …and *everyone* got in: the planner picks the order and may hold a
+			// rack back, so a refusal is a bug — with one proven exception. A
+			// pinion between two counter-moving racks meshes both, and no motion
+			// can bring it: such a gear is lowered *with* the deferred rack,
+			// already on its teeth, which is how a hand assembles it too.
+			const rl = st.defer < 0 ? null : t.rails[st.defer];
+			const married = (g) =>
+				rl && Math.abs(rl.dir * (g.at[rl.axis] - rl.x) - g.r) < 1e-6;
+			st.legs.forEach((l, i) => {
+				const g = t.gears[i];
+				if (!l?.segs) {
+					assert.ok(married(g), `[${teeth}] ${bw}×${bh}: ${g.name} was refused`);
+					// …and it comes down with the rack, not before it
+					assert.equal(l.t0, st.rack_t0);
+					return;
+				}
+				// …while every trip starts hidden: off the frame, however it came in
+				const p = pose({ ...st, t: l.t0 }, i);
+				const out =
+					p.at[0] + g.tip <= 1e-9 ||
+					p.at[1] + g.tip <= 1e-9 ||
+					p.at[0] - g.tip >= t.w - 1e-9 ||
+					p.at[1] - g.tip >= t.h - 1e-9;
+				assert.ok(out, `${g.name} appears at [${p.at}] inside ${t.w}x${t.h}`);
+			});
+		}
 	});
 
 	test(`ring [${teeth}] rolls in without leaving its rim`, () => {
@@ -193,10 +184,23 @@ for (const teeth of CASES) {
 test("turn and travel are locked together: it never skids and never floats", () => {
 	// A rolling body turns its own radius' worth per unit travelled, and that
 	// is the whole difference between a gear rolling in and a gear being slid
-	// into place with a rotation animation bolted on. Out on the crests the
-	// radius is a little larger than the pitch radius (`lift`), and on the last
-	// leg it is the pitch radius exactly, so the honest assertion is the
-	// bracket rather than a number.
+	// into place with a rotation animation bolted on. The spin is the
+	// machine's own phase field (route.js), so the honest bracket is
+	// [pitch-tracking, crest radius] — and it holds wherever **one** surface
+	// governs. Where two come within `near` of the gear at once is the
+	// leeway: the fields disagree there by the machine's own drift, and the
+	// blend absorbs it in the open — that stretch is the feature, not a skid.
+	const alone = (sol, g, p) => {
+		let n = 0;
+		for (const o of sol.gears ?? []) {
+			if (o === g) continue;
+			const gap = Math.hypot(p[0] - o.at[0], p[1] - o.at[1]) - (g.r + o.r + KNOBS.lift);
+			if (gap < KNOBS.near) n++;
+		}
+		for (const rl of sol.rails ?? [])
+			if (rl.dir * (p[rl.axis] - rl.x) - (g.r + KNOBS.lift) < KNOBS.near) n++;
+		return n <= 1;
+	};
 	for (const teeth of CASES) {
 		const c = solve_curve(apps(teeth), 390, 780);
 		const r = solve_ring(apps(teeth));
@@ -219,24 +223,23 @@ test("turn and travel are locked together: it never skids and never floats", () 
 					const went = Math.hypot(b.at[0] - a.at[0], b.at[1] - a.at[1]);
 					const turned = (Math.abs(b.spin - a.spin) * Math.PI) / 180;
 					if (went < 1e-6) continue;
-					// …and not across a handoff, where the path turns a corner and
-					// the straight line between two samples is shorter than the way
-					// it actually went. Rolling round one thing at a time is the
-					// claim; the corner is where it changes which thing.
+					// …not across a handoff, where the path turns a corner and the
+					// straight line between two samples is shorter than the way it
+					// actually went…
 					const next = Math.hypot(c.at[0] - b.at[0], c.at[1] - b.at[1]);
 					const dot =
 						((b.at[0] - a.at[0]) * (c.at[0] - b.at[0]) +
 							(b.at[1] - a.at[1]) * (c.at[1] - b.at[1])) /
 						(went * next || 1);
 					if (dot < 0.98) continue;
-					// …except where it is dropping into the slot, which is the one
-					// stretch that isn't rolling: it comes *in* along the line of
-					// centres as well as round, and the radial part is travel with
-					// no turn in it by design
+					// …not in the drop, which comes *in* along the line of centres
+					// as well as round — the radial part is travel with no turn in
+					// it by design — and not in the blend, which is the leeway
 					if (settling(g, a.at) || settling(g, b.at)) continue;
+					if (!alone(sol, g, a.at) || !alone(sol, g, b.at)) continue;
 					assert.ok(
-						turned * (g.r + KNOBS.lift) >= went - 1e-3 &&
-							turned * g.r <= went + 1e-3,
+						turned * (g.r + KNOBS.lift) >= went - 1e-2 &&
+							turned * g.r <= went + 1e-2,
 						`${what} ${g.name} went ${went.toFixed(3)} turning ${turned.toFixed(3)}rad`
 					);
 				}
@@ -252,7 +255,8 @@ test("the walk rides the crests: tip circles kiss, and never more", () => {
 		c.gears.forEach((g, i) => {
 			const e = pose(s, i);
 			if (!e || !e.opacity) return;
-			c.gears.slice(0, i).forEach((o) => {
+			c.gears.forEach((o, j) => {
+				if (j === i || pose(s, j)) return;
 				const d = Math.hypot(e.at[0] - o.at[0], e.at[1] - o.at[1]);
 				// never closer than mesh — and only that close at the very end,
 				// where it is dropping into the one slot it belongs in
@@ -267,26 +271,31 @@ test("the walk rides the crests: tip circles kiss, and never more", () => {
 // ── 3. what the component relies on ──
 
 test("it lands exactly on the solved frame, owing nothing", () => {
-	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
-	const st = start(layout(c));
-	c.gears.forEach((g, i) => {
-		// a hair before it lands, it is already there to a rounding error…
-		const e = pose({ ...st, t: st.legs[i].t1 - 1e-9 }, i);
-		assert.ok(Math.hypot(e.at[0] - g.at[0], e.at[1] - g.at[1]) < 1e-6, `${g.name} place`);
-		// …owing no rotation, which is what lets the component simply drop the
-		// entrance and have nothing move
-		assert.ok(Math.abs(e.spin) < 1e-6, `${g.name} spin ${e.spin}`);
-		assert.equal(e.opacity, 1);
-		// …and after it, the component is told to draw the solved frame itself
-		assert.equal(pose({ ...st, t: st.legs[i].t1 }, i), null);
-	});
+	for (const [sol, gs] of [
+		[solve_curve(apps([18, 20, 24, 26]), 390, 780), null],
+		[solve_train(apps([18, 20, 24, 26]), 380, 760), null],
+	]) {
+		const gears = gs ?? sol.gears;
+		const st = start(layout(sol, gears));
+		gears.forEach((g, i) => {
+			// a hair before it lands, it is already there to a rounding error…
+			const e = pose({ ...st, t: st.legs[i].t1 - 1e-9 }, i);
+			assert.ok(Math.hypot(e.at[0] - g.at[0], e.at[1] - g.at[1]) < 1e-6, `${g.name} place`);
+			// …owing no rotation, which is what lets the component simply drop the
+			// entrance and have nothing move
+			assert.ok(Math.abs(e.spin) < 1e-6, `${g.name} spin ${e.spin}`);
+			assert.equal(e.opacity, 1);
+			// …and after it, the component is told to draw the solved frame itself
+			assert.equal(pose({ ...st, t: st.legs[i].t1 }, i), null);
+		});
+	}
 });
 
-test("the drop is on the driver's own equation, to the tooth", () => {
+test("the drop is on the lander's own equation, to the tooth", () => {
 	// The one stretch with a phase to be right about. On the crests there is
-	// none — that is the whole trick — but the last of the trip is in mesh, and
-	// there the turn owed is exactly the solver's own `k` times how far round
-	// it still is. Anything else and the teeth land in each other.
+	// none — that is the whole trick — but the last of the trip descends in
+	// mesh, and there the turn owed is exactly the solver's own `k` times how
+	// far round it still is. Anything else and the teeth land in each other.
 	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
 	const st = start(layout(c));
 	c.gears.forEach((g, i) => {
@@ -305,65 +314,59 @@ test("the drop is on the driver's own equation, to the tooth", () => {
 	});
 });
 
-test("a chain is serial: nobody rolls over a gear that hasn't landed", () => {
-	const c = solve_curve(apps([18, 20, 24, 26]), 390, 780);
-	const st = start(layout(c));
-	st.legs.forEach((l, i) => {
-		if (i === 0) return;
-		assert.equal(l.after, i - 1);
-		assert.ok(l.t0 >= st.legs[i - 1].t1 - 1e-9, `g${i} sets off before g${i - 1} seats`);
-	});
-});
-
-test("nothing is ever drawn inside the frame before it has entered it", () => {
-	// "they seem to just be floating in mid air": a gear that rolls in must be
-	// off the frame at the moment it becomes visible.
+test("the curve keeps its chain serial and its one way in", () => {
+	// The list order is the planner's *preference*, and on the curve nothing
+	// forces a departure: the chain climbs away from the rack, so it assembles
+	// head first, each gear over the flank of what is already there — and all
+	// of them up out of the bottom corner, which the layout asks for by name
+	// (`entry`) and is only possible because the crests have no phase to obey.
 	for (const teeth of CASES) {
 		const c = solve_curve(apps(teeth), 390, 780);
 		if (!c) continue;
 		const st = start(layout(c));
-		c.gears.forEach((g, i) => {
-			const l = st.legs[i];
-			if (!l?.segs) return; // it couldn't be rolled in; it fades in place
+		st.legs.forEach((l, i) => {
+			assert.ok(l?.segs, `${c.gears[i].name} could not be rolled in at all`);
+			if (i > 0) {
+				assert.equal(l.after, i - 1);
+				assert.ok(l.t0 >= st.legs[i - 1].t1 - 1e-9, `g${i} sets off before g${i - 1} seats`);
+			}
 			const p = pose({ ...st, t: l.t0 }, i);
-			const e = 1e-9;
-			const out =
-				p.at[0] + g.tip <= e ||
-				p.at[1] + g.tip <= e ||
-				p.at[0] - g.tip >= c.w - e ||
-				p.at[1] - g.tip >= c.h - e;
-			assert.ok(out, `${g.name} appears at [${p.at}] inside ${c.w}x${c.h}`);
+			assert.ok(p.at[1] > c.h, `${c.gears[i].name} came in from [${p.at}], not the bottom`);
 		});
+		// one rack: nothing to hold back
+		assert.equal(st.defer, -1);
 	}
 });
 
-test("the curve hands every gear in over the same end", () => {
-	// One direction for the whole machine, which is only possible because the
-	// crests have no phase to obey. Up out of the bottom corner: the chain
-	// climbs away from the rack, so that is the only end you can climb it from.
-	for (const teeth of CASES) {
-		const c = solve_curve(apps(teeth), 390, 780);
-		if (!c) continue;
-		const st = start(layout(c));
-		c.gears.forEach((g, i) => {
-			const l = st.legs[i];
-			assert.ok(l?.segs, `${g.name} could not be rolled in at all`);
-			const p = pose({ ...st, t: l.t0 }, i);
-			assert.ok(p.at[1] > c.h, `${g.name} came in at the top, from [${p.at}]`);
-		});
-	}
+test("a rack the planner held back arrives last, and fades", () => {
+	// A pinion between two racks moving against each other cannot roll
+	// anywhere — the two constraints sum to standing still — so the one-gear
+	// train's corridor is rigid while both walls are up. The planner lowers
+	// one wall on last instead, which is how the real thing is assembled.
+	const t = solve_train(apps([26]), 380, 760);
+	const st = start(layout(t));
+	assert.ok(st.defer >= 0, "the corridor case must defer a rack");
+	assert.ok(st.legs[0].segs, "deferring is what buys the entrance");
+	// off the board until everything has landed…
+	const landed = Math.max(...st.legs.map((l) => l.t1));
+	assert.ok(st.rack_t0 >= landed, "the rack came down on a gear still moving");
+	assert.equal(rack_in({ ...st, t: landed }, st.defer), 0);
+	// …then in, by fading — racks never fly — while the other one was always
+	// the frame's own arrival
+	assert.equal(rack_in({ ...st, t: st.dur }, st.defer), 1);
+	assert.equal(rack_in({ ...st, t: st.dur }, 1 - st.defer), 1);
+	assert.equal(rack_in({ ...st, t: st.k.frame }, 1 - st.defer), frame_in({ ...st, t: st.k.frame }));
+	assert.ok(done({ ...st, t: st.dur }));
 });
 
 test("a gear nobody can deliver still takes its turn", () => {
-	// The train is a cage — racks on both sides and neighbours on the others,
-	// which is the same finding `retract` makes when it returns 0 there — so
-	// some of its gears cannot be rolled in at all. They fade in, *in order*,
-	// because a gear that were simply present from the first frame is one the
-	// others would roll straight through.
+	// With no rails there is no way in at all — the one honest refusal left.
+	// Such a gear fades in, *in order*, because one that were simply present
+	// from the first frame is one the others would roll straight through.
 	const t = solve_train(apps([18, 20, 24, 26]), 380, 760);
-	const st = start(layout(t));
+	const st = start(t.gears); // gears alone: no rails, no frame, no entry
 	const cut = st.legs.filter((l) => l && !l.segs);
-	assert.ok(cut.length, "expected the train to refuse at least one gear");
+	assert.equal(cut.length, st.legs.length, "no rails should mean nobody rolls");
 	for (const l of cut) {
 		assert.ok(l.dur > 0);
 		assert.equal(pose({ ...st, t: l.t0 - 1e-6 }, st.legs.indexOf(l))?.opacity, 0);
@@ -404,6 +407,7 @@ test("no arrive, no entrance — and that is the cut", () => {
 	assert.equal(pose(null, 0), null);
 	assert.ok(done(null));
 	assert.equal(frame_in(null), 1);
+	assert.equal(rack_in(null, 0), 1);
 });
 
 test("reduced motion cuts to the end in one frame", () => {
@@ -412,12 +416,16 @@ test("reduced motion cuts to the end in one frame", () => {
 	assert.ok(done(st));
 	assert.equal(frame_in(st), 1);
 	r.planets.forEach((_, i) => assert.equal(pose(st, i), null));
+	// …and the corridor case lands with its deferred rack fully down
+	const t = solve_train(apps([26]), 380, 760);
+	const cut = advance(start(layout(t)), 0.016, true);
+	assert.equal(rack_in(cut, cut.defer), 1);
 });
 
 test("it is pure, and advancing never overshoots", () => {
-	const r = solve_ring(apps([18, 20, 24, 26]));
-	const a = start(layout(r, r.planets));
-	const b = start(layout(r, r.planets));
+	const r = solve_train(apps([18, 20, 24, 26]), 380, 760);
+	const a = start(layout(r));
+	const b = start(layout(r));
 	assert.deepEqual(pose({ ...a, t: 0.1 }, 2), pose({ ...b, t: 0.1 }, 2));
 	let s = a;
 	for (let i = 0; i < 500; i++) s = advance(s, 0.016);

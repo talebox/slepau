@@ -98,6 +98,43 @@ export function app_href(name, path = "") {
 	return base.replace(/\/$/, "") + path;
 }
 
+/** An island's name, as a person reads it. */
+export const label_of = (name) => name[0].toUpperCase() + name.slice(1);
+
+/** An app's door with no trailing slash, in whichever shape we're served. */
+export const door_of = (name) =>
+	(globalThis.HOSTS?.[name]?.href ?? `/${name}/`).replace(/\/$/, "");
+
+/**
+ * The islands this box actually carries — one gear each, in registry order.
+ *
+ * A function and not a constant: `HOSTS` is filled in by `hosts.js` at load,
+ * and a module-level answer would be computed before it exists.
+ *
+ * `teeth` is the giveaway for what belongs here: talebox has none because it
+ * is the *frame*, not a gear. The machine used to keep its own list of names
+ * and its own table of hues beside this one, which is two files describing
+ * one set of islands — and the way a new island gets a gear everywhere except
+ * the one screen that is only gears.
+ */
+export const carried = () =>
+	REGISTRY.filter((e) => e.teeth && globalThis.HOSTS?.[e.name]).map((e) => ({
+		name: e.name,
+		label: label_of(e.name),
+		hue: e.hue_offset ?? 0,
+		// Straight to the app, never the app's front door: a gear is a member's
+		// way into the thing, and `/` is the guest pitch they'd only be bounced
+		// off. Through `app_href`, so that inside the shell a gear for an app
+		// that has *become* an island stays in the shell — otherwise the most
+		// obvious way to reach chunk is the one way that guarantees a
+		// cross-origin page load (new document, new bundle, new socket) and the
+		// island machinery never gets asked.
+		href: app_href(e.name, "/app"),
+		// The probe is always the real door: it asks whether *that* service is
+		// answering, not whether this page can render it.
+		health: door_of(e.name) + "/health",
+	}));
+
 /** Does `path` sit inside this entry's route space? */
 export const owns = (entry, path) =>
 	path === entry.prefix || path.startsWith(entry.prefix + "/");

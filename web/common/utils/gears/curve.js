@@ -1,0 +1,277 @@
+/**
+ * The overlay's narrow pose: **one** rack, up the thumb's edge, with the app
+ * gears hung off it along a curve (docs/ui/chrome.md, "The overlay").
+ *
+ * The orientation is the design, not a detail:
+ *
+ *   - the rack stands **vertical on the right edge**, bottom-right to top-right
+ *   - the **head is your gear**, seated on that rack at the **bottom-right** —
+ *     the corner a thumb is already in, and the one that leads the entrance
+ *   - the curve sweeps from that seat up and across to the **top-left**, and
+ *     the rest of the machine lands along it
+ *
+ * So `apps[0]` is not "the first island", it is *the island you are in* — the
+ * caller orders them (`lead`, `Gears.svelte`). Everything downstream of the
+ * head is reachable-but-secondary, which is the same ranking the geometry
+ * makes: the further up the curve, the further from the hand.
+ *
+ * Why this layout can take a hand-drawn shape when `solve_train` cannot: a
+ * chain's phases all follow from its head's plus the bearing of every link
+ * (`wind`), and the links' bearings are exactly what fixing the curve fixes.
+ * That leaves **one** free number, the head's own phase — and one driver to
+ * spend it on. `solve_train` closes on *two* racks (they are one unrolled
+ * rim), so it has a second equation to satisfy and has to buy it with the
+ * layout: the rack spacing is searched and the folds come out as an answer.
+ * Drop the second rack and the shape goes back to being an *input*. That is
+ * the whole trick, and it is why the curve is the overlay's and not home's —
+ * one rack is no longer a ring unrolled, it is a rack with a chain on it.
+ *
+ * What is *not* free is length: a chain is `Σ(rᵢ + rᵢ₊₁)` long, dictated by
+ * tooth counts, while the curve is as long as the box. They will not agree,
+ * so one of them gives — and it is the **scale**. `fill` is the knob: how
+ * much of the curve the chain may eat, stopping short of 1 so the last gear
+ * (yours) doesn't run into the far corner. Adding an island makes the gears
+ * smaller rather than breaking the layout — the bargain the ring (`pack`
+ * widens) and the train ("the layout that draws the biggest gears") both
+ * already make. `max_r` stops one island drawing a dinner plate, and is the
+ * only clamp.
+ */
+import {
+	P,
+	ADD,
+	DED,
+	PAD,
+	STEP,
+	pitch_r,
+	clears,
+	wind,
+	dress,
+	rack,
+	rack_seat,
+	arrive_chain,
+	centroid,
+} from "./core.js";
+import { chain_retracts } from "./escape.js";
+
+/** a cubic, and its point, by the plainest means there is */
+const bez = (p, t) => {
+	const u = 1 - t;
+	const [a, b, c, d] = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+	return [
+		a * p[0][0] + b * p[1][0] + c * p[2][0] + d * p[3][0],
+		a * p[0][1] + b * p[1][1] + c * p[2][1] + d * p[3][1],
+	];
+};
+
+/**
+ * The next seat along the curve: the first t past `t0` whose point is exactly
+ * `d` from `c`. A cubic's chord length has no closed form, so this one stays
+ * numeric — scanned, then bisected, because the chord distance is only
+ * reliably monotone until the curve turns back on itself, and what is wanted
+ * is the *first* crossing. 32 halvings of a 1/96 span is ~1e-12 of the curve:
+ * exact past what a float viewBox can carry, and this runs inside the frame
+ * search, so it is not the place to be generous.
+ *
+ * null means the curve ran out, which is the one honest failure here.
+ */
+function walk(p, t0, c, d) {
+	const far = (t) => Math.hypot(bez(p, t)[0] - c[0], bez(p, t)[1] - c[1]);
+	const step = (1 - t0) / 96;
+	if (step <= 0) return null;
+	for (let t = t0 + step, lo = t0; t <= 1 + 1e-12; t += step) {
+		if (far(Math.min(t, 1)) < d) {
+			lo = t;
+			continue;
+		}
+		let hi = Math.min(t, 1);
+		for (let i = 0; i < 32; i++) {
+			const m = (lo + hi) / 2;
+			if (far(m) >= d) hi = m;
+			else lo = m;
+		}
+		return hi;
+	}
+	return null;
+}
+
+/**
+ * The frame is found by bisecting on **the walk itself**, and that detail is
+ * the one that bit: a link is a *chord*, and `fill` is a share of the
+ * *parameter*. Solving the arc length instead looks equivalent and isn't — on
+ * a curve bendy enough, the arc can be long enough while the chord between
+ * the ends is shorter than a single link, and the chain runs off the end of a
+ * curve that measured fine. Asking the question we actually mean ("does this
+ * frame seat every gear inside `fill` of the curve?") is monotone in `w`, so
+ * it bisects, and it cannot disagree with the placement because it *is* the
+ * placement.
+ *
+ * Returns null when it genuinely doesn't fit — the caller falls back to the
+ * train. There is no search to widen, on purpose: one rack, one shape.
+ */
+export function solve_curve(apps, box_w = 0, box_h = 0, opts = {}) {
+	const n = apps.length;
+	if (!n) return null;
+	const bw = box_w || 390;
+	const bh = box_h || 780;
+	const {
+		/** how much of the curve the chain is allowed to eat */
+		fill = 0.94,
+		/**
+		 * The biggest a gear may be drawn, as a fraction of the box's short side.
+		 * A guard for the one-or-two-island case, not a second opinion about
+		 * layout: set it low enough to bind in the ordinary case and it silently
+		 * takes the wheel — `fill` stops meaning anything and a sixth island
+		 * stops making the gears smaller.
+		 */
+		max_r = 0.28,
+		/**
+		 * The shape, in fractions of the box's **interior**: bottom-right up to
+		 * top-left. The first point is the head's seat on the rack, so only its
+		 * *y* is a taste — its x is one pitch radius off the rack's pitch line,
+		 * which is geometry.
+		 *
+		 * The interior, and not the viewBox, because a curve authored edge to
+		 * edge hangs half of the first and last gear off the screen: these
+		 * fractions place *centres*, and a centre needs a tip radius of room.
+		 * Inset once, here, and no shape anybody draws later can overflow.
+		 *
+		 * The curve **leaves the rack** — out along the bottom before turning up
+		 * — rather than climbing its face. That is load-bearing, not styling.
+		 * A chain running parallel to a rack is hemmed exactly the way the
+		 * train's is: rack on one side, neighbours on the other two, no *short*
+		 * way out, and `retract` returns 0 for the gears in the middle of it.
+		 * Departing from the rack is what buys the daylight on the outside of
+		 * the bend, and with it the disengage — the vocabulary the whole machine
+		 * says "unsaved" in.
+		 *
+		 * So the curve doesn't dissolve the train's finding by being a curve. It
+		 * dissolves it by being a shape you get to draw, and then drawing one
+		 * that goes somewhere. (The head keeps one foot on the rack whatever you
+		 * draw, so it alone can still come back pinned at some sizes.)
+		 */
+		shape = [
+			[null, 0.94],
+			[0.5, 1.0],
+			[0.1, 0.62],
+			[0.06, 0.06],
+		],
+	} = opts;
+
+	const rs = apps.map((a) => pitch_r(a.teeth));
+	const aspect = bh / bw;
+	/** the widest tip on the chain — the inset every edge owes */
+	const R = Math.max(...rs) + ADD + PAD;
+	/** the rack's pitch line, a tooth in from the right edge */
+	const rack_x = (w) => w - DED;
+	/** …and the head's seat on it: one pitch radius to the teeth's side */
+	const seat_x = (w) => rack_x(w) - rs[0];
+
+	const pts = (w) => {
+		const h = w * aspect;
+		const sx = seat_x(w);
+		return shape.map(([fx, fy]) => [
+			fx === null ? sx : R + fx * Math.max(0, sx - R),
+			R + fy * Math.max(0, h - 2 * R),
+		]);
+	};
+
+	/**
+	 * Seat every gear on the curve this frame draws, or null. Each centre lands
+	 * *on* the curve at exactly a link's chord from the last, so the bearing is
+	 * whatever the curve says — the only thing `wind` needs.
+	 */
+	const seat = (w) => {
+		const p = pts(w);
+		const at = [[seat_x(w), p[0][1]]];
+		let t = 0;
+		for (let i = 1; i < n; i++) {
+			const next = walk(p, t, at[i - 1], rs[i - 1] + rs[i]);
+			if (next === null || next > fill) return null;
+			t = next;
+			at.push(bez(p, t));
+		}
+		return { p, at };
+	};
+
+	// the smallest frame that seats them — monotone, so bisected
+	let lo = 2 * R + 1;
+	let hi = lo;
+	for (let i = 0; i < 48 && !seat(hi); i++) hi *= 1.5;
+	if (!seat(hi)) return null; // no frame does; take the train
+	for (let i = 0; i < 26; i++) {
+		const m = (lo + hi) / 2;
+		if (seat(m)) hi = m;
+		else lo = m;
+	}
+	// …and the one clamp: px per module unit is bw/w, so a *smaller* viewBox is
+	// a bigger gear. Don't let one island draw a dinner plate.
+	const w = Math.max(hi, (Math.max(...rs) * bw) / (max_r * Math.min(bw, bh)));
+	const h = w * aspect;
+	const solved = seat(w);
+	if (!solved) return null;
+	const { p } = solved;
+
+	const chain = apps.map((a, i) => ({
+		...a,
+		r: rs[i],
+		tip: rs[i] + ADD,
+		at: solved.at[i],
+	}));
+	for (let i = 1; i < n; i++)
+		chain[i].b = Math.atan2(
+			-(chain[i].at[1] - chain[i - 1].at[1]),
+			chain[i].at[0] - chain[i - 1].at[0]
+		);
+	// the curvature floor, which is a check and not a search: nothing but
+	// neighbours may touch. On a gentle sweep it never binds; on a fold that
+	// doubles back it does, and then this isn't the layout.
+	const probe = chain.map((g) => ({ ...g, c: g.at }));
+	if (!clears(probe)) return null;
+	if (chain.some((g) => g.at[0] - g.tip < -PAD)) return null;
+	if (chain.some((g) => g.at[1] - g.tip < -PAD || g.at[1] + g.tip > h + PAD))
+		return null;
+
+	// One driver, so one free phase, and the rack takes it: q = 0 and the head
+	// seats itself (`rack_seat`). Everything after that is the chain's own
+	// recurrence.
+	const bar = { kind: "rack", axis: 0, x: rack_x(w), dir: -1 };
+	wind(chain, rack_seat(chain[0].teeth, chain[0].at, bar), -1);
+	chain.forEach(dress);
+	// …and the slot each of them drops into (docs/ui/chrome.md, "The
+	// entrance"): the head on the rack that drives it, the rest on the gear
+	// before them — see `arrive_chain`.
+	arrive_chain(chain, bar, [w, h]);
+	// …and where each drops out of mesh. On an open curve there is daylight on
+	// the outside of the bend, which is the one thing the train cannot offer —
+	// so unlike the train, nothing here comes back pinned but (at most) the
+	// head, whose one foot stays on the rack.
+	chain_retracts(chain, chain, [bar], (i) => (i === 0 ? [bar] : []), centroid(chain));
+
+	return {
+		w,
+		h,
+		vb: [w, h],
+		gears: chain,
+		// one run, one driver: a jam is a wall and everything past it honestly
+		// stops. No `both`, no rider — that whole question was the second rack's.
+		runs: [{ anchor: "right", both: false, gears: chain }],
+		rack: rack(rack_x(w), -1, 0, 0, h),
+		// The one rail anything can be delivered on, and the end it comes from:
+		// **up out of the bottom corner**, the same one the parked gear lives in.
+		//
+		// That direction is the layout's, not a taste. The chain *climbs away*
+		// from the rack, so its seats are all up-and-left of the gear that
+		// drives them. A gear sent down the rack meets the chain's near flank
+		// moving downwards, rolls the wrong way round it, and ends up in the
+		// crevice between the chain and the rack with nowhere to go — you cannot
+		// climb a ladder by falling past it. Sent up, it rolls up the flank the
+		// way the seats go and arrives at every one of them.
+		rails: [{ axis: 0, x: rack_x(w), dir: -1 }],
+		frame: [w, h],
+		entry: { w: -1 },
+		// the rack runs against the gear it drives, at the teeth's own speed
+		rack_slide: -P * STEP * chain[0].dir,
+		// the shape it walked, for the playground to draw and nobody else
+		path: `M ${p[0][0]} ${p[0][1]} C ${p[1][0]} ${p[1][1]} ${p[2][0]} ${p[2][1]} ${p[3][0]} ${p[3][1]}`,
+	};
+}

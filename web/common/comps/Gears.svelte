@@ -8,15 +8,17 @@
 	 * when an island is added, removed, or grown. The math is proved in
 	 * `gears.test.js`; this file only decides what to show.
 	 *
-	 * Two layouts, picked by viewport:
+	 * Three poses, and `solve_machine` picks between them:
 	 *   - wide   → the planetary ring: app gears mesh *inside* the talebox
 	 *              ring, all turning the same way (internal meshing).
 	 *   - narrow → the ring unrolled: two vertical racks with the app gears
 	 *              chained between them — one serpentine, so nothing is
 	 *              disjoint. The solver picks the rack spacing and fold that
 	 *              draw the biggest gears in the box it is given.
+	 *   - curve  → the overlay's: one rack, and the chain hung off it along a
+	 *              drawn shape.
 	 *
-	 * Both layouts speak the same units (the gear module), render in the one
+	 * All three speak the same units (the gear module), render in the one
 	 * <svg> below, and place every gear by a transform of a path centred on
 	 * its own origin — so a gear's size is identical across layouts by
 	 * construction, its DOM node survives a layout switch (the {#each} is
@@ -32,6 +34,8 @@
 	 * against gears that had been turning since page load. One clock makes
 	 * desync unrepresentable — re-solves, branch swaps and background tabs
 	 * all stay meshed, because the solver's guarantee holds at *every* phi.
+	 * It is also why the parts below take numbers and not durations: nothing
+	 * in `gears/` may own a timeline, so nothing in there can drift.
 	 *
 	 * The machine measures its box to choose a fold, so it needs a real one.
 	 * The contract is one line: **put it in a positioned box of the size you
@@ -61,13 +65,24 @@
 	 * A down gear dims; it does not stop. Stopping one gear of a mesh draws a
 	 * jam — a claim about the whole machine — when what happened is that one
 	 * service isn't answering.
+	 *
+	 * This file is the assembly: props, the clock, the entrance, and what the
+	 * three poses have in common. The parts are one room each, in `gears/`, on
+	 * the seam where a thing is made of one material — so its tones live with
+	 * its geometry and neither can be retuned without the other:
+	 *
+	 *   - `gears/Frame.svelte`    — the machine's body as a target.
+	 *   - `gears/Rack.svelte`     — one rack; the train has two, the curve one.
+	 *   - `gears/Conveyor.svelte` — the loop anything written on a rack rides.
+	 *   - `gears/Grain.svelte`    — the finish, scattered over the metal.
+	 *   - `gears/Rim.svelte`      — the frame's word, turning or travelling.
+	 *   - `gears/Host.svelte`     — the instance badge.
 	 */
 	import { onMount, onDestroy } from "svelte";
-	import { app_href, BASE_TEETH } from "@stores/registry";
+	import { carried, BASE_TEETH } from "@stores/registry";
 	import {
-		solve_ring,
-		solve_train,
-		solve_curve,
+		solve_machine,
+		stalled,
 		STEP,
 		P,
 		PAD,
@@ -82,7 +97,13 @@
 		pose as ent_pose,
 		done as ent_done,
 		frame_in,
+		rack_in,
 	} from "@utils/entrance";
+	import Frame from "./gears/Frame.svelte";
+	import Rack from "./gears/Rack.svelte";
+	import Grain from "./gears/Grain.svelte";
+	import Rim from "./gears/Rim.svelte";
+	import Host from "./gears/Host.svelte";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
 	export let variant = "hero";
@@ -112,25 +133,20 @@
 	 *
 	 * Off everywhere else, and deliberately not on home: two racks running
 	 * opposite ways is what unrolling a ring *means*, and home is the ring.
+	 *
+	 * A wish, not an order — `solve_machine` asks the curve first and falls
+	 * through to the train when the chain won't sit on it.
 	 */
 	export let curve = false;
 	/**
-	 * Whose gear leads — the island you are in. On the curve it takes the head:
-	 * the seat on the rack at the bottom-right, which is the corner a thumb is
-	 * already in and the one the entrance comes from.
-	 *
-	 * Only the curve reorders. The ring and the train keep registry order on
-	 * purpose: a launcher whose items move is a launcher you can't learn, and
-	 * the shortcut to the app you're in is that you're already in it. The curve
-	 * is the exception because its head isn't a position, it is a *seat* — the
-	 * one gear that meshes the driver — and the nearest thing to hand should be
-	 * the thing you came from.
+	 * Whose gear leads — the island you are in. Only the curve reorders, and
+	 * why is `head_first`'s to say (`gears/machine.js`).
 	 */
 	export let lead = null;
 	/**
-	 * Force a layout: "ring" | "train", or null to ask the viewport, which is
-	 * what every real caller does. The playground sets it, because comparing the
-	 * two poses by resizing the window is not comparing them.
+	 * Force a layout: "ring" | "train" | "curve", or null to ask the viewport,
+	 * which is what every real caller does. The playground sets it, because
+	 * comparing the poses by resizing the window is not comparing them.
 	 */
 	export let layout = null;
 	/**
@@ -187,12 +203,8 @@
 	export let cut = 0.1;
 	/**
 	 * The rim's finish: how many short notches are scattered over its band, and
-	 * how long they are as a fraction of the band's width.
-	 *
-	 * Concentric turning marks were the first try and were wrong: perfectly
-	 * rotationally symmetric, so they held dead still while the ring turned and
-	 * read as a drawn diagram rather than a worked surface. Scattered marks
-	 * turn *with* the metal, which is the whole difference. 0 for a plain rim.
+	 * how long they are as a fraction of the band's width. 0 for a plain rim,
+	 * and `gears/Grain.svelte` for why they are scattered rather than turned.
 	 */
 	export let grain = 100;
 	export let grain_len = 0.18;
@@ -239,49 +251,13 @@
 	// these gears on its own and has to arrive at the same tooth count.
 	const DUR = STEP * 0.85; // seconds per cycle — one cycle is STEP teeth
 
-	// Hue offsets per app (docs/ui/plan.md, "Color"). Talebox sits on the
-	// main hue; each island fans ±15.
-	const HUE = {
-		talebox: 0,
-		auth: 15,
-		chunk: -15,
-		media: 30,
-		vreji: -30,
-		samn: 45,
-		zarci: -45,
-	};
-
-	const cap = (s) => s[0].toUpperCase() + s.slice(1);
-	/** An app's door with no trailing slash, in whichever shape we're served. */
-	const door_of = (n) =>
-		(globalThis.HOSTS?.[n]?.href ?? `/${n}/`).replace(/\/$/, "");
 	const host = globalThis.location?.host ?? "";
-
-	// ── which islands this box carries ──
-	const carry = (() => {
-		const hosts = globalThis.HOSTS ?? {};
-		return ["auth", "chunk", "media", "vreji"]
-			.filter((n) => hosts[n])
-			.map((n) => ({
-				name: n,
-				label: cap(n),
-				// Straight to the app, never the app's front door: a gear is a
-				// member's way into the thing, and `/` is the guest pitch they'd
-				// only be bounced off.
-				//
-				// Through the registry, so that inside the shell a gear for an
-				// app that has *become* an island stays in the shell. Otherwise
-				// the most obvious way to reach chunk is the one way that
-				// guarantees a cross-origin page load — new document, new
-				// bundle, new socket — and the island machinery never gets
-				// asked. Apps that haven't adopted still get their own door.
-				href: app_href(n, "/app"),
-				// The probe is always the real door: it asks whether *that*
-				// service is answering, not whether this page can render it.
-				health: door_of(n) + "/health",
-				hue: HUE[n] ?? 0,
-			}));
-	})();
+	/**
+	 * Which islands this box carries, from the registry — names, hues, doors and
+	 * all. Read once per instance and not at module load, because `hosts.js`
+	 * fills `HOSTS` in as the page comes up.
+	 */
+	const carry = carried();
 	/** name → true/false. Missing means "not asked yet", which draws as up. */
 	let up = {};
 
@@ -408,24 +384,6 @@
 	onDestroy(() => cancelAnimationFrame(raf));
 
 	/**
-	 * The clock's last reading, and the reading each stopped thing is held at.
-	 *
-	 * A gear that stops has to stop *where it was*, not snap back to the solved
-	 * frame — so it gets a frozen sample of the one clock rather than a clock of
-	 * its own. Same rule as the header's: nothing here has an epoch, and a
-	 * stopped thing is still described in the running thing's time.
-	 *
-	 * Two things this has to get right, and both were wrong:
-	 *
-	 * - **The sample must not track the clock.** Written as `$: held = phiu`,
-	 *   Svelte makes the clock a dependency and re-runs it every frame: the
-	 *   "stopped" gear then follows the very clock it is supposed to have left,
-	 *   and disengages while still turning. Reading `phiu` inside a call is what
-	 *   keeps it out of the dependency list.
-	 * - **It is per name, not one number.** A second jam ten seconds later must
-	 *   not shunt the first gear forward to catch up with it.
-	 */
-	/**
 	 * The entrance in flight, or null when the machine is simply sitting there.
 	 *
 	 * **The solve is passed in, and that is load-bearing.** Svelte orders
@@ -470,7 +428,30 @@
 	$: eposes = ent ? gears.map((_, i) => ent_pose(ent, i)) : null;
 	/** the frame fades in, and goes first. Racks never fly. */
 	$: fin = ent ? frame_in(ent) : 1;
+	/** …except the one the planner held back: a corridor exactly one mesh wide
+	 * is rigid with both walls up, so that rack is lowered on *last*, over gears
+	 * that could never have rolled past it (see entrance/plan.js). Indexed like
+	 * `sol.rails` — the train's left, then right. */
+	$: rins = ent ? [rack_in(ent, 0), rack_in(ent, 1)] : null;
 
+	/**
+	 * The clock's last reading, and the reading each stopped thing is held at.
+	 *
+	 * A gear that stops has to stop *where it was*, not snap back to the solved
+	 * frame — so it gets a frozen sample of the one clock rather than a clock of
+	 * its own. Same rule as the header's: nothing here has an epoch, and a
+	 * stopped thing is still described in the running thing's time.
+	 *
+	 * Two things this has to get right, and both were wrong:
+	 *
+	 * - **The sample must not track the clock.** Written as `$: held = phiu`,
+	 *   Svelte makes the clock a dependency and re-runs it every frame: the
+	 *   "stopped" gear then follows the very clock it is supposed to have left,
+	 *   and disengages while still turning. Reading `phiu` inside a call is what
+	 *   keeps it out of the dependency list.
+	 * - **It is per name, not one number.** A second jam ten seconds later must
+	 *   not shunt the first gear forward to catch up with it.
+	 */
 	let phiu = 0;
 	let held = {};
 	$: held = stopped_at(stopped);
@@ -480,112 +461,68 @@
 		return out;
 	}
 
-	$: ring = solve_ring(apps, cut, grain, grain_len, clear);
-	$: train = solve_train(
-		apps,
-		box_w,
-		box_h,
-		door ? "top" : "center",
+	// ── the machine, solved. Exactly one pose per pass; which one, and why in
+	// that order, is `gears/machine.js`.
+	$: machine = solve_machine(apps, {
+		w: box_w,
+		h: box_h,
+		layout,
+		curve,
+		narrow,
+		lead,
+		door,
+		cut,
 		grain,
 		grain_len,
-		clear
-	);
-
-	/**
-	 * Who stops, once something has jammed.
-	 *
-	 * The ring drives its planets one by one, so a planet that leaves takes
-	 * nothing with it.
-	 *
-	 * The train is a chain — but a chain with a driver at **each** end, because
-	 * the two racks are the ring's own rim unrolled: one band, driven as one
-	 * thing. So a break does not simply orphan everything to its right. Each
-	 * side of the break keeps whichever rack it can still reach, and only a
-	 * stretch cut off from *both* stops. A run that hangs off one rack only
-	 * (`both: false`) has one end to lose, and loses it.
-	 *
-	 * The racks themselves never stop for a jam, for the same reason: nothing in
-	 * the machine drives them. The rim does.
-	 */
-	$: jammed = new Set(jams);
-	$: stopped = (() => {
-		const out = new Set(jams);
-		if (!runs.length || !jams.length) return out;
-		for (const run of runs) {
-			const n = run.gears.length;
-			// where the run touches a rack: its head always, and the appointed
-			// rider too when it reaches across
-			const driven = [0, ...(run.both ? [run.rider ?? n - 1] : [])];
-			const live = new Set();
-			const walk = (from, step) => {
-				for (let i = from; i >= 0 && i < n; i += step) {
-					if (jammed.has(run.gears[i].name)) return; // a jam is a wall
-					live.add(i);
-				}
-			};
-			driven.forEach((d) => (walk(d, 1), walk(d, -1)));
-			run.gears.forEach((g, i) => live.has(i) || out.add(g.name));
-		}
-		return out;
-	})();
-	/** a stopped gear — jammed, or cut off from every rack — is held */
-	const frozen = (name, held) => (name in held ? `--phiu:${held[name]};` : "");
-	$: host_font = Math.min(ring.size * 0.06, (ring.size * 0.55) / Math.max(host.length, 1));
-
-	// the active layout, in the shared units all three solvers speak.
-	//
-	// The curve is asked *first* and answers null when the chain won't sit on
-	// it — there is no search to widen, on purpose (one rack, one shape) — so
-	// `curved` is the solver's answer and not the caller's wish, and a decline
-	// falls through to the train exactly as it would have without the knob.
-	$: want_curve = layout ? layout === "curve" : curve && narrow;
-	// `solve_curve` seats apps[0] on the rack, so the order it is handed is the
-	// design: your gear first, the rest climbing away from your hand.
-	$: chain_apps = (() => {
-		const i = lead ? apps.findIndex((a) => a.name === lead) : -1;
-		return i > 0 ? [apps[i], ...apps.filter((_, j) => j !== i)] : apps;
-	})();
-	$: crv = want_curve ? solve_curve(chain_apps, box_w, box_h) : null;
-	$: curved = !!crv;
-	$: unrolled = curved ? false : layout ? layout !== "ring" : narrow;
-	$: vb = curved ? crv.vb : unrolled ? train.vb : [ring.size, ring.size];
-	$: gears = curved ? crv.gears : unrolled ? train.gears : ring.planets;
-	// …and the solve behind them, for the one thing that needs more than the
-	// gears: the entrance, which has to know what rails it may roll them in on.
-	// The ring has none — its planets are inside their driver already.
-	$: sol = curved ? crv : unrolled ? train : ring;
+		clear,
+	});
+	$: pose = machine.pose;
+	/** the winning solver's whole answer — the parts that *are* this pose */
+	$: sol = machine.sol;
+	$: vb = machine.vb;
+	$: gears = machine.gears;
 	// who a jam takes down with it. One run per driven chain — the curve brings
 	// exactly one, which is why its answer is the simple one: a jam is a wall
 	// and everything past it stops.
-	$: runs = curved ? crv.runs : unrolled ? train.runs : [];
+	$: runs = machine.runs;
 
-	// The rim names ride the machine. On the ring they turn with it (on the
-	// unbounded fraction — see the clock). On the train each rack carries its
-	// word the way the ring carries its own: one copy, travelling the rack's
-	// whole length and wrapping around the end. The spacing D is the wrap
-	// period — longer than the visible rack plus the word itself, so there is
-	// never more than one on screen; slid by exactly D per loop, seamlessly.
-	$: conveyor = (() => {
-		const D = train.rim.D;
-		return {
-			D,
-			y0: train.h / 2,
-			dur: (DUR * D) / (P * STEP), // the teeth's own speed
-		};
-	})();
-	$: conv_dur = conveyor.dur;
+	// Who stops, once something has jammed, is the solver's answer, not this
+	// file's: `stalled` walks each run from its drivers and a jam is a wall
+	// (see gears/core.js — the ring has no runs, so a planet takes nothing
+	// with it; a spanning run is driven at both ends and loses only what is
+	// cut off from every driver).
+	$: jammed = new Set(jams);
+	$: stopped = stalled(runs, jams);
+	/** a stopped gear — jammed, or cut off from every rack — is held */
+	const frozen = (name, held) => (name in held ? `--phiu:${held[name]};` : "");
+
+	// The loop the train's rim rides: its word and its finish both wrap on
+	// `rim.D`, not on the tooth pitch (see gears/Conveyor.svelte). One period,
+	// one speed, so the two can never separate.
+	$: conveyor =
+		pose === "train"
+			? {
+					D: sol.rim.D,
+					y0: sol.h / 2,
+					/** one D per loop, each rack its own way */
+					slides: [sol.left_slide, sol.right_slide].map(
+						(s) => Math.sign(s) * sol.rim.D
+					),
+				}
+			: null;
+	$: conv_dur = conveyor ? (DUR * conveyor.D) / (P * STEP) : 1; // the teeth's own speed
 	// the door's veil covers one rack column: gutter, backing, tooth tips
 	$: veil_w = PAD + DED + BACK + ADD + 0.5;
 
-	// The train's instance badge, sized off the frame rather than a hole
-	// (see the ring's host_font) — shrinks for a long hostname, capped so a
-	// short one doesn't loom.
-	$: train_host_font = unrolled
-		? Math.min(
-				Math.min(train.w, train.h) * 0.06,
-				(Math.min(train.w, train.h) * 0.55) / Math.max(host.length, 1)
-			)
-		: 0;
+	// The instance badge, sized off the frame — the ring measures itself, the
+	// train its short side. Shrinks for a long hostname, capped so a short one
+	// doesn't loom. The curve has no room for it.
+	$: badge_span =
+		pose === "ring" ? sol.size : pose === "train" ? Math.min(sol.w, sol.h) : 0;
+	$: badge_font =
+		variant === "hero" && host && badge_span
+			? Math.min(badge_span * 0.06, (badge_span * 0.55) / Math.max(host.length, 1))
+			: 0;
 </script>
 
 <div class="gears-box" bind:clientWidth={box_w} bind:clientHeight={box_h}>
@@ -602,22 +539,15 @@
 			: `--graffiti:${graffiti}`}
 		bind:this={svg}
 	>
-		{#if curved}
+		{#if pose === "curve"}
 			<!-- The overlay's narrow pose: one rack up the right edge — the thumb's
 			     edge — with the gears hung off it along a curve that sweeps to the
 			     top-left. One driver, so the shape was drawn rather than solved for
 			     (see `solve_curve`); the head is your own gear, at the bottom. -->
-			<a
-				class="frame"
-				href={frame_href ?? undefined}
-				title={frame_href ? "Talebox" : undefined}
-				style="opacity:{fin}"
-			>
-				<g class="rack" style="--slide:{crv.rack_slide}px">
-					<path d={crv.rack} />
-				</g>
-			</a>
-		{:else if unrolled}
+			<Frame href={frame_href} opacity={fin}>
+				<Rack d={sol.rack} slide={sol.rack_slide} />
+			</Frame>
+		{:else if pose === "train"}
 			<!-- the ring, unrolled: two racks and the serpentine between them -->
 			<defs>
 				<!-- the fade is *painted*, not masked — a mask makes the browser
@@ -630,221 +560,76 @@
 					id="rack-fade"
 					gradientUnits="userSpaceOnUse"
 					x1="0"
-					y1={train.h * 0.8}
+					y1={sol.h * 0.8}
 					x2="0"
-					y2={train.h * 0.98}
+					y2={sol.h * 0.98}
 				>
 					<stop offset="0" class="veil-out" />
 					<stop offset="1" class="veil-in" />
 				</linearGradient>
 			</defs>
-			<!-- the racks are drawn past both ends so the slide never shows a gap;
-			     no explicit clip needed — the outer <svg>'s own viewBox is that
-			     frame already (train.vb *is* [train.w, train.h]), and stacking a
-			     second clip on the exact same edge is what left Firefox a
-			     wobbling seam: two independent float roundings of one boundary. -->
-			<!-- an <a> rather than a <g> when the frame has somewhere to go: the
-			     racks *are* the rim, so the whole band is the target, and the veils
-			     over them are already pointer-transparent. Inert without an href,
-			     exactly like a planet's anchor in "mark". -->
-			<a class="frame" href={frame_href ?? undefined} title={frame_href ? "Talebox" : undefined}>
-				<g class="rack" style="--slide:{train.left_slide}px">
-					<path d={train.left} />
-				</g>
-				<!-- the far rack is a driver too — both of these are the one rim,
-				     unrolled — so no break in the chain stops either of them -->
-				<g class="rack" style="--slide:{train.right_slide}px">
-					<path d={train.right} />
-				</g>
-				<!-- the racks' finish. It rides the word's conveyor rather than the
-				     rack (see solve_train): same speed, but the loop the word comes
-				     back around on, which is the one the gaps left for it belong to. -->
+			<Frame href={frame_href}>
+				<!-- both racks are drivers: they are the one rim, unrolled, so no
+				     break in the chain stops either of them. Each side is grouped
+				     with its own finish so a deferred rack takes its grain with it;
+				     the columns never overlap, so the regrouping repaints nothing. -->
 				{#each [0, 1] as k}
-					{#if train.rim.grain[k]}
-						<g
-							class="conveyor"
-							style="--slide:{Math.sign(
-								k ? train.right_slide : train.left_slide
-							) * conveyor.D}px"
-						>
-							{#each [-1, 0, 1] as i}
-								<path
-									class="grain"
-									d={train.rim.grain[k]}
-									transform="translate(0 {i * conveyor.D})"
-								/>
-							{/each}
-						</g>
-					{/if}
+					<g style={ent && ent.defer === k ? `opacity:${rins[k]}` : undefined}>
+						<Rack
+							d={k ? sol.right : sol.left}
+							slide={k ? sol.right_slide : sol.left_slide}
+						/>
+						<Grain d={sol.rim.grain[k]} D={conveyor.D} slide={conveyor.slides[k]} />
+					</g>
 				{/each}
 				{#if variant === "hero"}
-					<!-- the rim's name, moving with the rim it is written on:
-					     down the gutter each rack's own way, at the teeth's
-					     own speed -->
-					<g
-						class="conveyor"
-						class:etched={etch}
-						style="--slide:{Math.sign(train.left_slide) *
-							conveyor.D}px;--cdur:{conveyor.dur}s"
-					>
-						<!-- same cut as the ring's — the wall above, the wall below, the
-						     floor between — and here a plain `y` does carry it: these are
-						     not on a path, and the rotation is shared, so the offset lands
-						     in the letters' own down either way -->
-						{#each [-1, 0, 1] as i}
-							{#each etch ? [-1, 1, 0] : [0] as b}
-								<text
-									class="rim-name"
-									class:bevel={b > 0}
-									class:wall={b < 0}
-									font-size={train.rim.font}
-									dominant-baseline="central"
-									transform="rotate(-90 {train.rim.x[0]} {conveyor.y0 +
-										i * conveyor.D})"
-									x={train.rim.x[0]}
-									y={conveyor.y0 + i * conveyor.D + b * train.rim.font * cut}
-									>Talebox</text
-								>
-							{/each}
-						{/each}
-					</g>
-					<g
-						class="conveyor"
-						class:etched={etch}
-						style="--slide:{Math.sign(train.right_slide) *
-							conveyor.D}px;--cdur:{conveyor.dur}s"
-					>
-						{#each [-1, 0, 1] as i}
-							{#each etch ? [-1, 1, 0] : [0] as b}
-								<text
-									class="rim-sub"
-									class:bevel={b > 0}
-									class:wall={b < 0}
-									font-size={train.rim.font}
-									dominant-baseline="central"
-									transform="rotate(90 {train.rim.x[1]} {conveyor.y0 +
-										i * conveyor.D})"
-									x={train.rim.x[1]}
-									y={conveyor.y0 + i * conveyor.D + b * train.rim.font * cut - 0.2}
-									>your story</text
-								>
-							{/each}
-						{/each}
-					</g>
+					<Rim pose="train" {sol} {conveyor} {etch} {cut} />
 				{/if}
 				<!-- over each rack and its word, under the gears. stroke="none"
 				     matters — the svg's default stroke inherits to every child,
 				     and a rect would otherwise show it as a frame. -->
 				<rect
 					width={veil_w}
-					height={train.h + 4}
+					height={sol.h + 4}
 					fill="url(#rack-fade)"
 					stroke="none"
 					pointer-events="none"
 				/>
 				<rect
-					x={train.w - veil_w}
+					x={sol.w - veil_w}
 					width={veil_w}
-					height={train.h + 4}
+					height={sol.h + 4}
 					fill="url(#rack-fade)"
 					stroke="none"
 					pointer-events="none"
 				/>
-			</a>
+			</Frame>
+			<!-- the train has no hole like the ring's to sit in, so the badge rides
+			     the bottom of the frame instead, and — drawn before the gears, not
+			     after — sits behind them rather than papering over one. -->
+			<Host {host} font={badge_font} at={[sol.w / 2, sol.h - badge_font * 1.6]} />
 		{:else}
 			<!-- the planetary ring -->
 			<g
 				class="place"
-				style="transform:translate({ring.c[0]}px,{ring.c[1]}px);opacity:{fin}"
+				style="transform:translate({sol.c[0]}px,{sol.c[1]}px);opacity:{fin}"
 			>
 				<!-- the rim and its word are one object, so they are one target -->
-				<a
-					class="frame"
-					href={frame_href ?? undefined}
-					title={frame_href ? "Talebox" : undefined}
-				>
-					<g class="gear ring" style="--turn:{ring.turn}deg">
-						<path d={ring.path} />
+				<Frame href={frame_href}>
+					<g class="gear ring" style="--turn:{sol.turn}deg">
+						<path d={sol.path} />
 						<!-- the finish, inside the ring's own group so it turns with the
-						     metal, and one path for the lot of them. Drawn before the rim's
-						     words, so they sit on the surface rather than under it. -->
-						{#if ring.grain}
-							<path class="grain" d={ring.grain} />
-						{/if}
+						     metal. Drawn before the rim's words, so they sit on the
+						     surface rather than under it. -->
+						<Grain d={sol.grain} />
 					</g>
-
 					{#if variant === "hero"}
-					<!-- the rim's name turns with the rim — one full revolution
-					     per loop, the only period at which letters come back
-					     around seamlessly — at the teeth's angular speed, which
-					     is what the ring's own --turn already is -->
-					<g class="rim-spin" class:etched={etch} style="--turn:{ring.turn}deg">
-						<path id="rim-top" d={ring.top} class="pin" />
-						<path id="rim-bottom" d={ring.bottom} class="pin" />
-						<!-- Etched: an inverted bevel by *geometry* — and never an SVG
-						     filter. This band lives inside a per-frame transformed,
-						     will-change promoted layer, and a filter in there
-						     re-evaluates every single frame.
-
-						     A cut is not a dark word with a light fringe — that is ink on
-						     metal. It is the metal itself, one step down, with the wall the
-						     light misses above it and the wall it catches below: three
-						     copies, all within a whisker of the rim's own tone, and the
-						     word legible from the edges rather than from its colour.
-
-						     The offsets are three arcs and not a `y`, because a `<text>`
-						     that carries a `<textPath>` has its own x/y ignored — the
-						     path is the position. That is how this managed to look like a
-						     knob that did nothing. -->
-						{#if etch}
-							<!-- <path id="rim-top-lo" d={ring.top_lo} class="pin" />
-							<path id="rim-bottom-lo" d={ring.bottom_lo} class="pin" />
-							<path id="rim-top-hi" d={ring.top_hi} class="pin" />
-							<path id="rim-bottom-hi" d={ring.bottom_hi} class="pin" /> -->
-							<!-- <text font-size={ring.font} class="rim-name wall" dominant-baseline="central">
-								<textPath href="#rim-top-lo" startOffset="50%">TALEBOX</textPath>
-							</text>
-							<text font-size={ring.font} class="rim-sub wall" dominant-baseline="central">
-								<textPath href="#rim-bottom-lo" startOffset="50%">your story</textPath>
-							</text> -->
-							<!-- <text font-size={ring.font} class="rim-name bevel" dominant-baseline="central">
-								<textPath href="#rim-top-hi" startOffset="50%">TALEBOX</textPath>
-							</text>
-							<text font-size={ring.font} class="rim-sub bevel" dominant-baseline="central">
-								<textPath href="#rim-bottom-hi" startOffset="50%">your story</textPath>
-							</text> -->
-						{/if}
-						<text font-size={ring.font} class="rim-name" dominant-baseline="central">
-							<textPath href="#rim-top" startOffset="50%">Talebox</textPath>
-						</text>
-						<text font-size={ring.font} class="rim-sub" dominant-baseline="central">
-							<textPath href="#rim-bottom" startOffset="50%">your story</textPath>
-						</text>
-					</g>
+						<Rim pose="ring" {sol} {etch} {cut} />
 					{/if}
-				</a>
+				</Frame>
 				<!-- outside the anchor: the badge sits in the ring's hole, which is
 				     not the rim, and reads as a fact rather than a destination -->
-				{#if variant === "hero" && host}
-					<text y={-host_font * 0.5} font-size={host_font * 0.85} class="label">
-						Instance at
-					</text>
-					<text y={host_font} font-size={host_font} class="host">{host}</text>
-				{/if}
-			</g>
-		{/if}
-
-		{#if unrolled && variant === "hero" && host}
-			<!-- the train has no hole like the ring's to sit in, so this rides the
-			     bottom of the frame instead, and — drawn before the gears, not
-			     after — sits behind them rather than papering over one. -->
-			<g transform="translate({train.w / 2},{train.h - train_host_font * 1.6})">
-				<text
-					y={-train_host_font * 0.5}
-					font-size={train_host_font * 0.85}
-					class="label">Instance at</text
-				>
-				<text y={train_host_font} font-size={train_host_font} class="host">{host}</text>
+				<Host {host} font={badge_font} />
 			</g>
 		{/if}
 
@@ -928,64 +713,17 @@
 		fill: var(--background);
 		stroke: currentColor;
 	}
-	text {
+	/* Every word in the machine, wherever it is drawn — the parts in `gears/`
+	   have their own scopes, and a scoped `text` rule would not reach them.
+	   Written as one global inside `.gears` rather than scoped-and-repeated,
+	   *and* deliberately left at one class of specificity: everything that
+	   overrides it does so with a single class of its own (.tag, .label,
+	   .rim-sub), and a scoped `.gears text` would outweigh all of them. */
+	:global(.gears text) {
 		fill: var(--text-main);
 		stroke: none;
 		text-anchor: middle;
 		pointer-events: none;
-	}
-	.label {
-		fill: var(--text-muted);
-	}
-	.host {
-		fill: var(--code);
-	}
-	.rim-name {
-		font-weight: bold;
-	}
-	.rim-sub {
-		fill: var(--text-muted);
-	}
-	.rim-name,.rim-sub{
-		letter-spacing: 0.02em;   /* em, not unitless — unitless is invalid CSS */
-		word-spacing: 0.2em;
-	}
-	/* The cut, in three tones around the rim's own: the floor of the groove,
-	   the wall the light misses, and the wall it catches. All three are the
-	   *metal*, shaded — see --rim-l in water.css for why the metal had to leave
-	   --background to make any of this possible.
-
-	   The one rule everything else follows from: **the body of the letter is
-	   the metal.** A groove is not a different material, it is the same rim a
-	   little lower down, so the floor keeps the rim's own tone and colour and
-	   is only shaded a step by sitting in its own shadow. Give the body a tone
-	   of its own and the eye has no choice but to read paint — and then the
-	   light wall under it stops being a lit edge and becomes a white drop
-	   shadow, which is exactly what it looked like.
-
-	   So the reading comes from the two walls, and the *offset* is what has to
-	   stay small: about a pixel. Wide offsets are what turn three copies of a
-	   word into a ghost of one. Tight offset, quiet floor, walls that carry the
-	   contrast — all three at once, or it is ink, or it is a blur.
-
-	   Every tone here is one number off --rim-l, so the relationship survives
-	   any retune of the metal, and /web/hue turns all of them.
-
-	   Both lines take the one fill and the one weight. "your story" as muted,
-	   unbolded text was a second-class citizen at ink contrast and simply gone
-	   at etch contrast. */
-	.etched .rim-name,
-	.etched .rim-sub {
-		fill: oklch(var(--etch-floor-l) var(--etch-c) var(--rim-h));
-		font-weight: bold;
-	}
-	/* scoped the same way, or the rule above — which the walls also match, they
-	   are the same word — would outweigh them and flatten the cut */
-	.etched .wall {
-		fill: oklch(calc(var(--etch-floor-l) - var(--etch-d)) var(--etch-c) var(--rim-h));
-	}
-	.etched .bevel {
-		fill: oklch(calc(var(--etch-floor-l) + var(--etch-d)) var(--etch-c) var(--rim-h));
 	}
 	/* the rack veil, in the page's own background — classes, not inline
 	   var(), so the stops resolve identically everywhere */
@@ -996,11 +734,6 @@
 	.veil-in {
 		stop-color: var(--background-body);
 	}
-	/* drawn for its geometry only — a text guide */
-	.pin {
-		fill: none;
-		stroke: none;
-	}
 	.hit {
 		fill: transparent;
 		stroke: none;
@@ -1009,7 +742,8 @@
 	/* --phi/--phi2: the one clock, advanced by rAF (see header). Everything
 	   that moves is a pure function of these — no element has a timeline of
 	   its own, so none can fall out of step. Zero until the clock first
-	   ticks, which is the solved, meshed frame. */
+	   ticks, which is the solved, meshed frame. Declared here, on the one
+	   element every part is under, which is also how the parts get them. */
 	.gears {
 		--phi: 0;
 		--phiu: 0;
@@ -1023,25 +757,12 @@
 		--etch-floor-l: calc(var(--rim-l) + var(--etch-floor-d));
 		--etch-c: calc(var(--c-acc) * var(--etch-cm));
 	}
-	/* The rim, and its unrolled selves. This is the machined part: everything
-	   the words are cut into, and the one surface the household's state
-	   colours. The gears inside it keep the page's own ground, so a gear is
-	   always legible *against* the machine. */
-	.gear.ring,
-	.rack {
+	/* The rim: the machined part, and the one surface the household's state
+	   colours. Its unrolled selves are Rack.svelte's, with the same paints for
+	   the same reasons. The gears inside it keep the page's own ground, so a
+	   gear is always legible *against* the machine. */
+	.gear.ring {
 		fill: var(--rim);
-	}
-	/* fill:none matters twice over — the svg fills everything by default, and
-	   .ring above would hand these the metal, so each would come out a disc
-	   painted over the ring rather than a line scored into it */
-	.grain {
-		fill: none;
-		stroke: oklch(
-			calc(var(--rim-l) + var(--grain-d)) calc(var(--c-acc) * var(--rim-cm))
-				var(--rim-h)
-		);
-		stroke-width: var(--grain-w);
-		stroke-linecap: round;
 	}
 	/* Placement is a transform of an origin-centred path, so a re-solve —
 	   resize, an island growing — glides instead of jumping, while the spin
@@ -1068,24 +789,11 @@
 	   will-change promotes each to its own compositor layer, so the clock's
 	   per-frame write only moves a layer's matrix instead of repainting the
 	   gear's (often large) path on the main thread every tick. */
-	.gear,
-	.rim-spin {
+	.gear {
 		transform-origin: 0 0;
 		transform: rotate(calc(var(--phiu) * var(--turn) + var(--spin)));
 		will-change: transform;
-	}
-	.gear {
 		stroke: var(--text-main);
-	}
-	.rack {
-		transform: translateY(calc(var(--phi) * var(--slide)));
-		stroke: var(--text-main);
-		will-change: transform;
-	}
-
-	.conveyor {
-		transform: translateY(calc(var(--phi2) * var(--slide)));
-		will-change: transform;
 	}
 	/* each app's own tilt of the one hue (docs/ui/plan.md, "Color") — same
 	   look as before (stroke only at rest, filled on hover), just tinted.
@@ -1117,17 +825,18 @@
 	}
 	/* Safety is the *frame's* channel, everywhere: the ring here, the serration
 	   in the chrome. Never a gear — those carry sync, and one element carrying
-	   two greens is one green too many. */
-	.safe .ring,
-	.safe .rack {
-		stroke: var(--tone);
-	}
-	/* …and the metal itself takes the state's hue, at the metal's own lightness
+	   two greens is one green too many. The racks say the same thing in
+	   Rack.svelte.
+
+	   …and the metal itself takes the state's hue, at the metal's own lightness
 	   and chroma — set on the svg, in the markup, beside --tone. It has to be
 	   up there and not on .ring: --rim resolves its var()s where it is
 	   *declared*, and the rim's words are .ring's siblings anyway. The rim
 	   doesn't turn green; it is the same machined surface at a different
 	   temperature, and the word cut into it comes along for free. */
+	.safe .ring {
+		stroke: var(--tone);
+	}
 	/* Graffiti: higher chroma than the etch, less engrained. It walks towards
 	   loud, and loud is reserved for state — so how far is the knob, and the
 	   default stops short. */
@@ -1151,26 +860,13 @@
 		fill: #fff;
 		fill: var(--background);
 	}
-	/* …and the frame, when it is one. Same hygiene, same reason: the metal is
-	   painted through var(--rim), which Chromium's visited-link pass drops, so
-	   a visited ring would come out SVG's initial black. Literal first. */
-	.frame,
-	.frame:visited {
-		color: inherit;
-		text-decoration: none;
-	}
-	.frame .ring path,
-	.frame .rack path {
+	/* …and the ring, when the frame is a link. Same hygiene, same reason; the
+	   anchor itself is Frame.svelte's, the metal is ours. */
+	:global(.frame) .ring path {
 		fill: #ccc;
 		fill: var(--rim);
 	}
-	/* only when it actually goes somewhere — on home the frame is where you
-	   already are, and a hand cursor over it would be a lie */
-	.frame[href] {
-		cursor: pointer;
-	}
-	.frame[href]:hover .ring path,
-	.frame[href]:hover .rack path {
+	:global(.frame[href]:hover) .ring path {
 		fill: #e0e0e0;
 		fill: oklch(
 			calc(var(--rim-l) + var(--grain-d)) calc(var(--c-acc) * var(--rim-cm))
@@ -1179,16 +875,14 @@
 	}
 	/* the clock itself is frozen for reduced motion (see the rAF loop), which
 	   leaves the solved frame; the glide goes quietly too. Nothing is moving,
-	   so the compositor layers above aren't earning their keep — drop them. */
+	   so the compositor layers above aren't earning their keep — drop them.
+	   Each part in `gears/` drops its own for the same reason. */
 	@media (prefers-reduced-motion: reduce) {
 		/* specific enough to beat `.glide .place` above, which it must */
 		.glide .place {
 			transition: none;
 		}
-		.gear,
-		.rim-spin,
-		.rack,
-		.conveyor {
+		.gear {
 			will-change: auto;
 		}
 	}

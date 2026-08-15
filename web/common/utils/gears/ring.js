@@ -43,33 +43,39 @@ function least_gap(R, r, o) {
 /**
  * The ring, solved: tooth count, and each planet's bearing.
  *
- * Feasibility — the least gaps summing to no more than a full turn — is
- * monotone in R, so the minimal radius is a bisection between the floor (a
- * planet must fit inside, with air) and a doubling that must terminate
- * because every gap vanishes as R grows. The tooth count is that radius
- * rounded up to the integer the mesh requires; the slack the rounding buys
- * is dealt back to the gaps in proportion, so bigger pairs get more air.
+ * The mesh only asks integer questions — a ring is a tooth count — so the
+ * answer is the first feasible integer at or past the floor (a planet must
+ * fit inside, with air). Feasibility (the least gaps summing to no more
+ * than a full turn) is monotone in the radius, so bracket by doubling and
+ * bisect on N itself; the slack an integer buys over the exact radius is
+ * dealt back to the gaps in proportion, so bigger pairs get more air.
+ *
+ * The one comparison floats cannot hold exactly gets one tolerance: a
+ * symmetric machine closes the turn at *exactly* 2π — six equal planets are
+ * six acos(½)s — and the sum comes back a few ULPs wide. 1e-9 rad is far
+ * above float noise and a millionth of a tooth, so it can only admit rings
+ * the mathematics already admits.
  */
 export function pack(rs) {
 	const n = rs.length;
-	const floor = 2 * Math.max(...rs) + 1.5;
 	const gap_at = (R) => rs.map((r, i) => least_gap(R, r, rs[(i + 1) % n]));
-	const feasible = (R) =>
-		n < 2 || gap_at(R).reduce((s, d) => s + d, 0) <= 2 * Math.PI;
-	let R = floor;
-	if (!feasible(R)) {
-		let hi = floor;
-		while (!feasible(hi)) hi *= 2;
-		let lo = R;
-		for (let i = 0; i < 60; i++) {
-			const m = (lo + hi) / 2;
+	const feasible = (N) =>
+		n < 2 || gap_at(N / 2).reduce((s, d) => s + d, 0) <= 2 * Math.PI + 1e-9;
+	let N = Math.ceil(2 * (2 * Math.max(...rs) + 1.5));
+	if (!feasible(N)) {
+		let lo = N;
+		let hi = 2 * N;
+		while (!feasible(hi)) {
+			lo = hi;
+			hi *= 2;
+		}
+		while (hi - lo > 1) {
+			const m = (lo + hi) >> 1;
 			if (feasible(m)) hi = m;
 			else lo = m;
 		}
-		R = hi;
+		N = hi;
 	}
-	let N = Math.max(Math.ceil(2 * floor - 1e-9), Math.ceil(2 * R - 1e-9));
-	while (!feasible(N / 2)) N++;
 
 	if (n < 2)
 		return { N, bearings: n ? [Math.PI / 2] : [], gaps: n ? [2 * Math.PI] : [] };

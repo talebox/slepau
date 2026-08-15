@@ -31,8 +31,9 @@
 import { P, ADD, DED, pitch_r, gear, rack_h, seat_h } from "./gears.js";
 
 /**
- * The knobs, with the values docs/ui/chrome.md proposes. The playground turns
- * these; the shell should end up passing none of them.
+ * The knobs, as turned on `/play`. They started as the values docs/ui/chrome.md
+ * proposed — a guess with a slider attached — and these are what a person
+ * settled on; the shell should end up passing none of them.
  */
 export const KNOBS = {
 	/** px per tooth. The one scale knob — 8px is about the floor before teeth read as noise. */
@@ -41,18 +42,19 @@ export const KNOBS = {
 	 * px of the gear showing past the corner at rest. Not a nub tucked against
 	 * the serration's end: a gear meshing a rack rides one pitch radius *below*
 	 * its pitch line, so what shows is its right edge, half a diameter down.
-	 * Turned by eye until that reads as one object with the serration.
+	 * Turned by eye until that reads as one object with the serration — which it
+	 * does, but only once enough of the crescent shows to be plainly a gear.
 	 */
-	sliver: 20,
+	sliver: 40,
 	/**
 	 * px from the left edge to the gear's centre in the visit pose. The mesh
 	 * contact point sits directly above the centre, so this is *also* how far
 	 * on-screen the contact is: at 0 it is exactly on the corner, and below 0
 	 * the gear is visibly turning against nothing.
 	 */
-	depth: 41,
+	depth: 30,
 	/** s to roll the whole way in (or out); a shorter trip takes proportionally less */
-	roll: 0.25,
+	roll: 0.2,
 	/** s per pitch turned */
 	tick: 0.2,
 	/** s held at the visit before rolling back out */

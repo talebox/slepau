@@ -134,13 +134,13 @@
 		elements.
 	</p>
 	<p class="note">
-		<b>The one thing to judge first.</b> A gear meshing a rack rides one pitch
-		radius <i>below</i> its pitch line — that is what meshing is — so at rest
-		what shows is the gear's right edge, half a diameter down, not a nub
-		tucked against the serration's end. Turn <i>Rest sliver</i> up and down and
-		decide whether that reads as one object with the serration or as two.
-		docs/ui/chrome.md says “visually merging with the serration's end”; the
-		geometry does not offer that, and this is the page where that gets settled.
+		<b>Settled here.</b> A gear meshing a rack rides one pitch radius
+		<i>below</i> its pitch line — that is what meshing is — so at rest what shows
+		is the gear's right edge, half a diameter down, not a nub tucked against the
+		serration's end. It still reads as one object, but only once enough of the
+		crescent shows to be plainly a gear: <i>Rest sliver</i> settled at 40px, far
+		above the ~8px the doc first proposed. Turn it down to see the two-marks
+		reading it was traded against.
 	</p>
 
 	<div class="controls">
@@ -197,13 +197,13 @@
 	<div class="knobs">
 		<label class="wide">
 			Tooth pitch <code>{k.pitch}px</code>
-			<input type="range" min="6" max="20" step="1" bind:value={k.pitch} />
+			<input type="range" min="6" max="28" step="1" bind:value={k.pitch} />
 		</label>
 		<label
 			title="how much of the gear's right edge shows — which is one radius below the serration, not beside it"
 		>
 			Rest sliver <code>{k.sliver}px</code>
-			<input type="range" min="0" max="40" step="1" bind:value={k.sliver} />
+			<input type="range" min="0" max="80" step="1" bind:value={k.sliver} />
 		</label>
 		<label class="marked" title="0 is where the mesh contact point reaches the screen">
 			Visit depth <code>{k.depth}px</code>

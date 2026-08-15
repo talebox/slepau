@@ -119,8 +119,9 @@ edge-cropping — both elements are mostly *outside the screen*:
 ### The anatomy
 
 - **The serration** — a horizontal rack whose pitch line sits at the
-  screen's top edge, so only the teeth poke down: **4–8px tall, full
-  width**. It is the frame's parked pose: household hue, and the one
+  screen's top edge, so only the teeth poke down: **~12px tall at the
+  settled pitch, full width** (it is `DED + ADD = 1.9` modules, so it
+  scales with the one scale knob). It is the frame's parked pose: household hue, and the one
   ambient surface every screen keeps. Tooth translation machinery
   exists (`--phi`, `Gears.svelte:537-541`); racks are drawn past the
   visible range so no end ever shows (`gears.js:62-66`).
@@ -140,24 +141,33 @@ pushes it to **≈70**. Pixel sizes at radius = N·pitch/2π:
 |---|---|---|---|
 | 10px | ~6px | 29px / 29×57px | 41px / 41×83px |
 | 14px | ~8px | 40px / 40×80px | 58px / 58×116px |
+| **20px — settled** | **~12px** | 57px / 57×115px | 83px / 83×166px |
 
 One tick = one pitch = 360/N of rotation (media 13.8°, vreji 20°) and
-one pitch of serration travel. Pitch is the one scale **knob**; 8px is
-probably the floor before teeth read as noise.
+one pitch of serration travel. Pitch was the one scale **knob** and it
+went to **20px** — the top of the range the playground offered, and
+well past the 8–16px this doc guessed at. Small teeth read as noise
+long before they read as small; 8px is the floor in the sense that
+nothing below it is a tooth, not in the sense that anything near it was
+wanted.
 
 ### The transient gear — decided
 
 The gear's presence is the signal. Three poses:
 
-- **Rest:** an ~8px tooth-sliver peeking at the corner, visually
-  merging with the serration's end. Overlap: effectively zero. It
-  seeds a generous invisible hitbox — the launcher affordance.
+- **Rest:** a **40px** crescent of the gear's right edge down the left
+  border — its centre is off-screen, one radius below the serration's
+  pitch line, so this is a tall thin sliver (~140px) and not a nub at
+  the corner. Overlap: effectively zero, since it hugs an edge no
+  island writes into. It seeds a generous invisible hitbox — the
+  launcher affordance.
 - **Visit:** on a tick — yours or a household member's — the gear
-  **rolls in along the serration** to center-on-or-inside the left
-  edge, far enough that the mesh contact point is comfortably
-  on-screen (decided: contact must be visible in the visit pose),
-  turns its pitch(es), lingers a beat, rolls back out. Rolling without
-  slipping; the rack equation gives the rotation at every x.
+  **rolls in along the serration** to **30px** inside the left edge,
+  far enough that the mesh contact point is comfortably on-screen
+  (decided: contact must be visible in the visit pose), turns its
+  pitch(es), lingers a beat, rolls back out. The trip is ~72–78px and
+  takes **0.2s**. Rolling without slipping; the rack equation gives the
+  rotation at every x.
 - **Jam:** it rolls in, drops 2–3px out of mesh, and **stays parked**
   — half-gear, visible gap, squatting on the corner until resolved.
   Here overlap is *correct*: an alarm is supposed to cost pixels.
@@ -583,7 +593,8 @@ in two scenes, everything a pure function of one progress value so
 whatever survives transplants without rework:
 
 **Scene 1 — the chrome.** Serration + gear with knobs: tooth pitch
-(8–16px sweep), rest sliver depth, visit depth (with the
+(6–28px sweep — widened after the first pass settled at the old
+ceiling), rest sliver depth, visit depth (with the
 visible-contact threshold marked on the slider), linger duration, tick
 duration and its ratio-derived ease, coalescing cap, disengage gap
 (2–4px), catch-up whirr speed, remote-tick toggle, safety hue states
@@ -597,23 +608,26 @@ disengage's static readability in the frozen (reduced-motion) frame.
 
 It mounts the real `Chrome.svelte` and `Gears.svelte` and speaks through
 the real `work$` channel, so nothing it teaches is a claim about a copy.
-A **Copy KNOBS** button writes the settled values out; when they stop
-moving they land in `@utils/chrome` and the page can go.
+A **Copy KNOBS** button writes the settled values out; they have now
+landed in `@utils/chrome` and the page can go once the second finding
+below is answered.
 
-### What it has already falsified — open
+### What it falsified — one settled, one open
 
-Two sentences above did not survive contact with the geometry. Both are
-left in place with this note rather than quietly edited, because the
-decision is the reader's:
+Two sentences above did not survive contact with the geometry. The
+first has now been decided at the slider and the text above is
+rewritten to match; the second is still the reader's:
 
-- **"An ~8px tooth-sliver … visually merging with the serration's
-  end."** It doesn't merge, and it can't. A gear meshing a rack rides
-  one pitch radius *below* its pitch line — that is what meshing is — so
-  what shows at rest is the gear's right edge, half a diameter down the
-  left border, not a nub tucked against the serration's end. The rest
-  pose is real and self-teaching; the sentence that justified it was
-  describing a picture the mesh does not draw. Turn *Rest sliver* and
-  decide whether it reads as one object or two.
+- **~~"An ~8px tooth-sliver … visually merging with the serration's
+  end."~~ — settled.** It doesn't merge, and it can't. A gear meshing a
+  rack rides one pitch radius *below* its pitch line — that is what
+  meshing is — so what shows at rest is the gear's right edge, half a
+  diameter down the left border, not a nub tucked against the
+  serration's end. Turned by eye, the answer was **more gear, not
+  less**: at 40px the crescent is plainly one object with the serration
+  — the machine, cropped — where the ~8px this doc proposed reads as
+  two unrelated marks. Five times the proposed rent, and still a
+  hairline's worth of the screen next to the 51px bar it replaces.
 - **The train often cannot disengage at all.** "Disengage: the jammed
   gear drops out of mesh" is free on the ring — every planet falls into
   the hole, the same short drop, always. In the train a gear is hemmed
@@ -666,8 +680,8 @@ Nothing further than the gear's own tip radius counts as a disengage.
 | ~~Serration component (rack pose, safety hue)~~ | ✓ | — | **built** — `Chrome.svelte` |
 | ~~Safe-area variables + corner decree~~ | ✓ | — | **built**; `expose` lifts them to `:root` |
 | ~~Tick contract store (`web/common`, islands report)~~ | ✓ | — | **built** — `work$` in `@stores/chrome` |
-| ~~Transient gear (rest/visit/jam, coalescing, whirr)~~ | ✓ | — | **built**; the knobs want a person |
-| ~~Playground page (two scenes)~~ | ✓ | — | **built** — `/play` |
+| ~~Transient gear (rest/visit/jam, coalescing, whirr)~~ | ✓ | — | **built**, and the knobs are **turned** — `KNOBS` is a decision now |
+| ~~Playground page (two scenes)~~ | ✓ | — | **built** — `/play`; retire it after the train's jam is answered |
 | Islands actually reporting (`fired`/`landed`/`failed`) | ✓ | — | one call site per island |
 | Overlay (blur+tint, ring anchor, back-state) | ✓ | — | verify blur under `--bundled` |
 | Entrance roll-in + drive-order solver output | ✓ | — | δ knob |
@@ -689,11 +703,17 @@ plumbing once, under the playground, and the overlay and dive inherit
 it. The machine-to-shell move can land before or with the playground;
 nothing else starts until the singleton exists.
 
-That gate is now open in the sense that matters: the plumbing exists
-and can be turned. What it still wants is a person turning it — the
-knobs ship at the values this doc proposed, which is a guess with a
-slider attached, not a decision. The two findings above are the first
-things to look at.
+That gate is now **passed**. The knobs were turned by a person and the
+values in `@utils/chrome` are theirs, not this doc's guesses — pitch
+20, sliver 40, visit depth 30, roll 0.2s, and the rest where they
+stood. The pattern in what moved is worth keeping: every value that
+changed got *bigger* (the two that mattered most pinned the sliders'
+ceilings, since widened), and the one that shrank was time. The chrome
+wants to be read at a glance, and a glance needs size and speed.
+
+What remains before the chrome ships is the second finding — whether
+narrow answers a jam with the stop — and then the singleton, which
+everything else waits on.
 
 Where it lives:
 

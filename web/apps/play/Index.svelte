@@ -127,11 +127,12 @@
 	// ── the entrance ──
 	/**
 	 * The roll-in, which is the one animation whose *shape* nobody gets to
-	 * choose: the path is the machine's own outline, walked, and every angle in
-	 * it is the contact law's. What is left to turn is how far off the metal it
-	 * rides (`lift`), how fast it goes (`tps`), where it hesitates (`dwell`),
-	 * how it puts itself down (`drop`) and how it fades — so those are the
-	 * sliders, and `sweep` is the doc's δ, which belongs to the ring alone.
+	 * choose: the path is the machine's own outline, walked in mesh, and every
+	 * angle in it is the contact law's. What is left to turn is **tempo only**
+	 * — how fast a gear goes (`tps`), the beat between departures (`stagger`),
+	 * how many fly at once (`at_once`), and the two fades — so those are the
+	 * sliders, and there are no others: depth, dwell, doors and drops all
+	 * belong to the solver now.
 	 *
 	 * Replay is a **nonce**, and that is the contract, not a playground trick:
 	 * the machine rolls in when somebody asks and never when it merely re-solves
@@ -139,8 +140,23 @@
 	 * watch nothing fly.
 	 */
 	const E_KEY = "entrance-playground";
-	let e = kept(E_KEY, ENT);
-	$: localStorage.setItem(E_KEY, JSON.stringify(e));
+	/**
+	 * The entries of `KNOBS` that are **not** knobs, and so are neither
+	 * remembered nor restored.
+	 *
+	 * `cycle` is the machine's own rate, and `Gears.svelte` turns on `ENT.cycle`
+	 * — the module's, read at import, not this page's. Let a remembered one
+	 * through and the walk is timed against a rate the machine is not turning
+	 * at, which is exactly the skid the note beside the slider warns about,
+	 * dialled in by a stale localStorage rather than by hand. It survived a
+	 * reset, too: `e_reset` clears the key, but a page that had already saved
+	 * one had it back on the next keystroke.
+	 */
+	const NOT_KNOBS = ["cycle"];
+	const mine = (o) =>
+		Object.fromEntries(Object.entries(o).filter(([n]) => !NOT_KNOBS.includes(n)));
+	let e = { ...kept(E_KEY, ENT), ...Object.fromEntries(NOT_KNOBS.map((n) => [n, ENT[n]])) };
+	$: localStorage.setItem(E_KEY, JSON.stringify(mine(e)));
 	/**
 	 * Every knob `KNOBS` has, coerced — read off the knob set rather than listed
 	 * out here, because a hand-copied list is a list that goes stale, and this
@@ -425,16 +441,17 @@
 		it is the gear ratio, and it decays to exactly nothing as the gear seats.
 	</p>
 	<p class="note">
-		The walk rides the <b>crests</b> — tip circle on tip circle, <i>Lift</i>
-		further out than mesh. That is not a fudge, it is the only way in: a gear
-		can be phase-exact with <b>one</b> driver, and the instant it touches a
-		second one the two disagree by up to half a tooth. Out on the crests there
-		is no phase to obey, and tangent tip circles cannot overlap — the whole path
-		is collision-free by construction. Only the last stretch, the <i>Drop</i>,
-		is in mesh, and that one is exact to the tooth.
+		The walk rides <b>in mesh</b> — teeth in the gaps, nearly the whole way. A
+		gear can only be phase-exact with <b>one</b> driver at a time, and every
+		piece of metal it steps onto wants a phase of its own — but that
+		disagreement is periodic in one tooth and every carrier turns at a known
+		rate, so the solver buys each engagement with <i>time</i>: the departure
+		and a touch of easing into each handoff, computed exactly. A gap whose
+		price would be a stall is not bought — the referee lifts just that stretch
+		to the kiss, where tangent tip circles cannot overlap.
 	</p>
 	<p class="note">
-		The crest a gear rolls over is <b>turning</b>, and that is the other half of
+		The metal a gear rolls over is <b>turning</b>, and that is the other half of
 		the law. The rotation the gear owes splits in two: a part paid <i>by the
 		inch</i>, for the distance it travelled, and a part paid <i>by the second</i>,
 		handed to it for free by the metal running underneath. Miss the second and
@@ -444,9 +461,9 @@
 	<p class="note">
 		<b>The drop had a second one, and it hid behind the first.</b> Two circles
 		that roll on each other have to be <i>touching</i> — that is what makes them
-		rolling circles. Partway down a drop the gear is still <i>Lift</i> above its
-		slot, so its pitch circle and its driver's are not touching: there is a gap
-		of exactly that much between them. Roll on them anyway and the gear turns
+		rolling circles. Partway down a drop the gear is still above its slot, so
+		its pitch circle and its driver's are not touching: there is a gap of
+		exactly that much between them. Roll on them anyway and the gear turns
 		a few percent too fast, all the way down, and sheds about <b>a fifth of a
 		tooth</b> — in precisely the frames where the teeth have gone into each
 		other's gaps and your eye is reading them. That is the grind. The fix is
@@ -455,14 +472,13 @@
 		fourteen decimal places rather than to a fifth of a tooth.
 	</p>
 	<p class="note">
-		That second term is what makes <b>Dwell</b> possible at all. Ask for a tooth
-		of pause at each engagement and the gear eases to a stop as it comes up on
-		the next piece of metal, waits, and goes on — but it does not <i>freeze</i>
-		while it waits, because the crest beneath it is still turning and still
-		driving it. It stands there being carried round, visibly engaged, which is
-		exactly what a part being fitted by hand does. Nobody authored that; it is
-		what the law says happens. <b>0 turns it off</b> and the trip is the plain
-		eased one again, to the last digit.
+		That second term is what pays for the <b>phase</b>. Coming up on the next
+		piece of metal a gear may ease off just long enough for the carrier's teeth
+		to come round to where its own will land in the gaps — but it does not
+		<i>freeze</i> while it waits, because the metal beneath it is still turning
+		and still driving it. It stands there being carried round, visibly engaged,
+		which is exactly what a part being fitted by hand does. Nobody dialled that
+		in; the solver computes the wait to the tooth, every engagement, every trip.
 	</p>
 	<p class="note">
 		So <b>they all come in from the same end</b>, whatever they will turn like
@@ -484,9 +500,9 @@
 	<p class="note">
 		<b>The train has one gear that genuinely cannot be rolled in</b>, and only
 		one: a pinion caught between two racks that run <i>opposite ways</i>. It
-		meshes both, so no motion on earth brings it in — it is lowered with the
-		rack, already on its teeth, which is how a hand does it too. Watch for the
-		rack that arrives last.
+		meshes both, so no motion on earth brings it in — the racks are there from
+		the first frame, always, so it simply fades into its seat, already on its
+		teeth, which is how a hand does it too.
 	</p>
 	<p class="note">
 		It used to refuse a handful of others as well, where a seat sits
@@ -504,32 +520,6 @@
 	</p>
 
 	<div class="knobs">
-		<label class="wide" title="how far outside mesh the walk rides">
-			Lift <code>{(+e.lift).toFixed(2)}</code>
-			<input
-				type="range"
-				min="0"
-				max="4"
-				step="0.05"
-				bind:value={e.lift}
-				on:change={replay}
-			/>
-			<small>
-				{(+e.lift / (2 * ADD)).toFixed(2)}× tip-to-tip — below 1 the teeth
-				interpenetrate, above it the gear hovers
-			</small>
-		</label>
-		<label title="the share of the last leg spent dropping into the slot">
-			Drop <code>{e.drop}</code>
-			<input
-				type="range"
-				min="0.05"
-				max="1"
-				step="0.05"
-				bind:value={e.drop}
-				on:change={replay}
-			/>
-		</label>
 		<label title="how fast a gear turns on its way in — its own teeth per second">
 			Speed <code>{(+e.tps).toFixed(1)}t/s</code>
 			<input
@@ -538,45 +528,6 @@
 				max="40"
 				step="0.5"
 				bind:value={e.tps}
-				on:change={replay}
-			/>
-		</label>
-		<label title="teeth of pause at each engagement — it is carried, not frozen">
-			Dwell <code>{(+e.dwell).toFixed(2)}t</code>
-			<input
-				type="range"
-				min="0"
-				max="3"
-				step="0.05"
-				bind:value={e.dwell}
-				on:change={replay}
-			/>
-			<small>
-				{+e.dwell > 0
-					? `${((+e.dwell / (+e.tps || 1)) * 1000).toFixed(0)}ms of catch`
-					: "off — the plain eased trip"}
-			</small>
-		</label>
-		<label title="the share of a dwell spent easing in and out rather than held still">
-			Dwell ease <code>{(+e.dwell_ease).toFixed(2)}</code>
-			<input
-				type="range"
-				min="0"
-				max="1"
-				step="0.05"
-				bind:value={e.dwell_ease}
-				disabled={!(+e.dwell > 0)}
-				on:change={replay}
-			/>
-		</label>
-		<label title="…but no gear's trip is shorter than this">
-			Floor <code>{e.min}s</code>
-			<input
-				type="range"
-				min="0"
-				max="0.8"
-				step="0.02"
-				bind:value={e.min}
 				on:change={replay}
 			/>
 		</label>
@@ -609,50 +560,6 @@
 						: `never more than ${e.at_once} flying`}
 			</small>
 		</label>
-		<label class="wide" title="how often a gear ignores the layout's preferred door">
-			Scatter <code>{(+e.scatter).toFixed(2)}</code>
-			<input
-				type="range"
-				min="0"
-				max="1"
-				step="0.05"
-				bind:value={e.scatter}
-				on:change={replay}
-			/>
-			<small>
-				{+e.scatter > 0
-					? `${Math.round(+e.scatter * 100)}% toss for the other end — on the curve, some over the top and some from below`
-					: "off — every gear takes the door the layout prefers"}
-			</small>
-		</label>
-		<label title="the toss's seed — same number, same entrance">
-			Seed <code>{e.seed}</code>
-			<input
-				type="range"
-				min="1"
-				max="64"
-				step="1"
-				bind:value={e.seed}
-				disabled={!(+e.scatter > 0)}
-				on:change={replay}
-			/>
-		</label>
-		<label class="wide" title="may a rack be held back and lowered on last?">
-			Defer rack <code>{+e.defer_rack ? "allowed" : "never"}</code>
-			<input
-				type="range"
-				min="0"
-				max="1"
-				step="1"
-				bind:value={e.defer_rack}
-				on:change={replay}
-			/>
-			<small>
-				{+e.defer_rack
-					? "a one-mesh corridor is rigid — lay the gears on one rack, lower the other last"
-					: "both racks from the first frame; whoever the corridor traps fades in place"}
-			</small>
-		</label>
 		<label title="the frame fades — racks never fly">
 			Frame fade <code>{e.frame}s</code>
 			<input
@@ -664,28 +571,21 @@
 				on:change={replay}
 			/>
 		</label>
-		<label title="the share of its own trip a gear spends fading up">
-			Gear fade <code>{e.fade}</code>
+		<label title="seconds a gear spends fading up, from the moment it reaches the frame">
+			Gear fade <code>{e.fade}s</code>
 			<input
 				type="range"
-				min="0.05"
-				max="1"
+				min="0"
+				max="1.5"
 				step="0.05"
 				bind:value={e.fade}
 				on:change={replay}
 			/>
-		</label>
-		<label class="wide" title="the ring's alone: how much of itself a planet turns">
-			Sweep <code>{(+e.sweep).toFixed(2)}</code>
-			<input
-				type="range"
-				min="0.2"
-				max="6.28"
-				step="0.02"
-				bind:value={e.sweep}
-				on:change={replay}
-			/>
-			<small>{((+e.sweep * 180) / Math.PI).toFixed(0)}° of its own turn</small>
+			<small>
+				counted from where it <i>enters the box</i>, not from where it sets off —
+				doors are off screen, and a fade spent out there is one nobody sees. 0 is
+				the pop it exists to prevent.
+			</small>
 		</label>
 		<label class="wide" title="not a knob — the machine's own rate">
 			Cycle <code>{(+e.cycle).toFixed(2)}s</code>

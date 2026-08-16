@@ -97,7 +97,6 @@
 		pose as ent_pose,
 		done as ent_done,
 		frame_in,
-		rack_in,
 	} from "@utils/entrance";
 	import Frame from "./gears/Frame.svelte";
 	import Rack from "./gears/Rack.svelte";
@@ -355,28 +354,27 @@
 		document.addEventListener("visibilitychange", on_vis);
 
 		const t0 = performance.now();
-		let prev = t0;
 		const tick = (t) => {
-			// the same clock's *step*. The turning wants a reading and the entrance
-			// wants a delta, but there is still only one of them — which is the
-			// point: a schedule advanced by its own timer is the second epoch the
-			// header is about. Capped, so a backgrounded tab doesn't return and
-			// land the whole entrance in one frame.
-			const dt = Math.min(0.05, (t - prev) / 1000);
-			prev = t;
+			// One clock, one reading. The entrance is *slaved* to the machine's
+			// own seconds rather than fed a private delta: its every phase was
+			// priced against where the teeth are drawn (`start`'s phi0), and a
+			// delta of its own — capped, paused differently, rounded differently
+			// — is a second epoch, drifting a walk out of the very gaps it paid
+			// for. Both freeze together and both resume together, ahead but
+			// never apart — the header's rule, now holding for the roll too.
 			if (!reduce.matches && visible && !hidden && !stop) {
 				const s = (t - t0) / 1000;
 				phiu = s / DUR;
 				svg.style.setProperty("--phi", phiu % 1);
 				svg.style.setProperty("--phiu", phiu);
 				svg.style.setProperty("--phi2", (s / conv_dur) % 1);
+				if (ent) ent = ent_advance(ent, s - ent_s0 - ent.t, false);
+			} else if (ent && reduce.matches) {
+				ent = ent_advance(ent, 0, true); // the cut
 			}
-			if (ent) {
-				ent = ent_advance(ent, dt, reduce.matches);
-				// …and then it is simply gone, which is what puts every gear back on
-				// the solved frame: `pose` at t = dur *is* the seat, exactly.
-				if (ent_done(ent)) ent = null;
-			}
+			// …and then it is simply gone, which is what puts every gear back on
+			// the solved frame: `pose` at t = dur *is* the seat, exactly.
+			if (ent && ent_done(ent)) ent = null;
 			raf = requestAnimationFrame(tick);
 		};
 		raf = requestAnimationFrame(tick);
@@ -402,6 +400,10 @@
 	 */
 	let ent = null;
 	let played = 0;
+	/** the machine's own second the roll set off at — `t = 0` of the entrance,
+	 * on the one clock. Read inside `begin` rather than named in the reactive
+	 * statement, or the statement would rerun every frame. */
+	let ent_s0 = 0;
 	/** …and which solve the roll in flight was built from */
 	let ent_of = null;
 	$: begin(entrance, settled, gears, sol, ent_knobs);
@@ -410,14 +412,18 @@
 		if (n !== played) {
 			played = n;
 			ent_of = gs;
+			ent_s0 = phiu * DUR;
 			// reduced motion cuts: the machine is already at a solved, meshed frame,
-			// and the entrance's answer to that is to not happen
+			// and the entrance's answer to that is to not happen. `phiu` is where
+			// the machine's teeth *are* — every phase the walk buys is priced
+			// against it (see `start`).
 			ent =
 				!n || reduce?.matches
 					? null
 					: ent_start(
 							{ gears: gs, rails: s?.rails, frame: s?.frame, entry: s?.entry },
 							knobs ?? ENT,
+							phiu,
 						);
 		} else if (ent && gs !== ent_of) {
 			// The machine re-solved under a roll already in flight — a resize, an
@@ -431,13 +437,10 @@
 	}
 	/** every gear's place and extra turn this frame, or null for "seated" */
 	$: eposes = ent ? gears.map((_, i) => ent_pose(ent, i)) : null;
-	/** the frame fades in, and goes first. Racks never fly. */
+	/** the frame fades in, and goes first. Racks never fly — both are there
+	 * from the first frame, part of the frame's own fade (see entrance/plan.js:
+	 * whoever a one-mesh corridor traps simply fades in place). */
 	$: fin = ent ? frame_in(ent) : 1;
-	/** …except the one the planner held back: a corridor exactly one mesh wide
-	 * is rigid with both walls up, so that rack is lowered on *last*, over gears
-	 * that could never have rolled past it (see entrance/plan.js). Indexed like
-	 * `sol.rails` — the train's left, then right. */
-	$: rins = ent ? [rack_in(ent, 0), rack_in(ent, 1)] : null;
 
 	/**
 	 * The clock's last reading, and the reading each stopped thing is held at.
@@ -573,46 +576,57 @@
 					<stop offset="1" class="veil-in" />
 				</linearGradient>
 			</defs>
-			<Frame href={frame_href}>
-				<!-- both racks are drivers: they are the one rim, unrolled, so no
-				     break in the chain stops either of them. Each side is grouped
-				     with its own finish so a deferred rack takes its grain with it;
-				     the columns never overlap, so the regrouping repaints nothing. -->
-				{#each [0, 1] as k}
-					<g style={ent && ent.defer === k ? `opacity:${rins[k]}` : undefined}>
-						<Rack
-							d={k ? sol.right : sol.left}
-							slide={k ? sol.right_slide : sol.left_slide}
-						/>
-						<Grain d={sol.rim.grain[k]} D={conveyor.D} slide={conveyor.slides[k]} />
-					</g>
-				{/each}
-				{#if variant === "hero"}
-					<Rim pose="train" {sol} {conveyor} {etch} {cut} />
-				{/if}
-				<!-- over each rack and its word, under the gears. stroke="none"
-				     matters — the svg's default stroke inherits to every child,
-				     and a rect would otherwise show it as a frame. -->
-				<rect
-					width={veil_w}
-					height={sol.h + 4}
-					fill="url(#rack-fade)"
-					stroke="none"
-					pointer-events="none"
-				/>
-				<rect
-					x={sol.w - veil_w}
-					width={veil_w}
-					height={sol.h + 4}
-					fill="url(#rack-fade)"
-					stroke="none"
-					pointer-events="none"
-				/>
-			</Frame>
-			<!-- the train has no hole like the ring's to sit in, so the badge rides
-			     the bottom of the frame instead, and — drawn before the gears, not
-			     after — sits behind them rather than papering over one. -->
-			<Host {host} font={badge_font} at={[sol.w / 2, sol.h - badge_font * 1.6]} />
+			<!-- …and it arrives the way the other two poses do: the frame fades, and
+			     it goes first. The train was the one pose that skipped this — racks,
+			     rim, finish and badge were simply *there* on the first frame, so the
+			     only thing on screen with an arrival was the gears. One group, so the
+			     badge comes up with the metal it is stamped on. -->
+			<g style="opacity:{fin}">
+				<Frame href={frame_href}>
+					<!-- both racks are drivers: they are the one rim, unrolled, so no
+					     break in the chain stops either of them. Each side is grouped
+					     with its own finish; the columns never overlap, so the grouping
+					     repaints nothing. -->
+					{#each [0, 1] as k}
+						<g>
+							<Rack
+								d={k ? sol.right : sol.left}
+								slide={k ? sol.right_slide : sol.left_slide}
+							/>
+							<Grain
+								d={sol.rim.grain[k]}
+								D={conveyor.D}
+								slide={conveyor.slides[k]}
+							/>
+						</g>
+					{/each}
+					{#if variant === "hero"}
+						<Rim pose="train" {sol} {conveyor} {etch} {cut} />
+					{/if}
+					<!-- over each rack and its word, under the gears. stroke="none"
+					     matters — the svg's default stroke inherits to every child,
+					     and a rect would otherwise show it as a frame. -->
+					<rect
+						width={veil_w}
+						height={sol.h + 4}
+						fill="url(#rack-fade)"
+						stroke="none"
+						pointer-events="none"
+					/>
+					<rect
+						x={sol.w - veil_w}
+						width={veil_w}
+						height={sol.h + 4}
+						fill="url(#rack-fade)"
+						stroke="none"
+						pointer-events="none"
+					/>
+				</Frame>
+				<!-- the train has no hole like the ring's to sit in, so the badge rides
+				     the bottom of the frame instead, and — drawn before the gears, not
+				     after — sits behind them rather than papering over one. -->
+				<Host {host} font={badge_font} at={[sol.w / 2, sol.h - badge_font * 1.6]} />
+			</g>
 		{:else}
 			<!-- the planetary ring -->
 			<g
@@ -643,12 +657,22 @@
 			<!-- `--h` is declared here and not on `.gear`, because the label is
 			     `.gear`'s *sibling*: down there the hue is out of scope, and a
 			     property only picks up an override if it references var(--h)
-			     directly, on an element under the one that redeclared it. -->
+			     directly, on an element under the one that redeclared it.
+
+			     And it is the **only** thing this attribute may say. The entrance's
+			     opacity used to ride along behind it, `--h:…{e ? ';opacity:…' : ''}`,
+			     and it never once reached the screen: a style attribute whose first
+			     declaration is a custom property compiles to a single
+			     `setProperty('--h', …)` — the compiler cannot know where a custom
+			     property's value ends, because they take arbitrary tokens — so the
+			     `;opacity:0.4` became part of *--h* and no gear ever faded. The fade
+			     lives on `.place` below now, as a presentation attribute, where
+			     there is nothing to parse and nothing to swallow it. -->
 			<a
 				href={variant === "hero" ? g.href : undefined}
 				class="app"
 				class:jammed={jammed.has(g.name)}
-				style="--h:calc(var(--hue) + {g.hue}){e ? `;opacity:${e.opacity}` : ''}"
+				style="--h:calc(var(--hue) + {g.hue})"
 				title={jammed.has(g.name)
 					? `${g.label} has work that isn't saved`
 					: up[g.name] === false
@@ -659,8 +683,12 @@
 				     out of mesh, with daylight, and *still* — but the geometry is
 				     what says so, since a still machine is also the reduced-motion
 				     machine -->
+				<!-- …and the whole of the gear — metal, hit target, label — comes up
+				     together, since they are one part arriving. See the mark above for
+				     why this is an attribute rather than another declaration. -->
 				<g
 					class="place"
+					opacity={e ? e.opacity : undefined}
 					style="transform:translate({e
 						? e.at[0]
 						: g.at[0] +

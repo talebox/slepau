@@ -45,6 +45,17 @@ import { release } from "./release.js";
 
 /** tip circle tangent to tip circle — the metal's boundary (`clearance.js`) */
 const KISS = 2 * ADD;
+/**
+ * How long a gear takes to come up, on a leg of `dur`.
+ *
+ * The knob, but capped so it is over *before* the gear lands rather than
+ * exactly at it — a gear still fading as it seats snaps to solid on the frame
+ * the entrance is dropped, which is the pop the fade is for. Read in two
+ * places, `fly` (to pull the start back far enough) and `pose` (to spend it),
+ * and they have to be the same number.
+ */
+const fade_of = (k, dur) => Math.max(1e-9, Math.min(k.fade, dur * 0.9));
+
 /** the ring's arrival: radians of a planet's own turn spent rolling the rim.
  * In the planet's own angle, not bearing, so an 18-tooth planet and a
  * 26-tooth one come in having rolled the same fraction of themselves. */
@@ -172,10 +183,46 @@ function fly(g, segs, k, extras) {
 		was = s;
 	}
 	bank += was.drive * (tp.dur - was.enter);
+	/**
+	 * …and the moment it can first be *seen*.
+	 *
+	 * The fade exists so a gear does not blink into being. But a gear sets off
+	 * through a **door**, which is off the frame — behind the svg's own clip —
+	 * so a fade counted from the departure is spent where nobody is looking,
+	 * and the gear crosses the edge at full opacity anyway. That is the whole
+	 * of why the knob read as dead: it was working, out of shot.
+	 *
+	 * So it is anchored here instead: the first distance along the path at
+	 * which the gear's tips reach the box, in that trip's own time. Pulled
+	 * back far enough that the fade always finishes before the seat — landing
+	 * part-transparent and snapping to solid is the very pop this prevents.
+	 */
+	const box = g.arrive?.frame;
+	let seen = 0;
+	if (box) {
+		const N = 96;
+		for (let i = 0; i <= N; i++) {
+			const d = (len * i) / N;
+			const sg = seg_at(d);
+			const at = sample(sg, sg.len > 0 ? clamp01((d - sg.s0) / sg.len) : 1).at;
+			if (
+				at[0] + g.tip > 0 &&
+				at[0] - g.tip < box[0] &&
+				at[1] + g.tip > 0 &&
+				at[1] - g.tip < box[1]
+			) {
+				seen = tp.first_at(d);
+				break;
+			}
+		}
+		seen = Math.max(0, Math.min(seen, tp.dur - fade_of(k, tp.dur)));
+	}
 	return {
 		segs,
 		len,
 		dur: tp.dur,
+		/** time into the trip the fade starts at — see above */
+		seen,
 		tp,
 		runs,
 		extras: extras ?? stops.map(() => 0),
@@ -229,12 +276,19 @@ function turned_by(g, l, dt, k) {
  * on it (`start` writes `q0`/`flow` onto the rail), so a rack nothing seats
  * on has no phase to be out of, and answers null.
  *
+ * `phi0` is the machine's own phase (in cycles) at the entrance's t = 0.
+ * The machine has been turning since page load and an entrance starts
+ * whenever somebody asks — so "where are the carrier's teeth" is a question
+ * about the *browser's* clock, not the entrance's. A whole cycle is a whole
+ * number of teeth for every gear, so only the fraction matters; get it
+ * wrong and every purchase is priced against a frame nobody is drawing.
+ *
  * Measured at the run's **deepest** point: below the kiss the offset is
  * pinned by rolling and constant, but a run may end riding back up on its
  * tips — whose rate is not the mesh's — and only where the teeth actually
  * interleave does the answer matter.
  */
-function off_gap(g, l, t0, run, k) {
+function off_gap(g, l, t0, run, k, phi0) {
 	const o = run.on?.gear;
 	const rl = run.on?.rail;
 	if (!o && (!rl || rl.q0 == null)) return null;
@@ -250,7 +304,7 @@ function off_gap(g, l, t0, run, k) {
 	}
 	const dt = l.tp.first_at(d);
 	const { spin, at } = turned_by(g, l, dt, k);
-	const phi = (t0 + dt) / k.cycle;
+	const phi = phi0 + (t0 + dt) / k.cycle;
 	const mine = teeth_at(g, phi * turn(g.teeth, g.dir) + spin);
 	const want = o
 		? mesh_phase(
@@ -259,7 +313,7 @@ function off_gap(g, l, t0, run, k) {
 				g.teeth,
 				bear(at, o.at)
 			)
-		: rack_seat(g.teeth, at, rl, (t0 + dt) * rl.flow) + rl.q0;
+		: rack_seat(g.teeth, at, rl, phi * k.cycle * rl.flow) + rl.q0;
 	return fold_t(mine - want);
 }
 
@@ -286,9 +340,11 @@ function off_gap(g, l, t0, run, k) {
  * pays instead), so the little linear system is solved **jointly**, with
  * the pivots picking the knobs that work; and because a knob may not run
  * backwards — the departure only ever moves later, an extra only ever
- * lengthens — a solution that asks for one is walked along the lattice the
- * periodicity provides, one whole tooth of some engagement at a time,
- * until every knob is on its own side of zero.
+ * lengthens — the wraps (whole teeth added to each run's target, the
+ * lattice the periodicity provides) are carried through the elimination as
+ * symbols, every knob's price comes out affine in them, and the cheapest
+ * lattice point with every knob on its own side of zero and under its
+ * limit is simply read off.
  *
  * Nothing about the geometry moves, so nothing proved about it needs
  * proving again; and `spin` is pinned to zero at the seat by construction,
@@ -296,7 +352,7 @@ function off_gap(g, l, t0, run, k) {
  * out of all proportion — a stall, a crawl — is left unbought, and the
  * depth referee in `start` keeps the teeth out of what was never paid for.
  */
-function tune(g, l, k, t0, rebuild) {
+function tune(g, l, k, t0, rebuild, phi0) {
 	if (!l.segs || !l.runs?.length) return { leg: l, delay: 0 };
 	// `fly` writes the tempo's bookkeeping onto the segments themselves, which
 	// every trial shares — so a leg is only valid until the next rebuild. Keep
@@ -308,7 +364,7 @@ function tune(g, l, k, t0, rebuild) {
 	/** every run's error at once, on a leg built for exactly these knobs */
 	const errs = (v) => {
 		const t = rebuild(v.slice(1));
-		return { t, es: t.runs.map((r) => off_gap(g, t, t0 + v[0], r, k)) };
+		return { t, es: t.runs.map((r) => off_gap(g, t, t0 + v[0], r, k, phi0)) };
 	};
 	let now = errs(x);
 	// the rounds: solve, verify on a rebuilt leg, and go again only for the
@@ -339,17 +395,20 @@ function tune(g, l, k, t0, rebuild) {
 			);
 		}
 		/**
-		 * The little system, solved for a given choice of wraps `n` (whole
-		 * teeth added to each run's target — the periodicity's lattice).
-		 * Gaussian elimination with column pivoting: row r is run J[r], and
-		 * the pivot picks whichever knob still on the bench pays it best. A
-		 * run no knob can pay is dropped — the referee's case, not ours.
+		 * The little system, eliminated once with the wraps kept symbolic.
+		 * Row r is run `keep[r]`; Gaussian elimination with column pivoting
+		 * picks, for each run, whichever knob still on the bench pays it
+		 * best, and a run no knob can pay never gets a pivot — the referee's
+		 * case, not ours. `w` carries each row's wrap coefficients through
+		 * the row ops, so every pivot's price ends up affine in the wraps.
 		 */
-		const solve = (n) => {
-			const rows = J.map((j, r) => ({
+		const solve = (drop) => {
+			const keep = J.filter((j) => !drop.has(j));
+			const rows = keep.map((j, r) => ({
 				j,
-				a: G.map((col) => col[r]),
-				b: -now.es[j] + (n.get(j) ?? 0),
+				a: G.map((col) => col[J.indexOf(j)]),
+				b: -now.es[j],
+				w: keep.map((_, q) => (q === r ? 1 : 0)),
 			}));
 			const piv = [];
 			const used = new Set();
@@ -366,53 +425,75 @@ function tune(g, l, k, t0, rebuild) {
 						const f = o.a[best] / row.a[best];
 						for (let c = 0; c <= m; c++) o.a[c] -= f * row.a[c];
 						o.b -= f * row.b;
+						for (let q = 0; q < o.w.length; q++) o.w[q] -= f * row.w[q];
 						o.a[best] = 0;
 					}
 			}
-			const delta = new Array(m + 1).fill(0);
-			for (const p of piv) delta[p.c] = p.row.b / p.row.a[p.c];
-			return { delta, piv };
+			return { piv, keep };
 		};
-		// Solve at the nearest targets, then walk the wraps: a knob asked to
-		// run backwards is bought off with one whole tooth of the run whose
-		// pivot it carries — whichever sign moves that knob forward — until
-		// every knob is on its own side of zero, or the price is refused.
-		const n = new Map();
-		let sol = solve(n);
-		if (!sol.piv.length) break;
-		for (let guard = 0; guard < 16; guard++) {
-			let worst = null;
-			for (const p of sol.piv)
-				if (
-					x[p.c] + sol.delta[p.c] < -1e-12 &&
-					(!worst || x[p.c] + sol.delta[p.c] < x[worst.c] + sol.delta[worst.c])
-				)
-					worst = p;
-			if (!worst) break;
-			const j = worst.row.j;
-			const up = new Map(n).set(j, (n.get(j) ?? 0) + 1);
-			const dn = new Map(n).set(j, (n.get(j) ?? 0) - 1);
-			const su = solve(up);
-			const sd = solve(dn);
-			if (su.delta[worst.c] > sol.delta[worst.c]) {
-				n.set(j, up.get(j));
-				sol = su;
-			} else if (sd.delta[worst.c] > sol.delta[worst.c]) {
-				n.set(j, dn.get(j));
-				sol = sd;
-			} else break; // neither wrap helps: leave it to the referee
+		/**
+		 * Read the deal off the lattice: each pivot's price is affine in the
+		 * wraps, so walk every small wrap choice and keep the cheapest one
+		 * that lands every knob on its own side of zero and under its limit.
+		 * Exhaustive, tiny, and deterministic — nothing here can wander off.
+		 */
+		const price = (sol) => {
+			if (!sol.piv.length) return null;
+			const idx = sol.piv.map((p) => sol.keep.indexOf(p.row.j));
+			const R = sol.piv.length > 4 ? 1 : 3;
+			const n = sol.piv.map(() => -R);
+			let best = null;
+			for (;;) {
+				let cost = 0;
+				const ds = [];
+				for (const p of sol.piv) {
+					let b = p.row.b;
+					for (let q = 0; q < sol.piv.length; q++) b += p.row.w[idx[q]] * n[q];
+					const d = b / p.row.a[p.c];
+					const v = x[p.c] + d;
+					if (v < -1e-9 || v > lim[p.c] + 1e-9) {
+						ds.length = 0;
+						break;
+					}
+					ds.push(d);
+					cost += Math.abs(d);
+				}
+				if (ds.length === sol.piv.length && (!best || cost < best.cost))
+					best = { cost, ds };
+				let i = 0;
+				for (; i < n.length; i++) {
+					if (++n[i] <= R) break;
+					n[i] = -R;
+				}
+				if (i === n.length) break;
+			}
+			return best;
+		};
+		// No deal at any wrap means some run's price is out of all proportion.
+		// Refuse runs **one at a time** — whichever refusal leaves the cheapest
+		// feasible deal for the rest — never the whole round: what stays unpaid
+		// is the referee's to keep the teeth out of, and everything else is
+		// still owed in full.
+		const drop = new Set();
+		let sol = solve(drop);
+		let deal = price(sol);
+		while (!deal && sol.piv.length) {
+			let take = null;
+			for (const p of sol.piv) {
+				const s2 = solve(new Set(drop).add(p.row.j));
+				const q2 = price(s2);
+				if (q2 && (!take || q2.cost < take.deal.cost))
+					take = { j: p.row.j, sol: s2, deal: q2 };
+			}
+			if (!take) break;
+			drop.add(take.j);
+			sol = take.sol;
+			deal = take.deal;
 		}
-		// refuse what stayed infeasible or out of all proportion; the referee
-		// will keep those teeth out instead
-		let ok = true;
-		for (const p of sol.piv)
-			if (
-				x[p.c] + sol.delta[p.c] < -1e-12 ||
-				x[p.c] + sol.delta[p.c] > lim[p.c]
-			)
-				ok = false;
-		if (!ok) break;
-		for (const p of sol.piv) x[p.c] = Math.max(0, x[p.c] + sol.delta[p.c]);
+		if (!deal) break;
+		sol.piv.forEach((p, pi) => {
+			x[p.c] = Math.max(0, x[p.c] + deal.ds[pi]);
+		});
 		now = errs(x);
 	}
 	return { leg: rebuild(x.slice(1)), delay: x[0] };
@@ -437,8 +518,15 @@ const walk_at = (l, dt) => {
  * with no `arrive` at all doesn't take part, which is the whole of a layout
  * that has no entrance yet — and of reduced motion, which is this cut with
  * the clock thrown forward.
+ *
+ * `phi0` is the machine's phase (in cycles, `--phiu`) the moment this
+ * entrance begins. The machine has been turning since page load, and every
+ * phase purchase below is priced against where the teeth will actually be
+ * drawn — pass the clock's reading, or the whole walk meshes with a machine
+ * that isn't there. The caller must then advance the entrance on that same
+ * clock (`Gears.svelte`'s one rAF), never a private one.
  */
-export function start(sol, k = KNOBS) {
+export function start(sol, k = KNOBS, phi0 = 0) {
 	const gears = Array.isArray(sol) ? sol : sol?.gears;
 	if (!gears?.length) return null;
 	const raw = (Array.isArray(sol) ? null : sol.rails) ?? [];
@@ -498,7 +586,8 @@ export function start(sol, k = KNOBS) {
 				segs: null,
 				seat: g.at,
 				len: 0,
-				dur: MIN,
+				// its whole arrival *is* the fade — give it the time to be seen
+				dur: Math.max(MIN, k.fade),
 				at: () => g.at,
 				on_at: () => null,
 				after,
@@ -565,7 +654,7 @@ export function start(sol, k = KNOBS) {
 				t.after = l.after;
 				return t;
 			};
-			const { leg: tuned, delay } = tune(gears[i], l, k, at, rebuild);
+			const { leg: tuned, delay } = tune(gears[i], l, k, at, rebuild, phi0);
 			legs[i] = tuned;
 			// the purchase is in absolute time, so pin the departure it was made
 			// at — the delay is part of the purchase, and an unpinned re-deal
@@ -579,7 +668,7 @@ export function start(sol, k = KNOBS) {
 			for (const r of t.runs) {
 				const who = r.on?.gear?.name ?? r.on?.rail;
 				if (who == null) continue;
-				const err = off_gap(gears[i], t, legs[i].t0, r, k);
+				const err = off_gap(gears[i], t, legs[i].t0, r, k, phi0);
 				if (err == null) continue;
 				// how deep this run actually rides into the carrier's teeth
 				const deep = t.segs.reduce(
@@ -644,13 +733,17 @@ export function pose(st, i) {
 	if (!l || st.t >= l.t1) return null;
 	const k = st.k;
 	const dt = st.t - l.t0;
-	const u = l.dur > 0 ? clamp01(dt / l.dur) : 1;
+	// The fade is *time* — seconds of coming up, however long the trip — so a
+	// short trip (or a gear that only fades in place) is never a pop. And it is
+	// counted from the moment the gear reaches the frame rather than from its
+	// departure, because a departure happens off screen (`fly`'s `seen`).
+	const up = clamp01((dt - (l.seen ?? 0)) / fade_of(k, l.dur));
 	// nobody could roll it in: it arrives by simply being there, in its turn
 	if (!l.segs)
 		return {
 			at: l.seat,
 			spin: 0,
-			opacity: st.t < l.t0 ? 0 : clamp01(u / (k.fade || 1e-9)),
+			opacity: st.t < l.t0 ? 0 : up,
 		};
 	const d = l.tp.len_at(dt);
 	const s = l.seg_at(d);
@@ -666,6 +759,6 @@ export function pose(st, i) {
 			l.theta +
 			(s.bank + s.drive * (dt - s.enter) - l.bank) -
 			l.free * (dt - l.dur),
-		opacity: st.t < l.t0 ? 0 : clamp01(u / (k.fade || 1e-9)),
+		opacity: st.t < l.t0 ? 0 : up,
 	};
 }

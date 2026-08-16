@@ -395,8 +395,9 @@ slipping**. The angular velocity during the roll is
 real tooth counts, so "speeds up, then settles" *is* the gear ratio.faster than the resting spin — so "speeds up, then
 settles" *is the gear ratio*. Nothing tuned by eye.
 
-- **δ is the one free parameter** (**knob**): per gear, or one number
-  scaled by stagger index.
+- **δ is the one free parameter** — settled at 1.6 rad of the planet's
+  own turn (`entrance/schedule.js`'s `SWEEP`), a constant rather than a
+  knob: the tuning surface is tempo only.
 - **Free flight is free.** Before contact nothing is meshing; carry
   current spin. The gear arrives phase-correct because it rolled the
   last stretch — no discontinuity to hide.
@@ -481,7 +482,12 @@ settles" *is the gear ratio*. Nothing tuned by eye.
    `--phi` (`Gears.svelte:220-228`) — never a parallel CSS animation
    (`interiors.md:239-242`). This is the same plumbing as
    `interiors.md:254-258`'s `zoom_to(name, progress)`: **the entrance,
-   the dive, and the visit are one piece of infrastructure.**
+   the dive, and the visit are one piece of infrastructure.** And it is
+   stricter than "same tick": the roll is *slaved to the same reading*
+   (`ent.t = s − s₀`, no private capped delta), and priced against the
+   machine's phase at its own t = 0 (`start(…, phi0)`) — the machine
+   has been turning since mount, and a purchase priced at phase zero
+   grinds precisely the co-rotating pairs, two apart in the chain.
 2. Gears flying in on every load was a **bug** (`Gears.svelte:161-178`
    — the first measured solve read as a fly-in). "The first placement
    is a cut, every one after it is a glide" survives; an intentional

@@ -25,12 +25,17 @@ import { sample, bear } from "./entrance/segments.js";
  *
  *     rotate(phiu · turn + spin)
  *
- * and the machine's own clock is locked to the entrance's — both start when
- * the component mounts — so `phiu = t / cycle` and a test that looks at
- * `spin` alone is looking at half of a transform. The old suite did exactly
- * that, and it is why none of it caught a gear skidding: with the machine
- * frozen at phase zero, a rotation error proportional to *time* is
- * invisible, and a rotation error proportional to time was the bug.
+ * and the machine's clock has been running since the component mounted while
+ * an entrance starts whenever somebody asks — so the machine stands at some
+ * arbitrary phase `phi0` at the roll's t = 0, `phiu = phi0 + t / cycle`, and
+ * a test that looks at `spin` alone is looking at half of a transform. The
+ * old suite did exactly that, and it is why none of it caught a gear
+ * skidding: with the machine frozen at phase zero, a rotation error
+ * proportional to *time* is invisible, and a rotation error proportional to
+ * time was the bug. (And a suite that always ran at `phi0 = 0` is why nobody
+ * caught the purchases being priced against a frame nobody was drawing —
+ * most of the suite still runs there, where the two clocks agree, but the
+ * one test below runs the clock from where it hurts.)
  *
  * So: compose the frame, then ask it three things.
  *
@@ -417,6 +422,65 @@ test("the walk is a mesh, never an embedding: nothing crosses mesh depth", () =>
 	}
 });
 
+test("the machine was already turning: any phi0, still a mesh", () => {
+	// The page's clock runs from mount; Replay fires whenever it fires. The
+	// entrance is priced against the machine's phase at that moment (`start`'s
+	// phi0), and this is the test that turns the knob nobody was turning: at
+	// a phase that is *not* a whole tooth (a quarter cycle is one — STEP is 4)
+	// the same-way pairs two apart in the chain are exactly where an unpriced
+	// clock grinds. 390×720 and this order is the report that caught it.
+	const TEETH = [18, 20, 24, 26];
+	for (const [what, sol, parts] of [
+		["curve", solve_curve(apps(TEETH), 390, 720), curve_rails],
+		["train", solve_train(apps(TEETH), 390, 720), train_rails],
+	]) {
+		assert.ok(sol, `${what}: no solve`);
+		const base = start(layout(sol));
+		for (const phi0 of [0.37, 0.81]) {
+			const st = start(layout(sol), KNOBS, phi0);
+			// the clock only reprices the purchases — the way in is the way in
+			sol.gears.forEach((g, i) => {
+				assert.ok(
+					Math.abs((st.legs[i]?.len ?? -1) - (base.legs[i]?.len ?? -1)) < 1e-9,
+					`${what}: ${g.name} took a different path at phi0=${phi0}`
+				);
+			});
+			const spun = (g, t) => (phi0 + t / KNOBS.cycle) * turn(g.teeth, g.dir);
+			for (let f = 0; f <= FRAMES * 2; f++) {
+				const t = (st.dur * f) / (FRAMES * 2);
+				const on = [];
+				sol.gears.forEach((g, i) => {
+					const e = pose({ ...st, t }, i);
+					if (!e)
+						return on.push({ g, fly: false, pts: drawn(g, g.at, spun(g, t)) });
+					if (!e.opacity || !st.legs[i].segs) return;
+					on.push({ g, fly: true, pts: drawn(g, e.at, spun(g, t) + e.spin, NICK) });
+				});
+				const racks = parts(sol).map(([d, dy]) =>
+					slide(poly(d), ((phi0 + t / KNOBS.cycle) % 1) * dy)
+				);
+				on.forEach((a, i) => {
+					if (a.fly)
+						for (const r of racks)
+							assert.equal(
+								overlap(r, a.pts),
+								null,
+								`${what} phi0=${phi0}: ${a.g.name} in a rack at t=${t.toFixed(3)}`
+							);
+					on.forEach((b, j) => {
+						if (j <= i || (!a.fly && !b.fly)) return;
+						assert.equal(
+							overlap(a.pts, b.pts),
+							null,
+							`${what} phi0=${phi0}: ${a.g.name} through ${b.g.name} at t=${t.toFixed(3)}`
+						);
+					});
+				});
+			}
+		}
+	}
+});
+
 // ── 3. what the component relies on ──
 
 test("it lands exactly on the solved frame, owing nothing", () => {
@@ -436,6 +500,52 @@ test("it lands exactly on the solved frame, owing nothing", () => {
 			// …and after it, the component is told to draw the solved frame itself
 			assert.equal(pose({ ...st, t: st.legs[i].t1 }, i), null);
 		});
+	}
+});
+
+test("the fade happens where it can be seen", () => {
+	// A gear sets off through a **door**, and a door is off the frame — behind
+	// the svg's own clip. So a fade counted from the departure is spent out of
+	// shot and the gear crosses the edge already solid, which is exactly how
+	// the knob came to read as dead: it was working, where nobody was looking.
+	// It is anchored to the frame instead, and it is over before the seat.
+	for (const [w, h] of [
+		[390, 780],
+		[360, 640],
+	]) {
+		for (const sol of [
+			solve_curve(apps([20, 24, 26, 18]), w, h),
+			solve_train(apps([20, 24, 26, 18]), w, h),
+		]) {
+			const st = start(layout(sol));
+			sol.gears.forEach((g, i) => {
+				const l = st.legs[i];
+				if (!l) return;
+				const where = `${sol.gears.length}@${w}×${h} ${g.name}`;
+				// the first instant it is drawn at all…
+				let lit = null;
+				for (let s = 0; s <= 400 && lit == null; s++) {
+					const t = l.t0 + (l.dur * s) / 400;
+					if ((pose({ ...st, t }, i)?.opacity ?? 0) > 0) lit = t;
+				}
+				assert.ok(lit != null, `${where} is never drawn`);
+				// …is an instant its metal is on the frame, not one somewhere past it
+				const at = pose({ ...st, t: lit }, i).at;
+				assert.ok(
+					at[0] + g.tip > -1e-6 &&
+						at[0] - g.tip < sol.frame[0] + 1e-6 &&
+						at[1] + g.tip > -1e-6 &&
+						at[1] - g.tip < sol.frame[1] + 1e-6,
+					`${where} comes up off the frame, at ${at}`
+				);
+				// …and it is solid before it lands, or seating is itself a pop
+				assert.equal(
+					pose({ ...st, t: l.t1 - 1e-9 }, i).opacity,
+					1,
+					`${where} is still coming up as it seats`
+				);
+			});
+		}
 	}
 });
 

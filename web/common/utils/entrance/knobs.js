@@ -54,6 +54,15 @@ export const KNOBS = {
 	 * that flew would be the one thing on screen not meshing anything.
 	 */
 	frame: 0.3,
-	/** the share of its own trip a gear spends fading up */
-	fade: 0.15,
+	/**
+	 * s a gear spends fading up — time, not a share, so a short trip (or a
+	 * gear that only fades in place) is never a pop.
+	 *
+	 * Counted from the moment it reaches the frame, **not** from its
+	 * departure: gears set off through doors, which are off screen, so a fade
+	 * spent at the departure is a fade nobody sees (`schedule.js`'s `seen`).
+	 * Long enough to read as an arrival rather than a flicker — it is the one
+	 * moment a part is not yet part of the machine.
+	 */
+	fade: 0.35,
 };

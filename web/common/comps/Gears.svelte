@@ -16,7 +16,8 @@
 	 *              disjoint. The solver picks the rack spacing and fold that
 	 *              draw the biggest gears in the box it is given.
 	 *   - curve  → the overlay's: one rack, and the chain hung off it along a
-	 *              drawn shape.
+	 *              drawn shape. Either edge (`curve` / `curve-inv`) — same
+	 *              solver, mirrored, so it is one pose and not two.
 	 *
 	 * All three speak the same units (the gear module), render in the one
 	 * <svg> below, and place every gear by a transform of a path centred on
@@ -147,9 +148,11 @@
 	 */
 	export let lead = null;
 	/**
-	 * Force a layout: "ring" | "train" | "curve", or null to ask the viewport,
-	 * which is what every real caller does. The playground sets it, because
-	 * comparing the poses by resizing the window is not comparing them.
+	 * Force a layout: "ring" | "train" | "curve" | "curve-inv", or null to ask
+	 * the viewport, which is what every real caller does. The playground sets
+	 * it, because comparing the poses by resizing the window is not comparing
+	 * them. `curve-inv` is the curve with its rack up the *left* edge; `pose`
+	 * still comes back "curve", so everything below draws it unchanged.
 	 */
 	export let layout = null;
 	/**
@@ -822,10 +825,11 @@
 		bind:this={svg}
 	>
 		{#if pose === "curve"}
-			<!-- The overlay's narrow pose: one rack up the right edge — the thumb's
-			     edge — with the gears hung off it along a curve that sweeps to the
-			     top-left. One driver, so the shape was drawn rather than solved for
-			     (see `solve_curve`); the head is your own gear, at the bottom. -->
+			<!-- The overlay's narrow pose: one rack up a side edge — the thumb's, or
+			     its mirror (`sol.side`) — with the gears hung off it along a curve
+			     that sweeps to the far top corner. One driver, so the shape was drawn
+			     rather than solved for (see `solve_curve`); the head is your own
+			     gear, at the bottom of the rack. -->
 			<Frame href={frame_href} opacity={fin}>
 				<!-- the rack and its finish are one part, as on the train: the same
 				     `rack_path` (teeth + backing + end line) and the same worked-metal

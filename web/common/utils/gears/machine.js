@@ -30,8 +30,8 @@ import { solve_curve } from "./curve.js";
  * `lead`'s gear first, the rest in registry order.
  *
  * `solve_curve` seats `apps[0]` on the rack, so the order it is handed is the
- * design: your gear at the head — the seat at the bottom-right, the corner a
- * thumb is already in — and the rest climbing away from your hand.
+ * design: your gear at the head — the seat at the bottom of the rack, the
+ * corner a thumb is already in — and the rest climbing away from your hand.
  *
  * Only the curve reorders. The ring and the train keep registry order on
  * purpose: a launcher whose items move is a launcher you can't learn, and the
@@ -66,9 +66,13 @@ export function solve_machine(apps, opts = {}) {
 	const {
 		w = 0,
 		h = 0,
-		/** "ring" | "train" | "curve", or null to ask the viewport */
+		/** "ring" | "train" | "curve" | "curve-inv", or null to ask the viewport */
 		layout = null,
 		curve = false,
+		/** which edge the curve's rack stands on: "right" (the thumb's) or "left".
+		 * `layout: "curve-inv"` is the same wish by another name, for a caller that
+		 * only has the one string to say it with (the playground's select). */
+		curve_side = "right",
 		narrow = false,
 		lead = null,
 		/** the guest door's pose: the train snaps up under the top edge */
@@ -79,11 +83,19 @@ export function solve_machine(apps, opts = {}) {
 		clear = 0.2,
 	} = opts;
 
-	const want_curve = layout ? layout === "curve" : curve && narrow;
-	const crv = want_curve ? solve_curve(head_first(apps, lead), w, h, { grain, grain_len }) : null;
+	// The mirror is not a fourth pose, and that is the point: it is the same
+	// solver on the other edge, so every part that draws a curve keeps drawing
+	// one and nothing downstream learns a new name (`sol.side` is there for the
+	// one caller that has to anchor a column to it).
+	const want_curve = layout ? layout === "curve" || layout === "curve-inv" : curve && narrow;
+	const side = layout === "curve-inv" ? "left" : curve_side;
+	const crv = want_curve
+		? solve_curve(head_first(apps, lead), w, h, { grain, grain_len, side })
+		: null;
 	if (crv)
 		return { pose: "curve", sol: crv, vb: crv.vb, gears: crv.gears, runs: crv.runs };
 
+	// a declined curve takes the train, whichever edge it was asked for
 	if (layout ? layout !== "ring" : narrow) {
 		const train = solve_train(
 			apps,

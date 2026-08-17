@@ -26,9 +26,11 @@ explicitly deferred — not designed, not refused.
   in the parked chrome. Exactly one frame element is on screen at a
   time; transitions conserve it.
 - **Two channels.** Motion is the *sync* channel (this app's work,
-  carried by the gear). Hue is the *safety* channel (the household,
-  carried by the frame). They live on different elements and different
-  physical properties, so the two greens can never be confused.
+  carried by the gear). Hue is the *identity + safety* channel (carried by
+  the frame): the serration's **ok** state takes the app's own hue, and
+  **warn/bad** override it with the household's alarm tones. They live on
+  different elements and different physical properties, so the two greens
+  can never be confused.
 - **The visit.** The gear rolls into view when something happens,
   ticks, and rolls back out. Presence is the signal.
 - **Tick.** One save (or one remote member's save) = the gear turns by
@@ -148,10 +150,14 @@ edge-cropping — both elements are mostly *outside the screen*:
 - **The serration** — a horizontal rack whose pitch line sits at the
   screen's top edge, so only the teeth poke down: **~12px tall at the
   settled pitch, full width** (it is `DED + ADD = 1.9` modules, so it
-  scales with the one scale knob). It is the frame's parked pose: household hue, and the one
-  ambient surface every screen keeps. Tooth translation machinery
-  exists (`--phi`, `Gears.svelte:537-541`); racks are drawn past the
-  visible range so no end ever shows (`gears.js:62-66`).
+  scales with the one scale knob). It is the frame's parked pose and the
+  one ambient surface every screen keeps. It carries safety: **warn/bad**
+  are the household's alarm colours, and **ok** is themed to the app's own
+  hue (the tilt this island took) — so the colour along the top edge is
+  the colour you're in when all is well, and the one thing that overrides
+  it is trouble. Tooth translation machinery exists (`--phi`,
+  `Gears.svelte:537-541`); racks are drawn past the visible range so no
+  end ever shows (`gears.js:62-66`).
 - **The gear** — the current app's actual gear, center off-screen past
   the top-left corner, meshing the serration. Its rest, visit and jam
   poses are below. Seat-phase equations for a gear on a rack exist
@@ -305,7 +311,7 @@ natively:
 |---|---|
 | Switcher handle | Redundant — the machine *is* the switcher |
 | Wordmark | Already etched on the ring's rim / the racks (`Gears.svelte:387-396`, `:246-250`) |
-| Safety hue | The **ring itself** — the frame is the household, everywhere |
+| Safety hue | The serration carries it: **ok** is themed to the app's hue, **warn/bad** override with the household's alarm tones; the home ring can still take a safety tone (`Gears.svelte`'s `safety` prop, wired in `/play`) |
 | Sync tick / jam | Per-gear, on the machine (below) |
 | Identity | The family line strip — you are one of the members on it; tapping yourself goes to account. Identity through belonging, not a badge in a corner |
 | Search | Deferred |
@@ -385,10 +391,13 @@ little ("talebox is one of the things you can tap"); paid knowingly.
   trick"), so the overlay's β is solved *from your gear's current
   phase*. Everything else lands relative to you; the arriving gear
   owes no debt, ever.
-- **Background:** faint blur + talebox-hue tint. `--hue`/`oklch` are
-  in scope (`Gears.svelte:546-559`); `backdrop-filter` is the cheap
-  route; verify under Tauri's asset protocol (`app stack --bundled`,
-  per `interiors.md:245-247`).
+- **Background:** faint blur + the app's own hue tint (the tilt of the
+  island you opened it from), not talebox's — so the launcher belongs to
+  where you're standing. `--h`/`oklch` are in scope; `backdrop-filter` is
+  the cheap route; verify under Tauri's asset protocol (`app stack
+  --bundled`, per `interiors.md:245-247`). The one surface in the overlay
+  that stays talebox-coloured is its right rack (`--rim-h` pinned to
+  `--hue` in `Machine.svelte`).
 - **Overlay → home is not a navigation.** Tap the ring and the machine
   is already on screen: the blur resolves into the home background,
   the strips fade in. The machine *settles*.

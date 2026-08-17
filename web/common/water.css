@@ -85,12 +85,18 @@ body {
   --background: oklch(0.955 var(--c-bg) var(--h));
   --background-alt: oklch(0.975 var(--c-bg) var(--h));
   /* The overlay's veil (docs/ui/chrome.md, "The overlay"): the island behind
-     it, blurred and tinted. On --hue and not --h, deliberately — the launcher
-     is talebox's, not the island's you happened to open it from, so it is the
-     one surface in the shell that does *not* take the tilt. A touch more
-     ground chroma than a page, because a tint you can't see isn't one, and
-     translucent because the blur is only legible against something. */
-  --veil: oklch(0.99 calc(var(--c-bg) * 2) var(--hue) / 0.72);
+     it, blurred and tinted. On --h, so it takes the tilt of the app you opened
+     it from — the launcher belongs to the island you're standing in. A touch
+     more ground chroma than a page, because a tint you can't see isn't one,
+     and translucent because the blur is only legible against something. */
+  --veil: oklch(0.99 calc(var(--c-bg) * 2) var(--h) / 0.72);
+  /* The parked serration's ok colour: the one ambient surface every screen
+     keeps, in the app's own hue (the tilt this island took) rather than a
+     fixed household green — so the colour you're in is the colour you see
+     along the top edge when all is well. Warn/bad override it with the
+     household's alarm tones (set per-element in `Machine.svelte`/`Chrome.svelte`).
+     Same lightness/chroma profile as the status tones, only the hue rotates. */
+  --serration: oklch(0.55 0.16 var(--h));
   --selection: oklch(0.85 calc(var(--c-acc) * 0.5) var(--h));
   --text-main: oklch(0.32 var(--c-bg) var(--h));
   --text-bright: oklch(0.13 var(--c-bg) var(--h));
@@ -155,7 +161,8 @@ body {
     --background-alt: oklch(0.25 var(--c-bg) var(--h));
     /* darker than the ground it covers, not lighter: an overlay that brightens
        is a light leaking in, and the machine has to read as being in front */
-    --veil: oklch(0.2 calc(var(--c-bg) * 2) var(--hue) / 0.76);
+    --veil: oklch(0.2 calc(var(--c-bg) * 2) var(--h) / 0.76);
+    --serration: oklch(0.72 0.15 var(--h));
     --selection: oklch(0.5 calc(var(--c-acc) * 0.7) var(--h));
     --text-main: oklch(0.87 calc(var(--c-bg) * 0.5) var(--h));
     --text-bright: oklch(0.98 calc(var(--c-bg) * 0.3) var(--h));

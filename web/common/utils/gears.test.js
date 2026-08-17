@@ -61,6 +61,8 @@ const BOXES = [
 	[500, 500], // a square
 	[320, 1200], // a sliver
 ];
+/** the curve's two edges — one solver, so both owe every assertion */
+const SIDES = ["right", "left"];
 
 /** a solved ring's internal gear, spun `steps` teeth and placed */
 const ring_poly = (r) => poly(r.path.slice(r.path.lastIndexOf("M")));
@@ -144,31 +146,40 @@ for (const teeth of CASES) {
 	// curve. The shape is an *input* here, which is only allowed because there
 	// is one driver — so the thing to prove is that a hand-drawn curve really
 	// does leave the teeth meshed, at every frame, like the solved layouts.
-	for (const [bw, bh] of [
-		[390, 780],
-		[320, 1200],
-		[500, 500],
-	]) {
-		test(`curve [${teeth}] meshes in ${bw}×${bh}`, () => {
-			const c = solve_curve(apps(teeth), bw, bh);
-			if (!c) return; // it declined; the caller takes the train
-			const R = poly(c.rack);
-			// links mesh; everything else — the curvature floor — stays clear:
-			// by containment where the tip circles never meet, by the oracle where
-			// they do
-			const close = [];
-			for (let i = 0; i < c.gears.length; i++)
-				for (let j = i + 1; j < c.gears.length; j++)
-					if (!tips_apart(c.gears[i], c.gears[j])) close.push([i, j]);
-			for (let f = 0; f < FRAMES; f++) {
-				const s = f / FRAMES;
-				const gs = c.gears.map((g) => spun(g, STEP * s));
-				// the rack up the right edge drives the head, and only the head
-				assert.equal(overlap(slide(R, c.rack_slide * s), gs[0]), null, `rack↔head f${f}`);
-				for (const [i, j] of close)
-					assert.equal(overlap(gs[i], gs[j]), null, `${i}↔${j} f${f}`);
-			}
-		});
+	//
+	// Both edges, every time: the mirror is a `side` on one solver, so the only
+	// way it earns that claim is by answering the same oracle. A reflection that
+	// flipped a solved chain would fail right here — the phases and turn
+	// directions it had already committed to would be the old side's.
+	for (const side of SIDES) {
+		for (const [bw, bh] of [
+			[390, 780],
+			[320, 1200],
+			[500, 500],
+		]) {
+			test(`curve ${side} [${teeth}] meshes in ${bw}×${bh}`, () => {
+				const c = solve_curve(apps(teeth), bw, bh, { side });
+				if (!c) return; // it declined; the caller takes the train
+				const R = poly(c.rack);
+				// links mesh; everything else — the curvature floor — stays clear:
+				// by containment where the tip circles never meet, by the oracle where
+				// they do
+				const close = [];
+				for (let i = 0; i < c.gears.length; i++)
+					for (let j = i + 1; j < c.gears.length; j++)
+						if (!tips_apart(c.gears[i], c.gears[j])) close.push([i, j]);
+				for (let f = 0; f < FRAMES; f++) {
+					const s = f / FRAMES;
+					const gs = c.gears.map((g) => spun(g, STEP * s));
+					// the rack up its edge drives the head, and only the head — and it
+					// must run the *right way* for the side it is on, which is what
+					// sliding it by `rack_slide` at each frame asks
+					assert.equal(overlap(slide(R, c.rack_slide * s), gs[0]), null, `rack↔head f${f}`);
+					for (const [i, j] of close)
+						assert.equal(overlap(gs[i], gs[j]), null, `${i}↔${j} f${f}`);
+				}
+			});
+		}
 	}
 }
 
@@ -195,22 +206,32 @@ test("the train's links are exactly centre-distance long", () => {
 });
 
 test("every gear on the curve sits exactly on it, a link apart", () => {
-	const c = solve_curve(apps([18, 34, 26, 41, 22]), 390, 780);
-	assert.ok(c, "five islands fit a phone");
-	link_exact(c.gears, "on the curve");
-	// The head is your gear, seated on the rack up the right edge — the corner
-	// a thumb is already in, and the one the entrance leads from. The rack is
-	// inset so its backing reads on screen (as the train's right rack is), so
-	// the seat is a pad, a dedendum and a backing in from the edge.
-	const head = c.gears[0];
-	assert.ok(
-		Math.abs(head.at[0] - (c.vb[0] - PAD - DED - BACK - head.r)) < 1e-9,
-		"the head is off its seat on the rack"
-	);
-	// …and the chain climbs away from it, towards the far corner
-	const tail = c.gears[c.gears.length - 1];
-	assert.ok(tail.at[1] < head.at[1], "the curve runs bottom-right to top-…");
-	assert.ok(tail.at[0] < head.at[0], "…left");
+	for (const side of SIDES) {
+		const c = solve_curve(apps([18, 34, 26, 41, 22]), 390, 780, { side });
+		assert.ok(c, `five islands fit a phone (${side})`);
+		link_exact(c.gears, `on the ${side} curve`);
+		// The head is your gear, seated on the rack up one side edge — the corner
+		// a thumb is already in, and the one the entrance leads from. The rack is
+		// inset so its backing reads on screen (as the train's racks are), so the
+		// seat is a pad, a dedendum and a backing in from that edge.
+		const head = c.gears[0];
+		const inset = PAD + DED + BACK + head.r;
+		assert.equal(c.side, side, "the solution says which edge it took");
+		assert.ok(
+			Math.abs(head.at[0] - (side === "left" ? inset : c.vb[0] - inset)) < 1e-9,
+			`the ${side} head is off its seat on the rack`
+		);
+		// …and the chain climbs away from it, towards the far top corner — which
+		// is the *mirrored* corner, and the one thing the two sides must not agree
+		// on. Getting this wrong is how a "mirror" ships as a curve drawn to the
+		// same corner off a rack that moved.
+		const tail = c.gears[c.gears.length - 1];
+		assert.ok(tail.at[1] < head.at[1], `the ${side} curve climbs`);
+		assert.ok(
+			side === "left" ? tail.at[0] > head.at[0] : tail.at[0] < head.at[0],
+			`…away from the ${side} edge`
+		);
+	}
 });
 
 test("planets sit exactly ring-radius minus their own from the centre", () => {
@@ -455,24 +476,25 @@ test("on the curve every gear off the rack has somewhere to go", () => {
 	// the vocabulary the whole machine says "unsaved" in — is available again.
 	// The head keeps one foot on the rack whatever the shape, so it is the one
 	// seat that may still pin.
-	for (const teeth of [
-		[26, 26, 26, 26],
-		[18, 34, 26, 41, 22],
-		[26, 26, 26, 26, 26, 26],
-	])
-		for (const [bw, bh] of [
-			[390, 780],
-			[320, 1200],
-			[500, 500],
-		]) {
-			const c = solve_curve(apps(teeth), bw, bh);
-			assert.ok(c, `[${teeth}] fits ${bw}×${bh}`);
-			c.gears.forEach((g, i) => {
-				const where = `[${teeth}] ${bw}×${bh} ${g.name}`;
-				if (i > 0) assert.ok(g.retract.d > 0, `${where} has nowhere to go`);
-				assert.ok(g.retract.d <= g.tip, `${where} left the building`);
-			});
-		}
+	for (const side of SIDES)
+		for (const teeth of [
+			[26, 26, 26, 26],
+			[18, 34, 26, 41, 22],
+			[26, 26, 26, 26, 26, 26],
+		])
+			for (const [bw, bh] of [
+				[390, 780],
+				[320, 1200],
+				[500, 500],
+			]) {
+				const c = solve_curve(apps(teeth), bw, bh, { side });
+				assert.ok(c, `[${teeth}] fits ${bw}×${bh} (${side})`);
+				c.gears.forEach((g, i) => {
+					const where = `${side} [${teeth}] ${bw}×${bh} ${g.name}`;
+					if (i > 0) assert.ok(g.retract.d > 0, `${where} has nowhere to go`);
+					assert.ok(g.retract.d <= g.tip, `${where} left the building`);
+				});
+			}
 });
 
 test("it is leaving the rack, not being a curve, that frees the machine", () => {
@@ -480,24 +502,29 @@ test("it is leaving the rack, not being a curve, that frees the machine", () => 
 	// its own: a curve drawn *along* the rack reproduces the train's problem
 	// exactly. The gears hemmed between the rack and two neighbours are the
 	// ones in the **middle**, which is the same place the train loses them.
-	const run = (shape) => solve_curve(apps([26, 26, 26, 26]), 390, 780, { shape });
-	const hug = run([
-		[null, 0.94],
-		[1.0, 0.6],
-		[1.0, 0.3],
-		[0.06, 0.06],
-	]);
-	assert.ok(
-		hug.gears.slice(1, -1).some((g) => g.retract.d === 0),
-		"a chain up the rack's face is hemmed against it, like the train's"
-	);
-	// …and the shipped shape, which goes somewhere, keeps all of them
-	assert.ok(
-		run(undefined)
-			.gears.slice(1)
-			.every((g) => g.retract.d > 0),
-		"a curve that leaves the rack keeps the disengage"
-	);
+	// `fx` counts from the far edge in to the seat, so 1.0 is "up the rack's
+	// face" on either side — which is the whole reason the shape is written that
+	// way: the taste is the same numbers, the frame is what mirrors.
+	for (const side of SIDES) {
+		const run = (shape) => solve_curve(apps([26, 26, 26, 26]), 390, 780, { shape, side });
+		const hug = run([
+			[null, 0.94],
+			[1.0, 0.6],
+			[1.0, 0.3],
+			[0.06, 0.06],
+		]);
+		assert.ok(
+			hug.gears.slice(1, -1).some((g) => g.retract.d === 0),
+			`a chain up the ${side} rack's face is hemmed against it, like the train's`
+		);
+		// …and the shipped shape, which goes somewhere, keeps all of them
+		assert.ok(
+			run(undefined)
+				.gears.slice(1)
+				.every((g) => g.retract.d > 0),
+			`a ${side} curve that leaves the rack keeps the disengage`
+		);
+	}
 });
 
 // ── …and the disengage in time ─────────────────────────────────────────

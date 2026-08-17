@@ -4,8 +4,9 @@
  * "your gear rolls out of the corner and leads").
  *
  * The path is the frame's own — out of the corner along the serration, round
- * the inside of the top-right corner, and down the overlay's rack to the
- * head's seat. Never open air. Rolling fixes the rotation everywhere:
+ * the inside of a top corner, and down the overlay's rack to the head's seat.
+ * Never open air. Which corner is the rack's: the trip runs *towards* the seat,
+ * and `sx` is that direction (see below). Rolling fixes the rotation everywhere:
  *
  *   - On the serration it is the chrome's own seat equation (`rot_top`,
  *     which is `spin` with the baked-phase difference between the two paths
@@ -51,6 +52,37 @@ export const lerp = (a, b, u) => a + (b - a) * u;
 /** ease-out: the flight launches from the corner and decelerates into its
  * seat — each action (open, close, reversed close) starts fast, ends slow. */
 export const ease_out = (u) => 1 - (1 - u) ** 3;
+/** …and back, so a place on the path can be turned into a moment on the clock */
+export const ease_out_inv = (y) => 1 - (1 - clamp01(y)) ** (1 / 3);
+
+/**
+ * A trip's clock with a **stall** in the middle of it: `u` in, `u` out, both
+ * fractions of the trip's time, with `hold` of that time spent standing still
+ * at `at`.
+ *
+ * Identity when `hold` is 0 — bit for bit, not nearly, because most trips don't
+ * need one and must not pay a rounding for the ones that do.
+ *
+ * What it is for: a gear crossing between two racks that want opposite senses
+ * has to turn around, and the corner is the only place it may (nothing is
+ * meshed there). A turnaround at speed is a skid; a turnaround from a standstill
+ * is a handover. So both halves ease *into* the stall and out of it — zero
+ * velocity at both edges of the plateau — and the gear arrives at rest rather
+ * than stopping dead, which would read as hitting something.
+ *
+ * Feed the result to `ease_out`, not the other way round: a plateau in *time*
+ * stays a plateau after any monotone map, so the gear genuinely stands still,
+ * and `ease_out_inv` puts it at the place on the path you asked for.
+ */
+export function stall(u, at, hold) {
+	if (!(hold > 0)) return u;
+	const h = Math.min(hold, 0.9);
+	const a = Math.max(0, Math.min(at * (1 - h), 1 - h));
+	const b = a + h;
+	if (u <= a) return a > 0 ? at * (1 - (1 - u / a) ** 2) : at;
+	if (u < b) return at;
+	return b < 1 ? at + (1 - at) * ((u - b) / (1 - b)) ** 2 : at;
+}
 
 /**
  * The path, by arc length: leg A along the serration (y easing from wherever
@@ -58,6 +90,14 @@ export const ease_out = (u) => 1 - (1 - u) ** 3;
  * the inside of the corner, and leg C straight down the rack's face to the
  * seat. `at(d)` is the centre; the legs' lengths are exposed because the
  * rotation regimes, the scale and the fades all key off them.
+ *
+ * **`sx` is not an option.** The trip runs from the parked gear towards the
+ * seat, so which way it goes along the serration is `sign(x_desc - from.x)` and
+ * nothing else. It is also leg A's roll sense, which the caller needs: the two
+ * ends of the trip are free to *disagree* about which way the gear should be
+ * turning (a right-edge rack is descended clockwise, a left-edge one
+ * counter-clockwise, and the serration only rolls one way for a given `sx`), and
+ * the corner is where that is settled — see `march`'s sense blend and `stall`.
  *
  *   from    the gear's centre now, px
  *   x_desc  the descent line — the head seat's x, px
@@ -71,24 +111,32 @@ export const ease_out = (u) => 1 - (1 - u) ** 3;
  *           growing into)
  */
 export function flight_path({ from, x_desc, y_seat, y_serr, r_top, r_px }) {
-	const rho = Math.max(r_px, 1);
+	/** which way along the serration the seat is — the whole of the mirror */
+	const sx = Math.sign(x_desc - from[0]) || 1;
+	const room = Math.abs(x_desc - from[0]);
+	// The corner is a quarter turn of the *centre* about the corner point, so it
+	// eats `rho` of the run-up. A box too small to hold it **tightens the turn**
+	// rather than clamping the corner's position: the arc has to end exactly on
+	// the descent line, and a clamp that moved it left the gear to cross the
+	// leftover in one frame — a sideways jump onto the rack, at the one boundary
+	// where a jump is a lie about mesh.
+	const rho = Math.max(Math.min(r_px, room - 1), 1);
 	const yA = y_serr + r_top;
-	// a box too small to hold the corner keeps the legs ordered rather than honest
-	const xc = Math.max(x_desc - rho, from[0] + 1);
-	const LA = xc - from[0];
+	const xc = x_desc - sx * rho;
+	const LA = Math.max(room - rho, 1e-6);
 	const LARC = (rho * Math.PI) / 2;
 	const LC = Math.max(y_seat - (yA + rho), 1);
 	const L = LA + LARC + LC;
 	const at = (d) => {
 		if (d <= LA)
-			return { x: from[0] + d, y: lerp(from[1], yA, smooth(clamp01(d / LA))) };
+			return { x: from[0] + sx * d, y: lerp(from[1], yA, smooth(clamp01(d / LA))) };
 		if (d <= LA + LARC) {
 			const th = -Math.PI / 2 + (d - LA) / rho;
-			return { x: xc + rho * Math.cos(th), y: yA + rho + rho * Math.sin(th) };
+			return { x: xc + sx * rho * Math.cos(th), y: yA + rho + rho * Math.sin(th) };
 		}
 		return { x: x_desc, y: yA + rho + Math.min(d - LA - LARC, LC) };
 	};
-	return { L, LA, LARC, LC, rho, at };
+	return { L, LA, LARC, LC, rho, sx, at };
 }
 
 // ── the two rack regimes, and what each handoff solves for ──

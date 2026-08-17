@@ -424,6 +424,7 @@
 			<option value="ring">ring (wide)</option>
 			<option value="train">train (narrow)</option>
 			<option value="curve">curve (overlay, narrow)</option>
+			<option value="curve-inv">curve-inv (rack on the left)</option>
 		</select>
 	</label>
 
@@ -623,6 +624,7 @@
 		<input type="range" min="360" max="1000" step="10" bind:value={e_h} />
 		<select bind:value={e_layout} on:change={replay}>
 			<option value="curve">curve (overlay, narrow)</option>
+			<option value="curve-inv">curve-inv (rack on the left)</option>
 			<option value="train">train (narrow)</option>
 			<option value="ring">ring (wide)</option>
 		</select>

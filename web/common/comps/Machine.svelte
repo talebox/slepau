@@ -9,11 +9,11 @@
 	 *   parked   the serration along the top edge and this island's gear at
 	 *            the corner, with the chrome's visit/jam schedule.
 	 *   opening  the gear rolls out of the corner *along the frame* — down the
-	 *            serration, round the inside of the top-right corner, down the
-	 *            overlay's rack — and lands on the curve's head seat, meshed
-	 *            the whole way (`@utils/flight`). The serration fades out as
-	 *            the rack fades in; the rest of the machine enters only after
-	 *            the head has landed (`@utils/entrance`).
+	 *            serration, round the inside of the top corner the rack stands
+	 *            in, down the overlay's rack — and lands on the curve's head
+	 *            seat, meshed the whole way (`@utils/flight`). The serration
+	 *            fades out as the rack fades in; the rest of the machine enters
+	 *            only after the head has landed (`@utils/entrance`).
 	 *   open     the overlay's curve, exactly as `Gears.svelte` drew it.
 	 *   closing  the reverse, from wherever the gear is — the others fade out
 	 *            where they stand, the head rolls home, the serration returns.
@@ -33,10 +33,15 @@
 	 * chrome's schedule, the flight, the dive and the entrance, and everything
 	 * painted is a pure function of those readings.
 	 *
+	 * Which edge all of this happens on is `side`, and the machine moves as one
+	 * piece — corner, hitbox, notch, column and curve. Not for symmetry's sake:
+	 * the roll's sense is the geometry's, and only one of the two corners agrees
+	 * with a given rack (see `side`).
+	 *
 	 * The geometry may decline: a box the curve won't seat falls back to the
-	 * old overlay (`Gears` in a right-anchored stage, a crossfade), and an
-	 * island that has no gear on the machine (no seat to fly to) opens as a
-	 * crossfade too. Both keep the launcher working where the flight can't.
+	 * old overlay (`Gears` in a stage anchored to the same edge, a crossfade),
+	 * and an island that has no gear on the machine (no seat to fly to) opens as
+	 * a crossfade too. Both keep the launcher working where the flight can't.
 	 */
 	import { onMount, onDestroy, createEventDispatcher } from "svelte";
 	import { fade } from "svelte/transition";
@@ -85,6 +90,8 @@
 		dphi_for,
 		smooth,
 		ease_out,
+		ease_out_inv,
+		stall,
 		clamp01,
 		lerp,
 	} from "@utils/flight";
@@ -106,6 +113,30 @@
 	/** the shell is standing in home — the machine is dormant, its only job here
 	 * is to catch a gear clicked in the hero and dive it to another island. */
 	export let home = false;
+	/**
+	 * Which edge the overlay's rack stands on: "right" (the thumb's, and the
+	 * default) or "left" — the mirror, where the rack runs up the left edge and
+	 * the curve climbs to the top-right (`solve_curve`'s `side`).
+	 *
+	 * **The parked corner does not move with it.** The top-left is reserved by
+	 * decree (docs/ui/chrome.md, "the notch discipline") and it is where the
+	 * launcher teaches itself; a mirror that relocated the one affordance every
+	 * island shows all day would be a different product, not a second pose. So on
+	 * either edge the gear parks top-left, rolls a little way along the serration
+	 * to where the rack's descent line is, and goes down.
+	 *
+	 * What *does* change is the corner itself, and it is the interesting part. A
+	 * gear rolling towards the right turns clockwise, and so does one descending a
+	 * right-edge rack — those agree, so that trip is one unbroken roll. A
+	 * *left*-edge rack is descended counter-clockwise, so the two ends of this
+	 * trip want opposite senses and something has to give. The corner gives: it is
+	 * the one stretch where no teeth are engaged, so the gear eases its spin down
+	 * to nothing, stands still for a beat, and takes up the other sense before the
+	 * first tooth of the rack (`march`'s sense blend, and the stall in `step`).
+	 * That is how a hand transfers a part between two counter-running surfaces,
+	 * and it is a reversal you can *watch* rather than a slip you can't.
+	 */
+	export let side = "right";
 
 	const dispatch = createEventDispatcher();
 	const DUR = ENT.cycle;
@@ -132,21 +163,23 @@
 		teeth: Math.max(10, Math.min(64, Math.round(BASE_TEETH * (sizes[a.name] ?? 1)))),
 	}));
 
-	/** the overlay column: full-bleed on a phone, an 800px right-anchored
-	 * column on a desktop — the same cap, for the same reasons, as the old
-	 * `.stage` (the rack stays at the thumb's edge; gears don't loom) */
+	/** the mirror, as one boolean — see `side` */
+	$: mirror = side === "left";
+	/** the overlay column: full-bleed on a phone, an 800px column anchored to the
+	 * machine's own edge on a desktop — the same cap, for the same reasons, as
+	 * the old `.stage` (the rack stays at the thumb's edge; gears don't loom) */
 	$: stage_w = Math.min(W || 390, 800);
 	$: machine = solve_machine(apps, {
 		w: stage_w,
 		h: H || 780,
-		layout: "curve",
+		layout: mirror ? "curve-inv" : "curve",
 		lead: entry?.name,
 	});
 	$: crv = machine.pose === "curve" ? machine.sol : null;
 	$: head = crv?.gears[0];
 	/** px per module unit of the overlay, and where its box starts */
 	$: s_map = crv ? stage_w / crv.w : 1;
-	$: tx = (W || 0) - stage_w;
+	$: tx = mirror ? 0 : (W || 0) - stage_w;
 	/** the island has a seat on the machine to fly to */
 	$: seated = !!(crv && entry && head?.name === entry.name);
 
@@ -367,7 +400,7 @@
 			fl.d0 = fl.d;
 			fl.d1 = fl.path.L;
 			fl.s0 = s;
-			fl.T = reduce.matches ? 0 : dur_of(fl.path.L - fl.d);
+			tempo(fl);
 			mode = "opening";
 			return;
 		}
@@ -393,8 +426,9 @@
 			d1: path.L,
 			R: rot_top(px(now.x, CK), now.turns, top_o),
 			s0: s,
-			T: reduce.matches ? 0 : dur_of(path.L),
+			...spin_of(path),
 		};
+		tempo(fl);
 		mode = "opening";
 	}
 
@@ -410,7 +444,7 @@
 			fl.d0 = fl.d;
 			fl.d1 = 0;
 			fl.s0 = s;
-			fl.T = reduce.matches ? 0 : dur_of(fl.d);
+			tempo(fl);
 			// turned around inside the corner: the serration handoff is planned
 			// from here — this trip never crosses the rack boundary that plans it
 			if (fl.d > fl.path.LA && fl.d <= fl.path.LA + fl.path.LARC)
@@ -437,14 +471,52 @@
 			d1: 0,
 			R: rot_desc(s_map * head.at[1], phiu + dphi, desc_o()),
 			s0: s,
-			T: reduce.matches ? 0 : dur_of(path.L),
+			...spin_of(path),
 		};
+		tempo(fl);
 		mode = "closing";
 		// the others fade out where they stand — mid-entrance included; the
 		// frozen `ent` keeps them there while the group's opacity goes
 	}
 
 	const dur_of = (len) => Math.max(1.0, Math.min(2.5, len / SPEED));
+	/**
+	 * Seconds the gear stands still in the corner when the trip's two racks
+	 * disagree about which way it should be turning — long enough to read as a
+	 * handover, short enough that nobody is waiting for it. Spent *in addition* to
+	 * the roll, never out of it: a turnaround that stole its own time would rush
+	 * the two rolls it exists to separate.
+	 */
+	const TURNAROUND = 0.22;
+
+	/** the corner's two ends: the sense leg A leaves with (rolling towards the
+	 * seat, which `rot_top` makes clockwise for +x) and the one leg C's rack
+	 * demands (its σ). Equal on the right edge — one unbroken roll; opposite on
+	 * the left — a turnaround. See `side`. */
+	const spin_of = (path) => ({
+		sA: -path.sx,
+		sC: -Math.sign(rack_sigma(crv.rails[0])),
+	});
+
+	/**
+	 * The trip's clock: how long it takes, and where in it the corner's turnaround
+	 * falls. Called for a fresh trip *and* for every mid-flight reversal, because
+	 * both the span and the stall's place in it change when the gear turns back.
+	 *
+	 * `rev` is a fraction of the **span**, not of the path, so a trip that starts
+	 * or ends inside the corner gets the stall in the right place — and a trip
+	 * whose span doesn't contain it (turned around past the corner, or short of it)
+	 * gets none, rather than a stall pinned to an end where it would read as a
+	 * hitch on departure.
+	 */
+	function tempo(f) {
+		const span = f.d1 - f.d0;
+		const d_rev = f.path.LA + f.path.LARC / 2;
+		f.rev = span ? (d_rev - f.d0) / span : 0;
+		const turns_over = f.sA !== f.sC && f.rev > 0.02 && f.rev < 0.98;
+		f.hold = turns_over && !reduce.matches ? TURNAROUND : 0;
+		f.T = reduce.matches ? 0 : dur_of(Math.abs(span)) + f.hold;
+	}
 	const desc_o = () => ({
 		s: s_map,
 		N: head.teeth,
@@ -458,14 +530,41 @@
 	const scale_at = (f, d) =>
 		lerp(pxmu, s_map, smooth(clamp01((d - f.path.LA) / f.path.LARC)));
 
-	/** the free roll's degrees across [a, b] of the corner arc — the radius is
-	 * growing through it (`scale_at`), so this stays a small numeric sum */
-	function arc_deg(f, a, b) {
+	/**
+	 * Which way the gear is turning at `d` through the corner: the sense leg A
+	 * leaves with at the start, the one leg C demands at the end, eased between.
+	 *
+	 * Where the two agree this is a constant and the corner is one unbroken roll
+	 * — the right-edge trip, untouched. Where they disagree (a left-edge rack is
+	 * descended the other way) it passes through **zero at the arc's middle**: the
+	 * spin winds down to nothing and comes back the other way. That is the whole
+	 * of the mirror's honesty. Nothing is meshed across the corner, so a reversal
+	 * here costs no tooth — the one thing that would be a lie is reversing while
+	 * *engaged*, and the blend is pinned to each rack's own sense at the two ends
+	 * precisely so it never is.
+	 */
+	const sense_at = (f, d) =>
+		lerp(f.sA, f.sC, smooth(clamp01((d - f.path.LA) / f.path.LARC)));
+
+	/**
+	 * The **signed** degrees the corner spends between `a` and `b` — the sense
+	 * blend integrated, the radius growing through it (`scale_at`), so it stays a
+	 * small numeric sum.
+	 *
+	 * One function, read two ways, and that is deliberate: `march` rolls forward
+	 * through the corner and `plan_fix` un-rolls back to its start to solve the
+	 * serration handoff. They are the same integral, so they cannot disagree about
+	 * the corner by a degree — which they would the moment one of them held its
+	 * own opinion about the sign.
+	 */
+	function arc_spin(f, a, b) {
 		const n = 24;
 		const h = (b - a) / n;
 		let sum = 0;
-		for (let i = 0; i < n; i++)
-			sum += h / (scale_at(f, a + h * (i + 0.5)) * head.r);
+		for (let i = 0; i < n; i++) {
+			const at = a + h * (i + 0.5);
+			sum += (h * sense_at(f, at)) / (scale_at(f, at) * head.r);
+		}
 		return (sum * 180) / Math.PI;
 	}
 	/**
@@ -480,7 +579,9 @@
 	 */
 	function plan_fix(f, d_from) {
 		const b1 = f.path.LA;
-		const free = f.R + arc_deg(f, b1, d_from);
+		// un-roll back to the arc's start: exactly the spin `march` spends going the
+		// other way, subtracted (see `arc_spin`)
+		const free = f.R - arc_spin(f, b1, d_from);
 		const x1 = f.path.at(b1).x;
 		f.turns += Math.round(turns_for(free, x1, f.top) - f.turns);
 		f.fix = { need: rot_top(x1, f.turns, f.top) - free, from: d_from };
@@ -519,8 +620,10 @@
 			if (mid <= b1) f.R = rot_top(f.path.at(stop).x, f.turns, f.top);
 			else if (mid >= b2) f.R = rot_desc(f.path.at(stop).y, phiu + dphi, f.desc);
 			else {
-				const r = scale_at(f, mid) * head.r;
-				f.R += fix_at(f, stop) - fix_at(f, d) - ((stop - d) / r) * (180 / Math.PI);
+				// Nothing is meshed here, so the sense is not pinned to a rack — it is
+				// handed from leg A's to leg C's across the arc (`sense_at`), which is a
+				// no-op where they agree and a turnaround where they don't.
+				f.R += fix_at(f, stop) - fix_at(f, d) + arc_spin(f, d, stop);
 			}
 			if (dir > 0 && Math.abs(stop - b2) < 1e-9) {
 				dphi = dphi_for(f.R, f.path.at(stop).y, phiu, f.desc);
@@ -543,7 +646,22 @@
 		if ((mode === "opening" || mode === "closing") && fl) {
 			const u = fl.T > 0 ? clamp01((s - fl.s0) / fl.T) : 1;
 			fl.u = u;
-			if (fl.path) march(fl, lerp(fl.d0, fl.d1, ease_out(u)));
+			// The clock, then the ease, then the distance — and the stall goes in
+			// *first*, on the clock, because a plateau in time survives the ease
+			// (`stall`'s note) while one in distance would not be a standstill at all.
+			// `ease_out_inv` is what puts it at the place on the path rather than at
+			// the matching moment, which are not the same thing under an ease.
+			if (fl.path)
+				march(
+					fl,
+					lerp(
+						fl.d0,
+						fl.d1,
+						ease_out(
+							fl.hold ? stall(u, ease_out_inv(fl.rev), fl.hold / fl.T) : u,
+						),
+					),
+				);
 			if (u >= 1) {
 				if (fl.path && fl.d1 > fl.d0) land_open(s);
 				else land_park();
@@ -1008,9 +1126,9 @@
 			</g>
 		</g>
 
-		<!-- the overlay's machine, mapped into the right-anchored column: the
-		     same solve, the same parts, as the old overlay drew — minus its
-		     head, which is the traveler below. -->
+		<!-- the overlay's machine, mapped into its anchored column (`tx`, which
+		     follows `side`): the same solve, the same parts, as the old overlay
+		     drew — minus its head, which is the traveler below. -->
 		{#if crv && staged}
 			<g transform="translate({tx} 0) scale({s_map})" stroke-width={crv.w * 0.0025}>
 				<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
@@ -1107,12 +1225,12 @@
 
 	<!-- the box the curve declined: the old overlay, whole, as a crossfade -->
 	{#if !crv && fb_open}
-		<div class="stage" transition:fade={{ duration: 200 }}>
+		<div class="stage" class:mirror transition:fade={{ duration: 200 }}>
 			<Gears
 				variant="hero"
 				{sizes}
 				{frame_href}
-				layout="curve"
+				layout={mirror ? "curve-inv" : "curve"}
 				lead={entry?.name}
 				entrance={fb_n}
 				clip={false}
@@ -1123,9 +1241,9 @@
 
 <style>
 	/* One layer for every pose. Fixed and full-bleed: the serration spans the
-	   screen, the overlay column anchors to its right edge, and the flight
-	   crosses the whole thing. Transparent to the pointer by default — only
-	   the corner, the gears and the frame opt in. */
+	   screen, the overlay column anchors to the machine's own edge, and the
+	   flight crosses the whole thing. Transparent to the pointer by default —
+	   only the corner, the gears and the frame opt in. */
 	.mach-layer {
 		position: fixed;
 		inset: 0;
@@ -1151,9 +1269,10 @@
 		--phi2: 0;
 		--spin: 0deg;
 		--slide: 0;
-		/* the launcher is talebox's: the frame's metal in the one hue */
-		--h: var(--hue);
-		--rim-h: var(--h);
+		/* the machine takes the app's tilt (so the serration and the gears ride
+		   the island's hue), and the launcher's rack is the one surface that
+		   stays talebox: --rim-h is pinned to --hue, not --h */
+		--rim-h: var(--hue);
 		--rim: oklch(var(--rim-l) calc(var(--c-acc) * var(--rim-cm)) var(--rim-h));
 	}
 	:global(.machine text) {
@@ -1162,7 +1281,10 @@
 		text-anchor: middle;
 		pointer-events: none;
 	}
-	/* hue is the safety channel and lives on the frame — the serration here */
+	/* The serration carries safety: warn/bad are the household's alarm
+	   colours, and ok is themed to the app's own hue (the tilt this island
+	   took) — so the colour along the top edge is the colour you're in when
+	   all is well, and the one thing that overrides it is trouble. */
 	.serration {
 		fill: var(--tone);
 		fill-opacity: 0.2;
@@ -1171,7 +1293,7 @@
 		will-change: transform;
 	}
 	.tone-ok {
-		--tone: var(--tone-ok);
+		--tone: var(--serration);
 	}
 	.tone-warn {
 		--tone: var(--tone-warn);
@@ -1259,6 +1381,7 @@
 		fill: var(--background);
 		stroke: none;
 	}
+
 	.corner {
 		position: absolute;
 		top: 0;
@@ -1280,6 +1403,10 @@
 		bottom: 0;
 		width: min(100%, 800px);
 		pointer-events: auto;
+	}
+	.stage.mirror {
+		right: auto;
+		left: 0;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.serration,

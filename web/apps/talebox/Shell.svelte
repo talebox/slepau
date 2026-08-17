@@ -99,6 +99,21 @@
 			document.documentElement.style.setProperty(v, "0px");
 	}
 
+	/**
+	 * Which edge the overlay's rack stands on — an alternative being judged by
+	 * eye, not a setting, so it is read once at boot and there is no UI for it:
+	 *
+	 *     localStorage.machine_side = "left"   // then reload
+	 *
+	 * Read once, deliberately: a live flip mid-flight would leave a gear halfway
+	 * along a path solved for the other edge. When one of the two wins this
+	 * collapses to a constant; until then a reload is the honest way to compare.
+	 */
+	const machine_side =
+		(typeof localStorage !== "undefined" && localStorage.getItem("machine_side")) === "left"
+			? "left"
+			: "right";
+
 	// ── the overlay ──
 	/**
 	 * The launcher is a **pose, not a place**: same URL, one history entry
@@ -244,6 +259,7 @@
 	{entry}
 	{open}
 	{home}
+	side={machine_side}
 	sizes={SIZES}
 	frame_href={HOME.prefix}
 	bind:this={machine}
@@ -284,12 +300,10 @@
 		   one thing in it that is supposed to catch everything */
 		pointer-events: auto;
 		background: var(--veil);
-		/* The launcher is talebox's, not the island's you opened it from, so it
-		   is the one place in the shell that undoes the hue tilt. Redeclaring
-		   --h and not --hue-offset, for the reason `Gears.svelte` spells out:
-		   --h was already substituted where it was declared, and a descendant
-		   moving the offset never rejoins that calc(). */
-		--h: var(--hue);
+		/* The launcher takes the tilt of the island you opened it from, so the
+		   veil and the machine inside it inherit the app's --h rather than
+		   redeclaring it. The one surface that stays talebox is the overlay's
+		   right rack — see `Machine.svelte`, where --rim-h is pinned to --hue. */
 		backdrop-filter: blur(14px) saturate(1.4);
 		-webkit-backdrop-filter: blur(14px) saturate(1.4);
 		outline: none;

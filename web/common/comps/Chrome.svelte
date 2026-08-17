@@ -278,8 +278,10 @@
 		fill: var(--background);
 		stroke: var(--text-main);
 	}
-	/* Hue is the safety channel and lives on the frame — never on the gear,
-	   which carries sync. Two greens on one element is one green too many. */
+	/* The serration carries safety: warn/bad are the household's alarm
+	   colours, and ok is themed to the app's own hue (the tilt this island
+	   took) — so the colour along the top edge is the colour you're in when
+	   all is well, and the one thing that overrides it is trouble. */
 	.serration {
 		fill: var(--tone);
 		fill-opacity: 0.2;
@@ -288,7 +290,7 @@
 		will-change: transform;
 	}
 	.tone-ok {
-		--tone: var(--tone-ok);
+		--tone: var(--serration);
 	}
 	.tone-warn {
 		--tone: var(--tone-warn);

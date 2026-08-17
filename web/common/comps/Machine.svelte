@@ -83,6 +83,7 @@
 		turns_for,
 		dphi_for,
 		smooth,
+		ease_out,
 		clamp01,
 		lerp,
 	} from "@utils/flight";
@@ -105,8 +106,9 @@
 	const dispatch = createEventDispatcher();
 	const DUR = ENT.cycle;
 	/** how fast the corner flight travels, px of path per second — clamped so
-	 * a phone's short trip still reads and a desktop's long one doesn't drag */
-	const SPEED = 1600;
+	 * a phone's short trip still reads and a desktop's long one doesn't drag.
+	 * Slower than it wants to be, for now, so the trip can be inspected. */
+	const SPEED = 600;
 	const frac = (x) => ((x % 1) + 1) % 1;
 	const modn = (t, n) => ((t % n) + n) % n;
 
@@ -403,7 +405,7 @@
 		// frozen `ent` keeps them there while the group's opacity goes
 	}
 
-	const dur_of = (len) => Math.max(0.35, Math.min(0.8, len / SPEED));
+	const dur_of = (len) => Math.max(1.0, Math.min(2.5, len / SPEED));
 	const desc_o = () => ({
 		s: s_map,
 		N: head.teeth,
@@ -500,7 +502,7 @@
 		if ((mode === "opening" || mode === "closing") && fl) {
 			const u = fl.T > 0 ? clamp01((s - fl.s0) / fl.T) : 1;
 			fl.u = u;
-			if (fl.path) march(fl, lerp(fl.d0, fl.d1, smooth(u)));
+			if (fl.path) march(fl, lerp(fl.d0, fl.d1, ease_out(u)));
 			if (u >= 1) {
 				if (fl.path && fl.d1 > fl.d0) land_open(s);
 				else land_park();
@@ -655,13 +657,27 @@
 	}
 
 	// ── what to paint, each frame ──
+	//
+	// The machine's clock (`--phiu`) drives every `.gear`'s rotation via CSS, so a
+	// single `setProperty` invalidates them all. But the curve's other gears are
+	// invisible for most of the flight — opacity 0 on opening, group-faded on
+	// closing after 0.25s — and `--phiu` is read by *nothing else* (the traveler's
+	// rotation is a direct style write, the rack/conveyor ride `--phi`/`--phi2`).
+	// So the clock's CSS var is written only when a gear is on screen to read it;
+	// the rack/conveyor/serration vars get the same treatment. A dirty-check skips
+	// the rest. The opening flight, which used to recalc every gear every frame
+	// for nothing, now touches only the traveler.
+	let prev_css = {};
+	const css_set = (name, val) => {
+		const str = String(val);
+		if (prev_css[name] !== str) {
+			prev_css[name] = str;
+			svg.style.setProperty(name, str);
+		}
+	};
 	function paint(s) {
 		if (!traveler || !p) return;
 		const phi = phiu + dphi;
-		const style = svg.style;
-		style.setProperty("--phi", frac(phi));
-		style.setProperty("--phiu", phi);
-		style.setProperty("--phi2", conv_dur ? frac((phi * DUR) / conv_dur) : 0);
 
 		// the crossfade between the two frames, and the others' exit — every
 		// one a function of where the trip is, so a reversal replays it
@@ -682,7 +698,10 @@
 				lead_op = 1 - rack_op;
 			}
 		} else if (mode === "open") {
-			rack_op = ent ? frame_in(ent) : 1;
+			// the flight already brought the rack in — the entrance drives the
+			// others' roll-in, not the frame. Only the seatless arrival fades
+			// the frame from scratch.
+			rack_op = ent && !seated ? frame_in(ent) : 1;
 			if (!seated) {
 				others = rack_op;
 				lead_op = 0;
@@ -703,11 +722,28 @@
 			serr_op = fb_open ? 0 : 1;
 			lead_op = fb_open ? 0 : 1;
 		}
-		style.setProperty("--rack-op", rack_op);
-		style.setProperty("--serr-op", serr_op);
-		style.setProperty("--others-op", others);
-		style.setProperty("--lead-op", lead_op);
-		style.setProperty("--lead-tag", tag_op);
+
+		// the clock's vars: written only to elements that are on screen. `--phiu`
+		// is the expensive one — every `.gear` inherits it — so it is gated on the
+		// gears actually being visible, not just the group. The rack/conveyor vars
+		// (`--phi`/`--phi2`) ride the rack's own opacity. The serration's `--slide`
+		// is gated below, where the position branch knows it.
+		if (rack_op > 0.001) {
+			css_set("--phi", frac(phi));
+			if (conv_dur) css_set("--phi2", frac((phi * DUR) / conv_dur));
+		} else {
+			prev_css["--phi"] = prev_css["--phi2"] = undefined;
+		}
+		const gears_visible =
+			mode === "open" || mode === "dive" || (mode === "closing" && others > 0.001);
+		if (gears_visible) css_set("--phiu", phi);
+		else prev_css["--phiu"] = undefined;
+
+		css_set("--rack-op", rack_op);
+		css_set("--serr-op", serr_op);
+		css_set("--others-op", others);
+		css_set("--lead-op", lead_op);
+		css_set("--lead-tag", tag_op);
 
 		// the traveler, in px: centre, scale, spin — one node, every pose
 		let x, y, k, R;
@@ -717,7 +753,7 @@
 			y = px(p.y + p.r + now.sunk * x_drop(CK), CK);
 			k = pxmu;
 			R = rot_top(x, now.turns, top_o);
-			style.setProperty("--slide", travel(now.turns));
+			if (serr_op > 0.001) css_set("--slide", travel(now.turns));
 			notch(now);
 		} else if ((mode === "opening" || mode === "closing") && fl?.path) {
 			const at = fl.path.at(fl.d);
@@ -725,7 +761,7 @@
 			y = at.y;
 			k = scale_at(fl, fl.d);
 			R = fl.R;
-			style.setProperty("--slide", travel(fl.turns));
+			if (serr_op > 0.001) css_set("--slide", travel(fl.turns));
 		} else if (mode === "open") {
 			x = tx + s_map * head.at[0];
 			y = s_map * head.at[1];
@@ -739,8 +775,8 @@
 			// …plus the recede's sub-tooth spend, so the last frame *is* the seat
 			R = phi * dv.turn + (mode === "recede" ? u * (dv.need ?? 0) : 0);
 			dv.R = R;
-			if (mode === "recede")
-				style.setProperty("--slide", travel(dv.turns ?? st.turns));
+			if (mode === "recede" && serr_op > 0.001)
+				css_set("--slide", travel(dv.turns ?? st.turns));
 		} else return;
 		lead_px = { x, y, k, R };
 		lead_el?.style.setProperty(

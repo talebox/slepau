@@ -48,6 +48,10 @@ export const clamp01 = (u) => Math.max(0, Math.min(1, u));
 export const smooth = (u) => u * u * (3 - 2 * u);
 export const lerp = (a, b, u) => a + (b - a) * u;
 
+/** ease-out: the flight launches from the corner and decelerates into its
+ * seat — each action (open, close, reversed close) starts fast, ends slow. */
+export const ease_out = (u) => 1 - (1 - u) ** 3;
+
 /**
  * The path, by arc length: leg A along the serration (y easing from wherever
  * the parked pose left the gear onto the top-roll line), a quarter arc round

@@ -14,6 +14,7 @@ import Shell from "./Shell.svelte";
 import { navigate } from "routing";
 import { REGISTRY, match_route, owns } from "@stores/registry";
 import { mount_island } from "@stores/islands";
+import { raise, drop } from "@stores/cover";
 
 new Shell({
 	target: document.getElementById("chrome"),
@@ -39,10 +40,36 @@ async function show() {
 	current = mounted;
 }
 
+/**
+ * A crossing, behind the shell's cover (`@stores/cover`).
+ *
+ * Every way into another island lands here except the dive, which brings its
+ * own cover — a gear the size of the screen. That is the whole rule, and it is
+ * stated as one because the alternative was discovered the hard way: a cover
+ * hung off one *animation* covers whichever taps happen to reach that
+ * animation, and the ones that don't cost exactly as much with nothing in
+ * front of them.
+ *
+ * The cover goes up before the URL moves, not after. An island still on screen
+ * re-renders when its router hears a path it doesn't have a view for, and that
+ * is a frame's work spent on a picture about to be thrown away — better it is
+ * thrown away behind something.
+ */
+async function cross(to) {
+	const path = to ? new URL(to, location.href).pathname : location.pathname;
+	// An island's *internal* move: no swap, so nothing to cover and nothing to
+	// wait for. Its own router hears the navigation and `show` would no-op.
+	if (current?.entry === match_route(path)) return void (to && navigate(to));
+	const covered = await raise();
+	if (to) navigate(to);
+	await show();
+	if (covered) drop();
+}
+
 show();
 // Back/forward across islands. Same-island history is the island router's,
 // and `show` no-ops for it.
-addEventListener("popstate", show);
+addEventListener("popstate", () => cross());
 
 /**
  * The machine's own door (`Machine.svelte`). A dive navigates at the moment
@@ -54,6 +81,15 @@ addEventListener("shell:navigate", (e) => {
 	navigate(e.detail);
 	show();
 });
+
+/**
+ * …and its refusal. `dive_from` declines a gear it can't fly (not settled,
+ * already diving) so the trip still happens — but with no gear covering it,
+ * which makes it an ordinary crossing and not the dive's exception. The gears
+ * are `<a href>`s that spend their own click, so this can't be left to the
+ * delegator the way the launcher's frame can.
+ */
+addEventListener("shell:cross", (e) => cross(e.detail));
 
 /**
  * Crossing islands is navigation, not a page load.
@@ -100,12 +136,12 @@ addEventListener("click", (e) => {
 	// for the whole page, or the shell and its islands disagree about where
 	// they are.
 	//
-	// It is also why there is no "only crossings" case here: because this is the
-	// islands' own history, a link *within* the island the user is already on is
-	// heard by that island's router, and `show` no-ops for it. Letting those
-	// fall through to the browser instead — which is what an earlier crossings
-	// check did — means the app's own gear reloads the world and reopens its
-	// socket to land on a view already on screen.
-	navigate(url.pathname + url.search + url.hash);
-	show();
+	// It is also why **every** link comes through here, crossing or not: because
+	// this is the islands' own history, a link *within* the island you are on is
+	// heard by that island's router. Letting those fall through to the browser
+	// instead — which is what an earlier crossings check did — means the app's
+	// own gear reloads the world and reopens its socket to land on a view
+	// already on screen. `cross` asks whether this is a crossing only to decide
+	// whether it is worth covering; it navigates either way.
+	cross(url.pathname + url.search + url.hash);
 });

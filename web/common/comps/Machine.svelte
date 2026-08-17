@@ -76,6 +76,7 @@
 		done as ent_done,
 		frame_in,
 	} from "@utils/entrance";
+	import { calm_start, calm_step } from "@utils/calm";
 	import {
 		flight_path,
 		rot_top,
@@ -112,6 +113,8 @@
 	 * a phone's short trip still reads and a desktop's long one doesn't drag.
 	 * Slower than it wants to be, for now, so the trip can be inspected. */
 	const SPEED = 600;
+	/** how long a mount that never announces may hold the screen, s */
+	const LOST = 4;
 	const frac = (x) => ((x % 1) + 1) % 1;
 	const modn = (t, n) => ((t % n) + n) % n;
 
@@ -279,7 +282,11 @@
 
 		let last = performance.now();
 		const loop = (t) => {
-			const dt = Math.min((t - last) / 1000, 0.1);
+			// two deltas, and the difference matters: the clamped one is the
+			// physics' (one stalled frame must not teleport a gear), the raw one is
+			// the cover's, which is *measuring* stalled frames (`@utils/calm`).
+			const real = (t - last) / 1000;
+			const dt = Math.min(real, 0.1);
 			last = t;
 			if (!hidden && svg) {
 				if (!reduce.matches) phiu += dt / DUR;
@@ -287,7 +294,7 @@
 				reconcile(s);
 				if (mode === "parked" && p)
 					st = ch_advance(news(st), dt, p, CK, reduce.matches);
-				step(s);
+				step(s, real);
 				paint(s);
 			}
 			raf = requestAnimationFrame(loop);
@@ -529,8 +536,10 @@
 		f.d = d_to;
 	}
 
-	/** the frame's timers: flight, entrance, dive — all on the machine's seconds */
-	function step(s) {
+	/** the frame's timers: flight, entrance, dive — all on the machine's seconds,
+	 *  except the cover's wait, which is the one thing here measured in raw wall
+	 *  seconds (`real`) rather than on a clock that stops (`@utils/calm`). */
+	function step(s, real) {
 		if ((mode === "opening" || mode === "closing") && fl) {
 			const u = fl.T > 0 ? clamp01((s - fl.s0) / fl.T) : 1;
 			fl.u = u;
@@ -547,11 +556,20 @@
 		} else if (dv) {
 			if (mode === "dive") {
 				dv.u = dv.T > 0 ? clamp01((s - dv.s0) / dv.T) : 1;
-				if (dv.u >= 1) cover(s);
+				if (dv.u >= 1) cover();
 			} else if (mode === "cover") {
-				// hold until the island under us is the one we dove into — or
-				// stop waiting: a mount that failed shouldn't trap the gear
-				if (entry?.name === dv.name || s - dv.held > 4) recede(s);
+				// hold until the island under us is the one we dove into — and then
+				// until the browser has stopped paying for it. Being announced only
+				// means the tree was built; the frames after that are where the
+				// layout, the first paint and the old island's garbage land, and a
+				// recede started on top of them is the stutter this cover exists to
+				// hide. Waiting costs nothing to look at — see `cover`.
+				const quiet = calm_step(dv.calm, real);
+				const here = entry?.name === dv.name;
+				// No wait at all under reduced motion: the recede is a cut there, so
+				// there is nothing to protect and the hold would only be a blank
+				// screen. And a mount that never announces shouldn't trap the gear.
+				if (here ? quiet || reduce.matches : dv.calm.t > LOST) recede(s);
 			} else if (mode === "recede") {
 				dv.u = dv.T > 0 ? clamp01((s - dv.s0) / dv.T) : 1;
 				if (dv.u >= 1) land_recede();
@@ -668,9 +686,25 @@
 		// island swaps (the solve changes) or in `land_recede`.
 		mode = "dive";
 	}
-	function cover(s) {
+	/**
+	 * The screen is the gear now, and it stays that way until the island under
+	 * it has landed *and* gone quiet (`step`'s cover branch).
+	 *
+	 * This is the one moment in the shell where a wait is free. At this scale
+	 * the traveler's root circle is past the screen's corners, so what is on
+	 * screen is a solid fill: the teeth are off-stage, the cap and the tag are
+	 * at zero, and nothing else is drawn. A frame held here is a frame that
+	 * looks identical to the last one — so the swap's expensive frames can be
+	 * spent behind it instead of underneath a moving gear.
+	 *
+	 * Which is also why `paint` stops writing the traveler's rotation while we
+	 * are here: a screen-sized SVG path re-rasterizes on every angle change,
+	 * and in this pose the change is invisible. Holding it gives the mount the
+	 * whole frame.
+	 */
+	function cover() {
 		mode = "cover";
-		dv.held = s;
+		dv.calm = calm_start();
 		// the screen is a disc: swap the island behind it. The shell's document
 		// listener can't be asked (there is no real click left), so the shell
 		// exposes this one imperative door — see `shell.js`.
@@ -719,13 +753,20 @@
 	 * frame tap doesn't dismiss the launcher, it hands the gears over: every
 	 * pose on screen is captured in client px and shipped up (`depart`), and
 	 * home's hero glides them from there to its own seats (`Gears.svelte`,
-	 * `from`). Anything but a plain click in the open pose falls through to
-	 * the shell's delegator and arrives the ordinary way.
+	 * `from`).
+	 *
+	 * **The click is not spent here**, and that is deliberate. The frame is an
+	 * ordinary `<a href>`, so the shell's delegator takes it and crosses behind
+	 * the shell's cover like every other link (`@stores/cover`). This only adds
+	 * the handoff — and when it declines to (mid-flight, no curve, a modified
+	 * click) the trip still happens, just with home's ordinary entrance instead
+	 * of the machine refolding. An earlier version navigated from in here, and
+	 * the cost was that a frame tapped while the launcher was still flying open
+	 * took a completely different, uncovered road to the same island.
 	 */
 	function on_frame(e) {
 		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
 		if (mode !== "open" || !frame_href || !crv) return;
-		e.preventDefault();
 		const phi = phiu + dphi;
 		const poses = {};
 		crv.gears.forEach((g, i) => {
@@ -741,8 +782,6 @@
 		});
 		if (traveler && lead_px) poses[traveler.name] = { ...lead_px, op: 1 };
 		dispatch("depart", poses);
-		// the same imperative door the dive uses — the click was just spent
-		dispatchEvent(new CustomEvent("shell:navigate", { detail: frame_href }));
 	}
 
 	// ── what to paint, each frame ──
@@ -876,7 +915,13 @@
 			"transform",
 			`translate(${x}px, ${y}px) scale(${k})`,
 		);
-		lead_metal?.style.setProperty("transform", `rotate(${R}deg)`);
+		// The rotation is the traveler's only moving part, and under the cover it
+		// moves nothing you can see (`cover`) while re-rasterizing a screen-sized
+		// path every frame. Skipped, so the wait is free and the island lands into
+		// an idle main thread. The angle picks the clock back up at the recede,
+		// where it is still a full-screen disc — the catch-up is unseeable.
+		if (mode !== "cover")
+			lead_metal?.style.setProperty("transform", `rotate(${R}deg)`);
 		// stroke thins as px-per-unit grows, so the drawn line holds its width
 		lead_el?.style.setProperty(
 			"stroke-width",
@@ -884,12 +929,38 @@
 		);
 	}
 
+	/**
+	 * `css_set`, one storey up — and the storey is the whole point.
+	 *
+	 * These three go on the *document* element, because islands are their own
+	 * Svelte roots and nothing else reaches them. That makes them unregistered
+	 * custom properties on `:root`, which inherit: writing one invalidates the
+	 * inherited style of every element in the document, and two of them are laid
+	 * out against (`.corner`'s box, `.honesty`'s offset, every island's padding
+	 * under the notch discipline), so the invalidation takes layout with it.
+	 *
+	 * This ran unchecked on every frame of every island's resting pose. Two of
+	 * the three don't change between resizes and the third only moves while the
+	 * gear is actually out there — so the check is nearly always a skip, and what
+	 * it skips is a whole-document restyle.
+	 */
+	let prev_root = {};
+	const root_set = (name, val) => {
+		if (prev_root[name] === val) return;
+		prev_root[name] = val;
+		document.documentElement.style.setProperty(name, val);
+	};
+	// Home clears all three itself (`Shell.svelte`) — behind this cache's back,
+	// necessarily, since it is a different root. Forget what we knew on the way
+	// in, or the first parked frame on the way out agrees with a value that is no
+	// longer there and the island lays out under a serration it can't see.
+	$: if (home) prev_root = {};
+
 	/** what the parked pose is covering, for the island to lay out around */
 	function notch(now) {
-		const s = document.documentElement.style;
-		s.setProperty("--serration-h", `${px(p.h, CK)}px`);
-		s.setProperty("--gear-notch-w", `${Math.max(0, px(now.x + p.tip, CK))}px`);
-		s.setProperty(
+		root_set("--serration-h", `${px(p.h, CK)}px`);
+		root_set("--gear-notch-w", `${Math.max(0, px(now.x + p.tip, CK))}px`);
+		root_set(
 			"--gear-notch-h",
 			`${px(p.r + now.sunk * x_drop(CK) + p.tip, CK)}px`,
 		);

@@ -46,10 +46,11 @@ body {
    the hard way). The shell puts this on <body> (so the chrome tilts with the
    island, not just the island) and sets the offset from the registry on
    :root; an app's own door still tilts at :root, in its index.scss. */
-/* Registering --hue-offset as a number is what lets it animate: a registered
-   custom property interpolates frame-by-frame, recomputing the calc() into
-   oklch() so the whole palette fades instead of snapping when the island
-   changes. */
+/* Registered so the offset is *typed*, not so it can animate — it can, and
+   deliberately isn't (see below). A `<number>` write is validated at the
+   property rather than turning --h into garbage at computed-value time, which
+   matters because two places write it from JS (`@stores/islands` on <body>, the
+   shell's cover slab on itself) and every colour below is built from it. */
 @property --hue-offset {
   syntax: "<number>";
   inherits: true;
@@ -57,8 +58,18 @@ body {
 }
 :root,
 .hue-scope {
-  /* The hue tilt fades when the island changes. */
-  transition: --hue-offset 0.3s ease;
+  /* The tilt cuts when the island changes, and that is the decision.
+
+     There was a `transition: --hue-offset 0.3s` here. It went, and nothing went
+     missing: --hue-offset is registered and `inherits: true`, and the shell
+     writes it on <body>, so animating it invalidated and repainted the whole
+     document every frame of the 0.3s — starting on the same frame the new
+     island's tree was being built, the most expensive frame the shell has. And
+     it was buying a fade nobody could see: every island swap is covered
+     (`@stores/cover`), the cover is opaque while the offset changes, so the
+     crossfade the eye actually gets is the cover fading out over the arrived
+     ground. One element, one property, no restyle. See `Shell.svelte`'s .slab,
+     which is where the crossing's colour now lives. */
   /* Talebox palette — one hue, a small offset per island.
      Chosen by eye in /web/hue (docs/ui/plan.md); islands set only
      --hue-offset. OKLCH keeps lightness constant across the tilt. */
@@ -120,7 +131,7 @@ body {
      upward; at that lightness oklch can barely hold chroma either. Move the
      metal to the middle of the range and the cut has somewhere to go, in
      both directions, in both themes. */
-  --rim-l: 0.8;
+  --rim-l: 0.9;
   --rim-cm: 0.25;
   --etch-floor-d: -0.26; /* the groove's floor, below the metal */
   --etch-d: 0.44; /*       and its two walls, either side of the floor */

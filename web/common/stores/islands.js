@@ -38,8 +38,13 @@ function announce(entry) {
 	// island host or :root. `.hue-scope` re-runs the palette block, and it
 	// declares its own `--hue-offset: 0`, so the offset must be set *on* that
 	// element (inline beats the rule) for the tilt to take; setting it on :root
-	// would be overridden by `.hue-scope`'s own `0`. Registering
-	// --hue-offset (water.css) makes this fade the palette, not snap it.
+	// would be overridden by `.hue-scope`'s own `0`.
+	//
+	// This is a *cut*, in one frame, and every crossing arranges to spend it
+	// where it cannot be seen: `cross` is behind the shell's cover, the dive is
+	// behind a screen-sized gear. The fade the eye gets is the cover coming off
+	// an already-tilted ground (`Shell.svelte`'s .slab). Do not put a transition
+	// on the offset to soften this — water.css says what that cost.
 	document.body.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
 	document.body.dataset.island = entry.name;
 	island$.set(entry);
@@ -74,9 +79,8 @@ const ISLANDS = {
 export async function mount_island(host, path = location.pathname) {
 	const entry = match_route(path);
 	const mod = await ISLANDS[entry.name]();
-	// After the await, as the palette always has been: the tilt is a crossfade
-	// into the island you are about to see, not into a lazy import you are
-	// still waiting on.
+	// After the await, as the palette always has been: the tilt belongs to the
+	// island you are about to see, not to a lazy import you are still waiting on.
 	announce(entry);
 	const instance = new mod.default({ target: host, props: entry.props ?? {} });
 	return { entry, destroy: () => instance.$destroy() };

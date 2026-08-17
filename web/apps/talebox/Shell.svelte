@@ -41,6 +41,7 @@
 	import Gears from "@comps/Gears.svelte";
 	import SyncStatus from "@comps/SyncStatus.svelte";
 	import { island$ } from "@stores/islands";
+	import { cover$, leaving$, raised, UP, DOWN } from "@stores/cover";
 	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$ } from "@stores/bridge";
 	import { socket_status$ } from "@stores/socket";
@@ -120,11 +121,13 @@
 
 	/** A gear tapped on the home hero: hand its pose to `Machine`, which grows
 	 *  it to cover the screen, swaps the island behind it, and parks it in the
-	 *  new corner. If `Machine` can't take it (not settled, already diving),
-	 *  fall back to the same imperative navigate the overlay dive uses. */
+	 *  new corner. If `Machine` can't take it (not settled, already diving) the
+	 *  trip still happens — as an ordinary crossing, behind the shell's cover,
+	 *  because the thing that would have covered it is the gear it just
+	 *  declined to fly. */
 	function on_dive_from_home(e) {
 		if (!machine?.dive_from?.(e.detail))
-			dispatchEvent(new CustomEvent("shell:navigate", { detail: e.detail.href }));
+			dispatchEvent(new CustomEvent("shell:cross", { detail: e.detail.href }));
 	}
 
 	function open_overlay() {
@@ -198,12 +201,18 @@
 	<!-- Home is the machine: the hero fills this layer, and the island's strips
 	     begin underneath it (`--machine-h`, shared by both). `dive` turns the
 	     gears into handoffs — a click flies the gear to `Machine`, which grows
-	     it to cover the screen and swaps the island behind it. -->
+	     it to cover the screen and swaps the island behind it.
+
+	     `hold` is the other half of the slab: this hero is *built* during the
+	     swap, so left to itself it would start gliding on the frame the browser
+	     is busiest. It waits, and is released by the same assignment that lifts
+	     the cover. -->
 	<Gears
 		variant="hero"
 		sizes={SIZES}
 		entrance={arrivals}
 		from={handoff}
+		hold={!!$cover$}
 		dive
 		on:dive={on_dive_from_home}
 	/>
@@ -223,7 +232,7 @@
 			tabindex="-1"
 			on:click={close_overlay}
 			on:keydown={on_key}
-			transition:fade={{ duration: bloom }}
+			transition:fade={{ duration: $cover$ ? 0 : bloom }}
 		></div>
 	{/if}
 {/if}
@@ -243,6 +252,21 @@
 	on:covered={() => (open = false)}
 	on:depart={(e) => (handoff = e.detail)}
 />
+
+<!-- …and over all of it, the shell's cover (`@stores/cover`), which every
+     crossing but the dive swaps behind. Above the machine's raised layer on
+     purpose: while this is up there is nothing to see, and that is the point.
+     `introend` rather than a timer — the transition's own end is the only
+     honest "it is opaque now". -->
+{#if $cover$}
+	<div
+		class="slab hue-scope"
+		style="--hue-offset: {$leaving$}"
+		in:fade={{ duration: UP }}
+		out:fade={{ duration: DOWN }}
+		on:introend={raised}
+	></div>
+{/if}
 
 {#if shout && !open}
 	<div class="honesty"><SyncStatus watching_socket={false} /></div>
@@ -279,6 +303,52 @@
 		.veil {
 			background: var(--background-body);
 		}
+	}
+	/* The shell's cover. Above the machine's raised layer (11), which is the
+	   only z in this root above the veil — while this is up it is the whole
+	   screen, and something painting over it would defeat it.
+
+	   It catches the pointer, which is not decoration: from the click to the
+	   swap is a fifth of a second in which the page you are leaving is still on
+	   screen and still live, and a second click there is a navigation into a
+	   navigation. #chrome is transparent to the pointer by decree, so this opts
+	   in.
+
+	   The colour is the ground of the island being **left**, pinned — and that
+	   pin is the entire crossfade.
+
+	   Read the crossing from the eye's side. This is opaque from `introend`
+	   until the calm wait ends (`@utils/calm`: 36 frames, so ≥600ms at 60Hz and
+	   ≥1.2s at 30), and `#island` and <body> both paint `--background-body` with
+	   no transition — so the ground *cuts*, in one frame, the moment
+	   `mount_island` writes the new offset, behind a cover where nothing can be
+	   seen. The only frames in which a ground change is visible at all are this
+	   element's fade **out**: an opaque old ground going transparent over an
+	   already-new one is a crossfade, exactly one property, on the compositor,
+	   the same length every time.
+
+	   Which is why this used to carry `transition: background-color 1s` and no
+	   longer does. `.hue-scope` is on <body> and the offset is written there
+	   mid-hold, so this element inherited the *arriving* ground and spent the
+	   hold sliding toward it — under an opaque cover — and every bit the
+	   transition finished was delta subtracted from the reveal. Since the hold is
+	   measured rather than timed, how much it finished varied with the island,
+	   the machine and the refresh rate: the same crossing faded on one box and
+	   cut on another. There is nothing left to time now, so nothing left to
+	   drift. `hue-scope` plus an inline offset is the documented way to pin a
+	   palette to one element (`@stores/islands`) — the offset alone would do
+	   nothing here, since every token was substituted from --h where it was
+	   declared.
+
+	   `background-color` and not `background`: a shorthand carrying a var()
+	   leaves its longhands as pending-substitution values, and there is no
+	   shorthand to want on a flat fill. */
+	.slab {
+		position: fixed;
+		inset: 0;
+		z-index: 12;
+		pointer-events: auto;
+		background-color: var(--background-body);
 	}
 	/* Below the serration and out of the reserved corner, which belongs to the
 	   gear by decree (docs/ui/chrome.md, "the notch discipline"). */

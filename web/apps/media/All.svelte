@@ -617,6 +617,15 @@
 		aspect-ratio: var(--ar, 1);
 		flex-basis: calc(var(--ar, 1) * var(--row-h));
 		flex-grow: var(--ar, 1);
+		/* Skip layout/paint/style for off-screen cells. Safe here because the
+		   box size is fully determined by `aspect-ratio` + `flex-basis` —
+		   flex layout never needs the contents to size a cell. The intrinsic
+		   hint matches the basis so a skipped cell reserves the same space
+		   the grown cell will claim when it scrolls in. View transitions
+		   only name near-viewport cells, so nothing named is ever skipped. */
+		content-visibility: auto;
+		contain-intrinsic-size: calc(var(--ar, 1) * var(--row-h))
+			var(--row-h);
 		/* A sparse line must not justify into a monster — one portrait wrapping
 		   alone on a phone would fill the whole row. Growth stops at 1.3× the
 		   target height; every cap in a line corresponds to that same height, so

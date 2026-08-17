@@ -74,6 +74,39 @@ export def app_dist [] {
 	}
 	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })
 
+	# `parcel build` (unlike `parcel watch`) emits a runtime chunk map with bare
+	# filenames — `import("./island.XXX.js")` instead of
+	# `import("./../chunk/island.XXX.js")`. Shared chunks that live in another
+	# target's dir (chunk's island, emojis' emoji db, samn's island) are missed
+	# by the shell's `./`-relative loader, and Tauri's asset resolver falls
+	# back to index.html (text/html) for them — the MIME error that freezes the
+	# island mid-dive. Collect every shared chunk into the shell's own dir so
+	# the bare-filename lookup resolves. Content hashes mean same name = same
+	# bytes, so this can't shadow anything.
+	for f in (glob web/dist/*/island.*.js) {
+		$n = $n + (if (copy_if_changed $f $"app/dist/web/shell/($f | path basename)") { 1 } else { 0 })
+	}
+	for f in (glob web/dist/*/island.*.css) {
+		$n = $n + (if (copy_if_changed $f $"app/dist/web/shell/($f | path basename)") { 1 } else { 0 })
+	}
+	for f in (glob web/dist/*/emoji_index2.*.db) {
+		$n = $n + (if (copy_if_changed $f $"app/dist/web/shell/($f | path basename)") { 1 } else { 0 })
+	}
+
+	# The `talebox` target carries `publicUrl: "/"` because nginx's front-door
+	# root IS `web/dist/talebox/` (routes.toml: `root = "talebox"`). Shared
+	# bundles and assets referenced from shell.html therefore land at `/` —
+	# fine under nginx (root = the talebox dir), but the bundle's root is
+	# `app/dist/`, not the talebox dir. Mirror the talebox dir's hashed assets
+	# (JS, CSS, images, fonts, db) to `app/dist/` so root-referenced URLs
+	# resolve. HTML pages stay out: `app/dist/index.html` is the first-run
+	# screen (a different page than talebox's `home.html`), and `run.html` /
+	# `what.html` are guest-only pages the app doesn't carry.
+	for f in (ls web/dist/talebox | where type == file) {
+		if ($f.name | path parse | get extension) in [html htm] { continue }
+		$n = $n + (if (copy_if_changed $f.name $"app/dist/($f.name | path basename)") { 1 } else { 0 })
+	}
+
 	if $n > 0 {
 		print $"app/dist assembled ($n) files changed."
 	} else {

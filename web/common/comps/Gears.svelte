@@ -277,6 +277,24 @@
 	export let from = null;
 
 	/**
+	 * Hold a handed-over glide at its first frame instead of starting it.
+	 *
+	 * The caller's, because only the caller knows what is covering the screen.
+	 * A handoff arrives on the shell's worst frame — the same tap that hands
+	 * over the picture also destroys an island and builds another one — and
+	 * gliding from the frame after that animates straight through the browser
+	 * paying for it. So `Shell.svelte` drops a slab, swaps behind it, waits for
+	 * the frames to come back (`@utils/calm`) and lifts this.
+	 *
+	 * Held is not frozen: `u` stays 0, and at 0 every pose is *exactly* the
+	 * giver's, so the machine sits where the launcher had it and keeps turning
+	 * on the clock. A caller with nothing to hide behind should leave this false
+	 * and take the stutter — a visibly paused machine over a visibly changing
+	 * page is worse than a rough glide.
+	 */
+	export let hold = false;
+
+	/**
 	 * Intercept gear clicks and dispatch a `dive` event (with the gear's
 	 * client-px pose) instead of navigating. The shell wires this to
 	 * `Machine`'s `dive_from`, which grows the gear to cover the screen, swaps
@@ -448,7 +466,19 @@
 					svg.style.setProperty("--phi2", (s / conv_dur) % 1);
 					slipping(phiu);
 					if (ent) ent = ent_advance(ent, s - ent_s0 - ent.t, false);
-					if (fly) {
+					if (fly && fly.s0 == null) {
+						// held by the caller (see `hold`). Nothing is reassigned while it
+						// waits: a frame that changes no pose must not re-run `fly_poses`
+						// and rewrite every gear's transform — a hold is only worth having
+						// if holding is free, and the frame it is protecting is the one
+						// frame in the shell that can least afford company.
+						if (!hold) fly = { ...fly, s0: s };
+						// …with one reason to spend a frame anyway: the conversion needs
+						// the svg's CTM, and on the frame this box was built there isn't
+						// one. `veiled` hides the machine until there is, so retry rather
+						// than hold a blank stage for the length of the wait.
+						else if (!fposes) fly = { ...fly };
+					} else if (fly) {
 						const u = Math.min(1, (s - fly.s0) / fly.T);
 						// u = 1 *is* the seat — every lerp lands there exactly
 						fly = u >= 1 ? null : { ...fly, u };
@@ -510,7 +540,16 @@
 			// against it (see `start`).
 			if (!n || reduce?.matches) return;
 			if (hand) {
-				fly = { from: hand, s0: phiu * DUR, T: 0.6, u: 0 };
+				// `taken` is the reading the picture was shot at, `s0` the one the
+				// glide starts from — the same instant until the wait in `fly` put
+				// the swap's frame between them.
+				fly = {
+					from: hand,
+					taken: phiu * DUR,
+					s0: hold ? null : phiu * DUR,
+					T: 0.6,
+					u: 0,
+				};
 				return;
 			}
 			ent = ent_start(
@@ -533,6 +572,15 @@
 	 * buys no walk: one eased number, and every pose a lerp between the given
 	 * picture and the solved seat — which is also why a re-solve mid-glide
 	 * needs no dropping, the seats it reads are always this frame's.
+	 *
+	 * It can also **wait before it starts** — `s0` is null until `hold` lifts,
+	 * which is how the shell keeps the glide off the frame the island swap is
+	 * being paid for. See `hold`.
+	 *
+	 * Which is why `taken` and `s0` are two fields: the rotation offset is
+	 * solved against the reading the picture was shot at, and the eased number
+	 * runs from the reading it was released at. Collapsing them back into one
+	 * makes every gear snap by however long the wait was.
 	 */
 	let fly = null;
 	const fsmooth = (u) => u * u * (3 - 2 * u);
@@ -555,7 +603,7 @@
 			if (!p) return null;
 			const pt = new DOMPoint(p.x, p.y).matrixTransform(inv);
 			const per = 360 / g.teeth;
-			let s0 = p.R - (f.s0 / DUR) * g.turn;
+			let s0 = p.R - (f.taken / DUR) * g.turn;
 			s0 -= Math.round(s0 / per) * per;
 			return {
 				at: [flerp(pt.x, g.at[0], e), flerp(pt.y, g.at[1], e)],

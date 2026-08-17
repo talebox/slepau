@@ -78,7 +78,7 @@
 	 *   - `gears/Rim.svelte`      — the frame's word, turning or travelling.
 	 *   - `gears/Host.svelte`     — the instance badge.
 	 */
-	import { onMount, onDestroy } from "svelte";
+	import { onMount, onDestroy, createEventDispatcher } from "svelte";
 	import { carried, BASE_TEETH } from "@stores/registry";
 	import {
 		solve_machine,
@@ -275,6 +275,20 @@
 	 * mid-glide stays honest. Null is the ordinary entrance.
 	 */
 	export let from = null;
+
+	/**
+	 * Intercept gear clicks and dispatch a `dive` event (with the gear's
+	 * client-px pose) instead of navigating. The shell wires this to
+	 * `Machine`'s `dive_from`, which grows the gear to cover the screen, swaps
+	 * the island behind it, and parks it in the new corner. Off by default;
+	 * the shell turns it on for the home hero only.
+	 */
+	export let dive = false;
+
+	const dispatch = createEventDispatcher();
+	/** the gear handed to `Machine` for a dive — hidden here so the one node
+	 *  doesn't double up while `Machine`'s traveler takes over. */
+	let diverging = null;
 
 	// BASE_TEETH (a size-1 gear) is the registry's: the chrome draws one of
 	// these gears on its own and has to arrive at the same tooth count.
@@ -714,7 +728,34 @@
 	$: badge_font =
 		variant === "hero" && host && badge_span
 			? Math.min(badge_span * 0.06, (badge_span * 0.55) / Math.max(host.length, 1))
-			: 0;
+				: 0;
+
+	/**
+	 * A gear click on the hero, when `dive` is on: hand the gear's current
+	 * pose to `Machine` (client px) and hide it here, so `Machine`'s traveler
+	 * is the one node on screen. Falls through for modified clicks — those
+	 * keep the real `<a>` navigation. Returns false if `Machine` can't take
+	 * the dive (not settled, already diving); the shell lets the `<a>` navigate.
+	 */
+	function on_dive(ev, g, i) {
+		if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0)
+			return;
+		const ctm = svg?.getScreenCTM?.();
+		if (!ctm) return;
+		ev.preventDefault();
+		const e = eposes?.[i] ?? fposes?.[i];
+		const at = e?.at ?? g.at;
+		const pt = new DOMPoint(at[0], at[1]).matrixTransform(ctm);
+		dispatch("dive", {
+			name: g.name,
+			href: g.href,
+			x: pt.x,
+			y: pt.y,
+			k: ctm.a, // client px per local unit — the gear path is 1:1
+			R: phiu * g.turn + (e?.spin ?? 0),
+		});
+		diverging = g.name;
+	}
 </script>
 
 <div class="gears-box" bind:clientWidth={box_w} bind:clientHeight={box_h}>
@@ -880,6 +921,7 @@
 					: up[g.name] === false
 						? `${g.label} isn't answering`
 						: g.label}
+				on:click={dive ? (ev) => on_dive(ev, g, i) : undefined}
 			>
 				<!-- a jammed gear is retracted off its bearing, by the solved hop:
 				     out of mesh, with daylight, and *still* — but the geometry is
@@ -893,7 +935,13 @@
 				     none — `?? 1` — and writing scale(1) changes nothing it drew) -->
 				<g
 					class="place"
-					opacity={e ? e.opacity : veiled ? 0 : undefined}
+					opacity={diverging === g.name
+						? 0
+						: e
+							? e.opacity
+							: veiled
+								? 0
+								: undefined}
 					style="transform:translate({e
 						? e.at[0]
 						: g.at[0] +

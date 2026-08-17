@@ -102,6 +102,9 @@
 	export let frame_href = null;
 	/** the household, on the serration: "ok" | "warn" | "bad" */
 	export let safety = "ok";
+	/** the shell is standing in home — the machine is dormant, its only job here
+	 * is to catch a gear clicked in the hero and dive it to another island. */
+	export let home = false;
 
 	const dispatch = createEventDispatcher();
 	const DUR = ENT.cycle;
@@ -184,6 +187,12 @@
 	};
 	$: sync_traveler(entry, crv, mode);
 	function sync_traveler(en, c, m) {
+		if (m === "home") {
+			// dormant: nothing renders, nothing flies — the hero is `Gears`'s. The
+			// traveler stays null so `paint` no-ops, until a dive wakes it.
+			traveler = null;
+			return;
+		}
 		if (m === "dive") return; // the dive set it, and owns it
 		if (m === "cover" || m === "recede") {
 			// follow the re-solve once the island has swapped: same gear, but the
@@ -226,12 +235,18 @@
 	}
 
 	// ── the pose machine ──
-	/** "parked" | "opening" | "open" | "closing" | "dive" | "cover" | "recede" */
-	let mode = "parked";
+	/** "home" | "parked" | "opening" | "open" | "closing" | "dive" | "cover" | "recede".
+	 *  Starts dormant on home so the chrome never flashes before the first
+	 *  reconcile — the hero is `Gears`'s, `Machine` has nothing to show yet. */
+	let mode = home ? "home" : "parked";
 	/** the corner flight in… flight. `path` null = the seatless crossfade. */
 	let fl = null;
 	/** the dive: out, covered, receding */
 	let dv = null;
+	/** what the others' group opacity was when closing started — 0 if they were
+	 *  invisible (mid-flight), 1 if they were on screen. The closing fade rides
+	 *  this base so a mid-flight cancel doesn't flash gears that were never seen. */
+	let others_base = 1;
 	/** the machine's phase offset — the overlay solved *from your gear* */
 	let dphi = 0;
 	/** the fallback's entrance nonce, when the curve declined the box */
@@ -284,7 +299,18 @@
 
 	/** the shell's wish, honoured from whatever pose we're actually in */
 	function reconcile(s) {
-		if (!settled || !traveler) return;
+		if (!settled) return;
+		if (home) {
+			// dormant on home: no chrome, no flight, no overlay. A dive in progress
+			// (dv set) owns the stage until it parks; otherwise go dormant.
+			if (!dv && mode !== "home") {
+				mode = "home";
+				ent = null;
+			}
+			return;
+		}
+		if (!traveler) return;
+		if (mode === "home") mode = "parked"; // arrived somewhere new from a dive
 		if (!crv) {
 			// no curve fits this box: the old overlay, as a crossfade
 			if (open && !fb_open) {
@@ -309,6 +335,11 @@
 	}
 
 	function start_open(s) {
+		// a frozen entrance from a previous open (or a close reversed mid-trip)
+		// must not survive into this flight — its poses would show the gears at
+		// their stale positions, visible the whole way. The next entrance starts
+		// fresh in `land_open`.
+		ent = null;
 		if (!seated) {
 			// no seat to fly to: the machine arrives whole, the old way — every
 			// gear in the entrance, the traveler simply yields the corner
@@ -361,6 +392,7 @@
 	}
 
 	function start_close(s) {
+		others_base = mode === "opening" ? 0 : 1;
 		if (mode === "open" && !seated) {
 			// the seatless crossfade, reversed: a timer, not a trip
 			fl = { path: null, s0: s, T: reduce.matches ? 0 : 0.25, u: 0 };
@@ -556,20 +588,66 @@
 	}
 
 	// ── the dive ──
-	function on_gear(e, g) {
+	/** Start a dive from a gear on the overlay's curve — the picked gear grows
+	 *  to cover the screen, the island swaps behind it, then it recedes into
+	 *  the corner as the new island's parked gear. Works mid-entrance: the gear
+	 *  is picked up wherever the roll-in has it, spin and opacity included, and
+	 *  the entrance is cancelled. */
+	function on_gear(e, g, i) {
 		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
 		e.preventDefault();
 		if (g.name === entry?.name) return dispatch("close");
-		if (mode !== "open" || ent) return;
+		if (mode !== "open") return;
+		const ep = ent ? eposes?.[i] : null;
+		start_dive(
+			g,
+			tx + s_map * (ep ? ep.at[0] : g.at[0]),
+			s_map * (ep ? ep.at[1] : g.at[1]),
+			s_map,
+			ep ? ep.spin : 0,
+			ep ? ep.opacity : 1,
+		);
+	}
+	/** The same dive, started from a pose the hero handed over in client px —
+	 *  the gear is already on screen in `Gears`'s SVG; `Machine` takes over the
+	 *  one node, the hero hides it, and the cover hides the swap. Returns false
+	 *  if the dive can't start (not settled, already diving), so the caller can
+	 *  fall through to ordinary navigation. */
+	export function dive_from(d) {
+		if (!settled || dv || mode === "dive" || mode === "cover" || mode === "recede")
+			return false;
+		const a = apps.find((x) => x.name === d.name);
+		if (!a) return false;
+		let g = crv?.gears.find((x) => x.name === d.name);
+		if (!g) {
+			// no seat on the curve (it declined, or the gear isn't in the solve):
+			// build one from the registry, same as `synth` but with the size-scaled
+			// teeth `apps` already carries
+			const r = pitch_r(a.teeth);
+			g = {
+				name: a.name, teeth: a.teeth, label: a.label, hue: a.hue, href: a.href,
+				path: gear(a.teeth, seat_h(a.teeth, 0), [0, 0]),
+				phase: seat_h(a.teeth, 0), turn: (360 * STEP) / a.teeth,
+				font: fit(r, a.label), r,
+			};
+		}
+		// match the rotation the hero was showing: `phi * turn = d.R` at the start,
+		// so the handoff is a still frame, not a jump. The rack is off-stage for a
+		// home dive, so the phase offset this sets is invisible until the next open.
+		dphi = d.R / g.turn - phiu;
+		start_dive(g, d.x, d.y, d.k);
+		return true;
+	}
+	function start_dive(g, x0, y0, k0, spin = 0, op = 1) {
 		traveler = pick(g);
 		const half = Math.hypot(W, H) / 2;
 		dv = {
 			name: g.name,
 			href: g.href,
 			turn: g.turn,
-			x0: tx + s_map * g.at[0],
-			y0: s_map * g.at[1],
-			k0: s_map,
+			x0,
+			y0,
+			k0,
 			x1: W / 2,
 			y1: H / 2,
 			// the *body* covers the screen, not the pitch circle: past the roots
@@ -578,8 +656,16 @@
 			T: reduce.matches ? 0 : 0.4,
 			u: 0,
 			R: 0,
+			// the entrance's spin and opacity at the moment of the click — the gear
+			// is picked up mid-roll, so the dive starts where the eye last saw it.
+			// Spin is a constant offset through the dive; `recede` folds the seat's
+			// sub-tooth into `need` the same way, minus this offset.
+			spin,
+			op,
 		};
-		ent = null;
+		// the entrance is frozen, not nulled — the other gears stay where the
+		// roll-in had them, and fade out via `others`. `ent` is cleared when the
+		// island swaps (the solve changes) or in `land_recede`.
 		mode = "dive";
 	}
 	function cover(s) {
@@ -606,8 +692,10 @@
 		// contract as the flight home (`plan_fix`): fold the free spin into
 		// whole teeth of tick count, which move nothing, and spend the leftover
 		// sub-tooth on the gear across the recede, where nothing is meshed.
-		// The trip's end is on the one clock, so the seat is known now.
-		const R1 = ((dv.s0 + dv.T) / DUR + dphi) * dv.turn;
+		// The trip's end is on the one clock, so the seat is known now. The
+		// entrance's spin (if the dive started mid-roll) is a constant offset
+		// on top of `phi * turn` — the seat has to absorb it too.
+		const R1 = ((dv.s0 + dv.T) / DUR + dphi) * dv.turn + (dv.spin ?? 0);
 		dv.turns = st.turns + Math.round(turns_for(R1, dv.x1, top_o) - st.turns);
 		dv.need = rot_top(dv.x1, dv.turns, top_o) - R1;
 		mode = "recede";
@@ -616,6 +704,7 @@
 		const turns = modn(dv.turns ?? st.turns, traveler.teeth);
 		st = { ...ch_start(), x: x_rest(p, CK), x0: x_rest(p, CK), turns };
 		dv = null;
+		ent = null;
 		mode = "parked";
 	}
 
@@ -690,7 +779,7 @@
 			if (fl?.path) {
 				const past = fl.d - fl.path.LA - fl.path.LARC;
 				rack_op = smooth(clamp01(past / (fl.path.LC * 0.6)));
-				if (mode === "closing") others = 1 - smooth(clamp01((s - fl.s0) / 0.25));
+				if (mode === "closing") others = others_base * (1 - smooth(clamp01((s - fl.s0) / 0.25)));
 			} else {
 				// seatless: a timed crossfade, the machine fading whole
 				rack_op = mode === "closing" ? 1 - smooth(fl?.u ?? 1) : 1;
@@ -710,6 +799,9 @@
 			rack_op = 1;
 			others = 1 - smooth(dv.u);
 			tag_op = 1 - smooth(clamp01(dv.u * 2));
+			// ramp from the entrance's opacity (if picked up mid-roll) to 1 — the
+			// gear was fading in, and the dive shouldn't snap it fully opaque
+			lead_op = lerp(dv.op ?? 1, 1, smooth(dv.u));
 		} else if (mode === "cover") {
 			tag_op = 0;
 		} else if (mode === "recede") {
@@ -772,8 +864,9 @@
 			x = mode === "cover" ? dv.x1 : lerp(dv.x0, dv.x1, u);
 			y = mode === "cover" ? dv.y1 : lerp(dv.y0, dv.y1, u);
 			k = mode === "cover" ? dv.k1 : lerp(dv.k0, dv.k1, u);
-			// …plus the recede's sub-tooth spend, so the last frame *is* the seat
-			R = phi * dv.turn + (mode === "recede" ? u * (dv.need ?? 0) : 0);
+			// …plus the entrance's spin (if the dive started mid-roll) and the
+			// recede's sub-tooth spend, so the last frame *is* the seat
+			R = phi * dv.turn + (dv.spin ?? 0) + (mode === "recede" ? u * (dv.need ?? 0) : 0);
 			dv.R = R;
 			if (mode === "recede" && serr_op > 0.001)
 				css_set("--slide", travel(dv.turns ?? st.turns));
@@ -808,14 +901,19 @@
 		: null;
 	$: conv_dur = conveyor ? (DUR * conveyor.D) / (P * STEP) : 1;
 
-	/** the machine's body is on stage in these poses (the traveler always is) */
+	/** the machine's body is on stage in these poses (the traveler always is).
+	 *  A dive from home is solo — the curve is never on stage, only the
+	 *  traveler growing to cover the screen. */
 	$: staged =
-		mode === "opening" || mode === "open" || mode === "closing" || mode === "dive";
+		mode === "opening" ||
+		mode === "open" ||
+		mode === "closing" ||
+		(mode === "dive" && !home);
 </script>
 
 <div
 	class="mach-layer"
-	class:raised={staged || mode === "cover" || mode === "recede" || fb_open}
+	class:raised={staged || mode === "dive" || mode === "cover" || mode === "recede" || fb_open}
 	bind:clientWidth={W}
 	bind:clientHeight={H}
 >
@@ -823,6 +921,7 @@
 		class="machine tone-{safety}"
 		class:entering={!!ent}
 		class:closing={mode === "closing"}
+		class:busy={mode !== "open"}
 		viewBox="0 0 {W || 1} {H || 1}"
 		preserveAspectRatio="xMidYMid meet"
 		aria-hidden={mode === "parked" ? "true" : undefined}
@@ -858,14 +957,14 @@
 				</g>
 				<g style="opacity:var(--others-op, 1)">
 					{#each crv.gears as g, i (g.name)}
-						{#if g.name !== traveler?.name}
+						{#if g.name !== traveler?.name && mode !== "opening"}
 							{@const e = eposes?.[i]}
 							<a
 								href={g.href}
 								class="app"
 								style="--h:calc(var(--hue) + {g.hue})"
 								title={g.label}
-								on:click={(ev) => on_gear(ev, g)}
+								on:click={(ev) => on_gear(ev, g, i)}
 							>
 								<g
 									class="place"
@@ -1026,6 +1125,9 @@
 		fill: transparent;
 		stroke: none;
 	}
+	.busy .hit {
+		pointer-events: none;
+	}
 	.tag {
 		fill: oklch(
 			var(--sel-l, 0.85) calc(var(--c-acc) * var(--graffiti, 0.5)) var(--h, var(--hue))
@@ -1048,9 +1150,13 @@
 		fill: #f2f2f2;
 		fill: oklch(var(--hov-l, 0.94) calc(var(--c-acc) * var(--hov-cm, 0.3)) var(--h));
 	}
-	/* a gear in flight is not a target; neither is anything on its way out */
-	.entering .app,
-	.closing .app {
+	/* a gear in flight is not a target; neither is anything on its way out —
+	   only `mode === "open"` makes the curve interactive, so a click during
+	   the flight (or a dive, or the recede) falls through to the veil */
+	.busy .app {
+		pointer-events: none;
+	}
+	.busy :global(.frame[href]) {
 		pointer-events: none;
 	}
 	:global(.machine .frame[href]) {

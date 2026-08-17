@@ -116,6 +116,16 @@
 	 */
 	let open = false;
 	let veil;
+	let machine;
+
+	/** A gear tapped on the home hero: hand its pose to `Machine`, which grows
+	 *  it to cover the screen, swaps the island behind it, and parks it in the
+	 *  new corner. If `Machine` can't take it (not settled, already diving),
+	 *  fall back to the same imperative navigate the overlay dive uses. */
+	function on_dive_from_home(e) {
+		if (!machine?.dive_from?.(e.detail))
+			dispatchEvent(new CustomEvent("shell:navigate", { detail: e.detail.href }));
+	}
 
 	function open_overlay() {
 		if (open) return;
@@ -127,11 +137,22 @@
 			// closes by tap and Escape rather than by Back.
 		}
 	}
-	/** the deliberate close: hand the dismissal to history, so Back agrees */
+	/**
+	 * Close the overlay without navigating — Escape and the veil close it in
+	 * place, so the island stays and the closing animation plays. The overlay
+	 * flag is cleared from the current history entry (not popped) so a stale
+	 * `overlay: true` from a prior dive can't trick `on_pop` into keeping the
+	 * overlay open or send `history.back()` to a different island. Back still
+	 * works: `popstate` sees no overlay flag and closes on its own.
+	 */
 	function close_overlay() {
 		if (!open) return;
-		if (history.state?.overlay) history.back();
-		else open = false;
+		open = false;
+		if (history.state?.overlay) {
+			const s = { ...history.state };
+			delete s.overlay;
+			history.replaceState(s, "", location.href);
+		}
 	}
 	function on_key(e) {
 		if (e.key === "Escape" && open) close_overlay();
@@ -175,8 +196,17 @@
 
 {#if home}
 	<!-- Home is the machine: the hero fills this layer, and the island's strips
-	     begin underneath it (`--machine-h`, shared by both). -->
-	<Gears variant="hero" sizes={SIZES} entrance={arrivals} from={handoff} />
+	     begin underneath it (`--machine-h`, shared by both). `dive` turns the
+	     gears into handoffs — a click flies the gear to `Machine`, which grows
+	     it to cover the screen and swaps the island behind it. -->
+	<Gears
+		variant="hero"
+		sizes={SIZES}
+		entrance={arrivals}
+		from={handoff}
+		dive
+		on:dive={on_dive_from_home}
+	/>
 {:else}
 	{#if open}
 		<!-- The island, blurred and tinted, and the tap-anywhere dismiss. The
@@ -196,20 +226,23 @@
 			transition:fade={{ duration: bloom }}
 		></div>
 	{/if}
-	<!-- …and everywhere else the machine is a hairline, a gear that visits,
-	     and every launcher pose in between. It owns its transitions; the shell
-	     owns the wish. -->
-	<Machine
-		{entry}
-		{open}
-		sizes={SIZES}
-		frame_href={HOME.prefix}
-		on:open={open_overlay}
-		on:close={close_overlay}
-		on:covered={() => (open = false)}
-		on:depart={(e) => (handoff = e.detail)}
-	/>
 {/if}
+<!-- The machine: always mounted. On home it is dormant (no chrome, no overlay
+     — just catching a dive); everywhere else it is the chrome and the launcher,
+     and every pose change between them. It owns its transitions; the shell
+     owns the wish. -->
+<Machine
+	{entry}
+	{open}
+	{home}
+	sizes={SIZES}
+	frame_href={HOME.prefix}
+	bind:this={machine}
+	on:open={open_overlay}
+	on:close={close_overlay}
+	on:covered={() => (open = false)}
+	on:depart={(e) => (handoff = e.detail)}
+/>
 
 {#if shout && !open}
 	<div class="honesty"><SyncStatus watching_socket={false} /></div>

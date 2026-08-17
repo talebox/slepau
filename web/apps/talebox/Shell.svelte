@@ -210,10 +210,13 @@
 			     is the one element here that can carry home without inventing a
 			     button for it.
 
-			     `curve` + `lead`: narrow, the machine hangs off a single rack up
-			     the right edge, and the gear seated on it at the bottom-right — in
-			     the thumb's corner — is *this island's*. The rest climb away from
-			     your hand towards the top-left. -->
+			     `layout="curve"` forces the narrow pose — the machine hangs off a single
+			     rack up the right edge, whatever the viewport width, and the gear seated
+			     on it at the bottom-right — in the thumb's corner — is *this island's*.
+			     The rest climb away from your hand towards the top-left. (Forced rather
+			     than asked: the overlay is always the curve, with the train as its
+			     fallback when the chain won't sit on the shape — never the ring, which
+			     is home's.) -->
 			<!-- `entrance`: a bare 1 is enough because this mounts fresh every time
 			     the launcher opens, and a mount here *is* the intent — you tapped the
 			     corner. Home passes nothing, so home never rolls in. -->
@@ -221,9 +224,10 @@
 				variant="hero"
 				sizes={SIZES}
 				frame_href={HOME.prefix}
-				curve
+				layout="curve"
 				lead={entry.name}
 				entrance={1}
+				clip={false}
 			/>
 		</div>
 	</div>
@@ -278,13 +282,23 @@
 			background: var(--background-body);
 		}
 	}
-	/* The machine wants a positioned box of the size it should fill, and this
-	   is it. Inset rather than full-bleed: the ring solves to the smaller
-	   dimension, and a ring that touches two edges reads as a diagram of a
-	   circle rather than a thing sitting in front of you. */
+	/* The machine wants a positioned box of the size it should fill. The
+	   overlay is always the curve (forced via `layout="curve"`, with the train
+	   as its fallback), and its rack runs up the right edge — so the box is
+	   anchored to the screen's right edge and full-height, the rack always at
+	   the thumb's edge. Capped at 800px wide: a gear's pixel size grows with
+	   the box width on the curve (the viewBox widens to fit the chain, so each
+	   gear keeps its share of the teeth), and uncapped that means the gears
+	   loom and the curve stretches all the way to the left on a wide screen.
+	   The cap keeps the phone picture on a desktop too; `min(100%, 800px)` is
+	   full-bleed on a phone and an 800px column on a desktop, anchored right
+	   so the rack stays at the screen's right edge either way. */
 	.stage {
 		position: absolute;
-		inset: 4vmin;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		width: min(100%, 800px);
 	}
 	/* Below the serration and out of the reserved corner, which belongs to the
 	   gear by decree (docs/ui/chrome.md, "the notch discipline"). */

@@ -21,6 +21,8 @@ import {
 	pitch_r,
 	ADD,
 	DED,
+	PAD,
+	BACK,
 } from "./gears.js";
 import {
 	poly,
@@ -197,10 +199,12 @@ test("every gear on the curve sits exactly on it, a link apart", () => {
 	assert.ok(c, "five islands fit a phone");
 	link_exact(c.gears, "on the curve");
 	// The head is your gear, seated on the rack up the right edge — the corner
-	// a thumb is already in, and the one the entrance leads from.
+	// a thumb is already in, and the one the entrance leads from. The rack is
+	// inset so its backing reads on screen (as the train's right rack is), so
+	// the seat is a pad, a dedendum and a backing in from the edge.
 	const head = c.gears[0];
 	assert.ok(
-		Math.abs(head.at[0] - (c.vb[0] - DED - head.r)) < 1e-9,
+		Math.abs(head.at[0] - (c.vb[0] - PAD - DED - BACK - head.r)) < 1e-9,
 		"the head is off its seat on the rack"
 	);
 	// …and the chain climbs away from it, towards the far corner

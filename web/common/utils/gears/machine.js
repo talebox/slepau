@@ -80,7 +80,7 @@ export function solve_machine(apps, opts = {}) {
 	} = opts;
 
 	const want_curve = layout ? layout === "curve" : curve && narrow;
-	const crv = want_curve ? solve_curve(head_first(apps, lead), w, h) : null;
+	const crv = want_curve ? solve_curve(head_first(apps, lead), w, h, { grain, grain_len }) : null;
 	if (crv)
 		return { pose: "curve", sol: crv, vb: crv.vb, gears: crv.gears, runs: crv.runs };
 

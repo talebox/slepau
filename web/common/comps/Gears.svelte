@@ -153,6 +153,17 @@
 	 */
 	export let layout = null;
 	/**
+	 * Whether the svg clips to its viewBox. An svg clips by default, and that
+	 * is right whenever the box is a band — home's hero height, where the
+	 * racks are drawn past both ends so the slide never shows a gap, and
+	 * clipping is what keeps that over-extend off the island below. The
+	 * overlay is full-bleed (the box is the screen), so it passes `clip={false}`:
+	 * the entrance rolls gears in from off the left of a right-anchored stage,
+	 * and the teeth have to draw past the viewBox to read as arriving rather
+	 * than being sliced at the edge. At rest the over-extend spills past the
+	 * viewport, which the page's own `overflow: hidden` keeps off the screen. */
+	export let clip = true;
+	/**
 	 * Islands whose work isn't saved (docs/ui/chrome.md, "Home is the machine
 	 * unfolded"). Their gear *drops out of mesh* — retracted off its bearing,
 	 * off-pitch, still — while the rest turn, so "is everything saved,
@@ -482,10 +493,14 @@
 	}
 	/** every gear's place and extra turn this frame, or null for "seated" */
 	$: eposes = ent ? gears.map((_, i) => ent_pose(ent, i)) : null;
-	/** the frame fades in, and goes first. Racks never fly — both are there
-	 * from the first frame, part of the frame's own fade (see entrance/plan.js:
-	 * whoever a one-mesh corridor traps simply fades in place). */
-	$: fin = ent ? frame_in(ent) : 1;
+	/** An entrance has been asked for but not yet started — the `settled` gate
+	 * in `begin` holds it for the two frames the box needs to measure, and left
+	 * to itself the machine would paint its solved frame at rest in that window:
+	 * a one-frame flash of every gear in its final place. So while the nonce is
+	 * unpaid, hide the machine — both the gears and the frame fade that rides
+	 * the same gate. The veil's own fade covers the gap. */
+	$: pending = entrance !== played;
+	$: fin = ent ? frame_in(ent) : pending ? 0 : 1;
 
 	/** the clock's reading, in machine cycles — see the rAF loop above */
 	let phiu = 0;
@@ -607,16 +622,19 @@
 
 	// The loop the train's rim rides: its word and its finish both wrap on
 	// `rim.D`, not on the tooth pitch (see gears/Conveyor.svelte). One period,
-	// one speed, so the two can never separate.
+	// one speed, so the two can never separate. The curve has no word, but its
+	// rack's finish rides the same kind of loop for the same reason.
 	$: conveyor =
-		pose === "train"
+		pose === "train" || pose === "curve"
 			? {
 					D: sol.rim.D,
 					y0: sol.h / 2,
 					/** one D per loop, each rack its own way */
-					slides: [sol.left_slide, sol.right_slide].map(
-						(s) => Math.sign(s) * sol.rim.D
-					),
+					slides: (
+						pose === "train"
+							? [sol.left_slide, sol.right_slide]
+							: [sol.rack_slide]
+					).map((s) => Math.sign(s) * sol.rim.D),
 				}
 			: null;
 	$: conv_dur = conveyor ? (DUR * conveyor.D) / (P * STEP) : 1; // the teeth's own speed
@@ -638,6 +656,7 @@
 	<svg
 		class="gears"
 		class:safe={!!safety}
+		class:bleed={!clip}
 		viewBox="0 0 {vb[0]} {vb[1]}"
 		preserveAspectRatio="xMidYMid meet"
 		stroke-width={vb[0] * 0.0025}
@@ -654,7 +673,13 @@
 			     top-left. One driver, so the shape was drawn rather than solved for
 			     (see `solve_curve`); the head is your own gear, at the bottom. -->
 			<Frame href={frame_href} opacity={fin}>
-				<Rack d={sol.rack} slide={sol.rack_slide} />
+				<!-- the rack and its finish are one part, as on the train: the same
+				     `rack_path` (teeth + backing + end line) and the same worked-metal
+				     grain riding the conveyor. No rim word is cut into this one. -->
+				<g>
+					<Rack d={sol.rack} slide={sol.rack_slide} />
+					<Grain d={sol.rim.grain[0]} D={conveyor.D} slide={conveyor.slides[0]} />
+				</g>
 			</Frame>
 		{:else if pose === "train"}
 			<!-- the ring, unrolled: two racks and the serpentine between them -->
@@ -790,7 +815,7 @@
 				     why this is an attribute rather than another declaration. -->
 				<g
 					class="place"
-					opacity={e ? e.opacity : undefined}
+					opacity={e ? e.opacity : pending ? 0 : undefined}
 					style="transform:translate({e
 						? e.at[0]
 						: g.at[0] +
@@ -854,6 +879,17 @@
 		height: 100%;
 		fill: var(--background);
 		stroke: currentColor;
+	}
+	/* The svg clips to its viewBox by default (`.gears`), which is right for a
+	   band — home's hero height, whose racks are drawn past both ends so the
+	   slide never shows a gap, clipped to keep that over-extend off the island.
+	   `.bleed` lifts the clip for the overlay, whose full-bleed box is the
+	   screen: the entrance rolls gears in from off the left of a
+	   right-anchored stage, and the teeth must draw past the viewBox to read
+	   as arriving. At rest the over-extend spills past the viewport, which the
+	   page's own `overflow: hidden` keeps off the screen. */
+	.gears.bleed {
+		overflow: visible;
 	}
 	/* Every word in the machine, wherever it is drawn — the parts in `gears/`
 	   have their own scopes, and a scoped `text` rule would not reach them.

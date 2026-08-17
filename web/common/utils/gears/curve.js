@@ -40,6 +40,8 @@ import {
 	P,
 	ADD,
 	DED,
+	BACK,
+	RIM,
 	PAD,
 	STEP,
 	pitch_r,
@@ -51,6 +53,8 @@ import {
 	arrive_chain,
 	centroid,
 } from "./core.js";
+import { ring_teeth } from "./ring.js";
+import { speckle } from "./finish.js";
 import { chain_retracts } from "./escape.js";
 
 /** a cubic, and its point, by the plainest means there is */
@@ -155,14 +159,23 @@ export function solve_curve(apps, box_w = 0, box_h = 0, opts = {}) {
 			[0.1, 0.62],
 			[0.06, 0.06],
 		],
+		/** density of the rack's finish notches — same knob, same units, as the
+		 * ring's and the train's (`grain` in `Gears.svelte`), so the three poses'
+		 * metal reads as one worked surface. */
+		grain = 100,
+		/** notch length as a share of the backing — as on the ring's band */
+		grain_len = 0.18,
 	} = opts;
 
 	const rs = apps.map((a) => pitch_r(a.teeth));
 	const aspect = bh / bw;
 	/** the widest tip on the chain — the inset every edge owes */
 	const R = Math.max(...rs) + ADD + PAD;
-	/** the rack's pitch line, a tooth in from the right edge */
-	const rack_x = (w) => w - DED;
+	/** the rack's pitch line. The backing sits to the frame edge and the teeth
+	 * reach in, the way the train's right rack does — so what is on screen is a
+	 * rack with width and an end line, not a serration of teeth alone. */
+	const edge = DED + BACK;
+	const rack_x = (w) => w - PAD - edge;
 	/** …and the head's seat on it: one pitch radius to the teeth's side */
 	const seat_x = (w) => rack_x(w) - rs[0];
 
@@ -247,6 +260,21 @@ export function solve_curve(apps, box_w = 0, box_h = 0, opts = {}) {
 	// head, whose one foot stays on the rack.
 	chain_retracts(chain, chain, [bar], (i) => (i === 0 ? [bar] : []), centroid(chain));
 
+	// the rack's finish: the same worked-metal notches the train's racks carry,
+	// scattered over the backing and riding the same loop (so they slide with
+	// the teeth at the teeth's own speed — see `Conveyor.svelte`). No word rides
+	// this rack, so the band is the whole backing; the density is the ring's
+	// own, read across from its band to this one, exactly as `solve_train` does.
+	const rim_font = BACK * 0.55;
+	const D = h + rim_font * 14;
+	const tr = pitch_r(ring_teeth(rs)) + DED + RIM / 2;
+	const count = grain > 0 ? Math.round((grain / (2 * Math.PI * tr * RIM)) * D * BACK) : 0;
+	const rack_grain = (x0, seed) =>
+		speckle(seed, count, BACK * grain_len, (rand) => [
+			[x0 + BACK * (0.1 + 0.8 * rand()), h / 2 + (rand() - 0.5) * D],
+			[0, 1],
+		]);
+
 	return {
 		w,
 		h,
@@ -271,6 +299,10 @@ export function solve_curve(apps, box_w = 0, box_h = 0, opts = {}) {
 		entry: { w: -1 },
 		// the rack runs against the gear it drives, at the teeth's own speed
 		rack_slide: -P * STEP * chain[0].dir,
+		// the finish loop the rack's grain rides (`rim.D`, as on the train), and
+		// the one period of notches for it. No `x`/`font`: no word is cut into
+		// this rack, so `Rim.svelte` is never mounted for the curve.
+		rim: { D, grain: [rack_grain(w - PAD - BACK, 20250814)] },
 		// the shape it walked, for the playground to draw and nobody else
 		path: `M ${p[0][0]} ${p[0][1]} C ${p[1][0]} ${p[1][1]} ${p[2][0]} ${p[2][1]} ${p[3][0]} ${p[3][1]}`,
 	};

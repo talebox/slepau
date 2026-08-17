@@ -33,7 +33,7 @@ export const KNOBS = {
 	 * the schedule stretches each stretch a fraction of a tooth-period so
 	 * every engagement lands tooth-in-gap (`schedule.js`'s `tune`).
 	 */
-	tps: 8,
+	tps: 25,
 	/** s between one gear setting off and the next being allowed to */
 	stagger: 0.06,
 	/**

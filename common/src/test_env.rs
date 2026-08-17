@@ -81,6 +81,42 @@ pub fn logged_since(key: &str, since: u64) -> Vec<RecordValues> {
 		.collect()
 }
 
+/// [`logged_since`] for the node records ([`crate::vreji::log_node`]):
+/// five `u64` columns, no ip and no user.
+///
+/// Anything else under the same key is somebody else's schema and is
+/// skipped rather than read as a number it isn't — the same rule
+/// [`RecordValues::parse`] applies from the other side.
+pub fn node_logged_since(key: &str, since: u64) -> Vec<[u64; 5]> {
+	crate::sonnerie::db()
+		.get(key)
+		.into_iter()
+		.filter(|r| r.format() == "UUUUU")
+		.filter(|r| r.timestamp_nanos() / 1_000_000_000 >= since)
+		.map(|r| {
+			[
+				r.get::<u64>(0),
+				r.get::<u64>(1),
+				r.get::<u64>(2),
+				r.get::<u64>(3),
+				r.get::<u64>(4),
+			]
+		})
+		.collect()
+}
+
+/// [`logged_since`] for the one-string-column records
+/// ([`crate::vreji::log_samn`]) — a radio reading's base64 postcard.
+pub fn keyed_since(key: &str, since: u64) -> Vec<String> {
+	crate::sonnerie::db()
+		.get(key)
+		.into_iter()
+		.filter(|r| r.format() == "s")
+		.filter(|r| r.timestamp_nanos() / 1_000_000_000 >= since)
+		.map(|r| r.get::<String>(0))
+		.collect()
+}
+
 /// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
 /// so anything left behind is RAM held for the rest of the boot.
 ///

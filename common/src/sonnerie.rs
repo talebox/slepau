@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use log::info;
 use serde_json::json;
-use sonnerie::{CreateTx, Record};
+use sonnerie::Record;
 
 use crate::utils::SECS_IN_HOUR;
 
@@ -57,10 +57,13 @@ pub fn init() {
 	println!("Created new db at {main:?}");
 }
 
-pub fn transaction() -> CreateTx {
-	sonnerie::CreateTx::new(log_dir_set().as_path()).unwrap()
-}
-pub fn commit(t: CreateTx) { t.commit().unwrap(); }
+// There is no `transaction()`/`commit()` here any more. They were the raw
+// path samn's radio loop wrote through — a blocking transaction per packet,
+// and an `.unwrap()` on each, so a full disk killed the loop that was
+// merely being logged. Every write goes through [`crate::vreji`]'s batching
+// writer now, and leaving a panicking shortcut in the way would only invite
+// the next one.
+
 pub fn db() -> sonnerie::DatabaseReader {
 	sonnerie::DatabaseReader::new(log_dir_set().as_path()).unwrap()
 }

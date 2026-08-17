@@ -3,7 +3,10 @@ use std::{
 	time::SystemTime,
 };
 
-use common::{proquint::Proquint, samn::decode_binary_base64};
+use common::{
+	proquint::Proquint,
+	samn::{decode_binary_base64, limb_key, parse_key, WILDCARD},
+};
 use log::info;
 use rand::{rng, Rng};
 use samn_common::node::{Limb, LimbId, LimbType, NodeId, NodeInfo};
@@ -29,7 +32,7 @@ pub fn node_previews_with_cache(
 ) -> HashMap<Proquint<NodeId>, NodePreview> {
 	if db.limbs_cache.len() < db.addresses.len() {
 		// Cache not built, doing that
-		let node_previews = node_previews(db, "%".into());
+		let node_previews = node_previews(db, WILDCARD.into());
 		for (node_id, v) in node_previews {
 			db.limbs_cache.insert(
 				node_id.inner(),
@@ -129,11 +132,12 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 				return acc;
 			}
 
-			let key_split = r.key().split("_").collect::<Vec<_>>();
-			let id_node = Proquint::<u32>::from_quint(&key_split[0..2].join("_")).unwrap();
-			let id_limb = key_split
-				.get(2)
-				.map(|v| LimbId::from_str_radix(v, 16).unwrap());
+			// The log is one database for the whole box, so a key that isn't
+			// samn's is somebody else's record and is skipped — never parsed as
+			// a node id it was never going to be.
+			let Some((id_node, id_limb)) = parse_key(r.key()) else {
+				return acc;
+			};
 
 			let (last, uptime) = uptime(id_node.inner());
 
@@ -238,7 +242,7 @@ pub fn limb_history(query: LimbQuery) -> BTreeMap<u64, LimbType> {
 		.as_secs();
 
 	common::sonnerie::db()
-		.get(&format!("{}_{:02X}", query.node_id, query.limb_id))
+		.get(&limb_key(query.node_id.inner(), query.limb_id))
 		.into_iter()
 		.fold(BTreeMap::new(), |mut acc, r| {
 			let time = r.timestamp_nanos() / 1_000_000_000; // Seconds

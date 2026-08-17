@@ -133,6 +133,12 @@ impl Slepau {
 			panic!("{} couldn't bind {}: {err}", conf.service, conf.socket)
 		});
 		info!("[{}] Listening on '{}'.", conf.service, conf.socket);
+		// The restart mark, here because this is the one place every service
+		// starts — the dev binaries and the one binary alike — and because a
+		// bound port is the first moment there is anything to record. A
+		// crash-loop is a row of these; without them a box that has restarted
+		// nine times overnight looks exactly like one that hasn't.
+		crate::vreji::log_boot(conf.service, conf.socket.port());
 		let router = router.merge(health_route(conf));
 		info!("[{}] Public url is on '{}'.", conf.service, conf.url);
 		Self {

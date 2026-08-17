@@ -8,11 +8,28 @@ use std::{
 
 use chrono::Utc;
 use log::error;
+use pool::release::version_number;
 use serde::Serialize;
 use sonnerie::{record, CreateTx, Record, RecordBuilder, WriteFailure};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::proquint::Proquint;
+
+/// Normalizes a record key against the alias map, so a rename (append-time
+/// only — old rows keep their old key on disk, sonnerie being append-only)
+/// doesn't split a group's counts across the boundary.
+///
+/// This is the one place a rename is registered; readers union v1+v2
+/// transparently in [`RecordValues::parse`], and this unions old→new. Empty
+/// today: no key has been renamed yet. A rename lands as `(old) => new`, and
+/// every reader that groups or lists by key goes through here, so yesterday's
+/// name counts as today's without rewriting a row.
+pub fn alias_key(key: &str) -> &str {
+	match key {
+		// Renames land here.
+		_ => key,
+	}
+}
 
 /// Reads an id column: a proquint, or nothing at all.
 ///
@@ -22,7 +39,7 @@ use crate::proquint::Proquint;
 /// bytes column). Centralised so v1 and v2 readers can't drift: a u32
 /// proquint when it fits (the common case — blake3-derived ids are
 /// 32-bit), a u64 otherwise.
-fn id_col(v: u64) -> Option<String> {
+pub fn id_col(v: u64) -> Option<String> {
 	match v {
 		0 => None,
 		v if v <= u32::MAX.into() => Some(Proquint::<u32>::from(v as u32).to_quint()),
@@ -84,7 +101,7 @@ impl RecordValues {
 				.then(|| r.get::<u64>(2))
 				.and_then(id_col);
 			Some(Self {
-				key: r.key().into(),
+				key: alias_key(r.key()).into(),
 				time,
 				ip: Ipv4Addr::from(r.get::<u32>(0)).to_string(),
 				user,
@@ -103,7 +120,7 @@ impl RecordValues {
 				.filter(|v| *v != 0);
 			let subject = (b.get(4) == Some(&b's')).then(|| r.get::<String>(4));
 			Some(Self {
-				key: r.key().into(),
+				key: alias_key(r.key()).into(),
 				time,
 				ip: r.get::<String>(0),
 				// v2's actor column is always present: the session holder,
@@ -282,6 +299,33 @@ pub fn log_actor_subject(name: &str, ip: IpAddr, actor: &str, subject: &str) {
 	);
 }
 
+/// samn's shape: one string column, a radio reading's base64 postcard.
+///
+/// The one schema that is neither an ip-log record nor a node record — a
+/// sensor has no session behind it and its payload isn't five numbers. It
+/// is here, and not writing its own transaction in
+/// [`crate::samn`], for the two reasons every other writer is: an
+/// `.unwrap()` on a radio packet's write made logging able to kill the
+/// radio loop, and one blocking commit per packet put the disk in that
+/// loop. See the recording rulebook.
+pub fn log_samn(name: &str, value: String) { log(name, record(value)); }
+
+/// This process started. One record per service start, so a restart is a
+/// mark on the canvas and a crash-loop is a row of them.
+///
+/// Columns are the build ([`version_number`]'s encoding, as
+/// `release_update` uses) and the port it bound — which is what tells two
+/// lanes of the same service apart in one merged log.
+pub fn log_boot(service: &str, port: u16) {
+	log_node(&format!("{service}_boot"), [
+		version_number(env!("CARGO_PKG_VERSION")),
+		port.into(),
+		0,
+		0,
+		0,
+	]);
+}
+
 /// A record the node writes about itself — no ip, no user, five u64
 /// columns whose meaning is the record's name. What the pool loop and the
 /// release lane log:
@@ -294,6 +338,9 @@ pub fn log_actor_subject(name: &str, ip: IpAddr, actor: &str, subject: &str) {
 /// | `pool_gc` | heads kept, heads dropped, marked, swept, bytes freed |
 /// | `release_update` | version from, version to, when, —, — |
 /// | `release_rollback` | version from, version to, failed starts, grace window, when |
+/// | `<service>_boot` | build, port, —, —, — |
+/// | `node_disk` | free bytes, total bytes, pool bytes, —, — |
+/// | `fed_fence` | who owns it now, doc epoch that moved it, writes refused, —, — |
 ///
 /// A column is a `u64`, so the two `release_` rows carry versions encoded
 /// by `pool::release::version_number` — `major`·10⁶ + `minor`·10³ +
@@ -336,7 +383,9 @@ mod tests {
 	use sonnerie::DatabaseReader;
 
 	use super::*;
-	use crate::test_env::{log_db_since, logged_since, TmpDir};
+	use crate::test_env::{
+		keyed_since, log_db_since, logged_since, node_logged_since, TmpDir,
+	};
 
 	/// A fresh sonnerie DB in a temp dir of its own, taken away again when
 	/// the test passes. The `parse` tests build records by hand — including
@@ -675,6 +724,39 @@ mod tests {
 		assert_eq!(v.subject.as_deref(), Some("bob"));
 		assert_eq!(v.id, None);
 		assert_eq!(v.bytes, None);
+	}
+
+	/// The restart mark: one node record per service start, so a box that
+	/// came up nine times overnight doesn't look like one that came up once.
+	#[test]
+	fn log_boot_marks_the_start() {
+		let since = log_db_since();
+		log_boot("rt_service", 4501);
+		let v = node_logged_since("rt_service_boot", since);
+		assert_eq!(v.len(), 1, "one start, one mark");
+		assert_eq!(
+			v[0][0],
+			version_number(env!("CARGO_PKG_VERSION")),
+			"the build it came up on"
+		);
+		assert_eq!(v[0][1], 4501, "the port it bound");
+		// A boot has no session behind it, so it is not an ip record.
+		assert!(logged_since("rt_service_boot", since).is_empty());
+	}
+
+	/// samn's writes are the batching writer's now — the same path every
+	/// other record takes, so a radio packet can neither block on a
+	/// transaction nor panic when one fails.
+	#[test]
+	fn log_samn_is_one_string_column() {
+		let since = log_db_since();
+		log_samn("rt_samn_babab_dabab_01", "AQID".into());
+		assert_eq!(keyed_since("rt_samn_babab_dabab_01", since), vec![
+			"AQID".to_string()
+		]);
+		// Neither an ip record nor a node one, and read as neither.
+		assert!(logged_since("rt_samn_babab_dabab_01", since).is_empty());
+		assert!(node_logged_since("rt_samn_babab_dabab_01", since).is_empty());
 	}
 
 	/// A node record is not an ip record, and the reader that would misread

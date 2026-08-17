@@ -46,7 +46,7 @@ use axum::{response::IntoResponse, Extension, Json};
 use common::{
 	sonnerie::db,
 	utils::{get_secs, DbError, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR},
-	vreji::RecordValues,
+	vreji::{log_node, RecordValues},
 };
 use serde::Serialize;
 use sonnerie::DatabaseReader;
@@ -504,6 +504,54 @@ pub(crate) fn pretty_secs(secs: u64) -> String {
 		format!("{} minute(s)", secs / 60)
 	} else {
 		format!("{secs}s")
+	}
+}
+
+/// `node_disk` — free bytes, total bytes, pool bytes.
+///
+/// The screen's disk row answers *how full is it now*; the family's
+/// question is *am I running out*, and that one needs yesterday's number
+/// too. So the row is sampled as well as rendered — the one vital vreji
+/// keeps, because "will the photos stop fitting" is a household question
+/// and a load average isn't.
+pub const NODE_DISK: &str = "node_disk";
+
+/// How often the disk is sampled.
+///
+/// A disk fills over weeks; an hour is 24 points a day, which draws the
+/// trend a family reads and costs one `df` and one walk of the pool folder.
+const DISK_SAMPLE_SECS: u64 = SECS_IN_HOUR;
+
+/// One sample, written down. Absent when `df` had no answer — an unknown
+/// beats a zero that reads as "the disk is full".
+pub fn sample_disk() {
+	let Some(d) = disk(POOL_FOLDER.as_str()) else {
+		return;
+	};
+	log_node(NODE_DISK, [
+		d.free_bytes,
+		d.total_bytes,
+		// No pool folder yet is a pool holding nothing, which is what a
+		// trend starting at zero should say.
+		d.pool_bytes.unwrap_or(0),
+		0,
+		0,
+	]);
+}
+
+/// The sampler, as a task — one line in [`crate::serve::build`].
+///
+/// Samples first and sleeps second, unlike the compactor: a box that just
+/// came up has nothing to race with here, and a restart that lost an hour
+/// of trend would be the one gap a human notices.
+pub async fn disk_service(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
+	let wait = std::time::Duration::from_secs(DISK_SAMPLE_SECS);
+	loop {
+		sample_disk();
+		tokio::select! {
+			_ = tokio::time::sleep(wait) => {}
+			_ = shutdown_rx.changed() => break,
+		}
 	}
 }
 
@@ -1180,6 +1228,30 @@ mod tests {
 			safety(Extension(member)).await.err(),
 			Some(DbError::AuthError)
 		));
+	}
+
+	/// The disk row is the one vital vreji keeps, and "am I running out"
+	/// needs yesterday's number — so it is sampled as well as rendered.
+	#[test]
+	fn the_sampler_writes_the_disk_down() {
+		let since = common::test_env::log_db_since();
+		common::sonnerie::init();
+		sample_disk();
+
+		let v = common::test_env::node_logged_since(NODE_DISK, since);
+		let Some(sample) = v.last() else {
+			// A box with no `df` gets an honest nothing, here as on the screen.
+			assert!(
+				disk(POOL_FOLDER.as_str()).is_none(),
+				"df answered, the sampler didn't"
+			);
+			return;
+		};
+		assert!(sample[1] > 0, "a total of zero is not a filesystem");
+		assert!(
+			sample[0] <= sample[1],
+			"free never exceeds total: {sample:?}"
+		);
 	}
 
 	#[tokio::test]

@@ -38,21 +38,25 @@ fn tmp(what: &str) -> TmpDir {
 fn key(byte: u8) -> [u8; 32] { [byte; 32] }
 fn root() -> RootKey { RootKey::from_bytes([7u8; 32]) }
 
-/// North (us) and south (the neighbour that will take the pen).
-fn two_nodes() -> (Doc, String, String) {
+/// North (us) and `owner`, built off a caller-chosen key so a test that
+/// reads the log back can tell its own refusals from the binary's.
+fn two_nodes_owned_by(byte: u8) -> (Doc, String, String) {
 	let north = Doc::node_name(&key(1));
-	let south = Doc::node_name(&key(2));
+	let other = Doc::node_name(&key(byte));
 	let mut doc = Doc::bootstrap(&north, key(1), "north");
-	doc.nodes.insert(south.clone(), NodeEntry {
+	doc.nodes.insert(other.clone(), NodeEntry {
 		addrs: vec!["https://south.example:4000".into()],
-		node_pk: key(2),
+		node_pk: key(byte),
 		household: "south".into(),
 		caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
 		weight: 1,
 		pin: vec![],
 	});
-	(doc, north, south)
+	(doc, north, other)
 }
+
+/// North (us) and south (the neighbour that will take the pen).
+fn two_nodes() -> (Doc, String, String) { two_nodes_owned_by(2) }
 
 /// Hands `dataset` to `owner` — what a checkout ceremony writes.
 fn hand_over(doc: &mut Doc, dataset: &str, owner: &str) {
@@ -286,6 +290,43 @@ fn a_box_that_joins_after_boot_is_not_fenced_out_of_its_own_dataset() {
 		.unwrap();
 	assert_eq!(fence.check(true).unwrap_err().owner, south);
 	fence.check(false).unwrap();
+}
+
+// ── the refusal, written down ───────────────────────────────────
+
+/// The safety screen's `fed_fence` column read a key nothing ever wrote,
+/// so "why are my writes refused" was permanently unanswerable. Its own
+/// owner (key 9) so the assertion is about this test's refusal and not
+/// about whichever other one shares the binary.
+#[test]
+fn a_refused_write_is_written_down() {
+	let since = crate::test_env::log_db_since();
+	let (mut doc, north, owner) = two_nodes_owned_by(9);
+	let dataset = format!("{north}/chunk");
+	hand_over(&mut doc, &dataset, &owner);
+
+	check(Some(&doc), &dataset, &north, true).unwrap_err();
+
+	let id = u64::from(u16::from_quint(&owner).unwrap());
+	let mine: Vec<_> = crate::test_env::node_logged_since("fed_fence", since)
+		.into_iter()
+		.filter(|v| v[0] == id)
+		.collect();
+	assert_eq!(mine.len(), 1, "one refusal, one record: {mine:?}");
+	assert_eq!(mine[0][1], doc.doc_epoch, "the epoch that moved the pen");
+	assert_eq!(mine[0][2], 1, "writes refused");
+
+	// A read is not a refusal, and neither is a write we still own.
+	check(Some(&doc), &dataset, &north, false).unwrap();
+	check(Some(&doc), &dataset, &owner, true).unwrap();
+	assert_eq!(
+		crate::test_env::node_logged_since("fed_fence", since)
+			.into_iter()
+			.filter(|v| v[0] == id)
+			.count(),
+		1,
+		"only a refusal writes a fence record"
+	);
 }
 
 #[test]

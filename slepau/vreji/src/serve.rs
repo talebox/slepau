@@ -43,13 +43,18 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// Build router
 	let app = Router::new()
-		// .route("/:key", method_router)
 		.route("/{key}", get(ends::log_get))
 		.route("/anything", get(ends::by_anything))
 		.route("/ips", get(ends::by_ip))
 		.route("/by_user", get(ends::by_user))
 		.route("/keys", get(ends::keys))
 		.route("/stats", get(ends::stats))
+		// The new grammar (`docs/ui/vreji.md`, step 2). `query` and `series`
+		// share window/group/period; `records` is the raw feed with a cursor.
+		// The old endpoints above stay until step 4 retires them.
+		.route("/query", get(ends::query))
+		.route("/series", get(ends::series))
+		.route("/records", get(ends::records))
 		.layer(axum::middleware::from_fn(auth::validate::flow::only_supers))
 		// Deliberately outside `only_supers`: the safety screen is gated on
 		// the `status:read` capability instead, so the read-only status
@@ -71,6 +76,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		);
 
 	let compact = tokio::spawn(compact_service(shutdown_rx.clone()));
+	// The disk trend. vreji writes no records about other people's work —
+	// but this one is nobody else's: it is the box's own free space, and
+	// the screen that asks "am I running out" is the only thing that reads
+	// it.
+	let disk = tokio::spawn(safety::disk_service(shutdown_rx.clone()));
 
-	Slepau::bind(conf, app, vec![compact], Box::new(|| {})).await
+	Slepau::bind(conf, app, vec![compact, disk], Box::new(|| {})).await
 }

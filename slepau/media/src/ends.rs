@@ -96,8 +96,6 @@ pub async fn media_get(
 	// it — becomes the `x-upgrade-eta` header.
 	let mut upgrade_eta: Option<f32> = None;
 
-	log_actor_id("media_get", ip.0, &user_claims.user, id.inner());
-
 	if wants_raw {
 		// Return original path
 		path = VersionReference::to_path_in(id);
@@ -197,6 +195,27 @@ pub async fn media_get(
 		},
 	};
 
+	// The size, hoisted: it is the header seeking depends on (below), and it
+	// is also what the record says this read *moved* — which is the whole
+	// point of the bytes column, and the reason the write waits for a
+	// resolved artifact instead of happening at the top of the handler. A
+	// request that never served a byte is not a download.
+	let file_size = match file.metadata().await {
+		Ok(m) => m.len(),
+		Err(err) => {
+			return Err(
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("Stat error: {err}"),
+				)
+					.into_response(),
+			)
+		},
+	};
+	let log_get = |bytes: u64| {
+		log_actor_id_bytes("media_get", ip.0, &user_claims.user, id.inner(), bytes)
+	};
+
 	let mut buf = [0u8; 64];
 	if let Ok(_buf_size) = file.read(&mut buf).await {
 		file.rewind().await.unwrap(); // Reset the counter to start of file
@@ -253,6 +272,10 @@ pub async fn media_get(
 			.and_then(|uri| HeaderValue::from_str(&uri).ok());
 		if let Some(uri) = accel {
 			headers.insert(X_ACCEL_REDIRECT, uri);
+			// The whole file, as far as this process can know: nginx takes the
+			// range from here, and a byte count nobody can see is worse than
+			// the artifact's own size.
+			log_get(file_size);
 			// Accept-Ranges/Content-Range are nginx's to set now; ours would
 			// describe a body we aren't sending
 			return Ok((StatusCode::OK, headers, Body::empty()).into_response());
@@ -260,22 +283,10 @@ pub async fn media_get(
 
 		headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
-		// The size is the header seeking depends on: a chunked answer with no
-		// Content-Length leaves the player guessing where the file ends — and
+		// The size is also the header seeking depends on: a chunked answer with
+		// no Content-Length leaves the player guessing where the file ends — and
 		// after a fallback→artifact switch under this URL, Firefox guesses the
 		// *old* size and asks for bytes the new file doesn't have.
-		let file_size = match file.metadata().await {
-			Ok(m) => m.len(),
-			Err(err) => {
-				return Err(
-					(
-						StatusCode::INTERNAL_SERVER_ERROR,
-						format!("Stat error: {err}"),
-					)
-						.into_response(),
-				)
-			},
-		};
 		headers.insert(header::CONTENT_LENGTH, HeaderValue::from(file_size));
 
 		// 64 KiB reads instead of the 8 KiB default: video range requests are
@@ -283,6 +294,7 @@ pub async fn media_get(
 		const BUF: usize = 64 * 1024;
 
 		let full_response = |file, headers: &HeaderMap| {
+			log_get(file_size);
 			// // convert the `AsyncRead` into a `Stream`
 			let stream = ReaderStream::with_capacity(file, BUF);
 			// // convert the `Stream` into an `axum::body::HttpBody`
@@ -367,6 +379,9 @@ pub async fn media_get(
 			// A 206's length is the slice's, not the file's
 			headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
 
+			// A range moved the slice, not the file: a video scrubbed through in
+			// twenty seeks moved twenty slices, and the sum of them is the truth.
+			log_get(len);
 			Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response())
 		} else {
 			full_response(file, &headers)
@@ -938,6 +953,47 @@ mod tests {
 			.expect("the upload should have logged a media_post record");
 		assert_eq!(v.bytes, Some(data.len() as u64), "bytes moved");
 		assert!(v.id.is_some(), "the id it was stored under");
+	}
+
+	/// The other half of the bytes column: a download records what it
+	/// actually handed over. Its own reader, because the test log is one
+	/// folder for the whole binary and "who read it" is what tells this
+	/// test's records from another's.
+	#[tokio::test]
+	async fn download_logs_the_bytes_it_moved() {
+		crate::test_env::init();
+		let since = common::test_env::log_db_since();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 45, false); // 4 bytes on disk
+
+		let r = get(&db, id, "bytes_reader", MediaQuery {
+			raw: Some("true".into()),
+			..Default::default()
+		})
+		.await;
+		assert_eq!(r.status(), StatusCode::OK);
+
+		// …and a range moved its slice, not the file.
+		let r = media_get(
+			Path(id),
+			Some(TypedHeader(headers::Range::bytes(1..3).unwrap())),
+			test_ip(),
+			HeaderMap::new(),
+			Query(Default::default()),
+			Extension(db.clone()),
+			Extension(user("bytes_reader")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_or_else(|e| e);
+		assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+
+		let bytes: Vec<_> = common::test_env::logged_since("media_get", since)
+			.into_iter()
+			.filter(|r| r.user.as_deref() == Some("bytes_reader"))
+			.map(|r| r.bytes)
+			.collect();
+		assert_eq!(bytes, vec![Some(4), Some(2)], "bytes moved, in order");
 	}
 
 	#[test]

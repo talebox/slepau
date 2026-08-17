@@ -51,7 +51,13 @@
 //! hangs on — one line in a service's `build`, and the same line whether
 //! or not this box ever joined a federation.
 
-use std::{fmt, sync::Arc};
+use std::{
+	fmt,
+	sync::{
+		atomic::{AtomicU64, Ordering},
+		Arc,
+	},
+};
 
 use axum::{
 	extract::{Extension, Request},
@@ -60,12 +66,15 @@ use axum::{
 	Json,
 };
 use hyper::{Method, StatusCode};
+use proquint::Quintable;
 use serde::{Deserialize, Serialize};
 
 use crate::{
 	federation::{Doc, Fed},
 	socket::SocketMessage,
 	stage::{self, Ask, Stage, Verdict},
+	utils::get_secs,
+	vreji::log_node,
 };
 
 /// A write that arrived at the wrong node, with the right one named.
@@ -141,11 +150,83 @@ pub fn check(
 	}
 	// `writable_by` only says no when there *is* an owner and it isn't us.
 	let owner = doc.owner_of(dataset).unwrap_or_default();
+	record_refusal(owner, doc.doc_epoch);
 	Err(Fenced {
 		dataset: dataset.to_string(),
 		owner: owner.to_string(),
 		addrs: doc.node(owner).map(|n| n.addrs.clone()).unwrap_or_default(),
 	})
+}
+
+// ── the refusal, written down ───────────────────────────────────
+//
+// `fed_fence` is the column the safety screen reads when a family asks why
+// their app says the pen moved. It had a reader and no writer, so the
+// answer was permanently "nothing here". This is the writer, and it lives
+// at [`check`] because that is the one place the question is answered — a
+// second one at each door would eventually count a refusal twice or not at
+// all.
+
+/// `fed_fence` — owner, doc epoch, writes refused.
+const FED_FENCE: &str = "fed_fence";
+
+/// How often a burst of refusals leaves a record.
+///
+/// A refusal is a client talking to the wrong box, and a client that keeps
+/// retrying is the *normal* shape of one — so the volume is the app's, not
+/// the household's, and writing a record per refusal would let a stuck
+/// retry loop fill the log. A minute is short enough that a human watching
+/// the screen during a flip sees it move.
+const REFUSAL_SECS: u64 = 60;
+
+/// Refusals since the last record, and when that record was written.
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Counts one refusal, and writes the burst down when the window is up.
+///
+/// The *first* refusal after a quiet minute writes immediately — the fact a
+/// person needs is "writes are being refused here, and the pen is over
+/// there", and it is needed while they are still looking. Everything after
+/// it is counted into the next record, which carries the owner of the
+/// refusal that closed the window: one service writes one dataset, so that
+/// is the same owner for every refusal in it.
+fn record_refusal(owner: &str, doc_epoch: u64) {
+	let Some(refused) = burst() else { return };
+	log_node(FED_FENCE, [
+		// A node name is one quint by construction, so it fits a column; a
+		// name that isn't one records as 0, and the doc refuses those at
+		// signing time.
+		u16::from_quint(owner).map(u64::from).unwrap_or(0),
+		doc_epoch,
+		refused,
+		0,
+		0,
+	]);
+}
+
+/// How many refusals to write down *now*, if any.
+fn burst() -> Option<u64> {
+	REFUSED.fetch_add(1, Ordering::Relaxed);
+	// Under this crate's own tests every refusal is its own record: the
+	// counters are process-global and the test log is one folder for the
+	// whole binary, so a coalesced burst would be an assertion about
+	// whichever test happened to close the window.
+	if cfg!(test) {
+		REFUSED.fetch_sub(1, Ordering::Relaxed);
+		return Some(1);
+	}
+	let now = get_secs();
+	let last = REFUSED_AT.load(Ordering::Relaxed);
+	if now.saturating_sub(last) < REFUSAL_SECS {
+		return None;
+	}
+	// Whoever wins the swap writes the record; the rest keep counting into
+	// the next one, so a burst across threads is one row and not twenty.
+	REFUSED_AT
+		.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+		.ok()?;
+	Some(REFUSED.swap(0, Ordering::Relaxed))
 }
 
 /// Is this request a write? Everything RFC 9110 doesn't call safe.

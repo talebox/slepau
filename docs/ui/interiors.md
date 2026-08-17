@@ -137,8 +137,10 @@ data, reordered so the answer comes first and the menu beneath it.
 
 ## auth — the front desk
 
-The least settled interior; one paragraph of direction, its own
-session later. Nobody browses auth for fun — it's the ceremony app,
+Settled in its own session: `docs/ui/auth.md` — the desk, the
+access matrix, the ceremony grammar, the page-by-page pass. The
+paragraph that seeded it: nobody browses auth for fun — it's the
+ceremony app,
 so its home sorts by *what needs a human*: pending node approvals
 first (the plan already calls this the one thing that must not be
 missable — a joining node is a person staring at "Waiting for
@@ -301,7 +303,7 @@ blockers are *decisions*, not code.
 | Orphans filter | ✗ | reverse-reference index | explicitly deferred |
 | vreji Dash reorder | ✓ | — (`stats`, `by_user`, `by_ip` exist) | — |
 | vreji countries | ✗ | offline geoip database | **ship or drop** |
-| auth queue-first | ? | unknown | its own session |
+| auth queue-first | ✗ | `GET /auth/desk` (see `auth.md`) | settled: `docs/ui/auth.md` |
 | Atoms playground | ✓ | — | — |
 | Gears stage API + dive | ✓ | — | the blur-trap hybrid |
 

@@ -1,0 +1,1079 @@
+<script>
+	/**
+	 * The shell's machine: one component for every pose an island's screen has
+	 * (docs/ui/chrome.md). It replaces the old pair — `Chrome.svelte` parked at
+	 * the top, `Gears.svelte` mounted fresh inside the overlay — because the
+	 * poses share a gear, and two components can only hand a gear over as a
+	 * crossfade. Here it is **one DOM node**:
+	 *
+	 *   parked   the serration along the top edge and this island's gear at
+	 *            the corner, with the chrome's visit/jam schedule.
+	 *   opening  the gear rolls out of the corner *along the frame* — down the
+	 *            serration, round the inside of the top-right corner, down the
+	 *            overlay's rack — and lands on the curve's head seat, meshed
+	 *            the whole way (`@utils/flight`). The serration fades out as
+	 *            the rack fades in; the rest of the machine enters only after
+	 *            the head has landed (`@utils/entrance`).
+	 *   open     the overlay's curve, exactly as `Gears.svelte` drew it.
+	 *   closing  the reverse, from wherever the gear is — the others fade out
+	 *            where they stand, the head rolls home, the serration returns.
+	 *   dive     a gear picked in the overlay grows to cover the screen (an
+	 *            opaque disc — the island swaps behind it), then recedes into
+	 *            the corner as the *new* island's parked gear. Same node,
+	 *            phase-continuous throughout.
+	 *
+	 * The overlay is solved **from your gear**: the flight's landing sets the
+	 * machine's phase offset (`dphi`) so the head owes nothing, and everything
+	 * else — the rack's slide, the others' turns, the entrance's purchases —
+	 * is priced against that offset. The trip home solves the chrome's tick
+	 * count the same way, and the serration's travel wraps with it, so neither
+	 * handoff can jump a tooth.
+	 *
+	 * One clock, as everywhere: a single rAF advances the machine's phase, the
+	 * chrome's schedule, the flight, the dive and the entrance, and everything
+	 * painted is a pure function of those readings.
+	 *
+	 * The geometry may decline: a box the curve won't seat falls back to the
+	 * old overlay (`Gears` in a right-anchored stage, a crossfade), and an
+	 * island that has no gear on the machine (no seat to fly to) opens as a
+	 * crossfade too. Both keep the launcher working where the flight can't.
+	 */
+	import { onMount, onDestroy, createEventDispatcher } from "svelte";
+	import { fade } from "svelte/transition";
+	import { work$ } from "@stores/chrome";
+	import { teeth_of, label_of, BASE_TEETH, carried } from "@stores/registry";
+	import {
+		solve_machine,
+		rack_sigma,
+		pitch_r,
+		gear,
+		seat_h,
+		fit,
+		P,
+		DED,
+		STEP,
+	} from "@utils/gears";
+	import {
+		KNOBS as CK,
+		parts,
+		px,
+		mu,
+		start as ch_start,
+		advance as ch_advance,
+		pose as ch_pose,
+		tick as ch_tick,
+		jam as ch_jam,
+		unjam as ch_unjam,
+		x_drop,
+		x_rest,
+		travel,
+	} from "@utils/chrome";
+	import {
+		KNOBS as ENT,
+		start as ent_start,
+		advance as ent_advance,
+		pose as ent_pose,
+		done as ent_done,
+		frame_in,
+	} from "@utils/entrance";
+	import {
+		flight_path,
+		rot_top,
+		rot_desc,
+		turns_for,
+		dphi_for,
+		smooth,
+		clamp01,
+		lerp,
+	} from "@utils/flight";
+	import Frame from "./gears/Frame.svelte";
+	import Rack from "./gears/Rack.svelte";
+	import Grain from "./gears/Grain.svelte";
+	import Gears from "./Gears.svelte";
+
+	/** the island this screen is — the registry's entry */
+	export let entry = null;
+	/** the shell's wish: launcher open. The component owes it a transition. */
+	export let open = false;
+	/** name → relative gear size, as `Gears` takes it */
+	export let sizes = {};
+	/** where the frame goes — home */
+	export let frame_href = null;
+	/** the household, on the serration: "ok" | "warn" | "bad" */
+	export let safety = "ok";
+
+	const dispatch = createEventDispatcher();
+	const DUR = ENT.cycle;
+	/** how fast the corner flight travels, px of path per second — clamped so
+	 * a phone's short trip still reads and a desktop's long one doesn't drag */
+	const SPEED = 1600;
+	const frac = (x) => ((x % 1) + 1) % 1;
+	const modn = (t, n) => ((t % n) + n) % n;
+
+	// ── the box, and the curve solved into it ──
+	let W = 0;
+	let H = 0;
+	/** first placement is a cut — same two-frame gate as `Gears.svelte` */
+	let settled = false;
+	$: if (W && H && !settled)
+		requestAnimationFrame(() => requestAnimationFrame(() => (settled = true)));
+
+	const carry = carried();
+	$: apps = carry.map((a) => ({
+		...a,
+		teeth: Math.max(10, Math.min(64, Math.round(BASE_TEETH * (sizes[a.name] ?? 1)))),
+	}));
+
+	/** the overlay column: full-bleed on a phone, an 800px right-anchored
+	 * column on a desktop — the same cap, for the same reasons, as the old
+	 * `.stage` (the rack stays at the thumb's edge; gears don't loom) */
+	$: stage_w = Math.min(W || 390, 800);
+	$: machine = solve_machine(apps, {
+		w: stage_w,
+		h: H || 780,
+		layout: "curve",
+		lead: entry?.name,
+	});
+	$: crv = machine.pose === "curve" ? machine.sol : null;
+	$: head = crv?.gears[0];
+	/** px per module unit of the overlay, and where its box starts */
+	$: s_map = crv ? stage_w / crv.w : 1;
+	$: tx = (W || 0) - stage_w;
+	/** the island has a seat on the machine to fly to */
+	$: seated = !!(crv && entry && head?.name === entry.name);
+
+	// ── the traveler: the one gear with physical presence ──
+	/**
+	 * Normally this island's gear — the chrome's corner crescent and the
+	 * curve's head are its two seats. During a dive it is the *picked* gear,
+	 * which is the next island's; it stays the traveler through the island
+	 * swap, which is the whole point.
+	 */
+	let traveler = null;
+	const pick = (g) => ({
+		name: g.name,
+		teeth: g.teeth,
+		label: g.label,
+		hue: g.hue,
+		href: g.href,
+		path: g.path,
+		phase: g.phase,
+		turn: g.turn,
+		font: g.font,
+		r: g.r,
+	});
+	/** an island with no gear on the machine still parks one at the corner */
+	const synth = (en) => {
+		const n = teeth_of(en.name);
+		const r = pitch_r(n);
+		const label = label_of(en.name);
+		return {
+			name: en.name,
+			teeth: n,
+			label,
+			hue: en.hue_offset ?? 0,
+			href: en.prefix,
+			path: gear(n, seat_h(n, 0), [0, 0]),
+			phase: seat_h(n, 0),
+			turn: (360 * STEP) / n,
+			font: fit(r, label),
+			r,
+		};
+	};
+	$: sync_traveler(entry, crv, mode);
+	function sync_traveler(en, c, m) {
+		if (m === "dive") return; // the dive set it, and owns it
+		if (m === "cover" || m === "recede") {
+			// follow the re-solve once the island has swapped: same gear, but the
+			// new layout re-winds its baked phase
+			if (c && c.gears[0]?.name === traveler?.name) traveler = pick(c.gears[0]);
+			return;
+		}
+		if (!en) return;
+		traveler =
+			c && c.gears[0]?.name === en.name ? pick(c.gears[0]) : synth(en);
+	}
+
+	// ── the chrome's own numbers (px per mu, the serration, the schedule) ──
+	$: pxmu = CK.pitch / P;
+	$: p = traveler ? parts(traveler.teeth, mu(W || 800, CK)) : null;
+	/** the baked-phase difference between the traveler's path (wound by the
+	 * curve) and the path the chrome's seat equation assumes — degrees */
+	$: dbake = traveler
+		? ((traveler.phase - seat_h(traveler.teeth, 0)) * 360) / traveler.teeth
+		: 0;
+	$: top_o = traveler ? { pxmu, N: traveler.teeth, dbake } : null;
+
+	let st = ch_start();
+	let heard = null;
+	/** what the islands said since last frame — `Chrome.svelte`'s, verbatim.
+	 * While the launcher is up nothing consumes it, so a burst that lands
+	 * mid-overlay is the visit the gear pays when it gets home. */
+	function news(s) {
+		const w = $work$;
+		if (!heard) {
+			heard = { ...w };
+			return s;
+		}
+		const n = w.ticks - heard.ticks + (CK.remote ? w.remotes - heard.remotes : 0);
+		heard = { ...w };
+		if (n > 0) s = ch_tick(s, CK, n);
+		if (w.jams > 0 && !s.stuck) return ch_jam(s);
+		if (w.jams === 0 && s.stuck) return ch_unjam(s);
+		return s;
+	}
+
+	// ── the pose machine ──
+	/** "parked" | "opening" | "open" | "closing" | "dive" | "cover" | "recede" */
+	let mode = "parked";
+	/** the corner flight in… flight. `path` null = the seatless crossfade. */
+	let fl = null;
+	/** the dive: out, covered, receding */
+	let dv = null;
+	/** the machine's phase offset — the overlay solved *from your gear* */
+	let dphi = 0;
+	/** the fallback's entrance nonce, when the curve declined the box */
+	let fb_open = false;
+	let fb_n = 0;
+	/** the traveler as last painted, client px — what a frame tap ships */
+	let lead_px = null;
+
+	// ── the one clock ──
+	let svg;
+	let lead_el;
+	let lead_metal;
+	let raf;
+	let reduce;
+	let hidden = false;
+	let phiu = 0;
+
+	// ── the others' entrance, after the head lands ──
+	let ent = null;
+	let ent_s0 = 0;
+	let ent_of = null;
+	$: eposes = ent && crv ? crv.gears.map((_, i) => ent_pose(ent, i)) : null;
+	// a re-solve under a roll in flight — drop it, the `Gears.svelte` rule
+	$: if (ent && crv !== ent_of) ent = null;
+
+	onMount(() => {
+		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const on_vis = () => (hidden = document.hidden);
+		document.addEventListener("visibilitychange", on_vis);
+
+		let last = performance.now();
+		const loop = (t) => {
+			const dt = Math.min((t - last) / 1000, 0.1);
+			last = t;
+			if (!hidden && svg) {
+				if (!reduce.matches) phiu += dt / DUR;
+				const s = phiu * DUR;
+				reconcile(s);
+				if (mode === "parked" && p)
+					st = ch_advance(news(st), dt, p, CK, reduce.matches);
+				step(s);
+				paint(s);
+			}
+			raf = requestAnimationFrame(loop);
+		};
+		raf = requestAnimationFrame(loop);
+		return () => document.removeEventListener("visibilitychange", on_vis);
+	});
+	onDestroy(() => cancelAnimationFrame(raf));
+
+	/** the shell's wish, honoured from whatever pose we're actually in */
+	function reconcile(s) {
+		if (!settled || !traveler) return;
+		if (!crv) {
+			// no curve fits this box: the old overlay, as a crossfade
+			if (open && !fb_open) {
+				fb_open = true;
+				fb_n++;
+			} else if (!open && fb_open) fb_open = false;
+			return;
+		}
+		if (fb_open) fb_open = false;
+		if (dv) return; // the dive owns the stage until it parks
+		if (open && (mode === "parked" || mode === "closing")) start_open(s);
+		else if (!open && (mode === "open" || mode === "opening")) start_close(s);
+	}
+
+	/** where the traveler's centre is painted right now, px */
+	function lead_now() {
+		if (mode === "parked") {
+			const now = ch_pose(st, p, CK);
+			return [px(now.x, CK), px(p.y + p.r + now.sunk * x_drop(CK), CK)];
+		}
+		return null;
+	}
+
+	function start_open(s) {
+		if (!seated) {
+			// no seat to fly to: the machine arrives whole, the old way — every
+			// gear in the entrance, the traveler simply yields the corner
+			mode = "open";
+			ent_of = crv;
+			ent_s0 = s;
+			ent = reduce.matches
+				? null
+				: ent_start(
+						{ gears: crv.gears, rails: crv.rails, frame: crv.frame, entry: crv.entry },
+						ENT,
+						phiu + dphi,
+					);
+			return;
+		}
+		if (mode === "closing" && fl?.path) {
+			// turned around mid-trip: same path, back the other way
+			fl.d0 = fl.d;
+			fl.d1 = fl.path.L;
+			fl.s0 = s;
+			fl.T = reduce.matches ? 0 : dur_of(fl.path.L - fl.d);
+			mode = "opening";
+			return;
+		}
+		const now = ch_pose(st, p, CK);
+		// freeze the schedule where the eye last saw it; the flight owns the
+		// gear from here and the visit resumes from `rest` when it is home
+		st = { ...st, x: now.x, turns: now.turns, sunk: now.sunk };
+		const path = flight_path({
+			from: [px(now.x, CK), px(p.y + p.r + now.sunk * x_drop(CK), CK)],
+			x_desc: tx + s_map * head.at[0],
+			y_seat: s_map * head.at[1],
+			y_serr: px(DED, CK),
+			r_top: px(p.r, CK),
+			r_px: s_map * head.r,
+		});
+		fl = {
+			path,
+			top: top_o,
+			desc: desc_o(),
+			turns: now.turns,
+			d: 0,
+			d0: 0,
+			d1: path.L,
+			R: rot_top(px(now.x, CK), now.turns, top_o),
+			s0: s,
+			T: reduce.matches ? 0 : dur_of(path.L),
+		};
+		mode = "opening";
+	}
+
+	function start_close(s) {
+		if (mode === "open" && !seated) {
+			// the seatless crossfade, reversed: a timer, not a trip
+			fl = { path: null, s0: s, T: reduce.matches ? 0 : 0.25, u: 0 };
+			mode = "closing";
+			return;
+		}
+		if (mode === "opening" && fl?.path) {
+			fl.d0 = fl.d;
+			fl.d1 = 0;
+			fl.s0 = s;
+			fl.T = reduce.matches ? 0 : dur_of(fl.d);
+			// turned around inside the corner: the serration handoff is planned
+			// from here — this trip never crosses the rack boundary that plans it
+			if (fl.d > fl.path.LA && fl.d <= fl.path.LA + fl.path.LARC)
+				plan_fix(fl, fl.d);
+			mode = "closing";
+			return;
+		}
+		// from the seat: the return path starts at the parked rest pose
+		const path = flight_path({
+			from: [px(x_rest(p, CK), CK), px(p.y + p.r, CK)],
+			x_desc: tx + s_map * head.at[0],
+			y_seat: s_map * head.at[1],
+			y_serr: px(DED, CK),
+			r_top: px(p.r, CK),
+			r_px: s_map * head.r,
+		});
+		fl = {
+			path,
+			top: top_o,
+			desc: desc_o(),
+			turns: st.turns,
+			d: path.L,
+			d0: path.L,
+			d1: 0,
+			R: rot_desc(s_map * head.at[1], phiu + dphi, desc_o()),
+			s0: s,
+			T: reduce.matches ? 0 : dur_of(path.L),
+		};
+		mode = "closing";
+		// the others fade out where they stand — mid-entrance included; the
+		// frozen `ent` keeps them there while the group's opacity goes
+	}
+
+	const dur_of = (len) => Math.max(0.35, Math.min(0.8, len / SPEED));
+	const desc_o = () => ({
+		s: s_map,
+		N: head.teeth,
+		seat_y: head.at[1],
+		slide: crv.rack_slide,
+		sigma: rack_sigma(crv.rails[0]),
+	});
+	/** the flight's scale: chrome pitch to overlay pitch, spent **round the
+	 * corner** — the one stretch where nothing is meshed. On either rack the
+	 * gear is the size that rack's teeth demand, or it skids. */
+	const scale_at = (f, d) =>
+		lerp(pxmu, s_map, smooth(clamp01((d - f.path.LA) / f.path.LARC)));
+
+	/** the free roll's degrees across [a, b] of the corner arc — the radius is
+	 * growing through it (`scale_at`), so this stays a small numeric sum */
+	function arc_deg(f, a, b) {
+		const n = 24;
+		const h = (b - a) / n;
+		let sum = 0;
+		for (let i = 0; i < n; i++)
+			sum += h / (scale_at(f, a + h * (i + 0.5)) * head.r);
+		return (sum * 180) / Math.PI;
+	}
+	/**
+	 * Entering the arc on the way home, the serration's seat must be met — but
+	 * the serration may not be *moved* to meet it: it is fully visible by then,
+	 * and a rack sliding half a tooth to catch a gear is the jump this whole
+	 * file exists to refuse. So the handoff is folded into **whole teeth** of
+	 * tick count — the serration's travel wraps per pitch and the gear's picture
+	 * repeats per tooth, so those move nothing — and the sub-tooth left over is
+	 * spent on the gear across the arc, where nothing is meshed and a few
+	 * degrees of extra roll cannot be seen.
+	 */
+	function plan_fix(f, d_from) {
+		const b1 = f.path.LA;
+		const free = f.R + arc_deg(f, b1, d_from);
+		const x1 = f.path.at(b1).x;
+		f.turns += Math.round(turns_for(free, x1, f.top) - f.turns);
+		f.fix = { need: rot_top(x1, f.turns, f.top) - free, from: d_from };
+	}
+	/** …that spend, cumulative at d — 0 where the arc was entered, whole at the
+	 * serration's end. Applied as increments, so a reversal un-spends it. */
+	const fix_at = (f, d) =>
+		f.fix
+			? f.fix.need *
+				smooth(
+					clamp01((f.fix.from - d) / Math.max(f.fix.from - f.path.LA, 1e-9)),
+				)
+			: 0;
+
+	/**
+	 * Advance the roll from `f.d` to `d_to`, regime by regime. On the straights
+	 * the rotation is the rack's seat equation — positional, exact. Round the
+	 * corner nothing is meshed and the sense integrates. Each boundary crossed
+	 * in the direction of travel settles its handoff: onto the overlay's rack,
+	 * the machine's phase offset (free — everything phase-bearing is still
+	 * faded out); onto the serration, the sub-tooth `plan_fix` has already
+	 * spent, so the landing is a snap of numeric dust and the serration never
+	 * moves.
+	 */
+	function march(f, d_to) {
+		let d = f.d;
+		const [b1, b2] = [f.path.LA, f.path.LA + f.path.LARC];
+		const dir = Math.sign(d_to - d);
+		if (!dir) return;
+		for (let guard = 0; guard < 8 && Math.abs(d - d_to) > 1e-9; guard++) {
+			let stop = d_to;
+			for (const b of [b1, b2])
+				if (dir > 0 ? d < b - 1e-9 && b < stop : d > b + 1e-9 && b > stop)
+					stop = b;
+			const mid = (d + stop) / 2;
+			if (mid <= b1) f.R = rot_top(f.path.at(stop).x, f.turns, f.top);
+			else if (mid >= b2) f.R = rot_desc(f.path.at(stop).y, phiu + dphi, f.desc);
+			else {
+				const r = scale_at(f, mid) * head.r;
+				f.R += fix_at(f, stop) - fix_at(f, d) - ((stop - d) / r) * (180 / Math.PI);
+			}
+			if (dir > 0 && Math.abs(stop - b2) < 1e-9) {
+				dphi = dphi_for(f.R, f.path.at(stop).y, phiu, f.desc);
+				f.fix = null;
+			}
+			if (dir < 0 && Math.abs(stop - b2) < 1e-9) plan_fix(f, b2);
+			if (dir < 0 && Math.abs(stop - b1) < 1e-9) {
+				f.R = rot_top(f.path.at(stop).x, f.turns, f.top);
+				f.fix = null;
+			}
+			d = stop;
+		}
+		f.d = d_to;
+	}
+
+	/** the frame's timers: flight, entrance, dive — all on the machine's seconds */
+	function step(s) {
+		if ((mode === "opening" || mode === "closing") && fl) {
+			const u = fl.T > 0 ? clamp01((s - fl.s0) / fl.T) : 1;
+			fl.u = u;
+			if (fl.path) march(fl, lerp(fl.d0, fl.d1, smooth(u)));
+			if (u >= 1) {
+				if (fl.path && fl.d1 > fl.d0) land_open(s);
+				else land_park();
+			}
+		} else if (mode === "open" && ent) {
+			ent = reduce.matches
+				? ent_advance(ent, 0, true)
+				: ent_advance(ent, s - ent_s0 - ent.t, false);
+			if (ent_done(ent)) ent = null;
+		} else if (dv) {
+			if (mode === "dive") {
+				dv.u = dv.T > 0 ? clamp01((s - dv.s0) / dv.T) : 1;
+				if (dv.u >= 1) cover(s);
+			} else if (mode === "cover") {
+				// hold until the island under us is the one we dove into — or
+				// stop waiting: a mount that failed shouldn't trap the gear
+				if (entry?.name === dv.name || s - dv.held > 4) recede(s);
+			} else if (mode === "recede") {
+				dv.u = dv.T > 0 ? clamp01((s - dv.s0) / dv.T) : 1;
+				if (dv.u >= 1) land_recede();
+			}
+		}
+	}
+
+	function land_open(s) {
+		mode = "open";
+		fl = null;
+		// …and now the rest arrive. The head is already seated — it flew — so
+		// it is fixed for the planner, and the others route around it.
+		const gs = crv.gears.map((g, i) => (i === 0 ? { ...g, arrive: null } : g));
+		ent_of = crv;
+		ent_s0 = s;
+		ent = reduce.matches
+			? null
+			: ent_start(
+					{ gears: gs, rails: crv.rails, frame: crv.frame, entry: crv.entry },
+					ENT,
+					phiu + dphi,
+				);
+	}
+
+	function land_park() {
+		// the schedule resumes at rest, with the tick count the trip home
+		// folded (`plan_fix`): whole teeth only, so the serration's travel —
+		// which wraps per pitch — reads exactly what it read all along
+		const turns = fl?.path ? modn(fl.turns, traveler.teeth) : st.turns;
+		st = { ...ch_start(), x: x_rest(p, CK), x0: x_rest(p, CK), turns };
+		fl = null;
+		ent = null;
+		mode = "parked";
+	}
+
+	// ── the dive ──
+	function on_gear(e, g) {
+		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+		e.preventDefault();
+		if (g.name === entry?.name) return dispatch("close");
+		if (mode !== "open" || ent) return;
+		traveler = pick(g);
+		const half = Math.hypot(W, H) / 2;
+		dv = {
+			name: g.name,
+			href: g.href,
+			turn: g.turn,
+			x0: tx + s_map * g.at[0],
+			y0: s_map * g.at[1],
+			k0: s_map,
+			x1: W / 2,
+			y1: H / 2,
+			// the *body* covers the screen, not the pitch circle: past the roots
+			k1: (half + 40) / Math.max(g.r - DED - 0.3, 1),
+			s0: phiu * DUR,
+			T: reduce.matches ? 0 : 0.4,
+			u: 0,
+			R: 0,
+		};
+		ent = null;
+		mode = "dive";
+	}
+	function cover(s) {
+		mode = "cover";
+		dv.held = s;
+		// the screen is a disc: swap the island behind it. The shell's document
+		// listener can't be asked (there is no real click left), so the shell
+		// exposes this one imperative door — see `shell.js`.
+		dispatchEvent(new CustomEvent("shell:navigate", { detail: dv.href }));
+		dispatch("covered");
+	}
+	function recede(s) {
+		dv.x0 = dv.x1;
+		dv.y0 = dv.y1;
+		dv.k0 = dv.k1;
+		dv.x1 = px(x_rest(p, CK), CK);
+		dv.y1 = px(p.y + p.r, CK);
+		dv.k1 = pxmu;
+		dv.s0 = s;
+		dv.T = reduce.matches ? 0 : 0.45;
+		dv.u = 0;
+		// The landing is the serration's seat, and the serration may not slide
+		// to offer it — it is fading in under the gear as it comes down. Same
+		// contract as the flight home (`plan_fix`): fold the free spin into
+		// whole teeth of tick count, which move nothing, and spend the leftover
+		// sub-tooth on the gear across the recede, where nothing is meshed.
+		// The trip's end is on the one clock, so the seat is known now.
+		const R1 = ((dv.s0 + dv.T) / DUR + dphi) * dv.turn;
+		dv.turns = st.turns + Math.round(turns_for(R1, dv.x1, top_o) - st.turns);
+		dv.need = rot_top(dv.x1, dv.turns, top_o) - R1;
+		mode = "recede";
+	}
+	function land_recede() {
+		const turns = modn(dv.turns ?? st.turns, traveler.teeth);
+		st = { ...ch_start(), x: x_rest(p, CK), x0: x_rest(p, CK), turns };
+		dv = null;
+		mode = "parked";
+	}
+
+	function on_lead(e) {
+		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+		e.preventDefault();
+		if (mode === "open") dispatch("close");
+	}
+
+	/**
+	 * The rack is home's door, and home is where this machine *unfolds* — so a
+	 * frame tap doesn't dismiss the launcher, it hands the gears over: every
+	 * pose on screen is captured in client px and shipped up (`depart`), and
+	 * home's hero glides them from there to its own seats (`Gears.svelte`,
+	 * `from`). Anything but a plain click in the open pose falls through to
+	 * the shell's delegator and arrives the ordinary way.
+	 */
+	function on_frame(e) {
+		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+		if (mode !== "open" || !frame_href || !crv) return;
+		e.preventDefault();
+		const phi = phiu + dphi;
+		const poses = {};
+		crv.gears.forEach((g, i) => {
+			if (g.name === traveler?.name) return;
+			const ep = eposes?.[i];
+			poses[g.name] = {
+				x: tx + s_map * (ep ? ep.at[0] : g.at[0]),
+				y: s_map * (ep ? ep.at[1] : g.at[1]),
+				k: s_map,
+				R: phi * g.turn + (ep ? ep.spin : 0),
+				op: ep ? ep.opacity : 1,
+			};
+		});
+		if (traveler && lead_px) poses[traveler.name] = { ...lead_px, op: 1 };
+		dispatch("depart", poses);
+		// the same imperative door the dive uses — the click was just spent
+		dispatchEvent(new CustomEvent("shell:navigate", { detail: frame_href }));
+	}
+
+	// ── what to paint, each frame ──
+	function paint(s) {
+		if (!traveler || !p) return;
+		const phi = phiu + dphi;
+		const style = svg.style;
+		style.setProperty("--phi", frac(phi));
+		style.setProperty("--phiu", phi);
+		style.setProperty("--phi2", conv_dur ? frac((phi * DUR) / conv_dur) : 0);
+
+		// the crossfade between the two frames, and the others' exit — every
+		// one a function of where the trip is, so a reversal replays it
+		let rack_op = 0;
+		let serr_op;
+		let others = 1;
+		let lead_op = 1;
+		let tag_op = 1;
+		if (mode === "opening" || mode === "closing") {
+			if (fl?.path) {
+				const past = fl.d - fl.path.LA - fl.path.LARC;
+				rack_op = smooth(clamp01(past / (fl.path.LC * 0.6)));
+				if (mode === "closing") others = 1 - smooth(clamp01((s - fl.s0) / 0.25));
+			} else {
+				// seatless: a timed crossfade, the machine fading whole
+				rack_op = mode === "closing" ? 1 - smooth(fl?.u ?? 1) : 1;
+				others = rack_op;
+				lead_op = 1 - rack_op;
+			}
+		} else if (mode === "open") {
+			rack_op = ent ? frame_in(ent) : 1;
+			if (!seated) {
+				others = rack_op;
+				lead_op = 0;
+			}
+		} else if (mode === "dive") {
+			rack_op = 1;
+			others = 1 - smooth(dv.u);
+			tag_op = 1 - smooth(clamp01(dv.u * 2));
+		} else if (mode === "cover") {
+			tag_op = 0;
+		} else if (mode === "recede") {
+			tag_op = smooth(dv.u);
+		}
+		serr_op =
+			mode === "cover" ? 0 : mode === "recede" ? smooth(dv.u) : 1 - rack_op;
+		if (!crv) {
+			// fallback: the old overlay owns the stage; the chrome yields
+			serr_op = fb_open ? 0 : 1;
+			lead_op = fb_open ? 0 : 1;
+		}
+		style.setProperty("--rack-op", rack_op);
+		style.setProperty("--serr-op", serr_op);
+		style.setProperty("--others-op", others);
+		style.setProperty("--lead-op", lead_op);
+		style.setProperty("--lead-tag", tag_op);
+
+		// the traveler, in px: centre, scale, spin — one node, every pose
+		let x, y, k, R;
+		if (mode === "parked" || (!seated && mode !== "dive" && !dv)) {
+			const now = ch_pose(st, p, CK);
+			x = px(now.x, CK);
+			y = px(p.y + p.r + now.sunk * x_drop(CK), CK);
+			k = pxmu;
+			R = rot_top(x, now.turns, top_o);
+			style.setProperty("--slide", travel(now.turns));
+			notch(now);
+		} else if ((mode === "opening" || mode === "closing") && fl?.path) {
+			const at = fl.path.at(fl.d);
+			x = at.x;
+			y = at.y;
+			k = scale_at(fl, fl.d);
+			R = fl.R;
+			style.setProperty("--slide", travel(fl.turns));
+		} else if (mode === "open") {
+			x = tx + s_map * head.at[0];
+			y = s_map * head.at[1];
+			k = s_map;
+			R = phi * head.turn;
+		} else if (dv) {
+			const u = smooth(dv.u ?? 0);
+			x = mode === "cover" ? dv.x1 : lerp(dv.x0, dv.x1, u);
+			y = mode === "cover" ? dv.y1 : lerp(dv.y0, dv.y1, u);
+			k = mode === "cover" ? dv.k1 : lerp(dv.k0, dv.k1, u);
+			// …plus the recede's sub-tooth spend, so the last frame *is* the seat
+			R = phi * dv.turn + (mode === "recede" ? u * (dv.need ?? 0) : 0);
+			dv.R = R;
+			if (mode === "recede")
+				style.setProperty("--slide", travel(dv.turns ?? st.turns));
+		} else return;
+		lead_px = { x, y, k, R };
+		lead_el?.style.setProperty(
+			"transform",
+			`translate(${x}px, ${y}px) scale(${k})`,
+		);
+		lead_metal?.style.setProperty("transform", `rotate(${R}deg)`);
+		// stroke thins as px-per-unit grows, so the drawn line holds its width
+		lead_el?.style.setProperty(
+			"stroke-width",
+			lerp(0.25, crv ? crv.w * 0.0025 : 0.25, clamp01((k - pxmu) / ((s_map || 1) - pxmu + 1e-9))),
+		);
+	}
+
+	/** what the parked pose is covering, for the island to lay out around */
+	function notch(now) {
+		const s = document.documentElement.style;
+		s.setProperty("--serration-h", `${px(p.h, CK)}px`);
+		s.setProperty("--gear-notch-w", `${Math.max(0, px(now.x + p.tip, CK))}px`);
+		s.setProperty(
+			"--gear-notch-h",
+			`${px(p.r + now.sunk * x_drop(CK) + p.tip, CK)}px`,
+		);
+	}
+
+	// the finish loop the rack's grain rides — as in `Gears.svelte`
+	$: conveyor = crv
+		? { D: crv.rim.D, slides: [Math.sign(crv.rack_slide) * crv.rim.D] }
+		: null;
+	$: conv_dur = conveyor ? (DUR * conveyor.D) / (P * STEP) : 1;
+
+	/** the machine's body is on stage in these poses (the traveler always is) */
+	$: staged =
+		mode === "opening" || mode === "open" || mode === "closing" || mode === "dive";
+</script>
+
+<div
+	class="mach-layer"
+	class:raised={staged || mode === "cover" || mode === "recede" || fb_open}
+	bind:clientWidth={W}
+	bind:clientHeight={H}
+>
+	<svg
+		class="machine tone-{safety}"
+		class:entering={!!ent}
+		class:closing={mode === "closing"}
+		viewBox="0 0 {W || 1} {H || 1}"
+		preserveAspectRatio="xMidYMid meet"
+		aria-hidden={mode === "parked" ? "true" : undefined}
+		bind:this={svg}
+	>
+		<!-- the serration: the parked frame, in the household's hue. Its root
+		     line is the top edge, so all that ever shows is a tooth. -->
+		<g class="serr-layer" style="opacity:var(--serr-op, 1)">
+			<g transform="scale({pxmu})" stroke-width="0.25">
+				{#if p}
+					<g class="serration"><path d={p.serration} /></g>
+				{/if}
+			</g>
+		</g>
+
+		<!-- the overlay's machine, mapped into the right-anchored column: the
+		     same solve, the same parts, as the old overlay drew — minus its
+		     head, which is the traveler below. -->
+		{#if crv && staged}
+			<g transform="translate({tx} 0) scale({s_map})" stroke-width={crv.w * 0.0025}>
+				<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+				<g style="opacity:var(--rack-op, 0)" on:click={on_frame}>
+					<Frame href={frame_href}>
+						<g>
+							<Rack d={crv.rack} slide={crv.rack_slide} />
+							<Grain
+								d={crv.rim.grain[0]}
+								D={conveyor.D}
+								slide={conveyor.slides[0]}
+							/>
+						</g>
+					</Frame>
+				</g>
+				<g style="opacity:var(--others-op, 1)">
+					{#each crv.gears as g, i (g.name)}
+						{#if g.name !== traveler?.name}
+							{@const e = eposes?.[i]}
+							<a
+								href={g.href}
+								class="app"
+								style="--h:calc(var(--hue) + {g.hue})"
+								title={g.label}
+								on:click={(ev) => on_gear(ev, g)}
+							>
+								<g
+									class="place"
+									opacity={e ? e.opacity : mode === "opening" ? 0 : undefined}
+									style="transform:translate({e ? e.at[0] : g.at[0]}px,{e
+										? e.at[1]
+										: g.at[1]}px)"
+								>
+									<g
+										class="gear"
+										style="--turn:{g.turn}deg;--spin:{e ? e.spin : 0}deg;"
+									>
+										<path d={g.path} />
+									</g>
+									<circle r={g.r} class="hit" />
+									<text class="tag" font-size={g.font} dominant-baseline="central"
+										>{g.label}</text
+									>
+								</g>
+							</a>
+						{/if}
+					{/each}
+				</g>
+			</g>
+		{/if}
+
+		<!-- the traveler: this island's gear — the corner crescent, the flight,
+		     the curve's head and the dive's disc are all this one node. Its
+		     transform is painted, not templated: one style write per frame. -->
+		{#if traveler}
+			<a
+				class="lead"
+				class:live={mode === "open" && seated}
+				href={traveler.href}
+				style="--h:calc(var(--hue) + {traveler.hue});opacity:var(--lead-op, 1)"
+				bind:this={lead_el}
+				on:click={on_lead}
+			>
+				<g class="metal" bind:this={lead_metal}>
+					<path d={traveler.path} />
+				</g>
+				<!-- the chrome's cheat: the teeth turn, the word does not. The cap
+				     is the parked pose's and fades with the serration. -->
+				<circle
+					class="cap"
+					r={traveler.r * 0.62}
+					style="opacity:var(--serr-op, 1)"
+				/>
+				<text
+					class="tag"
+					font-size={traveler.font}
+					dominant-baseline="central"
+					style="opacity:var(--lead-tag, 1)">{traveler.label}</text
+				>
+			</a>
+		{/if}
+	</svg>
+
+	<!-- the corner is reserved for this and nothing else — the launcher's
+	     self-teaching hitbox, generous and invisible -->
+	{#if mode === "parked" || mode === "closing"}
+		<button
+			class="corner"
+			type="button"
+			aria-label="Open the launcher"
+			on:click={() => dispatch("open")}
+		></button>
+	{/if}
+
+	<!-- the box the curve declined: the old overlay, whole, as a crossfade -->
+	{#if !crv && fb_open}
+		<div class="stage" transition:fade={{ duration: 200 }}>
+			<Gears
+				variant="hero"
+				{sizes}
+				{frame_href}
+				layout="curve"
+				lead={entry?.name}
+				entrance={fb_n}
+				clip={false}
+			/>
+		</div>
+	{/if}
+</div>
+
+<style>
+	/* One layer for every pose. Fixed and full-bleed: the serration spans the
+	   screen, the overlay column anchors to its right edge, and the flight
+	   crosses the whole thing. Transparent to the pointer by default — only
+	   the corner, the gears and the frame opt in. */
+	.mach-layer {
+		position: fixed;
+		inset: 0;
+		z-index: 3;
+		pointer-events: none;
+	}
+	/* …and over the veil the moment anything is on stage. The veil is the
+	   shell's (z 10); the machine plays above it. */
+	.raised {
+		z-index: 11;
+	}
+	.machine {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		overflow: visible;
+		fill: var(--background);
+		stroke: var(--text-main);
+		/* the one clock's readings, written by the rAF */
+		--phi: 0;
+		--phiu: 0;
+		--phi2: 0;
+		--spin: 0deg;
+		--slide: 0;
+		/* the launcher is talebox's: the frame's metal in the one hue */
+		--h: var(--hue);
+		--rim-h: var(--h);
+		--rim: oklch(var(--rim-l) calc(var(--c-acc) * var(--rim-cm)) var(--rim-h));
+	}
+	:global(.machine text) {
+		fill: var(--text-main);
+		stroke: none;
+		text-anchor: middle;
+		pointer-events: none;
+	}
+	/* hue is the safety channel and lives on the frame — the serration here */
+	.serration {
+		fill: var(--tone);
+		fill-opacity: 0.2;
+		stroke: var(--tone);
+		transform: translateX(calc(var(--slide) * 1px));
+		will-change: transform;
+	}
+	.tone-ok {
+		--tone: var(--tone-ok);
+	}
+	.tone-warn {
+		--tone: var(--tone-warn);
+	}
+	.tone-bad {
+		--tone: var(--tone-bad);
+	}
+	/* the others: `Gears.svelte`'s gears, verbatim — same classes, same
+	   clock, same hygiene */
+	.place {
+		/* positions re-render only on a re-solve; the entrance writes these
+		   every frame itself, so no transition may chase it */
+		transition: none;
+	}
+	.gear {
+		transform-origin: 0 0;
+		transform: rotate(calc(var(--phiu) * var(--turn) + var(--spin)));
+		will-change: transform;
+		stroke: oklch(var(--sel-l, 0.85) calc(var(--c-acc) * var(--sel-cm, 0.5)) var(--h));
+	}
+	.hit {
+		fill: transparent;
+		stroke: none;
+	}
+	.tag {
+		fill: oklch(
+			var(--sel-l, 0.85) calc(var(--c-acc) * var(--graffiti, 0.5)) var(--h, var(--hue))
+		);
+		font-weight: bold;
+	}
+	.app,
+	.app:visited,
+	.lead,
+	.lead:visited {
+		color: inherit;
+		text-decoration: none;
+		pointer-events: auto;
+	}
+	.app .gear path {
+		fill: #fff;
+		fill: var(--background);
+	}
+	.app:hover .gear path {
+		fill: #f2f2f2;
+		fill: oklch(var(--hov-l, 0.94) calc(var(--c-acc) * var(--hov-cm, 0.3)) var(--h));
+	}
+	/* a gear in flight is not a target; neither is anything on its way out */
+	.entering .app,
+	.closing .app {
+		pointer-events: none;
+	}
+	:global(.machine .frame[href]) {
+		pointer-events: auto;
+	}
+	/* the traveler: painted, not templated — see `paint` */
+	.lead {
+		pointer-events: none;
+		will-change: transform;
+	}
+	.lead.live {
+		pointer-events: auto;
+		cursor: pointer;
+	}
+	.metal {
+		transform-origin: 0 0;
+		will-change: transform;
+		stroke: oklch(var(--sel-l, 0.85) calc(var(--c-acc) * var(--sel-cm, 0.5)) var(--h));
+	}
+	.metal path {
+		fill: #fff;
+		fill: var(--background);
+	}
+	.lead.live:hover .metal path {
+		fill: #f2f2f2;
+		fill: oklch(var(--hov-l, 0.94) calc(var(--c-acc) * var(--hov-cm, 0.3)) var(--h));
+	}
+	.cap {
+		fill: var(--background);
+		stroke: none;
+	}
+	.corner {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: max(44px, var(--gear-notch-w, 0px));
+		height: max(44px, var(--gear-notch-h, 0px));
+		padding: 0;
+		margin: 0;
+		border: 0;
+		background: none;
+		pointer-events: auto;
+		cursor: pointer;
+	}
+	/* the fallback's stage: the old overlay's box, verbatim */
+	.stage {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		width: min(100%, 800px);
+		pointer-events: auto;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.serration,
+		.gear,
+		.metal,
+		.lead {
+			will-change: auto;
+		}
+	}
+</style>

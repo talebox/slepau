@@ -15,42 +15,63 @@
 	 *   sync / jam    → the gear itself: it visits when work lands and squats
 	 *                   on the corner when it doesn't
 	 *
-	 * What is left is one machine that never leaves the shell, in one of three
-	 * poses so far:
+	 * What is left is one machine that never leaves the shell:
 	 *
-	 *   parked   inside any island — the serration along the top edge, and the
-	 *            app's own gear meshing it from off-screen (`Chrome.svelte`)
-	 *   overlay  the launcher: the island blurred behind, the machine over it,
-	 *            the ring the way home (below)
-	 *   home     the machine unfolded, as the island itself (`Gears.svelte`)
+	 *   home     the machine unfolded, as the island itself (`Gears.svelte`) —
+	 *            and it rolls in on every arrival, first load included: the
+	 *            entrance is fast, and a machine assembling itself is the one
+	 *            piece of eye candy this shell allows itself
+	 *   the rest `Machine.svelte`: the parked serration, the launcher's curve,
+	 *            and every pose change between them as *one gear moving* —
+	 *            the corner crescent rolls along the frame to the curve's head
+	 *            seat and back, and a picked gear covers the screen while the
+	 *            island swaps behind it, then parks as the new corner. The old
+	 *            cut-with-a-crossfade is gone; the two components are one now.
 	 *
-	 * The dive is the fourth and is not built. Until it is, every pose change
-	 * here is a **cut with a crossfade** rather than one gear keeping its DOM
-	 * node across the change — the serration fades as the ring blooms, which is
-	 * the conserved frame in the only currency two components can pay it in.
-	 * The roll-out-of-the-corner entrance replaces the crossfade; it wants the
-	 * two components to be one first.
+	 * What stays here is what a pose is *for*: the veil, the history contract,
+	 * and which island the machine is standing in.
 	 *
 	 * Why this reads `island$` instead of taking a prop: the shell is mounted
 	 * once, at boot, and `show()` swaps islands imperatively for the rest of
 	 * the page's life. The machine has to hear about that.
 	 */
 	import { onMount } from "svelte";
-	import { fade, scale } from "svelte/transition";
-	import { cubicOut } from "svelte/easing";
-	import Chrome from "@comps/Chrome.svelte";
+	import { fade } from "svelte/transition";
+	import Machine from "@comps/Machine.svelte";
 	import Gears from "@comps/Gears.svelte";
 	import SyncStatus from "@comps/SyncStatus.svelte";
 	import { island$ } from "@stores/islands";
-	import { HOME, SIZES, teeth_of } from "@stores/registry";
+	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$ } from "@stores/bridge";
 	import { socket_status$ } from "@stores/socket";
 	import { honesty_status } from "@utils/honesty";
 
-	const cap = (s) => s[0].toUpperCase() + s.slice(1);
-
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
+
+	/**
+	 * Home's entrance, on **every** arrival — first page load included. A
+	 * nonce, not a flag, exactly as `Gears.svelte` demands: it bumps when the
+	 * shell *arrives* at home, so a resize or a re-solve while standing there
+	 * can never replay it.
+	 */
+	let arrivals = 0;
+	let was_home = false;
+	$: {
+		if (home && !was_home) arrivals++;
+		// leaving home spends any handoff — the next arrival through an
+		// ordinary door gets the ordinary entrance
+		if (!home && was_home) handoff = null;
+		was_home = home;
+	}
+
+	/**
+	 * The launcher's parting gift: a frame tap hands home every gear's on-screen
+	 * pose (client px, `Machine.svelte`'s `depart`), and the hero glides them to
+	 * its own seats instead of rolling in fresh — the same machine, refolding,
+	 * rather than a new one arriving. Null is the ordinary entrance.
+	 */
+	let handoff = null;
 
 	/**
 	 * The honesty widget is a holdover, and it is here on one condition: it may
@@ -89,6 +110,9 @@
 	 * Opening pushes; closing goes back. Nothing here writes the URL, so the
 	 * islands' routers and `show()` see a same-path pop and no-op, which is
 	 * exactly what they should do about a pose.
+	 *
+	 * The transitions themselves are `Machine.svelte`'s — this file only says
+	 * *whether* the launcher is wanted, and the machine owes it a trip.
 	 */
 	let open = false;
 	let veil;
@@ -109,24 +133,20 @@
 		if (history.state?.overlay) history.back();
 		else open = false;
 	}
-
-	function on_click(e) {
-		// A gear, or the ring. The launcher's business is done — but history is
-		// left alone on purpose: `show()` is about to push the app you picked,
-		// so Back from there lands on this entry and brings the launcher back,
-		// which is what "back" means from inside something you launched.
-		if (e.target?.closest?.("a[href]")) return (open = false);
-		// anywhere else on the veil is dismiss
-		close_overlay();
-	}
 	function on_key(e) {
 		if (e.key === "Escape" && open) close_overlay();
 	}
 
+	// A dive, or a frame-tap home, navigates without closing by history: the
+	// launcher entry stays on the stack on purpose, so Back from wherever you
+	// landed brings the launcher back — that is what "back" means from inside
+	// something you launched. Arriving home is the same fact by another door.
+	$: if (home && open) open = false;
+
 	/**
-	 * The crossfade's duration, and the reduced-motion answer to it (zero —
-	 * the doc's cut). Not the machine's clock: nothing here is a tooth, and
-	 * the one-clock rule is about things that have to stay meshed.
+	 * The veil's own fade, and the reduced-motion answer to it (zero — the
+	 * doc's cut). Not the machine's clock: nothing here is a tooth, and the
+	 * one-clock rule is about things that have to stay meshed.
 	 */
 	let still = false;
 	$: bloom = still ? 0 : 200;
@@ -156,81 +176,39 @@
 {#if home}
 	<!-- Home is the machine: the hero fills this layer, and the island's strips
 	     begin underneath it (`--machine-h`, shared by both). -->
-	<Gears variant="hero" sizes={SIZES} />
+	<Gears variant="hero" sizes={SIZES} entrance={arrivals} from={handoff} />
 {:else}
-	<!-- …and everywhere else it is a hairline and a gear that visits. The
-	     corner is the launcher, and only that: a button and not a link, since
-	     what it opens is a pose of this page. (A standalone door keeps the
-	     link — `Chrome` takes an `href` — because there the tap is a real
-	     page load to the front door.) -->
-	<div class="parked" class:gone={open}>
-		<Chrome
-			teeth={teeth_of(entry.name)}
-			label={cap(entry.name)}
-			hue={entry.hue_offset ?? 0}
-			on:click={open_overlay}
-			expose
-		/>
-	</div>
-{/if}
-
-{#if open && !home}
-	<!-- The overlay. `fixed`, not `absolute`: this layer is only as tall as the
-	     serration, and the launcher is the whole screen.
-
-	     The listeners on the dialog itself are the *enhancement*, not the way
-	     out: Escape is on the window and the ring is a real link, so a keyboard
-	     never needs this element to be interactive. What it buys is "tap
-	     anywhere that isn't a gear" — the one gesture a launcher must have and
-	     the one there is no element to hang it on. -->
-	<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-	<div
-		class="veil"
-		bind:this={veil}
-		role="dialog"
-		aria-modal="true"
-		aria-label="Launcher"
-		tabindex="-1"
-		on:click={on_click}
-		on:keydown={on_key}
-		transition:fade={{ duration: bloom }}
-	>
-		<!-- No `in:` here any more: the way the machine arrives is the *entrance*
-		     (docs/ui/chrome.md), which is the mesh rolling in on the one clock, not
-		     a box scaling up. The way out is still a crossfade — leaving is the
-		     dive's, and the dive isn't built. -->
+	{#if open}
+		<!-- The island, blurred and tinted, and the tap-anywhere dismiss. The
+		     machine plays *above* this layer, so anything that reaches the veil
+		     is a tap on nothing — the one gesture a launcher must have and the
+		     one there is no element to hang it on. -->
+		<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 		<div
-			class="stage"
-			out:scale={{ duration: bloom, start: 0.94, opacity: 0, easing: cubicOut }}
-		>
-			<!-- The ring is the anchor, which reverses the old rule that the ring
-			     is talebox and the chrome's mark is the way to it — that rule
-			     stops being true the moment the chrome's mark is what *opened*
-			     this. It is already labelled and already state-truthful, so it
-			     is the one element here that can carry home without inventing a
-			     button for it.
-
-			     `layout="curve"` forces the narrow pose — the machine hangs off a single
-			     rack up the right edge, whatever the viewport width, and the gear seated
-			     on it at the bottom-right — in the thumb's corner — is *this island's*.
-			     The rest climb away from your hand towards the top-left. (Forced rather
-			     than asked: the overlay is always the curve, with the train as its
-			     fallback when the chain won't sit on the shape — never the ring, which
-			     is home's.) -->
-			<!-- `entrance`: a bare 1 is enough because this mounts fresh every time
-			     the launcher opens, and a mount here *is* the intent — you tapped the
-			     corner. Home passes nothing, so home never rolls in. -->
-			<Gears
-				variant="hero"
-				sizes={SIZES}
-				frame_href={HOME.prefix}
-				layout="curve"
-				lead={entry.name}
-				entrance={1}
-				clip={false}
-			/>
-		</div>
-	</div>
+			class="veil"
+			bind:this={veil}
+			role="dialog"
+			aria-modal="true"
+			aria-label="Launcher"
+			tabindex="-1"
+			on:click={close_overlay}
+			on:keydown={on_key}
+			transition:fade={{ duration: bloom }}
+		></div>
+	{/if}
+	<!-- …and everywhere else the machine is a hairline, a gear that visits,
+	     and every launcher pose in between. It owns its transitions; the shell
+	     owns the wish. -->
+	<Machine
+		{entry}
+		{open}
+		sizes={SIZES}
+		frame_href={HOME.prefix}
+		on:open={open_overlay}
+		on:close={close_overlay}
+		on:covered={() => (open = false)}
+		on:depart={(e) => (handoff = e.detail)}
+	/>
 {/if}
 
 {#if shout && !open}
@@ -238,17 +216,6 @@
 {/if}
 
 <style>
-	/* The parked pose steps aside for the launcher rather than unmounting: its
-	   rAF clock, and whatever visit or jam it was in the middle of, survive the
-	   trip. `visibility` and not just opacity — an invisible corner hitbox over
-	   the veil would eat the first tap. */
-	.parked {
-		transition: opacity 0.2s ease;
-	}
-	.gone {
-		opacity: 0;
-		visibility: hidden;
-	}
 	/* The island, blurred and tinted (docs/ui/chrome.md, "The overlay"). The
 	   blur is the cheap route and the only one that keeps the island *legible
 	   as itself* underneath — you can see where you were standing. */
@@ -264,9 +231,7 @@
 		   is the one place in the shell that undoes the hue tilt. Redeclaring
 		   --h and not --hue-offset, for the reason `Gears.svelte` spells out:
 		   --h was already substituted where it was declared, and a descendant
-		   moving the offset never rejoins that calc(). This reaches the rim,
-		   which is the element that reads as the frame; the near-neutral grounds
-		   keep whatever tilt they had, at a chroma nobody can see. */
+		   moving the offset never rejoins that calc(). */
 		--h: var(--hue);
 		backdrop-filter: blur(14px) saturate(1.4);
 		-webkit-backdrop-filter: blur(14px) saturate(1.4);
@@ -282,24 +247,6 @@
 			background: var(--background-body);
 		}
 	}
-	/* The machine wants a positioned box of the size it should fill. The
-	   overlay is always the curve (forced via `layout="curve"`, with the train
-	   as its fallback), and its rack runs up the right edge — so the box is
-	   anchored to the screen's right edge and full-height, the rack always at
-	   the thumb's edge. Capped at 800px wide: a gear's pixel size grows with
-	   the box width on the curve (the viewBox widens to fit the chain, so each
-	   gear keeps its share of the teeth), and uncapped that means the gears
-	   loom and the curve stretches all the way to the left on a wide screen.
-	   The cap keeps the phone picture on a desktop too; `min(100%, 800px)` is
-	   full-bleed on a phone and an 800px column on a desktop, anchored right
-	   so the rack stays at the screen's right edge either way. */
-	.stage {
-		position: absolute;
-		top: 0;
-		right: 0;
-		bottom: 0;
-		width: min(100%, 800px);
-	}
 	/* Below the serration and out of the reserved corner, which belongs to the
 	   gear by decree (docs/ui/chrome.md, "the notch discipline"). */
 	.honesty {
@@ -307,12 +254,5 @@
 		top: calc(var(--serration-h, 8px) + 0.5em);
 		right: 0.5em;
 		pointer-events: auto;
-	}
-	/* the doc's answer for every entrance: a cut. The durations above are
-	   already zero here; this is the transition the class swap owns. */
-	@media (prefers-reduced-motion: reduce) {
-		.parked {
-			transition: none;
-		}
 	}
 </style>

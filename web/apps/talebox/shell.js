@@ -45,6 +45,17 @@ show();
 addEventListener("popstate", show);
 
 /**
+ * The machine's own door (`Machine.svelte`). A dive navigates at the moment
+ * the picked gear covers the screen — there is no real click left by then to
+ * delegate, and `navigate()` alone would move the URL without swapping the
+ * island (the shell's one footgun). One event, same two calls as a click.
+ */
+addEventListener("shell:navigate", (e) => {
+	navigate(e.detail);
+	show();
+});
+
+/**
  * Crossing islands is navigation, not a page load.
  *
  * Without this every in-shell link reloads the world: nginx serves shell.html

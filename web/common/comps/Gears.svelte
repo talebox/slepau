@@ -265,6 +265,16 @@
 	 * shell should end up passing none of them.
 	 */
 	export let ent_knobs = null;
+	/**
+	 * Where the gears already are — name → `{x, y, k, R, op}` in **client px**
+	 * (the launcher's parting gift, `Machine.svelte`'s `depart`). Consumed with
+	 * the entrance nonce: instead of rolling in fresh, each gear *glides* from
+	 * this pose to its own seat — the same machine refolding into this box, not
+	 * a new one arriving. Client px, because the giver's frame and this box
+	 * share nothing else; the screen CTM converts each frame, so a resize
+	 * mid-glide stays honest. Null is the ordinary entrance.
+	 */
+	export let from = null;
 
 	// BASE_TEETH (a size-1 gear) is the registry's: the chrome draws one of
 	// these gears on its own and has to arrive at the same tooth count.
@@ -424,9 +434,15 @@
 					svg.style.setProperty("--phi2", (s / conv_dur) % 1);
 					slipping(phiu);
 					if (ent) ent = ent_advance(ent, s - ent_s0 - ent.t, false);
+					if (fly) {
+						const u = Math.min(1, (s - fly.s0) / fly.T);
+						// u = 1 *is* the seat — every lerp lands there exactly
+						fly = u >= 1 ? null : { ...fly, u };
+					}
 				}
-			} else if (ent && reduce.matches) {
-				ent = ent_advance(ent, 0, true); // the cut
+			} else if (reduce.matches) {
+				if (ent) ent = ent_advance(ent, 0, true); // the cut
+				if (fly) fly = null; // …and the glide's is the same cut
 			}
 			// …and then it is simply gone, which is what puts every gear back on
 			// the solved frame: `pose` at t = dur *is* the seat, exactly.
@@ -462,25 +478,32 @@
 	let ent_s0 = 0;
 	/** …and which solve the roll in flight was built from */
 	let ent_of = null;
-	$: begin(entrance, settled, gears, sol, ent_knobs);
-	function begin(n, ready, gs, s, knobs) {
-		if (!ready) return;
+	$: begin(entrance, settled, gears, sol, ent_knobs, from);
+	function begin(n, ready, gs, s, knobs, hand) {
+		// a handed-over glide may not wait for the measure: its first frame is
+		// the giver's picture, which owes this box nothing — and holding it the
+		// two settle frames is a blink where the whole machine goes missing
+		if (!ready && !hand) return;
 		if (n !== played) {
 			played = n;
 			ent_of = gs;
 			ent_s0 = phiu * DUR;
+			ent = null;
+			fly = null;
 			// reduced motion cuts: the machine is already at a solved, meshed frame,
 			// and the entrance's answer to that is to not happen. `phiu` is where
 			// the machine's teeth *are* — every phase the walk buys is priced
 			// against it (see `start`).
-			ent =
-				!n || reduce?.matches
-					? null
-					: ent_start(
-							{ gears: gs, rails: s?.rails, frame: s?.frame, entry: s?.entry },
-							knobs ?? ENT,
-							phiu,
-						);
+			if (!n || reduce?.matches) return;
+			if (hand) {
+				fly = { from: hand, s0: phiu * DUR, T: 0.6, u: 0 };
+				return;
+			}
+			ent = ent_start(
+				{ gears: gs, rails: s?.rails, frame: s?.frame, entry: s?.entry },
+				knobs ?? ENT,
+				phiu,
+			);
 		} else if (ent && gs !== ent_of) {
 			// The machine re-solved under a roll already in flight — a resize, an
 			// island arriving. What that roll describes is gone, and finishing it
@@ -491,6 +514,44 @@
 			ent = null;
 		}
 	}
+	/**
+	 * The glide in flight, or null. Unlike the entrance it owns no phases and
+	 * buys no walk: one eased number, and every pose a lerp between the given
+	 * picture and the solved seat — which is also why a re-solve mid-glide
+	 * needs no dropping, the seats it reads are always this frame's.
+	 */
+	let fly = null;
+	const fsmooth = (u) => u * u * (3 - 2 * u);
+	const flerp = (a, b, u) => a + (b - a) * u;
+	/**
+	 * …and its poses, shaped like the entrance's (`at`, `spin`, `opacity`) plus
+	 * a scale, since the giver's px-per-unit is not this box's. The rotation
+	 * offset is solved once against the giver's reading and reduced to the
+	 * nearest tooth — a gear's picture repeats per tooth, so the first frame is
+	 * pixel-identical and the correction spent in flight is a few degrees.
+	 */
+	$: fposes = fly ? fly_poses(fly, gears) : null;
+	function fly_poses(f, gs) {
+		const inv = svg?.getScreenCTM?.()?.inverse?.();
+		if (!inv) return null;
+		const upp = Math.hypot(inv.a, inv.b); // local units per client px
+		const e = fsmooth(f.u);
+		return gs.map((g) => {
+			const p = f.from[g.name];
+			if (!p) return null;
+			const pt = new DOMPoint(p.x, p.y).matrixTransform(inv);
+			const per = 360 / g.teeth;
+			let s0 = p.R - (f.s0 / DUR) * g.turn;
+			s0 -= Math.round(s0 / per) * per;
+			return {
+				at: [flerp(pt.x, g.at[0], e), flerp(pt.y, g.at[1], e)],
+				k: flerp(p.k * upp, 1, e),
+				spin: flerp(s0, 0, e),
+				opacity: flerp(p.op ?? 1, 1, e),
+			};
+		});
+	}
+
 	/** every gear's place and extra turn this frame, or null for "seated" */
 	$: eposes = ent ? gears.map((_, i) => ent_pose(ent, i)) : null;
 	/** An entrance has been asked for but not yet started — the `settled` gate
@@ -500,7 +561,11 @@
 	 * unpaid, hide the machine — both the gears and the frame fade that rides
 	 * the same gate. The veil's own fade covers the gap. */
 	$: pending = entrance !== played;
-	$: fin = ent ? frame_in(ent) : pending ? 0 : 1;
+	/** a glide whose conversion isn't up yet (one frame, before the svg is
+	 * bound) hides the same way `pending` does — anything else is a flash of
+	 * every gear in its final place */
+	$: veiled = pending || (fly && !fposes);
+	$: fin = ent ? frame_in(ent) : fly ? fsmooth(fly.u) : veiled ? 0 : 1;
 
 	/** the clock's reading, in machine cycles — see the rAF loop above */
 	let phiu = 0;
@@ -656,12 +721,12 @@
 	<svg
 		class="gears"
 		class:safe={!!safety}
-		class:bleed={!clip}
+		class:bleed={!clip || !!fly}
 		viewBox="0 0 {vb[0]} {vb[1]}"
 		preserveAspectRatio="xMidYMid meet"
 		stroke-width={vb[0] * 0.0025}
 		class:glide={settled}
-		class:entering={!!ent}
+		class:entering={!!ent || !!fly}
 		style="--tone:{safety ? `var(--tone-${safety})` : ''};--rim-h:{safety
 			? `var(--tone-${safety}-h)`
 			: ''};--graffiti:{graffiti}"
@@ -684,6 +749,17 @@
 		{:else if pose === "train"}
 			<!-- the ring, unrolled: two racks and the serpentine between them -->
 			<defs>
+				{#if fly}
+					<!-- a glide lifts the svg's clip (`bleed`) so the arriving gears
+					     can be seen crossing the band's edge — but the racks are drawn
+					     past both ends on purpose, and letting that show for the
+					     glide's 0.6s only to snap off with the clip is a pop. The
+					     frame keeps its own clip instead, so its picture never
+					     changes when the svg's comes back. -->
+					<clipPath id="fly-band">
+						<rect width={vb[0]} height={vb[1]} />
+					</clipPath>
+				{/if}
 				<!-- the fade is *painted*, not masked — a mask makes the browser
 				     re-rasterise the sliding racks into an offscreen tile every
 				     frame, and leaves a one-pixel seam at that tile's edge. And it
@@ -707,7 +783,7 @@
 			     rim, finish and badge were simply *there* on the first frame, so the
 			     only thing on screen with an arrival was the gears. One group, so the
 			     badge comes up with the metal it is stamped on. -->
-			<g style="opacity:{fin}">
+			<g style="opacity:{fin}" clip-path={fly ? "url(#fly-band)" : undefined}>
 				<Frame href={frame_href}>
 					<!-- both racks are drivers: they are the one rim, unrolled, so no
 					     break in the chain stops either of them. Each side is grouped
@@ -779,7 +855,7 @@
 		{/if}
 
 		{#each gears as g, i (g.name)}
-			{@const e = eposes?.[i]}
+			{@const e = eposes?.[i] ?? fposes?.[i]}
 			<!-- `--h` is declared here and not on `.gear`, because the label is
 			     `.gear`'s *sibling*: down there the hue is out of scope, and a
 			     property only picks up an override if it references var(--h)
@@ -813,16 +889,19 @@
 				<!-- …and the whole of the gear — metal, hit target, label — comes up
 				     together, since they are one part arriving. See the mark above for
 				     why this is an attribute rather than another declaration. -->
+				<!-- the glide's scale rides the same transform (an entrance pose has
+				     none — `?? 1` — and writing scale(1) changes nothing it drew) -->
 				<g
 					class="place"
-					opacity={e ? e.opacity : pending ? 0 : undefined}
+					opacity={e ? e.opacity : veiled ? 0 : undefined}
 					style="transform:translate({e
 						? e.at[0]
 						: g.at[0] +
 							(parked.has(g.name) ? g.retract.u[0] * g.retract.d : 0)}px,{e
 						? e.at[1]
 						: g.at[1] +
-							(parked.has(g.name) ? g.retract.u[1] * g.retract.d : 0)}px)"
+							(parked.has(g.name) ? g.retract.u[1] * g.retract.d : 0)}px) scale({e?.k ??
+						1})"
 				>
 					<!-- `--spin` is the entrance's, *added* to the machine's own turn:
 					     the gear rolled here, so what it owes is a real rotation and not

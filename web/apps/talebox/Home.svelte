@@ -128,8 +128,12 @@
 					</a>
 				{/if}
 
+				<!-- One truth, one place: this line *links to* the front desk and
+				     never re-renders it. The queue lives in one room (auth's
+				     landing), and the counts here ride the doc view so the whole
+				     sentence still costs one request. -->
 				{#if family}
-					<a class="strip line" href={app_href("auth", "/app/fed")}>
+					<a class="strip line" href={app_href("auth", "/app")}>
 						<span>{family}</span>
 						<div class="grow" />
 						<span class="go">Your family →</span>

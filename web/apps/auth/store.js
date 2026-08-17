@@ -1,6 +1,11 @@
 import { fetchE, fetchJson } from "@utils/network";
 
 export const actions = {
+	// The front desk: who's waiting on you, in one request (docs/ui/auth.md).
+	// One request because it is *polled* — auth rate-limits 2/s per IP, so a
+	// landing that asked three doors for one screen would 429 on a slow phone.
+	get_desk: () => fetchE("/auth/desk"),
+
 	get_sites: (filter) => fetchE("/auth/sites", { query: filter }),
 	new_site: () => fetchE("/auth/sites", { method: "POST" }),
 	mod_site: (site_id, site) => fetchJson(`/auth/sites/${site_id}`, { method: "PUT", body: site }),
@@ -37,7 +42,14 @@ export const actions = {
 	// Signs "that box may sign", and sends nothing: `root.k` is carried by
 	// hand, from the recovery kit, in person. See RootKey.svelte.
 	handover: (v) => fetchJson(`/auth/fed/root/handover`, { body: v }),
-	set_pins: (node, pins) => fetchJson(`/auth/fed/nodes/${node}/pins`, { method: "PUT", body: pins }),
+	// `{pins, dry_run}`: a dry run answers what would change — which datasets
+	// gain or lose a copy on that box — without signing anything.
+	set_pins: (node, v) => fetchJson(`/auth/fed/nodes/${node}/pins`, { method: "PUT", body: v }),
+
+	// Your own room. No name in the path: these can only ever be about the
+	// token asking, which is what makes them a member's and not an admin's.
+	get_sessions: () => fetchE(`/auth/user/sessions`),
+	revoke_self: () => fetchE(`/auth/user/revoke`, { method: "POST" }),
 };
 
 /**

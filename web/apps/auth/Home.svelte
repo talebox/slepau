@@ -37,6 +37,8 @@
 			? "var(--links)"
 			: "var(--tone-ok)";
 
+	// The one composer for a tinted tone, so the outlines below say what the
+	// click does in the same vocabulary the role badge speaks.
 	const color_alpha = (color, pct) =>
 		`color-mix(in oklab, ${color} ${pct}%, transparent)`;
 	setTimeout(resize, 50);
@@ -92,7 +94,9 @@
 	<button
 		id="auth_button"
 		style="padding: 0.2em;margin-inline: .3em;"
-		style:outline={logged_in ? "1px solid #F008" : "2px solid #0F0A"}
+		style:outline={logged_in
+			? `1px solid ${color_alpha("var(--tone-bad)", 50)}`
+			: `2px solid ${color_alpha("var(--tone-ok)", 65)}`}
 		on:click={auth_click}
 		title={logged_in ? "Sign out" : "Sign in"}
 	>

@@ -21,6 +21,57 @@
 	// Showing delete confirm
 	let show_delete, show_new, show_reset_pass;
 
+	/** The one claim auth knows the shape of. */
+	const HOME = "home";
+	/** The doc's node names, to pick a `home` from. Undefined = freetext. */
+	let nodes;
+	/** This box's name, so the list can say which one you're standing on. */
+	let me;
+	// Once for the whole page, not once per user: auth allows 2 requests a
+	// second per IP, and a page that asks twice for one header 429s on a slow
+	// phone. A box on its own, or a refusal, leaves `nodes` unset and every
+	// claim keeps the freetext it has always had.
+	actions
+		.get_fed()
+		.then((v) => v.json())
+		.then((v) => {
+			if (!v?.federated || !v.nodes?.length) return;
+			nodes = v.nodes.map((n) => n.name);
+			me = v.me;
+		})
+		.catch(() => {});
+
+	/// Claim values ride as JSON text: a string claim reads as `"lusab"`,
+	/// quotes and all (`UserView`), and is parsed back as JSON on save
+	/// (`parse_claims`). The select reads and writes through that, so the
+	/// round-trip is the same one the freetext input has.
+	function home_of(claims) {
+		try {
+			const v = JSON.parse(claims[HOME]);
+			return typeof v === "string" ? v : "";
+		} catch {
+			return "";
+		}
+	}
+	/// Empty means *delete the key*: an empty `home` isn't a node name, and
+	/// the box refuses one at the write, so "stays local" is the key's absence.
+	function set_home(claims, name) {
+		if (name) claims[HOME] = JSON.stringify(name);
+		else delete claims[HOME];
+		return claims;
+	}
+	/// The names to offer, keeping whatever this member already carries — a
+	/// name the doc no longer lists is still their home, and a list that
+	/// dropped it would rewrite it behind the admin's back.
+	function home_options(list, current) {
+		return current && !list.includes(current) ? [...list, current] : list;
+	}
+	/// Every claim but the one the select owns. `list` is a parameter so the
+	/// loop re-renders when the doc finally arrives.
+	function other_claims(claims, list) {
+		return Object.entries(claims).filter(([k]) => !(list && k === HOME));
+	}
+
 	function refresh(more = false) {
 		const after = more ? items[items.length - 1]?.user : undefined;
 		return actions
@@ -196,14 +247,13 @@
 						<div style="flex-grow:1" />
 
 						<code>{Object.entries(user.claims).length} claims</code>
-						<svg
-							style:fill={user.active
-								? "var(--tone-ok)"
-								: "var(--tone-bad)"}
-							viewBox="0 0 100 100"
+						<span
+							class="badge"
+							class:ok={user.active}
+							class:bad={!user.active}
 						>
-							<circle cx="50%" cy="50%" r="50" />
-						</svg>
+							{user.active ? "active" : "disabled"}
+						</span>
 						<button
 							class="icon delete"
 							title="Delete user"
@@ -312,15 +362,50 @@
 							<code>super</code> are ours and get overwritten.
 						</p>
 						<p>
-							<code>home</code> is the one claim with a shape: a
-							node name, one proquint like <code>"lusab"</code>. It
-							names the box this member's new ids belong to — not
-							where they're made. Their phone still writes offline
-							and invents its own ids; home is who checks them when
-							they finally arrive. Leave it empty and everything
-							stays local, which is right until there are two boxes.
+							<code>home</code> names the box this member's new ids
+							belong to — not where they're made. Their phone still
+							writes offline and invents its own ids; home is who
+							checks them when they finally arrive.
+							{#if !nodes}
+								It's one node name, one proquint like
+								<code>"lusab"</code>. Leave it empty and everything
+								stays local, which is right until there are two
+								boxes.
+							{/if}
 						</p>
-						{#each Object.entries(user.claims) as [k, v], i}
+						<!-- Always here, not only once the claim exists: giving
+							someone a home shouldn't start with typing the key. -->
+						{#if nodes}
+							<div
+								style="display:flex;gap:1em;align-items:center"
+							>
+								<span
+									><code
+										style="width: 10em;display:inline-block"
+										>home</code
+									>:</span
+								>
+								<select
+									class="border"
+									value={home_of(user.claims)}
+									on:change={(e) =>
+										(user.claims = set_home(
+											user.claims,
+											e.target.value,
+										))}
+								>
+									<option value="">empty — stays local</option>
+									{#each home_options(nodes, home_of(user.claims)) as name}
+										<option value={name}
+											>{name}{name === me
+												? " — this box"
+												: ""}</option
+										>
+									{/each}
+								</select>
+							</div>
+						{/if}
+						{#each other_claims(user.claims, nodes) as [k, v], i}
 							<div
 								style="display:flex;gap:1em;align-items:center"
 							>
@@ -357,6 +442,12 @@
 							style="border: 1px dashed grey;margin-top:.5em"
 							on:blur={(e) => {
 								if (!e.target.value) return;
+								// The select above owns `home`; an empty one
+								// added here would be refused at the save.
+								if (nodes && e.target.value === HOME) {
+									e.target.value = "";
+									return;
+								}
 								if (
 									typeof user.claims[e.target.value] !==
 									"undefined"
@@ -455,6 +546,19 @@
 	.hint {
 		font-size: 0.85em;
 		opacity: 0.75;
+	}
+	/* A word, not a dot: the summary says the state instead of coding it. */
+	.badge {
+		border-radius: 6px;
+		padding: 0.1em 0.5em;
+		font-size: 0.8em;
+		background: #8884;
+	}
+	.badge.ok {
+		background: color-mix(in oklch, var(--tone-ok) 25%, transparent);
+	}
+	.badge.bad {
+		background: color-mix(in oklch, var(--tone-bad) 25%, transparent);
 	}
 	.session {
 		display: flex;

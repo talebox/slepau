@@ -17,6 +17,14 @@
 	 * It also tells the chrome what only chunk knows about you — how much you
 	 * can see, own and have made public — for the identity popover, and clears
 	 * it on the way out. Same contract, other direction.
+	 *
+	 * **The gate.** Members only, for now (docs/ui/auth.md, "The doors that
+	 * were open by accident"): a guest used to land in an empty well that 403s
+	 * on the first write, and read that as a broken app rather than a locked
+	 * one. Chunk does have a guest story coming — public chunks are already in
+	 * the data model, and the Preview route below is a comment waiting on it —
+	 * so this is deferred, not denied. When that story lands the gate softens;
+	 * until then it says so out loud.
 	 */
 	import { onDestroy } from "svelte";
 	import { Router, Route } from "routing";
@@ -24,6 +32,8 @@
 	import { BASE } from "./base";
 	import { db, watch_conflicts } from "./store";
 	import { identity$ } from "@stores/chrome";
+	import Gate from "@comps/Gate.svelte";
+	import { user_assert_logged_in } from "@stores/user";
 	import Views from "./pages/Views.svelte";
 	import Edit from "./pages/Edit.svelte";
 	import Notifications from "@comps/Notifications.svelte";
@@ -42,16 +52,18 @@
 </script>
 
 <Notifications />
-<div class="main">
-	<Router basepath={BASE}>
-		<Route component={Views} />
+<Gate assert={user_assert_logged_in} what="This is your well.">
+	<div class="main">
+		<Router basepath={BASE}>
+			<Route component={Views} />
 
-		<!-- Edit URL -->
-		<Route path="edit/:id" component={Edit} />
-		<!-- Public Previews -->
-		<!-- <Route path="preview/:id" component={Preview} /> -->
-	</Router>
-</div>
+			<!-- Edit URL -->
+			<Route path="edit/:id" component={Edit} />
+			<!-- Public Previews -->
+			<!-- <Route path="preview/:id" component={Preview} /> -->
+		</Router>
+	</div>
+</Gate>
 
 <style>
 	.main {

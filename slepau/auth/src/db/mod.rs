@@ -8,7 +8,7 @@ use self::{
 	node::Join,
 	site::{Admin, Site, SiteId},
 };
-use crate::user::User;
+use crate::user::{SessionsView, User};
 pub mod data;
 pub mod invite;
 pub mod node;
@@ -192,6 +192,62 @@ impl DBAuth {
 			self.assert_super(admin)?;
 			let target = self.admins.get(user).ok_or(DbError::NotFound)?;
 			target.write().unwrap().user.revoke(now);
+		}
+		self.revoked(user);
+		Ok(())
+	}
+
+	/// **Your own outstanding tokens.**
+	///
+	/// Self-scoped, and it takes no admin for that reason: the token doing the
+	/// asking is the only thing that decides whose sessions these are. The
+	/// admin-facing twin is [`UserView::sessions`](crate::user::UserView),
+	/// which is the same list read off somebody else's record.
+	pub fn user_sessions(
+		&self,
+		user: &str,
+		site: Option<SiteId>,
+	) -> Result<SessionsView, DbError> {
+		let now = get_secs();
+		let read = |u: &User| SessionsView {
+			sessions: u.sessions_live(now),
+			revoked_at: u.revoked_at,
+		};
+		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
+			let site = site.read().unwrap();
+			return Ok(read(site.users.get(user).ok_or(DbError::NotFound)?));
+		}
+		let admin = self.admins.get(user).ok_or(DbError::NotFound)?;
+		let admin = admin.read().unwrap();
+		Ok(read(&admin.user))
+	}
+
+	/// **Sign out everywhere** — a member revoking themselves.
+	///
+	/// [`Self::revoke`] with nobody to authorise it, because there is nobody
+	/// to authorise: refusing your own tokens is the one revocation that needs
+	/// no permission. Same watermark, same published file, same dropped
+	/// sockets — including the one the browser asking this is holding, which
+	/// is what "everywhere" has to mean or it means nothing.
+	pub fn revoke_self(&self, user: &str, site: Option<SiteId>) -> Result<(), DbError> {
+		let now = get_secs();
+		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
+			site
+				.write()
+				.unwrap()
+				.users
+				.get_mut(user)
+				.ok_or(DbError::NotFound)?
+				.revoke(now);
+		} else {
+			self
+				.admins
+				.get(user)
+				.ok_or(DbError::NotFound)?
+				.write()
+				.unwrap()
+				.user
+				.revoke(now);
 		}
 		self.revoked(user);
 		Ok(())

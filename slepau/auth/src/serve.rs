@@ -168,6 +168,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// which is thin over `common::federation` — the click that
 				// lands on any of these *is* the doc signature.
 				.merge(ends::fed::admin_routes())
+				// The front desk: who's waiting on a human, in one request.
+				// Polled, so it aggregates server-side — see `ends::desk`.
+				.merge(ends::desk::admin_routes())
 				// Only Admins ^
 				.layer(axum::middleware::from_fn(
 					crate::validate::flow::only_admins,
@@ -189,6 +192,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// the rest of this group: a device enrols as whoever is holding
 				// the token, and can never enrol as anybody else.
 				.route("/user/device", post(ends::user_device))
+				// …and one for their own sessions. Same rule, same reason: no
+				// name in the path, so these can only ever be about the token
+				// asking. Until now only an admin could see or refuse a
+				// member's outstanding tokens, which left the non-admin with
+				// no answer at all to "my phone is gone".
+				.route("/user/sessions", get(ends::user_sessions))
+				.route("/user/revoke", post(ends::user_revoke))
 				.route("/logout", get(ends::logout)), // .layer(security_limit(1, 1)),
 		)
 		.route("/login", post(ends::login))

@@ -4,7 +4,7 @@ use auth::{
 	caps_parse,
 	db::{
 		invite::{InviteId, InvitePeek, InviteRedeem},
-		site::{Site, SiteSet},
+		site::{Site, SiteId, SiteSet},
 		DBAuth,
 	},
 	home_parse, token_max_age,
@@ -34,6 +34,7 @@ type ClientIp = XRealIp;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub mod admin;
+pub mod desk;
 pub mod fed;
 
 #[derive(Deserialize, Default)]
@@ -425,13 +426,7 @@ pub async fn user_device(
 	Json(body): Json<DeviceEnroll>,
 ) -> Result<impl IntoResponse, DbError> {
 	let db = db.read().unwrap();
-	let (_, mut site_id) = db.host_to_site_id(host.hostname());
-	if site_id.is_none() && !user_claims.admin {
-		return Err(DbError::NotFound);
-	}
-	if user_claims.admin {
-		site_id = None;
-	}
+	let site_id = self_site(&db, host.hostname(), &user_claims)?;
 
 	let fresh = db.enroll_device(&user_claims.user, site_id, &body.key)?;
 	if fresh {
@@ -445,6 +440,62 @@ pub async fn user_device(
 	Ok(())
 }
 
+/// **Your own sessions** — the member-facing half of the sessions an admin
+/// can already see (docs/ui/auth.md, "Account").
+///
+/// Self-scoped by construction: there is no name in the path, so the token
+/// presenting itself is the only thing this can be about. Which site it
+/// means is decided the same way [`user_patch`] decides it — by the host —
+/// so a member of the flower shop reads the flower shop's record and an
+/// admin reads their own.
+pub async fn user_sessions(
+	TypedHeader(host): TypedHeader<headers::Host>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	let site_id = self_site(&db, host.hostname(), &user_claims)?;
+	Ok(Json(db.user_sessions(&user_claims.user, site_id)?))
+}
+
+/// **Sign out everywhere.** Every token minted for this name up to this
+/// second stops verifying — on every device, in every app, including the
+/// browser that asked.
+///
+/// Not a logout: a logout drops one cookie, and the phone left on a train is
+/// still holding a good token. This is the button for the phone.
+pub async fn user_revoke(
+	TypedHeader(host): TypedHeader<headers::Host>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	let site_id = self_site(&db, host.hostname(), &user_claims)?;
+	db.revoke_self(&user_claims.user, site_id)?;
+	info!("{} signed out everywhere", user_claims.user);
+	log_actor("auth_revoke_self", ip.0, &user_claims.user);
+	Ok(())
+}
+
+/// Which record a member's own request is about: the host's site, or the
+/// admin door. The rule the self-service endpoints share, written once —
+/// an admin's claims live on the admin record whatever host they arrived on.
+fn self_site(
+	db: &DBAuth,
+	host: &str,
+	user_claims: &UserClaims,
+) -> Result<Option<SiteId>, DbError> {
+	let (_, site_id) = db.host_to_site_id(host);
+	if user_claims.admin {
+		return Ok(None);
+	}
+	if site_id.is_none() {
+		return Err(DbError::NotFound);
+	}
+	Ok(site_id)
+}
+
 /// Allows users to modify certain whitelisted claims.
 pub async fn user_patch(
 	TypedHeader(host): TypedHeader<headers::Host>,
@@ -452,14 +503,7 @@ pub async fn user_patch(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(patch): Json<Value>,
 ) -> Result<impl IntoResponse, DbError> {
-	let (_, mut site_id) = db.read().unwrap().host_to_site_id(host.hostname());
-
-	if site_id.is_none() && !user_claims.admin {
-		return Err(DbError::NotFound);
-	}
-	if user_claims.admin {
-		site_id = None;
-	}
+	let site_id = self_site(&db.read().unwrap(), host.hostname(), &user_claims)?;
 	db.write()
 		.unwrap()
 		.mod_user_self(site_id, &user_claims.user, patch)?;

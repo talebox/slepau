@@ -25,6 +25,17 @@
 			padding: 8px;
 		}
 
+		/* The sign-in handle. Muted until you reach for it — the machine is
+		   the pitch, this is just the way in. */
+		.sign-in a {
+			font-size: 0.9em;
+			color: var(--text-muted);
+		}
+
+		.sign-in a:hover {
+			color: var(--links);
+		}
+
 		/* The machine's box. It insets itself into this and solves its layout
 		   from the shape, so this only has to be positioned and real — not
 		   square. Full width, flush with the top of the page — the door pose
@@ -71,6 +82,9 @@
 			<p>
 				Or try <u>this</u> hosted instance<br /> by clicking on the gears 👆.
 			</p>
+			<!-- For someone who's already been here: the gears open rooms that ask
+			     who you are, and this saves them the detour. -->
+			<p class="sign-in"><a href="/login">Sign in</a></p>
 		</section>
 		<hr class="section" />
 		<section class="when-visible fade">

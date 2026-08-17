@@ -39,7 +39,11 @@ fn key(n: u8) -> [u8; 32] {
 
 /// A founding box with a doc at epoch 1, plus an admin and a capless member
 /// to knock on its doors with.
-fn household(test: &str) -> (LockedAtomic<DBAuth>, Arc<Ceremony>) {
+///
+/// `pub(crate)` because the desk's tests knock on the same box with the same
+/// two people (`crate::ends::desk::tests`). A second household would be a
+/// second set of facts for one screen to disagree with.
+pub(crate) fn household(test: &str) -> (LockedAtomic<DBAuth>, Arc<Ceremony>) {
 	auth::test_env::init();
 	let dir = tmp(test);
 	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
@@ -83,7 +87,7 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 		.layer(Extension(ceremony))
 }
 
-fn build(method: &str, uri: &str) -> axum::http::request::Builder {
+pub(crate) fn build(method: &str, uri: &str) -> axum::http::request::Builder {
 	Request::builder()
 		.method(method)
 		.uri(uri)
@@ -103,7 +107,7 @@ async fn call(
 		.unwrap()
 }
 
-async fn body_json(res: axum::response::Response) -> Value {
+pub(crate) async fn body_json(res: axum::response::Response) -> Value {
 	let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
 		.await
 		.unwrap();
@@ -112,7 +116,7 @@ async fn body_json(res: axum::response::Response) -> Value {
 
 /// Signs in through auth's own `/login`, so the cookie under test is the
 /// one a browser would actually be holding.
-async fn login_as(
+pub(crate) async fn login_as(
 	db: &LockedAtomic<DBAuth>,
 	ceremony: &Arc<Ceremony>,
 	user: &str,
@@ -172,7 +176,11 @@ fn ceremonies() -> Vec<(&'static str, &'static str, Value)> {
 			"/fed/root/handover",
 			json!({"to": "lusab", "dry_run": true}),
 		),
-		("PUT", "/fed/nodes/lusab/pins", json!([])),
+		(
+			"PUT",
+			"/fed/nodes/lusab/pins",
+			json!({"pins": [], "dry_run": true}),
+		),
 	]
 }
 

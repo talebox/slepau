@@ -14,7 +14,7 @@
 //! DELETE /fed/joins/{id}           decline                     (admin)
 //! POST   /fed/flip                 checkout/return, or a dry run (admin)
 //! POST   /fed/root/handover        another box may sign         (admin)
-//! PUT    /fed/nodes/{name}/pins    rewrite a node's pins       (admin)
+//! PUT    /fed/nodes/{name}/pins    rewrite a node's pins, or a dry run (admin)
 //! ```
 //!
 //! `/fed/join` and `/fed/doc` are the public doors, and they are public for
@@ -45,7 +45,7 @@ use auth::{
 	},
 	fed::{
 		Approved, Ceremony, DocView, FlipPlan, FlipSet, HandoverPlan, HandoverSet,
-		InviteFacts, Refused,
+		InviteFacts, PinPlan, PinsSet, Refused,
 	},
 	UserClaims,
 };
@@ -55,7 +55,7 @@ use axum::{
 	routing::{delete, get, post, put},
 	Json, Router,
 };
-use common::{federation::Pin, utils::LockedAtomic, vreji::log_actor};
+use common::{utils::LockedAtomic, vreji::log_actor};
 use hyper::StatusCode;
 use log::info;
 use serde::Serialize;
@@ -357,23 +357,28 @@ pub async fn post_handover(
 	Ok(Json(plan))
 }
 
+/// A node's pins, rewritten whole. `dry_run` is what the page calls to fill
+/// in "this is what is about to happen" — which datasets gain a copy here
+/// and which lose one — before a click that signs an epoch.
 pub async fn put_pins(
 	Path(node): Path<String>,
 	Extension(ceremony): Extension<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
-	Json(pins): Json<Vec<Pin>>,
-) -> Result<impl IntoResponse, Refused> {
-	let count = pins.len();
-	let epoch = ceremony.set_pins(&node, pins)?;
-	info!(
-		"'{node}' now pins {count} dataset(s), set by {} \u{2014} placement doc epoch \
-		 {epoch}",
-		user_claims.user
-	);
-	log_actor("auth_fed_pin", ip.0, &user_claims.user);
-	Ok(Json(epoch))
+	Json(v): Json<PinsSet>,
+) -> Result<Json<PinPlan>, Refused> {
+	let count = v.pins.len();
+	let plan = ceremony.set_pins(&node, v.pins, v.dry_run)?;
+	if plan.signed {
+		info!(
+			"'{node}' now pins {count} dataset(s), set by {} \u{2014} placement doc epoch \
+			 {}",
+			user_claims.user, plan.epoch
+		);
+		log_actor("auth_fed_pin", ip.0, &user_claims.user);
+	}
+	Ok(Json(plan))
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

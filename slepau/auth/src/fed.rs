@@ -336,16 +336,30 @@ impl Ceremony {
 		}
 	}
 
-	/// Root-tier nodes, named with their addresses — who to walk to.
-	fn root_nodes(&self) -> Vec<String> {
+	/// **The boxes this doc says may sign**, by name.
+	///
+	/// The front desk's "signing happens on `lusab`" nuance: an admin who
+	/// walks into a ceremony that refuses learned something the queue could
+	/// have told them on the row.
+	pub fn signers(&self) -> Vec<String> {
 		let Some(doc) = self.doc() else { return vec![] };
 		doc
 			.nodes
 			.iter()
 			.filter(|(_, e)| e.tier() == Tier::Root)
-			.map(|(name, e)| match e.addrs.first() {
+			.map(|(name, _)| name.to_owned())
+			.collect()
+	}
+
+	/// The same names, dressed with an address — who to walk to.
+	fn root_nodes(&self) -> Vec<String> {
+		let Some(doc) = self.doc() else { return vec![] };
+		self
+			.signers()
+			.into_iter()
+			.map(|name| match doc.node(&name).and_then(|e| e.addrs.first()) {
 				Some(addr) => format!("{name} ({addr})"),
-				None => name.to_owned(),
+				None => name,
 			})
 			.collect()
 	}
@@ -629,23 +643,76 @@ impl Ceremony {
 	///
 	/// Pins are a placement line, not a ceremony — they move bytes and never
 	/// a pen — but they live in the doc, so writing one is still epoch+1 and
-	/// still needs the root key.
-	pub fn set_pins(&self, node: &str, pins: Vec<Pin>) -> Result<u64, Refused> {
+	/// still needs the root key. Which is exactly why this grew a `dry_run`
+	/// like its siblings: a save that signs an epoch with no plan, no confirm
+	/// and no map was the one click in the family that outran its own
+	/// consequences (docs/ui/auth.md, "Pins — the laggard").
+	pub fn set_pins(
+		&self,
+		node: &str,
+		pins: Vec<Pin>,
+		dry_run: bool,
+	) -> Result<PinPlan, Refused> {
 		let doc = self.in_force()?;
-		if !doc.nodes.contains_key(node) {
+		let Some(entry) = doc.nodes.get(node) else {
 			return Err(Refused::new(
 				"pinning",
 				format!("'{node}' is not a node in this doc."),
 			));
-		}
+		};
 		for pin in &pins {
 			Heads::check_name(&pin.dataset).map_err(Refused::from)?;
 		}
+
+		// The diff is by *dataset*, not by pin: a dataset whose closure flips
+		// neither gains nor loses a copy on this box — it changes what that
+		// copy reaches — so calling it both an add and a drop would be two
+		// lies to make one truth.
+		let before: BTreeSet<&str> = entry.pin.iter().map(|p| p.dataset.as_str()).collect();
+		let after: BTreeSet<&str> = pins.iter().map(|p| p.dataset.as_str()).collect();
+		let dropping: Vec<Pin> = entry
+			.pin
+			.iter()
+			.filter(|p| !after.contains(p.dataset.as_str()))
+			.cloned()
+			.collect();
+		let (adding, keeping): (Vec<Pin>, Vec<Pin>) = pins
+			.iter()
+			.cloned()
+			.partition(|p| !before.contains(p.dataset.as_str()));
+		// A closure that changed is a change, even though the dataset stayed:
+		// heads-only is the campsite with the words and none of the pictures.
+		let rewired = keeping.iter().any(|p| {
+			entry
+				.pin
+				.iter()
+				.any(|old| old.dataset == p.dataset && old.closure != p.closure)
+		});
+
 		let mut next = (*doc).clone();
 		if let Some(entry) = next.nodes.get_mut(node) {
 			entry.pin = pins;
 		}
-		self.sign(&next)
+		let view = |pins: Vec<Pin>| -> Vec<PinView> {
+			pins.iter().map(|p| PinView::of(&next, p)).collect()
+		};
+		let plan = PinPlan {
+			node: node.to_owned(),
+			changed: !adding.is_empty() || !dropping.is_empty() || rewired,
+			adding: view(adding),
+			dropping: view(dropping),
+			keeping: view(keeping),
+			signed: false,
+			epoch: doc.doc_epoch,
+		};
+		if dry_run {
+			return Ok(plan);
+		}
+		Ok(PinPlan {
+			signed: true,
+			epoch: self.sign(&next)?,
+			..plan
+		})
 	}
 
 	// ── d. the root hand-over ────────────────────────────────────────────
@@ -1004,6 +1071,46 @@ impl PinView {
 			why,
 		}
 	}
+}
+
+/// **What saving a node's pins would do**, dataset by dataset.
+///
+/// Same shape of promise as [`FlipPlan`] and [`HandoverPlan`]: computed by
+/// the server on a `dry_run`, so the sentence on the button and the thing
+/// behind it are one code path and cannot drift.
+#[derive(Serialize)]
+pub struct PinPlan {
+	pub node: String,
+	/// Datasets that gain a copy on this box.
+	pub adding: Vec<PinView>,
+	/// …and lose one. The bytes don't vanish on the signature — the pool
+	/// simply stops being told to keep them here, and a copy that was only
+	/// ever a pin is a copy this box may drop.
+	pub dropping: Vec<PinView>,
+	/// Already pinned and staying, with whatever closure they now carry. Here
+	/// so the page renders **one** list instead of the two a reader had to
+	/// diff.
+	pub keeping: Vec<PinView>,
+	/// Does this save change anything at all? Saving an unchanged list still
+	/// signs an epoch, and a ceremony that says so up front is one nobody
+	/// clicks twice.
+	pub changed: bool,
+	pub signed: bool,
+	/// The epoch in force on a dry run; the one just signed otherwise — same
+	/// reading as [`FlipPlan::epoch`].
+	pub epoch: u64,
+}
+
+/// What the pins screen posts: the whole list, and whether to sign it.
+///
+/// The whole list rather than a diff, because the doc holds a list and a
+/// screen that sent edits would be a second place for "what is pinned here"
+/// to be decided.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct PinsSet {
+	pub pins: Vec<Pin>,
+	pub dry_run: bool,
 }
 
 /// Everything a pasteable node invite needs beyond its secret.

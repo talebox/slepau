@@ -250,6 +250,31 @@ impl From<&Invite> for InviteView {
 	}
 }
 
+/// One live link, of either kind, shaped for the front desk's **Expiring**
+/// band (docs/ui/auth.md).
+///
+/// Both kinds in one row because the desk's question is *what promises are
+/// burning down*, and a fuse doesn't care what it enrols. What a row says
+/// about its target does differ — a member invite names a site and maybe a
+/// name, a node invite names the tier and household it offers — so both are
+/// here and the absent one is the answer for the other kind.
+#[derive(Serialize)]
+pub struct DeskInvite {
+	pub id: InviteId,
+	pub kind: InviteKind,
+	pub site: Option<SiteId>,
+	/// The site's human name, so a row never makes a reader look a quint up.
+	pub site_name: String,
+	/// The name the admin picked, when they picked one.
+	pub user: String,
+	/// What a node invite offers. Absent on a member invite.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub grant: Option<NodeGrant>,
+	pub issuer: String,
+	pub created: u64,
+	pub expires: u64,
+}
+
 /// What the landing page learns before it asks for a password. Costs the
 /// secret to read, so it leaks nothing a redeemer doesn't already hold.
 #[derive(Serialize)]
@@ -369,6 +394,53 @@ impl DBAuth {
 			items: invites.clone().take(10).map(InviteView::from).collect(),
 			total: invites.count(),
 		})
+	}
+
+	/// **Every live link this admin may see**, soonest to lapse first.
+	///
+	/// The desk's aggregate, and the one view that crosses the two kinds:
+	/// until now an invite was only reachable per-site, which is a fine shape
+	/// for the site's own screen and no shape at all for "what is burning
+	/// down". Member invites are a site's, so an admin sees the ones for sites
+	/// they hold; node invites are the federation's, and every admin already
+	/// mints and revokes those ([`DBAuth::get_node_invites`]).
+	///
+	/// Sorted here rather than on the screen, because the desk polls: a list
+	/// that reshuffles between two answers is a list somebody eventually
+	/// revokes the wrong row of. The id breaks ties for the same reason —
+	/// `invites` is a `HashMap`, so equal expiries would otherwise come back
+	/// in whatever order the map felt like.
+	pub fn get_all_invites(&self, admin: &str) -> Result<Vec<DeskInvite>, DbError> {
+		let record = self.admins.get(admin).ok_or(DbError::AuthError)?;
+		let record = record.read().unwrap();
+		let now = get_secs();
+
+		let mut out: Vec<DeskInvite> = self
+			.invites
+			.values()
+			.filter(|i| !i.expired(now))
+			.filter(|i| match i.site {
+				Some(site) => self.assert_site_access(&record, site).is_ok(),
+				None => i.kind == InviteKind::Node,
+			})
+			.map(|i| DeskInvite {
+				id: i.id,
+				kind: i.kind,
+				site: i.site,
+				site_name: i
+					.site
+					.and_then(|s| self.sites.get(&s))
+					.map(|s| s.read().unwrap().name.to_owned())
+					.unwrap_or_default(),
+				user: i.user.to_owned(),
+				grant: (i.kind == InviteKind::Node).then(|| i.node.clone()),
+				issuer: i.issuer.to_owned(),
+				created: i.created,
+				expires: i.expires,
+			})
+			.collect();
+		out.sort_by_key(|i| (i.expires, i.id));
+		Ok(out)
 	}
 
 	pub fn del_invite(

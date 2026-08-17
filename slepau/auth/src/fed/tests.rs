@@ -366,8 +366,8 @@ fn a_pin_says_whether_its_closure_is_whole() {
 	ceremony.approve(&peer).unwrap();
 
 	let epoch = ceremony.doc().unwrap().doc_epoch;
-	let after = ceremony
-		.set_pins(&peer.name, vec![
+	let wanted = || {
+		vec![
 			Pin {
 				dataset: format!("{me}/chunk"),
 				closure: true,
@@ -380,9 +380,30 @@ fn a_pin_says_whether_its_closure_is_whole() {
 				dataset: "lusab/chunk".into(),
 				closure: true,
 			},
-		])
-		.unwrap();
-	assert_eq!(after, epoch + 1, "a pin is a placement line, and an epoch");
+		]
+	};
+
+	// The dry run first — what the screen shows before the button is live.
+	let plan = ceremony.set_pins(&peer.name, wanted(), true).unwrap();
+	assert!(
+		!plan.signed && plan.epoch == epoch,
+		"a dry run signs nothing"
+	);
+	assert!(plan.changed && plan.adding.len() == 3 && plan.dropping.is_empty());
+	assert!(plan.keeping.is_empty(), "nothing was pinned here before");
+	assert_eq!(
+		ceremony.doc().unwrap().doc_epoch,
+		epoch,
+		"and the doc in force is the one that was"
+	);
+
+	let after = ceremony.set_pins(&peer.name, wanted(), false).unwrap();
+	assert!(after.signed);
+	assert_eq!(
+		after.epoch,
+		epoch + 1,
+		"a pin is a placement line, and an epoch"
+	);
 
 	let view = ceremony.view();
 	let node = view.nodes.iter().find(|n| n.name == peer.name).unwrap();
@@ -398,6 +419,71 @@ fn a_pin_says_whether_its_closure_is_whole() {
 	);
 	assert!(!pins[2].complete);
 	assert!(pins[2].why.contains("names no node"), "{}", pins[2].why);
+}
+
+/// **The plan says what changes**, so a click never outruns its consequences.
+///
+/// The diff is by dataset: a closure that flips changes what a copy reaches,
+/// not whether this box keeps one, so it stays in `keeping` and still counts
+/// as a change.
+#[test]
+fn a_pin_plan_names_what_gains_and_loses_a_copy() {
+	let (_, ceremony) = founded("pin_plan", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = join(key(7), grant(Tier::Blind, "south"));
+	ceremony.approve(&peer).unwrap();
+
+	let pin = |dataset: String, closure| Pin { dataset, closure };
+	ceremony
+		.set_pins(
+			&peer.name,
+			vec![
+				pin(format!("{me}/chunk"), true),
+				pin(format!("{me}/media"), true),
+			],
+			false,
+		)
+		.unwrap();
+	let epoch = ceremony.doc().unwrap().doc_epoch;
+
+	// Drop the album, keep the notes with half a closure, take up the clock.
+	let plan = ceremony
+		.set_pins(
+			&peer.name,
+			vec![
+				pin(format!("{me}/chunk"), false),
+				pin(format!("{me}/samn"), true),
+			],
+			true,
+		)
+		.unwrap();
+	assert_eq!(plan.node, peer.name);
+	assert_eq!(plan.adding.len(), 1);
+	assert_eq!(plan.adding[0].dataset, format!("{me}/samn"));
+	assert_eq!(plan.dropping.len(), 1);
+	assert_eq!(plan.dropping[0].dataset, format!("{me}/media"));
+	assert_eq!(plan.keeping.len(), 1);
+	assert!(
+		!plan.keeping[0].closure && !plan.keeping[0].complete,
+		"the kept pin carries the closure it is about to have"
+	);
+	assert!(plan.changed && !plan.signed && plan.epoch == epoch);
+
+	// Saving the very same list back changes nothing, and says so.
+	let same = ceremony
+		.set_pins(
+			&peer.name,
+			vec![
+				pin(format!("{me}/media"), true),
+				pin(format!("{me}/chunk"), true),
+			],
+			true,
+		)
+		.unwrap();
+	assert!(
+		!same.changed && same.adding.is_empty() && same.dropping.is_empty(),
+		"order isn't a change"
+	);
 }
 
 #[test]

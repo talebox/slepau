@@ -81,6 +81,19 @@ pub struct UserView {
 	/// so a family can see a phone they don't recognise.
 	devices: Vec<Device>,
 }
+/// **Your own sessions**, for the member's room (docs/ui/auth.md,
+/// "Account").
+///
+/// The same facts [`UserView`] carries, asked by the member about
+/// themselves instead of by an admin about a member — and nothing else,
+/// because everything else on that screen is the admin's business.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct SessionsView {
+	pub sessions: Vec<Session>,
+	/// When they last signed themselves out everywhere. Zero is never.
+	pub revoked_at: u64,
+}
+
 #[allow(dead_code)]
 #[derive(Deserialize)]
 pub struct UserSet {

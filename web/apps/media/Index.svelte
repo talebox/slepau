@@ -12,12 +12,18 @@
 	 * looking at and filter the grid by a search or facet you can no longer
 	 * see — and the queued-tasks notification, which has `timeout: 0` and
 	 * would sit in the chrome forever with no island left to take it down.
+	 *
+	 * **The gate.** Members only, like chunk (docs/ui/auth.md, "The doors that
+	 * were open by accident"): a guest used to land in an empty library that
+	 * 403s the moment they drop a file on it, and read that as a broken app
+	 * rather than a locked one.
 	 */
 	import { onDestroy } from "svelte";
 	import { Router, Route, Link } from "routing";
 	import { BASE } from "./base";
 	import Status from "@comps/Status.svelte";
 
+	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import All from "./All.svelte";
 	import { actions, db, editing_id$, search$, kind$, sort$, view_list$ } from "./store";
@@ -25,7 +31,7 @@
 	import notifications from "@stores/notifications";
 	import Drawer from "./Drawer.svelte";
 	import { identity$ } from "@stores/chrome";
-	import { user_claims } from "@stores/user";
+	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
 
 	const tasks$ = db.subscribeTo("tasks", { init_with: 0 });
@@ -117,19 +123,23 @@
 	on:dragleave={dragleave}
 />
 
+<!-- Notifications stay outside: a refusal is still a page that may have
+     something to say. -->
 <Notifications />
-<Status />
-<Drawer />
+<Gate assert={user_assert_logged_in} what="This is your library.">
+	<Status />
+	<Drawer />
 
-<Router basepath={BASE}>
-	<Route component={All} />
-</Router>
+	<Router basepath={BASE}>
+		<Route component={All} />
+	</Router>
 
-<Details />
+	<Details />
 
-{#if dragging}
-	<div class="drop-overlay">Drop files to upload 📤</div>
-{/if}
+	{#if dragging}
+		<div class="drop-overlay">Drop files to upload 📤</div>
+	{/if}
+</Gate>
 
 <style>
 	.drop-overlay {

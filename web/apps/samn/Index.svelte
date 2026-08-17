@@ -55,7 +55,7 @@
 
 <Status />
 <Notifications />
-<Gate assert={user_assert_super}>
+<Gate assert={user_assert_super} what="This is the sensor room.">
 	<Router basepath={BASE}>
 		<nav class="nav">
 			<Link {getProps} to="./">Dash</Link>

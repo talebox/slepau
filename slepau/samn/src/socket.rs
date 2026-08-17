@@ -150,19 +150,13 @@ mod tests {
 
 	static INIT: Once = Once::new();
 
-	/// Points the sonnerie time-series DB at a throwaway dir, so view tests
-	/// neither touch the dev DB nor panic on a missing `main` file.
-	/// Also seeds one limb record for node 16 (views only show nodes
-	/// that have sonnerie records).
-	/// Guarded by Once: cargo runs tests in-process in parallel and
-	/// `DB_PATH_LOG` is read once into a lazy_static.
+	/// Points the sonnerie time-series DB at the workspace's one test log
+	/// ([`common::test_env::log_db`]), so view tests neither touch the dev
+	/// DB nor panic on a missing `main` file, and seeds one limb record for
+	/// node 16 (views only show nodes that have sonnerie records).
 	fn test_init() {
 		INIT.call_once(|| {
-			let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_samn_db");
-			fs::remove_dir_all(dir).ok();
-			fs::create_dir_all(dir).ok();
-			std::env::set_var("DB_PATH_LOG", dir);
-			common::sonnerie::init();
+			common::test_env::log_db();
 			common::samn::log_limbs(16, &[seed_limb()]);
 		});
 	}

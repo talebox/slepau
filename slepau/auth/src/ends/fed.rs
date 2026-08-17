@@ -55,7 +55,7 @@ use axum::{
 	routing::{delete, get, post, put},
 	Json, Router,
 };
-use common::{federation::Pin, utils::LockedAtomic, vreji::log_ip_user};
+use common::{federation::Pin, utils::LockedAtomic, vreji::log_actor};
 use hyper::StatusCode;
 use log::info;
 use serde::Serialize;
@@ -144,7 +144,7 @@ pub async fn post_node_invite(
 		tier.as_str(),
 		user_claims.user
 	);
-	log_ip_user("auth_fed_invite", ip.0, &user_claims.user);
+	log_actor("auth_fed_invite", ip.0, &user_claims.user);
 	Ok(Json(NodeInviteLink { invite, facts }))
 }
 
@@ -164,7 +164,7 @@ pub async fn del_node_invite(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
 	db.write().unwrap().del_node_invite(&user_claims.user, id)?;
-	log_ip_user("auth_fed_invite_del", ip.0, &user_claims.user);
+	log_actor("auth_fed_invite_del", ip.0, &user_claims.user);
 	Ok(())
 }
 
@@ -185,7 +185,7 @@ pub async fn post_join(
 		"Node '{}' redeemed invite {id} and is waiting for approval",
 		join.name
 	);
-	log_ip_user("auth_fed_join", ip.0, "public");
+	log_actor("auth_fed_join", ip.0, "public");
 	Ok(Json(join))
 }
 
@@ -289,7 +289,7 @@ pub async fn post_join_approve(
 		user_claims.user,
 		approved.epoch
 	);
-	log_ip_user("auth_fed_approve", ip.0, &user_claims.user);
+	log_actor("auth_fed_approve", ip.0, &user_claims.user);
 	Ok(Json(approved))
 }
 
@@ -300,7 +300,7 @@ pub async fn del_join(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
 	db.write().unwrap().del_join(&user_claims.user, id)?;
-	log_ip_user("auth_fed_decline", ip.0, &user_claims.user);
+	log_actor("auth_fed_decline", ip.0, &user_claims.user);
 	Ok(())
 }
 
@@ -324,7 +324,7 @@ pub async fn post_flip(
 			if plan.dead { " (death attested)" } else { "" },
 			plan.epoch
 		);
-		log_ip_user("auth_fed_flip", ip.0, &user_claims.user);
+		log_actor("auth_fed_flip", ip.0, &user_claims.user);
 	}
 	Ok(Json(plan))
 }
@@ -352,7 +352,7 @@ pub async fn post_handover(
 				format!(" (a second signer: {})", plan.signers_after.join(", "))
 			}
 		);
-		log_ip_user("auth_fed_handover", ip.0, &user_claims.user);
+		log_actor("auth_fed_handover", ip.0, &user_claims.user);
 	}
 	Ok(Json(plan))
 }
@@ -371,7 +371,7 @@ pub async fn put_pins(
 		 {epoch}",
 		user_claims.user
 	);
-	log_ip_user("auth_fed_pin", ip.0, &user_claims.user);
+	log_actor("auth_fed_pin", ip.0, &user_claims.user);
 	Ok(Json(epoch))
 }
 

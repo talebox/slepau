@@ -18,7 +18,7 @@ use axum::{
 };
 use common::{
 	utils::{DbError, LockedAtomic},
-	vreji::log_ip_user,
+	vreji::{log_actor, log_actor_subject},
 };
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -88,7 +88,7 @@ pub async fn post_service(
 		"New service account {} created by {}",
 		v.user, user_claims.user
 	);
-	log_ip_user("auth_service_new", ip.0, &v.user);
+	log_actor_subject("auth_service_new", ip.0, &user_claims.user, &v.user);
 	Ok(())
 }
 
@@ -107,7 +107,7 @@ pub async fn post_invite(
 		.unwrap()
 		.new_invite(&user_claims.user, site_id, v)?;
 	info!("New invite {} created by {}", out.id, user_claims.user);
-	log_ip_user("auth_invite_new", ip.0, &user_claims.user);
+	log_actor("auth_invite_new", ip.0, &user_claims.user);
 	Ok(Json(out))
 }
 pub async fn get_invites(
@@ -128,7 +128,7 @@ pub async fn del_invite(
 	db.write()
 		.unwrap()
 		.del_invite(&user_claims.user, site_id, id)?;
-	log_ip_user("auth_invite_del", ip.0, &user_claims.user);
+	log_actor("auth_invite_del", ip.0, &user_claims.user);
 	Ok(())
 }
 
@@ -148,7 +148,7 @@ pub async fn post_revoke_user(
 		.unwrap()
 		.revoke(&user_claims.user, &user_id, Some(site_id))?;
 	info!("Sessions of {} revoked by {}", user_id, user_claims.user);
-	log_ip_user("auth_revoke", ip.0, &user_id);
+	log_actor_subject("auth_revoke", ip.0, &user_claims.user, &user_id);
 	Ok(())
 }
 pub async fn post_revoke_admin(
@@ -164,7 +164,7 @@ pub async fn post_revoke_admin(
 		"Sessions of admin {} revoked by {}",
 		user_id, user_claims.user
 	);
-	log_ip_user("auth_revoke", ip.0, &user_id);
+	log_actor_subject("auth_revoke", ip.0, &user_claims.user, &user_id);
 	Ok(())
 }
 
@@ -182,7 +182,7 @@ pub async fn get_status(
 	if !user_claims.can(CAP_STATUS_READ) {
 		return Err(DbError::AuthError);
 	}
-	log_ip_user("auth_status", ip.0, &user_claims.user);
+	log_actor("auth_status", ip.0, &user_claims.user);
 	Ok(Json(DBAuthStats::from(&*db.read().unwrap())))
 }
 

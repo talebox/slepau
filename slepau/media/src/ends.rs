@@ -13,7 +13,7 @@ use axum_extra::{headers, TypedHeader};
 use common::{
 	socket::ResourceSender,
 	utils::{DbError, LockedAtomic},
-	vreji::{log_ip_user, log_ip_user_id},
+	vreji::{log_actor, log_actor_id, log_actor_id_bytes},
 };
 use futures::{future::join_all, join};
 use hyper::StatusCode;
@@ -96,7 +96,7 @@ pub async fn media_get(
 	// it — becomes the `x-upgrade-eta` header.
 	let mut upgrade_eta: Option<f32> = None;
 
-	log_ip_user_id("media_get", ip.0, &user_claims.user, id.inner());
+	log_actor_id("media_get", ip.0, &user_claims.user, id.inner());
 
 	if wants_raw {
 		// Return original path
@@ -448,7 +448,7 @@ pub async fn media_delete(
 ) -> Result<impl IntoResponse, DbError> {
 	let deleted = db.write().unwrap().del(id, &user_claims.user)?;
 
-	log_ip_user_id("media_del", ip.0, &user_claims.user, id.inner());
+	log_actor_id("media_del", ip.0, &user_claims.user, id.inner());
 
 	// Notify, same as an upload would
 	tx_resource
@@ -660,7 +660,7 @@ pub async fn media_post(
 
 	if user_claims.media_limit > 0 && stats.size >= user_claims.media_limit {
 		// body.count().await;
-		log_ip_user("media_post_limit_error", ip.0, &user_claims.user);
+		log_actor("media_post_limit_error", ip.0, &user_claims.user);
 		log::error!(
 			"{} reached his limit of {} MB",
 			user_claims.user,
@@ -727,7 +727,7 @@ pub async fn media_post(
 		Ok(v) => v,
 		Err(err) => {
 			tokio::fs::remove_file(&temp_path).await.ok();
-			log_ip_user("media_post_error", ip.0, &user_claims.user);
+			log_actor("media_post_error", ip.0, &user_claims.user);
 			return Err(err);
 		},
 	};
@@ -775,7 +775,13 @@ pub async fn media_post(
 				.ok();
 		}
 
-		log_ip_user_id("media_post", ip.0, &user_claims.user, existing_id.inner());
+		log_actor_id_bytes(
+			"media_post",
+			ip.0,
+			&user_claims.user,
+			existing_id.inner(),
+			size,
+		);
 
 		return Ok(Json(media));
 	}
@@ -818,7 +824,7 @@ pub async fn media_post(
 		.send(("media", [user_claims.user.to_owned()].into()).into())
 		.ok();
 
-	log_ip_user_id("media_post", ip.0, &user_claims.user, id.inner());
+	log_actor_id_bytes("media_post", ip.0, &user_claims.user, id.inner(), size);
 
 	Ok(Json(media))
 }
@@ -901,6 +907,37 @@ mod tests {
 			raw: None,
 			version: VersionString::from(v).to_version().unwrap(),
 		}
+	}
+
+	/// An upload records the bytes it moved — the fact that un-deads the
+	/// bytes column. Drives the real handler, then reads the record back.
+	#[tokio::test]
+	async fn upload_logs_id_and_bytes() {
+		crate::test_env::init();
+		let since = common::test_env::log_db_since();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+		let data = b"not a real png, but it has a size".to_vec();
+
+		let posted = media_post(
+			Extension(db.clone()),
+			Extension(tx_resource),
+			Extension(user("alice")),
+			test_ip(),
+			HeaderMap::new(),
+			Body::from(data.clone()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+
+		let records = common::test_env::logged_since("media_post", since);
+		let v = records
+			.iter()
+			.find(|r| r.user.as_deref() == Some("alice"))
+			.expect("the upload should have logged a media_post record");
+		assert_eq!(v.bytes, Some(data.len() as u64), "bytes moved");
+		assert!(v.id.is_some(), "the id it was stored under");
 	}
 
 	#[test]

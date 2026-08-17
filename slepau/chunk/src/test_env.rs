@@ -3,30 +3,16 @@
 
 use std::sync::Once;
 
-static ONCE: Once = Once::new();
 static DEVICES: Once = Once::new();
 static POCKET: Once = Once::new();
 
-/// Points `DB_PATH_LOG` at a throwaway sonnerie DB, so test logging neither
-/// touches the dev database nor panics on a missing folder.
+/// Where chunk's tests log: the workspace's one test log,
+/// [`common::test_env::log_db`] — emptied per run, `main` in place, writes
+/// inline so a test can read back what it just did.
 ///
-/// Guarded by `Once` for two reasons: cargo runs these tests in-process in
-/// parallel and `DB_PATH_LOG` is read once into a `lazy_static`, and the
-/// folder is *emptied* here — every logged event is a new sonnerie
-/// transaction file, so appending run after run grew it without bound.
-/// One run's worth stays behind, which is also what a post-mortem wants.
-///
-/// The folder is chunk's own rather than shared with media and vreji: a
-/// wipe that can collide with another crate's suite running at the same
-/// time would be a new kind of flake.
-pub fn log_db() {
-	ONCE.call_once(|| {
-		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_chunk_log");
-		std::fs::remove_dir_all(dir).ok();
-		std::fs::create_dir_all(dir).ok();
-		std::env::set_var("DB_PATH_LOG", dir);
-	});
-}
+/// Chunk used to keep its own folder, as did four other crates; the copies
+/// disagreed about the path and about when they had to run.
+pub fn log_db() { common::test_env::log_db(); }
 
 /// Points `DEVICES_PATH` at a throwaway registry, so signing tests enrol
 /// devices without naming anybody in the dev box's `keys/`.

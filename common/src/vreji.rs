@@ -1,6 +1,9 @@
 use std::{
 	net::{IpAddr, Ipv4Addr},
-	sync::OnceLock,
+	sync::{
+		atomic::{AtomicBool, Ordering},
+		OnceLock,
+	},
 };
 
 use chrono::Utc;
@@ -9,53 +12,110 @@ use serde::Serialize;
 use sonnerie::{record, CreateTx, Record, RecordBuilder, WriteFailure};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-use crate::{proquint::Proquint, sonnerie::DB_PATH_LOG};
+use crate::proquint::Proquint;
 
-pub fn ip_to_u32(ip: IpAddr) -> u32 {
-	match ip {
-		IpAddr::V4(v4) => v4.into(),
-		// v4-mapped v6 addresses (::ffff:1.2.3.4) unwrap to their v4.
-		// Any other v6 still aggregates into 0.0.0.0 until the
-		// record schema grows a v6 column.
-		IpAddr::V6(v6) => v6.to_ipv4_mapped().map(u32::from).unwrap_or(0),
+/// Reads an id column: a proquint, or nothing at all.
+///
+/// `0` is *absent*, not an id — no resource in the box has id 0, and a
+/// column that carries a zero is [`log_actor_subject`]'s filler (the
+/// format is positional, so a subject can only be written past an id and a
+/// bytes column). Centralised so v1 and v2 readers can't drift: a u32
+/// proquint when it fits (the common case — blake3-derived ids are
+/// 32-bit), a u64 otherwise.
+fn id_col(v: u64) -> Option<String> {
+	match v {
+		0 => None,
+		v if v <= u32::MAX.into() => Some(Proquint::<u32>::from(v as u32).to_quint()),
+		v => Some(Proquint::<u64>::from(v).to_quint()),
 	}
 }
 
-#[derive(Serialize)]
+/// One ip-log record, v1 or v2, as every reader sees it.
+///
+/// Absent columns are `None` and are left out of the JSON — one rule for
+/// all four of them, so the UI's `{#if r.id}` never has to tell a missing
+/// column from a filler zero.
+#[derive(Serialize, Debug, PartialEq)]
 pub struct RecordValues {
 	pub key: String,
 	/// Seconds since UNIX_EPOCH.
 	pub time: u64,
 	pub ip: String,
+	/// Who held the session. v1: the user column when present. v2: the
+	/// actor column (always present) — the rule that fixes the inversions
+	/// (`auth_revoke` keeps the admin here, not the revoked user).
+	#[serde(skip_serializing_if = "Option::is_none")]
 	pub user: Option<String>,
+	/// The resource acted on. See [`id_col`]: a zero is absent.
+	#[serde(skip_serializing_if = "Option::is_none")]
 	pub id: Option<String>,
+	/// v2 only: bytes moved (a media upload's size, an export's). Zero is
+	/// absent for the same reason an id's is — nobody transfers nothing,
+	/// and a zero here is [`log_actor_subject`]'s filler.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub bytes: Option<u64>,
+	/// v2 only: the affected *other* user — the target of a revoke, the
+	/// account a service was created for. Absent in v1.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub subject: Option<String>,
 }
 impl RecordValues {
-	/// Parses an ip-log record (format `u[s[U...]]`).
+	/// Parses an ip-log record, v1 or v2.
 	///
-	/// Returns `None` for records logged with any other schema,
-	/// instead of panicking on unexpected column types.
+	/// The format is self-describing, so dispatch is on its first bytes:
+	///
+	/// - `u…`  — v1 legacy (`u[s[U…]]`), written until 2026-08. The ip is
+	///   a u32, so anything but a v4-mapped v6 was stored as `0.0.0.0`;
+	///   nothing writes that shape any more, and it is parsed forever —
+	///   sonnerie is append-only, so old rows never migrate.
+	/// - `ss…` — v2 (`ss[U[U[s]]]`): ip as a string (v6 solved), actor
+	///   always present, then trailing-optional id / bytes / subject.
+	///
+	/// Returns `None` for anything else (node records `UUUUU`, samn's
+	/// bare `s`, foreign schemas) rather than panicking on unexpected
+	/// column types.
 	pub fn parse(r: &Record) -> Option<Self> {
 		let f = r.format();
-		if !f.starts_with('u') {
-			return None;
+		let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
+		if f.starts_with('u') {
+			let b = f.as_bytes();
+			let user = (b.get(1) == Some(&b's')).then(|| r.get::<String>(1));
+			let id = (b.get(2) == Some(&b'U'))
+				.then(|| r.get::<u64>(2))
+				.and_then(id_col);
+			Some(Self {
+				key: r.key().into(),
+				time,
+				ip: Ipv4Addr::from(r.get::<u32>(0)).to_string(),
+				user,
+				id,
+				bytes: None,
+				subject: None,
+			})
+		} else if f.starts_with("ss") {
+			let b = f.as_bytes();
+			let id = (b.get(2) == Some(&b'U'))
+				.then(|| r.get::<u64>(2))
+				.and_then(id_col);
+			// Zero is absent here too: the filler a subject is written past.
+			let bytes = (b.get(3) == Some(&b'U'))
+				.then(|| r.get::<u64>(3))
+				.filter(|v| *v != 0);
+			let subject = (b.get(4) == Some(&b's')).then(|| r.get::<String>(4));
+			Some(Self {
+				key: r.key().into(),
+				time,
+				ip: r.get::<String>(0),
+				// v2's actor column is always present: the session holder,
+				// never the subject of the action.
+				user: Some(r.get::<String>(1)),
+				id,
+				bytes,
+				subject,
+			})
+		} else {
+			None
 		}
-		let user = (f.as_bytes().get(1) == Some(&b's')).then(|| r.get::<String>(1));
-		let id = (f.as_bytes().get(2) == Some(&b'U')).then(|| {
-			let v = r.get::<u64>(2);
-			if v <= u32::MAX.into() {
-				Proquint::<u32>::from(v as u32).to_quint()
-			} else {
-				Proquint::<u64>::from(v).to_quint()
-			}
-		});
-		Some(Self {
-			key: r.key().into(),
-			time: r.timestamp_nanos() / 1_000_000_000, // Seconds
-			ip: Ipv4Addr::from(r.get::<u32>(0)).to_string(),
-			user,
-			id,
-		})
 	}
 }
 
@@ -66,6 +126,17 @@ type LogWrite = Box<dyn FnOnce(&mut CreateTx) -> Result<(), WriteFailure> + Send
 type LogJob = (String, LogWrite);
 
 static WRITER: OnceLock<UnboundedSender<LogJob>> = OnceLock::new();
+static INLINE: AtomicBool = AtomicBool::new(false);
+
+/// Makes every [`log`] write land before the call that made it returns,
+/// for the rest of the process.
+///
+/// For tests, and set by [`crate::test_env::log_db`]: a record that is
+/// still in a queue is a record a test has to poll for, and polling for it
+/// is how a test ends up passing on some *other* run's record instead.
+/// Nothing a running box does needs this — the queue is what keeps
+/// handlers off the disk — which is why it's a switch and not the default.
+pub fn log_inline() { INLINE.store(true, Ordering::Relaxed); }
 
 /// All log writes go through a single task that batches queued records
 /// into one transaction, so handlers never block on disk I/O.
@@ -102,16 +173,16 @@ async fn writer_task(mut rx: UnboundedReceiver<LogJob>) {
 }
 
 fn write_batch(jobs: impl Iterator<Item = LogJob>) {
-	// `DB_PATH_LOG` is required config and `common::sonnerie`'s static
-	// panics without it. Logging must never be the thing that kills a
-	// process, and the sharpest case is `talebox`'s crash-loop rollback:
+	// `DB_PATH_LOG` is required config, and asking for it here rather than
+	// panicking is deliberate: logging must never be the thing that kills a
+	// process, and the sharpest case is `talebox`'s crash-loop rollback —
 	// it writes its record before any service has read any config, and a
 	// panic there would strand a node between two binaries.
-	if std::env::var_os("DB_PATH_LOG").is_none() {
+	let Some(dir) = crate::sonnerie::log_dir() else {
 		error!("DB_PATH_LOG isn't set; dropping log record(s).");
 		return;
-	}
-	let mut t = match CreateTx::new(DB_PATH_LOG.as_path()) {
+	};
+	let mut t = match CreateTx::new(&dir) {
 		Ok(t) => t,
 		Err(err) => {
 			error!("Couldn't create log transaction: {err:?}");
@@ -149,6 +220,10 @@ fn job(name: &str, values: impl RecordBuilder + Send + 'static) -> LogJob {
 /// (full disk, corrupt db, ...) are logged, not propagated.
 fn log(name: &str, values: impl RecordBuilder + Send + 'static) {
 	let job = job(name, values);
+	if INLINE.load(Ordering::Relaxed) {
+		write_batch(std::iter::once(job));
+		return;
+	}
 	match writer() {
 		Some(w) => {
 			if let Err(returned) = w.send(job) {
@@ -161,17 +236,49 @@ fn log(name: &str, values: impl RecordBuilder + Send + 'static) {
 	}
 }
 
-pub fn log_ip(name: &str, ip: IpAddr) { log(name, record(ip_to_u32(ip))); }
-pub fn log_ip_user(name: &str, ip: IpAddr, user: &str) {
-	log(name, record(ip_to_u32(ip)).add(user.to_owned()));
+// The writers — schema `ssUUs`, ip stored as a string (v6 solved), actor
+// always present, trailing columns optional and contiguous. See the
+// recording rulebook in `docs/ui/vreji.md`. There are no v1 writers left:
+// the u32 ip column that lost every non-v4-mapped v6 address is a shape
+// this module can still *read* and can no longer produce.
+//
+// The actor column is *always* who held the session. The subject column
+// (col 4) is the affected *other* user; the format is positional, so a
+// subject can only be written past an id and a bytes column, and
+// `log_actor_subject` fills those with 0 — which [`id_col`] and the bytes
+// column read back as absent, because neither an id nor a transfer is ever
+// really zero.
+
+/// ip + actor. The common v2 shape: a login, a read, a heartbeat.
+pub fn log_actor(name: &str, ip: IpAddr, actor: &str) {
+	log(name, record(ip.to_string()).add(actor.to_owned()));
 }
-pub fn log_ip_user_id(name: &str, ip: IpAddr, user: &str, id: u64) {
-	log(name, record(ip_to_u32(ip)).add(user.to_owned()).add(id));
+/// ip + actor + resource id (a chunk read, a media get).
+pub fn log_actor_id(name: &str, ip: IpAddr, actor: &str, id: u64) {
+	log(name, record(ip.to_string()).add(actor.to_owned()).add(id));
 }
-pub fn log_ip_user_id_bytes(name: &str, ip: IpAddr, user: &str, id: u64, size: u32) {
+/// ip + actor + resource id + bytes moved (a media get/post carrying the
+/// size it moved, an export). No 4 GB cap — bytes is u64.
+pub fn log_actor_id_bytes(name: &str, ip: IpAddr, actor: &str, id: u64, bytes: u64) {
 	log(
 		name,
-		record(ip_to_u32(ip)).add(user.to_owned()).add(id).add(size),
+		record(ip.to_string())
+			.add(actor.to_owned())
+			.add(id)
+			.add(bytes),
+	);
+}
+/// ip + actor + subject — a custody change where the actor and the
+/// affected other differ (`auth_revoke`, `auth_service_new`). id and bytes
+/// are filler 0, which reads back as absent.
+pub fn log_actor_subject(name: &str, ip: IpAddr, actor: &str, subject: &str) {
+	log(
+		name,
+		record(ip.to_string())
+			.add(actor.to_owned())
+			.add(0_u64)
+			.add(0_u64)
+			.add(subject.to_owned()),
 	);
 }
 
@@ -229,10 +336,12 @@ mod tests {
 	use sonnerie::DatabaseReader;
 
 	use super::*;
-	use crate::test_env::TmpDir;
+	use crate::test_env::{log_db_since, logged_since, TmpDir};
 
 	/// A fresh sonnerie DB in a temp dir of its own, taken away again when
-	/// the test passes.
+	/// the test passes. The `parse` tests build records by hand — including
+	/// shapes no writer produces any more — so they want their own DB
+	/// rather than the shared log.
 	fn test_db(test: &str) -> TmpDir {
 		let dir = TmpDir::new("vreji-test", test);
 		// sonnerie expects an (empty) main db file to exist
@@ -254,8 +363,16 @@ mod tests {
 			.collect()
 	}
 
+	/// The first record under `key`, parsed. `None` means `parse` skipped it.
+	fn parsed(dir: &std::path::Path, key: &str) -> Option<RecordValues> {
+		RecordValues::parse(&read_key(dir, key)[0])
+	}
+
+	// --- v1 (`u[s[U]]`) — a shape nothing writes any more and every
+	// reader still has to read, because sonnerie is append-only.
+
 	#[test]
-	fn parse_ip_only() {
+	fn parse_v1_ip_only() {
 		let dir = test_db("ip_only");
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record(
@@ -266,17 +383,38 @@ mod tests {
 		.unwrap();
 		t.commit().unwrap();
 
-		let records = read_key(&dir, "a_log");
-		let v = RecordValues::parse(&records[0]).unwrap();
+		let v = parsed(&dir, "a_log").unwrap();
 		assert_eq!(v.key, "a_log");
 		assert_eq!(v.time, 1000);
 		assert_eq!(v.ip, "1.2.3.4");
 		assert_eq!(v.user, None);
 		assert_eq!(v.id, None);
+		// v2-only columns never appear on a v1 record.
+		assert_eq!(v.bytes, None);
+		assert_eq!(v.subject, None);
+	}
+
+	/// `us` — the commonest shape in the years of records already on disk.
+	#[test]
+	fn parse_v1_ip_user() {
+		let dir = test_db("ip_user");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record(
+			"a_log",
+			time(1500),
+			record(u32::from(Ipv4Addr::new(1, 2, 3, 4))).add("user1"),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "a_log").unwrap();
+		assert_eq!(v.ip, "1.2.3.4");
+		assert_eq!(v.user.as_deref(), Some("user1"));
+		assert_eq!(v.id, None);
 	}
 
 	#[test]
-	fn parse_full_record() {
+	fn parse_v1_full_record() {
 		let dir = test_db("full_record");
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record(
@@ -289,10 +427,11 @@ mod tests {
 		.unwrap();
 		t.commit().unwrap();
 
-		let records = read_key(&dir, "b_log");
-		let v = RecordValues::parse(&records[0]).unwrap();
+		let v = parsed(&dir, "b_log").unwrap();
 		assert_eq!(v.user.as_deref(), Some("user1"));
 		assert_eq!(v.id, Some(Proquint::<u32>::from(42).to_quint()));
+		assert_eq!(v.bytes, None);
+		assert_eq!(v.subject, None);
 	}
 
 	#[test]
@@ -303,16 +442,255 @@ mod tests {
 			.unwrap();
 		t.commit().unwrap();
 
-		let records = read_key(&dir, "c_sensor");
-		assert!(RecordValues::parse(&records[0]).is_none());
+		assert!(parsed(&dir, "c_sensor").is_none());
+	}
+
+	// --- v2 (`ssUUs`) ---
+
+	#[test]
+	fn parse_v2_actor_only() {
+		let dir = test_db("v2_actor");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("auth_login", time(4000), record("1.2.3.4").add("bob"))
+			.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "auth_login").unwrap();
+		assert_eq!(v.key, "auth_login");
+		assert_eq!(v.time, 4000);
+		assert_eq!(v.ip, "1.2.3.4");
+		assert_eq!(v.user.as_deref(), Some("bob"));
+		assert_eq!(v.id, None);
+		assert_eq!(v.bytes, None);
+		assert_eq!(v.subject, None);
+	}
+
+	/// v6 stays a real address under v2 — the whole point of the schema.
+	#[test]
+	fn parse_v2_ipv6() {
+		let dir = test_db("v2_ipv6");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record(
+			"auth_login_error",
+			time(5000),
+			record("2001:db8::1").add("bob"),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "auth_login_error").unwrap();
+		assert_eq!(v.ip, "2001:db8::1");
+		assert_eq!(v.user.as_deref(), Some("bob"));
 	}
 
 	#[test]
-	fn v4_mapped_v6_unwraps() {
-		let mapped: IpAddr = "::ffff:1.2.3.4".parse().unwrap();
-		assert_eq!(ip_to_u32(mapped), u32::from(Ipv4Addr::new(1, 2, 3, 4)));
+	fn parse_v2_id_bytes() {
+		let dir = test_db("v2_id_bytes");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record(
+			"media_get",
+			time(6000),
+			record("10.0.0.1").add("alice").add(42_u64).add(1048576_u64),
+		)
+		.unwrap();
+		t.commit().unwrap();
 
-		let v6: IpAddr = "2001:db8::1".parse().unwrap();
-		assert_eq!(ip_to_u32(v6), 0);
+		let v = parsed(&dir, "media_get").unwrap();
+		assert_eq!(v.ip, "10.0.0.1");
+		assert_eq!(v.user.as_deref(), Some("alice"));
+		assert_eq!(v.id, Some(Proquint::<u32>::from(42).to_quint()));
+		assert_eq!(v.bytes, Some(1_048_576));
+		assert_eq!(v.subject, None);
+	}
+
+	/// An id past `u32::MAX` reads as a u64 proquint — the only arm where
+	/// two encodings could drift apart.
+	#[test]
+	fn parse_v2_big_id_is_a_u64_quint() {
+		let big = u64::from(u32::MAX) + 1;
+		let dir = test_db("v2_big_id");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record(
+			"media_get",
+			time(6100),
+			record("10.0.0.1").add("alice").add(big),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "media_get").unwrap();
+		assert_eq!(v.id, Some(Proquint::<u64>::from(big).to_quint()));
+		// …and the boundary below it is still the short form.
+		assert_eq!(
+			id_col(u32::MAX.into()),
+			Some(Proquint::<u32>::from(u32::MAX).to_quint())
+		);
+	}
+
+	/// A zero id or a zero byte count is filler (see `log_actor_subject`),
+	/// never a fact: `parse` reports both as absent, so the UI can't link
+	/// to a chunk called `babab`.
+	#[test]
+	fn parse_v2_zero_columns_are_absent() {
+		let dir = test_db("v2_zeros");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record(
+			"media_post",
+			time(7000),
+			record("10.0.0.1").add("alice").add(0_u64).add(0_u64),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "media_post").unwrap();
+		assert_eq!(v.id, None);
+		assert_eq!(v.bytes, None);
+		assert_eq!(id_col(0), None);
+	}
+
+	#[test]
+	fn parse_v2_subject_keeps_both_halves() {
+		// auth_revoke: actor = the admin, subject = the revoked user, id
+		// and bytes filler 0.
+		let dir = test_db("v2_subject");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record(
+			"auth_revoke",
+			time(8000),
+			record("10.0.0.1")
+				.add("admin")
+				.add(0_u64)
+				.add(0_u64)
+				.add("bob"),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "auth_revoke").unwrap();
+		// The actor column holds the admin — the inversion the rule fixes.
+		assert_eq!(v.user.as_deref(), Some("admin"));
+		assert_eq!(v.subject.as_deref(), Some("bob"));
+		assert_eq!(v.id, None);
+		assert_eq!(v.bytes, None);
+	}
+
+	/// Absent columns leave the JSON entirely — one rule for all four, so
+	/// vreji's feed can keep asking `{#if r.id}`.
+	#[test]
+	fn json_leaves_absent_columns_out() {
+		let v = RecordValues {
+			key: "auth_login".into(),
+			time: 10,
+			ip: "1.2.3.4".into(),
+			user: Some("bob".into()),
+			id: None,
+			bytes: None,
+			subject: None,
+		};
+		let json = serde_json::to_value(&v).unwrap();
+		let mut columns: Vec<&str> = json
+			.as_object()
+			.unwrap()
+			.keys()
+			.map(String::as_str)
+			.collect();
+		columns.sort();
+		assert_eq!(columns, ["ip", "key", "time", "user"]);
+	}
+
+	#[test]
+	fn parse_skips_node_and_samn_schemas() {
+		let dir = test_db("v2_skips_foreign");
+		let mut t = CreateTx::new(&dir).unwrap();
+		// samn bare string (key sorts before pool_seal — sonnerie wants
+		// records ordered by key within a transaction).
+		t.add_record("babab", time(9100), record("base64-payload"))
+			.unwrap();
+		// node record (UUUUU)
+		t.add_record(
+			"pool_seal",
+			time(9000),
+			record(1_u64).add(2_u64).add(3_u64).add(4_u64).add(5_u64),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		assert!(parsed(&dir, "pool_seal").is_none());
+		assert!(parsed(&dir, "babab").is_none());
+	}
+
+	// --- writer round-trips ---
+	//
+	// `parse` is tested above against hand-built records; these close the
+	// other half of the loop — that each writer produces a record `parse`
+	// reads back as the intended shape. They go through the real write
+	// path into the shared test log (`common::test_env::log_db`), which
+	// makes writes inline, and read back only what this run wrote: a
+	// record from a previous run can never answer for one of these.
+
+	#[test]
+	fn log_actor_roundtrip() {
+		let since = log_db_since();
+		let ip: IpAddr = "2001:db8::1".parse().unwrap();
+		log_actor("rt_login", ip, "bob");
+		let v = &logged_since("rt_login", since)[0];
+		assert_eq!(v.ip, "2001:db8::1"); // v6 stays a real address
+		assert_eq!(v.user.as_deref(), Some("bob"));
+		assert_eq!(v.id, None);
+		assert_eq!(v.bytes, None);
+		assert_eq!(v.subject, None);
+	}
+
+	#[test]
+	fn log_actor_id_roundtrip() {
+		let since = log_db_since();
+		let ip: IpAddr = "1.2.3.4".parse().unwrap();
+		log_actor_id("rt_view", ip, "alice", 42);
+		let v = &logged_since("rt_view", since)[0];
+		assert_eq!(v.user.as_deref(), Some("alice"));
+		assert_eq!(v.id, Some(Proquint::<u32>::from(42).to_quint()));
+		assert_eq!(v.bytes, None);
+	}
+
+	#[test]
+	fn log_actor_id_bytes_roundtrip() {
+		let since = log_db_since();
+		let ip: IpAddr = "1.2.3.4".parse().unwrap();
+		log_actor_id_bytes("rt_media", ip, "alice", 7, 1_048_576);
+		let v = &logged_since("rt_media", since)[0];
+		assert_eq!(v.id, Some(Proquint::<u32>::from(7).to_quint()));
+		assert_eq!(v.bytes, Some(1_048_576));
+		assert_eq!(v.subject, None);
+	}
+
+	/// The custody-change shape: the actor and the affected other, and
+	/// nothing else — the two filler columns read back absent.
+	#[test]
+	fn log_actor_subject_roundtrip() {
+		let since = log_db_since();
+		let ip: IpAddr = "1.2.3.4".parse().unwrap();
+		log_actor_subject("rt_revoke", ip, "admin", "bob");
+		let v = &logged_since("rt_revoke", since)[0];
+		assert_eq!(v.user.as_deref(), Some("admin"));
+		assert_eq!(v.subject.as_deref(), Some("bob"));
+		assert_eq!(v.id, None);
+		assert_eq!(v.bytes, None);
+	}
+
+	/// A node record is not an ip record, and the reader that would misread
+	/// a sequence number as an IPv4 address skips it instead.
+	#[test]
+	fn log_node_is_not_an_ip_record() {
+		let since = log_db_since();
+		log_node("rt_pool_seal", [1, 2, 3, 4, 5]);
+		assert!(logged_since("rt_pool_seal", since).is_empty());
+		assert_eq!(
+			crate::sonnerie::db()
+				.get("rt_pool_seal")
+				.into_iter()
+				.count(),
+			1,
+			"the record is there, it just isn't an ip record"
+		);
 	}
 }

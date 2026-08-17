@@ -12,7 +12,16 @@ static REVOKED: Mutex<()> = Mutex::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
 
 /// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH` at a freshly
-/// generated keypair in a temp dir.
+/// generated keypair in a temp dir, and the activity log at the
+/// workspace's one test log ([`common::test_env::log_db`]).
+///
+/// The log belongs *here*, in the bootstrap every test goes through,
+/// rather than in the one test that reads records back: auth's handlers
+/// log on every path, and whichever of them ran first decided where the
+/// records went. When that was the dev database — a folder nothing
+/// empties — a test asserting on a record passed on the *previous* run's
+/// copy of it, which is exactly how a missing `auth_revoke` write stayed
+/// green.
 ///
 /// Must run before anything dereferences [`KP`](crate::validate::KP) or
 /// [`REVOKED_PATH`](crate::revoke::REVOKED_PATH); every test that mints or
@@ -49,6 +58,8 @@ pub fn init() {
 		std::env::set_var("K_SECRET", secret);
 		std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
 		std::env::set_var("DEVICES_PATH", dir.join("devices.json"));
+
+		common::test_env::log_db();
 	});
 }
 

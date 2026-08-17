@@ -1,18 +1,31 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
-use lazy_static::lazy_static;
 use log::info;
 use serde_json::json;
 use sonnerie::{CreateTx, Record};
 
 use crate::utils::SECS_IN_HOUR;
 
-lazy_static! {
-	pub static ref DB_PATH_LOG: std::path::PathBuf =
-		std::path::PathBuf::from(std::env::var("DB_PATH_LOG").unwrap().as_str());
-}
+/// Where this box's log lives: `$DB_PATH_LOG`, read **on every call**.
+///
+/// It was a `lazy_static` once, and that cache had exactly one shape of
+/// bug: something logs, the path is fixed for the life of the process, and
+/// whoever sets the variable *afterwards* is ignored — a test's throwaway
+/// folder, `talebox status`'s `--log`. The records then land wherever the
+/// dev environment points, and a test asserting on them reads a folder
+/// nobody emptied, so it goes green on the *previous* run's records. That
+/// happened; it hid a missing `auth_revoke` write.
+///
+/// Reading an environment variable costs nothing next to opening a
+/// sonnerie transaction, so there is nothing to cache here.
+pub fn log_dir() -> Option<PathBuf> { std::env::var_os("DB_PATH_LOG").map(PathBuf::from) }
 
-/// Creates a new sonnerie DB at DB_PATH_LOG if non-existent, **directory
+/// [`log_dir`] for the callers that have no answer without it. Same
+/// failure as the `lazy_static`'s `unwrap` before them: a box that doesn't
+/// know where its log goes is misconfigured, and says so.
+fn log_dir_set() -> PathBuf { log_dir().expect("DB_PATH_LOG isn't set") }
+
+/// Creates a new sonnerie DB at [`log_dir`] if non-existent, **directory
 /// included**.
 ///
 /// The folder used to be someone else's job — an unenforced precondition that
@@ -26,7 +39,8 @@ lazy_static! {
 /// that can't write its log is broken at boot, and that is when a human is
 /// looking.
 pub fn init() {
-	let dir = DB_PATH_LOG.as_path();
+	let dir = log_dir_set();
+	let dir = dir.as_path();
 	std::fs::create_dir_all(dir)
 		.unwrap_or_else(|err| panic!("Can't make the log folder at {dir:?}: {err}"));
 
@@ -44,11 +58,11 @@ pub fn init() {
 }
 
 pub fn transaction() -> CreateTx {
-	sonnerie::CreateTx::new(DB_PATH_LOG.as_path()).unwrap()
+	sonnerie::CreateTx::new(log_dir_set().as_path()).unwrap()
 }
 pub fn commit(t: CreateTx) { t.commit().unwrap(); }
 pub fn db() -> sonnerie::DatabaseReader {
-	sonnerie::DatabaseReader::new(DB_PATH_LOG.as_path()).unwrap()
+	sonnerie::DatabaseReader::new(log_dir_set().as_path()).unwrap()
 }
 
 pub fn record_json(r: Record) -> serde_json::Value {
@@ -90,7 +104,7 @@ pub async fn compact_service(mut shutdown_rx: tokio::sync::watch::Receiver<()>) 
 				 break;
 			}
 		}
-		match sonnerie::compact(DB_PATH_LOG.as_path(), true) {
+		match sonnerie::compact(log_dir_set().as_path(), true) {
 			Ok(v) => info!("Compacted {} records.", v),
 			Err(err) => log::error!("Couldn't compact {err:?}"),
 		}

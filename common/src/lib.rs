@@ -15,8 +15,7 @@ pub mod samn;
 pub mod socket;
 pub mod sonnerie;
 pub mod stage;
-#[cfg(test)]
-mod test_env;
+pub mod test_env;
 pub mod utils;
 pub mod vreji;
 pub mod wire;

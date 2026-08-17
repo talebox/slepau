@@ -261,19 +261,25 @@ No more accidental pseudo-services.
 
 ### The writing changes
 
-| change | what |
-|---|---|
-| samn keys | `samn_` prefix (`samn_babab_01`); today every radio node pollutes the service list as its own pseudo-service |
-| samn writes | move onto the batching writer — no more `.unwrap()` panics (the module's own rule: logging never kills business logic), no more one blocking transaction per radio packet |
-| `auth_invite_error` | splits: `auth_invite_peek_error` / `auth_invite_redeem_error` — recon and failed signups are different facts |
-| `auth_revoke`, `auth_service_new` | actor in the actor column, target in the subject column |
-| `fed_fence` | finally gets its writer — the column the safety screen reads has been permanently empty |
-| media | `media_post` / `media_get` carry bytes (un-deads the bytes column) |
-| chunk socket views | **logged** (`chunk_view`) — reads are logged only over HTTP today, but nearly all real reading is through the socket; without this the Alive story dramatically undercounts the thing it narrates |
-| vreji itself | logs its own reads (`vreji_query`) — the one place someone snooping the household's activity currently leaves no trace |
-| `node_disk` sampler | vreji samples free/total/pool bytes hourly (node record) — enables the disk trend |
-| `<service>_boot` | one node record per service start — restart marks, crash-loops visible |
-| renames | append-time only; the reader's alias map keeps counts continuous |
+Rows marked **✓ landed** are in, each one pinned by a test that fails
+when the write is taken away. The rest are the remaining step-1 work.
+This table is the only status board; nothing below repeats it.
+
+| change | what | status |
+|---|---|---|
+| samn keys | `samn_` prefix (`samn_babab_01`); today every radio node pollutes the service list as its own pseudo-service | pending |
+| samn writes | move onto the batching writer — no more `.unwrap()` panics (the module's own rule: logging never kills business logic), no more one blocking transaction per radio packet | pending |
+| `auth_invite_error` | splits: `auth_invite_peek_error` / `auth_invite_redeem_error` — recon and failed signups are different facts | ✓ landed |
+| `auth_revoke`, `auth_service_new` | actor in the actor column, target in the subject column | ✓ landed |
+| `fed_fence` | finally gets its writer — the column the safety screen reads has been permanently empty | pending |
+| media | `media_post` / `media_get` carry bytes (un-deads the bytes column) | `media_post` ✓ landed (bytes = bytes *moved*, dedup hit included); `media_get` pending (served size known late in a hot path, needs a size-hoist) |
+| chunk socket views | **logged** (`chunk_view`) — reads are logged only over HTTP today, but nearly all real reading is through the socket; without this the Alive story dramatically undercounts the thing it narrates | ✓ landed |
+| vreji itself | logs its own reads (`vreji_query`) — the one place someone snooping the household's activity currently leaves no trace | ✓ landed |
+| `node_disk` sampler | vreji samples free/total/pool bytes hourly (node record) — enables the disk trend | pending |
+| `<service>_boot` | one node record per service start — restart marks, crash-loops visible | pending |
+| renames | append-time only; the reader's alias map keeps counts continuous | pending (lands with step 2's alias map) |
+| schema v2 helpers | `ssUUs` writers (`log_actor`, `log_actor_id`, `log_actor_id_bytes`, `log_actor_subject`) + v1/v2 union reader in `common/src/vreji.rs`; the v1 writers are **gone** (the u32 ip column is a shape we read and can't produce) | ✓ landed |
+| zero is absent | an id or a byte count of `0` reads back as *no column*: it is `log_actor_subject`'s positional filler, never a fact. Absent columns leave the JSON, so the feed's `{#if r.id}` can't link to a chunk called `babab` | ✓ landed |
 
 Deferred, named: lasna/zarci log nothing (not built out yet); HTTP
 5xx middleware and request latency (domain `_error` keys cover the
@@ -307,7 +313,8 @@ load averages aren't.
    new helpers, actor/subject rule, key splits/renames, samn onto
    the writer, `fed_fence` writer, media bytes, `chunk_view`,
    `vreji_query`, boot records, `node_disk` sampler. Pays alone: the
-   log becomes honest even if no UI ever ships.
+   log becomes honest even if no UI ever ships. **In progress** — see
+   the status column above for what is in and what is left.
 2. **`/query` + `/series` + `records.before`** in `vreji/src/ends.rs`,
    v1+v2 union parsing, alias map, `top=N` + "other", `first_time`.
    Old endpoints stay until step 4 lands, then retire.
@@ -345,6 +352,8 @@ load averages aren't.
 | audit the auditor | **yes** — `vreji_query` |
 | lasna/zarci coverage | **deferred** — not built out yet |
 | top user honesty | solved by windowed `group=user` — no approximation shipped |
+| filler columns | **read as absent** — a positional zero is not a fact (see "zero is absent") |
+| asserting on the log | one test log for the whole workspace (`common::test_env::log_db`), emptied per run, written **inline**, and read back through a `since` window — a test can only pass on a record its own run wrote |
 
 ## Appendix — the recording census (audited 2026-08)
 
@@ -396,6 +405,12 @@ blocking commit per event, bypasses the batching writer.
 test); `log_ip_user_id_bytes` dead code; **vreji's own reads
 unlogged** — access to the audit log is unaudited; lasna and zarci
 log nothing.
+
+Of those, everything but lasna/zarci is closed: the v1 writers and
+`ip_to_u32` are deleted (records already written keep being read),
+and every read endpoint that touches records logs `vreji_query`.
+`/safety` is the deliberate exception — it answers "is the data
+safe", not who did what, and the front door polls it.
 
 **Writer plumbing** (unchanged by this plan): all writes funnel to
 one tokio task via unbounded mpsc, batched into one key-sorted

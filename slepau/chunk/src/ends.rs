@@ -9,7 +9,7 @@ use axum_extra::TypedHeader;
 use common::{
 	socket::{ResourceMessage, ResourceSender},
 	utils::{DbError, LockedAtomic},
-	vreji::{log_ip_user, log_ip_user_id},
+	vreji::{log_actor, log_actor_id},
 };
 use headers::ContentType;
 type ClientIp = XRealIp;
@@ -59,7 +59,7 @@ pub async fn chunks_get_id(
 	} else {
 		db.read().unwrap().get_chunk(id, &user_claims.user)
 	} {
-		log_ip_user_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
+		log_actor_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
 		Ok(Json(chunk.read().unwrap().chunk().clone()))
 	} else {
 		Err(DbError::NotFound)
@@ -109,7 +109,7 @@ pub async fn page_get_id(
 				None
 			},
 		);
-		log_ip_user_id("chunk_get_page", ip.0, &user_claims.user, id.inner().into());
+		log_actor_id("chunk_get_page", ip.0, &user_claims.user, id.inner().into());
 		Ok((StatusCode::OK, TypedHeader(ContentType::html()), page))
 	} else {
 		let page = make_page(
@@ -220,7 +220,7 @@ pub async fn export(
 		.iter()
 		.map(ChunkExport::from)
 		.collect();
-	log_ip_user("chunk_export", ip.0, &user_claims.user);
+	log_actor("chunk_export", ip.0, &user_claims.user);
 	Ok(Json(chunks))
 }
 
@@ -256,7 +256,7 @@ pub async fn chunks_put(
 	tx_r
 		.send(ResourceMessage::from(("chunks", users_to_notify)))
 		.ok();
-	log_ip_user_id("chunk_put", ip.0, &user_claims.user, id.inner().into());
+	log_actor_id("chunk_put", ip.0, &user_claims.user, id.inner().into());
 	// Notifies users which already have access, of the note's new content
 	//
 	// Only do so if modifying a chunk, because a new one won't have an id.
@@ -294,7 +294,7 @@ pub async fn chunks_del(
 	crate::serve::conf().notify_saved();
 
 	input.into_iter().for_each(|id| {
-		log_ip_user_id("chunk_del", ip.0, &user_claims.user, id.inner().into());
+		log_actor_id("chunk_del", ip.0, &user_claims.user, id.inner().into());
 	});
 
 	tx_r

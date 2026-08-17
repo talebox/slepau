@@ -6,18 +6,30 @@ use std::{
 use axum::{
 	extract::{Path, Query},
 	response::IntoResponse,
-	Json,
+	Extension, Json,
 };
+use axum_client_ip::XRealIp;
 use common::{
 	sonnerie::{db, record_json},
 	utils::{get_secs, DbError, LockedAtomic},
-	vreji::RecordValues,
+	vreji::{log_actor, RecordValues},
 };
 use lazy_static::lazy_static;
 use log::error;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sonnerie::Wildcard;
+
+type ClientIp = XRealIp;
+
+/// vreji logs its own reads: the one place someone snooping the
+/// household's activity would otherwise leave no trace.
+///
+/// Every endpoint that reads *records* calls this — including `/keys`,
+/// which is a list of everything the box has ever recorded. `/safety` is
+/// the deliberate exception: it answers "is the data safe", says nothing
+/// about who did what, and the front door polls it.
+fn log_query(ip: ClientIp, user: &str) { log_actor("vreji_query", ip.0, user); }
 
 /// Heavy endpoints scan the whole DB, so their
 /// responses are cached for this long.
@@ -82,7 +94,10 @@ impl Default for LogQuery {
 pub async fn log_get(
 	Path(key): Path<String>,
 	Query(query): Query<LogQuery>,
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
+	log_query(ip, &user_claims.user);
 	let db = db();
 	let mut records = db
 		.get(key.as_str())
@@ -102,7 +117,11 @@ pub async fn log_get(
 }
 
 /// Lists all the keys (series) present in the DB.
-pub async fn keys() -> impl IntoResponse {
+pub async fn keys(
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
+) -> impl IntoResponse {
+	log_query(ip, &user_claims.user);
 	Json(
 		db()
 			.get_filter_keys(&Wildcard::new("%"))
@@ -149,7 +168,11 @@ fn aggregate(
 		})
 }
 
-pub async fn by_ip() -> Json<Value> {
+pub async fn by_ip(
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
+) -> Json<Value> {
+	log_query(ip, &user_claims.user);
 	Json(
 		cached_async("ips".into(), || {
 			json!(aggregate(|r| Some(r.ip.clone()), |r| r.user.clone()))
@@ -157,7 +180,11 @@ pub async fn by_ip() -> Json<Value> {
 		.await,
 	)
 }
-pub async fn by_user() -> Json<Value> {
+pub async fn by_user(
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
+) -> Json<Value> {
+	log_query(ip, &user_claims.user);
 	Json(
 		cached_async("users".into(), || {
 			json!(aggregate(|r| r.user.clone(), |r| Some(r.ip.clone())))
@@ -220,7 +247,12 @@ impl From<&StatQuery> for RecordFilter {
 }
 
 /// Gets the most recent records matching all the given filters.
-pub async fn by_anything(Query(query): Query<RecordFilter>) -> impl IntoResponse {
+pub async fn by_anything(
+	Query(query): Query<RecordFilter>,
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
+) -> impl IntoResponse {
+	log_query(ip, &user_claims.user);
 	Json(
 		cached_async(
 			format!("{}/{}", query.cache_key("anything"), query.limit),
@@ -271,7 +303,12 @@ impl Default for StatQuery {
 }
 
 /// Get chunk's stats page
-pub async fn stats(Query(query): Query<StatQuery>) -> impl IntoResponse {
+pub async fn stats(
+	Query(query): Query<StatQuery>,
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
+) -> impl IntoResponse {
+	log_query(ip, &user_claims.user);
 	let period = query.period.max(1);
 	let limit = query.limit.clamp(1, STATS_MAX_LIMIT);
 	let window = (limit as u64).saturating_mul(period as u64);
@@ -325,4 +362,33 @@ pub async fn stats(Query(query): Query<StatQuery>) -> impl IntoResponse {
 		)
 		.await,
 	)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Auditing the auditor: reading the log is itself an activity, and the
+	/// one activity that used to leave no trace. `/keys` is the cheapest of
+	/// the read endpoints to drive — no cache, no filters — and it goes
+	/// through the same [`log_query`] the other four do.
+	#[tokio::test]
+	async fn a_read_logs_itself() {
+		let since = common::test_env::log_db_since();
+		let claims = auth::UserClaims {
+			user: "nosy".into(),
+			..Default::default()
+		};
+		let ip = XRealIp(std::net::IpAddr::from([203, 0, 113, 9]));
+
+		keys(Extension(claims), ip).await;
+
+		let records = common::test_env::logged_since("vreji_query", since);
+		assert!(
+			records
+				.iter()
+				.any(|r| r.user.as_deref() == Some("nosy") && r.ip == "203.0.113.9"),
+			"reading /keys should log a vreji_query record, got {records:?}"
+		);
+	}
 }

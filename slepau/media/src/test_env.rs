@@ -17,7 +17,6 @@ use std::{
 };
 
 static ONCE: Once = Once::new();
-static LOG_ONCE: Once = Once::new();
 
 /// Points `MEDIA_FOLDER`/`CACHE_FOLDER` at a scratch folder.
 ///
@@ -45,26 +44,10 @@ pub fn init() {
 	});
 }
 
-/// Points `DB_PATH_LOG` at a throwaway sonnerie DB, so test logging doesn't
-/// touch the dev database.
-///
-/// Guarded by `Once` for two reasons: cargo runs these tests in-process in
-/// parallel and `DB_PATH_LOG` is read once into a `lazy_static`, and the
-/// folder is *emptied* here — every logged event is a new sonnerie
-/// transaction file, so appending run after run grew it without bound.
-/// One run's worth stays behind, which is also what a post-mortem wants.
-///
-/// The folder is media's own rather than shared with chunk and vreji: a
-/// wipe that can collide with another crate's suite running at the same
-/// time would be a new kind of flake.
-pub fn log_db() {
-	LOG_ONCE.call_once(|| {
-		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_media_log");
-		std::fs::remove_dir_all(dir).ok();
-		std::fs::create_dir_all(dir).ok();
-		std::env::set_var("DB_PATH_LOG", dir);
-	});
-}
+/// Where media's tests log: the workspace's one test log,
+/// [`common::test_env::log_db`] — emptied per run, `main` in place, writes
+/// inline so a test can read back what it just did.
+pub fn log_db() { common::test_env::log_db(); }
 
 /// A scratch folder that takes itself away again — `/tmp` here is tmpfs, so
 /// anything left behind is RAM held for the rest of the boot.

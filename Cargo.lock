@@ -4366,6 +4366,7 @@ version = "0.7.0"
 dependencies = [
  "auth",
  "axum",
+ "axum-client-ip",
  "chrono",
  "common",
  "env_logger",

@@ -22,7 +22,7 @@ use axum_client_ip::XRealIp;
 use axum_extra::{headers, TypedHeader};
 use common::{
 	utils::{get_secs, hostname_normalize, DbError, LockedAtomic},
-	vreji::log_ip_user,
+	vreji::log_actor,
 };
 use hyper::StatusCode;
 use log::{error, info};
@@ -226,12 +226,12 @@ pub async fn login(
 				&ip.0.to_string(),
 			);
 
-			log_ip_user("auth_login", ip.0, &user.user);
+			log_actor("auth_login", ip.0, &user.user);
 			[(header::SET_COOKIE, minted.cookie(&host))]
 		})
 		.inspect_err(|err| {
 			error!("Failed login for '{}': {:?}.", &user, &err);
-			log_ip_user("auth_login_error", ip.0, &user);
+			log_actor("auth_login_error", ip.0, &user);
 		})
 }
 
@@ -259,7 +259,10 @@ pub async fn invite_peek(
 		.map(Json)
 		.inspect_err(|err| {
 			error!("Failed invite peek '{}': {err:?}.", query.i);
-			log_ip_user("auth_invite_error", ip.0, "public");
+			// Split from `auth_invite_error`: recon and failed signups are
+			// different facts, and the watchman's "ceremonies" lens counts
+			// them apart.
+			log_actor("auth_invite_peek_error", ip.0, "public");
 		})
 }
 
@@ -294,12 +297,12 @@ pub async fn invite_redeem(
 			);
 
 			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
-			log_ip_user("auth_invite_redeem", ip.0, &user.user);
+			log_actor("auth_invite_redeem", ip.0, &user.user);
 			[(header::SET_COOKIE, minted.cookie(&host))]
 		})
 		.inspect_err(|err| {
 			error!("Failed invite redeem '{}': {err:?}.", body.id);
-			log_ip_user("auth_invite_error", ip.0, &body.user);
+			log_actor("auth_invite_redeem_error", ip.0, &body.user);
 		})
 }
 
@@ -332,12 +335,12 @@ pub async fn register(
 	db.new_user(&user, &pass, site_id)
 		.map(|_| {
 			info!("User created '{}'.", &user);
-			log_ip_user("auth_register", ip.0, &user);
+			log_actor("auth_register", ip.0, &user);
 			"User created."
 		})
 		.inspect_err(|err| {
 			error!("Failed register for '{}': {:?}.", &user, &err);
-			log_ip_user("auth_register_error", ip.0, &user);
+			log_actor("auth_register_error", ip.0, &user);
 		})
 }
 
@@ -363,12 +366,12 @@ pub async fn reset(
 	db.reset(&user, &pass, old_pass.as_deref(), Some(site_id))
 		.map(|_| {
 			info!("User password reset '{user}'.");
-			log_ip_user("auth_reset", ip.0, &user);
+			log_actor("auth_reset", ip.0, &user);
 			"User pass reset."
 		})
 		.map_err(|err| {
 			error!("Failed password reset for '{user}': {err:?}.");
-			log_ip_user("auth_reset_error", ip.0, &user);
+			log_actor("auth_reset_error", ip.0, &user);
 			err
 		})
 }
@@ -378,7 +381,7 @@ pub async fn user(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> impl IntoResponse {
-	log_ip_user("auth_get_user", ip.0, &user_claims.user);
+	log_actor("auth_get_user", ip.0, &user_claims.user);
 	Json(user_claims)
 }
 
@@ -437,7 +440,7 @@ pub async fn user_device(
 			client::secret::device_id(&body.key).unwrap_or_default(),
 			user_claims.user
 		);
-		log_ip_user("auth_device_new", ip.0, &user_claims.user);
+		log_actor("auth_device_new", ip.0, &user_claims.user);
 	}
 	Ok(())
 }
@@ -472,7 +475,7 @@ pub async fn logout(
 ) -> impl IntoResponse {
 	// let host_full = host.hostname();
 	let host = hostname_normalize(host.hostname());
-	log_ip_user("auth_logout", ip.0, &user_claims.user);
+	log_actor("auth_logout", ip.0, &user_claims.user);
 
 	let referer = safe_referer(&headers, host);
 	(StatusCode::FOUND, [
@@ -924,5 +927,76 @@ mod tests {
 		// Non-ASCII bytes don't panic, and aren't honored
 		headers.insert("Referer", HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
 		assert_eq!(safe_referer(&headers, host), "/");
+	}
+
+	/// The audit's headline defect: `auth_revoke` used to log the revoked
+	/// user as the actor, losing who did it. The v2 rule puts the admin
+	/// in the actor column and the target in `subject`. This drives the
+	/// real handler and reads the record back.
+	///
+	/// `log_db_since` is what makes that honest: the window starts before
+	/// the handler runs, so only a record *this* run wrote can answer.
+	#[tokio::test]
+	async fn revoke_logs_admin_as_actor_and_target_as_subject() {
+		let _guard = crate::test_env::revoked_guard();
+		let since = common::test_env::log_db_since();
+		let (db, site_id) = household();
+
+		// john12 (the admin who owns the site) revokes grandma.
+		let claims = auth::UserClaims {
+			user: "john12".into(),
+			admin: true,
+			..Default::default()
+		};
+		let ip = axum_client_ip::XRealIp(std::net::IpAddr::from([203, 0, 113, 7]));
+		let res = admin::post_revoke_user(
+			axum::extract::Path((site_id, "grandma".to_owned())),
+			Extension(db.clone()),
+			Extension(claims),
+			ip,
+		)
+		.await;
+		assert!(res.is_ok(), "revoke should succeed");
+
+		let records = common::test_env::logged_since("auth_revoke", since);
+		let v = records
+			.iter()
+			.find(|r| r.subject.as_deref() == Some("grandma"))
+			.expect("the revoke should have logged an auth_revoke record");
+		assert_eq!(v.user.as_deref(), Some("john12"), "actor is the admin");
+		assert_eq!(v.ip, "203.0.113.7");
+		// The custody columns and nothing else: no resource was touched.
+		assert_eq!(v.id, None);
+		assert_eq!(v.bytes, None);
+	}
+
+	/// Reconnaissance and a failed signup are different facts, so they are
+	/// different keys now: peeking at a link that isn't one lands under
+	/// `auth_invite_peek_error`, and nothing else.
+	#[tokio::test]
+	async fn a_bad_invite_peek_logs_its_own_key() {
+		let since = common::test_env::log_db_since();
+		let (db, _site_id) = household();
+
+		let peeked = invite_peek(
+			Query(InviteQuery {
+				i: crate::db::invite::InviteId::from(404u32),
+				s: "not the secret".into(),
+			}),
+			Extension(db),
+			axum_client_ip::XRealIp(std::net::IpAddr::from([203, 0, 113, 8])),
+		)
+		.await;
+		assert!(peeked.is_err(), "a link that isn't one is refused");
+
+		let peeks = common::test_env::logged_since("auth_invite_peek_error", since);
+		assert!(
+			peeks.iter().any(|r| r.ip == "203.0.113.8"),
+			"the peek should log auth_invite_peek_error, got {peeks:?}"
+		);
+		assert!(
+			common::test_env::logged_since("auth_invite_error", since).is_empty(),
+			"the merged key is retired"
+		);
 	}
 }

@@ -62,7 +62,7 @@ use common::{
 	node::Intake,
 	socket::{ResourceSender, SocketCtx},
 	utils::LockedAtomic,
-	vreji::log_ip_user_id,
+	vreji::log_actor_id,
 };
 use log::{info, warn};
 
@@ -228,7 +228,7 @@ impl Intake for Relay {
 
 		match written {
 			Ok(Journaled::Landed(outcome)) => {
-				log_ip_user_id("chunk_relayed", ip.0, user, id.inner().into());
+				log_actor_id("chunk_relayed", ip.0, user, id.inner().into());
 				info!(
 					"Took {user}'s '{}' from {from}: {:?}.",
 					entry.op, outcome.outcome

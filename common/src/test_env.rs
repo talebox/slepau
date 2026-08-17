@@ -1,16 +1,85 @@
-//! Where common's tests are allowed to put bytes.
+//! Where tests are allowed to put bytes — this crate's and every slepau's.
 //!
 //! The per-test scratch folders used to be keyed by pid and only ever
 //! removed *before* being created, so every run left its own set behind —
 //! and `/tmp` is tmpfs here, i.e. RAM held for the rest of the boot.
 //!
-//! `tests/pool_backup.rs` is its own crate, so it pulls this file in with
-//! a `#[path]` rather than growing a second copy of [`TmpDir`].
+//! Public because [`log_db`] has to be *one* thing: there were six copies
+//! of it (auth, chunk, media, samn, vreji, and this crate), six folders,
+//! and six chances to get the path or the ordering wrong. Five of them
+//! were also wrong about `../..`, and one wrote outside the repo.
 
 use std::{
 	fs,
 	path::{Path, PathBuf},
+	sync::Once,
 };
+
+use crate::vreji::RecordValues;
+
+/// The one folder every test in the workspace logs into.
+///
+/// `CARGO_MANIFEST_DIR` is *this* crate's at compile time, so the path is
+/// the repo's `.tmp/` no matter which crate calls [`log_db`] — the trap
+/// each copy fell into by counting `..` from its own manifest.
+pub const LOG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
+
+static LOG: Once = Once::new();
+
+/// Points `DB_PATH_LOG` at [`LOG_DIR`], empty, with the `main` file
+/// sonnerie insists on, and makes log writes land *before the call that
+/// made them returns*.
+///
+/// Three properties, each one a bug that happened:
+///
+/// - **Emptied, once per process.** Every logged event is a new sonnerie
+///   transaction file; appending run after run grew the folder without
+///   bound, and — worse — let a test pass on a record its own run never
+///   wrote.
+/// - **`main` exists.** Without it `CreateTx` fails and
+///   [`crate::vreji`] drops the record, so a whole test binary's logging
+///   went silently nowhere.
+/// - **Inline writes.** A running box queues records onto a writer task;
+///   a test asserting on one would have to poll for it, and a `#[test]`
+///   with no runtime writes inline anyway. [`crate::vreji::log_inline`]
+///   makes both cases the same deterministic one.
+///
+/// Call it from the crate's test bootstrap, *before* anything logs:
+/// records written earlier go wherever the dev environment points.
+pub fn log_db() -> &'static Path {
+	LOG.call_once(|| {
+		fs::remove_dir_all(LOG_DIR).ok();
+		fs::create_dir_all(LOG_DIR)
+			.unwrap_or_else(|err| panic!("can't make {LOG_DIR}: {err}"));
+		std::env::set_var("DB_PATH_LOG", LOG_DIR);
+		crate::sonnerie::init();
+		crate::vreji::log_inline();
+	});
+	Path::new(LOG_DIR)
+}
+
+/// [`log_db`], plus the stamp to hand [`logged_since`]: take it *before*
+/// the thing under test acts.
+pub fn log_db_since() -> u64 {
+	log_db();
+	crate::utils::get_secs()
+}
+
+/// The records logged under `key` since `since` (seconds, from
+/// [`log_db_since`]).
+///
+/// The window is what keeps an assertion honest: the folder is shared by
+/// every test in the binary, and if some straggler ever logs before
+/// [`log_db`] runs, the reader is looking at the dev database instead —
+/// where a record from an earlier run would otherwise answer for this one.
+pub fn logged_since(key: &str, since: u64) -> Vec<RecordValues> {
+	crate::sonnerie::db()
+		.get(key)
+		.into_iter()
+		.filter_map(|r| RecordValues::parse(&r))
+		.filter(|r| r.time >= since)
+		.collect()
+}
 
 /// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
 /// so anything left behind is RAM held for the rest of the boot.

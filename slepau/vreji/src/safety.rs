@@ -536,24 +536,11 @@ mod tests {
 	use super::*;
 
 	static N: AtomicU64 = AtomicU64::new(0);
-	static LOG_ONCE: std::sync::Once = std::sync::Once::new();
 
-	/// Points `DB_PATH_LOG` at a throwaway sonnerie DB, so this test neither
-	/// touches the dev database nor reads whatever a previous run left.
-	///
-	/// Guarded by `Once` for two reasons: `DB_PATH_LOG` is read once into a
-	/// `lazy_static`, and the folder is *emptied* here — every logged event
-	/// is a new sonnerie transaction file, so appending run after run grew
-	/// it without bound. It is vreji's own rather than shared with chunk and
-	/// media, so the wipe can't collide with another crate's suite.
-	fn log_db() {
-		LOG_ONCE.call_once(|| {
-			let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_vreji_log");
-			std::fs::remove_dir_all(dir).ok();
-			std::fs::create_dir_all(dir).ok();
-			std::env::set_var("DB_PATH_LOG", dir);
-		});
-	}
+	/// Where vreji's tests log: the workspace's one test log,
+	/// [`common::test_env::log_db`] — emptied per run, so this test never
+	/// reads whatever a previous one left.
+	fn log_db() { common::test_env::log_db(); }
 
 	/// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
 	/// so anything left behind is RAM held for the rest of the boot.

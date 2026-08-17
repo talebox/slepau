@@ -20,7 +20,7 @@ use common::{
 	},
 	stage::Verdict,
 	utils::{fnv1a, LockedAtomic, REGEX_TITLE},
-	vreji::log_ip_user_id,
+	vreji::log_actor_id,
 };
 use log::{info, warn};
 use serde_json::{json, Value};
@@ -239,22 +239,26 @@ fn dispatch(
 						Ok((users_to_notify, diff, db_chunk)) => {
 							broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
 							conf().notify_saved();
-							log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
+							log_actor_id("chunk_edit", ip.0, user, id.inner().into());
 							return Ok(Some(MessageType::Ok.into()));
 						},
 						Err(err) => {
-							log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
+							log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
 							return Ok(Some((MessageType::Error, &format!("{err:?}")).into()));
 						},
 					}
 				} else {
 					// Request for "chunks/<id>/value"
 					if let Some(v) = db.read().unwrap().get_chunk(id, user) {
+						// Socket reads were the unlogged majority — without this the
+						// Alive story undercounts the very thing it narrates.
+						log_actor_id("chunk_view", ip.0, user, id.inner().into());
 						return Ok(Some((&ChunkValue::from(v)).into()));
 					}
 				}
 			} else if piece.is_none() {
 				if let Some(v) = db.read().unwrap().get_chunk(id, user) {
+					log_actor_id("chunk_view", ip.0, user, id.inner().into());
 					return Ok(Some(
 						(&ChunkView::from((v, user.as_str(), ViewType::Edit)).badge(&badges)).into(),
 					));
@@ -574,7 +578,7 @@ pub(crate) fn write_journaled(
 	// this attempt changed nothing while still learning where it landed
 	if let Some(op) = &op {
 		if let Some(recorded) = db.read().unwrap().op_seen(user, op) {
-			log_ip_user_id("chunk_replay", ip.0, user, id.inner().into());
+			log_actor_id("chunk_replay", ip.0, user, id.inner().into());
 			// `..recorded` carries the *original* sequence: the replay is a
 			// no-op, so waiting on a fresh one would be waiting on a seal
 			// this write was never going to be in
@@ -651,7 +655,7 @@ pub(crate) fn write_journaled(
 		// `chunk_put`/`chunk_edit`/`chunk_conflict` beside it, and what this
 		// record answers is which phone put it there.
 		if let Some(device) = &signed {
-			log_ip_user_id(
+			log_actor_id(
 				"chunk_signed",
 				ip.0,
 				user,
@@ -681,7 +685,7 @@ pub(crate) fn write_journaled(
 			.tx_resource
 			.send(ResourceMessage::from(("chunks", users_to_notify)))
 			.ok();
-		log_ip_user_id("chunk_put", ip.0, user, id.inner().into());
+		log_actor_id("chunk_put", ip.0, user, id.inner().into());
 		return Ok(Journaled::Landed(record(
 			db,
 			landed(Outcome::Created, id, None),
@@ -712,14 +716,14 @@ pub(crate) fn write_journaled(
 		match updated {
 			Ok((users_to_notify, diff, db_chunk)) => {
 				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
-				log_ip_user_id("chunk_edit", ip.0, user, id.inner().into());
+				log_actor_id("chunk_edit", ip.0, user, id.inner().into());
 				return Ok(Journaled::Landed(record(
 					db,
 					landed(Outcome::Applied, id, None),
 				)?));
 			},
 			Err(err) => {
-				log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
+				log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
 				return Ok(Journaled::Refused(format!("{err:?}")));
 			},
 		}
@@ -741,7 +745,7 @@ pub(crate) fn write_journaled(
 		})
 		.unwrap_or(false);
 	if !writable {
-		log_ip_user_id("chunk_edit_error", ip.0, user, id.inner().into());
+		log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
 		return Ok(Journaled::Refused("AuthError".into()));
 	}
 
@@ -765,8 +769,8 @@ pub(crate) fn write_journaled(
 		.send(ResourceMessage::from(("chunks", users)))
 		.ok();
 
-	log_ip_user_id("chunk_conflict", ip.0, user, id.inner().into());
-	log_ip_user_id("chunk_put", ip.0, user, conflict_id.inner().into());
+	log_actor_id("chunk_conflict", ip.0, user, id.inner().into());
+	log_actor_id("chunk_put", ip.0, user, conflict_id.inner().into());
 	// A conflict copy *is* the write landing, as a copy — so it seals like
 	// any other write, and the entry waits for that seal like any other
 	Ok(Journaled::Landed(record(
@@ -1563,6 +1567,52 @@ mod tests {
 				assert_eq!(r.value.as_deref(), Some("\"NotFound\""));
 			}
 		}
+	}
+
+	/// Socket reads were the unlogged majority; `chunk_view` is the fix.
+	/// Both read arms (`chunks/<id>` and `chunks/<id>/value`) must leave a
+	/// record — so each one is read by a *different* user, and both have to
+	/// show up. Counting records instead would pass with one arm logging
+	/// twice, or with another test in this binary reading the same id.
+	#[test]
+	fn socket_reads_log_chunk_view() {
+		let (db, ctx, _rx) = test_setup();
+		let since = common::test_env::log_db_since();
+		let id = seed_id(&db);
+		let id_quint = id.to_quint();
+
+		// Edit-view read (`chunks/<id>`), by the owner
+		dispatch(
+			msg(&format!("chunks/{id}")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap();
+		// Value read (`chunks/<id>/value`), by the reader it's shared with
+		dispatch(
+			msg(&format!("chunks/{id}/value")),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap();
+
+		let readers: Vec<_> = common::test_env::logged_since("chunk_view", since)
+			.into_iter()
+			.filter(|v| v.id.as_deref() == Some(&id_quint))
+			.filter_map(|v| v.user)
+			.collect();
+		assert!(
+			readers.iter().any(|u| u == "john"),
+			"the edit-view read should log chunk_view, got {readers:?}"
+		);
+		assert!(
+			readers.iter().any(|u| u == "nina"),
+			"the value read should log chunk_view, got {readers:?}"
+		);
 	}
 
 	#[test]

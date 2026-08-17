@@ -23,18 +23,13 @@ use common::{
 	conf::Conf,
 	init::{backup::backup_service, init, pool},
 	node::{Intake, Plane},
+	test_env::TmpDir,
 	utils::{get_secs, LockedAtomic},
 	wire::WireHandle,
 	Cache,
 };
 use serde_json::{json, Value};
-use test_env::TmpDir;
 use tokio::sync::watch;
-
-// An integration test is its own crate, so the guard comes in by path
-// rather than as a second copy of the same 30 lines.
-#[path = "../src/test_env.rs"]
-mod test_env;
 
 /// Everything this test owns, in one throwaway directory — taken away
 /// again when the test passes, kept when it doesn't.

@@ -8,12 +8,13 @@
 	 *
 	 *   parked   the serration along the top edge and this island's gear at
 	 *            the corner, with the chrome's visit/jam schedule.
-	 *   opening  the gear rolls out of the corner *along the frame* — down the
-	 *            serration, round the inside of the top corner the rack stands
-	 *            in, down the overlay's rack — and lands on the curve's head
-	 *            seat, meshed the whole way (`@utils/flight`). The serration
-	 *            fades out as the rack fades in; the rest of the machine enters
-	 *            only after the head has landed (`@utils/entrance`).
+	 *		opening  the gear rolls out of the corner *along the frame* — along the
+	 *		         serration to the corner point, where it stands still while the
+	 *		         serration fades out and the rack fades in and it scales to the
+	 *		         rack's pitch, then down the overlay's rack — and lands on the
+	 *		         curve's head seat, meshed at both bookends (`@utils/flight`).
+	 *		         The rest of the machine enters only after the head has landed
+	 *		         (`@utils/entrance`).
 	 *   open     the overlay's curve, exactly as `Gears.svelte` drew it.
 	 *   closing  the reverse, from wherever the gear is — the others fade out
 	 *            where they stand, the head rolls home, the serration returns.
@@ -33,10 +34,10 @@
 	 * chrome's schedule, the flight, the dive and the entrance, and everything
 	 * painted is a pure function of those readings.
 	 *
-	 * Which edge all of this happens on is `side`, and the machine moves as one
-	 * piece — corner, hitbox, notch, column and curve. Not for symmetry's sake:
-	 * the roll's sense is the geometry's, and only one of the two corners agrees
-	 * with a given rack (see `side`).
+	 *		Which edge all of this happens on is `side`, and the machine moves as one
+	 *		piece — corner, hitbox, notch, column and curve. The corner is a stationary
+	 *		handover either way: the two racks may agree or disagree about which way
+	 *		the gear turns, and a standstill is honest under both (see `side`).
 	 *
 	 * The geometry may decline: a box the curve won't seat falls back to the
 	 * old overlay (`Gears` in a stage anchored to the same edge, a crossfade),
@@ -89,9 +90,7 @@
 		turns_for,
 		dphi_for,
 		smooth,
-		ease_out,
-		ease_out_inv,
-		stall,
+		ease_in_out,
 		clamp01,
 		lerp,
 	} from "@utils/flight";
@@ -125,16 +124,19 @@
 	 * either edge the gear parks top-left, rolls a little way along the serration
 	 * to where the rack's descent line is, and goes down.
 	 *
-	 * What *does* change is the corner itself, and it is the interesting part. A
-	 * gear rolling towards the right turns clockwise, and so does one descending a
-	 * right-edge rack — those agree, so that trip is one unbroken roll. A
-	 * *left*-edge rack is descended counter-clockwise, so the two ends of this
-	 * trip want opposite senses and something has to give. The corner gives: it is
-	 * the one stretch where no teeth are engaged, so the gear eases its spin down
-	 * to nothing, stands still for a beat, and takes up the other sense before the
-	 * first tooth of the rack (`march`'s sense blend, and the stall in `step`).
+	 * What *does* change is which way the gear rolls along the serration
+	 * (towards the left edge or the right) and which way it turns descending
+	 * the rack — geometry, not a choice. The two ends of the trip are free to
+	 * disagree about sense (a right-edge rack is descended clockwise, a
+	 * left-edge one counter-clockwise, and the serration rolls one way for a
+	 * given direction), and the corner is where that is settled: the gear
+	 * rolls to the corner point (the one place its centre can sit meshed with
+	 * the serration at the y the serration demands and the rack at the x the
+	 * rack demands), stands still, and the two racks cross-fade under it while
+	 * it scales to the rack's pitch — a stationary handover, not a rolling one.
 	 * That is how a hand transfers a part between two counter-running surfaces,
-	 * and it is a reversal you can *watch* rather than a slip you can't.
+	 * and it is a reversal you can *watch* rather than a slip you can't
+	 * (`step_flight`, `flight_path`).
 	 */
 	export let side = "right";
 
@@ -426,7 +428,6 @@
 			d1: path.L,
 			R: rot_top(px(now.x, CK), now.turns, top_o),
 			s0: s,
-			...spin_of(path),
 		};
 		tempo(fl);
 		mode = "opening";
@@ -445,10 +446,6 @@
 			fl.d1 = 0;
 			fl.s0 = s;
 			tempo(fl);
-			// turned around inside the corner: the serration handoff is planned
-			// from here — this trip never crosses the rack boundary that plans it
-			if (fl.d > fl.path.LA && fl.d <= fl.path.LA + fl.path.LARC)
-				plan_fix(fl, fl.d);
 			mode = "closing";
 			return;
 		}
@@ -471,7 +468,6 @@
 			d1: 0,
 			R: rot_desc(s_map * head.at[1], phiu + dphi, desc_o()),
 			s0: s,
-			...spin_of(path),
 		};
 		tempo(fl);
 		mode = "closing";
@@ -480,43 +476,39 @@
 	}
 
 	const dur_of = (len) => Math.max(1.0, Math.min(2.5, len / SPEED));
-	/**
-	 * Seconds the gear stands still in the corner when the trip's two racks
-	 * disagree about which way it should be turning — long enough to read as a
-	 * handover, short enough that nobody is waiting for it. Spent *in addition* to
-	 * the roll, never out of it: a turnaround that stole its own time would rush
-	 * the two rolls it exists to separate.
-	 */
-	const TURNAROUND = 0.22;
 
-	/** the corner's two ends: the sense leg A leaves with (rolling towards the
-	 * seat, which `rot_top` makes clockwise for +x) and the one leg C's rack
-	 * demands (its σ). Equal on the right edge — one unbroken roll; opposite on
-	 * the left — a turnaround. See `side`. */
-	const spin_of = (path) => ({
-		sA: -path.sx,
-		sC: -Math.sign(rack_sigma(crv.rails[0])),
-	});
-
-	/**
-	 * The trip's clock: how long it takes, and where in it the corner's turnaround
-	 * falls. Called for a fresh trip *and* for every mid-flight reversal, because
-	 * both the span and the stall's place in it change when the gear turns back.
+	/** the trip's clock: three phases — roll to the corner, standstill
+	 *  transform, roll from the corner — each leg eased in-out (zero velocity
+	 *  at the standstill, or it would skid into it), the transform a fixed
+	 *  `FADE` where the racks cross-fade and the gear scales. A trip that
+	 *  doesn't cross the corner (reversed inside one leg) is a single roll,
+	 *  no transform.
 	 *
-	 * `rev` is a fraction of the **span**, not of the path, so a trip that starts
-	 * or ends inside the corner gets the stall in the right place — and a trip
-	 * whose span doesn't contain it (turned around past the corner, or short of it)
-	 * gets none, rather than a stall pinned to an end where it would read as a
-	 * hitch on departure.
-	 */
+	 *  `tr_done` is reset here so every fresh trip — and every mid-flight
+	 *  reversal, which re-enters `tempo` — re-runs the transform's handoff
+	 *  (`dphi` on open, `plan_fix` on close) exactly once. */
+	const FADE = 0.3;
 	function tempo(f) {
-		const span = f.d1 - f.d0;
-		const d_rev = f.path.LA + f.path.LARC / 2;
-		f.rev = span ? (d_rev - f.d0) / span : 0;
-		const turns_over = f.sA !== f.sC && f.rev > 0.02 && f.rev < 0.98;
-		f.hold = turns_over && !reduce.matches ? TURNAROUND : 0;
-		f.T = reduce.matches ? 0 : dur_of(Math.abs(span)) + f.hold;
+		f.tr_done = false;
+		if (reduce.matches) {
+			f.T = 0;
+			return;
+		}
+		const LA = f.path.LA;
+		const crosses =
+			Math.min(f.d0, f.d1) <= LA + 1e-9 && Math.max(f.d0, f.d1) >= LA - 1e-9;
+		if (!crosses) {
+			f.crosses = false;
+			f.T = dur_of(Math.abs(f.d1 - f.d0));
+			return;
+		}
+		f.crosses = true;
+		f.tBefore = Math.abs(LA - f.d0) > 1e-6 ? dur_of(Math.abs(LA - f.d0)) : 0;
+		f.tTR = FADE;
+		f.tAfter = Math.abs(f.d1 - LA) > 1e-6 ? dur_of(Math.abs(f.d1 - LA)) : 0;
+		f.T = f.tBefore + f.tTR + f.tAfter;
 	}
+
 	const desc_o = () => ({
 		s: s_map,
 		N: head.teeth,
@@ -524,119 +516,87 @@
 		slide: crv.rack_slide,
 		sigma: rack_sigma(crv.rails[0]),
 	});
-	/** the flight's scale: chrome pitch to overlay pitch, spent **round the
-	 * corner** — the one stretch where nothing is meshed. On either rack the
-	 * gear is the size that rack's teeth demand, or it skids. */
-	const scale_at = (f, d) =>
-		lerp(pxmu, s_map, smooth(clamp01((d - f.path.LA) / f.path.LARC)));
 
-	/**
-	 * Which way the gear is turning at `d` through the corner: the sense leg A
-	 * leaves with at the start, the one leg C demands at the end, eased between.
-	 *
-	 * Where the two agree this is a constant and the corner is one unbroken roll
-	 * — the right-edge trip, untouched. Where they disagree (a left-edge rack is
-	 * descended the other way) it passes through **zero at the arc's middle**: the
-	 * spin winds down to nothing and comes back the other way. That is the whole
-	 * of the mirror's honesty. Nothing is meshed across the corner, so a reversal
-	 * here costs no tooth — the one thing that would be a lie is reversing while
-	 * *engaged*, and the blend is pinned to each rack's own sense at the two ends
-	 * precisely so it never is.
-	 */
-	const sense_at = (f, d) =>
-		lerp(f.sA, f.sC, smooth(clamp01((d - f.path.LA) / f.path.LARC)));
-
-	/**
-	 * The **signed** degrees the corner spends between `a` and `b` — the sense
-	 * blend integrated, the radius growing through it (`scale_at`), so it stays a
-	 * small numeric sum.
-	 *
-	 * One function, read two ways, and that is deliberate: `march` rolls forward
-	 * through the corner and `plan_fix` un-rolls back to its start to solve the
-	 * serration handoff. They are the same integral, so they cannot disagree about
-	 * the corner by a degree — which they would the moment one of them held its
-	 * own opinion about the sign.
-	 */
-	function arc_spin(f, a, b) {
-		const n = 24;
-		const h = (b - a) / n;
-		let sum = 0;
-		for (let i = 0; i < n; i++) {
-			const at = a + h * (i + 0.5);
-			sum += (h * sense_at(f, at)) / (scale_at(f, at) * head.r);
-		}
-		return (sum * 180) / Math.PI;
+	/** the corner's serration handoff, for the trip home. Whole teeth into the
+	 *  tick count (the serration's travel wraps per pitch, the gear's picture
+	 *  repeats per tooth, so those move nothing), sub-tooth left over — spent
+	 *  during the stationary transform as a rotation lerp (`step_flight`'s
+	 *  phase 2), where nothing is meshed and a few degrees cannot be seen. */
+	function plan_fix(f) {
+		const x1 = f.path.at(f.path.LA).x;
+		f.turns += Math.round(turns_for(f.R, x1, f.top) - f.turns);
+		f.fix = { need: rot_top(x1, f.turns, f.top) - f.R };
 	}
-	/**
-	 * Entering the arc on the way home, the serration's seat must be met — but
-	 * the serration may not be *moved* to meet it: it is fully visible by then,
-	 * and a rack sliding half a tooth to catch a gear is the jump this whole
-	 * file exists to refuse. So the handoff is folded into **whole teeth** of
-	 * tick count — the serration's travel wraps per pitch and the gear's picture
-	 * repeats per tooth, so those move nothing — and the sub-tooth left over is
-	 * spent on the gear across the arc, where nothing is meshed and a few
-	 * degrees of extra roll cannot be seen.
-	 */
-	function plan_fix(f, d_from) {
-		const b1 = f.path.LA;
-		// un-roll back to the arc's start: exactly the spin `march` spends going the
-		// other way, subtracted (see `arc_spin`)
-		const free = f.R - arc_spin(f, b1, d_from);
-		const x1 = f.path.at(b1).x;
-		f.turns += Math.round(turns_for(free, x1, f.top) - f.turns);
-		f.fix = { need: rot_top(x1, f.turns, f.top) - free, from: d_from };
-	}
-	/** …that spend, cumulative at d — 0 where the arc was entered, whole at the
-	 * serration's end. Applied as increments, so a reversal un-spends it. */
-	const fix_at = (f, d) =>
-		f.fix
-			? f.fix.need *
-				smooth(
-					clamp01((f.fix.from - d) / Math.max(f.fix.from - f.path.LA, 1e-9)),
-				)
-			: 0;
 
-	/**
-	 * Advance the roll from `f.d` to `d_to`, regime by regime. On the straights
-	 * the rotation is the rack's seat equation — positional, exact. Round the
-	 * corner nothing is meshed and the sense integrates. Each boundary crossed
-	 * in the direction of travel settles its handoff: onto the overlay's rack,
-	 * the machine's phase offset (free — everything phase-bearing is still
-	 * faded out); onto the serration, the sub-tooth `plan_fix` has already
-	 * spent, so the landing is a snap of numeric dust and the serration never
-	 * moves.
-	 */
-	function march(f, d_to) {
-		let d = f.d;
-		const [b1, b2] = [f.path.LA, f.path.LA + f.path.LARC];
-		const dir = Math.sign(d_to - d);
-		if (!dir) return;
-		for (let guard = 0; guard < 8 && Math.abs(d - d_to) > 1e-9; guard++) {
-			let stop = d_to;
-			for (const b of [b1, b2])
-				if (dir > 0 ? d < b - 1e-9 && b < stop : d > b + 1e-9 && b > stop)
-					stop = b;
-			const mid = (d + stop) / 2;
-			if (mid <= b1) f.R = rot_top(f.path.at(stop).x, f.turns, f.top);
-			else if (mid >= b2) f.R = rot_desc(f.path.at(stop).y, phiu + dphi, f.desc);
-			else {
-				// Nothing is meshed here, so the sense is not pinned to a rack — it is
-				// handed from leg A's to leg C's across the arc (`sense_at`), which is a
-				// no-op where they agree and a turnaround where they don't.
-				f.R += fix_at(f, stop) - fix_at(f, d) + arc_spin(f, d, stop);
-			}
-			if (dir > 0 && Math.abs(stop - b2) < 1e-9) {
-				dphi = dphi_for(f.R, f.path.at(stop).y, phiu, f.desc);
-				f.fix = null;
-			}
-			if (dir < 0 && Math.abs(stop - b2) < 1e-9) plan_fix(f, b2);
-			if (dir < 0 && Math.abs(stop - b1) < 1e-9) {
-				f.R = rot_top(f.path.at(stop).x, f.turns, f.top);
-				f.fix = null;
-			}
-			d = stop;
+	/** the trip's clock: three phases (roll to corner, stationary transform,
+	 *  roll from corner), each leg eased in-out so it arrives at and departs
+	 *  the standstill at zero velocity. The transform is where the two racks
+	 *  cross-fade and the gear scales — and, on close, where the sub-tooth
+	 *  rotation lerp is spent (`plan_fix`).
+	 *
+	 *  `fl.tr` is the rack's visibility (0 on the serration, 1 on the rack,
+	 *  smoothstepped across the transform) — `paint` reads it for scale and
+	 *  fade. The handoffs fire once per transform, gated by `tr_done`: `dphi`
+	 *  on open (the rack is phased to the gear, hidden by the fade-in),
+	 *  `plan_fix` on close (the serration's whole teeth are folded, sub-tooth
+	 *  left for the lerp). */
+	function step_flight(f, u, s) {
+		const LA = f.path.LA;
+		const open = f.d0 < f.d1;
+		if (!f.crosses) {
+			// a roll within one leg — no corner crossed, no transform
+			const d = lerp(f.d0, f.d1, ease_in_out(u));
+			f.d = d;
+			f.tr = d <= LA ? 0 : 1;
+			if (d <= LA) f.R = rot_top(f.path.at(d).x, f.turns, f.top);
+			else f.R = rot_desc(f.path.at(d).y, phiu + dphi, f.desc);
+			return;
 		}
-		f.d = d_to;
+		const t = u * f.T;
+		if (t <= f.tBefore) {
+			// phase 1: roll to the corner
+			const p = ease_in_out(f.tBefore > 0 ? t / f.tBefore : 0);
+			f.d = lerp(f.d0, LA, p);
+			f.tr = f.d0 <= LA ? 0 : 1;
+			if (f.d <= LA) f.R = rot_top(f.path.at(f.d).x, f.turns, f.top);
+			else f.R = rot_desc(f.path.at(f.d).y, phiu + dphi, f.desc);
+		} else if (t <= f.tBefore + f.tTR) {
+			// phase 2: stationary transform at the corner
+			const p = f.tTR > 0 ? smooth((t - f.tBefore) / f.tTR) : 1;
+			f.d = LA;
+			if (open) {
+				// serration → rack: phase the rack to the gear (hidden by the
+				// fade-in), then track the rack's equation — `phiu` keeps ticking
+				// through the standstill, so holding R fixed would snap at the
+				// leg-C handoff. The crossfade hides the skid on the serration.
+				if (!f.tr_done) {
+					const R_A = rot_top(f.path.at(LA).x, f.turns, f.top);
+					dphi = dphi_for(R_A, f.path.at(LA).y, phiu, f.desc);
+					f.fix = null;
+					f.tr_done = true;
+				}
+				f.tr = p;
+				f.R = rot_desc(f.path.at(LA).y, phiu + dphi, f.desc);
+			} else {
+				// rack → serration: fold the whole teeth, lerp the sub-tooth
+				if (!f.tr_done) {
+					plan_fix(f);
+					f.tr_done = true;
+				}
+				f.tr = 1 - p;
+				const R_C = rot_desc(f.path.at(LA).y, phiu + dphi, f.desc);
+				const R_A = rot_top(f.path.at(LA).x, f.turns, f.top);
+				f.R = lerp(R_C, R_A, p);
+			}
+		} else {
+			// phase 3: roll from the corner
+			const p = ease_in_out(f.tAfter > 0 ? (t - f.tBefore - f.tTR) / f.tAfter : 0);
+			f.d = lerp(LA, f.d1, p);
+			f.tr = f.d1 <= LA ? 0 : 1;
+			f.fix = null;
+			if (f.d <= LA) f.R = rot_top(f.path.at(f.d).x, f.turns, f.top);
+			else f.R = rot_desc(f.path.at(f.d).y, phiu + dphi, f.desc);
+		}
 	}
 
 	/** the frame's timers: flight, entrance, dive — all on the machine's seconds,
@@ -646,22 +606,7 @@
 		if ((mode === "opening" || mode === "closing") && fl) {
 			const u = fl.T > 0 ? clamp01((s - fl.s0) / fl.T) : 1;
 			fl.u = u;
-			// The clock, then the ease, then the distance — and the stall goes in
-			// *first*, on the clock, because a plateau in time survives the ease
-			// (`stall`'s note) while one in distance would not be a standstill at all.
-			// `ease_out_inv` is what puts it at the place on the path rather than at
-			// the matching moment, which are not the same thing under an ease.
-			if (fl.path)
-				march(
-					fl,
-					lerp(
-						fl.d0,
-						fl.d1,
-						ease_out(
-							fl.hold ? stall(u, ease_out_inv(fl.rev), fl.hold / fl.T) : u,
-						),
-					),
-				);
+			if (fl.path) step_flight(fl, u, s);
 			if (u >= 1) {
 				if (fl.path && fl.d1 > fl.d0) land_open(s);
 				else land_park();
@@ -934,8 +879,7 @@
 		let tag_op = 1;
 		if (mode === "opening" || mode === "closing") {
 			if (fl?.path) {
-				const past = fl.d - fl.path.LA - fl.path.LARC;
-				rack_op = smooth(clamp01(past / (fl.path.LC * 0.6)));
+				rack_op = fl.tr;
 				if (mode === "closing") others = others_base * (1 - smooth(clamp01((s - fl.s0) / 0.25)));
 			} else {
 				// seatless: a timed crossfade, the machine fading whole
@@ -1008,7 +952,7 @@
 			const at = fl.path.at(fl.d);
 			x = at.x;
 			y = at.y;
-			k = scale_at(fl, fl.d);
+			k = lerp(pxmu, s_map, fl.tr);
 			R = fl.R;
 			if (serr_op > 0.001) css_set("--slide", travel(fl.turns));
 		} else if (mode === "open") {

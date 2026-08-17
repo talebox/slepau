@@ -341,6 +341,26 @@ never be the signal; the retraction/off-pitch geometry has to carry
 it, with stillness as reinforcement only. The disengage satisfies this
 by construction.
 
+**Both stops are coasts, and stopping means stopping the clock —
+built** (`gears/clutch.js`). Neither is an event: a wheel does not
+hit a wall. The machine's stop turns its own time down over two teeth
+and *leaves it stopped*, so letting go starts it where it stood rather
+than wherever the world's clock got to meanwhile — the reason the one
+clock is now a number this loop adds to instead of a reading of
+`performance.now()`. That is path-dependent and it is meant: what "not
+a physics engine" refuses is an integrated *picture*, and here the
+position of every part is still a pure function of the one number.
+
+A gear coasts the same way on its own, and **coming back is mesh math,
+not an ease**. It stood still while the machine turned, so its phase is
+out by any old fraction of a tooth — and a fraction of a tooth does not
+re-engage, it grinds. Teeth are periodic, so a lag of a *whole* tooth
+is no lag at all: the bite lands on the nearest one, paying the
+difference by turning a few percent slow or fast on the way in, where
+the gear is off its bearing anyway and has the room. Two teeth of
+window is what makes that price a few percent rather than a visible
+reversal, and `gears.test.js` draws the landing to prove it meshes.
+
 Also retired with the bar: the profile picture. `UserImg.svelte:20`'s
 2px `#ef6c00` admin outline was the only ambient admin cue; it is
 duplicated as a text tag in the identity card (`Identity.svelte:102`),
@@ -603,7 +623,10 @@ decisions, and one thing shelved:
 And two things the ring hid and the train didn't. A stopped gear kept
 following the clock — `held = phiu` in a reactive statement makes phiu
 a dependency, so the frozen frame was recomputed every frame it was
-meant to be ignoring; it is a per-name map read through a call now. And
+meant to be ignoring; it is a per-name map read through a call now,
+and that map has since become the clutch (above), which coasts rather
+than freezes but keeps the same rule about what may not be a
+dependency. And
 a jam anywhere used to stop everything to its right: the right rack is
 a **driver** — both racks are the one rim, unrolled — so the walk runs
 from every end a run is driven from, and a gear only stops when the jam
@@ -851,6 +874,7 @@ Where it lives:
 | | |
 |---|---|
 | `web/common/utils/gears.js` | `rack_h`, `seat_h`, `retract` — the serration, the seat, the disengage; `solve_curve` — the overlay's narrow pose |
+| `web/common/utils/gears/clutch.js` | the disengage in *time*: the coast off the one clock, and the bite back onto a tooth of it |
 | `web/common/utils/chrome.js` | the knobs, the poses, the visit/jam/whirr schedule |
 | `web/common/stores/chrome.js` | `work$` and the four events |
 | `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |

@@ -377,6 +377,16 @@
 		real mesh does and may be far too much for one unsaved draft. The stop is
 		also the frozen frame, which is why stillness alone can never be the signal.
 	</p>
+	<p class="note">
+		Both stops are <b>coasts</b> — metal has mass, and neither is an event. The
+		machine turns its own clock down over two teeth and then <i>leaves it
+		stopped</i>, so letting go starts it where it stood instead of wherever the
+		wall clock got to meanwhile. A gear does the same on its own, and coming
+		back it <b>bites onto a tooth</b>: it stood still while the machine turned,
+		so its phase is out by any old fraction — and a fraction of a tooth doesn't
+		re-engage, it grinds. It pays the difference by turning a few percent slow
+		or fast on the way in, where it is out of mesh anyway and has the room.
+	</p>
 
 	<div class="controls">
 		<span class="toggles">

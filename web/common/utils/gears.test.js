@@ -5,6 +5,12 @@ import {
 	solve_train,
 	solve_curve,
 	stalled,
+	clutch,
+	lag,
+	drift,
+	landed,
+	SLIP,
+	TOOTH_PHI,
 	gear,
 	rack_h,
 	seat_h,
@@ -488,6 +494,126 @@ test("it is leaving the rack, not being a curve, that frees the machine", () => 
 			.every((g) => g.retract.d > 0),
 		"a curve that leaves the rack keeps the disengage"
 	);
+});
+
+// ── …and the disengage in time ─────────────────────────────────────────
+
+/** how long a gear is held out, in cycles — deliberately awkward stretches */
+const HOLDS = [0, 0.013, 0.37, 1, 2.618, 9.13, 40.5];
+/** the slip out and the slip back, for a gear held out that long */
+const out_and_back = (hold) => {
+	const off = clutch(0, null, true);
+	const on = clutch(SLIP + hold, off, false);
+	// a hair past the end of the bite: (a + b) − a is not always b, and a frame
+	// landing on the window's last float is not what any of this is about
+	return { off, on, end: on.at + SLIP + 1e-9 };
+};
+
+test("a gear coasts to a stop rather than hitting a wall", () => {
+	const s = clutch(0, null, true);
+	assert.equal(lag(s, 0), 0, "it leaves from where it was");
+	assert.equal(drift(s, 0), 0, "…at the speed it had");
+	let prev = -Infinity;
+	for (let k = 0; k <= 20; k++) {
+		const d = drift(s, (SLIP * k) / 20);
+		assert.ok(d >= prev - 1e-12, `the slip went back on itself at ${k}/20`);
+		prev = d;
+	}
+	assert.ok(Math.abs(drift(s, SLIP) - 1) < 1e-12, "and it ends stopped");
+	// …and stays stopped, with no state saying so: from a machine that keeps
+	// turning, a still gear is a lag growing at exactly the machine's rate.
+	assert.ok(Math.abs(lag(s, SLIP + 3) - lag(s, SLIP) - 3) < 1e-12, "it crept");
+});
+
+test("a gear that comes back lands on a tooth, however long it was out", () => {
+	// The whole reason the bite is mesh math and not an ease: the machine keeps
+	// turning while the gear stands there, so by the time it is asked back its
+	// lag is *any* number — and only a whole number of teeth re-engages.
+	for (const hold of HOLDS) {
+		const { on, end } = out_and_back(hold);
+		const teeth = lag(on, end) * STEP;
+		assert.ok(
+			Math.abs(teeth - Math.round(teeth)) < 1e-9,
+			`held ${hold}: landed ${teeth} teeth behind`
+		);
+		assert.ok(Math.abs(drift(on, end)) < 1e-12, `held ${hold}: still catching up`);
+		assert.ok(landed(on, end), `held ${hold}: never arrived`);
+		assert.ok(!landed(on, on.at + SLIP / 2), `held ${hold}: arrived early`);
+	}
+});
+
+test("nothing in a slip runs backwards, or faster than the machine", () => {
+	// The window is two teeth wide precisely so this holds (see SLIP): the
+	// alignment a bite owes is at most half a tooth either way, and over two
+	// teeth that is a few percent of speed rather than a visible reversal.
+	for (const hold of HOLDS) {
+		const { off, on } = out_and_back(hold);
+		for (const [s, t0] of [
+			[off, 0],
+			[on, SLIP + hold],
+		])
+			for (let k = 0; k <= 40; k++) {
+				// the gear's own speed, as a fraction of the machine's
+				const rate = 1 - drift(s, t0 + (SLIP * k) / 40);
+				assert.ok(
+					rate > -0.05 && rate < 1.05,
+					`held ${hold}: ${rate.toFixed(3)} of machine speed at ${k}/40`
+				);
+			}
+	}
+});
+
+test("a slip interrupted is one motion, not a jolt", () => {
+	// somebody saves while the gear is still slowing down
+	const off = clutch(0, null, true);
+	const at = SLIP * 0.4;
+	const on = clutch(at, off, false);
+	assert.ok(Math.abs(lag(on, at) - lag(off, at)) < 1e-12, "it jumped");
+	assert.ok(Math.abs(drift(on, at) - drift(off, at)) < 1e-12, "it lurched");
+	const teeth = lag(on, at + SLIP) * STEP;
+	assert.ok(Math.abs(teeth - Math.round(teeth)) < 1e-9, "and it still lands");
+});
+
+test("a re-solve doesn't restart a slip", () => {
+	// `stalled` answers with a fresh Set on every solve — a resize, an island
+	// arriving, a layout switch — and a slip that began again on each of them
+	// would never finish, which is the frozen-sample bug wearing a new coat.
+	const s = clutch(0, null, true);
+	assert.equal(clutch(0.1, s, true), s, "the slip was restarted");
+	assert.equal(clutch(9, null, false), null, "a gear that never left has nothing to do");
+});
+
+test("a gear that has come back is exactly meshed again", () => {
+	// The claim the tooth-rounding is *for*, drawn rather than asserted about:
+	// the machine turns on to any phase at all while the gear is out, and the
+	// gear has to come back into the very gaps it left.
+	const r = solve_ring(apps([18, 34, 26, 41]));
+	const ring = ring_poly(r);
+	for (const hold of HOLDS) {
+		const { on, end } = out_and_back(hold);
+		const l = lag(on, end);
+		for (let f = 0; f < FRAMES; f++) {
+			const phi = end + f / FRAMES;
+			const rr = ring_spun(r, ring, phi * STEP);
+			r.planets.forEach((p, i) =>
+				assert.equal(
+					overlap(rr, spun(p, (phi - l) * STEP), true, false),
+					null,
+					`held ${hold}: planet${i} grinds at f${f}`
+				)
+			);
+		}
+		// …and the control, so the assertion above is known to be able to fail:
+		// half a tooth of lag is teeth into teeth.
+		const rr = ring_spun(r, ring, end * STEP);
+		assert.ok(
+			r.planets.some(
+				(p) =>
+					overlap(rr, spun(p, (end - l - TOOTH_PHI / 2) * STEP), true, false) !== null
+			),
+			`held ${hold}: half a tooth out and nothing grinds — the oracle is asleep`
+		);
+	}
 });
 
 // ── the train's shape ────────────────────────────────────────────────────────

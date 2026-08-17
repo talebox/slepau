@@ -83,6 +83,10 @@
 	import {
 		solve_machine,
 		stalled,
+		clutch,
+		lag,
+		landed,
+		SLIP,
 		STEP,
 		P,
 		PAD,
@@ -169,6 +173,11 @@
 	 * The other reading of the same fact, for comparison: in a real mesh one
 	 * jammed gear stops everything. Honest, dramatic, and possibly far too
 	 * alarming for one unsaved draft — which is why both are here.
+	 *
+	 * It stops the *clock*, not the frame: the machine coasts down over `SPIN`
+	 * and coasts back up, and while it is stopped its clock is stopped too — so
+	 * releasing it starts the machine where it stood rather than wherever the
+	 * wall clock had got to meanwhile. See the rAF loop.
 	 */
 	export let stop = false;
 	/**
@@ -254,6 +263,14 @@
 	// a gear rolling in over a crest has to know how fast that crest is
 	// turning, or it skids (see `entrance/roll.js`). One clock, one place.
 	const DUR = ENT.cycle;
+	/**
+	 * Seconds the whole machine takes to come to a stop, or to come back up to
+	 * speed — the very window the clutch gives one gear (two teeth of coasting,
+	 * about one tooth travelled), in the machine's seconds rather than its
+	 * phase, because a machine slowing down cannot be timed by its own turning.
+	 * One mass, one answer: the whole thing stops like the part does.
+	 */
+	const SPIN = SLIP * DUR;
 
 	const host = globalThis.location?.host ?? "";
 	/**
@@ -329,13 +346,23 @@
 		globalThis.document?.removeEventListener?.("visibilitychange", probe);
 	});
 
-	// ── the one clock (see header). Time-based fractions, so a paused tab
-	// resumes ahead but never apart; frozen outright for reduced motion,
-	// which leaves a readable, still-meshed frame at phi = 0. Rotations run
-	// on the *unbounded* fraction (--phiu): a gear's cycle is a whole number
-	// of teeth so the wrap is invisible either way, but the rim's name only
-	// comes back around after a full revolution — wrapping it per machine
-	// cycle would snap it home mid-spin.
+	// ── the one clock (see header). It is the machine's *own* time now — a
+	// number this loop adds to, not a reading of the wall clock — because
+	// `stop` has to be able to stop it: a machine paused against the world's
+	// clock is a machine being wound on while it stands there, and it lands
+	// wherever the world got to the moment it is let go. Frozen outright for
+	// reduced motion, which leaves a readable, still-meshed frame at phi = 0.
+	// Rotations run on the *unbounded* number (--phiu): a gear's cycle is a
+	// whole number of teeth so the wrap is invisible either way, but the rim's
+	// name only comes back around after a full revolution — wrapping it per
+	// machine cycle would snap it home mid-spin.
+	//
+	// Path-dependent, and knowingly (docs/ui/chrome.md, "Not a physics
+	// engine"): what that section refuses is an *integrated picture*, where a
+	// gear's place depends on how it got there and no two runs agree. Here
+	// there is still exactly one number, every position is still a pure
+	// function of it, and the only thing history decides is what o'clock the
+	// machine thinks it is.
 	let svg;
 	let raf;
 	let reduce;
@@ -346,6 +373,13 @@
 	// pausing/resuming can never desync it (see the header).
 	let visible = true;
 	let hidden = false;
+	/**
+	 * How much of its speed the machine is turning at, 0…1 — all `stop` does,
+	 * and the one thing between the world's seconds and the machine's. It walks
+	 * straight and is *read* through a smoothstep, so the coast has no kink at
+	 * either end: the machine leans off the throttle rather than dropping it.
+	 */
+	let spin = 1;
 	onMount(() => {
 		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
 		const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting));
@@ -353,22 +387,33 @@
 		const on_vis = () => (hidden = document.hidden);
 		document.addEventListener("visibilitychange", on_vis);
 
-		const t0 = performance.now();
+		let last = performance.now();
 		const tick = (t) => {
+			// A frame the main thread sat on for a second is not a second of
+			// machine: the cap is what keeps a long stall (or a tab coming back
+			// before the visibility event lands) a pause rather than a jump.
+			const dt = Math.min((t - last) / 1000, 0.1);
+			last = t;
 			// One clock, one reading. The entrance is *slaved* to the machine's
 			// own seconds rather than fed a private delta: its every phase was
 			// priced against where the teeth are drawn (`start`'s phi0), and a
 			// delta of its own — capped, paused differently, rounded differently
 			// — is a second epoch, drifting a walk out of the very gaps it paid
-			// for. Both freeze together and both resume together, ahead but
-			// never apart — the header's rule, now holding for the roll too.
-			if (!reduce.matches && visible && !hidden && !stop) {
-				const s = (t - t0) / 1000;
-				phiu = s / DUR;
-				svg.style.setProperty("--phi", phiu % 1);
-				svg.style.setProperty("--phiu", phiu);
-				svg.style.setProperty("--phi2", (s / conv_dur) % 1);
-				if (ent) ent = ent_advance(ent, s - ent_s0 - ent.t, false);
+			// for. Both freeze together and both resume together, and now both
+			// coast down together too — the header's rule, holding for the roll.
+			if (!reduce.matches && visible && !hidden) {
+				spin = Math.max(0, Math.min(1, spin + (stop ? -dt : dt) / SPIN));
+				const rate = spin * spin * (3 - 2 * spin);
+				// stopped is stopped: nothing to advance, nothing to write
+				if (rate) {
+					phiu += (dt * rate) / DUR;
+					const s = phiu * DUR;
+					svg.style.setProperty("--phi", phiu % 1);
+					svg.style.setProperty("--phiu", phiu);
+					svg.style.setProperty("--phi2", (s / conv_dur) % 1);
+					slipping(phiu);
+					if (ent) ent = ent_advance(ent, s - ent_s0 - ent.t, false);
+				}
 			} else if (ent && reduce.matches) {
 				ent = ent_advance(ent, 0, true); // the cut
 			}
@@ -442,31 +487,88 @@
 	 * whoever a one-mesh corridor traps simply fades in place). */
 	$: fin = ent ? frame_in(ent) : 1;
 
+	/** the clock's reading, in machine cycles — see the rAF loop above */
+	let phiu = 0;
 	/**
-	 * The clock's last reading, and the reading each stopped thing is held at.
+	 * …and the gears that aren't quite on it: name → the slip they are riding
+	 * (`gears/clutch.js`). A stopping gear coasts down over two teeth and a
+	 * returning one bites back onto a tooth of the machine's phase, so the
+	 * disengage reads as metal losing its drive rather than a frame dropping
+	 * out of the film.
 	 *
-	 * A gear that stops has to stop *where it was*, not snap back to the solved
-	 * frame — so it gets a frozen sample of the one clock rather than a clock of
-	 * its own. Same rule as the header's: nothing here has an epoch, and a
-	 * stopped thing is still described in the running thing's time.
+	 * Three things this has to get right, and all three were wrong before:
 	 *
-	 * Two things this has to get right, and both were wrong:
-	 *
-	 * - **The sample must not track the clock.** Written as `$: held = phiu`,
-	 *   Svelte makes the clock a dependency and re-runs it every frame: the
-	 *   "stopped" gear then follows the very clock it is supposed to have left,
-	 *   and disengages while still turning. Reading `phiu` inside a call is what
-	 *   keeps it out of the dependency list.
+	 * - **It must not track the clock.** Written as a reactive statement that
+	 *   mentions `phiu`, Svelte makes the clock a dependency and re-runs it
+	 *   every frame: the "stopped" gear then follows the very clock it is
+	 *   supposed to be leaving, and disengages while still turning. Reading
+	 *   `phiu` inside a call is what keeps it out of the dependency list — and
+	 *   `clutch` returning `prev` untouched is what keeps a re-solve (a resize,
+	 *   an island arriving) from restarting a slip already in flight.
 	 * - **It is per name, not one number.** A second jam ten seconds later must
 	 *   not shunt the first gear forward to catch up with it.
+	 * - **It is written to the metal, not through the markup.** The gear's own
+	 *   reading of --phiu changes every frame, and a per-frame re-render of
+	 *   four style attributes is exactly what the one clock exists to avoid.
+	 *   That is what `metal` is for, and why the group's style attribute below
+	 *   is written as two plain declarations: Svelte compiles those to one
+	 *   `setProperty` each, which leaves anything else on the element alone —
+	 *   an attribute it cannot parse becomes a `setAttribute` of the whole
+	 *   thing, and would wipe this every time the entrance moved a gear.
 	 */
-	let phiu = 0;
-	let held = {};
-	$: held = stopped_at(stopped);
-	function stopped_at(stopped) {
-		const out = {};
-		stopped.forEach((n) => (out[n] = held[n] ?? phiu));
-		return out;
+	let clutches = {};
+	/** name → the <g> the gear's metal is drawn in */
+	let metal = {};
+	/**
+	 * …and which gears are off their bearing right now: every jammed one, and
+	 * every one on its way back that hasn't matched speed yet.
+	 *
+	 * The return is **ordered**, the way a real one is — match speed, then
+	 * engage — and it has to be. The slide home is a 0.6s transition and the
+	 * bite is the whole of `SLIP`, so a gear that came home the moment the jam
+	 * cleared would ride the last second of it *seated* and a fraction of a
+	 * tooth out of phase, which is teeth into teeth. Parked until the clutch
+	 * has landed, the catching up happens where it is honest: off the bearing,
+	 * in daylight, where nothing it does can be a lie about mesh.
+	 */
+	let parked = new Set();
+	$: engage(stopped, jams);
+	function engage(names, out_of_mesh) {
+		// Reduced motion is the cut, here as everywhere else: the machine is a
+		// still, solved frame and the disengage is carried by the geometry alone,
+		// so there is nothing to coast down from and nothing to catch up with. It
+		// also has to be said out loud — without it a cleared jam would leave its
+		// gear parked forever, waiting on a landing that no clock is coming to.
+		if (reduce?.matches) {
+			clutches = {};
+			parked = new Set(out_of_mesh);
+			return;
+		}
+		for (const name of new Set([...Object.keys(clutches), ...names])) {
+			const s = clutch(phiu, clutches[name], names.has(name));
+			if (s) clutches[name] = s;
+			else delete clutches[name];
+		}
+		// a jam parks the gear at once — only the clutch may bring it home
+		for (const name of out_of_mesh) parked.add(name);
+		parked = parked;
+	}
+	/** every slipping gear's own reading of the one clock, this frame */
+	function slipping(phi) {
+		for (const name in clutches) {
+			const s = clutches[name];
+			metal[name]?.style.setProperty("--phiu", phi - lag(s, phi));
+			// …and a gear that has finished coming back is a whole number of teeth
+			// behind, which is a gear standing exactly where it stands: hand it to
+			// the one clock again, and nothing on screen moves by so much as a
+			// pixel. Otherwise every jam it ever had would cost it a lag forever.
+			if (landed(s, phi)) {
+				delete clutches[name];
+				metal[name]?.style.removeProperty("--phiu");
+				// at speed and on a tooth: now, and only now, it may drop back in
+				if (parked.delete(name)) parked = parked;
+			}
+		}
 	}
 
 	// ── the machine, solved. Exactly one pose per pass; which one, and why in
@@ -500,9 +602,8 @@
 	// with it; a spanning run is driven at both ends and loses only what is
 	// cut off from every driver).
 	$: jammed = new Set(jams);
+	/** a stopped gear — jammed, or cut off from every rack — coasts down */
 	$: stopped = stalled(runs, jams);
-	/** a stopped gear — jammed, or cut off from every rack — is held */
-	const frozen = (name, held) => (name in held ? `--phiu:${held[name]};` : "");
 
 	// The loop the train's rim rides: its word and its finish both wrap on
 	// `rim.D`, not on the tooth pitch (see gears/Conveyor.svelte). One period,
@@ -682,7 +783,8 @@
 				<!-- a jammed gear is retracted off its bearing, by the solved hop:
 				     out of mesh, with daylight, and *still* — but the geometry is
 				     what says so, since a still machine is also the reduced-motion
-				     machine -->
+				     machine. It stays there past the jam being cleared, until the
+				     clutch has it back at speed and on a tooth (see `parked`). -->
 				<!-- …and the whole of the gear — metal, hit target, label — comes up
 				     together, since they are one part arriving. See the mark above for
 				     why this is an attribute rather than another declaration. -->
@@ -692,21 +794,28 @@
 					style="transform:translate({e
 						? e.at[0]
 						: g.at[0] +
-							(jammed.has(g.name) ? g.retract.u[0] * g.retract.d : 0)}px,{e
+							(parked.has(g.name) ? g.retract.u[0] * g.retract.d : 0)}px,{e
 						? e.at[1]
 						: g.at[1] +
-							(jammed.has(g.name) ? g.retract.u[1] * g.retract.d : 0)}px)"
+							(parked.has(g.name) ? g.retract.u[1] * g.retract.d : 0)}px)"
 				>
 					<!-- `--spin` is the entrance's, *added* to the machine's own turn:
 					     the gear rolled here, so what it owes is a real rotation and not
-					     a correction. It is exactly zero the moment it seats. -->
+					     a correction. It is exactly zero the moment it seats.
+
+					     Both declarations are written out plainly, and that is load-
+					     bearing rather than tidiness: written so, Svelte compiles them
+					     to one `setProperty` each and leaves the rest of the element's
+					     style alone — which is what lets the clutch put this gear's own
+					     --phiu on the same node every frame (see `clutches`). Fold a
+					     conditional chunk back into the attribute and the compiler can
+					     no longer read it: it becomes one `setAttribute` of the whole
+					     string, wiping the clutch's write every time a gear moves. -->
 					<g
 						class="gear"
 						class:down={up[g.name] === false}
-						style="--turn:{g.turn}deg;{e ? `--spin:${e.spin}deg;` : ''}{frozen(
-							g.name,
-							held
-						)}"
+						bind:this={metal[g.name]}
+						style="--turn:{g.turn}deg;--spin:{e ? e.spin : 0}deg;"
 					>
 						<path d={g.path} />
 					</g>

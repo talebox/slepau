@@ -643,9 +643,9 @@
 		stroke-width={vb[0] * 0.0025}
 		class:glide={settled}
 		class:entering={!!ent}
-		style={safety
-			? `--tone:var(--tone-${safety});--rim-h:var(--tone-${safety}-h);--graffiti:${graffiti}`
-			: `--graffiti:${graffiti}`}
+		style="--tone:{safety ? `var(--tone-${safety})` : ''};--rim-h:{safety
+			? `var(--tone-${safety}-h)`
+			: ''};--graffiti:{graffiti}"
 		bind:this={svg}
 	>
 		{#if pose === "curve"}

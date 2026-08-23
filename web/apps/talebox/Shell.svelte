@@ -213,8 +213,11 @@
 <svelte:window on:keydown={on_key} />
 
 {#if home}
-	<!-- Home is the machine: the hero fills this layer, and the island's strips
-	     begin underneath it (`--machine-h`, shared by both). `dive` turns the
+	<!-- Home is the machine: the hero fills this layer, the island's strips
+	     begin underneath it (`--machine-h`, shared by both), and scrolling
+	     pulls them up *over* it — the island flips the layers the moment its
+	     sheet actually overlaps (`body.sheet-up`, `shell.scss`), so at rest
+	     everything below plays over the sheet unchanged. `dive` turns the
 	     gears into handoffs — a click flies the gear to `Machine`, which grows
 	     it to cover the screen and swaps the island behind it.
 
@@ -365,11 +368,17 @@
 		background-color: var(--background-body);
 	}
 	/* Below the serration and out of the reserved corner, which belongs to the
-	   gear by decree (docs/ui/chrome.md, "the notch discipline"). */
+	   gear by decree (docs/ui/chrome.md, "the notch discipline").
+
+	   The z is only interesting on home with the sheet up, where this layer has
+	   no stacking context of its own and the island sits at 1 (`shell.scss`):
+	   news is not something the sheet may cover. Under the machine's own layer
+	   (3) either way, which is where it already was. */
 	.honesty {
 		position: absolute;
 		top: calc(var(--serration-h, 8px) + 0.5em);
 		right: 0.5em;
+		z-index: 2;
 		pointer-events: auto;
 	}
 </style>

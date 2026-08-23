@@ -47,14 +47,10 @@ body {
 	}
 }
 
-// **Home is the machine unfolded**, which inverts the layer: everywhere else
-// the machine is *on* the island, but on home the machine *is* the island and
-// the strips are a sheet that slides up over it. So it takes the hero's
-// height, drops behind, and the island stops painting its own ground over it.
-//
-// `data-island` rather than a class from either root: #chrome and #island are
-// two separate Svelte roots' hosts, and neither component owns the other's
-// element. `mount_island` sets it in the one place that knows.
+// Home is the one pose with a size (below), and the one that inverts the layer
+// (further below). `data-island` rather than a class from either root: #chrome
+// and #island are two separate Svelte roots' hosts, and neither component owns
+// the other's element. `mount_island` sets it in the one place that knows.
 body {
 	// How tall the machine stands on home. Here rather than in either
 	// component because two elements in two roots have to agree on it: this
@@ -70,18 +66,43 @@ body {
 	}
 }
 
-// **Home is the machine unfolded**: it takes a hero's worth of the layer and
-// the island's strips begin underneath it (see `Home.svelte`).
+// **Home is the machine unfolded**: it takes a hero's worth of the layer, and
+// the island's strips are a sheet underneath that scrolls up *over* it — the
+// sheet moves, the machine never does (see `Home.svelte`).
 //
-// The machine stays *above* the island even here, which is the one thing this
-// layout cannot do the other way round: an island covers the viewport, so a
-// machine behind it is a machine whose gears cannot be tapped — and making the
-// island transparent to the pointer to fix that hands every scroll gesture
-// over the machine to a layer that has nothing to scroll. Above, plus
-// `pointer-events` discipline, is the only arrangement where both the gears
-// and the wheel work.
-body[data-island="talebox"] #chrome {
-	height: var(--machine-h);
+// The layer only inverts while the sheet is actually up. `body.sheet-up` is
+// written by the home island at one pixel of overlap — where a z-order swap
+// has nothing to show — so at rest the machine sits above the island exactly
+// like every other pose, and everything that plays at rest (the entrance, the
+// handoff glide, the dive) plays over the sheet unchanged. Hit-testing at rest
+// is also the pre-sheet contract: gears catch their own taps, everything else
+// falls through #chrome (pointer-events: none) into the island's scroller —
+// which is how scrolling anywhere on home scrolls home.
+//
+// Inverted, `z-index: auto` doesn't hide the machine's own stage: #chrome
+// stops being a stacking context, so each part lands in the root at the z it
+// asked for — the hero (no z) drops behind the island's 1, while `.mach-layer`
+// (3, 11 raised), the shell's cover (12) and the honesty widget (2,
+// `Shell.svelte`) stay above it. A crossing is still hidden; a dive can't
+// start here, because a sheet over the gears is a sheet over their taps.
+//
+// The island stops painting its own ground either way — <body> paints the same
+// one — so the machine shows through the sheet's see-through top.
+body[data-island="talebox"] {
+	#chrome {
+		height: var(--machine-h);
+	}
+	#island {
+		background: none;
+	}
+	&.sheet-up {
+		#chrome {
+			z-index: auto;
+		}
+		#island {
+			z-index: 1;
+		}
+	}
 }
 
 // The island is the rest of the page, and it is a *box*: positioned, with a

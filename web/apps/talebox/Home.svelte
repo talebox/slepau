@@ -14,9 +14,11 @@
 	 * **The machine is no longer here.** It is the shell's, and it never
 	 * unmounts (docs/ui/chrome.md, "one machine, four poses"). This island
 	 * begins *below* it — `--machine-h`, set in `shell.scss`, is the one number
-	 * both agree on — and scrolls within what's left. Home is the one island
-	 * that doesn't wear the chrome, because home *is* the machine and a chrome
-	 * there would be a second slice of a thing already on screen.
+	 * both agree on — and the machine is the ground it stands on: the sheet is
+	 * a *sheet*, and scrolling pulls it up over the machine until it covers it.
+	 * The machine itself never moves. Home is the one island that doesn't wear
+	 * the chrome, because home *is* the machine and a chrome there would be a
+	 * second slice of a thing already on screen.
 	 *
 	 * The guest door below (`door`) still mounts its own: that page is served
 	 * without the shell, so there is no machine to belong to.
@@ -42,7 +44,7 @@
 	 * home screen that asked auth three questions answered the third with 429.
 	 * The family line's counts ride on the doc view for exactly that reason.
 	 */
-	import { onMount } from "svelte";
+	import { onMount, onDestroy } from "svelte";
 	import { fetchE } from "@utils/network";
 	import { app_href, SIZES } from "@stores/registry";
 	import Gears from "@comps/Gears.svelte";
@@ -80,6 +82,79 @@
 		quiet("/auth/fed").then((v) => (doc = v));
 	});
 
+	// ── the sheet over the machine ──
+	let scroller;
+	let covered = false;
+	/**
+	 * Past zero the sheet is over the machine, and the shell flips the layers
+	 * for it (`shell.scss`, `body.sheet-up`): the strips paint over the gears
+	 * instead of sliding behind them. At rest the layers sit the way every
+	 * pose expects — machine above — so the entrance, the handoff glide and
+	 * the dive all play over the sheet exactly as they always did. The swap
+	 * happens at one pixel of overlap, where there is nothing to see it by,
+	 * and it toggles at the boundary so scrolling costs no style work.
+	 */
+	function on_scroll() {
+		const c = scroller.scrollTop > 0;
+		if (c === covered) return;
+		covered = c;
+		document.body.classList.toggle("sheet-up", c);
+	}
+	// the flag is home's; a crossing must not strand it on the next island
+	onDestroy(() => document.body.classList.remove("sheet-up"));
+
+	/**
+	 * Scrolling anywhere on home scrolls home. The band background already
+	 * reaches the scroller on its own (the machine's layer is transparent to
+	 * the pointer), but the gears are real anchors in the *shell's* layer — a
+	 * wheel turned over one lands there and dies. This hands it to the sheet.
+	 * Ctrl+wheel is the browser's zoom, and anything that already reached the
+	 * scroller natively is left alone.
+	 */
+	function on_wheel(e) {
+		if (door || !scroller || e.ctrlKey) return;
+		if (e.target instanceof Node && scroller.contains(e.target)) return;
+		const k =
+			e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? scroller.clientHeight : 1;
+		scroller.scrollTop += e.deltaY * k;
+	}
+
+	/**
+	 * …and the finger's version of the same courtesy. Only a drag that *begins*
+	 * on the machine's anchors is taken — anything that begins in the scroller
+	 * scrolls natively, momentum and all. A tap never moves, so a gear's tap
+	 * still lands; a real drag is movement enough that the browser drops the
+	 * click on its own.
+	 */
+	let touch_y = null;
+	function on_touchstart(e) {
+		touch_y = null;
+		if (door || !scroller || e.touches.length !== 1) return;
+		if (e.target instanceof Node && scroller.contains(e.target)) return;
+		touch_y = e.touches[0].clientY;
+	}
+	function on_touchmove(e) {
+		if (touch_y == null || e.touches.length !== 1) return;
+		const y = e.touches[0].clientY;
+		scroller.scrollTop += touch_y - y;
+		touch_y = y;
+	}
+	const on_touchend = () => (touch_y = null);
+
+	/**
+	 * While the sheet is up the machine is scenery — its gears don't take taps
+	 * (the sheet's layer is above them), so the see-through band takes one
+	 * instead: a tap brings the machine back. At rest this is a click on
+	 * nothing and does nothing.
+	 */
+	const to_top = () =>
+		scroller?.scrollTo({
+			top: 0,
+			behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+				? "auto"
+				: "smooth",
+		});
+
 	const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 	$: safety_down = safety === UNREACHABLE;
@@ -99,13 +174,28 @@
 				.join(" · ");
 </script>
 
+<svelte:window
+	on:wheel|passive={on_wheel}
+	on:touchstart|passive={on_touchstart}
+	on:touchmove|passive={on_touchmove}
+	on:touchend|passive={on_touchend}
+	on:touchcancel|passive={on_touchend}
+/>
+
 {#if door}
 	<!-- The guest door: the machine is the whole pitch, and the page around it
 	     is static HTML. Nothing below belongs to a guest. -->
 	<Gears variant="hero" {door} sizes={SIZES} />
 {:else}
-	<div class="home">
+	<div class="home" bind:this={scroller} on:scroll={on_scroll}>
+		<!-- the machine, seen through: the scroller's top is a window the exact
+		     height of the thing behind it. The click is a courtesy, not a
+		     control — with the sheet up it brings the machine back; at rest it
+		     is a click on nothing (the gears live above and take their own). -->
+		<!-- svelte-ignore a11y-no-static-element-interactions a11y-click-events-have-key-events -->
+		<div class="reveal" aria-hidden="true" on:click={to_top}></div>
 		<div class="sheet">
+			<div class="pill" aria-hidden="true"></div>
 			<div class="strips">
 				<!-- Who you are, where the bar used to keep it. Identity through
 				     belonging: you are one of the members of this household, and
@@ -159,23 +249,44 @@
 {/if}
 
 <style>
-	/* The island is a positioned box (see shell.scss) and this takes what the
-	   machine leaves of it, scrolling. Inset rather than a spacer at the top:
-	   the machine is a fixed layer above this one, so content that scrolled
-	   *under* it would be read through a set of turning gears. */
+	/* The island is a positioned box (see shell.scss) and this takes all of it,
+	   scrolling. The machine band is inside the scroller as a see-through
+	   spacer, so a wheel or a drag *anywhere* on home moves the one thing home
+	   has to move — the gears' own anchors are the sole exception, and the
+	   window forwarder above covers them. */
 	.home {
 		position: absolute;
-		inset: var(--machine-h, 0) 0 0 0;
+		inset: 0;
 		overflow-y: auto;
-		display: flex;
-		flex-direction: column;
+		overscroll-behavior-y: contain;
 	}
-	/* One sheet, so the strips are a surface the machine stands on rather than
-	   cards floating in the island's ground, and so scrolling to the end doesn't
-	   run out of surface halfway down. */
+	/* what the machine is given, and nothing else */
+	.reveal {
+		height: var(--machine-h, 0);
+	}
+	:global(body.sheet-up) .reveal {
+		cursor: pointer;
+	}
+	/* One sheet — an edge, a handle, a shadow — so what slides over the machine
+	   reads as a surface being pulled up rather than strips floating in the
+	   ground. `min-height: 100%` is the other half of the gesture: the sheet is
+	   always at least a screen tall, so it can always be pulled all the way up
+	   and cover the machine, however few strips there are to read. */
 	.sheet {
+		box-sizing: border-box;
+		min-height: 100%;
 		background: var(--background-body);
-		flex: 1 0 auto;
+		border-top: 1px solid var(--border);
+		border-radius: 16px 16px 0 0;
+		box-shadow: 0 -14px 36px rgb(0 0 0 / 0.16);
+	}
+	/* the sheet's handle: the one hint that this surface moves */
+	.pill {
+		width: 2.6em;
+		height: 0.28em;
+		border-radius: 99px;
+		background: var(--border);
+		margin: 0.5em auto 0;
 	}
 	.strips {
 		display: flex;
@@ -184,7 +295,7 @@
 		width: 100%;
 		max-width: 44em;
 		margin-inline: auto;
-		padding: 1em;
+		padding: 0.6em 1em 1.25em;
 		box-sizing: border-box;
 	}
 	.strip {

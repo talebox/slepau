@@ -325,6 +325,40 @@ problem, and it has the camera-notch answer:
   a beat, the jam because it is an alarm. Nothing permanent is bigger
   than a hairline.
 
+### …and what a takeover does instead — decided
+
+All of the above is about an island's **standing furniture**: a
+breadcrumb, a toolbar, a heading. Furniture lays out around the machine
+because the machine is the room's edge and the furniture is in the room.
+
+A **takeover** is not furniture — it replaces the room. Chunk's editor
+and its search, media's lightbox, a drawer, any modal. For those the
+notch discipline is the wrong answer twice: it shifts a screen that had
+nothing to dodge, and it still leaves the gear painted on top of the one
+surface that is supposed to be the only thing you can see or touch.
+
+So a takeover goes **over** the machine, and the machine stands down for
+as long as it is up. It cannot do that by asking for a z-index —
+`#island` is a stacking context (`contain: layout paint`), so nothing an
+island draws can rise above `#chrome` on its own. It says so instead:
+mount `@comps/Takeover.svelte` inside the block that renders the
+surface, which holds a count in `takeovers$` (`@stores/chrome`) for
+exactly its own lifetime; `Shell.svelte` turns that into `body.takeover`
+and `shell.scss` trades the layers — the same mechanism home already
+uses for `body.sheet-up`.
+
+The z-order is the whole gate, so nothing checks the machine's pose: the
+parked layer (3) goes under the island (4), while the launcher's veil
+(10), the raised machine (11) and a crossing's cover (12) stay over it.
+
+The test, for a surface that isn't obviously one or the other: **would
+you expect the corner gear to be tappable right now?** If yes it is
+furniture and pays the notch. If no it is a takeover and says so.
+
+A takeover must not *also* wear a notch class — the vars keep reporting
+a gear that is no longer in front of anything, so it would pad against
+nothing.
+
 Standalone doors (an app served without the shell): no machine, the
 chrome degrades to a static serration + sliver whose tap is a real
 `app_href` page-load home. One line so nobody "fixes" it later.
@@ -914,6 +948,8 @@ Where it lives:
 | `web/common/utils/chrome.js` | the knobs, the poses, the visit/jam/whirr schedule |
 | `web/common/stores/chrome.js` | `work$` and the four events |
 | `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |
+| `web/common/comps/Takeover.svelte` | "this surface owns the screen" — mounted inside the block that draws one |
+| `web/common/styles/index.css` | `.serration-pad` / `.notch-clear` / `.notch-drop`, the notch discipline's whole vocabulary |
 | `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` / `curve` / `frame_href` |
 | `web/apps/talebox/Shell.svelte` | the machine: which pose, and the island it belongs to |
 | `web/apps/talebox/shell.scss` | the layer — `#chrome` over `#island`, and `--machine-h` |

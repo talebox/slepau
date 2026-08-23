@@ -1,4 +1,6 @@
 <script>
+	import Takeover from "./Takeover.svelte";
+
 	export let open = false;
 </script>
 
@@ -16,6 +18,11 @@
 </button>
 
 {#if open}
+	<!-- Open, this is the screen: a panel in the corner the gear owns and a
+	     backdrop over everything else. So the machine goes behind it while it
+	     is up (docs/ui/chrome.md) — a gear painted on top of the panel's head
+	     would be the one thing here you can see and not touch. -->
+	<Takeover />
 	<div class="back" on:click={() => (open = false)} />
 	<div class="container fc">
 		<slot />

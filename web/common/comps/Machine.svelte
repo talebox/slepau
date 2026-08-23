@@ -1211,6 +1211,16 @@
 		   exactly this box. */
 		overflow: clip;
 	}
+	/* …except behind a takeover, where it must not be a group at all. The name
+	   exists so an island's transition can't bury a gear that has news; while a
+	   takeover is up the gear is behind the island by decree (`body.takeover`,
+	   shell.scss), and a named group would hoist it into the top layer — over
+	   the very surface it just stood down for. Unnamed, it is captured with the
+	   root and composites in document order, which is now the right one.
+	   Renaming a file in media's lightbox is enough to run one. */
+	:global(body.takeover) .mach-layer {
+		view-transition-name: none;
+	}
 	/* …and over the veil the moment anything is on stage. The veil is the
 	   shell's (z 10); the machine plays above it. */
 	.raised {

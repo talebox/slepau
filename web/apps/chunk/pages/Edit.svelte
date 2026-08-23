@@ -16,6 +16,7 @@
 	import { get } from "svelte/store";
 	import { setStatus } from "@stores/status";
 	import { report } from "@stores/chrome";
+	import Takeover from "@comps/Takeover.svelte";
 	import { onMount } from "svelte";
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
@@ -465,6 +466,13 @@
 />
 
 {#if value}
+	<!-- The editor is the screen while it is open, so the machine goes behind it
+	     (docs/ui/chrome.md) rather than over the first line you type. On `_id`
+	     and not on `value`: the box below is kept mounted and merely hidden
+	     between notes, and a hidden takeover is not one. -->
+	{#if _id}
+		<Takeover />
+	{/if}
 	<div
 		class="container"
 		style:display={!_id ? "none" : "initial"}
@@ -478,10 +486,8 @@
 		}}
 	>
 		<div class="edit">
-			<!-- A takeover, but the machine still paints over it — the first line
-			     types below the parked gear (docs/ui/chrome.md). -->
 			<textarea
-				class="textarea notch-drop"
+				class="textarea"
 				spellcheck="false"
 				autocapitalize="off"
 				autocorrect="off"
@@ -578,8 +584,7 @@
 		</div>
 
 		<div class="preview-c" class:showing_preview>
-			<!-- Same corner as the editor's first line, same drop. -->
-			<div class="preview notch-drop">
+			<div class="preview">
 				<div class="page">
 					{@html preview_html}
 				</div>

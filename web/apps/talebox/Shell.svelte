@@ -41,6 +41,7 @@
 	import Gears from "@comps/Gears.svelte";
 	import SyncStatus from "@comps/SyncStatus.svelte";
 	import { island$ } from "@stores/islands";
+	import { takeovers$ } from "@stores/chrome";
 	import { cover$, leaving$, raised, UP, DOWN } from "@stores/cover";
 	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$ } from "@stores/bridge";
@@ -98,6 +99,24 @@
 		for (const v of ["--serration-h", "--gear-notch-w", "--gear-notch-h"])
 			document.documentElement.style.setProperty(v, "0px");
 	}
+
+	/**
+	 * …and the other direction: an island surface that owns the whole screen
+	 * (`takeovers$`) puts the machine *behind* it for as long as it is up.
+	 *
+	 * The flag is written here and read in `shell.scss`, the same shape as
+	 * home's `body.sheet-up` and for the same reason: the two elements that
+	 * have to trade places live in two different Svelte roots, and neither
+	 * component owns the other's element. A class on <body> is the one place
+	 * both are in scope.
+	 *
+	 * Nothing is gated on the pose. The z-order in `shell.scss` does that
+	 * exactly — the parked machine goes under, the launcher's veil, the raised
+	 * machine and the crossing's cover all stay over — so there is no second
+	 * condition here to get out of step with the first.
+	 */
+	$: if (typeof document !== "undefined")
+		document.body.classList.toggle("takeover", $takeovers$ > 0);
 
 	/**
 	 * Which edge the overlay's rack stands on — an alternative being judged by

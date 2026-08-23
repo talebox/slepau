@@ -55,6 +55,29 @@ export const identity$ = writable(null);
  */
 export const work$ = writable({ inflight: 0, ticks: 0, remotes: 0, jams: 0 });
 
+/**
+ * How many surfaces in this island currently own the whole screen.
+ *
+ * The third thing only the island knows, and the one the notch discipline
+ * cannot answer. That discipline is for an island's *standing* furniture — a
+ * breadcrumb, a toolbar, a heading — which lays out around the machine because
+ * the machine is the room's edge and the furniture is in the room. A takeover
+ * is not furniture: chunk's editor, media's lightbox, a drawer, any modal.
+ * It replaces the room. Making one of those pad around the corner gear is the
+ * wrong answer twice over — it shifts a screen that had nothing to dodge, and
+ * it leaves the gear painted over a surface that is supposed to be the only
+ * thing you can see or touch.
+ *
+ * So a takeover says so, and the shell drops the machine behind the island for
+ * as long as it is up (`Shell.svelte`, `body.takeover` in `shell.scss`). It is
+ * counted rather than a flag because two can be up at once — a confirm over an
+ * editor — and the machine comes back when the last one goes.
+ *
+ * Nobody writes this by hand: mount `@comps/Takeover.svelte` inside the block
+ * that renders the surface, and the count is kept for you.
+ */
+export const takeovers$ = writable(0);
+
 const bump = (d) => work$.update((w) => ({ ...w, ...d(w) }));
 
 /** an action left the island */

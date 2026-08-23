@@ -13,6 +13,7 @@
 <script>
   import { debounce } from "@utils/timeout"
   import Media from "./Media.svelte"
+  import Takeover from "@comps/Takeover.svelte"
   import { editing_id$, db, make_query, actions, view_list$ } from "./store"
   import { bytes_to_pretty } from "@utils/utils"
   import { duration_pretty, kind_of, probe_of } from "@utils/media"
@@ -133,8 +134,12 @@
 <svelte:window on:keydown={on_key} />
 
 {#if media}
+  <!-- This is the screen while it is up, so the machine goes behind it
+       (docs/ui/chrome.md) — the header is a name you type in and a close
+       button you have to hit, and neither can share the corner with a gear. -->
+  <Takeover />
   <div class="lightbox">
-    <header class="notch-drop">
+    <header>
       <input
         class="name"
         placeholder="A name"
@@ -291,18 +296,11 @@
     grid-template-rows: auto minmax(0, 1fr);
     background: var(--background-body);
   }
-  /* The notch discipline (docs/ui/chrome.md): a takeover opens at the very
-     top edge, and this row is a name you type in and a close button you have
-     to hit — none of it can move sideways, so it goes under the gear instead
-     of beside it. The padding stays on the header so its ground and its rule
-     still wrap the cleared strip. Standalone door: no machine, no vars, the
-     8px floor. */
   header {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding-inline: 12px;
-    padding-bottom: 6px;
+    padding: 6px 12px;
     border-bottom: 1px solid var(--border);
   }
   .name {

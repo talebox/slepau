@@ -6,6 +6,7 @@
     import { actions, editing_id$ } from "../store";
     import { navigate } from "routing";
     import Loading from "@comps/Loading.svelte";
+    import Takeover from "@comps/Takeover.svelte";
 
     let showing = false;
     let filter = "";
@@ -48,6 +49,10 @@
 <svelte:window on:keydown={on_keydown} />
 
 {#if showing}
+    <!-- Search covers the island on purpose; it covers the machine for the same
+         reason (docs/ui/chrome.md). Its field is autofocused and full width,
+         so the corner gear sat on the first characters of what you type. -->
+    <Takeover />
     <div class="container">
         <input
             bind:this={input}

@@ -5,7 +5,8 @@
 	 *
 	 *   the machine        — hero-sized and alive. The launcher.
 	 *   you                — who you're signed in as, and the way out.
-	 *   safety             — one line when green, the table a tap away.
+	 *   safety             — one line; for a super it's the door into vreji,
+	 *                        where the verdict table lives now.
 	 *   conflicts          — copies waiting for a human. Zero shows nothing.
 	 *   the family         — people, nodes, and anyone waiting to join.
 	 *   download my data   — the exit hatch is a right, one tap from home.

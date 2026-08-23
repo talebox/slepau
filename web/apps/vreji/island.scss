@@ -5,78 +5,324 @@ svg.frappe-chart {
 	margin-right: -20px;
 }
 
-.nav {
-	display: flex;
-	align-items: center;
-	gap: 0.75em;
-	flex-wrap: wrap;
-	a {
-		text-transform: capitalize;
-	}
-	.spacer {
-		flex-grow: 1;
-	}
-}
-
-.service-title {
-	text-align: center;
-	text-transform: capitalize;
-}
-
-.loading {
-	opacity: 0.6;
-}
-.error {
-	color: #f66;
-}
-
-.filters {
-	display: flex;
-	gap: 1em;
-	flex-wrap: wrap;
-	font-size: 1.1em;
-}
-
-.breakdown {
-	padding-inline: 8px;
-	margin-block: 8px;
-	> summary {
-		display: flex;
-		align-items: center;
-		gap: 0.5em;
-		padding-block: 8px;
-		width: 100%;
-		.spacer {
-			flex-grow: 1;
-		}
-	}
-	table {
-		margin-inline: 1em;
-	}
-}
-
-.details-button {
-	width: 100%;
-}
-
-.flag {
-	height: 1em;
-}
-
-.geo-settings {
-	margin-block: 8px;
-}
-
-.feed {
-	width: 100%;
-	td,
-	th {
-		padding: 2px 8px;
-		text-align: left;
-	}
-}
-
 // One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
 :root {
 	--hue-offset: -30;
+}
+
+// The one screen: a wide canvas, three bands. Everything island-local nests
+// under .room so the rules die with the island's bundle instead of leaking
+// into the shell's other islands.
+.room {
+	// `#island` clips and must not scroll (shell.scss: a scroll container
+	// that is also the fixed containing block would drag every island's
+	// fixed furniture with it) — each view scrolls its own box. `.room` is
+	// vreji's: the same inset-and-scroll `.doc` is for the other apps.
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	max-width: 75em;
+	margin-inline: auto;
+	padding: 1em;
+	display: flex;
+	flex-direction: column;
+	gap: 1.5em;
+
+	.band > h2 {
+		margin: 0 0 0.3em;
+		font-size: 1.1em;
+		opacity: 0.8;
+	}
+
+	.loading {
+		opacity: 0.6;
+	}
+	.error {
+		color: var(--tone-bad);
+	}
+	.muted {
+		opacity: 0.65;
+		font-size: 0.9em;
+	}
+
+	// the chips and the window — the whole control surface
+	.controls {
+		display: flex;
+		align-items: center;
+		gap: 0.75em;
+		flex-wrap: wrap;
+		margin-block: 0.5em;
+		.chips {
+			display: flex;
+			gap: 0.4em;
+			flex-wrap: wrap;
+			flex-grow: 1;
+		}
+		.windows {
+			display: flex;
+			gap: 0.25em;
+		}
+	}
+	button.chip {
+		font-size: 0.85em;
+		padding: 0.15em 0.6em;
+		border-radius: 99px;
+		background: var(--background-alt);
+		border: 1px solid var(--border);
+		.x {
+			opacity: 0.6;
+			margin-left: 0.3em;
+		}
+	}
+	button.win {
+		font-size: 0.85em;
+		padding: 0.15em 0.6em;
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		&.active {
+			border-color: var(--border);
+			background: var(--background-alt);
+		}
+	}
+
+	// every name in every panel is a chip-adder
+	button.chip-add {
+		background: none;
+		border: none;
+		padding: 0;
+		margin: 0;
+		font: inherit;
+		color: var(--links);
+		cursor: pointer;
+		&:hover {
+			text-decoration: underline;
+		}
+	}
+
+	// alive
+	.story {
+		font-size: 1.15em;
+		margin: 0.2em 0;
+		.spark {
+			margin-left: 0.4em;
+		}
+	}
+	.panels {
+		display: grid;
+		grid-template-columns: 1fr;
+		gap: 1em;
+	}
+	@media (min-width: 56em) {
+		.panels {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+	.panel {
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.8em 1em;
+		h3 {
+			margin: 0 0 0.5em;
+			font-size: 1em;
+			opacity: 0.75;
+		}
+	}
+	.feed-panel {
+		margin-top: 1em;
+	}
+	.rowline {
+		display: flex;
+		align-items: center;
+		gap: 0.7em;
+		padding-block: 2px;
+		.name {
+			min-width: 7em;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.count {
+			font-variant-numeric: tabular-nums;
+		}
+		.spark {
+			flex: 1;
+			min-width: 30px;
+		}
+		.when {
+			opacity: 0.65;
+			font-size: 0.85em;
+			white-space: nowrap;
+		}
+	}
+	.feed {
+		width: 100%;
+		td,
+		th {
+			padding: 2px 8px;
+			text-align: left;
+		}
+		td.num {
+			font-variant-numeric: tabular-nums;
+		}
+	}
+	.load-older {
+		display: block;
+		margin: 0.5em auto 0;
+	}
+
+	// watched
+	.quiet-line {
+		opacity: 0.75;
+	}
+	.watch-line {
+		margin: 0.25em 0;
+		.warn-mark {
+			color: var(--tone-warn);
+		}
+		.lever {
+			font-size: 0.85em;
+			margin-left: 0.4em;
+			white-space: nowrap;
+		}
+	}
+
+	// safe
+	.safe-row {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		.muted {
+			white-space: nowrap;
+		}
+	}
+	.dot {
+		width: 0.7em;
+		height: 0.7em;
+		border-radius: 99px;
+		background: var(--tone-ok);
+		flex-shrink: 0;
+		&.warn {
+			background: var(--tone-warn);
+		}
+		&.bad {
+			background: var(--tone-bad);
+		}
+		// unknown is not a state of your data, it's a state of our knowledge
+		&.hollow {
+			background: none;
+			border: 2px solid var(--text-muted);
+			box-sizing: border-box;
+		}
+	}
+	.headline {
+		font-weight: bold;
+	}
+
+	// water.css dresses details as a card in its own right; here the summary
+	// is the band's headline row, so the card goes and the row stays.
+	details.safe-detail {
+		background: none;
+		padding: 0;
+		margin: 0;
+		border-radius: 0;
+		overflow: visible;
+		&[open] {
+			padding: 0;
+		}
+		&[open] > summary {
+			margin-bottom: 0;
+		}
+		> summary {
+			background: none;
+			padding: 0;
+			margin: 0;
+			outline: none;
+			cursor: pointer;
+		}
+	}
+	.reason {
+		margin: 0.3em 0;
+	}
+	dl {
+		display: grid;
+		grid-template-columns: 1fr;
+		gap: 0.1em 1em;
+		margin: 0.5em 0 0;
+	}
+	@media (min-width: 600px) {
+		dl {
+			grid-template-columns: auto 1fr;
+			align-items: baseline;
+		}
+	}
+	dt {
+		opacity: 0.7;
+		margin: 0;
+	}
+	@media (max-width: 599px) {
+		dt:not(:first-of-type) {
+			margin-top: 0.5em;
+		}
+	}
+	dd {
+		margin: 0;
+		small {
+			opacity: 0.7;
+		}
+		code {
+			font-size: 0.9em;
+		}
+	}
+
+	// the history the snapshot never showed
+	.hist-piece {
+		margin-top: 1em;
+		h4 {
+			margin: 0 0 0.4em;
+			font-size: 0.95em;
+			opacity: 0.75;
+		}
+		.sentence {
+			margin: 0 0 0.4em;
+		}
+	}
+	.lane-row {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		margin-block: 3px;
+	}
+	.lane-name {
+		font-size: 0.85em;
+		min-width: 6em;
+	}
+	// presence paint: lit where the peer was heard, dark where it wasn't
+	.lane {
+		display: flex;
+		gap: 1px;
+		flex: 1;
+		i {
+			flex: 1;
+			height: 10px;
+			border-radius: 1px;
+			background: var(--border);
+			&.up {
+				background: var(--tone-ok);
+			}
+		}
+	}
+	.spark.wide {
+		width: 100% !important;
+	}
+	.mark {
+		display: flex;
+		align-items: baseline;
+		gap: 0.7em;
+		padding-block: 1px;
+		&.red {
+			color: var(--tone-bad);
+		}
+	}
 }

@@ -1,34 +1,45 @@
+//! The four endpoints (`docs/ui/vreji.md`, "The endpoints — four, each
+//! pulling real weight").
+//!
+//! `/query` and `/series` share the one window/group/period grammar; the
+//! difference is only what's counted (ip-log records) vs aggregated (node
+//! records). `/records` is the raw feed with a cursor. `/safety` lives in
+//! [`crate::safety`] and is the one reader that doesn't log itself.
+//!
+//! The pre-canvas endpoints (`/{key}`, `/keys`, `/ips`, `/by_user`,
+//! `/anything`, `/stats`) retired with the six routes that consumed them.
+
 use std::{
 	collections::HashMap,
 	sync::{Arc, RwLock},
 };
 
 use axum::{
-	extract::{Path, Query},
-	response::IntoResponse,
+	extract::{Query, RawQuery},
 	Extension, Json,
 };
 use axum_client_ip::XRealIp;
 use common::{
-	sonnerie::{db, record_json},
-	utils::{get_secs, DbError, LockedAtomic},
-	vreji::{log_actor, RecordValues},
+	sonnerie::db,
+	utils::{get_secs, LockedAtomic},
+	vreji::{alias_names, log_actor, RecordValues},
 };
 use lazy_static::lazy_static;
 use log::error;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sonnerie::Wildcard;
+use sonnerie::{Record, Wildcard};
+
+use crate::fed;
 
 type ClientIp = XRealIp;
 
 /// vreji logs its own reads: the one place someone snooping the
 /// household's activity would otherwise leave no trace.
 ///
-/// Every endpoint that reads *records* calls this — including `/keys`,
-/// which is a list of everything the box has ever recorded. `/safety` is
-/// the deliberate exception: it answers "is the data safe", says nothing
-/// about who did what, and the front door polls it.
+/// Every endpoint that reads *records* calls this. `/safety` is the
+/// deliberate exception: it answers "is the data safe", says nothing about
+/// who did what, and the front door polls it.
 fn log_query(ip: ClientIp, user: &str) { log_actor("vreji_query", ip.0, user); }
 
 /// Heavy endpoints scan the whole DB, so their
@@ -70,325 +81,919 @@ async fn cached_async(
 		})
 }
 
-#[derive(Deserialize)]
-#[serde(default)]
-pub struct LogQuery {
-	/// Inclusive, seconds since UNIX_EPOCH.
+/// The window grammar `/query`, `/series` and `/records` share.
+///
+/// Not deserialized: it used to ride along as a `#[serde(flatten)]` field,
+/// but flatten buffers every query value as a *string*, and `u64` fields
+/// then fail with "invalid type: string, expected u64" — every request a
+/// 400. Each params struct inlines `from`/`to`/`key` and builds one of
+/// these from them.
+#[derive(Clone)]
+struct Window {
+	/// Inclusive, seconds since UNIX_EPOCH. `0` = all time.
 	from: u64,
-	/// Inclusive, seconds since UNIX_EPOCH.
+	/// Inclusive, seconds. `0` = now — resolved inside the compute rather
+	/// than at parse time, so the default doesn't bust the cache key every
+	/// second.
 	to: u64,
-	/// Max amount of records returned.
-	limit: usize,
+	/// SQL-LIKE wildcard over keys (`%` matches anything).
+	key: String,
 }
-impl Default for LogQuery {
+impl Default for Window {
 	fn default() -> Self {
 		Self {
 			from: 0,
-			to: u64::MAX,
-			limit: 1000,
+			to: 0,
+			key: "%".into(),
+		}
+	}
+}
+impl Window {
+	/// The window end, with `0` read as "now".
+	fn to(&self) -> u64 {
+		if self.to == 0 {
+			get_secs()
+		} else {
+			self.to
 		}
 	}
 }
 
-/// Gets a key's records, newest first, filtered by `from`/`to` (seconds).
-pub async fn log_get(
-	Path(key): Path<String>,
-	Query(query): Query<LogQuery>,
-	Extension(user_claims): Extension<auth::UserClaims>,
-	ip: ClientIp,
-) -> Result<impl IntoResponse, DbError> {
-	log_query(ip, &user_claims.user);
+/// The records a `key` filter scans.
+///
+/// A wildcard goes to the DB's own matcher — and needs no alias help, since
+/// every rename so far kept its prefix (`auth_%` matches both halves of
+/// one). An exact key unions every name it has ever had
+/// ([`alias_names`]), so a rename doesn't orphan history.
+fn scan(key: &str) -> Vec<Record> {
 	let db = db();
-	let mut records = db
-		.get(key.as_str())
-		.into_iter()
-		.filter(|r| {
-			let secs = r.timestamp_nanos() / 1_000_000_000;
-			(query.from..=query.to).contains(&secs)
-		})
-		.collect::<Vec<_>>();
-	// The DB yields oldest first, consumers want the newest records.
-	records.reverse();
-	records.truncate(query.limit);
-
-	Ok(Json(
-		records.into_iter().map(record_json).collect::<Vec<_>>(),
-	))
-}
-
-/// Lists all the keys (series) present in the DB.
-pub async fn keys(
-	Extension(user_claims): Extension<auth::UserClaims>,
-	ip: ClientIp,
-) -> impl IntoResponse {
-	log_query(ip, &user_claims.user);
-	Json(
-		db()
-			.get_filter_keys(&Wildcard::new("%"))
+	if key.contains('%') {
+		db.get_filter(&Wildcard::new(key)).into_iter().collect()
+	} else {
+		alias_names(key)
 			.into_iter()
-			.map(|k| k.key().to_owned())
-			.collect::<Vec<_>>(),
-	)
+			.flat_map(|name| db.get(name))
+			.collect()
+	}
 }
 
-/// (last activity time, count, counts by key, counts by secondary)
-type Aggregate = (u64, u64, HashMap<String, u64>, HashMap<String, u64>);
+/// The most buckets any response carries (a year of hours). A window that
+/// would exceed it gets a wider period instead — the response names the
+/// period actually used, so the client labels what it got.
+const MAX_BUCKETS: u64 = 24 * 365;
 
-/// Aggregates all ip-log records by a primary dimension (ip or user),
-/// counting records by key and by a secondary dimension.
-fn aggregate(
-	primary: impl Fn(&RecordValues) -> Option<String>,
-	secondary: impl Fn(&RecordValues) -> Option<String>,
-) -> HashMap<String, Aggregate> {
-	db()
-		.get_filter(&Wildcard::new("%"))
-		.into_iter()
-		.fold(HashMap::new(), |mut acc, r| {
-			let Some(r) = RecordValues::parse(&r) else {
-				return acc;
-			};
-			let Some(primary) = primary(&r) else {
-				return acc;
-			};
-
-			let entry =
-				acc
-					.entry(primary)
-					.or_insert((r.time, 0_u64, HashMap::new(), HashMap::new()));
-			if entry.0 < r.time {
-				entry.0 = r.time
-			};
-			entry.1 += 1;
-			*entry.2.entry(r.key.clone()).or_insert(0) += 1;
-			if let Some(secondary) = secondary(&r) {
-				*entry.3.entry(secondary).or_insert(0) += 1;
-			}
-
-			acc
-		})
+/// Bucket layout for a window: `(anchor, period, len)`.
+///
+/// Anchored at `from`, or at the first matching record when the window is
+/// "all time" — otherwise the vector would start in 1970. `None` when no
+/// bucketing was asked for, or when "all time" has no record to anchor at.
+fn bucket_layout(
+	from: u64,
+	to: u64,
+	period: u64,
+	first_seen: Option<u64>,
+) -> Option<(u64, u64, usize)> {
+	if period == 0 {
+		return None;
+	}
+	let anchor = if from > 0 { from } else { first_seen? };
+	let span = to.saturating_sub(anchor);
+	let period = if span / period.max(1) >= MAX_BUCKETS {
+		(span / MAX_BUCKETS).max(1)
+	} else {
+		period
+	};
+	Some((anchor, period, (span / period + 1) as usize))
 }
 
-pub async fn by_ip(
-	Extension(user_claims): Extension<auth::UserClaims>,
-	ip: ClientIp,
-) -> Json<Value> {
-	log_query(ip, &user_claims.user);
-	Json(
-		cached_async("ips".into(), || {
-			json!(aggregate(|r| Some(r.ip.clone()), |r| r.user.clone()))
-		})
-		.await,
-	)
+// ── /query — the human half ────────────────────────────────────────────
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Group {
+	#[default]
+	None,
+	Key,
+	/// The pragmatic leak: split the key on `_`, take the head. One line
+	/// here saves every client re-aggregating.
+	Service,
+	User,
+	Ip,
+	Id,
 }
-pub async fn by_user(
-	Extension(user_claims): Extension<auth::UserClaims>,
-	ip: ClientIp,
-) -> Json<Value> {
-	log_query(ip, &user_claims.user);
-	Json(
-		cached_async("users".into(), || {
-			json!(aggregate(|r| r.user.clone(), |r| Some(r.ip.clone())))
-		})
-		.await,
-	)
+impl Group {
+	/// A record's group, or `None` when it lacks the dimension — a record
+	/// with no user is not a user group called "".
+	fn of(self, r: &RecordValues) -> Option<String> {
+		match self {
+			Group::None => Some("all".into()),
+			Group::Key => Some(r.key.clone()),
+			Group::Service => {
+				Some(r.key.split('_').next().unwrap_or(r.key.as_str()).to_owned())
+			},
+			Group::User => r.user.clone(),
+			Group::Ip => Some(r.ip.clone()),
+			Group::Id => r.id.clone(),
+		}
+	}
+}
+
+/// One group's aggregate. `buckets` is only in the JSON when a `period`
+/// was asked for.
+#[derive(Serialize, Default, Clone)]
+struct GroupAgg {
+	count: u64,
+	first_time: u64,
+	last_time: u64,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	buckets: Vec<u64>,
+}
+impl GroupAgg {
+	fn add(&mut self, time: u64, bucket: Option<usize>) {
+		self.count += 1;
+		self.first_time = if self.first_time == 0 {
+			time
+		} else {
+			self.first_time.min(time)
+		};
+		self.last_time = self.last_time.max(time);
+		if let Some(Some(slot)) = bucket.map(|i| self.buckets.get_mut(i)) {
+			*slot += 1;
+		}
+	}
+	/// Fold another group into this one (the `top=N` tail).
+	fn merge(&mut self, other: GroupAgg) {
+		if self.buckets.is_empty() && !other.buckets.is_empty() {
+			self.buckets = vec![0; other.buckets.len()];
+		}
+		self.count += other.count;
+		self.first_time = if self.first_time == 0 {
+			other.first_time
+		} else {
+			self.first_time.min(other.first_time)
+		};
+		self.last_time = self.last_time.max(other.last_time);
+		for (i, v) in other.buckets.into_iter().enumerate() {
+			self.buckets[i] += v;
+		}
+	}
 }
 
 #[derive(Deserialize)]
 #[serde(default)]
-pub struct RecordFilter {
+pub struct QueryParams {
+	/// Inclusive, seconds since UNIX_EPOCH. `0` = all time.
+	from: u64,
+	/// Inclusive, seconds. `0` = now — resolved inside the compute rather
+	/// than at parse time, so the default doesn't bust the cache key every
+	/// second.
+	to: u64,
+	/// SQL-LIKE wildcard over keys (`%` matches anything).
+	key: String,
 	ip: Option<String>,
 	user: Option<String>,
 	id: Option<String>,
-	/// Only used by `by_anything`, max amount of records returned.
-	limit: usize,
+	group: Group,
+	/// Bucket width, seconds. `0` = counts only, no vector.
+	period: u64,
+	/// Keep the N biggest groups; the tail folds into "other".
+	top: Option<usize>,
 }
-impl Default for RecordFilter {
+impl Default for QueryParams {
 	fn default() -> Self {
 		Self {
+			from: 0,
+			to: 0,
+			key: "%".into(),
 			ip: None,
 			user: None,
 			id: None,
-			limit: 1000,
+			group: Default::default(),
+			period: 0,
+			top: None,
 		}
 	}
 }
-impl RecordFilter {
-	fn matches(&self, r: &RecordValues) -> bool {
-		self.ip.as_deref().map(|ip| ip == r.ip).unwrap_or(true)
-			&& self
-				.user
-				.as_deref()
-				.map(|user| Some(user) == r.user.as_deref())
-				.unwrap_or(true)
-			&& self
-				.id
-				.as_deref()
-				.map(|id| Some(id) == r.id.as_deref())
-				.unwrap_or(true)
-	}
-	fn cache_key(&self, prefix: &str) -> String {
-		format!(
-			"{prefix}/{}/{}/{}",
-			self.ip.as_deref().unwrap_or_default(),
-			self.user.as_deref().unwrap_or_default(),
-			self.id.as_deref().unwrap_or_default(),
-		)
-	}
-}
-impl From<&StatQuery> for RecordFilter {
-	fn from(q: &StatQuery) -> Self {
-		Self {
-			ip: q.ip.to_owned(),
-			user: q.user.to_owned(),
-			id: q.id.to_owned(),
-			limit: 0,
+impl QueryParams {
+	fn window(&self) -> Window {
+		Window {
+			from: self.from,
+			to: self.to,
+			key: self.key.clone(),
 		}
 	}
 }
 
-/// Gets the most recent records matching all the given filters.
-pub async fn by_anything(
-	Query(query): Query<RecordFilter>,
+fn query_compute(q: &QueryParams) -> Value {
+	let window = q.window();
+	let to = window.to();
+	let records = scan(&window.key)
+		.into_iter()
+		.filter_map(|r| RecordValues::parse(&r))
+		.filter(|r| {
+			(window.from..=to).contains(&r.time)
+				&& q.ip.as_deref().map(|v| v == r.ip).unwrap_or(true)
+				&& q
+					.user
+					.as_deref()
+					.map(|v| Some(v) == r.user.as_deref())
+					.unwrap_or(true)
+				&& q
+					.id
+					.as_deref()
+					.map(|v| Some(v) == r.id.as_deref())
+					.unwrap_or(true)
+		})
+		.collect::<Vec<_>>();
+
+	let layout = bucket_layout(
+		window.from,
+		to,
+		q.period,
+		records.iter().map(|r| r.time).min(),
+	);
+
+	let mut groups: HashMap<String, GroupAgg> = HashMap::new();
+	for r in &records {
+		let Some(name) = q.group.of(r) else {
+			continue;
+		};
+		let bucket = layout
+			.as_ref()
+			.map(|(anchor, period, _)| ((r.time - anchor) / period) as usize);
+		groups
+			.entry(name)
+			.or_insert_with(|| GroupAgg {
+				buckets: layout
+					.as_ref()
+					.map(|(.., len)| vec![0; *len])
+					.unwrap_or_default(),
+				..Default::default()
+			})
+			.add(r.time, bucket);
+	}
+
+	// The long tail folds server-side: N biggest groups + "other".
+	if let Some(top) = q.top.map(|top| top.max(1)) {
+		if groups.len() > top {
+			let mut by_count = groups
+				.iter()
+				.map(|(name, g)| (name.clone(), g.count))
+				.collect::<Vec<_>>();
+			by_count.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+			let keep = by_count
+				.into_iter()
+				.take(top)
+				.map(|(name, _)| name)
+				.collect::<Vec<_>>();
+			let mut other = GroupAgg::default();
+			for name in groups.keys().cloned().collect::<Vec<_>>() {
+				if !keep.contains(&name) {
+					other.merge(groups.remove(&name).unwrap());
+				}
+			}
+			groups.insert("other".into(), other);
+		}
+	}
+
+	json!({
+		"from": layout.map(|(anchor, ..)| anchor).unwrap_or(window.from),
+		"to": to,
+		"period": layout.map(|(_, period, _)| period),
+		"groups": groups,
+	})
+}
+
+/// GET `/query` — counts over ip-log records, grouped and bucketed.
+pub async fn query(
+	RawQuery(raw): RawQuery,
+	Query(params): Query<QueryParams>,
 	Extension(user_claims): Extension<auth::UserClaims>,
 	ip: ClientIp,
-) -> impl IntoResponse {
+) -> Json<Value> {
 	log_query(ip, &user_claims.user);
 	Json(
-		cached_async(
-			format!("{}/{}", query.cache_key("anything"), query.limit),
-			move || {
-				let mut records = db()
-					.get_filter(&Wildcard::new("%"))
-					.into_iter()
-					.filter_map(|r| RecordValues::parse(&r))
-					.filter(|r| query.matches(r))
-					.collect::<Vec<_>>();
-				records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
-				records.truncate(query.limit);
-				json!(records)
-			},
-		)
+		cached_async(format!("query?{}", raw.unwrap_or_default()), move || {
+			query_compute(&params)
+		})
 		.await,
 	)
 }
 
-/// Max amount of periods `stats` will bucket into (a year of hours).
-const STATS_MAX_LIMIT: usize = 24 * 365;
+// ── /series — the machine half ─────────────────────────────────────────
 
-#[derive(Deserialize, Clone)]
-#[serde(default)]
-pub struct StatQuery {
-	ip: Option<String>,
-	user: Option<String>,
-	id: Option<String>,
-
-	key: String,
-	period: usize, // in sec
-	limit: usize,  // in # of periods
-	total: bool,   // total instead of grouped by actions
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Agg {
+	#[default]
+	Count,
+	Last,
+	Max,
+	Min,
+	Sum,
 }
-impl Default for StatQuery {
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum SeriesGroup {
+	#[default]
+	None,
+	/// Per whatever column 0 holds — a peer, for the `fed_*` family. Named
+	/// as the u16 proquint it is when it fits, the number itself when not.
+	Col0,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct SeriesParams {
+	/// Inclusive, seconds since UNIX_EPOCH. `0` = all time.
+	from: u64,
+	/// Inclusive, seconds. `0` = now.
+	to: u64,
+	/// SQL-LIKE wildcard over keys (`%` matches anything).
+	key: String,
+	group: SeriesGroup,
+	period: u64,
+	agg: Agg,
+	/// Which column `agg` applies to.
+	col: usize,
+}
+impl Default for SeriesParams {
 	fn default() -> Self {
 		Self {
-			ip: None,
-			user: None,
-			id: None,
-
+			from: 0,
+			to: 0,
 			key: "%".into(),
-			period: 3600, // an hour
-			limit: 24,    // 24 periods (hours, 1 day)
-			total: false,
+			group: Default::default(),
+			period: 3600,
+			agg: Default::default(),
+			col: 0,
+		}
+	}
+}
+impl SeriesParams {
+	fn window(&self) -> Window {
+		Window {
+			from: self.from,
+			to: self.to,
+			key: self.key.clone(),
 		}
 	}
 }
 
-/// Get chunk's stats page
-pub async fn stats(
-	Query(query): Query<StatQuery>,
+/// Every aggregate a bucket could be asked for, computed in one pass and
+/// projected at the end — cheaper than a pass per `agg`.
+#[derive(Default)]
+struct BucketAgg {
+	n: u64,
+	last_time: u64,
+	last: u64,
+	max: u64,
+	min: u64,
+	sum: u64,
+}
+impl BucketAgg {
+	fn add(&mut self, time: u64, value: u64) {
+		self.n += 1;
+		if time >= self.last_time {
+			self.last_time = time;
+			self.last = value;
+		}
+		if self.n == 1 {
+			self.min = value;
+		}
+		self.max = self.max.max(value);
+		self.min = self.min.min(value);
+		self.sum += value;
+	}
+	/// The bucket, as JSON. An empty bucket is `0` when zero is a fact
+	/// (nothing happened) and `null` when it would read as one — no sample
+	/// is not "disk empty".
+	fn project(&self, agg: Agg) -> Value {
+		match agg {
+			Agg::Count => json!(self.n),
+			Agg::Sum => json!(self.sum),
+			_ if self.n == 0 => Value::Null,
+			Agg::Last => json!(self.last),
+			Agg::Max => json!(self.max),
+			Agg::Min => json!(self.min),
+		}
+	}
+}
+
+fn series_compute(q: &SeriesParams) -> Value {
+	let window = q.window();
+	let to = window.to();
+	let col = q.col.min(4);
+	let records = scan(&window.key)
+		.into_iter()
+		.filter_map(|r| fed::node_values(&r))
+		.filter(|(time, _)| (window.from..=to).contains(time))
+		.collect::<Vec<_>>();
+
+	// /series always buckets — a vector of samples is the whole shape.
+	let layout = bucket_layout(
+		window.from,
+		to,
+		q.period.max(1),
+		records.iter().map(|(time, _)| *time).min(),
+	);
+
+	let mut groups: HashMap<String, Vec<BucketAgg>> = HashMap::new();
+	if let Some((anchor, period, len)) = layout {
+		for (time, values) in &records {
+			let name = match q.group {
+				SeriesGroup::None => "all".into(),
+				SeriesGroup::Col0 => match values[0] {
+					v if v <= u16::MAX.into() => fed::node_name(v),
+					v => v.to_string(),
+				},
+			};
+			let i = ((time - anchor) / period) as usize;
+			let buckets = groups
+				.entry(name)
+				.or_insert_with(|| (0..len).map(|_| BucketAgg::default()).collect());
+			if let Some(bucket) = buckets.get_mut(i) {
+				bucket.add(*time, values[col]);
+			}
+		}
+	}
+
+	json!({
+		"from": layout.map(|(anchor, ..)| anchor).unwrap_or(window.from),
+		"to": to,
+		"period": layout.map(|(_, period, _)| period).unwrap_or(q.period.max(1)),
+		"groups": groups.into_iter().map(|(name, buckets)| (
+			name,
+			json!({ "buckets": buckets.iter().map(|b| b.project(q.agg)).collect::<Vec<_>>() }),
+		)).collect::<serde_json::Map<_, _>>(),
+	})
+}
+
+/// GET `/series` — node records, bucketed and aggregated.
+pub async fn series(
+	RawQuery(raw): RawQuery,
+	Query(params): Query<SeriesParams>,
 	Extension(user_claims): Extension<auth::UserClaims>,
 	ip: ClientIp,
-) -> impl IntoResponse {
+) -> Json<Value> {
 	log_query(ip, &user_claims.user);
-	let period = query.period.max(1);
-	let limit = query.limit.clamp(1, STATS_MAX_LIMIT);
-	let window = (limit as u64).saturating_mul(period as u64);
-
 	Json(
-		cached_async(
-			format!(
-				"{}/{}/{}/{}/{}",
-				RecordFilter::from(&query).cache_key("stats"),
-				query.key,
-				period,
-				limit,
-				query.total
-			),
-			move || {
-				let db = db();
-				let now = get_secs();
-				let wildcard = Wildcard::new(&query.key);
-				let filter = RecordFilter::from(&query);
-				let filtered =
-					filter.ip.is_some() || filter.user.is_some() || filter.id.is_some();
+		cached_async(format!("series?{}", raw.unwrap_or_default()), move || {
+			series_compute(&params)
+		})
+		.await,
+	)
+}
 
-				json!(db.get_filter(&wildcard).into_iter().fold(
-					HashMap::new(),
-					|mut acc: HashMap<String, Vec<u64>>, r| {
-						let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
-						let time_diff = now.saturating_sub(time);
-						if time_diff >= window {
-							return acc;
-						}
+// ── /records — the raw feed ────────────────────────────────────────────
 
-						let key = if query.total {
-							"Total".into()
-						} else {
-							r.key().into()
-						};
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct RecordsParams {
+	/// Inclusive, seconds since UNIX_EPOCH. `0` = all time.
+	from: u64,
+	/// Inclusive, seconds. `0` = now.
+	to: u64,
+	/// SQL-LIKE wildcard over keys (`%` matches anything).
+	key: String,
+	ip: Option<String>,
+	user: Option<String>,
+	id: Option<String>,
+	limit: usize,
+	/// The "load older" cursor: records at or before this second.
+	///
+	/// Inclusive, deliberately — a family log lands several records in one
+	/// second (a login and the fetch right after it), and an exclusive
+	/// cursor would skip the ones sharing the boundary second. The overlap
+	/// is the client's to dedupe, and it already has the records in hand.
+	before: u64,
+}
+impl Default for RecordsParams {
+	fn default() -> Self {
+		Self {
+			from: 0,
+			to: 0,
+			key: "%".into(),
+			ip: None,
+			user: None,
+			id: None,
+			limit: 200,
+			before: 0,
+		}
+	}
+}
+impl RecordsParams {
+	fn window(&self) -> Window {
+		Window {
+			from: self.from,
+			to: self.to,
+			key: self.key.clone(),
+		}
+	}
+}
 
-						if filtered {
-							match RecordValues::parse(&r) {
-								Some(v) if filter.matches(&v) => {},
-								_ => return acc,
-							}
-						}
+fn records_compute(q: &RecordsParams) -> Value {
+	let window = q.window();
+	let mut upper = window.to();
+	if q.before > 0 {
+		upper = upper.min(q.before);
+	}
+	let mut records = scan(&window.key)
+		.into_iter()
+		.filter_map(|r| RecordValues::parse(&r))
+		.filter(|r| {
+			(window.from..=upper).contains(&r.time)
+				&& q.ip.as_deref().map(|v| v == r.ip).unwrap_or(true)
+				&& q
+					.user
+					.as_deref()
+					.map(|v| Some(v) == r.user.as_deref())
+					.unwrap_or(true)
+				&& q
+					.id
+					.as_deref()
+					.map(|v| Some(v) == r.id.as_deref())
+					.unwrap_or(true)
+		})
+		.collect::<Vec<_>>();
+	// The DB yields oldest first, consumers want the newest records.
+	records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
+	records.truncate(q.limit.clamp(1, 1000));
+	json!(records)
+}
 
-						let values = acc.entry(key).or_insert(vec![0; limit]);
-						values[time_diff as usize / period] += 1;
-						acc
-					},
-				))
-			},
-		)
+/// GET `/records` — the newest ip-log records matching the filters.
+pub async fn records(
+	RawQuery(raw): RawQuery,
+	Query(params): Query<RecordsParams>,
+	Extension(user_claims): Extension<auth::UserClaims>,
+	ip: ClientIp,
+) -> Json<Value> {
+	log_query(ip, &user_claims.user);
+	Json(
+		cached_async(format!("records?{}", raw.unwrap_or_default()), move || {
+			records_compute(&params)
+		})
 		.await,
 	)
 }
 
 #[cfg(test)]
 mod tests {
+	use common::{
+		test_env::{log_db, log_db_since},
+		vreji::log_node,
+	};
+	use sonnerie::{record, CreateTx};
+
 	use super::*;
 
+	fn claims(user: &str) -> Extension<auth::UserClaims> {
+		Extension(auth::UserClaims {
+			user: user.into(),
+			..Default::default()
+		})
+	}
+	fn caller() -> ClientIp { XRealIp(std::net::IpAddr::from([203, 0, 113, 9])) }
+	fn now() -> u64 { get_secs() }
+
+	/// The wire, not the struct: every params type must survive axum's
+	/// query-string extraction, numbers included. This is the test the
+	/// `#[serde(flatten)]` window failed in the browser while every
+	/// struct-built test below passed — a 400 on every request.
+	#[test]
+	fn params_parse_from_a_real_query_string() {
+		let uri: hyper::Uri =
+			"/query?from=1786894875&key=auth_%25&group=key&period=3600&top=5"
+				.parse()
+				.unwrap();
+		let Query(q) = Query::<QueryParams>::try_from_uri(&uri).unwrap();
+		assert_eq!(q.from, 1_786_894_875);
+		assert_eq!(q.key, "auth_%");
+		assert_eq!(q.group, Group::Key);
+		assert_eq!(q.period, 3600);
+		assert_eq!(q.top, Some(5));
+
+		let uri: hyper::Uri = "/series?key=node_disk&agg=last&col=2".parse().unwrap();
+		let Query(s) = Query::<SeriesParams>::try_from_uri(&uri).unwrap();
+		assert_eq!(s.key, "node_disk");
+		assert_eq!(s.col, 2);
+		assert_eq!(s.period, 3600, "the default survives");
+
+		let uri: hyper::Uri = "/records?before=1786894800&limit=50".parse().unwrap();
+		let Query(r) = Query::<RecordsParams>::try_from_uri(&uri).unwrap();
+		assert_eq!(r.before, 1_786_894_800);
+		assert_eq!(r.limit, 50);
+		assert_eq!(r.key, "%");
+	}
+
 	/// Auditing the auditor: reading the log is itself an activity, and the
-	/// one activity that used to leave no trace. `/keys` is the cheapest of
-	/// the read endpoints to drive — no cache, no filters — and it goes
-	/// through the same [`log_query`] the other four do.
+	/// one activity that used to leave no trace. `/records` is the cheapest
+	/// of the read endpoints to drive, and it goes through the same
+	/// [`log_query`] the other two do.
 	#[tokio::test]
 	async fn a_read_logs_itself() {
-		let since = common::test_env::log_db_since();
-		let claims = auth::UserClaims {
-			user: "nosy".into(),
-			..Default::default()
-		};
-		let ip = XRealIp(std::net::IpAddr::from([203, 0, 113, 9]));
+		let since = log_db_since();
+		records(
+			RawQuery(Some("a_read_logs_itself".into())),
+			Query(Default::default()),
+			claims("nosy"),
+			caller(),
+		)
+		.await;
 
-		keys(Extension(claims), ip).await;
-
-		let records = common::test_env::logged_since("vreji_query", since);
+		let hits = common::test_env::logged_since("vreji_query", since);
 		assert!(
-			records
+			hits
 				.iter()
 				.any(|r| r.user.as_deref() == Some("nosy") && r.ip == "203.0.113.9"),
-			"reading /keys should log a vreji_query record, got {records:?}"
+			"reading /records should log a vreji_query record, got {hits:?}"
 		);
+	}
+
+	/// Counts per group, the window honoured, buckets oldest-first.
+	#[tokio::test]
+	async fn query_groups_counts_and_buckets() {
+		let since = log_db_since();
+		let ip = std::net::IpAddr::from([192, 0, 2, 1]);
+		log_actor("eq_view", ip, "bob");
+		log_actor("eq_view", ip, "bob");
+		log_actor("eq_edit", ip, "amy");
+
+		let Json(v) = query(
+			RawQuery(Some("query_groups_counts_and_buckets".into())),
+			Query(QueryParams {
+				from: now() - 3600,
+				key: "eq_%".into(),
+				group: Group::Key,
+				period: 3600,
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+
+		assert_eq!(v["period"], json!(3600));
+		let groups = &v["groups"];
+		assert_eq!(groups["eq_view"]["count"], json!(2));
+		assert_eq!(groups["eq_edit"]["count"], json!(1));
+		let first = groups["eq_view"]["first_time"].as_u64().unwrap();
+		let last = groups["eq_view"]["last_time"].as_u64().unwrap();
+		assert!(
+			first >= since && last >= first && last <= now(),
+			"first/last inside the window: {first}..{last}"
+		);
+		// Two hourly buckets over a one-hour window; the records are now, so
+		// they sit in the last one.
+		let buckets = groups["eq_view"]["buckets"].as_array().unwrap();
+		assert_eq!(buckets.len(), 2);
+		assert_eq!(buckets[1], json!(2));
+		assert_eq!(buckets[0], json!(0));
+	}
+
+	/// `group=service` splits the key on `_` and takes the head — the one
+	/// pragmatic leak, so no client re-aggregates.
+	#[tokio::test]
+	async fn query_groups_by_service() {
+		let since = log_db_since();
+		let ip = std::net::IpAddr::from([192, 0, 2, 2]);
+		log_actor("es_get", ip, "bob");
+		log_actor("es_put", ip, "bob");
+
+		let Json(v) = query(
+			RawQuery(Some("query_groups_by_service".into())),
+			Query(QueryParams {
+				from: since,
+				key: "es_%".into(),
+				group: Group::Service,
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		assert_eq!(v["groups"]["es"]["count"], json!(2));
+	}
+
+	/// `top=N` keeps the N biggest and folds the tail into "other".
+	#[tokio::test]
+	async fn query_top_rolls_the_tail_into_other() {
+		let since = log_db_since();
+		let ip = std::net::IpAddr::from([192, 0, 2, 3]);
+		for _ in 0..3 {
+			log_actor("et_big", ip, "bob");
+		}
+		log_actor("et_mid", ip, "bob");
+		log_actor("et_mid", ip, "bob");
+		log_actor("et_small", ip, "bob");
+
+		let Json(v) = query(
+			RawQuery(Some("query_top_rolls_the_tail_into_other".into())),
+			Query(QueryParams {
+				from: since,
+				key: "et_%".into(),
+				group: Group::Key,
+				top: Some(2),
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		let groups = v["groups"].as_object().unwrap();
+		assert_eq!(groups.len(), 3, "{groups:?}");
+		assert_eq!(groups["et_big"]["count"], json!(3));
+		assert_eq!(groups["et_mid"]["count"], json!(2));
+		assert_eq!(groups["other"]["count"], json!(1));
+	}
+
+	/// A rename lands append-time only: the old rows keep their old key on
+	/// disk, and an exact-key query must still find them — grouped under the
+	/// new name, never split across the boundary.
+	#[tokio::test]
+	async fn query_unions_a_rename() {
+		let since = log_db_since();
+		log_db();
+		// The legacy row, the way only history can write it: the pre-rename
+		// key *and* the v1 schema (u32 ip). The reader unions both.
+		let mut tx = CreateTx::new(log_db()).unwrap();
+		tx.add_record(
+			"auth_get_user",
+			chrono::DateTime::from_timestamp(now() as i64, 0)
+				.unwrap()
+				.naive_utc(),
+			record(u32::from(std::net::Ipv4Addr::new(198, 51, 100, 7)))
+				.add("oldbob".to_owned()),
+		)
+		.unwrap();
+		tx.commit().unwrap();
+		log_actor(
+			"auth_user_get",
+			std::net::IpAddr::from([198, 51, 100, 8]),
+			"bob",
+		);
+
+		let Json(v) = query(
+			RawQuery(Some("query_unions_a_rename".into())),
+			Query(QueryParams {
+				from: since,
+				key: "auth_user_get".into(),
+				group: Group::Key,
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		let groups = v["groups"].as_object().unwrap();
+		assert_eq!(groups.len(), 1, "one group, under the new name: {groups:?}");
+		assert_eq!(groups["auth_user_get"]["count"], json!(2));
+	}
+
+	/// Buckets count presence (`count`), aggregate a column (`max`), and an
+	/// unsampled bucket is `null` — never a zero that reads as a fact.
+	#[tokio::test]
+	async fn series_buckets_aggregate_and_leave_gaps_null() {
+		log_db();
+		log_node("ebb_beacon", [7, 0, 0, 0, 5]);
+		log_node("ebb_beacon", [7, 0, 0, 0, 9]);
+		log_node("ebb_beacon", [8, 0, 0, 0, 1]);
+
+		let ask = |agg: Agg, col: usize, raw: &str| {
+			let params = SeriesParams {
+				from: now() - 3 * 3600,
+				key: "ebb_beacon".into(),
+				period: 3600,
+				agg,
+				col,
+				..Default::default()
+			};
+			let raw = RawQuery(Some(raw.to_owned()));
+			let claims = claims("caretaker");
+			async move { series(raw, Query(params), claims, caller()).await }
+		};
+
+		let Json(v) = ask(Agg::Count, 0, "series_count").await;
+		let buckets = v["groups"]["all"]["buckets"].as_array().unwrap();
+		assert_eq!(buckets.len(), 4);
+		assert_eq!(buckets[3], json!(3), "three records in the current hour");
+		assert_eq!(&buckets[..3], &[json!(0), json!(0), json!(0)]);
+
+		let Json(v) = ask(Agg::Max, 4, "series_max").await;
+		let buckets = v["groups"]["all"]["buckets"].as_array().unwrap();
+		assert_eq!(buckets[3], json!(9));
+		assert_eq!(
+			buckets[2],
+			Value::Null,
+			"no sample in that hour is a gap, not a zero"
+		);
+	}
+
+	/// `group=col0` names a peer by its quint — the uptime-lane grouping.
+	#[tokio::test]
+	async fn series_groups_col0_by_peer_name() {
+		log_db();
+		log_node("ecg_beacon", [7, 0, 0, 0, 0]);
+		log_node("ecg_beacon", [8, 0, 0, 0, 0]);
+		log_node("ecg_beacon", [8, 0, 0, 0, 0]);
+
+		let Json(v) = series(
+			RawQuery(Some("series_groups_col0_by_peer_name".into())),
+			Query(SeriesParams {
+				from: now() - 3600,
+				key: "ecg_beacon".into(),
+				group: SeriesGroup::Col0,
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		let groups = v["groups"].as_object().unwrap();
+		let seven = fed::node_name(7);
+		let eight = fed::node_name(8);
+		assert_eq!(groups[seven.as_str()]["buckets"][1], json!(1));
+		assert_eq!(groups[eight.as_str()]["buckets"][1], json!(2));
+	}
+
+	/// The feed is newest-first, filtered, and pages by the inclusive
+	/// `before` cursor — same-second records must survive a page boundary.
+	#[tokio::test]
+	async fn records_pages_with_an_inclusive_cursor() {
+		let since = log_db_since();
+		let ip = std::net::IpAddr::from([192, 0, 2, 4]);
+		log_actor("er_view", ip, "bob");
+		log_actor("er_view", ip, "amy");
+		log_actor("er_edit", ip, "amy");
+
+		let ask = |limit: usize, before: u64, raw: &str| {
+			let params = RecordsParams {
+				from: since,
+				key: "er_%".into(),
+				limit,
+				before,
+				..Default::default()
+			};
+			let raw = RawQuery(Some(raw.to_owned()));
+			let claims = claims("caretaker");
+			async move { records(raw, Query(params), claims, caller()).await }
+		};
+
+		let Json(page1) = ask(2, 0, "records_page1").await;
+		let page1 = page1.as_array().unwrap();
+		assert_eq!(page1.len(), 2, "{page1:?}");
+		assert!(
+			page1[0]["time"].as_u64().unwrap_or(0) >= page1[1]["time"].as_u64().unwrap_or(0),
+			"newest first"
+		);
+		let cursor = page1[1]["time"].as_u64().unwrap();
+
+		// Inclusive: the page boundary's own record comes back, and the third
+		// record with it — the client dedupes the overlap. The property that
+		// matters: the two pages union to every record, even if the writes
+		// straddled a second boundary.
+		let Json(page2) = ask(200, cursor, "records_page2").await;
+		let page2 = page2.as_array().unwrap();
+		assert!(!page2.is_empty());
+		let seen = page1
+			.iter()
+			.chain(page2)
+			.map(|r| {
+				format!(
+					"{}|{}|{}",
+					r["key"].as_str().unwrap_or_default(),
+					r["time"].as_u64().unwrap_or_default(),
+					r["user"].as_str().unwrap_or_default()
+				)
+			})
+			.collect::<std::collections::HashSet<_>>();
+		assert_eq!(seen.len(), 3, "no record lost to the cursor: {seen:?}");
+	}
+
+	/// The equality filters — a chip is one of these.
+	#[tokio::test]
+	async fn records_filter_by_user_and_ip() {
+		let since = log_db_since();
+		let bobs_ip = std::net::IpAddr::from([192, 0, 2, 5]);
+		log_actor("ef_view", bobs_ip, "bob");
+		log_actor("ef_view", std::net::IpAddr::from([192, 0, 2, 6]), "amy");
+
+		let Json(v) = records(
+			RawQuery(Some("records_filter_by_user_and_ip".into())),
+			Query(RecordsParams {
+				from: since,
+				key: "ef_%".into(),
+				user: Some("bob".into()),
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		let records = v.as_array().unwrap();
+		assert_eq!(records.len(), 1, "{records:?}");
+		assert_eq!(records[0]["ip"], json!("192.0.2.5"));
 	}
 }

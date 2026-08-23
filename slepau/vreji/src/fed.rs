@@ -22,7 +22,7 @@
 //! | `fed_heal` | blobs checked | blobs short | copies placed | blobs deferred | bytes copied |
 //! | `fed_beacon` | peer | its doc epoch | its build | its head high-water | free bytes there |
 //! | `fed_peer_down` | peer | last beacon heard (unix secs) | seconds silent | its last doc epoch | its last build |
-//! | `fed_khealth` | blobs checked | blobs below policy | worst copies held | copies wanted | households enrolled |
+//! | `fed_k_health` | blobs checked | blobs below policy | worst copies held | copies wanted | households enrolled |
 //!
 //! A *peer* is a node name — one quint by construction
 //! ([`common::federation::Doc::node_name`]), which is 16 bits, so it fits a
@@ -77,7 +77,10 @@ pub const FED_BEACON: &str = "fed_beacon";
 /// A peer that stopped beaconing for longer than [`PEER_DOWN_SECS`].
 pub const FED_PEER_DOWN: &str = "fed_peer_down";
 /// The placement policy, actually met or not, as of the last pass.
-pub const FED_K_HEALTH: &str = "fed_khealth";
+///
+/// Written as `fed_khealth` until 2026-08 (the missing underscore); the
+/// readers union both names through [`common::vreji::alias_names`].
+pub const FED_K_HEALTH: &str = "fed_k_health";
 
 /// How long a peer may be silent before the screen calls it down.
 ///
@@ -279,11 +282,17 @@ pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
 }
 
 /// Every node record under `key`, oldest first.
+///
+/// Aliased names union ([`common::vreji::alias_names`]): a renamed key keeps
+/// its history, with the merge sorted back into time order.
 pub fn node_records(db: &DatabaseReader, key: &str) -> Vec<(u64, [u64; 5])> {
-	db.get(key)
+	let mut records = common::vreji::alias_names(key)
 		.into_iter()
+		.flat_map(|name| db.get(name))
 		.filter_map(|r| node_values(&r))
-		.collect()
+		.collect::<Vec<_>>();
+	records.sort_unstable_by_key(|(time, _)| *time);
+	records
 }
 
 /// One peer, as the merged log last saw it. The replica currency and build
@@ -356,7 +365,7 @@ impl BuildSkew {
 
 /// Is every dataset's policy actually met?
 ///
-/// Read from `fed_khealth` (where the pool stands) and `fed_heal` (what the
+/// Read from `fed_k_health` (where the pool stands) and `fed_heal` (what the
 /// last pass did about it). Both absent means a federation of one, where
 /// `pool_shortfall` is already the honest answer and this column has nothing
 /// to add — so it stays quiet rather than inventing a green.

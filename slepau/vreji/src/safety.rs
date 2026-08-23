@@ -834,6 +834,10 @@ mod tests {
 	}
 
 	/// K-health green: every file at policy, *and* a household to spare.
+	///
+	/// Written under the pre-rename name (`fed_khealth`, no underscore, until
+	/// 2026-08) on purpose: the readers union both names, and this is the pin
+	/// that keeps them doing it.
 	#[test]
 	fn k_health_is_green_with_a_household_to_spare() {
 		let dir = test_db();
@@ -863,7 +867,7 @@ mod tests {
 		write(&dir, &[
 			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("fed_khealth", NOW - 60, [900, 0, 2, 2, 2]),
+			("fed_k_health", NOW - 60, [900, 0, 2, 2, 2]),
 		]);
 
 		let s = read_at(&dir);
@@ -885,7 +889,7 @@ mod tests {
 		write(&dir, &[
 			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("fed_khealth", NOW - 60, [900, 7, 2, 2, 3]),
+			("fed_k_health", NOW - 60, [900, 7, 2, 2, 3]),
 			// checked, short, copies placed, deferred, bytes copied
 			("fed_heal", NOW - 60, [900, 7, 4, 3, 1_000_000]),
 		]);
@@ -909,7 +913,7 @@ mod tests {
 		write(&dir, &[
 			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("fed_khealth", NOW - 60, [900, 5, 1, 2, 2]),
+			("fed_k_health", NOW - 60, [900, 5, 1, 2, 2]),
 		]);
 
 		let s = read_at(&dir);
@@ -934,7 +938,7 @@ mod tests {
 			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
-			("fed_khealth", NOW - 60, [900, 900, 1, 2, 1]),
+			("fed_k_health", NOW - 60, [900, 900, 1, 2, 1]),
 		]);
 
 		let s = read_at(&dir);

@@ -15,20 +15,51 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::proquint::Proquint;
 
-/// Normalizes a record key against the alias map, so a rename (append-time
-/// only — old rows keep their old key on disk, sonnerie being append-only)
-/// doesn't split a group's counts across the boundary.
+/// The rename register: `(legacy, canonical)`, the one place a rename is
+/// recorded. Append-time only — old rows keep their old key on disk,
+/// sonnerie being append-only — so every reader that groups or filters by
+/// key goes through [`alias_key`] / [`alias_names`], and yesterday's name
+/// counts as today's without rewriting a row.
 ///
-/// This is the one place a rename is registered; readers union v1+v2
-/// transparently in [`RecordValues::parse`], and this unions old→new. Empty
-/// today: no key has been renamed yet. A rename lands as `(old) => new`, and
-/// every reader that groups or lists by key goes through here, so yesterday's
-/// name counts as today's without rewriting a row.
+/// The grammar these were brought in line with is
+/// `<prefix>_<object>_<verb>[_error]` (`docs/ui/vreji.md`).
+const KEY_ALIASES: &[(&str, &str)] = &[
+	// verb-first, the only one
+	("auth_get_user", "auth_user_get"),
+	// past tense, alone
+	("chunk_relayed", "chunk_relay"),
+	// the missing underscore
+	("fed_khealth", "fed_k_health"),
+];
+
+/// Normalizes a record key against [`KEY_ALIASES`], so a rename doesn't
+/// split a group's counts across the boundary.
 pub fn alias_key(key: &str) -> &str {
-	match key {
-		// Renames land here.
-		_ => key,
+	for (legacy, canonical) in KEY_ALIASES {
+		if key == *legacy {
+			return canonical;
+		}
 	}
+	key
+}
+
+/// Every on-disk name `key` has ever had, canonical first.
+///
+/// Grouping canonicalizes through [`alias_key`], which unions old rows
+/// under the new name — but an *exact-key* filter is a database lookup, and
+/// a lookup for the new name alone would orphan the old rows. Readers with
+/// an exact key union these names instead; a wildcard (`%`) needs no help —
+/// every rename so far kept its prefix, so `auth_%` already matches both
+/// halves.
+pub fn alias_names(key: &str) -> Vec<&str> {
+	let canonical = alias_key(key);
+	let mut names = vec![canonical];
+	for (legacy, _) in KEY_ALIASES.iter().filter(|(_, c)| *c == canonical) {
+		if *legacy != canonical {
+			names.push(legacy);
+		}
+	}
+	names
 }
 
 /// Reads an id column: a proquint, or nothing at all.
@@ -774,5 +805,26 @@ mod tests {
 			1,
 			"the record is there, it just isn't an ip record"
 		);
+	}
+
+	/// The rename register, both directions: grouping canonicalizes (old
+	/// counts as new), an exact-key filter expands (new finds old).
+	#[test]
+	fn the_alias_map_unions_a_rename() {
+		assert_eq!(alias_key("auth_get_user"), "auth_user_get");
+		assert_eq!(alias_key("chunk_relayed"), "chunk_relay");
+		assert_eq!(alias_key("fed_khealth"), "fed_k_health");
+		// A key nobody renamed is its own only name.
+		assert_eq!(alias_key("auth_login"), "auth_login");
+		assert_eq!(alias_names("auth_login"), ["auth_login"]);
+		// Asked either name, the answer is canonical first, legacy after.
+		assert_eq!(alias_names("auth_user_get"), [
+			"auth_user_get",
+			"auth_get_user"
+		]);
+		assert_eq!(alias_names("auth_get_user"), [
+			"auth_user_get",
+			"auth_get_user"
+		]);
 	}
 }

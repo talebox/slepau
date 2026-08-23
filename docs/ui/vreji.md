@@ -278,7 +278,7 @@ This table is the only status board; nothing below repeats it.
 | vreji itself | logs its own reads (`vreji_query`) — the one place someone snooping the household's activity currently leaves no trace | ✓ landed |
 | `node_disk` sampler | vreji samples free/total/pool bytes hourly (node record) — enables the disk trend | ✓ landed (`safety::disk_service`, off the same `df` the screen renders; no `df`, no record — an unknown beats a zero that reads as "full") |
 | `<service>_boot` | one node record per service start — restart marks, crash-loops visible | ✓ landed (`Slepau::bind`, so the dev binaries and the one binary mark it identically; columns are build and bound port) |
-| renames | append-time only; the reader's alias map keeps counts continuous | pending (lands with step 2's alias map) |
+| renames | append-time only; the reader's alias map keeps counts continuous | ✓ landed (`auth_get_user` → `auth_user_get`, `chunk_relayed` → `chunk_relay`, `fed_khealth` → `fed_k_health`; the register is `common::vreji::KEY_ALIASES`, exact-key readers union through `alias_names`, grouping canonicalizes through `alias_key`) |
 | schema v2 helpers | `ssUUs` writers (`log_actor`, `log_actor_id`, `log_actor_id_bytes`, `log_actor_subject`) + v1/v2 union reader in `common/src/vreji.rs`; the v1 writers are **gone** (the u32 ip column is a shape we read and can't produce) | ✓ landed |
 | zero is absent | an id or a byte count of `0` reads back as *no column*: it is `log_actor_subject`'s positional filler, never a fact. Absent columns leave the JSON, so the feed's `{#if r.id}` can't link to a chunk called `babab` | ✓ landed |
 
@@ -314,20 +314,21 @@ load averages aren't.
    new helpers, actor/subject rule, key splits/renames, samn onto
    the writer, `fed_fence` writer, media bytes, `chunk_view`,
    `vreji_query`, boot records, `node_disk` sampler. Pays alone: the
-   log becomes honest even if no UI ever ships. **Done**, but for the
-   renames, which are append-time only and land with step 2's alias
-   map — see the status column above.
+   log becomes honest even if no UI ever ships. **Done**, renames
+   included — see the status column above.
 2. **`/query` + `/series` + `records.before`** in `vreji/src/ends.rs`,
    v1+v2 union parsing, alias map, `top=N` + "other", `first_time`.
-   Old endpoints stay until step 4 lands, then retire.
+   **Done** — and the old endpoints retired with the canvas's landing
+   rather than waiting for it: `keys`, `ips`, `by_user`, `stats`,
+   `anything` and `/{key}` are gone, their every reader rewritten.
 3. **The Alive canvas**: one route, chips, window picker, story
    strip, five panels, 30s visible-tab polling. The six routes and
-   the 800px column retire. (Biggest visible payoff; frontend only,
-   rides step 2.)
-4. **The Safe band**: safety table moves in from Home
-   (`Safety.svelte` slims to the strip + link), then the history —
-   lanes, growth, disk, marks — over `/series`.
+   the 800px column retire. **Done.**
+4. **The Safe band**: safety table moved in from Home
+   (`Safety.svelte` slimmed to the strip + link), then the history —
+   lanes, growth, disk, marks — over `/series`. **Done.**
 5. **The Watched band**: three lenses over the same two endpoints.
+   **Done.**
 6. **Atoms** (deferred): vreji's dialect — *atoms stream past, each
    leaving a mark; the trace becomes the sparkline* — lands at its
    thresholds (empty state, loading) after the atoms playground

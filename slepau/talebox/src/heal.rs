@@ -25,7 +25,7 @@
 //!    [`common::init::pool`]. A heal loop there would be five loops over one
 //!    pool, five censuses of every peer, and five `fed_heal` records per
 //!    pass all disagreeing about the same numbers.
-//! 2. **The record.** A pass writes `fed_heal` and `fed_khealth`
+//! 2. **The record.** A pass writes `fed_heal` and `fed_k_health`
 //!    ([`vreji::fed`]), and `common` cannot depend on `vreji` — vreji
 //!    depends on `common`. A loop in `common` could only write the record by
 //!    inverting that or by restating the key, and a duplicated series key is
@@ -198,7 +198,7 @@ impl Plan {
 	///
 	/// - **A doc naming one placement node.** There is nowhere to put a
 	///   second copy, so every blob would come back short forever. That is
-	///   already `pool_shortfall`'s sentence at seal time, and `fed_khealth`
+	///   already `pool_shortfall`'s sentence at seal time, and `fed_k_health`
 	///   is documented to stay quiet on a federation of one rather than
 	///   restate it.
 	/// - **A box the doc doesn't count.** A `mobile` node's copies never
@@ -336,7 +336,7 @@ async fn pass(pool: &'static Pool, plan: Plan, opts: HealOpts) {
 		Ok(Ok(r)) => {
 			report(&r);
 			// Two records, one pass: `fed_heal` is what this box *did*,
-			// `fed_khealth` is where the pool stands. The safety screen's
+			// `fed_k_health` is where the pool stands. The safety screen's
 			// K-health column reads both, and until now nothing wrote either —
 			// so the column was amber by assumption. It is now amber by
 			// measurement, and it stays amber on `copies:2 × 2 households`

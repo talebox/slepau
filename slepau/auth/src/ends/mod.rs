@@ -382,7 +382,7 @@ pub async fn user(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> impl IntoResponse {
-	log_actor("auth_get_user", ip.0, &user_claims.user);
+	log_actor("auth_user_get", ip.0, &user_claims.user);
 	Json(user_claims)
 }
 

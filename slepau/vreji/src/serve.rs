@@ -41,17 +41,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// Build router
+	// Build router. Four endpoints, each pulling real weight
+	// (`docs/ui/vreji.md`): `query` and `series` share the one
+	// window/group/period grammar (counted vs aggregated), `records` is the
+	// raw feed with its `before` cursor, `safety` the verdict.
 	let app = Router::new()
-		.route("/{key}", get(ends::log_get))
-		.route("/anything", get(ends::by_anything))
-		.route("/ips", get(ends::by_ip))
-		.route("/by_user", get(ends::by_user))
-		.route("/keys", get(ends::keys))
-		.route("/stats", get(ends::stats))
-		// The new grammar (`docs/ui/vreji.md`, step 2). `query` and `series`
-		// share window/group/period; `records` is the raw feed with a cursor.
-		// The old endpoints above stay until step 4 retires them.
 		.route("/query", get(ends::query))
 		.route("/series", get(ends::series))
 		.route("/records", get(ends::records))

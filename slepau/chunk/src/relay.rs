@@ -228,7 +228,7 @@ impl Intake for Relay {
 
 		match written {
 			Ok(Journaled::Landed(outcome)) => {
-				log_actor_id("chunk_relayed", ip.0, user, id.inner().into());
+				log_actor_id("chunk_relay", ip.0, user, id.inner().into());
 				info!(
 					"Took {user}'s '{}' from {from}: {:?}.",
 					entry.op, outcome.outcome

@@ -1,76 +1,33 @@
 <script>
 	/**
-	 * Vreji's root — the same component through either door (docs/ui/plan.md,
-	 * step 9). See `chunk/Index.svelte` for the contract.
+	 * Vreji's root — the caretaker's room, one screen of three bands
+	 * (docs/ui/vreji.md): **Safe** (the verdict and its history), **Watched**
+	 * (the watchman), **Alive** (the story and the canvas). No router, no
+	 * pages: the chips and the window are the whole control surface, and they
+	 * live in the URL. The bands read `$view$`/`$refresh$` from the store and
+	 * refetch themselves; this root is the gate and the order.
 	 *
-	 * **The destroy contract.** Nothing to release: vreji holds no socket, and
-	 * every fetch it makes belongs to a component under this one. What it does
-	 * need that chunk doesn't is a gate — this is the box's activity log, and
-	 * only a super admin may read it. The shell has no moment to ask at, so
-	 * the root asks (`Gate`).
+	 * **The destroy contract.** Nothing to release: vreji holds no socket,
+	 * every fetch belongs to a component under this one, and the store's
+	 * heartbeat is a module-level interval that costs nothing once the island
+	 * is gone (its listeners have no subscribers left to wake).
 	 */
-	import { Router, Route, Link } from "routing";
-	// The island's own furniture (nav, filters, chart tweaks). Imported here —
-	// not by a door's html — so it rides the island's lazy bundle through the
-	// only door there is.
+	// The island's own furniture. Imported here — not by a door's html — so
+	// it rides the island's lazy bundle through the only door there is.
 	import "./island.scss";
-	import { BASE } from "./base";
 	import Gate from "@comps/Gate.svelte";
-	import { user_assert_super } from "@stores/user";
 	import Notifications from "@comps/Notifications.svelte";
-	import Status from "./Status.svelte";
-	import Ips from "./Ips.svelte";
-	import Details from "./Details.svelte";
-	import Users from "./Users.svelte";
-	import Service from "./Service.svelte";
-	import Error from "./Error.svelte";
-	import { actions, period, refresh, PERIODS } from "./store";
-
-	const services = actions.services();
-
-	function getProps({ isCurrent }) {
-		return {
-			style: `font-weight:${isCurrent ? "bold" : "initial"}`,
-		};
-	}
+	import { user_assert_super } from "@stores/user";
+	import Safe from "./Safe.svelte";
+	import Watched from "./Watched.svelte";
+	import Alive from "./Alive.svelte";
 </script>
 
 <Notifications />
-<div class="doc">
-	<Gate assert={user_assert_super}>
-		{#await services then services}
-			<Router basepath={BASE}>
-				<nav class="nav">
-					<Link {getProps} to="./">Dash</Link>
-					{#each services as service}
-						<Link {getProps} to={service}>{service}</Link>
-					{/each}
-					<Link {getProps} to="ips">Ips</Link>
-					<Link {getProps} to="users">Users</Link>
-					<span class="spacer" />
-					<label>
-						Period
-						<select bind:value={$period}>
-							{#each PERIODS as [value, name]}
-								<option {value}>{name}</option>
-							{/each}
-						</select>
-					</label>
-					<button on:click={() => refresh.update((v) => v + 1)}>Refresh</button>
-				</nav>
-
-				<Route component={Status} />
-				<Route path="details" component={Details} />
-				<Route path="ips" component={Ips} />
-				<Route path="users" component={Users} />
-				{#each services as service}
-					<Route path={service}>
-						<Service {service} />
-					</Route>
-				{/each}
-			</Router>
-		{:catch err}
-			<Error {err}>Couldn't load services: </Error>
-		{/await}
+<div class="room">
+	<Gate assert={user_assert_super} what="This room is the caretaker's.">
+		<Safe />
+		<Watched />
+		<Alive />
 	</Gate>
 </div>

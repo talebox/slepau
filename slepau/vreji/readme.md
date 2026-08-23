@@ -10,36 +10,19 @@ The hardest part about this is compression, aggregation, and cache.
 
 But I won't be too picky since this is really my first attempt. So something like sonnerie would work beatifully, especially if we can use it as a library and bundle it within our log executable.
 
-Soo, what do we need?
+---
 
-We need two things, to POST new actions/data, and GET data.
+That attempt grew up. The plan of record is `docs/ui/vreji.md` — vreji is
+the caretaker's room: one screen, three bands (Safe, Watched, Alive), and
+no levers. The writers' half of the contract is the recording rulebook
+there; the readers' half is four endpoints:
 
-But, before we get ahead of ourselves defining things, what actions/events do I want to save?
-- Auth
-    - `auth_get_user <user> <ip_v4>`
-    - `auth_login <user> <ip_v4>`
-    - `auth_login_error <user> <ip_v4>`
-    - `auth_register <user> <ip_v4>`
-    - `auth_register_error <user> <ip_v4>`
-    - ... almost all actions
-- Chunk 
-    - `chunk_new <chunk_id_u32> <user>`
-    - `chunk_edit <chunk_id_u32> <user> <delta_change_string>`
-    - 
-- Media
-    - `media_post <media_id_u64> <user>`
-    - `media_get <media_id_u64> <user>`
-- Service health checks, like a status for each service `<app>_status`
-    - Auth would have (#sites, #users)
-    - Media size (#total items, #total size)
-    - Chunk (#total chunks, #total edits, #total shared, #page views)
+- `GET /query` — counts over the ip-log, grouped and bucketed.
+- `GET /series` — the node records (`pool_seal`, `fed_beacon`, `node_disk`,
+  …), bucketed and aggregated.
+- `GET /records` — the raw feed, newest first, with a `before` cursor.
+- `GET /safety` — the verdict (`src/safety.rs`).
 
-All entries have format `<app>_<action> <t u64> `.
-
-Now, what about the UI, how do we want that to look?
-
-UI is all about showing relevant info.
-- How many edits are users making daily. And who's making those? (Chunk)
-- How many ips are connected, and, how many users are active? (Auth)
-- How many chunks/media does each user have. (Chunk/Media)
-- How many pages are being viewed, by what ips/locations the most. (Chunk + IP Location)
+Every record the box writes funnels through `common/src/vreji.rs` — one
+batching writer, two schemas (the ip-log's `ssUUs` and the node record's
+`UUUUU`), and the alias map that keeps a renamed key's history counting.

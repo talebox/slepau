@@ -26,7 +26,7 @@
 	 * in chunk's `local_settings$`, toggled in-situ; experimental_features,
 	 * lojban and the location setting were removed.
 	 */
-	import { user_claims, user_assert_logged_in } from "@stores/user";
+	import { user_claims, user_promise, user_assert_logged_in } from "@stores/user";
 	import { notifications } from "/common/stores/notifications";
 	import { fetchE, fetchJson } from "@utils/network";
 	import Confirm from "@comps/Confirm.svelte";
@@ -38,12 +38,14 @@
 	import { parseDate } from "chrono-node";
 
 	let photoInput;
+	// `user_claims` is filled in by the `/auth/user` fetch, which lands *after*
+	// this script runs — reading the object here catches it empty on a fresh
+	// load. The promise is the moment it has an answer.
 	let birthday = user_claims.birthday ?? "";
+	user_promise.then(({ claims }) => (birthday = claims.birthday ?? birthday));
 	/** Your own outstanding tokens, and when you last refused them all. */
 	let mine;
 	let signing_out;
-
-	$: birthday, user_claims; // keep reactive
 
 	function sessions() {
 		actions

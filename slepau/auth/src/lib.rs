@@ -84,6 +84,15 @@ pub struct UserClaims {
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub photo: String,
 
+	/// A free-form birthdate string, set on your account and parsed by the
+	/// clock. A fact about *you*, not about a box, so it rides the token the
+	/// same way `photo` does — and, like `photo`, it has to be named here or
+	/// the round trip through this struct silently drops it: `mint` writes it
+	/// into the token, but `/auth/user` answers with a `UserClaims`, and a
+	/// claim this struct doesn't know is a claim nobody downstream ever sees.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub birthday: String,
+
 	#[serde(skip_serializing_if = "is_false")]
 	pub admin: bool,
 	#[serde(rename = "super", skip_serializing_if = "is_false")]

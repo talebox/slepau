@@ -1,16 +1,10 @@
-svg.frappe-chart line {
-	stroke: #7773 !important;
-}
-svg.frappe-chart {
-	margin-right: -20px;
-}
-
 // One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
 :root {
 	--hue-offset: -30;
 }
 
-// The one screen: a wide canvas, three bands. Everything island-local nests
+// The one screen (docs/ui/vreji.md): a head of three lines with the control
+// surface level with it, a canvas, a ledger. Everything island-local nests
 // under .room so the rules die with the island's bundle instead of leaking
 // into the shell's other islands.
 .room {
@@ -21,18 +15,12 @@ svg.frappe-chart {
 	position: absolute;
 	inset: 0;
 	overflow: auto;
-	max-width: 75em;
+	max-width: 80em;
 	margin-inline: auto;
 	padding: 1em;
 	display: flex;
 	flex-direction: column;
-	gap: 1.5em;
-
-	.band > h2 {
-		margin: 0 0 0.3em;
-		font-size: 1.1em;
-		opacity: 0.8;
-	}
+	gap: 1em;
 
 	.loading {
 		opacity: 0.6;
@@ -45,18 +33,112 @@ svg.frappe-chart {
 		font-size: 0.9em;
 	}
 
-	// the chips and the window — the whole control surface
+	// ── the head ────────────────────────────────────────────────────────
+	// The three answers on the left, the one control surface on the right,
+	// visibly governing everything below. No headings: the lines are them.
+	.head {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: start;
+		gap: 0.4em 1.5em;
+	}
+	@media (max-width: 56em) {
+		.head {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	.answers {
+		position: relative;
+		// The frame keeps its height while its content changes: the threshold
+		// stands in the same box the three lines will.
+		min-height: 4.6em;
+	}
+	.lines {
+		opacity: 1;
+		transition: opacity 0.5s ease;
+		&:not(.landed) {
+			opacity: 0;
+		}
+	}
+	// first paint plays the dialect where the head will stand, then fades
+	// out as the story's spark fades in — one crossfade, one geometry
+	.threshold {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		pointer-events: none;
+		transition: opacity 0.6s ease;
+		&.done {
+			opacity: 0;
+		}
+	}
+	p.line {
+		margin: 0.15em 0;
+	}
+	.line.verdict {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		.muted {
+			white-space: nowrap;
+		}
+	}
+	.headline {
+		font-weight: bold;
+	}
+	.dot {
+		width: 0.7em;
+		height: 0.7em;
+		border-radius: 99px;
+		background: var(--tone-ok);
+		flex-shrink: 0;
+		&.warn {
+			background: var(--tone-warn);
+		}
+		&.bad {
+			background: var(--tone-bad);
+		}
+		// unknown is not a state of your data, it's a state of our knowledge
+		&.hollow {
+			background: none;
+			border: 2px solid var(--text-muted);
+			box-sizing: border-box;
+		}
+	}
+	.line.quiet {
+		opacity: 0.75;
+	}
+	.line.watch {
+		.warn-mark {
+			color: var(--tone-warn);
+		}
+		.lever {
+			font-size: 0.85em;
+			white-space: nowrap;
+		}
+	}
+	.line.story {
+		font-size: 1.1em;
+		margin-top: 0.3em;
+	}
+	.story-spark {
+		display: inline-block;
+		width: 160px;
+		vertical-align: middle;
+		margin-left: 0.4em;
+	}
+
+	// ── the control surface ─────────────────────────────────────────────
 	.controls {
 		display: flex;
 		align-items: center;
 		gap: 0.75em;
 		flex-wrap: wrap;
-		margin-block: 0.5em;
 		.chips {
 			display: flex;
 			gap: 0.4em;
 			flex-wrap: wrap;
-			flex-grow: 1;
 		}
 		.windows {
 			display: flex;
@@ -85,7 +167,6 @@ svg.frappe-chart {
 			background: var(--background-alt);
 		}
 	}
-
 	// every name in every panel is a chip-adder
 	button.chip-add {
 		background: none;
@@ -100,129 +181,10 @@ svg.frappe-chart {
 		}
 	}
 
-	// alive
-	.story {
-		font-size: 1.15em;
-		margin: 0.2em 0;
-		.spark {
-			margin-left: 0.4em;
-		}
-	}
-	.panels {
-		display: grid;
-		grid-template-columns: 1fr;
-		gap: 1em;
-	}
-	@media (min-width: 56em) {
-		.panels {
-			grid-template-columns: 1fr 1fr;
-		}
-	}
-	.panel {
-		background: var(--background);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 0.8em 1em;
-		h3 {
-			margin: 0 0 0.5em;
-			font-size: 1em;
-			opacity: 0.75;
-		}
-	}
-	.feed-panel {
-		margin-top: 1em;
-	}
-	.rowline {
-		display: flex;
-		align-items: center;
-		gap: 0.7em;
-		padding-block: 2px;
-		.name {
-			min-width: 7em;
-			overflow: hidden;
-			text-overflow: ellipsis;
-			white-space: nowrap;
-		}
-		.count {
-			font-variant-numeric: tabular-nums;
-		}
-		.spark {
-			flex: 1;
-			min-width: 30px;
-		}
-		.when {
-			opacity: 0.65;
-			font-size: 0.85em;
-			white-space: nowrap;
-		}
-	}
-	.feed {
-		width: 100%;
-		td,
-		th {
-			padding: 2px 8px;
-			text-align: left;
-		}
-		td.num {
-			font-variant-numeric: tabular-nums;
-		}
-	}
-	.load-older {
-		display: block;
-		margin: 0.5em auto 0;
-	}
-
-	// watched
-	.quiet-line {
-		opacity: 0.75;
-	}
-	.watch-line {
-		margin: 0.25em 0;
-		.warn-mark {
-			color: var(--tone-warn);
-		}
-		.lever {
-			font-size: 0.85em;
-			margin-left: 0.4em;
-			white-space: nowrap;
-		}
-	}
-
-	// safe
-	.safe-row {
-		display: flex;
-		align-items: center;
-		gap: 0.6em;
-		.muted {
-			white-space: nowrap;
-		}
-	}
-	.dot {
-		width: 0.7em;
-		height: 0.7em;
-		border-radius: 99px;
-		background: var(--tone-ok);
-		flex-shrink: 0;
-		&.warn {
-			background: var(--tone-warn);
-		}
-		&.bad {
-			background: var(--tone-bad);
-		}
-		// unknown is not a state of your data, it's a state of our knowledge
-		&.hollow {
-			background: none;
-			border: 2px solid var(--text-muted);
-			box-sizing: border-box;
-		}
-	}
-	.headline {
-		font-weight: bold;
-	}
-
+	// ── the verdict drawer ──────────────────────────────────────────────
 	// water.css dresses details as a card in its own right; here the summary
-	// is the band's headline row, so the card goes and the row stays.
-	details.safe-detail {
+	// is the head's first line, so the card goes and the line stays.
+	details.verdict-detail {
 		background: none;
 		padding: 0;
 		margin: 0;
@@ -232,7 +194,7 @@ svg.frappe-chart {
 			padding: 0;
 		}
 		&[open] > summary {
-			margin-bottom: 0;
+			margin-bottom: 0.4em;
 		}
 		> summary {
 			background: none;
@@ -240,6 +202,19 @@ svg.frappe-chart {
 			margin: 0;
 			outline: none;
 			cursor: pointer;
+		}
+	}
+	// a drawer, not a takeover: the table one side, the history the other
+	.drawer {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1em 2em;
+		padding: 0.6em 0 0.4em;
+		border-top: 1px solid var(--border);
+	}
+	@media (min-width: 56em) {
+		.drawer {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		}
 	}
 	.reason {
@@ -275,46 +250,17 @@ svg.frappe-chart {
 			font-size: 0.9em;
 		}
 	}
-
-	// the history the snapshot never showed
-	.hist-piece {
-		margin-top: 1em;
+	// the history: sentence first, spark second, every piece the same shape
+	.piece {
+		margin-bottom: 1em;
 		h4 {
 			margin: 0 0 0.4em;
 			font-size: 0.95em;
 			opacity: 0.75;
 		}
 		.sentence {
-			margin: 0 0 0.4em;
+			margin: 0 0 0.3em;
 		}
-	}
-	.lane-row {
-		display: flex;
-		align-items: center;
-		gap: 0.6em;
-		margin-block: 3px;
-	}
-	.lane-name {
-		font-size: 0.85em;
-		min-width: 6em;
-	}
-	// presence paint: lit where the peer was heard, dark where it wasn't
-	.lane {
-		display: flex;
-		gap: 1px;
-		flex: 1;
-		i {
-			flex: 1;
-			height: 10px;
-			border-radius: 1px;
-			background: var(--border);
-			&.up {
-				background: var(--tone-ok);
-			}
-		}
-	}
-	.spark.wide {
-		width: 100% !important;
 	}
 	.mark {
 		display: flex;
@@ -324,5 +270,141 @@ svg.frappe-chart {
 		&.red {
 			color: var(--tone-bad);
 		}
+	}
+	button.more {
+		background: none;
+		border: none;
+		padding: 0.2em 0;
+		font: inherit;
+		font-size: 0.85em;
+		color: var(--links);
+		cursor: pointer;
+	}
+
+	// ── the body: canvas and ledger ─────────────────────────────────────
+	.body {
+		display: flex;
+		flex-direction: column;
+		gap: 1em;
+		// a repaint never blanks: the old answer holds, dimmed, until the new
+		// one lands
+		transition: opacity 0.2s ease;
+		&.stale {
+			opacity: 0.45;
+		}
+	}
+	.canvas {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1em;
+		align-items: start;
+	}
+	@media (min-width: 56em) {
+		.canvas {
+			grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+		}
+	}
+	.lists {
+		display: flex;
+		flex-direction: column;
+		gap: 1em;
+	}
+	.panel {
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.8em 1em;
+		h3 {
+			margin: 0 0 0.5em;
+			font-size: 1em;
+			opacity: 0.75;
+		}
+	}
+	.legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.2em 0.9em;
+		margin-bottom: 0.6em;
+		font-size: 0.85em;
+	}
+	.legend .key {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+	}
+	.swatch {
+		width: 0.7em;
+		height: 0.7em;
+		border-radius: 2px;
+		display: inline-block;
+	}
+	.rowline {
+		display: flex;
+		align-items: center;
+		gap: 0.7em;
+		padding-block: 2px;
+		.name {
+			min-width: 7em;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.count {
+			font-variant-numeric: tabular-nums;
+		}
+		.spark {
+			flex: 1;
+			min-width: 30px;
+		}
+		.when {
+			white-space: nowrap;
+		}
+	}
+
+	// ── the ledger ──────────────────────────────────────────────────────
+	.ledger .row {
+		display: grid;
+		grid-template-columns: 7em minmax(0, 12em) minmax(0, 8em) minmax(0, 10em) minmax(
+				0,
+				1fr
+			);
+		gap: 0 0.8em;
+		align-items: baseline;
+		padding-block: 1px;
+		font-size: 0.9em;
+		> span {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+	}
+	// Narrow: the five cells wrap onto two rows rather than each losing to
+	// an ellipsis. A ledger you can't read the ip in isn't one.
+	@media (max-width: 46em) {
+		.ledger .row {
+			grid-template-columns: 6em minmax(0, 1fr) minmax(0, 1fr);
+		}
+		.ledger .run + .run {
+			margin-top: 0.4em;
+		}
+	}
+	.ledger .row.raw {
+		opacity: 0.7;
+		padding-left: 1em;
+	}
+	button.unfold {
+		background: none;
+		border: none;
+		padding: 0;
+		font: inherit;
+		color: var(--links);
+		cursor: pointer;
+		&:hover {
+			text-decoration: underline;
+		}
+	}
+	.load-older {
+		display: block;
+		margin: 0.6em auto 0;
 	}
 }

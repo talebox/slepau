@@ -89,6 +89,9 @@ become **chips in the URL** (`?user=bob&key=chunk_%`), not routes —
 click a user anywhere and every panel repaints. Shneiderman
 literally: overview first, zoom and filter, details on demand. The
 nav dies; the panels are the nav. The 800px column dies with it.
+(The bands below are the plan's anatomy; how they compose into one
+room was revised after the first build — see "The second pass —
+composition".)
 
 ```
 ┌─ SAFE     ● Green — "Sealed 2h ago, scrubbed clean, 3 copies current."      ─┐
@@ -179,6 +182,170 @@ the server cache TTL; the refresh button retires.
 Countries: **dropped** (needs an offline geoip database; the Ips
 panel serves the curiosity). Revisitable.
 
+## The second pass — composition
+
+The first build landed every feature and composed none of them.
+Three labeled sections stacked like a rubric, each with its own
+fetch loop, its own error line, its own "Asking the log…" — it reads
+as three apps sharing a scrollbar. The plan was implemented
+literally; this section is what the room learned by being stood in.
+The bands survive as this doc's vocabulary. They stop being
+furniture.
+
+```
+┌ ● All quiet — backed up 2h ago                [chips]  [24h|7d|30d|all] ┐
+│ Nothing unusual this week.                                              │
+│ Busy week — 6 people, 214 visits, mostly chunk  ▁▂▄▂▆                   │
+├────────────────────────────────────────────┬────────────────────────────┤
+│ activity — stacked bars, updates in place  │ people · visitors ·        │
+│                                            │ services (compact rows)    │
+├────────────────────────────────────────────┴────────────────────────────┤
+│ ledger — folded runs, tap to unfold · load older                        │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### The head — three lines, no headings
+
+"Safe", "Watched", "Alive" as on-screen `h2`s violate this doc's own
+rule — domain terms stay where the user meets them, and nobody meets
+a band. The room opens with the three answers themselves, one line
+each: the verdict line (dot, headline, backup age), the watch line
+(quiet or loud), the story line with its inline spark. No headings
+above them; the lines *are* the headings. The controls (chips +
+window) move to room level, one row with the head — today they
+render inside Alive while Watched obeys them too, which is exactly
+why the bands read as separate rooms with private rules. One control
+surface, visibly governing everything below it.
+
+### The verdict detail — a drawer, not a takeover
+
+Expanded, the first build's Safe is the whole screen even on
+desktop: a nine-row table, lanes, a 180px framed chart, a disk
+strip, twelve marks — one column. Recomposed: the verdict line
+expands into a drawer laid out in **two columns on desktop** — the
+table one side, the history the other. The history speaks
+**sentence-first with sparklines**, the way disk already does;
+growth loses its framed chart for the same sentence + spark shape.
+Marks cap at six, "more" reveals the rest. The lanes stay as they
+are — they're the tightest paint in the band.
+
+### One paint language
+
+The sparklines are the island's best surface, and frappe is the odd
+one out: it rebuilds from scratch on every poll (the visible
+blank-and-reset), needs `!important` overrides to sit in the theme,
+and vreji is its **last live user** (samn's live path is `ChartIst`;
+`LimbFrappe.svelte` is dead). Drop it and grow the **house paint
+kit** instead — `web/common/comps/paint/`: **Spark** (line),
+**Bars** (stacked, the activity chart from the same `/query`
+buckets), **Lanes** (presence). Shared kit, not island-local: Parcel
+bundles per island so location is free, and the paints draw from the
+global tone/hue vars, so they're app-agnostic by construction — one
+theming pass dresses every app at once. All three update in place;
+heights and opacity transition in CSS. The reset jank is gone by
+construction, not by patching frappe's lifecycle.
+
+What keeps the kit from becoming frappe-in-our-repo is API shape,
+not folder — the three wrappers already fossilized in `comps/`
+(`Chart`, `ChartIst`, `ChartJS`, one per third-party lib) are the
+cautionary tale, and *wrapping someone else's options object* is
+what caused them. The kit's rules: **data-shaped props, no options
+bag** (`buckets`, `datasets`, `labels`, `tone` — never
+`{axisOptions}`); **a new need forks a new paint or fills a slot,
+never adds a mode flag** (Spark doesn't get `type="bar"` — Bars
+exists); **color from the CSS vars, always** — no color props.
+Endgame: `frappe-charts` and `chart.js` (zero live users) delete
+with this pass, `LimbFrappe`/`ChartJS`/`Chart` with them; `chartist`
+follows when samn's `Limb` migrates — which is the moment an axis
+paint joins the kit, with a real second consumer proving its shape.
+Zero chart dependencies.
+
+### A repaint never blanks
+
+The rule the 30s poll and every chip-tap must obey: **old paint
+holds until new paint is ready.** Charts update in place, never
+rebuild. Rows and numbers transition rather than jump-cut. A panel's
+frame keeps its height while its content changes. The feed today
+resets to "Asking the log…" on every chip or window change — instead
+the old rows stay, dimmed, until the new page lands. Loading lines
+exist on first paint only.
+
+### The threshold — atoms land
+
+The atoms deferral has expired: its condition was the playground
+(`interiors.md`, "The motion layer"), and the playground shipped —
+`comps/Atoms.svelte` *is* vreji's dialect (dots stream past, each
+leaving a mark, the trace drawn as a polyline so "the trace becomes
+the sparkline" is literal), tuned in `play/AtomsPlay.svelte` and
+mounted nowhere else. The recomposition is what makes mounting it
+right: three bands meant three "Asking the log…" lines — three
+stages for one animation — while one gather means **one first-paint
+moment**, the island's only loading threshold. So: first paint plays
+the dialect where the head will stand, and data arriving crossfades
+the trace into the story's Spark — same geometry, paint-kit path,
+not a component swap. The empty box (*"Nobody's been by yet."*)
+plays it `loop=false`, once — the empty state is the identity
+animation. The refusals hold: never on working screens, and the 30s
+repoll never re-plays it — repaints never blank and never
+re-perform.
+
+### The observatory logs itself once
+
+`vreji_query` is written per request, and one paint of the room is
+~23 requests (Safe fires ten `/series`, Watched eight, Alive four,
+the feed one), repolled every 30s — so a minute in the room fills
+the feed with the watching of it. The audit's intent is "someone
+read the log", not "someone's browser fetched 23 panels". Same shape
+as `fed_fence`: **coalesce at the writer, one record per actor per
+minute.** Half the feed's noise dies at the source. (This amends the
+"vreji itself" row of the status board; the trace survives, the
+storm doesn't.)
+
+### The feed is a ledger, not a packet dump
+
+Even with the self-noise gone, raw records read noisy: forty
+`chunk_view`s by one person is one fact. **Fold runs client-side** —
+consecutive records sharing (key, user, ip) collapse to one line
+with ×N and the span (*bob · chunk_view ×41 · over 3 min*); tapping
+unfolds the run. The first page shrinks to 50. Folding is
+presentation only: the raw rows are what unfolds, and the `before=`
+cursor is untouched.
+
+### Fewer questions per paint
+
+~23 requests per paint is a request storm the cache forgives but the
+network tab doesn't. The budget is **~10**:
+
+- Ceremonies become one `/records?key=auth_%` filtered client-side,
+  not five calls.
+- `/series` learns `group=key`, so the count-marks (seal, scrub, gc,
+  release, boot) are one call instead of six; the scrub-corrupt
+  check keeps its own (`agg=max`, different question).
+- Alive's four stay — different groups, honest questions.
+- **The verdict's history leaves the paint.** Its five `/series` are
+  hours and days wide and live behind a drawer that starts closed;
+  re-asking them every thirty seconds answered nobody. They load
+  when the drawer opens and repoll only while it's open — details on
+  demand, which is the same principle the whole canvas is built on.
+  That is what makes ten a real number and not a rounding: the
+  verdict, Alive's four, the watchman's three, ceremonies, one
+  ledger page.
+
+And one gather instead of three: the bands' triplicated
+load/err/signature scaffolding (plus the twice-pasted `real` /
+`by_count_desc` helpers) collapse into **one orchestrated load in
+the store** — a view change runs one gather, each panel renders its
+slice. One error surface, one first-paint state, and the request
+budget has a single place to be enforced.
+
+### Panels adjust to their data
+
+A one-person box renders a people panel with one row that the story
+sentence already spoke. A panel earns its frame by adding rows the
+head didn't already say; otherwise it doesn't render, and the grid
+reflows. Empty states are one line, never an empty frame — the Safe
+band already lives by this; the canvas joins it.
+
 ## The endpoints — four, each pulling real weight
 
 The audit's rule: the schemas are genuinely different, so two honest
@@ -196,7 +363,8 @@ GET /vreji/query      — the human half (ip-log records)
 
 GET /vreji/series     — the machine half (node records)
   ?from=&to=&key=fed_beacon
-  &group=none|col0    # e.g. per-peer (node-id column)
+  &group=none|col0|key # col0: per-peer; key: the marks in one call
+                       #   (key, second pass — see "Fewer questions")
   &period=&agg=count|last|max|min|sum
   &col=0..4           # which column agg applies to
   → per group: { buckets: [...] }
@@ -329,10 +497,23 @@ load averages aren't.
    lanes, growth, disk, marks — over `/series`. **Done.**
 5. **The Watched band**: three lenses over the same two endpoints.
    **Done.**
-6. **Atoms** (deferred): vreji's dialect — *atoms stream past, each
-   leaving a mark; the trace becomes the sparkline* — lands at its
-   thresholds (empty state, loading) after the atoms playground
-   (`interiors.md`, "The motion layer"). Not before.
+6. **The recomposition** (second pass — see "The second pass —
+   composition"): the head's three lines replace the band headings,
+   controls go room-level, the verdict drawer goes two-column,
+   frappe leaves for the paint kit (`comps/paint/` — frappe,
+   chart.js and their dead wrappers delete with it), repaints never
+   blank,
+   `vreji_query` coalesces at the writer, the feed folds runs,
+   `/series` learns `group=key`, ceremonies become one call, the
+   three gathers become one. Pays alone: the same features, finally
+   one room. **Done.**
+7. **Atoms** (unblocked — the playground shipped, `comps/Atoms.svelte`
+   is the dialect): rides the recomposition's single first-paint
+   state — the loading threshold plays the dialect and crossfades
+   into Spark; the empty state plays it once. Lands with or right
+   after step 6, never before it — three loading lines would mean
+   three stages. See "The threshold — atoms land". **Done**, with
+   step 6.
 
 ## Decisions log
 
@@ -357,6 +538,18 @@ load averages aren't.
 | top user honesty | solved by windowed `group=user` — no approximation shipped |
 | filler columns | **read as absent** — a positional zero is not a fact (see "zero is absent") |
 | asserting on the log | one test log for the whole workspace (`common::test_env::log_db`), emptied per run, written **inline**, and read back through a `since` window — a test can only pass on a record its own run wrote |
+| band names on screen | **dropped** — plan vocabulary, not furniture; the three answer-lines are the headings |
+| controls' home | **room-level** — one surface, visibly governing everything; never inside one band |
+| frappe-charts | **dropped** — last live user; the house paint kit (Spark, Bars, Lanes) updates in place |
+| the paint kit's home | **`comps/paint/`, shared** — Parcel bundles per island so location is free; tone/hue vars make paints app-agnostic; robustness compounds across apps |
+| kit API discipline | **data-shaped props, no options bag** — a new need forks a paint or fills a slot, never a mode flag; color from CSS vars only (the three fossilized wrappers in `comps/` are the cautionary tale) |
+| chart dependencies | **endgame zero** — frappe + chart.js delete now (with `Chart`/`ChartJS`/`LimbFrappe`); chartist when samn migrates, and axes join the kit then |
+| repaints | **never blank** — old paint holds until new paint is ready; loading lines on first paint only |
+| `vreji_query` volume | **coalesced at the writer** — one record per actor per minute, the `fed_fence` precedent |
+| feed presentation | **folded runs** — ×N per (key, user, ip) run, unfold on tap; raw rows and `before=` untouched |
+| request budget | **~10 per paint** — one gather in the store, `group=key` on `/series`, one ceremonies call, and the verdict's history out of the paint entirely (it loads with the drawer) |
+| `--paint-l` | the kit's one drawn-surface lightness, in `water.css` beside `--links` — the only thing the two themes disagree about, so the only thing a paint has to be told |
+| atoms | **unblocked** — the playground condition is met; rides the recomposition's one first-paint moment + the empty state; trace crossfades into Spark; never on repolls |
 
 ## Appendix — the recording census (audited 2026-08)
 

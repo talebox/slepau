@@ -1,0 +1,279 @@
+<script>
+	/**
+	 * The first line: *is our data safe?* — and, behind it, the drawer.
+	 *
+	 * The line is the headline and the dot from `/vreji/safety`, plus when the
+	 * last backup was. That much is also on Home (docs/ui/vreji.md, "Home
+	 * demotes, vreji absorbs"); the detail is only here.
+	 *
+	 * **The drawer, not a takeover** (the second pass): expanded, it lays out
+	 * in two columns on desktop — the verdict table one side, the machine's
+	 * history the other. The history speaks sentence-first with sparklines,
+	 * every piece rendering only when its data exists, so a box that never
+	 * federated or never sealed shows no empty frames.
+	 *
+	 * The history loads when the drawer opens and repolls only while it's
+	 * open: details on demand, and the room's ten questions per paint stay
+	 * ten.
+	 */
+	import { bytes_to_pretty } from "@utils/utils";
+	import PassedSince from "@comps/PassedSince.svelte";
+	import Lanes from "@comps/paint/Lanes.svelte";
+	import Spark from "@comps/paint/Spark.svelte";
+	import { room$, history$, toggle_history, mark_time } from "./store";
+
+	const tone = { green: "", amber: "warn", red: "bad" };
+	/** A row's value, or the honest "not yet". */
+	const or_unknown = (v) => (v === undefined || v === null ? "—" : v);
+
+	/** Marks cap here; "more" reveals the rest. */
+	const MARK_CAP = 6;
+	let all_marks = false;
+
+	$: safety = $room$.data?.verdict;
+	$: hist = $history$.data;
+
+	/** "Your tale is 12 GB, +300 MB this month." */
+	$: growth_sentence = (g) =>
+		g.pool != null
+			? `Your tale is ${bytes_to_pretty(g.pool)}${
+					g.delta > 0 ? `, +${bytes_to_pretty(g.delta)} this month` : ""
+			  }.`
+			: `+${bytes_to_pretty(g.delta)} this month.`;
+
+	/** "38 GB free, shrinking ~2 GB/month." */
+	$: disk_sentence = (d) => {
+		const trend = !d.per_month
+			? d.steady
+				? ", holding steady"
+				: ""
+			: d.per_month < 0
+			? `, shrinking ~${bytes_to_pretty(-d.per_month)}/month`
+			: `, growing ~${bytes_to_pretty(d.per_month)}/month`;
+		return `${bytes_to_pretty(d.free)} free${trend}.`;
+	};
+</script>
+
+{#if $room$.data}
+	{#if !safety}
+		<!-- Unknown is not a state of your data, it's a state of our knowledge:
+		     a hollow dot says so without claiming amber, and there is no room
+		     to link to. -->
+		<p class="line verdict">
+			<span class="dot hollow" />
+			<span class="headline">Can't tell whether your data is safe.</span>
+			<span class="muted">The log isn't answering.</span>
+		</p>
+	{:else}
+		<details
+			class="verdict-detail"
+			on:toggle={(e) => toggle_history(e.currentTarget.open)}
+		>
+			<summary class="line verdict">
+				<span class="dot {tone[safety.state]}" />
+				<span class="headline">{safety.headline}</span>
+				{#if safety.seal}
+					<span class="muted">
+						backed up <PassedSince epoch_seconds={safety.seal.at} /> ago
+					</span>
+				{:else}
+					<span class="muted">never backed up</span>
+				{/if}
+			</summary>
+
+			<div class="drawer">
+				<div class="drawer-col">
+					{#each safety.reasons as reason}
+						<p class="reason">{reason}</p>
+					{/each}
+
+					<!-- The verdict table, moved here from talebox/Safety.svelte
+					     ("Home demotes, vreji absorbs") — markup kept faithful. -->
+					<dl>
+						<dt>Last backup sealed</dt>
+						<dd>
+							{#if safety.seal}
+								<PassedSince epoch_seconds={safety.seal.at} /> ago
+								<small
+									>snapshot #{safety.seal.seq}, {safety.seal.chunks} pieces</small
+								>
+							{:else}
+								never
+							{/if}
+						</dd>
+
+						<dt>Last check for damage</dt>
+						<dd>
+							{#if safety.scrub}
+								<PassedSince epoch_seconds={safety.scrub.at} /> ago
+								<small
+									>{safety.scrub.checked} file(s), {safety.scrub.corrupt} damaged</small
+								>
+							{:else}
+								never
+							{/if}
+						</dd>
+
+						<dt>Disk</dt>
+						<dd>
+							{#if safety.disk}
+								{bytes_to_pretty(safety.disk.free_bytes)} free of {bytes_to_pretty(
+									safety.disk.total_bytes,
+								)}
+								{#if safety.disk.pool_bytes != null}
+									<small
+										>backups take {bytes_to_pretty(safety.disk.pool_bytes) ??
+											"0 B"}</small
+									>
+								{/if}
+							{:else}
+								—
+							{/if}
+						</dd>
+
+						<dt>Old backups cleaned up</dt>
+						<dd>
+							{#if safety.gc}
+								{safety.gc.heads_kept} kept, {safety.gc.heads_dropped} dropped
+								<small
+									>{safety.gc.swept} piece(s) freed {bytes_to_pretty(
+										safety.gc.bytes_freed,
+									) ?? "0 B"}</small
+								>
+							{:else}
+								not yet
+							{/if}
+						</dd>
+
+						<dt>Copies</dt>
+						<dd>
+							{#if safety.shortfall}
+								{safety.shortfall.have} of {safety.shortfall.wanted}, in {safety
+									.shortfall.households} household
+							{:else}
+								as many as asked for
+							{/if}
+						</dd>
+
+						<dt>Conflicting edits</dt>
+						<dd>
+							{or_unknown(safety.conflicts?.copies)} copy(ies)
+							{#if safety.conflicts?.last_at}
+								<small
+									>last <PassedSince
+										epoch_seconds={safety.conflicts.last_at}
+									/> ago</small
+								>
+							{/if}
+						</dd>
+
+						{#if safety.k_health}
+							<dt>Copies across the family</dt>
+							<dd>
+								{#if safety.k_health.short}
+									{safety.k_health.short} of {safety.k_health.checked} short
+									{#if safety.k_health.worst_copies}
+										<small
+											>one is down to {safety.k_health.worst_copies} of {safety
+												.k_health.wanted}</small
+										>
+									{/if}
+								{:else}
+									all {safety.k_health.checked} where the policy asks
+								{/if}
+								<small
+									>{safety.k_health.households} household(s) to spread across</small
+								>
+							</dd>
+						{/if}
+
+						{#if safety.replicas?.length}
+							<dt>The other boxes</dt>
+							<dd>
+								{#each safety.replicas as peer (peer.node)}
+									<div>
+										<code>{peer.node}</code>
+										{#if peer.down}
+											not answering
+										{:else if peer.current}
+											up to date
+										{:else}
+											behind
+										{/if}
+										<small
+											>last heard <PassedSince epoch_seconds={peer.at} /> ago</small
+										>
+									</div>
+								{/each}
+							</dd>
+						{/if}
+
+						{#if safety.builds}
+							<dt>Builds</dt>
+							<dd>
+								{#if safety.builds.behind.length || safety.builds.local_behind}
+									newest is {safety.builds.newest}
+									<small>this box runs {safety.builds.local}</small>
+								{:else}
+									everybody on {safety.builds.newest}
+								{/if}
+							</dd>
+						{/if}
+					</dl>
+				</div>
+
+				<div class="drawer-col">
+					{#if $history$.err}
+						<p class="muted">The machine's history isn't answering.</p>
+					{:else if !hist}
+						<p class="loading">Asking the log…</p>
+					{:else}
+						{#if hist.lanes.length}
+							<div class="piece">
+								<h4>peers, this week</h4>
+								<Lanes lanes={hist.lanes} labels={hist.lane_labels} />
+							</div>
+						{/if}
+
+						{#if hist.growth}
+							<div class="piece">
+								<h4>growth</h4>
+								<p class="sentence">{growth_sentence(hist.growth)}</p>
+								<Spark buckets={hist.growth.buckets} height={40} wide />
+							</div>
+						{/if}
+
+						{#if hist.disk}
+							<div class="piece">
+								<h4>disk</h4>
+								<p class="sentence">{disk_sentence(hist.disk)}</p>
+								<Spark buckets={hist.disk.buckets} height={40} tone="ok" wide />
+							</div>
+						{/if}
+
+						{#if hist.marks.length}
+							<div class="piece">
+								<h4>marks, this month</h4>
+								<!-- No chip on a mark: these are machine records, and the
+								     ledger is the human half — a key chip here would
+								     repaint every panel onto nothing. The mark is the
+								     detail. -->
+								{#each all_marks ? hist.marks : hist.marks.slice(0, MARK_CAP) as m (m.time + m.text)}
+									<div class="mark" class:red={m.red}>
+										<span>{m.text}</span>
+										<span class="muted">{mark_time(m.time)}</span>
+									</div>
+								{/each}
+								{#if hist.marks.length > MARK_CAP && !all_marks}
+									<button class="more" on:click={() => (all_marks = true)}>
+										{hist.marks.length - MARK_CAP} more
+									</button>
+								{/if}
+							</div>
+						{/if}
+					{/if}
+				</div>
+			</div>
+		</details>
+	{/if}
+{/if}

@@ -125,6 +125,13 @@ body {
   --tone-ok-h: 150;
   --tone-warn-h: 85;
   --tone-bad-h: 25;
+  /* The paint kit's ink (`comps/paint/`, docs/ui/vreji.md "One paint
+     language"). One lightness for every drawn surface — bars, sparks,
+     lanes — so a chart sits at the same weight a link does, and one theming
+     pass dresses every app's paints at once. The hue is --h stepped per
+     series (`paint/tones.js`); only the lightness lives here, because it is
+     the one thing the two themes disagree about. */
+  --paint-l: 0.55;
   /* The machine (docs/ui/chrome.md), as scalars rather than colours.
 
      They have to be scalars: the rim's hue follows safety and each gear's
@@ -183,6 +190,7 @@ body {
     --tone-ok: oklch(0.72 0.15 150);
     --tone-warn: oklch(0.72 0.15 85);
     --tone-bad: oklch(0.72 0.15 25);
+    --paint-l: 0.72;
     /* the metal goes up against a 0.23 ground, not down: same move as light
        mode's, in the direction that theme has room in */
     --rim-l: 0.3;

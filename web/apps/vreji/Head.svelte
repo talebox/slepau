@@ -1,0 +1,46 @@
+<script>
+	/**
+	 * The head — three lines and the control surface (docs/ui/vreji.md, "The
+	 * head — three lines, no headings").
+	 *
+	 * The caretaker's three questions, answered in the order they're asked:
+	 * the verdict, the watchman, the story. No headings above them; the lines
+	 * *are* the headings. The chips and the window sit level with them, one
+	 * surface visibly governing everything below — never inside one answer
+	 * while the others quietly obey it.
+	 *
+	 * **The threshold.** First paint plays vreji's atom dialect where the head
+	 * will stand — the island's one loading moment, because one gather means
+	 * one of them. When the data lands the trace crossfades into the story's
+	 * spark: same geometry, same paint language, not a component swap. It
+	 * plays once. `first` is false forever after the first gather, so the 30s
+	 * repoll can neither blank nor re-perform.
+	 */
+	import Atoms from "@comps/Atoms.svelte";
+	import Controls from "./Controls.svelte";
+	import Verdict from "./Verdict.svelte";
+	import Watch from "./Watch.svelte";
+	import Story from "./Story.svelte";
+	import { room$ } from "./store";
+
+	// Held past the crossfade, then dropped — an animation nobody can see is
+	// a rAF loop nobody asked for.
+	let threshold = true;
+	$: if (!$room$.first && threshold) setTimeout(() => (threshold = false), 800);
+</script>
+
+<div class="head">
+	<div class="answers">
+		<div class="lines" class:landed={!$room$.first}>
+			<Verdict />
+			<Watch />
+			<Story />
+		</div>
+		{#if threshold}
+			<div class="threshold" class:done={!$room$.first}>
+				<Atoms />
+			</div>
+		{/if}
+	</div>
+	<Controls />
+</div>

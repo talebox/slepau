@@ -22,7 +22,7 @@ use axum_client_ip::XRealIp;
 use common::{
 	sonnerie::db,
 	utils::{get_secs, LockedAtomic},
-	vreji::{alias_names, log_actor, RecordValues},
+	vreji::{alias_key, alias_names, log_actor, RecordValues},
 };
 use lazy_static::lazy_static;
 use log::error;
@@ -40,7 +40,49 @@ type ClientIp = XRealIp;
 /// Every endpoint that reads *records* calls this. `/safety` is the
 /// deliberate exception: it answers "is the data safe", says nothing about
 /// who did what, and the front door polls it.
-fn log_query(ip: ClientIp, user: &str) { log_actor("vreji_query", ip.0, user); }
+fn log_query(ip: ClientIp, user: &str) {
+	if coalesce(&QUERY_SEEN, user, get_secs()) {
+		log_actor("vreji_query", ip.0, user);
+	}
+}
+
+/// How often one caretaker's reading leaves a record.
+///
+/// One paint of the room is ten questions, repolled every 30s, so a record
+/// per request would fill the feed with the watching of it. The audit's
+/// intent is "someone read the log", not "someone's browser fetched ten
+/// panels" — so this takes the [`common::fenced`] `fed_fence` precedent:
+/// coalesce at the writer, one record per actor per minute. A minute is
+/// short enough that the trace survives and the storm doesn't.
+const QUERY_COALESCE_SECS: u64 = 60;
+
+lazy_static! {
+	/// Actor → when their reading was last written down.
+	static ref QUERY_SEEN: LockedAtomic<HashMap<String, u64>> =
+		Arc::new(RwLock::new(HashMap::new()));
+}
+
+/// Whether this actor's read is the one that gets written down.
+///
+/// The *first* read after a quiet minute writes immediately — the fact is
+/// "someone is in the log", and it's wanted while they're still there.
+/// Everything inside the window is the same visit.
+///
+/// Takes its map and its clock so the rule can be tested without a
+/// wall-clock wait; the endpoints pass [`QUERY_SEEN`] and [`get_secs`].
+fn coalesce(seen: &LockedAtomic<HashMap<String, u64>>, user: &str, now: u64) -> bool {
+	let mut seen = seen.write().unwrap();
+	if let Some(at) = seen.get(user) {
+		if now.saturating_sub(*at) < QUERY_COALESCE_SECS {
+			return false;
+		}
+	}
+	// Bounded by whoever is reading right now, rather than by everyone who
+	// ever has: a stale entry can only ever answer "write it".
+	seen.retain(|_, at| now.saturating_sub(*at) < QUERY_COALESCE_SECS);
+	seen.insert(user.into(), now);
+	true
+}
 
 /// Heavy endpoints scan the whole DB, so their
 /// responses are cached for this long.
@@ -398,6 +440,10 @@ enum Agg {
 enum SeriesGroup {
 	#[default]
 	None,
+	/// Per record key, canonicalized through [`alias_key`]. What makes the
+	/// Safe band's count-marks (seal, scrub, gc, release, boot) one
+	/// question instead of six.
+	Key,
 	/// Per whatever column 0 holds — a peer, for the `fed_*` family. Named
 	/// as the u16 proquint it is when it fits, the number itself when not.
 	Col0,
@@ -485,10 +531,25 @@ fn series_compute(q: &SeriesParams) -> Value {
 	let window = q.window();
 	let to = window.to();
 	let col = q.col.min(4);
+	// The group name is taken here, inside the scan, because `group=key`
+	// needs the record and the rest need only its columns.
 	let records = scan(&window.key)
 		.into_iter()
-		.filter_map(|r| fed::node_values(&r))
-		.filter(|(time, _)| (window.from..=to).contains(time))
+		.filter_map(|r| {
+			let (time, values) = fed::node_values(&r)?;
+			if !(window.from..=to).contains(&time) {
+				return None;
+			}
+			let name = match q.group {
+				SeriesGroup::None => "all".into(),
+				SeriesGroup::Key => alias_key(r.key()).to_owned(),
+				SeriesGroup::Col0 => match values[0] {
+					v if v <= u16::MAX.into() => fed::node_name(v),
+					v => v.to_string(),
+				},
+			};
+			Some((time, name, values))
+		})
 		.collect::<Vec<_>>();
 
 	// /series always buckets — a vector of samples is the whole shape.
@@ -496,25 +557,18 @@ fn series_compute(q: &SeriesParams) -> Value {
 		window.from,
 		to,
 		q.period.max(1),
-		records.iter().map(|(time, _)| *time).min(),
+		records.iter().map(|(time, ..)| *time).min(),
 	);
 
 	let mut groups: HashMap<String, Vec<BucketAgg>> = HashMap::new();
 	if let Some((anchor, period, len)) = layout {
-		for (time, values) in &records {
-			let name = match q.group {
-				SeriesGroup::None => "all".into(),
-				SeriesGroup::Col0 => match values[0] {
-					v if v <= u16::MAX.into() => fed::node_name(v),
-					v => v.to_string(),
-				},
-			};
+		for (time, name, values) in records {
 			let i = ((time - anchor) / period) as usize;
 			let buckets = groups
 				.entry(name)
 				.or_insert_with(|| (0..len).map(|_| BucketAgg::default()).collect());
 			if let Some(bucket) = buckets.get_mut(i) {
-				bucket.add(*time, values[col]);
+				bucket.add(time, values[col]);
 			}
 		}
 	}
@@ -692,6 +746,10 @@ mod tests {
 	/// one activity that used to leave no trace. `/records` is the cheapest
 	/// of the read endpoints to drive, and it goes through the same
 	/// [`log_query`] the other two do.
+	///
+	/// "nosy" is this test's alone — the writer coalesces per actor per
+	/// minute, so a second test reading as the same person would be reading
+	/// this one's record instead of writing its own.
 	#[tokio::test]
 	async fn a_read_logs_itself() {
 		let since = log_db_since();
@@ -710,6 +768,30 @@ mod tests {
 				.any(|r| r.user.as_deref() == Some("nosy") && r.ip == "203.0.113.9"),
 			"reading /records should log a vreji_query record, got {hits:?}"
 		);
+	}
+
+	/// …and it logs the *visit*, not the ten questions the room asks per
+	/// paint. One record per actor per minute, the `fed_fence` precedent —
+	/// otherwise a minute in the room fills the feed with the watching of
+	/// it.
+	#[test]
+	fn a_burst_of_reads_is_one_record() {
+		let seen: LockedAtomic<HashMap<String, u64>> = Arc::new(RwLock::new(HashMap::new()));
+		let t = 1_786_894_800;
+
+		// One paint of the room, then the 30s repoll on top of it.
+		let burst = (0..10).filter(|i| coalesce(&seen, "bob", t + i)).count();
+		assert_eq!(burst, 1, "one visit, one record");
+		assert!(
+			!coalesce(&seen, "bob", t + 30),
+			"the repoll is the same visit"
+		);
+
+		// Someone else reading is a different fact, always.
+		assert!(coalesce(&seen, "amy", t + 1), "per actor, not per box");
+
+		// And a minute later bob is a visit again.
+		assert!(coalesce(&seen, "bob", t + QUERY_COALESCE_SECS));
 	}
 
 	/// Counts per group, the window honoured, buckets oldest-first.
@@ -889,6 +971,33 @@ mod tests {
 			Value::Null,
 			"no sample in that hour is a gap, not a zero"
 		);
+	}
+
+	/// `group=key` is what turns the Safe band's count-marks — seal, scrub,
+	/// gc, release, boot — from six questions into one.
+	#[tokio::test]
+	async fn series_groups_by_key() {
+		log_db();
+		log_node("eky_seal", [1, 0, 0, 0, 0]);
+		log_node("eky_seal", [2, 0, 0, 0, 0]);
+		log_node("eky_gc", [3, 0, 0, 0, 0]);
+
+		let Json(v) = series(
+			RawQuery(Some("series_groups_by_key".into())),
+			Query(SeriesParams {
+				from: now() - 3600,
+				key: "eky_%".into(),
+				group: SeriesGroup::Key,
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		let groups = v["groups"].as_object().unwrap();
+		assert_eq!(groups.len(), 2, "{groups:?}");
+		assert_eq!(groups["eky_seal"]["buckets"][1], json!(2));
+		assert_eq!(groups["eky_gc"]["buckets"][1], json!(1));
 	}
 
 	/// `group=col0` names a peer by its quint — the uptime-lane grouping.

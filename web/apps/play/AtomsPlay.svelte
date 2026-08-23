@@ -1,52 +1,76 @@
 <script>
 	/**
-	 * The atoms playground — `docs/ui/interiors.md`, "The motion layer".
+	 * The atoms playground — `docs/ui/interiors.md`, "The motion layer",
+	 * sequencing step 1: the four choreographies, tuned by eye. Pays triple:
+	 * guest-door heroes, empty states, and the dive's stage material.
 	 *
-	 * vreji's dialect — *atoms stream past, each leaving a mark; the trace
-	 * becomes the sparkline* — tuned by eye, the way `Gears.svelte` is. The
-	 * shared `@comps/Atoms.svelte` is the same component vreji's thresholds
-	 * mount, so whatever survives the knobs transplants without rework: the
-	 * numbers go into `Atoms.svelte`'s defaults.
-	 *
-	 * The vocabulary is shared (`interiors.md`, "The grammar"): chunk's dot
-	 * radius, its `0.1s × i` stagger, the easing family in
-	 * `web/common/styles/home.scss`. Those are the defaults; the knobs are the
-	 * ones a dialect might tilt — count, stagger, duration, amplitude, loop.
+	 * Two rules, same as the gears room: it mounts the **real component**
+	 * (`@comps/Atoms.svelte`), and the knobs are the **real defaults**
+	 * (`@utils/atoms`' KNOBS) — so whatever survives the sliders transplants
+	 * without rework: a copy writes out exactly the KNOBS entry the solver
+	 * would ship. Each stage takes its island's hue offset from the registry,
+	 * the same tilt the island's own threshold has.
 	 */
 	import Atoms from "@comps/Atoms.svelte";
+	import { DIALECTS, KNOBS } from "@utils/atoms";
+	import { REGISTRY } from "@stores/registry";
 
-	// The defaults ARE the shipping values — `Atoms.svelte`'s own. A reset lands
-	// here, and a copy writes out exactly what the component would import.
-	const DEFAULTS = {
-		count: 7,
-		stagger: 0.1,
-		duration: 2,
-		amplitude: 1 / 3,
-		loop: true,
-		width: 240,
+	const names = Object.keys(DIALECTS);
+	const HUE = Object.fromEntries(REGISTRY.map((e) => [e.name, e.hue_offset ?? 0]));
+	const LINES = {
+		chunk: "links close, a graph grows — a thought forming",
+		media: "settle into a grid — matter finding its shelf",
+		vreji: "moments ping in, the trace extends — time, recorded",
+		auth: "two sides gather, a ring closes — the handshake",
 	};
-	const KEY = "atoms-playground";
-	const kept = (key, defaults) => {
+
+	// [min, max, step] per knob name; a dialect renders the ones its KNOBS
+	// entry carries, so a new knob costs one row here and nothing else.
+	const SLIDERS = {
+		count: [1, 16, 1],
+		stagger: [0, 0.4, 0.01],
+		duration: [0.5, 5, 0.1],
+		amplitude: [0, 0.49, 0.01],
+		width: [120, 480, 10],
+		pulse: [0, 5, 0.1],
+		span: [30, 90, 1],
+		spread: [6, 26, 1],
+		lead: [0.05, 0.95, 0.01],
+		drop: [4, 40, 1],
+		sway: [0, 80, 1],
+		jitter: [0, 1, 0.01],
+		ring_r: [6, 20, 1],
+		apart: [6, 50, 1],
+		meet: [0.3, 0.95, 0.01],
+	};
+
+	const KEY = (d) => `atoms-playground:${d}`;
+	const kept = (d) => {
 		try {
-			const s = JSON.parse(localStorage.getItem(key));
-			if (s) return { ...defaults, ...s };
+			const s = JSON.parse(localStorage.getItem(KEY(d)));
+			if (s) return { ...KNOBS[d], ...s };
 		} catch {}
-		return { ...defaults };
+		return { ...KNOBS[d] };
 	};
-	let k = kept(KEY, DEFAULTS);
-	$: localStorage.setItem(KEY, JSON.stringify(k));
 
-	$: moved = Object.entries(k).filter(([n, v]) => DEFAULTS[n] !== v);
+	let dialect = names[0];
+	let k = kept(dialect);
+	let loop = true;
+	function select(d) {
+		dialect = d;
+		k = kept(d);
+	}
+	$: localStorage.setItem(KEY(dialect), JSON.stringify(k));
+	$: moved = Object.entries(k).filter(([n, v]) => KNOBS[dialect][n] !== v);
 
 	let copied = false;
 	const copy = () => {
 		const body = Object.entries(k)
-			.filter(([n]) => n !== "width")
-			.map(([n, v]) => `\t${n}: ${JSON.stringify(v)},`)
-			.join("\n");
+			.map(([n, v]) => `${n}: ${JSON.stringify(v)}`)
+			.join(", ");
 		navigator.clipboard
 			.writeText(
-				`// Atoms.svelte defaults — paste back into the component props.\nconst ATOMS = {\n${body}\n};\n`,
+				`// @utils/atoms — KNOBS.${dialect}, tuned in the playground.\n${dialect}: { ${body} },\n`,
 			)
 			.then(() => {
 				copied = true;
@@ -54,65 +78,67 @@
 			});
 	};
 	const reset = () => {
-		localStorage.removeItem(KEY);
-		k = { ...DEFAULTS };
+		localStorage.removeItem(KEY(dialect));
+		k = { ...KNOBS[dialect] };
 	};
 
-	// Replay: a nonce that remounts the component so a `loop → once` toggle or a
-	// duration change restarts the timeline from zero.
+	// Replay: a nonce that remounts the component so a dialect/loop/timing
+	// change restarts the timeline from zero. The other knobs tune live —
+	// mid-flight, which is exactly how you judge them — and the button is
+	// for the once case, where the settled pose is the thing being judged.
 	let nonce = 0;
-	$: k.loop, k.duration, k.count, (nonce += 1);
+	$: dialect, loop, k.duration, k.count, (nonce += 1);
 </script>
 
 <header>
 	<h1>Atoms</h1>
 	<p>
-		vreji's dialect: atoms stream past, each leaving a mark; the trace becomes
-		the sparkline. Turn the knobs until the stream and the trace feel right —
-		then copy them into <code>Atoms.svelte</code>.
+		Slepau means atoms, and the dots are slepau: one grammar, four dialects —
+		each island choreographing the same seven dots by its noun. Turn the knobs
+		until a dialect reads as its line below, then copy its entry into
+		<code>@utils/atoms</code>.
 	</p>
 </header>
 
 <section class="room">
-	<div class="stage" style="width:{k.width}px">
+	<nav class="dialects">
+		{#each names as n}
+			<button class:active={n === dialect} on:click={() => select(n)}>{n}</button>
+		{/each}
+	</nav>
+	<p class="line">{LINES[dialect]}</p>
+
+	<div
+		class="stage"
+		class:wide={dialect === "vreji"}
+		style="--hue-offset: {HUE[dialect] ?? 0}"
+	>
 		{#key nonce}
-			<Atoms
-				loop={k.loop}
-				count={k.count}
-				stagger={k.stagger}
-				duration={k.duration}
-				amplitude={k.amplitude}
-				width={k.width}
-			/>
+			<Atoms {dialect} {loop} width={k.width ?? 240} knobs={k} />
 		{/key}
 	</div>
 
 	<div class="knobs">
-		<label>
-			<code>count</code>
-			<input type="range" min="1" max="16" step="1" bind:value={k.count} />
-		</label>
-		<label>
-			<code>stagger</code>
-			<input type="range" min="0" max="0.4" step="0.01" bind:value={k.stagger} />
-		</label>
-		<label>
-			<code>duration</code>
-			<input type="range" min="0.5" max="5" step="0.1" bind:value={k.duration} />
-		</label>
-		<label>
-			<code>amplitude</code>
-			<input type="range" min="0" max="0.49" step="0.01" bind:value={k.amplitude} />
-		</label>
-		<label>
-			<code>width</code>
-			<input type="range" min="120" max="480" step="10" bind:value={k.width} />
-		</label>
+		{#each Object.keys(KNOBS[dialect]) as name (dialect + name)}
+			{#if SLIDERS[name]}
+				<label>
+					<code>{name} <span class="val">{k[name]}</span></code>
+					<input
+						type="range"
+						min={SLIDERS[name][0]}
+						max={SLIDERS[name][1]}
+						step={SLIDERS[name][2]}
+						bind:value={k[name]}
+					/>
+				</label>
+			{/if}
+		{/each}
 		<label class="flat">
-			<input type="checkbox" bind:checked={k.loop} />
+			<input type="checkbox" bind:checked={loop} />
 			<span>loop (loading) vs once (empty state)</span>
 		</label>
 		<span class="actions">
+			<button on:click={() => (nonce += 1)}>replay</button>
 			<button class="accent" on:click={copy}>{copied ? "copied" : "copy"}</button>
 			<button on:click={reset} disabled={!moved.length}>reset</button>
 		</span>
@@ -120,10 +146,29 @@
 </section>
 
 <style>
+	header {
+		max-width: 44em;
+		margin: 0 auto;
+		padding: 1em 1em 0;
+	}
 	.room {
 		max-width: 44em;
 		margin: 0 auto;
 		padding: 1em;
+	}
+	.dialects {
+		display: flex;
+		gap: 0.5em;
+		margin-bottom: 0.5em;
+	}
+	.dialects button.active {
+		font-weight: bold;
+		outline: 1px solid var(--selection);
+	}
+	.line {
+		margin: 0 0 0.8em;
+		color: var(--text-muted, #888);
+		font-style: italic;
 	}
 	.stage {
 		border: 1px solid var(--border, #ccc);
@@ -131,6 +176,13 @@
 		padding: 1.5em 1em;
 		margin-bottom: 1em;
 		background: var(--background);
+	}
+	/* vreji is a strip and wants its box's width; the pictures keep a
+	   postcard's. */
+	.stage:not(.wide) {
+		max-width: 300px;
+		margin-inline: auto;
+		margin-bottom: 1em;
 	}
 	.knobs {
 		display: grid;
@@ -156,6 +208,10 @@
 	}
 	.knobs code {
 		opacity: 0.7;
+	}
+	.knobs .val {
+		opacity: 0.8;
+		font-weight: bold;
 	}
 	.knobs input[type="range"] {
 		width: 100%;

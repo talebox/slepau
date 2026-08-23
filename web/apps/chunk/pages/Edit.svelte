@@ -466,10 +466,13 @@
 />
 
 {#if value}
-	<!-- The editor is the screen while it is open, so the machine goes behind it
-	     (docs/ui/chrome.md) rather than over the first line you type. On `_id`
-	     and not on `value`: the box below is kept mounted and merely hidden
-	     between notes, and a hidden takeover is not one. -->
+	<!-- The editor is the screen while it is open, so the machine takes a berth
+	     (docs/ui/chrome.md) instead of sitting on the first line you type. It
+	     does *not* go away: this is where the autosave lands, and the tick that
+	     reports it is the one thing the machine is for. The house default berth
+	     until somebody picks this surface's own bare corner. On `_id` and not on
+	     `value`: the box below is kept mounted and merely hidden between notes,
+	     and a hidden takeover is not one. -->
 	{#if _id}
 		<Takeover />
 	{/if}

@@ -18,10 +18,14 @@
 </button>
 
 {#if open}
-	<!-- Open, this is the screen: a panel in the corner the gear owns and a
-	     backdrop over everything else. So the machine goes behind it while it
-	     is up (docs/ui/chrome.md) — a gear painted on top of the panel's head
-	     would be the one thing here you can see and not touch. -->
+	<!-- Open, this is the screen: a panel down the side the gear parks on, and a
+	     backdrop over everything else. So the machine leaves the corner for a
+	     berth while it is up (docs/ui/chrome.md) — a gear painted on the panel's
+	     head would be the one thing here you can see and not touch.
+
+	     The house default sits on the left border, which is this panel's; when
+	     somebody looks at a drawer with the pose in, `edge="right"` is the
+	     obvious move — the far border is bare by construction. -->
 	<Takeover />
 	<div class="back" on:click={() => (open = false)} />
 	<div class="container fc">

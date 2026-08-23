@@ -134,9 +134,12 @@
 <svelte:window on:keydown={on_key} />
 
 {#if media}
-  <!-- This is the screen while it is up, so the machine goes behind it
-       (docs/ui/chrome.md) — the header is a name you type in and a close
-       button you have to hit, and neither can share the corner with a gear. -->
+  <!-- This is the screen while it is up, so the machine takes a berth
+       (docs/ui/chrome.md) — the header is a name you type in and a close button
+       you have to hit, and neither can share the corner with a gear. It stays
+       on screen there: renames and shares land from in here, and a save with
+       nothing to show for it is the thing the berth exists to avoid. The house
+       default until this lightbox names its own bare corner. -->
   <Takeover />
   <div class="lightbox">
     <header>

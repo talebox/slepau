@@ -49,9 +49,10 @@
 <svelte:window on:keydown={on_keydown} />
 
 {#if showing}
-    <!-- Search covers the island on purpose; it covers the machine for the same
-         reason (docs/ui/chrome.md). Its field is autofocused and full width,
-         so the corner gear sat on the first characters of what you type. -->
+    <!-- Search covers the island on purpose, and the machine berths for the
+         same reason (docs/ui/chrome.md): the field is autofocused and full
+         width, so the corner gear sat on the first characters of what you
+         type. The house default berth for now. -->
     <Takeover />
     <div class="container">
         <input

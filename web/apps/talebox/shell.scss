@@ -105,39 +105,22 @@ body[data-island="talebox"] {
 	}
 }
 
-// **A takeover is over the machine, not under it.** The notch discipline is
-// for an island's standing furniture — a breadcrumb, a toolbar, a heading —
-// which lays out around the machine because the machine is the room's edge and
-// the furniture is in the room. Chunk's editor, media's lightbox, a drawer, a
-// modal: those replace the room. Padding one of them around the corner gear is
-// wrong twice — it shifts a screen that had nothing to dodge, and it still
-// leaves the gear painted over the one surface that is supposed to be the only
-// thing you can see or touch.
+// **A takeover doesn't move the layers — it moves the machine.** The notch
+// discipline is for an island's standing furniture (a breadcrumb, a toolbar, a
+// heading), which lays out around the machine because the machine is the room's
+// edge and the furniture is in the room. Chunk's editor, media's lightbox, a
+// drawer, a modal: those replace the room, and padding them around the corner
+// gear shifts a screen that had nothing to dodge while still leaving the gear
+// on top of it.
 //
-// So the surface says so (`@comps/Takeover.svelte` → `takeovers$` → the class,
-// written in `Shell.svelte`) and the layers trade places, the same mechanism
-// home uses above. The numbers are the whole gate, which is why nothing in
-// `Shell.svelte` checks the machine's pose:
-//
-//   `.mach-layer`  3   → under the island. The parked serration and gear, the
-//                        only pose that has any business being covered.
-//   `.honesty`     2   → under it too; it is chrome, and this is not its screen.
-//   `.veil`        10  → over. Reloading inside the launcher must still work.
-//   `.mach-layer.raised` 11 → over. A dive's gear grows to cover everything.
-//   `.slab`        12  → over. A crossing away from a takeover still needs its
-//                        cover, and the takeover is still mounted while it fades.
-//
-// `z-index: auto` on #chrome is what lets those five find the root and sort
-// themselves; inside a stacking context of 5 they could only ever sort against
-// each other.
-body.takeover {
-	#chrome {
-		z-index: auto;
-	}
-	#island {
-		z-index: 4;
-	}
-}
+// There was a version of this that traded z-orders here, dropping #chrome under
+// #island for the duration. It is gone, and the reason is worth keeping: the
+// surfaces that take the screen are the ones *making the news*, so burying the
+// machine under them withheld the tick for exactly as long as you were earning
+// it. The surface names a berth instead (`@comps/Takeover.svelte` → `berth$` →
+// `Machine.svelte`) and the gear goes and sits on that border, off everything,
+// still ticking. Nothing about the layers has to change, so nothing here does.
+
 
 // The island is the rest of the page, and it is a *box*: positioned, with a
 // real height. An island that wants all of it insets itself into this — a

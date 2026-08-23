@@ -22,6 +22,13 @@
 	 *            opaque disc — the island swaps behind it), then recedes into
 	 *            the corner as the *new* island's parked gear. Same node,
 	 *            phase-continuous throughout.
+	 *   berthed  the machine *detached*: no serration, the gear a half-circle on
+	 *            a border the island's takeover named (`berth`). Getting there
+	 *            and back is the one road — roll out through the serration until
+	 *            the gear is past the corner and nobody can see it, retract the
+	 *            serration behind it, and come in through the other edge. What
+	 *            crosses in between is invisible, so it costs nothing to be a
+	 *            warp rather than a flight.
 	 *
 	 * The overlay is solved **from your gear**: the flight's landing sets the
 	 * machine's phase offset (`dphi`) so the head owes nothing, and everything
@@ -44,7 +51,12 @@
 	 * and an island that has no gear on the machine (no seat to fly to) opens as
 	 * a crossfade too. Both keep the launcher working where the flight can't.
 	 */
-	import { onMount, onDestroy, createEventDispatcher } from "svelte";
+	import {
+		onMount,
+		onDestroy,
+		afterUpdate,
+		createEventDispatcher,
+	} from "svelte";
 	import { fade } from "svelte/transition";
 	import { work$ } from "@stores/chrome";
 	import { teeth_of, label_of, BASE_TEETH, carried } from "@stores/registry";
@@ -56,6 +68,7 @@
 		seat_h,
 		fit,
 		P,
+		ADD,
 		DED,
 		STEP,
 	} from "@utils/gears";
@@ -72,6 +85,7 @@
 		unjam as ch_unjam,
 		x_drop,
 		x_rest,
+		x_visit,
 		travel,
 	} from "@utils/chrome";
 	import {
@@ -112,6 +126,17 @@
 	/** the shell is standing in home — the machine is dormant, its only job here
 	 * is to catch a gear clicked in the hero and dive it to another island. */
 	export let home = false;
+	/**
+	 * Where a takeover says the machine may stand while it owns the screen —
+	 * `{ edge, align }`, or `null` for "stay home" (`berth$`, `@stores/chrome`).
+	 *
+	 * The island's takeovers write it, because only they know which corner of
+	 * their own surface is bare. An entry with no `edge` is a takeover that wants
+	 * the machine off the screen; anything else is a border and an end of it,
+	 * where the gear lives as a detached crescent — still ticking, which is the
+	 * whole reason it is not simply hidden.
+	 */
+	export let berth = null;
 	/**
 	 * Which edge the overlay's rack stands on: "right" (the thumb's, and the
 	 * default) or "left" — the mirror, where the rack runs up the left edge and
@@ -273,7 +298,8 @@
 	}
 
 	// ── the pose machine ──
-	/** "home" | "parked" | "opening" | "open" | "closing" | "dive" | "cover" | "recede".
+	/** "home" | "parked" | "opening" | "open" | "closing" | "dive" | "cover" |
+	 *  "recede" | "leaving" | "berthed" | "homing".
 	 *  Starts dormant on home so the chrome never flashes before the first
 	 *  reconcile — the hero is `Gears`'s, `Machine` has nothing to show yet. */
 	let mode = home ? "home" : "parked";
@@ -287,6 +313,15 @@
 	let others_base = 1;
 	/** the machine's phase offset — the overlay solved *from your gear* */
 	let dphi = 0;
+	/** the detached trip: a list of legs and which one is running */
+	let bt = null;
+	/** the berth the machine is serving or on its way to — null is the serration */
+	let bt_to = null;
+	/** where the detached gear is, and how much serration is left: the pose
+	 *  `paint` reads while the machine is off the top edge. It survives between
+	 *  trips, so a berth that changes mid-flight turns around from where the eye
+	 *  last saw the gear rather than jumping. */
+	let dp = null;
 	/** the fallback's entrance nonce, when the curve declined the box */
 	let fb_open = false;
 	let fb_n = 0;
@@ -297,6 +332,9 @@
 	let svg;
 	let lead_el;
 	let lead_metal;
+	let pip_el;
+	let pip_jam;
+	let pip_gap;
 	let raf;
 	let reduce;
 	let hidden = false;
@@ -327,7 +365,19 @@
 				if (!reduce.matches) phiu += dt / DUR;
 				const s = phiu * DUR;
 				reconcile(s);
-				if (mode === "parked" && p)
+				// A settled berth runs the *same* schedule, and that is the whole claim
+				// the pose makes: a takeover is where the news is being made, so the
+				// machine that reports it had better still be listening. What differs
+				// is only how the readings are drawn — the visit has no corner to roll
+				// out of and the jam no mesh to fall out of, so both are projected onto
+				// the pip instead (`pip`).
+				//
+				// Only where there is somebody to tell, though. Mid-trip the gear is
+				// crossing the outside of the screen, and a berth with no edge is a
+				// takeover that asked the machine to leave — in both, the schedule stays
+				// where it is and the news piles up in `work$`, to be paid as one visit
+				// at whichever end the gear next becomes visible.
+				if ((mode === "parked" || (mode === "berthed" && bt_to?.edge)) && p)
 					st = ch_advance(news(st), dt, p, CK, reduce.matches);
 				step(s, real);
 				paint(s);
@@ -339,6 +389,9 @@
 	});
 	onDestroy(() => cancelAnimationFrame(raf));
 
+	/** the poses where the machine is off the top edge — see "the berth" below */
+	const DETACHED = new Set(["leaving", "berthed", "homing"]);
+
 	/** the shell's wish, honoured from whatever pose we're actually in */
 	function reconcile(s) {
 		if (!settled) return;
@@ -348,11 +401,27 @@
 			if (!dv && mode !== "home") {
 				mode = "home";
 				ent = null;
+				// a berth belongs to an island's surface, and home has no islands —
+				// leave nothing behind for the next arrival to come home *from*
+				bt = null;
+				bt_to = null;
+				dp = null;
 			}
 			return;
 		}
 		if (!traveler) return;
 		if (mode === "home") mode = "parked"; // arrived somewhere new from a dive
+		if (dv) return; // the dive owns the stage until it parks
+		// A takeover's berth outranks the launcher's wish, and is honoured only
+		// from the poses that own nothing else: a trip is a trip, and the machine
+		// finishes the one it is on. The launcher can't be opened from a berth
+		// anyway — there is no corner hitbox while the machine is detached. Above
+		// the curve's fallback, too: a box too small for the launcher still has
+		// takeovers, and they are the ones that most need the corner cleared.
+		if (DETACHED.has(mode) || mode === "parked") {
+			if (!same_berth(bt_to, berth)) route(s, berth ?? null);
+			if (mode !== "parked") return;
+		}
 		if (!crv) {
 			// no curve fits this box: the old overlay, as a crossfade
 			if (open && !fb_open) {
@@ -362,7 +431,6 @@
 			return;
 		}
 		if (fb_open) fb_open = false;
-		if (dv) return; // the dive owns the stage until it parks
 		if (open && (mode === "parked" || mode === "closing")) start_open(s);
 		else if (!open && (mode === "open" || mode === "opening")) start_close(s);
 	}
@@ -611,6 +679,8 @@
 				if (fl.path && fl.d1 > fl.d0) land_open(s);
 				else land_park();
 			}
+		} else if ((mode === "leaving" || mode === "homing") && bt) {
+			step_berth(s);
 		} else if (mode === "open" && ent) {
 			ent = reduce.matches
 				? ent_advance(ent, 0, true)
@@ -665,7 +735,358 @@
 		st = { ...ch_start(), x: x_rest(p, CK), x0: x_rest(p, CK), turns };
 		fl = null;
 		ent = null;
+		bt = null;
+		bt_to = null;
+		dp = null;
 		mode = "parked";
+	}
+
+	// ── the berth: the machine, detached ──
+	/**
+	 * A takeover owns the screen, and the machine gets out of its way — but not
+	 * by going dark. The surfaces that take the screen are the ones *making the
+	 * news* (chunk's editor is where the autosave lands; media's lightbox is
+	 * where a rename does), so hiding the machine there would withhold the one
+	 * fact it exists to carry for exactly as long as you are producing it.
+	 *
+	 * Instead the surface names a border and an end of it, and the gear goes and
+	 * lives there: no serration, no mesh, a half-circle sitting where the surface
+	 * has told us there is nothing.
+	 *
+	 * **A true half, and always the same one.** The corner crescent is a chord of
+	 * whatever size its island's tooth count makes it, because it has to mesh the
+	 * serration and the serration's pitch is fixed. A berth meshes nothing, so
+	 * neither constraint survives the trip: the centre goes exactly on the border
+	 * (half out, half in) and the radius is a flat `BERTH_R` for every island.
+	 * This is the one place the gear is a *mark* rather than a part, and a mark
+	 * that changed size depending on which room you were in would be a different
+	 * mark.
+	 *
+	 * **And everything drawn on it lives in the mark's own pixels**, for
+	 * exactly the same reason carried one step further. The gear is drawn in
+	 * module units, where a tooth is a fixed size and a 40-tooth gear is twice a
+	 * 20-tooth one; the berth then scales that whole space by `berth_k` to land on
+	 * `BERTH_R`. So anything sized as a fraction of the gear — a word, a pip —
+	 * comes out a different number of pixels on every island, which is precisely
+	 * the variation the flat radius was chosen to kill. The face — pip and word —
+	 * sits in one group that undoes `berth_k`, so inside it a px is a px on the
+	 * screen and every number below is one a person picked, once.
+	 *
+	 * The one thing that still follows the tooth count is where the *roots* are,
+	 * because that is genuinely where the teeth are: a coarse gear's teeth are a
+	 * bigger bite out of the same disc, and a word that ignored that would be set
+	 * into them on some islands and not others.
+	 */
+	/** the berthed gear's tip radius, px — the same for every island */
+	const BERTH_R = 40;
+	/** module units → berth px, and back: the traveler's own scale while berthed */
+	const berth_px = (r) => BERTH_R / (r + ADD);
+	/** …and where the teeth start, in berth px */
+	const berth_root = (r) => BERTH_R * ((r - DED) / (r + ADD));
+	const same_berth = (a, b) =>
+		(a?.edge ?? null) === (b?.edge ?? null) &&
+		(a?.edge
+			? (a?.align ?? "end") === (b?.align ?? "end") && (a?.off ?? 0) === (b?.off ?? 0)
+			: true);
+
+	/** where the gear is when it is wholly past the corner it came in through —
+	 *  off the serration's left end, invisible, which is what makes the rest of
+	 *  the trip free */
+	$: x_gone = p ? -p.tip - 1 : 0;
+
+	/** the scale that makes this island's gear `BERTH_R` across, whatever its
+	 *  tooth count — the traveler's path is drawn in module units */
+	$: berth_k = p ? berth_px(p.r) : 1;
+
+	/**
+	 * The pip: the whole machine's state, as one disc on the axle.
+	 *
+	 * Parked, the machine says three things with three different organs — the
+	 * serration's colour is the household's, the gear rolling out of the corner is
+	 * a save landing, and the daylight opening under it is a save that didn't. A
+	 * berth has none of the three: no serration to colour, no corner to come out
+	 * of (the gear is already out, permanently, which is what a berth *is*), and
+	 * no rack to fall out of mesh with. Presence has stopped being a signal, so
+	 * every signal has to be carried by something that isn't presence.
+	 *
+	 * One disc carries all three, and from the very same numbers — this is a
+	 * change of projection, not a second schedule:
+	 *
+	 *   the colour  is `--tone`, the serration's, which is the household's
+	 *   the size    is the visit: the roll's own progress between rest and depth,
+	 *               with its glide, its linger and its turn-around-mid-exit
+	 *   the daylight is the jam: what the parked gear opens *under* itself, the
+	 *               berthed one opens *inside* itself, on the same `sunk` ramp
+	 *
+	 * The jam stays static, as it is parked — trouble that flashes is trouble you
+	 * learn to stop seeing — and it reads even when the household is already in
+	 * the bad tone, because a ring is not a disc whatever colour both are.
+	 *
+	 * Centred, so cut in half by the border like the crescent and the cap above
+	 * it. It is the axle, and the axle is on the edge.
+	 */
+	/** the pip's radius in berth px: resting, and on a visit — the swollen one
+	 *  stopping short of the word's inner edge, which is the only other thing
+	 *  inside the roots */
+	const PIP_QUIET = 5;
+	const PIP_FULL = 10.5;
+	/** …and how much of it the jam's daylight eats, wide open */
+	const PIP_GAP = 0.55;
+	function pip(now) {
+		const span = x_visit(p, CK) - x_rest(p, CK) || 1;
+		const vis = clamp01((now.x - x_rest(p, CK)) / span);
+		pip_el?.style.setProperty(
+			"transform",
+			`scale(${lerp(PIP_QUIET, PIP_FULL, vis)})`,
+		);
+		pip_jam?.style.setProperty("opacity", now.sunk);
+		pip_gap?.style.setProperty("transform", `scale(${now.sunk * PIP_GAP})`);
+	}
+
+	/**
+	 * The word, on the metal — `Rim.svelte`'s trick, at a hundredth of the size.
+	 *
+	 * Half the gear is behind the border, so a word written across the centre is
+	 * a word cut in half. It rides the visible half instead, on an invisible arc,
+	 * read the way you read a seal: over the top, under the bottom, down the
+	 * right, up the left. Which of the four is *geometry* — the visible half is
+	 * whichever one isn't buried — and so is the sweep: an arc travelled the
+	 * other way stands its letters on their heads.
+	 *
+	 * Outside `.metal`, like the corner pose's tag and for the same reason: teeth
+	 * may turn because they are periodic, and a word may not because it isn't.
+	 *
+	 * **One size for every island**, because the mark is one size for every
+	 * island — the flat radius is what bought a flat type, and the island's
+	 * labels are all short enough to take it. That leaves nothing to solve but
+	 * centring, and one measurement to feed it: the ink's width, once per label,
+	 * because only the font knows it. Measured rather than declared —
+	 * `textLength`, the attribute for this, is a no-op on a `<textPath>` in
+	 * Blink.
+	 */
+	const arc_id = `mach-berth-arc-${Math.random().toString(36).slice(2, 8)}`;
+	/** the type, px — one size for every island, like the mark it sits on */
+	const BERTH_FONT = 15;
+	/** the space between letters, in ems */
+	const BERTH_TRACK = 0.1;
+	/** the daylight between the letters' tops and where the teeth start, px */
+	const BERTH_GAP = 4;
+	const berth_arc = (edge, R) =>
+		edge === "top"
+			? `M ${-R} 0 A ${R} ${R} 0 0 0 ${R} 0` // buried above: under the belly
+			: edge === "bottom"
+				? `M ${-R} 0 A ${R} ${R} 0 0 1 ${R} 0` // …below: over the top
+				: edge === "left"
+					? `M 0 ${-R} A ${R} ${R} 0 0 1 0 ${R}` // …left: down the right
+					: `M 0 ${R} A ${R} ${R} 0 0 1 0 ${-R}`; // …right: up the left
+	/** the ink's width at rest, px, measured — null until it has been */
+	let word_w = null;
+
+	/** the arc and where the word starts on it — px, like everything on the face */
+	function berth_word_of(edge, r, label, w) {
+		// the letters' centreline: half a cap below their tops, which stop short
+		// of the roots by `BERTH_GAP`
+		const R = berth_root(r) - BERTH_GAP - BERTH_FONT / 2;
+		const track = BERTH_FONT * BERTH_TRACK;
+		const ink = w ? w + Math.max(0, label.length - 1) * track : 0;
+		// anchored at the start, not the middle: letter-spacing lands *after* the
+		// last letter too, so a centred anchor would count that trailing gap and
+		// sit the word half a space to one side. Started at half the leftover, the
+		// ink is centred on the arc and the trailing space falls off the end.
+		return {
+			d: berth_arc(edge, R),
+			font: BERTH_FONT,
+			track,
+			start: (Math.PI * R - ink) / 2,
+		};
+	}
+	/**
+	 * The berth we are drawing a face for — the word and the pip both belong to a
+	 * particular edge (which half shows, which way the letters read), and both
+	 * have to outlive it: `bt_to` is null from the first frame of the trip home,
+	 * and the gear spends the next third of a second sliding out of a border in
+	 * full view. Unmounting them there is a snap; fading them is the point.
+	 */
+	let face = null;
+	$: {
+		if (bt_to?.edge) face = bt_to;
+		else if (mode === "parked" || mode === "home") face = null;
+	}
+	$: berth_word =
+		traveler && face?.edge
+			? berth_word_of(face.edge, traveler.r, traveler.label, word_w)
+			: null;
+
+	/** the measurement, once per label. Keyed, because Svelte updates this
+	 *  component on every frame the schedule ticks and this answer belongs to
+	 *  the font and the word, neither of which is moving. A box rather than a
+	 *  `let`: assigning an instance variable from `afterUpdate` invalidates the
+	 *  component, and this one is bookkeeping nothing draws. */
+	// …and on its own flat, hidden `<text>`, never on the bent one: glyphs that
+	// overrun the end of a path aren't drawn, and Blink doesn't count what it
+	// doesn't draw — so measuring the `<textPath>` before its offset is right
+	// reads the word minus its tail, and centres it on the wrong number. A ruler
+	// that only works once the answer is known isn't one. The flat twin is bare
+	// (no tracking — the solve adds that back itself, per gap) and laid out
+	// whether or not it is visible, which is all `visibility:hidden` means.
+	let word_el;
+	const word_seen = { label: null };
+	function word_measure() {
+		if (!word_el || !traveler) return;
+		word_seen.label = traveler.label;
+		word_w = word_el.getComputedTextLength();
+	}
+	afterUpdate(() => {
+		if (word_seen.label !== traveler?.label) word_measure();
+	});
+	// …and again when the fonts land: a word mounted before the webfont is
+	// measured in the fallback face, whose letters are another width — the ink
+	// centres on the wrong number and stays there, but only on a cold cache,
+	// which is what made it look haunted. The answer belongs to the font, so
+	// when the font changes, ask again.
+	onMount(() => {
+		document.fonts?.ready?.then(() => {
+			word_seen.label = null;
+			word_measure();
+		});
+	});
+
+	/** the berth's two points in client px: on the border, and wholly behind it */
+	function berth_pts(b) {
+		const hid = -(BERTH_R + 1);
+		// how far along from the corner it is measured from — the surface's, or,
+		// failing that, just clear of it
+		const c = b.off ?? BERTH_R;
+		const len = b.edge === "top" || b.edge === "bottom" ? W : H;
+		const a =
+			b.align === "start" ? c : b.align === "center" ? len / 2 : len - c;
+		switch (b.edge) {
+			case "top":
+				return { at: [a, 0], off: [a, hid] };
+			case "bottom":
+				return { at: [a, H], off: [a, H - hid] };
+			case "left":
+				return { at: [0, a], off: [hid, a] };
+			default:
+				return { at: [W, a], off: [W - hid, a] };
+		}
+	}
+
+	/** the roll's clock, at the chrome's own speed — the visit's trip in the
+	 *  visit's time, so leaving reads as the same gear on the same rack */
+	const roll_T = (dx) =>
+		reduce.matches
+			? 0
+			: CK.roll * (Math.abs(dx) / (Math.abs(x_visit(p, CK) - x_rest(p, CK)) || 1));
+	const LEG = {
+		/** along the serration, meshed — the only leg where the gear turns */
+		roll: (x0, x1, y0) => ({ k: "roll", x0, x1, y0, T: roll_T(x1 - x0) }),
+		/** the serration itself, arriving or leaving behind the gear */
+		fade: (a, b) => ({ k: "fade", a, b, T: reduce.matches ? 0 : 0.22 }),
+		/** out of a border, or into one */
+		slide: (from, to) => ({ k: "slide", from, to, T: reduce.matches ? 0 : 0.3 }),
+		/** across the outside of the screen, where there is nothing to see — and
+		 *  so also where the size changes, for free */
+		warp: (to, xu, kk) => ({ k: "warp", to, xu, kk, T: 0 }),
+	};
+
+	/**
+	 * Route the gear from where it is to where the screen now wants it. Three
+	 * places it can be — on the serration, off-stage, in a berth — and one road
+	 * between any two: leave through the border you came in by, cross while
+	 * nobody can see you, come in through the other.
+	 *
+	 * Built from the *painted* pose, never from the mode, so a berth that
+	 * changes mid-trip turns around from where the eye last saw the gear.
+	 */
+	function route(s, to) {
+		// Freeze the schedule where the eye last saw it, as the flight does — and
+		// on *every* route, not just the first: the berth runs the schedule too, so
+		// leaving one can catch it mid-visit, and a trip is not a place to be
+		// halfway out of a corner that isn't there. What a freeze drops is whole
+		// teeth still owed, which is the one thing a gear can lose for free.
+		const now = ch_pose(st, p, CK);
+		st = { ...st, x: now.x, turns: now.turns, sunk: now.sunk };
+		if (!dp)
+			dp = {
+				xu: now.x,
+				x: px(now.x, CK),
+				y: px(p.y + p.r + now.sunk * x_drop(CK), CK),
+				R: rot_top(px(now.x, CK), now.turns, top_o),
+				kk: pxmu,
+				serr: 1,
+			};
+		const on_serr = dp.serr > 0.001;
+		const steps = [];
+		if (!to) {
+			if (!on_serr) {
+				if (bt_to?.edge) steps.push(LEG.slide([dp.x, dp.y], berth_pts(bt_to).off));
+				steps.push(
+					LEG.warp([px(x_gone, CK), px(p.y + p.r, CK)], x_gone, pxmu),
+				);
+			}
+			// …and in on the serration. `y0` only when we are still *on* it: the
+			// warp above has already put the gear on the mesh line, and handing the
+			// berth's y to a leg that starts after it is how the gear once flew
+			// diagonally to the corner instead of rolling in from off the edge.
+			steps.push(
+				LEG.fade(dp.serr, 1),
+				on_serr
+					? LEG.roll(dp.xu, x_rest(p, CK), dp.y)
+					: LEG.roll(x_gone, x_rest(p, CK)),
+			);
+		} else {
+			if (on_serr) steps.push(LEG.roll(dp.xu, x_gone, dp.y), LEG.fade(dp.serr, 0));
+			else if (bt_to?.edge)
+				steps.push(LEG.slide([dp.x, dp.y], berth_pts(bt_to).off));
+			if (to.edge) {
+				const pt = berth_pts(to);
+				steps.push(LEG.warp(pt.off, undefined, berth_k), LEG.slide(pt.off, pt.at));
+			}
+		}
+		bt = { steps, i: 0, s0: s };
+		bt_to = to;
+		mode = to ? "leaving" : "homing";
+	}
+
+	function leg_at(g, u) {
+		if (g.k === "roll") {
+			const e = ease_in_out(u);
+			dp.xu = lerp(g.x0, g.x1, e);
+			dp.x = px(dp.xu, CK);
+			// a gear that was sunk out of mesh climbs back into it as it goes; there
+			// is nothing to jam against once it is off the rack
+			dp.y = lerp(g.y0 ?? px(p.y + p.r, CK), px(p.y + p.r, CK), e);
+			dp.R = rot_top(dp.x, st.turns, top_o);
+			dp.kk = pxmu; // meshed: the serration's pitch is not negotiable
+		} else if (g.k === "fade") {
+			dp.serr = lerp(g.a, g.b, u);
+		} else if (g.k === "warp") {
+			dp.x = g.to[0];
+			dp.y = g.to[1];
+			if (g.xu !== undefined) dp.xu = g.xu;
+			if (g.kk !== undefined) dp.kk = g.kk;
+		} else {
+			const e = smooth(u);
+			dp.x = lerp(g.from[0], g.to[0], e);
+			dp.y = lerp(g.from[1], g.to[1], e);
+		}
+	}
+
+	function step_berth(s) {
+		let t = s - bt.s0;
+		while (bt.i < bt.steps.length) {
+			const g = bt.steps[bt.i];
+			const u = g.T > 0 ? clamp01(t / g.T) : 1;
+			leg_at(g, u);
+			if (u < 1) return;
+			t -= g.T;
+			bt.s0 += g.T;
+			bt.i++;
+		}
+		bt = null;
+		if (mode === "homing") land_park();
+		else mode = "berthed";
 	}
 
 	// ── the dive ──
@@ -908,9 +1329,15 @@
 		} else if (mode === "recede") {
 			tag_op = smooth(dv.u);
 		}
-		serr_op =
-			mode === "cover" ? 0 : mode === "recede" ? smooth(dv.u) : 1 - rack_op;
-		if (!crv) {
+		const off = DETACHED.has(mode);
+		serr_op = off
+			? dp.serr
+			: mode === "cover"
+				? 0
+				: mode === "recede"
+					? smooth(dv.u)
+					: 1 - rack_op;
+		if (!crv && !off) {
 			// fallback: the old overlay owns the stage; the chrome yields
 			serr_op = fb_open ? 0 : 1;
 			lead_op = fb_open ? 0 : 1;
@@ -934,20 +1361,53 @@
 
 		css_set("--rack-op", rack_op);
 		css_set("--serr-op", serr_op);
+		// The axle cap is the parked pose's face, and it fades with the serration
+		// everywhere except off the top edge — a berthed gear is a crescent like
+		// the corner's, so it keeps its face.
+		css_set("--cap-op", off ? 1 : serr_op);
+		// …but not the flat label: the centre is *on* the border now, so a word
+		// written across it is a word cut in half. The berth's own word rides the
+		// visible half instead (`berth_arc`), and only once the gear has landed —
+		// text bending round a disc that is still moving is a smear.
+		css_set("--lead-tag", off ? 0 : tag_op);
+		css_set("--berth-tag", mode === "berthed" ? 1 : 0);
 		css_set("--others-op", others);
 		css_set("--lead-op", lead_op);
-		css_set("--lead-tag", tag_op);
 
 		// the traveler, in px: centre, scale, spin — one node, every pose
 		let x, y, k, R;
-		if (mode === "parked" || (!seated && mode !== "dive" && !dv)) {
+		if (off) {
+			// settled in a berth, the pose is *solved*, not stored: a resize moves
+			// the border the gear is sitting on, and a stored point wouldn't follow
+			if (mode === "berthed") {
+				if (bt_to?.edge) {
+					const pt = berth_pts(bt_to);
+					dp.x = pt.at[0];
+					dp.y = pt.at[1];
+				}
+				// …and the one part of it still moving is the turn. There is no rack
+				// out here, so the roll's x stays where it left the serration (`x_gone`,
+				// which is what `dp.xu` has held since) and the schedule's teeth are the
+				// whole of the difference — continuous with the roll out, and with the
+				// roll back in, which resumes from this same pair.
+				const now = ch_pose(st, p, CK);
+				dp.R = rot_top(px(dp.xu, CK), now.turns, top_o);
+				pip(now);
+			}
+			x = dp.x;
+			y = dp.y;
+			k = dp.kk ?? pxmu;
+			R = dp.R;
+			if (serr_op > 0.001) css_set("--slide", travel(st.turns));
+			notch(dp.xu, 0);
+		} else if (mode === "parked" || (!seated && mode !== "dive" && !dv)) {
 			const now = ch_pose(st, p, CK);
 			x = px(now.x, CK);
 			y = px(p.y + p.r + now.sunk * x_drop(CK), CK);
 			k = pxmu;
 			R = rot_top(x, now.turns, top_o);
 			if (serr_op > 0.001) css_set("--slide", travel(now.turns));
-			notch(now);
+			notch(now.x, now.sunk);
 		} else if ((mode === "opening" || mode === "closing") && fl?.path) {
 			const at = fl.path.at(fl.d);
 			x = at.x;
@@ -987,7 +1447,13 @@
 		// stroke thins as px-per-unit grows, so the drawn line holds its width
 		lead_el?.style.setProperty(
 			"stroke-width",
-			lerp(0.25, crv ? crv.w * 0.0025 : 0.25, clamp01((k - pxmu) / ((s_map || 1) - pxmu + 1e-9))),
+			off
+				? (0.25 * pxmu) / k
+				: lerp(
+						0.25,
+						crv ? crv.w * 0.0025 : 0.25,
+						clamp01((k - pxmu) / ((s_map || 1) - pxmu + 1e-9)),
+					),
 		);
 	}
 
@@ -1018,13 +1484,23 @@
 	// longer there and the island lays out under a serration it can't see.
 	$: if (home) prev_root = {};
 
-	/** what the parked pose is covering, for the island to lay out around */
-	function notch(now) {
-		root_set("--serration-h", `${px(p.h, CK)}px`);
-		root_set("--gear-notch-w", `${Math.max(0, px(now.x + p.tip, CK))}px`);
+	/**
+	 * What the parked pose is covering, for the island to lay out around.
+	 *
+	 * The corner's two follow the gear — out on a visit, and all the way to
+	 * nothing when it leaves for a berth, which is the same motion carried on to
+	 * its end. The serration's does not: it is a hairline every island budgets
+	 * for permanently, and taking eight pixels back for the length of a takeover
+	 * would reflow the room *behind* the takeover for a strip nobody can see.
+	 */
+	function notch(x, sunk) {
+		const serr = px(p.h, CK);
+		const w = Math.max(0, px(x + p.tip, CK));
+		root_set("--serration-h", `${serr}px`);
+		root_set("--gear-notch-w", `${w}px`);
 		root_set(
 			"--gear-notch-h",
-			`${px(p.r + now.sunk * x_drop(CK) + p.tip, CK)}px`,
+			`${w > 0 ? px(p.r + sunk * x_drop(CK) + p.tip, CK) : serr}px`,
 		);
 	}
 
@@ -1057,7 +1533,7 @@
 		class:busy={mode !== "open"}
 		viewBox="0 0 {W || 1} {H || 1}"
 		preserveAspectRatio="xMidYMid meet"
-		aria-hidden={mode === "parked" ? "true" : undefined}
+		aria-hidden={mode === "parked" || mode === "berthed" ? "true" : undefined}
 		bind:this={svg}
 	>
 		<!-- the serration: the parked frame, in the household's hue. Its root
@@ -1144,7 +1620,7 @@
 				<circle
 					class="cap"
 					r={traveler.r * 0.62}
-					style="opacity:var(--serr-op, 1)"
+					style="opacity:var(--cap-op, 1)"
 				/>
 				<text
 					class="tag"
@@ -1152,6 +1628,47 @@
 					dominant-baseline="central"
 					style="opacity:var(--lead-tag, 1)">{traveler.label}</text
 				>
+				<!-- the berth's face — pip and word — in one group that undoes the
+				     berth's scale, so everything inside is in the mark's own px -->
+				{#if face}
+					<g transform="scale({1 / berth_k})">
+						<!-- the pip: tone, visit and jam on one disc, painted (`pip`).
+						     Cut in half by the border, like the crescent it sits on. -->
+						<g class="pip" class:on={mode === "berthed"} bind:this={pip_el}>
+							<circle class="pip-tone" r="1" />
+							<circle class="pip-jam" r="1" bind:this={pip_jam} />
+							<circle class="pip-gap" r="1" bind:this={pip_gap} />
+						</g>
+						<!-- …and the word, which is the flat one bent onto the half that
+						     shows. The guide is drawn for its geometry only: a `<text>` on
+						     a `<textPath>` has its own x/y ignored, so the path *is* the
+						     position (`Rim.svelte`). -->
+						{#if berth_word}
+							<path id={arc_id} class="pin" d={berth_word.d} />
+							<!-- the ruler: the same word, flat and bare, laid out but never
+							     shown — a `<textPath>` can't be trusted to measure itself
+							     (`word_measure`) -->
+							<text
+								class="tag"
+								font-size={BERTH_FONT}
+								visibility="hidden"
+								aria-hidden="true"
+								style="letter-spacing:0"
+								bind:this={word_el}>{traveler.label}</text
+							>
+							<text
+								class="tag berth-tag"
+								font-size={berth_word.font}
+								dominant-baseline="central"
+								style="opacity:var(--berth-tag, 0);letter-spacing:{berth_word.track}px"
+							>
+								<textPath href="#{arc_id}" startOffset={berth_word.start}
+									>{traveler.label}</textPath
+								>
+							</text>
+						{/if}
+					</g>
+				{/if}
 			</a>
 		{/if}
 	</svg>
@@ -1210,16 +1727,6 @@
 		   is invisible anyway; clipping costs nothing and makes every capture
 		   exactly this box. */
 		overflow: clip;
-	}
-	/* …except behind a takeover, where it must not be a group at all. The name
-	   exists so an island's transition can't bury a gear that has news; while a
-	   takeover is up the gear is behind the island by decree (`body.takeover`,
-	   shell.scss), and a named group would hoist it into the top layer — over
-	   the very surface it just stood down for. Unnamed, it is captured with the
-	   root and composites in document order, which is now the right one.
-	   Renaming a file in media's lightbox is enough to run one. */
-	:global(body.takeover) .mach-layer {
-		view-transition-name: none;
 	}
 	/* …and over the veil the moment anything is on stage. The veil is the
 	   shell's (z 10); the machine plays above it. */
@@ -1352,6 +1859,55 @@
 		fill: var(--background);
 		stroke: none;
 	}
+	/* The pip — see `pip`. Three discs because it says three things and each is
+	   a different ramp: the tone underneath, trouble's colour over it, and the
+	   daylight bored out of the middle. All scaled about the axle, which is the
+	   local origin, exactly as `.metal` rotates about it.
+
+	   It arrives with the gear and leaves before it, in CSS, for the same reason
+	   the word does: nothing here meshes with anything, so nothing here belongs
+	   on the machine's clock. */
+	.pip {
+		transform-origin: 0 0;
+		opacity: 0;
+		transition: opacity 0.2s linear;
+		will-change: transform;
+	}
+	.pip.on {
+		opacity: 1;
+	}
+	.pip circle {
+		stroke: none;
+		transform-origin: 0 0;
+	}
+	.pip-tone {
+		fill: var(--tone);
+	}
+	.pip-jam {
+		fill: var(--tone-bad);
+		opacity: 0;
+	}
+	.pip-gap {
+		fill: var(--background);
+		transform: scale(0);
+	}
+	/* drawn for its geometry only — a text guide, as on the rim */
+	.pin {
+		fill: none;
+		stroke: none;
+	}
+	/* The word arrives once the gear has, and leaves before it does: the fade is
+	   CSS because it is the one thing here that isn't on the machine's clock —
+	   nothing meshes with a word. */
+	/* start, not middle: the tracking lands after the last letter too, and a
+	   centred anchor would count that trailing gap and sit the word half a space
+	   off. The solve centres the ink itself, via `startOffset`. Outranks the
+	   global `.machine text` rule on specificity, which is the whole reason that
+	   one is left at one class. */
+	.berth-tag {
+		text-anchor: start;
+		transition: opacity 0.2s linear;
+	}
 
 	.corner {
 		position: absolute;
@@ -1383,7 +1939,8 @@
 		.serration,
 		.gear,
 		.metal,
-		.lead {
+		.lead,
+		.pip {
 			will-change: auto;
 		}
 	}

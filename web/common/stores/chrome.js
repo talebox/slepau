@@ -18,7 +18,7 @@
  *     $: identity$.set({ lines: [["Owned", n]] })
  *     onDestroy(() => identity$.set(null))
  */
-import { get, writable } from "svelte/store";
+import { derived, get, writable } from "svelte/store";
 
 /**
  * `null`, or:
@@ -56,7 +56,8 @@ export const identity$ = writable(null);
 export const work$ = writable({ inflight: 0, ticks: 0, remotes: 0, jams: 0 });
 
 /**
- * How many surfaces in this island currently own the whole screen.
+ * The surfaces in this island that currently own the whole screen, innermost
+ * last — and, for each, where the machine may stand while it is up.
  *
  * The third thing only the island knows, and the one the notch discipline
  * cannot answer. That discipline is for an island's *standing* furniture — a
@@ -68,15 +69,36 @@ export const work$ = writable({ inflight: 0, ticks: 0, remotes: 0, jams: 0 });
  * it leaves the gear painted over a surface that is supposed to be the only
  * thing you can see or touch.
  *
- * So a takeover says so, and the shell drops the machine behind the island for
- * as long as it is up (`Shell.svelte`, `body.takeover` in `shell.scss`). It is
- * counted rather than a flag because two can be up at once — a confirm over an
- * editor — and the machine comes back when the last one goes.
+ * Hiding the machine instead was the wrong answer once more. The surfaces that
+ * take the screen are the ones *making the news*: chunk's editor is where the
+ * autosave lands, media's lightbox is where renames and shares land. Standing
+ * the machine down for their whole duration throws away the one indicator the
+ * system exists to show, for exactly as long as you are doing the thing it
+ * reports on.
+ *
+ * So a takeover doesn't send the machine away — it **gives it a berth**: an
+ * edge of the screen, and an end of that edge, where a detached half-gear can
+ * live without sitting on anything. Only the surface knows which corner of
+ * itself is empty, so only the surface can say (`@comps/Takeover.svelte`):
+ *
+ *     <Takeover edge="bottom" align="end" />   // …down there, out of the way
+ *     <Takeover />                             // …nowhere: leave the screen
+ *
+ * A list rather than a flag because two can be up at once — a confirm over an
+ * editor — and the innermost one is the one on top, so it picks. The machine
+ * comes home when the last one goes.
  *
  * Nobody writes this by hand: mount `@comps/Takeover.svelte` inside the block
- * that renders the surface, and the count is kept for you.
+ * that renders the surface, and the entry is kept for you.
  */
-export const takeovers$ = writable(0);
+export const takeovers$ = writable([]);
+
+/**
+ * …and the one the machine reads: the innermost takeover's berth, or `null`
+ * for "stay home". An entry with no `edge` is a takeover that wants the
+ * machine off the screen entirely.
+ */
+export const berth$ = derived(takeovers$, (l) => (l.length ? l[l.length - 1] : null));
 
 const bump = (d) => work$.update((w) => ({ ...w, ...d(w) }));
 

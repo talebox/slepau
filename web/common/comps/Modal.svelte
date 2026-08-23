@@ -40,8 +40,10 @@
 <svelte:window on:keydown={handle_keydown} />
 
 <!-- `aria-modal` means nothing else on screen is available, and the machine is
-     on screen — so it goes behind while this is up (docs/ui/chrome.md). This
-     is also every `Confirm`, which wraps this. -->
+     on screen — so it leaves the top corner for a berth while this is up
+     (docs/ui/chrome.md). The house default for now; a dialog is centered, so
+     any border is bare and there is nothing here that knows better. This is
+     also every `Confirm`, which wraps this. -->
 <Takeover />
 
 <div class="modal-background" on:click={() => on_close?.()} />

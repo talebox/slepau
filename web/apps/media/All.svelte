@@ -103,7 +103,14 @@
 			if (to_top && scroller) scroller.scrollTop = 0;
 			to_top = false;
 		};
+		// The first answer isn't a scene *change* — there is no old scene, just
+		// the loading hint. And it lands while the shell's arrival is still
+		// playing (the dive's gear covering the screen), so a transition here
+		// captures the machine mid-flight and stutters the very animation the
+		// person is watching: a stray gear frame in the top layer. Cut straight
+		// to the grid; transitions are for the swaps that follow.
 		if (
+			!loaded_once ||
 			!document.startViewTransition ||
 			matchMedia("(prefers-reduced-motion: reduce)").matches
 		)
@@ -494,12 +501,20 @@
 		z-index: 1;
 		background: var(--background-body);
 		padding-block: 4px;
+		/* The notch discipline (docs/ui/chrome.md): the serration is
+		   status-bar-class, so the toolbar pads it like one. Standalone door:
+		   the vars don't exist and the fallbacks make this a no-op. */
+		padding-top: calc(var(--serration-h, 0px) + 4px);
 		border-bottom: 1px solid var(--border);
 	}
 	.nav-row {
 		display: flex;
 		align-items: stretch;
 		gap: 8px;
+		/* …and the corner belongs to the gear by decree: the lenses start past
+		   it, and follow it out on a visit (the play page's crumb, same move). */
+		margin-left: var(--gear-notch-w, 0px);
+		transition: margin-left 0.1s linear;
 	}
 	.lenses {
 		display: flex;
@@ -669,5 +684,21 @@
 	:global(::view-transition-group(sb-select)),
 	:global(::view-transition-group(sb-del)) {
 		z-index: 10;
+	}
+	/* The shell's machine is the other fixed thing a swap must not bury — the
+	   save that triggered the swap is the save its gear rolls in to report, so
+	   the two always play at once. Its layer carries the name
+	   (`Machine.svelte`); here it stands above the flying cells, its old frame
+	   is dropped and its new image left unanimated — the "new" image is a live
+	   capture, so the gear keeps moving instead of crossfading against a frozen
+	   frame of itself. Inert on the standalone door, where there is no machine. */
+	:global(::view-transition-group(machine)) {
+		z-index: 20;
+	}
+	:global(::view-transition-old(machine)) {
+		display: none;
+	}
+	:global(::view-transition-new(machine)) {
+		animation: none;
 	}
 </style>

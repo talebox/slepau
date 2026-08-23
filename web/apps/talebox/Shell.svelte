@@ -101,18 +101,21 @@
 
 	/**
 	 * Which edge the overlay's rack stands on — an alternative being judged by
-	 * eye, not a setting, so it is read once at boot and there is no UI for it:
+	 * eye, not a setting, so it is read once at boot and there is no UI for it.
+	 * Left won the first round and is the default; the runner-up stays a reload
+	 * away until one of the two wins outright:
 	 *
-	 *     localStorage.machine_side = "left"   // then reload
+	 *     localStorage.machine_side = "right"   // then reload
 	 *
 	 * Read once, deliberately: a live flip mid-flight would leave a gear halfway
 	 * along a path solved for the other edge. When one of the two wins this
 	 * collapses to a constant; until then a reload is the honest way to compare.
 	 */
 	const machine_side =
-		(typeof localStorage !== "undefined" && localStorage.getItem("machine_side")) === "left"
-			? "left"
-			: "right";
+		(typeof localStorage !== "undefined" && localStorage.getItem("machine_side")) ===
+		"right"
+			? "right"
+			: "left";
 
 	// ── the overlay ──
 	/**

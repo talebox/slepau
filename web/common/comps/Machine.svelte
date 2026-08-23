@@ -1193,6 +1193,14 @@
 		inset: 0;
 		z-index: 3;
 		pointer-events: none;
+		/* An island's view transitions play in the top layer, above every z this
+		   document can ask for — so a grid swap (media's) would bury the gear for
+		   its whole beat, which is exactly when the gear has news: the save that
+		   triggered the swap is the save the gear rolls in to report. A name makes
+		   this layer a group of its own up there (the SelectedButtons rule); the
+		   island that runs the transition stacks and un-fades it (see All.svelte).
+		   Inert anywhere no transition runs. */
+		view-transition-name: machine;
 	}
 	/* …and over the veil the moment anything is on stage. The veil is the
 	   shell's (z 10); the machine plays above it. */

@@ -29,7 +29,15 @@
 	$: if (!$room$.first && threshold) setTimeout(() => (threshold = false), 800);
 </script>
 
-<div class="head">
+<!-- The notch discipline (docs/ui/chrome.md): the corner belongs to the gear
+     by decree, and the gear stands as deep as all three answers — so the head
+     starts past it and follows it out on a visit. The whole row, not just the
+     answers: level with them the controls are at the far edge and pay nothing,
+     stacked under them they are still in the corner, and a head whose two
+     halves disagreed about their left edge would slide apart on every save.
+     `.room` already said how far in this centered column stands; this owes the
+     remainder. -->
+<div class="head notch-clear">
 	<div class="answers">
 		<div class="lines" class:landed={!$room$.first}>
 			<Verdict />

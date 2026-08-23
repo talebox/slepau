@@ -106,7 +106,8 @@
 	refresh();
 </script>
 
-<h1>Move a pen</h1>
+<!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
+<h1 class="notch-clear">Move a pen</h1>
 
 <div class="container">
 	<div class="slice">

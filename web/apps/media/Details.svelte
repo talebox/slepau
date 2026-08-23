@@ -134,7 +134,7 @@
 
 {#if media}
   <div class="lightbox">
-    <header>
+    <header class="notch-drop">
       <input
         class="name"
         placeholder="A name"
@@ -291,11 +291,18 @@
     grid-template-rows: auto minmax(0, 1fr);
     background: var(--background-body);
   }
+  /* The notch discipline (docs/ui/chrome.md): a takeover opens at the very
+     top edge, and this row is a name you type in and a close button you have
+     to hit — none of it can move sideways, so it goes under the gear instead
+     of beside it. The padding stays on the header so its ground and its rule
+     still wrap the cleared strip. Standalone door: no machine, no vars, the
+     8px floor. */
   header {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 12px;
+    padding-inline: 12px;
+    padding-bottom: 6px;
     border-bottom: 1px solid var(--border);
   }
   .name {

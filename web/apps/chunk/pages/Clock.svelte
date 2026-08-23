@@ -183,8 +183,10 @@
 </div>
 
 {#if !$is_phone$}
+  <!-- A readout parked in the gear's corner, and it has nowhere sideways to
+       go — so it starts below the gear (docs/ui/chrome.md). -->
   <code
-    class="stats"
+    class="stats notch-drop"
     on:click={() => {
       wake_up();
     }}
@@ -217,7 +219,8 @@
     </p>
   </code>
 
-  <div class="now" style:opacity={stats_opacity}>
+  <!-- Centered, so the corner is none of its business — only the serration is. -->
+  <div class="now serration-pad" style:opacity={stats_opacity}>
     {`${now_date.getHours()}:${now_date
       .getMinutes()
       .toString()
@@ -225,7 +228,10 @@
   </div>
 {/if}
 
-<div class="stats-nice">
+<!-- Top-right on a desktop, and then nothing is in its way. On a phone it
+     spans the width (see the media query) and its first icon lands in the
+     corner, so there it drops below the gear — same breakpoint as the query. -->
+<div class="stats-nice" class:notch-drop={$is_phone$}>
   <svg fill="currentColor" viewBox="0 0 16 16">
     <path
       d="M7.646 1.146a.5.5 0 0 1 .708 0l1.5 1.5a.5.5 0 0 1-.708.708L8.5 2.707V4.5a.5.5 0 0 1-1 0V2.707l-.646.647a.5.5 0 1 1-.708-.708l1.5-1.5zM2.343 4.343a.5.5 0 0 1 .707 0l1.414 1.414a.5.5 0 0 1-.707.707L2.343 5.05a.5.5 0 0 1 0-.707zm11.314 0a.5.5 0 0 1 0 .707l-1.414 1.414a.5.5 0 1 1-.707-.707l1.414-1.414a.5.5 0 0 1 .707 0zM8 7a3 3 0 0 1 2.599 4.5H5.4A3 3 0 0 1 8 7zm3.71 4.5a4 4 0 1 0-7.418 0H.499a.5.5 0 0 0 0 1h15a.5.5 0 0 0 0-1h-3.79zM0 10a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2A.5.5 0 0 1 0 10zm13 0a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2a.5.5 0 0 1-.5-.5z"
@@ -288,9 +294,10 @@
 <style>
   .now {
     position: fixed;
-    top: 8px;
+    top: 0;
     left: 50%;
     transform: translate(-50%, 0);
+    --serration-gap: 8px;
   }
   /* .fullscreen {
 		position: fixed;

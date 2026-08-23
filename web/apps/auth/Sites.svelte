@@ -60,7 +60,8 @@
 	}
 </script>
 
-<h1>Sites</h1>
+<!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
+<h1 class="notch-clear">Sites</h1>
 <div class="container">
 	<div style="display:flex;align-items:center;" class="fw">
 		<input

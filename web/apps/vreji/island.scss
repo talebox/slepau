@@ -18,6 +18,15 @@
 	max-width: 80em;
 	margin-inline: auto;
 	padding: 1em;
+	// The notch discipline (docs/ui/chrome.md), paid once for the island. The
+	// serration is status-bar-class, so the room pads it like one — written out
+	// rather than as `.serration-pad`, because the `padding` shorthand above
+	// would out-specify the class and eat the clearance. The inset is what
+	// `.notch-clear` descendants subtract: how far from the viewport's left edge
+	// this centered column already stands. Its two numbers are the two rules
+	// above — change a max-width or a padding here and change them here too.
+	padding-top: calc(var(--serration-h, 0px) + 1em);
+	--notch-inset: calc(max(0px, (100vw - 80em) / 2) + 1em);
 	display: flex;
 	flex-direction: column;
 	gap: 1em;

@@ -28,6 +28,11 @@
 </script>
 
 <Notifications />
+<!-- Where this island pays the notch discipline (docs/ui/chrome.md), once for
+     every page below: `.doc` pads the serration and declares `--notch-inset` —
+     how far this centered column already stands from the viewport's left edge
+     — so a `.notch-clear` heading downstream owes the gear only the
+     remainder, and nothing hard-codes a number per page. -->
 <div class="doc">
 	<Router basepath={BASE}>
 		<Route path="account" component={Account} />

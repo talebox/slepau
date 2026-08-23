@@ -80,7 +80,8 @@
 	}
 </script>
 
-<h1>Admins</h1>
+<!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
+<h1 class="notch-clear">Admins</h1>
 <div class="container">
 	<div style="display:flex;align-items:center;" class="fw">
 		<input

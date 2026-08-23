@@ -302,9 +302,20 @@ problem, and it has the camera-notch answer:
 
 - The shell declares the intrusion as CSS variables —
   `--serration-h`, `--gear-notch-w/h` — and islands consume them.
-  Chunk's breadcrumb starts at `left: var(--gear-notch-w)`; everyone
-  pads `--serration-h` like a status bar (it is status-bar-class,
-  4–8px).
+  Not one at a time, though: three classes in
+  `web/common/styles/index.css` are the whole vocabulary, and an island
+  that hand-rolls a fourth is a screen that will drift.
+
+  | class | for | what it does |
+  |---|---|---|
+  | `.serration-pad` | a top surface whose left corner is empty | pads `--serration-h` + `--serration-gap` (4px) |
+  | `.notch-clear` | one line that hits the corner | indents past `--gear-notch-w`, less `--notch-inset` (how far from the viewport's left edge you already stand — centered columns owe only the remainder), and follows the gear out on a visit |
+  | `.notch-drop` | a top-left thing that can't move sideways: a takeover's header, an editor's first line | pads `--gear-notch-h` (floor `--notch-gap`, 8px), i.e. goes *below* the gear |
+
+  `--gear-notch-h` contains the serration, so `.notch-drop` does not
+  stack with `.serration-pad`. Standalone doors have no machine: the
+  vars don't exist and the fallbacks make all three a no-op, which is
+  why they are safe to write unconditionally.
 - The **top-left corner is reserved**, by decree, for the sliver and
   its hitbox only. Written here so it dies by decision, not by a
   thousand overlaps. The old inventory of corner tenants

@@ -47,8 +47,15 @@
 	<Route path="calendar" component={Calendar} />
 	<Route path="alarms" component={Alarms} />
 	<Route path="clock" component={Clock} />
-	<Route path="table" component={TableHtml} />
-	<Route path="emoji" component={Emojis} />
+	<!-- Both of these open with a control at 0,0 — a row button, a search field
+	     — and neither is chunk's to indent (one is shared with the editor, one
+	     is common), so the route drops them below the gear (docs/ui/chrome.md). -->
+	<Route path="table">
+		<div class="notch-drop"><TableHtml /></div>
+	</Route>
+	<Route path="emoji">
+		<div class="notch-drop"><Emojis /></div>
+	</Route>
 
 	<Route path="conflicts" component={Conflicts} />
 

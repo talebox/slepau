@@ -478,8 +478,10 @@
 		}}
 	>
 		<div class="edit">
+			<!-- A takeover, but the machine still paints over it — the first line
+			     types below the parked gear (docs/ui/chrome.md). -->
 			<textarea
-				class="textarea"
+				class="textarea notch-drop"
 				spellcheck="false"
 				autocapitalize="off"
 				autocorrect="off"
@@ -576,7 +578,8 @@
 		</div>
 
 		<div class="preview-c" class:showing_preview>
-			<div class="preview">
+			<!-- Same corner as the editor's first line, same drop. -->
+			<div class="preview notch-drop">
 				<div class="page">
 					{@html preview_html}
 				</div>

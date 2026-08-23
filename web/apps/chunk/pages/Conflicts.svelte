@@ -52,8 +52,10 @@
 	}
 </script>
 
-<div class="conflicts page">
-	<h2>Conflicts {conflicts.length ? `(${conflicts.length})` : ""}</h2>
+<!-- The page pads the serration and says how far in it stands; the heading is
+     the one line that would hit the corner (docs/ui/chrome.md). -->
+<div class="conflicts page serration-pad">
+	<h2 class="notch-clear">Conflicts {conflicts.length ? `(${conflicts.length})` : ""}</h2>
 
 	{#if !$conflicts$}
 		<p class="detail">Asking the server…</p>
@@ -134,8 +136,13 @@
 
 <style>
 	.conflicts {
-		padding: 1em;
+		/* Not the `padding` shorthand: it would out-specify .serration-pad's
+		   padding-top. The two vars are this box's half of the discipline — its
+		   own gap under the serration, and how far in it already stands. */
+		padding-inline: 1em;
 		padding-bottom: 40vh;
+		--serration-gap: 1em;
+		--notch-inset: 1em;
 	}
 	.detail {
 		opacity: 0.7;

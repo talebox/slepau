@@ -1201,6 +1201,15 @@
 		   island that runs the transition stacks and un-fades it (see All.svelte).
 		   Inert anywhere no transition runs. */
 		view-transition-name: machine;
+		/* …and clipped to its box, or the capture isn't. A snapshot includes ink
+		   overflow, and the gear paints past the viewport whenever it pokes out
+		   of the corner — enormously so mid-cover — so the captured image ran
+		   bigger than the group and the browser's default image sizing rescaled
+		   it: the screen-filling gear flashed shrunk-to-fit (teeth kissing the
+		   edges), the parked one jumped sideways. Everything past the viewport
+		   is invisible anyway; clipping costs nothing and makes every capture
+		   exactly this box. */
+		overflow: clip;
 	}
 	/* …and over the veil the moment anything is on stage. The veil is the
 	   shell's (z 10); the machine plays above it. */

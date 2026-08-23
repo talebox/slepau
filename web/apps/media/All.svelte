@@ -350,8 +350,8 @@
 />
 
 <div class="main" bind:this={scroller} on:scroll={on_scroll}>
-	<div class="toolbar">
-		<div class="nav-row">
+	<div class="toolbar serration-pad">
+		<div class="nav-row notch-clear">
 			<nav class="lenses">
 				{#each LENSES as [kind, label] (kind)}
 					<button
@@ -500,21 +500,19 @@
 		top: 0;
 		z-index: 1;
 		background: var(--background-body);
-		padding-block: 4px;
-		/* The notch discipline (docs/ui/chrome.md): the serration is
-		   status-bar-class, so the toolbar pads it like one. Standalone door:
-		   the vars don't exist and the fallbacks make this a no-op. */
-		padding-top: calc(var(--serration-h, 0px) + 4px);
+		/* The notch discipline (docs/ui/chrome.md): `.serration-pad` owns the
+		   top — it says the same 4px this bar always kept — so only the bottom
+		   is ours to set, or the shorthand would win and eat the clearance. */
+		padding-bottom: 4px;
 		border-bottom: 1px solid var(--border);
 	}
 	.nav-row {
 		display: flex;
 		align-items: stretch;
 		gap: 8px;
-		/* …and the corner belongs to the gear by decree: the lenses start past
-		   it, and follow it out on a visit (the play page's crumb, same move). */
-		margin-left: var(--gear-notch-w, 0px);
-		transition: margin-left 0.1s linear;
+		/* …and the corner belongs to the gear by decree, so the lenses start
+		   past it — `.notch-clear` carries the indent and the follow. This bar
+		   sits at the island's left edge, so it owes the whole width. */
 	}
 	.lenses {
 		display: flex;
@@ -694,6 +692,11 @@
 	   frame of itself. Inert on the standalone door, where there is no machine. */
 	:global(::view-transition-group(machine)) {
 		z-index: 20;
+		/* The layer is fixed, inset 0, in both scenes — there is no geometry to
+		   tween, so don't: a group animation would move a live gear for reasons
+		   of its own (any capture-rect difference between the two snapshots
+		   reads as the gear twitching sideways mid-swap). */
+		animation: none;
 	}
 	:global(::view-transition-old(machine)) {
 		display: none;

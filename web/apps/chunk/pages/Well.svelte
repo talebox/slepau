@@ -151,15 +151,21 @@
 		border-radius: 0;
 		background: var(--background-transparent-2);
 	}
+	/* The notch discipline (docs/ui/chrome.md): the corner belongs to the gear
+	   by decree — the crumb starts past it and follows it out on a visit — and
+	   the serration is status-bar-class, so the bar pads it like one.
+	   Standalone door: no machine, no vars, no-op. */
 	.breadcrumb {
 		position: fixed;
 		background: var(--background-transparent);
 		top: 0;
-		left: 0;
+		left: var(--gear-notch-w, 0px);
 		height: 70px;
+		padding-top: var(--serration-h, 0px);
+		transition: left 0.1s linear;
 		/* padding-block: 1em; */
 		gap: 0.7em;
-		width: 100%;
+		right: 0;
 		display: flex;
 		flex-flow: row nowrap;
 		justify-content: center;

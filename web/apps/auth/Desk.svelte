@@ -123,7 +123,8 @@
 
 <svelte:document on:visibilitychange={visibility} />
 
-<h1>Front desk</h1>
+<!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
+<h1 class="notch-clear">Front desk</h1>
 
 <div class="container">
 	{#if !desk}

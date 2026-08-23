@@ -21,7 +21,9 @@
 </script>
 
 
-<h1>Alarms</h1>
+<!-- The one line in the corner; the heading's own margin already clears the
+     serration (docs/ui/chrome.md). -->
+<h1 class="notch-clear">Alarms</h1>
 <p>
 	Made to test the <a
 		href="https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/alarms"

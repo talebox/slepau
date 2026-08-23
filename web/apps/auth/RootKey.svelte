@@ -109,7 +109,8 @@
 	refresh();
 </script>
 
-<h1>Hand over the root key</h1>
+<!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
+<h1 class="notch-clear">Hand over the root key</h1>
 
 <div class="container">
 	<div class="slice">

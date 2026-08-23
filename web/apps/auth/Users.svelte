@@ -87,6 +87,10 @@
 				}
 				total = v.total;
 				done = !(items.length < total);
+				// A page that came back empty is the end of the list, whatever
+				// `total` says — otherwise the watcher below asks again the moment
+				// the hint re-renders, forever.
+				if (after && !v.items.length) done = true;
 			})
 			.catch(notifications.addError);
 	}
@@ -177,23 +181,36 @@
 	}
 
 	let fetching_more;
-	function on_scroll() {
-		if (
-			window.scrollY + window.innerHeight + 30 >
-				document.body.scrollHeight &&
-			!done &&
-			!fetching_more
-		) {
-			console.log("Fetching more");
-			fetching_more = true;
-			refresh(true).then(() => (fetching_more = false));
-		}
+	function more() {
+		if (done || fetching_more) return;
+		fetching_more = true;
+		refresh(true).then(() => (fetching_more = false));
+	}
+	/**
+	 * The end of the list, watched — reaching it fetches the next page.
+	 *
+	 * Not `window.scrollY` against `document.body.scrollHeight`, which is what
+	 * this was: inside the shell the window never scrolls. The body is
+	 * `overflow: hidden` and the document column (`.doc`) is the scroller, so
+	 * that test was never true and a site with more than one page of members
+	 * could not be paged through at all. An observer doesn't need to know who
+	 * scrolls it — it answers "is this on screen", which is the actual question,
+	 * and it keeps answering it through the shell, the app's own door, and any
+	 * scroller either of them grows later.
+	 */
+	function watch_end(node) {
+		if (!globalThis.IntersectionObserver) return;
+		const io = new IntersectionObserver(([e]) => {
+			if (e.isIntersecting) more();
+		});
+		io.observe(node);
+		return { destroy: () => io.disconnect() };
 	}
 </script>
 
-<svelte:window on:scroll={on_scroll} />
-
-<h1>
+<!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md.
+     The heading narrows from the left, so the floated button stays put. -->
+<h1 class="notch-clear">
 	Users of <code>{site_id}</code>
 	<button
 		class="icon"
@@ -493,7 +510,7 @@
 				<Loading size="48px" />
 			</div>
 		{:else}
-			<div class="scroll-hint">Scroll for more 👇</div>
+			<div class="scroll-hint" use:watch_end>Scroll for more 👇</div>
 		{/if}
 	{/if}
 </div>

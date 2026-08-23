@@ -97,6 +97,9 @@
 
 <Gate assert={user_assert_logged_in} what="This is a member's room.">
 	<div class="page">
+		<!-- No `.notch-clear` here: this page centers its heading in a column
+		     narrower than the gear will ever reach, and a left margin on a
+		     centered flex item only half-moves it (docs/ui/chrome.md). -->
 		<h1>Your account</h1>
 
 		<section class="fc facs">

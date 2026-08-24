@@ -97,6 +97,7 @@
 		frame_in,
 	} from "@utils/entrance";
 	import { CALM, calm_start, calm_step } from "@utils/calm";
+	import { plate_size, draw_plate as draw_plate_into } from "@utils/plate";
 	import {
 		flight_path,
 		rot_top,
@@ -1143,8 +1144,101 @@
 		start_dive(g, d.x, d.y, d.k);
 		return true;
 	}
+	// ── the plate ──
+	/**
+	 * The traveler, as a bitmap, for the half of the dive where it is bigger
+	 * than the screen. Why a bitmap at all is `@utils/plate`; this is the dive's
+	 * half of it.
+	 *
+	 * Past `plate_from` the gear is drawn once into a canvas and the svg node
+	 * stands down *whole* — not just the gear, the label with it. Leaving the
+	 * label behind was the first try, on the grounds that a word is small; at
+	 * this scale it isn't, and it cost two thirds of what the plate had just
+	 * bought back. What that costs in turn is the label's fade, which the plate
+	 * can't carry — so the recede re-bases it at the handover (`tag_op`).
+	 *
+	 * The recede hands back under the same scale, where the path is cheap again.
+	 */
+	let plate_el = null;
+	/** is the bitmap the thing on screen right now */
+	let plated = false;
+	/** the gear the plate holds, by its path — a mid-dive re-solve re-winds the
+	 *  traveler's phase and the bitmap is a tooth out of true, so it is redrawn.
+	 *  A re-solve that lands on the same winding hands back the same string, and
+	 *  costs nothing. */
+	let plate_of = null;
+	/** …and at what raster size, so a resize or a screen change redraws */
+	let plate_s = 0;
+	/** did that draw actually produce something we can show. A canvas the device
+	 *  won't allocate, a context it won't hand over, a fill that isn't a colour:
+	 *  every one of them ends with a blank plate over a hidden gear, which is a
+	 *  blank screen. When the draw can't be trusted the svg keeps the dive — it
+	 *  is the slow path, not a broken one. */
+	let plate_ok = false;
+
+	/**
+	 * The handover: the gear grown to half the screen's shorter edge across.
+	 *
+	 * Early, deliberately. The first pass handed over at a full screen-width
+	 * and measured clean at the top end, but frames were still being dropped on
+	 * the *approach* — the raster gets expensive well before the gear is big,
+	 * and there is nothing to be gained by waiting. What waiting costs is
+	 * sharpness: the plate is drawn at one size, so handing over early means
+	 * handing over a bitmap that is still being minified. Half the short edge
+	 * is where that stops being visible and the dropped frames stop.
+	 */
+	const plate_from = () =>
+		W && H ? Math.min(W, H) / 4 / Math.max((traveler?.r ?? 0) + ADD, 1) : Infinity;
+
+	/** the raster, for a gear that ends up the size of the screen */
+	const plate_px = () => plate_size(Math.min(W, H), 512);
+
+	/**
+	 * Draw the gear into the plate: once per dive, and again only if the gear or
+	 * the screen changed under it. One size for the whole trip — below the
+	 * handover it is minified, and above it what is left on screen is the flat
+	 * interior, which upscales for nothing.
+	 */
+	function draw_plate() {
+		const cv = plate_el;
+		const metal = lead_metal;
+		const path = metal?.firstElementChild;
+		// not mounted yet — say nothing, and let the next frame try again
+		if (!cv || !path || !traveler) return;
+		// …but from here the attempt counts, whether or not it works: a phone that
+		// can't give us the bitmap shouldn't be asked sixty times a second
+		const S = plate_px();
+		plate_of = traveler.path;
+		plate_s = S;
+		// the colours are the svg's own, asked of it rather than re-derived — the
+		// gear wears the island's ground and the traveler's accent, and both are
+		// already resolved on the node we are standing in for
+		const ms = getComputedStyle(metal);
+		const tip = traveler.r + ADD;
+		plate_ok = draw_plate_into(cv, {
+			path: traveler.path,
+			tip,
+			size: S,
+			// the plate wears the gear's own box, in the units `paint` scales
+			box: tip,
+			fill: getComputedStyle(path).fill,
+			stroke: ms.stroke,
+			width: parseFloat(ms.strokeWidth) || 0,
+		});
+	}
+	/** the gear is the svg's again — every way out of a dive comes through here,
+	 *  because a plate left standing is a `display: none` on the traveler and
+	 *  nothing on screen to replace it */
+	function drop_plate() {
+		plated = false;
+		plate_ok = false;
+		plate_of = null;
+		plate_s = 0;
+	}
+
 	function start_dive(g, x0, y0, k0, spin = 0, op = 1) {
 		traveler = pick(g);
+		drop_plate();
 		const half = Math.hypot(W, H) / 2;
 		dv = {
 			name: g.name,
@@ -1184,10 +1278,11 @@
 	 * looks identical to the last one — so the swap's expensive frames can be
 	 * spent behind it instead of underneath a moving gear.
 	 *
-	 * Which is also why `paint` stops writing the traveler's rotation while we
-	 * are here: a screen-sized SVG path re-rasterizes on every angle change,
-	 * and in this pose the change is invisible. Holding it gives the mount the
-	 * whole frame.
+	 * Which is also why `paint` stops writing the *svg* traveler's rotation
+	 * while we are here: a screen-sized path re-rasterizes on every angle
+	 * change, and in this pose the change is invisible. Holding it gives the
+	 * mount the whole frame. At this scale the plate is the thing on screen
+	 * anyway (`draw_plate`), and it turns on the compositor for nothing.
 	 */
 	function cover() {
 		mode = "cover";
@@ -1208,6 +1303,11 @@
 		dv.s0 = s;
 		dv.T = reduce.matches ? 0 : 0.45;
 		dv.u = 0;
+		// the label's ramp is re-based at the hand-back (`paint`), which only
+		// happens if there is a plate to hand back *from*. With none up — reduced
+		// motion, a screen too small to reach the handover, a draw that didn't
+		// take — the svg label has been there all along and rides the whole recede.
+		dv.tag0 = plated ? null : 0;
 		// The landing is the serration's seat, and the serration may not slide
 		// to offer it — it is fading in under the gear as it comes down. Same
 		// contract as the flight home (`plan_fix`): fold the free spin into
@@ -1226,6 +1326,7 @@
 		st = { ...ch_start(), x: x_rest(p, CK), x0: x_rest(p, CK), turns };
 		dv = null;
 		ent = null;
+		drop_plate();
 		mode = "parked";
 	}
 
@@ -1330,7 +1431,14 @@
 		} else if (mode === "cover") {
 			tag_op = 0;
 		} else if (mode === "recede") {
-			tag_op = smooth(dv.u);
+			// The label rides the part of the trip it is actually drawn for. While
+			// the plate is up there is no label in the svg to fade (`draw_plate`),
+			// so a ramp started at the top of the recede would hand back already
+			// two thirds on — a pop, exactly where the eye is following the gear
+			// home. Re-based at the handover, not re-timed: it still lands at 1
+			// with the gear on its seat.
+			const u0 = dv.tag0;
+			tag_op = u0 == null ? 0 : smooth(clamp01((dv.u - u0) / (1 - u0 || 1)));
 		}
 		const off = DETACHED.has(mode);
 		serr_op = off
@@ -1436,15 +1544,38 @@
 				css_set("--slide", travel(dv.turns ?? st.turns));
 		} else return;
 		lead_px = { x, y, k, R };
+		// Past the handover the gear on screen is the plate and the svg node is
+		// gone (`draw_plate`). Drawn lazily — on the first frame that wants it —
+		// so a dive that never gets big never pays for one, and a mid-dive
+		// re-solve or a resize redraws. Reduced motion has no dive to smooth: the
+		// trip is instant, and a bitmap of one frame is a waste.
+		const want = !!dv && !reduce.matches && k >= plate_from();
+		if (want && (plate_of !== traveler.path || plate_s !== plate_px())) draw_plate();
+		// …and the plate is only *shown* if the draw took (`plate_ok`). It usually
+		// does; when it doesn't the svg keeps the dive, jank and all, which is the
+		// one failure the eye can forgive.
+		const show = want && plate_ok;
+		// where the label's ramp begins — see the recede's `tag_op`
+		if (plated && !show && mode === "recede" && dv.tag0 == null) dv.tag0 = dv.u;
+		if (plated !== show) plated = show;
+		// The whole point: one transform on a composited texture. Scale and spin
+		// are the GPU's, so unlike the path this costs the same at every size —
+		// which is also why the angle is written here even under the cover.
+		if (plated)
+			plate_el?.style.setProperty(
+				"transform",
+				`translate(${x}px, ${y}px) scale(${k}) rotate(${R}deg)`,
+			);
+		// …and while it is up, the svg node is not written at all: it is
+		// `display: none`, and moving a node the compositor still knows about is
+		// how the label crept back into the frame budget.
+		if (plated) return;
 		lead_el?.style.setProperty(
 			"transform",
 			`translate(${x}px, ${y}px) scale(${k})`,
 		);
 		// The rotation is the traveler's only moving part, and under the cover it
-		// moves nothing you can see (`cover`) while re-rasterizing a screen-sized
-		// path every frame. Skipped, so the wait is free and the island lands into
-		// an idle main thread. The angle picks the clock back up at the recede,
-		// where it is still a full-screen disc — the catch-up is unseeable.
+		// moves nothing you can see (`cover`).
 		if (mode !== "cover")
 			lead_metal?.style.setProperty("transform", `rotate(${R}deg)`);
 		// stroke thins as px-per-unit grows, so the drawn line holds its width
@@ -1626,6 +1757,7 @@
 			<a
 				class="lead"
 				class:live={mode === "open" && seated}
+				class:plated
 				href={traveler.href}
 				style="--h:calc(var(--hue) + {traveler.hue});opacity:var(--lead-op, 1)"
 				bind:this={lead_el}
@@ -1691,6 +1823,14 @@
 			</a>
 		{/if}
 	</svg>
+
+	<!-- the dive's plate: the traveler as a texture while it is bigger than the
+	     screen (`draw_plate`). *After* the svg, because in the svg the traveler
+	     is painted last — over the serration — and before the atoms, which are
+	     the face painted on it. -->
+	{#if dv}
+		<canvas class="plate" class:on={plated} bind:this={plate_el}></canvas>
+	{/if}
 
 	<!-- the dialect on the gear's face: the cover is a solid disc in the
 	     island's ground, so the atoms are the only thing moving — the island
@@ -1885,6 +2025,30 @@
 		transform-origin: 0 0;
 		will-change: transform;
 		stroke: oklch(var(--sel-l, 0.85) calc(var(--c-acc) * var(--sel-cm, 0.5)) var(--h));
+	}
+	/* While the plate is up the gear *is* the plate, and the svg node stands
+	   all the way down — not just the two flat fills. The label was left in at
+	   first, on the grounds that a word is small; it isn't, at this scale, and
+	   keeping it cost two thirds of what the fix had just bought back. An empty
+	   subtree is the point: nothing to raster, and nothing to invalidate when
+	   `paint` moves the node. See `draw_plate`. */
+	.lead.plated {
+		display: none;
+	}
+	/* The plate itself — sized, centred and transformed from JS, because every
+	   number it needs is the one `paint` already has. `will-change` is not a
+	   hint here, it is the fix: it is what buys the layer the compositor scales
+	   instead of the CPU re-rastering. */
+	.plate {
+		position: absolute;
+		left: 0;
+		top: 0;
+		visibility: hidden;
+		pointer-events: none;
+		will-change: transform;
+	}
+	.plate.on {
+		visibility: visible;
 	}
 	.metal path {
 		fill: #fff;

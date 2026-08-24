@@ -73,8 +73,9 @@
 	$: house = !counts
 		? ""
 		: [
-				plural(counts.people, "person", "people"),
-				plural(counts.sites, "site", "sites"),
+				// an unknown count is left unsaid, not printed as "undefined people"
+				counts.people != null ? plural(counts.people, "person", "people") : undefined,
+				counts.sites != null ? plural(counts.sites, "site", "sites") : undefined,
 				counts.boxes ? plural(counts.boxes, "box", "boxes") : "one box, on its own",
 				counts.federated ? `epoch ${counts.epoch}` : undefined,
 			]

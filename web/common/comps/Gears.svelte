@@ -103,6 +103,7 @@
 		done as ent_done,
 		frame_in,
 	} from "@utils/entrance";
+	import { plate_size, draw_plate, draw_word } from "@utils/plate";
 	import Frame from "./gears/Frame.svelte";
 	import Rack from "./gears/Rack.svelte";
 	import Grain from "./gears/Grain.svelte";
@@ -483,8 +484,12 @@
 						else if (!fposes) fly = { ...fly };
 					} else if (fly) {
 						const u = Math.min(1, (s - fly.s0) / fly.T);
-						// u = 1 *is* the seat — every lerp lands there exactly
-						fly = u >= 1 ? null : { ...fly, u };
+						// u = 1 *is* the seat — every lerp lands there exactly — and it is
+						// *written* before the glide is dropped: ending on the crossing frame
+						// leaves `.place` a hair short on the frame `.entering` lifts, and
+						// `.glide`'s 0.6s transition wakes to walk that hair — half a second
+						// of svg repaints for a sub-pixel move. Seat first, then let go.
+						fly = fly.u >= 1 ? null : { ...fly, u };
 					}
 				}
 			} else if (reduce.matches) {
@@ -615,6 +620,179 @@
 				opacity: flerp(p.op ?? 1, 1, e),
 			};
 		});
+	}
+
+	// ── the glide's plates ──
+	/**
+	 * The flying gears, as bitmaps — for the same reason the dive's traveler is
+	 * one, and it is the same code (`@utils/plate`).
+	 *
+	 * Every gear moves, scales *and* turns for the length of a glide, and a
+	 * phone re-rasters every one of those paths on every frame of it: measured
+	 * on a Pixel, 39 of the 200 frames after the handoff missed, worst 50ms.
+	 * Hiding the paths and letting everything else run left 9 — the island's
+	 * mount, and nothing the eye can see. So while the glide is up each gear is
+	 * a canvas the compositor moves, and the svg's `.gear` stands down.
+	 *
+	 * The label goes with it, in a plate of its own — two textures a gear, in the
+	 * svg's own paint order (metal, then word, then the next gear's metal), so
+	 * one gear passing in front of another covers its word exactly as it did.
+	 * Leaving the words in the svg was the first try, on two grounds: they are
+	 * small, and they are words. Both were wrong. A plate is *filled* with the
+	 * page's ground — that is what makes a gear opaque — so it buried every
+	 * label under it and the machine flew home anonymous; and putting them back
+	 * on top in a second svg cost 15 of the frames the plates had just bought.
+	 *
+	 * The hit circles do stay in the svg. They are never drawn.
+	 */
+	/** name → the canvas standing in for that gear, and for its word */
+	let plates = {};
+	let words = {};
+	/** name → the `<text>` the word's paints and font are read from */
+	let tags = {};
+	/** are the bitmaps the gears on screen right now */
+	let plated = false;
+	/** which glide, and which solve, the plates were drawn for — a resize under
+	 *  a glide re-solves the seats and changes the box's scale, so they are
+	 *  redrawn at the size they will actually be shown at */
+	let plate_of = null;
+	let plate_gears = null;
+	/** …and at what box scale, since that is baked into the canvas' own size */
+	let plate_ppu = 0;
+	/** …and whether the draw took. It usually does; when it doesn't the svg
+	 *  keeps the glide, jank and all, which is the one failure the eye forgives
+	 *  (`@utils/plate`). */
+	let plate_ok = false;
+	/**
+	 * Local units → box px: the viewBox's own mapping, in numbers rather than
+	 * asked of the DOM.
+	 *
+	 * `getScreenCTM` would answer the same question and be a layout read a
+	 * frame; worse, taking it *once* per glide is wrong, and that is how this
+	 * was first written. The glide begins while home is still arriving — the
+	 * box is measured, the hero re-solves — so a matrix read on the first frame
+	 * is a matrix from before the machine had its size, and every plate came out
+	 * three quarters of the size it should be and hundreds of pixels off its
+	 * seat. Derived from the two numbers the box already publishes, it follows a
+	 * re-solve and a resize for free.
+	 *
+	 * `xMidYMid meet` is `preserveAspectRatio` above: the smaller of the two
+	 * ratios, and the slack split evenly — which is the whole of the mapping.
+	 */
+	$: pmap = plate_map(box_w, box_h, vb);
+	function plate_map(w, h, v) {
+		const k = Math.min(w / v[0], h / v[1]);
+		if (!(k > 0) || !isFinite(k)) return null;
+		return { ppu: k, ox: (w - k * v[0]) / 2, oy: (h - k * v[1]) / 2 };
+	}
+	$: paint_plates(fposes, pmap);
+
+	function paint_plates(ps, map) {
+		if (!ps || !fly || !map) {
+			if (plated || plate_of) drop_plates();
+			return;
+		}
+		if (plate_of !== fly.from || plate_gears !== gears || plate_ppu !== map.ppu)
+			draw_plates(map);
+		if (plated !== plate_ok) plated = plate_ok;
+		if (!plate_ok) return;
+		const { ox, oy, ppu } = map;
+		for (let i = 0; i < gears.length; i++) {
+			const g = gears[i];
+			const cv = plates[g.name];
+			const e = ps[i];
+			if (!cv) continue;
+			if (!e || diverging === g.name) {
+				cv.style.opacity = 0;
+				continue;
+			}
+			// the svg's two transforms, multiplied out: `.place`'s translate and
+			// scale, then `.gear`'s turn about the gear's own centre — including a
+			// slipping gear's own reading of the clock, which is what `.gear` would
+			// have been given (`slipping`)
+			const s = clutches[g.name];
+			const turn = (s ? phiu - lag(s, phiu) : phiu) * g.turn + e.spin;
+			const place = `translate(${ox + ppu * e.at[0]}px,${oy + ppu * e.at[1]}px) scale(${e.k})`;
+			cv.style.transform = `${place} rotate(${turn}deg)`;
+			cv.style.opacity = e.opacity;
+			// the word rides the same pose and skips the turn — the cheat the chrome
+			// has always played: the teeth turn, the word does not
+			const w = words[g.name];
+			if (w) {
+				w.style.transform = place;
+				w.style.opacity = e.opacity;
+			}
+		}
+	}
+
+	/** draw every flying gear, once per glide. All or nothing: a half-plated
+	 *  machine is half a machine, so one gear that can't be drawn hands the
+	 *  whole glide back to the svg. */
+	function draw_plates({ ppu }) {
+		if (!fly) return;
+		// a canvas is mounted a flush *after* the glide starts (`{#if fly}`), so an
+		// unmounted one is not a failure — it is this frame, and the next one has it
+		for (const g of gears)
+			if (fly.from[g.name] && (!plates[g.name] || !metal[g.name]?.firstElementChild))
+				return;
+		plate_of = fly.from;
+		plate_gears = gears;
+		plate_ppu = ppu;
+		plate_ok = false;
+		for (const g of gears) {
+			const from = fly.from[g.name];
+			const cv = plates[g.name];
+			const node = metal[g.name];
+			if (!from || !cv || !node) continue;
+			const tip = g.r + ADD;
+			// drawn for the biggest it gets on this trip — the giver's size or the
+			// seat's, whichever is larger. Anything else hands over a bitmap that
+			// spends the first half of the glide being magnified.
+			const kmax = Math.max(1, from.k / ppu);
+			const ms = getComputedStyle(node);
+			const ok = draw_plate(cv, {
+				path: g.path,
+				tip,
+				size: plate_size(2 * tip * ppu * kmax, 64, 512),
+				// the plate wears the gear's seated size, and the pose's `k` scales it
+				// exactly as it scales the svg's `.place`
+				box: tip * ppu,
+				fill: getComputedStyle(node.firstElementChild).fill,
+				stroke: ms.stroke,
+				width: parseFloat(ms.strokeWidth) || 0,
+			});
+			if (!ok) return;
+			// …and the word, denser than the metal: a soft letter reads as a mistake
+			// where a soft tooth doesn't. A gear that has none (the bare `mark`) just
+			// has an empty plate, which costs one clear.
+			const tag = tags[g.name];
+			if (!tag || !words[g.name]) continue;
+			const ts = getComputedStyle(tag);
+			const said = draw_word(words[g.name], {
+				text: g.label,
+				tip,
+				size: plate_size(2 * tip * ppu * kmax, 64, 512, 1),
+				box: tip * ppu,
+				// the font in the gear's own units, which is how the svg sizes it
+				font: `${ts.fontWeight} ${g.font}px ${ts.fontFamily}`,
+				fill: ts.fill,
+			});
+			// a gear whose word wouldn't draw hands the whole glide back too: the
+			// svg's label is hidden under a plate, so half a plate is a nameless gear
+			if (!said) return;
+		}
+		plate_ok = true;
+	}
+
+	/** the gears are the svg's again — every way out of a glide comes through
+	 *  here, because a plate left standing is a `display: none` on the metal and
+	 *  nothing on screen to replace it */
+	function drop_plates() {
+		plated = false;
+		plate_ok = false;
+		plate_of = null;
+		plate_gears = null;
+		plate_ppu = 0;
 	}
 
 	/** every gear's place and extra turn this frame, or null for "seated" */
@@ -967,6 +1145,7 @@
 				href={variant === "hero" ? g.href : undefined}
 				class="app"
 				class:jammed={jammed.has(g.name)}
+				class:plated={plated && !!fposes?.[i]}
 				style="--h:calc(var(--hue) + {g.hue})"
 				title={jammed.has(g.name)
 					? `${g.label} has work that isn't saved`
@@ -1025,14 +1204,30 @@
 					</g>
 					{#if variant === "hero"}
 						<circle r={g.r} class="hit" />
-						<text class="tag" font-size={g.font} dominant-baseline="central"
-							>{g.label}</text
+						<!-- bound because the glide's plate wears this word's own paints
+						     and font, asked of it rather than re-derived (`draw_plates`) -->
+						<text
+							class="tag"
+							font-size={g.font}
+							dominant-baseline="central"
+							bind:this={tags[g.name]}>{g.label}</text
 						>
 					{/if}
 				</g>
 			</a>
 		{/each}
 	</svg>
+
+	<!-- the glide's plates: one texture per flying gear, over the svg — the
+	     metal they stand in for is hidden while they are up (`draw_plates`). -->
+	{#if fly}
+		<div class="plates" class:on={plated} aria-hidden="true">
+			{#each gears as g (g.name)}
+				<canvas class="plate" bind:this={plates[g.name]}></canvas>
+				<canvas class="plate" bind:this={words[g.name]}></canvas>
+			{/each}
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -1094,6 +1289,34 @@
 	.hit {
 		fill: transparent;
 		stroke: none;
+	}
+	/* A gear in flight is two bitmaps (`draw_plates`), so the metal and the word
+	   both stand down. The hit circle stays: it is never drawn, and it is what
+	   the gear still *is* while it flies. An empty subtree is the point — nothing
+	   to raster, and nothing to invalidate when the glide moves the node. */
+	.app.plated .gear,
+	.app.plated .tag {
+		display: none;
+	}
+
+	/* The plates themselves — sized, centred and transformed from JS, because
+	   every number they need is the one the glide already has. `will-change` is
+	   not a hint here, it is the fix: it is what buys each one the layer the
+	   compositor moves instead of the CPU re-rastering. */
+	.plates {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+	}
+	.plate {
+		position: absolute;
+		left: 0;
+		top: 0;
+		visibility: hidden;
+		will-change: transform;
+	}
+	.plates.on .plate {
+		visibility: visible;
 	}
 
 	/* --phi/--phi2: the one clock, advanced by rAF (see header). Everything

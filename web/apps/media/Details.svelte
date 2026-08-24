@@ -304,6 +304,11 @@
     z-index: 2;
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
+    /* An `auto` column floors at its content's min-content width, and the
+       header carries a nowrap id — so on a phone the single column grew
+       past the screen and took the whole panel with it, header and body
+       clipped off the right edge. Say the column may shrink. */
+    grid-template-columns: minmax(0, 1fr);
     background: var(--background-body);
   }
   header {

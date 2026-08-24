@@ -163,7 +163,9 @@
 	$: family = !doc
 		? undefined
 		: [
-				plural(doc.people, "person", "people"),
+				// a doc seen from outside a session may not carry the count — an
+				// unknown is left unsaid, not printed as "undefined people"
+				doc.people != null ? plural(doc.people, "person", "people") : undefined,
 				doc.nodes?.length
 					? plural(doc.nodes.length, "box", "boxes")
 					: "one box, on its own",

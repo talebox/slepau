@@ -109,7 +109,6 @@
 	let host;
 	let st = start();
 	let raf;
-	let hidden = false;
 	let sys_reduce = false;
 	/** what we had already heard about, so a frame we missed coalesces */
 	let heard = null;
@@ -121,8 +120,6 @@
 		sys_reduce = mq.matches;
 		const on_mq = (e) => (sys_reduce = e.matches);
 		mq.addEventListener("change", on_mq);
-		const on_vis = () => (hidden = document.hidden);
-		document.addEventListener("visibilitychange", on_vis);
 
 		let last = performance.now();
 		const loop = (t) => {
@@ -132,7 +129,9 @@
 			// `news` coalesce what happened while it slept into one visit.
 			const dt = Math.min(0.05, Math.max(0, (t - last) / 1000));
 			last = t;
-			if (!hidden && host) {
+			// Read per frame, never latched from visibilitychange — Android's
+			// WebView drops the "visible again" edge on resume (Machine.svelte).
+			if (!document.hidden && host) {
 				st = advance(news(st), dt, p, k, still);
 				paint(pose(st, p, k));
 			}
@@ -140,10 +139,7 @@
 		};
 		raf = requestAnimationFrame(loop);
 
-		return () => {
-			mq.removeEventListener("change", on_mq);
-			document.removeEventListener("visibilitychange", on_vis);
-		};
+		return () => mq.removeEventListener("change", on_mq);
 	});
 	onDestroy(() => cancelAnimationFrame(raf));
 

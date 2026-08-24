@@ -208,6 +208,9 @@ pub enum Command {
 	},
 	/// Hand over a token after a login (or `None` to sign out)
 	SetToken(Option<String>),
+	/// The app just came back to the foreground. A wire sitting out its
+	/// backoff dials now instead of in a minute; a connected one ignores it.
+	Poke,
 	Shutdown,
 }
 
@@ -250,6 +253,8 @@ impl Handle {
 		rx.await.unwrap_or_else(|_| Err("Core stopped".into()))
 	}
 	pub fn set_token(&self, token: Option<String>) { self.send(Command::SetToken(token)); }
+	/// The app resumed — retry now if the wire was waiting out a backoff.
+	pub fn poke(&self) { self.send(Command::Poke); }
 	pub fn shutdown(&self) { self.send(Command::Shutdown); }
 	fn send(&self, c: Command) {
 		if self.0.send(c).is_err() {
@@ -460,6 +465,8 @@ async fn offline_wait(
 					*token = v;
 					return true;
 				},
+				// Coming back to the app is the same news: try now, not in a minute
+				Some(Command::Poke) => return true,
 				Some(Command::Write { resource, value, base }) => {
 					queue(journal, &resource, &value, base.as_deref(), ev_tx);
 				},
@@ -990,6 +997,9 @@ where
 						// new connection
 						return Exit::Reconnect { now: true };
 					},
+					// Already connected; the next ping/sweep proves the wire or
+					// tears it down, nothing for a poke to add
+					Some(Command::Poke) => {},
 					Some(Command::Write { resource, value, base }) => {
 						queue(journal, &resource, &value, base.as_deref(), ev_tx);
 						draining = !signed_out && !probing;

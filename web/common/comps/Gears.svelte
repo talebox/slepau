@@ -429,7 +429,6 @@
 	// discovering it's cheap. Both are just gates on the same clock, so
 	// pausing/resuming can never desync it (see the header).
 	let visible = true;
-	let hidden = false;
 	/**
 	 * How much of its speed the machine is turning at, 0…1 — all `stop` does,
 	 * and the one thing between the world's seconds and the machine's. It walks
@@ -441,8 +440,6 @@
 		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
 		const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting));
 		io.observe(svg);
-		const on_vis = () => (hidden = document.hidden);
-		document.addEventListener("visibilitychange", on_vis);
 
 		let last = performance.now();
 		const tick = (t) => {
@@ -458,7 +455,9 @@
 			// — is a second epoch, drifting a walk out of the very gaps it paid
 			// for. Both freeze together and both resume together, and now both
 			// coast down together too — the header's rule, holding for the roll.
-			if (!reduce.matches && visible && !hidden) {
+			// `document.hidden` read per frame, never latched from the event —
+			// Android's WebView drops the "visible again" edge (Machine.svelte).
+			if (!reduce.matches && visible && !document.hidden) {
 				spin = Math.max(0, Math.min(1, spin + (stop ? -dt : dt) / SPIN));
 				const rate = spin * spin * (3 - 2 * spin);
 				// stopped is stopped: nothing to advance, nothing to write
@@ -503,10 +502,7 @@
 		};
 		raf = requestAnimationFrame(tick);
 
-		return () => {
-			io.disconnect();
-			document.removeEventListener("visibilitychange", on_vis);
-		};
+		return () => io.disconnect();
 	});
 	onDestroy(() => cancelAnimationFrame(raf));
 

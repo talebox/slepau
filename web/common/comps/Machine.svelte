@@ -341,7 +341,6 @@
 	let pip_gap;
 	let raf;
 	let reduce;
-	let hidden = false;
 	let phiu = 0;
 
 	// ── the others' entrance, after the head lands ──
@@ -354,8 +353,6 @@
 
 	onMount(() => {
 		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-		const on_vis = () => (hidden = document.hidden);
-		document.addEventListener("visibilitychange", on_vis);
 
 		let last = performance.now();
 		const loop = (t) => {
@@ -365,7 +362,11 @@
 			const real = (t - last) / 1000;
 			const dt = Math.min(real, 0.1);
 			last = t;
-			if (!hidden && svg) {
+			// `document.hidden` is read per frame, never latched from the
+			// visibilitychange event: Android's WebView drops the "visible again"
+			// edge on resume, and a latch that misses it freezes every paint
+			// while the loop keeps spinning. The property is always current.
+			if (!document.hidden && svg) {
 				if (!reduce.matches) phiu += dt / DUR;
 				const s = phiu * DUR;
 				reconcile(s);
@@ -389,7 +390,6 @@
 			raf = requestAnimationFrame(loop);
 		};
 		raf = requestAnimationFrame(loop);
-		return () => document.removeEventListener("visibilitychange", on_vis);
 	});
 	onDestroy(() => cancelAnimationFrame(raf));
 

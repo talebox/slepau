@@ -245,6 +245,24 @@ test("close sets socket_status$, backs off, and reconnects", async (t) => {
 	assert.equal(socket.listeners.close?.length ?? 0, 0)
 })
 
+test("waking the page cuts a pending reconnect backoff short", async (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	// A backoff that grew while the page slept: the retry is a minute away
+	db.timeout_ms = 60000
+	socket.closed()
+	assert.equal(FakeWebSocket.instances.length, 1, "the retry is still waiting")
+
+	db.wake()
+	assert.equal(FakeWebSocket.instances.length, 2, "wake dials now, not in a minute")
+	assert.equal(db.timeout_ms, 10000, "and the backoff starts over")
+
+	// A healthy connection is left alone
+	FakeWebSocket.instances[1].open()
+	db.wake()
+	assert.equal(FakeWebSocket.instances.length, 2, "an open socket is not redialed")
+})
+
 test("brotli-encoded binary messages are decompressed and handled", async (t) => {
 	const [db, socket] = makeDb(t)
 	socket.open()

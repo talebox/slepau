@@ -1675,9 +1675,10 @@ impl fmt::Display for Check {
 			Verdict::Refused(why) => write!(f, "{why}\n  Staying on {}.", self.running),
 			Verdict::Update { version, rollback } => write!(
 				f,
-				"{} to {version}.\n  `release stage --channel {}`, then promote and \
-				 restart.",
+				"{} to {version}.\n  `release stage --into . --channel {}`, then promote and \
+				 restart \u{2014} or run the node with TALEBOX_UPDATE={} and it does this itself.",
 				if *rollback { "roll back" } else { "update" },
+				self.channel,
 				self.channel
 			),
 		}

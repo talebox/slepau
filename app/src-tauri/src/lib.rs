@@ -117,8 +117,8 @@ The webview renders; the core owns the network.\n\n"
 		.build(tauri::generate_context!());
 
 	match app {
-		Ok(app) => app.run(|app, event| {
-			if let RunEvent::Exit = event {
+		Ok(app) => app.run(|app, event| match event {
+			RunEvent::Exit => {
 				// The journal fsyncs as it goes; the cache doesn't, so it
 				// gets one last chance to be right
 				let shell = app.state::<Arc<core::Shell>>();
@@ -128,7 +128,18 @@ The webview renders; the core owns the network.\n\n"
 					handle.shutdown();
 				}
 				info!("Goodbye!");
-			}
+			},
+			// Android froze the process while we were away; a wire that died
+			// out there is still counting out a backoff that grew while nobody
+			// was looking. Coming back is the moment the corner widget is read,
+			// so both wires get told to try now rather than in a minute.
+			RunEvent::Resumed => {
+				let shell = app.state::<Arc<core::Shell>>();
+				for handle in shell.handles() {
+					handle.poke();
+				}
+			},
+			_ => {},
 		}),
 		Err(err) => error!("The shell couldn't start: {err}"),
 	}

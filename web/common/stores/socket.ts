@@ -57,6 +57,17 @@ function refresh_page_status() {
 	page_status.set(worst)
 }
 
+// Coming back to the page cuts every pending reconnect short (`wake`).
+// Both events on purpose: Android's WebView is known to drop the
+// visibilitychange "visible" edge on resume, but delivers focus — and a
+// wake on a healthy socket is a no-op, so hearing it twice costs nothing.
+const on_back = () => {
+	if (globalThis.document?.hidden) return
+	sockets.forEach((s) => s.wake())
+}
+globalThis.document?.addEventListener?.("visibilitychange", on_back)
+globalThis.addEventListener?.("focus", on_back)
+
 /**
  * Resource Subscriber
  *
@@ -227,6 +238,22 @@ export class SocketDB {
 
 		this.tick_messages()
 	}
+	/**
+	 * The page just came back (tab foregrounded, app resumed). Coming back is
+	 * the moment a lost connection is most visible — a retry sitting out a
+	 * backoff that grew toward 60s while the page slept runs now instead.
+	 * A connection that's open or already dialing is left alone — which is
+	 * also what makes this safe for the app's bridge socket: IPC to the core
+	 * reports open from birth, so a wake never touches it.
+	 */
+	wake() {
+		if (this.detached) return
+		if (this.socket && this.socket.readyState <= 1 /**Connecting|Open*/) return
+		clearTimeout(this.timeout)
+		this.timeout_ms = 10000
+		this.attach()
+	}
+
 	/** Socket fires this event when the connection closes */
 	on_close() {
 		this.set_status("Connection lost, reconnecting…")

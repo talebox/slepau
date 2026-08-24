@@ -20,7 +20,11 @@
 //! **A family node holds only `release.pub`.** Everything except
 //! [`Channel::publish`] and [`Channel::roll_the_head_back`] works with
 //! nothing else — check, stage, promote, crash-loop rollback, handing a
-//! phone the family's own APK.
+//! phone the family's own APK. Release blobs are sealed under a *public*
+//! key derived from the dataset name ([`release_sealer`]), and release
+//! heads are carrier-verified ([`SignedHead::verify_carrier`]) — the
+//! publisher's node key never has to be trusted here, so a kit lands on
+//! any box that holds `release.pub`, publisher or not.
 //!
 //! ```text
 //! heads/release_stable/<seq>.json   node-signed, monotonic  ─┐
@@ -76,7 +80,7 @@ use crate::{
 	exit::{human_bytes, stamp},
 	head::{Heads, SignedHead, HEAD_FORMAT},
 	now_secs,
-	seal::{read_key, write_key, Address},
+	seal::{read_key, write_key, Address, FamilyKey},
 	store::mkdir,
 	Budget, Pool, PoolError, PoolResult,
 };
@@ -93,6 +97,22 @@ pub const CANARY: &str = "canary";
 /// `release_<channel>` — a channel is a dataset, so heads, high-water,
 /// retention, GC and export all already work on it.
 pub const CHANNEL_PREFIX: &str = "release_";
+
+/// The sealer for everything in a `release_*` dataset — derived from the
+/// dataset name, publicly.
+///
+/// Releases have no confidentiality: the APK is served to any phone that
+/// asks. Sealing them anyway keeps the store's one invariant — every blob
+/// is sealed, address = blake3(ciphertext) — and, because the key is the
+/// same on every box, keeps the addresses convergent: a kit imports
+/// anywhere and a re-publish dedupes fleet-wide. Authenticity never came
+/// from the seal; it is the root signature over the artifact digests.
+pub fn release_sealer(dataset: &str) -> FamilyKey {
+	FamilyKey::from_bytes(blake3::derive_key(
+		"slepau pool release seal v1",
+		dataset.as_bytes(),
+	))
+}
 
 /// Failed starts inside [`BOOT_GRACE_SECS`] that make a crash-loop. Two
 /// starts are a bad day; three is a pattern.
@@ -980,7 +1000,7 @@ impl<'a> Channel<'a> {
 	/// address check needs no key and consults no signature, because the
 	/// address *is* `blake3` of the bytes at rest.
 	pub fn artifact_bytes(&self, artifact: &Artifact) -> PoolResult<Vec<u8>> {
-		let plain = self.pool.get_sealed(&artifact.address)?;
+		let plain = self.pool.get_sealed_in(&self.dataset, &artifact.address)?;
 		if plain.len() as u64 != artifact.bytes
 			|| blake3::hash(&plain).as_bytes() != &artifact.digest
 		{
@@ -1011,7 +1031,7 @@ impl<'a> Channel<'a> {
 			.ok_or_else(|| {
 				PoolError::Format(format!("{:?} has no usable filename", new.path))
 			})?;
-		let (address, fresh) = self.pool.put_artifact(&plain)?;
+		let (address, fresh) = self.pool.put_artifact(&self.dataset, &plain)?;
 		Ok((
 			Artifact {
 				kind: new.kind,
@@ -1551,8 +1571,8 @@ impl Pool {
 	///
 	/// Artifacts are not chunked: a binary is fetched whole, so one address
 	/// over the whole thing is what makes the fetch self-verifying.
-	pub fn put_artifact(&self, plain: &[u8]) -> PoolResult<(Address, bool)> {
-		let sealed = self.family.seal(plain)?;
+	pub fn put_artifact(&self, dataset: &str, plain: &[u8]) -> PoolResult<(Address, bool)> {
+		let sealed = self.seal_for(dataset, plain)?;
 		let address = Address::of(&sealed);
 		let fresh = !self.store.has(&address);
 		self.store.put(&sealed)?;

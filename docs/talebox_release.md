@@ -39,6 +39,17 @@ verifier compares against the key it already had a reason to believe.
 promote, crash-loop rollback, serving an APK to a phone. The secret
 never has to be on the box that runs the software.
 
+And nothing in a channel leans on the *publisher's* private keys
+either. Release blobs are sealed under a public key derived from the
+dataset name (`release_sealer` — releases have no confidentiality;
+sealing keeps the store's "every blob is sealed, address =
+blake3(ciphertext)" invariant and keeps addresses convergent on every
+box), and release heads are **carrier-verified**: the node key merely
+carries them, and `import` checks the root-signed document inside
+against the box's own `release.pub`. So a kit lands on any box that
+holds `release.pub`, publisher or not — which is the whole deploy
+story.
+
 ## What is in a channel head
 
 `stable` and `canary` are datasets: `release_<channel>`, one head per
@@ -71,10 +82,11 @@ is a `SignedRelease` — a JSON document, root-signed:
 }
 ```
 
-Artifacts are **whole sealed blobs**, not chunks of the document. That
-is deliberate: the address is `blake3` of the ciphertext, so pulling one
+Artifacts are **whole sealed blobs**, not chunks of the document,
+sealed under the channel's public dataset-derived key. That is
+deliberate: the address is `blake3` of the ciphertext, so pulling one
 self-verifies for free, with no key and before any signature is
-consulted. `Pool::blobs_of` asks a release head for the artifacts it
+consulted — and the same bytes get the same address on every box. `Pool::blobs_of` asks a release head for the artifacts it
 names, which is what keeps GC from sweeping them and what puts them in
 an export — the same trick escrow object #0 uses to hang off a head.
 
@@ -184,7 +196,15 @@ pool release rollback --channel stable
 
 `publish` mints `keys/release.k` and `keys/release.pub` the first time
 it runs, and says out loud that they belong in the escrow ceremony. See
-[the recovery kit](talebox_recovery.md).
+[the recovery kit](talebox_recovery.md). `pool release gate --version
+0.4.2` gives the same refusal `publish` would, before anything is built
+— `release publish` in `scripts/release.nu` runs it first.
+
+`release deploy <host>` sends a sealed archive of the channel and
+imports it on the far end; the box verifies the head against its own
+`keys/release.pub`, so the archive can come from any machine. A bare
+host deploys as root; `release deploy user@host --into '~/tale'` works
+on a non-root, user-service box.
 
 ## Android: the family's own APK, from the node
 
@@ -212,9 +232,11 @@ and getting it to the phone. What `pool` does not own, and what
 4. **The node serves it** over HTTP from the channel head — a handler
    over `Channel::artifact_bytes`, in the `talebox` bin, not here.
 
-Until (1) and (2) exist, the lane is complete and untested end to end:
-everything above works today with any file standing in for the APK, and
-`tests_release.rs` does exactly that.
+All four exist now (`app keystore`, `release publish --apk`), and the
+lane has been walked end to end for real: publish on one box,
+`release deploy user@host`, a phone downloading `/release/apk` over TLS
+from a node that holds nothing but `release.pub`. `tests_release.rs`
+pins the cross-box import beside it.
 
 ## What is deliberately not built
 

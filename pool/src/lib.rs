@@ -33,7 +33,7 @@
 //! | Var | Default | Meaning |
 //! |---|---|---|
 //! | `POOL_FOLDER` | `pool` | Where blobs and heads live |
-//! | `K_FAMILY` | `keys/family.k` | The symmetric sealing key |
+//! | `K_FAMILY` | `keys/family.k` | The symmetric sealing key — everything but `release_*`, which is sealed under a public dataset-derived key ([`release::release_sealer`]) |
 //! | `K_NODE` | `keys/node.k` | The node's Ed25519 signing key |
 //! | `K_RELEASE` | `keys/release.k` | The release root's secret — publisher only |
 //! | `K_RELEASE_PUB` | `keys/release.pub` | Its public half — every node |
@@ -539,6 +539,30 @@ impl Pool {
 		self.family.unseal(&self.store.get(address)?)
 	}
 
+	/// The dataset's sealer: the family key, except `release_*`, which is
+	/// sealed under a public dataset-derived key so a kit lands on any box.
+	/// See [`release::release_sealer`].
+	pub(crate) fn seal_for(&self, dataset: &str, plain: &[u8]) -> PoolResult<Vec<u8>> {
+		if crate::release::is_channel_dataset(dataset) {
+			crate::release::release_sealer(dataset).seal(plain)
+		} else {
+			self.family.seal(plain)
+		}
+	}
+
+	fn unseal_for(&self, dataset: &str, sealed: &[u8]) -> PoolResult<Vec<u8>> {
+		if crate::release::is_channel_dataset(dataset) {
+			crate::release::release_sealer(dataset).unseal(sealed)
+		} else {
+			self.family.unseal(sealed)
+		}
+	}
+
+	/// [`Pool::get_sealed`], under the key the dataset actually uses.
+	pub fn get_sealed_in(&self, dataset: &str, address: &Address) -> PoolResult<Vec<u8>> {
+		self.unseal_for(dataset, &self.store.get(address)?)
+	}
+
 	/// The dataset's high-water — what durable-ack compares against.
 	pub fn high_water(&self, dataset: &str) -> PoolResult<HighWater> {
 		self.heads.high_water(dataset)
@@ -597,7 +621,7 @@ impl Pool {
 		let total = cuts.len();
 		let mut chunks = vec![];
 		for (i, range) in cuts.into_iter().enumerate() {
-			let sealed = self.family.seal(&plain[range])?;
+			let sealed = self.seal_for(dataset, &plain[range])?;
 			let address = Address::of(&sealed);
 			stats.chunks += 1;
 			if !self.store.has(&address) {
@@ -622,9 +646,12 @@ impl Pool {
 			len: plain.len() as u64,
 			chunks,
 		};
-		let manifest = self.put_sealed(
-			&serde_json::to_vec(&manifest)
-				.map_err(|e| PoolError::Format(format!("manifest: {e}")))?,
+		let manifest = self.store.put(
+			&self.seal_for(
+				dataset,
+				&serde_json::to_vec(&manifest)
+					.map_err(|e| PoolError::Format(format!("manifest: {e}")))?,
+			)?,
 		)?;
 
 		let seq = self.heads.high_water(dataset)?.seq + 1;
@@ -667,17 +694,23 @@ impl Pool {
 	/// second copy of it would be a second, quieter answer to "are these the
 	/// bytes the head points at". The only thing that moves is *whose*
 	/// signature has to cover the head — which for canon is the node the
-	/// placement doc says holds the pen, and never this box.
+	/// placement doc says holds the pen, and never this box. Release heads
+	/// are the exception: carrier-verified, because their authority is the
+	/// root-signed document inside.
 	pub fn restore_head_by(
 		&self,
 		signed: &SignedHead,
 		node: &[u8; 32],
 	) -> PoolResult<Vec<u8>> {
-		signed.verify(node)?;
+		if crate::release::is_channel_dataset(&signed.head.dataset) {
+			signed.verify_carrier()?;
+		} else {
+			signed.verify(node)?;
+		}
 		let manifest = self.manifest_of(signed)?;
 		let mut out = Vec::with_capacity(manifest.len as usize);
 		for address in &manifest.chunks {
-			out.extend_from_slice(&self.get_sealed(address)?);
+			out.extend_from_slice(&self.get_sealed_in(&signed.head.dataset, address)?);
 		}
 		if out.len() as u64 != manifest.len {
 			return Err(PoolError::Corrupt(format!(
@@ -692,7 +725,7 @@ impl Pool {
 
 	/// The manifest a head points at. Export's mark-and-pack starts here.
 	pub fn manifest_of(&self, signed: &SignedHead) -> PoolResult<Manifest> {
-		let bytes = self.get_sealed(&signed.head.manifest)?;
+		let bytes = self.get_sealed_in(&signed.head.dataset, &signed.head.manifest)?;
 		let manifest: Manifest = serde_json::from_slice(&bytes)
 			.map_err(|e| PoolError::Format(format!("manifest: {e}")))?;
 		if manifest.format > MANIFEST_FORMAT {

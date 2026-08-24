@@ -319,6 +319,11 @@ pub fn data_dir() -> PathBuf {
 		.unwrap_or_else(|_| PathBuf::from("node"))
 }
 
+/// The same env defaulting `serve` gets, for the exit hatch: a pool
+/// subcommand has to find this box's own pool and keys, never mint a
+/// stranger's in the cwd.
+pub fn node_env() { default_config(&data_dir()); }
+
 /// Sets the per-service env defaults a fresh box needs, if they aren't
 /// already set by a config file. Prints what it chose.
 ///

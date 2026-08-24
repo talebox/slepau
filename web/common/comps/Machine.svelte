@@ -96,7 +96,7 @@
 		done as ent_done,
 		frame_in,
 	} from "@utils/entrance";
-	import { calm_start, calm_step } from "@utils/calm";
+	import { CALM, calm_start, calm_step } from "@utils/calm";
 	import {
 		flight_path,
 		rot_top,
@@ -112,6 +112,8 @@
 	import Rack from "./gears/Rack.svelte";
 	import Grain from "./gears/Grain.svelte";
 	import Gears from "./Gears.svelte";
+	import Atoms from "./Atoms.svelte";
+	import { DIALECTS } from "@utils/atoms";
 
 	/** the island this screen is — the registry's entry */
 	export let entry = null;
@@ -169,8 +171,9 @@
 	const DUR = ENT.cycle;
 	/** how fast the corner flight travels, px of path per second — clamped so
 	 * a phone's short trip still reads and a desktop's long one doesn't drag.
-	 * Slower than it wants to be, for now, so the trip can be inspected. */
-	const SPEED = 600;
+	 * The inspection era's 600 is over: the launcher is a door, and the rack —
+	 * home's way back — should be under the thumb quickly. */
+	const SPEED = 1200;
 	/** how long a mount that never announces may hold the screen, s */
 	const LOST = 4;
 	const frac = (x) => ((x % 1) + 1) % 1;
@@ -543,7 +546,7 @@
 		// frozen `ent` keeps them there while the group's opacity goes
 	}
 
-	const dur_of = (len) => Math.max(1.0, Math.min(2.5, len / SPEED));
+	const dur_of = (len) => Math.max(0.4, Math.min(1.2, len / SPEED));
 
 	/** the trip's clock: three phases — roll to the corner, standstill
 	 *  transform, roll from the corner — each leg eased in-out (zero velocity
@@ -555,7 +558,7 @@
 	 *  `tr_done` is reset here so every fresh trip — and every mid-flight
 	 *  reversal, which re-enters `tempo` — re-runs the transform's handoff
 	 *  (`dphi` on open, `plan_fix` on close) exactly once. */
-	const FADE = 0.3;
+	const FADE = 0.2;
 	function tempo(f) {
 		f.tr_done = false;
 		if (reduce.matches) {
@@ -1518,6 +1521,22 @@
 		mode === "open" ||
 		mode === "closing" ||
 		(mode === "dive" && !home);
+
+	/** The dive's stage material (docs/ui/interiors.md, "the dialect"): while
+	 *  the screen is the gear, the island being entered plays its atoms on the
+	 *  face, in its own hue — the same tuned choreography the shell's slab plays
+	 *  for plain crossings. Cover only: the grow is too fast to read anything,
+	 *  and the recede should land on the island's real first screen, not a
+	 *  splash. Skipped under reduced motion, where the cover holds no frames. */
+	$: dive_dialect =
+		mode === "cover" && dv && dv.name in DIALECTS && !reduce.matches ? dv.name : null;
+	/** the dialect's clock is the cover's *hold* — the calm wait at 60Hz — not
+	 *  the out-fade too: auth closes its ring in the cycle's last quarter, and a
+	 *  clock that runs into the fade has the circle drawing while the face
+	 *  dissolves. Ending at the earliest recede means the choreography is done
+	 *  before anything starts leaving. A slow box holds longer; `loop={false}`
+	 *  keeps the finished picture there instead of starting over. */
+	const COVER_DUR = CALM.n / 60;
 </script>
 
 <div
@@ -1672,6 +1691,26 @@
 			</a>
 		{/if}
 	</svg>
+
+	<!-- the dialect on the gear's face: the cover is a solid disc in the
+	     island's ground, so the atoms are the only thing moving — the island
+	     announcing itself while it mounts behind. The out-fade plays over the
+	     recede's first frames, so the face dissolves onto the real screen. -->
+	{#if dive_dialect}
+		<div
+			class="dive-atoms"
+			style="--hue-offset: {traveler?.hue ?? 0}"
+			in:fade={{ duration: 150 }}
+			out:fade={{ duration: 200 }}
+		>
+			<Atoms
+				dialect={dive_dialect}
+				loop={false}
+				strip={false}
+				knobs={{ duration: COVER_DUR }}
+			/>
+		</div>
+	{/if}
 
 	<!-- the corner is reserved for this and nothing else — the launcher's
 	     self-teaching hitbox, generous and invisible -->
@@ -1921,6 +1960,16 @@
 		background: none;
 		pointer-events: auto;
 		cursor: pointer;
+	}
+	/* the dive's stage: centered on the covering disc (the gear's center is
+	   W/2, H/2 in this pose) — the shell slab's box, on the machine's cover */
+	.dive-atoms {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+		width: min(460px, 60vw);
+		pointer-events: none;
 	}
 	/* the fallback's stage: the old overlay's box, verbatim */
 	.stage {

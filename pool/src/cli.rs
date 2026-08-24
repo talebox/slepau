@@ -33,8 +33,8 @@ use crate::{
 		ImportOptions,
 	},
 	release::{
-		host_target, root_public, Channel, Kind, NewArtifact, PublishOptions, RootKey,
-		Updater, Want, STABLE,
+		host_target, root_public, version_cmp, Channel, Kind, NewArtifact, PublishOptions,
+		RootKey, Updater, Want, STABLE,
 	},
 	tree, Budget, Pool, PoolError, PoolResult, K_APK_KEYSTORE, K_APK_PASS, K_FAMILY,
 	K_NODE, K_RELEASE, K_RELEASE_PUB, K_ROOT, K_ROOT_PUB, POOL_FOLDER,
@@ -260,6 +260,9 @@ pub enum ReleaseCmd {
 	Publish(ReleasePublishArgs),
 	/// What a channel points at, and what it pointed at before.
 	Show(ReleaseShowArgs),
+	/// Would this version publish? The same refusal `publish` gives, before
+	/// anything is built.
+	Gate(ReleaseGateArgs),
 	/// Is there anything newer than what is running? Needs only the public
 	/// half, and never fails over a release it can't read.
 	Check(ReleaseCheckArgs),
@@ -319,6 +322,19 @@ pub struct ReleaseShowArgs {
 	pub root: RootArgs,
 	#[arg(long, default_value = STABLE, value_name = "NAME")]
 	pub channel: String,
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct ReleaseGateArgs {
+	#[command(flatten)]
+	pub pool: PoolArgs,
+	#[command(flatten)]
+	pub root: RootArgs,
+	#[arg(long, default_value = STABLE, value_name = "NAME")]
+	pub channel: String,
+	/// The version about to be built.
+	#[arg(long, value_name = "VERSION")]
+	pub version: String,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -477,6 +493,7 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 			let report = import(&args.pool.open()?, &ImportOptions {
 				kit: args.kit,
 				datasets: args.dataset,
+				release_pub: None,
 			})?;
 			println!("{report}");
 		},
@@ -603,6 +620,33 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 						);
 					}
 				},
+			}
+		},
+		ReleaseCmd::Gate(args) => {
+			let pool = args.pool.open()?;
+			let channel =
+				Channel::open(&pool, root_public(&args.root.public())?, &args.channel)?;
+			match channel.latest()? {
+				// The same refusal `publish` gives, word for word — just earlier.
+				Some(cur)
+					if version_cmp(&args.version, &cur.release.version)
+						!= std::cmp::Ordering::Greater =>
+				{
+					return Err(PoolError::Refused(format!(
+						"'{}' already ships {}, and {} is not newer. Publish it with \
+						 --rollback if a rollback is what you mean; otherwise --version is a \
+						 typo.",
+						args.channel, cur.release.version, args.version
+					)));
+				},
+				Some(cur) => println!(
+					"'{}' ships {} — {} is clear to publish.",
+					args.channel, cur.release.version, args.version
+				),
+				None => println!(
+					"'{}' has never been published to — {} goes first.",
+					args.channel, args.version
+				),
 			}
 		},
 		ReleaseCmd::Check(args) => {

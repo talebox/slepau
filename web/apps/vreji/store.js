@@ -1,4 +1,5 @@
 import { fetchE } from "@utils/network";
+import { plural } from "@utils/utils";
 import { get, writable } from "svelte/store";
 
 /**
@@ -184,14 +185,20 @@ const real = (groups) =>
 
 // ---------- the gather ----------
 
-/** Human phrasing per error key; an unknown key renders as the key. */
+/**
+ * Human phrasing per error key, [one, many] — "1 failed edit", never
+ * "1 failed edits". An unknown key renders as the key.
+ */
 const PHRASES = {
-	auth_login_error: "failed logins",
-	auth_register_error: "failed signups",
-	auth_invite_peek_error: "invite recon",
-	auth_invite_redeem_error: "failed invite redemptions",
-	media_post_error: "failed uploads",
-	chunk_edit_error: "failed edits",
+	auth_login_error: ["failed login", "failed logins"],
+	auth_register_error: ["failed signup", "failed signups"],
+	auth_invite_peek_error: ["invite recon", "invite recon"],
+	auth_invite_redeem_error: [
+		"failed invite redemption",
+		"failed invite redemptions",
+	],
+	media_post_error: ["failed upload", "failed uploads"],
+	chunk_edit_error: ["failed edit", "failed edits"],
 };
 
 /**
@@ -317,7 +324,7 @@ function shape_story(view, def, visits, svc, ppl, more_people) {
 					? "Your box so far — "
 					: `Your box had ${busy ? "a busy" : "a quiet"} ${def.stretch} — `,
 			people: `${count} ${word}`,
-			visits: `${all.count} visits`,
+			visits: plural(all.count, "visit"),
 			top_app: svc[0]?.[0],
 			top_user: ppl.length > 1 ? ppl[0][0] : null,
 		},
@@ -367,7 +374,10 @@ function shape_watch(view, def, fails, fail_ips, faces, rites) {
 
 	const failures = real(fails.groups)
 		.sort(by_count_desc)
-		.map(([key, g]) => [key, g, PHRASES[key] ?? key]);
+		.map(([key, g]) => {
+			const [one, many] = PHRASES[key] ?? [key, key];
+			return [key, g, g.count === 1 ? one : many];
+		});
 
 	const ceremonies = rites
 		.filter((r) => CEREMONY.test(r.key) && !r.key.endsWith("_error"))
@@ -551,22 +561,58 @@ function shape_disk(disk) {
 	};
 }
 
-/** One line per thing the machine did, newest first. */
+/** Services that come up within this window came up together. */
+const BOOT_TOGETHER = 120;
+
+/**
+ * One line per thing the machine did, newest first — with the ledger's
+ * folding discipline. Four services rebooting in the same minute is one
+ * event ("the box restarted"), and forty seals in a month is one line
+ * with ×40: repeats collapse into `{text, time, n}`, keeping the newest
+ * time. Red marks never fold into quiet ones (their texts differ).
+ */
 function shape_marks(counts, corrupt) {
 	const damaged = new Set(times_of(corrupt));
+	const boots = [];
 	const out = [];
 	for (const key of Object.keys(counts?.groups ?? {})) {
 		const boot = key.endsWith("_boot") ? key.slice(0, -"_boot".length) : null;
+		if (boot) {
+			for (const time of times_of(counts, key)) boots.push({ time, boot });
+			continue;
+		}
 		const text = MARKS[key];
-		if (!boot && !text) continue;
+		if (!text) continue;
 		for (const time of times_of(counts, key)) {
 			const hurt = key === "pool_scrub" && damaged.has(time);
 			out.push({
 				time,
-				text: hurt ? "a scrub found damage" : boot ? `${boot} restarted` : text,
+				text: hurt ? "a scrub found damage" : text,
 				red: hurt || RED.has(key),
 			});
 		}
 	}
-	return out.sort((a, b) => b.time - a.time);
+	// The box restarting restarts every service; say it once.
+	boots.sort((a, b) => b.time - a.time);
+	for (let i = 0; i < boots.length; ) {
+		let j = i + 1;
+		while (j < boots.length && boots[j - 1].time - boots[j].time <= BOOT_TOGETHER)
+			j++;
+		const services = new Set(boots.slice(i, j).map((b) => b.boot));
+		out.push({
+			time: boots[i].time,
+			text:
+				services.size > 1 ? "the box restarted" : `${boots[i].boot} restarted`,
+			red: false,
+		});
+		i = j;
+	}
+	out.sort((a, b) => b.time - a.time);
+	const folded = [];
+	for (const m of out) {
+		const last = folded[folded.length - 1];
+		if (last && last.text === m.text) last.n += 1;
+		else folded.push({ ...m, n: 1 });
+	}
+	return folded;
 }

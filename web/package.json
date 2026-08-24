@@ -75,7 +75,7 @@
         "apps/talebox/home.html"
       ],
       "distDir": "./dist_watch/talebox",
-      "publicUrl": "/"
+      "publicUrl": "/web/talebox"
     },
     "emojis": {
       "source": [

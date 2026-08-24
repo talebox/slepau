@@ -40,9 +40,12 @@
 	import Machine from "@comps/Machine.svelte";
 	import Gears from "@comps/Gears.svelte";
 	import SyncStatus from "@comps/SyncStatus.svelte";
+	import Atoms from "@comps/Atoms.svelte";
+	import { DIALECTS } from "@utils/atoms";
 	import { island$ } from "@stores/islands";
 	import { berth$ } from "@stores/chrome";
-	import { cover$, leaving$, raised, UP, DOWN } from "@stores/cover";
+	import { cover$, leaving$, arriving$, raised, UP, DOWN } from "@stores/cover";
+	import { CALM } from "@utils/calm";
 	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$ } from "@stores/bridge";
 	import { socket_status$ } from "@stores/socket";
@@ -83,6 +86,27 @@
 	 * would still have nowhere to be said. `honesty_status` is pure, so asking
 	 * it here costs nothing; in a plain browser it answers `undefined` anyway.
 	 */
+	/**
+	 * The crossing's atoms: while the slab is up, the island being *arrived at*
+	 * plays its dialect (`@utils/atoms`, tuned in /play/atoms) in its own hue —
+	 * the destination speaking over the departed ground. Only islands with a
+	 * dialect get one; a crossing home keeps the plain slab (home's ceremony is
+	 * the machine's entrance, which is already waiting under the fade).
+	 *
+	 * The clock is the crossing's, not the grammar's 2s: fade up plus the calm
+	 * hold at 60Hz — the *opaque* window, the same knobs that time the cover.
+	 * Deliberately not the fade-down too: auth banks its whole payoff on the
+	 * last quarter of the cycle (the ring closes after `meet`), so a clock that
+	 * runs into the fade has auth drawing its circle exactly while the stage
+	 * disappears. Ending at the drop means every dialect is finished when the
+	 * reveal starts, and the fade plays over a completed picture. The hold is
+	 * measured rather than timed, so on a slow box the crossing runs longer
+	 * than this — `loop={false}` holds the finished picture there instead of
+	 * restarting the choreography.
+	 */
+	const CROSSING_DUR = UP / 1000 + CALM.n / 60;
+	$: crossing = $arriving$ && $arriving$.name in DIALECTS ? $arriving$ : null;
+
 	$: news = honesty_status({
 		in_app,
 		socket_status: $socket_status$,
@@ -301,7 +325,23 @@
 		in:fade={{ duration: UP }}
 		out:fade={{ duration: DOWN }}
 		on:introend={raised}
-	></div>
+	>
+		<!-- the arrival's atoms, in the arrival's hue — keyed so a second
+		     crossing that inherits the cover restarts the choreography for
+		     where it is actually going -->
+		{#if crossing}
+			{#key crossing.name}
+				<div class="crossing-atoms" style="--hue-offset: {crossing.hue_offset ?? 0}">
+					<Atoms
+						dialect={crossing.name}
+						loop={false}
+						strip={false}
+						knobs={{ duration: CROSSING_DUR }}
+					/>
+				</div>
+			{/key}
+		{/if}
+	</div>
 {/if}
 
 {#if shout && !open}
@@ -383,6 +423,15 @@
 		z-index: 12;
 		pointer-events: auto;
 		background-color: var(--background-body);
+		display: grid;
+		place-items: center;
+	}
+	/* The dialect's stage — the playground's 240px, capped for a phone. The
+	   inline --hue-offset above is the arrival's, so the atoms take their own
+	   island's tilt while the slab under them keeps the leaving ground's. */
+	.crossing-atoms {
+		width: min(460px, 60vw);
+		pointer-events: none;
 	}
 	/* Below the serration and out of the reserved corner, which belongs to the
 	   gear by decree (docs/ui/chrome.md, "the notch discipline").

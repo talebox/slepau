@@ -75,11 +75,20 @@ const pt = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
  * same shape the story's spark takes once real data arrives
  * (`vreji/Story.svelte`). The heights are jagged like real data, and
  * seeded (like media's fall) so a replay records the same history.
+ *
+ * One unit conversion, because this is the one dialect whose viewBox is
+ * not 100 wide: its box is the `width` knob (a strip stretches, dots
+ * don't), so a grammar-sized dot drawn raw would render `100/width` as
+ * big as every other dialect's at the same stage width — vreji's atoms
+ * came out 2.4× smaller wherever dialects stood side by side. `s` puts
+ * the ink back in grammar units: dots, blips and strokes here are the
+ * same size as chunk's when the two svgs stand at the same width.
  */
 export function vreji(phi, k) {
 	const n = Math.max(2, Math.round(k.count));
 	const h = 32;
 	const w = k.width ?? 240;
+	const s = w / 100;
 	const amp = Math.min(0.49, Math.max(0, k.amplitude));
 	const pad = 6;
 	const xs = Array.from(
@@ -96,7 +105,7 @@ export function vreji(phi, k) {
 			x: xs[i],
 			y: ys[i],
 			// the blip: oversized at first contact, contracting onto the record
-			r: GRAMMAR.dot_r * (1 + k.pulse * (1 - t)),
+			r: GRAMMAR.dot_r * s * (1 + k.pulse * (1 - t)),
 			o: ease(clamp01(tr / 0.3)),
 		});
 		// the pen catches up: the segment to this point draws with its travel
@@ -106,7 +115,7 @@ export function vreji(phi, k) {
 					`M${xs[i - 1].toFixed(1)} ${ys[i - 1].toFixed(1)}` +
 					` L${xs[i].toFixed(1)} ${ys[i].toFixed(1)}`,
 				o: 0.6,
-				sw: 0.8,
+				sw: 0.8 * s,
 				dash: 100,
 				dashoff: 100 * (1 - t),
 			});

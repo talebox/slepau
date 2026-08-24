@@ -92,6 +92,8 @@ fn main() {
 			}
 		},
 		Some(Cmd::Pool(cmd)) => {
+			// The exit hatch works on this box's own pool, not the cwd's.
+			first_boot::node_env();
 			if let Err(err) = pool::cli::run(cmd) {
 				eprintln!("{err}");
 				std::process::exit(1);

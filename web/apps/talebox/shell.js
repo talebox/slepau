@@ -59,8 +59,10 @@ async function cross(to) {
 	const path = to ? new URL(to, location.href).pathname : location.pathname;
 	// An island's *internal* move: no swap, so nothing to cover and nothing to
 	// wait for. Its own router hears the navigation and `show` would no-op.
-	if (current?.entry === match_route(path)) return void (to && navigate(to));
-	const covered = await raise();
+	const next = match_route(path);
+	if (current?.entry === next) return void (to && navigate(to));
+	// …told where we are going, so the slab can play the arrival's atoms.
+	const covered = await raise(next);
 	if (to) navigate(to);
 	await show();
 	if (covered) drop();

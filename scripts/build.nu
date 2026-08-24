@@ -62,7 +62,47 @@ export def "build web" [] {
 	}
 	cd ../..
 	rm -rf web/.prod_build
+	heal_web_dist
 	print "web/dist built."
+}
+
+# Parcel sometimes emits a bundle two targets share into only one of their
+# folders (the cross-target dedup `web/common/stores/registry.js` warns
+# about): every other target then 404s on a file its own loader references.
+# Hashed names are content-addressed, so copying the emitted one in is
+# byte-exact — and looped to a fixpoint, because the copy can carry hashed
+# references of its own.
+def heal_web_dist [] {
+	mut passes = 0
+	loop {
+		mut copied = 0
+		for dir in (glob web/dist/* | where {|p| ($p | path type) == "dir" }) {
+			let refs = (
+				glob $"($dir)/*.{js,html}"
+				| each {|f|
+					open --raw $f
+					| parse --regex '(?<name>[\w-]+\.[0-9a-f]{8}\.(?:js|css))'
+					| get name
+				}
+				| flatten | uniq
+			)
+			for name in $refs {
+				if ($"($dir)/($name)" | path exists) { continue }
+				let found = (glob $"web/dist/*/($name)")
+				if ($found | is-empty) {
+					print $"[web] ($dir | path basename)/ references ($name), which no target holds — a real parcel bug, not healable."
+					continue
+				}
+				let src = ($found | first)
+				cp $src $"($dir)/($name)"
+				if ($"($src).br" | path exists) { cp $"($src).br" $"($dir)/($name).br" }
+				print $"[web] healed ($dir | path basename)/($name) — parcel emitted it only in ($src | path dirname | path basename)/."
+				$copied += 1
+			}
+		}
+		$passes += 1
+		if $copied == 0 or $passes > 5 { break }
+	}
 }
 
 # The node: one file, web dist baked in.

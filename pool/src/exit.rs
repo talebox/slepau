@@ -35,6 +35,11 @@
 //! A cut across datasets is per-dataset consistent, never transactional. A
 //! chunk→media reference can dangle by one head cadence. Accepted, stated,
 //! and printed by every report here.
+//!
+//! One more traveller: a kit can carry a **release channel** to a box that
+//! isn't the publisher. Those heads verify against the box's own
+//! `release.pub` — the root-signed document inside — instead of the node
+//! key that merely carried them.
 
 use std::{
 	collections::HashSet,
@@ -694,6 +699,9 @@ pub struct ImportOptions {
 	/// they are content-addressed, and anything unreferenced is swept by
 	/// the next GC.
 	pub datasets: Vec<String>,
+	/// Where this box keeps the release root's public half (default:
+	/// $K_RELEASE_PUB, else keys/release.pub).
+	pub release_pub: Option<PathBuf>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -752,6 +760,10 @@ pub fn import(pool: &Pool, opts: &ImportOptions) -> PoolResult<ImportReport> {
 	}
 
 	let mine = pool.node_public();
+	let release_pub = opts
+		.release_pub
+		.clone()
+		.unwrap_or_else(|| crate::K_RELEASE_PUB.as_str().into());
 	for signed in read_heads(&opts.kit)? {
 		let dataset = signed.head.dataset.clone();
 		if !opts.datasets.is_empty() && !opts.datasets.contains(&dataset) {
@@ -762,7 +774,11 @@ pub fn import(pool: &Pool, opts: &ImportOptions) -> PoolResult<ImportReport> {
 			seq: signed.head.seq,
 			reason,
 		};
-		if signed.node != mine {
+		let is_release = crate::release::is_channel_dataset(&dataset);
+		// A release head isn't ours and doesn't have to be: its authority is
+		// the root-signed document inside, checked below against this box's
+		// own release.pub. Every other head must be this node's.
+		if !is_release && signed.node != mine {
 			report.heads_refused.push(refuse(format!(
 				"signed by node {}; this pool's node is {}. Restore the node key \
 				 from the recovery kit first",
@@ -774,6 +790,21 @@ pub fn import(pool: &Pool, opts: &ImportOptions) -> PoolResult<ImportReport> {
 		if pool.heads().all(&dataset)?.contains(&signed) {
 			report.heads_present += 1;
 			continue;
+		}
+		if is_release {
+			// The blobs are already in, so the document is readable. `read`
+			// checks the root signature, the seq and the channel; a NotFound
+			// release.pub already says where to get one.
+			let checked = crate::release::root_public(&release_pub).and_then(|root| {
+				let name = dataset
+					.strip_prefix(crate::release::CHANNEL_PREFIX)
+					.unwrap_or(&dataset);
+				crate::release::Channel::open(pool, root, name)?.read(&signed)
+			});
+			if let Err(e) = checked {
+				report.heads_refused.push(refuse(e.to_string()));
+				continue;
+			}
 		}
 		match pool.heads().accept(&signed) {
 			Ok(()) => report.heads_accepted.push(IndexHead::from(&signed)),
@@ -871,7 +902,7 @@ pub fn drill(opts: &DrillOptions) -> PoolResult<DrillReport> {
 	let pool = Pool::open_at(&pool_at, &opts.family, &opts.node)?;
 	let imported = import(&pool, &ImportOptions {
 		kit: opts.kit.clone(),
-		datasets: vec![],
+		..Default::default()
 	})?;
 
 	let files_at = into.join("files");

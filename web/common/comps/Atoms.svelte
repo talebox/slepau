@@ -30,6 +30,12 @@
 	export let loop = true;
 	/** vreji's timeline width (its viewBox is width × 32); others ignore it. */
 	export let width = 240;
+	/** vreji's threshold pin: the strip stands 32px tall whatever its container
+	 *  (the island's loading line, the story's inline spark). A stage that wants
+	 *  the strip to scale with its width like every other dialect — the shell's
+	 *  crossing slab, the dive's cover — turns this off. Other dialects always
+	 *  scale and ignore it. */
+	export let strip = true;
 	/** Dialect knob overrides — the playground's door. Defaults are KNOBS'. */
 	export let knobs = {};
 
@@ -67,6 +73,7 @@
      its `width` knob is the way to make it wider, not the box. -->
 <svg
 	class="atoms {dialect}"
+	class:strip
 	viewBox="0 0 {scene.w} {scene.h}"
 	preserveAspectRatio="xMidYMid meet"
 	aria-hidden="true"
@@ -95,8 +102,11 @@
 		   --hue-offset never rejoins :root's calc() (see Gears.svelte). */
 		color: hsl(calc(var(--hue, 210) + var(--hue-offset, 0)) 50% 55%);
 		opacity: 0.8;
+		/* vreji's blips overshoot its strip's top and bottom now that its ink is
+		   in grammar units — let them breathe instead of clipping at the box */
+		overflow: visible;
 	}
-	.atoms.vreji {
+	.atoms.vreji.strip {
 		height: 32px;
 	}
 	path {

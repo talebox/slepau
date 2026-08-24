@@ -29,7 +29,15 @@
 	--notch-inset: calc(max(0px, (100vw - 80em) / 2) + 1em);
 	display: flex;
 	flex-direction: column;
-	gap: 1em;
+	gap: var(--gap);
+
+	// ── the density lever ───────────────────────────────────────────────
+	// One knob for how the room breathes, referenced everywhere below.
+	// Tight enough that a full box covers the screen with data; loose
+	// enough that panels read as panels. Tune here, nowhere else.
+	--gap: 1.1em; // between bands, panels, columns
+	--pad: 0.9em 1.1em; // inside a panel
+	--row-pad: 2px; // around each data row
 
 	.loading {
 		opacity: 0.6;
@@ -252,7 +260,11 @@
 	}
 	dd {
 		margin: 0;
+		// The annotation gets its own muted line: inline it wraps the value
+		// mid-thought ("39 GB free of 467 GB backups take…") in a narrow
+		// column, and that read as clutter, not detail.
 		small {
+			display: block;
 			opacity: 0.7;
 		}
 		code {
@@ -294,7 +306,7 @@
 	.body {
 		display: flex;
 		flex-direction: column;
-		gap: 1em;
+		gap: var(--gap);
 		// a repaint never blanks: the old answer holds, dimmed, until the new
 		// one lands
 		transition: opacity 0.2s ease;
@@ -305,24 +317,28 @@
 	.canvas {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		gap: 1em;
+		gap: var(--gap);
 		align-items: start;
 	}
+	// The grid reflows (docs/ui/vreji.md, panels adjust to their data): the
+	// split exists only while both sides earned their frame. A filtered view
+	// that hid every list gives the paint the whole width, never a dead
+	// column.
 	@media (min-width: 56em) {
-		.canvas {
+		.canvas:not(.solo) {
 			grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
 		}
 	}
 	.lists {
 		display: flex;
 		flex-direction: column;
-		gap: 1em;
+		gap: var(--gap);
 	}
 	.panel {
 		background: var(--background);
 		border: 1px solid var(--border);
 		border-radius: 8px;
-		padding: 0.8em 1em;
+		padding: var(--pad);
 		h3 {
 			margin: 0 0 0.5em;
 			font-size: 1em;
@@ -351,7 +367,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.7em;
-		padding-block: 2px;
+		padding-block: var(--row-pad);
 		.name {
 			min-width: 7em;
 			overflow: hidden;
@@ -371,16 +387,30 @@
 	}
 
 	// ── the ledger ──────────────────────────────────────────────────────
-	.ledger .row {
+	// One grid for the whole panel, every run and row subgridded into it:
+	// the columns hug the widest thing actually in view instead of holding
+	// em-widths nobody is using. Filter down to one key and the key column
+	// shrinks to that key; whatever the columns give back, the tail takes.
+	.ledger {
 		display: grid;
-		grid-template-columns: 7em minmax(0, 12em) minmax(0, 8em) minmax(0, 10em) minmax(
-				0,
-				1fr
-			);
-		gap: 0 0.8em;
-		align-items: baseline;
-		padding-block: 1px;
+		grid-template-columns:
+			max-content
+			minmax(0, max-content)
+			minmax(0, max-content)
+			minmax(0, max-content)
+			minmax(0, 1fr);
+		column-gap: 0.8em;
 		font-size: 0.9em;
+	}
+	.ledger .run,
+	.ledger .row {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+	}
+	.ledger .row {
+		align-items: baseline;
+		padding-block: var(--row-pad);
 		> span {
 			overflow: hidden;
 			text-overflow: ellipsis;
@@ -390,8 +420,8 @@
 	// Narrow: the five cells wrap onto two rows rather than each losing to
 	// an ellipsis. A ledger you can't read the ip in isn't one.
 	@media (max-width: 46em) {
-		.ledger .row {
-			grid-template-columns: 6em minmax(0, 1fr) minmax(0, 1fr);
+		.ledger {
+			grid-template-columns: minmax(0, max-content) minmax(0, 1fr) minmax(0, 1fr);
 		}
 		.ledger .run + .run {
 			margin-top: 0.4em;

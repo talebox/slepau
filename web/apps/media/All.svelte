@@ -18,6 +18,7 @@
 	import { debounce } from "@utils/timeout";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { aspect_of } from "@utils/media";
+	import { covering } from "@stores/cover";
 
 	// The facet taxonomy the backend speaks (`view::KindFacet`). These lenses
 	// ARE the navigation — media has no other pages, so they get the weight
@@ -109,8 +110,15 @@
 		// captures the machine mid-flight and stutters the very animation the
 		// person is watching: a stray gear frame in the top layer. Cut straight
 		// to the grid; transitions are for the swaps that follow.
+		//
+		// Same refusal while the shell's slab is up (`covering`) — a second
+		// answer often lands during the crossing, and its snapshots paint in the
+		// browser's top layer, above the slab's z: the grid flashed *over* the
+		// cover for a frame. Nobody can see a scene change behind a cover anyway,
+		// and the capture cost only prolongs the calm hold.
 		if (
 			!loaded_once ||
+			covering() ||
 			!document.startViewTransition ||
 			matchMedia("(prefers-reduced-motion: reduce)").matches
 		)

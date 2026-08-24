@@ -28,7 +28,7 @@
 	import { at } from "./base";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
-	import { second_to_pretty } from "@utils/utils";
+	import { plural, second_to_pretty } from "@utils/utils";
 	import { user_claims } from "@stores/user";
 	import { actions, refusal } from "./store";
 
@@ -70,7 +70,6 @@
 	/** The desk has an answer, and the answer is "nothing". */
 	$: quiet = desk && !joins.length && !invites.length;
 
-	const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 	$: house = !counts
 		? ""
 		: [

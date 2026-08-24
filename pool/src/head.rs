@@ -12,6 +12,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+	release::is_channel_dataset,
 	seal::{read_key, write_key, Address},
 	store::{mkdir, read_dir},
 	PoolError, PoolResult,
@@ -270,6 +271,15 @@ impl SignedHead {
 	/// already had a reason to believe.
 	pub fn verify(&self, node: &[u8; 32]) -> PoolResult<()> {
 		self.verify_any(std::slice::from_ref(node))
+	}
+
+	/// Integrity only: the signature against the key the head itself
+	/// carries. What a `release_*` head gets — the node key is a carrier
+	/// there, and authority is the root-signed document inside
+	/// (`release::Channel::read` checks it against `release.pub` on every
+	/// read).
+	pub fn verify_carrier(&self) -> PoolResult<()> {
+		self.verify_any(std::slice::from_ref(&self.node))
 	}
 
 	/// The same check against a *set* of trusted keys — the doc's enrolled
@@ -659,7 +669,13 @@ impl Heads {
 				continue;
 			};
 			match serde_json::from_str::<SignedHead>(&text) {
-				Ok(signed) => match signed.verify_any(&enrolled) {
+				// A release head's node key is a carrier, not an authority — see
+				// [`SignedHead::verify_carrier`].
+				Ok(signed) => match if is_channel_dataset(dataset) {
+					signed.verify_carrier()
+				} else {
+					signed.verify_any(&enrolled)
+				} {
 					Ok(()) => out.push(signed),
 					Err(e) => warn!("Ignoring head {path:?}: {e}"),
 				},
@@ -702,7 +718,13 @@ impl Heads {
 	pub fn accept(&self, signed: &SignedHead) -> PoolResult<()> {
 		let dataset = &signed.head.dataset;
 		Self::check_name(dataset)?;
-		signed.verify_any(&self.enrolled())?;
+		// Release heads are carrier-verified: the publisher's node isn't
+		// enrolled here, and the document inside is root-checked on read.
+		if is_channel_dataset(dataset) {
+			signed.verify_carrier()?;
+		} else {
+			signed.verify_any(&self.enrolled())?;
+		}
 		// The stage's one refusal, in the same place as the other two, and
 		// only against our own signature: a head the owner signed is
 		// replication, and a stage replicates like any holder. See [`Pen`].

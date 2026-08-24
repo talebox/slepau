@@ -9,6 +9,7 @@
 <p>
 	Keep <a href="run.html"><b>sharing me</b></a> ❤️
 </p>
+<p class="sign-in"><a href="/login">Sign in</a></p>
 
 <style>
 	.firework,

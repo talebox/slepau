@@ -180,7 +180,7 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 			// Worth saying out loud: the session works until the app closes
 			info!("Couldn't save the token ({err}); it lives in memory only.");
 		}
-		if let Some(handle) = shell.handle() {
+		for handle in shell.handles() {
 			handle.set_token(Some(token.clone()));
 		}
 		// A login is the one moment we certainly hold a good token, so it is
@@ -191,7 +191,7 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 	} else if cleared {
 		info!("The node cleared the token; the core is signed out.");
 		shell.token().clear().ok();
-		if let Some(handle) = shell.handle() {
+		for handle in shell.handles() {
 			handle.set_token(None);
 		}
 		// The key stays. It is this device's name, not a credential: a
@@ -411,11 +411,14 @@ fn resolve(node: &str, url: &str) -> Result<String, String> {
 			if rest.is_empty() { "/" } else { rest }
 		));
 	}
-	// `tauri://localhost/auth/user` — the webview's own origin, which the
-	// bundles produce when they resolve a relative URL
+	// The webview's own origin, which is where a relative URL ends up:
+	// `tauri://localhost/…` on desktop, `http(s)://tauri.localhost/…` on
+	// Android. Both are ours — the bundles built the URL against the page,
+	// and the page came off this shell.
 	if let Some((_, rest)) = url.split_once("://") {
 		if let Some((host, path)) = rest.split_once('/') {
-			if host == "localhost" || host.starts_with("localhost:") {
+			let host = host.split(':').next().unwrap_or(host);
+			if host == "localhost" || host == "tauri.localhost" {
 				return Ok(format!("{node}/{path}"));
 			}
 		}
@@ -480,6 +483,11 @@ mod tests {
 		assert_eq!(
 			resolve(NODE, "tauri://localhost/auth/user").unwrap(),
 			"https://talebox.example/auth/user"
+		);
+		// …and Android's spelling of the same origin
+		assert_eq!(
+			resolve(NODE, "http://tauri.localhost/auth/health").unwrap(),
+			"https://talebox.example/auth/health"
 		);
 		// Anywhere else is not ours to fetch
 		assert!(resolve(NODE, "https://example.invalid/steal").is_err());

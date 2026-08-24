@@ -42,7 +42,7 @@ pub async fn node_set(
 #[tauri::command]
 pub fn logout(shell: State<'_, Arc<Shell>>) -> NodeInfo {
 	shell.token().clear().ok();
-	if let Some(handle) = shell.handle() {
+	for handle in shell.handles() {
 		handle.set_token(None);
 	}
 	shell.info()

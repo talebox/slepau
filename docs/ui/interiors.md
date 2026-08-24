@@ -222,11 +222,17 @@ to take anyway.
   system's motif plays.
 
 **Scope: the dive belongs to the gear gesture.** Cross-island
-`<a href>` links never tapped a gear — they get the plain swap. The
-ceremony plays exactly when its metaphor is on screen, which also
-keeps it off the thirtieth chunk-crossing of the day. If that still
-proves too often, ceremony decays like scaffolding — but try
-gesture-scoping alone first.
+`<a href>` links never tapped a gear — they swap behind the shell's
+slab instead (`@stores/cover`). The slab is a loading moment, and a
+loading moment is a threshold — so it plays the *arrival's* dialect
+in the arrival's hue over the departed ground, the same tuned
+choreography from `/play/atoms`. The gear ceremony itself stays the
+dive's: on its cover the same dialect plays on the gear's face while
+the island mounts behind. Crossings home stay plain — home's ceremony
+is the machine's own entrance, already waiting under the fade. If the
+per-crossing atoms prove too much on the thirtieth chunk-crossing of
+the day, they decay like scaffolding — the slab just goes back to
+being a slab.
 
 **The traps, named before the prototype hits them:**
 
@@ -278,8 +284,10 @@ keep — the mark of a safe bet.
   (the chrome's mark). A literal morph is the theme park.
 - **A second clock.** Every motion the machine makes is a function
   of the one rAF loop's progress values.
-- **Ceremony on every crossing.** The dive is the gear gesture's;
-  links swap plainly.
+- **The gear ceremony on every crossing.** The dive is the gear
+  gesture's; links swap behind the slab — which plays the arrival's
+  atoms, because a cover is a loading moment and loading moments are
+  thresholds, but never grows a gear.
 
 ## Implementation notes — the route so far
 

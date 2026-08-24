@@ -81,9 +81,21 @@ export const DOWN = 280;
  */
 export const leaving$ = writable(0);
 
+/**
+ * …and the island it is *arriving* at — the registry entry, or null. The slab
+ * plays the arrival's atoms dialect over the leaving ground (`Shell.svelte`):
+ * the destination speaking while the swap happens behind it. Set on every
+ * `raise`, including one that inherits a cover already up — the ground the eye
+ * fades from stays pinned (`leaving$`), but the atoms must be the island you
+ * are actually going to.
+ */
+export const arriving$ = writable(null);
+
 const reduce = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
 
 let phase = null;
+/** when the slab last started its fade-out — `covering`'s tail */
+let dropped_at = -Infinity;
 const set = (p) => cover$.set((phase = p));
 /** everyone waiting for it to be opaque */
 let waiting = [];
@@ -93,10 +105,13 @@ let gen = 0;
 /**
  * Ask for the cover. Resolves once it is opaque and the swap can happen —
  * or immediately with `false` when there isn't going to be one, which is the
- * caller's cue to cross plainly and not to `drop`.
+ * caller's cue to cross plainly and not to `drop`. `to` is the registry entry
+ * this crossing arrives at (for `arriving$`); the store stays registry-free —
+ * the caller already matched the route to know a crossing was happening.
  */
-export function raise() {
+export function raise(to) {
 	gen++;
+	arriving$.set(to ?? null);
 	if (reduce?.matches) return Promise.resolve(false);
 	if (phase === "hold") return Promise.resolve(true);
 	if (phase !== "in") {
@@ -132,8 +147,30 @@ export function drop() {
 		if (mine !== gen) return;
 		const dt = (t - last) / 1000;
 		last = t;
-		if (calm_step(c, dt)) set(null);
-		else requestAnimationFrame(tick);
+		if (calm_step(c, dt)) {
+			dropped_at = performance.now();
+			set(null);
+		} else requestAnimationFrame(tick);
 	};
 	requestAnimationFrame(tick);
+}
+
+/**
+ * Is the slab on screen right now — rising, held, or still fading out?
+ *
+ * For islands that animate their own repaints (media's view transitions): a
+ * scene change performed under the cover is paid for twice — once for pixels
+ * nobody can see, and once more because view-transition snapshots paint in
+ * the browser's *top layer*, above any z-index this document has, so the
+ * arriving island's cells flash **over** the slab for the transition's length.
+ * The dive's gear survives that only because media pins its group at z 20;
+ * the slab has no name up there. Ask this before performing; a swap while it
+ * answers true should just cut.
+ *
+ * The `DOWN` tail is the fade-out: `cover$` clears the moment the release
+ * starts, but the slab is still half-on-screen for those 280ms and a snapshot
+ * would still paint over it.
+ */
+export function covering() {
+	return phase != null || performance.now() - dropped_at < DOWN;
 }

@@ -2,9 +2,17 @@
 
 let url = new URL(window.location.origin);
 
-// This URL_IS_LOCAL is to handle 
-globalThis.URL_IS_LOCAL = !url.hostname.includes("talebox.");
-// url.hostname.match(/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/) || url.hostname === "localhost" || ;
+// Which shape are this box's doors? The hosted shape is `talebox.<tld>`
+// with one subdomain per app (`chunk.talebox.<tld>`) — so after stripping
+// an app's own subdomain, the host must *start* with `talebox.`. Anything
+// else — localhost, an IP, or a plain name like `home.talebox.dev` — is one
+// origin whose door routes every app by path, and guessing subdomains there
+// hands out hostnames that don't resolve.
+const bare = url.hostname.replace(
+	/^(samn|chunk|media|auth|gibos|vreji|lasna|zarci)\./,
+	"",
+);
+globalThis.URL_IS_LOCAL = !bare.startsWith("talebox.");
 
 // Guess hostnames based on location.
 function make_app(v, href) {

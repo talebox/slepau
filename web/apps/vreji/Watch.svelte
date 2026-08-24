@@ -16,6 +16,16 @@
 
 	$: w = $room$.data?.watch;
 
+	// The failures line already names its sources and tags the never-seen
+	// ones — the first-seen line repeating those ips would be the watchman
+	// saying one fact twice. It keeps only the faces no other line spoke.
+	$: named = new Set(
+		w && w.failures.length === 1
+			? w.failure_ips.slice(0, 2).map(([ip]) => ip)
+			: [],
+	);
+	$: fresh = w ? w.new_faces.filter(([ip]) => !named.has(ip)) : [];
+
 	/** A ceremony as {who, verb, subject?} so the names can be chips. */
 	const parts = (r) => {
 		const who = r.user;
@@ -30,6 +40,8 @@
 				return { who, verb: "redeemed an invite" };
 			case "auth_revoke":
 				return { who, verb: "revoked", subject: r.subject };
+			case "auth_revoke_self":
+				return { who, verb: "signed out everywhere" };
 			case "auth_device_new":
 				return { who, verb: "added a device" };
 			case "auth_fed_invite":
@@ -69,41 +81,41 @@
 				{#if w.failures.length === 1 && w.failure_ips.length}
 					from
 					{#each w.failure_ips.slice(0, 2) as [ip], j (ip)}{#if j},
-						{/if}<Chip kind="ip" value={ip} />{#if w.face_set.has(ip)}
-							<span class="muted">(never seen before)</span>{/if}{/each}{#if w.failure_ips.length > 2}
+						{/if}<Chip kind="ip" value={ip} />{#if w.face_set.has(ip)}{" "}<span
+								class="muted">(never seen before)</span
+							>{/if}{/each}{#if w.failure_ips.length > 2}
 						<span class="muted">and {w.failure_ips.length - 2} more</span>
 					{/if}
 				{/if}
 			</p>
 		{/each}
 
-		{#if w.new_faces.length}
+		{#if fresh.length}
 			<p class="line watch">
 				first seen {w.noun}:
-				{#each w.new_faces.slice(0, 5) as [ip], j (ip)}{#if j}, {/if}<Chip
+				{#each fresh.slice(0, 5) as [ip], j (ip)}{#if j}, {/if}<Chip
 						kind="ip"
 						value={ip}
-					/>{/each}{#if w.new_faces.length > 5}
-					<span class="muted">and {w.new_faces.length - 5} more</span>
+					/>{/each}{#if fresh.length > 5}
+					<span class="muted">and {fresh.length - 5} more</span>
 				{/if}
 			</p>
 		{/if}
 
-		{#each w.ceremonies as r (r.key + r.time + (r.user ?? ""))}
+		{#each w.ceremonies as r, i (r.key + r.time + (r.user ?? ""))}
 			{@const p = parts(r)}
 			<p class="line watch">
 				{#if p.who}<Chip kind="user" value={p.who} />{:else}Someone{/if}
 				{p.verb}
 				{#if p.subject}<Chip kind="user" value={p.subject} />{/if}
 				<span class="muted">· {day_pretty(r.time)}</span>
+				<!-- A watchman line may link to the room with the lever; the
+				     button never lives here — and two words don't get their own
+				     line, they ride the last one. -->
+				{#if i === w.ceremonies.length - 1}
+					<a class="lever" href={app_href("auth", "/app")}>front desk →</a>
+				{/if}
 			</p>
 		{/each}
-		{#if w.ceremonies.length}
-			<!-- A watchman line may link to the room with the lever; the button
-			     never lives here. -->
-			<p class="line watch">
-				<a class="lever" href={app_href("auth", "/app")}>front desk →</a>
-			</p>
-		{/if}
 	{/if}
 {/if}

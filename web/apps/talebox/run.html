@@ -2,81 +2,129 @@
 <html lang="en">
 
 <head>
-	<title>Run Talebox</title>
+	<title>Get Talebox</title>
 	<link rel="icon" type="image/png" href="./assets/favicon.png?width=64&height=64">
 	<meta charset="UTF-8">
-	<meta name="viewport" content="width=device-width, height=device-height,  initial-scale=1.0;" />
+	<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0;" />
 
-	<meta name="description" content="How to run all-in-one self-hosted version of talebox.">
+	<meta name="description" content="Download this family's Talebox: the Android app, and the one-file server for a box of your own.">
 
 	<!-- Style -->
 	<link rel="stylesheet" href="/common/water.css">
 	<link rel="stylesheet" href="npm:@styles/index.css">
 	<link rel="stylesheet" href="npm:@styles/home.scss">
 	<style>
-		.frw {
-			gap: 1em;
-		}
-
-		.frw>*,
 		.contain {
 			padding: 1em;
 			border: 1px solid var(--text-main);
 			border-radius: 10px;
+			margin-block: 3em;
 		}
 
-		img {
-			display: inline;
+		.get {
+			display: inline-block;
+			font-size: 1.2em;
+			padding: 0.5em 1.2em;
+			border: 1px solid var(--links);
+			border-radius: 10px;
+		}
+
+		.quiet {
+			color: var(--text-muted);
+			font-size: 0.9em;
+		}
+
+		code.digest {
+			word-break: break-all;
+			font-size: 0.8em;
 		}
 	</style>
 </head>
 
-<body style="max-width: 800px;margin:auto">
+<body style="max-width: 800px; margin: auto">
 
-	<h1 style="margin-block:30vh">Run your own.</h1>
+	<h1 style="margin-block: 20vh 10vh">Get Talebox.</h1>
 
-	<p>How to run your own self-hosted talebox.</p>
+	<!-- Filled in by the script below from /release/latest — the same signed
+	     document the app itself updates from. Until then: honest silence. -->
+	<p id="version" class="quiet">Looking for the latest release…</p>
 
-	<div style="margin-block: 5em; " class="contain">
-		<h2>Linux <img src="assets/linux.png?as=webp&width=36&height=36" height="36" width="36" /></h2>
-		<ol>
-			<li>Install <code>ffmpeg</code> and <code>nginx</code> with your package manager.</li>
-			<li>Run below to download, extract, and execute for the first time.</li>
-		</ol>
-		<div class="frw">
-			<div style="flex: 1 1 0px">
-				<h2>Arch <img src="assets/arch.png?as=webp&width=36&height=36" height="36" width="36" /></h2>
-				<p>
-					<code id="link">curl https://talebox.dev/standalone_linux_x86_64.sh | sh</code>
-				</p>
-			</div>
-			<!-- <div style="flex: 1 1 0px">
-				<h2><a href="https://musl.libc.org/"><b>Musl</b></a> static x86_64</h2>
-				<p>
-					Runs on any x86_64 linux<br />
-					<code id="link">curl https://talebox.dev/standalone_musl_x86_64.sh | sh</code>
-				</p>
-			</div> -->
-		</div>
+	<div id="none" class="contain" hidden>
+		<p>Nothing published here yet.</p>
+		<p class="quiet">Whoever runs this box hasn't shipped a release — ask them to.</p>
 	</div>
 
-	<div style="margin-block: 5em; " class="contain">
-		<h2>Windows <img src="assets/windows.png?as=webp&width=36&height=36" height="36" width="36" /> <br />and
-			<br />Mac
-			<img src="assets/apple.png?as=webp&width=36&height=36" height="36" width="36" />
-		</h2>
-		<p>
-			Aren't supported. <br />
-			Supporting linux standalones is already hard enough.
+	<div id="apk" class="contain" hidden>
+		<h2>On your phone 📱</h2>
+		<p>The Android app, built and signed by this family — no store in between.</p>
+		<p><a class="get" href="/release/apk">Get the app</a></p>
+		<p class="quiet">
+			Your phone will warn you about installing outside a store.
+			That's what owning it looks like — say yes.
 		</p>
 	</div>
 
-	<script src="npm:@utils/hosts.js"></script>
-	<!-- <script >
-		document.querySelectorAll("#link").forEach(el => {
-			el.innerText = el.innerText.replace("https://talebox.dev", HOSTS.talebox.origin)
-		})
-	</script> -->
+	<div id="node" class="contain" hidden>
+		<h2>A box of your own 🏡</h2>
+		<p>The whole server is one file. Put it on a Linux machine and run it:</p>
+		<div id="node-links"></div>
+		<pre><code>chmod +x talebox
+./talebox</code></pre>
+		<p class="quiet">It walks you through the rest on first boot.</p>
+	</div>
+
+	<div id="verify" class="contain" hidden>
+		<h2>Check what you got 🔍</h2>
+		<p>
+			Every download above is named in a
+			<a href="/release/latest">signed release document</a>.
+			Compare <code>b3sum</code> of your file against it:
+		</p>
+		<div id="digests"></div>
+	</div>
+
+	<p style="margin-block: 5em"><a href="/">← Home</a></p>
+
+	<script type="module">
+		const mib = (n) => `${(n / 1024 / 1024).toFixed(1)} MiB`;
+		const show = (id) => (document.getElementById(id).hidden = false);
+
+		try {
+			const r = await fetch("/release/latest");
+			if (!r.ok) throw new Error();
+			const rel = await r.json();
+
+			const when = new Date(rel.built_secs * 1000).toLocaleDateString();
+			document.getElementById("version").textContent =
+				`Latest: ${rel.version}, built ${when}` + (rel.notes ? ` — ${rel.notes}` : "");
+
+			const apk = rel.artifacts.filter((a) => a.kind === "apk");
+			const nodes = rel.artifacts.filter((a) => a.kind === "node");
+			if (apk.length) show("apk");
+			if (nodes.length) {
+				show("node");
+				document.getElementById("node-links").innerHTML = nodes
+					.map(
+						(a) => `<p><a class="get" href="/release/artifact/node/${a.target}"
+							download="talebox">talebox</a> <span class="quiet">${a.target}, ${mib(a.bytes)}</span></p>`,
+					)
+					.join("");
+			}
+			if (rel.artifacts.length) {
+				show("verify");
+				document.getElementById("digests").innerHTML = rel.artifacts
+					.map(
+						(a) => `<p class="quiet">${a.kind}/${a.target} (${mib(a.bytes)})<br/>
+							<code class="digest">${a.digest}</code></p>`,
+					)
+					.join("");
+			}
+			if (!rel.artifacts.length) show("none");
+		} catch {
+			document.getElementById("version").textContent = "";
+			show("none");
+		}
+	</script>
 </body>
 
 </html>

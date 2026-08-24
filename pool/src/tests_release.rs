@@ -174,7 +174,9 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 		.latest()
 		.is_err());
 
-	// …and the other way: a head signed by the root key is not a head.
+	// …and the other way: any key can *carry* a release head — the node
+	// signature is a carrier there — but the document inside still says
+	// seq 1, so the channel refuses to read it: the root signs the ordering.
 	let root_bytes: [u8; 32] = fs::read(dir.join("keys/release.k"))
 		.unwrap()
 		.try_into()
@@ -185,9 +187,10 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 		seq: head.head.seq + 1,
 		..head.head.clone()
 	});
-	assert_eq!(
-		pool.heads().accept(&forged),
-		Err(PoolError::Signature("Head signed by an unenrolled node"))
+	pool.heads().accept(&forged).unwrap();
+	assert!(
+		channel.latest().is_err(),
+		"a replayed document at a forged sequence is refused on read"
 	);
 
 	// One key wearing both hats still cannot swap its own signatures: the
@@ -931,6 +934,7 @@ fn a_channel_head_survives_gc_and_lands_in_a_sealed_export() {
 	let fresh = open(&blank);
 	import(&fresh, &ImportOptions {
 		kit,
+		release_pub: Some(blank.join("keys/release.pub")),
 		..Default::default()
 	})
 	.unwrap();
@@ -984,4 +988,134 @@ fn an_artifact_spec_is_kind_target_path() {
 		);
 	}
 	assert!(host_target().contains('-'), "{}", host_target());
+}
+
+/// The cross-box flow that broke in production: the publisher's kit lands
+/// on a box with different family and node keys, holding nothing of the
+/// publisher's but release.pub.
+#[test]
+fn a_release_lands_on_a_box_that_isnt_the_publisher() {
+	let (pool, dir) = pool("cross_box");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let bytes = program(71, 300_000);
+	publish_one(&channel, &key, &dir, "0.1.0", &bytes).unwrap();
+
+	let kit = dir.join("release.tale");
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		datasets: vec!["release_stable".into()],
+		..Default::default()
+	})
+	.unwrap();
+
+	// A fresh box, its own keys minted at open — only release.pub is copied.
+	let other_dir = tmp("cross_box_other");
+	fs::create_dir_all(other_dir.join("keys")).unwrap();
+	fs::copy(
+		dir.join("keys/release.pub"),
+		other_dir.join("keys/release.pub"),
+	)
+	.unwrap();
+	let other = open(&other_dir);
+	let report = import(&other, &ImportOptions {
+		kit,
+		release_pub: Some(other_dir.join("keys/release.pub")),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(report.heads_accepted.len(), 1, "{report:?}");
+	assert!(
+		report.heads_refused.is_empty(),
+		"{:?}",
+		report.heads_refused
+	);
+
+	let there = Channel::open(
+		&other,
+		root_public(&other_dir.join("keys/release.pub")).unwrap(),
+		STABLE,
+	)
+	.unwrap();
+	let release = there.latest().unwrap().unwrap().release;
+	assert_eq!(release.version, "0.1.0");
+	assert_eq!(
+		there.artifact_bytes(&release.artifacts[0]).unwrap(),
+		bytes,
+		"the artifact unseals on a box with different family keys"
+	);
+}
+
+/// The same kit on a box with no release.pub at all: the head is refused
+/// with directions, and the blobs still land — the copy is never the
+/// problem, the trust is.
+#[test]
+fn a_release_import_with_no_release_pub_refuses_with_directions() {
+	let (pool, dir) = pool("cross_box_bare");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(73, 100_000)).unwrap();
+
+	let kit = dir.join("release.tale");
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		datasets: vec!["release_stable".into()],
+		..Default::default()
+	})
+	.unwrap();
+
+	let other_dir = tmp("cross_box_bare_other");
+	let other = open(&other_dir);
+	let report = import(&other, &ImportOptions {
+		kit,
+		release_pub: Some(other_dir.join("keys/release.pub")),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(report.heads_accepted.is_empty());
+	assert_eq!(report.heads_refused.len(), 1, "{report:?}");
+	assert!(
+		report.heads_refused[0].reason.contains("release.pub"),
+		"the refusal says where to get the key: {}",
+		report.heads_refused[0].reason
+	);
+	assert!(report.blobs_added > 0, "the blobs still landed");
+}
+
+/// A box that trusts a *different* release root refuses the stranger's
+/// channel head outright.
+#[test]
+fn a_strangers_release_is_refused_at_import() {
+	let (pool, dir) = pool("cross_box_stranger");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(79, 100_000)).unwrap();
+
+	let kit = dir.join("release.tale");
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		datasets: vec!["release_stable".into()],
+		..Default::default()
+	})
+	.unwrap();
+
+	// The fresh box holds another family's release root, not the publisher's.
+	let other_dir = tmp("cross_box_stranger_other");
+	root(&other_dir);
+	let other = open(&other_dir);
+	let report = import(&other, &ImportOptions {
+		kit,
+		release_pub: Some(other_dir.join("keys/release.pub")),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(report.heads_accepted.is_empty());
+	assert_eq!(report.heads_refused.len(), 1, "{report:?}");
+	assert!(
+		report.heads_refused[0]
+			.reason
+			.contains("not the family's release root"),
+		"{}",
+		report.heads_refused[0].reason
+	);
 }

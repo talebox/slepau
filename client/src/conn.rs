@@ -1684,7 +1684,11 @@ impl AsyncWrite for Stream {
 	}
 }
 
-fn tls_config() -> Arc<ClientConfig> {
+/// The one TLS config for everything that dials home: the websocket here,
+/// and the app's reqwest (`tls_backend_preconfigured`). WebPKI roots baked
+/// in — no platform verifier, which on Android would panic without a JNI
+/// init nobody does.
+pub fn tls_config() -> Arc<ClientConfig> {
 	use std::sync::OnceLock;
 	static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 	CONFIG

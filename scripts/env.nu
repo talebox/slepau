@@ -6,7 +6,7 @@ export def --env load_env [] {
 	open "config/regex.toml" | flatten | rotate --ccw | rename name value | reduce -f {} {|it,acc| $acc | upsert $"REGEX_($it.name)" $it.value} | load-env
 	$env.APP_VERSION = (open Cargo.toml | get workspace.package.version)
 	$env.APP_BUILD_TIME = (date now | format date "%D %R")
-	$env.CHUNK_PAGE_PATH = $"(pwd)/out/web/chunk/page.html"
+	$env.CHUNK_PAGE_PATH = $"(pwd)/web/dist/chunk/page.html"
 }
 
 # `load_env` plus config/prod.toml.

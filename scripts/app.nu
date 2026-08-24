@@ -1,13 +1,16 @@
 #!/bin/nu
 
 # The Talebox app: a Tauri 2 shell in `app/`, its own cargo workspace.
-# Android needs ANDROID_HOME, NDK_HOME, JAVA_HOME and the android rust targets;
-# signing reads TALEBOX_KEYSTORE/_PASS and TALEBOX_KEY_ALIAS/_PASS, or keys/
-# apk-release.{jks,pass,alias}. Install details live in app/readme.md.
+# Android needs ANDROID_HOME, NDK_HOME, JAVA_HOME and the android rust targets
+# — `app android-sdk` installs the minimal set into ~/Android and `app android`
+# finds it there on its own. Signing reads TALEBOX_KEYSTORE/_PASS and
+# TALEBOX_KEY_ALIAS/_PASS, or keys/apk-release.{jks,pass,alias}. Install
+# details live in app/readme.md.
 #
 #   app run                # dev loop against the :8000 door
 #   app run --bundled      # the binary we ship, on Tauri's asset protocol
 #   app stack              # throwaway auth+chunk+media+nginx, then the app
+#   app android-sdk        # the toolchain, once (~2.8 GB, mostly the NDK)
 #   app android --debug    # an unsigned APK you can sideload
 
 use env.nu *
@@ -207,6 +210,76 @@ export def "app build" [] {
 	print "App bundled under app/src-tauri/target/release/bundle/."
 }
 
+# The Android toolchain, pinned. cmdline-tools + platform-tools + one
+# platform + one build-tools + the NDK is the smallest set `cargo tauri
+# android build` accepts; the JDK is separate because Gradle/AGP wants
+# 17–21 and a newer system JDK will not do.
+const ANDROID_ROOT = "~/Android"
+const ANDROID_NDK = "27.2.12479018"
+const ANDROID_API = "34"
+const ANDROID_CLT = "13114758"
+
+# Points ANDROID_HOME/NDK_HOME/JAVA_HOME at ~/Android when they aren't
+# already set, so an `app android-sdk` install works with no profile edits.
+# Anything you exported yourself wins.
+export def --env android_env [] {
+	let root = ($ANDROID_ROOT | path expand)
+	if ($env | get -o ANDROID_HOME | is-empty) and ($"($root)/Sdk" | path exists) {
+		$env.ANDROID_HOME = $"($root)/Sdk"
+	}
+	if ($env | get -o NDK_HOME | is-empty) and not ($env | get -o ANDROID_HOME | is-empty) {
+		let ndks = (glob $"($env.ANDROID_HOME)/ndk/*" | sort)
+		if not ($ndks | is-empty) { $env.NDK_HOME = ($ndks | last) }
+	}
+	if ($env | get -o JAVA_HOME | is-empty) and ($"($root)/jdk21" | path exists) {
+		$env.JAVA_HOME = $"($root)/jdk21"
+	}
+}
+
+# Downloads the Android toolchain into ~/Android: sdkmanager, the NDK, one
+# platform, one build-tools, a JDK 21 for Gradle, and the aarch64 rust
+# target. Idempotent — every piece is skipped when already there, so a
+# broken download is fixed by running it again.
+export def "app android-sdk" [] {
+	let root = ($ANDROID_ROOT | path expand)
+	let sdk = $"($root)/Sdk"
+	let jdk = $"($root)/jdk21"
+	mkdir $root
+
+	if not ($jdk | path exists) {
+		let arch = (if (uname | get machine) == "aarch64" { "aarch64" } else { "x64" })
+		print "JDK 21 (Gradle wants 17–21)…"
+		http get $"https://api.adoptium.net/v3/binary/latest/21/ga/linux/($arch)/jdk/hotspot/normal/eclipse" | save -f /tmp/talebox-jdk21.tar.gz
+		mkdir $jdk
+		^tar xzf /tmp/talebox-jdk21.tar.gz -C $jdk --strip-components=1
+		rm /tmp/talebox-jdk21.tar.gz
+	}
+	$env.JAVA_HOME = $jdk
+
+	let mgr = $"($sdk)/cmdline-tools/latest/bin/sdkmanager"
+	if not ($mgr | path exists) {
+		print "sdkmanager…"
+		http get $"https://dl.google.com/android/repository/commandlinetools-linux-($ANDROID_CLT)_latest.zip" | save -f /tmp/talebox-clt.zip
+		rm -rf /tmp/talebox-clt
+		^unzip -q /tmp/talebox-clt.zip -d /tmp/talebox-clt
+		mkdir $"($sdk)/cmdline-tools"
+		mv /tmp/talebox-clt/cmdline-tools $"($sdk)/cmdline-tools/latest"
+		rm -rf /tmp/talebox-clt /tmp/talebox-clt.zip
+	}
+
+	print "SDK packages (the NDK is ~700 MB, be patient)…"
+	^sh -c $"yes | '($mgr)' --licenses > /dev/null 2>&1"
+	^$mgr platform-tools $"platforms;android-($ANDROID_API)" $"build-tools;($ANDROID_API).0.0" $"ndk;($ANDROID_NDK)"
+
+	let installed = (^rustup target list --installed | lines)
+	if "aarch64-linux-android" not-in $installed { ^rustup target add aarch64-linux-android }
+
+	print $"Done — ($root). `app android` finds it on its own; for anything else:"
+	print $"  export ANDROID_HOME=($sdk)"
+	print $"  export NDK_HOME=($sdk)/ndk/($ANDROID_NDK)"
+	print $"  export JAVA_HOME=($jdk)"
+}
+
 # Where the Android signing keystore lives when it isn't in the environment.
 # Gitignored, and named in the escrow ceremony (docs/talebox_recovery.md).
 const APK_KEYSTORE = "keys/apk-release.jks"
@@ -265,6 +338,43 @@ def apk_signing [required: bool]: nothing -> bool {
 	true
 }
 
+# Tauri's generated gradle project doesn't sign releases at all — its docs
+# say to hand-edit build.gradle.kts, and `gen/` is disposable, so the edit
+# is re-applied here after every init instead. Signing stays conditional on
+# keystore.properties existing, so unsigned debug builds keep working.
+def apk_gradle_signing [] {
+	let gradle = "app/src-tauri/gen/android/app/build.gradle.kts"
+	let src = (open -r $gradle)
+	if ($src | str contains "keystoreProperties") { return }
+	let head = 'val keystoreProperties = Properties().apply {
+    val propFile = file("../keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+android {
+    signingConfigs {
+        create("release") {
+            if (keystoreProperties.containsKey("storeFile")) {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
+        }
+    }'
+	let sign = 'getByName("release") {
+            if (keystoreProperties.containsKey("storeFile")) {
+                signingConfig = signingConfigs.getByName("release")
+            }'
+	$src
+	| str replace "android {" $head
+	| str replace 'getByName("release") {' $sign
+	| save -f $gradle
+	print "Wired keystore.properties into gen's build.gradle.kts (signed release builds)."
+}
+
 # Generates the family's Android signing keystore. Once, ever — rotating it
 # costs every phone an uninstall. Needs `keytool` from the JDK on PATH.
 export def "app keystore" [--alias: string = "talebox", --years: int = 30] {
@@ -287,15 +397,17 @@ export def "app keystore" [--alias: string = "talebox", --years: int = 30] {
 	print $"\n  pool escrow seal --secret ($store) --secret ($APK_PASS)\n"
 }
 
-# Builds the Android APK and prints its path. Needs the SDK/NDK env from the
-# header; `--signed` refuses to build without the family's keystore.
+# Builds the Android APK and prints its path. Finds the toolchain from an
+# `app android-sdk` install (or your own env, which wins); `--signed`
+# refuses to build without the family's keystore.
 export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 	load_env_dev
+	android_env
 	app_dist
 
 	for v in ["ANDROID_HOME", "NDK_HOME"] {
 		if ($env | get -o $v | is-empty) {
-			error make {msg: $"($v) isn't set — see the header of scripts/app.nu"}
+			error make {msg: $"($v) isn't set — run `app android-sdk`, or see the header of scripts/app.nu"}
 		}
 	}
 	if not ("app/src-tauri/gen/android" | path exists) {
@@ -305,7 +417,16 @@ export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 		cd ../..
 	}
 
+	# Tauri's generated gradle project compiles at Java 8 level, which a
+	# JDK 17+ warns about twice per build; this is Google's own off switch.
+	let props = "app/src-tauri/gen/android/gradle.properties"
+	let quiet = "android.javaCompile.suppressSourceTargetDeprecationWarning=true"
+	if not (open -r $props | str contains $quiet) {
+		$"\n($quiet)\n" | save -a $props
+	}
+
 	let is_signed = (apk_signing $signed)
+	if $is_signed { apk_gradle_signing }
 
 	let args = if $debug { ["--apk", "--debug"] } else { ["--apk"] }
 	do { cd app/src-tauri; cargo tauri android build ...$args --target $targets }

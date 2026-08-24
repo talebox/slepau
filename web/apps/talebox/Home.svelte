@@ -46,6 +46,7 @@
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { fetchE } from "@utils/network";
+	import { plural } from "@utils/utils";
 	import { app_href, SIZES } from "@stores/registry";
 	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
@@ -154,8 +155,6 @@
 				? "auto"
 				: "smooth",
 		});
-
-	const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 	$: safety_down = safety === UNREACHABLE;
 	$: conflicts = safety_down ? 0 : (safety?.conflicts?.copies ?? 0);

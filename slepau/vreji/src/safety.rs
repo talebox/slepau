@@ -283,13 +283,18 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		reasons.push(reason);
 	};
 
+	/// "1 copy" / "3 copies" — a reason never says "copy(ies)".
+	fn n(count: u64, one: &str, many: &str) -> String {
+		format!("{count} {}", if count == 1 { one } else { many })
+	}
+
 	// Red first: a blob that doesn't match its address is the only thing
 	// here that means data is already gone.
 	match &scrub {
 		Some(s) if s.corrupt > 0 => worry(
 			State::Red,
 			format!(
-				"{} of {} sealed file(s) no longer match their checksum. \
+				"{} of {} sealed files failed checksum verification. \
 				Restore those from a sealed export — healing needs a second \
 				household, and this node has none to heal from.",
 				s.corrupt, s.checked
@@ -332,12 +337,16 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		worry(
 			State::Amber,
 			format!(
-				"One household. Your backups are sealed and verified, but all \
-				{} copy(ies) live in this one home; the policy asks for {} \
-				across separate households. That is fire safety, not data \
-				safety — until a second household joins, keep a sealed export \
-				somewhere else.",
-				s.have, s.wanted
+				"One household. Your backups are sealed and verified, but {} \
+				in this one home; the policy asks for {} across separate \
+				households. That is fire safety, not data safety — until a \
+				second household joins, keep a sealed export somewhere else.",
+				if s.have == 1 {
+					"the only copy lives".to_string()
+				} else {
+					format!("all {} copies live", s.have)
+				},
+				s.wanted
 			),
 		);
 	}
@@ -360,10 +369,10 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 				State::Red,
 				format!(
 					"A sealed file is down to a single copy, in a federation with \
-					{} households to spread across ({} of {} file(s) hold fewer \
-					than the {} copies asked for). Healing hasn't caught up: check \
-					that every household is switched on and reachable, and keep a \
-					sealed export until it does.",
+					{} households to spread across ({} of {} files below the {} \
+					copies asked for). Healing hasn't caught up: check that every \
+					household is switched on and reachable, and keep a sealed \
+					export until it does.",
 					k.households, k.short, k.checked, k.wanted
 				),
 			);
@@ -371,7 +380,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			worry(
 				State::Amber,
 				format!(
-					"{} of {} sealed file(s) hold fewer copies than asked for.{} \
+					"Copies are short on {} of {} sealed files.{} \
 					The pool copies these across on its own once the households \
 					that should hold them are reachable.",
 					k.short,
@@ -379,8 +388,9 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 					k.heal
 						.as_ref()
 						.map(|h| format!(
-							" The last pass placed {} copy(ies) and is still waiting on {}.",
-							h.repaired, h.deferred
+							" The last pass placed {} and is still waiting on {}.",
+							n(h.repaired, "copy", "copies"),
+							h.deferred
 						))
 						.unwrap_or_default()
 				),

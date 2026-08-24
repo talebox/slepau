@@ -19,38 +19,47 @@
 	import { room$ } from "./store";
 
 	$: d = $room$.data;
+	// The plan's "and the grid reflows" (docs/ui/vreji.md, panels adjust to
+	// their data): when no list earned its frame — or there's no paint — the
+	// two-column split would hold a dead zone, so the canvas goes solo and
+	// whichever side remains takes the whole width.
+	$: has_lists = d.people.show || d.visitors.show || d.services.show;
 </script>
 
-<div class="canvas">
-	{#if d.activity}
-		<div class="panel activity">
-			<!-- The legend is vreji's, not the kit's: these names are chips, and
-			     a paint that knew about chips would be a paint that knew about
-			     vreji. Same index, same colour. -->
-			<div class="legend">
-				{#each d.activity.datasets as ds, i (ds.name)}
-					<span class="key">
-						<i class="swatch" style="background:{series_color(i)}" />
-						{#if ds.name === "other"}
-							<span class="muted">other</span>
-						{:else}
-							<Chip kind="key" value="{ds.name}_%">{ds.name}</Chip>
-						{/if}
-					</span>
-				{/each}
+{#if d.activity || has_lists}
+	<div class="canvas" class:solo={!d.activity || !has_lists}>
+		{#if d.activity}
+			<div class="panel activity">
+				<!-- The legend is vreji's, not the kit's: these names are chips, and
+				     a paint that knew about chips would be a paint that knew about
+				     vreji. Same index, same colour. -->
+				<div class="legend">
+					{#each d.activity.datasets as ds, i (ds.name)}
+						<span class="key">
+							<i class="swatch" style="background:{series_color(i)}" />
+							{#if ds.name === "other"}
+								<span class="muted">other</span>
+							{:else}
+								<Chip kind="key" value="{ds.name}_%">{ds.name}</Chip>
+							{/if}
+						</span>
+					{/each}
+				</div>
+				<Bars
+					datasets={d.activity.datasets}
+					labels={d.activity.labels}
+					height={240}
+					unit="visits"
+				/>
 			</div>
-			<Bars
-				datasets={d.activity.datasets}
-				labels={d.activity.labels}
-				height={240}
-				unit="visits"
-			/>
-		</div>
-	{/if}
+		{/if}
 
-	<div class="lists">
-		<Rows title="people" kind="user" panel={d.people} />
-		<Rows title="visitors" kind="ip" panel={d.visitors} />
-		<Rows title="services" kind="key" panel={d.services} when={false} />
+		{#if has_lists}
+			<div class="lists">
+				<Rows title="people" kind="user" panel={d.people} />
+				<Rows title="visitors" kind="ip" panel={d.visitors} />
+				<Rows title="services" kind="key" panel={d.services} when={false} />
+			</div>
+		{/if}
 	</div>
-</div>
+{/if}

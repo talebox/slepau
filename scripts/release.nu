@@ -97,6 +97,11 @@ export def "release publish" [
 		return
 	}
 
+	# The same refusal publish gives, moved before the build it would waste.
+	if not $rollback {
+		pool_release [gate --channel $channel --version $version]
+	}
+
 	# The one binary embeds the web dist at compile time.
 	build web
 
@@ -165,8 +170,8 @@ export def "release rollback" [--channel: string = "stable"] {
 # The archive is self-verifying with no keys, so any transport will do.
 #
 #   release deploy                        # just build and verify the archive
-#   release deploy anty.dev               # …and send it
-#   release deploy anty.dev --into /srv/talebox
+#   release deploy anty.dev               # …and send it, as root
+#   release deploy rubend@rubendpc --into '~/tale'   # …or as any user
 export def "release deploy" [
 	host: string = ""
 	--channel: string = "stable"
@@ -186,16 +191,19 @@ export def "release deploy" [
 		return
 	}
 
-	print $"\n[release] ($kit) → root@($host):($into)/incoming/"
+	# A bare host deploys as root; user@host deploys as that user.
+	let dest = if ($host | str contains "@") { $host } else { $"root@($host)" }
+	print $"\n[release] ($kit) → ($dest):($into)/incoming/"
 	# mkdir over ssh rather than rsync --mkpath: that flag is rsync 3.2.3+
-	ssh $"root@($host)" $"mkdir -p ($into)/incoming ($into)/keys"
-	rsync -av $"($kit)/" $"root@($host):($into)/incoming/($channel).tale/"
+	# Through `sh -c`: the remote login shell may not be POSIX (nushell boxes).
+	ssh $dest $"sh -c 'mkdir -p ($into)/incoming ($into)/keys'"
+	rsync -av $"($kit)/" $"($dest):($into)/incoming/($channel).tale/"
 	# The public half, and never the secret one.
 	if ("keys/release.pub" | path exists) {
-		rsync -av keys/release.pub $"root@($host):($into)/keys/"
+		rsync -av keys/release.pub $"($dest):($into)/keys/"
 	}
 	print "\n[release] importing it there."
-	ssh $"root@($host)" $"cd ($into) && ./talebox import incoming/($channel).tale"
+	ssh $dest $"sh -c 'cd ($into) && ./talebox import incoming/($channel).tale'"
 	print $"\nDone. Every node on '($channel)' takes it at its next check;"
 	print $"`talebox release check --channel ($channel)` on the box says so now."
 }

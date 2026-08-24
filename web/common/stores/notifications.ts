@@ -42,11 +42,15 @@ export const notifications = (() => {
    * If you pass a timeout that's a num, we'll reset the clear timeout
    */
   function addError(n) {
+    // Whatever rejected, the person gets a sentence. A thrown TypeError
+    // (offline, a bug) used to land here as an object with no `value`,
+    // which rendered as an empty toast — a silent failure, the worst kind.
     if (typeof n === "string") n = { value: n }
-    if (typeof n === "object") {
-      n.type = n.type ?? "error"
-      n.timeout = n.timeout ?? 10000
-    }
+    else if (n instanceof Error) n = { value: n.message || String(n) }
+    else if (typeof n !== "object" || n === null || !("value" in n))
+      n = { value: String(n) }
+    n.type = n.type ?? "error"
+    n.timeout = n.timeout ?? 10000
     add(n)
   }
   return {

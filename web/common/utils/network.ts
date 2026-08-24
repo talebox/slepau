@@ -37,6 +37,10 @@ export const fetchE = (input, _init: any = {}) => {
 		""
 
 	const answer = transport(input + (_query ? "?" + _query : ""), init)
+		// A transport-level failure (offline, DNS, a bridge that threw) rejects
+		// with an exception object, not a Response. Callers render our rejection
+		// as text, so it becomes the same shape an HTTP error does: a sentence.
+		.catch(e => Promise.reject(`Couldn't reach ${input}: ${e?.message ?? e}`))
 		.then(v => Promise.all([Promise.resolve(v), v.ok ? Promise.resolve("") : v.text()]))
 		.then(([v, body]) => v.ok ? Promise.resolve(v) : Promise.reject(`${v.status} ${body ? body : v.statusText}`))
 

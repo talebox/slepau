@@ -188,9 +188,13 @@ yarn watch    # parcel watch --public-url /web
 yarn build    # production build, no source maps
 ```
 
-Agents: use `agent web` instead, or prefix with `FORCE_COLOR=0` (e.g.
-`FORCE_COLOR=0 yarn build`) — parcel otherwise colors and redraws its
-progress into the transcript.
+Agents: assume the user has `dev up` running — its `yarn watch` already
+rebuilds on every change, so **don't run `agent web` just to check UI
+code**. If the import paths and structure are correct it will build fine,
+and if not the user will mention the errors. If you do need a build
+(nothing is watching), use `agent web`, or prefix with `FORCE_COLOR=0`
+(e.g. `FORCE_COLOR=0 yarn build`) — parcel otherwise colors and redraws
+its progress into the transcript.
 
 Note: if a Parcel build fails with a cryptic `hashReferences` error, its
 cache is stale — `rm -rf .parcel-cache dist` and build again.
@@ -254,7 +258,8 @@ Before considering a change done:
 1. `cargo check -p <affected-service>` (or whole workspace) compiles cleanly.
 2. `cargo fmt --check` passes.
 3. Run relevant tests if the touched crate has them (`cargo test -p <crate>`).
-4. For web changes, `yarn build` in `web/` succeeds.
+4. For web changes, nothing — the user's `dev up` watch is already building
+   them; they'll mention any errors. Only build (`agent web`) if asked.
 5. For routing changes, `nginx check` passes (`nginx -t` on every flavor).
 
 ### Cost-ordered, and stop at the cheapest thing that can fail

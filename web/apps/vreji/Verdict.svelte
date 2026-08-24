@@ -16,15 +16,13 @@
 	 * open: details on demand, and the room's ten questions per paint stay
 	 * ten.
 	 */
-	import { bytes_to_pretty } from "@utils/utils";
+	import { bytes_to_pretty, plural } from "@utils/utils";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import Lanes from "@comps/paint/Lanes.svelte";
 	import Spark from "@comps/paint/Spark.svelte";
 	import { room$, history$, toggle_history, mark_time } from "./store";
 
 	const tone = { green: "", amber: "warn", red: "bad" };
-	/** A row's value, or the honest "not yet". */
-	const or_unknown = (v) => (v === undefined || v === null ? "—" : v);
 
 	/** Marks cap here; "more" reveals the rest. */
 	const MARK_CAP = 6;
@@ -95,7 +93,10 @@
 							{#if safety.seal}
 								<PassedSince epoch_seconds={safety.seal.at} /> ago
 								<small
-									>snapshot #{safety.seal.seq}, {safety.seal.chunks} pieces</small
+									>snapshot #{safety.seal.seq}, {plural(
+										safety.seal.chunks,
+										"piece",
+									)}</small
 								>
 							{:else}
 								never
@@ -107,7 +108,8 @@
 							{#if safety.scrub}
 								<PassedSince epoch_seconds={safety.scrub.at} /> ago
 								<small
-									>{safety.scrub.checked} file(s), {safety.scrub.corrupt} damaged</small
+									>{plural(safety.scrub.checked, "file")}, {safety.scrub
+										.corrupt} damaged</small
 								>
 							{:else}
 								never
@@ -136,7 +138,7 @@
 							{#if safety.gc}
 								{safety.gc.heads_kept} kept, {safety.gc.heads_dropped} dropped
 								<small
-									>{safety.gc.swept} piece(s) freed {bytes_to_pretty(
+									>freed {plural(safety.gc.swept, "piece")}, {bytes_to_pretty(
 										safety.gc.bytes_freed,
 									) ?? "0 B"}</small
 								>
@@ -148,8 +150,10 @@
 						<dt>Copies</dt>
 						<dd>
 							{#if safety.shortfall}
-								{safety.shortfall.have} of {safety.shortfall.wanted}, in {safety
-									.shortfall.households} household
+								{safety.shortfall.have} of {safety.shortfall.wanted}, in {plural(
+									safety.shortfall.households,
+									"household",
+								)}
 							{:else}
 								as many as asked for
 							{/if}
@@ -157,7 +161,9 @@
 
 						<dt>Conflicting edits</dt>
 						<dd>
-							{or_unknown(safety.conflicts?.copies)} copy(ies)
+							{safety.conflicts?.copies == null
+								? "—"
+								: plural(safety.conflicts.copies, "copy", "copies")}
 							{#if safety.conflicts?.last_at}
 								<small
 									>last <PassedSince
@@ -182,7 +188,8 @@
 									all {safety.k_health.checked} where the policy asks
 								{/if}
 								<small
-									>{safety.k_health.households} household(s) to spread across</small
+									>{plural(safety.k_health.households, "household")} to spread
+									across</small
 								>
 							</dd>
 						{/if}
@@ -260,7 +267,10 @@
 								     detail. -->
 								{#each all_marks ? hist.marks : hist.marks.slice(0, MARK_CAP) as m (m.time + m.text)}
 									<div class="mark" class:red={m.red}>
-										<span>{m.text}</span>
+										<span
+											>{m.text}{#if m.n > 1}
+												<span class="muted">×{m.n}</span>{/if}</span
+										>
 										<span class="muted">{mark_time(m.time)}</span>
 									</div>
 								{/each}

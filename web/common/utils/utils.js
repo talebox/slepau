@@ -160,6 +160,11 @@ export function parse_si_prefix(v, _default = undefined) {
 	return _default
 }
 
+// "1 copy" / "3 copies" — a user-facing line never says "copy(ies)".
+// Promoted here by its third caller (auth/Desk, talebox/Home, vreji).
+export const plural = (n, one, many = `${one}s`) =>
+	`${n} ${n === 1 ? one : many}`
+
 export function str_insert(source, index, string) {
 	if (index > 0) {
 		return source.substring(0, index) + string + source.substr(index)

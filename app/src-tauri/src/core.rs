@@ -186,6 +186,13 @@ impl Shell {
 			generation: AtomicU64::new(0),
 			http: reqwest::Client::builder()
 				.user_agent(concat!("talebox-app/", env!("CARGO_PKG_VERSION")))
+				// The same rustls config the websocket dials home with: WebPKI
+				// roots, one stack for the whole app. Without this reqwest 0.13
+				// falls back to rustls-platform-verifier, which on Android
+				// panics ("Expect rustls-platform-verifier to be initialized")
+				// because it needs a JNI init nobody does — killing the fetch
+				// task and leaving the webview's promise pending forever.
+				.tls_backend_preconfigured(client::conn::tls_config().as_ref().clone())
 				// The bridge is a transport shim, not a browser: a 302 from the
 				// node carries `Set-Cookie` on the redirect response itself
 				// (auth's `/logout` is `302 + auth=; Max-Age=0 + Location: /`),
@@ -250,6 +257,16 @@ impl Shell {
 
 	/// The core's handle, when there is a node to talk to
 	pub fn handle(&self) -> Option<Handle> { self.core.lock().unwrap().clone() }
+
+	/// Every wire the core holds — chunk's and media's. A token change
+	/// belongs to all of them: handing it only to the primary leaves media
+	/// dialing unauthenticated forever, and its reads never answer.
+	pub fn handles(&self) -> Vec<Handle> {
+		[self.handle(), self.media.lock().unwrap().clone()]
+			.into_iter()
+			.flatten()
+			.collect()
+	}
 
 	/// The handle a stream's messages belong on. An unknown stream has
 	/// none, and the bridge is told so rather than being answered by the

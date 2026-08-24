@@ -142,6 +142,7 @@
 		border: 1px solid var(--border);
 		border-radius: 20px;
 		padding: 0.3em 0.7em;
+		margin: 0; /* water.css hands buttons 6px right/bottom margins */
 		color: var(--text-main);
 	}
 	.who:hover {
@@ -183,6 +184,11 @@
 	}
 	.name {
 		font-size: 1.05em;
+		/* water.css dresses <code> as a chip (5px side padding, ground
+		   background) — undressed here so the name and the tag under it
+		   share a left edge. */
+		padding: 0;
+		background: none;
 	}
 	.tag {
 		font-size: 0.75em;
@@ -212,6 +218,10 @@
 		border: 1px solid var(--border);
 		border-radius: 6px;
 		padding: 0.35em 0.7em;
+		/* One rule, two elements: Settings is an <a>, Sign out a <button>, and
+		   water.css hands buttons 6px right/bottom margins the anchor never
+		   gets — without this the pair render different widths. */
+		margin: 0;
 		color: var(--text-main);
 	}
 	.act:hover {

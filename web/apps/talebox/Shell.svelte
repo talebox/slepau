@@ -113,7 +113,11 @@
 		pending: $pending$,
 		watching_socket: false,
 	});
-	$: shout = news && news.tone !== "ok";
+	// Shout only what the gear can't say: a queue that isn't moving and, for
+	// "signed out", the way back in. Never `busy` — every save drains the
+	// journal for a beat, and a pill flashing "Syncing…" on each edit is the
+	// gear's news said twice (motion is sync — Chrome.svelte).
+	$: shout = news && news.tone !== "ok" && !news.busy;
 
 	// The notch is the parked pose's, and home has no parked pose. Without this
 	// the last island's numbers would sit on :root while the machine that

@@ -1,6 +1,5 @@
 <script>
 	import { at } from "../base";
-	import { IN_SHELL } from "@utils/base";
 	import { Router, Route, navigate } from "routing";
 	import Notes from "./Notes.svelte";
 	import Edit from "./Edit.svelte";
@@ -18,7 +17,6 @@
     import Emojis from "@comps/Emojis.svelte";
     import TableHtml from "../comps/TableHTML.svelte";
     import Conflicts from "./Conflicts.svelte";
-    import SyncStatus from "@comps/SyncStatus.svelte";
 
 	let user$ = db.subscribeToUser();
 	let user = get(user$);
@@ -64,22 +62,7 @@
 </Router>
 <Search />
 
-<!-- Header widget: last in the DOM so it wins over the views' own top bars,
-     but under the editor overlay (z-index 2). In the shell the chrome carries
-     the honesty slot for every island, so this is the app door's copy only —
-     two of them on one screen is the duplication the shell exists to end. -->
-{#if !IN_SHELL}
-	<div class="sync-header">
-		<SyncStatus />
-	</div>
-{/if}
-
-<style>
-	.sync-header {
-		position: fixed;
-		top: 0;
-		right: 0;
-		z-index: 1;
-		padding: 8px;
-	}
-</style>
+<!-- No SyncStatus header here: in the shell the chrome shouts honesty for
+     every island, and on the standalone door the widget has no bridge, so it
+     could only repeat what the bottom-centre Status dot already says — two
+     indicators for one fact is how they end up disagreeing. -->

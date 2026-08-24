@@ -758,6 +758,155 @@ fn a_tree_is_a_folder_and_refuses_to_escape_one() {
 }
 
 #[test]
+fn a_forged_tree_header_cannot_escape_the_output_folder() {
+	// `pack` refuses hostile paths on the way in, so forge the header by
+	// hand — the blob a restore unpacks is a thing you *receive*, and the
+	// way-out check at `unpack_into` is the one that matters.
+	let dir = tmp("hostile_tree");
+	let header = br#"{"format":1,"files":[{"path":"../escape","len":1}]}"#;
+	let mut blob = Vec::new();
+	blob.extend_from_slice(tree::TREE_MAGIC);
+	blob.extend_from_slice(&(header.len() as u64).to_le_bytes());
+	blob.extend_from_slice(header);
+	blob.push(b'x');
+	assert!(tree::is_tree(&blob));
+
+	let err = tree::unpack_into(&blob, &dir.join("out")).unwrap_err();
+	assert!(matches!(err, PoolError::Format(_)), "{err}");
+	assert!(err.to_string().contains("../escape"), "{err}");
+	assert!(
+		!dir.join("escape").exists(),
+		"nothing may land outside the output folder"
+	);
+}
+
+#[test]
+fn a_torn_index_refuses_with_the_one_line_fix() {
+	let (pool, dir) = pool("torn_index");
+	pool
+		.snapshot("chunk", &dbish(300, 149), &Budget::unlimited())
+		.unwrap();
+	let kit = dir.join("family.tale");
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		..Default::default()
+	})
+	.unwrap();
+
+	// A torn write: half a JSON object where the index was
+	fs::write(
+		kit.join(INDEX_FILE),
+		&b"{\"format\":1,\"kind\":\"sealed\""[..],
+	)
+	.unwrap();
+
+	// Re-export refuses — and tells the human what to do about it, because
+	// the index is derived and the blobs beside it are fine
+	let err = export(&pool, &ExportOptions {
+		out: kit.clone(),
+		..Default::default()
+	})
+	.unwrap_err();
+	let text = err.to_string();
+	assert!(text.contains("index"), "{text}");
+	assert!(
+		text.contains("export again"),
+		"the refusal must say the one-line fix: {text}"
+	);
+
+	// `verify` hits the same wall with the same advice
+	let err = verify(&kit).unwrap_err();
+	assert!(err.to_string().contains("export again"), "{err}");
+
+	// …and the fix works: move the index away, export, verified again
+	fs::remove_file(kit.join(INDEX_FILE)).unwrap();
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(verify(&kit).unwrap().ok);
+}
+
+#[test]
+fn verify_reports_a_stray_head_file_instead_of_aborting() {
+	let (pool, dir) = pool("stray_head");
+	pool
+		.snapshot("chunk", &dbish(300, 151), &Budget::unlimited())
+		.unwrap();
+	let kit = dir.join("family.tale");
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		..Default::default()
+	})
+	.unwrap();
+
+	// A live pool rsync'd over the archive drops its high-water file in
+	fs::write(
+		kit.join("heads/chunk/high.json"),
+		br#"{"seq":1,"key_epoch":0}"#,
+	)
+	.unwrap();
+	let report = verify(&kit).expect("a stray file is a finding, not an abort");
+	assert!(!report.ok);
+	assert!(
+		report.problems.iter().any(|p| p.contains("high.json")),
+		"{report}"
+	);
+	assert!(report.to_string().contains("PROBLEM"), "{report}");
+
+	// A corrupt escrow envelope is itemized the same way
+	fs::remove_file(kit.join("heads/chunk/high.json")).unwrap();
+	fs::write(kit.join("escrow.json"), b"not an envelope").unwrap();
+	let report = verify(&kit).expect("a corrupt envelope is a finding, not an abort");
+	assert!(!report.ok);
+	assert!(
+		report.problems.iter().any(|p| p.contains("escrow.json")),
+		"{report}"
+	);
+}
+
+#[test]
+fn an_as_of_cut_names_what_it_left_out() {
+	let (pool, dir) = pool("as_of_skips");
+	pool
+		.snapshot("chunk", &dbish(200, 157), &Budget::unlimited())
+		.unwrap();
+	pool
+		.snapshot("media", &album(), &Budget::unlimited())
+		.unwrap();
+	let before_everything = crate::now_secs() - 30 * SECS_IN_DAY;
+
+	// Nothing existed then: both datasets are skipped, and the report says
+	// so — in the struct and to the human — instead of a log line nobody saw
+	let report = export(&pool, &ExportOptions {
+		out: dir.join("empty.tale"),
+		as_of_secs: Some(before_everything),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(report.datasets.len(), 0);
+	assert_eq!(report.skipped, vec![
+		"chunk".to_string(),
+		"media".to_string()
+	]);
+	let text = report.to_string();
+	assert!(text.contains("skipped"), "{text}");
+	assert!(text.contains("chunk"), "{text}");
+
+	// …but a dataset the human *named* is an error, not a quiet omission
+	let err = export(&pool, &ExportOptions {
+		out: dir.join("named.tale"),
+		datasets: vec!["chunk".into()],
+		as_of_secs: Some(before_everything),
+		..Default::default()
+	})
+	.unwrap_err();
+	assert!(matches!(err, PoolError::NotFound(_)), "{err}");
+	assert!(err.to_string().contains("chunk"), "{err}");
+}
+
+#[test]
 fn dates_parse_the_way_a_human_writes_them() {
 	// Midnight UTC going *into* that day
 	assert_eq!(parse_as_of("2026-01-01").unwrap(), 1_767_225_600);

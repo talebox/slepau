@@ -9,13 +9,15 @@
 //! | `release.k` | "this is a release" | the publisher, and nobody else |
 //! | `release.pub` | (verifies the above) | every node |
 //!
-//! The node signature is what makes a channel monotonic, what GC marks
-//! from, and what an export packs — for free, because it is the same
-//! machinery every dataset already uses. The root signature is what a node
-//! checks before it writes a byte of somebody's binary beside its own. The
-//! two are not interchangeable: the payloads carry different domain strings
-//! (`talebox-head-v1`, `talebox-release-v1`), so one key wearing both hats
-//! still cannot swap its own signatures.
+//! The node signature is what carries a release through the head machinery
+//! every dataset already uses — GC marks from it, an export packs it — for
+//! free. The ordering itself is the root's: anyone can carry a channel
+//! head, so a sequence only counts when the document inside signs it. The
+//! root signature is what a node checks before it writes a byte of
+//! somebody's binary beside its own. The two are not interchangeable: the
+//! payloads carry different domain strings (`talebox-head-v1`,
+//! `talebox-release-v1`), so one key wearing both hats still cannot swap
+//! its own signatures.
 //!
 //! **A family node holds only `release.pub`.** Everything except
 //! [`Channel::publish`] and [`Channel::roll_the_head_back`] works with
@@ -27,9 +29,9 @@
 //! any box that holds `release.pub`, publisher or not.
 //!
 //! ```text
-//! heads/release_stable/<seq>.json   node-signed, monotonic  ─┐
-//!   └── manifest ── chunks ── SignedRelease (root-signed)    │ one publish
-//!         └── artifacts: whole sealed blobs, by address     ─┘
+//! heads/release_stable/<seq>.json   node-signed, one per seq ─┐
+//!   └── manifest ── chunks ── SignedRelease (root-signed)     │ one publish
+//!         └── artifacts: whole sealed blobs, by address      ─┘
 //! ```
 //!
 //! Artifacts are **whole sealed blobs**, not chunks of the document:
@@ -41,9 +43,11 @@
 //! ## Two format numbers, two jobs
 //!
 //! - [`Release::format`] is the document's own layout. A release from the
-//!   future is [`PoolError::FromTheFuture`], clearly and never a panic: a
-//!   node that bricks itself on an update it cannot read is worse than a
-//!   node that stays on the version it has.
+//!   future can't be authenticated by this build, so the walk skips it and
+//!   serves the newest one that verifies — and when *nothing* does, it says
+//!   [`PoolError::FromTheFuture`] plainly, never a panic: a node that
+//!   bricks itself on an update it cannot read is worse than a node that
+//!   stays on the version it has.
 //! - [`Release::pool_format`] is the head format the *shipped build*
 //!   writes. It rides the head from the first release so a node can see,
 //!   before installing anything, whether rolling back off that build would
@@ -54,6 +58,7 @@
 //! ```text
 //! <dir>/talebox               the binary the supervisor execs
 //! <dir>/talebox.next          staged, verified, executable
+//! <dir>/talebox.next.json     what stage verified: version, digest, length
 //! <dir>/talebox.prev          the rollback target, kept
 //! <dir>/talebox.boots.json    boot attempts, healthy mark, poisoned versions
 //! ```
@@ -81,7 +86,7 @@ use crate::{
 	head::{Heads, SignedHead, HEAD_FORMAT},
 	now_secs,
 	seal::{read_key, write_key, Address, FamilyKey},
-	store::mkdir,
+	store::{mkdir, persist, remove_ok, write_atomic},
 	Budget, Pool, PoolError, PoolResult,
 };
 
@@ -127,6 +132,11 @@ pub const BOOT_GRACE_SECS: u64 = 10 * 60;
 /// this file is written on every boot and read on every stage.
 const POISON_KEPT: usize = 16;
 
+/// How many times a publish re-signs at the next free sequence before it
+/// gives up — the channel would have to move underneath it this many times
+/// inside one publish.
+const PUT_TRIES: usize = 32;
+
 // ── the publisher's key ────────────────────────────────────────────────
 
 /// A root Ed25519 identity — the deliberate exception to "heads are signed
@@ -157,6 +167,16 @@ impl RootKey {
 		let key = match read_key::<32>(secret)? {
 			Some(bytes) => Self::from_bytes(bytes),
 			None => {
+				// A public half with no secret is a verifier, not the publisher.
+				// Minting here would quietly replace the family's release.pub and
+				// detach every node that trusts it.
+				if read_key::<32>(public)?.is_some() {
+					return Err(PoolError::Refused(format!(
+						"{public:?} exists but the secret half doesn't \u{2014} this box \
+						 verifies releases, it doesn't sign them. Copy the publisher's \
+						 release.k here if signing is what you mean."
+					)));
+				}
 				let key = Self::mint();
 				write_key(secret, &key.0.to_bytes())?;
 				log::info!(
@@ -402,6 +422,9 @@ impl Release {
 	/// is not a wire format. The domain string keeps these bytes from ever
 	/// verifying as a head, and a head's from ever verifying as a release.
 	pub fn signing_payload(&self) -> Vec<u8> {
+		// Length prefixes are u32 by design; `publish` refuses anything close,
+		// so a truncating cast here is a caller bug, not a wire state.
+		debug_assert!(self.artifacts.len() as u64 <= u32::MAX as u64);
 		let mut out = Vec::with_capacity(128 + 128 * self.artifacts.len());
 		out.extend_from_slice(b"talebox-release-v1");
 		out.extend_from_slice(&self.format.to_le_bytes());
@@ -442,6 +465,10 @@ impl Release {
 }
 
 fn push_str(out: &mut Vec<u8>, value: &str) {
+	debug_assert!(
+		value.len() as u64 <= u32::MAX as u64,
+		"signing-payload strings are u32-prefixed"
+	);
 	out.extend_from_slice(&(value.len() as u32).to_le_bytes());
 	out.extend_from_slice(value.as_bytes());
 }
@@ -662,6 +689,8 @@ pub struct PublishOptions {
 	pub rollback: bool,
 	/// The head format the shipped build writes. Defaults to this build's.
 	pub pool_format: u32,
+	/// The readers-first wave, if the publisher sets one. See [`Gate`].
+	pub gate: Option<Gate>,
 }
 
 impl Default for PublishOptions {
@@ -672,6 +701,7 @@ impl Default for PublishOptions {
 			notes: String::new(),
 			rollback: false,
 			pool_format: HEAD_FORMAT,
+			gate: None,
 		}
 	}
 }
@@ -752,13 +782,45 @@ impl<'a> Channel<'a> {
 		Ok(signed)
 	}
 
-	/// What the channel points at now. Strict: an unreadable newest head is
-	/// an error, because "run the second-newest release" is never right.
+	/// What the channel points at now: the newest head whose document parses,
+	/// root-verifies, and rides at the sequence it signed.
+	///
+	/// Anyone can carrier-sign a channel head, so junk above the real release
+	/// — a stranger's head at a huge sequence, a torn document, a replayed
+	/// seq — is skipped with a warning, never an error: "stop serving
+	/// updates" must not be something a stranger can write into the heads
+	/// folder. When *nothing* believes, the newest refusal is returned, so a
+	/// family on a future format hears "upgrade first", not "never
+	/// published".
 	pub fn latest(&self) -> PoolResult<Option<SignedRelease>> {
-		match self.pool.latest_head(&self.dataset)? {
-			None => Ok(None),
-			Some(head) => self.read(&head).map(Some),
+		match self.read_down(|_| true)? {
+			(Some(signed), _) => Ok(Some(signed)),
+			(None, Some(refusal)) => Err(refusal),
+			(None, None) => Ok(None),
 		}
+	}
+
+	/// The walk under [`Channel::latest`], [`Channel::publish`] and
+	/// [`Channel::roll_the_head_back`]: heads newest-first, [`Channel::read`]
+	/// each, skip what doesn't hold with a warning, and return the first
+	/// believable document `want` takes — plus the newest refusal, for
+	/// callers that need to say why nothing was believable.
+	fn read_down(
+		&self,
+		mut want: impl FnMut(&SignedRelease) -> bool,
+	) -> PoolResult<(Option<SignedRelease>, Option<PoolError>)> {
+		let mut refusal = None;
+		for head in self.pool.heads().all(&self.dataset)?.iter().rev() {
+			match self.read(head) {
+				Ok(signed) if want(&signed) => return Ok((Some(signed), refusal)),
+				Ok(_) => {},
+				Err(e) => {
+					warn!("Skipping {} seq {}: {e}", self.dataset, head.head.seq);
+					refusal.get_or_insert(e);
+				},
+			}
+		}
+		Ok((None, refusal))
 	}
 
 	/// Every retained release, oldest first. Lenient, because this is the
@@ -776,11 +838,7 @@ impl<'a> Channel<'a> {
 
 	/// Seals the built files into the pool and root-signs a channel head.
 	pub fn publish(&self, key: &RootKey, opts: &PublishOptions) -> PoolResult<Published> {
-		if key.public() != self.root {
-			return Err(PoolError::Signature(
-				"Publishing needs this channel's own release root key",
-			));
-		}
+		self.needs_root(key)?;
 		if opts.version.trim().is_empty() {
 			return Err(PoolError::Format("A release needs a --version".into()));
 		}
@@ -789,7 +847,19 @@ impl<'a> Channel<'a> {
 				"A release with no artifacts is not a release".into(),
 			));
 		}
-		let current = self.latest()?;
+		// The signing payload length-prefixes both of these with a u32
+		if opts.notes.len() as u64 > u32::MAX as u64
+			|| opts.artifacts.len() as u64 > u32::MAX as u64
+		{
+			return Err(PoolError::Refused(
+				"Notes and artifact lists are u32-prefixed in the signing payload; this \
+				 release would not round-trip"
+					.into(),
+			));
+		}
+		// Junk in the walk is tolerated here on purpose: a spammed channel
+		// must still be publishable, or the spam wins.
+		let (current, _) = self.read_down(|_| true)?;
 		if let Some(cur) = &current {
 			if !opts.rollback
 				&& version_cmp(&opts.version, &cur.release.version) != Ordering::Greater
@@ -804,10 +874,9 @@ impl<'a> Channel<'a> {
 		}
 
 		let mut artifacts = vec![];
-		let (mut bytes, mut new_blobs) = (0u64, 0usize);
+		let mut new_blobs = 0usize;
 		for new in &opts.artifacts {
 			let (artifact, fresh) = self.seal_artifact(new)?;
-			bytes += artifact.bytes;
 			new_blobs += usize::from(fresh);
 			artifacts.push(artifact);
 		}
@@ -829,8 +898,9 @@ impl<'a> Channel<'a> {
 				.collect()
 		};
 
-		let seq = self.pool.high_water(&self.dataset)?.seq + 1;
-		let signed = key.sign(Release {
+		let above = current.as_ref().map_or(0, |c| c.release.seq);
+		let replaced = current.map(|c| c.release.version);
+		self.sign_and_put(key, above, replaced, new_blobs, dropped, |seq| Release {
 			format: RELEASE_FORMAT,
 			channel: self.name.clone(),
 			seq,
@@ -839,96 +909,160 @@ impl<'a> Channel<'a> {
 			built_secs: now_secs(),
 			artifacts: artifacts.clone(),
 			rollback: opts.rollback,
-			gate: None,
+			gate: opts.gate.clone(),
 			notes: opts.notes.clone(),
-		});
-		self.put(&signed)?;
-
-		Ok(Published {
-			channel: self.name.clone(),
-			version: signed.release.version,
-			seq,
-			rollback: opts.rollback,
-			replaced: current.map(|c| c.release.version),
-			artifacts,
-			bytes,
-			new_blobs,
-			dropped,
-			secs: now_secs(),
 		})
 	}
 
 	/// *"Fleet-wide rollback = point the head back."*
 	///
-	/// A rewind is somebody replaying an old head, and the high-water
-	/// refuses it. Pointing back moves the sequence **forward** to a new,
-	/// root-signed head carrying the build before this one, verbatim — so
-	/// every node takes it at its next check, and doing it twice puts you
+	/// A rewind is somebody replaying an old head, and a channel's taken
+	/// sequences refuse it. Pointing back moves the sequence **forward** to a
+	/// new, root-signed head carrying the build before this one, verbatim —
+	/// so every node takes it at its next check, and doing it twice puts you
 	/// back where you started. A `git revert`, not a stack.
 	pub fn roll_the_head_back(&self, key: &RootKey) -> PoolResult<Published> {
-		if key.public() != self.root {
-			return Err(PoolError::Signature(
-				"Pointing a channel back needs its own release root key",
-			));
-		}
-		let mut history = self.all()?;
-		let current = history.pop().ok_or_else(|| {
-			PoolError::Refused(format!("'{}' has never been published to", self.name))
+		self.needs_root(key)?;
+		// One walk, stopping at the first build behind the current one — not
+		// `all()`, which would restore the whole retained history.
+		let mut newest: Option<SignedRelease> = None;
+		let (target, _) = self.read_down(|signed| match &newest {
+			None => {
+				newest = Some(signed.clone());
+				false
+			},
+			Some(cur) => signed.release.version != cur.release.version,
 		})?;
-		let target = history
-			.iter()
-			.rev()
-			.find(|s| s.release.version != current.release.version)
+		let current = newest
+			.ok_or_else(|| {
+				PoolError::Refused(format!("'{}' has never been published to", self.name))
+			})?
+			.release;
+		let target = target
 			.ok_or_else(|| {
 				PoolError::Refused(format!(
 					"'{}' has only ever shipped {} \u{2014} there is nothing behind it",
-					self.name, current.release.version
+					self.name, current.version
 				))
-			})?;
+			})?
+			.release;
 
 		// A head that stages into a NotFound is worse than a refusal here
-		for artifact in &target.release.artifacts {
+		for artifact in &target.artifacts {
 			if !self.pool.store().has(&artifact.address) {
 				return Err(PoolError::Refused(format!(
 					"{} is the build before {}, but its {} artifact is no longer in the \
 					 pool \u{2014} publish that build again instead",
-					target.release.version, current.release.version, artifact.name
+					target.version, current.version, artifact.name
 				)));
 			}
 		}
 
-		let seq = self.pool.high_water(&self.dataset)?.seq + 1;
-		let signed = key.sign(Release {
-			format: RELEASE_FORMAT,
-			channel: self.name.clone(),
-			seq,
-			version: target.release.version.clone(),
-			pool_format: target.release.pool_format,
-			built_secs: now_secs(),
-			artifacts: target.release.artifacts.clone(),
-			rollback: true,
-			gate: None,
-			notes: format!(
-				"rollback: {} replaced {} at seq {}",
-				current.release.version, target.release.version, current.release.seq
-			),
-		});
-		self.put(&signed)?;
-
-		Ok(Published {
-			channel: self.name.clone(),
-			version: signed.release.version,
-			seq,
-			rollback: true,
-			replaced: Some(current.release.version),
-			bytes: signed.release.artifacts.iter().map(|a| a.bytes).sum(),
-			artifacts: signed.release.artifacts,
-			// Nothing was sealed: a rollback re-signs the artifacts a past
+		self.sign_and_put(
+			key,
+			current.seq,
+			Some(current.version.clone()),
+			// Nothing is sealed: a rollback re-signs the artifacts a past
 			// release already put in the pool, byte for byte
-			new_blobs: 0,
-			dropped: vec![],
-			secs: now_secs(),
-		})
+			0,
+			vec![],
+			|seq| Release {
+				format: RELEASE_FORMAT,
+				channel: self.name.clone(),
+				seq,
+				version: target.version.clone(),
+				pool_format: target.pool_format,
+				built_secs: now_secs(),
+				artifacts: target.artifacts.clone(),
+				rollback: true,
+				gate: None,
+				notes: format!(
+					"rollback: {} replaced {} at seq {}",
+					current.version, target.version, current.seq
+				),
+			},
+		)
+	}
+
+	/// The shared spine of [`Channel::publish`] and
+	/// [`Channel::roll_the_head_back`]: sign the document at a sequence, seal
+	/// it, and land the head at exactly that sequence — or re-sign at the
+	/// next free one and try again, bounded.
+	///
+	/// `above` is the newest *believable* release's sequence; a stranger's
+	/// carrier head above it is spam to publish past, never a mark to obey.
+	/// [`Pool::snapshot_at`] refuses before anything lands, so a race — a
+	/// concurrent publish, carrier spam — can never leave a durable head
+	/// whose document signs a different sequence.
+	fn sign_and_put(
+		&self,
+		key: &RootKey,
+		above: u64,
+		replaced: Option<String>,
+		new_blobs: usize,
+		dropped: Vec<String>,
+		make: impl Fn(u64) -> Release,
+	) -> PoolResult<Published> {
+		self.needs_root(key)?;
+		let full = || {
+			PoolError::Refused(format!(
+				"'{}' has a head at sequence {}, the last one there is \u{2014} nothing \
+				 can be published above it. Delete that head file and publish again.",
+				self.name,
+				u64::MAX
+			))
+		};
+		// A head at the very top of the sequence space leaves no "next free"
+		// to hand out — said here, clearly, before any sealing is wasted.
+		let heads = self.pool.heads().all(&self.dataset)?;
+		if heads.last().is_some_and(|s| s.head.seq == u64::MAX) {
+			return Err(full());
+		}
+		let mut seq = above + 1;
+		for _ in 0..PUT_TRIES {
+			let signed = key.sign(make(seq));
+			let plain = signed.to_json()?;
+			match self
+				.pool
+				.snapshot_at(&self.dataset, &plain, &Budget::unlimited(), seq)
+			{
+				Ok(_) => {
+					let release = signed.release;
+					return Ok(Published {
+						channel: self.name.clone(),
+						version: release.version,
+						seq: release.seq,
+						rollback: release.rollback,
+						replaced,
+						bytes: release.artifacts.iter().map(|a| a.bytes).sum(),
+						artifacts: release.artifacts,
+						new_blobs,
+						dropped,
+						secs: now_secs(),
+					});
+				},
+				// Somebody took the seat between the walk and the seal — sign
+				// the next free one and try again
+				Err(PoolError::StaleSeq { have, .. }) => {
+					seq = have.checked_add(1).ok_or_else(full)?;
+				},
+				Err(e) => return Err(e),
+			}
+		}
+		Err(PoolError::Refused(format!(
+			"'{}' kept moving underneath this publish; gave up after {PUT_TRIES} tries",
+			self.name
+		)))
+	}
+
+	/// Publishing in any form needs the channel's own release root key.
+	fn needs_root(&self, key: &RootKey) -> PoolResult<()> {
+		if key.public() != self.root {
+			return Err(PoolError::Signature(
+				"Publishing needs this channel's own release root key",
+			));
+		}
+		Ok(())
 	}
 
 	/// Is there anything here that this node should be running?
@@ -972,11 +1106,20 @@ impl<'a> Channel<'a> {
 	/// Pull the artifact, check its address, check the root signature, and
 	/// write it beside the current binary. Nothing is executed.
 	///
-	/// `.part`-then-rename, so a torn stage never leaves anything that looks
-	/// complete enough to exec — and leftovers from one are cleared before
-	/// this one starts.
+	/// The pull is verified *before* the staging area is touched, so a failed
+	/// stage never costs the binary a previous one verified. The write is
+	/// `.part`-then-rename with an fsync, so a torn stage — power loss
+	/// included — never leaves anything that looks complete enough to exec,
+	/// and what was staged is recorded beside it for [`Updater::promote`] to
+	/// re-check.
 	pub fn stage(&self, updater: &Updater, want: &Want) -> PoolResult<Staged> {
-		updater.clear_staged()?;
+		if want.kind != Kind::Node {
+			return Err(PoolError::Refused(format!(
+				"Staging puts the node binary in place; a {} is fetched \
+				 (`release fetch`), not staged",
+				want.kind
+			)));
+		}
 		let release = self
 			.latest()?
 			.ok_or_else(|| {
@@ -1003,7 +1146,7 @@ impl<'a> Channel<'a> {
 			.clone();
 
 		let bytes = self.artifact_bytes(&artifact)?;
-		let path = updater.write_next(&bytes, artifact.mode)?;
+		let path = updater.write_next(&bytes, artifact.mode, &release.version)?;
 		Ok(Staged {
 			channel: self.name.clone(),
 			version: release.version,
@@ -1068,22 +1211,6 @@ impl<'a> Channel<'a> {
 			},
 			fresh,
 		))
-	}
-
-	/// Snapshots the document, which is what puts it under a node-signed
-	/// head at the sequence it claims.
-	fn put(&self, signed: &SignedRelease) -> PoolResult<SignedHead> {
-		let (head, _) =
-			self
-				.pool
-				.snapshot(&self.dataset, &signed.to_json()?, &Budget::unlimited())?;
-		if head.head.seq != signed.release.seq {
-			return Err(PoolError::StaleSeq {
-				have: head.head.seq,
-				got: signed.release.seq,
-			});
-		}
-		Ok(head)
 	}
 }
 
@@ -1219,9 +1346,7 @@ impl Boots {
 		}
 		let text = serde_json::to_vec_pretty(self)
 			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
-		let part = path.with_extension("part");
-		fs::write(&part, text).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
-		fs::rename(&part, path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+		write_atomic(path, &text)
 	}
 
 	/// Starts inside the grace window ending at `now`.
@@ -1405,6 +1530,12 @@ impl Updater {
 	}
 
 	/// Puts the kept binary back and poisons the one that wouldn't run.
+	///
+	/// The boot state is written *before* the rename: the supervisor steers
+	/// by that file, and "state says rolled back, binary still bad" corrects
+	/// itself — the poisoned build fails again and the rename is retried —
+	/// while the other order can leave it asking forever for a rollback that
+	/// already happened.
 	pub fn roll_back(&self) -> PoolResult<Rollback> {
 		let previous = self.previous();
 		if !previous.is_file() {
@@ -1413,47 +1544,88 @@ impl Updater {
 			)));
 		}
 		let mut boots = self.boots();
+		// A kept file the boot state can't name would roll back into a blank
+		// version — refused, because "running who knows what" is not a state
+		let Some(to) = boots.previous.clone() else {
+			return Err(PoolError::Refused(format!(
+				"{previous:?} is here, but the boot state doesn't know what it is. \
+				 Promote it on purpose, or delete it."
+			)));
+		};
 		let record = Rollback {
 			from: boots.version.clone(),
-			to: boots.previous.clone(),
+			to: Some(to.clone()),
 			attempts: boots.recent(self.policy.grace_secs, now_secs()),
 			grace_secs: self.policy.grace_secs,
 			secs: now_secs(),
 		};
-		let current = self.current();
-		fs::rename(&previous, &current)
-			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
-
 		if !record.from.is_empty() && !boots.is_poisoned(&record.from) {
 			boots.poisoned.push(record.from.clone());
 			if boots.poisoned.len() > POISON_KEPT {
 				boots.poisoned.remove(0);
 			}
 		}
-		boots.version = record.to.clone().unwrap_or_default();
+		boots.version = to;
 		boots.previous = None;
 		boots.attempts.clear();
 		boots.healthy_secs = None;
 		boots.installed_secs = Some(record.secs);
 		boots.last_rollback = Some(record.clone());
 		boots.write(&self.boots_path())?;
+
+		let current = self.current();
+		fs::rename(&previous, &current)
+			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
 		Ok(record)
 	}
 
 	/// Puts the staged binary in place, keeping the current one.
 	///
+	/// What gets renamed is re-checked against what [`Channel::stage`]
+	/// recorded — the version asked for, the digest, the length — because a
+	/// rename is not a verification, and the gap between staging and
+	/// promoting can hold a power loss.
+	///
 	/// The supervisor re-execs; this does not. Renaming over the running
 	/// binary is fine on unix — the running process keeps its inode.
 	pub fn promote(&self, version: &str) -> PoolResult<Promotion> {
+		let (current, previous) = (self.current(), self.previous());
+		// A promote that died between its two renames left nothing in front
+		// at all. Heal that first: put the kept binary back.
+		if !current.is_file() && previous.is_file() {
+			fs::rename(&previous, &current)
+				.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+		}
 		let next = self.next();
 		if !next.is_file() {
 			return Err(PoolError::NotFound(format!(
 				"{next:?} \u{2014} stage a release before promoting one"
 			)));
 		}
+		let Some(record) = self.staged_next() else {
+			return Err(PoolError::Refused(format!(
+				"{next:?} has no record of being staged \u{2014} stage a release before \
+				 promoting one"
+			)));
+		};
+		if record.version != version {
+			return Err(PoolError::Refused(format!(
+				"{} is what's staged, not {version} \u{2014} stage the release you mean \
+				 to promote",
+				record.version
+			)));
+		}
+		let bytes = fs::read(&next).map_err(|e| PoolError::Io(format!("{next:?}: {e}")))?;
+		if bytes.len() as u64 != record.bytes
+			|| blake3::hash(&bytes).as_bytes() != &record.digest
+		{
+			return Err(PoolError::Refused(format!(
+				"{next:?} is not the binary stage verified \u{2014} torn or tampered \
+				 with; stage it again"
+			)));
+		}
 		let mut boots = self.boots();
 		let from = (!boots.version.is_empty()).then(|| boots.version.clone());
-		let (current, previous) = (self.current(), self.previous());
 		// A first install has nothing to keep, and must not claim it does
 		let kept = current.is_file();
 		if kept {
@@ -1462,6 +1634,7 @@ impl Updater {
 		}
 		fs::rename(&next, &current)
 			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+		remove_ok(&self.record_path())?;
 
 		let secs = now_secs();
 		boots.previous = kept.then(|| from.clone()).flatten();
@@ -1510,40 +1683,56 @@ impl Updater {
 		Ok(retired)
 	}
 
-	/// Clears a staged binary and anything a torn stage left behind.
+	/// Clears a staged binary, its record, and anything a torn stage left.
 	pub fn clear_staged(&self) -> PoolResult<()> {
-		for path in [self.next(), self.part()] {
-			match fs::remove_file(&path) {
-				Ok(()) => {},
-				Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-				Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
-			}
+		for path in [self.next(), self.part(), self.record_path()] {
+			remove_ok(&path)?;
 		}
 		Ok(())
 	}
 
-	/// `.part`-then-rename, executable bit set before the rename so nothing
-	/// is ever both visible and not-yet-runnable.
-	fn write_next(&self, bytes: &[u8], mode: u32) -> PoolResult<PathBuf> {
+	/// Where [`Channel::stage`] records what it verified.
+	fn record_path(&self) -> PathBuf { self.beside_named("next.json") }
+
+	/// The stage record, if one is readable. Anything else — missing, torn —
+	/// reads as "nothing was staged", which `promote` refuses.
+	fn staged_next(&self) -> Option<StagedNext> {
+		serde_json::from_slice(&fs::read(self.record_path()).ok()?).ok()
+	}
+
+	/// The staged binary and its record, both `.part`-then-rename with an
+	/// fsync (see [`crate::store::persist`]): a torn stage never leaves
+	/// anything that looks complete enough to exec, power loss included. The
+	/// mode is set at creation, so nothing is ever visible and
+	/// not-yet-runnable. A previously staged binary is only replaced by the
+	/// rename — atomically, and after the new one is whole.
+	fn write_next(&self, bytes: &[u8], mode: u32, version: &str) -> PoolResult<PathBuf> {
 		mkdir(&self.dir)?;
-		let (part, next) = (self.part(), self.next());
-		fs::write(&part, bytes).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			if let Err(e) = fs::set_permissions(&part, fs::Permissions::from_mode(mode)) {
-				fs::remove_file(&part).ok();
-				return Err(PoolError::Io(format!("{part:?}: {e}")));
-			}
-		}
-		#[cfg(not(unix))]
-		let _ = mode;
-		if let Err(e) = fs::rename(&part, &next) {
-			fs::remove_file(&part).ok();
-			return Err(PoolError::Io(format!("{next:?}: {e}")));
-		}
+		let next = self.next();
+		persist(&self.part(), &next, bytes, Some(mode))?;
+		let record = StagedNext {
+			version: version.into(),
+			digest: *blake3::hash(bytes).as_bytes(),
+			bytes: bytes.len() as u64,
+		};
+		write_atomic(
+			&self.record_path(),
+			&serde_json::to_vec_pretty(&record)
+				.map_err(|e| PoolError::Format(format!("stage record: {e}")))?,
+		)?;
 		Ok(next)
 	}
+}
+
+/// What `stage` verified, kept beside the staged binary for `promote` to
+/// re-check before any rename.
+#[derive(Serialize, Deserialize)]
+struct StagedNext {
+	version: String,
+	/// `blake3` of the staged bytes — the artifact's plaintext digest.
+	#[serde(with = "hex::serde")]
+	digest: [u8; 32],
+	bytes: u64,
 }
 
 // ── what GC and export see ─────────────────────────────────────────────
@@ -1555,8 +1744,10 @@ struct MarkPeek {
 }
 #[derive(Deserialize)]
 struct MarkArtifacts {
-	#[serde(default)]
-	artifacts: Vec<MarkAddress>,
+	/// `Option` on purpose: an absent (or renamed) list is a layout this
+	/// build doesn't know, and gc must refuse to sweep rather than read it
+	/// as "nothing to keep".
+	artifacts: Option<Vec<MarkAddress>>,
 }
 #[derive(Deserialize)]
 struct MarkAddress {
@@ -1567,9 +1758,10 @@ impl Pool {
 	/// The artifact blobs a release head names — empty for every other
 	/// dataset, for the price of a string comparison.
 	///
-	/// Parsed permissively on purpose: a release from the future must still
-	/// have its artifacts marked, because an incomplete mark set is what
-	/// turns a GC pass into data loss.
+	/// Parsed permissively about *extra* fields, so a release from the future
+	/// still has its artifacts marked — but the list itself must be present:
+	/// a layout that hides it errors, and gc refuses to sweep. Freezing
+	/// deletion is recoverable; sweeping unmarked artifacts is not.
 	pub fn release_artifacts(&self, signed: &SignedHead) -> PoolResult<Vec<Address>> {
 		if !is_channel_dataset(&signed.head.dataset) {
 			return Ok(vec![]);
@@ -1581,14 +1773,14 @@ impl Pool {
 				signed.head.dataset, signed.head.seq
 			))
 		})?;
-		Ok(
-			peek
-				.release
-				.artifacts
-				.into_iter()
-				.map(|a| a.address)
-				.collect(),
-		)
+		let artifacts = peek.release.artifacts.ok_or_else(|| {
+			PoolError::Format(format!(
+				"release head {} seq {} has no artifact list this build can see \u{2014} \
+				 refusing to mark it as empty",
+				signed.head.dataset, signed.head.seq
+			))
+		})?;
+		Ok(artifacts.into_iter().map(|a| a.address).collect())
 	}
 
 	/// Seals one whole plaintext as one blob, saying whether it was new.
@@ -1708,7 +1900,14 @@ impl fmt::Display for Check {
 				f,
 				"{} to {version}.\n  `release stage --into . --channel {}`, then promote and \
 				 restart \u{2014} or run the node with TALEBOX_UPDATE={} and it does this itself.",
-				if *rollback { "roll back" } else { "update" },
+				// A published *rollback* can still be newer than what runs here
+				// (this node skipped the bad build); moving to it is an update,
+				// and saying "roll back" would be a lie
+				if *rollback && version_cmp(version, &self.running) != Ordering::Greater {
+					"roll back"
+				} else {
+					"update"
+				},
 				self.channel,
 				self.channel
 			),

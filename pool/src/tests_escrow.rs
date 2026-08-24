@@ -272,6 +272,131 @@ fn a_named_secret_map_carries_more_than_two() {
 }
 
 #[test]
+fn opening_a_kit_never_clobbers_live_keys() {
+	let dir = tmp("clobber");
+	let keys = dir.join("keys");
+	let secrets = keyring();
+	secrets.write_into(&keys).unwrap();
+
+	// Identical bytes: a quiet no-op, not a refusal and not a rewrite
+	let written = secrets.write_into(&keys).unwrap();
+	assert_eq!(written.len(), 3);
+	assert_eq!(fs::read(keys.join("family.k")).unwrap(), vec![2u8; 32]);
+
+	// A live key with different bytes: refused, named, and nothing written —
+	// opening an old household's kit over `keys/` must not eat `family.k`,
+	// because every blob sealed under the live key dies with it.
+	fs::write(keys.join("family.k"), vec![9u8; 32]).unwrap();
+	let err = secrets.write_into(&keys).unwrap_err();
+	assert!(matches!(err, PoolError::Refused(_)), "{err}");
+	assert!(
+		err.to_string().contains("family.k"),
+		"names the file: {err}"
+	);
+	assert!(
+		err.to_string().contains("--force"),
+		"says the override: {err}"
+	);
+	assert_eq!(
+		fs::read(keys.join("family.k")).unwrap(),
+		vec![9u8; 32],
+		"a refusal writes nothing at all"
+	);
+
+	// `--force` is the deliberate override
+	secrets.overwrite_into(&keys).unwrap();
+	assert_eq!(fs::read(keys.join("family.k")).unwrap(), vec![2u8; 32]);
+}
+
+#[test]
+fn a_tampered_label_is_caught_on_open() {
+	// The name list is the envelope's public label, outside the AEAD — the
+	// one thing a tamperer can rewrite without tripping the tag.
+	let (mut escrow, passphrase) =
+		escrow_seal_with(&keyring(), &cheap(), DICEWARE_WORDS).unwrap();
+	escrow.names = vec!["nothing-useful.txt".into()];
+	let err = escrow.open(passphrase.as_str()).unwrap_err();
+	assert!(matches!(err, PoolError::Refused(_)), "{err}");
+	assert!(err.to_string().contains("label"), "{err}");
+
+	// An emptied label — "nothing useful in here" — is the same lie
+	let (mut escrow, passphrase) =
+		escrow_seal_with(&keyring(), &cheap(), DICEWARE_WORDS).unwrap();
+	escrow.names.clear();
+	assert!(matches!(
+		escrow.open(passphrase.as_str()),
+		Err(PoolError::Refused(_))
+	));
+}
+
+#[test]
+fn an_inflated_kdf_is_refused_before_any_memory_is_spent() {
+	// ~256 GiB of declared m_cost would OOM or stall the recovery box before
+	// any authenticity check could run. Refused on sight instead.
+	let (mut inflated, passphrase) =
+		escrow_seal_with(&keyring(), &cheap(), DICEWARE_WORDS).unwrap();
+	inflated.kdf.m_cost_kib = 256 * 1024 * 1024;
+	let start = std::time::Instant::now();
+	let err = inflated.open(passphrase.as_str()).unwrap_err();
+	assert!(matches!(err, PoolError::Refused(_)), "{err}");
+	assert!(err.to_string().contains("tampered"), "{err}");
+	assert!(
+		start.elapsed() < std::time::Duration::from_secs(1),
+		"the refusal must come before deriving anything"
+	);
+
+	let mut stalled = escrow_seal_with(&keyring(), &cheap(), DICEWARE_WORDS)
+		.unwrap()
+		.0;
+	stalled.kdf.t_cost = u32::MAX;
+	assert!(matches!(
+		stalled.open("whatever"),
+		Err(PoolError::Refused(_))
+	));
+
+	// The headroom is generous on purpose: a real future raise fits under it
+	Kdf::hostile().check_cost().unwrap();
+	Kdf {
+		m_cost_kib: ARGON2_M_COST_KIB * 8,
+		..Kdf::hostile()
+	}
+	.check_cost()
+	.unwrap();
+}
+
+#[test]
+fn an_unreadable_escrow_object_is_reported_never_denied() {
+	let dir = tmp("unreadable");
+	let pool = Pool::open_at(
+		dir.join("pool"),
+		&dir.join("keys/family.k"),
+		&dir.join("keys/node.k"),
+	)
+	.unwrap();
+	pool
+		.snapshot("chunk", b"a graph", &Budget::unlimited())
+		.unwrap();
+	// Something landed in the escrow dataset that isn't an envelope
+	pool
+		.snapshot(ESCROW_DATASET, b"not an envelope", &Budget::unlimited())
+		.unwrap();
+
+	let report = export(&pool, &ExportOptions {
+		out: dir.join("family.tale"),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(!report.escrow);
+	assert!(report.escrow_problem.is_some(), "{report}");
+
+	// "none — run `escrow seal`" here would send somebody off to mint a new
+	// kit and invalidate the card in their safe. Say what is true instead.
+	let text = report.to_string();
+	assert!(text.contains("can't be read"), "{text}");
+	assert!(!text.contains("run `escrow seal`"), "{text}");
+}
+
+#[test]
 fn the_escrow_object_hangs_from_a_head_and_lands_in_exports() {
 	let dir = tmp("in_pool");
 	let pool = Pool::open_at(

@@ -61,8 +61,7 @@ impl TokenStore for FileToken {
 		if let Some(dir) = self.path.parent() {
 			fs::create_dir_all(dir)?;
 		}
-		fs::write(&self.path, token)?;
-		restrict(&self.path)
+		write_restricted(&self.path, token.as_bytes())
 	}
 	fn clear(&self) -> io::Result<()> {
 		match fs::remove_file(&self.path) {
@@ -72,13 +71,30 @@ impl TokenStore for FileToken {
 	}
 }
 
+/// `0600` from the first byte — never a window where a secret sits readable
+/// under the process umask. The same guarantee as `pool::seal::write_key`,
+/// re-stated here because `pool` must never be a client dependency.
 #[cfg(unix)]
-fn restrict(path: &Path) -> io::Result<()> {
-	use std::os::unix::fs::PermissionsExt;
-	fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+fn write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
+	use std::{io::Write, os::unix::fs::OpenOptionsExt};
+	// A leftover file keeps its old permissions through `create`; start over.
+	if let Err(err) = fs::remove_file(path) {
+		if err.kind() != ErrorKind::NotFound {
+			return Err(err);
+		}
+	}
+	let mut file = fs::File::options()
+		.write(true)
+		.create(true)
+		.truncate(true)
+		.mode(0o600)
+		.open(path)?;
+	file.write_all(bytes)
 }
 #[cfg(not(unix))]
-fn restrict(_path: &Path) -> io::Result<()> { Ok(()) }
+fn write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
+	fs::write(path, bytes)
+}
 
 // ── the device's own name ──────────────────────────────────────────────
 
@@ -139,8 +155,7 @@ impl DeviceKey {
 				fs::create_dir_all(dir)?;
 			}
 		}
-		fs::write(path, key.key.to_bytes())?;
-		restrict(path)?;
+		write_restricted(path, &key.key.to_bytes())?;
 		info!("Minted device {} at '{}'.", key.id(), path.display());
 		Ok(key)
 	}

@@ -20,7 +20,7 @@ use crate::{
 	seal::Address,
 	store::Store,
 	tests::{age_out, dbish, node_key, pool},
-	Budget, NoWire, Node, Placer, Policy, Pool, PoolResult, Spread, SECS_IN_DAY,
+	Budget, NoWire, Node, Placer, Policy, Pool, PoolError, PoolResult, Spread, SECS_IN_DAY,
 };
 
 // ── scaffolding ────────────────────────────────────────────────────────
@@ -443,6 +443,85 @@ fn heal_respects_the_budget_and_calls_it_a_pause() {
 		pool.heal(&Policy::default(), &nodes, &paced).unwrap().short,
 		0,
 		"the drain finished, in its own time"
+	);
+}
+
+/// **The loudest number.** `worst_copies` is only meaningful when
+/// `checked > 0` — and then a `0` means a reachable blob is at zero copies,
+/// which is the one census line nobody may mistake for "nothing to say".
+#[test]
+fn heal_reports_a_blob_at_zero_copies_as_zero() {
+	let (pool, _dir) = pool("heal_zero");
+	let (head, _) = pool
+		.snapshot("chunk", &dbish(5_000, 83), &Budget::unlimited())
+		.unwrap();
+	let blobs = pool.blobs_of(&head).unwrap();
+	// A chunk, not the manifest — the walk still has to reach it by name
+	let victim = blobs[1];
+	pool.store().delete(&victim).unwrap();
+
+	// No wire: heal can count and report, but cannot conjure a local copy
+	// of content this node no longer holds.
+	let one = Policy {
+		copies: 1,
+		..Default::default()
+	};
+	let healed = pool
+		.heal(&one, &[pool.self_node()], &HealOpts {
+			missing_for_secs: 0,
+			budget: Budget::unlimited(),
+		})
+		.unwrap();
+	assert_eq!(healed.checked, blobs.len());
+	assert_eq!((healed.short, healed.repaired), (1, 0));
+	assert_eq!(
+		healed.worst_copies, 0,
+		"zero from a pass that looked is a blob at zero copies"
+	);
+	assert_eq!(healed.unreadable_heads, 0);
+}
+
+/// One dataset's manifest is gone; heal still tends the others and counts
+/// the head it had to skip. GC, whose mark set authorizes deletion, is the
+/// strict twin: the same pool refuses to sweep at all.
+#[test]
+fn heal_survives_an_unreadable_manifest_and_gc_refuses_to() {
+	let (pool, _dir) = pool("heal_unreadable");
+	let (broken, _) = pool
+		.snapshot("chunk", &dbish(2_000, 89), &Budget::unlimited())
+		.unwrap();
+	let (fine, _) = pool
+		.snapshot("tuvok/chunk", &dbish(2_000, 97), &Budget::unlimited())
+		.unwrap();
+	pool.store().delete(&broken.head.manifest).unwrap();
+
+	let one = Policy {
+		copies: 1,
+		..Default::default()
+	};
+	let healed = pool
+		.heal(&one, &[pool.self_node()], &HealOpts {
+			missing_for_secs: 0,
+			budget: Budget::unlimited(),
+		})
+		.unwrap();
+	assert_eq!(
+		healed.unreadable_heads, 1,
+		"the skip is counted, not hidden"
+	);
+	assert_eq!(
+		healed.checked,
+		pool.blobs_of(&fine).unwrap().len(),
+		"the readable dataset was still tended, blob for blob"
+	);
+	assert_eq!(healed.worst_copies, 1);
+
+	assert!(
+		matches!(
+			pool.gc(&Policy::default(), SECS_IN_DAY),
+			Err(PoolError::NotFound(_))
+		),
+		"an incomplete mark set never authorizes a sweep"
 	);
 }
 

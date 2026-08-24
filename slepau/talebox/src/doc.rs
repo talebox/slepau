@@ -637,8 +637,8 @@ impl fmt::Display for Bootstrap {
 /// worst gap, and this is the gap that leaves a family with all its photos
 /// and no way to say who is in the family.
 const ESCROW_THE_ROOT: &str = "\
-	Escrow it: `talebox escrow seal --force`. A recovery kit that restores\n\
-	the estate but not root.k restores everything except the ability to say\n\
+	Escrow it: `talebox escrow seal`. A recovery kit that restores the\n\
+	estate but not root.k restores everything except the ability to say\n\
 	who is in the federation.";
 
 // ── sign ───────────────────────────────────────────────────────────────
@@ -732,7 +732,7 @@ fn not_the_root(doc_path: &Path, secret: &Path) -> PoolError {
 		 doc.\nThat is the design, not a gap: the doc decides who is in the \
 		 federation,\nso exactly one box holds the pen.\n\n{who}\n\n\
 		 If this box is meant to be that one, the key comes back out of the \
-		 recovery\nkit: `talebox escrow open --kit <family.tale> --out <dir>`."
+		 recovery\nkit: `talebox escrow open <family.tale> --out <dir>`."
 	))
 }
 

@@ -6,6 +6,12 @@ use chacha20poly1305::{
 	aead::{Aead, Payload},
 	KeyInit, XChaCha20Poly1305, XNonce,
 };
+
+/// The AEAD over a 32-byte key. The key types *are* `[u8; 32]`, so there is
+/// no "not 32 bytes" branch to carry around — here or in escrow.
+pub(crate) fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
+	XChaCha20Poly1305::new(key.into())
+}
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{PoolError, PoolResult};
@@ -107,9 +113,7 @@ impl FamilyKey {
 		let packed = zstd::encode_all(plain, ZSTD_LEVEL)
 			.map_err(|e| PoolError::Io(format!("zstd: {e}")))?;
 		let nonce = self.nonce(plain);
-		let cipher = XChaCha20Poly1305::new_from_slice(&self.0)
-			.map_err(|_| PoolError::Seal("Family key is not 32 bytes"))?;
-		let body = cipher
+		let body = cipher(&self.0)
 			.encrypt(&XNonce::from(nonce), Payload {
 				msg: &packed,
 				aad: &[SEAL_FORMAT],
@@ -136,9 +140,7 @@ impl FamilyKey {
 		}
 		let mut nonce = [0u8; 24];
 		nonce.copy_from_slice(&sealed[1..HEADER_LEN]);
-		let cipher = XChaCha20Poly1305::new_from_slice(&self.0)
-			.map_err(|_| PoolError::Seal("Family key is not 32 bytes"))?;
-		let packed = cipher
+		let packed = cipher(&self.0)
 			.decrypt(&XNonce::from(nonce), Payload {
 				msg: &sealed[HEADER_LEN..],
 				aad: &[SEAL_FORMAT],
@@ -172,16 +174,12 @@ pub fn write_key32(path: &Path, bytes: &[u8; 32]) -> PoolResult<()> {
 	write_key(path, bytes)
 }
 
+/// `0600` from the first byte — never a window where a secret sits readable
+/// under the process umask — and atomic, like every other file this crate
+/// writes.
 pub(crate) fn write_key(path: &Path, bytes: &[u8]) -> PoolResult<()> {
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent).map_err(|e| PoolError::Io(format!("{parent:?}: {e}")))?;
 	}
-	fs::write(path, bytes).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-			.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
-	}
-	Ok(())
+	crate::store::persist(&path.with_extension("part"), path, bytes, Some(0o600))
 }

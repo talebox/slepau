@@ -225,6 +225,20 @@ fn a_snapshot_round_trips() {
 }
 
 #[test]
+fn an_empty_snapshot_round_trips() {
+	let (pool, _dir) = pool("empty");
+	let (head, stats) = pool.snapshot("x", b"", &Budget::unlimited()).unwrap();
+	assert_eq!(head.head.seq, 1);
+	assert_eq!(stats.plain_bytes, 0);
+	assert_eq!(
+		pool.restore("x").unwrap(),
+		b"",
+		"a dataset that is empty today restores to empty, not to an error"
+	);
+	assert_eq!(pool.high_water("x").unwrap().seq, 1);
+}
+
+#[test]
 fn an_insertion_moves_only_a_chunk_or_two() {
 	let (pool, _dir) = pool("insertion");
 	let before = dbish(70_000, 11);
@@ -288,6 +302,28 @@ fn scrub_flags_exactly_the_flipped_blob() {
 	assert!(matches!(pool.restore("chunk"), Err(PoolError::Corrupt(_))));
 }
 
+/// A *lost* blob re-hashes as nothing, so scrub checks the other direction
+/// too: reachable-from-heads but not on disk lands in `missing`, and
+/// `is_clean()` means restorable, not merely intact.
+#[test]
+fn scrub_sees_a_blob_that_is_simply_gone() {
+	let (pool, _dir) = pool("scrub_missing");
+	let (head, _) = pool
+		.snapshot("chunk", &dbish(5_000, 61), &Budget::unlimited())
+		.unwrap();
+	assert!(pool.scrub().unwrap().is_clean());
+
+	let victim = pool.manifest_of(&head).unwrap().chunks[1];
+	pool.store().delete(&victim).unwrap();
+
+	let dirty = pool.scrub().unwrap();
+	assert_eq!(dirty.missing, vec![victim], "gone, and named");
+	assert!(dirty.corrupt.is_empty(), "gone is not the same as corrupt");
+	assert_eq!(dirty.unreadable_heads, 0);
+	assert!(!dirty.is_clean());
+	assert!(matches!(pool.restore("chunk"), Err(PoolError::NotFound(_))));
+}
+
 #[test]
 fn heads_only_move_forward() {
 	let (pool, dir) = pool("high_water");
@@ -332,6 +368,38 @@ fn heads_only_move_forward() {
 	.unwrap();
 	assert_eq!(pool.latest_head("chunk").unwrap().unwrap().head.seq, 5);
 	assert_eq!(pool.restore("chunk").unwrap(), data);
+
+	// Two writers racing on one dataset: the sequence is taken, signed and
+	// accepted in one critical section, so both heads land at distinct
+	// sequences — the old race let one silently overwrite the other.
+	let (a, b) = std::thread::scope(|s| {
+		let a = s.spawn(|| {
+			pool
+				.snapshot("chunk", &data, &Budget::unlimited())
+				.unwrap()
+				.0
+		});
+		let b = s.spawn(|| {
+			pool
+				.snapshot("chunk", &data, &Budget::unlimited())
+				.unwrap()
+				.0
+		});
+		(a.join().unwrap(), b.join().unwrap())
+	});
+	let mut seqs = [a.head.seq, b.head.seq];
+	seqs.sort();
+	assert_eq!(seqs, [6, 7], "two writers, two sequences");
+	for seq in seqs {
+		assert!(
+			pool
+				.root()
+				.join(format!("heads/chunk/{seq:020}.json"))
+				.is_file(),
+			"both heads are on disk, neither overwrote the other"
+		);
+	}
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 7);
 }
 
 #[test]
@@ -395,6 +463,120 @@ fn a_head_from_the_future_is_refused_clearly() {
 		pool.heads().accept(&epoch),
 		Err(PoolError::FromTheFuture { .. })
 	));
+}
+
+// ── unreadable is not absent ───────────────────────────────────────
+
+/// **The mark set never silently shrinks.** A head file this box can't
+/// *read* is not a head that doesn't exist: enumeration errors instead of
+/// skipping, and gc — whose mark set authorizes deletion — errors with it.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_head_is_an_error_not_an_absence() {
+	use std::os::unix::fs::PermissionsExt;
+	let (pool, _dir) = pool("unreadable_head");
+	let data = dbish(1_000, 53);
+	pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+
+	let path = pool.root().join("heads/chunk/00000000000000000001.json");
+	fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+	if fs::read(&path).is_ok() {
+		return; // root reads through permission bits; nothing to pin here
+	}
+	assert!(
+		matches!(pool.heads().all("chunk"), Err(PoolError::Io(_))),
+		"unreadable must not read as an empty history"
+	);
+	assert!(matches!(pool.latest_head("chunk"), Err(PoolError::Io(_))));
+	assert!(
+		pool.gc(&Policy::default(), SECS_IN_DAY).is_err(),
+		"an incomplete mark set must never authorize a sweep"
+	);
+
+	fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+/// **Anti-rollback survives I/O errors.** An unreadable `high.json` must
+/// not read as seq 0 — that would quietly accept a replay of history the
+/// pool has already moved past.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_high_water_never_reads_as_seq_zero() {
+	use std::os::unix::fs::PermissionsExt;
+	let (pool, _dir) = pool("unreadable_high");
+	let (first, _) = pool
+		.snapshot("chunk", &dbish(500, 59), &Budget::unlimited())
+		.unwrap();
+
+	let high = pool.root().join("heads/chunk/high.json");
+	fs::set_permissions(&high, fs::Permissions::from_mode(0o000)).unwrap();
+	if fs::read(&high).is_ok() {
+		return; // root reads through permission bits; nothing to pin here
+	}
+	assert!(matches!(pool.high_water("chunk"), Err(PoolError::Io(_))));
+	assert!(
+		matches!(pool.heads().accept(&first), Err(PoolError::Io(_))),
+		"a stale head is refused as an error, never accepted as fresh"
+	);
+
+	fs::set_permissions(&high, fs::Permissions::from_mode(0o644)).unwrap();
+	assert_eq!(
+		pool.heads().accept(&first),
+		Err(PoolError::StaleSeq { have: 1, got: 1 }),
+		"readable again, the same replay is the ordinary refusal"
+	);
+}
+
+/// **A channel can't be wedged.** Anyone can carrier-sign a `release_*`
+/// head, so a head at a huge sequence must not move any monotonic mark —
+/// channels keep no high-water. A taken sequence is simply taken: first
+/// writer wins, and an identical replay is a no-op.
+#[test]
+fn a_channel_head_at_a_huge_seq_wedges_nothing() {
+	let (pool, _dir) = pool("channel_wedge");
+	let carrier = NodeKey::mint();
+	let at = |seq: u64, manifest: &[u8]| {
+		carrier.sign(Head {
+			format: HEAD_FORMAT,
+			dataset: "release_stable".into(),
+			manifest: Address::of(manifest),
+			seq,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+			applied: Applied::default(),
+		})
+	};
+
+	let wedge = at(u64::MAX, b"a stranger's head at the top of the range");
+	pool.heads().accept(&wedge).unwrap();
+	assert_eq!(
+		pool.high_water("release_stable").unwrap().seq,
+		0,
+		"a channel head never touches the high-water"
+	);
+
+	// A later legitimate head at a small free sequence still lands
+	pool.heads().accept(&at(1, b"the real release")).unwrap();
+
+	// A taken sequence is taken…
+	assert_eq!(
+		pool
+			.heads()
+			.accept(&at(u64::MAX, b"a different story at the same seq")),
+		Err(PoolError::StaleSeq {
+			have: u64::MAX,
+			got: u64::MAX,
+		})
+	);
+	// …and replaying the identical head is a no-op, not a conflict
+	pool.heads().accept(&wedge).unwrap();
+
+	// Sequences are 1-based here like everywhere else
+	assert_eq!(
+		pool.heads().accept(&at(0, b"zero")),
+		Err(PoolError::StaleSeq { have: 0, got: 0 })
+	);
 }
 
 // ── the applied set (D3) ───────────────────────────────────────────
@@ -639,6 +821,35 @@ fn a_fresh_head_lets_the_sweep_run() {
 	assert_eq!(pool.restore("chunk").unwrap(), data);
 }
 
+/// **A dedup hit is a touch.** `Store::put` on content already held
+/// refreshes the blob's mtime, so a blob a snapshot just re-referenced
+/// reads as young to the sweep — a gc racing that snapshot can't reap it.
+#[test]
+fn a_blob_a_put_just_re_referenced_is_not_sweepable() {
+	let (pool, _dir) = pool("dedup_sweep");
+	// A fresh head, so the freshness gate lets the sweep run at all
+	pool
+		.snapshot("chunk", &dbish(1_000, 67), &Budget::unlimited())
+		.unwrap();
+
+	let album = pool.put_sealed(b"the family album").unwrap();
+	age_out(&pool, &album, 10 * SECS_IN_DAY);
+
+	// Ten days orphaned, then re-put: same bytes, same address, fresh clock
+	assert_eq!(pool.put_sealed(b"the family album").unwrap(), album);
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.swept, 0);
+	assert!(
+		pool.store().has(&album),
+		"the re-referenced blob is young again"
+	);
+
+	// …and with nobody re-referencing it, it is exactly what the sweep is for
+	age_out(&pool, &album, 10 * SECS_IN_DAY);
+	assert_eq!(pool.gc(&Policy::default(), SECS_IN_DAY).unwrap().swept, 1);
+	assert!(!pool.store().has(&album));
+}
+
 #[test]
 fn retention_parses() {
 	assert_eq!("90d,12m".parse::<Retention>().unwrap(), Retention {
@@ -655,9 +866,11 @@ fn retention_parses() {
 		monthly: 0
 	});
 	assert_eq!(Retention::default().to_string(), "90d,12m");
-	for bad in ["", "90", "90x", "d", "0d,0m", "-1d"] {
+	// Multi-byte last characters included: this parses a config field and a
+	// placement doc, so "12µ" is a refusal, never a char-boundary panic.
+	for bad in ["", "90", "90x", "d", "0d,0m", "-1d", "12µ", "90д"] {
 		assert!(
-			bad.parse::<Retention>().is_err(),
+			matches!(bad.parse::<Retention>(), Err(PoolError::Format(_))),
 			"'{bad}' should not parse"
 		);
 	}
@@ -794,27 +1007,40 @@ fn a_spent_budget_pauses_and_the_next_call_resumes() {
 fn a_crash_leaves_no_blob_that_looks_complete() {
 	let (pool, dir) = pool("partials");
 	let address = pool.put_sealed(b"whole").unwrap();
-	let leftover = pool
+	let leaf = pool
 		.store()
 		.path_of(&address)
 		.parent()
 		.unwrap()
-		.join("deadbeef.1234-0.part");
-	fs::write(&leftover, b"half a blob").unwrap();
+		.to_path_buf();
+
+	// A crash's leftover is a part nobody has touched in a long time…
+	let stale = leaf.join("deadbeef.1234-0.part");
+	fs::write(&stale, b"half a blob").unwrap();
+	fs::File::options()
+		.write(true)
+		.open(&stale)
+		.unwrap()
+		.set_modified(SystemTime::now() - Duration::from_secs(2 * 3600))
+		.unwrap();
+	// …while a seal in flight in a second process looks just like it, fresh
+	let fresh = leaf.join("cafef00d.5678-0.part");
+	fs::write(&fresh, b"a seal in flight").unwrap();
 
 	assert_eq!(
 		pool.store().addresses().unwrap(),
 		vec![address],
 		"a .part is never mistaken for a blob"
 	);
-	// Re-opening reaps it
+	// Re-opening reaps the crash and leaves the live writer alone
 	Pool::open_at(
 		dir.join("pool"),
 		&dir.join("keys/family.k"),
 		&dir.join("keys/node.k"),
 	)
 	.unwrap();
-	assert!(!leftover.exists());
+	assert!(!stale.exists(), "the stale part is reaped");
+	assert!(fresh.exists(), "a fresh part may still have a live writer");
 }
 
 #[test]

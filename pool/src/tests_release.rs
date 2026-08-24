@@ -13,7 +13,7 @@ use crate::{
 	release::{
 		host_target, is_channel_dataset, root_public, version_cmp, BootPolicy, Boots,
 		Channel, Kind, NewArtifact, PublishOptions, Release, RootKey, SignedRelease, Updater,
-		Verdict, Want, BOOT_GRACE_SECS, BOOT_TRIES, RELEASE_FORMAT, STABLE,
+		Verdict, Want, BOOT_GRACE_SECS, BOOT_TRIES, CANARY, RELEASE_FORMAT, STABLE,
 	},
 	seal::write_key,
 	tests::TmpDir,
@@ -175,8 +175,9 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 		.is_err());
 
 	// …and the other way: any key can *carry* a release head — the node
-	// signature is a carrier there — but the document inside still says
-	// seq 1, so the channel refuses to read it: the root signs the ordering.
+	// signature is a carrier there — so a forged head lands at a free seq.
+	// But the document inside still says seq 1, so `read` skips it and the
+	// channel keeps serving the real release: the root signs the ordering.
 	let root_bytes: [u8; 32] = fs::read(dir.join("keys/release.k"))
 		.unwrap()
 		.try_into()
@@ -188,10 +189,12 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 		..head.head.clone()
 	});
 	pool.heads().accept(&forged).unwrap();
-	assert!(
-		channel.latest().is_err(),
-		"a replayed document at a forged sequence is refused on read"
+	let served = channel.latest().unwrap().expect("still served");
+	assert_eq!(
+		served.release.seq, 1,
+		"the forged carrier head is invisible"
 	);
+	assert_eq!(served.release.version, "0.1.0");
 
 	// One key wearing both hats still cannot swap its own signatures: the
 	// payloads carry different domain strings, so neither covers the other.
@@ -334,18 +337,38 @@ fn a_release_from_the_future_is_refused_not_panicked() {
 		)
 		.unwrap();
 
-	let err = channel.latest().unwrap_err();
+	// A document this build can't parse can't be authenticated either, so
+	// the walk skips it — with a warning — and keeps serving the release
+	// below. This is the line that must not be a panic: a box that bricks
+	// itself on an update it cannot read is worse than a box on 0.1.0.
+	let served = channel.latest().unwrap().unwrap();
+	assert_eq!(served.release.version, "0.1.0");
+	assert_eq!(channel.check("0.1.0", None).verdict, Verdict::UpToDate);
+
+	// A channel that has *only* ever spoken from the future still says why
+	// there is nothing to run, instead of "never published".
+	let empty = Channel::open(&pool, key.public(), CANARY).unwrap();
+	let future = key.sign(Release {
+		format: RELEASE_FORMAT + 1,
+		channel: CANARY.into(),
+		seq: 1,
+		..signed.release.clone()
+	});
+	pool
+		.snapshot(
+			empty.dataset(),
+			&future.to_json().unwrap(),
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	let err = empty.latest().unwrap_err();
 	assert_eq!(err, PoolError::FromTheFuture {
 		what: "release",
 		found: RELEASE_FORMAT + 1,
 		understood: RELEASE_FORMAT,
 	});
 	assert!(err.to_string().contains("upgrade first"), "{err}");
-
-	// The node keeps running what it has and says why. This is the line
-	// that must not be a panic: a box that bricks itself on an update it
-	// cannot read is worse than a box that stays on 0.1.0.
-	let check = channel.check("0.1.0", None);
+	let check = empty.check("0.1.0", None);
 	assert!(
 		matches!(&check.verdict, Verdict::Refused(why) if why.contains("upgrade first")),
 		"{check}"
@@ -353,7 +376,7 @@ fn a_release_from_the_future_is_refused_not_panicked() {
 	assert!(!check.actionable());
 	assert!(check.head.is_none());
 	assert!(matches!(
-		channel.stage(&Updater::at(dir.join("bin"), "talebox"), &Want::default()),
+		empty.stage(&Updater::at(dir.join("bin"), "talebox"), &Want::default()),
 		Err(PoolError::FromTheFuture { .. })
 	));
 
@@ -447,12 +470,21 @@ fn a_rewind_is_refused_and_a_rollback_is_not() {
 	assert_eq!(second.seq, 2);
 	assert_eq!(second.replaced.as_deref(), Some("0.1.0"));
 
-	// An accidental rewind: the old head, replayed. The high-water refuses
-	// it exactly as it refuses a stale snapshot.
+	// An accidental rewind: the old head, replayed byte for byte. A taken
+	// sequence is taken — the replay is a no-op and the channel is where
+	// it was.
 	let heads = pool.heads().all(channel.dataset()).unwrap();
+	pool.heads().accept(&heads[0]).unwrap();
+	assert_eq!(channel.latest().unwrap().unwrap().release.version, "0.2.0");
+	// …a *different* head at a taken sequence is refused: first writer wins
+	let squatter = NodeKey::load_or_mint(&dir.join("keys/squatter.k")).unwrap();
+	let squat = squatter.sign(Head {
+		seq: 1,
+		..heads[1].head.clone()
+	});
 	assert_eq!(
-		pool.heads().accept(&heads[0]),
-		Err(PoolError::StaleSeq { have: 2, got: 1 })
+		pool.heads().accept(&squat),
+		Err(PoolError::StaleSeq { have: 1, got: 1 })
 	);
 	// …and a fat-fingered --version is caught before it is signed
 	let err = publish_one(&channel, &key, &dir, "0.1.0", &old).unwrap_err();
@@ -466,23 +498,41 @@ fn a_rewind_is_refused_and_a_rollback_is_not() {
 	assert_eq!(rolled.seq, 3);
 	assert!(rolled.rollback);
 	assert_eq!(rolled.replaced.as_deref(), Some("0.2.0"));
-	assert_eq!(pool.high_water(channel.dataset()).unwrap().seq, 3);
+	// Channels keep no high-water — anyone can carry a head, so a monotonic
+	// mark would be a stranger's to move. The taken sequence is the record.
+	assert_eq!(pool.high_water(channel.dataset()).unwrap().seq, 0);
+	assert_eq!(
+		pool
+			.latest_head(channel.dataset())
+			.unwrap()
+			.unwrap()
+			.head
+			.seq,
+		3
+	);
 
 	let now = channel.latest().unwrap().unwrap().release;
 	assert_eq!(now.version, "0.1.0");
 	assert!(now.rollback);
 	assert_eq!(now.artifacts[0].bytes, old.len() as u64);
-	assert_eq!(channel.check("0.2.0", None).verdict, Verdict::Update {
+	let check = channel.check("0.2.0", None);
+	assert_eq!(check.verdict, Verdict::Update {
 		version: "0.1.0".into(),
 		rollback: true
 	});
+	assert!(check.to_string().contains("roll back to 0.1.0"), "{check}");
+	// …while a node that never ran the bad build sees the same rollback
+	// release as what it is for *it*: an update, said truthfully.
+	let check = channel.check("0.0.5", None);
+	assert!(check.to_string().contains("update to 0.1.0"), "{check}");
 	// The node that takes it gets the older binary back, byte for byte
 	let updater = Updater::at(dir.join("bin"), "talebox");
 	let staged = channel.stage(&updater, &Want::default()).unwrap();
 	assert_eq!(fs::read(&staged.path).unwrap(), old);
 
 	// A genuine release replayed at a sequence its publisher never signed
-	// for is refused: the root signs the ordering, the node only carries it.
+	// for is skipped on read: the root signs the ordering, the node only
+	// carries it — and junk at the top must not hide the channel under it.
 	let lying = key.sign(Release {
 		seq: 99,
 		..now.clone()
@@ -494,8 +544,15 @@ fn a_rewind_is_refused_and_a_rollback_is_not() {
 			&Budget::unlimited(),
 		)
 		.unwrap();
-	let err = channel.latest().unwrap_err();
+	let head = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	assert_eq!(head.head.seq, 4);
+	let err = channel.read(&head).unwrap_err();
 	assert!(err.to_string().contains("rode in on head seq 4"), "{err}");
+	assert_eq!(
+		channel.latest().unwrap().unwrap().release.version,
+		"0.1.0",
+		"the walk skips the junk and serves the rollback below"
+	);
 
 	assert_eq!(version_cmp("0.2.0", "0.10.0"), std::cmp::Ordering::Less);
 	assert_eq!(version_cmp("1.2.10", "1.2.9"), std::cmp::Ordering::Greater);
@@ -543,24 +600,56 @@ fn staging_writes_beside_the_current_binary_and_keeps_the_previous() {
 
 	// A torn stage leaves nothing that looks complete. The artifact goes
 	// bad mid-flight; what must not happen is a half-written `next`.
+	let third = program(27, 28_000);
+	publish_one(&channel, &key, &dir, "0.3.0", &third).unwrap();
 	let address = channel.latest().unwrap().unwrap().release.artifacts[0].address;
 	let path = pool.store().path_of(&address);
-	let mut sealed = fs::read(&path).unwrap();
-	*sealed.last_mut().unwrap() ^= 1;
-	fs::write(&path, &sealed).unwrap();
+	let sealed = fs::read(&path).unwrap();
+	let mut torn = sealed.clone();
+	*torn.last_mut().unwrap() ^= 1;
+	fs::write(&path, &torn).unwrap();
 	fs::write(updater.dir().join("talebox.next.part"), b"junk").unwrap();
 
 	assert!(channel.stage(&updater, &Want::default()).is_err());
 	assert!(!updater.next().exists(), "no half-staged binary");
-	assert!(
-		!updater.dir().join("talebox.next.part").exists(),
-		"and no leftovers pretending to be one"
-	);
 	assert_eq!(fs::read(updater.current()).unwrap(), second, "still 0.2.0");
 	assert!(matches!(
 		updater.promote("0.3.0"),
 		Err(PoolError::NotFound(_))
 	));
+
+	// The blob comes back (a heal, a re-import) and the stage lands —
+	// eating the junk part on the way, because a `.part` is never trusted.
+	fs::write(&path, &sealed).unwrap();
+	let staged = channel.stage(&updater, &Want::default()).unwrap();
+	assert_eq!(fs::read(&staged.path).unwrap(), third);
+	assert!(
+		!updater.dir().join("talebox.next.part").exists(),
+		"no leftovers pretending to be a binary"
+	);
+
+	// A *failed* stage must not cost the binary a previous one verified:
+	// 0.4.0's artifact goes bad, and 0.3.0 stays staged and promotable.
+	publish_one(&channel, &key, &dir, "0.4.0", &program(33, 29_000)).unwrap();
+	let address = channel.latest().unwrap().unwrap().release.artifacts[0].address;
+	let path = pool.store().path_of(&address);
+	let mut torn = fs::read(&path).unwrap();
+	*torn.last_mut().unwrap() ^= 1;
+	fs::write(&path, &torn).unwrap();
+	assert!(channel.stage(&updater, &Want::default()).is_err());
+	assert_eq!(fs::read(updater.next()).unwrap(), third, "0.3.0 kept");
+	updater.promote("0.3.0").unwrap();
+	assert_eq!(fs::read(updater.current()).unwrap(), third);
+
+	// Staging is for the binary the supervisor execs; an APK beside it
+	// pretending to be one is a caller bug, said out loud.
+	let err = channel
+		.stage(&updater, &Want {
+			kind: Kind::Apk,
+			..Default::default()
+		})
+		.unwrap_err();
+	assert!(err.to_string().contains("not staged"), "{err}");
 }
 
 #[test]
@@ -1118,4 +1207,238 @@ fn a_strangers_release_is_refused_at_import() {
 		"{}",
 		report.heads_refused[0].reason
 	);
+}
+
+/// The audit's wedge: anyone can carrier-sign a channel head, so a
+/// stranger's head at a huge sequence must be spam the channel walks past,
+/// never a mark it obeys — reads keep serving the real release, and the
+/// publisher publishes right over it.
+#[test]
+fn a_strangers_carrier_head_cannot_wedge_the_channel() {
+	let (pool, dir) = pool("wedge");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(83, 30_000)).unwrap();
+	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+
+	// A stranger carrier-signs a head far above the channel. It is accepted
+	// — anyone can carry — and changes nothing a node acts on.
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+	let spam = stranger.sign(Head {
+		seq: 1 << 40,
+		..real.head.clone()
+	});
+	pool.heads().accept(&spam).unwrap();
+
+	let check = channel.check("0.0.9", None);
+	assert_eq!(check.verdict, Verdict::Update {
+		version: "0.1.0".into(),
+		rollback: false
+	});
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	let staged = channel.stage(&updater, &Want::default()).unwrap();
+	assert_eq!(staged.version, "0.1.0");
+
+	// …and the publisher publishes right past it: the squatted sequence is
+	// taken, so the release re-signs at the next free one, above the spam.
+	let published =
+		publish_one(&channel, &key, &dir, "0.2.0", &program(89, 31_000)).unwrap();
+	assert_eq!(published.seq, (1 << 40) + 1);
+	assert_eq!(channel.latest().unwrap().unwrap().release.version, "0.2.0");
+
+	// The very top of the sequence space is the one seat nothing can
+	// publish above. Reads still work; publish says exactly what happened.
+	let top = stranger.sign(Head {
+		seq: u64::MAX,
+		..real.head.clone()
+	});
+	pool.heads().accept(&top).unwrap();
+	assert_eq!(channel.latest().unwrap().unwrap().release.version, "0.2.0");
+	assert_eq!(channel.check("0.2.0", None).verdict, Verdict::UpToDate);
+	let err = publish_one(&channel, &key, &dir, "0.3.0", &program(97, 32_000)).unwrap_err();
+	assert!(err.to_string().contains("last one there is"), "{err}");
+}
+
+/// `promote` trusts nothing it didn't verify itself: the staged binary is
+/// re-hashed against what `stage` recorded, and the wrong version — or no
+/// record at all — is a refusal, not a rename.
+#[test]
+fn promote_renames_nothing_it_cannot_verify() {
+	let (pool, dir) = pool("promote_verify");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let bytes = program(101, 28_000);
+	publish_one(&channel, &key, &dir, "0.1.0", &bytes).unwrap();
+	let updater = Updater::at(dir.join("bin"), "talebox");
+
+	// A torn `next` — truncated after staging — must never reach the front.
+	let staged = channel.stage(&updater, &Want::default()).unwrap();
+	fs::write(&staged.path, &bytes[..bytes.len() / 2]).unwrap();
+	let err = updater.promote("0.1.0").unwrap_err();
+	assert!(err.to_string().contains("stage it again"), "{err}");
+	assert!(!updater.current().exists(), "nothing half-promoted");
+
+	// The wrong version is a refusal too: promoting says a name out loud,
+	// and the name has to match what was staged.
+	channel.stage(&updater, &Want::default()).unwrap();
+	let err = updater.promote("9.9.9").unwrap_err();
+	assert!(err.to_string().contains("0.1.0"), "{err}");
+
+	// No record at all (an old stage, a hand-copied file): refused with
+	// directions rather than exec'd on faith.
+	fs::remove_file(dir.join("bin/talebox.next.json")).unwrap();
+	let err = updater.promote("0.1.0").unwrap_err();
+	assert!(err.to_string().contains("stage a release"), "{err}");
+
+	// Staged properly, it promotes.
+	channel.stage(&updater, &Want::default()).unwrap();
+	updater.promote("0.1.0").unwrap();
+	assert_eq!(fs::read(updater.current()).unwrap(), bytes);
+
+	// A promote that died between its two renames leaves no binary in
+	// front at all; the next one puts the kept build back before it starts.
+	publish_one(&channel, &key, &dir, "0.2.0", &program(103, 29_000)).unwrap();
+	channel.stage(&updater, &Want::default()).unwrap();
+	updater.promote("0.2.0").unwrap();
+	fs::remove_file(updater.current()).unwrap();
+	assert!(updater.previous().is_file(), "the half-swap under test");
+	channel.stage(&updater, &Want::default()).unwrap();
+	updater.promote("0.2.0").unwrap();
+	assert_eq!(
+		fs::read(updater.current()).unwrap(),
+		program(103, 29_000),
+		"healed, then promoted"
+	);
+	assert_eq!(
+		fs::read(updater.previous()).unwrap(),
+		bytes,
+		"the heal kept a rollback target"
+	);
+}
+
+/// A genuine release replayed from one channel into another — even at a
+/// sequence that matches — is refused by the channel check on read.
+#[test]
+fn a_canary_release_cannot_be_replayed_into_stable() {
+	let (pool, dir) = pool("cross_channel");
+	let key = root(&dir);
+	let canary = Channel::open(&pool, key.public(), CANARY).unwrap();
+	publish_one(&canary, &key, &dir, "0.1.0", &program(107, 26_000)).unwrap();
+
+	// The canary document, re-sealed under stable's dataset key at the same
+	// sequence: the root signature holds, the seq even matches the head —
+	// but the document names canary, and that is the refusal.
+	let doc = canary.latest().unwrap().unwrap();
+	assert_eq!(doc.release.seq, 1);
+	pool
+		.snapshot(
+			"release_stable",
+			&doc.to_json().unwrap(),
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	let stable = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let head = pool.latest_head(stable.dataset()).unwrap().unwrap();
+	assert_eq!(head.head.seq, 1, "the seq matches; the channel doesn't");
+	let err = stable.read(&head).unwrap_err();
+	assert!(err.to_string().contains("says channel 'canary'"), "{err}");
+	let check = stable.check("0.0.9", None);
+	assert!(
+		matches!(&check.verdict, Verdict::Refused(why) if why.contains("canary")),
+		"{check}"
+	);
+	assert!(!check.actionable());
+}
+
+/// A box holding only `release.pub` is a verifier. "Minting" a root there
+/// would silently replace the family's release.pub and detach every node
+/// that trusts it.
+#[test]
+fn a_verifier_with_only_the_public_half_never_mints() {
+	let dir = tmp("verifier_no_mint");
+	let key = root(&dir);
+	fs::remove_file(dir.join("keys/release.k")).unwrap();
+	let Err(err) =
+		RootKey::load_or_mint(&dir.join("keys/release.k"), &dir.join("keys/release.pub"))
+	else {
+		panic!("a verifier minted itself a root key");
+	};
+	assert!(err.to_string().contains("verifies releases"), "{err}");
+	assert!(!dir.join("keys/release.k").exists(), "nothing was minted");
+	assert_eq!(
+		root_public(&dir.join("keys/release.pub")).unwrap(),
+		key.public(),
+		"release.pub untouched"
+	);
+}
+
+/// The wave is the publisher's to set: a gate rides the options into the
+/// signed document and comes back out on every node that reads it.
+#[test]
+fn a_gated_publish_round_trips() {
+	let (pool, dir) = pool("gated_publish");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let gate = crate::release::Gate {
+		beacon: "0.1.0".into(),
+		readers: 2,
+		grace_secs: 60,
+		owner_last: true,
+	};
+	let path = built(&dir, "talebox", &program(109, 27_000));
+	channel
+		.publish(&key, &PublishOptions {
+			version: "0.1.0".into(),
+			artifacts: vec![NewArtifact {
+				kind: Kind::Node,
+				target: host_target(),
+				path,
+				name: None,
+			}],
+			gate: Some(gate.clone()),
+			..Default::default()
+		})
+		.unwrap();
+
+	let signed = channel.latest().unwrap().unwrap();
+	assert_eq!(signed.verify(&key.public()), Ok(()));
+	assert_eq!(signed.release.gate, Some(gate.clone()));
+	// …and a node's check hands the gate to whoever counts the beacons
+	let check = channel.check("0.0.9", None);
+	assert_eq!(
+		check.head.as_ref().and_then(|r| r.gate.as_ref()),
+		Some(&gate)
+	);
+	assert!(pool.heads().all(channel.dataset()).unwrap().len() == 1);
+}
+
+/// gc's mark peek must never read "artifact list absent" as "no artifacts"
+/// — an unknown layout freezes deletion instead of authorizing it.
+#[test]
+fn a_release_head_hiding_its_artifacts_freezes_marking() {
+	let (pool, _dir) = pool("mark_peek");
+
+	// A future layout that renamed the list: the peek errors, so gc refuses
+	// to sweep rather than sweeping everything the head names.
+	pool
+		.snapshot(
+			"release_stable",
+			br#"{"release":{"format":1,"binaries":[]}}"#,
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	let head = pool.latest_head("release_stable").unwrap().unwrap();
+	let err = pool.release_artifacts(&head).unwrap_err();
+	assert!(err.to_string().contains("refusing to mark"), "{err}");
+
+	// A genuinely empty list is not an error — it is an answer.
+	pool
+		.snapshot(
+			"release_stable",
+			br#"{"release":{"artifacts":[]}}"#,
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	let head = pool.latest_head("release_stable").unwrap().unwrap();
+	assert_eq!(pool.release_artifacts(&head).unwrap(), vec![]);
 }

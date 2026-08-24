@@ -2,9 +2,11 @@
 
 use std::{
 	fs,
+	io::Write,
 	path::{Path, PathBuf},
 	process,
 	sync::atomic::{AtomicU64, Ordering},
+	time::SystemTime,
 };
 
 use log::warn;
@@ -14,6 +16,11 @@ use crate::{seal::Address, PoolError, PoolResult};
 /// Disambiguates two threads writing the same address at the same instant;
 /// without it they'd race on one `.part` name and rename each other's bytes.
 static PART: AtomicU64 = AtomicU64::new(0);
+
+/// How old a `.part` file must be before [`Store::sweep_partials`] reaps it.
+/// A live writer holds one for milliseconds; an hour means a second process
+/// opening the same pool never reaps a seal in flight.
+const PART_STALE_SECS: u64 = 60 * 60;
 
 /// Blobs live at `<root>/blobs/<aa>/<bb>/<address>`, two bytes of fan-out.
 /// 65536 leaf directories keeps any one of them small enough that a `readdir`
@@ -27,6 +34,15 @@ impl Store {
 		let root = root.into().join("blobs");
 		mkdir(&root)?;
 		Ok(Self { root })
+	}
+
+	/// A read-only view over an existing `blobs/` tree: nothing is created,
+	/// so it works off a write-protected disc. For readers like `verify`;
+	/// calling the write half of the API through it is a caller bug.
+	pub fn read_only(root: impl Into<PathBuf>) -> Self {
+		Self {
+			root: root.into().join("blobs"),
+		}
 	}
 
 	pub fn path_of(&self, address: &Address) -> PathBuf {
@@ -63,6 +79,14 @@ impl Store {
 		let address = Address::of(bytes);
 		let path = self.path_of(&address);
 		if path.is_file() {
+			// A dedup hit still refreshes the clock: the sweep's "young blob"
+			// gate reads mtime, and a blob a snapshot just re-referenced must
+			// not look abandoned to a gc racing that snapshot.
+			fs::File::options()
+				.append(true)
+				.open(&path)
+				.and_then(|f| f.set_modified(SystemTime::now()))
+				.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
 			return Ok(address);
 		}
 		let dir = path.parent().expect("blob path has a parent");
@@ -72,11 +96,7 @@ impl Store {
 			process::id(),
 			PART.fetch_add(1, Ordering::Relaxed)
 		));
-		fs::write(&part, bytes).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
-		if let Err(e) = fs::rename(&part, &path) {
-			fs::remove_file(&part).ok();
-			return Err(PoolError::Io(format!("{path:?}: {e}")));
-		}
+		persist(&part, &path, bytes, None)?;
 		Ok(address)
 	}
 
@@ -84,7 +104,12 @@ impl Store {
 	/// is an error at the door, never something a caller tries to unseal.
 	pub fn get(&self, address: &Address) -> PoolResult<Vec<u8>> {
 		let path = self.path_of(address);
-		let bytes = fs::read(&path).map_err(|_| PoolError::NotFound(address.to_string()))?;
+		// Absent and unreadable are different answers: a permissions error or
+		// a dying disk must not read as "not found" to a restore or a scrub.
+		let bytes = fs::read(&path).map_err(|e| match e.kind() {
+			std::io::ErrorKind::NotFound => PoolError::NotFound(address.to_string()),
+			_ => PoolError::Io(format!("{path:?}: {e}")),
+		})?;
 		if Address::of(&bytes) != *address {
 			return Err(PoolError::Corrupt(address.to_string()));
 		}
@@ -92,12 +117,7 @@ impl Store {
 	}
 
 	pub fn delete(&self, address: &Address) -> PoolResult<()> {
-		let path = self.path_of(address);
-		match fs::remove_file(&path) {
-			Ok(()) => Ok(()),
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-			Err(e) => Err(PoolError::Io(format!("{path:?}: {e}"))),
-		}
+		remove_ok(&self.path_of(address))
 	}
 
 	/// Every address the store holds. Names that don't parse as an address
@@ -125,12 +145,16 @@ impl Store {
 	}
 
 	/// Reaps `.part` leftovers from a crash. Cheap; call it at pool open.
+	///
+	/// Only parts old enough ([`PART_STALE_SECS`]) that no live writer can
+	/// still own them: a CLI opening the pool beside the running service
+	/// must not reap a seal in flight and error its rename.
 	pub fn sweep_partials(&self) -> PoolResult<usize> {
 		let mut swept = 0;
 		for a in read_dir(&self.root)? {
 			for b in read_dir(&a)? {
 				for blob in read_dir(&b)? {
-					if blob.extension().is_some_and(|e| e == "part") {
+					if blob.extension().is_some_and(|e| e == "part") && is_stale(&blob) {
 						fs::remove_file(&blob).ok();
 						swept += 1;
 					}
@@ -138,6 +162,81 @@ impl Store {
 			}
 		}
 		Ok(swept)
+	}
+}
+
+fn is_stale(part: &Path) -> bool {
+	fs::metadata(part)
+		.and_then(|m| m.modified())
+		.ok()
+		.and_then(|t| t.elapsed().ok())
+		.is_none_or(|age| age.as_secs() > PART_STALE_SECS)
+}
+
+/// Writes `bytes` to `part`, fsyncs, renames onto `path`, then fsyncs the
+/// parent directory — the rename is never durable before the bytes are, so
+/// power loss can't leave a file that looks complete. The one atomic-write
+/// implementation in the crate; blobs, heads, ledgers and keys all come
+/// through here.
+///
+/// `mode` (unix) is set at creation, so a secret is never readable under the
+/// process umask, not even for the moment before a chmod.
+pub(crate) fn persist(
+	part: &Path,
+	path: &Path,
+	bytes: &[u8],
+	mode: Option<u32>,
+) -> PoolResult<()> {
+	// A leftover part keeps its old permissions through `create(true)`, so
+	// it must not be reused when a mode matters.
+	if mode.is_some() {
+		fs::remove_file(part).ok();
+	}
+	let mut options = fs::File::options();
+	options.write(true).create(true).truncate(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		if let Some(mode) = mode {
+			options.mode(mode);
+		}
+	}
+	#[cfg(not(unix))]
+	let _ = mode;
+	let written = options.open(part).and_then(|mut file| {
+		file.write_all(bytes)?;
+		file.sync_all()
+	});
+	if let Err(e) = written {
+		fs::remove_file(part).ok();
+		return Err(PoolError::Io(format!("{part:?}: {e}")));
+	}
+	if let Err(e) = fs::rename(part, path) {
+		fs::remove_file(part).ok();
+		return Err(PoolError::Io(format!("{path:?}: {e}")));
+	}
+	// The rename has to reach the disk too, or a power cut can forget the
+	// file ever had its final name.
+	#[cfg(unix)]
+	if let Some(dir) = path.parent() {
+		fs::File::open(dir)
+			.and_then(|d| d.sync_all())
+			.map_err(|e| PoolError::Io(format!("{dir:?}: {e}")))?;
+	}
+	Ok(())
+}
+
+/// `.part`-then-rename beside `path`, for the small JSON files.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> PoolResult<()> {
+	persist(&path.with_extension("part"), path, bytes, None)
+}
+
+/// `remove_file` where "already gone" is success.
+pub(crate) fn remove_ok(path: &Path) -> PoolResult<()> {
+	match fs::remove_file(path) {
+		Ok(()) => Ok(()),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+		Err(e) => Err(PoolError::Io(format!("{path:?}: {e}"))),
 	}
 }
 

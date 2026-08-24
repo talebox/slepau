@@ -40,18 +40,28 @@ pub struct ScrubResult {
 	pub checked: usize,
 	pub bytes: u64,
 	pub corrupt: Vec<Address>,
-	pub secs: u64,
+	/// Reachable from a head but not on disk — the loss a re-hash can't
+	/// see, because a deleted blob is nothing to re-hash. Filled by
+	/// [`crate::Pool::scrub`]; the keyless [`scrub`] can't know.
+	pub missing: Vec<Address>,
+	/// Heads the reachability walk had to skip — `missing` is only as
+	/// complete as this is zero.
+	pub unreadable_heads: usize,
+	/// When the pass began — a timestamp, not a duration.
+	pub started_secs: u64,
 }
 
 impl ScrubResult {
-	pub fn is_clean(&self) -> bool { self.corrupt.is_empty() }
+	pub fn is_clean(&self) -> bool {
+		self.corrupt.is_empty() && self.missing.is_empty() && self.unreadable_heads == 0
+	}
 }
 
 /// Re-hashes every blob. No keys needed — that is the whole reason the
 /// address is over the ciphertext.
 pub fn scrub(store: &Store) -> PoolResult<ScrubResult> {
 	let mut result = ScrubResult {
-		secs: crate::now_secs(),
+		started_secs: crate::now_secs(),
 		..Default::default()
 	};
 	for address in store.addresses()? {
@@ -90,13 +100,19 @@ impl FromStr for Retention {
 			monthly: 0,
 		};
 		for term in v.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-			let (count, unit) = term.split_at(term.len() - 1);
-			let count: u32 = count
+			// By char, not by byte: this parses a config field and a placement
+			// doc, and a multi-byte last character must be a refusal, not a
+			// char-boundary panic.
+			let (idx, unit) = term
+				.char_indices()
+				.last()
+				.expect("terms are non-empty, filtered above");
+			let count: u32 = term[..idx]
 				.parse()
 				.map_err(|_| PoolError::Format(format!("Bad retention term '{term}'")))?;
 			match unit {
-				"d" => out.daily = count,
-				"m" => out.monthly = count,
+				'd' => out.daily = count,
+				'm' => out.monthly = count,
 				_ => {
 					return Err(PoolError::Format(format!(
 						"Bad retention unit '{unit}' in '{term}', want 'd' or 'm'"
@@ -239,9 +255,10 @@ pub struct HealResult {
 	///
 	/// The one number that separates "seven files are a copy short" from "one
 	/// file is down to its last copy", which are the same `short` count and
-	/// very different evenings. `0` means the pass checked nothing — the
-	/// safety screen reads a zero here as "the pass didn't say" and stays
-	/// quiet rather than inventing a worst case.
+	/// very different evenings. Only meaningful when `checked > 0`: a pass
+	/// that looked at nothing didn't say, and a `0` from a pass that *did*
+	/// look means a blob is at zero copies — the loudest number there is,
+	/// never one to stay quiet about.
 	pub worst_copies: usize,
 	/// Copies actually placed, which is not the same as blobs made whole: a
 	/// blob two copies short and repaired once counts one here and stays
@@ -255,7 +272,11 @@ pub struct HealResult {
 	/// failure: the ledger remembers, so the next pass picks up where this
 	/// one stopped.
 	pub budget_exhausted: bool,
-	pub secs: u64,
+	/// Heads the pass had to skip (unreadable, unbelievable) — those
+	/// datasets were tended only as far as their readable heads reach.
+	pub unreadable_heads: usize,
+	/// When the pass began — a timestamp, not a duration.
+	pub started_secs: u64,
 }
 
 /// When each address was first *seen* short, so that "missing" can mean
@@ -293,8 +314,6 @@ impl HealLedger {
 	pub fn write(&self, path: &Path) -> PoolResult<()> {
 		let text = serde_json::to_vec(self)
 			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
-		let part = path.with_extension("part");
-		fs::write(&part, text).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
-		fs::rename(&part, path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+		crate::store::write_atomic(path, &text)
 	}
 }

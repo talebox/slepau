@@ -4,7 +4,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
 	path::{Path, PathBuf},
-	sync::RwLock,
+	sync::{Mutex, RwLock},
 };
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
 	release::is_channel_dataset,
 	seal::{read_key, write_key, Address},
-	store::{mkdir, read_dir},
+	store::{mkdir, read_dir, remove_ok, write_atomic},
 	PoolError, PoolResult,
 };
 
@@ -506,6 +506,10 @@ pub struct Heads {
 	/// kind of lock and for the same reason as `enrolled`: the answer
 	/// changes when a doc lands, long after every service took its `&Pool`.
 	pen: RwLock<Pen>,
+	/// Serializes every head write. Without it, two writers both read the
+	/// same high-water, both sign seq n+1, and the second rename silently
+	/// replaces a head the first caller believes was durably accepted.
+	write: Mutex<()>,
 }
 
 impl Heads {
@@ -517,6 +521,7 @@ impl Heads {
 			enrolled: RwLock::new(vec![node]),
 			mine: node,
 			pen: RwLock::new(Pen::Held),
+			write: Mutex::new(()),
 		})
 	}
 
@@ -528,7 +533,7 @@ impl Heads {
 	/// a doc receipt like any other and needs no restart.
 	pub fn stage(&self, owns: impl IntoIterator<Item = String>) {
 		let pen = Pen::staging(owns);
-		log::warn!(
+		log::info!(
 			"This pool is a shared stage: it will publish heads for {} dataset(s) \
 			 it owns, and for nothing else.",
 			match &pen {
@@ -649,10 +654,67 @@ impl Heads {
 
 	pub fn high_water(&self, dataset: &str) -> PoolResult<HighWater> {
 		let path = self.high_path(dataset);
-		let Ok(text) = fs::read_to_string(&path) else {
-			return Ok(HighWater::default());
+		// Only "not there yet" reads as a fresh dataset. Anything else — a
+		// permissions error, a dying disk — must error, or the anti-rollback
+		// this file *is* silently reads as seq 0 and accepts a replay.
+		let text = match fs::read_to_string(&path) {
+			Ok(text) => text,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+				return Ok(HighWater::default())
+			},
+			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
 		serde_json::from_str(&text).map_err(|e| PoolError::Format(format!("{path:?}: {e}")))
+	}
+
+	/// One head file: `Ok(None)` when it exists but can't be believed (bad
+	/// JSON, bad signature — logged and skippable), `Err` when the disk
+	/// itself failed. The distinction keeps gc's mark set honest: a head
+	/// this box can't *read* is not a head that doesn't exist, and an
+	/// incomplete mark set must never authorize a sweep.
+	fn load(
+		&self,
+		dataset: &str,
+		path: &Path,
+		enrolled: &[[u8; 32]],
+	) -> PoolResult<Option<SignedHead>> {
+		let text = match fs::read_to_string(path) {
+			Ok(text) => text,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
+		};
+		let signed: SignedHead = match serde_json::from_str(&text) {
+			Ok(signed) => signed,
+			Err(e) => {
+				warn!("Ignoring head {path:?}: {e}");
+				return Ok(None);
+			},
+		};
+		// A release head's node key is a carrier, not an authority — see
+		// [`SignedHead::verify_carrier`].
+		let verdict = if is_channel_dataset(dataset) {
+			signed.verify_carrier()
+		} else {
+			signed.verify_any(enrolled)
+		};
+		match verdict {
+			Ok(()) => Ok(Some(signed)),
+			Err(e) => {
+				warn!("Ignoring head {path:?}: {e}");
+				Ok(None)
+			},
+		}
+	}
+
+	/// The dataset's head files, sorted by name — which is sequence order,
+	/// because the names are zero-padded for exactly this.
+	fn head_paths(&self, dataset: &str) -> PoolResult<Vec<PathBuf>> {
+		let mut paths: Vec<PathBuf> = read_dir(&self.dir(dataset))?
+			.into_iter()
+			.filter(|p| !p.is_dir() && p.file_name().is_none_or(|n| n != "high.json"))
+			.collect();
+		paths.sort();
+		Ok(paths)
 	}
 
 	/// Every *verified* head for a dataset, ascending by sequence. Heads that
@@ -661,33 +723,25 @@ impl Heads {
 	pub fn all(&self, dataset: &str) -> PoolResult<Vec<SignedHead>> {
 		let mut out = vec![];
 		let enrolled = self.enrolled();
-		for path in read_dir(&self.dir(dataset))? {
-			if path.is_dir() || path.file_name().is_some_and(|n| n == "high.json") {
-				continue;
-			}
-			let Ok(text) = fs::read_to_string(&path) else {
-				continue;
-			};
-			match serde_json::from_str::<SignedHead>(&text) {
-				// A release head's node key is a carrier, not an authority — see
-				// [`SignedHead::verify_carrier`].
-				Ok(signed) => match if is_channel_dataset(dataset) {
-					signed.verify_carrier()
-				} else {
-					signed.verify_any(&enrolled)
-				} {
-					Ok(()) => out.push(signed),
-					Err(e) => warn!("Ignoring head {path:?}: {e}"),
-				},
-				Err(e) => warn!("Ignoring head {path:?}: {e}"),
+		for path in self.head_paths(dataset)? {
+			if let Some(signed) = self.load(dataset, &path, &enrolled)? {
+				out.push(signed);
 			}
 		}
 		out.sort_by_key(|s| s.head.seq);
 		Ok(out)
 	}
 
+	/// The highest verified head, read from the top down: one verification
+	/// is the usual price, not one per retained head.
 	pub fn latest(&self, dataset: &str) -> PoolResult<Option<SignedHead>> {
-		Ok(self.all(dataset)?.pop())
+		let enrolled = self.enrolled();
+		for path in self.head_paths(dataset)?.iter().rev() {
+			if let Some(signed) = self.load(dataset, path, &enrolled)? {
+				return Ok(Some(signed));
+			}
+		}
+		Ok(None)
 	}
 
 	/// The highest verified head for a dataset **that `node` signed**.
@@ -705,9 +759,15 @@ impl Heads {
 		dataset: &str,
 		node: &[u8; 32],
 	) -> PoolResult<Option<SignedHead>> {
-		let mut all = self.all(dataset)?;
-		all.retain(|signed| &signed.node == node);
-		Ok(all.pop())
+		let enrolled = self.enrolled();
+		for path in self.head_paths(dataset)?.iter().rev() {
+			if let Some(signed) = self.load(dataset, path, &enrolled)? {
+				if &signed.node == node {
+					return Ok(Some(signed));
+				}
+			}
+		}
+		Ok(None)
 	}
 
 	/// Verifies, refuses anything at or below the high-water, then persists.
@@ -716,6 +776,47 @@ impl Heads {
 	/// leaves a head that is simply re-acceptable, never a high-water
 	/// pointing at a head that isn't there.
 	pub fn accept(&self, signed: &SignedHead) -> PoolResult<()> {
+		let _guard = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		self.accept_locked(signed)
+	}
+
+	/// Takes the dataset's next sequence under the writer lock, lets the
+	/// caller sign a head at it, and accepts the result — one critical
+	/// section, so two writers can never both sign seq n+1.
+	///
+	/// `want`: a caller that already promised a sequence to somebody (a
+	/// release document signs its own) says so, and is refused with
+	/// [`PoolError::StaleSeq`] *before* anything lands if the dataset moved
+	/// under it.
+	pub(crate) fn accept_next<F>(
+		&self,
+		dataset: &str,
+		want: Option<u64>,
+		sign: F,
+	) -> PoolResult<SignedHead>
+	where
+		F: FnOnce(u64) -> SignedHead,
+	{
+		let _guard = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		let next = if is_channel_dataset(dataset) {
+			self.max_seq_on_disk(dataset)? + 1
+		} else {
+			self.high_water(dataset)?.seq + 1
+		};
+		if let Some(want) = want {
+			if want != next {
+				return Err(PoolError::StaleSeq {
+					have: next - 1,
+					got: want,
+				});
+			}
+		}
+		let signed = sign(next);
+		self.accept_locked(&signed)?;
+		Ok(signed)
+	}
+
+	fn accept_locked(&self, signed: &SignedHead) -> PoolResult<()> {
 		let dataset = &signed.head.dataset;
 		Self::check_name(dataset)?;
 		// Release heads are carrier-verified: the publisher's node isn't
@@ -731,6 +832,32 @@ impl Heads {
 		if signed.node == self.mine {
 			self.pen().may_publish(dataset)?;
 		}
+		let path = self.path_of(dataset, signed.head.seq);
+		if is_channel_dataset(dataset) {
+			// Sequences are 1-based; a head at 0 is refused as the nonsense it is.
+			if signed.head.seq == 0 {
+				return Err(PoolError::StaleSeq { have: 0, got: 0 });
+			}
+			// A channel's rollback protection is the root-signed document
+			// inside (whose signed seq must match the head's on read), so the
+			// high-water stays out of it: anyone can carrier-sign a head, and
+			// letting one move a monotonic mark would let a stranger's head
+			// at a huge sequence wedge the channel for the real publisher
+			// forever. A taken sequence is taken — first writer wins, and a
+			// replay of the same head is a no-op.
+			match self.load(dataset, &path, &[])? {
+				Some(existing) if existing == *signed => return Ok(()),
+				Some(_) => {
+					return Err(PoolError::StaleSeq {
+						have: signed.head.seq,
+						got: signed.head.seq,
+					})
+				},
+				None => {},
+			}
+			mkdir(&self.dir(dataset))?;
+			return write_json(&path, signed);
+		}
 		let high = self.high_water(dataset)?;
 		// Sequences are 1-based, so a fresh dataset's high-water of 0 refuses
 		// nothing real and a head at 0 is refused as the nonsense it is.
@@ -741,22 +868,35 @@ impl Heads {
 			});
 		}
 		mkdir(&self.dir(dataset))?;
-		write_json(&self.path_of(dataset, signed.head.seq), signed)?;
+		write_json(&path, signed)?;
 		write_json(&self.high_path(dataset), &HighWater {
 			seq: signed.head.seq,
 			key_epoch: signed.head.key_epoch,
 		})
 	}
 
+	/// The highest sequence any head *file* sits at, believable or not —
+	/// what [`Heads::accept_next`] hands out next for channel datasets,
+	/// which keep no high-water.
+	fn max_seq_on_disk(&self, dataset: &str) -> PoolResult<u64> {
+		let mut max = 0;
+		for path in self.head_paths(dataset)? {
+			let seq = path
+				.file_name()
+				.and_then(|n| n.to_str())
+				.and_then(|n| n.strip_suffix(".json"))
+				.and_then(|n| n.parse::<u64>().ok());
+			if let Some(seq) = seq {
+				max = max.max(seq);
+			}
+		}
+		Ok(max)
+	}
+
 	/// Drops a head the retention policy no longer keeps. The high-water
 	/// never moves down with it — that's the whole point of a high-water.
 	pub fn forget(&self, dataset: &str, seq: u64) -> PoolResult<()> {
-		let path = self.path_of(dataset, seq);
-		match fs::remove_file(&path) {
-			Ok(()) => Ok(()),
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-			Err(e) => Err(PoolError::Io(format!("{path:?}: {e}"))),
-		}
+		remove_ok(&self.path_of(dataset, seq))
 	}
 }
 
@@ -765,7 +905,5 @@ impl Heads {
 fn write_json<T: Serialize>(path: &Path, value: &T) -> PoolResult<()> {
 	let text = serde_json::to_string(value)
 		.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
-	let part = path.with_extension("part");
-	fs::write(&part, text).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
-	fs::rename(&part, path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+	write_atomic(path, text.as_bytes())
 }

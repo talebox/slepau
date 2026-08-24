@@ -237,7 +237,7 @@ async fn seal<T: Serialize>(
 
 	match done {
 		Ok(Ok((head, stats))) => {
-			let secs = get_secs().saturating_sub(stats.secs);
+			let secs = get_secs().saturating_sub(stats.started_secs);
 			info!(
 				"Sealed '{dataset}' at seq {}: {} chunks ({} new, {} bytes) in {secs}s.",
 				head.head.seq, stats.chunks, stats.new_chunks, stats.sealed_bytes
@@ -399,24 +399,28 @@ async fn scrub(pool: Option<&'static Pool>) {
 		Ok(Ok(r)) => {
 			if r.is_clean() {
 				info!(
-					"Scrub: {} blob(s), {} bytes, all verified.",
+					"Scrub: {} blob(s), {} bytes, all verified and accounted for.",
 					r.checked, r.bytes
 				);
 			} else {
 				error!(
-					"Scrub: {} of {} blob(s) do not match their address: {:?}",
-					r.corrupt.len(),
+					"Scrub: of {} blob(s), {} do not match their address {:?} and {} \
+					 are referenced but gone {:?} ({} head(s) unreadable).",
 					r.checked,
-					r.corrupt
+					r.corrupt.len(),
+					r.corrupt,
+					r.missing.len(),
+					r.missing,
+					r.unreadable_heads
 				);
 			}
-			// (checked, bytes, corrupt, seconds, -)
+			// (checked, bytes, corrupt, seconds, missing)
 			log_node("pool_scrub", [
 				r.checked as u64,
 				r.bytes,
 				r.corrupt.len() as u64,
-				get_secs().saturating_sub(r.secs),
-				0,
+				get_secs().saturating_sub(r.started_secs),
+				r.missing.len() as u64,
 			]);
 		},
 		Ok(Err(err)) => error!("Couldn't scrub the pool: {err}"),

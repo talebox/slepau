@@ -219,7 +219,7 @@ impl From<&ScrubResult> for ScrubSummary {
 		Self {
 			checked: v.checked as u64,
 			corrupt: v.corrupt.len() as u64,
-			secs: v.secs,
+			secs: v.started_secs,
 		}
 	}
 }

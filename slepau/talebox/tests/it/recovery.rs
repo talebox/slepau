@@ -269,7 +269,7 @@ fn a_drill_prints_what_the_family_would_get_back_and_writes_nothing() {
 	let before = fs::read_dir(original.dir.join("pool/blobs"))
 		.map(|d| d.count())
 		.unwrap_or(0);
-	let (ok, out) = cli(&original.dir, &["drill", "--kit", kit.to_str().unwrap()]);
+	let (ok, out) = cli(&original.dir, &["drill", kit.to_str().unwrap()]);
 	assert!(ok, "the drill should run:\n{out}");
 	assert!(
 		out.contains("chunk") || out.contains("auth"),

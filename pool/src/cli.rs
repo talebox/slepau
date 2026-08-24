@@ -19,7 +19,7 @@
 //! say the same thing.
 
 use std::{
-	env, fs,
+	fs,
 	path::{Path, PathBuf},
 };
 
@@ -36,8 +36,8 @@ use crate::{
 		host_target, root_public, version_cmp, Channel, Kind, NewArtifact, PublishOptions,
 		RootKey, Updater, Want, STABLE,
 	},
-	tree, Budget, Pool, PoolError, PoolResult, K_APK_KEYSTORE, K_APK_PASS, K_FAMILY,
-	K_NODE, K_RELEASE, K_RELEASE_PUB, K_ROOT, K_ROOT_PUB, POOL_FOLDER,
+	tree, Budget, Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_RELEASE, K_RELEASE_PUB,
+	POOL_FOLDER,
 };
 
 /// Where the keyring lives. Separate from [`PoolArgs`] because `drill`
@@ -193,8 +193,9 @@ pub struct ImportArgs {
 pub struct DrillArgs {
 	#[command(flatten)]
 	pub keys: KeyArgs,
-	/// The recovery kit to rehearse.
-	#[arg(long, value_name = "PATH")]
+	/// The recovery kit to rehearse. Positional, like every other command
+	/// that takes one — `verify`, `import`, `escrow open` — one grammar for
+	/// "the kit path".
 	pub kit: PathBuf,
 	/// Rehearse here. Defaults to `<kit>.drill-<date>` beside the kit,
 	/// because a drill materializes the whole estate in the clear and that
@@ -245,6 +246,10 @@ pub struct EscrowOpenArgs {
 	/// Read the passphrase from here instead of stdin.
 	#[arg(long, value_name = "FILE")]
 	pub passphrase_file: Option<PathBuf>,
+	/// Overwrite a key that's already there with different contents.
+	/// Without it, opening a kit never replaces a live key.
+	#[arg(long)]
+	pub force: bool,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -518,7 +523,7 @@ fn escrow(cmd: EscrowCmd) -> PoolResult<()> {
 		EscrowCmd::Seal(args) => {
 			let pool = args.pool.open()?;
 			let mut secrets = Secrets::new();
-			for path in named_secrets(&args, &pool)? {
+			for path in named_secrets(&args)? {
 				secrets.insert(&path.0, read_secret(&path.1)?)?;
 			}
 			if secrets.is_empty() {
@@ -553,10 +558,18 @@ fn escrow(cmd: EscrowCmd) -> PoolResult<()> {
 		EscrowCmd::Open(args) => {
 			let escrow = Escrow::read(&escrow_path(&args.kit))?;
 			println!("{escrow}\n");
+			// Before the passphrase is even asked for: a doctored envelope can
+			// claim a cost that stalls or OOMs this box.
+			escrow.kdf.check_cost()?;
 			let passphrase = read_passphrase(args.passphrase_file.as_deref())?;
 			eprintln!("Deriving the key. This is meant to take about a second.");
 			let secrets = escrow.open(&passphrase)?;
-			for path in secrets.write_into(&args.out)? {
+			let written = if args.force {
+				secrets.overwrite_into(&args.out)?
+			} else {
+				secrets.write_into(&args.out)?
+			};
+			for path in written {
 				println!("  restored {path:?}");
 			}
 			println!(
@@ -566,7 +579,11 @@ fn escrow(cmd: EscrowCmd) -> PoolResult<()> {
 				args.out
 			);
 		},
-		EscrowCmd::Show(args) => println!("{}", Escrow::read(&escrow_path(&args.kit))?),
+		EscrowCmd::Show(args) => {
+			let escrow = Escrow::read(&escrow_path(&args.kit))?;
+			println!("{escrow}");
+			escrow.kdf.check_cost()?;
+		},
 	}
 	Ok(())
 }
@@ -587,6 +604,7 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 				notes: args.notes,
 				rollback: args.rollback,
 				pool_format: args.pool_format,
+				gate: None,
 			})?;
 			println!("{report}");
 			println!(
@@ -779,19 +797,10 @@ fn escrow_path(kit: &Path) -> PathBuf {
 	}
 }
 
-/// `NAME=PATH`, `PATH`, or — with neither — the family's standard keyring.
-///
-/// The default set reads the same environment variables the services do
-/// (`K_SECRET`, `K_PUBLIC`, `K_PRIVATE`); `pool` depends on no crate of
-/// ours, but the environment is a contract both ends already share. The
-/// release lane's four join it here — a kit that rebuilds the estate but
-/// not the ability to ship the family a new binary is half a kit — and so
-/// does the family root (`K_ROOT`), without which a restored estate can no
-/// longer say who is in the federation.
-fn named_secrets(
-	args: &EscrowSealArgs,
-	pool: &Pool,
-) -> PoolResult<Vec<(String, PathBuf)>> {
+/// `NAME=PATH`, `PATH`, or — with neither — the family's standard keyring
+/// ([`crate::default_keyring`]), taking the files that exist. The
+/// `--k-family`/`--k-node` overrides feed straight into it.
+fn named_secrets(args: &EscrowSealArgs) -> PoolResult<Vec<(String, PathBuf)>> {
 	if !args.secrets.is_empty() {
 		return args
 			.secrets
@@ -816,34 +825,10 @@ fn named_secrets(
 	}
 
 	let keys = &args.pool.keys;
-	let default = [
-		env::var("K_SECRET")
-			.unwrap_or_else(|_| "keys/secret.k".into())
-			.into(),
-		env::var("K_PUBLIC")
-			.unwrap_or_else(|_| "keys/public.k".into())
-			.into(),
-		env::var("K_PRIVATE")
-			.unwrap_or_else(|_| "keys/private.k".into())
-			.into(),
-		keys.family(),
-		keys.node(),
-		K_ROOT.as_str().into(),
-		K_ROOT_PUB.as_str().into(),
-		K_RELEASE.as_str().into(),
-		K_RELEASE_PUB.as_str().into(),
-		K_APK_KEYSTORE.as_str().into(),
-		K_APK_PASS.as_str().into(),
-	];
-	let _ = pool;
-
 	let mut out = vec![];
-	for path in default {
-		let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-			continue;
-		};
+	for (name, path) in crate::default_keyring(&keys.family(), &keys.node()) {
 		if path.is_file() {
-			out.push((name.to_string(), path.clone()));
+			out.push((name, path));
 		} else {
 			warn!("No {path:?} to escrow; skipping it.");
 		}

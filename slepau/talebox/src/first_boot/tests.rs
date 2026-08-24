@@ -58,6 +58,34 @@ fn the_ceremony_that_prints_a_passphrase_refuses_without_somebody_to_read_it() {
 	);
 }
 
+// ── the ceremony's grammar ──────────────────────────────────────────────────
+
+/// The restore ceremony prints commands for a family to type on the worst
+/// day, so each one must parse against the CLI this binary actually mounts.
+/// These strings drifted once already (`--kit` on what is a positional arg),
+/// and clap's `unexpected argument` is not the recovery experience — this
+/// test is the contract that the ceremony never lies again.
+#[test]
+fn the_restore_ceremony_prints_commands_the_cli_accepts() {
+	use clap::Parser;
+
+	/// The same mount `main.rs` gives the subcommands: `pool::cli::Cmd`,
+	/// under the binary's name.
+	#[derive(Parser)]
+	#[command(name = "talebox")]
+	struct Cli {
+		#[command(subcommand)]
+		cmd: pool::cli::Cmd,
+	}
+
+	for command in restore_commands("family.tale", Path::new("node")) {
+		let words: Vec<&str> = command.split_whitespace().collect();
+		if let Err(err) = Cli::try_parse_from(&words) {
+			panic!("first boot prints `{command}`, which the CLI rejects:\n{err}");
+		}
+	}
+}
+
 /// The gate pins `root.pub` into the data dir, which is the path the node
 /// reads later. Three resolvers exist for that one file (`env_or` here,
 /// `pool`'s lazy_static, and `doc::resolve`), and they coincide only because

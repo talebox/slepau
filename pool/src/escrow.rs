@@ -31,13 +31,13 @@ use std::{
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{
 	aead::{Aead, Payload},
-	KeyInit, XChaCha20Poly1305, XNonce,
+	XNonce,
 };
 use lazy_static::lazy_static;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::{head::SignedHead, Budget, Pool, PoolError, PoolResult};
+use crate::{head::SignedHead, seal::cipher, Budget, Pool, PoolError, PoolResult};
 
 /// Escrow layout version. An envelope from a newer binary is refused the
 /// same way a head from the future is.
@@ -79,6 +79,14 @@ pub const ARGON2_T_COST: u32 = 8;
 /// Lanes. One: parallelism helps the attacker at least as much as us, and
 /// it makes the cost depend on the machine rather than on the parameters.
 pub const ARGON2_P_COST: u32 = 1;
+
+/// The most an honest kit ever asks for, as a multiple of [`Kdf::hostile`].
+///
+/// The KDF parameters have to sit outside the AEAD — they make the key that
+/// checks it — so a doctored envelope can claim any cost it likes and stall
+/// or OOM the recovery box before anything is authenticated. Generous on
+/// purpose: a real future raise still fits under it.
+pub const KDF_COST_CAP: u32 = 8;
 
 /// Words in a generated passphrase. 7776 words is 12.9248 bits each, so ten
 /// is 129.2 bits — over the floor with the first word to spare.
@@ -177,7 +185,23 @@ impl Kdf {
 		}
 	}
 
+	/// Refuses parameters no honest kit ever had — *before* any memory is
+	/// spent on them. See [`KDF_COST_CAP`].
+	pub fn check_cost(&self) -> PoolResult<()> {
+		if self.m_cost_kib > ARGON2_M_COST_KIB.saturating_mul(KDF_COST_CAP)
+			|| self.t_cost > ARGON2_T_COST.saturating_mul(KDF_COST_CAP)
+			|| self.p_cost > ARGON2_P_COST.saturating_mul(KDF_COST_CAP)
+		{
+			return Err(PoolError::Refused(format!(
+				"This kit says opening it takes {self} \u{2014} far more than any kit \
+				 we ever sealed. It looks tampered-with; use another copy."
+			)));
+		}
+		Ok(())
+	}
+
 	fn derive(&self, passphrase: &str, salt: &[u8]) -> PoolResult<[u8; 32]> {
+		self.check_cost()?;
 		if self.algorithm != "argon2id" {
 			return Err(PoolError::Format(format!(
 				"Escrow KDF is '{}'; this build only knows argon2id",
@@ -289,13 +313,42 @@ impl Secrets {
 
 	/// Writes every secret into `dir` as `dir/<name>`, owner-only. The last
 	/// step of a recovery, and the reason names are filenames.
+	///
+	/// A file already there with the same bytes is left alone; one that
+	/// differs is refused ([`Secrets::overwrite_into`] is the override).
+	/// Opening an old kit over a live keyring must never quietly replace
+	/// `family.k` — everything sealed under the live key dies with it.
+	/// All-or-nothing: the conflict check runs before the first byte lands.
 	pub fn write_into(&self, dir: &Path) -> PoolResult<Vec<PathBuf>> {
+		for (name, bytes) in &self.0 {
+			Self::check_name(name)?;
+			let path = dir.join(name);
+			if let Ok(existing) = fs::read(&path) {
+				if existing != bytes.0 {
+					return Err(PoolError::Refused(format!(
+						"{path:?} is already there, with different contents. \
+						 Overwriting a live key can lose everything sealed under it \
+						 \u{2014} move that file away first, or pass --force if this \
+						 kit is the one you trust."
+					)));
+				}
+			}
+		}
+		self.overwrite_into(dir)
+	}
+
+	/// [`Secrets::write_into`] without the guard — the CLI's `--force`. A
+	/// file that already matches is still left alone.
+	pub fn overwrite_into(&self, dir: &Path) -> PoolResult<Vec<PathBuf>> {
 		crate::store::mkdir(dir)?;
 		let mut written = vec![];
 		for (name, bytes) in &self.0 {
 			Self::check_name(name)?;
 			let path = dir.join(name);
-			crate::seal::write_key(&path, bytes.as_slice())?;
+			// Identical bytes are a quiet no-op — the key is already home.
+			if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+				crate::seal::write_key(&path, bytes.as_slice())?;
+			}
 			written.push(path);
 		}
 		Ok(written)
@@ -414,15 +467,26 @@ impl Escrow {
 			});
 		}
 		let key = self.kdf.derive(passphrase, &self.salt)?;
-		let plain = XChaCha20Poly1305::new_from_slice(&key)
-			.map_err(|_| PoolError::Seal("Derived key is not 32 bytes"))?
+		let plain = cipher(&key)
 			.decrypt(&XNonce::from(self.nonce), Payload {
 				msg: &self.body,
 				aad: &self.binding(),
 			})
 			.map_err(|_| PoolError::Seal("Wrong recovery passphrase (or a tampered object)"))?;
-		serde_json::from_slice(&plain)
-			.map_err(|e| PoolError::Format(format!("escrow contents: {e}")))
+		let secrets: Secrets = serde_json::from_slice(&plain)
+			.map_err(|e| PoolError::Format(format!("escrow contents: {e}")))?;
+		// The name list is the envelope's public label, outside the AEAD —
+		// the one thing a tamperer can rewrite without tripping the tag,
+		// into "nothing useful in here", say. The contents are the truth; a
+		// label that disagrees is an edit.
+		if secrets.names() != self.names {
+			return Err(PoolError::Refused(
+				"This kit's label doesn't match what's inside \u{2014} the envelope was \
+				 edited. The keys decrypted fine; use another copy of the kit."
+					.into(),
+			));
+		}
+		Ok(secrets)
 	}
 
 	pub fn from_json(bytes: &[u8]) -> PoolResult<Self> {
@@ -443,7 +507,7 @@ impl Escrow {
 		if let Some(parent) = path.parent() {
 			crate::store::mkdir(parent)?;
 		}
-		fs::write(path, self.to_json()?).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+		crate::store::write_atomic(path, &self.to_json()?)
 	}
 }
 
@@ -464,12 +528,14 @@ pub fn escrow_seal(secrets: &Secrets) -> PoolResult<(Escrow, Passphrase)> {
 	escrow_seal_with(secrets, &Kdf::sealing(), DICEWARE_WORDS)
 }
 
-/// [`escrow_seal`] with explicit parameters and word count.
+/// [`escrow_seal`] with explicit parameters and word count. Crate-only:
+/// the KDF knob is the passphrase decision one step removed, so nothing
+/// outside gets to turn it — callers take [`escrow_seal`].
 ///
 /// Still no supply-your-own-passphrase path: the human-invented passphrase
 /// is refused this once, and an API that offered one would be the way that
 /// decision quietly stopped being true.
-pub fn escrow_seal_with(
+pub(crate) fn escrow_seal_with(
 	secrets: &Secrets,
 	kdf: &Kdf,
 	words: usize,
@@ -500,8 +566,7 @@ pub fn escrow_seal_with(
 	let key = escrow.kdf.derive(passphrase.as_str(), &escrow.salt)?;
 	let plain = serde_json::to_vec(secrets)
 		.map_err(|e| PoolError::Format(format!("escrow contents: {e}")))?;
-	escrow.body = XChaCha20Poly1305::new_from_slice(&key)
-		.map_err(|_| PoolError::Seal("Derived key is not 32 bytes"))?
+	escrow.body = cipher(&key)
 		.encrypt(&XNonce::from(escrow.nonce), Payload {
 			msg: &plain,
 			aad: &escrow.binding(),

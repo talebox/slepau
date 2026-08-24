@@ -85,7 +85,7 @@ use std::{
 };
 
 use lazy_static::lazy_static;
-use log::info;
+use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
 pub mod chunker;
@@ -157,6 +157,44 @@ lazy_static! {
 	pub static ref K_APK_PASS: String = env::var("K_APK_PASS").unwrap_or_else(|_| "keys/apk-release.pass".into());
 	/// This node's household, the unit `Spread::Households` counts.
 	pub static ref POOL_HOUSEHOLD: String = env::var("POOL_HOUSEHOLD").unwrap_or_else(|_| "home".into());
+}
+
+/// The family's standard keyring — what `escrow seal` carries when nobody
+/// names secrets, and what first boot escrows. One list, one place, because
+/// a kit that rebuilds the estate but not the ability to ship the family a
+/// new binary is half a kit; auth's three (`K_SECRET`, `K_PUBLIC`,
+/// `K_PRIVATE`) come from the environment both ends already share.
+///
+/// `(name, path)` pairs; the name is the filename the kit stores it under.
+/// Paths that don't exist are still listed — the caller decides whether
+/// absent is skippable (a kit takes what's there) or fatal (a ceremony).
+pub fn default_keyring(family: &Path, node: &Path) -> Vec<(String, PathBuf)> {
+	let paths: Vec<PathBuf> = vec![
+		env::var("K_SECRET")
+			.unwrap_or_else(|_| "keys/secret.k".into())
+			.into(),
+		env::var("K_PUBLIC")
+			.unwrap_or_else(|_| "keys/public.k".into())
+			.into(),
+		env::var("K_PRIVATE")
+			.unwrap_or_else(|_| "keys/private.k".into())
+			.into(),
+		family.into(),
+		node.into(),
+		K_ROOT.as_str().into(),
+		K_ROOT_PUB.as_str().into(),
+		K_RELEASE.as_str().into(),
+		K_RELEASE_PUB.as_str().into(),
+		K_APK_KEYSTORE.as_str().into(),
+		K_APK_PASS.as_str().into(),
+	];
+	paths
+		.into_iter()
+		.filter_map(|path| {
+			let name = path.file_name()?.to_str()?.to_string();
+			Some((name, path))
+		})
+		.collect()
 }
 
 /// Grace windows and retention arithmetic are all in these.
@@ -324,7 +362,11 @@ fn draw(address: &Address, node: &Node) -> f64 {
 	hasher.update(&node.key);
 	let mut bytes = [0u8; 8];
 	bytes.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
-	// Map into (0,1): never 0 (ln(0) is -inf), never 1 (ln(1) is 0).
+	// Map into (0,1): never 0 (ln(0) is -inf). At f64 precision the top
+	// ~2^11 hash values still round to 1.0 and score -inf — deterministic on
+	// every machine (the order stays total, the node just sorts last for
+	// ~2⁻⁵³ of addresses), so it's a wrinkle, not a bug. Changing the
+	// arithmetic now would migrate every pinned placement; not worth it.
 	let fraction = (u64::from_le_bytes(bytes) as f64 + 1.0) / (u64::MAX as f64 + 2.0);
 	-(node.weight as f64) / fraction.ln()
 }
@@ -416,7 +458,8 @@ pub struct SealStats {
 	pub plain_bytes: u64,
 	/// Bytes actually written, i.e. of the new chunks only.
 	pub sealed_bytes: u64,
-	pub secs: u64,
+	/// When the pass began — a timestamp, not a duration.
+	pub started_secs: u64,
 }
 
 /// The pool: a store, the family key that seals into it, and the node key
@@ -596,7 +639,7 @@ impl Pool {
 		plain: &[u8],
 		budget: &Budget,
 	) -> PoolResult<(SignedHead, SealStats)> {
-		self.snapshot_with(dataset, plain, budget, Applied::default())
+		self.snapshot_full(dataset, plain, budget, Applied::default(), None)
 	}
 
 	/// The same seal, with the ops this pen applied riding the head (D3).
@@ -611,10 +654,36 @@ impl Pool {
 		budget: &Budget,
 		applied: Applied,
 	) -> PoolResult<(SignedHead, SealStats)> {
+		self.snapshot_full(dataset, plain, budget, applied, None)
+	}
+
+	/// [`Pool::snapshot_with`] pinned to a sequence: refused with
+	/// [`PoolError::StaleSeq`] — before any head lands — if the dataset's
+	/// next sequence isn't `seq`. For callers whose document signs its own
+	/// sequence (a release), so "the dataset moved under me" is a clean
+	/// refusal instead of a durably accepted head that can never verify.
+	pub(crate) fn snapshot_at(
+		&self,
+		dataset: &str,
+		plain: &[u8],
+		budget: &Budget,
+		seq: u64,
+	) -> PoolResult<(SignedHead, SealStats)> {
+		self.snapshot_full(dataset, plain, budget, Applied::default(), Some(seq))
+	}
+
+	fn snapshot_full(
+		&self,
+		dataset: &str,
+		plain: &[u8],
+		budget: &Budget,
+		applied: Applied,
+		want_seq: Option<u64>,
+	) -> PoolResult<(SignedHead, SealStats)> {
 		Heads::check_name(dataset)?;
 		let mut stats = SealStats {
 			plain_bytes: plain.len() as u64,
-			secs: now_secs(),
+			started_secs: now_secs(),
 			..Default::default()
 		};
 		let cuts = chunker::cut(plain);
@@ -624,8 +693,12 @@ impl Pool {
 			let sealed = self.seal_for(dataset, &plain[range])?;
 			let address = Address::of(&sealed);
 			stats.chunks += 1;
-			if !self.store.has(&address) {
-				self.store.put(&sealed)?;
+			let fresh = !self.store.has(&address);
+			// Every chunk goes through `put`: a miss writes it, a dedup hit
+			// touches its clock, so gc's "young blob" gate keeps a blob this
+			// snapshot just re-referenced.
+			self.store.put(&sealed)?;
+			if fresh {
 				stats.new_chunks += 1;
 				stats.sealed_bytes += sealed.len() as u64;
 				if let Some(pace) = budget.pace {
@@ -654,19 +727,22 @@ impl Pool {
 			)?,
 		)?;
 
-		let seq = self.heads.high_water(dataset)?.seq + 1;
-		let signed = self.node.sign(Head {
-			// The head's own layout, decided by what it carries: a seal with no
-			// news is still a head every box in the federation can verify.
-			format: applied.head_format(),
-			dataset: dataset.into(),
-			manifest,
-			seq,
-			secs: now_secs(),
-			key_epoch: 0,
-			applied,
-		});
-		self.heads.accept(&signed)?;
+		// Everything slow happened above; the sequence is taken, the head
+		// signed and accepted inside one critical section, so a concurrent
+		// writer can never sign the same seq and silently replace this head.
+		let signed = self.heads.accept_next(dataset, want_seq, |seq| {
+			self.node.sign(Head {
+				// The head's own layout, decided by what it carries: a seal with
+				// no news is still a head every box in the federation can verify.
+				format: applied.head_format(),
+				dataset: dataset.into(),
+				manifest,
+				seq,
+				secs: now_secs(),
+				key_epoch: 0,
+				applied,
+			})
+		})?;
 		Ok((signed, stats))
 	}
 
@@ -708,7 +784,10 @@ impl Pool {
 			signed.verify(node)?;
 		}
 		let manifest = self.manifest_of(signed)?;
-		let mut out = Vec::with_capacity(manifest.len as usize);
+		// Pre-size from the manifest's claim, capped: the claim is unverified
+		// input until the chunks actually arrive, and must not be able to
+		// abort the process by asking for the moon.
+		let mut out = Vec::with_capacity((manifest.len as usize).min(16 << 20));
 		for address in &manifest.chunks {
 			out.extend_from_slice(&self.get_sealed_in(&signed.head.dataset, address)?);
 		}
@@ -758,10 +837,10 @@ impl Pool {
 	/// already holds still comes through here, because that is what records
 	/// the second reference's durability expectations.
 	///
-	/// Single-node, `nodes` is `[self_node()]`, `copies` comes back 1 and the
-	/// shortfall is reported. Chapter 3 slots rendezvous placement into
-	/// [`Self::rank`] and real replication into [`Self::place`]; this
-	/// signature does not move.
+	/// Single-node, `nodes` is `[self_node()]`, `copies` comes back 1 and
+	/// the shortfall is reported. Placement order is weighted [`rendezvous`]:
+	/// every node independently computes the same top-K holders for the same
+	/// address, with no coordinator and no gossip.
 	pub fn ensure_durable(
 		&self,
 		address: &Address,
@@ -770,7 +849,7 @@ impl Pool {
 	) -> PoolResult<Durability> {
 		let mut placed: Vec<&Node> = vec![];
 		let mut used: HashSet<&str> = HashSet::new();
-		for node in self.rank(address, nodes) {
+		for node in rendezvous(address, nodes) {
 			if placed.len() >= policy.copies {
 				break;
 			}
@@ -802,16 +881,6 @@ impl Pool {
 				spread: policy.spread,
 			}),
 		})
-	}
-
-	/// Placement order: weighted rendezvous over the candidate list, so
-	/// every node in the federation independently computes the same top-K
-	/// holders for the same address, with no coordinator and no gossip.
-	///
-	/// One node is the degenerate case and comes out of the same arithmetic,
-	/// which is why the caller never noticed the swap.
-	fn rank<'a>(&self, address: &Address, nodes: &'a [Node]) -> Vec<&'a Node> {
-		rendezvous(address, nodes)
 	}
 
 	/// Puts one copy on one node.
@@ -846,25 +915,62 @@ impl Pool {
 		}
 	}
 
-	/// Re-hashes every blob. No keys needed, which is the point.
-	pub fn scrub(&self) -> PoolResult<ScrubResult> { scrub(&self.store) }
+	/// Re-hashes every blob — no keys needed — then checks the other
+	/// direction too: "every byte on disk is intact" is not "everything my
+	/// heads need is here", because a *lost* blob re-hashes as nothing.
+	/// `missing` is reachable-minus-present, so `is_clean()` means
+	/// restorable, not merely intact.
+	pub fn scrub(&self) -> PoolResult<ScrubResult> {
+		let mut result = scrub(&self.store)?;
+		let (reachable, unreadable_heads) = self.reachable_lenient()?;
+		result.unreadable_heads = unreadable_heads;
+		result.missing = reachable
+			.into_iter()
+			.filter(|address| !self.store.has(address))
+			.collect();
+		Ok(result)
+	}
 
-	/// Every blob reachable from every verified head, sorted.
+	/// Every blob reachable from every head this box can currently read and
+	/// believe, sorted, plus how many heads it had to skip to say so.
 	///
 	/// Sorted rather than in readdir order so that two passes visit the same
 	/// blobs in the same sequence: a heal that stops on a spent budget then
 	/// resumes over a stable list, instead of re-rolling the dice and
 	/// starving the tail of the pool.
-	fn reachable(&self) -> PoolResult<Vec<Address>> {
+	///
+	/// Lenient on purpose — heal and scrub only ever *add* copies or report,
+	/// so one unreadable manifest must not stop them tending everything
+	/// else. The strict twin is [`Pool::gc`]'s mark loop, which deletes and
+	/// must error instead.
+	fn reachable_lenient(&self) -> PoolResult<(Vec<Address>, usize)> {
 		let mut seen: HashSet<Address> = HashSet::new();
+		let mut skipped = 0usize;
 		for dataset in self.datasets()? {
-			for signed in self.heads.all(&dataset)? {
-				seen.extend(self.blobs_of(&signed)?);
+			let heads = match self.heads.all(&dataset) {
+				Ok(heads) => heads,
+				Err(e) => {
+					warn!("Skipping '{dataset}', its heads can't be read: {e}");
+					skipped += 1;
+					continue;
+				},
+			};
+			for signed in heads {
+				match self.blobs_of(&signed) {
+					Ok(blobs) => seen.extend(blobs),
+					Err(e) => {
+						warn!(
+							"Skipping a head of '{dataset}' (seq {}): {e}",
+							signed.head.seq
+						);
+						skipped += 1;
+					},
+				}
 			}
 		}
 		let mut out: Vec<Address> = seen.into_iter().collect();
 		out.sort();
-		Ok(out)
+		Ok((out, skipped))
 	}
 
 	/// The other half of scrub: enumerate what the heads reach, count who
@@ -894,12 +1000,13 @@ impl Pool {
 	) -> PoolResult<HealResult> {
 		let now = now_secs();
 		let mut result = HealResult {
-			secs: now,
+			started_secs: now,
 			..Default::default()
 		};
 		let path = self.heal_ledger_path();
 		let mut ledger = HealLedger::read(&path);
-		let reachable = self.reachable()?;
+		let (reachable, unreadable_heads) = self.reachable_lenient()?;
+		result.unreadable_heads = unreadable_heads;
 		// The budget counts copies the way a seal counts new chunks, because
 		// to the uplink and the disk they are the same bytes
 		let mut spent = SealStats::default();
@@ -919,7 +1026,7 @@ impl Pool {
 
 			// The census, once: asking a remote twice per blob is a round trip
 			// per blob per pass, and this loop runs over the whole pool
-			let ranked = self.rank(address, nodes);
+			let ranked = rendezvous(address, nodes);
 			let mut held = Vec::with_capacity(ranked.len());
 			for node in &ranked {
 				held.push(self.holds(address, node)?);
@@ -1094,10 +1201,12 @@ impl Pool {
 			if marked.contains(&address) {
 				continue;
 			}
+			// A blob whose clock can't be read is young: the one place where
+			// an I/O hiccup must raise the bar for deletion, not lower it
 			let young = self
 				.store
 				.modified_secs(&address)
-				.is_some_and(|secs| now.saturating_sub(secs) < grace_secs);
+				.is_none_or(|secs| now.saturating_sub(secs) < grace_secs);
 			if young {
 				continue;
 			}

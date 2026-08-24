@@ -37,11 +37,9 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use common::utils::{K_PRIVATE, K_PUBLIC, K_SECRET};
 use pool::{
-	escrow::{escrow_seal_with, Kdf, Secrets, DICEWARE_WORDS},
-	Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_RELEASE, K_RELEASE_PUB, K_ROOT,
-	K_ROOT_PUB, POOL_HOUSEHOLD,
+	escrow::{escrow_seal, Secrets},
+	Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_HOUSEHOLD,
 };
 
 use crate::{
@@ -132,14 +130,12 @@ pub fn run() -> PoolResult<()> {
 	};
 
 	if matches!(path, BootPath::RestoreFromKit) {
+		let [open, import] = restore_commands("<family.tale>", &data_dir);
 		println!();
 		println!("Restore an existing household:");
-		println!(
-			"  1. talebox escrow open --kit <family.tale> --out {}",
-			data_dir.display()
-		);
+		println!("  1. {open}");
 		println!("     (opens the kit's keyring with the recovery passphrase)");
-		println!("  2. talebox import --kit <family.tale>");
+		println!("  2. {import}");
 		println!("     (brings your data back onto this box)");
 		println!("  3. Re-run talebox to boot.");
 		println!("See docs/talebox_recovery.md for the full ceremony.");
@@ -480,9 +476,9 @@ fn announce_front_door() {
 ///
 /// Object #0 is the family's keyring sealed under a generated passphrase
 /// with argon2id at hostile settings. The passphrase is printed once and
-/// stored nowhere; the human must confirm they wrote it down before boot
-/// continues. This is the one mandatory question — a box with no recovery
-/// path is a footgun.
+/// stored nowhere; the human must confirm they wrote it down before the
+/// kit is stored and boot continues. This is the one mandatory question —
+/// a box with no recovery path is a footgun.
 fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	if pool.escrow_get()?.is_some() {
 		// Already sealed. Say nothing.
@@ -517,8 +513,7 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 				.into(),
 		));
 	}
-	let (escrow, passphrase) = escrow_seal_with(&secrets, &Kdf::sealing(), DICEWARE_WORDS)?;
-	let _ = pool.escrow_put(&escrow)?;
+	let (escrow, passphrase) = escrow_seal(&secrets)?;
 
 	println!();
 	println!("Passphrase:");
@@ -534,13 +529,18 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 
 	if !confirmed {
 		eprintln!();
-		eprintln!("Recovery not confirmed. Re-run with `talebox escrow seal --force`");
-		eprintln!("to mint a new passphrase, or restore from an existing kit with");
-		eprintln!("`talebox escrow open`.");
+		eprintln!("Recovery not confirmed — boot stopped. Nothing was saved, so");
+		eprintln!("running talebox again starts over with a fresh passphrase. To");
+		eprintln!("restore an existing kit instead: `talebox escrow open`.");
 		return Err(PoolError::Refused(
 			"Recovery ceremony not confirmed — boot stopped.".into(),
 		));
 	}
+	// Only now, with the passphrase on paper, does the kit become object #0.
+	// An unconfirmed ceremony must leave nothing behind: a stored kit whose
+	// passphrase nobody wrote down would make the next boot say "already
+	// sealed" about a box that is silently unrecoverable.
+	let _ = pool.escrow_put(&escrow)?;
 	println!("Recovery kit: sealed.");
 	Ok(())
 }
@@ -567,13 +567,16 @@ fn is_tty() -> bool {
 	std::io::stdin().is_terminal()
 }
 
-/// Collects the key files that exist, the same set the `escrow seal`
-/// subcommand defaults to. Files that don't exist yet (release keys,
-/// APK keys) are skipped with a note — they join the kit on a later
-/// `escrow seal --force` once they exist.
+/// Collects the key files that exist, out of [`pool::default_keyring`] —
+/// the one canonical list, so a first-boot escrow and a manual
+/// `escrow seal` hold the same things (the family root, release and APK
+/// signing keys included). Files that don't exist yet are skipped — they
+/// join the kit on a later `talebox escrow seal` once they exist.
 fn collect_secrets() -> PoolResult<Secrets> {
+	let family = PathBuf::from(env_or("K_FAMILY", K_FAMILY.as_str()));
+	let node = PathBuf::from(env_or("K_NODE", K_NODE.as_str()));
 	let mut secrets = Secrets::new();
-	for (_name, path) in default_secret_paths() {
+	for (_name, path) in pool::default_keyring(&family, &node) {
 		if path.is_file() {
 			secrets.insert_file(&path)?;
 		}
@@ -581,22 +584,16 @@ fn collect_secrets() -> PoolResult<Secrets> {
 	Ok(secrets)
 }
 
-/// The keyring, in the same order `pool::cli::named_secrets` uses, so a
-/// first-boot escrow and a manual `escrow seal` hold the same things.
-fn default_secret_paths() -> Vec<(&'static str, PathBuf)> {
-	let path = |env: &str, default: &str| PathBuf::from(env_or(env, default));
-	vec![
-		("secret.k", path("K_SECRET", K_SECRET.as_str())),
-		("public.k", path("K_PUBLIC", K_PUBLIC.as_str())),
-		("private.k", path("K_PRIVATE", K_PRIVATE.as_str())),
-		("family.k", path("K_FAMILY", K_FAMILY.as_str())),
-		("node.k", path("K_NODE", K_NODE.as_str())),
-		// The family root. A kit that restores every photo and not the
-		// ability to sign a placement doc is not a kit: the estate comes
-		// back and nobody can say who is in the family any more.
-		("root.k", path("K_ROOT", K_ROOT.as_str())),
-		("root.pub", path("K_ROOT_PUB", K_ROOT_PUB.as_str())),
-		("release.k", path("K_RELEASE", K_RELEASE.as_str())),
-		("release.pub", path("K_RELEASE_PUB", K_RELEASE_PUB.as_str())),
+/// The restore ceremony's two commands — one source for the `println!`s in
+/// [`run`] and for the test that parses them against the real CLI, so what
+/// the box prints is a thing the box accepts.
+///
+/// `kit` is the kit as the human will type it; `out` is where the keys
+/// land, which for a talebox is the data dir — the keyring folder
+/// [`default_config`] points every `K_*` at.
+fn restore_commands(kit: &str, out: &Path) -> [String; 2] {
+	[
+		format!("talebox escrow open {kit} --out {}", out.display()),
+		format!("talebox import {kit}"),
 	]
 }

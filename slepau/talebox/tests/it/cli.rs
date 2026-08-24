@@ -58,7 +58,11 @@ fn the_subcommands_are_pools_own_arg_shapes() {
 		assert!(text.contains(flag), "export should take {flag}:\n{text}");
 	}
 	let text = stdout(&talebox(&dir, &["drill", "--help"]));
-	assert!(text.contains("--kit"), "`talebox drill --kit …`:\n{text}");
+	assert!(
+		text.contains("<KIT>"),
+		"`talebox drill <kit>` — the kit is positional, like `escrow open` and \
+		 `import`:\n{text}"
+	);
 }
 
 #[test]

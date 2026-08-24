@@ -344,13 +344,19 @@ async fn pass(pool: &'static Pool, plan: Plan, opts: HealOpts) {
 			// holding: two households survive the fire, not the failure after
 			// it.
 			vreji::fed::log_heal(&r);
-			vreji::fed::log_k_health(
-				r.checked as u64,
-				r.short as u64,
-				r.worst_copies as u64,
-				wanted,
-				households,
-			);
+			// Only when the pass looked at something: `worst_copies` means
+			// nothing on `checked == 0`, and a record carrying that zero would
+			// read on the safety screen as a blob at zero copies — which,
+			// when `checked > 0`, is exactly what a zero *does* mean.
+			if r.checked > 0 {
+				vreji::fed::log_k_health(
+					r.checked as u64,
+					r.short as u64,
+					r.worst_copies as u64,
+					wanted,
+					households,
+				);
+			}
 		},
 		Ok(Err(err)) => error!("[heal] Couldn't heal the pool: {err}"),
 		Err(err) => error!("[heal] The heal task went down: {err}"),
@@ -358,16 +364,36 @@ async fn pass(pool: &'static Pool, plan: Plan, opts: HealOpts) {
 }
 
 fn report(r: &HealResult) {
+	// `worst_copies` only says anything when the pass looked at something;
+	// a pass over nothing gets one quiet line and no verdict.
+	if r.checked == 0 {
+		info!("[heal] Nothing checked this pass.");
+		return;
+	}
+	let unread = match r.unreadable_heads {
+		0 => String::new(),
+		n => format!(" {n} head(s) were unreadable \u{2014} checked what the rest reach."),
+	};
+	// The contract on a checked pass: worst 0 is a blob at ZERO copies. The
+	// loudest number there is, so the loudest line this module has.
+	if r.worst_copies == 0 {
+		error!(
+			"[heal] A blob is down to ZERO copies \u{2014} the next loss is for good. \
+			{} of {} blob(s) short, {} copy(ies) placed ({} bytes). Check your boxes now.{}",
+			r.short, r.checked, r.repaired, r.bytes_copied, unread
+		);
+		return;
+	}
 	if r.short == 0 {
 		info!(
-			"[heal] {} blob(s) checked, every one at policy (worst {} copies).",
-			r.checked, r.worst_copies
+			"[heal] {} blob(s) checked, every one at policy (worst {} copies).{}",
+			r.checked, r.worst_copies, unread
 		);
 		return;
 	}
 	info!(
 		"[heal] {} of {} blob(s) short (worst {} copies): {} copy(ies) placed \
-		({} bytes), {} still inside the hysteresis window{}.",
+		({} bytes), {} still inside the hysteresis window{}.{}",
 		r.short,
 		r.checked,
 		r.worst_copies,
@@ -377,8 +403,9 @@ fn report(r: &HealResult) {
 		match r.budget_exhausted {
 			true => ", and the budget ran out \u{2014} the rest is the next pass's",
 			false => "",
-		}
-	);
+		},
+		unread
+	)
 }
 
 #[cfg(test)]

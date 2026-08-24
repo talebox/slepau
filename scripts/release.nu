@@ -6,9 +6,9 @@
 # in the escrow ceremony (docs/talebox_recovery.md).
 # The release protocol itself is docs/talebox_release.md.
 #
-#   init_apk_keystore                      # once, ever. See scripts/app.nu
-#   release publish --version 0.4.2 --apk  # build, sign, seal, sign the head
-#   release show                           # what the channel points at
+#   init_apk_keystore             # once, ever. See scripts/app.nu
+#   release publish --apk         # build, sign, seal, sign the head
+#   release show                  # what the channel points at
 #   release deploy anty.dev                # a sealed archive to the node
 
 use env.nu *
@@ -52,18 +52,20 @@ def desktop_bundle []: nothing -> string {
 }
 
 # Build the artifacts, then move the channel head. Needs keys/release.k.
+# The version is the workspace version — every artifact (binary, web bundle,
+# APK versionCode) is built from Cargo.toml, so bumping it there is the one
+# and only place a release gets its number.
 #
-#   release publish --version 0.4.2 --channel canary
-#   release publish --version 0.4.2 --targets "x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu"
-#   release publish --version 0.4.2 --apk --desktop --notes "invites, safety screen"
-#   release publish --version 0.4.2 --dry-run      # print the publish, build nothing
+#   release publish --channel canary
+#   release publish --targets "x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu"
+#   release publish --apk --desktop --notes "invites, safety screen"
+#   release publish --dry-run      # print the publish, build nothing
 #
 # Every artifact goes in one `pool release publish`, and nothing is published
 # unless every artifact was actually built. Non-host targets need a cross
 # toolchain (readme.md, "For arm"); `--apk` needs the Android SDK/NDK and the
 # family's keystore; `--desktop` needs the webkit2gtk stack `cargo tauri` wants.
 export def "release publish" [
-	--version: string = ""      # default: the workspace version
 	--channel: string = "stable"
 	--targets: string = ""      # comma-separated Rust triples; empty is this host
 	--notes: string = ""
@@ -76,7 +78,7 @@ export def "release publish" [
 	if not ($channel in $CHANNELS) {
 		print $"'($channel)' isn't one of ($CHANNELS | str join ', ') — publishing to it anyway."
 	}
-	let version = if $version != "" { $version } else { $env.APP_VERSION }
+	let version = $env.APP_VERSION
 	let targets = if $targets == "" {
 		[(host_triple)]
 	} else {

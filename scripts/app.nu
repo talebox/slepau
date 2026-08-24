@@ -461,10 +461,16 @@ export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 
 	# Tauri's generated gradle project compiles at Java 8 level, which a
 	# JDK 17+ warns about twice per build; this is Google's own off switch.
+	# And Gradle's daemon idles for three hours at ~2 GiB by default — a
+	# minute still covers a rebuild loop, then the JVM goes away.
 	let props = "app/src-tauri/gen/android/gradle.properties"
-	let quiet = "android.javaCompile.suppressSourceTargetDeprecationWarning=true"
-	if not (open -r $props | str contains $quiet) {
-		$"\n($quiet)\n" | save -a $props
+	for line in [
+		"android.javaCompile.suppressSourceTargetDeprecationWarning=true"
+		"org.gradle.daemon.idletimeout=60000"
+	] {
+		if not (open -r $props | str contains $line) {
+			$"\n($line)\n" | save -a $props
+		}
 	}
 
 	# The CLI is supposed to write tauri.properties itself each build, but our

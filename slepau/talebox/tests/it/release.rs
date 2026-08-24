@@ -108,9 +108,22 @@ fn open_pool(dir: &Path) -> pool::Pool {
 
 /// The one-binary env, as `config/talebox/dev.toml` writes it: one pool,
 /// one log, and every per-service name carrying its prefix.
+///
+/// `TALEBOX_BINARY` points the supervisor at this folder's `talebox`, so
+/// `.next`, `.prev` and `.boots.json` land here instead of beside the
+/// shared `target/debug/talebox`.
 fn node_command(dir: &Path, ports: &Ports) -> Command {
+	let mut cmd = node_command_at(Path::new(env!("CARGO_BIN_EXE_talebox")), dir, ports);
+	cmd.env("TALEBOX_BINARY", dir.join("talebox"));
+	cmd
+}
+
+/// [`node_command`] with the program spelled out and **no**
+/// `TALEBOX_BINARY` — the node finds itself by `current_exe()`, the way a
+/// real box under a plain systemd unit does.
+fn node_command_at(program: &Path, dir: &Path, ports: &Ports) -> Command {
 	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-	let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
+	let mut cmd = Command::new(program);
 	cmd
 		.env("LOG_LEVEL", "info")
 		.env("K_PUBLIC", p("public.k"))
@@ -122,10 +135,6 @@ fn node_command(dir: &Path, ports: &Ports) -> Command {
 		.env("DEVICES_PATH", p("devices.json"))
 		.env("DB_PATH_LOG", p("vreji_db"))
 		.env("POOL_FOLDER", p("pool"))
-		// Where the supervisor writes `.next`, `.prev` and `.boots.json`,
-		// and what a re-exec runs. Keeps every one of them in this folder
-		// instead of beside the shared `target/debug/talebox`.
-		.env("TALEBOX_BINARY", p("talebox"))
 		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("AUTH_SOCKET", format!("127.0.0.1:{}", ports.auth))
 		.env("AUTH_DB_PATH", p("auth.db.json"))
@@ -547,6 +556,134 @@ fn the_channel_moves_and_the_node_updates_itself() {
 	assert_eq!(values[0], version_number(VERSION), "version from");
 	assert_eq!(values[1], version_number("9.9.9"), "version to");
 	assert!(values[2] > 0, "when");
+}
+
+/// The same update with **nobody telling the node where it lives**: no
+/// `TALEBOX_BINARY`, the way a plain systemd unit runs it.
+///
+/// This pins the finish line. A promote renames the running inode to
+/// `<binary>.prev`, and `/proc/self/exe` follows the inode — so a re-exec
+/// that resolves its own path *after* the promote runs the build it just
+/// replaced, under the rollback name. A real box walked itself down a
+/// `.prev.prev…` chain this way, one 160 MiB download per poll, while
+/// every test in this file was masked by `TALEBOX_BINARY`.
+///
+/// `<dir>/talebox` is a **hardlink** here, not the scaffold's symlink:
+/// `current_exe()` resolves a symlink to its target, and the point is to
+/// boot a process whose own name is inside this folder.
+#[test]
+fn the_node_updates_itself_where_it_stands() {
+	let dir = tmp("update_unaided");
+	scaffold(&dir);
+	fs::remove_file(dir.join("talebox")).unwrap();
+	fs::hard_link(env!("CARGO_BIN_EXE_talebox"), dir.join("talebox"))
+		.expect("a hardlink (same filesystem as target/)");
+
+	let marker = dir.join("the-new-build-ran");
+	let bin = dir.join("built-talebox");
+	fake_build(&bin, &marker);
+	publish(&dir, "canary", "9.9.9", vec![artifact(
+		Kind::Node,
+		&host_target(),
+		&bin,
+		"talebox",
+	)]);
+
+	let ports = Ports::pick();
+	let web = ports.web;
+	let mut cmd = node_command_at(&dir.join("talebox"), &dir, &ports);
+	cmd
+		.env("TALEBOX_UPDATE", "canary")
+		.env("TALEBOX_UPDATE_SECS", "1")
+		.stderr(Stdio::piped());
+	let mut node = Node::up(cmd, web);
+
+	let status = wait_for_exit(&mut node.child, 60);
+	let out = node
+		.child
+		.stderr
+		.take()
+		.map(|mut e| {
+			let mut s = String::new();
+			e.read_to_string(&mut s).ok();
+			s
+		})
+		.unwrap_or_default();
+	assert!(status.success(), "the update exits cleanly:\n{out}");
+	assert!(
+		marker.is_file(),
+		"the promoted build is what ran — not the old inode under its \
+		 rollback name:\n{out}"
+	);
+	assert_eq!(
+		fs::read(dir.join("talebox")).unwrap(),
+		fs::read(&bin).unwrap(),
+		"9.9.9 is in place under the node's own name"
+	);
+	assert_eq!(boots(&dir).version, "9.9.9");
+}
+
+/// *"A deploy shouldn't wait for the timer."* The poll loop sleeps
+/// `TALEBOX_UPDATE_SECS` between looks — an hour by default — and
+/// `release deploy` ends with a SIGHUP so the box it just fed takes the
+/// release now. With the interval set to an hour, only the nudge can
+/// explain an update inside the minute.
+#[test]
+fn a_nudge_ends_the_wait_for_the_next_tick() {
+	let dir = tmp("nudge");
+	scaffold(&dir);
+
+	let marker = dir.join("the-new-build-ran");
+	let bin = dir.join("built-talebox");
+	fake_build(&bin, &marker);
+	publish(&dir, "canary", "9.9.9", vec![artifact(
+		Kind::Node,
+		&host_target(),
+		&bin,
+		"talebox",
+	)]);
+
+	let ports = Ports::pick();
+	let web = ports.web;
+	let mut cmd = node_command(&dir, &ports);
+	cmd
+		.env("TALEBOX_UPDATE", "canary")
+		.env("TALEBOX_UPDATE_SECS", "3600")
+		.stderr(Stdio::piped());
+	let mut node = Node::up(cmd, web);
+	let pid = node.child.id().to_string();
+
+	// Sent until one lands past the loop's registration; each is either the
+	// nudge or swallowed by the node's always-on HUP listener, never fatal.
+	let deadline = Instant::now() + Duration::from_secs(60);
+	let status = loop {
+		Command::new("kill")
+			.args(["-HUP", &pid])
+			.status()
+			.expect("kill to run");
+		match node.child.try_wait().unwrap() {
+			Some(status) => break status,
+			None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+			None => panic!("an hour-long interval was never cut short"),
+		}
+	};
+	let out = node
+		.child
+		.stderr
+		.take()
+		.map(|mut e| {
+			let mut s = String::new();
+			e.read_to_string(&mut s).ok();
+			s
+		})
+		.unwrap_or_default();
+	assert!(status.success(), "the nudged update exits cleanly:\n{out}");
+	assert!(marker.is_file(), "the promoted build ran:\n{out}");
+	assert!(
+		out.contains("Nudged"),
+		"it was the nudge, not the timer:\n{out}"
+	);
+	assert_eq!(boots(&dir).version, "9.9.9");
 }
 
 // ── E point 3, the other half: it rolls itself back ────────────────────

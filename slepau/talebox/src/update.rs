@@ -14,7 +14,9 @@
 //! - [`Paths`] — where this binary is, and the `<binary>.next` /
 //!   `<binary>.prev` names `pool::release::Updater` writes beside it.
 //! - the poll loop ([`spawn_gated`]) — ticks on an interval, stops on the
-//!   same shutdown every service listens to.
+//!   same shutdown every service listens to, and takes a SIGHUP as "look
+//!   now": `release deploy` sends one after its import so the box doesn't
+//!   sit out the rest of an hour-long tick.
 //! - [`request_restart`] — asks the node to come down *properly*. Not a
 //!   detail: a re-exec that skips the shutdown skips every service's
 //!   final seal and its DB write, which turns an update into data loss.
@@ -99,6 +101,11 @@ pub struct Paths {
 
 impl Paths {
 	/// `TALEBOX_BINARY` if set, else `std::env::current_exe()`.
+	///
+	/// Resolve **at boot and keep it**: `current_exe()` follows the inode
+	/// (`/proc/self/exe`), and a promote renames the running inode to
+	/// `<binary>.prev` — so resolving after one answers the rollback name,
+	/// and a re-exec through it runs the build that was just replaced.
 	pub fn resolve() -> std::io::Result<Self> {
 		let current = match env::var("TALEBOX_BINARY") {
 			Ok(v) if !v.is_empty() => PathBuf::from(v),
@@ -370,6 +377,11 @@ pub fn spawn_gated(
 		paths.current
 	);
 	Some(tokio::spawn(async move {
+		// The deploy's nudge: `release deploy` sends a SIGHUP after its
+		// import, and the sleep ends now instead of at the next tick.
+		#[cfg(unix)]
+		let mut hup =
+			tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
 		let mut staged: Option<String> = None;
 		let mut announced: Option<String> = None;
 		loop {
@@ -380,9 +392,18 @@ pub fn spawn_gated(
 				true => HELD_SECS.min(secs),
 				false => secs,
 			};
+			let nudged = async {
+				#[cfg(unix)]
+				if let Some(hup) = hup.as_mut() {
+					hup.recv().await;
+					return;
+				}
+				std::future::pending::<()>().await
+			};
 			tokio::select! {
 				_ = shutdown_rx.changed() => return,
 				_ = tokio::time::sleep(Duration::from_secs(wait)) => {},
+				_ = nudged => info!("[talebox] Nudged; checking the channel now."),
 			}
 			match poll_once(&paths, &channel, &may_install, &mut staged).await {
 				Outcome::Unchanged => announced = None,

@@ -204,7 +204,10 @@ it runs, and says out loud that they belong in the escrow ceremony. See
 imports it on the far end; the box verifies the head against its own
 `keys/release.pub`, so the archive can come from any machine. A bare
 host deploys as root; `release deploy user@host --into '~/tale'` works
-on a non-root, user-service box.
+on a non-root, user-service box. It ends with a SIGHUP to the node,
+which cuts the poll loop's sleep short — the box takes the release now
+instead of at its next tick, and a node that follows no channel just
+ignores the signal.
 
 ## Android: the family's own APK, from the node
 

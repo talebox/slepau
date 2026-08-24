@@ -156,6 +156,18 @@ pub async fn run() {
 		);
 	}
 
+	// Where this binary lives, resolved once and **now**: after a promote,
+	// `current_exe()` follows the renamed inode and answers `<binary>.prev`
+	// — a re-exec resolved that late runs the build that was just replaced
+	// (and did, walking a box down a `.prev.prev…` chain, one 160 MiB
+	// download per poll).
+	let paths = update::Paths::resolve().ok();
+	// A deploy's SIGHUP nudge must never take down a node that doesn't
+	// follow a channel; registering swallows the default disposition (die).
+	// The update loop, when it runs, has its own listener beside this one.
+	#[cfg(unix)]
+	let _hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+
 	let (shutdown_tx, shutdown_rx) = watch::channel(());
 	let mut running = Vec::new();
 
@@ -270,7 +282,7 @@ pub async fn run() {
 	// Healthy: this build came up, so it is not the one that crash-looped.
 	// Clears the start count and, past the grace window, retires the binary
 	// it replaced.
-	if let Ok(paths) = update::Paths::resolve() {
+	if let Some(paths) = &paths {
 		let updater = pool::release::Updater::at(&paths.dir, &paths.binary);
 		updater.boot_ok(crate::VERSION).ok();
 		updater.retire_previous().ok();
@@ -293,10 +305,12 @@ pub async fn run() {
 
 	// Last, and only now: every DB is on disk and every snapshot is in the
 	// pool, so replacing the process loses nothing. `exec` doesn't return.
+	// `paths` is the boot-time resolve — never re-resolved here, where the
+	// promote has already renamed this process's inode out from under it.
 	if update::restart_pending() {
-		if let Ok(paths) = update::Paths::resolve() {
-			let err = update::reexec(&paths);
-			update::reexec_failed(&err, &paths);
+		if let Some(paths) = &paths {
+			let err = update::reexec(paths);
+			update::reexec_failed(&err, paths);
 		}
 		std::process::exit(70);
 	}

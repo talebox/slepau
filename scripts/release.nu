@@ -206,6 +206,9 @@ export def "release deploy" [
 	}
 	print "\n[release] importing it there."
 	ssh $dest $"sh -c 'cd ($into) && ./talebox import incoming/($channel).tale'"
-	print $"\nDone. Every node on '($channel)' takes it at its next check;"
-	print $"`talebox release check --channel ($channel)` on the box says so now."
+	# The node polls its channel on a timer; a HUP ends the current sleep,
+	# so the box takes the release now instead of at its next tick.
+	ssh $dest "sh -c 'pkill -HUP -x talebox || true'"
+	print $"\nDone. This box is taking it now; every other node on '($channel)'"
+	print $"at its next check. `talebox release check --channel ($channel)` says so."
 }

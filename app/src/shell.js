@@ -114,8 +114,21 @@
 	 * computes its basepath from the path, so this is the address they expect.
 	 */
 	const HOME = "/app"
+	/**
+	 * Reopening after Android killed the process should land where the member
+	 * left off, not on the front page: the bridge remembers the last shell
+	 * path (`talebox:last_path`) on every route change. The signed-in /
+	 * configured gate has already run by the time this fires, so a remembered
+	 * path is safe to honour — and anything that isn't the shell's falls back
+	 * to home.
+	 */
 	const open_notes = () => {
-		location.href = HOME
+		let path = HOME
+		try {
+			const last = localStorage.getItem("talebox:last_path")
+			if (last && last.startsWith(HOME)) path = last
+		} catch {}
+		location.href = path
 	}
 
 	/**
@@ -131,16 +144,37 @@
 		for (const b of form.querySelectorAll("button")) b.disabled = on
 	}
 
-	 el("form-node").addEventListener("submit", (e) => {
+	/**
+	 * The first field takes more than a bare origin: an enrollment link —
+	 * `https://node/login/invite?i=…&s=…`, the same URL the admin's QR
+	 * encodes — carries home *and* the invite in one paste. Split it: the
+	 * origin configures the core, the rest rides to the login app's invite
+	 * page (served from the embedded bundle; the redeem POST goes through
+	 * the bridge, which captures the cookie the way a login's is). Without
+	 * this, an invited phone had no way to reach the invite page at all.
+	 */
+	const invite_of = (typed) => {
+		try {
+			const url = new URL(typed.trim())
+			if (url.pathname.replace(/\/$/, "").endsWith("/invite"))
+				return { node: url.origin, path: `/login/invite${url.search}` }
+		} catch {}
+		return { node: typed, path: null }
+	}
+
+	el("form-node").addEventListener("submit", (e) => {
 		e.preventDefault()
 		show_error()
 		const form = e.target
 		busy(form, true)
-		invoke("node_set", { node: el("node").value }).then(
+		const { node, path } = invite_of(el("node").value)
+		invoke("node_set", { node }).then(
 			() => {
 				busy(form, false)
-				// A new address means a new login, even if we held a token
-				refresh()
+				// An invite link goes straight to its page; a bare address
+				// means a new login, even if we held a token
+				if (path) location.href = path
+				else refresh()
 			},
 			(reason) => {
 				busy(form, false)

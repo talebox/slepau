@@ -520,6 +520,33 @@
 		}
 	}
 
+	// ── downloads ────────────────────────────────────────────────
+	/**
+	 * An `<a download>` is not a `fetch` — it never reaches the patch above —
+	 * and wry has no Android download support at all, so the tap would be a
+	 * silent no-op (Home's "Download my data", media's `?raw=true` links).
+	 * So the tap goes to the core instead, which does what a browser would
+	 * have: fetch the bytes with its own cookie, ask the member where, write
+	 * them there. Capture phase, so a bundle's own click handling can't
+	 * navigate first.
+	 */
+	globalThis.document?.addEventListener(
+		"click",
+		(e) => {
+			const a = e.target?.closest?.("a[download]")
+			if (!a?.href || !ours(a.href) || !is_node_path(path_of(a.href))) return
+			e.preventDefault()
+			const url = new URL(a.href, globalThis.location?.href)
+			invoke("download", {
+				url: url.pathname + url.search,
+				name: a.download || null,
+			}).catch((err) =>
+				console.error(`[talebox] couldn't save ${a.href}:`, err)
+			)
+		},
+		true
+	)
+
 	// ── the queue ───────────────────────────────────────────────────────────
 	const pending_listeners = new Set()
 	let last_pending
@@ -575,13 +602,37 @@
 	 * which looks like a data problem and isn't. So it's logged, and a refusal
 	 * is loud.
 	 */
+	/**
+	 * Where the member is, remembered across a process death. Android kills
+	 * a cached app without ceremony, and reopening is a cold boot to `/`;
+	 * the shell (app/src/shell.js) reads this back and lands where they left
+	 * off. Only the SPA shell's paths are places worth going back to —
+	 * `/login`/`/logout` mid-flow isn't one, and neither is the first-run
+	 * screen. Storage is behind a try/catch: an init script can run where
+	 * touching localStorage throws.
+	 */
+	const LAST_PATH = "talebox:last_path"
+	const is_place = (path) =>
+		(path === "/app" || path.startsWith("/app/")) &&
+		!/^\/log(in|out)(\/|$)/.test(path)
+	const remember = (url) => {
+		try {
+			const u = new URL(url ?? "", globalThis.location?.href)
+			if (!is_place(u.pathname)) return
+			localStorage.setItem(LAST_PATH, u.pathname + u.search + u.hash)
+		} catch {}
+	}
+	addEventListener("popstate", () => remember(globalThis.location?.href))
+
 	for (const name of ["pushState", "replaceState"]) {
 		const real = globalThis.history?.[name]?.bind(globalThis.history)
 		if (!real) continue
 		globalThis.history[name] = (state, title, url) => {
 			console.debug(`[talebox] history.${name} -> ${url}`)
 			try {
-				return real(state, title, url)
+				const out = real(state, title, url)
+				remember(url ?? globalThis.location?.href)
+				return out
 			} catch (err) {
 				console.error(`[talebox] history.${name}(${url}) was refused:`, err)
 				throw err

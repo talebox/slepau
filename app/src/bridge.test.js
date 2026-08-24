@@ -29,6 +29,18 @@ globalThis.fetch = (input) => {
 	passed.push(String(input))
 	return Promise.resolve(new Response("an asset"))
 }
+/** What the bridge remembered under `talebox:last_path` (L6) */
+const stored = new Map()
+globalThis.localStorage = {
+	getItem: (k) => stored.get(k) ?? null,
+	setItem: (k, v) => stored.set(k, String(v)),
+	removeItem: (k) => stored.delete(k),
+}
+/** A history for the push/replace wrappers to wrap */
+globalThis.history = {
+	pushState: () => {},
+	replaceState: () => {},
+}
 /** The next `http_fetch` answer, when a test needs a specific one */
 let next_reply
 globalThis.__TAURI__ = {
@@ -387,6 +399,27 @@ test("the bridge's regexes are the routing table's", () => {
 		const path = `/${name}/app`
 		assert.ok(NODE.test(path) && !GUEST.test(path), `${path} is the node's`)
 	}
+})
+
+test("the member's place is remembered — but only a place in the shell", async () => {
+	// A route change inside the SPA shell is a place to come back to after
+	// Android kills the process; the shell reads it back in `open_notes`
+	stored.clear()
+	globalThis.history.pushState(null, "", "/app/chunk/notes?q=1#top")
+	assert.equal(stored.get("talebox:last_path"), "/app/chunk/notes?q=1#top")
+	globalThis.history.replaceState(null, "", "/app/media")
+	assert.equal(stored.get("talebox:last_path"), "/app/media")
+	// `/login` mid-flow isn't a place, and neither is anything outside /app
+	// (`/apple` included — "under /app" is a segment, not a prefix)
+	for (const url of ["/login", "/login/reset", "/logout", "/", "/apple/pie"])
+		globalThis.history.pushState(null, "", url)
+	assert.equal(stored.get("talebox:last_path"), "/app/media")
+	// The shell's own front page counts, and an absolute url resolves
+	globalThis.history.pushState(null, "", "http://tauri.localhost/app")
+	assert.equal(stored.get("talebox:last_path"), "/app")
+	// The wrapper's own debug lines forward to the core; drain them so they
+	// don't land inside the next test's window
+	await tick()
 })
 
 test("the console is copied to the core, level and all", async () => {

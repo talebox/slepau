@@ -6,7 +6,7 @@ resolver = "2"
 # otherwise every service's `cargo check` would grow GTK/webkit system deps
 # and mobile targets. We consume `client` by path; the seam is pure Rust.
 [workspace.package]
-version = "0.7.4"
+version = "0.7.5"
 edition = "2021"
 license = "MIT"
 
@@ -41,6 +41,13 @@ rustls = { version = "0.23", default-features = false, features = [
 	"tls12",
 	"std",
 ] }
+# Called from Rust only — capabilities gate webview→plugin IPC, so none of
+# these grow the ACL. opener: foreign links go to the system browser
+# (`on_navigation` in lib.rs). dialog + fs: downloads — the save sheet
+# (SAF's `content://` on Android) and the write behind it.
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
 
 [profile.release]
 # Matches the root workspace: thin LTO, line tables for real backtraces.

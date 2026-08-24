@@ -20,7 +20,7 @@ use client::{
 	journal::Journal,
 	proto::{self, SocketMessage},
 	secret::{DeviceKey, FileToken, TokenStore},
-	upload::Spool,
+	upload::{self, Spool},
 };
 use log::{debug, info, warn};
 use serde::Serialize;
@@ -413,6 +413,9 @@ impl Shell {
 				return;
 			},
 		};
+		// What the member typed before a kill, put back in front of them
+		// before the journal moves into the core: see [`replay_pending`].
+		replay_pending(&mut self.cache.lock().unwrap(), &journal);
 		let generation = self.retire();
 		// Queued photos: the bytes beside the journal, posted over the same
 		// HTTP the webview's own uploads take. A spool we can't open costs
@@ -698,6 +701,30 @@ pub fn fnv1a(v: &str) -> u64 {
 	h
 }
 
+/// Replays the journal's pending writes into the in-memory cache, oldest
+/// first — so the newest entry per resource wins, which is the member's
+/// latest intent.
+///
+/// `commands::queue` mirrors every write into the cache as it journals it,
+/// but the cache only flushes every 10s ([`flush_loop`]): a kill inside
+/// that window keeps the write (the journal fsyncs as it goes) and loses
+/// the mirror, so reopening offline would serve the pre-edit value — the
+/// member re-types from stale text and later conflicts with themselves.
+/// This replay is what makes [`Shell::cached`]'s promise — what you typed
+/// offline is what you see on reopen — true across such a kill. It runs on
+/// every start, including the one `set_node` triggers after reopening the
+/// cache. Journal values are raw, the same form `queue` mirrors, so this
+/// is a plain [`Cache::set`] — never [`raw_from_wire`]. Uploads are bytes
+/// in the spool, not values anyone reads back, so they stay out.
+fn replay_pending(cache: &mut Cache, journal: &Journal) {
+	for entry in journal.iter() {
+		if upload::is_upload(&entry.resource) {
+			continue;
+		}
+		cache.set(&entry.resource, &entry.value);
+	}
+}
+
 /// The raw value a `value` field on the wire carries, undoing the JSON
 /// encoding every `From<(&str, &T: Serialize)> for SocketMessage` applies.
 ///
@@ -896,6 +923,44 @@ mod tests {
 		assert_eq!(live.kind(true), PendingKind::Offline);
 		live.status = Status::SignedOut;
 		assert_eq!(live.kind(true), PendingKind::SignedOut);
+	}
+
+	#[test]
+	fn replay_puts_the_journal_back_on_top_of_the_cache() {
+		// A kill inside the cache's 10s flush window: the journal kept the
+		// member's edit, the cache still holds what the node last said
+		let dir =
+			std::env::temp_dir().join(format!("talebox_app_replay_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		let mut cache = Cache::open(dir.join("cache.json")).unwrap();
+		let mut journal = Journal::open(dir.join("journal")).unwrap();
+		cache.set("chunks/babab_dabab/value", "what the node last said");
+		let op = journal
+			.push("chunks/babab_dabab/value", "typed offline", Some("h1"))
+			.unwrap();
+		// One in flight, one accumulating: oldest→newest replay means the
+		// newest — the member's latest intent — is what the cache ends up with
+		journal.mark_sent(&op);
+		journal
+			.push(
+				"chunks/babab_dabab/value",
+				"typed offline, twice",
+				Some("h1"),
+			)
+			.unwrap();
+		// An upload is bytes in the spool, never a value anyone reads back
+		journal
+			.push("media/uploads/babab_dabab", r#"{"mime":"image/png"}"#, None)
+			.unwrap();
+
+		replay_pending(&mut cache, &journal);
+		assert_eq!(
+			cache.get("chunks/babab_dabab/value"),
+			Some("typed offline, twice")
+		);
+		assert_eq!(cache.get("media/uploads/babab_dabab"), None);
+		std::fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]

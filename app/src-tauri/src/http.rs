@@ -352,6 +352,16 @@ fn timeout_for(url: &str) -> Duration {
 	}
 }
 
+/// The last segment of a url's path — the name a download gets when the
+/// link doesn't offer one.
+pub fn filename_of(url: &str) -> String {
+	path_of(url)
+		.rsplit('/')
+		.find(|s| !s.is_empty())
+		.unwrap_or("download")
+		.to_owned()
+}
+
 /// The path of a url, absolute or relative, without its query
 fn path_of(url: &str) -> &str {
 	let path = match url.split_once("://") {
@@ -586,6 +596,16 @@ mod tests {
 		);
 		assert_eq!(path_of("tauri://localhost/chunk/app#x"), "/chunk/app");
 		assert_eq!(path_of("https://talebox.example"), "/");
+	}
+
+	#[test]
+	fn a_download_is_named_after_the_link() {
+		assert_eq!(filename_of("/media/babab_dabab?raw=true"), "babab_dabab");
+		assert_eq!(
+			filename_of("https://talebox.example/a/b/photo.jpg"),
+			"photo.jpg"
+		);
+		assert_eq!(filename_of("/"), "download");
 	}
 
 	#[test]

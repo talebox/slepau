@@ -32,6 +32,9 @@ android {
         }
     }
     compileSdk = 36
+    // AGP only strips release .so debug info when it can find an NDK — same pin
+    // as scripts/app.nu; the full symbols stay on disk for symbolization.
+    ndkVersion = "27.2.12479018"
     namespace = "dev.talebox.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"

@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use log::{error, info};
+use log::{error, info, warn};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 mod commands;
@@ -50,6 +50,12 @@ The webview renders; the core owns the network.\n\n"
 		// else is the embedded bundle. An `<img>` is not a `fetch` and never
 		// reaches the bridge, so the door has to be here.
 		.register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::front_door)
+		// All three plugins are called from Rust only — capabilities gate
+		// webview→plugin IPC, so none of them grow the ACL (which stays at
+		// `core:default`).
+		.plugin(tauri_plugin_opener::init())
+		.plugin(tauri_plugin_dialog::init())
+		.plugin(tauri_plugin_fs::init())
 		.invoke_handler(tauri::generate_handler![
 			commands::node_get,
 			commands::node_set,
@@ -61,6 +67,7 @@ The webview renders; the core owns the network.\n\n"
 			commands::pending,
 			commands::cached,
 			commands::http_fetch,
+			commands::download,
 			commands::shell_state,
 		])
 		.setup(|app| {
@@ -85,6 +92,24 @@ The webview renders; the core owns the network.\n\n"
 					.title("Talebox")
 					.inner_size(1100.0, 800.0)
 					.initialization_script(BRIDGE);
+			// The browser this webview replaces had an address bar and a
+			// Back-to-safety; we have neither, so an external link in a note
+			// must not take the whole app with it — it opens in the system
+			// browser where it belongs. Ours is the bundle's own origin:
+			// `tauri://localhost` here, `http(s)://tauri.localhost` where wry
+			// serves the custom scheme over http (Windows/Android).
+			let window = window.on_navigation(|url| {
+				let ours = url.scheme() == protocol::SCHEME
+					|| (matches!(url.scheme(), "http" | "https")
+						&& url.host_str() == Some("tauri.localhost"));
+				if !ours {
+					info!("Opening {url} in the browser.");
+					if let Err(err) = tauri_plugin_opener::open_url(url.as_str(), None::<String>) {
+						warn!("Couldn't open {url} in the browser: {err}");
+					}
+				}
+				ours
+			});
 			// wry ships no download behaviour at all: without this, Home's
 			// "Download my data" and media's `?raw=true` links are silent
 			// no-ops. Android's WebView needs its own listener — a known gap.
@@ -129,11 +154,29 @@ The webview renders; the core owns the network.\n\n"
 				}
 				info!("Goodbye!");
 			},
-			// Android froze the process while we were away; a wire that died
-			// out there is still counting out a backoff that grew while nobody
-			// was looking. Coming back is the moment the corner widget is read,
-			// so both wires get told to try now rather than in a minute.
-			RunEvent::Resumed => {
+			// The two lifecycle hooks Android actually delivers to Rust: onPause
+			// and onResume arrive as mobile-only *WindowEvents* (tao's
+			// Suspended/Resumed → tauri app.rs:192–194). `RunEvent::Resumed` never
+			// fires on this stack — it rides `StartCause::Poll`, and nothing ever
+			// sets `ControlFlow::Poll` — and `RunEvent::Exit` needs an onDestroy
+			// Android rarely grants: past onPause the process is frozen and then
+			// killed with no further callbacks. So onPause is the last reliable
+			// moment to flush the cache, and onResume the first to shake the wires.
+			#[cfg(mobile)]
+			RunEvent::WindowEvent {
+				event: tauri::WindowEvent::Suspended,
+				..
+			} => {
+				app.state::<Arc<core::Shell>>().cache_flush();
+			},
+			// Coming back: a wire that died while we were frozen is still
+			// counting out a backoff that grew while nobody was looking, and
+			// the corner widget is the first thing the user reads.
+			#[cfg(mobile)]
+			RunEvent::WindowEvent {
+				event: tauri::WindowEvent::Resumed,
+				..
+			} => {
 				let shell = app.state::<Arc<core::Shell>>();
 				for handle in shell.handles() {
 					handle.poke();

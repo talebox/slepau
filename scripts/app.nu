@@ -467,6 +467,26 @@ export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 		$"\n($quiet)\n" | save -a $props
 	}
 
+	# The CLI is supposed to write tauri.properties itself each build, but our
+	# `version.workspace = true` defeats its manifest parse and it never does —
+	# versionCode would sit at gradle's fallback of 1 forever, so updates never
+	# install over each other. Same formula Tauri uses; written every build so
+	# version bumps flow through on their own. (Gitignored, like the CLI expects.)
+	let ver = (open app/Cargo.toml | get workspace.package.version)
+	let v = ($ver | split row '.' | into int)
+	$"tauri.android.versionCode=($v.0 * 1000000 + $v.1 * 1000 + $v.2)\ntauri.android.versionName=($ver)\n"
+	| save -f app/src-tauri/gen/android/app/tauri.properties
+
+	# 16 KB-page devices (Android 15+) refuse 4 KB-aligned libs, and NDK r27
+	# still defaults to 4 KB. Target-scoped so desktop builds keep their
+	# fingerprints; yours wins if you've exported one.
+	for t in [AARCH64_LINUX_ANDROID ARMV7_LINUX_ANDROIDEABI I686_LINUX_ANDROID X86_64_LINUX_ANDROID] {
+		let key = $"CARGO_TARGET_($t)_RUSTFLAGS"
+		if ($env | get -o $key | is-empty) {
+			load-env {$key: "-C link-arg=-Wl,-z,max-page-size=16384"}
+		}
+	}
+
 	let is_signed = (apk_signing $signed)
 	if $is_signed { apk_gradle_signing }
 

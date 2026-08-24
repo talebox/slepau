@@ -206,6 +206,60 @@ pub async fn http_fetch(
 	http::forward(&shell, request).await
 }
 
+/// Saves a file from the node where the member chooses.
+///
+/// The bridge intercepts the `a[download]` tap (wry drops it on the floor
+/// on Android — no download listener exists at all at these versions) and
+/// this does what the browser would have: fetch the bytes with the core's
+/// cookie — the token never enters the webview — offer the save sheet
+/// (SAF's `content://` on Android, a plain path on desktop), write them.
+/// A cancelled sheet is a quiet Ok: the member changed their mind, and
+/// nothing went wrong.
+#[tauri::command]
+pub async fn download(
+	app: AppHandle,
+	shell: State<'_, Arc<Shell>>,
+	url: String,
+	name: Option<String>,
+) -> Result<(), String> {
+	use tauri_plugin_dialog::DialogExt;
+	use tauri_plugin_fs::FsExt;
+	let shell = shell.inner().clone();
+	let reply =
+		http::fetch_bytes(&shell, reqwest::Method::GET, &url, Vec::new(), Vec::new()).await?;
+	if !(200..300).contains(&reply.status) {
+		return Err(format!("The node answered {} for that file", reply.status));
+	}
+	let name = name
+		.filter(|n| !n.is_empty())
+		.unwrap_or_else(|| http::filename_of(&url));
+	// The dialog answers on its own thread; a oneshot carries the choice back
+	let (tx, rx) = tokio::sync::oneshot::channel();
+	app
+		.dialog()
+		.file()
+		.set_file_name(name.as_str())
+		.save_file(move |path| {
+			tx.send(path).ok();
+		});
+	let Ok(Some(path)) = rx.await else {
+		debug!("The save sheet was closed; nothing written.");
+		return Ok(());
+	};
+	// The fs plugin's open, not std's: it resolves Android's `content://`
+	// URIs, and is a plain path everywhere else
+	let mut opts = tauri_plugin_fs::OpenOptions::new();
+	opts.write(true).create(true).truncate(true);
+	let mut file = app
+		.fs()
+		.open(path, opts)
+		.map_err(|err| format!("Couldn't open that spot to write: {err}"))?;
+	std::io::Write::write_all(&mut file, &reply.body)
+		.map_err(|err| format!("Couldn't finish saving {name}: {err}"))?;
+	info!("Saved {name} ({} bytes).", reply.body.len());
+	Ok(())
+}
+
 /// What the shell's own screen shows while it waits: node, token, queue.
 #[derive(Serialize)]
 pub struct ShellState {

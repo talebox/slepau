@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+ twin of backup_rules.xml — same reasoning, and device-to-device
+     transfer is the more likely way a device.key gets cloned, so the excludes
+     go under both channels. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="device.key" />
+        <exclude domain="file" path="nodes" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="device.key" />
+        <exclude domain="file" path="nodes" />
+    </device-transfer>
+</data-extraction-rules>

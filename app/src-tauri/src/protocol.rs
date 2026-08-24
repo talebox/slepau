@@ -193,6 +193,24 @@ fn node_response(reply: http::BytesReply) -> Response<Vec<u8>> {
 		.unwrap_or_else(|err| text(StatusCode::BAD_GATEWAY, &err.to_string()))
 }
 
+/// The SPA routes, the way nginx serves them: every route under `/app` is
+/// the one shell page (`~ ^/app` in `config/routes.toml`), and every route
+/// under `/login` is the login app (`login_location` in `scripts/nginx.nu`
+/// — `/login/invite?i&s` is its invite page, routed client-side). The
+/// resolver's own fallback chain ends at the *root* index.html — the
+/// shell's first-run screen — which would cost `/app/chunk/babab_dabab` its
+/// path on every reload, and an invite link its invite. Nothing else lives
+/// under either prefix, so nothing is shadowed.
+fn spa_route(path: &str) -> &str {
+	if path == "/app" || path.starts_with("/app/") {
+		"/app"
+	} else if path == "/login" || path.starts_with("/login/") {
+		"/login"
+	} else {
+		path
+	}
+}
+
 /// The embedded bundle, resolved exactly the way Tauri's own handler does
 /// (`path` → `path.html` → `path/index.html` → `index.html`), which is why
 /// `/chunk/app` resolves and an unknown path lands on the shell's screen.
@@ -201,17 +219,7 @@ async fn from_bundle<R: Runtime>(
 	path: &str,
 	target: &str,
 ) -> Response<Vec<u8>> {
-	// `~ ^/app` the way nginx serves it: every route under /app is the one
-	// shell page (`app/dist/app/index.html`), islands and deep links included.
-	// The resolver's own fallback chain ends at the *root* index.html — the
-	// shell's first-run screen — which would cost `/app/chunk/babab_dabab` its
-	// path on every reload. Nothing else lives under /app, so nothing is
-	// shadowed.
-	let path = if path == "/app" || path.starts_with("/app/") {
-		"/app"
-	} else {
-		path
-	};
+	let path = spa_route(path);
 	if let Some(asset) = app.asset_resolver().get(path.to_owned()) {
 		let mut out = Response::builder()
 			.header("Access-Control-Allow-Origin", ORIGIN)
@@ -351,6 +359,21 @@ mod tests {
 		);
 		// And a 200 with a Location header on it is not a redirect
 		assert_eq!(bundle_redirect(&redirect(200, "/app")), None);
+	}
+
+	#[test]
+	fn every_spa_route_lands_on_its_own_page() {
+		// Deep links survive a reload: the island's path…
+		assert_eq!(spa_route("/app"), "/app");
+		assert_eq!(spa_route("/app/chunk/babab_dabab"), "/app");
+		// …and the invite's — a pasted enrollment link must reach the login
+		// app's invite page, not fall back to the first-run screen
+		assert_eq!(spa_route("/login"), "/login");
+		assert_eq!(spa_route("/login/invite"), "/login");
+		// A prefix is not a route: /apple is whatever asset it is
+		assert_eq!(spa_route("/apple"), "/apple");
+		assert_eq!(spa_route("/loginx"), "/loginx");
+		assert_eq!(spa_route("/"), "/");
 	}
 
 	#[test]

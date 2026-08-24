@@ -56,6 +56,9 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A reply that never comes must not latch the drain
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The node pings every 20s, so 45s of silence means the wire is gone:
+/// two missed pings plus slack.
+const WIRE_SILENT: Duration = Duration::from_secs(45);
 
 /// The campsite exchange's resources, on the journal's own socket
 /// (chunk's). Pinned with the node half in `slepau/chunk/src/socket.rs`.
@@ -658,6 +661,9 @@ where
 	let (mut tx, mut rx) = ws.split();
 	let mut next_id = 1usize;
 	let mut inflight: HashMap<usize, (Pending, Instant)> = HashMap::new();
+	// When the wire last proved itself: any received frame counts, the
+	// auto-answered ping's pong included.
+	let mut last_received = Instant::now();
 	let mut signed_out = false;
 	// An upload is a POST on its own task: a photo must never hold the
 	// socket — not while it uploads, and not while the node pings us.
@@ -834,6 +840,9 @@ where
 						info!("Node closed the connection.");
 						return Exit::Reconnect { now: false };
 					};
+					if m.is_ok() {
+						last_received = Instant::now();
+					}
 					let m = match m {
 						Ok(Message::Text(t)) => proto::from_text(&t),
 						Ok(Message::Binary(b)) => proto::from_brotli(&b),
@@ -997,9 +1006,15 @@ where
 						// new connection
 						return Exit::Reconnect { now: true };
 					},
-					// Already connected; the next ping/sweep proves the wire or
-					// tears it down, nothing for a poke to add
-					Some(Command::Poke) => {},
+					// A poke is the app coming back from a freeze. A wire silent
+					// past two node pings is dead — waiting for TCP to give up
+					// would read "Online" for minutes — so cut it now. Otherwise
+					// the next ping/sweep proves the wire, nothing to add.
+					Some(Command::Poke) => {
+						if last_received.elapsed() > WIRE_SILENT {
+							return Exit::Reconnect { now: true };
+						}
+					},
 					Some(Command::Write { resource, value, base }) => {
 						queue(journal, &resource, &value, base.as_deref(), ev_tx);
 						draining = !signed_out && !probing;
@@ -1037,6 +1052,11 @@ where
 								return Exit::Reconnect { now: false };
 							}
 						}
+					}
+					// Our ping only proves the send half; a wire silent past two
+					// node pings is already gone
+					if last_received.elapsed() > WIRE_SILENT {
+						return Exit::Reconnect { now: true };
 					}
 					if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
 						return Exit::Reconnect { now: false };
@@ -1906,13 +1926,28 @@ impl Uploader for NodeUploader {
 					return Posted::Refused(format!("Couldn't read the spooled file: {err}"))
 				},
 			};
-			match post_bytes(&cfg, &endpoint, token.as_deref(), &upload.mime, &op, bytes).await
+			let patience = upload_timeout(bytes.len());
+			match time::timeout(
+				patience,
+				post_bytes(&cfg, &endpoint, token.as_deref(), &upload.mime, &op, bytes),
+			)
+			.await
 			{
-				Ok((status, body)) => Posted::from_http(status, &body),
-				Err(reason) => Posted::Unreachable(reason),
+				Ok(Ok((status, body))) => Posted::from_http(status, &body),
+				Ok(Err(reason)) => Posted::Unreachable(reason),
+				// A freeze mid-POST leaves the read blocked forever otherwise,
+				// and the photo queue behind it
+				Err(_) => Posted::Unreachable("The upload took too long; will retry.".into()),
 			}
 		})
 	}
+}
+
+/// How long a POST of `len` bytes gets before it's called unreachable:
+/// a floor for the handshake plus time at a rate any live uplink beats
+/// (a second per 32 KiB).
+fn upload_timeout(len: usize) -> Duration {
+	Duration::from_secs(30 + (len / (32 * 1024)) as u64)
 }
 
 /// One POST, hand-rolled the way [`login`] is. `Err` means the request
@@ -2139,6 +2174,27 @@ mod tests {
 		let (tx, mut rx) = oneshot::channel();
 		assert!(!timed_out(Pending::Read(tx)));
 		assert_eq!(rx.try_recv().unwrap(), Err("Request timed out".into()));
+	}
+
+	/// Pins the formula: a 30s floor for the handshake, plus a second per
+	/// 32 KiB — a rate any live uplink beats.
+	#[test]
+	fn an_upload_gets_time_scaled_to_its_size() {
+		// Small files sit on the floor
+		assert_eq!(upload_timeout(0), Duration::from_secs(30));
+		assert_eq!(upload_timeout(32 * 1024 - 1), Duration::from_secs(30));
+		// A 10 MB photo gets ~5.5 minutes: over five, nowhere near forever
+		let photo = upload_timeout(10 * 1024 * 1024);
+		assert_eq!(photo, Duration::from_secs(30 + 320));
+		assert!(photo > Duration::from_secs(5 * 60));
+		assert!(photo < Duration::from_secs(10 * 60));
+	}
+
+	/// The node pings every 20s; the silence threshold must outlast two of
+	/// them plus slack, or a healthy wire would be cut between pings.
+	#[test]
+	fn wire_silence_outlasts_two_node_pings() {
+		assert!(WIRE_SILENT > Duration::from_secs(2 * 20));
 	}
 
 	/// A node that stores content once and recognizes it forever after —

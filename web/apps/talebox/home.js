@@ -3,6 +3,7 @@
  */
 import Home from "./Home.svelte"
 import HomeLocal from "./HomeLocal.svelte"
+import GuestFed from "./GuestFed.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
 import { user_promise } from "@stores/user"
 
@@ -42,6 +43,16 @@ if (syncEl) {
 	new SyncStatus({
 		target: syncEl,
 		props: { watching_socket: false }
+	})
+}
+
+// The federation still (docs/ui/federation.md, "the guest door"). Fictional
+// boxes, the real renderer — it asks nobody who they are and fetches nothing,
+// so the door stays byte-stable for a guest.
+const fedEl = document.getElementById("app-fed");
+if (fedEl) {
+	new GuestFed({
+		target: fedEl
 	})
 }
 

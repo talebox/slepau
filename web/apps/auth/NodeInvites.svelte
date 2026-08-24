@@ -285,6 +285,10 @@
 			{/each}
 		</div>
 	{/if}
+
+	<div class="ceremonies">
+		<Link to={at("/fed")}>← Back to the family</Link>
+	</div>
 </div>
 
 {#if minted}
@@ -467,5 +471,10 @@
 	}
 	.tier.root {
 		background: color-mix(in oklab, var(--tone-warn) 40%, transparent);
+	}
+	.ceremonies {
+		display: flex;
+		gap: 1em;
+		flex-wrap: wrap;
 	}
 </style>

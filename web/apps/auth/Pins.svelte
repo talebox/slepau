@@ -17,6 +17,8 @@
 	 * reader had to diff. The list you edit *is* the list; saying what changed
 	 * about it is the plan's job, not the reader's.
 	 */
+	import { Link } from "routing";
+	import { at } from "./base";
 	import Confirm from "@comps/Confirm.svelte";
 	import FedMap from "@comps/FedMap.svelte";
 	import { notifications } from "@stores/notifications";
@@ -25,6 +27,8 @@
 	import { actions, refusal } from "./store";
 
 	let doc;
+	/** Who the document says may sign — the save below happens there. */
+	$: signers = (doc?.nodes || []).filter((n) => n.tier === "root");
 	/** Node name → the pin list being edited, before anything is signed. */
 	let edits = {};
 	/** Node name → what the server says saving that list would do. */
@@ -155,7 +159,24 @@
 			This page checks the <i>plan</i>. Whether the bytes have actually
 			landed is the scrub's answer, and it arrives with the wire.
 		</p>
+		<p class="hint">
+			Copies, spread and households, in one picture —
+			<Link to={at("/fed/how")}>how this family works</Link>.
+		</p>
 	</div>
+
+	{#if doc?.federated && !doc.holds_root}
+		<div class="slice warn">
+			<b>The root key isn't on this box.</b>
+			<p>
+				Saving pins signs the document, and the family root secret isn't
+				here. Plan them from here if you like — the click that signs
+				happens on
+				{signers.map((n) => n.name).join(", ") ||
+					"the box that holds it"}.
+			</p>
+		</div>
+	{/if}
 
 	{#each doc?.nodes || [] as node (node.name)}
 		{@const plan = plans[node.name]}
@@ -267,9 +288,15 @@
 			<p class="hint">
 				With one box there is nowhere to keep an extra copy that isn't the
 				same disk.
+				<Link to={at("/fed/invites")}>Inviting your first node</Link> is
+				what starts a family.
 			</p>
 		</div>
 	{/if}
+
+	<div class="ceremonies">
+		<Link to={at("/fed")}>← Back to the family</Link>
+	</div>
 </div>
 
 {#if confirming && plans[confirming]}
@@ -341,6 +368,14 @@
 	.plan.warn {
 		border-left: 4px solid var(--tone-warn);
 		padding-left: 0.8em;
+	}
+	.slice.warn {
+		border-left: 4px solid var(--tone-warn);
+	}
+	.ceremonies {
+		display: flex;
+		gap: 1em;
+		flex-wrap: wrap;
 	}
 	.plan h3 {
 		margin-top: 0;

@@ -3,13 +3,15 @@
  *
  * `.svelte` files go through `svelte/compiler`'s real parser: template nodes
  * give us `<Route>`/`<Gate>`/`href`, and the scripts' ESTree gives us
- * `subscribeTo`/`fetchE`/`app_href`/`navigate`/`at` — comments, doc examples
- * and commented-out routes simply aren't in the tree. Plain `.js`/`.ts` use
+ * `subscribeTo`/`fetchE`/`fetch`/`app_href`/`navigate`/`at` — comments, doc
+ * examples and commented-out routes simply aren't in the tree. Plain `.js`/`.ts` use
  * a comment-stripped regex pass instead (acorn can't parse TS, and the
  * fact-bearing js files are flat call tables), and it doubles as the
  * fallback for a .svelte the compiler rejects.
  *
- * Dynamic strings become patterns: `chunks/${id}` reads `chunks/{id}`.
+ * Dynamic strings become patterns: `chunks/${id}` reads `chunks/{id}` — unless
+ * the expression is a bare identifier bound top-level to a string literal
+ * (`const API = "/vreji"`), which substitutes in place.
  */
 "use strict";
 
@@ -17,7 +19,11 @@ let compiler;
 const sv = () => (compiler ??= require("svelte/compiler"));
 
 const clip = (s) => (s.length <= 28 ? s : "…");
-const norm = (s) => s.replace(/\$\{([^}]*)\}/g, (_, e) => `{${clip(e.trim())}}`);
+const norm = (s, consts) =>
+	s.replace(/\$\{([^}]*)\}/g, (_, e) => {
+		const id = e.trim();
+		return consts?.get(id) ?? `{${clip(id)}}`;
+	});
 
 function blank(rel) {
 	return {
@@ -27,6 +33,7 @@ function blank(rel) {
 		hasRouter: false,
 		defaults: new Map(), // local default-import name -> specifier
 		news: [], // `new X(...)` local names (door roots in entry js)
+		consts: new Map(), // top-level NAME -> string literal, for substitution
 	};
 }
 
@@ -43,25 +50,30 @@ function walk(node, cb) {
 	for (const k in node) if (k !== "parent") walk(node[k], cb);
 }
 
-const exprTag = (node, code) => `{${clip(code.slice(node.start, node.end).trim())}}`;
+const exprTag = (node, code, consts) =>
+	(node.type === "Identifier" ? consts?.get(node.name) : null) ??
+	`{${clip(code.slice(node.start, node.end).trim())}}`;
 
 /** A string-ish expression as a pattern, or null if it isn't one. */
-function strOf(node, code) {
+function strOf(node, code, consts) {
 	if (!node) return null;
 	if (node.type === "Literal" && typeof node.value === "string") return node.value;
 	if (node.type === "TemplateLiteral") {
 		let s = "";
 		node.quasis.forEach((q, i) => {
 			s += q.value.cooked ?? q.value.raw;
-			if (i < node.expressions.length) s += exprTag(node.expressions[i], code);
+			if (i < node.expressions.length)
+				s += exprTag(node.expressions[i], code, consts);
 		});
 		return s;
 	}
 	if (node.type === "BinaryExpression" && node.operator === "+") {
-		const l = strOf(node.left, code);
-		const r = strOf(node.right, code);
+		const l = strOf(node.left, code, consts);
+		const r = strOf(node.right, code, consts);
 		if (l !== null || r !== null)
-			return (l ?? exprTag(node.left, code)) + (r ?? exprTag(node.right, code));
+			return (
+				(l ?? exprTag(node.left, code, consts)) + (r ?? exprTag(node.right, code, consts))
+			);
 	}
 	return null;
 }
@@ -74,12 +86,13 @@ const mustache = (a) =>
 		: null;
 
 /** An attribute's value as a pattern; null when absent or fully opaque. */
-function attrString(a, code) {
+function attrString(a, code, consts) {
 	if (!a || a.value === true || !Array.isArray(a.value)) return null;
 	const s = a.value
 		.map((v) =>
 			v.type === "Text" ? v.data
-			: v.type === "MustacheTag" ? strOf(v.expression, code) ?? exprTag(v.expression, code)
+			: v.type === "MustacheTag" ?
+				strOf(v.expression, code, consts) ?? exprTag(v.expression, code, consts)
 			: ""
 		)
 		.join("");
@@ -89,6 +102,7 @@ function attrString(a, code) {
 }
 
 function astFacts(ast, code, out) {
+	const consts = out.consts;
 	walk(ast, (n) => {
 		if (n.type === "CallExpression") {
 			const c = n.callee;
@@ -96,11 +110,13 @@ function astFacts(ast, code, out) {
 				c.type === "Identifier" ? c.name
 				: c.type === "MemberExpression" && !c.computed ? c.property.name
 				: null;
-			const arg = (i) => strOf(n.arguments?.[i], code);
+			const arg = (i) => strOf(n.arguments?.[i], code, consts);
 			if (name === "subscribeTo") {
 				const s = arg(0);
 				if (s) out.facts.socket.push(s);
-			} else if (name === "fetchE" || name === "fetchJson") {
+			} else if (name === "fetchE" || name === "fetchJson" || name === "fetch") {
+				// raw fetch too; a non-string-ish first arg (`fetch(event.request)`)
+				// makes arg(0) null and the call is skipped.
 				const s = arg(0);
 				if (s) {
 					let method = name === "fetchJson" ? "POST" : "GET";
@@ -134,14 +150,30 @@ function astFacts(ast, code, out) {
 				out.facts.gates.push(e.name.replace(/^user_assert_/, ""));
 		}
 		if (n.type === "InlineComponent" && n.name === "Link") {
-			const s = attrString(attr(n, "to"), code);
+			const s = attrString(attr(n, "to"), code, consts);
 			if (s) out.facts.links.push(s);
 		}
 		if (n.type === "Element" || n.type === "InlineComponent") {
-			const s = attrString(attr(n, "href"), code);
+			const s = attrString(attr(n, "href"), code, consts);
 			if (s) out.facts.links.push(s);
 		}
 	});
+}
+
+/** Top-level `const/let NAME = "literal"` in either script — fed to strOf/norm. */
+function astConsts(ast, out) {
+	for (const part of [ast.instance, ast.module])
+		for (const n of part?.content?.body ?? []) {
+			const v = n.type === "ExportNamedDeclaration" ? n.declaration : n;
+			if (v?.type !== "VariableDeclaration") continue;
+			for (const d of v.declarations)
+				if (
+					d.id.type === "Identifier" &&
+					d.init?.type === "Literal" &&
+					typeof d.init.value === "string"
+				)
+					out.consts.set(d.id.name, d.init.value);
+		}
 }
 
 function astRoutes(ast, code, out) {
@@ -149,7 +181,7 @@ function astRoutes(ast, code, out) {
 		if (n.type !== "InlineComponent") return;
 		if (n.name === "Router") out.hasRouter = true;
 		if (n.name !== "Route") return;
-		const p = attrString(attr(n, "path"), code) ?? "";
+		const p = attrString(attr(n, "path"), code, out.consts) ?? "";
 		const comps = [];
 		const c = mustache(attr(n, "component"));
 		if (c?.type === "Identifier") comps.push(c.name);
@@ -205,24 +237,31 @@ function callSlice(text, i) {
 function regexExtract(raw, out) {
 	const text = strip(raw);
 
+	// column-0 declarations are top-level here (nested code is tab-indented)
+	for (const m of text.matchAll(
+		/^(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(["'])((?:\\.|(?!\2).)*?)\2/gm
+	))
+		out.consts.set(m[1], m[3]);
+
 	for (const m of text.matchAll(/import\s+([A-Za-z_$][\w$]*)\s+from\s*["']([^"']+)["']/g))
 		out.defaults.set(m[1], m[2]);
 	for (const m of text.matchAll(/\bnew\s+([A-Za-z_$][\w$]*)\s*\(/g))
 		if (!out.news.includes(m[1])) out.news.push(m[1]);
 
 	for (const m of text.matchAll(new RegExp(String.raw`\bsubscribeTo\(\s*` + STR, "g"))) {
-		let res = norm(m[2]);
+		let res = norm(m[2], out.consts);
 		if (/^\s*\+/.test(text.slice(m.index + m[0].length))) res += "{…}";
 		out.facts.socket.push(res);
 	}
+	// raw fetch included; the string-first-arg requirement skips fetch(req, …)
 	for (const m of text.matchAll(
-		new RegExp(String.raw`\b(fetchE|fetchJson)\(\s*` + STR_AT(2), "g")
+		new RegExp(String.raw`\b(fetchE|fetchJson|fetch)\(\s*` + STR_AT(2), "g")
 	)) {
 		const call = callSlice(text, m.index + m[1].length);
 		const method =
 			call.match(/method:\s*["'](\w+)["']/)?.[1] ??
 			(m[1] === "fetchJson" ? "POST" : "GET");
-		out.facts.http.push(`${method} ${norm(m[3])}`);
+		out.facts.http.push(`${method} ${norm(m[3], out.consts)}`);
 	}
 	for (const m of text.matchAll(/<Gate\b[^>]*?assert=\{\s*([\w$.]+)/gs))
 		out.facts.gates.push(m[1].replace(/^user_assert_/, ""));
@@ -230,18 +269,18 @@ function regexExtract(raw, out) {
 	for (const m of text.matchAll(
 		new RegExp(String.raw`\bapp_href\(\s*["'](\w+)["']\s*(?:,\s*` + STR_AT(2) + `)?`, "g")
 	)) {
-		const p = norm(m[3] ?? "");
+		const p = norm(m[3] ?? "", out.consts);
 		const prefix = m[1] === "talebox" ? "/app" : `/app/${m[1]}`;
 		out.facts.links.push(p.startsWith("/app") ? prefix + p.slice(4) : `/${m[1]}${p}`);
 	}
 	for (const m of text.matchAll(new RegExp(String.raw`[^\w.$]at\(\s*` + STR, "g")))
-		out.facts.links.push("BASE" + norm(m[2]));
+		out.facts.links.push("BASE" + norm(m[2], out.consts));
 	for (const m of text.matchAll(new RegExp(String.raw`\bnavigate\(\s*` + STR, "g")))
-		out.facts.links.push(norm(m[2]));
+		out.facts.links.push(norm(m[2], out.consts));
 	for (const m of text.matchAll(/<Link\b[^>]*?\bto="([^"]*)"/gs))
 		out.facts.links.push(m[1]);
 	for (const m of text.matchAll(new RegExp(String.raw`\bto=\{at\(\s*` + STR, "gs")))
-		out.facts.links.push("BASE" + norm(m[2]));
+		out.facts.links.push("BASE" + norm(m[2], out.consts));
 
 	out.hasRouter = /<Router\b/.test(text);
 	for (const m of text.matchAll(/<Route\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/gs)) {
@@ -267,6 +306,7 @@ function extractFile(rel, code) {
 	if (rel.endsWith(".svelte")) {
 		try {
 			const ast = sv().parse(code);
+			astConsts(ast, out);
 			astFacts(ast, code, out);
 			astRoutes(ast, code, out);
 			astImports(ast, out);

@@ -121,121 +121,138 @@
 			cannot sign.
 		</p>
 		<p class="hint">
-			Nobody hands the pen to a box that joined five minutes ago. You retire
-			a machine that has run for years and promote one that has been a member
-			for one. <Link to={at("/fed/how")}>How this family works</Link> has the rest.
+			Nobody hands the root key to a box that joined five minutes ago. You
+			retire a machine that has run for years and promote one that has been
+			a member for one. <Link to={at("/fed/how")}>How this family works</Link> has the rest.
 		</p>
 	</div>
 
-	{#if doc && !doc.holds_root}
-		<div class="slice warn">
-			<b>The root key isn't on this box.</b>
-			<p>
-				There is nothing here to hand over. Do this on the box that holds
-				it — {signers.map((n) => n.name).join(", ") || "and this document names none"}.
-			</p>
-		</div>
-	{/if}
-
-	<div class="slice">
-		<p>
-			Signing today: {#each signers as n}<code>{n.name}</code>{/each}{#if !signers.length}<span
-					class="hint">nobody in this document</span
-				>{/if}
-		</p>
-		<label>
-			Hand it to
-			<select bind:value={to}>
-				<option value="">…</option>
-				{#each takers as n}
-					<option value={n.name}>{n.name} — {n.household}</option>
-				{/each}
-			</select>
-		</label>
-		{#if blind.length}
+	{#if doc && !doc.federated}
+		<div class="slice">
+			<h2>Your box is on its own.</h2>
+			<p>{doc.why}</p>
 			<p class="hint">
-				Not listed: {blind.map((n) => n.name).join(", ")} — blind holders.
-				They hold ciphertext and no key to open it, so a signer they became
-				couldn't read what it signs about.
+				The root key is already where it belongs — there is nobody to
+				hand it to yet.
+				<Link to={at("/fed/invites")}>Inviting your first node</Link> is
+				what starts a family.
 			</p>
-		{/if}
-		<label class="choice">
-			<input type="checkbox" bind:checked={keep_signing} />
-			<span>
-				<b>Keep signing here too</b>
-				<br />
-				<span class="hint"
-					>Two signers, not a hand-over. Leave this off unless you know why
-					you want it.</span
-				>
-			</span>
-		</label>
-	</div>
-
-	{#if blocked}
-		<div class="slice warn">{blocked}</div>
-	{/if}
-
-	{#if plan && doc}
-		<div class="slice" class:danger={plan.split}>
-			<h2>What this would do</h2>
-			<FedMap {doc} {next} {showing} {focus} tone={plan.split ? "bad" : ""}>
-				{#if plan.stepping_down}
-					The pen moves from <code>{plan.from}</code> to
-					<code>{plan.to}</code>, at epoch {plan.epoch + 1}.
-				{:else}
-					<code>{plan.to}</code> gains a pen at epoch {plan.epoch + 1}, and
-					keeps the ones already drawn.
-				{/if}
-			</FedMap>
-			<p>
-				From that signature on, {plan.signers_after.length === 1
-					? "the family has one signer"
-					: `the family has ${plan.signers_after.length} signers`}:
-				{#each plan.signers_after as s}<code>{s}</code>{/each}
-			</p>
-
-			<h3>What this does not do</h3>
-			<p>
-				<code>{plan.owed.key}</code> — {plan.owed.what}.
-				<br />
-				<span class="hint">{plan.owed.how}.</span>
-			</p>
-
-			{#if plan.split}
-				<div class="attestation">
-					<p>
-						<b>This is the dangerous one.</b> Two boxes that can both sign
-						the next epoch are two constitutions, each with a valid
-						signature on it. Whichever the others read first wins, and
-						the other one's family is fenced out of its own data.
-					</p>
-					<p>
-						The safe shape is a hand-over: one signer before, one after.
-						Only continue if you know why you want two. Type
-						<code>{plan.to}</code> to say so:
-					</p>
-					<input
-						class="border"
-						bind:value={attest}
-						placeholder={plan.to}
-						autocomplete="off"
-					/>
-				</div>
-			{/if}
-
-			<button
-				class:good={!plan.split}
-				class:bad={plan.split}
-				disabled={!ready}
-				on:click={() => (confirming = true)}
-			>
-				{plan.split
-					? `Sign — ${plan.signers_after.length} boxes may sign`
-					: `Hand the pen to ${plan.to}`}
-			</button>
 		</div>
+	{:else if doc}
+		{#if !doc.holds_root}
+			<div class="slice warn">
+				<b>The root key isn't on this box.</b>
+				<p>
+					There is nothing here to hand over. Do this on the box that holds
+					it — {signers.map((n) => n.name).join(", ") || "and this document names none"}.
+				</p>
+			</div>
+		{/if}
+
+		<div class="slice">
+			<p>
+				Signing today: {#each signers as n}<code>{n.name}</code>{/each}{#if !signers.length}<span
+						class="hint">nobody in this document</span
+					>{/if}
+			</p>
+			<label>
+				Hand it to
+				<select bind:value={to}>
+					<option value="">…</option>
+					{#each takers as n}
+						<option value={n.name}>{n.name} — {n.household}</option>
+					{/each}
+				</select>
+			</label>
+			{#if blind.length}
+				<p class="hint">
+					Not listed: {blind.map((n) => n.name).join(", ")} — blind holders.
+					They hold ciphertext and no key to open it, so a signer they became
+					couldn't read what it signs about.
+				</p>
+			{/if}
+			<label class="choice">
+				<input type="checkbox" bind:checked={keep_signing} />
+				<span>
+					<b>Keep signing here too</b>
+					<br />
+					<span class="hint"
+						>Two signers, not a hand-over. Leave this off unless you know why
+						you want it.</span
+					>
+				</span>
+			</label>
+		</div>
+
+		{#if blocked}
+			<div class="slice warn">{blocked}</div>
+		{/if}
+
+		{#if plan && doc}
+			<div class="slice" class:danger={plan.split}>
+				<h2>What this would do</h2>
+				<FedMap {doc} {next} {showing} {focus} tone={plan.split ? "bad" : ""}>
+					{#if plan.stepping_down}
+						Signing moves from <code>{plan.from}</code> to
+						<code>{plan.to}</code>, at epoch {plan.epoch + 1}.
+					{:else}
+						<code>{plan.to}</code> may sign too, from epoch {plan.epoch + 1}
+						on.
+					{/if}
+				</FedMap>
+				<p>
+					From that signature on, {plan.signers_after.length === 1
+						? "the family has one signer"
+						: `the family has ${plan.signers_after.length} signers`}:
+					{#each plan.signers_after as s}<code>{s}</code>{/each}
+				</p>
+
+				<h3>What this does not do</h3>
+				<p>
+					<code>{plan.owed.key}</code> — {plan.owed.what}.
+					<br />
+					<span class="hint">{plan.owed.how}.</span>
+				</p>
+
+				{#if plan.split}
+					<div class="attestation">
+						<p>
+							<b>This is the dangerous one.</b> Two boxes that can both sign
+							the next epoch are two constitutions, each with a valid
+							signature on it. Whichever the others read first wins, and
+							the other one's family is fenced out of its own data.
+						</p>
+						<p>
+							The safe shape is a hand-over: one signer before, one after.
+							Only continue if you know why you want two. Type
+							<code>{plan.to}</code> to say so:
+						</p>
+						<input
+							class="border"
+							bind:value={attest}
+							placeholder={plan.to}
+							autocomplete="off"
+						/>
+					</div>
+				{/if}
+
+				<button
+					class:good={!plan.split}
+					class:bad={plan.split}
+					disabled={!ready}
+					on:click={() => (confirming = true)}
+				>
+					{plan.split
+						? `Sign — ${plan.signers_after.length} boxes may sign`
+						: `Hand it over to ${plan.to}`}
+				</button>
+			</div>
+		{/if}
 	{/if}
+
+	<div class="ceremonies">
+		<Link to={at("/fed")}>← Back to the family</Link>
+	</div>
 </div>
 
 {#if confirming && plan}
@@ -315,5 +332,10 @@
 	button:disabled {
 		opacity: 0.4;
 		cursor: not-allowed;
+	}
+	.ceremonies {
+		display: flex;
+		gap: 1em;
+		flex-wrap: wrap;
 	}
 </style>

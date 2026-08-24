@@ -163,8 +163,9 @@
 			The box holding the pen for that document is <b>root</b>. Its public
 			half is the family's trust anchor: every joining box pins that
 			fingerprint from its invite and refuses any document not signed by
-			it. That string is the entire root of trust, which is why the invite
-			screen says to read it out loud if you read an invite over the phone.
+			it. That string is the entire root of trust, which is why
+			<Link to={at("/fed/invites")}>the invite screen</Link> says to read
+			it out loud if you read an invite over the phone.
 		</p>
 		<p>
 			<b>The secret never travels.</b> A second box gets it from the recovery
@@ -212,9 +213,9 @@
 		</FedMap>
 		<p>
 			A <b>mobile</b> box sits outside its household on the map because that
-			is what it does. Pins on it hold copies, and none of them count toward
-			safety — otherwise the pool believes your photos are safe and then
-			they drive away.
+			is what it does. <Link to={at("/fed/pins")}>Pins</Link> on it hold
+			copies, and none of them count toward safety — otherwise the pool
+			believes your photos are safe and then they drive away.
 		</p>
 		<p>
 			A box's size on the map is its <b>share of new data</b>: a box with

@@ -128,7 +128,7 @@ function assemble({ files, resolve, edges, islands, doors }) {
 			lines.push(`\n### ${short(root)} — ${doorLabels.join(", ")}`);
 			if (island && doorLabels[0].startsWith("island"))
 				lines.push(
-					`(BASE = \`${islandPrefix(island)}\` in the shell, \`/${app}/app\` behind its own door)`
+					`(BASE = \`${islandPrefix(island)}\` — the shell is the only member door; the old \`/${app}/app\` shape redirects here)`
 				);
 
 			if (tree.length) {
@@ -177,6 +177,8 @@ function assemble({ files, resolve, edges, islands, doors }) {
 				for (const l of files.get(f).facts.links) allLinks.push({ link: l, app, file: f });
 			routeSpaces.push({
 				app,
+				// islands keep the old `/${app}/app` base for leniency: it 302s to
+				// the island, so links written in that shape still land — not dead.
 				bases: island ? [islandPrefix(island), `/${app}/app`] : [`/${app}/app`],
 				tree,
 			});
@@ -250,7 +252,8 @@ function assemble({ files, resolve, edges, islands, doors }) {
 		"regenerate with `atlas render` (web/atlas/). Do not edit by hand.",
 		"",
 		"- routes are `BASE`-relative; an island's BASE is its `/app/...` prefix",
-		"  in the shell and `/<app>/app` behind its own door (`@utils/base`).",
+		"  in the shell — the only member door; the old `/<app>/app` member URLs",
+		"  redirect there (`@utils/base`).",
 		"- `{expr}` marks a dynamic part of a resource, endpoint or link.",
 		"- facts sit on the file that holds them; a screen lists only what is",
 		'  reachable from it alone, the rest is under "always on" or "shared".'

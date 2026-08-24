@@ -95,20 +95,23 @@ The webview renders; the core owns the network.\n\n"
 			// The browser this webview replaces had an address bar and a
 			// Back-to-safety; we have neither, so an external link in a note
 			// must not take the whole app with it — it opens in the system
-			// browser where it belongs. Ours is the bundle's own origin:
-			// `tauri://localhost` here, `http(s)://tauri.localhost` where wry
-			// serves the custom scheme over http (Windows/Android).
+			// browser where it belongs. The rule is an allowlist, though, not
+			// "ours vs. the world": decide-policy also fires for URLs only a
+			// webview can make sense of (`about:blank`, `data:`, `blob:`, a
+			// redirect hop the door hands back raw), and xdg-open renders each
+			// of those as a brand-new, *empty* browser window.
 			let window = window.on_navigation(|url| {
-				let ours = url.scheme() == protocol::SCHEME
-					|| (matches!(url.scheme(), "http" | "https")
-						&& url.host_str() == Some("tauri.localhost"));
-				if !ours {
-					info!("Opening {url} in the browser.");
-					if let Err(err) = tauri_plugin_opener::open_url(url.as_str(), None::<String>) {
-						warn!("Couldn't open {url} in the browser: {err}");
-					}
+				if !external(url) {
+					return true;
 				}
-				ours
+				info!("Opening {url} in the browser.");
+				if let Err(err) = tauri_plugin_opener::open_url(url.as_str(), None::<String>) {
+					warn!("Couldn't open {url} in the browser: {err}");
+					// The hand-over failed — stranding the user on a dead
+					// navigation is worse than letting the webview try.
+					return true;
+				}
+				false
 			});
 			// wry ships no download behaviour at all: without this, Home's
 			// "Download my data" and media's `?raw=true` links are silent
@@ -204,4 +207,71 @@ fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 		.map(|n| dir.join(format!("{stem} ({n}){ext}")))
 		.find(|p| !p.exists())
 		.expect("an unused name, eventually")
+}
+
+/// The one question `on_navigation` asks: does this URL belong to the system
+/// browser, or to us? An allowlist, not "ours vs. the world" — decide-policy
+/// also fires for URLs only a webview can make sense of (`about:blank`,
+/// `data:`, `blob:`), and xdg-open renders each of those as a brand-new,
+/// *empty* browser window.
+fn external(url: &tauri::Url) -> bool {
+	match url.scheme() {
+		// Ours: the bundle's own origin — `tauri://localhost` here,
+		// `http(s)://tauri.localhost` where wry serves the custom scheme
+		// over http (Windows/Android).
+		protocol::SCHEME => false,
+		"http" | "https" => url.host_str() != Some("tauri.localhost"),
+		// Webview-internal; handing these out is the empty window.
+		"about" | "data" | "javascript" | "blob" => false,
+		// `mailto:` and friends — deep links into other apps.
+		_ => true,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use tauri::Url;
+
+	use super::external;
+
+	fn external_str(url: &str) -> bool { external(&Url::parse(url).unwrap()) }
+
+	#[test]
+	fn only_a_real_external_url_leaves_the_webview() {
+		// The webview-internal ones are the regression: xdg-open renders each
+		// of them as a brand-new, *empty* browser window — that was the bug.
+		for url in [
+			"about:blank",
+			"data:text/html,<p>hi</p>",
+			"blob:tauri://localhost/6b1c9f2a-0000-4000-8000-000000000000",
+			"javascript:void(0)",
+		] {
+			assert!(!external_str(url), "{url} must never leave the webview");
+		}
+	}
+
+	#[test]
+	fn our_own_pages_never_leave_regardless_of_how_they_arrive() {
+		for url in [
+			"tauri://localhost/",
+			"tauri://localhost/app",
+			"tauri://localhost/login?path=/app",
+			// wry serves the custom scheme over http on Windows/Android
+			"http://tauri.localhost/app",
+			"https://tauri.localhost/app/chunk/babab-dabab",
+		] {
+			assert!(!external_str(url), "{url} is ours");
+		}
+	}
+
+	#[test]
+	fn a_foreign_page_or_a_deep_link_is_the_browsers_business() {
+		for url in [
+			"https://example.com/cool-article",
+			"http://192.168.1.20:8123/app",
+			"mailto:friend@example.com",
+		] {
+			assert!(external_str(url), "{url} opens outside");
+		}
+	}
 }

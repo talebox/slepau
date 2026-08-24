@@ -262,6 +262,21 @@ location = ($fed_stream) {
 	include sites/stream.part;
 }")
 	}
+	let release = ($front | get -o release)
+	if $release != null {
+		# The release lane: the signed channel head and the artifacts it names
+		# (run.html, a phone's /release/apk, a desktop's bundle). Artifacts are
+		# whole binaries, so they ride blob.part's streaming settings — nginx
+		# must not spool a 25 MB download onto the pool's own disk on the way
+		# past.
+		$blocks = ($blocks | append $"# The release lane \(slepau/talebox/src/release.rs\): the signed channel head
+# and the artifacts it names. The node's own — the head is runtime state —
+# so the lane proxies and decides nothing, like the wire and the blob plane.
+location ($release) {
+	proxy_pass ($node_up);
+	include sites/blob.part;
+}")
+	}
 	let x = ($front | get -o x)
 	if $x != null {
 		$blocks = ($blocks | append $"# `/x/\{id\}` universal links: the door reads the id's first quint and 307s

@@ -51,6 +51,14 @@
 			opacity: 0;
 			transition: opacity 1s;
 		}
+
+		/* The federation still hasn't landed yet, and an empty section between
+		   two rules reads as a double hr. Collapse it — and the rule after it —
+		   until something actually mounts there. */
+		#app-fed:empty,
+		#app-fed:empty + hr.section {
+			display: none;
+		}
 	</style>
 </head>
 

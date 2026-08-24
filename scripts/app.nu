@@ -248,8 +248,11 @@ export def "app build" [] {
 	app_dist
 
 	cd app/src-tauri
-	cargo tauri build
-	print "App bundled under app/src-tauri/target/release/bundle/."
+	# NO_STRIP: linuxdeploy ships its own (old) `strip`, which chokes on the
+	# `.relr.dyn` sections modern toolchains emit ("unknown type [0x13]") and
+	# fails the whole AppImage. We keep debug info in release on purpose anyway.
+	with-env {NO_STRIP: "true"} { cargo tauri build }
+	print "App bundled under app/target/release/bundle/."
 }
 
 # The Android toolchain, pinned. cmdline-tools + platform-tools + one

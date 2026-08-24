@@ -35,6 +35,12 @@ export interface TaleboxBridge {
 	pending(): Promise<PendingState>
 	/** Subscribe to pending state; returns an unsubscribe fn */
 	on_pending(cb: (v: PendingState) => void): () => void
+	/**
+	 * What build this shell is, and for which machine (a Rust triple).
+	 * Optional: an older shell doesn't carry it, and the update strip
+	 * simply stays quiet without it.
+	 */
+	app_info?(): Promise<{ version: string; target: string }>
 }
 
 const KINDS = ["ok", "offline", "syncing", "signed_out"]
@@ -117,3 +123,15 @@ export const pending_for = (resource: string) =>
 export const make_socket = bridge?.make_socket?.bind(bridge)
 const bridge_fetch = bridge?.fetch?.bind(bridge)
 export { bridge_fetch as fetch }
+
+/**
+ * The build this shell is (`{version, target}`), or `undefined` in a
+ * browser / under an older shell. The home island's update strip is the
+ * consumer: it compares `version` against the node's `/release/latest`.
+ */
+export const app_info = (): Promise<
+	{ version: string; target: string } | undefined
+> =>
+	bridge?.app_info
+		? bridge.app_info().catch(() => undefined)
+		: Promise.resolve(undefined)

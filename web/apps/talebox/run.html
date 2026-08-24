@@ -8,7 +8,7 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0;" />
 
-	<meta name="description" content="Download this family's Talebox: the Android app, and the one-file server for a box of your own.">
+	<meta name="description" content="Download this family's Talebox: the Android app, the desktop app, and the one-file server for a box of your own.">
 
 	<!-- Style -->
 	<link rel="stylesheet" href="npm:@styles/water.css">
@@ -65,6 +65,12 @@
 		</p>
 	</div>
 
+	<div id="desktop" class="contain" hidden>
+		<h2>On your computer 💻</h2>
+		<p>The same app, for a desktop. Download it, make it executable, run it.</p>
+		<div id="desktop-links"></div>
+	</div>
+
 	<div id="node" class="contain" hidden>
 		<h2>A box of your own 🏡</h2>
 		<p>The whole server is one file. Put it on a Linux machine and run it:</p>
@@ -99,17 +105,27 @@
 			document.getElementById("version").textContent =
 				`Latest: ${rel.version}, built ${when}` + (rel.notes ? ` — ${rel.notes}` : "");
 
-			const apk = rel.artifacts.filter((a) => a.kind === "apk");
-			const nodes = rel.artifacts.filter((a) => a.kind === "node");
-			if (apk.length) show("apk");
-			if (nodes.length) {
-				show("node");
-				document.getElementById("node-links").innerHTML = nodes
+			// Every artifact kind the head can carry gets a door here — a digest
+			// below with no link above it was the tell this page was missing one.
+			const links = (kind, artifacts) =>
+				artifacts
 					.map(
-						(a) => `<p><a class="get" href="/release/artifact/node/${a.target}"
-							download="talebox">talebox</a> <span class="quiet">${a.target}, ${mib(a.bytes)}</span></p>`,
+						(a) => `<p><a class="get" href="/release/artifact/${kind}/${a.target}"
+							download="${a.name}">${a.name}</a> <span class="quiet">${a.target}, ${mib(a.bytes)}</span></p>`,
 					)
 					.join("");
+
+			const apk = rel.artifacts.filter((a) => a.kind === "apk");
+			const desktop = rel.artifacts.filter((a) => a.kind === "desktop");
+			const nodes = rel.artifacts.filter((a) => a.kind === "node");
+			if (apk.length) show("apk");
+			if (desktop.length) {
+				show("desktop");
+				document.getElementById("desktop-links").innerHTML = links("desktop", desktop);
+			}
+			if (nodes.length) {
+				show("node");
+				document.getElementById("node-links").innerHTML = links("node", nodes);
 			}
 			if (rel.artifacts.length) {
 				show("verify");

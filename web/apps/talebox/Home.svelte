@@ -39,15 +39,19 @@
 	 * conflicts strip: both are `GET /vreji/safety`, and one screen asking
 	 * twice for one truth is two truths waiting to disagree.
 	 *
-	 * Two requests, total. That is a budget, not an accident: auth rate-limits
-	 * 2/s per IP and the shell has already spent one of those on whoami, so a
-	 * home screen that asked auth three questions answered the third with 429.
-	 * The family line's counts ride on the doc view for exactly that reason.
+	 * Two requests, total, in a browser. That is a budget, not an accident:
+	 * auth rate-limits 2/s per IP and the shell has already spent one of those
+	 * on whoami, so a home screen that asked auth three questions answered the
+	 * third with 429. The family line's counts ride on the doc view for
+	 * exactly that reason. In-app there is a third — `/release/latest`, the
+	 * update strip — which is the node's own door, not auth's, so the budget
+	 * holds.
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { fetchE } from "@utils/network";
 	import { plural } from "@utils/utils";
 	import { app_href, SIZES } from "@stores/registry";
+	import { in_app, app_info } from "@stores/bridge";
 	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
 	import Safety from "./Safety.svelte";
@@ -56,6 +60,9 @@
 	export let door = false;
 
 	let safety = undefined;
+	/** A build newer (or deliberately older) than this shell, if the node
+	 * published one: `{version, running, href?, name?}`. In-app only. */
+	let update = undefined;
 	/**
 	 * The placement doc, plus the people and waiting counts it carries.
 	 * Admin-gated — and rightly: the line links to auth's panel, which is
@@ -81,6 +88,33 @@
 		if (door) return;
 		quiet("/vreji/safety").then((v) => (safety = v));
 		quiet("/auth/fed").then((v) => (doc = v));
+		// The app updating itself, half one: *knowing*. In a browser the UI is
+		// whatever the node serves, so there is nothing to compare — but an
+		// installed shell goes stale, and `/release/latest` is the same signed
+		// document run.html and the node's own updater read. One quiet line,
+		// no nagging — and it stays silent when nothing was ever published.
+		if (in_app)
+			Promise.all([app_info(), quiet("/release/latest")]).then(
+				([me, rel]) => {
+					if (!me || !rel || rel === UNREACHABLE) return;
+					if (rel.version === me.version) return;
+					// The artifact that is ours to take: the family's APK on a
+					// phone, the bundle built for this exact triple on a desktop.
+					// No match — the release doesn't carry our platform — still
+					// says so, it just has nothing to hand over.
+					const mine = me.target.includes("android")
+						? rel.artifacts.find((a) => a.kind === "apk")
+							? { href: "/release/apk", name: "talebox.apk" }
+							: undefined
+						: rel.artifacts
+								.filter((a) => a.kind === "desktop" && a.target === me.target)
+								.map((a) => ({
+									href: `/release/artifact/desktop/${a.target}`,
+									name: a.name,
+								}))[0];
+					update = { version: rel.version, running: me.version, ...mine };
+				},
+			);
 	});
 
 	// ── the sheet over the machine ──
@@ -211,6 +245,26 @@
 					<div class="strip"><Safety {safety} /></div>
 				{/if}
 
+				<!-- The app updating itself, half two: *acting*. The download
+				     rides the bridge's save sheet (`a[download]` on a node path);
+				     installing what lands is the one step still the member's. -->
+				{#if update}
+					{#if update.href}
+						<a class="strip line" href={update.href} download={update.name}>
+							<span>
+								Talebox {update.version} is out — you have {update.running}
+							</span>
+							<div class="grow" />
+							<span class="go">Get it →</span>
+						</a>
+					{:else}
+						<div class="strip">
+							Talebox {update.version} is out — you have {update.running},
+							and this release carries no build for your machine.
+						</div>
+					{/if}
+				{/if}
+
 				{#if conflicts}
 					<a class="strip line warn" href={app_href("chunk", "/app/conflicts")}>
 						<div class="dot bad" />
@@ -244,6 +298,19 @@
 					<div class="grow" />
 					<span class="go">Everything you wrote, as one file</span>
 				</a>
+
+				<!-- The way back out front. A member used to be bounced off the
+				     guest door unconditionally (home.js), which made the pitch
+				     unreachable to the very people sharing it; the bounce now
+				     yields to a deliberate visit, and this is the deliberate way.
+				     Not in-app: the app's `/` is its own first-run screen. -->
+				{#if !in_app}
+					<a class="strip line quiet" href="/">
+						<span>The front page</span>
+						<div class="grow" />
+						<span class="go">What a guest sees →</span>
+					</a>
+				{/if}
 			</div>
 		</div>
 	</div>

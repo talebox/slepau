@@ -9,6 +9,12 @@ fn main() {
 	// adds the Parcel bundles under `dist/web`.
 	println!("cargo:rerun-if-changed=../src");
 	println!("cargo:rerun-if-changed=../dist");
+	// The triple this build runs on, for `shell_state` — it is how the update
+	// strip picks its own artifact out of a release document.
+	println!(
+		"cargo:rustc-env=APP_TARGET={}",
+		std::env::var("TARGET").expect("cargo sets TARGET")
+	);
 	copy_shell();
 	routing();
 	tauri_build::build();
@@ -68,6 +74,16 @@ fn routing() {
 		.map(|(name, _)| name)
 		.collect();
 
+	// The node's own paths a webview asks for by prefix — the release lane
+	// today ([front].release). The wire and the blob plane are node-to-node
+	// and never come from a webview, so they stay out.
+	let node_own: Vec<String> = front
+		.get("release")
+		.and_then(toml::Value::as_str)
+		.and_then(|p| p.split('/').find(|s| !s.is_empty()))
+		.map(|s| vec![s.to_owned()])
+		.unwrap_or_default();
+
 	// The guest face(s) ([front].public's targets — chunk today): the one
 	// guest home `app_dist` (scripts/app.nu) materializes into the bundle at
 	// `/<name>/index.html`. Not "every slepau with a `= /` page": auth's and
@@ -107,10 +123,15 @@ fn routing() {
 		\n\
 		/// The guest face(s): the homes `app_dist` puts in the bundle, so\n\
 		/// `/<name>/` exactly is the bundle's and everything deeper the node's.\n\
-		pub static PAGES: &[&str] = &[{}];\n",
+		pub static PAGES: &[&str] = &[{}];\n\
+		\n\
+		/// The node's own webview-facing prefixes ([front].release today):\n\
+		/// not a slepau, but the node answers, so the door forwards.\n\
+		pub static NODE_OWN: &[&str] = &[{}];\n",
 		list(services),
 		list(app),
 		list(pages),
+		list(node_own.iter().collect()),
 	);
 
 	let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");

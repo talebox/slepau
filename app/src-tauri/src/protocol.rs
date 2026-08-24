@@ -84,6 +84,11 @@ pub fn is_node_path(path: &str) -> bool {
 	// A bare `/auth` (no slash) is still auth's: the node redirects or
 	// answers, and the bundle's index.html for it would be a 200 that lies
 	let (service, rest) = p.split_once('/').unwrap_or((p, ""));
+	// The node's own lanes (`/release/…`): not a slepau, but the node
+	// answers — the update strip reads the channel head through here.
+	if routing::NODE_OWN.contains(&service) {
+		return true;
+	}
 	if !routing::SERVICES.contains(&service) {
 		return false;
 	}
@@ -309,6 +314,14 @@ mod tests {
 		assert!(is_node_path("/vreji/logs"));
 		assert!(is_node_path("/zarci/parts"));
 		assert!(is_node_path("/samn/nodes"));
+		// The release lane is the node's own: the head, the phone's APK, a
+		// desktop bundle — what the update strip reads and downloads
+		assert_eq!(routing::NODE_OWN, ["release"]);
+		assert!(is_node_path("/release/latest"));
+		assert!(is_node_path("/release/apk"));
+		assert!(is_node_path(
+			"/release/artifact/desktop/x86_64-unknown-linux-gnu"
+		));
 		// The relay never is: a path can't mean lasna
 		assert!(!routing::SERVICES.contains(&"lasna"));
 	}

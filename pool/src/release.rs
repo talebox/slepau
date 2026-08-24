@@ -690,6 +690,11 @@ pub struct Published {
 	/// Artifacts the pool didn't already hold — a re-publish of the same
 	/// build costs nothing.
 	pub new_blobs: usize,
+	/// `kind/target` pairs the replaced release carried and this one doesn't.
+	/// Publishing fewer artifacts is legal — and usually a forgotten flag: a
+	/// phone mid-update finds the new version with no APK behind it. Said out
+	/// loud, never refused.
+	pub dropped: Vec<String>,
 	pub secs: u64,
 }
 
@@ -807,6 +812,23 @@ impl<'a> Channel<'a> {
 			artifacts.push(artifact);
 		}
 
+		// What the previous release shipped that this one doesn't. A rollback
+		// reuses an older artifact set on purpose, so it isn't asked.
+		let dropped = if opts.rollback {
+			vec![]
+		} else {
+			current
+				.iter()
+				.flat_map(|c| &c.release.artifacts)
+				.filter(|prev| {
+					!artifacts
+						.iter()
+						.any(|a| a.kind == prev.kind && a.target == prev.target)
+				})
+				.map(|prev| format!("{}/{}", prev.kind.as_str(), prev.target))
+				.collect()
+		};
+
 		let seq = self.pool.high_water(&self.dataset)?.seq + 1;
 		let signed = key.sign(Release {
 			format: RELEASE_FORMAT,
@@ -831,6 +853,7 @@ impl<'a> Channel<'a> {
 			artifacts,
 			bytes,
 			new_blobs,
+			dropped,
 			secs: now_secs(),
 		})
 	}
@@ -903,6 +926,7 @@ impl<'a> Channel<'a> {
 			// Nothing was sealed: a rollback re-signs the artifacts a past
 			// release already put in the pool, byte for byte
 			new_blobs: 0,
+			dropped: vec![],
 			secs: now_secs(),
 		})
 	}
@@ -1637,6 +1661,13 @@ impl fmt::Display for Published {
 		}
 		if let Some(replaced) = &self.replaced {
 			writeln!(f, "  replaces {replaced}")?;
+		}
+		for gone in &self.dropped {
+			writeln!(
+				f,
+				"  ⚠ carries no {gone} — {} shipped one. A forgotten flag?",
+				self.replaced.as_deref().unwrap_or("the last release")
+			)?;
 		}
 		if self.rollback {
 			write!(

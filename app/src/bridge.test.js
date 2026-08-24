@@ -349,6 +349,7 @@ test("the bridge's regexes are the routing table's", () => {
 	)
 	const services = []
 	let guest = []
+	let node_own = []
 	let current
 	for (const raw of table.split("\n")) {
 		const line = raw.trim()
@@ -366,6 +367,10 @@ test("the bridge's regexes are the routing table's", () => {
 			const pub_ = line.match(/^public\s*=\s*\{(.*)\}/)
 			if (pub_)
 				guest = [...pub_[1].matchAll(/=\s*"(\w+)"/g)].map((m) => m[1])
+			// release = "/release/" — the node's own webview-facing lane,
+			// the same key build.rs turns into NODE_OWN
+			const rel = line.match(/^release\s*=\s*"\/(\w+)\/"/)
+			if (rel) node_own = [rel[1]]
 		} else if (current) {
 			if (/^relay\s*=/.test(line)) current.relay = true
 			if (/^app\s*=\s*true/.test(line)) current.app = true
@@ -389,6 +394,8 @@ test("the bridge's regexes are the routing table's", () => {
 	)
 	// GUEST_PATH: the guest face's home, and nothing else
 	assert.deepEqual(names_in("GUEST_PATH"), guest.sort())
+	// NODE_OWN: the node's own lanes — [front].release today
+	assert.deepEqual(names_in("NODE_OWN"), node_own.sort())
 
 	// And the member-door urls of every `app = true` slepau go to the node,
 	// which answers 302 to /app/<name> — mirror of

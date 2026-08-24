@@ -211,60 +211,66 @@ body {
   }
 }
 
-html {
-  scrollbar-color: rgb(170, 170, 170) #fff;
-  scrollbar-color: var(--scrollbar-thumb) var(--background-body);
+/* Scrollbars: not furniture.
+
+   Every scroller here is inside a room the shell already framed — an
+   island's container, a drawer, a lightbox's inspector — and a native bar
+   down the right edge of one reads as a seam in that frame. It is worst
+   where the frame matters most, the app builds: macOS and iOS draw an
+   overlay bar that fades away, while WebKitGTK (the Linux app) and the
+   Android webview draw one that stays, in the platform's own colors, on top
+   of our palette. So there is no bar anywhere, and every platform behaves
+   like the ones that fade.
+
+   Scrolling is untouched — wheel, trackpad, fling, keys, `scrollIntoView`,
+   sticky headers, all the same. What goes is the drag target and the
+   how-long-is-this cue, and that is the trade; a scroller that genuinely
+   needs to show its length asks for one back with `.scrollbar` below.
+
+   Both halves are load-bearing: `scrollbar-width` is the standard property
+   (Firefox, Chromium 121+) and `::-webkit-scrollbar` covers the older WebKit
+   the app builds actually run on. `display: none` rather than a zero width,
+   because on the Android webview only the former also drops the overlay bar.
+   The universal selector is the point — `scrollbar-width` does not inherit,
+   so setting it on `html` would only reach the document scroller, which
+   under the shell is the one element that never scrolls. */
+* {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+/* The way back, for a scroller that has earned one: thin, in the island's
+   palette, on a track that isn't there. Spelled out part by part on purpose
+   — a WebKit scrollbar that gets any `::-webkit-scrollbar` rule is drawn
+   from those rules alone, so a part left out is a part left blank. */
+.scrollbar {
   scrollbar-width: thin;
+  scrollbar-color: rgb(170, 170, 170) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-@media (prefers-color-scheme: dark) {
-
-  html {
-    scrollbar-color: #040a0f #202b38;
-    scrollbar-color: var(--scrollbar-thumb) var(--background-body);
-  }
+.scrollbar::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
 }
 
-@media (prefers-color-scheme: dark) {
-
-  html {
-    scrollbar-color: #040a0f #202b38;
-    scrollbar-color: var(--scrollbar-thumb) var(--background-body);
-  }
+.scrollbar::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-@media (prefers-color-scheme: dark) {
-
-  html {
-    scrollbar-color: #040a0f #202b38;
-    scrollbar-color: var(--scrollbar-thumb) var(--background-body);
-  }
+.scrollbar::-webkit-scrollbar-thumb {
+  background: rgb(170, 170, 170);
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
 }
 
-@media (prefers-color-scheme: dark) {
-
-  html {
-    scrollbar-color: #040a0f #202b38;
-    scrollbar-color: var(--scrollbar-thumb) var(--background-body);
-  }
+.scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
-
-@media (prefers-color-scheme: dark) {
-
-  html {
-    scrollbar-color: #040a0f #202b38;
-    scrollbar-color: var(--scrollbar-thumb) var(--background-body);
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-
-  html {
-    scrollbar-color: #040a0f #202b38;
-    scrollbar-color: var(--scrollbar-thumb) var(--background-body);
-  }
-}
-
 
 
 @media (prefers-color-scheme: dark) {

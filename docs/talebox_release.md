@@ -241,6 +241,34 @@ lane has been walked end to end for real: publish on one box,
 from a node that holds nothing but `release.pub`. `tests_release.rs`
 pins the cross-box import beside it.
 
+## Desktop: one bundle per triple, from the same head
+
+A desktop bundle is `kind: desktop`, `target: <the publisher's triple>`
+— and that identity is the whole contract. One bundle per triple per
+release: `release publish --desktop` picks the first of
+AppImage/deb/dmg/msi that `app build` produced (AppImage preferred, it
+needs no package manager), and the artifact's `name` keeps the real
+filename so a download saves as what it is. Cross-building a desktop is
+not a thing this lane does: `--desktop` bundles the machine you publish
+from, and a release for two desktops is two publishes' worth of builds
+or a second machine — deliberately, because `cargo tauri build` wants
+the target OS's webview stack under it.
+
+`run.html` (the node's download page) offers every kind the head
+carries; the installed app reads the same `/release/latest` and shows a
+quiet line on the home island when its own version is behind, linking
+the APK on a phone and the exact-triple bundle on a desktop. Installing
+what lands stays the member's step — nothing here self-installs except
+the node, whose supervisor owns that contract above.
+
+Every lane's nginx proxies `/release/` to the node's own door
+(`[front].release` in `config/routes.toml`), the way it proxies the
+wire and the blob plane — a download page that can't see its own
+releases was the bug that taught us. Publishing *fewer* artifact kinds
+than the head before is legal and said out loud: `publish` prints a
+`⚠ carries no …` line per dropped `kind/target`, because it is usually
+a forgotten `--apk`.
+
 ## What is deliberately not built
 
 `Gate` — the beacon field on every release, root-signed, always `null`,

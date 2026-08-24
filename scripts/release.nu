@@ -42,10 +42,10 @@ def pool_release [args: list<string>] {
 def desktop_bundle []: nothing -> string {
 	let found = (
 		[
-			(glob "app/src-tauri/target/release/bundle/appimage/*.AppImage")
-			(glob "app/src-tauri/target/release/bundle/deb/*.deb")
-			(glob "app/src-tauri/target/release/bundle/dmg/*.dmg")
-			(glob "app/src-tauri/target/release/bundle/msi/*.msi")
+			(glob "app/target/release/bundle/appimage/*.AppImage")
+			(glob "app/target/release/bundle/deb/*.deb")
+			(glob "app/target/release/bundle/dmg/*.dmg")
+			(glob "app/target/release/bundle/msi/*.msi")
 		] | flatten
 	)
 	if ($found | is-empty) { "" } else { $found | first }
@@ -133,7 +133,7 @@ export def "release publish" [
 		app build
 		let path = (desktop_bundle)
 		if $path == "" {
-			error make {msg: "No bundle under app/src-tauri/target/release/bundle/ — nothing published."}
+			error make {msg: "No bundle under app/target/release/bundle/ — nothing published."}
 		}
 		$artifacts = ($artifacts | append $"desktop:(host_triple):($path)")
 	}

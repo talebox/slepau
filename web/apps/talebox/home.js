@@ -6,11 +6,24 @@ import HomeLocal from "./HomeLocal.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
 import { user_promise } from "@stores/user"
 
-// A logged-in visit quietly bounces to the shell. The guest door renders
-// unchanged for everyone else — whoami resolves with logged_in: false for a
-// guest, so nothing here fires for them (docs/ui/plan.md, "byte-stable").
+// A logged-in *arrival* quietly bounces to the shell: opening the site is
+// opening your machine (docs/ui/plan.md). But a *visit* stays — a member who
+// clicked their way here (the home island's "front page" strip, run.html's
+// "← Home") is here on purpose, and bouncing them made the pitch unreachable
+// to the very people sharing it. Same-origin referrer is the difference.
+// The guest door renders unchanged for everyone else — whoami resolves with
+// logged_in: false for a guest, so nothing here fires for them ("byte-stable").
 user_promise.then((u) => {
-	if (u.logged_in) location.replace("/app");
+	if (!u.logged_in) return;
+	if (!document.referrer.startsWith(location.origin)) {
+		return location.replace("/app");
+	}
+	// Staying, so the chrome must not lie: the sign-in handle (both the static
+	// one and HomeLocal's, mounted above) becomes the way back in.
+	for (const a of document.querySelectorAll(".sign-in a")) {
+		a.textContent = "Open your Talebox →";
+		a.setAttribute("href", "/app");
+	}
 });
 
 const appEl = document.getElementById("app");

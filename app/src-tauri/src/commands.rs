@@ -266,6 +266,9 @@ pub struct ShellState {
 	pub node: NodeInfo,
 	pub pending: Pending,
 	pub version: &'static str,
+	/// The triple this build was compiled for (build.rs bakes it in) — how
+	/// the update strip picks its own artifact out of a release document.
+	pub target: &'static str,
 	/// This device's short name (`babab-dabab`), the one every entry it
 	/// queues is signed under. A label to read out loud when two phones
 	/// disagree about who wrote something — never a credential.
@@ -278,6 +281,7 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 		node: shell.info(),
 		pending: shell.pending(),
 		version: env!("CARGO_PKG_VERSION"),
+		target: env!("APP_TARGET"),
 		device: shell.device().id(),
 	}
 }

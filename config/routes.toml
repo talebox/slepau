@@ -109,6 +109,12 @@ public = { "/page/" = "chunk" }
 # websocket per peer pair, carrying doc/beacon/head/ping. It belongs to the
 # node, not to a slepau, which is why it isn't a `stream = true` on one.
 fed_stream = "/fed/stream"
+# The release lane (`slepau/talebox/src/release.rs`): `/release/latest`,
+# `/release/apk`, `/release/artifact/{kind}/{target}` — what run.html and a
+# phone download from. The node's own (the channel head is runtime state),
+# so every lane proxies it like the wire and the blob plane; without this a
+# box behind nginx serves a download page that can't see its own releases.
+release = "/release/"
 # `/x/{id}` universal links — one scheme for every resource in every slepau.
 # The door reads the id's first quint: a foreign node's is a 307 to its
 # owner, ours (or a prefix no doc knows) resolves here.

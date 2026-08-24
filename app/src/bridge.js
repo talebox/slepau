@@ -351,7 +351,12 @@
 	 */
 	const NODE_PATH = /^\/(auth|chunk|media|vreji|samn|zarci)\//
 	const GUEST_PATH = /^\/(chunk)\/$/
-	const is_node_path = (path) => NODE_PATH.test(path) && !GUEST_PATH.test(path)
+	// The node's own lanes ([front].release in the table): not a slepau, but
+	// the node answers — the update strip reads `/release/latest` and saves
+	// `/release/apk` / `/release/artifact/…` through here.
+	const NODE_OWN = /^\/(release)\//
+	const is_node_path = (path) =>
+		NODE_OWN.test(path) || (NODE_PATH.test(path) && !GUEST_PATH.test(path))
 
 
 
@@ -578,6 +583,13 @@
 		},
 		fetch: bridge_fetch,
 		pending: () => invoke("pending").catch(() => last_pending),
+		// What build is running and for which machine — the home island's
+		// update strip compares this against the node's `/release/latest`.
+		app_info: () =>
+			invoke("shell_state").then((s) => ({
+				version: s.version,
+				target: s.target,
+			})),
 		on_pending(cb) {
 			pending_listeners.add(cb)
 			// Whatever we already know, so a late subscriber isn't blank

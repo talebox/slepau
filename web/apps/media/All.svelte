@@ -496,12 +496,14 @@
 		position: absolute;
 		inset: 0;
 		overflow: auto;
-		/* A swap collapses the list to its first page; if that page doesn't
-		   overfill the scroller the scrollbar blinks out until the next page
-		   lands — and a classic scrollbar is layout width, so every justified
-		   row re-packs twice in a blink. Reserve the gutter and the width
-		   never moves. (Overlay-scrollbar platforms: a no-op.) */
-		scrollbar-gutter: stable;
+		/* This used to reserve a `scrollbar-gutter: stable`: a swap collapses
+		   the list to its first page, and if that page didn't overfill the
+		   scroller the classic scrollbar blinked out until the next page landed
+		   — layout width, so every justified row re-packed twice in a blink.
+		   The house hides scrollbars now (`@styles/water.css`), so no scroller
+		   has a gutter to lose and the width can't move; the property would be
+		   inert anyway, since `scrollbar-gutter` does nothing under
+		   `scrollbar-width: none`. Put both back together, or neither. */
 	}
 	.toolbar {
 		position: sticky;
@@ -528,7 +530,6 @@
 		gap: 2px;
 		flex: 1;
 		overflow-x: auto;
-		scrollbar-width: none;
 	}
 	.lens {
 		padding: 10px 14px;

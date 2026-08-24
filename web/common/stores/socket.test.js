@@ -56,6 +56,7 @@ const makeDb = (t) => {
 	t.after(() => {
 		clearTimeout(db.timeout)
 		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
+		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
 		debounce_clear("status")
 	})
 	return [db, socket]
@@ -179,6 +180,34 @@ test("request_on 'undefined' skips the request when a value exists", (t) => {
 	assert.equal(socket.sent.length, 0)
 })
 
+test("an unanswered subscription is re-requested, a bounded number of times", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.reply_timeout_ms = 15
+	socket.open()
+
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	// No reply ever arrives — and in the app the bridge socket never closes,
+	// so the close → reconnect → re-request recovery can't run. This timer
+	// path is the only one.
+	await sleep(100)
+	const asks = socket.sent.filter((s) => JSON.parse(s).resource === "chunks")
+	assert.equal(asks.length, 3, "the request plus two retries, then quiet")
+})
+
+test("a value arriving makes the retry timer a no-op", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.reply_timeout_ms = 15
+	socket.open()
+
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	socket.message(JSON.stringify({ resource: "chunks", value: "[1]" }))
+	await sleep(60)
+	const asks = socket.sent.filter((s) => JSON.parse(s).resource === "chunks")
+	assert.equal(asks.length, 1, "answered: the stale timer fires into nothing")
+})
+
 test("maybe_request_update re-requests only listening resources", (t) => {
 	const [db, socket] = makeDb(t)
 	socket.open()
@@ -255,6 +284,9 @@ test("constructing does not dial — importing a store must not open a socket", 
 test("the first listener dials, and the last one leaving lets go", async (t) => {
 	FakeWebSocket.instances = []
 	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	// The fake stands in for a real network socket here — injected (bridge)
+	// sockets skip the grace on purpose, see the test below.
+	db.injected = false
 	db.grace_ms = 20
 	t.after(() => db.detach())
 
@@ -273,6 +305,7 @@ test("the first listener dials, and the last one leaving lets go", async (t) => 
 test("coming back inside the grace reuses the connection", async (t) => {
 	FakeWebSocket.instances = []
 	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	db.injected = false
 	db.grace_ms = 50
 	t.after(() => db.detach())
 
@@ -283,6 +316,18 @@ test("coming back inside the grace reuses the connection", async (t) => {
 	assert.equal(FakeWebSocket.instances.length, 1, "no second socket")
 	assert.equal(db.detached, false, "still watched, so still up")
 	stop()
+})
+
+test("an injected (bridge) socket never detaches on grace", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://bridge/stream", (url) => new FakeWebSocket(url))
+	db.grace_ms = 10
+	t.after(() => db.detach())
+
+	db.subscribeTo("chunks").subscribe(() => {})()
+	await sleep(40)
+	assert.equal(db.detached, false, "holding IPC is free; detaching churns")
+	assert.equal(FakeWebSocket.instances.length, 1)
 })
 
 // ── the page's honesty, with more than one connection ──

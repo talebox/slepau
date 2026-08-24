@@ -99,13 +99,13 @@ pub async fn socket_send(
 	if is_write {
 		let value = m.value.unwrap_or_default();
 		let base = m.base.or_else(|| shell.base_for(&m.resource));
-		queue(&shell, &m.resource, &value, base.as_deref());
-		// The journal has it, durably, so the reply is honest now rather
-		// than whenever the node next hears about it. The grey check (the
-		// pending event) is what tells the truth about the drain.
+		// The journal has it, durably — that is what an Ok means here, so a
+		// write with no journal to land in answers Err instead of pretending.
+		// The grey check (the pending event) tells the truth about the drain.
+		let queued = queue(&shell, &m.resource, &value, base.as_deref());
 		if let Some(id) = m.id {
 			// The shape chunk answers a write with: Ok, no value
-			reply(&app, &stream, id, m.resource, Ok(None));
+			reply(&app, &stream, id, m.resource, queued.map(|()| None));
 		}
 		return Ok(());
 	}
@@ -171,8 +171,7 @@ pub fn write(
 	base: Option<String>,
 ) -> Result<(), String> {
 	let base = base.or_else(|| shell.base_for(&resource));
-	queue(&shell, &resource, &value, base.as_deref());
-	Ok(())
+	queue(&shell, &resource, &value, base.as_deref())
 }
 
 /// A read, answered by the node when there is one and by the cache when
@@ -231,14 +230,22 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 
 /// Journals a write and mirrors it into the cache, so reopening the app
 /// offline shows what the member typed and not what the node last said.
-fn queue(shell: &Shell, resource: &str, value: &str, base: Option<&str>) {
+///
+/// No core means no journal: the write has nowhere durable to land, and an
+/// Ok (or a cache entry the unset node would bequeath to whichever node is
+/// configured next) would be a lie.
+fn queue(
+	shell: &Shell,
+	resource: &str,
+	value: &str,
+	base: Option<&str>,
+) -> Result<(), String> {
+	let Some(handle) = shell.handle() else {
+		return Err("No node configured yet — enter your home address first".into());
+	};
 	shell.cache_set(resource, value);
-	match shell.handle() {
-		Some(handle) => handle.write(resource, value, base),
-		// No node configured: there is nowhere for this to drain to, and
-		// pretending otherwise is the one thing we don't do
-		None => debug!("No core yet; '{resource}' wasn't queued."),
-	}
+	handle.write(resource, value, base);
+	Ok(())
 }
 
 /// The node first, the cache second. Offline is not an error for a read the

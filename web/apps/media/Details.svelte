@@ -17,6 +17,7 @@
   import { editing_id$, db, make_query, actions, view_list$ } from "./store"
   import { bytes_to_pretty } from "@utils/utils"
   import { duration_pretty, kind_of, probe_of } from "@utils/media"
+  import { share_origin } from "@utils/origin"
   import notifications from "../../common/stores/notifications"
   export let id = undefined
 
@@ -54,12 +55,18 @@
 
   function copy_path() {
     // A link is for pasting elsewhere, so it's absolute — a bare path only
-    // means something to this app
-    navigator.clipboard.writeText(
-      new URL(`/media/media/${media.id}${make_query(query)}`, location.origin)
-        .href
-    )
-    notifications.add("Link copied.")
+    // means something to this app. `share_origin`, not `location.origin`:
+    // in the app the page's origin is the webview's, which nobody else
+    // can open.
+    navigator.clipboard
+      .writeText(
+        new URL(`/media/media/${media.id}${make_query(query)}`, share_origin())
+          .href
+      )
+      .then(
+        () => notifications.add("Link copied."),
+        () => notifications.addError("Couldn't copy, select it by hand.")
+      )
   }
   function close() {
     $editing_id$ = undefined

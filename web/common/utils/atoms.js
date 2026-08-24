@@ -8,7 +8,7 @@
  * graph instead.) That is a vocabulary, not a decoration to imitate —
  * so here it is conjugated, the way `--hue-offset` conjugated one palette:
  * **one grammar** (the dot, the `0.1s × i` stagger, the easing family in
- * `web/common/styles/home.scss`, one clock) and **four dialects**, each
+ * `web/common/optics/styles/home.scss`, one clock) and **four dialects**, each
  * choreographing the same atoms by its island's noun:
  *
  *   chunk   link up, a graph grows             a thought forming

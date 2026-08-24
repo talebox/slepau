@@ -173,7 +173,11 @@ class UserData {
 	}
 
 	save() {
-		localStorage.setItem("user_data", JSON.stringify({ user_photos: this.user_photos, expiration: this.expiration }))
+		// A webview may withhold storage — losing a cached photo is fine,
+		// throwing mid-save is not.
+		try {
+			localStorage.setItem("user_data", JSON.stringify({ user_photos: this.user_photos, expiration: this.expiration }))
+		} catch { }
 	}
 	/**
 	 * Maps an array of users, to an array of user_photos
@@ -224,8 +228,12 @@ export const store = {
 			}
 		}
 		function save(v) {
-			if (typeof v == "object")
-				localStorage.setItem("settings", JSON.stringify(v))
+			// A webview may withhold storage — losing a setting is fine,
+			// throwing mid-save is not.
+			try {
+				if (typeof v == "object")
+					localStorage.setItem("settings", JSON.stringify(v))
+			} catch { }
 		}
 		const { set, update, ...o } = writable(get_settings())
 

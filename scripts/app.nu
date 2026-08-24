@@ -34,18 +34,27 @@ def copy_if_changed [from: string, to: string] {
 	true
 }
 
-# Recursively mirror `src/` into `dst/`, writing only changed files. Returns
-# the count of files written. A `rm -rf` + `cp -r` would bump every mtime and
-# force a cargo rebuild even when the bundle is byte-identical.
+# Recursively mirror `src/` into `dst/`, writing only changed files. Skips
+# Parcel's brotli twins (`*.br`) — the app's asset resolver never negotiates
+# brotli, so they'd roughly double the embedded weight for nothing. A
+# `rm -rf` + `cp -r` would bump every mtime and force a cargo rebuild even
+# when the bundle is byte-identical. Returns {changed: count of files
+# written, made: every destination path} — `made` feeds `app_dist`'s prune.
 def mirror_if_changed [src: string, dst: string] {
-	let n = (ls -af $src | each {|e|
+	mut changed = 0
+	mut made = []
+	for e in (ls -af $src) {
 		if $e.type == dir {
-			mirror_if_changed $e.name ($dst | path join ($e.name | path basename))
-		} else {
-			if (copy_if_changed $e.name ($dst | path join ($e.name | path basename))) { 1 } else { 0 }
+			let sub = (mirror_if_changed $e.name ($dst | path join ($e.name | path basename)))
+			$changed = $changed + $sub.changed
+			$made = ($made | append $sub.made)
+		} else if not ($e.name | str ends-with ".br") {
+			let to = ($dst | path join ($e.name | path basename))
+			if (copy_if_changed $e.name $to) { $changed = $changed + 1 }
+			$made = ($made | append $to)
 		}
-	} | default 0 | math sum)
-	$n | into int
+	}
+	{changed: $changed, made: $made}
 }
 
 # Assembles app/dist: the shell's own screen (build.rs copies app/src) plus the
@@ -56,26 +65,34 @@ def mirror_if_changed [src: string, dst: string] {
 export def app_dist [] {
 	build web
 	mkdir app/dist app/dist/web app/dist/app app/dist/login
-	# The member app used to be mirrored here; it is a shell island now
-	# (/app/chunk), and a stale copy would ship a second, drifting member UI.
-	rm -rf app/dist/chunk/app
 
-	# /web/<app>/… — every hashed asset, exactly as built
-	let n = (mirror_if_changed web/dist app/dist/web)
+	# Every destination path this run produces. The prune at the end deletes
+	# anything else under app/dist, so stale hashed bundles, retired pages
+	# (e.g. the old member-app mirror under app/dist/chunk/app) and `.br`
+	# twins that shipped before can't stay embedded forever.
+	mut made = []
+
+	# /web/<app>/… — every hashed asset, exactly as built (minus `.br` twins)
+	let web = (mirror_if_changed web/dist app/dist/web)
+	mut n = $web.changed
+	$made = ($made | append $web.made)
 
 	# The pages, at the paths their routers expect
-	mut n = $n
 	# /app — the shell, which is where the app lands. Its islands live one
 	# segment deeper (/app/chunk, /app/media); `protocol.rs` walks up to this
 	# file for all of them, the way nginx's `~ ^/app` does.
 	$n = $n + (if (copy_if_changed web/dist/shell/shell.html app/dist/app/index.html) { 1 } else { 0 })
+	$made = ($made | append "app/dist/app/index.html")
 	# The guest face(s) from the table ([front].public — chunk today): the one
 	# guest home the bundle holds. `protocol.rs`'s generated `routing::PAGES`
 	# reads the same key, so the door and the bundle agree by construction.
 	for svc in (open config/routes.toml | get front.public | values | uniq) {
-		$n = $n + (if (copy_if_changed $"web/dist/($svc)/home.html" $"app/dist/($svc)/index.html") { 1 } else { 0 })
+		let to = $"app/dist/($svc)/index.html"
+		if (copy_if_changed $"web/dist/($svc)/home.html" $to) { $n = $n + 1 }
+		$made = ($made | append $to)
 	}
 	$n = $n + (if (copy_if_changed web/dist/login/index.html app/dist/login/index.html) { 1 } else { 0 })
+	$made = ($made | append "app/dist/login/index.html")
 
 	# `parcel build` (unlike `parcel watch`) emits a runtime chunk map with bare
 	# filenames — `import("./island.XXX.js")` instead of
@@ -86,14 +103,10 @@ export def app_dist [] {
 	# island mid-dive. Collect every shared chunk into the shell's own dir so
 	# the bare-filename lookup resolves. Content hashes mean same name = same
 	# bytes, so this can't shadow anything.
-	for f in (glob web/dist/*/island.*.js) {
-		$n = $n + (if (copy_if_changed $f $"app/dist/web/shell/($f | path basename)") { 1 } else { 0 })
-	}
-	for f in (glob web/dist/*/island.*.css) {
-		$n = $n + (if (copy_if_changed $f $"app/dist/web/shell/($f | path basename)") { 1 } else { 0 })
-	}
-	for f in (glob web/dist/*/emoji_index2.*.db) {
-		$n = $n + (if (copy_if_changed $f $"app/dist/web/shell/($f | path basename)") { 1 } else { 0 })
+	for f in ((glob web/dist/*/island.*.js) ++ (glob web/dist/*/island.*.css) ++ (glob web/dist/*/emoji_index2.*.db)) {
+		let to = $"app/dist/web/shell/($f | path basename)"
+		if (copy_if_changed $f $to) { $n = $n + 1 }
+		$made = ($made | append $to)
 	}
 
 	# The `talebox` target carries `publicUrl: "/"` because nginx's front-door
@@ -104,10 +117,39 @@ export def app_dist [] {
 	# (JS, CSS, images, fonts, db) to `app/dist/` so root-referenced URLs
 	# resolve. HTML pages stay out: `app/dist/index.html` is the first-run
 	# screen (a different page than talebox's `home.html`), and `run.html` /
-	# `what.html` are guest-only pages the app doesn't carry.
+	# `what.html` are guest-only pages the app doesn't carry. `.br` twins stay
+	# out too — `run.html.br` parses as extension `br`, so this also closes
+	# the hole that let the html twins slip past the `[html htm]` check.
 	for f in (ls web/dist/talebox | where type == file) {
-		if ($f.name | path parse | get extension) in [html htm] { continue }
-		$n = $n + (if (copy_if_changed $f.name $"app/dist/($f.name | path basename)") { 1 } else { 0 })
+		if ($f.name | path parse | get extension) in [html htm br] { continue }
+		let to = $"app/dist/($f.name | path basename)"
+		if (copy_if_changed $f.name $to) { $n = $n + 1 }
+		$made = ($made | append $to)
+	}
+
+	# `build.rs`'s `copy_shell` copies the shell's first-run screen (app/src/*,
+	# flat) into app/dist — not ours to write, but ours to keep: without these
+	# in the expected set the prune below would eat them. `bridge.js` and
+	# `bridge.test.js` are deliberately absent — build.rs no longer copies
+	# them, and the prune clears any old copies.
+	for f in (ls app/src | where type == file) {
+		let base = ($f.name | path basename)
+		if $base in ["bridge.js" "bridge.test.js"] { continue }
+		$made = ($made | append $"app/dist/($base)")
+	}
+
+	# Anything under app/dist this run didn't produce is a stale hash from an
+	# older bundle, embedded into every release until someone deletes it — so
+	# delete it. Both sides normalized to absolute paths for the comparison.
+	let expected = ($made | each {|p| $p | path expand -n })
+	let stale = (glob --no-dir app/dist/**/* | where {|p| $p not-in $expected })
+	if ($stale | length) > 0 {
+		for p in $stale { rm $p }
+		# …and the empty directories that leaves behind, deepest first.
+		for d in (glob --no-file app/dist/**/* | sort --reverse) {
+			if (ls -a $d | is-empty) { rm $d }
+		}
+		print $"app/dist pruned ($stale | length) stale files."
 	}
 
 	if $n > 0 {

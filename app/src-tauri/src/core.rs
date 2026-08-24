@@ -141,6 +141,9 @@ pub struct Shell {
 	/// Bumped on every (re)start, so a shutting-down core's events can't
 	/// speak for the current one
 	generation: AtomicU64,
+	/// Serializes (re)starts and node switches: two of them interleaving
+	/// would race two cores into the same slots.
+	start_lock: tokio::sync::Mutex<()>,
 	pub http: reqwest::Client,
 }
 
@@ -184,6 +187,7 @@ impl Shell {
 				synced_at: None,
 			}),
 			generation: AtomicU64::new(0),
+			start_lock: tokio::sync::Mutex::new(()),
 			http: reqwest::Client::builder()
 				.user_agent(concat!("talebox-app/", env!("CARGO_PKG_VERSION")))
 				// The same rustls config the websocket dials home with: WebPKI
@@ -333,31 +337,29 @@ impl Shell {
 	/// Points the shell at a node, persists it, and (re)starts the core.
 	pub async fn set_node(&self, app: &AppHandle, node: &str) -> Result<NodeInfo, String> {
 		let node = validate_node(node)?;
+		let _held = self.start_lock.lock().await;
+		// The new cache first: if it can't open, nothing has swapped and the
+		// old node keeps running as if we were never asked.
+		let cache = Cache::open(cache_path(&self.data, Some(&node)))
+			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
+		// Retire the old cores *before* the swap: a late pump event or a
+		// pocket token landing after it would file the old node's values
+		// under the new node's cache and token — one family reading another's.
+		self.retire();
+		// Journal and cache are per node, so switching them is opening
+		// different files, never sharing one
+		self.cache_flush();
 		write_node(&self.data, &node)?;
-		{
-			// Journal and cache are per node, so switching them is opening
-			// different files, never sharing one
-			self.cache_flush();
-			*self.node.lock().unwrap() = Some(node.clone());
-			let cache = Cache::open(cache_path(&self.data, Some(&node)))
-				.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
-			*self.cache.lock().unwrap() = cache;
-		}
-		self.start(app).await;
+		*self.node.lock().unwrap() = Some(node.clone());
+		*self.cache.lock().unwrap() = cache;
+		self.start_inner(app).await;
 		Ok(self.info())
 	}
 
-	/// Starts (or restarts) the core against the configured node.
-	///
-	/// `async` because `conn::spawn` calls `tokio::spawn`: it needs a
-	/// runtime in scope. The previous core, if any, is told to stop and
-	/// exits on its own; the generation counter makes sure its last events
-	/// can't speak for this one.
-	pub async fn start(&self, app: &AppHandle) {
-		let Some(cfg) = self.config() else {
-			info!("No node configured yet; waiting for the first-run screen.");
-			return;
-		};
+	/// Retires the running cores: the generation bump makes their last
+	/// events unspeakable, and both wires are told to stop. Returns the new
+	/// generation, the one the next cores will speak under.
+	fn retire(&self) -> u64 {
 		let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
 		for old in [
 			self.core.lock().unwrap().take(),
@@ -367,18 +369,51 @@ impl Shell {
 				old.shutdown();
 			}
 		}
+		generation
+	}
+
+	/// Starts (or restarts) the core against the configured node.
+	///
+	/// `async` because `conn::spawn` calls `tokio::spawn`: it needs a
+	/// runtime in scope. The previous core, if any, is told to stop and
+	/// exits on its own; the generation counter makes sure its last events
+	/// can't speak for this one.
+	pub async fn start(&self, app: &AppHandle) {
+		let _held = self.start_lock.lock().await;
+		self.start_inner(app).await;
+	}
+
+	/// [`start`](Self::start)'s body, assuming [`Self::start_lock`] is held —
+	/// so a `set_node` mid-start can't interleave two cores.
+	async fn start_inner(&self, app: &AppHandle) {
+		let Some(cfg) = self.config() else {
+			info!("No node configured yet; waiting for the first-run screen.");
+			return;
+		};
+		// The journal opens before the old core is touched: a journal that
+		// can't persist is a promise we can't keep, and failing here leaves
+		// the previous core running instead of leaving nothing at all.
 		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
 			// Everything queued from here on says who wrote it, so a note that
 			// reaches the owner by way of another phone still carries its own
 			// proof instead of leaning on the socket it arrived on
 			Ok(v) => v.signed_by(self.device.clone()),
-			// A journal that can't persist is a promise we can't keep, so
-			// don't pretend to have a connection either
 			Err(err) => {
 				warn!("Couldn't open a journal for {}: {err}", cfg.node);
+				// Said where the widget can see it, not just in a log: a bare
+				// return here strands the app on a spinner forever
+				let reason = format!("Couldn't open your journal: {err}");
+				self.set_status(Status::Offline(reason.clone()));
+				emit(
+					app,
+					EV_STATUS,
+					serde_json::json!({"state": "offline", "reason": reason}),
+				);
+				emit(app, EV_PENDING, self.pending());
 				return;
 			},
 		};
+		let generation = self.retire();
 		// Queued photos: the bytes beside the journal, posted over the same
 		// HTTP the webview's own uploads take. A spool we can't open costs
 		// offline uploads and nothing else, so it isn't fatal.
@@ -551,6 +586,13 @@ async fn pump(
 			Event::Token(token) => {
 				info!("A fresh session arrived by pocket; keeping it.");
 				shell.token().set(&token).ok();
+				// media dials with the token it was spawned with, and a read-only
+				// wire never hears about a mint — hand it over, or its reads keep
+				// failing auth until the next restart. Not the primary's: its own
+				// wire holds the fresh one and is already reconnecting.
+				if let Some(media) = shell.handle_for(MEDIA_STREAM) {
+					media.set_token(Some(token));
+				}
 			},
 		}
 	}

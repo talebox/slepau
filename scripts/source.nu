@@ -10,6 +10,7 @@ use fed.nu *
 use build.nu *
 use test.nu *
 use app.nu *
+use optics.nu *
 use release.nu *
 use help.nu *
 use agent.nu *

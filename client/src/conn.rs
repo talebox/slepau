@@ -367,6 +367,8 @@ async fn run(
 		},
 	});
 	let mut backoff = BACKOFF_START;
+	// The first failure of an outage is news; the retries after it aren't
+	let mut outage_told = false;
 	loop {
 		ev_tx.send(Event::Status(Status::Connecting)).ok();
 		// Nothing is in flight after a drop: the whole queue is eligible
@@ -375,6 +377,7 @@ async fn run(
 		let exit = match connect(&cfg, token.as_deref()).await {
 			Ok(ws) => {
 				backoff = BACKOFF_START;
+				outage_told = false;
 				info!("Connected to {}{}", cfg.node, cfg.stream);
 				session(
 					ws,
@@ -390,7 +393,12 @@ async fn run(
 			},
 			Err(err) => {
 				ev_tx.send(Event::Status(Status::Offline(err.clone()))).ok();
-				debug!("Couldn't reach {}: {err}", cfg.node);
+				if outage_told {
+					debug!("Still can't reach {}: {err}", cfg.node);
+				} else {
+					outage_told = true;
+					info!("Couldn't reach {}: {err}", cfg.node);
+				}
 				Exit::Reconnect { now: false }
 			},
 		};
@@ -676,17 +684,21 @@ where
 
 	// A bad or expired cookie doesn't get rejected, it gets downgraded to
 	// `public` — so ask who we are before trusting the connection with a
-	// queue full of someone's notes.
-	if cfg.primary
-		&& token.is_some()
-		&& !send!(
+	// queue full of someone's notes. While the probe is in flight nothing
+	// drains: a queue sprayed out before the answer would come back all
+	// `Refused`.
+	let mut probing = false;
+	if cfg.primary && token.is_some() {
+		if !send!(
 			SocketMessage {
 				resource: "user".into(),
 				..Default::default()
 			},
 			Pending::Whoami
 		) {
-		return Exit::Reconnect { now: false };
+			return Exit::Reconnect { now: false };
+		}
+		probing = true;
 	}
 	// No token at all is honestly signed out; nothing to probe
 	if token.is_none() {
@@ -712,8 +724,9 @@ where
 	}
 
 	publish_pending(journal, ev_tx);
-	// The journal drains on (re)connect before anything else
-	let mut draining = !signed_out;
+	// The journal drains on (re)connect before anything else — but only
+	// once the whoami probe has answered as somebody
+	let mut draining = !signed_out && !probing;
 	// The pocket runs once per connect, after the own-queue drain. The
 	// dataset's authoritative name is learned from the pickup's answer —
 	// this client keeps no dataset registry of its own.
@@ -724,6 +737,14 @@ where
 	// the way a login's `Host` header does.
 	let mut registers_started = false;
 	let host = cfg.address().map(|(_, host, _)| host).unwrap_or_default();
+	// The sweep-and-ping cadence. One interval, not a sleep rebuilt every
+	// select pass — that one reset on each event, so a chatty socket never
+	// swept and a dropped reply pended forever.
+	let mut sweep_at = time::interval_at(
+		time::Instant::now() + Duration::from_secs(20),
+		Duration::from_secs(20),
+	);
+	sweep_at.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
 
 	loop {
 		if draining {
@@ -777,10 +798,9 @@ where
 					// free.
 					if cfg.primary && !signed_out && !union_started {
 						union_started = true;
-						// `me` may still be unknown (whoami hasn't answered), and
-						// then the offer carries only what we hold for others.
-						// That is honest rather than a gap: this device's own queue
-						// just drained down this same socket, so nothing is missing.
+						// The whoami probe gated the drain, so by the time the queue
+						// is home the journal knows whose it is and `held()` offers
+						// this device's own writes alongside what it carries.
 						let offer = Offer {
 							dataset: String::new(),
 							held: journal.held(),
@@ -949,9 +969,15 @@ where
 									}
 								}
 							}
-						} else if let Some(exit) =
-							on_message(m, journal, &mut inflight, &mut signed_out, ev_tx)
-						{
+						} else if let Some(exit) = on_message(
+							m,
+							journal,
+							&mut inflight,
+							&mut signed_out,
+							&mut probing,
+							&mut draining,
+							ev_tx,
+						) {
 							return exit;
 						}
 					}
@@ -966,11 +992,11 @@ where
 					},
 					Some(Command::Write { resource, value, base }) => {
 						queue(journal, &resource, &value, base.as_deref(), ev_tx);
-						draining = !signed_out;
+						draining = !signed_out && !probing;
 					},
 					Some(Command::Upload { bytes, mime, reply }) => {
 						let queued = queue_upload(journal, uploads, &bytes, &mime, ev_tx);
-						draining = queued.is_ok() && !signed_out;
+						draining = queued.is_ok() && !signed_out && !probing;
 						reply.send(queued).ok();
 					},
 					Some(Command::Request { resource, value, reply }) => {
@@ -986,7 +1012,7 @@ where
 				},
 				// Nothing may latch: time out stale replies, and keep the
 				// proxy connection alive between them
-				_ = time::sleep(Duration::from_secs(20)) => {
+				_ = sweep_at.tick() => {
 					let stale: Vec<usize> = inflight
 						.iter()
 						.filter(|(_, (_, at))| at.elapsed() > REPLY_TIMEOUT)
@@ -994,7 +1020,12 @@ where
 						.collect();
 					for id in stale {
 						if let Some((pending, _)) = inflight.remove(&id) {
-							timed_out(pending);
+							if timed_out(pending) {
+								// The drain is gated on the whoami answer; a probe that
+								// never answers would hold the queue forever, so the
+								// session is dead — reconnect and probe again.
+								return Exit::Reconnect { now: false };
+							}
 						}
 					}
 					if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
@@ -1005,7 +1036,7 @@ where
 				uploading = false;
 				on_posted(op, resource, posted, journal, uploads, ev_tx);
 				// The next photo (and anything the socket skipped meanwhile)
-				draining = !signed_out;
+				draining = !signed_out && !probing;
 			}
 		}
 	}
@@ -1118,8 +1149,9 @@ fn on_posted(
 
 /// A reply that never came. A journaled write stays queued (marked sent,
 /// so the drain moves on) and is retried on the next reconnect — the
-/// op id is what makes that safe.
-fn timed_out(pending: Pending) {
+/// op id is what makes that safe. `true` for the whoami probe: the drain
+/// is gated on that answer, so the caller must end the session.
+fn timed_out(pending: Pending) -> bool {
 	match pending {
 		Pending::Read(reply) => {
 			reply.send(Err("Request timed out".into())).ok();
@@ -1127,7 +1159,10 @@ fn timed_out(pending: Pending) {
 		Pending::Op { op, resource } => {
 			warn!("No reply for op {op} on {resource}; it stays queued.");
 		},
-		Pending::Whoami => warn!("The node didn't say who we are."),
+		Pending::Whoami => {
+			warn!("The node didn't say who we are.");
+			return true;
+		},
 		Pending::SealedSeq => warn!("The node didn't say how far it has sealed."),
 		Pending::UnionPickup
 		| Pending::UnionOffer
@@ -1141,14 +1176,19 @@ fn timed_out(pending: Pending) {
 			);
 		},
 	}
+	false
 }
 
-/// `Some(exit)` when this message ends the session
+/// `Some(exit)` when this message ends the session. The whoami answer
+/// flips `probing` off and, as somebody, `draining` on — the select loop
+/// re-reads the flag each pass, so that is all it takes to start.
 fn on_message(
 	m: SocketMessage,
 	journal: &mut Journal,
 	inflight: &mut HashMap<usize, (Pending, Instant)>,
 	signed_out: &mut bool,
+	probing: &mut bool,
+	draining: &mut bool,
 	ev_tx: &mpsc::UnboundedSender<Event>,
 ) -> Option<Exit> {
 	let Some((pending, _)) = m.id.and_then(|id| inflight.remove(&id)) else {
@@ -1199,6 +1239,7 @@ fn on_message(
 				.ok();
 		},
 		Pending::Whoami => {
+			*probing = false;
 			// A downgraded cookie: we're talking to the node as nobody
 			let me = serde_json::from_str::<Whoami>(&value)
 				.map(|v| v.user)
@@ -1209,10 +1250,10 @@ fn on_message(
 				ev_tx.send(Event::Status(Status::SignedOut)).ok();
 			} else {
 				// The pocket learns its name here: `held()` offers this device's
-				// own queue only once the journal knows whose it is. Anything
-				// queued before this moment already went home down this socket,
-				// so an offer that missed it is honest, not a gap.
+				// own queue only once the journal knows whose it is.
 				journal.name(me);
+				// The queue held for this answer starts moving
+				*draining = true;
 			}
 		},
 		Pending::Op { op, resource } => {
@@ -2039,6 +2080,55 @@ mod tests {
 		assert_eq!(r.outcome, Outcome::Applied);
 		assert_eq!(r.conflict_id, None);
 		assert_eq!(r.seq, None);
+	}
+
+	/// The drain waits for the whoami answer: somebody starts it, nobody
+	/// signs the session out and keeps the queue at home.
+	#[test]
+	fn the_whoami_answer_decides_whether_the_queue_drains() {
+		let dir = TmpDir::new("client_conn", "whoami_gate");
+		let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+		// -> (signed_out, probing, draining), from a probing, not-yet-draining
+		// session hearing `value` as the probe's answer
+		let answer = |value: &str| {
+			let mut journal = Journal::open(&*dir).unwrap();
+			let mut inflight = HashMap::new();
+			inflight.insert(1, (Pending::Whoami, Instant::now()));
+			let m = SocketMessage {
+				id: Some(1),
+				value: Some(value.into()),
+				..Default::default()
+			};
+			let (mut signed_out, mut probing, mut draining) = (false, true, false);
+			on_message(
+				m,
+				&mut journal,
+				&mut inflight,
+				&mut signed_out,
+				&mut probing,
+				&mut draining,
+				&ev_tx,
+			);
+			(signed_out, probing, draining)
+		};
+		assert_eq!(answer(r#"{"user":"john"}"#), (false, false, true));
+		assert_eq!(answer(r#"{"user":"public"}"#), (true, false, false));
+	}
+
+	/// A silent whoami is the one timeout that ends the session — the
+	/// drain is gated on it, so waiting longer would hold the queue forever.
+	#[test]
+	fn a_timed_out_whoami_ends_the_session() {
+		assert!(timed_out(Pending::Whoami));
+		assert!(!timed_out(Pending::SealedSeq));
+		assert!(!timed_out(Pending::Op {
+			op: "op".into(),
+			resource: "chunks/a/value".into(),
+		}));
+		// …and a read still hears that its reply is never coming
+		let (tx, mut rx) = oneshot::channel();
+		assert!(!timed_out(Pending::Read(tx)));
+		assert_eq!(rx.try_recv().unwrap(), Err("Request timed out".into()));
 	}
 
 	/// A node that stores content once and recognizes it forever after —

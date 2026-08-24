@@ -138,7 +138,13 @@ fn copy_shell() {
 		if !from.is_file() {
 			continue;
 		}
-		let to = dist.join(entry.file_name());
+		// The bridge rides inside the binary (`include_str!` in lib.rs) and
+		// its test is a test; neither belongs in the served bundle.
+		let name = entry.file_name();
+		if name == "bridge.js" || name == "bridge.test.js" {
+			continue;
+		}
+		let to = dist.join(name);
 		// Only when it actually changed: we're inside a `rerun-if-changed`
 		// path, so touching files we didn't need to touch would make every
 		// cargo invocation rebuild the crate.

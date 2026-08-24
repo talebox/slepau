@@ -2,6 +2,7 @@
 	import qrcode from "qrcode-generator";
 	import { notifications } from "@stores/notifications";
 	import { second_to_pretty } from "@utils/utils";
+	import { share_origin } from "@utils/origin";
 
 	/** `{id, secret, grant, expires, root, node, addrs, epoch}` from the mint. */
 	export let invite;
@@ -9,7 +10,9 @@
 	// The box may answer on a name that isn't the one this admin typed into
 	// their own address bar, so the address the new box will dial stays
 	// editable — and it goes in the invite, not in a follow-up message.
-	let addr = invite.addrs?.[0] || location.origin;
+	// `share_origin`, not `location.origin`: in the app the page's origin is
+	// the webview's, and it must not leak into the invite JSON.
+	let addr = invite.addrs?.[0] || share_origin();
 
 	// One line, four fields: where to call, who to trust, the secret, and
 	// the tier being offered. Everything the joining box needs to verify the

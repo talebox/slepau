@@ -10,6 +10,7 @@
 	import notifications from "/common/stores/notifications";
 	import { mdToHtml, valueTransform } from "@utils/formatting";
 	import { applyDiff, fnv1a, REGEX_CHUNK, str_insert, str_remove } from "@utils/utils";
+	import { share_origin } from "@utils/origin";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
@@ -135,21 +136,25 @@
 			db.maybe_request_views();
 		}
 	}
+	// `share_origin`, not `location`: in the app the page's origin is the
+	// webview's, and a share link built from it is a link nobody else can open.
 	function share_live() {
-		navigator.clipboard.writeText(
-			`${location.protocol}//${location.host}/preview/${_id}`,
+		navigator.clipboard.writeText(`${share_origin()}/preview/${_id}`).then(
+			() => notifications.add("Preview link copied."),
+			() => notifications.addError("Couldn't copy, select it by hand."),
 		);
-		notifications.add("Preview link copied.");
 	}
 	function share_static() {
-		navigator.clipboard.writeText(
-			`${location.protocol}//${location.host}/page/${_id}`,
+		navigator.clipboard.writeText(`${share_origin()}/page/${_id}`).then(
+			() => notifications.add("Public page link copied."),
+			() => notifications.addError("Couldn't copy, select it by hand."),
 		);
-		notifications.add("Public page link copied.");
 	}
 	function copy_id() {
-		navigator.clipboard.writeText(_id);
-		notifications.add("Id copied.");
+		navigator.clipboard.writeText(_id).then(
+			() => notifications.add("Id copied."),
+			() => notifications.addError("Couldn't copy, select it by hand."),
+		);
 	}
 
 	/**

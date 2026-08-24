@@ -42,7 +42,8 @@
   "alias": {
     "routing": "./common/routing",
     "@deps/*": "/deps/$1",
-    "@styles/*": "/common/styles/$1",
+    "@styles/*": "/common/optics/styles/$1",
+    "@optics/*": "/common/optics/$1",
     "@comps/*": "/common/comps/$1",
     "@pages/*": "/common/pages/$1",
     "@utils/*": "/common/utils/$1",

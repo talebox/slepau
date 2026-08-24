@@ -20,19 +20,29 @@ const passed = []
 
 // The globals an init script may assume, and nothing more
 globalThis.addEventListener = () => {}
+globalThis.location = {
+	href: "http://tauri.localhost/",
+	origin: "http://tauri.localhost",
+	pathname: "/",
+}
 globalThis.fetch = (input) => {
 	passed.push(String(input))
 	return Promise.resolve(new Response("an asset"))
 }
+/** The next `http_fetch` answer, when a test needs a specific one */
+let next_reply
 globalThis.__TAURI__ = {
 	core: {
 		invoke: (cmd, args) => {
 			calls.push([cmd, args])
-			return Promise.resolve(
-				cmd === "http_fetch"
-					? { status: 200, status_text: "OK", headers: [], body: "{}" }
-					: undefined
-			)
+			if (cmd === "http_fetch")
+				return Promise.resolve(
+					next_reply ?? { status: 200, status_text: "OK", headers: [], body: "{}" }
+				)
+			// What the bridge caches as the node's origin
+			if (cmd === "node_get")
+				return Promise.resolve({ node: "http://node.example:8000/" })
+			return Promise.resolve(undefined)
 		},
 	},
 	event: {
@@ -177,6 +187,20 @@ test("a stream the core still doesn't carry refuses, and never lies", async () =
 	assert.deepEqual(closed, [])
 })
 
+test("closing an injected socket is a debug line, not a warning", async () => {
+	// The socket store's idle grace churns these (being fixed in parallel to
+	// not release injected sockets at all) — recurring noise, not an alarm
+	const socket = bridge.make_socket("ws://tauri.localhost/chunk/stream")
+	await tick()
+	calls.length = 0
+	socket.close()
+	await tick()
+	const logs = calls.filter(([cmd]) => cmd === "log").map(([, a]) => a)
+	const line = logs.find((l) => /closed the bridge socket/.test(l.message))
+	assert.ok(line, "the close is still logged")
+	assert.equal(line.level, "debug")
+})
+
 test("an upload rides as bytes, with the type the Blob knows", async () => {
 	calls.length = 0
 	const bytes = Uint8Array.from([0, 1, 250, 255])
@@ -214,6 +238,45 @@ test("a body that is neither says so, and says what it was", async () => {
 	)
 })
 
+test("a null-body status is delivered, not thrown", async () => {
+	// `new Response(body, {status: 205})` throws TypeError — the reply must
+	// lose its body before the constructor sees it
+	for (const status of [204, 205, 304]) {
+		next_reply = { status, status_text: "", headers: [], body: "ignored" }
+		const reply = await bridge.fetch("/auth/user")
+		assert.equal(reply.status, status)
+		assert.equal(await reply.text(), "")
+	}
+	next_reply = undefined
+})
+
+test("a status a Response can't say becomes a 502 that names it", async () => {
+	// Sub-200 is a RangeError in the constructor, and 101/103 can't be built
+	// at all — a rejection here would surface as a TypeError, not a sentence
+	for (const status of [101, 103, 199, 600]) {
+		next_reply = { status, status_text: "?", headers: [], body: "" }
+		const reply = await bridge.fetch("/auth/user")
+		assert.equal(reply.status, 502)
+		assert.equal(reply.statusText, `upstream said ${status}`)
+	}
+	next_reply = undefined
+})
+
+test("a binary reply comes back as the bytes the node sent", async () => {
+	// `body_base64` is http.rs saying the body wasn't text — see item 21
+	const bytes = Uint8Array.from([0, 1, 250, 255])
+	next_reply = {
+		status: 200,
+		status_text: "OK",
+		headers: [["content-type", "image/png"]],
+		body: "",
+		body_base64: Buffer.from(bytes).toString("base64"),
+	}
+	const reply = await bridge.fetch("/media/media/babab_dabab")
+	assert.deepEqual(new Uint8Array(await reply.arrayBuffer()), bytes)
+	next_reply = undefined
+})
+
 test("the patched global routes the table the front door routes", async () => {
 	// Twin of `the_door_routes_what_nginx_routes` in
 	// `src-tauri/src/protocol.rs`: the door carries element loads, this carries
@@ -240,6 +303,25 @@ test("the patched global routes the table the front door routes", async () => {
 		"the node's, over the core's transport"
 	)
 	assert.deepEqual(passed, ours, "the bundle's, left to the webview")
+})
+
+test("an absolute url is only ours on our origins", async () => {
+	// The page's own origin and the configured node's are ours to carry; a
+	// foreign one that merely *looks* like a node path is not — over the
+	// core it would come back a fabricated 503
+	calls.length = 0
+	passed.length = 0
+	await globalThis.fetch("http://tauri.localhost/chunk/chunks")
+	await globalThis.fetch("http://node.example:8000/media/babab_dabab")
+	await globalThis.fetch("https://example.com/media/babab_dabab")
+	assert.deepEqual(
+		calls.filter(([cmd]) => cmd === "http_fetch").map(([, a]) => a.request.url),
+		[
+			"http://tauri.localhost/chunk/chunks",
+			"http://node.example:8000/media/babab_dabab",
+		]
+	)
+	assert.deepEqual(passed, ["https://example.com/media/babab_dabab"])
 })
 
 test("the bridge's regexes are the routing table's", () => {

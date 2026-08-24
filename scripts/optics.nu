@@ -1,0 +1,200 @@
+#!/bin/nu
+
+# Optics: how everything looks at the door, rendered from one folder.
+#
+# `web/common/optics` holds the sources — one glyph per app in `icons/`,
+# store screenshots in `screens/`, the shared styles in `styles/` — and
+# `optics render` bakes everything derived into `optics/gen/`: favicon
+# PNGs, PWA maskables, the webmanifests, and the Tauri app icon set.
+# The HTML pages link the sources and `gen/` through the `@optics` alias
+# (web/package.json), so changing a glyph is: edit the svg, `optics render`,
+# commit the svg. Everything rendered is gitignored (`gen/`, app/src-tauri/
+# icons, the Android mipmap rasters) — run this once after a fresh clone.
+#
+# Tools: rsvg-convert + magick (both on the dev box; media uses them too).
+
+const OPTICS = "web/common/optics"
+
+# The shared palette is one hue with a small tilt per slepau (water.css's
+# `--hue: 150` + `--hue-offset`); the offsets here mirror `@stores/registry`
+# (the islands) and each standalone door's scss. `null` is login's: it tilts
+# toward no app at all (login/index.scss), so its glyph carries no chroma.
+const HUE = 150
+const HUES = {
+	talebox: 0
+	auth: 15
+	chunk: -15
+	media: 30
+	vreji: -30
+	samn: 45
+	zarci: -45
+	emojis: 0
+	login: null
+	play: 0
+}
+
+
+# oklch → #rrggbb. Neither rsvg-convert nor magick parse CSS `oklch()`,
+# so water.css's color math is reproduced here (OKLab, Björn Ottosson's
+# matrices) to keep the rendered assets on the exact palette the pages use.
+def oklch [l: float, c: float, h: float] {
+	let hr = $h * 3.141592653589793 / 180
+	let a = $c * ($hr | math cos)
+	let b = $c * ($hr | math sin)
+	let l_ = ($l + 0.3963377774 * $a + 0.2158037573 * $b) ** 3
+	let m_ = ($l - 0.1055613458 * $a - 0.0638541728 * $b) ** 3
+	let s_ = ($l - 0.0894841775 * $a - 1.2914855480 * $b) ** 3
+	[
+		(4.0767416621 * $l_ - 3.3077115913 * $m_ + 0.2309699292 * $s_)
+		(-1.2684380046 * $l_ + 2.6097574011 * $m_ - 0.3413193965 * $s_)
+		(-0.0041960863 * $l_ - 0.7034186147 * $m_ + 1.7076147010 * $s_)
+	] | each {|v|
+		let v = if $v <= 0.0031308 { $v * 12.92 } else { 1.055 * ($v ** (1.0 / 2.4)) - 0.055 }
+		let v = ([([$v 0.0] | math max) 1.0] | math min)
+		$v * 255 | math round | into int | format number | get lowerhex
+			| str substring 2.. | fill --alignment right --character "0" --width 2
+	} | prepend "#" | str join
+}
+
+# The dark-theme palette (water.css's) at one slepau's tilt: `ink` is the
+# app's tone (--serration), `bg`/`theme` its ground (--background /
+# --background-body). A glyph without a row keeps the untilted hue.
+def palette [name: string] {
+	let off = if $name in $HUES { $HUES | get $name } else { 0 }
+	let c = if $off == null { 0.0 } else { 1.0 }
+	let h = ($HUE + ($off | default 0)) | into float
+	{
+		ink: (oklch 0.72 (0.15 * $c) $h)
+		bg: (oklch 0.23 (0.024 * $c) $h)
+		theme: (oklch 0.27 (0.024 * $c) $h)
+	}
+}
+
+# One manifest per page, from one table. `icon` names the glyph in
+# `optics/icons` (the shell wears talebox's); `screens` says whether
+# `optics/screens/<app>-{narrow,wide}.png` exist for the store listing.
+const MANIFESTS = [
+	[app icon name desc start screens];
+	[talebox talebox "Talebox" "Your boxes, your data, your story." "/" false]
+	[shell talebox "Talebox" "Your boxes, your data, your story." "/app" false]
+	[auth auth "Auth" "A user management utility for admins." "/app" true]
+	[chunk chunk "Chunk" "A chunking based notes app." "/app" true]
+	[media media "Media" "A media management app." "/app" true]
+	[samn samn "Samn" "A smart arduino mesh network." "/app" false]
+	[zarci zarci "Zarci" "A store." "/" false]
+	[emojis emojis "Emojis" "Local emoji search." "/" false]
+	[login login "Login" "The door in." "/login" false]
+	[play play "Play" "The motion playground." "/play" false]
+]
+
+# One glyph, rasterized. A stylesheet rather than editing the svg: CSS wins
+# over presentation attributes, so one rule recolors every source no matter
+# whether it says `fill="white"`, `fill="currentColor"`, or nothing at all.
+def glyph [svg: string, out: string, size: int, fill: string] {
+	mkdir .tmp/optics
+	$"svg { fill: ($fill); color: ($fill); }" | save -f .tmp/optics/fill.css
+	(rsvg-convert --stylesheet .tmp/optics/fill.css
+		-w $size -h $size --keep-aspect-ratio
+		$svg -o $out)
+}
+
+# A glyph centered on a solid square — the shape PWA maskables and the
+# launcher tile want. `scale` keeps it inside the platform's safe zone.
+def tile [svg: string, out: string, size: int, fill: string, bg: string, scale: float] {
+	let inner = ($size * $scale | into int)
+	glyph $svg .tmp/optics/glyph.png $inner $fill
+	(magick -size $"($size)x($size)" $"canvas:($bg)"
+		.tmp/optics/glyph.png -gravity center -composite
+		-define png:exclude-chunks=date,time $out)
+}
+
+# The webmanifest a page links, `gen/`-relative: the icons sit beside it,
+# the screenshots one folder up. Parcel's webmanifest transformer resolves
+# (and hashes) every src, so the `?width`/`?as` queries do the resizing.
+def manifest [row: record] {
+	let icons = [
+		{
+			src: $"($row.icon).png?width=256&height=256"
+			sizes: "256x256"
+			type: "image/png"
+			purpose: "any"
+		}
+		{
+			src: $"($row.icon)-maskable.png"
+			sizes: "512x512"
+			type: "image/png"
+			purpose: "any maskable"
+		}
+	]
+	let screens = if $row.screens {
+		[
+			{
+				src: $"../screens/($row.app)-narrow.png?as=jpeg"
+				sizes: "1125x2436"
+				type: "image/jpeg"
+				form_factor: "narrow"
+			}
+			{
+				src: $"../screens/($row.app)-wide.png?as=jpeg"
+				sizes: "2160x1620"
+				type: "image/jpeg"
+				form_factor: "wide"
+			}
+		]
+	} else { [] }
+	{
+		name: $row.name
+		short_name: $row.name
+		description: $row.desc
+		icons: $icons
+		screenshots: $screens
+		start_url: $row.start
+		scope: $row.start
+		display: "standalone"
+		orientation: "any"
+		background_color: (palette $row.icon).bg
+		theme_color: (palette $row.icon).theme
+		dir: "auto"
+		lang: "en"
+		categories: ["productivity" "utilities"]
+	}
+}
+
+# Renders everything derived from the optics sources: `gen/` (favicon PNGs,
+# maskables, webmanifests) and the Tauri app icon set. Idempotent; run it
+# after touching any svg or the table above, and commit what changed.
+export def "optics render" [] {
+	mkdir $"($OPTICS)/gen"
+
+	# Every glyph: a 256 favicon PNG (Safari and the manifests; the pages
+	# link the svg itself first) and a 512 maskable tile — each in its own
+	# slepau's colors: the app's tone on the app's ground.
+	let glyphs = (ls $"($OPTICS)/icons/*.svg")
+	for f in $glyphs {
+		let name = ($f.name | path parse | get stem)
+		let p = (palette $name)
+		glyph $f.name $"($OPTICS)/gen/($name).png" 256 $p.ink
+		tile $f.name $"($OPTICS)/gen/($name)-maskable.png" 512 $p.ink $p.bg 0.56
+	}
+
+	# The manifests, one per page in the table
+	for row in $MANIFESTS {
+		manifest $row | to json --indent 1 | save -f $"($OPTICS)/gen/($row.app).webmanifest"
+	}
+
+	# The app icon: the talebox glyph on its own hue, same palette as the
+	# maskables. `cargo tauri icon` fans it out into every platform size
+	# (incl. the Android mipmaps), so the phone never ships the stock
+	# placeholder again. Keep `ic_launcher_background` (Android's adaptive
+	# icon color, res/values/colors.xml) in step with this tile's ground.
+	let p = (palette "talebox")
+	tile $"($OPTICS)/icons/talebox.svg" app/src-tauri/icons/icon.png 1024 $p.ink $p.bg 0.62
+	if (which cargo-tauri | is-not-empty) {
+		cd app/src-tauri
+		cargo tauri icon icons/icon.png
+	} else {
+		print "cargo-tauri isn't installed; app/src-tauri/icons/icon.png is fresh, run `cargo tauri icon icons/icon.png` in app/src-tauri to fan it out."
+	}
+
+	print $"optics rendered: ($glyphs | length) glyphs, ($MANIFESTS | length) manifests, and the app icon."
+}

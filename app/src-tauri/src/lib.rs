@@ -80,11 +80,32 @@ The webview renders; the core owns the network.\n\n"
 
 			// The window is built here rather than in tauri.conf.json so the
 			// bridge can ride along as an init script
-			WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-				.title("Talebox")
-				.inner_size(1100.0, 800.0)
-				.initialization_script(BRIDGE)
-				.build()?;
+			let window =
+				WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+					.title("Talebox")
+					.inner_size(1100.0, 800.0)
+					.initialization_script(BRIDGE);
+			// wry ships no download behaviour at all: without this, Home's
+			// "Download my data" and media's `?raw=true` links are silent
+			// no-ops. Android's WebView needs its own listener — a known gap.
+			#[cfg(desktop)]
+			let window = window.on_download(|webview, event| {
+				if let tauri::webview::DownloadEvent::Requested { url, destination } = event {
+					let dir = webview
+						.path()
+						.download_dir()
+						.or_else(|_| webview.path().app_data_dir())
+						.unwrap_or_else(|_| std::env::temp_dir());
+					let name = url
+						.path_segments()
+						.and_then(|s| s.rev().find(|s| !s.is_empty()))
+						.unwrap_or("download");
+					*destination = unique_path(&dir, name);
+					info!("Saving {url} to {}.", destination.display());
+				}
+				true
+			});
+			window.build()?;
 
 			let handle = app.handle().clone();
 			// `conn::spawn` wants a runtime in scope; `setup` runs before the
@@ -102,7 +123,8 @@ The webview renders; the core owns the network.\n\n"
 				// gets one last chance to be right
 				let shell = app.state::<Arc<core::Shell>>();
 				shell.cache_flush();
-				if let Some(handle) = shell.handle() {
+				// Both wires — chunk's and media's — get told, not just the primary
+				for handle in shell.handles() {
 					handle.shutdown();
 				}
 				info!("Goodbye!");
@@ -110,4 +132,22 @@ The webview renders; the core owns the network.\n\n"
 		}),
 		Err(err) => error!("The shell couldn't start: {err}"),
 	}
+}
+
+/// `photo.jpg` → `photo (1).jpg` when the first name is taken, the way a
+/// browser's download folder does it.
+#[cfg(desktop)]
+fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+	let first = dir.join(name);
+	if !first.exists() {
+		return first;
+	}
+	let (stem, ext) = match name.rsplit_once('.') {
+		Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+		_ => (name, String::new()),
+	};
+	(1..)
+		.map(|n| dir.join(format!("{stem} ({n}){ext}")))
+		.find(|p| !p.exists())
+		.expect("an unused name, eventually")
 }

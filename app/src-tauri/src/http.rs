@@ -64,7 +64,13 @@ pub struct HttpReply {
 	pub status: u16,
 	pub status_text: String,
 	pub headers: Vec<(String, String)>,
+	/// The answer as text — empty when `body_base64` carries it instead
 	pub body: String,
+	/// The answer's exact bytes, base64, when they aren't UTF-8 text (this
+	/// reply is IPC-JSON, and a photo lossy-decoded into a `String` is mush).
+	/// Absent means `body` is the whole answer.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub body_base64: Option<String>,
 }
 
 pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, String> {
@@ -135,16 +141,23 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 
 	let status = reply.status();
 	let headers = take_headers(shell, &reply);
-	let body = reply
-		.text()
+	let bytes = reply
+		.bytes()
 		.await
 		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
+	// Text stays text; anything else travels as base64 rather than being
+	// lossy-decoded into bytes the webview can't use.
+	let (body, body_base64) = match String::from_utf8(bytes.to_vec()) {
+		Ok(text) => (text, None),
+		Err(_) => (String::new(), Some(STANDARD.encode(&bytes))),
+	};
 
 	Ok(HttpReply {
 		status: status.as_u16(),
 		status_text: status.canonical_reason().unwrap_or("").to_owned(),
 		headers,
 		body,
+		body_base64,
 	})
 }
 
@@ -260,9 +273,7 @@ pub async fn fetch_bytes(
 		.node()
 		.ok_or("No node configured yet — enter your home address first")?;
 	let url = resolve(&node, url)?;
-	// A video's first range on a slow link deserves the same patience an
-	// upload gets; the 20s budget is for an API call, not for bytes.
-	let mut out = shell.http.request(method, &url).timeout(UPLOAD_TIMEOUT);
+	let mut out = shell.http.request(method, &url).timeout(timeout_for(&url));
 	for (k, v) in &headers {
 		out = out.header(k, v);
 	}
@@ -316,6 +327,7 @@ async fn queue_upload(
 		headers: vec![("content-type".into(), "application/json".into())],
 		body: serde_json::json!({"queued": true, "resource": resource, "reason": reason})
 			.to_string(),
+		body_base64: None,
 	})
 }
 
@@ -327,6 +339,17 @@ fn is_upload(req: &HttpRequest) -> bool {
 	req.method.eq_ignore_ascii_case("POST")
 		&& req.body_base64.is_some()
 		&& path_of(&req.url).trim_end_matches('/') == client::conn::MEDIA_POST
+}
+
+/// media gets [`UPLOAD_TIMEOUT`]: a photo or a video range on a slow link,
+/// going either way, is allowed to take a while. Everything else answers in
+/// API time or doesn't — a wedged node must not pin an `<img>` for minutes.
+fn timeout_for(url: &str) -> Duration {
+	if path_of(url).starts_with("/media/") {
+		UPLOAD_TIMEOUT
+	} else {
+		TIMEOUT
+	}
 }
 
 /// The path of a url, absolute or relative, without its query
@@ -405,11 +428,17 @@ fn resolve(node: &str, url: &str) -> Result<String, String> {
 	if url.starts_with('/') {
 		return Ok(format!("{node}{url}"));
 	}
+	// The node's letters must end where its authority does: `evil.com`
+	// dressed as `https://node.evil.com` or `https://node@evil.com` also
+	// starts with the node, and the cookie must not follow it there. Only
+	// nothing or a path may come after; a `?`/`#` is nothing we ever send.
 	if let Some(rest) = url.strip_prefix(node) {
-		return Ok(format!(
-			"{node}{}",
-			if rest.is_empty() { "/" } else { rest }
-		));
+		if rest.is_empty() {
+			return Ok(format!("{node}/"));
+		}
+		if rest.starts_with('/') {
+			return Ok(format!("{node}{rest}"));
+		}
 	}
 	// The webview's own origin, which is where a relative URL ends up:
 	// `tauri://localhost/…` on desktop, `http(s)://tauri.localhost/…` on
@@ -491,6 +520,32 @@ mod tests {
 		);
 		// Anywhere else is not ours to fetch
 		assert!(resolve(NODE, "https://example.invalid/steal").is_err());
+	}
+
+	#[test]
+	fn the_nodes_name_is_not_a_prefix_anyone_may_extend() {
+		// The node's letters on somebody else's host — a longer domain, and
+		// the node as userinfo. The token must not ride to either.
+		assert!(resolve(NODE, "https://talebox.example.evil.com/x").is_err());
+		assert!(resolve(NODE, "https://talebox.example@evil.com/x").is_err());
+		// A query straight after the host is same-host, but nothing we send
+		// looks like that; rejecting it keeps the rule one line long
+		assert!(resolve(NODE, "https://talebox.example?x=1").is_err());
+	}
+
+	#[test]
+	fn only_media_waits_like_an_upload() {
+		assert_eq!(
+			timeout_for("/media/media/babab_dabab?max=500"),
+			UPLOAD_TIMEOUT
+		);
+		assert_eq!(
+			timeout_for("https://talebox.example/media/babab_dabab"),
+			UPLOAD_TIMEOUT
+		);
+		assert_eq!(timeout_for("/auth/user"), TIMEOUT);
+		assert_eq!(timeout_for("/chunk/chunks"), TIMEOUT);
+		assert_eq!(timeout_for("/media"), TIMEOUT);
 	}
 
 	fn req(method: &str, url: &str, bytes: bool) -> HttpRequest {

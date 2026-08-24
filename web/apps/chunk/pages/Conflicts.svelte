@@ -47,8 +47,10 @@
 		});
 	}
 	function copy_text(v) {
-		navigator.clipboard.writeText(v ?? "");
-		notifications.add("The copy's text is in your clipboard.");
+		navigator.clipboard.writeText(v ?? "").then(
+			() => notifications.add("The copy's text is in your clipboard."),
+			() => notifications.addError("Couldn't copy, select it by hand."),
+		);
 	}
 </script>
 

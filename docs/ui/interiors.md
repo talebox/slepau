@@ -159,7 +159,7 @@ grammar, per-island dialects, differing by offset only.
 
 **The grammar** — one particle vocabulary: chunk's dot radius, its
 stagger (`0.1s × i`), the easing family already in
-`web/common/styles/home.scss` (`cubic-bezier(0, .9, .9, 1)`). Those
+`web/common/optics/styles/home.scss` (`cubic-bezier(0, .9, .9, 1)`). Those
 constants become motion tokens the way `--hue-offset` became color —
 *after* the playground, never before. Each island's hue offset colors
 its atoms.

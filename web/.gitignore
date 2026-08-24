@@ -1,5 +1,8 @@
 .parcel-cache
 dist
+# `optics render` (scripts/optics.nu) bakes these from the svgs — run it
+# once after a fresh clone, before building the web apps
+common/optics/gen
 dist_watch
 .prod_build
 node_modules

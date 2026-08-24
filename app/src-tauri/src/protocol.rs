@@ -65,22 +65,25 @@ const SKIP_REPLY: [&str; 2] = ["set-cookie", "access-control-allow-origin"];
 
 /// Is this the node's to answer, rather than the bundle's?
 ///
-/// `/<svc>/…` for every service in the table is the node's — including the
-/// old member-door urls (`/chunk/app…`), which the node answers with a `302`
-/// to `/app/<svc>…` now that the member UI is a shell island. That redirect
-/// rides back untouched: `Shell::open` builds the client with
-/// `redirect::Policy::none()` (see `core.rs`), and neither `SKIP_REPLY` nor
-/// `http.rs`'s `HOP_BY_HOP` drops `location`, so the webview follows it into
-/// the bundle's `/app` itself.
+/// `/<svc>` and `/<svc>/…` for every service in the table are the node's —
+/// including the old member-door urls (`/chunk/app…`), which the node
+/// answers with a `302` to `/app/<svc>…` now that the member UI is a shell
+/// island. `Shell::open` builds the client with `redirect::Policy::none()`
+/// (see `core.rs`), so that redirect comes back to us raw — and because a
+/// custom scheme handler's answer is delivered, never followed, [`from_node`]
+/// resolves the hop into the bundle itself (see [`bundle_redirect`]).
 ///
 /// The one exception is the guest face (`routing::PAGES` — chunk today):
-/// `/<svc>/` exactly is the home `app_dist` put in the bundle, and asking the
-/// node for a file we're holding would be a round trip for nothing.
+/// `/<svc>` and `/<svc>/` exactly are the home `app_dist` put in the bundle,
+/// and asking the node for a file we're holding would be a round trip for
+/// nothing.
 pub fn is_node_path(path: &str) -> bool {
-	let Some((service, rest)) = path.strip_prefix('/').and_then(|p| p.split_once('/'))
-	else {
+	let Some(p) = path.strip_prefix('/') else {
 		return false;
 	};
+	// A bare `/auth` (no slash) is still auth's: the node redirects or
+	// answers, and the bundle's index.html for it would be a 200 that lies
+	let (service, rest) = p.split_once('/').unwrap_or((p, ""));
 	if !routing::SERVICES.contains(&service) {
 		return false;
 	}
@@ -134,6 +137,17 @@ async fn from_node<R: Runtime>(
 	match http::fetch_bytes(&shell, method.clone(), target, headers, body).await {
 		Ok(reply) => {
 			debug!("{method} {target} -> {} (token={has_token})", reply.status);
+			// A redirect out of a custom scheme handler is delivered to the
+			// webview, not followed (Android's shouldInterceptRequest,
+			// WKURLSchemeHandler and webkitgtk all hand it over raw) — so a
+			// node 302 into the bundle (`/chunk/app` → `/app/chunk…`) has to
+			// be resolved here, in the door. One hop, and only into the
+			// bundle: a location that is another node path answers for
+			// itself on the webview's next request.
+			if let Some((path, target)) = bundle_redirect(&reply) {
+				debug!("…which is the bundle's {target}.");
+				return from_bundle(app, &path, &target).await;
+			}
 			node_response(reply)
 		},
 		Err(reason) => {
@@ -141,6 +155,26 @@ async fn from_node<R: Runtime>(
 			text(StatusCode::SERVICE_UNAVAILABLE, &reason)
 		},
 	}
+}
+
+/// Where a node 3xx points, when that place is the bundle's to serve:
+/// `(path, target)` — the location without and with its query. `None` is
+/// every answer that should reach the webview as it came.
+fn bundle_redirect(reply: &http::BytesReply) -> Option<(String, String)> {
+	if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
+		return None;
+	}
+	let loc = reply
+		.headers
+		.iter()
+		.find(|(k, _)| k.eq_ignore_ascii_case("location"))
+		.map(|(_, v)| v.as_str())?;
+	// A path only: an absolute Location is another origin's business
+	if !loc.starts_with('/') {
+		return None;
+	}
+	let path = loc.split(['?', '#']).next().unwrap_or(loc);
+	(!is_node_path(path)).then(|| (path.to_owned(), loc.to_owned()))
 }
 
 /// The node's status and headers, as the webview may see them.
@@ -286,6 +320,37 @@ mod tests {
 		// The homes the bundle doesn't hold are the node's too
 		assert!(is_node_path("/auth/"));
 		assert!(is_node_path("/media/"));
+		// …with or without the trailing slash: `/auth` falling through to the
+		// bundle's index.html was a 200 that lied
+		assert!(is_node_path("/auth"));
+		assert!(is_node_path("/media"));
+	}
+
+	#[test]
+	fn a_node_redirect_into_the_bundle_is_resolved_in_the_door() {
+		let redirect = |status, loc: &str| http::BytesReply {
+			status,
+			headers: vec![("Location".into(), loc.into())],
+			body: vec![],
+		};
+		// The member door: the node answers `/chunk/app…` with a 302 into the
+		// bundle, and the webview never follows what a scheme handler returns
+		assert_eq!(
+			bundle_redirect(&redirect(302, "/app/chunk/babab_dabab?x=1")),
+			Some((
+				"/app/chunk/babab_dabab".to_owned(),
+				"/app/chunk/babab_dabab?x=1".to_owned()
+			))
+		);
+		// One hop only: a location that is another node path answers for itself
+		assert_eq!(bundle_redirect(&redirect(302, "/media/babab_dabab")), None);
+		// An absolute Location is another origin's business
+		assert_eq!(
+			bundle_redirect(&redirect(302, "https://elsewhere/app")),
+			None
+		);
+		// And a 200 with a Location header on it is not a redirect
+		assert_eq!(bundle_redirect(&redirect(200, "/app")), None);
 	}
 
 	#[test]

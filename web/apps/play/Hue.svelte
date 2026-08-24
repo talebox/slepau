@@ -15,7 +15,7 @@
 	// talebox is the main hue; islands fan out around it in this order:
 	// +1, −1, +2, −2, +3, −3 … × spread.
 	const APPS = ["talebox", "auth", "chunk", "media", "vreji", "samn", "zarci"];
-	// The locked-in palette (web/common/water.css) — Reset lands here.
+	// The locked-in palette (web/common/optics/styles/water.css) — Reset lands here.
 	const DEFAULTS = { hue: 150, c_bg: 0.024, c_acc: 0.2, spread: 15 };
 
 	let hue = DEFAULTS.hue,

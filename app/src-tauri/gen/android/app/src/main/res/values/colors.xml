@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launcher tile's ground — talebox's `bg` from scripts/optics.nu -->
+    <color name="ic_launcher_background">#152017</color>
+</resources>

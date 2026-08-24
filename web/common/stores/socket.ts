@@ -85,6 +85,11 @@ type Subscription = {
 	 * - `false` -> never
 	 */
 	request_on: "undefined" | "subscription" | false
+	/**
+	 * Handle of the pending re-request timer (see `request_sub`); kept here so
+	 * overlapping requests replace it rather than pile up.
+	 */
+	retry_timer?: ReturnType<typeof setTimeout>
 } & Writable<any>
 
 
@@ -111,6 +116,12 @@ export class SocketDB {
 	socket: WebSocket
 	/** Injectable so tests can swap in a fake socket (defaults to the real WebSocket) */
 	make_socket: (url: string) => WebSocket
+	/**
+	 * True when `make_socket` was handed in — in the app that's the bridge's
+	 * socket, an IPC listener to the core, not a network connection. Holding
+	 * one costs nothing, so the idle grace never detaches it (`maybe_let_go`).
+	 */
+	injected = false
 	/**
 	 * A message store, in case we try sending messages before a connection is established.
 	 *
@@ -193,6 +204,7 @@ export class SocketDB {
 			: `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host
 				}${url}`;
 		this.make_socket = make_socket ?? ((u) => new WebSocket(u))
+		this.injected = !!make_socket
 
 		// We bind these because when these events are fired by the socket.
 		// The functions need to know what object `this` is referring to.
@@ -209,7 +221,7 @@ export class SocketDB {
 
 		Object.entries(this.subs).forEach(([k, v]) => {
 			if (v.listening && !!v.request_on) {
-				this.send(this.request_for(v))
+				this.request_sub(v)
 			}
 		});
 
@@ -257,7 +269,12 @@ export class SocketDB {
 	maybe_let_go() {
 		if (this.watched()) return
 		clearTimeout(this.grace_timer)
-		this.grace_timer = setTimeout(() => this.detach(), this.grace_ms)
+		// An injected (bridge) socket skips the grace entirely: holding IPC is
+		// free, while detaching re-dials, re-requests every view and rejects
+		// in-flight writes with "Connection released" — churn for no savings.
+		// `detach()` itself still works when called on purpose.
+		if (!this.injected)
+			this.grace_timer = setTimeout(() => this.detach(), this.grace_ms)
 		// It stops speaking for the page the moment nothing is watching it, not
 		// when the grace runs out: the grace is a courtesy to the *next* view,
 		// not a licence to keep reporting on a screen nobody is looking at.
@@ -288,6 +305,9 @@ export class SocketDB {
 			this.socket.close()
 		}
 		this.messages = []
+		// Re-request timers too: a request that can no longer be answered has
+		// nothing to retry — `on_open` re-requests everything on reconnect.
+		Object.values(this.subs).forEach((s) => clearTimeout(s.retry_timer))
 		Object.values(this.callbacks).forEach((cbs) => {
 			clearTimeout(cbs?.[2])
 			cbs?.[1]?.("Connection released")
@@ -371,6 +391,29 @@ export class SocketDB {
 	 */
 	request_for(sub: Subscription): SocketMessage {
 		return { resource: sub.resource }
+	}
+	/**
+	 * (Re)request a subscription's value, with a bounded, quiet retry.
+	 *
+	 * Subscription requests carry no callback id on purpose — an id would
+	 * change the server's reply shape and toast every hiccup. But
+	 * fire-and-forget has a failure mode the browser never shows: inside the
+	 * app the bridge socket never closes, so a lost request isn't healed by
+	 * the close → reconnect → re-request path, and an island sits empty
+	 * forever under a healthy status. So if the view still holds nothing
+	 * after a reply's worth of waiting, ask again — twice at most.
+	 *
+	 * The timer is never cleared when a value arrives: the `undefined` check
+	 * below makes a stale timer harmless, it fires into a no-op.
+	 */
+	request_sub(sub: Subscription, tries = 0) {
+		this.send(this.request_for(sub))
+		clearTimeout(sub.retry_timer)
+		if (tries >= 2) return
+		sub.retry_timer = setTimeout(() => {
+			if (sub.listening && !this.detached && get(sub) === undefined)
+				this.request_sub(sub, tries + 1)
+		}, this.reply_timeout_ms)
 	}
 	/**
 	 * Request update for subscribers with at least 1 listener for a specific resource
@@ -466,7 +509,7 @@ export class SocketDB {
 				sub.listening = true
 				this.connect()
 				if (request_on === "subscription" || (request_on === 'undefined' && get(sub) === undefined)) {
-					this.send(this.request_for(sub))
+					this.request_sub(sub)
 				}
 				return () => {
 					// 1 → 0. Svelte calls this on component destroy, for free.

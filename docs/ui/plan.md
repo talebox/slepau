@@ -171,7 +171,7 @@ the `/hue` playground and is now **locked in** — `hue: 150`, ground
 chroma `0.024`, accent chroma `0.2`, islands fanned ±15 (auth +15,
 chunk −15, media +30, vreji −30, samn +45, zarci −45; talebox, login
 and emojis sit on the main hue). The tokens live in
-`web/common/water.css` (`--hue` / `--hue-offset` / `--h`, every color
+`web/common/optics/styles/water.css` (`--hue` / `--hue-offset` / `--h`, every color
 derived in OKLCH), which every page already bundles; each island sets
 only `--hue-offset` in its own entry stylesheet. The status tones
 (`--tone-ok/warn/bad`) never rotate with the hue — green must always
@@ -331,7 +331,7 @@ then.
 1. **Hue playground.** The utility page with live sliders, on real
    components. **Built and harvested**: `web/apps/hue`, served at
    `/hue` (a `[front].pages` route beside `/emojis`). The chosen
-   palette is locked into `web/common/water.css` (see "Color" above);
+   palette is locked into `web/common/optics/styles/water.css` (see "Color" above);
    the playground stays for the next repaint — its `RECIPES` table and
    the shipped tokens are the same recipe, and its defaults are the
    locked values.

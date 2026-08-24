@@ -303,7 +303,7 @@ problem, and it has the camera-notch answer:
 - The shell declares the intrusion as CSS variables —
   `--serration-h`, `--gear-notch-w/h` — and islands consume them.
   Not one at a time, though: three classes in
-  `web/common/styles/index.css` are the whole vocabulary, and an island
+  `web/common/optics/styles/index.css` are the whole vocabulary, and an island
   that hand-rolls a fourth is a screen that will drift.
 
   | class | for | what it does |
@@ -949,7 +949,7 @@ Where it lives:
 | `web/common/stores/chrome.js` | `work$` and the four events |
 | `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |
 | `web/common/comps/Takeover.svelte` | "this surface owns the screen" — mounted inside the block that draws one |
-| `web/common/styles/index.css` | `.serration-pad` / `.notch-clear` / `.notch-drop`, the notch discipline's whole vocabulary |
+| `web/common/optics/styles/index.css` | `.serration-pad` / `.notch-clear` / `.notch-drop`, the notch discipline's whole vocabulary |
 | `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` / `curve` / `frame_href` |
 | `web/apps/talebox/Shell.svelte` | the machine: which pose, and the island it belongs to |
 | `web/apps/talebox/shell.scss` | the layer — `#chrome` over `#island`, and `--machine-h` |

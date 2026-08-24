@@ -52,14 +52,25 @@
 		const now = tauri()?.event?.listen
 		if (now) return deliver(now)
 		return new Promise((resolve) => {
+			// Fast for the first ~2s (the API is normally one tick away), then
+			// slow, indefinitely. A timer that never stops is its own bug — but
+			// this one stops the moment it succeeds and dies with the page, and
+			// the alternative is a bridge that went permanently, silently deaf.
 			let tries = 0
-			const timer = setInterval(() => {
+			const poll = () => {
 				const l = tauri()?.event?.listen
-				if (!l && ++tries < 100) return
-				clearInterval(timer)
-				if (l) resolve(deliver(l))
-				else console.error("[talebox] no event API; the bridge is deaf")
-			}, 20)
+				if (l) {
+					if (tries >= 100)
+						console.info("[talebox] the event API showed up; the bridge hears")
+					return resolve(deliver(l))
+				}
+				if (++tries === 100)
+					console.error(
+						"[talebox] no event API after 2s; the bridge retries every 1s"
+					)
+				setTimeout(poll, tries < 100 ? 20 : 1000)
+			}
+			setTimeout(poll, 20)
 		})
 	}
 
@@ -267,11 +278,12 @@
 		}
 		close() {
 			if (this.readyState === 3) return
-			// Nothing in the core ever closes this; only the app can, and when it
-			// does `SocketDB` will report "Connection lost" and back off. Loud on
-			// purpose: that message with no line above it means the app never
-			// got a bridge socket in the first place.
-			console.warn("[talebox] the app closed the bridge socket")
+			// Nothing in the core ever closes this; only the app can. Today
+			// that's mostly the socket store's idle grace churning a free socket
+			// (being fixed in parallel to not release injected sockets at all),
+			// so it's debug, not a warning. A close with no bridge line above it
+			// still means the app never got a bridge socket in the first place.
+			console.debug("[talebox] the app closed the bridge socket")
 			this.readyState = 3
 			sockets.delete(this)
 			this._fire("close", { type: "close", code: 1000, wasClean: true })
@@ -368,6 +380,13 @@
 			s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
 		return btoa(s)
 	}
+	/** The reverse — `charCodeAt` is per character, so no chunk to blow */
+	const from_base64 = (b64) => {
+		const s = atob(b64)
+		const bytes = new Uint8Array(s.length)
+		for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i)
+		return bytes
+	}
 
 	/**
 	 * fetch-shaped, over the core's HTTP transport (cookie included).
@@ -417,8 +436,27 @@
 				statusText: "Offline",
 			})
 		}
-		const empty = reply.status === 204 || reply.status === 304
-		return new Response(empty ? null : reply.body, {
+		// Statuses a Response never carries a body on — the constructor
+		// throws if handed one
+		const empty = [101, 103, 204, 205, 304].includes(reply.status)
+		// `body_base64` is `http.rs` saying the body wasn't text: an image, a
+		// download — the bytes ride exactly as the node sent them
+		const body = empty
+			? null
+			: typeof reply.body_base64 === "string"
+			? from_base64(reply.body_base64)
+			: reply.body
+		// A Response, not a throw, here either: `new Response` refuses any
+		// status outside 200..599 (101/103 above included — losing the body
+		// wouldn't have saved them), and "502 upstream said 101" is a far
+		// better sentence than a RangeError
+		if (reply.status < 200 || reply.status > 599)
+			return new Response(body, {
+				status: 502,
+				statusText: `upstream said ${reply.status}`,
+				headers: reply.headers,
+			})
+		return new Response(body, {
 			status: reply.status,
 			statusText: reply.status_text,
 			headers: reply.headers,
@@ -433,6 +471,41 @@
 	 * didn't take. So the global stays patched for node paths; assets keep the
 	 * real one.
 	 */
+	/**
+	 * The node's origin, so an absolute URL on it is still ours to carry.
+	 * Resolved once at boot; the shell can re-point the node (`node_set`),
+	 * so it's re-resolved on the pending events that already flow — no new
+	 * machinery, and an origin stale for a beat just means the real fetch
+	 * carries a request the core would have. Rare, and honest either way.
+	 */
+	let node_origin
+	const resolve_node_origin = () =>
+		invoke("node_get").then(
+			(info) => {
+				if (info?.node) node_origin = new URL(info.node).origin
+			},
+			() => {}
+		)
+	resolve_node_origin()
+	/**
+	 * Is this url ours to route at all? Relative, the page's own origin, or
+	 * the node's. `fetch("https://example.com/media/x")` matches NODE_PATH by
+	 * path alone, and over the core it would come back a fabricated 503 — a
+	 * foreign origin belongs to the real fetch, untouched.
+	 */
+	const ours = (input) => {
+		const url = String(input)
+		if (url.startsWith("/")) return true
+		try {
+			const origin = new URL(url, globalThis.location?.href).origin
+			return (
+				origin === globalThis.location?.origin ||
+				(!!node_origin && origin === node_origin)
+			)
+		} catch {
+			return false
+		}
+	}
 	const real_fetch = globalThis.fetch?.bind(globalThis)
 	if (real_fetch) {
 		globalThis.fetch = (input, init) => {
@@ -441,7 +514,7 @@
 			// than leaving it alone
 			if (typeof input !== "string" && !(input instanceof URL))
 				return real_fetch(input, init)
-			return is_node_path(path_of(input))
+			return ours(input) && is_node_path(path_of(input))
 				? bridge_fetch(String(input), init ?? {})
 				: real_fetch(input, init)
 		}
@@ -452,6 +525,9 @@
 	let last_pending
 	listen("talebox://pending", (state) => {
 		last_pending = state
+		// The shell may have re-pointed the node (`node_set`); this event fires
+		// often and costs one invoke — enough to keep `node_origin` honest
+		resolve_node_origin()
 		for (const cb of [...pending_listeners]) {
 			try {
 				cb(state)

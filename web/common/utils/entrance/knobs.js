@@ -23,7 +23,7 @@ export const KNOBS = {
 	 * timeline — nothing in there has an epoch, which is what keeps a
 	 * re-solved machine meshed with one that has been turning since load.
 	 */
-	cycle: STEP * 0.85,
+	cycle: STEP * 2.0,
 	/**
 	 * How fast a gear turns on its way in, in **teeth per second** — the one
 	 * speed a rolling body has, since rolling locks travel to turn. In this

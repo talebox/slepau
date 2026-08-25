@@ -11,77 +11,35 @@
 		content="width=device-width, height=device-height,  initial-scale=1.0;" />
 
 	<meta name="description" content="Explains Talebox, a project that aims to create a cheap offline cloud/server that offers basic applications without enshittification.">
-	
+
 	<!-- Style -->
 	<link rel="stylesheet" href="npm:@styles/water.css">
 	<link rel="stylesheet" href="npm:@styles/index.css">
 	<link rel="stylesheet" href="npm:@styles/home.scss">
 	<link rel="stylesheet" href="home.scss">
-	<style>
-		/* Header slot for the offline-honesty widget; empty in a plain browser */
-		#app-sync {
-			position: fixed;
-			top: 0;
-			right: 0;
-			z-index: 5;
-			padding: 8px;
-		}
-
-		/* The sign-in handle. Muted until you reach for it — the machine is
-		   the pitch, this is just the way in. */
-		.sign-in a {
-			font-size: 0.9em;
-			color: var(--text-muted);
-		}
-
-		.sign-in a:hover {
-			color: var(--links);
-		}
-
-		/* The machine's box. It insets itself into this and solves its layout
-		   from the shape, so this only has to be positioned and real — not
-		   square. Full width, flush with the top of the page — the door pose
-		   runs the racks straight off the top edge — and a height that stops
-		   short of a screenful so the pitch below it stays in view. */
-		#app {
-			position: relative;
-			width: 100%;
-			height: min(82vh, 40rem);
-			margin-block: 0;
-			opacity: 0;
-			transition: opacity 1s;
-		}
-
-		/* The federation still hasn't landed yet, and an empty section between
-		   two rules reads as a double hr. Collapse it — and the rule after it —
-		   until something actually mounts there. */
-		#app-fed:empty,
-		#app-fed:empty + hr.section {
-			display: none;
-		}
-	</style>
 </head>
 
 <body>
 	<div id="app-sync"></div>
+	<!-- Every section is a flat sibling. Dividers are per-section (home.scss),
+	     so any of them can come or go without leaving a double rule behind.
+	     data-when="hosted|local" picks the door it belongs to (home.js removes
+	     the rest); no attribute means both. -->
 	<div class="sections">
 
 		<div id="app"></div>
-		<hr class="section" />
-		<section class="when-visible fade">
+
+		<!-- The pitch for someone whose data still lives elsewhere. On a box of
+		     your own it's already true, so it doesn't show. -->
+		<section class="when-visible fade" data-when="hosted">
 			<h2>Truly yours</h2>
 			<p>Bringing your data back:</p>
 			<p>
 				from the <b>cloud 🌧</b><br />into <b>your hand 🫴</b>
 			</p>
-
 		</section>
-		<hr class="section" />
-		<!-- The federation still. Empty in a plain browser until home.js mounts
-		     the one map component; the sentence around it is the point. -->
-		<section class="when-visible fade" id="app-fed"></section>
-		<hr class="section" />
-		<section class="" style="position: relative;" id="app-local">
+
+		<section class="when-visible fade" data-when="hosted">
 			<h2>Local 🏡</h2>
 			<p>Everything stays in your local network,
 			</p>
@@ -96,14 +54,19 @@
 			     who you are, and this saves them the detour. -->
 			<p class="sign-in"><a href="/login">Sign in</a></p>
 		</section>
-		<hr class="section" />
-		<!-- Outside #app-local on purpose: home.js swaps that section out on a
-		     box of your own, and the way to the app must survive the swap. -->
+
+		<!-- On your own box the celebration takes the pitch's place: home.js
+		     mounts HomeLocal here. Empty (hidden) on the hosted door. -->
+		<section data-when="local" id="app-local"></section>
+
 		<section class="when-visible fade">
 			<h2>Take it with you 📦</h2>
-			<p>On a phone? <a href="run.html"><b>Get the app</b></a></p>
+			<p>
+				in your <b>pocket 📱</b><br />or on your <b>desk 💻</b>.
+			</p>
+			<p><a href="run.html"><b>Get the app</b></a></p>
 		</section>
-		<hr class="section" />
+
 		<section class="when-visible fade">
 			<h2>Flexible 📐</h2>
 			<p>Designed to be simple<br />
@@ -111,7 +74,7 @@
 			</p>
 			<p>Take a look at <a href="https://github.com/talebox/slepau">our code</a>.</p>
 		</section>
-		<hr class="section" />
+
 		<section class="when-visible fade">
 			<h2>Crazy Fast ⚡</h2>
 			<p>Compiled straight to cpu instructions, <br />thanks to the <a href="https://rust-lang.org"><b>Rust</b></a>
@@ -119,7 +82,7 @@
 				and a reactive webapp <br /> thanks to <a href="https://svelte.dev/"><b>Svelte</b></a> + <a
 					href="https://parceljs.org/"><b>ParcelJS</b></a>.</p>
 		</section>
-		<hr class="section" />
+
 		<section class="when-visible fade">
 			<h2>Our Philosophy 🧠</h2>
 			<p>Make your data work for you,<br />instead of you working for it.</p>
@@ -128,7 +91,7 @@
 	</div>
 
 
-	
+
 	<script type="module" src="npm:@utils/hosts.js"></script>
 	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
 	<script type="module" src="home.js"></script>

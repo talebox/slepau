@@ -95,11 +95,54 @@
 	{/if}
 	<div class="card fc" class:pop={variant === "chrome"}>
 		{#if logged_in}
+			<!-- The two doors ride the head row: the space beside your face was
+			     empty, and a gear and a way out are icons everywhere else in the
+			     system. `title` carries the words. -->
 			<div class="head">
 				<UserImg />
 				<div class="fc facs">
 					<code class="name">{claims.user}</code>
 					{#if claims.admin}<span class="tag">admin</span>{/if}
+				</div>
+				<div class="grow" />
+				<div class="acts">
+					<a
+						class="act"
+						href={settings_href}
+						on:click={() => (open = false)}
+						title="Settings"
+						aria-label="Settings"
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<circle cx="12" cy="12" r="3.2" />
+							<path
+								d="M12 2.6l1.5 2.7 3-.6.6 3 2.7 1.5-1.6 2.6 1.6 2.6-2.7 1.5-.6 3-3-.6L12 21.4l-1.5-2.7-3 .6-.6-3-2.7-1.5L3.8 12 2.2 9.4l2.7-1.5.6-3 3 .6z"
+							/>
+						</svg>
+					</a>
+					<button
+						class="act"
+						on:click={logout}
+						title="Sign out"
+						aria-label="Sign out"
+					>
+						<!-- auth's broken key (its Home masthead): the house's own
+						     sign for "signed out". -->
+						<svg class="key" viewBox="0 0 16 16" aria-hidden="true">
+							<path
+								d="M 14.633702,8.7984413 14.946791,10.89653 12.848702,11.209619 12.639977,9.8108929 11.241251,10.019619 11.037463,8.4949426 12.138341,6.98981"
+							/>
+							<path
+								d="M 10.890849,8.4166433 10,9.4999998 l -1,-1 -1,1 H 6.663 C 6.0835085,10.721675 4.8521471,11.500279 3.5,11.5 0.74267715,11.499431 -0.93112019,8.4590312 0.5429231,6.1288963 2.0169664,3.7987613 5.48129,4.0087369 6.663,6.4999998 l 4.21517,0.024896 z M 2.5,8.9999998 c 1.3333328,0 1.3333328,-2 0,-2 -1.3333328,0 -1.3333328,2 0,2 z"
+							/>
+							<path
+								class="spark"
+								d="M 10.911796,6.0556381 C 9.8437819,4.6813918 9.8437819,4.6813918 9.8437819,4.6813918"
+							/>
+							<path class="spark" d="M 11.640449,6.1528371 12.440783,4.6549865" />
+							<path class="spark" d="M 12.246231,6.6612931 13.592026,6.3991949" />
+						</svg>
+					</button>
 				</div>
 			</div>
 
@@ -114,18 +157,8 @@
 				</table>
 			{/if}
 
-			<div class="fc acts">
-				<a
-					class="act"
-					href={settings_href}
-					on:click={() => (open = false)}
-				>
-					Settings
-				</a>
-				<button class="act" on:click={logout}>Sign out</button>
-			</div>
 		{:else}
-			<button class="act" on:click={login}>Sign in</button>
+			<button class="act wide" on:click={login}>Sign in</button>
 		{/if}
 	</div>
 {/if}
@@ -205,24 +238,54 @@
 		color: var(--text-muted);
 		text-align: right;
 	}
+	.grow {
+		flex: 1;
+	}
 	.acts {
+		display: flex;
 		gap: 0.4em;
 	}
 	.act {
 		font: inherit;
 		cursor: pointer;
-		text-align: left;
 		text-decoration: none;
-		display: block;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 3.4em;
+		height: 3.4em;
 		background: var(--button-base);
 		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 0.35em 0.7em;
+		border-radius: 8px;
+		padding: 0;
 		/* One rule, two elements: Settings is an <a>, Sign out a <button>, and
 		   water.css hands buttons 6px right/bottom margins the anchor never
 		   gets — without this the pair render different widths. */
 		margin: 0;
 		color: var(--text-main);
+	}
+	/* The signed-out card has one door and it says its name. */
+	.act.wide {
+		width: auto;
+		padding: 0.35em 0.7em;
+	}
+	.act svg {
+		width: 1.9em;
+		height: 1.9em;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.6;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	/* The key is drawn, not outlined — only its three sparks are strokes. */
+	.act svg.key {
+		fill: currentColor;
+		stroke: none;
+	}
+	.act svg.key .spark {
+		stroke: currentColor;
+		stroke-width: 0.5;
 	}
 	.act:hover {
 		background: var(--button-hover);

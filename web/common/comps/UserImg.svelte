@@ -23,11 +23,19 @@
 	/** Pixel size for both axes. The masthead wants ~28; the identity card
 	 *  keeps the original 80. */
 	export let size = 80;
+	/** Somebody else's face. Left out, this is *you* — the claims in the
+	 *  store. Given a `user` (and their `photo`, if they have one), the same
+	 *  disc, the same mark, the same hue: chunk's sharing row and the identity
+	 *  card must not disagree about what a person looks like. */
+	export let user = undefined;
+	export let photo = undefined;
 
 	// `user_claims` fills in *after* mount on a fresh load — the promise is
 	// the moment it has an answer, and reassigning is what Svelte can see.
 	let claims = user_claims;
 	user_promise.then((v) => (claims = { ...v.claims })).catch(() => {});
+	// Whose face this is: the prop when given, you when not.
+	$: subject = user ? { user, photo } : claims;
 
 	// FNV-1a, 32-bit — tiny and stable; enough to spread names over
 	// four marks and a wheel of hues.
@@ -39,12 +47,12 @@
 		}
 		return h >>> 0;
 	}
-	$: hash = fnv1a(claims.user ?? "");
+	$: hash = fnv1a(subject.user ?? "");
 	$: mark = hash & 3; // the low bits pick the mark…
 	$: hue = (hash >>> 2) % 360; // …the next ones pick its hue
 </script>
 
-{#if claims.photo}
+{#if subject.photo}
 	<!--
 	  Sizes are ladder values (125/250/500), not the CSS pixel sizes they serve:
 	  bounds quantize *up*, so `max=80_2` named an artifact the service never
@@ -52,22 +60,20 @@
 	-->
 	<img
 		class="photo"
-		class:admin={claims.admin}
 		in:fade
-		alt={claims.user ?? "user"}
+		alt={subject.user ?? "user"}
 		style={`width:${size}px;height:${size}px;--mark-h:${hue};`}
-		src={`/media/media/${claims.photo}?max=125_2`}
-		srcset={`/media/media/${claims.photo}?max=125_2,
-			/media/media/${claims.photo}?max=250_2 2x,
-			/media/media/${claims.photo}?max=500_2 3x`}
+		src={`/media/media/${subject.photo}?max=125_2`}
+		srcset={`/media/media/${subject.photo}?max=125_2,
+			/media/media/${subject.photo}?max=250_2 2x,
+			/media/media/${subject.photo}?max=500_2 3x`}
 	/>
 {:else}
 	<svg
 		class="photo"
-		class:admin={claims.admin}
 		in:fade
 		role="img"
-		aria-label={claims.user ?? "user"}
+		aria-label={subject.user ?? "user"}
 		width={size}
 		height={size}
 		viewBox="0 0 48 48"
@@ -110,21 +116,13 @@
 	.photo {
 		flex: 0 0 auto;
 		border-radius: 999px;
-		outline: 1px solid var(--text-main);
 		/* So that the image doesn't stretch — and while it loads, the disc
 		   underneath is already your hue. */
 		object-fit: cover;
 		background: oklch(var(--paint-l, 0.55) 0.16 var(--mark-h, 150));
 	}
-	.photo.admin {
-		outline-color: #ef6c00;
-		outline-width: 2px;
-	}
-	/* The mark is a stand-in, and says so the way the home island does —
-	   dashed means "not yet" (Home.svelte's quiet strip), no caption needed. */
-	svg.photo {
-		outline-style: dashed;
-	}
+
+
 	.disc {
 		fill: oklch(var(--paint-l, 0.55) 0.16 var(--mark-h, 150));
 	}

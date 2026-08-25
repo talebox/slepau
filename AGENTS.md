@@ -207,6 +207,13 @@ Parcel targets are defined per-app in `web/package.json` (`login`, `auth`,
 **Read `style.md` first** — it is the authoritative, detailed style guide
 written for LLM consumption. Key points:
 
+### Pace
+
+When the user asks for a precise UI edit, make it quick: read the spot,
+apply the change, confirm it landed. Don't deliberate at length over
+something the user has already decided — a few lines of change does not
+need paragraphs upon paragraphs of reasoning.
+
 ### Rust
 
 - Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound = 2` (see `rustfmt.toml`).
@@ -224,6 +231,7 @@ written for LLM consumption. Key points:
 ### Cross-cutting
 
 - All IDs are Proquint-encoded — don't introduce UUIDs or numeric public IDs.
+- Proquints are separated by underscores `_` — e.g. `losab_barub`, never `losab-barub`.
 - Log meaningful events through the vreji integration.
 - Serialization differs between debug and release in places — check `style.md` before changing serde attributes.
 

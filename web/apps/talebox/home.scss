@@ -1,3 +1,86 @@
+/**
+* The guest door's own layout. Sections are flat siblings under `.sections`;
+* each carries its own divider, so swapping one in or out (the `data-when`
+* filter in home.js, or an empty mount point) never leaves a stray rule.
+* The shared @styles/home.scss keeps the <hr class="section"> approach for
+* the other slepau doors.
+*/
+
 .sections {
 	padding-top: 0;
+}
+
+/* Everything after the machine draws its own divider… */
+.sections > * + *::before {
+	content: "";
+	display: block;
+	width: 1px;
+	height: 30vh;
+	margin: 0 auto 2em;
+	background: #8885;
+}
+
+/* …and an empty mount point (#app-local before home.js runs) takes its
+   divider with it. */
+.sections > section:empty {
+	display: none;
+}
+
+/* The divider lives on the section, so the section box itself can't fade
+   (the line would inherit its opacity and only appear once scrolled to).
+   Keep the box visible and fade its children instead. */
+.sections > .when-visible.fade {
+	opacity: 1;
+	transform: none;
+}
+
+.sections > .when-visible.fade > * {
+	transition: all 2s;
+	transition-timing-function: cubic-bezier(0, 0.9, 0.9, 1);
+	opacity: 0;
+	transform: translateY(20px) scale(94%);
+}
+
+.sections > .when-visible.fade.visible > * {
+	opacity: 1;
+	transform: none;
+}
+
+/* The machine's box. It insets itself into this and solves its layout
+   from the shape, so this only has to be positioned and real — not
+   square. Full width, flush with the top of the page — the door pose
+   runs the racks straight off the top edge — and a height that stops
+   short of a screenful so the pitch below it stays in view. */
+#app {
+	position: relative;
+	width: 100%;
+	height: min(82vh, 40rem);
+	margin-block: 0;
+	opacity: 0;
+	transition: opacity 1s;
+}
+
+/* Header slot for the offline-honesty widget; empty in a plain browser */
+#app-sync {
+	position: fixed;
+	top: 0;
+	right: 0;
+	z-index: 5;
+	padding: 8px;
+}
+
+/* HomeLocal's fireworks anchor to their section. */
+#app-local {
+	position: relative;
+}
+
+/* The sign-in handle. Muted until you reach for it — the machine is
+   the pitch, this is just the way in. */
+.sign-in a {
+	font-size: 0.9em;
+	color: var(--text-muted);
+}
+
+.sign-in a:hover {
+	color: var(--links);
 }

@@ -3,7 +3,6 @@
  */
 import Home from "./Home.svelte"
 import HomeLocal from "./HomeLocal.svelte"
-import GuestFed from "./GuestFed.svelte"
 import SyncStatus from "@comps/SyncStatus.svelte"
 import { user_promise } from "@stores/user"
 
@@ -27,6 +26,14 @@ user_promise.then((u) => {
 	}
 });
 
+// Each door only keeps its own sections. `data-when="hosted|local"` in
+// home.html declares who a section belongs to; no attribute means both.
+// Removing (not hiding) keeps the CSS sibling-divider logic honest.
+const mode = globalThis.URL_IS_LOCAL ? "local" : "hosted";
+for (const el of document.querySelectorAll("[data-when]")) {
+	if (el.dataset.when !== mode) el.remove();
+}
+
 const appEl = document.getElementById("app");
 appEl.style.opacity = 1;
 const app = new Home({
@@ -46,30 +53,15 @@ if (syncEl) {
 	})
 }
 
-// The federation still (docs/ui/federation.md, "the guest door"). Fictional
-// boxes, the real renderer — it asks nobody who they are and fetches nothing,
-// so the door stays byte-stable for a guest.
-const fedEl = document.getElementById("app-fed");
-if (fedEl) {
-	new GuestFed({
-		target: fedEl
-	})
-}
-
 // The safety screen used to mount here. It doesn't any more: this page is the
 // *guest* door, and a guest is exactly who its capability gate refuses. The
 // member who could read it is bounced to /app above, where it is a strip on
 // the home island — one screen, one copy (docs/ui/plan.md, rule 3).
 
 
-if (
-	globalThis.URL_IS_LOCAL
-) {
-	const appEl = document.getElementById("app-local");
-	while (appEl.firstChild) {
-		appEl.removeChild(appEl.firstChild)
-	}
-	const app = new HomeLocal({
-		target: document.getElementById("app-local")
-	})
+// On your own box the celebration section is still in the DOM (the hosted
+// pitch was removed above); fill it.
+const localEl = document.getElementById("app-local");
+if (localEl) {
+	new HomeLocal({ target: localEl })
 }

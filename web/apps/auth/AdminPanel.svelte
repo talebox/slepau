@@ -28,11 +28,7 @@
 	import Invites from "./Invites.svelte";
 	import Admins from "./Admins.svelte";
 	import Federation from "./Federation.svelte";
-	import NodeInvites from "./NodeInvites.svelte";
-	import Flip from "./Flip.svelte";
 	import How from "./How.svelte";
-	import Pins from "./Pins.svelte";
-	import RootKey from "./RootKey.svelte";
 </script>
 
 <Gate assert={user_assert_admin} what="This is the admins' desk.">
@@ -45,14 +41,10 @@
 			<Route path="admins" component={Admins} />
 			<Route path="sites/:site_id/users" component={Users} />
 			<Route path="sites/:site_id/invites" component={Invites} />
-			<!-- The ceremonies. Each page rewrites the placement doc and signs
-			     the next epoch — see web/apps/auth/store.js. -->
+			<!-- The family page holds every ceremony; the tutorial is the one
+			     other federation room — see web/apps/auth/Federation.svelte. -->
 			<Route path="fed" component={Federation} />
 			<Route path="fed/how" component={How} />
-			<Route path="fed/invites" component={NodeInvites} />
-			<Route path="fed/flip" component={Flip} />
-			<Route path="fed/pins" component={Pins} />
-			<Route path="fed/root" component={RootKey} />
 		</Router>
 	</div>
 </Gate>
@@ -75,6 +67,12 @@
 		outline: 1px solid grey;
 	}
 
+	/* A box means "you can act here". Plain slices are the reading kind —
+	   same width and padding so the text lines up, no outline. */
+	.panel :global(.slice.plain) {
+		outline: none;
+	}
+
 	.panel :global(.slice > summary) {
 		width: 100%;
 		display: flex;
@@ -94,13 +92,14 @@
 		margin-bottom: 1em;
 	}
 
+	/* A text glyph, not an emoji: it follows the theme's text color. */
 	.panel :global(details.slice > summary::before) {
-		content: "🔺";
-		transform: rotate(90deg);
+		content: "▸";
+		opacity: 0.6;
 	}
 
 	.panel :global(details[open].slice > summary::before) {
-		transform: rotate(180deg);
+		transform: rotate(90deg);
 	}
 
 	.panel :global(.new) {

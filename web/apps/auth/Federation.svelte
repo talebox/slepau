@@ -1,10 +1,24 @@
 <script>
-	import { Link, navigate } from "routing";
-	import { BASE, at } from "./base";
-	import FedMap from "@comps/FedMap.svelte";
+	/**
+	 * **The family page** — every federation action lives here now.
+	 *
+	 * The ceremonies used to be four separate pages, each fetching the same
+	 * doc, each repeating the solo-box state, the root-key warning and a
+	 * trail of cross-links. Now this page fetches the doc once and mounts
+	 * each ceremony as a section; the shared furniture appears exactly once,
+	 * and the only other federation page is the tutorial (`/fed/how`).
+	 */
+	import { Link } from "routing";
+	import { at } from "./base";
 	import { notifications } from "@stores/notifications";
 	import { EXAMPLE } from "@utils/fed_map";
+	import { plural } from "@utils/utils";
+	import { demo } from "@utils/demo";
 	import { actions, refusal } from "./store";
+	import NodeInvites from "./NodeInvites.svelte";
+	import Flip from "./Flip.svelte";
+	import Pins from "./Pins.svelte";
+	import RootKey from "./RootKey.svelte";
 
 	let doc;
 	// A joining node is a human staring at "Waiting for approval…", so the
@@ -14,6 +28,14 @@
 	$: waiting = doc?.waiting ?? 0;
 
 	function refresh() {
+		// Fiction, for looking at the page (@utils/demo): the federated state
+		// on a `dev up` box of one. Dev builds only — in production this is
+		// always undefined and the branch folds away.
+		const d = demo("fed");
+		if (d) {
+			doc = d;
+			return Promise.resolve();
+		}
 		return actions
 			.get_fed()
 			.then((v) => v.json())
@@ -21,7 +43,18 @@
 			.catch((e) => notifications.addError(refusal(e)));
 	}
 
-	const go = (path) => navigate(at(`/fed/${path}`));
+	// Household then name — households come out contiguous, and the same
+	// doc always reads the same way.
+	function by_household(nodes) {
+		const m = new Map();
+		for (const n of [...nodes].sort(
+			(a, b) =>
+				a.household.localeCompare(b.household) || a.name.localeCompare(b.name),
+		))
+			m.set(n.household, [...(m.get(n.household) ?? []), n]);
+		return [...m.entries()];
+	}
+	$: households = doc?.federated ? by_household(doc.nodes) : [];
 
 	refresh();
 </script>
@@ -31,61 +64,167 @@
 
 <div class="container">
 	{#if doc && !doc.federated}
-		<div class="slice">
+		<div class="slice plain">
 			<h2>Your box is on its own.</h2>
 			<p>{doc.why}</p>
 			<p class="hint">
-				That is not a fault. One box on its own owns everything it holds,
-				routes everything locally, and needs no document to say so — this
-				page only starts having answers once there are two.
+				No rush — every family starts as one box. This page gets
+				interesting at two.
 			</p>
-			<!-- The decision is live right here, so this is where the picture
-			     has to be. Fictional boxes, the real renderer. -->
-			<FedMap doc={EXAMPLE}>
-				What two more boxes would look like: home, the shed, the cousin's.
-			</FedMap>
+			<!-- The decision is live right here, so this is where the sketch
+			     has to be. Fictional boxes, in writing. -->
+			<p><b>What a family of three could look like:</b></p>
+			<dl class="map">
+				{#each by_household(EXAMPLE.nodes) as [household, nodes] (household)}
+					<dt>{household}</dt>
+					<dd>
+						{#each nodes as node (node.name)}
+							<span class="box">
+								<code>{node.name}</code>
+								<span class="tier {node.tier}">{node.tier}</span>
+							</span>
+						{/each}
+					</dd>
+				{/each}
+			</dl>
 			<p>
-				Your photos would live on your boxes. Your cousin's box could hold
-				a copy it cannot read — a hollow circle above, keeping a full,
-				verified copy of everything and opening none of it.
+				Your photos stay on your boxes. The cousin's holds a copy it
+				can't even read — that's what <i>blind</i> means.
 			</p>
-			<button on:click={() => go("invites")}>
-				Invite a node{waiting ? ` — ${waiting} waiting` : ""}
-			</button>
 			<p class="hint">
-				Inviting your first node is what starts a family.
-				<Link to={at("/fed/how")}>How this family works</Link> says what the
-				picture means before you commit to one.
+				Inviting your first node starts the family.
+				<Link to={at("/fed/how")}>How this family works</Link> has the
+				full tour.
 			</p>
 		</div>
+
+		<details class="slice" open={!!waiting}>
+			<summary>
+				<b>Invite a node</b>
+				{#if waiting}<span class="badge">{waiting} waiting</span>{/if}
+			</summary>
+			<NodeInvites {doc} {refresh} />
+		</details>
 	{:else if doc}
-		<div class="slice">
-			<FedMap {doc} title="The boxes in this family, and the households they sit in.">
-				{doc.nodes.length}
-				{doc.nodes.length === 1 ? "box" : "boxes"}, and every new thing is
-				kept in {doc.copies} places across {doc.spread}.
-				<Link to={at("/fed/how")}>What this means</Link>
-			</FedMap>
-		</div>
-		<div class="slice">
-			<h2>
-				Epoch <code>{doc.epoch}</code>
-			</h2>
-			<p>
-				One signed file decides who is in this family, who holds which
-				pen, and where copies go. Every ceremony below rewrites it and
-				signs the next epoch with the family root key. Nothing here
-				happens on its own.
+		<!-- The vitals — the one line the page owes you — then the map,
+		     which IS the inventory: expand a box for its details. -->
+		<div class="slice plain">
+			<p class="vitals">
+				<b>
+					{doc.nodes.length}
+					{doc.nodes.length === 1 ? "box" : "boxes"} in {households.length}
+					{households.length === 1 ? "household" : "households"}
+				</b>
+				— every new thing kept in {doc.copies} places across {doc.spread}.
 			</p>
+			{#each households as [household, nodes] (household)}
+				<h3 class="house">{household}</h3>
+				{#each nodes as node (node.name)}
+					<details class="node">
+						<summary>
+							<code>{node.name}</code>
+							<span class="tier {node.tier}">{node.tier}</span>
+							{#if node.is_me}<span class="hint">this box</span>{/if}
+							{#if node.mobile}<span class="hint">mobile</span>{/if}
+							{#if !node.mobile && node.weight === 0}
+								<span class="hint">draining</span>
+							{/if}
+							<div style="flex-grow:1" />
+							{#if !node.mobile && node.weight !== 0}
+								<code class="hint">weight {node.weight}</code>
+							{/if}
+							{#if node.pins.length}
+								<code class="hint">{plural(node.pins.length, "pin", "pins")}</code>
+							{/if}
+						</summary>
+						<!-- Terse on purpose: the chips above name the states, the
+						     tutorial explains them. Nobody rereads a paragraph per box. -->
+						<dl>
+							<dt>Addresses</dt>
+							<dd>
+								{#if node.addrs.length}
+									{#each node.addrs as addr}<code>{addr}</code>{/each}
+								{:else}
+									none
+								{/if}
+							</dd>
+							{#if node.pins.length}
+								<dt>Pins</dt>
+								<dd>
+									{#each node.pins as p (p.dataset)}
+										<div class="row">
+											<code>{p.dataset}</code>
+											{#if !p.complete}<span class="hint">copying…</span>{/if}
+										</div>
+									{/each}
+								</dd>
+							{/if}
+							<dt>Key</dt>
+							<dd><code class="fingerprint">{node.node_pk}</code></dd>
+						</dl>
+					</details>
+				{/each}
+			{/each}
+		</div>
+
+		<!-- Exceptions speak; health is silent. -->
+		{#if !doc.wired}
+			<div class="slice warn">
+				<b>No wire.</b> A signed document stays on this box until somebody
+				carries it over.
+			</div>
+		{/if}
+		{#if !doc.holds_root}
+			<div class="slice warn">
+				<b>The root key isn't on this box.</b>
+				Plan any ceremony from here — the click that signs happens on
+				{doc.nodes
+					.filter((n) => n.tier === "root")
+					.map((n) => n.name)
+					.join(", ") || "the box that holds it"}.
+			</div>
+		{/if}
+
+		<!-- The ceremonies. Each one rewrites the placement doc and signs
+		     the next epoch. -->
+		<details class="slice" open={!!waiting}>
+			<summary>
+				<b>Invite a node</b>
+				{#if waiting}<span class="badge">{waiting} waiting</span>{/if}
+			</summary>
+			<NodeInvites {doc} {refresh} />
+		</details>
+
+		<details class="slice">
+			<summary><b>Move a pen</b></summary>
+			<Flip {doc} {refresh} />
+		</details>
+
+		<details class="slice">
+			<summary><b>Pins</b> <span class="hint">extra copies</span></summary>
+			<Pins {doc} {refresh} />
+		</details>
+
+		<details class="slice">
+			<summary><b>Hand over the root key</b></summary>
+			<RootKey {doc} {refresh} />
+		</details>
+
+		<div class="slice plain">
 			<dl>
+				<dt>Epoch</dt>
+				<dd>
+					<code>{doc.epoch}</code> — every ceremony above rewrites the
+					signed document and signs the next one.
+				</dd>
 				<dt>This box</dt>
 				<dd>
 					{#if doc.me}
 						<code>{doc.me}</code> — {doc.my_tier}. Every id it mints
 						starts with that quint.
 					{:else}
-						not named in this document. It verifies the doc and owns
-						nothing in it.
+						not named in the document — it reads along and owns
+						nothing.
 					{/if}
 				</dd>
 				<dt>Root key</dt>
@@ -95,112 +234,28 @@
 					{#if doc.holds_root}
 						<b>The root key is here.</b> This box can sign the next epoch.
 					{:else}
-						The secret half is not on this box, so nothing on this page
-						can be signed from here.
+						The secret half lives elsewhere — signing happens there,
+						not here.
 					{/if}
 				</dd>
-				<dt>Wire</dt>
-				<dd>
-					{#if doc.wired}
-						up — a new document goes out to the other boxes on the
-						click that signs it. Whether a particular box is there to
-						take it is a separate question, and only the flip page
-						has to answer it.
-					{:else}
-						not connected. A signed document stays on this box until
-						somebody carries it, which is why flips need a death
-						attestation below.
-					{/if}
-				</dd>
-				<dt>Copies</dt>
-				<dd>
-					{doc.copies} across {doc.spread} —
-					<Link to={at("/fed/how")}>what that buys you</Link>
-				</dd>
+				{#if doc.datasets.length}
+					<dt>Pens moved</dt>
+					<dd>
+						{#each doc.datasets as d (d.dataset)}
+							<div class="row">
+								<code>{d.dataset}</code> → <code>{d.owner}</code>
+								<span class="hint">
+									(minted by <code>{d.default_owner || "nobody"}</code>)
+								</span>
+							</div>
+						{/each}
+					</dd>
+				{/if}
 			</dl>
-		</div>
-
-		<div class="ceremonies">
-			<button on:click={() => go("invites")}>
-				Invite a node{waiting ? ` — ${waiting} waiting` : ""}
-			</button>
-			<button on:click={() => go("flip")}>Move a pen</button>
-			<button on:click={() => go("pins")}>Pin copies</button>
-			<button on:click={() => go("root")}>Hand over the root key</button>
-		</div>
-
-		<div class="slices">
-			{#each doc.nodes as node (node.name)}
-				<details class="slice">
-					<summary>
-						<code>{node.name}</code>
-						<span class="tier {node.tier}">{node.tier}</span>
-						<span class="hint">{node.household}</span>
-						<div style="flex-grow:1" />
-						{#if node.is_me}<span class="hint">this box</span>{/if}
-						{#if node.mobile}<span class="hint">mobile</span>{/if}
-						<code>{node.pins.length} pins</code>
-					</summary>
-					<p>
-						{#if node.serves}
-							Holds the family key, so it can hand a browser a photo.
-						{:else}
-							Holds ciphertext only. It keeps bytes safe and can read
-							none of them.
-						{/if}
-					</p>
-					<dl>
-						<dt>Addresses</dt>
-						<dd>
-							{#if node.addrs.length}
-								{#each node.addrs as addr}<code>{addr}</code>{/each}
-							{:else}
-								none — it dials us, we can't dial it.
-							{/if}
-						</dd>
-						<dt>Share</dt>
-						<dd>
-							{#if node.mobile}
-								mobile: its pins hold copies, but none of them count
-								toward safety. It drives away.
-							{:else if node.weight === 0}
-								draining: keeps what it has, takes nothing new.
-							{:else}
-								weight {node.weight}
-							{/if}
-						</dd>
-						<dt>Key</dt>
-						<dd><code class="fingerprint">{node.node_pk}</code></dd>
-					</dl>
-					{#each node.pins as pin}
-						<div class="pin row">
-							<span class:bad-text={!pin.complete}
-								>{pin.complete ? "✓" : "⚠"}</span
-							>
-							<code>{pin.dataset}</code>
-							<span class="hint">{pin.why}</span>
-						</div>
-					{/each}
-				</details>
-			{/each}
-		</div>
-
-		<div class="slice">
-			<b>Who holds which pen</b>
 			<p class="hint">
-				Nodes own what they mint, so this list is only the exceptions. An
-				empty one is the healthy case.
+				<Link to={at("/fed/how")}>How this family works</Link> — boxes,
+				households, tiers, pens.
 			</p>
-			{#each doc.datasets as d (d.dataset)}
-				<div class="row">
-					<code>{d.dataset}</code> → <code>{d.owner}</code>
-					<span class="hint">
-						(minted by <code>{d.default_owner || "nobody"}</code>)
-					</span>
-				</div>
-			{:else}
-				<div class="hint">No exceptions. Everything is where it was made.</div>
-			{/each}
 		</div>
 	{/if}
 </div>
@@ -216,21 +271,58 @@
 		font-size: 0.85em;
 		opacity: 0.75;
 	}
-	.bad-text {
-		color: var(--tone-warn);
-	}
 	.row {
 		display: flex;
 		align-items: center;
 		gap: 0.6em;
 		flex-wrap: wrap;
 	}
-	.pin {
-		margin-block: 0.3em;
-	}
 	.fingerprint {
 		word-break: break-all;
 		font-size: 0.8em;
+	}
+	.warn {
+		border-left: 4px solid var(--tone-warn);
+	}
+	.vitals {
+		margin-top: 0;
+	}
+	/* The map is the inventory: a house heading, then a row per box that
+	   opens into its details. */
+	.house {
+		font-style: italic;
+		font-weight: normal;
+		opacity: 0.85;
+		margin: 0.6em 0 0.2em;
+	}
+	details.node {
+		margin: 0.15em 0 0.15em 0.8em;
+	}
+	details.node > summary {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		flex-wrap: wrap;
+		cursor: pointer;
+	}
+	details.node > summary::before {
+		content: "▸";
+		opacity: 0.6;
+	}
+	details.node[open] > summary::before {
+		transform: rotate(90deg);
+	}
+	details.node[open] {
+		margin-bottom: 0.8em;
+	}
+	details.node > :not(summary) {
+		margin-left: 1.2em;
+	}
+	.badge {
+		border-radius: 6px;
+		padding: 0.1em 0.5em;
+		font-size: 0.8em;
+		background: color-mix(in oklab, var(--tone-warn) 40%, transparent);
 	}
 	.tier {
 		border-radius: 6px;
@@ -257,9 +349,20 @@
 	dd {
 		margin: 0;
 	}
-	.ceremonies {
+	/* The map, in writing: household on the left, its boxes on the right —
+	   the same dl grid as everything else on the page. */
+	.map dt {
+		font-weight: normal;
+		font-style: italic;
+	}
+	.map dd {
 		display: flex;
-		gap: 1em;
+		gap: 0.4em 1.4em;
 		flex-wrap: wrap;
+	}
+	.box {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.45em;
 	}
 </style>

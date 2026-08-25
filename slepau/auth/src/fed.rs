@@ -173,8 +173,7 @@ impl Ceremony {
 	pub fn open() -> Self {
 		let Some(pool) = common::init::pool() else {
 			return Self::none(
-				"This box has no pool open, so there is nowhere for a placement doc to \
-				 live. Federation state sits beside the blobs, in <pool>/fed/.",
+				"This box has no pool open, so there's nowhere for a family to live yet.",
 			);
 		};
 		Self::at(
@@ -196,12 +195,11 @@ impl Ceremony {
 		let root = match read_key32(root_public) {
 			Ok(Some(v)) => v,
 			_ => {
-				return Self::none(format!(
-					"No federation root key at {root_public:?}, so this box can't tell its \
-					 family's placement doc from a stranger's. It is written at first boot \
-					 (`talebox doc init`), carried in the recovery kit, and handed over by \
-					 the join ceremony."
-				))
+				return Self::none(
+					"This box has no family root key yet, so it couldn't tell your \
+					 family's doc from a stranger's. First boot writes one, and joining \
+					 a family hands one over.",
+				)
 			},
 		};
 		match Fed::open(pool_root, root) {
@@ -898,9 +896,8 @@ impl Ceremony {
 			return DocView {
 				root: hex::encode(fed.root()),
 				holds_root: self.holds_root(),
-				why: "This box verifies docs against a root key it has, but no doc has \
-				      ever arrived. Everything here is local, which is chapter 2 and \
-				      works."
+				why: "This box knows its family's root key, but no placement doc has \
+				      ever arrived. Everything lives here for now, and that works fine."
 					.into(),
 				..Default::default()
 			};

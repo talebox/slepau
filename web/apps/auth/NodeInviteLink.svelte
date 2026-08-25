@@ -50,10 +50,9 @@
 		<code>{invite.grant.household}</code>.
 	</p>
 	<p class="hint">
-		This is the only time the secret is readable — auth keeps a hash of it
-		and nothing else. Paste it into the new box's join screen, or point its
-		camera at the square. Redeeming it books a request; you still have to
-		approve it here, and that click is what signs the document.
+		You'll only see the secret once. Paste it into the new box's join
+		screen, or point its camera at the square — then come back here to
+		approve it.
 	</p>
 
 	<div class="qr">{@html qr}</div>
@@ -64,9 +63,9 @@
 	</label>
 
 	<p class="hint">
-		The fingerprint below is this family's root public key. The new box
-		pins it and refuses every document that isn't signed by it — so if you
-		read the invite out over the phone, read that part out too.
+		Below is the family's fingerprint — the new box will trust nothing
+		that isn't signed by it. Reading the invite out over the phone? Read
+		that part too.
 	</p>
 	<code class="fingerprint">{invite.root}</code>
 

@@ -97,7 +97,7 @@
 			method: "PATCH",
 			body: { birthday },
 		}).then(() =>
-			notifications.add("Birthdate saved — visible on re-login.")
+			notifications.add("Birthtime saved, visible on relogin")
 		);
 	}
 </script>
@@ -109,41 +109,38 @@
 		     centered flex item only half-moves it (docs/ui/chrome.md). -->
 		<h1>Yourself</h1>
 
+		<!-- The photo is the control: click to change it. The + always sits
+		     on it — that badge *is* the caption, so there's no second button.
+		     Centered, outside the strips: the face sits above its concerns,
+		     name and tag beneath it. -->
+		<div class="who">
+			<button
+				class="photo-btn"
+				on:click={() => photoInput?.click()}
+				title={claims.photo ? "Change photo" : "Add a photo"}
+			>
+				<UserImg size={96} />
+				<span class="add">+</span>
+			</button>
+			<code class="name">{claims.user}</code>
+			{#if claims.admin}<span class="tag">admin</span>{/if}
+			<input
+				bind:this={photoInput}
+				on:change={photoUpload}
+				type="file"
+				accept="image/*"
+				style="display:none;"
+			/>
+		</div>
+
 		<!-- Same strips as the home island (Home.svelte's `.strip`): each
 		     concern gets its own panel and its own air, and every value+action
 		     pair is one left/right row — the sessions' rhythm, everywhere. -->
 		<section class="strip fc">
-			<div class="photo-row">
-				<!-- The photo is the control. No photo says so by itself: the mark's
-				     dashed rim (UserImg) and a small + — no caption. -->
-				<button
-					class="photo-btn"
-					on:click={() => photoInput?.click()}
-					title={claims.photo ? "Change photo" : "Add a photo"}
-				>
-					<UserImg size={96} />
-					{#if !claims.photo}<span class="add">+</span>{/if}
-				</button>
-				<div class="who">
-					<code class="name">{claims.user}</code>
-					{#if claims.admin}<span class="tag">admin</span>{/if}
-					<input
-						bind:this={photoInput}
-						on:change={photoUpload}
-						type="file"
-						accept="image/*"
-						style="display:none;"
-					/>
-					<button on:click={() => photoInput?.click()}>Change photo</button>
-				</div>
-			</div>
-		</section>
-
-		<section class="strip fc">
 			<h2>Your birthtime</h2>
 			<!-- The placeholder shows the format, the Parsed row answers live —
 			     the caption only says why it's here. -->
-			<p class="hint">If you wannna set it</p>
+			<p class="hint">If you wanna set it</p>
 			<input
 				class="fw border"
 				placeholder="june 20th of 1995 at 2am"
@@ -248,16 +245,10 @@
 		flex-wrap: wrap;
 	}
 	.row button,
-	.who button,
 	section input {
 		/* water.css hands forms 6px right/bottom margins; the rows and the
 		   strip's own gap do the spacing here. */
 		margin: 0;
-	}
-	.photo-row {
-		display: flex;
-		align-items: center;
-		gap: 1.2em;
 	}
 	.photo-btn {
 		position: relative;
@@ -291,7 +282,7 @@
 	.who {
 		display: flex;
 		flex-direction: column;
-		align-items: flex-start;
+		align-items: center;
 		gap: 0.4em;
 	}
 	.name {

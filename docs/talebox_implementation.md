@@ -1,8 +1,7 @@
 # Talebox implementation — one journal, one pen
 
-`talebox_plan.md` says what the system promises; `talebox_consolidation.md`
-says how the code stops regrowing. This document says what the code
-converges *to*: four abstractions and one transport rule that replace the
+`talebox_plan.md` says what the system promises. This document says what
+the code converges *to*: four abstractions and one transport rule that replace the
 plan's role taxonomy (client outbox, shared stage, demoted ex-owner,
 owner intake) with two types the tree already has —
 `client::journal::Journal` and `pool::head::Pen` — plus the smallest set

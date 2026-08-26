@@ -1,8 +1,9 @@
 # Talebox federation — implementation plan
 
 Chapter 3 of [the federation plan](talebox_plan.md), scoped for building:
-**the federation**. The itch is retired ([chapter 1](talebox_mvp.md)),
-one node is worth trusting ([chapter 2](talebox_family.md)); this
+**the federation**. The itch is retired (chapter 1, the MVP — built, its
+plan retired with it), one node is worth trusting
+([chapter 2](talebox_family.md)); this
 chapter makes *two or more* nodes one system — a signed doc that
 decides, a wire that carries, a pool that spreads and heals, and
 ownership that moves only by ceremony. It implements roadmap items

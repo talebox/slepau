@@ -1,7 +1,8 @@
 # Talebox family — implementation plan
 
 Chapter 2 of [the federation plan](talebox_plan.md), scoped for building:
-**the family**. The itch is retired ([chapter 1](talebox_mvp.md)); this
+**the family**. The itch is retired (chapter 1, the MVP — built, its plan
+retired with it); this
 chapter makes one node worth trusting with a family's estate — sealed,
 verified, exportable, self-updating — and opens the doors people walk
 through (invites, public reads). Everything here serves promises 3, 9,

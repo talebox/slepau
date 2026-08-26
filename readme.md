@@ -103,7 +103,7 @@ the guest door, online-first, unchanged.
 `app/` is its **own** cargo workspace (excluded from the root one), so no
 service's `cargo check` grows GTK/webkit system deps. It needs a toolchain
 you have to install once — see `app/readme.md` for exactly what, and for
-what's tested versus best-effort. Plan and scope: `docs/talebox_mvp.md`.
+what's tested versus best-effort. Open items: `app/TO_FIX.md`.
 
 # To build:
 

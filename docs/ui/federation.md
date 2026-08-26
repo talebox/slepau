@@ -214,9 +214,9 @@ with a replay control — not on a loop.
   the eye to ignore it, and then it cannot report the thing that did.
 - **A glossary.** The map's labels are the glossary. A term you have
   to look up is a term the picture failed to explain.
-- **Reusing `docs/talebox_diagrams.md`.** Those four mermaid diagrams
-  are dev-facing — *entry union (D2)*, *CDC chunks*, *applied-set*.
-  Right model, wrong audience, wrong vocabulary.
+- **Reusing the dev-facing diagrams** (the overview graph in
+  `docs/talebox_implementation.md`) — *entry union (D2)*, *CDC chunks*,
+  *applied-set*. Right model, wrong audience, wrong vocabulary.
 
 ## Decided: root is not something a link can hand over
 

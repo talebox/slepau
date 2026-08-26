@@ -1,7 +1,8 @@
 #!/bin/nu
 
 # The one renderer: `config/routes.toml` + `config/nginx/parts/` -> a complete,
-# disposable nginx prefix directory. See docs/routing_plan.md.
+# disposable nginx prefix directory. No nginx config is hand-edited or
+# rewritten in place; the table is the routing truth and this renders it.
 #
 #   nginx render dev                     # -> .tmp/nginx/dev, unprivileged :8000
 #   nginx render server --out out/nginx  # TLS + subdomains + the lasna relay

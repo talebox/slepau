@@ -196,9 +196,8 @@ fn routes() -> toml::Table {
 /// different one is a 502 with no explanation in any log, so the shipped
 /// configs are checked against the table rather than against each other.
 ///
-/// This is the last thread of docs/routing_plan.md: the table is
-/// authoritative for the renderer, for the binary's first boot, and for
-/// the env the services read.
+/// The table is authoritative for the renderer, for the binary's first
+/// boot, and for the env the services read.
 #[test]
 fn every_shipped_config_binds_the_routing_tables_port() {
 	let routes = routes();

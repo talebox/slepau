@@ -18,7 +18,7 @@ exclude = ["app"]
 resolver = "2"
 
 [workspace.package]
-version = "0.7.7"
+version = "0.7.8"
 edition = "2021"
 license = "MIT"
 
@@ -33,7 +33,7 @@ tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 # The one routing table (config/routes.toml), read by talebox's build.rs
-# and its config audit. See docs/routing_plan.md.
+# and its config audit. Rendered by scripts/nginx.nu.
 toml = { version = "1" }
 log = { version = "0.4" }
 env_logger = "0.11"

@@ -11,8 +11,8 @@
 <div class="door">
 	<h1>Play</h1>
 	<p>
-		Three sandboxes for the design docs: the palette, the chrome's motion, and
-		the islands' motion. Turn the knobs until each feels right; when they stop
+		Sandboxes for the design docs: the palette, the two motion vocabularies,
+		and the family map. Turn the knobs until each feels right; when they stop
 		moving, the values land in the code and these pages can go.
 	</p>
 	<ul>

@@ -547,6 +547,13 @@ load averages aren't.
 | repaints | **never blank** — old paint holds until new paint is ready; loading lines on first paint only |
 | `vreji_query` volume | **coalesced at the writer** — one record per actor per minute, the `fed_fence` precedent |
 | feed presentation | **folded runs** — ×N per (key, user, ip) run, unfold on tap; raw rows and `before=` untouched |
+| ledger structure | **the hand is a heading, not columns** — who · where stands over its visit's rows (`by_hand`); printed as columns they were blank on nearly every row, a table of holes. Rows keep three full columns: when, what, how much |
+| ledger colour | **the accent marks the person, not the click** — key and ip were chip-coloured too, so three of five columns were link-yellow and the eye landed on `127.0.0.1`; they keep the pivot, the underline on hover is what says so |
+| ledger spine | **days and clock times** — a heading per day, `14:32` under it; a column of "1 m / 8 m ago" was soup, and the head already says how fresh the room is |
+| ledger weights | **churn fades, errors come forward** — `_get/_view/_query/_list` runs dim (still there, still counted), `_error` keys wear the warn tone; the session poller stops being typeset like a deletion |
+| ledger unfold | **×N is a button only when the raw rows carry detail** (an id, bytes, a subject) — twenty-two bare timestamps is an empty list wearing a button |
+| ledger placement | **under the paint, beside the lists** — same question at two zooms in one column; a full-width band was a 40em text column alone in an 80em panel |
+| verdict drawer | **checks, not stats** — the server's `checks` (per-check worst state, evidenced only) drive three dot-lines (backup, damage, disk); the dl of raw numbers folds behind "the numbers", and when the rest pass the fold's one line says so |
 | request budget | **~10 per paint** — one gather in the store, `group=key` on `/series`, one ceremonies call, and the verdict's history out of the paint entirely (it loads with the drawer) |
 | `--paint-l` | the kit's one drawn-surface lightness, in `water.css` beside `--links` — the only thing the two themes disagree about, so the only thing a paint has to be told |
 | atoms | **unblocked** — the playground condition is met; rides the recomposition's one first-paint moment + the empty state; trace crossfades into Spark; never on repolls |

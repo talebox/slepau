@@ -26,6 +26,13 @@
 	);
 	$: fresh = w ? w.new_faces.filter(([ip]) => !named.has(ip)) : [];
 
+	// Two sources, each tagged "(never seen before)", is the same three words
+	// twice in one breath. When every source it names is new, the line says
+	// so once, at the end, where it covers all of them.
+	$: sources = w ? w.failure_ips.slice(0, 2) : [];
+	$: all_new =
+		sources.length > 0 && sources.every(([ip]) => w.face_set.has(ip));
+
 	/** A ceremony as {who, verb, subject?} so the names can be chips. */
 	const parts = (r) => {
 		const who = r.user;
@@ -78,12 +85,14 @@
 				<Chip kind="key" value={key}>{phrase}</Chip>
 				<!-- The sources are one list for every error key together, so they
 				     only attach when there is exactly one kind to belong to. -->
-				{#if w.failures.length === 1 && w.failure_ips.length}
+				{#if w.failures.length === 1 && sources.length}
 					from
-					{#each w.failure_ips.slice(0, 2) as [ip], j (ip)}{#if j},
-						{/if}<Chip kind="ip" value={ip} />{#if w.face_set.has(ip)}{" "}<span
+					{#each sources as [ip], j (ip)}{#if j},
+						{/if}<Chip kind="ip" value={ip} />{#if !all_new && w.face_set.has(ip)}{" "}<span
 								class="muted">(never seen before)</span
-							>{/if}{/each}{#if w.failure_ips.length > 2}
+							>{/if}{/each}{#if all_new}{" "}<span class="muted"
+							>(never seen before)</span
+						>{/if}{#if w.failure_ips.length > 2}
 						<span class="muted">and {w.failure_ips.length - 2} more</span>
 					{/if}
 				{/if}

@@ -28,7 +28,10 @@
 	<!-- A repaint never blanks: while a new question is in flight the old
 	     answer stays, dimmed, until the new one lands. -->
 	<div class="body" class:stale={$room$.stale}>
-		<Canvas />
-		<Ledger />
+		<!-- The ledger rides inside the canvas grid (its left column, under
+		     the paint) — see Canvas.svelte for why. -->
+		<Canvas>
+			<Ledger />
+		</Canvas>
 	</div>
 {/if}

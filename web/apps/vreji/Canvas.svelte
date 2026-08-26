@@ -1,6 +1,12 @@
 <script>
 	/**
-	 * The canvas: the activity paint, and the three lists beside it.
+	 * The canvas: the activity paint and the ledger in one column, the three
+	 * lists beside them.
+	 *
+	 * The ledger arrives as the slot and stands under the paint — they are
+	 * the same question (what's happening) at two zooms, and a ledger laid
+	 * full-width under everything was a 40em column of text alone in an 80em
+	 * band. The lists keep the other column: who and what, beside when.
 	 *
 	 * **Panels adjust to their data** (docs/ui/vreji.md, second pass). A panel
 	 * earns its frame by adding rows the head didn't already say — a one-person
@@ -20,15 +26,14 @@
 
 	$: d = $room$.data;
 	// The plan's "and the grid reflows" (docs/ui/vreji.md, panels adjust to
-	// their data): when no list earned its frame — or there's no paint — the
-	// two-column split would hold a dead zone, so the canvas goes solo and
-	// whichever side remains takes the whole width.
+	// their data): when no list earned its frame the two-column split would
+	// hold a dead zone, so the canvas goes solo and the paint-and-ledger
+	// column takes the whole width.
 	$: has_lists = d.people.show || d.visitors.show || d.services.show;
 </script>
 
-{#if d.activity || has_lists}
-	<div class="canvas" class:solo={!d.activity || !has_lists}>
-		{#if d.activity}
+<div class="canvas" class:solo={!has_lists}>
+	{#if d.activity}
 			<div class="panel activity">
 				<!-- The legend is vreji's, not the kit's: these names are chips, and
 				     a paint that knew about chips would be a paint that knew about
@@ -61,5 +66,6 @@
 				<Rows title="services" kind="key" panel={d.services} when={false} />
 			</div>
 		{/if}
+
+		<slot />
 	</div>
-{/if}

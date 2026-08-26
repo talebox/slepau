@@ -190,12 +190,12 @@ pushes it to **≈70**. Pixel sizes at radius = N·pitch/2π:
 |---|---|---|---|
 | 10px | ~6px | 29px / 29×57px | 41px / 41×83px |
 | 14px | ~8px | 40px / 40×80px | 58px / 58×116px |
-| **20px — settled** | **~12px** | 57px / 57×115px | 83px / 83×166px |
+| **15px — settled** | **~9px** | **43px / 43×86px** | **62px / 62×124px** |
 
 One tick = one pitch = 360/N of rotation (media 13.8°, vreji 20°) and
 one pitch of serration travel. Pitch was the one scale **knob** and it
-went to **20px** — the top of the range the playground offered, and
-well past the 8–16px this doc guessed at. Small teeth read as noise
+settled at **15px**, near the top of the 8–16px this doc guessed at.
+Small teeth read as noise
 long before they read as small; 8px is the floor in the sense that
 nothing below it is a tooth, not in the sense that anything near it was
 wanted.
@@ -309,7 +309,7 @@ problem, and it has the camera-notch answer:
   | class | for | what it does |
   |---|---|---|
   | `.serration-pad` | a top surface whose left corner is empty | pads `--serration-h` + `--serration-gap` (4px) |
-  | `.notch-clear` | one line that hits the corner | indents past `--gear-notch-w`, less `--notch-inset` (how far from the viewport's left edge you already stand — centered columns owe only the remainder), and follows the gear out on a visit |
+  | `.notch-clear` | one line that hits the corner | indents past `--gear-notch-w` plus `--notch-clear-gap` (12px), less `--notch-inset` (how far from the viewport's left edge you already stand — centered columns owe only the remainder), and follows the gear out on a visit |
   | `.notch-drop` | a top-left thing that can't move sideways: a takeover's header, an editor's first line | pads `--gear-notch-h` (floor `--notch-gap`, 8px), i.e. goes *below* the gear |
 
   `--gear-notch-h` contains the serration, so `.notch-drop` does not

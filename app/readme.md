@@ -215,6 +215,17 @@ What it does with a request:
 - **Unreachable is `503` with the reason in it**, never an invented answer. An
   element only ever says "error"; the sentence is for `retry_after` and the
   log.
+- **`GET /auth/user` is the one HTTP answer the shell caches.** Every island
+  decides "am I a member?" by that fetch, and the members' whole UI — cached
+  notes included — sits behind the gate it feeds; a node that is down must
+  read as *offline* there, never as "you're nobody". So `http::forward`
+  remembers the claims a live answer named a somebody with, and replays them
+  (marked `x-talebox-cached: 1`) when the node is unreachable or answers 5xx
+  — but only while the shell still holds a token. The cache never overrules
+  a sign-out: no token means no replay, an answer of `public` (a downgraded
+  cookie) clears it, and so does any token change — mint, clear, or the
+  shell's own logout — so one member's identity can't answer for another's
+  token.
 
 The bridge's `fetch` patch stays, and not out of caution: `http_fetch` is what
 captures a login's `Set-Cookie` and what queues a photo the node didn't take.

@@ -4,14 +4,18 @@ One screen (docs/ui/vreji.md). The caretaker's three questions are the head's
 three lines — not three sections, and not three headings: nobody meets a band.
 
 - **the verdict line** — *is our data safe?* Dot, headline, backup age. Tap it
-  and it opens a drawer, two columns on desktop: the verdict table one side,
-  the machine's history the other (peer lanes, growth, disk, marks).
+  and it opens a drawer, two columns on desktop: the checks one side (dot-lines
+  from the server's per-check states, the raw numbers folded behind them), the
+  machine's history the other (peer lanes, growth, disk, marks).
 - **the watch line** — *did anything happen that shouldn't have?* Three
   derived lenses (failures, new faces, ceremonies), or one quiet line.
 - **the story line** — *is the house alive?* The sentence, and its spark.
 
-Below them: the canvas (the activity paint, and the people / visitors /
-services lists) and the ledger.
+Below them: the canvas — the activity paint with the ledger under it (the
+same question at two zooms), and the people / visitors / services lists
+beside them. The ledger reads as a statement: day headings, each visit
+under its hand's heading (who · where), clock times and keys in dense
+three-column rows, read churn dimmed, errors forward.
 
 Super-only (`Gate` + `user_assert_super`). No nav, no routes: filters are
 chips in the URL query, the window picker sits with them at room level, and

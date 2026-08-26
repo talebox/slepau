@@ -14,6 +14,7 @@
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
 	import Media from "./Media.svelte";
+	import Empty from "./Empty.svelte";
 	import Loading from "@comps/Loading.svelte";
 	import { debounce } from "@utils/timeout";
 	import { bytes_to_pretty } from "@utils/utils";
@@ -32,11 +33,11 @@
 		["other", "Other"],
 	];
 	const EMPTY_BY_FACET = {
-		image: "No images yet.",
-		video: "No video yet.",
-		audio: "No audio yet.",
-		document: "No docs yet.",
-		other: "Nothing else here.",
+		image: { title: "No images yet", emoji: "📷" },
+		video: { title: "No video yet", emoji: "🎬" },
+		audio: { title: "No audio yet", emoji: "🎵" },
+		document: { title: "No docs yet", emoji: "📄" },
+		other: { title: "Nothing else here", emoji: "📦" },
 	};
 
 	let medias = [],
@@ -323,6 +324,24 @@
 	});
 	onDestroy(() => ro?.disconnect());
 
+	// The lenses scroll horizontally when the facet row overflows; a soft
+	// shadow cast from the tools' left edge says "there's more this way"
+	// while it does. `can_right` is recomputed on scroll and on every resize
+	// of the row — a search toggle repacks the nav-row's widths, the viewport
+	// changes on rotate/resize, and the fonts settling late can flip it too.
+	let lenses_el;
+	let can_right = false;
+	function measure_lenses() {
+		const el = lenses_el;
+		if (el) can_right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+	}
+	let ro_lens;
+	onMount(() => {
+		ro_lens = new ResizeObserver(measure_lenses);
+		if (lenses_el) ro_lens.observe(lenses_el);
+	});
+	onDestroy(() => ro_lens?.disconnect());
+
 	// Search folds away: find-by-scanning is the common case at a counter,
 	// find-by-name is the occasional one — it costs one tap, not a bar of
 	// permanent screen.
@@ -360,7 +379,12 @@
 <div class="main" bind:this={scroller} on:scroll={on_scroll}>
 	<div class="toolbar serration-pad">
 		<div class="nav-row notch-clear">
-			<nav class="lenses">
+			<nav
+				class="lenses"
+				bind:this={lenses_el}
+				on:scroll={measure_lenses}
+				class:more-right={can_right}
+			>
 				{#each LENSES as [kind, label] (kind)}
 					<button
 						class="lens"
@@ -468,12 +492,14 @@
 		{:else if $search$}
 			<div class="scroll-hint">No results for "{$search$}".</div>
 		{:else if $kind$}
-			<div class="scroll-hint">{EMPTY_BY_FACET[$kind$]}</div>
+			<Empty
+				title={EMPTY_BY_FACET[$kind$].title}
+				emoji={EMPTY_BY_FACET[$kind$].emoji}
+				drag={true}
+				on_add={on_add}
+			/>
 		{:else}
-			<div class="scroll-hint">
-				No media yet 🌱<br />
-				Drag &amp; drop files anywhere, or click + to upload.
-			</div>
+			<Empty title="No media yet" emoji="🌱" drag={true} on_add={on_add} />
 		{/if}
 	{:else if !done_after}
 		{#if fetching_after}
@@ -554,6 +580,42 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
+		position: relative;
+		z-index: 1;
+	}
+	/* The right-edge scroll cue: a 0-width caster on the tools' left edge, cast
+	   leftward over the lenses' tail while more facets live off-screen right.
+	   It's a sibling (`::before` on `.tools`, which doesn't scroll) so the
+	   lenses' `overflow-x: auto` can't clip it, and it's stretched out to the
+	   toolbar's own top/bottom edges (the nav-row sits inside the toolbar's
+	   padding: serration top, 4px + border bottom) so the shadow runs the bar's
+	   full height instead of just the row. Gated by `can_right`. */
+	.tools::before {
+		content: "";
+		position: absolute;
+		top: calc(-1 * (var(--serration-h, 0px) + var(--serration-gap, 4px)));
+		bottom: calc(-4px - 1px);
+		left: 0;
+		width: 0;
+		box-shadow: -8px 0 6px -4px rgba(0, 0, 0, 0.16);
+		pointer-events: none;
+		opacity: 0;
+		transition: opacity 0.15s ease;
+	}
+	.lenses.more-right + .tools::before {
+		opacity: 1;
+	}
+	@media (prefers-color-scheme: dark) {
+		.tools::before {
+			box-shadow: -8px 0 6px -4px rgba(0, 0, 0, 0.4);
+		}
+	}
+	/* No press-jump on the facet/tool row: the selected lens already carries the
+	   signal (`border-bottom-color`), and the global `button:active` translate
+	   reads as the whole bar shifting under a tap. */
+	.lens:active,
+	.tool:active {
+		transform: none;
 	}
 	.tool {
 		display: flex;

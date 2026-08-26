@@ -33,9 +33,11 @@
    (override `--serration-gap` if 4px isn't yours).
 
    `.notch-clear` — one line that would collide with the corner. It starts
-   past the gear and follows it out on a visit (the transition is the
-   follow). Centered layouts aren't at the viewport's edge — say how far from
-   it you stand via `--notch-inset` and only the remainder indents.
+   past the gear plus `--notch-clear-gap` (12px) of breathing room, and follows
+   it out on a visit (the transition is the follow). Centered layouts aren't at
+   the viewport's edge — say how far from it you stand via `--notch-inset` and
+   only the remainder indents. The gap is capped by the gear's own width so a
+   door with no machine still sees a no-op, like the other two classes.
 
    `.notch-drop` — a top-left thing that cannot be pushed sideways: a
    takeover's header row, an editor's first line, anything whose own left
@@ -47,7 +49,7 @@
   padding-top: calc(var(--serration-h, 0px) + var(--serration-gap, 4px));
 }
 .notch-clear {
-  margin-left: max(0px, calc(var(--gear-notch-w, 0px) - var(--notch-inset, 0px)));
+  margin-left: max(0px, calc(var(--gear-notch-w, 0px) - var(--notch-inset, 0px) + min(var(--gear-notch-w, 0px), var(--notch-clear-gap, 12px))));
   transition: margin-left 0.1s linear;
 }
 .notch-drop {

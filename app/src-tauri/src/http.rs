@@ -25,6 +25,12 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// Where a device tells a node its name. auth records it against whoever
 /// the token names, and grants it nothing.
 const DEVICE_ENROLL: &str = "/auth/user/device";
+/// Who the token says we are — the one HTTP answer the shell caches. Every
+/// island decides "am I a member?" by this fetch, so a node that can't
+/// answer must read as *offline*, never as "you're nobody": the cached
+/// notes all sit behind that gate. The leading slash keeps the key out of
+/// the socket resources' namespace (`user`, `views/…`).
+pub(crate) const WHOAMI: &str = "/auth/user";
 /// …except a photo on a slow link — going either way — which is allowed to
 /// take a while before we decide nobody is listening
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -82,6 +88,7 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 		.map_err(|_| format!("'{}' is not an HTTP method", req.method))?;
 
 	let upload = is_upload(&req);
+	let whoami = method == reqwest::Method::GET && path_of(&req.url) == WHOAMI;
 	let mut out = shell.http.request(method, &url).timeout(if upload {
 		UPLOAD_TIMEOUT
 	} else {
@@ -135,6 +142,11 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 			if let Some(bytes) = keep {
 				return queue_upload(shell, bytes, &mime, &reason).await;
 			}
+			if whoami {
+				if let Some(reply) = cached_whoami(shell, &reason) {
+					return Ok(reply);
+				}
+			}
 			return Err(format!("Couldn't reach {node}: {reason}"));
 		},
 	};
@@ -152,6 +164,18 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 		Err(_) => (String::new(), Some(STANDARD.encode(&bytes))),
 	};
 
+	if whoami {
+		if status.is_success() {
+			remember_whoami(shell, &body);
+		} else if status.is_server_error() {
+			// The front door answered but the box behind it couldn't — the
+			// same truth as nobody answering, and not a sign-out.
+			if let Some(reply) = cached_whoami(shell, status.as_str()) {
+				return Ok(reply);
+			}
+		}
+	}
+
 	Ok(HttpReply {
 		status: status.as_u16(),
 		status_text: status.canonical_reason().unwrap_or("").to_owned(),
@@ -159,6 +183,42 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 		body,
 		body_base64,
 	})
+}
+
+/// The claims the node last handed us, replayed only while the shell still
+/// holds a token: signed in yesterday and unreachable today is *offline*,
+/// not signed out. No token stays an honest sign-out — the cache doesn't
+/// get to overrule a logout.
+fn cached_whoami(shell: &Arc<Shell>, reason: &str) -> Option<HttpReply> {
+	shell.token().get()?;
+	let claims = shell.cached(WHOAMI)?;
+	info!("The node couldn't say who we are ({reason}); answering from the cache.");
+	Some(HttpReply {
+		status: 200,
+		status_text: "OK".into(),
+		headers: vec![
+			("content-type".into(), "application/json".into()),
+			// So a live answer and a replayed one read apart in the devtools
+			("x-talebox-cached".into(), "1".into()),
+		],
+		body: claims,
+		body_base64: None,
+	})
+}
+
+/// Keeps claims worth repeating offline: a somebody's. An answer of
+/// `public` is a downgraded cookie — signed out is then the truth, and the
+/// cache must not outlive it.
+fn remember_whoami(shell: &Arc<Shell>, body: &str) {
+	let user = serde_json::from_str::<serde_json::Value>(body)
+		.ok()
+		.and_then(|v| v.get("user").and_then(|u| u.as_str()).map(str::to_owned))
+		.unwrap_or_default();
+	if user.is_empty() || user == "public" {
+		shell.cache_remove(WHOAMI);
+	} else {
+		shell.cache_set(WHOAMI, body);
+	}
 }
 
 /// The answer's headers, minus the ones that describe this hop — and with any
@@ -189,6 +249,9 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 
 	if let Some(token) = minted {
 		info!("The node handed us a token; the core is signed in.");
+		// A fresh token is a fresh somebody until the node says who: claims
+		// cached under the old one must not answer for it offline.
+		shell.cache_remove(WHOAMI);
 		if let Err(err) = shell.token().set(&token) {
 			// Worth saying out loud: the session works until the app closes
 			info!("Couldn't save the token ({err}); it lives in memory only.");
@@ -204,6 +267,7 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 	} else if cleared {
 		info!("The node cleared the token; the core is signed out.");
 		shell.token().clear().ok();
+		shell.cache_remove(WHOAMI);
 		for handle in shell.handles() {
 			handle.set_token(None);
 		}
@@ -506,6 +570,42 @@ mod tests {
 	use super::*;
 
 	const NODE: &str = "https://talebox.example";
+
+	#[test]
+	fn whoami_replays_from_the_cache_only_behind_a_token() {
+		let dir =
+			std::env::temp_dir().join(format!("talebox_app_whoami_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		let shell = Arc::new(Shell::open(dir));
+
+		// Nothing cached yet: nothing to replay
+		assert!(cached_whoami(&shell, "test").is_none());
+
+		let claims = r#"{"user":"mom","admin":false}"#;
+		remember_whoami(&shell, claims);
+		// No token is an honest sign-out, cached claims or not
+		assert!(cached_whoami(&shell, "test").is_none());
+
+		shell.token().set("v4.local.tok").unwrap();
+		let reply = cached_whoami(&shell, "test").unwrap();
+		assert_eq!(reply.status, 200);
+		assert_eq!(reply.body, claims);
+		assert!(reply
+			.headers
+			.iter()
+			.any(|(k, v)| k == "x-talebox-cached" && v == "1"));
+
+		// A downgraded cookie's answer (`public`) clears the claims: signed
+		// out is the truth then, and the cache must not outlive it
+		remember_whoami(&shell, r#"{"user":"public"}"#);
+		assert!(cached_whoami(&shell, "test").is_none());
+
+		// And an unreadable answer is never worth repeating
+		remember_whoami(&shell, claims);
+		remember_whoami(&shell, "not json");
+		assert!(cached_whoami(&shell, "test").is_none());
+	}
 
 	#[test]
 	fn paths_resolve_against_the_node() {

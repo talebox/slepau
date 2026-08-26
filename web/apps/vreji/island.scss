@@ -93,6 +93,16 @@
 	p.line {
 		margin: 0.15em 0;
 	}
+	// One left edge for every answer, with the markers hanging in a gutter
+	// beside it. This is most of what read as "no structure": a dot on the
+	// first line, a ⚠ on the second and nothing on the third gave the head
+	// three different left edges, so the three answers never lined up as
+	// three. Out of flow on purpose — a marker then can't push its line's
+	// text around, and a line that wraps keeps its marker on line one.
+	.lines .line {
+		position: relative;
+		padding-left: 1.5em;
+	}
 	.line.verdict {
 		display: flex;
 		align-items: center;
@@ -100,6 +110,18 @@
 		.muted {
 			white-space: nowrap;
 		}
+	}
+	// Scoped to the answer lines: the drawer under them has dots of its own
+	// (the checklist), and those stay in flow.
+	.line.watch .warn-mark {
+		position: absolute;
+		left: 0;
+	}
+	.line.verdict > .dot {
+		position: absolute;
+		left: 0.15em;
+		// centred on the first line, not on the block: (line-height − dot) / 2
+		top: 0.4em;
 	}
 	.headline {
 		font-weight: bold;
@@ -144,6 +166,16 @@
 		width: 160px;
 		vertical-align: middle;
 		margin-left: 0.4em;
+	}
+	// Narrow, the sentence takes the width and the spark lands alone at the
+	// far right of a line of its own — stranded. Give it the line properly
+	// and stand it on the answers' left edge with everything else.
+	@media (max-width: 46em) {
+		.story-spark {
+			display: block;
+			margin-left: 0;
+			margin-top: 0.25em;
+		}
 	}
 
 	// ── the control surface ─────────────────────────────────────────────
@@ -207,9 +239,9 @@
 		margin: 0;
 		border-radius: 0;
 		overflow: visible;
-		&[open] {
-			padding: 0;
-		}
+		// The summary is the head's first line, so the details stays uncarded
+		// — no border, no padding, no jump when it opens. The card the drawer
+		// becomes when open lives on `.drawer` below.
 		&[open] > summary {
 			margin-bottom: 0.4em;
 		}
@@ -221,13 +253,18 @@
 			cursor: pointer;
 		}
 	}
-	// a drawer, not a takeover: the table one side, the history the other
+	// a drawer, not a takeover: the table one side, the history the other.
+	// When open it is a panel like the rest of the room — same border,
+	// radius, padding and ground as `.panel` — so the summary (the head's
+	// first line) stays put and the drawer carries the frame.
 	.drawer {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		gap: 1em 2em;
-		padding: 0.6em 0 0.4em;
-		border-top: 1px solid var(--border);
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: var(--pad);
 	}
 	@media (min-width: 56em) {
 		.drawer {
@@ -236,6 +273,61 @@
 	}
 	.reason {
 		margin: 0.3em 0;
+	}
+	// The checklist — answers with dots. Judgments live on the server
+	// (`safety.checks`); these lines only wear them. One grid, rows
+	// subgridded in, so the dots, the answers and the muted details each
+	// stand in their own aligned column instead of raggedly trailing the
+	// answer they belong to.
+	.checks {
+		display: grid;
+		grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+		column-gap: 0.55em;
+		row-gap: 0.35em;
+		margin: 0.6em 0 0.4em;
+	}
+	.check {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: center;
+		margin: 0;
+		.muted {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+	}
+	// a fact the screen doesn't judge keeps the column, not the claim
+	.dot.none {
+		background: none;
+	}
+	// "the numbers" — the raw table, folded. Same un-carding as the verdict
+	// drawer itself: water.css dresses details as a panel, and a fold inside
+	// a fold must not look like one.
+	details.numbers {
+		background: none;
+		padding: 0;
+		margin: 0.2em 0 0;
+		border-radius: 0;
+		overflow: visible;
+		&[open] {
+			padding: 0;
+		}
+		> summary {
+			background: none;
+			padding: 0.2em 0;
+			margin: 0;
+			outline: none;
+			cursor: pointer;
+			font-size: 0.9em;
+			.dot {
+				display: inline-block;
+				vertical-align: middle;
+				margin-right: 0.3em;
+			}
+		}
 	}
 	dl {
 		display: grid;
@@ -274,6 +366,9 @@
 	// the history: sentence first, spark second, every piece the same shape
 	.piece {
 		margin-bottom: 1em;
+		&:last-child {
+			margin-bottom: 0;
+		}
 		h4 {
 			margin: 0 0 0.4em;
 			font-size: 0.95em;
@@ -281,6 +376,11 @@
 		}
 		.sentence {
 			margin: 0 0 0.3em;
+		}
+		// the spark fills its column but not past a spark's read: a line as
+		// wide as the panel reads as a banner, not a trend
+		.spark {
+			max-width: 16em;
 		}
 	}
 	.mark {
@@ -314,19 +414,36 @@
 			opacity: 0.45;
 		}
 	}
+	// The canvas holds all three: paint and ledger share the left column —
+	// the same question at two zooms — and the lists take the right. On a
+	// phone they stack paint, lists, ledger: the ledger pages, so nothing
+	// short should have to live below it.
 	.canvas {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas: "paint" "lists" "ledger";
 		gap: var(--gap);
 		align-items: start;
 	}
+	.canvas .activity {
+		grid-area: paint;
+		min-width: 0;
+	}
+	.canvas .lists {
+		grid-area: lists;
+	}
+	.canvas .ledger-panel {
+		grid-area: ledger;
+		min-width: 0;
+	}
 	// The grid reflows (docs/ui/vreji.md, panels adjust to their data): the
 	// split exists only while both sides earned their frame. A filtered view
-	// that hid every list gives the paint the whole width, never a dead
-	// column.
+	// that hid every list gives the paint-and-ledger column the whole width,
+	// never a dead one.
 	@media (min-width: 56em) {
 		.canvas:not(.solo) {
 			grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+			grid-template-areas: "paint lists" "ledger lists";
 		}
 	}
 	.lists {
@@ -389,14 +506,15 @@
 	// ── the ledger ──────────────────────────────────────────────────────
 	// One grid for the whole panel, every run and row subgridded into it:
 	// the columns hug the widest thing actually in view instead of holding
-	// em-widths nobody is using. Filter down to one key and the key column
-	// shrinks to that key; whatever the columns give back, the tail takes.
+	// em-widths nobody is using. Three columns — when, what, how much — and
+	// all of them full on every row: who and where are headings (`.hand`),
+	// not columns, because columns that print only when the hand changes
+	// are blank on nearly every row, and a table of holes reads as broken,
+	// not grouped.
 	.ledger {
 		display: grid;
 		grid-template-columns:
 			max-content
-			minmax(0, max-content)
-			minmax(0, max-content)
 			minmax(0, max-content)
 			minmax(0, 1fr);
 		column-gap: 0.8em;
@@ -417,19 +535,67 @@
 			white-space: nowrap;
 		}
 	}
-	// Narrow: the five cells wrap onto two rows rather than each losing to
-	// an ellipsis. A ledger you can't read the ip in isn't one.
-	@media (max-width: 46em) {
-		.ledger {
-			grid-template-columns: minmax(0, max-content) minmax(0, 1fr) minmax(0, 1fr);
+	// The spine: a day heading, clock times under it — a statement, not a
+	// column of "N m ago" all shaped alike.
+	.ledger .day {
+		grid-column: 1 / -1;
+		margin: 0.9em 0 0.15em;
+		font-size: 0.85em;
+		color: var(--text-muted);
+		&:first-child {
+			margin-top: 0.1em;
 		}
-		.ledger .run + .run {
-			margin-top: 0.4em;
+	}
+	// The hand: a visit's heading. The person keeps the room's accent — the
+	// one thing worth a colour here — and the place rides along muted.
+	.ledger .hand {
+		grid-column: 1 / -1;
+		margin: 0.6em 0 0.15em;
+		> button.chip-add {
+			color: var(--links);
 		}
+		.at {
+			margin-left: 0.4em;
+			font-size: 0.9em;
+			color: var(--text-muted);
+		}
+	}
+	.ledger .day + .hand {
+		margin-top: 0.15em;
+	}
+	.ledger .run:hover {
+		background: var(--background-alt);
+	}
+	// The weights (fold.js `weight_of`): read churn is most of an honest log
+	// and none of what anyone opens it for, so it fades back — still there,
+	// still counted, just not typeset like a deletion. Errors come forward.
+	.ledger .run.quiet {
+		opacity: 0.55;
+		transition: opacity 0.15s ease;
+		&:hover {
+			opacity: 1;
+		}
+	}
+	.ledger .run.loud .what {
+		color: var(--tone-warn);
+	}
+	// The hierarchy: the accent marks the person (up in `.hand`), the key is
+	// the row's subject in plain text, everything else — time, counts, ids —
+	// is muted. Chips stay clickable; the underline on hover is what says so.
+	.ledger .when {
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.ledger .tail {
+		color: var(--text-muted);
+	}
+	.ledger button.chip-add,
+	.ledger button.unfold {
+		color: inherit;
 	}
 	.ledger .row.raw {
 		opacity: 0.7;
-		padding-left: 1em;
 	}
 	button.unfold {
 		background: none;

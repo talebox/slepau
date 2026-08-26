@@ -90,7 +90,7 @@ slepau = ["auth", "chunk", "media", "vreji"]
 # chrome's motion, and the islands' motion, all under one roof. A gate, not a
 # destination: when the knobs stop moving the values land in the code and the
 # page can go. The catch-all rewrites every `/play*` path to the SPA, which
-# routes `/play/{hue,gears,atoms}` itself.
+# routes `/play/{hue,gears,atoms,fed}` itself.
 pages = { "~ ^/emojis/?$" = "emojis/index.html", "~ ^/play" = "play/index.html", "~ ^/app" = "shell/shell.html" }
 # Plain proxies with no prefix stripped. The guest face: chunk renders a
 # chunk shared with `public` here, logged-out.

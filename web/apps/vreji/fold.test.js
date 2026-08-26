@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 
-import { fold, sig_of, span_pretty } from "./fold.js";
+import { by_day, by_hand, fold, sig_of, span_pretty, weight_of } from "./fold.js";
 
 const r = (time, key, user, ip = "192.0.2.1", extra = {}) => ({
 	time,
@@ -102,8 +102,60 @@ test("identity is the whole record, so two fetches of one row dedupe", () => {
 	assert.notEqual(sig_of(row), sig_of({ ...row, bytes: 13 }));
 });
 
+test("a hand is consecutive runs by one person from one place", () => {
+	const hands = by_hand(
+		fold([
+			r(500, "vreji_query", "bob"),
+			r(490, "auth_user_get", "bob"),
+			r(480, "auth_login", "bob"),
+			r(470, "auth_user_get"),
+			r(460, "auth_logout", "bob"),
+			r(450, "auth_login", "bob", "2001:db8::1"),
+		]),
+	);
+	assert.deepEqual(
+		hands.map((h) => [h.user, h.ip, h.runs.length]),
+		[
+			["bob", "192.0.2.1", 3],
+			[undefined, "192.0.2.1", 1],
+			["bob", "192.0.2.1", 1],
+			["bob", "2001:db8::1", 1],
+		],
+		"an anonymous visit in between is its own hand — a stretch, not a group-by",
+	);
+});
+
 test("an empty ledger folds to nothing", () => {
 	assert.deepEqual(fold([]), []);
+});
+
+test("the spine is days: consecutive runs under one heading", () => {
+	const day_of = (t) => (t >= 100 ? "today" : "yesterday");
+	const groups = by_day(
+		fold([
+			r(300, "chunk_view", "bob"),
+			r(200, "chunk_put", "bob"),
+			r(50, "chunk_view", "amy"),
+		]),
+		day_of,
+	);
+	assert.deepEqual(
+		groups.map((g) => [g.day, g.runs.length]),
+		[
+			["today", 2],
+			["yesterday", 1],
+		],
+	);
+});
+
+test("weight: churn fades, errors come forward, changes stand", () => {
+	assert.equal(weight_of("auth_user_get"), "quiet");
+	assert.equal(weight_of("vreji_query"), "quiet");
+	assert.equal(weight_of("chunk_view"), "quiet");
+	assert.equal(weight_of("auth_login_error"), "loud");
+	assert.equal(weight_of("chunk_del"), "norm");
+	assert.equal(weight_of("auth_login"), "norm", "an arrival is an event");
+	assert.equal(weight_of("media_post"), "norm");
 });
 
 test("a span reads in the unit a person would say it in", () => {

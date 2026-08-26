@@ -20,7 +20,9 @@
 			.replace("-apple-darwin", " · mac")
 			.replace("-pc-windows-msvc", " · windows");
 	const href = (a) =>
-		a.kind === "apk" ? "/release/apk" : `/release/artifact/${a.kind}/${a.target}`;
+		a.kind === "apk"
+			? "/release/apk"
+			: `/release/artifact/${a.kind}/${a.target}`;
 
 	// Fiction, for looking at the page (@utils/demo): `?demo` shows a
 	// published release on a dev box that never built one. Dev builds only.
@@ -37,11 +39,16 @@
 	$: apk = rel?.artifacts.filter((a) => a.kind === "apk") ?? [];
 	$: desktop = rel?.artifacts.filter((a) => a.kind === "desktop") ?? [];
 	$: nodes = rel?.artifacts.filter((a) => a.kind === "node") ?? [];
-	$: bands = [
+	// Two groups, not one list: the app you install, and the server you run.
+	// The download is the same shape either way; what differs is what you
+	// do with it after, so each carries its own hint.
+	$: app_bands = [
 		["On your phone 📱", apk],
 		["On your computer 💻", desktop],
-		["A box of your own 🏡", nodes],
 	].filter(([, list]) => list.length);
+	$: box_bands = [["A box of your own 🏡", nodes]].filter(
+		([, list]) => list.length,
+	);
 </script>
 
 <h1>Get Talebox.</h1>
@@ -50,31 +57,51 @@
 	<p class="quiet">Looking for the latest release…</p>
 {:else if !rel || !rel.artifacts.length}
 	<p>Nothing published here yet.</p>
-	<p class="quiet">Whoever runs this box hasn't shipped a release — ask them to.</p>
-{:else}
 	<p class="quiet">
-		Latest: {rel.version}, built {when}{rel.notes ? ` — ${rel.notes}` : ""}
+		Whoever runs this box hasn't shipped a release — ask them to.
 	</p>
+{:else}
+	<!-- One small header: the fact line, then the notes as their own block —
+	     notes can run long, so they get a bounded column, not a bolded tail. -->
+	<header class="latest">
+		<p class="quiet meta">
+			Latest <code>{rel.version}</code> · built <code>{when}</code>
+		</p>
+		{#if rel.notes}
+			<p class="notes">{rel.notes}</p>
+		{/if}
+	</header>
 
 	<!-- The link is the platform — the one thing you're actually choosing;
 	     the filename repeats per band and the `download` attribute carries it. -->
-	<div class="rows">
-		{#each bands as [label, artifacts] (label)}
-			{#each artifacts as a, i (a.kind + a.target)}
-				<span class="what">{i === 0 ? label : ""}</span>
-				<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
-				<span class="quiet size">{mib(a.bytes)}</span>
+	{#if app_bands.length}
+		<div class="rows">
+			{#each app_bands as [label, artifacts] (label)}
+				{#each artifacts as a, i (a.kind + a.target)}
+					<span class="what">{i === 0 ? label : ""}</span>
+					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
+					<span class="quiet size">{mib(a.bytes)}</span>
+				{/each}
 			{/each}
-		{/each}
-	</div>
-
-	{#if apk.length}
-		<p class="quiet hint">
-			Your phone will warn you about installing outside a store.
-			That's what owning it looks like — say yes.
-		</p>
+		</div>
+		{#if apk.length}
+			<p class="quiet hint">
+				Your phone will warn you about installing outside a store.<br />
+				That's what owning it looks like — <b>say yes</b>.
+			</p>
+		{/if}
 	{/if}
-	{#if nodes.length}
+
+	{#if box_bands.length}
+		<div class="rows">
+			{#each box_bands as [label, artifacts] (label)}
+				{#each artifacts as a, i (a.kind + a.target)}
+					<span class="what">{i === 0 ? label : ""}</span>
+					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
+					<span class="quiet size">{mib(a.bytes)}</span>
+				{/each}
+			{/each}
+		</div>
 		<p class="quiet hint">
 			One file is the whole server: <code>chmod +x talebox && ./talebox</code>
 			— it walks you through the rest on first boot.
@@ -108,6 +135,22 @@
 	.quiet {
 		color: var(--text-muted);
 		font-size: 0.9em;
+	}
+	.latest {
+		margin-block: 1.5em;
+	}
+	.latest .meta {
+		margin-block: 0;
+	}
+	/* Release notes: whatever was written, in a readable column — kept
+	   apart from the fact line, wraps instead of stretching the page. */
+	.latest .notes {
+		max-width: 34em;
+		margin: 0.6em auto 0;
+		line-height: 1.5;
+		font-style: italic;
+		white-space: pre-line;
+		overflow-wrap: anywhere;
 	}
 	/* One table, no boxes: label · file · what it costs, aligned. */
 	.rows {

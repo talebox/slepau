@@ -3,7 +3,7 @@ import { make_socket } from "../../common/stores/bridge"
 import { fetchE } from "@utils/network"
 import { writable, get } from "svelte/store"
 import notifications from "../../common/stores/notifications"
-import { batch_upload, login } from "../../common/utils/utils"
+import { batch_upload } from "../../common/utils/utils"
 import { fetchJson } from "../../common/utils/network"
 import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
@@ -94,19 +94,6 @@ class MediaDB extends SocketDB {
 			this.views_pending = false
 			this.maybe_request_views()
 		}, VIEWS_COALESCE_MS)
-	}
-	on_close() {
-		super.on_close()
-		// A stream that never opened is usually an expired session;
-		// confirm with a probe and go to login, like index.js does
-		if (!this.ever_opened) {
-			fetch("/auth/user")
-				.then((r) => (r.ok ? r.json() : Promise.reject()))
-				.then((claims) => {
-					if (!claims.user || claims.user === "public") login()
-				})
-				.catch(() => {})
-		}
 	}
 	on_message(text) {
 		let m = super.on_message(text)

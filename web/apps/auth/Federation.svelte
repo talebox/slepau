@@ -11,8 +11,9 @@
 	import { Link } from "routing";
 	import { at } from "./base";
 	import { notifications } from "@stores/notifications";
-	import { EXAMPLE } from "@utils/fed_map";
+	import { EXAMPLE, hue_of } from "@utils/fed_map";
 	import { plural } from "@utils/utils";
+	import FedMap from "@comps/FedMap.svelte";
 	import { demo } from "@utils/demo";
 	import { actions, refusal } from "./store";
 	import NodeInvites from "./NodeInvites.svelte";
@@ -71,25 +72,20 @@
 				No rush — every family starts as one box. This page gets
 				interesting at two.
 			</p>
-			<!-- The decision is live right here, so this is where the sketch
-			     has to be. Fictional boxes, in writing. -->
-			<p><b>What a family of three could look like:</b></p>
-			<dl class="map">
-				{#each by_household(EXAMPLE.nodes) as [household, nodes] (household)}
-					<dt>{household}</dt>
-					<dd>
-						{#each nodes as node (node.name)}
-							<span class="box">
-								<code>{node.name}</code>
-								<span class="tier {node.tier}">{node.tier}</span>
-							</span>
-						{/each}
-					</dd>
-				{/each}
-			</dl>
+			<!-- The decision is live right here, so this is where the map has
+			     to be. Fictional boxes, the real renderer. -->
+			<FedMap
+				doc={EXAMPLE}
+				holds={{ lusab: 1, damuh: 1, tuvok: 1 }}
+				tone="ok"
+				max="24rem"
+				title="A family of three: home, the shed, the cousin's."
+			>
+				What a family of three could look like.
+			</FedMap>
 			<p>
 				Your photos stay on your boxes. The cousin's holds a copy it
-				can't even read — that's what <i>blind</i> means.
+				can't even read — that's what a dark window means.
 			</p>
 			<p class="hint">
 				Inviting your first node starts the family.
@@ -106,9 +102,10 @@
 			<NodeInvites {doc} {refresh} />
 		</details>
 	{:else if doc}
-		<!-- The vitals — the one line the page owes you — then the map,
-		     which IS the inventory: expand a box for its details. -->
+		<!-- The map, then the vitals — the one line the page owes you —
+		     then the inventory: expand a box for its details. -->
 		<div class="slice plain">
+			<FedMap doc={doc} max="28rem" />
 			<p class="vitals">
 				<b>
 					{doc.nodes.length}
@@ -118,7 +115,7 @@
 				— every new thing kept in {doc.copies} places across {doc.spread}.
 			</p>
 			{#each households as [household, nodes] (household)}
-				<h3 class="house">{household}</h3>
+				<h3 class="house" style="--h:{hue_of(household)}">{household}</h3>
 				{#each nodes as node (node.name)}
 					<details class="node">
 						<summary>
@@ -292,8 +289,9 @@
 	.house {
 		font-style: italic;
 		font-weight: normal;
-		opacity: 0.85;
 		margin: 0.6em 0 0.2em;
+		/* The same hue its plot wears on the map — identity, never state. */
+		color: oklch(var(--paint-l, 0.55) 0.08 var(--h, 150));
 	}
 	details.node {
 		margin: 0.15em 0 0.15em 0.8em;
@@ -349,20 +347,5 @@
 	dd {
 		margin: 0;
 	}
-	/* The map, in writing: household on the left, its boxes on the right —
-	   the same dl grid as everything else on the page. */
-	.map dt {
-		font-weight: normal;
-		font-style: italic;
-	}
-	.map dd {
-		display: flex;
-		gap: 0.4em 1.4em;
-		flex-wrap: wrap;
-	}
-	.box {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 0.45em;
-	}
+
 </style>

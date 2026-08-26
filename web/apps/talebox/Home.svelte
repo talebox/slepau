@@ -50,7 +50,7 @@
 	import { onMount, onDestroy } from "svelte";
 	import { fetchE } from "@utils/network";
 	import { plural } from "@utils/utils";
-	import { app_href, SIZES } from "@stores/registry";
+	import { app_href, HOME, SIZES } from "@stores/registry";
 	import { in_app, app_info } from "@stores/bridge";
 	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
@@ -219,8 +219,11 @@
 
 {#if door}
 	<!-- The guest door: the machine is the whole pitch, and the page around it
-	     is static HTML. Nothing below belongs to a guest. -->
-	<Gears variant="hero" {door} sizes={SIZES} />
+	     is static HTML. Nothing below belongs to a guest. The outer talebox
+	     frame is the one part with nowhere to go on home (you're already in
+	     it) — out here it's the way into the app itself, the same `HOME.prefix`
+	     the shell's machine points its frame at. -->
+	<Gears variant="hero" {door} sizes={SIZES} frame_href={HOME.prefix} />
 {:else}
 	<div class="home" bind:this={scroller} on:scroll={on_scroll}>
 		<!-- the machine, seen through: the scroller's top is a window the exact

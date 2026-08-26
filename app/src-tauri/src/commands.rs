@@ -42,6 +42,8 @@ pub async fn node_set(
 #[tauri::command]
 pub fn logout(shell: State<'_, Arc<Shell>>) -> NodeInfo {
 	shell.token().clear().ok();
+	// Signed out is the truth now; the cached claims must not outlive it
+	shell.cache_remove(http::WHOAMI);
 	for handle in shell.handles() {
 		handle.set_token(None);
 	}

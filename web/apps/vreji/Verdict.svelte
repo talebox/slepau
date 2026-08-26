@@ -7,10 +7,17 @@
 	 * demotes, vreji absorbs"); the detail is only here.
 	 *
 	 * **The drawer, not a takeover** (the second pass): expanded, it lays out
-	 * in two columns on desktop — the verdict table one side, the machine's
-	 * history the other. The history speaks sentence-first with sparklines,
-	 * every piece rendering only when its data exists, so a box that never
+	 * in two columns on desktop — the checks one side, the machine's history
+	 * the other. The history speaks sentence-first with sparklines, every
+	 * piece rendering only when its data exists, so a box that never
 	 * federated or never sealed shows no empty frames.
+	 *
+	 * **Checks, not stats.** Quiet is one line (the watchman's rule, kept
+	 * here too): the reasons say what's wrong and what to do, three short
+	 * dot-lines say what a caretaker always glances at — backup, damage,
+	 * disk — and the rest of the table folds behind "the numbers". The dots
+	 * come from the server's `checks`, where the judging already happened;
+	 * nothing is judged twice on the client.
 	 *
 	 * The history loads when the drawer opens and repolls only while it's
 	 * open: details on demand, and the room's ten questions per paint stay
@@ -30,6 +37,13 @@
 
 	$: safety = $room$.data?.verdict;
 	$: hist = $history$.data;
+
+	// Per-check tones, by id. Checks the seal/scrub lines don't already
+	// show fold behind "the numbers"; when all of them pass, the fold's one
+	// line can honestly say so.
+	$: check = Object.fromEntries((safety?.checks ?? []).map((c) => [c.id, c.state]));
+	$: rest = (safety?.checks ?? []).filter((c) => c.id !== "seal" && c.id !== "scrub");
+	$: rest_pass = rest.length > 0 && rest.every((c) => c.state === "green");
 
 	/** "Your tale is 12 GB, +300 MB this month." */
 	$: growth_sentence = (g) =>
@@ -85,148 +99,216 @@
 						<p class="reason">{reason}</p>
 					{/each}
 
-					<!-- The verdict table, moved here from talebox/Safety.svelte
-					     ("Home demotes, vreji absorbs") — markup kept faithful. -->
-					<dl>
-						<dt>Last backup sealed</dt>
-						<dd>
+					<!-- The checklist: what a caretaker glances at, each line with
+					     its own dot. Disk carries no dot — the screen doesn't judge
+					     it (yet), and an invented green would be worse than none. -->
+					<div class="checks">
+						<p class="check">
+							<span class="dot {tone[check.seal]}" />
 							{#if safety.seal}
-								<PassedSince epoch_seconds={safety.seal.at} /> ago
-								<small
+								<span
+									>backed up <PassedSince epoch_seconds={safety.seal.at} /> ago</span
+								>
+								<span class="muted"
 									>snapshot #{safety.seal.seq}, {plural(
 										safety.seal.chunks,
 										"piece",
-									)}</small
+									)}</span
 								>
 							{:else}
-								never
+								<span>never backed up</span>
 							{/if}
-						</dd>
-
-						<dt>Last check for damage</dt>
-						<dd>
+						</p>
+						<p class="check">
+							<span class="dot {tone[check.scrub]}" />
 							{#if safety.scrub}
-								<PassedSince epoch_seconds={safety.scrub.at} /> ago
-								<small
-									>{plural(safety.scrub.checked, "file")}, {safety.scrub
-										.corrupt} damaged</small
-								>
-							{:else}
-								never
-							{/if}
-						</dd>
-
-						<dt>Disk</dt>
-						<dd>
-							{#if safety.disk}
-								{bytes_to_pretty(safety.disk.free_bytes)} free of {bytes_to_pretty(
-									safety.disk.total_bytes,
-								)}
-								{#if safety.disk.pool_bytes != null}
-									<small
-										>backups take {bytes_to_pretty(safety.disk.pool_bytes) ??
-											"0 B"}</small
+								{#if safety.scrub.corrupt > 0}
+									<span>{plural(safety.scrub.corrupt, "file")} damaged</span>
+									<span class="muted"
+										>of {safety.scrub.checked} checked, <PassedSince
+											epoch_seconds={safety.scrub.at}
+										/> ago</span
+									>
+								{:else}
+									<span>no damage</span>
+									<span class="muted"
+										>{plural(safety.scrub.checked, "file")} checked <PassedSince
+											epoch_seconds={safety.scrub.at}
+										/> ago</span
 									>
 								{/if}
 							{:else}
-								—
+								<span>never checked for damage</span>
 							{/if}
-						</dd>
-
-						<dt>Old backups cleaned up</dt>
-						<dd>
-							{#if safety.gc}
-								{safety.gc.heads_kept} kept, {safety.gc.heads_dropped} dropped
-								<small
-									>freed {plural(safety.gc.swept, "piece")}, {bytes_to_pretty(
-										safety.gc.bytes_freed,
-									) ?? "0 B"}</small
+						</p>
+						{#if safety.disk}
+							<p class="check">
+								<span class="dot none" />
+								<span>{bytes_to_pretty(safety.disk.free_bytes)} free</span>
+								<span class="muted"
+									>of {bytes_to_pretty(safety.disk.total_bytes)}{#if safety.disk.pool_bytes != null},
+										backups take {bytes_to_pretty(safety.disk.pool_bytes) ??
+											"0 B"}{/if}</span
 								>
+							</p>
+						{/if}
+					</div>
+
+					<!-- The verdict table, moved here from talebox/Safety.svelte
+					     ("Home demotes, vreji absorbs") — markup kept faithful,
+					     folded: it is the numbers, and the checklist above is the
+					     answers. -->
+					<details class="numbers">
+						<summary>
+							{#if rest_pass}
+								<span class="dot" />
+								{rest.length === 1 ? "1 more check passes" : `${rest.length} more checks pass`}
+								<span class="muted">· the numbers</span>
 							{:else}
-								not yet
+								<span class="muted">the numbers</span>
 							{/if}
-						</dd>
-
-						<dt>Copies</dt>
-						<dd>
-							{#if safety.shortfall}
-								{safety.shortfall.have} of {safety.shortfall.wanted}, in {plural(
-									safety.shortfall.households,
-									"household",
-								)}
-							{:else}
-								as many as asked for
-							{/if}
-						</dd>
-
-						<dt>Conflicting edits</dt>
-						<dd>
-							{safety.conflicts?.copies == null
-								? "—"
-								: plural(safety.conflicts.copies, "copy", "copies")}
-							{#if safety.conflicts?.last_at}
-								<small
-									>last <PassedSince
-										epoch_seconds={safety.conflicts.last_at}
-									/> ago</small
-								>
-							{/if}
-						</dd>
-
-						{#if safety.k_health}
-							<dt>Copies across the family</dt>
+						</summary>
+						<dl>
+							<dt>Last backup sealed</dt>
 							<dd>
-								{#if safety.k_health.short}
-									{safety.k_health.short} of {safety.k_health.checked} short
-									{#if safety.k_health.worst_copies}
+								{#if safety.seal}
+									<PassedSince epoch_seconds={safety.seal.at} /> ago
+									<small
+										>snapshot #{safety.seal.seq}, {plural(
+											safety.seal.chunks,
+											"piece",
+										)}</small
+									>
+								{:else}
+									never
+								{/if}
+							</dd>
+
+							<dt>Last check for damage</dt>
+							<dd>
+								{#if safety.scrub}
+									<PassedSince epoch_seconds={safety.scrub.at} /> ago
+									<small
+										>{plural(safety.scrub.checked, "file")}, {safety.scrub
+											.corrupt} damaged</small
+									>
+								{:else}
+									never
+								{/if}
+							</dd>
+
+							<dt>Disk</dt>
+							<dd>
+								{#if safety.disk}
+									{bytes_to_pretty(safety.disk.free_bytes)} free of {bytes_to_pretty(
+										safety.disk.total_bytes,
+									)}
+									{#if safety.disk.pool_bytes != null}
 										<small
-											>one is down to {safety.k_health.worst_copies} of {safety
-												.k_health.wanted}</small
+											>backups take {bytes_to_pretty(safety.disk.pool_bytes) ??
+												"0 B"}</small
 										>
 									{/if}
 								{:else}
-									all {safety.k_health.checked} where the policy asks
+									—
 								{/if}
-								<small
-									>{plural(safety.k_health.households, "household")} to spread
-									across</small
-								>
 							</dd>
-						{/if}
 
-						{#if safety.replicas?.length}
-							<dt>The other boxes</dt>
+							<dt>Old backups cleaned up</dt>
 							<dd>
-								{#each safety.replicas as peer (peer.node)}
-									<div>
-										<code>{peer.node}</code>
-										{#if peer.down}
-											not answering
-										{:else if peer.current}
-											up to date
-										{:else}
-											behind
-										{/if}
-										<small
-											>last heard <PassedSince epoch_seconds={peer.at} /> ago</small
-										>
-									</div>
-								{/each}
-							</dd>
-						{/if}
-
-						{#if safety.builds}
-							<dt>Builds</dt>
-							<dd>
-								{#if safety.builds.behind.length || safety.builds.local_behind}
-									newest is {safety.builds.newest}
-									<small>this box runs {safety.builds.local}</small>
+								{#if safety.gc}
+									{safety.gc.heads_kept} kept, {safety.gc.heads_dropped} dropped
+									<small
+										>freed {plural(safety.gc.swept, "piece")}, {bytes_to_pretty(
+											safety.gc.bytes_freed,
+										) ?? "0 B"}</small
+									>
 								{:else}
-									everybody on {safety.builds.newest}
+									not yet
 								{/if}
 							</dd>
-						{/if}
-					</dl>
+
+							<dt>Copies</dt>
+							<dd>
+								{#if safety.shortfall}
+									{safety.shortfall.have} of {safety.shortfall.wanted}, in {plural(
+										safety.shortfall.households,
+										"household",
+									)}
+								{:else}
+									as many as asked for
+								{/if}
+							</dd>
+
+							<dt>Conflicting edits</dt>
+							<dd>
+								{safety.conflicts?.copies == null
+									? "—"
+									: plural(safety.conflicts.copies, "copy", "copies")}
+								{#if safety.conflicts?.last_at}
+									<small
+										>last <PassedSince
+											epoch_seconds={safety.conflicts.last_at}
+										/> ago</small
+									>
+								{/if}
+							</dd>
+
+							{#if safety.k_health}
+								<dt>Copies across the family</dt>
+								<dd>
+									{#if safety.k_health.short}
+										{safety.k_health.short} of {safety.k_health.checked} short
+										{#if safety.k_health.worst_copies}
+											<small
+												>one is down to {safety.k_health.worst_copies} of {safety
+													.k_health.wanted}</small
+											>
+										{/if}
+									{:else}
+										all {safety.k_health.checked} where the policy asks
+									{/if}
+									<small
+										>{plural(safety.k_health.households, "household")} to spread
+										across</small
+									>
+								</dd>
+							{/if}
+
+							{#if safety.replicas?.length}
+								<dt>The other boxes</dt>
+								<dd>
+									{#each safety.replicas as peer (peer.node)}
+										<div>
+											<code>{peer.node}</code>
+											{#if peer.down}
+												not answering
+											{:else if peer.current}
+												up to date
+											{:else}
+												behind
+											{/if}
+											<small
+												>last heard <PassedSince epoch_seconds={peer.at} /> ago</small
+											>
+										</div>
+									{/each}
+								</dd>
+							{/if}
+
+							{#if safety.builds}
+								<dt>Builds</dt>
+								<dd>
+									{#if safety.builds.behind.length || safety.builds.local_behind}
+										newest is {safety.builds.newest}
+										<small>this box runs {safety.builds.local}</small>
+									{:else}
+										everybody on {safety.builds.newest}
+									{/if}
+								</dd>
+							{/if}
+						</dl>
+					</details>
 				</div>
 
 				<div class="drawer-col">
@@ -246,7 +328,7 @@
 							<div class="piece">
 								<h4>growth</h4>
 								<p class="sentence">{growth_sentence(hist.growth)}</p>
-								<Spark buckets={hist.growth.buckets} height={40} wide />
+								<Spark buckets={hist.growth.buckets} height={40} wide area />
 							</div>
 						{/if}
 
@@ -254,7 +336,7 @@
 							<div class="piece">
 								<h4>disk</h4>
 								<p class="sentence">{disk_sentence(hist.disk)}</p>
-								<Spark buckets={hist.disk.buckets} height={40} tone="ok" wide />
+								<Spark buckets={hist.disk.buckets} height={40} tone="ok" wide area />
 							</div>
 						{/if}
 

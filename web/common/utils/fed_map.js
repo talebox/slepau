@@ -6,13 +6,15 @@
  * is a transition — so every ceremony's picture is this same map with a
  * different doc in it. Nothing is hardcoded, including the number of boxes.
  *
- * **Layout is a pure function of the doc.** The same doc always draws the
- * same picture, and inserting a node moves the others predictably: households
- * in name order around one ring, boxes in name order within their household's
- * arc, every slot the same width. No force-directed settling, no randomness,
- * no jiggle — a node that moves because the renderer reshuffled has told the
- * viewer a lie about a change that did not happen. That is what makes the
- * morph mean anything, and `fed_map.test.js` holds it to it.
+ * **The picture is a street.** Households in name order, left to right, each
+ * a rounded plot; boxes in name order inside their plot, standing on one
+ * ground line. Every slot is the same width, so a reader can count them and
+ * an insertion is an insertion: the boxes after it slide right by exactly
+ * one slot, and nobody before it moves at all. No force-directed settling,
+ * no randomness, no jiggle — a node that moves because the renderer
+ * reshuffled has told the viewer a lie about a change that did not happen.
+ * That is what makes the morph mean anything, and `fed_map.test.js` holds
+ * it to it.
  *
  * Input is doc-shaped: auth's `DocView` (`GET /auth/fed`) verbatim, or one of
  * the fictional docs below. The teaching picture cannot drift from the truth,
@@ -23,18 +25,18 @@
 
 /** base box radius — a weight-1 box */
 export const BOX = 8;
-/** how far a household's region reaches past the ring, either side */
-export const BAND = BOX * 1.5;
 /** breathing room inside the viewBox */
 export const PAD = 3;
 /** a box's name */
 export const FONT = 4.4;
 /** a household's name — "labelled small" */
 export const HFONT = 3.8;
-/** the gap a mobile box's tether spans, outside its household's region */
+/** the hover a mobile box keeps above its household's plot */
 export const TETHER = BOX * 0.9;
 /** least space between two neighbouring boxes */
 export const GAP = BOX * 0.75;
+/** the gap between two plots, so two households read as two places */
+export const SGAP = GAP;
 
 const rad = (deg) => (deg * Math.PI) / 180;
 const polar = (r, deg) => [r * Math.cos(rad(deg)), r * Math.sin(rad(deg))];
@@ -56,90 +58,76 @@ export function box_r(node) {
 export const tier_of = (node) =>
 	node?.tier === "root" || node?.tier === "member" ? node.tier : "blind";
 
-const arc = (r, a0, a1, sweep) => {
-	const [x, y] = polar(r, a1);
-	const big = Math.abs(a1 - a0) > 180 ? 1 : 0;
-	return `A ${fx(r)} ${fx(r)} 0 ${big} ${sweep} ${fx(x)} ${fx(y)}`;
-};
-
-const disc = (r) =>
-	`M ${fx(-r)} 0 A ${fx(r)} ${fx(r)} 0 1 0 ${fx(r)} 0 ` +
-	`A ${fx(r)} ${fx(r)} 0 1 0 ${fx(-r)} 0 Z`;
+/**
+ * A household's hue — **identity, never state**. The tones don't rotate;
+ * this only tints the plot, the same wheel the user marks spin (FNV-1a,
+ * `UserImg`), so "home" is the same colour on the map and in the ledger.
+ */
+export function hue_of(name) {
+	const s = String(name ?? "");
+	let h = 0x811c9dc5;
+	for (let i = 0; i < s.length; i++) {
+		h ^= s.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return (h >>> 0) % 360;
+}
 
 /**
- * A full annulus — the shape a lone household makes of the whole ring. Two
- * subpaths wound the same way, so `fill-rule: evenodd` punches the hole.
+ * The root box's mark: a little pen, tip resting on the rim at one o'clock,
+ * barrel leaning up and away at 45° — the pen that signs the document,
+ * sitting on the box that holds it. Drawn as one silhouette: tip, nib
+ * shoulders, barrel. The only thing about root that is not a tier.
  */
-const annulus = (ri, ro) => `${disc(ro)} ${disc(ri)}`;
-
-/** An annular sector: the band between two radii, over one span of angles. */
-const sector = (ri, ro, a0, a1) => {
-	const [ix, iy] = polar(ri, a0);
-	const [ox, oy] = polar(ro, a1);
+const notch = (r) => {
+	const s = Math.SQRT1_2;
+	// a point `a` along the pen's axis, offset `o` to its side
+	const P = (a, o) => `${fx((a + o) * s)} ${fx((o - a) * s)}`;
+	const tip = 0.95 * r;
+	const neck = tip + 0.42 * r;
+	const end = tip + 0.9 * r;
+	const w = 0.17 * r;
 	return (
-		`M ${fx(ix)} ${fx(iy)} ${arc(ri, a0, a1, 1)} ` +
-		`L ${fx(ox)} ${fx(oy)} ${arc(ro, a1, a0, 0)} Z`
+		`M ${P(tip, 0)} L ${P(neck, -w)} L ${P(end, -w)} ` +
+		`L ${P(end, w)} L ${P(neck, w)} Z`
 	);
 };
-
-/**
- * A box's name, placed radially outward and anchored so it never crosses the
- * mark it belongs to.
- */
-function label(at, deg, r, n) {
-	if (n <= 1)
-		return { label_at: [0, fx(at[1] + r + FONT * 1.05)], anchor: "middle" };
-	const c = Math.cos(rad(deg));
-	const up = Math.abs(c) < 0.35;
-	const reach = Math.hypot(...at) + r + (up ? FONT * 1.05 : FONT * 0.45);
-	return {
-		label_at: polar(reach, deg).map(fx),
-		anchor: up ? "middle" : c > 0 ? "start" : "end",
-	};
-}
 
 /**
  * Where the copies of one thing sit *inside* a box: one filled dot each, on
- * their own little ring so two copies never hide behind one dot. One copy
- * fills more of the box than one of four does — the marks stay countable
- * without a legend, and stay visible at phone width.
+ * an arc in the lower half — the window owns the top. One copy fills more of
+ * the box than one of four does, so the marks stay countable without a
+ * legend, and stay visible at phone width.
+ *
+ * Zero is not nothing: `holds[name] = 0` says a copy *should* be here and
+ * isn't, and that absence is drawn — a dashed, empty socket.
  */
 function dots(r, n) {
+	if (n == null) return { dots: [], dot: 0, socket: null };
 	const k = Math.max(0, Math.min(6, Math.round(n)));
-	if (k === 0) return { dots: [], dot: 0 };
-	if (k === 1) return { dots: [[0, 0]], dot: fx(r * 0.34) };
+	if (k === 0) return { dots: [], dot: fx(r * 0.3), socket: [0, fx(r * 0.46)] };
+	if (k === 1)
+		return { dots: [[0, fx(r * 0.46)]], dot: fx(r * 0.34), socket: null };
+	const rho = k > 3 ? 0.56 : 0.5;
+	const size = k > 3 ? 0.15 : 0.26;
+	const span = Math.min((k > 3 ? 34 : 68) * (k - 1), 170);
+	const a0 = 90 - span / 2;
 	return {
 		dots: Array.from({ length: k }, (_, i) =>
-			polar(r * 0.44, -90 + (i * 360) / k).map(fx),
+			polar(r * rho, a0 + (i * span) / (k - 1)).map(fx),
 		),
-		dot: fx(r * (k > 3 ? 0.19 : 0.24)),
+		dot: fx(r * size),
+		socket: null,
 	};
 }
-
-/**
- * The root box's mark: solid, plus a pen notch — a nib touching the circle
- * and pointing away from the ring, so it never writes into the hole the
- * household names live in. The one mark that says "this is where the document
- * gets signed", which is the only thing about root that is not a tier.
- */
-const notch = (r, deg) => {
-	const turn = rad(deg + 90);
-	const pt = ([x, y]) =>
-		`${fx(x * Math.cos(turn) - y * Math.sin(turn))} ${fx(
-			x * Math.sin(turn) + y * Math.cos(turn),
-		)}`;
-	return (
-		`M ${pt([0.62 * r, -0.62 * r])} L ${pt([1.55 * r, -1.05 * r])} ` +
-		`L ${pt([1.05 * r, -1.55 * r])} Z`
-	);
-};
 
 /**
  * The whole picture, from one doc.
  *
  * `holds` is *"who has a copy of the thing we are talking about"* — a map of
- * node name → how many, or a plain list of names. It is the only input that
- * isn't the doc, because the doc doesn't know where bytes actually landed.
+ * node name → how many (0 = should, doesn't — drawn as a socket), or a plain
+ * list of names. It is the only input that isn't the doc, because the doc
+ * doesn't know where bytes actually landed.
  */
 export function solve(doc, holds) {
 	const nodes = [...(doc?.nodes ?? [])]
@@ -173,116 +161,91 @@ export function solve(doc, holds) {
 		else groups.push({ name: node.household, from: i, to: i });
 	});
 
-	// One ring, wide enough for two things: neighbouring boxes that clear each
-	// other, and household names that fit in the hole without touching. Both
-	// are solved rather than tuned, so a fourth household widens the ring
-	// instead of overlapping it.
-	const slot = n ? 360 / n : 360;
-	const mid_of = (g) => -90 + ((g.from + g.to) / 2) * slot;
-	const chord = n > 1 ? (2 * rmax + GAP) / (2 * Math.sin(rad(slot / 2))) : 0;
-	// Household names sit in the hole, on their own small ring: `lr` is the
-	// radius at which two neighbouring names don't run into each other. One
-	// household needs no ring at all — its name goes in the middle.
-	const lr = groups.reduce((r, g, i) => {
-		const next = groups[(i + 1) % groups.length];
-		if (next === g) return r;
-		const da = (mid_of(next) - mid_of(g) + 360) % 360;
-		const want =
-			(text_w(g.name, HFONT) + text_w(next.name, HFONT)) / 2 + HFONT;
-		return Math.max(r, want / (2 * Math.sin(rad(Math.min(da, 180) / 2))));
-	}, 0);
-	// …and the ring is then pushed out until the widest of those names clears
-	// the boxes, whichever way it happens to point. A name written across a
-	// box is a mark nobody can read the tier off.
-	const wmax = Math.max(...groups.map((g) => text_w(g.name, HFONT)), 0);
-	const R =
-		n > 1
-			? Math.max(
-					chord,
-					Math.hypot(lr + wmax / 2, HFONT * 0.7) + rmax + GAP * 0.6,
-					rmax * 2.2,
-				)
-			: 0;
-	// A gap between neighbouring regions, so two households read as two
-	// places and not one band with names written on it.
-	const sgap = Math.min(slot * 0.16, 5);
+	// Every slot the same width: wide enough for the fattest box *and* the
+	// longest name, so neighbouring boxes clear each other and two labels can
+	// never touch. Countable, and an insertion moves its neighbours by
+	// exactly this much.
+	const wname = n ? Math.max(...nodes.map((b) => text_w(b.name, FONT))) : 0;
+	const slot = Math.max(2 * rmax + GAP, wname + GAP * 0.75);
+
+	// The street's bones. Ground at y = 0; boxes stand on it, bottoms
+	// aligned, so weight reads as height. The headspace above the tallest
+	// box belongs to the household's name.
+	const head = HFONT * 2.2;
+	const top = -(2 * rmax + head);
+	const sill = GAP * 0.8;
+
+	// Plots left to right, packed on one line, first plot at x = 0 — the
+	// reading anchor. Appending a household moves nobody. A plot is as wide
+	// as its boxes or its own name, whichever asks for more — a name wider
+	// than the house it names still gets a house that fits it.
+	let cursor = 0;
+	const plots = groups.map((g) => {
+		const run = (g.to - g.from + 1) * slot;
+		const w = Math.max(run, text_w(g.name, HFONT) + GAP);
+		const p = { ...g, x: cursor, w, pad: (w - run) / 2 };
+		cursor += w + SGAP;
+		return p;
+	});
+	const street = Math.max(cursor - SGAP, 0);
 
 	const boxes = nodes.map((node, i) => {
+		const p = plots.find((q) => q.from <= i && i <= q.to);
 		const r = rs[i];
-		// The first box sits at the top, and every slot after it turns
-		// clockwise: a reader's order, and the one that makes an insertion
-		// look like an insertion.
-		const deg = -90 + i * slot;
-		const ring = n > 1 ? polar(R, deg) : [0, 0];
-		// A mobile box sits *outside* its household's region on a dashed
-		// tether, because that is what it does: its pins hold copies and none
-		// of them count. The slot stays its own, so it moves radially and
-		// never sideways.
-		const out = n > 1 ? polar(R + BAND + TETHER + r, deg) : [0, r * 2.6];
-		const at = node.mobile ? out : ring;
+		const cx = p.x + p.pad + (i - p.from + 0.5) * slot;
+		// A mobile box hovers above its plot on a dashed tether, because that
+		// is what it does: its copies can drive away, and none of them count.
+		// The slot stays its own, so it moves straight up and never sideways.
+		const yc = node.mobile ? top - TETHER - r : -r;
 		return {
 			...node,
 			r: fx(r),
-			at: at.map(fx),
-			deg,
-			notch: node.tier === "root" ? notch(r, deg) : null,
+			at: [fx(cx), fx(yc)],
+			notch: node.tier === "root" ? notch(r) : null,
 			draining: Number(node.weight ?? 1) === 0,
 			tether: node.mobile
-				? [...(n > 1 ? polar(R + BAND, deg) : [0, 0]).map(fx), ...at.map(fx)]
+				? [fx(cx), fx(top), fx(cx), fx(top - TETHER)]
 				: null,
-			...dots(r, held[node.name] ?? 0),
-			// Names read *outward*, so the hole stays the households' and a box
-			// at the bottom of the ring doesn't write into it. Sideways they
-			// start at the box's edge instead of straddling it — a name written
-			// across its own mark is a mark nobody can read the tier off.
-			...label(at, deg, r, n),
+			...dots(r, held[node.name]),
+			// Names sit under the ground line — a mobile box's above it, since
+			// it isn't standing on anything. Always drawn, always horizontal:
+			// phones have no pointer.
+			label_at: node.mobile
+				? [fx(cx), fx(yc - r - FONT * 0.8)]
+				: [fx(cx), fx(FONT * 1.15)],
+			anchor: "middle",
 		};
 	});
 
-	// A federation of one has no ring to sit on, so its household is a disc
-	// behind the one box. The only shape this file special-cases, and it is a
-	// real state: every box is this until somebody joins it.
-	const lone = rmax * 1.9;
-	const households = groups.map((g) => {
-		const a0 = -90 + g.from * slot - slot / 2 + sgap / 2;
-		const a1 = -90 + g.to * slot + slot / 2 - sgap / 2;
-		const mid = mid_of(g);
-		const whole = groups.length === 1;
-		return {
-			name: g.name,
-			path:
-				n > 1
-					? whole
-						? annulus(R - BAND, R + BAND)
-						: sector(R - BAND, R + BAND, a0, a1)
-					: disc(lone),
-			// Inside the ring, where nothing else is drawn. Horizontal, always
-			// drawn: this has to be readable on a phone with no pointer.
-			label_at: n > 1 ? polar(lr, mid).map(fx) : [0, fx(-lone - HFONT * 0.6)],
-			nodes: nodes.slice(g.from, g.to + 1).map((v) => v.name),
-		};
-	});
+	const households = plots.map((p) => ({
+		name: p.name,
+		hue: hue_of(p.name),
+		rect: [fx(p.x), fx(top), fx(p.w), fx(sill - top)],
+		// In the headspace, centered on the plot: over its boxes, under
+		// nothing. Horizontal, always drawn.
+		label_at: [fx(p.x + p.w / 2), fx(top + HFONT * 1.2)],
+		nodes: nodes.slice(p.from, p.to + 1).map((v) => v.name),
+	}));
+
+	// The ground everything stands on, reaching a little past both ends of
+	// the street so the first and last box aren't standing on its edge.
+	const ground = n ? [fx(-GAP * 0.4), fx(street + GAP * 0.4)] : null;
 
 	// The viewBox is the drawing's own extent, padded — never a fixed frame,
 	// or a fourth household would be drawn outside it.
-	let [x0, y0, x1, y1] = [-BOX, -BOX, BOX, BOX];
+	let [x0, y0, x1, y1] = n
+		? [-GAP * 0.4, top, street + GAP * 0.4, sill]
+		: [-BOX, -BOX, BOX, BOX];
 	const grow = (x, y, w, h) => {
 		x0 = Math.min(x0, x - w);
 		y0 = Math.min(y0, y - h);
 		x1 = Math.max(x1, x + w);
 		y1 = Math.max(y1, y + h);
 	};
-	grow(0, 0, n > 1 ? R + BAND : lone, n > 1 ? R + BAND : lone);
 	boxes.forEach((b) => {
-		const w = text_w(b.name, FONT);
-		const mid = b.anchor === "middle";
-		grow(b.at[0], b.at[1], b.r * 1.6, b.r * 1.6);
-		grow(
-			b.label_at[0] + (mid ? 0 : (b.anchor === "start" ? 1 : -1) * (w / 2)),
-			b.label_at[1],
-			w / 2,
-			FONT * 0.8,
-		);
+		const reach = b.r * (b.notch ? 1.95 : 1.2);
+		grow(b.at[0], b.at[1], reach, reach);
+		grow(b.label_at[0], b.label_at[1], text_w(b.name, FONT) / 2, FONT * 0.8);
 	});
 	households.forEach((h) =>
 		grow(h.label_at[0], h.label_at[1], text_w(h.name, HFONT) / 2, HFONT),
@@ -291,6 +254,7 @@ export function solve(doc, holds) {
 	return {
 		boxes,
 		households,
+		ground,
 		font: FONT,
 		hfont: HFONT,
 		vb: [fx(x0 - PAD), fx(y0 - PAD), fx(x1 - x0 + 2 * PAD), fx(y1 - y0 + 2 * PAD)],
@@ -419,8 +383,8 @@ export const EXAMPLE_MOBILE = with_node(EXAMPLE, {
  * is not a special case.
  *
  * The doc never changes across the three: only where the copies are. A box
- * going dark is the absence of a dot and the tone, said in the sentence —
- * never a seventh mark.
+ * going dark is its dot becoming a socket, plus the tone, plus one sentence
+ * — never a seventh mark.
  */
 export const TEACH = [
 	{
@@ -429,7 +393,7 @@ export const TEACH = [
 		say: "A photo lands. Sealed, then kept in two houses.",
 	},
 	{
-		holds: { lusab: 1 },
+		holds: { lusab: 1, damuh: 0 },
 		tone: "bad",
 		say: "The shed's box goes dark. One copy, one household — not safe.",
 	},

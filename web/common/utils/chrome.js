@@ -37,7 +37,7 @@ import { P, ADD, DED, pitch_r, gear, rack_h, seat_h } from "./gears.js";
  */
 export const KNOBS = {
 	/** px per tooth. The one scale knob — 8px is about the floor before teeth read as noise. */
-	pitch: 20,
+	pitch: 15,
 	/**
 	 * px of the gear showing past the corner at rest. Not a nub tucked against
 	 * the serration's end: a gear meshing a rack rides one pitch radius *below*

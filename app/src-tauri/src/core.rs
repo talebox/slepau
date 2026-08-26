@@ -304,6 +304,10 @@ impl Shell {
 		self.cache.lock().unwrap().set(resource, value);
 	}
 
+	pub fn cache_remove(&self, resource: &str) {
+		self.cache.lock().unwrap().remove(resource);
+	}
+
 	/// Records a value the **node** sent us, in the form the cache (and so
 	/// [`base_for`](Self::base_for)) needs: the raw value, not the wire form.
 	///

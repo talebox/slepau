@@ -61,6 +61,17 @@ async function cross(to) {
 	// wait for. Its own router hears the navigation and `show` would no-op.
 	const next = match_route(path);
 	if (current?.entry === next) return void (to && navigate(to));
+	// A back/forward has no `to`: the browser moved the URL before `popstate`
+	// fired, so the old island's router is about to hear a path it doesn't own
+	// and re-render behind a slab that is still fading up. Tear it down here,
+	// in the synchronous prefix of this handler — the shell's listener is
+	// registered first, so this runs before the routing lib's own popstate
+	// listener, and there is nothing left to re-render. The body still wears
+	// the departing island's hue (`mount_island` cuts it on mount, not on
+	// destroy), so the slab — captured at the raise just below — is the same
+	// colour as the ground, and the fade-up plays over nothing. The reveal
+	// is unchanged.
+	if (!to) { current?.destroy(); current = undefined; }
 	// …told where we are going, so the slab can play the arrival's atoms.
 	const covered = await raise(next);
 	if (to) navigate(to);

@@ -138,6 +138,17 @@ pub struct Disk {
 	pub total_bytes: u64,
 }
 
+/// One check, by name, at the worst state its evidence earned.
+///
+/// The screen's checklist reads these; `reasons` stays the prose. Only
+/// evidenced checks appear — a pool of one has no "peers" row to be
+/// green about (the module's rule: never a green invented from absence).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Check {
+	pub id: &'static str,
+	pub state: State,
+}
+
 #[derive(Serialize, Debug)]
 pub struct Safety {
 	pub state: State,
@@ -145,6 +156,8 @@ pub struct Safety {
 	pub headline: String,
 	/// Why it isn't green, and what to do — sentences, not codes
 	pub reasons: Vec<String>,
+	/// The checklist: every check taken, each at its own worst state.
+	pub checks: Vec<Check>,
 	pub seal: Option<Seal>,
 	pub scrub: Option<Scrub>,
 	pub gc: Option<Gc>,
@@ -278,8 +291,12 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 
 	let mut state = State::Green;
 	let mut reasons: Vec<String> = vec![];
-	let mut worry = |s: State, reason: String| {
+	// Each worry names the check it belongs to, so the checklist can carry
+	// per-check states without judging anything a second time.
+	let mut worries: Vec<(&'static str, State)> = vec![];
+	let mut worry = |check: &'static str, s: State, reason: String| {
 		state = state.max(s);
+		worries.push((check, s));
 		reasons.push(reason);
 	};
 
@@ -292,6 +309,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	// here that means data is already gone.
 	match &scrub {
 		Some(s) if s.corrupt > 0 => worry(
+			"scrub",
 			State::Red,
 			format!(
 				"{} of {} sealed files failed checksum verification. \
@@ -301,6 +319,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			),
 		),
 		Some(s) if s.age_secs > SCRUB_STALE_SECS => worry(
+			"scrub",
 			State::Amber,
 			"Nothing has been re-verified in over two days, so nobody \
 			knows whether the sealed files are still intact."
@@ -308,6 +327,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		),
 		Some(_) => {},
 		None => worry(
+			"scrub",
 			State::Amber,
 			"Nothing has been verified yet — the first scrub runs a day \
 			after the node starts."
@@ -317,6 +337,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 
 	match &seal {
 		Some(s) if s.age_secs > SEAL_STALE_SECS => worry(
+			"seal",
 			State::Amber,
 			format!(
 				"The last backup was sealed {} ago; they normally happen \
@@ -326,6 +347,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		),
 		Some(_) => {},
 		None => worry(
+			"seal",
 			State::Amber,
 			"Nothing has been sealed yet. Either this node has no pool, or \
 			it hasn't finished its first backup."
@@ -335,6 +357,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 
 	if let Some(s) = &shortfall {
 		worry(
+			"spread",
 			State::Amber,
 			format!(
 				"One household. Your backups are sealed and verified, but {} \
@@ -366,6 +389,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	if let Some(k) = &k_health {
 		if last_copy {
 			worry(
+				"copies",
 				State::Red,
 				format!(
 					"A sealed file is down to a single copy, in a federation with \
@@ -378,6 +402,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			);
 		} else if k.short > 0 {
 			worry(
+				"copies",
 				State::Amber,
 				format!(
 					"Copies are short on {} of {} sealed files.{} \
@@ -400,6 +425,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			// survive the fire, not the failure after it.
 			no_spare_household = true;
 			worry(
+				"copies",
 				State::Amber,
 				format!(
 					"Every sealed file has its {} copies, one per household — but \
@@ -418,6 +444,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	for p in &fed.peers {
 		if p.down {
 			worry(
+				"peers",
 				State::Amber,
 				format!(
 					"{} hasn't checked in for {}. Its copy of your files is still \
@@ -428,6 +455,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			);
 		} else if p.behind_secs > REPLICA_STALE_SECS {
 			worry(
+				"peers",
 				State::Amber,
 				format!(
 					"{}'s copy is {} behind this one, so anything changed since \
@@ -445,6 +473,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	if let Some(b) = &builds {
 		if b.skewed() {
 			worry(
+				"builds",
 				State::Amber,
 				format!(
 					"The boxes aren't all on the same version yet ({}). They update \
@@ -454,6 +483,53 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 				),
 			);
 		}
+	}
+
+	// The checklist: one row per check there is evidence for, at the worst
+	// state its worries earned. A check nobody worried about is a finding
+	// ("this passed"), not an absence — which is why the evidenced gates
+	// below matter: no beacons, no peers row.
+	let at = |id: &str| {
+		worries
+			.iter()
+			.filter(|(c, _)| *c == id)
+			.map(|(_, s)| *s)
+			.max()
+			.unwrap_or(State::Green)
+	};
+	let mut checks = vec![
+		Check {
+			id: "seal",
+			state: at("seal"),
+		},
+		Check {
+			id: "scrub",
+			state: at("scrub"),
+		},
+	];
+	if seal.is_some() {
+		checks.push(Check {
+			id: "spread",
+			state: at("spread"),
+		});
+	}
+	if k_health.is_some() {
+		checks.push(Check {
+			id: "copies",
+			state: at("copies"),
+		});
+	}
+	if !fed.peers.is_empty() {
+		checks.push(Check {
+			id: "peers",
+			state: at("peers"),
+		});
+	}
+	if builds.is_some() {
+		checks.push(Check {
+			id: "builds",
+			state: at("builds"),
+		});
 	}
 
 	let corrupt = scrub.as_ref().map(|s| s.corrupt > 0).unwrap_or(false);
@@ -470,6 +546,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		state,
 		headline,
 		reasons,
+		checks,
 		seal,
 		scrub,
 		gc,
@@ -682,6 +759,47 @@ mod tests {
 		assert_eq!(s.seal.unwrap().age_secs, 30);
 		assert_eq!(s.scrub.unwrap().corrupt, 0);
 		assert_eq!(s.gc.unwrap().bytes_freed, 90_000);
+	}
+
+	/// The drawer's checklist: greens are findings, and a check with no
+	/// evidence isn't in the list at all.
+	#[test]
+	fn the_checklist_carries_per_check_states() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
+		]);
+
+		let s = read_at(&dir);
+		let at = |id: &str| s.checks.iter().find(|c| c.id == id).map(|c| c.state);
+		assert_eq!(at("seal"), Some(State::Green), "{:?}", s.checks);
+		assert_eq!(at("scrub"), Some(State::Green));
+		assert_eq!(
+			at("spread"),
+			Some(State::Amber),
+			"the one worry lands on its own check, not on the others"
+		);
+		assert_eq!(
+			at("copies"),
+			None,
+			"no federation — no copies row to be green about"
+		);
+		assert_eq!(at("peers"), None);
+		assert_eq!(at("builds"), None);
+	}
+
+	/// A box that never sealed: the check is in the list — there is always
+	/// an answer to "when was the last backup" — and it isn't green.
+	#[test]
+	fn never_sealed_is_an_amber_check_not_a_missing_one() {
+		let dir = test_db();
+		let s = read_at(&dir);
+		let at = |id: &str| s.checks.iter().find(|c| c.id == id).map(|c| c.state);
+		assert_eq!(at("seal"), Some(State::Amber), "{:?}", s.checks);
+		assert_eq!(at("scrub"), Some(State::Amber));
+		assert_eq!(at("spread"), None, "nothing sealed — nothing to spread");
 	}
 
 	/// The state this chapter actually ships in, and it has to say why.

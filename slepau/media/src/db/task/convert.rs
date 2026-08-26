@@ -38,9 +38,9 @@ pub fn do_convert(
 	threads: usize,
 ) -> Converted {
 	let out_folder = std::path::Path::new(CACHE_FOLDER.as_str());
-	if !out_folder.exists() {
-		std::fs::create_dir(out_folder).expect("Should be able to mkdir?");
-	}
+	// Idempotent: parallel tasks (the worker pool spawns several at once) all
+	// race to create the cache folder, and `create_dir` panics on EEXIST.
+	std::fs::create_dir_all(out_folder).expect("Should be able to mkdir?");
 	let path_in = std::path::Path::new(MEDIA_FOLDER.as_str()).join(_ref.filename_in());
 	let path_out = out_folder.join(_ref.filename_out());
 	// Written with a `.part` suffix first: a crash never leaves a file that

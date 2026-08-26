@@ -973,14 +973,14 @@ select:focus {
   }
 }
 
-button:focus {
+button:focus-visible {
   box-shadow: 0 0 0 2px #0096bfab;
   box-shadow: 0 0 0 2px var(--focus);
 }
 
 @media (prefers-color-scheme: dark) {
 
-  button:focus {
+  button:focus-visible {
     box-shadow: 0 0 0 2px #0096bfab;
     box-shadow: 0 0 0 2px var(--focus);
   }

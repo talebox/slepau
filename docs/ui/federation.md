@@ -124,26 +124,31 @@ Six, total. Anything a seventh mark would say, say in a sentence.
 
 | Thing | Mark |
 |---|---|
-| Box | a circle |
-| Tier | fill: blind = hollow ring, member = solid, root = solid + pen notch |
-| Household | a soft region behind the boxes it holds, labelled small |
+| Box | a circle with a small window |
+| Tier | the window: lit = holds the family key, can read what it keeps (member, root); dark = keeps everything, opens none of it (blind); root adds the pen nib |
+| Household | its rounded plot on the street, tinted with the name's own hue, labelled small |
 | Weight | radius, subtly; `0` = dashed outline (draining) |
-| Mobile | sits outside its household's region, dashed tether |
-| Copies of a thing | filled dots inside the boxes that hold it |
+| Mobile | hovers above its household's plot, dashed tether |
+| Copies of a thing | filled dots low inside the boxes that hold it; a dashed empty socket is a copy that should be there and isn't |
 
-Colour carries **state only** — `--tone-ok/warn/bad`, which never
-rotate with the hue. Households are grouping, not colour. Labels are
-always drawn, never hover-only: this has to work on a phone.
+The **tones** carry state only — `--tone-ok/warn/bad`, which never
+rotate. Household hues carry **identity**, muted and never state: the
+same FNV-1a → hue wheel the user marks spin (`UserImg`), so "home" is
+the same colour on the map and in the ledger. Labels are always drawn,
+never hover-only: this has to work on a phone.
 
 ### Layout is a pure function of the doc
 
 The constraint that makes the morph mean anything, stated so it is not
 violated later: **the same doc always draws the same picture, and
-inserting a node moves the others predictably.** Households ordered by
-name on a ring, boxes ordered by name on an arc within. No
-force-directed settling, no randomness, no jiggle. A node that jumps
-because the renderer reshuffled has told the viewer a lie about a
-change that did not happen.
+inserting a node moves the others predictably.** The picture is a
+street: households ordered by name left to right, each a rounded plot;
+boxes ordered by name within, standing on one ground line, every slot
+the same width — an insertion slides its neighbours right by exactly
+one slot and moves nobody before it. No force-directed settling, no
+randomness, no jiggle. A node that jumps because the renderer
+reshuffled has told the viewer a lie about a change that did not
+happen.
 
 ### The motion budget
 
@@ -326,8 +331,8 @@ same string the approve screen's "still owed" list uses.
 6. **The teaching loop** on `/how`. It plays when scrolled to, once,
    with a *Show me again* control. The doc never changes across its
    three frames — only where the copies are — so a box going dark is
-   the absence of a dot plus the tone plus one sentence, never a
-   seventh mark.
+   its dot becoming a dashed socket plus the tone plus one sentence,
+   never a seventh mark.
 7. **The guest-door still** — `GuestFed.svelte`, a section on
    `home.html`. The page did not move; the component travelled, which
    is what `web/common` is for.

@@ -241,8 +241,15 @@ behaves identically in JS:
 
 ```
 before: ^# +([^\n\-=>]*\w+[^\n\-=>]*)(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
-after:  ^# +([^\n=>]*?\w) *(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
+after:  ^# +([^\n=>]*?\w(?:[^\n=>]*?[^\s=>-])?) *(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
 ```
+
+(The landed "after" grew the optional tail `(?:[^\n=>]*?[^\s=>-])?`
+beyond the brainstorm's sketch: a title must be able to *end* in
+punctuation — chunk's own conflict copies are titled
+`Notes (babab_dabab)`, and the sketch's bare `\w` ending refused them.
+Every other property holds: ≥1 word char, no trailing dash or space,
+`>`/`=` reserved, lazy so arrows still split.)
 
 Both capture groups keep their meaning (consumers: `dbchunk::extract`,
 `format.rs` tidier, `socket.rs`, `web/common/utils/formatting.js`).
@@ -271,7 +278,10 @@ runs. Rust-only: the web links by id (`REGEX_CHUNK`), not by ref — no
 JS twin to keep in step. Audit item: refs are recomputed from values
 on load (`extract` runs at link time), so stored data self-heals, but
 grep for anything that *persists or compares* a ref across versions
-before landing. Tests: the examples above plus casing (`É`→`é`),
+before landing. (The grep found one: `pool_dataset` — dataset names
+persist in pool heads and `Heads::check_name` pins them to ASCII
+`[a-z0-9_]`, so it kept the old normalization as its own private
+`dataset_segment` and only refs went Unicode.) Tests: the examples above plus casing (`É`→`é`),
 run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
 
 ## Milestones — each pays alone

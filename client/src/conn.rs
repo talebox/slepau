@@ -1872,6 +1872,54 @@ pub async fn login(cfg: &Config, user: &str, pass: &str) -> Result<String, Strin
 	auth_cookie(head).ok_or_else(|| "Login gave us no token".to_owned())
 }
 
+/// One DELETE with a JSON body, hand-rolled the way [`login`] is and for
+/// the same reason: one TLS stack for the whole core. dacru's true delete
+/// (`rm` at the mount root) rides here — the one write the journal
+/// doesn't express, sent the same way the app would send it.
+pub async fn delete_json(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+	body: &str,
+) -> Result<(u16, String), String> {
+	let (_, host, port) = cfg.address()?;
+	let mut stream = open(cfg).await?;
+	let mut head = format!(
+		"DELETE {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: application/json\r\n\
+		 content-length: {}\r\nconnection: close\r\n",
+		body.len()
+	);
+	if let Some(token) = token {
+		head.push_str(&format!("cookie: auth={token}\r\n"));
+	}
+	head.push_str("\r\n");
+	stream
+		.write_all(head.as_bytes())
+		.await
+		.map_err(|err| format!("Couldn't ask {host} to delete: {err}"))?;
+	stream
+		.write_all(body.as_bytes())
+		.await
+		.map_err(|err| format!("The request to {host} stopped partway: {err}"))?;
+	stream.flush().await.ok();
+
+	// `connection: close` means read to EOF, as login does
+	let mut raw = Vec::new();
+	stream
+		.read_to_end(&mut raw)
+		.await
+		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	let text = String::from_utf8_lossy(&raw);
+	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+	let status = head
+		.lines()
+		.next()
+		.and_then(|l| l.split_whitespace().nth(1))
+		.and_then(|c| c.parse::<u16>().ok())
+		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	Ok((status, body.trim().to_string()))
+}
+
 /// Pulls `auth=<token>` out of the response's Set-Cookie lines
 fn auth_cookie(head: &str) -> Option<String> {
 	head

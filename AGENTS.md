@@ -23,6 +23,7 @@ Core principles:
 | Path | Purpose |
 |------|---------|
 | `slepau/` | Rust services (workspace members): `auth`, `chunk`, `media`, `samn`, `vreji`, `lasna`, `zarci` |
+| `dacru/` | The filesystem door: a FUSE client that mounts chunk as files (a client, forever — not a slepau; see `docs/dacru.md`) |
 | `common/` | Shared Rust crate used by all services |
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |

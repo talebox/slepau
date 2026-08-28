@@ -114,14 +114,32 @@ lazy_static! {
 		.unwrap_or_default();
 }
 
+/// Deliberately *not* [`standardize`]: dataset names persist in pool
+/// heads and on disk, so this normalization is pinned to the ASCII rule
+/// they were minted under while `standardize` (refs, recomputed on every
+/// load) is free to grow Unicode.
+fn dataset_segment(v: &str) -> String {
+	v.trim()
+		.to_lowercase()
+		.chars()
+		.map(|v| match v {
+			'-' => '_',
+			' ' => '_',
+			_ => v,
+		})
+		.filter(|v| matches!(v, 'a'..='z' | '0'..='9' | '_'))
+		.collect()
+}
+
 /// The pool dataset a `DB_PATH` implies: the file name's first
 /// dot-separated component, or the folder it sits in when that component
 /// is the generic `db`.
 ///
 /// `.tmp/chunk.db.json` → `chunk`, `.tmp/chunk/db.json` → `chunk`,
-/// `db.json` → `db`. Normalized with [`standardize`] and cut to 32
-/// characters, which is exactly what `pool`'s `Heads::check_name`
-/// accepts — a DB path can never invent a folder name inside the pool.
+/// `db.json` → `db`. Normalized to `[a-z0-9_]` ([`dataset_segment`]) and
+/// cut to 32 characters, which is exactly what `pool`'s
+/// `Heads::check_name` accepts — a DB path can never invent a folder name
+/// inside the pool.
 pub fn pool_dataset(db_path: &str) -> String {
 	let path = Path::new(db_path);
 	let folder = || {
@@ -131,14 +149,14 @@ pub fn pool_dataset(db_path: &str) -> String {
 			.and_then(|v| v.to_str())
 			// `.tmp/` and friends are scaffolding, not a dataset
 			.filter(|v| !v.starts_with('.'))
-			.map(standardize)
+			.map(dataset_segment)
 			.filter(|v| !v.is_empty())
 	};
 	let name = path
 		.file_name()
 		.and_then(|v| v.to_str())
 		.and_then(|v| v.split('.').find(|v| !v.is_empty()))
-		.map(standardize)
+		.map(dataset_segment)
 		.filter(|v| !v.is_empty());
 	let name = match name {
 		// A generic file name says nothing; the folder usually does
@@ -179,21 +197,27 @@ pub fn rate_limit(per_second: u64, burst: u32) -> (u64, u32) {
 
 /**
  * # Basic string normalizer
- * 1. Lowercases everything.
- * 1. Turns `[ -]` to spaces ` `.
- * 1. Only allows `[a-z0-9_]` through.
+ * 1. NFC-normalizes — refs are pinned one way, whichever OS typed the title
+ *    (macOS hands out NFD).
+ * 1. Lowercases everything (Unicode-aware).
+ * 1. Turns `[ -]` into `_`, collapsing runs.
+ * 1. Keeps word chars only: Unicode letters and digits, plus `_`.
  */
 pub fn standardize(v: &str) -> String {
-	v.trim()
-		.to_lowercase()
-		.chars()
-		.map(|v| match v {
-			'-' => '_',
-			' ' => '_',
-			_ => v,
-		})
-		.filter(|v| matches!(v, 'a'..='z' | '0'..='9' | '_'))
-		.collect()
+	use unicode_normalization::UnicodeNormalization;
+	let mut out = String::with_capacity(v.len());
+	for c in v.trim().nfc().flat_map(char::to_lowercase) {
+		match c {
+			'-' | ' ' | '_' => {
+				if !out.ends_with('_') {
+					out.push('_');
+				}
+			},
+			c if c.is_alphanumeric() => out.push(c),
+			_ => {},
+		}
+	}
+	out
 }
 
 /**
@@ -337,7 +361,7 @@ pub async fn wait_terminate() {
 mod tests {
 	use serde_json::json;
 
-	use super::{default_pool_folder, diff_calc, fnv1a, pool_dataset};
+	use super::{default_pool_folder, diff_calc, fnv1a, pool_dataset, standardize};
 
 	#[test]
 	fn a_db_path_names_its_dataset() {
@@ -354,6 +378,27 @@ mod tests {
 		assert_eq!(pool_dataset("/srv/Talebox Notes.db.json"), "talebox_notes");
 		assert_eq!(pool_dataset(""), "db");
 		assert_eq!(pool_dataset(&"x".repeat(64)).len(), 32);
+	}
+
+	#[test]
+	fn standardize_speaks_unicode() {
+		// The ASCII shapes are untouched: `-`/space → `_`, lowercased
+		assert_eq!(standardize("Groceries"), "groceries");
+		assert_eq!(standardize(" Trip 2024 "), "trip_2024");
+		assert_eq!(standardize("E-mail drafts"), "e_mail_drafts");
+		assert_eq!(standardize("2024-08 log"), "2024_08_log");
+		// Unicode word chars stay instead of vanishing
+		assert_eq!(standardize("Café résumé"), "café_résumé");
+		assert_eq!(standardize("日記"), "日記");
+		// Unicode lowercase
+		assert_eq!(standardize("É"), "é");
+		// Runs collapse, including runs made by dropped punctuation
+		assert_eq!(standardize("A  -  B"), "a_b");
+		assert_eq!(standardize("a ! b"), "a_b");
+		// macOS types NFD; refs are pinned NFC
+		assert_eq!(standardize("Cafe\u{301}"), "café");
+		// Genuinely unnameable degrades to empty (dacru's `<id>.md` case)
+		assert_eq!(standardize("!!!"), "");
 	}
 
 	#[test]

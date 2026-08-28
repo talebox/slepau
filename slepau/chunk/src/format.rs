@@ -77,6 +77,28 @@ pub fn value_to_html(value: &str) -> String { md_to_html(&value_transform(value)
 mod test {
 	use super::*;
 
+	/// The tidier's title replacement (`# $1\n`): unchanged on the shapes
+	/// that always parsed, and the hyphen amnesty only ever *adds* parses.
+	/// Pinned beside the regex change so a tune that moves capture 1 shows
+	/// up here, not in rendered notes.
+	#[test]
+	fn the_tidier_keeps_titles_and_drops_arrows() {
+		// Unchanged cases
+		assert_eq!(value_transform("# Notes\n"), "# Notes\n");
+		assert_eq!(value_transform("# Notes\nbody"), "# Notes\nbody");
+		// An arrow tidies down to the title
+		assert_eq!(value_transform("# Trip -> losab_barub\n"), "# Trip\n");
+		// New-good: a dashed title now parses, and tidies to itself
+		assert_eq!(value_transform("# E-mail drafts\n"), "# E-mail drafts\n");
+		assert_eq!(
+			value_transform("# 2024-08 log -> losab_barub\n"),
+			"# 2024-08 log\n"
+		);
+		// Still-refused shapes pass through untouched
+		assert_eq!(value_transform("# Foo -\n"), "# Foo -\n");
+		assert_eq!(value_transform("# A->B notes\n"), "# A->B notes\n");
+	}
+
 	/// Embedded media must ask for keys the media service *pre-warms*, or every
 	/// note with a picture in it queues conversions nobody asked for. Pinned here
 	/// because the same substitution exists twice — `web/common/utils/formatting.js`

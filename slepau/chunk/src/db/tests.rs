@@ -8,6 +8,82 @@ use crate::db::{
 	view::{ChunkId, ChunkView, ViewType},
 };
 
+/// What line 1 gives a chunk: `(title, parents)`, straight from `extract`
+fn extracted(value: &str) -> (Option<String>, HashSet<String>) {
+	let c: DBChunk = value.into();
+	(
+		c.get_prop::<String>("title"),
+		c.get_prop::<HashSet<String>>("parents").unwrap_or_default(),
+	)
+}
+
+/// The title regex, before and after the hyphen amnesty: everything that
+/// parsed keeps parsing to the same two captures.
+#[test]
+fn extract_unchanged_shapes() {
+	// Plain title
+	assert_eq!(extracted("# Notes\n"), (Some("Notes".into()), [].into()));
+	// The three arrow spellings
+	for arrow in ["->", "=>", ">"] {
+		assert_eq!(
+			extracted(&format!("# Trip {arrow} losab_barub\n")),
+			(Some("Trip".into()), ["losab_barub".into()].into()),
+			"arrow '{arrow}'"
+		);
+	}
+	// Multi-parent comma list
+	assert_eq!(
+		extracted("# Trip -> losab_barub, fasib_gonad\n"),
+		(
+			Some("Trip".into()),
+			["losab_barub".into(), "fasib_gonad".into()].into()
+		)
+	);
+	// Trailing spaces never reach the title
+	assert_eq!(extracted("# Notes   \n"), (Some("Notes".into()), [].into()));
+	// `\w` keeps titles non-empty
+	assert_eq!(extracted("#  \n"), (None, [].into()));
+}
+
+/// The hyphen amnesty: dashes are title characters now, everywhere short
+/// of an actual arrow.
+#[test]
+fn extract_titles_with_hyphens() {
+	assert_eq!(
+		extracted("# E-mail drafts\n"),
+		(Some("E-mail drafts".into()), [].into())
+	);
+	assert_eq!(
+		extracted("# 2024-08 log\n"),
+		(Some("2024-08 log".into()), [].into())
+	);
+	// A spaced dash is not an arrow
+	assert_eq!(extracted("# A - B\n"), (Some("A - B".into()), [].into()));
+	// A title may end in punctuation — conflict copies depend on it
+	assert_eq!(
+		extracted("# Notes (babab_dabab)\n"),
+		(Some("Notes (babab_dabab)".into()), [].into())
+	);
+	// A dashed title with parents keeps both captures
+	assert_eq!(
+		extracted("# E-mail drafts -> losab_barub\n"),
+		(Some("E-mail drafts".into()), ["losab_barub".into()].into())
+	);
+}
+
+/// Still refused, on purpose: `>` and `=` stay reserved, a trailing dash
+/// is not a title, and parents must be proquints.
+#[test]
+fn extract_still_refuses() {
+	// Trailing dash
+	assert_eq!(extracted("# Foo -\n"), (None, [].into()));
+	// Prose arrows: `>` stays reserved, as does `=`
+	assert_eq!(extracted("# A->B notes\n"), (None, [].into()));
+	assert_eq!(extracted("# A=>B notes\n"), (None, [].into()));
+	// Parents that aren't proquints refuse the whole line
+	assert_eq!(extracted("# Trip -> hello\n"), (None, [].into()));
+}
+
 #[test]
 fn delete() {
 	let mut db = DB::default();

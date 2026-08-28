@@ -1,0 +1,283 @@
+//! dacru — the filesystem door. A mount, not a screen.
+//!
+//! A client, forever: own device key, own token, own journal, own data
+//! dir — on a laptop that also runs the app, dacru is a second device.
+//! See `docs/dacru.md`.
+
+mod fs;
+mod names;
+mod sync;
+mod title;
+mod tree;
+mod world;
+
+use std::{
+	io::{self, BufRead, Write},
+	path::PathBuf,
+	sync::{Arc, Mutex},
+};
+
+use clap::{Parser, Subcommand};
+use client::{
+	cache::Cache,
+	conn::{self, Config},
+	journal::Journal,
+	secret::{DeviceKey, FileToken, TokenStore},
+};
+use fs::DacruFs;
+use world::World;
+
+#[derive(Parser)]
+#[command(name = "dacru", about = "The filesystem door: a mount, not a screen")]
+struct Cli {
+	/// Where dacru keeps its things (token, device key, journal, cache).
+	/// Defaults to `$DACRU_DATA`, then `~/.local/share/dacru`.
+	#[arg(long, global = true)]
+	data: Option<PathBuf>,
+	#[command(subcommand)]
+	cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+	/// Sign in to your node
+	Login {
+		user: String,
+		/// Your node, e.g. `https://tale.example` — saved for `mount`
+		#[arg(long)]
+		node: Option<String>,
+	},
+	/// Mount your notes at a directory (stays in the foreground; M4 grows
+	/// the user unit)
+	Mount {
+		dir: PathBuf,
+		#[arg(long)]
+		node: Option<String>,
+	},
+	/// One line about the mount's health
+	Status,
+	/// Prefetch a file's payload under the quota (arrives with the media
+	/// room, M3)
+	Pin { path: PathBuf },
+	/// The explicit delete verb — asks first, because there's no trash yet
+	Rm { path: PathBuf },
+}
+
+fn main() {
+	env_logger::init();
+	let cli = Cli::parse();
+	let data = data_dir(cli.data);
+	let code = match cli.cmd {
+		Cmd::Login { user, node } => login(&data, &user, node),
+		Cmd::Mount { dir, node } => mount(&data, &dir, node),
+		Cmd::Status => status(&data),
+		Cmd::Pin { .. } => {
+			eprintln!("Not yet — pins come with the media room.");
+			2
+		},
+		Cmd::Rm { path } => rm(&path),
+	};
+	std::process::exit(code);
+}
+
+/// The explicit delete verb. Until history lands, a root-level delete is
+/// the one destructive act — so this one asks.
+fn rm(path: &std::path::Path) -> i32 {
+	println!("This deletes the note for real — there's no trash yet.");
+	print!("Type 'yes' to continue: ");
+	io::stdout().flush().ok();
+	let answer = io::stdin().lock().lines().next();
+	if !matches!(&answer, Some(Ok(v)) if v.trim() == "yes") {
+		println!("Left alone.");
+		return 0;
+	}
+	match std::fs::remove_file(path) {
+		Ok(()) => {
+			println!("Gone.");
+			0
+		},
+		Err(err) => {
+			eprintln!("Couldn't delete {}: {err}", path.display());
+			1
+		},
+	}
+}
+
+fn data_dir(flag: Option<PathBuf>) -> PathBuf {
+	flag
+		.or_else(|| std::env::var_os("DACRU_DATA").map(PathBuf::from))
+		.unwrap_or_else(|| {
+			std::env::var_os("XDG_DATA_HOME")
+				.map(PathBuf::from)
+				.or_else(|| {
+					std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+				})
+				.unwrap_or_else(|| PathBuf::from("."))
+				.join("dacru")
+		})
+}
+
+/// `--node`, then what login saved, then the dev door.
+fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
+	flag
+		.or_else(|| {
+			std::fs::read_to_string(data.join("node"))
+				.ok()
+				.map(|v| v.trim().to_owned())
+				.filter(|v| !v.is_empty())
+		})
+		.unwrap_or_else(|| "http://chunk.localhost:8000".into())
+}
+
+fn config(node: String) -> Config {
+	Config {
+		node,
+		stream: "/chunk/stream".into(),
+		// chunk speaks brotli-binary replies
+		brotli: true,
+		primary: true,
+		pocket: None,
+	}
+}
+
+fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
+	let node = node_url(data, node);
+	print!("Password: ");
+	io::stdout().flush().ok();
+	let Some(Ok(pass)) = io::stdin().lock().lines().next() else {
+		eprintln!("No password — run `dacru login` again when you're ready.");
+		return 1;
+	};
+	let cfg = config(node.clone());
+	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	match rt.block_on(conn::login(&cfg, user, pass.trim())) {
+		Ok(token) => {
+			if let Err(err) = std::fs::create_dir_all(data)
+				.and_then(|_| std::fs::write(data.join("node"), &node))
+				.and_then(|_| FileToken::new(data.join("token")).set(&token))
+			{
+				eprintln!("Signed in, but couldn't save it ({err}).");
+				return 1;
+			}
+			println!("Signed in. `dacru mount <dir>` when you're ready.");
+			0
+		},
+		Err(reason) => {
+			eprintln!("{reason}");
+			1
+		},
+	}
+}
+
+fn status(data: &std::path::Path) -> i32 {
+	let token = FileToken::new(data.join("token")).get();
+	let cache = Cache::open(data.join("cache.json"));
+	let notes = cache
+		.ok()
+		.and_then(|c| {
+			c.get("dacru/ids")
+				.and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
+		})
+		.map(|v| v.len())
+		.unwrap_or(0);
+	match token {
+		Some(_) => println!(
+			"Signed in to {}. {notes} notes cached at {}.",
+			node_url(data, None),
+			data.display()
+		),
+		None => println!("Not signed in — `dacru login <user>` first."),
+	}
+	0
+}
+
+fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) -> i32 {
+	let cfg = config(node_url(data, node));
+	let token = FileToken::new(data.join("token")).get();
+	if token.is_none() {
+		eprintln!("Not signed in — `dacru login <user>` first. Mounting the cache anyway.");
+	}
+
+	let cache = match Cache::open(data.join("cache.json")) {
+		Ok(c) => c,
+		Err(err) => {
+			eprintln!("Couldn't open {}: {err}", data.display());
+			return 1;
+		},
+	};
+	let world = Arc::new(Mutex::new(World::new()));
+	sync::prime(&world, &cache);
+	world.lock().unwrap().load_grace(data.join("grace.json"));
+
+	// Everything a syscall decides travels to the wire on this channel
+	let (actions_tx, actions_rx) = tokio::sync::mpsc::unbounded_channel();
+
+	// The mount first, so a failure (bad dir, fuse missing) is the only
+	// output — no wire chatter after a doomed start.
+	let options = [
+		fuser::MountOption::FSName("dacru".into()),
+		fuser::MountOption::NoAtime,
+		fuser::MountOption::DefaultPermissions,
+	];
+	let mut session =
+		match fuser::Session::new(DacruFs::new(world.clone(), actions_tx), dir, &options) {
+			Ok(s) => s,
+			Err(err) => {
+				eprintln!("Couldn't mount {}: {err}", dir.display());
+				return 1;
+			},
+		};
+	let mut unmounter = session.unmount_callable();
+
+	// The wire lives on its own thread: fuser owns this one until unmount
+	let sync_world = world.clone();
+	let data_owned = data.to_owned();
+	std::thread::spawn(move || {
+		let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+		// A kill must not strand the kernel mount ("Transport endpoint is
+		// not connected") — unmount on SIGINT/SIGTERM, which ends `run()`.
+		rt.spawn(async move {
+			use tokio::signal::unix::{signal, SignalKind};
+			let mut int = signal(SignalKind::interrupt()).expect("a signal handler");
+			let mut term = signal(SignalKind::terminate()).expect("a signal handler");
+			tokio::select! {
+				_ = int.recv() => {},
+				_ = term.recv() => {},
+			}
+			unmounter.unmount().ok();
+		});
+		rt.block_on(async move {
+			// A second device in every sense: its own key, its own journal
+			let device = Arc::new(
+				DeviceKey::open(data_owned.join("device.key")).expect("a writable device key"),
+			);
+			let journal = Journal::open(data_owned.join("journal"))
+				.expect("a writable journal")
+				.signed_by(device);
+			let (handle, events) = conn::spawn(cfg.clone(), token.clone(), journal);
+			let syncer = sync::Syncer {
+				handle,
+				cache,
+				world: sync_world,
+				cfg,
+				token,
+			};
+			syncer
+				.run(events, actions_rx, FileToken::new(data_owned.join("token")))
+				.await;
+		});
+	});
+
+	println!("Mounted at {} — Ctrl-C to unmount.", dir.display());
+	match session.run() {
+		Ok(()) => {
+			// Grace names live until TTL *or unmount* — this is the unmount
+			world.lock().unwrap().clear_grace();
+			0
+		},
+		Err(err) => {
+			eprintln!("The mount at {} broke: {err}", dir.display());
+			1
+		},
+	}
+}

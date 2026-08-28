@@ -1,4 +1,4 @@
-TITLE = '^# +([^\n\-=>]*\w+[^\n\-=>]*)(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n'
+TITLE = '^# +([^\n=>]*?\w(?:[^\n=>]*?[^\s=>-])?) *(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n'
 ACCESS = '^(?:share|access): *((?: *,? *[a-z0-9_]{3,10} +(?:r|w|a|read|write|admin))+) *$'
 PROQUINT = '(?:_?[aioubdfghjklmnprstvz]{5})+'
 USERNAME = '^[a-z0-9_]{3,10}$'

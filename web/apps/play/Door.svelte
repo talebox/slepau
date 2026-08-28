@@ -12,8 +12,9 @@
 	<h1>Play</h1>
 	<p>
 		Sandboxes for the design docs: the palette, the two motion vocabularies,
-		and the family map. Turn the knobs until each feels right; when they stop
-		moving, the values land in the code and these pages can go.
+		the family map, and the no-photo marks. Turn the knobs until each feels
+		right; when they stop moving, the values land in the code and these pages
+		can go.
 	</p>
 	<ul>
 		{#each rooms as [path, label, blurb]}

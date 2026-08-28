@@ -1,3 +1,22 @@
+<script context="module">
+	// FNV-1a, 32-bit — tiny and stable; enough to spread names over
+	// four marks and a wheel of hues. Exported (with the two pickers below)
+	// so the playground's marks room can show the whole space; the rendering
+	// here stays the one source of truth for the shapes.
+	export function fnv1a(s) {
+		let h = 0x811c9dc5;
+		for (let i = 0; i < s.length; i++) {
+			h ^= s.charCodeAt(i);
+			h = Math.imul(h, 0x01000193);
+		}
+		return h >>> 0;
+	}
+	// One hash, two answers: the low bits pick the mark…
+	export const mark_of = (name) => fnv1a(name) & 3;
+	// …the next ones pick its hue.
+	export const hue_of = (name) => (fnv1a(name) >>> 2) % 360;
+</script>
+
 <script>
 	/**
 	 * Your face, everywhere the system shows one: the masthead button (28),
@@ -37,19 +56,8 @@
 	// Whose face this is: the prop when given, you when not.
 	$: subject = user ? { user, photo } : claims;
 
-	// FNV-1a, 32-bit — tiny and stable; enough to spread names over
-	// four marks and a wheel of hues.
-	function fnv1a(s) {
-		let h = 0x811c9dc5;
-		for (let i = 0; i < s.length; i++) {
-			h ^= s.charCodeAt(i);
-			h = Math.imul(h, 0x01000193);
-		}
-		return h >>> 0;
-	}
-	$: hash = fnv1a(subject.user ?? "");
-	$: mark = hash & 3; // the low bits pick the mark…
-	$: hue = (hash >>> 2) % 360; // …the next ones pick its hue
+	$: mark = mark_of(subject.user ?? "");
+	$: hue = hue_of(subject.user ?? "");
 </script>
 
 {#if subject.photo}

@@ -17,6 +17,7 @@
 	import AtomsPlay from "./AtomsPlay.svelte";
 	import Hue from "./Hue.svelte";
 	import FedPlay from "./FedPlay.svelte";
+	import Marks from "./Marks.svelte";
 	import Door from "./Door.svelte";
 
 	const rooms = [
@@ -24,6 +25,7 @@
 		["gears", "Gears", "The chrome's motion — the tick, the visit, the jam."],
 		["atoms", "Atoms", "The islands' motion — thresholds, the identity animation."],
 		["fed", "Fed", "The family map — the doc on knobs, and the morph by hand."],
+		["marks", "Marks", "The no-photo face — four marks, a wheel of hues, one hash."],
 	];
 
 	const getProps = ({ isCurrent }) => ({
@@ -43,6 +45,7 @@
 	<Route path="gears" component={Gears} />
 	<Route path="atoms" component={AtomsPlay} />
 	<Route path="fed" component={FedPlay} />
+	<Route path="marks" component={Marks} />
 	<Route component={Door} {rooms} />
 </Router>
 

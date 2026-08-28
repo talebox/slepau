@@ -20,6 +20,7 @@
 	 * Gears.svelte for why the offset is geometry and not CSS.
 	 */
 	import Conveyor from "./Conveyor.svelte";
+	import { TEXT_DY } from "@utils/gears";
 
 	/** "ring" or "train" — the curve has no rim word */
 	export let pose = "ring";
@@ -63,21 +64,16 @@
 				<textPath href="#rim-bottom-hi" startOffset="50%">your story</textPath>
 			</text> -->
 		{/if}
-		<text
-			font-size={sol.font}
-			class="rim-name"
-			class:etched={etch}
-			dominant-baseline="central"
-		>
-			<textPath href="#rim-top" startOffset="50%">Talebox</textPath>
+		<!-- centring rides a tspan inside the textPath (see TEXT_DY) -->
+		<text font-size={sol.font} class="rim-name" class:etched={etch}>
+			<textPath href="#rim-top" startOffset="50%"
+				><tspan dy={TEXT_DY}>Talebox</tspan></textPath
+			>
 		</text>
-		<text
-			font-size={sol.font}
-			class="rim-sub"
-			class:etched={etch}
-			dominant-baseline="central"
-		>
-			<textPath href="#rim-bottom" startOffset="50%">your story</textPath>
+		<text font-size={sol.font} class="rim-sub" class:etched={etch}>
+			<textPath href="#rim-bottom" startOffset="50%"
+				><tspan dy={TEXT_DY}>your story</tspan></textPath
+			>
 		</text>
 	</g>
 {:else}
@@ -95,7 +91,7 @@
 					class:bevel={b > 0}
 					class:wall={b < 0}
 					font-size={sol.rim.font}
-					dominant-baseline="central"
+					dy={TEXT_DY}
 					transform="rotate({k ? 90 : -90} {sol.rim.x[k]} {conveyor.y0 + dy})"
 					x={sol.rim.x[k]}
 					y={conveyor.y0 + dy + b * sol.rim.font * cut - (k ? 0.2 : 0)}

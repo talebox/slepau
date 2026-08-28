@@ -132,9 +132,10 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
   `/etc/hosts` dependency; nginx listens on IPv4+IPv6.
 - The cookie jar enforces `Domain` manually because Node's fetch doesn't —
   a leak there would hide real cookie-scoping bugs.
-- First `register` on the fresh auth DB bootstraps the super admin +
-  Default site; admins log in via `/login?admin=true`, site users via
-  `/login`.
+- First `register` on the fresh auth DB mints the box's first super;
+  everyone after arrives by invite (`POST /auth/invites` as the super,
+  `POST /auth/invite` to redeem). Everyone logs in via `/login` — role is
+  a field on the user, not a door.
 - Unauthenticated or bad-cookie requests are **downgraded to `public`**, not
   rejected (public notes are readable without login) — assert identity
   (`user` resource), not connection failure.
@@ -145,7 +146,7 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
   applies the factor; production defaults to 1.
 - Test **files run one at a time, in a fixed order** (one `node --test`
   invocation per file in `test.nu`), because there is one stack, one rate limiter,
-  and the *first* register bootstraps the super admin. `node --test <glob>`
+  and the *first* register mints the super. `node --test <glob>`
   sorts files and runs them concurrently, which silently reorders that
   bootstrap — the failure looks like an unrelated `AuthError`.
 - Close every `WebSocket` in tests (`t.after`) — an orphaned open socket

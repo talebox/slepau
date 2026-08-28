@@ -43,6 +43,7 @@
 	 * of-truth-side rather than settling it in a simulation.
 	 */
 	import { solve, union_vb } from "@utils/fed_map";
+	import { TEXT_DY } from "@utils/gears";
 
 	export let doc;
 	/** The doc after the ceremony. `null` = standing still. */
@@ -150,7 +151,7 @@
 					y={h.label_at[1]}
 					font-size={shown.hfont}
 					text-anchor="middle"
-					dominant-baseline="central">{h.name}</text
+					dy={TEXT_DY}>{h.name}</text
 				>
 			</g>
 		{/each}
@@ -202,7 +203,7 @@
 					y={b.label_at[1]}
 					font-size={shown.font}
 					text-anchor={b.anchor}
-					dominant-baseline="central">{b.name}</text
+					dy={TEXT_DY}>{b.name}</text
 				>
 			</g>
 		{/each}

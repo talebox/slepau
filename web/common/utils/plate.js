@@ -137,7 +137,8 @@ export function draw_word(cv, { text, tip, size, box, font, fill }) {
 		if (!ctx) return false;
 		if (!took(ctx, "fillStyle", fill)) return false;
 		ctx.font = font;
-		// the svg's `text-anchor: middle` and `dominant-baseline: central`
+		// the svg's `text-anchor: middle` and `dy` centring (see TEXT_DY) —
+		// canvas computes `middle` robustly on every engine, so no nudge here
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
 		ctx.fillText(text, 0, 0);

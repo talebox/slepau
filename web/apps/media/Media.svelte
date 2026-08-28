@@ -175,9 +175,15 @@
 			loaded = warmed || as_of(next, next_q, next_g) !== "image";
 			doc_opened = false;
 		};
-		// Same media, or nothing on stage worth holding — land it now.
-		if (!next || !m || `${next.id}|${next_q}` === `${m.id}|${mq}` || !loaded)
-			return commit(false);
+		// Same media, or nothing on stage worth holding — land it now. Still
+		// a microtask out: gate runs inside Svelte's update pass, where the
+		// derived src/as have already run — the compiler can't see that gate
+		// assigns m/mq/g, so a synchronous commit would change them *after*
+		// their derivations and nothing would re-run (the stuck-src bug).
+		if (!next || !m || `${next.id}|${next_q}` === `${m.id}|${mq}` || !loaded) {
+			Promise.resolve().then(() => commit(false));
+			return;
+		}
 		clearTimeout(warming_timer);
 		warming_timer = setTimeout(() => (warming = true), SLOW_MS);
 		Promise.race([warm(next, next_q, next_g), too_long()]).then(

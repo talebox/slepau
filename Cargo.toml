@@ -20,7 +20,7 @@ resolver = "2"
 
 [workspace.package]
 version = "0.7.8"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
@@ -53,7 +53,7 @@ hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 lazy_static = "1.4.0"
 proquint = { git = "https://github.com/rubend056/proquint-rs", branch="master"}
-rand = "0.9"
+rand = "0.10"
 diff = "0.1.13"
 axum-client-ip = "1.3.1"
 sonnerie = { git = "https://github.com/rubend056/sonnerie.git", branch = "master"}
@@ -70,7 +70,7 @@ libc = "0.2"
 # The filesystem door (`dacru/`): pure-Rust FUSE, no libfuse at build time
 # — mounting shells out to the system's `fusermount3`. Linux first, and
 # says so; the path map and rooms stay FUSE-agnostic modules.
-fuser = "0.15"
+fuser = "0.18"
 futures = "0.3"
 futures-util = "0.3"
 # Client-side websocket + TLS (the app's one connection home).
@@ -92,13 +92,13 @@ samn-common = { path = "samn-common", features = ["std"] }
 # from `client`'s tree — the app never seals.
 zstd = "0.13"
 chacha20poly1305 = "0.11"
-fastcdc = "4"
+fastcdc = "5"
 ed25519-dalek = "3"
 # Ed25519 identity keys double as X25519 sealing targets (`client::envelope`,
 # D7): same curve, one key on disk, and the conversion lives in one module.
 curve25519-dalek = "5"
 # Escrow object #0 (pool object under a recovery passphrase, workstream C).
-argon2 = "0.5"
+argon2 = "0.6"
 hex = { version = "0.4", features = ["serde"] }
 # The exit hatch's CLI (`pool/src/cli.rs`), which the `talebox` bin mounts
 # as its own subcommands — one `Subcommand` enum, no duplication.

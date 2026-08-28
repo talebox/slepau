@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use axum::http::Method;
-use common::federation::{Doc, NodeEntry, CAP_BLIND, CAP_MEMBER};
+use common::federation::{CAP_BLIND, CAP_MEMBER, Doc, NodeEntry};
 
 use super::*;
 

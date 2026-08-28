@@ -52,7 +52,7 @@ use std::{
 };
 
 pub use client::proto::Sealed;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 
 use crate::utils::pool_dataset;
 
@@ -262,8 +262,10 @@ mod tests {
 	/// other test reads.
 	#[test]
 	fn a_prefix_wins_and_a_missing_one_falls_back() {
-		env::set_var("DB_PATH_CONFTEST", ".tmp/shared.json");
-		env::set_var("CHUNK_DB_PATH_CONFTEST", ".tmp/chunk.json");
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::set_var("DB_PATH_CONFTEST", ".tmp/shared.json") };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::set_var("CHUNK_DB_PATH_CONFTEST", ".tmp/chunk.json") };
 		assert_eq!(
 			Conf::var("chunk", "DB_PATH_CONFTEST").as_deref(),
 			Some(".tmp/chunk.json"),
@@ -275,20 +277,26 @@ mod tests {
 			"no prefix set: the old, unscoped value — bit for bit"
 		);
 		assert_eq!(Conf::var("auth", "NOBODY_SETS_THIS_CONFTEST"), None);
-		env::remove_var("DB_PATH_CONFTEST");
-		env::remove_var("CHUNK_DB_PATH_CONFTEST");
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::remove_var("DB_PATH_CONFTEST") };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::remove_var("CHUNK_DB_PATH_CONFTEST") };
 	}
 
 	#[test]
 	fn an_empty_prefixed_value_is_no_value() {
-		env::set_var("EMPTY_CONFTEST", "shared");
-		env::set_var("MEDIA_EMPTY_CONFTEST", "");
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::set_var("EMPTY_CONFTEST", "shared") };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::set_var("MEDIA_EMPTY_CONFTEST", "") };
 		assert_eq!(
 			Conf::var("media", "EMPTY_CONFTEST").as_deref(),
 			Some("shared")
 		);
-		env::remove_var("EMPTY_CONFTEST");
-		env::remove_var("MEDIA_EMPTY_CONFTEST");
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::remove_var("EMPTY_CONFTEST") };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { env::remove_var("MEDIA_EMPTY_CONFTEST") };
 	}
 
 	#[test]

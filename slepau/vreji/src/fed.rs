@@ -811,9 +811,11 @@ mod tests {
 		);
 
 		let theirs = status_of(12, vec![peer("kilim", 10, 7_200)]);
-		assert!(theirs
-			.verdict()
-			.contains("kilim is 2 hour(s) behind this box"));
+		assert!(
+			theirs
+				.verdict()
+				.contains("kilim is 2 hour(s) behind this box")
+		);
 
 		let ours = status_of(10, vec![peer("kilim", 14, 0)]);
 		assert!(

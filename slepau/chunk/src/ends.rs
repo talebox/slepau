@@ -1,8 +1,8 @@
 use auth::UserClaims;
 use axum::{
+	Json,
 	extract::{Extension, Path},
 	response::IntoResponse,
-	Json,
 };
 use axum_client_ip::XRealIp;
 use axum_extra::TypedHeader;
@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	db::{
+		DB,
 		chunk::ChunkId,
 		dbchunk::DBChunk,
-		view::{ChunkExport, ChunkView, ViewType, CONFLICT_OF},
-		DB,
+		view::{CONFLICT_OF, ChunkExport, ChunkView, ViewType},
 	},
 	format::value_to_html,
 };
@@ -54,15 +54,16 @@ pub async fn chunks_get_id(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	if let Some(chunk) = if user_claims._super {
+	match if user_claims._super {
 		db.read().unwrap().get_chunk_(id)
 	} else {
 		db.read().unwrap().get_chunk(id, &user_claims.user)
 	} {
-		log_actor_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
-		Ok(Json(chunk.read().unwrap().chunk().clone()))
-	} else {
-		Err(DbError::NotFound)
+		Some(chunk) => {
+			log_actor_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
+			Ok(Json(chunk.read().unwrap().chunk().clone()))
+		},
+		_ => Err(DbError::NotFound),
 	}
 }
 fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
@@ -85,37 +86,39 @@ pub async fn page_get_id(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	if let Some(chunk) = if user_claims._super {
+	match if user_claims._super {
 		db.read().unwrap().get_chunk_(id)
 	} else {
 		db.read().unwrap().get_chunk(id, &user_claims.user)
 	} {
-		let mut title: String = "Page".into();
-		let html;
-		{
-			let lock = chunk.read().unwrap();
-			if let Some(v) = lock.get_prop::<String>("title") {
-				title = v
-			};
-			html = value_to_html(&lock.chunk().value);
-		}
-		let id_str = id.to_quint();
-		let page = make_page(
-			&title,
-			&html,
-			if user_claims.user != "public" {
-				Some(&id_str)
-			} else {
-				None
-			},
-		);
-		log_actor_id("chunk_get_page", ip.0, &user_claims.user, id.inner().into());
-		Ok((StatusCode::OK, TypedHeader(ContentType::html()), page))
-	} else {
-		let page = make_page(
-			"Not found",
-			&format!(
-				r#"
+		Some(chunk) => {
+			let mut title: String = "Page".into();
+			let html;
+			{
+				let lock = chunk.read().unwrap();
+				if let Some(v) = lock.get_prop::<String>("title") {
+					title = v
+				};
+				html = value_to_html(&lock.chunk().value);
+			}
+			let id_str = id.to_quint();
+			let page = make_page(
+				&title,
+				&html,
+				if user_claims.user != "public" {
+					Some(&id_str)
+				} else {
+					None
+				},
+			);
+			log_actor_id("chunk_get_page", ip.0, &user_claims.user, id.inner().into());
+			Ok((StatusCode::OK, TypedHeader(ContentType::html()), page))
+		},
+		_ => {
+			let page = make_page(
+				"Not found",
+				&format!(
+					r#"
 			<div style="text-align:center;height:90vh;display:flex;align-content:center;justify-content:center;flex-flow:column;">
 
 			<p><code>{}</code> doesn't have access to <code>{id}</code></p>
@@ -123,15 +126,16 @@ pub async fn page_get_id(
 
 			<div>
 			"#,
-				user_claims.user
-			),
-			None,
-		);
-		Ok((
-			StatusCode::NOT_FOUND,
-			TypedHeader(ContentType::html()),
-			page,
-		))
+					user_claims.user
+				),
+				None,
+			);
+			Ok((
+				StatusCode::NOT_FOUND,
+				TypedHeader(ContentType::html()),
+				page,
+			))
+		},
 	}
 }
 
@@ -422,14 +426,16 @@ mod tests {
 	async fn public_gets_a_shared_chunk_by_id_only() {
 		let (db, id_shared, id_private) = test_setup();
 
-		assert!(chunks_get_id(
-			Path(id_shared),
-			Extension(db.clone()),
-			Extension(user("public")),
-			test_ip(),
-		)
-		.await
-		.is_ok());
+		assert!(
+			chunks_get_id(
+				Path(id_shared),
+				Extension(db.clone()),
+				Extension(user("public")),
+				test_ip(),
+			)
+			.await
+			.is_ok()
+		);
 
 		assert!(
 			chunks_get_id(

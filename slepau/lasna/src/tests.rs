@@ -1,12 +1,12 @@
 use tokio::sync::oneshot;
 
 use crate::{
-	client::{decode_device_id_from_subdomain, extract_host_header, Pending},
+	DeviceId, PENDING_CONNECTIONS, Result, SessionId,
+	client::{Pending, decode_device_id_from_subdomain, extract_host_header},
 	error::Error,
 	handshake::{
-		parse_handshake, read_handshake_line, secret_matches, Handshake, HANDSHAKE_MAX,
+		HANDSHAKE_MAX, Handshake, parse_handshake, read_handshake_line, secret_matches,
 	},
-	DeviceId, Result, SessionId, PENDING_CONNECTIONS,
 };
 
 mod tls;
@@ -155,10 +155,12 @@ fn pending_sessions_dont_leak() {
 	// NEW_CONNECTION write, or the 30s wait timing out.
 	let failed: Result<()> = (|| {
 		let _pending = Pending::new(session_id, tx);
-		assert!(PENDING_CONNECTIONS
-			.read()
-			.unwrap()
-			.contains_key(&session_id));
+		assert!(
+			PENDING_CONNECTIONS
+				.read()
+				.unwrap()
+				.contains_key(&session_id)
+		);
 		Err(Error::DeviceStreamRequestFailed)
 	})();
 

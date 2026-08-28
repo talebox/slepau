@@ -16,7 +16,7 @@ use std::{
 use log::{info, warn};
 use pool::PoolResult;
 
-use super::{Doc, Fed, DOC_FILE, FED_DIR};
+use super::{DOC_FILE, Doc, FED_DIR, Fed};
 
 /// `<pool>/fed/doc.json`, verified against `K_ROOT_PUB`, re-read when it
 /// changes on disk.

@@ -18,7 +18,7 @@ use std::{fs, time::Duration};
 
 use serde_json::json as j;
 
-use crate::node::{self, json, request, safety, until, write_note, Node, Spawn};
+use crate::node::{self, Node, Spawn, json, request, safety, until, write_note};
 
 /// A box whose policy asks for more copies than it can possibly have. Every
 /// seal it makes is short, so anything it calls durable is a claim it cannot
@@ -44,11 +44,7 @@ fn blobs(box_: &Node) -> usize {
 					.flatten()
 					.map(|e| {
 						let path = e.path();
-						if path.is_dir() {
-							count(&path)
-						} else {
-							1
-						}
+						if path.is_dir() { count(&path) } else { 1 }
 					})
 					.sum()
 			})

@@ -5,8 +5,8 @@ use std::{
 	fs,
 	path::{Path, PathBuf},
 	sync::{
-		atomic::{AtomicBool, AtomicU32, Ordering},
 		Arc,
+		atomic::{AtomicBool, AtomicU32, Ordering},
 	},
 };
 
@@ -15,7 +15,7 @@ use pool::release::RootKey;
 
 use super::*;
 use crate::{
-	federation::{DatasetEntry, Fed, NodeEntry, CAP_MEMBER},
+	federation::{CAP_MEMBER, DatasetEntry, Fed, NodeEntry},
 	fenced::Fence,
 	socket::SocketMessage,
 };

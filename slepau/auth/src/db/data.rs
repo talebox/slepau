@@ -22,7 +22,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{invite::Invite, node::Join, DBAuth, MAX_AGE_DEFAULT};
+use super::{DBAuth, MAX_AGE_DEFAULT, invite::Invite, node::Join};
 use crate::user::{Role, User};
 
 /// The shape this file writes today.

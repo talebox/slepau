@@ -17,7 +17,7 @@ use pool::seal::Address;
 // The generated table's constants (`X`, `BLOB`, `HOLDS`…): a runtime rule
 // still routes to the paths `config/routes.toml` names, or the two halves
 // of the door would disagree about where a rewritten request lands.
-use super::{door::routing, Route};
+use super::{Route, door::routing};
 
 /// What the runtime doc layer reads. All-`None` is a federation of zero, in
 /// which every rule it adds is skipped and the door is chapter 2's exactly.
@@ -195,7 +195,7 @@ pub(super) fn foreign(path: &str, placement: Placement) -> Option<Route> {
 				return Some(Route::Owner {
 					node: node.to_owned(),
 					to: format!("{addr}{path}"),
-				})
+				});
 			},
 		}
 	}

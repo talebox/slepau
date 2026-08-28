@@ -42,7 +42,7 @@ use std::{
 	sync::{Arc, OnceLock, RwLock},
 };
 
-use axum::{routing::get, Json, Router};
+use axum::{Json, Router, routing::get};
 use client::{
 	demote::CanonSnapshot,
 	journal::{Entry, Journal},

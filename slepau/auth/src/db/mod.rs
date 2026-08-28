@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use common::utils::{get_secs, DbError, LockedAtomic};
+use common::utils::{DbError, LockedAtomic, get_secs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

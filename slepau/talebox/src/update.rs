@@ -166,7 +166,7 @@ async fn poll_once(
 	may_install: &(dyn Fn(&Release) -> bool + Sync),
 	staged: &mut Option<String>,
 ) -> Outcome {
-	use pool::release::{root_public, Channel, Updater};
+	use pool::release::{Channel, Updater, root_public};
 	let Some(node_pool) = common::init::pool() else {
 		return Outcome::Unchanged;
 	};
@@ -443,10 +443,10 @@ mod tests {
 	use std::{fs, path::Path, sync::atomic::AtomicU32};
 
 	use pool::{
-		release::{
-			host_target, Channel, Kind, NewArtifact, PublishOptions, RootKey, Updater,
-		},
 		Pool,
+		release::{
+			Channel, Kind, NewArtifact, PublishOptions, RootKey, Updater, host_target,
+		},
 	};
 
 	use super::*;
@@ -601,11 +601,12 @@ mod tests {
 
 	#[test]
 	fn a_binary_resolves_to_its_own_folder_and_name() {
-		env::set_var("TALEBOX_BINARY", "/opt/node/talebox-arm");
+		// Tests in this binary don't race on TALEBOX_BINARY.
+		unsafe { env::set_var("TALEBOX_BINARY", "/opt/node/talebox-arm") };
 		let paths = Paths::resolve().unwrap();
 		assert_eq!(paths.dir, PathBuf::from("/opt/node"));
 		assert_eq!(paths.binary, "talebox-arm");
-		env::remove_var("TALEBOX_BINARY");
+		unsafe { env::remove_var("TALEBOX_BINARY") };
 	}
 
 	#[test]

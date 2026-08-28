@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use auth::validate::KP;
-use axum::{error_handling::HandleErrorLayer, routing::get, Extension, Router};
+use axum::{Extension, Router, error_handling::HandleErrorLayer, routing::get};
 use common::{conf::Conf, node::Slepau, sonnerie::compact_service};
 use hyper::StatusCode;
 use tokio::sync::watch;

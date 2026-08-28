@@ -99,7 +99,7 @@ use log::warn;
 
 use crate::{
 	federation::Doc,
-	fenced::{check, Fenced},
+	fenced::{Fenced, check},
 };
 
 /// The one switch. Anything but unset/`0`/`off`/`false`/`no` turns shared-

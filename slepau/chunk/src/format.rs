@@ -1,6 +1,6 @@
 use common::utils::{REGEX_ACCESS, REGEX_TITLE};
 use lazy_static::lazy_static;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{Options, Parser, html};
 use regex::Regex;
 
 fn md_to_html(value: &str) -> String {

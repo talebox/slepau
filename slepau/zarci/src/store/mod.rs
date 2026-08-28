@@ -22,7 +22,7 @@ pub mod defs;
 
 use std::collections::HashMap;
 
-use common::{proquint::Proquint, utils::get_secs};
+use common::utils::get_secs;
 use defs::*;
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +82,8 @@ impl Store {
 		Ok(())
 	}
 
+	// The full rebuild, for when events are edited rather than pushed.
+	#[allow(dead_code)]
 	fn take_stock(&mut self) -> Result<(), StoreError> {
 		let mut new_stock = Default::default();
 		for event in self.events.iter() {
@@ -135,75 +137,91 @@ mod tests {
 	#[test]
 	fn business_logic() {
 		let mut store = Store::default();
-		assert!(store
-			.push(
-				// A shipment came in with 4 of item 55
-				(EventType::Shipment { shipment_id: 1 }, [(55, 4)]).into(),
-			)
-			.is_ok());
+		assert!(
+			store
+				.push(
+					// A shipment came in with 4 of item 55
+					(EventType::Shipment { shipment_id: 1 }, [(55, 4)]).into(),
+				)
+				.is_ok()
+		);
 		assert_eq!(store.stock.get(&55), None);
 
-		assert!(store
-			.push(
-				// We stocked 4 of item 55
-				(EventType::Stocked, [(55, 4)]).into(),
-			)
-			.is_ok());
+		assert!(
+			store
+				.push(
+					// We stocked 4 of item 55
+					(EventType::Stocked, [(55, 4)]).into(),
+				)
+				.is_ok()
+		);
 
 		assert_eq!(store.stock.get(&55), Some(&4));
 
-		assert!(store
-			.push(
-				// Someone ordered 1 of item 55
-				(EventType::Order { order_id: 2 }, [(55, 1)]).into(),
-			)
-			.is_ok());
+		assert!(
+			store
+				.push(
+					// Someone ordered 1 of item 55
+					(EventType::Order { order_id: 2 }, [(55, 1)]).into(),
+				)
+				.is_ok()
+		);
 
 		assert_eq!(store.stock.get(&55), Some(&3));
 
-		assert!(store
-			.push(
-				// Lost 2 of item 55
-				(EventType::Lost, [(55, 2)]).into(),
-			)
-			.is_ok());
-
-		assert_eq!(store.stock.get(&55), Some(&1));
-
-		assert!(store
-			.push(
-				// Fulfilled 1 item 55 for order 2
-				(
-					EventType::Fullfilled {
-						order_id: 2,
-						package_id: 1,
-					},
-					[(55, 2)],
+		assert!(
+			store
+				.push(
+					// Lost 2 of item 55
+					(EventType::Lost, [(55, 2)]).into(),
 				)
-					.into(),
-			)
-			.is_ok());
-		assert!(store
-			.push(
-				// Someone ordered 1 of item 55 on order 3
-				(EventType::Order { order_id: 3 }, [(55, 1)]).into(),
-			)
-			.is_ok());
-		assert_eq!(store.stock.get(&55), Some(&0));
-		assert!(store
-			.push(
-				// Someone cancelled 1 of item 55 on order 3
-				(EventType::Cancel { order_id: 3 }, [(55, 1)]).into(),
-			)
-			.is_ok());
+				.is_ok()
+		);
+
 		assert_eq!(store.stock.get(&55), Some(&1));
 
-		assert!(store
-			.push(
-				// Someone tried ordering 2 of item 55 on order 10
-				(EventType::Order { order_id: 10 }, [(55, 2)]).into(),
-			)
-			.is_err());
+		assert!(
+			store
+				.push(
+					// Fulfilled 1 item 55 for order 2
+					(
+						EventType::Fullfilled {
+							order_id: 2,
+							package_id: 1,
+						},
+						[(55, 2)],
+					)
+						.into(),
+				)
+				.is_ok()
+		);
+		assert!(
+			store
+				.push(
+					// Someone ordered 1 of item 55 on order 3
+					(EventType::Order { order_id: 3 }, [(55, 1)]).into(),
+				)
+				.is_ok()
+		);
+		assert_eq!(store.stock.get(&55), Some(&0));
+		assert!(
+			store
+				.push(
+					// Someone cancelled 1 of item 55 on order 3
+					(EventType::Cancel { order_id: 3 }, [(55, 1)]).into(),
+				)
+				.is_ok()
+		);
+		assert_eq!(store.stock.get(&55), Some(&1));
+
+		assert!(
+			store
+				.push(
+					// Someone tried ordering 2 of item 55 on order 10
+					(EventType::Order { order_id: 10 }, [(55, 2)]).into(),
+				)
+				.is_err()
+		);
 		assert_eq!(store.stock.get(&55), Some(&1));
 	}
 }

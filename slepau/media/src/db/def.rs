@@ -6,17 +6,17 @@ use std::{
 
 use common::{
 	proquint::Proquint,
-	utils::{get_secs, DbError, LockedAtomic},
+	utils::{DbError, LockedAtomic, get_secs},
 };
 use log::info;
 use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
+	DB, Media, MediaId, MediaStats, VersionInfo,
 	plan::{self, Plan, VERSIONS_CAP},
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
-	Media, MediaId, MediaStats, VersionInfo, DB,
 };
 
 impl DB {
@@ -692,7 +692,7 @@ mod test {
 	use media::test_env;
 
 	use super::*;
-	use crate::db::{meta::FileMeta, probe::SourceKind, task::Task, VersionInfo};
+	use crate::db::{VersionInfo, meta::FileMeta, probe::SourceKind, task::Task};
 
 	// Every test in here can reach `MEDIA_FOLDER`/`CACHE_FOLDER`, directly or
 	// through one of `DB`'s path helpers. They default to paths relative to
@@ -1114,14 +1114,18 @@ mod test {
 			media.meta.probe.is_none(),
 			"contradictory probe is forgotten"
 		);
-		assert!(media
-			.versions
-			.get(&VersionString::from("max=100x100"))
-			.is_none());
-		assert!(media
-			.versions
-			.get(&VersionString::from("max=200x200"))
-			.is_some());
+		assert!(
+			media
+				.versions
+				.get(&VersionString::from("max=100x100"))
+				.is_none()
+		);
+		assert!(
+			media
+				.versions
+				.get(&VersionString::from("max=200x200"))
+				.is_some()
+		);
 
 		// An svg sniffed as Vector while its mime says text/plain isn't a
 		// contradiction — from_mime knows nothing there
@@ -1269,9 +1273,10 @@ mod test {
 
 		// Fill to exactly the cap: the default plus cap-1 crops. crop(0) and
 		// crop(1) tie for least-used; the rest are busier.
-		assert!(db
-			.record_version(id, protected.clone(), entry(1, 9))
-			.is_none());
+		assert!(
+			db.record_version(id, protected.clone(), entry(1, 9))
+				.is_none()
+		);
 		for i in 0..VERSIONS_CAP - 1 {
 			let info = match i {
 				0 => entry(10, 10),

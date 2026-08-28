@@ -16,7 +16,7 @@ use server::spawn_server;
 use tls::{Leg, Tls};
 use tokio::{
 	io::WriteHalf,
-	sync::{oneshot, RwLock},
+	sync::{RwLock, oneshot},
 	time::sleep,
 };
 

@@ -18,7 +18,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use crate::node::{self, chunk_read, until, Node, Spawn};
+use crate::node::{self, Node, Spawn, chunk_read, until};
 
 /// A websocket, hand-rolled. The alternative is a client dependency in a test
 /// whose whole subject is what the server does to a connection it holds.

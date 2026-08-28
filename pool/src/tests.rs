@@ -5,14 +5,13 @@ use std::{
 };
 
 use crate::{
-	chunker,
+	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Spread, chunker,
 	head::{
-		Applied, Head, NodeKey, Pen, SignedHead, APPLIED_MAX_BYTES, HEAD_FORMAT,
-		HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
+		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
+		Head, NodeKey, Pen, SignedHead,
 	},
 	scrub::{GcSkipped, Retention},
 	seal::{Address, FamilyKey},
-	Budget, Node, Policy, Pool, PoolError, Spread, FED_DOC_FILE, SECS_IN_DAY,
 };
 
 /// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
@@ -929,9 +928,11 @@ fn retention_parses() {
 	assert_eq!(policy.copies, 1);
 	assert_eq!(policy.spread, Spread::Households);
 	assert_eq!(policy.keep.daily, 30);
-	assert!(serde_json::to_string(&policy)
-		.unwrap()
-		.contains(r#""30d,6m""#));
+	assert!(
+		serde_json::to_string(&policy)
+			.unwrap()
+			.contains(r#""30d,6m""#)
+	);
 }
 
 #[test]
@@ -1011,9 +1012,11 @@ fn a_shortfall_is_a_state_not_an_error() {
 	// A dedup hit is a claim, not a shortcut: the same content put twice is
 	// the same address, and still comes through ensure_durable.
 	assert_eq!(pool.put_sealed(b"the family album").unwrap(), address);
-	assert!(pool
-		.ensure_durable(&address, &one, &[pool.self_node()])
-		.is_ok());
+	assert!(
+		pool
+			.ensure_durable(&address, &one, &[pool.self_node()])
+			.is_ok()
+	);
 
 	// Claiming something the pool doesn't hold is a real error
 	let missing = Address::of(b"never sealed");
@@ -1351,9 +1354,11 @@ fn a_stage_still_publishes_what_it_does_own() {
 	pool
 		.snapshot("ridif/chunk", b"mine", &Budget::unlimited())
 		.expect("the stage owns this one");
-	assert!(pool
-		.snapshot("tuvok/chunk", b"not mine", &Budget::unlimited())
-		.is_err());
+	assert!(
+		pool
+			.snapshot("tuvok/chunk", b"not mine", &Budget::unlimited())
+			.is_err()
+	);
 }
 
 /// **A stage never claims ownership.** There is no code path from "I
@@ -1386,9 +1391,11 @@ fn a_stage_never_claims_ownership() {
 		Pen::stage(),
 		"holding five of the owner's heads is holding bytes, never a pen"
 	);
-	assert!(pool
-		.snapshot("tuvok/chunk", b"still not mine", &Budget::unlimited())
-		.is_err());
+	assert!(
+		pool
+			.snapshot("tuvok/chunk", b"still not mine", &Budget::unlimited())
+			.is_err()
+	);
 }
 
 /// The refusal is a value, not a signature check: it says the same thing
@@ -1416,28 +1423,32 @@ fn an_address_is_lowercase_hex_and_round_trips() {
 	let address = Address::of(b"blob");
 	let hex = address.to_hex();
 	assert_eq!(hex.len(), 64);
-	assert!(hex
-		.chars()
-		.all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+	assert!(
+		hex
+			.chars()
+			.all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+	);
 	assert_eq!(hex.parse::<Address>().unwrap(), address);
 	assert!("nope".parse::<Address>().is_err());
 	let json = serde_json::to_string(&address).unwrap();
 	assert_eq!(json, format!("\"{hex}\""));
 	assert_eq!(serde_json::from_str::<Address>(&json).unwrap(), address);
 	// A head serializes to something a human can read in a folder
-	assert!(serde_json::to_string(&SignedHead {
-		head: Head {
-			format: HEAD_FORMAT,
-			dataset: "chunk".into(),
-			manifest: address,
-			seq: 1,
-			secs: 0,
-			key_epoch: 0,
-			applied: Applied::default(),
-		},
-		node: [0; 32],
-		sig: [0; 64],
-	})
-	.unwrap()
-	.contains(&hex));
+	assert!(
+		serde_json::to_string(&SignedHead {
+			head: Head {
+				format: HEAD_FORMAT,
+				dataset: "chunk".into(),
+				manifest: address,
+				seq: 1,
+				secs: 0,
+				key_epoch: 0,
+				applied: Applied::default(),
+			},
+			node: [0; 32],
+			sig: [0; 64],
+		})
+		.unwrap()
+		.contains(&hex)
+	);
 }

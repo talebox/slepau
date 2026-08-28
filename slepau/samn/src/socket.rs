@@ -2,13 +2,13 @@ use std::{collections::VecDeque, net::SocketAddr, time::Instant};
 
 use auth::UserClaims;
 use axum::{
+	Extension,
 	extract::{ConnectInfo, WebSocketUpgrade},
 	response::Response,
-	Extension,
 };
 use common::{
 	proquint::Proquint,
-	socket::{handle_socket, ResourceSender, SocketMessage},
+	socket::{ResourceSender, SocketMessage, handle_socket},
 	utils::LockedAtomic,
 };
 use log::info;
@@ -17,9 +17,9 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use crate::{
-	db::{NodeUiData, DB},
+	db::{DB, NodeUiData},
 	serve::socket_opts,
-	views::{self, limb_history, LimbQuery},
+	views::{self, LimbQuery, limb_history},
 };
 
 pub async fn websocket_handler(

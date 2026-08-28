@@ -47,7 +47,7 @@ use std::{
 
 use common::federation::{Fed, SignedDoc};
 use log::debug;
-use pool::{seal::write_key32, Pool, PoolError, PoolResult, K_ROOT_PUB};
+use pool::{K_ROOT_PUB, Pool, PoolError, PoolResult, seal::write_key32};
 use serde::{Deserialize, Serialize};
 
 use crate::blob::Http;

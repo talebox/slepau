@@ -34,11 +34,11 @@
 use std::sync::Arc;
 
 use auth::{
-	db::{invite::DeskInvite, node::Join, DBAuth},
-	fed::Ceremony,
 	UserClaims,
+	db::{DBAuth, invite::DeskInvite, node::Join},
+	fed::Ceremony,
 };
-use axum::{extract::Extension, routing::get, Json, Router};
+use axum::{Json, Router, extract::Extension, routing::get};
 use common::utils::{DbError, LockedAtomic};
 use serde::Serialize;
 

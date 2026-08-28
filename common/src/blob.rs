@@ -60,7 +60,7 @@
 use std::path::Path;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use pool::{seal::read_key32, PoolError, PoolResult};
+use pool::{PoolError, PoolResult, seal::read_key32};
 
 use crate::federation::{Doc, NodeEntry};
 

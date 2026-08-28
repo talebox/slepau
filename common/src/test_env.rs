@@ -51,7 +51,8 @@ pub fn log_db() -> &'static Path {
 		fs::remove_dir_all(LOG_DIR).ok();
 		fs::create_dir_all(LOG_DIR)
 			.unwrap_or_else(|err| panic!("can't make {LOG_DIR}: {err}"));
-		std::env::set_var("DB_PATH_LOG", LOG_DIR);
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("DB_PATH_LOG", LOG_DIR) };
 		crate::sonnerie::init();
 		crate::vreji::log_inline();
 	});

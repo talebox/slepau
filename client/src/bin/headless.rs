@@ -19,7 +19,7 @@ use std::{env, path::PathBuf, sync::Arc};
 
 use client::{
 	cache::Cache,
-	conn::{self, Config, Event, Handle, NodeUploader, Status, Uploads, MEDIA_POST},
+	conn::{self, Config, Event, Handle, MEDIA_POST, NodeUploader, Status, Uploads},
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 	upload::Spool,

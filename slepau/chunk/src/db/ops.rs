@@ -4,7 +4,7 @@ use client::union::Held;
 use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 
-use super::{chunk::ChunkId, DBMap, DB};
+use super::{DB, DBMap, chunk::ChunkId};
 
 /// A client-minted op id, naming one queued write
 pub type OpId = Proquint<u32>;

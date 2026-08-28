@@ -1,8 +1,8 @@
-# Not a workspace member yet: tavla keeps edition 2024 and newer deps
-# (reqwest 0.13, rand 0.10, …) until the workspace catches up. The empty
-# [workspace] below keeps cargo from trying to join the parent one.
+# Not a workspace member yet — the workspace has caught up (edition 2024,
+# rand 0.10), so only the wiring below remains. The empty [workspace] table
+# keeps cargo from trying to join the parent one until then.
 #
-# Wire-in checklist (when the workspace upgrades):
+# Wire-in checklist:
 #   - drop the [workspace] table and add "slepau/tavla" to the root members
 #   - move shared deps to `dep.workspace = true`
 #   - swap `version`/`edition` to `.workspace = true`

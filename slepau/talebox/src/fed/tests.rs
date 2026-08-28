@@ -28,26 +28,26 @@ use std::{
 	net::SocketAddr,
 	path::PathBuf,
 	sync::{
-		atomic::{AtomicU32, Ordering},
 		Arc, OnceLock,
+		atomic::{AtomicU32, Ordering},
 	},
 	time::Duration,
 };
 
 use client::journal::Journal;
 use common::{
-	federation::{DatasetEntry, Doc, Fed, NodeEntry, SignedDoc, CAP_MEMBER, CAP_ROOT},
+	federation::{CAP_MEMBER, CAP_ROOT, DatasetEntry, Doc, Fed, NodeEntry, SignedDoc},
 	fenced::Fence,
 	node::Plane,
-	socket::{ResourceMessage, ResourceSender, SocketMessage, PEN_MOVED},
+	socket::{PEN_MOVED, ResourceMessage, ResourceSender, SocketMessage},
 	stage::{self, Reach},
-	wire::{Beacon, Ping, Wire, WireHandle, WireKey, WIRE_QUEUE},
+	wire::{Beacon, Ping, WIRE_QUEUE, Wire, WireHandle, WireKey},
 };
 use pool::{
+	Pool, PoolError,
 	head::{Applied, Head, NodeKey, Pen, SignedHead},
 	release::{Gate, RootKey},
-	seal::{write_key32, Address},
-	Pool, PoolError,
+	seal::{Address, write_key32},
 };
 use tokio::{
 	sync::{broadcast, watch},

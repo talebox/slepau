@@ -29,7 +29,8 @@ pub fn devices() {
 			"/../../.tmp/test_chunk_devices.json"
 		);
 		std::fs::remove_file(path).ok();
-		std::env::set_var("DEVICES_PATH", path);
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("DEVICES_PATH", path) };
 	});
 }
 
@@ -40,6 +41,7 @@ pub fn pocket() {
 	POCKET.call_once(|| {
 		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/test_chunk_pocket");
 		std::fs::remove_dir_all(dir).ok();
-		std::env::set_var("POCKET_DIR", dir);
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("POCKET_DIR", dir) };
 	});
 }

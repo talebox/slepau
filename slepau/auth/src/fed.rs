@@ -50,14 +50,14 @@ use std::{
 	sync::Arc,
 };
 
-use axum::{response::IntoResponse, Json};
+use axum::{Json, response::IntoResponse};
 use common::{
-	federation::{Doc, Fed, NodeEntry, Pin, SignedDoc, Tier, CAP_MEMBER, CAP_ROOT},
+	federation::{CAP_MEMBER, CAP_ROOT, Doc, Fed, NodeEntry, Pin, SignedDoc, Tier},
 	utils::DbError,
 	wire::WireHandle,
 };
 use hyper::StatusCode;
-use pool::{head::Heads, release::RootKey, seal::read_key32, PoolError, PoolResult};
+use pool::{PoolError, PoolResult, head::Heads, release::RootKey, seal::read_key32};
 use serde::{Deserialize, Serialize};
 
 use crate::db::node::Join;
@@ -199,7 +199,7 @@ impl Ceremony {
 					"This box has no family root key yet, so it couldn't tell your \
 					 family's doc from a stranger's. First boot writes one, and joining \
 					 a family hands one over.",
-				)
+				);
 			},
 		};
 		match Fed::open(pool_root, root) {

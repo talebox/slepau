@@ -16,16 +16,16 @@ use std::{
 };
 
 use axum::{
+	Router,
 	extract::{
-		ws::{Message, WebSocket, WebSocketUpgrade},
 		ConnectInfo,
+		ws::{Message, WebSocket, WebSocketUpgrade},
 	},
 	routing::get,
-	Router,
 };
 use common::{
 	federation::{Doc, SignedDoc},
-	wire::{verify_proof, Backoff, Hello, Peer, Proof, Wire, WireKey, WIRE_QUEUE},
+	wire::{Backoff, Hello, Peer, Proof, WIRE_QUEUE, Wire, WireKey, verify_proof},
 };
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
@@ -37,19 +37,18 @@ use tokio::{
 	time,
 };
 use tokio_rustls::{
-	rustls::{pki_types::ServerName, ClientConfig, RootCertStore},
 	TlsConnector,
+	rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
 use tokio_tungstenite::{
-	client_async,
-	tungstenite::{handshake::client::generate_key, http::Request, Message as Frame},
-	WebSocketStream,
+	WebSocketStream, client_async,
+	tungstenite::{Message as Frame, handshake::client::generate_key, http::Request},
 };
 
 // Every rule this file acts on is decided next door: [`Node`] holds what
 // the box believes, [`inbound`] says what a frame is answered with. This
 // file owns none of them — it owns the socket they travel on.
-use super::node::{inbound, Node};
+use super::node::{Node, inbound};
 
 /// The beacon cadence — the same twenty seconds the socket layer already
 /// pings on, so a proxy that would drop an idle connection sees traffic on

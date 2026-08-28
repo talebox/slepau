@@ -12,7 +12,7 @@
 
 use serde_json::json as j;
 
-use super::{cookie_of, json, request, Node};
+use super::{Node, cookie_of, json, request};
 
 /// The first `POST /register` on an empty DB is the bootstrap arm: it mints
 /// the super. It hands back a sentence, not a session — the login is

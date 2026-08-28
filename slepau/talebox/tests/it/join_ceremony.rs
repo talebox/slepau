@@ -22,7 +22,7 @@
 
 use serde_json::json as j;
 
-use crate::node::{self, founded, json, request, until, Node, Spawn, CEREMONY};
+use crate::node::{self, CEREMONY, Node, Spawn, founded, json, request, until};
 
 /// north: a founding box, past its own first boot, with an admin to click
 /// with. The gate is on because the doc it signs at epoch 1 is what the whole

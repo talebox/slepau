@@ -1,13 +1,13 @@
 use argon2::{
-	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
 	Argon2,
+	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
 };
 use common::utils::{
 	DbError, REGEX_PASSWORD, REGEX_PASSWORD_HUMAN, REGEX_USERNAME, REGEX_USERNAME_HUMAN,
 };
 use rand_core::OsRng;
 
-use super::{blacklist::BLACKLIST, Device, Session, User, SESSIONS_MAX};
+use super::{Device, SESSIONS_MAX, Session, User, blacklist::BLACKLIST};
 use crate::device::DEVICES_MAX;
 
 #[allow(dead_code)]

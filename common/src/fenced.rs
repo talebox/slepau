@@ -54,16 +54,16 @@
 use std::{
 	fmt,
 	sync::{
-		atomic::{AtomicU64, Ordering},
 		Arc,
+		atomic::{AtomicU64, Ordering},
 	},
 };
 
 use axum::{
+	Json,
 	extract::{Extension, Request},
 	middleware::Next,
 	response::{IntoResponse, Response},
-	Json,
 };
 use hyper::{Method, StatusCode};
 use proquint::Quintable;

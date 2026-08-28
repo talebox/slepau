@@ -23,7 +23,7 @@ use std::{
 	process::Command,
 };
 
-use crate::node::{self, founded, request, Node};
+use crate::node::{self, Node, founded, request};
 
 /// The note a family would look for, and the exact words they would search on.
 const NOTE: &str = "# Groceries\nmilk, bread, the good coffee";

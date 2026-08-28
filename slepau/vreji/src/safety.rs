@@ -41,12 +41,12 @@
 
 use std::{path::Path, process::Command};
 
-use auth::{UserClaims, CAP_STATUS_READ};
-use axum::{response::IntoResponse, Extension, Json};
+use auth::{CAP_STATUS_READ, UserClaims};
+use axum::{Extension, Json, response::IntoResponse};
 use common::{
 	sonnerie::db,
-	utils::{get_secs, DbError, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR},
-	vreji::{log_node, RecordValues},
+	utils::{DbError, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
+	vreji::{RecordValues, log_node},
 };
 use serde::Serialize;
 use sonnerie::DatabaseReader;
@@ -670,7 +670,7 @@ mod tests {
 
 	use chrono::NaiveDateTime;
 	use pool::release::version_number;
-	use sonnerie::{record, CreateTx};
+	use sonnerie::{CreateTx, record};
 
 	use super::*;
 

@@ -2,8 +2,8 @@ use std::{
 	collections::HashSet,
 	net::SocketAddr,
 	sync::{
-		atomic::{AtomicUsize, Ordering},
 		Arc, OnceLock, RwLock,
+		atomic::{AtomicUsize, Ordering},
 	},
 	time::Duration,
 };
@@ -12,7 +12,7 @@ use axum::extract::ws::{Message, WebSocket};
 /// The wire types live in `client::proto` (pure serde + brotli, so the
 /// app core can share them); this module keeps the axum loop and adapts
 /// the codec. Every `common::socket::SocketMessage` path still compiles.
-pub use client::proto::{mint_op, MessageType, Sealed, SocketMessage, SEALED};
+pub use client::proto::{MessageType, SEALED, Sealed, SocketMessage, mint_op};
 use futures::{SinkExt, StreamExt};
 use log::{error, info};
 use serde::Serialize;

@@ -3,8 +3,8 @@
 use std::{fmt, fs, path::Path, str::FromStr};
 
 use chacha20poly1305::{
-	aead::{Aead, Payload},
 	KeyInit, XChaCha20Poly1305, XNonce,
+	aead::{Aead, Payload},
 };
 
 /// The AEAD over a 32-byte key. The key types *are* `[u8; 32]`, so there is
@@ -12,7 +12,7 @@ use chacha20poly1305::{
 pub(crate) fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
 	XChaCha20Poly1305::new(key.into())
 }
-use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{PoolError, PoolResult};
 

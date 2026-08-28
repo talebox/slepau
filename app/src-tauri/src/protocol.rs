@@ -19,8 +19,8 @@ use std::sync::Arc;
 use client::secret::TokenStore;
 use log::{debug, warn};
 use tauri::{
-	http::{header, Request, Response, StatusCode},
 	AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder,
+	http::{Request, Response, StatusCode, header},
 };
 
 use crate::{core::Shell, http};

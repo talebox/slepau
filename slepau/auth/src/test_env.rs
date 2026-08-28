@@ -54,10 +54,14 @@ pub fn init() {
 		std::fs::write(&public, kp.public.as_bytes()).unwrap();
 		std::fs::write(&secret, kp.secret.as_bytes()).unwrap();
 
-		std::env::set_var("K_PUBLIC", public);
-		std::env::set_var("K_SECRET", secret);
-		std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
-		std::env::set_var("DEVICES_PATH", dir.join("devices.json"));
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_PUBLIC", public) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_SECRET", secret) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
 
 		common::test_env::log_db();
 	});

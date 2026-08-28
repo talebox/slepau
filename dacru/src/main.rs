@@ -214,7 +214,8 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 
 	// The mount first, so a failure (bad dir, fuse missing) is the only
 	// output — no wire chatter after a doomed start.
-	let options = [
+	let mut options = fuser::Config::default();
+	options.mount_options = vec![
 		fuser::MountOption::FSName("dacru".into()),
 		fuser::MountOption::NoAtime,
 		fuser::MountOption::DefaultPermissions,
@@ -237,7 +238,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		// A kill must not strand the kernel mount ("Transport endpoint is
 		// not connected") — unmount on SIGINT/SIGTERM, which ends `run()`.
 		rt.spawn(async move {
-			use tokio::signal::unix::{signal, SignalKind};
+			use tokio::signal::unix::{SignalKind, signal};
 			let mut int = signal(SignalKind::interrupt()).expect("a signal handler");
 			let mut term = signal(SignalKind::terminate()).expect("a signal handler");
 			tokio::select! {

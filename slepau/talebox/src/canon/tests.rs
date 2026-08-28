@@ -17,8 +17,8 @@ use std::{
 	fs,
 	path::PathBuf,
 	sync::{
-		atomic::{AtomicU16, Ordering},
 		Arc,
+		atomic::{AtomicU16, Ordering},
 	},
 };
 
@@ -28,13 +28,13 @@ use client::{
 	union::Took,
 };
 use common::{
-	federation::{Doc, NodeEntry, CAP_MEMBER},
+	federation::{CAP_MEMBER, Doc, NodeEntry},
 	node::{Intake, Plane as NodePlane},
 };
 use pool::{
+	Budget, Pool,
 	head::{Applied, Head, NodeKey, SignedHead},
 	seal::write_key32,
-	Budget, Pool,
 };
 
 use super::*;

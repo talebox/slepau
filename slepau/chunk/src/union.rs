@@ -73,7 +73,7 @@
 
 use std::collections::HashSet;
 
-use client::union::{wanted, Cargo, Carried, Held, Landing, Landings, Offer, UNION_MAX};
+use client::union::{Cargo, Carried, Held, Landing, Landings, Offer, UNION_MAX, wanted};
 use common::{
 	fenced::Fence,
 	node::Intake,

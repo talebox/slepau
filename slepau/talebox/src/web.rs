@@ -113,11 +113,11 @@ mod plane;
 use std::{future::IntoFuture, net::SocketAddr, str::FromStr, sync::Arc};
 
 use axum::{
+	Router,
 	extract::Request,
-	http::{header, Method, StatusCode},
+	http::{Method, StatusCode, header},
 	response::{IntoResponse, Response},
 	routing::get,
-	Router,
 };
 pub use door::*;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
@@ -159,8 +159,12 @@ pub async fn spawn(
 
 	let dist = Dist::resolve();
 	match dist.len() {
-		Some(n) => info!("[talebox] Front door on '{socket}': {n} embedded web files + every carried slepau."),
-		None => info!("[talebox] Front door on '{socket}': the web from {dist:?} + every carried slepau."),
+		Some(n) => info!(
+			"[talebox] Front door on '{socket}': {n} embedded web files + every carried slepau."
+		),
+		None => info!(
+			"[talebox] Front door on '{socket}': the web from {dist:?} + every carried slepau."
+		),
 	}
 
 	let listener = tokio::net::TcpListener::bind(socket)

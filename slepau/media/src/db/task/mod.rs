@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::{
+	DB, Media,
 	probe::SourceKind,
 	version::{VersionReference, VersionString},
-	Media, DB,
 };
 
 pub mod convert;
@@ -287,7 +287,7 @@ pub async fn conversion_service(
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::{meta::FileMeta, MediaId};
+	use crate::db::{MediaId, meta::FileMeta};
 
 	fn db_with_media(mime: &str) -> (DB, MediaId) {
 		let mut db = DB::default();

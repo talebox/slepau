@@ -9,18 +9,18 @@
 use std::{
 	collections::{BTreeMap, HashMap, HashSet},
 	sync::{
-		atomic::{AtomicUsize, Ordering},
 		Arc, Mutex,
+		atomic::{AtomicUsize, Ordering},
 	},
 };
 
 use crate::{
+	Budget, NoWire, Node, Placer, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY, Spread,
 	head::Head,
 	scrub::{HealLedger, HealOpts},
 	seal::Address,
 	store::Store,
 	tests::{age_out, dbish, node_key, pool},
-	Budget, NoWire, Node, Placer, Policy, Pool, PoolError, PoolResult, Spread, SECS_IN_DAY,
 };
 
 // ── scaffolding ────────────────────────────────────────────────────────
@@ -427,11 +427,13 @@ fn heal_waits_out_the_hysteresis_window_then_repairs() {
 	assert_eq!((third.short, third.repaired, third.deferred), (0, 0, 0));
 	assert!(HealLedger::read(&ledger).since.is_empty());
 	for address in &blobs {
-		assert!(pool
-			.ensure_durable(address, &Policy::default(), &nodes)
-			.unwrap()
-			.shortfall
-			.is_none());
+		assert!(
+			pool
+				.ensure_durable(address, &Policy::default(), &nodes)
+				.unwrap()
+				.shortfall
+				.is_none()
+		);
 	}
 }
 

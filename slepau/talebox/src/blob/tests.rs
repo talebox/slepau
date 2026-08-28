@@ -15,8 +15,8 @@ use std::{
 	sync::atomic::{AtomicU16, Ordering},
 };
 
-use common::federation::{NodeEntry, SignedDoc, CAP_BLIND, CAP_MEMBER, CAP_MOBILE};
-use pool::{release::RootKey, scrub::HealOpts, seal::write_key32, Policy, Spread};
+use common::federation::{CAP_BLIND, CAP_MEMBER, CAP_MOBILE, NodeEntry, SignedDoc};
+use pool::{Policy, Spread, release::RootKey, scrub::HealOpts, seal::write_key32};
 
 use super::*;
 use crate::web::Dist;

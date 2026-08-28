@@ -3,21 +3,21 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::utils::{diff_calc, DbError, LockedAtomic, LockedWeak};
+use common::utils::{DbError, LockedAtomic, LockedWeak, diff_calc};
 /**
  * A DB without a reference (normalized title) implementation and actual dynamic memory pointers instead of repetitive lookups.
  * Should be orders of magnitud simpler and faster.
  */
 use log::error;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{
+	DB, DBMap, GraphView,
 	chunk::{Chunk, ChunkId},
 	dbchunk::DBChunk,
 	ops::OpRing,
 	user_access::{Access, UserAccess},
-	DBMap, GraphView, DB,
 };
 
 /**
@@ -117,11 +117,7 @@ impl DB {
 											}
 										}
 									}
-									if g {
-										Some(v.to_owned())
-									} else {
-										None
-									}
+									if g { Some(v.to_owned()) } else { None }
 								})
 								.collect(),
 						)
@@ -285,26 +281,29 @@ impl DB {
 
 		let diff_users;
 		// let diff_props;
-		if let Some(chunk_old) = self.chunks.get(&chunk.chunk().id).cloned() {
-			// Updating
-			let chunk_old = chunk_old.write().unwrap();
+		match self.chunks.get(&chunk.chunk().id).cloned() {
+			Some(chunk_old) => {
+				// Updating
+				let chunk_old = chunk_old.write().unwrap();
 
-			// Perform update check
-			if !chunk_old.try_clone_to(&mut chunk, user) {
-				return Err(DbError::AuthError);
-			}
+				// Perform update check
+				if !chunk_old.try_clone_to(&mut chunk, user) {
+					return Err(DbError::AuthError);
+				}
 
-			// Find diff, link and insert
-			diff_users = chunk_old.access_diff(Some(&chunk));
-			// diff_props = chunk_old.props_diff(Some(&chunk));
-		} else {
-			// Creating
-			// If creating a chunk, user has to be same as Chunk owner
-			chunk.set_owner(user.to_owned());
+				// Find diff, link and insert
+				diff_users = chunk_old.access_diff(Some(&chunk));
+				// diff_props = chunk_old.props_diff(Some(&chunk));
+			},
+			_ => {
+				// Creating
+				// If creating a chunk, user has to be same as Chunk owner
+				chunk.set_owner(user.to_owned());
 
-			// Find diff, link and insert
-			diff_users = chunk.access_diff(None);
-			// diff_props = chunk.props_diff(None);
+				// Find diff, link and insert
+				diff_users = chunk.access_diff(None);
+				// diff_props = chunk.props_diff(None);
+			},
 		}
 
 		let id = chunk.chunk().id;

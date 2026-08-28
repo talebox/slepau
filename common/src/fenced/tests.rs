@@ -6,12 +6,12 @@ use std::{
 	sync::atomic::{AtomicU32, Ordering},
 };
 
-use axum::{body::Body, http::Request, middleware, routing::get, Router};
+use axum::{Router, body::Body, http::Request, middleware, routing::get};
 use pool::release::RootKey;
 use tower::ServiceExt;
 
 use super::*;
-use crate::federation::{DatasetEntry, NodeEntry, SignedDoc, CAP_MEMBER};
+use crate::federation::{CAP_MEMBER, DatasetEntry, NodeEntry, SignedDoc};
 
 // ── scaffolding ────────────────────────────────────────────────────────
 

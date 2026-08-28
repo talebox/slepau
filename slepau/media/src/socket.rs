@@ -2,12 +2,12 @@ use std::{collections::VecDeque, net::SocketAddr};
 
 use auth::UserClaims;
 use axum::{
+	Extension,
 	extract::{ConnectInfo, WebSocketUpgrade},
 	response::Response,
-	Extension,
 };
 use common::{
-	socket::{handle_socket, ResourceSender, SocketMessage},
+	socket::{ResourceSender, SocketMessage, handle_socket},
 	utils::LockedAtomic,
 };
 use log::info;
@@ -16,8 +16,8 @@ use tokio::sync::watch;
 
 use crate::{
 	db::{
+		DB, MediaId,
 		view::{Cursor, CursorQuery, MediaVec, SortType},
-		MediaId, DB,
 	},
 	serve::socket_opts,
 };
@@ -150,11 +150,11 @@ mod tests {
 
 	use super::*;
 	use crate::db::{
+		Media,
 		meta::FileMeta,
 		probe::{Probe, SourceKind},
 		version::{VersionReference, VersionString},
 		view::KindFacet,
-		Media,
 	};
 
 	/// An in-memory DB (`DB::default` touches no disk)

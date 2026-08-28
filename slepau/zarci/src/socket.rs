@@ -2,12 +2,12 @@ use std::{collections::VecDeque, net::SocketAddr};
 
 use auth::UserClaims;
 use axum::{
+	Extension,
 	extract::{ConnectInfo, WebSocketUpgrade},
 	response::Response,
-	Extension,
 };
 use common::{
-	socket::{handle_socket, MessageType, ResourceSender, SocketMessage},
+	socket::{MessageType, ResourceSender, SocketMessage, handle_socket},
 	utils::LockedAtomic,
 };
 use log::info;
@@ -16,8 +16,8 @@ use tokio::sync::watch;
 use crate::{
 	serve::socket_opts,
 	store::{
-		defs::{ItemId, Product},
 		Store,
+		defs::{ItemId, Product},
 	},
 };
 
@@ -90,7 +90,7 @@ fn dispatch(
 							&format!("Id couldn't be parsed: {:?}", err),
 						)
 							.into(),
-					))
+					));
 				},
 			}
 		} else {
@@ -216,11 +216,12 @@ mod tests {
 		let db = test_db();
 		let r = dispatch(msg("products/not_a_quint"), &db).unwrap().unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
-		assert!(r
-			.value
-			.as_deref()
-			.unwrap()
-			.starts_with("\"Id couldn't be parsed"));
+		assert!(
+			r.value
+				.as_deref()
+				.unwrap()
+				.starts_with("\"Id couldn't be parsed")
+		);
 	}
 
 	#[test]
@@ -234,11 +235,12 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
-		assert!(r
-			.value
-			.as_deref()
-			.unwrap()
-			.starts_with("\"Failed to parse product"));
+		assert!(
+			r.value
+				.as_deref()
+				.unwrap()
+				.starts_with("\"Failed to parse product")
+		);
 		// Nothing was inserted
 		assert!(db.read().unwrap().products().is_empty());
 	}

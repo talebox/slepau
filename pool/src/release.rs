@@ -82,12 +82,12 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	exit::{human_bytes, stamp},
-	head::{Heads, SignedHead, HEAD_FORMAT},
-	now_secs,
-	seal::{read_key, write_key, Address, FamilyKey},
-	store::{mkdir, persist, remove_ok, write_atomic},
 	Budget, Pool, PoolError, PoolResult,
+	exit::{human_bytes, stamp},
+	head::{HEAD_FORMAT, Heads, SignedHead},
+	now_secs,
+	seal::{Address, FamilyKey, read_key, write_key},
+	store::{mkdir, persist, remove_ok, write_atomic},
 };
 
 /// Release-document layout version. A document from a newer publisher is

@@ -81,8 +81,8 @@ use std::{
 	io::{self, Read},
 	path::{Path, PathBuf},
 	sync::{
-		atomic::{AtomicBool, Ordering},
 		Arc, OnceLock,
+		atomic::{AtomicBool, Ordering},
 	},
 	thread,
 	time::{Duration, SystemTime, UNIX_EPOCH},
@@ -116,11 +116,11 @@ mod tests_release;
 
 use crate::{
 	head::{
-		Applied, Head, Heads, HighWater, Manifest, NodeKey, SignedHead, MANIFEST_FORMAT,
+		Applied, Head, Heads, HighWater, MANIFEST_FORMAT, Manifest, NodeKey, SignedHead,
 	},
 	scrub::{
-		scrub, GcResult, GcSkipped, HealLedger, HealOpts, HealResult, Retention, ScrubResult,
-		HEAL_FILE,
+		GcResult, GcSkipped, HEAL_FILE, HealLedger, HealOpts, HealResult, Retention,
+		ScrubResult, scrub,
 	},
 	seal::{Address, FamilyKey},
 	store::Store,

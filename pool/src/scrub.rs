@@ -12,9 +12,9 @@ use std::{
 };
 
 use chrono::DateTime;
-use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{seal::Address, store::Store, Budget, PoolError, PoolResult};
+use crate::{Budget, PoolError, PoolResult, seal::Address, store::Store};
 
 /// How long a head may be older than the pool's reference clock before the
 /// sweep refuses to run. One day: comfortably longer than the 2-hourly seal
@@ -116,7 +116,7 @@ impl FromStr for Retention {
 				_ => {
 					return Err(PoolError::Format(format!(
 						"Bad retention unit '{unit}' in '{term}', want 'd' or 'm'"
-					)))
+					)));
 				},
 			}
 		}

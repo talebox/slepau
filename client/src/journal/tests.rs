@@ -778,7 +778,7 @@ fn a_staged_write_keeps_the_phones_proof_across_a_reboot() {
 // there. Two different answers to "what happened to this write" — one is
 // what a plan forecasts, one is what the owner said — and the day they
 // share a name in one file is the day a test asserts the wrong one.
-use crate::union::{wanted, Landing as Landed, Offer, Took};
+use crate::union::{Landing as Landed, Offer, Took, wanted};
 
 #[test]
 fn the_offer_is_every_campers_queue_in_the_order_it_will_ship() {

@@ -7,7 +7,7 @@ resolver = "2"
 # and mobile targets. We consume `client` by path; the seam is pure Rust.
 [workspace.package]
 version = "0.7.8"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]

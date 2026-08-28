@@ -19,7 +19,7 @@
 
 use clap::{Parser, Subcommand};
 use env_logger::Env;
-use talebox::{doc, first_boot, serve, status, update, VERSION};
+use talebox::{VERSION, doc, first_boot, serve, status, update};
 
 #[derive(Parser)]
 #[command(

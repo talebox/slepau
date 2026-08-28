@@ -3,15 +3,16 @@
 use std::{fs, path::Path};
 
 use crate::{
+	Budget, Pool, PoolError, SECS_IN_DAY,
 	exit::{
-		drill, export, human_bytes, import, materialize, parse_as_of, stamp, verify,
-		DrillOptions, ExportOptions, ImportOptions, Index, ARCHIVE_FORMAT, INDEX_FILE,
-		README_FILE,
+		ARCHIVE_FORMAT, DrillOptions, ExportOptions, INDEX_FILE, ImportOptions, Index,
+		README_FILE, drill, export, human_bytes, import, materialize, parse_as_of, stamp,
+		verify,
 	},
-	head::{Applied, Head, NodeKey, HEAD_FORMAT},
+	head::{Applied, HEAD_FORMAT, Head, NodeKey},
 	seal::Address,
 	tests::TmpDir,
-	tree, Budget, Pool, PoolError, SECS_IN_DAY,
+	tree,
 };
 
 /// A throwaway workspace, one per test. Removes itself unless the test
@@ -604,14 +605,16 @@ fn a_drill_prints_what_you_would_get_back() {
 		Err(PoolError::NotFound(_))
 	));
 	// …and it starts from nothing
-	assert!(drill(&DrillOptions {
-		kit: kit.clone(),
-		into: Some(dir.join("rehearsal")),
-		family: dir.join("keys/family.k"),
-		node: dir.join("keys/node.k"),
-		..Default::default()
-	})
-	.is_err());
+	assert!(
+		drill(&DrillOptions {
+			kit: kit.clone(),
+			into: Some(dir.join("rehearsal")),
+			family: dir.join("keys/family.k"),
+			node: dir.join("keys/node.k"),
+			..Default::default()
+		})
+		.is_err()
+	);
 
 	// Nobody said where: beside the kit, never in a RAM-backed temp dir.
 	// A drill materializes the whole estate in the clear, so the default

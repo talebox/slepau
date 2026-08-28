@@ -4,7 +4,7 @@
 use common::utils::LockedAtomic;
 use serde::{Deserialize, Serialize};
 
-use super::{probe::SourceKind, Media};
+use super::{Media, probe::SourceKind};
 
 // #[derive(Serialize, Debug, Default)]
 // pub struct MediaView {

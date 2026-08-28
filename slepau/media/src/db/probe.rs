@@ -6,7 +6,7 @@ use media::MEDIA_FOLDER;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::{extract, meta::Exif, tool, DB};
+use super::{DB, extract, meta::Exif, tool};
 
 /// What family a source file belongs to: determines which extractor handles
 /// it and which version constraints are meaningful for it.

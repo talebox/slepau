@@ -12,11 +12,11 @@ use std::{
 };
 
 use auth::{db::invite::NodeGrant, user::Role};
-use axum::{body::Body, http::Request, Router};
+use axum::{Router, body::Body, http::Request};
 use common::federation::{Doc, Fed, SignedDoc, Tier};
 use hyper::StatusCode;
 use pool::release::RootKey;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{dbchunk::DBChunk, GraphView, DB};
+use super::{DB, GraphView, dbchunk::DBChunk};
 use crate::db::{
 	chunk::Chunk,
 	view::{ChunkId, ChunkView, ViewType},
@@ -112,35 +112,40 @@ fn sharing() {
 		),
 		Ok(HashSet::default())
 	);
-	assert!(db
-		.set_chunk((id_notes, "# Notes\nshare: poca w, nina r").into(), "poca")
-		.is_err());
+	assert!(
+		db.set_chunk((id_notes, "# Notes\nshare: poca w, nina r").into(), "poca")
+			.is_err()
+	);
 	// let c_notes: DBChunk = "# Notes\nHello :)\nshare: poca w, nina a".into();
 	// println!("{:?}", c_notes.props());
-	assert!(db
-		.set_chunk(
+	assert!(
+		db.set_chunk(
 			(id_notes, "# Notes\nHello :)\nshare: poca w, nina a").into(),
 			"nina"
 		)
-		.is_ok());
-	assert!(db
-		.set_chunk(
+		.is_ok()
+	);
+	assert!(
+		db.set_chunk(
 			(id_notes, "# Notes\nHello :)\nshare: nina a").into(),
 			"nina"
 		)
-		.is_ok());
-	assert!(db
-		.set_chunk(
+		.is_ok()
+	);
+	assert!(
+		db.set_chunk(
 			(id_notes, "# Notes\nHello :)\nshare: poca rnina a").into(),
 			"nina"
 		)
-		.is_err()); // Errors out because nina would be deleting her own admin access
-	assert!(db
-		.set_chunk(
+		.is_err()
+	); // Errors out because nina would be deleting her own admin access
+	assert!(
+		db.set_chunk(
 			(id_notes, "# Notes\nHello :)\nshare: poca r,nina a").into(),
 			"nina"
 		)
-		.is_ok());
+		.is_ok()
+	);
 	assert!(db.del_chunk(HashSet::from([id_notes]), "nina").is_ok()); // Nina can delete as well
 }
 // Make sure users can't see public documents in their views

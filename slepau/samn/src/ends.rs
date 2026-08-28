@@ -1,4 +1,4 @@
-use axum::{extract::Path, response::IntoResponse, Extension, Json};
+use axum::{Extension, Json, extract::Path, response::IntoResponse};
 use common::{
 	sonnerie::{db, record_json},
 	utils::DbError,

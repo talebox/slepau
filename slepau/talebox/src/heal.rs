@@ -77,8 +77,8 @@ use std::{collections::BTreeSet, env, sync::Arc, time::Duration};
 use common::federation::{Doc, Fed};
 use log::{error, info, warn};
 use pool::{
-	scrub::{HealOpts, HealResult, HEAL_MISSING_FOR_SECS},
 	Budget, Node, Policy, Pool,
+	scrub::{HEAL_MISSING_FOR_SECS, HealOpts, HealResult},
 };
 use tokio::{sync::watch, task::JoinHandle, time};
 
@@ -410,7 +410,7 @@ fn report(r: &HealResult) {
 
 #[cfg(test)]
 mod tests {
-	use common::federation::{NodeEntry, CAP_MEMBER, CAP_MOBILE};
+	use common::federation::{CAP_MEMBER, CAP_MOBILE, NodeEntry};
 
 	use super::*;
 

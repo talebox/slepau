@@ -13,12 +13,14 @@ use std::{
 };
 
 use fuser::{
-	FileAttr, FileType, Filesystem, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-	ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr, Request, TimeOrNow,
+	BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
+	Generation, INodeNo, LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate,
+	ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr,
+	Request, TimeOrNow, WriteFlags,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::world::{Action, World, BY_ID_INO, ROOT_INO};
+use crate::world::{Action, BY_ID_INO, ROOT_INO, World};
 
 /// Kernel cache TTL: short, because a resource ping can rename anything
 const TTL: Duration = Duration::from_secs(1);
@@ -61,7 +63,7 @@ impl DacruFs {
 		}
 		let (size, created, modified) = world.file_meta(ino)?;
 		Some(FileAttr {
-			ino,
+			ino: INodeNo(ino),
 			size,
 			blocks: size.div_ceil(512),
 			atime: t(modified),
@@ -81,7 +83,7 @@ impl DacruFs {
 
 	fn dir_attr(&self, ino: u64, created: u64, modified: u64) -> FileAttr {
 		FileAttr {
-			ino,
+			ino: INodeNo(ino),
 			size: 0,
 			blocks: 0,
 			atime: t(modified),
@@ -119,38 +121,44 @@ fn xattr_reply(reply: ReplyXattr, size: u32, bytes: &[u8]) {
 	} else if bytes.len() as u32 <= size {
 		reply.data(bytes);
 	} else {
-		reply.error(libc::ERANGE);
+		reply.error(Errno::ERANGE);
 	}
 }
 
 impl Filesystem for DacruFs {
-	fn lookup(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
+	fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
 		let world = self.world.lock().unwrap();
 		let Some(name) = name.to_str() else {
-			reply.error(libc::ENOENT);
+			reply.error(Errno::ENOENT);
 			return;
 		};
-		match world.lookup(parent, name) {
+		match world.lookup(parent.0, name) {
 			Some(entry) => match self.attr(&world, entry.ino) {
-				Some(attr) => reply.entry(&TTL, &attr, 0),
-				None => reply.error(libc::ENOENT),
+				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
+				None => reply.error(Errno::ENOENT),
 			},
-			None => reply.error(libc::ENOENT),
+			None => reply.error(Errno::ENOENT),
 		}
 	}
 
-	fn getattr(&mut self, _req: &Request, ino: u64, _fh: Option<u64>, reply: ReplyAttr) {
+	fn getattr(
+		&self,
+		_req: &Request,
+		ino: INodeNo,
+		_fh: Option<FileHandle>,
+		reply: ReplyAttr,
+	) {
 		let world = self.world.lock().unwrap();
-		match self.attr(&world, ino) {
+		match self.attr(&world, ino.0) {
 			Some(attr) => reply.attr(&TTL, &attr),
-			None => reply.error(libc::ENOENT),
+			None => reply.error(Errno::ENOENT),
 		}
 	}
 
 	fn setattr(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
+		ino: INodeNo,
 		_mode: Option<u32>,
 		_uid: Option<u32>,
 		_gid: Option<u32>,
@@ -158,32 +166,32 @@ impl Filesystem for DacruFs {
 		_atime: Option<TimeOrNow>,
 		_mtime: Option<TimeOrNow>,
 		_ctime: Option<SystemTime>,
-		_fh: Option<u64>,
+		_fh: Option<FileHandle>,
 		_crtime: Option<SystemTime>,
 		_chgtime: Option<SystemTime>,
 		_bkuptime: Option<SystemTime>,
-		_flags: Option<u32>,
+		_flags: Option<BsdFileFlags>,
 		reply: ReplyAttr,
 	) {
 		let mut world = self.world.lock().unwrap();
 		if let Some(size) = size {
-			if let Err(errno) = world.truncate(ino, size) {
-				reply.error(errno);
+			if let Err(errno) = world.truncate(ino.0, size) {
+				reply.error(Errno::from_i32(errno));
 				return;
 			}
 		}
 		// Everything else (chmod, chown, utimens) is accepted and ignored:
 		// the mode is the mount's, and time is the note's `modified`
-		match self.attr(&world, ino) {
+		match self.attr(&world, ino.0) {
 			Some(attr) => reply.attr(&TTL, &attr),
-			None => reply.error(libc::ENOENT),
+			None => reply.error(Errno::ENOENT),
 		}
 	}
 
 	fn mknod(
-		&mut self,
+		&self,
 		_req: &Request,
-		parent: u64,
+		parent: INodeNo,
 		name: &OsStr,
 		mode: u32,
 		_umask: u32,
@@ -191,91 +199,92 @@ impl Filesystem for DacruFs {
 		reply: ReplyEntry,
 	) {
 		if mode & libc::S_IFMT != libc::S_IFREG {
-			reply.error(libc::EPERM);
+			reply.error(Errno::EPERM);
 			return;
 		}
 		let Some(name) = name.to_str() else {
-			reply.error(libc::EINVAL);
+			reply.error(Errno::EINVAL);
 			return;
 		};
 		let mut world = self.world.lock().unwrap();
-		match world.create(parent, name, false) {
+		match world.create(parent.0, name, false) {
 			Ok(ino) => match self.attr(&world, ino) {
-				Some(attr) => reply.entry(&TTL, &attr, 0),
-				None => reply.error(libc::EIO),
+				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
+				None => reply.error(Errno::EIO),
 			},
-			Err(errno) => reply.error(errno),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
 	fn mkdir(
-		&mut self,
+		&self,
 		_req: &Request,
-		_parent: u64,
+		_parent: INodeNo,
 		_name: &OsStr,
 		_mode: u32,
 		_umask: u32,
 		reply: ReplyEntry,
 	) {
 		// Children are made by making files; the dir is derived
-		reply.error(libc::EPERM);
+		reply.error(Errno::EPERM);
 	}
 
-	fn unlink(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEmpty) {
+	fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
 		let Some(name) = name.to_str() else {
-			reply.error(libc::ENOENT);
+			reply.error(Errno::ENOENT);
 			return;
 		};
 		let actions = {
 			let mut world = self.world.lock().unwrap();
-			world.unlink(parent, name)
+			world.unlink(parent.0, name)
 		};
 		match actions {
 			Ok(actions) => {
 				self.act(actions);
 				reply.ok();
 			},
-			Err(errno) => reply.error(errno),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
-	fn rmdir(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEmpty) {
+	fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
 		let Some(name) = name.to_str() else {
-			reply.error(libc::ENOENT);
+			reply.error(Errno::ENOENT);
 			return;
 		};
 		let mut world = self.world.lock().unwrap();
-		match world.rmdir(parent, name) {
+		match world.rmdir(parent.0, name) {
 			Ok(()) => reply.ok(),
-			Err(errno) => reply.error(errno),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
 	fn rename(
-		&mut self,
+		&self,
 		_req: &Request,
-		parent: u64,
+		parent: INodeNo,
 		name: &OsStr,
-		newparent: u64,
+		newparent: INodeNo,
 		newname: &OsStr,
-		flags: u32,
+		flags: RenameFlags,
 		reply: ReplyEmpty,
 	) {
-		if flags & libc::RENAME_EXCHANGE != 0 {
-			reply.error(libc::EINVAL);
+		if flags.contains(RenameFlags::RENAME_EXCHANGE) {
+			reply.error(Errno::EINVAL);
 			return;
 		}
 		let (Some(name), Some(newname)) = (name.to_str(), newname.to_str()) else {
-			reply.error(libc::ENOENT);
+			reply.error(Errno::ENOENT);
 			return;
 		};
 		let actions = {
 			let mut world = self.world.lock().unwrap();
-			if flags & libc::RENAME_NOREPLACE != 0 && world.lookup(newparent, newname).is_some()
+			if flags.contains(RenameFlags::RENAME_NOREPLACE)
+				&& world.lookup(newparent.0, newname).is_some()
 			{
 				Err(libc::EEXIST)
 			} else {
-				world.rename(parent, name, newparent, newname)
+				world.rename(parent.0, name, newparent.0, newname)
 			}
 		};
 		match actions {
@@ -283,14 +292,14 @@ impl Filesystem for DacruFs {
 				self.act(actions);
 				reply.ok();
 			},
-			Err(errno) => reply.error(errno),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
 	fn create(
-		&mut self,
+		&self,
 		_req: &Request,
-		parent: u64,
+		parent: INodeNo,
 		name: &OsStr,
 		_mode: u32,
 		_umask: u32,
@@ -298,85 +307,91 @@ impl Filesystem for DacruFs {
 		reply: ReplyCreate,
 	) {
 		let Some(name) = name.to_str() else {
-			reply.error(libc::EINVAL);
+			reply.error(Errno::EINVAL);
 			return;
 		};
 		let mut world = self.world.lock().unwrap();
 		let trunc = flags & libc::O_TRUNC != 0;
-		match world.create(parent, name, trunc) {
+		match world.create(parent.0, name, trunc) {
 			Ok(ino) => {
 				world.open_file(ino);
 				match self.attr(&world, ino) {
-					Some(attr) => reply.created(&TTL, &attr, 0, 0, 0),
-					None => reply.error(libc::EIO),
+					Some(attr) => reply.created(
+						&TTL,
+						&attr,
+						Generation(0),
+						FileHandle(0),
+						FopenFlags::empty(),
+					),
+					None => reply.error(Errno::EIO),
 				}
 			},
-			Err(errno) => reply.error(errno),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
-	fn open(&mut self, _req: &Request, ino: u64, flags: i32, reply: ReplyOpen) {
+	fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
 		let mut world = self.world.lock().unwrap();
-		if !world.is_file(ino) {
-			reply.error(libc::ENOENT);
+		if !world.is_file(ino.0) {
+			reply.error(Errno::ENOENT);
 			return;
 		}
-		if flags & libc::O_TRUNC != 0 {
-			if let Err(errno) = world.truncate(ino, 0) {
-				reply.error(errno);
+		if flags.0 & libc::O_TRUNC != 0 {
+			if let Err(errno) = world.truncate(ino.0, 0) {
+				reply.error(Errno::from_i32(errno));
 				return;
 			}
 		}
-		world.open_file(ino);
-		reply.opened(0, 0);
+		world.open_file(ino.0);
+		reply.opened(FileHandle(0), FopenFlags::empty());
 	}
 
 	fn read(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
-		_fh: u64,
-		offset: i64,
+		ino: INodeNo,
+		_fh: FileHandle,
+		offset: u64,
 		size: u32,
-		_flags: i32,
-		_lock_owner: Option<u64>,
+		_flags: OpenFlags,
+		_lock_owner: Option<LockOwner>,
 		reply: ReplyData,
 	) {
 		let world = self.world.lock().unwrap();
-		let Some(bytes) = world.read_bytes(ino) else {
-			reply.error(libc::ENOENT);
+		let Some(bytes) = world.read_bytes(ino.0) else {
+			reply.error(Errno::ENOENT);
 			return;
 		};
-		let start = (offset.max(0) as usize).min(bytes.len());
+		let start = (offset as usize).min(bytes.len());
 		let end = start.saturating_add(size as usize).min(bytes.len());
 		reply.data(&bytes[start..end]);
 	}
 
 	fn write(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
-		_fh: u64,
-		offset: i64,
+		ino: INodeNo,
+		_fh: FileHandle,
+		offset: u64,
 		data: &[u8],
-		_write_flags: u32,
-		_flags: i32,
-		_lock_owner: Option<u64>,
+		_write_flags: WriteFlags,
+		_flags: OpenFlags,
+		_lock_owner: Option<LockOwner>,
 		reply: ReplyWrite,
 	) {
 		let mut world = self.world.lock().unwrap();
-		match world.write(ino, offset.max(0) as u64, data) {
+		match world.write(ino.0, offset, data) {
 			Ok(n) => reply.written(n),
-			Err(errno) => reply.error(errno),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
 	fn flush(
-		&mut self,
+		&self,
 		_req: &Request,
-		_ino: u64,
-		_fh: u64,
-		_lock_owner: u64,
+		_ino: INodeNo,
+		_fh: FileHandle,
+		_lock_owner: LockOwner,
 		reply: ReplyEmpty,
 	) {
 		// Deliberately not a commit: flush fires on *every* close of a
@@ -387,55 +402,55 @@ impl Filesystem for DacruFs {
 	}
 
 	fn fsync(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
-		_fh: u64,
+		ino: INodeNo,
+		_fh: FileHandle,
 		_datasync: bool,
 		reply: ReplyEmpty,
 	) {
-		let actions = self.world.lock().unwrap().commit(ino);
+		let actions = self.world.lock().unwrap().commit(ino.0);
 		self.act(actions);
 		reply.ok();
 	}
 
 	fn release(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
-		_fh: u64,
-		_flags: i32,
-		_lock_owner: Option<u64>,
+		ino: INodeNo,
+		_fh: FileHandle,
+		_flags: OpenFlags,
+		_lock_owner: Option<LockOwner>,
 		_flush: bool,
 		reply: ReplyEmpty,
 	) {
-		let actions = self.world.lock().unwrap().release(ino);
+		let actions = self.world.lock().unwrap().release(ino.0);
 		self.act(actions);
 		reply.ok();
 	}
 
 	fn readdir(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
-		_fh: u64,
-		offset: i64,
+		ino: INodeNo,
+		_fh: FileHandle,
+		offset: u64,
 		mut reply: ReplyDirectory,
 	) {
 		let world = self.world.lock().unwrap();
-		let Some(entries) = world.entries(ino) else {
+		let Some(entries) = world.entries(ino.0) else {
 			// A grace dir readdir tells only the truth: itself and up
-			if world.is_dir(ino) {
+			if world.is_dir(ino.0) {
 				if offset < 1 && reply.add(ino, 1, FileType::Directory, ".") {
 					reply.ok();
 					return;
 				}
 				if offset < 2 {
-					let _ = reply.add(ROOT_INO, 2, FileType::Directory, "..");
+					let _ = reply.add(INodeNo(ROOT_INO), 2, FileType::Directory, "..");
 				}
 				reply.ok();
 			} else {
-				reply.error(libc::ENOENT);
+				reply.error(Errno::ENOENT);
 			}
 			return;
 		};
@@ -443,7 +458,7 @@ impl Filesystem for DacruFs {
 		// `..` points at the root: a multi-parent note has no single parent,
 		// and the kernel resolves `..` itself on real path walks anyway.
 		let head = [
-			(ino, FileType::Directory, ".".to_string()),
+			(ino.0, FileType::Directory, ".".to_string()),
 			(ROOT_INO, FileType::Directory, "..".to_string()),
 		];
 		let rows = head.into_iter().chain(entries.iter().map(|e| {
@@ -457,8 +472,8 @@ impl Filesystem for DacruFs {
 				e.name.clone(),
 			)
 		}));
-		for (i, (ino, kind, name)) in rows.enumerate().skip(offset.max(0) as usize) {
-			if reply.add(ino, (i + 1) as i64, kind, &name) {
+		for (i, (ino, kind, name)) in rows.enumerate().skip(offset as usize) {
+			if reply.add(INodeNo(ino), (i + 1) as u64, kind, &name) {
 				break;
 			}
 		}
@@ -466,16 +481,16 @@ impl Filesystem for DacruFs {
 	}
 
 	fn getxattr(
-		&mut self,
+		&self,
 		_req: &Request,
-		ino: u64,
+		ino: INodeNo,
 		name: &OsStr,
 		size: u32,
 		reply: ReplyXattr,
 	) {
 		let world = self.world.lock().unwrap();
-		let Some(id) = Self::id_of(&world, ino) else {
-			reply.error(libc::ENODATA);
+		let Some(id) = Self::id_of(&world, ino.0) else {
+			reply.error(Errno::NO_XATTR);
 			return;
 		};
 		match name.to_str() {
@@ -483,13 +498,13 @@ impl Filesystem for DacruFs {
 			Some(XATTR_PENDING) if world.pending.contains(&id) => {
 				xattr_reply(reply, size, b"1")
 			},
-			_ => reply.error(libc::ENODATA),
+			_ => reply.error(Errno::NO_XATTR),
 		}
 	}
 
-	fn listxattr(&mut self, _req: &Request, ino: u64, size: u32, reply: ReplyXattr) {
+	fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
 		let world = self.world.lock().unwrap();
-		let Some(id) = Self::id_of(&world, ino) else {
+		let Some(id) = Self::id_of(&world, ino.0) else {
 			xattr_reply(reply, size, b"");
 			return;
 		};

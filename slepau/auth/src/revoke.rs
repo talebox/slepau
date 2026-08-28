@@ -34,7 +34,7 @@ pub use common::gossip::REVOKED_PATH;
 use common::utils::get_secs;
 use lazy_static::lazy_static;
 use log::error;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::UserClaims;
 

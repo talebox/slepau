@@ -53,24 +53,24 @@ use std::{
 };
 
 use axum::{
+	Json, Router,
 	body::Body,
 	extract::Path,
-	http::{header, HeaderMap, Method, StatusCode},
+	http::{HeaderMap, Method, StatusCode, header},
 	response::{IntoResponse, Response},
 	routing::{get, post},
-	Json, Router,
 };
 use common::{
-	blob::{BlobKey, BLOB_SCHEME},
+	blob::{BLOB_SCHEME, BlobKey},
 	federation::{Doc, Fed, NodeEntry},
 };
 use log::{debug, info, warn};
-use pool::{seal::Address, Budget, Node, Placer, Pool, PoolError, PoolResult, SealStats};
+use pool::{Budget, Node, Placer, Pool, PoolError, PoolResult, SealStats, seal::Address};
 use serde::{Deserialize, Serialize};
 use tokio::{net::TcpStream, time};
 use tokio_rustls::{
-	rustls::{pki_types::ServerName, ClientConfig, RootCertStore},
 	TlsConnector,
+	rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
 
 /// The wire's parse of a doc address, reused rather than copied: both

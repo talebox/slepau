@@ -1,4 +1,4 @@
-use common::utils::{get_secs, DbError};
+use common::utils::{DbError, get_secs};
 
 use super::DBAuth;
 use crate::user::Role;

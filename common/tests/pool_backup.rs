@@ -20,15 +20,15 @@ use client::{
 	union::{Held, Took},
 };
 use common::{
+	Cache,
 	conf::Conf,
 	init::{backup::backup_service, init, pool},
 	node::{Intake, Plane},
 	test_env::TmpDir,
-	utils::{get_secs, LockedAtomic},
+	utils::{LockedAtomic, get_secs},
 	wire::WireHandle,
-	Cache,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 /// Everything this test owns, in one throwaway directory — taken away
@@ -42,12 +42,18 @@ fn setup() -> TmpDir {
 	// Prefixed, the way the one binary sets them; the unprefixed forms
 	// every `config/<svc>/dev.toml` still uses are the fallback, and
 	// `common::conf`'s own tests pin that half.
-	std::env::set_var("CHUNK_DB_PATH", dir.join("chunk.db.json"));
-	std::env::set_var("CHUNK_DB_BACKUP_FOLDER", dir.join("chunk_back"));
-	std::env::set_var("POOL_FOLDER", dir.join("chunk_pool"));
-	std::env::set_var("K_FAMILY", dir.join("family.k"));
-	std::env::set_var("K_NODE", dir.join("node.k"));
-	std::env::set_var("DB_PATH_LOG", dir.join("vreji"));
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("CHUNK_DB_PATH", dir.join("chunk.db.json")) };
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("CHUNK_DB_BACKUP_FOLDER", dir.join("chunk_back")) };
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("POOL_FOLDER", dir.join("chunk_pool")) };
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("K_FAMILY", dir.join("family.k")) };
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("K_NODE", dir.join("node.k")) };
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("DB_PATH_LOG", dir.join("vreji")) };
 	dir
 }
 

@@ -65,22 +65,22 @@
 use std::sync::{Arc, Mutex};
 
 use axum::{
+	Json, Router,
 	http::{HeaderMap, Method, StatusCode},
 	response::{IntoResponse, Response},
 	routing::post,
-	Json, Router,
 };
 use client::{
 	journal::Journal,
 	pocket::Bundle,
 	union::{
-		duplicates, wanted, Cargo, Held, Landing, Landings, Offer, Unioned, Want, UNION_MAX,
+		Cargo, Held, Landing, Landings, Offer, UNION_MAX, Unioned, Want, duplicates, wanted,
 	},
 };
 use common::{federation::Doc, node::Intake};
 use log::{debug, error, info, warn};
 use pool::head::SignedHead;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::blob::{Http, Plane};
 
@@ -698,7 +698,7 @@ async fn post_json<T: DeserializeOwned>(
 		match Http::fetch(addr, "POST", path, Some(auth), body.clone()).await {
 			Ok((StatusCode::OK, answer)) => {
 				return serde_json::from_slice(&answer)
-					.map_err(|err| format!("{addr} answered something else: {err}"))
+					.map_err(|err| format!("{addr} answered something else: {err}"));
 			},
 			Ok((status, answer)) => why.push(format!(
 				"{addr} answered {status}: {}",

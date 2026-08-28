@@ -3,15 +3,15 @@
 use std::fs;
 
 use crate::{
-	escrow::{
-		argon2_light, entropy_bits, escrow_open, escrow_seal_with, generate_passphrase,
-		generate_passphrase_words, wordlist_len, Escrow, Kdf, Secrets, ARGON2_M_COST_KIB,
-		ARGON2_P_COST, ARGON2_T_COST, DICEWARE_WORDS, ENTROPY_FLOOR_BITS, ESCROW_DATASET,
-		ESCROW_FILE, ESCROW_FORMAT,
-	},
-	exit::{export, verify, ExportOptions},
-	tests::TmpDir,
 	Budget, Pool, PoolError,
+	escrow::{
+		ARGON2_M_COST_KIB, ARGON2_P_COST, ARGON2_T_COST, DICEWARE_WORDS, ENTROPY_FLOOR_BITS,
+		ESCROW_DATASET, ESCROW_FILE, ESCROW_FORMAT, Escrow, Kdf, Secrets, argon2_light,
+		entropy_bits, escrow_open, escrow_seal_with, generate_passphrase,
+		generate_passphrase_words, wordlist_len,
+	},
+	exit::{ExportOptions, export, verify},
+	tests::TmpDir,
 };
 
 /// Argon2id with the shipped parameters costs about a second *per call*, so
@@ -126,10 +126,12 @@ fn the_generated_passphrase_carries_at_least_128_bits() {
 	let words: Vec<&str> = passphrase.as_str().split(' ').collect();
 	assert_eq!(words.len(), DICEWARE_WORDS);
 	assert!(words.iter().all(|w| !w.is_empty()));
-	assert!(passphrase
-		.as_str()
-		.chars()
-		.all(|c| c.is_ascii_lowercase() || c == ' ' || c == '-'));
+	assert!(
+		passphrase
+			.as_str()
+			.chars()
+			.all(|c| c.is_ascii_lowercase() || c == ' ' || c == '-')
+	);
 
 	// Generated, not invented — two of them are never the same
 	assert_ne!(

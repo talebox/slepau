@@ -11,7 +11,7 @@ use std::{
 
 use log::warn;
 
-use crate::{seal::Address, PoolError, PoolResult};
+use crate::{PoolError, PoolResult, seal::Address};
 
 /// Disambiguates two threads writing the same address at the same instant;
 /// without it they'd race on one `.part` name and rename each other's bytes.

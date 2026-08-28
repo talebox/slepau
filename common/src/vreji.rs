@@ -1,8 +1,8 @@
 use std::{
 	net::{IpAddr, Ipv4Addr},
 	sync::{
-		atomic::{AtomicBool, Ordering},
 		OnceLock,
+		atomic::{AtomicBool, Ordering},
 	},
 };
 
@@ -10,7 +10,7 @@ use chrono::Utc;
 use log::error;
 use pool::release::version_number;
 use serde::Serialize;
-use sonnerie::{record, CreateTx, Record, RecordBuilder, WriteFailure};
+use sonnerie::{CreateTx, Record, RecordBuilder, WriteFailure, record};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::proquint::Proquint;
@@ -415,7 +415,7 @@ mod tests {
 
 	use super::*;
 	use crate::test_env::{
-		keyed_since, log_db_since, logged_since, node_logged_since, TmpDir,
+		TmpDir, keyed_since, log_db_since, logged_since, node_logged_since,
 	};
 
 	/// A fresh sonnerie DB in a temp dir of its own, taken away again when

@@ -1,15 +1,15 @@
-use axum::{extract::Request, middleware::Next, response::Response, RequestPartsExt};
-use axum_extra::{headers::Cookie, TypedHeader};
+use axum::{RequestPartsExt, extract::Request, middleware::Next, response::Response};
+use axum_extra::{TypedHeader, headers::Cookie};
 use common::utils::{K_PUBLIC, K_SECRET};
 use hyper::StatusCode;
 use lazy_static::lazy_static;
 use pasetors::{
+	Public,
 	claims::ClaimsValidationRules,
 	keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey},
 	public,
 	token::UntrustedToken,
 	version4::V4,
-	Public,
 };
 
 lazy_static! {
@@ -19,7 +19,7 @@ lazy_static! {
 	pub static ref KP: AsymmetricKeyPair::<V4> = public_key();
 }
 
-use crate::{revoke, UserClaims};
+use crate::{UserClaims, revoke};
 
 pub mod flow;
 
@@ -28,7 +28,7 @@ mod tests;
 
 fn public_key() -> AsymmetricKeyPair<V4> {
 	let kp;
-	if let (Some(public), Some(secret)) = (
+	match (
 		std::fs::read(K_PUBLIC.as_str())
 			.ok()
 			.and_then(|b| AsymmetricPublicKey::from(b.as_slice()).ok()),
@@ -36,21 +36,24 @@ fn public_key() -> AsymmetricKeyPair<V4> {
 			.ok()
 			.and_then(|b| AsymmetricSecretKey::from(b.as_slice()).ok()),
 	) {
-		kp = AsymmetricKeyPair::<V4> { public, secret };
-		println!(
-			"Using keys at K_PUBLIC:'{}', and K_SECRET:'{}'.",
-			K_PUBLIC.as_str(),
-			K_SECRET.as_str()
-		)
-	} else {
-		panic!(
-			"\
+		(Some(public), Some(secret)) => {
+			kp = AsymmetricKeyPair::<V4> { public, secret };
+			println!(
+				"Using keys at K_PUBLIC:'{}', and K_SECRET:'{}'.",
+				K_PUBLIC.as_str(),
+				K_SECRET.as_str()
+			)
+		},
+		_ => {
+			panic!(
+				"\
 			Keys not found at K_PUBLIC:'{}', and K_SECRET:'{}'.\n\
 			Check they exist or generate them with 'gen_key' otherwise.\n\
 			",
-			K_PUBLIC.as_str(),
-			K_SECRET.as_str()
-		)
+				K_PUBLIC.as_str(),
+				K_SECRET.as_str()
+			)
+		},
 	}
 	kp
 }

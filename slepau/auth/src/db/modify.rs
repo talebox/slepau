@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
 	proquint::Proquint,
-	utils::{get_secs, DbError},
+	utils::{DbError, get_secs},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::DBAuth;
 use crate::user::{Role, UserSet};

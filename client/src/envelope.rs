@@ -34,10 +34,10 @@
 //! the envelope's name and expiry as associated data — so a ciphertext
 //! lifted onto another envelope's fields opens for nobody.
 
-use base64::prelude::{Engine, BASE64_STANDARD};
+use base64::prelude::{BASE64_STANDARD, Engine};
 use chacha20poly1305::{
-	aead::{Aead, Payload},
 	KeyInit, XChaCha20Poly1305, XNonce,
+	aead::{Aead, Payload},
 };
 use curve25519_dalek::MontgomeryPoint;
 use ed25519_dalek::{SigningKey, VerifyingKey};

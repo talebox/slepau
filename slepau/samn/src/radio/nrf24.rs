@@ -1,8 +1,8 @@
 use embedded_hal::spi::SpiDevice;
 use linux_embedded_hal::{
+	CdevPin, SpidevDevice,
 	gpio_cdev::{Chip, LineRequestFlags},
 	spidev::{SpiModeFlags, SpidevOptions},
-	CdevPin, SpidevDevice,
 };
 use samn_common::{nrf24::NRF24L01, radio::Radio};
 

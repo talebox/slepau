@@ -1,7 +1,7 @@
 use linux_embedded_hal::{
+	CdevPin, SpidevDevice,
 	gpio_cdev::{Chip, LineRequestFlags},
 	spidev::SpidevOptions,
-	CdevPin, SpidevDevice,
 };
 use samn_common::{cc1101::Cc1101, radio::Radio};
 

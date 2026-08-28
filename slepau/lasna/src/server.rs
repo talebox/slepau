@@ -2,13 +2,13 @@ use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 
 use auth::validate::KP;
 use axum::{
-	error_handling::HandleErrorLayer, response::IntoResponse, Extension, Json, Router,
+	Extension, Json, Router, error_handling::HandleErrorLayer, response::IntoResponse,
 };
 use common::conf::Conf;
 use hyper::StatusCode;
 use log::{error, info};
 use tower_governor::{
-	governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
 };
 use tower_http::timeout::TimeoutLayer;
 

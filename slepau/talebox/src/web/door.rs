@@ -17,11 +17,11 @@ use std::{
 use axum::{
 	body::Body,
 	extract::{ConnectInfo, Request},
-	http::{header, HeaderValue, Method, StatusCode, Uri},
+	http::{HeaderValue, Method, StatusCode, Uri, header},
 	response::{IntoResponse, Response},
 };
 use hyper_util::{
-	client::legacy::{connect::HttpConnector, Client},
+	client::legacy::{Client, connect::HttpConnector},
 	rt::TokioIo,
 };
 use log::error;

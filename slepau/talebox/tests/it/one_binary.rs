@@ -349,7 +349,7 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 #[test]
 fn a_head_from_the_future_stops_the_whole_node() {
 	use pool::{
-		head::{Head, Manifest, NodeKey, HEAD_FORMAT, MANIFEST_FORMAT},
+		head::{HEAD_FORMAT, Head, MANIFEST_FORMAT, Manifest, NodeKey},
 		now_secs,
 	};
 

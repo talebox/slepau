@@ -1,6 +1,6 @@
 pub use proquint::{QuintError, Quintable};
 use rand::{distr::StandardUniform, prelude::Distribution};
-use serde::{de::Visitor, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Visitor};
 
 /// Gets serialized/deserialized to/from a proquint -> `lusab_lomad`
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]

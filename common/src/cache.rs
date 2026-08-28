@@ -2,7 +2,7 @@ use std::fs;
 
 use log::{error, info};
 
-use crate::{conf::Conf, Cache};
+use crate::{Cache, conf::Conf};
 
 impl Cache {
 	pub fn init(conf: &Conf) -> Self {

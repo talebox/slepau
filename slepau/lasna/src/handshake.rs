@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{error::Error, DeviceId, Result, SessionId};
+use crate::{DeviceId, Result, SessionId, error::Error};
 
 /// Bytes we read looking for the handshake's `\n` before giving up, so a
 /// peer can't grow our buffer forever by never sending one.

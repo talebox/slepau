@@ -43,20 +43,19 @@ use std::{
 	sync::{Mutex, OnceLock},
 };
 
-use base64::prelude::{Engine, BASE64_STANDARD};
+use base64::prelude::{BASE64_STANDARD, Engine};
 use client::{
 	envelope::{Envelope, MintRequest},
-	pocket::{Blob, Bundle, Pocket, BLOB_CARRY_MAX, WANTS_MAX},
+	pocket::{BLOB_CARRY_MAX, Blob, Bundle, Pocket, WANTS_MAX},
 };
 use ed25519_dalek::{Signer, SigningKey};
 use lazy_static::lazy_static;
 use log::{debug, error, info, warn};
 use pool::{
 	head::SignedHead,
-	seal::{read_key32, Address},
+	seal::{Address, read_key32},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{conf::Conf, federation::SignedDoc, node::Plane, utils::get_secs};
 
@@ -606,9 +605,12 @@ mod tests {
 	#[test]
 	fn wants_name_the_missing_and_a_pocket_delivery_fills_them() {
 		let dir = crate::test_env::TmpDir::new("common_gossip", "pool");
-		std::env::set_var("POOL_FOLDER", dir.join("pool"));
-		std::env::set_var("K_FAMILY", dir.join("family.k"));
-		std::env::set_var("K_NODE", dir.join("node.k"));
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("POOL_FOLDER", dir.join("pool")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_FAMILY", dir.join("family.k")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_NODE", dir.join("node.k")) };
 		let pool = crate::init::pool().expect("a fresh pool opens");
 
 		let plain = br#"{"note": "the packing list, all of it"}"#;

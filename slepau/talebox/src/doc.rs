@@ -50,12 +50,12 @@ use std::{
 
 use clap::{Args, Subcommand};
 use common::{
-	federation::{Doc, Fed, NodeEntry, SignedDoc, Tier, DOC_FILE, DOC_FORMAT, EPOCH_FILE},
+	federation::{DOC_FILE, DOC_FORMAT, Doc, EPOCH_FILE, Fed, NodeEntry, SignedDoc, Tier},
 	wire::WireKey,
 };
 use pool::{
-	head::Heads, release::RootKey, seal::read_key32, Policy, Pool, PoolError, PoolResult,
-	Spread, K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_FOLDER, POOL_HOUSEHOLD,
+	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_FOLDER, POOL_HOUSEHOLD, Policy, Pool,
+	PoolError, PoolResult, Spread, head::Heads, release::RootKey, seal::read_key32,
 };
 
 #[derive(Subcommand, Clone, Debug)]
@@ -672,7 +672,7 @@ fn sign(args: SignArgs) -> PoolResult<()> {
 					 re-sign. `talebox doc init` writes the first one; `doc sign \
 					 --file <doc.toml>` signs one you wrote.",
 					fed.dir()
-				)))
+				)));
 			},
 		},
 	};
@@ -1580,7 +1580,7 @@ mod tests {
 		sync::atomic::{AtomicU32, Ordering},
 	};
 
-	use common::federation::{DatasetEntry, CAP_MEMBER};
+	use common::federation::{CAP_MEMBER, DatasetEntry};
 
 	use super::*;
 

@@ -18,11 +18,11 @@ use tokio::{
 };
 
 use crate::{
+	DEVICE_CONNECTIONS, DeviceId, LOCAL_ADDR, PENDING_CONNECTIONS, Result,
 	error::Error,
-	handshake::{parse_handshake, read_handshake_line, Handshake, HANDSHAKE_TIMEOUT},
+	handshake::{HANDSHAKE_TIMEOUT, Handshake, parse_handshake, read_handshake_line},
 	secret,
 	tls::Tls,
-	DeviceId, Result, DEVICE_CONNECTIONS, LOCAL_ADDR, PENDING_CONNECTIONS,
 };
 
 pub async fn accept_device_connections(

@@ -53,7 +53,7 @@ use std::{
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pool::{
-	head::SignedHead, scrub::ScrubResult, seal::read_key32, PoolError, PoolResult,
+	PoolError, PoolResult, head::SignedHead, scrub::ScrubResult, seal::read_key32,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;

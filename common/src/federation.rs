@@ -71,9 +71,9 @@ use std::{
 };
 
 use pool::{
-	head::Heads,
-	seal::{read_key32, Address},
 	Node, Policy, PoolError, PoolResult, Spread,
+	head::Heads,
+	seal::{Address, read_key32},
 };
 use serde::{Deserialize, Serialize};
 
@@ -714,7 +714,7 @@ impl Fed {
 					return Err(PoolError::Refused(format!(
 						"Two different placement docs at epoch {seen}. Sign a newer one \
 						 on the root node; this plane resolves nothing by itself."
-					)))
+					)));
 				},
 				None => {},
 			}

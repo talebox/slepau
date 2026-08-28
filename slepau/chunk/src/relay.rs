@@ -67,7 +67,7 @@ use common::{
 use log::{info, warn};
 
 use crate::{
-	db::{chunk::ChunkId, ops::Outcome, DB},
+	db::{DB, chunk::ChunkId, ops::Outcome},
 	socket::{self, Journaled, Write},
 };
 

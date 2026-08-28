@@ -10,10 +10,10 @@ use std::{
 };
 
 use axum::{
+	Extension, Router,
 	error_handling::HandleErrorLayer,
 	middleware::from_fn,
 	routing::{get, post},
-	Extension, Router,
 };
 use common::{
 	conf::Conf,

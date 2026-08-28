@@ -94,9 +94,9 @@ mod tests {
 
 	use super::*;
 	use crate::db::{
+		DB,
 		chunk::ChunkId,
 		ops::{OpOutcome, Outcome},
-		DB,
 	};
 
 	fn outcome() -> OpOutcome {

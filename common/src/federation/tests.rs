@@ -11,7 +11,7 @@ use std::{
 	sync::atomic::{AtomicU32, Ordering},
 };
 
-use pool::{release::RootKey, seal::Address, Policy, PoolError, Spread};
+use pool::{Policy, PoolError, Spread, release::RootKey, seal::Address};
 
 use super::*;
 

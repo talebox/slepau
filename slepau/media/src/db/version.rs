@@ -5,7 +5,7 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{meta::hash_stable, MediaId};
+use super::{MediaId, meta::hash_stable};
 
 /// Every path into a `Version` is string-valued — query strings and version
 /// keys — so its fields serialize as the strings they arrive as.
@@ -239,7 +239,7 @@ serde_as_str!(Ss);
 /// as numbers because they're bounds and indices, compared against measured
 /// values rather than echoed back.
 macro_rules! de_num {
-	($name:ident, $min:expr, $what:expr) => {
+	($name:ident, $min:expr_2021, $what:expr_2021) => {
 		fn $name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
 			let s = String::deserialize(d)?;
 			match s.parse::<u32>() {
@@ -572,36 +572,48 @@ mod test {
 	#[test]
 	fn version_is_empty() {
 		assert!(Version::default().is_empty());
-		assert!(!Version {
-			_type: Some("image/webp".into()),
-			..Default::default()
-		}
-		.is_empty());
-		assert!(!Version {
-			c_v: Some("libsvtav1".into()),
-			..Default::default()
-		}
-		.is_empty());
-		assert!(!Version {
-			fps: Some(24),
-			..Default::default()
-		}
-		.is_empty());
-		assert!(!Version {
-			ss: Some(Ss::Ms(1000)),
-			..Default::default()
-		}
-		.is_empty());
-		assert!(!Version {
-			page: Some(2),
-			..Default::default()
-		}
-		.is_empty());
-		assert!(!Version {
-			sprite: Some(160),
-			..Default::default()
-		}
-		.is_empty());
+		assert!(
+			!Version {
+				_type: Some("image/webp".into()),
+				..Default::default()
+			}
+			.is_empty()
+		);
+		assert!(
+			!Version {
+				c_v: Some("libsvtav1".into()),
+				..Default::default()
+			}
+			.is_empty()
+		);
+		assert!(
+			!Version {
+				fps: Some(24),
+				..Default::default()
+			}
+			.is_empty()
+		);
+		assert!(
+			!Version {
+				ss: Some(Ss::Ms(1000)),
+				..Default::default()
+			}
+			.is_empty()
+		);
+		assert!(
+			!Version {
+				page: Some(2),
+				..Default::default()
+			}
+			.is_empty()
+		);
+		assert!(
+			!Version {
+				sprite: Some(160),
+				..Default::default()
+			}
+			.is_empty()
+		);
 	}
 
 	#[test]

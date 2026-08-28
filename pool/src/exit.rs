@@ -52,12 +52,13 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	escrow::{Escrow, ESCROW_FILE},
+	Pool, PoolError, PoolResult,
+	escrow::{ESCROW_FILE, Escrow},
 	head::{Heads, SignedHead},
 	now_secs,
 	seal::Address,
-	store::{mkdir, read_dir, write_atomic, Store},
-	tree, Pool, PoolError, PoolResult,
+	store::{Store, mkdir, read_dir, write_atomic},
+	tree,
 };
 
 /// Archive layout version. `verify` refuses an archive from the future the
@@ -69,8 +70,7 @@ pub const README_FILE: &str = "README";
 
 /// Said in every report, because it is the one thing about an export that
 /// can surprise somebody a year later.
-pub const CONSISTENCY_NOTE: &str =
-	"A cut across datasets is per-dataset consistent, never transactional \u{2014} a\n\
+pub const CONSISTENCY_NOTE: &str = "A cut across datasets is per-dataset consistent, never transactional \u{2014} a\n\
 	 chunk\u{2192}media reference can dangle by one head cadence.";
 
 /// Filenames a drill prints so a human can recognize their own life.

@@ -2,7 +2,7 @@ use std::fmt;
 
 use common::proquint::QuintError;
 
-use crate::{handshake::HANDSHAKE_MAX, SessionId};
+use crate::{SessionId, handshake::HANDSHAKE_MAX};
 
 // Custom error type
 #[derive(Debug)]

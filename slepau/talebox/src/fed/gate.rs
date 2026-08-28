@@ -157,7 +157,7 @@ pub fn owns_anything(doc: &Doc, me: &str, datasets: &[String]) -> bool {
 /// build it has, and a *wave* that cannot read one must not hold the
 /// updater it is standing in front of.
 fn head_release() -> Option<pool::release::Release> {
-	use pool::release::{root_public, Channel};
+	use pool::release::{Channel, root_public};
 	let channel = crate::update::channel_from_env()?;
 	let pool = common::init::pool()?;
 	let root = root_public(Path::new(pool::K_RELEASE_PUB.as_str())).ok()?;

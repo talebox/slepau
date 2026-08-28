@@ -10,7 +10,7 @@
 use pool::PoolError;
 
 use super::*;
-use crate::federation::{NodeEntry, CAP_BLIND, CAP_MEMBER};
+use crate::federation::{CAP_BLIND, CAP_MEMBER, NodeEntry};
 
 const NOW: u64 = 1_700_000_000;
 const PATH: &str =

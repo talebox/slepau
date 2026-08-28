@@ -3,11 +3,10 @@ use std::collections::HashMap;
 use common::utils::DbError;
 
 use super::{
-	extract,
+	VersionInfo, extract,
 	meta::FileMeta,
 	probe::{Probe, SourceKind},
 	version::{Crop, Cut, Max, Ss, Version, VersionString},
-	VersionInfo,
 };
 
 /// What to do with a version request — the single decision point for all
@@ -1097,8 +1096,8 @@ fn canonical_bitrate(b: String) -> String {
 mod test {
 	use super::*;
 	use crate::db::{
-		version::{Crop, Cut, Ss},
 		VersionInfo,
+		version::{Crop, Cut, Ss},
 	};
 
 	fn raster_meta(w: u32, h: u32, mime: &str) -> FileMeta {

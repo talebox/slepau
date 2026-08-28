@@ -17,7 +17,7 @@
 use std::{fs, path::Path, process::Command, time::Duration};
 
 use crate::{
-	node::{self, chunk_read, founded, request, until, Node, Spawn},
+	node::{self, Node, Spawn, chunk_read, founded, request, until},
 	tmp::TmpDir,
 };
 

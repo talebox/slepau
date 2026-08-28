@@ -21,7 +21,7 @@ use std::{
 };
 
 use common::federation::{Doc, SignedDoc, Tier};
-use pool::{escrow::Escrow, seal::read_key32, Pool};
+use pool::{Pool, escrow::Escrow, seal::read_key32};
 
 use crate::tmp::TmpDir;
 

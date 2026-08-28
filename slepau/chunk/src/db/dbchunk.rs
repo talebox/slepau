@@ -5,12 +5,12 @@ use std::{
 };
 
 use common::utils::{
-	standardize, LockedAtomic, REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME,
+	LockedAtomic, REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME, standardize,
 };
 use lazy_static::lazy_static;
 use log::error;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{
 	chunk::Chunk,
@@ -130,11 +130,7 @@ impl DBChunk {
 					.split(',')
 					.filter_map(|v| {
 						let v = v.trim();
-						if v.is_empty() {
-							None
-						} else {
-							Some(v.into())
-						}
+						if v.is_empty() { None } else { Some(v.into()) }
 					})
 					.collect::<HashSet<String>>();
 				self.props.insert("parents".into(), json!(parents));
@@ -271,33 +267,36 @@ impl DBChunk {
 		key: &str,
 		ua: &UserAccess,
 	) -> Option<T> {
-		if let Some(dprop) = self.try_prop_dynamic::<T>(&(ua.user.clone(), key.to_string())) {
-			return Some(dprop);
-		} else {
-			let mut function = None;
-			let mut up = false;
+		match self.try_prop_dynamic::<T>(&(ua.user.clone(), key.to_string())) {
+			Some(dprop) => {
+				return Some(dprop);
+			},
+			_ => {
+				let mut function = None;
+				let mut up = false;
 
-			if let Some(prop) = DYNAMIC_PROPS
-				.iter()
-				.chain(self.props_dynamic_custom.iter())
-				.find(|prop| prop.key == key)
-			{
-				function = Some(prop.function);
-				up = prop.function_up;
-			}
-			if let Some(function) = function {
-				let others = if up {
-					self.parents(Some(ua))
-				} else {
-					self.children(Some(ua))
-				};
+				if let Some(prop) = DYNAMIC_PROPS
+					.iter()
+					.chain(self.props_dynamic_custom.iter())
+					.find(|prop| prop.key == key)
+				{
+					function = Some(prop.function);
+					up = prop.function_up;
+				}
+				if let Some(function) = function {
+					let others = if up {
+						self.parents(Some(ua))
+					} else {
+						self.children(Some(ua))
+					};
 
-				let value_new = function(self, others, ua);
-				self
-					.props_per_user
-					.insert((ua.user.clone(), key.to_string()), value_new.clone());
-				return serde_json::from_value(value_new).ok();
-			}
+					let value_new = function(self, others, ua);
+					self
+						.props_per_user
+						.insert((ua.user.clone(), key.to_string()), value_new.clone());
+					return serde_json::from_value(value_new).ok();
+				}
+			},
 		}
 
 		None
@@ -427,19 +426,22 @@ impl DBChunk {
 			.parents
 			.iter()
 			.filter_map(|v_weak| {
-				if let Some(v_rc) = v_weak.upgrade() {
-					if let Some(ua) = ua {
-						if let Ok(v) = v_rc.write() {
-							if !v.has_access(ua) {
-								return None;
+				match v_weak.upgrade() {
+					Some(v_rc) => {
+						if let Some(ua) = ua {
+							if let Ok(v) = v_rc.write() {
+								if !v.has_access(ua) {
+									return None;
+								}
 							}
+						} else {
+							return Some(v_rc); // If ua is None
 						}
-					} else {
-						return Some(v_rc); // If ua is None
-					}
-					Some(v_rc) // If ua is Some and user had access
-				} else {
-					None // If item has been dropped
+						Some(v_rc) // If ua is Some and user had access
+					},
+					_ => {
+						None // If item has been dropped
+					},
 				}
 			})
 			.collect()
@@ -449,19 +451,22 @@ impl DBChunk {
 			.children
 			.iter()
 			.filter_map(|v_weak| {
-				if let Some(v_rc) = v_weak.upgrade() {
-					if let Some(ua) = ua {
-						if let Ok(v) = v_rc.write() {
-							if !v.has_access(ua) {
-								return None;
+				match v_weak.upgrade() {
+					Some(v_rc) => {
+						if let Some(ua) = ua {
+							if let Ok(v) = v_rc.write() {
+								if !v.has_access(ua) {
+									return None;
+								}
 							}
+						} else {
+							return Some(v_rc); // If ua is None
 						}
-					} else {
-						return Some(v_rc); // If ua is None
-					}
-					Some(v_rc) // If ua is Some and user had access
-				} else {
-					None // If item has been dropped
+						Some(v_rc) // If ua is Some and user had access
+					},
+					_ => {
+						None // If item has been dropped
+					},
 				}
 			})
 			.collect()
@@ -492,11 +497,7 @@ pub fn extract_access(value: &str, access: &mut HashSet<UserAccess>) {
 						.split(' ')
 						.filter_map(|v| {
 							let o = v.trim();
-							if o.is_empty() {
-								None
-							} else {
-								Some(o)
-							}
+							if o.is_empty() { None } else { Some(o) }
 						})
 						.map(|v| v.trim())
 						.collect::<Vec<_>>();

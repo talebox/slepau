@@ -39,8 +39,10 @@ pub fn init() {
 		std::fs::remove_dir_all(dir).ok();
 		std::fs::create_dir_all(dir.join("files")).unwrap();
 		std::fs::create_dir_all(dir.join("cache")).unwrap();
-		std::env::set_var("MEDIA_FOLDER", dir.join("files"));
-		std::env::set_var("CACHE_FOLDER", dir.join("cache"));
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("MEDIA_FOLDER", dir.join("files")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("CACHE_FOLDER", dir.join("cache")) };
 	});
 }
 

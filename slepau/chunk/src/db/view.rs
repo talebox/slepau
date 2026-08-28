@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::RwLockWriteGuard};
 
-use common::utils::{fnv1a, LockedAtomic};
+use common::utils::{LockedAtomic, fnv1a};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -147,13 +147,9 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					parents: Some(db_chunk.parents(Some(&user.into())).len()),
 					children: Some(db_chunk.children(Some(&user.into())).len()),
 
-					access: db_chunk.highest_access(user).and_then(|a| {
-						if a == Access::Owner {
-							None
-						} else {
-							Some(a)
-						}
-					}),
+					access: db_chunk
+						.highest_access(user)
+						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
 					value_hash: None,
 					conflict_of,
 					staged: false,
@@ -181,13 +177,9 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					value: Some(value_short(&db_chunk)),
 
 					// children: db_chunk.children(Some(&user.into())).len(),
-					access: db_chunk.highest_access(user).and_then(|a| {
-						if a == Access::Owner {
-							None
-						} else {
-							Some(a)
-						}
-					}),
+					access: db_chunk
+						.highest_access(user)
+						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
 					conflict_of,
 					..Default::default()
 				},

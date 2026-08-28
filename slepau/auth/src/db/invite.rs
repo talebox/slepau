@@ -25,20 +25,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use argon2::{
-	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
 	Argon2,
+	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
 };
 use common::{
-	federation::{Tier, CAP_MOBILE},
+	federation::{CAP_MOBILE, Tier},
 	proquint::Proquint,
-	utils::{get_secs, DataSlice, DbError},
+	utils::{DataSlice, DbError, get_secs},
 };
 use rand::distr::{Alphanumeric, SampleString};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{modify::parse_claims, DBAuth};
+use super::{DBAuth, modify::parse_claims};
 use crate::user::{Role, User};
 
 pub type InviteId = Proquint<u32>;
@@ -311,7 +311,7 @@ impl DBAuth {
 					"A node invite enrolls a box in the federation, not a person. Mint \
 					 it from the federation screen."
 						.into(),
-				))
+				));
 			},
 		}
 

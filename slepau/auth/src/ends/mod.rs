@@ -1,36 +1,35 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use auth::{
-	caps_parse,
+	CLAIM_HOME, UserClaims, caps_parse,
 	db::{
-		invite::{InviteId, InvitePeek, InviteRedeem},
 		DBAuth,
+		invite::{InviteId, InvitePeek, InviteRedeem},
 	},
 	home_parse, token_max_age,
 	user::{Role, User},
 	validate::KP,
-	UserClaims, CLAIM_HOME,
 };
 use axum::{
-	extract::{Extension, Path, Query},
-	http::{header, HeaderMap},
-	response::IntoResponse,
 	Json,
+	extract::{Extension, Path, Query},
+	http::{HeaderMap, header},
+	response::IntoResponse,
 };
 use axum_client_ip::XRealIp;
-use axum_extra::{headers, TypedHeader};
+use axum_extra::{TypedHeader, headers};
 use common::{
-	utils::{get_secs, hostname_normalize, DbError, LockedAtomic},
+	utils::{DbError, LockedAtomic, get_secs, hostname_normalize},
 	vreji::log_actor,
 };
 use hyper::StatusCode;
 use log::{error, info};
 use pasetors::{claims::Claims, public};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 type ClientIp = XRealIp;
 
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub mod admin;
 pub mod desk;
@@ -476,12 +475,12 @@ fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
 mod tests {
 	use std::sync::{Arc, Once, RwLock};
 
-	use auth::{db::invite::InviteSet, user::UserSet, CAP_STATUS_READ};
+	use auth::{CAP_STATUS_READ, db::invite::InviteSet, user::UserSet};
 	use axum::{
+		Router,
 		body::Body,
 		http::{HeaderValue, Request},
 		routing::get,
-		Router,
 	};
 	use tower::ServiceExt;
 
@@ -515,10 +514,14 @@ mod tests {
 			std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
 			std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
 
-			std::env::set_var("K_PUBLIC", dir.join("public.k"));
-			std::env::set_var("K_SECRET", dir.join("secret.k"));
-			std::env::set_var("REVOKED_PATH", dir.join("revoked.json"));
-			std::env::set_var("DEVICES_PATH", dir.join("devices.json"));
+			// FIXME: Audit that the environment access only happens in single-threaded code.
+			unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
+			// FIXME: Audit that the environment access only happens in single-threaded code.
+			unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
+			// FIXME: Audit that the environment access only happens in single-threaded code.
+			unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
+			// FIXME: Audit that the environment access only happens in single-threaded code.
+			unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
 		});
 	}
 

@@ -10,7 +10,7 @@ use super::{
 	stats::DBAuthStats,
 	*,
 };
-use crate::{test_env, user::UserSet, CAP_STATUS_READ, CLAIM_HOME};
+use crate::{CAP_STATUS_READ, CLAIM_HOME, test_env, user::UserSet};
 
 #[test]
 fn users() {
@@ -227,9 +227,10 @@ fn expired_invite_is_refused() {
 	db.invites.get_mut(&id).unwrap().expires = get_secs() - 1;
 
 	assert!(db.peek_invite(id, &secret).is_err());
-	assert!(db
-		.redeem_invite(id, &secret, "nina", "nina's pass")
-		.is_err());
+	assert!(
+		db.redeem_invite(id, &secret, "nina", "nina's pass")
+			.is_err()
+	);
 
 	db.prune_invites(get_secs());
 	assert!(db.invites.is_empty(), "and it stops taking up room");
@@ -427,12 +428,13 @@ fn the_last_super_can_not_be_lost() {
 
 	// With a second super, the first is free to step down.
 	db.new_user("bob", "bob's pass", Role::Super).unwrap();
-	assert!(db
-		.mod_user("john12", "john12", UserSet {
+	assert!(
+		db.mod_user("john12", "john12", UserSet {
 			role: Some(Role::Member),
 			..Default::default()
 		})
-		.is_ok());
+		.is_ok()
+	);
 	assert!(db.has_super());
 
 	crate::revoke::publish(Default::default());
@@ -591,12 +593,13 @@ fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
 	assert_eq!(db.user_home("grandma"), None, "and none of them stuck");
 
 	// The box claims meet the same refusal.
-	assert!(db
-		.mod_settings("john12", Settings {
+	assert!(
+		db.mod_settings("john12", Settings {
 			max_age: 60,
 			claims: [(CLAIM_HOME.into(), json!("nowhere"))].into(),
 		})
-		.is_err());
+		.is_err()
+	);
 }
 
 // ── node invites: the same plumbing, enrolling a box ─────────────────
@@ -708,22 +711,24 @@ fn a_node_invite_needs_a_household_and_a_real_key() {
 	);
 
 	let (id, secret) = node_invite(&mut db, Tier::Member);
-	assert!(db
-		.redeem_node_invite(JoinRequest {
+	assert!(
+		db.redeem_node_invite(JoinRequest {
 			id,
 			secret: secret.clone(),
 			node_pk: hex::encode([0u8; 32]),
 			addrs: vec![],
 		})
-		.is_err());
-	assert!(db
-		.redeem_node_invite(JoinRequest {
+		.is_err()
+	);
+	assert!(
+		db.redeem_node_invite(JoinRequest {
 			id,
 			secret,
 			node_pk: "not hex".into(),
 			addrs: vec![],
 		})
-		.is_err());
+		.is_err()
+	);
 	assert!(
 		db.invites.contains_key(&id),
 		"a bounced attempt doesn't burn the link"

@@ -2,14 +2,14 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use auth::UserClaims;
 use axum::{
+	Extension, Json,
 	body::Body,
 	extract::{Path, Query},
-	http::{header, HeaderMap, HeaderValue},
+	http::{HeaderMap, HeaderValue, header},
 	response::{IntoResponse, Response},
-	Extension, Json,
 };
 use axum_client_ip::XRealIp;
-use axum_extra::{headers, TypedHeader};
+use axum_extra::{TypedHeader, headers};
 use common::{
 	socket::ResourceSender,
 	utils::{DbError, LockedAtomic},
@@ -25,12 +25,11 @@ use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
-	extract,
-	meta::{digest_to_quint, FileMeta},
+	DB, DBStats, Media, MediaId, extract,
+	meta::{FileMeta, digest_to_quint},
 	plan, probe,
 	task::Task,
 	version::{Version, VersionPath, VersionReference},
-	DBStats, Media, MediaId, DB,
 };
 
 /// The header that hands a resolved file to nginx's `sendfile()`.
@@ -180,7 +179,7 @@ pub async fn media_get(
 							return Err(
 								(StatusCode::NOT_FOUND, "Version missing after conversion")
 									.into_response(),
-							)
+							);
 						},
 					};
 				}
@@ -193,7 +192,7 @@ pub async fn media_get(
 		Err(err) => {
 			return Err(
 				(StatusCode::NOT_FOUND, format!("File not found: {}", err)).into_response(),
-			)
+			);
 		},
 	};
 
@@ -211,7 +210,7 @@ pub async fn media_get(
 					format!("Stat error: {err}"),
 				)
 					.into_response(),
-			)
+			);
 		},
 	};
 	let log_get = |bytes: u64| {

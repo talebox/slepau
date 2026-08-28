@@ -21,7 +21,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
+use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
@@ -32,20 +32,19 @@ use tokio::{
 	time,
 };
 use tokio_rustls::{
-	rustls::{pki_types::ServerName, ClientConfig, RootCertStore},
 	TlsConnector,
+	rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
 use tokio_tungstenite::{
-	client_async,
-	tungstenite::{handshake::client::generate_key, http::Request, Message},
-	WebSocketStream,
+	WebSocketStream, client_async,
+	tungstenite::{Message, handshake::client::generate_key, http::Request},
 };
 
 use crate::{
 	envelope::MintRequest,
-	journal::{now_secs, Acked as JournalAcked, Entry, Journal, Outcome},
-	pocket::{self, Bundle, Pocket, BLOB_CARRY_MAX},
-	proto::{self, remint_resource, MessageType, Sealed, SocketMessage, SEALED},
+	journal::{Acked as JournalAcked, Entry, Journal, Outcome, now_secs},
+	pocket::{self, BLOB_CARRY_MAX, Bundle, Pocket},
+	proto::{self, MessageType, SEALED, Sealed, SocketMessage, remint_resource},
 	union::{Cargo, Held, Landings, Offer, Want},
 	upload::{self, Spool, Upload},
 };
@@ -111,7 +110,7 @@ impl Config {
 				return Err(format!(
 					"'{}' needs an http:// or https:// scheme",
 					self.node
-				))
+				));
 			},
 		};
 		let rest = rest.trim_end_matches('/');
@@ -1971,7 +1970,7 @@ impl Uploader for NodeUploader {
 			let bytes = match std::fs::read(&path) {
 				Ok(v) => v,
 				Err(err) => {
-					return Posted::Refused(format!("Couldn't read the spooled file: {err}"))
+					return Posted::Refused(format!("Couldn't read the spooled file: {err}"));
 				},
 			};
 			let patience = upload_timeout(bytes.len());
@@ -2554,7 +2553,7 @@ mod tests {
 
 	use crate::{
 		secret::DeviceKey,
-		union::{wanted, Carried, Held, Landing, Took},
+		union::{Carried, Held, Landing, Took, wanted},
 	};
 
 	/// The node half of the campsite exchange, as closures over `union`'s

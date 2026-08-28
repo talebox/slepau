@@ -72,11 +72,9 @@ pub fn record_json(r: Record) -> serde_json::Value {
 	let mut v = vec![];
 	// Nanos (samn's UI depends on this), 0 on out-of-range dates
 	// instead of a `null` that would slip into consumers.
-	v.push(json!(r
-		.time()
-		.and_utc()
-		.timestamp_nanos_opt()
-		.unwrap_or_default()));
+	v.push(json!(
+		r.time().and_utc().timestamp_nanos_opt().unwrap_or_default()
+	));
 	for (idx, c) in r.format().chars().enumerate() {
 		v.push(match c {
 			'f' => json!(r.get::<f32>(idx)),

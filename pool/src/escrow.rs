@@ -30,14 +30,14 @@ use std::{
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{
-	aead::{Aead, Payload},
 	XNonce,
+	aead::{Aead, Payload},
 };
 use lazy_static::lazy_static;
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::{head::SignedHead, seal::cipher, Budget, Pool, PoolError, PoolResult};
+use crate::{Budget, Pool, PoolError, PoolResult, head::SignedHead, seal::cipher};
 
 /// Escrow layout version. An envelope from a newer binary is refused the
 /// same way a head from the future is.
@@ -216,7 +216,7 @@ impl Kdf {
 					what: "escrow argon2 version",
 					found,
 					understood: 0x13,
-				})
+				});
 			},
 		};
 		let params = Params::new(self.m_cost_kib, self.t_cost, self.p_cost, Some(32))

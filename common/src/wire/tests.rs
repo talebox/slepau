@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 
 use pool::{
-	head::{Applied, Head, SignedHead, HEAD_FORMAT},
+	head::{Applied, HEAD_FORMAT, Head, SignedHead},
 	release::RootKey,
 	seal::Address,
 };
 
 use super::*;
-use crate::federation::{NodeEntry, CAP_MEMBER};
+use crate::federation::{CAP_MEMBER, NodeEntry};
 
 // ── scaffolding ────────────────────────────────────────────────────────
 

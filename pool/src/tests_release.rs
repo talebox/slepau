@@ -6,18 +6,18 @@ use std::{
 };
 
 use crate::{
-	escrow::{escrow_seal_with, Kdf, Secrets, DICEWARE_WORDS},
-	exit::{export, import, verify, ExportOptions, ImportOptions},
-	head::{Head, NodeKey, SignedHead, HEAD_FORMAT},
+	Budget, Pool, PoolError, PoolResult, SECS_IN_DAY,
+	escrow::{DICEWARE_WORDS, Kdf, Secrets, escrow_seal_with},
+	exit::{ExportOptions, ImportOptions, export, import, verify},
+	head::{HEAD_FORMAT, Head, NodeKey, SignedHead},
 	now_secs,
 	release::{
-		host_target, is_channel_dataset, root_public, version_cmp, BootPolicy, Boots,
-		Channel, Kind, NewArtifact, PublishOptions, Release, RootKey, SignedRelease, Updater,
-		Verdict, Want, BOOT_GRACE_SECS, BOOT_TRIES, CANARY, RELEASE_FORMAT, STABLE,
+		BOOT_GRACE_SECS, BOOT_TRIES, BootPolicy, Boots, CANARY, Channel, Kind, NewArtifact,
+		PublishOptions, RELEASE_FORMAT, Release, RootKey, STABLE, SignedRelease, Updater,
+		Verdict, Want, host_target, is_channel_dataset, root_public, version_cmp,
 	},
 	seal::write_key,
 	tests::TmpDir,
-	Budget, Pool, PoolError, PoolResult, SECS_IN_DAY,
 };
 
 /// A throwaway workspace, one per test. Removes itself unless the test
@@ -169,10 +169,12 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 			"Release signed by a key that is not the family's release root"
 		))
 	);
-	assert!(Channel::open(&pool, as_root.public(), STABLE)
-		.unwrap()
-		.latest()
-		.is_err());
+	assert!(
+		Channel::open(&pool, as_root.public(), STABLE)
+			.unwrap()
+			.latest()
+			.is_err()
+	);
 
 	// …and the other way: any key can *carry* a release head — the node
 	// signature is a carrier there — so a forged head lands at a free seq.
@@ -225,10 +227,12 @@ fn a_channel_head_is_root_signed_and_the_keys_are_not_interchangeable() {
 		.verify(&as_node.public()),
 		Err(PoolError::Signature("Head signature does not verify"))
 	);
-	assert!(signed
-		.release
-		.signing_payload()
-		.starts_with(b"talebox-release-v1"));
+	assert!(
+		signed
+			.release
+			.signing_payload()
+			.starts_with(b"talebox-release-v1")
+	);
 	assert!(head.head.signing_payload().starts_with(b"talebox-head-v1"));
 }
 
@@ -717,12 +721,14 @@ fn a_crash_loop_inside_the_window_rolls_back_and_the_poison_holds() {
 	assert!(err.to_string().contains("poisoned"), "{err}");
 	assert!(!updater.next().exists());
 	// …but a human who fixed the machine rather than the build can insist
-	assert!(channel
-		.stage(&updater, &Want {
-			force: true,
-			..Default::default()
-		})
-		.is_ok());
+	assert!(
+		channel
+			.stage(&updater, &Want {
+				force: true,
+				..Default::default()
+			})
+			.is_ok()
+	);
 
 	// The window is a window: three failures a week apart are three bad
 	// days, not a loop.
@@ -1008,10 +1014,12 @@ fn a_channel_head_survives_gc_and_lands_in_a_sealed_export() {
 		..Default::default()
 	})
 	.unwrap();
-	assert!(exported
-		.datasets
-		.iter()
-		.any(|d| d.dataset == "release_stable"));
+	assert!(
+		exported
+			.datasets
+			.iter()
+			.any(|d| d.dataset == "release_stable")
+	);
 	let report = verify(&kit).unwrap();
 	assert!(report.ok, "{report}");
 

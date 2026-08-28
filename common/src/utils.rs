@@ -277,33 +277,31 @@ pub fn diff_calc(left: &str, right: &str) -> Vec<String> {
 	let mut out: Vec<String> = Vec::new();
 	let mut kept = 0u32;
 	let mut deleted = 0u32;
-	macro_rules! flush {
-		($count:ident, $op:literal) => {
-			if $count > 0 {
-				out.push(format!(concat!($op, "{}"), $count));
-				$count = 0;
-			}
-		};
+	fn flush(out: &mut Vec<String>, count: &mut u32, op: char) {
+		if *count > 0 {
+			out.push(format!("{op}{count}"));
+			*count = 0;
+		}
 	}
 	for d in diff::lines(left, right) {
 		match d {
 			Both(_, _) => {
-				flush!(deleted, "D");
+				flush(&mut out, &mut deleted, 'D');
 				kept += 1;
 			},
 			Left(_) => {
-				flush!(kept, "K");
+				flush(&mut out, &mut kept, 'K');
 				deleted += 1;
 			},
 			Right(l) => {
-				flush!(kept, "K");
-				flush!(deleted, "D");
+				flush(&mut out, &mut kept, 'K');
+				flush(&mut out, &mut deleted, 'D');
 				out.push(format!("A{}", l));
 			},
 		}
 	}
-	flush!(kept, "K");
-	flush!(deleted, "D");
+	flush(&mut out, &mut kept, 'K');
+	flush(&mut out, &mut deleted, 'D');
 	out
 }
 

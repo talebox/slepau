@@ -12,26 +12,26 @@ use std::{
 
 use auth::validate::KP;
 use axum::{
+	Extension, Router,
 	error_handling::HandleErrorLayer,
 	middleware::from_fn,
 	routing::{get, post, put},
-	Extension, Router,
 };
 use client::journal::Journal;
 use common::{
+	Cache,
 	conf::Conf,
-	fenced::{fence_writes, Fence},
+	fenced::{Fence, fence_writes},
 	init::{backup::backup_service, save_db},
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
 	stage::Stage,
-	utils::{rate_limit, LockedAtomic},
-	Cache,
+	utils::{LockedAtomic, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
 use tower_governor::{
-	governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
 };
 use tower_http::timeout::TimeoutLayer;
 
@@ -285,7 +285,7 @@ mod tests {
 
 	use axum::body::Body;
 	use common::{
-		federation::{DatasetEntry, Doc, Fed, NodeEntry, CAP_MEMBER},
+		federation::{CAP_MEMBER, DatasetEntry, Doc, Fed, NodeEntry},
 		fenced::Fenced,
 		socket::SocketMessage,
 	};

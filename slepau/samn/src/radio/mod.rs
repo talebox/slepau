@@ -401,12 +401,12 @@ async fn transmit<E: Debug, R: Radio<E>>(radio: &mut R, payload: &Payload) -> bo
 	radio
 		.transmit_start(payload, &mut linux_embedded_hal::Delay)
 		.unwrap(); // This enables ce
-						 // This is to wait for cc1101 to switch to TX mode
-						 // Because the polling only asks wether it's in Iddle
-						 // If this wasn't here transmit_start would send command probe and radio
-						 // could still be in Idle when we poll it.
-						 // tokio::time::sleep(Duration::from_micros(30)).await;
-						 // spin_sleeper.sleep_ns(30_000);
+	// This is to wait for cc1101 to switch to TX mode
+	// Because the polling only asks wether it's in Iddle
+	// If this wasn't here transmit_start would send command probe and radio
+	// could still be in Idle when we poll it.
+	// tokio::time::sleep(Duration::from_micros(30)).await;
+	// spin_sleeper.sleep_ns(30_000);
 
 	let mut interval = tokio::time::interval(Duration::from_micros(100));
 	interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

@@ -13,8 +13,8 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	path::{Path, PathBuf},
 	sync::{
-		atomic::{AtomicBool, Ordering},
 		Arc, RwLock,
+		atomic::{AtomicBool, Ordering},
 	},
 };
 
@@ -22,14 +22,14 @@ use client::{demote::Replayed, journal::Journal};
 use common::{
 	federation::{Doc, Fed, SignedDoc},
 	node::Delivered,
-	socket::{ResourceMessage, PEN_MOVED},
+	socket::{PEN_MOVED, ResourceMessage},
 	stage,
-	wire::{datasets_behind, fence_by_delivery, Beacon, Wire, WireHandle, WireKey},
+	wire::{Beacon, Wire, WireHandle, WireKey, datasets_behind, fence_by_delivery},
 };
 use log::{debug, error, info, warn};
 use pool::{
-	head::{Heads, SignedHead},
 	PoolError, PoolResult,
+	head::{Heads, SignedHead},
 };
 use tokio::sync::watch;
 use vreji::fed::PEER_DOWN_SECS;

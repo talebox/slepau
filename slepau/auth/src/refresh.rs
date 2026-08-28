@@ -32,7 +32,7 @@ use client::envelope::{Envelope, MintRequest};
 use common::{
 	conf::Conf,
 	gossip::Minter,
-	utils::{get_secs, LockedAtomic},
+	utils::{LockedAtomic, get_secs},
 };
 use log::info;
 
@@ -65,14 +65,14 @@ impl Minter for Refresh {
 				return Err(format!(
 					"the device is {owner}'s, and the request claims to be {}'s",
 					request.user
-				))
+				));
 			},
 			None => {
 				return Err(
 					"the device isn't enrolled here \u{2014} it enrols at login, and a \
 					 revoked member's devices are cleared"
 						.into(),
-				)
+				);
 			},
 		}
 		let db = self.db.read().map_err(|_| "auth's DB is poisoned")?;
@@ -158,14 +158,16 @@ mod tests {
 		assert_eq!(envelope.unseal(&DeviceKey::mint()), None);
 		// …and the session was recorded, so an admin can revoke it.
 		let db = minter.db.read().unwrap();
-		assert!(!db
-			.users
-			.get("grandma")
-			.unwrap()
-			.read()
-			.unwrap()
-			.sessions
-			.is_empty());
+		assert!(
+			!db
+				.users
+				.get("grandma")
+				.unwrap()
+				.read()
+				.unwrap()
+				.sessions
+				.is_empty()
+		);
 	}
 
 	#[test]

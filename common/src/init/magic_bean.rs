@@ -1,7 +1,7 @@
 use axum::{
+	Json,
 	extract::{Extension, Path},
 	response::IntoResponse,
-	Json,
 };
 use log::error;
 use serde::Serialize;

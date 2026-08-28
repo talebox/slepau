@@ -15,19 +15,19 @@ use std::{
 };
 
 use axum::{
-	extract::{Query, RawQuery},
 	Extension, Json,
+	extract::{Query, RawQuery},
 };
 use axum_client_ip::XRealIp;
 use common::{
 	sonnerie::db,
-	utils::{get_secs, LockedAtomic},
-	vreji::{alias_key, alias_names, log_actor, RecordValues},
+	utils::{LockedAtomic, get_secs},
+	vreji::{RecordValues, alias_key, alias_names, log_actor},
 };
 use lazy_static::lazy_static;
 use log::error;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sonnerie::{Record, Wildcard};
 
 use crate::fed;
@@ -152,13 +152,7 @@ impl Default for Window {
 }
 impl Window {
 	/// The window end, with `0` read as "now".
-	fn to(&self) -> u64 {
-		if self.to == 0 {
-			get_secs()
-		} else {
-			self.to
-		}
-	}
+	fn to(&self) -> u64 { if self.to == 0 { get_secs() } else { self.to } }
 }
 
 /// The records a `key` filter scans.
@@ -699,7 +693,7 @@ mod tests {
 		test_env::{log_db, log_db_since},
 		vreji::log_node,
 	};
-	use sonnerie::{record, CreateTx};
+	use sonnerie::{CreateTx, record};
 
 	use super::*;
 

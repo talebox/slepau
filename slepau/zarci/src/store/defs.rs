@@ -1,16 +1,9 @@
 use std::{
 	borrow::Borrow,
-	collections::{HashMap, HashSet},
 	hash::{Hash, Hasher},
-	ops::Add,
-	u32,
 };
 
-use common::{
-	proquint::{Proquint, Quintable},
-	utils::get_secs,
-};
-use nonmax::NonMaxU32;
+use common::{proquint::Proquint, utils::get_secs};
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -152,12 +145,15 @@ impl Borrow<ItemKey> for Item {
 	fn borrow(&self) -> &ItemKey { &self.key }
 }
 
+// Sketches for the order/shipping flow — not wired up yet.
+#[allow(dead_code)]
 pub struct Shipment {
 	id: u32,
 	/// Expected arrival timestamp
 	expected: u64,
 }
 
+#[allow(dead_code)]
 pub struct Address {
 	// Second line
 	street: String,
@@ -168,6 +164,7 @@ pub struct Address {
 	zip: String,
 }
 
+#[allow(dead_code)]
 pub struct Order {
 	id: u32,
 	// First line
@@ -175,6 +172,7 @@ pub struct Order {
 	address: Address,
 }
 
+#[allow(dead_code)]
 pub struct Package {
 	id: u32,
 	tracking: Option<String>,

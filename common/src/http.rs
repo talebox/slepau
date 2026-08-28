@@ -1,8 +1,8 @@
 use std::{future::ready, path::PathBuf};
 
 use axum::{
-	routing::{get_service, MethodRouter},
 	Router,
+	routing::{MethodRouter, get_service},
 };
 use hyper::StatusCode;
 use tower_http::services::{ServeDir, ServeFile};

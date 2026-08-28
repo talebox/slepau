@@ -22,7 +22,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{store::mkdir, PoolError, PoolResult};
+use crate::{PoolError, PoolResult, store::mkdir};
 
 /// The first bytes of a packed tree. [`is_tree`] is how `--decrypt` decides
 /// whether a dataset is a folder or a file.

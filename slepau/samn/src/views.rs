@@ -5,15 +5,15 @@ use std::{
 
 use common::{
 	proquint::Proquint,
-	samn::{decode_binary_base64, limb_key, parse_key, WILDCARD},
+	samn::{WILDCARD, decode_binary_base64, limb_key, parse_key},
 };
 use log::info;
-use rand::{rng, Rng};
+use rand::{RngExt, rng};
 use samn_common::node::{Limb, LimbId, LimbType, NodeId, NodeInfo};
 use serde::{Deserialize, Serialize};
 use sonnerie::Wildcard;
 
-use crate::db::{NodeUiData, DB};
+use crate::db::{DB, NodeUiData};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct LimbPreview {

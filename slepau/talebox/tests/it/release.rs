@@ -36,8 +36,8 @@ use pasetors::{
 	version4::V4,
 };
 use pool::release::{
-	host_target, version_number, Boots, Channel, Kind, NewArtifact, PublishOptions,
-	RootKey, STABLE,
+	Boots, Channel, Kind, NewArtifact, PublishOptions, RootKey, STABLE, host_target,
+	version_number,
 };
 
 use crate::tmp::TmpDir;

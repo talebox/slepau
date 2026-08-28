@@ -35,7 +35,7 @@
 
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
-use base64::prelude::{Engine, BASE64_STANDARD};
+use base64::prelude::{BASE64_STANDARD, Engine};
 use log::warn;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

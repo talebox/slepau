@@ -71,28 +71,29 @@ use tokio::{
 	net::TcpStream,
 };
 use tokio_rustls::{
+	TlsAcceptor, TlsConnector,
 	rustls::{
+		ClientConfig, DigitallySignedStruct, DistinguishedName, Error as TlsError,
+		ServerConfig, SignatureScheme,
 		client::{
-			danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
 			AlwaysResolvesClientRawPublicKeys,
+			danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
 		},
-		crypto::{ring, verify_tls13_signature_with_raw_key, CryptoProvider},
+		crypto::{CryptoProvider, ring, verify_tls13_signature_with_raw_key},
 		pki_types::{
 			CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName,
 			SubjectPublicKeyInfoDer, UnixTime,
 		},
 		server::{
-			danger::{ClientCertVerified, ClientCertVerifier},
 			AlwaysResolvesServerRawPublicKeys,
+			danger::{ClientCertVerified, ClientCertVerifier},
 		},
 		sign::CertifiedKey,
-		version, ClientConfig, DigitallySignedStruct, DistinguishedName, Error as TlsError,
-		ServerConfig, SignatureScheme,
+		version,
 	},
-	TlsAcceptor, TlsConnector,
 };
 
-use crate::{error::Error, Result};
+use crate::{Result, error::Error};
 
 /// The switch, following `TALEBOX_UPDATE` / `TALEBOX_WEB`'s convention.
 pub const TLS_ENV: &str = "LASNA_TLS";
@@ -454,7 +455,7 @@ pub enum Leg {
 }
 
 macro_rules! dispatch {
-	($self:expr, $s:pat => $body:expr) => {
+	($self:expr_2021, $s:pat => $body:expr_2021) => {
 		match $self.get_mut() {
 			Leg::Plain($s) => $body,
 			Leg::Server($s) => $body,
@@ -621,7 +622,7 @@ impl Tls {
 				return unfederated(format!(
 					"No placement doc at {:?}, so there are no node keys to key TLS with.",
 					pool_root.join(FED_DIR).join(DOC_FILE)
-				))
+				));
 			},
 			Err(err) => return unfederated(format!("Placement doc unusable: {err}.")),
 		};

@@ -31,13 +31,13 @@
 
 use common::{
 	federation::Doc,
-	utils::{get_secs, DataSlice, DbError},
+	utils::{DataSlice, DbError, get_secs},
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-	invite::{invite_age, mint_secret, Invite, InviteId, InviteKind, NodeGrant},
 	DBAuth,
+	invite::{Invite, InviteId, InviteKind, NodeGrant, invite_age, mint_secret},
 };
 
 /// Most addresses a joining box may list, and the longest each may be.

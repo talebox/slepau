@@ -10,22 +10,22 @@ use std::{
 };
 
 use axum::{
-	error_handling::HandleErrorLayer,
-	routing::{delete, get, patch, post, put},
 	Extension, Router,
+	error_handling::HandleErrorLayer,
+	routing::{delete, get, patch, post},
 };
 use common::{
+	Cache,
 	conf::Conf,
 	http::static_routes,
 	init::{backup::backup_service, save_db},
 	node::Slepau,
 	utils::rate_limit,
-	Cache,
 };
 use hyper::StatusCode;
 use tokio::sync::watch;
 use tower_governor::{
-	governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
 };
 use tower_http::timeout::TimeoutLayer;
 

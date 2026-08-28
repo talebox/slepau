@@ -12,10 +12,10 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	release::is_channel_dataset,
-	seal::{read_key, write_key, Address},
-	store::{mkdir, read_dir, remove_ok, write_atomic},
 	PoolError, PoolResult,
+	release::is_channel_dataset,
+	seal::{Address, read_key, write_key},
+	store::{mkdir, read_dir, remove_ok, write_atomic},
 };
 
 /// Manifest layout version. A manifest from a newer pool is refused.
@@ -660,7 +660,7 @@ impl Heads {
 		let text = match fs::read_to_string(&path) {
 			Ok(text) => text,
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-				return Ok(HighWater::default())
+				return Ok(HighWater::default());
 			},
 			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
@@ -851,7 +851,7 @@ impl Heads {
 					return Err(PoolError::StaleSeq {
 						have: signed.head.seq,
 						got: signed.head.seq,
-					})
+					});
 				},
 				None => {},
 			}

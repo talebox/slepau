@@ -31,17 +31,17 @@
 use std::{path::Path as FsPath, str::FromStr};
 
 use axum::{
+	Json, Router,
 	body::Body,
 	extract::Path,
-	http::{header, HeaderValue, Method, StatusCode},
+	http::{HeaderValue, Method, StatusCode, header},
 	response::{IntoResponse, Response},
 	routing::get,
-	Json, Router,
 };
 use log::warn;
 use pool::{
-	release::{root_public, Artifact, Channel, Kind, Release, STABLE},
 	PoolError,
+	release::{Artifact, Channel, Kind, Release, STABLE, root_public},
 };
 
 use crate::update;

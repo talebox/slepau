@@ -6,34 +6,34 @@ use std::{
 
 use auth::UserClaims;
 use axum::{
+	Extension,
 	extract::{ConnectInfo, WebSocketUpgrade},
 	response::Response,
-	Extension,
 };
 use axum_client_ip::XRealIp;
 use client::journal::Journal;
 use common::{
 	fenced::Fence,
 	socket::{
-		handle_socket, MessageType, ResourceMessage, ResourceSender, SocketCtx,
-		SocketMessage, SocketOpts, SEALED,
+		MessageType, ResourceMessage, ResourceSender, SEALED, SocketCtx, SocketMessage,
+		SocketOpts, handle_socket,
 	},
 	stage::Verdict,
-	utils::{fnv1a, LockedAtomic, REGEX_TITLE},
+	utils::{LockedAtomic, REGEX_TITLE, fnv1a},
 	vreji::log_actor_id,
 };
 use log::{info, warn};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::{
 	db::{
+		DB,
 		chunk::ChunkId,
 		dbchunk::DBChunk,
 		ops::{OpId, OpOutcome, Outcome},
 		user_access::Access,
-		view::{ChunkValue, ChunkVec, ChunkView, SortType, ViewType, CONFLICT_OF},
-		DB,
+		view::{CONFLICT_OF, ChunkValue, ChunkVec, ChunkView, SortType, ViewType},
 	},
 	serve::conf,
 };
@@ -181,11 +181,13 @@ fn dispatch(
 			.collect::<Vec<_>>()
 			.into();
 		chunks.sort(SortType::Modified);
-		json!(chunks
-			.0
-			.into_iter()
-			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Well)).badge(&badges))
-			.collect::<Vec<_>>())
+		json!(
+			chunks
+				.0
+				.into_iter()
+				.map(|v| ChunkView::from((v, user.as_str(), ViewType::Well)).badge(&badges))
+				.collect::<Vec<_>>()
+		)
 	};
 
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
@@ -2359,11 +2361,13 @@ mod tests {
 			landings.landings[0].outcome, None,
 			"refused: nothing proves it is hers"
 		);
-		assert!(landings.landings[0]
-			.why
-			.as_deref()
-			.unwrap()
-			.contains("anna"));
+		assert!(
+			landings.landings[0]
+				.why
+				.as_deref()
+				.unwrap()
+				.contains("anna")
+		);
 		assert!(
 			db.read().unwrap().get_chunk_(id).is_none(),
 			"and nothing landed"
@@ -2382,11 +2386,13 @@ mod tests {
 			)],
 		});
 		assert_eq!(landings.landings[0].outcome, None);
-		assert!(landings.landings[0]
-			.why
-			.as_deref()
-			.unwrap()
-			.contains("john"));
+		assert!(
+			landings.landings[0]
+				.why
+				.as_deref()
+				.unwrap()
+				.contains("john")
+		);
 		assert!(db.read().unwrap().get_chunk_(id).is_none());
 
 		// Signed by Anna's enrolled device: the entry vouches for itself, and
@@ -2440,7 +2446,7 @@ mod tests {
 	/// The flip, as a doc: this box owns `kilim/chunk` no longer — the node
 	/// at `south.example` does. The same doc `serve.rs`'s fence tests sign.
 	fn flipped(dir: &std::path::Path) -> Fence {
-		use common::federation::{DatasetEntry, Doc, Fed, NodeEntry, CAP_MEMBER};
+		use common::federation::{CAP_MEMBER, DatasetEntry, Doc, Fed, NodeEntry};
 		use pool::release::RootKey;
 		let (kilim, south) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
 		let mut doc = Doc::bootstrap(&kilim, [1u8; 32], "kilim");

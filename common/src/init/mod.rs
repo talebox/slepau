@@ -6,8 +6,8 @@ use std::{
 
 /// Common data management functionality for the Slepau, initialization, backups etc...
 use log::{error, info};
-use pool::{head::SignedHead, Pool, PoolError};
-use serde::{de::DeserializeOwned, Serialize};
+use pool::{Pool, PoolError, head::SignedHead};
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
 	conf::Conf,
@@ -260,10 +260,10 @@ fn newest_backup<T: DeserializeOwned>(folder: &str) -> Option<T> {
 #[cfg(test)]
 mod tests {
 	use pool::{
-		head::{Head, Manifest, NodeKey, HEAD_FORMAT, MANIFEST_FORMAT},
 		Budget,
+		head::{HEAD_FORMAT, Head, MANIFEST_FORMAT, Manifest, NodeKey},
 	};
-	use serde_json::{json, Value};
+	use serde_json::{Value, json};
 
 	use super::*;
 	use crate::test_env::TmpDir;

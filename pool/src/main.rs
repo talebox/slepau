@@ -4,7 +4,7 @@
 
 use clap::Parser;
 use env_logger::Env;
-use pool::cli::{run, Cmd};
+use pool::cli::{Cmd, run};
 
 #[derive(Parser)]
 #[command(

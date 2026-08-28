@@ -112,7 +112,7 @@ use crate::{
 	demote::{self, Canon, Replay, Replayed},
 	proto::mint_op,
 	secret::{self, DeviceKey},
-	union::{duplicates, Carried, Held, Landing},
+	union::{Carried, Held, Landing, duplicates},
 };
 
 /// Dead records have to outnumber the live ones *and* pass this before we
@@ -1533,7 +1533,7 @@ fn replay(path: &Path) -> io::Result<(Vec<Entry>, Vec<Waiting>, usize)> {
 	let file = match File::open(path) {
 		Ok(file) => file,
 		Err(err) if err.kind() == io::ErrorKind::NotFound => {
-			return Ok((Vec::new(), Vec::new(), 0))
+			return Ok((Vec::new(), Vec::new(), 0));
 		},
 		Err(err) => return Err(err),
 	};

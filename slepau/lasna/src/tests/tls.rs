@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::federation::{
-	Doc, NodeEntry, SignedDoc, CAP_MEMBER, DOC_FILE, DOC_FORMAT, FED_DIR,
+	CAP_MEMBER, DOC_FILE, DOC_FORMAT, Doc, FED_DIR, NodeEntry, SignedDoc,
 };
 use ed25519_dalek::SigningKey;
 use pool::{release::RootKey, seal::write_key32};
@@ -25,10 +25,10 @@ use tokio::{
 use tokio_rustls::rustls::crypto::ring;
 
 use crate::{
+	DEVICE_CONNECTIONS, DeviceId,
 	device::serve_device_connections,
 	error::Error,
-	tls::{enrolled_peer, node_key_from_spki, DocSource, Leg, Tls, TlsMode, TunnelKey},
-	DeviceId, DEVICE_CONNECTIONS,
+	tls::{DocSource, Leg, Tls, TlsMode, TunnelKey, enrolled_peer, node_key_from_spki},
 };
 
 /// Stand-in for a real 256-bit `LASNA_SECRET`, same value as the handshake
@@ -134,7 +134,8 @@ fn spki_of(secret: [u8; 32]) -> Vec<u8> {
 /// lazy static; nothing else in this crate's tests touches it.
 fn with_secret() {
 	static ONCE: Once = Once::new();
-	ONCE.call_once(|| std::env::set_var("LASNA_SECRET", SECRET));
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	ONCE.call_once(|| unsafe { std::env::set_var("LASNA_SECRET", SECRET) });
 	assert_eq!(crate::secret().unwrap(), SECRET);
 }
 
@@ -295,9 +296,11 @@ fn a_doc_arriving_mid_run_upgrades_the_device_leg() {
 	// A wired leg never re-opens — the doc's *contents* already re-read live
 	// — and `off` means off, doc or no doc.
 	assert!(upgraded.upgraded(dir.path(), &root_pub, &node_k).is_none());
-	assert!(Tls::off()
-		.upgraded(dir.path(), &root_pub, &node_k)
-		.is_none());
+	assert!(
+		Tls::off()
+			.upgraded(dir.path(), &root_pub, &node_k)
+			.is_none()
+	);
 }
 
 #[test]

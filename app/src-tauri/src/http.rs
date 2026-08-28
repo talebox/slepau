@@ -9,7 +9,7 @@
 
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use client::{
 	conn::{Posted, Uploader},
 	secret::TokenStore,
@@ -591,10 +591,12 @@ mod tests {
 		let reply = cached_whoami(&shell, "test").unwrap();
 		assert_eq!(reply.status, 200);
 		assert_eq!(reply.body, claims);
-		assert!(reply
-			.headers
-			.iter()
-			.any(|(k, v)| k == "x-talebox-cached" && v == "1"));
+		assert!(
+			reply
+				.headers
+				.iter()
+				.any(|(k, v)| k == "x-talebox-cached" && v == "1")
+		);
 
 		// A downgraded cookie's answer (`public`) clears the claims: signed
 		// out is the truth then, and the cache must not outlive it

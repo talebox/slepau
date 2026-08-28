@@ -22,8 +22,8 @@ use std::{
 	net::SocketAddr,
 	path::PathBuf,
 	sync::{
-		atomic::{AtomicU16, Ordering},
 		Mutex as StdMutex,
+		atomic::{AtomicU16, Ordering},
 	},
 };
 
@@ -33,15 +33,15 @@ use client::{
 };
 use common::{
 	blob::BlobKey,
-	federation::{Doc, Fed, NodeEntry, SignedDoc, CAP_MEMBER},
+	federation::{CAP_MEMBER, Doc, Fed, NodeEntry, SignedDoc},
 	node::Plane as NodePlane,
 	wire::WireHandle,
 };
 use pool::{
+	Pool,
 	head::{Applied, Head, NodeKey, SignedHead},
 	release::RootKey,
 	seal::write_key32,
-	Pool,
 };
 
 use super::*;

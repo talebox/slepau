@@ -4,18 +4,18 @@ use std::{
 };
 
 use common::utils::{DbError, LockedAtomic};
-use image::{imageops::FilterType, DynamicImage, ImageFormat};
+use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use log::{error, info};
 use media::{CACHE_FOLDER, MEDIA_FOLDER};
 
 use crate::db::{
+	DB,
 	extract::{self, Opener},
 	meta::{Exif, FileMeta},
 	plan::{self, Plan},
 	probe::{self, Probe, SourceKind},
 	tool,
 	version::{Max, Ss, Version, VersionReference},
-	DB,
 };
 
 type Converted =

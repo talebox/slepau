@@ -1,5 +1,5 @@
 use axum::{
-	body::Body, extract::Extension, http::Request, middleware, routing::get, Json, Router,
+	Json, Router, body::Body, extract::Extension, http::Request, middleware, routing::get,
 };
 use common::utils::get_secs;
 use hyper::StatusCode;
@@ -10,12 +10,12 @@ use pasetors::{
 	version4::V4,
 };
 use serde_json::json;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 
-use super::{authenticate, KP};
+use super::{KP, authenticate};
 use crate::{
-	revoke, test_env, token_max_age, UserClaims, CAP_STATUS_READ, TOKEN_MAX_AGE_CAP,
+	CAP_STATUS_READ, TOKEN_MAX_AGE_CAP, UserClaims, revoke, test_env, token_max_age,
 };
 
 fn app() -> Router {

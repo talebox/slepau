@@ -26,7 +26,7 @@ use axum::{
 	body::Body,
 	http::{Request, StatusCode},
 };
-use talebox::web::{routes, Dist};
+use talebox::web::{Dist, routes};
 use tower::ServiceExt;
 
 use crate::{node::fake_dist, tmp::TmpDir};

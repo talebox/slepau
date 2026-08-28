@@ -5,7 +5,7 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use common::{
-	federation::{Doc, Fed, Pin, Tier, CAP_MEMBER, CAP_ROOT},
+	federation::{CAP_MEMBER, CAP_ROOT, Doc, Fed, Pin, Tier},
 	wire::{Wire, WireHandle},
 };
 use pool::{release::RootKey, seal::read_key32};
@@ -285,9 +285,11 @@ fn a_flip_to_a_blind_holder_is_refused() {
 	}
 	// …and not even with a death attested. `--dead` buys past an
 	// undeliverable fence, not past a node that cannot be an owner.
-	assert!(ceremony
-		.flip(&format!("{me}/chunk"), &blind.name, true, false)
-		.is_err());
+	assert!(
+		ceremony
+			.flip(&format!("{me}/chunk"), &blind.name, true, false)
+			.is_err()
+	);
 }
 
 /// **An address is where a box would answer, not evidence that it does.**
@@ -565,11 +567,13 @@ fn only_a_member_can_be_handed_the_root_key() {
 
 	// A box that isn't in the doc at all, and the empty taker: a hand-over
 	// with nobody to hand to would be the last signer stepping down.
-	assert!(ceremony
-		.handover("lusab", false, true)
-		.unwrap_err()
-		.why
-		.contains("not a node"));
+	assert!(
+		ceremony
+			.handover("lusab", false, true)
+			.unwrap_err()
+			.why
+			.contains("not a node")
+	);
 	let refused = ceremony.handover("  ", false, true).unwrap_err();
 	assert!(refused.why.contains("always at least one"), "{refused:?}");
 

@@ -7,8 +7,8 @@ use log::{error, trace};
 use tokio::{io::AsyncWriteExt, net::TcpListener, select, sync::oneshot, time::timeout};
 
 use crate::{
-	error::Error, tls::Leg, DeviceId, Result, SessionId, DEVICE_CONNECTIONS,
-	PENDING_CONNECTIONS,
+	DEVICE_CONNECTIONS, DeviceId, PENDING_CONNECTIONS, Result, SessionId, error::Error,
+	tls::Leg,
 };
 
 // Accept client connections as raw TCP streams

@@ -35,8 +35,8 @@ use std::{
 	path::Path,
 	process::{Child, Command, Stdio},
 	sync::{
-		atomic::{AtomicU16, Ordering},
 		Arc, Mutex,
+		atomic::{AtomicU16, Ordering},
 	},
 	thread::JoinHandle,
 	time::{Duration, Instant},

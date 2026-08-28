@@ -55,7 +55,8 @@ pub fn run(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
 	// fresh shell would otherwise look wherever the repo's default points
 	// and report a busy federation as a box with no records — a wrong
 	// answer, which is worse than an error. Same trap `doc::resolve` names.
-	std::env::set_var("DB_PATH_LOG", &dir);
+	// Still single-threaded here: the CLI hasn't spawned anything yet.
+	unsafe { std::env::set_var("DB_PATH_LOG", &dir) };
 
 	let status = vreji::fed::status(&common::sonnerie::db(), common::utils::get_secs());
 	match args.json {

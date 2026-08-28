@@ -39,8 +39,8 @@ use std::{
 };
 
 use pool::{
-	escrow::{escrow_seal, Secrets},
-	Pool, PoolError, PoolResult, K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_HOUSEHOLD,
+	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_HOUSEHOLD, Pool, PoolError, PoolResult,
+	escrow::{Secrets, escrow_seal},
 };
 
 use crate::{
@@ -219,7 +219,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 		_ => {
 			return Err(PoolError::Refused(
 				"No invite pasted — re-run and paste the link from the root box.".into(),
-			))
+			));
 		},
 	};
 	let invite = Invite::parse(&text)?;
@@ -337,7 +337,9 @@ pub fn node_env() { default_config(&data_dir()); }
 fn default_config(data: &Path) {
 	let set = |name: &str, val: String| {
 		if std::env::var_os(name).is_none() {
-			std::env::set_var(name, &val);
+			// First boot is single-threaded: nothing reads the environment
+			// concurrently until the services spawn, well after this.
+			unsafe { std::env::set_var(name, &val) };
 		}
 	};
 	let p = |svc: &str, name: &str, val: &str| {
@@ -386,33 +388,19 @@ fn default_config(data: &Path) {
 		std::fs::create_dir_all(data.join(sub)).ok();
 	}
 	// The pool keys default to keys/ — point them at the data dir so a box
-	// with no keys/ folder still finds them
-	if std::env::var_os("K_FAMILY").is_none() {
-		std::env::set_var("K_FAMILY", data.join("family.k").display().to_string());
-	}
-	if std::env::var_os("K_NODE").is_none() {
-		std::env::set_var("K_NODE", data.join("node.k").display().to_string());
-	}
+	// with no keys/ folder still finds them.
+	set("K_FAMILY", data.join("family.k").display().to_string());
+	set("K_NODE", data.join("node.k").display().to_string());
 	// The family root, which signs the placement doc. Same treatment, same
 	// folder: it is a secret of this box like any other, and the recovery
 	// ceremony below can only escrow what it can find.
-	if std::env::var_os("K_ROOT").is_none() {
-		std::env::set_var("K_ROOT", data.join("root.k").display().to_string());
-	}
-	if std::env::var_os("K_ROOT_PUB").is_none() {
-		std::env::set_var("K_ROOT_PUB", data.join("root.pub").display().to_string());
-	}
+	set("K_ROOT", data.join("root.k").display().to_string());
+	set("K_ROOT_PUB", data.join("root.pub").display().to_string());
 	// The PASETO keys default to keys/ too — same fix, so a fresh box keeps
 	// every secret in one place: the data dir.
-	if std::env::var_os("K_SECRET").is_none() {
-		std::env::set_var("K_SECRET", data.join("secret.k").display().to_string());
-	}
-	if std::env::var_os("K_PUBLIC").is_none() {
-		std::env::set_var("K_PUBLIC", data.join("public.k").display().to_string());
-	}
-	if std::env::var_os("K_PRIVATE").is_none() {
-		std::env::set_var("K_PRIVATE", data.join("private.k").display().to_string());
-	}
+	set("K_SECRET", data.join("secret.k").display().to_string());
+	set("K_PUBLIC", data.join("public.k").display().to_string());
+	set("K_PRIVATE", data.join("private.k").display().to_string());
 }
 
 /// Mints the PASETO signing/verification keys if they're missing. The

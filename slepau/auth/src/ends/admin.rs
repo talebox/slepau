@@ -1,19 +1,19 @@
 use std::collections::BTreeSet;
 
 use auth::{
+	CAP_STATUS_READ, UserClaims,
 	db::{
+		DBAuth, Settings,
 		get::AnyFilter,
 		invite::{InviteId, InviteSet},
 		stats::DBAuthStats,
-		DBAuth, Settings,
 	},
 	user::UserSet,
-	UserClaims, CAP_STATUS_READ,
 };
 use axum::{
+	Json,
 	extract::{Extension, Path, Query},
 	response::IntoResponse,
-	Json,
 };
 use common::{
 	utils::{DbError, LockedAtomic},

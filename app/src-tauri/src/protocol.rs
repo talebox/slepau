@@ -63,6 +63,58 @@ const SKIP_REQUEST: [&str; 7] = [
 /// origin is ours to state. Hop-by-hop ones are already gone (`http.rs`).
 const SKIP_REPLY: [&str; 2] = ["set-cookie", "access-control-allow-origin"];
 
+/// How much of a video one hop through this door may carry.
+///
+/// This tauri answers a custom-scheme request in one piece —
+/// [`UriSchemeResponder::respond`] takes a complete `Response<Vec<u8>>`, and
+/// wry offers nothing chunked to hand it — so a body only reaches the webview
+/// after all of it sits in memory. A player opens a video with
+/// `Range: bytes=0-`, which spans the whole file, and media answers a
+/// full-span range as the plain 200 it is: the first tap would buffer the
+/// entire video here before the webview saw byte one. Capping the open end
+/// turns that into a bounded 206 the player reads and asks past — the same
+/// progressive re-requesting a seek already does, one window at a time.
+const MEDIA_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// Caps an open-ended `Range` on a media GET to [`MEDIA_WINDOW`] bytes.
+///
+/// Only `/media/…`, only a GET, and only a `Range` that is already there and
+/// open-ended: an `<img>` or a download sends no `Range` at all and expects
+/// the whole answer it always got, and a bounded range is the player already
+/// asking for exactly what it wants.
+fn cap_media_range(method: &str, path: &str, headers: &mut [(String, String)]) {
+	if method != "GET" || !path.starts_with("/media/") {
+		return;
+	}
+	for (k, v) in headers {
+		if k.eq_ignore_ascii_case("range") {
+			if let Some(capped) = capped_range(v) {
+				debug!("{path}: range '{v}' capped to '{capped}'.");
+				*v = capped;
+			}
+		}
+	}
+}
+
+/// `bytes=N-` → `bytes=N-<N+window-1>`. Everything else — a bounded range, a
+/// suffix (`bytes=-N`), a multi-range — is the player's own business and
+/// travels untouched. `None` means "leave it as it came".
+fn capped_range(value: &str) -> Option<String> {
+	let start = value
+		.trim()
+		.strip_prefix("bytes=")?
+		.trim()
+		.strip_suffix('-')?;
+	if start.is_empty() || start.contains([',', '-']) {
+		return None;
+	}
+	let start: u64 = start.trim().parse().ok()?;
+	Some(format!(
+		"bytes={start}-{}",
+		start.saturating_add(MEDIA_WINDOW - 1)
+	))
+}
+
 /// Is this the node's to answer, rather than the bundle's?
 ///
 /// `/<svc>` and `/<svc>/…` for every service in the table are the node's —
@@ -103,10 +155,11 @@ pub fn front_door<R: Runtime>(
 	let app = ctx.app_handle().clone();
 	let uri = request.uri().clone();
 	let method = request.method().to_string();
-	let headers = request_headers(request.headers());
+	let mut headers = request_headers(request.headers());
 	let body = request.into_body();
 
 	let path = uri.path().to_owned();
+	cap_media_range(&method, &path, &mut headers);
 	let target = match uri.query() {
 		Some(query) => format!("{path}?{query}"),
 		None => path.clone(),
@@ -433,6 +486,46 @@ mod tests {
 			("if-none-match".to_owned(), "\"abc\"".to_owned()),
 			("range".to_owned(), "bytes=0-1023".to_owned()),
 		]);
+	}
+
+	#[test]
+	fn a_players_opening_range_is_capped_to_a_window() {
+		let capped = |method: &str, path: &str, range: &str| {
+			let mut headers = vec![("range".to_owned(), range.to_owned())];
+			cap_media_range(method, path, &mut headers);
+			headers.pop().unwrap().1
+		};
+		// The first tap: `bytes=0-` spans the whole file, and media answers a
+		// full span as a plain 200 — the entire video in this hop's memory.
+		// Capped, it's a 206 the player reads and asks past.
+		assert_eq!(
+			capped("GET", "/media/media/babab_dabab", "bytes=0-"),
+			format!("bytes=0-{}", MEDIA_WINDOW - 1)
+		);
+		// A seek's open end gets the same window, from where it starts
+		assert_eq!(
+			capped("GET", "/media/media/babab_dabab", "bytes=1000-"),
+			format!("bytes=1000-{}", 1000 + MEDIA_WINDOW - 1)
+		);
+		// Already bounded, a suffix, or a multi-range: the player asked for
+		// exactly that, and it travels as it came
+		for range in ["bytes=0-1023", "bytes=-500", "bytes=0-1,5-"] {
+			assert_eq!(capped("GET", "/media/media/babab_dabab", range), range);
+		}
+		// Not media, or not a GET: not this door's business
+		assert_eq!(
+			capped("GET", "/auth/user/babab_dabab/photo", "bytes=0-"),
+			"bytes=0-"
+		);
+		assert_eq!(
+			capped("HEAD", "/media/media/babab_dabab", "bytes=0-"),
+			"bytes=0-"
+		);
+		// No `Range` at all stays that way: an `<img>` or a download expects
+		// the whole 200 it always got
+		let mut headers: Vec<(String, String)> = vec![];
+		cap_media_range("GET", "/media/media/babab_dabab", &mut headers);
+		assert!(headers.is_empty());
 	}
 
 	#[test]

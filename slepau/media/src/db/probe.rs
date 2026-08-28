@@ -47,6 +47,19 @@ impl SourceKind {
 	/// Sources with no intrinsic resolution: for them `max` is a real render
 	/// size, never a bound to tighten away against measured dims.
 	pub fn scalable(self) -> bool { matches!(self, Self::Vector | Self::Document) }
+	/// The mime family this kind belongs to, for criteria matching when the
+	/// stored mime can't speak for the file — empty (an uploader that sent
+	/// none) or lying (an svg uploaded as `text/plain`). The inverse of
+	/// [`Self::from_mime`], collapsed to what a criteria string names.
+	pub fn mime_family(self) -> Option<&'static str> {
+		match self {
+			Self::Raster | Self::Raw | Self::Vector => Some("image"),
+			Self::Video => Some("video"),
+			Self::Audio => Some("audio"),
+			Self::Document => Some("application/pdf"),
+			Self::Unknown => None,
+		}
+	}
 	/// Could a probe recorded as `self` belong to a file of this mime?
 	///
 	/// Boot forgets probes that contradict the mime, because a failed probe is

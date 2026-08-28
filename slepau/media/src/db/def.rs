@@ -78,10 +78,11 @@ impl DB {
 	/// Or returns the path to the default version. This is guranteed to always return a path.
 	///
 	/// The flag says whether that path is the *final* answer for this request.
-	/// It isn't when we're falling back to the original while its default
-	/// version builds — and a fallback must not be cached for a year, or the
-	/// first viewer's browser pins the heavyweight original forever.
-	pub fn default_version_path(&mut self, id: MediaId) -> (PathBuf, bool) {
+	/// It isn't when we're falling back while the default builds — and a
+	/// fallback must not be cached for a year, or the first viewer's browser
+	/// pins it forever. The eta rides along as `x-upgrade-eta`, so the viewer
+	/// can upgrade in place.
+	pub fn default_version_path(&mut self, id: MediaId) -> (PathBuf, bool, Option<f32>) {
 		let mut is_final = true;
 		// Check if the media exists
 		if let Some(media) = self.get(id) {
@@ -89,9 +90,18 @@ impl DB {
 			// Check if there's any default version for this media
 			if let Some(default_version) = default_version {
 				match self.version_path((id, default_version.to_owned()).into()) {
-					VersionPath::Ready(path) => return (path, true),
+					VersionPath::Ready(path) => return (path, true, None),
 					VersionPath::Queue(_ref) => {
+						// The ladder's promise holds for the default too: for a
+						// source whose original no element can render (an svg or a
+						// camera raw — the kinds whose default *is* a render), an
+						// already-built rung is an answer and the original is not.
+						let standin = self.standin_path(&_ref);
+						let eta = self.build_eta(id, &_ref.version);
 						self.queue((0, _ref).into());
+						if let Some(standin) = standin {
+							return (standin, false, Some(eta));
+						}
 						is_final = false;
 					},
 					// A recorded failure is retried at next boot, so it may yet change
@@ -100,7 +110,7 @@ impl DB {
 			}
 		}
 
-		(VersionReference::to_path_in(id), is_final)
+		(VersionReference::to_path_in(id), is_final, None)
 	}
 
 	/// The version an empty request resolves to for this media, if any.
@@ -871,11 +881,38 @@ mod test {
 			.unwrap()
 			.id;
 
-		let (path, is_final) = db.default_version_path(id);
+		let (path, is_final, _eta) = db.default_version_path(id);
 		assert_eq!(path, VersionReference::to_path_in(id));
 		assert!(
 			!is_final,
 			"an original served while its default builds must not be cached forever"
+		);
+
+		// A mime that says nothing (an uploader that sent none): the probe's
+		// kind still names the family, so the image default applies — raw svg
+		// bytes sniff as text/plain, which no <img> can render
+		let mut meta = FileMeta::from(&vec![60u8, 61]);
+		meta._type = "".into();
+		meta.probe = Some(crate::db::probe::Probe {
+			kind: crate::db::probe::SourceKind::Vector,
+			..Default::default()
+		});
+		let id = db
+			.add(
+				Media {
+					id: 3u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		let (_, is_final, _) = db.default_version_path(id);
+		assert!(
+			!is_final,
+			"a probed vector with an empty mime still resolves the image default"
 		);
 
 		// Nothing to build for this kind, so the original *is* the final answer
@@ -1142,13 +1179,13 @@ mod test {
 
 		// Both `audio` and `audio/mpeg` match an mp3; the specific one wins, and
 		// it says "serve the original" — mp3→aac is lossy→lossy for zero gain
-		let (path, is_final) = db.default_version_path(mp3);
+		let (path, is_final, _) = db.default_version_path(mp3);
 		assert_eq!(path, VersionReference::to_path_in(mp3));
 		assert!(is_final, "an mp3 *is* its own default, nothing is building");
 		assert_eq!(db.tasks_len(), queued, "and nothing new was queued");
 
 		// flac only matches `audio`, so it gets a web-safe version built
-		let (path, is_final) = db.default_version_path(flac);
+		let (path, is_final, _) = db.default_version_path(flac);
 		assert_eq!(path, VersionReference::to_path_in(flac));
 		assert!(!is_final, "the original is standing in while aac builds");
 		assert_eq!(db.tasks_len(), queued + 1);

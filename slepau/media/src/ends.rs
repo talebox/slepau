@@ -114,10 +114,12 @@ pub async fn media_get(
 		is_final = resolved.1;
 	} else if version_empty {
 		// If default_version path exists, return that path,
-		// or schedule a default_version task and return original path
+		// or schedule a default_version task and return a stand-in rung
+		// (falling back to the original) while it builds
 		let resolved = db.write().unwrap().default_version_path(id);
 		path = resolved.0;
 		is_final = resolved.1;
+		upgrade_eta = resolved.2;
 	} else {
 		// Wait for task, someone wants something specific
 		let _ref: VersionReference = (id, (&version).into()).into();

@@ -23,7 +23,22 @@ pub mod convert;
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TaskCriteria(String);
 impl TaskCriteria {
-	pub fn matches(&self, media: &Media) -> bool { media.meta._type.starts_with(&self.0) }
+	pub fn matches(&self, media: &Media) -> bool {
+		if media.meta._type.starts_with(&self.0) {
+			return true;
+		}
+		// The mime can be empty or lying (an svg uploaded as `text/plain` —
+		// see `SourceKind::agrees_with`); the probe still knows the family,
+		// and the family is what a criteria names. Without this, such a file
+		// never gets a default version and its details view serves raw bytes
+		// no element can render.
+		media
+			.meta
+			.probe
+			.as_ref()
+			.and_then(|p| p.kind.mime_family())
+			.is_some_and(|family| family.starts_with(&self.0))
+	}
 	/// How specific this criteria is. `audio` and `audio/mpeg` both match an
 	/// mp3, and picking the winner by hash order would be a coin flip.
 	pub fn specificity(&self) -> usize { self.0.len() }

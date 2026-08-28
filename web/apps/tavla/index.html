@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+
+<head>
+	<meta charset="UTF-8">
+	<title>Tavla</title>
+	<!--
+		Proper mobile viewport: interactive-widget=resizes-content makes the
+		virtual keyboard shrink the layout (footer stays visible) instead of
+		overlaying it on Android Chrome.
+	-->
+	<meta name="viewport"
+		content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+
+	<!--
+		PWA: web app manifest (Parcel processes this + icons).
+		crossorigin="use-credentials" is required even same-origin: manifest
+		fetches default to credentials "omit", so behind HTTP auth (our nginx
+		basic auth) the fetch would carry no Authorization header and 401.
+	-->
+	<link rel="manifest" crossorigin="use-credentials" href="./manifest.webmanifest">
+
+	<!-- PWA: theme-color follows the browser light/dark preference -->
+	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#202b38">
+
+	<!-- PWA: iOS standalone mode + status bar -->
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+	<meta name="apple-mobile-web-app-title" content="Tavla">
+
+	<!-- Icons: SVG (crisp at any size) + PNG fallback for Apple -->
+	<link rel="icon" type="image/svg+xml" href="./icon.svg">
+	<link rel="apple-touch-icon" href="./icon-180.png">
+
+	<!-- 
+		Something slightly better than the default style the browser provides 
+		Made by kognise here: https://watercss.kognise.dev/
+		This one provides automatic theme selection based on browser settings, 
+		but he has other stylesheets that force black/white only :)
+	-->
+	<link rel="stylesheet" href="./water.css">
+
+	<!-- Our style -->
+	<link rel="stylesheet" href="./index.scss">
+</head>
+
+<body>
+	<!-- Where app will get mounted when browser runs index.js V -->
+	<div id="app"></div>
+
+	<!-- Main script, the entrypoint to our webapp -->
+	<script type="module" src="index.js"></script>
+</body>
+
+</html>

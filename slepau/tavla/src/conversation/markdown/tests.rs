@@ -1,0 +1,762 @@
+use super::*;
+
+fn make_msg(role: Role, content: Option<&str>) -> Message {
+	Message::new(role, content.map(|s| s.to_string()))
+}
+
+fn make_tool_call(id: &str, name: &str, args: &str) -> ToolCall {
+	ToolCall {
+		id: id.to_string(),
+		tool_type: "function".to_string(),
+		function: FunctionCall {
+			name: name.to_string(),
+			arguments: args.to_string(),
+		},
+	}
+}
+
+fn make_metrics() -> ClientMetrics {
+	ClientMetrics {
+		from: Some("127.0.0.1 + test-agent/1.0".to_string()),
+		to: Some("localhost".to_string()),
+		first_seen: 1705340000,
+		last_seen: 1705349999,
+		turn_count: 3,
+		branch_count: 1,
+		last_context: None,
+	}
+}
+
+// ==========================================================================
+// Newline Escaping Tests (Thorough)
+// ==========================================================================
+
+#[test]
+fn test_escape_unescape_basic() {
+	let original = "Hello\nWorld";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "Hello\\nWorld");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_backslash() {
+	let original = "path\\to\\file";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "path\\\\to\\\\file");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_mixed() {
+	let original = "line1\npath\\to\\file\nline3";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "line1\\npath\\\\to\\\\file\\nline3");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_literal_backslash_n() {
+	// Input contains literal \n (two chars: backslash + n), not a newline
+	let original = "literal \\n in text";
+	let escaped = escape_newlines(original);
+	// The backslash gets escaped to \\, so we get \\n
+	assert_eq!(escaped, "literal \\\\n in text");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_multiple_newlines() {
+	let original = "\n\n\n";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "\\n\\n\\n");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_leading_trailing_newlines() {
+	let original = "\nstart and end\n";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "\\nstart and end\\n");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_empty() {
+	assert_eq!(escape_newlines(""), "");
+	assert_eq!(unescape_newlines(""), "");
+}
+
+#[test]
+fn test_escape_unescape_no_special_chars() {
+	let original = "plain text without special chars";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, original);
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_consecutive_backslashes() {
+	let original = "double \\\\ backslash";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "double \\\\\\\\ backslash");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_unescape_backslash_before_newline() {
+	let original = "before\\\nafter";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "before\\\\\\nafter");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+#[test]
+fn test_escape_windows_path_with_newline() {
+	let original = "C:\\Users\\test\nNew line";
+	let escaped = escape_newlines(original);
+	assert_eq!(escaped, "C:\\\\Users\\\\test\\nNew line");
+	assert_eq!(unescape_newlines(&escaped), original);
+}
+
+// ==========================================================================
+// Strict One Line Per Message Tests
+// ==========================================================================
+
+#[test]
+fn test_strict_one_line_per_message() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-oneline".to_string(), metrics);
+
+	// Add messages with various content that could break line boundaries
+	let multiline = "Line 1\nLine 2\nLine 3\nLine 4 with \\backslash";
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some(multiline)),
+		1705340000,
+	);
+	add_node_with_timestamp(
+		&mut tree,
+		Some(n1),
+		make_msg(Role::Assistant, Some("Response\nwith\nnewlines")),
+		1705340005,
+	);
+
+	let md = to_markdown(&tree);
+
+	// Verify: each non-empty, non-header line should be a complete message or branch marker
+	for line in md.lines() {
+		let line = line.trim();
+		if line.is_empty() {
+			continue;
+		}
+		if line.starts_with('#') {
+			continue; // Header
+		}
+		if line.starts_with("from:")
+			|| line.starts_with("to:")
+			|| line.starts_with("created:")
+			|| line.starts_with("updated:")
+			|| line.starts_with("turns:")
+			|| line.starts_with("branches:")
+		{
+			continue; // Metadata
+		}
+		if line.starts_with("|-> ") {
+			continue; // Branch marker
+		}
+
+		// Must be a message line - verify it has proper format
+		assert!(
+			line.contains('[') && line.contains("]: "),
+			"Line should be a complete message: {}",
+			line
+		);
+		// Verify no raw newlines in the middle (would have split into multiple lines)
+		assert!(
+			!line.contains('\n'),
+			"Message should not contain raw newlines: {}",
+			line
+		);
+	}
+
+	// Verify roundtrip preserves content
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes[0].message.content.as_deref(), Some(multiline));
+}
+
+#[test]
+fn test_tool_response_multiline_strict() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-tool-strict".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Search")),
+		1705340000,
+	);
+
+	let tool_call_msg = Message::assistant_tool_calls(None, vec![make_tool_call(
+		"bafoj",
+		"search",
+		r#"{"q":"test"}"#,
+	)]);
+	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	// Tool response with complex multiline content
+	let multiline_response =
+		"Result 1: Found\nResult 2: Also found\nPath: C:\\Users\\test\\file.txt";
+	let tool_resp_msg = Message::tool("bafoj", "search", multiline_response.to_string());
+	add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
+
+	let md = to_markdown(&tree);
+
+	// Count actual lines for tool response
+	let tool_lines: Vec<&str> = md
+		.lines()
+		.filter(|l| l.trim().starts_with("tool"))
+		.collect();
+	assert_eq!(
+		tool_lines.len(),
+		1,
+		"Tool response should be exactly one line"
+	);
+
+	// Verify the line format
+	let tool_line = tool_lines[0];
+	assert!(
+		tool_line.contains("[1705340010 ") && tool_line.contains(" bafoj]:"),
+		"Should have timestamp, node key and call ID in bracket"
+	);
+
+	// Verify roundtrip
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.nodes[2].message.content.as_deref(),
+		Some(multiline_response)
+	);
+	assert_eq!(
+		parsed.nodes[2].message.tool_call_id.as_deref(),
+		Some("bafoj")
+	);
+}
+
+// ==========================================================================
+// Tool Call Format Tests
+// ==========================================================================
+
+#[test]
+fn test_tool_call_new_format() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-tool-format".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Generate an image")),
+		1705340000,
+	);
+
+	let tool_call_msg = Message::assistant_tool_calls(None, vec![make_tool_call(
+		"bafoj",
+		"gen_image",
+		r#"{"prompt":"cat"}"#,
+	)]);
+	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	let tool_resp_msg = Message::tool("bafoj", "gen_image", "cat.png".to_string());
+	add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
+
+	let md = to_markdown(&tree);
+
+	// Verify new format: no "t=" prefix, node key after the timestamp
+	let keys: Vec<&str> = tree.nodes.iter().map(|n| n.key.as_str()).collect();
+	assert!(
+		md.contains(&format!("[1705340000 {}]:", keys[0])),
+		"Should have timestamp and node key without t= prefix"
+	);
+	assert!(
+		md.contains(&format!("[1705340005 {}]:", keys[1])),
+		"Should have timestamp and node key without t= prefix"
+	);
+
+	// Verify tool response format (no wrapper)
+	assert!(
+		md.contains(&format!("[1705340010 {} bafoj]: cat.png", keys[2])),
+		"Tool response should be [timestamp key call_id] with direct content"
+	);
+	assert!(
+		!md.contains("[Tool Response"),
+		"Should NOT have old Tool Response wrapper"
+	);
+}
+
+#[test]
+fn test_multiple_tool_calls_same_line() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-multi-tool".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Generate two images")),
+		1705340000,
+	);
+
+	// Assistant makes multiple tool calls
+	let tool_call_msg = Message::assistant_tool_calls(None, vec![
+		make_tool_call("bafoj", "gen_image", r#"{"prompt":"cat"}"#),
+		make_tool_call("bufog", "gen_image", r#"{"prompt":"dog"}"#),
+	]);
+	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	// Tool responses come separately (different timestamps)
+	let tool_resp1 = Message::tool("bafoj", "gen_image", "cat.png".to_string());
+	let n3 = add_node_with_timestamp(&mut tree, Some(n2), tool_resp1, 1705340010);
+
+	let tool_resp2 = Message::tool("bufog", "gen_image", "dog.png".to_string());
+	add_node_with_timestamp(&mut tree, Some(n3), tool_resp2, 1705340012);
+
+	let md = to_markdown(&tree);
+
+	// Verify multiple tool calls on same line
+	let assistant_lines: Vec<&str> = md
+		.lines()
+		.filter(|l| l.trim().starts_with("assistant"))
+		.collect();
+
+	// Should have exactly one assistant line with tool calls
+	let tool_call_line = assistant_lines
+		.iter()
+		.find(|l| l.contains("[Tool Call:"))
+		.expect("Should have assistant line with tool calls");
+
+	// Both tool calls should be on the same line
+	assert!(
+		tool_call_line.contains("(id:bafoj)"),
+		"Should have first tool call"
+	);
+	assert!(
+		tool_call_line.contains("(id:bufog)"),
+		"Should have second tool call"
+	);
+
+	// Tool responses should be on separate lines
+	let tool_lines: Vec<&str> = md
+		.lines()
+		.filter(|l| l.trim().starts_with("tool"))
+		.collect();
+	assert_eq!(
+		tool_lines.len(),
+		2,
+		"Should have 2 separate tool response lines"
+	);
+
+	// Verify roundtrip
+	let parsed = from_markdown(&md).expect("should parse");
+	// 4 nodes: user, assistant (with 2 tool calls), tool resp 1, tool resp 2
+	assert_eq!(parsed.nodes.len(), 4);
+
+	let tc = &parsed.nodes[1].message.tool_calls.as_ref().unwrap();
+	assert_eq!(tc.len(), 2);
+	assert_eq!(tc[0].id, "bafoj");
+	assert_eq!(tc[1].id, "bufog");
+}
+
+#[test]
+fn test_tool_call_with_leading_content_roundtrip() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-tool-content".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Chart my data")),
+		1705340000,
+	);
+
+	// Assistant streams content before the tool call
+	let tool_call_msg = Message::assistant_tool_calls(
+		Some("Here's your chart!\nOne moment…".to_string()),
+		vec![make_tool_call(
+			"bafoj",
+			"gen_chart",
+			r#"{"data":{"Day 1":4}}"#,
+		)],
+	);
+	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	let tool_resp = Message::tool(
+		"bafoj",
+		"gen_chart",
+		r#"{"url":"/charts/x.svg"}"#.to_string(),
+	);
+	add_node_with_timestamp(&mut tree, Some(n2), tool_resp, 1705340010);
+
+	let md = to_markdown(&tree);
+
+	// Content precedes the tool call marker on the same line, newline-escaped
+	assert!(
+		md.contains("Here's your chart!\\nOne moment… [Tool Call: gen_chart (id:bafoj)"),
+		"content should precede tool call marker: {md}"
+	);
+
+	let parsed = from_markdown(&md).expect("should parse");
+	let msg = &parsed.nodes[1].message;
+	assert_eq!(
+		msg.content.as_deref(),
+		Some("Here's your chart!\nOne moment…")
+	);
+	let tc = msg.tool_calls.as_ref().unwrap();
+	assert_eq!(tc[0].id, "bafoj");
+	assert_eq!(tc[0].function.name, "gen_chart");
+	assert_eq!(tc[0].function.arguments, r#"{"data":{"Day 1":4}}"#);
+}
+
+#[test]
+fn test_json_with_newlines_in_tool_args() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-json-newlines".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Execute code")),
+		1705340000,
+	);
+
+	// Tool call with JSON containing escaped newlines
+	let json_with_newlines =
+		r#"{"code":"print('hello')\nprint('world')","path":"C:\\test"}"#;
+	let tool_call_msg = Message::assistant_tool_calls(None, vec![make_tool_call(
+		"bafoj",
+		"execute",
+		json_with_newlines,
+	)]);
+	add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	let md = to_markdown(&tree);
+
+	// Verify the JSON newlines are properly escaped in markdown
+	// The \n inside the JSON string should become \\n in markdown
+	assert!(
+		!md.lines().any(|l| l.contains("print('hello')\nprint")),
+		"Should not have raw newline in output"
+	);
+
+	// Verify roundtrip preserves the JSON
+	let parsed = from_markdown(&md).expect("should parse");
+	let tc = &parsed.nodes[1].message.tool_calls.as_ref().unwrap()[0];
+	assert_eq!(tc.function.arguments, json_with_newlines);
+}
+
+// ==========================================================================
+// Basic Roundtrip Tests (Updated for new format)
+// ==========================================================================
+
+#[test]
+fn test_simple_conversation_roundtrip() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-simple".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Hello")),
+		1705340000,
+	);
+	add_node_with_timestamp(
+		&mut tree,
+		Some(n1),
+		make_msg(Role::Assistant, Some("Hi there!")),
+		1705340005,
+	);
+
+	let md = to_markdown(&tree);
+
+	// Verify new format
+	assert!(md.contains(&format!("[1705340000 {}]:", tree.nodes[0].key)));
+	assert!(!md.contains("[t="));
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.id, tree.id);
+	// Keys survive the round trip: clients anchor on them.
+	assert_eq!(parsed.nodes[0].key, tree.nodes[0].key);
+	assert_eq!(parsed.nodes[1].key, tree.nodes[1].key);
+	assert_eq!(parsed.nodes.len(), tree.nodes.len());
+	assert_eq!(
+		parsed.nodes[0].message.content,
+		tree.nodes[0].message.content
+	);
+	assert_eq!(
+		parsed.nodes[1].message.content,
+		tree.nodes[1].message.content
+	);
+}
+
+#[test]
+fn test_multiline_content_roundtrip() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-multiline".to_string(), metrics);
+
+	let multiline = "First line\nSecond line\nThird line";
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some(multiline)),
+		1705340000,
+	);
+	add_node_with_timestamp(
+		&mut tree,
+		Some(n1),
+		make_msg(Role::Assistant, Some("Got it!")),
+		1705340005,
+	);
+
+	let md = to_markdown(&tree);
+	assert!(md.contains("First line\\nSecond line\\nThird line"));
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes[0].message.content.as_deref(), Some(multiline));
+}
+
+#[test]
+fn test_branching_conversation_roundtrip() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-branch".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Hello")),
+		1705340000,
+	);
+	let n2 = add_node_with_timestamp(
+		&mut tree,
+		Some(n1),
+		make_msg(Role::Assistant, Some("Hi there!")),
+		1705340005,
+	);
+
+	let n3 = add_node_with_timestamp(
+		&mut tree,
+		Some(n2),
+		make_msg(Role::User, Some("Tell me a joke")),
+		1705340010,
+	);
+	add_node_with_timestamp(
+		&mut tree,
+		Some(n3),
+		make_msg(Role::Assistant, Some("Why did the chicken cross the road?")),
+		1705340015,
+	);
+
+	let b1 = add_node_with_timestamp(
+		&mut tree,
+		Some(n2),
+		make_msg(Role::User, Some("What's the weather?")),
+		1705340012,
+	);
+	add_node_with_timestamp(
+		&mut tree,
+		Some(b1),
+		make_msg(Role::Assistant, Some("It's sunny!")),
+		1705340018,
+	);
+
+	let md = to_markdown(&tree);
+	assert!(md.contains("## Main"));
+	assert!(md.contains("## Branch 1"));
+	assert!(md.contains("|-> Branch 1"));
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes.len(), 6);
+
+	let hi_there_node = parsed
+		.nodes
+		.iter()
+		.find(|n| n.message.content.as_deref() == Some("Hi there!"))
+		.expect("should find 'Hi there!' node");
+	assert_eq!(hi_there_node.children.len(), 2);
+}
+
+#[test]
+fn test_metadata_roundtrip() {
+	let metrics = ClientMetrics {
+		from: Some("192.168.1.100 + Mozilla/5.0".to_string()),
+		to: Some("localhost".to_string()),
+		first_seen: 1705340000,
+		last_seen: 1705349999,
+		turn_count: 5,
+		branch_count: 2,
+		last_context: None,
+	};
+	let mut tree = ConversationTree::new("test-meta".to_string(), metrics);
+	add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Test")),
+		1705340000,
+	);
+
+	let md = to_markdown(&tree);
+	assert!(md.contains("from: 192.168.1.100 + Mozilla/5.0"));
+	assert!(md.contains("to: localhost"));
+	assert!(md.contains("created: 1705340000"));
+	assert!(md.contains("updated: 1705349999"));
+	assert!(md.contains("turns: 5"));
+	assert!(md.contains("branches: 2"));
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.metrics.from,
+		Some("192.168.1.100 + Mozilla/5.0".to_string())
+	);
+	assert_eq!(parsed.metrics.to, Some("localhost".to_string()));
+	assert_eq!(parsed.metrics.first_seen, 1705340000);
+	assert_eq!(parsed.metrics.last_seen, 1705349999);
+	assert_eq!(parsed.metrics.turn_count, 5);
+	assert_eq!(parsed.metrics.branch_count, 2);
+}
+
+#[test]
+fn test_empty_tree() {
+	let metrics = make_metrics();
+	let tree = ConversationTree::new("test-empty".to_string(), metrics);
+
+	let md = to_markdown(&tree);
+	assert!(md.contains("# Conversation test-empty"));
+	assert!(md.contains("## Main"));
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.id, "test-empty");
+	assert!(parsed.nodes.is_empty());
+}
+
+#[test]
+fn test_complex_json_in_tool_args() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-json".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Complex request")),
+		1705340000,
+	);
+
+	let complex_args = r#"{"nested":{"key":"value"},"array":[1,2,3]}"#;
+	let tool_call_msg = Message::assistant_tool_calls(None, vec![make_tool_call(
+		"bafoj",
+		"complex_tool",
+		complex_args,
+	)]);
+	add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	let md = to_markdown(&tree);
+	let parsed = from_markdown(&md).expect("should parse");
+
+	let tc = &parsed.nodes[1].message.tool_calls.as_ref().unwrap()[0];
+	assert_eq!(tc.function.arguments, complex_args);
+}
+
+#[test]
+fn test_extract_json_object() {
+	assert_eq!(
+		extract_json_object(r#"{"key":"value"}"#),
+		Some(r#"{"key":"value"}"#.to_string())
+	);
+	assert_eq!(
+		extract_json_object(r#"{"nested":{"inner":"val"}}"#),
+		Some(r#"{"nested":{"inner":"val"}}"#.to_string())
+	);
+	assert_eq!(
+		extract_json_object(r#"{"with":"string}notend"}"#),
+		Some(r#"{"with":"string}notend"}"#.to_string())
+	);
+	assert_eq!(extract_json_object("not json"), None);
+}
+
+#[test]
+fn test_parse_message_line_new_format() {
+	// Regular message (new format without t=)
+	let line = "user      [1705340000]: Hello world";
+	let parsed = parse_message_line(line).expect("should parse");
+	assert_eq!(parsed.message.role, Role::User);
+	assert_eq!(parsed.message.content, Some("Hello world".to_string()));
+	assert_eq!(parsed.timestamp, 1705340000);
+
+	// Tool call (new format)
+	let line2 = "assistant [1705340005]: [Tool Call: gen_image (id:bafoj) params:{\"prompt\":\"cat\"}]";
+	let parsed2 = parse_message_line(line2).expect("should parse");
+	assert_eq!(parsed2.message.role, Role::Assistant);
+	assert!(parsed2.message.tool_calls.is_some());
+	assert_eq!(parsed2.message.tool_calls.as_ref().unwrap()[0].id, "bafoj");
+
+	// Tool response (new format with ID in bracket)
+	let line3 = "tool      [1705340010 bafoj]: cat.png";
+	let parsed3 = parse_message_line(line3).expect("should parse");
+	assert_eq!(parsed3.message.role, Role::Tool);
+	assert_eq!(parsed3.message.content, Some("cat.png".to_string()));
+	assert_eq!(parsed3.message.tool_call_id, Some("bafoj".to_string()));
+	assert_eq!(parsed3.timestamp, 1705340010);
+}
+
+#[test]
+fn test_full_tool_roundtrip_new_format() {
+	let metrics = make_metrics();
+	let mut tree = ConversationTree::new("test-full-tool".to_string(), metrics);
+
+	let n1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("Generate a cat")),
+		1705340000,
+	);
+
+	let tool_call_msg = Message::assistant_tool_calls(None, vec![make_tool_call(
+		"bafoj",
+		"gen_image",
+		r#"{"prompt":"cat"}"#,
+	)]);
+	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
+
+	let tool_resp_msg = Message::tool("bafoj", "gen_image", "cat.png".to_string());
+	let n3 = add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
+
+	add_node_with_timestamp(
+		&mut tree,
+		Some(n3),
+		make_msg(Role::Assistant, Some("Here is your cat!")),
+		1705340015,
+	);
+
+	let md = to_markdown(&tree);
+
+	// Verify new format
+	assert!(md.contains("[Tool Call: gen_image (id:bafoj)"));
+	assert!(md.contains(&format!(
+		"[1705340010 {} bafoj]: cat.png",
+		tree.nodes[2].key
+	)));
+	assert!(!md.contains("[Tool Response"));
+	assert!(!md.contains("[t="));
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes.len(), 4);
+
+	// Check tool call
+	let tc = &parsed.nodes[1].message.tool_calls.as_ref().unwrap()[0];
+	assert_eq!(tc.function.name, "gen_image");
+	assert_eq!(tc.id, "bafoj");
+
+	// Check tool response
+	assert_eq!(parsed.nodes[2].message.role, Role::Tool);
+	assert_eq!(
+		parsed.nodes[2].message.tool_call_id,
+		Some("bafoj".to_string())
+	);
+	assert_eq!(parsed.nodes[2].message.content, Some("cat.png".to_string()));
+}

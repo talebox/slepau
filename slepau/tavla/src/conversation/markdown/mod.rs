@@ -1,0 +1,833 @@
+use std::collections::HashMap;
+
+use super::tree::{ClientMetrics, ConversationNode, ConversationTree};
+use crate::types::{FunctionCall, Message, Role, ToolCall};
+
+#[cfg(test)]
+mod tests;
+
+/// Convert a ConversationTree to markdown format.
+///
+/// Format:
+/// ```text
+/// # Conversation <proquint-id>
+///
+/// from: 127.0.0.1 + curl/7.81.0
+/// to: localhost
+/// created: 1705340000
+/// updated: 1705349999
+/// turns: 5
+/// branches: 1
+///
+/// ## Main
+/// user      [1705340000 babab]: Hello world\nThis is a multiline message escaped to one line.
+/// assistant [1705340005 babad]: Hi there.
+/// |-> Branch 1
+/// user      [1705340010 babaf]: Generate a cat.
+/// assistant [1705340015 babag]: [Tool Call: gen_image (id:bafoj) params:{"prompt":"cat"}]
+/// tool      [1705340020 babah bafoj]: cat.png
+/// assistant [1705340025 babaj]: Here is your cat.
+///
+/// ## Branch 1 (after babad `assistant: Hi there.`)
+/// user      [1705340030 babak]: Actually, a dog.
+/// assistant [1705340032 babal]: Sure, here is a dog.
+/// ```
+///
+/// The token after the timestamp is the node key: a stable id branches link to
+/// and clients anchor on. Tool results carry the key *and* the id of the call
+/// they answer. Files written before keys existed (`[timestamp]`, and
+/// `[timestamp tool_id]` for tool results) still parse; keys are minted on load.
+pub fn to_markdown(tree: &ConversationTree) -> String {
+	let mut out = String::new();
+
+	// Header
+	out.push_str(&format!("# Conversation {}\n\n", tree.id));
+
+	// Metadata
+	if let Some(from) = &tree.metrics.from {
+		out.push_str(&format!("from: {}\n", from));
+	}
+	if let Some(to) = &tree.metrics.to {
+		out.push_str(&format!("to: {}\n", to));
+	}
+	out.push_str(&format!("created: {}\n", tree.metrics.first_seen));
+	out.push_str(&format!("updated: {}\n", tree.metrics.last_seen));
+	out.push_str(&format!("turns: {}\n", tree.metrics.turn_count));
+	out.push_str(&format!("branches: {}\n", tree.metrics.branch_count));
+	if let Some(ctx) = &tree.metrics.last_context {
+		out.push_str(&format!("context: {}\n", ctx));
+	}
+	out.push('\n');
+
+	if tree.nodes.is_empty() {
+		out.push_str("## Main\n");
+		return out;
+	}
+
+	// Find roots (nodes with no parent)
+	let roots: Vec<usize> = tree
+		.nodes
+		.iter()
+		.filter(|n| n.parent_id.is_none())
+		.map(|n| n.id)
+		.collect();
+
+	// Build branches: each branch is a path from a branching point
+	// Main branch follows first children
+	// Other branches start when a node has multiple children
+
+	let mut branches: Vec<Branch> = Vec::new();
+	let mut branch_counter = 0;
+
+	// Traverse main branch (always follow first child)
+	if !roots.is_empty() {
+		let main_branch = collect_main_branch(tree, roots[0]);
+		branches.push(Branch {
+			name: "Main".to_string(),
+			parent_key: None,
+			parent_context: None,
+			nodes: main_branch.clone(),
+		});
+
+		// Now find branch points in main branch and collect side branches
+		collect_side_branches(tree, &main_branch, &mut branches, &mut branch_counter);
+	}
+
+	// A well-formed conversation has one root, but a client history that matched
+	// nothing used to start a second one. Write those out too (as parentless
+	// sections, which load back as roots) rather than silently dropping
+	// everything hanging off them.
+	for (n, &root) in roots.iter().enumerate().skip(1) {
+		let thread = collect_main_branch(tree, root);
+		branches.push(Branch {
+			name: format!("Thread {}", n + 1),
+			parent_key: None,
+			parent_context: None,
+			nodes: thread.clone(),
+		});
+		collect_side_branches(tree, &thread, &mut branches, &mut branch_counter);
+	}
+
+	// Write branches
+	for branch in &branches {
+		match (&branch.parent_key, &branch.parent_context) {
+			(Some(key), Some(ctx)) => {
+				out.push_str(&format!("## {} (after {} `{}`)\n", branch.name, key, ctx))
+			},
+			_ => out.push_str(&format!("## {}\n", branch.name)),
+		}
+
+		for &node_id in branch.nodes.iter() {
+			let node = &tree.nodes[node_id];
+
+			// Check if this node is a branch point (has multiple children)
+			// If so, find all branches that start from this node
+			let mut branch_markers = Vec::new();
+			if node.children.len() > 1 {
+				for other_branch in &branches {
+					if other_branch.name != branch.name
+						&& let Some(&first_node) = other_branch.nodes.first()
+					{
+						let first = &tree.nodes[first_node];
+						if first.parent_id == Some(node_id) {
+							branch_markers.push(other_branch.name.clone());
+						}
+					}
+				}
+			}
+
+			let markers = if branch_markers.is_empty() {
+				None
+			} else {
+				Some(branch_markers)
+			};
+
+			out.push_str(&format_message(node, markers.as_ref()));
+		}
+		out.push('\n');
+	}
+
+	out.trim_end().to_string() + "\n"
+}
+
+struct Branch {
+	name: String,
+	/// Key of the node this branch hangs off (`None` for Main).
+	parent_key: Option<String>,
+	/// Human-readable preview of that node, for reading the file by eye.
+	parent_context: Option<String>,
+	nodes: Vec<usize>,
+}
+
+fn collect_main_branch(tree: &ConversationTree, root: usize) -> Vec<usize> {
+	let mut path = vec![root];
+	let mut current = root;
+
+	loop {
+		let node = &tree.nodes[current];
+		if node.children.is_empty() {
+			break;
+		}
+		// Follow first child (main path)
+		current = node.children[0];
+		path.push(current);
+	}
+
+	path
+}
+
+fn collect_side_branches(
+	tree: &ConversationTree,
+	main_path: &[usize],
+	branches: &mut Vec<Branch>,
+	counter: &mut usize,
+) {
+	for &node_id in main_path {
+		let node = &tree.nodes[node_id];
+		// Skip first child (that's the main path), collect others as branches
+		for &child_id in node.children.iter().skip(1) {
+			*counter += 1;
+			let branch_name = format!("Branch {}", counter);
+			let parent_key = node.key.clone();
+			let parent_ctx = format_message_brief(&node.message);
+
+			let mut branch_nodes = vec![child_id];
+			let mut current = child_id;
+
+			loop {
+				let child_node = &tree.nodes[current];
+				if child_node.children.is_empty() {
+					break;
+				}
+				current = child_node.children[0];
+				branch_nodes.push(current);
+			}
+
+			// Recursively collect sub-branches from this branch
+			collect_side_branches(tree, &branch_nodes, branches, counter);
+
+			branches.push(Branch {
+				name: branch_name,
+				parent_key: Some(parent_key),
+				parent_context: Some(parent_ctx),
+				nodes: branch_nodes,
+			});
+		}
+	}
+}
+
+fn format_message_brief(msg: &Message) -> String {
+	if let Some(content) = &msg.content {
+		let escaped = escape_newlines(content);
+		let truncated = match escaped.char_indices().nth(30) {
+			Some((idx, _)) => format!("{}...", &escaped[..idx]),
+			None => escaped,
+		};
+		format!("{}: {}", msg.role, truncated)
+	} else if let Some(tool_calls) = &msg.tool_calls {
+		if let Some(tc) = tool_calls.first() {
+			format!("{}: [Tool Call: {}]", msg.role, tc.function.name)
+		} else {
+			format!("{}: [Tool Call]", msg.role)
+		}
+	} else {
+		format!("{}: <empty>", msg.role)
+	}
+}
+
+fn format_message(
+	node: &ConversationNode,
+	branch_markers: Option<&Vec<String>>,
+) -> String {
+	let msg = &node.message;
+	let role = &msg.role;
+	// Timestamp + stable node key; tool results append the call id they answer.
+	let ts = format!("{} {}", node.timestamp, node.key);
+
+	let line = if let Some(tool_calls) = &msg.tool_calls {
+		// Assistant with tool calls - format all on same line
+		// Escape newlines in JSON arguments too
+		let tc_strs: Vec<String> = tool_calls
+			.iter()
+			.map(|tc| {
+				format!(
+					"[Tool Call: {} (id:{}) params:{}]",
+					tc.function.name,
+					tc.id,
+					escape_newlines(&tc.function.arguments)
+				)
+			})
+			.collect();
+		// Content the model produced before the calls goes first on the line
+		let prefix = msg
+			.content
+			.as_ref()
+			.filter(|c| !c.is_empty())
+			.map(|c| format!("{} ", escape_newlines(c)))
+			.unwrap_or_default();
+		format!("{:<9} [{}]: {}{}\n", role, ts, prefix, tc_strs.join(" "))
+	} else if msg.role == Role::Tool {
+		// Tool response - ID in bracket, content directly after colon
+		let tool_id = msg.tool_call_id.as_deref().unwrap_or("?????");
+		let content = msg.content.as_deref().unwrap_or("");
+		format!(
+			"{:<9} [{} {}]: {}\n",
+			role,
+			ts,
+			tool_id,
+			escape_newlines(content)
+		)
+	} else {
+		// Regular message
+		let content = msg
+			.content
+			.as_ref()
+			.map(|c| escape_newlines(c))
+			.unwrap_or_default();
+		format!("{:<9} [{}]: {}\n", role, ts, content)
+	};
+
+	let mut result = line;
+	if let Some(markers) = branch_markers {
+		for m in markers {
+			result.push_str(&format!("|-> {}\n", m));
+		}
+	}
+
+	result
+}
+
+/// Escape newlines and backslashes for single-line storage.
+/// - `\` becomes `\\`
+/// - `\n` (newline char) becomes `\n` (two chars: backslash + n)
+fn escape_newlines(s: &str) -> String { s.replace('\\', "\\\\").replace('\n', "\\n") }
+
+/// Unescape newlines and backslashes when parsing.
+/// - `\\` becomes `\`
+/// - `\n` (two chars) becomes newline char
+fn unescape_newlines(s: &str) -> String {
+	let mut result = String::new();
+	let mut chars = s.chars().peekable();
+
+	while let Some(c) = chars.next() {
+		if c == '\\' {
+			match chars.peek() {
+				Some('n') => {
+					result.push('\n');
+					chars.next();
+				},
+				Some('\\') => {
+					result.push('\\');
+					chars.next();
+				},
+				_ => result.push(c),
+			}
+		} else {
+			result.push(c);
+		}
+	}
+
+	result
+}
+
+/// Parse markdown back to ConversationTree
+pub fn from_markdown(md: &str) -> Option<ConversationTree> {
+	let mut lines = md.lines().peekable();
+
+	// Parse header: # Conversation <id>
+	let header_line = lines.next()?;
+	let id = header_line
+		.strip_prefix("# Conversation ")?
+		.trim()
+		.to_string();
+
+	// Parse metadata
+	let mut from: Option<String> = None;
+	let mut to: Option<String> = None;
+	let mut created: u64 = 0;
+	let mut updated: u64 = 0;
+	let mut turns: u32 = 0;
+	let mut branch_count: u32 = 0;
+	let mut last_context: Option<String> = None;
+
+	for line in lines.by_ref() {
+		if line.starts_with("## ") {
+			break;
+		}
+		if line.is_empty() {
+			continue;
+		}
+
+		if let Some(val) = line.strip_prefix("from: ") {
+			from = Some(val.to_string());
+		} else if let Some(val) = line.strip_prefix("to: ") {
+			to = Some(val.to_string());
+		} else if let Some(val) = line.strip_prefix("created: ") {
+			created = val.parse().unwrap_or(0);
+		} else if let Some(val) = line.strip_prefix("updated: ") {
+			updated = val.parse().unwrap_or(0);
+		} else if let Some(val) = line.strip_prefix("turns: ") {
+			turns = val.parse().unwrap_or(0);
+		} else if let Some(val) = line.strip_prefix("branches: ") {
+			branch_count = val.parse().unwrap_or(0);
+		} else if let Some(val) = line.strip_prefix("context: ") {
+			last_context = Some(val.to_string());
+		}
+	}
+
+	let metrics = ClientMetrics {
+		from,
+		to,
+		first_seen: created,
+		last_seen: updated,
+		turn_count: turns,
+		branch_count,
+		last_context,
+	};
+
+	let mut tree = ConversationTree::new(id, metrics);
+
+	// Rebuild the lines iterator to re-parse from branches
+	let lines_vec: Vec<&str> = md.lines().collect();
+
+	// Find all branch sections
+	let mut branch_sections: Vec<(&str, Vec<&str>)> = Vec::new();
+	let mut current_branch: Option<(&str, Vec<&str>)> = None;
+
+	for line in &lines_vec {
+		if line.starts_with("## ") {
+			if let Some(branch) = current_branch.take() {
+				branch_sections.push(branch);
+			}
+			current_branch = Some((line, Vec::new()));
+		} else if let Some((_, ref mut msgs)) = current_branch {
+			msgs.push(line);
+		}
+	}
+	if let Some(branch) = current_branch {
+		branch_sections.push(branch);
+	}
+
+	if branch_sections.is_empty() {
+		return Some(tree);
+	}
+
+	// Parse branch headers: "## Branch 1 (after <key> `<preview>`)"
+	let mut branch_link_points: HashMap<String, BranchLink> = HashMap::new();
+	for (header, _) in &branch_sections {
+		let header = header.strip_prefix("## ").unwrap_or(header);
+		if let Some((name, link)) = parse_branch_header(header) {
+			branch_link_points.insert(name, link);
+		}
+	}
+
+	// First pass: Main branch, which establishes the root chain.
+	let mut pending: Vec<(String, &Vec<&str>)> = Vec::new();
+	for (header, msg_lines) in &branch_sections {
+		let branch_name = header
+			.strip_prefix("## ")
+			.unwrap_or(header)
+			.split(" (")
+			.next()
+			.unwrap_or("Main")
+			.to_string();
+
+		if branch_name != "Main" {
+			pending.push((branch_name, msg_lines));
+			continue;
+		}
+
+		let mut parent_id: Option<usize> = None;
+		for node in parse_branch_messages(msg_lines) {
+			parent_id = Some(add_parsed_node(&mut tree, parent_id, node));
+		}
+	}
+
+	// Remaining branches, linked to the node they forked from. A branch can hang
+	// off a node that lives in another branch further down the file (sub-branches
+	// are written before their parent), so keep sweeping until nothing more can
+	// be placed instead of assuming file order.
+	while !pending.is_empty() {
+		let mut progressed = false;
+		let mut deferred = Vec::new();
+
+		for (branch_name, msg_lines) in pending {
+			let Some(mut current_parent) = branch_link_points
+				.get(&branch_name)
+				.and_then(|link| resolve_branch_parent(&tree, link))
+			else {
+				deferred.push((branch_name, msg_lines));
+				continue;
+			};
+
+			for node in parse_branch_messages(msg_lines) {
+				current_parent = add_parsed_node(&mut tree, Some(current_parent), node);
+			}
+			progressed = true;
+		}
+
+		pending = deferred;
+		if !progressed {
+			// Unresolvable parents (hand-edited or truncated file): keep the
+			// messages rather than dropping them, as a detached root.
+			for (branch_name, msg_lines) in pending {
+				log::warn!(
+					"conversation {}: could not place {}, keeping it as a root",
+					tree.id,
+					branch_name
+				);
+				let mut current_parent = None;
+				for node in parse_branch_messages(msg_lines) {
+					current_parent = Some(add_parsed_node(&mut tree, current_parent, node));
+				}
+			}
+			break;
+		}
+	}
+
+	Some(tree)
+}
+
+/// How a branch section says where it forked from.
+struct BranchLink {
+	/// Key of the parent node (absent in files written before node keys).
+	key: Option<String>,
+	/// `role: preview...` of the parent node, the pre-key way of finding it.
+	context: String,
+}
+
+/// Parse `Branch 1 (after babad `assistant: Hi there.`)` into name + link.
+/// The key is optional so pre-key files keep loading.
+fn parse_branch_header(header: &str) -> Option<(String, BranchLink)> {
+	let paren_start = header.find(" (after ")?;
+	let name = header[..paren_start].to_string();
+	let rest = &header[paren_start + " (after ".len()..];
+
+	let (key, rest) = match rest.strip_prefix('`') {
+		Some(rest) => (None, rest),
+		None => {
+			let (key, rest) = rest.split_once(" `")?;
+			(Some(key.trim().to_string()), rest)
+		},
+	};
+	let context = rest[..rest.find("`)")?].to_string();
+
+	Some((name, BranchLink { key, context }))
+}
+
+fn resolve_branch_parent(tree: &ConversationTree, link: &BranchLink) -> Option<usize> {
+	link
+		.key
+		.as_deref()
+		.and_then(|key| tree.node_by_key(key))
+		.or_else(|| find_node_by_context(tree, &link.context))
+}
+
+/// Add a node read from the file, keeping its key so anchors held by clients
+/// (and the branch links in this very file) survive the round trip.
+fn add_parsed_node(
+	tree: &mut ConversationTree,
+	parent_id: Option<usize>,
+	node: ParsedNode,
+) -> usize {
+	add_keyed_node(tree, parent_id, node.message, node.timestamp, node.key)
+}
+
+/// Timestamped insert without a key of its own (one is minted).
+#[cfg(test)]
+fn add_node_with_timestamp(
+	tree: &mut ConversationTree,
+	parent_id: Option<usize>,
+	message: Message,
+	timestamp: u64,
+) -> usize {
+	add_keyed_node(tree, parent_id, message, timestamp, None)
+}
+
+fn add_keyed_node(
+	tree: &mut ConversationTree,
+	parent_id: Option<usize>,
+	message: Message,
+	timestamp: u64,
+	key: Option<String>,
+) -> usize {
+	// Check for existing identical child to prevent spurious branching
+	if let Some(pid) = parent_id {
+		if pid < tree.nodes.len() {
+			for &child_idx in &tree.nodes[pid].children.clone() {
+				if super::tree::messages_match(&tree.nodes[child_idx].message, &message) {
+					return child_idx;
+				}
+			}
+		}
+	} else {
+		// Check roots
+		for (idx, node) in tree.nodes.iter().enumerate() {
+			if node.parent_id.is_none() && super::tree::messages_match(&node.message, &message)
+			{
+				return idx;
+			}
+		}
+	}
+
+	let id = tree.nodes.len();
+	// A duplicate key would make anchors ambiguous; mint a fresh one instead.
+	let key = key
+		.filter(|k| !k.is_empty() && tree.node_by_key(k).is_none())
+		.unwrap_or_else(|| tree.mint_key());
+	let node = ConversationNode {
+		id,
+		key,
+		parent_id,
+		children: Vec::new(),
+		message,
+		timestamp,
+	};
+	tree.nodes.push(node);
+
+	if let Some(pid) = parent_id
+		&& pid < tree.nodes.len()
+	{
+		tree.nodes[pid].children.push(id);
+	}
+
+	id
+}
+
+fn find_node_by_context(tree: &ConversationTree, context: &str) -> Option<usize> {
+	// Context format: "role: content..." or "role: [Tool Call: name]"
+	let parts: Vec<&str> = context.splitn(2, ": ").collect();
+	if parts.len() != 2 {
+		return None;
+	}
+
+	let role = parts[0];
+	let content_preview = parts[1].trim_end_matches("...");
+
+	for node in &tree.nodes {
+		if node.message.role.as_str() != role {
+			continue;
+		}
+
+		if let Some(content) = &node.message.content {
+			let escaped = escape_newlines(content);
+			if escaped.starts_with(content_preview) {
+				return Some(node.id);
+			}
+		} else if let Some(tool_calls) = &node.message.tool_calls
+			&& content_preview.starts_with("[Tool Call:")
+			&& let Some(tc) = tool_calls.first()
+		{
+			let expected = format!("[Tool Call: {}]", tc.function.name);
+			if content_preview == expected
+				|| content_preview.starts_with(&expected[..expected.len().saturating_sub(1)])
+			{
+				return Some(node.id);
+			}
+		}
+	}
+
+	None
+}
+
+struct ParsedNode {
+	message: Message,
+	timestamp: u64,
+	/// Stable key read from the file; `None` for files written before keys.
+	key: Option<String>,
+}
+
+fn parse_branch_messages(lines: &[&str]) -> Vec<ParsedNode> {
+	let mut results = Vec::new();
+
+	for line in lines {
+		let line = line.trim();
+
+		// Skip empty lines and branch markers
+		if line.is_empty() {
+			continue;
+		}
+		if line.starts_with("|-> ") {
+			// Branch marker - handled separately via headers
+			continue;
+		}
+
+		// Parse message line
+		if let Some(parsed) = parse_message_line(line) {
+			results.push(parsed);
+		}
+	}
+
+	results
+}
+
+fn parse_message_line(line: &str) -> Option<ParsedNode> {
+	// Format:  "role      [timestamp key]: content"
+	// Tool:    "role      [timestamp key tool_id]: content"
+	// Legacy:  "role      [timestamp]: content" / "role [timestamp tool_id]: content"
+
+	let bracket_start = line.find('[')?;
+	let role: Role = line[..bracket_start].trim().parse().ok()?;
+
+	let bracket_end = line.find("]: ")?;
+	let bracket_content = &line[bracket_start + 1..bracket_end];
+
+	let content_start = bracket_end + 3;
+	let content = &line[content_start..];
+
+	let fields: Vec<&str> = bracket_content.split_whitespace().collect();
+	let timestamp: u64 = fields.first()?.parse().ok()?;
+	let (key, tool_call_id) = match (role, fields.len()) {
+		// Tool results predate node keys with a two-field form, so the middle
+		// field is only a key when the call id follows it.
+		(Role::Tool, 3) => (Some(fields[1].to_string()), Some(fields[2].to_string())),
+		(Role::Tool, 2) => (None, Some(fields[1].to_string())),
+		(_, n) if n >= 2 => (Some(fields[1].to_string()), None),
+		_ => (None, None),
+	};
+
+	let message = if content.starts_with("[Tool Call:")
+		|| (role == Role::Assistant && content.contains("[Tool Call: "))
+	{
+		// Parse tool call(s), with any leading pre-call content
+		parse_tool_call_content(role, content)
+	} else if role == Role::Tool {
+		// Tool response - content is directly the response (already unescaped below)
+		Message {
+			tool_call_id,
+			..Message::new(
+				role,
+				if content.is_empty() {
+					None
+				} else {
+					Some(unescape_newlines(content))
+				},
+			)
+		}
+	} else {
+		// Regular message
+		Message::new(
+			role,
+			if content.is_empty() {
+				None
+			} else {
+				Some(unescape_newlines(content))
+			},
+		)
+	};
+
+	Some(ParsedNode {
+		message,
+		timestamp,
+		key,
+	})
+}
+
+fn parse_tool_call_content(role: Role, content: &str) -> Message {
+	// Format: <optional content> [Tool Call: name (id:proquint) params:{...}]
+	// Could have multiple tool calls separated by space
+
+	// Text before the first marker is the assistant's pre-call content
+	let (leading, mut remaining) = match content.find("[Tool Call: ") {
+		Some(idx) => (content[..idx].trim_end(), &content[idx..]),
+		None => ("", content),
+	};
+
+	let mut tool_calls = Vec::new();
+
+	while let Some(start) = remaining.find("[Tool Call: ") {
+		let after_prefix = &remaining[start + 12..];
+
+		// Find the name (ends at space before "(id:")
+		let Some(name_end) = after_prefix.find(" (id:") else {
+			break;
+		};
+		let name = after_prefix[..name_end].to_string();
+
+		// Find the id
+		let id_start = name_end + 5;
+		let Some(id_end) = after_prefix[id_start..].find(')') else {
+			break;
+		};
+		let id = after_prefix[id_start..id_start + id_end].to_string();
+
+		// Find params
+		let Some(params_start) = after_prefix.find(" params:") else {
+			break;
+		};
+		let params_content = &after_prefix[params_start + 8..];
+
+		// Find matching bracket for the JSON
+		let args = if params_content.starts_with('{') {
+			let json_str = extract_json_object(params_content).unwrap_or_default();
+			// Unescape newlines in JSON arguments
+			unescape_newlines(&json_str)
+		} else {
+			String::new()
+		};
+
+		tool_calls.push(ToolCall {
+			id,
+			tool_type: "function".to_string(),
+			function: FunctionCall {
+				name,
+				arguments: args,
+			},
+		});
+
+		// Move past this tool call
+		if let Some(end) = after_prefix.find(']') {
+			remaining = &after_prefix[end + 1..];
+		} else {
+			break;
+		}
+	}
+
+	Message {
+		tool_calls: if tool_calls.is_empty() {
+			None
+		} else {
+			Some(tool_calls)
+		},
+		..Message::new(
+			role,
+			if leading.is_empty() {
+				None
+			} else {
+				Some(unescape_newlines(leading))
+			},
+		)
+	}
+}
+
+fn extract_json_object(s: &str) -> Option<String> {
+	if !s.starts_with('{') {
+		return None;
+	}
+
+	let mut depth = 0;
+	let mut in_string = false;
+	let mut escape = false;
+
+	for (i, c) in s.char_indices() {
+		if escape {
+			escape = false;
+			continue;
+		}
+
+		match c {
+			'\\' if in_string => escape = true,
+			'"' => in_string = !in_string,
+			'{' if !in_string => depth += 1,
+			'}' if !in_string => {
+				depth -= 1;
+				if depth == 0 {
+					return Some(s[..=i].to_string());
+				}
+			},
+			_ => {},
+		}
+	}
+
+	None
+}

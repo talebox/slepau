@@ -1,0 +1,357 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use super::proquint::u16_to_proquint;
+use crate::types::{Message, Role};
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ClientMetrics {
+	pub from: Option<String>,
+	pub to: Option<String>,
+	pub first_seen: u64,
+	pub last_seen: u64,
+	pub turn_count: u32,
+	pub branch_count: u32,
+	/// Last injected situational context (e.g. time bucket), so we only
+	/// re-inject when something changed. `None` = never injected.
+	pub last_context: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ConversationNode {
+	pub id: usize,
+	/// Stable identifier, unique within the conversation and preserved across
+	/// save/load. `id` is a vector index and gets reassigned when a tree is
+	/// re-read from markdown, so anything outside the process (clients, links
+	/// into the transcript) must refer to nodes by `key`.
+	pub key: String,
+	pub parent_id: Option<usize>,
+	pub children: Vec<usize>,
+	pub message: Message,
+	pub timestamp: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ConversationTree {
+	pub id: String, // Filename (proquint)
+	pub metrics: ClientMetrics,
+	pub nodes: Vec<ConversationNode>,
+}
+
+impl ConversationTree {
+	pub fn new(id: String, metrics: ClientMetrics) -> Self {
+		Self {
+			id,
+			metrics,
+			nodes: Vec::new(),
+		}
+	}
+
+	/// Mint a node key that is free in this tree.
+	///
+	/// Keys are handed out sequentially from the node count, so they read in
+	/// creation order; the loop only matters for trees loaded from a file whose
+	/// keys were minted in a different order (or hand-edited).
+	pub fn mint_key(&self) -> String {
+		let mut n = self.nodes.len() as u16;
+		loop {
+			let key = u16_to_proquint(n);
+			if !self.nodes.iter().any(|node| node.key == key) {
+				return key;
+			}
+			n = n.wrapping_add(1);
+		}
+	}
+
+	pub fn node_by_key(&self, key: &str) -> Option<usize> {
+		self.nodes.iter().position(|n| n.key == key)
+	}
+
+	pub fn add_node(&mut self, parent_id: Option<usize>, message: Message) -> usize {
+		// Check for existing identical child to prevent spurious branching
+		if let Some(pid) = parent_id {
+			if pid < self.nodes.len() {
+				for &child_idx in &self.nodes[pid].children {
+					if messages_match(&self.nodes[child_idx].message, &message) {
+						return child_idx;
+					}
+				}
+			}
+		} else {
+			// Check roots
+			for (idx, node) in self.nodes.iter().enumerate() {
+				if node.parent_id.is_none() && messages_match(&node.message, &message) {
+					return idx;
+				}
+			}
+		}
+
+		let id = self.nodes.len();
+		let key = self.mint_key();
+		let now = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.unwrap()
+			.as_secs();
+		let node = ConversationNode {
+			id,
+			key,
+			parent_id,
+			children: Vec::new(),
+			message: message.clone(),
+			timestamp: now,
+		};
+		self.nodes.push(node);
+
+		if let Some(pid) = parent_id
+			&& pid < self.nodes.len()
+		{
+			// Heuristic: If we are adding a new node to a parent that ALREADY has children,
+			// and we didn't return early (meaning this new node is unique),
+			// then we are creating a new branch.
+			if !self.nodes[pid].children.is_empty() {
+				self.metrics.branch_count += 1;
+			}
+			self.nodes[pid].children.push(id);
+		}
+
+		// Update turn count
+		if message.role == Role::User {
+			self.metrics.turn_count += 1;
+		}
+
+		id
+	}
+
+	pub fn find_leaf_for_history(&self, messages: &[Message]) -> Option<usize> {
+		self.match_history(messages).0
+	}
+
+	/// Match a client-supplied history against the tree, returning the deepest
+	/// matching node and how many of `messages` it consumed.
+	///
+	/// Clients only echo back user/assistant *content*, so the tree holds nodes
+	/// the client never sent back (tool calls and results), and one displayed
+	/// assistant message can span several assistant nodes: the model may emit
+	/// text before each tool call and the client shows the concatenation. Both
+	/// cases are matched here, so a follow-up turn re-attaches to the branch
+	/// that holds the tool results instead of forking off an earlier node —
+	/// which would drop everything gathered and make the model redo the work.
+	pub fn match_history(&self, messages: &[Message]) -> (Option<usize>, usize) {
+		if messages.is_empty() || self.nodes.is_empty() {
+			return (None, 0);
+		}
+
+		// Find root match
+		let Some(mut current_idx) = self
+			.nodes
+			.iter()
+			.position(|n| n.parent_id.is_none() && messages_match(&n.message, &messages[0]))
+		else {
+			return (None, 0);
+		};
+
+		let mut msg_cursor = 1;
+
+		while msg_cursor < messages.len() {
+			let target_msg = &messages[msg_cursor];
+
+			// Check children of current_idx
+			let found = self.nodes[current_idx]
+				.children
+				.iter()
+				.copied()
+				.find(|&child_idx| messages_match(&self.nodes[child_idx].message, target_msg));
+
+			if let Some(child) = found {
+				current_idx = child;
+				msg_cursor += 1;
+			} else if let Some(descendant) =
+				self.find_skippable_descendant(current_idx, target_msg)
+			{
+				// No direct child matches. Check for "Skipped Tool Calls" scenario.
+				current_idx = descendant;
+				msg_cursor += 1;
+			} else if let Some(chain_end) =
+				self.find_assistant_chain_end(current_idx, target_msg)
+			{
+				// Assistant text split across a tool chain. The match may land on a
+				// node that *declares* tool calls (its text was the last thing the
+				// client saw); continuing there would splice the next message
+				// between a call and its result, so walk past the tool traffic.
+				current_idx = self.ephemeral_leaf(chain_end);
+				msg_cursor += 1;
+			} else {
+				break;
+			}
+		}
+
+		// The last matched message may be followed by tool traffic the client
+		// cannot echo back: a turn that ended in a tool call, or was interrupted
+		// between a call and its result, leaves nothing for the client to send.
+		// Attaching here would fork above that traffic and drop everything the
+		// turn gathered, so continue past it first.
+		current_idx = self.ephemeral_leaf(current_idx);
+
+		(Some(current_idx), msg_cursor)
+	}
+
+	/// Follow the newest child while it is tool traffic, i.e. skip to the end of
+	/// an unfinished tool chain without ever crossing into a sibling answer.
+	fn ephemeral_leaf(&self, idx: usize) -> usize {
+		let mut curr = idx;
+		while let Some(&next) = self.nodes[curr]
+			.children
+			.iter()
+			.filter(|&&c| is_skippable(&self.nodes[c].message))
+			.max()
+		{
+			curr = next;
+		}
+		curr
+	}
+
+	/// Resolve an anchored insertion point: the end of the newest chain below
+	/// `idx`, stopping before the next user turn.
+	///
+	/// Clients anchor at the deepest node they know about. Anything below that is
+	/// the remainder of the same turn — tool calls, results, and the partial
+	/// answer of a turn the user stopped — all of which the next request should
+	/// continue from, not fork above. A user message below the anchor means a
+	/// *later* turn the client didn't know about; a client that wanted to
+	/// continue after it would have anchored there, so stop.
+	///
+	/// Forking is never implicit here: clients that mean to branch (edit, retry,
+	/// delete) say so with `Anchor::branch`.
+	pub fn resume_leaf(&self, idx: usize) -> usize {
+		let mut curr = idx;
+		while let Some(&next) = self.nodes[curr]
+			.children
+			.iter()
+			.filter(|&&c| self.nodes[c].message.role != Role::User)
+			.max()
+		{
+			curr = next;
+		}
+		curr
+	}
+
+	fn find_skippable_descendant(
+		&self,
+		start_idx: usize,
+		target: &Message,
+	) -> Option<usize> {
+		let mut queue = self.nodes[start_idx].children.clone();
+
+		while !queue.is_empty() {
+			let curr = queue.remove(0);
+			let node = &self.nodes[curr];
+
+			if messages_match(&node.message, target) {
+				return Some(curr);
+			}
+
+			if is_skippable(&node.message) {
+				// Continue searching down this branch
+				queue.extend_from_slice(&node.children);
+			}
+		}
+
+		None
+	}
+
+	/// One assistant message as the client shows it can span several tree nodes:
+	/// the model may emit text before each tool call, and the client concatenates
+	/// all of it into a single message. Walk descendants (through tool traffic,
+	/// never across a user turn) accumulating assistant text, and return the node
+	/// at which the accumulation equals `target`'s content.
+	fn find_assistant_chain_end(
+		&self,
+		start_idx: usize,
+		target: &Message,
+	) -> Option<usize> {
+		if target.role != Role::Assistant {
+			return None;
+		}
+		let want = target.content.as_deref().filter(|c| !c.is_empty())?;
+
+		let mut stack: Vec<(usize, String)> = self.nodes[start_idx]
+			.children
+			.iter()
+			.rev()
+			.map(|&c| (c, String::new()))
+			.collect();
+
+		while let Some((idx, mut acc)) = stack.pop() {
+			let msg = &self.nodes[idx].message;
+			if msg.role == Role::User {
+				// A chain never spans turns.
+				continue;
+			}
+			if msg.role == Role::Assistant
+				&& let Some(content) = &msg.content
+			{
+				acc.push_str(content);
+			}
+			if !want.starts_with(&acc) {
+				// This branch diverged from the text the client showed.
+				continue;
+			}
+			if acc == want && msg.role == Role::Assistant {
+				return Some(idx);
+			}
+			for &child in self.nodes[idx].children.iter().rev() {
+				stack.push((child, acc.clone()));
+			}
+		}
+
+		None
+	}
+
+	pub fn get_history(&self, leaf_idx: usize) -> Vec<Message> {
+		let mut path = Vec::new();
+		let mut curr = Some(leaf_idx);
+		while let Some(idx) = curr {
+			path.push(self.nodes[idx].message.clone());
+			curr = self.nodes[idx].parent_id;
+		}
+		path.reverse();
+		path
+	}
+}
+
+pub fn messages_match(a: &Message, b: &Message) -> bool {
+	if a.role != b.role {
+		return false;
+	}
+
+	// Content check
+	if a.content != b.content {
+		return false;
+	}
+
+	// Tool calls: compare name *and* arguments for every call. Names alone are
+	// not enough - a turn that searches twelve times calls `web_search` twelve
+	// times, and treating those as the same message folds the chain back onto
+	// an earlier node, silently losing the results in between. Ids are not
+	// compared: they are hashes of upstream-generated ids and differ per
+	// generation, so identical calls would never match.
+	match (&a.tool_calls, &b.tool_calls) {
+		(Some(tc_a), Some(tc_b)) => {
+			if tc_a.len() != tc_b.len() {
+				return false;
+			}
+			if tc_a.iter().zip(tc_b).any(|(x, y)| {
+				x.function.name != y.function.name || x.function.arguments != y.function.arguments
+			}) {
+				return false;
+			}
+		},
+		(None, None) => {},
+		_ => return false,
+	}
+
+	true
+}
+
+pub fn is_skippable(m: &Message) -> bool { m.is_ephemeral() }

@@ -1,0 +1,39 @@
+# Conversation <proquint-id-u32>
+
+from: <from>
+to: <to>
+created: 1705340000
+updated: 1705349999
+turns: <turns>
+branches: <branches>
+
+## Main
+user      [1705340000 <node_key>]: Hello world\nThis is a multiline message escaped to one line.
+assistant [1705340005 <node_key>]: Hi there.
+|-> Branch 1
+user      [1705340010 <node_key>]: Generate a cat.
+assistant [1705340015 <node_key>]: [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat"}] [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat 2"}]
+tool      [1705340020 <node_key> <id_proquint_u16>]: [Image Generated]
+tool      [1705340021 <node_key> <id_proquint_u16>]: [Image Generated]
+assistant [1705340025 <node_key>]: Here is your cat.
+
+## Branch 1 (after <node_key> `assistant: Hi there.`)
+user      [1705340030 <node_key>]: Actually, a dog.
+assistant [1705340032 <node_key>]: [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"a dog"}]
+tool      [1705340035 <node_key> <id_proquint_u16>]: [Image Generated]
+assistant [1705340040 <node_key>]: Sure, here is a dog.
+
+
+
+------ NOTES (not part of the format) ------
+- Strictly one line per message, escaping all control characters
+- `from` and `to` are strings + first user message they determine the conversation id
+  - Ex `from: <ip> + <useragent>` and `to: localhost`, the heuristic for these values should be easily configurable
+- If configured system message is different from the last seen system message in the tree then the new system message should be inserted right before the new incoming user message
+- <node_key> is a proquint_u16, unique within the conversation and stable across
+  save/load. It is the id branches link to (`## Branch 1 (after <node_key> ...)`)
+  and the id clients anchor on (see the `anchor` SSE event) — never derive
+  position from message text.
+- Pre-key files (`[timestamp]`, and `[timestamp <id_proquint_u16>]` for tool
+  results) still load; keys are minted on read and written on the next save.
+  Branch headers without a key fall back to matching the quoted preview.

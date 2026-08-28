@@ -1,0 +1,88 @@
+# Not a workspace member yet: tavla keeps edition 2024 and newer deps
+# (reqwest 0.13, rand 0.10, …) until the workspace catches up. The empty
+# [workspace] below keeps cargo from trying to join the parent one.
+#
+# Wire-in checklist (when the workspace upgrades):
+#   - drop the [workspace] table and add "slepau/tavla" to the root members
+#   - move shared deps to `dep.workspace = true`
+#   - swap `version`/`edition` to `.workspace = true`
+#   - main.rs becomes a `common::node::solo` shim (see slepau/media)
+#   - config.rs gives way to `common::conf` env config + routes.toml entry
+[workspace]
+
+[package]
+name = "tavla"
+license = "MIT"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+
+[dependencies]
+# Web framework
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.7", features = ["fs"] }
+bytes = "1"
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tokio-util = { version = "0.7", features = ["io"] }
+futures = "0.3"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+# preserve_order: chart label order must match what the model sent
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "1"
+
+# HTTP client
+reqwest = { version = "0.13", features = ["json", "query", "stream", "blocking"] }
+
+# Time/Date
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+
+# UUID (the generate_uuid tool)
+uuid = { version = "1", features = ["serde", "v4"] }
+
+# Utilities
+rand = "0.10"
+url = "2.5"
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Crypto
+sha2 = "0.10"
+
+# Static maps for tool dispatch
+phf = { version = "0.11", features = ["macros"] }
+
+# Math expression evaluation
+exmex = "0.21"
+
+# System info
+hostname = "0.4"
+sys-info = "0.9"
+
+# WebSocket for ComfyUI
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+
+# Chart generation (SVG native, PNG via resvg with `image-encoder`)
+charts-rs = { version = "0.7", features = ["image-encoder"] }
+
+# Embedded metasearch (web_search tool) — our fork, as a git dep like the
+# workspace's sonnerie/proquint forks (it was a path submodule in the old repo)
+searxng = { git = "https://github.com/rubend056/search.git", package = "searxng-rs", branch = "master" }
+
+[dev-dependencies]
+criterion = { version = "0.8", features = ["html_reports"] }
+
+[lints.clippy]
+all = "warn"
+
+[[bench]]
+name = "conversation"
+harness = false

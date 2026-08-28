@@ -1,0 +1,226 @@
+<script>
+	import { busy, retry, has_running_tool, delete_message } from "./store.js"
+	import { render_md_blocks } from "./lib/markdown.js"
+	import { inline_charts } from "./lib/inline_charts.js"
+	import { export_images } from "./lib/export_images.js"
+	import { copy_code } from "./lib/copy_code.js"
+
+	export let msg
+	/** Is this the last message in the log? (caret, pending dots, action row) */
+	export let last = false
+
+	let copied = false
+
+	// Reasoning details: auto-open while streaming on this message, respect
+	// user interaction otherwise. The reactive statement only fires when
+	// $busy or `last` changes, so a manual close during streaming sticks.
+	let reasoning_open = false
+	$: if (last && $busy) reasoning_open = true
+
+	function tool_summary(tool) {
+		let args = tool.arguments
+		try {
+			args = JSON.stringify(JSON.parse(tool.arguments))
+		} catch {}
+		return args?.length > 120 ? args.slice(0, 120) + "…" : args
+	}
+
+	/** Human-readable status from the latest progress update. */
+	function progress_text(tool) {
+		const p = tool.progress?.[tool.progress.length - 1]
+		if (!p) return null
+		switch (p.status) {
+			case "rewriting": return "rewriting prompt…"
+			case "rewritten": return "prompt rewritten, generating…"
+			case "rewrite_failed": return "rewrite failed, generating with original…"
+			case "generating": return p.quantity > 1 ? `generating ${p.quantity} images…` : "generating…"
+			case "image": return p.total > 1 ? `received image ${p.index}/${p.total}…` : "received image…"
+			default: return null
+		}
+	}
+
+	/** Extract the rewritten prompt from gen_image progress data. */
+	function rewritten_prompt(tool) {
+		const p = tool.progress?.find((p) => p.status === "rewritten")
+		return p?.prompt || null
+	}
+
+	/** Parse the original prompt from gen_image arguments. */
+	function original_prompt(tool) {
+		try {
+			return JSON.parse(tool.arguments)?.prompt || null
+		} catch {
+			return null
+		}
+	}
+
+	/** Parse image results from the tool result JSON. */
+	function image_results(tool) {
+		if (!tool.done) return []
+		try {
+			const r = JSON.parse(tool.result)
+			if (Array.isArray(r)) return r
+		} catch {}
+		return []
+	}
+
+	/** Extract non-prompt params as colored label tags. */
+	function param_tags(tool) {
+		try {
+			const a = JSON.parse(tool.arguments)
+			const tags = []
+			if (a.style && a.style !== "none") tags.push({ label: a.style, cls: "tag-style" })
+			if (a.aspect) tags.push({ label: a.aspect, cls: "tag-aspect" })
+			if (a.quantity && a.quantity > 1) tags.push({ label: `×${a.quantity}`, cls: "tag-qty" })
+			if (a.scale && a.scale !== "large") tags.push({ label: a.scale, cls: "tag-scale" })
+			return tags
+		} catch {}
+		return []
+	}
+
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(msg.content)
+			copied = true
+			setTimeout(() => (copied = false), 1200)
+		} catch {}
+	}
+</script>
+
+<article class="msg assistant">
+	{#each msg.parts || [] as part, pi}
+		{#if part.kind === "reasoning"}
+			<details class="reasoning" bind:open={reasoning_open}>
+				<summary>
+					{#if $busy && last && pi === (msg.parts || []).length - 1}
+						<span class="spinner" />
+					{/if}
+					<span>Reasoning</span>
+				</summary>
+				<pre>{part.text}</pre>
+			</details>
+		{:else if part.kind === "tools"}
+			<div class="tools">
+				{#each part.tools as tool}
+					{#if tool.name === "gen_image"}
+						<details class="tool gen-image" class:done={tool.done} class:stopped={tool.stopped} bind:open={tool._open}>
+							<summary>
+								{#if tool.done}
+									<span class="status done">✓</span>
+								{:else if tool.stopped}
+									<span class="status stopped">✕</span>
+								{:else}
+									<span class="spinner" />
+								{/if}
+								<code>{tool.name}</code>
+								<span class="args">{original_prompt(tool) || tool_summary(tool)}</span>
+							</summary>
+							<div class="gen-image-body">
+								{#if !tool.done && !tool.stopped}
+									<p class="running">{tool.preparing ? "preparing…" : (progress_text(tool) || "running…")}</p>
+								{:else if tool.stopped}
+									<p class="running">stopped</p>
+								{/if}
+
+								{#if original_prompt(tool)}
+									<div class="prompt-section">
+										<div class="prompt-label">prompt</div>
+										<div class="prompt-wrap">
+											<pre class="prompt-text">{original_prompt(tool)}</pre>
+											{#if param_tags(tool).length > 0}
+												<div class="param-tags">
+													{#each param_tags(tool) as tag}
+														<span class="param-tag {tag.cls}">{tag.label}</span>
+													{/each}
+												</div>
+											{/if}
+										</div>
+									</div>
+								{/if}
+
+								{#if rewritten_prompt(tool)}
+									<div class="prompt-section rewritten">
+										<div class="prompt-label">rewritten</div>
+										<pre class="prompt-text">{rewritten_prompt(tool)}</pre>
+									</div>
+								{/if}
+
+								{#if image_results(tool).length > 0}
+									<div class="image-grid">
+										{#each image_results(tool) as img}
+											<a href={img.url} target="_blank" class="image-thumb">
+												<img src={img.url} alt={img.id} />
+											</a>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						</details>
+					{:else}
+						<details class="tool" class:done={tool.done} class:stopped={tool.stopped}>
+							<summary>
+								{#if tool.done}
+									<span class="status done">✓</span>
+								{:else if tool.stopped}
+									<span class="status stopped">✕</span>
+								{:else}
+									<span class="spinner" />
+								{/if}
+								<code>{tool.name}</code>
+								<span class="args">{tool_summary(tool)}</span>
+							</summary>
+							{#if tool.done}
+								<pre>{tool.result}</pre>
+							{:else if tool.stopped}
+								<p class="running">stopped</p>
+							{:else}
+								<p class="running">{tool.preparing ? "preparing…" : (progress_text(tool) || "running…")}</p>
+								{#if !tool.preparing && tool.arguments}
+									<pre class="tool-args">{tool.arguments}</pre>
+								{/if}
+							{/if}
+						</details>
+					{/if}
+				{/each}
+			</div>
+		{:else if part.text}
+			<div class="bubble md" use:inline_charts use:export_images use:copy_code>
+				{#each render_md_blocks(part) as html}
+					{@html html}
+				{/each}
+			</div>
+		{/if}
+	{/each}
+
+	{#if $busy && last && !has_running_tool(msg)}
+		<!-- Waiting on the model: initial wait, prompt processing after tool
+		     results, or between streamed chunks. Tool spinners cover the rest. -->
+		<div class="bubble pending"><span class="dots"><span /><span /><span /></span></div>
+	{/if}
+
+	{#if msg.stopped}
+		<div class="stopped-note">■ stopped</div>
+	{/if}
+
+	{#if msg.detached}
+		<!-- The messages above were moved to a new branch when something was
+		     deleted; the tool results shown here stayed on the old one. -->
+		<div class="detached-note" title="These tool results live on the branch this conversation left behind.">
+			⚠ tool results below are no longer in the model's context
+		</div>
+	{/if}
+
+	{#if !$busy || !last}
+		<div class="actions">
+			{#if msg.content}
+				<button title="Copy raw markdown" on:click={copy}>{copied ? "✓" : "⧉"}</button>
+			{/if}
+			<button title="Retry" on:click={() => retry(msg)} disabled={$busy}>↻</button>
+			<button
+				title="Delete from this conversation"
+				on:click={() => delete_message(msg)}
+				disabled={$busy}
+			>✕</button>
+		</div>
+	{/if}
+</article>

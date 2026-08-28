@@ -120,14 +120,12 @@
 							/>
 						</svg>
 					</a>
-					<button
+					<!-- <button
 						class="act"
 						on:click={logout}
 						title="Sign out"
 						aria-label="Sign out"
 					>
-						<!-- auth's broken key (its Home masthead): the house's own
-						     sign for "signed out". -->
 						<svg class="key" viewBox="0 0 16 16" aria-hidden="true">
 							<path
 								d="M 14.633702,8.7984413 14.946791,10.89653 12.848702,11.209619 12.639977,9.8108929 11.241251,10.019619 11.037463,8.4949426 12.138341,6.98981"
@@ -142,7 +140,7 @@
 							<path class="spark" d="M 11.640449,6.1528371 12.440783,4.6549865" />
 							<path class="spark" d="M 12.246231,6.6612931 13.592026,6.3991949" />
 						</svg>
-					</button>
+					</button> -->
 				</div>
 			</div>
 

@@ -222,6 +222,9 @@
 							<PassedSince epoch_seconds={mine.revoked_at} /> ago.
 						{/if}
 					</span>
+				</div>
+				<div class="row">
+					<button on:click={logout}>Sign out of this device.</button>
 					<button class="bad" on:click={() => (signing_out = true)}>
 						Sign out everywhere
 					</button>
@@ -279,10 +282,6 @@
 					{/if}
 				{/if}
 			{/if}
-			<div class="row">
-				<span class="parsed">Just this device — "everywhere" lives above.</span>
-				<button on:click={logout}>Sign out</button>
-			</div>
 		</section>
 	</div>
 </Gate>

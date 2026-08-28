@@ -74,6 +74,9 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 			super::admin_routes()
 				.layer(axum::middleware::from_fn(auth::validate::flow::only_admins)),
 		)
+		.merge(super::member_routes().layer(axum::middleware::from_fn(
+			auth::validate::flow::auth_required,
+		)))
 		.merge(super::public_routes())
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		.layer(Extension(db))
@@ -144,10 +147,10 @@ pub(crate) async fn login_as(
 		.to_owned()
 }
 
-/// Every ceremony door, as (method, uri, body).
+/// Every ceremony door, as (method, uri, body). `GET /fed` is not one: the
+/// doc in force is the member tier's — see [`a_member_reads_the_doc`].
 fn ceremonies() -> Vec<(&'static str, &'static str, Value)> {
 	vec![
-		("GET", "/fed", Value::Null),
 		("GET", "/fed/invites", Value::Null),
 		(
 			"POST",
@@ -230,6 +233,84 @@ async fn only_an_admin_reaches_a_ceremony() {
 			"an admin is not turned away at {method} {uri}"
 		);
 	}
+}
+
+/// The family line is every member's: `GET /fed` answers a plain cookie,
+/// refuses the street, and keeps the queue the admin's — a member's
+/// `waiting` is 0 even while a box is actually waiting, because approving
+/// isn't theirs to do and the count would be a nag they can't act on.
+#[tokio::test]
+async fn a_member_reads_the_doc() {
+	let (db, ceremony) = household("member_doc");
+	let member = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
+
+	let res = call(&db, &ceremony, with_body("GET", "/fed", &Value::Null, None)).await;
+	assert_eq!(
+		res.status(),
+		StatusCode::FORBIDDEN,
+		"the family line is the house's, not the street's"
+	);
+
+	// A box books a join, so the queue has something to withhold
+	let minted = body_json(
+		call(
+			&db,
+			&ceremony,
+			with_body(
+				"POST",
+				"/fed/invites",
+				&json!({"grant": {"household": "south"}}),
+				Some(&admin),
+			),
+		)
+		.await,
+	)
+	.await;
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/join",
+			&json!({
+				"id": minted["id"],
+				"secret": minted["secret"],
+				"node_pk": hex::encode(key(2)),
+				"addrs": ["https://south.example:4000"],
+			}),
+			None,
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK, "the join books");
+
+	let res = call(
+		&db,
+		&ceremony,
+		with_body("GET", "/fed", &Value::Null, Some(&member)),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK, "a member reads the doc");
+	let doc = body_json(res).await;
+	assert_eq!(doc["federated"], true);
+	assert_eq!(doc["people"], 2, "the belonging half: who shares the house");
+	assert_eq!(doc["nodes"].as_array().unwrap().len(), 1);
+	assert_eq!(
+		doc["waiting"], 0,
+		"the queue stays the admin's — a count you can't act on is a nag"
+	);
+
+	let doc = body_json(
+		call(
+			&db,
+			&ceremony,
+			with_body("GET", "/fed", &Value::Null, Some(&admin)),
+		)
+		.await,
+	)
+	.await;
+	assert_eq!(doc["waiting"], 1, "…and the admin sees the knock");
 }
 
 #[tokio::test]

@@ -35,22 +35,26 @@
 	 * *that* means an absent safety strip reads as a safe one, which is the one
 	 * lie this page cannot tell. Unknown says so, in one line.
 	 *
-	 * The safety payload is fetched **once, here**, and shared with the
-	 * conflicts strip: both are `GET /vreji/safety`, and one screen asking
-	 * twice for one truth is two truths waiting to disagree.
+	 * The conflicts strip asks **chunk** — the service that owns the inbox —
+	 * for the caller's own live count (`GET /chunk/conflicts`). It used to
+	 * ride the safety payload, which counts vreji's log records: all-time,
+	 * node-wide, and admin-gated — three ways to disagree with the inbox the
+	 * strip links to, and the member who could actually resolve theirs never
+	 * saw a number at all.
 	 *
-	 * Two requests, total, in a browser. That is a budget, not an accident:
-	 * auth rate-limits 2/s per IP and the shell has already spent one of those
-	 * on whoami, so a home screen that asked auth three questions answered the
-	 * third with 429. The family line's counts ride on the doc view for
-	 * exactly that reason. In-app there is a third — `/release/latest`, the
-	 * update strip — which is the node's own door, not auth's, so the budget
-	 * holds.
+	 * Auth hears exactly one question from this screen: `/auth/fed`. That is
+	 * a budget, not an accident — auth rate-limits 2/s per IP and the shell
+	 * has already spent one of those on whoami, so a home screen that asked
+	 * auth two more questions answered the second with 429. The family line's
+	 * counts ride on the doc view for exactly that reason. Safety and
+	 * conflicts knock on other services' doors (vreji, chunk), and in-app
+	 * there is `/release/latest`, the node's own — the budget holds.
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { fetchE } from "@utils/network";
 	import { plural } from "@utils/utils";
 	import { app_href, HOME, SIZES } from "@stores/registry";
+	import { user_promise } from "@stores/user";
 	import { in_app } from "@stores/bridge";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
 	import { share_origin } from "@utils/origin";
@@ -62,15 +66,25 @@
 	export let door = false;
 
 	let safety = undefined;
+	/** Chunk's `{copies, last_at}` — the caller's own live conflict count. */
+	let inbox = undefined;
 	/** A build newer (or deliberately older) than this shell, if the node
 	 * published one: `{version, running, href?, name?}`. In-app only. */
 	let update = undefined;
 	/**
 	 * The placement doc, plus the people and waiting counts it carries.
-	 * Admin-gated — and rightly: the line links to auth's panel, which is
-	 * admin-only, so a link a member can't follow is a link they shouldn't see.
+	 * Member-tier: the doc itself is public at `/fed/doc`, and belonging to
+	 * the family means getting to know its shape. What stays the admin's is
+	 * per-caller inside the payload — `waiting` answers 0 for a member — and
+	 * the link into auth's panel, which only an admin's strip wears.
 	 */
 	let doc = undefined;
+
+	// The panel is the admins' desk, so only an admin's family strip is a
+	// door. Same promise-shape as Safety.svelte's super check: `user_claims`
+	// is a plain object with no moment to subscribe at.
+	let is_admin = false;
+	user_promise.then((u) => (is_admin = !!u.claims.admin)).catch(() => {});
 
 	/** The service is there, it just won't say. See the header. */
 	const UNREACHABLE = Symbol("unreachable");
@@ -89,6 +103,7 @@
 	onMount(() => {
 		if (door) return;
 		quiet("/vreji/safety").then((v) => (safety = v));
+		quiet("/chunk/conflicts").then((v) => (inbox = v));
 		quiet("/auth/fed").then((v) => (doc = v));
 		// The app updating itself, half one: *knowing*. In a browser the UI is
 		// whatever the node serves, so there is nothing to compare — but an
@@ -172,7 +187,10 @@
 		});
 
 	$: safety_down = safety === UNREACHABLE;
-	$: conflicts = safety_down ? 0 : (safety?.conflicts?.copies ?? 0);
+	// Unreachable stays silent here (unlike safety): a chunk that isn't
+	// answering has already broken every screen that matters more than a
+	// badge, and "can't count your conflicts" is not a line anybody needs.
+	$: conflicts = inbox === UNREACHABLE ? 0 : (inbox?.copies ?? 0);
 	// One sentence out of one payload. A box on its own says so — that is the
 	// moment the federation question is live, and the panel is where it's asked.
 	$: family = !doc
@@ -270,13 +288,21 @@
 				<!-- One truth, one place: this line *links to* the front desk and
 				     never re-renders it. The queue lives in one room (auth's
 				     landing), and the counts here ride the doc view so the whole
-				     sentence still costs one request. -->
+				     sentence still costs one request. The desk is the admins',
+				     so only an admin's strip is a door — a member's says the
+				     sentence and stops. -->
 				{#if family}
-					<a class="strip line" href={app_href("auth", "/app")}>
+					<svelte:element
+						this={is_admin ? "a" : "div"}
+						class="strip line"
+						href={is_admin ? app_href("auth", "/app") : undefined}
+					>
 						<span>{family}</span>
 						<div class="grow" />
-						<span class="go">Your family →</span>
-					</a>
+						{#if is_admin}
+							<span class="go">Your family →</span>
+						{/if}
+					</svelte:element>
 				{/if}
 
 				<!-- `download` is honoured in the path shape and ignored
@@ -365,8 +391,9 @@
 		border-radius: 8px;
 		padding: 0.7em 1em;
 	}
-	/* one row, one question, one way out of it */
-	a.strip.line {
+	/* one row, one question, one way out of it — `.line` not `a.line`,
+	   because a member's family strip is the same row with no door on it */
+	.strip.line {
 		display: flex;
 		align-items: center;
 		gap: 0.6em;

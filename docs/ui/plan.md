@@ -231,21 +231,34 @@ itself gets small — which is the point:
     timestamp when stale — *"as of 6pm"*, a replica that can't reach
     home says when it last knew, never shrugs. A refactor of
     `Safety.svelte`, not a rewrite: same fetch, same gating, a
-    `<details>` around the table;
+    `<details>` around the table. The gate is the `status:read`
+    *capability*, not a role — a household that wants every member to
+    see the safety line grants members the cap, no code owed;
   - **conflicts badge**: `2 copies waiting for you` → chunk's inbox.
-    The count is already in the `/vreji/safety` payload
-    (`conflicts.copies`) — no new endpoint. Zero renders nothing.
+    The count is chunk's to answer — `GET /chunk/conflicts`, the
+    caller's own live copies, zero once resolved. (A first cut read it
+    off the `/vreji/safety` payload to save an endpoint, which was
+    wrong three ways at once: an append-only log never counts down, it
+    counted the whole node's copies at an admin who couldn't resolve
+    them, and the `status:read` gate hid the number from the very
+    member whose inbox it was. The constraint being protected — no
+    `/chunk/stream` socket held open by home — never required avoiding
+    chunk's *HTTP* door.) Zero renders nothing.
     **It is a strip on this island, not a badge in the chrome.** A
     chrome badge would have to be live, and live means the chrome
     holding `/chunk/stream` open on every page of the shell — which
     undoes the whole point of a socket that is open exactly while
-    something watches it (step 4). One request on the island that
-    already makes it says the same thing and costs nothing to leave;
-  - **family line** (claims-gated): `4 people · 3 nodes · 1 waiting` →
-    auth's panel, where every ceremony already has its screen (`fed`,
-    `fed/invites`, `fed/flip`, `fed/pins`, `sites/…`). The
-    pending-node badge is the one thing that must not be missable — a
-    joining node is a human staring at `Waiting for approval…`;
+    something watches it (step 4). One quiet request on the island
+    says the same thing and costs nothing to leave;
+  - **family line** (member-tier): `4 people · 3 nodes` for everyone —
+    belonging to the family means getting to know its shape, and the
+    doc is public at `/fed/doc` anyway. The admin's line additionally
+    carries `1 waiting` and is a door into auth's panel, where every
+    ceremony already has its screen (`fed`, `fed/invites`, `fed/flip`,
+    `fed/pins`, `sites/…`); a member's line is inert — the queue is a
+    count you can't act on, i.e. a nag, so the server answers them 0.
+    The pending-node badge is the one thing that must not be missable
+    — a joining node is a human staring at `Waiting for approval…`;
   - **Download my data** — the exit hatch is a right, one tap from
     home (`talebox_family.md`, workstream D).
 

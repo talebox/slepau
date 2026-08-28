@@ -17,13 +17,13 @@ type ClientIp = XRealIp;
 use std::collections::HashSet;
 
 use hyper::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
 	db::{
 		chunk::ChunkId,
 		dbchunk::DBChunk,
-		view::{ChunkExport, ChunkView, ViewType},
+		view::{ChunkExport, ChunkView, ViewType, CONFLICT_OF},
 		DB,
 	},
 	format::value_to_html,
@@ -222,6 +222,47 @@ pub async fn export(
 		.collect();
 	log_actor("chunk_export", ip.0, &user_claims.user);
 	Ok(Json(chunks))
+}
+
+/// The whole of [`conflicts_get`]'s answer: how many copies are waiting on
+/// this caller, and when the newest one landed. Shaped like the strip that
+/// reads it — a count and a moment, nothing to page through.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ConflictsSummary {
+	pub copies: usize,
+	pub last_at: Option<u64>,
+}
+
+/// `GET /conflicts` — the home island's conflicts strip: the **caller's own
+/// live count**, from the service that owns the inbox.
+///
+/// The strip used to read `/vreji/safety`'s `conflicts.copies`, which counts
+/// `chunk_conflict` *log records* — wrong three ways at once: all-time (a
+/// resolved copy still counted), node-wide (an admin was nagged about copies
+/// the inbox wouldn't show them), and gated on `status:read` (the member who
+/// could actually resolve theirs never saw a number at all). This is the
+/// socket's `views/conflicts` folded to a count: scoped by [`DB::get_chunks`]
+/// like every read here, zero again the moment the copies are dealt with.
+///
+/// Unlogged on purpose, like the socket's views and `/vreji/safety` itself:
+/// home polls it on every landing, and it answers "is anything waiting on
+/// me", not who read what.
+pub async fn conflicts_get(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	let mut copies = 0;
+	let mut last_at: Option<u64> = None;
+	for chunk in db.get_chunks(&user_claims.user) {
+		let chunk = chunk.read().unwrap();
+		if chunk.get_prop::<String>(CONFLICT_OF).is_some() {
+			copies += 1;
+			let modified = chunk.chunk().modified;
+			last_at = Some(last_at.map_or(modified, |v| v.max(modified)));
+		}
+	}
+	Ok(Json(ConflictsSummary { copies, last_at }))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -485,6 +526,73 @@ mod tests {
 				Err(DbError::AuthError)
 			),
 			"a logged-out reader gets a link's worth of the house, never an export"
+		);
+	}
+
+	async fn conflicts_of(db: &LockedAtomic<DB>, who: &str) -> serde_json::Value {
+		let r = conflicts_get(Extension(db.clone()), Extension(user(who)))
+			.await
+			.unwrap()
+			.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		serde_json::from_slice(&body).unwrap()
+	}
+
+	/// The strip's number is **the caller's own, and live** — the two promises
+	/// the old vreji-record count broke. A copy counts for everyone who can see
+	/// it (they have to help resolve it), for nobody else, and it stops
+	/// counting the moment it is resolved.
+	#[tokio::test]
+	async fn the_conflict_count_is_the_callers_own_and_live() {
+		crate::test_env::log_db();
+
+		let original: DBChunk = "# Notes\nthe words".into();
+		let original_id = original.chunk().id;
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		db.write().unwrap().set_chunk(original, "john").unwrap();
+
+		// No copies — the strip renders nothing
+		assert_eq!(conflicts_of(&db, "john").await["copies"], 0);
+
+		// A stale write forked a copy: the marker prop, and the share line the
+		// copy carries verbatim from the writer's text
+		let value = format!(
+			"# Notes (conflict)\nconflict_of: {original_id}\nshare: nina r\ntheir words"
+		);
+		let copy: DBChunk = value.as_str().into();
+		let copy_id = copy.chunk().id;
+		db.write().unwrap().set_chunk(copy, "john").unwrap();
+
+		let mine = conflicts_of(&db, "john").await;
+		assert_eq!(mine["copies"], 1);
+		assert!(mine["last_at"].is_u64(), "the strip says when: {mine}");
+		assert_eq!(
+			conflicts_of(&db, "nina").await["copies"],
+			1,
+			"the collaborator who has to help resolve it sees it too"
+		);
+		assert_eq!(
+			conflicts_of(&db, "poca").await["copies"],
+			0,
+			"someone with no access to the copy is owed no number about it"
+		);
+		assert_eq!(
+			conflicts_of(&db, "public").await["copies"],
+			0,
+			"the anonymous tier learns nothing (the router refuses it besides)"
+		);
+
+		// Resolving is deleting the copy — the answer is live, not a log
+		db.write()
+			.unwrap()
+			.del_chunk(HashSet::from([copy_id]), "john")
+			.unwrap();
+		assert_eq!(
+			conflicts_of(&db, "john").await["copies"],
+			0,
+			"a resolved conflict stops counting — the number vreji's log could never answer"
 		);
 	}
 }

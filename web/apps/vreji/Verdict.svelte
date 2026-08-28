@@ -226,7 +226,11 @@
 								{/if}
 							</dd>
 
-							<dt>Conflicting edits</dt>
+							<!-- The log's memory, not an inbox: every conflict this box
+							     ever saw, resolved or not. The member's live "waiting on
+							     you" number is chunk's (`GET /chunk/conflicts`, on Home);
+							     this row answers how often stale writes fork here. -->
+							<dt>Conflicting edits, ever</dt>
 							<dd>
 								{safety.conflicts?.copies == null
 									? "—"

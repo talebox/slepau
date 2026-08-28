@@ -116,8 +116,12 @@ pub struct Shortfall {
 	pub households: u64,
 }
 
-/// The MVP's conflict inbox, seen from the node instead of from a user:
-/// how many copies a stale write has made, and when the last one was.
+/// Conflicts as the *log* remembers them: every `chunk_conflict` record
+/// this box ever wrote, node-wide — how often stale writes fork here, and
+/// when the last one did. Caretaker telemetry, **not** a pendency count: an
+/// append-only log never decrements, so a resolved copy still counts here.
+/// The live, per-member "waiting on you" number is chunk's to answer
+/// (`GET /chunk/conflicts`), which is what the home island's strip reads.
 #[derive(Serialize, Debug, Default, PartialEq)]
 pub struct Conflicts {
 	pub copies: u64,

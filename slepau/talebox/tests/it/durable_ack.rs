@@ -211,7 +211,9 @@ fn the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope() {
 	let view = safety(&box_, &cookie);
 	assert!(
 		view.get("conflicts").is_some() || view.to_string().contains("conflict"),
-		"the safety view has to carry the pending-conflict count the inbox and \
-		 the widget both read; the plan lists it as a column: {view}"
+		"the safety view has to carry the conflict column the caretaker's table \
+		 reads — all-time telemetry, how often stale writes fork here. (The \
+		 member's live inbox count is chunk's `GET /conflicts`, not this.) The \
+		 plan lists it as a column: {view}"
 	);
 }

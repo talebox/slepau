@@ -155,6 +155,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 					crate::validate::flow::only_admins,
 				)),
 		)
+		// The doc in force, member tier: the home island's family line is
+		// every member's, not the signer's. The doc is public at /fed/doc
+		// anyway; the per-caller counts stay honest on their own — see
+		// `ends::fed::member_routes`.
+		.merge(ends::fed::member_routes().layer(axum::middleware::from_fn(
+			crate::validate::flow::auth_required,
+		)))
 		// Gated on the `status:read` capability instead of a role, so the
 		// safety screen's service account reaches it without being an admin.
 		.route("/status", get(ends::admin::get_status))

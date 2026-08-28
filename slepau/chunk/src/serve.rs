@@ -79,6 +79,10 @@ pub fn router(
 	Router::new()
 		.route("/search/{term}", get(ends::search_get))
 		.route("/search", post(ends::search_post))
+		// The home island's conflicts strip: the caller's own live count, from
+		// the service that owns the inbox. See `ends::conflicts_get` for the
+		// vreji-record count this replaces, and the three ways it was wrong.
+		.route("/conflicts", get(ends::conflicts_get))
 		// "Download my data": promise 9's self-service half. Here rather than
 		// behind an admin gate on purpose — the exit hatch is a personal right,
 		// and the read scope it exports is the one this service already owns.

@@ -2,7 +2,7 @@
 //! of them reads a body, calls one [`Ceremony`] method, and logs.
 //!
 //! ```text
-//! GET    /fed                      the doc in force, shaped for a page
+//! GET    /fed                      the doc in force, shaped for a page (any member)
 //! POST   /fed/invites              mint a node invite  (admin)
 //! GET    /fed/invites              outstanding ones    (admin)
 //! DELETE /fed/invites/{id}         revoke one          (admin)
@@ -70,7 +70,6 @@ type ClientIp = axum_client_ip::XRealIp;
 /// ceremony anybody could reach.
 pub fn admin_routes() -> Router {
 	Router::new()
-		.route("/fed", get(get_doc))
 		.route("/fed/invites", get(get_node_invites).post(post_node_invite))
 		.route("/fed/invites/{id}", delete(del_node_invite))
 		.route("/fed/joins", get(get_joins))
@@ -93,13 +92,25 @@ pub fn public_routes() -> Router {
 		.route("/fed/joins/{id}", get(get_join_status))
 }
 
+/// The one member-tier door: the doc in force, for anyone with a cookie.
+///
+/// Re-tiered out of the admin block on purpose. The doc itself is public —
+/// `GET /fed/doc` hands the signed envelope to any joining box — so the
+/// admin gate here only ever protected the two DB counts, and those answer
+/// per caller anyway: `waiting` is 0 for a non-admin (approving isn't
+/// theirs, so neither is the queue), and how many people share the house is
+/// the belonging the home island's family line narrates — to members, not
+/// just to the person who can sign.
+pub fn member_routes() -> Router { Router::new().route("/fed", get(get_doc)) }
+
 /// The doc in force. Never an error: a box with no federation answers with
 /// the reason, because a ceremony screen that 404s teaches nobody anything.
 ///
 /// Carries the two counts the doc doesn't know (how many people, how many
 /// boxes waiting) so that "who is in this family" is one request rather than
 /// three. Same promise as the rest: a count this caller may not have is a
-/// zero, not a failure.
+/// zero, not a failure — which is exactly what makes the member tier safe:
+/// `get_joins` refuses a non-admin at the DB, and the queue reads 0 here.
 pub async fn get_doc(
 	Extension(ceremony): Extension<Arc<Ceremony>>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,

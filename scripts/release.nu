@@ -75,6 +75,12 @@ def arch_package [version: string]: nothing -> record {
 	mkdir $ARCH_OUT
 	open --raw app/pkg/PKGBUILD | str replace --all "@VERSION@" $version | save $"($ARCH_OUT)/PKGBUILD"
 	cp $binary $"($ARCH_OUT)/talebox-app"
+	# The filesystem door rides in the same package (PKGBUILD installs it to
+	# /usr/bin/dacru), so pacman keeps it current with the app. The wrap is
+	# host-triple like the app binary; cargo makes this a no-op when the
+	# publish loop already built it.
+	build dacru
+	cp (dacru_binary (host_triple)) $"($ARCH_OUT)/dacru"
 	cp app/pkg/talebox.desktop $"($ARCH_OUT)/talebox.desktop"
 	cp app/src-tauri/icons/icon.png $"($ARCH_OUT)/talebox-app.png"
 	# --nodeps: the runtime deps are for the boxes that install it, not the

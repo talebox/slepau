@@ -310,6 +310,11 @@ family does. **Keep the path `/release/arch` stable**: the app's
 onboarding strip renders exactly this snippet with the node origin
 substituted.
 
+The package carries dacru too (`/usr/bin/dacru`, with `fuse3` as an
+optdepend — only `dacru mount` needs it), so on Arch the filesystem
+door updates on the same `pacman -Syu` as the app. The standalone
+`dacru` artifact on the download page stays for everyone else.
+
 **Why `SigLevel = Optional`, for now:** pacman verifies detached PGP
 signatures and nothing else, and the release root is an ed25519 key —
 the two can't meet without a second key ceremony. So the first

@@ -24,7 +24,26 @@
   $: _id = id || $editing_id$
 
   $: media$ = _id && db.subscribeTo(`media/${_id}`)
-  $: media = media$ && $media$
+  $: view = media$ && $media$
+  // Hold the last view while the next is in flight: a fresh subscription
+  // starts undefined for a round-trip, and letting that unmount the whole
+  // lightbox flickers every walk to a not-yet-fetched item. The stage
+  // (Media's own gate) swaps only once the new view *and* its first paint
+  // are ready; closing still clears.
+  let media
+  $: if (view) media = view
+  $: if (!_id) media = undefined
+  // …but not forever: an id that never answers (just deleted, not yours)
+  // would pin the old item on stage for good. Give the reply a fair wait,
+  // then let go — same as before the hold, the lightbox closes.
+  let hold_timer
+  $: {
+    clearTimeout(hold_timer)
+    if (_id && media && media.id !== _id)
+      hold_timer = setTimeout(() => {
+        if (media && media.id !== _id) media = undefined
+      }, 5000)
+  }
   $: kind = kind_of(media)
 
   // The transform drives the one stage — no second viewer
@@ -100,11 +119,16 @@
   let name_input
   $: name = media?.name
   $: {
-    if (media && name_input) name_input.value = media.name ?? ""
+    // While you're typing, the input is the truth — the debounced patch's
+    // own reply would otherwise snap the text back mid-word.
+    if (media && name_input && document.activeElement !== name_input)
+      name_input.value = media.name ?? ""
   }
   function on_name_input(e) {
     name = e.target.value
-    if (!media) return
+    // Not while a walk's new view is in flight — `media` is still the held
+    // previous item, and a rename would land on it.
+    if (!media || media.id !== _id) return
     debounce(() => actions.media.patch({ id: media.id, name }), 200, media.id)
   }
 

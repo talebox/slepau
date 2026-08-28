@@ -21,51 +21,65 @@
 		...rest
 	} = $$props;
 
-	$: q = query_from_uri(query) ?? {};
+	// The stage renders a snapshot (m/mq/g), never the live props: a walk
+	// only lands here after its first paint is warm (see `gate` below), so
+	// the old frame — whatever kind it was — holds until the swap.
+	// check_upgrade's move, extended to every arrival. Seeded from the props:
+	let m = media;
+	let mq = query;
+	let g = grid;
+
 	// A request *for* an image is an image, whatever the source is: that's how
-	// video posters, pdf pages and audio waveforms all land in the same grid
-	$: wants_image = q.type?.startsWith("image") ?? false;
-	$: kind = kind_of(media);
+	// video posters, pdf pages and audio waveforms all land in the same grid.
 	// A binary has nothing to show either way — grid mode always gets the
 	// text tile, whether the request wanted an image (a cell's thumb) or the
 	// file itself (the stage): both would only be a broken element.
-	$: as = grid && kind === "unknown"
-		? "binary"
-		: wants_image
-			? "image"
-			: kind === "video"
-				? "video"
-				: kind === "audio"
-					? "audio"
-					: kind === "document"
-						? "document"
-						: "image";
+	function as_of(media, query, grid) {
+		const q = query_from_uri(query) ?? {};
+		const wants = q.type?.startsWith("image") ?? false;
+		const kind = kind_of(media);
+		return grid && kind === "unknown"
+			? "binary"
+			: wants
+				? "image"
+				: kind === "video"
+					? "video"
+					: kind === "audio"
+						? "audio"
+						: kind === "document"
+							? "document"
+							: "image";
+	}
+	$: q = query_from_uri(mq) ?? {};
+	$: wants_image = q.type?.startsWith("image") ?? false;
+	$: kind = kind_of(m);
+	$: as = as_of(m, mq, g);
 	// A binary has no pre-warmed thumb; the grid shows a text tile instead of
 	// a broken <img>. The label is the mime's subtype (zip, x-gzip, …), with
 	// the unreadable ones (`octet-stream`, empty) collapsed to "binary".
 	$: kind_label =
-		media?.meta?.type?.split("/").pop()?.split("+")[0]?.replace(
+		m?.meta?.type?.split("/").pop()?.split("+")[0]?.replace(
 			"octet-stream",
 			"binary",
 		) || "file";
 	// The tile's family icon: one hue and one mark per family (see file_icons),
 	// so a shelf of binaries reads at a glance. Light chroma, hue does the work.
-	$: family = FAMILIES[family_of(media?.meta?.type, media?.name)];
+	$: family = FAMILIES[family_of(m?.meta?.type, m?.name)];
 	$: family_tint = family.hue != null ? `color: oklch(0.68 0.14 ${family.hue})` : "";
-	$: pages = probe_of(media)?.pages;
+	$: pages = probe_of(m)?.pages;
 	// Past 1:2 vertical this is almost never a photo — it's a scroll capture,
 	// and its middle is a random slab. The top is the part that means something.
-	$: dims = dims_of(media);
-	$: crop_top = grid && !!dims && dims[0] / dims[1] < 0.5;
+	$: dims = dims_of(m);
+	$: crop_top = g && !!dims && dims[0] / dims[1] < 0.5;
 	// A tiny source blown up to tile size is mush, and its smallness is itself
 	// a property worth seeing: it sits at its own size on a card instead.
-	$: tiny = grid && !!dims && dims[0] < 300 && dims[1] < 300;
+	$: tiny = g && !!dims && dims[0] < 300 && dims[1] < 300;
 	// Page count made physical: the cover sits on a stack of sheets peeking
 	// out diagonally, one step per layer and log₂(pages) deep — a 142-page
 	// manual should *look* thick. One box-shadow, alternating paper-edge and
 	// shadow lines, plus a soft drop underneath for the depth.
 	$: edge =
-		grid && kind === "document" && pages > 1
+		g && kind === "document" && pages > 1
 			? Math.min(10, Math.round(2 + Math.log2(pages)))
 			: 0;
 	$: stack_style = edge
@@ -75,28 +89,34 @@
 			).join(", ")}, ${edge}px ${edge}px 5px #0007;`
 		: "";
 
-	$: src = `/media/media/${media?.id}${make_query(query)}`;
-	$: srcset = wants_image ? srcset_for(media?.id, media, q) : undefined;
+	const url_of = (id, query) => `/media/media/${id}${make_query(query)}`;
 	// A document's first page is a pre-warmed image (`max=500_2`), so the
 	// stage can show it without ever loading the PDF viewer — which renders
 	// every page and is jank each time ←/→ lands on one.
-	$: doc_q = { type: "image/webp", max: "2000_2" };
-	$: doc_src = `/media/media/${media?.id}?type=image/webp&max=2000_2`;
-	$: doc_srcset = srcset_for(media?.id, media, doc_q);
-	$: duration = probe_of(media)?.duration;
-	// A length is worth showing where the element can't: on a poster, not next to
-	// a player's own controls
-	$: badge = as === "image" && duration_pretty(duration);
-	// Same idea for a document: the page count is the poster's one honest hint
-	$: pages_badge = grid && kind === "document" && pages > 1 && `${pages} pages`;
-
+	const doc_q = { type: "image/webp", max: "2000_2" };
+	const doc_src_of = (id) => `/media/media/${id}?type=image/webp&max=2000_2`;
 	// The pre-warmed poster keys, and they have to be *exactly* those: a poster
 	// the service didn't pre-warm is a second build per media. `ss=1` because
 	// frame 0 of real video is routinely black; `500_2` is the key the gallery
 	// asks every media for, so an audio waveform (or cover art) and a pdf's first
 	// page already exist under it.
-	$: video_poster = `/media/media/${media?.id}?type=image/webp&max=1000_2&ss=1`;
-	$: poster = `/media/media/${media?.id}?type=image/webp&max=500_2`;
+	const video_poster_of = (id) =>
+		`/media/media/${id}?type=image/webp&max=1000_2&ss=1`;
+	const poster_of = (id) => `/media/media/${id}?type=image/webp&max=500_2`;
+
+	$: src = url_of(m?.id, mq);
+	$: srcset = wants_image ? srcset_for(m?.id, m, q) : undefined;
+	$: doc_src = doc_src_of(m?.id);
+	$: doc_srcset = srcset_for(m?.id, m, doc_q);
+	$: duration = probe_of(m)?.duration;
+	// A length is worth showing where the element can't: on a poster, not next to
+	// a player's own controls
+	$: badge = as === "image" && duration_pretty(duration);
+	// Same idea for a document: the page count is the poster's one honest hint
+	$: pages_badge = g && kind === "document" && pages > 1 && `${pages} pages`;
+
+	$: video_poster = video_poster_of(m?.id);
+	$: poster = poster_of(m?.id);
 
 	let loaded = false;
 	let error;
@@ -114,53 +134,105 @@
 	let slow_timer;
 	const SLOW_MS = 400;
 
+	// A walk lands here first: warm the incoming media's first paint — the
+	// image itself, a document's page, a video/audio poster — and only then
+	// swap the snapshot the stage renders. The old frame stays up the whole
+	// time, so every kind-to-kind step is a swap on ready bytes, not a flash.
+	// Capped: past WARM_MS the swap lands anyway and the placeholder takes
+	// over, so a dead network can't pin a stale frame.
+	let warm_stamp = 0;
+	let warm_landed = false;
+	// The held frame is silent while the next warms; past SLOW_MS that
+	// silence reads as "my keypress did nothing". A small corner ring over
+	// the old frame says the walk is happening, without covering anything.
+	let warming = false;
+	let warming_timer;
+	const WARM_MS = 4000;
+	const too_long = () => new Promise((_, no) => setTimeout(no, WARM_MS));
+	$: gate(media, query, grid);
+	function gate(next, next_q, next_g) {
+		const stamp = ++warm_stamp;
+		const commit = (warmed) => {
+			if (stamp !== warm_stamp) return;
+			clearTimeout(warming_timer);
+			warming = false;
+			warm_landed = warmed;
+			m = next;
+			mq = next_q;
+			g = next_g;
+		};
+		// Same media (list refreshes hand us fresh objects for the same id),
+		// or nothing on stage worth holding — land it now.
+		if (!next || !m || `${next.id}|${next_q}` === `${m.id}|${mq}` || !loaded)
+			return commit(false);
+		clearTimeout(warming_timer);
+		warming_timer = setTimeout(() => (warming = true), SLOW_MS);
+		Promise.race([warm(next, next_q, next_g), too_long()]).then(
+			() => commit(true),
+			() => commit(false),
+		);
+	}
 	/**
-	 * What the <video> branch actually renders. A media element ignores
-	 * <source> swaps after load, so a new id/query must recreate it — but
-	 * tearing it down before the new poster is cached flashes black. Same
-	 * move as check_upgrade: warm the cache first, the old frame stays up
-	 * the whole time, and the swap lands on ready bytes.
+	 * The first paint, decoded into the image cache — a fetch alone would
+	 * still leave a decode gap at the swap. Rejects on a 202/404, so a build
+	 * in progress lands cold and falls through to the "Building…" path.
 	 */
-	let vid;
-	let vid_stamp = 0;
-	function swap_video(warm) {
-		const next = { key, src, poster: video_poster, name: media?.name ?? "" };
-		const stamp = ++vid_stamp;
-		if (!warm) {
-			// Nothing on stage to hold — mount straight away.
-			vid = next;
-			return;
+	function warm(next, next_q, next_g) {
+		const a = as_of(next, next_q, next_g);
+		if (a === "binary") return Promise.resolve();
+		const im = new Image();
+		if (a === "image") {
+			const qn = query_from_uri(next_q) ?? {};
+			const ss = qn.type?.startsWith("image")
+				? srcset_for(next.id, next, qn)
+				: undefined;
+			if (ss) {
+				im.srcset = ss;
+				if (sizes) im.sizes = sizes;
+			}
+			im.src = url_of(next.id, next_q);
+		} else if (a === "document") {
+			const ss = srcset_for(next.id, next, doc_q);
+			if (ss) {
+				im.srcset = ss;
+				im.sizes = "100vw";
+			}
+			im.src = doc_src_of(next.id);
+		} else {
+			// Video and audio paint their poster first; the element itself is
+			// preload="none" either way.
+			im.src = a === "video" ? video_poster_of(next.id) : poster_of(next.id);
 		}
-		fetch(next.poster)
-			.catch(() => {})
-			.finally(() => {
-				if (stamp === vid_stamp) vid = next;
-			});
+		// decode() rejects for some content that renders fine (SVG on WebKit,
+		// say) — trust the load events before calling the landing cold.
+		return im.decode().catch(
+			() =>
+				new Promise((yes, no) => {
+					if (im.complete) return yes();
+					im.onload = yes;
+					im.onerror = no;
+				}),
+		);
 	}
 
 	// Reset only when id or query actually changes; list refreshes hand us
 	// fresh objects for the same media, and resetting `loaded` then would
 	// show a spinner that never clears (no new `load` event fires)
 	let last_key;
-	let last_as;
-	$: key = `${media?.id}|${query}`;
+	$: key = `${m?.id}|${mq}`;
 	$: if (key !== last_key) {
-		const was = last_as;
 		last_key = key;
-		last_as = as;
 		error = undefined;
 		building = false;
 		attempt = 0;
 		clearTimeout(timer);
 		clearTimeout(upgrade_timer);
 		upgrades = 0;
-		// An image walking to an image keeps its element (only `retry_n` keys
-		// it below), so the old pixels stay up until the new ones decode —
-		// resetting `loaded` here would flash the opaque placeholder over them.
-		if (!(as === "image" && was === "image")) loaded = as !== "image";
+		// A warm landing paints on ready bytes — no placeholder over the swap.
+		// Cold ones (first mount, warm timed out or failed) keep it for images;
+		// video/audio/document have their own first frame to show.
+		loaded = warm_landed || as !== "image";
 		doc_opened = false;
-		if (as === "video") swap_video(was === "video");
-		else vid = undefined;
 	}
 
 	$: watch_slow(loaded, building, error);
@@ -179,15 +251,27 @@
 		// Grid thumbs are the pre-warmed rungs themselves — a HEAD per cell
 		// would be a hundred pointless round trips. The stage is one element.
 		const url = e?.target?.currentSrc || e?.target?.src;
-		if (!grid && url) check_upgrade(url);
+		if (!g && url) check_upgrade(url);
 	}
 	/**
 	 * A cached image is `complete` the moment the element exists, and its
 	 * `load` still only fires a frame later — long enough to flash a
 	 * placeholder over every cell a facet switch creates. Ask instead.
+	 *
+	 * Re-asked on every update, not just mount: the element persists across
+	 * walks, and a landing whose src comes out *unchanged* (walking back
+	 * mid-load, a transform that normalizes away) fires no load event ever
+	 * — without this check the placeholder would sit there for good. The
+	 * microtask lands after attributes settle, still before paint.
 	 */
 	function settled(node) {
-		if (node.complete && node.naturalWidth) on_load({ target: node });
+		const check = () =>
+			queueMicrotask(() => {
+				if (!loaded && node.complete && node.naturalWidth)
+					on_load({ target: node });
+			});
+		check();
+		return { update: check };
 	}
 	/**
 	 * The bytes on screen may be a stand-in — a smaller rung the service
@@ -248,36 +332,35 @@
 		clearTimeout(timer);
 		clearTimeout(slow_timer);
 		clearTimeout(upgrade_timer);
+		clearTimeout(warming_timer);
 	});
 </script>
 
 {#if as === "video"}
-	<!-- Keyed on the `vid` snapshot, not the live values: a media element
-	     ignores changes to its <source> children after load, so a new
-	     id/query must *recreate* the player — and `vid` only advances once
-	     the new poster is warm, so the old frame holds until the swap. -->
-	{#if vid}
-		{#key `${vid.key}#${retry_n}`}
-			<video
-				controls
-				preload="none"
-				poster={vid.poster}
-				title={vid.name}
-				bind:this={player}
-				{...rest}
-			>
-				<source src={vid.src} on:error={on_error} />
-				<track kind="captions" />
-			</video>
-		{/key}
-	{/if}
+	<!-- Keyed on the snapshot's key: a media element ignores changes to its
+	     <source> children after load, so a new id/query must *recreate* the
+	     player — and the snapshot only advances once the new poster is warm
+	     (see `gate`), so the old frame holds until the swap. -->
+	{#key `${key}#${retry_n}`}
+		<video
+			controls
+			preload="none"
+			poster={video_poster}
+			title={m?.name ?? ""}
+			bind:this={player}
+			{...rest}
+		>
+			<source {src} on:error={on_error} />
+			<track kind="captions" />
+		</video>
+	{/key}
 {:else if as === "audio"}
 	{#key `${key}#${retry_n}`}
 		<!-- What `<video>` gets from a poster, `<audio>` has to be given: the
 		     waveform (or the file's own cover art) sits behind the controls. -->
 		<div class="audio">
-			<img alt={media?.name ?? ""} src={poster} loading="lazy" />
-			<audio controls preload="none" title={media?.name ?? ""} src={src} on:error={on_error}>
+			<img alt={m?.name ?? ""} src={poster} loading="lazy" />
+			<audio controls preload="none" title={m?.name ?? ""} src={src} on:error={on_error}>
 			</audio>
 		</div>
 	{/key}
@@ -286,8 +369,8 @@
 		{#if doc_opened}
 			<!-- The native reader, on demand only: it renders every page, so it's
 			     not something to spring on each ←/→ landing. -->
-			<object data={src} type={media?.meta?.type} title={media?.name ?? ""}>
-				<img alt={media?.name ?? ""} src={poster} loading="lazy" />
+			<object data={src} type={m?.meta?.type} title={m?.name ?? ""}>
+				<img alt={m?.name ?? ""} src={poster} loading="lazy" />
 			</object>
 		{:else}
 			<!-- First page as a still, from the pre-warmed thumb up the image
@@ -299,12 +382,12 @@
 				on:click|stopPropagation={() => (doc_opened = true)}
 			>
 				<img
-					use:settled
+					use:settled={[doc_src, loaded]}
 					on:error={on_error}
 					on:load={on_load}
 					class="fade"
 					class:shown={loaded}
-					alt={media?.name ?? ""}
+					alt={m?.name ?? ""}
 					src={doc_src}
 					srcset={doc_srcset}
 					sizes="100vw"
@@ -334,10 +417,10 @@
 				<path {d} />
 			{/each}
 		</svg>
-		<span class="name">{media?.name || "untitled"}</span>
+		<span class="name">{m?.name || "untitled"}</span>
 		<span class="meta-line">
 			<span class="chip">{kind_label}</span>
-			<span class="size">{bytes_to_pretty(media?.meta?.size)}</span>
+			<span class="size">{bytes_to_pretty(m?.meta?.size)}</span>
 		</span>
 	</div>
 {:else}
@@ -346,16 +429,16 @@
 	     The retry and upgrade paths still recreate it to force a refetch. -->
 	{#key retry_n}
 		<img
-			use:settled
+			use:settled={[src, loaded]}
 			on:error={on_error}
 			on:load={on_load}
 			class="fade"
 			class:shown={loaded}
-			class:cover={grid}
+			class:cover={g}
 			class:crop-top={crop_top}
 			class:tiny={tiny}
 			style={stack_style}
-			alt={media?.name ?? ""}
+			alt={m?.name ?? ""}
 			src={src}
 			{srcset}
 			{sizes}
@@ -366,20 +449,20 @@
 {/if}
 
 {#if scrub && as === "video"}
-	<Scrub {media} video={player} />
+	<Scrub media={m} video={player} />
 {/if}
 
 	{#if badge}
 		<span class="badge">{badge}</span>
 	{/if}
 
-	{#if grid}
+	{#if g}
 		{#if kind === "audio" || kind === "video"}
 			<span class="play-glyph" aria-hidden="true">▶</span>
 		{:else if kind === "document"}
 			<!-- On the cover, not the cell: the stack peeks out clean behind them -->
 			<span class="filename" style={edge ? `right: ${edge}px; bottom: ${edge}px;` : ""}
-				>{media?.name}</span
+				>{m?.name}</span
 			>
 		{/if}
 		{#if pages_badge}
@@ -393,6 +476,10 @@
      there's something to show. Opaque (an unloaded <img> would otherwise
      leak its alt text through), theme-coloured, and quiet — a slow sweep,
      and a spinner only once slow is honest. -->
+{#if warming}
+	<span class="ring holding" aria-hidden="true"></span>
+{/if}
+
 {#if !loaded || error || building}
 	<div class="place" class:sweep={!error}>
 		{#if error}
@@ -559,6 +646,13 @@
 		border-top-color: transparent;
 		border-radius: 50%;
 		animation: spin 0.8s linear infinite;
+	}
+	/* Over the held frame while the next warms — in a corner, covering nothing */
+	.ring.holding {
+		position: absolute;
+		right: 10px;
+		bottom: 10px;
+		color: var(--place-fg, var(--text-muted));
 	}
 	@keyframes spin {
 		to {

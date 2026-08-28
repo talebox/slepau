@@ -1,0 +1,315 @@
+# dacru — the filesystem door
+
+*A mount, not a screen.* This document records the design settled in the
+2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
+the grace-name mechanism that makes editors safe, and the one small PR
+chunk owes it. Companion-to-be: `docs/history.md` (trash/undo at the
+owner — named deferral, thesis recorded at the end).
+
+The parent plans already pinned dacru's identity, and nothing here
+reopens it (`talebox_plan.md` §dacru, `talebox_implementation.md` §"The
+proving consumer"): **a client, forever** — owns no datasets, never in
+the placement doc, pins are read caches bounded by the token's rights.
+The client core promoted to the OS, adding almost nothing of its own:
+FUSE glue, xattr badges, and two rules.
+
+The two rules, inherited verbatim:
+
+- **Quota pressure is `ENOSPC`.** Never evict unacked writes; refuse
+  new ones visibly, with the error every program already handles.
+- **Placeholder reads never fault-in implicitly.** A thumbnailer,
+  indexer or `grep -r` gets metadata and small derivable variants —
+  full payloads move only on explicit open or a pin. The want list
+  comes from a human gesture, not a crawler.
+
+## Shape — its own binary, sibling to `client`
+
+A root-level workspace member `dacru/` (beside `client/` and `pool/` —
+it is not a slepau and does not live under `slepau/`), depending on
+`client` with the `conn` feature plus `fuser`. Not a service: a slepau
+owns a dataset behind nginx; dacru lives on someone's laptop and owns
+nothing. Not inside the app: the app is excluded from the workspace
+precisely so system deps don't leak (`Cargo.toml`'s own comment), and
+libfuse is a system dep that doesn't exist on the app's mobile targets.
+Not a webview: the filesystem *is* the UI.
+
+- **Process model:** a user daemon (systemd user unit; launchd later).
+  A mount behaves like a disk — present at login, survives any app
+  quitting, unmounts at logout.
+- **CLI:** `dacru login`, `dacru mount <dir>`, `dacru status`,
+  `dacru pin <path>`, `dacru rm <path>` (the explicit delete verb).
+- **UI surface:** placeholders, xattr badges
+  (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`),
+  conflict copies as files beside their originals, `ENOSPC`. The
+  talebox app may later *read* dacru's status for the honesty widget —
+  integration by observation, never embedding.
+- **Own device identity.** On a laptop that also runs the app, dacru is
+  a second device: own `DeviceKey`, own token, own journal, own data
+  dir. Two processes appending one journal is a locking problem; two
+  devices sharing a keyboard is the multi-device story that already
+  works. Provenance improves: vreji shows `anna-laptop-mount` vs
+  `anna-laptop-app`. A shared local daemon both talk to would be a
+  broker; the reflex applies.
+- **Platform honesty:** `fuser` ships Linux first, and says so. macOS
+  (macFUSE/FSKit) and Windows (WinFsp / Cloud Filter API) are doors
+  kept open by keeping the path map and blob cache FUSE-agnostic
+  modules — not built now.
+- **Write paths are the client core's, full stop.** Reads =
+  `client::cache` + blob cache; writes = `client::journal` (value
+  edits) or `client::upload::Spool` (bytes). Anything the core can't
+  express, dacru must not do — that is the design, not a limitation.
+
+## Rooms — the standardization that already exists
+
+No server-side "VFS trait." The genres are real
+(`docs/ui/interiors.md`: thought / matter / events / people) and a
+universal contract would flatten them. The standard surface is the one
+every client already eats: socket resources/views + resource pings,
+and the client core's verbs. Per slepau, dacru holds a **client-side
+`Room`** (`rooms/chunk.rs`, `rooms/media.rs`) that maps views to the
+six answers a filesystem needs:
+
+| question | syscall | chunk | media |
+|---|---|---|---|
+| stable id | inode | proquint `ChunkId` | proquint |
+| human name | filename | `ref` = `standardize(title)` | `name` on the record |
+| bytes | `read()` | `value` *is* the file | blob over HTTP, `size` known |
+| hierarchy | `readdir` | `parents` on line 1 | flat (facets are not folders) |
+| timestamps | `stat` | `created`/`modified` | in `meta` |
+| write meaning | `write`+`close` | whole-value replace → journal | upload spool; replace, not patch |
+
+**The discipline rule:** dacru may only consume views the app could
+also render. A room missing a field means the view gets richer (the
+app wanted it too) — never a dacru-special endpoint.
+
+**Scope:** chunk and media are the v1 rooms. vreji is plausible later
+as read-only projections (JSONL per day); auth, samn, zarci have no
+file-shaped story and dacru owes them no directory.
+
+## The chunk room
+
+A slepau is mountable when its canonical value already reads like a
+file, and chunk *is* the existence proof: the value is a complete,
+self-describing markdown document. Title is line 1. Parents ride the
+title line (`# Groceries -> losab_barub`). Props are `key: value`
+lines. Access is `share:` lines in the text. Zero transformation
+between wire, storage, and `$EDITOR`.
+
+### Names — the filename is the ref
+
+- **Line 1 is canon; the filename is a derived view:**
+  `standardize(title)` — the same `ref` chunk already extracts. One
+  vocabulary for linking and for naming on disk.
+- **Filename → title inference happens exactly once, at birth**, to
+  seed line 1: `touch hello_4.md` → `# Hello 4`. Underscores → spaces,
+  runs collapsed, sentence case (first letter capitalized). After
+  birth dacru never reads meaning from a filename again — it holds the
+  (dir, name) → id map.
+- **Ids are never minted from filenames.** `touch trip_konud_gabov.md`
+  creates a note *titled* "Trip konud gabov", never a note with that
+  id. This makes the clash suffix output-only and defuses the
+  underscore ambiguity (ordinary words — "human", "sonar" — are valid
+  proquint shapes).
+- Notes **materialize on first parsed title**: no half-notes ride the
+  journal. `touch` seeds line 1 so the common case materializes
+  immediately; an editor that writes empty first is held in scratch
+  until line 1 parses.
+
+### Layout — option (b), file always, dir derived
+
+- A note is **always** a file: `groceries.md`. Its path never changes
+  when it gains or loses children.
+- A note with children additionally projects a sibling dir
+  `groceries/` — **derived**, never managed, appears and vanishes with
+  its children. `mkdir` is `EPERM`: children are made by making files.
+- Multi-parent notes appear under each parent as **hard links** — same
+  inode, `st_nlink` counts the edges. Chunk forbids cycles
+  (`link_chunk`), so the DAG walk terminates.
+- Mount root = parentless notes, exactly chunk's own root rule
+  (`parents.is_empty()`).
+- **`.by-id/`** at the mount root: `konud_gabov.md` hardlinks to the
+  same inodes — the path that never moves, the filesystem twin of
+  `/x/{id}`. The only place a filename is an id, and there it is the
+  whole name.
+
+Every syscall is a line-1 edit:
+
+| you do | chunk meaning |
+|---|---|
+| `echo '# Trip' > groceries/trip.md` | create note under Groceries (parent injected into line 1) |
+| `mv trip.md groceries/` | reparent |
+| `rm groceries/trip.md` | drop *this* edge (unlink; nlink decrements) |
+| `rm trip.md` at mount root | the true delete — root is where it's visibly the last name |
+| rename `trip.md` → `cabin_trip.md` | title edit |
+| edit line 1's `->` and save | also `mv` — self-describing text doing its thing; named here so nobody files it as a bug |
+
+**`rm -r` aligns with chunk's delete semantics by construction:**
+unlinking each child drops an edge (children whose last parent vanished
+become parentless — i.e. roots, surfacing at the mount root), then the
+note itself dies. Deleting a note deletes *that* note; children are
+orphaned upward, never cascaded. No special-casing.
+
+### Clashes — `<name>_<id>.md`
+
+- Scope is **per directory**, and the namespace includes derived dirs
+  (a second "Trip" next to `trip.md` + `trip/` becomes
+  `trip_<id>.md` / `trip_<id>/`).
+- **The incumbent keeps the clean name**, judged **per device-view**:
+  the name this mount was already resolving keeps resolving to the
+  same note *here*; the arriving note wears the suffix locally. Two
+  devices may disagree about who wears the suffix — paths were never
+  promised identical across devices (that's `.by-id/`'s job). What
+  each mount promises is stronger: *a path never silently changes
+  which note it means under your feet.*
+- Empty ref (unicode-only title before the standardize work lands,
+  or genuinely unnameable) degrades to the same rule with an empty
+  name: `<id>.md`.
+- Filenames truncate at **200 bytes**; truncation manufactures
+  clashes, and the suffix rule covers those too.
+
+### Scratch — the atomic-save dance
+
+Only `*.md` names are notes. Everything else (`foo.md.tmp`, `.swp`,
+`foo.md~`, `.#foo.md`) lives in **local scratch: per-device, never
+journaled, invisible to other devices**. Rename scratch → existing
+`.md` = content write to that inode; rename scratch → new `.md` =
+birth. Without this, every vim save births a note titled "Foo md tmp".
+
+### Grace names — editors are safe
+
+Editors re-resolve paths on every save (`open(O_CREAT|O_TRUNC)` or the
+tmp-and-rename dance); only the fd they briefly hold is inode-stable.
+So a retitle/reparent/parent-delete between saves wouldn't error — it
+would **silently create a duplicate note** via `O_CREAT`. The fix, in
+the spirit of NFS's sillyrename:
+
+When a note's canonical (dir, name) changes, the old entry becomes a
+**grace name**:
+
+- **Resolvable, not listed.** `lookup()` returns the same inode;
+  `readdir()` tells only the truth. Editors keep saving; `ls`, rsync
+  and backups see one file, no duplicates.
+- **It reserves the namespace.** A new note claiming a grace name gets
+  the clash suffix instead — closing the case where a fresh note takes
+  the name and the editor's next `O_TRUNC` destroys someone else's
+  content.
+- **Directories linger too**: a derived dir survives, hidden, while it
+  has grace children — covering the deleted-parent scenario
+  recursively.
+- **Evicted by TTL (~24h) or unmount only**, persisted in dacru's
+  local state, never evicted by being claimed. Grace names exist for
+  editor sessions; posterity belongs to `.by-id/`.
+- **Rename-on-quiescence:** the canonical rename applies on last
+  close, so a save session never races its own rename.
+
+Residual hard case, named: the offline name race (two devices create
+`trip.md`, sync converges) is exactly what per-device incumbency above
+protects — the losing device's open editor keeps meaning the note it
+meant. Conflict copies remain the backstop if content actually crosses.
+
+All of this lives in dacru's path-map module — the (dir, name) → id
+table with a `grace` flag and a per-device tiebreak. Chunk never learns
+any of it happened; the journal sees ordinary value edits.
+
+## The media room — the loading dock
+
+Thinner, and mostly reads. Blobs with their real `name`, `size`,
+`meta` timestamps; **flat** — the counter refuses folders and so does
+the dock (`docs/ui/interiors.md`); hierarchy over matter is chunk's
+job. Placeholders carry correct `st_size`; `open()` is the human
+gesture that faults the payload in through the blob cache; `dacru pin`
+prefetches under the quota, `ENOSPC` when it's spent. Writes are
+births only — drop a file, it rides `upload::Spool` exactly like the
+app's uploads; mutation of an existing blob is not a thing the counter
+sells, so the dock doesn't either.
+
+The blob cache itself (content-addressed local store, fault-in,
+pinning under a quota) is **`client`'s to grow, not dacru's**: the app
+wants it for offline media too. Dacru wires `open()` to it.
+
+## The chunk-side PR — regex tune + unicode `standardize`
+
+The one server change this plan asks for, and both halves are chunk
+quality-of-life independent of dacru.
+
+**1. Hyphen amnesty in titles.** Today's `TITLE` regex
+(`config/regex.toml`) excludes `-` from titles entirely — `# E-mail
+drafts` and `# 2024-08 log` silently fail to parse (no title, no ref).
+The exclusion disambiguates the `->` arrow without lookahead (Rust's
+`regex` crate has none), but a lazy quantifier needs none either and
+behaves identically in JS:
+
+```
+before: ^# +([^\n\-=>]*\w+[^\n\-=>]*)(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
+after:  ^# +([^\n=>]*?\w) *(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
+```
+
+Both capture groups keep their meaning (consumers: `dbchunk::extract`,
+`format.rs` tidier, `socket.rs`, `web/common/utils/formatting.js`).
+`standardize` already maps `-`→`_`, so ref shapes are unchanged.
+Behavior change to audit: first lines that never parsed before grow
+titles/refs on next load — almost certainly a fix, worth one look at
+the tidier's output on real data.
+
+Tests (in `chunk/src/db/tests.rs`, beside `extract`):
+
+- unchanged: plain title; `-> id`; `=> id`; `> id`; multi-parent
+  comma list; trailing spaces; `\w+` keeps titles non-empty
+- new-good: `# E-mail drafts`, `# 2024-08 log`, `# A - B` (spaced
+  dash, no arrow)
+- still-refused, on purpose: `#  \n` (no word char), `# Foo -`
+  (trailing dash), prose arrows (`# A->B notes` — `>` stays reserved,
+  as does `=`), parents that aren't proquints
+- tidier: `format.rs` replacement `# $1\n` output unchanged on the
+  unchanged cases
+
+**2. Unicode-aware `standardize`** (`common/src/utils.rs`). Today it
+drops every non-ASCII char: "Café résumé" → `caf_rsum`, "日記" → ``
+(empty → dacru's `<id>.md` fallback). Make it Unicode-lowercase and
+keep Unicode word chars, still mapping `-`/space → `_` and collapsing
+runs. Rust-only: the web links by id (`REGEX_CHUNK`), not by ref — no
+JS twin to keep in step. Audit item: refs are recomputed from values
+on load (`extract` runs at link time), so stored data self-heals, but
+grep for anything that *persists or compares* a ref across versions
+before landing. Tests: the examples above plus casing (`É`→`é`),
+run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
+
+## Milestones — each pays alone
+
+1. **M0 — the chunk PR.** Regex tune + tests + unicode `standardize`.
+   Ships value with zero dacru code. Gate: `agent test chunk`,
+   `agent test common`, tidier audit.
+2. **M1 — read-only mount.** `dacru/` crate, chunk room read path:
+   cache-backed `readdir`/`read`/`stat`, hard links, `.by-id/`,
+   xattrs, resource-ping refresh. The implementation plan's own note
+   says the mount starts read-only; zero conflict surface. Gate: mount
+   against a `dev up` node; `grep -r` and a file manager behave.
+3. **M2 — writes.** Journal-backed saves, birth (materialize on first
+   title, `touch` seeding), clash rule, scratch, grace names,
+   rename-on-quiescence, `rm` semantics, `ENOSPC`. Gate: the editor
+   torture script (vim, VSCode, `sed -i`, atomic-save dance, retitle
+   between saves) against a real node; kill -9 mid-queue and remount.
+4. **M3 — the media room.** Blob cache in `client`, placeholders,
+   fault-in on open, `dacru pin`, upload births.
+5. **M4 — daemon polish.** systemd user unit, `dacru status` for the
+   app's honesty widget to read, packaging.
+
+Validation stays in-crate: the path map, clash, grace and inference
+logic are pure and unit-testable; `client` already has the journal's
+tests. The fed lanes are not for this — dacru talks to one node like
+any client.
+
+## Open questions — parked, not lost
+
+- **History/trash** (`docs/history.md`, companion): thesis to test —
+  every version of every value already passes through the owner's
+  journal apply path; a retention window of superseded values per
+  resource at the owner is history for *every* slepau in one
+  mechanism. Chunk's note history and dacru's root-`rm` trash (latest
+  value = tombstone, restorable within the window) become two views of
+  it. Root-level `rm` stays the one destructive act until this lands;
+  `dacru rm` can warn.
+- **`mkdir` friendliness:** start `EPERM`; revisit if humans miss it.
+- **vreji room:** read-only JSONL projections, after M3, if wanted.
+- **macOS/Windows doors:** File Provider / Cloud Filter are the real
+  answers there; the FUSE-agnostic module split keeps them possible.

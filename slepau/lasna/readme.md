@@ -34,6 +34,12 @@ secret closes the connection and logs the peer address. The TLS handshake
 below and this line share one 10s deadline, so a peer that starts a
 handshake and then stalls can't park a task either.
 
+The other direction gets the same cap: the `NEW_CONNECTION <session_id>`
+lines the server sends down the control channel are read with the same
+bounded, byte-at-a-time read — the server is the authenticated peer there,
+but authenticated doesn't mean it may grow the device's buffer without
+bound.
+
 ## TLS on the device leg — the doc is the CA
 
 On a federated box the whole exchange above happens **inside TLS 1.3**
@@ -63,11 +69,14 @@ A refused peer only ever sees a TLS `handshake_failure` alert; the reason is
 on the *refusing* side's log, which is where to look when a tunnel won't
 come up.
 
-One caveat worth knowing before you debug the wrong thing: **whether the leg
-is wrapped is decided at boot.** The doc's contents are re-read live, but a
-box that had no doc when lasna started stays plaintext until it is
-restarted — so a device that joins the federation while lasna is running
-needs a bounce.
+One caveat worth knowing before you debug the wrong thing: **on the relay,
+whether the leg is wrapped is decided at boot.** The doc's contents are
+re-read live, and a *device* re-decides on every reconnect backoff — so a
+device that joins the federation while lasna is running upgrades by itself
+the next time it redials (which the relay flipping to `require` forces). A
+*relay* that had no doc at boot stays plaintext until restarted; that is
+the right shape there, because a relay is enrolled long before it is
+deployed.
 
 ## Configuration
 
@@ -102,12 +111,31 @@ Devices on 0.0.0.0:7000 over TLS as node lusab (LASNA_TLS=auto)
 Registered over TLS as node lusaf (LASNA_TLS=require)
 ```
 
-Generate a secret:
+## Deploying
+
+Nothing in this repo starts lasna in production — the systemd units live on
+the boxes — so this is the recipe those units must follow, not a script you
+can run here.
+
+**`LASNA_SECRET`.** Generate once, same value on both ends:
 
 ```sh
 openssl rand -hex 32
 ```
 
-Keep it in `keys/` (gitignored) or the deploy environment — never in the
-repo. Deploy plumbing that starts lasna (systemd units
-on devices) has to pass `LASNA_SECRET` through now, or the process exits.
+Keep it in `keys/` (gitignored) or the unit's environment — e.g. a
+root-owned `EnvironmentFile=` beside the other keys — never in the repo.
+Both server and device mode exit with a clear error without it.
+
+**`LASNA_TLS`.** `auto` exists for the transition, not forever. The order
+that needs no flag day:
+
+1. Enroll the relay's and each device's node key in the placement doc, and
+   get the doc + `K_ROOT_PUB` + `K_NODE` onto every box (the join ceremony
+   does this; paths in the table above).
+2. Leave everything on `auto`. The relay wraps and still accepts plaintext;
+   each device upgrades by itself on its next reconnect — boot order
+   doesn't matter.
+3. Once every box logs `over TLS as node …`, set `LASNA_TLS=require` in
+   the units on **both** ends and restart. From then on a plaintext peer is
+   refused by name and a missing doc is a boot failure, which is the point.

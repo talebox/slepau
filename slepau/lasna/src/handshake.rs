@@ -23,10 +23,13 @@ pub enum Handshake {
 	Session(SessionId),
 }
 
-/// Reads the handshake line a byte at a time: capped at `HANDSHAKE_MAX`, and
-/// nothing past the `\n` is consumed, so the socket can be handed onward
-/// (a `BufReader` would silently eat pipelined bytes). One syscall per byte
-/// is fine for a ≤256 byte line that happens once per connection.
+/// Reads one `\n`-terminated line a byte at a time: capped at
+/// `HANDSHAKE_MAX`, and nothing past the `\n` is consumed, so the socket can
+/// be handed onward (a `BufReader` would silently eat pipelined bytes). One
+/// syscall per byte is fine for a ≤256 byte line that is rare either place
+/// it's read: the handshake on `:7000`, and the device's control channel,
+/// where the server sends one short `NEW_CONNECTION` line per session and
+/// gets the same cap.
 pub async fn read_handshake_line<R: AsyncRead + Unpin>(reader: &mut R) -> Result<String> {
 	let mut line = Vec::with_capacity(64);
 	let mut byte = [0u8; 1];

@@ -79,6 +79,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::proquint::{Proquint, Quintable};
 
+pub mod doc_source;
+
 /// Doc layout version. A doc from a newer federation is refused, never
 /// guessed at — the same contract every other format in the tree keeps.
 pub const DOC_FORMAT: u32 = 1;

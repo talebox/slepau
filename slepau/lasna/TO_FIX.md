@@ -4,9 +4,11 @@ Known issues found during review (2026-08). Lasna is currently **dormant**
 (not deployed on devices), so nothing here was urgent — fix before ever
 re-enabling the tunnel.
 
-**Status: items 1–6 and the nits are fixed** (see notes under each). One
-thing is still deferred and clearly marked below: the repo ↔ device nginx
-drift. Env vars are documented in `readme.md`.
+**Status: items 1–6, the nits, and the repo-actionable follow-ups are
+fixed** (see notes under each). What's left is clearly marked below and all
+of it needs the deployed boxes: the repo ↔ device nginx drift, flipping the
+units to `LASNA_TLS=require`, and real-network validation. Env vars and the
+deploy recipe are documented in `readme.md`.
 
 ## Critical (before exposing `:7000` to the internet)
 
@@ -137,32 +139,42 @@ once per connection. Covered by
 
 ## Follow-ups this change creates
 
-- Anything that starts lasna in `server` or `device` mode must now pass
-  `LASNA_SECRET` or the process exits with a clear error. Deploy plumbing is
-  outside lasna's tree, so it wasn't touched.
 - The device's control channel read (`run_device_client`, `read_line` on
-  server-sent `NEW_CONNECTION` lines) is still uncapped. The server is the
-  authenticated peer there, so it's a much smaller surface than `:7000` was,
-  but it could get the same treatment.
-- `tls.rs` inlines two things that belong in `common` once that tree is
-  free to edit: `TunnelKey` (a fourth newtype over the same `K_NODE` bytes,
-  beside `wire::WireKey` and `blob::BlobKey`) and `DocSource` (a `Fed` that
-  re-reads itself when the file on disk changes — every long-lived doc
-  reader wants that, not just this one).
+  server-sent `NEW_CONNECTION` lines) was still uncapped. **Fixed:** it now
+  goes through the same bounded, byte-at-a-time `read_handshake_line`
+  (256-byte cap) the `:7000` handshake got; the `BufReader` is gone. No
+  timeout on purpose — the control channel legitimately idles between
+  sessions.
+- `tls.rs` inlined two things that belong in `common`. **Half done, half
+  refused:** `DocSource` moved to `common::federation::doc_source` (a
+  mechanical move — it only needed `Fed`, `pool` and `log`, all already
+  `common` deps; `tls.rs` re-exports it so nothing else changed).
+  `TunnelKey` **stays here deliberately**: its types are rustls's
+  (`CertifiedKey`, `CryptoProvider`, `CertificateDer`), so moving it means
+  adding `tokio-rustls` to `common` — and `common` is a dependency of every
+  crate in the tree, which would put rustls in all of them for one
+  tunnel-only newtype. If a second rustls plane ever appears, that's the
+  day it moves.
 - Deploy plumbing should move relays and devices to `LASNA_TLS=require`
-  once both ends hold a doc. `auto` exists so that flip needn't be a flag
-  day, not so it can be left forever.
-- **Wrapped-or-not is decided once, at boot.** The doc's *contents* are
-  re-read live, but a box that had no doc when lasna started stays
-  plaintext until it is restarted, because `Tls::open` builds the rustls
-  configs (and therefore the key) up front. That is the right shape for a
-  relay, which is enrolled long before it is deployed; it is the wrong
-  shape for a device that gets its doc from the join ceremony while lasna
-  is already running. Re-running `Tls::open` on the device's reconnect
-  backoff would close it.
-- **Only a real network can confirm the rest.** Everything here was tested
-  on loopback. What is untested: two households behind NAT reaching each
-  other through the relay, MTU/keepalive behaviour of a long-lived TLS
-  control channel over a real link, and the doc's `addrs` matching what a
-  peer can actually dial (`docs/talebox_federation.md`, "Risks and open
-  questions").
+  once both ends hold a doc. **Repo half done, box half deferred:** nothing
+  in this repo starts lasna in production (no systemd units, no `LASNA_*`
+  in `config/`, the container doesn't run it), so what the repo can hold is
+  the recipe — `readme.md`'s "Deploying" section now spells out secret
+  generation, the no-flag-day order, and the `require` flip. **Deferred, on
+  the boxes:** edit the actual units to pass `LASNA_SECRET`, then flip both
+  ends to `LASNA_TLS=require` once every box logs `over TLS as node …`.
+- **Wrapped-or-not was decided once, at boot.** The wrong shape for a
+  device that gets its doc from the join ceremony while lasna is already
+  running. **Fixed (device side):** the reconnect backoff calls
+  `Tls::upgraded_from_env` — re-runs `Tls::open` once `<pool>/fed/doc.json`
+  exists and swaps the leg in when it comes up wired. Never a downgrade, and
+  quiet until the doc actually lands on disk. Covered by
+  `tests/tls.rs::a_doc_arriving_mid_run_upgrades_the_device_leg`. The
+  *relay* still decides at boot, which is the right shape there: a relay is
+  enrolled long before it is deployed.
+- **Only a real network can confirm the rest — still deferred, needs a
+  deployment.** Everything here was tested on loopback. What is untested:
+  two households behind NAT reaching each other through the relay,
+  MTU/keepalive behaviour of a long-lived TLS control channel over a real
+  link, and the doc's `addrs` matching what a peer can actually dial
+  (`docs/talebox_federation.md`, "Risks and open questions").

@@ -10,7 +10,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use log::{error, info, trace, warn};
 use socket2::TcpKeepalive;
 use tokio::{
-	io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+	io::{self, AsyncReadExt, AsyncWriteExt},
 	net::{TcpListener, TcpStream},
 	select,
 	sync::RwLock,
@@ -173,68 +173,52 @@ pub async fn run_device_client(
 	control_stream.flush().await?;
 	info!("Registered {}", tls.describe());
 
-	// Create a BufReader to read lines from the control stream
-	let mut control_reader = BufReader::new(control_stream);
-
+	// One bounded line at a time — the same byte-at-a-time, capped read the
+	// handshake gets. The server is the authenticated peer here, but
+	// authenticated shouldn't mean "may grow our buffer without bound", and
+	// the control channel only ever carries one short line per session.
 	loop {
-		// Read messages from the server
-		let mut message = String::new();
 		select! {
-			res = control_reader.read_line(&mut message) => {
-				match res {
-					Ok(0) => {
-						// Server closed the connection
-						return Err(Error::ConnectionClosed);
-					}
-					Ok(_) => {
-						let message = message.trim_end();
-						if message.starts_with("NEW_CONNECTION ") {
-							// Extract the session ID
-							let session_id = message.strip_prefix("NEW_CONNECTION ").unwrap().trim().to_string();
+			line = read_handshake_line(&mut control_stream) => {
+				// `ConnectionClosed` here means the server hung up.
+				let line = line?;
+				let message = line.trim();
+				if let Some(session_id) = message.strip_prefix("NEW_CONNECTION ") {
+					let session_id = session_id.trim().to_string();
 
-							// Open a new connection to the server for this session
-							let session_stream = TcpStream::connect(server_addr)
-								.await
-								.map_err(Error::ServerConnection)?;
-							let mut session_stream = tls.connect(session_stream).await?;
+					// Open a new connection to the server for this session
+					let session_stream = TcpStream::connect(server_addr)
+						.await
+						.map_err(Error::ServerConnection)?;
+					let mut session_stream = tls.connect(session_stream).await?;
 
-							// Claim the session, proving we're the registered device
-							let session_message = format!("SESSION {session_id} {}\n", secret()?);
-							session_stream.write_all(session_message.as_bytes()).await?;
-							session_stream.flush().await?;
-							trace!("Session {session_id}: Opened");
+					// Claim the session, proving we're the registered device
+					let session_message = format!("SESSION {session_id} {}\n", secret()?);
+					session_stream.write_all(session_message.as_bytes()).await?;
+					session_stream.flush().await?;
+					trace!("Session {session_id}: Opened");
 
-							// Connect to the local service (e.g., Nginx on port 80)
-							let local_addr = LOCAL_ADDR.as_str();
-							let mut local_stream = TcpStream::connect(local_addr)
-								.await
-								.map_err(Error::NginxConnection)?;
+					// Connect to the local service (e.g., Nginx on port 80)
+					let local_addr = LOCAL_ADDR.as_str();
+					let mut local_stream = TcpStream::connect(local_addr)
+						.await
+						.map_err(Error::NginxConnection)?;
 
-							// Forward data between the server and the local service
-							// Spawn tasks to handle bidirectional copying
-							tokio::spawn(async move {
-								match io::copy_bidirectional(&mut local_stream, &mut session_stream).await {
-									Ok((from_a, from_b)) => {
-										trace!("Session {session_id} success: Sent {from_a} bytes; Received {from_b} bytes.")
-									}
-									Err(err) => {
-										error!("Session {session_id} I/O error: {err}")
-									}
-								}
-							});
-						} else {
-							return Err(Error::Other(format!(
-								"Received unknown message on control channel: {}",
-								message
-							)));
+					// Forward data between the server and the local service
+					tokio::spawn(async move {
+						match io::copy_bidirectional(&mut local_stream, &mut session_stream).await {
+							Ok((from_a, from_b)) => {
+								trace!("Session {session_id} success: Sent {from_a} bytes; Received {from_b} bytes.")
+							}
+							Err(err) => {
+								error!("Session {session_id} I/O error: {err}")
+							}
 						}
-					}
-					Err(e) => {
-						return Err(Error::Other(format!(
-							"Error reading from control connection: {}",
-							e
-						)));
-					}
+					});
+				} else {
+					return Err(Error::Other(format!(
+						"Received unknown message on control channel: {message}"
+					)));
 				}
 			}
 			_ = shutdown.changed() => {return Ok(());}

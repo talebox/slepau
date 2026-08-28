@@ -270,6 +270,36 @@ async fn a_box_with_no_doc_keeps_chapter_twos_tunnel() {
 	assert!(err.to_string().contains("placement doc"), "{err}");
 }
 
+/// A device that joins the federation while lasna is running: the leg
+/// starts plaintext and the reconnect backoff upgrades it once the doc and
+/// keys land, with no restart (`main` swaps in what `upgraded` returns).
+#[test]
+fn a_doc_arriving_mid_run_upgrades_the_device_leg() {
+	let dir = Tmp::new("upgrade");
+	let (root_pub, node_k) = (dir.join("root.pub"), dir.join("node.k"));
+
+	let tls = open_tls(TlsMode::Auto, &dir).unwrap();
+	assert!(!tls.enabled());
+	// Nothing on disk yet: keep what we have, quietly.
+	assert!(tls.upgraded(dir.path(), &root_pub, &node_k).is_none());
+
+	// The join ceremony delivers the doc and the keys.
+	let root = RootKey::mint();
+	let (secret, public) = node_key(41);
+	write_doc(dir.path(), &root, &doc_with(1, &[public]));
+	write_key32(&root_pub, &root.public()).unwrap();
+	write_key32(&node_k, &secret).unwrap();
+
+	let upgraded = tls.upgraded(dir.path(), &root_pub, &node_k).unwrap();
+	assert!(upgraded.enabled(), "the backoff picks the doc up");
+	// A wired leg never re-opens — the doc's *contents* already re-read live
+	// — and `off` means off, doc or no doc.
+	assert!(upgraded.upgraded(dir.path(), &root_pub, &node_k).is_none());
+	assert!(Tls::off()
+		.upgraded(dir.path(), &root_pub, &node_k)
+		.is_none());
+}
+
 #[test]
 fn a_box_the_doc_doesnt_know_wont_pretend_to_be_wired() {
 	let root = RootKey::mint();

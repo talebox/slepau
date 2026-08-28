@@ -168,7 +168,7 @@ async fn main() {
 				Ok(v) => v,
 				Err(err) => fatal(err),
 			};
-			let tls = Arc::new(Tls::from_env().unwrap_or_else(|err| fatal(err)));
+			let mut tls = Arc::new(Tls::from_env().unwrap_or_else(|err| fatal(err)));
 			let server_addr = format!("{host}:7000");
 			info!("Device id: {device_id}");
 			tokio::spawn(async move {
@@ -179,6 +179,13 @@ async fn main() {
 					error!("{err}");
 					println!("Error connecting; waiting 10s to retry...");
 					sleep(Duration::from_secs(10)).await;
+					// The join ceremony can hand this box its doc while lasna is
+					// already running; wrapped-or-not was decided at boot, so
+					// re-decide on the backoff instead of waiting for a restart.
+					// `Tls::open` logs the upgrade itself. Never a downgrade.
+					if let Some(upgraded) = tls.upgraded_from_env() {
+						tls = Arc::new(upgraded);
+					}
 				}
 				// OK means shutdown was called on client
 			});

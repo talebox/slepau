@@ -5,15 +5,18 @@
 	 *
 	 * The caretaker's three questions, answered in the order they're asked:
 	 * the verdict, the watchman, the story. No headings above them; the lines
-	 * *are* the headings. The chips and the window sit level with them, one
-	 * surface visibly governing everything below — never inside one answer
-	 * while the others quietly obey it.
+	 * *are* the headings — structure comes from one shared grid (marker |
+	 * text | trailing detail, `.lines` in island.scss), so the three answers
+	 * keep one left edge and one right edge, the rhythm of the panels below.
+	 * The chips and the window sit level with them, one surface visibly
+	 * governing everything below — never inside one answer while the others
+	 * quietly obey it.
 	 *
 	 * **The threshold.** First paint plays vreji's atom dialect where the head
 	 * will stand — the island's one loading moment, because one gather means
-	 * one of them. When the data lands the trace crossfades into the story's
-	 * spark: same geometry, same paint language, not a component swap. It
-	 * plays once. `first` is false forever after the first gather, so the 30s
+	 * one of them. When the data lands the trace crossfades into the three
+	 * lines: same place, same paint language, not a component swap. It plays
+	 * once. `first` is false forever after the first gather, so the 30s
 	 * repoll can neither blank nor re-perform.
 	 */
 	import Atoms from "@comps/Atoms.svelte";

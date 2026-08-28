@@ -6,12 +6,6 @@
  * of consecutive records sharing (key, user, ip) collapse to one line with ×N
  * and the span; tapping unfolds the run.
  *
- * Runs then group under *hands* (`by_hand`): consecutive runs by one person
- * from one place. Fourteen rows that each restate `rubend  127.0.0.1` are a
- * wall with no shape — and stating them as columns that are usually blank is
- * a table of holes — so who and where become a heading, and the rows under it
- * keep only when, what and how much.
- *
  * **Folding is presentation only.** A run carries its raw rows, unchanged, and
  * the `before=` cursor never sees this — the ledger pages by the *records*,
  * and the fold is only how they're shown. Pure, and its own module, so the one
@@ -58,28 +52,11 @@ export function fold(rows) {
 }
 
 /**
- * Newest-first runs into hands: `[{user, ip, runs}]`.
- *
- * A hand is consecutive runs sharing (user, ip) — a visit, more or less.
- * The ledger prints it as a heading over its rows. Consecutive only, like
- * the fold: two separate visits by one person stay two hands.
- */
-export function by_hand(runs) {
-	const out = [];
-	for (const run of runs) {
-		const g = out[out.length - 1];
-		if (g && g.user === run.user && g.ip === run.ip) g.runs.push(run);
-		else out.push({ user: run.user, ip: run.ip, runs: [run] });
-	}
-	return out;
-}
-
-/**
  * Newest-first runs into day groups: `[{day, runs}]`.
  *
  * The ledger's spine. A column of "1 m / 8 m / 15 m ago" is soup — every
- * stamp shaped the same, none anchoring anything — so the ledger reads like
- * a statement instead: a day heading, clock times under it. `day_of` is
+ * stamp shaped the same, none anchoring anything — so the ledger keeps a
+ * clock column and a thin day rule where the date changes. `day_of` is
  * injected (a timezone is the component's business, not this module's).
  */
 export function by_day(runs, day_of) {

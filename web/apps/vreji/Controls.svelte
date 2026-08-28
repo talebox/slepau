@@ -4,8 +4,11 @@
 	 *
 	 * Chips are the URL query (`?user=bob&key=chunk_%&w=7d`); every name in
 	 * every panel adds one, an active chip removes itself, and the window
-	 * swaps the bucket size with it. Buttons + pushState, never an `<a>`: the
-	 * island must not remount.
+	 * swaps the bucket size with it. Buttons, never an `<a>`: the island must
+	 * not remount. History gets one entry per filter session — the first
+	 * change from the clean room pushes, every further tap replaces (see
+	 * `set_view`) — so back returns to the unfiltered room in one press and
+	 * leaves the island in two, instead of replaying every chip ever tapped.
 	 */
 	import { view$, set_window, drop_chip, WINDOWS } from "./store";
 </script>

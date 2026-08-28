@@ -11,10 +11,10 @@ import { get, writable } from "svelte/store";
  * load and each panel renders its slice: one error surface, one first-paint
  * moment, and one place the request budget can be enforced.
  *
- * **The budget is ten.** A paint asks: the verdict, four Alive questions,
- * three watchman lenses, one ceremonies call, one ledger page. The verdict's
- * *history* is not in it — it lives behind the drawer, loads when the drawer
- * opens, and only repolls while it's open. Details on demand, literally.
+ * **The budget is nine.** A paint asks: the verdict, four Alive questions,
+ * three watchman lenses, one ledger page. The verdict's *history* is not in
+ * it — it lives behind the drawer, loads when the drawer opens, and only
+ * repolls while it's open. Details on demand, literally.
  *
  * **A repaint never blanks.** `room$.data` holds the last good gather while
  * the next one is in flight; `room$.first` is true only until the very first
@@ -41,8 +41,9 @@ export const actions = {
 };
 
 const DAY = 86400;
-/** The ledger's page. Folded runs mean fifty raw rows is a long screen. */
-export const LEDGER_PAGE = 50;
+/** The ledger's page. Folded runs collapse most of it, so a hundred raw
+ * rows still reads short. */
+export const LEDGER_PAGE = 100;
 
 /**
  * The windows the control surface offers. `span` 0 is "all time"; `period` is
@@ -73,16 +74,26 @@ function read_url() {
 /** `{window, chips: {key?, user?, ip?, id?}}` — one value per kind. */
 export const view$ = writable(read_url());
 
+const is_clean = (v) =>
+	v.window === DEFAULT_WINDOW && !Object.keys(v.chips).length;
+
+/**
+ * One history entry per filter session: the first change away from the
+ * clean room pushes, every further chip/window tap replaces. One
+ * back-press returns to the unfiltered room, a second leaves the island —
+ * back never has to walk every chip ever tapped.
+ */
+let in_session = !is_clean(read_url());
+
 function set_view(v) {
 	const p = new URLSearchParams();
 	if (v.window !== DEFAULT_WINDOW) p.set("w", v.window);
 	for (const [k, val] of Object.entries(v.chips)) p.set(k, val);
 	const q = p.toString();
-	history.pushState(
-		null,
-		"",
-		`${location.pathname}${q ? "?" + q : ""}${location.hash}`,
-	);
+	const url = `${location.pathname}${q ? "?" + q : ""}${location.hash}`;
+	if (in_session) history.replaceState(null, "", url);
+	else history.pushState(null, "", url);
+	in_session = true;
 	view$.set(v);
 }
 
@@ -110,7 +121,12 @@ export function drop_chip(kind) {
 	set_view({ ...v, chips });
 }
 
-window.addEventListener("popstate", () => view$.set(read_url()));
+window.addEventListener("popstate", () => {
+	const v = read_url();
+	// Back to the clean room ends the session; the next filter pushes anew.
+	in_session = !is_clean(v);
+	view$.set(v);
+});
 
 /** Ticks every 30s while the tab is visible — the gather rides it. */
 const refresh$ = writable(0);
@@ -159,7 +175,7 @@ export const mark_time = (secs) => {
 	})}`;
 };
 
-/** "Aug 21" — a ceremony's day. */
+/** "Aug 21" — a ledger day rule's label. */
 export const day_pretty = (secs) =>
 	new Date(secs * 1000).toLocaleDateString(undefined, {
 		month: "short",
@@ -200,15 +216,6 @@ const PHRASES = {
 	media_post_error: ["failed upload", "failed uploads"],
 	chunk_edit_error: ["failed edit", "failed edits"],
 };
-
-/**
- * The keys where custody changes hands. One `/records?key=auth_%` fetches
- * them all and this sorts them out — five calls for five keys was five
- * questions asking one thing.
- */
-const CEREMONY = /^auth_(register|invite_|revoke|device_new|fed_)/;
-/** How deep into the auth records the ceremonies are looked for. */
-const CEREMONY_DEPTH = 300;
 
 /**
  * `{first, stale, err, data}` — the whole room, one shape.
@@ -256,13 +263,14 @@ async function gather(view) {
 		fails,
 		fail_ips,
 		faces,
-		rites,
 		records,
 	] = await Promise.all([
 		// The verdict degrades on its own: an unreachable log is a state of
 		// our knowledge, not of the family's data, and it has a line for it.
 		actions.safety().catch(() => null),
-		actions.query({ ...win, group: "none" }),
+		// Flat: the sentence only needs the window's totals — the bar chart
+		// owns the shape (the story's spark went with it).
+		actions.query({ ...flat, group: "none" }),
 		actions.query({ ...win, group: "service", top: 8 }),
 		actions.query({ ...win, group: "user", top: 8 }),
 		actions.query({ ...win, group: "ip", top: 8 }),
@@ -272,7 +280,6 @@ async function gather(view) {
 		// lens reads, and a brand-new face with one record is exactly the
 		// group a top=N fold would roll into "other".
 		actions.query({ ...view.chips, group: "ip" }),
-		actions.records({ ...flat, key: "auth_%", limit: CEREMONY_DEPTH }),
 		actions.records({ ...flat, limit: LEDGER_PAGE }),
 	]);
 
@@ -289,13 +296,12 @@ async function gather(view) {
 			people: people.groups.other,
 			visitors: visitors.groups.other,
 		}),
-		...shape_watch(view, def, fails, fail_ips, faces, rites),
+		...shape_watch(view, def, fails, fail_ips, faces),
 		records,
-		noun: def.noun,
 	};
 }
 
-/** The third head line: the story sentence and its inline spark. */
+/** The third head line: the story sentence. The bar chart owns the shape. */
 function shape_story(view, def, visits, svc, ppl, more_people) {
 	const all = visits.groups.all ?? { count: 0 };
 
@@ -306,7 +312,6 @@ function shape_story(view, def, visits, svc, ppl, more_people) {
 				view.window === "all"
 					? "Nobody's been by yet."
 					: `Nobody's been by ${def.noun}.`,
-			spark: [],
 		};
 	}
 
@@ -329,7 +334,6 @@ function shape_story(view, def, visits, svc, ppl, more_people) {
 			top_user: ppl.length > 1 ? ppl[0][0] : null,
 		},
 		story_zero: null,
-		spark: all.buckets ?? [],
 	};
 }
 
@@ -360,8 +364,13 @@ function shape_canvas(services, svc, ppl, ips, other) {
 	};
 }
 
-/** The second head line: the watchman's three derived lenses. */
-function shape_watch(view, def, fails, fail_ips, faces, rites) {
+/**
+ * The second head line: the watchman's two derived lenses — failures and
+ * new faces. Ceremonies are not a lens anymore: they were already in the
+ * ledger as `auth_*` rows, and the watchman saying them again was the same
+ * fact twice.
+ */
+function shape_watch(view, def, fails, fail_ips, faces) {
 	// "All time" has no window edge; faces read as "lately".
 	const start =
 		view.window === "all"
@@ -379,19 +388,14 @@ function shape_watch(view, def, fails, fail_ips, faces, rites) {
 			return [key, g, g.count === 1 ? one : many];
 		});
 
-	const ceremonies = rites
-		.filter((r) => CEREMONY.test(r.key) && !r.key.endsWith("_error"))
-		.slice(0, 8);
-
 	return {
 		watch: {
 			failures,
 			failure_ips: real(fail_ips.groups).sort(by_count_desc),
 			face_set: new Set(new_faces.map(([n]) => n)),
 			new_faces,
-			ceremonies,
 			noun: view.window === "all" ? "lately" : def.noun,
-			quiet: !failures.length && !new_faces.length && !ceremonies.length,
+			quiet: !failures.length && !new_faces.length,
 		},
 	};
 }

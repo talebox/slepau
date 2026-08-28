@@ -150,12 +150,13 @@ Three canned lenses over the same two endpoints everything else uses
 - **New faces** — groups whose `first_time` falls inside the window
   (the `/query` aggregate carries `first_time` next to `last_time`;
   one comparison in the same fold).
-- **Ceremonies** — the keys where custody changes hands:
-  `auth_register`, `auth_invite_%`, `auth_revoke`, `auth_device_new`,
-  `auth_fed_%`. A feed of one-liners.
+- ~~**Ceremonies**~~ — collapsed into the ledger (2026-08): the keys
+  where custody changes hands were already there as `auth_*` rows,
+  and the watchman saying them again was the same fact twice.
 
 Quiet state is one line: *"Nothing unusual this week."* Lines that
-need a human link out to the room with the lever.
+need a human link out to the room with the lever, which rides the
+watchman's last loud line.
 
 ### Alive — the story and the canvas
 
@@ -167,7 +168,7 @@ all-time):
 
 | number | query |
 |---|---|
-| visits (+ sparkline) | `group=none, period=auto` |
+| visits | `group=none`, flat — the sentence's spark went with the 2026-08 trim; the bar chart owns the shape |
 | distinct people | `group=user` → count |
 | top app | `group=service` → max |
 | top user | `group=user` → max |
@@ -195,13 +196,13 @@ furniture.
 ```
 ┌ ● All quiet — backed up 2h ago                [chips]  [24h|7d|30d|all] ┐
 │ Nothing unusual this week.                                              │
-│ Busy week — 6 people, 214 visits, mostly chunk  ▁▂▄▂▆                   │
-├────────────────────────────────────────────┬────────────────────────────┤
+│ Busy week — 6 people, 214 visits, mostly chunk                          │
+├────────────────────────────────────────────┬───────────────────────────┤
 │ activity — stacked bars, updates in place  │ people · visitors ·        │
 │                                            │ services (compact rows)    │
-├────────────────────────────────────────────┴────────────────────────────┤
+├────────────────────────────────────────────┴───────────────────────────┤
 │ ledger — folded runs, tap to unfold · load older                        │
-└──────────────────────────────────────────────────────────────────────────┘
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 ### The head — three lines, no headings
@@ -210,12 +211,16 @@ furniture.
 rule — domain terms stay where the user meets them, and nobody meets
 a band. The room opens with the three answers themselves, one line
 each: the verdict line (dot, headline, backup age), the watch line
-(quiet or loud), the story line with its inline spark. No headings
-above them; the lines *are* the headings. The controls (chips +
-window) move to room level, one row with the head — today they
-render inside Alive while Watched obeys them too, which is exactly
-why the bands read as separate rooms with private rules. One control
-surface, visibly governing everything below it.
+(quiet or loud), the story line. No headings above them; the lines
+*are* the headings — structure is one shared grid (marker | text |
+trailing detail), so the three answers keep one left edge and one
+right edge, the rhythm of the panels below. The story's inline
+spark is gone (2026-08): it was the bar chart un-stacked, and the
+bar chart carries that shape. The controls (chips + window) move to
+room level, one row with the head — today they render inside Alive
+while Watched obeys them too, which is exactly why the bands read
+as separate rooms with private rules. One control surface, visibly
+governing everything below it.
 
 ### The verdict detail — a drawer, not a takeover
 
@@ -282,8 +287,9 @@ right: three bands meant three "Asking the log…" lines — three
 stages for one animation — while one gather means **one first-paint
 moment**, the island's only loading threshold. So: first paint plays
 the dialect where the head will stand, and data arriving crossfades
-the trace into the story's Spark — same geometry, paint-kit path,
-not a component swap. The empty box (*"Nobody's been by yet."*)
+the trace into the head's three lines — same place, same paint
+language, not a component swap (the story's Spark it used to become
+went with the 2026-08 trim). The empty box (*"Nobody's been by yet."*)
 plays it `loop=false`, once — the empty state is the identity
 animation. The refusals hold: never on working screens, and the 30s
 repoll never re-plays it — repaints never blank and never
@@ -307,17 +313,22 @@ Even with the self-noise gone, raw records read noisy: forty
 `chunk_view`s by one person is one fact. **Fold runs client-side** —
 consecutive records sharing (key, user, ip) collapse to one line
 with ×N and the span (*bob · chunk_view ×41 · over 3 min*); tapping
-unfolds the run. The first page shrinks to 50. Folding is
-presentation only: the raw rows are what unfolds, and the `before=`
-cursor is untouched.
+unfolds the run. The page is 100 raw rows — folded, that still
+reads short. Folding is presentation only: the raw rows are what
+unfolds, and the `before=` cursor is untouched. Presentation is one
+full-width grid — when | what | who | tail, thin day rules — not
+the earlier hand-heading "statement" layout (see the decisions
+log).
 
 ### Fewer questions per paint
 
 ~23 requests per paint is a request storm the cache forgives but the
-network tab doesn't. The budget is **~10**:
+network tab doesn't. The budget is **9**:
 
-- Ceremonies become one `/records?key=auth_%` filtered client-side,
-  not five calls.
+- Ceremonies cost zero calls — they read from the ledger's page (they
+  were one `/records?key=auth_%` for a while; the 2026-08 trim
+  retired even that when the watchman's ceremony lens collapsed into
+  the ledger).
 - `/series` learns `group=key`, so the count-marks (seal, scrub, gc,
   release, boot) are one call instead of six; the scrub-corrupt
   check keeps its own (`agg=max`, different question).
@@ -327,9 +338,8 @@ network tab doesn't. The budget is **~10**:
   re-asking them every thirty seconds answered nobody. They load
   when the drawer opens and repoll only while it's open — details on
   demand, which is the same principle the whole canvas is built on.
-  That is what makes ten a real number and not a rounding: the
-  verdict, Alive's four, the watchman's three, ceremonies, one
-  ledger page.
+  That is what makes nine a real number and not a rounding: the
+  verdict, Alive's four, the watchman's three, one ledger page.
 
 And one gather instead of three: the bands' triplicated
 load/err/signature scaffolding (plus the twice-pasted `real` /
@@ -547,16 +557,21 @@ load averages aren't.
 | repaints | **never blank** — old paint holds until new paint is ready; loading lines on first paint only |
 | `vreji_query` volume | **coalesced at the writer** — one record per actor per minute, the `fed_fence` precedent |
 | feed presentation | **folded runs** — ×N per (key, user, ip) run, unfold on tap; raw rows and `before=` untouched |
-| ledger structure | **the hand is a heading, not columns** — who · where stands over its visit's rows (`by_hand`); printed as columns they were blank on nearly every row, a table of holes. Rows keep three full columns: when, what, how much |
-| ledger colour | **the accent marks the person, not the click** — key and ip were chip-coloured too, so three of five columns were link-yellow and the eye landed on `127.0.0.1`; they keep the pivot, the underline on hover is what says so |
-| ledger spine | **days and clock times** — a heading per day, `14:32` under it; a column of "1 m / 8 m ago" was soup, and the head already says how fresh the room is |
+| ledger structure | **one full-width grid: when \| what \| who \| tail** (2026-08 rewrite) — who is the user or, anonymous, the ip: one identity per row, never two columns side by side, and none blank. No ip/bytes columns — beside each other they read as noise. Retires the hand-heading "statement" layout (`by_hand`): its who·where headings made the panel hug its content instead of filling it |
+| ledger colour | **plain text, muted edges** — the key and the actor carry the row, time and the tail are muted; chips stay clickable, the underline on hover is what says so |
+| ledger spine | **a clock column, thin day rules** — `14:32` anchored in its own column, a hairline across the grid where the date changes; a column of "1 m / 8 m ago" was soup, and the head already says how fresh the room is |
 | ledger weights | **churn fades, errors come forward** — `_get/_view/_query/_list` runs dim (still there, still counted), `_error` keys wear the warn tone; the session poller stops being typeset like a deletion |
-| ledger unfold | **×N is a button only when the raw rows carry detail** (an id, bytes, a subject) — twenty-two bare timestamps is an empty list wearing a button |
+| ledger unfold | **×N is a button only when the raw rows carry detail** (an id, a subject) — twenty-two bare timestamps is an empty list wearing a button |
 | ledger placement | **under the paint, beside the lists** — same question at two zooms in one column; a full-width band was a 40em text column alone in an 80em panel |
 | verdict drawer | **checks, not stats** — the server's `checks` (per-check worst state, evidenced only) drive three dot-lines (backup, damage, disk); the dl of raw numbers folds behind "the numbers", and when the rest pass the fold's one line says so |
-| request budget | **~10 per paint** — one gather in the store, `group=key` on `/series`, one ceremonies call, and the verdict's history out of the paint entirely (it loads with the drawer) |
+| request budget | **9 per paint** — one gather in the store, `group=key` on `/series`, and the verdict's history out of the paint entirely (it loads with the drawer); the ceremonies call retired with the watchman's third lens |
 | `--paint-l` | the kit's one drawn-surface lightness, in `water.css` beside `--links` — the only thing the two themes disagree about, so the only thing a paint has to be told |
-| atoms | **unblocked** — the playground condition is met; rides the recomposition's one first-paint moment + the empty state; trace crossfades into Spark; never on repolls |
+| atoms | **unblocked** — the playground condition is met; rides the recomposition's one first-paint moment + the empty state; trace crossfades into the head's lines; never on repolls |
+| story spark | **dropped** (2026-08 trim) — it was the bar chart un-stacked; the sentence stays, the empty state keeps its atoms trace |
+| watch ceremonies | **collapsed into the ledger** (2026-08 trim) — they were already there as `auth_*` rows, and the watchman saying them again was the same fact twice; failures + new faces keep the head, the front-desk lever rides the watchman's last loud line |
+| "backed up" repetition | **once per level** (2026-08 trim) — the summary line says it, the drawer's seal check judges it; the dl's "Last backup sealed" row was the third copy and went |
+| head structure | **one shared grid, no captions** (2026-08) — marker \| text \| trailing detail; the three answers keep one left edge and one right edge, the rhythm of the panels below; the band labels stay demoted |
+| filter history | **one entry per session** (2026-08) — the first chip/window change from the clean room pushes, every further one replaces; back returns to the unfiltered room in one press and leaves the island in two, and popstate to the clean root re-arms the push |
 
 ## Appendix — the recording census (audited 2026-08)
 

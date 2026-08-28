@@ -1,7 +1,9 @@
 <script>
 	/**
-	 * One compact list panel — people, visitors, or services. Name, count,
-	 * spark, and (for the two that have a "last seen") when.
+	 * One compact list panel — people, visitors, or services. One column
+	 * grid shared by every row: name | count | spark | last seen — the same
+	 * template in all three panels, so the lists read as one table split
+	 * into three frames.
 	 *
 	 * Every name is a chip-adder: tap one and every panel repaints filtered by
 	 * it. The tail the server rolled into "other" is a plain row, not a chip —
@@ -32,25 +34,30 @@
 {#if panel.show}
 	<div class="panel">
 		<h3>{title}</h3>
-		{#each panel.rows as [name, g] (name)}
-			<div class="rowline">
-				<span class="name"
-					><Chip {kind} value={value_of(name)}>{name}</Chip></span
-				>
-				<span class="count">{g.count}</span>
-				<Spark buckets={g.buckets ?? []} />
-				{#if when}
-					<span class="muted when"
-						><PassedSince epoch_seconds={g.last_time} /></span
+		<div class="rows">
+			{#each panel.rows as [name, g] (name)}
+				<div class="rowline">
+					<span class="name"
+						><Chip {kind} value={value_of(name)}>{name}</Chip></span
 					>
-				{/if}
-			</div>
-		{/each}
-		{#if panel.other}
-			<div class="rowline">
-				<span class="name muted">everyone else</span>
-				<span class="count">{panel.other.count}</span>
-			</div>
-		{/if}
+					<span class="count">{g.count}</span>
+					<!-- The cell, not the svg, is the grid item: an empty bucket
+					     vector renders no spark, and a missing cell would slide
+					     the row's neighbours into the wrong columns. -->
+					<span class="spark-cell"><Spark buckets={g.buckets ?? []} wide /></span>
+					{#if when}
+						<span class="muted when"
+							><PassedSince epoch_seconds={g.last_time} /></span
+						>
+					{/if}
+				</div>
+			{/each}
+			{#if panel.other}
+				<div class="rowline">
+					<span class="name muted">everyone else</span>
+					<span class="count">{panel.other.count}</span>
+				</div>
+			{/if}
+		</div>
 	</div>
 {/if}

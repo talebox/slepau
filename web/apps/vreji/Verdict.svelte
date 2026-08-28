@@ -73,8 +73,8 @@
 		     to link to. -->
 		<p class="line verdict">
 			<span class="dot hollow" />
-			<span class="headline">Can't tell whether your data is safe.</span>
-			<span class="muted">The log isn't answering.</span>
+			<span class="text headline">Can't tell whether your data is safe.</span>
+			<span class="detail muted">The log isn't answering.</span>
 		</p>
 	{:else}
 		<details
@@ -83,13 +83,13 @@
 		>
 			<summary class="line verdict">
 				<span class="dot {tone[safety.state]}" />
-				<span class="headline">{safety.headline}</span>
+				<span class="text headline">{safety.headline}</span>
 				{#if safety.seal}
-					<span class="muted">
+					<span class="detail muted">
 						backed up <PassedSince epoch_seconds={safety.seal.at} /> ago
 					</span>
 				{:else}
-					<span class="muted">never backed up</span>
+					<span class="detail muted">never backed up</span>
 				{/if}
 			</summary>
 
@@ -155,9 +155,10 @@
 					</div>
 
 					<!-- The verdict table, moved here from talebox/Safety.svelte
-					     ("Home demotes, vreji absorbs") — markup kept faithful,
-					     folded: it is the numbers, and the checklist above is the
-					     answers. -->
+					     ("Home demotes, vreji absorbs"), folded: it is the numbers,
+					     and the checklist above is the answers. Minus the backup
+					     row — the seal check right above already says it, and the
+					     summary line said it first. -->
 					<details class="numbers">
 						<summary>
 							{#if rest_pass}
@@ -169,21 +170,6 @@
 							{/if}
 						</summary>
 						<dl>
-							<dt>Last backup sealed</dt>
-							<dd>
-								{#if safety.seal}
-									<PassedSince epoch_seconds={safety.seal.at} /> ago
-									<small
-										>snapshot #{safety.seal.seq}, {plural(
-											safety.seal.chunks,
-											"piece",
-										)}</small
-									>
-								{:else}
-									never
-								{/if}
-							</dd>
-
 							<dt>Last check for damage</dt>
 							<dd>
 								{#if safety.scrub}

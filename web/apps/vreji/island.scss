@@ -70,15 +70,36 @@
 		// stands in the same box the three lines will.
 		min-height: 4.6em;
 	}
+	// One shared grid for the three answers: marker | text | trailing
+	// detail. Every line keeps the same left edge and the same right edge —
+	// the head's structure is alignment, not captions ("nobody meets a
+	// band"). Subgrid, so the verdict's <details> wrapper doesn't break the
+	// columns.
 	.lines {
 		opacity: 1;
 		transition: opacity 0.5s ease;
 		&:not(.landed) {
 			opacity: 0;
 		}
+		display: grid;
+		grid-template-columns: 1.1em minmax(0, 1fr) auto;
+		column-gap: 0.4em;
+		row-gap: 0.35em;
+		align-items: baseline;
+	}
+	.lines .line,
+	.lines details.verdict-detail,
+	.lines details.verdict-detail > summary {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: baseline;
+	}
+	.lines details.verdict-detail .drawer {
+		grid-column: 1 / -1;
 	}
 	// first paint plays the dialect where the head will stand, then fades
-	// out as the story's spark fades in — one crossfade, one geometry
+	// out as the three lines fade in — one crossfade, one place
 	.threshold {
 		position: absolute;
 		inset: 0;
@@ -91,37 +112,30 @@
 		}
 	}
 	p.line {
-		margin: 0.15em 0;
+		margin: 0;
 	}
-	// One left edge for every answer, with the markers hanging in a gutter
-	// beside it. This is most of what read as "no structure": a dot on the
-	// first line, a ⚠ on the second and nothing on the third gave the head
-	// three different left edges, so the three answers never lined up as
-	// three. Out of flow on purpose — a marker then can't push its line's
-	// text around, and a line that wraps keeps its marker on line one.
-	.lines .line {
-		position: relative;
-		padding-left: 1.5em;
+	// The marker gutter: a dot, a ⚠, or nothing — its own column, so a
+	// marker can't push its line's text around and a line that wraps keeps
+	// its left edge. Baseline-aligned like the text beside it.
+	.line > :first-child {
+		justify-self: center;
 	}
-	.line.verdict {
-		display: flex;
-		align-items: center;
-		gap: 0.6em;
-		.muted {
-			white-space: nowrap;
+	.line .text {
+		min-width: 0;
+	}
+	// The trailing detail — the backup age, the front-desk lever — stands
+	// on the right edge, the same edge the panels' last column uses.
+	.line .detail {
+		justify-self: end;
+		white-space: nowrap;
+	}
+	// Narrow, the detail would squeeze the text into a sliver; it takes the
+	// next row of the text column instead.
+	@media (max-width: 46em) {
+		.line .detail {
+			grid-column: 2;
+			justify-self: start;
 		}
-	}
-	// Scoped to the answer lines: the drawer under them has dots of its own
-	// (the checklist), and those stay in flow.
-	.line.watch .warn-mark {
-		position: absolute;
-		left: 0;
-	}
-	.line.verdict > .dot {
-		position: absolute;
-		left: 0.15em;
-		// centred on the first line, not on the block: (line-height − dot) / 2
-		top: 0.4em;
 	}
 	.headline {
 		font-weight: bold;
@@ -148,34 +162,23 @@
 	.line.quiet {
 		opacity: 0.75;
 	}
-	.line.watch {
-		.warn-mark {
-			color: var(--tone-warn);
-		}
-		.lever {
-			font-size: 0.85em;
-			white-space: nowrap;
-		}
+	.line.watch .warn-mark {
+		color: var(--tone-warn);
+	}
+	.line .lever {
+		font-size: 0.85em;
+		white-space: nowrap;
 	}
 	.line.story {
 		font-size: 1.1em;
-		margin-top: 0.3em;
 	}
-	.story-spark {
+	// The empty state's identity animation (Story.svelte) — the data spark
+	// is gone (the bar chart owns the shape), the atoms trace stays.
+	.story-atoms {
 		display: inline-block;
 		width: 160px;
 		vertical-align: middle;
 		margin-left: 0.4em;
-	}
-	// Narrow, the sentence takes the width and the spark lands alone at the
-	// far right of a line of its own — stranded. Give it the line properly
-	// and stand it on the answers' left edge with everything else.
-	@media (max-width: 46em) {
-		.story-spark {
-			display: block;
-			margin-left: 0;
-			margin-top: 0.25em;
-		}
 	}
 
 	// ── the control surface ─────────────────────────────────────────────
@@ -480,88 +483,92 @@
 		border-radius: 2px;
 		display: inline-block;
 	}
+	// The three lists share one column grid: name | count | spark | last
+	// seen — the same template in every panel, so they read as one table
+	// split into frames. The cell wraps the spark (Rows.svelte) so an empty
+	// vector can't shift its neighbours out of their columns.
+	.rows {
+		display: grid;
+		grid-template-columns:
+			minmax(0, 1fr)
+			max-content
+			minmax(2.5em, 7em)
+			max-content;
+		column-gap: 0.7em;
+	}
 	.rowline {
-		display: flex;
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
 		align-items: center;
-		gap: 0.7em;
 		padding-block: var(--row-pad);
 		.name {
-			min-width: 7em;
+			min-width: 0;
 			overflow: hidden;
 			text-overflow: ellipsis;
 			white-space: nowrap;
 		}
 		.count {
+			justify-self: end;
 			font-variant-numeric: tabular-nums;
 		}
-		.spark {
-			flex: 1;
-			min-width: 30px;
+		.spark-cell {
+			min-width: 0;
 		}
 		.when {
 			white-space: nowrap;
+			justify-self: end;
 		}
 	}
 
 	// ── the ledger ──────────────────────────────────────────────────────
-	// One grid for the whole panel, every run and row subgridded into it:
-	// the columns hug the widest thing actually in view instead of holding
-	// em-widths nobody is using. Three columns — when, what, how much — and
-	// all of them full on every row: who and where are headings (`.hand`),
-	// not columns, because columns that print only when the hand changes
-	// are blank on nearly every row, and a table of holes reads as broken,
-	// not grouped.
+	// One full-width grid, every run subgridded into it: when | what | who
+	// | tail, the same four columns on every row and none of them blank.
+	// Who is one column, not two — the user when the record has one, the ip
+	// otherwise. The who column takes the slack and the tail stands on the
+	// right edge, so the grid spans the panel instead of hugging its
+	// content.
 	.ledger {
 		display: grid;
 		grid-template-columns:
 			max-content
-			minmax(0, max-content)
-			minmax(0, 1fr);
-		column-gap: 0.8em;
+			minmax(6em, max-content)
+			minmax(0, 1fr)
+			max-content;
+		column-gap: 1em;
 		font-size: 0.9em;
 	}
-	.ledger .run,
-	.ledger .row {
+	.ledger .run {
 		grid-column: 1 / -1;
 		display: grid;
 		grid-template-columns: subgrid;
-	}
-	.ledger .row {
 		align-items: baseline;
 		padding-block: var(--row-pad);
 		> span {
+			min-width: 0;
 			overflow: hidden;
 			text-overflow: ellipsis;
 			white-space: nowrap;
 		}
 	}
-	// The spine: a day heading, clock times under it — a statement, not a
-	// column of "N m ago" all shaped alike.
+	// The day rule: a thin line across the grid where the date changes, so
+	// the clock column stays anchored without every row repeating it.
 	.ledger .day {
 		grid-column: 1 / -1;
-		margin: 0.9em 0 0.15em;
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		margin: 0.8em 0 0.2em;
 		font-size: 0.85em;
 		color: var(--text-muted);
+		&::after {
+			content: "";
+			flex: 1;
+			border-top: 1px solid var(--border);
+		}
 		&:first-child {
 			margin-top: 0.1em;
 		}
-	}
-	// The hand: a visit's heading. The person keeps the room's accent — the
-	// one thing worth a colour here — and the place rides along muted.
-	.ledger .hand {
-		grid-column: 1 / -1;
-		margin: 0.6em 0 0.15em;
-		> button.chip-add {
-			color: var(--links);
-		}
-		.at {
-			margin-left: 0.4em;
-			font-size: 0.9em;
-			color: var(--text-muted);
-		}
-	}
-	.ledger .day + .hand {
-		margin-top: 0.15em;
 	}
 	.ledger .run:hover {
 		background: var(--background-alt);
@@ -579,9 +586,9 @@
 	.ledger .run.loud .what {
 		color: var(--tone-warn);
 	}
-	// The hierarchy: the accent marks the person (up in `.hand`), the key is
-	// the row's subject in plain text, everything else — time, counts, ids —
-	// is muted. Chips stay clickable; the underline on hover is what says so.
+	// The hierarchy: the key and the actor are the row in plain text; time
+	// and the tail are muted. Chips stay clickable; the underline on hover
+	// is what says so.
 	.ledger .when {
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;
@@ -589,12 +596,14 @@
 	}
 	.ledger .tail {
 		color: var(--text-muted);
+		justify-self: end;
+		text-align: right;
 	}
 	.ledger button.chip-add,
 	.ledger button.unfold {
 		color: inherit;
 	}
-	.ledger .row.raw {
+	.ledger .run.raw {
 		opacity: 0.7;
 	}
 	button.unfold {

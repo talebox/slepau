@@ -15,6 +15,10 @@ import { mkdtempSync, rmSync, writeFileSync, readdirSync, statSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
+// This file predates clients.mjs and keeps its own helpers; the one thing it
+// shares is the super's credentials, so pieter's invite is minted by the
+// account stack.test.js registered.
+import { ADMIN } from "./clients.mjs"
 
 const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
 const BIN = process.env.E2E_CORE_BIN
@@ -134,25 +138,34 @@ const PASS = "pieter-pass-1"
 before(async () => {
 	assert.ok(BIN, "E2E_CORE_BIN must point at the client_headless binary")
 	dir = mkdtempSync(join(tmpdir(), "talebox-media-"))
-	const r = await read(
-		await req("/auth/register", {
+	const postJson = (path, body) =>
+		req(path, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ user: USER, pass: PASS }),
+			body: JSON.stringify(body),
+		})
+	// The box already has its people (stack.test.js's alice claimed it), so
+	// pieter arrives by invite: alice mints one, pieter redeems it.
+	const a = await read(await postJson("/login", ADMIN))
+	assert.equal(a.status, 200, `login ${ADMIN.user}: ${a.text}`)
+	await sleep(600)
+	const mint = await read(await postJson("/auth/invites", { user: USER }))
+	assert.equal(mint.status, 200, `invite ${USER}: ${mint.text}`)
+	await sleep(600)
+	const r = await read(
+		await postJson("/auth/invite", {
+			id: mint.json.id,
+			secret: mint.json.secret,
+			user: USER,
+			pass: PASS,
 		})
 	)
-	assert.equal(r.status, 200, `register: ${r.text}`)
+	assert.equal(r.status, 200, `redeem: ${r.text}`)
 	await sleep(600)
 	// A cookie of our own, so the checks below read the photo as its owner:
 	// media answers a logged-out request for an unshared id with 404, and
 	// rightly so — whether an id exists is the owner's business.
-	const l = await read(
-		await req("/login", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ user: USER, pass: PASS }),
-		})
-	)
+	const l = await read(await postJson("/login", { user: USER, pass: PASS }))
 	assert.equal(l.status, 200, `login: ${l.text}`)
 	assert.ok(jar.auth, "the suite holds a cookie")
 	await sleep(600)

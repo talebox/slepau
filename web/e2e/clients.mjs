@@ -122,12 +122,39 @@ export const putJson = withJson("PUT")
 export const delJson = withJson("DELETE")
 
 /**
- * A site user. The *first* register on a fresh auth db bootstraps the super
- * admin instead, so a file using this has to run after `stack.test.js`.
+ * The super. `/auth/register` only works on an empty box, and the first file
+ * to run (`stack.test.js`) spends that one register on alice — so she is the
+ * admin every later member's invite is minted by.
+ */
+export const ADMIN = { user: "alice", pass: "alice-pass-1" }
+
+/** The admin's jar, logged in once and shared by every `register` below */
+let admin_jar
+export const admin = async () => {
+	if (!admin_jar) admin_jar = await login(new CookieJar(), ADMIN.user, ADMIN.pass)
+	return admin_jar
+}
+
+/**
+ * A member. The box already has its people (alice claimed it in
+ * `stack.test.js`, which runs first), so `/auth/register` refuses everyone
+ * else — a member arrives the way real ones do: the admin mints a
+ * single-use invite, the invitee redeems it and picks their password.
+ * The redeem also logs `jar` in, same cookie `/login` writes.
  */
 export const register = async (jar, user, pass) => {
-	const r = await read(await postJson(jar, "/auth/register", { user, pass }))
-	assert.equal(r.status, 200, `register ${user}: ${r.text}`)
+	const mint = await read(await postJson(await admin(), "/auth/invites", { user }))
+	assert.equal(mint.status, 200, `invite ${user}: ${mint.text}`)
+	await pace()
+	const r = await read(
+		await postJson(jar, "/auth/invite", {
+			id: mint.json.id,
+			secret: mint.json.secret,
+			user,
+			pass,
+		})
+	)
+	assert.equal(r.status, 200, `redeem ${user}: ${r.text}`)
 	await pace()
 }
 

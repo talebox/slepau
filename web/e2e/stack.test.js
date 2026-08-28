@@ -2,6 +2,9 @@ import { test, before } from "node:test"
 import assert from "node:assert/strict"
 import { brotliDecompressSync } from "node:zlib"
 import { applyDiff } from "../common/utils/diff.js"
+// The one import from the shared module: the super's credentials, so the
+// later files' invites are minted by the same account this file registers.
+import { ADMIN } from "./clients.mjs"
 
 // The stack behind these is the *front door* nginx renders from
 // config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
@@ -145,29 +148,33 @@ before(async () => {
 	// auth is rate-limited (burst 5, 2/s per ip): space the calls out
 	const pace = () => sleep(400)
 
-	// First register on a fresh DB bootstraps super admin + Default site
-	const r1 = await postJson(alice, "/auth/register", {
-		user: "alice",
-		pass: "alice-pass-1",
-	})
+	// The first register on an empty box claims it: alice is the super
+	const r1 = await postJson(alice, "/auth/register", ADMIN)
 	assert.equal(r1.status, 200, `register alice: ${await r1.text()}`)
 	await pace()
-	const r2 = await postJson(bob, "/auth/register", {
+	const l1 = await postJson(alice, "/login", ADMIN)
+	assert.equal(l1.status, 200, `login alice: ${await l1.text()}`)
+	await pace()
+
+	// Everyone after the first arrives by invite: alice mints one for bob…
+	const mint = await postJson(alice, "/auth/invites", { user: "bob" })
+	const minted = await mint.text()
+	assert.equal(mint.status, 200, `invite bob: ${minted}`)
+	const { id, secret } = JSON.parse(minted)
+	await pace()
+	// …and bob redeems it, picking his password. The redeem already logs
+	// him in; the login after proves that password works on the plain door.
+	const r2 = await postJson(bob, "/auth/invite", {
+		id,
+		secret,
 		user: "bob",
 		pass: "bob-pass-123",
 	})
-	assert.equal(r2.status, 200, `register bob: ${await r2.text()}`)
+	assert.equal(r2.status, 200, `redeem bob: ${await r2.text()}`)
 	await pace()
-
-	// alice is a super admin (not a site user): she logs in with ?admin=true
-	for (const [jar, path, user, pass] of [
-		[alice, "/login?admin=true", "alice", "alice-pass-1"],
-		[bob, "/login", "bob", "bob-pass-123"],
-	]) {
-		const res = await postJson(jar, path, { user, pass })
-		assert.equal(res.status, 200, `login ${user}: ${await res.text()}`)
-		await pace()
-	}
+	const l2 = await postJson(bob, "/login", { user: "bob", pass: "bob-pass-123" })
+	assert.equal(l2.status, 200, `login bob: ${await l2.text()}`)
+	await pace()
 })
 
 test("login sets a Domain-scoped auth cookie", () => {

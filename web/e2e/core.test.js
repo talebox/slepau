@@ -14,6 +14,10 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
+// This file predates clients.mjs and keeps its own helpers; the one thing it
+// shares is the super's credentials, so carla's invite is minted by the
+// account stack.test.js registered.
+import { ADMIN } from "./clients.mjs"
 
 // The stack behind these is the *front door* nginx renders from
 // config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
@@ -177,9 +181,23 @@ const PASS = "carla-pass-1"
 before(async () => {
 	assert.ok(BIN, "E2E_CORE_BIN must point at the client_headless binary")
 	dir = mkdtempSync(join(tmpdir(), "talebox-core-"))
-	// auth is rate-limited (burst 5, 2/s per ip): space these out
-	const r = await read(await putJson("/auth/register", { user: USER, pass: PASS }, "POST"))
-	assert.equal(r.status, 200, `register: ${r.text}`)
+	// auth is rate-limited (burst 5, 2/s per ip): space these out.
+	// The box already has its people (stack.test.js's alice claimed it), so
+	// carla arrives by invite: alice mints one, carla redeems it.
+	const a = await read(await putJson("/login", ADMIN, "POST"))
+	assert.equal(a.status, 200, `login ${ADMIN.user}: ${a.text}`)
+	await sleep(600)
+	const mint = await read(await putJson("/auth/invites", { user: USER }, "POST"))
+	assert.equal(mint.status, 200, `invite ${USER}: ${mint.text}`)
+	await sleep(600)
+	const r = await read(
+		await putJson(
+			"/auth/invite",
+			{ id: mint.json.id, secret: mint.json.secret, user: USER, pass: PASS },
+			"POST"
+		)
+	)
+	assert.equal(r.status, 200, `redeem: ${r.text}`)
 	await sleep(600)
 	const l = await read(await putJson("/login", { user: USER, pass: PASS }, "POST"))
 	assert.equal(l.status, 200, `login: ${l.text}`)

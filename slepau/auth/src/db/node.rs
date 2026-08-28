@@ -141,7 +141,7 @@ impl DBAuth {
 		admin: &str,
 		v: NodeInviteSet,
 	) -> Result<NodeInviteSecret, DbError> {
-		self.admins.get(admin).ok_or(DbError::AuthError)?;
+		self.assert_admin(admin)?;
 		let household = v.grant.household.trim().to_owned();
 		if household.is_empty() {
 			return Err(DbError::Custom(
@@ -161,7 +161,6 @@ impl DBAuth {
 		let invite = Invite {
 			id: Default::default(),
 			secret: hash,
-			site: None,
 			kind: InviteKind::Node,
 			user: Default::default(),
 			claims: Default::default(),
@@ -186,7 +185,7 @@ impl DBAuth {
 		&self,
 		admin: &str,
 	) -> Result<DataSlice<NodeInviteView>, DbError> {
-		self.admins.get(admin).ok_or(DbError::AuthError)?;
+		self.assert_admin(admin)?;
 		let now = get_secs();
 		let invites = self
 			.invites
@@ -199,7 +198,7 @@ impl DBAuth {
 	}
 
 	pub fn del_node_invite(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {
-		self.admins.get(admin).ok_or(DbError::AuthError)?;
+		self.assert_admin(admin)?;
 		self
 			.invites
 			.get(&id)
@@ -246,14 +245,14 @@ impl DBAuth {
 
 	/// Joins waiting on a human, oldest first — the order a queue is worked.
 	pub fn get_joins(&self, admin: &str) -> Result<Vec<Join>, DbError> {
-		self.admins.get(admin).ok_or(DbError::AuthError)?;
+		self.assert_admin(admin)?;
 		let mut joins: Vec<Join> = self.joins.values().cloned().collect();
 		joins.sort_by_key(|j| j.at);
 		Ok(joins)
 	}
 
 	pub fn get_join(&self, admin: &str, id: InviteId) -> Result<Join, DbError> {
-		self.admins.get(admin).ok_or(DbError::AuthError)?;
+		self.assert_admin(admin)?;
 		self.joins.get(&id).cloned().ok_or(DbError::NotFound)
 	}
 
@@ -271,7 +270,7 @@ impl DBAuth {
 	/// Forgets a join — after it was signed into the doc, or because a human
 	/// declined it. Either way the secret is already gone.
 	pub fn del_join(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {
-		self.admins.get(admin).ok_or(DbError::AuthError)?;
+		self.assert_admin(admin)?;
 		self.joins.remove(&id).ok_or(DbError::NotFound)?;
 		Ok(())
 	}

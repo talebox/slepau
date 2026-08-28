@@ -63,11 +63,7 @@
 			</p>
 		{:else}
 			<h2>Welcome{invite.user ? `, ${invite.user}` : ""} 👋</h2>
-			<p>
-				Pick a password and you're in
-				{#if invite.site_name}<b>{invite.site_name}</b>{/if}. That's the
-				whole thing.
-			</p>
+			<p>Pick a password and you're in. That's the whole thing.</p>
 		{/if}
 
 		{#if invite.kind !== "reset" && !invite.user}

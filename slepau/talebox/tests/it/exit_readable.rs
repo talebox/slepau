@@ -56,7 +56,8 @@ fn cli(dir: &Path, args: &[&str]) -> (bool, String) {
 /// name if you asked them what their data is.
 fn with_a_note_and_a_photo(test: &str) -> Node {
 	let box_ = founded("exit", test, &[]);
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	// The founding ceremony minted john12; here they just sign in.
+	let cookie = node::login_admin(&box_, "john12", "john12");
 	node::write_note(&box_, &cookie, NOTE);
 
 	// The photo goes in as bytes, so the export can be checked against them.
@@ -257,8 +258,7 @@ fn any_user_can_download_their_own_data_and_only_their_own() {
 
 	// A second account with nothing of its own.
 	let admin = node::login_admin(&box_, "john12", "john12");
-	let site = node::site_id(&box_, &admin);
-	node::new_member(&box_, &admin, &site, "grandma", "grandma's pass");
+	node::new_member(&box_, &admin, "grandma", "grandma's pass");
 	let member = node::login(&box_, "grandma", "grandma's pass");
 
 	// The right: no admin in the loop.

@@ -18,9 +18,8 @@
 //! two places for "single use" to stop being true, and only one of them
 //! would have had the concurrency test.
 //!
-//! What differs is only what the invite *carries*: a member invite names a
-//! site and the claims the member starts with; a node invite names no site
-//! at all (a node joins the federation, not a site) and carries a
+//! What differs is only what the invite *carries*: a member invite names
+//! the claims the member starts with; a node invite carries a
 //! [`NodeGrant`] — the tier the human is offering.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,12 +38,8 @@ use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{
-	modify::parse_claims,
-	site::{Site, SiteId},
-	DBAuth,
-};
-use crate::user::User;
+use super::{modify::parse_claims, DBAuth};
+use crate::user::{Role, User};
 
 pub type InviteId = Proquint<u32>;
 
@@ -136,13 +131,6 @@ pub struct Invite {
 	/// Argon2 hash of the secret. The secret itself is shown once, at
 	/// creation, and never stored.
 	pub secret: String,
-	/// The site a member invite enrolls into. `None` for a node invite: a
-	/// node joins the federation, and the federation has no site.
-	///
-	/// Defaulted so every invite written before nodes existed — all of which
-	/// carry a site — reads back unchanged.
-	#[serde(default)]
-	pub site: Option<SiteId>,
 	pub kind: InviteKind,
 	/// The username the admin picked. `Enroll` may leave it empty and let
 	/// the invitee choose; `Reset` always names its user.
@@ -227,7 +215,6 @@ pub struct InviteSecret {
 #[derive(Serialize)]
 pub struct InviteView {
 	pub id: InviteId,
-	pub site: Option<SiteId>,
 	pub kind: InviteKind,
 	pub user: String,
 	pub claims: BTreeMap<String, Value>,
@@ -239,7 +226,6 @@ impl From<&Invite> for InviteView {
 	fn from(value: &Invite) -> Self {
 		Self {
 			id: value.id,
-			site: value.site,
 			kind: value.kind,
 			user: value.user.to_owned(),
 			claims: value.claims.to_owned(),
@@ -255,16 +241,13 @@ impl From<&Invite> for InviteView {
 ///
 /// Both kinds in one row because the desk's question is *what promises are
 /// burning down*, and a fuse doesn't care what it enrols. What a row says
-/// about its target does differ — a member invite names a site and maybe a
-/// name, a node invite names the tier and household it offers — so both are
-/// here and the absent one is the answer for the other kind.
+/// about its target does differ — a member invite names maybe a name, a
+/// node invite names the tier and household it offers — so both are here
+/// and the absent one is the answer for the other kind.
 #[derive(Serialize)]
 pub struct DeskInvite {
 	pub id: InviteId,
 	pub kind: InviteKind,
-	pub site: Option<SiteId>,
-	/// The site's human name, so a row never makes a reader look a quint up.
-	pub site_name: String,
 	/// The name the admin picked, when they picked one.
 	pub user: String,
 	/// What a node invite offers. Absent on a member invite.
@@ -282,7 +265,6 @@ pub struct InvitePeek {
 	pub kind: InviteKind,
 	/// Empty when the invitee gets to pick their own name.
 	pub user: String,
-	pub site_name: String,
 	pub expires: u64,
 }
 
@@ -300,51 +282,37 @@ pub struct InviteRedeem {
 impl DBAuth {
 	/// Drops invites nobody can redeem anymore.
 	pub fn prune_invites(&mut self, now: u64) {
-		let sites = &self.sites;
-		// A node invite has no site to outlive, so `None` survives — the
-		// alternative silently deletes the federation's join links the first
-		// time anybody mints anything.
-		self
-			.invites
-			.retain(|_, i| !i.expired(now) && i.site.map_or(true, |s| sites.contains_key(&s)));
+		self.invites.retain(|_, i| !i.expired(now));
 	}
 
 	pub fn new_invite(
 		&mut self,
 		admin: &str,
-		site_id: SiteId,
 		v: InviteSet,
 	) -> Result<InviteSecret, DbError> {
-		{
-			let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-			let admin = admin.read().unwrap();
-			self.assert_site_access(&admin, site_id)?;
-		}
-		let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
+		self.assert_admin(admin)?;
 
 		// A reset link has to name someone who exists; an enrollment link
-		// that names someone must not collide with them.
-		{
-			let site = site.read().unwrap();
-			match v.kind {
-				InviteKind::Reset => {
-					if !site.users.contains_key(&v.user) {
-						return Err(DbError::NotFound);
-					}
-				},
-				InviteKind::Enroll => {
-					if !v.user.is_empty() && site.users.contains_key(&v.user) {
-						return Err(DbError::UserTaken);
-					}
-				},
-				InviteKind::Node => {
-					return Err(DbError::Custom(
-						"A node invite enrolls a box in the federation, not a member in a \
-						 site. Mint it from the federation screen."
-							.into(),
-					))
-				},
-			}
+		// that names someone must not collide with them — the living or the
+		// departed (Decision 5: a departed name is identity, not inventory).
+		match v.kind {
+			InviteKind::Reset => {
+				if !self.users.contains_key(&v.user) {
+					return Err(DbError::NotFound);
+				}
+			},
+			InviteKind::Enroll => {
+				if !v.user.is_empty() {
+					self.assert_name_free(&v.user)?;
+				}
+			},
+			InviteKind::Node => {
+				return Err(DbError::Custom(
+					"A node invite enrolls a box in the federation, not a person. Mint \
+					 it from the federation screen."
+						.into(),
+				))
+			},
 		}
 
 		let now = get_secs();
@@ -353,7 +321,6 @@ impl DBAuth {
 		let invite = Invite {
 			id: Default::default(),
 			secret: hash,
-			site: Some(site_id),
 			kind: v.kind,
 			user: v.user,
 			claims: parse_claims(v.claims)?,
@@ -375,20 +342,16 @@ impl DBAuth {
 		Ok(out)
 	}
 
-	pub fn get_invites(
-		&self,
-		admin: &str,
-		site_id: SiteId,
-	) -> Result<DataSlice<InviteView>, DbError> {
-		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-		let admin = admin.read().unwrap();
-		self.assert_site_access(&admin, site_id)?;
+	/// The member links — enroll and reset. Node links have their own list
+	/// ([`DBAuth::get_node_invites`]), read by a different screen.
+	pub fn get_invites(&self, admin: &str) -> Result<DataSlice<InviteView>, DbError> {
+		self.assert_admin(admin)?;
 
 		let now = get_secs();
 		let invites = self
 			.invites
 			.values()
-			.filter(|i| i.site == Some(site_id) && !i.expired(now));
+			.filter(|i| i.kind != InviteKind::Node && !i.expired(now));
 
 		Ok(DataSlice {
 			items: invites.clone().take(10).map(InviteView::from).collect(),
@@ -396,14 +359,11 @@ impl DBAuth {
 		})
 	}
 
-	/// **Every live link this admin may see**, soonest to lapse first.
+	/// **Every live link**, soonest to lapse first.
 	///
-	/// The desk's aggregate, and the one view that crosses the two kinds:
-	/// until now an invite was only reachable per-site, which is a fine shape
-	/// for the site's own screen and no shape at all for "what is burning
-	/// down". Member invites are a site's, so an admin sees the ones for sites
-	/// they hold; node invites are the federation's, and every admin already
-	/// mints and revokes those ([`DBAuth::get_node_invites`]).
+	/// The desk's aggregate, and the one view that crosses the two kinds: a
+	/// household has one list of promises burning down, whatever each one
+	/// enrols.
 	///
 	/// Sorted here rather than on the screen, because the desk polls: a list
 	/// that reshuffles between two answers is a list somebody eventually
@@ -411,27 +371,16 @@ impl DBAuth {
 	/// `invites` is a `HashMap`, so equal expiries would otherwise come back
 	/// in whatever order the map felt like.
 	pub fn get_all_invites(&self, admin: &str) -> Result<Vec<DeskInvite>, DbError> {
-		let record = self.admins.get(admin).ok_or(DbError::AuthError)?;
-		let record = record.read().unwrap();
+		self.assert_admin(admin)?;
 		let now = get_secs();
 
 		let mut out: Vec<DeskInvite> = self
 			.invites
 			.values()
 			.filter(|i| !i.expired(now))
-			.filter(|i| match i.site {
-				Some(site) => self.assert_site_access(&record, site).is_ok(),
-				None => i.kind == InviteKind::Node,
-			})
 			.map(|i| DeskInvite {
 				id: i.id,
 				kind: i.kind,
-				site: i.site,
-				site_name: i
-					.site
-					.and_then(|s| self.sites.get(&s))
-					.map(|s| s.read().unwrap().name.to_owned())
-					.unwrap_or_default(),
 				user: i.user.to_owned(),
 				grant: (i.kind == InviteKind::Node).then(|| i.node.clone()),
 				issuer: i.issuer.to_owned(),
@@ -443,21 +392,12 @@ impl DBAuth {
 		Ok(out)
 	}
 
-	pub fn del_invite(
-		&mut self,
-		admin: &str,
-		site_id: SiteId,
-		id: InviteId,
-	) -> Result<(), DbError> {
-		{
-			let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-			let admin = admin.read().unwrap();
-			self.assert_site_access(&admin, site_id)?;
-		}
+	pub fn del_invite(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {
+		self.assert_admin(admin)?;
 		self
 			.invites
 			.get(&id)
-			.filter(|i| i.site == Some(site_id))
+			.filter(|i| i.kind != InviteKind::Node)
 			.ok_or(DbError::NotFound)?;
 		self.invites.remove(&id);
 		Ok(())
@@ -471,15 +411,15 @@ impl DBAuth {
 			return Err(DbError::NotFound);
 		}
 		invite.verify(secret)?;
+		// A node invite is redeemed by a box on `/fed/join`, never peeked by
+		// a browser — the landing page has nothing to say about one.
+		if invite.kind == InviteKind::Node {
+			return Err(DbError::NotFound);
+		}
 
-		let site = invite
-			.site
-			.and_then(|s| self.sites.get(&s))
-			.ok_or(DbError::NotFound)?;
 		Ok(InvitePeek {
 			kind: invite.kind,
 			user: invite.user.to_owned(),
-			site_name: site.read().unwrap().name.to_owned(),
 			expires: invite.expires,
 		})
 	}
@@ -498,17 +438,16 @@ impl DBAuth {
 		secret: &str,
 		user: &str,
 		pass: &str,
-	) -> Result<(User, Site, usize), DbError> {
+	) -> Result<(User, usize), DbError> {
 		let now = get_secs();
 
-		let (site_id, kind, user, claims) = {
+		let (kind, user, claims) = {
 			let invite = self.invites.get(&id).ok_or(DbError::NotFound)?;
 			if invite.expired(now) {
 				return Err(DbError::NotFound);
 			}
 			invite.verify(secret)?;
 			(
-				invite.site.ok_or(DbError::NotFound)?,
 				invite.kind,
 				if invite.user.is_empty() {
 					user.to_owned()
@@ -521,23 +460,18 @@ impl DBAuth {
 
 		match kind {
 			InviteKind::Enroll => {
-				self.new_user(&user, pass, site_id)?;
+				self.new_user(&user, pass, Role::Member)?;
 				if !claims.is_empty() {
-					let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
-					let mut site = site.write().unwrap();
-					let u = site.users.get_mut(&user).ok_or(DbError::NotFound)?;
-					u.claims = claims;
+					let u = self.users.get(&user).ok_or(DbError::NotFound)?;
+					u.write().unwrap().claims = claims;
 				}
 			},
 			InviteKind::Reset => {
-				let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
-				let mut site = site.write().unwrap();
-				let u = site.users.get_mut(&user).ok_or(DbError::NotFound)?;
-				u.reset_pass(None, pass)?;
+				let u = self.users.get(&user).ok_or(DbError::NotFound)?;
+				u.write().unwrap().reset_pass(None, pass)?;
 			},
-			// Unreachable through the public door (a node invite carries no
-			// site, so the `ok_or` above already refused), and spelled out
-			// anyway: a box does not enrol by picking a password.
+			// A box does not enrol by picking a password — its door is
+			// `/fed/join`.
 			InviteKind::Node => return Err(DbError::NotFound),
 		}
 
@@ -545,9 +479,8 @@ impl DBAuth {
 		// redemptions can't both get here.
 		self.invites.remove(&id);
 
-		let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
-		let site = site.read().unwrap();
-		let u = site.users.get(&user).ok_or(DbError::NotFound)?;
-		Ok((u.clone(), site.clone(), site.max_age))
+		let u = self.users.get(&user).ok_or(DbError::NotFound)?;
+		let u = u.read().unwrap();
+		Ok((u.clone(), self.max_age))
 	}
 }

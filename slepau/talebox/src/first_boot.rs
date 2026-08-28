@@ -15,6 +15,7 @@
 //! | family root key | file absent | minted by `RootKey::load_or_mint` |
 //! | the placement doc | absent from the pool | epoch 1, this node, root tier — signed and printed |
 //! | the front door | — | nothing to install: the binary routes itself (`crate::web`); the URL is printed |
+//! | the first super | nobody in auth's DB | the account prompt: username + password, written into auth's DB (docs/auth_roles.md, Decision 3) |
 //! | escrow (object #0) | absent from the pool | the ceremony: passphrase generated, printed once, human confirms |
 //!
 //! Federation's *join* ceremony runs inline: a box joining an existing
@@ -151,11 +152,16 @@ pub fn run() -> PoolResult<()> {
 	match path {
 		BootPath::AlreadySetup => {
 			// Everything's in place. Say nothing — serve's banner is the
-			// signal that the box is up.
+			// signal that the box is up. The invariants are still checked
+			// like every other: a box set up by hand that has no super gets
+			// the same prompt on its next interactive boot.
 			ensure_doc(&pool)?;
+			ensure_super(&pool)?;
 			ensure_escrow(&pool)?;
 			Ok(())
 		},
+		// A joiner mints **no** super: the household's people live where
+		// auth's pen is, and this box just joined somebody else's household.
 		BootPath::JoinExisting => {
 			join_ceremony(&data_dir, &pool)?;
 			announce_front_door();
@@ -166,6 +172,7 @@ pub fn run() -> PoolResult<()> {
 		BootPath::NewHousehold => {
 			ensure_doc(&pool)?;
 			announce_front_door();
+			ensure_super(&pool)?;
 			ensure_escrow(&pool)?;
 			println!();
 			println!("You're live, have fun!");
@@ -543,6 +550,109 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	let _ = pool.escrow_put(&escrow)?;
 	println!("Recovery kit: sealed.");
 	Ok(())
+}
+
+/// **The first super, minted at the terminal** (docs/auth_roles.md,
+/// Decision 3): the box's owner is the person at the TTY during the
+/// ceremony, not whoever races to a URL. After this, every account enters
+/// through an invite.
+///
+/// Same TTY rule as the escrow: non-interactive refuses with instructions
+/// rather than minting an account nobody named. Quiet when auth's DB
+/// already holds a super — which is every boot after the first.
+fn ensure_super(pool: &Pool) -> PoolResult<()> {
+	let conf = auth::serve::conf();
+	let path = Path::new(conf.db_path.as_str());
+	let mut db: auth::db::DBAuth = if path.is_file() {
+		let text = std::fs::read_to_string(path)
+			.map_err(|err| PoolError::Io(format!("Reading {}: {err}", path.display())))?;
+		serde_json::from_str(&text).map_err(|err| {
+			PoolError::Refused(format!(
+				"Your people file at {} doesn't parse: {err}",
+				path.display()
+			))
+		})?
+	} else {
+		// No file, but the pool holds a sealed copy: recovery brings the
+		// family back, super included — nothing to invent here.
+		if pool
+			.latest_head(&conf.pool_dataset)
+			.ok()
+			.flatten()
+			.is_some()
+		{
+			return Ok(());
+		}
+		Default::default()
+	};
+	if db.has_super() {
+		return Ok(());
+	}
+
+	if !is_tty() {
+		return Err(PoolError::Refused(
+			"Nobody holds this box yet, and this isn't an interactive terminal. Run \
+			 `talebox` once in a terminal (e.g. over SSH) to pick your username and \
+			 password, or set TALEBOX_FIRST_BOOT=0 if you've set the account up \
+			 yourself."
+				.into(),
+		));
+	}
+
+	println!();
+	println!("Your account — the box's first admin.");
+	println!("Everyone else joins by invite link, later, from your desk.");
+	loop {
+		let user = ask("Username: ")?;
+		let pass = ask("Password: ")?;
+		match db.new_user(&user, &pass, auth::user::Role::Super) {
+			Ok(()) => break,
+			Err(err) => println!("{}", refusal(&err)),
+		}
+	}
+	save_auth_db(path, &db)?;
+	println!("Account saved. Sign in at the front door with it.");
+	Ok(())
+}
+
+/// One prompt, one line back. EOF is a refusal, not a default: an account
+/// nobody named is the thing this ceremony exists to never mint.
+fn ask(prompt: &str) -> PoolResult<String> {
+	print!("{prompt}");
+	io::stdout().flush().ok();
+	match io::stdin().lock().lines().next() {
+		Some(Ok(s)) => Ok(s.trim().to_owned()),
+		_ => Err(PoolError::Refused(
+			"No answer — re-run to finish setting up.".into(),
+		)),
+	}
+}
+
+/// A refusal a person at a terminal can act on. The DB's errors carry the
+/// human sentence already; this just unwraps it.
+fn refusal(err: &common::utils::DbError) -> String {
+	use common::utils::DbError;
+	match err {
+		DbError::InvalidUsername(v) | DbError::InvalidPassword(v) => (*v).to_owned(),
+		DbError::UserTaken => "That name is taken.".to_owned(),
+		DbError::Custom(v) => v.clone(),
+		err => format!("{err:?}"),
+	}
+}
+
+/// Same tmp-then-rename `common::init::save_db` does, so an interrupted
+/// write can't leave a truncated DB behind — and the same debug/release
+/// split (`style.md`, "Debug vs Release Serialization").
+fn save_auth_db(path: &Path, db: &auth::db::DBAuth) -> PoolResult<()> {
+	#[cfg(debug_assertions)]
+	let data = serde_json::to_string_pretty(db).unwrap();
+	#[cfg(not(debug_assertions))]
+	let data = serde_json::to_string(db).unwrap();
+
+	let tmp = path.with_extension("json.tmp");
+	std::fs::write(&tmp, &data)
+		.and_then(|()| std::fs::rename(&tmp, path))
+		.map_err(|err| PoolError::Io(format!("Writing {}: {err}", path.display())))
 }
 
 /// Is this a fresh box — no PASETO keys and no pool yet? Used to decide

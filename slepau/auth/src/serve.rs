@@ -118,51 +118,30 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// Admin Actions V
 		.merge(
 			Router::new()
-				// Get/Modify Admin
+				// The one people list; role edits ride `put_user` and the DB
+				// refuses what only a super may do (docs/auth_roles.md).
 				.route(
-					"/admins",
-					get(ends::admin::get_admins).post(ends::admin::post_admin),
-				)
-				.route(
-					"/admins/{id}",
-					put(ends::admin::put_admin).delete(ends::admin::del_admin),
-				)
-				.route("/admins/{id}/revoke", post(ends::admin::post_revoke_admin))
-				// Only Super ^as
-				.layer(axum::middleware::from_fn(
-					crate::validate::flow::only_supers,
-				))
-				// Get/Modify Site
-				.route(
-					"/sites",
-					get(ends::admin::get_sites).post(ends::admin::post_site),
-				)
-				.route(
-					"/sites/{site_id}",
-					put(ends::admin::put_site).delete(ends::admin::del_site),
-				)
-				// Get/Modify User
-				.route(
-					"/sites/{site_id}/users",
+					"/users",
 					get(ends::admin::get_users).post(ends::admin::post_user),
 				)
 				.route(
-					"/sites/{site_id}/users/{id}",
+					"/users/{id}",
 					patch(ends::admin::put_user).delete(ends::admin::del_user),
 				)
-				.route(
-					"/sites/{site_id}/users/{id}/revoke",
-					post(ends::admin::post_revoke_user),
-				)
+				.route("/users/{id}/revoke", post(ends::admin::post_revoke_user))
+				// A departed name, handed to its next holder (super only).
+				.route("/users/{id}/reclaim", post(ends::admin::post_reclaim))
 				// Service accounts, and the single-use enrollment links
-				.route("/sites/{site_id}/services", post(ends::admin::post_service))
+				.route("/services", post(ends::admin::post_service))
 				.route(
-					"/sites/{site_id}/invites",
+					"/invites",
 					get(ends::admin::get_invites).post(ends::admin::post_invite),
 				)
+				.route("/invites/{id}", delete(ends::admin::del_invite))
+				// The box settings — what the old site's max_age/claims became.
 				.route(
-					"/sites/{site_id}/invites/{id}",
-					delete(ends::admin::del_invite),
+					"/settings",
+					get(ends::admin::get_settings).put(ends::admin::put_settings),
 				)
 				// The three ceremonies. Thin endpoints over `crate::fed`,
 				// which is thin over `common::federation` — the click that

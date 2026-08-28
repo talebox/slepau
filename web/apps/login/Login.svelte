@@ -20,7 +20,6 @@
 		return p;
 	}
 
-	let as_admin = false;
 	let form;
 
 	function getValues() {
@@ -33,7 +32,6 @@
 	function onLogin() {
 		fetchJson(`/auth/login`, {
 			body: getValues(),
-			query: { admin: as_admin },
 		}).then(() => {
 			// `?path=` is the complete redirect target — the referring app
 			// passes its own `location.pathname`, prefix and all. Never
@@ -49,12 +47,6 @@
 			notifications.add("Password changed — sign in with the new one.");
 		}, notifications.addError);
 	}
-	function onRegister() {
-		fetchJson(`/auth/register`, { body: getValues() }).then(() => {
-			navigate("/login");
-			notifications.add("You're registered — sign in.");
-		}, notifications.addError);
-	}
 
 	const linkProps = ({ isCurrent }) => ({
 		class: c("a", isCurrent && "current"),
@@ -67,7 +59,6 @@
 		{#if !is_invite}
 			<nav class="frw grow-c" style="margin-block: 20px;">
 				<Link to="./" replace getProps={linkProps}>Login</Link>
-				<Link to="register" replace getProps={linkProps}>Register</Link>
 				<Link to="reset" replace getProps={linkProps}>Reset</Link>
 			</nav>
 		{/if}
@@ -77,61 +68,30 @@
 		<Route>
 			<input name="user" placeholder="Username 🙂" />
 			<input type="password" name="pass" placeholder="Password 🔑" />
-			<label
-				style="display: flex;align-items:center;gap:1em;justify-content:center"
-			>
-				<input
-					style="width:auto"
-					type="checkbox"
-					bind:checked={as_admin}
-				/>
-				as admin?
-			</label>
 			<button type="submit" on:click|preventDefault={onLogin}
 				>Login</button
 			>
+			<!-- No self-service reset: the household's recovery path is a
+			     person. Becoming a member is an invite link too — there is no
+			     Register tab. -->
+			<p class="hint">
+				Forgot your password? Ask your admin for a reset link.
+			</p>
 		</Route>
 		<Route path="reset">
 			<input name="user" placeholder="Username 🙂" />
 			<input
 				type="password"
-				name="pass_old"
+				name="old_pass"
 				placeholder="Old Password 🗝️"
 			/>
 			<input type="password" name="pass" placeholder="New Password 🔑" />
 			<button type="submit" on:click|preventDefault={onReset}
 				>Reset Password</button
 			>
-		</Route>
-		<Route path="register">
-			<input
-				name="user"
-				pattern={process.env.REGEX_USERNAME}
-				placeholder="Username 🙂"
-			/>
-			<span class="error-hint">{process.env.REGEX_USERNAME_HUMAN}</span>
-			<input
-				type="password"
-				name="pass"
-				pattern={process.env.REGEX_PASSWORD}
-				placeholder="Password 🔑"
-			/>
-			<span class="error-hint">{process.env.REGEX_PASSWORD_HUMAN}</span>
-			<input
-				type="password"
-				on:input={(e) =>
-					e.target.setCustomValidity(
-						e.target.value != e.target.form.elements["pass"].value
-							? "Doesn't match"
-							: "",
-					)}
-				placeholder="Password again 🔐"
-			/>
-			<span class="error-hint">Doesn't match</span>
-
-			<button type="submit" on:click|preventDefault={onRegister}
-				>Register</button
-			>
+			<p class="hint">
+				Forgot the old one? Ask your admin for a reset link.
+			</p>
 		</Route>
 	</form>
 </Router>
@@ -139,6 +99,11 @@
 <style>
 	input:invalid {
 		background: #f008;
+	}
+	.hint {
+		font-size: 0.85em;
+		opacity: 0.75;
+		text-align: center;
 	}
 	.error-hint {
 		color: #f00c;

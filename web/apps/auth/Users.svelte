@@ -1,6 +1,7 @@
 <script>
 	import { navigate } from "routing";
 	import { BASE, at } from "./base";
+	import { user_promise } from "@stores/user";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -11,7 +12,6 @@
 	import Loading from "@comps/Loading.svelte";
 	import InviteLink from "./InviteLink.svelte";
 
-	export let site_id;
 	/** A reset link we just minted, secret and all. */
 	let reset_link;
 	let filter;
@@ -20,6 +20,10 @@
 	let done = false;
 	// Showing delete confirm
 	let show_delete, show_new, show_reset_pass;
+
+	/** Only a super changes roles; the select below hides otherwise. */
+	let am_super = false;
+	user_promise.then((u) => (am_super = !!u.claims.super)).catch(() => {});
 
 	/** The one claim auth knows the shape of. */
 	const HOME = "home";
@@ -75,7 +79,7 @@
 	function refresh(more = false) {
 		const after = more ? items[items.length - 1]?.user : undefined;
 		return actions
-			.get_users(site_id, { any: filter, after })
+			.get_users({ any: filter, after })
 			.then((v) => v.json())
 			.then((v) => {
 				if (after) {
@@ -101,7 +105,7 @@
 		if (yes && selected) {
 			const [username, pass] = selected;
 			actions
-				.mod_user(site_id, username, {pass})
+				.mod_user(username, { pass })
 				.then(() => refresh())
 				.then(() => {
 					notifications.add(`Password set for ${username}.`);
@@ -118,7 +122,7 @@
 		let username = selected[0];
 		if (yes && selected) {
 			actions
-				.new_user(site_id, selected)
+				.new_user(selected)
 				.then(() => refresh())
 				.then(() => {
 					notifications.add(`${username} created.`);
@@ -135,7 +139,7 @@
 		let username = selected.user;
 		if (yes && selected) {
 			actions
-				.del_user(site_id, selected.user)
+				.del_user(selected.user)
 				.then(() => refresh())
 				.then(() => notifications.add(`${username} deleted.`))
 				.catch(notifications.addError);
@@ -145,7 +149,7 @@
 	}
 	function on_save(user) {
 		actions
-			.mod_user(site_id, user.user, user)
+			.mod_user(user.user, user)
 			.then(() => refresh())
 			.then(() => notifications.add(`${user.user} saved.`))
 			.catch(notifications.addError);
@@ -167,14 +171,14 @@
 	/// member opens to pick their own.
 	function reset_link_for(username) {
 		actions
-			.new_invite(site_id, { user: username, kind: "reset" })
+			.new_invite({ user: username, kind: "reset" })
 			.then((v) => v.json())
 			.then((v) => (reset_link = v))
 			.catch(notifications.addError);
 	}
 	function revoke(username) {
 		actions
-			.revoke_user(site_id, username)
+			.revoke_user(username)
 			.then(() => refresh())
 			.then(() => notifications.add(`${username}'s tokens refused.`))
 			.catch(notifications.addError);
@@ -211,13 +215,12 @@
 <!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md.
      The heading narrows from the left, so the floated button stays put. -->
 <h1 class="notch-clear">
-	Users of <code>{site_id}</code>
+	People
 	<button
 		class="icon"
 		title="Invite links"
 		style="float:right;width:1.6em;height:1.6em;padding:.2em"
-		on:click={() =>
-			navigate(at(`/sites/${site_id}/invites`))}
+		on:click={() => navigate(at(`/invites`))}
 	>
 		<svg fill="currentColor" viewBox="0 0 16 16">
 			<path
@@ -261,6 +264,9 @@
 				<details class="slice">
 					<summary>
 						<code>{user.user}</code>
+						{#if user.role !== "member"}
+							<span class="badge role">{user.role}</span>
+						{/if}
 						<div style="flex-grow:1" />
 
 						<code>{Object.entries(user.claims).length} claims</code>
@@ -315,6 +321,31 @@
 					</details>
 
 					<details>
+						<summary>Role: <code><b>{user.role}</b></code></summary>
+						<p>
+							A <b>member</b> uses the apps. An <b>admin</b> holds the
+							desk — people, invites, the family ceremonies. A
+							<b>super</b> also hands out roles and reads the activity
+							log. One record either way: promoting someone keeps their
+							password, their things, their devices.
+						</p>
+						{#if am_super}
+							<select class="border" bind:value={user.role}>
+								{#each ["member", "admin", "super"] as role}
+									<option value={role}>{role}</option>
+								{/each}
+							</select>
+							<p class="hint">
+								Takes effect when you Save below. Stepping someone down
+								signs them out everywhere — and there's always at least
+								one active super.
+							</p>
+						{:else}
+							<p class="hint">Only a super changes roles.</p>
+						{/if}
+					</details>
+
+					<details>
 						<summary>
 							Sessions: <code>{user.sessions?.length ?? 0}</code>
 						</summary>
@@ -347,10 +378,8 @@
 							Revoking marks <b>now</b> as the watermark for the name
 							<code>{user.user}</code>: every token issued up to this
 							second is refused the next time it's presented,
-							<b>everywhere</b> — not just this app. Because a token
-							only carries the name, this also covers that name on
-							other sites and on the admin door. Nothing is pushed to
-							the browser — it keeps a cookie that has stopped
+							<b>everywhere</b> — not just this app. Nothing is pushed
+							to the browser — it keeps a cookie that has stopped
 							working, and the member signs in again.
 						</p>
 						{#if user.revoked_at}
@@ -500,7 +529,7 @@
 			{/each}
 		{/if}
 		{#if items?.length === 0}
-			<div>No users yet.</div>
+			<div>Nobody yet.</div>
 		{/if}
 	</div>
 
@@ -573,6 +602,9 @@
 	}
 	.badge.ok {
 		background: color-mix(in oklch, var(--tone-ok) 25%, transparent);
+	}
+	.badge.role {
+		background: color-mix(in oklab, var(--links) 35%, transparent);
 	}
 	.badge.bad {
 		background: color-mix(in oklch, var(--tone-bad) 25%, transparent);

@@ -58,7 +58,6 @@ pub struct DeskView {
 #[derive(Serialize)]
 pub struct DeskCounts {
 	pub people: usize,
-	pub sites: usize,
 	pub boxes: usize,
 	pub waiting: usize,
 	pub epoch: u64,
@@ -89,9 +88,6 @@ pub async fn get_desk(
 	Ok(Json(DeskView {
 		counts: DeskCounts {
 			people: db.people(),
-			// The same answer the Sites page gets, from the same method: a
-			// house line that counted differently would be a second truth.
-			sites: db.get_sites(&user_claims.user, None)?.total,
 			boxes: doc.as_ref().map(|d| d.nodes.len()).unwrap_or(0),
 			waiting: joins.len(),
 			epoch: doc.as_ref().map(|d| d.doc_epoch).unwrap_or(0),

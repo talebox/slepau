@@ -5,10 +5,7 @@ use common::{
 use regex::Regex;
 use serde::Deserialize;
 
-use super::{
-	site::{AdminView, SiteId, SiteView},
-	DBAuth,
-};
+use super::DBAuth;
 use crate::user::UserView;
 
 #[derive(Deserialize)]
@@ -27,109 +24,18 @@ impl AnyFilter {
 }
 
 impl DBAuth {
-	pub fn get_admins(
-		&self,
-		super_admin: &str,
-		filter: Option<AnyFilter>,
-	) -> Result<DataSlice<AdminView>, DbError> {
-		// Make sure it's a super admin
-		self.assert_super(super_admin)?;
-
-		// Make a view of admins
-		let filter_regex = filter.as_ref().and_then(|f| f.to_regex());
-		let admins = self.admins.values().filter_map(|v| {
-			let v = v.read().unwrap();
-			if filter
-				.as_ref()
-				.map(|filter| match filter {
-					AnyFilter::Id(_id) => true,
-					AnyFilter::String(name) => {
-						if let Some(regex) = &filter_regex {
-							regex.is_match(&v.user.user)
-						} else {
-							v.user.user.contains(name.as_str())
-						}
-					},
-				})
-				.unwrap_or(true)
-			{
-				Some(AdminView::from(&*v))
-			} else {
-				None
-			}
-		});
-
-		Ok(DataSlice {
-			items: admins.clone().take(10).collect(),
-			total: admins.clone().count(),
-		})
-	}
-
-	/// We'll only do get_sites, no specific endpoint by id needed
-	pub fn get_sites(
-		&self,
-		admin: &str,
-		filter: Option<AnyFilter>,
-	) -> Result<DataSlice<SiteView>, DbError> {
-		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-		let admin = admin.read().unwrap();
-		let sites = admin
-			.sites
-			.iter()
-			.filter_map(|s| s.upgrade())
-			.filter_map(|s| {
-				let s = s.read().unwrap();
-
-				if filter
-					.as_ref()
-					.map(|filter| match filter {
-						AnyFilter::Id(id) => s.id == *id,
-						AnyFilter::String(name) => s.name.contains(name.as_str()),
-					})
-					.unwrap_or(true)
-				{
-					let mut sv = SiteView::from(&*s);
-					sv.hosts = self
-						.hosts
-						.iter()
-						.filter_map(|(h, site)| {
-							if site
-								.upgrade()
-								.map(|_s| _s.read().unwrap().id == s.id)
-								.unwrap_or(false)
-							{
-								Some(h.to_owned())
-							} else {
-								None
-							}
-						})
-						.collect();
-					Some(sv)
-				} else {
-					None
-				}
-			});
-
-		Ok(DataSlice {
-			items: sites.clone().take(10).collect(),
-			total: sites.clone().count(),
-		})
-	}
-	/// We'll only do get_sites, no specific endpoint by id needed
+	/// The house's people, filtered and paged. One list — the role is a
+	/// column, not a second page.
 	pub fn get_users(
 		&self,
 		admin: &str,
-		site_id: SiteId,
 		filter: Option<AnyFilter>,
 		after: Option<String>,
 	) -> Result<DataSlice<UserView>, DbError> {
-		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-		let admin = admin.read().unwrap();
-		let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
-		let site = site.read().unwrap();
+		self.assert_admin(admin)?;
 
 		let filter_regex = filter.as_ref().and_then(|f| f.to_regex());
-		let users = site.users.values().filter(|v| {
+		let users = self.users.values().map(|v| v.read().unwrap()).filter(|v| {
 			filter
 				.as_ref()
 				.map(|filter| match filter {
@@ -155,9 +61,9 @@ impl DBAuth {
 						.unwrap_or(false)
 				})
 				.take(10)
-				.map(UserView::from)
+				.map(|u| UserView::from(&*u))
 				.collect(),
-			total: users.clone().count(),
+			total: users.count(),
 		})
 	}
 }

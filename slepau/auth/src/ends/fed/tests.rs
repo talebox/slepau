@@ -11,7 +11,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use auth::db::{invite::NodeGrant, site::SiteSet};
+use auth::{db::invite::NodeGrant, user::Role};
 use axum::{body::Body, http::Request, Router};
 use common::federation::{Doc, Fed, SignedDoc, Tier};
 use hyper::StatusCode;
@@ -58,16 +58,9 @@ pub(crate) fn household(test: &str) -> (LockedAtomic<DBAuth>, Arc<Ceremony>) {
 		.unwrap();
 
 	let mut db = DBAuth::default();
-	db.new_admin("john12", "john12").unwrap();
-	let site_id = db.new_site("john12").unwrap();
-	db.mod_site("john12", site_id, SiteSet {
-		name: "Default Site".into(),
-		hosts: vec!["any".into()],
-		max_age: 60 * 60 * 24,
-		claims: Default::default(),
-	})
-	.unwrap();
-	db.new_user("grandma", "grandma's pass", site_id).unwrap();
+	db.new_user("john12", "john12", Role::Super).unwrap();
+	db.new_user("grandma", "grandma's pass", Role::Member)
+		.unwrap();
 
 	(
 		Arc::new(RwLock::new(db)),
@@ -121,9 +114,8 @@ pub(crate) async fn login_as(
 	ceremony: &Arc<Ceremony>,
 	user: &str,
 	pass: &str,
-	admin: bool,
 ) -> String {
-	let uri = if admin { "/login?admin=true" } else { "/login" };
+	let uri = "/login";
 	let router = Router::new()
 		.route("/login", axum::routing::post(crate::ends::login))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
@@ -205,8 +197,8 @@ fn with_body(
 #[tokio::test]
 async fn only_an_admin_reaches_a_ceremony() {
 	let (db, ceremony) = household("gate");
-	let capless = login_as(&db, &ceremony, "grandma", "grandma's pass", false).await;
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let capless = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	for (method, uri, body) in ceremonies() {
 		let anonymous = call(&db, &ceremony, with_body(method, uri, &body, None)).await;
@@ -243,7 +235,7 @@ async fn only_an_admin_reaches_a_ceremony() {
 #[tokio::test]
 async fn an_enrollment_secret_is_single_use() {
 	let (db, ceremony) = household("single_use");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	let minted = call(
 		&db,
@@ -372,7 +364,7 @@ async fn a_box_with_no_doc_answers_not_found() {
 #[tokio::test]
 async fn approving_through_the_door_enrols_at_the_offered_tier() {
 	let (db, ceremony) = household("approve");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let before = ceremony.doc().unwrap().doc_epoch;
 
 	let id = db
@@ -431,7 +423,7 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 #[tokio::test]
 async fn the_flip_door_refuses_what_it_cannot_fence() {
 	let (db, ceremony) = household("flip");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let me = ceremony.me().unwrap();
 
 	// A peer this box has no wire to.
@@ -550,7 +542,7 @@ async fn mint(
 #[tokio::test]
 async fn a_mint_carries_every_field_the_admin_screen_reads() {
 	let (db, ceremony) = household("mint_shape");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
 
 	for field in READ_BY_THE_SCREEN {
@@ -592,7 +584,7 @@ async fn a_mint_carries_every_field_the_admin_screen_reads() {
 #[tokio::test]
 async fn a_founding_box_mints_an_invite_with_no_address_in_it() {
 	let (db, ceremony) = household("mint_addrs");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
 	assert_eq!(
 		minted["addrs"],
@@ -608,7 +600,7 @@ async fn a_founding_box_mints_an_invite_with_no_address_in_it() {
 #[tokio::test]
 async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 	let (db, ceremony) = household("blob_shape");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "blind", "south").await;
 
 	// web/apps/auth/NodeInviteLink.svelte, lines 17-23.
@@ -657,7 +649,7 @@ async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 #[tokio::test]
 async fn generate_js_fixtures() {
 	let (db, ceremony) = household("js_fixtures");
-	let admin = login_as(&db, &ceremony, "john12", "john12", true).await;
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	let mut cases = vec![];
 	// A founding box's mint: `addrs` empty, which is every real first invite.

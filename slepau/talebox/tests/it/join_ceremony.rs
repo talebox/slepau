@@ -29,7 +29,7 @@ use crate::node::{self, founded, json, request, until, Node, Spawn, CEREMONY};
 /// ceremony is a diff against, and the founding ceremony is what signs it.
 fn north(test: &str) -> Node { founded("join", test, &[]) }
 
-fn admin_cookie(box_: &Node) -> String { node::super_admin(box_, "john12", "john12") }
+fn admin_cookie(box_: &Node) -> String { node::login_admin(box_, "john12", "john12") }
 
 /// Mints a node invite the way the admin screen does, and hands back the blob
 /// `NodeInviteLink.svelte` would put in the QR code — the five fields, built
@@ -205,8 +205,7 @@ fn a_member_logs_in_without_a_ceremony() {
 	assert_eq!(status, 200, "an admin reaches the ceremony list:\n{res}");
 
 	// A capless member: one POST, no approval, no signature, no epoch.
-	let site = node::site_id(&north, &cookie);
-	node::new_member(&north, &cookie, &site, "grandma", "grandma's pass");
+	node::new_member(&north, &cookie, "grandma", "grandma's pass");
 	let before = north.epoch();
 	let (status, res) = request(
 		north.ports.auth,

@@ -53,7 +53,8 @@ fn with_a_note(test: &str) -> (Node, String, String) {
 	// own passphrase is testing a different ceremony. "Printed once" means
 	// this is the only place it will ever appear.
 	let passphrase = passphrase_of(&box_.output());
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	// The founding ceremony minted john12; here they just sign in.
+	let cookie = node::login_admin(&box_, "john12", "john12");
 	// One note, so "everything" has a referent a human would recognize.
 	node::write_note(&box_, &cookie, "# Groceries\nmilk, bread");
 	// Then off: one SIGTERM saves every DB and seals it into the pool. A kit
@@ -294,12 +295,12 @@ fn a_session_outlives_its_box_but_not_its_ttl() {
 	let box_ = Spawn::new("recovery", "ttl").start();
 	box_.waits_up();
 	let admin = node::super_admin(&box_, "john12", "john12");
-	let site = node::site_id(&box_, &admin);
-	// A TTL short enough to wait out. It has to be set on the site, because
-	// the site's `max_age` is what a mint carries — the same clock a family's
-	// tokens really run on, set before the session under test is minted.
-	node::set_site_max_age(&box_, &admin, &site, 3);
-	node::new_member(&box_, &admin, &site, "grandma", "grandma's pass");
+	// A TTL short enough to wait out. It has to be set on the box's settings,
+	// because the box's `max_age` is what a mint carries — the same clock a
+	// family's tokens really run on, set before the session under test is
+	// minted.
+	node::set_max_age(&box_, &admin, 3);
+	node::new_member(&box_, &admin, "grandma", "grandma's pass");
 	let cookie = node::login(&box_, "grandma", "grandma's pass");
 
 	// Alive now.

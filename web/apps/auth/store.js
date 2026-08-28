@@ -6,28 +6,24 @@ export const actions = {
 	// landing that asked three doors for one screen would 429 on a slow phone.
 	get_desk: () => fetchE("/auth/desk"),
 
-	get_sites: (filter) => fetchE("/auth/sites", { query: filter }),
-	new_site: () => fetchE("/auth/sites", { method: "POST" }),
-	mod_site: (site_id, site) => fetchJson(`/auth/sites/${site_id}`, { method: "PUT", body: site }),
-	del_site: (site_id) => fetchE(`/auth/sites/${site_id}`, { method: "DELETE" }),
+	// One list of people — the role is a field on the record, so there is no
+	// second (admins) namespace and no site scope (docs/auth_roles.md).
+	get_users: (filter) => fetchE(`/auth/users`, { query: filter }),
+	revoke_user: (user_id) => fetchE(`/auth/users/${user_id}/revoke`, { method: "POST" }),
+	new_user: (user) => fetchJson(`/auth/users`, { method: "POST", body: user }),
+	mod_user: (user_id, user) => fetchJson(`/auth/users/${user_id}`, { method: "PATCH", body: user }),
+	del_user: (user_id) => fetchE(`/auth/users/${user_id}`, { method: "DELETE" }),
 
-	get_users: (site_id, filter) => fetchE(`/auth/sites/${site_id}/users`, { query: filter }),
-	revoke_user: (site_id, user_id) => fetchE(`/auth/sites/${site_id}/users/${user_id}/revoke`, { method: "POST" }),
-	new_user: (site_id, user) => fetchJson(`/auth/sites/${site_id}/users`, { method: "POST", body: user }),
-	mod_user: (site_id, user_id, user) => fetchJson(`/auth/sites/${site_id}/users/${user_id}`, { method: "PATCH", body: user }),
-	del_user: (site_id, user_id) => fetchE(`/auth/sites/${site_id}/users/${user_id}`, { method: "DELETE" }),
+	get_invites: () => fetchE(`/auth/invites`),
+	new_invite: (invite) => fetchJson(`/auth/invites`, { method: "POST", body: invite }),
+	del_invite: (id) => fetchE(`/auth/invites/${id}`, { method: "DELETE" }),
 
-	get_invites: (site_id) => fetchE(`/auth/sites/${site_id}/invites`),
-	new_invite: (site_id, invite) => fetchJson(`/auth/sites/${site_id}/invites`, { method: "POST", body: invite }),
-	del_invite: (site_id, id) => fetchE(`/auth/sites/${site_id}/invites/${id}`, { method: "DELETE" }),
+	new_service: (service) => fetchJson(`/auth/services`, { method: "POST", body: service }),
 
-	new_service: (site_id, service) => fetchJson(`/auth/sites/${site_id}/services`, { method: "POST", body: service }),
-
-	get_admins: (filter) => fetchE(`/auth/admins`, { query: filter }),
-	revoke_admin: (user_id) => fetchE(`/auth/admins/${user_id}/revoke`, { method: "POST" }),
-	new_admin: (admin) => fetchJson(`/auth/admins`, { method: "POST", body: admin }),
-	mod_admin: (user_id, admin) => fetchJson(`/auth/admins/${user_id}`, { method: "PUT", body: admin }),
-	del_admin: (user_id) => fetchE(`/auth/admins/${user_id}`, { method: "DELETE" }),
+	// The box settings — how long a login lasts, and the household's default
+	// claims. What the old per-site settings became.
+	get_settings: () => fetchE(`/auth/settings`),
+	set_settings: (settings) => fetchJson(`/auth/settings`, { method: "PUT", body: settings }),
 
 	// The four ceremonies. Every write below signs the placement doc at
 	// epoch+1 with the family root key — the click *is* the signature.
@@ -121,8 +117,8 @@ export const INVITE_AGES = [
 	[60 * 60 * 24 * 7, "7d"],
 ];
 
-/** The lifetimes worth a tap on a site's login. No cap on this one. */
-export const SITE_AGES = [
+/** The lifetimes worth a tap on the box's login. No cap on this one. */
+export const LOGIN_AGES = [
 	[60 * 60, "1h"],
 	[60 * 60 * 8, "8h"],
 	[60 * 60 * 24, "1d"],

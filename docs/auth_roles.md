@@ -1,5 +1,11 @@
 # Auth — people, roles, and the one door (decisions)
 
+> **Status: executed, 2026-08-28.** The fold, the role field, the
+> first-boot super, the login page and the desk all landed; the DB
+> migration is `auth/src/db/data.rs` (version 1, collisions refuse the
+> boot). The "Ground truth" section below describes the code as it *was*
+> — kept as the record of why.
+
 This is the session `docs/ui/plan.md` parked ("login's open questions,
 parked for their own session"), widened to the question under it: is the
 site, and the user→site distinction, earning its keep? Answer below: no.

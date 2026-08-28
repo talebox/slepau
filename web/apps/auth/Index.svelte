@@ -14,8 +14,8 @@
 	 *              Not gated: it is yours, not the panel's. The identity card's
 	 *              "Settings" points here from every island.
 	 *   everything else  the admin panel — `AdminPanel.svelte`, behind
-	 *              `user_assert_admin`. Sites, people, the federation
-	 *              ceremonies.
+	 *              `user_assert_admin`. People, invites, settings, the
+	 *              federation ceremonies.
 	 *
 	 * They used to be one gated block; the account page pulled them apart so a
 	 * member can reach their own photo without being an admin.

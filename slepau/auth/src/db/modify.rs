@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
 	proquint::Proquint,
@@ -7,173 +7,92 @@ use common::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{
-	site::{AdminSet, SiteId, SiteSet},
-	DBAuth,
-};
-use crate::user::UserSet;
+use super::DBAuth;
+use crate::user::{Role, UserSet};
 
 impl DBAuth {
-	pub fn mod_site(
-		&mut self,
-		admin: &str,
-		site_id: SiteId,
-		v: SiteSet,
-	) -> Result<(), DbError> {
-		// Figure out if site belongs to user in question, or we're super admins
-		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
+	/// The one endpoint that edits a person. Admins edit members; touching
+	/// an admin or a super — and changing anybody's `role` — takes a super.
+	///
+	/// **Every demotion revokes** (docs/auth_roles.md, Decision 4): role
+	/// down, `active` off, a new password, or caps shrinking on a service.
+	/// The standing rides the token, so the token must die with it;
+	/// promotion simply waits for the next login.
+	pub fn mod_user(&mut self, actor: &str, user: &str, v: UserSet) -> Result<(), DbError> {
+		let target = self.users.get(user).cloned().ok_or(DbError::NotFound)?;
+		let (old_role, old_active, old_caps) = {
+			let t = target.read().unwrap();
+			(t.role, t.active, claimed_caps(&t.claims))
+		};
+		self.assert_may_manage(actor, old_role)?;
+
+		let new_role = v.role.unwrap_or(old_role);
+		let new_active = v.active.unwrap_or(old_active);
+		if new_role != old_role {
+			self.assert_super(actor)?;
+		}
+		// The last-super invariant: no edit — by anyone, including
+		// themselves — may leave the box without an active super.
+		if old_role == Role::Super
+			&& old_active
+			&& (new_role < Role::Super || !new_active)
+			&& !self.another_active_super(user)
 		{
-			let admin = admin.read().unwrap();
-			self.assert_site_access(&admin, site_id)?;
+			return Err(
+				"The house keeps at least one active super. Make somebody else super \
+				 first."
+					.into(),
+			);
 		}
 
-		let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
-		let site_weak = Arc::downgrade(site);
-		// Remove all hosts that point to the site
-		self.hosts.retain(|_, s| !s.ptr_eq(&site_weak));
-		// Add new hosts
-		self
-			.hosts
-			.extend(v.hosts.into_iter().map(|h| (h, site_weak.to_owned())));
-
-		// Parse claims
-		let claims = parse_claims(v.claims)?;
-
-		// Modify site
+		let mut revoke = new_role < old_role || (old_active && !new_active);
 		{
-			let mut site = site.write().unwrap();
-			site.max_age = v.max_age;
-			site.name = v.name;
-			site.claims = claims;
-		}
-		Ok(())
-	}
-	pub fn mod_admin(
-		&mut self,
-		super_admin: &str,
-		admin: &str,
-		v: AdminSet,
-	) -> Result<(), DbError> {
-		// Figure out if it's a super admin
-		self.assert_super(super_admin)?;
-		// An admin's claims aren't run through `parse_claims` (they arrive as
-		// JSON values already), but they are still claims and still mint
-		// tokens, so they meet the same refusals.
-		check_claims(&v.claims)?;
-
-		// Find admin
-		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-
-		let sites = v
-			.sites
-			.into_iter()
-			.map(|site_id| self.sites.get(&site_id).map(Arc::downgrade))
-			.collect::<Vec<_>>();
-		// If you couldn't find a site, return an error
-		if sites.iter().any(|v| v.is_none()) {
-			return Err(DbError::InvalidSite(
-				"Site not found. Make sure the site id's are correct.",
-			));
-		}
-
-		// Last minute checks
-		{
-			let admin = admin.read().unwrap();
-			let changing_themselves = super_admin == admin.user.user;
-			let turning_off_super = admin._super && !v._super;
-			let making_inactive = admin.user.active && !v.active;
-			if changing_themselves {
-				if turning_off_super {
-					return Err("You can't get rid of your powers.".into());
-				}
-				if making_inactive {
-					return Err("Your power is too strong to be disabled.".into());
-				}
-			}
-		}
-
-		// Modify admin
-		{
-			let mut admin = admin.write().unwrap();
-
-			admin.user.active = v.active;
-			admin.user.claims = v.claims.clone();
-			admin.sites = sites
-				.into_iter()
-				.map(|v| v.expect("Site should be good, we checked ^"))
-				.collect();
-			admin._super = v._super;
-		}
-
-		Ok(())
-	}
-	pub fn mod_user(
-		&mut self,
-		admin: &str,
-		site_id: SiteId,
-		user: &str,
-		v: UserSet,
-	) -> Result<(), DbError> {
-		// Find admin
-		let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-		let admin = admin.read().unwrap();
-		// Find site
-		let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
-
-		// Modify user
-		let mut revoked = false;
-		{
-			let mut site = site.write().unwrap();
-			let target = site.users.get_mut(user).ok_or(DbError::NotFound)?;
-			if let Some(active) = v.active {
-				target.active = active;
-			}
+			let mut t = target.write().unwrap();
+			t.role = new_role;
+			t.active = new_active;
 			if let Some(claims) = v.claims {
-				target.claims = parse_claims(claims)?;
+				let claims = parse_claims(claims)?;
+				// A grant that went away is a demotion too — a service whose
+				// caps shrank must not keep spending the old ones until TTL.
+				revoke |= old_caps.difference(&claimed_caps(&claims)).next().is_some();
+				t.claims = claims;
 			}
 			if let Some(pass) = v.pass {
-				target.reset_pass(None, &pass)?;
+				t.reset_pass(None, &pass)?;
 				// The help desk's password reset is a revocation: the sessions
 				// the old password opened stop, here and on the wire.
-				target.revoke(get_secs());
-				revoked = true;
+				revoke = true;
+			}
+			if revoke {
+				t.revoke(get_secs());
 			}
 		}
-		// Outside every guard above: `revocations()` reads each site, and the
-		// admin whose lock got us here is one of the readers.
-		drop(admin);
-		if revoked {
+		if revoke {
 			self.revoked(user);
 		}
 
 		Ok(())
 	}
+
 	/// Allows a user to modify certain fields of themselves
-	pub fn mod_user_self(
-		&mut self,
-		site_id: Option<SiteId>,
-		user: &str,
-		v: Value,
-	) -> Result<(), DbError> {
+	pub fn mod_user_self(&mut self, user: &str, v: Value) -> Result<(), DbError> {
 		let claims: ClaimPatch = serde_json::from_value(v).map_err(|_| DbError::AuthError)?;
-
-		if let Some(site_id) = site_id {
-			let site = self.sites.get(&site_id).ok_or(DbError::AuthError)?;
-			let mut site = site.write().unwrap();
-			let user = site.users.get_mut(user).ok_or(DbError::AuthError)?;
-			user
-				.claims
-				.extend(json!(claims).as_object().unwrap().clone());
-		} else {
-			let admin = self.admins.get_mut(user).ok_or(DbError::AuthError)?;
-			let user = &mut admin.write().unwrap().user;
-			user
-				.claims
-				.extend(json!(claims).as_object().unwrap().clone());
-		}
-
+		let user = self.users.get(user).ok_or(DbError::AuthError)?;
+		user
+			.write()
+			.unwrap()
+			.claims
+			.extend(json!(claims).as_object().unwrap().clone());
 		Ok(())
 	}
+}
+
+/// The caps a claims map grants, for the shrink check above.
+fn claimed_caps(claims: &BTreeMap<String, Value>) -> BTreeSet<String> {
+	claims
+		.get("caps")
+		.map(crate::caps_parse)
+		.unwrap_or_default()
 }
 
 #[derive(Deserialize, Serialize, Default)]

@@ -14,10 +14,10 @@ use serde_json::json as j;
 
 use super::{cookie_of, json, request, Node};
 
-/// The first `POST /register` on an empty DB is the bootstrap: it mints the
-/// super admin *and* the "Default Site" that answers any host. It hands back a
-/// sentence, not a session — the login is separate, and a super logs in with
-/// `?admin=true` because a super is not a member of any site.
+/// The first `POST /register` on an empty DB is the bootstrap arm: it mints
+/// the super. It hands back a sentence, not a session — the login is
+/// separate. Only for gate-off boxes (`Spawn::new`): a *founded* box already
+/// minted its super at the terminal, so sign in with [`login_admin`].
 pub fn super_admin(box_: &Node, user: &str, pass: &str) -> String {
 	let body = j!({ "user": user, "pass": pass }).to_string();
 	let (status, res) = request(box_.ports.auth, "POST", "/register", Some(&body), None);
@@ -25,17 +25,10 @@ pub fn super_admin(box_: &Node, user: &str, pass: &str) -> String {
 	login_admin(box_, user, pass)
 }
 
+/// One door for everyone now — the record says what you are. Kept beside
+/// [`login`] so a suite still reads "the admin signs in" where it means to.
 pub fn login_admin(box_: &Node, user: &str, pass: &str) -> String {
-	let body = j!({ "user": user, "pass": pass }).to_string();
-	let (status, res) = request(
-		box_.ports.auth,
-		"POST",
-		"/login?admin=true",
-		Some(&body),
-		None,
-	);
-	assert_eq!(status, 200, "admin login:\n{res}");
-	cookie_of(&res)
+	login(box_, user, pass)
 }
 
 pub fn login(box_: &Node, user: &str, pass: &str) -> String {
@@ -45,66 +38,44 @@ pub fn login(box_: &Node, user: &str, pass: &str) -> String {
 	cookie_of(&res)
 }
 
-/// The household's one site, as the bootstrap made it. Every user endpoint is
-/// under `/sites/{id}/`, so a test that touches a member needs this first.
-///
-/// The listing is a `DataSlice`, so the sites are under `items` — not the bare
-/// array a reader would guess.
-pub fn site_id(box_: &Node, admin: &str) -> String {
-	let (status, res) = request(box_.ports.auth, "GET", "/sites", None, Some(admin));
-	assert_eq!(status, 200, "listing sites:\n{res}");
-	json(&res)["items"][0]["id"]
-		.as_str()
-		.map(str::to_owned)
-		.unwrap_or_else(|| panic!("the bootstrap should have left one site:\n{res}"))
-}
-
 /// How long a token minted here lives.
 ///
-/// There is no env var for this: `mint` takes the *site's* `max_age`, and the
-/// bootstrap hardcodes the Default Site to 24 hours. So a test that wants a
-/// TTL it can wait out has to set it the way the admin screen does — a whole
-/// `SiteSet`, because the endpoint is a PUT and not a patch.
-pub fn set_site_max_age(box_: &Node, admin: &str, site: &str, secs: usize) {
+/// There is no env var for this: `mint` takes the box's `max_age`, which
+/// defaults to 24 hours. So a test that wants a TTL it can wait out has to
+/// set it the way the admin screen does — the whole `Settings`, because the
+/// endpoint is a PUT and not a patch.
+pub fn set_max_age(box_: &Node, admin: &str, secs: usize) {
 	let (status, res) = request(
 		box_.ports.auth,
 		"PUT",
-		&format!("/sites/{site}"),
-		Some(
-			&j!({
-				"name": "Default Site",
-				"hosts": ["any"],
-				"max_age": secs,
-				"claims": {},
-			})
-			.to_string(),
-		),
+		"/settings",
+		Some(&j!({ "max_age": secs, "claims": {} }).to_string()),
 		Some(admin),
 	);
 	assert!(
 		status == 200 || status == 204,
-		"setting the site's token TTL:\n{res}"
+		"setting the box's token TTL:\n{res}"
 	);
 }
 
 /// A member of the household. The body is the `(user, pass)` tuple
 /// `post_user` deserializes, which is a JSON array and not an object.
-pub fn new_member(box_: &Node, admin: &str, site: &str, user: &str, pass: &str) {
+pub fn new_member(box_: &Node, admin: &str, user: &str, pass: &str) {
 	let (status, res) = request(
 		box_.ports.auth,
 		"POST",
-		&format!("/sites/{site}/users"),
+		"/users",
 		Some(&j!([user, pass]).to_string()),
 		Some(admin),
 	);
 	assert!(status == 200 || status == 201, "creating {user}:\n{res}");
 }
 
-pub fn revoke_member(box_: &Node, admin: &str, site: &str, user: &str) {
+pub fn revoke_member(box_: &Node, admin: &str, user: &str) {
 	let (status, res) = request(
 		box_.ports.auth,
 		"POST",
-		&format!("/sites/{site}/users/{user}/revoke"),
+		&format!("/users/{user}/revoke"),
 		None,
 		Some(admin),
 	);
@@ -116,11 +87,11 @@ pub fn revoke_member(box_: &Node, admin: &str, site: &str, user: &str) {
 
 /// The help desk resetting somebody's password: a `UserSet` patch, which is
 /// the surface the admin screen uses.
-pub fn set_password(box_: &Node, admin: &str, site: &str, user: &str, pass: &str) {
+pub fn set_password(box_: &Node, admin: &str, user: &str, pass: &str) {
 	let (status, res) = request(
 		box_.ports.auth,
 		"PATCH",
-		&format!("/sites/{site}/users/{user}"),
+		&format!("/users/{user}"),
 		Some(&j!({ "pass": pass }).to_string()),
 		Some(admin),
 	);

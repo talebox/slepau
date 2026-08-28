@@ -15,156 +15,100 @@ use crate::{test_env, user::UserSet, CAP_STATUS_READ, CLAIM_HOME};
 #[test]
 fn users() {
 	let mut db = DBAuth::default();
-	db.new_admin("john12", "john12").unwrap();
-	let site_id = db.new_site("john12").unwrap();
 
 	assert!(
-		db.new_user("Nana3", "1234", site_id).is_err(),
+		db.new_user("Nana3", "1234", Role::Member).is_err(),
 		"Username characters invalid, only lowercase"
 	);
 	assert_eq!(
-		db.new_user("isa", "123445", site_id),
+		db.new_user("isa", "123445", Role::Member),
 		Ok(()),
 		"Username characters valid, should succeed!"
 	);
 	assert!(
-		db.new_user("Nana&", "1234", site_id).is_err(),
+		db.new_user("Nana&", "1234", Role::Member).is_err(),
 		"Username characters invalid, no special"
 	);
 	assert!(
-		db.new_user(":nana", "1234", site_id).is_err(),
+		db.new_user(":nana", "1234", Role::Member).is_err(),
 		"Username characters invalid, no special"
 	);
 	assert!(
-		db.new_user("assphalt", "1234", site_id).is_err(),
+		db.new_user("assphalt", "1234", Role::Member).is_err(),
 		"No bad words"
 	);
 	assert!(
-		db.new_user("tits_44", "1234", site_id).is_err(),
+		db.new_user("tits_44", "1234", Role::Member).is_err(),
 		"No bad words"
 	);
 
 	assert!(
-		db.new_user("na", "1234", site_id).is_err(),
+		db.new_user("na", "1234", Role::Member).is_err(),
 		"Username >= 3 in size"
 	);
 	assert!(
-		db.new_user("nan", "12", site_id).is_err(),
+		db.new_user("nan", "12", Role::Member).is_err(),
 		"Password >= 6 in size"
 	);
 	assert!(
 		db.new_user(
 			"nan",
 			&Alphanumeric.sample_string(&mut rand::rng(), 70),
-			site_id
+			Role::Member
 		)
 		.is_err(),
 		"Password <= 64 in size"
 	);
-	assert!(db.new_user("nina", "nina's pass", site_id).is_ok());
-
+	assert!(db.new_user("nina", "nina's pass", Role::Member).is_ok());
 	assert!(
-		db.login("nina", "wrong_pass", Some(site_id)).is_err(),
-		"Password is wrong"
+		db.new_user("nina", "other pass", Role::Member).is_err(),
+		"One map makes the name unique"
 	);
+
+	assert!(db.login("nina", "wrong_pass").is_err(), "Password is wrong");
 	assert!(
-		db.login("nana", "wrong_pass", Some(site_id)).is_err(),
+		db.login("nana", "wrong_pass").is_err(),
 		"User nana doesn't exist"
 	);
 
-	assert!(
-		db.login("nina", "nina's pass", Some(site_id)).is_ok(),
-		"Login success"
-	);
+	assert!(db.login("nina", "nina's pass").is_ok(), "Login success");
 }
 
 #[test]
 fn visibility() {
 	let mut db = DBAuth::default();
-	// First admin is always super
-	db.new_admin("john_s", "john_s").unwrap();
-	db.new_admin("john123", "john123").unwrap();
-	let site_id = db.new_site("john123").unwrap();
-	db.new_user("nico", "nicopass", site_id).unwrap();
+	db.new_user("john_s", "john_s", Role::Super).unwrap();
+	db.new_user("john123", "john123", Role::Admin).unwrap();
+	db.new_user("nico", "nicopass", Role::Member).unwrap();
 
 	assert_eq!(DBAuthStats::from(&db), DBAuthStats {
-		sites: 1,
-		hosts: 0,
+		users: 3,
 		admins: 2,
-		users: 1,
 		invites: 0,
 		sessions: 0,
 		revoked: 0,
 	});
+	assert_eq!(db.people(), 3, "an admin is a person, and always was");
 }
 
-#[test]
-fn mod_site_unknown_site() {
+/// A super, and a member already in the house.
+fn household() -> DBAuth {
 	let mut db = DBAuth::default();
-	db.new_admin("john_s", "john_s").unwrap();
-	db.new_admin("john", "john123").unwrap();
-
-	let site_set = || -> site::SiteSet {
-		serde_json::from_value(json!({
-			"name": "Site",
-			"hosts": [],
-			"max_age": 10,
-			"claims": {}
-		}))
-		.unwrap()
-	};
-
-	let unknown = SiteId::default();
-
-	// A non-super without access gets AuthError (access is checked first)
-	assert!(matches!(
-		db.mod_site("john", unknown, site_set()),
-		Err(DbError::AuthError)
-	));
-
-	// A super editing a nonexistent site gets NotFound, not a panic
-	assert_eq!(
-		db.mod_site("john_s", unknown, site_set()),
-		Err(DbError::NotFound),
-		"Editing a nonexistent site returns NotFound instead of panicking"
-	);
-
-	// And the DB is still usable afterwards
-	assert!(db.new_site("john_s").is_ok());
+	db.new_user("john12", "john12", Role::Super).unwrap();
+	db.new_user("grandma", "grandma's pass", Role::Member)
+		.unwrap();
+	db
 }
 
-#[test]
-fn get_users_unknown_site() {
-	let mut db = DBAuth::default();
-	db.new_admin("john_s", "john_s").unwrap();
-
-	assert!(
-		matches!(
-			db.get_users("john_s", SiteId::default(), None, None),
-			Err(DbError::NotFound)
-		),
-		"Getting users of a nonexistent site returns NotFound"
-	);
-}
-
-/// An admin, a site they own, and a member already in it.
-fn household() -> (DBAuth, SiteId) {
-	let mut db = DBAuth::default();
-	db.new_admin("john12", "john12").unwrap();
-	let site_id = db.new_site("john12").unwrap();
-	db.new_user("grandma", "grandma's pass", site_id).unwrap();
-	(db, site_id)
-}
-
-fn invite(db: &mut DBAuth, site_id: SiteId, v: InviteSet) -> (invite::InviteId, String) {
-	let out = db.new_invite("john12", site_id, v).unwrap();
+fn invite(db: &mut DBAuth, v: InviteSet) -> (invite::InviteId, String) {
+	let out = db.new_invite("john12", v).unwrap();
 	(out.id, out.secret)
 }
 
 #[test]
 fn invite_creates_a_member_the_admin_never_had_a_password_for() {
-	let (mut db, site_id) = household();
-	let (id, secret) = invite(&mut db, site_id, InviteSet {
+	let mut db = household();
+	let (id, secret) = invite(&mut db, InviteSet {
 		user: "nina".into(),
 		claims: [("caps".into(), json!([CAP_STATUS_READ]))].into(),
 		..Default::default()
@@ -189,23 +133,23 @@ fn invite_creates_a_member_the_admin_never_had_a_password_for() {
 	);
 
 	// The invitee's own choice of name loses to the one the admin picked.
-	let (user, site, _) = db
+	let (user, _) = db
 		.redeem_invite(id, &secret, "someoneelse", "nina's pass")
 		.unwrap();
 	assert_eq!(user.user, "nina");
-	assert_eq!(site.id, site_id);
+	assert_eq!(user.role, Role::Member, "an invite mints a member");
 	assert_eq!(user.claims.get("caps"), Some(&json!([CAP_STATUS_READ])));
 
 	assert!(
-		db.login("nina", "nina's pass", Some(site_id)).is_ok(),
+		db.login("nina", "nina's pass").is_ok(),
 		"and the member can log in with the password only they know"
 	);
 }
 
 #[test]
 fn invite_lets_the_invitee_pick_a_name() {
-	let (mut db, site_id) = household();
-	let (id, secret) = invite(&mut db, site_id, Default::default());
+	let mut db = household();
+	let (id, secret) = invite(&mut db, Default::default());
 
 	assert!(db.peek_invite(id, &secret).unwrap().user.is_empty());
 	assert!(
@@ -214,7 +158,7 @@ fn invite_lets_the_invitee_pick_a_name() {
 		"a taken name is still taken"
 	);
 
-	let (user, _, _) = db
+	let (user, _) = db
 		.redeem_invite(id, &secret, "nina", "nina's pass")
 		.unwrap();
 	assert_eq!(user.user, "nina");
@@ -222,8 +166,8 @@ fn invite_lets_the_invitee_pick_a_name() {
 
 #[test]
 fn invite_redeems_once_and_only_once() {
-	let (mut db, site_id) = household();
-	let (id, secret) = invite(&mut db, site_id, Default::default());
+	let mut db = household();
+	let (id, secret) = invite(&mut db, Default::default());
 
 	assert!(db.redeem_invite(id, &secret, "nina", "nina's pass").is_ok());
 	assert!(
@@ -236,8 +180,8 @@ fn invite_redeems_once_and_only_once() {
 
 #[test]
 fn invite_is_single_use_under_concurrency() {
-	let (mut db, site_id) = household();
-	let (id, secret) = invite(&mut db, site_id, Default::default());
+	let mut db = household();
+	let (id, secret) = invite(&mut db, Default::default());
 	let db = Arc::new(RwLock::new(db));
 
 	// Every racer asks for a *different* username, so what stops the
@@ -266,15 +210,15 @@ fn invite_is_single_use_under_concurrency() {
 	assert!(db.invites.is_empty());
 	assert_eq!(
 		DBAuthStats::from(&*db).users,
-		2,
-		"grandma plus exactly one new member"
+		3,
+		"the household plus exactly one new member"
 	);
 }
 
 #[test]
 fn expired_invite_is_refused() {
-	let (mut db, site_id) = household();
-	let (id, secret) = invite(&mut db, site_id, InviteSet {
+	let mut db = household();
+	let (id, secret) = invite(&mut db, InviteSet {
 		max_age: 60,
 		..Default::default()
 	});
@@ -293,15 +237,13 @@ fn expired_invite_is_refused() {
 
 #[test]
 fn invite_max_age_is_capped() {
-	let (mut db, site_id) = household();
+	let mut db = household();
 
-	let default = db
-		.new_invite("john12", site_id, Default::default())
-		.unwrap();
+	let default = db.new_invite("john12", Default::default()).unwrap();
 	assert!(default.expires <= get_secs() + invite::INVITE_DEFAULT_AGE);
 
 	let forever = db
-		.new_invite("john12", site_id, InviteSet {
+		.new_invite("john12", InviteSet {
 			max_age: 60 * 60 * 24 * 365,
 			..Default::default()
 		})
@@ -314,10 +256,10 @@ fn invite_max_age_is_capped() {
 
 #[test]
 fn reset_invite_resets_without_the_admin_learning_the_password() {
-	let (mut db, site_id) = household();
+	let mut db = household();
 
 	assert!(
-		db.new_invite("john12", site_id, InviteSet {
+		db.new_invite("john12", InviteSet {
 			user: "nobody".into(),
 			kind: InviteKind::Reset,
 			..Default::default()
@@ -326,95 +268,307 @@ fn reset_invite_resets_without_the_admin_learning_the_password() {
 		"a reset link has to name someone who exists"
 	);
 
-	let (id, secret) = invite(&mut db, site_id, InviteSet {
+	let (id, secret) = invite(&mut db, InviteSet {
 		user: "grandma".into(),
 		kind: InviteKind::Reset,
 		..Default::default()
 	});
 
-	let (user, _, _) = db.redeem_invite(id, &secret, "", "a new pass").unwrap();
+	let (user, _) = db.redeem_invite(id, &secret, "", "a new pass").unwrap();
 	assert_eq!(user.user, "grandma");
-	assert!(db.login("grandma", "a new pass", Some(site_id)).is_ok());
+	assert!(db.login("grandma", "a new pass").is_ok());
 	assert!(
-		db.login("grandma", "grandma's pass", Some(site_id))
-			.is_err(),
+		db.login("grandma", "grandma's pass").is_err(),
 		"the old one is gone"
 	);
 }
 
 #[test]
-fn only_an_admin_of_the_site_mints_invites() {
-	let (mut db, site_id) = household();
-	db.new_admin("nosy12", "nosy12").unwrap();
+fn only_an_admin_mints_invites() {
+	let mut db = household();
 
 	assert!(matches!(
-		db.new_invite("nosy12", site_id, Default::default()),
+		db.new_invite("grandma", Default::default()),
 		Err(DbError::AuthError)
 	));
-	assert!(matches!(
-		db.get_invites("nosy12", site_id),
-		Err(DbError::AuthError)
-	));
+	assert!(matches!(db.get_invites("grandma"), Err(DbError::AuthError)));
+	assert!(
+		matches!(
+			db.new_invite("nobody", Default::default()),
+			Err(DbError::AuthError)
+		),
+		"and neither does somebody who doesn't exist"
+	);
+}
+
+// ── roles: promotion is a field flip, demotion is a revocation ────────
+
+#[test]
+fn promotion_is_a_field_flip_and_only_a_supers() {
+	let _guard = test_env::revoked_guard();
+	// A revocation republishes the device registry too, so this holds both
+	// files' guards — always in this order.
+	let _devices = test_env::devices_guard();
+	let mut db = household();
+	crate::revoke::publish(Default::default());
+	db.new_user("bob", "bob's pass", Role::Admin).unwrap();
+
+	assert!(
+		db.mod_user("bob", "grandma", UserSet {
+			role: Some(Role::Admin),
+			..Default::default()
+		})
+		.is_err(),
+		"an admin doesn't hand out roles"
+	);
+	db.mod_user("john12", "grandma", UserSet {
+		role: Some(Role::Admin),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(
+		db.users.get("grandma").unwrap().read().unwrap().role,
+		Role::Admin,
+		"no record moved, no second password"
+	);
+	assert_eq!(
+		db.revocations().get("grandma"),
+		None,
+		"a promotion may simply wait for the next login"
+	);
+	assert!(
+		db.login("grandma", "grandma's pass").is_ok(),
+		"same password: they were always one person"
+	);
+
+	// The way back down ends the sessions that carried the old standing.
+	db.mod_user("john12", "grandma", UserSet {
+		role: Some(Role::Member),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(
+		db.revocations().get("grandma").copied().unwrap_or(0) > 0,
+		"the role rides the token, so the token dies with the standing"
+	);
+
+	crate::revoke::publish(Default::default());
+}
+
+#[test]
+fn an_admin_manages_members_and_only_a_super_touches_admins() {
+	// Deactivating and revoking below publish the process-wide watermark
+	// and device files, which other tests log in under.
+	let _guard = test_env::revoked_guard();
+	let _devices = test_env::devices_guard();
+	let mut db = household();
+	db.new_user("bob", "bob's pass", Role::Admin).unwrap();
+
+	assert!(
+		db.mod_user("bob", "grandma", UserSet {
+			active: Some(false),
+			..Default::default()
+		})
+		.is_ok(),
+		"an admin manages members"
+	);
+	assert!(
+		db.mod_user("bob", "john12", UserSet {
+			active: Some(false),
+			..Default::default()
+		})
+		.is_err(),
+		"an admin doesn't touch a super's record"
+	);
+	assert!(
+		matches!(db.revoke("bob", "john12"), Err(DbError::AuthError)),
+		"nor their sessions"
+	);
+	assert!(db.revoke("john12", "bob").is_ok());
+	assert!(
+		matches!(
+			db.mod_user("grandma", "bob", UserSet::default()),
+			Err(DbError::AuthError)
+		),
+		"a member manages nobody"
+	);
+
+	crate::revoke::publish(Default::default());
+	crate::device::publish(Default::default());
+}
+
+#[test]
+fn the_last_super_can_not_be_lost() {
+	// The successful step-down at the end is a demotion, and a demotion
+	// publishes the process-wide watermark.
+	let _guard = test_env::revoked_guard();
+	let _devices = test_env::devices_guard();
+	let mut db = household();
+
+	for (what, set) in [
+		("demoted", UserSet {
+			role: Some(Role::Member),
+			..Default::default()
+		}),
+		("deactivated", UserSet {
+			active: Some(false),
+			..Default::default()
+		}),
+	] {
+		assert!(
+			db.mod_user("john12", "john12", set).is_err(),
+			"the last super can't be {what}, not even by themselves"
+		);
+	}
+	assert!(
+		db.del_user("john12", "john12").is_err(),
+		"nor deleted — an empty map has to mean an unclaimed box"
+	);
+
+	// With a second super, the first is free to step down.
+	db.new_user("bob", "bob's pass", Role::Super).unwrap();
+	assert!(db
+		.mod_user("john12", "john12", UserSet {
+			role: Some(Role::Member),
+			..Default::default()
+		})
+		.is_ok());
+	assert!(db.has_super());
+
+	crate::revoke::publish(Default::default());
+	crate::device::publish(Default::default());
+}
+
+// ── deletion: a revocation plus a tombstone ───────────────────────────
+
+#[test]
+fn deletion_revokes_and_the_name_is_not_reusable() {
+	let _guard = test_env::revoked_guard();
+	let _devices = test_env::devices_guard();
+	let mut db = household();
+	crate::revoke::publish(Default::default());
+
+	db.del_user("john12", "grandma").unwrap();
+	assert!(db.users.get("grandma").is_none());
+	assert!(
+		db.revocations().get("grandma").copied().unwrap_or(0) > 0,
+		"the watermark outlives the record — deletion used to *remove* it"
+	);
+	crate::revoke::refresh();
+	assert!(
+		crate::revoke::revoked_at("grandma") > 0,
+		"and every other slepau can read it"
+	);
+
+	// A departed name is identity, not inventory.
+	assert!(
+		db.new_user("grandma", "stranger's pass", Role::Member)
+			.is_err(),
+		"not by an admin"
+	);
+	assert!(
+		db.new_invite("john12", InviteSet {
+			user: "grandma".into(),
+			..Default::default()
+		})
+		.is_err(),
+		"not by invite"
+	);
+
+	// …unless a super hands it over, deliberately.
+	assert!(
+		db.reclaim_name("grandma", "grandma", "x").is_err(),
+		"and only a super"
+	);
+	db.reclaim_name("john12", "grandma", "the new grandma's pass")
+		.unwrap();
+	let (user, _) = db.login("grandma", "the new grandma's pass").unwrap();
+	assert!(
+		user.revoked_at > 0,
+		"the new record inherits the watermark, so the old holder's \
+		 unexpired tokens stay refused"
+	);
+
+	crate::revoke::publish(Default::default());
+}
+
+// ── the box settings ──────────────────────────────────────────────────
+
+#[test]
+fn settings_are_the_boxs_and_reach_every_login() {
+	let mut db = household();
+	assert_eq!(db.settings().max_age, MAX_AGE_DEFAULT);
+
+	assert!(
+		db.mod_settings("grandma", Settings {
+			max_age: 60,
+			claims: Default::default(),
+		})
+		.is_err(),
+		"a member doesn't set the house rules"
+	);
+	db.mod_settings("john12", Settings {
+		max_age: 60,
+		claims: [("media_limit".into(), json!(1000))].into(),
+	})
+	.unwrap();
+
+	let (_, max_age) = db.login("grandma", "grandma's pass").unwrap();
+	assert_eq!(max_age, 60, "the box says how long a login lasts");
+	assert_eq!(db.settings().claims.get("media_limit"), Some(&json!(1000)));
 }
 
 // ── the `home` claim ─────────────────────────────────────────────────
 
 #[test]
 fn home_round_trips_and_absent_is_chapter_two() {
-	let (mut db, site_id) = household();
+	let mut db = household();
 
 	// Absent: exactly what it was before `home` existed.
-	assert_eq!(db.user_home("grandma", Some(site_id)), None);
+	assert_eq!(db.user_home("grandma"), None);
 	assert!(
 		!serde_json::to_string(&db).unwrap().contains(CLAIM_HOME),
 		"and a DB with no home in it writes no home out"
 	);
 
-	db.mod_user("john12", site_id, "grandma", UserSet {
-		active: None,
+	db.mod_user("john12", "grandma", UserSet {
 		claims: Some([(CLAIM_HOME.into(), json!("lusab"))].into()),
-		pass: None,
+		..Default::default()
 	})
 	.unwrap();
-	assert_eq!(
-		db.user_home("grandma", Some(site_id)).as_deref(),
-		Some("lusab")
-	);
+	assert_eq!(db.user_home("grandma").as_deref(), Some("lusab"));
 
 	// Through the DB's own serialization, both ways.
 	let text = serde_json::to_string(&db).unwrap();
 	let db: DBAuth = serde_json::from_str(&text).unwrap();
 	assert_eq!(
-		db.user_home("grandma", Some(site_id)).as_deref(),
+		db.user_home("grandma").as_deref(),
 		Some("lusab"),
 		"a home survives a restart"
 	);
 }
 
 #[test]
-fn a_site_wide_home_is_a_default_the_member_overrides() {
-	let (mut db, site_id) = household();
-	db.mod_site("john12", site_id, site::SiteSet {
-		name: "Home".into(),
-		hosts: vec![],
+fn a_box_wide_home_is_a_default_the_member_overrides() {
+	let mut db = household();
+	db.mod_settings("john12", Settings {
 		max_age: 60,
 		claims: [(CLAIM_HOME.into(), json!("lusab"))].into(),
 	})
 	.unwrap();
 	assert_eq!(
-		db.user_home("grandma", Some(site_id)).as_deref(),
+		db.user_home("grandma").as_deref(),
 		Some("lusab"),
 		"the household's default reaches a member with no home of their own"
 	);
 
-	db.mod_user("john12", site_id, "grandma", UserSet {
-		active: None,
+	db.mod_user("john12", "grandma", UserSet {
 		claims: Some([(CLAIM_HOME.into(), json!("tusaf"))].into()),
-		pass: None,
+		..Default::default()
 	})
 	.unwrap();
 	assert_eq!(
-		db.user_home("grandma", Some(site_id)).as_deref(),
+		db.user_home("grandma").as_deref(),
 		Some("tusaf"),
 		"and their own wins"
 	);
@@ -422,47 +576,26 @@ fn a_site_wide_home_is_a_default_the_member_overrides() {
 
 #[test]
 fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
-	let (mut db, site_id) = household();
+	let mut db = household();
 	let set = |v: serde_json::Value| UserSet {
-		active: None,
 		claims: Some([(CLAIM_HOME.into(), v)].into()),
-		pass: None,
+		..Default::default()
 	};
 
 	for bad in [json!("north"), json!("lusab-babab"), json!(""), json!(7)] {
 		assert!(
-			db.mod_user("john12", site_id, "grandma", set(bad.clone()))
-				.is_err(),
+			db.mod_user("john12", "grandma", set(bad.clone())).is_err(),
 			"'{bad}' is not one proquint"
 		);
 	}
-	assert_eq!(
-		db.user_home("grandma", Some(site_id)),
-		None,
-		"and none of them stuck"
-	);
+	assert_eq!(db.user_home("grandma"), None, "and none of them stuck");
 
-	// A site claim meets the same refusal, and so does an admin's.
+	// The box claims meet the same refusal.
 	assert!(db
-		.mod_site("john12", site_id, site::SiteSet {
-			name: "Home".into(),
-			hosts: vec![],
+		.mod_settings("john12", Settings {
 			max_age: 60,
 			claims: [(CLAIM_HOME.into(), json!("nowhere"))].into(),
 		})
-		.is_err());
-	assert!(db
-		.mod_admin(
-			"john12",
-			"john12",
-			serde_json::from_value(json!({
-				"active": true,
-				"claims": {"home": "nowhere"},
-				"sites": [],
-				"super": true
-			}))
-			.unwrap()
-		)
 		.is_err());
 }
 
@@ -491,7 +624,7 @@ fn node_invite(db: &mut DBAuth, tier: Tier) -> (invite::InviteId, String) {
 
 #[test]
 fn a_node_invite_is_single_use_under_concurrency() {
-	let (mut db, _) = household();
+	let mut db = household();
 	let (id, secret) = node_invite(&mut db, Tier::Blind);
 	let db = Arc::new(RwLock::new(db));
 
@@ -529,7 +662,7 @@ fn a_node_invite_is_single_use_under_concurrency() {
 
 #[test]
 fn a_node_invite_carries_its_tier_to_the_join() {
-	let (mut db, _) = household();
+	let mut db = household();
 	let (id, secret) = node_invite(&mut db, Tier::Blind);
 
 	let join = db
@@ -554,7 +687,7 @@ fn a_node_invite_carries_its_tier_to_the_join() {
 
 #[test]
 fn a_node_invite_needs_a_household_and_a_real_key() {
-	let (mut db, _) = household();
+	let mut db = household();
 	assert!(
 		db.new_node_invite("john12", Default::default()).is_err(),
 		"`spread` counts households; a box with no house can't be counted \
@@ -599,7 +732,7 @@ fn a_node_invite_needs_a_household_and_a_real_key() {
 
 #[test]
 fn a_node_invite_is_not_a_member_invite() {
-	let (mut db, site_id) = household();
+	let mut db = household();
 	let (id, secret) = node_invite(&mut db, Tier::Blind);
 
 	assert!(
@@ -609,32 +742,30 @@ fn a_node_invite_is_not_a_member_invite() {
 	);
 	assert!(db.peek_invite(id, &secret).is_err());
 	assert_eq!(
-		db.get_invites("john12", site_id).unwrap().total,
+		db.get_invites("john12").unwrap().total,
 		0,
-		"and it isn't in the site's list"
+		"and it isn't in the member list"
 	);
 	assert_eq!(db.get_node_invites("john12").unwrap().total, 1);
-
-	// The site's own housekeeping doesn't sweep the federation's links away.
-	db.prune_invites(get_secs());
-	assert!(db.invites.contains_key(&id));
+	assert!(
+		db.del_invite("john12", id).is_err(),
+		"the member door doesn't revoke it either"
+	);
 }
 
 #[test]
 fn service_account_is_a_user_with_caps() {
-	let (mut db, site_id) = household();
+	let mut db = household();
 	db.new_service(
 		"john12",
-		site_id,
 		"screen",
 		"screen's pass",
 		[CAP_STATUS_READ.into()].into(),
 	)
 	.unwrap();
 
-	let (user, _, is_admin, is_super, _) =
-		db.login("screen", "screen's pass", Some(site_id)).unwrap();
-	assert!(!is_admin && !is_super, "it is nobody special");
+	let (user, _) = db.login("screen", "screen's pass").unwrap();
+	assert_eq!(user.role, Role::Member, "it is nobody special");
 	assert_eq!(
 		user.claims.get("caps"),
 		Some(&json!([CAP_STATUS_READ])),
@@ -643,25 +774,47 @@ fn service_account_is_a_user_with_caps() {
 }
 
 #[test]
+fn shrinking_a_services_caps_revokes_it() {
+	let _guard = test_env::revoked_guard();
+	let _devices = test_env::devices_guard();
+	let mut db = household();
+	crate::revoke::publish(Default::default());
+	db.new_service(
+		"john12",
+		"screen",
+		"screen's pass",
+		[CAP_STATUS_READ.into()].into(),
+	)
+	.unwrap();
+
+	db.mod_user("john12", "screen", UserSet {
+		claims: Some(Default::default()),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(
+		db.revocations().get("screen").copied().unwrap_or(0) > 0,
+		"a grant that went away must not keep spending until TTL"
+	);
+
+	crate::revoke::publish(Default::default());
+}
+
+#[test]
 fn revoke_watermarks_the_user() {
 	let _guard = test_env::revoked_guard();
-	let (mut db, site_id) = household();
-	db.new_admin("nosy12", "nosy12").unwrap();
+	let _devices = test_env::devices_guard();
+	let mut db = household();
+	db.new_user("bob", "bob's pass", Role::Admin).unwrap();
+	crate::revoke::publish(Default::default());
 
 	assert!(db.revocations().is_empty());
 	assert!(
-		matches!(
-			db.revoke("nosy12", "grandma", Some(site_id)),
-			Err(DbError::NotFound)
-		),
-		"an admin who doesn't own the site can't revoke in it"
-	);
-	assert!(
-		matches!(db.revoke("nosy12", "john12", None), Err(DbError::AuthError)),
-		"and only a super revokes an admin"
+		matches!(db.revoke("grandma", "bob"), Err(DbError::AuthError)),
+		"a member revokes nobody, and only a super revokes an admin"
 	);
 
-	db.revoke("john12", "grandma", Some(site_id)).unwrap();
+	db.revoke("bob", "grandma").unwrap();
 	let watermark = db.revocations();
 	assert!(watermark.get("grandma").copied().unwrap_or(0) > 0);
 	assert_eq!(watermark.len(), 1);
@@ -682,14 +835,14 @@ fn revoke_watermarks_the_user() {
 #[test]
 fn changing_a_password_watermarks_the_user_it_belongs_to() {
 	let _guard = test_env::revoked_guard();
-	let (mut db, site_id) = household();
+	let _devices = test_env::devices_guard();
+	let mut db = household();
 	crate::revoke::publish(Default::default());
 
 	// The help desk's surface: a `UserSet` patch with a password in it.
-	db.mod_user("john12", site_id, "grandma", UserSet {
-		active: None,
-		claims: None,
+	db.mod_user("john12", "grandma", UserSet {
 		pass: Some("a new one entirely".into()),
+		..Default::default()
 	})
 	.unwrap();
 	assert!(
@@ -703,8 +856,7 @@ fn changing_a_password_watermarks_the_user_it_belongs_to() {
 		"and every other slepau has to be able to read it"
 	);
 	assert!(
-		db.login("grandma", "a new one entirely", Some(site_id))
-			.is_ok(),
+		db.login("grandma", "a new one entirely").is_ok(),
 		"the new password still works — revoking tokens is not locking the \
 		 member out"
 	);
@@ -712,28 +864,22 @@ fn changing_a_password_watermarks_the_user_it_belongs_to() {
 	// A patch that touches no password revokes nobody: promise 13's help desk
 	// has to be usable, and 'the admin toggled active and logged the family
 	// out' is how it stops being.
-	db.new_user("nina", "nina's pass", site_id).unwrap();
-	db.mod_user("john12", site_id, "nina", UserSet {
+	db.new_user("nina", "nina's pass", Role::Member).unwrap();
+	db.mod_user("john12", "nina", UserSet {
 		active: Some(true),
-		claims: None,
-		pass: None,
+		..Default::default()
 	})
 	.unwrap();
 	assert_eq!(
 		db.revocations().get("nina"),
 		None,
-		"toggling `active` is not a revocation"
+		"toggling `active` on is not a revocation"
 	);
 
 	// And the self-service door, which is the same event by another name.
 	crate::revoke::publish(Default::default());
-	db.reset(
-		"grandma",
-		"third one",
-		Some("a new one entirely"),
-		Some(site_id),
-	)
-	.unwrap();
+	db.reset("grandma", "third one", Some("a new one entirely"))
+		.unwrap();
 	assert!(
 		db.revocations().get("grandma").copied().unwrap_or(0) > 0,
 		"changing your own password ends the sessions that used the old one"
@@ -748,30 +894,24 @@ fn changing_a_password_watermarks_the_user_it_belongs_to() {
 #[test]
 fn a_device_enrols_under_whoever_is_holding_the_token() {
 	let _guard = test_env::devices_guard();
-	let (db, site_id) = household();
+	let db = household();
 	crate::device::publish(Default::default());
 	let phone = client::secret::DeviceKey::mint();
 
 	assert!(
-		db.enroll_device("grandma", Some(site_id), phone.public())
-			.unwrap(),
+		db.enroll_device("grandma", phone.public()).unwrap(),
 		"a key nobody has seen is news"
 	);
 	assert!(
-		!db
-			.enroll_device("grandma", Some(site_id), phone.public())
-			.unwrap(),
+		!db.enroll_device("grandma", phone.public()).unwrap(),
 		"and the same phone logging in again is a heartbeat, not a second device"
 	);
 	assert!(
-		db.enroll_device("grandma", Some(site_id), "not a key")
-			.is_err(),
+		db.enroll_device("grandma", "not a key").is_err(),
 		"a row nothing could ever verify against only confuses the screen \
 		 showing it"
 	);
-	assert!(db
-		.enroll_device("nobody", Some(site_id), phone.public())
-		.is_err());
+	assert!(db.enroll_device("nobody", phone.public()).is_err());
 
 	// Published for every other slepau to read: the whole point is that
 	// chunk can attribute a write without asking auth anything.
@@ -785,15 +925,18 @@ fn a_device_enrols_under_whoever_is_holding_the_token() {
 	// fall off, and those devices enrol again next time they log in.
 	for _ in 0..40 {
 		let key = client::secret::DeviceKey::mint();
-		db.enroll_device("grandma", Some(site_id), key.public())
-			.unwrap();
+		db.enroll_device("grandma", key.public()).unwrap();
 	}
-	let site = db.sites.get(&site_id).unwrap().read().unwrap();
 	assert_eq!(
-		site.users.get("grandma").unwrap().devices.len(),
+		db.users
+			.get("grandma")
+			.unwrap()
+			.read()
+			.unwrap()
+			.devices
+			.len(),
 		crate::device::DEVICES_MAX
 	);
-	drop(site);
 
 	crate::device::publish(Default::default());
 }
@@ -806,13 +949,12 @@ fn a_device_enrols_under_whoever_is_holding_the_token() {
 fn revoking_a_member_takes_their_devices_with_it() {
 	let _revoked = test_env::revoked_guard();
 	let _devices = test_env::devices_guard();
-	let (db, site_id) = household();
+	let db = household();
 	crate::device::publish(Default::default());
 	let phone = client::secret::DeviceKey::mint();
-	db.enroll_device("grandma", Some(site_id), phone.public())
-		.unwrap();
+	db.enroll_device("grandma", phone.public()).unwrap();
 
-	db.revoke("john12", "grandma", Some(site_id)).unwrap();
+	db.revoke("john12", "grandma").unwrap();
 	assert!(db.devices().is_empty());
 	assert_eq!(
 		crate::device::user_of(phone.public()),
@@ -827,41 +969,48 @@ fn revoking_a_member_takes_their_devices_with_it() {
 
 #[test]
 fn sessions_are_only_the_tokens_that_still_verify() {
-	let (db, site_id) = household();
+	let db = household();
 	let now = get_secs();
 
-	db.record_session("grandma", Some(site_id), now, now + 60, "1.2.3.4");
-	db.record_session("grandma", Some(site_id), now, now - 1, "5.6.7.8");
+	db.record_session("grandma", now, now + 60, "1.2.3.4");
+	db.record_session("grandma", now, now - 1, "5.6.7.8");
 
-	let site = db.sites.get(&site_id).unwrap().read().unwrap();
-	let grandma = site.users.get("grandma").unwrap();
-	let live = grandma.sessions_live(now);
-	assert_eq!(live.len(), 1, "the expired one is gone");
-	assert_eq!(live[0].ip, "1.2.3.4");
+	{
+		let grandma = db.users.get("grandma").unwrap().read().unwrap();
+		let live = grandma.sessions_live(now);
+		assert_eq!(live.len(), 1, "the expired one is gone");
+		assert_eq!(live[0].ip, "1.2.3.4");
+	}
 
 	// And a login loop can't grow the record without bound.
-	drop(site);
 	for _ in 0..40 {
-		db.record_session("grandma", Some(site_id), now, now + 60, "1.2.3.4");
+		db.record_session("grandma", now, now + 60, "1.2.3.4");
 	}
-	let site = db.sites.get(&site_id).unwrap().read().unwrap();
 	assert_eq!(
-		site.users.get("grandma").unwrap().sessions.len(),
+		db.users
+			.get("grandma")
+			.unwrap()
+			.read()
+			.unwrap()
+			.sessions
+			.len(),
 		crate::user::SESSIONS_MAX
 	);
 }
 
+// ── the migration: sites out, roles in (docs/auth_roles.md) ───────────
+
 #[test]
-fn old_db_records_still_deserialize() {
-	// Exactly the shape written before invites, sessions and watermarks.
-	let site_id = SiteId::default();
+fn a_pre_role_db_folds_into_the_one_map() {
+	// Exactly the shape auth wrote before roles existed: sites holding
+	// members, admins beside them, hosts pointing at sites.
 	let old = json!({
 		"sites": [{
-			"id": site_id.to_quint(),
+			"id": "babab_babab",
 			"name": "Default Site",
-			"max_age": 86400,
+			"max_age": 3600,
 			"allow_admin": false,
-			"claims": {},
+			"claims": { "home": "lusab" },
 			"users": {
 				"grandma": {
 					"user": "grandma",
@@ -871,114 +1020,130 @@ fn old_db_records_still_deserialize() {
 				}
 			}
 		}],
-		"hosts": [],
-		"admins": []
+		"hosts": [["any", "babab_babab"]],
+		"admins": [
+			{
+				"user": {
+					"user": "john12",
+					"pass": "$argon2id$v=19$m=1,t=1,p=1$c29tZXNhbHQ$hash",
+					"active": true,
+					"claims": {}
+				},
+				"sites": ["babab_babab"],
+				"super": true
+			},
+			{
+				"user": {
+					"user": "bob",
+					"pass": "$argon2id$v=19$m=1,t=1,p=1$c29tZXNhbHQ$hash",
+					"active": true,
+					"claims": {}
+				},
+				"sites": [],
+				"super": false
+			}
+		]
 	});
 
 	let db: DBAuth = serde_json::from_value(old).unwrap();
-	let site = db.sites.get(&site_id).unwrap().read().unwrap();
-	let grandma = site.users.get("grandma").unwrap();
 
-	assert_eq!(grandma.revoked_at, 0);
-	assert!(grandma.sessions.is_empty());
-	assert!(grandma.devices.is_empty());
-	assert!(db.invites.is_empty());
+	// Admins became roles; site users became members.
+	assert_eq!(
+		db.users.get("john12").unwrap().read().unwrap().role,
+		Role::Super
+	);
+	assert_eq!(
+		db.users.get("bob").unwrap().read().unwrap().role,
+		Role::Admin
+	);
+	assert_eq!(
+		db.users.get("grandma").unwrap().read().unwrap().role,
+		Role::Member
+	);
+	// The site's max_age and claims became the box settings.
+	assert_eq!(db.max_age, 3600);
+	assert_eq!(db.user_home("grandma").as_deref(), Some("lusab"));
 
-	// And a DB with nothing new in it writes nothing new out.
-	drop(site);
+	// Nothing else came along.
+	assert_eq!(grandma_fresh_fields(&db), (0, 0, 0));
+
+	// …and what it writes back is the new shape, version and all.
 	let out = serde_json::to_string(&db).unwrap();
-	assert!(!out.contains("invites"), "{out}");
-	assert!(!out.contains("sessions"), "{out}");
-	assert!(!out.contains("revoked_at"), "{out}");
-	assert!(!out.contains("devices"), "{out}");
+	assert!(out.contains("\"version\":1"), "{out}");
+	assert!(!out.contains("sites"), "{out}");
+	assert!(!out.contains("hosts"), "{out}");
+	assert!(!out.contains("admins"), "{out}");
+	let back: DBAuth = serde_json::from_str(&out).unwrap();
+	assert_eq!(
+		back.users.get("john12").unwrap().read().unwrap().role,
+		Role::Super,
+		"the fold round-trips"
+	);
+}
+
+fn grandma_fresh_fields(db: &DBAuth) -> (u64, usize, usize) {
+	let grandma = db.users.get("grandma").unwrap().read().unwrap();
+	(
+		grandma.revoked_at,
+		grandma.sessions.len(),
+		grandma.devices.len(),
+	)
+}
+
+/// The two old namespaces could hold one name twice. Merging would guess at
+/// identity, so the boot refuses — loudly, with both records printed — and
+/// deliberately by panic: a serde `Err` would send `common::init` down its
+/// recovery ladder and boot an *empty* DB over a full house.
+#[test]
+#[should_panic(expected = "exists twice")]
+fn a_name_collision_refuses_the_boot_loudly() {
+	let record = json!({
+		"user": "bob",
+		"pass": "$argon2id$v=19$m=1,t=1,p=1$c29tZXNhbHQ$hash",
+		"active": true,
+		"claims": {}
+	});
+	let old = json!({
+		"sites": [{
+			"id": "babab_babab",
+			"name": "Default Site",
+			"max_age": 86400,
+			"claims": {},
+			"users": { "bob": record }
+		}],
+		"hosts": [],
+		"admins": [{ "user": record, "sites": [], "super": true }]
+	});
+	let _: DBAuth = serde_json::from_value(old).unwrap();
 }
 
 #[test]
-fn modify() {
-	let mut db = DBAuth::default();
-	// First admin is always super
-	db.new_admin("john_s", "john_s").unwrap();
-	db.new_admin("john_123", "john_123").unwrap();
+fn a_db_written_today_reads_back_and_member_records_stay_lean() {
+	let mut db = household();
+	db.new_user("nina", "nina's pass", Role::Member).unwrap();
 
-	// Can supers do this?
-	{
-		assert!(
-			db.mod_admin(
-				"john_s",
-				"john_s",
-				serde_json::from_value(json! ({
-					"active": true,
-					"claims": {"test":"yes"},
-					"sites": [],
-					"super": true
-				}))
-				.unwrap()
-			)
-			.is_ok(),
-			"Can indeed edit themselves"
-		);
+	let text = serde_json::to_string(&db).unwrap();
+	// A member record says nothing about roles — defaulted + skipped, like
+	// everything added after the DB existed.
+	assert_eq!(
+		text.matches("\"role\"").count(),
+		1,
+		"only the super carries the field: {text}"
+	);
+	assert!(!text.contains("sessions"), "{text}");
+	assert!(!text.contains("revoked_at"), "{text}");
+	assert!(!text.contains("devices"), "{text}");
+	assert!(!text.contains("departed"), "{text}");
 
-		assert!(
-			db.mod_admin(
-				"john_s",
-				"john_123",
-				serde_json::from_value(json! ({
-					"active": false,
-					"claims": {},
-					"sites": [],
-					"super": true
-				}))
-				.unwrap()
-			)
-			.is_ok(),
-			"Can modify other's active and super"
-		);
-		assert!(
-			db.mod_admin(
-				"john_s",
-				"john_123",
-				serde_json::from_value(json! ({
-					"active": true,
-					"claims": {},
-					"sites": [],
-					"super": false
-				}))
-				.unwrap()
-			)
-			.is_ok(),
-			"Can modify other's active and super"
-		);
+	let back: DBAuth = serde_json::from_str(&text).unwrap();
+	assert_eq!(back.users.len(), 3);
+	assert!(back.has_super());
+}
 
-		assert!(
-			db.mod_admin(
-				"john_s",
-				"john_s",
-				serde_json::from_value(json! ({
-					"active": false,
-					"claims": {},
-					"sites": [],
-					"super": true
-				}))
-				.unwrap()
-			)
-			.is_err(),
-			"Cannot remove their own active status"
-		);
-
-		assert!(
-			db.mod_admin(
-				"john_s",
-				"john_s",
-				serde_json::from_value(json! ({
-					"active": true,
-					"claims": {},
-					"sites": [],
-					"super": false
-				}))
-				.unwrap()
-			)
-			.is_err(),
-			"Cannot remove their own super status"
-		);
-	}
+#[test]
+#[should_panic(expected = "version")]
+fn a_future_version_refuses_instead_of_rewriting() {
+	// A newer shape is not ours to guess at — refusing beats rewriting.
+	let future = json!({ "version": 2, "max_age": 60 });
+	let _: DBAuth = serde_json::from_value(future).unwrap();
 }

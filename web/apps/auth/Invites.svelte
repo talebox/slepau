@@ -9,8 +9,6 @@
 	import Duration from "./Duration.svelte";
 	import InviteLink from "./InviteLink.svelte";
 
-	export let site_id;
-
 	let slice;
 	/** The one mint whose secret we still have in memory. */
 	let minted;
@@ -26,7 +24,7 @@
 
 	function refresh() {
 		return actions
-			.get_invites(site_id)
+			.get_invites()
 			.then((v) => v.json())
 			.then((v) => (slice = v))
 			.catch(notifications.addError);
@@ -34,7 +32,7 @@
 	function create() {
 		const claims = cap_list(caps).length ? { caps: cap_list(caps) } : {};
 		actions
-			.new_invite(site_id, {
+			.new_invite({
 				user: user.trim(),
 				kind: "enroll",
 				max_age: Number(max_age) || 0,
@@ -53,7 +51,7 @@
 	function on_delete_confirm(yes) {
 		if (yes && selected) {
 			actions
-				.del_invite(site_id, selected.id)
+				.del_invite(selected.id)
 				.then(refresh)
 				.then(() => notifications.add("Invite revoked."))
 				.catch(notifications.addError);
@@ -62,7 +60,7 @@
 	}
 	function create_service() {
 		actions
-			.new_service(site_id, {
+			.new_service({
 				user: service.user.trim(),
 				pass: service.pass,
 				caps: cap_list(service.caps),
@@ -80,12 +78,11 @@
 
 <!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
 <h1 class="notch-clear">
-	Invites of <code>{site_id}</code>
+	Invites
 	<button
 		class="icon"
-		title="Users of this site"
-		on:click={() =>
-			navigate(at(`/sites/${site_id}/users`))}
+		title="People"
+		on:click={() => navigate(at(`/users`))}
 	>
 		<svg fill="currentColor" viewBox="0 0 16 16">
 			<path

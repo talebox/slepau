@@ -19,9 +19,8 @@ fn help() {
 		"\
 	Resets a password straight in auth's DB, at DB_PATH:'{}'.\n\
 	\n\
-	  reset_pass <user> <new-password>            an admin's own password\n\
-	  reset_pass --site <site-id> <user> <pass>   a member of that site\n\
-	  reset_pass --list                           who is in there\n\
+	  reset_pass <user> <new-password>   anyone's — there is one list\n\
+	  reset_pass --list                  who is in there\n\
 	\n\
 	Possession of the machine is the credential: this asks for no old\n\
 	password and no token, because it is the door you walk through when\n\
@@ -60,21 +59,14 @@ fn save(db: &DBAuth) -> Result<(), String> {
 }
 
 fn list(db: &DBAuth) {
-	println!("Admins:");
-	for admin in db.admins.values() {
-		let admin = admin.read().unwrap();
-		println!(
-			"  {}{}",
-			admin.user.user,
-			if admin._super { " (super)" } else { "" }
-		);
-	}
-	for site in db.sites.values() {
-		let site = site.read().unwrap();
-		println!("Site {} '{}':", site.id, site.name);
-		for user in site.users.keys() {
-			println!("  {user}");
-		}
+	println!("People:");
+	for user in db.users.values() {
+		let user = user.read().unwrap();
+		println!("  {}{}", user.user, match user.role {
+			auth::user::Role::Super => " (super)",
+			auth::user::Role::Admin => " (admin)",
+			auth::user::Role::Member => "",
+		});
 	}
 }
 
@@ -86,26 +78,11 @@ fn run(args: Vec<String>) -> Result<String, String> {
 		return Ok(String::new());
 	}
 
-	let (site, rest) = match args.split_first() {
-		Some((flag, rest)) if flag == "--site" => {
-			let (site, rest) = rest.split_first().ok_or("--site needs a site id.")?;
-			(
-				Some(
-					site
-						.parse()
-						.map_err(|_| format!("'{site}' isn't a proquint site id, try --list."))?,
-				),
-				rest,
-			)
-		},
-		_ => (None, args.as_slice()),
-	};
-
-	let [user, pass] = rest else {
+	let [user, pass] = args.as_slice() else {
 		return Err("Expected a user and a password, see --help.".into());
 	};
 
-	db.reset(user, pass, None, site)
+	db.reset(user, pass, None)
 		.map_err(|err| format!("{err:?}"))?;
 	save(&db)?;
 

@@ -17,7 +17,8 @@
 //! - **the registry**: the device must be enrolled as the claimed user's
 //!   (`auth::device`) — and revoking a member clears their devices, so a
 //!   revoked member's pocket asks in vain;
-//! - **the site**: the host must resolve, exactly as it must at login.
+//! - **the record**: the member must exist and be active, exactly as at
+//!   login.
 //!
 //! ## What a refreshed token never carries
 //!
@@ -75,29 +76,22 @@ impl Minter for Refresh {
 			},
 		}
 		let db = self.db.read().map_err(|_| "auth's DB is poisoned")?;
-		let (_, site_id) = db.host_to_site_id(&request.host);
-		let site_id = site_id.ok_or("no site answers for that host")?;
-		let site = db
-			.sites
-			.get(&site_id)
-			.ok_or("no site answers for that host")?
-			.read()
-			.map_err(|_| "auth's DB is poisoned")?
-			.clone();
-		let user = site
+		let user = db
 			.users
 			.get(&request.user)
-			.ok_or("no such member at that site")?
+			.ok_or("no such member here")?
+			.read()
+			.map_err(|_| "auth's DB is poisoned")?
 			.clone();
 		if !user.active {
 			return Err("that member is deactivated".into());
 		}
 		// A plain member session: admin and super are a password's to say.
-		let minted = ends::mint(&user, Some(&site), false, false, site.max_age);
+		let minted = ends::mint(&user, &db.claims, false, false, db.max_age);
 		if !revoke::accepts(&user.user, &ends::rfc3339(minted.at)) {
 			return Err("that member is revoked".into());
 		}
-		db.record_session(&user.user, Some(site_id), minted.at, minted.exp, "pocket");
+		db.record_session(&user.user, minted.at, minted.exp, "pocket");
 		info!(
 			"Minted a refresh session for {} via {}'s window, sealed to device {}.",
 			user.user,
@@ -133,21 +127,14 @@ mod tests {
 	use client::secret::DeviceKey;
 
 	use super::*;
-	use crate::db::site::SiteSet;
+	use crate::user::Role;
 
-	/// One household, one site answering any host, grandma on it.
+	/// One household: john12 the super, grandma a member.
 	fn household() -> LockedAtomic<DBAuth> {
 		let mut db = DBAuth::default();
-		db.new_admin("john12", "john12").unwrap();
-		let site_id = db.new_site("john12").unwrap();
-		db.mod_site("john12", site_id, SiteSet {
-			name: "Default Site".into(),
-			hosts: vec!["any".into()],
-			max_age: 60 * 60 * 24,
-			claims: Default::default(),
-		})
-		.unwrap();
-		db.new_user("grandma", "grandma's pass", site_id).unwrap();
+		db.new_user("john12", "john12", Role::Super).unwrap();
+		db.new_user("grandma", "grandma's pass", Role::Member)
+			.unwrap();
 		Arc::new(RwLock::new(db))
 	}
 
@@ -171,9 +158,14 @@ mod tests {
 		assert_eq!(envelope.unseal(&DeviceKey::mint()), None);
 		// …and the session was recorded, so an admin can revoke it.
 		let db = minter.db.read().unwrap();
-		let (_, site_id) = db.host_to_site_id("tale.box");
-		let site = db.sites.get(&site_id.unwrap()).unwrap().read().unwrap();
-		assert!(!site.users.get("grandma").unwrap().sessions.is_empty());
+		assert!(!db
+			.users
+			.get("grandma")
+			.unwrap()
+			.read()
+			.unwrap()
+			.sessions
+			.is_empty());
 	}
 
 	#[test]

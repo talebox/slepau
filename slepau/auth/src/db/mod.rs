@@ -1,18 +1,17 @@
 use std::collections::{BTreeMap, HashMap};
 
-use common::utils::{get_secs, hostname_normalize, DbError, LockedAtomic, LockedWeak};
+use common::utils::{get_secs, DbError, LockedAtomic};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use self::{
 	invite::{Invite, InviteId},
 	node::Join,
-	site::{Admin, Site, SiteId},
 };
-use crate::user::{SessionsView, User};
+use crate::user::{Role, SessionsView, User};
 pub mod data;
 pub mod invite;
 pub mod node;
-pub mod site;
 pub mod stats;
 
 pub mod delete;
@@ -20,14 +19,19 @@ pub mod get;
 pub mod modify;
 pub mod new;
 
-#[derive(Default)]
+/// How long a login token lives when nobody has said otherwise (1 day).
+pub const MAX_AGE_DEFAULT: usize = 60 * 60 * 24;
+
 pub struct DBAuth {
-	/// Site Id -> Site
-	pub sites: HashMap<SiteId, LockedAtomic<Site>>,
-	/// Host -> Site
-	pub hosts: HashMap<String, LockedWeak<Site>>,
-	/// UserName -> Admin
-	pub admins: HashMap<String, LockedAtomic<Admin>>,
+	/// UserName -> the person. **One map**: a role is a field, not a second
+	/// record (docs/auth_roles.md, Decision 2).
+	pub users: BTreeMap<String, LockedAtomic<User>>,
+	/// How long a login token lives, in seconds. A box setting — the one
+	/// thing the old site's `max_age` was actually for.
+	pub max_age: usize,
+	/// Box-wide default claims, layered under each user's own at login,
+	/// exactly as the old site claims were.
+	pub claims: BTreeMap<String, Value>,
 	/// Invite Id -> outstanding single-use enrollment link. Members *and*
 	/// nodes: one record, one secret mechanism, one burn (see
 	/// [`invite::InviteKind`]).
@@ -39,81 +43,113 @@ pub struct DBAuth {
 	/// and a list that reshuffles between two page loads is a list somebody
 	/// eventually clicks the wrong row in.
 	pub joins: BTreeMap<InviteId, Join>,
+	/// Deleted names -> deleted-at second (docs/auth_roles.md, Decision 5).
+	///
+	/// Merged into [`Self::revocations`], so deleting an account never
+	/// *removes* a watermark — that was the reactivation hole. Pruned after
+	/// [`crate::TOKEN_MAX_AGE_CAP`], and a departed name is not reusable
+	/// unless a super explicitly reclaims it: data is keyed by name
+	/// everywhere, so name reuse is identity reuse.
+	pub departed: BTreeMap<String, u64>,
+}
+
+impl Default for DBAuth {
+	fn default() -> Self {
+		Self {
+			users: Default::default(),
+			max_age: MAX_AGE_DEFAULT,
+			claims: Default::default(),
+			invites: Default::default(),
+			joins: Default::default(),
+			departed: Default::default(),
+		}
+	}
+}
+
+/// The box settings — what a site's `max_age` and `claims` became
+/// (docs/auth_roles.md, Decision 1).
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+	pub max_age: usize,
+	pub claims: BTreeMap<String, Value>,
 }
 
 impl DBAuth {
-	/// Make sure the given user is a super admin
-	pub(crate) fn assert_super(&self, admin: &str) -> Result<(), DbError> {
+	/// Make sure the given user is an active super.
+	pub(crate) fn assert_super(&self, user: &str) -> Result<(), DbError> {
 		self
-			.admins
-			.get(admin)
-			.filter(|v| v.read().unwrap()._super)
+			.users
+			.get(user)
+			.filter(|u| {
+				let u = u.read().unwrap();
+				u.active && u.role.is_super()
+			})
 			.map(|_| ())
 			.ok_or(DbError::AuthError)
 	}
 
-	/// Find a site in the admin's site list
-	pub(crate) fn find_admin_site(
-		admin: &Admin,
-		site_id: SiteId,
-	) -> Option<LockedAtomic<Site>> {
-		admin
-			.sites
-			.iter()
-			.filter_map(|v| v.upgrade())
-			.find(|v| v.read().unwrap().id == site_id)
+	/// Make sure the given user is an active admin (or super).
+	pub(crate) fn assert_admin(&self, user: &str) -> Result<(), DbError> {
+		self
+			.users
+			.get(user)
+			.filter(|u| {
+				let u = u.read().unwrap();
+				u.active && u.role.is_admin()
+			})
+			.map(|_| ())
+			.ok_or(DbError::AuthError)
 	}
 
-	/// Check the admin owns the site, or is super
-	pub(crate) fn assert_site_access(
+	/// May `actor` lay hands on a record of `target` standing? Admins manage
+	/// members; touching an admin or a super takes a super.
+	pub(crate) fn assert_may_manage(
 		&self,
-		admin: &Admin,
-		site_id: SiteId,
+		actor: &str,
+		target: Role,
 	) -> Result<(), DbError> {
-		if admin._super || Self::find_admin_site(admin, site_id).is_some() {
-			Ok(())
-		} else {
-			Err(DbError::AuthError)
+		self.assert_admin(actor)?;
+		if target > Role::Member {
+			self.assert_super(actor)?;
 		}
+		Ok(())
 	}
 
-	pub fn host_to_site_id(&self, host: &str) -> (String, Option<SiteId>) {
-		let host = hostname_normalize(host);
-		(
-			host.into(),
-			self
-				.hosts
-				.get(host)
-				.or_else(|| self.hosts.get("any"))
-				.and_then(|s| s.upgrade().map(|s| s.read().unwrap().id)),
-		)
+	/// Is there an active super **other than** `than`? The last-super
+	/// invariant asks this before any delete, demotion or deactivation:
+	/// no operation may leave the box without one (docs/auth_roles.md,
+	/// Decision 4).
+	pub(crate) fn another_active_super(&self, than: &str) -> bool {
+		self.users.iter().any(|(name, u)| {
+			name != than && {
+				let u = u.read().unwrap();
+				u.active && u.role.is_super()
+			}
+		})
 	}
 
-	pub fn login(
-		&self,
-		user: &str,
-		pass: &str,
-		site: Option<SiteId>,
-	) -> Result<(User, Option<Site>, bool, bool, usize), DbError> {
-		if let Some(site) = site {
-			let site = self
-				.sites
-				.get(&site)
-				.ok_or(DbError::InvalidSite("No site found."))?;
-			let site = site.read().unwrap();
-			let user = site.users.get(user).ok_or(DbError::AuthError)?;
-			user.verify_login(pass)?;
-			Ok((user.clone(), Some(site.clone()), false, false, site.max_age))
-		} else {
-			let admin = self.admins.get(user).ok_or(DbError::AuthError)?;
-			let admin = admin.read().unwrap();
-			let user = &admin.user;
-			user.verify_login(pass)?;
-			Ok((user.clone(), None, true, admin._super, 60 * 60 * 24))
-		}
+	/// Does anybody hold the house's keys? The `/register` bootstrap arm and
+	/// the first-boot gate both hinge on this: an empty map is an unclaimed
+	/// box, and *only* an unclaimed box, because the last super can never be
+	/// deleted.
+	pub fn has_super(&self) -> bool {
+		self.users.values().any(|u| {
+			let u = u.read().unwrap();
+			u.active && u.role.is_super()
+		})
 	}
-	/// Reset a user password
-	/// Admins should call with no old_pass to skip password check.
+
+	pub fn login(&self, user: &str, pass: &str) -> Result<(User, usize), DbError> {
+		let user = self.users.get(user).ok_or(DbError::AuthError)?;
+		let user = user.read().unwrap();
+		user.verify_login(pass)?;
+		Ok((user.clone(), self.max_age))
+	}
+
+	/// Reset a user password. `old_pass` is `None` only off HTTP — the
+	/// `reset_pass` bin (possession of the machine is the credential) and a
+	/// redeemed reset invite; the `/reset` endpoint always sends it.
 	///
 	/// **A new password is a revocation.** Whoever is holding a token minted
 	/// against the old one has to stop reading, or the reset a family performs
@@ -123,76 +159,36 @@ impl DBAuth {
 		user: &str,
 		pass: &str,
 		old_pass: Option<&str>,
-		site: Option<SiteId>,
 	) -> Result<(), DbError> {
-		if let Some(site) = site {
-			let mut site = self
-				.sites
-				.get(&site)
-				.ok_or(DbError::NotFound)?
-				.write()
-				.unwrap();
-			let target = site.users.get_mut(user).ok_or(DbError::AuthError)?;
+		{
+			let target = self.users.get(user).ok_or(DbError::AuthError)?;
+			let mut target = target.write().unwrap();
 			target.reset_pass(old_pass, pass)?;
 			target.revoke(get_secs());
-		} else {
-			let admin = self.admins.get(user).ok_or(DbError::AuthError)?;
-			let mut admin = admin.write().unwrap();
-			admin.user.reset_pass(old_pass, pass)?;
-			admin.user.revoke(get_secs());
 		}
 		self.revoked(user);
 		Ok(())
 	}
+
 	/// Records a token we just handed out, so auth's admin can list and
 	/// revoke it. Best-effort: a login is not worth failing over a name
 	/// that vanished between the check and here.
 	///
 	/// Takes `&self` — the user lives behind its own lock, so this doesn't
 	/// need the DB's write lock and logins stay concurrent.
-	pub fn record_session(
-		&self,
-		user: &str,
-		site: Option<SiteId>,
-		at: u64,
-		exp: u64,
-		ip: &str,
-	) {
-		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
-			if let Some(user) = site.write().unwrap().users.get_mut(user) {
-				user.session_new(at, exp, ip);
-			}
-		} else if let Some(admin) = self.admins.get(user) {
-			admin.write().unwrap().user.session_new(at, exp, ip);
+	pub fn record_session(&self, user: &str, at: u64, exp: u64, ip: &str) {
+		if let Some(user) = self.users.get(user) {
+			user.write().unwrap().session_new(at, exp, ip);
 		}
 	}
 
 	/// Refuses every token already handed out to `user`.
 	///
-	/// `site` picks the member — owned by `admin`, as `mod_user` requires;
-	/// `None` means the admin of that name, which only a super may do.
-	pub fn revoke(
-		&self,
-		admin: &str,
-		user: &str,
-		site: Option<SiteId>,
-	) -> Result<(), DbError> {
-		let now = get_secs();
-		if let Some(site_id) = site {
-			let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-			let admin = admin.read().unwrap();
-			let site = Self::find_admin_site(&admin, site_id).ok_or(DbError::NotFound)?;
-			let mut site = site.write().unwrap();
-			site
-				.users
-				.get_mut(user)
-				.ok_or(DbError::NotFound)?
-				.revoke(now);
-		} else {
-			self.assert_super(admin)?;
-			let target = self.admins.get(user).ok_or(DbError::NotFound)?;
-			target.write().unwrap().user.revoke(now);
-		}
+	/// An admin revokes a member; revoking an admin or a super takes a super.
+	pub fn revoke(&self, admin: &str, user: &str) -> Result<(), DbError> {
+		let target = self.users.get(user).ok_or(DbError::NotFound)?;
+		self.assert_may_manage(admin, target.read().unwrap().role)?;
+		target.write().unwrap().revoke(get_secs());
 		self.revoked(user);
 		Ok(())
 	}
@@ -203,23 +199,14 @@ impl DBAuth {
 	/// asking is the only thing that decides whose sessions these are. The
 	/// admin-facing twin is [`UserView::sessions`](crate::user::UserView),
 	/// which is the same list read off somebody else's record.
-	pub fn user_sessions(
-		&self,
-		user: &str,
-		site: Option<SiteId>,
-	) -> Result<SessionsView, DbError> {
+	pub fn user_sessions(&self, user: &str) -> Result<SessionsView, DbError> {
 		let now = get_secs();
-		let read = |u: &User| SessionsView {
-			sessions: u.sessions_live(now),
-			revoked_at: u.revoked_at,
-		};
-		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
-			let site = site.read().unwrap();
-			return Ok(read(site.users.get(user).ok_or(DbError::NotFound)?));
-		}
-		let admin = self.admins.get(user).ok_or(DbError::NotFound)?;
-		let admin = admin.read().unwrap();
-		Ok(read(&admin.user))
+		let user = self.users.get(user).ok_or(DbError::NotFound)?;
+		let user = user.read().unwrap();
+		Ok(SessionsView {
+			sessions: user.sessions_live(now),
+			revoked_at: user.revoked_at,
+		})
 	}
 
 	/// **Sign out everywhere** — a member revoking themselves.
@@ -229,26 +216,14 @@ impl DBAuth {
 	/// no permission. Same watermark, same published file, same dropped
 	/// sockets — including the one the browser asking this is holding, which
 	/// is what "everywhere" has to mean or it means nothing.
-	pub fn revoke_self(&self, user: &str, site: Option<SiteId>) -> Result<(), DbError> {
-		let now = get_secs();
-		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
-			site
-				.write()
-				.unwrap()
-				.users
-				.get_mut(user)
-				.ok_or(DbError::NotFound)?
-				.revoke(now);
-		} else {
-			self
-				.admins
-				.get(user)
-				.ok_or(DbError::NotFound)?
-				.write()
-				.unwrap()
-				.user
-				.revoke(now);
-		}
+	pub fn revoke_self(&self, user: &str) -> Result<(), DbError> {
+		self
+			.users
+			.get(user)
+			.ok_or(DbError::NotFound)?
+			.write()
+			.unwrap()
+			.revoke(get_secs());
 		self.revoked(user);
 		Ok(())
 	}
@@ -261,25 +236,17 @@ impl DBAuth {
 	/// A key that isn't one is refused rather than stored — a registry row
 	/// nothing can ever verify against is a row that only confuses the
 	/// screen showing it.
-	pub fn enroll_device(
-		&self,
-		user: &str,
-		site: Option<SiteId>,
-		key: &str,
-	) -> Result<bool, DbError> {
+	pub fn enroll_device(&self, user: &str, key: &str) -> Result<bool, DbError> {
 		if !crate::device::is_key(key) {
 			return Err(DbError::InvalidUsername("That isn't a device key."));
 		}
-		let now = get_secs();
-		let fresh = if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
-			let mut site = site.write().unwrap();
-			let user = site.users.get_mut(user).ok_or(DbError::NotFound)?;
-			user.device_new(key, now)
-		} else {
-			let admin = self.admins.get(user).ok_or(DbError::NotFound)?;
-			let mut admin = admin.write().unwrap();
-			admin.user.device_new(key, now)
-		};
+		let fresh = self
+			.users
+			.get(user)
+			.ok_or(DbError::NotFound)?
+			.write()
+			.unwrap()
+			.device_new(key, get_secs());
 		crate::device::publish(self.devices());
 		Ok(fresh)
 	}
@@ -293,7 +260,8 @@ impl DBAuth {
 	/// mints its key once and only ever enrols as itself.
 	pub fn devices(&self) -> BTreeMap<String, String> {
 		let mut out: BTreeMap<String, String> = Default::default();
-		let mut add = |user: &User| {
+		for user in self.users.values() {
+			let user = user.read().unwrap();
 			for device in &user.devices {
 				if let Some(other) = out.insert(device.key.clone(), user.user.clone()) {
 					if other != user.user {
@@ -305,14 +273,6 @@ impl DBAuth {
 						);
 					}
 				}
-			}
-		};
-		for admin in self.admins.values() {
-			add(&admin.read().unwrap().user);
-		}
-		for site in self.sites.values() {
-			for user in site.read().unwrap().users.values() {
-				add(user);
 			}
 		}
 		out
@@ -332,24 +292,28 @@ impl DBAuth {
 		common::node::close_sessions([user.to_owned()].into());
 	}
 
-	/// Every non-zero watermark in the DB, keyed by username.
+	/// Every non-zero watermark in the DB, keyed by username — the living
+	/// and the departed both, so deleting an account never reactivates its
+	/// unexpired tokens (docs/auth_roles.md, Decision 5).
 	///
-	/// A name that is both an admin and a member of some site collapses to
-	/// the strictest of the two, because a token only carries the name.
+	/// A tombstone older than [`crate::TOKEN_MAX_AGE_CAP`] contributes
+	/// nothing: its last possible token has expired, and the published file
+	/// shouldn't grow a line per person who ever left. The tombstone itself
+	/// stays — it also guards the name.
 	pub fn revocations(&self) -> BTreeMap<String, u64> {
-		let mut out: BTreeMap<String, u64> = Default::default();
-		let mut add = |user: &User| {
+		let now = get_secs();
+		let cap = crate::TOKEN_MAX_AGE_CAP as u64;
+		let mut out: BTreeMap<String, u64> = self
+			.departed
+			.iter()
+			.filter(|(_, at)| **at + cap > now)
+			.map(|(name, at)| (name.clone(), *at))
+			.collect();
+		for user in self.users.values() {
+			let user = user.read().unwrap();
 			if user.revoked_at > 0 {
 				let v = out.entry(user.user.to_owned()).or_default();
 				*v = (*v).max(user.revoked_at);
-			}
-		};
-		for admin in self.admins.values() {
-			add(&admin.read().unwrap().user);
-		}
-		for site in self.sites.values() {
-			for user in site.read().unwrap().users.values() {
-				add(user);
 			}
 		}
 		out
@@ -358,7 +322,7 @@ impl DBAuth {
 	/// **Which node's prefix do this member's fresh ids carry?**
 	///
 	/// The DB-side twin of [`crate::UserClaims::home_node`], which is the
-	/// same answer read off a token. Site claim first, the member's own on
+	/// same answer read off a token. Box claim first, the member's own on
 	/// top — the exact layering [`crate::ends`]'s `mint` does, so what this
 	/// says and what a token carries can never disagree.
 	///
@@ -366,39 +330,48 @@ impl DBAuth {
 	/// has to treat it as "local": home names where IDs are *validated at
 	/// replay*, not where they are made, so a member with no home mints
 	/// exactly as they did in chapter 2.
-	pub fn user_home(&self, user: &str, site: Option<SiteId>) -> Option<String> {
+	pub fn user_home(&self, user: &str) -> Option<String> {
 		let mut home = None;
 		let mut layer = |claims: &BTreeMap<String, Value>| {
 			if let Some(v) = claims.get(crate::CLAIM_HOME).and_then(crate::home_parse) {
 				home = Some(v);
 			}
 		};
-		if let Some(site) = site.and_then(|s| self.sites.get(&s)) {
-			let site = site.read().unwrap();
-			layer(&site.claims);
-			if let Some(user) = site.users.get(user) {
-				layer(&user.claims);
-			}
-		} else if let Some(admin) = self.admins.get(user) {
-			layer(&admin.read().unwrap().user.claims);
+		layer(&self.claims);
+		if let Some(user) = self.users.get(user) {
+			layer(&user.read().unwrap().claims);
 		}
 		home
 	}
 
-	/// Try finding user photo in users from provided site
-	/// if none are found, search admin users instead
-	pub fn user_photo(&self, user: &str, site: Option<SiteId>) -> Result<String, DbError> {
-		site
-			.and_then(|s| self.sites.get(&s))
-			.and_then(|s| s.read().unwrap().users.get(user).map(|u| u.claims.clone()))
-			.or_else(|| {
-				self
-					.admins
-					.get(user)
-					.map(|a| a.read().unwrap().user.claims.clone())
-			})
-			.and_then(|c| Some(c.get("photo")?.as_str()?.to_string()))
+	pub fn user_photo(&self, user: &str) -> Result<String, DbError> {
+		self
+			.users
+			.get(user)
+			.and_then(|u| Some(u.read().unwrap().claims.get("photo")?.as_str()?.to_string()))
 			.ok_or(DbError::NotFound)
+	}
+
+	/// The box settings, for the admin screen.
+	pub fn settings(&self) -> Settings {
+		Settings {
+			max_age: self.max_age,
+			claims: self.claims.clone(),
+		}
+	}
+
+	/// Sets the box settings. `max_age: 0` means the default — a box where
+	/// no login can last is a box nobody meant to configure.
+	pub fn mod_settings(&mut self, admin: &str, v: Settings) -> Result<(), DbError> {
+		self.assert_admin(admin)?;
+		let claims = modify::parse_claims(v.claims)?;
+		self.max_age = if v.max_age == 0 {
+			MAX_AGE_DEFAULT
+		} else {
+			v.max_age
+		};
+		self.claims = claims;
+		Ok(())
 	}
 }
 

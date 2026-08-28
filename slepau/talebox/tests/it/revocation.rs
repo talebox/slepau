@@ -139,14 +139,12 @@ fn with_a_live_member(test: &str, extra: &[(&str, &str)]) -> Household {
 	box_.waits_up();
 
 	let admin = node::super_admin(&box_, "john12", "john12");
-	let site = node::site_id(&box_, &admin);
-	node::new_member(&box_, &admin, &site, "grandma", "grandma's pass");
+	node::new_member(&box_, &admin, "grandma", "grandma's pass");
 	let member = node::login(&box_, "grandma", "grandma's pass");
 	Household {
 		box_,
 		admin,
 		member,
-		site,
 	}
 }
 
@@ -156,15 +154,11 @@ struct Household {
 	admin: String,
 	/// grandma's session — the one a stolen phone is holding.
 	member: String,
-	/// Every user door is under `/sites/{id}/`; a revocation is scoped to one.
-	site: String,
 }
 
 impl Household {
 	/// Revokes a user through the surface an admin clicks.
-	fn revoke(&self, user: &str) {
-		node::revoke_member(&self.box_, &self.admin, &self.site, user);
-	}
+	fn revoke(&self, user: &str) { node::revoke_member(&self.box_, &self.admin, user); }
 
 	fn reads(&self, cookie: &str) -> u16 { chunk_read(&self.box_, cookie, "anything").0 }
 }
@@ -268,13 +262,7 @@ fn changing_a_password_ends_the_sessions_that_used_the_old_one() {
 	let home = with_a_live_member("password", &[]);
 	let mut socket = Socket::open(home.box_.ports.chunk, &home.member);
 
-	node::set_password(
-		&home.box_,
-		&home.admin,
-		&home.site,
-		"grandma",
-		"a new one entirely",
-	);
+	node::set_password(&home.box_, &home.admin, "grandma", "a new one entirely");
 	assert!(
 		socket.closed_within(Duration::from_secs(30)),
 		"the socket the old password opened has to close, or a reset password \

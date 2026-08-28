@@ -33,11 +33,9 @@
 	import { notifications } from "@stores/notifications";
 	import { plural, second_to_pretty } from "@utils/utils";
 	import { demo } from "@utils/demo";
-	import { user_claims } from "@stores/user";
 	import { actions, refusal } from "./store";
 
 	let desk;
-	let claims = user_claims;
 
 	/**
 	 * **Fiction, for looking at the page** (@utils/demo): `?demo` fills the
@@ -86,12 +84,13 @@
 	/** The desk has an answer, and the answer is "nothing". */
 	$: quiet = desk && !joins.length && !invites.length;
 
+	// The house line: "N people · N boxes · epoch E" (docs/auth_roles.md,
+	// Decision 6 — there are no sites to count).
 	$: house = !counts
 		? ""
 		: [
 				// an unknown count is left unsaid, not printed as "undefined people"
 				counts.people != null ? plural(counts.people, "person", "people") : undefined,
-				counts.sites != null ? plural(counts.sites, "site", "sites") : undefined,
 				counts.boxes ? plural(counts.boxes, "box", "boxes") : "one box, on its own",
 				counts.federated ? `epoch ${counts.epoch}` : undefined,
 			]
@@ -118,12 +117,12 @@
 				: `invite for ${invite.user || "whoever opens it"}`;
 	/** …and the page that minted it. */
 	const minted_at = (invite) =>
-		invite.kind === "node" ? at("/fed") : at(`/sites/${invite.site}/invites`);
+		invite.kind === "node" ? at("/fed") : at("/invites");
 
 	function revoke(invite) {
 		(invite.kind === "node"
 			? actions.del_node_invite(invite.id)
-			: actions.del_invite(invite.site, invite.id)
+			: actions.del_invite(invite.id)
 		)
 			.then(refresh)
 			.then(() =>
@@ -215,9 +214,6 @@
 				{#each invites as invite (invite.id)}
 					<span class="what">
 						<Link to={minted_at(invite)}>{says(invite)}</Link>
-						{#if invite.site_name}
-							<span class="hint">{invite.site_name}</span>
-						{/if}
 					</span>
 					<span class="hint by">by <code>{invite.issuer}</code></span>
 					<span class="hint when">{left(invite)} left</span>
@@ -263,13 +259,12 @@
 			<div class="row house-row">
 				<span class="cell">{house}</span>
 				<span class="cell doors">
-					<Link class="door" to={at("/sites")}>Sites →</Link>
+					<!-- One list of people — roles live on each record there
+					     (super-only to change), so there is no Admins room. -->
+					<Link class="door" to={at("/users")}>People →</Link>
+					<Link class="door" to={at("/invites")}>Invites →</Link>
 					<Link class="door" to={at("/fed")}>Federation →</Link>
-					<!-- Silent when refused, the home island's rule: an admin who
-					     isn't a super doesn't get a door they'd be turned away from. -->
-					{#if claims.super}
-						<Link class="door" to={at("/admins")}>Admins →</Link>
-					{/if}
+					<Link class="door" to={at("/settings")}>Settings →</Link>
 				</span>
 			</div>
 		</div>

@@ -592,12 +592,14 @@ impl Node {
 
 // ── the founding ceremony ──────────────────────────────────────────────
 
-/// A box past its own first boot, **serving**.
+/// A box past its own first boot, **serving**, with `john12`/`john12` as
+/// its super.
 ///
-/// The founding path is two questions — "new household or join?" and "have you
-/// written the passphrase down?" — and it is not optional: the gate refuses to
-/// boot a box with no recovery path. So a suite that wants a founded box has
-/// to actually perform the ceremony, which is what this does.
+/// The founding path is three questions — "new household or join?", "who's
+/// the first admin?" and "have you written the passphrase down?" — and it is
+/// not optional: the gate refuses to boot a box with no recovery path. So a
+/// suite that wants a founded box has to actually perform the ceremony,
+/// which is what this does.
 pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	let mut spawn = Spawn::new(what, test).first_boot(true).interactive();
 	for (key, value) in env {
@@ -608,6 +610,12 @@ pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	box_.say("1");
 	// The doc at epoch 1 is what every federation assertion is a diff against.
 	box_.wait_for_line("Placement doc: signed, epoch 1", CEREMONY);
+	// The box's first admin — the account every suite signs in with. Minted
+	// here, at the terminal, so `/register` never answers on a founded box.
+	box_.wait_for_line("Username:", CEREMONY);
+	box_.say("john12");
+	box_.wait_for_line("Password:", CEREMONY);
+	box_.say("john12");
 	// The one mandatory question. Anything but "yes" stops the boot.
 	box_.wait_for_line("Type 'yes' to continue", CEREMONY);
 	box_.say("yes");

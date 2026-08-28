@@ -9,10 +9,12 @@
 	 * whole component, so a member landing on `/app/auth/` is told which room
 	 * this is and pointed at the one that's theirs — never silently redirected.
 	 *
-	 * The panel's own door is the **front desk** (`Desk.svelte`), not Sites: the
-	 * landing owes you the queue, and the inventory is a room you walk into
-	 * (docs/ui/auth.md). Every ceremony has a route here — including
-	 * `fed/root`, which for a while had a complete page and no way to reach it.
+	 * The panel's own door is the **front desk** (`Desk.svelte`): the landing
+	 * owes you the queue, and the inventory is a room you walk into
+	 * (docs/ui/auth.md). People and Invites are top-level — the box is one
+	 * household with one list of people (docs/auth_roles.md). Every ceremony
+	 * has a route here — including `fed/root`, which for a while had a
+	 * complete page and no way to reach it.
 	 *
 	 * The panel's shared furniture (the slices, the way back up, the two verdict
 	 * buttons) lives in this component's style block scoped to `.panel`, global
@@ -23,10 +25,9 @@
 	import Gate from "@comps/Gate.svelte";
 	import { user_assert_admin } from "@stores/user";
 	import Desk from "./Desk.svelte";
-	import Sites from "./Sites.svelte";
 	import Users from "./Users.svelte";
 	import Invites from "./Invites.svelte";
-	import Admins from "./Admins.svelte";
+	import Settings from "./Settings.svelte";
 	import Federation from "./Federation.svelte";
 	import How from "./How.svelte";
 </script>
@@ -34,13 +35,12 @@
 <Gate assert={user_assert_admin} what="This is the admins' desk.">
 	<div class="panel">
 		<Router basepath={BASE}>
-			<!-- The landing is the queue, not the inventory: Sites is a room,
+			<!-- The landing is the queue, not the inventory: People is a room,
 			     not the door (docs/ui/auth.md, "The desk"). -->
 			<Route component={Desk} />
-			<Route path="sites" component={Sites} />
-			<Route path="admins" component={Admins} />
-			<Route path="sites/:site_id/users" component={Users} />
-			<Route path="sites/:site_id/invites" component={Invites} />
+			<Route path="users" component={Users} />
+			<Route path="invites" component={Invites} />
+			<Route path="settings" component={Settings} />
 			<!-- The family page holds every ceremony; the tutorial is the one
 			     other federation room — see web/apps/auth/Federation.svelte. -->
 			<Route path="fed" component={Federation} />

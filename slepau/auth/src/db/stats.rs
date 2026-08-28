@@ -9,9 +9,10 @@ use super::DBAuth;
 /// screen's only view of the auth door.
 #[derive(Serialize, PartialEq, Eq, Debug)]
 pub struct DBAuthStats {
-	pub sites: usize,
-	pub hosts: usize,
+	/// Everyone with a record — one map, so one number (the old shape
+	/// carried `sites`, `hosts` and a separate `admins` count beside it).
 	pub users: usize,
+	/// How many of them hold the desk (admins and supers).
 	pub admins: usize,
 	/// Enrollment links still redeemable right now — members *and* nodes
 	/// ([`crate::db::invite::InviteKind`]), since chapter 3 they are one
@@ -30,51 +31,26 @@ pub struct DBAuthStats {
 }
 
 impl DBAuth {
-	/// How many **humans** this box knows.
-	///
-	/// Not [`DBAuthStats::users`], which is site users and carries `admins`
-	/// beside it as a second number. This is the front door's question — *how
-	/// many people are at this box* — and an admin is a person: on a family box
-	/// the one human present is usually an admin and nothing else, so counting
-	/// only site users answers "1 person" to a household of two.
-	///
-	/// By name, deduped: the same person may hold an admin record and a site
-	/// account, and they are still one person.
-	pub fn people(&self) -> usize {
-		let mut names: std::collections::HashSet<String> =
-			self.admins.keys().cloned().collect();
-		for site in self.sites.values() {
-			names.extend(site.read().unwrap().users.keys().cloned());
-		}
-		names.len()
-	}
+	/// How many **humans** this box knows. One map makes this the map's
+	/// size — an admin is a person, and always was.
+	pub fn people(&self) -> usize { self.users.len() }
 }
 
 impl From<&DBAuth> for DBAuthStats {
 	fn from(value: &DBAuth) -> Self {
 		let now = get_secs();
 		Self {
-			sites: value.sites.len(),
-			hosts: value.hosts.len(),
-			admins: value.admins.len(),
-			// Site users, and only those — `admins` above is the other half, and
-			// a reader parsing both would double-count if this grew to mean
-			// "humans". That question has its own answer in `DBAuth::people`.
-			users: value
-				.sites
+			users: value.users.len(),
+			admins: value
+				.users
 				.values()
-				.fold(0, |a, s| a + s.read().unwrap().users.len()),
+				.filter(|u| u.read().unwrap().role.is_admin())
+				.count(),
 			invites: value.invites.values().filter(|i| !i.expired(now)).count(),
-			sessions: value.sites.values().fold(0, |a, s| {
-				a + s
-					.read()
-					.unwrap()
-					.users
-					.values()
-					.fold(0, |a, u| a + u.sessions_live(now).len())
-			}) + value.admins.values().fold(0, |a, v| {
-				a + v.read().unwrap().user.sessions_live(now).len()
-			}),
+			sessions: value
+				.users
+				.values()
+				.fold(0, |a, u| a + u.read().unwrap().sessions_live(now).len()),
 			revoked: value.revocations().len(),
 		}
 	}

@@ -4,9 +4,8 @@ use auth::{
 	db::{
 		get::AnyFilter,
 		invite::{InviteId, InviteSet},
-		site::{AdminSet, SiteId, SiteSet},
 		stats::DBAuthStats,
-		DBAuth,
+		DBAuth, Settings,
 	},
 	user::UserSet,
 	UserClaims, CAP_STATUS_READ,
@@ -26,30 +25,18 @@ use serde::{Deserialize, Serialize};
 type ClientIp = axum_client_ip::XRealIp;
 
 // NEW
-pub async fn post_admin(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-	Json((user, pass)): Json<(String, String)>,
-) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().new_admin(&user, &pass)?;
-	info!("New admin {} created by {}", user, user_claims.user);
-	Ok(())
-}
-pub async fn post_site(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-) -> Result<impl IntoResponse, DbError> {
-	let id = db.write().unwrap().new_site(&user_claims.user)?;
-	info!("New site created by {}", user_claims.user);
-	Ok(Json(id))
-}
 pub async fn post_user(
-	Path(site_id): Path<SiteId>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json((user, pass)): Json<(String, String)>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().new_user(&user, &pass, site_id)?;
+	{
+		let db = db.read().unwrap();
+		db.assert_admin(&user_claims.user)?;
+	}
+	db.write()
+		.unwrap()
+		.new_user(&user, &pass, Default::default())?;
 	info!("New user {} created by {}", user, user_claims.user);
 	Ok(())
 }
@@ -71,19 +58,14 @@ pub struct ServiceSet {
 	pub caps: BTreeSet<String>,
 }
 pub async fn post_service(
-	Path(site_id): Path<SiteId>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<ServiceSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().new_service(
-		&user_claims.user,
-		site_id,
-		&v.user,
-		&v.pass,
-		v.caps,
-	)?;
+	db.write()
+		.unwrap()
+		.new_service(&user_claims.user, &v.user, &v.pass, v.caps)?;
 	info!(
 		"New service account {} created by {}",
 		v.user, user_claims.user
@@ -96,38 +78,29 @@ pub async fn post_service(
 /// Mints a single-use enrollment link. The secret comes back once, here,
 /// and is never readable again.
 pub async fn post_invite(
-	Path(site_id): Path<SiteId>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<InviteSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	let out = db
-		.write()
-		.unwrap()
-		.new_invite(&user_claims.user, site_id, v)?;
+	let out = db.write().unwrap().new_invite(&user_claims.user, v)?;
 	info!("New invite {} created by {}", out.id, user_claims.user);
 	log_actor("auth_invite_new", ip.0, &user_claims.user);
 	Ok(Json(out))
 }
 pub async fn get_invites(
-	Path(site_id): Path<SiteId>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(
-		db.read().unwrap().get_invites(&user_claims.user, site_id)?,
-	))
+	Ok(Json(db.read().unwrap().get_invites(&user_claims.user)?))
 }
 pub async fn del_invite(
-	Path((site_id, id)): Path<(SiteId, InviteId)>,
+	Path(id): Path<InviteId>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
-		.del_invite(&user_claims.user, site_id, id)?;
+	db.write().unwrap().del_invite(&user_claims.user, id)?;
 	log_actor("auth_invite_del", ip.0, &user_claims.user);
 	Ok(())
 }
@@ -139,31 +112,13 @@ pub async fn del_invite(
 /// being accepted the next time it is presented — everywhere, since every
 /// slepau reads the same watermark.
 pub async fn post_revoke_user(
-	Path((site_id, user_id)): Path<(SiteId, String)>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-	ip: ClientIp,
-) -> Result<impl IntoResponse, DbError> {
-	db.read()
-		.unwrap()
-		.revoke(&user_claims.user, &user_id, Some(site_id))?;
-	info!("Sessions of {} revoked by {}", user_id, user_claims.user);
-	log_actor_subject("auth_revoke", ip.0, &user_claims.user, &user_id);
-	Ok(())
-}
-pub async fn post_revoke_admin(
 	Path(user_id): Path<String>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.read()
-		.unwrap()
-		.revoke(&user_claims.user, &user_id, None)?;
-	info!(
-		"Sessions of admin {} revoked by {}",
-		user_id, user_claims.user
-	);
+	db.read().unwrap().revoke(&user_claims.user, &user_id)?;
+	info!("Sessions of {} revoked by {}", user_id, user_claims.user);
 	log_actor_subject("auth_revoke", ip.0, &user_claims.user, &user_id);
 	Ok(())
 }
@@ -193,27 +148,16 @@ pub struct FilterQuery {
 }
 
 // GET
-pub async fn get_admins(
+pub async fn get_users(
 	Query(filter): Query<FilterQuery>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(
-		db.read()
-			.unwrap()
-			.get_admins(&user_claims.user, filter.any)?,
-	))
-}
-pub async fn get_sites(
-	Query(filter): Query<FilterQuery>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(
-		db.read()
-			.unwrap()
-			.get_sites(&user_claims.user, filter.any)?,
-	))
+	Ok(Json(db.read().unwrap().get_users(
+		&user_claims.user,
+		filter.any,
+		filter.after,
+	)?))
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -236,71 +180,61 @@ impl Default for CursorQuery {
 		}
 	}
 }
-pub async fn get_users(
-	Query(filter): Query<FilterQuery>,
-	Path(site_id): Path<SiteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().get_users(
-		&user_claims.user,
-		site_id,
-		filter.any,
-		filter.after,
-	)?))
-}
 
 // PUT
-pub async fn put_admin(
-	Path(user_id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-	Json(v): Json<AdminSet>,
-) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
-		.mod_admin(&user_claims.user, &user_id, v)
-}
-pub async fn put_site(
-	Path(site_id): Path<SiteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
-	Json(v): Json<SiteSet>,
-) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().mod_site(&user_claims.user, site_id, v)
-}
 pub async fn put_user(
-	Path((site_id, user_id)): Path<(SiteId, String)>,
+	Path(user_id): Path<String>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<UserSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
-		.mod_user(&user_claims.user, site_id, &user_id, v)
+	db.write().unwrap().mod_user(&user_claims.user, &user_id, v)
+}
+
+// The box settings — what the site's `max_age` and `claims` became.
+pub async fn get_settings(
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	db.assert_admin(&user_claims.user)?;
+	Ok(Json(db.settings()))
+}
+pub async fn put_settings(
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(v): Json<Settings>,
+) -> Result<impl IntoResponse, DbError> {
+	db.write().unwrap().mod_settings(&user_claims.user, v)
 }
 
 // DEL
-pub async fn del_admin(
+pub async fn del_user(
 	Path(user_id): Path<String>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().del_admin(&user_claims.user, &user_id)
+	db.write().unwrap().del_user(&user_claims.user, &user_id)?;
+	info!("{} deleted by {}", user_id, user_claims.user);
+	// Actor = the admin, subject = the departed — like `auth_revoke`.
+	log_actor_subject("auth_user_del", ip.0, &user_claims.user, &user_id);
+	Ok(())
 }
-pub async fn del_site(
-	Path(site_id): Path<SiteId>,
+
+/// Hands a departed name to its next holder — super only, deliberate, and
+/// named what it is: the new holder inherits the old one's tale.
+pub async fn post_reclaim(
+	Path(user_id): Path<String>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
-) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().del_site(&user_claims.user, site_id)
-}
-pub async fn del_user(
-	Path((site_id, user_id)): Path<(SiteId, String)>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(pass): Json<String>,
 ) -> Result<impl IntoResponse, DbError> {
 	db.write()
 		.unwrap()
-		.del_user(&user_claims.user, site_id, &user_id)
+		.reclaim_name(&user_claims.user, &user_id, &pass)?;
+	info!("{} reclaimed by {}", user_id, user_claims.user);
+	log_actor_subject("auth_user_reclaim", ip.0, &user_claims.user, &user_id);
+	Ok(())
 }

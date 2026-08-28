@@ -4,11 +4,10 @@ use auth::{
 	caps_parse,
 	db::{
 		invite::{InviteId, InvitePeek, InviteRedeem},
-		site::{Site, SiteId, SiteSet},
 		DBAuth,
 	},
 	home_parse, token_max_age,
-	user::User,
+	user::{Role, User},
 	validate::KP,
 	UserClaims, CLAIM_HOME,
 };
@@ -39,12 +38,6 @@ pub mod fed;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub struct LoginQuery {
-	admin: bool,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
 pub struct AuthBody {
 	user: String,
 	pass: String,
@@ -67,7 +60,7 @@ pub(crate) struct Minted {
 	/// watermark both compare against this.
 	pub(crate) at: u64,
 	pub(crate) exp: u64,
-	/// What the site allowed, kept beside the token so the cookie's
+	/// What the box allowed, kept beside the token so the cookie's
 	/// `Max-Age` and the token's `exp` cannot come apart.
 	max_age: usize,
 }
@@ -93,12 +86,12 @@ impl Minted {
 /// token indistinguishable from one who typed a password.
 pub(crate) fn mint(
 	user: &User,
-	site: Option<&Site>,
+	box_claims: &BTreeMap<String, Value>,
 	is_admin: bool,
 	is_super: bool,
 	max_age: usize,
 ) -> Minted {
-	// The site says how long, the cap says how long at most.
+	// The box says how long, the cap says how long at most.
 	let max_age = token_max_age(max_age);
 	// Create token
 	let mut claims = Claims::new().unwrap();
@@ -108,9 +101,9 @@ pub(crate) fn mint(
 	claims.audience("talebox").unwrap();
 
 	// 'admin' and 'super' are decided by the login, never copied; 'caps' is
-	// unioned below instead of the user's map silently replacing the site's,
-	// because a site-wide grant and a personal one are both grants; 'home'
-	// is layered below, so a bad value can never reach a token.
+	// unioned below instead of the user's map silently replacing the box's,
+	// because a household-wide grant and a personal one are both grants;
+	// 'home' is layered below, so a bad value can never reach a token.
 	fn copied(k: &str) -> bool {
 		k != "admin" && k != "super" && k != "caps" && k != CLAIM_HOME
 	}
@@ -121,7 +114,7 @@ pub(crate) fn mint(
 		if let Some(v) = source.get("caps") {
 			caps.extend(caps_parse(v));
 		}
-		// Layered, not unioned: a member has one home. The site's is the
+		// Layered, not unioned: a member has one home. The box's is the
 		// household default and the member's own wins, which is the same
 		// precedence `DBAuth::user_home` applies — and a value that isn't a
 		// node name is dropped rather than allowed to shadow a good one.
@@ -133,10 +126,8 @@ pub(crate) fn mint(
 		});
 	};
 
-	// Add site claims, then user claims on top
-	if let Some(site) = site {
-		add(&site.claims);
-	}
+	// Add box claims, then user claims on top
+	add(box_claims);
 	add(&user.claims);
 
 	claims.add_additional("user", user.user.to_owned()).unwrap();
@@ -195,7 +186,6 @@ pub(crate) fn mint(
 
 pub async fn login(
 	TypedHeader(host): TypedHeader<headers::Host>,
-	Query(query): Query<LoginQuery>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
@@ -203,29 +193,20 @@ pub async fn login(
 	let db = db.read().unwrap();
 	let user = body.user;
 	let pass = body.pass;
+	let host = hostname_normalize(host.hostname()).to_owned();
 
-	let (host, mut site_id) = db.host_to_site_id(host.hostname());
-	// Throw error if no site found and user doesn't wanna login as admin.
-	// To prevent an inadvert login as admin.
-	if query.admin {
-		site_id = None;
-	} else if site_id.is_none() {
-		return Err(DbError::InvalidSite(
-			"No site setup yet for this host. Contact admin.",
-		));
-	}
-
-	db.login(&user, &pass, site_id)
-		.map(|(user, site, is_admin, is_super, max_age)| {
-			let minted = mint(&user, site.as_ref(), is_admin, is_super, max_age);
-			// So auth's admin can list — and revoke — what we just handed out.
-			db.record_session(
-				&user.user,
-				site_id,
-				minted.at,
-				minted.exp,
-				&ip.0.to_string(),
+	db.login(&user, &pass)
+		.map(|(user, max_age)| {
+			// One name, one password — the record says what you are.
+			let minted = mint(
+				&user,
+				&db.claims,
+				user.role.is_admin(),
+				user.role.is_super(),
+				max_age,
 			);
+			// So auth's admin can list — and revoke — what we just handed out.
+			db.record_session(&user.user, minted.at, minted.exp, &ip.0.to_string());
 
 			log_actor("auth_login", ip.0, &user.user);
 			[(header::SET_COOKIE, minted.cookie(&host))]
@@ -286,16 +267,9 @@ pub async fn invite_redeem(
 	let redeemed = db.redeem_invite(body.id, &body.secret, &body.user, &body.pass);
 
 	redeemed
-		.map(|(user, site, max_age)| {
-			let site_id = site.id;
-			let minted = mint(&user, Some(&site), false, false, max_age);
-			db.record_session(
-				&user.user,
-				Some(site_id),
-				minted.at,
-				minted.exp,
-				&ip.0.to_string(),
-			);
+		.map(|(user, max_age)| {
+			let minted = mint(&user, &db.claims, false, false, max_age);
+			db.record_session(&user.user, minted.at, minted.exp, &ip.0.to_string());
 
 			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
 			log_actor("auth_invite_redeem", ip.0, &user.user);
@@ -307,8 +281,12 @@ pub async fn invite_redeem(
 		})
 }
 
+/// One arm, and only one: **while the user map is empty**, the first call
+/// claims the box and mints its super. On the talebox binary that arm is
+/// unreachable — the first-boot gate has always run first — so it exists
+/// for the standalone dev/e2e lanes, and costs production nothing because
+/// the last-super invariant makes "empty" mean "unclaimed".
 pub async fn register(
-	TypedHeader(host): TypedHeader<headers::Host>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
@@ -317,27 +295,18 @@ pub async fn register(
 	let user = body.user;
 	let pass = body.pass;
 
-	if db.admins.is_empty() {
-		db.new_admin(&user, &pass)?;
-		let site_id = db.new_site(&user)?;
-		db.mod_site(&user, site_id, SiteSet {
-			name: "Default Site".into(),
-			hosts: vec!["any".into()],
-			max_age: 60 * 60 * 24,
-			claims: Default::default(),
-		})?;
-		info!("Super admin created '{user}' + New Default site '{site_id}'.");
-		return Ok("Super admin created + New Default site.");
+	if !db.users.is_empty() {
+		log_actor("auth_register_error", ip.0, &user);
+		return Err(DbError::Custom(
+			"This box already has its people. Ask for an invite link.".into(),
+		));
 	}
 
-	let (_, site_id) = db.host_to_site_id(host.hostname());
-	let site_id = site_id.ok_or(DbError::InvalidSite("A site hasn't been setup yet."))?;
-
-	db.new_user(&user, &pass, site_id)
+	db.new_user(&user, &pass, Role::Super)
 		.map(|_| {
-			info!("User created '{}'.", &user);
+			info!("First account created '{user}' — the super.");
 			log_actor("auth_register", ip.0, &user);
-			"User created."
+			"You're in — this box is yours."
 		})
 		.inspect_err(|err| {
 			error!("Failed register for '{}': {:?}.", &user, &err);
@@ -345,9 +314,10 @@ pub async fn register(
 		})
 }
 
+/// Changing your own password, old one in hand — **everyone's** door,
+/// supers included: resetting *others* without the old password is the
+/// admin endpoint's job (`mod_user.pass`), never this one's.
 pub async fn reset(
-	TypedHeader(host): TypedHeader<headers::Host>,
-	Extension(user_claims): Extension<UserClaims>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
@@ -355,16 +325,9 @@ pub async fn reset(
 	let mut db = db.write().unwrap();
 	let user = body.user;
 	let pass = body.pass;
-	let old_pass = body.old_pass;
-	// Make sure only supers can reset with a None old_pass.
-	if old_pass.is_none() && !user_claims._super {
-		return Err(DbError::AuthError);
-	}
+	let old_pass = body.old_pass.ok_or(DbError::AuthError)?;
 
-	let (_, site_id) = db.host_to_site_id(host.hostname());
-	let site_id = site_id.ok_or(DbError::NotFound)?;
-
-	db.reset(&user, &pass, old_pass.as_deref(), Some(site_id))
+	db.reset(&user, &pass, Some(&old_pass))
 		.map(|_| {
 			info!("User password reset '{user}'.");
 			log_actor("auth_reset", ip.0, &user);
@@ -387,20 +350,10 @@ pub async fn user(
 }
 
 pub async fn user_photo(
-	TypedHeader(host): TypedHeader<headers::Host>,
 	Path(user): Path<String>,
-	Extension(user_claims): Extension<UserClaims>,
-	Extension(_db): Extension<LockedAtomic<DBAuth>>,
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
 ) -> impl IntoResponse {
-	let db = _db.read().unwrap();
-
-	let (_, site_id) = db.host_to_site_id(host.hostname());
-	// let site_id = site_id;
-	if site_id.is_none() && !user_claims.admin {
-		return Err(DbError::NotFound);
-	}
-
-	db.user_photo(&user, site_id)
+	db.read().unwrap().user_photo(&user)
 }
 
 #[derive(Deserialize)]
@@ -419,16 +372,13 @@ pub struct DeviceEnroll {
 /// all it does is let a write say who made it without the socket it
 /// arrived on having to vouch for it (`crate::device`).
 pub async fn user_device(
-	TypedHeader(host): TypedHeader<headers::Host>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(body): Json<DeviceEnroll>,
 ) -> Result<impl IntoResponse, DbError> {
 	let db = db.read().unwrap();
-	let site_id = self_site(&db, host.hostname(), &user_claims)?;
-
-	let fresh = db.enroll_device(&user_claims.user, site_id, &body.key)?;
+	let fresh = db.enroll_device(&user_claims.user, &body.key)?;
 	if fresh {
 		info!(
 			"Device {} now signs for '{}'.",
@@ -444,18 +394,12 @@ pub async fn user_device(
 /// can already see (docs/ui/auth.md, "Account").
 ///
 /// Self-scoped by construction: there is no name in the path, so the token
-/// presenting itself is the only thing this can be about. Which site it
-/// means is decided the same way [`user_patch`] decides it — by the host —
-/// so a member of the flower shop reads the flower shop's record and an
-/// admin reads their own.
+/// presenting itself is the only thing this can be about.
 pub async fn user_sessions(
-	TypedHeader(host): TypedHeader<headers::Host>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
-	let site_id = self_site(&db, host.hostname(), &user_claims)?;
-	Ok(Json(db.user_sessions(&user_claims.user, site_id)?))
+	Ok(Json(db.read().unwrap().user_sessions(&user_claims.user)?))
 }
 
 /// **Sign out everywhere.** Every token minted for this name up to this
@@ -465,49 +409,25 @@ pub async fn user_sessions(
 /// Not a logout: a logout drops one cookie, and the phone left on a train is
 /// still holding a good token. This is the button for the phone.
 pub async fn user_revoke(
-	TypedHeader(host): TypedHeader<headers::Host>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
-	let site_id = self_site(&db, host.hostname(), &user_claims)?;
-	db.revoke_self(&user_claims.user, site_id)?;
+	db.read().unwrap().revoke_self(&user_claims.user)?;
 	info!("{} signed out everywhere", user_claims.user);
 	log_actor("auth_revoke_self", ip.0, &user_claims.user);
 	Ok(())
 }
 
-/// Which record a member's own request is about: the host's site, or the
-/// admin door. The rule the self-service endpoints share, written once —
-/// an admin's claims live on the admin record whatever host they arrived on.
-fn self_site(
-	db: &DBAuth,
-	host: &str,
-	user_claims: &UserClaims,
-) -> Result<Option<SiteId>, DbError> {
-	let (_, site_id) = db.host_to_site_id(host);
-	if user_claims.admin {
-		return Ok(None);
-	}
-	if site_id.is_none() {
-		return Err(DbError::NotFound);
-	}
-	Ok(site_id)
-}
-
 /// Allows users to modify certain whitelisted claims.
 pub async fn user_patch(
-	TypedHeader(host): TypedHeader<headers::Host>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(patch): Json<Value>,
 ) -> Result<impl IntoResponse, DbError> {
-	let site_id = self_site(&db.read().unwrap(), host.hostname(), &user_claims)?;
 	db.write()
 		.unwrap()
-		.mod_user_self(site_id, &user_claims.user, patch)?;
-
+		.mod_user_self(&user_claims.user, patch)?;
 	Ok(())
 }
 
@@ -556,11 +476,7 @@ fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
 mod tests {
 	use std::sync::{Arc, Once, RwLock};
 
-	use auth::{
-		db::{invite::InviteSet, site::SiteId},
-		user::UserSet,
-		CAP_STATUS_READ,
-	};
+	use auth::{db::invite::InviteSet, user::UserSet, CAP_STATUS_READ};
 	use axum::{
 		body::Body,
 		http::{HeaderValue, Request},
@@ -619,30 +535,22 @@ mod tests {
 			.layer(Extension(db))
 	}
 
-	/// A household with one admin, one site answering to any host, and a
-	/// service account holding nothing but `status:read`.
-	fn household() -> (LockedAtomic<DBAuth>, SiteId) {
+	/// A household with one super, a member, and a service account holding
+	/// nothing but `status:read`.
+	fn household() -> LockedAtomic<DBAuth> {
 		keys();
 		let mut db = DBAuth::default();
-		db.new_admin("john12", "john12").unwrap();
-		let site_id = db.new_site("john12").unwrap();
-		db.mod_site("john12", site_id, SiteSet {
-			name: "Default Site".into(),
-			hosts: vec!["any".into()],
-			max_age: 60 * 60 * 24,
-			claims: Default::default(),
-		})
-		.unwrap();
-		db.new_user("grandma", "grandma's pass", site_id).unwrap();
+		db.new_user("john12", "john12", Role::Super).unwrap();
+		db.new_user("grandma", "grandma's pass", Role::Member)
+			.unwrap();
 		db.new_service(
 			"john12",
-			site_id,
 			"screen",
 			"screen's pass",
 			[CAP_STATUS_READ.into()].into(),
 		)
 		.unwrap();
-		(Arc::new(RwLock::new(db)), site_id)
+		Arc::new(RwLock::new(db))
 	}
 
 	fn build(method: &str, uri: &str) -> axum::http::request::Builder {
@@ -696,11 +604,11 @@ mod tests {
 
 	#[tokio::test]
 	async fn invite_redeem_lands_the_member_logged_in() {
-		let (db, site_id) = household();
+		let db = household();
 		let minted = db
 			.write()
 			.unwrap()
-			.new_invite("john12", site_id, InviteSet {
+			.new_invite("john12", InviteSet {
 				user: "nina".into(),
 				..Default::default()
 			})
@@ -757,11 +665,11 @@ mod tests {
 
 		// And the login is visible in auth's admin.
 		let db = db.read().unwrap();
-		let site = db.sites.get(&site_id).unwrap().read().unwrap();
 		assert_eq!(
-			site
-				.users
+			db.users
 				.get("nina")
+				.unwrap()
+				.read()
 				.unwrap()
 				.sessions_live(get_secs())
 				.len(),
@@ -776,7 +684,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_device_enrols_as_whoever_holds_the_token() {
 		let _devices = crate::test_env::devices_guard();
-		let (db, site_id) = household();
+		let db = household();
 		crate::device::publish(Default::default());
 		let phone = client::secret::DeviceKey::mint();
 		let enroll = |cookie: Option<String>| {
@@ -810,9 +718,17 @@ mod tests {
 			StatusCode::OK
 		);
 		let db_r = db.read().unwrap();
-		let site = db_r.sites.get(&site_id).unwrap().read().unwrap();
-		assert_eq!(site.users.get("grandma").unwrap().devices.len(), 1);
-		drop(site);
+		assert_eq!(
+			db_r
+				.users
+				.get("grandma")
+				.unwrap()
+				.read()
+				.unwrap()
+				.devices
+				.len(),
+			1
+		);
 		drop(db_r);
 
 		// Nonsense is refused rather than filed.
@@ -831,7 +747,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn status_is_gated_on_the_capability() {
-		let (db, _) = household();
+		let db = household();
 
 		let anonymous = call(&db, build("GET", "/status").body(Body::empty()).unwrap()).await;
 		assert_eq!(anonymous.status(), StatusCode::FORBIDDEN);
@@ -863,20 +779,12 @@ mod tests {
 		.await;
 		assert_eq!(res.status(), StatusCode::OK);
 		let stats = body_json(res).await;
-		assert_eq!(stats["sites"], json!(1));
-		assert_eq!(stats["users"], json!(2));
+		assert_eq!(stats["users"], json!(3));
+		assert_eq!(stats["admins"], json!(1));
 
-		// And an admin still gets in, by short-circuit rather than by cap.
-		let admin = call(
-			&db,
-			build("POST", "/login?admin=true")
-				.body(Body::from(
-					json!({"user": "john12", "pass": "john12"}).to_string(),
-				))
-				.unwrap(),
-		)
-		.await;
-		let admin = cookie_of(&admin).unwrap();
+		// And an admin still gets in, by short-circuit rather than by cap —
+		// through the same door as everyone: the record says what you are.
+		let admin = login_as(&db, "john12", "john12").await;
 		let res = call(
 			&db,
 			build("GET", "/status")
@@ -890,7 +798,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn home_rides_the_token_and_absent_is_chapter_two() {
-		let (db, site_id) = household();
+		let db = household();
 
 		// Absent: the claim simply isn't in the token, which is what every
 		// token minted before `home` existed looks like.
@@ -911,10 +819,9 @@ mod tests {
 		// Granted: it reaches the token, and reads back off it.
 		db.write()
 			.unwrap()
-			.mod_user("john12", site_id, "grandma", UserSet {
-				active: None,
+			.mod_user("john12", "grandma", UserSet {
 				claims: Some([("home".into(), json!("lusab"))].into()),
-				pass: None,
+				..Default::default()
 			})
 			.unwrap();
 
@@ -983,10 +890,12 @@ mod tests {
 	#[tokio::test]
 	async fn revoke_logs_admin_as_actor_and_target_as_subject() {
 		let _guard = crate::test_env::revoked_guard();
+		// A revocation republishes the device registry too.
+		let _devices = crate::test_env::devices_guard();
 		let since = common::test_env::log_db_since();
-		let (db, site_id) = household();
+		let db = household();
 
-		// john12 (the admin who owns the site) revokes grandma.
+		// john12 (the house's super) revokes grandma.
 		let claims = auth::UserClaims {
 			user: "john12".into(),
 			admin: true,
@@ -994,7 +903,7 @@ mod tests {
 		};
 		let ip = axum_client_ip::XRealIp(std::net::IpAddr::from([203, 0, 113, 7]));
 		let res = admin::post_revoke_user(
-			axum::extract::Path((site_id, "grandma".to_owned())),
+			axum::extract::Path("grandma".to_owned()),
 			Extension(db.clone()),
 			Extension(claims),
 			ip,
@@ -1012,6 +921,11 @@ mod tests {
 		// The custody columns and nothing else: no resource was touched.
 		assert_eq!(v.id, None);
 		assert_eq!(v.bytes, None);
+
+		// Leave the process-wide files the way we found them: another test's
+		// grandma logs in without holding this guard.
+		crate::revoke::publish(Default::default());
+		crate::device::publish(Default::default());
 	}
 
 	/// Reconnaissance and a failed signup are different facts, so they are
@@ -1020,7 +934,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_bad_invite_peek_logs_its_own_key() {
 		let since = common::test_env::log_db_since();
-		let (db, _site_id) = household();
+		let db = household();
 
 		let peeked = invite_peek(
 			Query(InviteQuery {

@@ -11,6 +11,13 @@ an inventory dump today, because one of the four ceremonies is
 currently a blank page, and because "who may stand where" turned out
 to be decided nowhere and enforced inconsistently.
 
+> **2026-08-28 — sites are gone.** `docs/auth_roles.md` supersedes this
+> doc wherever the two disagree: there are no sites, no separate admin
+> records, and no Admins room — one user map, a `role` field, Users and
+> Invites top-level, the old site settings on `/settings`. The sections
+> below are updated where the change lands and left as written where
+> they still hold.
+
 ## The meaning
 
 Nobody browses auth for fun. It is the ceremony app: everything an
@@ -22,10 +29,10 @@ waiting on me?"**, and the home screen sorts by exactly that:
 
 1. **Waiting** — pending node joins. The plan already calls this the
    one thing that must not be missable.
-2. **Expiring** — outstanding invites, site and node alike. A minted
+2. **Expiring** — outstanding invites, member and node alike. A minted
    invite is a promise with a fuse on it.
-3. **The house** — the passive roster: people, sites, boxes. The
-   archive, beneath the work.
+3. **The house** — the passive roster: people, boxes. The archive,
+   beneath the work.
 
 vreji.md drew the boundary this doc inherits: *evidence → vreji,
 work → auth*. The observatory watches and never acts; the desk is
@@ -40,7 +47,7 @@ what each page owes its visitor:
 | kind | pages | owes you |
 |---|---|---|
 | **the desk** | the landing | the queue, freshest first |
-| **state pages** | Sites, Users, Invites, Admins, Federation | inventory with scent, edits that save |
+| **state pages** | People, Invites, Settings, Federation | inventory with scent, edits that save |
 | **ceremony pages** | node invites, flip, root hand-over, pins | a plan before a signature |
 
 A ceremony signs the placement doc at epoch+1; a state page never
@@ -50,12 +57,11 @@ its section.
 ## The map
 
 ```
-/app/auth/                    THE DESK         admin   (new landing)
-/app/auth/account             your account     member  (gains gate)
-/app/auth/sites               sites            admin   (moved from /)
-/app/auth/sites/:id/users     users            admin
-/app/auth/sites/:id/invites   invites          admin
-/app/auth/admins              admins           super
+/app/auth/                    THE DESK         admin   (the landing)
+/app/auth/account             your account     member
+/app/auth/users               people           admin   (roles edited here, super-only)
+/app/auth/invites             invites          admin
+/app/auth/settings            box settings     admin   (the old site's max_age/claims)
 /app/auth/fed                 the map & state  admin
 /app/auth/fed/invites         invite a node    admin   (mint + approve)
 /app/auth/fed/flip            move a pen       admin
@@ -64,24 +70,24 @@ its section.
 /app/auth/fed/how             how it works     admin
 ```
 
-Navigation stops being icon-archaeology: today Federation and Admins
-hide behind tiny icon-buttons floated in Sites' `<h1>`. The desk owns
-real named links; the floated icons retire with the landing they
-decorated.
+Navigation stops being icon-archaeology: the desk owns real named
+links. There is no Sites page and no Admins page — the box is one
+household with one list of people, and a person's role is a field on
+their record (docs/auth_roles.md, Decisions 1–2).
 
 ## The desk — the one screen
 
 ```
   Front desk
-┌─ WAITING ────────────────────────────────────────────────┐
+┌─ WAITING ──────────────────────────────────────────────────────────┐
 │ ⏳ lusab wants to join — member, household south, 2h ago  │
 │    signing happens on this box ✓          [Have a look →]│
-├─ EXPIRING ───────────────────────────────────────────────┤
-│ 🔗 invite for babab (flower-shop) — 3h left      [Revoke]│
+├─ EXPIRING ─────────────────────────────────────────────────────┐
+│ 🔗 invite for babab — 3h left                     [Revoke]│
 │ 🔗 node invite hodih (blind, south) — 2d left    [Revoke]│
-├─ THE HOUSE ──────────────────────────────────────────────┤
-│ 4 people · 2 sites · 3 boxes · epoch 7                   │
-│ Sites →   Federation →   Admins → (super only)           │
+├─ THE HOUSE ──────────────────────────────────────────────────┐
+│ 4 people · 3 boxes · epoch 7                             │
+│ People →   Invites →   Federation →   Settings →         │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -101,9 +107,9 @@ that refuses.
 is inline — revoking signs nothing, so it is desk work, not a
 ceremony. Each row links to the page that minted it.
 
-**The house.** One line of counts and the named doors. For a super,
-the Admins door appears; for an admin it simply isn't there
-(silent-when-refused, the home island's rule).
+**The house.** One line of counts — `N people · N boxes · epoch E` —
+and the named doors. Roles are edited on the People page (the select
+is super-only); there is no separate Admins door.
 
 **The empty verdict.** When nothing needs a human the desk still
 answers the question: *"Nobody's waiting on you."* plus the house
@@ -140,7 +146,7 @@ The matrix as audited (2026-08):
 | `/app/media` | **no gate** — same failure | works | → | → |
 | `/app/vreji` | shrug + "Sign in as someone else" | same shrug | same shrug | works |
 | `/app/auth/account` | **no gate** — phantom settings page | works | → | → |
-| `/app/auth/…` panel | gate refusal | refusal, no signpost | works | + Admins |
+| `/app/auth/…` panel | gate refusal | refusal, no signpost | works | + role edits |
 | `/login` | the threshold | → | → | → |
 
 Four holes, one principle. The principle first: **every island
@@ -195,12 +201,13 @@ referenced here, not re-made.
 
 ## The state pages
 
-### Sites
+### Settings (was: Sites)
 
-Keeps its search and its slices; moves from the landing to
-`/sites`; sheds the floated `h1` icon-buttons. One honesty nit: the
-results counter clamps with a bare `Math.min(total, 10)` — magic
-the reader can't see. Show what the slice actually holds.
+Sites are deleted (docs/auth_roles.md, Decision 1). The two things a
+site genuinely provided — how long a sign-in lasts, and the
+household's default claims — are box settings now, on `/settings`,
+edited as one record. Hosts are gone with the sites: which door you
+walked through is nginx's business, never identity's.
 
 ### Users
 
@@ -217,20 +224,25 @@ genuinely good detail work. Two upgrades pay their way:
   a claims count is a mystery glyph. One tone-colored badge —
   `active` / `disabled` — same rule as the sync ladder: the
   deepest satisfied rung, said once, in words.
+- **The role is a field on the record** (docs/auth_roles.md,
+  Decision 2): a badge on the row, a select in the detail, saved on
+  the same endpoint as everything else. Only a super may change it,
+  and no change may leave the box without an active super.
 
 ### Invites
 
 The shape is right: mint form → minted link (shown once, secret and
 all) → outstanding list → service account, each in its own slice.
-Stays the site-scoped detail; the desk holds the aggregate. No
-changes beyond the shared voice pass.
+Top-level now (`/invites`); the desk holds the aggregate. No changes
+beyond the shared voice pass.
 
-### Admins
+### Admins — gone
 
-Super-only roster, reached from the house band. It does **not**
-merge with Users: an admin of the door and a member of a site are
-different records, and a UI that pretended otherwise would be lying
-about the data model.
+Superseded by `docs/auth_roles.md` (Decision 2): an admin is not a
+second record, so there is no second roster. The paragraph this
+section used to hold — "a UI that pretended otherwise would be lying
+about the data model" — was true, and the data model is what changed:
+one map, one page, a `role` field.
 
 ## The ceremonies — one grammar, four acts
 
@@ -422,7 +434,9 @@ islands also want.
   refusal + signpost to Account. (Rejected: auto-routing members to
   their profile — confusing when the link was a mistake.)
 - **"Expiring"**, not "Burning", for the second band.
-- **Admins stays its own page** — different record, different room.
+- ~~**Admins stays its own page** — different record, different room.~~
+  Superseded by `docs/auth_roles.md`: one record, a `role` field, one
+  People page.
 - **vreji's gate policy out of scope** — vreji.md owns it.
 - **Account sessions = step two**, named in this doc so the desk
   doesn't grow it by accident.

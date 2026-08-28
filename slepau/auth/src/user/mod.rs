@@ -9,6 +9,28 @@ mod src;
 
 fn is_zero(v: &u64) -> bool { *v == 0 }
 
+/// A person's standing in the household — a field, not a second record
+/// (docs/auth_roles.md, Decision 2).
+///
+/// Ordered so "role down" is a comparison: a demotion is `new < old`, and
+/// every demotion revokes.
+#[derive(
+	Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+	#[default]
+	Member,
+	Admin,
+	Super,
+}
+
+impl Role {
+	pub fn is_member(&self) -> bool { *self == Self::Member }
+	pub fn is_admin(&self) -> bool { *self >= Self::Admin }
+	pub fn is_super(&self) -> bool { *self == Self::Super }
+}
+
 /// A token we handed out that hasn't expired or been revoked yet.
 ///
 /// Deliberately *not* a device list: a stateless token leaves no trace when
@@ -55,6 +77,10 @@ pub struct User {
 	pub user: String,
 	pass: String,
 	pub active: bool,
+	/// Member | Admin | Super. Defaulted + skipped so a member record reads
+	/// and writes exactly as it did before roles existed.
+	#[serde(default, skip_serializing_if = "Role::is_member")]
+	pub role: Role,
 	pub claims: BTreeMap<String, Value>,
 
 	/// Tokens issued at or before this second are refused, see
@@ -74,6 +100,7 @@ pub struct User {
 pub struct UserView {
 	user: String,
 	active: bool,
+	role: Role,
 	claims: BTreeMap<String, String>,
 	sessions: Vec<Session>,
 	revoked_at: u64,
@@ -95,11 +122,15 @@ pub struct SessionsView {
 }
 
 #[allow(dead_code)]
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 pub struct UserSet {
 	pub active: Option<bool>,
 	pub claims: Option<BTreeMap<String, Value>>,
 	pub pass: Option<String>,
+	/// Only a super may change it, and no change may leave the box without
+	/// an active super (docs/auth_roles.md, Decision 4).
+	pub role: Option<Role>,
 }
 
 impl From<&User> for UserView {
@@ -107,6 +138,7 @@ impl From<&User> for UserView {
 		Self {
 			user: value.user.to_owned(),
 			active: value.active,
+			role: value.role,
 			claims: value
 				.claims
 				.iter()

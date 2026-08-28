@@ -6,57 +6,40 @@ use std::{
 use common::utils::DbError;
 use serde_json::json;
 
-use super::{
-	site::{Admin, Site, SiteId},
-	DBAuth,
-};
-use crate::user::User;
+use super::DBAuth;
+use crate::user::{Role, User};
 
 impl DBAuth {
-	pub fn new_site(&mut self, admin: &str) -> Result<SiteId, DbError> {
-		let site = Site::default();
-		let id = site.id;
-		let site = Arc::new(RwLock::new(site));
-		let admin = self.admins.get(admin).ok_or(DbError::NotFound)?;
-		let mut admin = admin.write().unwrap();
-		// // Remove dangling/this site
-		// admin.sites.retain(|v| v.upgrade().and_then(|v| Some(v.read().unwrap().id != id)).unwrap_or(false));
-		admin.sites.push(Arc::downgrade(&site));
-		self.sites.insert(id, site);
-		Ok(id)
-	}
-	pub fn new_admin(&mut self, user: &str, pass: &str) -> Result<(), DbError> {
-		if self.admins.contains_key(user) {
+	/// Is `user` a name nobody holds — living or departed?
+	///
+	/// The departed half is Decision 5 (docs/auth_roles.md): data is keyed
+	/// by name everywhere, so a reused name inherits the old holder's
+	/// chunks, media and vreji lines. A super who means exactly that
+	/// reclaims the name first ([`DBAuth::reclaim_name`]).
+	pub(crate) fn assert_name_free(&self, user: &str) -> Result<(), DbError> {
+		if self.users.contains_key(user) {
 			return Err(DbError::UserTaken);
 		}
-		let admin = Admin {
-			user: User::new(user, pass)?,
-			sites: Default::default(),
-			_super: self.admins.is_empty(),
-		};
+		if self.departed.contains_key(user) {
+			return Err(DbError::Custom(format!(
+				"'{user}' belonged to somebody who left, and their things still carry \
+				 the name. A super can hand the name over if that's really what you \
+				 want \u{2014} the new {user} inherits the old one's tale."
+			)));
+		}
+		Ok(())
+	}
+
+	pub fn new_user(&mut self, user: &str, pass: &str, role: Role) -> Result<(), DbError> {
+		self.assert_name_free(user)?;
+		let mut instance = User::new(user, pass)?;
+		instance.role = role;
 		self
-			.admins
-			.insert(user.into(), Arc::new(RwLock::new(admin)));
-		Ok(())
-	}
-	pub fn new_user(
-		&mut self,
-		user: &str,
-		pass: &str,
-		site: SiteId,
-	) -> Result<(), DbError> {
-		let site = self.sites.get(&site).ok_or(DbError::NotFound)?;
-		if site.read().unwrap().users.contains_key(user) {
-			return Err(DbError::UserTaken);
-		}
-		let user_instance = User::new(user, pass)?;
-		site
-			.write()
-			.unwrap()
 			.users
-			.insert(user.into(), user_instance);
+			.insert(user.into(), Arc::new(RwLock::new(instance)));
 		Ok(())
 	}
+
 	/// A service account: a user with caps and nothing interactive about it.
 	///
 	/// Created in one step so it never exists without its grants — a
@@ -64,26 +47,48 @@ impl DBAuth {
 	pub fn new_service(
 		&mut self,
 		admin: &str,
-		site_id: SiteId,
 		user: &str,
 		pass: &str,
 		caps: BTreeSet<String>,
 	) -> Result<(), DbError> {
-		{
-			let admin = self.admins.get(admin).ok_or(DbError::AuthError)?;
-			let admin = admin.read().unwrap();
-			self.assert_site_access(&admin, site_id)?;
-		}
-		self.new_user(user, pass, site_id)?;
-
-		let site = self.sites.get(&site_id).ok_or(DbError::NotFound)?;
-		let mut site = site.write().unwrap();
-		site
+		self.assert_admin(admin)?;
+		self.new_user(user, pass, Role::Member)?;
+		self
 			.users
-			.get_mut(user)
+			.get(user)
 			.ok_or(DbError::NotFound)?
+			.write()
+			.unwrap()
 			.claims
 			.insert("caps".into(), json!(caps));
+		Ok(())
+	}
+
+	/// **Hands a departed name over**, by creating its next holder. Super
+	/// only, and deliberate: the new `user` inherits everything keyed by the
+	/// name — chunks, media, vreji lines.
+	///
+	/// One act, not two, so the tombstone's watermark can't get lost between
+	/// them: the fresh record starts with the departed's `revoked_at`, which
+	/// keeps their unexpired tokens refused while the new holder's own —
+	/// minted later, so past the watermark — verify fine.
+	pub fn reclaim_name(
+		&mut self,
+		_super: &str,
+		user: &str,
+		pass: &str,
+	) -> Result<(), DbError> {
+		self.assert_super(_super)?;
+		let at = *self.departed.get(user).ok_or(DbError::NotFound)?;
+		if self.users.contains_key(user) {
+			return Err(DbError::UserTaken);
+		}
+		let mut instance = User::new(user, pass)?;
+		instance.revoked_at = at;
+		self
+			.users
+			.insert(user.into(), Arc::new(RwLock::new(instance)));
+		self.departed.remove(user);
 		Ok(())
 	}
 }

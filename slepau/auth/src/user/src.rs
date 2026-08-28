@@ -59,6 +59,7 @@ impl User {
 			user: user.into(),
 			pass: Self::hash(pass)?,
 			active: true,
+			role: Default::default(),
 			claims: Default::default(),
 			revoked_at: 0,
 			sessions: Default::default(),

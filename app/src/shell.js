@@ -33,6 +33,16 @@
 	const arrived_at_login = location.pathname.replace(/\/$/, "") === "/login"
 	/** `#stay` keeps the shell up even when it could hand over to the notes */
 	const stay = location.hash.includes("stay") || arrived_at_login
+	/**
+	 * `/#change-node` is the SPA's way back to this screen: the account
+	 * page's "Change instance" is a real page load that lands here asking
+	 * for the address form — the same move as the change-node buttons below,
+	 * and just as safe (journals are per node, nothing is lost). Consumed
+	 * once and scrubbed from the URL, so a reload is an ordinary visit —
+	 * the way back in if you change your mind.
+	 */
+	let asked_change_node = location.hash.includes("change-node")
+	if (asked_change_node) history.replaceState(null, "", location.pathname)
 
 	let state
 	let handed_over = false
@@ -104,6 +114,13 @@
 	const refresh = () =>
 		invoke("shell_state").then((v) => {
 			state = v
+			if (asked_change_node) {
+				// Pretend no node is set for this render: the address form shows,
+				// and the hand-over gate never fires. The core still holds the old
+				// node until the form submits a new one.
+				asked_change_node = false
+				state = { ...state, node: { node: null, signed_in: false } }
+			}
 			render()
 		}, show_error)
 

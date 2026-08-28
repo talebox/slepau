@@ -25,6 +25,13 @@
 	 * (auth-owned); the device-local view knobs (zoom, preview, details) stayed
 	 * in chunk's `local_settings$`, toggled in-situ; experimental_features,
 	 * lojban and the location setting were removed.
+	 *
+	 * The **system strip** at the bottom is the device's row of the same page:
+	 * where home is (always the node's door — `share_origin`), and, inside the
+	 * app, the build you run, a "Check for updates" that shares the home
+	 * strip's comparison (`@utils/updates`), and "Change instance" — a real
+	 * page load out to the shell's screen (`/#change-node`), the one place
+	 * that can re-point the app. Sign out (this device) lives here too.
 	 */
 	import { user_claims, user_promise, user_assert_logged_in } from "@stores/user";
 	import { notifications } from "/common/stores/notifications";
@@ -33,7 +40,10 @@
 	import Gate from "@comps/Gate.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import UserImg from "@comps/UserImg.svelte";
-	import { login, second_to_pretty } from "@utils/utils";
+	import { login, logout, second_to_pretty } from "@utils/utils";
+	import { in_app, app_info } from "@stores/bridge";
+	import { share_origin } from "@utils/origin";
+	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
 	import { actions, refusal } from "./store";
 	import { parseDate } from "chrono-node";
 
@@ -99,6 +109,31 @@
 		}).then(() =>
 			notifications.add("Birthtime saved, visible on relogin")
 		);
+	}
+
+	// ── your system ──
+	// Home is always the *node's* door — what this page phones home to. In a
+	// browser that's the page origin; in the app it's the configured node
+	// (`share_origin`, cached off the bridge), never the webview's
+	// tauri.localhost. The cache fills async at boot, so re-read it once the
+	// bridge has certainly answered.
+	let home = share_origin();
+	/** `{version, target}` in-app; stays undefined in a browser or an older shell. */
+	let info;
+	if (in_app)
+		app_info().then((v) => {
+			info = v;
+			home = share_origin();
+		});
+
+	let checking = false;
+	/** The button's last answer: `null` = couldn't ask, else `check_update`'s. */
+	let checked;
+	function check_updates() {
+		checking = true;
+		check_update()
+			.then((u) => (checked = u ?? null))
+			.finally(() => (checking = false));
 	}
 </script>
 
@@ -193,6 +228,62 @@
 				</div>
 			</section>
 		{/if}
+
+		<!-- The system strip: where home is, what build you carry, and the way
+		     out. In a browser only the first and last rows mean anything, so
+		     only they show. -->
+		<section class="strip fc">
+			<h2>Your system</h2>
+			<div class="row">
+				<span>Home is <code class="origin">{home}</code></span>
+				{#if in_app}
+					<!-- A real page load out of the SPA: the shell's own screen is
+					     the one place that can re-point the app (#change-node,
+					     app/src/shell.js). Journals are per node — nothing is lost. -->
+					<a class="btn" href="/#change-node">Change instance</a>
+				{/if}
+			</div>
+			{#if in_app && info}
+				<div class="row">
+					<span>
+						Talebox {info.version}
+						<span class="hint">· {info.target}</span>
+					</span>
+					<button on:click={check_updates} disabled={checking}>
+						{checking ? "Checking…" : "Check for updates"}
+					</button>
+				</div>
+				{#if checked === null}
+					<p class="hint">Couldn't ask your box — try again in a bit.</p>
+				{:else if checked?.current}
+					<p class="hint">You're current.</p>
+				{:else if checked}
+					{#if checked.href}
+						<a class="get" href={checked.href} download={checked.name}>
+							<span>
+								Talebox {checked.version} is out — you have {checked.running}
+							</span>
+							<span class="go">Get it →</span>
+						</a>
+					{:else}
+						<p class="hint">
+							Talebox {checked.version} is out — you have {checked.running},
+							and this release carries no build for your machine.
+						</p>
+					{/if}
+					{#if linux_desktop(checked.target)}
+						<p class="hint">
+							Or let pacman keep you current — your box is an Arch repo:
+						</p>
+						<pre class="repo"><code>{pacman_snippet(home)}</code></pre>
+					{/if}
+				{/if}
+			{/if}
+			<div class="row">
+				<span class="parsed">Just this device — "everywhere" lives above.</span>
+				<button on:click={logout}>Sign out</button>
+			</div>
+		</section>
 	</div>
 </Gate>
 
@@ -324,5 +415,50 @@
 	}
 	.session span {
 		color: var(--text-muted);
+	}
+	/* the node's door, undressed like `.name` so the row reads as one line */
+	.origin {
+		padding: 0;
+		background: none;
+	}
+	/* an <a> wearing the row's button clothes — it's a real page load, not an
+	   action, but it sits where every other action sits */
+	a.btn {
+		background: var(--button-base);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 0.4em 0.8em;
+		color: var(--text-main);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+	a.btn:hover {
+		background: var(--button-hover);
+	}
+	/* the download row, compact twin of home's update strip */
+	a.get {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5em 1em;
+		flex-wrap: wrap;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 0.5em 0.8em;
+		text-decoration: none;
+		color: var(--text-main);
+	}
+	a.get:hover {
+		background: var(--background-alt);
+	}
+	.go {
+		font-size: 0.85em;
+		opacity: 0.7;
+		white-space: nowrap;
+	}
+	pre.repo {
+		margin: 0;
+		padding: 0.5em 0.8em;
+		overflow-x: auto;
 	}
 </style>

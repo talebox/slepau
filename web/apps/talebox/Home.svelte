@@ -51,7 +51,9 @@
 	import { fetchE } from "@utils/network";
 	import { plural } from "@utils/utils";
 	import { app_href, HOME, SIZES } from "@stores/registry";
-	import { in_app, app_info } from "@stores/bridge";
+	import { in_app } from "@stores/bridge";
+	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
+	import { share_origin } from "@utils/origin";
 	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
 	import Safety from "./Safety.svelte";
@@ -90,31 +92,10 @@
 		quiet("/auth/fed").then((v) => (doc = v));
 		// The app updating itself, half one: *knowing*. In a browser the UI is
 		// whatever the node serves, so there is nothing to compare — but an
-		// installed shell goes stale, and `/release/latest` is the same signed
-		// document run.html and the node's own updater read. One quiet line,
-		// no nagging — and it stays silent when nothing was ever published.
-		if (in_app)
-			Promise.all([app_info(), quiet("/release/latest")]).then(
-				([me, rel]) => {
-					if (!me || !rel || rel === UNREACHABLE) return;
-					if (rel.version === me.version) return;
-					// The artifact that is ours to take: the family's APK on a
-					// phone, the bundle built for this exact triple on a desktop.
-					// No match — the release doesn't carry our platform — still
-					// says so, it just has nothing to hand over.
-					const mine = me.target.includes("android")
-						? rel.artifacts.find((a) => a.kind === "apk")
-							? { href: "/release/apk", name: "talebox.apk" }
-							: undefined
-						: rel.artifacts
-								.filter((a) => a.kind === "desktop" && a.target === me.target)
-								.map((a) => ({
-									href: `/release/artifact/desktop/${a.target}`,
-									name: a.name,
-								}))[0];
-					update = { version: rel.version, running: me.version, ...mine };
-				},
-			);
+		// installed shell goes stale. `check_update` (@utils/updates) is the
+		// same comparison the account page's button runs; here it's passive —
+		// one quiet line, no nagging, silent when nothing was ever published.
+		if (in_app) check_update().then((u) => (update = u && !u.current ? u : undefined));
 	});
 
 	// ── the sheet over the machine ──
@@ -266,6 +247,15 @@
 							and this release carries no build for your machine.
 						</div>
 					{/if}
+					<!-- The box serves an Arch repo at /release/arch — on a Linux
+					     desktop, pacman is the nicer half of "Get it". The origin is
+					     the node's, never the webview's. -->
+					{#if linux_desktop(update.target)}
+						<div class="strip repo">
+							<span>Or let pacman keep you current — your box is an Arch repo:</span>
+							<pre><code>{pacman_snippet(share_origin())}</code></pre>
+						</div>
+					{/if}
 				{/if}
 
 				{#if conflicts}
@@ -410,5 +400,17 @@
 	}
 	.dot.bad {
 		background: var(--tone-bad, red);
+	}
+	/* the pacman snippet: one line in, one block to copy */
+	.strip.repo {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4em;
+		font-size: 0.9em;
+	}
+	.strip.repo pre {
+		margin: 0;
+		padding: 0.5em 0.8em;
+		overflow-x: auto;
 	}
 </style>

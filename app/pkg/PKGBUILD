@@ -1,0 +1,41 @@
+# The Talebox app as a real Arch package — `release publish --desktop`
+# renders @VERSION@ into out/release/arch/ and runs makepkg there, over the
+# binary `app build` already made. Repackaging, not rebuilding: nothing here
+# compiles, so the wrapper costs seconds.
+#
+# The depends line is the point of the wrapper (docs/issues §3.1): WebKitGTK
+# plays video through GStreamer, and without the runtime plugins the pipeline
+# can't even be constructed — `appsink` lives in gst-plugins-base's `app`
+# plugin, `autoaudiosink` in gst-plugins-good's `autodetect`. A bare binary
+# loses the deps and the system-update flow; this keeps both.
+
+pkgname=talebox-app
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Talebox: your notes, at home, offline-first"
+arch=('x86_64')
+url="https://talebox.dev"
+license=('MIT')
+depends=(
+	'webkit2gtk-4.1'   # the webview: libwebkit2gtk-4.1.so.0, libjavascriptcoregtk-4.1.so.0
+	'gtk3'
+	'libsoup3'
+	'gst-plugins-base' # appsink & friends — video is dead without it
+	'gst-plugins-good' # autoaudiosink, matroska, isomp4 …
+	'gst-plugins-bad'  # the parsers WebKit's player asks for
+	'gst-libav'        # the decoders themselves
+)
+# The release profile keeps full debug info on purpose (root Cargo.toml);
+# !debug so makepkg doesn't try to split a -debug package out of it.
+options=('!strip' '!debug')
+source=('talebox-app' 'talebox.desktop' 'talebox-app.png')
+# Local files staged by scripts/release.nu in the same breath — the release
+# head carries the real blake3 digests, so checksumming here would only
+# checksum our own copy step.
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+package() {
+	install -Dm755 talebox-app "$pkgdir/usr/bin/talebox-app"
+	install -Dm644 talebox.desktop "$pkgdir/usr/share/applications/talebox.desktop"
+	install -Dm644 talebox-app.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/talebox-app.png"
+}

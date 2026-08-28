@@ -241,18 +241,31 @@ lane has been walked end to end for real: publish on one box,
 from a node that holds nothing but `release.pub`. `tests_release.rs`
 pins the cross-box import beside it.
 
-## Desktop: one bundle per triple, from the same head
+## Desktop: one package per triple, from the same head
 
 A desktop bundle is `kind: desktop`, `target: <the publisher's triple>`
 — and that identity is the whole contract. One bundle per triple per
-release: `release publish --desktop` picks the first of
-AppImage/deb/dmg/msi that `app build` produced (AppImage preferred, it
-needs no package manager), and the artifact's `name` keeps the real
-filename so a download saves as what it is. Cross-building a desktop is
-not a thing this lane does: `--desktop` bundles the machine you publish
-from, and a release for two desktops is two publishes' worth of builds
-or a second machine — deliberately, because `cargo tauri build` wants
-the target OS's webview stack under it.
+release, and on Linux the bundle **is a pacman package**:
+`release publish --desktop` runs `app build` for the plain binary, wraps
+it with `makepkg` over `app/pkg/PKGBUILD` (repackaging, not rebuilding —
+the PKGBUILD installs the built binary, the desktop file and the icon),
+and publishes the `.pkg.tar.zst` as the triple's bundle. The artifact's
+`name` keeps the real filename so a download saves as what it is — and
+so the repo below can serve it by the exact name pacman asks for.
+
+AppImage and deb are dropped on purpose (issues 2026-08-28 §5.2/§3.1):
+the package carries the GStreamer runtime as dependency metadata
+(`webkit2gtk-4.1`, `gst-plugins-base/-good/-bad`, `gst-libav` —
+WebKitGTK plays video through GStreamer, and without `appsink` the
+pipeline can't even be constructed), and it plugs the app into the
+system's own update flow. A bare binary or an unmanaged bundle loses
+both.
+
+Cross-building a desktop is not a thing this lane does: `--desktop`
+bundles the machine you publish from, and a release for two desktops is
+two publishes' worth of builds or a second machine — deliberately,
+because `cargo tauri build` wants the target OS's webview stack under
+it.
 
 `run.html` (the node's download page) offers every kind the head
 carries; the installed app reads the same `/release/latest` and shows a
@@ -268,6 +281,49 @@ releases was the bug that taught us. Publishing *fewer* artifact kinds
 than the head before is legal and said out loud: `publish` prints a
 `⚠ carries no …` line per dropped `kind/target`, because it is usually
 a forgotten `--apk`.
+
+## The household's pacman repo
+
+The mirror is the home node. Beside the package, `--desktop` runs
+`repo-add` and publishes the metadata it wrote as `kind: arch`
+(`arch:x86_64:out/release/arch/talebox.db`, and `talebox.files` beside
+it). The node serves the whole repo under `GET /release/arch/{file}`
+(`slepau/talebox/src/release.rs`), matching the exact filenames the
+head carries — the repo-add db by its `arch` artifacts, the package by
+its `desktop` one. No listing, no filesystem: the same self-verifying
+`Channel::artifact_bytes` path every other artifact takes, so the repo
+rides `release deploy` and GC marking for free.
+
+What a member's Arch box adds to `/etc/pacman.conf`, with the
+household's door for `<home>`:
+
+```ini
+[talebox]
+SigLevel = Optional TrustAll
+Server = https://<home>/release/arch
+```
+
+Then `sudo pacman -Sy talebox-app` installs the app with its GStreamer
+runtime as real dependencies, and from then on it updates on a normal
+`pacman -Syu` — fetched from the same origin as everything else the
+family does. **Keep the path `/release/arch` stable**: the app's
+onboarding strip renders exactly this snippet with the node origin
+substituted.
+
+**Why `SigLevel = Optional`, for now:** pacman verifies detached PGP
+signatures and nothing else, and the release root is an ed25519 key —
+the two can't meet without a second key ceremony. So the first
+iteration leans on what is already true: the transport is the box's own
+TLS, the head naming every file is root-signed, and every blob is
+address-checked before a byte leaves the node. A PGP key (`.sig` files
+beside the artifacts, `SigLevel = Required`) can be added later without
+moving the repo path — pacman already probes for `talebox.db.sig` and
+takes the 404 in stride.
+
+One wrinkle, named rather than papered over: a rollback head carries an
+*older* version, and pacman won't downgrade on a plain `-Syu`. `pacman
+-Syuu` takes it — and installing what lands stays the member's step,
+here as everywhere.
 
 ## What is deliberately not built
 

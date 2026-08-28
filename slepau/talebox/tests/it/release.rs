@@ -356,9 +356,18 @@ fn the_node_serves_the_release_lane_and_says_no_to_what_it_never_built() {
 	fs::write(&apk, b"PK\x03\x04 not really an apk, but it is these bytes").unwrap();
 	let bin = dir.join("built-talebox");
 	fake_build(&bin, &dir.join("unused"));
+	// The pacman repo: the package rides as the desktop bundle, the
+	// repo-add db as `arch` — what `release publish --desktop` seals
+	let pkg_name = "talebox-app-9.9.9-1-x86_64.pkg.tar.zst";
+	let pkg = dir.join(pkg_name);
+	fs::write(&pkg, b"(zst) not really a package, but it is these bytes").unwrap();
+	let db = dir.join("talebox.db");
+	fs::write(&db, b"(tar.gz) what repo-add wrote").unwrap();
 	publish(&dir, STABLE, "9.9.9", vec![
 		artifact(Kind::Apk, "android", &apk, "talebox.apk"),
 		artifact(Kind::Node, &host_target(), &bin, "talebox"),
+		artifact(Kind::Desktop, &host_target(), &pkg, pkg_name),
+		artifact(Kind::Arch, "x86_64", &db, "talebox.db"),
 	]);
 
 	// The document a phone compares its own versionName against
@@ -442,9 +451,23 @@ fn the_node_serves_the_release_lane_and_says_no_to_what_it_never_built() {
 	assert_eq!(res.status, 404);
 	assert!(
 		res.text().contains("not an artifact kind"),
-		"and names the three there are: {}",
+		"and names the kinds there are: {}",
 		res.text()
 	);
+
+	// ── the pacman repo: `Server = https://<home>/release/arch` ────────
+	// pacman fetches the db, then the package by the filename the db names
+	let res = node.get("/release/arch/talebox.db");
+	assert_eq!(res.status, 200, "{}", res.text());
+	assert_eq!(res.body, fs::read(&db).unwrap());
+	let res = node.get(&format!("/release/arch/{pkg_name}"));
+	assert_eq!(res.status, 200, "{}", res.text());
+	assert_eq!(res.body, fs::read(&pkg).unwrap());
+	// …and probes for a detached signature, which `SigLevel = Optional`
+	// lets it shrug off
+	assert_eq!(node.get("/release/arch/talebox.db.sig").status, 404);
+	// A node binary is not the repo's to hand out, even by its real name
+	assert_eq!(node.get("/release/arch/talebox").status, 404);
 
 	drop(node);
 }

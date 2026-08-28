@@ -13,8 +13,8 @@
 		}
 	},
 	"bundle": {
-		"active": true,
-		"targets": ["deb", "appimage"],
+		"active": false,
+		"targets": [],
 		"icon": ["icons/icon.png"],
 		"iOS": {
 			"minimumSystemVersion": "13.0"

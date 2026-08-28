@@ -57,8 +57,42 @@ A missing webkit2gtk shows up as a `pkg-config` failure while `cargo check`
 builds the `webkit2gtk`/`soup3` crates — it is a system dependency, not a
 cargo one, and nothing in `app/` can paper over it.
 
+Video in the webview is GStreamer (WebKitGTK's player), so the runtime
+plugins are a system dependency too — without them `appsink` doesn't exist
+and playback dies before any code in this repo runs:
+
+```sh
+# Arch:
+sudo pacman -S gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+# Debian/Ubuntu (for anyone running the binary off-Arch):
+sudo apt install gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+                 gstreamer1.0-libav gstreamer1.0-gl
+```
+
+Installing the app from the household repo (below) pulls the Arch set in
+automatically — declaring these is the point of packaging over a bare
+binary.
+
 TLS is rustls with **ring** (no OpenSSL, no cmake): the same provider
 `client`'s tokio-rustls picks, installed once in `run()`.
+
+### Installing it (Arch)
+
+The household's box is the package repository — the release lane wraps the
+built binary into a `.pkg.tar.zst` with `app/pkg/PKGBUILD` and serves a
+`repo-add` repo from the channel head (`docs/talebox_release.md`, "The
+household's pacman repo"). On a member's box, with the household's door for
+`<home>`:
+
+```ini
+# /etc/pacman.conf
+[talebox]
+SigLevel = Optional TrustAll
+Server = https://<home>/release/arch
+```
+
+`sudo pacman -Sy talebox-app` installs it; from then on the app updates on
+a normal `pacman -Syu`, GStreamer runtime included as real dependencies.
 
 ### Android (the second target — the phone is the itch)
 
@@ -97,7 +131,8 @@ app run --node http://localhost:8000 --data .tmp/app
 app run --dev-server # the CLI's :1430 server instead (no node paths)
 app run --bundled    # build a real binary and run *that* (asset protocol)
 stack up / stack down  # the throwaway node: auth + chunk + media + nginx :8123
-app build            # release bundle (deb + AppImage) under src-tauri/target
+app build            # release binary; `release publish --desktop` wraps it
+                     # into a pacman package (app/pkg/PKGBUILD)
 app android          # APK; --debug for an unsigned sideload
 app keystore         # the family's Android signing keystore — once, ever
 app check            # bridge.test.js + cargo check + fmt --check + test

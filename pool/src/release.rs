@@ -241,10 +241,15 @@ pub enum Kind {
 	/// The node binary, one per arch. What self-update replaces.
 	#[default]
 	Node,
-	/// A desktop app bundle (deb, AppImage, dmg, msi …).
+	/// A desktop app bundle (a pacman package, dmg, msi …).
 	Desktop,
 	/// The family's own signed Android package, installed from the node.
 	Apk,
+	/// A file of the household's pacman repo (`/release/arch/`): the
+	/// `repo-add` metadata beside the package. The package itself rides as
+	/// [`Kind::Desktop`] — one bundle per triple — so this kind carries only
+	/// what pacman reads to find it.
+	Arch,
 }
 
 impl Kind {
@@ -253,6 +258,7 @@ impl Kind {
 			Self::Node => "node",
 			Self::Desktop => "desktop",
 			Self::Apk => "apk",
+			Self::Arch => "arch",
 		}
 	}
 
@@ -260,7 +266,7 @@ impl Kind {
 	pub fn mode(&self) -> u32 {
 		match self {
 			Self::Node => 0o755,
-			Self::Desktop | Self::Apk => 0o644,
+			Self::Desktop | Self::Apk | Self::Arch => 0o644,
 		}
 	}
 
@@ -280,8 +286,9 @@ impl FromStr for Kind {
 			"node" => Ok(Self::Node),
 			"desktop" => Ok(Self::Desktop),
 			"apk" => Ok(Self::Apk),
+			"arch" => Ok(Self::Arch),
 			_ => Err(PoolError::Format(format!(
-				"'{v}' is not an artifact kind; want node, desktop or apk"
+				"'{v}' is not an artifact kind; want node, desktop, apk or arch"
 			))),
 		}
 	}

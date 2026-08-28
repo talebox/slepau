@@ -9,6 +9,7 @@
 //! | `GET /release/latest` | the [`Release`] document, as JSON. How a phone discovers the current version: compare its own `versionName` against `release.version` |
 //! | `GET,HEAD /release/apk` | the family's own signed APK |
 //! | `GET,HEAD /release/artifact/{kind}/{target}` | the general form — a desktop bundle, or another arch's node binary |
+//! | `GET,HEAD /release/arch/{file}` | the household's pacman repo: `talebox.db` and the package it names, by the exact filenames the head carries — `Server = https://<home>/release/arch` |
 //!
 //! A phone with no app installed cannot hold a token, so gating these
 //! would make the lane unusable for the one case it exists for. That is
@@ -54,6 +55,7 @@ pub fn routes() -> Router {
 		.route("/release/latest", get(latest))
 		.route("/release/apk", get(apk))
 		.route("/release/artifact/{kind}/{target}", get(artifact))
+		.route("/release/arch/{file}", get(arch))
 }
 
 /// The channel these routes read. `TALEBOX_UPDATE`, defaulting to
@@ -108,9 +110,53 @@ async fn artifact(
 ) -> Response {
 	match Kind::from_str(&kind) {
 		Ok(kind) => one(&method, kind, &target),
-		// `PoolError::Format`'s sentence names the three kinds there are
+		// `PoolError::Format`'s sentence names the kinds there are
 		Err(err) => refused(err),
 	}
+}
+
+/// `GET,HEAD /release/arch/{file}` — the household's pacman repo, straight
+/// from the channel head. pacman asks for `talebox.db` and then for the
+/// package filename the db names; both were published by `release publish
+/// --desktop` and both are matched by the exact name the head carries, so
+/// there is no listing and no path to traverse. A `talebox.db.sig` lands
+/// here too and 404s — which `SigLevel = Optional` shrugs at; the trust
+/// story is the box's TLS plus the root-signed head (docs/talebox_release.md).
+async fn arch(method: Method, Path(file): Path<String>) -> Response {
+	let channel = match channel() {
+		Ok(v) => v,
+		Err(res) => return res,
+	};
+	let release = match head(&channel) {
+		Ok(v) => v,
+		Err(res) => return res,
+	};
+	let Some(artifact) = repo_file(&release, &file) else {
+		return refused(PoolError::Refused(format!(
+			"{} {} carries no repo file named {file}; it ships {}",
+			channel.name(),
+			release.version,
+			shipped(&release)
+		)));
+	};
+	let bytes = match channel.artifact_bytes(artifact) {
+		Ok(v) => v,
+		Err(err) => {
+			warn!("[talebox] {} {}: {err}", channel.name(), artifact.name);
+			return refused(err);
+		},
+	};
+	file_response(&method, artifact, &release.version, bytes)
+}
+
+/// The artifact a pacman filename means: the repo metadata rides as
+/// [`Kind::Arch`], the package itself as [`Kind::Desktop`] (it is the
+/// desktop bundle), and both answer here by exact name.
+fn repo_file<'a>(release: &'a Release, file: &str) -> Option<&'a Artifact> {
+	release
+		.artifacts
+		.iter()
+		.find(|a| matches!(a.kind, Kind::Arch | Kind::Desktop) && a.name == file)
 }
 
 fn one(method: &Method, kind: Kind, target: &str) -> Response {
@@ -139,10 +185,15 @@ fn one(method: &Method, kind: Kind, target: &str) -> Response {
 			return refused(err);
 		},
 	};
-	file(method, artifact, &release.version, bytes)
+	file_response(method, artifact, &release.version, bytes)
 }
 
-fn file(method: &Method, artifact: &Artifact, version: &str, bytes: Vec<u8>) -> Response {
+fn file_response(
+	method: &Method,
+	artifact: &Artifact,
+	version: &str,
+	bytes: Vec<u8>,
+) -> Response {
 	let len = bytes.len();
 	// HEAD is "do I already have this?" — the same headers, no body, so a
 	// phone on a metered connection can compare the ETag for free. hyper
@@ -274,6 +325,47 @@ mod tests {
 		assert_eq!(filename(&a, "1.0.0"), ".._.._etc_passwd___x__y");
 		a.name = String::new();
 		assert_eq!(filename(&a, "1.0.0"), "talebox");
+	}
+
+	#[test]
+	fn a_pacman_filename_means_the_db_or_the_package_and_nothing_else() {
+		let db = Artifact {
+			target: "x86_64".into(),
+			..artifact(Kind::Arch, "talebox.db")
+		};
+		let pkg = Artifact {
+			target: "x86_64-unknown-linux-gnu".into(),
+			..artifact(Kind::Desktop, "talebox-app-1.0.0-1-x86_64.pkg.tar.zst")
+		};
+		let release = Release {
+			format: 1,
+			channel: "stable".into(),
+			seq: 1,
+			version: "1.0.0".into(),
+			pool_format: 1,
+			built_secs: 0,
+			artifacts: vec![
+				artifact(Kind::Apk, "talebox.apk"),
+				artifact(Kind::Node, "talebox"),
+				db,
+				pkg,
+			],
+			rollback: false,
+			gate: None,
+			notes: String::new(),
+		};
+		// The two files pacman asks for, by the exact names the head carries
+		assert_eq!(repo_file(&release, "talebox.db").unwrap().kind, Kind::Arch);
+		assert_eq!(
+			repo_file(&release, "talebox-app-1.0.0-1-x86_64.pkg.tar.zst")
+				.unwrap()
+				.kind,
+			Kind::Desktop
+		);
+		// A node binary is not the repo's to hand out, even by its real name…
+		assert!(repo_file(&release, "talebox").is_none());
+		// …and the `.sig` pacman probes for is a routine miss
+		assert!(repo_file(&release, "talebox.db.sig").is_none());
 	}
 
 	#[test]

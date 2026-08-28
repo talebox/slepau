@@ -38,17 +38,49 @@ def pool_release [args: list<string>] {
 	cargo run --quiet --release --bin pool -- release ...$args
 }
 
-# The desktop bundle `app build` just wrote, preferring an AppImage.
-def desktop_bundle []: nothing -> string {
-	let found = (
-		[
-			(glob "app/target/release/bundle/appimage/*.AppImage")
-			(glob "app/target/release/bundle/deb/*.deb")
-			(glob "app/target/release/bundle/dmg/*.dmg")
-			(glob "app/target/release/bundle/msi/*.msi")
-		] | flatten
-	)
-	if ($found | is-empty) { "" } else { $found | first }
+# Where the pacman package is wrapped and `repo-add` runs. Disposable:
+# every publish rebuilds it from the binary and app/pkg/.
+const ARCH_OUT = "out/release/arch"
+
+# The pacman architecture, the way pacman spells it: the triple's first
+# component (x86_64-unknown-linux-gnu → x86_64).
+def pacman_arch []: nothing -> string { host_triple | split row "-" | first }
+
+# Wrap the binary `app build` left into a real .pkg.tar.zst (makepkg over
+# app/pkg/PKGBUILD — repackaging, not rebuilding), then `repo-add` the
+# household repo beside it. Returns the three paths publish seals.
+def arch_package [version: string]: nothing -> record {
+	for tool in [makepkg repo-add] {
+		if (which $tool | is-empty) {
+			error make {msg: $"No `($tool)` on PATH — the desktop package is wrapped with pacman's own tools \(the Arch dev box has them\)."}
+		}
+	}
+	let binary = "app/target/release/talebox-app"
+	if not ($binary | path exists) {
+		error make {msg: $"`app build` left no ($binary) — nothing to package."}
+	}
+	rm -rf $ARCH_OUT
+	mkdir $ARCH_OUT
+	open --raw app/pkg/PKGBUILD | str replace --all "@VERSION@" $version | save $"($ARCH_OUT)/PKGBUILD"
+	cp $binary $"($ARCH_OUT)/talebox-app"
+	cp app/pkg/talebox.desktop $"($ARCH_OUT)/talebox.desktop"
+	cp app/src-tauri/icons/icon.png $"($ARCH_OUT)/talebox-app.png"
+	# --nodeps: the runtime deps are for the boxes that install it, not the
+	# box that wraps it — nothing is compiled here.
+	do { cd $ARCH_OUT; ^makepkg --force --nodeps }
+	let pkgs = (glob $"($ARCH_OUT)/talebox-app-*.pkg.tar.zst")
+	if ($pkgs | is-empty) {
+		error make {msg: $"makepkg left no .pkg.tar.zst under ($ARCH_OUT) — nothing published."}
+	}
+	let pkg = ($pkgs | first)
+	# `talebox.db` is the name pacman fetches; repo-add writes the archive
+	# and symlinks the bare name to it. `--new` so a stale entry never wins.
+	do { cd $ARCH_OUT; ^repo-add --new talebox.db.tar.gz ($pkg | path basename) }
+	{
+		pkg: $pkg
+		db: $"($ARCH_OUT)/talebox.db"
+		files: $"($ARCH_OUT)/talebox.files"
+	}
 }
 
 # Build the artifacts, then move the channel head. Needs keys/release.k.
@@ -64,7 +96,9 @@ def desktop_bundle []: nothing -> string {
 # Every artifact goes in one `pool release publish`, and nothing is published
 # unless every artifact was actually built. Non-host targets need a cross
 # toolchain (readme.md, "For arm"); `--apk` needs the Android SDK/NDK and the
-# family's keystore; `--desktop` needs the webkit2gtk stack `cargo tauri` wants.
+# family's keystore; `--desktop` needs the webkit2gtk stack `cargo tauri`
+# wants plus makepkg/repo-add — the bundle is a pacman package, and the
+# household repo (`/release/arch/`, docs/talebox_release.md) rides beside it.
 export def "release publish" [
 	--channel: string = "stable"
 	--targets: string = ""      # comma-separated Rust triples; empty is this host
@@ -90,7 +124,13 @@ export def "release publish" [
 			[
 				($targets | each {|t| $"node:($t):(node_binary $t)" })
 				(if $apk { ["apk:android:<the signed .apk>"] } else { [] })
-				(if $desktop { [$"desktop:(host_triple):<the bundle>"] } else { [] })
+				(if $desktop {
+					[
+						$"desktop:(host_triple):<the .pkg.tar.zst>"
+						$"arch:(pacman_arch):($ARCH_OUT)/talebox.db"
+						$"arch:(pacman_arch):($ARCH_OUT)/talebox.files"
+					]
+				} else { [] })
 			] | flatten
 		)
 		print $"pool release publish --channel ($channel) --version ($version) \\"
@@ -129,13 +169,18 @@ export def "release publish" [
 	}
 
 	if $desktop {
-		print "\n[release] desktop bundle."
+		print "\n[release] the desktop app, wrapped as a pacman package."
 		app build
-		let path = (desktop_bundle)
-		if $path == "" {
-			error make {msg: "No bundle under app/target/release/bundle/ — nothing published."}
-		}
-		$artifacts = ($artifacts | append $"desktop:(host_triple):($path)")
+		let repo = (arch_package $version)
+		# The package is the desktop bundle for this triple (run.html and the
+		# home island's update strip pick it by exact triple); the repo-add
+		# metadata rides as `arch`, and the node serves all of it by filename
+		# under /release/arch/ (slepau/talebox/src/release.rs).
+		$artifacts = ($artifacts | append [
+			$"desktop:(host_triple):($repo.pkg)"
+			$"arch:(pacman_arch):($repo.db)"
+			$"arch:(pacman_arch):($repo.files)"
+		])
 	}
 
 	mut args = [publish --channel $channel --version $version --notes $notes]

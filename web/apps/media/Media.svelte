@@ -118,7 +118,7 @@
 	$: video_poster = video_poster_of(m?.id);
 	$: poster = poster_of(m?.id);
 
-	let loaded = false;
+	let loaded = as_of(media, query, grid) !== "image";
 	let error;
 	let building = false;
 	let attempt = 0;
@@ -141,7 +141,6 @@
 	// Capped: past WARM_MS the swap lands anyway and the placeholder takes
 	// over, so a dead network can't pin a stale frame.
 	let warm_stamp = 0;
-	let warm_landed = false;
 	// The held frame is silent while the next warms; past SLOW_MS that
 	// silence reads as "my keypress did nothing". A small corner ring over
 	// the old frame says the walk is happening, without covering anything.
@@ -156,13 +155,27 @@
 			if (stamp !== warm_stamp) return;
 			clearTimeout(warming_timer);
 			warming = false;
-			warm_landed = warmed;
+			const changed = `${next?.id}|${next_q}` !== `${m?.id}|${mq}`;
 			m = next;
 			mq = next_q;
 			g = next_g;
+			// Same id/query (list refreshes hand us fresh objects) keeps all
+			// its state — resetting `loaded` then would show a spinner that
+			// never clears (no new load event fires).
+			if (!changed) return;
+			error = undefined;
+			building = false;
+			attempt = 0;
+			clearTimeout(timer);
+			clearTimeout(upgrade_timer);
+			upgrades = 0;
+			// A warm landing paints on ready bytes — no placeholder over the
+			// swap. Cold ones (timed out or failed) keep it for images;
+			// video/audio/document have their own first frame to show.
+			loaded = warmed || as_of(next, next_q, next_g) !== "image";
+			doc_opened = false;
 		};
-		// Same media (list refreshes hand us fresh objects for the same id),
-		// or nothing on stage worth holding — land it now.
+		// Same media, or nothing on stage worth holding — land it now.
 		if (!next || !m || `${next.id}|${next_q}` === `${m.id}|${mq}` || !loaded)
 			return commit(false);
 		clearTimeout(warming_timer);
@@ -215,25 +228,8 @@
 		);
 	}
 
-	// Reset only when id or query actually changes; list refreshes hand us
-	// fresh objects for the same media, and resetting `loaded` then would
-	// show a spinner that never clears (no new `load` event fires)
-	let last_key;
+	/** The template's remount key — video/audio/document recreate on it */
 	$: key = `${m?.id}|${mq}`;
-	$: if (key !== last_key) {
-		last_key = key;
-		error = undefined;
-		building = false;
-		attempt = 0;
-		clearTimeout(timer);
-		clearTimeout(upgrade_timer);
-		upgrades = 0;
-		// A warm landing paints on ready bytes — no placeholder over the swap.
-		// Cold ones (first mount, warm timed out or failed) keep it for images;
-		// video/audio/document have their own first frame to show.
-		loaded = warm_landed || as !== "image";
-		doc_opened = false;
-	}
 
 	$: watch_slow(loaded, building, error);
 	function watch_slow(loaded) {

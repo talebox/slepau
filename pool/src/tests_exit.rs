@@ -757,6 +757,42 @@ fn a_tree_is_a_folder_and_refuses_to_escape_one() {
 	}
 }
 
+/// **The folder path end to end, streamed (TO_FIX #1):** a folder seals
+/// through `pack_dir_reader` → `snapshot_reader` and restores through
+/// `restore_head_reader` → `unpack_reader`, never whole in memory — and
+/// lands on the same manifest and the same files as the buffered path.
+#[test]
+fn a_folder_seals_and_restores_as_a_stream() {
+	let (pool, dir) = pool("stream_tree");
+	let src = dir.join("src");
+	tree::unpack_into(&album(), &src).unwrap();
+
+	let (head, _) = pool
+		.snapshot_reader(
+			"media",
+			tree::pack_dir_reader(&src).unwrap(),
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	// The buffered pack of the same folder seals to the same manifest…
+	let (again, stats) = pool
+		.snapshot(
+			"media_buffered",
+			&tree::pack_dir(&src).unwrap(),
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	assert_eq!(again.head.manifest, head.head.manifest);
+	assert_eq!(stats.new_chunks, 0, "every chunk was a dedup hit");
+
+	// …and the streamed restore is the very files that went in.
+	let out = dir.join("out");
+	let written =
+		tree::unpack_reader(pool.restore_head_reader(&head).unwrap(), &out).unwrap();
+	assert_eq!(written.len(), 3);
+	assert_eq!(tree::pack_dir(&out).unwrap(), album());
+}
+
 #[test]
 fn a_forged_tree_header_cannot_escape_the_output_folder() {
 	// `pack` refuses hostile paths on the way in, so forge the header by

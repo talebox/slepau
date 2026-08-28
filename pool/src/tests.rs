@@ -10,9 +10,9 @@ use crate::{
 		Applied, Head, NodeKey, Pen, SignedHead, APPLIED_MAX_BYTES, HEAD_FORMAT,
 		HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
 	},
-	scrub::Retention,
+	scrub::{GcSkipped, Retention},
 	seal::{Address, FamilyKey},
-	Budget, Node, Policy, Pool, PoolError, Spread, SECS_IN_DAY,
+	Budget, Node, Policy, Pool, PoolError, Spread, FED_DOC_FILE, SECS_IN_DAY,
 };
 
 /// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
@@ -791,8 +791,16 @@ fn a_stale_head_stops_the_sweep() {
 	let before = pool.store().addresses().unwrap().len();
 	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
 	let skipped = result.skipped.expect("the gate should have tripped");
-	assert_eq!(skipped.dataset, "chunk");
-	assert!(skipped.head_age_secs.unwrap() > SECS_IN_DAY);
+	let GcSkipped::StaleHead {
+		dataset,
+		head_age_secs,
+		..
+	} = &skipped
+	else {
+		panic!("the freshness gate, not another one: {skipped:?}");
+	};
+	assert_eq!(dataset, "chunk");
+	assert!(head_age_secs.unwrap() > SECS_IN_DAY);
 	assert!(skipped.to_string().starts_with("skipped, stale head"));
 	assert_eq!((result.swept, result.heads_dropped), (0, 0));
 	assert_eq!(pool.store().addresses().unwrap().len(), before);
@@ -819,6 +827,48 @@ fn a_fresh_head_lets_the_sweep_run() {
 		assert!(pool.store().has(&address), "{address} was reachable");
 	}
 	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+/// **The boot-order fence (TO_FIX #6).** gc marks only from heads that
+/// verify against the currently-enrolled set, which resets to `[own key]`
+/// at boot — so "apply the placement doc before the first gc" used to be an
+/// ordering `talebox` boot upheld and nothing enforced. Now the pool does:
+/// a doc on disk that nobody applied gates every deletion.
+#[test]
+fn gc_will_not_sweep_under_an_unapplied_placement_doc() {
+	let (pool, _dir) = pool("gc_fence");
+	let (head, _) = pool
+		.snapshot("chunk", &dbish(1_000, 71), &Budget::unlimited())
+		.unwrap();
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
+
+	// A placement doc lands on disk. Writing and parsing it is
+	// `common::federation`'s business; the fence only cares that it exists
+	// and that nobody has applied it to this handle yet.
+	fs::create_dir_all(pool.fed_dir()).unwrap();
+	fs::write(pool.fed_dir().join(FED_DOC_FILE), b"{}").unwrap();
+
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, Some(GcSkipped::DocUnapplied));
+	assert_eq!(
+		(result.swept, result.heads_dropped),
+		(0, 0),
+		"an unapplied doc gates every deletion"
+	);
+	assert!(result.marked > 0, "…but never the marking");
+	assert!(pool.store().has(&orphan));
+
+	// Applying the doc — any `enroll`, which is exactly what a doc delivery
+	// does — lifts the fence for this handle.
+	pool.enroll([pool.node_public()]);
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.swept, 1);
+	assert!(!pool.store().has(&orphan));
+	for address in pool.blobs_of(&head).unwrap() {
+		assert!(pool.store().has(&address), "{address} was reachable");
+	}
 }
 
 /// **A dedup hit is a touch.** `Store::put` on content already held
@@ -998,6 +1048,102 @@ fn a_spent_budget_pauses_and_the_next_call_resumes() {
 	// The chunks it did write are in the store, so the retry only pays for
 	// the rest — this is what keeps a first seal off a Pi's critical path.
 	let (head, stats) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(stats.new_chunks, stats.chunks - 2);
+	assert_eq!(head.head.seq, 1);
+	assert_eq!(pool.restore("chunk").unwrap(), data);
+}
+
+/// **Streaming seal is the buffered seal (TO_FIX #1).** Same cuts, same
+/// chunks, same sealed manifest — so the two paths dedup against each other
+/// and a caller may pick by memory bill alone.
+#[test]
+fn a_streamed_snapshot_is_the_buffered_one() {
+	let (pool, _dir) = pool("stream_seal");
+	let data = dbish(20_000, 91);
+	let (buffered, first) = pool.snapshot("a", &data, &Budget::unlimited()).unwrap();
+	assert!(first.chunks > 1, "the fixture must span several chunks");
+
+	let (streamed, stats) = pool
+		.snapshot_reader("b", data.as_slice(), &Budget::unlimited())
+		.unwrap();
+	assert_eq!(
+		streamed.head.manifest, buffered.head.manifest,
+		"same cuts, same chunks, same manifest address"
+	);
+	assert_eq!(
+		pool.manifest_of(&streamed).unwrap().chunks,
+		pool.manifest_of(&buffered).unwrap().chunks
+	);
+	assert_eq!(
+		stats.new_chunks, 0,
+		"every streamed chunk was a dedup hit against the buffered seal"
+	);
+	assert_eq!(stats.plain_bytes, data.len() as u64);
+	assert_eq!(pool.restore("b").unwrap(), data);
+
+	// …and the empty stream is the empty slice.
+	let (empty, stats) = pool
+		.snapshot_reader("c", [].as_slice(), &Budget::unlimited())
+		.unwrap();
+	assert_eq!(stats.chunks, 0);
+	assert_eq!(pool.restore_head(&empty).unwrap(), b"");
+}
+
+/// …and streaming restore is the buffered restore: same checks, one chunk
+/// in memory at a time, and a missing chunk still refuses by name.
+#[test]
+fn a_streamed_restore_is_the_buffered_one() {
+	use std::io::Read;
+	let (pool, _dir) = pool("stream_restore");
+	let data = dbish(20_000, 97);
+	let (head, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+
+	let mut reader = pool.restore_head_reader(&head).unwrap();
+	assert_eq!(reader.len(), data.len() as u64);
+	let mut out = Vec::new();
+	reader.read_to_end(&mut out).unwrap();
+	assert_eq!(out, data);
+	assert_eq!(out, pool.restore_head(&head).unwrap());
+
+	// A chunk that is gone errors mid-stream, and the error crosses the
+	// `io::Read` boundary without flattening into a string.
+	let victim = pool.manifest_of(&head).unwrap().chunks[1];
+	fs::remove_file(pool.store().path_of(&victim)).unwrap();
+	let mut reader = pool.restore_head_reader(&head).unwrap();
+	let err = reader.read_to_end(&mut Vec::new()).unwrap_err();
+	let err = PoolError::from_io(err);
+	assert!(
+		matches!(&err, PoolError::NotFound(name) if name.contains(&victim.to_string())),
+		"a refusal by name, round-tripped: {err}"
+	);
+}
+
+/// The budget pauses a streamed seal exactly as it pauses a buffered one,
+/// and the retry resumes for the price of what's left.
+#[test]
+fn a_streamed_seal_pauses_on_its_budget_and_resumes() {
+	let (pool, _dir) = pool("stream_budget");
+	let data = dbish(20_000, 43);
+	let budget = Budget {
+		max_new_blobs: Some(2),
+		..Budget::unlimited()
+	};
+
+	let Err(PoolError::BudgetExhausted(stats)) =
+		pool.snapshot_reader("chunk", data.as_slice(), &budget)
+	else {
+		panic!("the budget should have run out");
+	};
+	assert_eq!(stats.new_chunks, 2);
+	assert_eq!(
+		pool.high_water("chunk").unwrap().seq,
+		0,
+		"a paused seal writes no head"
+	);
+
+	let (head, stats) = pool
+		.snapshot_reader("chunk", data.as_slice(), &Budget::unlimited())
+		.unwrap();
 	assert_eq!(stats.new_chunks, stats.chunks - 2);
 	assert_eq!(head.head.seq, 1);
 	assert_eq!(pool.restore("chunk").unwrap(), data);

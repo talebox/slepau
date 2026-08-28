@@ -16,6 +16,7 @@
 
 use std::{
 	fs,
+	io::{self, Read},
 	path::{Path, PathBuf},
 };
 
@@ -100,14 +101,49 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> PoolResult<Vec<u8>> {
 	Ok(out)
 }
 
-/// Packs a folder, recursively. What a `MEDIA_FOLDER` snapshot would call.
+/// Packs a folder, recursively — [`pack_dir_reader`] drained into a `Vec`,
+/// so there is exactly one folder packer. For folder-sized data prefer the
+/// reader with [`crate::Pool::snapshot_reader`]; this materializes the lot.
 pub fn pack_dir(dir: &Path) -> PoolResult<Vec<u8>> {
-	let mut files = vec![];
-	walk(dir, dir, &mut files)?;
-	pack(&files)
+	let mut out = vec![];
+	pack_dir_reader(dir)?
+		.read_to_end(&mut out)
+		.map_err(PoolError::from_io)?;
+	Ok(out)
 }
 
-fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) -> PoolResult<()> {
+/// [`pack_dir`] as a stream: the walk records paths and lengths (metadata
+/// only, sorted exactly as [`pack`] sorts), the header goes out first, then
+/// each file is opened and drained one at a time — the folder never sits in
+/// memory. What a `MEDIA_FOLDER` snapshot feeds
+/// [`crate::Pool::snapshot_reader`].
+pub fn pack_dir_reader(dir: &Path) -> PoolResult<TreeReader> {
+	let mut files = vec![];
+	walk(dir, dir, &mut files)?;
+	files.sort_by(|a, b| a.path.cmp(&b.path));
+	for file in &files {
+		check_path(&file.path)?;
+	}
+	let header = TreeHeader {
+		format: TREE_FORMAT,
+		files: files.clone(),
+	};
+	let header = serde_json::to_vec(&header)
+		.map_err(|e| PoolError::Format(format!("tree header: {e}")))?;
+	let mut prefix = Vec::with_capacity(PREFIX_LEN + header.len());
+	prefix.extend_from_slice(TREE_MAGIC);
+	prefix.extend_from_slice(&(header.len() as u64).to_le_bytes());
+	prefix.extend_from_slice(&header);
+	Ok(TreeReader {
+		prefix,
+		at: 0,
+		root: dir.to_path_buf(),
+		files: files.into_iter(),
+		open: None,
+	})
+}
+
+fn walk(root: &Path, at: &Path, out: &mut Vec<TreeFile>) -> PoolResult<()> {
 	for path in crate::store::read_dir(at)? {
 		if path.is_dir() {
 			walk(root, &path, out)?;
@@ -119,10 +155,71 @@ fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) -> PoolResult<
 			.and_then(|p| p.to_str())
 			.ok_or_else(|| PoolError::Format(format!("{path:?} is not a usable path")))?
 			.replace('\\', "/");
-		let bytes = fs::read(&path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
-		out.push((rel, bytes));
+		let len = fs::metadata(&path)
+			.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?
+			.len();
+		out.push(TreeFile { path: rel, len });
 	}
 	Ok(())
+}
+
+/// The stream [`pack_dir_reader`] hands back.
+///
+/// The header's lengths are promises made at walk time: a file that shrinks
+/// before its turn is an error (the header already went out and a short
+/// tree is a corrupt tree), and one that grows is cut at its promised
+/// length — either way the bytes served are a consistent tree.
+pub struct TreeReader {
+	/// Magic, header length, header — served first, then drained.
+	prefix: Vec<u8>,
+	at: usize,
+	root: PathBuf,
+	files: std::vec::IntoIter<TreeFile>,
+	/// The file currently being served, how many bytes it still owes, and
+	/// its tree path for the error that names a shrunk one.
+	open: Option<(fs::File, u64, String)>,
+}
+
+impl Read for TreeReader {
+	fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+		if out.is_empty() {
+			return Ok(0);
+		}
+		if self.at < self.prefix.len() {
+			let n = (self.prefix.len() - self.at).min(out.len());
+			out[..n].copy_from_slice(&self.prefix[self.at..self.at + n]);
+			self.at += n;
+			return Ok(n);
+		}
+		loop {
+			if let Some((file, owed, path)) = &mut self.open {
+				if *owed == 0 {
+					self.open = None;
+					continue;
+				}
+				let cap = out.len().min(usize::try_from(*owed).unwrap_or(usize::MAX));
+				let n = file.read(&mut out[..cap])?;
+				if n == 0 {
+					return Err(
+						PoolError::Io(format!(
+							"'{path}' shrank while packing: the tree header already \
+							 promised {owed} more byte(s)"
+						))
+						.into_io(),
+					);
+				}
+				*owed -= n as u64;
+				return Ok(n);
+			}
+			let Some(file) = self.files.next() else {
+				return Ok(0);
+			};
+			let path = self.root.join(&file.path);
+			let opened =
+				fs::File::open(&path).map_err(|e| io::Error::other(format!("{path:?}: {e}")))?;
+			self.open = Some((opened, file.len, file.path));
+		}
+	}
 }
 
 /// The header and where its payload begins.
@@ -153,24 +250,60 @@ pub fn header_of(bytes: &[u8]) -> PoolResult<(TreeHeader, usize)> {
 /// Writes the tree out as ordinary files under `out`, returning what it
 /// wrote in the order the header lists it.
 pub fn unpack_into(bytes: &[u8], out: &Path) -> PoolResult<Vec<PathBuf>> {
-	let (header, mut at) = header_of(bytes)?;
+	unpack_reader(bytes, out)
+}
+
+/// [`unpack_into`], from a stream: files land on disk as they arrive, and
+/// at most one copy buffer sits in memory. What a restore of a folder
+/// dataset calls, fed by [`crate::Pool::restore_head_reader`].
+pub fn unpack_reader(mut reader: impl Read, out: &Path) -> PoolResult<Vec<PathBuf>> {
+	let mut prefix = [0u8; PREFIX_LEN];
+	reader
+		.read_exact(&mut prefix)
+		.map_err(|_| PoolError::Format("Not a packed tree".into()))?;
+	if &prefix[..TREE_MAGIC.len()] != TREE_MAGIC {
+		return Err(PoolError::Format("Not a packed tree".into()));
+	}
+	let len = u64::from_le_bytes(prefix[TREE_MAGIC.len()..].try_into().expect("8 bytes"));
+	// `take` bounds the allocation by what actually arrives, so a forged
+	// length can't ask for the moon; a short stream is caught right here.
+	let mut header = Vec::new();
+	reader
+		.by_ref()
+		.take(len)
+		.read_to_end(&mut header)
+		.map_err(PoolError::from_io)?;
+	if header.len() as u64 != len {
+		return Err(PoolError::Format("Tree header runs past the blob".into()));
+	}
+	let header: TreeHeader = serde_json::from_slice(&header)
+		.map_err(|e| PoolError::Format(format!("tree header: {e}")))?;
+	if header.format > TREE_FORMAT {
+		return Err(PoolError::FromTheFuture {
+			what: "tree",
+			found: header.format,
+			understood: TREE_FORMAT,
+		});
+	}
+
 	let mut written = vec![];
 	for file in &header.files {
 		check_path(&file.path)?;
-		let end = at
-			.checked_add(file.len as usize)
-			.filter(|end| *end <= bytes.len())
-			.ok_or_else(|| {
-				PoolError::Corrupt(format!("tree entry '{}' runs past the blob", file.path))
-			})?;
 		let path = out.join(&file.path);
 		if let Some(parent) = path.parent() {
 			mkdir(parent)?;
 		}
-		fs::write(&path, &bytes[at..end])
-			.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+		let mut dest =
+			fs::File::create(&path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+		let copied = io::copy(&mut reader.by_ref().take(file.len), &mut dest)
+			.map_err(PoolError::from_io)?;
+		if copied != file.len {
+			return Err(PoolError::Corrupt(format!(
+				"tree entry '{}' runs past the blob",
+				file.path
+			)));
+		}
 		written.push(path);
-		at = end;
 	}
 	Ok(written)
 }

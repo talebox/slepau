@@ -139,6 +139,12 @@ impl Node {
 		// the peers' keys *and* sets this box's pen. Going through `enroll`
 		// rather than calling `Heads::enroll` directly is what keeps "the pen
 		// comes from the doc" true on the one delivery nothing sent us.
+		//
+		// This call is also what lifts `pool::Pool::gc`'s boot-order fence:
+		// with a doc on disk, the pool refuses to sweep until somebody has
+		// applied it (`Pool::enroll`) — so a boot that reorders past this
+		// point, or a wire that fails to open, pauses deletions instead of
+		// reaping what the peers' heads still reach.
 		if let Some(doc) = node.fed.doc() {
 			node.enroll(&doc);
 		}

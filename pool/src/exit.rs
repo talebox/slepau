@@ -44,6 +44,7 @@
 use std::{
 	collections::HashSet,
 	fmt, fs,
+	io::{self, Read, Write},
 	path::{Path, PathBuf},
 };
 
@@ -436,7 +437,6 @@ pub fn materialize(pool: &Pool, opts: &ExportOptions) -> PoolResult<ExportReport
 
 	for signed in selected {
 		let dataset = &signed.head.dataset;
-		let bytes = pool.restore_head(&signed)?;
 		let mut entry = ExportDataset {
 			dataset: dataset.clone(),
 			seq: signed.head.seq,
@@ -445,17 +445,38 @@ pub fn materialize(pool: &Pool, opts: &ExportOptions) -> PoolResult<ExportReport
 			..Default::default()
 		};
 
-		if tree::is_tree(&bytes) {
+		// Streamed: a multi-GB folder dataset lands file by file and is never
+		// whole in memory. The first [`tree::TREE_MAGIC`] bytes decide which
+		// shape it is, then ride back in front of the rest via `chain`.
+		let mut reader = pool.restore_head_reader(&signed)?;
+		let mut magic = [0u8; tree::TREE_MAGIC.len()];
+		let got = read_up_to(&mut reader, &mut magic).map_err(PoolError::from_io)?;
+		let start = &magic[..got];
+
+		if start == TREE_MAGIC_BYTES {
 			// A folder dataset — photos in folders, which is the promise
-			for path in tree::unpack_into(&bytes, &out.join(dataset))? {
+			for path in tree::unpack_reader(start.chain(reader), &out.join(dataset))? {
 				entry.bytes += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
 				entry.files.push(relative(out, &path));
 			}
 		} else {
-			let json = serde_json::from_slice::<serde_json::Value>(&bytes).is_ok();
+			// Written first, named after: the JSON sniff (only the file's
+			// extension hangs on it) re-reads what just landed on disk rather
+			// than holding the dataset in memory to sniff it.
+			let part = out.join(format!("{dataset}.part"));
+			let mut dest =
+				fs::File::create(&part).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
+			dest
+				.write_all(start)
+				.map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
+			let copied = io::copy(&mut reader, &mut dest).map_err(PoolError::from_io)?;
+			drop(dest);
+			let json = fs::File::open(&part).is_ok_and(|f| {
+				serde_json::from_reader::<_, serde::de::IgnoredAny>(io::BufReader::new(f)).is_ok()
+			});
 			let path = out.join(format!("{dataset}.{}", if json { "json" } else { "bin" }));
-			fs::write(&path, &bytes).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
-			entry.bytes += bytes.len() as u64;
+			fs::rename(&part, &path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+			entry.bytes += got as u64 + copied;
 			entry.files.push(relative(out, &path));
 		}
 
@@ -469,6 +490,23 @@ pub fn materialize(pool: &Pool, opts: &ExportOptions) -> PoolResult<ExportReport
 	fs::write(&readme, readme_text(&report))
 		.map_err(|e| PoolError::Io(format!("{readme:?}: {e}")))?;
 	Ok(report)
+}
+
+/// [`tree::TREE_MAGIC`] as a slice, so the peeked prefix compares cleanly.
+const TREE_MAGIC_BYTES: &[u8] = tree::TREE_MAGIC;
+
+/// Reads until `buf` is full or the stream ends; how many bytes landed.
+fn read_up_to(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+	let mut at = 0;
+	while at < buf.len() {
+		match reader.read(&mut buf[at..]) {
+			Ok(0) => break,
+			Ok(n) => at += n,
+			Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+			Err(e) => return Err(e),
+		}
+	}
+	Ok(at)
 }
 
 fn relative(root: &Path, path: &Path) -> String {

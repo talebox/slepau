@@ -457,13 +457,19 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 	match cmd {
 		Cmd::Seal(args) => {
 			let pool = args.pool.open()?;
-			let plain = if args.path.is_dir() {
-				tree::pack_dir(&args.path)?
+			let (head, stats) = if args.path.is_dir() {
+				// Streamed end to end: the folder never sits in memory, which
+				// is what lets a Pi seal a media folder bigger than its RAM.
+				pool.snapshot_reader(
+					&args.dataset,
+					tree::pack_dir_reader(&args.path)?,
+					&Budget::unlimited(),
+				)?
 			} else {
-				fs::read(&args.path)
-					.map_err(|e| PoolError::Io(format!("{:?}: {e}", args.path)))?
+				let plain = fs::read(&args.path)
+					.map_err(|e| PoolError::Io(format!("{:?}: {e}", args.path)))?;
+				pool.snapshot(&args.dataset, &plain, &Budget::unlimited())?
 			};
-			let (head, stats) = pool.snapshot(&args.dataset, &plain, &Budget::unlimited())?;
 			println!(
 				"sealed {:?} → {} seq {}\n  {} chunk(s), {} new, {} of {} written",
 				args.path,

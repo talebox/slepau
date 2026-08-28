@@ -80,6 +80,35 @@ impl Placer for FakeWire {
 	}
 }
 
+/// **The batch census (TO_FIX #3).** The default is the scalar loop — same
+/// answers, same order — so a wire that overrides it for one round trip per
+/// node is making a performance decision, never a behaviour one. Pinned
+/// here before a real wire calcifies the one-at-a-time shape.
+#[test]
+fn the_batch_census_is_the_scalar_one() {
+	let wire = FakeWire::accepting();
+	let node = Node::new([7u8; 32], "north");
+	let addresses: Vec<Address> = (0..5).map(address).collect();
+	wire.place(&addresses[1], &node).unwrap();
+	wire.place(&addresses[3], &node).unwrap();
+
+	let batch = wire.holds_batch(&addresses, &node).unwrap();
+	let scalar: Vec<bool> = addresses
+		.iter()
+		.map(|a| wire.holds(a, &node).unwrap())
+		.collect();
+	assert_eq!(batch, scalar);
+	assert_eq!(batch, vec![false, true, false, true, false]);
+	assert!(
+		NoWire
+			.holds_batch(&addresses, &node)
+			.unwrap()
+			.iter()
+			.all(|held| !held),
+		"no wire, no copies — batched or not"
+	);
+}
+
 /// A wire that **actually moves the bytes**, between two pools in two
 /// folders.
 ///
@@ -642,8 +671,16 @@ fn a_partition_blocks_the_sweep_but_not_the_marking() {
 
 	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
 	let skipped = result.skipped.expect("the gate should have tripped");
-	assert_eq!(skipped.dataset, "tuvok/chunk");
-	assert!(skipped.head_age_secs.unwrap() > SECS_IN_DAY);
+	let crate::scrub::GcSkipped::StaleHead {
+		dataset,
+		head_age_secs,
+		..
+	} = &skipped
+	else {
+		panic!("the freshness gate, not another one: {skipped:?}");
+	};
+	assert_eq!(dataset, "tuvok/chunk");
+	assert!(head_age_secs.unwrap() > SECS_IN_DAY);
 
 	// Nothing was deleted: not the orphan, not a head retention would have
 	// dropped. GC starvation during a long partition is the accepted cost.

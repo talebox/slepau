@@ -78,8 +78,12 @@
 use std::{
 	collections::HashSet,
 	env, fmt,
+	io::{self, Read},
 	path::{Path, PathBuf},
-	sync::{Arc, OnceLock},
+	sync::{
+		atomic::{AtomicBool, Ordering},
+		Arc, OnceLock,
+	},
 	thread,
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -263,6 +267,22 @@ impl fmt::Display for PoolError {
 }
 impl std::error::Error for PoolError {}
 
+impl PoolError {
+	/// Rides a [`std::io`] boundary without flattening into a string — the
+	/// streaming paths ([`RestoreReader`], [`tree::TreeReader`]) speak
+	/// [`io::Read`], and their callers want the [`PoolError`] back.
+	pub fn into_io(self) -> io::Error { io::Error::other(self) }
+
+	/// The way back: the [`PoolError`] that [`Self::into_io`] wrapped, or a
+	/// genuine I/O error as [`PoolError::Io`].
+	pub fn from_io(err: io::Error) -> Self {
+		match err.downcast::<PoolError>() {
+			Ok(e) => e,
+			Err(err) => PoolError::Io(err.to_string()),
+		}
+	}
+}
+
 /// How many copies, spread how widely, kept how long.
 ///
 /// The default is deliberately unsatisfiable on one box: `copies: 2` across
@@ -394,6 +414,18 @@ pub trait Placer: Send + Sync {
 	/// Does `node` already hold it? Used by scrub/heal to count copies
 	/// without asking for a copy.
 	fn holds(&self, address: &Address, node: &Node) -> PoolResult<bool>;
+	/// The same census, many addresses to one node in one call. Heal is a
+	/// round trip per (blob, node) through [`Placer::holds`], and its cost
+	/// scales with the pool — a wire that can answer a list should override
+	/// this before the one-at-a-time shape calcifies into a protocol. The
+	/// default loops the scalar: same answers, same order, so overriding it
+	/// is a performance decision and never a behaviour one.
+	fn holds_batch(&self, addresses: &[Address], node: &Node) -> PoolResult<Vec<bool>> {
+		addresses
+			.iter()
+			.map(|address| self.holds(address, node))
+			.collect()
+	}
 }
 
 /// The placer a pool has until something gives it a real one: every foreign
@@ -483,7 +515,17 @@ pub struct Pool {
 	/// Write-once: two wires over one pool is two answers to "who holds a
 	/// copy", and a second `set_placer` is a caller bug, not a hand-over.
 	placer: OnceLock<Arc<dyn Placer>>,
+	/// Whether a placement doc has been applied to this handle — any
+	/// [`Pool::enroll`] since open. The boot-order fence [`Pool::gc`] reads:
+	/// see there for why a doc on disk that nobody applied gates the sweep.
+	placement_applied: AtomicBool,
 }
+
+/// The placement doc's filename under [`Pool::fed_dir`]. The doc is
+/// `common::federation`'s to write and parse (`DOC_FILE` there is this
+/// constant's twin — keep them equal); the pool knows only that its
+/// existence means "somebody must [`Pool::enroll`] before gc may delete".
+pub const FED_DOC_FILE: &str = "doc.json";
 
 impl Pool {
 	/// Opens (creating if needed) the pool at `POOL_FOLDER`, with the family
@@ -519,6 +561,7 @@ impl Pool {
 			family,
 			node,
 			placer: OnceLock::new(),
+			placement_applied: AtomicBool::new(false),
 		})
 	}
 
@@ -560,6 +603,9 @@ impl Pool {
 	/// long after every service took its shared handle on the pool.
 	pub fn enroll(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
 		self.heads.enroll(keys);
+		// A doc has been applied to this handle; [`Pool::gc`]'s boot-order
+		// fence lifts.
+		self.placement_applied.store(true, Ordering::Relaxed);
 	}
 
 	/// `<pool>/fed/` — where the placement doc and the doc-epoch fence live,
@@ -672,6 +718,30 @@ impl Pool {
 		self.snapshot_full(dataset, plain, budget, Applied::default(), Some(seq))
 	}
 
+	/// [`Pool::snapshot`], from a stream: one chunk in memory at a time
+	/// instead of the whole dataset.
+	///
+	/// Same cuts, same chunks, same manifest — [`chunker::cut_stream`] finds
+	/// the boundaries [`chunker::cut`] finds and the seal loop below is
+	/// shared — so the two paths dedup against each other and a caller may
+	/// switch between them freely. What changes is only the bill: a multi-GB
+	/// `MEDIA_FOLDER` (packed by [`tree::pack_dir_reader`]) seals in
+	/// [`chunker::CHUNK_MAX`]-sized bites rather than ~2× its size in RAM.
+	pub fn snapshot_reader(
+		&self,
+		dataset: &str,
+		reader: impl Read,
+		budget: &Budget,
+	) -> PoolResult<(SignedHead, SealStats)> {
+		self.snapshot_chunks(
+			dataset,
+			chunker::cut_stream(reader),
+			budget,
+			Applied::default(),
+			None,
+		)
+	}
+
 	fn snapshot_full(
 		&self,
 		dataset: &str,
@@ -680,17 +750,42 @@ impl Pool {
 		applied: Applied,
 		want_seq: Option<u64>,
 	) -> PoolResult<(SignedHead, SealStats)> {
+		self.snapshot_chunks(
+			dataset,
+			chunker::cut(plain)
+				.into_iter()
+				.map(|range| Ok(&plain[range])),
+			budget,
+			applied,
+			want_seq,
+		)
+	}
+
+	/// The one seal loop, fed by either path: borrowed slices from
+	/// [`chunker::cut`] or owned chunks off [`chunker::cut_stream`], never
+	/// more than one of the latter in memory at a time.
+	fn snapshot_chunks<C: AsRef<[u8]>>(
+		&self,
+		dataset: &str,
+		chunks: impl Iterator<Item = PoolResult<C>>,
+		budget: &Budget,
+		applied: Applied,
+		want_seq: Option<u64>,
+	) -> PoolResult<(SignedHead, SealStats)> {
 		Heads::check_name(dataset)?;
 		let mut stats = SealStats {
-			plain_bytes: plain.len() as u64,
 			started_secs: now_secs(),
 			..Default::default()
 		};
-		let cuts = chunker::cut(plain);
-		let total = cuts.len();
-		let mut chunks = vec![];
-		for (i, range) in cuts.into_iter().enumerate() {
-			let sealed = self.seal_for(dataset, &plain[range])?;
+		// Peekable, so "is there anything left" costs one buffered chunk
+		// rather than knowing the total up front — a stream doesn't.
+		let mut chunks = chunks.peekable();
+		let mut addresses = vec![];
+		while let Some(chunk) = chunks.next() {
+			let chunk = chunk?;
+			let plain = chunk.as_ref();
+			stats.plain_bytes += plain.len() as u64;
+			let sealed = self.seal_for(dataset, plain)?;
 			let address = Address::of(&sealed);
 			stats.chunks += 1;
 			let fresh = !self.store.has(&address);
@@ -705,10 +800,10 @@ impl Pool {
 					thread::sleep(pace);
 				}
 			}
-			chunks.push(address);
+			addresses.push(address);
 			// Only a pause if there is anything left to pause for: a budget that
 			// runs out on the very last chunk has done the whole job
-			if budget.spent(&stats) && i + 1 < total {
+			if budget.spent(&stats) && chunks.peek().is_some() {
 				return Err(PoolError::BudgetExhausted(stats));
 			}
 		}
@@ -716,8 +811,8 @@ impl Pool {
 		let manifest = Manifest {
 			format: MANIFEST_FORMAT,
 			chunker: chunker::CHUNKER_VERSION,
-			len: plain.len() as u64,
-			chunks,
+			len: stats.plain_bytes,
+			chunks: addresses,
 		};
 		let manifest = self.store.put(
 			&self.seal_for(
@@ -778,28 +873,50 @@ impl Pool {
 		signed: &SignedHead,
 		node: &[u8; 32],
 	) -> PoolResult<Vec<u8>> {
+		let mut reader = self.restore_head_reader_by(signed, node)?;
+		// Pre-size from the manifest's claim, capped: the claim is unverified
+		// input until the chunks actually arrive, and must not be able to
+		// abort the process by asking for the moon.
+		let mut out = Vec::with_capacity((reader.len() as usize).min(16 << 20));
+		reader.read_to_end(&mut out).map_err(PoolError::from_io)?;
+		Ok(out)
+	}
+
+	/// [`Pool::restore_head`], as a stream: the same signature, format and
+	/// per-byte address checks, holding one chunk in memory at a time. What
+	/// a restore of a folder dataset feeds [`tree::unpack_reader`], so a
+	/// multi-GB album lands file by file and never whole in RAM.
+	pub fn restore_head_reader(
+		&self,
+		signed: &SignedHead,
+	) -> PoolResult<RestoreReader<'_>> {
+		self.restore_head_reader_by(signed, &self.node_public())
+	}
+
+	/// The stream, against a key the caller names — the trust anchors live
+	/// here, and [`Pool::restore_head_by`] is this reader drained into a
+	/// `Vec`, so there is still exactly one reassembly.
+	pub fn restore_head_reader_by(
+		&self,
+		signed: &SignedHead,
+		node: &[u8; 32],
+	) -> PoolResult<RestoreReader<'_>> {
 		if crate::release::is_channel_dataset(&signed.head.dataset) {
 			signed.verify_carrier()?;
 		} else {
 			signed.verify(node)?;
 		}
 		let manifest = self.manifest_of(signed)?;
-		// Pre-size from the manifest's claim, capped: the claim is unverified
-		// input until the chunks actually arrive, and must not be able to
-		// abort the process by asking for the moon.
-		let mut out = Vec::with_capacity((manifest.len as usize).min(16 << 20));
-		for address in &manifest.chunks {
-			out.extend_from_slice(&self.get_sealed_in(&signed.head.dataset, address)?);
-		}
-		if out.len() as u64 != manifest.len {
-			return Err(PoolError::Corrupt(format!(
-				"{} reassembled to {} bytes, manifest says {}",
-				signed.head.manifest,
-				out.len(),
-				manifest.len
-			)));
-		}
-		Ok(out)
+		Ok(RestoreReader {
+			pool: self,
+			dataset: signed.head.dataset.clone(),
+			manifest: signed.head.manifest,
+			len: manifest.len,
+			chunks: manifest.chunks.into_iter(),
+			buf: vec![],
+			at: 0,
+			total: 0,
+		})
 	}
 
 	/// The manifest a head points at. Export's mark-and-pack starts here.
@@ -1139,6 +1256,20 @@ impl Pool {
 		let now = now_secs();
 		let mut result = GcResult::default();
 
+		// The boot-order fence. Marking believes only heads that verify
+		// against the currently-enrolled set, and that set resets to
+		// `[own key]` at boot — so a sweep before the placement doc is
+		// applied would read every peer's head as a stranger's and reap what
+		// those heads still reach. A doc on disk that nobody has applied to
+		// this handle ([`Pool::enroll`]) therefore gates every deletion,
+		// exactly as a stale head does; "apply the doc before the first gc"
+		// is enforced here rather than trusted to boot ordering.
+		if !self.placement_applied.load(Ordering::Relaxed)
+			&& self.fed_dir().join(FED_DOC_FILE).exists()
+		{
+			result.skipped = Some(GcSkipped::DocUnapplied);
+		}
+
 		let mut all: Vec<(String, Vec<SignedHead>)> = vec![];
 		for dataset in self.datasets()? {
 			let heads = self.heads.all(&dataset)?;
@@ -1152,9 +1283,12 @@ impl Pool {
 
 		// The gate: one lagging head and every deletion in this pass is off
 		for (dataset, heads) in &all {
+			if result.skipped.is_some() {
+				break;
+			}
 			let age = heads.last().map(|s| reference.saturating_sub(s.head.secs));
 			if age.is_none_or(|age| age > grace_secs) {
-				result.skipped = Some(GcSkipped {
+				result.skipped = Some(GcSkipped::StaleHead {
 					dataset: dataset.clone(),
 					head_age_secs: age,
 					grace_secs,
@@ -1215,6 +1349,68 @@ impl Pool {
 			result.swept += 1;
 		}
 		Ok(result)
+	}
+}
+
+/// [`Pool::restore_head`] as a stream. Chunks are fetched, verified against
+/// their address and unsealed one at a time; at the end of the stream the
+/// total is checked against the manifest's claimed length, exactly as the
+/// buffered path always did. Errors cross the [`io::Read`] boundary via
+/// [`PoolError::into_io`], so [`PoolError::from_io`] gets them back whole.
+pub struct RestoreReader<'a> {
+	pool: &'a Pool,
+	dataset: String,
+	/// The head's manifest address — the name the length-mismatch error
+	/// wears.
+	manifest: Address,
+	/// What the manifest claims the whole comes to.
+	len: u64,
+	chunks: std::vec::IntoIter<Address>,
+	buf: Vec<u8>,
+	at: usize,
+	total: u64,
+}
+
+impl RestoreReader<'_> {
+	/// The manifest's claimed length. A claim until the stream ends — use it
+	/// to pre-size, capped, never to trust.
+	pub fn len(&self) -> u64 { self.len }
+	pub fn is_empty(&self) -> bool { self.len == 0 }
+}
+
+impl Read for RestoreReader<'_> {
+	fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+		if out.is_empty() {
+			return Ok(0);
+		}
+		while self.at >= self.buf.len() {
+			match self.chunks.next() {
+				Some(address) => {
+					self.buf = self
+						.pool
+						.get_sealed_in(&self.dataset, &address)
+						.map_err(PoolError::into_io)?;
+					self.at = 0;
+					self.total += self.buf.len() as u64;
+				},
+				None => {
+					if self.total != self.len {
+						return Err(
+							PoolError::Corrupt(format!(
+								"{} reassembled to {} bytes, manifest says {}",
+								self.manifest, self.total, self.len
+							))
+							.into_io(),
+						);
+					}
+					return Ok(0);
+				},
+			}
+		}
+		let n = (self.buf.len() - self.at).min(out.len());
+		out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+		self.at += n;
+		Ok(n)
 	}
 }
 

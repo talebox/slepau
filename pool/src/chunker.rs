@@ -4,9 +4,11 @@
 //! Cutting on content (not on offset) is what keeps an insertion in the
 //! middle of a serialized graph from re-addressing every chunk after it.
 
-use std::ops::Range;
+use std::{io::Read, ops::Range};
 
-use fastcdc::v2020::FastCDC;
+use fastcdc::v2020::{FastCDC, StreamCDC};
+
+use crate::{PoolError, PoolResult};
 
 /// Chunker parameters. 16K/64K/256K is the borg/restic neighbourhood, chosen
 /// for a DB-graph JSON in the tens of megabytes: a 64K average keeps the
@@ -31,4 +33,19 @@ pub fn cut(data: &[u8]) -> Vec<Range<usize>> {
 	FastCDC::new(data, CHUNK_MIN, CHUNK_AVG, CHUNK_MAX)
 		.map(|c| c.offset..c.offset + c.length)
 		.collect()
+}
+
+/// The same cut, over a stream — one chunk in memory at a time instead of
+/// the whole dataset.
+///
+/// [`StreamCDC`] with the same parameters (and the same normalization
+/// level, 1, which both constructors default to) finds exactly the
+/// boundaries [`cut`] finds, so the two paths dedup against each other and
+/// [`CHUNKER_VERSION`] covers both. Pinned by
+/// `a_streamed_snapshot_is_the_buffered_one`.
+pub fn cut_stream<R: Read>(source: R) -> impl Iterator<Item = PoolResult<Vec<u8>>> {
+	StreamCDC::new(source, CHUNK_MIN, CHUNK_AVG, CHUNK_MAX).map(|chunk| match chunk {
+		Ok(chunk) => Ok(chunk.data),
+		Err(e) => Err(PoolError::Io(format!("chunking: {e}"))),
+	})
 }

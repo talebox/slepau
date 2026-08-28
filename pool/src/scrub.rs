@@ -197,26 +197,50 @@ pub struct GcResult {
 	pub skipped: Option<GcSkipped>,
 }
 
-/// The freshness gate, sharp edge #2: deletion runs only while *every*
-/// owner's head is younger than the grace window. Trivial with one owner —
-/// which is exactly why it is written now and not during a partition.
+/// Why a GC pass deleted nothing. Two gates, one behaviour: marking still
+/// runs, deletion waits.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
-pub struct GcSkipped {
-	pub dataset: String,
-	/// `None` when the dataset has no head this pool can verify at all —
-	/// unknown freshness is stale freshness.
-	pub head_age_secs: Option<u64>,
-	pub grace_secs: u64,
+pub enum GcSkipped {
+	/// The freshness gate, sharp edge #2: deletion runs only while *every*
+	/// owner's head is younger than the grace window. Trivial with one
+	/// owner — which is exactly why it is written now and not during a
+	/// partition.
+	StaleHead {
+		dataset: String,
+		/// `None` when the dataset has no head this pool can verify at all —
+		/// unknown freshness is stale freshness.
+		head_age_secs: Option<u64>,
+		grace_secs: u64,
+	},
+	/// The boot-order fence: a placement doc sits on disk
+	/// ([`crate::FED_DOC_FILE`]) and nothing has applied it to this handle
+	/// yet ([`crate::Pool::enroll`]), so every peer's head would read as a
+	/// stranger's and the sweep would reap what those heads still reach.
+	DocUnapplied,
 }
 
 impl fmt::Display for GcSkipped {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		write!(f, "skipped, stale head: '{}' last sealed ", self.dataset)?;
-		match self.head_age_secs {
-			Some(age) => write!(f, "{age}s ago")?,
-			None => write!(f, "never")?,
+		match self {
+			Self::StaleHead {
+				dataset,
+				head_age_secs,
+				grace_secs,
+			} => {
+				write!(f, "skipped, stale head: '{dataset}' last sealed ")?;
+				match head_age_secs {
+					Some(age) => write!(f, "{age}s ago")?,
+					None => write!(f, "never")?,
+				}
+				write!(f, " (grace {grace_secs}s)")
+			},
+			Self::DocUnapplied => write!(
+				f,
+				"skipped, the placement doc hasn't been applied yet — heads its \
+				 peers signed would read as strangers', so nothing is deleted until \
+				 it is"
+			),
 		}
-		write!(f, " (grace {}s)", self.grace_secs)
 	}
 }
 

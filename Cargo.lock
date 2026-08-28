@@ -859,13 +859,14 @@ dependencies = [
 
 [[package]]
 name = "compact_str"
-version = "0.7.1"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f86b9c4c00838774a6d902ef931eff7470720c51d90c2e32cfe15dc304737b3f"
+checksum = "7fd622ebbb56a5b2ccb651b32b911cdeb2a9b4b11776b2473bf26a26a286244e"
 dependencies = [
  "castaway",
  "cfg-if",
  "itoa",
+ "rustversion",
  "ryu",
  "static_assertions",
 ]
@@ -1324,7 +1325,7 @@ version = "0.1.0"
 [[package]]
 name = "escape_string"
 version = "0.1.2"
-source = "git+https://github.com/rubend056/sonnerie.git?branch=master#25add5905ea219d9a45554d155478c257fb4e653"
+source = "git+https://github.com/rubend056/sonnerie.git?branch=master#cf829e0230f844fc93c1bfe0c670e9d2b724472d"
 
 [[package]]
 name = "exr"
@@ -2315,7 +2316,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "lines_from_request"
 version = "0.3.1"
-source = "git+https://github.com/rubend056/sonnerie.git?branch=master#25add5905ea219d9a45554d155478c257fb4e653"
+source = "git+https://github.com/rubend056/sonnerie.git?branch=master#cf829e0230f844fc93c1bfe0c670e9d2b724472d"
 dependencies = [
  "futures",
  "hyper 0.14.32",
@@ -3767,10 +3768,11 @@ dependencies = [
 
 [[package]]
 name = "sonnerie"
-version = "0.8.6"
-source = "git+https://github.com/rubend056/sonnerie.git?branch=master#25add5905ea219d9a45554d155478c257fb4e653"
+version = "0.9.1"
+source = "git+https://github.com/rubend056/sonnerie.git?branch=master#cf829e0230f844fc93c1bfe0c670e9d2b724472d"
 dependencies = [
  "antidote",
+ "base64 0.22.1",
  "byteorder",
  "choice-string",
  "chrono",

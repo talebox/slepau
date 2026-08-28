@@ -1,11 +1,10 @@
 use argon2::{
 	Argon2,
-	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+	password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use common::utils::{
 	DbError, REGEX_PASSWORD, REGEX_PASSWORD_HUMAN, REGEX_USERNAME, REGEX_USERNAME_HUMAN,
 };
-use rand_core::OsRng;
 
 use super::{Device, SESSIONS_MAX, Session, User, blacklist::BLACKLIST};
 use crate::device::DEVICES_MAX;
@@ -16,13 +15,12 @@ impl User {
 		if !self.active {
 			return Err(DbError::AuthError);
 		}
-		// PHC string -> PasswordHash.
-		let parsed_hash =
-			PasswordHash::new(&self.pass).expect("Error parsing existing password field");
+		// A stored hash that doesn't parse is a bug, not a wrong password —
+		// stay loud about it like before.
+		PasswordHash::new(&self.pass).expect("Error parsing existing password field");
 
-		// Compare pass hash vs PasswordHash
 		Argon2::default()
-			.verify_password(pass.as_bytes(), &parsed_hash)
+			.verify_password(pass.as_bytes(), self.pass.as_str())
 			.map_err(|_| DbError::AuthError)
 	}
 	fn hash(pass: &str) -> Result<String, DbError> {
@@ -30,10 +28,9 @@ impl User {
 			return Err(DbError::InvalidPassword(REGEX_PASSWORD_HUMAN.as_str()));
 		}
 
-		let salt = SaltString::generate(&mut OsRng);
 		Ok(
 			crate::hasher()
-				.hash_password(pass.as_bytes(), &salt)
+				.hash_password(pass.as_bytes())
 				.unwrap()
 				.to_string(),
 		)

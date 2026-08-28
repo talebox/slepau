@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use argon2::{
 	Argon2,
-	password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+	password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use common::{
 	federation::{CAP_MOBILE, Tier},
@@ -34,7 +34,6 @@ use common::{
 	utils::{DataSlice, DbError, get_secs},
 };
 use rand::distr::{Alphanumeric, SampleString};
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -153,9 +152,9 @@ impl Invite {
 	pub fn expired(&self, now: u64) -> bool { self.expires <= now }
 
 	pub(crate) fn verify(&self, secret: &str) -> Result<(), DbError> {
-		let parsed = PasswordHash::new(&self.secret).map_err(|_| DbError::AuthError)?;
+		PasswordHash::new(&self.secret).map_err(|_| DbError::AuthError)?;
 		Argon2::default()
-			.verify_password(secret.as_bytes(), &parsed)
+			.verify_password(secret.as_bytes(), self.secret.as_str())
 			.map_err(|_| DbError::AuthError)
 	}
 }
@@ -168,9 +167,8 @@ impl Invite {
 /// stop being true, and only one of the two would have had the racing test.
 pub(crate) fn mint_secret() -> Result<(String, String), DbError> {
 	let secret = Alphanumeric.sample_string(&mut rand::rng(), SECRET_LEN);
-	let salt = SaltString::generate(&mut OsRng);
 	let hash = crate::hasher()
-		.hash_password(secret.as_bytes(), &salt)
+		.hash_password(secret.as_bytes())
 		.map_err(|_| DbError::Custom("Hashing the invite secret failed.".into()))?
 		.to_string();
 	Ok((secret, hash))

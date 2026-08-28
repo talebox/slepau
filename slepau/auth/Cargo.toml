@@ -31,8 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true
-argon2 = "0.5"
-rand_core = { version = "0.6", features = ["getrandom"] }
+argon2.workspace = true
 pasetors.workspace = true
 rand.workspace = true
 axum-client-ip.workspace = true

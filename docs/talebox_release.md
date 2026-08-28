@@ -66,7 +66,7 @@ is a `SignedRelease` — a JSON document, root-signed:
     "pool_format": 1,         // the head format the shipped build *writes*
     "built_secs": 1767556923,
     "artifacts": [{
-      "kind": "node",         // node | desktop | apk
+      "kind": "node",         // node | dacru | desktop | apk | arch
       "target": "x86_64-unknown-linux-gnu",
       "name": "talebox",
       "address": "…",         // blake3 of the SEALED bytes — the pool address

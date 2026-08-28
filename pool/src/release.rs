@@ -241,6 +241,9 @@ pub enum Kind {
 	/// The node binary, one per arch. What self-update replaces.
 	#[default]
 	Node,
+	/// The filesystem door (`dacru/`), one per arch. A client binary like
+	/// the node: downloaded, `chmod +x`, run — never staged by self-update.
+	Dacru,
 	/// A desktop app bundle (a pacman package, dmg, msi …).
 	Desktop,
 	/// The family's own signed Android package, installed from the node.
@@ -256,6 +259,7 @@ impl Kind {
 	pub fn as_str(&self) -> &'static str {
 		match self {
 			Self::Node => "node",
+			Self::Dacru => "dacru",
 			Self::Desktop => "desktop",
 			Self::Apk => "apk",
 			Self::Arch => "arch",
@@ -265,7 +269,7 @@ impl Kind {
 	/// The permission bits a staged artifact gets.
 	pub fn mode(&self) -> u32 {
 		match self {
-			Self::Node => 0o755,
+			Self::Node | Self::Dacru => 0o755,
 			Self::Desktop | Self::Apk | Self::Arch => 0o644,
 		}
 	}
@@ -284,11 +288,12 @@ impl FromStr for Kind {
 	fn from_str(v: &str) -> PoolResult<Self> {
 		match v {
 			"node" => Ok(Self::Node),
+			"dacru" => Ok(Self::Dacru),
 			"desktop" => Ok(Self::Desktop),
 			"apk" => Ok(Self::Apk),
 			"arch" => Ok(Self::Arch),
 			_ => Err(PoolError::Format(format!(
-				"'{v}' is not an artifact kind; want node, desktop, apk or arch"
+				"'{v}' is not an artifact kind; want node, dacru, desktop, apk or arch"
 			))),
 		}
 	}

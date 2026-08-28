@@ -304,8 +304,8 @@ pub struct ReleasePublishArgs {
 	#[arg(long, value_name = "VERSION")]
 	pub version: String,
 	/// A built file, as `<kind>:<target>:<path>`. Repeatable. Kinds are
-	/// node, desktop and apk; the target is a Rust triple for a binary and
-	/// the platform for a bundle.
+	/// node, dacru, desktop, apk and arch; the target is a Rust triple for
+	/// a binary and the platform for a bundle.
 	#[arg(long = "artifact", required = true, value_name = "KIND:TARGET:PATH")]
 	pub artifacts: Vec<String>,
 	/// What changed, for the human reading `release show` in a year.
@@ -374,7 +374,7 @@ pub struct ReleaseStageArgs {
 	pub into: PathBuf,
 	#[arg(long, default_value = "talebox", value_name = "NAME")]
 	pub binary: String,
-	/// Which artifact: node, desktop, apk or arch.
+	/// Which artifact: node, dacru, desktop, apk or arch.
 	#[arg(long, default_value = "node", value_name = "KIND")]
 	pub kind: String,
 	/// Which target (default: this machine's triple).
@@ -415,7 +415,7 @@ pub struct ReleaseFetchArgs {
 	pub root: RootArgs,
 	#[arg(long, default_value = STABLE, value_name = "NAME")]
 	pub channel: String,
-	/// node, desktop, apk or arch. `--kind apk --target android` is the phone's.
+	/// node, dacru, desktop, apk or arch. `--kind apk --target android` is the phone's.
 	#[arg(long, default_value = "node", value_name = "KIND")]
 	pub kind: String,
 	/// Which target (default: this machine's triple).

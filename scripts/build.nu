@@ -130,3 +130,19 @@ export def "build node" [--target: string = "", --features: string = ""] {
 	cargo build -Zunstable-options --artifact-dir $dir ...$args
 	print $"The node binary is ($dir)/talebox — one file."
 }
+
+# The filesystem door: one binary too, and no web dist to bake in.
+#
+#   build dacru
+#   build dacru --target aarch64-unknown-linux-gnu
+export def "build dacru" [--target: string = ""] {
+	load_env_prod
+
+	mut args = [--release --bin dacru]
+	let dir = if $target == "" { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
+	if $target != "" { $args = ($args | append [--target $target]) }
+
+	mkdir $dir
+	cargo build -Zunstable-options --artifact-dir $dir ...$args
+	print $"The filesystem door is ($dir)/dacru — one file."
+}

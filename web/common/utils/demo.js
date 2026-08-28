@@ -166,6 +166,13 @@ if (process.env.NODE_ENV === "development") {
 					bytes: 9017344,
 					digest: "c3".repeat(32),
 				},
+				{
+					kind: "dacru",
+					target: "x86_64-unknown-linux-gnu",
+					name: "dacru",
+					bytes: 4718592,
+					digest: "d4".repeat(32),
+				},
 			],
 		}),
 	};

@@ -38,13 +38,15 @@
 	$: when = rel && new Date(rel.built_secs * 1000).toLocaleDateString();
 	$: apk = rel?.artifacts.filter((a) => a.kind === "apk") ?? [];
 	$: desktop = rel?.artifacts.filter((a) => a.kind === "desktop") ?? [];
+	$: dacru = rel?.artifacts.filter((a) => a.kind === "dacru") ?? [];
 	$: nodes = rel?.artifacts.filter((a) => a.kind === "node") ?? [];
 	// Two groups, not one list: the app you install, and the server you run.
 	// The download is the same shape either way; what differs is what you
 	// do with it after, so each carries its own hint.
 	$: app_bands = [
-		["On your phone 📱", apk],
-		["On your computer 💻", desktop],
+		["On your phone \ud83d\udcf1", apk],
+		["On your computer \ud83d\udcbb", desktop],
+		["Your notes as files \ud83d\udcc1", dacru],
 	].filter(([, list]) => list.length);
 	$: box_bands = [["A box of your own 🏡", nodes]].filter(
 		([, list]) => list.length,
@@ -88,6 +90,13 @@
 			<p class="quiet hint">
 				Your phone will warn you about installing outside a store.<br />
 				That's what owning it looks like — <b>say yes</b>.
+			</p>
+		{/if}
+		{#if dacru.length}
+			<p class="quiet hint">
+				The filesystem door: your notes as plain files, in any editor.
+				<code>chmod +x dacru</code>, <code>./dacru login &lt;you&gt;</code>, then
+				<code>./dacru mount &lt;dir&gt;</code>. Linux only, for now.
 			</p>
 		{/if}
 	{/if}

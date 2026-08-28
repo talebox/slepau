@@ -33,6 +33,18 @@ def node_binary [target: string]: nothing -> string {
 	$"($dir)/talebox"
 }
 
+# Where `build dacru --target X` leaves the filesystem door.
+def dacru_binary [target: string]: nothing -> string {
+	let dir = if $target == (host_triple) { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
+	$"($dir)/dacru"
+}
+
+# dacru is FUSE, and FUSE is Linux — it rides beside the node binary for
+# every linux triple and quietly sits out any other target.
+def dacru_targets [targets: list<string>]: nothing -> list<string> {
+	$targets | where {|t| $t | str contains "linux" }
+}
+
 # Run `pool release …`, a shim over the same `pool::cli::Cmd` the one binary mounts.
 def pool_release [args: list<string>] {
 	cargo run --quiet --release --bin pool -- release ...$args
@@ -123,6 +135,7 @@ export def "release publish" [
 		let specs = (
 			[
 				($targets | each {|t| $"node:($t):(node_binary $t)" })
+				(dacru_targets $targets | each {|t| $"dacru:($t):(dacru_binary $t)" })
 				(if $apk { ["apk:android:<the signed .apk>"] } else { [] })
 				(if $desktop {
 					[
@@ -156,6 +169,16 @@ export def "release publish" [
 			error make {msg: $"`build node` left no ($path) — nothing published."}
 		}
 		$artifacts = ($artifacts | append $"node:($t):($path)")
+	}
+
+	for t in (dacru_targets $targets) {
+		print $"\n[release] the filesystem door for ($t)."
+		if $t == (host_triple) { build dacru } else { build dacru --target $t }
+		let path = (dacru_binary $t)
+		if not ($path | path exists) {
+			error make {msg: $"`build dacru` left no ($path) — nothing published."}
+		}
+		$artifacts = ($artifacts | append $"dacru:($t):($path)")
 	}
 
 	if $apk {

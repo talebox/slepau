@@ -13,9 +13,6 @@
 	 * and therefore one target. Inert without an `href`, exactly like a planet's
 	 * anchor in "mark", which is why this is never a conditional wrapper: the
 	 * DOM is the same shape whether the frame goes anywhere or not.
-	 *
-	 * The badge is deliberately *not* in here (see Host.svelte). Everything else
-	 * the frame is made of is.
 	 */
 	/** where the frame goes, or null — the machine's own body, not a link */
 	export let href = null;

@@ -60,6 +60,7 @@
 	import { fade } from "svelte/transition";
 	import { work$ } from "@stores/chrome";
 	import { teeth_of, label_of, BASE_TEETH, carried } from "@stores/registry";
+	import { user_promise } from "@stores/user";
 	import {
 		solve_machine,
 		rack_sigma,
@@ -67,6 +68,7 @@
 		gear,
 		seat_h,
 		fit,
+		TEXT_DY,
 		P,
 		ADD,
 		DED,
@@ -188,7 +190,10 @@
 	$: if (W && H && !settled)
 		requestAnimationFrame(() => requestAnimationFrame(() => (settled = true)));
 
-	const carry = carried();
+	/** once more when the whoami lands: a member's launcher only offers the
+	 * gears their claims can open (`carried`'s `requires` filter) */
+	let carry = carried();
+	user_promise.then(({ claims }) => (carry = carried(claims))).catch(() => {});
 	$: apps = carry.map((a) => ({
 		...a,
 		teeth: Math.max(10, Math.min(64, Math.round(BASE_TEETH * (sizes[a.name] ?? 1)))),
@@ -413,8 +418,18 @@
 			}
 			return;
 		}
+		if (mode === "home") {
+			// arrived somewhere new. A dive set its own traveler and pose before
+			// the crossing; every other way out of home — a plain <a>, the
+			// browser's back/forward — lands here with no traveler at all, so
+			// wake one up parked in the corner or the machine deadlocks dormant.
+			mode = "parked";
+			sync_traveler(entry, crv, mode);
+			// a fresh schedule, as a fresh mount would have: `advance` re-seeds
+			// the rest pose from *this* gear's parts, not the last island's
+			st = ch_start();
+		}
 		if (!traveler) return;
-		if (mode === "home") mode = "parked"; // arrived somewhere new from a dive
 		if (dv) return; // the dive owns the stage until it parks
 		// A takeover's berth outranks the launcher's wish, and is honoured only
 		// from the poses that own nothing else: a trip is a trip, and the machine
@@ -1739,7 +1754,7 @@
 										<path d={g.path} />
 									</g>
 									<circle r={g.r} class="hit" />
-									<text class="tag" font-size={g.font} dominant-baseline="central"
+									<text class="tag" font-size={g.font} dy={TEXT_DY}
 										>{g.label}</text
 									>
 								</g>
@@ -1776,7 +1791,7 @@
 				<text
 					class="tag"
 					font-size={traveler.font}
-					dominant-baseline="central"
+					dy={TEXT_DY}
 					style="opacity:var(--lead-tag, 1)">{traveler.label}</text
 				>
 				<!-- the berth's face — pip and word — in one group that undoes the
@@ -1807,14 +1822,16 @@
 								style="letter-spacing:0"
 								bind:this={word_el}>{traveler.label}</text
 							>
+							<!-- centred on the guide with an explicit dy — a `dy` on the
+							     text itself doesn't reach into a textPath everywhere, so it
+							     rides a tspan inside (see TEXT_DY) -->
 							<text
 								class="tag berth-tag"
 								font-size={berth_word.font}
-								dominant-baseline="central"
 								style="opacity:var(--berth-tag, 0);letter-spacing:{berth_word.track}px"
 							>
 								<textPath href="#{arc_id}" startOffset={berth_word.start}
-									>{traveler.label}</textPath
+									><tspan dy={TEXT_DY}>{traveler.label}</tspan></textPath
 								>
 							</text>
 						{/if}

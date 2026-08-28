@@ -75,12 +75,12 @@
 	 *   - `gears/Frame.svelte`    — the machine's body as a target.
 	 *   - `gears/Rack.svelte`     — one rack; the train has two, the curve one.
 	 *   - `gears/Conveyor.svelte` — the loop anything written on a rack rides.
-	 *   - `gears/Grain.svelte`    — the finish, scattered over the metal.
+	 * `gears/Grain.svelte`    — the finish, scattered over the metal.
 	 *   - `gears/Rim.svelte`      — the frame's word, turning or travelling.
-	 *   - `gears/Host.svelte`     — the instance badge.
 	 */
 	import { onMount, onDestroy, createEventDispatcher } from "svelte";
 	import { carried, BASE_TEETH } from "@stores/registry";
+	import { user_promise } from "@stores/user";
 	import {
 		solve_machine,
 		stalled,
@@ -89,6 +89,7 @@
 		landed,
 		SLIP,
 		STEP,
+		TEXT_DY,
 		P,
 		PAD,
 		ADD,
@@ -108,7 +109,6 @@
 	import Rack from "./gears/Rack.svelte";
 	import Grain from "./gears/Grain.svelte";
 	import Rim from "./gears/Rim.svelte";
-	import Host from "./gears/Host.svelte";
 
 	/** "hero" (labelled, tappable) or "mark" (bare) */
 	export let variant = "hero";
@@ -329,13 +329,15 @@
 	 */
 	const SPIN = SLIP * DUR;
 
-	const host = globalThis.location?.host ?? "";
 	/**
 	 * Which islands this box carries, from the registry — names, hues, doors and
 	 * all. Read once per instance and not at module load, because `hosts.js`
-	 * fills `HOSTS` in as the page comes up.
+	 * fills `HOSTS` in as the page comes up — and once more when the whoami
+	 * lands, so a member's hero only offers the gears their claims can open
+	 * (`carried`'s `requires` filter).
 	 */
-	const carry = carried();
+	let carry = carried();
+	user_promise.then(({ claims }) => (carry = carried(claims))).catch(() => {});
 	/** name → true/false. Missing means "not asked yet", which draws as up. */
 	let up = {};
 
@@ -945,15 +947,6 @@
 	// the door's veil covers one rack column: gutter, backing, tooth tips
 	$: veil_w = PAD + DED + BACK + ADD + 0.5;
 
-	// The instance badge, sized off the frame — the ring measures itself, the
-	// train its short side. Shrinks for a long hostname, capped so a short one
-	// doesn't loom. The curve has no room for it.
-	$: badge_span =
-		pose === "ring" ? sol.size : pose === "train" ? Math.min(sol.w, sol.h) : 0;
-	$: badge_font =
-		variant === "hero" && host && badge_span
-			? Math.min(badge_span * 0.06, (badge_span * 0.55) / Math.max(host.length, 1))
-				: 0;
 
 	/**
 	 * A gear click on the hero, when `dive` is on: hand the gear's current
@@ -1047,9 +1040,8 @@
 			</defs>
 			<!-- …and it arrives the way the other two poses do: the frame fades, and
 			     it goes first. The train was the one pose that skipped this — racks,
-			     rim, finish and badge were simply *there* on the first frame, so the
-			     only thing on screen with an arrival was the gears. One group, so the
-			     badge comes up with the metal it is stamped on. -->
+			     rim and finish were simply *there* on the first frame, so the only
+			     thing on screen with an arrival was the gears. -->
 			<g style="opacity:{fin}" clip-path={fly ? "url(#fly-band)" : undefined}>
 				<Frame href={frame_href}>
 					<!-- both racks are drivers: they are the one rim, unrolled, so no
@@ -1091,10 +1083,6 @@
 						pointer-events="none"
 					/>
 				</Frame>
-				<!-- the train has no hole like the ring's to sit in, so the badge rides
-				     the bottom of the frame instead, and — drawn before the gears, not
-				     after — sits behind them rather than papering over one. -->
-				<Host {host} font={badge_font} at={[sol.w / 2, sol.h - badge_font * 1.6]} />
 			</g>
 		{:else}
 			<!-- the planetary ring -->
@@ -1115,9 +1103,6 @@
 						<Rim pose="ring" {sol} {etch} {cut} />
 					{/if}
 				</Frame>
-				<!-- outside the anchor: the badge sits in the ring's hole, which is
-				     not the rim, and reads as a fact rather than a destination -->
-				<Host {host} font={badge_font} />
 			</g>
 		{/if}
 
@@ -1205,7 +1190,7 @@
 						<text
 							class="tag"
 							font-size={g.font}
-							dominant-baseline="central"
+							dy={TEXT_DY}
 							bind:this={tags[g.name]}>{g.label}</text
 						>
 					{/if}

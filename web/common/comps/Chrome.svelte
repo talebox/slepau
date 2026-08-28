@@ -46,6 +46,7 @@
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { work$ } from "@stores/chrome";
+	import { TEXT_DY } from "@utils/gears";
 	import {
 		KNOBS,
 		parts,
@@ -219,7 +220,7 @@
 			{#if label}
 				<!-- the cheat: the teeth turn, the word does not -->
 				<circle class="cap" r={cap_r} />
-				<text class="tag" font-size={font} dominant-baseline="central">{label}</text>
+				<text class="tag" font-size={font} dy={TEXT_DY}>{label}</text>
 			{/if}
 		</g>
 	</svg>

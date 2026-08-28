@@ -25,11 +25,14 @@ export const REGISTRY = [
 	// The panel. It gates itself (`@comps/Gate.svelte`, admin) because in the
 	// shell there is no door to ask at, and it is the last gear that used to
 	// leave the shell — every federation ceremony now happens under the chrome.
+	// `requires` mirrors that gate: what a member's claims must carry for the
+	// home chrome to offer the gear at all (see `carried`).
 	{
 		name: "auth",
 		hue_offset: 15,
 		teeth: 20,
 		prefix: island_prefix("auth"),
+		requires: "admin",
 	},
 	{
 		name: "chunk",
@@ -51,6 +54,7 @@ export const REGISTRY = [
 		hue_offset: -30,
 		teeth: 18,
 		prefix: island_prefix("vreji"),
+		requires: "super",
 	},
 ];
 
@@ -105,11 +109,26 @@ export const label_of = (name) => name[0].toUpperCase() + name.slice(1);
 export const door_of = (name) =>
 	(globalThis.HOSTS?.[name]?.href ?? `/${name}/`).replace(/\/$/, "");
 
+/** May these claims open this entry's island? An entry with no `requires`
+ * is everyone's. No claims — logged out, a guest, or the whoami still in
+ * flight — opens everything: they land on login anyway, and the door is the
+ * place to ask, never the launcher. */
+const permits = (e, claims) =>
+	!e.requires ||
+	!claims?.user ||
+	claims.user === "public" ||
+	!!claims[e.requires];
+
 /**
  * The islands this box actually carries — one gear each, in registry order.
  *
  * A function and not a constant: `HOSTS` is filled in by `hosts.js` at load,
  * and a module-level answer would be computed before it exists.
+ *
+ * `claims` (optional, `@stores/user`'s) trims the list to what this member
+ * may actually open — a gear that only leads to the "insufficient access"
+ * screen is not a door, it's a wall painted like one. Callers re-ask once
+ * `user_promise` settles; with no claims every gear shows (see `permits`).
  *
  * `teeth` is the giveaway for what belongs here: talebox has none because it
  * is the *frame*, not a gear. The machine used to keep its own list of names
@@ -117,8 +136,10 @@ export const door_of = (name) =>
  * one set of islands — and the way a new island gets a gear everywhere except
  * the one screen that is only gears.
  */
-export const carried = () =>
-	REGISTRY.filter((e) => e.teeth && globalThis.HOSTS?.[e.name]).map((e) => ({
+export const carried = (claims) =>
+	REGISTRY.filter(
+		(e) => e.teeth && globalThis.HOSTS?.[e.name] && permits(e, claims),
+	).map((e) => ({
 		name: e.name,
 		label: label_of(e.name),
 		hue: e.hue_offset ?? 0,

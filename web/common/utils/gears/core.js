@@ -43,6 +43,11 @@ export const clamp = (x) => Math.max(-1, Math.min(1, x));
 export const turn = (n, dir) => (-dir * 360 * STEP) / n;
 /** label size that fits inside a gear of pitch radius r */
 export const fit = (r, s) => Math.min(r * 0.48, (2.4 * r) / Math.max(s.length, 1));
+/** the vertical nudge that centres a word on its anchor — an explicit `dy`
+ * (~half the cap height), because WebKitGTK resolves `dominant-baseline:
+ * central` toward alphabetic when the font lacks a baseline table and the
+ * word rides high. Canvas plates (`textBaseline: "middle"`) need nothing. */
+export const TEXT_DY = "0.35em";
 /** the mean of a chain's seats — the side the rest of the machine is on */
 export const centroid = (gs) =>
 	gs

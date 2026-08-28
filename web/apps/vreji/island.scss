@@ -95,7 +95,16 @@
 		grid-template-columns: subgrid;
 		align-items: baseline;
 	}
+	// The drawer spans the whole line. Two rules for the same span because
+	// engines disagree on who the grid item is: newer ones wrap a <details>'
+	// non-summary content in `::details-content` (which would otherwise be
+	// auto-placed into the 1.1em marker column — one letter per line), older
+	// ones hand the grid the .drawer itself. Separate rules, so a parser
+	// that doesn't know the pseudo drops only its own.
 	.lines details.verdict-detail .drawer {
+		grid-column: 1 / -1;
+	}
+	.lines details.verdict-detail::details-content {
 		grid-column: 1 / -1;
 	}
 	// first paint plays the dialect where the head will stand, then fades

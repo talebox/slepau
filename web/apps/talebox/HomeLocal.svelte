@@ -1,17 +1,26 @@
-<h2>Local 🏡</h2>
-<p>This is <u>your</u> <b>local instance</b>.</p>
-<div class="firework" />
-<div class="firework b2" />
-<p>
-	You did it, you're independent now!<br />
-	Let's celebrate 🎉!
-</p>
-<p>
-	Keep <a href="run.html"><b>sharing me</b></a> ❤️
-</p>
-<p class="sign-in"><a href="/login">Sign in</a></p>
+<!-- The section's own box is inflated by its divider (`.sections > * + *::before`
+     in home.scss draws a 30vh line *inside* it), so "50%" of the section lands
+     at the top of the visible content. The fireworks anchor to this wrapper —
+     the content itself — instead. -->
+<div class="local">
+	<h2>Local 🏡</h2>
+	<p>This is <u>your</u> <b>local instance</b>.</p>
+	<div class="firework" />
+	<div class="firework b2" />
+	<p>
+		You did it, you're independent now!<br />
+		Let's celebrate 🎉!
+	</p>
+	<p>
+		Keep <a href="run.html"><b>sharing me</b></a> ❤️
+	</p>
+	<p class="sign-in"><a href="/login">Sign in</a></p>
+</div>
 
 <style>
+	.local {
+		position: relative;
+	}
 	.firework,
 	.firework::before,
 	.firework::after {

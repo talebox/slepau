@@ -28,13 +28,16 @@
 	let attest = "";
 	let confirming;
 
-	$: signers = (doc?.nodes || []).filter((n) => n.tier === "root");
+	// The doc's shape is server-owned; if it arrives without a nodes array
+	// (seen once in the wild), render an empty family rather than throw.
+	$: nodes = Array.isArray(doc?.nodes) ? doc.nodes : [];
+	$: signers = nodes.filter((n) => n.tier === "root");
 	/**
 	 * Root implies member — a blind holder has no family key, so promoting
 	 * one writes a signer that can't read what it signs about.
 	 */
-	$: takers = (doc?.nodes || []).filter((n) => n.serves && n.tier !== "root");
-	$: blind = (doc?.nodes || []).filter((n) => !n.serves);
+	$: takers = nodes.filter((n) => n.serves && n.tier !== "root");
+	$: blind = nodes.filter((n) => !n.serves);
 	$: attested = plan && attest.trim() === plan.to;
 	$: ready = plan && (!plan.split || attested);
 

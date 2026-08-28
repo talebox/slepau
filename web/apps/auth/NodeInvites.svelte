@@ -51,7 +51,9 @@
 			actions
 				.get_joins()
 				.then((v) => v.json())
-				.then((v) => (joins = v)),
+				// Wire shape is server-owned — a misshapen body renders as
+				// "nobody waiting", not a TypeError.
+				.then((v) => (joins = Array.isArray(v) ? v : [])),
 		]).catch((e) => notifications.addError(refusal(e)));
 	}
 
@@ -107,7 +109,7 @@
 	refresh_lists();
 </script>
 
-{#if joins.length}
+{#if joins?.length}
 	<div class="joins">
 		<h3>Waiting for you</h3>
 		<p class="hint">

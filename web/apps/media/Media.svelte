@@ -114,21 +114,53 @@
 	let slow_timer;
 	const SLOW_MS = 400;
 
+	/**
+	 * What the <video> branch actually renders. A media element ignores
+	 * <source> swaps after load, so a new id/query must recreate it — but
+	 * tearing it down before the new poster is cached flashes black. Same
+	 * move as check_upgrade: warm the cache first, the old frame stays up
+	 * the whole time, and the swap lands on ready bytes.
+	 */
+	let vid;
+	let vid_stamp = 0;
+	function swap_video(warm) {
+		const next = { key, src, poster: video_poster, name: media?.name ?? "" };
+		const stamp = ++vid_stamp;
+		if (!warm) {
+			// Nothing on stage to hold — mount straight away.
+			vid = next;
+			return;
+		}
+		fetch(next.poster)
+			.catch(() => {})
+			.finally(() => {
+				if (stamp === vid_stamp) vid = next;
+			});
+	}
+
 	// Reset only when id or query actually changes; list refreshes hand us
 	// fresh objects for the same media, and resetting `loaded` then would
 	// show a spinner that never clears (no new `load` event fires)
 	let last_key;
+	let last_as;
 	$: key = `${media?.id}|${query}`;
 	$: if (key !== last_key) {
+		const was = last_as;
 		last_key = key;
+		last_as = as;
 		error = undefined;
 		building = false;
 		attempt = 0;
 		clearTimeout(timer);
 		clearTimeout(upgrade_timer);
 		upgrades = 0;
-		loaded = as !== "image";
+		// An image walking to an image keeps its element (only `retry_n` keys
+		// it below), so the old pixels stay up until the new ones decode —
+		// resetting `loaded` here would flash the opaque placeholder over them.
+		if (!(as === "image" && was === "image")) loaded = as !== "image";
 		doc_opened = false;
+		if (as === "video") swap_video(was === "video");
+		else vid = undefined;
 	}
 
 	$: watch_slow(loaded, building, error);
@@ -219,24 +251,28 @@
 	});
 </script>
 
-<!-- Keyed on `key` too, not just the retry counter: a media element ignores
-     changes to its <source> children after load, so a new query must
-     *recreate* the player — otherwise a transform silently keeps playing the
-     old bytes. -->
-{#key `${key}#${retry_n}`}
-	{#if as === "video"}
-		<video
-			controls
-			preload="none"
-			poster={video_poster}
-			title={media?.name ?? ""}
-			bind:this={player}
-			{...rest}
-		>
-			<source src={src} on:error={on_error} />
-			<track kind="captions" />
-		</video>
-	{:else if as === "audio"}
+{#if as === "video"}
+	<!-- Keyed on the `vid` snapshot, not the live values: a media element
+	     ignores changes to its <source> children after load, so a new
+	     id/query must *recreate* the player — and `vid` only advances once
+	     the new poster is warm, so the old frame holds until the swap. -->
+	{#if vid}
+		{#key `${vid.key}#${retry_n}`}
+			<video
+				controls
+				preload="none"
+				poster={vid.poster}
+				title={vid.name}
+				bind:this={player}
+				{...rest}
+			>
+				<source src={vid.src} on:error={on_error} />
+				<track kind="captions" />
+			</video>
+		{/key}
+	{/if}
+{:else if as === "audio"}
+	{#key `${key}#${retry_n}`}
 		<!-- What `<video>` gets from a poster, `<audio>` has to be given: the
 		     waveform (or the file's own cover art) sits behind the controls. -->
 		<div class="audio">
@@ -244,7 +280,9 @@
 			<audio controls preload="none" title={media?.name ?? ""} src={src} on:error={on_error}>
 			</audio>
 		</div>
-	{:else if as === "document"}
+	{/key}
+{:else if as === "document"}
+	{#key `${key}#${retry_n}`}
 		{#if doc_opened}
 			<!-- The native reader, on demand only: it renders every page, so it's
 			     not something to spring on each ←/→ landing. -->
@@ -275,33 +313,38 @@
 				<span class="doc-pill">Open document</span>
 			</button>
 		{/if}
-	{:else if as === "binary"}
-		<div class="binary">
-			<svg
-				class="file-icon"
-				style={family_tint}
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.5"
-				stroke-linecap="round"
-				stroke-linejoin="round"
-			>
-				<path d="M14 3v4a1 1 0 0 0 1 1h4" />
-				<path
-					d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"
-				/>
-				{#each family.glyph as d}
-					<path {d} />
-				{/each}
-			</svg>
-			<span class="name">{media?.name || "untitled"}</span>
-			<span class="meta-line">
-				<span class="chip">{kind_label}</span>
-				<span class="size">{bytes_to_pretty(media?.meta?.size)}</span>
-			</span>
-		</div>
-	{:else}
+	{/key}
+{:else if as === "binary"}
+	<div class="binary">
+		<svg
+			class="file-icon"
+			style={family_tint}
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.5"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+		>
+			<path d="M14 3v4a1 1 0 0 0 1 1h4" />
+			<path
+				d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"
+			/>
+			{#each family.glyph as d}
+				<path {d} />
+			{/each}
+		</svg>
+		<span class="name">{media?.name || "untitled"}</span>
+		<span class="meta-line">
+			<span class="chip">{kind_label}</span>
+			<span class="size">{bytes_to_pretty(media?.meta?.size)}</span>
+		</span>
+	</div>
+{:else}
+	<!-- Keyed on `retry_n` alone: a live <img> keeps its old pixels through
+	     an src/srcset swap, so walking ids never flashes the placeholder.
+	     The retry and upgrade paths still recreate it to force a refetch. -->
+	{#key retry_n}
 		<img
 			use:settled
 			on:error={on_error}
@@ -319,8 +362,8 @@
 			loading="lazy"
 			{...rest}
 		/>
-	{/if}
-{/key}
+	{/key}
+{/if}
 
 {#if scrub && as === "video"}
 	<Scrub {media} video={player} />

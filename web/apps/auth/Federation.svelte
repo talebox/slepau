@@ -40,22 +40,38 @@
 		return actions
 			.get_fed()
 			.then((v) => v.json())
-			.then((v) => (doc = v))
+			.then((v) => {
+				check_shape(v);
+				doc = v;
+			})
 			.catch((e) => notifications.addError(refusal(e)));
+	}
+
+	// The app once threw `TypeError: … 'i.length'` from this page — a doc
+	// arriving without its arrays, cause still unknown (not version skew,
+	// not a failed fetch). Log the body whole, once, so the next sighting
+	// names it; the guards below keep the page standing meanwhile.
+	let misshapen_logged = false;
+	function check_shape(v) {
+		if (misshapen_logged || !v?.federated) return;
+		if (Array.isArray(v.nodes) && Array.isArray(v.datasets)) return;
+		misshapen_logged = true;
+		console.error("fed doc arrived misshapen:", JSON.stringify(v));
 	}
 
 	// Household then name — households come out contiguous, and the same
 	// doc always reads the same way.
 	function by_household(nodes) {
 		const m = new Map();
-		for (const n of [...nodes].sort(
+		for (const n of [...(nodes ?? [])].sort(
 			(a, b) =>
 				a.household.localeCompare(b.household) || a.name.localeCompare(b.name),
 		))
 			m.set(n.household, [...(m.get(n.household) ?? []), n]);
 		return [...m.entries()];
 	}
-	$: households = doc?.federated ? by_household(doc.nodes) : [];
+	$: all_nodes = Array.isArray(doc?.nodes) ? doc.nodes : [];
+	$: households = doc?.federated ? by_household(all_nodes) : [];
 
 	refresh();
 </script>
@@ -108,8 +124,8 @@
 			<FedMap doc={doc} max="28rem" />
 			<p class="vitals">
 				<b>
-					{doc.nodes.length}
-					{doc.nodes.length === 1 ? "box" : "boxes"} in {households.length}
+					{all_nodes.length}
+					{all_nodes.length === 1 ? "box" : "boxes"} in {households.length}
 					{households.length === 1 ? "household" : "households"}
 				</b>
 				— every new thing kept in {doc.copies} places across {doc.spread}.
@@ -130,7 +146,7 @@
 							{#if !node.mobile && node.weight !== 0}
 								<code class="hint">weight {node.weight}</code>
 							{/if}
-							{#if node.pins.length}
+							{#if node.pins?.length}
 								<code class="hint">{plural(node.pins.length, "pin", "pins")}</code>
 							{/if}
 						</summary>
@@ -139,13 +155,13 @@
 						<dl>
 							<dt>Addresses</dt>
 							<dd>
-								{#if node.addrs.length}
+								{#if node.addrs?.length}
 									{#each node.addrs as addr}<code>{addr}</code>{/each}
 								{:else}
 									none
 								{/if}
 							</dd>
-							{#if node.pins.length}
+							{#if node.pins?.length}
 								<dt>Pins</dt>
 								<dd>
 									{#each node.pins as p (p.dataset)}
@@ -175,7 +191,7 @@
 			<div class="slice warn">
 				<b>The root key isn't on this box.</b>
 				Plan any ceremony from here — the click that signs happens on
-				{doc.nodes
+				{all_nodes
 					.filter((n) => n.tier === "root")
 					.map((n) => n.name)
 					.join(", ") || "the box that holds it"}.
@@ -235,7 +251,7 @@
 						not here.
 					{/if}
 				</dd>
-				{#if doc.datasets.length}
+				{#if doc.datasets?.length}
 					<dt>Pens moved</dt>
 					<dd>
 						{#each doc.datasets as d (d.dataset)}

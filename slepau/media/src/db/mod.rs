@@ -1,5 +1,5 @@
 use std::{
-	collections::{HashMap, VecDeque},
+	collections::{BTreeSet, HashMap, VecDeque},
 	path::PathBuf,
 };
 
@@ -93,6 +93,20 @@ impl<'a> FromIterator<&'a LockedWeak<Media>> for MediaStats {
 	}
 }
 
+/// One referrer's claim on a media record — the reference registry's row
+/// (`docs/anchor.md` §the reference registry, M0d).
+///
+/// `service` is the slepau holding the record that references this media
+/// (`"chunk"` today); `id` is that record's own id in that service's
+/// namespace — a chunk id, for chunk. A claim is *not* ownership: it never
+/// shows in a gallery, never counts against a quota, grants no patch — it
+/// only keeps bytes alive and answers "who points here".
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ClaimSource {
+	pub service: String,
+	pub id: String,
+}
+
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct VersionInfo {
 	/// How long (in seconds) it took to process this version
@@ -135,6 +149,17 @@ pub struct DB {
 	/// Content hash -> media id, for upload deduplication.
 	/// Rebuilt from `media` on load, not persisted.
 	by_hash: HashMap<Proquint<u64>, MediaId>,
+
+	/// The reference registry: who points at each media ([`ClaimSource`]).
+	///
+	/// A claim outlives its media being unknown — a note can reference an
+	/// id this box no longer holds, and the row sits inert until the id
+	/// exists again — and a claimed record outlives its last owner's
+	/// delete, which is the delete-safety promise.
+	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
+	/// Reverse of `claims`, rebuilt on load: what each referrer points at,
+	/// so a reconcile drops exactly the stale half of an edit.
+	by_claim: HashMap<ClaimSource, BTreeSet<MediaId>>,
 
 	task_queue: VecDeque<task::Task>,
 }
@@ -183,6 +208,8 @@ impl Default for DB {
 			media: Default::default(),
 			by_owner: Default::default(),
 			by_hash: Default::default(),
+			claims: Default::default(),
+			by_claim: Default::default(),
 			task_queue: Default::default(),
 		}
 	}

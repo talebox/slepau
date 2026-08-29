@@ -108,6 +108,19 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.delete(ends::media_delete)
 				.layer(media_timeout()),
 		)
+		// The backlinks read: what still points at a record
+		.route("/{id}/refs", get(ends::media_refs).layer(short_timeout()))
+		.route(
+			"/media/{id}/refs",
+			get(ends::media_refs).layer(short_timeout()),
+		)
+		// The reference registry's write door (docs/anchor.md M0d): a sibling
+		// service states which media its records reference. Gated on a
+		// service token (auth::service), not a login.
+		.route(
+			"/claims/{service}",
+			post(ends::claims_post).layer(short_timeout()),
+		)
 		.route(
 			"/stream",
 			get(socket::websocket_handler)

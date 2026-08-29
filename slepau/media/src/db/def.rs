@@ -1,5 +1,5 @@
 use std::{
-	collections::{HashMap, HashSet},
+	collections::{BTreeSet, HashMap, HashSet},
 	path::PathBuf,
 	sync::{Arc, RwLock},
 };
@@ -13,7 +13,7 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	DB, Media, MediaId, MediaStats, VersionInfo,
+	ClaimSource, DB, Media, MediaId, MediaStats, VersionInfo,
 	plan::{self, Plan, VERSIONS_CAP},
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
@@ -438,10 +438,116 @@ impl DB {
 		Some(VersionReference::from((id, victim)).path_out())
 	}
 
+	/// Everything still pointing at `id` — the delete-safety answer, and
+	/// the backlinks query ("which notes use this image?").
+	pub fn referenced_by(&self, id: MediaId) -> Vec<ClaimSource> {
+		self
+			.claims
+			.get(&id)
+			.map(|v| v.iter().cloned().collect())
+			.unwrap_or_default()
+	}
+
+	/// Does any *user* own this media? Claims deliberately don't count —
+	/// they keep bytes alive but grant nothing.
+	fn has_user_owner(&self, media: &LockedAtomic<Media>) -> bool {
+		let media_weak = Arc::downgrade(media);
+		self
+			.by_owner
+			.values()
+			.flatten()
+			.any(|v| v.ptr_eq(&media_weak))
+	}
+
+	/// Removes a record nothing owns and nothing claims. `None` when it's
+	/// still wanted, or was never here. The caller deletes the files.
+	fn collect_orphan(&mut self, id: MediaId) -> Option<LockedAtomic<Media>> {
+		let media = self.get(id)?;
+		if self.claims.contains_key(&id) || self.has_user_owner(&media) {
+			return None;
+		}
+		self.task_queue.retain(|task| task._ref.id != id);
+		let media = self.media.remove(&id)?;
+		self.by_hash.remove(&media.read().unwrap().meta.hash());
+		Some(media)
+	}
+
+	/// Sets `source`'s claims to exactly `ids` — the idempotent half of the
+	/// registry. A referrer re-states what it references; this diffs.
+	///
+	/// Returns records that lost their last reason to exist (no owner, no
+	/// claim left) and were removed; the caller deletes their files.
+	pub fn set_claims(
+		&mut self,
+		source: ClaimSource,
+		ids: BTreeSet<MediaId>,
+	) -> Vec<LockedAtomic<Media>> {
+		let mut removed = vec![];
+		let old = self.by_claim.get(&source).cloned().unwrap_or_default();
+		for id in old.difference(&ids) {
+			if let Some(claims) = self.claims.get_mut(id) {
+				claims.remove(&source);
+				if claims.is_empty() {
+					self.claims.remove(id);
+					removed.extend(self.collect_orphan(*id));
+				}
+			}
+		}
+		for id in ids.iter() {
+			self.claims.entry(*id).or_default().insert(source.clone());
+		}
+		if ids.is_empty() {
+			self.by_claim.remove(&source);
+		} else {
+			self.by_claim.insert(source, ids);
+		}
+		removed
+	}
+
+	/// One service's statement of its referrers, applied.
+	///
+	/// `full` means `refs` is *everything* `service` references — claims of
+	/// that service for referrers not named are dropped, which is what lets
+	/// a referrer that lost its own memory (fresh boot, restored DB) heal
+	/// the registry by re-stating the world. Incremental (`full: false`)
+	/// touches only the referrers named.
+	pub fn reconcile_claims(
+		&mut self,
+		service: &str,
+		refs: HashMap<String, BTreeSet<MediaId>>,
+		full: bool,
+	) -> Vec<LockedAtomic<Media>> {
+		let mut removed = vec![];
+		if full {
+			let stale: Vec<ClaimSource> = self
+				.by_claim
+				.keys()
+				.filter(|k| k.service == service && !refs.contains_key(&k.id))
+				.cloned()
+				.collect();
+			for source in stale {
+				removed.extend(self.set_claims(source, Default::default()));
+			}
+		}
+		for (id, ids) in refs {
+			removed.extend(self.set_claims(
+				ClaimSource {
+					service: service.into(),
+					id,
+				},
+				ids,
+			));
+		}
+		removed
+	}
+
 	/// Removes `user`'s ownership of media `id`.
 	///
 	/// Returns `Ok(Some(media))` when no owners remain and the media was fully removed
-	/// (its files should be deleted), `Ok(None)` when other owners remain.
+	/// (its files should be deleted), `Ok(None)` when other owners remain —
+	/// including when what remains is not an owner but a claim: referenced
+	/// things quietly survive their referrer's deletion, and the endpoint
+	/// answers with [`DB::referenced_by`] so the survival is explained.
 	pub fn del(
 		&mut self,
 		id: MediaId,
@@ -464,7 +570,7 @@ impl DB {
 			.values()
 			.flatten()
 			.any(|v| v.ptr_eq(&media_weak));
-		if owners_left {
+		if owners_left || self.claims.contains_key(&id) {
 			return Ok(None);
 		}
 
@@ -586,6 +692,10 @@ pub struct DBData {
 	default_version: HashMap<TaskCriteria, VersionString>,
 	media: Vec<Media>,
 	by_owner: HashMap<String, HashSet<MediaId>>,
+	/// Omitted while empty, so a db.json from before the registry existed
+	/// round-trips unchanged.
+	#[serde(skip_serializing_if = "HashMap::is_empty")]
+	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
 }
 
 /**
@@ -625,6 +735,14 @@ impl From<DBData> for DB {
 			})
 			.collect();
 
+		// The reverse index is derived, so only `claims` is persisted
+		let mut by_claim: HashMap<ClaimSource, BTreeSet<MediaId>> = Default::default();
+		for (id, sources) in &data.claims {
+			for source in sources {
+				by_claim.entry(source.clone()).or_default().insert(*id);
+			}
+		}
+
 		let mut db = Self {
 			allow_public_post: data.allow_public_post,
 			initial_versions: data.initial_versions,
@@ -632,6 +750,8 @@ impl From<DBData> for DB {
 			media,
 			by_owner,
 			by_hash,
+			claims: data.claims,
+			by_claim,
 			task_queue: Default::default(),
 		};
 		db.tick_all();
@@ -666,6 +786,7 @@ impl From<&DB> for DBData {
 				.collect(),
 			initial_versions: db.initial_versions.clone(),
 			default_version: db.default_version.clone(),
+			claims: db.claims.clone(),
 		}
 	}
 }
@@ -775,6 +896,170 @@ mod test {
 		assert!(matches!(db.del(id, "bob"), Ok(Some(_))));
 		assert!(db.get(id).is_none());
 		assert!(db.get_by_hash(&hash).is_none());
+	}
+
+	fn claim(id: &str) -> ClaimSource {
+		ClaimSource {
+			service: "chunk".into(),
+			id: id.into(),
+		}
+	}
+
+	#[test]
+	fn a_claim_keeps_bytes_alive_and_names_its_referrer() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![10u8, 11, 12];
+		let hash = FileMeta::from(&data).hash();
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+
+		// A note states its references
+		let removed = db.reconcile_claims(
+			"chunk",
+			[("babab_dabab".to_string(), [id].into())].into(),
+			false,
+		);
+		assert!(removed.is_empty());
+
+		// alice deletes: her ownership goes, the bytes stay — the note still
+		// points here, and the answer names it
+		assert!(matches!(db.del(id, "alice"), Ok(None)));
+		assert!(db.get(id).is_some());
+		assert!(!db.is_owner(id, "alice"));
+		assert_eq!(db.referenced_by(id), vec![claim("babab_dabab")]);
+
+		// Re-stating the same references is a no-op, not a duplicate
+		let removed = db.reconcile_claims(
+			"chunk",
+			[("babab_dabab".to_string(), [id].into())].into(),
+			false,
+		);
+		assert!(removed.is_empty());
+		assert_eq!(db.referenced_by(id).len(), 1);
+
+		// The note lets go: last claim, no owner — collected, hash index too
+		let removed = db.reconcile_claims(
+			"chunk",
+			[("babab_dabab".to_string(), Default::default())].into(),
+			false,
+		);
+		assert_eq!(removed.len(), 1);
+		assert!(db.get(id).is_none());
+		assert!(db.get_by_hash(&hash).is_none());
+	}
+
+	#[test]
+	fn a_full_statement_drops_what_it_no_longer_says() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![13u8, 14, 15];
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+
+		db.reconcile_claims(
+			"chunk",
+			[
+				("note1".to_string(), [id].into()),
+				("note2".to_string(), [id].into()),
+			]
+			.into(),
+			false,
+		);
+		assert_eq!(db.referenced_by(id).len(), 2);
+
+		// A full statement naming only note1 releases note2's claim — and an
+		// *owned* media survives the release, nothing is removed
+		let removed =
+			db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), true);
+		assert!(removed.is_empty());
+		assert_eq!(db.referenced_by(id), vec![claim("note1")]);
+		assert!(db.get(id).is_some());
+
+		// Another service's claims are not chunk's to drop
+		db.reconcile_claims("tavla", [("conv1".to_string(), [id].into())].into(), false);
+		db.reconcile_claims("chunk", Default::default(), true);
+		assert_eq!(db.referenced_by(id), vec![ClaimSource {
+			service: "tavla".into(),
+			id: "conv1".into()
+		}]);
+	}
+
+	#[test]
+	fn a_claim_is_not_ownership() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![16u8, 17, 18];
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+		db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), false);
+
+		// No gallery, no quota, no rights — a claim only keeps bytes alive
+		assert!(!db.is_owner(id, "chunk"));
+		assert!(db.get_all("chunk").is_empty());
+		assert_eq!(db.user_stats("chunk").size, 0);
+		assert!(matches!(db.del(id, "chunk"), Err(DbError::AuthError)));
+	}
+
+	#[test]
+	fn a_claim_on_an_unknown_id_waits_quietly() {
+		test_env::init();
+		let mut db = DB::default();
+
+		// A note referencing an id this box doesn't hold: the row sits inert
+		let ghost: MediaId = 999u64.into();
+		let removed = db.reconcile_claims(
+			"chunk",
+			[("note1".to_string(), [ghost].into())].into(),
+			false,
+		);
+		assert!(removed.is_empty());
+		assert_eq!(db.referenced_by(ghost), vec![claim("note1")]);
+
+		// …and releases as quietly
+		let removed = db.reconcile_claims(
+			"chunk",
+			[("note1".to_string(), Default::default())].into(),
+			false,
+		);
+		assert!(removed.is_empty());
+		assert!(db.referenced_by(ghost).is_empty());
+	}
+
+	#[test]
+	fn the_registry_rides_the_savefile() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![19u8, 20, 21];
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+		db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), false);
+
+		// Through the savefile and back: the claim survives, and so does the
+		// reverse index (a full statement still knows what to drop)
+		let json = serde_json::to_string(&DBData::from(&db)).unwrap();
+		let mut db: DB = serde_json::from_str::<DBData>(&json).unwrap().into();
+		assert_eq!(db.referenced_by(id), vec![claim("note1")]);
+		db.reconcile_claims("chunk", Default::default(), true);
+		assert!(db.referenced_by(id).is_empty());
+		assert!(db.get(id).is_some(), "alice still owns it");
+
+		// A savefile from before the registry existed still loads
+		let legacy: DBData = serde_json::from_str("{}").unwrap();
+		let db = DB::from(legacy);
+		assert!(db.claims.is_empty());
 	}
 
 	#[test]

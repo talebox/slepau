@@ -698,6 +698,7 @@ dependencies = [
  "futures",
  "headers",
  "hyper 1.11.1",
+ "hyper-util",
  "lazy_static",
  "log",
  "pool",

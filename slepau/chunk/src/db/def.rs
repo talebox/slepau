@@ -155,6 +155,15 @@ impl DB {
 	pub fn get_chunk_(&self, id: ChunkId) -> Option<LockedAtomic<DBChunk>> {
 		self.chunks.get(&id).cloned()
 	}
+	/// Every chunk's value, whoever's it is — the claims reconciler
+	/// (`crate::claims`) reads these for media references. A visitor rather
+	/// than a `Vec` so a whole-DB scan clones nothing.
+	pub fn for_each_value(&self, mut f: impl FnMut(ChunkId, &str)) {
+		self
+			.chunks
+			.iter()
+			.for_each(|(id, chunk)| f(*id, chunk.read().unwrap().chunk().value.as_str()));
+	}
 	/// **The public read tier, in one function.**
 	///
 	/// A logged-out reader may read a chunk whose `share:` names `public`

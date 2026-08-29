@@ -1,4 +1,5 @@
 pub mod canon;
+pub mod claims;
 pub mod db;
 pub mod ends;
 mod format;

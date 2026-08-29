@@ -4,3 +4,8 @@ DB_PATH=".tmp/chunk.db.json"
 
 SOCKET="0.0.0.0:4002"
 URL="http://localhost:4002"
+
+# Where the claims reconciler states note->media references (the reference
+# registry, docs/anchor.md M0d). The one binary sets this itself
+# (config/talebox/*.toml); the separate-process dev lane says it here.
+MEDIA_URL="http://localhost:4003"

@@ -74,8 +74,8 @@ fn fake_dist(root: &Path) {
 	}
 }
 
-fn boot() -> Node {
-	let dir = TmpDir::new("one_binary", "boot");
+fn boot(test: &str) -> Node {
+	let dir = TmpDir::new("one_binary", test);
 	for sub in ["", "vreji_db", "media", "media_cache", "dist"] {
 		fs::create_dir_all(dir.join(sub)).unwrap();
 	}
@@ -140,6 +140,17 @@ fn boot() -> Node {
 /// One HTTP/1.1 request, no client library: the point is that a socket
 /// on that port answers, and every service is on its own.
 fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+	request_as(port, method, path, None, body)
+}
+
+/// [`request`], carrying a member's `auth` cookie.
+fn request_as(
+	port: u16,
+	method: &str,
+	path: &str,
+	cookie: Option<&str>,
+	body: Option<&str>,
+) -> (u16, String) {
 	let deadline = Instant::now() + Duration::from_secs(30);
 	let mut stream = loop {
 		match TcpStream::connect(("127.0.0.1", port)) {
@@ -154,13 +165,16 @@ fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, Str
 	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
 
 	let body = body.unwrap_or_default();
+	let cookie = cookie
+		.map(|v| format!("Cookie: auth={v}\r\n"))
+		.unwrap_or_default();
 	// `X-Real-IP` because the services take their client IP from it
 	// (`axum_client_ip::XRealIp`) and refuse a request without one. nginx
 	// sets it (`config/nginx/parts/slepau.part`); a request straight at a
 	// service port has always had to say it itself, one binary or six.
 	let req = format!(
 		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
-		X-Real-IP: 127.0.0.1\r\n\
+		X-Real-IP: 127.0.0.1\r\n{cookie}\
 		Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
 		body.len()
 	);
@@ -195,7 +209,7 @@ fn wait_up(node: &Node) {
 
 #[test]
 fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
-	let mut node = boot();
+	let mut node = boot("every_service");
 	wait_up(&node);
 
 	// ── one endpoint per carried service, each on its own port ─────────
@@ -432,6 +446,151 @@ fn a_head_from_the_future_stops_the_whole_node() {
 	assert!(
 		!dir.join("chunk.db.json").exists(),
 		"nothing was written over that head"
+	);
+}
+
+/// The reference registry, across real service boundaries: a note's image
+/// survives the gallery's delete with an answer naming the note, and
+/// collects — record and bytes — once the note lets go. `docs/anchor.md`
+/// M0d's gate: "delete-safety answers correctly on a note's image".
+#[test]
+fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
+	/// The first quoted value of `key` in a JSON body — enough of a parser
+	/// for ids in bodies this test itself shaped.
+	fn field(text: &str, key: &str) -> String {
+		let at = text
+			.find(&format!("\"{key}\":\""))
+			.unwrap_or_else(|| panic!("no {key} in {text:?}"));
+		let rest = &text[at + key.len() + 4..];
+		rest[..rest.find('"').unwrap()].to_string()
+	}
+
+	let node = boot("registry");
+	wait_up(&node);
+
+	// A member. The first register on an empty box is the bootstrap.
+	let (status, _) = request(
+		node.ports.auth,
+		"POST",
+		"/register",
+		Some(r#"{"user":"anna22","pass":"rdpmzxqwer"}"#),
+	);
+	assert_eq!(status, 200);
+	let (status, text) = request(
+		node.ports.auth,
+		"POST",
+		"/login",
+		Some(r#"{"user":"anna22","pass":"rdpmzxqwer"}"#),
+	);
+	assert_eq!(status, 200, "{text}");
+	let cookie = {
+		let at = text.find("auth=").expect("a Set-Cookie with the token");
+		let rest = &text[at + 5..];
+		rest[..rest.find(';').unwrap()].to_string()
+	};
+	let cookie = Some(cookie.as_str());
+
+	// Her photo, and a note that shows it
+	let (status, text) = request_as(
+		node.ports.media,
+		"POST",
+		"/media",
+		cookie,
+		Some("some image bytes"),
+	);
+	assert_eq!(status, 200, "{text}");
+	let media_id = field(&text, "id");
+	assert!(
+		node.dir.join("media").join(&media_id).is_file(),
+		"the original landed on disk"
+	);
+	let (status, text) = request_as(
+		node.ports.chunk,
+		"PUT",
+		"/chunks",
+		cookie,
+		Some(&format!(r##"{{"value":"# Trip\n(image/{media_id})"}}"##)),
+	);
+	assert_eq!(status, 200, "{text}");
+
+	// chunk states the reference (debounced); media's registry learns it
+	let deadline = Instant::now() + Duration::from_secs(30);
+	let refs = loop {
+		let (status, text) = request_as(
+			node.ports.media,
+			"GET",
+			&format!("/{media_id}/refs"),
+			cookie,
+			None,
+		);
+		if status == 200 && text.contains("chunk") {
+			break text;
+		}
+		assert!(
+			Instant::now() < deadline,
+			"media never learned the note's reference ({status}): {text}"
+		);
+		std::thread::sleep(Duration::from_millis(250));
+	};
+	let note_id = field(refs.split("chunk").nth(1).unwrap_or(&refs), "id");
+
+	// Delete from the gallery: ownership goes, the bytes stay, and the
+	// answer names the note — delete-safety, across two services
+	let (status, text) = request_as(
+		node.ports.media,
+		"DELETE",
+		&format!("/media/{media_id}"),
+		cookie,
+		None,
+	);
+	assert_eq!(status, 200, "{text}");
+	assert!(
+		text.contains("\"removed\":false"),
+		"kept, not removed: {text}"
+	);
+	assert!(
+		text.contains("\"service\":\"chunk\"") && text.contains(&note_id),
+		"the survival is explained: {text}"
+	);
+	assert!(
+		node.dir.join("media").join(&media_id).is_file(),
+		"the note still shows these bytes"
+	);
+
+	// The note lets go; the registry was the last root, so the record and
+	// the bytes collect
+	let (status, text) = request_as(
+		node.ports.chunk,
+		"DELETE",
+		"/chunks",
+		cookie,
+		Some(&format!(r#"["{note_id}"]"#)),
+	);
+	assert_eq!(status, 200, "{text}");
+	let deadline = Instant::now() + Duration::from_secs(30);
+	loop {
+		// While the record lives (unowned, claimed) this reads `AuthError`;
+		// once collected, `NotFound`. Both arrive as 403 — `DbError` renders
+		// every refusal that way — so the body is the distinguisher.
+		let (status, text) = request_as(
+			node.ports.media,
+			"GET",
+			&format!("/{media_id}/refs"),
+			cookie,
+			None,
+		);
+		if status == 404 || text.contains("NotFound") {
+			break;
+		}
+		assert!(
+			Instant::now() < deadline,
+			"the orphaned record never collected ({status}): {text}"
+		);
+		std::thread::sleep(Duration::from_millis(250));
+	}
+	assert!(
+		!node.dir.join("media").join(&media_id).exists(),
+		"the bytes collected with the record"
 	);
 }
 

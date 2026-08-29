@@ -19,13 +19,13 @@ use futures::{future::join_all, join};
 use hyper::StatusCode;
 use log::info;
 use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
-	DB, DBStats, Media, MediaId, extract,
+	ClaimSource, DB, DBStats, Media, MediaId, extract,
 	meta::{FileMeta, digest_to_quint},
 	plan, probe,
 	task::Task,
@@ -455,6 +455,43 @@ fn version_error(e: DbError) -> Response {
 	}
 }
 
+/// A delete's answer: what happened — and, when the record survives its
+/// owner, who still points at it, so "kept" arrives explained.
+#[derive(Serialize)]
+pub struct MediaDeleted {
+	#[serde(flatten)]
+	pub media: Media,
+	/// Bytes gone: no owner and no referrer remained.
+	pub removed: bool,
+	/// The delete-safety answer: what still points here ("a note and an
+	/// album still point here"), rendered by whoever asked.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub referenced_by: Vec<ClaimSource>,
+}
+
+/// Deletes a removed record's bytes: the original and every cache artifact.
+async fn remove_media_files(media: &Media) -> Result<(), DbError> {
+	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
+	let removes = media
+		.versions
+		.iter()
+		.map(|version| {
+			tokio::fs::remove_file(
+				cache.join(VersionReference::from((media.id, version.0.clone())).filename_out()),
+			)
+		})
+		.collect::<Vec<_>>();
+
+	let removes = join_all(removes);
+
+	let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
+	let original = tokio::fs::remove_file(path);
+
+	let (_removes, original) = join!(removes, original);
+
+	original.map_err(|_| DbError::from("File not found"))
+}
+
 pub async fn media_delete(
 	Path(id): Path<MediaId>,
 	ip: ClientIp,
@@ -472,44 +509,88 @@ pub async fn media_delete(
 		.ok();
 
 	match deleted {
-		// Other owners still reference this media, only our ownership was removed
+		// Others still want this media — owners, or referrers (a note, an
+		// album) — so only our ownership was removed and the bytes stay.
 		None => {
-			let media = db
-				.read()
-				.unwrap()
-				.get(id)
-				.map(Media::from)
-				.ok_or(DbError::NotFound)?;
-			Ok(Json(media))
+			let (media, referenced_by) = {
+				let db = db.read().unwrap();
+				let media = db.get(id).map(Media::from).ok_or(DbError::NotFound)?;
+				(media, db.referenced_by(id))
+			};
+			Ok(Json(MediaDeleted {
+				media,
+				removed: false,
+				referenced_by,
+			}))
 		},
 		// No owners left, remove all files
 		Some(media) => {
 			let media = Media::from(media);
-
-			let cache = std::path::Path::new(CACHE_FOLDER.as_str());
-			let removes = media
-				.versions
-				.iter()
-				.map(|version| {
-					tokio::fs::remove_file(
-						cache
-							.join(VersionReference::from((media.id, version.0.clone())).filename_out()),
-					)
-				})
-				.collect::<Vec<_>>();
-
-			let removes = join_all(removes);
-
-			let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
-			let original = tokio::fs::remove_file(path);
-
-			let (_removes, original) = join!(removes, original);
-
-			original.map_err(|_| DbError::from("File not found"))?;
-
-			Ok(Json(media))
+			remove_media_files(&media).await?;
+			Ok(Json(MediaDeleted {
+				media,
+				removed: true,
+				referenced_by: vec![],
+			}))
 		},
 	}
+}
+
+/// The backlinks read: what still points at `id`. Owner-only, like every
+/// other question about an unshared record.
+pub async fn media_refs(
+	Path(id): Path<MediaId>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	db.get(id).ok_or(DbError::NotFound)?;
+	if !db.is_owner(id, &user_claims.user) {
+		return Err(DbError::AuthError);
+	}
+	Ok(Json(db.referenced_by(id)))
+}
+
+/// One referrer's statement, from [`crate::db::DB::reconcile_claims`]'s
+/// point of view: which media each of the caller's records references.
+#[derive(Deserialize)]
+pub struct ClaimsIn {
+	/// This is everything I reference — drop what I no longer say.
+	#[serde(default)]
+	full: bool,
+	refs: std::collections::HashMap<String, std::collections::BTreeSet<MediaId>>,
+}
+
+/// The reference registry's write door: `service` states its referrers.
+///
+/// Proof is a service token ([`auth::service`]) — minted with the box's
+/// own key, so only something on this box can speak here. A login token
+/// carries the wrong audience and is refused, whoever holds it.
+pub async fn claims_post(
+	Path(service): Path<String>,
+	ip: ClientIp,
+	headers: HeaderMap,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Json(body): Json<ClaimsIn>,
+) -> Result<impl IntoResponse, DbError> {
+	if auth::service::from_headers(&headers).as_deref() != Some(service.as_str()) {
+		return Err(DbError::AuthError);
+	}
+
+	let removed = db
+		.write()
+		.unwrap()
+		.reconcile_claims(&service, body.refs, body.full);
+
+	// Records whose last reason to exist was a claim that just went: the
+	// registry is a GC root, and this is the sweep.
+	for media in &removed {
+		let media = Media::from(media.clone());
+		log_actor_id("media_claim_gc", ip.0, &service, media.id.inner());
+		remove_media_files(&media).await.ok();
+	}
+
+	Ok(Json(serde_json::json!({ "removed": removed.len() })))
 }
 
 #[derive(Deserialize, Default)]

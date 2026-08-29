@@ -35,7 +35,7 @@ use tower_governor::{
 };
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, relay, socket, socket::Staging};
+use crate::{claims, db, ends, relay, socket, socket::Staging};
 
 pub const SERVICE: &str = "chunk";
 pub const GREETING: &str = "\
@@ -256,10 +256,18 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
+	// The claims reconciler: media's reference registry learns what notes
+	// reference, off the same pings the apps react to. See `crate::claims`.
+	let claims = tokio::spawn(claims::claims_service(
+		db.clone(),
+		resource_tx.subscribe(),
+		shutdown_rx.clone(),
+	));
+
 	Slepau::bind(
 		conf,
 		app,
-		vec![backup],
+		vec![backup, claims],
 		Box::new(move || {
 			save_db(conf, &db, true);
 			cache.read().unwrap().save(conf);

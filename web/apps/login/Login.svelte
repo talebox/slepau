@@ -97,7 +97,9 @@
 </Router>
 
 <style>
-	input:invalid {
+	/* :global so these also reach Invite.svelte's inputs — scoped rules
+	   don't cross into child components. */
+	.container :global(input:invalid) {
 		background: #f008;
 	}
 	.hint {
@@ -105,14 +107,14 @@
 		opacity: 0.75;
 		text-align: center;
 	}
-	.error-hint {
+	.container :global(.error-hint) {
 		color: #f00c;
 		display: none;
 	}
-	input:invalid + .error-hint {
+	.container :global(input:invalid + .error-hint) {
 		display: initial;
 	}
-	input {
+	.container :global(input) {
 		width: 100%;
 		margin: 0;
 	}

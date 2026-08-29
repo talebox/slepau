@@ -14,7 +14,11 @@
 	let user = "";
 	let pass = "";
 	let again = "";
+	let again_el;
 	let busy = false;
+
+	// Reactive so editing *either* field revalidates, not just `again`.
+	$: again_el?.setCustomValidity(again && again !== pass ? "Doesn't match" : "");
 
 	if (id && secret) {
 		fetchE(`/auth/invite`, { query: { i: id, s: secret } })
@@ -85,8 +89,7 @@
 		<input
 			type="password"
 			bind:value={again}
-			on:input={(e) =>
-				e.target.setCustomValidity(again !== pass ? "Doesn't match" : "")}
+			bind:this={again_el}
 			placeholder="Password again 🔐"
 		/>
 		<span class="error-hint">Doesn't match</span>

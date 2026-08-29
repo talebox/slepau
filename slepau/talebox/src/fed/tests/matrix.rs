@@ -538,7 +538,6 @@ async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 	);
 }
 
-// ── floor C: the soak ────────────────────────────────────────────────────────────────────────────
 // ── floor C: the soak ────────────────────────────────────────────────────────
 
 /// Floor C — docs/matrix.md's lottery: floor A's parametrized cells rolled
@@ -555,6 +554,12 @@ async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 /// printed up front, so any run reproduces after the fact; the coordinates
 /// derive from each roll's seed and the seed is in every panic. A losing
 /// ticket becomes a named cell by docs/testing.md's promotion convention.
+///
+/// **Price a run before asking for it**: a roll averages ~150 wire-riding
+/// seals at the ~80 ms budget — call it 12 s — so the default 24 is ~5
+/// minutes and 200 is a ~40-minute sitting. Every roll prints its
+/// coordinates before it runs, so a silent minute is a wedge and a ticking
+/// list is just the bill.
 #[tokio::test(start_paused = true)]
 #[ignore = "floor C: the soak — random coordinates in bulk, run by hand"]
 async fn the_matrix_soak() {
@@ -569,12 +574,21 @@ async fn the_matrix_soak() {
 	eprintln!(
 		"the matrix soak: {rolls} rolls from seed {base} (MATRIX_SEED={base} replays)"
 	);
+	let started = std::time::Instant::now();
 	for i in 0..rolls {
 		let seed = base.wrapping_add(i);
 		// The coordinates, rolled from the seed: how wide each writer
 		// writes, and how long the hose stays on.
 		let datasets = 2 + (seed % 7) as usize; // 2..=8 per writer
 		let rounds = 5 + (seed >> 3) % 21; // 5..=25 seals per dataset
+		// Real elapsed, not virtual: the whole point is telling a wedge
+		// from the bill while a human watches.
+		eprintln!(
+			"roll {}/{rolls} at {}s: seed {seed}, {datasets} dataset(s) x {rounds} \
+			 round(s) per writer",
+			i + 1,
+			started.elapsed().as_secs()
+		);
 		firehose(seed, datasets, rounds).await;
 	}
 }

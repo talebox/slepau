@@ -194,7 +194,13 @@ async fn tiered(test: &str, south_cap: &str) -> (Box_, Box_) {
 	(north, south)
 }
 
-// ── the round trip ─────────────────────────────────────────────────────
+// Blind cells — authored from the contract only (AGENTS.md's blind rule):
+// docs + promises.toml + this file's harness above, with every
+// implementation body fenced off from the author. Failures there are
+// findings, not mistakes.
+mod blind;
+
+// ── the round trip ───────────────────────────────────────────────────────
 
 /// **M2's missing piece, end to end.** North seals a blob; north's placer
 /// posts a claim to south; south pulls the bytes back off north, re-derives

@@ -133,10 +133,12 @@ x_local = "/page/"
 # the wire is: which box holds a blob is a runtime question the placement doc
 # answers, so an nginx lane proxies and decides nothing.
 
-# `<blob><address>` — the raw ciphertext of a blob this box holds. Also the
-# client-facing blob path: a box that does *not* hold it answers 307 to a
-# member-tier holder (`Doc::serving_holders`), never a proxy, because TBs
-# must not flow through a middleman.
+# `<blob><address>` — the raw ciphertext of a blob this box holds. The
+# redirect leg is client-facing: a box that does *not* hold it answers 307
+# to a member-tier holder (`Doc::serving_holders`), never a proxy, because
+# TBs must not flow through a middleman. The *bytes* leg stays node-keyed
+# either way — the holder serves ciphertext to an enrolled peer and to
+# nobody else; a browser renders blobs through the services, never here.
 blob = "/pool/blob/"
 # `<holds><address>` — 200 or 404, and nothing else. The census half, so
 # scrub/heal can count copies without asking for one. A separate path from

@@ -598,11 +598,13 @@ impl Pool {
 		Node::new(self.node_public(), POOL_HOUSEHOLD.clone())
 	}
 
-	/// Trusts these node keys' heads too — the doc's enrolled set, applied on
-	/// every doc delivery. Idempotent, and `&self` on purpose: a doc arrives
-	/// long after every service took its shared handle on the pool.
+	/// Trusts exactly these node keys' heads (plus this box's own) — the
+	/// doc's enrolled set, applied on every doc delivery, replacing what any
+	/// earlier doc said ([`Heads::enroll_exactly`]). Idempotent, and `&self`
+	/// on purpose: a doc arrives long after every service took its shared
+	/// handle on the pool.
 	pub fn enroll(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
-		self.heads.enroll(keys);
+		self.heads.enroll_exactly(keys);
 		// A doc has been applied to this handle; [`Pool::gc`]'s boot-order
 		// fence lifts.
 		self.placement_applied.store(true, Ordering::Relaxed);

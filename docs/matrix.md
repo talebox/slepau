@@ -45,6 +45,57 @@ now **fixed red-first** against the pinned cells:
   monotonicity and the one-dataset blast radius are unchanged. Pinned in
   `a_poison_head_at_the_ceiling_is_refused_and_a_wedged_high_water_heals`.
 
+The **first blind hunt** (`fed/tests/blind.rs`, authored under the blind
+rule) paid three more — all confirmed as bugs, decided, and **fixed
+red-first** against the blind cells, which were not weakened:
+
+- **The name off its key (serious) — RESOLVED.** A root-signed doc could
+  enroll a key under a node name the key doesn't derive, and it took
+  force — routing another node's IDs to it. `Doc::check` now refuses a
+  node whose name isn't `Doc::node_name(&node_pk)`, so the promise holds
+  at both gates (signing and acceptance both run `check`). Every real
+  doc builder (bootstrap, the join ceremony's `redeem_node_invite`)
+  already derived names correctly. Pinned in
+  `a_doc_naming_a_node_off_its_key_never_takes_force`.
+- **The immortal enrollment — RESOLVED.** `Heads::enroll` was additive,
+  so a node removed from the doc kept its say forever. Applying a doc
+  now goes through `Heads::enroll_exactly`: the enrolled set becomes
+  exactly the doc's keys plus the box's own (never dropped — a
+  mis-signed doc must not lock a box out of its own history). A removed
+  node's fresh heads bounce; its accepted history stands — nothing on
+  disk is touched and no high-water moves. And the doc applies through
+  **every** door: `Fed::accept` runs the node's enrollment via its
+  `on_accept` hook, so a doc taken by the CLI, a ceremony or a test is
+  applied exactly like one off the wire. The additive `enroll` remains
+  for callers widening trust outside a doc delivery. Pinned in
+  `a_node_removed_from_the_doc_loses_its_say_but_its_history_stands`.
+- **The undead session — RESOLVED (and the doc silence fixed).** A peer
+  removed from the doc kept the fed session its old enrollment opened —
+  removal meant nothing until it happened to reconnect. Each session now
+  watches doc applications (`Node::doc_applied`) and closes itself when
+  the doc in force no longer names its peer (name *and* key). The
+  contract was silent here; talebox_federation.md now says it out loud.
+  Pinned in `a_peer_removed_from_the_doc_does_not_keep_its_live_session`.
+
+The **second blind hunt** (`blob/tests/blind.rs`, the bytes plane: M2/M3
+— claims, holders, tiers, redirects, durability) confirmed thirteen
+promises green and caught one:
+
+- **The dropped doc at the door — RESOLVED.** `web::serve` read the doc
+  in force only off the *fed node* layer, so a door built without a wire
+  (a test's two real doors; a box whose wire failed to open) routed
+  against `None` while its blob plane held the very doc — and the
+  client-facing 307 to a member holder silently 404'd. Latent in a
+  shipped box (serve.rs derives the blob plane *from* the node), but it
+  left M3's redirect promise with zero real-HTTP coverage — which is
+  exactly how the blind cell found it. The door now falls back to the
+  blob plane's doc/me, and the redirect leg is exercised end to end.
+  Knock-on: `a_307_never_lands_on_a_blind_holder` now passes for the
+  discriminating reason (the positive control redirects) instead of
+  vacuously. And routes.toml oversold one clause — the redirect leg is
+  client-facing but the *bytes* leg is node-keyed either way; it says so
+  now. Pinned in `a_client_facing_blob_get_redirects_to_a_member_holder`.
+
 ## Why
 
 The weather work (docs/net_testing.md) proved a pattern twice in one
@@ -75,9 +126,14 @@ One command owns them (`scripts/test.nu`):
 
 ```
 test matrix                     # floor A named cells (~11 s)
-test matrix --soak 200          # floor C; --seed replays a losing ticket
+test matrix --soak 24           # floor C; ~12 s a roll — 200 is a ~40 min sitting
+test matrix --seed <n> --soak 8 # replay a losing ticket's neighbourhood
 test matrix --cell <name>       # one floor B cell, real boxes — planned
 ```
+
+The soak prints every roll's coordinates and elapsed seconds before
+running it, so a wedge (a silent minute) and the ordinary bill (a ticking
+list) are distinguishable while a human watches.
 
 A failing cell prints its full coordinates — topology, weather, ops,
 seed — and docs/testing.md's promotion convention applies unchanged:
@@ -134,7 +190,8 @@ driver steps for client_headless / app_headless / dacru.
 **The blind rule (AGENTS.md) governs authorship here.** New hunt cells
 are written by an author holding only the contract — docs, promises.toml,
 public signatures, harness helpers — never the implementation; they live
-in `fed/tests/blind.rs`. An author who has read `accept_locked` can only
+in `fed/tests/blind.rs` (the doc/head/wire plane) and
+`blob/tests/blind.rs` (the bytes plane). An author who has read `accept_locked` can only
 re-derive `accept_locked`. Sub-agents enforce the fence: a fresh agent
 has no memory of the source. Only the fixer reads source, and only once
 a cell is red.
@@ -192,6 +249,18 @@ greps once did.
   self-snapshot). The same check guards reads (`load`), so a forged head
   already on disk stops being believed. Owner knowledge arrives with
   every doc delivery (`Heads::bind_owners`, replaced not merged).
+- The enrolled set is replaced, not merged, on every doc application
+  (`Heads::enroll_exactly`: the doc's keys ∪ the box's own key), and the
+  application itself rides `Fed::accept`'s `on_accept` hook — whichever
+  door a doc comes in through, enrollment, owner binding, the pen and
+  the session re-check follow in the same breath. A duplicate or
+  equal-seq head is refused (`StaleSeq`), never silently absorbed.
+- `Doc::check` refuses a node whose name isn't derived from its key
+  (`Doc::node_name`), and a dataset exception naming a non-node owner —
+  both at signing and at acceptance, since both run `check`.
+- Live fed sessions re-check their peer against the doc in force on
+  every doc application (`Node::doc_applied` → `transport::session`) and
+  close when the peer is no longer named.
 - Sequences past `SEQ_CEILING` (`u64::MAX / 2`) are refused at accept and
   ignored on read; a high-water found past it heals to the highest
   believable head on disk (`Heads::high_water`).

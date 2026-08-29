@@ -450,6 +450,15 @@ impl Doc {
 					 first quint of every ID it mints"
 				)));
 			}
+			// …and not just any quint: the one its key derives. A doc that
+			// names a key off its key would route another node's IDs to it.
+			let derived = Self::node_name(&entry.node_pk);
+			if *name != derived {
+				return Err(PoolError::Format(format!(
+					"Node '{name}' doesn't match its key, which derives '{derived}' \
+					 \u{2014} a node's name is derived from its node key"
+				)));
+			}
 			if entry.household.is_empty() {
 				return Err(PoolError::Format(format!(
 					"Node '{name}' has no household, so `spread` can't count it"
@@ -609,6 +618,9 @@ pub struct Fed {
 	/// This box's own node key, so "who am I" has exactly one answer.
 	me: Option<[u8; 32]>,
 	current: RwLock<Option<Arc<Doc>>>,
+	/// What every doc that takes force must be applied to — see
+	/// [`Fed::on_accept`].
+	apply: RwLock<Option<Box<dyn Fn(&Arc<Doc>) + Send + Sync>>>,
 }
 
 impl Fed {
@@ -625,6 +637,7 @@ impl Fed {
 			root,
 			me: None,
 			current: RwLock::new(None),
+			apply: RwLock::new(None),
 		};
 		fed.reload()?;
 		Ok(fed)
@@ -667,6 +680,20 @@ impl Fed {
 				 boot, carried in the recovery kit, and handed over by the join ceremony."
 			))
 		})
+	}
+
+	/// Registers the one thing applying a doc means on this box.
+	///
+	/// [`Fed::accept`] is the one door a doc comes in through — the wire,
+	/// the CLI, a ceremony on this very handle, a test — so this is where
+	/// "the doc in force" becomes "the doc applied": the wire's node hooks
+	/// its enrollment here, and whichever caller delivered the doc, the
+	/// enrolled set, the owner binding and the pen follow it in the same
+	/// breath rather than at the next beacon.
+	pub fn on_accept(&self, apply: impl Fn(&Arc<Doc>) + Send + Sync + 'static) {
+		if let Ok(mut slot) = self.apply.write() {
+			*slot = Some(Box::new(apply));
+		}
 	}
 
 	pub fn dir(&self) -> &Path { &self.dir }
@@ -765,6 +792,11 @@ impl Fed {
 		let doc = Arc::new(doc);
 		if let Ok(mut slot) = self.current.write() {
 			*slot = Some(doc.clone());
+		}
+		if let Ok(apply) = self.apply.read() {
+			if let Some(apply) = apply.as_ref() {
+				apply(&doc);
+			}
 		}
 		Ok(doc)
 	}

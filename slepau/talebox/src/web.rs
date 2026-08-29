@@ -247,8 +247,19 @@ async fn serve(
 	// Read once per request and held for the decision: the doc is an `Arc`
 	// swapped under a lock when a new one lands, so a request routed against
 	// half of one is the failure this binding prevents.
-	let doc = node.and_then(|n| n.doc());
-	let me = node.and_then(|n| n.me());
+	//
+	// The wire's node first, the blob plane second: in a shipped box they
+	// hold the very same `Fed`, but a door built without a wire (a test's
+	// two real doors, a box whose wire failed to open) still has a doc in
+	// force, and routing against `None` while the blob plane routes against
+	// the doc would be two answers to a question that has one — the 307 leg
+	// would silently 404.
+	let doc = node
+		.and_then(|n| n.doc())
+		.or_else(|| blob.and_then(|p| p.doc()));
+	let me = node
+		.and_then(|n| n.me())
+		.or_else(|| blob.map(|p| p.me()).filter(|m| !m.is_empty()));
 	let down = node.map(|n| n.down());
 	// One stat call, and only for a path that named an address. Bound here
 	// rather than passed as the pool itself so the decision function stays a

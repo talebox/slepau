@@ -309,6 +309,7 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 	let mut msgs_out = 0u64;
 	let mut wire_rx = node.wire.subscribe();
 	let mut shutdown = node.shutdown.clone();
+	let mut doc_applied = node.doc_applied.subscribe();
 
 	// Ours first, unprompted: the peer can fence us and we can fence it
 	// without either waiting out a beacon interval.
@@ -317,6 +318,23 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 	loop {
 		tokio::select! {
 			_ = shutdown.changed() => break,
+			// The doc is the CA, and it stays the CA after the handshake: a
+			// doc that no longer names this peer closes the session it opened
+			// while enrolled — otherwise removal means nothing until the peer
+			// happens to reconnect.
+			changed = doc_applied.changed() => {
+				if changed.is_err() {
+					break;
+				}
+				let named = node
+					.doc()
+					.and_then(|doc| doc.node(&name).map(|e| e.node_pk == peer.node_pk))
+					.unwrap_or(false);
+				if !named {
+					info!("[fed] The doc in force no longer names {name}; closing its session.");
+					break;
+				}
+			},
 			frame = link.recv() => {
 				let Some(text) = frame else { break };
 				msgs_in += 1;

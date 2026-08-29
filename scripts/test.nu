@@ -67,6 +67,8 @@ export def "test matrix" [
 		error make {msg: $"floor B isn't built yet — no cell '($cell)' to run; the catalog and its build order are in docs/matrix.md"}
 	}
 	if ($soak | is-not-empty) {
+		# ~12 s a roll on the measured budget — say the bill before running it.
+		print $"the soak: ($soak) roll\(s), roughly ($soak * 12 // 60) min — every roll prints before it runs; silence is a wedge."
 		$env.MATRIX_SOAK = ($soak | into string)
 		if ($seed | is-not-empty) { $env.MATRIX_SEED = ($seed | into string) }
 		cargo test -p talebox --lib fed::tests::matrix::the_matrix_soak -- --ignored --nocapture

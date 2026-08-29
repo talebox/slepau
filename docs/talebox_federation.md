@@ -32,7 +32,7 @@ boxes — 11 M1 assertions plus 24 across the four walkthroughs.
 
 | | Landed | Notes |
 |---|---|---|
-| **M0** the doc | ✅ | `common::federation` (`Doc`, `SignedDoc`, `Fed`), `<pool>/fed/{doc,epoch}.json`, `talebox doc show\|init\|sign\|push`, first boot signs epoch 1. Node names are **one quint**, derived from the node key. The family root key is `K_ROOT`/`K_ROOT_PUB` — distinct from the publisher's `K_RELEASE`, and escrowed with everything else. |
+| **M0** the doc | ✅ | `common::federation` (`Doc`, `SignedDoc`, `Fed`), `<pool>/fed/{doc,epoch}.json`, `talebox doc show\|init\|sign\|push`, first boot signs epoch 1. Node names are **one quint**, derived from the node key — `Doc::check` refuses a name its key doesn't derive, at signing and at acceptance alike, and likewise refuses a `[datasets.*]` exception whose `owner` isn't a node in the doc. The family root key is `K_ROOT`/`K_ROOT_PUB` — distinct from the publisher's `K_RELEASE`, and escrowed with everything else. |
 | **M1** the wire, observed | ✅ | `common::wire` (four messages + every pure decision), `slepau/talebox/src/fed.rs` (the transport), `/fed/stream`, `fed/*` vreji records, the safety screen's three columns live. The two-node lane (`test fed`) runs M1's acceptance and passes. |
 | **M2** the pool spreads and heals | ✅ | Rendezvous placement, spread-aware `ensure_durable`, `Pool::heal` with hysteresis + `Budget`, the freshness gate with teeth, the join ceremony, and the release wave (`Gate::satisfied`) were already in; the **HTTP blob plane** now closes it. `common::blob` (the signed-request arithmetic) + `slepau/talebox/src/blob.rs` (`GET /pool/blob/{address}`, `GET /pool/holds/{address}`, `POST /pool/claim`) is the real `Placer`: a claim goes over HTTP, the holder pulls the bytes itself and re-derives the address before writing them, so a blind holder verifies every byte. The seal now ranks over `Doc::placement_nodes()` with the doc's per-dataset policy, and `slepau/talebox/src/heal.rs` runs the census on a cadence. The lane asserts M2's own sentence: **a blob sealed at north appears at south, with no human.** |
 | **M3** the ID is the route | ✅ | The `home` claim, doc-driven routing, `/x/{id}` and `Fenced` were in; **member-only 307 blob redirects** land with the blob plane, computed from `Doc::serving_holders` and never `holders_of`. Pinned: a 307 never lands on a blind holder, and a blind box refuses a plaintext path even when asked. |
@@ -270,7 +270,10 @@ last*: operating a replica blind is how families lose data silently.
    `ResourceSender`.
 2. **`Doc`** — pushed on signing; receiver verifies, persists, fences.
    An owner that reads a doc where it no longer owns a dataset stops
-   accepting writes immediately (workstream D's middleware).
+   accepting writes immediately (workstream D's middleware). And a live
+   fed session held by a peer the new doc no longer names is closed at
+   delivery — removal takes effect the moment the doc lands, not at the
+   peer's next handshake.
 3. **`Beacon`** — epoch + build + liveness + scrub stats, periodic
    (ride the existing 20s ping cadence). Feeds peer-down detection,
    the safety screen, and the release gate (`pool::release::Gate`
@@ -278,7 +281,13 @@ last*: operating a replica blind is how families lose data silently.
 4. **`Head`** — dataset head updates; receiver runs
    `Heads::accept` against the doc's enrolled keys (the `node`
    argument generalizes from one key to the set — the seam named in
-   `head.rs`). High-water still refuses rollback; recovery takes the
+   `head.rs`). Applying a doc makes the enrolled set **exactly** the
+   doc's keys plus the box's own (the own key survives every doc, so a
+   mis-signed doc can't lock a box out of its own history): a node the
+   doc no longer names has no say from that moment — its fresh heads
+   bounce — while what it published while enrolled stands. High-water
+   still refuses rollback, and a duplicate or equal-seq head is an
+   error too (`StaleSeq`), never a silent no-op; recovery takes the
    highest verified `seq` across reachable holders.
 5. **`Ping`** — cross-node `ResourceMessage` fanout, loss-tolerant
    (clients re-request views) and **terminal**: applied to the local

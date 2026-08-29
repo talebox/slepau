@@ -588,11 +588,11 @@ impl Heads {
 	}
 
 	/// Trusts these keys too, on top of this node's own. Idempotent, so
-	/// re-applying a doc on every delivery costs nothing.
+	/// re-applying it costs nothing.
 	///
-	/// Additive on purpose: this node's own key can never be dropped by a
-	/// doc, so a mis-signed doc cannot lock a box out of reading its own
-	/// history. Retiring a key is a separate, deliberate act.
+	/// Additive — for a caller widening trust outside a doc delivery. A
+	/// doc delivery goes through [`Heads::enroll_exactly`] instead, because
+	/// a doc's word on who is enrolled includes who *isn't* anymore.
 	pub fn enroll(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
 		let Ok(mut enrolled) = self.enrolled.write() else {
 			return;
@@ -602,6 +602,27 @@ impl Heads {
 				enrolled.push(key);
 			}
 		}
+	}
+
+	/// The doc's word, replacing any earlier doc's: the enrolled set
+	/// becomes exactly `keys` plus this box's own key. A node the doc no
+	/// longer names loses its say from this moment — its fresh heads
+	/// bounce — while everything it published while enrolled stands
+	/// (nothing on disk is touched; a high-water never moves down).
+	///
+	/// The own key survives every doc on purpose: a mis-signed doc must
+	/// not lock a box out of reading its own history.
+	pub fn enroll_exactly(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
+		let Ok(mut enrolled) = self.enrolled.write() else {
+			return;
+		};
+		let mut next = vec![self.mine];
+		for key in keys {
+			if !next.contains(&key) {
+				next.push(key);
+			}
+		}
+		*enrolled = next;
 	}
 
 	pub fn enrolled(&self) -> Vec<[u8; 32]> {

@@ -101,6 +101,11 @@ pub struct Node {
 	/// binary, which keeps faith with `no_shipped_config_can_turn_a_test_knob_on`.
 	#[cfg(test)]
 	pub(super) connector: RwLock<Option<super::transport::Connector>>,
+	/// Bumped by [`Node::enroll`] on every doc application, so a live
+	/// session can re-check its peer against the doc in force and close if
+	/// the peer is no longer named — removal is honest on the wire the
+	/// moment the doc lands, not at the peer's next handshake.
+	pub(super) doc_applied: watch::Sender<u64>,
 	pub(super) shutdown: watch::Receiver<()>,
 	pub(super) started: u64,
 }
@@ -141,8 +146,21 @@ impl Node {
 			demotions: Default::default(),
 			#[cfg(test)]
 			connector: RwLock::new(None),
+			doc_applied: watch::channel(0).0,
 			shutdown,
 			started: pool::now_secs(),
+		});
+		// A doc takes force through exactly one door (`Fed::accept`), so that
+		// door applies it: whichever caller delivered the doc — the wire's
+		// `take_doc`, a ceremony on this very handle, a test — the enrolled
+		// set, the owner binding and the pen follow it in the same breath.
+		node.fed.on_accept({
+			let node = Arc::downgrade(&node);
+			move |doc| {
+				if let Some(node) = node.upgrade() {
+					node.enroll(doc);
+				}
+			}
 		});
 		// The doc in force at boot is a doc delivery like any other: it enrolls
 		// the peers' keys *and* sets this box's pen. Going through `enroll`
@@ -178,12 +196,14 @@ impl Node {
 	/// it should serve what this box holds instead.
 	pub fn down(&self) -> Arc<BTreeSet<String>> { self.down.read().unwrap().clone() }
 
-	/// Trusts the doc's enrolled keys for head verification, binds datasets
-	/// to their owners, and sets the pen this box signs under. Idempotent,
-	/// so re-applying it on every doc delivery costs nothing.
+	/// Trusts exactly the doc's enrolled keys for head verification
+	/// ([`Heads::enroll_exactly`] — the doc in force, not the union of
+	/// every doc ever seen), binds datasets to their owners, and sets the
+	/// pen this box signs under. Idempotent, so re-applying it on every
+	/// doc delivery costs nothing.
 	pub(super) fn enroll(&self, doc: &Doc) {
 		let (keys, overrides) = doc.owner_maps();
-		self.heads.enroll(doc.enrolled());
+		self.heads.enroll_exactly(doc.enrolled());
 		self.heads.bind_owners(keys.clone(), overrides.clone());
 		// …and the pool's own `Heads`, which the services read through. One
 		// enrolled set with two owners is one of them refusing a head the
@@ -193,6 +213,9 @@ impl Node {
 			pool.bind_owners(keys, overrides);
 		}
 		self.set_pen(doc);
+		// …and tell the live sessions, so one held by a peer this doc no
+		// longer names closes now rather than at its next handshake.
+		self.doc_applied.send_modify(|n| *n = n.wrapping_add(1));
 	}
 
 	/// **The stage's load-bearing refusal, wired to the doc.**
@@ -366,7 +389,8 @@ impl Node {
 		match self.fed.accept(signed) {
 			Ok(doc) => {
 				vreji::fed::log_epoch(from, doc.doc_epoch, previous, true);
-				self.enroll(&doc);
+				// `Fed::accept` already applied it (the `on_accept` hook runs
+				// `enroll`), so from here it is only the flip's aftermath.
 				info!(
 					"[fed] {from} delivered placement doc epoch {} (we held {previous}); \
 					 {} node(s) enrolled.",

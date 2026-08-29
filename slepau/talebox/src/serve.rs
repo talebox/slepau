@@ -35,7 +35,6 @@ use std::{collections::BTreeMap, future::Future, pin::Pin};
 use common::{
 	conf::Conf,
 	node::{Plane, Slepau},
-	utils::wait_terminate,
 };
 use log::{error, info};
 use tokio::sync::watch;
@@ -167,6 +166,12 @@ pub async fn run() {
 	// The update loop, when it runs, has its own listener beside this one.
 	#[cfg(unix)]
 	let _hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+	// SIGTERM/SIGINT get the same eager treatment, for the same reason: the
+	// select at the bottom is minutes of boot away from here, and every
+	// listener below answers HTTP in between. A signal in that gap on the
+	// default disposition kills the box with accepted writes unsaved — the
+	// it-suite caught it under load. Registered now, awaited at the bottom.
+	let terminate = common::utils::terminate_signal();
 
 	let (shutdown_tx, shutdown_rx) = watch::channel(());
 	let mut running = Vec::new();
@@ -291,7 +296,7 @@ pub async fn run() {
 	// A signal, or the updater asking for the very same shutdown
 	let mut restart_rx = shutdown_rx.clone();
 	tokio::select! {
-		_ = wait_terminate() => {},
+		_ = terminate => {},
 		_ = restart_rx.changed() => {},
 	}
 	info!("[talebox] Telling everyone to shutdown.");

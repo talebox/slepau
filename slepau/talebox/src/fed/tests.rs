@@ -2203,3 +2203,9 @@ mod blind;
 // and `watcher_lag`'s socket half; `test matrix` runs this module beside
 // `matrix::`.
 mod conn_driver;
+
+// The blind cells: the offline/honesty/revocation promises, authored
+// against the docs alone (AGENTS.md's blind rule) and run over the same
+// real client-core-to-chunk-door wire `conn_driver` builds. A red cell
+// there is a finding, not a bug in the cell.
+mod conn_blind;

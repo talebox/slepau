@@ -101,6 +101,72 @@ promises green and caught one:
   client-facing but the *bytes* leg is node-keyed either way; it says so
   now. Pinned in `a_client_facing_blob_get_redirects_to_a_member_holder`.
 
+The **third blind hunt** (`fed/tests/conn_blind.rs`, the offline/journal
+plane: the real `client::conn` core against real in-process chunk doors,
+over `conn_driver`'s harness) confirmed eight promises green and caught
+four, all in the client core and the socket loop it dials — not in fed
+or blob:
+
+- **Online before the doorman answers — RESOLVED.** `session()` reported
+  `Status::Online` the instant a token existed, before the whoami probe
+  came back — so a garbage, expired, or already-revoked token (the door
+  downgrades a bad cookie to `public` rather than refusing the upgrade)
+  still opened a websocket and the core called itself online on a dead
+  session, instead of offline.md's `Status::SignedOut` ("the journal
+  keeps everything and waits for a re-login — never a spinner"). Online
+  is now only reported once the probe resolves as somebody, or
+  immediately for a session that isn't probing at all. Pinned in
+  `a_garbage_token_signs_you_out_and_the_journal_waits`,
+  `an_expired_token_is_a_sign_out_not_a_spinner`, and
+  `a_revoked_users_dial_is_refused_but_their_words_survive`.
+- **A revoked session that keeps writing — RESOLVED.** `handle_socket`
+  only re-checked `opts.valid` (the revocation watermark) on the 20 s
+  ping tick, never on an incoming message — so an already-connected,
+  already-revoked session could keep writing indefinitely between pings.
+  The incoming-message arm now runs the same check the ping tick already
+  did, closing the socket immediately on the wire's word. Pins promise
+  17. Pinned in `a_revoked_user_writes_no_more_even_on_a_live_socket`.
+- **A restart that badges nothing — RESOLVED.** `run()` never published
+  the journal's pending state at startup while offline, so a restarted
+  app with queued notes showed no grey check until a connection existed
+  — offline.md promises "pending wears the grey check" unconditionally,
+  not "once online." `run()` now publishes pending once at startup,
+  before the connect loop, so a disk-held queue badges with no
+  connection needed. Pinned in
+  `the_queue_survives_a_restart_and_says_so_before_anyone_asks_the_node`.
+- **A remint that never drains — RESOLVED.** `remint()` re-queued a
+  refused create under a fresh id but never set `draining = true`; if the
+  refusal that triggered the remint was the last op in flight, nothing
+  re-armed the drain and the reminted note sat queued forever —
+  offline.md's "re-minted by the core, conflict-free" isn't conflict-free
+  if it never lands. `remint()` now sets the drain flag itself. Pinned in
+  `a_taken_id_is_reminted_and_both_notes_survive`.
+
+**A fifth bug, found by accident rather than by a hunter's cell — and the
+most serious one yet.** Chasing an intermittent `agent test talebox`
+failure that only ever showed up under the full it-suite (never in
+isolation) led to `common::utils::wait_terminate()`: an `async fn` that
+registers its Unix signal handlers only when first polled, not at the
+call site. Both `talebox::serve::run` and `common::node::solo` (and,
+unfixed until this pass, `lasna::main`) awaited it only in a final
+`select!` that runs *after* every listener has already bound and started
+serving — potentially minutes of real boot time later, under load. A
+SIGTERM landing in that window hit Rust's default disposition (terminate
+immediately) instead of being caught, killing the box with accepted
+writes unsaved. This is real and shippable: any supervisor (systemd,
+docker, `dev down`) sending SIGTERM early in a slow boot could lose data
+in production, not just in a test. Fixed by splitting the function into
+`terminate_signal() -> impl Future<Output = ()>` — a plain `fn` that
+registers the handlers immediately when called — plus `wait_terminate()`
+kept as a thin async wrapper for a caller with no gap to protect. All
+three callers now take the future eagerly, before their listener binds,
+and await it later. Worth calling out on its own: this is the second time
+in the matrix's life that a full-suite-only flake turned out to be a real
+concurrency bug (the first was net_testing.md's asymmetric-silence
+class) rather than noise — a pattern worth treating as a lead, not a
+retry target, whenever a test passes alone and sometimes fails alongside
+its siblings.
+
 ## Why
 
 The weather work (docs/net_testing.md) proved a pattern twice in one
@@ -217,6 +283,7 @@ greps once did.
 | 2 | design decisions on the findings (owner-vs-signer guard; fork refusal or loud surfacing; a wedge rescue path, if any) — then fixes, red-first against the pinned cells | **done** — all three fixed red-first, cells renamed to the new promises |
 | 3 | `firehose_logic`; `test matrix` in nu (floor A names + `--soak`) | **done** |
 | 4 | conn driver into floor A: the real `client::conn` core against a real in-process chunk socket, two doors — unlocks `roaming_journal` and `watcher_lag`'s socket half | **done** — and deliberately *not* through `TestConnector` (that seam is unreachable from talebox, and honestly so): the core's default `connect` dials a loopback listener — real upgrade, real brotli, real PASETO cookie |
+| 4b | third blind hunt over the conn driver (`fed/tests/conn_blind.rs`): offline.md's journal/drain/revocation promises over the real wire | **done** — 14 cells, 4 confirmed bugs, all fixed red-first; see findings above |
 | 5 | floor B: `fed.nu` N-node + per-link weather + drivers; first cells `half_open_recovery`, `ping_vs_proxy`, `media_firehose`, `rate_limited_drain` | the real lane work |
 | 6 | `crash_points`, `version_skew`, `fuse_driver`, `full_house`, `staged_reunion`, `clock_skew` | as findings and seams allow |
 

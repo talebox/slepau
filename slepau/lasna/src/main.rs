@@ -5,7 +5,7 @@ use std::{collections::HashMap, env, str::FromStr, sync::Arc, time::Duration};
 use client::accept_client_connections;
 use common::{
 	proquint::Proquint,
-	utils::{log_env, wait_terminate},
+	utils::{log_env, terminate_signal},
 };
 use device::{accept_device_connections, run_device_client};
 use env_logger::Env;
@@ -121,6 +121,11 @@ async fn main() {
 
 	let mode = Mode::from_str(&lasna_mode).unwrap_or_else(|err| fatal(err));
 
+	// Registered before any listener binds below: a signal between "the door
+	// answers" and "the wait at the bottom runs" must shut down, not kill —
+	// see `terminate_signal`.
+	let terminate = terminate_signal();
+
 	let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
 
 	let server = match mode {
@@ -196,7 +201,7 @@ async fn main() {
 		Mode::Idle => None,
 	};
 
-	wait_terminate().await;
+	terminate.await;
 	shutdown_tx.send(()).unwrap();
 	info!("Sent shutdown signal");
 	if let Some(server) = server {

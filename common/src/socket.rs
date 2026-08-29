@@ -301,6 +301,16 @@ pub async fn handle_socket<F>(
 			m = rx_socket.next() => {
 				match m {
 					Some(Ok(m)) => {
+						// The credential before the words: the ping tick below catches
+						// an idle socket, this catches a live one mid-write — a message
+						// from a session the watermark has revoked must never reach the
+						// handler. Cheap by the same construction: the check stats the
+						// watermark file at most once a second.
+						if opts.valid.as_ref().is_some_and(|valid| !valid()) {
+							info!("{user}'s credential no longer verifies, closing {address}");
+							tx_socket.close().await.ok();
+							break;
+						}
 						if let Some(req) = decode(m, opts.brotli) {
 							let req_resource = req.resource.clone();
 							let req_id = req.id;

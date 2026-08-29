@@ -402,6 +402,10 @@ async fn run(
 	// A kill between spooling a photo and journaling it leaves bytes with
 	// nothing pointing at them. Nobody will ever send those, so they go.
 	sweep(&journal, uploads.as_ref());
+	// What the disk remembers, said before anything is dialed: a restarted
+	// app over a full queue badges it now, connection or no connection —
+	// the grey check is fed by the journal, not by the wire (promise 12).
+	publish_pending(&journal, &ev_tx);
 	// The pocket, when the app gave this device one: opened once, survives
 	// reconnects — what it carries is the whole point of the next trip.
 	let mut pocket = cfg.pocket.as_ref().and_then(|dir| match Pocket::open(dir) {
@@ -834,7 +838,12 @@ where
 	if token.is_none() {
 		signed_out = true;
 		ev_tx.send(Event::Status(Status::SignedOut)).ok();
-	} else {
+	} else if !probing {
+		// A probing session says nothing yet: a bad cookie rides this far
+		// (the node downgrades it to `public` instead of refusing the
+		// upgrade), so `Online` before the whoami answer would flash a live
+		// state on a dead session — the lie promise 12 forbids. The answer
+		// says it instead: `Online` as somebody, `SignedOut` as nobody.
 		ev_tx.send(Event::Status(Status::Online)).ok();
 	}
 
@@ -1417,6 +1426,9 @@ fn on_message(
 				// The pocket learns its name here: `held()` offers this device's
 				// own queue only once the journal knows whose it is.
 				journal.name(me);
+				// Now the session is honestly online — the connect held this
+				// status for the answer, the same way it held the queue.
+				ev_tx.send(Event::Status(Status::Online)).ok();
 				// The queue held for this answer starts moving
 				*draining = true;
 			}
@@ -1427,7 +1439,7 @@ fn on_message(
 				// A client-minted id someone else already has. Creates are
 				// conflict-free because the client re-mints instead.
 				if reason == "IdTaken" {
-					remint(&op, &resource, journal, ev_tx);
+					remint(&op, &resource, journal, ev_tx, draining);
 				} else {
 					warn!("The owner refused op {op} on {resource}: {reason}");
 					ev_tx
@@ -1804,6 +1816,7 @@ fn remint(
 	resource: &str,
 	journal: &mut Journal,
 	ev_tx: &mpsc::UnboundedSender<Event>,
+	draining: &mut bool,
 ) {
 	let Some(entry) = journal.iter().find(|e| e.op == op).cloned() else {
 		return;
@@ -1822,6 +1835,11 @@ fn remint(
 		return;
 	}
 	info!("Re-minted {resource} as {to}.");
+	// The re-queued create has to actually go: the refusal that brought us
+	// here may have been the drain's last in-flight op, in which case the
+	// session isn't draining anymore and nothing else would re-arm it —
+	// "re-minted, conflict-free" is only true if the fresh id lands.
+	*draining = true;
 	ev_tx
 		.send(Event::Reminted {
 			from: resource.into(),

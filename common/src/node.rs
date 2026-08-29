@@ -62,7 +62,6 @@ use crate::{
 	fenced::Fence,
 	socket::{ResourceMessage, ResourceSender},
 	stage::{Reach, Stage},
-	utils::wait_terminate,
 	wire::{Ping, WireHandle},
 };
 
@@ -236,10 +235,14 @@ where
 	print!("{greeting}");
 
 	let (shutdown_tx, shutdown_rx) = watch::channel(());
+	// Registered before `build` binds the listener: a signal between "the
+	// door answers" and "the select below runs" must shut down, not kill —
+	// see `terminate_signal`.
+	let terminate = crate::utils::terminate_signal();
 	let slepau = build(shutdown_rx.clone()).await;
 	let run = tokio::spawn(slepau.run(shutdown_rx));
 
-	wait_terminate().await;
+	terminate.await;
 	info!("Telling everyone to shutdown.");
 	shutdown_tx.send(()).ok();
 	run.await.ok();

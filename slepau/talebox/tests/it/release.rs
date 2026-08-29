@@ -251,10 +251,15 @@ fn request(port: u16, method: &str, path: &str) -> Res {
 
 /// A stand-in build: an executable that says it ran and stops.
 fn fake_build(path: &Path, marker: &Path) {
+	// `trap '' HUP` keeps the stand-in faithful to the build it stands in
+	// for: the real talebox swallows HUP its whole life, while sh's default
+	// disposition is death — and the nudge test's HUP spray once caught the
+	// exec'd successor in its startup window and killed it marker-less.
 	fs::write(
 		path,
 		format!(
-			"#!/bin/sh\necho '[fake] the new build is running' >&2\n\
+			"#!/bin/sh\ntrap '' HUP\n\
+			echo '[fake] the new build is running' >&2\n\
 			printf ran > {:?}\n",
 			marker
 		),
@@ -677,19 +682,33 @@ fn a_nudge_ends_the_wait_for_the_next_tick() {
 	let pid = node.child.id().to_string();
 
 	// Sent until one lands past the loop's registration; each is either the
-	// nudge or swallowed by the node's always-on HUP listener, never fatal.
+	// nudge or swallowed by the node's always-on HUP listener, never fatal
+	// — *while the node is the one running*. The spray stops at the install
+	// record (written before the re-exec): past that point a HUP could land
+	// on the successor's startup window, where exec has reset dispositions
+	// and even the real build is briefly bare. Under a loaded machine that
+	// window stretched to whole ticks, and the spray was killing the fake
+	// build before it wrote its marker — only ever under the full suite.
 	let deadline = Instant::now() + Duration::from_secs(60);
-	let status = loop {
+	loop {
+		let installed = fs::read(dir.join("talebox.boots.json"))
+			.ok()
+			.and_then(|b| serde_json::from_slice::<Boots>(&b).ok())
+			.is_some_and(|b| b.version == "9.9.9");
+		if installed || node.child.try_wait().unwrap().is_some() {
+			break;
+		}
+		assert!(
+			Instant::now() < deadline,
+			"an hour-long interval was never cut short"
+		);
 		Command::new("kill")
 			.args(["-HUP", &pid])
 			.status()
 			.expect("kill to run");
-		match node.child.try_wait().unwrap() {
-			Some(status) => break status,
-			None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
-			None => panic!("an hour-long interval was never cut short"),
-		}
-	};
+		std::thread::sleep(Duration::from_millis(500));
+	}
+	let status = wait_for_exit(&mut node.child, 60);
 	let out = node
 		.child
 		.stderr

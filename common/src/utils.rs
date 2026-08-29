@@ -334,26 +334,45 @@ pub fn get_hash<T: Hash>(v: &T) -> u64 {
 	hasher.finish()
 }
 
+/// The termination future, with the handlers **registered now** — at the
+/// call, not at the first poll.
+///
+/// That distinction is the whole point: an `async fn` installs nothing
+/// until awaited, so a process that serves anything before it reaches its
+/// final `select!` spends that window on the default disposition — die on
+/// the spot, every DB unsaved. The it-suite caught exactly that under
+/// load: a SIGTERM between "the door answers" and "the select registered"
+/// killed a box with an accepted note still in memory. Call this before
+/// the first listener binds; await it whenever.
 #[cfg(target_family = "windows")]
-pub async fn wait_terminate() {
-	tokio::signal::ctrl_c().await.ok();
-	log::info!("Received ctrl_c");
+pub fn terminate_signal() -> impl std::future::Future<Output = ()> {
+	async {
+		tokio::signal::ctrl_c().await.ok();
+		log::info!("Received ctrl_c");
+	}
 }
 #[cfg(not(target_family = "windows"))]
-pub async fn wait_terminate() {
+pub fn terminate_signal() -> impl std::future::Future<Output = ()> {
 	let mut s0 =
 		tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).unwrap();
 	let mut s1 =
 		tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-	tokio::select! {
-		_ = s0.recv() => {
-			log::info!("Received interrupt");
-		}
-		_ = s1.recv() => {
-			log::info!("Received terminate");
+	async move {
+		tokio::select! {
+			_ = s0.recv() => {
+				log::info!("Received interrupt");
+			}
+			_ = s1.recv() => {
+				log::info!("Received terminate");
+			}
 		}
 	}
 }
+
+/// [`terminate_signal`], awaited immediately — for a caller with no gap
+/// between registration and wait. If anything serves in between, take the
+/// future first.
+pub async fn wait_terminate() { terminate_signal().await }
 
 #[cfg(test)]
 mod tests {

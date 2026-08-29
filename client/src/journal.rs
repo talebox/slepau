@@ -598,6 +598,13 @@ impl Journal {
 		}
 	}
 
+	/// Un-marks one op: its reply never came, so it goes again.
+	pub fn clear_sent(&mut self, op: &str) {
+		if let Some(mine) = &mut self.mine {
+			mine.clear_sent(op);
+		}
+	}
+
 	pub fn is_sent(&self, op: &str) -> bool {
 		self.mine.as_ref().is_some_and(|l| l.is_sent(op))
 	}
@@ -1273,6 +1280,10 @@ impl Log {
 	/// Un-marks everything: called when the connection drops, so the
 	/// whole queue is eligible again on reconnect.
 	pub fn reset_sent(&mut self) { self.sent.clear(); }
+
+	/// Un-marks one op — a reply that timed out on a live wire, so it is
+	/// eligible again without waiting for a reconnect.
+	pub fn clear_sent(&mut self, op: &str) { self.sent.remove(op); }
 
 	pub fn is_sent(&self, op: &str) -> bool { self.sent.contains(op) }
 

@@ -13,12 +13,8 @@
 //! as before, because a write John carries for Anna is not John's promise.
 
 use std::{
-	collections::HashMap,
-	future::Future,
-	path::PathBuf,
-	pin::Pin,
-	sync::Arc,
-	time::{Duration, Instant},
+	collections::HashMap, future::Future, path::PathBuf, pin::Pin, sync::Arc,
+	time::Duration,
 };
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
@@ -29,7 +25,9 @@ use tokio::{
 	io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
 	net::TcpStream,
 	sync::{mpsc, oneshot},
-	time,
+	// tokio's `Instant` is std's in a shipped binary, and the paused clock
+	// in tests — the stall/flap pins below run on virtual time.
+	time::{self, Instant},
 };
 use tokio_rustls::{
 	TlsConnector,
@@ -109,6 +107,35 @@ pub struct Config {
 	/// which is every secondary connection and every caller from before
 	/// there were pockets.
 	pub pocket: Option<std::path::PathBuf>,
+	/// The session's way onto the wire, swappable only in a test build:
+	/// `None` is the real [`connect`], and a test hands in a connector
+	/// that answers with a websocket over an in-memory pipe instead — the
+	/// same seam `fed::Node` gives its dialers. Never compiled into a
+	/// shipped binary, which keeps faith with
+	/// `no_shipped_config_can_turn_a_test_knob_on`.
+	#[cfg(test)]
+	pub(crate) connector: Option<TestConnector>,
+}
+
+/// See [`Config::connector`]. A newtype so `Config` keeps its derives.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct TestConnector(
+	Arc<
+		dyn Fn(
+				Option<String>,
+			)
+				-> Pin<Box<dyn Future<Output = Result<WebSocketStream<Stream>, String>> + Send>>
+			+ Send
+			+ Sync,
+	>,
+);
+
+#[cfg(test)]
+impl std::fmt::Debug for TestConnector {
+	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+		f.write_str("TestConnector")
+	}
 }
 
 impl Config {
@@ -497,7 +524,16 @@ async fn dial(
 	// Our own copy for the dial's lifetime: a SetToken must both restart the
 	// dial and land in the caller's slot, which the borrow can't straddle.
 	let dialing_with = token.clone();
+	#[cfg(not(test))]
 	let connecting = connect(cfg, dialing_with.as_deref());
+	// The seam: a test's connector answers instead of TCP
+	#[cfg(test)]
+	let connecting = async {
+		match &cfg.connector {
+			Some(door) => (door.0)(dialing_with.clone()).await,
+			None => connect(cfg, dialing_with.as_deref()).await,
+		}
+	};
 	tokio::pin!(connecting);
 	loop {
 		tokio::select! {
@@ -1133,7 +1169,7 @@ where
 						.collect();
 					for id in stale {
 						if let Some((pending, _)) = inflight.remove(&id) {
-							if timed_out(pending) {
+							if timed_out(pending, journal, &mut draining) {
 								// The drain is gated on the whoami answer; a probe that
 								// never answers would hold the queue forever, so the
 								// session is dead — reconnect and probe again.
@@ -1268,17 +1304,25 @@ fn on_posted(
 	}
 }
 
-/// A reply that never came. A journaled write stays queued (marked sent,
-/// so the drain moves on) and is retried on the next reconnect — the
-/// op id is what makes that safe. `true` for the whoami probe: the drain
-/// is gated on that answer, so the caller must end the session.
-fn timed_out(pending: Pending) -> bool {
+/// A reply that never came. A journaled write becomes eligible again and
+/// the drain re-arms — the op id is what makes the re-send safe. `true`
+/// for the whoami probe: the drain is gated on that answer, so the caller
+/// must end the session.
+fn timed_out(pending: Pending, journal: &mut Journal, draining: &mut bool) -> bool {
 	match pending {
 		Pending::Read(reply) => {
 			reply.send(Err("Request timed out".into())).ok();
 		},
+		// Waiting for a reconnect to un-mark it would strand the write for
+		// as long as the wire stays healthy — a sub-45s stall, a flap whose
+		// clear halves keep the node's pings flowing — so it goes again on
+		// this session. A late reply can't double-apply: its id left
+		// `inflight` just now, and the owner's op-id dedupe answers the
+		// re-send with `duplicate`.
 		Pending::Op { op, resource } => {
-			warn!("No reply for op {op} on {resource}; it stays queued.");
+			warn!("No reply for op {op} on {resource}; it goes again.");
+			journal.clear_sent(&op);
+			*draining = true;
 		},
 		Pending::Whoami => {
 			warn!("The node didn't say who we are.");
@@ -1804,6 +1848,9 @@ fn unquote(v: &str) -> String {
 enum Stream {
 	Plain(TcpStream),
 	Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+	/// The test connector's in-memory wire — see [`Config::connector`]
+	#[cfg(test)]
+	Test(tokio::io::DuplexStream),
 }
 
 macro_rules! delegate {
@@ -1811,6 +1858,8 @@ macro_rules! delegate {
 		match &mut *$self {
 			Stream::Plain($inner) => $call,
 			Stream::Tls($inner) => $call,
+			#[cfg(test)]
+			Stream::Test($inner) => $call,
 		}
 	};
 }
@@ -2200,6 +2249,7 @@ mod tests {
 			brotli: true,
 			primary: true,
 			pocket: None,
+			connector: None,
 		}
 	}
 
@@ -2303,16 +2353,39 @@ mod tests {
 	/// drain is gated on it, so waiting longer would hold the queue forever.
 	#[test]
 	fn a_timed_out_whoami_ends_the_session() {
-		assert!(timed_out(Pending::Whoami));
-		assert!(!timed_out(Pending::SealedSeq));
-		assert!(!timed_out(Pending::Op {
-			op: "op".into(),
-			resource: "chunks/a/value".into(),
-		}));
+		let dir = TmpDir::new("client_conn", "timeouts");
+		let mut j = Journal::open(&*dir).unwrap();
+		let mut draining = false;
+		assert!(timed_out(Pending::Whoami, &mut j, &mut draining));
+		assert!(!timed_out(Pending::SealedSeq, &mut j, &mut draining));
 		// …and a read still hears that its reply is never coming
 		let (tx, mut rx) = oneshot::channel();
-		assert!(!timed_out(Pending::Read(tx)));
+		assert!(!timed_out(Pending::Read(tx), &mut j, &mut draining));
 		assert_eq!(rx.try_recv().unwrap(), Err("Request timed out".into()));
+		assert!(!draining, "none of those touch the drain");
+	}
+
+	/// The weather lane's finding, at the mechanism: a sent op whose reply
+	/// dies must not wait for a reconnect that may never come.
+	#[test]
+	fn a_timed_out_op_is_eligible_again() {
+		let dir = TmpDir::new("client_conn", "op_timeout");
+		let mut j = Journal::open(&*dir).unwrap();
+		let op = j.push("chunks/a/value", "1", None).unwrap();
+		j.mark_sent(&op);
+		assert_eq!(next_wire(&j), None, "in flight, so the drain moved on");
+
+		let mut draining = false;
+		assert!(!timed_out(
+			Pending::Op {
+				op: op.clone(),
+				resource: "chunks/a/value".into(),
+			},
+			&mut j,
+			&mut draining,
+		));
+		assert!(draining, "the drain re-arms");
+		assert_eq!(next_wire(&j).unwrap().op, op, "and the op goes again");
 	}
 
 	/// Pins the formula: a 30s floor for the handshake, plus a second per
@@ -3075,5 +3148,291 @@ mod tests {
 		assert_eq!(rfc3339_secs("not a date"), None);
 		// And our test-side formatter agrees with the parser.
 		assert_eq!(rfc3339_of(1_786_276_800), "2026-08-09T12:00:00Z");
+	}
+
+	// ── the whole loop, against a fake node over an in-memory wire ───────
+	//
+	// docs/net_testing.md's second catch, pinned at the cheap layer: the
+	// connector seam ([`Config::connector`]) hands `run` a websocket over a
+	// duplex pipe, the far half plays the node, and paused time makes the
+	// 30 s reply timeout free. The lane's twin scenarios are
+	// web/e2e/shell_weather.test.js's "the sky clears" and "flapping door".
+
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	use tokio_tungstenite::tungstenite::protocol::Role;
+
+	/// What the fake node's weather does with one incoming write
+	enum Answer {
+		/// Applied and answered, the ordinary way
+		Now,
+		/// Applied, but the answer is lost in a silence for this long
+		After(Duration),
+		/// The frame itself died on the wire: never applied, never answered
+		Dropped,
+	}
+
+	/// A node that applies each op id exactly once — chunk's dedupe, in two
+	/// Vecs — and pings every 20 s, so the wire never reads as *silent*:
+	/// these silences are stalls, and must not lean on the reconnect path.
+	#[derive(Default)]
+	struct FakeNode {
+		/// Every journaled write that reached it, in order
+		received: std::sync::Mutex<Vec<String>>,
+		/// First receipts only: what actually landed
+		applied: std::sync::Mutex<Vec<String>>,
+	}
+
+	impl FakeNode {
+		fn ops_received(&self) -> Vec<String> { self.received.lock().unwrap().clone() }
+		fn ops_applied(&self) -> Vec<String> { self.applied.lock().unwrap().clone() }
+	}
+
+	/// Plays the node's half of one session: answers journaled writes per
+	/// `weather`, dedupes on the op id, pings on the node's cadence.
+	async fn serve(
+		node: Arc<FakeNode>,
+		ws: WebSocketStream<tokio::io::DuplexStream>,
+		mut weather: impl FnMut(&str) -> Answer,
+	) {
+		let (mut tx, mut rx) = ws.split();
+		let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+		let mut ping = time::interval(PING_EVERY);
+		loop {
+			tokio::select! {
+				m = rx.next() => {
+					let Some(Ok(m)) = m else { break };
+					let Message::Text(t) = m else { continue };
+					let Some(m) = proto::from_text(&t) else { continue };
+					let Some(op) = m.op.clone() else { continue };
+					node.received.lock().unwrap().push(op.clone());
+					let answer = weather(&op);
+					if matches!(answer, Answer::Dropped) {
+						continue;
+					}
+					let mut applied = node.applied.lock().unwrap();
+					let duplicate = applied.contains(&op);
+					if !duplicate {
+						applied.push(op.clone());
+					}
+					drop(applied);
+					let outcome = if duplicate {
+						Outcome::Duplicate
+					} else {
+						Outcome::Created
+					};
+					let reply = SocketMessage {
+						id: m.id,
+						_type: Some(MessageType::Ok),
+						resource: m.resource.clone(),
+						value: Some(
+							serde_json::json!({
+								"outcome": outcome,
+								"id": m.resource.split('/').nth(1),
+							})
+							.to_string(),
+						),
+						..Default::default()
+					};
+					let frame = Message::Text(proto::to_text(&reply).into());
+					match answer {
+						Answer::Now => { out_tx.send(frame).ok(); },
+						Answer::After(wait) => {
+							let out_tx = out_tx.clone();
+							tokio::spawn(async move {
+								time::sleep(wait).await;
+								out_tx.send(frame).ok();
+							});
+						},
+						Answer::Dropped => unreachable!("handled above"),
+					}
+				},
+				_ = ping.tick() => {
+					if tx.send(Message::Ping(vec![].into())).await.is_err() {
+						break;
+					}
+				},
+				Some(frame) = out_rx.recv() => {
+					if tx.send(frame).await.is_err() {
+						break;
+					}
+				},
+			}
+		}
+	}
+
+	/// A connector answering every dial with a websocket over an in-memory
+	/// pipe; the node's half arrives on `doors`, and `dials` counts how many
+	/// times the wire was re-dialed — these pins recover *without* one.
+	fn pipe_door(
+		doors: mpsc::UnboundedSender<WebSocketStream<tokio::io::DuplexStream>>,
+		dials: Arc<AtomicUsize>,
+	) -> TestConnector {
+		TestConnector(Arc::new(move |_token| {
+			let doors = doors.clone();
+			dials.fetch_add(1, Ordering::SeqCst);
+			Box::pin(async move {
+				let (ours, theirs) = tokio::io::duplex(1 << 20);
+				let ours =
+					WebSocketStream::from_raw_socket(Stream::Test(ours), Role::Client, None).await;
+				let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
+				doors
+					.send(theirs)
+					.map_err(|_| "the test hung up".to_string())?;
+				Ok(ours)
+			})
+		}))
+	}
+
+	/// One core against the pipe: text frames, no whoami/seal/union legs (a
+	/// secondary connection), so the fake only ever speaks the op resource.
+	fn pipe_cfg(connector: TestConnector) -> Config {
+		Config {
+			brotli: false,
+			primary: false,
+			connector: Some(connector),
+			..cfg("http://home.test")
+		}
+	}
+
+	/// The lane's "the sky clears": a write whose frame dies in a *short*
+	/// silence — pings still flowing, so `WIRE_SILENT` never fires and no
+	/// reconnect ever comes — goes again after `REPLY_TIMEOUT` and lands,
+	/// on the same wire.
+	#[tokio::test(start_paused = true)]
+	async fn a_write_lost_in_a_short_silence_goes_again_and_lands() {
+		let dir = TmpDir::new("client_conn", "stall");
+		let mut journal = Journal::open(&*dir).unwrap();
+		let op = journal
+			.push("chunks/babab_dabab/value", "\"# Note\"", None)
+			.unwrap();
+
+		let node = Arc::new(FakeNode::default());
+		let (doors_tx, mut doors) = mpsc::unbounded_channel();
+		let dials = Arc::new(AtomicUsize::new(0));
+		let (_handle, mut ev_rx) = spawn(
+			pipe_cfg(pipe_door(doors_tx, dials.clone())),
+			Some("tok".into()),
+			journal,
+		);
+		let door = doors.recv().await.expect("one dial");
+		{
+			// The silence: the first frame dies on the wire, everything after
+			// is answered — and the pings never stop
+			let mut first = true;
+			tokio::spawn(serve(node.clone(), door, move |_op| {
+				if std::mem::take(&mut first) {
+					Answer::Dropped
+				} else {
+					Answer::Now
+				}
+			}));
+		}
+
+		let acked = time::timeout(Duration::from_secs(600), async {
+			loop {
+				if let Event::Acked { op, outcome, .. } =
+					ev_rx.recv().await.expect("the core is alive")
+				{
+					break (op, outcome);
+				}
+			}
+		})
+		.await
+		.expect("the op landed without a reconnect");
+		assert_eq!(acked, (op.clone(), Outcome::Created));
+		assert_eq!(
+			node.ops_received(),
+			vec![op.clone(), op],
+			"sent, then sent again"
+		);
+		assert_eq!(dials.load(Ordering::SeqCst), 1, "the same wire, no redial");
+	}
+
+	/// The lane's "flapping door": a burst whose middle answer is lost and
+	/// only wanders in late must end acked once each and applied once each
+	/// — the client-minted op id is what folds the re-send and the late
+	/// reply into one landing.
+	#[tokio::test(start_paused = true)]
+	async fn a_flapped_burst_lands_exactly_once_each() {
+		let dir = TmpDir::new("client_conn", "flap");
+		let mut journal = Journal::open(&*dir).unwrap();
+		let ops: Vec<String> = (0..3)
+			.map(|i| {
+				journal
+					.push(
+						&format!("chunks/{}/value", proto::mint_op()),
+						&format!("\"{i}\""),
+						None,
+					)
+					.unwrap()
+			})
+			.collect();
+
+		let node = Arc::new(FakeNode::default());
+		let (doors_tx, mut doors) = mpsc::unbounded_channel();
+		let dials = Arc::new(AtomicUsize::new(0));
+		let (_handle, mut ev_rx) = spawn(
+			pipe_cfg(pipe_door(doors_tx, dials.clone())),
+			Some("tok".into()),
+			journal,
+		);
+		let door = doors.recv().await.expect("one dial");
+		{
+			// The flap: the middle write is applied, but its answer is lost
+			// in a silent half and only wanders in 40 s later — after the
+			// client has given up on it and sent the op again
+			let silent = ops[1].clone();
+			let mut lost_once = false;
+			tokio::spawn(serve(node.clone(), door, move |op| {
+				if op == silent && !std::mem::replace(&mut lost_once, true) {
+					Answer::After(Duration::from_secs(40))
+				} else {
+					Answer::Now
+				}
+			}));
+		}
+
+		// Every op acks…
+		let mut acked: Vec<(String, Outcome)> = Vec::new();
+		time::timeout(Duration::from_secs(600), async {
+			while acked.len() < ops.len() {
+				if let Event::Acked { op, outcome, .. } =
+					ev_rx.recv().await.expect("the core is alive")
+				{
+					acked.push((op, outcome));
+				}
+			}
+		})
+		.await
+		.unwrap_or_else(|_| panic!("only {acked:?} landed"));
+		// …exactly once: give the late reply time to wander in, then look
+		// for a second ack that must never come
+		time::sleep(Duration::from_secs(60)).await;
+		while let Ok(e) = ev_rx.try_recv() {
+			assert!(!matches!(e, Event::Acked { .. }), "a second ack: {e:?}");
+		}
+		for op in &ops {
+			assert_eq!(
+				acked.iter().filter(|(o, _)| o == op).count(),
+				1,
+				"{acked:?}"
+			);
+		}
+
+		// The middle one went twice and landed once; the dedupe answered
+		// the re-send honestly
+		assert_eq!(node.ops_applied(), ops, "each applied exactly once");
+		assert_eq!(
+			node.ops_received().iter().filter(|o| **o == ops[1]).count(),
+			2,
+			"the lost answer's op went again: {:?}",
+			node.ops_received()
+		);
+		assert_eq!(
+			acked.iter().find(|(o, _)| o == &ops[1]).unwrap().1,
+			Outcome::Duplicate
+		);
+		assert_eq!(dials.load(Ordering::SeqCst), 1, "the same wire, no redial");
 	}
 }

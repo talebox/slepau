@@ -49,6 +49,12 @@ conn = [
 	"env_logger",
 ]
 
+# `test-util` is `start_paused` for conn's stall/flap pins (the same deal
+# talebox's weather suite gets): virtual minutes for free. Dev-only, so no
+# shipped binary can pause its own clock.
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 # The core with no webview attached, for e2e
 [[bin]]
 name = "client_headless"

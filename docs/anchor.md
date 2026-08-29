@@ -1,0 +1,464 @@
+# The anchor — media grows tiers, bytes converge
+
+*This document records the design settled in the 2026-08-29 brainstorm.*
+It began as "ingest and organize every scattered file the family owns,
+terabytes across every computer" and ended somewhere larger: a storage
+doctrine for the whole system, one service becoming the household's byte
+anchor, and a census of interoperability seams — each kept only because
+it has multiple customers. It supersedes the same-day `sorcu` draft (a
+separate archive slepau), reversed below with reasons. Companions:
+`docs/dacru.md` (the mount this feeds), `docs/history.md` (companion-to-be,
+promoted from parked here), `docs/media_planner.md` (the planner this
+deliberately does *not* touch).
+
+The founding itch, in one move: **invert ownership.** Today a personal
+file's identity is its accidental location on one machine. After this
+plan, the canonical collection lives in the household — replicated,
+deduped, receipted — and every computer's folder is a rendered view of
+it (a dacru mount). "Organize" means editing one tree once, and every
+machine sees it, because there is only one thing to organize.
+
+Three problems fused into one daunting blob, strictly ordered, each
+solvable alone:
+
+1. **Backup** — bytes off the scattered disks into the household. Easy.
+2. **Unification** — one deduped corpus with provenance, browsable
+   everywhere. Deterministic engineering.
+3. **Organization** — a good tree over that corpus. The only fuzzy
+   part, arriving last, operating on a safe replicated corpus instead
+   of live disks — which is what makes AI judgment deployable at all.
+
+## The doctrine
+
+The system stores exactly three kinds of thing, and the pool's own
+data-classes table (`talebox_plan.md` §storage plane) already agrees:
+
+| primitive | examples | fate |
+|---|---|---|
+| **immutable bytes** | media originals, ingested files, tavla's generated images, git objects | content-addressed, deduped, GC'd by mark-sweep |
+| **mutable records** | chunk values, conversations, the tree, media metadata, refs, zarci's catalog | small, journaled, single-writer datasets |
+| **derived data** | conversions, annotations, embeddings, indices | recomputable at cost, never precious |
+
+(vreji/samn/zarci's append-only series are a settled fourth — sonnerie,
+sealed segments — and nothing here touches them.)
+
+The doctrine, stated once:
+
+> **Bytes converge; meaning stays home; derived rebuilds.**
+
+All immutable bytes flow into media — the closure anchor
+(`docs/ui/interiors.md`) finally living up to the name. Every service
+keeps its own journaled record dataset: records are small, and small
+things federate. Anything derivable is never replicated, only rebuilt.
+
+Each slepau then earns its keep with the one thing that is *not*
+storage: chunk with extraction and the graph, tavla with the
+inference/tool gateway, media with the anchor plus the planner, lanli
+with recomputable meaning, dacru with the syscall boundary. A service
+that would earn its keep only by holding bytes does not get to exist —
+which is exactly what killed the sorcu draft.
+
+What "backend" therefore means, split so the trick question stays
+answered: chunk and tavla anchor their *bytes* in media by reference
+(they already do — chunk embeds media ids, tavla's images were headed
+here by plan). Their *records* never move: pushing constantly-edited
+KB texts through a content-addressed immutable store buys nothing
+(content addressing pays on stable content) and builds the broker the
+reflex exists to kill. References cross services; reads don't hop —
+the client resolves ids (`/x/{id}`, `Resolve.svelte`), and media being
+the byte anchor must never make it a runtime dependency for chunk
+serving a note.
+
+Two radicals examined and parked, so they stay refused for reasons:
+chunk-values-as-blobs (git-style, every edit a hash) — journal
+retention already delivers that history without hashing keystroke
+bursts; tavla-conversations-as-chunks — conversations have their own
+semantics (roles, tool calls, streaming) that chunk's extractor would
+mangle, and tavla earns its keep with the gateway regardless.
+
+## Why media — the reversal, recorded honestly
+
+The first draft made the archive its own slepau, off four facts read
+in `media/src/db/`:
+
+| media fact | archive requirement |
+|---|---|
+| `_tick` pre-warms thumbnails + transcodes on every `add` | 200k photos must **not** enqueue weeks of CPU |
+| `DBData { media: Vec<Media> }` savefile; `backup_service` seals the whole serialized DB per settle | 2M records need journal-shaped persistence |
+| `get_all(user)` returns everything; gallery/stats assume thousands | the corpus must never flood the counter's views |
+| dedup hash is 64-bit (`digest_to_quint`, first 8 bytes of blake3) | an archive's one promise is byte safety — full blake3 |
+
+Every row is real. But every row is a **one-time cost**, while
+separation is a **forever cost**: two dedup domains (the same photo in
+the gallery and the sweep, twice, under two ids), promotion as
+byte-copying machinery between services, and two identity spaces for
+the same matter — the closure anchor split in half, with exports, pins
+and `/x/{id}` following both forever. Resolved inside media instead:
+
+- `_tick` gates on **tier** — it already filters by `TaskCriteria`;
+  tier is one more criterion, not surgery.
+- The savefile becomes the one-time import into the new spine (below)
+  — work that was going to be built anyway, just in the right crate.
+- Views gate by tier: the counter queries `curated` and never sees the
+  attic. Indices, not architecture.
+- Full blake3 on records; `digest_to_quint` survives as the *filename*
+  derivation, which is all the u64 was ever honestly good for.
+
+One doctrine refinement, stated rather than snuck: "the counter refuses
+folders — hierarchy over matter is chunk's job" (`docs/dacru.md`)
+remains true **at the counter**. The gallery views and dacru's media
+room stay flat; hierarchy over *curated* matter stays chunk's (albums
+are chunks — see the seam census). The attic wing holds trees because
+its hierarchy is the artifact being archived: a filesystem's tree is
+data, not curation.
+
+## Tiers — the counter and the attic
+
+Every media record carries a tier:
+
+- **`curated`** — today's media, exactly. Ticked (pre-warmed),
+  gallery-visible, shareable, quota'd as before.
+- **`kept`** — the attic. Never ticked; derivables on demand only.
+  Invisible to the counter's views. **`shared` is unreachable on
+  `kept` — type-level, not convention**: the public tier now shares a
+  process with the most private data in the house, the tier field is
+  the wall, and the wall must not be climbable by accident. Likewise
+  `allow_public_post` can only ever birth `curated` records.
+
+**Curation is a bit flip.** `kept → curated` promotes: the planner
+warms it, the gallery shows it, `shared` becomes possible. Zero bytes
+move. The cross-service promotion machinery of the sorcu draft
+evaporates — this was the decisive elegance.
+
+What the attic wing refuses, by design: no pre-warm, no public tier,
+no deletion by inference — "garbage" is a demotion from views, never a
+byte operation; the only skips happen at ingest, by rule, with a
+receipt.
+
+## The spine — what "incredibly fast and robust" concretely is
+
+**Blobs.** Content-addressed by full blake3, fanout dirs
+(`blobs/ab/cd/<hash>`), write-once, verified on land. The boot
+`read_dir` sweep (`load_existing`) dies: the DB is the truth about
+what exists, and the folder scan demotes to a repair tool. Small-file
+packing (borg/git-style) is a real lever for the million-tiny-files
+case and is **deferred, named**: fanout carries v1; packing
+complicates delete and serve for a gain not yet measured as needed.
+
+**Records.** The in-memory HashMap + whole-savefile model is exactly
+what the scale killed. The spine is an on-disk B-tree — redb:
+embedded, no daemon, crash-safe, fits the ethos — behind the
+*existing* `DB` API, with the savefile imported on first boot and the
+existing test suite holding the contract. This is the one honest
+divergence from the savefile pattern the other slepau share; view
+types still cross the socket like everyone's (and check `style.md`'s
+debug/release serde notes before touching any of them).
+
+**The tree.** Filesystem-shaped because it is one — never path strings
+on records:
+
+- `EntryId = Proquint<u64>` — the inode. Stable across renames; the id
+  is the route (`/x/{id}`, chapter 3).
+- `entries: EntryId → { kind (dir|file), blob: Option<Blake3>, size,
+  mtime, created, provenance }`
+- `children: (parent EntryId, name) → EntryId`
+
+| op | cost |
+|---|---|
+| `stat` | one point lookup |
+| `readdir` | one range scan over the parent's prefix |
+| `mv`/rename | delete one key, insert one — **O(1) even for a directory of 100k files**: children point at the parent's id, which didn't change |
+| dedup check | one `by_hash` point lookup |
+
+Scale math, so nobody argues from vibes: 2M entries × ~150 bytes ≈
+300MB of B-tree; point lookups are microseconds cold. Shaped like
+this, metadata is never the bottleneck — only the old shape was wrong.
+
+Two roots, different contracts:
+
+- **`hosts/<host>/…`** — provenance trees, one per ingested machine,
+  mirroring its real paths. Machine-written by ingest runs, read-only
+  to humans. This is the backup: faithful, unjudged, boring.
+- **`tree/`** — the canonical tree. Human-owned, writable, the thing
+  organization edits. Entries reference the same blobs as the
+  provenance trees — hardlink semantics, content stored once.
+
+Blob GC is mark-and-sweep from both roots plus receipts plus the
+reference registry (next section), offline, explicitly invoked — never
+automatic on unlink.
+
+## The reference registry — the mega-seam
+
+Media's dedup already gives a record **multiple owners** (`add_owner`,
+used when an upload dedups to existing content). Generalize owner from
+"user" to "user *or* service claim": when chunk persists a value
+embedding `babab_dabab`, chunk registers as an owner; when the
+reference goes, it releases. One table, an existing mechanic doing
+federation work — and it turns out to have six customers:
+
+1. **GC** — no owners, no tree entry, no receipt → collectable.
+2. **Export closure** — the exit hatch walks references outward: one
+   walker for any starting point (a note, an album, a folder, a
+   conversation). The plan's "exports and pins must follow references
+   in" becomes mechanical.
+3. **Share closure** — the sleeper hit. Today sharing a note with an
+   embedded image ships a broken image. Access follows references:
+   sharing a chunk registers a scoped read grant on its referenced
+   blobs, and shared things arrive whole.
+4. **Pin closure** — dacru pins and the app's offline story: pin a
+   note, its media closure rides along under the same quota.
+5. **Backlinks** — the reverse query, rendered by Resolve on any
+   `/x/{id}`: *which notes use this image?*
+6. **Delete safety** — `rm` answers "two notes and an album still
+   point here" *before* acting, instead of dangling after.
+
+Honesty line, inherited: the cross-service cut is per-dataset
+consistent, never transactional — a reference can dangle by one head
+cadence (`talebox_plan.md` accepts this for tavla→media already).
+Anchoring more bytes widens where that's true; owner registration is
+what keeps it bounded and repairable.
+
+## The ingest — `dacru ingest <dir>`
+
+dacru grows the inverse of its mount verb (a client, forever — the
+verbs ride the client core, and anything the core can't express dacru
+must not do). The pipeline, all deterministic, zero AI:
+
+1. **Walk + hash** — parallel blake3, streamside, disk-bound.
+2. **The ladder, locally:**
+   - *dedup* — content already anchored uploads nothing;
+   - *named-reproducible* — `node_modules`, `.cache`, `target/`,
+     browser profiles, package caches, venvs: skipped **with a receipt
+     line each**;
+   - *git rule* — a clone with a remote is reproducible: record
+     `remote + commit + dirty diff` in the receipt, skip the bytes.
+     When progra lands, the same rule upgrades to "ingest natively" —
+     the receipt format is the seam, so nothing waits for it.
+3. **The have-protocol** — POST a batch of hashes, get back the
+   missing set. On the *second* computer this is the whole trick: most
+   of its files match content the first machine already sent, and the
+   wire carries almost nothing.
+4. **Stream the missing blobs** — batched (small files coalesce into
+   one stream; 300k HTTP roundtrips is not a plan), resumable,
+   verified by hash on land, idempotent by content address. The core
+   grows batching as a core feature — the app's uploads want it too.
+5. **Journal the tree entries** under `hosts/<host>/…`, in batches.
+6. **Write the receipt.**
+
+Throughput honesty: hashing is disk-bound; a LAN moves 100MB/s–1GB/s.
+A 1TB first ingest is an overnight job, once per machine, resumable at
+any interruption. Every later run is incremental by the have-protocol.
+
+## The mount — the attic in dacru's media room
+
+The room maps 1:1 because the tree is already FS-shaped: `readdir` is
+the range scan, `stat` the point lookup, xattr badges carry ids like
+the chunk room. Per root:
+
+- **the counter** (today's media room, `docs/dacru.md` §media room) —
+  flat, curated tier only, unchanged.
+- **`hosts/`** — read-only; placeholders with correct `st_size`;
+  fault-in on `open()` through the client blob cache (dacru M3's
+  machinery, shared). *Your old laptop, grep-able from your new one.*
+- **`tree/`** — writable: `mv`, `mkdir`, `rename` journal tree ops;
+  dropping a file is a birth (spool the blob, insert the entry). The
+  placeholder rules and `ENOSPC` are inherited verbatim: quota
+  pressure refuses visibly, reads never fault-in implicitly, a
+  crawler earns metadata only.
+- **facet views** (`by-date/`, `by-kind/`, later `by-topic/`) —
+  derived, read-only, regenerable from lanli's annotations.
+  Organization renders as directories without ever being directories.
+
+## The funnel — inference that never visits every file
+
+The tuning the whole idea depends on: **the unit of intuition is the
+directory, not the file.** People already organized this mess once,
+badly — folder names, file names and dates carry most of the signal.
+
+| tier | mechanism | cost | what it removes |
+|---|---|---|---|
+| 0 | hash dedup + reproducible-skip (receipted) | free | 60–90% of *count* |
+| 1 | metadata rules — MIME, EXIF, path shape | free | most of the *bytes*: photos/video organize by EXIF alone |
+| 2 | **directory-level classification** — a model reads a *listing* (names, sizes, dates — never contents) and labels whole subtrees | one call per ambiguous dir | thousands of files per call |
+| 3 | local embeddings (text + image) — clustering, near-dup (`resume_final_v2.docx` × 14), search | cheap, local, no landlord | groups the residue |
+| 4 | per-file inference with content | expensive | the final few hundred, budgeted |
+
+On a plausible 1TB / 2M-file machine: tier 0 leaves ~300k unique files
+that matter; tier 1 auto-places the photo/video bulk; tier 2 is a few
+thousand directory listings — a few thousand small calls, total; tier
+4 touches hundreds. Not millions. Ever.
+
+Rules that keep it honest:
+
+- **Every judgment is cached by content hash.** The second machine
+  re-derives almost nothing — dedup already matched its files to
+  judged content. lanli owns the cache: derivable, recomputable at
+  inference cost, exactly its profile.
+- **Proposals, never actions.** Tiers 2–4 emit *proposed moves* into
+  `tree/`, landing in the inbox (the contract below); tavla is the
+  review surface — "3k placed confidently; here are 200 I'm unsure
+  about" — because conversation is the right tool for the ambiguous
+  tail and the wrong tool for the bulk. Accept = the journal op runs;
+  wrong = an undo, not a loss (the history window is the undo).
+- **On-demand jumps the queue.** The background sweep runs low
+  priority; anything touched through the mount is judged next. The
+  attic *feels* organized long before the corpus is fully judged.
+- **Tiers 0–3 run on household hardware.** Embeddings and
+  listing-classification don't need a frontier model. Tier 4 through a
+  cloud API is a per-household config choice made with open eyes — the
+  landlord clause (`talebox_plan.md`), watched.
+
+## The seam census — interoperability, keep-earning only
+
+The rule that governed the whole brainstorm: a mechanic earns its keep
+when it has **multiple customers**; single-customer abstractions are a
+tax and get refused. The census:
+
+| mechanic | customers | status |
+|---|---|---|
+| blob anchor (tiered media) | chunk, tavla, dacru, receipts, quota, progra-adjacent | this plan |
+| reference registry | GC, export, shares, pins, backlinks, delete-safety | one PR, six customers |
+| journal retention window (`docs/history.md`) | note history, trash, `mv` undo, proposal-accept | **promoted from parked** — M5's accept is only safe because this undo exists |
+| pings + service account + `/x/{id}` + Resolve | lanli, search, inbox badges | exists; search proves they compose |
+| one embedding space | attic organization, tavla retrieval | computed once, hash-cached |
+| inbox contract | chunk conflicts, auth approvals, organization proposals, zarci orders someday | chrome-level; `Conflicts.svelte` already crowned "the inbox" (`docs/ui/plan.md`) |
+
+Cheap doctrine wins, no machinery:
+
+- **Albums are chunks.** "Hierarchy over curated matter is chunk's
+  job" taken literally: an album/playlist is a note embedding media
+  ids, rendered as a gallery by Resolve. Media stays flat; no new
+  dataset. (Zarci's product pages are already this pattern.)
+- **Receipts are bytes.** A receipt never changes, so it converges: an
+  immutable blob in the anchor, a tree entry under
+  `hosts/<host>/.receipts/`, a vreji event pointing at it. The audit
+  trail is content-addressed and browsable through the mount for free.
+- **Quota lives at the anchor.** Bytes converge → byte accounting
+  converges: `MediaStats` grows tiers and becomes the quota the
+  chrome's identity popover shows. chunk and tavla never count bytes
+  because they never hold any.
+- **Provenance standardized.** `born: host/device/run` on anchor
+  records — dacru's second-device identity plus receipts already
+  produce it; one shape lets any UI say "from anna-laptop, ingested
+  2026-08" without asking.
+
+Examined and refused, recorded so they stay refused:
+
+- **A universal storage-service API** — the genres are real and a
+  universal contract flattens them (`docs/dacru.md` said it first).
+  The registry is a table, not an interface every slepau implements.
+- **The planner as a general derivable contract** (note→preview,
+  repo→tarball, attic thumbnails) — one live customer today. Parked
+  until attic thumbnails become the second; lift-as-crate then.
+- **samn/zarci hooks** — their classes are already unified at the pool
+  level and they're deliberately off the front door. Leaving them
+  alone *is* the discipline.
+
+## Seams, per neighbor
+
+- **chunk / tavla** — anchor their bytes by reference through the
+  registry; records stay home. tavla's generated images land `kept`
+  (or `curated` on gesture) instead of needing their own story.
+- **lanli** — reads the anchor with the broad read-only service
+  account (chapter-2 mechanism), annotates by node-prefixed id,
+  consumes the same resource pings apps do. Facet dirs and search are
+  its visible output; the embedding space is its second customer.
+- **progra** — inherits the git receipt rule as its ingest seam.
+- **vreji** — ingest runs, receipts, adopts, GC, promotions are logged
+  events; the honesty widget shows "last ingest per host" from them.
+- **auth** — attic access is the owner's; multi-user households get
+  per-user roots before any sharing story. Quotas ride the anchor.
+
+## Persistence and replication — the honest paragraph
+
+The redb spine journals every mutation locally; the whole-DB-snapshot
+seal (`common::init::backup_service`) that fits every other slepau
+does not fit a 2M-record dataset, and the pool must eventually learn
+**"big datasets journal, not snapshot"** — progra needs the same
+lesson (objects + refs natively), so that workstream is shared, not
+attic-special. Until it lands: **v1's honest promise is "your files
+are off the laptops, deduped, receipted, on the household's biggest
+disk"** — already more backup than the status quo — and box-loss
+protection for the attic arrives with the pool blob story, named as
+the gap it is. Single-writer holds throughout: one media owns the
+anchor; every dacru journals to it like any client.
+
+## Milestones — each pays alone
+
+The transplant stages pay for *today's media* even if ingest never
+lands; the risk is named where it lives.
+
+1. **M0a — blobs grow up.** Fanout dirs, full blake3 on records
+   (boot sweep rehashes; `digest_to_quint` stays for filenames), boot
+   scan demoted to repair tool. Media boots instantly at any scale.
+   Gate: `agent test media`; existing uploads/serving unchanged.
+2. **M0b — the spine transplant.** redb behind the existing `DB` API;
+   savefile imported on first boot. **The one step that can regress a
+   working service** — the planner, stand-ins, public tier and xaccel
+   are subtle; the media tests plus the `it` suites are the gate, and
+   the API staying fixed is the mitigation.
+3. **M0c — tiers.** The field, tick-gating, view-gating, the `shared`
+   wall (type-level), public-post births curated only. Gate: a `kept`
+   record is invisible to every existing view and unpublishable by
+   construction.
+4. **M0d — the reference registry.** `add_owner` generalized to
+   service owners; chunk registers embedded media ids (the first
+   customer); GC counts it. Gate: delete-safety answers correctly on
+   a note's image.
+5. **M1 — `dacru ingest`.** Walk, ladder, have-protocol, batched
+   resumable streaming, receipts, git rule. Gate: ingest a real home
+   dir twice — second run near-zero wire; kill -9 mid-run and resume;
+   the receipt accounts for every skipped byte.
+6. **M2 — the union, mounted.** `hosts/` read path: placeholders,
+   fault-in on open (shares dacru M3's blob cache). Gate: grep the old
+   laptop from the new one; a file manager browses 100k-file dirs
+   without stutter.
+7. **M3 — the canonical tree, writable.** `tree/` ops journaled from
+   the mount; organize by hand with a file manager, once, for every
+   machine. Gate: the mv-torture script; two machines see one edit.
+8. **M4 — the deterministic librarian.** lanli tiers 0–3: EXIF dates,
+   kinds, near-dup clusters, local embeddings; facet dirs render.
+   Zero LLM tokens spent; most of "organized" already true.
+9. **M5 — the semantic pass.** Tier-2 listing classification + tier-4
+   residue; proposals; the inbox; tavla review; budgeted, hash-cached.
+   Requires the history window (the undo) — promoted with it.
+10. **M6 — `dacru adopt <dir>`.** The cutover ceremony: verify every
+    byte acked, swap the folder for the mount, originals to a local
+    trash until confidence. Per-folder, opt-in, reversible.
+11. **M7 — continuous mode.** Watch adopted and registered dirs; new
+    files flow in; batch ceremony becomes standing sync. The personal
+    cloud drive, complete.
+
+M0a–M3 are plumbing with well-trodden shapes — the storage layer of
+every sync tool ever built. M5 is the only research-flavored piece,
+and it arrives holding an undo button and a budget.
+
+Validation stays cheap: the spine, tree ops, ladder and registry are
+pure and unit-testable in-crate; `agent test media` plus the `it`
+suites gate the transplant. The fed lanes are not for this — dacru
+talks to one node like any client, and nothing here touches placement.
+
+## Open questions — parked, not lost
+
+- **Filename bytes.** Linux names are bytes, not unicode. Lean: store
+  verbatim bytes in `children` keys, normalize (NFC) only for display
+  and facet views; macOS NFD lands when its door does (and
+  `standardize`'s NFC pin in `docs/dacru.md` already points this way).
+- **Small-file packing** — measure fanout first; pack only if inode
+  overhead actually hurts.
+- **Attic thumbnails** — the planner's second customer; lift-as-crate
+  vs a minimal on-demand resizer, decided when browsing photos in
+  `hosts/` hurts without them.
+- **Proposals in the mount** — an `_proposed/` staging dir humans `mv`
+  to accept is filesystem-native and cute; the inbox may be enough.
+  Decide after M5 exists.
+- **Attic replication** — the pool's journal-not-snapshot workstream,
+  shared with progra; until then the honest-promise line above.
+- **Multi-user households** — per-user roots from day one (the token
+  scopes them); sharing *between* them is a later chapter.
+- **`hosts/` retention** — updated in place per run (receipts carry
+  the history) or snapshotted per run? Lean: in place; receipts are
+  the history.
+- **Tier vocabulary** — `curated`/`kept` are this doc's working names;
+  the UI will need the family-facing words (the counter and the attic
+  may simply be them).

@@ -37,6 +37,17 @@ pub const HEAD_FORMAT_APPLIED: u32 = 2;
 /// so old code never loads a snapshot from the future.
 pub const HEAD_FORMAT: u32 = HEAD_FORMAT_APPLIED;
 
+/// The top of the sequence space a head may actually use — everything above
+/// is a reserved band, refused at accept.
+///
+/// No honest dataset gets within light-years of `u64::MAX / 2` (a head a
+/// second for ten billion years doesn't), so a sequence up there is poison
+/// or disk corruption, never history. Reserving the band is what makes a
+/// high-water found in it *provably* corrupt — no accept can have written
+/// it — and therefore safe to rebuild from the heads on disk
+/// ([`Heads::high_water`]) instead of wedging the dataset forever.
+pub const SEQ_CEILING: u64 = u64::MAX / 2;
+
 /// How many bytes of a head an [`Applied`] set may be.
 ///
 /// A head rides [`common::wire::WIRE_MAX_BYTES`] — 4 KiB, a control plane on
@@ -483,6 +494,19 @@ pub struct HighWater {
 	pub key_epoch: u8,
 }
 
+/// What the placement doc says about ownership, as plain data — `pool`
+/// cannot see a `Doc` (the dependency points the other way), so the doc
+/// hands these maps down at enroll time ([`Heads::bind_owners`]).
+#[derive(Default)]
+struct Owners {
+	/// Node name → node key, for resolving a dataset's prefix to the key
+	/// entitled to sign its heads.
+	keys: BTreeMap<String, [u8; 32]>,
+	/// Dataset → owner node name — the doc's exception table, which wins
+	/// over the prefix rule.
+	overrides: BTreeMap<String, String>,
+}
+
 /// `<pool>/heads/<dataset>/` — one file per retained head plus `high.json`.
 ///
 /// `enrolled` is the set of keys every head here is verified against.
@@ -506,6 +530,12 @@ pub struct Heads {
 	/// kind of lock and for the same reason as `enrolled`: the answer
 	/// changes when a doc lands, long after every service took its `&Pool`.
 	pen: RwLock<Pen>,
+	/// Who owns which dataset, per the doc in force — the knowledge that
+	/// binds a head's signer to its dataset ([`Heads::bind_owners`]). Behind
+	/// the same kind of lock and for the same reason as `enrolled`. Empty
+	/// (no doc yet, or a dataset nothing resolves) reads as chapter 2:
+	/// any enrolled key.
+	owners: RwLock<Owners>,
 	/// Serializes every head write. Without it, two writers both read the
 	/// same high-water, both sign seq n+1, and the second rename silently
 	/// replaces a head the first caller believes was durably accepted.
@@ -521,6 +551,7 @@ impl Heads {
 			enrolled: RwLock::new(vec![node]),
 			mine: node,
 			pen: RwLock::new(Pen::Held),
+			owners: RwLock::new(Owners::default()),
 			write: Mutex::new(()),
 		})
 	}
@@ -575,6 +606,73 @@ impl Heads {
 
 	pub fn enrolled(&self) -> Vec<[u8; 32]> {
 		self.enrolled.read().map(|e| e.clone()).unwrap_or_default()
+	}
+
+	/// Teaches this store who owns which dataset, from the placement doc:
+	/// node-name → key, plus the dataset → owner-name exceptions. Called
+	/// with what the doc says, on every doc delivery, exactly as
+	/// [`Heads::enroll`] is.
+	///
+	/// Replaces rather than merges: ownership follows the doc *in force*,
+	/// not the union of every doc ever seen — a pen that moved must actually
+	/// have moved.
+	pub fn bind_owners(
+		&self,
+		keys: BTreeMap<String, [u8; 32]>,
+		overrides: BTreeMap<String, String>,
+	) {
+		if let Ok(mut owners) = self.owners.write() {
+			*owners = Owners { keys, overrides };
+		}
+	}
+
+	/// The keys entitled to sign heads for `dataset`: the node its prefix
+	/// names, and the doc's explicit owner if there is one — **both**, so a
+	/// pen move never strands the history the natural owner signed. Empty
+	/// when nothing resolves (an unprefixed dataset like `auth`, a prefix
+	/// naming no node, or no doc yet), which reads as "no owner knowledge".
+	fn entitled(&self, dataset: &str) -> Vec<[u8; 32]> {
+		let Ok(owners) = self.owners.read() else {
+			return vec![];
+		};
+		let mut out = vec![];
+		if let Some(key) = Self::prefix_of(dataset).and_then(|p| owners.keys.get(p)) {
+			out.push(*key);
+		}
+		if let Some(key) = owners
+			.overrides
+			.get(dataset)
+			.and_then(|n| owners.keys.get(n))
+		{
+			if !out.contains(key) {
+				out.push(*key);
+			}
+		}
+		out
+	}
+
+	/// Enrollment, then ownership: a head must be signed by a key *entitled*
+	/// to its dataset, not merely an enrolled one — otherwise any member
+	/// could move any other household's high-water and lock the owner out of
+	/// its own dataset.
+	///
+	/// This box's own snapshot of somebody else's dataset stays legal —
+	/// that's chapter-2 replication into its own store, and it closes
+	/// nothing back up: a signature is not a thing a peer can borrow, so
+	/// every *other* box holds this check against that head.
+	fn verify_owned(&self, signed: &SignedHead, enrolled: &[[u8; 32]]) -> PoolResult<()> {
+		signed.verify_any(enrolled)?;
+		if signed.node == self.mine {
+			return Ok(());
+		}
+		let entitled = self.entitled(&signed.head.dataset);
+		if entitled.is_empty() || entitled.contains(&signed.node) {
+			return Ok(());
+		}
+		Err(PoolError::Refused(format!(
+			"Head for '{}' signed by a node that doesn't own it",
+			signed.head.dataset
+		)))
 	}
 
 	/// Dataset names are directory names, so they're kept boring on purpose:
@@ -664,7 +762,27 @@ impl Heads {
 			},
 			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
-		serde_json::from_str(&text).map_err(|e| PoolError::Format(format!("{path:?}: {e}")))
+		let mut high: HighWater = serde_json::from_str(&text)
+			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+		// A high-water in the reserved band is provably corrupt — no accept
+		// writes one ([`SEQ_CEILING`]) — so it heals rather than wedging the
+		// dataset: rebuilt, deterministically, from the highest head this box
+		// can still believe.
+		if high.seq > SEQ_CEILING {
+			let floor = self.latest(dataset)?.map(|s| s.head.seq).unwrap_or(0);
+			warn!(
+				"High-water for '{dataset}' was {} — past the ceiling, which nothing \
+				 writes. Rebuilt from the heads on disk: {floor}.",
+				high.seq
+			);
+			high.seq = floor;
+			// Persist the repair when nobody is mid-write; an accept in flight
+			// holds the lock and will rewrite this file itself.
+			if let Ok(_guard) = self.write.try_lock() {
+				write_json(&path, &high)?;
+			}
+		}
+		Ok(high)
 	}
 
 	/// One head file: `Ok(None)` when it exists but can't be believed (bad
@@ -690,12 +808,22 @@ impl Heads {
 				return Ok(None);
 			},
 		};
+		// A head in the reserved band is poison or corruption, never history
+		// — see [`SEQ_CEILING`]. Not believed, so recovery and the healed
+		// high-water never take its word for anything.
+		if !is_channel_dataset(dataset) && signed.head.seq > SEQ_CEILING {
+			warn!(
+				"Ignoring head {path:?}: seq {} is in the reserved ceiling band",
+				signed.head.seq
+			);
+			return Ok(None);
+		}
 		// A release head's node key is a carrier, not an authority — see
 		// [`SignedHead::verify_carrier`].
 		let verdict = if is_channel_dataset(dataset) {
 			signed.verify_carrier()
 		} else {
-			signed.verify_any(enrolled)
+			self.verify_owned(&signed, enrolled)
 		};
 		match verdict {
 			Ok(()) => Ok(Some(signed)),
@@ -824,7 +952,18 @@ impl Heads {
 		if is_channel_dataset(dataset) {
 			signed.verify_carrier()?;
 		} else {
-			signed.verify_any(&self.enrolled())?;
+			self.verify_owned(signed, &self.enrolled())?;
+			// The reserved band at the top of the space — see [`SEQ_CEILING`].
+			// Refused for everyone, the owner included: nothing legitimate
+			// lives there, and keeping it empty is what makes a high-water
+			// found in it healable instead of a wedge.
+			if signed.head.seq > SEQ_CEILING {
+				return Err(PoolError::Refused(format!(
+					"Head for '{dataset}' at seq {} is in the reserved ceiling band \
+					 (past {SEQ_CEILING}); no honest dataset ever gets there.",
+					signed.head.seq
+				)));
+			}
 		}
 		// The stage's one refusal, in the same place as the other two, and
 		// only against our own signature: a head the owner signed is

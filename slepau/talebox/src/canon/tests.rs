@@ -156,8 +156,11 @@ impl Box_ {
 				pin: vec![],
 			});
 		// A head the doc's owner signed is only readable here once this pool
-		// trusts that key — the same `enroll` a doc delivery does.
+		// trusts that key — the same `enroll` a doc delivery does, owner
+		// binding included.
 		pool.enroll(doc.enrolled());
+		let (keys, overrides) = doc.owner_maps();
+		pool.bind_owners(keys, overrides);
 		Self {
 			_dir: dir,
 			pool,

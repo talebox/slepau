@@ -287,6 +287,25 @@ impl Doc {
 		self.nodes.values().map(|e| e.node_pk).collect()
 	}
 
+	/// Ownership as plain data, for [`pool::head::Heads::bind_owners`]:
+	/// node-name → key, plus the dataset → owner-name exceptions. `pool`
+	/// cannot see a `Doc` — the dependency points the other way — so this
+	/// is the shape the doc's [`Doc::owner_of`] rule travels down in.
+	pub fn owner_maps(&self) -> (BTreeMap<String, [u8; 32]>, BTreeMap<String, String>) {
+		let keys = self
+			.nodes
+			.iter()
+			.map(|(name, e)| (name.clone(), e.node_pk))
+			.collect();
+		let overrides = self
+			.datasets
+			.iter()
+			.filter(|(_, e)| !e.owner.is_empty())
+			.map(|(dataset, e)| (dataset.clone(), e.owner.clone()))
+			.collect();
+		(keys, overrides)
+	}
+
 	/// **Nodes own what they mint.** The exception table wins; then the
 	/// prefix rule; then nobody, which means local.
 	pub fn owner_of(&self, dataset: &str) -> Option<&str> {

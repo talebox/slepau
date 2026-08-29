@@ -178,16 +178,19 @@ impl Node {
 	/// it should serve what this box holds instead.
 	pub fn down(&self) -> Arc<BTreeSet<String>> { self.down.read().unwrap().clone() }
 
-	/// Trusts the doc's enrolled keys for head verification, and sets the pen
-	/// this box signs under. Idempotent, so re-applying it on every doc
-	/// delivery costs nothing.
+	/// Trusts the doc's enrolled keys for head verification, binds datasets
+	/// to their owners, and sets the pen this box signs under. Idempotent,
+	/// so re-applying it on every doc delivery costs nothing.
 	pub(super) fn enroll(&self, doc: &Doc) {
+		let (keys, overrides) = doc.owner_maps();
 		self.heads.enroll(doc.enrolled());
+		self.heads.bind_owners(keys.clone(), overrides.clone());
 		// …and the pool's own `Heads`, which the services read through. One
 		// enrolled set with two owners is one of them refusing a head the
 		// other just accepted.
 		if let Some(pool) = common::init::pool() {
 			pool.enroll(doc.enrolled());
+			pool.bind_owners(keys, overrides);
 		}
 		self.set_pen(doc);
 	}

@@ -76,7 +76,7 @@
 //! only open with the keys it carries is not a kit.
 
 use std::{
-	collections::HashSet,
+	collections::{BTreeMap, HashSet},
 	env, fmt,
 	io::{self, Read},
 	path::{Path, PathBuf},
@@ -606,6 +606,17 @@ impl Pool {
 		// A doc has been applied to this handle; [`Pool::gc`]'s boot-order
 		// fence lifts.
 		self.placement_applied.store(true, Ordering::Relaxed);
+	}
+
+	/// The doc's ownership facts, handed down as plain data — see
+	/// [`Heads::bind_owners`]. Applied beside [`Pool::enroll`] on every doc
+	/// delivery.
+	pub fn bind_owners(
+		&self,
+		keys: BTreeMap<String, [u8; 32]>,
+		overrides: BTreeMap<String, String>,
+	) {
+		self.heads.bind_owners(keys, overrides);
 	}
 
 	/// `<pool>/fed/` — where the placement doc and the doc-epoch fence live,

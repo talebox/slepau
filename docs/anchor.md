@@ -135,6 +135,12 @@ no deletion by inference — "garbage" is a demotion from views, never a
 byte operation; the only skips happen at ingest, by rule, with a
 receipt.
 
+Vocabulary, settled by the strain test (below): **`curated`/`kept` are
+never user words.** The stories only worked because they never said
+them — the *places* have names (the gallery, the attic; the counter
+and the loading dock in dacru's vocabulary) and the tiers stay
+underwater. Any UI string that needs the word "tier" is wrong.
+
 ## The spine — what "incredibly fast and robust" concretely is
 
 **Blobs.** Content-addressed by full blake3, fanout dirs
@@ -185,7 +191,12 @@ Two roots, different contracts:
 
 Blob GC is mark-and-sweep from both roots plus receipts plus the
 reference registry (next section), offline, explicitly invoked — never
-automatic on unlink.
+automatic on unlink. **Invariant: GC's grace period ≥ the history
+window** (`docs/history.md`) — otherwise a retention-window undo
+restores a record pointing at collected bytes, and undo is a lie
+exactly when it matters. This also settles deletion semantics for
+humans: referenced things quietly survive their referrer's deletion;
+true orphans wait out the grace window, then collect.
 
 ## The reference registry — the mega-seam
 
@@ -204,7 +215,9 @@ federation work — and it turns out to have six customers:
 3. **Share closure** — the sleeper hit. Today sharing a note with an
    embedded image ships a broken image. Access follows references:
    sharing a chunk registers a scoped read grant on its referenced
-   blobs, and shared things arrive whole.
+   blobs, and shared things arrive whole. One mandatory line of UI:
+   the share dialog *shows* the closure ("this shares the note + 2
+   images") — without it the seamlessness becomes a leak.
 4. **Pin closure** — dacru pins and the app's offline story: pin a
    note, its media closure rides along under the same quota.
 5. **Backlinks** — the reverse query, rendered by Resolve on any
@@ -319,9 +332,9 @@ tax and get refused. The census:
 | blob anchor (tiered media) | chunk, tavla, dacru, receipts, quota, progra-adjacent | this plan |
 | reference registry | GC, export, shares, pins, backlinks, delete-safety | one PR, six customers |
 | journal retention window (`docs/history.md`) | note history, trash, `mv` undo, proposal-accept | **promoted from parked** — M5's accept is only safe because this undo exists |
-| pings + service account + `/x/{id}` + Resolve | lanli, search, inbox badges | exists; search proves they compose |
+| pings + service account + `/x/{id}` + Resolve | lanli, search, inbox badges | exists; search proves they compose — **scoped at query time** (invariant below) |
 | one embedding space | attic organization, tavla retrieval | computed once, hash-cached |
-| inbox contract | chunk conflicts, auth approvals, organization proposals, zarci orders someday | chrome-level; `Conflicts.svelte` already crowned "the inbox" (`docs/ui/plan.md`) |
+| inbox contract | chunk conflicts, auth approvals, organization proposals, zarci orders someday | chrome-level; `Conflicts.svelte` already crowned "the inbox" (`docs/ui/plan.md`); its soul guarded below |
 
 Cheap doctrine wins, no machinery:
 
@@ -351,8 +364,13 @@ Examined and refused, recorded so they stay refused:
   repo→tarball, attic thumbnails) — one live customer today. Parked
   until attic thumbnails become the second; lift-as-crate then.
 - **samn/zarci hooks** — their classes are already unified at the pool
-  level and they're deliberately off the front door. Leaving them
-  alone *is* the discipline.
+  level and they're deliberately off the front door: the shell's
+  origin *can't reach their APIs* (`docs/ui/plan.md`), which the
+  strain test ran straight into (a shop order in the inbox, "tavla,
+  is the greenhouse warm?"). Named tension, **isolation wins**: zarci
+  reaches the inbox via the telemetry side-channel the safety screen
+  already reads (`fed/*` / vreji events) or not at all; a samn tool
+  for tavla stays refused. No API holes in the wall.
 
 ## Seams, per neighbor
 
@@ -368,6 +386,106 @@ Examined and refused, recorded so they stay refused:
   events; the honesty widget shows "last ingest per host" from them.
 - **auth** — attic access is the owner's; multi-user households get
   per-user roots before any sharing story. Quotas ride the anchor.
+
+## UX stories — the strain test
+
+An architecture survives by breakfast-table sentences. Two rounds were
+told against this plan (2026-08-29) — files first, then every slepau
+interoperating at once. Compressed here because they are the doctrine's
+test suite, with a pass rule: **a story that needs the words "tier",
+"registry" or "closure" to make sense, fails.** Mechanics stay
+underwater; only places and verbs surface.
+
+### Round 1 — the files
+
+1. **First backup.** `dacru ingest ~/` overnight: "1.2TB walked, 780GB
+   skipped (receipt saved), 310GB uploaded, 96k deduped." Nothing
+   organized yet; already sleeping better.
+2. **Second machine.** Same command, 40 minutes — the have-protocol
+   matched almost everything. "11GB new."
+3. **The dead laptop.** `grep -r "lease" hosts/anna-old-laptop/` — the
+   laptop is in a drawer with a broken hinge. The file opens.
+4. **Organizing once.** A Sunday hour dragging things around `tree/` in
+   a file manager; Monday the work machine is already organized. She
+   never says "sync"; renaming a 60k-file folder is instant.
+5. **Photos, free.** `by-date/2019/07/` exists unasked — EXIF did it.
+6. **The librarian's question.** Inbox: "these 214 files look like your
+   2021 apartment hunt — move to `tree/home/apartment-2021/`?" Accept
+   is a move, reject is nothing, undo exists either way.
+7. **Publish one thing.** "Add to gallery" — the bit flip. Now it has a
+   thumbnail and can be shared; the other 90k photos stay private and
+   cost no CPU.
+8. **The unbroken share.** A shared note's embedded scan arrives
+   *visible* — access followed the reference. Nobody exported anything.
+9. **Delete with a conscience.** `dacru rm`: "a note ('Insurance 2022')
+   and one album still point here." Kept.
+
+### Round 2 — every slepau at once
+
+10. **Search doesn't care what things are.** "fence" → the note, the
+    attic's scanned letter, the tavla conversation — one list, each a
+    `/x/{id}`, Resolve rendering each in place.
+11. **Asking instead of finding.** The same question to tavla, answered
+    in two sentences citing both — retrieval riding the embeddings
+    lanli built to shelve them. Shelved once, quoted in the parlor.
+12. **The dragon.** Kid asks tavla to draw one; the image is born
+    `kept`, owned by the conversation. Promoted, shared with grandma.
+    The conversation is deleted months later; the image survives —
+    the gallery still owns it. GC knew.
+13. **The album is a note.** Five photos dropped into a chunk, a
+    `share:` line for grandma; her link renders a gallery.
+14. **The morning inbox.** One badge: a device approval (auth), a
+    conflict copy (chunk), two proposals (lanli). Several services,
+    one queue of decisions, each resolvable in place.
+15. **The undo that works everywhere.** The teenager deletes homework
+    from the mount, restores from chunk's history — the same window
+    that undoes a bad `tree/` move and a wrongly-accepted proposal.
+16. **The caretaker's glance.** Safety screen: green, except
+    "anna-old-laptop: last ingest 94 days ago" — receipts read through
+    vreji. And *who* mangled the note: `anna-laptop-mount`, Tuesday
+    23:40 — mount and app are different devices, provenance free.
+17. **The flight.** Pin *Portugal trip*; the closure brings the
+    tickets, the booking notes, the map. Edits journal over the
+    Atlantic; the conflict with her husband's edit lands in the inbox.
+18. **The exit that isn't a threat.** "Export everything about the
+    house": one walker from one note follows the registry outward —
+    notes, scans, the `tree/` folder, the album. The same walker GC
+    and pins use.
+
+### What broke — findings, each with its disposition
+
+- **The attic had no door for non-mounters.** Every round-1 story was
+  Anna-on-Linux-with-FUSE; her brother on a phone couldn't *see* the
+  attic at all, and "why isn't my ingested photo in my gallery?" reads
+  as a bug to anyone whose mental model is "my photos." Disposition:
+  **M2b** — a humble read-only attic browser in the media island
+  (tree + facets), with on-demand thumbnails. Never mass-promotion,
+  which would re-trigger the pre-warm avalanche the tiers exist to
+  prevent. The parked thumbnail question became load-bearing.
+- **Invariant: GC grace ≥ history window** (recorded at the GC
+  paragraph). Story 15 breaks story 12 without it.
+- **Invariant: search is scoped at query time.** The index is built
+  with the read-everything account; the query must surface only what
+  the asker can read. One household index, per-user visibility —
+  anything less is a side channel, not search.
+- **The share dialog shows the closure** (recorded at registry
+  customer 3). Story 8 is lovely until the note embeds something she
+  forgot was in it.
+- **Tier words are not user words** (recorded at the tiers section).
+- **The zarci/samn wall holds** (recorded at the refused list):
+  stories 14's shop order and the greenhouse question hit the
+  isolation doctrine; telemetry side-channel or nothing.
+- **The inbox's soul, one guarding sentence:** an inbox item must be
+  *answerable* — approve, dismiss, restore, accept. Merely
+  informational belongs to vreji's story, not the inbox. Every
+  platform that forgot this turned its inbox into a notification
+  feed and ruined it.
+
+What the stories proved: none needed the doctrine explained — six
+registry customers, zero vocabulary. The one mechanic that surfaced
+(story 12, "the gallery still owns it") is answered by the GC
+invariant's human reading: referenced things survive, orphans wait
+out the grace window.
 
 ## Persistence and replication — the honest paragraph
 
@@ -413,19 +531,26 @@ lands; the risk is named where it lives.
    fault-in on open (shares dacru M3's blob cache). Gate: grep the old
    laptop from the new one; a file manager browses 100k-file dirs
    without stutter.
-7. **M3 — the canonical tree, writable.** `tree/` ops journaled from
+7. **M2b — the attic's web door.** A read-only browser in the media
+   island: the tree, the facets, on-demand thumbnails (the planner's
+   second customer arrives — decide lift-as-crate vs a minimal
+   resizer here, closing that parked question). The strain test's
+   first finding: without this, "accessible everywhere" quietly means
+   "accessible on Linux." Gate: a phone browses the attic and opens a
+   file; the gallery still never shows `kept` records.
+8. **M3 — the canonical tree, writable.** `tree/` ops journaled from
    the mount; organize by hand with a file manager, once, for every
    machine. Gate: the mv-torture script; two machines see one edit.
-8. **M4 — the deterministic librarian.** lanli tiers 0–3: EXIF dates,
+9. **M4 — the deterministic librarian.** lanli tiers 0–3: EXIF dates,
    kinds, near-dup clusters, local embeddings; facet dirs render.
    Zero LLM tokens spent; most of "organized" already true.
-9. **M5 — the semantic pass.** Tier-2 listing classification + tier-4
-   residue; proposals; the inbox; tavla review; budgeted, hash-cached.
-   Requires the history window (the undo) — promoted with it.
-10. **M6 — `dacru adopt <dir>`.** The cutover ceremony: verify every
+10. **M5 — the semantic pass.** Tier-2 listing classification + tier-4
+    residue; proposals; the inbox; tavla review; budgeted, hash-cached.
+    Requires the history window (the undo) — promoted with it.
+11. **M6 — `dacru adopt <dir>`.** The cutover ceremony: verify every
     byte acked, swap the folder for the mount, originals to a local
     trash until confidence. Per-folder, opt-in, reversible.
-11. **M7 — continuous mode.** Watch adopted and registered dirs; new
+12. **M7 — continuous mode.** Watch adopted and registered dirs; new
     files flow in; batch ceremony becomes standing sync. The personal
     cloud drive, complete.
 
@@ -446,9 +571,6 @@ talks to one node like any client, and nothing here touches placement.
   `standardize`'s NFC pin in `docs/dacru.md` already points this way).
 - **Small-file packing** — measure fanout first; pack only if inode
   overhead actually hurts.
-- **Attic thumbnails** — the planner's second customer; lift-as-crate
-  vs a minimal on-demand resizer, decided when browsing photos in
-  `hosts/` hurts without them.
 - **Proposals in the mount** — an `_proposed/` staging dir humans `mv`
   to accept is filesystem-native and cute; the inbox may be enough.
   Decide after M5 exists.
@@ -459,6 +581,7 @@ talks to one node like any client, and nothing here touches placement.
 - **`hosts/` retention** — updated in place per run (receipts carry
   the history) or snapshotted per run? Lean: in place; receipts are
   the history.
-- **Tier vocabulary** — `curated`/`kept` are this doc's working names;
-  the UI will need the family-facing words (the counter and the attic
-  may simply be them).
+
+Two former residents of this list moved out: attic thumbnails were
+promoted to **M2b** and the tier vocabulary was settled by the strain
+test (tiers invisible; places have names) — both recorded above.

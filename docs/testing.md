@@ -420,3 +420,9 @@ only assert the absence of a phrase. They are gone from the lane.
   (dropped, reordered, duplicated messages), and it shouldn't: a real
   socket is the wrong place to inject a drop on purpose. That lives in
   `slepau/talebox/src/fed/tests.rs` over a `Link::pair`.
+- More broadly, every lane models the network as **binary** — reachable
+  or refused — and never as *slow, lossy, silent or flapping*. **Closing
+  this is planned and designed**: one weather vocabulary over two
+  instruments (a seeded `Link` interposer under paused time, and a
+  userspace TCP shim in front of the lanes' doors), see
+  `docs/net_testing.md`.

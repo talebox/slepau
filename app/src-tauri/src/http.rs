@@ -17,7 +17,7 @@ use client::{
 };
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Manager, Runtime};
 
 use crate::core::Shell;
 
@@ -80,8 +80,8 @@ pub struct HttpReply {
 	pub body_base64: Option<String>,
 }
 
-pub async fn forward(
-	app: &tauri::AppHandle,
+pub async fn forward<R: Runtime>(
+	app: &tauri::AppHandle<R>,
 	shell: &Arc<Shell>,
 	req: HttpRequest,
 ) -> Result<HttpReply, String> {
@@ -374,10 +374,18 @@ pub async fn fetch_bytes(
 		out = out.body(body);
 	}
 
-	let reply = match out.send().await {
-		Ok(reply) => reply,
-		Err(err) => {
-			let reason = reason(&err);
+	// The request's own timeout above covers the *body* — a photo on a slow
+	// link, either way, may take its media time. The wait for the node to
+	// *start* answering is bounded like any API call: a wire gone silent
+	// (no FIN, just nothing) would otherwise pin an <img> for minutes while
+	// the blob cache holds the very bytes it wants.
+	let reply = match tokio::time::timeout(TIMEOUT, out.send()).await {
+		Ok(Ok(reply)) => reply,
+		answerless => {
+			let reason = match answerless {
+				Ok(Err(err)) => reason(&err),
+				_ => "Request timed out".to_owned(),
+			};
 			// Nobody answered — a photo we've seen still shows
 			if let Some((mime, bytes)) = blob_key.as_deref().and_then(|k| shell.blob_get(k)) {
 				debug!("{url} came from the media cache ({reason}).");
@@ -498,8 +506,8 @@ fn is_chunk_search(req: &HttpRequest) -> bool {
 
 /// The node wasn't there, so the delete waits beside the journal instead
 /// of failing: the notes disappear here now, and at home when it's back.
-fn queue_deletes(
-	app: &tauri::AppHandle,
+fn queue_deletes<R: Runtime>(
+	app: &tauri::AppHandle<R>,
 	shell: &Arc<Shell>,
 	ids: Vec<String>,
 	reason: &str,
@@ -544,7 +552,7 @@ fn local_search(shell: &Arc<Shell>, term: &str, reason: &str) -> HttpReply {
 /// it lands. A 2xx confirms; so does a 4xx (a node saying "already gone"
 /// or "not yours" won't change its mind on retry); anything else stays
 /// queued for the next `Online`.
-pub async fn drain_deletes(app: tauri::AppHandle) {
+pub async fn drain_deletes<R: Runtime>(app: tauri::AppHandle<R>) {
 	let shell = app.state::<Arc<Shell>>().inner().clone();
 	let ids = shell.deletes();
 	if ids.is_empty() || shell.journal_count() > 0 {

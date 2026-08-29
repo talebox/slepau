@@ -14,11 +14,13 @@ use std::sync::Arc;
 use log::{error, info, warn};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
+// Public for one consumer: `app_headless` (src/bin/headless.rs), the shell
+// with no webview attached (docs/app_testing.md). Nothing else links this lib.
 mod blob_cache;
-mod commands;
-mod core;
-mod http;
-mod protocol;
+pub mod commands;
+pub mod core;
+pub mod http;
+pub mod protocol;
 
 /// `window.__talebox__`, injected before the SPA boots so `SocketDB` and
 /// `fetchE` find a bridge the moment they look for one. An init script (not

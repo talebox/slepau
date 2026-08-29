@@ -155,24 +155,38 @@ pub fn front_door<R: Runtime>(
 	let app = ctx.app_handle().clone();
 	let uri = request.uri().clone();
 	let method = request.method().to_string();
-	let mut headers = request_headers(request.headers());
+	let headers = request_headers(request.headers());
 	let body = request.into_body();
 
-	let path = uri.path().to_owned();
-	cap_media_range(&method, &path, &mut headers);
-	let target = match uri.query() {
-		Some(query) => format!("{path}?{query}"),
-		None => path.clone(),
-	};
-
 	tauri::async_runtime::spawn(async move {
-		let answer = if is_node_path(&path) {
-			from_node(&app, &method, &target, headers, body).await
-		} else {
-			from_bundle(&app, &path, &target).await
-		};
+		let answer =
+			dispatch(&app, &method, uri.path(), uri.query(), headers, body).await;
 		responder.respond(answer);
 	});
+}
+
+/// The door's routing, with the webview taken out of the signature: what
+/// [`front_door`] answers, callable by anything holding an `AppHandle` —
+/// the protocol handler above, and `app_headless` (docs/app_testing.md).
+/// A `UriSchemeContext` only tauri constructs; this takes the pieces.
+pub async fn dispatch<R: Runtime>(
+	app: &AppHandle<R>,
+	method: &str,
+	path: &str,
+	query: Option<&str>,
+	mut headers: Vec<(String, String)>,
+	body: Vec<u8>,
+) -> Response<Vec<u8>> {
+	cap_media_range(method, path, &mut headers);
+	let target = match query {
+		Some(query) => format!("{path}?{query}"),
+		None => path.to_owned(),
+	};
+	if is_node_path(path) {
+		from_node(app, method, &target, headers, body).await
+	} else {
+		from_bundle(app, path, &target).await
+	}
 }
 
 /// The node's answer, with the core's cookie on the way out. Unreachable is a

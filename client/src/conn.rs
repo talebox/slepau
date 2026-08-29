@@ -54,6 +54,17 @@ const BACKOFF_START: Duration = Duration::from_secs(10);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A reply that never comes must not latch the drain
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// A *read* is a UI holding its breath: `SocketDB` gives up at 15s, so the
+/// cache must get its turn well before that — a wire gone silent (no FIN,
+/// just nothing) answers reads slower than the member's patience otherwise.
+/// Ops and probes keep [`REPLY_TIMEOUT`]: nothing watches them with a
+/// spinner, and they stay queued rather than failing.
+const READ_TIMEOUT: Duration = Duration::from_secs(8);
+/// How often stale replies are swept. With [`READ_TIMEOUT`] this bounds a
+/// read's worst case (≈13s), still inside the UI's 15s.
+const SWEEP_EVERY: Duration = Duration::from_secs(5);
+/// Our ping cadence — the node's own is 20s, this only proves the send half
+const PING_EVERY: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The node pings every 20s, so 45s of silence means the wire is gone:
 /// two missed pings plus slack.
@@ -381,8 +392,17 @@ async fn run(
 		// Nothing is in flight after a drop: the whole queue is eligible
 		journal.reset_sent();
 
-		let exit = match connect(&cfg, token.as_deref()).await {
-			Ok(ws) => {
+		let exit = match dial(
+			&cfg,
+			&mut token,
+			&mut journal,
+			uploads.as_ref(),
+			&mut cmd_rx,
+			&ev_tx,
+		)
+		.await
+		{
+			Dialed::Ws(ws) => {
 				backoff = BACKOFF_START;
 				outage_told = false;
 				info!("Connected to {}{}", cfg.node, cfg.stream);
@@ -398,7 +418,10 @@ async fn run(
 				)
 				.await
 			},
-			Err(err) => {
+			// A fresh token arrived mid-dial: try again with it, now
+			Dialed::Retry => continue,
+			Dialed::Shutdown => break,
+			Dialed::Failed(err) => {
 				ev_tx.send(Event::Status(Status::Offline(err.clone()))).ok();
 				if outage_told {
 					debug!("Still can't reach {}: {err}", cfg.node);
@@ -443,6 +466,65 @@ async fn run(
 		}
 	}
 	info!("Core stopped.");
+}
+
+/// What [`dial`] came back with.
+enum Dialed {
+	Ws(WebSocketStream<Stream>),
+	Failed(String),
+	/// A fresh token arrived mid-dial — dial again with it, immediately
+	Retry,
+	Shutdown,
+}
+
+/// [`connect`], with the command channel still manned.
+///
+/// A handshake against a host that answers nothing hangs for
+/// [`CONNECT_TIMEOUT`] — and a read queued behind it used to wait that out
+/// in the channel, blowing the UI's 15s budget for what the cache could
+/// answer at once. Connecting is offline until proven otherwise (the widget
+/// already says so), so a read racing the dial is answered `Offline` — the
+/// cache's moment — and a write still queues, exactly as in
+/// [`offline_wait`].
+async fn dial(
+	cfg: &Config,
+	token: &mut Option<String>,
+	journal: &mut Journal,
+	uploads: Option<&Uploads>,
+	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
+	ev_tx: &mpsc::UnboundedSender<Event>,
+) -> Dialed {
+	// Our own copy for the dial's lifetime: a SetToken must both restart the
+	// dial and land in the caller's slot, which the borrow can't straddle.
+	let dialing_with = token.clone();
+	let connecting = connect(cfg, dialing_with.as_deref());
+	tokio::pin!(connecting);
+	loop {
+		tokio::select! {
+			result = &mut connecting => return match result {
+				Ok(ws) => Dialed::Ws(ws),
+				Err(err) => Dialed::Failed(err),
+			},
+			c = cmd_rx.recv() => match c {
+				None | Some(Command::Shutdown) => return Dialed::Shutdown,
+				Some(Command::SetToken(v)) => {
+					*token = v;
+					return Dialed::Retry;
+				},
+				// Already dialing — a poke has nothing to add
+				Some(Command::Poke) => {},
+				Some(Command::Write { resource, value, base }) => {
+					queue(journal, &resource, &value, base.as_deref(), ev_tx);
+				},
+				Some(Command::Upload { bytes, mime, reply }) => {
+					reply.send(queue_upload(journal, uploads, &bytes, &mime, ev_tx)).ok();
+				},
+				Some(Command::Request { reply, .. }) => {
+					reply.send(Err("Offline".into())).ok();
+				},
+			},
+		}
+	}
 }
 
 /// Accepts commands for `wait`. `false` when the app asked us to stop.
@@ -751,12 +833,11 @@ where
 	let host = cfg.address().map(|(_, host, _)| host).unwrap_or_default();
 	// The sweep-and-ping cadence. One interval, not a sleep rebuilt every
 	// select pass — that one reset on each event, so a chatty socket never
-	// swept and a dropped reply pended forever.
-	let mut sweep_at = time::interval_at(
-		time::Instant::now() + Duration::from_secs(20),
-		Duration::from_secs(20),
-	);
+	// swept and a dropped reply pended forever. Sweeps run on the read
+	// deadline's clock; pings keep their own slower one.
+	let mut sweep_at = time::interval_at(time::Instant::now() + SWEEP_EVERY, SWEEP_EVERY);
 	sweep_at.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+	let mut last_ping = Instant::now();
 
 	loop {
 		if draining {
@@ -1035,11 +1116,19 @@ where
 					},
 				},
 				// Nothing may latch: time out stale replies, and keep the
-				// proxy connection alive between them
+				// proxy connection alive between them. A read's deadline is the
+				// UI's, not the drain's — see [`READ_TIMEOUT`].
 				_ = sweep_at.tick() => {
 					let stale: Vec<usize> = inflight
 						.iter()
-						.filter(|(_, (_, at))| at.elapsed() > REPLY_TIMEOUT)
+						.filter(|(_, (pending, at))| {
+							let limit = if matches!(pending, Pending::Read(_)) {
+								READ_TIMEOUT
+							} else {
+								REPLY_TIMEOUT
+							};
+							at.elapsed() > limit
+						})
 						.map(|(id, _)| *id)
 						.collect();
 					for id in stale {
@@ -1057,8 +1146,11 @@ where
 					if last_received.elapsed() > WIRE_SILENT {
 						return Exit::Reconnect { now: true };
 					}
-					if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
-						return Exit::Reconnect { now: false };
+					if last_ping.elapsed() >= PING_EVERY {
+						last_ping = Instant::now();
+						if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
+							return Exit::Reconnect { now: false };
+						}
 					}
 			}
 			Some((op, resource, posted)) = up_rx.recv() => {

@@ -10,6 +10,7 @@ use stack.nu *
 use fed.nu *
 
 const E2E_DIR = ".tmp/e2e"
+const APP_E2E_DIR = ".tmp/app_e2e"
 const FED_DIR = ".tmp/fed"
 
 # The dataset the head assertions seal into. Bare (not `<node>/chunk`) so it
@@ -103,6 +104,51 @@ export def "test e2e" [--release, --one-binary] {
 		error make {msg: "e2e failed"}
 	}
 	print "E2E passed"
+}
+
+# The app shell, headless, over the real stack: web/e2e/shell.test.js drives
+# `app_headless` (the shell minus the webview) against nginx + auth/chunk/media,
+# and owns the door — nginx stops and returns mid-scenario (airplane mode as a
+# scenario step, not a mock). See docs/app_testing.md.
+export def "test app" [--release] {
+	load_env_dev
+
+	let profile = if $release { "release" } else { "debug" }
+	let build_args = if $release { ["--release"] } else { [] }
+	print "[app] building the headless shell…"
+	# The app is its own cargo workspace (app/), deliberately outside the
+	# root one — hence the manifest path and its own target dir.
+	cargo build ...$build_args --manifest-path app/src-tauri/Cargo.toml --features headless --bin app_headless
+
+	let stack = (stack up --dir $APP_E2E_DIR --release=$release --label "app" --seed "ada:ada-pass-1")
+
+	let e2e_env = {
+		E2E_BASE: $stack.node
+		E2E_BASE_WS: $stack.ws
+		E2E_APP_BIN: $"($env.PWD)/app/target/($profile)/app_headless"
+		# The test owns the door: it kills nginx by this pid file and respawns
+		# it with `nginx -p <dir>` (web/e2e/door.mjs).
+		E2E_STACK_DIR: $stack.dir
+		E2E_USER: "ada"
+		E2E_PASS: "ada-pass-1"
+	}
+
+	let code = try {
+		print "[app] running scenarios…"
+		with-env $e2e_env { ^node --test web/e2e/shell.test.js }
+		0
+	} catch {|e|
+		print $e
+		1
+	}
+
+	stack down --dir $APP_E2E_DIR
+
+	if $code != 0 {
+		print $"App lane failed, logs in ($stack.dir)/logs/"
+		error make {msg: "test app failed"}
+	}
+	print "App lane passed"
 }
 
 # ── the two-node lane ──────────────────────────────────────────────────

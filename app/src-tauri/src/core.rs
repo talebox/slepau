@@ -25,7 +25,7 @@ use client::{
 };
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{blob_cache::BlobCache, http::ShellUploader};
@@ -556,7 +556,11 @@ impl Shell {
 	}
 
 	/// Points the shell at a node, persists it, and (re)starts the core.
-	pub async fn set_node(&self, app: &AppHandle, node: &str) -> Result<NodeInfo, String> {
+	pub async fn set_node<R: Runtime>(
+		&self,
+		app: &AppHandle<R>,
+		node: &str,
+	) -> Result<NodeInfo, String> {
 		let node = validate_node(node)?;
 		let _held = self.start_lock.lock().await;
 		// The new caches first: if either can't open, nothing has swapped and
@@ -606,14 +610,14 @@ impl Shell {
 	/// runtime in scope. The previous core, if any, is told to stop and
 	/// exits on its own; the generation counter makes sure its last events
 	/// can't speak for this one.
-	pub async fn start(&self, app: &AppHandle) {
+	pub async fn start<R: Runtime>(&self, app: &AppHandle<R>) {
 		let _held = self.start_lock.lock().await;
 		self.start_inner(app).await;
 	}
 
 	/// [`start`](Self::start)'s body, assuming [`Self::start_lock`] is held —
 	/// so a `set_node` mid-start can't interleave two cores.
-	async fn start_inner(&self, app: &AppHandle) {
+	async fn start_inner<R: Runtime>(&self, app: &AppHandle<R>) {
 		let Some(cfg) = self.config() else {
 			info!("No node configured yet; waiting for the first-run screen.");
 			return;
@@ -729,8 +733,8 @@ impl Live {
 
 /// Everything a core pushes, forwarded to the webview under the stream it
 /// belongs to.
-async fn pump(
-	app: AppHandle,
+async fn pump<R: Runtime>(
+	app: AppHandle<R>,
 	mut events: UnboundedReceiver<Event>,
 	generation: u64,
 	stream: String,
@@ -845,7 +849,7 @@ async fn pump(
 
 /// A broadcast, or a reply nobody was holding: cache it and hand it to the
 /// webview as text (see `bridge.js` on why text and not binary).
-fn on_message(app: &AppHandle, shell: &Shell, stream: &str, m: SocketMessage) {
+fn on_message<R: Runtime>(app: &AppHandle<R>, shell: &Shell, stream: &str, m: SocketMessage) {
 	// Each stream feeds its own cache — resource names are per service
 	// (`user`, `views/…` exist on both), which is why media has its own
 	// namespace instead of being left uncached: one map for two streams
@@ -876,7 +880,7 @@ fn on_message(app: &AppHandle, shell: &Shell, stream: &str, m: SocketMessage) {
 /// text, and the core has already un-brotli'd it (see `bridge.js`). The
 /// stream beside it is what lets two `SocketDB`s share one IPC channel
 /// without answering each other's requests.
-pub fn emit_socket(app: &AppHandle, stream: &str, text: &str) {
+pub fn emit_socket<R: Runtime>(app: &AppHandle<R>, stream: &str, text: &str) {
 	emit(
 		app,
 		EV_SOCKET,
@@ -887,7 +891,7 @@ pub fn emit_socket(app: &AppHandle, stream: &str, text: &str) {
 /// Asks the node for a resource's current value, purely to keep the cache
 /// (and so the next write's `base`) truthful. Nothing is emitted: the
 /// webview already knows, it applied the diff itself.
-fn refresh(app: &AppHandle, resource: String) {
+fn refresh<R: Runtime>(app: &AppHandle<R>, resource: String) {
 	let app = app.clone();
 	tokio::spawn(async move {
 		let shell = app.state::<std::sync::Arc<Shell>>().inner().clone();
@@ -900,7 +904,7 @@ fn refresh(app: &AppHandle, resource: String) {
 	});
 }
 
-pub fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+pub fn emit<S: Serialize + Clone, R: Runtime>(app: &AppHandle<R>, event: &str, payload: S) {
 	if let Err(err) = app.emit(event, payload) {
 		warn!("Couldn't emit {event}: {err}");
 	}
@@ -908,7 +912,7 @@ pub fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
 
 /// Persists the cache on a timer, so a kill -9 costs a round trip and never
 /// a value. (The journal fsyncs on every append; this doesn't need to.)
-pub async fn flush_loop(app: AppHandle) {
+pub async fn flush_loop<R: Runtime>(app: AppHandle<R>) {
 	loop {
 		tokio::time::sleep(Duration::from_secs(10)).await;
 		app.state::<std::sync::Arc<Shell>>().cache_flush();
@@ -932,7 +936,7 @@ struct NoteRow {
 /// the stale refreshed — so offline reads stop depending on what this
 /// device happened to touch. dacru's `Syncer::resync`, ported. Runs on
 /// every `Online`, one at a time.
-pub async fn resync(app: AppHandle) {
+pub async fn resync<R: Runtime>(app: AppHandle<R>) {
 	let shell = app.state::<Arc<Shell>>().inner().clone();
 	if shell.resyncing.swap(true, Ordering::SeqCst) {
 		return;

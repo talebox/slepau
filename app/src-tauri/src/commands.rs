@@ -11,7 +11,7 @@ use client::{
 };
 use log::{debug, error, info, warn};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 
 use crate::{
 	core::{self, NodeInfo, Pending, Shell},
@@ -26,8 +26,8 @@ pub fn node_get(shell: State<'_, Arc<Shell>>) -> NodeInfo { shell.info() }
 /// core against the new node; the queue for the old one stays on disk,
 /// untouched, because journals are per node.
 #[tauri::command]
-pub async fn node_set(
-	app: AppHandle,
+pub async fn node_set<R: Runtime>(
+	app: AppHandle<R>,
 	shell: State<'_, Arc<Shell>>,
 	node: String,
 ) -> Result<NodeInfo, String> {
@@ -79,8 +79,8 @@ pub fn log(level: String, message: String) {
 /// Both of them number their request ids from 1, so the stream is the only
 /// thing that keeps one from answering the other's questions.
 #[tauri::command]
-pub async fn socket_send(
-	app: AppHandle,
+pub async fn socket_send<R: Runtime>(
+	app: AppHandle<R>,
 	shell: State<'_, Arc<Shell>>,
 	text: String,
 	stream: Option<String>,
@@ -137,8 +137,8 @@ pub async fn socket_send(
 /// `SocketMessage` rather than by hand, so `id`/`type`/`value` are omitted
 /// exactly where the node omits them (`SocketDB` reads the difference: a
 /// missing `value` leaves a subscription alone, a `null` one clears it).
-fn reply(
-	app: &AppHandle,
+fn reply<R: Runtime>(
+	app: &AppHandle<R>,
 	stream: &str,
 	id: usize,
 	resource: String,
@@ -200,8 +200,8 @@ pub fn cached(shell: State<'_, Arc<Shell>>, resource: String) -> Option<String> 
 /// The transport shim behind the bridge's `fetch`: one HTTP request to the
 /// configured node, with the core's cookie on it.
 #[tauri::command]
-pub async fn http_fetch(
-	app: AppHandle,
+pub async fn http_fetch<R: Runtime>(
+	app: AppHandle<R>,
 	shell: State<'_, Arc<Shell>>,
 	request: HttpRequest,
 ) -> Result<HttpReply, String> {
@@ -219,8 +219,8 @@ pub async fn http_fetch(
 /// A cancelled sheet is a quiet Ok: the member changed their mind, and
 /// nothing went wrong.
 #[tauri::command]
-pub async fn download(
-	app: AppHandle,
+pub async fn download<R: Runtime>(
+	app: AppHandle<R>,
 	shell: State<'_, Arc<Shell>>,
 	url: String,
 	name: Option<String>,

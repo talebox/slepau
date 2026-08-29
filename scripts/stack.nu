@@ -224,6 +224,21 @@ export def "stack up" [
 	}
 }
 
+# The door goes dark: nginx stops, the services stay warm. What a phone
+# leaving wifi sees (connection refused) — the airplane-mode step of the
+# app lane (docs/app_testing.md).
+export def "stack pause-door" [--dir: string] {
+	let t = ($dir | default (stack_dir) | path expand)
+	let pid = (pid_of $"($t)/logs/nginx.pid")
+	if $pid != null { do -i { ^kill $pid } }
+}
+
+# …and the door returns.
+export def "stack resume-door" [--dir: string] {
+	let t = ($dir | default (stack_dir) | path expand)
+	^nginx -p $t -c nginx.conf -g "pid logs/nginx.pid;"
+}
+
 # Tears a stack down. Best-effort: SIGINT propagates to the process group, so
 # the pids are often already gone by the time we look.
 export def "stack down" [--dir: string] {

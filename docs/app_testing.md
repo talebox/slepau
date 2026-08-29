@@ -138,7 +138,9 @@ New env the lane must export: the binary path (`E2E_APP_BIN`) plus what
 **nginx stop/start as primitives** (for airplane mode) — `stack.nu` already
 knows the pid files; expose `stack pause-door` / `stack resume-door` or
 just kill/respawn nginx by pid from the test via a helper the lane passes
-in env. Services keep running; only the door goes dark — that's exactly
+in env. (docs/net_testing.md generalizes this primitive into per-link
+*weather* — slow/silent/flapping doors, not just dark ones; if that shim
+lands first, use it here instead of building stop/start twice.) Services keep running; only the door goes dark — that's exactly
 what a phone leaving wifi sees (connection refused), and it keeps the
 services' DBs warm.
 

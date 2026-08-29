@@ -85,24 +85,21 @@ export const TIERS = [
 	{
 		tier: "blind",
 		name: "Blind holder",
-		means:
-			"Keeps a full, verified copy of everything and can read none of it. The right answer for a cousin with a spare disk.",
+		means: "Holds a full copy of everything, can read none of it.",
 		gets: "Gets nothing that opens anything.",
 		by_link: true,
 	},
 	{
 		tier: "member",
 		name: "Member",
-		means:
-			"Can open what it holds: shows photos and notes to a browser, and stands by to take over.",
+		means: "Opens what it holds, and stands by to take over.",
 		gets: "Gets the family key. You can't take that back.",
 		by_link: true,
 	},
 	{
 		tier: "root",
 		name: "Root",
-		means:
-			"Hands out ids and signs this document. There is normally exactly one.",
+		means: "Signs the document. Exactly one.",
 		gets: "Gets everything, except the root secret — that never travels.",
 		by_link: false,
 	},

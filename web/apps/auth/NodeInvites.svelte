@@ -134,18 +134,6 @@
 	</div>
 {/if}
 
-<p class="custody">
-	<b
-		>If you wouldn't hand them the family albums, invite their node as a
-		blind holder.</b
-	>
-	<br />
-	<span class="hint"
-		>A tier is which keys that box ends up holding, and a key you have
-		handed over is handed over.</span
-	>
-</p>
-
 <div class="field">
 	<span class="field-label">Tier</span>
 	{#each MINTABLE as t}
@@ -325,10 +313,6 @@
 	}
 	.joins h3 {
 		margin-top: 0;
-	}
-	.custody {
-		border-left: 4px solid var(--tone-warn);
-		padding-left: 0.8em;
 	}
 	/* A change of subject, not a rule: 8% of the text color reads as a
 	   seam in both schemes. No <hr>. */

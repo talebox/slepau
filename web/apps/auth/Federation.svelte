@@ -11,7 +11,7 @@
 	import { Link } from "routing";
 	import { at } from "./base";
 	import { notifications } from "@stores/notifications";
-	import { EXAMPLE, hue_of } from "@utils/fed_map";
+	import { hue_of } from "@utils/fed_map";
 	import { plural } from "@utils/utils";
 	import FedMap from "@comps/FedMap.svelte";
 	import { demo } from "@utils/demo";
@@ -88,25 +88,12 @@
 				No rush — every family starts as one box. This page gets
 				interesting at two.
 			</p>
-			<!-- The decision is live right here, so this is where the map has
-			     to be. Fictional boxes, the real renderer. -->
-			<FedMap
-				doc={EXAMPLE}
-				holds={{ lusab: 1, damuh: 1, tuvok: 1 }}
-				tone="ok"
-				max="24rem"
-				title="A family of three: home, the shed, the cousin's."
-			>
-				What a family of three could look like.
-			</FedMap>
-			<p>
-				Your photos stay on your boxes. The cousin's holds a copy it
-				can't even read — that's what a dark window means.
-			</p>
+			<!-- No map here on purpose: this page shows what *is*, and what is
+			     is one box. The fictional family lives in the tour. -->
 			<p class="hint">
-				Inviting your first node starts the family.
-				<Link to={at("/fed/how")}>How this family works</Link> has the
-				full tour.
+				Inviting your first box starts the family —
+				<Link to={at("/fed/how")}>How this family works</Link> is the
+				five-minute tour to take first: boxes, households, copies, pens.
 			</p>
 		</div>
 
@@ -129,6 +116,13 @@
 					{households.length === 1 ? "household" : "households"}
 				</b>
 				— every new thing kept in {doc.copies} places across {doc.spread}.
+			</p>
+			<!-- The tutorial is the map's legend: offer it where the map is,
+			     not just at the bottom of the page. -->
+			<p class="hint">
+				Everything below is in those terms —
+				<Link to={at("/fed/how")}>How this family works</Link> is the
+				tour, if any of them are new.
 			</p>
 			{#each households as [household, nodes] (household)}
 				<h3 class="house" style="--h:{hue_of(household)}">{household}</h3>

@@ -148,14 +148,18 @@ a.button {
    shell's body is full-bleed. Also the island's scroll container — `#island`
    itself can't scroll (it's the fixed-positioning containing block via
    `contain`), so a document island scrolls here instead. `position: absolute`
-   so the percentage-height chain from `#island`'s flex height doesn't collapse. */
+   so the percentage-height chain from `#island`'s flex height doesn't collapse.
+
+   The scroller is the *full* island, not the column — a wheel turned over the
+   side gutters must still scroll the page, and everything above `.doc` is
+   `overflow: hidden`, where a scroll goes to die. So the 800px column is cut
+   by the inline padding instead of `max-width`: same geometry, but the
+   gutters belong to the scroller. */
 .doc {
   position: absolute;
   inset: 0;
   overflow: auto;
-  max-width: 800px;
-  margin: 0px auto;
-  padding: 20px;
+  padding: 20px calc(max(0px, (100% - 800px) / 2) + 20px);
   /* The notch discipline, paid once for every document island: the top
      padding absorbs the serration, and `--notch-inset` tells `.notch-clear`
      descendants how far this column already stands from the viewport's left

@@ -311,10 +311,11 @@ export const with_owner = (doc, dataset, owner) => ({
 // ── the fictional family ────────────────────────────────────────────────
 
 /**
- * *Home, the shed, the cousin's.* The example every teaching screen draws —
- * the smallest family that has something to say: two households of your own
- * so a fire is survivable, and a blind holder somewhere else entirely, which
- * is the argument this project has and the one hardest to say in words.
+ * *Home, and the cousin's.* The example every teaching screen draws — the
+ * smallest family that has something to say: two boxes under your own roof,
+ * so copies alone look safe and aren't, and a blind holder under a different
+ * one, which is the argument this project has and the one hardest to say in
+ * words.
  *
  * Shaped exactly like `GET /auth/fed`, because it goes through the same
  * renderer. If this drifts from the truth the map breaks, loudly.
@@ -339,7 +340,7 @@ export const EXAMPLE = {
 		{
 			name: "damuh",
 			tier: "member",
-			household: "the shed",
+			household: "home",
 			weight: 1,
 			mobile: false,
 			serves: true,
@@ -388,18 +389,18 @@ export const EXAMPLE_MOBILE = with_node(EXAMPLE, {
  */
 export const TEACH = [
 	{
-		holds: { lusab: 1, damuh: 1 },
+		holds: { lusab: 1, damuh: 1, tuvok: 1 },
 		tone: "ok",
-		say: "A photo lands. Sealed, then kept in two houses.",
+		say: "A photo lands. Sealed, then kept on all three boxes.",
 	},
 	{
-		holds: { lusab: 1, damuh: 0 },
+		holds: { lusab: 1, damuh: 1, tuvok: 0 },
 		tone: "bad",
-		say: "The shed's box goes dark. One copy, one household — not safe.",
+		say: "The cousin's box goes dark. Two copies left, one roof — not safe.",
 	},
 	{
-		holds: { lusab: 1, tuvok: 1 },
+		holds: { lusab: 1, damuh: 1, tuvok: 1 },
 		tone: "ok",
-		say: "A third copy lands at the cousin's, which holds it and cannot read it.",
+		say: "It comes back, catches up, and the family breathes again.",
 	},
 ];

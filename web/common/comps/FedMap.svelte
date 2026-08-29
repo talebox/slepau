@@ -42,6 +42,7 @@
 	 * picture of `doc`, which is the whole point of solving the layout server-
 	 * of-truth-side rather than settling it in a simulation.
 	 */
+	import { fade } from "svelte/transition";
 	import { solve, union_vb } from "@utils/fed_map";
 	import { TEXT_DY } from "@utils/gears";
 
@@ -185,13 +186,18 @@
 						height={w.h}
 						rx={w.rx}
 					/>
+					<!-- Copies come and go on a fade — which is also the whole
+					     of what reduced motion is promised, a cross-fade. -->
 					{#each b.dots as d, i (i)}
-						<circle class="halo" cx={d[0]} cy={d[1]} r={b.dot * 1.5} />
-						<circle class="copy" cx={d[0]} cy={d[1]} r={b.dot} />
+						<g transition:fade={{ duration: 300 }}>
+							<circle class="halo" cx={d[0]} cy={d[1]} r={b.dot * 1.5} />
+							<circle class="copy" cx={d[0]} cy={d[1]} r={b.dot} />
+						</g>
 					{/each}
 					{#if b.socket}
 						<circle
 							class="socket"
+							transition:fade={{ duration: 300 }}
 							cx={b.socket[0]}
 							cy={b.socket[1]}
 							r={b.dot}
@@ -316,16 +322,19 @@
 	   so a dot reads at phone width. A socket is the copy that isn't there. */
 	.copy {
 		fill: var(--tone);
+		transition: fill 0.35s ease;
 	}
 	.halo {
 		fill: var(--tone);
 		opacity: 0.22;
+		transition: fill 0.35s ease;
 	}
 	.socket {
 		fill: none;
 		stroke: var(--tone);
 		stroke-width: 0.5;
 		stroke-dasharray: 1.1 0.9;
+		transition: stroke 0.35s ease;
 	}
 
 	.dim {

@@ -5,7 +5,12 @@ lives in `slepau/talebox/src/fed/tests/matrix.rs` — a module of its own
 so `test matrix` can name it — with the mesh builder, the invariants
 checker, and the fork / poison-pill / epoch-chasm / firehose /
 watcher-lag cells; floor C is the `#[ignore]`d soak at the bottom of the
-same file. The conn-driver cells and all of floor B are still plans. This doc is the
+same file. The conn driver landed beside it
+(`slepau/talebox/src/fed/tests/conn_driver.rs`): the real `client::conn`
+core against real in-process chunk doors — real websocket upgrade, real
+brotli, real token auth, no test seam — with `roaming_journal` and
+`watcher_lag`'s socket half as its first cells, both under `test matrix`.
+All of floor B is still plans. This doc is the
 catalog and the map; it is the sibling of docs/net_testing.md and
 docs/app_testing.md and assumes docs/testing.md's doctrine throughout.
 
@@ -147,7 +152,7 @@ demotes to a fixture.
 | topology | N boxes; pair, triangle, star, chain; per-box `addrs` or NAT'd | `mesh(seats, epoch)`, `Road` registry connector — built |
 | membership | 1 or 2 root-capable boxes; join/leave mid-cell | `Seat.root` — built; join ceremony as an op — planned |
 | weather | per link, per direction, `Sky` schedules, seeded | built (instrument 1) |
-| drivers | fed ops (seal, sign, pen move); client conn loops (journaled writes, drains); headless client / app shell / dacru mount / uploader / watcher | fed ops built; conn driver planned (the seam exists); the rest are floor B |
+| drivers | fed ops (seal, sign, pen move); client conn loops (journaled writes, drains); headless client / app shell / dacru mount / uploader / watcher | fed ops built; conn driver built (real core against real chunk doors, `fed/tests/conn_driver.rs`); the rest are floor B |
 | faults beyond weather | crash points (seeded SIGKILL mid-write), ENOSPC, clock skew, version skew, real rate limits | all planned; clock skew waits on the `test_clock` seam |
 | scale | op counts, dataset counts, watcher counts; `--load` on floor B for by-hand capacity runs | planned |
 | invariants | same doc epoch everywhere; per-dataset high-water agreement; journal drains exactly once; no rollback below high-water; pen exclusivity | `converged(nodes, datasets, seed)` — built for the first two; the rest land with their drivers |
@@ -160,8 +165,8 @@ demotes to a fixture.
 | `poison_pill` | non-owner forged head refused by ownership; the ceiling band refused and a wedged high-water self-heals, blast radius held | **built**, resolved above |
 | `epoch_chasm` | a 50-epoch gap closes in one fence, no chain replay; late (lower) docs refused | **built** |
 | `firehose_logic` | writers at A and C, many datasets, hundreds of seals under storm → exactly the final seq everywhere, middleman included | **built** — the named cell runs 8×12 per writer; the soak rolls bigger |
-| `roaming_journal` | a conn client queues against A, drains against C; op-id idempotence across doors (chunk's per-box `OpRing` + the D3 carried-head window are the machinery under test) | needs the conn driver wired into the harness |
-| `watcher_lag` | a slow subscriber against a fast writer: `WIRE_QUEUE` lag skips the oldest with a warning, never a disconnect — heads/docs repaired by the next beacon, pings lost finally | **built** at the transport (peer sessions); the client-facing `handle_socket` lag (same shape, common/src/socket.rs) rides with the conn driver |
+| `roaming_journal` | a conn client queues against A, drains against C; op-id idempotence across doors (chunk's per-box `OpRing` — which rides the snapshot a pen-move restore unseals — + the D3 carried-head window over the real fed wire) | **built** — `a_journal_queued_at_one_door_drains_at_its_successor_exactly_once`, plus a driver smoke cell for the first-ever real-client–real-chunk meeting |
+| `watcher_lag` | a slow subscriber against a fast writer: `WIRE_QUEUE` lag skips the oldest with a warning, never a disconnect — heads/docs repaired by the next beacon, pings lost finally | **built**, both halves: the transport (peer sessions, matrix.rs) and the client-facing `handle_socket` lag (conn_driver.rs, `a_client_that_lags_the_fanout_loses_pings_but_never_its_socket`) |
 | `staged_reunion` | non-owner staged write while parted + owner edit of the same resource → merge/conflict copy, never silent loss | wants stage + chunk in the harness; walkthrough 3's pending leg |
 | `clock_skew` | a box ±hours; aging and freshness under skew | waits on `test_clock` |
 
@@ -211,7 +216,7 @@ greps once did.
 | 1 | floor A scaffolding (`mesh`, `converged`) + fork / poison / chasm cells | **done** — three findings pinned |
 | 2 | design decisions on the findings (owner-vs-signer guard; fork refusal or loud surfacing; a wedge rescue path, if any) — then fixes, red-first against the pinned cells | **done** — all three fixed red-first, cells renamed to the new promises |
 | 3 | `firehose_logic`; `test matrix` in nu (floor A names + `--soak`) | **done** |
-| 4 | conn driver into floor A: `client::conn`'s `TestConnector` against a real in-process chunk socket, two doors — unlocks `roaming_journal` and `watcher_lag`'s socket half | next (`watcher_lag`'s wire half landed early — it needed no driver) |
+| 4 | conn driver into floor A: the real `client::conn` core against a real in-process chunk socket, two doors — unlocks `roaming_journal` and `watcher_lag`'s socket half | **done** — and deliberately *not* through `TestConnector` (that seam is unreachable from talebox, and honestly so): the core's default `connect` dials a loopback listener — real upgrade, real brotli, real PASETO cookie |
 | 5 | floor B: `fed.nu` N-node + per-link weather + drivers; first cells `half_open_recovery`, `ping_vs_proxy`, `media_firehose`, `rate_limited_drain` | the real lane work |
 | 6 | `crash_points`, `version_skew`, `fuse_driver`, `full_house`, `staged_reunion`, `clock_skew` | as findings and seams allow |
 
@@ -233,6 +238,19 @@ greps once did.
   three storm roads' worth of pushes, verifies and two `write_json`s per
   accept, per holder). Floor A cells are sized to that budget; bulk
   coordinates belong to the soak, not to a named cell.
+- **The conn-driver cells run in real time, not paused** — a paused clock
+  auto-advances whenever the runtime is idle, which races real TCP
+  readiness and fires the client's real-time timeouts spuriously. Loopback
+  keeps them cheap anyway (all three cells ≈2 s together).
+- **Chunk's `Conf` is process-global**, so in-process doors share one
+  sealed-sequence watch and nothing in the driver seals: acks carry no
+  `seq`, entries clear at ack, and the awaiting-durable tail's crash
+  redrain stays with floor B's `crash_points`. Likewise the pocket's
+  `union/registers` leg needs the one process-global pool and the plane's
+  gossip — two boxes in one process can't both hold them — so the
+  client-side carried-head clearing is pinned with fakes in `client` and
+  for real on floor B. The D3 window itself does ride the real fed wire
+  in `roaming_journal`.
 
 ## Facts verified while building (trust these, skip re-deriving)
 
@@ -271,3 +289,26 @@ greps once did.
   every dataset held) — the triangle section pinned this. An owner-signed
   head relays fine under the ownership check: the check is
   signer-vs-owner, never signer-vs-carrier.
+- The real client core and the real chunk door agree — cookie name,
+  PASETO rules, resource names, the brotli-binary codec both ways, the
+  outcome-reply shape — proven by composition for the first time in the
+  driver's smoke cell. The one part the driver plays that production
+  leaves to nginx is stamping `x-real-ip` (the rate limiter's key
+  extractor answers 500 without it).
+- Cross-door idempotence is the snapshot's doing: chunk's `OpRing` lives
+  inside `DB`, so a `DB → JSON → DB` restore (the bytes a pen-move
+  restore unseals) carries it, and a lost-ack journal re-draining at the
+  new pen gets `Duplicate` acks naming the original ids — nothing lands
+  twice. A journal drain writes only acks back to disk, so a byte copy
+  taken before the drain *is* the lost-ack journal, exactly.
+- A fenced door refuses a roaming client's fresh write with the sentence
+  naming the new owner (through the real socket, as an `Event::Refused`),
+  keeps nothing, and eats nothing — the entry stays journaled and lands
+  at the pen's door as an ordinary create. The union legs on the same
+  session hold the line too: the fenced box answers the offer but refuses
+  the cargo rather than becoming a second carrier.
+- `handle_socket`'s `Lagged` arm behaves like the transport's: 137
+  broadcasts into chunk's 128-queue skip exactly the oldest nine with a
+  warning; the survivor is delivered on the same session, no status
+  change, and the very socket still answers requests. A skipped
+  client-facing ping is lost silently and finally, same as on the wire.

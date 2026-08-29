@@ -51,7 +51,8 @@ export def "test bench" [package: string] {
 
 # The matrix — docs/matrix.md's one entry point over its three floors.
 # Bare, it runs floor A: the named in-process cells
-# (slepau/talebox/src/fed/tests/matrix.rs), milliseconds to seconds each.
+# (slepau/talebox/src/fed/tests/matrix.rs, plus the conn-driver cells
+# beside it in conn_driver.rs), milliseconds to seconds each.
 # `--soak N` is floor C, the lottery: N rolls of the parametrized cells at
 # random coordinates, base seed printed so a run reproduces after the fact
 # (`--seed` pins it). `--cell <name>` will run one floor B cell against
@@ -73,7 +74,9 @@ export def "test matrix" [
 		if ($seed | is-not-empty) { $env.MATRIX_SEED = ($seed | into string) }
 		cargo test -p talebox --lib fed::tests::matrix::the_matrix_soak -- --ignored --nocapture
 	} else {
-		cargo test -p talebox --lib fed::tests::matrix::
+		# Two filters, OR'd by libtest: the named matrix cells, and the
+		# conn-driver cells (real client core against real chunk doors).
+		cargo test -p talebox --lib -- fed::tests::matrix:: fed::tests::conn_driver::
 	}
 }
 

@@ -87,6 +87,11 @@ path = "tests/it/main.rs"
 # No HTTP client: it writes the requests, so the test depends on nothing
 # the binary doesn't.
 pasetors.workspace = true
+# The conn driver (`src/fed/tests/conn_driver.rs`) spawns the real client
+# core against real in-process chunk doors. `conn` is the websocket half
+# the shipped node never carries — a dev-dependency, so no release binary
+# grows a client of itself.
+client = { workspace = true, features = ["conn"] }
 # `tests/it/release.rs` reads the `release_rollback` record back out of the
 # node's own log — "the vreji record says so" is half of M3's acceptance,
 # so it is asserted rather than eyeballed.

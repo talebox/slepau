@@ -1,0 +1,647 @@
+//! The conn driver — build-order step 4 of docs/matrix.md: the real
+//! `client::conn` core against the real chunk websocket, in one process.
+//!
+//! `client/src/conn.rs`'s own tests ride a hand-written fake server over a
+//! duplex pipe (`brotli: false`); `slepau/chunk/src/socket.rs`'s exercise
+//! only their own side. The protocol constants are pinned separately on
+//! each side — a promise of agreement, never a test of it. This driver is
+//! where the two halves finally meet: a **real chunk router on a loopback
+//! TCP listener** (chunk's production layer stack — auth middleware, rate
+//! limit, fence, the brotli-binary socket at `/stream`), dialed by the
+//! client core's **default real `connect` path** — real websocket upgrade,
+//! real brotli, real PASETO cookie. No test seam is reachable from here
+//! (`client::conn::TestConnector` is `#[cfg(test)]` inside the client
+//! crate), and that is the point: what these cells prove, they prove of
+//! the shipped wire.
+//!
+//! ## The harness contract (what a cell may lean on)
+//!
+//! - [`Door`] / [`door`] / [`door_at`] — one real chunk door: its own DB,
+//!   fence and client fanout behind a loopback listener. The driver plays
+//!   exactly one part production leaves to nginx: it stamps `x-real-ip`.
+//! - [`core_at`] — the real client core, spawned the way the app spawns
+//!   it, with a token minted under the very keypair the door verifies.
+//! - [`token`] — a PASETO v4.public session for a user, `iss`/`aud`
+//!   `talebox`, signed with `auth::validate::KP` — what a login would set.
+//! - the event helpers ([`online`], [`acked`], [`plucked`], [`stopped`])
+//!   — waiting on the core's event stream in real time (these cells are
+//!   **not** `start_paused`: a paused clock races real TCP readiness and
+//!   fires real-time timeouts spuriously).
+//!
+//! ## Honest limits (named, per house rule)
+//!
+//! - **Chunk's `Conf` is process-global**, so every in-process door shares
+//!   one sealed-sequence watch and nothing here seals — acks carry no
+//!   `seq`, entries clear at ack, and the awaiting-durable tail's redrain
+//!   leg stays with floor B's `crash_points`.
+//! - **The pocket's registers leg needs process-global singletons** (the
+//!   one pool, the plane's gossip), which two boxes in one process cannot
+//!   both hold — the client-side carried-head clearing via
+//!   `union/registers` is pinned with fakes in `client` and for real on
+//!   floor B. The D3 window itself *does* ride the real fed wire here.
+
+use std::sync::{Once, RwLock};
+
+use chunk::db::DB as ChunkDB;
+use client::{
+	conn::{Config, Event, Handle, Status},
+	journal::Outcome,
+};
+use common::utils::LockedAtomic;
+use tokio::{net::TcpListener, sync::mpsc};
+
+use super::*;
+
+/// How long a cell waits for anything on a real loopback wire before
+/// calling it lost. Generous because the suite runs wide under `cargo
+/// test`; the happy paths finish in milliseconds.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Points auth's keypair, revocation and device files at a scratch dir
+/// under `.tmp/`, and vreji records at the workspace test log — the same
+/// bootstrap `auth::test_env::init` does, restated here because that one
+/// is `pub(crate)`. Runs before anything dereferences
+/// [`auth::validate::KP`], i.e. before the first door or token.
+pub(crate) fn bootstrap() {
+	static ONCE: Once = Once::new();
+	ONCE.call_once(|| {
+		use pasetors::{
+			keys::{AsymmetricKeyPair, Generate},
+			version4::V4,
+		};
+		let dir = std::path::Path::new(concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/../../.tmp/test_talebox_conn_keys"
+		));
+		fs::remove_dir_all(dir).ok();
+		fs::create_dir_all(dir).unwrap();
+		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
+		fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
+		fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
+		common::test_env::log_db();
+	});
+}
+
+/// A real session for `user`, exactly as a login would set the `auth`
+/// cookie: PASETO v4.public, `iss`/`aud` `talebox`, an hour of life,
+/// signed with the keypair every door's `authenticate` verifies against.
+pub(crate) fn token(user: &str) -> String {
+	bootstrap();
+	use pasetors::{claims::Claims, public};
+	let mut claims = Claims::new().unwrap();
+	claims.issuer("talebox").unwrap();
+	claims.audience("talebox").unwrap();
+	claims.add_additional("user", user.to_owned()).unwrap();
+	public::sign(&auth::validate::KP.secret, &claims, None, None).unwrap()
+}
+
+/// One real chunk door: chunk's production router — the same
+/// [`chunk::serve::router`] `build` mounts, auth middleware, rate limit,
+/// fence and the brotli websocket at `/stream` included — behind a
+/// loopback listener, with a DB and a client fanout of its own.
+pub(crate) struct Door {
+	/// `http://127.0.0.1:<port>` — what [`core_at`]'s `node` takes, and
+	/// what a `Config` in the app would say.
+	pub(crate) node: String,
+	/// The door's live DB: seed it before, assert on it after. What a
+	/// write lands in, and where the op ring lives.
+	pub(crate) db: LockedAtomic<ChunkDB>,
+	/// The door's client fanout: a send here reaches every connected
+	/// socket, exactly as chunk's own edit pings do. Production capacity
+	/// (128, `chunk::serve::build`'s), so a lag cell measures the real
+	/// queue and not a convenient one.
+	pub(crate) resource_tx: ResourceSender,
+	_shutdown: watch::Sender<()>,
+}
+
+/// Boots a [`Door`] on any free loopback port. `fence` decides what the
+/// door refuses — [`Fence::solo`] fences nothing, `Fence::of(node.fed, …)`
+/// answers out of the doc in force, per request, exactly as production.
+pub(crate) async fn door(fence: Fence, db: LockedAtomic<ChunkDB>) -> Door {
+	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	door_at(listener, fence, db).await
+}
+
+/// [`door`] on a listener the caller bound — how a cell brings a door up
+/// at the very address a client has been dialing in vain.
+pub(crate) async fn door_at(
+	listener: TcpListener,
+	fence: Fence,
+	db: LockedAtomic<ChunkDB>,
+) -> Door {
+	bootstrap();
+	let addr = listener.local_addr().unwrap();
+	let (shutdown, shutdown_rx) = watch::channel(());
+	let resource_tx = broadcast::channel(128).0;
+	let cache = Arc::new(RwLock::new(common::Cache::default()));
+	let app = chunk::serve::router(
+		fence,
+		None,
+		db.clone(),
+		cache,
+		resource_tx.clone(),
+		shutdown_rx,
+	)
+	// The one part nginx plays that the driver has to: the rate limiter's
+	// key extractor answers 500 without an `x-real-ip`.
+	.layer(axum::middleware::from_fn(
+		|mut req: axum::extract::Request, next: axum::middleware::Next| async {
+			req.headers_mut().insert(
+				"x-real-ip",
+				axum::http::HeaderValue::from_static("127.0.0.1"),
+			);
+			next.run(req).await
+		},
+	));
+	tokio::spawn(async move {
+		axum::serve(
+			listener,
+			app.into_make_service_with_connect_info::<SocketAddr>(),
+		)
+		.await
+		.ok();
+	});
+	Door {
+		node: format!("http://{addr}"),
+		db,
+		resource_tx,
+		_shutdown: shutdown,
+	}
+}
+
+/// Spawns the real client core against `node` — the `Config` the app
+/// builds (`brotli: true`, chunk's real stream path, the primary
+/// connection's whoami and sealed probes) with a [`token`] for `user`.
+///
+/// `journal` is the phone's disk: reopen the same directory across cores
+/// and the queue is exactly what survived — which is how a cell says
+/// "the same device, later, somewhere else".
+pub(crate) fn core_at(
+	node: &str,
+	journal: &std::path::Path,
+	user: &str,
+) -> (Handle, mpsc::UnboundedReceiver<Event>) {
+	let cfg = Config {
+		node: node.to_owned(),
+		stream: "/stream".into(),
+		brotli: true,
+		primary: true,
+		pocket: None,
+	};
+	let journal = Journal::open(journal).expect("a journal directory");
+	client::conn::spawn(cfg, Some(token(user)), journal)
+}
+
+/// Waits for the next event `pick` claims, letting everything else pass —
+/// status noise, pending counts and broadcasts arrive interleaved, and a
+/// cell asserts on the ones it names. Panics, naming `what`, after
+/// [`PATIENCE`] or if the core stops first.
+pub(crate) async fn plucked<T>(
+	rx: &mut mpsc::UnboundedReceiver<Event>,
+	what: &str,
+	mut pick: impl FnMut(Event) -> Option<T>,
+) -> T {
+	let deadline = time::Instant::now() + PATIENCE;
+	loop {
+		match time::timeout_at(deadline, rx.recv()).await {
+			Ok(Some(event)) => {
+				if let Some(v) = pick(event) {
+					return v;
+				}
+			},
+			Ok(None) => panic!("the core stopped while waiting for {what}"),
+			Err(_) => panic!("timed out waiting for {what}"),
+		}
+	}
+}
+
+/// Waits until the core says `Online`, poking it along — a core sitting
+/// out an offline backoff dials on the poke instead of in a minute, which
+/// is exactly what the app's foreground resume does.
+pub(crate) async fn online(handle: &Handle, rx: &mut mpsc::UnboundedReceiver<Event>) {
+	let deadline = time::Instant::now() + PATIENCE;
+	loop {
+		handle.poke();
+		match time::timeout(Duration::from_millis(200), rx.recv()).await {
+			Ok(Some(Event::Status(Status::Online))) => return,
+			Ok(Some(_)) => {},
+			Ok(None) => panic!("the core stopped while dialing"),
+			Err(_) if time::Instant::now() < deadline => {},
+			Err(_) => panic!("timed out waiting to come online"),
+		}
+	}
+}
+
+/// Collects the next `n` acks: `(op, outcome, landed id)`.
+pub(crate) async fn acked(
+	rx: &mut mpsc::UnboundedReceiver<Event>,
+	n: usize,
+) -> Vec<(String, Outcome, Option<String>)> {
+	let mut out = Vec::new();
+	while out.len() < n {
+		let got = plucked(rx, "an ack", |event| match event {
+			Event::Acked {
+				op, outcome, id, ..
+			} => Some((op, outcome, id)),
+			_ => None,
+		})
+		.await;
+		out.push(got);
+	}
+	out
+}
+
+/// Stops a core and waits for it to say so. The journal directory is only
+/// safe to reopen once the task that owned it is gone, and "gone" is the
+/// event channel closing.
+pub(crate) async fn stopped(handle: &Handle, rx: &mut mpsc::UnboundedReceiver<Event>) {
+	handle.shutdown();
+	let deadline = time::Instant::now() + PATIENCE;
+	loop {
+		match time::timeout_at(deadline, rx.recv()).await {
+			Ok(Some(_)) => {},
+			Ok(None) => return,
+			Err(_) => panic!("the core never stopped"),
+		}
+	}
+}
+
+/// A journal directory, byte for byte — the state of a phone whose
+/// session died before any ack arrived, since acks are the only thing a
+/// drain ever writes back into the files.
+pub(crate) fn copied(from: &std::path::Path, to: &std::path::Path) {
+	fs::create_dir_all(to).unwrap();
+	for entry in fs::read_dir(from).unwrap() {
+		let path = entry.unwrap().path();
+		if path.is_file() {
+			fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+		}
+	}
+}
+
+/// `DB → JSON → DB` — the bytes a pen-move restore unseals, ring
+/// included: "the OpRing lives inside `DB` so it serializes and ships
+/// with backups, and a restored owner still refuses to double-apply"
+/// (`chunk::db::ops`). The seal/unseal crypto around exactly these bytes
+/// is pinned in the pool's own tests.
+pub(crate) fn restored(db: &LockedAtomic<ChunkDB>) -> LockedAtomic<ChunkDB> {
+	let plain = serde_json::to_vec(&*db.read().unwrap()).unwrap();
+	Arc::new(RwLock::new(serde_json::from_slice(&plain).unwrap()))
+}
+
+/// The raw value a door holds for a chunk, for asserting what landed.
+pub(crate) fn value_at(db: &LockedAtomic<ChunkDB>, id: &str) -> Option<String> {
+	db.read()
+		.unwrap()
+		.get_chunk_(id.parse().ok()?)
+		.map(|v| v.read().unwrap().chunk().value.clone())
+}
+
+// ── the smoke cell ───────────────────────────────────────────────────────
+
+/// **The real client core and the real chunk door meet for the first
+/// time, and agree.** One journaled create rides the real websocket —
+/// real upgrade, real PASETO cookie through `auth::validate::authenticate`,
+/// real brotli-binary both ways — lands in the door's DB under the
+/// client-minted id, and the ack round-trips into the journal. Then the
+/// read-modify-write handshake: the view's `value_hash` comes back over
+/// the same socket and an edit against it fast-forwards.
+///
+/// Every leg here was pinned separately before (the client against a
+/// text-mode fake, chunk against synthetic messages); none of it had ever
+/// crossed a wire whole. If the two sides disagreed about the cookie
+/// name, the token rules, a resource name or the binary codec, this cell
+/// is where it shows.
+#[tokio::test]
+async fn a_real_client_lands_a_journaled_write_in_a_real_chunk_door() {
+	let tmp = TmpDir::new("conn_smoke");
+	let door = door(
+		Fence::solo("kilim", "kilim/chunk"),
+		Arc::new(RwLock::new(ChunkDB::default())),
+	)
+	.await;
+	let (handle, mut rx) = core_at(&door.node, &tmp.0.join("journal"), "john");
+
+	// A create under a client-minted id, the way the app makes one
+	// (docs/offline.md): journal first, drained on connect.
+	let id = client::proto::mint_op();
+	handle.write(&format!("chunks/{id}/value"), "# Milk\noat, two", None);
+	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created, "a fresh id creates");
+	assert_eq!(
+		landed.as_deref(),
+		Some(id.as_str()),
+		"under the id we minted"
+	);
+	assert_eq!(
+		landed.as_deref(),
+		Some(id.as_str()),
+		"under the id we minted"
+	);
+	assert_eq!(
+		value_at(&door.db, &id).as_deref(),
+		Some("# Milk\noat, two"),
+		"and the bytes are in the door's DB"
+	);
+
+	// The read leg, over the same brotli socket: the edit view carries the
+	// value hash the next write's `base` is made against.
+	let view = handle
+		.request(&format!("chunks/{id}"), None)
+		.await
+		.expect("the door answers reads")
+		.expect("with a view");
+	let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+	let base = view["value_hash"]
+		.as_str()
+		.expect("the edit view names its hash");
+
+	handle.write(
+		&format!("chunks/{id}/value"),
+		"# Milk\noat, three",
+		Some(base),
+	);
+	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Applied, "a matching base fast-forwards");
+	assert_eq!(
+		value_at(&door.db, &id).as_deref(),
+		Some("# Milk\noat, three")
+	);
+
+	stopped(&handle, &mut rx).await;
+}
+
+// ── roaming_journal (catalog row, floor A) ───────────────────────────────
+
+/// **A journal that queued at one door drains at its successor exactly
+/// once.** The roaming story, end to end on real wires:
+///
+/// 1. The phone queues three notes against its home door A (north's chunk)
+///    while A is down — the real core, really offline. A byte copy of the
+///    journal is taken here: it is exactly the journal of a session whose
+///    acks were all lost, since acks are the only thing a drain writes
+///    back to disk.
+/// 2. A comes up at the same address; the queue drains; three `Created`
+///    acks; three notes in A's DB and three ops in its ring.
+/// 3. **The D3 window rides the real fed wire**: north signs a head
+///    carrying its applied window (the same `OpRing::applied` →
+///    `Applied` conversion the seal loop makes) and east — a second
+///    federated box — receives it whole over a real `/fed/stream` socket.
+/// 4. The pen moves (doc epoch 2 hands `<north>/chunk` to east), and door
+///    C opens on east over a restore of A's snapshot — the ring ships
+///    inside the DB bytes, which is the whole cross-door idempotence
+///    machinery.
+/// 5. The lost-ack journal drains against door C: three `Duplicate` acks
+///    naming the original ids, the journal empties, and **nothing is
+///    double-applied** — C still holds exactly three notes, unchanged.
+/// 6. And the fence half of roaming: a fresh write at the ex-owner's door
+///    is refused with the sentence that names east, stays in the journal,
+///    and lands at door C as an ordinary create. Nothing was lost at any
+///    door, and nothing landed twice.
+#[tokio::test]
+async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
+	let tmp = TmpDir::new("conn_roam");
+	let (journal, journal_roam) = (tmp.0.join("journal"), tmp.0.join("journal_roam"));
+	let (mut a, mut c) = (Box_::new("conn_roam_north"), Box_::new("conn_roam_east"));
+	let e1 = doc_of(&a, &c, 1, None);
+	let (na, nc) = (a.open(&e1), c.open(&e1));
+	let dataset = format!("{}/chunk", a.name);
+
+	// 1. Queue against A while A is down. The port is real and really
+	// closed — taken and given straight back, the reconnect test's trick.
+	let addr = {
+		let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		l.local_addr().unwrap()
+	};
+	let (handle, mut rx) = core_at(&format!("http://{addr}"), &journal, "john");
+	let ids: Vec<String> = (0..3).map(|_| client::proto::mint_op()).collect();
+	for (i, id) in ids.iter().enumerate() {
+		handle.write(
+			&format!("chunks/{id}/value"),
+			&format!("# Roam {i}\nnote"),
+			None,
+		);
+	}
+	plucked(&mut rx, "the queue to hold all three", |event| {
+		matches!(event, Event::Pending { count: 3, .. }).then_some(())
+	})
+	.await;
+	// The lost-ack twin, before any ack can reach the files.
+	copied(&journal, &journal_roam);
+
+	// 2. A comes up at the very address; the drain lands everything.
+	let db_a: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
+	let _door_a = door_at(
+		TcpListener::bind(addr).await.unwrap(),
+		Fence::of(na.fed.clone(), dataset.clone()),
+		db_a.clone(),
+	)
+	.await;
+	online(&handle, &mut rx).await;
+	let landed = acked(&mut rx, 3).await;
+	assert!(
+		landed
+			.iter()
+			.all(|(_, outcome, _)| *outcome == Outcome::Created),
+		"three fresh creates at home: {landed:?}"
+	);
+	let ops: Vec<String> = landed.iter().map(|(op, ..)| op.clone()).collect();
+	for id in &ids {
+		assert!(value_at(&db_a, id).is_some(), "{id} is in A's DB");
+	}
+	stopped(&handle, &mut rx).await;
+
+	// 3. The D3 window rides the real fed wire: the head north signs
+	// carries its ring's applied window, and east receives it whole.
+	let applied: Applied = db_a
+		.read()
+		.unwrap()
+		.applied()
+		.into_iter()
+		.map(|held| (held.user, held.op))
+		.collect();
+	na.heads
+		.accept(&a.head_saying(&dataset, 1, applied))
+		.unwrap();
+	let fed_addr = serve(na.clone()).await;
+	wire_to(nc.clone(), fed_addr).await;
+	until("east to hold north's head", || {
+		nc.heads.high_water(&dataset).unwrap().seq == 1
+	})
+	.await;
+	let head = nc.heads.latest(&dataset).unwrap().expect("the stored head");
+	for op in &ops {
+		assert!(
+			head.head.applied.has("john", op),
+			"east's copy of the head still names {op} — the window survived the wire"
+		);
+	}
+
+	// 4. The pen moves to east, and door C opens over a restore of A's
+	// snapshot — the ring rides inside the DB bytes.
+	let e2 = doc_owning(&a, &c, 2, None, &dataset, &c.name);
+	assert!(na.take_doc(&c.name, &e2));
+	nc.take_doc(&a.name, &e2);
+	until("both boxes on epoch 2", || {
+		na.fed.seen_epoch() == 2 && nc.fed.seen_epoch() == 2
+	})
+	.await;
+	let db_c = restored(&db_a);
+	let door_c = door(Fence::of(nc.fed.clone(), dataset.clone()), db_c.clone()).await;
+
+	// 5. The lost-ack journal drains against door C: duplicates, not
+	// copies. The ring that rode the snapshot answers with the original
+	// outcome, and nothing lands twice.
+	let (handle, mut rx) = core_at(&door_c.node, &journal_roam, "john");
+	let replayed = acked(&mut rx, 3).await;
+	for (op, outcome, landed) in &replayed {
+		assert_eq!(
+			*outcome,
+			Outcome::Duplicate,
+			"{op} was already in the dataset's history"
+		);
+		assert!(
+			landed
+				.as_deref()
+				.is_some_and(|id| ids.iter().any(|v| v == id)),
+			"and the ack names the note it landed on the first time: {landed:?}"
+		);
+	}
+	plucked(&mut rx, "the roaming queue to empty", |event| {
+		matches!(event, Event::Pending { count: 0, .. }).then_some(())
+	})
+	.await;
+	assert_eq!(
+		db_c.read().unwrap().get_chunks("john").len(),
+		3,
+		"exactly the three notes — no copy, no second create"
+	);
+	for (i, id) in ids.iter().enumerate() {
+		assert_eq!(
+			value_at(&db_c, id).as_deref(),
+			Some(format!("# Roam {i}\nnote").as_str()),
+			"and the values are the ones that landed at A"
+		);
+	}
+	stopped(&handle, &mut rx).await;
+
+	// 6. The fence half: the ex-owner refuses a fresh write with the
+	// sentence that names the new pen, keeps nothing, eats nothing.
+	let (handle, mut rx) = core_at(&format!("http://{addr}"), &journal_roam, "john");
+	let fresh = client::proto::mint_op();
+	handle.write(&format!("chunks/{fresh}/value"), "# Late\nnote", None);
+	let reason = plucked(&mut rx, "the fenced refusal", |event| match event {
+		Event::Refused { reason, .. } => Some(reason),
+		_ => None,
+	})
+	.await;
+	assert!(
+		reason.contains(&c.name) && reason.contains("refuses writes"),
+		"the refusal names where the pen went: {reason}"
+	);
+	// Let the union legs finish too: the offer names the fresh op, and a
+	// fenced box must refuse the cargo rather than become a second carrier.
+	time::sleep(Duration::from_millis(500)).await;
+	stopped(&handle, &mut rx).await;
+	assert_eq!(
+		Journal::open(&journal_roam).unwrap().pending_count(),
+		1,
+		"the refused write is still in the journal, not eaten by any door"
+	);
+
+	// …and it lands at the door that holds the pen, an ordinary create.
+	let (handle, mut rx) = core_at(&door_c.node, &journal_roam, "john");
+	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	assert_eq!(landed.as_deref(), Some(fresh.as_str()));
+	assert_eq!(db_c.read().unwrap().get_chunks("john").len(), 4);
+	stopped(&handle, &mut rx).await;
+}
+
+// ── watcher_lag, the socket half (catalog row, floor A) ──────────────────
+
+/// **A client that lags the fanout loses pings and nothing else.** The
+/// fast-writer/slow-subscriber split, now on the client-facing socket:
+/// chunk's fanout is a `broadcast(128)`, and `common::socket`'s
+/// `handle_socket` answers `RecvError::Lagged` by skipping the missed
+/// messages with a warning — never by closing the connection. The
+/// transport twin (`matrix.rs`'s wire-queue cell) pinned the same shape
+/// between peers; this is the last unpinned `Lagged` arm in the stack.
+///
+/// The burst is synchronous — 137 broadcasts into the 128-queue with no
+/// await between them, on the test's single-threaded runtime — so the
+/// socket task provably cannot drain mid-burst and the overflow is
+/// deterministic: the doomed ping is sent first, so it is among the nine
+/// skipped, and the survivor last, so it is among the delivered. What
+/// that costs, by class, is the transport cell's bill again: a skipped
+/// ping is lost silently and finally, and the socket survives to deliver
+/// the next one.
+#[tokio::test]
+async fn a_client_that_lags_the_fanout_loses_pings_but_never_its_socket() {
+	let tmp = TmpDir::new("conn_lag");
+	let db: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
+	let door = door(Fence::solo("kilim", "kilim/chunk"), db).await;
+	let (handle, mut rx) = core_at(&door.node, &tmp.0.join("journal"), "john");
+
+	// Fully up: online, and a round trip proves the dispatch — and
+	// therefore the fanout subscription, which is older — is live.
+	online(&handle, &mut rx).await;
+	handle
+		.request("user", None)
+		.await
+		.expect("a live socket answers");
+
+	// The burst: doomed first (provably among the skipped), 135 of
+	// filler, the survivor last (provably among the delivered).
+	door
+		.resource_tx
+		.send(ResourceMessage::from("conn_lag_doomed"))
+		.unwrap();
+	for _ in 0..135u32 {
+		door
+			.resource_tx
+			.send(ResourceMessage::from("conn_lag_filler"))
+			.unwrap();
+	}
+	door
+		.resource_tx
+		.send(ResourceMessage::from("conn_lag_survivor"))
+		.unwrap();
+
+	// The survivor arrives on the same session: any status change on the
+	// way is a reconnect, which is exactly what lag must not cost.
+	let mut doomed = false;
+	plucked(&mut rx, "the survivor ping", |event| match event {
+		Event::Message(m) if m.resource == "conn_lag_doomed" => {
+			doomed = true;
+			None
+		},
+		Event::Message(m) if m.resource == "conn_lag_survivor" => Some(()),
+		Event::Status(status) => {
+			panic!("a lagged fanout must not cost the session (went {status:?})")
+		},
+		_ => None,
+	})
+	.await;
+	assert!(
+		!doomed,
+		"a skipped ping is lost by design, not re-delivered"
+	);
+
+	// And the very socket still answers — a warning was the whole price.
+	let me = handle
+		.request("user", None)
+		.await
+		.expect("the lagged socket still answers")
+		.expect("with a value");
+	assert!(me.contains("john"));
+	stopped(&handle, &mut rx).await;
+}

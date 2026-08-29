@@ -2196,3 +2196,10 @@ mod matrix;
 // every implementation body fenced off from the author. Failures here are
 // findings, not mistakes.
 mod blind;
+
+// The conn driver (build-order step 4): the real `client::conn` core
+// against real chunk doors on loopback TCP — real upgrade, real brotli,
+// real token auth, no test seam. Its cells are floor A's `roaming_journal`
+// and `watcher_lag`'s socket half; `test matrix` runs this module beside
+// `matrix::`.
+mod conn_driver;

@@ -250,6 +250,37 @@ The first-boot gate (`slepau/talebox/src/first_boot.rs`) is the reference. Match
 - **The ceremony (passphrase, recovery) is the one thing that must not be skimmed.** Cut noise around it, not the ceremony itself.
 
 
+## The blind rule (bug hunting)
+
+When the task is **finding bugs** (matrix cells, adversarial tests, "does
+the system keep its promises"), the test author must NOT read the
+implementation. An author who has read `accept_locked` can only re-derive
+`accept_locked`; the bugs worth money live in the gap between what the
+docs promise and what the code does, and that gap is invisible to anyone
+holding both sides.
+
+Hard rules:
+
+- **The contract is**: `docs/*.md` (esp. `talebox_federation.md`,
+  `talebox_family.md`, `offline.md`), `docs/promises.toml`, public API
+  signatures/doc-comments, and the test harness helpers. Nothing else.
+- **Fenced off for the author**: function *bodies* in the crate under
+  test, existing test bodies (they encode implementation knowledge),
+  and `docs/matrix.md`'s "facts verified" section.
+- **Enforce it with sub-agents**: spawn a fresh agent with the contract
+  and the harness API in its brief and an explicit list of forbidden
+  paths. A fresh agent has no memory of the source; the orchestrator who
+  has read the source must not author hunt cells itself.
+- **The author writes what SHOULD happen** — asserts the promise, not
+  the behavior. A failing cell is the deliverable, not a mistake to
+  "fix" by weakening the assertion. Never flip an assertion to match
+  observed behavior; report it as a finding.
+- **Only the fixer reads source.** Once a cell is red, a separate pass
+  (separate agent or the orchestrator) reads the implementation, decides
+  bug-vs-wrong-expectation with the user, and fixes red-first.
+- Findings land in `docs/matrix.md`'s findings section either way — a
+  wrong expectation usually means the *doc* lied, which is its own bug.
+
 ## Gotchas
 
 - The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`dev up` is all three).

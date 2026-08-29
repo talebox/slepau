@@ -2182,3 +2182,17 @@ fn a_doc_address_parses_the_way_a_client_reads_one() {
 	// either a failed dial or a plaintext one.
 	assert!(address("south.example:4000").is_err());
 }
+
+// ── floor A: the matrix ──────────────────────────────────────────────────────
+//
+// docs/matrix.md's first floor — topology × roots × weather × operations —
+// lives in `tests/matrix.rs`, a module of its own so the one entry point
+// can name it: `test matrix` runs `fed::tests::matrix::` and nothing else,
+// and `--soak` reaches floor C's lottery at the bottom of that file.
+mod matrix;
+
+// Floor A's blind cells — authored from the contract only (AGENTS.md's
+// blind rule): docs + promises.toml + this file's helper signatures, with
+// every implementation body fenced off from the author. Failures here are
+// findings, not mistakes.
+mod blind;

@@ -25,7 +25,9 @@ exists:
 Still open, deliberately: scripted lane *checks* under weather (half-open
 recovery, ping-vs-proxy under storm — today those are by-hand
 `fed weather` sessions), and `fed link down` absorbing into
-`weather refuse`.
+`weather refuse`. Both are now owned by docs/matrix.md's floor B catalog
+(`half_open_recovery`, `ping_vs_proxy`), where this plan's successor
+lives.
 
 And the instrument's first catch, hours old: one-way silence starves head
 delivery **both** ways — a head's body is pushed by its owner on seeing
@@ -38,14 +40,19 @@ ownership check — so heads and docs both relay through a middleman, and
 the starvation is a fact about pairs, not the protocol. Pinned in the
 `three in a triangle` section of `fed/tests.rs`.)
 
-The second catch came from step 5, day one: a write whose reply dies in a
-**short** silence is stranded forever. `client/src/conn.rs`'s
-`REPLY_TIMEOUT` arm leaves the op journal-marked `is_sent` and only a
-reconnect (`WIRE_SILENT`, 45 s of *no* frames, or a socket error) clears
+The second catch came from step 5, day one: a write whose reply died in a
+**short** silence was stranded forever. `client/src/conn.rs`'s
+`REPLY_TIMEOUT` arm left the op journal-marked `is_sent` and only a
+reconnect (`WIRE_SILENT`, 45 s of *no* frames, or a socket error) cleared
 the marks — so a sub-45 s stall, or a flap whose clear halves keep the
-node's 20 s pings flowing, never redelivers. Pinned red-first in
-`shell_weather.test.js` ("the sky clears" and "flapping door"), which
-stay red until the drain seam is fixed.
+node's 20 s pings flowing, never redelivered. Fixed where it lived: the
+timed-out op arm now un-marks the entry and re-arms the drain, and the
+client-minted op id is what makes the re-send safe against a late reply.
+The pin lives at the cheap layer too — `conn` grew the same connector
+seam `fed::Node` has (`Config::connector`, test-only), and its
+paused-time stall/flap tests re-send in milliseconds — with
+`shell_weather.test.js`'s "the sky clears" and "flapping door" green as
+the stack-level confirmation.
 
 The analysis below is kept as written (it is the map the build followed).
 It is the network sibling of docs/app_testing.md and assumes
@@ -277,7 +284,7 @@ ones stop restating it.
 | 2 | connector seam on `Node` (default = real `dial`); two full nodes in one paused-time test; flap/asymmetry/handover suite | the real work of instrument 1 | **done** |
 | 3 | `tcima` bin + nu module (`fed weather`, shim in `stack up`) | ~300 lines Rust + scripts | **done** |
 | 4 | `fed up --weather`; 2–3 lane checks (half-open recovery, ping-vs-proxy under storm) | scripts + lane checks | **wiring done**; the scripted checks remain |
-| 5 | app lane variants (slow/silent/flap door) — lands with app_testing step 3, same primitive | small once 3 exists | **done** (`shell_weather.test.js`; two scenarios red on purpose, see above) |
+| 5 | app lane variants (slow/silent/flap door) — lands with app_testing step 3, same primitive | small once 3 exists | **done** (`shell_weather.test.js`, all green — see the second catch above) |
 | 6 | seed soak (`#[ignore]`), failing-seed promotion convention written into testing.md | doc + one test | **done** |
 
 One correction the build taught (kept because the table above predates

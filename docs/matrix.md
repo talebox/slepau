@@ -1,0 +1,204 @@
+# The matrix — synthetic scenarios, one entry point, three floors
+
+Status: **floors A and C are live behind the one entry point.** Floor A
+lives in `slepau/talebox/src/fed/tests/matrix.rs` — a module of its own
+so `test matrix` can name it — with the mesh builder, the invariants
+checker, and the fork / poison-pill / epoch-chasm / firehose /
+watcher-lag cells; floor C is the `#[ignore]`d soak at the bottom of the
+same file. The conn-driver cells and all of floor B are still plans. This doc is the
+catalog and the map; it is the sibling of docs/net_testing.md and
+docs/app_testing.md and assumes docs/testing.md's doctrine throughout.
+
+The first cells paid on day one — three findings, pinned, decided, and
+now **fixed red-first** against the pinned cells:
+
+- **The authorization hole (serious) — RESOLVED.** Any enrolled node
+  could sign and push a head for *any other node's* dataset. Now a head's
+  signer must be *entitled* to its dataset — the node its prefix names
+  and/or the doc's explicit `datasets[..].owner` (both, so a pen move
+  never strands the natural owner's history). The doc's ownership travels
+  into `pool` as plain data (`Doc::owner_maps` → `Heads::bind_owners`,
+  applied on every doc delivery beside `enroll`). Datasets with no
+  resolvable owner (unprefixed `auth`, a prefix naming no node, no doc
+  yet) keep chapter-2's verify-any-enrolled; channel datasets keep
+  carrier verification; a box's *own* snapshot of somebody else's dataset
+  into its own store stays legal (chapter-2 replication — every other box
+  refuses that head, which is what closes the hole). Pinned in
+  `a_head_for_anothers_dataset_is_refused_however_enrolled_the_signer`.
+- **The fork silence — RESOLVED.** Beacons now carry a digest of the
+  signed doc in force (`SignedDoc::digest`, blake3 of the signing
+  payload). Equal epoch + different digest is visibly a fork, and it
+  resolves itself: the lower digest wins, the same on every box —
+  `fence_by_delivery` has exactly the winner hand its doc over, and
+  `Fed::accept` takes a same-epoch replacement exactly when it wins that
+  tiebreak (refusing the loser, so resolution converges instead of
+  flapping). Logged loud on both sides; a later single-signed epoch still
+  heals by ordinary delivery. Pinned in
+  `two_roots_signing_the_same_epoch_converge_deterministically`.
+- **The ceiling wedge — RESOLVED.** The top half of the sequence space
+  is a reserved band (`pool::head::SEQ_CEILING = u64::MAX / 2`): any head
+  past it is refused at accept, owner-signed or not, and heads found on
+  disk in the band are never believed. That makes a `high.json` in the
+  band *provably* corrupt — nothing writes one — so it heals
+  deterministically on read: rebuilt from the highest believable head on
+  disk, persisted by the next accept, no human in the loop. Healthy-path
+  monotonicity and the one-dataset blast radius are unchanged. Pinned in
+  `a_poison_head_at_the_ceiling_is_refused_and_a_wedged_high_water_heals`.
+
+## Why
+
+The weather work (docs/net_testing.md) proved a pattern twice in one
+week: a seam plus paused time turns a bug class from "found by a human in
+a multi-minute lane, if ever" into "found by a seeded test in
+milliseconds" — the asymmetric-silence starvation and the stranded-op
+drain bug both walked that road. The matrix generalizes the pattern: stop
+hand-picking scenarios and instead span the *dimensions* the scenarios
+live in — topology, membership, weather, drivers, faults — with
+invariants checked at quiescence, so the combinations nobody thought to
+name get rolled anyway.
+
+Coalescing is the point, but coalescing **cost** would kill it: a single
+command that drives real boxes through every combination is the
+7-minute-lane-nobody-runs, multiplied. So the matrix is one *entry
+point* over three floors, and breadth lives only where a ticket costs
+milliseconds.
+
+## The three floors
+
+| floor | what | cost | randomness |
+|---|---|---|---|
+| **A** | in-process nodes (`fed/tests.rs` harness: `Box_`, `mesh`, `Road`s, weather, connector seams), paused time, invariants at quiescence | ms–s per cell | seeded, printed on failure |
+| **B** | named cells against real boxes: rendered nginx, `tcima` per link, real drivers (client_headless, app_headless, dacru) | minutes per cell | **none** — fixed profiles only |
+| **C** | floor A cells with random coordinates in bulk (the soak, `#[ignore]`d) | seconds–minutes, by hand | the lottery |
+
+One command owns them (`scripts/test.nu`):
+
+```
+test matrix                     # floor A named cells (~11 s)
+test matrix --soak 200          # floor C; --seed replays a losing ticket
+test matrix --cell <name>       # one floor B cell, real boxes — planned
+```
+
+A failing cell prints its full coordinates — topology, weather, ops,
+seed — and docs/testing.md's promotion convention applies unchanged:
+coordinates become a named test; a named test that stops reproducing
+demotes to a fixture.
+
+## The dimensions
+
+| axis | values | machinery |
+|---|---|---|
+| topology | N boxes; pair, triangle, star, chain; per-box `addrs` or NAT'd | `mesh(seats, epoch)`, `Road` registry connector — built |
+| membership | 1 or 2 root-capable boxes; join/leave mid-cell | `Seat.root` — built; join ceremony as an op — planned |
+| weather | per link, per direction, `Sky` schedules, seeded | built (instrument 1) |
+| drivers | fed ops (seal, sign, pen move); client conn loops (journaled writes, drains); headless client / app shell / dacru mount / uploader / watcher | fed ops built; conn driver planned (the seam exists); the rest are floor B |
+| faults beyond weather | crash points (seeded SIGKILL mid-write), ENOSPC, clock skew, version skew, real rate limits | all planned; clock skew waits on the `test_clock` seam |
+| scale | op counts, dataset counts, watcher counts; `--load` on floor B for by-hand capacity runs | planned |
+| invariants | same doc epoch everywhere; per-dataset high-water agreement; journal drains exactly once; no rollback below high-water; pen exclusivity | `converged(nodes, datasets, seed)` — built for the first two; the rest land with their drivers |
+
+## The catalog — floor A
+
+| cell | pins | status |
+|---|---|---|
+| `fork_two_roots` | equal-epoch divergent docs converge deterministically (lower digest wins); a later single-signed epoch still heals | **built**, resolved above |
+| `poison_pill` | non-owner forged head refused by ownership; the ceiling band refused and a wedged high-water self-heals, blast radius held | **built**, resolved above |
+| `epoch_chasm` | a 50-epoch gap closes in one fence, no chain replay; late (lower) docs refused | **built** |
+| `firehose_logic` | writers at A and C, many datasets, hundreds of seals under storm → exactly the final seq everywhere, middleman included | **built** — the named cell runs 8×12 per writer; the soak rolls bigger |
+| `roaming_journal` | a conn client queues against A, drains against C; op-id idempotence across doors (chunk's per-box `OpRing` + the D3 carried-head window are the machinery under test) | needs the conn driver wired into the harness |
+| `watcher_lag` | a slow subscriber against a fast writer: `WIRE_QUEUE` lag skips the oldest with a warning, never a disconnect — heads/docs repaired by the next beacon, pings lost finally | **built** at the transport (peer sessions); the client-facing `handle_socket` lag (same shape, common/src/socket.rs) rides with the conn driver |
+| `staged_reunion` | non-owner staged write while parted + owner edit of the same resource → merge/conflict copy, never silent loss | wants stage + chunk in the harness; walkthrough 3's pending leg |
+| `clock_skew` | a box ±hours; aging and freshness under skew | waits on `test_clock` |
+
+## The catalog — floor B
+
+Fixed profiles, a handful of cells, each chosen because it adds stack
+reality floor A rightfully mocks — never breadth.
+
+| cell | pins | expected color on arrival |
+|---|---|---|
+| `half_open_recovery` | the dialer against `silent` through real `CONNECT_SECS` and back — net_testing's open check, absorbed | green |
+| `ping_vs_proxy` | the 20 s ping vs nginx's proxy timeouts under storm latency — an nginx claim, untestable elsewhere | unknown |
+| `media_firehose` | scaled-down upload burst (images + video) at A, watcher at C: exactly-once acks, conversion queue drains (`202 + Retry-After` finally automated), seen bytes serve; `--load` scales it by hand | **red** — the cross-node view ping is a named gap (testing.md), and this cell makes it an assertion |
+| `rate_limited_drain` | the drain against real `RATE_LIMIT` settings: 429 must pace, not strand and not hot-loop (`Posted::Unreachable`'s reconnect lean is the suspect) | likely red |
+| `crash_points` | seeded SIGKILL mid-seal / mid-journal-append / mid-doc-accept, restart, invariants; a client restored from an old journal replays without double-apply | unknown |
+| `version_skew` | box N vs N+1 on one wire; an update wave (`Gate::satisfied`) rolling during a silent link | unknown |
+| `fuse_driver` | dacru mount as a writer under weather; an editor against a stalled mount | dacru has no harness at all today |
+| `full_house` | dozens of sockets on one box; `close_for_users` storm during a pen move | unknown |
+
+Floor B needs: `fed.nu` generalized from fixed north/south/pi to N boxes,
+per-link `tcima` shims (the config already takes multiple links), and
+driver steps for client_headless / app_headless / dacru.
+
+## Who asserts what
+
+**The blind rule (AGENTS.md) governs authorship here.** New hunt cells
+are written by an author holding only the contract — docs, promises.toml,
+public signatures, harness helpers — never the implementation; they live
+in `fed/tests/blind.rs`. An author who has read `accept_locked` can only
+re-derive `accept_locked`. Sub-agents enforce the fence: a fresh agent
+has no memory of the source. Only the fixer reads source, and only once
+a cell is red.
+
+docs/testing.md's rule, unchanged: a claim belongs to the cheapest
+harness that can make it honestly. The matrix adds no fourth harness — it
+is a *coordinate system* over the existing ones. Floor A is the weathered
+lib suite grown wider; floor B cells are `test fed`/`test app`-shaped
+lanes with names; floor C is the soak. Anything a floor B cell proves
+that floor A could have proven gets moved down, the way the lane's log
+greps once did.
+
+## Build order
+
+| step | what | status |
+|---|---|---|
+| 1 | floor A scaffolding (`mesh`, `converged`) + fork / poison / chasm cells | **done** — three findings pinned |
+| 2 | design decisions on the findings (owner-vs-signer guard; fork refusal or loud surfacing; a wedge rescue path, if any) — then fixes, red-first against the pinned cells | **done** — all three fixed red-first, cells renamed to the new promises |
+| 3 | `firehose_logic`; `test matrix` in nu (floor A names + `--soak`) | **done** |
+| 4 | conn driver into floor A: `client::conn`'s `TestConnector` against a real in-process chunk socket, two doors — unlocks `roaming_journal` and `watcher_lag`'s socket half | next (`watcher_lag`'s wire half landed early — it needed no driver) |
+| 5 | floor B: `fed.nu` N-node + per-link weather + drivers; first cells `half_open_recovery`, `ping_vs_proxy`, `media_firehose`, `rate_limited_drain` | the real lane work |
+| 6 | `crash_points`, `version_skew`, `fuse_driver`, `full_house`, `staged_reunion`, `clock_skew` | as findings and seams allow |
+
+## Honest limits (named, per house rule)
+
+- **Paused time still leaks wall-clock aging** (`pool::now_secs`,
+  `PEER_DOWN_SECS`) — the `clock_skew` cell waits on the `test_clock`
+  seam rather than pretending.
+- **Load numbers are not a gate.** Floor B's `--load` runs are by-hand;
+  capacity claims vary per machine and a flaking gate is an unused gate.
+- **The browser/webview is not in the matrix.** Pixels and webview
+  realities stay with docs/app_testing.md's lanes 2–3.
+- **FUSE and the kernel are floor B only** — a stalled mount cannot be
+  mocked honestly in-process.
+- **Seeds reproduce with high probability, not certainty** — tokio's
+  scheduler; the promotion convention is the mitigation.
+- **A seal that rides the wire costs ≈80 ms of real time** on the
+  instrument (measured; linear in seal count, indifferent to pacing —
+  three storm roads' worth of pushes, verifies and two `write_json`s per
+  accept, per holder). Floor A cells are sized to that budget; bulk
+  coordinates belong to the soak, not to a named cell.
+
+## Facts verified while building (trust these, skip re-deriving)
+
+- `fence_by_delivery` (common/src/wire.rs) fires on `their_epoch < mine`,
+  **and** on equal epoch when the digests differ and ours wins the
+  tiebreak (lower digest) — so exactly one side of a fork ever sends. A
+  zero digest (a peer that didn't say) is left alone. `Fed::accept`
+  (common/src/federation.rs) takes a same-epoch replacement exactly when
+  it wins the tiebreak; docs below `seen_epoch` are refused (`StaleSeq`).
+- `Heads::accept_locked` (pool/src/head.rs) verifies enrollment *and*
+  ownership (`verify_owned`): a head's signer must be the dataset's
+  prefix-owner key or its explicit doc owner's key — unless the dataset
+  has no resolvable owner, or the head is this box's own (chapter-2
+  self-snapshot). The same check guards reads (`load`), so a forged head
+  already on disk stops being believed. Owner knowledge arrives with
+  every doc delivery (`Heads::bind_owners`, replaced not merged).
+- Sequences past `SEQ_CEILING` (`u64::MAX / 2`) are refused at accept and
+  ignored on read; a high-water found past it heals to the highest
+  believable head on disk (`Heads::high_water`).
+- A fifty-epoch gap closes in one delivery — the fence hands over the
+  doc *in force*, never a chain.
+- Docs and heads both relay through middlemen with no forwarding code
+  (`Node::heard` pushes any stored `SignedHead`; `high_waters` beacons
+  every dataset held) — the triangle section pinned this. An owner-signed
+  head relays fine under the ownership check: the check is
+  signer-vs-owner, never signer-vs-carrier.

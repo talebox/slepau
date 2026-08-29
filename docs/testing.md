@@ -76,6 +76,7 @@ nu -c 'source scripts/source.nu; fed down'
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/it/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
 | The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 73 tests in ~22 s |
 | Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and four named gaps, below |
+| The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill (the owner-vs-signer hole, pinned not fixed), the epoch chasm — catalog and floors in `docs/matrix.md` | `fed/tests.rs` `floor A` section | ✅ first cells; three findings await design decisions |
 
 ## Conventions
 
@@ -416,9 +417,13 @@ The promotion convention, in the order a failure walks it:
   seams (`socket_send` → cache fallback, the offline overlays, the front
   door), which is where the offline bugs of 2026-08 lived. The plan that
   closes this is `docs/app_testing.md`.
-- `client`'s `conn` loop is covered by its pure parts plus the e2e suite;
-  the reconnect/backoff state machine has no unit test (it would need a
-  fake transport, and the e2e run exercises the real one).
+- `client`'s `conn` loop now has the fake transport it was waiting for: a
+  test-only connector seam (`Config::connector`, the same shape as
+  `fed::Node`'s) hands the session a websocket over an in-memory pipe,
+  and paused-time tests in `conn.rs` pin the reply-timeout re-send (the
+  stall and the flap). The reconnect/backoff path itself is still only
+  exercised by the e2e run — the seam makes that test cheap to write
+  when it earns its keep.
 - **Four things the two-node lane is named for and does not assert**, in
   the order they are worth having:
   - *"A ping re-requests a view across nodes"* — the ping plane reaches
@@ -452,12 +457,12 @@ The promotion convention, in the order a failure walks it:
   `fed up --weather` / `fed weather` and `stack up --weather`
   (instrument 2). The app-lane door variants (slow/silent/flapping) are
   built — `web/e2e/shell_weather.test.js` against the weathered twin the
-  `test app` lane now boots — with **two scenarios red on purpose**: a
-  write whose reply dies in a sub-45 s silence or a flap is stranded
-  (`client/src/conn.rs`, the `REPLY_TIMEOUT` arm never re-arms the drain
-  and only a reconnect clears `is_sent`). Red-first per
-  docs/app_testing.md; they stay red until that seam is fixed. What
-  remains of the plan: scripted fed-lane *checks* under weather
+  `test app` lane now boots — and all green: their finding (a write
+  whose reply died in a sub-45 s silence or a flap was stranded until a
+  reconnect) is fixed in `client/src/conn.rs` — the timed-out op is
+  eligible again and the drain re-arms — and pinned at the cheap layer
+  too, by `conn`'s paused-time stall/flap tests over its new connector
+  seam. What remains of the plan: scripted fed-lane *checks* under weather
   (half-open recovery through real `CONNECT_SECS`, the 20 s ping against
   nginx's proxy timeouts under storm latency — today those are by-hand
   `fed weather` sessions).

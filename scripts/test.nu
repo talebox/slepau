@@ -49,6 +49,32 @@ export def "test bench" [package: string] {
 	cargo bench --package $package -- --nocapture
 }
 
+# The matrix — docs/matrix.md's one entry point over its three floors.
+# Bare, it runs floor A: the named in-process cells
+# (slepau/talebox/src/fed/tests/matrix.rs), milliseconds to seconds each.
+# `--soak N` is floor C, the lottery: N rolls of the parametrized cells at
+# random coordinates, base seed printed so a run reproduces after the fact
+# (`--seed` pins it). `--cell <name>` will run one floor B cell against
+# real boxes once floor B exists; the catalog is in docs/matrix.md.
+export def "test matrix" [
+	--soak: int # floor C: this many random-coordinate rolls
+	--seed: int # pin the soak's base seed (a losing ticket's replay)
+	--cell: string # floor B: one named cell against real boxes (planned)
+] {
+	load_env_dev
+
+	if ($cell | is-not-empty) {
+		error make {msg: $"floor B isn't built yet — no cell '($cell)' to run; the catalog and its build order are in docs/matrix.md"}
+	}
+	if ($soak | is-not-empty) {
+		$env.MATRIX_SOAK = ($soak | into string)
+		if ($seed | is-not-empty) { $env.MATRIX_SEED = ($seed | into string) }
+		cargo test -p talebox --lib fed::tests::matrix::the_matrix_soak -- --ignored --nocapture
+	} else {
+		cargo test -p talebox --lib fed::tests::matrix::
+	}
+}
+
 # The full stack, then the suite against it. `--one-binary` runs the
 # identical tests against one `talebox` process instead of three services.
 export def "test e2e" [--release, --one-binary] {

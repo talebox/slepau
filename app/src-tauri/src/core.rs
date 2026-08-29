@@ -6,10 +6,11 @@
 //! sends one straight to the node.
 
 use std::{
+	collections::HashSet,
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicU64, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -23,11 +24,11 @@ use client::{
 	upload::{self, Spool},
 };
 use log::{debug, info, warn};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::http::ShellUploader;
+use crate::{blob_cache::BlobCache, http::ShellUploader};
 
 /// chunk's socket path on the node, and its brotli-binary replies. This
 /// is the core's own stream: the journal drains over it, and it is the
@@ -107,7 +108,9 @@ struct Live {
 }
 
 impl Live {
-	fn kind(&self, signed_in: bool) -> PendingKind {
+	/// `count` is everything waiting — the journal *and* the delete queue —
+	/// so "Syncing" covers a drain of either kind.
+	fn kind(&self, signed_in: bool, count: usize) -> PendingKind {
 		if !signed_in {
 			return PendingKind::SignedOut;
 		}
@@ -116,7 +119,7 @@ impl Live {
 			// Connecting is offline until proven otherwise: a spinner that
 			// might mean "connected" is the lie we're avoiding
 			Status::Connecting | Status::Offline(_) => PendingKind::Offline,
-			Status::Online if self.count > 0 => PendingKind::Syncing,
+			Status::Online if count > 0 => PendingKind::Syncing,
 			Status::Online => PendingKind::Ok,
 		}
 	}
@@ -134,6 +137,18 @@ pub struct Shell {
 	/// Last-known values per resource, with our own queued writes laid over
 	/// them: what the UI sees when it opens with no network.
 	cache: Mutex<Cache>,
+	/// media's last-known answers, in their own namespace: resource names
+	/// are per service (`user`, `views/…` exist on both chunk and media), so
+	/// one map for two streams would answer each with the other's values.
+	media_cache: Mutex<Cache>,
+	/// Notes deleted offline, waiting for the node: plain ids. The journal
+	/// can't say "delete" (an `Entry` is a signed value), so this queue rides
+	/// beside it — see docs/offline.md, "Deletes".
+	deletes: Mutex<Vec<String>>,
+	/// Viewed media bytes, for offline viewing (docs/offline.md, "Media")
+	blobs: Mutex<BlobCache>,
+	/// One mirror walk at a time (see [`resync`])
+	resyncing: AtomicBool,
 	core: Mutex<Option<Handle>>,
 	/// media's stream, read-only. Not the journal's connection.
 	media: Mutex<Option<Handle>>,
@@ -154,6 +169,8 @@ impl Shell {
 		let node = read_node(&data);
 		let cache = Cache::open(cache_path(&data, node.as_deref()))
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
+		let media_cache = Cache::open(media_cache_path(&data, node.as_deref()))
+			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
 		let signed_in = node.is_some()
 			&& FileToken::new(token_path(&data, node.as_deref()))
 				.get()
@@ -167,11 +184,17 @@ impl Shell {
 			DeviceKey::mint()
 		}));
 		info!("This device is {}.", device.id());
+		let deletes = read_deletes(&data, node.as_deref());
+		let blobs = BlobCache::new(blobs_dir(&data, node.as_deref()));
 		Self {
 			data,
 			device,
 			node: Mutex::new(node),
 			cache: Mutex::new(cache),
+			media_cache: Mutex::new(media_cache),
+			deletes: Mutex::new(deletes),
+			blobs: Mutex::new(blobs),
+			resyncing: AtomicBool::new(false),
 			core: Mutex::new(None),
 			media: Mutex::new(None),
 			live: Mutex::new(Live {
@@ -284,20 +307,185 @@ impl Shell {
 	}
 
 	pub fn pending(&self) -> Pending {
+		// Queued deletes are pending writes like any other: they count, they
+		// name their notes, and "Syncing" covers their drain too.
+		let deletes = self.deletes.lock().unwrap().clone();
 		let live = self.live.lock().unwrap();
+		let count = live.count + deletes.len();
+		let mut resources = live.resources.clone();
+		resources.extend(deletes.iter().map(|id| format!("chunks/{id}")));
 		Pending {
-			count: live.count,
-			resources: live.resources.clone(),
-			state: live.kind(self.token().get().is_some()),
+			count,
+			resources,
+			state: live.kind(self.token().get().is_some(), count),
 			synced_at: live.synced_at,
 		}
 	}
 
+	/// What the *journal* still holds — the delete drain waits on this, so a
+	/// queued create can't be deleted before it lands.
+	pub fn journal_count(&self) -> usize { self.live.lock().unwrap().count }
+
 	/// Canonical-as-of-last-sync with our own queued writes on top: the
 	/// cache is written at queue time, so what the user typed offline is
 	/// what the app shows them when it reopens.
+	///
+	/// The list views get this device's own story laid over them — queued
+	/// creates prepended to the notes list, queued deletes filtered out of
+	/// every view — because the node's lists can't know either yet
+	/// (docs/offline.md).
 	pub fn cached(&self, resource: &str) -> Option<String> {
-		self.cache.lock().unwrap().get(resource).map(str::to_owned)
+		if resource == "views/notes" {
+			return self.cached_notes();
+		}
+		let raw = self.cache.lock().unwrap().get(resource).map(str::to_owned);
+		if resource.starts_with("views/") {
+			return raw.map(|v| self.without_deleted(&v));
+		}
+		raw
+	}
+
+	/// The cached notes list with queued creates on top and queued deletes
+	/// gone. A create's row is synthesized from its cached value — the node's
+	/// preview shape, near enough for a list — and prepended, the way the
+	/// node sorts (newest first).
+	fn cached_notes(&self) -> Option<String> {
+		let raw = self
+			.cache
+			.lock()
+			.unwrap()
+			.get("views/notes")
+			.map(str::to_owned);
+		let mut rows: Vec<serde_json::Value> = raw
+			.as_deref()
+			.and_then(|v| serde_json::from_str(v).ok())
+			.unwrap_or_default();
+		let deleted = self.deleted_ids();
+		rows.retain(|row| row_id(row).is_none_or(|id| !deleted.contains(id)));
+		let listed: HashSet<String> = rows
+			.iter()
+			.filter_map(|r| row_id(r).map(str::to_owned))
+			.collect();
+		let pending = self.live.lock().unwrap().resources.clone();
+		let mut fresh = Vec::new();
+		for resource in pending {
+			let Some(id) = resource
+				.strip_prefix("chunks/")
+				.and_then(|r| r.strip_suffix("/value"))
+			else {
+				continue;
+			};
+			if listed.contains(id) || deleted.contains(id) {
+				continue;
+			}
+			let Some(value) = self.cache.lock().unwrap().get(&resource).map(str::to_owned)
+			else {
+				continue;
+			};
+			fresh.push(serde_json::json!({
+				"id": id,
+				"modified": now(),
+				"value": value_short(&value),
+			}));
+		}
+		if raw.is_none() && fresh.is_empty() {
+			return None;
+		}
+		fresh.extend(rows);
+		serde_json::to_string(&fresh).ok()
+	}
+
+	/// A cached view without the notes this device deleted offline. Anything
+	/// that isn't a list of rows passes through untouched.
+	fn without_deleted(&self, raw: &str) -> String {
+		let deleted = self.deleted_ids();
+		if deleted.is_empty() {
+			return raw.to_owned();
+		}
+		let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+			return raw.to_owned();
+		};
+		rows.retain(|row| row_id(row).is_none_or(|id| !deleted.contains(id)));
+		serde_json::to_string(&rows).unwrap_or_else(|_| raw.to_owned())
+	}
+
+	fn deleted_ids(&self) -> HashSet<String> {
+		self.deletes.lock().unwrap().iter().cloned().collect()
+	}
+
+	/// Queues ids the node couldn't be told to delete and hides them from
+	/// the mirror at once: the notes disappear here now, and at home when
+	/// it's back (docs/offline.md, "Deletes").
+	pub fn queue_deletes(&self, ids: &[String]) {
+		let node = self.node();
+		{
+			let mut deletes = self.deletes.lock().unwrap();
+			for id in ids {
+				if !deletes.contains(id) {
+					deletes.push(id.clone());
+				}
+			}
+			write_deletes(&self.data, node.as_deref(), &deletes);
+		}
+		let mut cache = self.cache.lock().unwrap();
+		for id in ids {
+			cache.remove(&format!("chunks/{id}"));
+			cache.remove(&format!("chunks/{id}/value"));
+		}
+	}
+
+	pub fn deletes(&self) -> Vec<String> { self.deletes.lock().unwrap().clone() }
+
+	/// The node answered for these ids — they leave the queue.
+	pub fn confirm_deletes(&self, ids: &[String]) {
+		let node = self.node();
+		let mut deletes = self.deletes.lock().unwrap();
+		deletes.retain(|id| !ids.contains(id));
+		write_deletes(&self.data, node.as_deref(), &deletes);
+	}
+
+	/// Viewed media bytes, by their path-and-query key.
+	pub fn blob_get(&self, key: &str) -> Option<(String, Vec<u8>)> {
+		self.blobs.lock().unwrap().get(key)
+	}
+
+	pub fn blob_put(&self, key: &str, content_type: &str, bytes: &[u8]) {
+		self.blobs.lock().unwrap().put(key, content_type, bytes);
+	}
+
+	/// The node's search, answered from the mirror: a case-insensitive
+	/// substring walk over every value held, newest first — what
+	/// `local_search` (crate::http) serves when the node can't be asked.
+	pub fn search_cached(&self, term: &str) -> Vec<serde_json::Value> {
+		let term = term.trim().to_lowercase();
+		if term.is_empty() {
+			return Vec::new();
+		}
+		let deleted = self.deleted_ids();
+		let cache = self.cache.lock().unwrap();
+		let mut rows: Vec<(u64, serde_json::Value)> = cache
+			.entries()
+			.filter_map(|(resource, value)| {
+				let id = resource.strip_prefix("chunks/")?.strip_suffix("/value")?;
+				if deleted.contains(id) || !value.to_lowercase().contains(&term) {
+					return None;
+				}
+				let modified = cache
+					.get(&format!("chunks/{id}"))
+					.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+					.and_then(|v| v.get("modified")?.as_u64());
+				Some((
+					modified.unwrap_or(0),
+					serde_json::json!({
+						"id": id,
+						"value": value_short(value),
+						"modified": modified,
+					}),
+				))
+			})
+			.collect();
+		rows.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+		rows.into_iter().map(|(_, row)| row).collect()
 	}
 
 	pub fn cache_set(&self, resource: &str, value: &str) {
@@ -306,6 +494,32 @@ impl Shell {
 
 	pub fn cache_remove(&self, resource: &str) {
 		self.cache.lock().unwrap().remove(resource);
+	}
+
+	/// [`cached`](Self::cached), for the stream the question belongs to.
+	pub fn cached_for(&self, stream: &str, resource: &str) -> Option<String> {
+		if stream == MEDIA_STREAM {
+			return self
+				.media_cache
+				.lock()
+				.unwrap()
+				.get(resource)
+				.map(str::to_owned);
+		}
+		self.cached(resource)
+	}
+
+	/// [`cache_set_from_node`](Self::cache_set_from_node), per stream.
+	pub fn cache_set_from_node_for(&self, stream: &str, resource: &str, wire: &str) {
+		if stream == MEDIA_STREAM {
+			self
+				.media_cache
+				.lock()
+				.unwrap()
+				.set(resource, &raw_from_wire(wire));
+		} else {
+			self.cache_set_from_node(resource, wire);
+		}
 	}
 
 	/// Records a value the **node** sent us, in the form the cache (and so
@@ -328,6 +542,9 @@ impl Shell {
 		if let Err(err) = self.cache.lock().unwrap().flush() {
 			warn!("Couldn't persist the cache: {err}");
 		}
+		if let Err(err) = self.media_cache.lock().unwrap().flush() {
+			warn!("Couldn't persist media's cache: {err}");
+		}
 	}
 
 	/// The `value_hash` a write to `resource` is made against: the version
@@ -342,9 +559,11 @@ impl Shell {
 	pub async fn set_node(&self, app: &AppHandle, node: &str) -> Result<NodeInfo, String> {
 		let node = validate_node(node)?;
 		let _held = self.start_lock.lock().await;
-		// The new cache first: if it can't open, nothing has swapped and the
-		// old node keeps running as if we were never asked.
+		// The new caches first: if either can't open, nothing has swapped and
+		// the old node keeps running as if we were never asked.
 		let cache = Cache::open(cache_path(&self.data, Some(&node)))
+			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
+		let media_cache = Cache::open(media_cache_path(&self.data, Some(&node)))
 			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
 		// Retire the old cores *before* the swap: a late pump event or a
 		// pocket token landing after it would file the old node's values
@@ -356,6 +575,11 @@ impl Shell {
 		write_node(&self.data, &node)?;
 		*self.node.lock().unwrap() = Some(node.clone());
 		*self.cache.lock().unwrap() = cache;
+		*self.media_cache.lock().unwrap() = media_cache;
+		// The delete queue and the media bytes are per node, like everything
+		// else under `nodes/`
+		*self.deletes.lock().unwrap() = read_deletes(&self.data, Some(&node));
+		*self.blobs.lock().unwrap() = BlobCache::new(blobs_dir(&self.data, Some(&node)));
 		self.start_inner(app).await;
 		Ok(self.info())
 	}
@@ -527,6 +751,7 @@ async fn pump(
 		}
 		match event {
 			Event::Status(status) => {
+				let online = matches!(&status, Status::Online);
 				let (state, reason) = match &status {
 					Status::Connecting => ("connecting", None),
 					Status::Online => ("online", None),
@@ -540,6 +765,12 @@ async fn pump(
 					serde_json::json!({"state": state, "reason": reason}),
 				);
 				emit(&app, EV_PENDING, shell.pending());
+				// The node is back: what was deleted here leaves for home, and
+				// the mirror catches up with everything this device hasn't seen
+				if online {
+					tokio::spawn(crate::http::drain_deletes(app.clone()));
+					tokio::spawn(resync(app.clone()));
+				}
 			},
 			Event::Message(m) => on_message(&app, &shell, &stream, m),
 			Event::Acked {
@@ -585,8 +816,14 @@ async fn pump(
 				);
 			},
 			Event::Pending { count, resources } => {
+				let drained = count == 0;
 				shell.set_queue(count, resources);
 				emit(&app, EV_PENDING, shell.pending());
+				// The journal just emptied — queued deletes may go now (they
+				// wait for it, so a queued create can't be deleted first)
+				if drained {
+					tokio::spawn(crate::http::drain_deletes(app.clone()));
+				}
 			},
 			// A fresh session arrived by pocket (D7). The core is already
 			// using it; this end makes it survive a restart.
@@ -609,24 +846,25 @@ async fn pump(
 /// A broadcast, or a reply nobody was holding: cache it and hand it to the
 /// webview as text (see `bridge.js` on why text and not binary).
 fn on_message(app: &AppHandle, shell: &Shell, stream: &str, m: SocketMessage) {
-	// Only the core's own stream feeds the cache. Resource names are per
-	// service — `user` and `views/…` exist on both — so caching media's
-	// answers under chunk's keys would hand the editor somebody's photo
-	// stats as a note, and poison the `base` its next write travels with.
-	if stream != MEDIA_STREAM {
-		if let Some(value) = &m.value {
-			if !m.resource.is_empty() {
-				if let Some(resource) = m.resource.strip_suffix("/diff") {
-					// A diff is only meaningful to whoever holds the old value —
-					// the webview does, we don't, and re-implementing chunk's
-					// diff here would be a second source of truth. Re-read the
-					// value instead: the cache stays honest, and so does the
-					// `base` our next write is made against.
-					refresh(app, resource.to_owned());
-				} else {
-					shell.cache_set_from_node(&m.resource, value);
-				}
-			}
+	// Each stream feeds its own cache — resource names are per service
+	// (`user`, `views/…` exist on both), which is why media has its own
+	// namespace instead of being left uncached: one map for two streams
+	// would hand the editor somebody's photo stats as a note, and poison
+	// the `base` its next write travels with.
+	if let Some(value) = &m.value
+		&& !m.resource.is_empty()
+	{
+		if stream == MEDIA_STREAM {
+			shell.cache_set_from_node_for(stream, &m.resource, value);
+		} else if let Some(resource) = m.resource.strip_suffix("/diff") {
+			// A diff is only meaningful to whoever holds the old value —
+			// the webview does, we don't, and re-implementing chunk's
+			// diff here would be a second source of truth. Re-read the
+			// value instead: the cache stays honest, and so does the
+			// `base` our next write is made against.
+			refresh(app, resource.to_owned());
+		} else {
+			shell.cache_set_from_node(&m.resource, value);
 		}
 	}
 	emit_socket(app, stream, &proto::to_text(&m));
@@ -675,6 +913,126 @@ pub async fn flush_loop(app: AppHandle) {
 		tokio::time::sleep(Duration::from_secs(10)).await;
 		app.state::<std::sync::Arc<Shell>>().cache_flush();
 	}
+}
+
+/// Where the mirror keeps its index: the note ids held at last sync, so a
+/// cold start knows what it's serving. The leading slash keeps the key out
+/// of the socket resources' namespace, like [`crate::http::WHOAMI`].
+const IDS: &str = "/talebox/ids";
+
+/// One row of `views/notes` — only what staleness needs (dacru's shape).
+#[derive(Deserialize)]
+struct NoteRow {
+	id: String,
+	#[serde(default)]
+	modified: Option<u64>,
+}
+
+/// The mirror walk (docs/offline.md): the node's list, the dead dropped,
+/// the stale refreshed — so offline reads stop depending on what this
+/// device happened to touch. dacru's `Syncer::resync`, ported. Runs on
+/// every `Online`, one at a time.
+pub async fn resync(app: AppHandle) {
+	let shell = app.state::<Arc<Shell>>().inner().clone();
+	if shell.resyncing.swap(true, Ordering::SeqCst) {
+		return;
+	}
+	resync_walk(&shell).await;
+	shell.resyncing.store(false, Ordering::SeqCst);
+}
+
+async fn resync_walk(shell: &Arc<Shell>) {
+	let Some(handle) = shell.handle() else { return };
+	let list = match handle.request("views/notes", None).await {
+		Ok(Some(v)) => v,
+		Ok(None) => return,
+		Err(reason) => {
+			debug!("No mirror walk: {reason}");
+			return;
+		},
+	};
+	shell.cache_set_from_node("views/notes", &list);
+	let Ok(rows) = serde_json::from_str::<Vec<NoteRow>>(&list) else {
+		warn!("views/notes answered something that isn't a list of notes");
+		return;
+	};
+
+	let pending: Vec<String> = shell.live.lock().unwrap().resources.clone();
+	let is_pending = |resource: &str| pending.iter().any(|r| r == resource);
+	let deleted = shell.deleted_ids();
+	let alive: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+
+	// The dead: ids we hold that the node no longer lists — unless the
+	// journal is still carrying them (a create on its way out is a birth,
+	// not a death).
+	let known: Vec<String> = shell
+		.cached(IDS)
+		.and_then(|v| serde_json::from_str(&v).ok())
+		.unwrap_or_default();
+	for id in &known {
+		if !alive.contains(id.as_str()) && !is_pending(&format!("chunks/{id}/value")) {
+			shell.cache_remove(&format!("chunks/{id}"));
+			shell.cache_remove(&format!("chunks/{id}/value"));
+		}
+	}
+
+	for row in &rows {
+		// A note we're deleting isn't worth re-mirroring
+		if deleted.contains(&row.id) {
+			continue;
+		}
+		// Fresh: the held view already says what the list says
+		let fresh = shell
+			.cached(&format!("chunks/{}", row.id))
+			.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+			.and_then(|v| v.get("modified").and_then(|m| m.as_u64()))
+			.zip(row.modified)
+			.is_some_and(|(have, want)| have == want);
+		if fresh {
+			continue;
+		}
+		let view = format!("chunks/{}", row.id);
+		if let Ok(Some(v)) = handle.request(&view, None).await {
+			shell.cache_set_from_node(&view, &v);
+		}
+		// …but never over a pending write: what the member typed offline
+		// stays what they see, and the node's version lands after the drain
+		let value = format!("chunks/{}/value", row.id);
+		if !is_pending(&value)
+			&& let Ok(Some(v)) = handle.request(&value, None).await
+		{
+			shell.cache_set_from_node(&value, &v);
+		}
+	}
+
+	let mut ids: Vec<&str> = alive.into_iter().collect();
+	ids.sort_unstable();
+	shell.cache_set(IDS, &serde_json::to_string(&ids).unwrap_or_default());
+	shell.cache_flush();
+	info!("Mirror: holding {} notes for offline.", ids.len());
+}
+
+/// A view row's id, wherever the row shape keeps it.
+fn row_id(row: &serde_json::Value) -> Option<&str> { row.get("id")?.as_str() }
+
+/// The node's list preview, re-made here: ten lines or 200 chars,
+/// whichever ends first (`ChunkView::value_short`).
+pub fn value_short(value: &str) -> String {
+	let mut line = 0;
+	let mut chars = 0;
+	value
+		.chars()
+		.take_while(|c| {
+			if line >= 10 || chars >= 200 {
+				return false;
+			}
+			if *c == '\n' {
+				line += 1;
+			}
+			chars += 1;
+			true
+		})
+		.collect()
 }
 
 /// Is this message a write the journal must own?
@@ -793,6 +1151,41 @@ fn spool_path(data: &Path, node: Option<&str>) -> PathBuf {
 /// media's connection needs a journal to be handed; it never gets a write
 fn media_journal_path(data: &Path, node: Option<&str>) -> PathBuf {
 	node_dir(data, node).join("media.journal")
+}
+/// media's last-known answers — its own namespace, beside chunk's
+fn media_cache_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("media_cache.json")
+}
+/// Viewed media bytes, for offline viewing
+fn blobs_dir(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("media_blobs")
+}
+/// Notes deleted offline, waiting for the node
+fn deletes_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("deletes.json")
+}
+
+fn read_deletes(data: &Path, node: Option<&str>) -> Vec<String> {
+	std::fs::read_to_string(deletes_path(data, node))
+		.ok()
+		.and_then(|v| serde_json::from_str(&v).ok())
+		.unwrap_or_default()
+}
+
+/// Persists the delete queue; an empty queue leaves no file behind.
+fn write_deletes(data: &Path, node: Option<&str>, ids: &[String]) {
+	let path = deletes_path(data, node);
+	if ids.is_empty() {
+		std::fs::remove_file(&path).ok();
+		return;
+	}
+	if let Some(dir) = path.parent() {
+		std::fs::create_dir_all(dir).ok();
+	}
+	if let Err(err) = std::fs::write(&path, serde_json::to_string(ids).unwrap_or_default())
+	{
+		warn!("Couldn't keep the delete queue: {err}");
+	}
 }
 
 /// The device key, deliberately **above** `nodes/`: a token is a node's to
@@ -916,17 +1309,19 @@ mod tests {
 			resources: vec![],
 			synced_at: None,
 		};
-		assert_eq!(live.kind(true), PendingKind::Ok);
+		assert_eq!(live.kind(true, live.count), PendingKind::Ok);
 		live.count = 2;
-		assert_eq!(live.kind(true), PendingKind::Syncing);
+		assert_eq!(live.kind(true, live.count), PendingKind::Syncing);
+		// A queued delete is pending like anything else: it syncs too
+		assert_eq!(live.kind(true, live.count + 1), PendingKind::Syncing);
 		// No token: never "syncing", because nothing is going to drain
-		assert_eq!(live.kind(false), PendingKind::SignedOut);
+		assert_eq!(live.kind(false, live.count), PendingKind::SignedOut);
 		live.status = Status::Connecting;
-		assert_eq!(live.kind(true), PendingKind::Offline);
+		assert_eq!(live.kind(true, live.count), PendingKind::Offline);
 		live.status = Status::Offline("Connection lost".into());
-		assert_eq!(live.kind(true), PendingKind::Offline);
+		assert_eq!(live.kind(true, live.count), PendingKind::Offline);
 		live.status = Status::SignedOut;
-		assert_eq!(live.kind(true), PendingKind::SignedOut);
+		assert_eq!(live.kind(true, live.count), PendingKind::SignedOut);
 	}
 
 	#[test]
@@ -983,5 +1378,128 @@ mod tests {
 		live.count = 0;
 		live.mark_synced();
 		assert!(live.synced_at.is_some());
+	}
+
+	fn shell(name: &str) -> Shell {
+		let dir =
+			std::env::temp_dir().join(format!("talebox_app_{name}_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		Shell::open(dir)
+	}
+
+	#[test]
+	fn a_queued_create_rides_on_top_of_the_notes_list() {
+		let shell = shell("create_overlay");
+		// What the node last said, and what the member typed offline (the
+		// cache is written at queue time, so the value is already here)
+		shell.cache_set(
+			"views/notes",
+			r#"[{"id":"babab_dabab","modified":5,"value":"old"}]"#,
+		);
+		shell.cache_set("chunks/kajad_dokot/value", "# Fresh\n\ntyped offline");
+		shell.set_queue(1, vec!["chunks/kajad_dokot/value".into()]);
+
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
+		assert_eq!(rows.len(), 2);
+		// Prepended, the way the node sorts: newest first
+		assert_eq!(rows[0]["id"], "kajad_dokot");
+		assert_eq!(rows[0]["value"], "# Fresh\n\ntyped offline");
+		assert_eq!(rows[1]["id"], "babab_dabab");
+
+		// A pending *edit* of a listed note is not a second row
+		shell.cache_set("chunks/babab_dabab/value", "edited offline");
+		shell.set_queue(2, vec![
+			"chunks/kajad_dokot/value".into(),
+			"chunks/babab_dabab/value".into(),
+		]);
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
+		assert_eq!(rows.len(), 2);
+
+		// No cached list at all: a queued create still makes a list of one,
+		// because the note exists the moment it's queued
+		shell.cache_remove("views/notes");
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
+		assert_eq!(rows.len(), 2, "both queued values synthesize rows");
+	}
+
+	#[test]
+	fn a_deleted_note_is_gone_here_before_its_gone_at_home() {
+		let shell = shell("delete_queue");
+		shell.cache_set(
+			"views/notes",
+			r#"[{"id":"babab_dabab","modified":5},{"id":"kajad_dokot","modified":9}]"#,
+		);
+		shell.cache_set("chunks/babab_dabab", r#"{"id":"babab_dabab","modified":5}"#);
+		shell.cache_set("chunks/babab_dabab/value", "# Old\n");
+
+		shell.queue_deletes(&["babab_dabab".to_owned()]);
+		// …twice is once: the queue holds ids, not requests
+		shell.queue_deletes(&["babab_dabab".to_owned()]);
+		assert_eq!(shell.deletes(), vec!["babab_dabab".to_owned()]);
+
+		// Gone from the mirror at once: the list, the view, the value
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0]["id"], "kajad_dokot");
+		assert_eq!(shell.cached("chunks/babab_dabab/value"), None);
+
+		// …and counted like any other pending write, under the note's name
+		let pending = shell.pending();
+		assert_eq!(pending.count, 1);
+		assert!(pending.resources.contains(&"chunks/babab_dabab".to_owned()));
+
+		// The queue survives a restart: deletes.json is beside the journal
+		let reopened = Shell::open(shell.data.clone());
+		assert_eq!(reopened.deletes(), vec!["babab_dabab".to_owned()]);
+
+		// The node answered: the id leaves the queue, and the file with it
+		shell.confirm_deletes(&["babab_dabab".to_owned()]);
+		assert!(shell.deletes().is_empty());
+		assert!(!deletes_path(&shell.data, shell.node().as_deref()).exists());
+	}
+
+	#[test]
+	fn search_walks_the_mirror_newest_first() {
+		let shell = shell("search");
+		shell.cache_set(
+			"chunks/babab_dabab",
+			r#"{"id":"babab_dabab","modified":10}"#,
+		);
+		shell.cache_set("chunks/babab_dabab/value", "Grocery list\nmilk, eggs");
+		shell.cache_set(
+			"chunks/kajad_dokot",
+			r#"{"id":"kajad_dokot","modified":20}"#,
+		);
+		shell.cache_set("chunks/kajad_dokot/value", "MILK delivery friday");
+		shell.cache_set("chunks/lusab_babad/value", "nothing here");
+
+		// Case-insensitive, newest first
+		let rows = shell.search_cached(" milk ");
+		assert_eq!(rows.len(), 2);
+		assert_eq!(rows[0]["id"], "kajad_dokot");
+		assert_eq!(rows[1]["id"], "babab_dabab");
+
+		// An empty term answers nothing rather than everything
+		assert!(shell.search_cached("  ").is_empty());
+		assert!(shell.search_cached("zebra").is_empty());
+
+		// A note deleted offline is not a search result
+		shell.queue_deletes(&["kajad_dokot".to_owned()]);
+		let rows = shell.search_cached("milk");
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0]["id"], "babab_dabab");
+	}
+
+	#[test]
+	fn a_preview_is_ten_lines_or_200_chars() {
+		// Chunk's own preview shape (`ChunkView::value_short`), re-made here
+		assert_eq!(value_short("x\n".repeat(12).as_str()), "x\n".repeat(10));
+		assert_eq!(value_short(&"a".repeat(300)).chars().count(), 200);
+		assert_eq!(value_short("short"), "short");
 	}
 }

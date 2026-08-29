@@ -201,11 +201,12 @@ pub fn cached(shell: State<'_, Arc<Shell>>, resource: String) -> Option<String> 
 /// configured node, with the core's cookie on it.
 #[tauri::command]
 pub async fn http_fetch(
+	app: AppHandle,
 	shell: State<'_, Arc<Shell>>,
 	request: HttpRequest,
 ) -> Result<HttpReply, String> {
 	let shell = shell.inner().clone();
-	http::forward(&shell, request).await
+	http::forward(&app, &shell, request).await
 }
 
 /// Saves a file from the node where the member chooses.
@@ -311,11 +312,10 @@ fn queue(
 /// The node first, the cache second. Offline is not an error for a read the
 /// cache can answer — that's the whole point of having one.
 ///
-/// Only the core's own stream has a cache: resource names are per service
+/// Each stream reads its own cache: resource names are per service
 /// (`user` and `views/…` exist on both chunk and media), so one map for
-/// two connections would answer each with the other's values. media reads
-/// therefore fail honestly offline, which is what they did before the app
-/// carried them at all.
+/// two connections would answer each with the other's values — which is
+/// why media has its own namespace rather than none (docs/offline.md).
 async fn read(
 	shell: &Shell,
 	stream: &str,
@@ -327,18 +327,15 @@ async fn read(
 		Some(handle) => handle.request(resource, value).await,
 		None => Err(NO_NODE.to_owned()),
 	};
-	let cacheable = stream != core::MEDIA_STREAM;
 	match live {
 		Ok(Some(v)) => {
-			if cacheable {
-				shell.cache_set_from_node(resource, &v);
-			}
+			shell.cache_set_from_node_for(stream, resource, &v);
 			Ok(Some(v))
 		},
 		Ok(None) => Ok(None),
 		Err(reason) => match shell
-			.cached(resource)
-			.filter(|_| cacheable && unreachable(&reason))
+			.cached_for(stream, resource)
+			.filter(|_| unreachable(&reason))
 		{
 			Some(v) => {
 				debug!("{resource} came from the cache ({reason}).");

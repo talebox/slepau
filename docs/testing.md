@@ -356,7 +356,9 @@ only assert the absence of a phrase. They are gone from the lane.
 
 - No DOM/Svelte component tests (would need jsdom or a browser).
 - No real-browser E2E (Playwright-class); the harness drives the real
-  nginx + services with a headless client instead.
+  nginx + services with a headless client instead. **Closing both of these
+  for the app is planned and designed** — a headless shell lane and a
+  pixels lane, see `docs/app_testing.md`.
 - `cargo test` runs the debug profile; serde paths that differ in release
   are only covered by also running `cargo test --release` or
   `test e2e --release`.
@@ -384,7 +386,10 @@ only assert the absence of a phrase. They are gone from the lane.
   webview matrix (WebKitGTK, Android System WebView) is a manual tax, and
   the Android lane needs an SDK/NDK the harness doesn't have. `core.test.js`
   covers everything the shell delegates to the core, which is all the
-  network and all the durability.
+  network and all the durability — but nothing drives the shell's *own*
+  seams (`socket_send` → cache fallback, the offline overlays, the front
+  door), which is where the offline bugs of 2026-08 lived. The plan that
+  closes this is `docs/app_testing.md`.
 - `client`'s `conn` loop is covered by its pure parts plus the e2e suite;
   the reconnect/backoff state machine has no unit test (it would need a
   fake transport, and the e2e run exercises the real one).

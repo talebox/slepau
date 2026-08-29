@@ -1,0 +1,143 @@
+# Offline — the device is a replica
+
+How the Talebox app behaves with no network, and the design that makes it
+one story instead of a pile of special cases.
+
+## The stance — decided
+
+The app's core started with one promise: **never lose a write, never lie
+about a read**. Writes enter the journal first, always; reads the cache
+can't answer fail honestly. That stance kept exactly what you had touched.
+
+This document moves the stance one step: **the device is a replica**. Your
+notes live here first and go home when they can — which is what the app's
+own greeting says, so the code now agrees with it. dacru (the FUSE client)
+crossed this line first, with the same `client` crate; the app core follows
+its pattern.
+
+What that means concretely, per verb:
+
+| verb | offline behaviour | mechanism |
+|---|---|---|
+| edit a note | works | journal (unchanged) |
+| create a note | works | journaled socket write under a client-minted id |
+| read any note | works | the mirror (below) |
+| list views | work, incl. offline creates | mirror + overlay |
+| delete a note | works | queued deletes (below) |
+| search | works over what's here | local fallback over the mirror |
+| upload a photo | works | spool (unchanged) |
+| view a photo | works if seen before | media blob cache (below) |
+| media lists/stats | last-known | media's own cache namespace |
+
+## The mirror
+
+On every `Online`, the core walks `views/notes`, refreshes every note whose
+`modified` moved (`chunks/<id>` and `chunks/<id>/value`), drops the ids the
+node no longer lists, and keeps an id index (`/talebox/ids`) so the next
+cold start knows what it holds. This is dacru's `Syncer::resync`, ported.
+
+Rules the walk keeps:
+
+- **A pending write is never clobbered.** A resource the journal still
+  covers keeps the member's value; the node's version lands after the
+  drain, through the ordinary ack → refresh path.
+- **A pending create is never "dead".** An id the node's list doesn't know
+  is only removed if the journal isn't carrying it.
+- Notes are text; a household's worth is megabytes. The mirror has no cap.
+
+## Creates — client-minted, journaled
+
+`chunks.new` used to be a `PUT /chunk/chunks`, the one door that can't
+queue. In the app it is now what an edit always was: a socket write to
+`chunks/<id>/value` under an id the client mints (32-bit proquint, same as
+`client::proto::mint_op`), with no `base` — which is exactly how the node
+recognizes a create (`write_journaled`). A taken id is re-minted by the
+core, conflict-free. The browser keeps the HTTP door: its socket path
+doesn't journal.
+
+Because the node's `views/notes` can't list a note it hasn't heard of, two
+things cover the gap:
+
+- the create **opens in the editor immediately** (the value read is
+  answered from the cache — queued writes are mirrored at queue time), and
+- the core **overlays journal creates onto the cached `views/notes`**: a
+  synthesized row (`id`, `modified = now`, ten-line preview), prepended, so
+  the notes list shows the note the moment it exists.
+
+Well and graph rows carry props/edges the core would have to fake, so they
+don't get synthesized rows; the note appears there after the drain.
+
+## Deletes — queued beside the journal, not in it
+
+The journal cannot say "delete": an `Entry` is a signed value, and the
+signing domain (`talebox-entry-v1`) is a protocol every stage, replay and
+federation lane understands. Tombstones in the journal are the right
+long-term answer *if* deletes should ever travel signed through stages —
+that day, they inherit this queue. Until then:
+
+- A `DELETE /chunk/chunks` the node can't hear lands in a **per-node delete
+  queue** (`deletes.json`, beside the journal), answered `202 {queued}`.
+- The ids vanish from the mirror immediately (cache entries removed, view
+  rows filtered), and the queue counts into the honesty state like any
+  other pending write.
+- The queue drains when the node is back — **after** the journal is empty,
+  so a queued create can't be deleted before it lands — over the same HTTP
+  door the delete would have taken online. A 2xx confirms; a 4xx also
+  confirms (the node saying "already gone" or "not yours" won't change its
+  mind on retry); anything else stays queued.
+
+Known limit, accepted: the node's delete is unconditional, so a note
+someone else edited after your offline delete still dies. Same property
+the online delete always had — offline just widens the window.
+
+## Search — the node's index, then ours
+
+`POST /chunk/search` unreachable falls back to a case-insensitive substring
+walk over the mirrored values, answered in the shape the search page eats
+(`id`, ten-line preview, `modified` when the view is mirrored), marked
+`x-talebox-cached: 1`. The node's real index (and its ranking) wins
+whenever it can be asked.
+
+## Media
+
+Two different problems, two answers:
+
+- **Bytes** (`GET /media/media/<id>…`): content-addressed and immutable per
+  `(id, version)` — media dedups by blake3 — so viewed media goes into a
+  capped disk LRU (256 MiB, entries ≤ 32 MiB, evicted oldest-first).
+  Offline, the same GET answers from it. Range requests (video playback)
+  are never cached: a window of a stream is not the file.
+- **Views** (media's stream): these were deliberately uncached because
+  resource names collide across services (`user`, `views/…` exist on both
+  chunk and media) in one map. media now has its **own cache namespace**
+  (`media_cache.json` per node), so its lists and stats answer last-known
+  offline like chunk's do.
+
+Uploads were already queued (the spool); unchanged.
+
+## The honesty state is the machine's
+
+"Offline" is a standing state, not news — so it lives on the machine's hue
+channel (`safety`: the serration, the berthed pip, home's ring), not in a
+pill painted over the island. The words (queue count, "Signed out — tap to
+sync") live in the launcher: the tinted frame says *that*, tapping the gear
+says *what*. The old corner pill is gone; it used to sit exactly on the
+editor's close button.
+
+## What still needs the node
+
+- Media bytes never seen from this device.
+- Video seeking (ranges pass through).
+- Share/access changes, settings (`auth` PATCHes) — honest failures.
+- Conflict resolution keeps its own rules (a copy is made *at* the owner).
+
+## Where it lives
+
+| piece | file |
+|---|---|
+| mirror, overlay, delete queue, per-stream caches | `app/src-tauri/src/core.rs` |
+| delete interception, search fallback, media LRU hooks | `app/src-tauri/src/http.rs` |
+| the LRU itself | `app/src-tauri/src/blob_cache.rs` |
+| client-minted creates | `web/apps/chunk/store.js` |
+| machine-state honesty | `web/apps/talebox/Shell.svelte` |
+| cache iteration (search) | `client/src/cache.rs` |

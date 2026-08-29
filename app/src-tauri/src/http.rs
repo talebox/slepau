@@ -17,6 +17,7 @@ use client::{
 };
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 use crate::core::Shell;
 
@@ -79,7 +80,11 @@ pub struct HttpReply {
 	pub body_base64: Option<String>,
 }
 
-pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, String> {
+pub async fn forward(
+	app: &tauri::AppHandle,
+	shell: &Arc<Shell>,
+	req: HttpRequest,
+) -> Result<HttpReply, String> {
 	let node = shell
 		.node()
 		.ok_or("No node configured yet — enter your home address first")?;
@@ -89,6 +94,18 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 
 	let upload = is_upload(&req);
 	let whoami = method == reqwest::Method::GET && path_of(&req.url) == WHOAMI;
+	// The two chunk requests with an offline answer: a delete waits in a
+	// queue, a search walks the mirror (docs/offline.md). Captured before
+	// the body moves into the request.
+	let delete_ids: Option<Vec<String>> = (is_chunk_delete(&req))
+		.then(|| {
+			req
+				.body
+				.as_deref()
+				.and_then(|v| serde_json::from_str(v).ok())
+		})
+		.flatten();
+	let search_term = is_chunk_search(&req).then(|| req.body.clone()).flatten();
 	let mut out = shell.http.request(method, &url).timeout(if upload {
 		UPLOAD_TIMEOUT
 	} else {
@@ -141,6 +158,12 @@ pub async fn forward(shell: &Arc<Shell>, req: HttpRequest) -> Result<HttpReply, 
 			let reason = reason(&err);
 			if let Some(bytes) = keep {
 				return queue_upload(shell, bytes, &mime, &reason).await;
+			}
+			if let Some(ids) = delete_ids {
+				return Ok(queue_deletes(app, shell, ids, &reason));
+			}
+			if let Some(term) = search_term {
+				return Ok(local_search(shell, &term, &reason));
 			}
 			if whoami {
 				if let Some(reply) = cached_whoami(shell, &reason) {
@@ -336,6 +359,9 @@ pub async fn fetch_bytes(
 	let node = shell
 		.node()
 		.ok_or("No node configured yet — enter your home address first")?;
+	// A cacheable media GET remembers its bytes and can answer offline:
+	// media content is immutable under its URL (docs/offline.md, "Media").
+	let blob_key = media_key(&method, url, &headers);
 	let url = resolve(&node, url)?;
 	let mut out = shell.http.request(method, &url).timeout(timeout_for(&url));
 	for (k, v) in &headers {
@@ -348,20 +374,72 @@ pub async fn fetch_bytes(
 		out = out.body(body);
 	}
 
-	let reply = out
-		.send()
-		.await
-		.map_err(|err| format!("Couldn't reach {node}: {}", reason(&err)))?;
+	let reply = match out.send().await {
+		Ok(reply) => reply,
+		Err(err) => {
+			let reason = reason(&err);
+			// Nobody answered — a photo we've seen still shows
+			if let Some((mime, bytes)) = blob_key.as_deref().and_then(|k| shell.blob_get(k)) {
+				debug!("{url} came from the media cache ({reason}).");
+				return Ok(BytesReply {
+					status: 200,
+					headers: vec![
+						("content-type".into(), mime),
+						("x-talebox-cached".into(), "1".into()),
+					],
+					body: bytes,
+				});
+			}
+			return Err(format!("Couldn't reach {node}: {reason}"));
+		},
+	};
 	let status = reply.status().as_u16();
 	let headers = take_headers(shell, &reply);
 	let body = reply
 		.bytes()
 		.await
 		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
+	// Only a whole answer is worth keeping — a 206 is a window of a stream
+	if status == 200
+		&& let Some(key) = &blob_key
+	{
+		let mime = headers
+			.iter()
+			.find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+			.map(|(_, v)| v.as_str())
+			.unwrap_or("application/octet-stream");
+		shell.blob_put(key, mime, &body);
+	}
 	Ok(BytesReply {
 		status,
 		headers,
 		body: body.to_vec(),
+	})
+}
+
+/// The media cache's key for a request, or `None` for one that has no
+/// business in it: only GETs of media content, and never a `Range` — a
+/// window of a stream is not the file. Path and query, origin-independent,
+/// because a version (`?max=500`) is its own bytes.
+fn media_key(
+	method: &reqwest::Method,
+	url: &str,
+	headers: &[(String, String)],
+) -> Option<String> {
+	if method != reqwest::Method::GET || !path_of(url).starts_with("/media/media/") {
+		return None;
+	}
+	if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range")) {
+		return None;
+	}
+	let path = path_of(url);
+	let query = url
+		.split_once('?')
+		.map(|(_, q)| q.split('#').next().unwrap_or(q))
+		.filter(|q| !q.is_empty());
+	Some(match query {
+		Some(q) => format!("{path}?{q}"),
+		None => path.to_owned(),
 	})
 }
 
@@ -396,13 +474,118 @@ async fn queue_upload(
 }
 
 /// Is this the webview handing us a photo? Only media's upload endpoint
-/// counts, and only with bytes on it: a PATCH or a DELETE is a request
-/// that means nothing once it's stale, and journaling it would be us
-/// inventing a queue nobody asked for.
+/// counts, and only with bytes on it: a PATCH is a request that means
+/// nothing once it's stale, and journaling it would be us inventing a
+/// queue nobody asked for.
 fn is_upload(req: &HttpRequest) -> bool {
 	req.method.eq_ignore_ascii_case("POST")
 		&& req.body_base64.is_some()
 		&& path_of(&req.url).trim_end_matches('/') == client::conn::MEDIA_POST
+}
+
+/// Is this the webview deleting notes? The one destructive verb with a
+/// queue (docs/offline.md, "Deletes").
+fn is_chunk_delete(req: &HttpRequest) -> bool {
+	req.method.eq_ignore_ascii_case("DELETE")
+		&& path_of(&req.url).trim_end_matches('/') == "/chunk/chunks"
+}
+
+/// …and searching them, the one read with a local fallback.
+fn is_chunk_search(req: &HttpRequest) -> bool {
+	req.method.eq_ignore_ascii_case("POST")
+		&& path_of(&req.url).trim_end_matches('/') == "/chunk/search"
+}
+
+/// The node wasn't there, so the delete waits beside the journal instead
+/// of failing: the notes disappear here now, and at home when it's back.
+fn queue_deletes(
+	app: &tauri::AppHandle,
+	shell: &Arc<Shell>,
+	ids: Vec<String>,
+	reason: &str,
+) -> HttpReply {
+	shell.queue_deletes(&ids);
+	info!(
+		"The node didn't hear a delete ({reason}); {} waiting.",
+		ids.len()
+	);
+	crate::core::emit(app, crate::core::EV_PENDING, shell.pending());
+	// The ping the node would have sent: every open view re-requests, and
+	// the queued-away notes vanish from the lists at once
+	crate::core::emit_socket(app, crate::core::STREAM, r#"{"resource":"chunks"}"#);
+	HttpReply {
+		status: 202,
+		status_text: "Accepted".into(),
+		headers: vec![("content-type".into(), "application/json".into())],
+		body: serde_json::json!({"queued": true, "ids": ids, "reason": reason}).to_string(),
+		body_base64: None,
+	}
+}
+
+/// The node's search index answered from here: a substring walk over the
+/// mirrored values (docs/offline.md, "Search").
+fn local_search(shell: &Arc<Shell>, term: &str, reason: &str) -> HttpReply {
+	let rows = shell.search_cached(term);
+	info!("Searching here instead ({reason}): {} found.", rows.len());
+	HttpReply {
+		status: 200,
+		status_text: "OK".into(),
+		headers: vec![
+			("content-type".into(), "application/json".into()),
+			("x-talebox-cached".into(), "1".into()),
+		],
+		body: serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()),
+		body_base64: None,
+	}
+}
+
+/// Replays queued deletes once there's somebody to hear them — and only
+/// once the journal is empty, so a queued create can't be deleted before
+/// it lands. A 2xx confirms; so does a 4xx (a node saying "already gone"
+/// or "not yours" won't change its mind on retry); anything else stays
+/// queued for the next `Online`.
+pub async fn drain_deletes(app: tauri::AppHandle) {
+	let shell = app.state::<Arc<Shell>>().inner().clone();
+	let ids = shell.deletes();
+	if ids.is_empty() || shell.journal_count() > 0 {
+		return;
+	}
+	let Some(node) = shell.node() else { return };
+	let Ok(url) = resolve(&node, "/chunk/chunks") else {
+		return;
+	};
+	let mut out = shell
+		.http
+		.delete(&url)
+		.timeout(TIMEOUT)
+		.header("content-type", "application/json");
+	if let Some(token) = shell.token().get() {
+		out = out.header("cookie", format!("auth={token}"));
+	}
+	let sent = out
+		.body(serde_json::to_string(&ids).unwrap_or_default())
+		.send()
+		.await;
+	match sent {
+		Ok(reply) if reply.status().is_success() || reply.status().is_client_error() => {
+			if reply.status().is_success() {
+				info!("{} deletes from here landed at home.", ids.len());
+			} else {
+				warn!(
+					"The node answered {} for a queued delete; letting it go.",
+					reply.status()
+				);
+			}
+			shell.confirm_deletes(&ids);
+			crate::core::emit(&app, crate::core::EV_PENDING, shell.pending());
+			tokio::spawn(crate::core::resync(app.clone()));
+		},
+		Ok(reply) => warn!(
+			"The node kept the deleted notes ({}); they stay queued.",
+			reply.status()
+		),
+		Err(err) => debug!("Couldn't send the queued deletes: {}", reason(&err)),
+	}
 }
 
 /// media gets [`UPLOAD_TIMEOUT`]: a photo or a video range on a slow link,
@@ -687,6 +870,55 @@ mod tests {
 		// A POST somewhere else, and a POST with no bytes
 		assert!(!is_upload(&req("POST", "/auth/login", true)));
 		assert!(!is_upload(&req("POST", "/media/media", false)));
+	}
+
+	#[test]
+	fn a_delete_and_a_search_are_the_requests_with_an_offline_answer() {
+		// The delete: queued beside the journal (docs/offline.md, "Deletes")
+		assert!(is_chunk_delete(&req("DELETE", "/chunk/chunks", false)));
+		assert!(is_chunk_delete(&req("delete", "/chunk/chunks/", false)));
+		assert!(is_chunk_delete(&req(
+			"DELETE",
+			"tauri://localhost/chunk/chunks",
+			false
+		)));
+		// A delete of anything else fails honestly, like it always did
+		assert!(!is_chunk_delete(&req("DELETE", "/media/media", false)));
+		assert!(!is_chunk_delete(&req("PUT", "/chunk/chunks", false)));
+
+		// The search: answered from the mirror when the node can't be asked
+		assert!(is_chunk_search(&req("POST", "/chunk/search", false)));
+		assert!(!is_chunk_search(&req("GET", "/chunk/search", false)));
+		assert!(!is_chunk_search(&req("POST", "/chunk/chunks", false)));
+	}
+
+	#[test]
+	fn only_a_whole_media_get_is_worth_remembering() {
+		let get = reqwest::Method::GET;
+		// Path and query, origin-independent: a version (`?max=500`) is its
+		// own bytes
+		assert_eq!(
+			media_key(&get, "/media/media/babab_dabab?max=500", &[]).as_deref(),
+			Some("/media/media/babab_dabab?max=500")
+		);
+		assert_eq!(
+			media_key(&get, "https://talebox.example/media/media/babab_dabab", &[]).as_deref(),
+			Some("/media/media/babab_dabab")
+		);
+		// A fragment is the webview's business, an empty query is no query
+		assert_eq!(
+			media_key(&get, "/media/media/babab_dabab?max=500#x", &[]).as_deref(),
+			Some("/media/media/babab_dabab?max=500")
+		);
+		// A Range is a window of a stream, not the file
+		let range = [("Range".to_owned(), "bytes=0-1".to_owned())];
+		assert_eq!(media_key(&get, "/media/media/babab_dabab", &range), None);
+		// Only GETs of media content
+		assert_eq!(
+			media_key(&reqwest::Method::POST, "/media/media/babab_dabab", &[]),
+			None
+		);
+		assert_eq!(media_key(&get, "/chunk/chunks", &[]), None);
 	}
 
 	#[test]

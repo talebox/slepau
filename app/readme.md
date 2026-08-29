@@ -295,9 +295,11 @@ Two decisions worth knowing:
   message reaches every bridge socket, and two `SocketDB`s each numbering
   their ids from 1 would otherwise answer each other's requests. media's is a
   *secondary* connection (`Config::primary` is false): it carries reads, skips
-  the whoami probe and the seal poll, and feeds no cache — `user` and
-  `views/…` exist on both services, and one cache for two connections would
-  hand the editor somebody's photo stats as a note.
+  the whoami probe and the seal poll, and feeds its **own** cache
+  (`media_cache.json`) — `user` and `views/…` exist on both services, and one
+  map for two connections would hand the editor somebody's photo stats as a
+  note. Two namespaces is what lets media's lists and stats answer last-known
+  offline the way chunk's do (docs/offline.md).
   A stream the core still doesn't carry (vreji, samn, zarci) gets a socket
   that reports **open** (so `SocketDB` neither backs off nor sets
   `socket_status$` — one store shared by every `SocketDB` on the page, which
@@ -445,12 +447,15 @@ retry, one photo.
 on Linux is `~/.local/share/dev.talebox.app`:
 
 ```
-node                            the configured home node, plain text
-nodes/<node-slug>/journal       the queue (append-only, fsync per append)
+node                              the configured home node, plain text
+nodes/<node-slug>/journal         the queue (append-only, fsync per append)
 nodes/<node-slug>/cache.json
-nodes/<node-slug>/token         owner-only file (client::secret::FileToken)
-nodes/<node-slug>/spool/        queued photos' bytes, one file per upload
-nodes/<node-slug>/media.journal media's connection needs one; it stays empty
+nodes/<node-slug>/token           owner-only file (client::secret::FileToken)
+nodes/<node-slug>/spool/          queued photos' bytes, one file per upload
+nodes/<node-slug>/media.journal   media's connection needs one; it stays empty
+nodes/<node-slug>/media_cache.json  media's last-known answers, its own namespace
+nodes/<node-slug>/deletes.json    notes deleted offline, waiting for the node
+nodes/<node-slug>/media_blobs/    viewed media bytes, a capped LRU (256 MiB)
 ```
 
 One directory per node, so pointing the app somewhere else never mixes two
@@ -593,13 +598,13 @@ from the browser.
   protocol instead of shimming the elements — see "The front door". Media's
   stream, its uploads and now its pixels are all carried, and so is every
   other slepau's.
-- **Offline media reads.** media's connection feeds no cache — resource names
+- ~~**Offline media reads.** media's connection feeds no cache — resource names
   collide with chunk's — so a photo *list* fails honestly with no network
   instead of showing the last one, and the front door answers an `<img>` with
-  a `503` rather than the bytes it fetched last week. Caching artifacts on
-  disk (keyed by path + query, with a budget) is the obvious next move and is
-  deliberately not in yet: it is a disk-eviction policy, not a protocol.
-  Queued uploads are unaffected — those live in the journal.
+  a `503` rather than the bytes it fetched last week.~~ Fixed by giving media
+  its own cache namespace (`media_cache.json`) and viewed bytes a capped disk
+  LRU (`blob_cache.rs`, keyed by path + query, 256 MiB, ranges never cached) —
+  see docs/offline.md. Bytes never seen from this device still need the node.
 - **The guest face.** `/page/<id>`, chunk's logged-out shared page, is on the
   front door's table in `config/routes.toml` but not on the app's: neither
   `is_node_path` claims it. Nothing in the bundles links to it from inside the

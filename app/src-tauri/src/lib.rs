@@ -14,6 +14,7 @@ use std::sync::Arc;
 use log::{error, info, warn};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
+mod blob_cache;
 mod commands;
 mod core;
 mod http;

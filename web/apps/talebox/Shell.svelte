@@ -79,12 +79,14 @@
 	let handoff = null;
 
 	/**
-	 * The honesty widget is a holdover, and it is here on one condition: it may
-	 * only appear when it has news. The gear carries the ordinary case — a
-	 * visit when work lands, a jam when it doesn't — but not the offline queue
-	 * the Tauri app keeps, so "you have writes that haven't left this box"
-	 * would still have nowhere to be said. `honesty_status` is pure, so asking
-	 * it here costs nothing; in a plain browser it answers `undefined` anyway.
+	 * The honesty state is the machine's (docs/offline.md): offline and
+	 * signed-out are standing facts, so they ride the hue channel — `safety`
+	 * on the serration, the berthed pip, home's ring — never a pill painted
+	 * over the island (the old corner pill sat exactly on the editor's close
+	 * button). The words (queue count, the sign-in) live in the launcher:
+	 * the tinted frame says *that*, tapping the gear says *what*.
+	 * `honesty_status` is pure, so asking it here costs nothing; in a plain
+	 * browser it answers `undefined` anyway.
 	 */
 	/**
 	 * The crossing's atoms: while the slab is up, the island being *arrived at*
@@ -113,11 +115,11 @@
 		pending: $pending$,
 		watching_socket: false,
 	});
-	// Shout only what the gear can't say: a queue that isn't moving and, for
-	// "signed out", the way back in. Never `busy` — every save drains the
-	// journal for a beat, and a pill flashing "Syncing…" on each edit is the
-	// gear's news said twice (motion is sync — Chrome.svelte).
-	$: shout = news && news.tone !== "ok" && !news.busy;
+	// "busy" is a drain in progress, which motion already reports (every
+	// save turns the gear — motion is sync, hue is safety, two channels).
+	// The frame only takes a colour for the standing states.
+	$: safety =
+		news?.tone === "bad" ? "bad" : news?.tone === "warn" ? "warn" : "ok";
 
 	// The notch is the parked pose's, and home has no parked pose. Without this
 	// the last island's numbers would sit on :root while the machine that
@@ -272,6 +274,7 @@
 	<Gears
 		variant="hero"
 		sizes={SIZES}
+		safety={safety === "ok" ? null : safety}
 		entrance={arrivals}
 		from={handoff}
 		hold={!!$cover$}
@@ -306,6 +309,7 @@
 	{entry}
 	{open}
 	{home}
+	{safety}
 	berth={$berth$}
 	side={machine_side}
 	sizes={SIZES}
@@ -348,7 +352,11 @@
 	</div>
 {/if}
 
-{#if shout && !open}
+{#if open && news}
+	<!-- The words behind the tint: what the frame's colour means, the queue
+	     count, and the way back in when it's a sign-in. Lives in the launcher
+	     because a standing state is not news to paint over anybody's close
+	     button — you ask the machine by opening it. -->
 	<div class="honesty"><SyncStatus watching_socket={false} /></div>
 {/if}
 
@@ -437,18 +445,16 @@
 		width: min(460px, 60vw);
 		pointer-events: none;
 	}
-	/* Below the serration and out of the reserved corner, which belongs to the
-	   gear by decree (docs/ui/chrome.md, "the notch discipline").
-
-	   The z is only interesting on home with the sheet up, where this layer has
-	   no stacking context of its own and the island sits at 1 (`shell.scss`):
-	   news is not something the sheet may cover. Under the machine's own layer
-	   (3) either way, which is where it already was. */
+	/* The launcher's honesty line: over the veil (10), under the machine's
+	   raised layer (11), centred where no rack ever stands — the machine's
+	   racks hold the side edges, the top is the serration's and it fades
+	   with the parked pose. Only rendered while the launcher is open. */
 	.honesty {
-		position: absolute;
-		top: calc(var(--serration-h, 8px) + 0.5em);
-		right: 0.5em;
-		z-index: 2;
+		position: fixed;
+		top: calc(var(--serration-h, 8px) + 0.75em);
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 10;
 		pointer-events: auto;
 	}
 </style>

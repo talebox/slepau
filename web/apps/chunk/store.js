@@ -5,8 +5,9 @@ import { writable, get } from "svelte/store"
 import { fetchJson, fetchE } from "@utils/network"
 import { applyDiff } from "@utils/utils"
 import { setStatus } from "@stores/status"
+import { report } from "@stores/chrome"
 import { SocketDB } from "@stores/socket"
-import { make_socket } from "@stores/bridge"
+import { make_socket, in_app } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
@@ -118,6 +119,25 @@ export const watch_conflicts = () => conflicts$.subscribe((v) => {
 
 let notification_id;
 
+/**
+ * A fresh 32-bit id in the node's own alphabet (`babab_dabab`), minted
+ * here — same shape as `client::proto::mint_op`. Creates stay conflict-free
+ * because a taken id is re-minted by whoever holds the journal.
+ */
+const QUINT_C = "bdfghjklmnprstvz"
+const QUINT_V = "aiou"
+const quint16 = (n) =>
+	QUINT_C[(n >> 12) & 15] +
+	QUINT_V[(n >> 10) & 3] +
+	QUINT_C[(n >> 6) & 15] +
+	QUINT_V[(n >> 4) & 3] +
+	QUINT_C[n & 15]
+const mint_id = () => {
+	const b = new Uint16Array(2)
+	crypto.getRandomValues(b)
+	return `${quint16(b[0])}_${quint16(b[1])}`
+}
+
 export const actions = {
 
 	auth: {
@@ -130,13 +150,36 @@ export const actions = {
 		// `quiet`: a POST because it carries a body, but a *read* — nothing was
 		// saved, so the chrome's gear must not visit on every search.
 		search: (term) => setStatus(fetchJson("/chunk/search", { body: term, quiet: true, headers: { 'content-type': "text/plain" } }).then((v) => v.json())),
-		new: (value) =>
-			setStatus(
+		new: (value) => {
+			value = value ?? "# New Chunk\n\n"
+			// In the app a create is a journaled socket write under a
+			// client-minted id — the same road an edit takes — so airplane mode
+			// makes a note instead of an error (docs/offline.md). The node's
+			// list can't know the note until the queue drains, so it opens in
+			// the editor right away. The browser keeps the HTTP door: its
+			// socket path doesn't journal.
+			if (in_app) {
+				const id = mint_id()
+				return setStatus(
+					report(
+						db.send_promise({ resource: `chunks/${id}/value`, value })
+					).then(
+						() => {
+							editing_id$.set(id)
+							db.maybe_request_views()
+							return id
+						},
+						([e]) => Promise.reject(e ?? "Couldn't save the new note")
+					)
+				)
+			}
+			return setStatus(
 				fetchJson("/chunk/chunks", {
-					body: { value: value ?? "# New Chunk\n\n" },
+					body: { value },
 					method: "PUT",
 				})
-			),
+			)
+		},
 	},
 	media: {
 		...media,

@@ -93,6 +93,11 @@ impl Cache {
 		}
 	}
 
+	/// Every resource held, unordered — what an offline search walks.
+	pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+		self.values.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+	}
+
 	pub fn len(&self) -> usize { self.values.len() }
 
 	pub fn is_empty(&self) -> bool { self.values.is_empty() }

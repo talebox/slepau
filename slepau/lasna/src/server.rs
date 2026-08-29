@@ -1,12 +1,12 @@
-use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use auth::validate::KP;
 use axum::{
 	Extension, Json, Router, error_handling::HandleErrorLayer, response::IntoResponse,
 };
-use common::conf::Conf;
+use common::{conf::Conf, node::Slepau};
 use hyper::StatusCode;
-use log::{error, info};
+use tokio::{sync::watch, task::JoinHandle};
 use tower_governor::{
 	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
 };
@@ -28,7 +28,16 @@ async fn get_devices() -> impl IntoResponse {
 // 	Json(DEVICE_CONNECTIONS.read().await.get(&device_id).is_some())
 // }
 
-pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
+/// The status API, bound onto the shared `common::node` harness.
+///
+/// The raw-TCP accept loops (`:7000`/`:7001`) are bespoke — the harness
+/// serves exactly one axum listener — so they arrive here as `tasks`, and
+/// [`Slepau::run`] joins them once the HTTP side has drained. Nothing to
+/// save, so the finish is a no-op.
+pub async fn build(
+	shutdown_rx: watch::Receiver<()>,
+	tasks: Vec<JoinHandle<()>>,
+) -> Slepau {
 	{
 		// Check that keys exist
 		lazy_static::initialize(&KP);
@@ -68,23 +77,5 @@ pub async fn spawn_server(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 	// lasna is the tunnel daemon, not a slepau the `talebox` bin carries
 	// (see `slepau/talebox`'s docs), but it reads its socket the same way:
 	// `LASNA_SOCKET`, else `SOCKET`.
-	let conf = Conf::of("lasna");
-	info!("Listening on '{}'.", conf.socket);
-	info!("Public url is on '{}'.", conf.url);
-
-	// Create server
-	let listener = tokio::net::TcpListener::bind(conf.socket).await.unwrap();
-	let server = axum::serve(
-		listener,
-		app.into_make_service_with_connect_info::<SocketAddr>(),
-	)
-	.with_graceful_shutdown(async move {
-		if let Err(err) = shutdown_rx.changed().await {
-			error!("Error receiving shutdown {err:?}");
-		} else {
-			info!("Http server shutting down gracefully");
-		}
-	});
-
-	server.into_future().await.ok();
+	Slepau::bind(Conf::of("lasna"), app, tasks, Box::new(|| {})).await
 }

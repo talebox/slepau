@@ -12,7 +12,6 @@ use env_logger::Env;
 use error::Error;
 use lazy_static::lazy_static;
 use log::{error, info, warn};
-use server::spawn_server;
 use tls::{Leg, Tls};
 use tokio::{
 	io::WriteHalf,
@@ -124,7 +123,7 @@ async fn main() {
 
 	let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
 
-	match mode {
+	let server = match mode {
 		Mode::Server => {
 			// Refuse to relay without a secret; an open ':7000' lets anyone
 			// claim a device's subdomain or steal a pending session. TLS keyed
@@ -143,7 +142,7 @@ async fn main() {
 
 			let shutdown_devices = shutdown_rx.clone();
 			let shutdown_clients = shutdown_rx.clone();
-			tokio::spawn(async move {
+			let devices = tokio::spawn(async move {
 				if let Err(e) =
 					accept_device_connections(device_addr, tls, shutdown_devices).await
 				{
@@ -151,14 +150,17 @@ async fn main() {
 				}
 			});
 
-			tokio::spawn(async move {
+			let clients = tokio::spawn(async move {
 				if let Err(e) = accept_client_connections(client_addr, shutdown_clients).await {
 					error!("Error in client connection handler: {e}");
 				}
 			});
 
-			// Also spawn the server that replies with device statuses
-			spawn_server(shutdown_rx).await;
+			// The status API goes through the shared `common::node` harness;
+			// the raw-TCP accept loops ride along as its tasks, so `run` joins
+			// them after the HTTP side has drained.
+			let slepau = server::build(shutdown_rx.clone(), vec![devices, clients]).await;
+			Some(tokio::spawn(slepau.run(shutdown_rx)))
 		},
 		Mode::Device(host) => {
 			if let Err(err) = secret() {
@@ -189,11 +191,15 @@ async fn main() {
 				}
 				// OK means shutdown was called on client
 			});
+			None
 		},
-		Mode::Idle => {},
-	}
+		Mode::Idle => None,
+	};
 
 	wait_terminate().await;
 	shutdown_tx.send(()).unwrap();
 	info!("Sent shutdown signal");
+	if let Some(server) = server {
+		server.await.ok();
+	}
 }

@@ -16,9 +16,10 @@ use axum::{
 	routing::{get, post},
 };
 use common::{
+	Cache,
 	conf::Conf,
 	fenced::fence_writes,
-	init::save_db,
+	init::{backup::backup_service, save_db},
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
 };
@@ -59,6 +60,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (task_tx, task_rx) = mpsc::channel(5);
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
+	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	let db = common::init::init::<db::DB>(conf).await;
 	// info!("{db:?}");
 	let db = Arc::new(RwLock::new(db));
@@ -154,29 +156,22 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		task_rx,
 	));
 
-	// Periodically save the DB so a crash doesn't lose all state
-	let periodic_save = {
-		let db = db.clone();
-		let mut shutdown_rx = shutdown_rx.clone();
-		tokio::spawn(async move {
-			loop {
-				tokio::select! {
-					_ = tokio::time::sleep(Duration::from_secs(5 * 60)) => {
-						let db = db.clone();
-						// save_db does blocking IO, keep it off the runtime
-						tokio::task::spawn_blocking(move || save_db(conf, &db, false)).await.ok();
-					}
-					_ = shutdown_rx.changed() => break,
-				}
-			}
-		})
-	};
+	// Backup service
+	let backup = tokio::spawn(backup_service(
+		conf,
+		cache.clone(),
+		db.clone(),
+		shutdown_rx.clone(),
+	));
 
 	Slepau::bind(
 		conf,
 		app,
-		vec![conversion_service, load_existing_handle, periodic_save],
-		Box::new(move || save_db(conf, &db, true)),
+		vec![conversion_service, load_existing_handle, backup],
+		Box::new(move || {
+			save_db(conf, &db, true);
+			cache.read().unwrap().save(conf);
+		}),
 	)
 	.await
 	// The ping plane: a conversion finishing on another node re-requests a

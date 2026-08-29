@@ -1,9 +1,55 @@
 # Network weather — one instrument for every lane
 
-Status: **plan**, with the analysis already done. This doc is the handoff:
-a next agent (or a rested human) should be able to build each piece from
-here without re-deriving the design. It is the network sibling of
-docs/app_testing.md and assumes docs/testing.md's doctrine throughout.
+Status: **built** (steps 1–4 and 6 of the build order below; step 5's
+app-lane door variants are now built too, riding the headless shell). What
+exists:
+
+- **Instrument 1** — `slepau/talebox/src/fed/weather.rs` (the vocabulary,
+  the seeded interposer, `Link::weathered`, `Sky::{Steady, Flap, Dial}`),
+  the connector seam on `Node` (test-only field; the dialer's one escape
+  into TCP is `connect_link`), and the weathered suite + `the_seed_soak`
+  in `fed/tests.rs` — all under `#[tokio::test(start_paused = true)]`,
+  virtual hours for real milliseconds.
+- **Instrument 2** — the `tcima/` workspace crate (the shim bin, control
+  API, in-crate tests), `scripts/weather.nu`, `fed up --weather` +
+  `fed weather` (the doc's addrs point at the shim, both planes degraded
+  per direction), and `stack up --weather` (a weathered twin of the door,
+  `E2E_BASE` through it is one env var).
+- The promotion convention (seed → named test → `Vec<Wire>` fixture) is in
+  docs/testing.md, with the soak's invocation.
+- **Step 5** — `web/e2e/shell_weather.test.js` + `web/e2e/weather.mjs`:
+  the shell against the weathered twin of the door (`test app` boots
+  `stack up --weather`; `E2E_WEATHER_BASE`/`_CONTROL`), storm / silent /
+  clear-recovery / flap scenarios beside `shell.test.js`'s dark/stalled.
+
+Still open, deliberately: scripted lane *checks* under weather (half-open
+recovery, ping-vs-proxy under storm — today those are by-hand
+`fed weather` sessions), and `fed link down` absorbing into
+`weather refuse`.
+
+And the instrument's first catch, hours old: one-way silence starves head
+delivery **both** ways — a head's body is pushed by its owner on seeing
+the receiver's beacon fall behind, and that trigger rides the dead
+direction. Beacon metadata still flows on the live one. Pinned in
+`an_asymmetric_silence_starves_both_head_directions`, which had to be
+renamed from what the plan assumed. (The three-node suite later sharpened
+the moral: *any holder* pushes a head it stores — `Node::heard` has no
+ownership check — so heads and docs both relay through a middleman, and
+the starvation is a fact about pairs, not the protocol. Pinned in the
+`three in a triangle` section of `fed/tests.rs`.)
+
+The second catch came from step 5, day one: a write whose reply dies in a
+**short** silence is stranded forever. `client/src/conn.rs`'s
+`REPLY_TIMEOUT` arm leaves the op journal-marked `is_sent` and only a
+reconnect (`WIRE_SILENT`, 45 s of *no* frames, or a socket error) clears
+the marks — so a sub-45 s stall, or a flap whose clear halves keep the
+node's 20 s pings flowing, never redelivers. Pinned red-first in
+`shell_weather.test.js` ("the sky clears" and "flapping door"), which
+stay red until the drain seam is fixed.
+
+The analysis below is kept as written (it is the map the build followed).
+It is the network sibling of docs/app_testing.md and assumes
+docs/testing.md's doctrine throughout.
 
 ## Why
 
@@ -225,14 +271,20 @@ ones stop restating it.
 
 ## Build order and effort
 
-| step | what | size |
-|---|---|---|
-| 1 | `Weather` + `Link::weathered`, seeded; first weathered session tests; adopt `start_paused` | small, immediately valuable |
-| 2 | connector seam on `Node` (default = real `dial`); two full nodes in one paused-time test; flap/asymmetry/handover suite | the real work of instrument 1 |
-| 3 | `tcima` bin + nu module (`fed weather`, shim in `stack up`) | ~300 lines Rust + scripts |
-| 4 | `fed up --weather`; 2–3 lane checks (half-open recovery, ping-vs-proxy under storm) | scripts + lane checks |
-| 5 | app lane variants (slow/silent/flap door) — lands with app_testing step 3, same primitive | small once 3 exists |
-| 6 | seed soak (`#[ignore]`), failing-seed promotion convention written into testing.md | doc + one test |
+| step | what | size | status |
+|---|---|---|---|
+| 1 | `Weather` + `Link::weathered`, seeded; first weathered session tests; adopt `start_paused` | small, immediately valuable | **done** |
+| 2 | connector seam on `Node` (default = real `dial`); two full nodes in one paused-time test; flap/asymmetry/handover suite | the real work of instrument 1 | **done** |
+| 3 | `tcima` bin + nu module (`fed weather`, shim in `stack up`) | ~300 lines Rust + scripts | **done** |
+| 4 | `fed up --weather`; 2–3 lane checks (half-open recovery, ping-vs-proxy under storm) | scripts + lane checks | **wiring done**; the scripted checks remain |
+| 5 | app lane variants (slow/silent/flap door) — lands with app_testing step 3, same primitive | small once 3 exists | **done** (`shell_weather.test.js`; two scenarios red on purpose, see above) |
+| 6 | seed soak (`#[ignore]`), failing-seed promotion convention written into testing.md | doc + one test | **done** |
+
+One correction the build taught (kept because the table above predates
+it): a weathered *redial* must not replay the identical frame fate — the
+connector folds the dial count into the seed, or a seed whose opening
+pattern kills the handshake kills every handshake forever. Real weather
+doesn't rewind.
 
 Steps 1–2 are one coherent PR and pay immediately (the loss claim gets
 its instrument). Step 3 is independent of 1–2; step 5 rides

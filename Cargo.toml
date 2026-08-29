@@ -10,7 +10,8 @@ members = [
 	"slepau/talebox",
 	"slepau/vreji",
 	"slepau/lasna",
-	"slepau/zarci"
+	"slepau/zarci",
+	"tcima"
 ]
 # The Tauri shell is its own workspace: otherwise every service's
 # `cargo check` grows GTK/webkit system deps and mobile targets. It

@@ -323,9 +323,10 @@ for in minutes every time somebody runs it.
 | harness | can only it say it | cost |
 |---|---|---|
 | `cargo test -p talebox --lib` | every *decision*: the door's routing table, the doc layer, the wire's dispatch and dial rules, the joiner's parse — plus real sockets, in-process, through two channels | ~1 s |
+| …its weathered fed tests (paused time, seeded) | the *protocol under weather*: convergence through drop/reorder/dup, flap timing, asymmetric silence, backoff bounds against a half-open door — whole-loop, over `fed::weather` + the connector seam (docs/net_testing.md, instrument 1) | ~1 s, virtual hours |
 | `--test it` in-process (`door.rs`) | what the router *answers*: status, headers, bytes, off `talebox::web::routes` with no listener. This is what `src/lib.rs` is for | ~0 s |
 | `--test it` process suites | what only a real process has: a pty ceremony, SIGTERM sealing, a socket's lifetime, the CLI's exit code | ~22 s total |
-| `test fed` / `test e2e` | what only several boxes behind **rendered nginx** have: `/x/{id}` at real doors, cross-node blobs, a walkthrough end to end | minutes |
+| `test fed` / `test e2e` | what only several boxes behind **rendered nginx** have: `/x/{id}` at real doors, cross-node blobs, a walkthrough end to end — and, with `fed up --weather` / `stack up --weather`, the *stack under weather*: TCP/TLS/nginx/SocketDB realities behind the `tcima` shim, fixed profiles only | minutes |
 
 Worked example, and the one that set the rule: "exactly one connection per
 pair" and "the handshake refused a stranger" were log greps in `test fed`
@@ -334,6 +335,31 @@ a_second_connection_to_the_same_peer_is_dropped,
 the_handshake_refuses_an_unenrolled_key}` pinned all three over real
 sockets in a second — and pinned them *positively*, where the lane could
 only assert the absence of a phrase. They are gone from the lane.
+
+### Weathered seeds, and where a failing one goes
+
+Every weathered test (`fed/tests.rs`'s weather section) takes a **seed**
+and prints it in the panic message; `the_seed_soak` (`#[ignore]`d) loops a
+batch of them for whoever wants to burn ten seconds before a release:
+
+```sh
+nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox --lib fed::tests::the_seed_soak -- --ignored'
+```
+
+The promotion convention, in the order a failure walks it:
+
+1. **A failing seed becomes a named test** — a `#[tokio::test]` that calls
+   the scenario with that literal seed, named for what it caught, the way
+   `dropped_reordered_and_duplicated_messages_converge` is the pinned form
+   of one bad afternoon.
+2. Seeds reproduce with *high probability, not certainty* — tokio's
+   scheduler is not deterministic. **A named seed that stops reproducing is
+   demoted to a `Vec<Wire>` fixture** driving `inbound` directly, which
+   depends on nothing the scheduler does. The fixture is the
+   reproducibility floor; the weathered run is the instrument.
+3. Fixed seeds and fixed profiles only in the lanes — a multi-minute lane
+   that flakes is a lane nobody runs. The lottery lives in the paused-time
+   suite, where a ticket costs milliseconds and prints its number.
 
 ### Wire contracts
 
@@ -420,9 +446,22 @@ only assert the absence of a phrase. They are gone from the lane.
   (dropped, reordered, duplicated messages), and it shouldn't: a real
   socket is the wrong place to inject a drop on purpose. That lives in
   `slepau/talebox/src/fed/tests.rs` over a `Link::pair`.
-- More broadly, every lane models the network as **binary** — reachable
-  or refused — and never as *slow, lossy, silent or flapping*. **Closing
-  this is planned and designed**: one weather vocabulary over two
-  instruments (a seeded `Link` interposer under paused time, and a
-  userspace TCP shim in front of the lanes' doors), see
-  `docs/net_testing.md`.
+- The network's third state — *up but bad* — now has both of its
+  instruments (docs/net_testing.md): the seeded, paused-time weather suite
+  in `fed/tests.rs` (instrument 1) and the `tcima` shim behind
+  `fed up --weather` / `fed weather` and `stack up --weather`
+  (instrument 2). The app-lane door variants (slow/silent/flapping) are
+  built — `web/e2e/shell_weather.test.js` against the weathered twin the
+  `test app` lane now boots — with **two scenarios red on purpose**: a
+  write whose reply dies in a sub-45 s silence or a flap is stranded
+  (`client/src/conn.rs`, the `REPLY_TIMEOUT` arm never re-arms the drain
+  and only a reconnect clears `is_sent`). Red-first per
+  docs/app_testing.md; they stay red until that seam is fixed. What
+  remains of the plan: scripted fed-lane *checks* under weather
+  (half-open recovery through real `CONNECT_SECS`, the 20 s ping against
+  nginx's proxy timeouts under storm latency — today those are by-hand
+  `fed weather` sessions).
+- Wall-clock aging (`pool::now_secs`, `PEER_DOWN_SECS`) escapes the
+  weathered suite's paused clock, so peer-aging assertions stay on real
+  time until a `test_clock` seam is worth its weight — said in
+  `fed/tests.rs`'s weather section too.

@@ -109,7 +109,10 @@ export def "test e2e" [--release, --one-binary] {
 # The app shell, headless, over the real stack: web/e2e/shell.test.js drives
 # `app_headless` (the shell minus the webview) against nginx + auth/chunk/media,
 # and owns the door — nginx stops and returns mid-scenario (airplane mode as a
-# scenario step, not a mock). See docs/app_testing.md.
+# scenario step, not a mock). See docs/app_testing.md. Then shell_weather.test.js
+# runs the same shell behind the tcima shim (`stack up --weather`) for what a
+# signal can't express: a slow, silent or flapping door (docs/net_testing.md,
+# instrument 2, step 5).
 export def "test app" [--release] {
 	load_env_dev
 
@@ -120,7 +123,7 @@ export def "test app" [--release] {
 	# root one — hence the manifest path and its own target dir.
 	cargo build ...$build_args --manifest-path app/src-tauri/Cargo.toml --features headless --bin app_headless
 
-	let stack = (stack up --dir $APP_E2E_DIR --release=$release --label "app" --seed "ada:ada-pass-1")
+	let stack = (stack up --dir $APP_E2E_DIR --release=$release --label "app" --seed "ada:ada-pass-1" --weather)
 
 	let e2e_env = {
 		E2E_BASE: $stack.node
@@ -129,13 +132,25 @@ export def "test app" [--release] {
 		# The test owns the door: it kills nginx by this pid file and respawns
 		# it with `nginx -p <dir>` (web/e2e/door.mjs).
 		E2E_STACK_DIR: $stack.dir
+		# The weathered door: the same nginx behind the tcima shim. The weather
+		# scenarios' shell lives behind it and turns the dial over the control
+		# port (web/e2e/weather.mjs); the direct door above stays what
+		# shell.test.js runs against, unchanged.
+		E2E_WEATHER_BASE: $stack.weather.door
+		E2E_WEATHER_BASE_WS: ($stack.weather.door | str replace "http://" "ws://")
+		E2E_WEATHER_CONTROL: ($stack.weather.control | into string)
 		E2E_USER: "ada"
 		E2E_PASS: "ada-pass-1"
 	}
 
 	let code = try {
 		print "[app] running scenarios…"
+		# One invocation per file, in order, like `test e2e`: shell.test.js
+		# leaves the door standing (its `after` restores nginx), and the
+		# weather file starts from clear skies on the same stack.
 		with-env $e2e_env { ^node --test web/e2e/shell.test.js }
+		sleep 1sec
+		with-env $e2e_env { ^node --test web/e2e/shell_weather.test.js }
 		0
 	} catch {|e|
 		print $e

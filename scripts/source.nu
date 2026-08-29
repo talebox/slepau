@@ -6,6 +6,7 @@ use env.nu *
 use nginx.nu *
 use dev.nu *
 use stack.nu *
+use weather.nu *
 use fed.nu *
 use build.nu *
 use test.nu *

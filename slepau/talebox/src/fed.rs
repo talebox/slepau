@@ -135,10 +135,17 @@ mod gate;
 pub mod join;
 mod node;
 mod transport;
+// Weather on a [`Link`] — the network's third state (*up but bad*), as an
+// instrument. Test-only by construction: no shipped binary carries a knob
+// that degrades its own wire. See docs/net_testing.md.
+#[cfg(test)]
+mod weather;
 
 pub use gate::*;
 pub use node::*;
 pub use transport::*;
+#[cfg(test)]
+pub use weather::*;
 
 // `pub(crate)` so `crate::canon::tests` can take *this* binary's one
 // installed [`common::node::Plane`] rather than racing to install a second:

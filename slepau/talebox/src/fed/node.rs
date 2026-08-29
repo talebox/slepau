@@ -94,6 +94,13 @@ pub struct Node {
 	/// did. Kept so `talebox status` and a test can both ask the same
 	/// question: did a doc that took our pen actually trigger a replay?
 	pub(super) demotions: RwLock<Vec<Demotion>>,
+	/// The dialer's way out of the process, swappable only in a test build:
+	/// `None` is the real `transport::dial`, and a test hands in a connector
+	/// that answers with a weathered [`super::transport::Link`] instead —
+	/// docs/net_testing.md's instrument 1. Never compiled into a shipped
+	/// binary, which keeps faith with `no_shipped_config_can_turn_a_test_knob_on`.
+	#[cfg(test)]
+	pub(super) connector: RwLock<Option<super::transport::Connector>>,
 	pub(super) shutdown: watch::Receiver<()>,
 	pub(super) started: u64,
 }
@@ -132,6 +139,8 @@ impl Node {
 			down: RwLock::new(Default::default()),
 			stage_mode: AtomicBool::new(stage::on_in_env()),
 			demotions: Default::default(),
+			#[cfg(test)]
+			connector: RwLock::new(None),
 			shutdown,
 			started: pool::now_secs(),
 		});
@@ -149,6 +158,13 @@ impl Node {
 			node.enroll(&doc);
 		}
 		Ok(node)
+	}
+
+	/// Hands the dialers a way out of the process that isn't TCP. See the
+	/// `connector` field.
+	#[cfg(test)]
+	pub(super) fn set_connector(&self, connector: super::transport::Connector) {
+		*self.connector.write().unwrap() = Some(connector);
 	}
 
 	/// This box's name in the doc in force — one quint, and the prefix of

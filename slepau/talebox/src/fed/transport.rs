@@ -157,6 +157,17 @@ impl Link {
 		)
 	}
 
+	/// A link from raw halves — how [`super::weather`] builds one with its
+	/// interposer task in the middle. Test-only for the same reason
+	/// [`Link::pair`] is.
+	#[cfg(test)]
+	pub(super) fn from_parts(
+		out: mpsc::Sender<String>,
+		inbox: mpsc::Receiver<String>,
+	) -> Self {
+		Self { out, inbox }
+	}
+
 	/// `false` means the far side is gone.
 	pub async fn send(&self, text: String) -> bool { self.out.send(text).await.is_ok() }
 
@@ -560,6 +571,31 @@ pub(super) async fn dial(addr: &str) -> Result<Link, String> {
 	Ok(dialed_link(ws))
 }
 
+/// How a dialer reaches an address. Test-only: the default is [`dial`],
+/// and a test hands the node a connector that answers with a weathered
+/// [`Link`] into the peer's accept path instead — which is what lets two
+/// whole nodes run [`spawn`]'s full loop in one process, under weather,
+/// with nothing mocked but the socket (docs/net_testing.md, instrument 1).
+#[cfg(test)]
+pub(super) type Connector = Arc<
+	dyn Fn(String) -> futures_util::future::BoxFuture<'static, Result<Link, String>>
+		+ Send
+		+ Sync,
+>;
+
+/// The one place the dial-out side escapes [`Link`] into real TCP — or, in
+/// a test build holding a connector, doesn't.
+async fn connect_link(node: &Node, addr: &str) -> Result<Link, String> {
+	#[cfg(test)]
+	{
+		let connector = node.connector.read().unwrap().clone();
+		if let Some(connect) = connector {
+			return connect(addr.to_owned()).await;
+		}
+	}
+	dial(addr).await
+}
+
 /// One peer, kept connected.
 ///
 /// Exits when the peer leaves the doc or the node shuts down. The backoff
@@ -579,7 +615,7 @@ pub(super) async fn dialer(node: Arc<Node>, name: String) {
 		};
 		if !node.links.holds(&name) {
 			for addr in &addrs {
-				match dial(addr).await {
+				match connect_link(&node, addr).await {
 					Ok(link) => {
 						if attempt(&node, &name, link).await {
 							backoff.reset();

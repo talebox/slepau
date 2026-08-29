@@ -806,6 +806,11 @@ async fn a_dropped_wire_reconnects_and_resyncs() {
 /// and a fence, and a ping is loss-tolerant because clients re-request
 /// views. This drives `inbound` directly with an abused stream and asserts
 /// the end state is the clean one.
+///
+/// Deliberately a *fixture*, not an instrument: it bypasses the wire on
+/// purpose and stays as the reproducibility floor a weathered seed degrades
+/// to when it stops reproducing (docs/net_testing.md). The instrument for
+/// the same claim is [`a_storm_blown_wire_still_converges`] below.
 #[tokio::test]
 async fn dropped_reordered_and_duplicated_messages_converge() {
 	let (mut a, mut b) = (Box_::new("loss_a"), Box_::new("loss_b"));
@@ -867,7 +872,632 @@ async fn dropped_reordered_and_duplicated_messages_converge() {
 	assert_eq!(nc.fed.seen_epoch(), 3);
 }
 
-// ── the ceiling ────────────────────────────────────────────────────────
+// ── weather ────────────────────────────────────────────────────────────────
+//
+// docs/net_testing.md's instrument 1: the protocol under weather. These run
+// `spawn()`'s whole loop — supervisor, dialers, beacons, sessions — on two
+// full nodes, with nothing mocked but the socket: the connector seam hands
+// the dialer a weathered [`Link`] into the peer's accept path. Time is
+// paused, so every 20 s cadence and 60 s backoff is free — assertions on
+// virtual minutes cost real milliseconds. Wall-clock aging
+// (`pool::now_secs`, `PEER_DOWN_SECS`) escapes the paused clock, so nothing
+// here asserts on peer aging — that stays with the real-time tests until a
+// `test_clock` seam is worth its weight.
+//
+// Every weathered test carries a seed and prints it in the panic message. A
+// failing seed becomes a named test; one that stops reproducing (tokio's
+// scheduler is not guaranteed-deterministic) is demoted to a `Vec<Wire>`
+// fixture like the one above. The convention is written in docs/testing.md.
+
+/// A connector answering every dial with a weathered link into `peer`'s
+/// accept path — the far half of what [`routes`] + `accept` do over TCP,
+/// with the interposer in the middle. The dialer holds the `a` end, so
+/// `a_to_b` is dialer→acceptor weather. Counts dials so a backoff test can
+/// assert on the cadence.
+///
+/// The closure takes the dial's number, **and the weather it builds must
+/// fold it into the seed**: real weather doesn't rewind for a redial. The
+/// first soak run taught this — a fixed seed replayed the identical frame
+/// fate on every attempt, so a seed whose opening pattern killed the
+/// handshake killed every handshake, forever.
+fn weather_door(
+	peer: Arc<Node>,
+	weather: impl Fn(u64) -> Weather + Send + Sync + 'static,
+	dials: Arc<AtomicU32>,
+) -> Connector {
+	Arc::new(move |_addr| {
+		let dial = dials.fetch_add(1, Ordering::SeqCst) as u64;
+		let peer = peer.clone();
+		let weather = weather(dial);
+		Box::pin(async move {
+			let (ours, mut theirs) = Link::weathered(weather);
+			tokio::spawn(async move {
+				let Some(doc) = peer.doc() else { return };
+				if let Ok(who) = handshake(&mut theirs, &peer.key, &doc).await {
+					session(peer, who, theirs).await;
+				}
+			});
+			Ok::<_, String>(ours)
+		})
+	})
+}
+
+/// [`until`], with the seed in the panic and the budget in virtual minutes:
+/// under a paused clock the sleeps cost nothing, and a failing seed is the
+/// whole reproduction recipe.
+async fn until_seeded(seed: u64, what: &str, mut check: impl FnMut() -> bool) {
+	for _ in 0..2400 {
+		if check() {
+			return;
+		}
+		time::sleep(Duration::from_millis(250)).await;
+	}
+	panic!("timed out waiting for: {what} (seed {seed})");
+}
+
+/// **The loss claim, on an instrument.** The same convergence the fixture
+/// above pins by hand — drop, reorder, duplicate, a lost epoch — now dealt
+/// by a seeded storm against the whole wire: real handshake, real sessions,
+/// real beacon comparisons, real backoff. Named seeds call it; the soak
+/// below buys it in bulk.
+async fn storm_converges(seed: u64) {
+	let (mut a, mut b) = (Box_::new("weather_storm_a"), Box_::new("weather_storm_b"));
+	let addr = Some("http://north.weather.test".to_string());
+	let e1 = doc_of(&a, &b, 1, addr.clone());
+	// Signed and never delivered, exactly as in the fixture: the gap is
+	// still the point, now with the whole wire in the way.
+	let _lost = doc_of(&a, &b, 2, addr.clone());
+	let e3 = doc_of(&a, &b, 3, addr);
+	let (na, nb) = (a.open(&e1), b.open(&e1));
+	nb.set_connector(weather_door(
+		na.clone(),
+		move |dial| Weather::seeded(seed.wrapping_add(dial)).both(Profile::STORM),
+		Arc::new(AtomicU32::new(0)),
+	));
+	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
+
+	let dataset = format!("{}/chunk", a.name);
+	na.heads.accept(&a.head(&dataset, 5)).unwrap();
+	until_seeded(seed, "south to learn the head through the storm", || {
+		nb.heads.high_water(&dataset).unwrap().seq == 5
+	})
+	.await;
+
+	// The doc moves two epochs at once, e2 lost entirely — the fence takes
+	// e3 regardless, delivered by the next beacon comparison through the
+	// same storm.
+	na.fed.accept(&e3).unwrap();
+	until_seeded(seed, "south to be fenced onto epoch 3", || {
+		nb.fed.seen_epoch() == 3
+	})
+	.await;
+
+	// …and life goes on: a head signed after the flip still crosses.
+	na.heads.accept(&a.head(&dataset, 9)).unwrap();
+	until_seeded(seed, "the post-flip head to cross", || {
+		nb.heads.high_water(&dataset).unwrap().seq == 9
+	})
+	.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_storm_blown_wire_still_converges() { storm_converges(20260829u64).await }
+
+/// **A session under rain never wedges.** The app's "media stuck loading"
+/// smell, one network state over: a domestic uplink's worth of latency and
+/// loss, virtual minutes of it, and every head still lands over the one
+/// session.
+#[tokio::test(start_paused = true)]
+async fn a_session_under_rain_never_wedges() {
+	let seed = 40u64;
+	let (mut a, mut b) = (Box_::new("weather_rain_a"), Box_::new("weather_rain_b"));
+	let signed = doc_of(&a, &b, 1, Some("http://north.weather.test".into()));
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	nb.set_connector(weather_door(
+		na.clone(),
+		move |dial| Weather::seeded(seed.wrapping_add(dial)).both(Profile::RAIN),
+		Arc::new(AtomicU32::new(0)),
+	));
+	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
+
+	let dataset = format!("{}/chunk", a.name);
+	// A fresh head every virtual minute, for six of them — a quiet afternoon
+	// in a few real milliseconds.
+	for seq in 1..=6u64 {
+		na.heads.accept(&a.head(&dataset, seq)).unwrap();
+		until_seeded(seed, &format!("head {seq} to cross under rain"), || {
+			nb.heads.high_water(&dataset).unwrap().seq == seq
+		})
+		.await;
+		time::sleep(Duration::from_secs(60)).await;
+	}
+	assert!(
+		na.links.holds(&b.name) && nb.links.holds(&a.name),
+		"rain is weather, not an outage: the one session is still the one \
+		 session (seed {seed})"
+	);
+}
+
+/// **Asymmetry is the point.** A router half-opens mid-session: south stops
+/// hearing north while north hears south perfectly — the split a symmetric
+/// instrument cannot express and *refused* never rehearses.
+///
+/// What the instrument taught on its first run: a head's body is *pushed by
+/// its owner on seeing the receiver's beacon fall behind* — so one silent
+/// direction starves head delivery **both** ways. North→south silent drops
+/// north's pushes outright, and it also drops the beacon that would tell
+/// south to push — the trigger rides the dead direction. What still flows
+/// is south's *beacon* north-ward: north keeps a fresh view of a peer it
+/// can no longer feed. Then the sky clears and the ordinary beacon
+/// comparison heals both directions with no replay protocol at all.
+#[tokio::test(start_paused = true)]
+async fn an_asymmetric_silence_starves_both_head_directions() {
+	let seed = 4747u64;
+	let (mut a, mut b) = (Box_::new("weather_asym_a"), Box_::new("weather_asym_b"));
+	let signed = doc_of(&a, &b, 1, Some("http://north.weather.test".into()));
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	// North→south weather on a hand-turned dial; south→north stays clear.
+	let (north_to_south, sky) = Sky::dial(Profile::CLEAR);
+	nb.set_connector(weather_door(
+		na.clone(),
+		move |dial| Weather::seeded(seed.wrapping_add(dial)).b_to_a(sky.clone()),
+		Arc::new(AtomicU32::new(0)),
+	));
+	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
+
+	let (ours, theirs) = (format!("{}/chunk", a.name), format!("{}/chunk", b.name));
+	na.heads.accept(&a.head(&ours, 1)).unwrap();
+	until_seeded(seed, "a clear sky to converge first", || {
+		nb.heads.high_water(&ours).unwrap().seq == 1
+	})
+	.await;
+
+	north_to_south.send(Profile::SILENT).unwrap();
+	na.heads.accept(&a.head(&ours, 2)).unwrap();
+	nb.heads.accept(&b.head(&theirs, 3)).unwrap();
+	// North still hears south: the beacon metadata stays fresh over the one
+	// live direction…
+	until_seeded(seed, "south's beacon to keep reaching north", || {
+		na.beacons()
+			.get(&b.name)
+			.is_some_and(|beacon| beacon.heads.get(&theirs).copied().unwrap_or(0) == 3)
+	})
+	.await;
+	// …and after virtual minutes of it, neither head body has crossed: the
+	// starvation is real in both directions, not a race this test got lucky
+	// on.
+	time::sleep(Duration::from_secs(120)).await;
+	assert_eq!(
+		nb.heads.high_water(&ours).unwrap().seq,
+		1,
+		"south must not hear a head through a silent sky (seed {seed})"
+	);
+	assert_eq!(
+		na.heads.high_water(&theirs).unwrap().seq,
+		0,
+		"and north can't be fed either — south never hears the beacon that \
+		 would tell it to push (seed {seed})"
+	);
+
+	north_to_south.send(Profile::CLEAR).unwrap();
+	until_seeded(seed, "the split to heal on clear", || {
+		nb.heads.high_water(&ours).unwrap().seq == 2
+			&& na.heads.high_water(&theirs).unwrap().seq == 3
+	})
+	.await;
+}
+
+/// **A doc handover interleaved with a flap.** The wifi at the edge of the
+/// yard: 45 s of signal, 45 s of nothing, both directions flipping together
+/// — the worst case, because the silent windows line up. The epoch and the
+/// head both cross in whatever clear window finally carries them.
+#[tokio::test(start_paused = true)]
+async fn a_doc_handover_survives_a_flap() {
+	let seed = 20260830u64;
+	let (mut a, mut b) = (Box_::new("weather_flap_a"), Box_::new("weather_flap_b"));
+	let addr = Some("http://north.weather.test".to_string());
+	let e1 = doc_of(&a, &b, 1, addr.clone());
+	let e2 = doc_of(&a, &b, 2, addr);
+	let (na, nb) = (a.open(&e1), b.open(&e1));
+	nb.set_connector(weather_door(
+		na.clone(),
+		move |dial| {
+			Weather::seeded(seed.wrapping_add(dial)).both(Sky::flap(
+				Profile::CLEAR,
+				Profile::SILENT,
+				Duration::from_secs(45),
+			))
+		},
+		Arc::new(AtomicU32::new(0)),
+	));
+	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
+
+	let dataset = format!("{}/chunk", a.name);
+	na.heads.accept(&a.head(&dataset, 1)).unwrap();
+	until_seeded(seed, "some clear window to converge in", || {
+		nb.heads.high_water(&dataset).unwrap().seq == 1
+	})
+	.await;
+
+	na.fed.accept(&e2).unwrap();
+	na.heads.accept(&a.head(&dataset, 4)).unwrap();
+	until_seeded(seed, "the doc and the head to cross the flap", || {
+		nb.fed.seen_epoch() == 2 && nb.heads.high_water(&dataset).unwrap().seq == 4
+	})
+	.await;
+}
+
+/// **The dialer's backoff, bounded against a half-open door.** Every dial
+/// "succeeds" instantly and every handshake starves out its full
+/// [`HANDSHAKE_SECS`] — the exact shape the backoff math never met while
+/// *refused* was the only rehearsed failure. Ten virtual minutes, counted:
+/// a steady knock, not a spin and not a sulk.
+#[tokio::test(start_paused = true)]
+async fn the_dialer_neither_spins_nor_stalls_against_a_silent_door() {
+	let seed = 11u64;
+	let (mut a, mut b) = (
+		Box_::new("weather_backoff_a"),
+		Box_::new("weather_backoff_b"),
+	);
+	let signed = doc_of(&a, &b, 1, Some("http://north.weather.test".into()));
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let dials = Arc::new(AtomicU32::new(0));
+	nb.set_connector(weather_door(
+		na.clone(),
+		move |dial| Weather::seeded(seed.wrapping_add(dial)).both(Profile::SILENT),
+		dials.clone(),
+	));
+	let _t = spawn(Some(nb.clone()), None);
+
+	time::sleep(Duration::from_secs(600)).await;
+	let n = dials.load(Ordering::SeqCst);
+	// Each cycle costs the 10 s handshake starve plus a wait in
+	// [window/2, window], windows doubling from 1 s and capped at 60 — so
+	// ten minutes holds at least ~13 cycles when every wait lands long and
+	// at most ~19 when every wait lands short. The slack is for the
+	// scheduler, not the math.
+	assert!(
+		(10..=25).contains(&n),
+		"a half-open door earns a steady knock: {n} dials in 10 virtual \
+		 minutes (seed {seed})"
+	);
+	assert!(
+		!nb.links.holds(&a.name),
+		"and no session was ever claimed through it (seed {seed})"
+	);
+}
+
+/// The lottery — docs/net_testing.md's step 6, `#[ignore]`d because it buys
+/// its confidence in bulk. Run it by hand before a release:
+///
+/// ```text
+/// cargo test -p talebox --lib fed::tests::the_seed_soak -- --ignored
+/// ```
+///
+/// A failing seed becomes a named test the way
+/// [`dropped_reordered_and_duplicated_messages_converge`] is the pinned form
+/// of one bad afternoon; one that stops reproducing is demoted to a
+/// `Vec<Wire>` fixture. The convention lives in docs/testing.md.
+#[tokio::test(start_paused = true)]
+#[ignore = "the seed soak: many storms, run by hand before a release"]
+async fn the_seed_soak() {
+	for i in 0..24u64 {
+		storm_converges(0x5eed_0000 + i).await;
+	}
+}
+
+// ── three in a triangle ────────────────────────────────────────────────────
+//
+// Everything above is pairwise, and docs/testing.md names ">2 nodes" as the
+// cheapest big hole now that the connector seam exists. What a third box
+// makes visible, pinned below: the plane relays without ever meaning to. A
+// beacon advertises every dataset a box *holds*, not just its own
+// ([`Node::high_waters`]), and [`Node::heard`] answers with its stored copy
+// of any head the peer is behind on, owner or not — the owner's signature
+// riding along, re-verified on arrival against the same enrolled set. The
+// doc is root-signed, so [`fence_by_delivery`] from a middleman is exactly
+// as good as from the signer. No route table, no forwarding — the same
+// beacon comparison, one more box. The weather section's rules still hold:
+// seeds in every panic, dial counts folded into seeds, and nothing asserted
+// on peer aging.
+
+/// Where a dial lands. East carries no address at all, so by
+/// [`should_dial`] it dials both of these and nobody dials it.
+const A_ROAD: &str = "http://a.weather.test";
+const B_ROAD: &str = "http://b.weather.test";
+
+/// The weather on one road, rebuilt per dial — the same redial rule as
+/// [`weather_door`]: the closure takes that road's own dial count and must
+/// fold it into the seed, because real weather doesn't rewind for a redial.
+/// `None` is a road that isn't there: the dial fails the way an unreachable
+/// address does, and the dialer backs off.
+type RoadWeather = Arc<dyn Fn(u64) -> Option<Weather> + Send + Sync>;
+
+fn clear_road(seed: u64) -> RoadWeather {
+	Arc::new(move |dial| Some(Weather::seeded(seed.wrapping_add(dial))))
+}
+
+fn storm_road(seed: u64) -> RoadWeather {
+	Arc::new(move |dial| {
+		Some(Weather::seeded(seed.wrapping_add(dial)).both(Profile::STORM))
+	})
+}
+
+/// The gap itself.
+fn no_road() -> RoadWeather { Arc::new(|_| None) }
+
+/// One dialable peer behind an address.
+struct Road {
+	peer: Arc<Node>,
+	weather: RoadWeather,
+	dials: AtomicU32,
+}
+
+impl Road {
+	fn to(peer: &Arc<Node>, weather: RoadWeather) -> Self {
+		Self {
+			peer: peer.clone(),
+			weather,
+			dials: AtomicU32::new(0),
+		}
+	}
+}
+
+/// [`weather_door`] with an atlas: the dialed address picks the door, so
+/// one node's dialers reach two different peers through two different
+/// skies. Each node holds its *own* atlas, which is what keeps the weather
+/// a property of the link rather than of the destination.
+fn weather_roads(roads: BTreeMap<String, Road>) -> Connector {
+	let roads = Arc::new(roads);
+	Arc::new(move |addr| {
+		let roads = roads.clone();
+		Box::pin(async move {
+			let road = roads
+				.get(&addr)
+				.unwrap_or_else(|| panic!("no road to {addr} in this test's atlas"));
+			let dial = road.dials.fetch_add(1, Ordering::SeqCst) as u64;
+			let weather = (road.weather)(dial).ok_or(format!("{addr}: no route"))?;
+			let peer = road.peer.clone();
+			let (ours, mut theirs) = Link::weathered(weather);
+			tokio::spawn(async move {
+				let Some(doc) = peer.doc() else { return };
+				if let Ok(who) = handshake(&mut theirs, &peer.key, &doc).await {
+					session(peer, who, theirs).await;
+				}
+			});
+			Ok::<_, String>(ours)
+		})
+	})
+}
+
+/// A doc naming three boxes at `epoch` — households north, south and east.
+/// `a` and `b` are dialable at [`A_ROAD`] and [`B_ROAD`]; `c` lists no
+/// address, exactly like a NAT'd household. Mirrors [`doc_of`]'s shape.
+fn doc_trio(a: &Box_, b: &Box_, c: &Box_, epoch: u64) -> SignedDoc {
+	let mut doc = Doc {
+		doc_epoch: epoch,
+		..Doc::bootstrap(&a.name, a.node_pk, "north")
+	};
+	doc.nodes.insert(
+		a.name.clone(),
+		entry(a.node_pk, "north", &[A_ROAD.to_string()], true),
+	);
+	doc.nodes.insert(
+		b.name.clone(),
+		entry(b.node_pk, "south", &[B_ROAD.to_string()], false),
+	);
+	doc
+		.nodes
+		.insert(c.name.clone(), entry(c.node_pk, "east", &[], false));
+	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
+}
+
+/// Wires the triangle and starts all three nodes' whole loops. East dials
+/// both roads; whichever of `a`/`b` has the lower name dials the other, so
+/// both hold an atlas and exactly one uses it.
+fn wire_trio(
+	na: &Arc<Node>,
+	nb: &Arc<Node>,
+	nc: &Arc<Node>,
+	c_to_a: RoadWeather,
+	c_to_b: RoadWeather,
+	a_to_b: RoadWeather,
+) -> Vec<tokio::task::JoinHandle<()>> {
+	nc.set_connector(weather_roads(BTreeMap::from([
+		(A_ROAD.to_string(), Road::to(na, c_to_a)),
+		(B_ROAD.to_string(), Road::to(nb, c_to_b)),
+	])));
+	na.set_connector(weather_roads(BTreeMap::from([(
+		B_ROAD.to_string(),
+		Road::to(nb, a_to_b.clone()),
+	)])));
+	nb.set_connector(weather_roads(BTreeMap::from([(
+		A_ROAD.to_string(),
+		Road::to(na, a_to_b),
+	)])));
+	let mut tasks = spawn(Some(na.clone()), None);
+	tasks.extend(spawn(Some(nb.clone()), None));
+	tasks.extend(spawn(Some(nc.clone()), None));
+	tasks
+}
+
+/// **A doc crosses the triangle's gap.** North signs epoch 2 while east
+/// can't reach it at all; south hears both. The fence relays without
+/// meaning to: the doc is root-signed and [`Node::heard`] hands *its* copy
+/// to any peer beaconing an older epoch ([`fence_by_delivery`]), so a
+/// middleman's delivery is exactly as good as the signer's. East lands on
+/// epoch 2 having never once spoken to the box that signed it.
+#[tokio::test(start_paused = true)]
+async fn a_doc_crosses_the_triangle_gap_through_the_middleman() {
+	let seed = 30001u64;
+	let (mut a, mut b, mut c) = (
+		Box_::new("weather_tri_doc_a"),
+		Box_::new("weather_tri_doc_b"),
+		Box_::new("weather_tri_doc_c"),
+	);
+	let e1 = doc_trio(&a, &b, &c, 1);
+	let e2 = doc_trio(&a, &b, &c, 2);
+	let (na, nb, nc) = (a.open(&e1), b.open(&e1), c.open(&e1));
+	let _t = wire_trio(
+		&na,
+		&nb,
+		&nc,
+		no_road(),               // east ↮ north: the gap
+		clear_road(seed ^ 0xCB), // east ↔ south
+		clear_road(seed ^ 0xAB), // north ↔ south
+	);
+
+	na.fed.accept(&e2).unwrap();
+	until_seeded(seed, "east to be fenced onto epoch 2 via south", || {
+		nc.fed.seen_epoch() == 2
+	})
+	.await;
+	assert!(
+		!nc.links.holds(&a.name) && !na.links.holds(&c.name),
+		"the gap was real: east and north never wired (seed {seed})"
+	);
+}
+
+/// **A head crosses the gap too, in both directions, because any holder
+/// pushes.** [`an_asymmetric_silence_starves_both_head_directions`] reads
+/// "a head's body is pushed by its owner", but that is only what a *pair*
+/// makes visible: a beacon advertises every dataset a box holds
+/// ([`Node::high_waters`]), and [`Node::heard`] pushes its stored copy of
+/// whatever the peer is behind on — the owner's signature riding along,
+/// verified on arrival against the same enrolled set. So a household
+/// reachable only through a middleman still hears its family's writes, and
+/// the family still hears its.
+#[tokio::test(start_paused = true)]
+async fn a_head_crosses_the_triangle_gap_because_any_holder_pushes() {
+	let seed = 30002u64;
+	let (mut a, mut b, mut c) = (
+		Box_::new("weather_tri_head_a"),
+		Box_::new("weather_tri_head_b"),
+		Box_::new("weather_tri_head_c"),
+	);
+	let signed = doc_trio(&a, &b, &c, 1);
+	let (na, nb, nc) = (a.open(&signed), b.open(&signed), c.open(&signed));
+	let _t = wire_trio(
+		&na,
+		&nb,
+		&nc,
+		no_road(),               // east ↮ north: the gap
+		clear_road(seed ^ 0xCB), // east ↔ south
+		clear_road(seed ^ 0xAB), // north ↔ south
+	);
+
+	let (norths, easts) = (format!("{}/chunk", a.name), format!("{}/chunk", c.name));
+	na.heads.accept(&a.head(&norths, 2)).unwrap();
+	nc.heads.accept(&c.head(&easts, 3)).unwrap();
+	until_seeded(seed, "north's head to reach east through south", || {
+		nc.heads.high_water(&norths).unwrap().seq == 2
+	})
+	.await;
+	until_seeded(seed, "east's head to reach north through south", || {
+		na.heads.high_water(&easts).unwrap().seq == 3
+	})
+	.await;
+	assert!(
+		!nc.links.holds(&a.name) && !na.links.holds(&c.name),
+		"and never over a direct wire (seed {seed})"
+	);
+}
+
+/// **The storm, with three boxes** — [`storm_converges`]'s big sibling and
+/// the first N>2 convergence claim on the instrument. Every road weathered
+/// with [`Profile::STORM`]; a head sealed at north and a doc bump both land
+/// at south *and* east, by whichever routes the storm leaves standing.
+#[tokio::test(start_paused = true)]
+async fn a_triangle_under_storm_still_converges() {
+	let seed = 30003u64;
+	let (mut a, mut b, mut c) = (
+		Box_::new("weather_tri_storm_a"),
+		Box_::new("weather_tri_storm_b"),
+		Box_::new("weather_tri_storm_c"),
+	);
+	let e1 = doc_trio(&a, &b, &c, 1);
+	let e2 = doc_trio(&a, &b, &c, 2);
+	let (na, nb, nc) = (a.open(&e1), b.open(&e1), c.open(&e1));
+	// Three roads, three salts: one storm each, not one storm mirrored.
+	let _t = wire_trio(
+		&na,
+		&nb,
+		&nc,
+		storm_road(seed ^ 0x1),
+		storm_road(seed ^ 0x2),
+		storm_road(seed ^ 0x3),
+	);
+
+	let dataset = format!("{}/chunk", a.name);
+	na.heads.accept(&a.head(&dataset, 5)).unwrap();
+	until_seeded(
+		seed,
+		"the head to land on both peers through the storm",
+		|| {
+			nb.heads.high_water(&dataset).unwrap().seq == 5
+				&& nc.heads.high_water(&dataset).unwrap().seq == 5
+		},
+	)
+	.await;
+
+	na.fed.accept(&e2).unwrap();
+	until_seeded(seed, "both peers to be fenced onto epoch 2", || {
+		nb.fed.seen_epoch() == 2 && nc.fed.seen_epoch() == 2
+	})
+	.await;
+}
+
+/// **An isolated box converges the moment any one road clears.** East
+/// starts with no working road at all — north refuses outright, south is a
+/// half-open silence — while north and south converge without it. Then the
+/// road to *south* clears, and everything east missed arrives through the
+/// middleman: the healed route doesn't have to be the signer's.
+#[tokio::test(start_paused = true)]
+async fn an_isolated_box_converges_when_any_one_road_clears() {
+	let seed = 30004u64;
+	let (mut a, mut b, mut c) = (
+		Box_::new("weather_tri_heal_a"),
+		Box_::new("weather_tri_heal_b"),
+		Box_::new("weather_tri_heal_c"),
+	);
+	let e1 = doc_trio(&a, &b, &c, 1);
+	let e2 = doc_trio(&a, &b, &c, 2);
+	let (na, nb, nc) = (a.open(&e1), b.open(&e1), c.open(&e1));
+	let (east_south, sky) = Sky::dial(Profile::SILENT);
+	let c_to_b: RoadWeather = Arc::new(move |dial| {
+		Some(Weather::seeded((seed ^ 0xB).wrapping_add(dial)).both(sky.clone()))
+	});
+	let _t = wire_trio(&na, &nb, &nc, no_road(), c_to_b, clear_road(seed ^ 0xA));
+
+	let dataset = format!("{}/chunk", a.name);
+	na.heads.accept(&a.head(&dataset, 4)).unwrap();
+	na.fed.accept(&e2).unwrap();
+	until_seeded(seed, "south to converge while east is cut off", || {
+		nb.heads.high_water(&dataset).unwrap().seq == 4 && nb.fed.seen_epoch() == 2
+	})
+	.await;
+	// Virtual minutes more of it, and east has heard nothing: the isolation
+	// is real, not a race this test got lucky on.
+	time::sleep(Duration::from_secs(120)).await;
+	assert_eq!(nc.fed.seen_epoch(), 1, "no road, no doc (seed {seed})");
+	assert_eq!(
+		nc.heads.high_water(&dataset).unwrap().seq,
+		0,
+		"no road, no head (seed {seed})"
+	);
+
+	east_south.send(Profile::CLEAR).unwrap();
+	until_seeded(seed, "east to converge through the one healed road", || {
+		nc.fed.seen_epoch() == 2 && nc.heads.high_water(&dataset).unwrap().seq == 4
+	})
+	.await;
+	assert!(
+		!nc.links.holds(&a.name),
+		"north stayed unreachable the whole time (seed {seed})"
+	);
+}
+
+// ── the ceiling ────────────────────────────────────────────────────────────
 
 /// The 4 KiB ceiling does not bend, so the beacon does: a node with
 /// hundreds of datasets still beacons, because a beacon that can't be sent

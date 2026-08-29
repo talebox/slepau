@@ -69,6 +69,7 @@
 use env.nu *
 use nginx.nu *
 use stack.nu [spawn_service, pid_alive, pid_of]
+use weather.nu [weather_spawn, weather_stop, weather_read, weather_set]
 
 # Where the lane lives unless told otherwise.
 export def fed_dir []: nothing -> string { $env.PWD | path join ".tmp/fed" }
@@ -112,6 +113,24 @@ export const FED_PI_OFFSET = 180
 
 # A node's lane in config/routes.toml. `north` -> `fed_north`.
 export def fed_lane [node: string]: nothing -> string { $"fed_($node)" }
+
+# The weather shim's ports (`fed up --weather`, docs/net_testing.md): each
+# household's door gets a weathered twin at +5, and the control door sits
+# at north's +9. Derived from the doors they front so a lane offset change
+# carries them along, and outside every lane's own port block.
+#
+# A link is named for the *path* it degrades: `south_north` is the address
+# south dials to reach north's door — the one the doc advertises for north
+# when the lane is weathered — and `north_south` the reverse. Both planes
+# ride each link: the `/fed/stream` websocket and the blob/union/gossip
+# HTTP hops, degraded together, exactly as a bad uplink would.
+export def fed_weather_ports []: nothing -> record {
+	{
+		south_north: ((fed_ports north).nginx + 5)
+		north_south: ((fed_ports south).nginx + 5)
+		control: ((fed_ports north).nginx + 9)
+	}
+}
 
 # A box's ports: `{web: 4140, auth: 4141, …, nginx: 8140}`.
 export def fed_ports [box: string]: nothing -> record {
@@ -351,10 +370,15 @@ def fed_node_pk [body: record]: nothing -> string {
 # what `fed::should_dial` reads. A peer with no `addrs` cannot be dialed, a
 # node with no `addrs` of its own dials everyone, so south dials north and
 # north only ever accepts. One connection per pair, decided by the doc.
-def fed_join_body [north: record, south: record, pi: record, addr: string]: nothing -> string {
+def fed_join_body [
+	north: record
+	south: record
+	pi: record
+	addr: string
+	south_addr: string
+]: nothing -> string {
 	let n = (fed_name $north)
 	let s = (fed_name $south)
-	let south_addr = $"http://127.0.0.1:((fed_ports 'south').nginx)"
 	# `epoch` is required to be non-zero by `Doc::check` and is then
 	# overwritten by `Fed::sign` with `seen + 1`; `format` is stamped by the
 	# same call, so it is deliberately not written here (this file would
@@ -415,9 +439,24 @@ def fed_join_body [north: record, south: record, pi: record, addr: string]: noth
 export def "fed join" [
 	--dir: string # the lane's home (default .tmp/fed)
 	--profile: string = "debug"
+	--weather # advertise the weather shim's doors instead of the real ones
 ]: nothing -> record {
 	let t = ($dir | default (fed_dir) | path expand)
-	let addr = $"http://127.0.0.1:((fed_ports 'north').nginx)"
+	# With `--weather` the doc advertises the shim's twins: the peers then
+	# *only* know each other through the shim, which is the one-line
+	# interposition docs/net_testing.md counts on — the doc's `addrs` is the
+	# only route south has to north.
+	let w = (fed_weather_ports)
+	let addr = if $weather {
+		$"http://127.0.0.1:($w.south_north)"
+	} else {
+		$"http://127.0.0.1:((fed_ports 'north').nginx)"
+	}
+	let south_addr = if $weather {
+		$"http://127.0.0.1:($w.north_south)"
+	} else {
+		$"http://127.0.0.1:((fed_ports 'south').nginx)"
+	}
 	# Self-contained, so the ceremony can be run against a bare directory
 	# without `fed up` having laid one out first.
 	mkdir $"($t)/keys" $"($t)/ceremony" ...($FED_BOXES | each {|b| fed_home $t $b })
@@ -436,7 +475,7 @@ export def "fed join" [
 	let pi = (fed_body $t $FED_PI_BOX --profile $profile)
 	# 4 — the edit.
 	let join = $"($t)/ceremony/join.toml"
-	fed_join_body $north $south $pi $addr | save --force $join
+	fed_join_body $north $south $pi $addr $south_addr | save --force $join
 	# 5 — epoch+1, root key required.
 	fed_cli $profile doc sign "--file" $join ...(fed_flags $t north) | ignore
 	# 6 — push says who it would reach and how a peer takes it today; then
@@ -483,6 +522,7 @@ export def "fed up" [
 	--release
 	--label: string = "fed"
 	--pi # start the campsite Pi too (docs/talebox_plan.md, walkthrough 5)
+	--weather # put the tcima shim between the households (`fed weather` turns the dial)
 ]: nothing -> record {
 	load_env_dev
 
@@ -490,15 +530,19 @@ export def "fed up" [
 	let t = ($dir | default (fed_dir) | path expand)
 	let profile = if $release { "release" } else { "debug" }
 	let build_args = if $release { ["--release"] } else { [] }
+	let bins = (["--bin" "talebox" "--bin" "gen_key"] | append (if $weather { ["--bin" "tcima"] } else { [] }))
 	# The Pi is a box on disk either way; this is only whether it is running.
 	let started = if $pi { $FED_BOXES } else { $FED_NODES }
 
 	print $"[($label)] building the node binary…"
-	cargo build ...$build_args --bin talebox --bin gen_key
+	cargo build ...$build_args ...$bins
 
 	# Leftovers from an interrupted run would hold our ports — every box's, not
-	# just the started ones, because the previous run may have raised the Pi.
-	let taken = ($FED_BOXES | each {|b| fed_ports $b | values } | flatten | uniq | each {|p| $"($p)/tcp" })
+	# just the started ones, because the previous run may have raised the Pi —
+	# and the weather shim's, which a previous `--weather` run may hold.
+	let taken = ($FED_BOXES | each {|b| fed_ports $b | values } | flatten
+		| append (fed_weather_ports | values)
+		| uniq | each {|p| $"($p)/tcp" })
 	do -i { ^fuser -k -TERM ...$taken out+err> /dev/null }
 	sleep 300ms
 
@@ -517,8 +561,19 @@ export def "fed up" [
 	with-env (fed_keys $t) { ^$"($root)/target/($profile)/gen_key" }
 	print $"[($label)] keys + dirs ready"
 
-	let doc = (fed join --dir $t --profile $profile)
+	let doc = (fed join --dir $t --profile $profile --weather=$weather)
 	print $"[($label)] joined: north is '($doc.north)', south is '($doc.south)', the Pi is '($doc | get $FED_PI_BOX)', doc epoch ($doc.epoch)"
+
+	# The shim first, so the doors the doc advertises exist before anything
+	# dials them — the dialers would retry through backoff anyway, but a lane
+	# that opens with a minute of refusals reads like a broken one.
+	let w = (fed_weather_ports)
+	if $weather {
+		weather_spawn $"($t)/weather" $w.control {
+			south_north: {listen: $w.south_north, upstream: (fed_ports north).nginx}
+			north_south: {listen: $w.north_south, upstream: (fed_ports south).nginx}
+		} --profile $profile
+	}
 
 	for box in $started {
 		fed_spawn $t $box ($doc | get $box) --profile $profile
@@ -538,6 +593,10 @@ export def "fed up" [
 			}
 		}
 	}
+	if $weather and not (pid_alive $"($t)/weather/tcima.pid") {
+		fed down --dir $t
+		error make {msg: $"the weather shim died on startup, see ($t)/weather/tcima.log"}
+	}
 	for box in $started {
 		if not (fed_up_yet $box) {
 			fed down --dir $t
@@ -550,6 +609,17 @@ export def "fed up" [
 		profile: $profile
 		epoch: $doc.epoch
 		addr: $doc.addr
+		# What `fed weather` needs to find the dial from another shell; null
+		# when the lane runs bare.
+		weather: (if $weather {
+			{
+				control: $w.control
+				links: {
+					south_north: $"http://127.0.0.1:($w.south_north)"
+					north_south: $"http://127.0.0.1:($w.north_south)"
+				}
+			}
+		} else { null })
 		nodes: ($FED_BOXES | reduce -f {} {|box, acc|
 			$acc | insert $box {
 				name: ($doc | get $box)
@@ -571,6 +641,9 @@ export def "fed up" [
 	let pi_box = ($lane.nodes | get $FED_PI_BOX)
 	let pi_state = if $pi { "up" } else { "enrolled, not started — `fed pi up`" }
 	print $"[($label)] pi     ($pi_box.name)  ($pi_box.door)   ($pi_state)"
+	if $weather {
+		print $"[($label)] weather between the households — clear for now. `fed weather south_north storm` to change it; report: ($t)/weather/weather.log"
+	}
 	print $"[($label)] beacons ride a 20s cadence, so the wire settles within (wire_round)."
 	$lane
 }
@@ -596,6 +669,7 @@ export def "fed down" [--dir: string] {
 			}
 		}
 	}
+	weather_stop $"($t)/weather"
 	sleep 300ms
 }
 
@@ -609,18 +683,33 @@ export def "fed status" [--dir: string]: nothing -> table {
 		# read as a door that died rather than one that never existed.
 		let parts = if $box == $FED_PI_BOX { [talebox] } else { [talebox nginx] }
 		$parts | each {|name|
-			let f = $"($t)/($box)/logs/($name).pid"
-			{
-				box: $box
-				who: ($state | get -o nodes | get -o $box | get -o name)
-				name: $name
-				pid: (pid_of $f)
-				up: (pid_alive $f)
-				port: (if $name == "nginx" { $ports.nginx } else { $ports.web })
+				let f = $"($t)/($box)/logs/($name).pid"
+				{
+					box: $box
+					who: ($state | get -o nodes | get -o $box | get -o name)
+					name: $name
+					pid: (pid_of $f)
+					up: (pid_alive $f)
+					port: (if $name == "nginx" { $ports.nginx } else { $ports.web })
+				}
 			}
 		}
-	} | flatten
-}
+		| flatten
+		# The weather shim's row, only on a lane that was raised with one — an
+		# always-`false` row would read as a shim that died rather than one that
+		# never existed.
+		| append (if ($state | get -o weather) != null {
+			let f = $"($t)/weather/tcima.pid"
+			[{
+				box: "weather"
+				who: null
+				name: "tcima"
+				pid: (pid_of $f)
+				up: (pid_alive $f)
+				port: $state.weather.control
+			}]
+		} else { [] })
+	}
 
 # Tails the lane's logs. `fed logs north` for one box, no argument for all.
 export def "fed logs" [box?: string, --dir: string] {
@@ -897,6 +986,40 @@ export def "fed link up" [box: string, --dir: string] {
 	if not (fed_until --within 30sec --every 500ms { fed_door_answers $box }) {
 		error make {msg: $"($box)'s door never came back on :((fed_ports $box).nginx)."}
 	}
+}
+
+# The link's weather — *up but bad*, where `fed link down` is only *gone*.
+# Wants a lane raised with `fed up --weather`; the doc's addrs point at the
+# shim there, so turning this dial degrades both planes (wire + blob) of
+# one inter-household path at once, exactly as a bad uplink would.
+#
+#   fed weather                              # read the forecast
+#   fed weather south_north storm            # the campsite hotspot
+#   fed weather south_north silent           # the half-open router
+#   fed weather north_south rain --to-client clear   # asymmetry, per direction
+#   fed weather south_north clear            # …and the sky clears
+export def "fed weather" [
+	link?: string # south_north (the path south dials north by) or north_south
+	profile?: string # clear|rain|storm|silent|refuse|flap — both directions
+	--to-upstream: string # toward the door only
+	--to-client: string # back toward the dialer only
+	--dir: string
+] {
+	let t = ($dir | default (fed_dir) | path expand)
+	let state = (fed_lane_state --dir $t)
+	let w = ($state | get -o weather)
+	if $w == null {
+		error make {msg: $"No weathered lane at ($t) — `fed up --weather` first."}
+	}
+	if ($link | is-empty) { return (weather_read $w.control) }
+	mut body = {}
+	if ($profile | is-not-empty) { $body = ($body | insert both $profile) }
+	if ($to_upstream | is-not-empty) { $body = ($body | insert to_upstream $to_upstream) }
+	if ($to_client | is-not-empty) { $body = ($body | insert to_client $to_client) }
+	if ($body | is-empty) {
+		error make {msg: "Say a profile: clear, rain, storm, silent, refuse or flap — or per direction with --to-upstream/--to-client."}
+	}
+	weather_set $w.control $link $body
 }
 
 # Is the household's nginx answering at all? *Any* status is a yes — the

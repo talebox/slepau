@@ -101,7 +101,10 @@ toml.workspace = true
 tower.workspace = true
 # …and a runtime to `.await` those answers on. The suites that spawn boxes
 # need none, which is why this is a dev-dependency and not a wider one.
-tokio.workspace = true
+# `test-util` is `start_paused` for the weather suite (`fed/tests.rs`,
+# docs/net_testing.md): virtual minutes for free. Dev-only, so no shipped
+# binary can pause its own clock.
+tokio = { workspace = true, features = ["test-util"] }
 # `tests/it/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
 # non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
 # them — and driving them is the whole subject of the ceremony suites.

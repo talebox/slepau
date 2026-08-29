@@ -9,6 +9,7 @@
 use env.nu *
 use nginx.nu *
 use build.nu *
+use weather.nu [weather_spawn, weather_stop]
 
 # Where a stack lives unless told otherwise.
 export def stack_dir []: nothing -> string { $env.PWD | path join ".tmp/app_stack" }
@@ -120,6 +121,7 @@ export def "stack up" [
 	--label: string = "stack" # what it calls itself in the log
 	--seed: string # "user:pass" to register as the box's first (super) user
 	--extra-bins: list<string> = [] # also build these (e2e wants client_headless)
+	--weather # a tcima shim in front of the door, for suites that want it bad
 ]: nothing -> record {
 	load_env_dev
 
@@ -135,10 +137,11 @@ export def "stack up" [
 	let names = if $one_binary { [talebox] } else { [auth chunk media] }
 
 	print $"[($label)] building services…"
+	let weather_bins = if $weather { ["--bin" "tcima"] } else { [] }
 	if $one_binary {
-		cargo build ...$build_args --bin talebox --bin gen_key
+		cargo build ...$build_args --bin talebox --bin gen_key ...$weather_bins
 	} else {
-		cargo build ...$build_args --bin auth --bin chunk --bin media --bin gen_key
+		cargo build ...$build_args --bin auth --bin chunk --bin media --bin gen_key ...$weather_bins
 	}
 
 	# The renderer owns the directory and wipes what it writes into, which is
@@ -151,8 +154,11 @@ export def "stack up" [
 	with-env $keys { ^$"($root)/target/($profile)/gen_key" }
 	print $"[($label)] keys + dirs ready"
 
-	# Leftovers from an interrupted run would hold our ports.
-	let taken = ($ports | values | each {|p| $"($p)/tcp" })
+	# Leftovers from an interrupted run would hold our ports — the weather
+	# shim's too, which a previous `--weather` run may hold.
+	let taken = ($ports | values
+		| append [($ports.nginx + 5) ($ports.nginx + 9)]
+		| each {|p| $"($p)/tcp" })
 	do -i { ^fuser -k -TERM ...$taken out+err> /dev/null }
 	sleep 300ms
 
@@ -213,6 +219,30 @@ export def "stack up" [
 		}
 	}
 
+	# The weathered door: the same nginx, one shim in front. `E2E_BASE`
+	# through it is the one env var a suite needs to run under weather
+	# (docs/net_testing.md, instrument 2). The direct door stays what this
+	# command reports and waits on — the stack's own health is a different
+	# question from the weather it is wearing.
+	let weathered = if $weather {
+		let listen = ($ports.nginx + 5)
+		let control = ($ports.nginx + 9)
+		weather_spawn $"($t)/weather" $control {
+			door: {listen: $listen, upstream: $ports.nginx}
+		} --profile $profile
+		sleep 200ms
+		if not (pid_alive $"($t)/weather/tcima.pid") {
+			stack down --dir $t
+			error make {msg: $"the weather shim died on startup, see ($t)/weather/tcima.log"}
+		}
+		print $"[($label)] weather on the door: http://chunk.localhost:($listen) \(control :($control), clear for now\)"
+		{
+			door: $"http://chunk.localhost:($listen)"
+			control: $control
+			links: {door: $"http://127.0.0.1:($listen)"}
+		}
+	} else { null }
+
 	print $"[($label)] logs: ($t)/logs/"
 	{
 		node: $node
@@ -221,6 +251,7 @@ export def "stack up" [
 		ports: $ports
 		profile: $profile
 		names: $names
+		weather: $weathered
 	}
 }
 
@@ -250,4 +281,5 @@ export def "stack down" [--dir: string] {
 			do -i { ^kill (open $pidfile | into int) out+err> /dev/null }
 		}
 	}
+	weather_stop $"($t)/weather"
 }

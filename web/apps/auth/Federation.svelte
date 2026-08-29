@@ -92,14 +92,13 @@
 			     is one box. The fictional family lives in the tour. -->
 			<p class="hint">
 				Inviting your first box starts the family —
-				<Link to={at("/fed/how")}>How this family works</Link> is the
-				five-minute tour to take first: boxes, households, copies, pens.
+				<Link to={at("/fed/how")}>How this family works</Link>
 			</p>
 		</div>
 
 		<details class="slice" open={!!waiting}>
 			<summary>
-				<b>Invite a node</b>
+				<b>Invite a box</b>
 				{#if waiting}<span class="badge">{waiting} waiting</span>{/if}
 			</summary>
 			<NodeInvites {doc} {refresh} />

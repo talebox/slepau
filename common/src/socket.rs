@@ -8,7 +8,10 @@ use std::{
 	time::Duration,
 };
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::{
+	extract::ws::{Message, WebSocket, WebSocketUpgrade},
+	response::Response,
+};
 /// The wire types live in `client::proto` (pure serde + brotli, so the
 /// app core can share them); this module keeps the axum loop and adapts
 /// the codec. Every `common::socket::SocketMessage` path still compiles.
@@ -396,6 +399,37 @@ pub async fn handle_socket<F>(
 	}
 
 	info!("Closed socket with {user} on {address}");
+}
+
+/// The shared upgrade wrapper around [`handle_socket`]: logs the
+/// connection and returns the upgrade response. Services only supply
+/// their extracted state, [`SocketOpts`] and resource dispatch.
+pub fn upgrade_socket<F>(
+	ws: WebSocketUpgrade,
+	user: String,
+	address: SocketAddr,
+	tx_resource: ResourceSender,
+	rx_shutdown: watch::Receiver<()>,
+	opts: SocketOpts,
+	handler: F,
+) -> Response
+where
+	F: Fn(SocketMessage, &SocketCtx) -> Result<Option<SocketMessage>, String>
+		+ Send
+		+ 'static,
+{
+	info!("Opening Websocket with {} on {}.", &user, address);
+	ws.on_upgrade(move |socket| {
+		handle_socket(
+			socket,
+			user,
+			address,
+			tx_resource,
+			rx_shutdown,
+			opts,
+			handler,
+		)
+	})
 }
 
 #[cfg(test)]

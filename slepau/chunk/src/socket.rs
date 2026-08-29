@@ -16,13 +16,13 @@ use common::{
 	fenced::Fence,
 	socket::{
 		MessageType, ResourceMessage, ResourceSender, SEALED, SocketCtx, SocketMessage,
-		SocketOpts, handle_socket,
+		SocketOpts, upgrade_socket,
 	},
 	stage::Verdict,
 	utils::{LockedAtomic, REGEX_TITLE, fnv1a},
 	vreji::log_actor_id,
 };
-use log::{info, warn};
+use log::warn;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -57,48 +57,46 @@ pub async fn websocket_handler(
 	ip: ClientIp,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
-	info!("Opening Websocket with {} on {}.", &user.user, address);
-	ws.on_upgrade(move |socket| {
-		handle_socket(
-			socket,
-			user.user.clone(),
-			address,
-			tx_resource,
-			rx_shutdown,
-			SocketOpts {
-				brotli: true,
-				conf: Some(conf()),
-				// A stream stays open long after the request that authenticated
-				// it; without this a revoked phone keeps reading until its TTL.
-				valid: Some(auth::revoke::still_valid(&user)),
-			},
-			// The same [`Fence`] the router's `fence_writes` layer holds, and
-			// the same decision — now with the stage's third answer in it. A
-			// write to a dataset this node no longer owns is refused here
-			// before dispatch ever sees it, in the wording `Fenced`'s
-			// `Display` gives the HTTP door too, *unless* this box is a stage
-			// and the owner is unreachable, in which case dispatch is told
-			// whose pen it is holding the write for.
-			move |m, ctx| {
-				let staged = match m.resource.split('/').next() {
-					// The union edge asks the fence by name, inside the arm
-					// (`crate::union`): pickup and offer are reads that *carry* a
-					// value — the offer rides in it — and `verdict_socket` reads any
-					// value as a write, which would fence a pocket off the entries a
-					// stage exists to hand it. And cargo, the one real write of the
-					// three, must never be `Staged`: taking it would make this box a
-					// second carrier.
-					Some("union") => None,
-					_ => match fence.verdict_socket(&m) {
-						Verdict::Write => None,
-						Verdict::Fenced(fenced) => return Err(fenced.into()),
-						Verdict::Staged { owner } => Some(owner),
-					},
-				};
-				dispatch(m, ctx, &db, &user, ip, &staging, staged, &fence)
-			},
-		)
-	})
+	let opts = SocketOpts {
+		brotli: true,
+		conf: Some(conf()),
+		// A stream stays open long after the request that authenticated
+		// it; without this a revoked phone keeps reading until its TTL.
+		valid: Some(auth::revoke::still_valid(&user)),
+	};
+	upgrade_socket(
+		ws,
+		user.user.clone(),
+		address,
+		tx_resource,
+		rx_shutdown,
+		opts,
+		// The same [`Fence`] the router's `fence_writes` layer holds, and
+		// the same decision — now with the stage's third answer in it. A
+		// write to a dataset this node no longer owns is refused here
+		// before dispatch ever sees it, in the wording `Fenced`'s
+		// `Display` gives the HTTP door too, *unless* this box is a stage
+		// and the owner is unreachable, in which case dispatch is told
+		// whose pen it is holding the write for.
+		move |m, ctx| {
+			let staged = match m.resource.split('/').next() {
+				// The union edge asks the fence by name, inside the arm
+				// (`crate::union`): pickup and offer are reads that *carry* a
+				// value — the offer rides in it — and `verdict_socket` reads any
+				// value as a write, which would fence a pocket off the entries a
+				// stage exists to hand it. And cargo, the one real write of the
+				// three, must never be `Staged`: taking it would make this box a
+				// second carrier.
+				Some("union") => None,
+				_ => match fence.verdict_socket(&m) {
+					Verdict::Write => None,
+					Verdict::Fenced(fenced) => return Err(fenced.into()),
+					Verdict::Staged { owner } => Some(owner),
+				},
+			};
+			dispatch(m, ctx, &db, &user, ip, &staging, staged, &fence)
+		},
+	)
 }
 
 /// Chunks this user has a staged write held for, as ids.

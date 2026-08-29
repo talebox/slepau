@@ -7,10 +7,9 @@ use axum::{
 	response::Response,
 };
 use common::{
-	socket::{ResourceSender, SocketMessage, handle_socket},
+	socket::{ResourceSender, SocketMessage, upgrade_socket},
 	utils::LockedAtomic,
 };
-use log::info;
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -33,20 +32,17 @@ pub async fn websocket_handler(
 	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
-	info!("Opening Websocket with {} on {}.", &user.user, address);
-	ws.on_upgrade(move |socket| {
-		let opts = socket_opts(&user);
-		let dispatch_user = user.user.clone();
-		handle_socket(
-			socket,
-			user.user,
-			address,
-			tx_resource,
-			rx_shutdown,
-			opts,
-			move |m, _ctx| dispatch(m, &db, &dispatch_user),
-		)
-	})
+	let opts = socket_opts(&user);
+	let dispatch_user = user.user.clone();
+	upgrade_socket(
+		ws,
+		user.user,
+		address,
+		tx_resource,
+		rx_shutdown,
+		opts,
+		move |m, _ctx| dispatch(m, &db, &dispatch_user),
+	)
 }
 
 /// Resource dispatch: turns a request into a reply, or an error reason

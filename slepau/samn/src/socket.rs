@@ -8,7 +8,7 @@ use axum::{
 };
 use common::{
 	proquint::Proquint,
-	socket::{ResourceSender, SocketMessage, handle_socket},
+	socket::{ResourceSender, SocketMessage, upgrade_socket},
 	utils::LockedAtomic,
 };
 use log::info;
@@ -30,28 +30,25 @@ pub async fn websocket_handler(
 	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
-	info!("Opening Websocket with {} on {}.", &user.user, address);
-	ws.on_upgrade(move |socket| {
-		let opts = socket_opts(&user);
-		handle_socket(
-			socket,
-			user.user,
-			address,
-			tx_resource,
-			rx_shutdown,
-			opts,
-			move |m, _ctx| {
-				let start = Instant::now();
-				let resource = m.resource.clone();
-				let r = dispatch(m, &db);
-				// Only replies (or errors) get timed, like before
-				if !matches!(r, Ok(None)) {
-					info!("{}ms for {}", start.elapsed().as_millis(), resource);
-				}
-				r
-			},
-		)
-	})
+	let opts = socket_opts(&user);
+	upgrade_socket(
+		ws,
+		user.user,
+		address,
+		tx_resource,
+		rx_shutdown,
+		opts,
+		move |m, _ctx| {
+			let start = Instant::now();
+			let resource = m.resource.clone();
+			let r = dispatch(m, &db);
+			// Only replies (or errors) get timed, like before
+			if !matches!(r, Ok(None)) {
+				info!("{}ms for {}", start.elapsed().as_millis(), resource);
+			}
+			r
+		},
+	)
 }
 
 /// Resource dispatch: turns a request into a reply, or an error reason

@@ -168,6 +168,13 @@ pub struct Beacon {
 	/// Seconds since this node started — a peer that keeps reappearing with
 	/// a small uptime is crash-looping, which no liveness bit would say.
 	pub uptime: u64,
+	/// A digest of the signed doc in force ([`SignedDoc::digest`]) — all
+	/// zeros when the box holds none (or didn't say). Two beacons at the
+	/// same epoch with different digests are a *fork*, which the epoch
+	/// alone can never show; [`fence_by_delivery`] resolves it — the lower
+	/// digest wins, on every box.
+	#[serde(with = "hex::serde")]
+	pub doc_digest: [u8; 32],
 	/// dataset → high-water sequence. This is what a reconnect compares
 	/// against instead of replaying anything: see [`datasets_behind`].
 	pub heads: BTreeMap<String, u64>,
@@ -438,14 +445,32 @@ pub fn verify_proof(ours: &Hello, proof: &Proof, doc: &Doc) -> PoolResult<Peer> 
 /// This *is* doc propagation. A node signs a new doc and every peer that
 /// beacons an older epoch is handed it on sight, so the fleet converges
 /// without a gossip round, an anti-entropy pass or anybody keeping a list
-/// of who has what. Pure over `(their epoch, our envelope)` so the decision
-/// is a test rather than a socket.
-pub fn fence_by_delivery(their_epoch: u64, ours: Option<&SignedDoc>) -> Option<Wire> {
+/// of who has what. Pure over `(their beacon, our envelope)` so the
+/// decision is a test rather than a socket.
+///
+/// **Equal epochs with different digests are a fork**, and it resolves
+/// itself: the lower digest wins, deterministically the same on every box,
+/// so exactly one side sends its doc and [`Fed::accept`] on the other takes
+/// the replacement (`crate::federation::Fed::accept`). A zero digest is a
+/// peer that didn't say, and is left alone.
+pub fn fence_by_delivery(
+	their_epoch: u64,
+	their_digest: [u8; 32],
+	ours: Option<&SignedDoc>,
+) -> Option<Wire> {
 	let ours = ours?;
 	// Parsed rather than trusted from a cached number: what we send has to
 	// be the epoch of the bytes we are actually sending.
 	let mine = ours.parse().ok()?.doc_epoch;
-	(their_epoch < mine).then(|| Wire::Doc(ours.clone()))
+	if their_epoch < mine {
+		return Some(Wire::Doc(ours.clone()));
+	}
+	let digest = ours.digest();
+	(their_epoch == mine
+		&& their_digest != [0u8; 32]
+		&& their_digest != digest
+		&& digest < their_digest)
+		.then(|| Wire::Doc(ours.clone()))
 }
 
 /// Which datasets a peer is ahead of us on, given its beacon.

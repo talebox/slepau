@@ -228,7 +228,7 @@ fn a_stale_peer_is_answered_with_the_doc() {
 	let (mut doc, _, _) = federation();
 	doc.doc_epoch = 5;
 	let ours = signed(&doc);
-	match fence_by_delivery(4, Some(&ours)) {
+	match fence_by_delivery(4, [0u8; 32], Some(&ours)) {
 		Some(Wire::Doc(sent)) => assert_eq!(sent, ours),
 		other => panic!("a peer behind us gets the doc, got {other:?}"),
 	}
@@ -239,9 +239,9 @@ fn a_current_or_ahead_peer_is_left_alone() {
 	let (mut doc, _, _) = federation();
 	doc.doc_epoch = 5;
 	let ours = signed(&doc);
-	assert!(fence_by_delivery(5, Some(&ours)).is_none());
+	assert!(fence_by_delivery(5, ours.digest(), Some(&ours)).is_none());
 	assert!(
-		fence_by_delivery(6, Some(&ours)).is_none(),
+		fence_by_delivery(6, [0u8; 32], Some(&ours)).is_none(),
 		"a peer ahead of us is not corrected downward \u{2014} the fence only \
 		 ever pushes forward"
 	);
@@ -249,7 +249,34 @@ fn a_current_or_ahead_peer_is_left_alone() {
 
 #[test]
 fn a_federation_of_zero_sends_nothing() {
-	assert!(fence_by_delivery(0, None).is_none());
+	assert!(fence_by_delivery(0, [0u8; 32], None).is_none());
+}
+
+#[test]
+fn an_equal_epoch_fork_is_resolved_by_the_lower_digest() {
+	let (mut doc, _, _) = federation();
+	doc.doc_epoch = 5;
+	let one = signed(&doc);
+	// The same epoch, a different body — the fork the epoch alone can't see.
+	for node in doc.nodes.values_mut() {
+		node.addrs = vec!["http://elsewhere.test".into()];
+	}
+	let two = signed(&doc);
+	assert_ne!(one.digest(), two.digest());
+	let (winner, loser) = if one.digest() < two.digest() {
+		(&one, &two)
+	} else {
+		(&two, &one)
+	};
+	// The winner hands its doc over when it hears the loser…
+	match fence_by_delivery(5, loser.digest(), Some(winner)) {
+		Some(Wire::Doc(sent)) => assert_eq!(&sent, winner),
+		other => panic!("the tiebreak winner sends its doc, got {other:?}"),
+	}
+	// …the loser sends nothing, so exactly one side ever acts…
+	assert!(fence_by_delivery(5, winner.digest(), Some(loser)).is_none());
+	// …and a peer that didn't say (a zero digest) is left alone.
+	assert!(fence_by_delivery(5, [0u8; 32], Some(winner)).is_none());
 }
 
 // ── the cap ────────────────────────────────────────────────────────────

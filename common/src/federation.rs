@@ -561,6 +561,17 @@ impl SignedDoc {
 	/// public key yet, and for error messages. Never for a decision.
 	pub fn parse(&self) -> PoolResult<Doc> { Doc::from_toml(&self.doc) }
 
+	/// A fingerprint of the signed body — blake3 over the signing payload,
+	/// so the same text is the same digest everywhere.
+	///
+	/// What a beacon carries so two nodes at the *same* epoch can notice
+	/// they don't hold the same doc — and the tiebreak that resolves it:
+	/// the lexicographically lower digest wins, on every box, with no human
+	/// in the loop ([`crate::wire::fence_by_delivery`], [`Fed::accept`]).
+	pub fn digest(&self) -> [u8; 32] {
+		blake3::hash(&Self::signing_payload(&self.doc)).into()
+	}
+
 	/// The epoch of *these bytes*, without a full parse.
 	///
 	/// The wire compares epochs on every beacon, and a TOML parse plus
@@ -714,9 +725,12 @@ impl Fed {
 	/// whether from the wire, the CLI, or first boot.
 	///
 	/// A doc at the epoch we already hold is accepted only if it is byte-
-	/// identical (redelivery is normal and must be free); a *different* doc
-	/// at the same epoch is a fork, and the fork is refused rather than
-	/// resolved — this plane has no consensus and wants none.
+	/// identical (redelivery is normal and must be free) — or if it *wins
+	/// the fork tiebreak*: two validly signed docs at one epoch resolve to
+	/// the lower [`SignedDoc::digest`], the same on every box, so the family
+	/// lands on one body with no human in the loop and the loser's doc dies.
+	/// The losing side of the tiebreak is still refused, which is what makes
+	/// the resolution converge instead of flap.
 	pub fn accept(&self, signed: &SignedDoc) -> PoolResult<Arc<Doc>> {
 		let doc = signed.verify(&self.root)?;
 		let seen = self.seen_epoch();
@@ -729,11 +743,17 @@ impl Fed {
 		if doc.doc_epoch == seen && seen > 0 {
 			match self.signed()? {
 				Some(mine) if mine == *signed => return Ok(Arc::new(doc)),
-				Some(_) => {
-					return Err(PoolError::Refused(format!(
-						"Two different placement docs at epoch {seen}. Sign a newer one \
-						 on the root node; this plane resolves nothing by itself."
-					)));
+				Some(mine) => {
+					if signed.digest() >= mine.digest() {
+						return Err(PoolError::Refused(format!(
+							"Two different placement docs at epoch {seen}, and the one in \
+							 force wins the tiebreak — kept ours."
+						)));
+					}
+					log::warn!(
+						"Two different placement docs at epoch {seen} — a fork. Taking \
+						 the one that wins the tiebreak and dropping ours."
+					);
 				},
 				None => {},
 			}

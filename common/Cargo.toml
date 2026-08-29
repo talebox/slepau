@@ -27,6 +27,9 @@ toml.workspace = true
 # `hex::serde` shape `pool`'s signed heads already use.
 hex.workspace = true
 ed25519-dalek.workspace = true
+# The doc digest a beacon carries (`SignedDoc::digest`) — how two nodes at
+# the same epoch notice they don't hold the same doc.
+blake3.workspace = true
 log.workspace = true
 lazy_static.workspace = true
 rand.workspace = true

@@ -268,6 +268,13 @@ impl Node {
 			.me()
 			.unwrap_or_else(|| Doc::node_name(&self.key.public()));
 		let mut beacon = Beacon::now(name, self.fed.seen_epoch(), self.started);
+		beacon.doc_digest = self
+			.fed
+			.signed()
+			.ok()
+			.flatten()
+			.map(|s| s.digest())
+			.unwrap_or_default();
 		beacon.heads = self.high_waters();
 		fit(beacon)
 	}
@@ -300,16 +307,28 @@ impl Node {
 		let mut out = vec![];
 		// Fencing by delivery: a peer behind us is handed the doc on sight.
 		// This *is* doc propagation — no gossip round, no anti-entropy pass.
+		// An equal epoch with a different digest is a fork, resolved the same
+		// way: the winner of the tiebreak hands its doc over.
 		let ours = self.fed.signed().ok().flatten();
-		if let Some(message) = fence_by_delivery(beacon.epoch, ours.as_ref()) {
+		if let Some(message) =
+			fence_by_delivery(beacon.epoch, beacon.doc_digest, ours.as_ref())
+		{
 			// Seen, and not taken: the row that makes a peer stuck on an old
 			// doc visible before somebody notices its writes are refused.
 			vreji::fed::log_epoch(&name, beacon.epoch, self.fed.seen_epoch(), false);
-			info!(
-				"[fed] {name} is on doc epoch {} and we hold {} \u{2014} sending it.",
-				beacon.epoch,
-				self.fed.seen_epoch()
-			);
+			if beacon.epoch == self.fed.seen_epoch() {
+				warn!(
+					"[fed] {name} holds a different doc at our epoch {} \u{2014} a fork. \
+					 Sending ours; the tiebreak picks the same winner on both sides.",
+					beacon.epoch
+				);
+			} else {
+				info!(
+					"[fed] {name} is on doc epoch {} and we hold {} \u{2014} sending it.",
+					beacon.epoch,
+					self.fed.seen_epoch()
+				);
+			}
 			out.push(message);
 		}
 

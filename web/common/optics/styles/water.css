@@ -1,26 +1,22 @@
 @import '../fonts/fonts.css';
 
 body {
+  /* OpenSans leads: it's ours, so text looks the same on every device.
+     Emoji: Apple devices keep their local set (Safari can't render our
+     COLRv1 slices anyway), everyone else gets the same Noto; the system
+     emoji families at the tail only catch browsers too old for COLRv1. */
   font-family:
+    OpenSans,
     -apple-system,
     BlinkMacSystemFont,
-    OpenSans,
+    'Segoe UI',
     'Roboto',
+    system-ui,
     sans-serif,
     'Apple Color Emoji',
-    ColorEmojiCOLRv1,
     ColorEmoji,
-
-    system-ui,
-    'Segoe UI',
-
-    'Oxygen',
-    'Ubuntu',
-    'Cantarell',
-    'Fira Sans',
-    'Droid Sans',
-    'Helvetica Neue',
-    'Segoe UI Emoji';
+    'Segoe UI Emoji',
+    'Noto Color Emoji';
   line-height: 1.4;
   max-width: 800px;
   margin: 20px auto;

@@ -175,6 +175,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route("/media/tree/rm", post(canon::rm).layer(short_timeout()))
 		.route("/tree/link", post(canon::link).layer(short_timeout()))
 		.route("/media/tree/link", post(canon::link).layer(short_timeout()))
+		// The history window, cashed in (docs/anchor.md M5): invert op-log
+		// rows — what makes accepting a librarian proposal safe. Logged-in,
+		// and gated inside on the row's own actor.
+		.route("/tree/undo", post(canon::undo).layer(short_timeout()))
+		.route("/media/tree/undo", post(canon::undo).layer(short_timeout()))
 		// The mount's read doors (docs/anchor.md M2): the tree walk dacru's
 		// hosts/ room readdirs and stats through, and the blob fetch its
 		// open() faults bytes in with. Logged-in, like the ingest doors.

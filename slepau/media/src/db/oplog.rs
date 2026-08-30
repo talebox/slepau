@@ -105,11 +105,16 @@ pub enum Op {
 		parent: EntryId,
 		name: String,
 	},
-	/// The unlink — a demotion from views, never a byte operation.
+	/// The unlink — a demotion from views, never a byte operation. The
+	/// removed entry rides along whole so the undo can re-link it
+	/// mechanically; `None` on rows written before it did (those refuse to
+	/// undo, politely, instead of rebuilding a guess).
 	TreeRm {
 		id: EntryId,
 		parent: EntryId,
 		name: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		entry: Option<Entry>,
 	},
 }
 

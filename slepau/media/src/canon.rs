@@ -22,8 +22,16 @@
 //!
 //! The doors enforce the root contract, not trusting the client: anything
 //! that resolves outside `tree/` — `hosts/` above all — refuses. Bodies are
-//! deliberately small and journal-shaped, so the op-log (M0b's transplant)
-//! can record them cheaply later; history/undo is *not* built here.
+//! small and journal-shaped, the op-log (M0b) records each one, and every
+//! door answers the seqs it wrote — which is what makes the fifth door
+//! honest:
+//!
+//! - `POST /tree/undo` `{seq}` (or `{seqs: […]}`) — the history window
+//!   (docs/anchor.md, M5): inverts what a journal row did. A `mv` moves
+//!   back, a `link`/`mkdir` unlinks, an `rm` re-links the entry the row
+//!   carries. Only the row's own actor may undo it; anything a later
+//!   change touched refuses and names that change's seq; a batch is
+//!   all-or-nothing (rehearsed on a copy before a row moves).
 
 use auth::UserClaims;
 use axum::{Extension, Json};
@@ -36,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::{
 	DB, blobs as store,
 	meta::BlobHash,
+	oplog::{Op, OpEntry},
 	tree::{EntryId, EntryKind, Stat, Tree},
 };
 
@@ -112,10 +121,13 @@ fn in_tree(
 	Ok(())
 }
 
-/// Every door's answer: the entry the op touched.
+/// Every door's answer: the entry the op touched, and the journal rows the
+/// op wrote — what [`undo`] takes to put exactly this change back.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Done {
 	pub id: EntryId,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub seqs: Vec<u64>,
 }
 
 #[derive(Deserialize)]
@@ -133,7 +145,7 @@ pub async fn mkdir(
 	Json(body): Json<MkdirIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
-	let id = {
+	let (id, seqs) = {
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
@@ -143,12 +155,12 @@ pub async fn mkdir(
 		let id = tree
 			.mkdir(parent, &body.name, &user)
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
-		db.flush_tree(&user);
-		id
+		let seqs = db.flush_tree(&user);
+		(id, seqs)
 	};
 	log_actor_id("media_tree_mkdir", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
-	Ok(Json(Done { id }))
+	Ok(Json(Done { id, seqs }))
 }
 
 #[derive(Deserialize)]
@@ -168,7 +180,7 @@ pub async fn mv(
 	Json(body): Json<MvIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
-	let id = {
+	let (id, seqs) = {
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
@@ -180,12 +192,12 @@ pub async fn mv(
 		tree
 			.mv(id, new_parent, body.new_name.as_deref())
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
-		db.flush_tree(&user);
-		id
+		let seqs = db.flush_tree(&user);
+		(id, seqs)
 	};
 	log_actor_id("media_tree_mv", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
-	Ok(Json(Done { id }))
+	Ok(Json(Done { id, seqs }))
 }
 
 #[derive(Deserialize)]
@@ -205,7 +217,7 @@ pub async fn rm(
 	Json(body): Json<RmIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
-	let id = {
+	let (id, seqs) = {
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.clone();
 		let base = tree_base(db.tree_mut(), &user)?;
@@ -232,12 +244,12 @@ pub async fn rm(
 		db.tree_mut()
 			.rm(id)
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
-		db.flush_tree(&user);
-		id
+		let seqs = db.flush_tree(&user);
+		(id, seqs)
 	};
 	log_actor_id("media_tree_rm", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
-	Ok(Json(Done { id }))
+	Ok(Json(Done { id, seqs }))
 }
 
 #[derive(Deserialize)]
@@ -264,7 +276,7 @@ pub async fn link(
 	let size = std::fs::metadata(store::path(&body.blake3))
 		.map(|m| m.len())
 		.map_err(|_| bad("Those bytes aren't here yet — send them first."))?;
-	let id = {
+	let (id, seqs) = {
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
@@ -284,12 +296,257 @@ pub async fn link(
 				&user,
 			)
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
-		db.flush_tree(&user);
-		id
+		let seqs = db.flush_tree(&user);
+		(id, seqs)
 	};
 	log_actor_id("media_tree_link", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
-	Ok(Json(Done { id }))
+	Ok(Json(Done { id, seqs }))
+}
+
+// ── the undo — the history window, cashed in (docs/anchor.md, M5) ────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct UndoIn {
+	/// One change…
+	seq: Option<u64>,
+	/// …or a few — a just-accepted group's ops, in any order.
+	seqs: Vec<u64>,
+}
+
+/// The undo's answer: what was put back (newest first, the order it
+/// happened in), and the journal rows the putting-back itself wrote — an
+/// undo is a change like any other, so an undo of an undo works.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Undone {
+	pub undone: Vec<u64>,
+	pub seqs: Vec<u64>,
+}
+
+/// Does this op move the entry `id` — the "what touched it since" scan.
+fn touches(op: &Op, id: EntryId) -> bool {
+	match op {
+		Op::TreeMkdir { entry, .. }
+		| Op::TreeUpsert { entry, .. }
+		| Op::TreeLink { entry, .. } => entry.id == id,
+		Op::TreeMv { id: moved, .. } | Op::TreeRm { id: moved, .. } => *moved == id,
+		_ => false,
+	}
+}
+
+/// One journal row, inverted onto `tree`. Pure tree mechanics; the actor
+/// gate and the claims check live in the door. `later(id)` names the seq
+/// of whatever touched `id` after this row — the polite half of a refusal.
+fn invert(
+	tree: &mut Tree,
+	base: EntryId,
+	e: &OpEntry,
+	later: &dyn Fn(EntryId) -> Option<u64>,
+) -> Result<(), String> {
+	let moved_since = |id: EntryId| match later(id) {
+		Some(seq) => format!("Change {seq} touched that since — put it back first."),
+		None => "It isn't where that change left it anymore.".into(),
+	};
+	let in_tree = |tree: &Tree, id: EntryId| tree.is_under(base, id) && id != base;
+	match &e.op {
+		Op::TreeMkdir {
+			entry,
+			parent,
+			name,
+		}
+		| Op::TreeLink {
+			entry,
+			parent,
+			name,
+		} => {
+			if tree.lookup(*parent, name) != Some(entry.id) {
+				return Err(moved_since(entry.id));
+			}
+			if !in_tree(tree, entry.id) {
+				return Err("That's the attic's own record — it stays as written.".into());
+			}
+			tree.rm(entry.id).map(|_| ())
+		},
+		Op::TreeMv {
+			id,
+			from_parent,
+			from_name,
+			parent,
+			name,
+		} => {
+			if tree.lookup(*parent, name) != Some(*id) {
+				return Err(moved_since(*id));
+			}
+			if !in_tree(tree, *id) || !tree.is_under(base, *from_parent) {
+				return Err("That's the attic's own record — it stays as written.".into());
+			}
+			tree.mv(*id, *from_parent, Some(from_name))
+		},
+		Op::TreeRm {
+			id,
+			parent,
+			name,
+			entry,
+		} => {
+			let Some(entry) = entry else {
+				return Err("That removal is from before I kept enough to rebuild it.".into());
+			};
+			if !tree.is_under(base, *parent) {
+				return Err("That's the attic's own record — it stays as written.".into());
+			}
+			if tree.stat(*id).is_some() {
+				return Err(moved_since(*id));
+			}
+			// The re-link points at bytes the store still holds: there is no
+			// blob GC yet, and when one lands its grace period must be ≥ the
+			// history window (docs/anchor.md's invariant, checked beside
+			// `MEDIA_HISTORY_WINDOW_SECS`) — so a within-window undo can never
+			// point at collected bytes.
+			tree.restore(entry.clone(), *parent, name)
+		},
+		Op::TreeUpsert { .. } => {
+			Err("That's the machine's own write — nothing to put back by hand.".into())
+		},
+		_ => Err("That kind of change doesn't undo.".into()),
+	}
+}
+
+/// `POST /tree/undo` `{seq}` / `{seqs: […]}` — puts journaled changes
+/// back. Only the change's own actor may undo it; a batch is rehearsed on
+/// a copy of the tree first, so a refusal half-way leaves nothing moved.
+pub async fn undo(
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<UndoIn>,
+) -> Result<Json<Undone>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let mut wanted = body.seqs;
+	wanted.extend(body.seq);
+	wanted.sort_unstable();
+	wanted.dedup();
+	if wanted.is_empty() {
+		return Err(bad("Say which changes to put back — their seq numbers."));
+	}
+	let (undone, seqs) = {
+		let mut db = db.write().unwrap();
+		let user = user_claims.user.clone();
+
+		// Read every row first — the window may have let one go
+		let mut entries: Vec<OpEntry> = {
+			let Some(spine) = db.spine() else {
+				return Err(bad("This box keeps no history — nothing to put back."));
+			};
+			wanted
+				.iter()
+				.map(|&seq| {
+					spine
+						.oplog_since(seq.saturating_sub(1), 1)
+						.into_iter()
+						.find(|e| e.seq == seq)
+						.ok_or((
+							StatusCode::NOT_FOUND,
+							format!("Change {seq} is past what I remember."),
+						))
+				})
+				.collect::<Result<_, _>>()?
+		};
+		for e in &entries {
+			if e.actor != user {
+				let whose = if e.actor.is_empty() {
+					"the machine's".into()
+				} else {
+					format!("{}'s", e.actor)
+				};
+				return Err((
+					StatusCode::FORBIDDEN,
+					format!(
+						"Change {} was {whose} to make — and theirs to unmake.",
+						e.seq
+					),
+				));
+			}
+		}
+		// Newest first: a batch unwinds like a stack
+		entries.sort_by(|a, b| b.seq.cmp(&a.seq));
+
+		let base = db
+			.tree()
+			.lookup(Tree::root(), "tree")
+			.ok_or_else(|| bad("Nothing under tree/ to put back."))?;
+
+		// tree/'s own implicit birth rides the first write's flush, so its
+		// seq lands in that door's answer — nobody means to unmake it.
+		// Skipped, not refused, or every "undo everything I just did" that
+		// happened to be the first write ever would refuse whole.
+		entries.retain(|e| !matches!(&e.op, Op::TreeMkdir { entry, .. } if entry.id == base));
+
+		// The claims check, up front: an inversion that unlinks content
+		// something still points at refuses with the claimants' names, like
+		// `rm` itself would
+		for e in &entries {
+			let linked = match &e.op {
+				Op::TreeLink { entry, .. } => entry.blob,
+				_ => None,
+			};
+			if let Some(b3) = linked {
+				let claimed = db
+					.get_by_hash(&b3)
+					.map(|m| m.read().unwrap().id)
+					.map(|media_id| db.referenced_by(media_id))
+					.unwrap_or_default();
+				if !claimed.is_empty() {
+					let names: Vec<String> = claimed
+						.iter()
+						.map(|c| format!("{} {}", c.service, c.id))
+						.collect();
+					return Err((
+						StatusCode::CONFLICT,
+						format!("{} still points here — it stays.", names.join(", ")),
+					));
+				}
+			}
+		}
+
+		// The rehearsal: every inversion on a copy, all-or-nothing
+		{
+			let spine = db.spine().expect("checked above");
+			let mut trial = db.tree().clone();
+			for e in &entries {
+				let after = e.seq;
+				let later = |id: EntryId| {
+					spine
+						.oplog_since(after, usize::MAX)
+						.into_iter()
+						.find(|l| touches(&l.op, id))
+						.map(|l| l.seq)
+				};
+				invert(&mut trial, base, e, &later)
+					.map_err(|why| (StatusCode::CONFLICT, format!("Change {}: {why}", e.seq)))?;
+			}
+		}
+
+		// For real — the rehearsal proved every step, so a refusal here is a
+		// bug, not a request problem
+		let none = |_: EntryId| -> Option<u64> { None };
+		for e in &entries {
+			invert(db.tree_mut(), base, e, &none).map_err(|why| {
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("The rehearsal missed something: {why}"),
+				)
+			})?;
+		}
+		let seqs = db.flush_tree(&user);
+		(entries.iter().map(|e| e.seq).collect::<Vec<_>>(), seqs)
+	};
+	for seq in &undone {
+		log_actor_id("media_tree_undo", ip.0, &user_claims.user, *seq);
+	}
+	tx_resource.send("tree".into()).ok();
+	Ok(Json(Undone { undone, seqs }))
 }
 
 #[cfg(test)]
@@ -340,6 +597,16 @@ mod tests {
 		door: &str,
 		body: Value,
 	) -> Result<EntryId, (StatusCode, String)> {
+		call_done(db, as_user, door, body).await.map(|d| d.id)
+	}
+
+	/// [`call`], answering the whole [`Done`] — the undo tests read `seqs`.
+	async fn call_done(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		door: &str,
+		body: Value,
+	) -> Result<Done, (StatusCode, String)> {
 		let ext = (
 			test_ip(),
 			Extension(db.clone()),
@@ -389,7 +656,35 @@ mod tests {
 			},
 			_ => unreachable!(),
 		};
-		done.map(|Json(d)| d.id)
+		done.map(|Json(d)| d)
+	}
+
+	async fn undo_call(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		body: Value,
+	) -> Result<Undone, (StatusCode, String)> {
+		undo(
+			test_ip(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+			Extension(resource_tx()),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(|Json(d)| d)
+	}
+
+	/// A DB with a spine, so the doors journal and the undo has a log to
+	/// read. The guard keeps the redb file alive for the test's length.
+	fn spined(test: &str) -> (LockedAtomic<DB>, crate::test_env::TmpDir) {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let dir = crate::test_env::TmpDir::new("canon_undo", test);
+		let mut db = DB::default();
+		let spine = crate::db::spine::Spine::open(&dir.join("spine.redb")).unwrap();
+		crate::db::spine::adopt(&mut db, spine);
+		(Arc::new(RwLock::new(db)), dir)
 	}
 
 	#[tokio::test]
@@ -693,5 +988,230 @@ mod tests {
 		.await
 		.unwrap_err();
 		assert_eq!(err.0, StatusCode::CONFLICT);
+	}
+
+	// ── the undo ──────────────────────────────────────────────────────────────
+
+	#[tokio::test]
+	async fn undo_inverts_every_human_op_kind() {
+		let (db, _dir) = spined("inverts");
+		let lookup = |db: &LockedAtomic<DB>, path: &[&str]| -> Option<EntryId> {
+			let db = db.read().unwrap();
+			let tree = db.tree();
+			let mut cur = tree.lookup(Tree::root(), "tree")?;
+			for name in path {
+				cur = tree.lookup(cur, name)?;
+			}
+			Some(cur)
+		};
+
+		// mkdir — the very first write, so its answer also carries tree/'s
+		// own birth; the undo must skip that row, not choke on it
+		let made = call_done(
+			&db,
+			"anna",
+			"mkdir",
+			json!({"parent": "", "name": "photos"}),
+		)
+		.await
+		.unwrap();
+		assert!(!made.seqs.is_empty(), "a journaled door answers its seqs");
+
+		// link — a name for anchored bytes
+		let b3 = land(b"a lake, at dusk");
+		let linked = call_done(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "photos", "name": "lake.jpg", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+		let file = linked.id;
+
+		// mv — then undo it: back at the old slot, same id
+		let moved = call_done(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": "photos/lake.jpg", "new_parent": "", "new_name": "misplaced.jpg"}),
+		)
+		.await
+		.unwrap();
+		assert_eq!(lookup(&db, &["misplaced.jpg"]), Some(file));
+		let put_back = undo_call(&db, "anna", json!({"seqs": moved.seqs}))
+			.await
+			.unwrap();
+		assert_eq!(put_back.undone, moved.seqs);
+		assert!(
+			!put_back.seqs.is_empty(),
+			"an undo is a journaled change too"
+		);
+		assert_eq!(lookup(&db, &["photos", "lake.jpg"]), Some(file));
+		assert_eq!(lookup(&db, &["misplaced.jpg"]), None);
+
+		// rm — then undo it: the entry is back, id, blob and all, and the
+		// bytes never moved (rm was a demotion, never a byte operation)
+		let removed = call_done(&db, "anna", "rm", json!({"id": "photos/lake.jpg"}))
+			.await
+			.unwrap();
+		assert_eq!(lookup(&db, &["photos", "lake.jpg"]), None);
+		assert!(store::path(&b3).exists(), "the blobs stay");
+		undo_call(&db, "anna", json!({"seq": removed.seqs[0]}))
+			.await
+			.unwrap();
+		assert_eq!(lookup(&db, &["photos", "lake.jpg"]), Some(file));
+		assert_eq!(
+			db.read().unwrap().tree().stat(file).and_then(|e| e.blob),
+			Some(b3),
+			"the re-linked entry names the same content"
+		);
+
+		// link — undone: the name is gone again, the bytes still aren't
+		undo_call(&db, "anna", json!({"seqs": linked.seqs}))
+			.await
+			.unwrap();
+		assert_eq!(lookup(&db, &["photos", "lake.jpg"]), None);
+		assert!(store::path(&b3).exists());
+
+		// mkdir — undone last, now that the folder is empty again. The
+		// tree/-birth row rides along and is skipped, not refused.
+		let put_back = undo_call(&db, "anna", json!({"seqs": made.seqs}))
+			.await
+			.unwrap();
+		assert_eq!(lookup(&db, &["photos"]), None);
+		assert!(
+			lookup(&db, &[]).is_some(),
+			"tree/ itself stays — its implicit birth isn't anyone's to unmake"
+		);
+		assert_eq!(put_back.undone.len(), 1, "the birth row was skipped");
+	}
+
+	#[tokio::test]
+	async fn undo_refuses_what_a_later_change_touched_and_names_it() {
+		let (db, _dir) = spined("later");
+		call(&db, "anna", "mkdir", json!({"parent": "", "name": "a"}))
+			.await
+			.unwrap();
+		let b3 = land(b"touched twice");
+		let linked = call_done(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "a", "name": "f.txt", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+		let moved = call_done(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": "a/f.txt", "new_parent": "", "new_name": "g.txt"}),
+		)
+		.await
+		.unwrap();
+
+		// The link can't come back alone — the mv touched the entry since,
+		// and the refusal names it
+		let err = undo_call(&db, "anna", json!({"seqs": linked.seqs}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		assert!(
+			err.1.contains(&format!("Change {}", moved.seqs[0])),
+			"the way names the seq in it: {}",
+			err.1
+		);
+
+		// …and nothing moved: all-or-nothing held
+		let db_r = db.read().unwrap();
+		let base = db_r.tree().lookup(Tree::root(), "tree").unwrap();
+		assert!(db_r.tree().lookup(base, "g.txt").is_some());
+		drop(db_r);
+
+		// Both together unwind like a stack: mv back first, then the link
+		let both: Vec<u64> = linked
+			.seqs
+			.iter()
+			.chain(moved.seqs.iter())
+			.copied()
+			.collect();
+		let put_back = undo_call(&db, "anna", json!({"seqs": both})).await.unwrap();
+		assert_eq!(put_back.undone.len(), 2);
+		let db_r = db.read().unwrap();
+		let base = db_r.tree().lookup(Tree::root(), "tree").unwrap();
+		let a = db_r.tree().lookup(base, "a").unwrap();
+		assert!(db_r.tree().lookup(base, "g.txt").is_none());
+		assert!(db_r.tree().lookup(a, "f.txt").is_none());
+	}
+
+	#[tokio::test]
+	async fn undo_is_the_actors_alone_and_a_missing_row_says_so() {
+		let (db, _dir) = spined("actor");
+		let made = call_done(&db, "anna", "mkdir", json!({"parent": "", "name": "hers"}))
+			.await
+			.unwrap();
+
+		// bob didn't make that change — he doesn't get to unmake it
+		let err = undo_call(&db, "bob", json!({"seqs": made.seqs}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::FORBIDDEN);
+		assert!(err.1.contains("anna"), "{}", err.1);
+
+		// A seq past the window (or never written) is named, not a panic
+		let err = undo_call(&db, "anna", json!({"seq": 9999}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::NOT_FOUND);
+
+		// …and a box with no journal says that, too
+		let bare = new_db();
+		let err = undo_call(&bare, "anna", json!({"seq": 1}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::BAD_REQUEST);
+	}
+
+	#[tokio::test]
+	async fn an_undo_batch_is_all_or_nothing() {
+		let (db, _dir) = spined("batch");
+		let made = call_done(&db, "anna", "mkdir", json!({"parent": "", "name": "d"}))
+			.await
+			.unwrap();
+		let b3 = land(b"inside d");
+		let linked = call_done(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "d", "name": "f.txt", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+
+		// The mkdir alone refuses — the folder isn't empty — and refuses
+		// whole: the rehearsal ran before anything moved
+		let err = undo_call(&db, "anna", json!({"seqs": made.seqs}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		{
+			let db = db.read().unwrap();
+			let base = db.tree().lookup(Tree::root(), "tree").unwrap();
+			let d = db.tree().lookup(base, "d").expect("nothing moved");
+			assert!(db.tree().lookup(d, "f.txt").is_some(), "nothing moved");
+		}
+
+		// Together, they unwind
+		let both: Vec<u64> = made
+			.seqs
+			.iter()
+			.chain(linked.seqs.iter())
+			.copied()
+			.collect();
+		undo_call(&db, "anna", json!({"seqs": both})).await.unwrap();
+		let db = db.read().unwrap();
+		let base = db.tree().lookup(Tree::root(), "tree").unwrap();
+		assert!(db.tree().lookup(base, "d").is_none());
 	}
 }

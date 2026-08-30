@@ -820,11 +820,20 @@ impl DB {
 
 	// ── the write-through (M0b) — memory mutates, the spine follows ───────
 
-	/// Hands rows + ops to the spine, when there is one. `DB`s without a
-	/// spine (every unit test, exactly the savefile-era shape) skip it.
-	fn spine_commit(&self, rows: Rows, ops: Vec<Op>, actor: &str, durable: bool) {
+	/// Hands rows + ops to the spine, when there is one, and answers the
+	/// op-log seqs it wrote. `DB`s without a spine (every unit test, exactly
+	/// the savefile-era shape) skip it and answer nothing.
+	fn spine_commit(
+		&self,
+		rows: Rows,
+		ops: Vec<Op>,
+		actor: &str,
+		durable: bool,
+	) -> Vec<u64> {
 		if let Some(spine) = &self.spine {
-			spine.commit(rows, ops, actor, durable);
+			spine.commit(rows, ops, actor, durable)
+		} else {
+			Vec::new()
 		}
 	}
 
@@ -851,11 +860,12 @@ impl DB {
 	/// Drains the tree's outbox into one commit: rows + ops, one fsync for
 	/// a whole ingest batch. The doors call it on every exit path that
 	/// could have mutated — un-flushed dirt isn't lost, it just waits for
-	/// the next flush, under that flush's actor.
-	pub fn flush_tree(&mut self, actor: &str) {
+	/// the next flush, under that flush's actor. Answers the op-log seqs it
+	/// wrote, so a door can hand its caller the exact changes to undo.
+	pub fn flush_tree(&mut self, actor: &str) -> Vec<u64> {
 		let ops = self.tree.take_dirt();
 		if ops.is_empty() || self.spine.is_none() {
-			return;
+			return Vec::new();
 		}
 		let mut rows = Rows::default();
 		for op in &ops {
@@ -888,14 +898,16 @@ impl DB {
 					rows.children_del.push((*from_parent, from_name.clone()));
 					rows.children_put.push((*parent, name.clone(), *id));
 				},
-				Op::TreeRm { id, parent, name } => {
+				Op::TreeRm {
+					id, parent, name, ..
+				} => {
 					rows.entries_del.push(*id);
 					rows.children_del.push((*parent, name.clone()));
 				},
 				_ => {},
 			}
 		}
-		self.spine_commit(rows, ops, actor, true);
+		self.spine_commit(rows, ops, actor, true)
 	}
 
 	/// The spine, for its op-log readers.

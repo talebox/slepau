@@ -304,16 +304,23 @@ impl Spine {
 	/// `durable: false` is the batch lane — atomic and crash-consistent,
 	/// synced by the next durable commit (see [`Spine::barrier`]).
 	///
+	/// Answers the op-log seqs this commit wrote — what a door hands back
+	/// so its caller can undo exactly what it caused (`canon::undo`).
+	///
 	/// A failure here is loud and non-fatal: memory stays consistent and
 	/// keeps serving; the next commit tries again. The alternative —
 	/// panicking mid-request over a transient disk error — trades a stale
 	/// row for an outage.
-	pub fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str, durable: bool) {
+	pub fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str, durable: bool) -> Vec<u64> {
 		if rows.is_empty() && ops.is_empty() {
-			return;
+			return Vec::new();
 		}
-		if let Err(e) = self.try_commit(rows, ops, actor, durable) {
-			error!("The spine couldn't commit: {e}");
+		match self.try_commit(rows, ops, actor, durable) {
+			Ok(seqs) => seqs,
+			Err(e) => {
+				error!("The spine couldn't commit: {e}");
+				Vec::new()
+			},
 		}
 	}
 
@@ -323,8 +330,9 @@ impl Spine {
 		ops: Vec<Op>,
 		actor: &str,
 		durable: bool,
-	) -> Result<(), String> {
+	) -> Result<Vec<u64>, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut seqs = Vec::new();
 		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
 		if !durable {
 			txn.set_durability(Durability::None).ok();
@@ -393,6 +401,7 @@ impl Spine {
 					oplog
 						.insert(seq, json(&entry)?.as_slice())
 						.map_err(|e| err(&e))?;
+					seqs.push(seq);
 					seq += 1;
 				}
 				let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
@@ -402,7 +411,8 @@ impl Spine {
 				self.next_seq.store(seq, Ordering::Relaxed);
 			}
 		}
-		txn.commit().map_err(|e| err(&e))
+		txn.commit().map_err(|e| err(&e))?;
+		Ok(seqs)
 	}
 
 	/// One empty, durable commit: everything the batch lane wrote before

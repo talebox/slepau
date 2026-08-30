@@ -475,19 +475,55 @@ impl Tree {
 		if self.has_children(id) {
 			return Err("That folder still has things in it.".into());
 		}
+		self.children.remove(&(parent, name.clone()));
+		self.slots.remove(&id);
+		let entry = self
+			.entries
+			.remove(&id)
+			.expect("a slot always has its entry");
+		// The entry rides the journal row whole, so `restore` (the undo) can
+		// re-link it without guessing
 		self.dirt.push(Op::TreeRm {
 			id,
 			parent,
-			name: name.clone(),
+			name,
+			entry: Some(entry.clone()),
 		});
-		self.children.remove(&(parent, name));
-		self.slots.remove(&id);
-		Ok(
-			self
-				.entries
-				.remove(&id)
-				.expect("a slot always has its entry"),
-		)
+		Ok(entry)
+	}
+
+	/// The undo's re-link: a removed entry comes back, id and all. Journaled
+	/// as a [`Op::TreeLink`] carrying that id — replay uses carried ids, so
+	/// the log stays one line of truth — and strict like [`Tree::link`]: a
+	/// taken slot (or a reused id) refuses instead of overwriting.
+	pub(crate) fn restore(
+		&mut self,
+		entry: Entry,
+		parent: EntryId,
+		name: &str,
+	) -> Result<(), String> {
+		check_name(name)?;
+		let Some(dir) = self.entries.get(&parent) else {
+			return Err("That folder isn't in the tree anymore.".into());
+		};
+		if dir.kind != EntryKind::Dir {
+			return Err("That's a file, not a folder.".into());
+		}
+		if self.lookup(parent, name).is_some() {
+			return Err(format!("'{name}' is already there."));
+		}
+		if self.entries.contains_key(&entry.id) {
+			return Err("That entry came back some other way.".into());
+		}
+		self.dirt.push(Op::TreeLink {
+			entry: entry.clone(),
+			parent,
+			name: name.into(),
+		});
+		self.children.insert((parent, name.into()), entry.id);
+		self.slots.insert(entry.id, (parent, name.into()));
+		self.entries.insert(entry.id, entry);
+		Ok(())
 	}
 
 	// ── the write-through's seams ──────────────────────────────────────

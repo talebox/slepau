@@ -141,8 +141,9 @@ pub(crate) fn put(root: &Path, rel: &str, contents: &[u8]) {
 	fs::write(path, contents).unwrap();
 }
 
-/// A git call the fixture uses — asserts success.
-fn sh_git(dir: &Path, args: &[&str]) -> String {
+/// A git call the fixture uses — asserts success. Shared with `progra`,
+/// whose fixture repo and clone-back both speak git.
+pub(crate) fn sh_git(dir: &Path, args: &[&str]) -> String {
 	let out = Command::new("git")
 		.arg("-C")
 		.arg(dir)
@@ -346,7 +347,8 @@ fn run_dir(data: &Path) -> PathBuf {
 /// tree, exactly as the box will boot them next time. Since M0b that is
 /// the spine (`media_/spine.redb`), not a savefile: every mutation was
 /// committed as it happened, so a stopped box's truth is already on disk.
-fn media_db(box_: &Node) -> Value {
+/// Shared with `progra`, which reads the bundle's record and claim off it.
+pub(crate) fn media_db(box_: &Node) -> Value {
 	media::db::spine::export_json(&box_.file("media").join("spine.redb"))
 		.expect("media's spine reads back")
 }

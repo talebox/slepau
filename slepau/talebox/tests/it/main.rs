@@ -36,20 +36,24 @@ mod tmp;
 
 // The suites, cheapest first — the order a reader should meet them in, not
 // the order they run in.
+mod adopt;
 mod cli;
 mod config_audit;
 mod doc;
 mod door;
 mod durable_ack;
 mod exit_readable;
+mod filing;
 mod first_boot;
 mod ingest;
 mod join_ceremony;
 mod lanli;
 mod media_spine;
+mod mount_facets;
 mod mount_hosts;
 mod mount_tree;
 mod one_binary;
+mod progra;
 mod promises;
 mod recovery;
 mod release;

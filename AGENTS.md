@@ -37,6 +37,12 @@ Core principles:
 Note: `samn-common/` is a git submodule — clone with
 `git submodule update --init` and commit submodule bumps deliberately.
 
+## Multi-Step / Multi-Phase Plans
+
+When executing a plan with multiple steps or phases (with or without subagents), keep this in mind:
+
+- **Subagents block.** When working as Zed, spawning subagents — parallel or otherwise — blocks the orchestrator until they finish. Plan phases accordingly: batch independent subagent work into one parallel wave rather than dribbling out sequential spawns, and don't expect to do other work while a wave runs
+
 ## Websocket Flow
 
 Every app keeps one WebSocket via `SocketDB` (`web/common/stores/socket.ts`)

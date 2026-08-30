@@ -28,7 +28,13 @@ use client::{
 // The ingest pipeline and the rooms live in the library half
 // (`dacru::ingest`, `dacru::hosts`, `dacru::canon`), where the talebox
 // `it` suite can drive them for real — see `lib.rs`.
-use dacru::{canon::TreeRoom, hosts::HostsRoom, ingest, node_url};
+use dacru::{
+	adopt,
+	canon::TreeRoom,
+	facets::{FacetRooms, NodeFacets},
+	hosts::HostsRoom,
+	ingest, node_url, watch,
+};
 use fs::DacruFs;
 use world::World;
 
@@ -62,6 +68,31 @@ enum Cmd {
 	/// Read a folder and send it to your node — a manifest and a receipt
 	/// stay behind, and running it again picks up where it left off
 	Ingest { dir: PathBuf },
+	/// The cutover ceremony: verify every byte is on your node, then swap
+	/// the folder for a window into the mount — originals to your trash
+	Adopt {
+		dir: PathBuf,
+		/// Put the originals back from the trash
+		#[arg(long)]
+		undo: bool,
+	},
+	/// What your trash holds — the folders adopt moved aside
+	Trash {
+		/// Let one entry go for good
+		#[arg(long)]
+		empty: Option<String>,
+	},
+	/// Keep folders flowing to your node — a look on a timer, receipts
+	Watch {
+		/// Folders to watch (remembered for next time)
+		dirs: Vec<PathBuf>,
+		/// Seconds between looks
+		#[arg(long, default_value_t = 60)]
+		every: u64,
+		/// One look, then leave
+		#[arg(long)]
+		once: bool,
+	},
 	/// One line about the mount's health
 	Status,
 	/// Prefetch a file's payload under the quota (arrives with the media
@@ -79,6 +110,9 @@ fn main() {
 		Cmd::Login { user, node } => login(&data, &user, node),
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
 		Cmd::Ingest { dir } => ingest::run(&data, &dir),
+		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
+		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
+		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
 		Cmd::Status => status(&data),
 		Cmd::Pin { .. } => {
 			eprintln!("Not yet — pins come with the media room.");
@@ -148,6 +182,18 @@ fn media_config(node: String) -> Config {
 	}
 }
 
+/// A lanli config for the facet rooms: same node, its own stream. lanli
+/// is optional — a door that never answers just means no facet rooms.
+fn lanli_config(node: String) -> Config {
+	Config {
+		node,
+		stream: client::facets::STREAM.into(),
+		brotli: false,
+		primary: false,
+		pocket: None,
+	}
+}
+
 fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
 	let node = node_url(data, node);
 	print!("Password: ");
@@ -195,6 +241,23 @@ fn status(data: &std::path::Path) -> i32 {
 			data.display()
 		),
 		None => println!("Not signed in — `dacru login <user>` first."),
+	}
+	if let Some(w) = watch::status_of(data)
+		&& w.watching > 0
+	{
+		let now = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map(|d| d.as_secs())
+			.unwrap_or(0);
+		println!(
+			"Watching {} — last sync {}, {} files today.",
+			match w.watching {
+				1 => "1 folder".to_string(),
+				n => format!("{n} folders"),
+			},
+			watch::ago(now.saturating_sub(w.last_sync)),
+			w.files_today
+		);
 	}
 	0
 }
@@ -244,7 +307,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	let tree_room = match TreeRoom::new(
 		media_config(cfg.node.clone()),
 		token.clone(),
-		blob_cache,
+		blob_cache.clone(),
 		data,
 		None,
 	) {
@@ -254,6 +317,23 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			return 1;
 		},
 	};
+	// The facet rooms (by-date/, by-kind/, …): lanli's derived views, when
+	// lanli answers — absent, they just don't appear
+	let facet_wire = match NodeFacets::new(
+		lanli_config(cfg.node.clone()),
+		media_config(cfg.node.clone()),
+		token.clone(),
+	) {
+		Ok(w) => w,
+		Err(err) => {
+			eprintln!("Couldn't start the facet rooms: {err}");
+			return 1;
+		},
+	};
+	let facet_rooms = Arc::new(Mutex::new(FacetRooms::new(
+		Box::new(facet_wire),
+		blob_cache,
+	)));
 
 	// Everything a syscall decides travels to the wire on this channel
 	let (actions_tx, actions_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -267,7 +347,13 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		fuser::MountOption::DefaultPermissions,
 	];
 	let mut session = match fuser::Session::new(
-		DacruFs::new(world.clone(), hosts_room, tree_room, actions_tx),
+		DacruFs::new(
+			world.clone(),
+			hosts_room,
+			tree_room,
+			facet_rooms,
+			actions_tx,
+		),
 		dir,
 		&options,
 	) {
@@ -278,6 +364,10 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		},
 	};
 	let mut unmounter = session.unmount_callable();
+	// Adopt reads this: where the window is, while a mount is up
+	if let Ok(here) = dir.canonicalize() {
+		std::fs::write(data.join("mountpoint"), here.to_string_lossy().as_bytes()).ok();
+	}
 
 	// The wire lives on its own thread: fuser owns this one until unmount
 	let sync_world = world.clone();

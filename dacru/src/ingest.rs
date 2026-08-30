@@ -279,10 +279,28 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 	}
 }
 
+/// The local pipeline with the git rule's native path wired in when
+/// signed in — what [`run`], adopt's verify and the watcher's rescan all
+/// share. Quiet when `progress` is off.
+pub(crate) fn run_local(data: &Path, root: &Path, progress: bool) -> io::Result<Outcome> {
+	let out_dir = data.join("ingest").join(out_key(root));
+	let token = client::secret::FileToken::new(data.join("token")).get();
+	let shelf = token
+		.as_ref()
+		.map(|t| crate::send::RepoShelf::new(crate::node_url(data, None), t.clone()));
+	let preserve_fn = shelf
+		.as_ref()
+		.map(|s| move |dir: &Path, facts: &GitFacts| s.preserve(dir, facts));
+	let preserve: Option<Preserve> = preserve_fn
+		.as_ref()
+		.map(|f| f as &dyn Fn(&Path, &GitFacts) -> Option<String>);
+	ingest(root, &out_dir, progress, preserve)
+}
+
 /// The whole local pipeline: walk, ladder, hash, manifest, receipt.
 /// `progress` prints the one status line a human wants while it runs;
 /// `preserve` is the git rule's native path, when there is one.
-fn ingest(
+pub(crate) fn ingest(
 	root: &Path,
 	out_dir: &Path,
 	progress: bool,
@@ -491,7 +509,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// Bytes under a subtree we're not carrying — files only, symlinks not
 /// followed, unreadable corners count as zero (they weren't going anywhere
 /// either).
-fn du(dir: &Path) -> u64 {
+pub(crate) fn du(dir: &Path) -> u64 {
 	let Ok(rd) = fs::read_dir(dir) else { return 0 };
 	rd.filter_map(|e| e.ok())
 		.map(|e| {
@@ -589,7 +607,7 @@ fn hash_file(path: &Path) -> Result<String, String> {
 }
 
 /// The previous run's manifest, keyed by path — the re-run/resume story
-fn load_manifest(path: &Path) -> HashMap<String, (u64, u64, String)> {
+pub(crate) fn load_manifest(path: &Path) -> HashMap<String, (u64, u64, String)> {
 	let Ok(file) = fs::File::open(path) else {
 		return HashMap::new();
 	};
@@ -693,7 +711,7 @@ fn mtime_ns(md: &fs::Metadata) -> u64 {
 
 /// Where one root's manifest and receipt live under the data dir:
 /// `ingest/<name>_<hex8>` — the name for humans, the hash for uniqueness
-fn out_key(root: &Path) -> String {
+pub(crate) fn out_key(root: &Path) -> String {
 	let hex = blake3::hash(root.to_string_lossy().as_bytes()).to_hex();
 	let name = root
 		.file_name()

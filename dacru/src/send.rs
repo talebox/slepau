@@ -26,7 +26,7 @@ use client::{
 use crate::ingest::{Entry, GitFacts, Outcome, fmt_bytes, fmt_count};
 
 /// A media-door config: same node, no stream — these are plain POSTs.
-fn config(node: String) -> Config {
+pub(crate) fn config(node: String) -> Config {
 	Config {
 		node,
 		stream: "/media/stream".into(),
@@ -34,6 +34,17 @@ fn config(node: String) -> Config {
 		primary: false,
 		pocket: None,
 	}
+}
+
+/// What one send did — the numbers adopt's ceremony and the watcher's
+/// receipt both read.
+pub(crate) struct SendStats {
+	/// Blobs that actually crossed the wire this run
+	pub(crate) sent: usize,
+	pub(crate) sent_bytes: u64,
+	/// Tree entries the upsert created (a re-run files zero — idempotence)
+	pub(crate) created: u64,
+	pub(crate) refused: Vec<batch::Refusal>,
 }
 
 /// Sends what the local half wrote: the missing content, then the tree.
@@ -48,19 +59,19 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 	};
 	let cfg = config(crate::node_url(data, None));
 	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	match rt.block_on(send(&cfg, token, root, &entries)) {
-		Ok(refused) if refused.is_empty() => {
+	match rt.block_on(send(&cfg, Some(token), root, &entries, true)) {
+		Ok(stats) if stats.refused.is_empty() => {
 			println!(
 				"All done — everything's on your node. Receipt: {}",
 				out.receipt.display()
 			);
 			0
 		},
-		Ok(refused) => {
-			receipt_refusals(&out.receipt, &entries, &refused).ok();
+		Ok(stats) => {
+			receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
 			eprintln!(
 				"Done, but your node refused {} — see the receipt: {}",
-				fmt_count(refused.len()),
+				fmt_count(stats.refused.len()),
 				out.receipt.display()
 			);
 			1
@@ -73,21 +84,30 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 	}
 }
 
-/// The three phases, in order. Returns the refusals to surface — a wire
-/// that never answered is an `Err` instead, and a re-run's business.
-async fn send(
+/// The three phases, in order. Returns what moved and what was refused —
+/// a wire that never answered is an `Err` instead, and a re-run's
+/// business. `progress` gates the warm lines: the watcher runs this
+/// quietly, many times a day.
+pub(crate) async fn send(
 	cfg: &Config,
-	token: &str,
+	token: Option<&str>,
 	root: &Path,
 	entries: &[Entry],
-) -> Result<Vec<batch::Refusal>, String> {
-	let token = Some(token);
-	let mut refused = Vec::new();
+	progress: bool,
+) -> Result<SendStats, String> {
+	let mut stats = SendStats {
+		sent: 0,
+		sent_bytes: 0,
+		created: 0,
+		refused: Vec::new(),
+	};
 	if entries.is_empty() {
-		return Ok(refused);
+		return Ok(stats);
 	}
 
-	println!("Checking what your node already has...");
+	if progress {
+		println!("Checking what your node already has...");
+	}
 	let mut seen = HashSet::new();
 	let unique: Vec<String> = entries
 		.iter()
@@ -101,23 +121,29 @@ async fn send(
 
 	let blobs = to_send(entries, root, &missing);
 	if blobs.is_empty() {
-		println!("Your node already has every file.");
+		if progress {
+			println!("Your node already has every file.");
+		}
 	} else {
 		let already = unique.len() - blobs.len();
 		let mut files_left = blobs.len();
 		let mut bytes_left: u64 = blobs.iter().map(|b| b.size).sum();
-		match already {
-			0 => println!(
-				"Sending {} files, {}...",
-				fmt_count(files_left),
-				fmt_bytes(bytes_left)
-			),
-			n => println!(
-				"Sending {} files, {} — {} already there...",
-				fmt_count(files_left),
-				fmt_bytes(bytes_left),
-				fmt_count(n)
-			),
+		stats.sent = files_left;
+		stats.sent_bytes = bytes_left;
+		if progress {
+			match already {
+				0 => println!(
+					"Sending {} files, {}...",
+					fmt_count(files_left),
+					fmt_bytes(bytes_left)
+				),
+				n => println!(
+					"Sending {} files, {} — {} already there...",
+					fmt_count(files_left),
+					fmt_bytes(bytes_left),
+					fmt_count(n)
+				),
+			}
 		}
 		let batches = batch::split(blobs);
 		let many = batches.len() > 1;
@@ -126,15 +152,15 @@ async fn send(
 			// The contract: every hash lands or is refused. One that got
 			// neither answer surfaces — never assumed landed.
 			for hash in batch::unaccounted(blobs, &reply) {
-				refused.push(batch::Refusal {
+				stats.refused.push(batch::Refusal {
 					hash,
 					why: "your node never answered for this one".into(),
 				});
 			}
-			refused.extend(reply.refused);
+			stats.refused.extend(reply.refused);
 			files_left -= blobs.len();
 			bytes_left -= blobs.iter().map(|b| b.size).sum::<u64>();
-			if many && files_left > 0 {
+			if progress && many && files_left > 0 {
 				println!(
 					"{} files, {} to go...",
 					fmt_count(files_left),
@@ -144,7 +170,9 @@ async fn send(
 		}
 	}
 
-	println!("Filing {} paths...", fmt_count(entries.len()));
+	if progress {
+		println!("Filing {} paths...", fmt_count(entries.len()));
+	}
 	let tree: Vec<TreeEntry> = entries
 		.iter()
 		.map(|e| TreeEntry {
@@ -157,25 +185,28 @@ async fn send(
 		.collect();
 	let (created, _) =
 		batch::tree(cfg, token, &hostname(), &root.to_string_lossy(), &tree).await?;
+	stats.created = created;
 	// Say what the upsert did — a re-run filing nothing new is the
 	// idempotence the resume story rests on, so it's worth a line.
-	match created {
-		0 => println!(
-			"Filed {} paths — all already there.",
-			fmt_count(entries.len())
-		),
-		n => println!(
-			"Filed {} paths — {} new.",
-			fmt_count(entries.len()),
-			fmt_count(n as usize)
-		),
+	if progress {
+		match created {
+			0 => println!(
+				"Filed {} paths — all already there.",
+				fmt_count(entries.len())
+			),
+			n => println!(
+				"Filed {} paths — {} new.",
+				fmt_count(entries.len()),
+				fmt_count(n as usize)
+			),
+		}
 	}
-	Ok(refused)
+	Ok(stats)
 }
 
 /// Reads the manifest back — the send trusts the file, not memory, so a
 /// resume after a kill and a fresh run walk the same road.
-fn entries_of(manifest: &Path) -> io::Result<Vec<Entry>> {
+pub(crate) fn entries_of(manifest: &Path) -> io::Result<Vec<Entry>> {
 	io::BufReader::new(fs::File::open(manifest)?)
 		.lines()
 		.map(|l| l.and_then(|l| serde_json::from_str::<Entry>(&l).map_err(io::Error::other)))
@@ -200,7 +231,7 @@ fn to_send(entries: &[Entry], root: &Path, missing: &HashSet<String>) -> Vec<Blo
 
 /// Refusals join the receipt: `refused\t<path>\t<hash>\t<why>`, appended
 /// after the local half's lines — every byte that stayed behind, and why.
-fn receipt_refusals(
+pub(crate) fn receipt_refusals(
 	receipt: &Path,
 	entries: &[Entry],
 	refused: &[batch::Refusal],
@@ -324,7 +355,7 @@ impl RepoShelf {
 }
 
 /// This machine's name — the `hosts/<host>/…` key
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
 	let mut buf = [0u8; 256];
 	let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
 	let end = buf.iter().position(|&b| b == 0).unwrap_or(0);

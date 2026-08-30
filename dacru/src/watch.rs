@@ -1,0 +1,452 @@
+//! `dacru watch` — continuous mode (docs/anchor.md M7): the batch
+//! ceremony becomes standing sync. New and changed files in registered
+//! folders flow through the same pipeline as `ingest` — hash → have →
+//! blobs → tree upsert — receipted per batch in one rolling, dated file.
+//!
+//! A poll watcher, on purpose: `notify`/inotify isn't a workspace dep,
+//! and a poll is honestly fine at household scale — the manifest makes a
+//! rescan cheap (unchanged `(size, mtime)` re-hashes nothing), so a pass
+//! over a quiet folder is one stat walk. The poll interval *is* the
+//! debounce: a file mid-copy is picked up whole next pass, and a partial
+//! that slipped through heals itself — content addressing makes the next
+//! upsert land on the finished hash. inotify is the named upgrade, when
+//! the workspace grows the dep.
+//!
+//! **Deletions are recorded, never propagated.** The attic keeps: a file
+//! gone from a watched folder means "this machine no longer holds it",
+//! not "erase it from my node" — the rolling receipt notes it, the tree
+//! entry stays. An adopted folder needs no watcher at all: it is a
+//! window into the mount, and the mount journals its writes live.
+
+use std::{
+	collections::HashSet,
+	fs,
+	io::Write,
+	path::{Path, PathBuf},
+	time::Duration,
+};
+
+use client::secret::TokenStore;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+	clock,
+	ingest::{self, Outcome, fmt_count},
+	send,
+};
+
+fn registry_path(data: &Path) -> PathBuf { data.join("watch.json") }
+
+fn receipt_path(data: &Path) -> PathBuf { data.join("watch-receipt.txt") }
+
+fn status_path(data: &Path) -> PathBuf { data.join("watch-status.json") }
+
+/// The folders `dacru watch` remembers.
+pub fn registered(data: &Path) -> Vec<PathBuf> {
+	fs::read_to_string(registry_path(data))
+		.ok()
+		.and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+		.unwrap_or_default()
+		.into_iter()
+		.map(PathBuf::from)
+		.collect()
+}
+
+/// Remembers `dirs` for the next run — absolute, deduped.
+pub fn register(data: &Path, dirs: &[PathBuf]) -> std::io::Result<()> {
+	let mut all: Vec<String> = registered(data)
+		.iter()
+		.map(|p| p.to_string_lossy().into_owned())
+		.collect();
+	for dir in dirs {
+		let abs = std::path::absolute(dir)?.to_string_lossy().into_owned();
+		if !all.contains(&abs) {
+			all.push(abs);
+		}
+	}
+	fs::create_dir_all(data)?;
+	let path = registry_path(data);
+	let tmp = path.with_extension("tmp");
+	fs::write(&tmp, serde_json::to_string_pretty(&all)?)?;
+	fs::rename(&tmp, path)
+}
+
+/// The one line `dacru status` reads: how many folders, when the last
+/// sync was, how much flowed today.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct WatchStatus {
+	pub watching: usize,
+	/// Unix seconds of the last completed pass
+	pub last_sync: u64,
+	/// Which civil day `files_today` counts for
+	pub day: String,
+	pub files_today: u64,
+}
+
+pub fn status_of(data: &Path) -> Option<WatchStatus> {
+	serde_json::from_str(&fs::read_to_string(status_path(data)).ok()?).ok()
+}
+
+fn bump_status(data: &Path, watching: usize, files: u64, now: u64) {
+	let today = clock::day(now);
+	let mut s = status_of(data).unwrap_or_default();
+	if s.day != today {
+		s.day = today;
+		s.files_today = 0;
+	}
+	s.watching = watching;
+	s.last_sync = now;
+	s.files_today += files;
+	if let Ok(text) = serde_json::to_string(&s) {
+		let path = status_path(data);
+		let tmp = path.with_extension("tmp");
+		if fs::write(&tmp, text).is_ok() {
+			fs::rename(&tmp, path).ok();
+		}
+	}
+}
+
+/// "just now" / "2m ago" / "3h ago" / "2d ago".
+pub fn ago(secs: u64) -> String {
+	match secs {
+		0..60 => "just now".into(),
+		60..3_600 => format!("{}m ago", secs / 60),
+		3_600..86_400 => format!("{}h ago", secs / 3_600),
+		_ => format!("{}d ago", secs / 86_400),
+	}
+}
+
+/// What one look at one folder found and did.
+pub(crate) struct DirOutcome {
+	/// Files whose content changed since the last pass (new or edited)
+	pub(crate) changed: usize,
+	/// Blobs that actually crossed the wire
+	pub(crate) sent: usize,
+	/// Paths gone since the last pass — receipted, never propagated
+	pub(crate) deleted: Vec<String>,
+}
+
+/// One look at one folder: rescan, diff against the previous manifest,
+/// send what moved, receipt the batch. `first` forces one sync so a run
+/// always starts honest (a crash between hash and send left work the
+/// have-protocol will skip anyway). `send` is the seam — the wire in the
+/// CLI, a closure in the tests.
+pub(crate) fn pass_dir(
+	data: &Path,
+	root: &Path,
+	first: bool,
+	send: &mut dyn FnMut(&Outcome) -> Result<usize, String>,
+) -> Result<DirOutcome, String> {
+	let out_dir = data.join("ingest").join(ingest::out_key(root));
+	let manifest = out_dir.join("manifest.jsonl");
+	let prev: HashSet<String> = ingest::load_manifest(&manifest).into_keys().collect();
+	let outcome = ingest::ingest(root, &out_dir, false, None)
+		.map_err(|err| format!("couldn't read the folder: {err}"))?;
+	let now_paths: HashSet<String> = ingest::load_manifest(&outcome.manifest)
+		.into_keys()
+		.collect();
+	let mut deleted: Vec<String> = if prev.is_empty() {
+		// The first manifest ever — nothing to have deleted from
+		Vec::new()
+	} else {
+		prev.difference(&now_paths).cloned().collect()
+	};
+	deleted.sort();
+	let changed = outcome.hashed;
+	let mut sent = 0;
+	if first || changed > 0 || !deleted.is_empty() {
+		sent = send(&outcome)?;
+	}
+	if changed > 0 || sent > 0 || !deleted.is_empty() {
+		receipt(data, root, changed, sent, &deleted).ok();
+	}
+	Ok(DirOutcome {
+		changed,
+		sent,
+		deleted,
+	})
+}
+
+/// One dated batch in the rolling receipt: a `sync` line, then one
+/// `deleted` line per path that left this machine — the attic keeps.
+fn receipt(
+	data: &Path,
+	root: &Path,
+	changed: usize,
+	sent: usize,
+	deleted: &[String],
+) -> std::io::Result<()> {
+	fs::create_dir_all(data)?;
+	let mut w = fs::OpenOptions::new()
+		.create(true)
+		.append(true)
+		.open(receipt_path(data))?;
+	let stamp = clock::date_time(clock::now_secs());
+	writeln!(
+		w,
+		"sync\t{stamp}\t{}\tchanged={changed}\tsent={sent}\tdeleted={}",
+		root.display(),
+		deleted.len()
+	)?;
+	for rel in deleted {
+		writeln!(w, "deleted\t{stamp}\t{}\t{rel}", root.display())?;
+	}
+	Ok(())
+}
+
+/// `dacru watch [dirs...]` — registers `dirs`, then keeps every
+/// registered folder flowing. `once` does one pass and leaves (the
+/// scriptable shape); otherwise it stays until Ctrl-C.
+pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
+	if !dirs.is_empty()
+		&& let Err(err) = register(data, &dirs)
+	{
+		eprintln!("Couldn't remember those folders: {err}");
+		return 1;
+	}
+	let mut list = registered(data);
+	list.retain(|dir| match fs::symlink_metadata(dir) {
+		Ok(md) if md.file_type().is_symlink() => {
+			println!(
+				"{} is a window now — the mount keeps it synced.",
+				dir.display()
+			);
+			false
+		},
+		Ok(md) if md.is_dir() => true,
+		_ => {
+			println!("{} isn't there right now — skipping it.", dir.display());
+			false
+		},
+	});
+	if list.is_empty() {
+		println!("Nothing to watch yet — `dacru watch <folder>` to start.");
+		return 0;
+	}
+	let Some(token) = client::secret::FileToken::new(data.join("token")).get() else {
+		eprintln!("Sign in first: `dacru login <user> --node <url>`.");
+		return 1;
+	};
+	println!(
+		"Watching {} — a look every {every}s. Ctrl-C to stop.",
+		match list.len() {
+			1 => "1 folder".to_string(),
+			n => format!("{n} folders"),
+		}
+	);
+	let cfg = send::config(crate::node_url(data, None));
+	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let mut first = true;
+	loop {
+		let mut flowed = 0u64;
+		for root in &list {
+			let mut sender = |o: &Outcome| -> Result<usize, String> {
+				let entries = send::entries_of(&o.manifest).map_err(|err| err.to_string())?;
+				let stats = rt.block_on(send::send(&cfg, Some(&token), root, &entries, false))?;
+				if !stats.refused.is_empty() {
+					send::receipt_refusals(&o.receipt, &entries, &stats.refused).ok();
+					println!(
+						"Your node refused {} from {} — see {}.",
+						fmt_count(stats.refused.len()),
+						root.display(),
+						o.receipt.display()
+					);
+				}
+				Ok(stats.sent)
+			};
+			match pass_dir(data, root, first, &mut sender) {
+				Ok(d) => {
+					flowed += d.changed as u64;
+					if d.changed > 0 {
+						match d.changed - d.sent.min(d.changed) {
+							0 => println!("{}: {} files up.", root.display(), fmt_count(d.changed)),
+							known => println!(
+								"{}: {} files up — {} already there.",
+								root.display(),
+								fmt_count(d.changed),
+								fmt_count(known)
+							),
+						}
+					}
+					if !d.deleted.is_empty() {
+						println!(
+							"{}: noted {} deletions — your node keeps its copies.",
+							root.display(),
+							fmt_count(d.deleted.len())
+						);
+					}
+				},
+				Err(why) => {
+					println!(
+						"Couldn't look at {}: {why} — next pass will try again.",
+						root.display()
+					);
+				},
+			}
+		}
+		bump_status(data, list.len(), flowed, clock::now_secs());
+		first = false;
+		if once {
+			return 0;
+		}
+		std::thread::sleep(Duration::from_secs(every.max(1)));
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::atomic::{AtomicU32, Ordering};
+
+	use super::*;
+
+	struct TmpDir(PathBuf);
+
+	impl TmpDir {
+		fn new(tag: &str) -> Self {
+			static NTH: AtomicU32 = AtomicU32::new(0);
+			let path = std::env::temp_dir().join(format!(
+				"dacru_watch_{tag}_{}_{}",
+				std::process::id(),
+				NTH.fetch_add(1, Ordering::Relaxed)
+			));
+			fs::create_dir_all(&path).unwrap();
+			Self(path)
+		}
+
+		fn path(&self) -> &Path { &self.0 }
+	}
+
+	impl Drop for TmpDir {
+		fn drop(&mut self) {
+			if !std::thread::panicking() {
+				fs::remove_dir_all(&self.0).ok();
+			}
+		}
+	}
+
+	fn put(dir: &Path, rel: &str, contents: &str) {
+		let path = dir.join(rel);
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(path, contents).unwrap();
+	}
+
+	/// A sender that counts calls and pretends everything crosses.
+	fn counting(
+		calls: std::rc::Rc<std::cell::Cell<usize>>,
+	) -> impl FnMut(&Outcome) -> Result<usize, String> {
+		move |o: &Outcome| {
+			calls.set(calls.get() + 1);
+			Ok(o.hashed)
+		}
+	}
+
+	#[test]
+	fn a_new_file_flows_and_the_receipt_is_dated() {
+		let tmp = TmpDir::new("flow");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Inbox");
+		put(&root, "one.txt", "one");
+		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+		let mut sender = counting(calls.clone());
+
+		// The first pass syncs (and ships the one file)
+		let d = pass_dir(&data, &root, true, &mut sender).unwrap();
+		assert_eq!((d.changed, d.sent, d.deleted.len()), (1, 1, 0));
+
+		// A new file arrives: the next pass picks up exactly it
+		put(&root, "two.txt", "two");
+		let d = pass_dir(&data, &root, false, &mut sender).unwrap();
+		assert_eq!((d.changed, d.sent), (1, 1), "only the newcomer is hashed");
+		assert_eq!(calls.get(), 2);
+
+		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		let syncs: Vec<&str> = receipt
+			.lines()
+			.filter(|l| l.starts_with("sync\t"))
+			.collect();
+		assert_eq!(syncs.len(), 2, "one dated line per batch");
+		assert!(syncs[1].contains("changed=1\tsent=1\tdeleted=0"));
+		// Dated: the second field reads as a civil timestamp
+		let stamp = syncs[0].split('\t').nth(1).unwrap();
+		assert_eq!(stamp.len(), "2026-08-30 11:42:33".len());
+	}
+
+	#[test]
+	fn deletions_are_receipted_never_sent() {
+		let tmp = TmpDir::new("keep");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Docs");
+		put(&root, "keep.txt", "keep");
+		put(&root, "gone.txt", "gone");
+		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+		let mut sender = counting(calls.clone());
+		pass_dir(&data, &root, true, &mut sender).unwrap();
+
+		fs::remove_file(root.join("gone.txt")).unwrap();
+		let d = pass_dir(&data, &root, false, &mut sender).unwrap();
+		assert_eq!(d.deleted, vec!["gone.txt".to_string()]);
+		assert_eq!(d.changed, 0, "a deletion changes no content");
+
+		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		assert!(
+			receipt
+				.lines()
+				.any(|l| l.starts_with("deleted\t") && l.ends_with("\tgone.txt")),
+			"the receipt names what left this machine"
+		);
+	}
+
+	#[test]
+	fn a_quiet_pass_sends_nothing() {
+		let tmp = TmpDir::new("quiet");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Still");
+		put(&root, "same.txt", "same");
+		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+		let mut sender = counting(calls.clone());
+		pass_dir(&data, &root, true, &mut sender).unwrap();
+		assert_eq!(calls.get(), 1);
+		// Nothing moved: the wire stays quiet and the receipt grows nothing
+		let before = fs::read_to_string(receipt_path(&data)).unwrap();
+		let d = pass_dir(&data, &root, false, &mut sender).unwrap();
+		assert_eq!((d.changed, d.sent), (0, 0));
+		assert_eq!(calls.get(), 1, "no changes, no send");
+		assert_eq!(fs::read_to_string(receipt_path(&data)).unwrap(), before);
+	}
+
+	#[test]
+	fn the_status_line_accumulates_today_and_resets_tomorrow() {
+		let tmp = TmpDir::new("status");
+		let data = tmp.path().to_owned();
+		let noon = 1_562_241_600; // 2019-07-04 12:00
+		bump_status(&data, 2, 3, noon);
+		bump_status(&data, 2, 4, noon + 60);
+		let s = status_of(&data).unwrap();
+		assert_eq!((s.watching, s.files_today), (2, 7));
+		assert_eq!(s.day, "2019-07-04");
+		assert_eq!(s.last_sync, noon + 60);
+		// A new day starts its own count
+		bump_status(&data, 2, 5, noon + 86_400);
+		let s = status_of(&data).unwrap();
+		assert_eq!((s.day.as_str(), s.files_today), ("2019-07-05", 5));
+	}
+
+	#[test]
+	fn the_registry_remembers_and_dedupes() {
+		let tmp = TmpDir::new("registry");
+		let data = tmp.path().to_owned();
+		let a = tmp.path().join("A");
+		let b = tmp.path().join("B");
+		register(&data, &[a.clone(), b.clone()]).unwrap();
+		register(&data, &[a.clone()]).unwrap();
+		assert_eq!(registered(&data), vec![a, b]);
+	}
+
+	#[test]
+	fn ago_reads_like_a_human_said_it() {
+		assert_eq!(ago(5), "just now");
+		assert_eq!(ago(120), "2m ago");
+		assert_eq!(ago(7_200), "2h ago");
+		assert_eq!(ago(200_000), "2d ago");
+	}
+}

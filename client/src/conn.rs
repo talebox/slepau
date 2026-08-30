@@ -1863,7 +1863,7 @@ fn unquote(v: &str) -> String {
 // Transport: one TLS stack for the socket and for login
 
 /// Either leg, so the websocket doesn't care which one it got
-enum Stream {
+pub(crate) enum Stream {
 	Plain(TcpStream),
 	Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 	/// The test connector's in-memory wire — see [`Config::connector`]
@@ -1953,7 +1953,7 @@ async fn open(cfg: &Config) -> Result<Stream, String> {
 	Ok(Stream::Tls(Box::new(stream)))
 }
 
-async fn connect(
+pub(crate) async fn connect(
 	cfg: &Config,
 	token: Option<&str>,
 ) -> Result<WebSocketStream<Stream>, String> {

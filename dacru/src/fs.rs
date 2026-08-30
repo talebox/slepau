@@ -3,7 +3,10 @@
 //! belongs to the attic, which is read-only (`EROFS` on every mutation)
 //! and answers its own reads. Since M3 the [`TreeRoom`] sits there too
 //! ([`canon::TREE_BIT`]): the canonical root, writable — its mutations
-//! journal locally and drain to the node's tree doors.
+//! journal locally and drain to the node's tree doors. Since M4 the
+//! [`FacetRooms`] render beside them ([`facets::FACET_BIT`]): lanli's
+//! derived views as read-only directories, appearing at the root only
+//! when lanli answers.
 //!
 //! Deliberately thin — every decision (names, clashes, hard links,
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
@@ -20,6 +23,7 @@ use std::{
 
 use dacru::{
 	canon::{self, TreeRoom},
+	facets::{self, FacetRooms},
 	hosts::{self, HostsRoom},
 };
 use fuser::{
@@ -44,6 +48,7 @@ pub struct DacruFs {
 	world: Arc<Mutex<World>>,
 	hosts: Arc<Mutex<HostsRoom>>,
 	tree: Arc<Mutex<TreeRoom>>,
+	facets: Arc<Mutex<FacetRooms>>,
 	actions: UnboundedSender<Action>,
 	uid: u32,
 	gid: u32,
@@ -54,12 +59,14 @@ impl DacruFs {
 		world: Arc<Mutex<World>>,
 		hosts: Arc<Mutex<HostsRoom>>,
 		tree: Arc<Mutex<TreeRoom>>,
+		facets: Arc<Mutex<FacetRooms>>,
 		actions: UnboundedSender<Action>,
 	) -> Self {
 		Self {
 			world,
 			hosts,
 			tree,
+			facets,
 			actions,
 			// SAFETY: no arguments, no failure modes — the process's own ids
 			uid: unsafe { libc::getuid() },
@@ -205,6 +212,21 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		// The facet rooms only own root names while lanli answers — absent,
+		// the lookup falls through to the chunk world like any other name
+		if parent.0 == ROOT_INO
+			&& let Some(meta) = self.facets.lock().unwrap().lookup_room(name)
+		{
+			reply.entry(&TTL, &self.hosts_attr(meta), Generation(0));
+			return;
+		}
+		if facets::in_room(parent.0) {
+			match self.facets.lock().unwrap().lookup(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		if hosts::in_room(parent.0) {
 			match self.hosts.lock().unwrap().lookup(parent.0, name) {
 				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
@@ -250,6 +272,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if facets::in_room(ino.0) {
+			match self.facets.lock().unwrap().attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.hosts_attr(meta)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		match self.attr(&world, ino.0) {
 			Some(attr) => reply.attr(&TTL, &attr),
@@ -275,8 +304,9 @@ impl Filesystem for DacruFs {
 		_flags: Option<BsdFileFlags>,
 		reply: ReplyAttr,
 	) {
-		// The attic is read-only: nothing about it is anyone's to set
-		if hosts::in_room(ino.0) {
+		// The attic is read-only, and so are the derived rooms: nothing
+		// about them is anyone's to set
+		if hosts::in_room(ino.0) || facets::in_room(ino.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -321,7 +351,7 @@ impl Filesystem for DacruFs {
 		_rdev: u32,
 		reply: ReplyEntry,
 	) {
-		if hosts::in_room(parent.0) {
+		if hosts::in_room(parent.0) || facets::in_room(parent.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -360,7 +390,7 @@ impl Filesystem for DacruFs {
 		_umask: u32,
 		reply: ReplyEntry,
 	) {
-		if hosts::in_room(_parent.0) {
+		if hosts::in_room(_parent.0) || facets::in_room(_parent.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -381,7 +411,7 @@ impl Filesystem for DacruFs {
 	}
 
 	fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-		if hosts::in_room(parent.0) {
+		if hosts::in_room(parent.0) || facets::in_room(parent.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -410,7 +440,7 @@ impl Filesystem for DacruFs {
 	}
 
 	fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-		if hosts::in_room(parent.0) {
+		if hosts::in_room(parent.0) || facets::in_room(parent.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -442,8 +472,13 @@ impl Filesystem for DacruFs {
 		flags: RenameFlags,
 		reply: ReplyEmpty,
 	) {
-		// Nothing moves into, out of, or inside the attic
-		if hosts::in_room(parent.0) || hosts::in_room(newparent.0) {
+		// Nothing moves into, out of, or inside the attic — or the derived
+		// rooms, which aren't even directories, just views wearing them
+		if hosts::in_room(parent.0)
+			|| hosts::in_room(newparent.0)
+			|| facets::in_room(parent.0)
+			|| facets::in_room(newparent.0)
+		{
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -507,7 +542,7 @@ impl Filesystem for DacruFs {
 		flags: i32,
 		reply: ReplyCreate,
 	) {
-		if hosts::in_room(parent.0) {
+		if hosts::in_room(parent.0) || facets::in_room(parent.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -574,6 +609,16 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if facets::in_room(ino.0) {
+			let f = flags.0;
+			let write = (f & libc::O_ACCMODE) != libc::O_RDONLY
+				|| f & (libc::O_TRUNC | libc::O_APPEND) != 0;
+			match self.facets.lock().unwrap().open(ino.0, write) {
+				Ok(()) => reply.opened(FileHandle(0), FopenFlags::empty()),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		if !world.is_file(ino.0) {
 			reply.error(Errno::ENOENT);
@@ -614,6 +659,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if facets::in_room(ino.0) {
+			match self.facets.lock().unwrap().read(ino.0, offset, size) {
+				Ok(bytes) => reply.data(&bytes),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(bytes) = world.read_bytes(ino.0) else {
 			reply.error(Errno::ENOENT);
@@ -636,7 +688,7 @@ impl Filesystem for DacruFs {
 		_lock_owner: Option<LockOwner>,
 		reply: ReplyWrite,
 	) {
-		if hosts::in_room(ino.0) {
+		if hosts::in_room(ino.0) || facets::in_room(ino.0) {
 			reply.error(Errno::EROFS);
 			return;
 		}
@@ -677,8 +729,8 @@ impl Filesystem for DacruFs {
 		_datasync: bool,
 		reply: ReplyEmpty,
 	) {
-		if hosts::in_room(ino.0) {
-			// Nothing of the attic's is dirty, ever
+		if hosts::in_room(ino.0) || facets::in_room(ino.0) {
+			// Nothing of the attic's (or a derived view's) is dirty, ever
 			reply.ok();
 			return;
 		}
@@ -708,6 +760,11 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
+		if facets::in_room(ino.0) {
+			self.facets.lock().unwrap().release(ino.0);
+			reply.ok();
+			return;
+		}
 		if canon::in_room(ino.0) {
 			// The last close is the commit: spool, journal, drain
 			match self.tree.lock().unwrap().release(ino.0) {
@@ -729,11 +786,13 @@ impl Filesystem for DacruFs {
 		offset: u64,
 		mut reply: ReplyDirectory,
 	) {
-		if hosts::in_room(ino.0) || canon::in_room(ino.0) {
+		if hosts::in_room(ino.0) || canon::in_room(ino.0) || facets::in_room(ino.0) {
 			let listed = if hosts::in_room(ino.0) {
 				self.hosts.lock().unwrap().readdir(ino.0)
-			} else {
+			} else if canon::in_room(ino.0) {
 				self.tree.lock().unwrap().readdir(ino.0)
+			} else {
+				self.facets.lock().unwrap().readdir(ino.0)
 			};
 			let rows = match listed {
 				Ok(rows) => rows,
@@ -804,22 +863,35 @@ impl Filesystem for DacruFs {
 				canon::TREE_NAME.to_string(),
 			)
 		});
-		let rows =
-			head
+		// …and the facet rooms, while lanli answers (empty when it doesn't)
+		let facet_rows: Vec<_> = if ino.0 == ROOT_INO {
+			self
+				.facets
+				.lock()
+				.unwrap()
+				.rooms()
 				.into_iter()
-				.chain(hosts_row)
-				.chain(tree_row)
-				.chain(entries.iter().map(|e| {
-					(
-						e.ino,
-						if e.is_dir {
-							FileType::Directory
-						} else {
-							FileType::RegularFile
-						},
-						e.name.clone(),
-					)
-				}));
+				.map(|e| (e.ino, FileType::Directory, e.name))
+				.collect()
+		} else {
+			Vec::new()
+		};
+		let rows = head
+			.into_iter()
+			.chain(hosts_row)
+			.chain(tree_row)
+			.chain(facet_rows)
+			.chain(entries.iter().map(|e| {
+				(
+					e.ino,
+					if e.is_dir {
+						FileType::Directory
+					} else {
+						FileType::RegularFile
+					},
+					e.name.clone(),
+				)
+			}));
 		for (i, (ino, kind, name)) in rows.enumerate().skip(offset as usize) {
 			if reply.add(INodeNo(ino), (i + 1) as u64, kind, &name) {
 				break;
@@ -853,6 +925,21 @@ impl Filesystem for DacruFs {
 		if canon::in_room(ino.0) {
 			let room = self.tree.lock().unwrap();
 			match name.to_str() {
+				Some(XATTR_ID) => match room.id_of(ino.0) {
+					Some(id) => xattr_reply(reply, size, id.as_bytes()),
+					None => reply.error(Errno::NO_XATTR),
+				},
+				Some(XATTR_PLACEHOLDER) if room.is_placeholder(ino.0) => {
+					xattr_reply(reply, size, b"1")
+				},
+				_ => reply.error(Errno::NO_XATTR),
+			}
+			return;
+		}
+		if facets::in_room(ino.0) {
+			let room = self.facets.lock().unwrap();
+			match name.to_str() {
+				// A leaf's badge is its media id — the same id the web attic uses
 				Some(XATTR_ID) => match room.id_of(ino.0) {
 					Some(id) => xattr_reply(reply, size, id.as_bytes()),
 					None => reply.error(Errno::NO_XATTR),
@@ -900,6 +987,20 @@ impl Filesystem for DacruFs {
 				return;
 			};
 			let mut names = format!("{XATTR_ID}\0");
+			if room.is_placeholder(ino.0) {
+				names.push_str(XATTR_PLACEHOLDER);
+				names.push('\0');
+			}
+			xattr_reply(reply, size, names.as_bytes());
+			return;
+		}
+		if facets::in_room(ino.0) {
+			let room = self.facets.lock().unwrap();
+			let mut names = String::new();
+			if room.id_of(ino.0).is_some() {
+				names.push_str(XATTR_ID);
+				names.push('\0');
+			}
 			if room.is_placeholder(ino.0) {
 				names.push_str(XATTR_PLACEHOLDER);
 				names.push('\0');

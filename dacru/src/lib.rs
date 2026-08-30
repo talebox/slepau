@@ -13,12 +13,19 @@
 //! `main.rs` is the clap surface over this and holds no ingest or room
 //! behaviour of its own. The [`canon`] room (M3) — `tree/`, writable,
 //! journaled — lives here for the same reason: the mv-torture and
-//! two-machine gates drive its syscalls directly.
+//! two-machine gates drive its syscalls directly. So do the [`facets`]
+//! rooms (M4's render), the [`adopt`] ceremony's mechanics (M6) and the
+//! [`watch`] passes (M7) — each testable in-crate with no kernel and no
+//! node in the loop.
 
+pub mod adopt;
 pub mod canon;
+pub(crate) mod clock;
+pub mod facets;
 pub mod hosts;
 pub mod ingest;
 pub mod send;
+pub mod watch;
 
 /// `--node`, then what login saved, then the dev door.
 pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {

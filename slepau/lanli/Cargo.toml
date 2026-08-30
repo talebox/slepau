@@ -1,0 +1,10 @@
+[package]
+name = "lanli"
+description = "The librarian: derivable meaning over the household's bytes"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+[dependencies]

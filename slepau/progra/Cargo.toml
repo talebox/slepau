@@ -1,0 +1,10 @@
+[package]
+name = "progra"
+description = "Code hosting: refs + objects over the anchor"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+[dependencies]

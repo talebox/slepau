@@ -88,6 +88,18 @@ pages = { "= /" = "tavla/index.html" }
 # service marks its own responses `X-Accel-Buffering: no` so nginx doesn't
 # pool the tokens — nothing here has to know it streams.
 
+[slepau.lanli]
+port = 4009
+# The librarian (docs/lanli.md): derivable meaning over the household's
+# bytes. No web app yet — facets render in other rooms; optional until it
+# earns a door of its own.
+optional = true
+
+[slepau.progra]
+port = 4010
+# Code hosting: refs + objects over the anchor. A shim, deliberately.
+optional = true
+
 # The front door: the default_server / `talebox` host, in the path shape.
 # The union of what `talebox.conf` and `monolithic.conf` exposed by hand,
 # minus the lasna relay (which is its own server block).

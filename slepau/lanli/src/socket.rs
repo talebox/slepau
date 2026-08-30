@@ -1,0 +1,160 @@
+//! lanli's `/stream`: resource dispatch only — the loop, reply
+//! bookkeeping, ping and broadcast filtering come from `common::socket`.
+//!
+//! The views (`docs/lanli.md`, "Facets"):
+//!
+//! - `facets` → `[ { facet, count } ]`
+//! - `facets/date` → `{ dirs: [ { name: "2019", count } ], files: [] }`
+//! - `facets/date/2019/07` → `{ dirs: [], files: [ { name, b3, media,
+//!   size, mtime } ] }` — leaves are contents, not entries; bytes come
+//!   from media by the leaf's `media` id.
+//! - `facets/kind/image` → same shape.
+//! - `status` → the two tables' sizes and the last sweep's account.
+//!
+//! And the one door that isn't a view: `nudge`, fire-and-forget (no `id`),
+//! "judge this next" — v1 promotes the whole sweep, which is cheap enough
+//! that a queue would be ceremony.
+
+use std::net::SocketAddr;
+
+use auth::UserClaims;
+use axum::{
+	Extension,
+	extract::{ConnectInfo, WebSocketUpgrade},
+	response::Response,
+};
+use common::{
+	socket::{ResourceSender, SocketMessage, upgrade_socket},
+	utils::LockedAtomic,
+};
+use tokio::sync::watch;
+
+use crate::{
+	db::{DB, DBStats},
+	serve::socket_opts,
+	sweep,
+};
+
+pub async fn websocket_handler(
+	ws: WebSocketUpgrade,
+	Extension(user): Extension<UserClaims>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
+	ConnectInfo(address): ConnectInfo<SocketAddr>,
+) -> Response {
+	let opts = socket_opts(&user);
+	let dispatch_user = user.user.clone();
+	upgrade_socket(
+		ws,
+		user.user,
+		address,
+		tx_resource,
+		rx_shutdown,
+		opts,
+		move |m, _ctx| dispatch(m, &db, &dispatch_user),
+	)
+}
+
+/// Resource dispatch: turns a request into a reply, or an error reason.
+/// Every facet answer is scoped to `user` inside the DB — see
+/// `db::DB::facet`.
+fn dispatch(
+	m: SocketMessage,
+	db: &LockedAtomic<DB>,
+	user: &str,
+) -> Result<Option<SocketMessage>, String> {
+	let resource = m.resource.as_str();
+
+	if resource == "facets" {
+		return Ok(Some((&db.read().unwrap().facets(user)).into()));
+	}
+	if let Some(path) = resource.strip_prefix("facets/") {
+		let view = db.read().unwrap().facet(user, path)?;
+		return Ok(Some((&view).into()));
+	}
+	if resource == "nudge" {
+		// Fire-and-forget: the value may name a path or a hash; v1's
+		// answer to both is the same — the next pass comes sooner.
+		sweep::nudge();
+		return Ok(None);
+	}
+	if resource == "status" {
+		return Ok(Some((&DBStats::from(&*db.read().unwrap())).into()));
+	}
+
+	Err(format!("Resource '{resource}' not recognized"))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		collections::BTreeMap,
+		sync::{Arc, RwLock},
+	};
+
+	use serde_json::{Value, json};
+
+	use super::*;
+	use crate::db::Facts;
+
+	fn msg(resource: &str) -> SocketMessage {
+		SocketMessage {
+			resource: resource.into(),
+			..Default::default()
+		}
+	}
+
+	fn value_json(r: &SocketMessage) -> Value {
+		serde_json::from_str(r.value.as_deref().unwrap()).unwrap()
+	}
+
+	fn test_db() -> LockedAtomic<DB> {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		new.insert("aa".repeat(32), Facts {
+			kind: "image".into(),
+			date: 1_562_198_400, // 2019-07-04
+			name: "lake.jpg".into(),
+			media: "id_a".into(),
+			size: 10,
+			mtime: 1,
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(new);
+		Arc::new(RwLock::new(db))
+	}
+
+	#[test]
+	fn the_views_answer_and_scope_by_asker() {
+		let db = test_db();
+		let r = dispatch(msg("facets"), &db, "anna").unwrap().unwrap();
+		assert_eq!(
+			value_json(&r),
+			json!([
+				{ "facet": "date", "count": 1 },
+				{ "facet": "kind", "count": 1 },
+			])
+		);
+		let r = dispatch(msg("facets/date/2019/07"), &db, "anna")
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r)["files"][0]["name"], "lake.jpg");
+		// Somebody else sees an empty facet, never anna's leaves
+		let r = dispatch(msg("facets/date"), &db, "bob").unwrap().unwrap();
+		assert_eq!(value_json(&r)["dirs"], json!([]));
+
+		let r = dispatch(msg("status"), &db, "anna").unwrap().unwrap();
+		assert_eq!(value_json(&r)["facts"], 1);
+		assert_eq!(value_json(&r)["judgments"], 0, "v1 spends zero tokens");
+	}
+
+	#[test]
+	fn nudge_is_fire_and_forget_and_nonsense_errors() {
+		let db = test_db();
+		assert_eq!(dispatch(msg("nudge"), &db, "anna"), Ok(None));
+		assert!(dispatch(msg("facets/topic"), &db, "anna").is_err());
+		assert!(dispatch(msg("nope"), &db, "anna").is_err());
+	}
+}

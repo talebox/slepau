@@ -121,3 +121,7 @@ libc.workspace = true
 dacru.workspace = true
 # …and the suite re-verifies every landed blob against its content address.
 blake3.workspace = true
+# `tests/it/lanli.rs` is the librarian's gate: the real lanli (re-execed
+# into its own process, same trick as dacru's) sweeping this node's real
+# media doors. Dev-only until the one binary carries it.
+lanli.workspace = true

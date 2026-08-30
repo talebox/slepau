@@ -1,0 +1,10 @@
+# lanli in production, standalone. The one binary uses config/talebox/prod.toml.
+DB_BACKUP_FOLDER="backups/lanli"
+CACHE_PATH="lanli.cache.json"
+DB_PATH="lanli.db.json"
+
+SOCKET="0.0.0.0:4009"
+
+# Where media listens — lanli reads facts through media's views and holds
+# a client socket on its /stream.
+MEDIA_SOCKET="0.0.0.0:4003"

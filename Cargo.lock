@@ -3266,6 +3266,24 @@ dependencies = [
 [[package]]
 name = "lanli"
 version = "0.7.8"
+dependencies = [
+ "auth",
+ "axum 0.8.9",
+ "common",
+ "env_logger",
+ "futures-util",
+ "hyper 1.11.1",
+ "lazy_static",
+ "log",
+ "regex",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tower 0.5.3",
+ "tower-http 0.7.0",
+]
 
 [[package]]
 name = "lasna"
@@ -4542,6 +4560,21 @@ dependencies = [
 [[package]]
 name = "progra"
 version = "0.7.8"
+dependencies = [
+ "auth",
+ "axum 0.8.9",
+ "blake3",
+ "common",
+ "hyper 1.11.1",
+ "log",
+ "rand 0.10.2",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower 0.5.3",
+ "tower-http 0.7.0",
+]
 
 [[package]]
 name = "proquint"
@@ -6160,6 +6193,7 @@ dependencies = [
  "hex",
  "hyper 1.11.1",
  "hyper-util",
+ "lanli",
  "libc",
  "log",
  "media",

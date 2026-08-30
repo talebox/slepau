@@ -1,0 +1,18 @@
+# lanli's dev lane (`dev service lanli`). The one binary reads the same
+# names with the LANLI_ prefix from config/talebox/*.toml, once it
+# carries the librarian.
+DB_BACKUP_FOLDER=".tmp/lanli_back"
+CACHE_PATH=".tmp/lanli.cache.json"
+DB_PATH=".tmp/lanli.db.json"
+
+SOCKET="0.0.0.0:4009"
+URL="http://localhost:4009"
+
+# Where media listens — lanli reads facts through media's views and holds
+# a client socket on its /stream. Unset means no facts: the librarian
+# idles instead of erroring.
+MEDIA_SOCKET="0.0.0.0:4003"
+
+# The periodic full sweep's cadence, seconds (pings make it prompt; the
+# sweep makes it honest).
+#SWEEP_SECS="300"

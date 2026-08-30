@@ -1,0 +1,512 @@
+//! Tiers 0–1: the rule list (`docs/lanli.md`) — named, unit-tested,
+//! order-independent, dacru's ingest `RULES` being the precedent.
+//!
+//! Everything here is pure string work over facts media already stated:
+//! no byte is read, no model is called, no clock is consulted. The rule
+//! that fired is recorded on the judgment — that provenance is what lets
+//! a UI say "date approximate" honestly when the source was mtime.
+
+use std::collections::BTreeSet;
+
+use lazy_static::lazy_static;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+// The rule names, as `docs/lanli.md`'s table spells them.
+pub const R_KIND: &str = "kind";
+pub const R_EXIF_DATE: &str = "exif-date";
+pub const R_NAME_DATE: &str = "name-date";
+pub const R_CAMERA: &str = "camera";
+pub const R_WHATSAPP: &str = "whatsapp";
+pub const R_SCREENSHOT: &str = "screenshot";
+pub const R_DOWNLOAD: &str = "download";
+
+/// Where a date fact came from. Precedence, fixed: **EXIF > name > mtime**
+/// — copies and ingests reset mtime, so it is the fallback of last resort
+/// and this field is what says so.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum DateSource {
+	Exif,
+	Name,
+	#[default]
+	Mtime,
+}
+
+/// Everything the rules read about one file: media's facts (mime, probe)
+/// joined with its place in the tree (name, ancestors, mtime).
+#[derive(Default, Debug)]
+pub struct Input<'a> {
+	/// The leaf's name.
+	pub name: &'a str,
+	/// Ancestor directory names, top-down (`["hosts", "old-laptop", "Camera"]`).
+	pub dirs: &'a [String],
+	/// Mime type, as media sniffed it. Often empty — magic-byte sniffing
+	/// can't see plain text.
+	pub mime: &'a str,
+	/// media's probe kind (`"raster"`, `"video"`, …), once the probe-only
+	/// pass has been by.
+	pub probe_kind: Option<&'a str>,
+	/// EXIF `DateTimeOriginal`, seconds — the probe carries it.
+	pub taken: Option<u64>,
+	/// The tree's mtime, in seconds.
+	pub mtime_secs: u64,
+}
+
+/// One content judged: what tiers 0–1 can say, and which rules said it.
+#[derive(Debug, PartialEq)]
+pub struct Verdict {
+	pub kind: &'static str,
+	pub date_secs: u64,
+	pub date_source: DateSource,
+	pub labels: BTreeSet<String>,
+	/// Provenance: the rule names that fired, sorted.
+	pub rules: Vec<String>,
+}
+
+/// The whole deterministic tier, one call. Pure: same input, same verdict,
+/// on any machine — which is what makes the hash-keyed cache honest.
+pub fn judge(input: &Input) -> Verdict {
+	let mut rules = Vec::new();
+
+	let kind = kind_of(input);
+	if kind != "other" {
+		rules.push(R_KIND.to_string());
+	}
+
+	let (date_secs, date_source, date_rule) = date_of(input);
+	if let Some(rule) = date_rule {
+		rules.push(rule.to_string());
+	}
+
+	let mut labels = BTreeSet::new();
+	for rule in LABELS {
+		if (rule.matches)(input) {
+			labels.insert(rule.name.to_string());
+			rules.push(rule.name.to_string());
+		}
+	}
+
+	rules.sort_unstable();
+	Verdict {
+		kind,
+		date_secs,
+		date_source,
+		labels,
+		rules,
+	}
+}
+
+// ── kind ────────────────────────────────────────────────────────────────
+
+/// The `kind` rule: probe > mime > extension. The doc's table names
+/// probe/MIME; the extension is the honest third leg because media's
+/// sniffer is magic-byte based, so plain text and code arrive with no
+/// mime at all.
+pub fn kind_of(input: &Input) -> &'static str {
+	input
+		.probe_kind
+		.and_then(kind_from_probe)
+		.or_else(|| kind_from_mime(input.mime))
+		.or_else(|| kind_from_name(input.name))
+		.unwrap_or("other")
+}
+
+fn kind_from_probe(kind: &str) -> Option<&'static str> {
+	match kind {
+		"raster" | "raw" | "vector" => Some("image"),
+		"video" => Some("video"),
+		"audio" => Some("audio"),
+		"document" => Some("document"),
+		_ => None,
+	}
+}
+
+fn kind_from_mime(mime: &str) -> Option<&'static str> {
+	if mime.is_empty() {
+		return None;
+	}
+	if mime == "application/pdf"
+		|| mime.starts_with("application/msword")
+		|| mime.starts_with("application/vnd.openxmlformats")
+		|| mime.starts_with("application/vnd.oasis.opendocument")
+		|| mime == "application/epub+zip"
+	{
+		return Some("document");
+	}
+	if matches!(
+		mime,
+		"application/zip"
+			| "application/x-tar"
+			| "application/gzip"
+			| "application/x-bzip2"
+			| "application/x-xz"
+			| "application/x-7z-compressed"
+			| "application/vnd.rar"
+			| "application/x-rar-compressed"
+			| "application/x-iso9660-image"
+	) {
+		return Some("archive");
+	}
+	match mime.split('/').next() {
+		Some("image") => Some("image"),
+		Some("video") => Some("video"),
+		Some("audio") => Some("audio"),
+		Some("text") => Some("text"),
+		_ => None,
+	}
+}
+
+fn ext_of(name: &str) -> Option<String> {
+	let (stem, ext) = name.rsplit_once('.')?;
+	(!stem.is_empty() && !ext.is_empty() && ext.len() <= 9).then(|| ext.to_lowercase())
+}
+
+fn kind_from_name(name: &str) -> Option<&'static str> {
+	let ext = ext_of(name)?;
+	let table: &[(&str, &[&str])] = &[
+		("image", &[
+			"jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp",
+			"svg", "cr2", "nef", "dng", "arw",
+		]),
+		("video", &[
+			"mp4", "mkv", "mov", "avi", "webm", "m4v", "mts", "3gp", "wmv", "flv",
+		]),
+		("audio", &[
+			"mp3", "flac", "wav", "ogg", "m4a", "opus", "aac", "wma", "aiff",
+		]),
+		("document", &[
+			"pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "rtf",
+			"epub",
+		]),
+		("text", &[
+			"txt", "md", "markdown", "csv", "json", "toml", "yaml", "yml", "log", "ini",
+		]),
+		("archive", &[
+			"zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "iso", "dmg",
+		]),
+		("code", &[
+			"rs", "py", "js", "ts", "jsx", "tsx", "c", "h", "cpp", "hpp", "java", "go", "rb",
+			"php", "sh", "nu", "swift", "kt", "cs", "css", "html", "svelte",
+		]),
+	];
+	table
+		.iter()
+		.find(|(_, exts)| exts.contains(&ext.as_str()))
+		.map(|(kind, _)| *kind)
+}
+
+// ── dates ───────────────────────────────────────────────────────────────
+
+lazy_static! {
+	/// `2019-07-04`, anywhere in a name, no digit hugging either side.
+	static ref DASHED: Regex =
+		Regex::new(r"(?:^|[^0-9])((?:19|20)\d{2})-(\d{2})-(\d{2})(?:[^0-9]|$)").unwrap();
+	/// `20190704` — the shape inside `IMG-20190704-WA0001`,
+	/// `PXL_20210613_…` and `20190704_123456`.
+	static ref COMPACT: Regex =
+		Regex::new(r"(?:^|[^0-9])((?:19|20)\d{2})(\d{2})(\d{2})(?:[^0-9]|$)").unwrap();
+	static ref WHATSAPP_NAME: Regex =
+		Regex::new(r"^(?:IMG|VID|AUD|PTT)-\d{8}-WA\d+").unwrap();
+}
+
+/// EXIF > name > mtime, and which rule (if any) decided.
+fn date_of(input: &Input) -> (u64, DateSource, Option<&'static str>) {
+	if let Some(taken) = input.taken {
+		return (taken, DateSource::Exif, Some(R_EXIF_DATE));
+	}
+	// The leaf's own name first, then its ancestors nearest-first — a
+	// `2019-07-04/` dirname dates everything a phone dumped inside it
+	let named =
+		name_date(input.name).or_else(|| input.dirs.iter().rev().find_map(|d| name_date(d)));
+	if let Some(secs) = named {
+		return (secs, DateSource::Name, Some(R_NAME_DATE));
+	}
+	(input.mtime_secs, DateSource::Mtime, None)
+}
+
+/// A plausible calendar date spelled inside one name, as epoch seconds.
+pub fn name_date(name: &str) -> Option<u64> {
+	for re in [&*DASHED, &*COMPACT] {
+		if let Some(c) = re.captures(name) {
+			let (y, m, d) = (
+				c[1].parse::<i64>().ok()?,
+				c[2].parse::<i64>().ok()?,
+				c[3].parse::<i64>().ok()?,
+			);
+			if let Some(secs) = civil_secs(y, m, d) {
+				return Some(secs);
+			}
+		}
+	}
+	None
+}
+
+/// Midnight of a civil date as seconds since epoch (days-from-civil,
+/// Hinnant's algorithm). `None` for nonsense and for pre-epoch dates.
+pub fn civil_secs(y: i64, m: i64, d: i64) -> Option<u64> {
+	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+		return None;
+	}
+	let y = if m <= 2 { y - 1 } else { y };
+	let era = if y >= 0 { y } else { y - 399 } / 400;
+	let yoe = y - era * 400;
+	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	let days = era * 146097 + doe - 719468;
+	u64::try_from(days).ok().map(|days| days * 86400)
+}
+
+/// The `(year, month)` a facet leaf files under (civil-from-days).
+pub fn year_month(secs: u64) -> (i64, u32) {
+	let z = (secs / 86400) as i64 + 719_468;
+	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+	let doe = z - era * 146_097;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+	let y = yoe + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let m = if mp < 10 { mp + 3 } else { mp - 9 };
+	(if m <= 2 { y + 1 } else { y }, m as u32)
+}
+
+// ── labels ──────────────────────────────────────────────────────────────
+
+struct LabelRule {
+	name: &'static str,
+	matches: fn(&Input) -> bool,
+}
+
+/// The label rules — a `const` table, like dacru's ingest `RULES`. Each
+/// yields its own name as a label, per the doc's table.
+const LABELS: &[LabelRule] = &[
+	LabelRule {
+		name: R_CAMERA,
+		matches: camera,
+	},
+	LabelRule {
+		name: R_WHATSAPP,
+		matches: whatsapp,
+	},
+	LabelRule {
+		name: R_SCREENSHOT,
+		matches: screenshot,
+	},
+	LabelRule {
+		name: R_DOWNLOAD,
+		matches: download,
+	},
+];
+
+fn has_dir(input: &Input, name: &str) -> bool {
+	input.dirs.iter().any(|d| d.eq_ignore_ascii_case(name))
+}
+
+/// `IMG_1234`, `DSC…`, `PXL_…`, or a `DCIM/` / `Camera/` ancestor.
+fn camera(input: &Input) -> bool {
+	input.name.starts_with("IMG_")
+		|| input.name.starts_with("DSC")
+		|| input.name.starts_with("PXL_")
+		|| has_dir(input, "DCIM")
+		|| has_dir(input, "Camera")
+}
+
+/// `IMG-…-WA0001`, or a `WhatsApp Images/`-ish ancestor.
+fn whatsapp(input: &Input) -> bool {
+	WHATSAPP_NAME.is_match(input.name)
+		|| input
+			.dirs
+			.iter()
+			.any(|d| d.to_lowercase().contains("whatsapp"))
+}
+
+/// `Screenshot*`, `Screen Shot…`, or a `Screenshots/` ancestor.
+fn screenshot(input: &Input) -> bool {
+	let name = input.name.to_lowercase();
+	name.starts_with("screenshot")
+		|| name.starts_with("screen shot")
+		|| has_dir(input, "Screenshots")
+}
+
+/// A `Downloads/` ancestor + an installer/archive extension.
+fn download(input: &Input) -> bool {
+	const EXTS: &[&str] = &[
+		"zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "iso", "dmg", "exe", "msi",
+		"deb", "rpm", "apk", "appimage", "pkg",
+	];
+	has_dir(input, "Downloads")
+		&& ext_of(input.name).is_some_and(|ext| EXTS.contains(&ext.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn dirs(names: &[&str]) -> Vec<String> { names.iter().map(|s| s.to_string()).collect() }
+
+	fn input<'a>(name: &'a str, dirs: &'a [String]) -> Input<'a> {
+		Input {
+			name,
+			dirs,
+			mtime_secs: 1_000_000_000, // 2001-09-09
+			..Default::default()
+		}
+	}
+
+	const JULY4: u64 = 1_562_198_400; // 2019-07-04 00:00 UTC
+
+	#[test]
+	fn kind_prefers_probe_then_mime_then_extension() {
+		let mut i = input("mystery.bin", &[]);
+		assert_eq!(kind_of(&i), "other");
+		i.name = "notes.txt";
+		assert_eq!(
+			kind_of(&i),
+			"text",
+			"extension speaks when nothing else does"
+		);
+		i.mime = "application/pdf";
+		assert_eq!(kind_of(&i), "document", "mime beats the extension");
+		i.probe_kind = Some("raster");
+		assert_eq!(kind_of(&i), "image", "the probe beats the lying mime");
+		// The families the funnel names
+		for (mime, kind) in [
+			("video/mp4", "video"),
+			("audio/mpeg", "audio"),
+			("text/plain", "text"),
+			("application/zip", "archive"),
+		] {
+			let mut i = input("x", &[]);
+			i.mime = mime;
+			assert_eq!(kind_of(&i), kind);
+		}
+		for (name, kind) in [
+			("main.rs", "code"),
+			("song.flac", "audio"),
+			("box.tar.gz", "archive"),
+			("photo.JPG", "image"),
+		] {
+			assert_eq!(kind_of(&input(name, &[])), kind, "{name}");
+		}
+	}
+
+	#[test]
+	fn exif_beats_name_beats_mtime_and_says_so() {
+		// EXIF wins over a contradicting name
+		let d = dirs(&[]);
+		let mut i = input("IMG-20010101-WA0001.jpg", &d);
+		i.taken = Some(JULY4);
+		let v = judge(&i);
+		assert_eq!((v.date_secs, v.date_source), (JULY4, DateSource::Exif));
+		assert!(v.rules.contains(&R_EXIF_DATE.to_string()));
+		assert!(!v.rules.contains(&R_NAME_DATE.to_string()));
+
+		// No EXIF: the name speaks
+		i.taken = None;
+		let v = judge(&i);
+		assert_eq!(v.date_source, DateSource::Name);
+		assert!(v.rules.contains(&R_NAME_DATE.to_string()));
+
+		// Nothing: mtime, and the provenance says it was the fallback
+		let v = judge(&input("plain.jpg", &d));
+		assert_eq!(
+			(v.date_secs, v.date_source),
+			(1_000_000_000, DateSource::Mtime)
+		);
+		assert!(!v.rules.iter().any(|r| r.ends_with("-date")));
+	}
+
+	#[test]
+	fn name_dates_parse_the_docs_shapes_and_refuse_nonsense() {
+		for name in [
+			"2019-07-04 lake.jpg",
+			"20190704_123456.jpg",
+			"IMG-20190704-WA0001.jpg",
+			"PXL_20190704_231657023.jpg",
+		] {
+			assert_eq!(name_date(name), Some(JULY4), "{name}");
+		}
+		// A phone dump inside a dated dir takes the dir's date
+		let d = dirs(&["hosts", "phone", "2019-07-04"]);
+		let v = judge(&input("photo.jpg", &d));
+		assert_eq!((v.date_secs, v.date_source), (JULY4, DateSource::Name));
+
+		for name in [
+			"IMG_1234.jpg",        // four digits is a counter, not a date
+			"12345678.bin",        // no plausible century
+			"2019-13-04.jpg",      // month 13
+			"20191341_000000.mp4", // nonsense compact
+			"phone+15551234567.txt",
+		] {
+			assert_eq!(name_date(name), None, "{name}");
+		}
+	}
+
+	#[test]
+	fn labels_fire_on_names_and_ancestors_and_ride_provenance() {
+		let d = dirs(&["hosts", "phone", "DCIM", "Camera"]);
+		let v = judge(&input("IMG_1234.jpg", &d));
+		assert!(v.labels.contains("camera"));
+		assert!(v.rules.contains(&R_CAMERA.to_string()));
+
+		let d = dirs(&["hosts", "phone", "WhatsApp Images"]);
+		let v = judge(&input("IMG-20190704-WA0001.jpg", &d));
+		assert_eq!(v.labels, ["whatsapp".to_string()].into());
+		// …and the name alone is enough, no ancestor needed
+		assert!(
+			judge(&input("VID-20190704-WA0007.mp4", &[]))
+				.labels
+				.contains("whatsapp")
+		);
+
+		let d = dirs(&["hosts", "pc", "Screenshots"]);
+		assert!(
+			judge(&input("anything.png", &d))
+				.labels
+				.contains("screenshot")
+		);
+		assert!(
+			judge(&input("Screen Shot 2021-06-13 at 9.15.01.png", &[]))
+				.labels
+				.contains("screenshot")
+		);
+
+		let d = dirs(&["hosts", "pc", "Downloads"]);
+		assert!(
+			judge(&input("tool-1.2.3.tar.gz", &d))
+				.labels
+				.contains("download")
+		);
+		assert!(
+			!judge(&input("essay.docx", &d)).labels.contains("download"),
+			"a document in Downloads isn't an installer"
+		);
+		assert!(
+			judge(&input("essay.docx", &[])).labels.is_empty(),
+			"no signal, no labels"
+		);
+	}
+
+	#[test]
+	fn judging_is_a_pure_function_of_its_input() {
+		let d = dirs(&["hosts", "phone", "Camera"]);
+		let mut i = input("IMG-20190704-WA0001.jpg", &d);
+		i.mime = "image/jpeg";
+		let (a, b) = (judge(&i), judge(&i));
+		assert_eq!(
+			a, b,
+			"same input, same judgment — the cache's whole premise"
+		);
+	}
+
+	#[test]
+	fn civil_round_trips() {
+		assert_eq!(civil_secs(1970, 1, 1), Some(0));
+		assert_eq!(civil_secs(2019, 7, 4), Some(JULY4));
+		assert_eq!(year_month(JULY4), (2019, 7));
+		assert_eq!(year_month(JULY4 + 86399), (2019, 7));
+		assert_eq!(civil_secs(2000, 2, 29).map(year_month), Some((2000, 2)));
+		assert_eq!(year_month(0), (1970, 1));
+		assert_eq!(civil_secs(1969, 12, 31), None, "pre-epoch is no fact");
+	}
+}

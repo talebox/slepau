@@ -1,0 +1,504 @@
+//! The wire, interim (`docs/lanli.md`, "The wire — how lanli hears"): a
+//! client socket on media's `/stream` reacting to resource pings, and a
+//! periodic full sweep besides. The self-healing shape is chunk's claims
+//! reconciler's: a burst of pings debounces into one pass, a failed pass
+//! retries, and the periodic sweep catches anything a lagged subscription
+//! dropped — correctness by construction, not by care.
+//!
+//! What a sweep reads, all through media's librarian door (its service
+//! token, `lanli:read`): the facts feed (`/facts`, hash-keyed record meta
+//! incl. probe + EXIF date) and the hosts tree (`/tree/…`, names,
+//! ancestors, mtimes). What it never reads: a byte of content — the
+//! `blob_bytes` column in the stats is the promise made countable.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use common::{
+	socket::ResourceSender,
+	utils::{LockedAtomic, get_secs},
+	vreji::log_node,
+};
+use lazy_static::lazy_static;
+use log::{info, warn};
+use serde::Deserialize;
+use tokio::sync::{Notify, watch};
+
+use crate::{
+	db::{B3, DB, Facts, SweepStats},
+	media_url, rules,
+};
+
+/// A burst of pings (or nudges) is one pass.
+const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a failed pass waits — short enough that the boot race (lanli
+/// can wake before media has bound) heals in one beat.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// Rows per page on the doors lanli reads.
+const PAGE: usize = 5_000;
+
+lazy_static! {
+	static ref NUDGE: Notify = Notify::new();
+}
+
+/// Judge sooner: a ping arrived, a human touched something, or a consumer
+/// opened an unjudged view. Cheap, coalescing, sync — the socket's
+/// fire-and-forget `nudge` door and the media watcher both land here.
+pub fn nudge() { NUDGE.notify_one(); }
+
+/// The periodic full sweep's cadence — the honest half of the loop
+/// (pings make it prompt). `LANLI_SWEEP_SECS` tunes it.
+fn period() -> std::time::Duration {
+	std::time::Duration::from_secs(
+		crate::var("SWEEP_SECS")
+			.and_then(|v| v.parse().ok())
+			.unwrap_or(300),
+	)
+}
+
+// ── what media answers, as lanli reads it ───────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ProbeIn {
+	kind: String,
+	taken: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FactsRowIn {
+	b3: String,
+	id: String,
+	name: String,
+	#[serde(rename = "type")]
+	mime: String,
+	size: u64,
+	created: u64,
+	probe: Option<ProbeIn>,
+	owners: BTreeSet<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FactsPageIn {
+	rows: Vec<FactsRowIn>,
+	more: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TreeRowIn {
+	name: String,
+	id: String,
+	kind: String,
+	size: u64,
+	mtime: u64,
+	blake3: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TreePageIn {
+	entries: Vec<TreeRowIn>,
+	more: bool,
+}
+
+/// One place a hash sits in the tree — the display candidate.
+struct Spot {
+	/// The whole path, the deterministic tiebreak: smallest wins.
+	path: String,
+	dirs: Vec<String>,
+	name: String,
+	mtime: u64,
+	entry: String,
+}
+
+async fn get_json<T: serde::de::DeserializeOwned>(
+	client: &reqwest::Client,
+	url: &str,
+	query: &[(&str, String)],
+) -> Result<T, String> {
+	let res = client
+		.get(url)
+		.query(query)
+		.header(
+			reqwest::header::AUTHORIZATION,
+			format!("Bearer {}", auth::service::mint("lanli")),
+		)
+		// Services take their client ip from this header when the chain is
+		// local (`common::client_ip`); a service speaking for itself says so.
+		.header("x-real-ip", "127.0.0.1")
+		.send()
+		.await
+		.map_err(|err| err.to_string())?;
+	if !res.status().is_success() {
+		return Err(format!("{url}: {}", res.status()));
+	}
+	res.json().await.map_err(|err| err.to_string())
+}
+
+/// Every record's facts, paged by hash.
+async fn fetch_facts(
+	client: &reqwest::Client,
+	base: &str,
+) -> Result<Vec<FactsRowIn>, String> {
+	let mut rows = Vec::new();
+	let mut after = String::new();
+	loop {
+		let page: FactsPageIn = get_json(client, &format!("{base}/facts"), &[
+			("after", after.clone()),
+			("limit", PAGE.to_string()),
+		])
+		.await?;
+		after = page.rows.last().map(|r| r.b3.clone()).unwrap_or_default();
+		let more = page.more && !page.rows.is_empty();
+		rows.extend(page.rows);
+		if !more {
+			break;
+		}
+	}
+	Ok(rows)
+}
+
+/// Walks the whole tree, keeping one deterministic [`Spot`] per hash
+/// (smallest path wins — "lanli picks one for display and heals it on the
+/// next ping"). Returns the spots and how many files it saw.
+async fn walk_tree(
+	client: &reqwest::Client,
+	base: &str,
+) -> Result<(HashMap<B3, Spot>, u64), String> {
+	let mut spots: HashMap<B3, Spot> = HashMap::new();
+	let mut files = 0u64;
+	let mut stack: Vec<(String, Vec<String>)> = vec![("root".into(), Vec::new())];
+	while let Some((id, chain)) = stack.pop() {
+		let mut after = String::new();
+		loop {
+			let page: TreePageIn = get_json(client, &format!("{base}/tree/{id}/list"), &[
+				("after", after.clone()),
+				("limit", PAGE.to_string()),
+			])
+			.await?;
+			for row in &page.entries {
+				match row.kind.as_str() {
+					"dir" => {
+						let mut chain = chain.clone();
+						chain.push(row.name.clone());
+						stack.push((row.id.clone(), chain));
+					},
+					"file" => {
+						files += 1;
+						let Some(b3) = &row.blake3 else { continue };
+						let path = format!("{}/{}", chain.join("/"), row.name);
+						let better = spots.get(b3).is_none_or(|spot| path < spot.path);
+						if better {
+							spots.insert(b3.clone(), Spot {
+								path,
+								dirs: chain.clone(),
+								name: row.name.clone(),
+								mtime: row.mtime,
+								entry: row.id.clone(),
+							});
+						}
+					},
+					_ => {},
+				}
+			}
+			after = page
+				.entries
+				.last()
+				.map(|r| r.name.clone())
+				.unwrap_or_default();
+			if !page.more || after.is_empty() {
+				break;
+			}
+		}
+	}
+	Ok((spots, files))
+}
+
+/// The deterministic join: media's rows × the tree's spots → facts, one
+/// per hash. Pure, so regeneration is idempotent by construction. Content
+/// media holds no record for is skipped — no owner could see it anyway.
+fn derive(rows: &[FactsRowIn], spots: &HashMap<B3, Spot>) -> BTreeMap<B3, Facts> {
+	let mut out = BTreeMap::new();
+	for row in rows {
+		let spot = spots.get(&row.b3);
+		let dirs: &[String] = spot.map(|s| s.dirs.as_slice()).unwrap_or(&[]);
+		let name = spot
+			.map(|s| s.name.clone())
+			.filter(|n| !n.is_empty())
+			.or_else(|| Some(row.name.clone()).filter(|n| !n.is_empty()))
+			.unwrap_or_else(|| row.id.clone());
+		let mtime = spot.map(|s| s.mtime).unwrap_or(row.created * 1_000_000_000);
+		let verdict = rules::judge(&rules::Input {
+			name: &name,
+			dirs,
+			mime: &row.mime,
+			probe_kind: row.probe.as_ref().map(|p| p.kind.as_str()),
+			taken: row.probe.as_ref().and_then(|p| p.taken),
+			mtime_secs: mtime / 1_000_000_000,
+		});
+		out.insert(row.b3.clone(), Facts {
+			kind: verdict.kind.into(),
+			date: verdict.date_secs,
+			source: verdict.date_source,
+			labels: verdict.labels,
+			name,
+			entry: spot.map(|s| s.entry.clone()).unwrap_or_default(),
+			media: row.id.clone(),
+			size: row.size,
+			mtime,
+			owners: row.owners.clone(),
+			rules: verdict.rules,
+		});
+	}
+	out
+}
+
+/// One full pass: read facts + tree, judge, diff in, reindex.
+async fn sweep_once(
+	client: &reqwest::Client,
+	base: &str,
+	db: &LockedAtomic<DB>,
+) -> Result<SweepStats, String> {
+	let start = std::time::Instant::now();
+	let rows = fetch_facts(client, base).await?;
+	let (spots, files) = walk_tree(client, base).await?;
+	let new = derive(&rows, &spots);
+	let mut db = db.write().unwrap();
+	let changed = db.replace_facts(new);
+	let stats = SweepStats {
+		files,
+		uniques: db.facts_len() as u64,
+		changed,
+		// No code path here fetches content; stated, not measured, and the
+		// door it would need (media's blob door) refuses lanli by design.
+		blob_bytes: 0,
+		ms: start.elapsed().as_millis() as u64,
+		when: get_secs(),
+	};
+	db.last_sweep = Some(stats);
+	Ok(stats)
+}
+
+/// The reconciler: wake on [`nudge`], debounce, sweep; open with a boot
+/// sweep; keep a periodic one going regardless.
+pub async fn sweep_service(
+	db: LockedAtomic<DB>,
+	resource_tx: ResourceSender,
+	mut shutdown_rx: watch::Receiver<()>,
+) {
+	let Some(base) = media_url() else {
+		warn!(
+			"No MEDIA_URL/MEDIA_SOCKET; there are no facts to read, so nothing gets judged."
+		);
+		return;
+	};
+	let client = reqwest::Client::new();
+	// When the next pass is due; the boot sweep is immediate.
+	let mut due = Some(tokio::time::Instant::now());
+	// Failures repeat on the retry cadence; say so once, not once per try.
+	let mut failing = false;
+
+	loop {
+		let deadline = due.unwrap_or_else(|| {
+			tokio::time::Instant::now() + std::time::Duration::from_secs(3600)
+		});
+		tokio::select! {
+			_ = shutdown_rx.changed() => break,
+			_ = NUDGE.notified() => {
+				let prompt = tokio::time::Instant::now() + DEBOUNCE;
+				due = Some(due.map_or(prompt, |d| d.min(prompt)));
+			},
+			_ = tokio::time::sleep_until(deadline), if due.is_some() => {
+				match sweep_once(&client, &base, &db).await {
+					Ok(stats) => {
+						if stats.changed > 0 {
+							// Facets moved — open views re-request off this
+							resource_tx.send("facets".into()).ok();
+							info!(
+								"Swept {} files: {} judged contents, {} changed, 0 bytes fetched.",
+								stats.files, stats.uniques, stats.changed
+							);
+							// The sweep's account for the honesty widget:
+							// files seen, uniques, changed, blob bytes, ms
+							log_node("lanli_sweep", [
+								stats.files,
+								stats.uniques,
+								stats.changed,
+								stats.blob_bytes,
+								stats.ms,
+							]);
+						}
+						failing = false;
+						due = Some(tokio::time::Instant::now() + period());
+					},
+					Err(err) => {
+						if !failing {
+							warn!(
+								"Couldn't read media's facts ({err}); retrying every {}s.",
+								RETRY.as_secs()
+							);
+							failing = true;
+						}
+						due = Some(tokio::time::Instant::now() + RETRY);
+					},
+				}
+			}
+		}
+	}
+}
+
+/// The prompt half: a client socket on media's `/stream` (the service
+/// token opens it — media's `librarian::stream_auth`). Any resource ping
+/// is a nudge; the sweep decides what actually moved. Reconnects forever;
+/// the periodic sweep covers the gaps.
+pub async fn watch_service(mut shutdown_rx: watch::Receiver<()>) {
+	use futures_util::StreamExt;
+	use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+	let Some(base) = media_url() else { return };
+	let url = format!("{}/stream", base.replacen("http", "ws", 1));
+	let mut failing = false;
+
+	loop {
+		let request = url.as_str().into_client_request().ok().and_then(|mut req| {
+			let token = format!("Bearer {}", auth::service::mint("lanli"))
+				.parse()
+				.ok()?;
+			req
+				.headers_mut()
+				.insert(reqwest::header::AUTHORIZATION, token);
+			Some(req)
+		});
+		let Some(request) = request else {
+			warn!("'{url}' isn't a socket address; the watcher is off (the sweep still runs).");
+			return;
+		};
+
+		tokio::select! {
+			_ = shutdown_rx.changed() => return,
+			connected = tokio_tungstenite::connect_async(request) => {
+				match connected {
+					Ok((mut stream, _)) => {
+						info!("Listening to media's stream.");
+						failing = false;
+						// Anything said is a reason to look; the sweep
+						// re-derives, so over-nudging costs a debounce.
+						loop {
+							tokio::select! {
+								_ = shutdown_rx.changed() => return,
+								m = stream.next() => match m {
+									Some(Ok(m)) if m.is_text() => nudge(),
+									Some(Ok(_)) => {},
+									_ => break,
+								},
+							}
+						}
+					},
+					Err(err) => {
+						if !failing {
+							warn!(
+								"Couldn't listen to media's stream ({err}); \
+								 retrying every {}s.",
+								RETRY.as_secs()
+							);
+							failing = true;
+						}
+					},
+				}
+			},
+		}
+		tokio::select! {
+			_ = shutdown_rx.changed() => return,
+			_ = tokio::time::sleep(RETRY) => {},
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn facts_row(b3: &str, name: &str, mime: &str, taken: Option<u64>) -> FactsRowIn {
+		FactsRowIn {
+			b3: b3.into(),
+			id: format!("id_{b3}"),
+			name: name.into(),
+			mime: mime.into(),
+			size: 9,
+			created: 1_600_000_000,
+			probe: taken.map(|t| ProbeIn {
+				kind: "raw".into(),
+				taken: Some(t),
+			}),
+			owners: ["anna".to_string()].into(),
+		}
+	}
+
+	fn spot(path: &str, entry: &str, mtime: u64) -> Spot {
+		let mut parts: Vec<String> = path.split('/').map(String::from).collect();
+		let name = parts.pop().unwrap();
+		Spot {
+			path: path.into(),
+			dirs: parts,
+			name,
+			mtime,
+			entry: entry.into(),
+		}
+	}
+
+	const JULY4: u64 = 1_562_198_400;
+
+	#[test]
+	fn derivation_joins_facts_with_the_tree_and_is_deterministic() {
+		let rows = vec![
+			facts_row("aa", "shot.tif", "image/tiff", Some(JULY4 + 45_000)),
+			facts_row("bb", "", "", None),
+		];
+		let mut spots = HashMap::new();
+		spots.insert(
+			"aa".to_string(),
+			spot("hosts/laptop/photos/shot.tif", "e_aa", 42_000_000_000),
+		);
+		spots.insert(
+			"bb".to_string(),
+			spot(
+				"hosts/laptop/Screenshots/Screenshot_2021-06-13.png",
+				"e_bb",
+				42_000_000_000,
+			),
+		);
+		let facts = derive(&rows, &spots);
+
+		let a = &facts[&"aa".to_string()];
+		assert_eq!(a.kind, "image");
+		assert_eq!(
+			(a.date, a.source),
+			(JULY4 + 45_000, rules::DateSource::Exif),
+			"EXIF from the probe-only pass dates it"
+		);
+		assert_eq!((a.entry.as_str(), a.media.as_str()), ("e_aa", "id_aa"));
+		assert_eq!(a.owners, ["anna".to_string()].into());
+
+		let b = &facts[&"bb".to_string()];
+		assert_eq!(b.name, "Screenshot_2021-06-13.png", "the tree names it");
+		assert!(b.labels.contains("screenshot"));
+		assert_eq!(b.source, rules::DateSource::Name);
+
+		// Pure: the same join again is byte-identical
+		assert_eq!(facts, derive(&rows, &spots));
+	}
+
+	#[test]
+	fn a_record_with_no_tree_spot_still_gets_judged() {
+		// A gallery upload: no path, no mtime — record name and created
+		let rows = vec![facts_row("cc", "song.mp3", "audio/mpeg", None)];
+		let facts = derive(&rows, &HashMap::new());
+		let c = &facts[&"cc".to_string()];
+		assert_eq!(c.kind, "audio");
+		assert_eq!(c.source, rules::DateSource::Mtime);
+		assert_eq!(c.date, 1_600_000_000, "created stands in for mtime");
+		assert!(c.entry.is_empty());
+	}
+}

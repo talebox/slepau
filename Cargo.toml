@@ -34,6 +34,9 @@ pool = { path = "pool" }
 # The ingest half of the filesystem door, as a library — talebox's `it`
 # suite drives the real pipeline against real doors (dacru/src/lib.rs).
 dacru = { path = "dacru" }
+# The librarian (docs/lanli.md) — a dev-dependency of talebox's `it`
+# suite until the one binary carries it.
+lanli = { path = "slepau/lanli" }
 axum = { version = "0.8.9", features = ["ws", "macros", "tracing"] }
 axum-extra = { version = "0.12.6", features = ["typed-header"] }
 axum-macros = "0.5.1"

@@ -54,14 +54,15 @@ fn dacru_child() {
 }
 
 /// One `dacru ingest <dir>` in flight: a real child process, its output
-/// drained continuously like a [`Node`]'s.
-struct Dacru {
+/// drained continuously like a [`Node`]'s. Shared with `lanli`, which
+/// ingests a fixture for the librarian to judge.
+pub(crate) struct Dacru {
 	child: Child,
 	out: Arc<Mutex<String>>,
 	drains: [Option<JoinHandle<()>>; 2],
 }
 
-fn dacru_at(data: &Path, dir: &Path) -> Dacru {
+pub(crate) fn dacru_at(data: &Path, dir: &Path) -> Dacru {
 	let exe = std::env::current_exe().expect("this test binary knows itself");
 	let mut child = Command::new(exe)
 		.args(["ingest::dacru_child", "--exact", "--nocapture"])
@@ -82,7 +83,7 @@ fn dacru_at(data: &Path, dir: &Path) -> Dacru {
 
 impl Dacru {
 	/// Blocks until dacru finishes; `(exited zero, everything it said)`.
-	fn wait_out(mut self) -> (bool, String) {
+	pub(crate) fn wait_out(mut self) -> (bool, String) {
 		let status = self.child.wait().expect("dacru to be reapable");
 		for handle in self.drains.iter_mut().flat_map(Option::take) {
 			handle.join().ok();
@@ -755,8 +756,9 @@ fn a_lying_blob_is_refused_into_the_receipt_and_the_exit_code() {
 }
 
 /// Winds a file's mtime back to the nanosecond — the exact `(size, mtime)`
-/// key the manifest reuses hashes on.
-fn set_mtime(path: &Path, secs: i64, nanos: i64) {
+/// key the manifest reuses hashes on (and the librarian's date of last
+/// resort, which is why `lanli` pins one too).
+pub(crate) fn set_mtime(path: &Path, secs: i64, nanos: i64) {
 	let c = CString::new(path.as_os_str().as_bytes()).unwrap();
 	let times = [
 		libc::timespec {

@@ -26,7 +26,6 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -130,8 +129,8 @@ impl DB {
 			Op::MediaAdd { media, owner } => {
 				let id = media.id;
 				if !self.media.contains_key(&id) {
-					if media.meta.hash() != Proquint::default() {
-						self.by_hash.insert(media.meta.hash(), id);
+					if let Some(b3) = media.meta.b3() {
+						self.by_hash.insert(b3, id);
 					}
 					self
 						.media
@@ -150,7 +149,9 @@ impl DB {
 			Op::MediaDel { id } => {
 				self.task_queue.retain(|task| task._ref.id != *id);
 				if let Some(media) = self.media.remove(id) {
-					self.by_hash.remove(&media.read().unwrap().meta.hash());
+					if let Some(b3) = media.read().unwrap().meta.b3() {
+						self.by_hash.remove(&b3);
+					}
 				}
 			},
 			Op::TierSet { id, tier } => {

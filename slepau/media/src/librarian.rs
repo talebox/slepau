@@ -147,8 +147,7 @@ pub async fn blob_lease(
 	// The record behind the content, when there is one — for the log line
 	let media_id = {
 		let db = db.read().unwrap();
-		db.get_by_hash(&b3.quint())
-			.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
+		db.get_by_hash(&b3)
 			.map(|m| m.read().unwrap().id.inner())
 			.unwrap_or(0)
 	};

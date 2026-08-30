@@ -214,8 +214,7 @@ pub async fn rm(
 		// The delete-safety answer, cheap: does anything claim this content?
 		if let Some(b3) = db.tree().stat(id).and_then(|e| e.blob) {
 			let claimed = db
-				.get_by_hash(&b3.quint())
-				.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
+				.get_by_hash(&b3)
 				.map(|m| m.read().unwrap().id)
 				.map(|media_id| db.referenced_by(media_id))
 				.unwrap_or_default();

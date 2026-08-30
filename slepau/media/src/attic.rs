@@ -368,12 +368,11 @@ pub async fn blob(
 		)
 	})?;
 
-	// The dedup index is keyed on the short hash; the full-hash check
-	// closes the (theoretical) short-collision hole before it opens.
+	// The dedup index is keyed on the full hash (M0b) — a hit is exact by
+	// construction, no post-check needed.
 	let owned = {
 		let db = db.read().unwrap();
-		db.get_by_hash(&b3.quint())
-			.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
+		db.get_by_hash(&b3)
 			.map(|m| m.read().unwrap().id)
 			.filter(|id| db.is_owner(*id, &user_claims.user))
 	};

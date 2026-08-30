@@ -4,10 +4,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::{
-	proquint::Proquint,
-	utils::{DbError, LockedAtomic, get_secs},
-};
+use common::utils::{DbError, LockedAtomic, get_secs};
 use log::info;
 use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
@@ -345,8 +342,8 @@ impl DB {
 		if is_new {
 			media.created = get_secs();
 			let id = media.id;
-			if media.meta.hash() != Proquint::default() {
-				self.by_hash.insert(media.meta.hash(), id);
+			if let Some(b3) = media.meta.b3() {
+				self.by_hash.insert(b3, id);
 			}
 			_media = LockedAtomic::new(RwLock::new(media));
 			self.media.insert(id, _media.clone());
@@ -491,8 +488,10 @@ impl DB {
 		}
 		Some(media)
 	}
-	/// Finds media by its content hash, for upload deduplication.
-	pub fn get_by_hash(&self, hash: &Proquint<u64>) -> Option<LockedAtomic<Media>> {
+	/// Finds media by its full content hash, for upload deduplication.
+	/// Exact by construction since M0b — the key is the whole blake3, so a
+	/// hit needs no post-check against the record.
+	pub fn get_by_hash(&self, hash: &super::meta::BlobHash) -> Option<LockedAtomic<Media>> {
 		self.by_hash.get(hash).and_then(|id| self.get(*id))
 	}
 	/// Checks that media `id` exists and belongs to `user`.
@@ -627,7 +626,9 @@ impl DB {
 		}
 		self.task_queue.retain(|task| task._ref.id != id);
 		let media = self.media.remove(&id)?;
-		self.by_hash.remove(&media.read().unwrap().meta.hash());
+		if let Some(b3) = media.read().unwrap().meta.b3() {
+			self.by_hash.remove(&b3);
+		}
 		Some(media)
 	}
 
@@ -782,7 +783,9 @@ impl DB {
 			.media
 			.remove(&id)
 			.expect("Media has to exist, we just used it.");
-		self.by_hash.remove(&media.read().unwrap().meta.hash());
+		if let Some(b3) = media.read().unwrap().meta.b3() {
+			self.by_hash.remove(&b3);
+		}
 		rows.records_del.push(id);
 		ops.push(Op::MediaDel { id });
 		self.spine_commit(rows, ops, user, true);
@@ -972,12 +975,12 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 			continue;
 		}
 		{
-			// The record learns its full hash; the dedup index follows it
+			// The record learns its full hash; the dedup index (keyed by it
+			// since M0b, so the record wasn't in it yet) gains its row
 			let mut db = db.write().unwrap();
 			let mut m = media.write().unwrap();
-			db.by_hash.remove(&m.meta.hash());
 			m.meta.set_b3(b3);
-			db.by_hash.insert(m.meta.hash(), id);
+			db.by_hash.insert(b3, id);
 		}
 		// A learned hash is derived from the bytes themselves — the row
 		// updates on the batch lane, no journal entry
@@ -1124,7 +1127,7 @@ impl From<DBData> for DB {
 			.values()
 			.filter_map(|m| {
 				let m = m.read().unwrap();
-				(m.meta.hash() != Proquint::default()).then_some((m.meta.hash(), m.id))
+				m.meta.b3().map(|b3| (b3, m.id))
 			})
 			.collect();
 
@@ -1267,7 +1270,9 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![4u8, 5, 6];
-		let hash = FileMeta::from(&data).hash();
+		// Dedup is by the full blake3 (M0b) — the quint is a filename
+		// alphabet, not an index key
+		let hash = FileMeta::from(&data).b3().unwrap();
 
 		let id = db
 			.add(test_media(1, &data), "alice".into())
@@ -1297,6 +1302,21 @@ mod test {
 		assert!(matches!(db.del(id, "bob"), Ok(Some(_))));
 		assert!(db.get(id).is_none());
 		assert!(db.get_by_hash(&hash).is_none());
+
+		// A record that predates the store (no `b3`) is dedup-invisible
+		// until the boot migration teaches it its full hash — it must never
+		// squat in the index under a default key
+		let legacy: Media = serde_json::from_value(serde_json::json!({
+			"id": MediaId::from(9u64).to_quint(),
+			"meta": { "hash": hash_stable(&data).to_quint(), "size": data.len() },
+		}))
+		.unwrap();
+		assert!(legacy.meta.b3().is_none());
+		db.add(legacy, "alice".into());
+		assert!(
+			db.get_by_hash(&hash).is_none(),
+			"no full hash, no index row"
+		);
 	}
 
 	fn claim(id: &str) -> ClaimSource {
@@ -1311,7 +1331,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![10u8, 11, 12];
-		let hash = FileMeta::from(&data).hash();
+		let hash = FileMeta::from(&data).b3().unwrap();
 		let id = db
 			.add(test_media(1, &data), "alice".into())
 			.read()
@@ -1507,13 +1527,9 @@ mod test {
 		assert_eq!(std::fs::read(&blob).unwrap(), data);
 		assert!(!flat.exists(), "the flat file moved, not copied");
 		assert_eq!(db.read().unwrap().original_path(id), blob);
-		// Dedup still finds it by the short hash
-		assert!(
-			db.read()
-				.unwrap()
-				.get_by_hash(&hash_stable(&data))
-				.is_some()
-		);
+		// A record that predates the store is dedup-invisible until the
+		// migration teaches it its full hash — then the index knows it
+		assert!(db.read().unwrap().get_by_hash(&b3).is_some());
 
 		// A second run is the no-op that makes boot instant
 		migrate_legacy(&db);

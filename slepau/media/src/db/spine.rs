@@ -695,7 +695,7 @@ mod test {
 		assert!(db.is_owner(a, "alice") && db.is_owner(a, "bob"));
 		assert_eq!(db.get_all("bob").len(), 1, "the kept record stays hidden");
 		assert_eq!(db.referenced_by(a), vec![claim("babab_dabab")]);
-		let hash = FileMeta::from(&vec![1u8, 2, 3]).hash();
+		let hash = FileMeta::from(&vec![1u8, 2, 3]).b3().unwrap();
 		assert_eq!(db.get_by_hash(&hash).unwrap().read().unwrap().id, a);
 		assert_eq!(db.tree().lookup(dir_id, "a.txt"), Some(file_id));
 		assert_eq!(db.tree().stat(file_id).unwrap().mtime, 7);

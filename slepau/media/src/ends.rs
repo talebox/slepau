@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
 use crate::db::{
-	ClaimSource, DB, DBStats, Media, MediaId, Tier, TierKind, blobs, extract,
+	ClaimSource, DB, DBStats, Media, MediaId, TierKind, blobs, extract,
 	meta::{BlobHash, FileMeta},
 	plan, probe,
 	task::Task,
@@ -854,11 +854,10 @@ pub async fn media_post(
 		},
 	};
 	let b3 = BlobHash::from(hash);
-	let hash = b3.quint();
 
 	// Dedup: identical content already stored? Reuse it, adding this user as an owner
 	// Note: bound first so the read guard drops before any await
-	let existing = db.read().unwrap().get_by_hash(&hash);
+	let existing = db.read().unwrap().get_by_hash(&b3);
 	if let Some(existing) = existing {
 		tokio::fs::remove_file(&temp_path).await.ok();
 		let existing_id = existing.read().unwrap().id;
@@ -977,7 +976,7 @@ mod tests {
 	};
 
 	use super::*;
-	use crate::db::{meta::FileMeta, version::VersionString};
+	use crate::db::{Tier, meta::FileMeta, version::VersionString};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 

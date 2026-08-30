@@ -241,9 +241,12 @@ pub struct DB {
 
 	media: HashMap<MediaId, LockedAtomic<Media>>,
 	by_owner: HashMap<String, Vec<LockedWeak<Media>>>,
-	/// Content hash -> media id, for upload deduplication.
-	/// Rebuilt from `media` on load, not persisted.
-	by_hash: HashMap<Proquint<u64>, MediaId>,
+	/// Full content hash ([`meta::BlobHash`], blake3) -> media id, for
+	/// upload deduplication. Rebuilt from `media` on load, not persisted —
+	/// every record carries its `b3`, so the index is derived. Widened from
+	/// the 64-bit quint at M0b (the M0a deferral); the quint stays a
+	/// filename alphabet only ([`version::VersionReference::filename_out`]).
+	by_hash: HashMap<meta::BlobHash, MediaId>,
 
 	/// The reference registry: who points at each media ([`ClaimSource`]).
 	///

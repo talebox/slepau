@@ -219,7 +219,7 @@ pub async fn blobs(
 		// record's tier is never flipped here — the gallery's stay in the
 		// gallery, fresh content is born `kept` (the attic: never ticked,
 		// no quota, no views).
-		let existing = db.read().unwrap().get_by_hash(&b3.quint());
+		let existing = db.read().unwrap().get_by_hash(&b3);
 		if let Some(existing) = existing {
 			let id = existing.read().unwrap().id;
 			if !filename.is_empty() && existing.read().unwrap().name.is_empty() {
@@ -635,14 +635,14 @@ mod tests {
 		for data in [a, b] {
 			let b3 = BlobHash::from(blake3::hash(data));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
-			let media = db.get_by_hash(&b3.quint()).expect("a record was born");
+			let media = db.get_by_hash(&b3).expect("a record was born");
 			let media = media.read().unwrap();
 			assert_eq!(media.tier, Tier::Kept, "born in the attic");
 			assert!(db.is_owner(media.id, "keeper"));
 		}
 		assert_eq!(
 			db.get(
-				db.get_by_hash(&BlobHash::from(blake3::hash(a)).quint())
+				db.get_by_hash(&BlobHash::from(blake3::hash(a)))
 					.unwrap()
 					.read()
 					.unwrap()
@@ -698,7 +698,7 @@ mod tests {
 		let id = {
 			let db = db.read().unwrap();
 			let media = db
-				.get_by_hash(&BlobHash::from(blake3::hash(data)).quint())
+				.get_by_hash(&BlobHash::from(blake3::hash(data)))
 				.unwrap();
 			let id = media.read().unwrap().id;
 			assert_eq!(media.read().unwrap().tier, Tier::Kept);

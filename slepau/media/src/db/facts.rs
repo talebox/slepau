@@ -118,8 +118,7 @@ mod test {
 		let a = add(&mut db, b"one", "one.txt", "anna", true);
 		let b = add(&mut db, b"two", "two.txt", "anna", false);
 		// The dup gains an owner, not a row
-		let existing =
-			db.get_by_hash(&b.parse::<crate::db::meta::BlobHash>().unwrap().quint());
+		let existing = db.get_by_hash(&b.parse::<crate::db::meta::BlobHash>().unwrap());
 		db.add_owner(existing.unwrap().read().unwrap().id, "bob".into());
 
 		let mut hashes = vec![a.clone(), b.clone()];

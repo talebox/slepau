@@ -13,7 +13,7 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, MediaStats, VersionInfo, blobs,
+	ClaimSource, DB, Media, MediaId, MediaStats, Tier, VersionInfo, blobs,
 	plan::{self, Plan, VERSIONS_CAP},
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
@@ -140,12 +140,12 @@ impl DB {
 
 	/// Is this media published as a share link?
 	///
-	/// The whole of media's public tier hangs off this one question; see
-	/// [`Media::shared`].
+	/// The whole of media's public tier hangs off this one question — and
+	/// only a curated record can even hold the bit; see [`super::Tier`].
 	pub fn is_shared(&self, id: MediaId) -> bool {
 		self
 			.get(id)
-			.map(|media| media.read().unwrap().shared)
+			.map(|media| media.read().unwrap().tier.is_shared())
 			.unwrap_or(false)
 	}
 
@@ -277,6 +277,11 @@ impl DB {
 		// bump counts, and std locks aren't reentrant.
 		let wanted = {
 			let m = media.read().unwrap();
+			// The attic is never ticked: `kept` builds derivables on demand
+			// only, and promotion is what buys the pre-warm (docs/anchor.md)
+			if !m.tier.is_curated() {
+				return;
+			}
 			initial_versions
 				.iter()
 				.filter(|(criteria, _)| criteria.matches(&m))
@@ -299,18 +304,35 @@ impl DB {
 	pub fn get(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
 		self.media.get(&id).map(|v| v.to_owned())
 	}
+	/// The gallery listing: curated only. The attic (`kept`) has no view
+	/// anywhere yet — its own read-only door is M2b — and every existing
+	/// view goes through here, which is what keeps that true.
 	pub fn get_all(&self, user: &str) -> Vec<LockedAtomic<Media>> {
 		self
 			.by_owner
 			.get(user)
-			.map(|v| v.iter().filter_map(|v| v.upgrade()).collect())
+			.map(|v| {
+				v.iter()
+					.filter_map(|v| v.upgrade())
+					.filter(|m| m.read().unwrap().tier.is_curated())
+					.collect()
+			})
 			.unwrap_or_default()
 	}
+	/// Quota accounting: curated only, like the views — the attic doesn't
+	/// count against the gallery's quota.
 	pub fn user_stats(&self, user: &str) -> MediaStats {
 		self
 			.by_owner
 			.get(user)
-			.map(MediaStats::from_iter)
+			.map(|v| {
+				v.iter()
+					.filter(|w| {
+						w.upgrade()
+							.is_some_and(|m| m.read().unwrap().tier.is_curated())
+					})
+					.collect()
+			})
 			.unwrap_or_default()
 	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
@@ -341,6 +363,30 @@ impl DB {
 
 		_media
 	}
+	/// The tier flip (docs/anchor.md, "Curation is a bit flip"): promotion
+	/// (`kept → curated`) makes the record gallery-visible and shareable
+	/// and hands it to the planner to warm — zero bytes move. Demotion
+	/// tucks it back into the attic, and `shared` evaporates with the
+	/// variant: there is nowhere on a `kept` record to keep it.
+	pub fn set_curated(&mut self, id: MediaId, curated: bool) -> Result<(), DbError> {
+		let media = self.get(id).ok_or(DbError::NotFound)?;
+		{
+			let mut m = media.write().unwrap();
+			if m.tier.is_curated() == curated {
+				return Ok(());
+			}
+			m.tier = if curated {
+				Tier::Curated { shared: false }
+			} else {
+				Tier::Kept
+			};
+		}
+		if curated {
+			self._tick(&media);
+		}
+		Ok(())
+	}
+
 	/// Adds `owner` as an additional owner of an existing media
 	/// (used when an upload dedups to already-stored content).
 	pub fn add_owner(&mut self, id: MediaId, owner: String) -> Option<LockedAtomic<Media>> {
@@ -1778,6 +1824,93 @@ mod test {
 		.id
 	}
 
+	/// Tier's serde migration: a record from before tiers existed (a flat
+	/// `shared` bool, no `tier` key) loads as the curated record it was;
+	/// `kept` never holds a `shared` key — not even one a hand-edited
+	/// savefile smuggles in.
+	#[test]
+	fn a_savefile_from_before_tiers_loads_curated() {
+		test_env::init();
+		let old: Media = serde_json::from_value(serde_json::json!({
+			"id": MediaId::from(1u64).to_quint(),
+			"shared": true,
+		}))
+		.unwrap();
+		assert_eq!(old.tier, Tier::Curated { shared: true });
+
+		let plain: Media = serde_json::from_value(serde_json::json!({
+			"id": MediaId::from(2u64).to_quint(),
+		}))
+		.unwrap();
+		assert_eq!(plain.tier, Tier::Curated { shared: false });
+
+		// The wall holds on the wire too: a stray `shared` has nowhere to
+		// land on a kept record…
+		let kept: Media = serde_json::from_value(serde_json::json!({
+			"id": MediaId::from(3u64).to_quint(),
+			"tier": "kept",
+			"shared": true,
+		}))
+		.unwrap();
+		assert_eq!(kept.tier, Tier::Kept);
+		assert!(!kept.tier.is_shared());
+		// …and serializing one emits no `shared` key at all
+		let v = serde_json::to_value(&kept).unwrap();
+		assert_eq!(v["tier"], "kept");
+		assert!(v.get("shared").is_none());
+
+		// A curated record keeps both keys, like it always had
+		let v = serde_json::to_value(&old).unwrap();
+		assert_eq!(v["tier"], "curated");
+		assert_eq!(v["shared"], true);
+	}
+
+	/// The attic is never ticked — `kept` builds derivables on demand only
+	/// — and promotion is the bit flip that buys the planner's warmth,
+	/// with zero bytes moving.
+	#[test]
+	fn the_attic_is_never_ticked_and_promotion_warms() {
+		test_env::init();
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![50u8, 51]);
+		meta._type = "image/png".into();
+		let id = db
+			.add(
+				Media {
+					id: 50u64.into(),
+					meta,
+					tier: Tier::Kept,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		assert_eq!(db.tasks_len(), 0, "nothing pre-warms for the attic");
+		db.tick_all();
+		assert_eq!(db.tasks_len(), 0, "not at boot either");
+
+		// On demand still answers: a specific request may queue its build
+		assert!(matches!(
+			db.version_path((id, VersionString::from("type=image/webp")).into()),
+			VersionPath::Queue(_)
+		));
+
+		let original = db.original_path(id);
+		db.set_curated(id, true).unwrap();
+		assert!(db.tasks_len() > 0, "promotion hands it to the planner");
+		assert!(db.get(id).unwrap().read().unwrap().tier.is_curated());
+		assert_eq!(db.original_path(id), original, "zero bytes moved");
+
+		// Demotion tucks it back, and a share evaporates with the variant —
+		// there is nowhere on a kept record to keep it
+		db.get(id).unwrap().write().unwrap().tier = Tier::Curated { shared: true };
+		db.set_curated(id, false).unwrap();
+		assert_eq!(db.get(id).unwrap().read().unwrap().tier, Tier::Kept);
+		assert!(!db.is_shared(id));
+	}
+
 	#[test]
 	fn sharing_is_off_until_the_owner_says_so() {
 		test_env::init();
@@ -1787,7 +1920,7 @@ mod test {
 		assert!(!db.is_shared(id), "an id is not a credential");
 		assert!(!db.is_shared(999u64.into()), "nor is a made-up one");
 
-		db.get(id).unwrap().write().unwrap().shared = true;
+		db.get(id).unwrap().write().unwrap().tier = Tier::Curated { shared: true };
 		assert!(db.is_shared(id));
 	}
 

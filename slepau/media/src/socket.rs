@@ -233,6 +233,39 @@ mod tests {
 		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
 	}
 
+	/// The attic is invisible here — to the listing, the pages and the
+	/// quota's arithmetic. Every existing view goes through `DB::get_all`/
+	/// `DB::user_stats`, which is what this pins. (Its own door is M2b.)
+	#[test]
+	fn kept_media_is_invisible_to_views_and_stats() {
+		let db = test_db();
+		add_media(&db, 1, "Gallery Cat", "john", 1); // size 10
+		let kept = add_media(&db, 2, "Attic Box", "john", 2); // size 20
+		db.read().unwrap().get(kept).unwrap().write().unwrap().tier = crate::db::Tier::Kept;
+
+		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
+		let v = value_json(&r);
+		let items = v.as_array().unwrap();
+		assert_eq!(items.len(), 1);
+		assert_eq!(items[0]["name"], "Gallery Cat");
+
+		let r = dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		let names = v["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["name"].as_str().unwrap())
+			.collect::<Vec<_>>();
+		assert_eq!(names, ["Gallery Cat"]);
+
+		// The quota counts the gallery, not the attic
+		let r = dispatch(msg("user"), &db, "john").unwrap().unwrap();
+		assert_eq!(value_json(&r)["size"], json!(10));
+	}
+
 	#[test]
 	fn views_all_paged_applies_limit() {
 		let db = test_db();

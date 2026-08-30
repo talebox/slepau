@@ -35,22 +35,10 @@ pub type MediaId = Proquint<u64>;
 pub struct Media {
 	pub id: MediaId,
 	pub name: String,
-	/// Published as a share link.
-	///
-	/// The one bit that lets a logged-out request read this file — media
-	/// is otherwise an account's, and an id is not a credential. Off by
-	/// default, and `#[serde(default)]` on the struct means every media
-	/// stored before this existed loads as unshared.
-	///
-	/// What "public" then *gets* is deliberately narrower than what an
-	/// account gets; see [`DB::public_version_path`].
-	///
-	/// One consequence of `by_hash` dedup: a media can have several
-	/// owners, and this bit belongs to the file, not to an owner. Any of
-	/// them publishing publishes *the bytes* — which each of them already
-	/// holds and could have published by re-uploading. Per-owner shares
-	/// would mean per-owner copies, i.e. undoing the dedup.
-	pub shared: bool,
+	/// Which wing of the house this record lives in — and, for the
+	/// gallery's records, whether it's published. See [`Tier`].
+	#[serde(flatten)]
+	pub tier: Tier,
 	pub meta: meta::FileMeta,
 	pub versions: HashMap<version::VersionString, VersionInfo>,
 
@@ -58,6 +46,95 @@ pub struct Media {
 	///
 	/// Note: this is not the image's metadata creation time
 	pub created: u64,
+}
+
+/// Where a record lives (docs/anchor.md, "Tiers"): the gallery
+/// ([`Tier::Curated`]) or the attic ([`Tier::Kept`]).
+///
+/// - `Curated` — today's media, exactly: ticked (pre-warmed by the
+///   planner), gallery-visible, shareable, quota'd.
+/// - `Kept` — the attic: never ticked, derivables on demand only,
+///   invisible to every listing and to the quota.
+///
+/// `shared` lives *inside* `Curated` because the wall between the public
+/// tier and the attic must be type-level, not convention: a `Kept` record
+/// has no `shared` bit to flip, so the most private wing can never leak a
+/// share link by accident. Promotion (`kept → curated`) is a bit flip —
+/// zero bytes move; the planner warms it and `shared` becomes possible.
+///
+/// These are **never user words**: UIs name the places (the gallery, the
+/// attic), not the tiers.
+///
+/// On `shared` itself — the one bit that lets a logged-out request read a
+/// file: media is otherwise an account's, and an id is not a credential.
+/// What "public" then *gets* is deliberately narrower than what an account
+/// gets; see [`DB::public_version_path`]. One consequence of `by_hash`
+/// dedup: a media can have several owners, and the bit belongs to the
+/// file, not to an owner — any of them publishing publishes *the bytes*,
+/// which each of them already holds and could have published by
+/// re-uploading. Per-owner shares would mean per-owner copies, i.e.
+/// undoing the dedup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+	Curated { shared: bool },
+	Kept,
+}
+impl Default for Tier {
+	/// Curated and unshared — what every record from before tiers existed
+	/// was, and the only thing an upload can birth.
+	fn default() -> Self { Self::Curated { shared: false } }
+}
+impl Tier {
+	pub fn is_curated(&self) -> bool { matches!(self, Self::Curated { .. }) }
+	pub fn is_shared(&self) -> bool { matches!(self, Self::Curated { shared: true }) }
+}
+
+/// The tier's name alone — what a patch says, and the shim's tag.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TierKind {
+	#[default]
+	Curated,
+	Kept,
+}
+
+/// How [`Tier`] crosses serde — flattened into [`Media`] as `tier` (plus
+/// `shared`, for curated), so a savefile from before tiers (flat
+/// `shared: bool`, no `tier` key) loads as a shared/unshared curated
+/// record. A `kept` entry carrying a stray `shared` key drops it: there is
+/// nowhere to put it, which is the wall doing its job on the wire too.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct TierData {
+	tier: TierKind,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	shared: Option<bool>,
+}
+impl Serialize for Tier {
+	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let data = match self {
+			Self::Curated { shared } => TierData {
+				tier: TierKind::Curated,
+				shared: Some(*shared),
+			},
+			Self::Kept => TierData {
+				tier: TierKind::Kept,
+				shared: None,
+			},
+		};
+		data.serialize(serializer)
+	}
+}
+impl<'de> Deserialize<'de> for Tier {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let data = TierData::deserialize(deserializer)?;
+		Ok(match data.tier {
+			TierKind::Curated => Self::Curated {
+				shared: data.shared.unwrap_or(false),
+			},
+			TierKind::Kept => Self::Kept,
+		})
+	}
 }
 #[derive(Default, Serialize)]
 pub struct MediaStats {

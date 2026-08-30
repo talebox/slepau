@@ -25,7 +25,7 @@ use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
-	ClaimSource, DB, DBStats, Media, MediaId, blobs, extract,
+	ClaimSource, DB, DBStats, Media, MediaId, Tier, TierKind, blobs, extract,
 	meta::{BlobHash, FileMeta},
 	plan, probe,
 	task::Task,
@@ -607,11 +607,16 @@ pub async fn claims_post(
 #[serde(default)]
 pub struct MediaPatch {
 	name: Option<String>,
-	/// Publish/unpublish as a share link (`Media::shared`).
+	/// Publish/unpublish as a share link ([`Tier::Curated`]'s bit).
 	///
 	/// Owner-only, like every other patch here: publishing somebody
-	/// else's file is not a thing.
+	/// else's file is not a thing. And only for the gallery's records —
+	/// on a `kept` record there is no bit to set, so this refuses.
 	shared: Option<bool>,
+	/// The tier flip: `curated` promotes (gallery, planner warmth,
+	/// shareable — zero bytes move), `kept` tucks it back into the attic
+	/// (and any share evaporates with the variant).
+	tier: Option<TierKind>,
 }
 
 pub async fn media_patch(
@@ -621,19 +626,44 @@ pub async fn media_patch(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
-	let media = db.get(id).ok_or(DbError::NotFound)?;
-	if !db.is_owner(id, &user_claims.user) {
-		return Err(DbError::AuthError);
+	{
+		let db = db.read().unwrap();
+		db.get(id).ok_or(DbError::NotFound)?;
+		if !db.is_owner(id, &user_claims.user) {
+			return Err(DbError::AuthError);
+		}
 	}
-	let mut media = media.write().unwrap();
+	// The flip first, so `{"tier": "curated", "shared": true}` promotes and
+	// publishes in one statement
+	if let Some(kind) = media_patch.tier {
+		db.write()
+			.unwrap()
+			.set_curated(id, kind == TierKind::Curated)?;
+	}
 
-	if let Some(v) = media_patch.name {
-		media.name = sanitize_filename(&v)
-	}
-	if let Some(v) = media_patch.shared {
-		media.shared = v
-	}
+	let media = {
+		let db = db.read().unwrap();
+		let media = db.get(id).ok_or(DbError::NotFound)?;
+		let mut media = media.write().unwrap();
+
+		if let Some(v) = media_patch.name {
+			media.name = sanitize_filename(&v)
+		}
+		if let Some(v) = media_patch.shared {
+			match &mut media.tier {
+				Tier::Curated { shared } => *shared = v,
+				// The wall: nothing in the attic is publishable
+				Tier::Kept => {
+					return Err(
+						"This file isn't in your gallery, so it can't be shared. Add it to \
+						 your gallery first."
+							.into(),
+					);
+				},
+			}
+		}
+		media.clone()
+	};
 
 	// Notify the item and the views (name is searchable)
 	let users = [user_claims.user.to_owned()].into();
@@ -644,7 +674,7 @@ pub async fn media_patch(
 		.send(("media", [user_claims.user.to_owned()].into()).into())
 		.ok();
 
-	Ok(Json(media.clone()))
+	Ok(Json(media))
 }
 
 use futures::StreamExt;
@@ -985,8 +1015,8 @@ mod tests {
 		let media = db.write().unwrap().add(
 			Media {
 				id: id.into(),
+				tier: Tier::Curated { shared },
 				meta,
-				shared,
 				..Default::default()
 			},
 			"alice".into(),
@@ -1360,6 +1390,100 @@ mod tests {
 		assert_eq!(r.headers().get(header::CONTENT_LENGTH).unwrap(), "4");
 	}
 
+	/// The wall, exercised at the door: nothing in the attic can be
+	/// shared — the patch refuses — and promotion is what makes sharing
+	/// possible again.
+	#[tokio::test]
+	async fn nothing_in_the_attic_can_be_shared() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 46, false);
+		db.read().unwrap().get(id).unwrap().write().unwrap().tier = Tier::Kept;
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+
+		let patch = |p: MediaPatch| {
+			media_patch(
+				Path(id),
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(user("alice")),
+				Json(p),
+			)
+		};
+
+		assert!(
+			patch(MediaPatch {
+				shared: Some(true),
+				..Default::default()
+			})
+			.await
+			.is_err(),
+			"there is no shared bit on a kept record to set"
+		);
+		assert!(!db.read().unwrap().is_shared(id));
+		// …so a guest gets the 404 an unshared file always was
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND
+		);
+
+		// Promotion, then the share — in one statement, even
+		assert!(
+			patch(MediaPatch {
+				tier: Some(TierKind::Curated),
+				shared: Some(true),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(db.read().unwrap().is_shared(id));
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::OK
+		);
+
+		// Demotion tucks it away, and the share evaporates with the variant
+		assert!(
+			patch(MediaPatch {
+				tier: Some(TierKind::Kept),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(!db.read().unwrap().is_shared(id));
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND
+		);
+	}
+
+	/// `allow_public_post` can only ever birth curated records: there is
+	/// no input through which an upload could ask for the attic.
+	#[tokio::test]
+	async fn public_posts_birth_curated_records() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		db.write().unwrap().allow_public_post = true;
+		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		let posted = media_post(
+			Extension(db.clone()),
+			Extension(tx),
+			Extension(user("public")),
+			test_ip(),
+			HeaderMap::new(),
+			Body::from(b"public bytes".to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the box said the public may post");
+		let media = db.read().unwrap().get_all("public").pop().map(Media::from);
+		let media = media.expect("the upload made a record");
+		assert_eq!(media.tier, Tier::Curated { shared: false });
+	}
+
 	#[tokio::test]
 	async fn sharing_is_an_owner_only_patch() {
 		crate::test_env::init();
@@ -1377,8 +1501,8 @@ mod tests {
 					..Default::default()
 				}),
 				Json(MediaPatch {
-					name: None,
 					shared: Some(shared),
+					..Default::default()
 				}),
 			)
 		};

@@ -7,6 +7,7 @@
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { debounce } from "@utils/timeout";
 	import { second_to_pretty } from "@utils/utils";
+	import { ua_pretty } from "@utils/ua";
 	import { actions } from "./store";
 	import { notifications } from "/common/stores/notifications";
 	import Loading from "@comps/Loading.svelte";
@@ -358,7 +359,8 @@
 						{#each user.sessions || [] as session}
 							<div class="session">
 								<code>{session.ip}</code>
-								<span>
+								<span title={session.device}>
+									{#if session.device}{ua_pretty(session.device)},{/if}
 									signed in <PassedSince
 										epoch_seconds={session.at}
 									/> ago, expires in

@@ -13,6 +13,7 @@ use auth::validate::KP;
 use axum::{Extension, Router, error_handling::HandleErrorLayer, routing::get};
 use common::{
 	Cache,
+	client_ip::ClientIpKey,
 	conf::Conf,
 	init::{backup::backup_service, save_db},
 	node::Slepau,
@@ -20,9 +21,7 @@ use common::{
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
-use tower_governor::{
-	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
-};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{socket, store};
@@ -67,7 +66,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
-			.key_extractor(SmartIpKeyExtractor)
+			.key_extractor(ClientIpKey)
 			.per_second(2)
 			.burst_size(5)
 			.finish()

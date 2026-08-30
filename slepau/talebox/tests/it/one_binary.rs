@@ -169,8 +169,8 @@ fn request_as(
 		.map(|v| format!("Cookie: auth={v}\r\n"))
 		.unwrap_or_default();
 	// `X-Real-IP` because the services take their client IP from it
-	// (`axum_client_ip::XRealIp`) and refuse a request without one. nginx
-	// sets it (`config/nginx/parts/slepau.part`); a request straight at a
+	// (`common::client_ip::ClientIp`). nginx sets it
+	// (`config/nginx/parts/slepau.part`); a request straight at a
 	// service port has always had to say it itself, one binary or six.
 	let req = format!(
 		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\

@@ -18,8 +18,8 @@ use axum::{
 	Extension, Json,
 	extract::{Query, RawQuery},
 };
-use axum_client_ip::XRealIp;
 use common::{
+	client_ip::ClientIp,
 	sonnerie::db,
 	utils::{LockedAtomic, get_secs},
 	vreji::{RecordValues, alias_key, alias_names, log_actor},
@@ -31,8 +31,6 @@ use serde_json::{Value, json};
 use sonnerie::{Record, Wildcard};
 
 use crate::fed;
-
-type ClientIp = XRealIp;
 
 /// vreji logs its own reads: the one place someone snooping the
 /// household's activity would otherwise leave no trace.
@@ -703,7 +701,7 @@ mod tests {
 			..Default::default()
 		})
 	}
-	fn caller() -> ClientIp { XRealIp(std::net::IpAddr::from([203, 0, 113, 9])) }
+	fn caller() -> ClientIp { ClientIp(std::net::IpAddr::from([203, 0, 113, 9])) }
 	fn now() -> u64 { get_secs() }
 
 	/// The wire, not the struct: every params type must survive axum's

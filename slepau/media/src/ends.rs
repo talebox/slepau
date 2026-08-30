@@ -8,9 +8,9 @@ use axum::{
 	http::{HeaderMap, HeaderValue, header},
 	response::{IntoResponse, Response},
 };
-use axum_client_ip::XRealIp;
 use axum_extra::{TypedHeader, headers};
 use common::{
+	client_ip::ClientIp,
 	socket::ResourceSender,
 	utils::{DbError, LockedAtomic},
 	vreji::{log_actor, log_actor_id, log_actor_id_bytes},
@@ -22,7 +22,6 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
-type ClientIp = XRealIp;
 
 use crate::db::{
 	ClaimSource, DB, DBStats, Media, MediaId, Tier, TierKind, blobs, extract,
@@ -738,7 +737,7 @@ fn percent_decode_utf8(s: &str) -> String {
 /// Light cleanup for a stored filename: take the leaf (strip any path), drop
 /// control chars, cap length. Keeps case, unicode and the extension — this is
 /// a display label, not an identifier, so it stays legible.
-fn sanitize_filename(name: &str) -> String {
+pub(crate) fn sanitize_filename(name: &str) -> String {
 	let leaf = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("");
 	let cleaned: String = leaf
 		.trim()
@@ -993,7 +992,7 @@ mod tests {
 	use super::*;
 	use crate::db::{meta::FileMeta, version::VersionString};
 
-	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
 	fn user(name: &str) -> UserClaims {
 		UserClaims {

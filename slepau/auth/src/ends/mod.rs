@@ -16,9 +16,9 @@ use axum::{
 	http::{HeaderMap, header},
 	response::IntoResponse,
 };
-use axum_client_ip::XRealIp;
 use axum_extra::{TypedHeader, headers};
 use common::{
+	client_ip::ClientIp,
 	utils::{DbError, LockedAtomic, get_secs, hostname_normalize},
 	vreji::log_actor,
 };
@@ -27,8 +27,6 @@ use log::{error, info};
 use pasetors::{claims::Claims, public};
 use serde::Deserialize;
 use serde_json::{Value, json};
-type ClientIp = XRealIp;
-
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub mod admin;
@@ -183,8 +181,18 @@ pub(crate) fn mint(
 	}
 }
 
+/// What the browser said it was, for the session record — how "your
+/// sessions" can say "Firefox on Linux" instead of asking a person to
+/// recognize an address. Capped so a weird client can't grow the DB.
+fn device_of(agent: Option<TypedHeader<headers::UserAgent>>) -> String {
+	agent
+		.map(|TypedHeader(a)| a.as_str().chars().take(160).collect())
+		.unwrap_or_default()
+}
+
 pub async fn login(
 	TypedHeader(host): TypedHeader<headers::Host>,
+	agent: Option<TypedHeader<headers::UserAgent>>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
@@ -205,7 +213,13 @@ pub async fn login(
 				max_age,
 			);
 			// So auth's admin can list — and revoke — what we just handed out.
-			db.record_session(&user.user, minted.at, minted.exp, &ip.0.to_string());
+			db.record_session(
+				&user.user,
+				minted.at,
+				minted.exp,
+				&ip.0.to_string(),
+				&device_of(agent),
+			);
 
 			log_actor("auth_login", ip.0, &user.user);
 			[(header::SET_COOKIE, minted.cookie(&host))]
@@ -254,6 +268,7 @@ pub async fn invite_peek(
 /// should be as light as logging in.
 pub async fn invite_redeem(
 	TypedHeader(host): TypedHeader<headers::Host>,
+	agent: Option<TypedHeader<headers::UserAgent>>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<InviteRedeem>,
@@ -268,7 +283,13 @@ pub async fn invite_redeem(
 	redeemed
 		.map(|(user, max_age)| {
 			let minted = mint(&user, &db.claims, false, false, max_age);
-			db.record_session(&user.user, minted.at, minted.exp, &ip.0.to_string());
+			db.record_session(
+				&user.user,
+				minted.at,
+				minted.exp,
+				&ip.0.to_string(),
+				&device_of(agent),
+			);
 
 			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
 			log_actor("auth_invite_redeem", ip.0, &user.user);
@@ -904,7 +925,7 @@ mod tests {
 			admin: true,
 			..Default::default()
 		};
-		let ip = axum_client_ip::XRealIp(std::net::IpAddr::from([203, 0, 113, 7]));
+		let ip = ClientIp(std::net::IpAddr::from([203, 0, 113, 7]));
 		let res = admin::post_revoke_user(
 			axum::extract::Path("grandma".to_owned()),
 			Extension(db.clone()),
@@ -945,7 +966,7 @@ mod tests {
 				s: "not the secret".into(),
 			}),
 			Extension(db),
-			axum_client_ip::XRealIp(std::net::IpAddr::from([203, 0, 113, 8])),
+			ClientIp(std::net::IpAddr::from([203, 0, 113, 8])),
 		)
 		.await;
 		assert!(peeked.is_err(), "a link that isn't one is refused");

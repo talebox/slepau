@@ -16,13 +16,12 @@ use axum::{
 	response::IntoResponse,
 };
 use common::{
+	client_ip::ClientIp,
 	utils::{DbError, LockedAtomic},
 	vreji::{log_actor, log_actor_subject},
 };
 use log::info;
 use serde::{Deserialize, Serialize};
-
-type ClientIp = axum_client_ip::XRealIp;
 
 // NEW
 pub async fn post_user(

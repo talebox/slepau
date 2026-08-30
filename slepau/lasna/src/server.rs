@@ -4,12 +4,10 @@ use auth::validate::KP;
 use axum::{
 	Extension, Json, Router, error_handling::HandleErrorLayer, response::IntoResponse,
 };
-use common::{conf::Conf, node::Slepau};
+use common::{client_ip::ClientIpKey, conf::Conf, node::Slepau};
 use hyper::StatusCode;
 use tokio::{sync::watch, task::JoinHandle};
-use tower_governor::{
-	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
-};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::DEVICE_CONNECTIONS;
@@ -45,7 +43,7 @@ pub async fn build(
 
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
-			.key_extractor(SmartIpKeyExtractor)
+			.key_extractor(ClientIpKey)
 			.per_second(2)
 			.burst_size(5)
 			.finish()

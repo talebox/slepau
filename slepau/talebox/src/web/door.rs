@@ -398,20 +398,31 @@ pub(super) async fn proxy(
 	Response::from_parts(parts, Body::empty()).into_response()
 }
 
-/// The headers `config/nginx/parts/slepau.part` sets. `X-Real-IP` is
-/// *overwritten*, never trusted from the wire — it is what the services'
-/// `axum_client_ip::XRealIp` reads, logs and rate-limits by.
+/// The headers `config/nginx/parts/slepau.part` sets — what the services'
+/// `common::client_ip::ClientIp` reads, logs and rate-limits by. Two
+/// cases, split by who the socket's peer is:
+///
+/// - **This box** (nginx in front, proxying): the door that terminated the
+///   connection already stamped who is really asking. Restamping from our
+///   own loopback peer is how every session and vreji record on a proxied
+///   box used to read `127.0.0.1` — leave nginx's word alone.
+/// - **Anyone else**: the peer *is* the client, and whatever chain rode in
+///   on the wire is its own claim. Overwritten, never trusted.
 pub(super) fn forwarding_headers(req: &mut Request) {
-	let ip = req
+	let Some(peer) = req
 		.extensions()
 		.get::<ConnectInfo<SocketAddr>>()
-		.map(|v| v.0.ip());
+		.map(|v| v.0.ip().to_canonical())
+	else {
+		return;
+	};
 	let headers = req.headers_mut();
-	if let Some(ip) = ip {
-		if let Ok(value) = HeaderValue::from_str(&ip.to_string()) {
-			headers.insert("x-real-ip", value.clone());
-			headers.append("x-forwarded-for", value);
-		}
+	if peer.is_loopback() && headers.contains_key("x-real-ip") {
+		return;
+	}
+	if let Ok(value) = HeaderValue::from_str(&peer.to_string()) {
+		headers.insert("x-real-ip", value.clone());
+		headers.insert("x-forwarded-for", value);
 	}
 	headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
 }

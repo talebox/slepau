@@ -86,8 +86,10 @@
 //! reason — a relative one resolves against `/chunk/app/…` and 404s).
 //!
 //! The proxy half sets the headers `config/nginx/parts/slepau.part` sets
-//! — `X-Real-IP` above all, which the services' `axum_client_ip::XRealIp`
-//! refuses a request without — and hands websockets over the way
+//! — `X-Real-IP` above all, which the services' `common::client_ip::ClientIp`
+//! reads — unless nginx already stamped them on the way in, in which case
+//! its word stands (see `door::forwarding_headers`) — and hands websockets
+//! over the way
 //! `stream.part` does, by carrying the HTTP upgrade to the service and
 //! copying bytes both ways after the 101.
 //!

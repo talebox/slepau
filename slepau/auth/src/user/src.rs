@@ -76,12 +76,13 @@ impl User {
 
 	/// Records a token we just handed out, dropping the ones that no longer
 	/// verify and keeping at most [`SESSIONS_MAX`] of the rest.
-	pub fn session_new(&mut self, at: u64, exp: u64, ip: &str) {
+	pub fn session_new(&mut self, at: u64, exp: u64, ip: &str, device: &str) {
 		self.sessions = self.sessions_live(at);
 		self.sessions.push(Session {
 			at,
 			exp,
 			ip: ip.into(),
+			device: device.into(),
 		});
 		let extra = self.sessions.len().saturating_sub(SESSIONS_MAX);
 		self.sessions.drain(..extra);

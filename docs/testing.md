@@ -97,7 +97,8 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
   `std::env::set_var("DB_PATH_LOG", <workspace>/.tmp/test_vreji_db)`
   (must happen before the first `log_*` call; see `chunk/src/socket.rs` tests).
 - `UserClaims { user: "john".into(), ..Default::default() }` and
-  `XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST))` build the endpoint context.
+  `ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST))` (`common::client_ip`) build the
+  endpoint context.
 
 ### Web unit tests
 

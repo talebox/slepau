@@ -41,6 +41,7 @@
 	import PassedSince from "@comps/PassedSince.svelte";
 	import UserImg from "@comps/UserImg.svelte";
 	import { login, logout, second_to_pretty } from "@utils/utils";
+	import { ua_pretty } from "@utils/ua";
 	import { in_app, app_info } from "@stores/bridge";
 	import { share_origin } from "@utils/origin";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
@@ -204,7 +205,8 @@
 					{#each mine.sessions as session}
 						<div class="session">
 							<code>{session.ip}</code>
-							<span>
+							<span title={session.device}>
+								{#if session.device}{ua_pretty(session.device)} —{/if}
 								<PassedSince epoch_seconds={session.at} /> ago, runs out in
 								{second_to_pretty(
 									Math.max(session.exp - Date.now() / 1000, 0),

@@ -44,6 +44,12 @@ pub struct Session {
 	/// Second it stops verifying on its own.
 	pub exp: u64,
 	pub ip: String,
+	/// What the browser said it was (`User-Agent`) when the token was
+	/// minted — so "your sessions" can say "Firefox on Linux" instead of
+	/// asking a person to recognize an address. Defaulted + skipped so
+	/// records written before it existed still read.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub device: String,
 }
 
 /// Most outstanding tokens we keep per user, so a login loop can't grow

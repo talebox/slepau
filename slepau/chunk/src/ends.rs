@@ -1,21 +1,19 @@
+use std::collections::HashSet;
+
 use auth::UserClaims;
 use axum::{
 	Json,
 	extract::{Extension, Path},
 	response::IntoResponse,
 };
-use axum_client_ip::XRealIp;
 use axum_extra::TypedHeader;
 use common::{
+	client_ip::ClientIp,
 	socket::{ResourceMessage, ResourceSender},
 	utils::{DbError, LockedAtomic},
 	vreji::{log_actor, log_actor_id},
 };
 use headers::ContentType;
-type ClientIp = XRealIp;
-
-use std::collections::HashSet;
-
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -361,7 +359,7 @@ mod tests {
 	use super::*;
 	use crate::db::dbchunk::DBChunk;
 
-	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
 	fn user(name: &str) -> UserClaims {
 		UserClaims {

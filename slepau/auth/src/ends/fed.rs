@@ -55,12 +55,10 @@ use axum::{
 	response::IntoResponse,
 	routing::{delete, get, post, put},
 };
-use common::{utils::LockedAtomic, vreji::log_actor};
+use common::{client_ip::ClientIp, utils::LockedAtomic, vreji::log_actor};
 use hyper::StatusCode;
 use log::info;
 use serde::Serialize;
-
-type ClientIp = axum_client_ip::XRealIp;
 
 /// Every ceremony door, **minus the gate**.
 ///

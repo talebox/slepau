@@ -16,6 +16,7 @@ use axum::{
 };
 use common::{
 	Cache,
+	client_ip::ClientIpKey,
 	conf::Conf,
 	http::static_routes,
 	init::{backup::backup_service, save_db},
@@ -24,9 +25,7 @@ use common::{
 };
 use hyper::StatusCode;
 use tokio::sync::watch;
-use tower_governor::{
-	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
-};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{db, ends, fed::Ceremony, validate::KP};
@@ -97,7 +96,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (period, burst) = rate_limit(2, 5);
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
-			.key_extractor(SmartIpKeyExtractor)
+			.key_extractor(ClientIpKey)
 			.per_millisecond(period)
 			.burst_size(burst)
 			.finish()
@@ -106,7 +105,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (period, burst) = rate_limit(5, 30);
 	let governor_conf_relaxed = Arc::new(
 		GovernorConfigBuilder::default()
-			.key_extractor(SmartIpKeyExtractor)
+			.key_extractor(ClientIpKey)
 			.per_millisecond(period)
 			.burst_size(burst)
 			.finish()

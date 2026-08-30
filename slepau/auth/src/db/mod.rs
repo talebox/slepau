@@ -176,9 +176,9 @@ impl DBAuth {
 	///
 	/// Takes `&self` — the user lives behind its own lock, so this doesn't
 	/// need the DB's write lock and logins stay concurrent.
-	pub fn record_session(&self, user: &str, at: u64, exp: u64, ip: &str) {
+	pub fn record_session(&self, user: &str, at: u64, exp: u64, ip: &str, device: &str) {
 		if let Some(user) = self.users.get(user) {
-			user.write().unwrap().session_new(at, exp, ip);
+			user.write().unwrap().session_new(at, exp, ip, device);
 		}
 	}
 

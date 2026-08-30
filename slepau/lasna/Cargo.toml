@@ -33,7 +33,6 @@ tower-http.workspace = true
 tower_governor.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-axum-client-ip.workspace = true
 
 [dev-dependencies]
 # Tests mint node keys and sign placement docs; the crate itself never

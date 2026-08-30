@@ -20,6 +20,7 @@ use axum::{
 use client::journal::Journal;
 use common::{
 	Cache,
+	client_ip::ClientIpKey,
 	conf::Conf,
 	fenced::{Fence, fence_writes},
 	init::{backup::backup_service, save_db},
@@ -30,9 +31,7 @@ use common::{
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
-use tower_governor::{
-	GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
-};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{claims, db, ends, relay, socket, socket::Staging};
@@ -69,7 +68,7 @@ pub fn router(
 	let (period, burst) = rate_limit(2, 5);
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
-			.key_extractor(SmartIpKeyExtractor)
+			.key_extractor(ClientIpKey)
 			.per_millisecond(period)
 			.burst_size(burst)
 			.finish()

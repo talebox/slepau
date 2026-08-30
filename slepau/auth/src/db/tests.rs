@@ -977,19 +977,23 @@ fn sessions_are_only_the_tokens_that_still_verify() {
 	let db = household();
 	let now = get_secs();
 
-	db.record_session("grandma", now, now + 60, "1.2.3.4");
-	db.record_session("grandma", now, now - 1, "5.6.7.8");
+	db.record_session("grandma", now, now + 60, "1.2.3.4", "Mozilla/5.0 Firefox");
+	db.record_session("grandma", now, now - 1, "5.6.7.8", "");
 
 	{
 		let grandma = db.users.get("grandma").unwrap().read().unwrap();
 		let live = grandma.sessions_live(now);
 		assert_eq!(live.len(), 1, "the expired one is gone");
 		assert_eq!(live[0].ip, "1.2.3.4");
+		assert_eq!(
+			live[0].device, "Mozilla/5.0 Firefox",
+			"what the browser said it was rides the record"
+		);
 	}
 
 	// And a login loop can't grow the record without bound.
 	for _ in 0..40 {
-		db.record_session("grandma", now, now + 60, "1.2.3.4");
+		db.record_session("grandma", now, now + 60, "1.2.3.4", "");
 	}
 	assert_eq!(
 		db.users

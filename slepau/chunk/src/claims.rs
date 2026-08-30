@@ -121,9 +121,9 @@ async fn post(
 			hyper::header::AUTHORIZATION,
 			format!("Bearer {}", auth::service::mint("chunk")),
 		)
-		// Services take their client ip from this header and refuse a
-		// request without one (`axum_client_ip::XRealIp`); nginx sets it
-		// for browsers, a service speaking for itself says so itself.
+		// Services take their client ip from this header when the chain is
+		// local (`common::client_ip`); nginx sets it for browsers, a service
+		// speaking for itself says so itself.
 		.header("x-real-ip", "127.0.0.1")
 		.body(serde_json::to_string(&ClaimsOut { full, refs }).unwrap())
 		.map_err(|err| err.to_string())?;

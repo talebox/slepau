@@ -18,7 +18,6 @@ lazy_static.workspace = true
 tower_governor.workspace = true
 time.workspace = true
 axum.workspace = true
-axum-client-ip.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

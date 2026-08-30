@@ -10,9 +10,9 @@ use axum::{
 	extract::{ConnectInfo, WebSocketUpgrade},
 	response::Response,
 };
-use axum_client_ip::XRealIp;
 use client::journal::Journal;
 use common::{
+	client_ip::ClientIp,
 	fenced::Fence,
 	socket::{
 		MessageType, ResourceMessage, ResourceSender, SEALED, SocketCtx, SocketMessage,
@@ -37,7 +37,6 @@ use crate::{
 	},
 	serve::conf,
 };
-type ClientIp = XRealIp;
 
 /// This node's stage journal, when a human elected shared-stage mode.
 ///
@@ -792,7 +791,7 @@ mod tests {
 
 	use super::*;
 
-	fn test_ip() -> XRealIp { XRealIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
 	/// An ordinary node's dispatch: it holds its own pen, so no stage and
 	/// no journal. Shadows the real one so every test that isn't about

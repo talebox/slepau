@@ -52,13 +52,13 @@ use std::{
 	net::{IpAddr, Ipv4Addr},
 };
 
-use axum_client_ip::XRealIp;
 use client::{
 	demote::CanonSnapshot,
 	journal::Entry,
 	union::{Held, Took},
 };
 use common::{
+	client_ip::ClientIp,
 	node::Intake,
 	socket::{ResourceSender, SocketCtx},
 	utils::LockedAtomic,
@@ -195,7 +195,7 @@ impl Intake for Relay {
 		// campsite days ago and the node that drove it home is not the author.
 		// `from` is what names the carrier in the line below, and the record's
 		// ip column says "not from an address" rather than a plausible lie.
-		let ip = XRealIp(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+		let ip = ClientIp(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
 
 		let written = socket::write_journaled(
 			Write {

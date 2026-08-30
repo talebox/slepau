@@ -30,7 +30,6 @@ serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true
 lazy_static.workspace = true
-axum-client-ip.workspace = true
 pulldown-cmark = "0.13"
 regex.workspace = true
 futures.workspace = true

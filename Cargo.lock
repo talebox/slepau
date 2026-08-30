@@ -3963,10 +3963,12 @@ version = "0.7.8"
 dependencies = [
  "auth",
  "axum",
+ "blake3",
  "chunk",
  "clap",
  "client",
  "common",
+ "dacru",
  "env_logger",
  "futures-util",
  "hex",

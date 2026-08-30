@@ -151,7 +151,21 @@ async fn send(
 			blake3: Some(e.blake3.clone()),
 		})
 		.collect();
-	batch::tree(cfg, token, &hostname(), &root.to_string_lossy(), &tree).await?;
+	let (created, _) =
+		batch::tree(cfg, token, &hostname(), &root.to_string_lossy(), &tree).await?;
+	// Say what the upsert did — a re-run filing nothing new is the
+	// idempotence the resume story rests on, so it's worth a line.
+	match created {
+		0 => println!(
+			"Filed {} paths — all already there.",
+			fmt_count(entries.len())
+		),
+		n => println!(
+			"Filed {} paths — {} new.",
+			fmt_count(entries.len()),
+			fmt_count(n as usize)
+		),
+	}
 	Ok(refused)
 }
 

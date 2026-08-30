@@ -405,7 +405,7 @@ impl Spawn {
 /// recent by construction, and a panic wants the tail anyway.
 const KEEP: usize = 1 << 20;
 
-fn drain(
+pub fn drain(
 	mut pipe: impl Read + Send + 'static,
 	into: Arc<Mutex<String>>,
 ) -> JoinHandle<()> {

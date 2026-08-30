@@ -5,9 +5,7 @@
 //! See `docs/dacru.md`.
 
 mod fs;
-mod ingest;
 mod names;
-mod send;
 mod sync;
 mod title;
 mod tree;
@@ -26,6 +24,9 @@ use client::{
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
+// The ingest pipeline lives in the library half (`dacru::ingest`), where
+// the talebox `it` suite can drive it as a real process — see `lib.rs`.
+use dacru::{ingest, node_url};
 use fs::DacruFs;
 use world::World;
 
@@ -121,18 +122,6 @@ fn data_dir(flag: Option<PathBuf>) -> PathBuf {
 				.unwrap_or_else(|| PathBuf::from("."))
 				.join("dacru")
 		})
-}
-
-/// `--node`, then what login saved, then the dev door.
-fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
-	flag
-		.or_else(|| {
-			std::fs::read_to_string(data.join("node"))
-				.ok()
-				.map(|v| v.trim().to_owned())
-				.filter(|v| !v.is_empty())
-		})
-		.unwrap_or_else(|| "http://chunk.localhost:8000".into())
 }
 
 fn config(node: String) -> Config {

@@ -114,3 +114,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
 # them — and driving them is the whole subject of the ceremony suites.
 libc.workspace = true
+# `tests/it/ingest.rs` is M1's gate: the real dacru pipeline (as a library,
+# re-execed into its own killable process) against this node's real media
+# doors — ingest twice, kill -9 mid-send and resume.
+dacru.workspace = true
+# …and the suite re-verifies every landed blob against its content address.
+blake3.workspace = true

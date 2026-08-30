@@ -28,6 +28,9 @@ license = "MIT"
 common = { path = "common" }
 client = { path = "client" }
 pool = { path = "pool" }
+# The ingest half of the filesystem door, as a library — talebox's `it`
+# suite drives the real pipeline against real doors (dacru/src/lib.rs).
+dacru = { path = "dacru" }
 axum = { version = "0.8.9", features = ["ws", "macros", "tracing"] }
 axum-extra = { version = "0.12.6", features = ["typed-header"] }
 axum-macros = "0.5.1"

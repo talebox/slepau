@@ -43,6 +43,7 @@ mod door;
 mod durable_ack;
 mod exit_readable;
 mod first_boot;
+mod ingest;
 mod join_ceremony;
 mod one_binary;
 mod promises;

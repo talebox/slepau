@@ -7,6 +7,7 @@ use common::conf::Conf;
 use lazy_static::lazy_static;
 
 pub mod attic;
+pub mod canon;
 pub mod db;
 pub mod ends;
 pub mod ingest;

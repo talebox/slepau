@@ -1,0 +1,692 @@
+//! The `tree/` write doors (docs/anchor.md, M3 — "the canonical tree,
+//! writable"). `tree/` sits beside `hosts/` in the same two tables with the
+//! opposite contract: human-owned, organized by hand. Four doors, all POST,
+//! all logged-in, registered bare and `/media`-prefixed:
+//!
+//! - `POST /tree/mkdir` `{parent, name}` — a fresh directory.
+//! - `POST /tree/mv` `{id, new_parent, new_name?}` — the O(1) rename the
+//!   spine promises: one `children` row moves; a directory's children point
+//!   at its id, which didn't change, so none of their rows rewrite.
+//! - `POST /tree/rm` `{id}` — **a demotion from views, never a byte
+//!   operation**: the entry unlinks, the blobs stay (GC's grace window owns
+//!   actual collection). The delete-safety answer is checked first: content
+//!   something still claims (a note's image) refuses with the claimants'
+//!   names, like `media_delete` explains survivals.
+//! - `POST /tree/link` `{parent, name, blake3, mtime?}` — an entry
+//!   referencing already-anchored content: hardlink semantics, how the
+//!   attic is organized into `tree/` without moving a byte.
+//!
+//! Every entry-naming field takes an id (a quint) **or** a `/`-separated
+//! path under `tree/` (`""` is `tree/` itself) — the path spelling is what
+//! lets an offline mount journal ops by name and drain them later.
+//!
+//! The doors enforce the root contract, not trusting the client: anything
+//! that resolves outside `tree/` — `hosts/` above all — refuses. Bodies are
+//! deliberately small and journal-shaped, so the op-log (M0b's transplant)
+//! can record them cheaply later; history/undo is *not* built here.
+
+use auth::UserClaims;
+use axum::{Extension, Json};
+use common::{
+	client_ip::ClientIp, socket::ResourceSender, utils::LockedAtomic, vreji::log_actor_id,
+};
+use hyper::StatusCode;
+use serde::{Deserialize, Serialize};
+
+use crate::db::{
+	DB, blobs as store,
+	meta::BlobHash,
+	tree::{EntryId, EntryKind, Stat, Tree},
+};
+
+/// The write doors are for people, not for the logged-out world.
+fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
+	if user_claims.user == "public" {
+		return Err((
+			StatusCode::FORBIDDEN,
+			"You need to be logged in to organize your files.".into(),
+		));
+	}
+	Ok(())
+}
+
+fn bad(msg: impl Into<String>) -> (StatusCode, String) {
+	(StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// The root contract, in one line.
+fn wrong_root() -> (StatusCode, String) {
+	(
+		StatusCode::FORBIDDEN,
+		"That's not yours to change — hosts/ is machine-written. Organize in tree/.".into(),
+	)
+}
+
+/// `tree/`'s own entry under the root, created the first time a write
+/// needs it.
+fn tree_base(tree: &mut Tree, user: &str) -> Result<EntryId, (StatusCode, String)> {
+	tree
+		.ensure_dir(Tree::root(), "tree", user)
+		.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+/// An entry named by id or by `/`-path under `tree/` (`""`/`"/"` is the
+/// base itself). Paths resolve strictly — every component must exist —
+/// which is what makes a journal replay deterministic.
+fn resolve(
+	tree: &Tree,
+	base: EntryId,
+	spec: &str,
+) -> Result<EntryId, (StatusCode, String)> {
+	if let Ok(id) = spec.parse::<EntryId>() {
+		if tree.stat(id).is_some() {
+			return Ok(id);
+		}
+		return Err((StatusCode::NOT_FOUND, "Nothing there.".into()));
+	}
+	let mut cur = base;
+	for comp in spec.split('/').filter(|c| !c.is_empty() && *c != ".") {
+		if comp == ".." {
+			return Err(bad(format!(
+				"'{spec}' isn't a path I can walk — no '..' in it."
+			)));
+		}
+		cur = tree
+			.lookup(cur, comp)
+			.ok_or((StatusCode::NOT_FOUND, format!("'{spec}' isn't there.")))?;
+	}
+	Ok(cur)
+}
+
+/// The contract check: the resolved entry must live at-or-under `tree/`
+/// (`strict` excludes the base itself — it can't be moved or removed).
+fn in_tree(
+	tree: &Tree,
+	base: EntryId,
+	id: EntryId,
+	strict: bool,
+) -> Result<(), (StatusCode, String)> {
+	if !tree.is_under(base, id) || (strict && id == base) {
+		return Err(wrong_root());
+	}
+	Ok(())
+}
+
+/// Every door's answer: the entry the op touched.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Done {
+	pub id: EntryId,
+}
+
+#[derive(Deserialize)]
+pub struct MkdirIn {
+	parent: String,
+	name: String,
+}
+
+/// `POST /tree/mkdir` — a fresh directory under `tree/`.
+pub async fn mkdir(
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<MkdirIn>,
+) -> Result<Json<Done>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let id = {
+		let mut db = db.write().unwrap();
+		let user = user_claims.user.clone();
+		let tree = db.tree_mut();
+		let base = tree_base(tree, &user)?;
+		let parent = resolve(tree, base, &body.parent)?;
+		in_tree(tree, base, parent, false)?;
+		tree
+			.mkdir(parent, &body.name, &user)
+			.map_err(|e| (StatusCode::CONFLICT, e))?
+	};
+	log_actor_id("media_tree_mkdir", ip.0, &user_claims.user, id.inner());
+	tx_resource.send("tree".into()).ok();
+	Ok(Json(Done { id }))
+}
+
+#[derive(Deserialize)]
+pub struct MvIn {
+	id: String,
+	new_parent: String,
+	#[serde(default)]
+	new_name: Option<String>,
+}
+
+/// `POST /tree/mv` — move and/or rename: one row, whatever the entry holds.
+pub async fn mv(
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<MvIn>,
+) -> Result<Json<Done>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let id = {
+		let mut db = db.write().unwrap();
+		let user = user_claims.user.clone();
+		let tree = db.tree_mut();
+		let base = tree_base(tree, &user)?;
+		let id = resolve(tree, base, &body.id)?;
+		let new_parent = resolve(tree, base, &body.new_parent)?;
+		in_tree(tree, base, id, true)?;
+		in_tree(tree, base, new_parent, false)?;
+		tree
+			.mv(id, new_parent, body.new_name.as_deref())
+			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		id
+	};
+	log_actor_id("media_tree_mv", ip.0, &user_claims.user, id.inner());
+	tx_resource.send("tree".into()).ok();
+	Ok(Json(Done { id }))
+}
+
+#[derive(Deserialize)]
+pub struct RmIn {
+	id: String,
+}
+
+/// `POST /tree/rm` — the unlink. A demotion from views, never a byte
+/// operation; content something still claims refuses with the claimants'
+/// names (the delete-safety answer, before acting instead of dangling
+/// after).
+pub async fn rm(
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<RmIn>,
+) -> Result<Json<Done>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let id = {
+		let mut db = db.write().unwrap();
+		let user = user_claims.user.clone();
+		let base = tree_base(db.tree_mut(), &user)?;
+		let id = resolve(db.tree(), base, &body.id)?;
+		in_tree(db.tree(), base, id, true)?;
+		// The delete-safety answer, cheap: does anything claim this content?
+		if let Some(b3) = db.tree().stat(id).and_then(|e| e.blob) {
+			let claimed = db
+				.get_by_hash(&b3.quint())
+				.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
+				.map(|m| m.read().unwrap().id)
+				.map(|media_id| db.referenced_by(media_id))
+				.unwrap_or_default();
+			if !claimed.is_empty() {
+				let names: Vec<String> = claimed
+					.iter()
+					.map(|c| format!("{} {}", c.service, c.id))
+					.collect();
+				return Err((
+					StatusCode::CONFLICT,
+					format!("{} still points here — it stays.", names.join(", ")),
+				));
+			}
+		}
+		db.tree_mut()
+			.rm(id)
+			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		id
+	};
+	log_actor_id("media_tree_rm", ip.0, &user_claims.user, id.inner());
+	tx_resource.send("tree".into()).ok();
+	Ok(Json(Done { id }))
+}
+
+#[derive(Deserialize)]
+pub struct LinkIn {
+	parent: String,
+	name: String,
+	blake3: BlobHash,
+	/// Nanoseconds since epoch, as the source machine says. Optional — the
+	/// entry is born now either way.
+	#[serde(default)]
+	mtime: u64,
+}
+
+/// `POST /tree/link` — a name in `tree/` for content already anchored
+/// here. The size is the store's own answer, never the caller's.
+pub async fn link(
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<LinkIn>,
+) -> Result<Json<Done>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let size = std::fs::metadata(store::path(&body.blake3))
+		.map(|m| m.len())
+		.map_err(|_| bad("Those bytes aren't here yet — send them first."))?;
+	let id = {
+		let mut db = db.write().unwrap();
+		let user = user_claims.user.clone();
+		let tree = db.tree_mut();
+		let base = tree_base(tree, &user)?;
+		let parent = resolve(tree, base, &body.parent)?;
+		in_tree(tree, base, parent, false)?;
+		tree
+			.link(
+				parent,
+				&body.name,
+				Stat {
+					kind: EntryKind::File,
+					blob: Some(body.blake3),
+					size,
+					mtime: body.mtime,
+				},
+				&user,
+			)
+			.map_err(|e| (StatusCode::CONFLICT, e))?
+	};
+	log_actor_id("media_tree_link", ip.0, &user_claims.user, id.inner());
+	tx_resource.send("tree".into()).ok();
+	Ok(Json(Done { id }))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		fs,
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use media::MEDIA_FOLDER;
+	use serde_json::{Value, json};
+
+	use super::*;
+	use crate::db::{Media, Tier};
+
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	fn new_db() -> LockedAtomic<DB> {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		Arc::new(RwLock::new(DB::default()))
+	}
+
+	fn resource_tx() -> ResourceSender { tokio::sync::broadcast::channel(8).0 }
+
+	/// Lands `data` in the store directly, like a finished ingest did.
+	fn land(data: &[u8]) -> BlobHash {
+		let b3 = BlobHash::from(blake3::hash(data));
+		let temp =
+			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		fs::create_dir_all(temp.parent().unwrap()).unwrap();
+		fs::write(&temp, data).unwrap();
+		store::land(&temp, &b3).unwrap();
+		b3
+	}
+
+	async fn call(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		door: &str,
+		body: Value,
+	) -> Result<EntryId, (StatusCode, String)> {
+		let ext = (
+			test_ip(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+			Extension(resource_tx()),
+		);
+		let done = match door {
+			"mkdir" => {
+				mkdir(
+					ext.0,
+					ext.1,
+					ext.2,
+					ext.3,
+					Json(serde_json::from_value(body).unwrap()),
+				)
+				.await
+			},
+			"mv" => {
+				mv(
+					ext.0,
+					ext.1,
+					ext.2,
+					ext.3,
+					Json(serde_json::from_value(body).unwrap()),
+				)
+				.await
+			},
+			"rm" => {
+				rm(
+					ext.0,
+					ext.1,
+					ext.2,
+					ext.3,
+					Json(serde_json::from_value(body).unwrap()),
+				)
+				.await
+			},
+			"link" => {
+				link(
+					ext.0,
+					ext.1,
+					ext.2,
+					ext.3,
+					Json(serde_json::from_value(body).unwrap()),
+				)
+				.await
+			},
+			_ => unreachable!(),
+		};
+		done.map(|Json(d)| d.id)
+	}
+
+	#[tokio::test]
+	async fn the_doors_need_a_login() {
+		let db = new_db();
+		for (door, body) in [
+			("mkdir", json!({"parent": "", "name": "x"})),
+			("mv", json!({"id": "x", "new_parent": ""})),
+			("rm", json!({"id": "x"})),
+			(
+				"link",
+				json!({"parent": "", "name": "x", "blake3": BlobHash::from(blake3::hash(b"x"))}),
+			),
+		] {
+			let err = call(&db, "public", door, body).await.unwrap_err();
+			assert_eq!(err.0, StatusCode::FORBIDDEN, "{door}");
+		}
+	}
+
+	#[tokio::test]
+	async fn the_root_contract_holds_hosts_refuses_tree_accepts() {
+		let db = new_db();
+		// A hosts/ provenance tree, the way an ingest journals one
+		let (host_dir, host_file) = {
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop", "docs"], "anna")
+				.unwrap();
+			let (file, _) = tree
+				.upsert(
+					dir,
+					"a.txt",
+					Stat {
+						kind: EntryKind::File,
+						blob: None,
+						size: 3,
+						mtime: 1,
+					},
+					"anna",
+				)
+				.unwrap();
+			(dir, file)
+		};
+
+		// tree/ accepts the whole verb set
+		let d = call(
+			&db,
+			"anna",
+			"mkdir",
+			json!({"parent": "", "name": "projects"}),
+		)
+		.await
+		.expect("tree/ is writable");
+		let deep = call(
+			&db,
+			"anna",
+			"mkdir",
+			json!({"parent": d.to_quint(), "name": "old"}),
+		)
+		.await
+		.unwrap();
+		call(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": deep.to_quint(), "new_parent": "", "new_name": "archive"}),
+		)
+		.await
+		.expect("a path or an id, either spelling moves");
+		call(&db, "anna", "rm", json!({"id": "archive"}))
+			.await
+			.expect("an empty dir unlinks");
+
+		// hosts/ refuses every one of them — the door holds the contract,
+		// whatever the client says
+		for (door, body) in [
+			(
+				"mkdir",
+				json!({"parent": host_dir.to_quint(), "name": "sneaky"}),
+			),
+			("mv", json!({"id": host_file.to_quint(), "new_parent": ""})),
+			(
+				"mv",
+				json!({"id": d.to_quint(), "new_parent": host_dir.to_quint()}),
+			),
+			("rm", json!({"id": host_file.to_quint()})),
+			(
+				"link",
+				json!({"parent": host_dir.to_quint(), "name": "x", "blake3": land(b"contract bytes")}),
+			),
+		] {
+			let err = call(&db, "anna", door, body).await.unwrap_err();
+			assert_eq!(err.0, StatusCode::FORBIDDEN, "{door} into hosts/");
+		}
+		// …and hosts/ itself can't be moved or removed
+		let hosts = db
+			.read()
+			.unwrap()
+			.tree()
+			.lookup(Tree::root(), "hosts")
+			.unwrap();
+		let err = call(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": hosts.to_quint(), "new_parent": ""}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.0, StatusCode::FORBIDDEN);
+	}
+
+	#[tokio::test]
+	async fn link_names_anchored_content_and_rm_is_a_demotion() {
+		let db = new_db();
+		let data = b"the bytes stay where they are";
+		let b3 = land(data);
+
+		// Link refuses content that isn't anchored
+		let ghost = BlobHash::from(blake3::hash(b"never sent"));
+		let err = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "ghost.txt", "blake3": ghost}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+		// …and takes what is, size from the store's own answer
+		let id = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "kept.txt", "blake3": b3, "mtime": 7}),
+		)
+		.await
+		.unwrap();
+		{
+			let db = db.read().unwrap();
+			let entry = db.tree().stat(id).unwrap();
+			assert_eq!(entry.blob, Some(b3));
+			assert_eq!(entry.size, data.len() as u64);
+			assert_eq!(entry.mtime, 7);
+		}
+		// A second name over the same content is a second entry, no copy
+		let twin = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "same-bytes.txt", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+		assert_ne!(id, twin);
+
+		// rm unlinks the entry; the blob file never moves — GC's grace
+		// window owns actual collection
+		call(&db, "anna", "rm", json!({"id": "kept.txt"}))
+			.await
+			.unwrap();
+		assert!(db.read().unwrap().tree().stat(id).is_none());
+		assert!(
+			store::path(&b3).exists(),
+			"rm is a demotion from views, never a byte operation"
+		);
+		// rm-then-recreate: the name is free again
+		call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "kept.txt", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+	}
+
+	#[tokio::test]
+	async fn rm_answers_delete_safety_with_names() {
+		let db = new_db();
+		let data = b"an image a note embeds";
+		let b3 = land(data);
+		// The content has a record (dedup's owner table) and a claim on it
+		let media_id = {
+			let mut w = db.write().unwrap();
+			let id = w.new_id();
+			let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
+			meta.set_b3(b3);
+			w.add(
+				Media {
+					id,
+					tier: Tier::Kept,
+					meta,
+					..Default::default()
+				},
+				"anna".into(),
+			);
+			w.reconcile_claims(
+				"chunk",
+				[("babab_dabab".to_string(), [id].into())].into(),
+				false,
+			);
+			id
+		};
+		let entry = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "embedded.png", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+
+		// The refusal names who still points here, before acting
+		let err = call(&db, "anna", "rm", json!({"id": entry.to_quint()}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		assert!(err.1.contains("chunk babab_dabab"), "{}", err.1);
+
+		// The claim released, the same rm goes through
+		db.write().unwrap().reconcile_claims(
+			"chunk",
+			[("babab_dabab".to_string(), [].into())].into(),
+			false,
+		);
+		assert!(db.read().unwrap().referenced_by(media_id).is_empty());
+		call(&db, "anna", "rm", json!({"id": entry.to_quint()}))
+			.await
+			.unwrap();
+	}
+
+	#[tokio::test]
+	async fn mv_keeps_children_in_place() {
+		let db = new_db();
+		let dir = call(
+			&db,
+			"anna",
+			"mkdir",
+			json!({"parent": "", "name": "photos"}),
+		)
+		.await
+		.unwrap();
+		let b3 = land(b"one photo");
+		let child = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "photos", "name": "img.jpg", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+
+		call(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": "photos", "new_parent": "", "new_name": "pictures"}),
+		)
+		.await
+		.unwrap();
+		let db = db.read().unwrap();
+		let tree = db.tree();
+		// Same dir id, same child id, same edge under it: nothing rewrote
+		let base = tree.lookup(Tree::root(), "tree").unwrap();
+		assert_eq!(tree.lookup(base, "pictures"), Some(dir));
+		assert_eq!(tree.lookup(dir, "img.jpg"), Some(child));
+	}
+
+	#[tokio::test]
+	async fn a_name_collision_refuses_with_a_conflict() {
+		let db = new_db();
+		call(&db, "anna", "mkdir", json!({"parent": "", "name": "a"}))
+			.await
+			.unwrap();
+		let b = call(&db, "anna", "mkdir", json!({"parent": "", "name": "b"}))
+			.await
+			.unwrap();
+		let err = call(&db, "anna", "mkdir", json!({"parent": "", "name": "a"}))
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		let err = call(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": "b", "new_parent": "", "new_name": "a"}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		// …and a folder can't move into itself
+		let err = call(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": "b", "new_parent": b.to_quint()}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+	}
+}

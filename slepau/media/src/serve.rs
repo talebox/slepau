@@ -28,7 +28,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, db, ends, ingest, librarian, socket};
+use crate::{attic, canon, db, ends, ingest, librarian, socket};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -158,6 +158,20 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			"/media/ingest/tree",
 			post(ingest::tree).layer(short_timeout()),
 		)
+		// The tree/ write doors (docs/anchor.md M3): the canonical,
+		// human-owned root, organized by hand from a mount. Logged-in,
+		// short — every op is one or two B-tree rows.
+		.route("/tree/mkdir", post(canon::mkdir).layer(short_timeout()))
+		.route(
+			"/media/tree/mkdir",
+			post(canon::mkdir).layer(short_timeout()),
+		)
+		.route("/tree/mv", post(canon::mv).layer(short_timeout()))
+		.route("/media/tree/mv", post(canon::mv).layer(short_timeout()))
+		.route("/tree/rm", post(canon::rm).layer(short_timeout()))
+		.route("/media/tree/rm", post(canon::rm).layer(short_timeout()))
+		.route("/tree/link", post(canon::link).layer(short_timeout()))
+		.route("/media/tree/link", post(canon::link).layer(short_timeout()))
 		// The mount's read doors (docs/anchor.md M2): the tree walk dacru's
 		// hosts/ room readdirs and stats through, and the blob fetch its
 		// open() faults bytes in with. Logged-in, like the ingest doors.
@@ -186,6 +200,17 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// meta, by hash — gated inside on `lanli:read`, never a plain login
 		.route("/facts", get(librarian::facts).layer(short_timeout()))
 		.route("/media/facts", get(librarian::facts).layer(short_timeout()))
+		// The librarian's byte lease (docs/lanli.md, tier 3): same gate as
+		// the facts feed, size-capped by the caller — the user-facing
+		// /blob stays owners-only. Big like a download can be.
+		.route(
+			"/librarian/blob/{hash}",
+			get(librarian::blob_lease).layer(media_timeout()),
+		)
+		.route(
+			"/media/librarian/blob/{hash}",
+			get(librarian::blob_lease).layer(media_timeout()),
+		)
 		.route(
 			"/stream",
 			// Members, and the librarian listening for pings — see

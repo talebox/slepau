@@ -12,10 +12,13 @@
 //!   call, ≤[`MAX_PAGE`] rows per page — a 100k-file dir is ten calls,
 //!   not 100k. `after` is the last name of the previous page.
 //! - `GET /tree/{id}/lookup?name=x` — one child, by name.
-//! - `GET /blob/{hash}` — the bytes behind a full blake3, for a user who
-//!   owns a record of them (kept or curated — the attic and the gallery
-//!   both count; a claim doesn't). Single ranges honored, like the media
-//!   door's.
+//! - `GET /blob/{hash}?name=` — the bytes behind a full blake3, for a user
+//!   who owns a record of them (kept or curated — the attic and the
+//!   gallery both count; a claim doesn't). Single ranges honored, like the
+//!   media door's. `name` is the mount's courtesy to a browser tab: the
+//!   answer wears it as `Content-Disposition` and a `Content-Type` read
+//!   from its extension ([`mime_of_name`] — pdfs and text open instead of
+//!   downloading; the default stays octet-stream).
 //!
 //! Shaped for a FUSE client on purpose: a listing row carries everything
 //! `readdir` *and* the `stat`s behind it need, so a file manager opening
@@ -199,71 +202,81 @@ pub async fn lookup(
 	Ok(Json(Row::of(&query.name, entry)))
 }
 
-/// The bytes behind a full blake3, for a user who owns them.
+/// What a name's extension says the bytes are — the browser-tab courtesy.
 ///
-/// An address is not a credential: the caller must hold a record for the
-/// content (kept or curated — dedup means several people can). 404 and not
-/// 403 for everyone else, because whether bytes exist here is their
-/// owner's business. Single ranges are honored — FUSE reads are offsets,
-/// and a mount that wants less than the file shouldn't get all of it.
-pub async fn blob(
-	Path(hash): Path<String>,
-	range: Option<TypedHeader<headers::Range>>,
-	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(user_claims): Extension<UserClaims>,
+/// A conservative allowlist: types a tab can render *safely* on this
+/// origin. Script-capable types (html, svg, xml) stay octet-stream on
+/// purpose — a blob is anyone's bytes, and this door must never let them
+/// run here. Everything unknown stays octet-stream too.
+pub(crate) fn mime_of_name(name: &str) -> &'static str {
+	let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+	match ext.as_deref() {
+		Some("pdf") => "application/pdf",
+		Some("txt" | "md" | "log" | "csv" | "toml" | "ini" | "conf" | "rs" | "py" | "sh") => {
+			"text/plain; charset=utf-8"
+		},
+		Some("json") => "application/json",
+		Some("png") => "image/png",
+		Some("jpg" | "jpeg") => "image/jpeg",
+		Some("webp") => "image/webp",
+		Some("gif") => "image/gif",
+		Some("avif") => "image/avif",
+		Some("bmp") => "image/bmp",
+		Some("mp4" | "m4v") => "video/mp4",
+		Some("webm") => "video/webm",
+		Some("mov") => "video/quicktime",
+		Some("mp3") => "audio/mpeg",
+		Some("m4a") => "audio/mp4",
+		Some("ogg" | "opus") => "audio/ogg",
+		Some("flac") => "audio/flac",
+		Some("wav") => "audio/wav",
+		_ => "application/octet-stream",
+	}
+}
+
+/// `inline; filename=…` for the given (sanitized) name — RFC 5987's
+/// `filename*` form when the name isn't plain ASCII.
+fn content_disposition(name: &str) -> HeaderValue {
+	let name = crate::ends::sanitize_filename(name);
+	if name.is_ascii() && !name.contains(['"', '\\']) {
+		if let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
+			return v;
+		}
+	}
+	let mut enc = String::with_capacity(name.len() * 3);
+	for b in name.bytes() {
+		match b {
+			b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+				enc.push(b as char)
+			},
+			_ => enc.push_str(&format!("%{b:02X}")),
+		}
+	}
+	HeaderValue::from_str(&format!("inline; filename*=UTF-8''{enc}"))
+		.expect("percent-encoded ASCII is always a valid header")
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct BlobQuery {
+	/// What to call the bytes in a browser tab — sets `Content-Disposition`
+	/// and infers the `Content-Type` from the extension.
+	name: Option<String>,
+}
+
+/// Streams an opened blob: single ranges honored (FUSE reads are offsets,
+/// and a mount that wants less than the file shouldn't get all of it),
+/// multi/impossible ranges answer 416, whole-file ranges fall through to
+/// the plain answer. `headers` arrives carrying the content-type (and
+/// whatever else the door decided); `log` is told how many bytes moved.
+/// Shared by the owner's blob door and the librarian's byte lease.
+pub(crate) async fn stream_blob(
+	mut file: tokio::fs::File,
+	file_size: u64,
+	range: Option<headers::Range>,
+	mut headers: HeaderMap,
+	log: impl Fn(u64),
 ) -> Result<Response, (StatusCode, String)> {
-	logged_in(&user_claims)?;
-	let b3: BlobHash = hash.parse().map_err(|_| {
-		(
-			StatusCode::BAD_REQUEST,
-			"Send the file's blake3 — 64 hex characters.".into(),
-		)
-	})?;
-
-	// The dedup index is keyed on the short hash; the full-hash check
-	// closes the (theoretical) short-collision hole before it opens.
-	let owned = {
-		let db = db.read().unwrap();
-		db.get_by_hash(&b3.quint())
-			.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
-			.map(|m| m.read().unwrap().id)
-			.filter(|id| db.is_owner(*id, &user_claims.user))
-	};
-	let Some(media_id) = owned else {
-		return Err(nothing());
-	};
-
-	let path = store::path(&b3);
-	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
-	let file_size = file
-		.metadata()
-		.await
-		.map_err(|e| {
-			(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				format!("Couldn't read the file: {e}"),
-			)
-		})?
-		.len();
-
-	let log_get = |bytes: u64| {
-		log_actor_id_bytes(
-			"media_blob",
-			ip.0,
-			&user_claims.user,
-			media_id.inner(),
-			bytes,
-		)
-	};
-
-	let mut headers = HeaderMap::new();
-	// A blob is addressed by its content — the type is the caller's to
-	// know, and the address never changes meaning
-	headers.insert(
-		header::CONTENT_TYPE,
-		HeaderValue::from_static("application/octet-stream"),
-	);
 	headers.insert(
 		header::CACHE_CONTROL,
 		HeaderValue::from_static("private, max-age=31536000, immutable"),
@@ -272,7 +285,7 @@ pub async fn blob(
 	headers.insert(header::CONTENT_LENGTH, HeaderValue::from(file_size));
 
 	const BUF: usize = 64 * 1024;
-	if let Some(TypedHeader(range)) = range {
+	if let Some(range) = range {
 		use std::ops::Bound::{Excluded, Included, Unbounded};
 		let last_byte = file_size.saturating_sub(1);
 		let bounds: Vec<(u64, u64)> = range
@@ -322,15 +335,94 @@ pub async fn blob(
 					.expect("Range header is always valid ASCII"),
 			);
 			headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-			log_get(len);
+			log(len);
 			let body = Body::from_stream(ReaderStream::with_capacity(file.take(len), BUF));
 			return Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response());
 		}
 	}
 
-	log_get(file_size);
+	log(file_size);
 	let body = Body::from_stream(ReaderStream::with_capacity(file, BUF));
 	Ok((StatusCode::OK, headers, body).into_response())
+}
+
+/// The bytes behind a full blake3, for a user who owns them.
+///
+/// An address is not a credential: the caller must hold a record for the
+/// content (kept or curated — dedup means several people can). 404 and not
+/// 403 for everyone else, because whether bytes exist here is their
+/// owner's business.
+pub async fn blob(
+	Path(hash): Path<String>,
+	Query(query): Query<BlobQuery>,
+	range: Option<TypedHeader<headers::Range>>,
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+
+	// The dedup index is keyed on the short hash; the full-hash check
+	// closes the (theoretical) short-collision hole before it opens.
+	let owned = {
+		let db = db.read().unwrap();
+		db.get_by_hash(&b3.quint())
+			.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
+			.map(|m| m.read().unwrap().id)
+			.filter(|id| db.is_owner(*id, &user_claims.user))
+	};
+	let Some(media_id) = owned else {
+		return Err(nothing());
+	};
+
+	let path = store::path(&b3);
+	let file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+
+	let mut headers = HeaderMap::new();
+	// A blob is addressed by its content — the type is the caller's to
+	// know. A caller who names the bytes gets a tab-friendly answer; the
+	// address never changes meaning either way.
+	match &query.name {
+		Some(name) => {
+			headers.insert(
+				header::CONTENT_TYPE,
+				HeaderValue::from_static(mime_of_name(name)),
+			);
+			headers.insert(header::CONTENT_DISPOSITION, content_disposition(name));
+		},
+		None => {
+			headers.insert(
+				header::CONTENT_TYPE,
+				HeaderValue::from_static("application/octet-stream"),
+			);
+		},
+	}
+
+	let user = user_claims.user.clone();
+	stream_blob(
+		file,
+		file_size,
+		range.map(|TypedHeader(r)| r),
+		headers,
+		|bytes| log_actor_id_bytes("media_blob", ip.0, &user, media_id.inner(), bytes),
+	)
+	.await
 }
 
 #[cfg(test)]
@@ -456,8 +548,21 @@ mod tests {
 		hash: &str,
 		range: Option<headers::Range>,
 	) -> Result<Response, StatusCode> {
+		get_blob_named(db, as_user, hash, range, None).await
+	}
+
+	async fn get_blob_named(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		hash: &str,
+		range: Option<headers::Range>,
+		name: Option<&str>,
+	) -> Result<Response, StatusCode> {
 		blob(
 			Path(hash.to_string()),
+			Query(BlobQuery {
+				name: name.map(Into::into),
+			}),
 			range.map(TypedHeader),
 			test_ip(),
 			Extension(db.clone()),
@@ -495,6 +600,7 @@ mod tests {
 		assert!(walked.is_ok(), "the tree walk is the librarian's to read");
 		let bytes = blob(
 			Path(b3.hex()),
+			Query(BlobQuery::default()),
 			None,
 			test_ip(),
 			Extension(db.clone()),
@@ -713,5 +819,48 @@ mod tests {
 		.await
 		.unwrap();
 		assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+	}
+
+	#[tokio::test]
+	async fn a_named_blob_answers_a_browser_tab() {
+		let db = new_db();
+		let data = b"%PDF-not-really, but the name says so";
+		let b3 = ingested(&db, "anna", data);
+
+		// Named: the type follows the extension, the disposition carries
+		// the name inline — a pdf opens in the tab instead of downloading
+		let r = get_blob_named(&db, "anna", &b3.hex(), None, Some("lease.pdf"))
+			.await
+			.unwrap();
+		assert_eq!(
+			r.headers().get(header::CONTENT_TYPE).unwrap(),
+			"application/pdf"
+		);
+		assert_eq!(
+			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+			"inline; filename=\"lease.pdf\""
+		);
+		assert_eq!(body_of(r).await, data);
+
+		// Unnamed stays exactly what it was: octet-stream, no disposition
+		let r = get_blob(&db, "anna", &b3.hex(), None).await.unwrap();
+		assert_eq!(
+			r.headers().get(header::CONTENT_TYPE).unwrap(),
+			"application/octet-stream"
+		);
+		assert!(r.headers().get(header::CONTENT_DISPOSITION).is_none());
+
+		// Script-capable types never render on this origin; unicode names
+		// ride the RFC 5987 spelling
+		assert_eq!(mime_of_name("evil.html"), "application/octet-stream");
+		assert_eq!(mime_of_name("evil.svg"), "application/octet-stream");
+		assert_eq!(mime_of_name("notes.TXT"), "text/plain; charset=utf-8");
+		let r = get_blob_named(&db, "anna", &b3.hex(), None, Some("naïve.txt"))
+			.await
+			.unwrap();
+		assert_eq!(
+			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+			"inline; filename*=UTF-8''na%C3%AFve.txt"
+		);
 	}
 }

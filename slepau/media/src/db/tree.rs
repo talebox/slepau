@@ -7,9 +7,18 @@
 //!   slot. `readdir` is a range scan over the parent's prefix, `mv` is
 //!   delete-one-key insert-one — O(1) even for a directory of 100k files.
 //!
-//! This wave only grows `hosts/` — provenance trees, one per ingested
-//! machine, machine-written, read-only to humans. Re-ingesting a path is an
-//! idempotent upsert, updated in place: receipts are the history.
+//! Two roots, two contracts (docs/anchor.md, "The spine"):
+//!
+//! - `hosts/` — provenance trees, one per ingested machine, machine-written
+//!   by ingest runs, read-only to humans. Re-ingesting a path is an
+//!   idempotent upsert, updated in place: receipts are the history.
+//! - `tree/` — the canonical tree, human-owned and writable (M3): [`Tree::mkdir`],
+//!   [`Tree::mv`] (delete one key, insert one — O(1) even for a directory of
+//!   100k files, because children point at the parent's id, which didn't
+//!   change), [`Tree::rm`] (an unlink, never a byte operation) and
+//!   [`Tree::link`] (an entry referencing already-anchored content —
+//!   hardlink semantics, content stored once). Which root an op may touch
+//!   is the *door's* job (`crate::canon`); the ops here are root-agnostic.
 //!
 //! The API is deliberately storage-shaped so M0b can swap the maps for redb
 //! tables: point lookups ([`Tree::stat`], [`Tree::lookup`]), one range scan
@@ -75,6 +84,10 @@ pub struct Stat {
 pub struct Tree {
 	entries: HashMap<EntryId, Entry>,
 	children: BTreeMap<(EntryId, String), EntryId>,
+	/// Reverse of `children`: which slot each entry sits in. Not persisted —
+	/// rebuilt on load, like `DB::by_hash` — and what keeps [`Tree::mv`] and
+	/// the ancestor walk point lookups instead of scans.
+	slots: HashMap<EntryId, (EntryId, String)>,
 }
 
 impl Default for Tree {
@@ -90,6 +103,7 @@ impl Default for Tree {
 		Self {
 			entries,
 			children: Default::default(),
+			slots: Default::default(),
 		}
 	}
 }
@@ -132,6 +146,39 @@ impl Tree {
 
 	/// One point lookup.
 	pub fn stat(&self, id: EntryId) -> Option<&Entry> { self.entries.get(&id) }
+
+	/// The slot an entry sits in: `(parent, name)`. One point lookup on the
+	/// reverse index; `None` for the root (it sits nowhere).
+	pub fn slot_of(&self, id: EntryId) -> Option<(EntryId, &str)> {
+		self
+			.slots
+			.get(&id)
+			.map(|(parent, name)| (*parent, name.as_str()))
+	}
+
+	/// Is `id` at-or-under `ancestor`? A parent-chain walk — O(depth), never
+	/// a scan. What the write doors use to hold the root contract.
+	pub fn is_under(&self, ancestor: EntryId, id: EntryId) -> bool {
+		let mut cur = id;
+		loop {
+			if cur == ancestor {
+				return true;
+			}
+			match self.slots.get(&cur) {
+				Some((parent, _)) => cur = *parent,
+				None => return false,
+			}
+		}
+	}
+
+	/// Does this directory hold anything? One range peek, not a count.
+	pub fn has_children(&self, id: EntryId) -> bool {
+		self
+			.children
+			.range((id, String::new())..)
+			.next()
+			.is_some_and(|((parent, _), _)| *parent == id)
+	}
 
 	/// One point lookup on the `children` table.
 	pub fn lookup(&self, parent: EntryId, name: &str) -> Option<EntryId> {
@@ -192,6 +239,7 @@ impl Tree {
 			..Default::default()
 		});
 		self.children.insert((parent, name.into()), id);
+		self.slots.insert(id, (parent, name.into()));
 		Ok(id)
 	}
 
@@ -244,7 +292,136 @@ impl Tree {
 			provenance: provenance.into(),
 		});
 		self.children.insert((parent, name.into()), id);
+		self.slots.insert(id, (parent, name.into()));
 		Ok((id, true))
+	}
+
+	// ── the human ops — `tree/`'s verbs (M3) ──────────────────────────────
+
+	/// A fresh directory at `parent/name`. Strict, unlike
+	/// [`Tree::ensure_dir`]: a taken slot refuses instead of flipping — a
+	/// human's mkdir over something is a mistake to surface, not mirror.
+	pub fn mkdir(
+		&mut self,
+		parent: EntryId,
+		name: &str,
+		provenance: &str,
+	) -> Result<EntryId, String> {
+		check_name(name)?;
+		let Some(dir) = self.entries.get(&parent) else {
+			return Err("That folder isn't in the tree anymore.".into());
+		};
+		if dir.kind != EntryKind::Dir {
+			return Err("That's a file, not a folder.".into());
+		}
+		if self.lookup(parent, name).is_some() {
+			return Err(format!("'{name}' is already there."));
+		}
+		let id = self.new_id();
+		self.entries.insert(id, Entry {
+			id,
+			kind: EntryKind::Dir,
+			created: get_secs(),
+			provenance: provenance.into(),
+			..Default::default()
+		});
+		self.children.insert((parent, name.into()), id);
+		self.slots.insert(id, (parent, name.into()));
+		Ok(id)
+	}
+
+	/// A fresh entry at `parent/name` naming already-anchored content —
+	/// hardlink semantics: the entry is new, the bytes are wherever they
+	/// already are. Strict like [`Tree::mkdir`]: a taken slot refuses.
+	pub fn link(
+		&mut self,
+		parent: EntryId,
+		name: &str,
+		stat: Stat,
+		provenance: &str,
+	) -> Result<EntryId, String> {
+		check_name(name)?;
+		let Some(dir) = self.entries.get(&parent) else {
+			return Err("That folder isn't in the tree anymore.".into());
+		};
+		if dir.kind != EntryKind::Dir {
+			return Err("That's a file, not a folder.".into());
+		}
+		if self.lookup(parent, name).is_some() {
+			return Err(format!("'{name}' is already there."));
+		}
+		let id = self.new_id();
+		self.entries.insert(id, Entry {
+			id,
+			kind: stat.kind,
+			blob: stat.blob,
+			size: stat.size,
+			mtime: stat.mtime,
+			created: get_secs(),
+			provenance: provenance.into(),
+		});
+		self.children.insert((parent, name.into()), id);
+		self.slots.insert(id, (parent, name.into()));
+		Ok(id)
+	}
+
+	/// The O(1) rename the spine promises: delete one `children` key, insert
+	/// one. The entry keeps its id, and a directory's children point at that
+	/// id — none of their rows move, however many there are. `new_name`
+	/// `None` keeps the current name (a pure move).
+	pub fn mv(
+		&mut self,
+		id: EntryId,
+		new_parent: EntryId,
+		new_name: Option<&str>,
+	) -> Result<(), String> {
+		let Some((old_parent, old_name)) = self.slots.get(&id).cloned() else {
+			return Err("That isn't something the tree can move.".into());
+		};
+		let name = new_name.unwrap_or(&old_name).to_string();
+		check_name(&name)?;
+		let Some(dest) = self.entries.get(&new_parent) else {
+			return Err("That folder isn't in the tree anymore.".into());
+		};
+		if dest.kind != EntryKind::Dir {
+			return Err("That's a file, not a folder.".into());
+		}
+		// A folder can't move into itself (or anything under itself)
+		if self.is_under(id, new_parent) {
+			return Err("A folder can't move into itself.".into());
+		}
+		if new_parent == old_parent && name == old_name {
+			return Ok(());
+		}
+		if self.lookup(new_parent, &name).is_some() {
+			return Err(format!("'{name}' is already there."));
+		}
+		self.children.remove(&(old_parent, old_name));
+		self.children.insert((new_parent, name.clone()), id);
+		self.slots.insert(id, (new_parent, name));
+		Ok(())
+	}
+
+	/// The unlink: the entry leaves the views, and that is all — never a
+	/// byte operation; blobs stay where they are for GC's grace window
+	/// (docs/anchor.md: GC is offline and explicitly invoked, never
+	/// automatic on unlink). A directory must be empty first, so nothing is
+	/// orphaned silently. Returns the removed entry.
+	pub fn rm(&mut self, id: EntryId) -> Result<Entry, String> {
+		let Some((parent, name)) = self.slots.get(&id).cloned() else {
+			return Err("That isn't something the tree can remove.".into());
+		};
+		if self.has_children(id) {
+			return Err("That folder still has things in it.".into());
+		}
+		self.children.remove(&(parent, name));
+		self.slots.remove(&id);
+		Ok(
+			self
+				.entries
+				.remove(&id)
+				.expect("a slot always has its entry"),
+		)
 	}
 }
 
@@ -272,13 +449,18 @@ impl From<&Tree> for TreeData {
 }
 impl From<TreeData> for Tree {
 	fn from(data: TreeData) -> Self {
+		let children: BTreeMap<(EntryId, String), EntryId> = data
+			.children
+			.into_iter()
+			.map(|(parent, name, id)| ((parent, name), id))
+			.collect();
 		let mut tree = Self {
 			entries: data.entries.into_iter().map(|e| (e.id, e)).collect(),
-			children: data
-				.children
-				.into_iter()
-				.map(|(parent, name, id)| ((parent, name), id))
+			slots: children
+				.iter()
+				.map(|((parent, name), id)| (*id, (*parent, name.clone())))
 				.collect(),
+			children,
 		};
 		// A savefile from before the tree (or an emptied one) still gets a root
 		tree.entries.entry(Self::root()).or_insert_with(|| Entry {
@@ -431,6 +613,132 @@ mod test {
 				"{bad:?} should be refused"
 			);
 		}
+	}
+
+	#[test]
+	fn a_dir_rename_moves_one_row_and_no_children() {
+		let mut tree = Tree::default();
+		let dir = tree.mkdir(Tree::root(), "photos", "anna").unwrap();
+		for i in 0..1000 {
+			tree
+				.upsert(
+					dir,
+					&format!("img_{i:04}.jpg"),
+					stat_file(1, 1, None),
+					"anna",
+				)
+				.unwrap();
+		}
+		// The children's rows, verbatim, before the rename
+		let rows_before: Vec<((EntryId, String), EntryId)> = tree
+			.children
+			.range((dir, String::new())..)
+			.take_while(|((p, _), _)| *p == dir)
+			.map(|(k, v)| (k.clone(), *v))
+			.collect();
+		assert_eq!(rows_before.len(), 1000);
+
+		// Rename in place, then move under a fresh parent — both are one
+		// children row each, and the entry keeps its id
+		tree.mv(dir, Tree::root(), Some("pictures")).unwrap();
+		let attic = tree.mkdir(Tree::root(), "attic", "anna").unwrap();
+		tree.mv(dir, attic, None).unwrap();
+		assert_eq!(tree.lookup(attic, "pictures"), Some(dir));
+		assert_eq!(tree.lookup(Tree::root(), "photos"), None);
+
+		// The O(1) claim, made assertable: the children's rows didn't
+		// rewrite — they still key on the dir's id, which never changed
+		let rows_after: Vec<((EntryId, String), EntryId)> = tree
+			.children
+			.range((dir, String::new())..)
+			.take_while(|((p, _), _)| *p == dir)
+			.map(|(k, v)| (k.clone(), *v))
+			.collect();
+		assert_eq!(rows_before, rows_after);
+	}
+
+	#[test]
+	fn mv_refuses_cycles_and_collisions() {
+		let mut tree = Tree::default();
+		let a = tree.mkdir(Tree::root(), "a", "").unwrap();
+		let b = tree.mkdir(a, "b", "").unwrap();
+		let (f, _) = tree
+			.upsert(Tree::root(), "f.txt", stat_file(1, 1, None), "")
+			.unwrap();
+
+		// Into itself, or under itself: refused
+		assert!(tree.mv(a, a, None).is_err());
+		assert!(tree.mv(a, b, None).is_err());
+		// Onto a taken name: refused, nothing clobbered
+		assert!(tree.mv(f, a, Some("b")).is_err());
+		assert_eq!(tree.lookup(a, "b"), Some(b));
+		// Into a file: refused; the root itself can't move
+		assert!(tree.mv(a, f, None).is_err());
+		assert!(tree.mv(Tree::root(), a, None).is_err());
+		// A no-op rename is fine
+		tree.mv(b, a, Some("b")).unwrap();
+		// And a real one still works after all those refusals
+		tree.mv(f, b, Some("g.txt")).unwrap();
+		assert_eq!(tree.lookup(b, "g.txt"), Some(f));
+	}
+
+	#[test]
+	fn mkdir_and_link_are_strict_rm_unlinks_empty_only() {
+		let mut tree = Tree::default();
+		let dir = tree.mkdir(Tree::root(), "docs", "anna").unwrap();
+		assert!(tree.mkdir(Tree::root(), "docs", "anna").is_err(), "taken");
+
+		let b3: BlobHash = blake3::hash(b"anchored once").into();
+		let file = tree
+			.link(dir, "lease.txt", stat_file(14, 9, Some(b3)), "anna")
+			.unwrap();
+		assert!(
+			tree
+				.link(dir, "lease.txt", stat_file(14, 9, Some(b3)), "anna")
+				.is_err(),
+			"a taken slot refuses — the caller mv's or rm's first"
+		);
+		// A second link elsewhere is a second entry over the same blob
+		let twin = tree
+			.link(
+				Tree::root(),
+				"lease-again.txt",
+				stat_file(14, 9, Some(b3)),
+				"anna",
+			)
+			.unwrap();
+		assert_ne!(file, twin);
+		assert_eq!(tree.stat(twin).unwrap().blob, Some(b3));
+
+		// rm: a full dir refuses, an empty one goes; the entry leaves the
+		// views and nothing else happens here (bytes are the store's)
+		assert!(tree.rm(dir).is_err(), "still has things in it");
+		let gone = tree.rm(file).unwrap();
+		assert_eq!(gone.blob, Some(b3));
+		assert_eq!(tree.lookup(dir, "lease.txt"), None);
+		assert!(tree.stat(file).is_none());
+		tree.rm(dir).unwrap();
+		// rm-then-recreate: the name is free again, the id is fresh
+		let again = tree.mkdir(Tree::root(), "docs", "anna").unwrap();
+		assert_ne!(again, dir);
+	}
+
+	#[test]
+	fn slots_survive_serde_and_answer_ancestry() {
+		let mut tree = Tree::default();
+		let hosts = tree.ensure_dir(Tree::root(), "hosts", "").unwrap();
+		let deep = tree.ensure_path(hosts, ["laptop", "home"], "").unwrap();
+		let base = tree.ensure_dir(Tree::root(), "tree", "").unwrap();
+
+		let json = serde_json::to_string(&tree).unwrap();
+		let loaded: Tree = serde_json::from_str(&json).unwrap();
+		assert!(loaded.is_under(hosts, deep));
+		assert!(!loaded.is_under(base, deep));
+		assert_eq!(loaded.slot_of(base), Some((Tree::root(), "tree")));
+		// …and the rebuilt index still powers mv
+		let mut loaded = loaded;
+		loaded.mv(deep, base, None).unwrap();
+		assert!(loaded.is_under(base, deep));
 	}
 
 	#[test]

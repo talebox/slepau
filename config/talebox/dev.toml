@@ -56,6 +56,23 @@ ZARCI_DB_PATH=".tmp/node/zarci.db.json"
 ZARCI_CACHE_PATH=".tmp/node/zarci.cache.json"
 ZARCI_DB_BACKUP_FOLDER=".tmp/node/zarci_back"
 
+# Optional too, but front-routed (config/routes.toml [front].slepau): the
+# built-in door proxies /lanli/* and /progra/* to these sockets, so they
+# must be set even when the feature is off — unset, Conf's default is
+# :4000, which is the door itself. Both find media through the bare
+# MEDIA_SOCKET above, like tavla.
+LANLI_SOCKET="0.0.0.0:4009"
+LANLI_URL="http://localhost:4009"
+LANLI_DB_PATH=".tmp/node/lanli.db.json"
+LANLI_CACHE_PATH=".tmp/node/lanli.cache.json"
+LANLI_DB_BACKUP_FOLDER=".tmp/node/lanli_back"
+
+PROGRA_SOCKET="0.0.0.0:4010"
+PROGRA_URL="http://localhost:4010"
+PROGRA_DB_PATH=".tmp/node/progra.db.json"
+PROGRA_CACHE_PATH=".tmp/node/progra.cache.json"
+PROGRA_DB_BACKUP_FOLDER=".tmp/node/progra_back"
+
 # One pool for the box, five datasets inside it (named after each
 # service's DB_PATH). This is M3's collapse.
 POOL_FOLDER=".tmp/node/pool"

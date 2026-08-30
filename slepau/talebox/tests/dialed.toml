@@ -121,3 +121,21 @@ mounted = "/invite"
 answers = "auth"
 caller = "web/apps/auth/Invites.svelte"
 why = "a person redeems an invite link; no account yet, same as /fed/join"
+
+[[path]]
+dialed = "/lanli/proposals"
+mounted = "/proposals"
+answers = "lanli"
+caller = "web/apps/media/filing.js"
+why = """the filing room lists the librarian's open proposals. lanli is optional \
+but front-routed: on a box that doesn't carry it this is a 502 the room \
+degrades on, not a 404 pretending the door never existed."""
+
+[[path]]
+dialed = "/progra/repos/bundle"
+mounted = "/repos/bundle"
+answers = "progra"
+caller = "dacru/src/send.rs"
+why = """the git rule's native path: dacru bundles a repo and hands it to progra \
+through whatever front door `dacru login` saved. Optional but front-routed — \
+a box without progra answers 502 and the shelf falls back to the receipt."""

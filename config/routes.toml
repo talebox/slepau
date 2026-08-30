@@ -90,9 +90,11 @@ pages = { "= /" = "tavla/index.html" }
 
 [slepau.lanli]
 port = 4009
+stream = true
 # The librarian (docs/lanli.md): derivable meaning over the household's
-# bytes. No web app yet — facets render in other rooms; optional until it
-# earns a door of its own.
+# bytes. Still `optional` (a cargo feature), but front-routed since the
+# filing room landed: the media island calls `/lanli/proposals`, dacru's
+# facet rooms ask `/lanli/stream` — both through a front door.
 optional = true
 
 [slepau.progra]
@@ -106,9 +108,17 @@ optional = true
 [front]
 # `<web dist>/<root>` is the document root, i.e. the talebox app itself.
 root = "talebox"
-# Which slepau are routed by path here. Optional ones are deliberately
-# absent: a route to a service the build doesn't carry is a 502.
-slepau = ["auth", "chunk", "media", "vreji", "tavla"]
+# Which slepau are routed by path here. samn and zarci are deliberately
+# absent: a route to a service the build doesn't carry is a 502, and
+# nothing always-shipped dials them. lanli and progra are the exception
+# that proves the rule: their callers ship on every box (the media
+# island's filing room dials /lanli/*, dacru's ingest dials
+# /progra/repos/bundle at whatever front door login saved), so on a box
+# that doesn't carry them a 502 is the honest answer ("not here") where
+# a 404 would lie ("no such door") — and every caller already degrades:
+# the filing room shows its error line, dacru's shelf falls back to the
+# receipt with one warm line, the facet rooms just don't appear.
+slepau = ["auth", "chunk", "media", "vreji", "tavla", "lanli", "progra"]
 # `/play` is the sandbox the design docs are settled in — the palette, the
 # chrome's motion, and the islands' motion, all under one roof. A gate, not a
 # destination: when the knobs stop moving the values land in the code and the

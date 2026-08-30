@@ -51,10 +51,16 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 		box_.file("media/spine.redb").is_file(),
 		"redb is the truth now, and the marker rode the import"
 	);
+	assert!(
+		box_.file("media.db.json.imported").is_file(),
+		"the savefile was set aside, not deleted — the pre-transplant original survives"
+	);
 
-	// The savefile goes away entirely. If the second boot re-imported (or
-	// still read it at all), the record would be gone with it.
+	// Both savefile-shaped files go away entirely. If the second boot
+	// re-imported (or still read either at all), the record would be gone
+	// with them.
 	fs::remove_file(box_.file("media.db.json")).ok();
+	fs::remove_file(box_.file("media.db.json.imported")).unwrap();
 
 	let mut box_ = Spawn::again(&box_).start();
 	// The reboot minted fresh PASETO keys, so sign in again

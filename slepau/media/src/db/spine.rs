@@ -33,7 +33,10 @@ use std::{
 use common::{conf::Conf, utils::get_secs};
 use log::{error, info};
 use media::MEDIA_FOLDER;
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{
+	Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+	TableDefinition,
+};
 
 use super::{
 	DB, Media, MediaId,
@@ -138,7 +141,9 @@ impl Spine {
 	pub fn initialized(&self) -> bool { read_config(&self.db, K_INITIALIZED).is_some() }
 
 	/// The one-time import: every state table written from the savefile's
-	/// shape in a single transaction, marker last-but-together.
+	/// shape in a single transaction, counts verified before the commit,
+	/// marker last-but-together. A count that doesn't match aborts the
+	/// transaction — no marker, nothing half-adopted, the savefile intact.
 	fn import(&self, data: &DBData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
@@ -176,6 +181,39 @@ impl Spine {
 				children
 					.insert((parent.inner(), name.as_str()), id.inner())
 					.map_err(|e| err(&e))?;
+			}
+			// Verify the counts before anything commits: what the savefile
+			// said is what the tables hold, or none of this happened
+			let owner_rows: usize = data.by_owner.values().map(|ids| ids.len()).sum();
+			let verify = [
+				(
+					"records",
+					records.len().map_err(|e| err(&e))?,
+					data.media.len(),
+				),
+				("owners", owners.len().map_err(|e| err(&e))?, owner_rows),
+				(
+					"claims",
+					claims.len().map_err(|e| err(&e))?,
+					data.claims.len(),
+				),
+				(
+					"entries",
+					entries.len().map_err(|e| err(&e))?,
+					tree.entries.len(),
+				),
+				(
+					"children",
+					children.len().map_err(|e| err(&e))?,
+					tree.children.len(),
+				),
+			];
+			for (table, got, expected) in verify {
+				if got != expected as u64 {
+					return Err(format!(
+						"The import lost rows: {table} holds {got}, the savefile said {expected}."
+					));
+				}
 			}
 			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
 			config
@@ -535,6 +573,19 @@ pub async fn boot(conf: &'static Conf) -> DB {
 	} else {
 		let mut db = common::init::init::<DB>(conf).await;
 		adopt(&mut db, spine);
+		// The savefile is imported and verified — set it aside rather than
+		// delete it, so the pre-transplant original survives verbatim. (The
+		// backup loop keeps writing fresh snapshots at the old path for the
+		// pool seal; those are exports of the spine's truth, never read back
+		// while the marker stands.)
+		let savefile = Path::new(conf.db_path.as_str());
+		if savefile.is_file() {
+			let aside = format!("{}.imported", conf.db_path);
+			match std::fs::rename(savefile, &aside) {
+				Ok(()) => info!("Savefile set aside at {aside}."),
+				Err(e) => error!("Couldn't set the savefile aside at {aside}: {e}"),
+			}
+		}
 		db
 	}
 }
@@ -559,16 +610,18 @@ pub fn load(spine: Spine) -> DB {
 }
 
 /// First boot: whatever the ladder found — a real savefile, a pool head,
-/// or an empty world — goes into the spine in one transaction, and the
-/// savefile is never read again (though the backup service keeps
-/// exporting snapshots beside the pool; see the module docs).
+/// or an empty world — goes into the spine in one transaction, counts
+/// verified before the commit, and the savefile is never read again
+/// (though the backup service keeps exporting snapshots beside the pool;
+/// see the module docs).
 pub fn adopt(db: &mut DB, spine: Spine) {
 	let data = DBData::from(&*db);
 	spine
 		.import(&data)
 		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
 	info!(
-		"Imported the savefile into the spine ({} media record(s)) — redb is the truth now.",
+		"Imported the savefile into the spine ({} media record(s), counts verified) — \
+		 redb is the truth now.",
 		data.media.len()
 	);
 	db.spine = Some(std::sync::Arc::new(spine));

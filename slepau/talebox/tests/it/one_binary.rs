@@ -500,10 +500,17 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 	);
 	assert_eq!(status, 200, "{text}");
 	let media_id = field(&text, "id");
-	assert!(
-		node.dir.join("media").join(&media_id).is_file(),
-		"the original landed on disk"
-	);
+	// Originals are content-addressed (M0a): the record carries the full
+	// blake3 and the bytes live in the fanout store under it
+	let b3 = field(&text, "b3");
+	let blob = node
+		.dir
+		.join("media")
+		.join("blobs")
+		.join(&b3[0..2])
+		.join(&b3[2..4])
+		.join(&b3);
+	assert!(blob.is_file(), "the original landed in the blob store");
 	let (status, text) = request_as(
 		node.ports.chunk,
 		"PUT",
@@ -552,10 +559,7 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		text.contains("\"service\":\"chunk\"") && text.contains(&note_id),
 		"the survival is explained: {text}"
 	);
-	assert!(
-		node.dir.join("media").join(&media_id).is_file(),
-		"the note still shows these bytes"
-	);
+	assert!(blob.is_file(), "the note still shows these bytes");
 
 	// The note lets go; the registry was the last root, so the record and
 	// the bytes collect
@@ -588,10 +592,7 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		);
 		std::thread::sleep(Duration::from_millis(250));
 	}
-	assert!(
-		!node.dir.join("media").join(&media_id).exists(),
-		"the bytes collected with the record"
-	);
+	assert!(!blob.exists(), "the bytes collected with the record");
 }
 
 fn wait_for_exit(child: &mut Child) -> std::process::ExitStatus {

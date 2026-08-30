@@ -68,6 +68,10 @@
 	let safety = undefined;
 	/** Chunk's `{copies, last_at}` — the caller's own live conflict count. */
 	let inbox = undefined;
+	/** lanli's open proposal groups — the librarian's side of the inbox.
+	 * Same silence rules as conflicts: no librarian (or none routed yet),
+	 * no strip. */
+	let filing = undefined;
 	/** A build newer (or deliberately older) than this shell, if the node
 	 * published one: `{version, running, href?, name?}`. In-app only. */
 	let update = undefined;
@@ -104,6 +108,7 @@
 		if (door) return;
 		quiet("/vreji/safety").then((v) => (safety = v));
 		quiet("/chunk/conflicts").then((v) => (inbox = v));
+		quiet("/lanli/proposals").then((v) => (filing = v));
 		quiet("/auth/fed").then((v) => (doc = v));
 		// The app updating itself, half one: *knowing*. In a browser the UI is
 		// whatever the node serves, so there is nothing to compare — but an
@@ -191,6 +196,11 @@
 	// answering has already broken every screen that matters more than a
 	// badge, and "can't count your conflicts" is not a line anybody needs.
 	$: conflicts = inbox === UNREACHABLE ? 0 : (inbox?.copies ?? 0);
+	// Open rows across groups: the sure counts plus the unsure tails. Like
+	// conflicts, unreachable stays silent — a suggestion is never urgent.
+	$: filing_count = !Array.isArray(filing)
+		? 0
+		: filing.reduce((n, g) => n + (g.count ?? 0) + (g.unsure?.length ?? 0), 0);
 	// One sentence out of one payload. A box on its own says so — that is the
 	// moment the federation question is live, and the panel is where it's asked.
 	$: family = !doc
@@ -282,6 +292,21 @@
 						<span>{plural(conflicts, "copy", "copies")} waiting for you</span>
 						<div class="grow" />
 						<span class="go">Resolve →</span>
+					</a>
+				{/if}
+
+				<!-- The librarian's suggestions (M5). Not a warning — nothing is
+				     wrong, somebody just tidied — so no dot, quieter voice. The
+				     room is media's filing page; nothing moves until it's
+				     answered there. -->
+				{#if filing_count}
+					<a class="strip line" href={app_href("media", "/app/filing")}>
+						<span>
+							The librarian wants to file {filing_count.toLocaleString()}
+							{filing_count === 1 ? "file" : "files"}
+						</span>
+						<div class="grow" />
+						<span class="go">Look →</span>
 					</a>
 				{/if}
 

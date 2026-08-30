@@ -27,6 +27,7 @@
 	import Notifications from "@comps/Notifications.svelte";
 	import All from "./All.svelte";
 	import Attic from "./Attic.svelte";
+	import Filing from "./Filing.svelte";
 	import { actions, db, editing_id$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
@@ -135,6 +136,10 @@
 		<!-- The attic (docs/anchor.md, M2b): your machines' files, read-only.
 		     The splat is the walk — folder names from the root. -->
 		<Route path="attic/*rest" component={Attic} />
+		<!-- Filing (M5): the librarian's suggestions — the inbox's media room.
+		     Home's strip lands here; accept runs with your session, undo is
+		     one tap. -->
+		<Route path="filing" component={Filing} />
 		<Route component={All} />
 	</Router>
 

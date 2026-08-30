@@ -204,6 +204,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			"/media/blob/{hash}",
 			get(attic::blob).layer(media_timeout()),
 		)
+		// A thumbnail by content hash — the attic's on-demand lane (M2b).
+		// Generous like media_get's: a cold ask may wait behind a burst.
+		.route(
+			"/blob/{hash}/thumb",
+			get(attic::thumb).layer(media_timeout()),
+		)
+		.route(
+			"/media/blob/{hash}/thumb",
+			get(attic::thumb).layer(media_timeout()),
+		)
 		// The librarian's facts feed (docs/lanli.md, ask #1): every record's
 		// meta, by hash — gated inside on `lanli:read`, never a plain login
 		.route("/facts", get(librarian::facts).layer(short_timeout()))

@@ -11,6 +11,8 @@ import {
 	preview_kind,
 	row_emoji,
 	pretty_mtime,
+	thumb_href,
+	wants_thumb,
 } from "./attic.js"
 
 test("a splat walks into folder names, and back into an encoded path", () => {
@@ -95,6 +97,29 @@ test("a file previews as what raw bytes can honestly show", () => {
 	assert.equal(preview_kind("backup.tar.gz"), null)
 	assert.equal(preview_kind("no_extension"), null)
 	assert.equal(preview_kind(undefined), null)
+})
+
+test("thumbs ask by content hash, and only for kinds the door will thumb", () => {
+	const b3 = "ab".repeat(32)
+	assert.equal(thumb_href({ blake3: b3 }), `/media/blob/${b3}/thumb`)
+
+	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "IMG_2041.JPG" }))
+	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "clip.MOV" }))
+	// The attic's classics: formats a browser can't show raw still thumb,
+	// because the server's converters render them
+	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "photo.heic" }))
+	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "shot.CR2" }))
+	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "logo.svg" }))
+
+	// No bytes yet, or not a file: no request at all
+	assert.ok(!wants_thumb({ kind: "file", name: "IMG.jpg" }))
+	assert.ok(!wants_thumb({ kind: "dir", blake3: b3, name: "photos" }))
+	assert.ok(!wants_thumb({ kind: "symlink", blake3: b3, name: "a.jpg" }))
+	// Kinds the door 204s aren't even asked
+	assert.ok(!wants_thumb({ kind: "file", blake3: b3, name: "notes.md" }))
+	assert.ok(!wants_thumb({ kind: "file", blake3: b3, name: "song.flac" }))
+	assert.ok(!wants_thumb({ kind: "file", blake3: b3, name: "no_extension" }))
+	assert.ok(!wants_thumb(undefined))
 })
 
 test("every row has a glyph, and never throws on a sparse entry", () => {

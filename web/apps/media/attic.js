@@ -4,7 +4,7 @@
  *
  * The attic is the media island's second room (docs/anchor.md, M2b): the
  * files brought over from your machines, browsed as the folders they came
- * in. Read-only this wave — originals only, no thumbnails yet.
+ * in. Read-only — originals, plus on-demand thumbnails.
  *
  * The server side (media's tree doors):
  * - `GET /media/tree/{id}` — stat; `{id}` a quint or `root`
@@ -12,6 +12,8 @@
  *   `after` is the last name of the previous page
  * - `GET /media/tree/{id}/lookup?name=` — one child
  * - `GET /media/blob/{64hex}` — the original bytes
+ * - `GET /media/blob/{64hex}/thumb` — a small look at them, derived on
+ *   the first ask and cached; `204` when the kind has no thumb
  *
  * Dependency- and DOM-free, like `file_icons.js`.
  */
@@ -79,15 +81,38 @@ const PREVIEW_EXT = {
 	],
 }
 
+const ext_of = (name) => /\.([a-z0-9]+)$/i.exec(name ?? "")?.[1]?.toLowerCase()
+
 /** How a file previews inline — "image" | "video" | "audio" | "text" —
  * or `null`: the browser can only download it. */
 export function preview_kind(name) {
-	const ext = /\.([a-z0-9]+)$/i.exec(name ?? "")?.[1]?.toLowerCase()
+	const ext = ext_of(name)
 	if (!ext) return null
 	for (const [kind, list] of Object.entries(PREVIEW_EXT))
 		if (list.includes(ext)) return kind
 	return null
 }
+
+/** The thumb door, by content hash — derived server-side on first ask,
+ * cached after; a `204` means "no thumb", and the `<img>`'s error event
+ * is the glyph's cue. */
+export const thumb_href = (e) => `/media/blob/${e.blake3}/thumb`
+
+// What the thumb door will actually try: image and video kinds —
+// including svg and the camera formats a browser can't show raw (heic,
+// tiff, the raws), which is exactly what an attic holds and the
+// server-side converters exist for. Everything else keeps its glyph
+// without ever making a request.
+const THUMB_EXT = [
+	...PREVIEW_EXT.image,
+	...PREVIEW_EXT.video,
+	"svg", "heic", "heif", "tif", "tiff", "cr2", "nef", "arw", "dng",
+]
+
+/** Should a row ask for a thumb at all? A file with bytes here, of a
+ * kind the door thumbs — never dirs, links or placeholders. */
+export const wants_thumb = (entry) =>
+	entry?.kind === "file" && !!entry.blake3 && THUMB_EXT.includes(ext_of(entry.name))
 
 /** The row's glyph. Folders and links have their own; files go by what
  * they'd preview as. */

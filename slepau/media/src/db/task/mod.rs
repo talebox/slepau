@@ -121,6 +121,21 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	}
 }
 
+/// The next unstarted task that fits the free budget — the whole
+/// concurrency cap, in one place. `used` is the slots in flight; when
+/// nothing is running anything goes, so a heavy task can't starve
+/// forever on a box with fewer cores than its weight. A burst of 500
+/// on-demand asks (one attic dir listing's thumbs) queues 500 tasks,
+/// but only what fits `cpus` ever runs at once.
+fn pick_task(db: &DB, used: usize, cpus: usize) -> Option<(VersionReference, usize)> {
+	let free = cpus.saturating_sub(used);
+	db.task_queue
+		.iter()
+		.filter(|t| t.started.is_none())
+		.map(|t| (t._ref.to_owned(), task_weight(db, &t._ref, cpus)))
+		.find(|(_, weight)| used == 0 || *weight <= free)
+}
+
 pub async fn conversion_service(
 	db: LockedAtomic<DB>,
 	mut shutdown_rx: watch::Receiver<()>,
@@ -147,17 +162,9 @@ pub async fn conversion_service(
 			// This loop fills the JoinSet with tasks.
 			loop {
 				let used: usize = in_flight.values().sum();
-				let free = cpus.saturating_sub(used);
-				// First unstarted task that fits the free budget. When nothing is
-				// running anything goes, so a heavy task can't starve forever on a
-				// box with fewer cores than its weight.
-				let picked = db
-					.task_queue
-					.iter()
-					.filter(|t| t.started.is_none())
-					.map(|t| (t._ref.to_owned(), task_weight(&db, &t._ref, cpus)))
-					.find(|(_, weight)| used == 0 || *weight <= free);
-				let Some((_ref, weight)) = picked else { break };
+				let Some((_ref, weight)) = pick_task(&db, used, cpus) else {
+					break;
+				};
 
 				if let Some(task) = db.task_queue.iter_mut().find(|t| t._ref == _ref) {
 					task.started = Some(Instant::now());
@@ -287,7 +294,7 @@ pub async fn conversion_service(
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::{MediaId, meta::FileMeta};
+	use crate::db::{MediaId, Tier, meta::FileMeta};
 
 	fn db_with_media(mime: &str) -> (DB, MediaId) {
 		let mut db = DB::default();
@@ -336,5 +343,56 @@ mod test {
 		// A reference to media we don't have costs nothing to (not) convert
 		let gone = VersionReference::from((9u64.into(), VersionString::default()));
 		assert_eq!(task_weight(&db, &gone, cpus), 1);
+	}
+
+	/// A dir listing's worth of on-demand thumbs queues politely: only
+	/// what fits the cpu budget runs at once, the rest wait their turn.
+	#[test]
+	fn a_burst_of_thumbs_fills_the_slots_not_the_process_table() {
+		let cpus = 8;
+		let mut db = DB::default();
+		for i in 0..500u64 {
+			let mut meta = FileMeta::default();
+			meta._type = "image/png".into();
+			db.add(
+				Media {
+					id: i.into(),
+					meta,
+					tier: Tier::Kept,
+					..Default::default()
+				},
+				"anna".into(),
+			);
+		}
+		assert_eq!(db.tasks_len(), 0, "kept records queue nothing at birth");
+		for i in 0..500u64 {
+			let _ref = VersionReference::from((
+				MediaId::from(i),
+				VersionString::from("type=image/webp&max=500_2"),
+			));
+			db.queue((10, _ref).into());
+		}
+		assert_eq!(db.tasks_len(), 500);
+
+		// What the service would start right now: the budget, no more
+		let mut used = 0;
+		let mut started = 0;
+		while let Some((_ref, weight)) = pick_task(&db, used, cpus) {
+			db.task_queue
+				.iter_mut()
+				.find(|t| t._ref == _ref)
+				.unwrap()
+				.started = Some(Instant::now());
+			used += weight;
+			started += 1;
+		}
+		assert_eq!(started, cpus, "≤cap in flight; the other 492 wait");
+
+		// One finishing frees one slot: exactly one more fits
+		assert!(pick_task(&db, used - 1, cpus).is_some());
+		assert!(
+			pick_task(&db, used, cpus).is_none(),
+			"a full budget starts nothing new"
+		);
 	}
 }

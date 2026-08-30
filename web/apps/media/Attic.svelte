@@ -5,12 +5,15 @@
 	 * across the top, one folder listing at a time, tap a file to open or
 	 * download the original.
 	 *
-	 * Read-only this wave, and honest about it: no thumbnails yet (those
-	 * arrive with the planner's attic work), so rows carry a glyph, a name,
-	 * a size and a date — which keeps a phone's DOM light — and a file is
-	 * always a plain `<a download>` first. Kinds raw bytes can show
-	 * (`preview_kind`) open inline instead on a plain tap; every modified
-	 * click, middle click and long-press stays the browser's.
+	 * Read-only, and light: rows carry a name, a size, a date and — for
+	 * image/video kinds — a lazy thumbnail (`thumb_href`), derived by the
+	 * server on the first look and answered `204` when a kind has none,
+	 * which drops the row back to its glyph without error noise. Only
+	 * loaded pages render, so a 100k dir never asks for 100k thumbs. A
+	 * file is always a plain `<a download>` first. Kinds raw bytes can
+	 * show (`preview_kind`) open inline instead on a plain tap; every
+	 * modified click, middle click and long-press stays the browser's.
+	 * The viewer stays on originals — thumbs are for rows.
 	 *
 	 * Big folders come one page at a time (`PAGE` rows) behind "Show more" —
 	 * the list door pages by name, so a 100k-file folder never lands in one
@@ -34,6 +37,8 @@
 		preview_kind,
 		row_emoji,
 		pretty_mtime,
+		thumb_href,
+		wants_thumb,
 	} from "./attic";
 
 	/** The walk, from the route's splat (`attic/*rest`), names joined by `/`.
@@ -50,6 +55,10 @@
 	let scroller;
 	/** Answers landing after another walk started are dropped. */
 	let stamp = 0;
+
+	/** Hashes whose thumb answered "nothing to show" (204, or a failed
+	 * build): those rows keep their glyph. Reassigned to tell Svelte. */
+	let no_thumb = new Set();
 
 	/** What's open in the viewer: `{ entry, kind, href }`, or nothing. */
 	let preview = null;
@@ -212,7 +221,17 @@
 						download={e.name}
 						on:click={(ev) => open_file(ev, e)}
 					>
-						<span class="glyph" aria-hidden="true">{row_emoji(e)}</span>
+						{#if wants_thumb(e) && !no_thumb.has(e.blake3)}
+							<img
+								class="glyph thumb"
+								src={thumb_href(e)}
+								alt=""
+								loading="lazy"
+								on:error={() => (no_thumb = new Set(no_thumb).add(e.blake3))}
+							/>
+						{:else}
+							<span class="glyph" aria-hidden="true">{row_emoji(e)}</span>
+						{/if}
 						<span class="name">{e.name}</span>
 						<span class="meta">
 							{pretty_size(e.size)}
@@ -348,8 +367,15 @@
 	}
 	.glyph {
 		flex: none;
-		width: 1.8em;
+		width: 40px;
 		text-align: center;
+	}
+	/* A thumb sits in the glyph's slot: same width, so mixed rows align. */
+	img.thumb {
+		height: 40px;
+		object-fit: cover;
+		border-radius: 4px;
+		background: var(--background-alt);
 	}
 	.name {
 		flex: 1;

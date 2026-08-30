@@ -19,6 +19,10 @@
 //!   answer wears it as `Content-Disposition` and a `Content-Type` read
 //!   from its extension ([`mime_of_name`] — pdfs and text open instead of
 //!   downloading; the default stays octet-stream).
+//! - `GET /blob/{hash}/thumb` — a small look at the same bytes (docs/
+//!   anchor.md, M2b): derived on first ask through the planner's
+//!   on-demand lane, cached as a version, `204` for kinds that have
+//!   none. Same gate as the blob door. See [`thumb`].
 //!
 //! Shaped for a FUSE client on purpose: a listing row carries everything
 //! `readdir` *and* the `stat`s behind it need, so a file manager opening
@@ -42,7 +46,10 @@ use tokio_util::io::ReaderStream;
 use crate::db::{
 	DB, blobs as store,
 	meta::BlobHash,
+	probe::SourceKind,
+	task::Task,
 	tree::{Entry, EntryId, EntryKind, Tree},
+	version::{VersionPath, VersionReference, VersionString},
 };
 
 /// Rows per `list` page, and its cap — one bite, like the ingest doors.
@@ -424,6 +431,175 @@ pub async fn blob(
 	.await
 }
 
+/// The attic's one thumbnail ask per source kind — the planner's second
+/// customer (docs/anchor.md, M2b).
+///
+/// This closes the parked lift-as-crate vs minimal-resizer question, in
+/// favor of the planner path: the converters (ffmpeg, the in-process
+/// raster pass) are already here, the version map already has a cache,
+/// a cap and an eviction story, and the conversion service already
+/// bounds parallelism by a cpu budget — a standalone resizer (the
+/// `image` crate alone) would re-grow all three, for stills only, and
+/// still couldn't grab a video frame. Nothing lifts out either: the
+/// attic lives in this crate, so the second customer is a caller, not
+/// a crate boundary.
+///
+/// Image kinds share the gallery's own thumb key (`max=500_2` is what
+/// the gallery asks every media for), so a later promotion finds the
+/// artifact already built; video grabs the `ss=1` frame the curated
+/// poster uses (frame 0 of real-world video is routinely black).
+/// `None` is "this kind has no thumb" — audio and documents stay
+/// glyphs in the attic for now — and the door answers [`no_thumb`].
+pub(crate) fn thumb_version(kind: SourceKind) -> Option<VersionString> {
+	match kind {
+		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector => {
+			Some("type=image/webp&max=500_2".into())
+		},
+		SourceKind::Video => Some("type=image/webp&max=500_2&ss=1".into()),
+		_ => None,
+	}
+}
+
+/// `204`: "this file has no thumbnail" — an answer, not an error, so the
+/// UI falls back to its glyph without console noise. `no-cache` because
+/// the answer can improve: a converter installed at the next boot, a
+/// recorded failure healed.
+fn no_thumb() -> Response {
+	(StatusCode::NO_CONTENT, [(
+		header::CACHE_CONTROL,
+		"no-cache",
+	)])
+		.into_response()
+}
+
+/// A thumbnail for the bytes behind a full blake3 — same gate as the
+/// blob door (owner-only, 404 for everyone else), derived on first ask
+/// and cached as a version under the existing per-media cap: evictable,
+/// regenerable, and — like everything on a `kept` record — invisible to
+/// the quota.
+///
+/// On demand is not a tick: nothing here pre-warms and the record enters
+/// no background queue — the one build queued is the one this request
+/// asked for, at a viewer's priority, through the service's wake channel
+/// so a browsed dir warms what it shows now rather than at the next
+/// poll. Bursts stay polite by the service's own discipline: the queue
+/// merges same asks and only what fits the cpu budget runs at once. If
+/// the asker hangs up mid-build, the build still finishes and caches —
+/// the next visitor gets it free.
+///
+/// Kinds without a thumb answer `204` ([`no_thumb`]); so does a failed
+/// build — for a thumbnail, "couldn't" and "won't" both mean "show the
+/// glyph".
+pub async fn thumb(
+	Path(hash): Path<String>,
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(task_tx): Extension<tokio::sync::mpsc::Sender<Task>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+
+	let owned = {
+		let db = db.read().unwrap();
+		db.get_by_hash(&b3)
+			.map(|m| m.read().unwrap().id)
+			.filter(|id| db.is_owner(*id, &user_claims.user))
+	};
+	let Some(media_id) = owned else {
+		return Err(nothing());
+	};
+
+	// What the file is decides whether a thumb even exists: the probe when
+	// the sweep has been by, the mime otherwise
+	let kind = {
+		let db = db.read().unwrap();
+		let Some(media) = db.get(media_id) else {
+			return Err(nothing());
+		};
+		let m = media.read().unwrap();
+		m.meta
+			.probe
+			.as_ref()
+			.map(|p| p.kind)
+			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type))
+	};
+	let Some(version) = thumb_version(kind) else {
+		return Ok(no_thumb());
+	};
+
+	let _ref = VersionReference::from((media_id, version));
+	// Bound first so the read guard drops before any await (media_get's rule)
+	let resolved = db.read().unwrap().version_path(_ref.clone());
+	let path = match resolved {
+		VersionPath::Ready(path) => path,
+		VersionPath::Failed(_) => return Ok(no_thumb()),
+		VersionPath::Queue(_ref) => {
+			let (sender, receiver) = tokio::sync::oneshot::channel();
+			if task_tx
+				.send(Task::from((10, _ref.clone(), sender)))
+				.await
+				.is_err()
+			{
+				// Nothing to build it (shutting down): the glyph, not an error
+				return Ok(no_thumb());
+			}
+			if !matches!(receiver.await, Ok(Ok(()))) {
+				return Ok(no_thumb());
+			}
+			match db.read().unwrap().version_path(_ref) {
+				VersionPath::Ready(path) => path,
+				_ => return Ok(no_thumb()),
+			}
+		},
+	};
+
+	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+
+	// Artifacts are bare hashes on disk, and a small-enough original can
+	// stand for its own thumb — sniff the type like media_get does
+	let mut buf = [0u8; 64];
+	let sniffed = file
+		.read(&mut buf)
+		.await
+		.ok()
+		.and_then(|_| infer::get(&buf));
+	file.rewind().await.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Couldn't read the file: {e}"),
+		)
+	})?;
+	let mut headers = HeaderMap::new();
+	headers.insert(
+		header::CONTENT_TYPE,
+		sniffed
+			.and_then(|t| HeaderValue::from_str(t.mime_type()).ok())
+			.unwrap_or_else(|| HeaderValue::from_static("application/octet-stream")),
+	);
+
+	let user = user_claims.user.clone();
+	stream_blob(file, file_size, None, headers, |bytes| {
+		log_actor_id_bytes("media_thumb", ip.0, &user, media_id.inner(), bytes)
+	})
+	.await
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{
@@ -576,6 +752,150 @@ mod tests {
 			.await
 			.unwrap()
 			.to_vec()
+	}
+
+	/// The real conversion service, so on-demand thumbs actually build.
+	/// The senders ride back: dropping the shutdown handle stops the
+	/// service, so the test must hold it for as long as it converts.
+	fn service(
+		db: &LockedAtomic<DB>,
+	) -> (
+		tokio::sync::mpsc::Sender<Task>,
+		tokio::sync::watch::Sender<()>,
+	) {
+		let (task_tx, task_rx) = tokio::sync::mpsc::channel(64);
+		let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+		let (resource_tx, _) = tokio::sync::broadcast::channel(16);
+		tokio::spawn(crate::db::task::conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+		));
+		(task_tx, shutdown_tx)
+	}
+
+	async fn get_thumb(
+		db: &LockedAtomic<DB>,
+		task_tx: &tokio::sync::mpsc::Sender<Task>,
+		as_user: &str,
+		hash: &str,
+	) -> Result<Response, StatusCode> {
+		thumb(
+			Path(hash.to_string()),
+			test_ip(),
+			Extension(db.clone()),
+			Extension(task_tx.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map_err(|(s, _)| s)
+	}
+
+	/// A real (tiny) png, so the raster pass has something to decode.
+	fn png_bytes() -> Vec<u8> {
+		let mut bytes = std::io::Cursor::new(Vec::new());
+		image::ImageBuffer::from_pixel(64, 32, image::Rgb([10u8, 200, 40]))
+			.write_to(&mut bytes, image::ImageFormat::Png)
+			.unwrap();
+		bytes.into_inner()
+	}
+
+	/// The planner's second customer, end to end (docs/anchor.md, M2b): a
+	/// `kept` file's thumb derives on the first ask, caches for the second
+	/// — and the record never enters a tick queue or the quota on the way.
+	#[tokio::test]
+	async fn a_kept_thumb_derives_on_demand_and_caches() {
+		let db = new_db();
+		let b3 = ingested(&db, "anna", &png_bytes());
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			0,
+			"birth queues nothing for the attic"
+		);
+		db.write().unwrap().tick_all();
+		assert_eq!(db.read().unwrap().tasks_len(), 0, "not at boot either");
+
+		let (task_tx, _shutdown) = service(&db);
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
+		assert!(!body_of(r).await.is_empty());
+
+		// The one build was this request's, and it's done
+		assert_eq!(db.read().unwrap().tasks_len(), 0);
+		// Still the attic: a tick pass still finds nothing to warm…
+		db.write().unwrap().tick_all();
+		assert_eq!(db.read().unwrap().tasks_len(), 0, "on demand is not a tick");
+		// …and the quota never saw the record or its new derivable
+		assert_eq!(
+			db.read().unwrap().user_stats("anna").size,
+			0,
+			"kept stays quota-invisible, thumb included"
+		);
+
+		// Cached: the second ask is a plain read, nothing queues behind it
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			0,
+			"a cache hit schedules nothing"
+		);
+
+		// The blob door's gate, unchanged: strangers see nothing
+		assert_eq!(
+			get_thumb(&db, &task_tx, "bob", &b3.hex()).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+	}
+
+	/// Kinds without a thumb answer 204 — the glyph's cue — and never
+	/// reach the planner; unknown bytes stay nobody's business.
+	#[tokio::test]
+	async fn thumbless_kinds_answer_a_quiet_204() {
+		let db = new_db();
+		// Plain words: no image kind, no thumb, no work
+		let b3 = ingested(&db, "anna", b"a shopping list, not a photo");
+		// A bare channel, no service: proves nothing is even asked for
+		let (task_tx, mut task_rx) = tokio::sync::mpsc::channel::<Task>(4);
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::NO_CONTENT);
+		assert_eq!(db.read().unwrap().tasks_len(), 0, "no thumb means no work");
+		assert!(task_rx.try_recv().is_err(), "nothing was even asked for");
+
+		// An unknown hash is nobody's business, and the door needs a login
+		let ghost = BlobHash::from(blake3::hash(b"never ingested")).hex();
+		assert_eq!(
+			get_thumb(&db, &task_tx, "anna", &ghost).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			get_thumb(&db, &task_tx, "public", &b3.hex()).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+	}
+
+	/// The version keys thumbs ride: the gallery's own for images, the
+	/// poster's `ss=1` for video — so a later promotion finds them built.
+	#[test]
+	fn thumbs_speak_the_gallerys_keys() {
+		use crate::db::probe::SourceKind::*;
+		for kind in [Raster, Raw, Vector] {
+			assert_eq!(
+				thumb_version(kind),
+				Some("type=image/webp&max=500_2".into()),
+				"{kind:?} shares the gallery's thumb key"
+			);
+		}
+		assert_eq!(
+			thumb_version(Video),
+			Some("type=image/webp&max=500_2&ss=1".into()),
+			"video skips the routinely-black frame 0"
+		);
+		for kind in [Audio, Document, Unknown] {
+			assert_eq!(thumb_version(kind), None, "{kind:?} keeps its glyph");
+		}
 	}
 
 	#[tokio::test]

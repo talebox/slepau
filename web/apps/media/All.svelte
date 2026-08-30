@@ -10,6 +10,8 @@
 	 * hierarchy is chunk's job; the counter stays flat with facets.
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
+	import { Link } from "routing";
+	import { at } from "./base";
 	import { actions, db, editing_id$, search$, kind$, sort$, view_list$, view_query, PAGE } from "./store";
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
@@ -394,6 +396,17 @@
 				{/each}
 			</nav>
 			<div class="tools">
+				<!-- The attic — the island's second room (docs/anchor.md, M2b), not
+				     another lens on the gallery: your machines' files, browsed as
+				     the folders they came in. Same island, so a Link, not app_href. -->
+				<Link class="tool" to={at("/attic")} title="Your machines' files">
+					<svg viewBox="0 0 16 16" fill="currentColor">
+						<path
+							d="M0 2a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1v7.5A2.5 2.5 0 0 1 12.5 15h-9A2.5 2.5 0 0 1 1 12.5V5a1 1 0 0 1-1-1V2zm2 3v7.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V5H2zm13-3H1v2h14V2zM5 7.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5z"
+						/>
+					</svg>
+					<span>Attic</span>
+				</Link>
 				<button
 					class="tool"
 					class:active={$sort$ === "size"}
@@ -613,11 +626,14 @@
 	/* No press-jump on the facet/tool row: the selected lens already carries the
 	   signal (`border-bottom-color`), and the global `button:active` translate
 	   reads as the whole bar shifting under a tap. */
+	/* `:global` under `.tools`: the attic door is a `Link`, whose <a> is
+	   rendered by the routing component and so misses the scope class — one
+	   set of rules covers it and the buttons alike. */
 	.lens:active,
-	.tool:active {
+	.tools :global(.tool:active) {
 		transform: none;
 	}
-	.tool {
+	.tools :global(.tool) {
 		display: flex;
 		align-items: center;
 		gap: 6px;
@@ -626,16 +642,17 @@
 		border: 1px solid transparent;
 		border-radius: 999px;
 		color: var(--text-muted);
+		text-decoration: none;
 		cursor: pointer;
 	}
-	.tool svg {
+	.tools :global(.tool svg) {
 		width: 16px;
 		height: 16px;
 	}
-	.tool:hover {
+	.tools :global(.tool:hover) {
 		color: var(--text-bright);
 	}
-	.tool.active {
+	.tools :global(.tool.active) {
 		color: var(--text-bright);
 		background: var(--selection);
 		border-color: var(--selection);

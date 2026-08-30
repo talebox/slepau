@@ -1,0 +1,428 @@
+<script>
+	/**
+	 * The attic (docs/anchor.md, M2b) — the media island's second room.
+	 * Your machines' files, browsed as the folders they came in: crumbs
+	 * across the top, one folder listing at a time, tap a file to open or
+	 * download the original.
+	 *
+	 * Read-only this wave, and honest about it: no thumbnails yet (those
+	 * arrive with the planner's attic work), so rows carry a glyph, a name,
+	 * a size and a date — which keeps a phone's DOM light — and a file is
+	 * always a plain `<a download>` first. Kinds raw bytes can show
+	 * (`preview_kind`) open inline instead on a plain tap; every modified
+	 * click, middle click and long-press stays the browser's.
+	 *
+	 * Big folders come one page at a time (`PAGE` rows) behind "Show more" —
+	 * the list door pages by name, so a 100k-file folder never lands in one
+	 * swap. The walk itself is lookups from the root, cached per mount.
+	 */
+	import { Link } from "routing";
+	import { at } from "./base";
+	import Loading from "@comps/Loading.svelte";
+	import Modal from "@comps/Modal.svelte";
+	import Empty from "./Empty.svelte";
+	import { fetchE } from "@utils/network";
+	import { bytes_to_pretty } from "@utils/utils";
+	import {
+		PAGE,
+		segments_of,
+		attic_path,
+		crumbs_of,
+		row_label,
+		next_query,
+		apply_page,
+		preview_kind,
+		row_emoji,
+		pretty_mtime,
+	} from "./attic";
+
+	/** The walk, from the route's splat (`attic/*rest`), names joined by `/`.
+	 * (The Route also passes `location`; like `All`, we don't declare it —
+	 * the walk in `rest` is all we read.) */
+	export let rest = "";
+
+	let entries = [],
+		more = false;
+	let loading = true,
+		loading_more = false,
+		error = "";
+	let dir_id = "root";
+	let scroller;
+	/** Answers landing after another walk started are dropped. */
+	let stamp = 0;
+
+	/** What's open in the viewer: `{ entry, kind, href }`, or nothing. */
+	let preview = null;
+	let preview_text;
+	const TEXT_CAP = 64 * 1024;
+
+	/**
+	 * Folders already walked to, by path — the way back up costs nothing.
+	 * Lives with the mount, so nothing goes stale across sessions.
+	 */
+	const walked = new Map();
+
+	$: segments = segments_of(rest);
+	$: crumbs = crumbs_of(segments);
+	$: load(segments);
+
+	const get_json = (url, query) => fetchE(url, { query }).then((r) => r.json());
+
+	const blob_href = (e) => `/media/blob/${e.blake3}`;
+
+	/** `bytes_to_pretty` has no word for 0 — an empty file still has a size. */
+	const pretty_size = (size) => bytes_to_pretty(size) ?? "0 B";
+
+	/** Lookup segment by segment from the root; ids are stable, names walk. */
+	async function resolve_dir(segments) {
+		let id = "root",
+			path = "";
+		for (const name of segments) {
+			path += "/" + name;
+			let row = walked.get(path);
+			if (!row) {
+				row = await get_json(`/media/tree/${id}/lookup`, { name });
+				walked.set(path, row);
+			}
+			id = row.id;
+		}
+		return id;
+	}
+
+	async function load(segments) {
+		const s = ++stamp;
+		loading = true;
+		loading_more = false;
+		error = "";
+		entries = [];
+		more = false;
+		preview = null;
+		if (scroller) scroller.scrollTop = 0;
+		try {
+			const id = await resolve_dir(segments);
+			const page = await get_json(`/media/tree/${id}/list`, next_query([]));
+			if (s !== stamp) return;
+			dir_id = id;
+			({ entries, more } = apply_page([], page));
+		} catch (e) {
+			if (s !== stamp) return;
+			error = String(e);
+		}
+		if (s === stamp) loading = false;
+	}
+
+	async function load_more() {
+		if (loading_more || !more) return;
+		loading_more = true;
+		error = "";
+		const s = stamp;
+		try {
+			const page = await get_json(
+				`/media/tree/${dir_id}/list`,
+				next_query(entries),
+			);
+			if (s !== stamp) return;
+			({ entries, more } = apply_page(entries, page));
+		} catch (e) {
+			if (s !== stamp) return;
+			error = String(e);
+		}
+		if (s === stamp) loading_more = false;
+	}
+
+	/**
+	 * A file row is a real `<a download>` — new-tab, save-as and middle
+	 * click all keep working. Only a plain tap on something the browser
+	 * can show inline is taken over.
+	 */
+	function open_file(ev, e) {
+		const kind = preview_kind(e.name);
+		if (!kind) return;
+		if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0)
+			return;
+		ev.preventDefault();
+		show_preview(e, kind);
+	}
+
+	async function show_preview(e, kind) {
+		preview = { entry: e, kind, href: blob_href(e) };
+		preview_text = undefined;
+		if (kind !== "text") return;
+		if (!e.size) {
+			preview_text = "";
+			return;
+		}
+		// The blob door honors single ranges: a huge log previews by its
+		// first slice instead of arriving whole.
+		const init =
+			e.size > TEXT_CAP ? { headers: { Range: `bytes=0-${TEXT_CAP - 1}` } } : {};
+		try {
+			const text = await fetchE(blob_href(e), init).then((r) => r.text());
+			if (preview?.entry === e) preview_text = text;
+		} catch (err) {
+			if (preview?.entry === e) preview_text = String(err);
+		}
+	}
+</script>
+
+<div class="main" bind:this={scroller}>
+	<div class="toolbar serration-pad">
+		<nav class="crumbs notch-clear" aria-label="Where you are">
+			<Link class="crumb" to={at()} title="Back to the gallery">‹ Gallery</Link>
+			{#each crumbs as c, i (c.path)}
+				<span class="sep" aria-hidden="true">/</span>
+				{#if i < crumbs.length - 1}
+					<Link class="crumb" to={at(c.path)}>{c.name}</Link>
+				{:else}
+					<span class="crumb here" aria-current="page">{c.name}</span>
+				{/if}
+			{/each}
+		</nav>
+	</div>
+
+	{#if loading}
+		<div class="hint"><Loading size="48px" /></div>
+	{:else if error && !entries.length}
+		<div class="tip fc">
+			<span>{error}</span>
+			<button on:click={() => load(segments)}>Try again</button>
+		</div>
+	{:else if !entries.length}
+		{#if segments.length <= 1}
+			<Empty
+				title="Nothing here yet — bring a machine's files over with dacru."
+				emoji="🧳"
+			/>
+		{:else}
+			<Empty title="Nothing in this folder" emoji="📁" />
+		{/if}
+	{:else}
+		<div class="rows">
+			{#each entries as e (e.name)}
+				{#if e.kind === "dir"}
+					<Link class="row" to={at(attic_path([...segments, e.name]))}>
+						<span class="glyph" aria-hidden="true">📁</span>
+						<span class="name">{row_label(segments, e.name)}</span>
+						<span class="chev" aria-hidden="true">›</span>
+					</Link>
+				{:else if e.blake3}
+					<a
+						class="row"
+						href={blob_href(e)}
+						download={e.name}
+						on:click={(ev) => open_file(ev, e)}
+					>
+						<span class="glyph" aria-hidden="true">{row_emoji(e)}</span>
+						<span class="name">{e.name}</span>
+						<span class="meta">
+							{pretty_size(e.size)}
+							{#if e.mtime}<br /><small>{pretty_mtime(e.mtime)}</small>{/if}
+						</span>
+					</a>
+				{:else}
+					<div
+						class="row inert"
+						title={e.kind === "symlink"
+							? "A link on the old machine — nothing to open here"
+							: "Still on its way"}
+					>
+						<span class="glyph" aria-hidden="true">{row_emoji(e)}</span>
+						<span class="name">{e.name}</span>
+						<span class="meta">{pretty_size(e.size)}</span>
+					</div>
+				{/if}
+			{/each}
+		</div>
+		{#if more}
+			<div class="hint">
+				{#if loading_more}
+					<Loading size="32px" />
+				{:else}
+					<button class="more" on:click={load_more}>Show more</button>
+				{/if}
+			</div>
+		{/if}
+		{#if error}
+			<div class="hint err">
+				<span>{error}</span>
+				<button on:click={load_more}>Try again</button>
+			</div>
+		{/if}
+	{/if}
+</div>
+
+{#if preview}
+	<Modal on_close={() => (preview = null)}>
+		<div class="preview fc">
+			<h3 class="pv-name">{preview.entry.name}</h3>
+			{#if preview.kind === "image"}
+				<img src={preview.href} alt={preview.entry.name} />
+			{:else if preview.kind === "video"}
+				<!-- The original bytes carry whatever they carry; there are no
+				     captions to offer. -->
+				<!-- svelte-ignore a11y-media-has-caption -->
+				<video controls src={preview.href} />
+			{:else if preview.kind === "audio"}
+				<audio controls src={preview.href} />
+			{:else if preview.kind === "text"}
+				{#if preview_text === undefined}
+					<Loading size="32px" />
+				{:else}
+					<pre>{preview_text}</pre>
+					{#if preview.entry.size > TEXT_CAP}
+						<span class="pv-note">The first 64 KB — download for the rest.</span>
+					{/if}
+				{/if}
+			{/if}
+			<div class="pv-actions">
+				<a href={preview.href} download={preview.entry.name}>Download</a>
+				<span class="pv-meta">
+					{pretty_size(preview.entry.size)}{pretty_mtime(preview.entry.mtime)
+						? ` · ${pretty_mtime(preview.entry.mtime)}`
+						: ""}
+				</span>
+			</div>
+		</div>
+	</Modal>
+{/if}
+
+<style>
+	.main {
+		position: absolute;
+		inset: 0;
+		overflow: auto;
+	}
+	.toolbar {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		background: var(--background-body);
+		padding-bottom: 4px;
+		border-bottom: 1px solid var(--border);
+	}
+	/* One line that scrolls sideways when a walk gets deep — never wraps,
+	   so the room below keeps its height on a phone. */
+	.crumbs {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		overflow-x: auto;
+		white-space: nowrap;
+	}
+	/* `:global`: the Link component renders the <a>, so it misses the
+	   scope class; the parent gates the reach. Same for `.row` below. */
+	.crumbs :global(.crumb) {
+		padding: 10px 6px;
+		color: var(--text-muted);
+		text-decoration: none;
+		flex: none;
+	}
+	.crumbs :global(a.crumb:hover) {
+		color: var(--text-bright);
+	}
+	.crumbs :global(.here) {
+		color: var(--text-bright);
+		font-weight: bold;
+	}
+	.sep {
+		color: var(--text-muted);
+		flex: none;
+	}
+	.rows {
+		display: flex;
+		flex-direction: column;
+		padding-bottom: 1em;
+	}
+	.rows :global(.row) {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 48px;
+		padding: 6px 12px;
+		border-bottom: 1px solid var(--border);
+		color: inherit;
+		text-decoration: none;
+	}
+	.rows :global(a.row:hover) {
+		background: var(--background-alt);
+	}
+	.glyph {
+		flex: none;
+		width: 1.8em;
+		text-align: center;
+	}
+	.name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.meta {
+		flex: none;
+		text-align: right;
+		color: var(--text-muted);
+		font-size: 0.85em;
+		line-height: 1.3;
+	}
+	.chev {
+		flex: none;
+		color: var(--text-muted);
+		font-size: 1.2em;
+	}
+	.inert {
+		opacity: 0.6;
+	}
+	.hint {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 1em;
+		padding: 1.5em;
+	}
+	.err {
+		color: var(--text-muted);
+	}
+	.more {
+		padding: 10px 28px;
+	}
+	.preview {
+		gap: 0.8em;
+		text-align: center;
+	}
+	.pv-name {
+		margin: 0;
+		font-size: 1em;
+		overflow-wrap: anywhere;
+	}
+	.preview img,
+	.preview video {
+		max-width: 100%;
+		max-height: 60vh;
+	}
+	.preview audio {
+		width: 100%;
+	}
+	.preview pre {
+		max-height: 55vh;
+		overflow: auto;
+		text-align: left;
+		font-size: 0.85em;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.pv-note {
+		color: var(--text-muted);
+		font-size: 0.85em;
+	}
+	.pv-actions {
+		display: flex;
+		align-items: baseline;
+		justify-content: center;
+		gap: 1em;
+	}
+	.pv-meta {
+		color: var(--text-muted);
+		font-size: 0.85em;
+	}
+</style>

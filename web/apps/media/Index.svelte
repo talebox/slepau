@@ -26,6 +26,7 @@
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import All from "./All.svelte";
+	import Attic from "./Attic.svelte";
 	import { actions, db, editing_id$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
@@ -131,6 +132,9 @@
 	<Drawer />
 
 	<Router basepath={BASE}>
+		<!-- The attic (docs/anchor.md, M2b): your machines' files, read-only.
+		     The splat is the walk — folder names from the root. -->
+		<Route path="attic/*rest" component={Attic} />
 		<Route component={All} />
 	</Router>
 

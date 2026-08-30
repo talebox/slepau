@@ -28,6 +28,10 @@ embed-web = []
 # `src/serve.rs`'s table for why each is optional rather than carried.
 samn = ["dep:samn"]
 zarci = ["dep:zarci"]
+# The librarian and the code shelf: family-optional until they've earned
+# always-carried (lanli wants an inference URL, progra wants pushers).
+lanli = ["dep:lanli"]
+progra = ["dep:progra"]
 
 [build-dependencies]
 # `build.rs` generates the front door's routing table (`routing.rs`) from
@@ -43,6 +47,8 @@ tavla = { path = "../tavla" }
 vreji = { path = "../vreji" }
 samn = { path = "../samn", optional = true }
 zarci = { path = "../zarci", optional = true }
+lanli = { path = "../lanli", optional = true }
+progra = { path = "../progra", optional = true }
 
 common.workspace = true
 pool.workspace = true

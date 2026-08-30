@@ -11,6 +11,8 @@
 //! | `vreji` | always | the records the safety screen reads, and every service writes |
 //! | `samn` | `--features samn` | talks to an nRF24/CC1101 over `/dev/gpiochip0`; a family node has no radio, and `radio_service` on a box without one is a boot-time panic waiting to happen |
 //! | `zarci` | `--features zarci` | a store-management backend. Not family estate; nothing in the walkthrough touches it |
+//! | `lanli` | `--features lanli` | the librarian (`docs/lanli.md`): derivable judgments over the attic. Wants an inference URL someday; carried when the household opts in |
+//! | `progra` | `--features progra` | the code shelf: repos as bundles in the anchor. Carried when someone pushes |
 //! | `lasna` | never | not a slepau: it is the tunnel daemon, mode-driven (`LASNA_MODE`), with its own `:7000`/`:7001` listeners and its own nginx server block. Carrying it would mean carrying a second lifecycle, not a router |
 //!
 //! ## One process, several listeners, one door
@@ -98,6 +100,18 @@ pub fn carried() -> Vec<Carried> {
 		name: zarci::serve::SERVICE,
 		has_db: true,
 		build: |rx| Box::pin(zarci::serve::build(rx)),
+	});
+	#[cfg(feature = "lanli")]
+	v.push(Carried {
+		name: lanli::serve::SERVICE,
+		has_db: true,
+		build: |rx| Box::pin(lanli::serve::build(rx)),
+	});
+	#[cfg(feature = "progra")]
+	v.push(Carried {
+		name: progra::serve::SERVICE,
+		has_db: true,
+		build: |rx| Box::pin(progra::serve::build(rx)),
 	});
 	v
 }

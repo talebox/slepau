@@ -697,9 +697,7 @@ mod tests {
 		assert_eq!(out.landed, vec![hex.clone()]);
 		let id = {
 			let db = db.read().unwrap();
-			let media = db
-				.get_by_hash(&BlobHash::from(blake3::hash(data)))
-				.unwrap();
+			let media = db.get_by_hash(&BlobHash::from(blake3::hash(data))).unwrap();
 			let id = media.read().unwrap().id;
 			assert_eq!(media.read().unwrap().tier, Tier::Kept);
 			id

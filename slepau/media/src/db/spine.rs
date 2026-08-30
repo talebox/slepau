@@ -882,19 +882,184 @@ mod test {
 		assert!(db.spine().unwrap().oplog_since(3, usize::MAX).is_empty());
 	}
 
-	/// The honesty benchmark (not a gate — run with `--ignored`): what the
-	/// v1 choice costs. Reads are the same in-memory structures as before
-	/// the transplant; the new costs are the journaled writes and the boot
-	/// load's range scan. 100k tree entries, timed.
+	/// The attic's `list` door pages with `readdir_after(parent, cursor)` —
+	/// one range scan per page. The transplant must not bend that: a wide
+	/// directory written through the spine and read back from disk pages to
+	/// the same complete, ordered listing, page by page, no dup, no miss.
+	#[test]
+	fn readdir_pages_the_same_through_a_reload() {
+		test_env::init();
+		let dir = tmp("paging");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+
+		let wide = db
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "pc", "wide"], "anna")
+			.unwrap();
+		for i in 0..1000usize {
+			db.tree_mut()
+				.upsert(
+					wide,
+					&format!("file_{i:04}"),
+					Stat {
+						kind: EntryKind::File,
+						size: i as u64,
+						mtime: i as u64,
+						..Default::default()
+					},
+					"anna",
+				)
+				.unwrap();
+		}
+		db.flush_tree("anna");
+		let whole: Vec<String> = db
+			.tree()
+			.readdir(wide)
+			.map(|(name, _)| name.to_string())
+			.collect();
+		assert_eq!(whole.len(), 1000);
+		drop(db);
+
+		// Reloaded from disk, the door's exact walk: pages of 137 from a
+		// name cursor, until an empty page says the end
+		let db = load(spine_at(&dir));
+		let mut paged: Vec<String> = Vec::new();
+		let mut cursor = String::new();
+		loop {
+			let page: Vec<String> = db
+				.tree()
+				.readdir_after(wide, &cursor)
+				.take(137)
+				.map(|(name, entry)| {
+					assert!(entry.kind == EntryKind::File);
+					name.to_string()
+				})
+				.collect();
+			let Some(last) = page.last() else { break };
+			cursor = last.clone();
+			paged.extend(page);
+		}
+		assert_eq!(paged, whole, "every page, in order, no dup, no miss");
+	}
+
+	/// The storm half of the kill -9 test — only meaningful under its
+	/// parent below, which points it at a spine via env and then kills it
+	/// mid-write. Journals one record per durable barrier, acknowledging
+	/// each in a progress file, forever.
 	#[test]
 	#[ignore]
-	fn the_honesty_benchmark_100k() {
+	fn the_kill_storm_child_runs_forever() {
+		let Some(dir) = std::env::var_os("MEDIA_SPINE_KILL_DIR") else {
+			return;
+		};
+		let dir = std::path::PathBuf::from(dir);
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let progress = dir.join("progress");
+		for i in 1u64.. {
+			db.add(test_media(i, &i.to_le_bytes().to_vec()), "storm".into());
+			db.persist_barrier();
+			// Only acknowledged (durable) work counts
+			std::fs::write(&progress, i.to_string()).unwrap();
+		}
+	}
+
+	/// Crash honesty: a real `kill -9` lands mid-storm. Whatever was
+	/// acknowledged survives, and state and log never tear — each mutation
+	/// and its op-log entry rode one transaction, so the reopened spine
+	/// holds exactly the records its journal says, no half of either.
+	#[test]
+	fn a_kill_9_mid_storm_loses_nothing_acknowledged_and_tears_nothing() {
+		test_env::init();
+		let dir = tmp("kill");
+
+		let exe = std::env::current_exe().unwrap();
+		let mut child = std::process::Command::new(exe)
+			.args([
+				"db::spine::test::the_kill_storm_child_runs_forever",
+				"--ignored",
+				"--exact",
+				"--nocapture",
+			])
+			.env("MEDIA_SPINE_KILL_DIR", &*dir)
+			.stdout(std::process::Stdio::null())
+			.stderr(std::process::Stdio::null())
+			.spawn()
+			.unwrap();
+
+		// Let it get some acknowledged writes in, then kill -9, mid-whatever
+		let progress = dir.join("progress");
+		let deadline = Instant::now() + std::time::Duration::from_secs(30);
+		let acknowledged = loop {
+			let n: u64 = std::fs::read_to_string(&progress)
+				.ok()
+				.and_then(|v| v.parse().ok())
+				.unwrap_or(0);
+			if n >= 20 {
+				break n;
+			}
+			assert!(Instant::now() < deadline, "the child never got going");
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		};
+		child.kill().unwrap(); // SIGKILL — no destructors, no goodbyes
+		child.wait().unwrap();
+
+		// The reopened spine: recovered whole, state and log in agreement
+		let spine = spine_at(&dir);
+		let data = spine.export().unwrap();
+		let record_ids: BTreeSet<MediaId> = data.media.iter().map(|m| m.id).collect();
+		let op_ids: BTreeSet<MediaId> = spine
+			.oplog_since(0, usize::MAX)
+			.iter()
+			.filter_map(|entry| match &entry.op {
+				Op::MediaAdd { media, .. } => Some(media.id),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(
+			op_ids, record_ids,
+			"a mutation and its journal entry commit together or not at all"
+		);
+		assert_eq!(
+			data.by_owner.get("storm").map(|ids| ids.len()).unwrap_or(0),
+			record_ids.len(),
+			"every surviving record kept its owner row"
+		);
+		assert!(
+			record_ids.len() as u64 >= acknowledged,
+			"acknowledged writes survive the kill: {} < {acknowledged}",
+			record_ids.len()
+		);
+	}
+
+	/// The honesty benchmark (not a gate — run with `--ignored`): what the
+	/// v1 choice costs at the anchor's scale argument. Reads are the same
+	/// in-memory structures as before the transplant; the new costs are the
+	/// journaled writes and the boot load's range scan. 200k records +
+	/// 500k tree entries, timed.
+	#[test]
+	#[ignore]
+	fn the_honesty_benchmark_200k_records_500k_entries() {
 		test_env::init();
 		let dir = tmp("bench");
 		let mut db = DB::default();
 		adopt(&mut db, spine_at(&dir));
 
-		let dirs = 100usize;
+		// 200k records, one commit each — exactly what the upload/ingest
+		// doors do per file — fsynced in batches like an ingest request
+		let records = 200_000u64;
+		let write_records = Instant::now();
+		for i in 1..=records {
+			db.add(test_media(i, &i.to_le_bytes().to_vec()), "anna".into());
+			if i % 1000 == 0 {
+				db.persist_barrier();
+			}
+		}
+		db.persist_barrier();
+		let write_records = write_records.elapsed();
+
+		let dirs = 500usize;
 		let files = 1000usize;
 		let write = Instant::now();
 		let base = db
@@ -952,6 +1117,15 @@ mod test {
 		let t = Instant::now();
 		let db = load(spine_at(&dir));
 		let boot = t.elapsed();
+		assert!(
+			db.get(MediaId::from(records)).is_some(),
+			"everything came back"
+		);
+		let t = Instant::now();
+		for i in 1..=10_000u64 {
+			std::hint::black_box(db.get(MediaId::from(i)));
+		}
+		let get_loaded = t.elapsed();
 		let t = Instant::now();
 		for _ in 0..10_000 {
 			std::hint::black_box(db.tree().stat(file));
@@ -967,10 +1141,11 @@ mod test {
 		let readdir_loaded = t.elapsed();
 
 		eprintln!(
-			"100k entries — journaled write: {write:?} ({} commits), boot load: {boot:?}, \
-			 stat x10k: {stat_live:?} live / {stat_loaded:?} loaded, \
+			"{records} records + {}k entries — journaled adds: {write_records:?}, \
+			 journaled tree writes: {write:?} ({dirs} commits), boot load: {boot:?}, \
+			 get x10k: {get_loaded:?}, stat x10k: {stat_live:?} live / {stat_loaded:?} loaded, \
 			 readdir(100): {readdir_live:?} live / {readdir_loaded:?} loaded",
-			dirs
+			dirs * files / 1000
 		);
 	}
 }

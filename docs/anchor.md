@@ -51,6 +51,14 @@ All immutable bytes flow into media — the closure anchor
 keeps its own journaled record dataset: records are small, and small
 things federate. Anything derivable is never replicated, only rebuilt.
 
+One level up, the same doctrine as a single picture: **the household
+is one graph — leaves converge, edges are the registry, mutations
+journal, everything you see is a rendered view.** Gallery, facet
+dirs, dacru's rooms, search results, exports: regenerable renderings
+over graph + journal. Only the graph is real — which is why
+organization can render as directories without ever being
+directories, and why every closure below is a walk.
+
 Each slepau then earns its keep with the one thing that is *not*
 storage: chunk with extraction and the graph, tavla with the
 inference/tool gateway, media with the anchor plus the planner, lanli
@@ -225,6 +233,17 @@ federation work — and it turns out to have six customers:
 6. **Delete safety** — `rm` answers "two notes and an album still
    point here" *before* acting, instead of dangling after.
 
+Named for what it is: the registry is the **edge table of the
+household's graph**, and ownership, claims and tree entries are typed
+edges with different powers — an owner grants gallery, quota and
+delete; a claim only keeps bytes alive and answers "who points here"
+(M0d built exactly this distinction); a tree entry is a name. Every
+customer above is a traversal: export walks the edges outward,
+backlinks read them backward, GC is mark-and-sweep over all three
+types, delete-safety is an in-degree check. A graph is a data shape,
+not an interface — the refused universal storage API stays refused;
+nobody implements anything, the walker just reads tables.
+
 Honesty line, inherited: the cross-service cut is per-dataset
 consistent, never transactional — a reference can dangle by one head
 cadence (`talebox_plan.md` accepts this for tavla→media already).
@@ -331,7 +350,8 @@ tax and get refused. The census:
 |---|---|---|
 | blob anchor (tiered media) | chunk, tavla, dacru, receipts, quota, progra-adjacent | this plan |
 | reference registry | GC, export, shares, pins, backlinks, delete-safety | one PR, six customers |
-| journal retention window (`docs/history.md`) | note history, trash, `mv` undo, proposal-accept | **promoted from parked** — M5's accept is only safe because this undo exists |
+| journal retention window (`docs/history.md`) | note history, trash, `mv` undo, proposal-accept | **promoted from parked** — M5's accept is only safe because this undo exists; the same op-log at wire length is attic replication (the honest paragraph) |
+| the have-protocol (hashes in → missing set out; batched, verified, idempotent streams) | ingest, dacru pins/offline closure, the app's uploads, pool blob replication someday | client half already in the core (`client/src/batch.rs`); one door semantic parked below |
 | pings + service account + `/x/{id}` + Resolve | lanli, search, inbox badges | exists; search proves they compose — **scoped at query time** (invariant below) |
 | one embedding space | attic organization, tavla retrieval | computed once, hash-cached |
 | inbox contract | chunk conflicts, auth approvals, organization proposals, zarci orders someday | chrome-level; `Conflicts.svelte` already crowned "the inbox" (`docs/ui/plan.md`); its soul guarded below |
@@ -494,7 +514,10 @@ seal (`common::init::backup_service`) that fits every other slepau
 does not fit a 2M-record dataset, and the pool must eventually learn
 **"big datasets journal, not snapshot"** — progra needs the same
 lesson (objects + refs natively), so that workstream is shared, not
-attic-special. Until it lands: **v1's honest promise is "your files
+attic-special. The window and the wire are one object at two lengths:
+the op-log that lets a human undo a `tree/` move is, replayed to
+another box, the replication story — which is why the log is written
+at M0b, not bolted on at M5. Until it lands: **v1's honest promise is "your files
 are off the laptops, deduped, receipted, on the household's biggest
 disk"** — already more backup than the status quo — and box-loss
 protection for the attic arrives with the pool blob story, named as
@@ -511,10 +534,14 @@ lands; the risk is named where it lives.
    scan demoted to repair tool. Media boots instantly at any scale.
    Gate: `agent test media`; existing uploads/serving unchanged.
 2. **M0b — the spine transplant.** redb behind the existing `DB` API;
-   savefile imported on first boot. **The one step that can regress a
-   working service** — the planner, stand-ins, public tier and xaccel
-   are subtle; the media tests plus the `it` suites are the gate, and
-   the API staying fixed is the mitigation.
+   savefile imported on first boot. The mutation log rides the
+   transplant: an op-log table beside the state tables, written from
+   day one — the history window (M5's undo) and attic replication
+   both read it, and retrofitting a journal onto snapshot-shaped
+   state would be a second transplant. **The one step that can
+   regress a working service** — the planner, stand-ins, public tier
+   and xaccel are subtle; the media tests plus the `it` suites are
+   the gate, and the API staying fixed is the mitigation.
 3. **M0c — tiers.** The field, tick-gating, view-gating, the `shared`
    wall (type-level), public-post births curated only. Gate: a `kept`
    record is invisible to every existing view and unpublishable by
@@ -581,6 +608,10 @@ talks to one node like any client, and nothing here touches placement.
 - **`hosts/` retention** — updated in place per run (receipts carry
   the history) or snapshotted per run? Lean: in place; receipts are
   the history.
+- **The blob door's birth semantic.** `/ingest/blobs` births a `kept`
+  record for the caller on every landed blob. Is that the protocol or
+  an ingest doorstep? Decide when the wire's second customer (pins,
+  uploads) arrives — before, not after, it copies the door.
 
 Two former residents of this list moved out: attic thumbnails were
 promoted to **M2b** and the tier vocabulary was settled by the strain

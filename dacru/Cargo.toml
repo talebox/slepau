@@ -20,6 +20,9 @@ serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true
 clap.workspace = true
+# `ingest`'s full-content hashing — the same hash the have-protocol will
+# speak next wave
+blake3.workspace = true
 # Line 1 duty: the same compile-time `REGEX_TITLE` the services read, and
 # the same NFC pin `standardize` uses — one vocabulary, zero drift
 regex.workspace = true

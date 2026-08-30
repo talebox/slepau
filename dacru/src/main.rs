@@ -5,6 +5,7 @@
 //! See `docs/dacru.md`.
 
 mod fs;
+mod ingest;
 mod names;
 mod sync;
 mod title;
@@ -54,6 +55,9 @@ enum Cmd {
 		#[arg(long)]
 		node: Option<String>,
 	},
+	/// Read a folder into a manifest and a receipt — sending to your node
+	/// arrives next
+	Ingest { dir: PathBuf },
 	/// One line about the mount's health
 	Status,
 	/// Prefetch a file's payload under the quota (arrives with the media
@@ -70,6 +74,7 @@ fn main() {
 	let code = match cli.cmd {
 		Cmd::Login { user, node } => login(&data, &user, node),
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
+		Cmd::Ingest { dir } => ingest::run(&data, &dir),
 		Cmd::Status => status(&data),
 		Cmd::Pin { .. } => {
 			eprintln!("Not yet — pins come with the media room.");

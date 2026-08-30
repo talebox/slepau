@@ -25,8 +25,8 @@ use tokio_util::io::ReaderStream;
 type ClientIp = XRealIp;
 
 use crate::db::{
-	ClaimSource, DB, DBStats, Media, MediaId, extract,
-	meta::{FileMeta, digest_to_quint},
+	ClaimSource, DB, DBStats, Media, MediaId, blobs, extract,
+	meta::{BlobHash, FileMeta},
 	plan, probe,
 	task::Task,
 	version::{Version, VersionPath, VersionReference},
@@ -97,7 +97,7 @@ pub async fn media_get(
 
 	if wants_raw {
 		// Return original path
-		path = VersionReference::to_path_in(id);
+		path = db.read().unwrap().original_path(id);
 	} else if is_guest {
 		// Originals + already built artifacts, and no planner work — the
 		// whole rule, and the reason it's one call: see
@@ -401,25 +401,36 @@ pub async fn media_get(
 /// to serve — planning, authorization, waiting on a build — still happens here;
 /// only the byte-pushing moves.
 fn accel_uri(path: &std::path::Path) -> Option<String> {
-	let prefix = MEDIA_XACCEL.as_ref()?;
-	// Proquint ids and blake3 quints (`movog_dadab_gukod_narup`), so no
-	// percent-encoding is needed — and a name that somehow isn't one falls back to
-	// streaming rather than building a URI we can't vouch for
-	let name = path.file_name()?.to_str()?;
-	if !name
-		.chars()
-		.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-	{
-		return None;
-	}
-	let root = if path.starts_with(MEDIA_FOLDER.as_str()) {
-		"original"
-	} else if path.starts_with(CACHE_FOLDER.as_str()) {
-		"cache"
+	accel_uri_with(MEDIA_XACCEL.as_ref()?, path)
+}
+
+/// [`accel_uri`] with the prefix passed in, so it's testable without the
+/// env-decided static.
+///
+/// The URI carries the file's whole path *under its root* — originals live
+/// in the blob store's fanout (`blobs/ab/cd/<hex>`) now, and nginx's
+/// `alias` maps everything after the location prefix, subdirs included.
+fn accel_uri_with(prefix: &str, path: &std::path::Path) -> Option<String> {
+	let rel = if let Ok(rel) = path.strip_prefix(MEDIA_FOLDER.as_str()) {
+		format!("original/{}", rel.to_str()?)
+	} else if let Ok(rel) = path.strip_prefix(CACHE_FOLDER.as_str()) {
+		format!("cache/{}", rel.to_str()?)
 	} else {
 		return None;
 	};
-	Some(format!("{prefix}{root}/{name}"))
+	// Proquint ids, blake3 hex and the fanout's hex pairs, `/` only between
+	// components — nothing needing percent-encoding. A path that somehow
+	// isn't shaped like that falls back to streaming rather than a URI we
+	// can't vouch for.
+	if rel.split('/').any(|part| {
+		part.is_empty()
+			|| !part
+				.chars()
+				.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+	}) {
+		return None;
+	}
+	Some(format!("{prefix}{rel}"))
 }
 
 /// A build we predict will take a while: queued, with an honest "come back in N".
@@ -484,8 +495,7 @@ async fn remove_media_files(media: &Media) -> Result<(), DbError> {
 
 	let removes = join_all(removes);
 
-	let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
-	let original = tokio::fs::remove_file(path);
+	let original = tokio::fs::remove_file(media.original_path());
 
 	let (_removes, original) = join!(removes, original);
 
@@ -828,7 +838,8 @@ pub async fn media_post(
 			return Err(err);
 		},
 	};
-	let hash = digest_to_quint(&hash);
+	let b3 = BlobHash::from(hash);
+	let hash = b3.quint();
 
 	// Dedup: identical content already stored? Reuse it, adding this user as an owner
 	// Note: bound first so the read guard drops before any await
@@ -883,17 +894,25 @@ pub async fn media_post(
 		return Ok(Json(media));
 	}
 
-	let path = path.join(id.to_quint());
-	tokio::fs::rename(&temp_path, &path).await.map_err(|e| {
-		(
-			StatusCode::INTERNAL_SERVER_ERROR,
-			format!("Rename error: {e}"),
-		)
-	})?;
+	// Land in the content-addressed store: fanout dirs, write-once,
+	// verified — see `db::blobs`. Blocking fs work (a rehash), so off the
+	// runtime.
+	let path = {
+		let temp_path = temp_path.clone();
+		tokio::task::spawn_blocking(move || blobs::land(&temp_path, &b3))
+			.await
+			.map_err(|e| {
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("Land error: {e}"),
+				)
+			})?
+			.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+	};
 
 	// Probe once, here, so every later request can be planned without IO.
 	// ffprobe blocks, keep it off the runtime.
-	let mut meta = FileMeta::from_path_parts(&path, Some(hash), Some(size));
+	let mut meta = FileMeta::from_path_parts(&path, Some(b3), Some(size));
 	{
 		let path = path.clone();
 		let mime = meta._type.clone();
@@ -973,7 +992,7 @@ mod tests {
 			"alice".into(),
 		);
 		let id = media.read().unwrap().id;
-		let path = VersionReference::to_path_in(id);
+		let path = db.read().unwrap().original_path(id);
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
 		fs::write(&path, &data).unwrap();
 		id
@@ -1076,6 +1095,83 @@ mod tests {
 			.map(|r| r.bytes)
 			.collect();
 		assert_eq!(bytes, vec![Some(4), Some(2)], "bytes moved, in order");
+	}
+
+	/// An upload lands in the content-addressed store: fanout path, the
+	/// full hash on the record, nothing flat in `MEDIA_FOLDER`.
+	#[tokio::test]
+	async fn upload_lands_in_the_blob_store() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+		let data = b"blob store landing".to_vec();
+
+		let posted = media_post(
+			Extension(db.clone()),
+			Extension(tx_resource),
+			// Not "alice": the test log is one folder for the whole binary,
+			// and her upload tests count bytes by user
+			Extension(user("blob_lander")),
+			test_ip(),
+			HeaderMap::new(),
+			Body::from(data.clone()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+		let media = db
+			.read()
+			.unwrap()
+			.get_all("blob_lander")
+			.pop()
+			.map(Media::from);
+		let media = media.expect("the upload made alice a record");
+
+		let b3 = media.meta.b3().expect("records carry the full hash now");
+		assert_eq!(b3, BlobHash::from(blake3::hash(&data)));
+		let blob = blobs::path(&b3);
+		assert_eq!(
+			fs::read(&blob).unwrap(),
+			data,
+			"the bytes landed in the fanout"
+		);
+		assert_eq!(media.original_path(), blob);
+		assert!(
+			!blobs::legacy_path(media.id).exists(),
+			"nothing lands flat anymore"
+		);
+	}
+
+	/// X-Accel URIs carry the file's path under its root — the fanout's
+	/// subdirs included — and refuse anything not shaped like our names.
+	#[test]
+	fn accel_uris_carry_the_fanout_subpath() {
+		crate::test_env::init();
+		let b3 = BlobHash::from(blake3::hash(b"accel"));
+		let hex = b3.hex();
+		assert_eq!(
+			accel_uri_with("/_media/", &blobs::path(&b3)),
+			Some(format!(
+				"/_media/original/blobs/{}/{}/{hex}",
+				&hex[0..2],
+				&hex[2..4]
+			))
+		);
+		// Cache artifacts stay flat under their own root
+		let artifact = std::path::Path::new(CACHE_FOLDER.as_str()).join("movog_dadab");
+		assert_eq!(
+			accel_uri_with("/_media/", &artifact),
+			Some("/_media/cache/movog_dadab".into())
+		);
+		// A name we can't vouch for streams instead
+		let part = std::path::Path::new(MEDIA_FOLDER.as_str()).join("babab_dabab.part");
+		assert_eq!(accel_uri_with("/_media/", &part), None);
+		// Outside both roots: never
+		assert_eq!(
+			accel_uri_with("/_media/", std::path::Path::new("/etc/passwd")),
+			None
+		);
 	}
 
 	#[test]

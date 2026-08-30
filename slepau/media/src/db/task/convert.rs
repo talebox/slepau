@@ -6,7 +6,7 @@ use std::{
 use common::utils::{DbError, LockedAtomic};
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use log::{error, info};
-use media::{CACHE_FOLDER, MEDIA_FOLDER};
+use media::CACHE_FOLDER;
 
 use crate::db::{
 	DB,
@@ -41,7 +41,7 @@ pub fn do_convert(
 	// Idempotent: parallel tasks (the worker pool spawns several at once) all
 	// race to create the cache folder, and `create_dir` panics on EEXIST.
 	std::fs::create_dir_all(out_folder).expect("Should be able to mkdir?");
-	let path_in = std::path::Path::new(MEDIA_FOLDER.as_str()).join(_ref.filename_in());
+	let path_in = db.read().unwrap().original_path(_ref.id);
 	let path_out = out_folder.join(_ref.filename_out());
 	// Written with a `.part` suffix first: a crash never leaves a file that
 	// looks complete, the rename is atomic, and cache_sweep reaps leftovers

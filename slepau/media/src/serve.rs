@@ -64,14 +64,20 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let db = common::init::init::<db::DB>(conf).await;
 	// info!("{db:?}");
 	let db = Arc::new(RwLock::new(db));
-	let load_existing_handle;
+	let maintenance_handle;
 	{
 		let db = db.clone();
 		let mut shutdown_rx = shutdown_rx.clone();
-		load_existing_handle = tokio::spawn(async move {
+		maintenance_handle = tokio::spawn(async move {
 			let scan_db = db.clone();
 			tokio::task::spawn_blocking(move || {
-				db::def::load_existing(scan_db.clone());
+				// The DB is the truth about what exists — no folder scan at
+				// boot (`load_existing` demoted to a repair tool). What's
+				// left is cheap at any scale: crashed uploads' leftovers,
+				// the one-time move of pre-fanout originals into the blob
+				// store, cache orphans.
+				db::def::clean_parts();
+				db::def::migrate_legacy(&scan_db);
 				db::def::cache_sweep(&scan_db.read().unwrap());
 			})
 			.await
@@ -180,7 +186,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	Slepau::bind(
 		conf,
 		app,
-		vec![conversion_service, load_existing_handle, backup],
+		vec![conversion_service, maintenance_handle, backup],
 		Box::new(move || {
 			save_db(conf, &db, true);
 			cache.read().unwrap().save(conf);

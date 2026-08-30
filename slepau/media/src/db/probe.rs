@@ -2,7 +2,6 @@ use std::{path::Path, time::Duration};
 
 use common::utils::LockedAtomic;
 use log::info;
-use media::MEDIA_FOLDER;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -328,7 +327,7 @@ pub async fn probe_sweep(db: LockedAtomic<DB>, shutdown: &mut watch::Receiver<()
 			if shutdown.has_changed().unwrap_or(true) {
 				return;
 			}
-			let path = std::path::Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint());
+			let path = db.read().unwrap().original_path(id);
 			let probed = tokio::task::spawn_blocking(move || {
 				let meta = super::meta::FileMeta::from_path(&path);
 				probe_path(&path, &meta._type, meta.exif.as_ref())

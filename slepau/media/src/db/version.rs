@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fmt::Display, path::PathBuf, str::FromStr};
 
 use common::utils::DbError;
-use media::{CACHE_FOLDER, MEDIA_FOLDER};
+use media::CACHE_FOLDER;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -423,14 +423,12 @@ impl From<(MediaId, VersionString)> for VersionReference {
 	fn from((id, version): (MediaId, VersionString)) -> Self { Self { id, version } }
 }
 impl VersionReference {
-	pub fn path_in(&self) -> PathBuf { VersionReference::to_path_in(self.id) }
-	pub fn to_path_in(id: MediaId) -> PathBuf {
-		std::path::Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint())
-	}
+	// The original's path is the *record's* to answer now, not the id's:
+	// blobs are content-addressed (`db::blobs`), so resolving it takes the
+	// media's full hash — see `Media::original_path`/`DB::original_path`.
 	pub fn path_out(&self) -> PathBuf {
 		std::path::Path::new(CACHE_FOLDER.as_str()).join(self.filename_out())
 	}
-	pub fn filename_in(&self) -> String { self.id.to_quint() }
 	/// Stable across compiler versions, so cache files survive upgrades
 	pub fn filename_out(&self) -> String {
 		hash_stable(format!("{}:{}", self.id, self.version).as_bytes()).to_quint()

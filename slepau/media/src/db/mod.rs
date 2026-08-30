@@ -15,6 +15,7 @@ use self::{
 	version::VersionString,
 };
 
+pub mod blobs;
 pub mod def;
 pub mod extract;
 pub mod meta;
@@ -126,6 +127,19 @@ impl From<(MediaId, &PathBuf)> for Media {
 			meta: meta::FileMeta::from_path(path),
 			..Default::default()
 		}
+	}
+}
+
+impl Media {
+	/// The original's on-disk home: the blob store when the record knows
+	/// its full hash, the legacy flat file until the boot migration fills
+	/// it in — see [`blobs`].
+	pub fn original_path(&self) -> PathBuf {
+		self
+			.meta
+			.b3()
+			.map(|b3| blobs::path(&b3))
+			.unwrap_or_else(|| blobs::legacy_path(self.id))
 	}
 }
 

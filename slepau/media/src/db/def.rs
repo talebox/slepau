@@ -13,7 +13,7 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, MediaStats, VersionInfo,
+	ClaimSource, DB, Media, MediaId, MediaStats, VersionInfo, blobs,
 	plan::{self, Plan, VERSIONS_CAP},
 	task::{Task, TaskCriteria, TaskQuery},
 	version::{VersionPath, VersionReference, VersionString},
@@ -58,7 +58,7 @@ impl DB {
 			plan::plan(&media.meta, &request, &media.versions)
 		};
 		match plan {
-			Plan::ServeOriginal => VersionPath::Ready(VersionReference::to_path_in(id)),
+			Plan::ServeOriginal => VersionPath::Ready(media.read().unwrap().original_path()),
 			Plan::Invalid(e) => VersionPath::Failed(e),
 			Plan::ServeExisting(key) => resolve_key(&media, id, key),
 			Plan::Remux(v) | Plan::Transcode(v) => resolve_key(&media, id, (&v).into()),
@@ -110,7 +110,18 @@ impl DB {
 			}
 		}
 
-		(VersionReference::to_path_in(id), is_final, None)
+		(self.original_path(id), is_final, None)
+	}
+
+	/// Where media `id`'s original bytes live: the blob store when the
+	/// record knows its full hash, the legacy flat file until the boot
+	/// migration fills it in. Unknown ids resolve to the legacy path —
+	/// which won't exist, so opening it stays the 404 it always was.
+	pub fn original_path(&self, id: MediaId) -> PathBuf {
+		self
+			.get(id)
+			.map(|m| m.read().unwrap().original_path())
+			.unwrap_or_else(|| blobs::legacy_path(id))
 	}
 
 	/// The version an empty request resolves to for this media, if any.
@@ -163,7 +174,7 @@ impl DB {
 		version: &VersionString,
 	) -> Result<(PathBuf, bool), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		let original = VersionReference::to_path_in(id);
+		let original = media.read().unwrap().original_path();
 
 		let wanted = if version.0.is_empty() {
 			// An empty request means "whatever this media's default is";
@@ -203,7 +214,7 @@ impl DB {
 			plan::Standin::Artifact(key) => {
 				VersionReference::from((_ref.id, key.clone())).path_out()
 			},
-			plan::Standin::Original => VersionReference::to_path_in(_ref.id),
+			plan::Standin::Original => media.read().unwrap().original_path(),
 		};
 		if !path.exists() {
 			return None;
@@ -607,29 +618,110 @@ fn resolve_key(
 	}
 }
 
+/// Reaps `*.part` leftovers from uploads that crashed mid-stream. Top
+/// level only — that's where uploads stage — so it stays cheap at any
+/// blob-store size.
+pub fn clean_parts() {
+	let Ok(entries) = std::fs::read_dir(std::path::Path::new(MEDIA_FOLDER.as_str())) else {
+		return;
+	};
+	for entry in entries.flatten() {
+		let name = entry.file_name();
+		if name.to_str().is_some_and(|n| n.ends_with(".part")) {
+			info!(
+				"Removing leftover partial upload '{}'",
+				name.to_string_lossy()
+			);
+			std::fs::remove_file(entry.path()).ok();
+		}
+	}
+}
+
+/// The one-time move of pre-fanout originals into the blob store: every
+/// record that doesn't know its full hash gets its flat file rehashed,
+/// linked into the fanout and updated. Driven by the records — no folder
+/// scan — so once everyone has moved this is a no-op and boot is instant
+/// at any scale.
+pub fn migrate_legacy(db: &LockedAtomic<DB>) {
+	let pending: Vec<LockedAtomic<Media>> = {
+		let db = db.read().unwrap();
+		db.media
+			.values()
+			.filter(|m| m.read().unwrap().meta.b3().is_none())
+			.cloned()
+			.collect()
+	};
+	if pending.is_empty() {
+		return;
+	}
+	let mut moved = 0usize;
+	for media in pending {
+		let (id, old_hash) = {
+			let m = media.read().unwrap();
+			(m.id, m.meta.hash())
+		};
+		let flat = blobs::legacy_path(id);
+		// Nothing on disk to move: the record keeps answering the 404 it
+		// already did, and `load_existing` stays the repair tool for strays
+		let Ok(b3) = blobs::hash_file(&flat) else {
+			continue;
+		};
+		if b3.quint() != old_hash {
+			log::warn!(
+				"Legacy original {id} hashes to {} — its record disagreed; the file wins.",
+				b3.hex()
+			);
+		}
+		// Into the store first, record second, flat file last — no window
+		// where a request can see neither file
+		if let Err(e) = blobs::stage(&flat, &b3) {
+			log::warn!("Couldn't move legacy original {id} into the blob store: {e}");
+			continue;
+		}
+		{
+			// The record learns its full hash; the dedup index follows it
+			let mut db = db.write().unwrap();
+			let mut m = media.write().unwrap();
+			db.by_hash.remove(&m.meta.hash());
+			m.meta.set_b3(b3);
+			db.by_hash.insert(m.meta.hash(), id);
+		}
+		std::fs::remove_file(&flat).ok();
+		moved += 1;
+	}
+	info!("Moved {moved} legacy original(s) into the blob store.");
+}
+
+/// The repair tool the boot scan demoted into (docs/anchor.md M0a): adopts
+/// originals sitting flat in `MEDIA_FOLDER` that the DB doesn't know — a
+/// crash that lost the savefile, a hand-copied file. Not run at boot; the
+/// DB is the truth about what exists.
 pub fn load_existing(db: LockedAtomic<DB>) {
+	clean_parts();
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if let Ok(entries) = std::fs::read_dir(path) {
 		for entry in entries.flatten() {
 			let name = entry.file_name();
 			let Some(name) = name.to_str() else { continue };
-			// Leftover from an upload that crashed mid-stream
-			if name.ends_with(".part") {
-				info!("Removing leftover partial upload '{}'", name);
-				std::fs::remove_file(entry.path()).ok();
-				continue;
-			}
 			let Ok(id) = MediaId::from_quint(name) else {
 				continue;
 			};
-			// Only add if we can't find it in the DB;
-			if db.read().unwrap().get(id).is_none() {
-				db.write()
-					.unwrap()
-					.add((id, &entry.path()).into(), MEDIA_LEGACY_OWNER.clone());
+			// Known ids are `migrate_legacy`'s, below
+			if db.read().unwrap().get(id).is_some() {
+				continue;
 			}
+			let media = Media::from((id, &entry.path()));
+			let Some(b3) = media.meta.b3() else { continue };
+			// Same order as the migration: store, record, then the flat file
+			if blobs::stage(&entry.path(), &b3).is_err() {
+				continue;
+			}
+			db.write().unwrap().add(media, MEDIA_LEGACY_OWNER.clone());
+			std::fs::remove_file(entry.path()).ok();
 		}
 	}
+	// Known records still pointing at flat files come along too
+	migrate_legacy(&db);
 }
 
 /// Removes cache files that no media version references anymore
@@ -813,7 +905,12 @@ mod test {
 	use media::test_env;
 
 	use super::*;
-	use crate::db::{VersionInfo, meta::FileMeta, probe::SourceKind, task::Task};
+	use crate::db::{
+		VersionInfo,
+		meta::{BlobHash, FileMeta, hash_stable},
+		probe::SourceKind,
+		task::Task,
+	};
 
 	// Every test in here can reach `MEDIA_FOLDER`/`CACHE_FOLDER`, directly or
 	// through one of `DB`'s path helpers. They default to paths relative to
@@ -1062,6 +1159,63 @@ mod test {
 		assert!(db.claims.is_empty());
 	}
 
+	/// M0a's one-time migration: a record from before the blob store (flat
+	/// file named by id, no full hash) gets rehashed, moved into the fanout
+	/// and taught its full hash — once; the next boot has nothing to do.
+	#[test]
+	fn legacy_originals_move_into_the_blob_store_once() {
+		test_env::init();
+		let data = b"legacy bytes".to_vec();
+		// A record as an old savefile would hold it: quint hash only, no `b3`
+		let media: Media = serde_json::from_value(serde_json::json!({
+			"id": MediaId::from(77u64).to_quint(),
+			"meta": {
+				"hash": hash_stable(&data).to_quint(),
+				"size": data.len(),
+				"type": "image/png",
+			},
+		}))
+		.unwrap();
+		let id = media.id;
+		assert!(media.meta.b3().is_none(), "the savefile predates the store");
+
+		let db = Arc::new(RwLock::new(DB::default()));
+		db.write().unwrap().add(media, "alice".into());
+		// …with its original sitting flat in `MEDIA_FOLDER`, named by id
+		let flat = blobs::legacy_path(id);
+		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
+		std::fs::write(&flat, &data).unwrap();
+		assert_eq!(
+			db.read().unwrap().original_path(id),
+			flat,
+			"until the migration runs, the record points at the flat file"
+		);
+
+		migrate_legacy(&db);
+
+		let b3 = {
+			let media = db.read().unwrap().get(id).unwrap();
+			let b3 = media.read().unwrap().meta.b3();
+			b3.expect("the record learned its full hash")
+		};
+		assert_eq!(b3, BlobHash::from(blake3::hash(&data)));
+		let blob = blobs::path(&b3);
+		assert_eq!(std::fs::read(&blob).unwrap(), data);
+		assert!(!flat.exists(), "the flat file moved, not copied");
+		assert_eq!(db.read().unwrap().original_path(id), blob);
+		// Dedup still finds it by the short hash
+		assert!(
+			db.read()
+				.unwrap()
+				.get_by_hash(&hash_stable(&data))
+				.is_some()
+		);
+
+		// A second run is the no-op that makes boot instant
+		migrate_legacy(&db);
+		assert_eq!(std::fs::read(&blob).unwrap(), data);
+	}
+
 	#[test]
 	fn queue_merges_by_reference() {
 		test_env::init();
@@ -1167,7 +1321,7 @@ mod test {
 			.id;
 
 		let (path, is_final, _eta) = db.default_version_path(id);
-		assert_eq!(path, VersionReference::to_path_in(id));
+		assert_eq!(path, db.original_path(id));
 		assert!(
 			!is_final,
 			"an original served while its default builds must not be cached forever"
@@ -1469,13 +1623,13 @@ mod test {
 		// Both `audio` and `audio/mpeg` match an mp3; the specific one wins, and
 		// it says "serve the original" — mp3→aac is lossy→lossy for zero gain
 		let (path, is_final, _) = db.default_version_path(mp3);
-		assert_eq!(path, VersionReference::to_path_in(mp3));
+		assert_eq!(path, db.original_path(mp3));
 		assert!(is_final, "an mp3 *is* its own default, nothing is building");
 		assert_eq!(db.tasks_len(), queued, "and nothing new was queued");
 
 		// flac only matches `audio`, so it gets a web-safe version built
 		let (path, is_final, _) = db.default_version_path(flac);
-		assert_eq!(path, VersionReference::to_path_in(flac));
+		assert_eq!(path, db.original_path(flac));
 		assert!(!is_final, "the original is standing in while aac builds");
 		assert_eq!(db.tasks_len(), queued + 1);
 	}
@@ -1644,7 +1798,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let id = png(&mut db, 31);
-		let original = VersionReference::to_path_in(id);
+		let original = db.original_path(id);
 		// The upload's own pre-warm is already queued; what must not move is
 		// this number
 		let queued = db.tasks_len();
@@ -1687,8 +1841,10 @@ mod test {
 		);
 		assert_eq!(db.tasks_len(), queued);
 
-		// `raw`-equivalent: the original itself is always servable
-		assert!(std::path::Path::new(&original).ends_with(id.to_quint()));
+		// `raw`-equivalent: the original itself is always servable, from the
+		// content-addressed store
+		let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+		assert_eq!(original, blobs::path(&b3));
 
 		// An unknown media is a deterministic refusal, not a queued build
 		assert!(matches!(

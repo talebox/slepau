@@ -43,18 +43,53 @@ pub fn digest_to_quint(digest: &blake3::Hash) -> Proquint<u64> {
 	u64::from_le_bytes(bytes).into()
 }
 pub fn hash_stable(data: &[u8]) -> Proquint<u64> { digest_to_quint(&blake3::hash(data)) }
-/// Streams the file through the hasher, no full-file buffering
-fn hash_path(path: &PathBuf) -> Option<Proquint<u64>> {
-	let mut file = std::fs::File::open(path).ok()?;
-	let mut hasher = blake3::Hasher::new();
-	std::io::copy(&mut file, &mut hasher).ok()?;
-	Some(digest_to_quint(&hasher.finalize()))
+
+/// A full blake3 content hash — the blob store's address
+/// ([`super::blobs::path`], `blobs/ab/cd/<hex>`), lowercase hex on the wire.
+///
+/// The short quint hash ([`digest_to_quint`]) stays what it was: the dedup
+/// index key and the cache-filename alphabet. This is the one records carry
+/// so the bytes can be found, verified and (later) synced by content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BlobHash([u8; 32]);
+
+impl BlobHash {
+	pub fn hex(&self) -> String { blake3::Hash::from(self.0).to_hex().to_string() }
+	/// The first 8 bytes as a quint — the legacy short hash, kept in
+	/// lockstep so the dedup index can never disagree with the store.
+	pub fn quint(&self) -> Proquint<u64> { digest_to_quint(&blake3::Hash::from(self.0)) }
+}
+impl From<blake3::Hash> for BlobHash {
+	fn from(h: blake3::Hash) -> Self { Self(*h.as_bytes()) }
+}
+impl std::str::FromStr for BlobHash {
+	type Err = blake3::HexError;
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		blake3::Hash::from_hex(s).map(Into::into)
+	}
+}
+impl Serialize for BlobHash {
+	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		serializer.serialize_str(&self.hex())
+	}
+}
+impl<'de> Deserialize<'de> for BlobHash {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let s = String::deserialize(deserializer)?;
+		s.parse().map_err(serde::de::Error::custom)
+	}
 }
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct FileMeta {
 	hash: Proquint<u64>,
+	/// Full blake3 of the content — where the original lives in the blob
+	/// store. `None` only on records from before the store existed, until
+	/// the boot migration ([`super::def::migrate_legacy`]) rehashes their
+	/// flat files and fills it in.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	b3: Option<BlobHash>,
 	pub size: u64,
 	/// Mime type
 	#[serde(rename = "type")]
@@ -73,9 +108,11 @@ impl From<&Vec<u8>> for FileMeta {
 		let _type = infer::get(value);
 		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
 		let extra = Exif::from_img(value);
+		let b3 = BlobHash::from(blake3::hash(value));
 
 		Self {
-			hash: hash_stable(value),
+			hash: b3.quint(),
+			b3: Some(b3),
 			size: value.len().try_into().unwrap(),
 			_type: mime_type.into(),
 			probe: None,
@@ -86,22 +123,31 @@ impl From<&Vec<u8>> for FileMeta {
 
 impl FileMeta {
 	pub fn hash(&self) -> Proquint<u64> { self.hash }
+	pub fn b3(&self) -> Option<BlobHash> { self.b3 }
+	/// Learns the full hash (the migration's write); the short hash follows
+	/// so the dedup index can't disagree with the store.
+	pub fn set_b3(&mut self, b3: BlobHash) {
+		self.hash = b3.quint();
+		self.b3 = Some(b3);
+	}
 
 	pub fn from_path(path: &PathBuf) -> Self { Self::from_path_parts(path, None, None) }
 
-	/// `hash`/`size` can be given when already known (e.g. computed while streaming an upload),
+	/// `b3`/`size` can be given when already known (e.g. computed while streaming an upload),
 	/// otherwise the file is (streamingly) hashed and statted.
 	pub fn from_path_parts(
 		path: &PathBuf,
-		hash: Option<Proquint<u64>>,
+		b3: Option<BlobHash>,
 		size: Option<u64>,
 	) -> Self {
 		let _type = infer::get_from_path(path).ok().flatten();
 		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
 		let extra = Exif::from_path(path);
+		let b3 = b3.or_else(|| super::blobs::hash_file(path).ok());
 
 		Self {
-			hash: hash.or_else(|| hash_path(path)).unwrap_or_default(),
+			hash: b3.map(|b3| b3.quint()).unwrap_or_default(),
+			b3,
 			size: size
 				.or_else(|| std::fs::metadata(path).map(|v| v.len()).ok())
 				.unwrap_or_default(),

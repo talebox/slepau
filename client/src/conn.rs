@@ -2261,6 +2261,85 @@ pub(crate) async fn post_raw(
 	Ok((status, body.to_owned()))
 }
 
+/// One GET, hand-rolled the way [`login`] is and for the same reason: one
+/// TLS stack for the whole core. **Binary-safe** — the blob door answers
+/// raw bytes, and a lossy string round-trip would corrupt them — which is
+/// why this returns `Vec<u8>` where [`post_raw`] returns text. The mount's
+/// read doors (`crate::hosts`) ride here.
+pub(crate) async fn get_raw(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+	let (_, host, port) = cfg.address()?;
+	let mut stream = open(cfg).await?;
+	let mut head =
+		format!("GET {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\nconnection: close\r\n");
+	if let Some(token) = token {
+		head.push_str(&format!("cookie: auth={token}\r\n"));
+	}
+	head.push_str("\r\n");
+	stream
+		.write_all(head.as_bytes())
+		.await
+		.map_err(|err| format!("Couldn't ask {host}: {err}"))?;
+	stream.flush().await.ok();
+
+	// `connection: close` means read to EOF, as login does
+	let mut raw = Vec::new();
+	stream
+		.read_to_end(&mut raw)
+		.await
+		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	let at = raw
+		.windows(4)
+		.position(|w| w == b"\r\n\r\n")
+		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	let head = String::from_utf8_lossy(&raw[..at]);
+	let status = head
+		.lines()
+		.next()
+		.and_then(|l| l.split_whitespace().nth(1))
+		.and_then(|c| c.parse::<u16>().ok())
+		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	let body = &raw[at + 4..];
+	// A proxy in front (the node's own door) may re-frame the body chunked;
+	// the framing is not the bytes
+	let chunked = head.lines().any(|l| {
+		l.split_once(':').is_some_and(|(k, v)| {
+			k.trim().eq_ignore_ascii_case("transfer-encoding")
+				&& v.trim().eq_ignore_ascii_case("chunked")
+		})
+	});
+	let body = if chunked {
+		unchunk(body).ok_or_else(|| format!("{host}'s answer didn't make sense"))?
+	} else {
+		body.to_vec()
+	};
+	Ok((status, body))
+}
+
+/// Undoes `transfer-encoding: chunked` framing: `<hex len>\r\n<bytes>\r\n`
+/// until a zero-length chunk. `None` when the framing lies.
+fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
+	let mut out = Vec::new();
+	loop {
+		let line_end = body.windows(2).position(|w| w == b"\r\n")?;
+		let size_line = std::str::from_utf8(&body[..line_end]).ok()?;
+		// Chunk extensions (`;…`) are legal and ignorable
+		let size = usize::from_str_radix(size_line.split(';').next()?.trim(), 16).ok()?;
+		body = &body[line_end + 2..];
+		if size == 0 {
+			return Some(out);
+		}
+		if body.len() < size + 2 {
+			return None;
+		}
+		out.extend_from_slice(&body[..size]);
+		body = &body[size + 2..];
+	}
+}
+
 impl Posted {
 	/// What an upload's HTTP answer means for the entry that produced it.
 	///

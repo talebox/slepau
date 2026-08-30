@@ -45,6 +45,7 @@ mod exit_readable;
 mod first_boot;
 mod ingest;
 mod join_ceremony;
+mod mount_hosts;
 mod one_binary;
 mod promises;
 mod recovery;

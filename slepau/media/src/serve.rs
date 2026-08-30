@@ -28,7 +28,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, ingest, socket};
+use crate::{attic, db, ends, ingest, socket};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -153,6 +153,30 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route(
 			"/media/ingest/tree",
 			post(ingest::tree).layer(short_timeout()),
+		)
+		// The mount's read doors (docs/anchor.md M2): the tree walk dacru's
+		// hosts/ room readdirs and stats through, and the blob fetch its
+		// open() faults bytes in with. Logged-in, like the ingest doors.
+		.route("/tree/{id}", get(attic::stat).layer(short_timeout()))
+		.route("/media/tree/{id}", get(attic::stat).layer(short_timeout()))
+		.route("/tree/{id}/list", get(attic::list).layer(short_timeout()))
+		.route(
+			"/media/tree/{id}/list",
+			get(attic::list).layer(short_timeout()),
+		)
+		.route(
+			"/tree/{id}/lookup",
+			get(attic::lookup).layer(short_timeout()),
+		)
+		.route(
+			"/media/tree/{id}/lookup",
+			get(attic::lookup).layer(short_timeout()),
+		)
+		// Big and slow like downloads: a blob can be a video
+		.route("/blob/{hash}", get(attic::blob).layer(media_timeout()))
+		.route(
+			"/media/blob/{hash}",
+			get(attic::blob).layer(media_timeout()),
 		)
 		.route(
 			"/stream",

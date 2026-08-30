@@ -1,0 +1,672 @@
+//! The mount's read doors (docs/anchor.md, M2 — "the union, mounted"):
+//! the tree walk and the blob fetch dacru's `hosts/` room reads through.
+//! All GET, all logged-in like the ingest doors they mirror, registered
+//! bare and `/media`-prefixed like everything else:
+//!
+//! - `GET /tree/{id}` — one entry, statted. `{id}` is a quint, or `root`
+//!   (the fixed top every walk starts from).
+//! - `GET /tree/{id}/list?after=&limit=` — one page of a directory,
+//!   sorted by name: names + kinds + sizes + mtimes + ids + hashes in one
+//!   call, ≤[`MAX_PAGE`] rows per page — a 100k-file dir is ten calls,
+//!   not 100k. `after` is the last name of the previous page.
+//! - `GET /tree/{id}/lookup?name=x` — one child, by name.
+//! - `GET /blob/{hash}` — the bytes behind a full blake3, for a user who
+//!   owns a record of them (kept or curated — the attic and the gallery
+//!   both count; a claim doesn't). Single ranges honored, like the media
+//!   door's.
+//!
+//! Shaped for a FUSE client on purpose: a listing row carries everything
+//! `readdir` *and* the `stat`s behind it need, so a file manager opening
+//! a directory costs pages, not round trips per file.
+
+use auth::UserClaims;
+use axum::{
+	Extension, Json,
+	body::Body,
+	extract::{Path, Query},
+	http::{HeaderMap, HeaderValue, header},
+	response::{IntoResponse, Response},
+};
+use axum_extra::{TypedHeader, headers};
+use common::{client_ip::ClientIp, utils::LockedAtomic, vreji::log_actor_id_bytes};
+use hyper::StatusCode;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
+
+use crate::db::{
+	DB, blobs as store,
+	meta::BlobHash,
+	tree::{Entry, EntryId, EntryKind, Tree},
+};
+
+/// Rows per `list` page, and its cap — one bite, like the ingest doors.
+const MAX_PAGE: usize = 10_000;
+
+/// The read doors are for people, not for the logged-out world.
+fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
+	if user_claims.user == "public" {
+		return Err((
+			StatusCode::FORBIDDEN,
+			"You need to be logged in to browse your files.".into(),
+		));
+	}
+	Ok(())
+}
+
+/// 404, and nothing more: whether an entry exists is its owner's business.
+fn nothing() -> (StatusCode, String) { (StatusCode::NOT_FOUND, "Nothing there.".into()) }
+
+/// `{id}`: a quint, or `root` — so a client can start walking without
+/// knowing how the root spells itself.
+fn entry_id(id: &str) -> Result<EntryId, (StatusCode, String)> {
+	if id == "root" {
+		return Ok(Tree::root());
+	}
+	id.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			format!("'{id}' isn't an entry id — a quint, or 'root'."),
+		)
+	})
+}
+
+/// One entry as a mount reads it: everything `readdir` + `stat` need.
+/// `name` is the edge's, empty on a stat-by-id (names live on edges,
+/// not entries).
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Row {
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub name: String,
+	pub id: EntryId,
+	pub kind: EntryKind,
+	pub size: u64,
+	/// Nanoseconds since epoch, as the source machine reported it.
+	pub mtime: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub blake3: Option<BlobHash>,
+}
+impl Row {
+	fn of(name: &str, e: &Entry) -> Self {
+		Self {
+			name: name.into(),
+			id: e.id,
+			kind: e.kind,
+			size: e.size,
+			mtime: e.mtime,
+			blake3: e.blob,
+		}
+	}
+}
+
+/// One point lookup: the entry behind an id.
+pub async fn stat(
+	Path(id): Path<String>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Row>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let id = entry_id(&id)?;
+	let db = db.read().unwrap();
+	let entry = db.tree().stat(id).ok_or_else(nothing)?;
+	Ok(Json(Row::of("", entry)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ListQuery {
+	/// The last name of the previous page — resume just past it.
+	after: String,
+	limit: Option<usize>,
+}
+#[derive(Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct Page {
+	pub entries: Vec<Row>,
+	/// Another page follows — ask again with `after` = the last name here.
+	pub more: bool,
+}
+
+/// One page of a directory, sorted by name.
+pub async fn list(
+	Path(id): Path<String>,
+	Query(query): Query<ListQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Page>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let id = entry_id(&id)?;
+	let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
+	let db = db.read().unwrap();
+	let tree = db.tree();
+	let dir = tree.stat(id).ok_or_else(nothing)?;
+	if dir.kind != EntryKind::Dir {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"That's a file, not a folder.".into(),
+		));
+	}
+	// One extra row answers "is there more?" without a count query
+	let mut entries: Vec<Row> = tree
+		.readdir_after(id, &query.after)
+		.take(limit + 1)
+		.map(|(name, e)| Row::of(name, e))
+		.collect();
+	let more = entries.len() > limit;
+	entries.truncate(limit);
+	Ok(Json(Page { entries, more }))
+}
+
+#[derive(Deserialize)]
+pub struct LookupQuery {
+	name: String,
+}
+
+/// One child of a directory, by name — the `lookup` syscall's shape.
+pub async fn lookup(
+	Path(id): Path<String>,
+	Query(query): Query<LookupQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Row>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let id = entry_id(&id)?;
+	let db = db.read().unwrap();
+	let tree = db.tree();
+	let entry = tree
+		.lookup(id, &query.name)
+		.and_then(|child| tree.stat(child))
+		.ok_or_else(nothing)?;
+	Ok(Json(Row::of(&query.name, entry)))
+}
+
+/// The bytes behind a full blake3, for a user who owns them.
+///
+/// An address is not a credential: the caller must hold a record for the
+/// content (kept or curated — dedup means several people can). 404 and not
+/// 403 for everyone else, because whether bytes exist here is their
+/// owner's business. Single ranges are honored — FUSE reads are offsets,
+/// and a mount that wants less than the file shouldn't get all of it.
+pub async fn blob(
+	Path(hash): Path<String>,
+	range: Option<TypedHeader<headers::Range>>,
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+
+	// The dedup index is keyed on the short hash; the full-hash check
+	// closes the (theoretical) short-collision hole before it opens.
+	let owned = {
+		let db = db.read().unwrap();
+		db.get_by_hash(&b3.quint())
+			.filter(|m| m.read().unwrap().meta.b3() == Some(b3))
+			.map(|m| m.read().unwrap().id)
+			.filter(|id| db.is_owner(*id, &user_claims.user))
+	};
+	let Some(media_id) = owned else {
+		return Err(nothing());
+	};
+
+	let path = store::path(&b3);
+	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+
+	let log_get = |bytes: u64| {
+		log_actor_id_bytes(
+			"media_blob",
+			ip.0,
+			&user_claims.user,
+			media_id.inner(),
+			bytes,
+		)
+	};
+
+	let mut headers = HeaderMap::new();
+	// A blob is addressed by its content — the type is the caller's to
+	// know, and the address never changes meaning
+	headers.insert(
+		header::CONTENT_TYPE,
+		HeaderValue::from_static("application/octet-stream"),
+	);
+	headers.insert(
+		header::CACHE_CONTROL,
+		HeaderValue::from_static("private, max-age=31536000, immutable"),
+	);
+	headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+	headers.insert(header::CONTENT_LENGTH, HeaderValue::from(file_size));
+
+	const BUF: usize = 64 * 1024;
+	if let Some(TypedHeader(range)) = range {
+		use std::ops::Bound::{Excluded, Included, Unbounded};
+		let last_byte = file_size.saturating_sub(1);
+		let bounds: Vec<(u64, u64)> = range
+			.satisfiable_ranges(file_size)
+			.map(|(a, b)| {
+				(
+					match a {
+						Unbounded => 0,
+						Included(v) => v,
+						Excluded(v) => v.saturating_add(1),
+					},
+					match b {
+						Unbounded => last_byte,
+						Included(v) => v.min(last_byte),
+						Excluded(v) => v.saturating_sub(1).min(last_byte),
+					},
+				)
+			})
+			.collect();
+		// Whole-file ranges fall through to the plain answer; multi-range
+		// and impossible ranges answer 416 the caller can recover from
+		// (`satisfiable_ranges` only vets suffix ranges — see media_get)
+		if !(bounds.is_empty() || (bounds[0].0 == 0 && bounds[0].1 == last_byte)) {
+			if bounds.len() > 1 || bounds[0].0 > bounds[0].1 {
+				return Ok(
+					(StatusCode::RANGE_NOT_SATISFIABLE, [(
+						header::CONTENT_RANGE,
+						format!("bytes */{file_size}"),
+					)])
+						.into_response(),
+				);
+			}
+			let (start, end) = bounds[0];
+			let len = end - start + 1;
+			file
+				.seek(std::io::SeekFrom::Start(start))
+				.await
+				.map_err(|e| {
+					(
+						StatusCode::INTERNAL_SERVER_ERROR,
+						format!("Couldn't read the file: {e}"),
+					)
+				})?;
+			headers.insert(
+				header::CONTENT_RANGE,
+				HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))
+					.expect("Range header is always valid ASCII"),
+			);
+			headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+			log_get(len);
+			let body = Body::from_stream(ReaderStream::with_capacity(file.take(len), BUF));
+			return Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response());
+		}
+	}
+
+	log_get(file_size);
+	let body = Body::from_stream(ReaderStream::with_capacity(file, BUF));
+	Ok((StatusCode::OK, headers, body).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		fs,
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use media::MEDIA_FOLDER;
+
+	use super::*;
+	use crate::db::{Media, MediaId, Tier, tree::Stat};
+
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	fn new_db() -> LockedAtomic<DB> {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		Arc::new(RwLock::new(DB::default()))
+	}
+
+	/// Lands `data` in the store and births a `kept` record for `owner` —
+	/// what an ingest leaves behind.
+	fn ingested(db: &LockedAtomic<DB>, owner: &str, data: &[u8]) -> BlobHash {
+		let b3 = BlobHash::from(blake3::hash(data));
+		let temp =
+			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		fs::create_dir_all(temp.parent().unwrap()).unwrap();
+		fs::write(&temp, data).unwrap();
+		store::land(&temp, &b3).unwrap();
+		let id = db.read().unwrap().new_id();
+		let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
+		meta.set_b3(b3);
+		db.write().unwrap().add(
+			Media {
+				id,
+				tier: Tier::Kept,
+				meta,
+				..Default::default()
+			},
+			owner.into(),
+		);
+		b3
+	}
+
+	fn file_stat(size: u64, mtime: u64, blob: Option<BlobHash>) -> Stat {
+		Stat {
+			kind: EntryKind::File,
+			blob,
+			size,
+			mtime,
+		}
+	}
+
+	async fn stat_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+	) -> Result<Row, StatusCode> {
+		stat(
+			Path(id.to_string()),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
+	async fn list_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+		after: &str,
+		limit: Option<usize>,
+	) -> Result<Page, StatusCode> {
+		list(
+			Path(id.to_string()),
+			Query(ListQuery {
+				after: after.into(),
+				limit,
+			}),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
+	async fn lookup_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+		name: &str,
+	) -> Result<Row, StatusCode> {
+		lookup(
+			Path(id.to_string()),
+			Query(LookupQuery { name: name.into() }),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
+	async fn get_blob(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		hash: &str,
+		range: Option<headers::Range>,
+	) -> Result<Response, StatusCode> {
+		blob(
+			Path(hash.to_string()),
+			range.map(TypedHeader),
+			test_ip(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map_err(|(s, _)| s)
+	}
+
+	async fn body_of(r: Response) -> Vec<u8> {
+		axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap()
+			.to_vec()
+	}
+
+	#[tokio::test]
+	async fn the_doors_need_a_login() {
+		let db = new_db();
+		let b3 = ingested(&db, "anna", b"login gate bytes");
+		assert_eq!(
+			stat_of(&db, "public", "root").await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		assert_eq!(
+			list_of(&db, "public", "root", "", None).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		assert_eq!(
+			lookup_of(&db, "public", "root", "hosts").await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		assert_eq!(
+			get_blob(&db, "public", &b3.hex(), None).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+	}
+
+	#[tokio::test]
+	async fn stat_walks_by_id_and_root_is_the_fixed_top() {
+		let db = new_db();
+		let dir = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let b3 = BlobHash::from(blake3::hash(b"statted"));
+		let (fid, _) = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.upsert(dir, "a.txt", file_stat(7, 9_000_000_000, Some(b3)), "anna")
+			.unwrap();
+
+		let root = stat_of(&db, "anna", "root").await.unwrap();
+		assert_eq!(root.id, Tree::root());
+		assert_eq!(root.kind, EntryKind::Dir);
+
+		let row = stat_of(&db, "anna", &fid.to_quint()).await.unwrap();
+		assert_eq!((row.size, row.mtime), (7, 9_000_000_000));
+		assert_eq!(row.kind, EntryKind::File);
+		assert_eq!(row.blake3, Some(b3));
+		assert!(row.name.is_empty(), "names live on edges, not entries");
+
+		assert_eq!(
+			stat_of(&db, "anna", &EntryId::default().to_quint())
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			stat_of(&db, "anna", "not-an-id").await.err(),
+			Some(StatusCode::BAD_REQUEST)
+		);
+	}
+
+	#[tokio::test]
+	async fn a_directory_lists_in_pages_sorted_by_name() {
+		let db = new_db();
+		let dir = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "pc", "docs"], "anna")
+			.unwrap();
+		for i in 0..25 {
+			db.write()
+				.unwrap()
+				.tree_mut()
+				.upsert(dir, &format!("f_{i:02}"), file_stat(i, i, None), "anna")
+				.unwrap();
+		}
+		let dir = dir.to_quint();
+
+		// Three pages of ten, the cursor riding the last name of each
+		let mut names = Vec::new();
+		let mut after = String::new();
+		let mut pages = 0;
+		loop {
+			let page = list_of(&db, "anna", &dir, &after, Some(10)).await.unwrap();
+			pages += 1;
+			assert!(page.entries.len() <= 10);
+			names.extend(page.entries.iter().map(|r| r.name.clone()));
+			if !page.more {
+				break;
+			}
+			after = page.entries.last().unwrap().name.clone();
+		}
+		assert_eq!(pages, 3);
+		let expected: Vec<String> = (0..25).map(|i| format!("f_{i:02}")).collect();
+		assert_eq!(names, expected, "every row once, sorted, no seams");
+
+		// No limit: everything in one page, `more` honest
+		let page = list_of(&db, "anna", &dir, "", None).await.unwrap();
+		assert_eq!(page.entries.len(), 25);
+		assert!(!page.more);
+
+		// Listing a file is a category error, not an empty page
+		let fid = page.entries[0].id.to_quint();
+		assert_eq!(
+			list_of(&db, "anna", &fid, "", None).await.err(),
+			Some(StatusCode::BAD_REQUEST)
+		);
+		assert_eq!(
+			list_of(&db, "anna", &EntryId::default().to_quint(), "", None)
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+	}
+
+	#[tokio::test]
+	async fn lookup_answers_one_child_by_name() {
+		let db = new_db();
+		let dir = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts"], "anna")
+			.unwrap();
+		let (fid, _) = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.upsert(dir, "with space.txt", file_stat(3, 5, None), "anna")
+			.unwrap();
+
+		let row = lookup_of(&db, "anna", "root", "hosts").await.unwrap();
+		assert_eq!(row.id, dir);
+		assert_eq!(row.kind, EntryKind::Dir);
+		assert_eq!(row.name, "hosts");
+
+		let row = lookup_of(&db, "anna", &dir.to_quint(), "with space.txt")
+			.await
+			.unwrap();
+		assert_eq!(row.id, fid);
+		assert_eq!(row.size, 3);
+
+		assert_eq!(
+			lookup_of(&db, "anna", &dir.to_quint(), "missing")
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+	}
+
+	#[tokio::test]
+	async fn the_blob_door_serves_owners_only() {
+		let db = new_db();
+		let data = b"the owner's bytes, whole";
+		let b3 = ingested(&db, "anna", data);
+
+		// The owner gets the bytes, byte for byte
+		let r = get_blob(&db, "anna", &b3.hex(), None).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			r.headers().get(header::ACCEPT_RANGES).unwrap(),
+			"bytes",
+			"offsets are welcome"
+		);
+		assert_eq!(body_of(r).await, data);
+
+		// A logged-in non-owner learns nothing — not even that it exists
+		assert_eq!(
+			get_blob(&db, "bob", &b3.hex(), None).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		// An address nobody anchored is the same nothing
+		let unknown = blake3::hash(b"never sent").to_hex().to_string();
+		assert_eq!(
+			get_blob(&db, "anna", &unknown, None).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		// Garbage is named, not guessed at
+		assert_eq!(
+			get_blob(&db, "anna", "not-a-hash", None).await.err(),
+			Some(StatusCode::BAD_REQUEST)
+		);
+	}
+
+	#[tokio::test]
+	async fn a_blob_range_moves_a_slice() {
+		let db = new_db();
+		let data = b"0123456789";
+		let b3 = ingested(&db, "anna", data);
+
+		let r = get_blob(
+			&db,
+			"anna",
+			&b3.hex(),
+			Some(headers::Range::bytes(2..5).unwrap()),
+		)
+		.await
+		.unwrap();
+		assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+		assert_eq!(
+			r.headers().get(header::CONTENT_RANGE).unwrap(),
+			"bytes 2-4/10"
+		);
+		assert_eq!(body_of(r).await, b"234");
+
+		// A start past the end is a 416 to recover from, not a dead pipe
+		let r = get_blob(
+			&db,
+			"anna",
+			&b3.hex(),
+			Some(headers::Range::bytes(50..60).unwrap()),
+		)
+		.await
+		.unwrap();
+		assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+	}
+}

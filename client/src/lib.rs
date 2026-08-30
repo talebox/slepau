@@ -24,12 +24,18 @@
 //!   journal, drained over HTTP.
 //! - [`batch`] — many small things per request: the ingest doors' have /
 //!   blobs / tree, bounded, retried, idempotent by content address.
+//! - [`hosts`] — the tree read client: how a mount walks the `hosts/`
+//!   provenance trees and faults bytes in.
+//! - [`blobs`] — the content-addressed local blob cache those bytes land
+//!   in: verified, size-bounded, pins never evicted.
 //! - [`secret`] — where the one token lives.
 
 pub mod batch;
+pub mod blobs;
 pub mod cache;
 pub mod demote;
 pub mod envelope;
+pub mod hosts;
 pub mod journal;
 pub mod pocket;
 pub mod secret;

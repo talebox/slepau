@@ -1,0 +1,340 @@
+//! The client blob cache (docs/dacru.md §media room, docs/anchor.md M2):
+//! a content-addressed local store the mount faults payloads into on
+//! `open()`, keyed by full blake3 in the same fanout shape the node's own
+//! store uses (`ab/cd/<64hex>`). `client`'s to grow, not dacru's — the app
+//! wants it for offline media too.
+//!
+//! The two inherited rules live here:
+//!
+//! - **Verify-on-land.** Bytes that don't hash to their address never
+//!   land ([`CacheError::Lied`]) — what's stored under a name is what the
+//!   name says.
+//! - **Quota pressure refuses visibly.** The cache is size-bounded;
+//!   landing evicts the least-recently-used unpinned blobs, and when
+//!   nothing evictable remains the caller gets [`CacheError::Full`] — the
+//!   mount turns that into `ENOSPC`, the error every program already
+//!   handles. Pinned content is never evicted.
+
+use std::{
+	collections::HashMap,
+	fs, io,
+	path::{Path, PathBuf},
+};
+
+/// A comfortable default for a laptop's read cache: 1 GiB.
+pub const DEFAULT_QUOTA: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum CacheError {
+	/// The quota is spent and nothing evictable is left — `ENOSPC`.
+	Full,
+	/// The bytes don't hash to the address — nothing landed.
+	Lied,
+	Io(io::Error),
+}
+impl std::fmt::Display for CacheError {
+	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+		match self {
+			Self::Full => write!(f, "The cache is full."),
+			Self::Lied => write!(f, "The bytes don't match their address."),
+			Self::Io(err) => write!(f, "Couldn't touch the cache: {err}"),
+		}
+	}
+}
+impl From<io::Error> for CacheError {
+	fn from(err: io::Error) -> Self { Self::Io(err) }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+	size: u64,
+	/// Logical last-use tick — LRU without clock reads.
+	last: u64,
+	pinned: bool,
+}
+
+#[derive(Debug)]
+pub struct BlobCache {
+	dir: PathBuf,
+	quota: u64,
+	used: u64,
+	slots: HashMap<String, Slot>,
+	tick: u64,
+}
+
+/// `ab/cd/<hex>` under the cache dir — the node's own fanout shape.
+fn fanout(dir: &Path, hex: &str) -> PathBuf {
+	dir.join(&hex[0..2]).join(&hex[2..4]).join(hex)
+}
+
+/// The canonical lowercase-hex spelling, or `None` for anything that
+/// isn't a blake3 address — nothing else may touch the filesystem.
+fn address(hex: &str) -> Option<String> {
+	blake3::Hash::from_hex(hex)
+		.ok()
+		.map(|h| h.to_hex().to_string())
+}
+
+impl BlobCache {
+	/// Opens (and scans) the cache at `dir`, creating it if it's new.
+	/// Last-use order is seeded from file mtimes, so LRU survives a
+	/// restart roughly in shape.
+	pub fn open(dir: impl Into<PathBuf>, quota: u64) -> io::Result<Self> {
+		let dir = dir.into();
+		fs::create_dir_all(&dir)?;
+		let mut found: Vec<(String, u64, u64)> = Vec::new();
+		for l1 in fs::read_dir(&dir)?.flatten() {
+			if !l1.path().is_dir() {
+				continue;
+			}
+			for l2 in fs::read_dir(l1.path())?.flatten() {
+				if !l2.path().is_dir() {
+					continue;
+				}
+				for f in fs::read_dir(l2.path())?.flatten() {
+					let name = f.file_name().to_string_lossy().into_owned();
+					if address(&name).as_deref() != Some(name.as_str()) {
+						continue;
+					}
+					let Ok(meta) = f.metadata() else { continue };
+					let mtime = meta
+						.modified()
+						.ok()
+						.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+						.map(|d| d.as_secs())
+						.unwrap_or(0);
+					found.push((name, meta.len(), mtime));
+				}
+			}
+		}
+		found.sort_by_key(|(_, _, mtime)| *mtime);
+		let used = found.iter().map(|(_, size, _)| size).sum();
+		let tick = found.len() as u64;
+		let slots = found
+			.into_iter()
+			.enumerate()
+			.map(|(i, (hex, size, _))| {
+				(hex, Slot {
+					size,
+					last: i as u64,
+					pinned: false,
+				})
+			})
+			.collect();
+		Ok(Self {
+			dir,
+			quota,
+			used,
+			slots,
+			tick,
+		})
+	}
+
+	pub fn quota(&self) -> u64 { self.quota }
+	/// Bytes on hand.
+	pub fn used(&self) -> u64 { self.used }
+	pub fn len(&self) -> usize { self.slots.len() }
+	pub fn is_empty(&self) -> bool { self.slots.is_empty() }
+
+	pub fn contains(&self, hex: &str) -> bool {
+		address(hex).is_some_and(|hex| self.slots.contains_key(&hex))
+	}
+
+	/// The blob's home, if it's here — and a touch, so having been read
+	/// recently is what LRU means.
+	pub fn get(&mut self, hex: &str) -> Option<PathBuf> {
+		let hex = address(hex)?;
+		let slot = self.slots.get_mut(&hex)?;
+		self.tick += 1;
+		slot.last = self.tick;
+		let path = fanout(&self.dir, &hex);
+		if !path.exists() {
+			// Someone swept the dir under us: drop the slot, tell the truth
+			let gone = self.slots.remove(&hex).map(|s| s.size).unwrap_or(0);
+			self.used = self.used.saturating_sub(gone);
+			return None;
+		}
+		Some(path)
+	}
+
+	/// Lands `bytes` as `hex`: verified, evicting LRU unpinned blobs to
+	/// fit, refusing visibly when the quota can't hold it. Idempotent —
+	/// content already here is a touch, not a write.
+	pub fn put(&mut self, hex: &str, bytes: &[u8]) -> Result<PathBuf, CacheError> {
+		let hex = address(hex).ok_or(CacheError::Lied)?;
+		if let Some(path) = self.get(&hex) {
+			return Ok(path);
+		}
+		if blake3::hash(bytes).to_hex().to_string() != hex {
+			return Err(CacheError::Lied);
+		}
+		let size = bytes.len() as u64;
+		if size > self.quota {
+			return Err(CacheError::Full);
+		}
+		while self.used + size > self.quota {
+			if !self.evict_one() {
+				return Err(CacheError::Full);
+			}
+		}
+		let path = fanout(&self.dir, &hex);
+		fs::create_dir_all(path.parent().unwrap())?;
+		// A crash never leaves half a blob under a final name
+		let part = path.with_extension("part");
+		fs::write(&part, bytes)?;
+		fs::rename(&part, &path)?;
+		self.tick += 1;
+		self.slots.insert(hex, Slot {
+			size,
+			last: self.tick,
+			pinned: false,
+		});
+		self.used += size;
+		Ok(path)
+	}
+
+	/// Drops the least-recently-used unpinned blob. `false` when nothing
+	/// evictable is left.
+	fn evict_one(&mut self) -> bool {
+		let Some(hex) = self
+			.slots
+			.iter()
+			.filter(|(_, s)| !s.pinned)
+			.min_by_key(|(_, s)| s.last)
+			.map(|(hex, _)| hex.clone())
+		else {
+			return false;
+		};
+		fs::remove_file(fanout(&self.dir, &hex)).ok();
+		if let Some(slot) = self.slots.remove(&hex) {
+			self.used = self.used.saturating_sub(slot.size);
+		}
+		true
+	}
+
+	/// Marks a blob never-evict (the `dacru pin` promise). `false` when
+	/// it isn't here to pin.
+	pub fn pin(&mut self, hex: &str) -> bool { self.set_pin(hex, true) }
+	pub fn unpin(&mut self, hex: &str) -> bool { self.set_pin(hex, false) }
+	fn set_pin(&mut self, hex: &str, pinned: bool) -> bool {
+		address(hex)
+			.and_then(|hex| self.slots.get_mut(&hex))
+			.map(|s| s.pinned = pinned)
+			.is_some()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::test_env::TmpDir;
+
+	fn hex_of(bytes: &[u8]) -> String { blake3::hash(bytes).to_hex().to_string() }
+
+	#[test]
+	fn lands_verified_and_reads_back() {
+		let tmp = TmpDir::new("blobs", "land");
+		let mut cache = BlobCache::open(tmp.join("cache"), 1024).unwrap();
+		let data = b"cached bytes";
+		let hex = hex_of(data);
+
+		assert!(cache.get(&hex).is_none(), "not there yet");
+		let path = cache.put(&hex, data).unwrap();
+		assert!(path.ends_with(format!("{}/{}/{hex}", &hex[..2], &hex[2..4])));
+		assert_eq!(fs::read(&path).unwrap(), data);
+		assert_eq!(cache.used(), data.len() as u64);
+		assert_eq!(cache.get(&hex), Some(path.clone()));
+		// Idempotent: a second land is a touch, not a rewrite
+		assert_eq!(cache.put(&hex, data).unwrap(), path);
+		assert_eq!(cache.len(), 1);
+	}
+
+	#[test]
+	fn a_lie_never_lands() {
+		let tmp = TmpDir::new("blobs", "lie");
+		let mut cache = BlobCache::open(tmp.join("cache"), 1024).unwrap();
+		let promised = hex_of(b"what was promised");
+		assert!(matches!(
+			cache.put(&promised, b"what actually arrived"),
+			Err(CacheError::Lied)
+		));
+		assert!(!cache.contains(&promised));
+		assert_eq!(cache.used(), 0);
+		// …and neither does a name that isn't an address
+		assert!(matches!(
+			cache.put("../escape", b"x"),
+			Err(CacheError::Lied)
+		));
+	}
+
+	#[test]
+	fn the_bound_evicts_least_recently_used_first() {
+		let tmp = TmpDir::new("blobs", "lru");
+		// Room for exactly two 4-byte blobs
+		let mut cache = BlobCache::open(tmp.join("cache"), 8).unwrap();
+		let (a, b, c) = (b"aaaa", b"bbbb", b"cccc");
+		cache.put(&hex_of(a), a).unwrap();
+		cache.put(&hex_of(b), b).unwrap();
+		// Touch a: b becomes the coldest
+		cache.get(&hex_of(a)).unwrap();
+		cache.put(&hex_of(c), c).unwrap();
+		assert!(cache.contains(&hex_of(a)), "recently read survives");
+		assert!(!cache.contains(&hex_of(b)), "the coldest went");
+		assert!(cache.contains(&hex_of(c)));
+		assert_eq!(cache.used(), 8);
+	}
+
+	#[test]
+	fn pinned_survives_and_full_refuses() {
+		let tmp = TmpDir::new("blobs", "pin");
+		let mut cache = BlobCache::open(tmp.join("cache"), 8).unwrap();
+		let (a, b) = (b"aaaa", b"bbbb");
+		cache.put(&hex_of(a), a).unwrap();
+		cache.put(&hex_of(b), b).unwrap();
+		assert!(cache.pin(&hex_of(a)));
+		assert!(cache.pin(&hex_of(b)));
+		// Nothing evictable: the quota refuses visibly
+		assert!(matches!(
+			cache.put(&hex_of(b"cccc"), b"cccc"),
+			Err(CacheError::Full)
+		));
+		assert!(cache.contains(&hex_of(a)) && cache.contains(&hex_of(b)));
+		// Unpin one and the same land goes through
+		assert!(cache.unpin(&hex_of(b)));
+		cache.put(&hex_of(b"cccc"), b"cccc").unwrap();
+		assert!(cache.contains(&hex_of(a)), "the pin held");
+		assert!(!cache.contains(&hex_of(b)));
+	}
+
+	#[test]
+	fn a_blob_bigger_than_the_quota_is_refused_outright() {
+		let tmp = TmpDir::new("blobs", "big");
+		let mut cache = BlobCache::open(tmp.join("cache"), 8).unwrap();
+		cache.put(&hex_of(b"aaaa"), b"aaaa").unwrap();
+		let big = b"nine bytes!!";
+		assert!(matches!(
+			cache.put(&hex_of(big), big),
+			Err(CacheError::Full)
+		));
+		assert!(
+			cache.contains(&hex_of(b"aaaa")),
+			"an impossible land evicts nothing"
+		);
+	}
+
+	#[test]
+	fn reopening_scans_whats_there() {
+		let tmp = TmpDir::new("blobs", "reopen");
+		let data = b"survives a restart";
+		let hex = hex_of(data);
+		{
+			let mut cache = BlobCache::open(tmp.join("cache"), 1024).unwrap();
+			cache.put(&hex, data).unwrap();
+		}
+		let mut cache = BlobCache::open(tmp.join("cache"), 1024).unwrap();
+		assert_eq!(cache.len(), 1);
+		assert_eq!(cache.used(), data.len() as u64);
+		let path = cache.get(&hex).expect("scanned back in");
+		assert_eq!(fs::read(path).unwrap(), data);
+	}
+}

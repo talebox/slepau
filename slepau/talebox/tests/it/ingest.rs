@@ -114,7 +114,8 @@ impl Dacru {
 
 /// What `dacru login` leaves behind, written directly: the node (the front
 /// door, the URL an invite carries) and the token auth just minted.
-fn sign_in(data: &Path, box_: &Node, cookie: &str) {
+/// Shared with `mount_hosts`, which mounts what this suite ingests.
+pub(crate) fn sign_in(data: &Path, box_: &Node, cookie: &str) {
 	fs::create_dir_all(data).unwrap();
 	fs::write(data.join("node"), box_.door()).unwrap();
 	let token = cookie.strip_prefix("auth=").expect("an auth cookie");
@@ -123,7 +124,7 @@ fn sign_in(data: &Path, box_: &Node, cookie: &str) {
 
 /// This machine's name, the way `dacru/src/send.rs` reads it — the
 /// `hosts/<host>` key the tree assertions resolve.
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
 	let mut buf = [0u8; 256];
 	let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
 	let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
@@ -133,7 +134,7 @@ fn hostname() -> String {
 
 // ── fixtures ────────────────────────────────────────────────────────────
 
-fn put(root: &Path, rel: &str, contents: &[u8]) {
+pub(crate) fn put(root: &Path, rel: &str, contents: &[u8]) {
 	let path = root.join(rel);
 	fs::create_dir_all(path.parent().unwrap()).unwrap();
 	fs::write(path, contents).unwrap();

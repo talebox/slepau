@@ -6,6 +6,7 @@ extern crate self as media;
 use common::conf::Conf;
 use lazy_static::lazy_static;
 
+pub mod attic;
 pub mod db;
 pub mod ends;
 pub mod ingest;

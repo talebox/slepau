@@ -1,15 +1,19 @@
-//! dacru, as a library — **the ingest half only**.
+//! dacru, as a library — **the ingest half, and the hosts room**.
 //!
-//! The mount (fuser, the world, the rooms) stays in the binary: nothing
-//! else may drive a FUSE session. The ingest pipeline is different — its
-//! acceptance (docs/anchor.md, M1) is "kill -9 mid-send and resume", and
-//! the talebox `it` suite proves that by running this very code in a real
-//! process it can kill. A library is the difference between that suite
-//! re-execing a test binary and a nested `cargo build` inside a test.
+//! The mount (fuser, the world, the chunk room) stays in the binary:
+//! nothing else may drive a FUSE session. The ingest pipeline is
+//! different — its acceptance (docs/anchor.md, M1) is "kill -9 mid-send
+//! and resume", and the talebox `it` suite proves that by running this
+//! very code in a real process it can kill. A library is the difference
+//! between that suite re-execing a test binary and a nested `cargo build`
+//! inside a test. The [`hosts`] room (M2) is a library module for the
+//! same reason: it is FUSE-agnostic by design, and the suite drives its
+//! syscall surface directly against a real node — no kernel in the loop.
 //!
-//! `main.rs` is the clap surface over this and holds no ingest behaviour
-//! of its own.
+//! `main.rs` is the clap surface over this and holds no ingest or room
+//! behaviour of its own.
 
+pub mod hosts;
 pub mod ingest;
 pub mod send;
 

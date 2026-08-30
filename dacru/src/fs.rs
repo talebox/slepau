@@ -1,10 +1,14 @@
-//! The fuser glue: syscalls in, [`World`] answers out.
+//! The fuser glue: syscalls in, [`World`] answers out — and, since M2,
+//! the [`HostsRoom`] beside it: every inode with [`hosts::HOSTS_BIT`] set
+//! belongs to the attic, which is read-only (`EROFS` on every mutation)
+//! and answers its own reads.
 //!
 //! Deliberately thin — every decision (names, clashes, hard links,
-//! grace, scratch, quota) already happened in [`World`], which is what
-//! keeps the macOS/Windows doors (File Provider, Cloud Filter) possible
-//! later. Writes leave as [`Action`]s on a channel; the sync side is the
-//! only thing that touches the wire.
+//! grace, scratch, quota, the crawler rule) already happened in [`World`]
+//! or the room, which is what keeps the macOS/Windows doors (File
+//! Provider, Cloud Filter) possible later. Writes leave as [`Action`]s on
+//! a channel; the sync side and the room are the only things that touch
+//! the wire.
 
 use std::{
 	ffi::OsStr,
@@ -12,6 +16,7 @@ use std::{
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use dacru::hosts::{self, HostsRoom};
 use fuser::{
 	BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
 	Generation, INodeNo, LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate,
@@ -28,18 +33,25 @@ const TTL: Duration = Duration::from_secs(1);
 /// The xattr badges: the same three names for every room
 const XATTR_ID: &str = "user.talebox.id";
 const XATTR_PENDING: &str = "user.talebox.pending";
+const XATTR_PLACEHOLDER: &str = "user.talebox.placeholder";
 
 pub struct DacruFs {
 	world: Arc<Mutex<World>>,
+	hosts: Arc<Mutex<HostsRoom>>,
 	actions: UnboundedSender<Action>,
 	uid: u32,
 	gid: u32,
 }
 
 impl DacruFs {
-	pub fn new(world: Arc<Mutex<World>>, actions: UnboundedSender<Action>) -> Self {
+	pub fn new(
+		world: Arc<Mutex<World>>,
+		hosts: Arc<Mutex<HostsRoom>>,
+		actions: UnboundedSender<Action>,
+	) -> Self {
 		Self {
 			world,
+			hosts,
 			actions,
 			// SAFETY: no arguments, no failure modes — the process's own ids
 			uid: unsafe { libc::getuid() },
@@ -109,6 +121,34 @@ impl DacruFs {
 			.or_else(|| world.note_of_dir(ino))
 			.map(|n| n.id.clone())
 	}
+
+	/// An attic entry's attributes. The perms say what the room enforces:
+	/// read-only, so `DefaultPermissions` has the kernel refusing most
+	/// writes before we even see them.
+	fn hosts_attr(&self, meta: hosts::Meta) -> FileAttr {
+		let mtime = UNIX_EPOCH + Duration::from_nanos(meta.mtime_ns);
+		FileAttr {
+			ino: INodeNo(meta.ino),
+			size: meta.size,
+			blocks: meta.size.div_ceil(512),
+			atime: mtime,
+			mtime,
+			ctime: mtime,
+			crtime: mtime,
+			kind: if meta.is_dir {
+				FileType::Directory
+			} else {
+				FileType::RegularFile
+			},
+			perm: if meta.is_dir { 0o555 } else { 0o444 },
+			nlink: 1,
+			uid: self.uid,
+			gid: self.gid,
+			rdev: 0,
+			blksize: 4096,
+			flags: 0,
+		}
+	}
 }
 
 fn t(secs: u64) -> SystemTime { UNIX_EPOCH + Duration::from_secs(secs) }
@@ -127,11 +167,28 @@ fn xattr_reply(reply: ReplyXattr, size: u32, bytes: &[u8]) {
 
 impl Filesystem for DacruFs {
 	fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-		let world = self.world.lock().unwrap();
 		let Some(name) = name.to_str() else {
 			reply.error(Errno::ENOENT);
 			return;
 		};
+		// The room owns its name at the mount root, like `.by-id` — a note
+		// that happens to be titled "hosts" is shadowed here, not raced
+		if parent.0 == ROOT_INO && name == hosts::HOSTS_NAME {
+			let meta = self.hosts.lock().unwrap().attr(hosts::HOSTS_ROOT_INO);
+			match meta {
+				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if hosts::in_room(parent.0) {
+			match self.hosts.lock().unwrap().lookup(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		let world = self.world.lock().unwrap();
 		match world.lookup(parent.0, name) {
 			Some(entry) => match self.attr(&world, entry.ino) {
 				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -148,6 +205,13 @@ impl Filesystem for DacruFs {
 		_fh: Option<FileHandle>,
 		reply: ReplyAttr,
 	) {
+		if hosts::in_room(ino.0) {
+			match self.hosts.lock().unwrap().attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.hosts_attr(meta)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		match self.attr(&world, ino.0) {
 			Some(attr) => reply.attr(&TTL, &attr),
@@ -173,6 +237,11 @@ impl Filesystem for DacruFs {
 		_flags: Option<BsdFileFlags>,
 		reply: ReplyAttr,
 	) {
+		// The attic is read-only: nothing about it is anyone's to set
+		if hosts::in_room(ino.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		if let Some(size) = size {
 			if let Err(errno) = world.truncate(ino.0, size) {
@@ -198,6 +267,10 @@ impl Filesystem for DacruFs {
 		_rdev: u32,
 		reply: ReplyEntry,
 	) {
+		if hosts::in_room(parent.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		if mode & libc::S_IFMT != libc::S_IFREG {
 			reply.error(Errno::EPERM);
 			return;
@@ -225,11 +298,19 @@ impl Filesystem for DacruFs {
 		_umask: u32,
 		reply: ReplyEntry,
 	) {
+		if hosts::in_room(_parent.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		// Children are made by making files; the dir is derived
 		reply.error(Errno::EPERM);
 	}
 
 	fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+		if hosts::in_room(parent.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		let Some(name) = name.to_str() else {
 			reply.error(Errno::ENOENT);
 			return;
@@ -248,6 +329,10 @@ impl Filesystem for DacruFs {
 	}
 
 	fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+		if hosts::in_room(parent.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		let Some(name) = name.to_str() else {
 			reply.error(Errno::ENOENT);
 			return;
@@ -269,6 +354,11 @@ impl Filesystem for DacruFs {
 		flags: RenameFlags,
 		reply: ReplyEmpty,
 	) {
+		// Nothing moves into, out of, or inside the attic
+		if hosts::in_room(parent.0) || hosts::in_room(newparent.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		if flags.contains(RenameFlags::RENAME_EXCHANGE) {
 			reply.error(Errno::EINVAL);
 			return;
@@ -306,6 +396,10 @@ impl Filesystem for DacruFs {
 		flags: i32,
 		reply: ReplyCreate,
 	) {
+		if hosts::in_room(parent.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		let Some(name) = name.to_str() else {
 			reply.error(Errno::EINVAL);
 			return;
@@ -331,6 +425,18 @@ impl Filesystem for DacruFs {
 	}
 
 	fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+		if hosts::in_room(ino.0) {
+			let f = flags.0;
+			let write = (f & libc::O_ACCMODE) != libc::O_RDONLY
+				|| f & (libc::O_TRUNC | libc::O_APPEND) != 0;
+			// The gesture that moves bytes: fault the payload in (or hit
+			// the cache), then hand out a plain handle
+			match self.hosts.lock().unwrap().open(ino.0, write) {
+				Ok(()) => reply.opened(FileHandle(0), FopenFlags::empty()),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		if !world.is_file(ino.0) {
 			reply.error(Errno::ENOENT);
@@ -357,6 +463,13 @@ impl Filesystem for DacruFs {
 		_lock_owner: Option<LockOwner>,
 		reply: ReplyData,
 	) {
+		if hosts::in_room(ino.0) {
+			match self.hosts.lock().unwrap().read(ino.0, offset, size) {
+				Ok(bytes) => reply.data(&bytes),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(bytes) = world.read_bytes(ino.0) else {
 			reply.error(Errno::ENOENT);
@@ -379,6 +492,10 @@ impl Filesystem for DacruFs {
 		_lock_owner: Option<LockOwner>,
 		reply: ReplyWrite,
 	) {
+		if hosts::in_room(ino.0) {
+			reply.error(Errno::EROFS);
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		match world.write(ino.0, offset, data) {
 			Ok(n) => reply.written(n),
@@ -409,6 +526,11 @@ impl Filesystem for DacruFs {
 		_datasync: bool,
 		reply: ReplyEmpty,
 	) {
+		if hosts::in_room(ino.0) {
+			// Nothing of the attic's is dirty, ever
+			reply.ok();
+			return;
+		}
 		let actions = self.world.lock().unwrap().commit(ino.0);
 		self.act(actions);
 		reply.ok();
@@ -424,6 +546,11 @@ impl Filesystem for DacruFs {
 		_flush: bool,
 		reply: ReplyEmpty,
 	) {
+		if hosts::in_room(ino.0) {
+			self.hosts.lock().unwrap().release(ino.0);
+			reply.ok();
+			return;
+		}
 		let actions = self.world.lock().unwrap().release(ino.0);
 		self.act(actions);
 		reply.ok();
@@ -437,6 +564,38 @@ impl Filesystem for DacruFs {
 		offset: u64,
 		mut reply: ReplyDirectory,
 	) {
+		if hosts::in_room(ino.0) {
+			let listed = self.hosts.lock().unwrap().readdir(ino.0);
+			let rows = match listed {
+				Ok(rows) => rows,
+				Err(errno) => {
+					reply.error(Errno::from_i32(errno));
+					return;
+				},
+			};
+			let head = [
+				(ino.0, FileType::Directory, ".".to_string()),
+				(ROOT_INO, FileType::Directory, "..".to_string()),
+			];
+			let all = head.into_iter().chain(rows.into_iter().map(|e| {
+				(
+					e.ino,
+					if e.is_dir {
+						FileType::Directory
+					} else {
+						FileType::RegularFile
+					},
+					e.name,
+				)
+			}));
+			for (i, (ino, kind, name)) in all.enumerate().skip(offset as usize) {
+				if reply.add(INodeNo(ino), (i + 1) as u64, kind, &name) {
+					break;
+				}
+			}
+			reply.ok();
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(entries) = world.entries(ino.0) else {
 			// A grace dir readdir tells only the truth: itself and up
@@ -461,17 +620,28 @@ impl Filesystem for DacruFs {
 			(ino.0, FileType::Directory, ".".to_string()),
 			(ROOT_INO, FileType::Directory, "..".to_string()),
 		];
-		let rows = head.into_iter().chain(entries.iter().map(|e| {
+		// The mount root also carries the attic's door
+		let hosts_row = (ino.0 == ROOT_INO).then(|| {
 			(
-				e.ino,
-				if e.is_dir {
-					FileType::Directory
-				} else {
-					FileType::RegularFile
-				},
-				e.name.clone(),
+				hosts::HOSTS_ROOT_INO,
+				FileType::Directory,
+				hosts::HOSTS_NAME.to_string(),
 			)
-		}));
+		});
+		let rows = head
+			.into_iter()
+			.chain(hosts_row)
+			.chain(entries.iter().map(|e| {
+				(
+					e.ino,
+					if e.is_dir {
+						FileType::Directory
+					} else {
+						FileType::RegularFile
+					},
+					e.name.clone(),
+				)
+			}));
 		for (i, (ino, kind, name)) in rows.enumerate().skip(offset as usize) {
 			if reply.add(INodeNo(ino), (i + 1) as u64, kind, &name) {
 				break;
@@ -488,6 +658,20 @@ impl Filesystem for DacruFs {
 		size: u32,
 		reply: ReplyXattr,
 	) {
+		if hosts::in_room(ino.0) {
+			let room = self.hosts.lock().unwrap();
+			match name.to_str() {
+				Some(XATTR_ID) => match room.id_of(ino.0) {
+					Some(id) => xattr_reply(reply, size, id.as_bytes()),
+					None => reply.error(Errno::NO_XATTR),
+				},
+				Some(XATTR_PLACEHOLDER) if room.is_placeholder(ino.0) => {
+					xattr_reply(reply, size, b"1")
+				},
+				_ => reply.error(Errno::NO_XATTR),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(id) = Self::id_of(&world, ino.0) else {
 			reply.error(Errno::NO_XATTR);
@@ -503,6 +687,20 @@ impl Filesystem for DacruFs {
 	}
 
 	fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
+		if hosts::in_room(ino.0) {
+			let room = self.hosts.lock().unwrap();
+			let Some(_) = room.id_of(ino.0) else {
+				xattr_reply(reply, size, b"");
+				return;
+			};
+			let mut names = format!("{XATTR_ID}\0");
+			if room.is_placeholder(ino.0) {
+				names.push_str(XATTR_PLACEHOLDER);
+				names.push('\0');
+			}
+			xattr_reply(reply, size, names.as_bytes());
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(id) = Self::id_of(&world, ino.0) else {
 			xattr_reply(reply, size, b"");

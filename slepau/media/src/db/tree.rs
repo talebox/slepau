@@ -148,6 +148,22 @@ impl Tree {
 			.filter_map(|((_, name), id)| self.entries.get(id).map(|e| (name.as_str(), e)))
 	}
 
+	/// [`Tree::readdir`], resumed just past `after` — the pagination cursor
+	/// the read doors hand a mount. Still one range scan: a 100k-file dir
+	/// pages in constant time per page, never a walk from the top.
+	pub fn readdir_after(
+		&self,
+		parent: EntryId,
+		after: &str,
+	) -> impl Iterator<Item = (&str, &Entry)> {
+		use std::ops::Bound::{Excluded, Unbounded};
+		self
+			.children
+			.range((Excluded((parent, after.to_string())), Unbounded))
+			.take_while(move |((p, _), _)| *p == parent)
+			.filter_map(|((_, name), id)| self.entries.get(id).map(|e| (name.as_str(), e)))
+	}
+
 	/// The directory at `parent/name`, created if it isn't there. An entry
 	/// already in the slot flips to a dir in place — the source machine's
 	/// truth changed, and `hosts/` mirrors it.
@@ -357,6 +373,26 @@ mod test {
 		assert_eq!(names, ["m", "x", "z"], "sorted, and nothing of b's");
 		assert_eq!(tree.readdir(b).count(), 1);
 		assert_eq!(tree.readdir(Tree::root()).count(), 2);
+	}
+
+	#[test]
+	fn readdir_pages_from_a_cursor() {
+		let mut tree = Tree::default();
+		let dir = tree.ensure_dir(Tree::root(), "wide", "").unwrap();
+		for name in ["a", "b", "c", "d"] {
+			tree.upsert(dir, name, stat_file(1, 1, None), "").unwrap();
+		}
+
+		// An empty cursor is the whole listing — names are never empty
+		let all: Vec<_> = tree.readdir_after(dir, "").map(|(n, _)| n).collect();
+		assert_eq!(all, ["a", "b", "c", "d"]);
+		// Resuming past the last name of a page yields exactly the rest
+		let rest: Vec<_> = tree.readdir_after(dir, "b").map(|(n, _)| n).collect();
+		assert_eq!(rest, ["c", "d"]);
+		assert_eq!(tree.readdir_after(dir, "d").count(), 0, "the end is empty");
+		// A cursor between names (a rename mid-walk) lands on the next one
+		let mid: Vec<_> = tree.readdir_after(dir, "bb").map(|(n, _)| n).collect();
+		assert_eq!(mid, ["c", "d"]);
 	}
 
 	#[test]

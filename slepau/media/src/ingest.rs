@@ -160,6 +160,11 @@ pub async fn blobs(
 			// looks complete), then land verified — write-once, off the
 			// runtime because landing rehashes.
 			let temp = folder.join(format!("ingest_{}_{}.part", b3.hex(), MediaId::default()));
+			// The guard owns the temp until it lands: a client dying mid-batch
+			// (dacru kill -9 — normal operation, not a corner) drops this
+			// future at an await point, and only a destructor runs then. After
+			// a land the file has moved and the guard removes nothing.
+			let _temp = TempGuard(temp.clone());
 			let write = async {
 				let mut file = tokio::fs::File::create(&temp)
 					.await
@@ -183,8 +188,8 @@ pub async fn blobs(
 			.await;
 			if let Err(err) = write {
 				// A broken stream breaks the whole multipart body — nothing
-				// after this part is readable, so answer for the call
-				tokio::fs::remove_file(&temp).await.ok();
+				// after this part is readable, so answer for the call (the
+				// guard takes the temp with it)
 				return Err((StatusCode::BAD_REQUEST, err));
 			}
 			let land = {
@@ -290,6 +295,16 @@ pub struct TreeIn {
 pub struct TreeOut {
 	created: usize,
 	updated: usize,
+}
+
+/// Takes a spooled `.part` with it on drop — including the drop nobody
+/// writes code after: the handler future dying with its client mid-stream.
+/// [`store::land`] moves or removes the file itself, so after it runs this
+/// is a no-op; every other exit is a crash this cleans up at once instead
+/// of leaving for the next boot's [`crate::db::def::clean_parts`].
+struct TempGuard(std::path::PathBuf);
+impl Drop for TempGuard {
+	fn drop(&mut self) { std::fs::remove_file(&self.0).ok(); }
 }
 
 /// Splits a path into tree components, refusing anything that walks.

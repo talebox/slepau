@@ -118,6 +118,10 @@ clap = { version = "4.5", features = ["derive"] }
 # lanli's vector sidecar (docs/lanli.md, tier 3): a flat f16 file per
 # model, mmap'd for the cluster scan. Never rides the savefile.
 memmap2 = "0.9"
+# media's spine (docs/anchor.md M0b): the on-disk B-tree behind the
+# existing `DB` API — embedded, crash-safe, no daemon. The one honest
+# divergence from the savefile pattern the other slepau share.
+redb = "4"
 
 [profile.release]
 # Thin LTO: most of the benefit of full LTO, parallelized and much faster.

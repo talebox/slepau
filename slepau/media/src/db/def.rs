@@ -13,8 +13,10 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, MediaStats, Tier, VersionInfo, blobs,
+	ClaimSource, DB, Media, MediaId, MediaStats, Tier, TierKind, VersionInfo, blobs,
+	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
+	spine::Rows,
 	task::{Task, TaskCriteria, TaskQuery},
 	tree,
 	version::{VersionPath, VersionReference, VersionString},
@@ -61,8 +63,8 @@ impl DB {
 		match plan {
 			Plan::ServeOriginal => VersionPath::Ready(media.read().unwrap().original_path()),
 			Plan::Invalid(e) => VersionPath::Failed(e),
-			Plan::ServeExisting(key) => resolve_key(&media, id, key),
-			Plan::Remux(v) | Plan::Transcode(v) => resolve_key(&media, id, (&v).into()),
+			Plan::ServeExisting(key) => self.resolve_key(&media, id, key),
+			Plan::Remux(v) | Plan::Transcode(v) => self.resolve_key(&media, id, (&v).into()),
 		}
 	}
 
@@ -225,6 +227,7 @@ impl DB {
 			if let Some(info) = media.write().unwrap().versions.get_mut(key) {
 				info.count += 1;
 			}
+			self.persist_media(&media, false);
 		}
 		Some(path)
 	}
@@ -338,9 +341,8 @@ impl DB {
 	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
 		let _media;
-		if let Some(media) = self.media.get(&media.id) {
-			_media = media.to_owned()
-		} else {
+		let is_new = !self.media.contains_key(&media.id);
+		if is_new {
 			media.created = get_secs();
 			let id = media.id;
 			if media.meta.hash() != Proquint::default() {
@@ -349,18 +351,42 @@ impl DB {
 			_media = LockedAtomic::new(RwLock::new(media));
 			self.media.insert(id, _media.clone());
 			self._tick(&_media);
+		} else {
+			_media = self.media.get(&media.id).unwrap().to_owned();
 		}
+		let id = _media.read().unwrap().id;
 
 		let _media_weak = Arc::downgrade(&_media);
-		self
-			.by_owner
-			.entry(owner)
-			.and_modify(|medias| {
-				if !medias.iter().any(|v| v.ptr_eq(&_media_weak)) {
-					medias.push(_media_weak.clone());
-				}
-			})
-			.or_insert([_media_weak].into());
+		let medias = self.by_owner.entry(owner.clone()).or_default();
+		let owner_added = if medias.iter().any(|v| v.ptr_eq(&_media_weak)) {
+			false
+		} else {
+			medias.push(_media_weak);
+			true
+		};
+
+		// The write-through: the record row (fresh only), the owner row, the
+		// journal. The batch lane — an ingest lands thousands of these per
+		// request and the door ends with one barrier.
+		if self.spine.is_some() && (is_new || owner_added) {
+			let mut rows = Rows::default();
+			let mut ops = vec![];
+			if is_new {
+				let snapshot = _media.read().unwrap().clone();
+				rows.records_put.push(snapshot.clone());
+				ops.push(Op::MediaAdd {
+					media: Box::new(snapshot),
+					owner: owner.clone(),
+				});
+			} else {
+				ops.push(Op::OwnerAdd {
+					id,
+					owner: owner.clone(),
+				});
+			}
+			rows.owners_put.push((owner.clone(), id));
+			self.spine_commit(rows, ops, &owner, false);
+		}
 
 		_media
 	}
@@ -385,7 +411,62 @@ impl DB {
 		if curated {
 			self._tick(&media);
 		}
+		if self.spine.is_some() {
+			let mut rows = Rows::default();
+			rows.records_put.push(media.read().unwrap().clone());
+			let tier = if curated {
+				TierKind::Curated
+			} else {
+				TierKind::Kept
+			};
+			self.spine_commit(rows, vec![Op::TierSet { id, tier }], "", true);
+		}
 		Ok(())
+	}
+
+	/// The owner-editable fields — moved here from the door (M0b) so the
+	/// change, its row and its journal entry are one motion. `name` arrives
+	/// already sanitized.
+	///
+	/// Exactly the door's old semantics, wall included: `shared` on a
+	/// `kept` record refuses — there is nowhere to put the bit — while a
+	/// `name` in the same statement still lands, as it always has.
+	pub fn patch(
+		&self,
+		id: MediaId,
+		name: Option<String>,
+		shared: Option<bool>,
+	) -> Result<Media, DbError> {
+		let media = self.get(id).ok_or(DbError::NotFound)?;
+		let mut refused = false;
+		let snapshot = {
+			let mut m = media.write().unwrap();
+			if let Some(v) = &name {
+				m.name = v.clone();
+			}
+			if let Some(v) = shared {
+				match &mut m.tier {
+					Tier::Curated { shared } => *shared = v,
+					// The wall: nothing in the attic is publishable
+					Tier::Kept => refused = true,
+				}
+			}
+			m.clone()
+		};
+		let shared = shared.filter(|_| !refused);
+		if name.is_some() || shared.is_some() {
+			let mut rows = Rows::default();
+			rows.records_put.push(snapshot.clone());
+			self.spine_commit(rows, vec![Op::MediaPatch { id, name, shared }], "", true);
+		}
+		if refused {
+			return Err(
+				"This file isn't in your gallery, so it can't be shared. Add it to \
+				 your gallery first."
+					.into(),
+			);
+		}
+		Ok(snapshot)
 	}
 
 	/// Adds `owner` as an additional owner of an existing media
@@ -393,9 +474,20 @@ impl DB {
 	pub fn add_owner(&mut self, id: MediaId, owner: String) -> Option<LockedAtomic<Media>> {
 		let media = self.get(id)?;
 		let media_weak = Arc::downgrade(&media);
-		let medias = self.by_owner.entry(owner).or_default();
+		let medias = self.by_owner.entry(owner.clone()).or_default();
 		if !medias.iter().any(|v| v.ptr_eq(&media_weak)) {
 			medias.push(media_weak);
+			let mut rows = Rows::default();
+			rows.owners_put.push((owner.clone(), id));
+			self.spine_commit(
+				rows,
+				vec![Op::OwnerAdd {
+					id,
+					owner: owner.clone(),
+				}],
+				&owner,
+				false,
+			);
 		}
 		Some(media)
 	}
@@ -479,21 +571,30 @@ impl DB {
 		info: VersionInfo,
 	) -> Option<PathBuf> {
 		let media = self.get(id)?;
-		let mut media = media.write().unwrap();
-		media.versions.insert(key.clone(), info);
-		if media.versions.len() <= VERSIONS_CAP {
-			return None;
-		}
-		let protected = self.protected_keys(&media);
-		let victim = media
-			.versions
-			.iter()
-			.filter(|(k, _)| **k != key && !protected.contains(*k))
-			.min_by_key(|(_, info)| (info.count, std::cmp::Reverse(info.meta.size)))
-			.map(|(k, _)| k.clone())?;
-		info!("Evicting version {victim} of {id}, {} kept.", VERSIONS_CAP);
-		media.versions.remove(&victim);
-		Some(VersionReference::from((id, victim)).path_out())
+		let evicted = {
+			let mut media = media.write().unwrap();
+			media.versions.insert(key.clone(), info);
+			if media.versions.len() <= VERSIONS_CAP {
+				None
+			} else {
+				let protected = self.protected_keys(&media);
+				media
+					.versions
+					.iter()
+					.filter(|(k, _)| **k != key && !protected.contains(*k))
+					.min_by_key(|(_, info)| (info.count, std::cmp::Reverse(info.meta.size)))
+					.map(|(k, _)| k.clone())
+					.map(|victim| {
+						info!("Evicting version {victim} of {id}, {} kept.", VERSIONS_CAP);
+						media.versions.remove(&victim);
+						VersionReference::from((id, victim)).path_out()
+					})
+			}
+		};
+		// A finished conversion is real work — its row goes durable at once.
+		// Derived, so no journal entry (see `super::oplog`).
+		self.persist_media(&media, true);
+		evicted
 	}
 
 	/// Everything still pointing at `id` — the delete-safety answer, and
@@ -536,6 +637,42 @@ impl DB {
 	/// Returns records that lost their last reason to exist (no owner, no
 	/// claim left) and were removed; the caller deletes their files.
 	pub fn set_claims(
+		&mut self,
+		source: ClaimSource,
+		ids: BTreeSet<MediaId>,
+	) -> Vec<LockedAtomic<Media>> {
+		let old = self.by_claim.get(&source).cloned().unwrap_or_default();
+		let removed = self.set_claims_mem(source.clone(), ids.clone());
+		if self.spine.is_some() {
+			let mut rows = Rows::default();
+			for id in old.union(&ids) {
+				match self.claims.get(id) {
+					Some(sources) => rows
+						.claims_put
+						.push((*id, serde_json::to_vec(sources).unwrap_or_default())),
+					None => rows.claims_del.push(*id),
+				}
+			}
+			let mut ops = vec![Op::ClaimsSet {
+				service: source.service.clone(),
+				referrer: source.id.clone(),
+				ids,
+			}];
+			for media in &removed {
+				let id = media.read().unwrap().id;
+				rows.records_del.push(id);
+				ops.push(Op::MediaDel { id });
+			}
+			// The batch lane: a full reconcile is many statements, and the
+			// claims door ends with one barrier
+			self.spine_commit(rows, ops, &source.service, false);
+		}
+		removed
+	}
+
+	/// [`DB::set_claims`]'s memory half — also the replay path
+	/// ([`Op::ClaimsSet`]), which is why it must not write through.
+	pub(crate) fn set_claims_mem(
 		&mut self,
 		source: ClaimSource,
 		ids: BTreeSet<MediaId>,
@@ -623,12 +760,19 @@ impl DB {
 		if let Some(medias) = self.by_owner.get_mut(user) {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
 		}
+		let mut rows = Rows::default();
+		rows.owners_del.push((user.into(), id));
+		let mut ops = vec![Op::OwnerDel {
+			id,
+			owner: user.into(),
+		}];
 		let owners_left = self
 			.by_owner
 			.values()
 			.flatten()
 			.any(|v| v.ptr_eq(&media_weak));
 		if owners_left || self.claims.contains_key(&id) {
+			self.spine_commit(rows, ops, user, true);
 			return Ok(None);
 		}
 
@@ -639,29 +783,131 @@ impl DB {
 			.remove(&id)
 			.expect("Media has to exist, we just used it.");
 		self.by_hash.remove(&media.read().unwrap().meta.hash());
+		rows.records_del.push(id);
+		ops.push(Op::MediaDel { id });
+		self.spine_commit(rows, ops, user, true);
 
 		Ok(Some(media))
 	}
-}
 
-/// Serves a built version's cache file, or asks to (re)build it when missing.
-///
-/// Every artifact hit passes through here, so this is where the use count gets
-/// bumped — eviction (P4) needs real usage data more than it needs elegance.
-fn resolve_key(
-	media: &LockedAtomic<Media>,
-	id: MediaId,
-	key: VersionString,
-) -> VersionPath {
-	let _ref = VersionReference::from((id, key));
-	let path = _ref.path_out();
-	if path.exists() {
-		if let Some(info) = media.write().unwrap().versions.get_mut(&_ref.version) {
-			info.count += 1;
+	/// Serves a built version's cache file, or asks to (re)build it when missing.
+	///
+	/// Every artifact hit passes through here, so this is where the use count gets
+	/// bumped — eviction (P4) needs real usage data more than it needs elegance.
+	fn resolve_key(
+		&self,
+		media: &LockedAtomic<Media>,
+		id: MediaId,
+		key: VersionString,
+	) -> VersionPath {
+		let _ref = VersionReference::from((id, key));
+		let path = _ref.path_out();
+		if path.exists() {
+			if let Some(info) = media.write().unwrap().versions.get_mut(&_ref.version) {
+				info.count += 1;
+			}
+			// A count is a hint: the row rides the batch lane, made durable
+			// by whichever durable commit comes next
+			self.persist_media(media, false);
+			VersionPath::Ready(path)
+		} else {
+			VersionPath::Queue(_ref)
 		}
-		VersionPath::Ready(path)
-	} else {
-		VersionPath::Queue(_ref)
+	}
+
+	// ── the write-through (M0b) — memory mutates, the spine follows ───────
+
+	/// Hands rows + ops to the spine, when there is one. `DB`s without a
+	/// spine (every unit test, exactly the savefile-era shape) skip it.
+	fn spine_commit(&self, rows: Rows, ops: Vec<Op>, actor: &str, durable: bool) {
+		if let Some(spine) = &self.spine {
+			spine.commit(rows, ops, actor, durable);
+		}
+	}
+
+	/// Re-writes one record's row — for derived facts (counts, probes,
+	/// learned hashes, finished versions) that ride the state table but
+	/// never the op-log. `durable: false` is the hint lane.
+	pub(crate) fn persist_media(&self, media: &LockedAtomic<Media>, durable: bool) {
+		if self.spine.is_none() {
+			return;
+		}
+		let mut rows = Rows::default();
+		rows.records_put.push(media.read().unwrap().clone());
+		self.spine_commit(rows, vec![], "", durable);
+	}
+
+	/// One durable, empty commit — a door's end-of-request fsync for the
+	/// batch lane. A no-op without a spine.
+	pub fn persist_barrier(&self) {
+		if let Some(spine) = &self.spine {
+			spine.barrier();
+		}
+	}
+
+	/// Drains the tree's outbox into one commit: rows + ops, one fsync for
+	/// a whole ingest batch. The doors call it on every exit path that
+	/// could have mutated — un-flushed dirt isn't lost, it just waits for
+	/// the next flush, under that flush's actor.
+	pub fn flush_tree(&mut self, actor: &str) {
+		let ops = self.tree.take_dirt();
+		if ops.is_empty() || self.spine.is_none() {
+			return;
+		}
+		let mut rows = Rows::default();
+		for op in &ops {
+			match op {
+				Op::TreeMkdir {
+					entry,
+					parent,
+					name,
+				}
+				| Op::TreeUpsert {
+					entry,
+					parent,
+					name,
+				}
+				| Op::TreeLink {
+					entry,
+					parent,
+					name,
+				} => {
+					rows.entries_put.push(entry.clone());
+					rows.children_put.push((*parent, name.clone(), entry.id));
+				},
+				Op::TreeMv {
+					id,
+					from_parent,
+					from_name,
+					parent,
+					name,
+				} => {
+					rows.children_del.push((*from_parent, from_name.clone()));
+					rows.children_put.push((*parent, name.clone(), *id));
+				},
+				Op::TreeRm { id, parent, name } => {
+					rows.entries_del.push(*id);
+					rows.children_del.push((*parent, name.clone()));
+				},
+				_ => {},
+			}
+		}
+		self.spine_commit(rows, ops, actor, true);
+	}
+
+	/// The spine, for its op-log readers.
+	pub fn spine(&self) -> Option<&super::spine::Spine> { self.spine.as_deref() }
+
+	/// Retention: drops op-log entries past the history window
+	/// (`media::MEDIA_HISTORY_WINDOW_SECS`). Run at boot.
+	pub fn trim_oplog(&self) {
+		if let Some(spine) = &self.spine {
+			let cutoff = get_secs().saturating_sub(*media::MEDIA_HISTORY_WINDOW_SECS);
+			let removed = spine.oplog_trim(cutoff);
+			if removed > 0 {
+				info!("Trimmed {removed} op-log entries past the history window.");
+			}
+		}
 	}
 }
 
@@ -733,9 +979,13 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 			m.meta.set_b3(b3);
 			db.by_hash.insert(m.meta.hash(), id);
 		}
+		// A learned hash is derived from the bytes themselves — the row
+		// updates on the batch lane, no journal entry
+		db.read().unwrap().persist_media(&media, false);
 		std::fs::remove_file(&flat).ok();
 		moved += 1;
 	}
+	db.read().unwrap().persist_barrier();
 	info!("Moved {moved} legacy original(s) into the blob store.");
 }
 
@@ -769,6 +1019,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 	}
 	// Known records still pointing at flat files come along too
 	migrate_legacy(&db);
+	db.read().unwrap().persist_barrier();
 }
 
 /// Removes cache files that no media version references anymore
@@ -826,18 +1077,18 @@ fn heal(media: &mut Media) {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DBData {
-	allow_public_post: bool,
-	initial_versions: HashMap<TaskCriteria, Vec<TaskQuery>>,
-	default_version: HashMap<TaskCriteria, VersionString>,
-	media: Vec<Media>,
-	by_owner: HashMap<String, HashSet<MediaId>>,
+	pub(crate) allow_public_post: bool,
+	pub(crate) initial_versions: HashMap<TaskCriteria, Vec<TaskQuery>>,
+	pub(crate) default_version: HashMap<TaskCriteria, VersionString>,
+	pub(crate) media: Vec<Media>,
+	pub(crate) by_owner: HashMap<String, HashSet<MediaId>>,
 	/// Omitted while empty, so a db.json from before the registry existed
 	/// round-trips unchanged.
 	#[serde(skip_serializing_if = "HashMap::is_empty")]
-	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
+	pub(crate) claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
 	/// Same courtesy for the tree: nothing journaled, nothing written.
 	#[serde(skip_serializing_if = "tree::Tree::is_empty")]
-	tree: tree::Tree,
+	pub(crate) tree: tree::Tree,
 }
 
 /**
@@ -896,6 +1147,7 @@ impl From<DBData> for DB {
 			by_claim,
 			tree: data.tree,
 			task_queue: Default::default(),
+			spine: None,
 		};
 		db.tick_all();
 		db

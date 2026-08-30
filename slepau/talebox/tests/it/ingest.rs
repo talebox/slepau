@@ -340,14 +340,15 @@ fn run_dir(data: &Path) -> PathBuf {
 	dirs.pop().unwrap()
 }
 
-// ── the savefile, read back ─────────────────────────────────────────────
+// ── the spine, read back ────────────────────────────────────────────────
 
-/// media's saved DB, after [`Node::shut_down`] — the tiers, the owners and
-/// the tree, exactly as the box will boot them next time.
+/// media's DB, after [`Node::shut_down`] — the tiers, the owners and the
+/// tree, exactly as the box will boot them next time. Since M0b that is
+/// the spine (`media_/spine.redb`), not a savefile: every mutation was
+/// committed as it happened, so a stopped box's truth is already on disk.
 fn media_db(box_: &Node) -> Value {
-	let text =
-		fs::read_to_string(box_.file("media.db.json")).expect("media's DB was saved");
-	serde_json::from_str(&text).expect("media's DB parses")
+	media::db::spine::export_json(&box_.file("media").join("spine.redb"))
+		.expect("media's spine reads back")
 }
 
 /// The savefile's tree, resolvable: `(parent id, name) → child id`.

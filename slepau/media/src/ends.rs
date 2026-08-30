@@ -590,6 +590,8 @@ pub async fn claims_post(
 		.write()
 		.unwrap()
 		.reconcile_claims(&service, body.refs, body.full);
+	// A reconcile is many statements on the batch lane — one fsync here
+	db.read().unwrap().persist_barrier();
 
 	// Records whose last reason to exist was a claim that just went: the
 	// registry is a GC root, and this is the sweep.
@@ -640,29 +642,13 @@ pub async fn media_patch(
 			.set_curated(id, kind == TierKind::Curated)?;
 	}
 
-	let media = {
-		let db = db.read().unwrap();
-		let media = db.get(id).ok_or(DbError::NotFound)?;
-		let mut media = media.write().unwrap();
-
-		if let Some(v) = media_patch.name {
-			media.name = sanitize_filename(&v)
-		}
-		if let Some(v) = media_patch.shared {
-			match &mut media.tier {
-				Tier::Curated { shared } => *shared = v,
-				// The wall: nothing in the attic is publishable
-				Tier::Kept => {
-					return Err(
-						"This file isn't in your gallery, so it can't be shared. Add it to \
-						 your gallery first."
-							.into(),
-					);
-				},
-			}
-		}
-		media.clone()
-	};
+	// The fields themselves live in `DB::patch` (M0b), so the change, its
+	// row and its journal entry are one motion — the wall included
+	let media = db.read().unwrap().patch(
+		id,
+		media_patch.name.map(|v| sanitize_filename(&v)),
+		media_patch.shared,
+	)?;
 
 	// Notify the item and the views (name is searchable)
 	let users = [user_claims.user.to_owned()].into();
@@ -877,15 +863,13 @@ pub async fn media_post(
 		tokio::fs::remove_file(&temp_path).await.ok();
 		let existing_id = existing.read().unwrap().id;
 		// Fill an empty name from this upload's filename — don't overwrite a
-		// name an owner already set.
-		let filled_name = if !name.is_empty() {
-			let mut e = existing.write().unwrap();
-			if e.name.is_empty() {
-				e.name = name.clone();
-				true
-			} else {
-				false
-			}
+		// name an owner already set. Through `DB::patch`, so the spine and
+		// the journal see it too.
+		let filled_name = if !name.is_empty() && existing.read().unwrap().name.is_empty() {
+			db.read()
+				.unwrap()
+				.patch(existing_id, Some(name.clone()), None)
+				.is_ok()
 		} else {
 			false
 		};
@@ -895,6 +879,7 @@ pub async fn media_post(
 			.add_owner(existing_id, user_claims.user.clone())
 			.expect("Media was just found by hash");
 		let media = media.read().unwrap().clone();
+		db.read().unwrap().persist_barrier();
 
 		// Notify
 		tx_resource
@@ -963,6 +948,8 @@ pub async fn media_post(
 		user_claims.user.clone(),
 	);
 	let media = media.read().unwrap().clone();
+	// The add rode the batch lane — durable before the 200 says so
+	db.read().unwrap().persist_barrier();
 
 	// Notify
 	tx_resource

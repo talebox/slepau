@@ -403,12 +403,19 @@ pub async fn probe_sweep(
 			.flatten();
 			let mut filled = false;
 			if let Some(m) = db.read().unwrap().get(id) {
-				let mut m = m.write().unwrap();
-				if m.meta.probe.is_none() {
-					// A failed probe still gets recorded (as an empty one)
-					// so we don't retry it on every boot
-					m.meta.probe = Some(probed.unwrap_or_default());
-					filled = true;
+				{
+					let mut m = m.write().unwrap();
+					if m.meta.probe.is_none() {
+						// A failed probe still gets recorded (as an empty one)
+						// so we don't retry it on every boot
+						m.meta.probe = Some(probed.unwrap_or_default());
+						filled = true;
+					}
+				}
+				if filled {
+					// Derived facts — the row updates, no journal entry; a
+					// crash just means one re-probe
+					db.read().unwrap().persist_media(&m, false);
 				}
 			}
 			if filled {

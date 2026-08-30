@@ -1,0 +1,207 @@
+//! The op-log — every mutation, written once (docs/anchor.md, M0b: "the
+//! window and the wire are one object at two lengths").
+//!
+//! An append-only table beside the state tables ([`super::spine`]),
+//! recording each mutation as a small, replayable entry: seq, time, actor
+//! when it was cheap to know, and the op body. Two future readers are
+//! named and neither exists yet — the **history window** (M5's undo) and
+//! **attic replication** (the same log, replayed to another box). This
+//! module is the writer plus the minimal read API those readers will
+//! start from; retention is a window (`media::MEDIA_HISTORY_WINDOW_SECS`)
+//! that blob GC's grace period must meet or exceed when GC arrives.
+//!
+//! What is deliberately *not* logged: derived data. Version artifacts,
+//! hit counts, probes and the migration's learned hashes are recomputable
+//! at cost and never precious (the doctrine's third row) — they ride the
+//! state tables but would only bloat a journal whose readers replay
+//! *meaning*.
+//!
+//! Ops carry the ids they were born with (a replay that re-rolled random
+//! ids would journal a different world), and the tree ops carry the
+//! entry whole — same field names dacru's tree journal speaks (`kind`,
+//! `size`, `mtime`, blob hash), plus the identity the journal added.
+
+use std::{
+	collections::BTreeSet,
+	sync::{Arc, RwLock},
+};
+
+use common::proquint::Proquint;
+use serde::{Deserialize, Serialize};
+
+use super::{
+	ClaimSource, DB, Media, MediaId, Tier, TierKind,
+	tree::{Entry, EntryId},
+};
+
+/// One journal row: what happened, when, and who did it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct OpEntry {
+	pub seq: u64,
+	/// Seconds since epoch, as this box's clock said at write time.
+	pub time: u64,
+	/// The user or service that moved — `""` when the writer didn't
+	/// cheaply know (a tier flip deep in a patch, say).
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub actor: String,
+	#[serde(flatten)]
+	pub op: Op,
+}
+
+/// The op body. Small and replayable: [`DB::apply`] takes any sequence of
+/// these into the same state the writer had.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+	/// A record is born — carried whole, its id and `created` included.
+	MediaAdd { media: Box<Media>, owner: String },
+	/// Dedup gave an existing record another owner.
+	OwnerAdd { id: MediaId, owner: String },
+	/// One owner let go; the record may live on under others (or claims).
+	OwnerDel { id: MediaId, owner: String },
+	/// The record itself is gone — nothing owned it, nothing claimed it.
+	MediaDel { id: MediaId },
+	/// The tier flip: promotion warms, demotion tucks away (and `shared`
+	/// evaporates with the variant — replay holds the same wall).
+	TierSet { id: MediaId, tier: TierKind },
+	/// The owner-editable fields, as the patch stated them.
+	MediaPatch {
+		id: MediaId,
+		#[serde(skip_serializing_if = "Option::is_none")]
+		name: Option<String>,
+		#[serde(skip_serializing_if = "Option::is_none")]
+		shared: Option<bool>,
+	},
+	/// One referrer's full statement (`DB::set_claims` semantics: what it
+	/// no longer says is dropped; orphans that lose their last reason to
+	/// exist are logged as their own [`Op::MediaDel`] right behind).
+	ClaimsSet {
+		service: String,
+		referrer: String,
+		ids: BTreeSet<MediaId>,
+	},
+	/// A directory born (`mkdir`, or an ingest's implicit dir).
+	TreeMkdir {
+		entry: Entry,
+		parent: EntryId,
+		name: String,
+	},
+	/// The journal write: `parent/name` now looks like `entry`.
+	TreeUpsert {
+		entry: Entry,
+		parent: EntryId,
+		name: String,
+	},
+	/// A name for already-anchored content — hardlink semantics.
+	TreeLink {
+		entry: Entry,
+		parent: EntryId,
+		name: String,
+	},
+	/// The O(1) rename: one slot deleted, one inserted, the id unmoved.
+	TreeMv {
+		id: EntryId,
+		from_parent: EntryId,
+		from_name: String,
+		parent: EntryId,
+		name: String,
+	},
+	/// The unlink — a demotion from views, never a byte operation.
+	TreeRm {
+		id: EntryId,
+		parent: EntryId,
+		name: String,
+	},
+}
+
+impl DB {
+	/// Replays one op — the reader's half of the log. Applying the ops a
+	/// writer journaled, in order, onto the state the writer started from
+	/// reproduces the state the writer ended with; that identity is what
+	/// makes the log the history window *and* the wire.
+	///
+	/// Deliberately tolerant: an op about an id that isn't there is a
+	/// no-op, because a `ClaimsSet` replay already collects the orphans
+	/// its writer logged explicit [`Op::MediaDel`]s for.
+	///
+	/// Never writes through — replay is not a new mutation to journal.
+	pub fn apply(&mut self, op: &Op) {
+		match op {
+			Op::MediaAdd { media, owner } => {
+				let id = media.id;
+				if !self.media.contains_key(&id) {
+					if media.meta.hash() != Proquint::default() {
+						self.by_hash.insert(media.meta.hash(), id);
+					}
+					self
+						.media
+						.insert(id, Arc::new(RwLock::new((**media).clone())));
+				}
+				self.apply_owner(id, owner);
+			},
+			Op::OwnerAdd { id, owner } => self.apply_owner(*id, owner),
+			Op::OwnerDel { id, owner } => {
+				let Some(media) = self.get(*id) else { return };
+				let weak = Arc::downgrade(&media);
+				if let Some(medias) = self.by_owner.get_mut(owner) {
+					medias.retain(|v| !v.ptr_eq(&weak));
+				}
+			},
+			Op::MediaDel { id } => {
+				self.task_queue.retain(|task| task._ref.id != *id);
+				if let Some(media) = self.media.remove(id) {
+					self.by_hash.remove(&media.read().unwrap().meta.hash());
+				}
+			},
+			Op::TierSet { id, tier } => {
+				let Some(media) = self.get(*id) else { return };
+				let mut m = media.write().unwrap();
+				if m.tier.is_curated() != (*tier == TierKind::Curated) {
+					m.tier = match tier {
+						TierKind::Curated => Tier::Curated { shared: false },
+						TierKind::Kept => Tier::Kept,
+					};
+				}
+			},
+			Op::MediaPatch { id, name, shared } => {
+				let Some(media) = self.get(*id) else { return };
+				let mut m = media.write().unwrap();
+				if let Some(v) = name {
+					m.name = v.clone();
+				}
+				if let Some(v) = shared {
+					// The wall held at write time; replay holds it again
+					if let Tier::Curated { shared } = &mut m.tier {
+						*shared = *v;
+					}
+				}
+			},
+			Op::ClaimsSet {
+				service,
+				referrer,
+				ids,
+			} => {
+				self.set_claims_mem(
+					ClaimSource {
+						service: service.clone(),
+						id: referrer.clone(),
+					},
+					ids.clone(),
+				);
+			},
+			// The tree's rows are its own to move
+			_ => self.tree.apply(op),
+		}
+	}
+
+	/// [`Op::MediaAdd`]/[`Op::OwnerAdd`]'s shared half: one weak ref into
+	/// the owner index, once.
+	fn apply_owner(&mut self, id: MediaId, owner: &str) {
+		let Some(media) = self.get(id) else { return };
+		let weak = Arc::downgrade(&media);
+		let medias = self.by_owner.entry(owner.into()).or_default();
+		if !medias.iter().any(|v| v.ptr_eq(&weak)) {
+			medias.push(weak);
+		}
+	}
+}

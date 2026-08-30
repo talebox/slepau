@@ -46,6 +46,7 @@ mod first_boot;
 mod ingest;
 mod join_ceremony;
 mod lanli;
+mod media_spine;
 mod mount_hosts;
 mod mount_tree;
 mod one_binary;

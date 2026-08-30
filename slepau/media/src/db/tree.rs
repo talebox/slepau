@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap};
 use common::{proquint::Proquint, utils::get_secs};
 use serde::{Deserialize, Serialize};
 
-use super::meta::BlobHash;
+use super::{meta::BlobHash, oplog::Op};
 
 /// The inode number: stable across renames, the id is the route.
 pub type EntryId = Proquint<u64>;
@@ -88,6 +88,11 @@ pub struct Tree {
 	/// rebuilt on load, like `DB::by_hash` — and what keeps [`Tree::mv`] and
 	/// the ancestor walk point lookups instead of scans.
 	slots: HashMap<EntryId, (EntryId, String)>,
+	/// What changed since the last flush — the ops, verbatim, that
+	/// `DB::flush_tree` turns into spine rows and op-log entries in one
+	/// commit. A whole ingest batch is one fsync this way. Not persisted,
+	/// not compared: the write-through's outbox, nothing more.
+	dirt: Vec<Op>,
 }
 
 impl Default for Tree {
@@ -104,6 +109,7 @@ impl Default for Tree {
 			entries,
 			children: Default::default(),
 			slots: Default::default(),
+			dirt: Default::default(),
 		}
 	}
 }
@@ -226,18 +232,33 @@ impl Tree {
 		}
 		if let Some(id) = self.lookup(parent, name) {
 			let entry = self.entries.get_mut(&id).unwrap();
+			if entry.kind == EntryKind::Dir && entry.blob.is_none() {
+				// Already what it should be — nothing to write, nothing to log
+				return Ok(id);
+			}
 			entry.kind = EntryKind::Dir;
 			entry.blob = None;
+			self.dirt.push(Op::TreeUpsert {
+				entry: entry.clone(),
+				parent,
+				name: name.into(),
+			});
 			return Ok(id);
 		}
 		let id = self.new_id();
-		self.entries.insert(id, Entry {
+		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
 			created: get_secs(),
 			provenance: provenance.into(),
 			..Default::default()
+		};
+		self.dirt.push(Op::TreeMkdir {
+			entry: entry.clone(),
+			parent,
+			name: name.into(),
 		});
+		self.entries.insert(id, entry);
 		self.children.insert((parent, name.into()), id);
 		self.slots.insert(id, (parent, name.into()));
 		Ok(id)
@@ -274,15 +295,30 @@ impl Tree {
 		}
 		if let Some(id) = self.lookup(parent, name) {
 			let entry = self.entries.get_mut(&id).unwrap();
+			if entry.kind == stat.kind
+				&& entry.blob == stat.blob
+				&& entry.size == stat.size
+				&& entry.mtime == stat.mtime
+				&& entry.provenance == provenance
+			{
+				// A re-ingest restating the same truth — near-zero writes,
+				// near-zero journal
+				return Ok((id, false));
+			}
 			entry.kind = stat.kind;
 			entry.blob = stat.blob;
 			entry.size = stat.size;
 			entry.mtime = stat.mtime;
 			entry.provenance = provenance.into();
+			self.dirt.push(Op::TreeUpsert {
+				entry: entry.clone(),
+				parent,
+				name: name.into(),
+			});
 			return Ok((id, false));
 		}
 		let id = self.new_id();
-		self.entries.insert(id, Entry {
+		let entry = Entry {
 			id,
 			kind: stat.kind,
 			blob: stat.blob,
@@ -290,7 +326,13 @@ impl Tree {
 			mtime: stat.mtime,
 			created: get_secs(),
 			provenance: provenance.into(),
+		};
+		self.dirt.push(Op::TreeUpsert {
+			entry: entry.clone(),
+			parent,
+			name: name.into(),
 		});
+		self.entries.insert(id, entry);
 		self.children.insert((parent, name.into()), id);
 		self.slots.insert(id, (parent, name.into()));
 		Ok((id, true))
@@ -318,13 +360,19 @@ impl Tree {
 			return Err(format!("'{name}' is already there."));
 		}
 		let id = self.new_id();
-		self.entries.insert(id, Entry {
+		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
 			created: get_secs(),
 			provenance: provenance.into(),
 			..Default::default()
+		};
+		self.dirt.push(Op::TreeMkdir {
+			entry: entry.clone(),
+			parent,
+			name: name.into(),
 		});
+		self.entries.insert(id, entry);
 		self.children.insert((parent, name.into()), id);
 		self.slots.insert(id, (parent, name.into()));
 		Ok(id)
@@ -351,7 +399,7 @@ impl Tree {
 			return Err(format!("'{name}' is already there."));
 		}
 		let id = self.new_id();
-		self.entries.insert(id, Entry {
+		let entry = Entry {
 			id,
 			kind: stat.kind,
 			blob: stat.blob,
@@ -359,7 +407,13 @@ impl Tree {
 			mtime: stat.mtime,
 			created: get_secs(),
 			provenance: provenance.into(),
+		};
+		self.dirt.push(Op::TreeLink {
+			entry: entry.clone(),
+			parent,
+			name: name.into(),
 		});
+		self.entries.insert(id, entry);
 		self.children.insert((parent, name.into()), id);
 		self.slots.insert(id, (parent, name.into()));
 		Ok(id)
@@ -396,6 +450,13 @@ impl Tree {
 		if self.lookup(new_parent, &name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
+		self.dirt.push(Op::TreeMv {
+			id,
+			from_parent: old_parent,
+			from_name: old_name.clone(),
+			parent: new_parent,
+			name: name.clone(),
+		});
 		self.children.remove(&(old_parent, old_name));
 		self.children.insert((new_parent, name.clone()), id);
 		self.slots.insert(id, (new_parent, name));
@@ -414,6 +475,11 @@ impl Tree {
 		if self.has_children(id) {
 			return Err("That folder still has things in it.".into());
 		}
+		self.dirt.push(Op::TreeRm {
+			id,
+			parent,
+			name: name.clone(),
+		});
 		self.children.remove(&(parent, name));
 		self.slots.remove(&id);
 		Ok(
@@ -423,16 +489,64 @@ impl Tree {
 				.expect("a slot always has its entry"),
 		)
 	}
+
+	// ── the write-through's seams ──────────────────────────────────────
+
+	/// Drains the outbox — `DB::flush_tree`'s half.
+	pub(crate) fn take_dirt(&mut self) -> Vec<Op> { std::mem::take(&mut self.dirt) }
+
+	/// Replays one tree op's row effects — the op-log reader's half. Uses
+	/// the op's carried id (a replay that re-rolled ids would journal a
+	/// different world) and records no dirt: replay is not a new mutation.
+	pub(crate) fn apply(&mut self, op: &Op) {
+		match op {
+			Op::TreeMkdir {
+				entry,
+				parent,
+				name,
+			}
+			| Op::TreeUpsert {
+				entry,
+				parent,
+				name,
+			}
+			| Op::TreeLink {
+				entry,
+				parent,
+				name,
+			} => {
+				self.entries.insert(entry.id, entry.clone());
+				self.children.insert((*parent, name.clone()), entry.id);
+				self.slots.insert(entry.id, (*parent, name.clone()));
+			},
+			Op::TreeMv {
+				id, parent, name, ..
+			} => {
+				if let Some(old) = self.slots.get(id).cloned() {
+					self.children.remove(&old);
+				}
+				self.children.insert((*parent, name.clone()), *id);
+				self.slots.insert(*id, (*parent, name.clone()));
+			},
+			Op::TreeRm { id, .. } => {
+				if let Some(old) = self.slots.remove(id) {
+					self.children.remove(&old);
+				}
+				self.entries.remove(id);
+			},
+			_ => {},
+		}
+	}
 }
 
 /// How the tree crosses the savefile: the two tables, verbatim — entries as
-/// rows, children as `(parent, name, id)` rows — the same shape the redb
-/// transplant (M0b) will give each its own table.
+/// rows, children as `(parent, name, id)` rows — the same shape the spine
+/// (`super::spine`, M0b) gives each its own redb table.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct TreeData {
-	entries: Vec<Entry>,
-	children: Vec<(EntryId, String, EntryId)>,
+pub(crate) struct TreeData {
+	pub(crate) entries: Vec<Entry>,
+	pub(crate) children: Vec<(EntryId, String, EntryId)>,
 }
 
 impl From<&Tree> for TreeData {
@@ -461,6 +575,7 @@ impl From<TreeData> for Tree {
 				.map(|((parent, name), id)| (*id, (*parent, name.clone())))
 				.collect(),
 			children,
+			dirt: Default::default(),
 		};
 		// A savefile from before the tree (or an emptied one) still gets a root
 		tree.entries.entry(Self::root()).or_insert_with(|| Entry {

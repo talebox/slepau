@@ -222,11 +222,9 @@ pub async fn blobs(
 		let existing = db.read().unwrap().get_by_hash(&b3.quint());
 		if let Some(existing) = existing {
 			let id = existing.read().unwrap().id;
-			if !filename.is_empty() {
-				let mut e = existing.write().unwrap();
-				if e.name.is_empty() {
-					e.name = filename;
-				}
+			if !filename.is_empty() && existing.read().unwrap().name.is_empty() {
+				// Through `DB::patch`, so the spine and the journal see it too
+				db.read().unwrap().patch(id, Some(filename), None).ok();
 			}
 			db.write().unwrap().add_owner(id, user_claims.user.clone());
 		} else {
@@ -259,6 +257,10 @@ pub async fn blobs(
 		}
 		landed.push(b3.hex());
 	}
+
+	// The batch lane's promise: thousands of parts, one fsync — durable
+	// before the answer says "landed"
+	db.read().unwrap().persist_barrier();
 
 	// One row per call — a batch can be thousands of parts; the id column
 	// carries how many landed
@@ -359,33 +361,49 @@ pub async fn tree(
 	let root_comps = components(&body.root)?;
 
 	let (mut created, mut updated) = (0, 0);
+	let mut refused: Option<(StatusCode, String)> = None;
 	{
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.as_str();
-		let tree = db.tree_mut();
-		let base = tree
-			.ensure_path(
+		'journal: {
+			let tree = db.tree_mut();
+			let base = match tree.ensure_path(
 				Tree::root(),
 				["hosts", host].into_iter().chain(root_comps),
 				user,
-			)
-			.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-		for entry in &body.entries {
-			let comps = components(&entry.path)?;
-			let Some((name, dirs)) = comps.split_last() else {
-				return Err((
-					StatusCode::BAD_REQUEST,
-					format!(
-						"'{}' isn't a path I can journal — it names nothing.",
-						entry.path
-					),
-				));
+			) {
+				Ok(v) => v,
+				Err(e) => {
+					refused = Some((StatusCode::BAD_REQUEST, e));
+					break 'journal;
+				},
 			};
-			let parent = tree
-				.ensure_path(base, dirs.iter().copied(), user)
-				.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-			let (_, born) = tree
-				.upsert(
+			for entry in &body.entries {
+				let comps = match components(&entry.path) {
+					Ok(v) => v,
+					Err(e) => {
+						refused = Some(e);
+						break 'journal;
+					},
+				};
+				let Some((name, dirs)) = comps.split_last() else {
+					refused = Some((
+						StatusCode::BAD_REQUEST,
+						format!(
+							"'{}' isn't a path I can journal — it names nothing.",
+							entry.path
+						),
+					));
+					break 'journal;
+				};
+				let parent = match tree.ensure_path(base, dirs.iter().copied(), user) {
+					Ok(v) => v,
+					Err(e) => {
+						refused = Some((StatusCode::BAD_REQUEST, e));
+						break 'journal;
+					},
+				};
+				match tree.upsert(
 					parent,
 					name,
 					Stat {
@@ -395,14 +413,23 @@ pub async fn tree(
 						mtime: entry.mtime,
 					},
 					user,
-				)
-				.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-			if born {
-				created += 1;
-			} else {
-				updated += 1;
+				) {
+					Ok((_, true)) => created += 1,
+					Ok((_, false)) => updated += 1,
+					Err(e) => {
+						refused = Some((StatusCode::BAD_REQUEST, e));
+						break 'journal;
+					},
+				}
 			}
 		}
+		// One commit for the whole batch — and on a refusal too: what landed
+		// before the bad entry is in memory either way, and the spine must
+		// not disagree with it
+		db.flush_tree(&user_claims.user);
+	}
+	if let Some(err) = refused {
+		return Err(err);
 	}
 
 	// One row per call; the id column carries how many entries it journaled

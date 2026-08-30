@@ -20,7 +20,7 @@ use common::{
 	Cache,
 	conf::Conf,
 	fenced::fence_writes,
-	init::{backup::backup_service, save_db},
+	init::backup::backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
 };
@@ -62,8 +62,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	let db = common::init::init::<db::DB>(conf).await;
-	// info!("{db:?}");
+	// The spine (docs/anchor.md M0b): redb is the truth once it exists; a
+	// savefile (or pool head, or legacy backup) imports into it exactly once
+	let db = db::spine::boot(conf).await;
 	let db = Arc::new(RwLock::new(db));
 	let maintenance_handle;
 	{
@@ -81,6 +82,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				db::def::clean_parts();
 				db::def::migrate_legacy(&scan_db);
 				db::def::cache_sweep(&scan_db.read().unwrap());
+				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
+				scan_db.read().unwrap().trim_oplog();
 			})
 			.await
 			.ok();
@@ -272,7 +275,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		app,
 		vec![conversion_service, maintenance_handle, backup],
 		Box::new(move || {
-			save_db(conf, &db, true);
+			// No savefile on the way out (M0b): every accepted write is
+			// already committed to the spine — one durable barrier makes
+			// the batch lane's tail crash-proof too. The backup service
+			// keeps sealing snapshots to the pool as before.
+			db.read().unwrap().persist_barrier();
 			cache.read().unwrap().save(conf);
 		}),
 	)

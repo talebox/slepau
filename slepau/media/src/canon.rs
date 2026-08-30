@@ -140,9 +140,11 @@ pub async fn mkdir(
 		let base = tree_base(tree, &user)?;
 		let parent = resolve(tree, base, &body.parent)?;
 		in_tree(tree, base, parent, false)?;
-		tree
+		let id = tree
 			.mkdir(parent, &body.name, &user)
-			.map_err(|e| (StatusCode::CONFLICT, e))?
+			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		db.flush_tree(&user);
+		id
 	};
 	log_actor_id("media_tree_mkdir", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
@@ -178,6 +180,7 @@ pub async fn mv(
 		tree
 			.mv(id, new_parent, body.new_name.as_deref())
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		db.flush_tree(&user);
 		id
 	};
 	log_actor_id("media_tree_mv", ip.0, &user_claims.user, id.inner());
@@ -230,6 +233,7 @@ pub async fn rm(
 		db.tree_mut()
 			.rm(id)
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		db.flush_tree(&user);
 		id
 	};
 	log_actor_id("media_tree_rm", ip.0, &user_claims.user, id.inner());
@@ -268,7 +272,7 @@ pub async fn link(
 		let base = tree_base(tree, &user)?;
 		let parent = resolve(tree, base, &body.parent)?;
 		in_tree(tree, base, parent, false)?;
-		tree
+		let id = tree
 			.link(
 				parent,
 				&body.name,
@@ -280,7 +284,9 @@ pub async fn link(
 				},
 				&user,
 			)
-			.map_err(|e| (StatusCode::CONFLICT, e))?
+			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		db.flush_tree(&user);
+		id
 	};
 	log_actor_id("media_tree_link", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();

@@ -345,12 +345,19 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	let status = wait_for_exit(&mut node.child);
 	assert!(status.success(), "a graceful shutdown exits cleanly");
 
-	for name in ["auth", "chunk", "media"] {
+	for name in ["auth", "chunk"] {
 		assert!(
 			node.dir.join(format!("{name}.db.json")).is_file(),
 			"{name}'s DB was saved on the way out"
 		);
 	}
+	// media's truth is its spine (M0b): every accepted write was already
+	// committed, so there is nothing to save on the way out — the file's
+	// existence and the marker inside it are the promise now
+	assert!(
+		node.dir.join("media/spine.redb").is_file(),
+		"media's spine is on disk"
+	);
 	let pool = pool::Pool::open_at(
 		node.dir.join("pool"),
 		&node.dir.join("family.k"),

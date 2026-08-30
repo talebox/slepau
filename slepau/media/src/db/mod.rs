@@ -20,8 +20,10 @@ pub mod def;
 pub mod extract;
 pub mod facts;
 pub mod meta;
+pub mod oplog;
 pub mod plan;
 pub mod probe;
+pub mod spine;
 pub mod task;
 pub mod tool;
 pub mod tree;
@@ -259,6 +261,11 @@ pub struct DB {
 	tree: tree::Tree,
 
 	task_queue: VecDeque<task::Task>,
+
+	/// The truth on disk (M0b): every mutation writes through, the op-log
+	/// rides each commit. `None` is a DB that lives in memory only — the
+	/// unit tests' default, and exactly what a savefile-era DB was.
+	spine: Option<std::sync::Arc<spine::Spine>>,
 }
 impl DB {
 	pub fn tasks_len(&self) -> usize { self.task_queue.len() }
@@ -311,6 +318,7 @@ impl Default for DB {
 			by_claim: Default::default(),
 			tree: Default::default(),
 			task_queue: Default::default(),
+			spine: None,
 		}
 	}
 }

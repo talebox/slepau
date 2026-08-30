@@ -25,10 +25,10 @@ use client::{
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
-// The ingest pipeline and the hosts room live in the library half
-// (`dacru::ingest`, `dacru::hosts`), where the talebox `it` suite can
-// drive them for real — see `lib.rs`.
-use dacru::{hosts::HostsRoom, ingest, node_url};
+// The ingest pipeline and the rooms live in the library half
+// (`dacru::ingest`, `dacru::hosts`, `dacru::canon`), where the talebox
+// `it` suite can drive them for real — see `lib.rs`.
+use dacru::{canon::TreeRoom, hosts::HostsRoom, ingest, node_url};
 use fs::DacruFs;
 use world::World;
 
@@ -217,24 +217,43 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	sync::prime(&world, &cache);
 	world.lock().unwrap().load_grace(data.join("grace.json"));
 
-	// The hosts room: the attic's read path, its payloads cached under the
-	// data dir (verified, size-bounded, ENOSPC when the quota's spent)
+	// The rooms share one payload cache under the data dir (verified,
+	// size-bounded, ENOSPC when the quota's spent): hosts/ reads through
+	// it, tree/ reads and births through it
 	let blob_cache = match BlobCache::open(data.join("blobs"), client::blobs::DEFAULT_QUOTA)
 	{
-		Ok(c) => c,
+		Ok(c) => Arc::new(Mutex::new(c)),
 		Err(err) => {
 			eprintln!("Couldn't open the blob cache at {}: {err}", data.display());
 			return 1;
 		},
 	};
-	let hosts_room =
-		match HostsRoom::new(media_config(cfg.node.clone()), token.clone(), blob_cache) {
-			Ok(r) => Arc::new(Mutex::new(r)),
-			Err(err) => {
-				eprintln!("Couldn't start the hosts room: {err}");
-				return 1;
-			},
-		};
+	let hosts_room = match HostsRoom::new(
+		media_config(cfg.node.clone()),
+		token.clone(),
+		blob_cache.clone(),
+	) {
+		Ok(r) => Arc::new(Mutex::new(r)),
+		Err(err) => {
+			eprintln!("Couldn't start the hosts room: {err}");
+			return 1;
+		},
+	};
+	// The tree room: the canonical root, writable — its ops journal under
+	// the data dir and drain whenever the node answers
+	let tree_room = match TreeRoom::new(
+		media_config(cfg.node.clone()),
+		token.clone(),
+		blob_cache,
+		data,
+		None,
+	) {
+		Ok(r) => Arc::new(Mutex::new(r)),
+		Err(err) => {
+			eprintln!("Couldn't start the tree room: {err}");
+			return 1;
+		},
+	};
 
 	// Everything a syscall decides travels to the wire on this channel
 	let (actions_tx, actions_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -248,7 +267,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		fuser::MountOption::DefaultPermissions,
 	];
 	let mut session = match fuser::Session::new(
-		DacruFs::new(world.clone(), hosts_room, actions_tx),
+		DacruFs::new(world.clone(), hosts_room, tree_room, actions_tx),
 		dir,
 		&options,
 	) {

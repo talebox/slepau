@@ -1,7 +1,9 @@
 //! The fuser glue: syscalls in, [`World`] answers out — and, since M2,
 //! the [`HostsRoom`] beside it: every inode with [`hosts::HOSTS_BIT`] set
 //! belongs to the attic, which is read-only (`EROFS` on every mutation)
-//! and answers its own reads.
+//! and answers its own reads. Since M3 the [`TreeRoom`] sits there too
+//! ([`canon::TREE_BIT`]): the canonical root, writable — its mutations
+//! journal locally and drain to the node's tree doors.
 //!
 //! Deliberately thin — every decision (names, clashes, hard links,
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
@@ -16,7 +18,10 @@ use std::{
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use dacru::hosts::{self, HostsRoom};
+use dacru::{
+	canon::{self, TreeRoom},
+	hosts::{self, HostsRoom},
+};
 use fuser::{
 	BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
 	Generation, INodeNo, LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate,
@@ -38,6 +43,7 @@ const XATTR_PLACEHOLDER: &str = "user.talebox.placeholder";
 pub struct DacruFs {
 	world: Arc<Mutex<World>>,
 	hosts: Arc<Mutex<HostsRoom>>,
+	tree: Arc<Mutex<TreeRoom>>,
 	actions: UnboundedSender<Action>,
 	uid: u32,
 	gid: u32,
@@ -47,11 +53,13 @@ impl DacruFs {
 	pub fn new(
 		world: Arc<Mutex<World>>,
 		hosts: Arc<Mutex<HostsRoom>>,
+		tree: Arc<Mutex<TreeRoom>>,
 		actions: UnboundedSender<Action>,
 	) -> Self {
 		Self {
 			world,
 			hosts,
+			tree,
 			actions,
 			// SAFETY: no arguments, no failure modes — the process's own ids
 			uid: unsafe { libc::getuid() },
@@ -149,6 +157,14 @@ impl DacruFs {
 			flags: 0,
 		}
 	}
+
+	/// A tree entry's attributes — same shape, writable perms: this is the
+	/// room you organize.
+	fn tree_attr(&self, meta: hosts::Meta) -> FileAttr {
+		let mut attr = self.hosts_attr(meta);
+		attr.perm = if meta.is_dir { 0o755 } else { 0o644 };
+		attr
+	}
 }
 
 fn t(secs: u64) -> SystemTime { UNIX_EPOCH + Duration::from_secs(secs) }
@@ -171,8 +187,8 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		// The room owns its name at the mount root, like `.by-id` — a note
-		// that happens to be titled "hosts" is shadowed here, not raced
+		// The rooms own their names at the mount root, like `.by-id` — a
+		// note that happens to be titled "hosts" is shadowed here, not raced
 		if parent.0 == ROOT_INO && name == hosts::HOSTS_NAME {
 			let meta = self.hosts.lock().unwrap().attr(hosts::HOSTS_ROOT_INO);
 			match meta {
@@ -181,9 +197,24 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if parent.0 == ROOT_INO && name == canon::TREE_NAME {
+			let meta = self.tree.lock().unwrap().attr(canon::TREE_ROOT_INO);
+			match meta {
+				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		if hosts::in_room(parent.0) {
 			match self.hosts.lock().unwrap().lookup(parent.0, name) {
 				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if canon::in_room(parent.0) {
+			match self.tree.lock().unwrap().lookup(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -208,6 +239,13 @@ impl Filesystem for DacruFs {
 		if hosts::in_room(ino.0) {
 			match self.hosts.lock().unwrap().attr(ino.0) {
 				Ok(meta) => reply.attr(&TTL, &self.hosts_attr(meta)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if canon::in_room(ino.0) {
+			match self.tree.lock().unwrap().attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.tree_attr(meta)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -240,6 +278,22 @@ impl Filesystem for DacruFs {
 		// The attic is read-only: nothing about it is anyone's to set
 		if hosts::in_room(ino.0) {
 			reply.error(Errno::EROFS);
+			return;
+		}
+		if canon::in_room(ino.0) {
+			// chmod/chown/utimens accepted and ignored, like the chunk room;
+			// a truncate belongs to an open write buffer
+			let mut room = self.tree.lock().unwrap();
+			if let Some(size) = size
+				&& let Err(errno) = room.truncate(ino.0, size)
+			{
+				reply.error(Errno::from_i32(errno));
+				return;
+			}
+			match room.attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.tree_attr(meta)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
 			return;
 		}
 		let mut world = self.world.lock().unwrap();
@@ -279,6 +333,14 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EINVAL);
 			return;
 		};
+		if canon::in_room(parent.0) {
+			// A birth, same as create — it commits on the last close
+			match self.tree.lock().unwrap().create(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		match world.create(parent.0, name, false) {
 			Ok(ino) => match self.attr(&world, ino) {
@@ -302,6 +364,18 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EROFS);
 			return;
 		}
+		// The tree room is the one place mkdir means mkdir
+		if canon::in_room(_parent.0) {
+			let Some(name) = _name.to_str() else {
+				reply.error(Errno::EINVAL);
+				return;
+			};
+			match self.tree.lock().unwrap().mkdir(_parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		// Children are made by making files; the dir is derived
 		reply.error(Errno::EPERM);
 	}
@@ -315,6 +389,13 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
+		if canon::in_room(parent.0) {
+			match self.tree.lock().unwrap().unlink(parent.0, name) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let actions = {
 			let mut world = self.world.lock().unwrap();
 			world.unlink(parent.0, name)
@@ -337,6 +418,13 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
+		if canon::in_room(parent.0) {
+			match self.tree.lock().unwrap().rmdir(parent.0, name) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		match world.rmdir(parent.0, name) {
 			Ok(()) => reply.ok(),
@@ -367,6 +455,29 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
+		// Inside the tree room a rename is a metadata op — instant, no
+		// bytes. Across a room boundary it isn't expressible: EXDEV, and
+		// `mv` falls back to copy+delete, which is a birth (correct).
+		match (canon::in_room(parent.0), canon::in_room(newparent.0)) {
+			(true, true) => {
+				let moved =
+					self
+						.tree
+						.lock()
+						.unwrap()
+						.rename(parent.0, name, newparent.0, newname);
+				match moved {
+					Ok(()) => reply.ok(),
+					Err(errno) => reply.error(Errno::from_i32(errno)),
+				}
+				return;
+			},
+			(false, false) => {},
+			_ => {
+				reply.error(Errno::EXDEV);
+				return;
+			},
+		}
 		let actions = {
 			let mut world = self.world.lock().unwrap();
 			if flags.contains(RenameFlags::RENAME_NOREPLACE)
@@ -404,6 +515,21 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EINVAL);
 			return;
 		};
+		// Dropping a file into tree/ is a birth: buffered now, spooled +
+		// journaled + linked on the last close
+		if canon::in_room(parent.0) {
+			match self.tree.lock().unwrap().create(parent.0, name) {
+				Ok(meta) => reply.created(
+					&TTL,
+					&self.tree_attr(meta),
+					Generation(0),
+					FileHandle(0),
+					FopenFlags::empty(),
+				),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		let trunc = flags & libc::O_TRUNC != 0;
 		match world.create(parent.0, name, trunc) {
@@ -432,6 +558,17 @@ impl Filesystem for DacruFs {
 			// The gesture that moves bytes: fault the payload in (or hit
 			// the cache), then hand out a plain handle
 			match self.hosts.lock().unwrap().open(ino.0, write) {
+				Ok(()) => reply.opened(FileHandle(0), FopenFlags::empty()),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if canon::in_room(ino.0) {
+			let f = flags.0;
+			let write = (f & libc::O_ACCMODE) != libc::O_RDONLY
+				|| f & (libc::O_TRUNC | libc::O_APPEND) != 0;
+			let trunc = f & libc::O_TRUNC != 0;
+			match self.tree.lock().unwrap().open(ino.0, write, trunc) {
 				Ok(()) => reply.opened(FileHandle(0), FopenFlags::empty()),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -470,6 +607,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if canon::in_room(ino.0) {
+			match self.tree.lock().unwrap().read(ino.0, offset, size) {
+				Ok(bytes) => reply.data(&bytes),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(bytes) = world.read_bytes(ino.0) else {
 			reply.error(Errno::ENOENT);
@@ -494,6 +638,13 @@ impl Filesystem for DacruFs {
 	) {
 		if hosts::in_room(ino.0) {
 			reply.error(Errno::EROFS);
+			return;
+		}
+		if canon::in_room(ino.0) {
+			match self.tree.lock().unwrap().write(ino.0, offset, data) {
+				Ok(n) => reply.written(n),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
 			return;
 		}
 		let mut world = self.world.lock().unwrap();
@@ -531,6 +682,12 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
+		if canon::in_room(ino.0) {
+			// The buffer is already on its way to the spool at release; an
+			// fsync mid-write has nothing durable to add yet
+			reply.ok();
+			return;
+		}
 		let actions = self.world.lock().unwrap().commit(ino.0);
 		self.act(actions);
 		reply.ok();
@@ -551,6 +708,14 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
+		if canon::in_room(ino.0) {
+			// The last close is the commit: spool, journal, drain
+			match self.tree.lock().unwrap().release(ino.0) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let actions = self.world.lock().unwrap().release(ino.0);
 		self.act(actions);
 		reply.ok();
@@ -564,8 +729,12 @@ impl Filesystem for DacruFs {
 		offset: u64,
 		mut reply: ReplyDirectory,
 	) {
-		if hosts::in_room(ino.0) {
-			let listed = self.hosts.lock().unwrap().readdir(ino.0);
+		if hosts::in_room(ino.0) || canon::in_room(ino.0) {
+			let listed = if hosts::in_room(ino.0) {
+				self.hosts.lock().unwrap().readdir(ino.0)
+			} else {
+				self.tree.lock().unwrap().readdir(ino.0)
+			};
 			let rows = match listed {
 				Ok(rows) => rows,
 				Err(errno) => {
@@ -620,7 +789,7 @@ impl Filesystem for DacruFs {
 			(ino.0, FileType::Directory, ".".to_string()),
 			(ROOT_INO, FileType::Directory, "..".to_string()),
 		];
-		// The mount root also carries the attic's door
+		// The mount root also carries the rooms' doors
 		let hosts_row = (ino.0 == ROOT_INO).then(|| {
 			(
 				hosts::HOSTS_ROOT_INO,
@@ -628,20 +797,29 @@ impl Filesystem for DacruFs {
 				hosts::HOSTS_NAME.to_string(),
 			)
 		});
-		let rows = head
-			.into_iter()
-			.chain(hosts_row)
-			.chain(entries.iter().map(|e| {
-				(
-					e.ino,
-					if e.is_dir {
-						FileType::Directory
-					} else {
-						FileType::RegularFile
-					},
-					e.name.clone(),
-				)
-			}));
+		let tree_row = (ino.0 == ROOT_INO).then(|| {
+			(
+				canon::TREE_ROOT_INO,
+				FileType::Directory,
+				canon::TREE_NAME.to_string(),
+			)
+		});
+		let rows =
+			head
+				.into_iter()
+				.chain(hosts_row)
+				.chain(tree_row)
+				.chain(entries.iter().map(|e| {
+					(
+						e.ino,
+						if e.is_dir {
+							FileType::Directory
+						} else {
+							FileType::RegularFile
+						},
+						e.name.clone(),
+					)
+				}));
 		for (i, (ino, kind, name)) in rows.enumerate().skip(offset as usize) {
 			if reply.add(INodeNo(ino), (i + 1) as u64, kind, &name) {
 				break;
@@ -672,6 +850,20 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if canon::in_room(ino.0) {
+			let room = self.tree.lock().unwrap();
+			match name.to_str() {
+				Some(XATTR_ID) => match room.id_of(ino.0) {
+					Some(id) => xattr_reply(reply, size, id.as_bytes()),
+					None => reply.error(Errno::NO_XATTR),
+				},
+				Some(XATTR_PLACEHOLDER) if room.is_placeholder(ino.0) => {
+					xattr_reply(reply, size, b"1")
+				},
+				_ => reply.error(Errno::NO_XATTR),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(id) = Self::id_of(&world, ino.0) else {
 			reply.error(Errno::NO_XATTR);
@@ -689,6 +881,20 @@ impl Filesystem for DacruFs {
 	fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
 		if hosts::in_room(ino.0) {
 			let room = self.hosts.lock().unwrap();
+			let Some(_) = room.id_of(ino.0) else {
+				xattr_reply(reply, size, b"");
+				return;
+			};
+			let mut names = format!("{XATTR_ID}\0");
+			if room.is_placeholder(ino.0) {
+				names.push_str(XATTR_PLACEHOLDER);
+				names.push('\0');
+			}
+			xattr_reply(reply, size, names.as_bytes());
+			return;
+		}
+		if canon::in_room(ino.0) {
+			let room = self.tree.lock().unwrap();
 			let Some(_) = room.id_of(ino.0) else {
 				xattr_reply(reply, size, b"");
 				return;

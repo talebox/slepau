@@ -11,8 +11,11 @@
 //! syscall surface directly against a real node — no kernel in the loop.
 //!
 //! `main.rs` is the clap surface over this and holds no ingest or room
-//! behaviour of its own.
+//! behaviour of its own. The [`canon`] room (M3) — `tree/`, writable,
+//! journaled — lives here for the same reason: the mv-torture and
+//! two-machine gates drive its syscalls directly.
 
+pub mod canon;
 pub mod hosts;
 pub mod ingest;
 pub mod send;

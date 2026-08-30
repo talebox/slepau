@@ -26,6 +26,8 @@
 //!   blobs / tree, bounded, retried, idempotent by content address.
 //! - [`hosts`] — the tree read client: how a mount walks the `hosts/`
 //!   provenance trees and faults bytes in.
+//! - [`canon`] — the `tree/` write client: how a mount's journaled ops
+//!   (mkdir, mv, rm, link) drain into the canonical tree's doors.
 //! - [`blobs`] — the content-addressed local blob cache those bytes land
 //!   in: verified, size-bounded, pins never evicted.
 //! - [`secret`] — where the one token lives.
@@ -33,6 +35,7 @@
 pub mod batch;
 pub mod blobs;
 pub mod cache;
+pub mod canon;
 pub mod demote;
 pub mod envelope;
 pub mod hosts;

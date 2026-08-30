@@ -20,6 +20,7 @@ use std::{
 	collections::HashMap,
 	io::{Read, Seek},
 	path::PathBuf,
+	sync::{Arc, Mutex},
 	time::{Duration, Instant},
 };
 
@@ -88,7 +89,9 @@ pub struct HostsRoom {
 	cfg: Config,
 	token: Option<String>,
 	rt: tokio::runtime::Runtime,
-	cache: BlobCache,
+	/// Shared with the `tree/` room ([`crate::canon`]): one cache, one
+	/// quota — the mount's payload budget is a single number.
+	cache: Arc<Mutex<BlobCache>>,
 	/// Session-stable inos per entry id — an open fd survives any refresh.
 	ino_of: HashMap<String, u64>,
 	known: HashMap<u64, Known>,
@@ -103,7 +106,7 @@ impl HostsRoom {
 	pub fn new(
 		cfg: Config,
 		token: Option<String>,
-		cache: BlobCache,
+		cache: Arc<Mutex<BlobCache>>,
 	) -> std::io::Result<Self> {
 		let rt = tokio::runtime::Builder::new_current_thread()
 			.enable_all()
@@ -129,7 +132,7 @@ impl HostsRoom {
 
 	/// Bytes the cache holds — zero until someone actually opens a file,
 	/// which is the crawler rule made assertable.
-	pub fn cached_bytes(&self) -> u64 { self.cache.used() }
+	pub fn cached_bytes(&self) -> u64 { self.cache.lock().unwrap().used() }
 
 	/// The entry id behind an inode — the xattr badge.
 	pub fn id_of(&self, ino: u64) -> Option<String> {
@@ -143,7 +146,7 @@ impl HostsRoom {
 				&& !k
 					.blake3
 					.as_deref()
-					.is_some_and(|hex| self.cache.contains(hex))
+					.is_some_and(|hex| self.cache.lock().unwrap().contains(hex))
 		})
 	}
 
@@ -371,18 +374,23 @@ impl HostsRoom {
 		// A file the ladder skipped (or whose bytes never landed) has a
 		// size and no payload to give
 		let hex = k.blake3.clone().ok_or(libc::ENODATA)?;
-		if let Some(path) = self.cache.get(&hex) {
+		if let Some(path) = self.cache.lock().unwrap().get(&hex) {
 			self.opened.insert(ino, path);
 			return Ok(());
 		}
 		let bytes = self.wire_blob(&hex)?.ok_or(libc::ENODATA)?;
-		let path = self.cache.put(&hex, &bytes).map_err(|err| match err {
-			CacheError::Full => libc::ENOSPC,
-			CacheError::Lied | CacheError::Io(_) => {
-				log::warn!("hosts: couldn't land {hex}: {err}");
-				libc::EIO
-			},
-		})?;
+		let path = self
+			.cache
+			.lock()
+			.unwrap()
+			.put(&hex, &bytes)
+			.map_err(|err| match err {
+				CacheError::Full => libc::ENOSPC,
+				CacheError::Lied | CacheError::Io(_) => {
+					log::warn!("hosts: couldn't land {hex}: {err}");
+					libc::EIO
+				},
+			})?;
 		self.opened.insert(ino, path);
 		Ok(())
 	}

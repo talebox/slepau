@@ -1,0 +1,268 @@
+//! The wire half of `dacru ingest` — have, blobs, tree
+//! (`docs/anchor.md` §ingest, M1).
+//!
+//! Correctness is idempotence, never bookkeeping: every step keys on
+//! content or upserts, so a kill -9 anywhere is answered by running
+//! again — the have-protocol skips whatever already landed. The verbs
+//! ride the client core (`client::batch`); nothing here speaks HTTP
+//! itself, because anything the core can't express dacru must not do.
+
+use std::{
+	collections::{HashMap, HashSet},
+	fs,
+	io::{self, BufRead, Write},
+	path::Path,
+};
+
+use client::{
+	batch::{self, Blob, TreeEntry},
+	conn::Config,
+};
+
+use crate::ingest::{Entry, Outcome, fmt_bytes, fmt_count};
+
+/// A media-door config: same node, no stream — these are plain POSTs.
+fn config(node: String) -> Config {
+	Config {
+		node,
+		stream: "/media/stream".into(),
+		brotli: false,
+		primary: false,
+		pocket: None,
+	}
+}
+
+/// Sends what the local half wrote: the missing content, then the tree.
+/// One warm line per phase; refusals land in the receipt and the exit.
+pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
+	let entries = match entries_of(&out.manifest) {
+		Ok(v) => v,
+		Err(err) => {
+			eprintln!("Couldn't read the manifest back: {err}");
+			return 1;
+		},
+	};
+	let cfg = config(crate::node_url(data, None));
+	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	match rt.block_on(send(&cfg, token, root, &entries)) {
+		Ok(refused) if refused.is_empty() => {
+			println!(
+				"All done — everything's on your node. Receipt: {}",
+				out.receipt.display()
+			);
+			0
+		},
+		Ok(refused) => {
+			receipt_refusals(&out.receipt, &entries, &refused).ok();
+			eprintln!(
+				"Done, but your node refused {} — see the receipt: {}",
+				fmt_count(refused.len()),
+				out.receipt.display()
+			);
+			1
+		},
+		Err(why) => {
+			eprintln!("Couldn't send: {why}");
+			eprintln!("Run it again when you're ready — it picks up where it left off.");
+			1
+		},
+	}
+}
+
+/// The three phases, in order. Returns the refusals to surface — a wire
+/// that never answered is an `Err` instead, and a re-run's business.
+async fn send(
+	cfg: &Config,
+	token: &str,
+	root: &Path,
+	entries: &[Entry],
+) -> Result<Vec<batch::Refusal>, String> {
+	let token = Some(token);
+	let mut refused = Vec::new();
+	if entries.is_empty() {
+		return Ok(refused);
+	}
+
+	println!("Checking what your node already has...");
+	let mut seen = HashSet::new();
+	let unique: Vec<String> = entries
+		.iter()
+		.filter(|e| seen.insert(e.blake3.as_str()))
+		.map(|e| e.blake3.clone())
+		.collect();
+	let missing: HashSet<String> = batch::have(cfg, token, &unique)
+		.await?
+		.into_iter()
+		.collect();
+
+	let blobs = to_send(entries, root, &missing);
+	if blobs.is_empty() {
+		println!("Your node already has every file.");
+	} else {
+		let already = unique.len() - blobs.len();
+		let mut files_left = blobs.len();
+		let mut bytes_left: u64 = blobs.iter().map(|b| b.size).sum();
+		match already {
+			0 => println!(
+				"Sending {} files, {}...",
+				fmt_count(files_left),
+				fmt_bytes(bytes_left)
+			),
+			n => println!(
+				"Sending {} files, {} — {} already there...",
+				fmt_count(files_left),
+				fmt_bytes(bytes_left),
+				fmt_count(n)
+			),
+		}
+		let batches = batch::split(blobs);
+		let many = batches.len() > 1;
+		for blobs in &batches {
+			let reply = batch::send_blobs(cfg, token, blobs).await?;
+			// The contract: every hash lands or is refused. One that got
+			// neither answer surfaces — never assumed landed.
+			for hash in batch::unaccounted(blobs, &reply) {
+				refused.push(batch::Refusal {
+					hash,
+					why: "your node never answered for this one".into(),
+				});
+			}
+			refused.extend(reply.refused);
+			files_left -= blobs.len();
+			bytes_left -= blobs.iter().map(|b| b.size).sum::<u64>();
+			if many && files_left > 0 {
+				println!(
+					"{} files, {} to go...",
+					fmt_count(files_left),
+					fmt_bytes(bytes_left)
+				);
+			}
+		}
+	}
+
+	println!("Filing {} paths...", fmt_count(entries.len()));
+	let tree: Vec<TreeEntry> = entries
+		.iter()
+		.map(|e| TreeEntry {
+			path: e.path.clone(),
+			kind: e.kind.clone(),
+			size: e.size,
+			mtime: e.mtime,
+			blake3: Some(e.blake3.clone()),
+		})
+		.collect();
+	batch::tree(cfg, token, &hostname(), &root.to_string_lossy(), &tree).await?;
+	Ok(refused)
+}
+
+/// Reads the manifest back — the send trusts the file, not memory, so a
+/// resume after a kill and a fresh run walk the same road.
+fn entries_of(manifest: &Path) -> io::Result<Vec<Entry>> {
+	io::BufReader::new(fs::File::open(manifest)?)
+		.lines()
+		.map(|l| l.and_then(|l| serde_json::from_str::<Entry>(&l).map_err(io::Error::other)))
+		.collect()
+}
+
+/// The manifest → missing-set filter: one blob per missing hash, first
+/// path wins — two equal files are one upload, and content the node
+/// already holds stays home.
+fn to_send(entries: &[Entry], root: &Path, missing: &HashSet<String>) -> Vec<Blob> {
+	let mut seen = HashSet::new();
+	entries
+		.iter()
+		.filter(|e| missing.contains(&e.blake3) && seen.insert(e.blake3.as_str()))
+		.map(|e| Blob {
+			hash: e.blake3.clone(),
+			size: e.size,
+			path: root.join(&e.path),
+		})
+		.collect()
+}
+
+/// Refusals join the receipt: `refused\t<path>\t<hash>\t<why>`, appended
+/// after the local half's lines — every byte that stayed behind, and why.
+fn receipt_refusals(
+	receipt: &Path,
+	entries: &[Entry],
+	refused: &[batch::Refusal],
+) -> io::Result<()> {
+	let rel: HashMap<&str, &str> = entries
+		.iter()
+		.map(|e| (e.blake3.as_str(), e.path.as_str()))
+		.collect();
+	let mut w = fs::OpenOptions::new().append(true).open(receipt)?;
+	for r in refused {
+		writeln!(
+			w,
+			"refused\t{}\t{}\t{}",
+			rel.get(r.hash.as_str()).unwrap_or(&"?"),
+			r.hash,
+			r.why
+		)?;
+	}
+	Ok(())
+}
+
+/// This machine's name — the `hosts/<host>/…` key
+fn hostname() -> String {
+	let mut buf = [0u8; 256];
+	let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+	let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
+	if ok && end > 0 {
+		String::from_utf8_lossy(&buf[..end]).into_owned()
+	} else {
+		"unknown".into()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn entry(path: &str, hash: &str, size: u64) -> Entry {
+		Entry {
+			path: path.into(),
+			kind: "file".into(),
+			size,
+			mtime: 7,
+			blake3: hash.into(),
+		}
+	}
+
+	#[test]
+	fn only_missing_content_is_sent_and_only_once() {
+		let entries = vec![
+			entry("a.txt", "aa", 3),
+			entry("copy of a.txt", "aa", 3),
+			entry("b.txt", "bb", 5),
+			entry("deep/c.txt", "cc", 7),
+		];
+		let missing: HashSet<String> = ["aa", "cc"].into_iter().map(String::from).collect();
+		let blobs = to_send(&entries, Path::new("/root"), &missing);
+		assert_eq!(
+			blobs.iter().map(|b| b.hash.as_str()).collect::<Vec<_>>(),
+			vec!["aa", "cc"],
+			"one copy per hash, present content stays home"
+		);
+		assert_eq!(blobs[0].path, Path::new("/root/a.txt"));
+		assert_eq!(blobs[1].path, Path::new("/root/deep/c.txt"));
+		assert_eq!(blobs[1].size, 7);
+	}
+
+	#[test]
+	fn refusals_join_the_receipt_with_their_paths() {
+		let path =
+			std::env::temp_dir().join(format!("dacru_send_receipt_{}", std::process::id()));
+		fs::write(&path, "total\t0\n").unwrap();
+		let entries = vec![entry("pics/x.jpg", "aa", 3)];
+		let refused = vec![batch::Refusal {
+			hash: "aa".into(),
+			why: "too weird".into(),
+		}];
+		receipt_refusals(&path, &entries, &refused).unwrap();
+		let text = fs::read_to_string(&path).unwrap();
+		fs::remove_file(&path).ok();
+		assert_eq!(text, "total\t0\nrefused\tpics/x.jpg\taa\ttoo weird\n");
+	}
+}

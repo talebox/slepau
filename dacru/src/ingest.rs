@@ -29,20 +29,21 @@ use std::{
 	time::UNIX_EPOCH,
 };
 
+use client::secret::TokenStore;
 use serde::{Deserialize, Serialize};
 
-/// One manifest line — the shape the have-protocol will consume
+/// One manifest line — the shape the have-protocol consumes (`send`)
 #[derive(Serialize, Deserialize)]
-struct Entry {
+pub(crate) struct Entry {
 	/// Relative to the ingest root, `/`-separated
-	path: String,
+	pub(crate) path: String,
 	/// `file` for now; the wire may grow more kinds
-	kind: String,
-	size: u64,
+	pub(crate) kind: String,
+	pub(crate) size: u64,
 	/// Nanoseconds since the epoch — the re-run key together with `size`
-	mtime: u64,
+	pub(crate) mtime: u64,
 	/// Full blake3 of the contents, 64 hex chars
-	blake3: String,
+	pub(crate) blake3: String,
 }
 
 /// A named-reproducible directory: a suffix of relative-path components,
@@ -196,8 +197,8 @@ pub struct Outcome {
 	pub receipt: PathBuf,
 }
 
-/// The `dacru ingest <dir>` entry: runs the local pipeline, tells the user
-/// what happened in a few lines.
+/// The `dacru ingest <dir>` entry: the local pipeline, then — signed in —
+/// the send (`crate::send`). One line per phase.
 pub fn run(data: &Path, dir: &Path) -> i32 {
 	let root = match dir.canonicalize() {
 		Ok(root) => root,
@@ -230,11 +231,16 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 					o.receipt.display()
 				);
 			}
-			println!(
-				"Saved to {} — sending to your node arrives next.",
-				o.manifest.display()
-			);
-			0
+			match client::secret::FileToken::new(data.join("token")).get() {
+				Some(token) => crate::send::run(data, &root, &o, &token),
+				None => {
+					println!("Saved to {}.", o.manifest.display());
+					println!(
+						"Sign in first: `dacru login <user> --node <url>` — then run this again to send."
+					);
+					0
+				},
+			}
 		},
 		Err(err) => {
 			eprintln!("Couldn't finish: {err}");
@@ -538,7 +544,8 @@ fn write_manifest(path: &Path, files: &[FileMeta]) -> io::Result<()> {
 
 /// The receipt: every skipped byte, and why. Line-oriented and
 /// tab-separated — progra consumes this later, so the shapes in
-/// [`ReceiptLine`] are the contract. Ends with `total\t<bytes>`.
+/// [`ReceiptLine`] are the contract. Ends with `total\t<bytes>`, after
+/// which the send may append `refused` lines (`crate::send`).
 fn write_receipt(
 	path: &Path,
 	root: &Path,
@@ -610,7 +617,7 @@ fn out_key(root: &Path) -> String {
 	format!("{name}_{}", &hex.as_str()[..8])
 }
 
-fn fmt_count(n: usize) -> String {
+pub(crate) fn fmt_count(n: usize) -> String {
 	let s = n.to_string();
 	let mut out = String::with_capacity(s.len() + s.len() / 3);
 	for (i, c) in s.chars().enumerate() {
@@ -622,7 +629,7 @@ fn fmt_count(n: usize) -> String {
 	out
 }
 
-fn fmt_bytes(b: u64) -> String {
+pub(crate) fn fmt_bytes(b: u64) -> String {
 	const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
 	let mut v = b as f64;
 	let mut u = 0;

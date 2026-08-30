@@ -2151,8 +2151,8 @@ impl Uploader for NodeUploader {
 
 /// How long a POST of `len` bytes gets before it's called unreachable:
 /// a floor for the handshake plus time at a rate any live uplink beats
-/// (a second per 32 KiB).
-fn upload_timeout(len: usize) -> Duration {
+/// (a second per 32 KiB). `batch` paces its requests by the same clock.
+pub(crate) fn upload_timeout(len: usize) -> Duration {
 	Duration::from_secs(30 + (len / (32 * 1024)) as u64)
 }
 
@@ -2193,6 +2193,55 @@ async fn post_bytes(
 		.write_all(&bytes)
 		.await
 		.map_err(|err| format!("The upload to {host} stopped partway: {err}"))?;
+	stream.flush().await.ok();
+
+	// `connection: close` means read to EOF, as login does
+	let mut raw = Vec::new();
+	stream
+		.read_to_end(&mut raw)
+		.await
+		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	let text = String::from_utf8_lossy(&raw);
+	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+	let status = head
+		.lines()
+		.next()
+		.and_then(|l| l.split_whitespace().nth(1))
+		.and_then(|c| c.parse::<u16>().ok())
+		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	Ok((status, body.to_owned()))
+}
+
+/// One POST with a caller-supplied content-type, hand-rolled the way
+/// [`login`] is and for the same reason: one TLS stack for the whole core,
+/// and no HTTP client in a crate that has to build for a phone. The ingest
+/// doors (`crate::batch`) ride here.
+pub(crate) async fn post_raw(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+	content_type: &str,
+	body: &[u8],
+) -> Result<(u16, String), String> {
+	let (_, host, port) = cfg.address()?;
+	let mut stream = open(cfg).await?;
+	let mut head = format!(
+		"POST {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {content_type}\r\n\
+		 content-length: {}\r\nconnection: close\r\n",
+		body.len()
+	);
+	if let Some(token) = token {
+		head.push_str(&format!("cookie: auth={token}\r\n"));
+	}
+	head.push_str("\r\n");
+	stream
+		.write_all(head.as_bytes())
+		.await
+		.map_err(|err| format!("Couldn't ask {host} to take the request: {err}"))?;
+	stream
+		.write_all(body)
+		.await
+		.map_err(|err| format!("The request to {host} stopped partway: {err}"))?;
 	stream.flush().await.ok();
 
 	// `connection: close` means read to EOF, as login does

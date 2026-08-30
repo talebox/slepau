@@ -22,8 +22,11 @@
 //! - [`conn`] — the one connection to the configured home node.
 //! - [`upload`] — media uploads: bytes in a spool, a reference in the
 //!   journal, drained over HTTP.
+//! - [`batch`] — many small things per request: the ingest doors' have /
+//!   blobs / tree, bounded, retried, idempotent by content address.
 //! - [`secret`] — where the one token lives.
 
+pub mod batch;
 pub mod cache;
 pub mod demote;
 pub mod envelope;

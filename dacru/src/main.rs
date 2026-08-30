@@ -7,6 +7,7 @@
 mod fs;
 mod ingest;
 mod names;
+mod send;
 mod sync;
 mod title;
 mod tree;
@@ -55,8 +56,8 @@ enum Cmd {
 		#[arg(long)]
 		node: Option<String>,
 	},
-	/// Read a folder into a manifest and a receipt — sending to your node
-	/// arrives next
+	/// Read a folder and send it to your node — a manifest and a receipt
+	/// stay behind, and running it again picks up where it left off
 	Ingest { dir: PathBuf },
 	/// One line about the mount's health
 	Status,

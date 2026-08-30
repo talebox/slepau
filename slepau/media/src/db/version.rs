@@ -452,22 +452,24 @@ impl Display for VersionReference {
 
 impl From<&Version> for VersionString {
 	fn from(value: &Version) -> Self {
-		Self(
-			serde_json::to_value(value)
-				.unwrap()
-				.as_object()
-				.unwrap()
-				.iter()
-				.map(|(k, v)| {
-					format!(
-						"{k}={}",
-						v.as_str().map(|v| v.to_string()).unwrap_or(v.to_string())
-					)
-				})
-				.collect::<Vec<_>>()
-				.join("&")
-				.to_string(),
-		)
+		// Sorted explicitly: the canonical order must not depend on
+		// serde_json's Map flavor — `preserve_order` unifies in from any
+		// sibling crate (tavla) and would otherwise flip this to field
+		// order, forking equivalent versions into duplicate cache entries
+		let mut pairs = serde_json::to_value(value)
+			.unwrap()
+			.as_object()
+			.unwrap()
+			.iter()
+			.map(|(k, v)| {
+				format!(
+					"{k}={}",
+					v.as_str().map(|v| v.to_string()).unwrap_or(v.to_string())
+				)
+			})
+			.collect::<Vec<_>>();
+		pairs.sort();
+		Self(pairs.join("&"))
 	}
 }
 impl From<&VersionString> for Version {

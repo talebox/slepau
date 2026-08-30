@@ -929,6 +929,7 @@ async fn execute_tool_batch(
 		image_gen_url: state.config.image_gen_url.clone(),
 		upstream_small_url: state.config.upstream_small_url.clone(),
 		media_url: state.config.media_url.clone(),
+		lanli_url: state.config.lanli_url.clone(),
 		search_engines: state.config.search_engines.clone(),
 		probe_host: state.config.probe_host(),
 		tool_whitelist: state.config.tool_whitelist.clone(),

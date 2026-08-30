@@ -15,6 +15,7 @@ pub mod basic;
 pub mod execute;
 pub mod gen_chart;
 pub mod gen_image;
+pub mod review_filing;
 pub mod system_info;
 pub mod weather;
 pub mod web_search;
@@ -100,6 +101,13 @@ pub static TOOLS: &[ToolSpec] = &[
 		name: "system_info",
 		definition: system_info::definition,
 		runner: Runner::Blocking(system_info::run),
+	},
+	// Not `execute`: it acts only with the user's own rights, on the
+	// user's own say-so — which is why it lives in the default whitelist.
+	ToolSpec {
+		name: "review_filing",
+		definition: review_filing::definition,
+		runner: Runner::Blocking(review_filing::run),
 	},
 ];
 

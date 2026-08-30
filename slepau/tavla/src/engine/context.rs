@@ -23,6 +23,9 @@ pub struct ToolContext {
 	/// Where media listens; generated images land there. `None` = no media
 	/// on this box, `gen_image` refuses.
 	pub media_url: Option<String>,
+	/// Where lanli listens; `review_filing` reads (and answers) the
+	/// librarian's proposals there. `None` = no librarian, the tool refuses.
+	pub lanli_url: Option<String>,
 	/// Engines the embedded metasearch queries (searxng-rs engine names).
 	pub search_engines: Vec<String>,
 	/// Host whose reachability `system_info` reports.
@@ -49,6 +52,7 @@ impl std::fmt::Debug for ToolContext {
 			.field("image_gen_url", &self.image_gen_url)
 			.field("upstream_small_url", &self.upstream_small_url)
 			.field("media_url", &self.media_url)
+			.field("lanli_url", &self.lanli_url)
 			.field("search_engines", &self.search_engines)
 			.field("probe_host", &self.probe_host)
 			.field("tool_whitelist", &self.tool_whitelist)

@@ -53,6 +53,9 @@ pub struct AppConfig {
 	/// Where media listens — generated images land there as the user's own
 	/// records, never in tavla's data dir. See [`media_url`].
 	pub media_url: Option<String>,
+	/// Where lanli listens — `review_filing` reads the librarian's open
+	/// proposals there with the asking user's token. See [`lanli_url`].
+	pub lanli_url: Option<String>,
 	/// Engines the embedded web_search metasearch queries (searxng-rs names).
 	/// `TAVLA_SEARCH_ENGINES`, comma-separated.
 	pub search_engines: Vec<String>,
@@ -84,6 +87,15 @@ pub fn media_url() -> Option<String> {
 	})
 }
 
+/// Where lanli listens, the same rule: `TAVLA_LANLI_URL`, `LANLI_URL`,
+/// else `LANLI_SOCKET` dressed as a loopback URL. `None` disables
+/// `review_filing` — a box with no librarian has nothing to review.
+pub fn lanli_url() -> Option<String> {
+	var("LANLI_URL").or_else(|| {
+		var("LANLI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
+	})
+}
+
 impl AppConfig {
 	/// Resolve out of the environment, once per process.
 	pub fn from_env() -> Self {
@@ -92,6 +104,7 @@ impl AppConfig {
 			upstream_small_url: var("UPSTREAM_SMALL_URL").unwrap_or_default(),
 			image_gen_url: var("IMAGE_GEN_URL").unwrap_or_default(),
 			media_url: media_url(),
+			lanli_url: lanli_url(),
 			search_engines: var("SEARCH_ENGINES")
 				.map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
 				.unwrap_or_else(default_search_engines),

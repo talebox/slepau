@@ -16,6 +16,13 @@ UPSTREAM_SMALL_URL="http://rubendpc:8078"
 IMAGE_GEN_URL="http://rubendpc:8188"
 MEDIA_SOCKET="0.0.0.0:4003"
 
+# Where lanli listens — review_filing reads the librarian's open
+# proposals there with the asking user's token, and runs accepted ops
+# through media with the same token. Unset means the tool refuses.
+LANLI_SOCKET="0.0.0.0:4009"
+
 # Tools the model sees. Unset means every tool except `execute` — a remote
 # shell has to be named here AND asked for by an admin's token to exist.
-#TOOL_WHITELIST="get_current_time,calculate_expression,weather,web_search,gen_image,gen_chart"
+# (review_filing is a default tool: it acts only with the user's own
+# rights, on the user's own say-so.)
+#TOOL_WHITELIST="get_current_time,calculate_expression,weather,web_search,gen_image,gen_chart,review_filing"

@@ -257,8 +257,10 @@ pub fn civil_secs(y: i64, m: i64, d: i64) -> Option<u64> {
 	u64::try_from(days).ok().map(|days| days * 86400)
 }
 
-/// The `(year, month)` a facet leaf files under (civil-from-days).
-pub fn year_month(secs: u64) -> (i64, u32) {
+/// The civil `(year, month, day)` of an epoch second (civil-from-days).
+/// Facets file under year/month; tier 2's canonical listing spells the
+/// whole date.
+pub fn civil_ymd(secs: u64) -> (i64, u32, u32) {
 	let z = (secs / 86400) as i64 + 719_468;
 	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
 	let doe = z - era * 146_097;
@@ -266,8 +268,15 @@ pub fn year_month(secs: u64) -> (i64, u32) {
 	let y = yoe + era * 400;
 	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
 	let mp = (5 * doy + 2) / 153;
+	let d = doy - (153 * mp + 2) / 5 + 1;
 	let m = if mp < 10 { mp + 3 } else { mp - 9 };
-	(if m <= 2 { y + 1 } else { y }, m as u32)
+	(if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+/// The `(year, month)` a facet leaf files under.
+pub fn year_month(secs: u64) -> (i64, u32) {
+	let (y, m, _) = civil_ymd(secs);
+	(y, m)
 }
 
 // ── labels ──────────────────────────────────────────────────────────────
@@ -507,6 +516,9 @@ mod tests {
 		assert_eq!(year_month(JULY4 + 86399), (2019, 7));
 		assert_eq!(civil_secs(2000, 2, 29).map(year_month), Some((2000, 2)));
 		assert_eq!(year_month(0), (1970, 1));
+		assert_eq!(civil_ymd(JULY4), (2019, 7, 4));
+		assert_eq!(civil_ymd(0), (1970, 1, 1));
+		assert_eq!(civil_secs(2000, 2, 29).map(civil_ymd), Some((2000, 2, 29)));
 		assert_eq!(civil_secs(1969, 12, 31), None, "pre-epoch is no fact");
 	}
 }

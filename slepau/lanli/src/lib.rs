@@ -3,12 +3,20 @@
 //!
 //! > media states facts about bytes; lanli derives meaning from facts.
 //!
-//! lanli never holds a byte. It reads media's facts through views (its
-//! service token, `lanli:read`), runs the deterministic rules of tiers
-//! 0–1 over them, and serves the result back as facet views any app can
-//! render — `by-date/`, `by-kind/` — scoped at query time to what the
-//! asker's own token can read. Everything it knows is recomputable: a
-//! lost savefile is a re-sweep, never a loss. Zero LLM calls in v1.
+//! lanli reads media's facts through views (its service token,
+//! `lanli:read`), runs the deterministic rules of tiers 0–1 over them,
+//! and serves the result back as facet views any app can render —
+//! `by-date/`, `by-kind/` — scoped at query time to what the asker's own
+//! token can read. Tiers 2–3 sit on top, still zero cloud: ambiguous
+//! directory *listings* (never contents) go to the household model,
+//! text goes — through media's size-capped byte lease, the one narrow
+//! exception to "never holds a byte", counted and size-capped — to the
+//! household embeddings endpoint, and near-dups cluster by stem and
+//! cosine. Every judgment is cached by input hash, every call budgeted
+//! and metered. Everything it knows is recomputable: a lost savefile is
+//! a re-sweep plus one semantic pass, never a loss — and a lanli with
+//! no model configured is still useful (the deterministic tiers and the
+//! stem clusters spend zero tokens, forever).
 
 // `serve` and friends say `use lanli::…`, which inside the crate resolves
 // only through this alias — same shape as media/auth.
@@ -16,12 +24,16 @@ extern crate self as lanli;
 
 use common::conf::Conf;
 
+pub mod clusters;
 pub mod db;
 pub mod ends;
+pub mod pass;
 pub mod rules;
 pub mod serve;
 pub mod socket;
 pub mod sweep;
+pub mod tier2;
+pub mod vectors;
 
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.
 pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }

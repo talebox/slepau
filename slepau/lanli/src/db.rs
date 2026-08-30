@@ -7,11 +7,17 @@
 //!   transfers across machines, hosts trees and renames for free.
 //!   `name`/`entry`/`media` are denormalized from media's tree at
 //!   derivation time and healed on the next sweep.
-//! - **`judgments`** — tier 2's model-output cache, keyed by the input's
-//!   hash. The table exists so the schema doesn't churn; **v1 writes no
-//!   row into it** — zero LLM calls anywhere.
-//! - **the facet index** — derived, never persisted: dropping the savefile
-//!   and re-sweeping rebuilds identical facets from views alone.
+//! - **`judgments`** — the model-output cache, keyed by the input's hash:
+//!   tier 2 rows under blake3(prompt-version ‖ canonical listing), tier
+//!   3's skip rows under blake3(embed-version ‖ cap ‖ content hash). Same
+//!   input, same judgment, zero tokens, on any machine. Refusals are rows
+//!   too — named, so a malformed reply is never re-asked every sweep and
+//!   never a made-up label.
+//! - **`vectors`** — the offset maps only. The floats live in the flat
+//!   f16 sidecars (`crate::vectors`), never in the savefile.
+//! - **the facet index, dirs, labels and clusters** — derived, never
+//!   persisted: dropping the savefile and re-sweeping (plus one semantic
+//!   pass over the cache) rebuilds identical facets from views alone.
 //!
 //! Node-prefixed resource ids (the plan's second key, for content-less
 //! things like chunks) wait for their first customer; the hash column is
@@ -59,7 +65,9 @@ pub struct Facts {
 	pub rules: Vec<String>,
 }
 
-/// Tier 2's cache row — the doc's shape, parked until L5 spends a token.
+/// One model-output cache row — the doc's shape. `output` is either the
+/// parsed reply (`{label, confidence, reason, date_range?}`) or a named
+/// refusal (`{refused}`), never raw model text.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
 pub struct Judgment {
@@ -69,9 +77,69 @@ pub struct Judgment {
 	pub when: u64,
 }
 
+impl Judgment {
+	/// The named reason this input was refused, when it was.
+	pub fn refused(&self) -> Option<&str> {
+		self.output.get("refused").and_then(|v| v.as_str())
+	}
+
+	/// The label and its confidence, when the judgment carries one.
+	pub fn label(&self) -> Option<(&str, f64)> {
+		Some((
+			self.output.get("label")?.as_str()?,
+			self.output.get("confidence")?.as_f64()?,
+		))
+	}
+}
+
+/// One child of a walked directory — tier 2's raw material: a name, a
+/// size, a date. Never a byte of content.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DirEntry {
+	pub name: String,
+	pub size: u64,
+	pub mtime_secs: u64,
+	pub dir: bool,
+}
+
+/// One walked directory — derived by every sweep, never persisted.
+#[derive(Clone, Debug, Default)]
+pub struct DirInfo {
+	/// The listing sample: first [`crate::tier2::LISTING_CAP`] children,
+	/// name-sorted — what the prompt sees.
+	pub entries: Vec<DirEntry>,
+	pub subdirs: u64,
+	pub total_files: u64,
+	/// Every direct hashed child — a judged label applies to all of them,
+	/// not just the sampled ones.
+	pub files: BTreeSet<B3>,
+}
+
+/// A dir needs at least this many direct files before tier 2 is asked —
+/// below it, the rules' verdict per file is cheaper than a model call.
+pub const MIN_DIR_FILES: usize = 3;
+
+/// Tiers 0–1 placed this content confidently: a date better than mtime,
+/// or any label. What's left is what tier 2 exists for.
+pub fn confident(f: &Facts) -> bool {
+	f.source != DateSource::Mtime || !f.labels.is_empty()
+}
+
+/// The vector sidecar's offset map — the half that rides the savefile.
+/// The floats themselves live beside it (`crate::vectors::VectorFile`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct VecIndex {
+	pub dim: u32,
+	/// Content hash → byte offset in the flat file.
+	pub offsets: BTreeMap<B3, u64>,
+}
+
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise
-/// made countable: lanli has no fetch path for content, so a sweep that
-/// judged everything with this at zero judged it from facts alone.
+/// made countable: the deterministic sweep has no fetch path for content,
+/// so a sweep that judged everything with this at zero judged it from
+/// facts alone. (Tier 3's size-capped byte lease is accounted separately,
+/// on [`PassStats`].)
 #[derive(Serialize, Deserialize, Clone, Copy, Default, Debug)]
 #[serde(default)]
 pub struct SweepStats {
@@ -88,20 +156,182 @@ pub struct SweepStats {
 	pub when: u64,
 }
 
+/// What one semantic pass (tiers 2–3) did — the budget and the meter,
+/// visible in `status` beside the sweep's account.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, Debug)]
+#[serde(default)]
+pub struct PassStats {
+	/// The per-sweep call cap this pass ran under.
+	pub tier2_budget: u64,
+	/// Model calls actually made.
+	pub tier2_calls: u64,
+	/// Questions the cache answered — zero tokens each.
+	pub tier2_hits: u64,
+	/// Malformed replies refused (and cached, briefly) this pass.
+	pub tier2_refusals: u64,
+	/// Contents embedded this pass.
+	pub embedded: u64,
+	/// Contents skipped with a named reason (the lease said too big).
+	pub embed_skipped: u64,
+	/// Bytes of content fetched through the size-capped lease.
+	pub blob_bytes: u64,
+	/// Near-dup groups after the pass.
+	pub clusters: u64,
+	pub ms: u64,
+	/// Seconds since epoch.
+	pub when: u64,
+}
+
 #[derive(Default, Debug)]
 pub struct DB {
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
-	/// Facet key (`date/2019/07`, `kind/image`) → members. Keys exist at
-	/// full depth only; intermediate dirs are derived by range scan.
+	/// Facet key (`date/2019/07`, `kind/image`, `label/home/taxes`,
+	/// `dups/resume_babab…`) → members. Keys exist at full depth only;
+	/// intermediate dirs are derived by range scan.
 	index: BTreeMap<String, BTreeSet<B3>>,
+	/// The walked directories — derived by every sweep, never persisted.
+	dirs: BTreeMap<String, DirInfo>,
+	/// Tier 2's rendered output: label → members. Derived every pass from
+	/// the judgment cache × the current dirs; never persisted.
+	labels: BTreeMap<String, BTreeSet<B3>>,
+	/// Tier 3's rendered output: cluster name → members. Derived; never
+	/// persisted.
+	clusters: BTreeMap<String, BTreeSet<B3>>,
+	/// Vector offset maps, per model — these do ride the savefile.
+	vectors: BTreeMap<String, VecIndex>,
 	pub last_sweep: Option<SweepStats>,
+	pub last_pass: Option<PassStats>,
 }
 
 impl DB {
 	pub fn facts_len(&self) -> usize { self.facts.len() }
 
 	pub fn get(&self, b3: &str) -> Option<&Facts> { self.facts.get(b3) }
+
+	/// Every judged content — the cluster ladder's projection.
+	pub fn facts_iter(&self) -> impl Iterator<Item = (&B3, &Facts)> { self.facts.iter() }
+
+	// ── the judgment cache ──────────────────────────────────────
+
+	pub fn judgments_len(&self) -> usize { self.judgments.len() }
+
+	pub fn judgment(&self, key: &str) -> Option<&Judgment> { self.judgments.get(key) }
+
+	/// Caches one judgment (or refusal) under its input hash.
+	pub fn remember(&mut self, key: B3, judgment: Judgment) {
+		self.judgments.insert(key, judgment);
+	}
+
+	// ── the walked directories ──────────────────────────────────
+
+	/// The sweep's other product: what the tree looked like, per dir.
+	pub fn set_dirs(&mut self, dirs: BTreeMap<String, DirInfo>) { self.dirs = dirs; }
+
+	/// Tier 2's queue: dirs whose contents tiers 0–1 couldn't place —
+	/// under half the files [`confident`], at least [`MIN_DIR_FILES`] of
+	/// them — largest first (the doc's "lowest-hanging"), path as the tie.
+	/// Cloned on purpose: the caller judges over the network and must not
+	/// sit on the lock.
+	pub fn ambiguous_dirs(&self) -> Vec<(String, DirInfo)> {
+		let mut out: Vec<(String, DirInfo)> = self
+			.dirs
+			.iter()
+			.filter(|(_, d)| {
+				let placed = d
+					.files
+					.iter()
+					.filter(|b3| self.facts.get(*b3).is_some_and(confident))
+					.count();
+				d.files.len() >= MIN_DIR_FILES && placed * 2 < d.files.len()
+			})
+			.map(|(path, d)| (path.clone(), d.clone()))
+			.collect();
+		out.sort_by(|a, b| b.1.total_files.cmp(&a.1.total_files).then(a.0.cmp(&b.0)));
+		out
+	}
+
+	// ── tier 2/3 output → facets ────────────────────────────────
+
+	/// Replaces tier 2's rendered labels wholesale (the pass re-derives
+	/// them from the cache × the current dirs — regenerable by
+	/// construction). Answers whether facets moved.
+	pub fn set_labels(&mut self, labels: BTreeMap<String, BTreeSet<B3>>) -> bool {
+		if labels == self.labels {
+			return false;
+		}
+		self.labels = labels;
+		self.rebuild_index();
+		true
+	}
+
+	/// Replaces the near-dup clusters wholesale, naming each group
+	/// `<stem>_<quint>` off its hash-smallest member — deterministic, so
+	/// the same corpus names the same clusters on any machine.
+	pub fn set_clusters(&mut self, groups: Vec<BTreeSet<B3>>) -> bool {
+		let mut named = BTreeMap::new();
+		for group in groups {
+			let Some(first) = group.first() else { continue };
+			let stem = self
+				.facts
+				.get(first)
+				.map(|f| crate::clusters::norm_stem(&f.name).replace('/', "-"))
+				.filter(|s| !s.is_empty())
+				.unwrap_or_else(|| "dup".into());
+			named.insert(format!("{stem}_{}", quint_of(first)), group);
+		}
+		if named == self.clusters {
+			return false;
+		}
+		self.clusters = named;
+		self.rebuild_index();
+		true
+	}
+
+	// ── vectors (the offset half — floats live in the sidecar) ─────────
+
+	pub fn vec_index(&self, model: &str) -> Option<&VecIndex> { self.vectors.get(model) }
+
+	pub fn vectors_len(&self) -> usize {
+		self.vectors.values().map(|v| v.offsets.len()).sum()
+	}
+
+	/// Records one appended vector. The first vector fixes the model's
+	/// dimension; a mismatch is refused — mixed dims in one flat file
+	/// would corrupt every read after the seam.
+	pub fn add_vector(
+		&mut self,
+		model: &str,
+		dim: u32,
+		b3: B3,
+		offset: u64,
+	) -> Result<(), String> {
+		let index = self.vectors.entry(model.to_string()).or_default();
+		if index.dim == 0 {
+			index.dim = dim;
+		} else if index.dim != dim {
+			return Err(format!(
+				"'{model}' answered {dim} dims where the sidecar holds {}",
+				index.dim
+			));
+		}
+		index.offsets.insert(b3, offset);
+		Ok(())
+	}
+
+	/// Tier 3's queue: text contents with no vector yet, in hash order
+	/// (deterministic; the nudge reorders, the cap bounds).
+	pub fn text_candidates(&self, model: &str) -> Vec<B3> {
+		let have = self.vectors.get(model);
+		self
+			.facts
+			.iter()
+			.filter(|(b3, f)| {
+				f.kind == "text" && have.is_none_or(|v| !v.offsets.contains_key(*b3))
+			})
+			.map(|(b3, _)| b3.clone())
+			.collect()
+	}
 
 	/// One sweep's whole answer, diffed in: rows that changed are written,
 	/// rows the sweep no longer says are dropped, and the count of both is
@@ -136,13 +366,23 @@ impl DB {
 		]
 	}
 
-	/// Regenerates the index from `facts` — called after a load and after
-	/// every accepted sweep. Idempotent, and cheap at facts' scale.
+	/// Regenerates the index from `facts`, `labels` and `clusters` —
+	/// called after a load and after every accepted derivation.
+	/// Idempotent, and cheap at facts' scale.
 	pub fn rebuild_index(&mut self) {
 		self.index.clear();
 		for (b3, facts) in &self.facts {
 			for key in Self::keys_of(facts) {
 				self.index.entry(key).or_default().insert(b3.clone());
+			}
+		}
+		for (prefix, map) in [("label", &self.labels), ("dups", &self.clusters)] {
+			for (key, members) in map {
+				self
+					.index
+					.entry(format!("{prefix}/{key}"))
+					.or_default()
+					.extend(members.iter().cloned());
 			}
 		}
 	}
@@ -158,17 +398,37 @@ impl DB {
 			.collect()
 	}
 
-	/// `facets` — every facet and how much of it the asker may see.
+	/// `facets` — every facet and how much of it the asker may see. The
+	/// semantic facets (`label`, `dups`) list themselves only once they
+	/// hold something the asker owns — a box with no model configured
+	/// serves the deterministic two and nothing pretend.
 	pub fn facets(&self, user: &str) -> Value {
 		let mine = self
 			.facts
 			.values()
 			.filter(|f| f.owners.contains(user))
 			.count();
-		json!([
-			{ "facet": "date", "count": mine },
-			{ "facet": "kind", "count": mine },
-		])
+		let owned = |map: &BTreeMap<String, BTreeSet<B3>>| {
+			map
+				.values()
+				.flatten()
+				.filter(|b3| self.facts.get(*b3).is_some_and(|f| f.owners.contains(user)))
+				.collect::<BTreeSet<_>>()
+				.len()
+		};
+		let mut out = vec![
+			json!({ "facet": "date", "count": mine }),
+			json!({ "facet": "kind", "count": mine }),
+		];
+		let labeled = owned(&self.labels);
+		if labeled > 0 {
+			out.push(json!({ "facet": "label", "count": labeled }));
+		}
+		let dups = owned(&self.clusters);
+		if dups > 0 {
+			out.push(json!({ "facet": "dups", "count": dups }));
+		}
+		Value::Array(out)
 	}
 
 	/// `facets/<path>` — dirs at the prefix, files at full depth. Every
@@ -176,7 +436,7 @@ impl DB {
 	/// listing joins back to what the asker owns before anything leaves.
 	pub fn facet(&self, user: &str, path: &str) -> Result<Value, String> {
 		let facet = path.split('/').next().unwrap_or_default();
-		if !matches!(facet, "date" | "kind") {
+		if !matches!(facet, "date" | "kind" | "label" | "dups") {
 			return Err(format!("There's no '{facet}' facet."));
 		}
 		// Full-depth key: a file listing
@@ -268,32 +528,45 @@ pub fn quint_of(b3: &str) -> String {
 pub struct DBStats {
 	facts: usize,
 	judgments: usize,
+	vectors: usize,
+	clusters: usize,
+	labels: usize,
 	last_sweep: Option<SweepStats>,
+	/// The budget and the meter — the semantic pass's honesty row.
+	last_pass: Option<PassStats>,
 }
 impl From<&DB> for DBStats {
 	fn from(db: &DB) -> Self {
 		Self {
 			facts: db.facts.len(),
 			judgments: db.judgments.len(),
+			vectors: db.vectors_len(),
+			clusters: db.clusters.len(),
+			labels: db.labels.len(),
 			last_sweep: db.last_sweep,
+			last_pass: db.last_pass,
 		}
 	}
 }
 
-/// How the DB crosses the savefile: the two tables and a format mark,
-/// nothing derived. The index never rides — it is rebuilt on load.
+/// How the DB crosses the savefile: the tables and a format mark, nothing
+/// derived. The index, dirs, labels and clusters never ride — they are
+/// rebuilt on load and by the next sweep + pass. Of the vectors, only the
+/// offset maps ride; the floats stay in the flat sidecars.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct DBData {
 	format: u32,
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
+	vectors: BTreeMap<String, VecIndex>,
 }
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
 		let mut db = Self {
 			facts: data.facts,
 			judgments: data.judgments,
+			vectors: data.vectors,
 			..Default::default()
 		};
 		db.rebuild_index();
@@ -303,9 +576,10 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 1,
+			format: 2,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
+			vectors: db.vectors.clone(),
 		}
 	}
 }

@@ -115,6 +115,9 @@ hex = { version = "0.4", features = ["serde"] }
 # The exit hatch's CLI (`pool/src/cli.rs`), which the `talebox` bin mounts
 # as its own subcommands — one `Subcommand` enum, no duplication.
 clap = { version = "4.5", features = ["derive"] }
+# lanli's vector sidecar (docs/lanli.md, tier 3): a flat f16 file per
+# model, mmap'd for the cluster scan. Never rides the savefile.
+memmap2 = "0.9"
 
 [profile.release]
 # Thin LTO: most of the benefit of full LTO, parallelized and much faster.

@@ -12,8 +12,10 @@
 //! - `status` → the two tables' sizes and the last sweep's account.
 //!
 //! And the one door that isn't a view: `nudge`, fire-and-forget (no `id`),
-//! "judge this next" — v1 promotes the whole sweep, which is cheap enough
-//! that a queue would be ceremony.
+//! "judge this next". A bare nudge brings the whole sweep sooner; a value
+//! naming a `path` puts that subtree at tier 2's front, a `b3` embeds
+//! first — the attic feels organized long before the corpus is fully
+//! judged, because the parts someone looks at are judged first.
 
 use std::net::SocketAddr;
 
@@ -74,8 +76,20 @@ fn dispatch(
 		return Ok(Some((&view).into()));
 	}
 	if resource == "nudge" {
-		// Fire-and-forget: the value may name a path or a hash; v1's
-		// answer to both is the same — the next pass comes sooner.
+		// Fire-and-forget. A named path or hash jumps the queue; a bare
+		// nudge just brings the next pass sooner.
+		if let Some(v) = m
+			.value
+			.as_deref()
+			.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+		{
+			if let Some(path) = v["path"].as_str() {
+				sweep::nudge_path(path);
+			}
+			if let Some(b3) = v["b3"].as_str() {
+				sweep::nudge_b3(b3);
+			}
+		}
 		sweep::nudge();
 		return Ok(None);
 	}
@@ -147,13 +161,26 @@ mod tests {
 
 		let r = dispatch(msg("status"), &db, "anna").unwrap().unwrap();
 		assert_eq!(value_json(&r)["facts"], 1);
-		assert_eq!(value_json(&r)["judgments"], 0, "v1 spends zero tokens");
+		assert_eq!(
+			value_json(&r)["judgments"],
+			0,
+			"no model was asked, so nothing is cached"
+		);
+		assert_eq!(value_json(&r)["vectors"], 0);
+		assert_eq!(value_json(&r)["clusters"], 0);
 	}
 
 	#[test]
 	fn nudge_is_fire_and_forget_and_nonsense_errors() {
 		let db = test_db();
 		assert_eq!(dispatch(msg("nudge"), &db, "anna"), Ok(None));
+		// A named nudge is just as silent — and lands in the queue
+		let named = SocketMessage {
+			resource: "nudge".into(),
+			value: Some(r#"{"path": "hosts/anna/Documents"}"#.into()),
+			..Default::default()
+		};
+		assert_eq!(dispatch(named, &db, "anna"), Ok(None));
 		assert!(dispatch(msg("facets/topic"), &db, "anna").is_err());
 		assert!(dispatch(msg("nope"), &db, "anna").is_err());
 	}

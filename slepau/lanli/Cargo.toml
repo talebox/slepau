@@ -20,8 +20,15 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# The sweep's read half: media's facts feed and tree walk, over HTTP.
+# The sweep's read half: media's facts feed and tree walk, over HTTP —
+# and tier 3's byte lease (`/librarian/blob/…`, size-capped).
 reqwest.workspace = true
+
+# Tier 2/3's cache keys: judgments keyed by blake3(version ‖ input),
+# the same address family the blob store uses.
+blake3.workspace = true
+# The vector sidecar: flat f16 files, mmap'd for the cluster scan.
+memmap2.workspace = true
 # The watcher's half: a client socket on media's /stream, loopback ws.
 tokio-tungstenite.workspace = true
 futures-util.workspace = true

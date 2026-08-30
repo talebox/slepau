@@ -3269,12 +3269,14 @@ version = "0.7.8"
 dependencies = [
  "auth",
  "axum 0.8.9",
+ "blake3",
  "common",
  "env_logger",
  "futures-util",
  "hyper 1.11.1",
  "lazy_static",
  "log",
+ "memmap2",
  "regex",
  "reqwest 0.13.4",
  "serde",
@@ -3566,6 +3568,15 @@ checksum = "6585fd95e7bb50d6cc31e20d4cf9afb4e2ba16c5846fc76793f11218da9c475b"
 dependencies = [
  "libc",
  "winapi",
+]
+
+[[package]]
+name = "memmap2"
+version = "0.9.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

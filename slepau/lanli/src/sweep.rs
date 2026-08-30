@@ -24,8 +24,11 @@ use serde::Deserialize;
 use tokio::sync::{Notify, watch};
 
 use crate::{
-	db::{B3, DB, Facts, SweepStats},
-	media_url, rules,
+	db::{B3, DB, DirEntry, DirInfo, Facts, SweepStats},
+	media_url,
+	pass::{self, Nudges, PassEnv},
+	rules,
+	tier2::LISTING_CAP,
 };
 
 /// A burst of pings (or nudges) is one pass.
@@ -38,12 +41,37 @@ const PAGE: usize = 5_000;
 
 lazy_static! {
 	static ref NUDGE: Notify = Notify::new();
+	/// What the nudge door named since the last pass — judged first.
+	static ref NUDGED: std::sync::Mutex<Nudges> = std::sync::Mutex::new(Nudges::default());
 }
 
 /// Judge sooner: a ping arrived, a human touched something, or a consumer
 /// opened an unjudged view. Cheap, coalescing, sync — the socket's
 /// fire-and-forget `nudge` door and the media watcher both land here.
 pub fn nudge() { NUDGE.notify_one(); }
+
+/// A named nudge: this tree path's dirs jump tier 2's queue.
+pub fn nudge_path(path: &str) {
+	let path = path.trim_matches('/').to_string();
+	let mut nudged = NUDGED.lock().unwrap();
+	if !nudged.paths.contains(&path) {
+		nudged.paths.push(path);
+	}
+	nudge();
+}
+
+/// A named nudge: this content embeds first.
+pub fn nudge_b3(b3: &str) {
+	let mut nudged = NUDGED.lock().unwrap();
+	if !nudged.b3s.contains(&b3.to_string()) {
+		nudged.b3s.push(b3.to_string());
+	}
+	nudge();
+}
+
+/// The pass takes the whole queue; what it can't afford this sweep stays
+/// nudged for the next.
+fn take_nudges() -> Nudges { std::mem::take(&mut *NUDGED.lock().unwrap()) }
 
 /// The periodic full sweep's cadence — the honest half of the loop
 /// (pings make it prompt). `LANLI_SWEEP_SECS` tunes it.
@@ -162,15 +190,18 @@ async fn fetch_facts(
 
 /// Walks the whole tree, keeping one deterministic [`Spot`] per hash
 /// (smallest path wins — "lanli picks one for display and heals it on the
-/// next ping"). Returns the spots and how many files it saw.
-async fn walk_tree(
-	client: &reqwest::Client,
-	base: &str,
-) -> Result<(HashMap<B3, Spot>, u64), String> {
+/// next ping"), and one [`DirInfo`] per directory — tier 2's raw material:
+/// names, sizes, dates, subdir counts. Never a byte of content. Returns
+/// the spots, the dirs and how many files it saw.
+type Walked = (HashMap<B3, Spot>, BTreeMap<String, DirInfo>, u64);
+async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, String> {
 	let mut spots: HashMap<B3, Spot> = HashMap::new();
+	let mut dirs: BTreeMap<String, DirInfo> = BTreeMap::new();
 	let mut files = 0u64;
 	let mut stack: Vec<(String, Vec<String>)> = vec![("root".into(), Vec::new())];
 	while let Some((id, chain)) = stack.pop() {
+		let dir_path = chain.join("/");
+		let mut info = DirInfo::default();
 		let mut after = String::new();
 		loop {
 			let page: TreePageIn = get_json(client, &format!("{base}/tree/{id}/list"), &[
@@ -184,10 +215,25 @@ async fn walk_tree(
 						let mut chain = chain.clone();
 						chain.push(row.name.clone());
 						stack.push((row.id.clone(), chain));
+						info.subdirs += 1;
+						info.entries.push(DirEntry {
+							name: row.name.clone(),
+							size: 0,
+							mtime_secs: 0,
+							dir: true,
+						});
 					},
 					"file" => {
 						files += 1;
+						info.total_files += 1;
+						info.entries.push(DirEntry {
+							name: row.name.clone(),
+							size: row.size,
+							mtime_secs: row.mtime / 1_000_000_000,
+							dir: false,
+						});
 						let Some(b3) = &row.blake3 else { continue };
+						info.files.insert(b3.clone());
 						let path = format!("{}/{}", chain.join("/"), row.name);
 						let better = spots.get(b3).is_none_or(|spot| path < spot.path);
 						if better {
@@ -212,8 +258,13 @@ async fn walk_tree(
 				break;
 			}
 		}
+		// The listing sample is the first N sorted — deterministic, so the
+		// same dir on the second machine hashes to the same tier-2 question
+		info.entries.sort_by(|a, b| a.name.cmp(&b.name));
+		info.entries.truncate(LISTING_CAP);
+		dirs.insert(dir_path, info);
 	}
-	Ok((spots, files))
+	Ok((spots, dirs, files))
 }
 
 /// The deterministic join: media's rows × the tree's spots → facts, one
@@ -263,16 +314,19 @@ async fn sweep_once(
 ) -> Result<SweepStats, String> {
 	let start = std::time::Instant::now();
 	let rows = fetch_facts(client, base).await?;
-	let (spots, files) = walk_tree(client, base).await?;
+	let (spots, dirs, files) = walk_tree(client, base).await?;
 	let new = derive(&rows, &spots);
 	let mut db = db.write().unwrap();
 	let changed = db.replace_facts(new);
+	db.set_dirs(dirs);
 	let stats = SweepStats {
 		files,
 		uniques: db.facts_len() as u64,
 		changed,
-		// No code path here fetches content; stated, not measured, and the
-		// door it would need (media's blob door) refuses lanli by design.
+		// No code path here fetches content; stated, not measured. Tier 3's
+		// size-capped byte lease lives in the semantic pass and is counted
+		// there (`PassStats::blob_bytes`) — the deterministic sweep judges
+		// from facts alone, forever.
 		blob_bytes: 0,
 		ms: start.elapsed().as_millis() as u64,
 		when: get_secs(),
@@ -295,6 +349,9 @@ pub async fn sweep_service(
 		return;
 	};
 	let client = reqwest::Client::new();
+	// Tiers 2–3's knobs — read once; a URL change is a restart, like every
+	// other config here.
+	let pass_env = PassEnv::from_env();
 	// When the next pass is due; the boot sweep is immediate.
 	let mut due = Some(tokio::time::Instant::now());
 	// Failures repeat on the retry cadence; say so once, not once per try.
@@ -328,6 +385,37 @@ pub async fn sweep_service(
 								stats.changed,
 								stats.blob_bytes,
 								stats.ms,
+							]);
+						}
+						// The semantic pass — tiers 2–3, budgeted, nudged
+						// dirs and hashes first. Idles without upstreams;
+						// the free cluster rung runs regardless.
+						let nudges = take_nudges();
+						let token = auth::service::mint("lanli");
+						let (p, moved) =
+							pass::pass_once(&pass_env, &token, &client, &db, &nudges).await;
+						if moved {
+							resource_tx.send("facets".into()).ok();
+						}
+						if p.tier2_calls + p.tier2_hits + p.tier2_refusals > 0 {
+							// The budget meter the honesty widget reads:
+							// calls, cache hits, refusals, budget
+							log_node("lanli_tier2", [
+								p.tier2_calls,
+								p.tier2_hits,
+								p.tier2_refusals,
+								p.tier2_budget,
+								0,
+							]);
+						}
+						if p.embedded + p.embed_skipped > 0 {
+							// embedded, skipped (too big), lease bytes, groups
+							log_node("lanli_tier3", [
+								p.embedded,
+								p.embed_skipped,
+								p.blob_bytes,
+								p.clusters,
+								p.ms,
 							]);
 						}
 						failing = false;

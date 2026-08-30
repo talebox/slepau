@@ -8,7 +8,7 @@
  *
  * inline_charts replaces <img> → <svg> asynchronously; this action's
  * observer catches the new svg.chart and wraps it. Regular <img>s
- * (e.g. /images/*.png) are wrapped on the first pass.
+ * (e.g. /media/<id>) are wrapped on the first pass.
  */
 
 /**
@@ -23,7 +23,7 @@ function safe_name(raw) {
 	return cleaned || "untitled"
 }
 
-/** Download an <img> by fetching its src (works for same-origin /charts, /images). */
+/** Download an <img> by fetching its src (works for same-origin /tavla/charts, /media). */
 async function download_img(img) {
 	const src = img.getAttribute("src")
 	if (!src) return
@@ -105,7 +105,7 @@ function process(node) {
 	node.querySelectorAll("img:not([data-exported])").forEach((img) => {
 		img.dataset.exported = "1"
 		// Skip chart <img>s — inline_charts will replace them with svg
-		if (img.getAttribute("src")?.startsWith("/charts/")) return
+		if (img.getAttribute("src")?.startsWith("/tavla/charts/")) return
 		attach(img)
 	})
 	// Inlined chart SVGs

@@ -56,7 +56,9 @@
 	})()
 </script>
 
-<main>
+<!-- `tavla` is the style scope: index.scss nests everything under it, so
+     the sheet can ride along into the shell without touching the chrome. -->
+<main class="tavla">
 	{#if $sidebar_open}
 		<button class="sidebar-backdrop" on:click={() => sidebar_open.set(false)} aria-label="Close sidebar"></button>
 		<aside class="sidebar">

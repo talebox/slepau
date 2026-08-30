@@ -1,57 +1,33 @@
-<!doctype html>
-<html>
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>Tavla</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg">
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, height=device-height, initial-scale=1.0;"
+    />
 
-<head>
-	<meta charset="UTF-8">
-	<title>Tavla</title>
-	<!--
-		Proper mobile viewport: interactive-widget=resizes-content makes the
-		virtual keyboard shrink the layout (footer stays visible) instead of
-		overlaying it on Android Chrome.
-	-->
-	<meta name="viewport"
-		content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="description" content="Chat with your household's LLM — tools, images, charts.">
 
-	<!--
-		PWA: web app manifest (Parcel processes this + icons).
-		crossorigin="use-credentials" is required even same-origin: manifest
-		fetches default to credentials "omit", so behind HTTP auth (our nginx
-		basic auth) the fetch would carry no Authorization header and 401.
-	-->
-	<link rel="manifest" crossorigin="use-credentials" href="./manifest.webmanifest">
+    <!-- Style -->
+    <link rel="stylesheet" href="npm:@styles/water.css" />
+    <!-- This island tilts the main hue (docs/ui/plan.md, /web/hue) -->
+    <style>:root { --hue-offset: 45; }</style>
+  </head>
 
-	<!-- PWA: theme-color follows the browser light/dark preference -->
-	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#202b38">
+  <body>
+    <h1>Tavla</h1>
+    <p>
+      Chat with your household's LLM. It can search the web, check the
+      weather, draw charts and make images — everything it makes lands in
+      your own media.
+    </p>
+    <!-- The member door: hosts.js points this at /app on whichever door
+         shape this box serves, and the shell's tavla island answers. -->
+    <a id="tavla" href="/app"><button>Open the chat</button></a>
 
-	<!-- PWA: iOS standalone mode + status bar -->
-	<meta name="apple-mobile-web-app-capable" content="yes">
-	<meta name="mobile-web-app-capable" content="yes">
-	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-	<meta name="apple-mobile-web-app-title" content="Tavla">
-
-	<!-- Icons: SVG (crisp at any size) + PNG fallback for Apple -->
-	<link rel="icon" type="image/svg+xml" href="./icon.svg">
-	<link rel="apple-touch-icon" href="./icon-180.png">
-
-	<!-- 
-		Something slightly better than the default style the browser provides.
-		The shared copy (water.css by kognise, https://watercss.kognise.dev/,
-		plus our fonts and the oklch hue palette) — same element layer as every
-		other app, one file to fix.
-	-->
-	<link rel="stylesheet" href="npm:@styles/water.css">
-
-	<!-- Our style -->
-	<link rel="stylesheet" href="./index.scss">
-</head>
-
-<body>
-	<!-- Where app will get mounted when browser runs index.js V -->
-	<div id="app"></div>
-
-	<!-- Main script, the entrypoint to our webapp -->
-	<script type="module" src="index.js"></script>
-</body>
-
+    <script src="npm:@utils/hosts.js"></script>
+  </body>
 </html>

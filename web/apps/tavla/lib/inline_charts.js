@@ -29,7 +29,7 @@ async function inline_svg(img) {
 export function inline_charts(node) {
 	const process = () =>
 		node
-			.querySelectorAll('img[src^="/charts/"][src$=".svg"]:not([data-inlined])')
+			.querySelectorAll('img[src^="/tavla/charts/"][src$=".svg"]:not([data-inlined])')
 			.forEach(inline_svg)
 	process()
 	const observer = new MutationObserver(process)

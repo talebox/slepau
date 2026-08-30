@@ -1,39 +1,23 @@
-// Chat layout on top of water.css defaults
+// Chat layout on top of water.css defaults.
+//
+// Scoped under `main.tavla`: this sheet is imported by the island seam
+// (island.js), so it loads *inside the shell* — the bare `body`/`header`
+// rules the standalone door used would restyle the chrome. The root insets
+// itself into its box: under the shell that box is `#island` (the fixed
+// containing block, see apps/talebox/shell.scss); the guest pitch page
+// mounts no app at all. Keyframes sit at the end, outside the scope —
+// their names are global either way.
 
 $column: 48rem;
 
-html,
-body {
-	height: 100%;
-}
-
-body {
-	max-width: none;
-	margin: 0;
-	padding: 0;
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
-}
-
-#app {
-	display: flex;
-	flex-direction: column;
-	flex: 1;
-	min-height: 0;
-	height: 100vh;
-	// Dynamic viewport height: tracks mobile URL bar / virtual keyboard
-	height: 100dvh;
-}
-
-main {
+main.tavla {
+	position: absolute;
+	inset: 0;
 	display: flex;
 	flex-direction: row;
-	flex: 1;
 	min-height: 0;
 	width: 100%;
-	position: relative;
-}
+	overflow: hidden;
 
 // ── Sidebar ────────────────────────────────────────────────────────
 .sidebar-backdrop {
@@ -577,30 +561,6 @@ header {
 	}
 }
 
-@keyframes msg-in {
-	from {
-		opacity: 0;
-		transform: translateY(0.4rem);
-	}
-	to {
-		opacity: 1;
-		transform: none;
-	}
-}
-
-@keyframes dot-pulse {
-	0%,
-	80%,
-	100% {
-		opacity: 0.25;
-		transform: scale(0.8);
-	}
-	40% {
-		opacity: 1;
-		transform: scale(1);
-	}
-}
-
 // Streamed tokens enter with a one-shot fade. The spans are emitted by the
 // markdown renderer (lib/markdown.js) *into the {@html} string* — each reveal
 // tick re-injects the growing block with the animation resumed at each
@@ -611,15 +571,6 @@ header {
 // gradient from faint to opaque.
 .fade-tok {
 	animation: fade-tok-in var(--fade-ms, 2s) ease-out both;
-}
-
-@keyframes fade-tok-in {
-	from {
-		opacity: 0;
-	}
-	to {
-		opacity: 1;
-	}
 }
 
 .reasoning,
@@ -964,12 +915,6 @@ header {
 	}
 }
 
-@keyframes spin {
-	to {
-		transform: rotate(360deg);
-	}
-}
-
 .tools {
 	display: flex;
 	flex-direction: column;
@@ -1030,5 +975,45 @@ footer {
 				opacity: 1;
 			}
 		}
+	}
+}
+}
+
+@keyframes msg-in {
+	from {
+		opacity: 0;
+		transform: translateY(0.4rem);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes dot-pulse {
+	0%,
+	80%,
+	100% {
+		opacity: 0.25;
+		transform: scale(0.8);
+	}
+	40% {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+@keyframes fade-tok-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
 	}
 }

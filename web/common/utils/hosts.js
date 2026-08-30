@@ -9,7 +9,7 @@ let url = new URL(window.location.origin);
 // origin whose door routes every app by path, and guessing subdomains there
 // hands out hostnames that don't resolve.
 const bare = url.hostname.replace(
-	/^(samn|chunk|media|auth|gibos|vreji|lasna|zarci)\./,
+	/^(samn|chunk|media|auth|gibos|vreji|lasna|zarci|tavla)\./,
 	"",
 );
 globalThis.URL_IS_LOCAL = !bare.startsWith("talebox.");
@@ -22,7 +22,7 @@ function make_app(v, href) {
 		url.pathname = "/" + (v === "talebox" ? "" : v);
 	} else {
 		// Match specific app names
-		url.hostname = url.hostname.replace(/^(samn|chunk|media|auth|gibos|vreji|lasna|zarci)\./, "");
+		url.hostname = url.hostname.replace(/^(samn|chunk|media|auth|gibos|vreji|lasna|zarci|tavla)\./, "");
 		if (v !== 'talebox') {
 			url.hostname = v + "." + url.hostname;
 		}
@@ -47,6 +47,7 @@ globalThis.HOSTS = {
 	auth: make_app("auth"),
 	chunk: make_app("chunk"),
 	media: make_app("media"),
+	tavla: make_app("tavla"),
 	gibos: make_app("gibos"),
 	// vreji has a door like the rest of them. It was missing here, so anything
 	// asking HOSTS for it (the gear machine) fell back to a path-shaped link,

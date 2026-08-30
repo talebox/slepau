@@ -46,6 +46,15 @@ export const REGISTRY = [
 		teeth: 26,
 		prefix: island_prefix("media"),
 	},
+	// tavla gates itself (`@comps/Gate.svelte`, members). An island and not a
+	// standalone door because — unlike samn/zarci — it *is* routed on the
+	// front door, so the shell's origin reaches its api at /tavla/.
+	{
+		name: "tavla",
+		hue_offset: 45,
+		teeth: 22,
+		prefix: island_prefix("tavla"),
+	},
 	// vreji gates itself (`@comps/Gate.svelte`). It has no entry in `HOSTS`,
 	// so no gear points at it — but a link that does reach it stays in the
 	// shell like every other island.

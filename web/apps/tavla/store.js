@@ -477,7 +477,11 @@ async function run_turn(conv_id) {
 	}
 
 	try {
-		const res = await fetch("/v1/chat/completions", {
+		// tavla's api, by path: the front door and every subdomain door route
+		// `/tavla/` to the service with the prefix stripped. Plain `fetch`, not
+		// `fetchE`: this is a streamed SSE body and an abort is the Stop
+		// button, not an error to shape into a sentence.
+		const res = await fetch("/tavla/v1/chat/completions", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(body),

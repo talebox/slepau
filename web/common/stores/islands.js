@@ -63,6 +63,7 @@ const ISLANDS = {
 	auth: () => import("../../apps/auth/island.js"),
 	chunk: () => import("../../apps/chunk/island.js"),
 	media: () => import("../../apps/media/island.js"),
+	tavla: () => import("../../apps/tavla/island.js"),
 	vreji: () => import("../../apps/vreji/island.js"),
 };
 

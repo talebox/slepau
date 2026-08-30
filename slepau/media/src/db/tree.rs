@@ -1,0 +1,424 @@
+//! The tree — filesystem-shaped, because it is one (docs/anchor.md, "The
+//! spine"). Never path strings on records:
+//!
+//! - `entries: EntryId → Entry` — the inode table. An [`EntryId`] is stable
+//!   across renames; names live in `children`, not on the entry.
+//! - `children: (parent EntryId, name) → EntryId` — one row per directory
+//!   slot. `readdir` is a range scan over the parent's prefix, `mv` is
+//!   delete-one-key insert-one — O(1) even for a directory of 100k files.
+//!
+//! This wave only grows `hosts/` — provenance trees, one per ingested
+//! machine, machine-written, read-only to humans. Re-ingesting a path is an
+//! idempotent upsert, updated in place: receipts are the history.
+//!
+//! The API is deliberately storage-shaped so M0b can swap the maps for redb
+//! tables: point lookups ([`Tree::stat`], [`Tree::lookup`]), one range scan
+//! ([`Tree::readdir`]), never an iteration over all entries.
+//!
+//! Names are `String` for now — Linux names are bytes, not unicode, and the
+//! parked question (docs/anchor.md, "Open questions") leans verbatim bytes
+//! in `children` keys eventually; until a non-UTF-8 name actually walks in,
+//! `String` keeps the savefile readable and the code simple.
+
+use std::collections::{BTreeMap, HashMap};
+
+use common::{proquint::Proquint, utils::get_secs};
+use serde::{Deserialize, Serialize};
+
+use super::meta::BlobHash;
+
+/// The inode number: stable across renames, the id is the route.
+pub type EntryId = Proquint<u64>;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+	Dir,
+	#[default]
+	File,
+	Symlink,
+}
+
+/// One inode. No name, no path — those live in the `children` table, which
+/// is what makes renames O(1).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Entry {
+	pub id: EntryId,
+	pub kind: EntryKind,
+	/// The content's address in the blob store — files only, and optional
+	/// even there: the tree is provenance, not a referential-integrity
+	/// gate, so an entry may name bytes this box doesn't hold (yet).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub blob: Option<BlobHash>,
+	pub size: u64,
+	/// Modification time as the source machine reported it, in nanoseconds
+	/// since epoch.
+	pub mtime: u64,
+	/// When this box first wrote the entry (seconds since epoch).
+	pub created: u64,
+	/// Who journaled it — the ingesting user, for `hosts/` entries.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub provenance: String,
+}
+
+/// What an ingest run says about one path — everything but its identity.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stat {
+	pub kind: EntryKind,
+	pub blob: Option<BlobHash>,
+	pub size: u64,
+	pub mtime: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tree {
+	entries: HashMap<EntryId, Entry>,
+	children: BTreeMap<(EntryId, String), EntryId>,
+}
+
+impl Default for Tree {
+	fn default() -> Self {
+		let root = Self::root();
+		let mut entries = HashMap::new();
+		entries.insert(root, Entry {
+			id: root,
+			kind: EntryKind::Dir,
+			created: get_secs(),
+			..Default::default()
+		});
+		Self {
+			entries,
+			children: Default::default(),
+		}
+	}
+}
+
+/// A slot's name: nothing empty, no `.`/`..`, no separators, no nulls.
+fn check_name(name: &str) -> Result<(), String> {
+	if name.is_empty()
+		|| name == "."
+		|| name == ".."
+		|| name.contains('/')
+		|| name.contains('\0')
+	{
+		return Err(format!("'{name}' isn't a name the tree can hold."));
+	}
+	Ok(())
+}
+
+impl Tree {
+	/// The one fixed inode: `/`, parent of `hosts/` (and later `tree/`).
+	/// Reserved — [`Tree::new_id`] never hands it out.
+	pub fn root() -> EntryId { 0u64.into() }
+
+	/// Nothing journaled yet — just the root sitting there. What the
+	/// savefile skips.
+	pub fn is_empty(&self) -> bool { self.children.is_empty() }
+
+	fn new_id(&self) -> EntryId {
+		let mut i = 0;
+		loop {
+			let id = EntryId::default();
+			if id != Self::root() && !self.entries.contains_key(&id) {
+				return id;
+			}
+			if i > 10 {
+				panic!("EntryId clashing too much");
+			}
+			i += 1;
+		}
+	}
+
+	/// One point lookup.
+	pub fn stat(&self, id: EntryId) -> Option<&Entry> { self.entries.get(&id) }
+
+	/// One point lookup on the `children` table.
+	pub fn lookup(&self, parent: EntryId, name: &str) -> Option<EntryId> {
+		self.children.get(&(parent, name.to_string())).copied()
+	}
+
+	/// One range scan over the parent's prefix — never a walk of all
+	/// entries, so it stays a range scan when the maps become redb tables.
+	pub fn readdir(&self, parent: EntryId) -> impl Iterator<Item = (&str, &Entry)> {
+		self
+			.children
+			.range((parent, String::new())..)
+			.take_while(move |((p, _), _)| *p == parent)
+			.filter_map(|((_, name), id)| self.entries.get(id).map(|e| (name.as_str(), e)))
+	}
+
+	/// The directory at `parent/name`, created if it isn't there. An entry
+	/// already in the slot flips to a dir in place — the source machine's
+	/// truth changed, and `hosts/` mirrors it.
+	pub fn ensure_dir(
+		&mut self,
+		parent: EntryId,
+		name: &str,
+		provenance: &str,
+	) -> Result<EntryId, String> {
+		check_name(name)?;
+		if !self.entries.contains_key(&parent) {
+			return Err("That folder isn't in the tree anymore.".into());
+		}
+		if let Some(id) = self.lookup(parent, name) {
+			let entry = self.entries.get_mut(&id).unwrap();
+			entry.kind = EntryKind::Dir;
+			entry.blob = None;
+			return Ok(id);
+		}
+		let id = self.new_id();
+		self.entries.insert(id, Entry {
+			id,
+			kind: EntryKind::Dir,
+			created: get_secs(),
+			provenance: provenance.into(),
+			..Default::default()
+		});
+		self.children.insert((parent, name.into()), id);
+		Ok(id)
+	}
+
+	/// [`Tree::ensure_dir`], walked: the implicit dirs a deep path needs.
+	pub fn ensure_path<'a>(
+		&mut self,
+		from: EntryId,
+		components: impl IntoIterator<Item = &'a str>,
+		provenance: &str,
+	) -> Result<EntryId, String> {
+		let mut cur = from;
+		for name in components {
+			cur = self.ensure_dir(cur, name, provenance)?;
+		}
+		Ok(cur)
+	}
+
+	/// The journal write: `parent/name` now looks like `stat`. Idempotent —
+	/// an entry already in the slot is updated in place (same [`EntryId`],
+	/// receipts are the history); a fresh slot births one. Returns the id
+	/// and whether it was born by this call.
+	pub fn upsert(
+		&mut self,
+		parent: EntryId,
+		name: &str,
+		stat: Stat,
+		provenance: &str,
+	) -> Result<(EntryId, bool), String> {
+		check_name(name)?;
+		if !self.entries.contains_key(&parent) {
+			return Err("That folder isn't in the tree anymore.".into());
+		}
+		if let Some(id) = self.lookup(parent, name) {
+			let entry = self.entries.get_mut(&id).unwrap();
+			entry.kind = stat.kind;
+			entry.blob = stat.blob;
+			entry.size = stat.size;
+			entry.mtime = stat.mtime;
+			entry.provenance = provenance.into();
+			return Ok((id, false));
+		}
+		let id = self.new_id();
+		self.entries.insert(id, Entry {
+			id,
+			kind: stat.kind,
+			blob: stat.blob,
+			size: stat.size,
+			mtime: stat.mtime,
+			created: get_secs(),
+			provenance: provenance.into(),
+		});
+		self.children.insert((parent, name.into()), id);
+		Ok((id, true))
+	}
+}
+
+/// How the tree crosses the savefile: the two tables, verbatim — entries as
+/// rows, children as `(parent, name, id)` rows — the same shape the redb
+/// transplant (M0b) will give each its own table.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct TreeData {
+	entries: Vec<Entry>,
+	children: Vec<(EntryId, String, EntryId)>,
+}
+
+impl From<&Tree> for TreeData {
+	fn from(tree: &Tree) -> Self {
+		Self {
+			entries: tree.entries.values().cloned().collect(),
+			children: tree
+				.children
+				.iter()
+				.map(|((parent, name), id)| (*parent, name.clone(), *id))
+				.collect(),
+		}
+	}
+}
+impl From<TreeData> for Tree {
+	fn from(data: TreeData) -> Self {
+		let mut tree = Self {
+			entries: data.entries.into_iter().map(|e| (e.id, e)).collect(),
+			children: data
+				.children
+				.into_iter()
+				.map(|(parent, name, id)| ((parent, name), id))
+				.collect(),
+		};
+		// A savefile from before the tree (or an emptied one) still gets a root
+		tree.entries.entry(Self::root()).or_insert_with(|| Entry {
+			id: Self::root(),
+			kind: EntryKind::Dir,
+			created: get_secs(),
+			..Default::default()
+		});
+		tree
+	}
+}
+impl Serialize for Tree {
+	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		TreeData::from(self).serialize(serializer)
+	}
+}
+impl<'de> Deserialize<'de> for Tree {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		TreeData::deserialize(deserializer).map(Self::from)
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	fn stat_file(size: u64, mtime: u64, blob: Option<BlobHash>) -> Stat {
+		Stat {
+			kind: EntryKind::File,
+			blob,
+			size,
+			mtime,
+		}
+	}
+
+	#[test]
+	fn insert_and_stat() {
+		let mut tree = Tree::default();
+		let b3: BlobHash = blake3::hash(b"some bytes").into();
+		let (id, created) = tree
+			.upsert(
+				Tree::root(),
+				"notes.txt",
+				stat_file(10, 7_000_000_000, Some(b3)),
+				"alice",
+			)
+			.unwrap();
+		assert!(created);
+
+		let entry = tree.stat(id).expect("stat is a point lookup");
+		assert_eq!(entry.kind, EntryKind::File);
+		assert_eq!(entry.blob, Some(b3));
+		assert_eq!(entry.size, 10);
+		assert_eq!(entry.mtime, 7_000_000_000);
+		assert_eq!(entry.provenance, "alice");
+		assert!(entry.created > 0);
+		assert_eq!(tree.lookup(Tree::root(), "notes.txt"), Some(id));
+	}
+
+	#[test]
+	fn deep_paths_grow_their_dirs_implicitly() {
+		let mut tree = Tree::default();
+		let dir = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop", "home"], "alice")
+			.unwrap();
+
+		// Each level exists, is a dir, and walking again lands on the same ids
+		let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
+		assert_eq!(tree.stat(hosts).unwrap().kind, EntryKind::Dir);
+		let laptop = tree.lookup(hosts, "laptop").unwrap();
+		assert_eq!(tree.lookup(laptop, "home"), Some(dir));
+		assert_eq!(
+			tree
+				.ensure_path(Tree::root(), ["hosts", "laptop", "home"], "alice")
+				.unwrap(),
+			dir,
+			"ensure is idempotent"
+		);
+	}
+
+	#[test]
+	fn readdir_scans_one_parent_only() {
+		let mut tree = Tree::default();
+		let a = tree.ensure_dir(Tree::root(), "a", "").unwrap();
+		let b = tree.ensure_dir(Tree::root(), "b", "").unwrap();
+		for name in ["x", "m", "z"] {
+			tree.upsert(a, name, stat_file(1, 1, None), "").unwrap();
+		}
+		tree.upsert(b, "other", stat_file(1, 1, None), "").unwrap();
+
+		let names: Vec<_> = tree.readdir(a).map(|(name, _)| name).collect();
+		assert_eq!(names, ["m", "x", "z"], "sorted, and nothing of b's");
+		assert_eq!(tree.readdir(b).count(), 1);
+		assert_eq!(tree.readdir(Tree::root()).count(), 2);
+	}
+
+	#[test]
+	fn upsert_updates_in_place() {
+		let mut tree = Tree::default();
+		let (id, created) = tree
+			.upsert(Tree::root(), "photo.jpg", stat_file(100, 5, None), "alice")
+			.unwrap();
+		assert!(created);
+
+		let b3: BlobHash = blake3::hash(b"the bytes, hashed later").into();
+		let (again, created) = tree
+			.upsert(
+				Tree::root(),
+				"photo.jpg",
+				stat_file(200, 9, Some(b3)),
+				"alice",
+			)
+			.unwrap();
+		assert!(!created, "a re-ingest is an update, not a new entry");
+		assert_eq!(again, id, "the inode is stable");
+
+		let entry = tree.stat(id).unwrap();
+		assert_eq!((entry.size, entry.mtime, entry.blob), (200, 9, Some(b3)));
+		assert_eq!(tree.readdir(Tree::root()).count(), 1, "no duplicate slot");
+	}
+
+	#[test]
+	fn names_that_walk_paths_are_refused() {
+		let mut tree = Tree::default();
+		for bad in ["", ".", "..", "a/b", "nul\0l"] {
+			assert!(
+				tree
+					.upsert(Tree::root(), bad, stat_file(1, 1, None), "")
+					.is_err(),
+				"{bad:?} should be refused"
+			);
+		}
+	}
+
+	#[test]
+	fn the_tree_rides_serde_whole() {
+		let mut tree = Tree::default();
+		let dir = tree
+			.ensure_path(Tree::root(), ["hosts", "pc"], "bob")
+			.unwrap();
+		let b3: BlobHash = blake3::hash(b"round trip").into();
+		let (id, _) = tree
+			.upsert(dir, "file.bin", stat_file(9, 3, Some(b3)), "bob")
+			.unwrap();
+
+		let json = serde_json::to_string(&tree).unwrap();
+		let loaded: Tree = serde_json::from_str(&json).unwrap();
+		assert_eq!(loaded.lookup(dir, "file.bin"), Some(id));
+		let entry = loaded.stat(id).unwrap();
+		assert_eq!((entry.size, entry.blob), (9, Some(b3)));
+		assert_eq!(loaded.readdir(dir).count(), 1);
+
+		// An empty tree stays out of the savefile, and one from before the
+		// tree existed still has its root
+		assert!(Tree::default().is_empty());
+		let bare: Tree = serde_json::from_str("{}").unwrap();
+		assert!(bare.stat(Tree::root()).is_some());
+	}
+}

@@ -23,6 +23,7 @@ pub mod plan;
 pub mod probe;
 pub mod task;
 pub mod tool;
+pub mod tree;
 pub mod version;
 pub mod view;
 
@@ -252,10 +253,16 @@ pub struct DB {
 	/// so a reconcile drops exactly the stale half of an edit.
 	by_claim: HashMap<ClaimSource, BTreeSet<MediaId>>,
 
+	/// The tree (docs/anchor.md, "The spine"): `hosts/` provenance trees
+	/// this wave, `tree/` (the canonical, human-owned one) in M3.
+	tree: tree::Tree,
+
 	task_queue: VecDeque<task::Task>,
 }
 impl DB {
 	pub fn tasks_len(&self) -> usize { self.task_queue.len() }
+	pub fn tree(&self) -> &tree::Tree { &self.tree }
+	pub fn tree_mut(&mut self) -> &mut tree::Tree { &mut self.tree }
 }
 impl Default for DB {
 	fn default() -> Self {
@@ -301,6 +308,7 @@ impl Default for DB {
 			by_hash: Default::default(),
 			claims: Default::default(),
 			by_claim: Default::default(),
+			tree: Default::default(),
 			task_queue: Default::default(),
 		}
 	}

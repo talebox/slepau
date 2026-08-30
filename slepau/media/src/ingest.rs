@@ -1,0 +1,761 @@
+//! The ingest doors (docs/anchor.md, "The ingest" — M1's media half):
+//!
+//! - `POST /ingest/have` — the have-protocol: a batch of hashes in, the
+//!   missing subset out. On the second machine this is the whole trick.
+//! - `POST /ingest/blobs` — batched blob landing: multipart, each part
+//!   named by the blake3 of its bytes, verified on land, idempotent by
+//!   content address. Every landed blob gets a `kept` record — the attic:
+//!   never ticked, invisible to the gallery and the quota.
+//! - `POST /ingest/tree` — the journal: entries under `hosts/<host>/…`,
+//!   provenance not a referential-integrity gate, upserted in place.
+//!
+//! All three are logged-in-user doors — dacru speaks them with its owner's
+//! token, like any client.
+
+use auth::UserClaims;
+use axum::{Extension, Json, extract::Multipart};
+use common::{
+	client_ip::ClientIp,
+	utils::LockedAtomic,
+	vreji::{log_actor_id, log_actor_id_bytes},
+};
+use hyper::StatusCode;
+use media::MEDIA_FOLDER;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+
+use crate::{
+	db::{
+		DB, Media, MediaId, Tier, blobs as store,
+		meta::{BlobHash, FileMeta},
+		tree::{EntryKind, Stat, Tree},
+	},
+	ends::sanitize_filename,
+};
+
+/// One call is one bite: hashes for `have`, entries for `tree`.
+const MAX_BATCH: usize = 10_000;
+
+/// The ingest doors are for people, not for the logged-out world.
+fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
+	if user_claims.user == "public" {
+		return Err((
+			StatusCode::FORBIDDEN,
+			"You need to be logged in to ingest.".into(),
+		));
+	}
+	Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct HaveIn {
+	hashes: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct HaveOut {
+	missing: Vec<String>,
+}
+
+/// The have-protocol: which of these hashes aren't anchored here yet?
+///
+/// A stat on the blob's fanout path is the O(1) truth test — the store is
+/// write-once and verified, so presence of the file is presence of the
+/// bytes.
+pub async fn have(
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<HaveIn>,
+) -> Result<Json<HaveOut>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	if body.hashes.len() > MAX_BATCH {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("That's a lot — send up to {MAX_BATCH} hashes per call."),
+		));
+	}
+	let mut hashes = Vec::with_capacity(body.hashes.len());
+	for h in &body.hashes {
+		hashes.push(h.parse::<BlobHash>().map_err(|_| {
+			(
+				StatusCode::BAD_REQUEST,
+				format!(
+					"'{h}' doesn't look like a hash — send each file's blake3 as 64 hex characters."
+				),
+			)
+		})?);
+	}
+	// Blocking fs (a stat per hash), so off the runtime
+	let missing = tokio::task::spawn_blocking(move || {
+		hashes
+			.into_iter()
+			.filter(|b3| !store::path(b3).exists())
+			.map(|b3| b3.hex())
+			.collect()
+	})
+	.await
+	.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Couldn't check the store: {e}"),
+		)
+	})?;
+	Ok(Json(HaveOut { missing }))
+}
+
+#[derive(Serialize)]
+pub struct Refused {
+	hash: String,
+	why: String,
+}
+#[derive(Serialize)]
+pub struct BlobsOut {
+	landed: Vec<String>,
+	refused: Vec<Refused>,
+}
+
+/// Batched blob landing: each part's name is the blake3 of its bytes,
+/// verified on land — a part whose bytes don't match its name is refused by
+/// name in the reply, and the rest of the batch still lands. Idempotent: a
+/// blob already anchored is `landed` (ownership ensured), never an error.
+pub async fn blobs(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	mut multipart: Multipart,
+) -> Result<Json<BlobsOut>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+
+	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
+	if !folder.exists() {
+		tokio::fs::create_dir_all(folder).await.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't create media folder: {e}"),
+			)
+		})?;
+	}
+
+	let mut landed = Vec::new();
+	let mut refused = Vec::new();
+	let mut total_bytes = 0u64;
+
+	while let Some(mut field) = multipart.next_field().await.map_err(|e| {
+		(
+			StatusCode::BAD_REQUEST,
+			format!("Couldn't read the upload: {e}"),
+		)
+	})? {
+		let name = field.name().unwrap_or_default().to_string();
+		let Ok(b3) = name.parse::<BlobHash>() else {
+			refused.push(Refused {
+				hash: name,
+				why: "Name each part with the blake3 of its bytes — 64 hex characters.".into(),
+			});
+			continue;
+		};
+		let filename = field.file_name().map(sanitize_filename).unwrap_or_default();
+
+		let dest = store::path(&b3);
+		if !dest.exists() {
+			// Stream to a `.part` first (a crash never leaves a file that
+			// looks complete), then land verified — write-once, off the
+			// runtime because landing rehashes.
+			let temp = folder.join(format!("ingest_{}_{}.part", b3.hex(), MediaId::default()));
+			let write = async {
+				let mut file = tokio::fs::File::create(&temp)
+					.await
+					.map_err(|e| format!("Create error: {e}"))?;
+				while let Some(chunk) = field
+					.chunk()
+					.await
+					.map_err(|e| format!("Body error: {e}"))?
+				{
+					total_bytes += chunk.len() as u64;
+					file
+						.write_all(&chunk)
+						.await
+						.map_err(|e| format!("Write error: {e}"))?;
+				}
+				file
+					.sync_all()
+					.await
+					.map_err(|e| format!("Sync error: {e}"))
+			}
+			.await;
+			if let Err(err) = write {
+				// A broken stream breaks the whole multipart body — nothing
+				// after this part is readable, so answer for the call
+				tokio::fs::remove_file(&temp).await.ok();
+				return Err((StatusCode::BAD_REQUEST, err));
+			}
+			let land = {
+				let temp = temp.clone();
+				tokio::task::spawn_blocking(move || store::land(&temp, &b3))
+					.await
+					.map_err(|e| {
+						(
+							StatusCode::INTERNAL_SERVER_ERROR,
+							format!("Land error: {e}"),
+						)
+					})?
+			};
+			if let Err(why) = land {
+				refused.push(Refused {
+					hash: b3.hex(),
+					why,
+				});
+				continue;
+			}
+		}
+
+		// The bytes are anchored — make sure the caller owns a record for
+		// them. Dedup semantics: existing content gains an owner, and a
+		// record's tier is never flipped here — the gallery's stay in the
+		// gallery, fresh content is born `kept` (the attic: never ticked,
+		// no quota, no views).
+		let existing = db.read().unwrap().get_by_hash(&b3.quint());
+		if let Some(existing) = existing {
+			let id = existing.read().unwrap().id;
+			if !filename.is_empty() {
+				let mut e = existing.write().unwrap();
+				if e.name.is_empty() {
+					e.name = filename;
+				}
+			}
+			db.write().unwrap().add_owner(id, user_claims.user.clone());
+		} else {
+			let id = db.read().unwrap().new_id();
+			// Mime sniff + exif only — no probe, no pre-warm: the attic
+			// builds derivables on demand
+			let meta = {
+				let dest = dest.clone();
+				tokio::task::spawn_blocking(move || {
+					FileMeta::from_path_parts(&dest, Some(b3), None)
+				})
+				.await
+				.map_err(|e| {
+					(
+						StatusCode::INTERNAL_SERVER_ERROR,
+						format!("Meta error: {e}"),
+					)
+				})?
+			};
+			db.write().unwrap().add(
+				Media {
+					id,
+					name: filename,
+					tier: Tier::Kept,
+					meta,
+					..Default::default()
+				},
+				user_claims.user.clone(),
+			);
+		}
+		landed.push(b3.hex());
+	}
+
+	// One row per call — a batch can be thousands of parts; the id column
+	// carries how many landed
+	log_actor_id_bytes(
+		"media_ingest_blobs",
+		ip.0,
+		&user_claims.user,
+		landed.len() as u64,
+		total_bytes,
+	);
+
+	Ok(Json(BlobsOut { landed, refused }))
+}
+
+#[derive(Deserialize)]
+pub struct TreeEntryIn {
+	path: String,
+	kind: EntryKind,
+	#[serde(default)]
+	size: u64,
+	/// Nanoseconds since epoch, as the source machine reports it.
+	#[serde(default)]
+	mtime: u64,
+	/// Files only, and optional even there: the tree is provenance — the
+	/// blob may land in a later batch, or the file was skipped by rule.
+	#[serde(default)]
+	blake3: Option<BlobHash>,
+}
+#[derive(Deserialize)]
+pub struct TreeIn {
+	host: String,
+	root: String,
+	entries: Vec<TreeEntryIn>,
+}
+#[derive(Serialize)]
+pub struct TreeOut {
+	created: usize,
+	updated: usize,
+}
+
+/// Splits a path into tree components, refusing anything that walks.
+fn components(path: &str) -> Result<Vec<&str>, (StatusCode, String)> {
+	let comps: Vec<&str> = path
+		.split('/')
+		.filter(|c| !c.is_empty() && *c != ".")
+		.collect();
+	if comps.iter().any(|c| *c == "..") {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("'{path}' isn't a path I can journal — no '..' in it."),
+		));
+	}
+	Ok(comps)
+}
+
+/// The journal: entries land under `hosts/<host>/<root>/…`, implicit dirs
+/// created on the way, existing entries updated in place (the inode keeps
+/// its id; receipts are the history).
+pub async fn tree(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(body): Json<TreeIn>,
+) -> Result<Json<TreeOut>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	if body.entries.len() > MAX_BATCH {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("That's a lot — send up to {MAX_BATCH} entries per call."),
+		));
+	}
+	let host = body.host.trim();
+	if host.is_empty() || host.contains('/') {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"Tell me which machine this is — a hostname, no slashes.".into(),
+		));
+	}
+	let root_comps = components(&body.root)?;
+
+	let (mut created, mut updated) = (0, 0);
+	{
+		let mut db = db.write().unwrap();
+		let user = user_claims.user.as_str();
+		let tree = db.tree_mut();
+		let base = tree
+			.ensure_path(
+				Tree::root(),
+				["hosts", host].into_iter().chain(root_comps),
+				user,
+			)
+			.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+		for entry in &body.entries {
+			let comps = components(&entry.path)?;
+			let Some((name, dirs)) = comps.split_last() else {
+				return Err((
+					StatusCode::BAD_REQUEST,
+					format!(
+						"'{}' isn't a path I can journal — it names nothing.",
+						entry.path
+					),
+				));
+			};
+			let parent = tree
+				.ensure_path(base, dirs.iter().copied(), user)
+				.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+			let (_, born) = tree
+				.upsert(
+					parent,
+					name,
+					Stat {
+						kind: entry.kind,
+						blob: entry.blake3,
+						size: entry.size,
+						mtime: entry.mtime,
+					},
+					user,
+				)
+				.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+			if born {
+				created += 1;
+			} else {
+				updated += 1;
+			}
+		}
+	}
+
+	// One row per call; the id column carries how many entries it journaled
+	log_actor_id(
+		"media_ingest_tree",
+		ip.0,
+		&user_claims.user,
+		(created + updated) as u64,
+	);
+
+	Ok(Json(TreeOut { created, updated }))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		fs,
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use axum::{body::Body, extract::FromRequest};
+	use serde_json::{Value, json};
+
+	use super::*;
+
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	fn new_db() -> LockedAtomic<DB> {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		Arc::new(RwLock::new(DB::default()))
+	}
+
+	fn hex_of(data: &[u8]) -> String { blake3::hash(data).to_hex().to_string() }
+
+	/// Lands `data` in the store directly, like a finished upload did.
+	fn land(data: &[u8]) -> BlobHash {
+		let b3 = BlobHash::from(blake3::hash(data));
+		let temp =
+			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		fs::create_dir_all(temp.parent().unwrap()).unwrap();
+		fs::write(&temp, data).unwrap();
+		store::land(&temp, &b3).unwrap();
+		b3
+	}
+
+	/// A multipart body: each part `(name, filename, bytes)`.
+	async fn multipart_of(parts: &[(&str, Option<&str>, &[u8])]) -> Multipart {
+		let boundary = "ingest_test_boundary";
+		let mut body = Vec::new();
+		for (name, filename, bytes) in parts {
+			let filename = filename
+				.map(|f| format!("; filename=\"{f}\""))
+				.unwrap_or_default();
+			body.extend_from_slice(
+				format!(
+					"--{boundary}\r\nContent-Disposition: form-data; \
+					 name=\"{name}\"{filename}\r\nContent-Type: \
+					 application/octet-stream\r\n\r\n"
+				)
+				.as_bytes(),
+			);
+			body.extend_from_slice(bytes);
+			body.extend_from_slice(b"\r\n");
+		}
+		body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+		let req = axum::http::Request::builder()
+			.header(
+				"content-type",
+				format!("multipart/form-data; boundary={boundary}"),
+			)
+			.body(Body::from(body))
+			.unwrap();
+		Multipart::from_request(req, &()).await.unwrap()
+	}
+
+	async fn post_blobs(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		parts: &[(&str, Option<&str>, &[u8])],
+	) -> BlobsOut {
+		blobs(
+			Extension(db.clone()),
+			Extension(user(as_user)),
+			test_ip(),
+			multipart_of(parts).await,
+		)
+		.await
+		.map(|Json(v)| v)
+		.expect("the batch should be answered, refusals ride the reply")
+	}
+
+	async fn post_tree(db: &LockedAtomic<DB>, as_user: &str, body: Value) -> TreeOut {
+		tree(
+			Extension(db.clone()),
+			Extension(user(as_user)),
+			test_ip(),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(|Json(v)| v)
+		.expect("the journal should be accepted")
+	}
+
+	#[tokio::test]
+	async fn have_answers_the_missing_subset() {
+		new_db();
+		let known = land(b"have: already anchored").hex();
+		let unknown = hex_of(b"have: never sent");
+
+		let Json(out) = have(
+			Extension(user("ingester")),
+			Json(HaveIn {
+				hashes: vec![known, unknown.clone()],
+			}),
+		)
+		.await
+		.unwrap();
+		assert_eq!(out.missing, vec![unknown], "only the unanchored half");
+
+		// And garbage is named, not guessed at
+		let err = have(
+			Extension(user("ingester")),
+			Json(HaveIn {
+				hashes: vec!["not-a-hash".into()],
+			}),
+		)
+		.await;
+		assert_eq!(err.err().map(|(s, _)| s), Some(StatusCode::BAD_REQUEST));
+	}
+
+	#[tokio::test]
+	async fn the_doors_need_a_login() {
+		let db = new_db();
+		let err = have(Extension(user("public")), Json(HaveIn { hashes: vec![] }))
+			.await
+			.err()
+			.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::FORBIDDEN));
+
+		let err = blobs(
+			Extension(db.clone()),
+			Extension(user("public")),
+			test_ip(),
+			multipart_of(&[]).await,
+		)
+		.await
+		.err()
+		.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::FORBIDDEN));
+
+		let err = tree(
+			Extension(db.clone()),
+			Extension(user("public")),
+			test_ip(),
+			Json(TreeIn {
+				host: "laptop".into(),
+				root: "/".into(),
+				entries: vec![],
+			}),
+		)
+		.await
+		.err()
+		.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::FORBIDDEN));
+	}
+
+	/// A landed batch births `kept` records: owned by the caller, bytes in
+	/// the fanout — and invisible: no gallery, no quota, no planner tick.
+	#[tokio::test]
+	async fn blobs_birth_kept_records_invisible_everywhere() {
+		let db = new_db();
+		let (a, b) = (b"blobs: first file".as_slice(), b"blobs: second".as_slice());
+		let out = post_blobs(&db, "keeper", &[
+			(&hex_of(a), Some("first.txt"), a),
+			(&hex_of(b), None, b),
+		])
+		.await;
+		assert_eq!(out.landed, vec![hex_of(a), hex_of(b)]);
+		assert!(out.refused.is_empty());
+
+		let db = db.read().unwrap();
+		for data in [a, b] {
+			let b3 = BlobHash::from(blake3::hash(data));
+			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
+			let media = db.get_by_hash(&b3.quint()).expect("a record was born");
+			let media = media.read().unwrap();
+			assert_eq!(media.tier, Tier::Kept, "born in the attic");
+			assert!(db.is_owner(media.id, "keeper"));
+		}
+		assert_eq!(
+			db.get(
+				db.get_by_hash(&BlobHash::from(blake3::hash(a)).quint())
+					.unwrap()
+					.read()
+					.unwrap()
+					.id
+			)
+			.unwrap()
+			.read()
+			.unwrap()
+			.name,
+			"first.txt"
+		);
+		assert!(db.get_all("keeper").is_empty(), "no gallery view");
+		assert_eq!(db.user_stats("keeper").size, 0, "no quota");
+		assert_eq!(db.tasks_len(), 0, "never ticked");
+	}
+
+	/// A part whose bytes don't hash to its name is refused, by name, and
+	/// the honest part in the same batch still lands.
+	#[tokio::test]
+	async fn a_lying_part_is_refused_the_rest_still_lands() {
+		let db = new_db();
+		let honest = b"refusal: the honest bytes".as_slice();
+		let claimed = hex_of(b"refusal: what the liar promised");
+		let out = post_blobs(&db, "keeper", &[
+			(&claimed, None, b"refusal: not those bytes"),
+			(&hex_of(honest), None, honest),
+		])
+		.await;
+
+		assert_eq!(out.landed, vec![hex_of(honest)]);
+		assert_eq!(out.refused.len(), 1);
+		assert_eq!(out.refused[0].hash, claimed);
+		assert!(
+			!store::path(&claimed.parse().unwrap()).exists(),
+			"nothing lands under a lying name"
+		);
+		// A part that isn't named by a hash at all is refused too
+		let out = post_blobs(&db, "keeper", &[("file", None, b"unnamed")]).await;
+		assert!(out.landed.is_empty());
+		assert_eq!(out.refused[0].hash, "file");
+	}
+
+	/// Re-posting is `landed` again (never an error), dedup adds owners,
+	/// and an already-curated record is never flipped back to the attic.
+	#[tokio::test]
+	async fn reposting_is_idempotent_and_dedup_adds_owners() {
+		let db = new_db();
+		let data = b"idempotent: same bytes twice".as_slice();
+		let hex = hex_of(data);
+
+		let out = post_blobs(&db, "first", &[(&hex, None, data)]).await;
+		assert_eq!(out.landed, vec![hex.clone()]);
+		let id = {
+			let db = db.read().unwrap();
+			let media = db
+				.get_by_hash(&BlobHash::from(blake3::hash(data)).quint())
+				.unwrap();
+			let id = media.read().unwrap().id;
+			assert_eq!(media.read().unwrap().tier, Tier::Kept);
+			id
+		};
+
+		// Again, as somebody else: landed, same record, one more owner
+		let out = post_blobs(&db, "second", &[(&hex, None, data)]).await;
+		assert_eq!(out.landed, vec![hex.clone()]);
+		assert!(out.refused.is_empty(), "a re-post is not an error");
+		{
+			let db = db.read().unwrap();
+			assert!(db.is_owner(id, "first"));
+			assert!(db.is_owner(id, "second"));
+		}
+
+		// Promote it, ingest the same bytes again — the gallery keeps it
+		db.write().unwrap().set_curated(id, true).unwrap();
+		let curated_data = data;
+		post_blobs(&db, "third", &[(&hex, None, curated_data)]).await;
+		let db = db.read().unwrap();
+		assert!(
+			db.get(id).unwrap().read().unwrap().tier.is_curated(),
+			"ingest never flips a tier"
+		);
+		assert!(db.is_owner(id, "third"));
+	}
+
+	/// The journal: `hosts/<host>/<root>/…`, implicit dirs on the way, the
+	/// blob hash recorded whether or not the store holds it.
+	#[tokio::test]
+	async fn tree_journals_under_hosts_with_implicit_dirs() {
+		let db = new_db();
+		let unheld = hex_of(b"tree: bytes that never landed");
+		let out = post_tree(
+			&db,
+			"alice",
+			json!({
+				"host": "laptop",
+				"root": "/home/alice",
+				"entries": [
+					{"path": "docs/notes/todo.md", "kind": "file", "size": 12, "mtime": 5_000_000_000u64, "blake3": unheld},
+					{"path": "pics", "kind": "dir"},
+					{"path": "link", "kind": "symlink", "size": 0, "mtime": 1},
+				]
+			}),
+		)
+		.await;
+		assert_eq!((out.created, out.updated), (3, 0));
+
+		let db = db.read().unwrap();
+		let tree = db.tree();
+		let home =
+			["hosts", "laptop", "home", "alice"]
+				.iter()
+				.fold(Tree::root(), |cur, name| {
+					let id = tree.lookup(cur, name).expect("the spine of the path");
+					assert_eq!(tree.stat(id).unwrap().kind, EntryKind::Dir);
+					id
+				});
+		assert_eq!(tree.readdir(home).count(), 3, "docs, link, pics");
+
+		let docs = tree.lookup(home, "docs").unwrap();
+		let notes = tree.lookup(docs, "notes").unwrap();
+		assert_eq!(
+			tree.stat(notes).unwrap().kind,
+			EntryKind::Dir,
+			"implicit dirs are dirs"
+		);
+		let todo = tree.stat(tree.lookup(notes, "todo.md").unwrap()).unwrap();
+		assert_eq!(todo.kind, EntryKind::File);
+		assert_eq!(todo.size, 12);
+		assert_eq!(todo.mtime, 5_000_000_000);
+		assert_eq!(
+			todo.blob,
+			Some(unheld.parse().unwrap()),
+			"provenance, not a referential-integrity gate"
+		);
+		assert_eq!(todo.provenance, "alice");
+		assert_eq!(
+			tree.stat(tree.lookup(home, "link").unwrap()).unwrap().kind,
+			EntryKind::Symlink
+		);
+	}
+
+	/// Re-ingesting the same paths updates in place: same inodes, fresh
+	/// facts, no duplicate slots.
+	#[tokio::test]
+	async fn reingesting_a_tree_updates_in_place() {
+		let db = new_db();
+		let body = |size: u64| {
+			json!({
+				"host": "pc",
+				"root": "/data",
+				"entries": [
+					{"path": "a/file.bin", "kind": "file", "size": size, "mtime": size},
+					{"path": "b", "kind": "dir"},
+				]
+			})
+		};
+		let out = post_tree(&db, "bob", body(1)).await;
+		assert_eq!((out.created, out.updated), (2, 0));
+		let id = {
+			let db = db.read().unwrap();
+			let tree = db.tree();
+			let data = tree.lookup(Tree::root(), "hosts").unwrap();
+			let data = tree.lookup(data, "pc").unwrap();
+			let data = tree.lookup(data, "data").unwrap();
+			let a = tree.lookup(data, "a").unwrap();
+			tree.lookup(a, "file.bin").unwrap()
+		};
+
+		let out = post_tree(&db, "bob", body(2)).await;
+		assert_eq!((out.created, out.updated), (0, 2), "an upsert, not a copy");
+
+		let db = db.read().unwrap();
+		let tree = db.tree();
+		let entry = tree.stat(id).expect("the inode survived the re-ingest");
+		assert_eq!((entry.size, entry.mtime), (2, 2), "updated in place");
+		let data = tree.lookup(Tree::root(), "hosts").unwrap();
+		let data = tree.lookup(data, "pc").unwrap();
+		let data = tree.lookup(data, "data").unwrap();
+		assert_eq!(tree.readdir(data).count(), 2, "no duplicate slots");
+	}
+}

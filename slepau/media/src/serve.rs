@@ -12,6 +12,7 @@ use std::{
 use axum::{
 	Extension, Router,
 	error_handling::HandleErrorLayer,
+	extract::DefaultBodyLimit,
 	middleware::from_fn,
 	routing::{get, post},
 };
@@ -27,7 +28,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, socket};
+use crate::{db, ends, ingest, socket};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -126,6 +127,32 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route(
 			"/claims/{service}",
 			post(ends::claims_post).layer(short_timeout()),
+		)
+		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
+		// blob landing, the hosts/ tree journal. Logged-in users, like the
+		// uploads — dacru speaks them with its owner's token.
+		.route("/ingest/have", post(ingest::have).layer(short_timeout()))
+		.route(
+			"/media/ingest/have",
+			post(ingest::have).layer(short_timeout()),
+		)
+		// Big and slow like uploads — plus room for the batch itself:
+		// clients bound a batch to 128MB, nginx caps bodies at 200M, and
+		// axum's own 2MB default would refuse the multipart before us.
+		.route(
+			"/ingest/blobs",
+			post(ingest::blobs)
+				.layer((DefaultBodyLimit::max(200 * 1024 * 1024), media_timeout())),
+		)
+		.route(
+			"/media/ingest/blobs",
+			post(ingest::blobs)
+				.layer((DefaultBodyLimit::max(200 * 1024 * 1024), media_timeout())),
+		)
+		.route("/ingest/tree", post(ingest::tree).layer(short_timeout()))
+		.route(
+			"/media/ingest/tree",
+			post(ingest::tree).layer(short_timeout()),
 		)
 		.route(
 			"/stream",

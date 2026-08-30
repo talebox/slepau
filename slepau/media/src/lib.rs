@@ -8,6 +8,7 @@ use lazy_static::lazy_static;
 
 pub mod db;
 pub mod ends;
+pub mod ingest;
 pub mod serve;
 pub mod socket;
 #[cfg(test)]

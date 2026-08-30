@@ -16,6 +16,7 @@ use super::{
 	ClaimSource, DB, Media, MediaId, MediaStats, Tier, VersionInfo, blobs,
 	plan::{self, Plan, VERSIONS_CAP},
 	task::{Task, TaskCriteria, TaskQuery},
+	tree,
 	version::{VersionPath, VersionReference, VersionString},
 };
 
@@ -834,6 +835,9 @@ pub struct DBData {
 	/// round-trips unchanged.
 	#[serde(skip_serializing_if = "HashMap::is_empty")]
 	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
+	/// Same courtesy for the tree: nothing journaled, nothing written.
+	#[serde(skip_serializing_if = "tree::Tree::is_empty")]
+	tree: tree::Tree,
 }
 
 /**
@@ -890,6 +894,7 @@ impl From<DBData> for DB {
 			by_hash,
 			claims: data.claims,
 			by_claim,
+			tree: data.tree,
 			task_queue: Default::default(),
 		};
 		db.tick_all();
@@ -925,6 +930,7 @@ impl From<&DB> for DBData {
 			initial_versions: db.initial_versions.clone(),
 			default_version: db.default_version.clone(),
 			claims: db.claims.clone(),
+			tree: db.tree.clone(),
 		}
 	}
 }

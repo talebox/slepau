@@ -18,6 +18,7 @@ use self::{
 pub mod blobs;
 pub mod def;
 pub mod extract;
+pub mod facts;
 pub mod meta;
 pub mod plan;
 pub mod probe;

@@ -1,9 +1,9 @@
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::OnceLock, time::Duration};
 
-use common::utils::LockedAtomic;
+use common::{socket::ResourceSender, utils::LockedAtomic};
 use log::info;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use super::{DB, extract, meta::Exif, tool};
 
@@ -109,6 +109,11 @@ pub struct Probe {
 	/// property of the source, not of the request.
 	pub has_cover: bool,
 	pub kind: SourceKind,
+	/// EXIF `DateTimeOriginal`, seconds since epoch — when the camera says
+	/// the shot was taken. The librarian's best date fact (`docs/lanli.md`),
+	/// and it rides the *probe* because the EXIF blob itself never touches
+	/// the savefile (`FileMeta::exif` is `#[serde(skip)]`).
+	pub taken: Option<u64>,
 }
 impl Probe {
 	pub fn dims(&self) -> Option<(u32, u32)> { self.width.zip(self.height) }
@@ -121,7 +126,7 @@ impl Probe {
 /// unknown/unreadable files just yield less information.
 pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe> {
 	let kind = kind_of(mime, path);
-	match kind {
+	let probe = match kind {
 		// Last step of the detection chain is a tool attempt: a file the raster
 		// reader can't even measure is a raw for an external decoder to open —
 		// which is how DNG/NEF masquerading as `image/tiff` get found
@@ -135,7 +140,42 @@ pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe>
 			kind,
 			..Default::default()
 		}),
+	};
+	// The taken date is read whatever the kind turned out to be — a raw the
+	// raster reader couldn't measure still knows when it was shot
+	probe.map(|mut p| {
+		p.taken = exif.and_then(exif_taken);
+		p
+	})
+}
+
+/// EXIF `DateTimeOriginal` as seconds since epoch. The camera's clock
+/// carries no timezone, so it is read as UTC — as honest as EXIF gets.
+fn exif_taken(exif: &Exif) -> Option<u64> {
+	let exif = exif.to_exif()?;
+	let field = exif.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)?;
+	let exif::Value::Ascii(ref ascii) = field.value else {
+		return None;
+	};
+	let dt = exif::DateTime::from_ascii(ascii.first()?).ok()?;
+	civil_secs(dt.year.into(), dt.month.into(), dt.day.into())
+		.map(|d| d + dt.hour as u64 * 3600 + dt.minute as u64 * 60 + dt.second as u64)
+}
+
+/// Midnight of a civil date as seconds since epoch (days-from-civil,
+/// Hinnant's algorithm). `None` before 1970 — a pre-epoch EXIF date is a
+/// broken camera clock, not a fact worth a negative number.
+fn civil_secs(y: i64, m: i64, d: i64) -> Option<u64> {
+	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+		return None;
 	}
+	let y = if m <= 2 { y - 1 } else { y };
+	let era = if y >= 0 { y } else { y - 399 } / 400;
+	let yoe = y - era * 400;
+	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	let days = era * 146097 + doe - 719468;
+	u64::try_from(days).ok().map(|days| days * 86400)
 }
 
 fn kind_of(mime: &str, path: &Path) -> SourceKind {
@@ -312,16 +352,42 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		has_audio: audio.is_some(),
 		has_cover: streams.iter().any(|s| attached_pic(&s)),
 		kind,
+		taken: None,
 	})
 }
 
-/// Fills in probes for media that predate probing (legacy uploads).
-/// Sequential and paced — this is background maintenance, not a hurry.
-pub async fn probe_sweep(db: LockedAtomic<DB>, shutdown: &mut watch::Receiver<()>) {
+/// Wakes [`probe_sweep`]: something unprobed just landed. Cheap,
+/// coalescing, sync — `ingest::blobs` calls it after a batch.
+pub fn nudge() { wake().notify_one(); }
+
+fn wake() -> &'static Notify {
+	static WAKE: OnceLock<Notify> = OnceLock::new();
+	WAKE.get_or_init(Notify::new)
+}
+
+/// Fills in probes for media that have none — legacy uploads at boot, and
+/// the attic's ingested records as they land. This is the **probe-only
+/// pass** the librarian asked for (`docs/lanli.md`, ask #2): header reads,
+/// local to the box that holds the bytes — it fills `probe` (the EXIF date
+/// included) on the record and stops. No thumbnails, no transcodes, no
+/// versions; `kept` stays never-ticked. Sequential and paced — background
+/// maintenance, not a hurry.
+pub async fn probe_sweep(
+	db: LockedAtomic<DB>,
+	tx_resource: ResourceSender,
+	shutdown: &mut watch::Receiver<()>,
+) {
 	loop {
 		let pending = db.read().unwrap().unprobed();
 		if pending.is_empty() {
-			break;
+			// Parked until an ingest lands something unprobed; the timer
+			// catches a wake that slipped between the drain and here.
+			tokio::select! {
+				_ = shutdown.changed() => return,
+				_ = wake().notified() => {},
+				_ = tokio::time::sleep(Duration::from_secs(60)) => {},
+			}
+			continue;
 		}
 		for id in pending {
 			if shutdown.has_changed().unwrap_or(true) {
@@ -335,18 +401,25 @@ pub async fn probe_sweep(db: LockedAtomic<DB>, shutdown: &mut watch::Receiver<()
 			.await
 			.ok()
 			.flatten();
+			let mut filled = false;
 			if let Some(m) = db.read().unwrap().get(id) {
 				let mut m = m.write().unwrap();
 				if m.meta.probe.is_none() {
 					// A failed probe still gets recorded (as an empty one)
 					// so we don't retry it on every boot
 					m.meta.probe = Some(probed.unwrap_or_default());
+					filled = true;
 				}
+			}
+			if filled {
+				// Facts just landed on the record — tell the fanout, so the
+				// librarian (and any open view) re-reads them
+				tx_resource.send(format!("media/{id}").as_str().into()).ok();
 			}
 			tokio::time::sleep(Duration::from_millis(100)).await;
 		}
+		info!("Probe sweep done.");
 	}
-	info!("Probe sweep done.");
 }
 
 #[cfg(test)]
@@ -370,6 +443,62 @@ mod test {
 		let probe = probe_path(&path, "image/png", None).unwrap();
 		assert_eq!(probe.kind, SourceKind::Raster);
 		assert_eq!(probe.dims(), Some((64, 32)));
+		assert_eq!(probe.taken, None, "no EXIF, no taken date — and no error");
+	}
+
+	/// A minimal TIFF whose only content is an EXIF `DateTimeOriginal` —
+	/// enough container for the exif reader and the mime sniffer, no image
+	/// data at all (the raster probe's failure is part of the point: the
+	/// taken date must survive the `Raw` fallback).
+	fn tiff_with_taken(date: &str) -> Vec<u8> {
+		assert_eq!(date.len(), 19, "EXIF dates are 'YYYY:MM:DD HH:MM:SS'");
+		let mut b = Vec::new();
+		b.extend(b"II"); // little-endian TIFF
+		b.extend(42u16.to_le_bytes());
+		b.extend(8u32.to_le_bytes()); // IFD0 offset
+		// IFD0: one entry — the Exif sub-IFD pointer (LONG @ 26)
+		b.extend(1u16.to_le_bytes());
+		b.extend(0x8769u16.to_le_bytes());
+		b.extend(4u16.to_le_bytes());
+		b.extend(1u32.to_le_bytes());
+		b.extend(26u32.to_le_bytes());
+		b.extend(0u32.to_le_bytes()); // no next IFD
+		// Exif IFD @26: one entry — DateTimeOriginal (ASCII × 20 @ 44)
+		b.extend(1u16.to_le_bytes());
+		b.extend(0x9003u16.to_le_bytes());
+		b.extend(2u16.to_le_bytes());
+		b.extend(20u32.to_le_bytes());
+		b.extend(44u32.to_le_bytes());
+		b.extend(0u32.to_le_bytes()); // no next IFD
+		// @44: the date, nul-terminated
+		b.extend(date.as_bytes());
+		b.push(0);
+		b
+	}
+
+	#[test]
+	fn the_probe_reads_when_a_shot_was_taken() {
+		let dir = tmp("taken");
+		let path = dir.join("shot.tif");
+		std::fs::write(&path, tiff_with_taken("2019:07:04 12:30:00")).unwrap();
+
+		let meta = super::super::meta::FileMeta::from_path(&path);
+		assert_eq!(meta._type, "image/tiff", "the sniffer reads the container");
+		assert!(meta.exif.is_some(), "the exif reader reads it too");
+
+		let probe = probe_path(&path, &meta._type, meta.exif.as_ref()).unwrap();
+		// 2019-07-04 12:30:00 UTC
+		assert_eq!(probe.taken, Some(1_562_243_400));
+	}
+
+	#[test]
+	fn civil_dates_convert_and_refuse_nonsense() {
+		assert_eq!(civil_secs(1970, 1, 1), Some(0));
+		assert_eq!(civil_secs(2019, 7, 4), Some(1_562_198_400));
+		assert_eq!(civil_secs(2000, 2, 29), Some(951_782_400), "leap day");
+		assert_eq!(civil_secs(1969, 12, 31), None, "pre-epoch is no fact");
+		assert_eq!(civil_secs(2019, 13, 1), None);
+		assert_eq!(civil_secs(2019, 0, 10), None);
 	}
 
 	#[test]

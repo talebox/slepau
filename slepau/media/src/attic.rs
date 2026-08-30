@@ -1,6 +1,8 @@
 //! The mount's read doors (docs/anchor.md, M2 — "the union, mounted"):
 //! the tree walk and the blob fetch dacru's `hosts/` room reads through.
-//! All GET, all logged-in like the ingest doors they mirror, registered
+//! All GET, all logged-in like the ingest doors they mirror — the tree
+//! walk additionally answers the librarian (`crate::librarian`, docs/
+//! lanli.md ask #1; the blob door deliberately does not) — registered
 //! bare and `/media`-prefixed like everything else:
 //!
 //! - `GET /tree/{id}` — one entry, statted. `{id}` is a quint, or `root`
@@ -54,6 +56,20 @@ fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
 	Ok(())
 }
 
+/// The tree walk's gate: a person, or the librarian (`docs/lanli.md`,
+/// ask #1) — lanli reads the same views a mount does, read-only, and
+/// scopes its own answers per asker. The blob door stays owners-only:
+/// the librarian never holds a byte.
+fn reader(
+	user_claims: &UserClaims,
+	headers: &HeaderMap,
+) -> Result<(), (StatusCode, String)> {
+	if crate::librarian::is_librarian(user_claims, headers) {
+		return Ok(());
+	}
+	logged_in(user_claims)
+}
+
 /// 404, and nothing more: whether an entry exists is its owner's business.
 fn nothing() -> (StatusCode, String) { (StatusCode::NOT_FOUND, "Nothing there.".into()) }
 
@@ -102,10 +118,11 @@ impl Row {
 /// One point lookup: the entry behind an id.
 pub async fn stat(
 	Path(id): Path<String>,
+	headers: HeaderMap,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let db = db.read().unwrap();
 	let entry = db.tree().stat(id).ok_or_else(nothing)?;
@@ -131,10 +148,11 @@ pub struct Page {
 pub async fn list(
 	Path(id): Path<String>,
 	Query(query): Query<ListQuery>,
+	headers: HeaderMap,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Page>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
 	let db = db.read().unwrap();
@@ -166,10 +184,11 @@ pub struct LookupQuery {
 pub async fn lookup(
 	Path(id): Path<String>,
 	Query(query): Query<LookupQuery>,
+	headers: HeaderMap,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let db = db.read().unwrap();
 	let tree = db.tree();
@@ -382,6 +401,7 @@ mod tests {
 	) -> Result<Row, StatusCode> {
 		stat(
 			Path(id.to_string()),
+			HeaderMap::new(),
 			Extension(db.clone()),
 			Extension(user(as_user)),
 		)
@@ -403,6 +423,7 @@ mod tests {
 				after: after.into(),
 				limit,
 			}),
+			HeaderMap::new(),
 			Extension(db.clone()),
 			Extension(user(as_user)),
 		)
@@ -420,6 +441,7 @@ mod tests {
 		lookup(
 			Path(id.to_string()),
 			Query(LookupQuery { name: name.into() }),
+			HeaderMap::new(),
 			Extension(db.clone()),
 			Extension(user(as_user)),
 		)
@@ -459,6 +481,29 @@ mod tests {
 		assert_eq!(
 			stat_of(&db, "public", "root").await.err(),
 			Some(StatusCode::FORBIDDEN)
+		);
+		// The librarian's cap opens the walk — but never the bytes
+		let mut librarian = user("lanli");
+		librarian.caps = [auth::CAP_LANLI_READ.to_string()].into();
+		let walked = stat(
+			Path("root".to_string()),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(librarian.clone()),
+		)
+		.await;
+		assert!(walked.is_ok(), "the tree walk is the librarian's to read");
+		let bytes = blob(
+			Path(b3.hex()),
+			None,
+			test_ip(),
+			Extension(db.clone()),
+			Extension(librarian),
+		)
+		.await;
+		assert!(
+			bytes.is_err(),
+			"the blob door stays owners-only: the librarian never holds a byte"
 		);
 		assert_eq!(
 			list_of(&db, "public", "root", "", None).await.err(),

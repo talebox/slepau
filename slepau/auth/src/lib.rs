@@ -29,10 +29,21 @@ pub fn token_max_age(site_max_age: usize) -> usize { site_max_age.min(TOKEN_MAX_
 /// Held today by the safety screen's service account, which asks auth
 /// "how many households, sites, users, invites" and nothing else.
 ///
-/// The two future customers of the same mechanism, named so nobody
-/// wonders what a capability is for: lanli's read-only-everything
-/// (`lanli:read`) and tavla's tool whitelist (`tavla:tool:<name>`).
+/// The future customer of the same mechanism, named so nobody wonders
+/// what a capability is for: tavla's tool whitelist (`tavla:tool:<name>`).
 pub const CAP_STATUS_READ: &str = "status:read";
+
+/// Read-only access to media's facts — the tree walk and the records'
+/// meta — for the librarian (`docs/lanli.md`, ask #1).
+///
+/// Held by lanli, which builds its index with this and **never** gets a
+/// write: facts flow media → lanli, judgments flow back as lanli's own
+/// views, and every facet answer is re-scoped at query time to what the
+/// asker's own token can read. In the interim lanli proves itself with a
+/// service token ([`service::mint`]`("lanli")`), which media reads as
+/// carrying exactly this cap; a user granted `lanli:read` in their claims
+/// gets the same doors.
+pub const CAP_LANLI_READ: &str = "lanli:read";
 
 /// The claim naming a member's **home** node. See [`UserClaims::home`].
 ///

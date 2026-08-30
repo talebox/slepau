@@ -16,6 +16,7 @@ use auth::UserClaims;
 use axum::{Extension, Json, extract::Multipart};
 use common::{
 	client_ip::ClientIp,
+	socket::ResourceSender,
 	utils::LockedAtomic,
 	vreji::{log_actor_id, log_actor_id_bytes},
 };
@@ -119,6 +120,7 @@ pub struct BlobsOut {
 pub async fn blobs(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
 	ip: ClientIp,
 	mut multipart: Multipart,
 ) -> Result<Json<BlobsOut>, (StatusCode, String)> {
@@ -268,6 +270,14 @@ pub async fn blobs(
 		total_bytes,
 	);
 
+	if !landed.is_empty() {
+		// Fresh kept records have no probe yet — wake the probe-only pass
+		// (docs/lanli.md, ask #2), and tell the fanout something landed.
+		// Unscoped: it carries a fact's *name*, never a fact.
+		crate::db::probe::nudge();
+		tx_resource.send("ingest/blobs".into()).ok();
+	}
+
 	Ok(Json(BlobsOut { landed, refused }))
 }
 
@@ -328,6 +338,7 @@ fn components(path: &str) -> Result<Vec<&str>, (StatusCode, String)> {
 pub async fn tree(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
 	ip: ClientIp,
 	Json(body): Json<TreeIn>,
 ) -> Result<Json<TreeOut>, (StatusCode, String)> {
@@ -401,6 +412,12 @@ pub async fn tree(
 		&user_claims.user,
 		(created + updated) as u64,
 	);
+
+	if created + updated > 0 {
+		// The tree moved — the librarian's watcher re-sweeps off this ping.
+		// Unscoped: it carries a fact's *name*, never a fact.
+		tx_resource.send("ingest/tree".into()).ok();
+	}
 
 	Ok(Json(TreeOut { created, updated }))
 }
@@ -476,6 +493,8 @@ mod tests {
 		Multipart::from_request(req, &()).await.unwrap()
 	}
 
+	fn resource_tx() -> ResourceSender { tokio::sync::broadcast::channel(8).0 }
+
 	async fn post_blobs(
 		db: &LockedAtomic<DB>,
 		as_user: &str,
@@ -484,6 +503,7 @@ mod tests {
 		blobs(
 			Extension(db.clone()),
 			Extension(user(as_user)),
+			Extension(resource_tx()),
 			test_ip(),
 			multipart_of(parts).await,
 		)
@@ -496,6 +516,7 @@ mod tests {
 		tree(
 			Extension(db.clone()),
 			Extension(user(as_user)),
+			Extension(resource_tx()),
 			test_ip(),
 			Json(serde_json::from_value(body).unwrap()),
 		)
@@ -543,6 +564,7 @@ mod tests {
 		let err = blobs(
 			Extension(db.clone()),
 			Extension(user("public")),
+			Extension(resource_tx()),
 			test_ip(),
 			multipart_of(&[]).await,
 		)
@@ -554,6 +576,7 @@ mod tests {
 		let err = tree(
 			Extension(db.clone()),
 			Extension(user("public")),
+			Extension(resource_tx()),
 			test_ip(),
 			Json(TreeIn {
 				host: "laptop".into(),

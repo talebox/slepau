@@ -28,7 +28,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, db, ends, ingest, socket};
+use crate::{attic, db, ends, ingest, librarian, socket};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -69,6 +69,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	{
 		let db = db.clone();
 		let mut shutdown_rx = shutdown_rx.clone();
+		let resource_tx = resource_tx.clone();
 		maintenance_handle = tokio::spawn(async move {
 			let scan_db = db.clone();
 			tokio::task::spawn_blocking(move || {
@@ -83,9 +84,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			})
 			.await
 			.ok();
-			// Legacy media get probed in the background, so their future
-			// requests can be planned instead of blindly transcoded
-			db::probe::probe_sweep(db, &mut shutdown_rx).await;
+			// Legacy media get probed at boot; the same pass then stays
+			// parked for the attic's ingests (the probe-only pass —
+			// docs/lanli.md, ask #2), so their future requests can be
+			// planned instead of blindly transcoded and the librarian has
+			// facts without a pre-warm
+			db::probe::probe_sweep(db, resource_tx, &mut shutdown_rx).await;
 		});
 	}
 
@@ -178,12 +182,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			"/media/blob/{hash}",
 			get(attic::blob).layer(media_timeout()),
 		)
+		// The librarian's facts feed (docs/lanli.md, ask #1): every record's
+		// meta, by hash — gated inside on `lanli:read`, never a plain login
+		.route("/facts", get(librarian::facts).layer(short_timeout()))
+		.route("/media/facts", get(librarian::facts).layer(short_timeout()))
 		.route(
 			"/stream",
+			// Members, and the librarian listening for pings — see
+			// `librarian::stream_auth` for why it isn't `auth_required`
 			get(socket::websocket_handler)
-				.layer::<_, std::convert::Infallible>(from_fn(
-					auth::validate::flow::auth_required,
-				))
+				.layer::<_, std::convert::Infallible>(from_fn(librarian::stream_auth))
 				.layer(short_timeout()),
 		)
 		.route(

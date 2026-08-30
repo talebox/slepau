@@ -29,7 +29,10 @@ use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::rules::{DateSource, year_month};
+use crate::{
+	proposals::{Proposal, State},
+	rules::{DateSource, year_month},
+};
 
 /// A full blake3, lowercase hex.
 pub type B3 = String;
@@ -177,6 +180,15 @@ pub struct PassStats {
 	pub blob_bytes: u64,
 	/// Near-dup groups after the pass.
 	pub clusters: u64,
+	/// Tier 4 — the budgeted residue: the per-sweep call cap this pass ran
+	/// under, the calls actually made, the cache's free answers, and the
+	/// named refusals (unjudgeable, too big, malformed).
+	pub tier4_budget: u64,
+	pub tier4_calls: u64,
+	pub tier4_hits: u64,
+	pub tier4_refusals: u64,
+	/// Proposals emitted (fresh rows) by this pass's derivation.
+	pub proposals: u64,
 	pub ms: u64,
 	/// Seconds since epoch.
 	pub when: u64,
@@ -200,6 +212,11 @@ pub struct DB {
 	clusters: BTreeMap<String, BTreeSet<B3>>,
 	/// Vector offset maps, per model — these do ride the savefile.
 	vectors: BTreeMap<String, VecIndex>,
+	/// The M5 seam (`crate::proposals` holds the logic): proposed moves
+	/// into `tree/`, by stable id. Rides the savefile — the *open* set is
+	/// re-derived every pass, but a human's answers (accepted, dismissed,
+	/// undone) are the one thing here that isn't derivable.
+	proposals: BTreeMap<String, Proposal>,
 	pub last_sweep: Option<SweepStats>,
 	pub last_pass: Option<PassStats>,
 }
@@ -223,10 +240,32 @@ impl DB {
 		self.judgments.insert(key, judgment);
 	}
 
-	// ── the walked directories ──────────────────────────────────
+	// ── the walked directories ──────────────────────────────
 
 	/// The sweep's other product: what the tree looked like, per dir.
 	pub fn set_dirs(&mut self, dirs: BTreeMap<String, DirInfo>) { self.dirs = dirs; }
+
+	/// What the proposal derivation walks (`crate::proposals::derive`).
+	pub(crate) fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
+
+	// ── proposals (the table; `crate::proposals` holds the machinery) ───
+
+	pub(crate) fn proposals(&self) -> &BTreeMap<String, Proposal> { &self.proposals }
+
+	pub(crate) fn proposals_mut(&mut self) -> &mut BTreeMap<String, Proposal> {
+		&mut self.proposals
+	}
+
+	pub fn proposals_len(&self) -> usize { self.proposals.len() }
+
+	/// Open rows — the inbox's badge count, before scoping.
+	pub fn proposals_open(&self) -> usize {
+		self
+			.proposals
+			.values()
+			.filter(|p| p.state == State::Open)
+			.count()
+	}
 
 	/// Tier 2's queue: dirs whose contents tiers 0–1 couldn't place —
 	/// under half the files [`confident`], at least [`MIN_DIR_FILES`] of
@@ -531,6 +570,9 @@ pub struct DBStats {
 	vectors: usize,
 	clusters: usize,
 	labels: usize,
+	/// Open proposals, household-wide — the honest count; the per-user
+	/// inbox scopes its own.
+	proposals_open: usize,
 	last_sweep: Option<SweepStats>,
 	/// The budget and the meter — the semantic pass's honesty row.
 	last_pass: Option<PassStats>,
@@ -543,6 +585,7 @@ impl From<&DB> for DBStats {
 			vectors: db.vectors_len(),
 			clusters: db.clusters.len(),
 			labels: db.labels.len(),
+			proposals_open: db.proposals_open(),
 			last_sweep: db.last_sweep,
 			last_pass: db.last_pass,
 		}
@@ -552,7 +595,9 @@ impl From<&DB> for DBStats {
 /// How the DB crosses the savefile: the tables and a format mark, nothing
 /// derived. The index, dirs, labels and clusters never ride — they are
 /// rebuilt on load and by the next sweep + pass. Of the vectors, only the
-/// offset maps ride; the floats stay in the flat sidecars.
+/// offset maps ride; the floats stay in the flat sidecars. Proposals ride
+/// whole: the open set is re-derived anyway, but the human's answers are
+/// the one non-derivable thing here.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct DBData {
@@ -560,6 +605,7 @@ struct DBData {
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
 	vectors: BTreeMap<String, VecIndex>,
+	proposals: BTreeMap<String, Proposal>,
 }
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
@@ -567,6 +613,7 @@ impl From<DBData> for DB {
 			facts: data.facts,
 			judgments: data.judgments,
 			vectors: data.vectors,
+			proposals: data.proposals,
 			..Default::default()
 		};
 		db.rebuild_index();
@@ -576,10 +623,11 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 2,
+			format: 3,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
+			proposals: db.proposals.clone(),
 		}
 	}
 }

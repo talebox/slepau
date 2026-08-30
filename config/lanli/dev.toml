@@ -17,11 +17,11 @@ MEDIA_SOCKET="0.0.0.0:4003"
 # sweep makes it honest).
 #SWEEP_SECS="300"
 
-# ── tiers 2–3: the household model (docs/lanli.md) ──────────────────
+# ── tiers 2–4: the household model (docs/lanli.md) ────────────────────
 # All unset by default: no model, no calls — the deterministic tiers and
 # the stem clusters work on a box that never loaded one. Pointing these at
 # a cloud API is the landlord clause: a per-household choice, watched
-# through the vreji meter (lanli_tier2 / lanli_tier3).
+# through the vreji meter (lanli_tier2 / lanli_tier3 / lanli_tier4).
 
 # Tier 2's chat upstream (OpenAI-compatible /v1/chat/completions,
 # non-streaming) — the smaller/faster auxiliary model, tavla's
@@ -31,9 +31,17 @@ MEDIA_SOCKET="0.0.0.0:4003"
 # Model calls per sweep — the budget `status` shows.
 #TIER2_BUDGET="64"
 
-# Tier 3's embeddings upstream (llama.cpp /v1/embeddings).
+# The household's big model box: tier 3's /v1/embeddings and tier 4's
+# /v1/chat/completions live at the same base.
 #UPSTREAM_URL=""
 #EMBED_MODEL="household-embed"
-# The byte lease's size cap: text over this is skipped with a named,
+# The byte lease's size cap: content over this is skipped with a named,
 # cached reason (media answers 413 past it).
 #BLOB_MAX="262144"
+
+# Tier 4 — the budgeted residue: per-file judgment WITH content, for the
+# final files tiers 0–3 couldn't place. The expensive tier, so the budget
+# defaults smallest (8 calls per sweep); text-representable content only,
+# the rest is honestly refused. No UPSTREAM_URL, no calls, ever.
+#TIER4_MODEL="household-big"
+#TIER4_BUDGET="8"

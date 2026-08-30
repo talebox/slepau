@@ -387,15 +387,20 @@ pub async fn sweep_service(
 								stats.ms,
 							]);
 						}
-						// The semantic pass — tiers 2–3, budgeted, nudged
-						// dirs and hashes first. Idles without upstreams;
-						// the free cluster rung runs regardless.
+						// The semantic pass — tiers 2–4 + proposals, budgeted,
+						// nudged dirs and hashes first. Idles without
+						// upstreams; the free cluster rung and the date
+						// proposals run regardless.
 						let nudges = take_nudges();
 						let token = auth::service::mint("lanli");
-						let (p, moved) =
+						let (p, moved, proposals_moved) =
 							pass::pass_once(&pass_env, &token, &client, &db, &nudges).await;
 						if moved {
 							resource_tx.send("facets".into()).ok();
+						}
+						if proposals_moved {
+							// The inbox re-requests off this
+							resource_tx.send("proposals".into()).ok();
 						}
 						if p.tier2_calls + p.tier2_hits + p.tier2_refusals > 0 {
 							// The budget meter the honesty widget reads:
@@ -417,6 +422,21 @@ pub async fn sweep_service(
 								p.clusters,
 								p.ms,
 							]);
+						}
+						if p.tier4_calls + p.tier4_hits + p.tier4_refusals > 0 {
+							// The expensive tier's meter — the landlord clause,
+							// watched: calls, cache hits, refusals, budget
+							log_node("lanli_tier4", [
+								p.tier4_calls,
+								p.tier4_hits,
+								p.tier4_refusals,
+								p.tier4_budget,
+								0,
+							]);
+						}
+						if p.proposals > 0 {
+							// emitted; accepted/dismissed/undone ride the doors
+							log_node("lanli_proposals", [p.proposals, 0, 0, 0, 0]);
 						}
 						failing = false;
 						due = Some(tokio::time::Instant::now() + period());

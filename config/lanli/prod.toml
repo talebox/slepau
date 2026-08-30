@@ -9,10 +9,12 @@ SOCKET="0.0.0.0:4009"
 # a client socket on its /stream.
 MEDIA_SOCKET="0.0.0.0:4003"
 
-# Tiers 2–3's household model — unset means no calls, ever; the
+# Tiers 2–4's household model — unset means no calls, ever; the
 # deterministic tiers and stem clusters still work. See config/lanli/dev.toml
 # for the full notes on each knob.
 #UPSTREAM_SMALL_URL=""
 #TIER2_BUDGET="64"
 #UPSTREAM_URL=""
 #BLOB_MAX="262144"
+#TIER4_MODEL="household-big"
+#TIER4_BUDGET="8"

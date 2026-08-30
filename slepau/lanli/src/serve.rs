@@ -7,7 +7,11 @@
 
 use std::sync::{Arc, RwLock};
 
-use axum::{Extension, Router, middleware::from_fn, routing::get};
+use axum::{
+	Extension, Router,
+	middleware::from_fn,
+	routing::{get, post},
+};
 use common::{
 	Cache,
 	conf::Conf,
@@ -106,6 +110,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				))
 				.layer(short_timeout()),
 		)
+		// The proposal doors (docs/lanli.md, "Proposals"): list, evidence,
+		// and the three state flips. Accept answers ops and executes
+		// nothing — the caller runs them against media with their own token.
+		.merge(proposal_routes(""))
+		.merge(proposal_routes("/lanli"))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		.layer(
 			tower::ServiceBuilder::new()
@@ -131,6 +140,39 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// The ping plane: judged facets re-request views wherever they render.
 	// Inert without a `common::node::Plane`, which is every dev binary.
 	.with_resource(resource_tx, shutdown_rx)
+}
+
+/// The proposal doors, once per spelling — nginx and the front door strip
+/// `/lanli/`, a direct dev port doesn't. All logged-in, all short.
+fn proposal_routes(prefix: &str) -> Router {
+	let short_timeout = || {
+		TimeoutLayer::with_status_code(
+			StatusCode::REQUEST_TIMEOUT,
+			std::time::Duration::from_secs(30),
+		)
+	};
+	Router::new()
+		.route(&format!("{prefix}/proposals"), get(ends::proposals))
+		.route(
+			&format!("{prefix}/proposals/accept"),
+			post(ends::proposals_accept),
+		)
+		.route(
+			&format!("{prefix}/proposals/dismiss"),
+			post(ends::proposals_dismiss),
+		)
+		.route(
+			&format!("{prefix}/proposals/undone"),
+			post(ends::proposals_undone),
+		)
+		.route(
+			&format!("{prefix}/proposals/{{id}}"),
+			get(ends::proposal_why),
+		)
+		.layer((
+			from_fn(auth::validate::flow::auth_required),
+			short_timeout(),
+		))
 }
 
 /// The socket options lanli's `/stream` runs with — plain text, and this

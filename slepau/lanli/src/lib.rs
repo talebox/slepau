@@ -28,11 +28,13 @@ pub mod clusters;
 pub mod db;
 pub mod ends;
 pub mod pass;
+pub mod proposals;
 pub mod rules;
 pub mod serve;
 pub mod socket;
 pub mod sweep;
 pub mod tier2;
+pub mod tier4;
 pub mod vectors;
 
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.

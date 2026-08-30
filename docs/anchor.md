@@ -608,11 +608,10 @@ talks to one node like any client, and nothing here touches placement.
 - **`hosts/` retention** — updated in place per run (receipts carry
   the history) or snapshotted per run? Lean: in place; receipts are
   the history.
-- **The blob door's birth semantic.** `/ingest/blobs` births a `kept`
-  record for the caller on every landed blob. Is that the protocol or
-  an ingest doorstep? Decide when the wire's second customer (pins,
-  uploads) arrives — before, not after, it copies the door.
-
-Two former residents of this list moved out: attic thumbnails were
-promoted to **M2b** and the tier vocabulary was settled by the strain
-test (tiers invisible; places have names) — both recorded above.
+Three former residents of this list moved out: attic thumbnails were
+promoted to **M2b**, the tier vocabulary was settled by the strain
+test (tiers invisible; places have names), and the blob door's birth
+semantic held when the wire's second customer arrived — progra's
+bundles land as `kept` records owned by the pushing user (their attic:
+invisible, unpublishable, GC-safe under progra's claim). The birth is
+the protocol, not a doorstep.

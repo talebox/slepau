@@ -8,6 +8,7 @@
 //! itself, because anything the core can't express dacru must not do.
 
 use std::{
+	cell::Cell,
 	collections::{HashMap, HashSet},
 	fs,
 	io::{self, BufRead, Write},
@@ -16,10 +17,13 @@ use std::{
 
 use client::{
 	batch::{self, Blob, TreeEntry},
-	conn::Config,
+	conn::{Config, NodeUploader, Posted, Uploader},
+	hosts::query_escape,
+	proto::mint_op,
+	upload::Upload,
 };
 
-use crate::ingest::{Entry, Outcome, fmt_bytes, fmt_count};
+use crate::ingest::{Entry, GitFacts, Outcome, fmt_bytes, fmt_count};
 
 /// A media-door config: same node, no stream — these are plain POSTs.
 fn config(node: String) -> Config {
@@ -216,6 +220,107 @@ fn receipt_refusals(
 		)?;
 	}
 	Ok(())
+}
+
+/// The git rule's native path — the wire side (`docs/anchor.md` §ingest,
+/// the rule's named upgrade seam). One shelf per run: it bundles a repo
+/// (`git bundle create`, all refs), hands it to progra's one door
+/// (`POST /progra/repos/bundle?name=…&remote=…` — create-or-match, then
+/// the push), and answers the repo id the receipt records. progra is
+/// optional: the first answer the node won't give turns the shelf off for
+/// the run, with one warm line — the ladder's old rungs take over, and
+/// the ingest never fails over it.
+pub(crate) struct RepoShelf {
+	cfg: Config,
+	token: String,
+	rt: tokio::runtime::Runtime,
+	/// The node said no once — don't keep asking this run
+	dead: Cell<bool>,
+	kept: Cell<usize>,
+	nth: Cell<u32>,
+}
+
+impl RepoShelf {
+	pub(crate) fn new(node: String, token: String) -> Self {
+		Self {
+			cfg: Config {
+				node,
+				stream: "/progra/stream".into(),
+				brotli: false,
+				primary: false,
+				pocket: None,
+			},
+			token,
+			rt: tokio::runtime::Runtime::new().expect("a tokio runtime"),
+			dead: Cell::new(false),
+			kept: Cell::new(0),
+			nth: Cell::new(0),
+		}
+	}
+
+	/// How many repos the node took this run
+	pub(crate) fn kept(&self) -> usize { self.kept.get() }
+
+	/// One repo, handed off whole. `None` means the ladder's old rungs
+	/// should answer — never an error the walk has to care about.
+	pub(crate) fn preserve(&self, dir: &Path, facts: &GitFacts) -> Option<String> {
+		if self.dead.get() {
+			return None;
+		}
+		let n = self.nth.get();
+		self.nth.set(n + 1);
+		let bundle = std::env::temp_dir()
+			.join(format!("dacru_bundle_{}_{n}.bundle", std::process::id()));
+		let bundle_str = bundle.to_string_lossy().into_owned();
+		// All refs plus HEAD, so a clone of the saved bundle lands on the
+		// same branch this one is on
+		if crate::ingest::git(dir, &["bundle", "create", &bundle_str, "--all", "HEAD"])
+			.is_none()
+		{
+			// This repo couldn't be bundled (odd shapes exist — shallow
+			// clones, for one); it alone falls back
+			fs::remove_file(&bundle).ok();
+			return None;
+		}
+		let size = fs::metadata(&bundle).map(|m| m.len()).unwrap_or(0);
+		let name = dir
+			.file_name()
+			.map(|n| n.to_string_lossy().into_owned())
+			.unwrap_or_else(|| "repo".into());
+		let mut endpoint = format!("/progra/repos/bundle?name={}", query_escape(&name));
+		if let Some(remote) = &facts.remote {
+			endpoint.push_str(&format!("&remote={}", query_escape(remote)));
+		}
+		let uploader = NodeUploader::new(self.cfg.clone(), endpoint);
+		let posted = self.rt.block_on(uploader.post(
+			Some(self.token.clone()),
+			Upload {
+				file: String::new(),
+				mime: "application/octet-stream".into(),
+				size,
+			},
+			bundle.clone(),
+			mint_op(),
+		));
+		fs::remove_file(&bundle).ok();
+		match posted {
+			Posted::Landed { id: Some(id), .. } => {
+				self.kept.set(self.kept.get() + 1);
+				Some(id)
+			},
+			Posted::Landed { id: None, .. } => None,
+			Posted::Refused(why) | Posted::Unreachable(why) => {
+				if !self.dead.get() {
+					println!(
+						"Your node isn't taking repos right now ({why}) — the receipt \
+						 notes them instead."
+					);
+					self.dead.set(true);
+				}
+				None
+			},
+		}
+	}
 }
 
 /// This machine's name — the `hosts/<host>/…` key

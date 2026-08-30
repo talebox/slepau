@@ -5,9 +5,13 @@
 //! 1. **Walk + hash** — full blake3 per file, streamed, parallel, disk-bound.
 //! 2. **The ladder, locally** — named-reproducible directories (`node_modules`,
 //!    caches, venvs — [`RULES`]) are skipped with a receipt line each; a git
-//!    clone *with a remote* is reproducible, so its `remote + commit + dirty`
-//!    go in the receipt and its bytes stay home. A repo with no remote is not
-//!    reproducible and is ingested like anything else.
+//!    repo with commits takes the native path when the node keeps repos: a
+//!    bundle of all refs goes to progra and the receipt's `git` line gains
+//!    `preserved=<repo-id>` (the seam grew a field, not a shape). Dirty
+//!    files ride the regular ingest — they're not in the bundle. Without
+//!    progra (it's optional) today's behavior holds: a clone *with a
+//!    remote* is receipted (`remote + commit + dirty`) and its bytes stay
+//!    home; a repo with no remote is ingested like anything else.
 //! 6. **The receipt** — every byte we decided not to carry, accounted for.
 //!
 //! The output is a manifest (JSON lines: `path`, `kind`, `size`, `mtime`,
@@ -140,8 +144,8 @@ const RULES: &[Rule] = &[
 	},
 ];
 
-/// One line of the receipt. The receipt is a seam — progra consumes it
-/// later — so it stays line-oriented and tab-separated (see
+/// One line of the receipt. The receipt is a seam — progra consumes the
+/// git line now — so it stays line-oriented and tab-separated (see
 /// [`write_receipt`] for the exact rendering).
 enum ReceiptLine {
 	/// `skip\t<rule>\t<path>\t<bytes>`
@@ -150,14 +154,17 @@ enum ReceiptLine {
 		rel: String,
 		bytes: u64,
 	},
-	/// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>`, then one
-	/// `dirty\t<path>\t<file>` line per dirty file
+	/// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>[\tpreserved=<repo-id>]`,
+	/// then one `dirty\t<path>\t<file>` line per dirty file. `preserved`
+	/// names the progra repo now holding the bundle — an added field, never
+	/// a reshaped line.
 	Git {
 		rel: String,
 		bytes: u64,
 		remote: String,
 		commit: String,
 		dirty: Vec<String>,
+		preserved: Option<String>,
 	},
 	/// `symlink\t<path>\t<target>` — never followed, no bytes carried
 	Symlink { rel: String, target: String },
@@ -197,6 +204,11 @@ pub struct Outcome {
 	pub receipt: PathBuf,
 }
 
+/// What handles a repo the walk found — hands it off whole, answering the
+/// progra repo id that now holds it, or `None` to leave it to the ladder's
+/// old rungs. A closure so the tests can fake a node without a wire.
+pub(crate) type Preserve<'a> = &'a dyn Fn(&Path, &GitFacts) -> Option<String>;
+
 /// The `dacru ingest <dir>` entry: the local pipeline, then — signed in —
 /// the send (`crate::send`). One line per phase.
 pub fn run(data: &Path, dir: &Path) -> i32 {
@@ -212,7 +224,20 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 		return 1;
 	}
 	let out_dir = data.join("ingest").join(out_key(&root));
-	match ingest(&root, &out_dir, true) {
+	let token = client::secret::FileToken::new(data.join("token")).get();
+	// The git rule's native path: signed in, whole repos go to progra as
+	// bundles during the walk. Without a token (or without progra) the
+	// ladder's old rungs answer instead — never a failed ingest.
+	let shelf = token
+		.as_ref()
+		.map(|t| crate::send::RepoShelf::new(crate::node_url(data, None), t.clone()));
+	let preserve_fn = shelf
+		.as_ref()
+		.map(|s| move |dir: &Path, facts: &GitFacts| s.preserve(dir, facts));
+	let preserve: Option<Preserve> = preserve_fn
+		.as_ref()
+		.map(|f| f as &dyn Fn(&Path, &GitFacts) -> Option<String>);
+	match ingest(&root, &out_dir, true, preserve) {
 		Ok(o) => {
 			match o.reused {
 				0 => println!("Read {} files, {}.", fmt_count(o.files), fmt_bytes(o.bytes)),
@@ -231,7 +256,12 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 					o.receipt.display()
 				);
 			}
-			match client::secret::FileToken::new(data.join("token")).get() {
+			if let Some(shelf) = &shelf
+				&& shelf.kept() > 0
+			{
+				println!("Kept {} repos safe on your node.", fmt_count(shelf.kept()));
+			}
+			match token {
 				Some(token) => crate::send::run(data, &root, &o, &token),
 				None => {
 					println!("Saved to {}.", o.manifest.display());
@@ -250,13 +280,19 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 }
 
 /// The whole local pipeline: walk, ladder, hash, manifest, receipt.
-/// `progress` prints the one status line a human wants while it runs.
-fn ingest(root: &Path, out_dir: &Path, progress: bool) -> io::Result<Outcome> {
+/// `progress` prints the one status line a human wants while it runs;
+/// `preserve` is the git rule's native path, when there is one.
+fn ingest(
+	root: &Path,
+	out_dir: &Path,
+	progress: bool,
+	preserve: Option<Preserve>,
+) -> io::Result<Outcome> {
 	// Fail loudly if the root itself can't be read — everything deeper
 	// degrades to receipt lines instead.
 	fs::read_dir(root)?;
 	let mut walked = Walked::default();
-	visit(root, root, &mut walked);
+	visit(root, root, &mut walked, preserve);
 	if progress {
 		println!("Reading {} files...", fmt_count(walked.files.len()));
 	}
@@ -281,20 +317,51 @@ fn ingest(root: &Path, out_dir: &Path, progress: bool) -> io::Result<Outcome> {
 /// One directory: the git rule for the directory itself, then the named
 /// rules for each child. Never follows symlinks; sorted so re-runs are
 /// byte-identical.
-fn visit(root: &Path, dir: &Path, w: &mut Walked) {
+fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 	if dir.join(".git").symlink_metadata().is_ok()
-		&& let Some((remote, commit, dirty)) = git_probe(dir)
+		&& let Some(facts) = git_probe(dir)
 	{
-		let bytes = du(dir);
-		w.skipped_bytes += bytes;
-		w.receipts.push(ReceiptLine::Git {
-			rel: rel_str(root, dir),
-			bytes,
-			remote,
-			commit,
-			dirty,
-		});
-		return;
+		// The native path first: a bundle on the node preserves the whole
+		// history — remote or not, and the clone with no remote is the one
+		// that dies with the laptop. Preserved or receipted-with-a-remote,
+		// the tree stays home; otherwise fall through and ingest it raw.
+		let preserved = preserve.and_then(|p| p(dir, &facts));
+		if preserved.is_some() || facts.remote.is_some() {
+			let mut bytes = du(dir);
+			if preserved.is_some() {
+				// Dirty files aren't in the bundle — they ride the regular
+				// ingest, so uncommitted work doesn't die with the laptop
+				for d in &facts.dirty {
+					// A rename's status names both ends; the bytes live at the new one
+					let name = d.rsplit(" -> ").next().unwrap_or(d);
+					let abs = dir.join(name);
+					let Ok(md) = abs.symlink_metadata() else {
+						continue;
+					};
+					if !md.is_file() {
+						continue;
+					}
+					bytes = bytes.saturating_sub(md.len());
+					w.files.push(FileMeta {
+						rel: rel_str(root, &abs),
+						abs,
+						size: md.len(),
+						mtime: mtime_ns(&md),
+						hash: None,
+					});
+				}
+			}
+			w.skipped_bytes += bytes;
+			w.receipts.push(ReceiptLine::Git {
+				rel: rel_str(root, dir),
+				bytes,
+				remote: facts.remote.unwrap_or_default(),
+				commit: facts.commit,
+				dirty: facts.dirty,
+				preserved,
+			});
+			return;
+		}
 	}
 	let entries = match fs::read_dir(dir) {
 		Ok(rd) => {
@@ -333,7 +400,7 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked) {
 				w.skipped_bytes += bytes;
 				w.receipts.push(ReceiptLine::Named { rule, rel, bytes });
 			} else {
-				visit(root, &abs, w);
+				visit(root, &abs, w, preserve);
 			}
 		} else if ft.is_file() {
 			match entry.metadata() {
@@ -371,27 +438,40 @@ fn skip_rule(root: &Path, dir: &Path) -> Option<&'static str> {
 	})
 }
 
-/// The git rule's facts: `(remote url, HEAD commit, dirty files)`.
-/// `None` means "not reproducible from a remote" — no remote, no commits,
-/// or no `git` binary — and the tree is ingested normally instead.
-fn git_probe(dir: &Path) -> Option<(String, String, Vec<String>)> {
-	let remotes = git(dir, &["remote"])?;
-	let name = remotes
-		.lines()
-		.find(|l| *l == "origin")
-		.or_else(|| remotes.lines().next())?;
-	let remote = git(dir, &["remote", "get-url", name])?;
+/// The git rule's facts: the upstream (when there is one), where HEAD
+/// sits, and what's uncommitted.
+pub(crate) struct GitFacts {
+	pub(crate) remote: Option<String>,
+	pub(crate) commit: String,
+	pub(crate) dirty: Vec<String>,
+}
+
+/// The git rule's probe. `None` means no commits (or no `git` binary) —
+/// nothing a bundle could carry — and the tree is ingested normally.
+fn git_probe(dir: &Path) -> Option<GitFacts> {
 	let commit = git(dir, &["rev-parse", "HEAD"])?;
+	let remote = git(dir, &["remote"]).and_then(|remotes| {
+		let name = remotes
+			.lines()
+			.find(|l| *l == "origin")
+			.or_else(|| remotes.lines().next())?
+			.to_owned();
+		git(dir, &["remote", "get-url", &name])
+	});
 	// `XY <path>` — two status chars, a space, then the path
 	let dirty = git(dir, &["status", "--porcelain"])?
 		.lines()
 		.map(|l| l.get(3..).unwrap_or(l).to_owned())
 		.collect();
-	Some((remote, commit, dirty))
+	Some(GitFacts {
+		remote,
+		commit,
+		dirty,
+	})
 }
 
 /// One git call, never interactive; `None` on any failure
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 	let out = Command::new("git")
 		.arg("--no-pager")
 		.arg("-C")
@@ -569,12 +649,17 @@ fn write_receipt(
 				remote,
 				commit,
 				dirty,
+				preserved,
 			} => {
-				writeln!(
+				write!(
 					w,
 					"git\t{rel}\t{bytes}\t{remote}\t{commit}\tdirty={}",
 					dirty.len()
 				)?;
+				if let Some(id) = preserved {
+					write!(w, "\tpreserved={id}")?;
+				}
+				writeln!(w)?;
 				for d in dirty {
 					writeln!(w, "dirty\t{rel}\t{d}")?;
 				}
@@ -717,7 +802,15 @@ mod tests {
 	}
 
 	fn run(root: &Path, out: &Path) -> (Outcome, String, String) {
-		let o = ingest(root, out, false).unwrap();
+		run_preserving(root, out, None)
+	}
+
+	fn run_preserving(
+		root: &Path,
+		out: &Path,
+		preserve: Option<Preserve>,
+	) -> (Outcome, String, String) {
+		let o = ingest(root, out, false, preserve).unwrap();
 		let manifest = fs::read_to_string(&o.manifest).unwrap();
 		let receipt = fs::read_to_string(&o.receipt).unwrap();
 		(o, manifest, receipt)
@@ -798,6 +891,100 @@ mod tests {
 		assert!(!paths.iter().any(|p| p.starts_with("code/repo")));
 		assert!(paths.contains(&"outside.txt".to_owned()));
 		assert!(o.skipped_bytes > 0);
+	}
+
+	/// A repo fixture: one committed file, one dirty tracked file, one
+	/// untracked — at `code/<name>` under a fresh root.
+	fn repo_fixture(root: &Path, name: &str, remote: Option<&str>) -> PathBuf {
+		let repo = root.join("code").join(name);
+		put(root, &format!("code/{name}/clean.txt"), b"committed");
+		put(root, &format!("code/{name}/tracked.txt"), b"v1");
+		sh_git(&repo, &["init", "-q"]);
+		sh_git(&repo, &["add", "."]);
+		sh_git(&repo, &["commit", "-q", "-m", "one"]);
+		if let Some(remote) = remote {
+			sh_git(&repo, &["remote", "add", "origin", remote]);
+		}
+		put(root, &format!("code/{name}/tracked.txt"), b"v2 changed");
+		put(root, &format!("code/{name}/untracked.txt"), b"new work");
+		repo
+	}
+
+	#[test]
+	fn a_preserved_repo_bundles_natively_and_dirty_files_ride_along() {
+		let t = TmpDir::new("preserved");
+		let root = t.path().join("home");
+		// No remote — the clone that used to die with the laptop
+		let repo = repo_fixture(&root, "local", None);
+		let seen = std::cell::RefCell::new(Vec::new());
+		let preserve = |dir: &Path, facts: &GitFacts| {
+			seen
+				.borrow_mut()
+				.push((dir.to_owned(), facts.remote.clone()));
+			Some("babab_dabab".to_string())
+		};
+
+		let (_, manifest, receipt) =
+			run_preserving(&root, &t.path().join("out"), Some(&preserve));
+
+		assert_eq!(seen.borrow().as_slice(), &[(repo, None)]);
+		let git_line = receipt
+			.lines()
+			.find(|l| l.starts_with("git\t"))
+			.expect("a git receipt line");
+		let fields: Vec<&str> = git_line.split('\t').collect();
+		assert_eq!(fields[1], "code/local");
+		assert_eq!(
+			fields[3], "",
+			"no remote, an empty field — the line keeps its shape"
+		);
+		assert_eq!(fields[5], "dirty=2");
+		assert_eq!(fields[6], "preserved=babab_dabab", "the seam's new field");
+		// The bundle carries the history; the dirty files ride the ingest
+		let paths: Vec<String> = entries(&manifest).into_iter().map(|e| e.path).collect();
+		assert!(paths.contains(&"code/local/tracked.txt".to_owned()));
+		assert!(paths.contains(&"code/local/untracked.txt".to_owned()));
+		assert!(
+			!paths.contains(&"code/local/clean.txt".to_owned()),
+			"committed content stays home — the bundle has it"
+		);
+	}
+
+	#[test]
+	fn a_preserved_remote_repo_keeps_its_line_shape_plus_the_field() {
+		let t = TmpDir::new("preserved_remote");
+		let root = t.path().join("home");
+		repo_fixture(&root, "repo", Some("https://example.com/repo.git"));
+		let preserve = |_: &Path, _: &GitFacts| Some("dabab_babab".to_string());
+
+		let (_, _, receipt) = run_preserving(&root, &t.path().join("out"), Some(&preserve));
+
+		let git_line = receipt.lines().find(|l| l.starts_with("git\t")).unwrap();
+		let fields: Vec<&str> = git_line.split('\t').collect();
+		assert_eq!(fields[3], "https://example.com/repo.git");
+		assert_eq!(fields[5], "dirty=2");
+		assert_eq!(fields[6], "preserved=dabab_babab");
+	}
+
+	#[test]
+	fn an_absent_progra_falls_back_to_todays_behavior() {
+		let t = TmpDir::new("fallback");
+		let root = t.path().join("home");
+		repo_fixture(&root, "local", None);
+		repo_fixture(&root, "repo", Some("https://example.com/repo.git"));
+		// The shelf answers for nobody — progra down, or not on this box
+		let preserve = |_: &Path, _: &GitFacts| None;
+
+		let (_, manifest, receipt) =
+			run_preserving(&root, &t.path().join("out"), Some(&preserve));
+
+		// The remote-less repo rides raw, like it always did
+		let paths: Vec<String> = entries(&manifest).into_iter().map(|e| e.path).collect();
+		assert!(paths.contains(&"code/local/clean.txt".to_owned()));
+		// The remote repo keeps its old receipt line — no seventh field
+		let git_line = receipt.lines().find(|l| l.starts_with("git\t")).unwrap();
+		assert_eq!(git_line.split('\t').count(), 6);
+		assert!(!receipt.contains("preserved="));
 	}
 
 	#[test]

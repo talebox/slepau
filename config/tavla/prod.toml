@@ -1,0 +1,17 @@
+# tavla in production, standalone. The one binary uses config/talebox/prod.toml.
+DATA_FOLDER="data/tavla"
+
+SOCKET="0.0.0.0:4008"
+
+# Inference stays a configured URL, never a placement concern
+# (docs/talebox_plan.md). Pointed at household boxes.
+UPSTREAM_URL="http://tarak:8079"
+UPSTREAM_SMALL_URL="http://rubendpc:8078"
+
+# ComfyUI, for gen_image; the images land in media as the user's records.
+IMAGE_GEN_URL="http://rubendpc:8188"
+MEDIA_SOCKET="0.0.0.0:4003"
+
+# Tools the model sees. Unset means every tool except `execute` — a remote
+# shell has to be named here AND asked for by an admin's token to exist.
+#TOOL_WHITELIST="get_current_time,calculate_expression,weather,web_search,gen_image,gen_chart"

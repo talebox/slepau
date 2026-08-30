@@ -56,6 +56,7 @@ const DEFAULT_PORTS: &[(&str, &str)] = &[
 	("CHUNK_SOCKET", "127.0.0.1:4002"),
 	("MEDIA_SOCKET", "127.0.0.1:4003"),
 	("VREJI_SOCKET", "127.0.0.1:4004"),
+	("TAVLA_SOCKET", "127.0.0.1:4008"),
 	// The front door: the one socket a browser talks to, so the one that
 	// listens beyond loopback. The services stay behind it.
 	("TALEBOX_WEB_SOCKET", "0.0.0.0:4000"),
@@ -377,6 +378,12 @@ fn default_config(data: &Path) {
 		"media",
 		"CACHE_FOLDER",
 		&data.join("media_cache").display().to_string(),
+	);
+	// tavla's savefiles (conversations, charts, the system prompt)
+	p(
+		"tavla",
+		"DATA_FOLDER",
+		&data.join("tavla").display().to_string(),
 	);
 	// The shared things
 	set("POOL_FOLDER", data.join("pool").display().to_string());

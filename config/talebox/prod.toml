@@ -25,6 +25,15 @@ MEDIA_CACHE_FOLDER="node/media_cache"
 
 VREJI_SOCKET="0.0.0.0:4004"
 
+TAVLA_SOCKET="0.0.0.0:4008"
+TAVLA_DATA_FOLDER="node/tavla"
+# Inference stays a configured URL, never a placement concern.
+TAVLA_UPSTREAM_URL="http://tarak:8079"
+TAVLA_UPSTREAM_SMALL_URL="http://rubendpc:8078"
+TAVLA_IMAGE_GEN_URL="http://rubendpc:8188"
+# Generated images land in media as the asking user's records; tavla finds
+# media through the bare MEDIA_SOCKET above, like chunk's claims poster.
+
 # One pool, one activity log, one gossip spool, one box. Relative to the
 # folder the box runs from, the way every other path here is.
 POOL_FOLDER="node/pool"

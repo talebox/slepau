@@ -103,23 +103,39 @@ pub static TOOLS: &[ToolSpec] = &[
 	},
 ];
 
-/// Look up a tool by name, respecting the whitelist if non-empty.
-pub fn find(name: &str, whitelist: &[String]) -> Option<&'static ToolSpec> {
+/// May this tool exist for this request?
+///
+/// The whitelist rule: empty means every tool **except `execute`**. A
+/// remote shell is never a default — it has to be named in
+/// `TAVLA_TOOL_WHITELIST`, and even named it only exists for an admin's
+/// token (docs/talebox_plan.md: "`execute` admin-only or nobody").
+fn allowed(t: &ToolSpec, whitelist: &[String], admin: bool) -> bool {
+	let named = whitelist.iter().any(|w| w == t.name);
+	if t.name == "execute" {
+		return named && admin;
+	}
+	whitelist.is_empty() || named
+}
+
+/// Look up a tool by name, respecting the whitelist and the admin gate.
+pub fn find(name: &str, whitelist: &[String], admin: bool) -> Option<&'static ToolSpec> {
 	TOOLS
 		.iter()
 		.find(|t| t.name == name)
-		.filter(|t| whitelist.is_empty() || whitelist.iter().any(|w| w == t.name))
+		.filter(|t| allowed(t, whitelist, admin))
 }
 
-/// All tool schemas, filtered by the whitelist if non-empty, in registry order.
-/// When `nsfw` is false, the `woman` style is stripped from `gen_image`'s schema.
-pub fn get_tool_definitions(whitelist: &[String], nsfw: bool) -> Vec<Value> {
+/// All tool schemas this request may see, in registry order.
+///
+/// The `woman` style is always stripped from `gen_image`'s schema: nsfw is
+/// a claim someday, not a server config, so today it is off for everyone.
+pub fn get_tool_definitions(whitelist: &[String], admin: bool) -> Vec<Value> {
 	TOOLS
 		.iter()
-		.filter(|t| whitelist.is_empty() || whitelist.iter().any(|w| w == t.name))
+		.filter(|t| allowed(t, whitelist, admin))
 		.map(|t| {
 			let def = (t.definition)();
-			if !nsfw && t.name == "gen_image" {
+			if t.name == "gen_image" {
 				strip_woman_style(&def)
 			} else {
 				def
@@ -191,11 +207,49 @@ mod tests {
 	#[test]
 	fn test_find() {
 		let all: Vec<String> = Vec::new();
-		assert!(find("weather", &all).is_some());
-		assert!(find("nope", &all).is_none());
+		assert!(find("weather", &all, false).is_some());
+		assert!(find("nope", &all, false).is_none());
 
 		let restricted = vec!["weather".to_string()];
-		assert!(find("weather", &restricted).is_some());
-		assert!(find("execute", &restricted).is_none());
+		assert!(find("weather", &restricted, false).is_some());
+		assert!(find("execute", &restricted, false).is_none());
+	}
+
+	#[test]
+	fn execute_is_admin_only_and_never_a_default() {
+		let all: Vec<String> = Vec::new();
+		// Out of the default whitelist, even for an admin
+		assert!(find("execute", &all, true).is_none());
+		assert!(find("execute", &all, false).is_none());
+
+		// Named in the whitelist: still only an admin's tool
+		let named = vec!["execute".to_string()];
+		assert!(find("execute", &named, true).is_some());
+		assert!(find("execute", &named, false).is_none());
+
+		// …and the schema handed to the model says the same thing
+		let names = |defs: Vec<Value>| {
+			defs
+				.iter()
+				.map(|d| d["function"]["name"].as_str().unwrap().to_owned())
+				.collect::<Vec<_>>()
+		};
+		assert!(!names(get_tool_definitions(&all, true)).contains(&"execute".into()));
+		assert!(names(get_tool_definitions(&named, true)).contains(&"execute".into()));
+		assert!(!names(get_tool_definitions(&named, false)).contains(&"execute".into()));
+	}
+
+	#[test]
+	fn the_woman_style_is_always_stripped() {
+		// nsfw is a claim someday, not a server config — no request sees it
+		let defs = get_tool_definitions(&[], true);
+		let gen_def = defs
+			.iter()
+			.find(|d| d["function"]["name"] == "gen_image")
+			.unwrap();
+		let styles = gen_def["function"]["parameters"]["properties"]["style"]["enum"]
+			.as_array()
+			.unwrap();
+		assert!(!styles.iter().any(|v| v == "woman"));
 	}
 }

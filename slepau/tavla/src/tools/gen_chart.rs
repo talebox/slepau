@@ -254,8 +254,10 @@ fn write_chart(svg: &str, format: &str, kind: &str, opts: &ChartOpts) -> Value {
 		"id": id,
 		"kind": kind,
 		"theme": opts.theme,
-		// Relative URL: the frontend is served from the same origin
-		"url": format!("/charts/{}", filename)
+		// Relative URL, with the service prefix: every door routes `/tavla/`
+		// to this service, so the same string works from the shell, a
+		// subdomain door and the model's own markdown.
+		"url": format!("/tavla/charts/{}", filename)
 	})
 }
 
@@ -643,10 +645,10 @@ mod tests {
 		);
 		assert!(out.get("error").is_none(), "unexpected error: {}", out);
 		let url = out["url"].as_str().unwrap();
-		assert!(url.starts_with("/charts/") && url.ends_with(".png"));
+		assert!(url.starts_with("/tavla/charts/") && url.ends_with(".png"));
 		let path = data_dir()
 			.join("charts")
-			.join(url.trim_start_matches("/charts/"));
+			.join(url.trim_start_matches("/tavla/charts/"));
 		let bytes = fs::read(&path).unwrap();
 		assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
 		let _ = fs::remove_file(path);
@@ -663,7 +665,7 @@ mod tests {
 		assert!(url.ends_with(".svg"));
 		let path = data_dir()
 			.join("charts")
-			.join(url.trim_start_matches("/charts/"));
+			.join(url.trim_start_matches("/tavla/charts/"));
 		let content = fs::read_to_string(&path).unwrap();
 		assert!(content.starts_with("<svg"));
 		let _ = fs::remove_file(path);
@@ -680,7 +682,7 @@ mod tests {
 		assert!(url.ends_with(".svg"), "default format should be svg: {url}");
 		let path = data_dir()
 			.join("charts")
-			.join(url.trim_start_matches("/charts/"));
+			.join(url.trim_start_matches("/tavla/charts/"));
 		let content = fs::read_to_string(&path).unwrap();
 		// Background rect removed, chrome uses currentColor
 		assert!(!content.contains("<rect x=\"0\" y=\"0\""));

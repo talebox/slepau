@@ -330,10 +330,20 @@ fn corpus_round_trips() {
 	let Ok(entries) = std::fs::read_dir(&dir) else {
 		return;
 	};
+	// One dir per user since the wire-in; pre-wire-in files sit at the top.
+	let files = entries.flatten().flat_map(|entry| {
+		let path = entry.path();
+		if path.is_dir() {
+			std::fs::read_dir(&path)
+				.map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
+				.unwrap_or_default()
+		} else {
+			vec![path]
+		}
+	});
 
 	let (mut checked, mut detached) = (0, 0);
-	for entry in entries.flatten() {
-		let path = entry.path();
+	for path in files {
 		if path.extension().is_none_or(|e| e != "md") {
 			continue;
 		}
@@ -428,10 +438,10 @@ fn test_persistence_with_metrics() {
 	tree.add_node(None, m1.clone());
 
 	// 2. Save
-	save_conversation(&tree).expect("Save failed");
+	save_conversation("tester", &tree).expect("Save failed");
 
 	// 3. Load via manager
-	let loaded = load_conversation("persist_test").expect("Load failed");
+	let loaded = load_conversation("tester", "persist_test").expect("Load failed");
 
 	// 4. Verify
 	assert_eq!(loaded.id, "persist_test");
@@ -440,8 +450,9 @@ fn test_persistence_with_metrics() {
 	assert_eq!(loaded.nodes[0].message.content.as_deref(), Some("hello"));
 
 	// Cleanup
-	let _ =
-		std::fs::remove_file(crate::config::data_dir().join("conversations/persist_test.md"));
+	let _ = std::fs::remove_file(
+		crate::config::data_dir().join("conversations/tester/persist_test.md"),
+	);
 }
 
 #[test]
@@ -452,24 +463,24 @@ fn test_get_or_create_conversation_matching() {
 	let ip = "127.0.0.1";
 	let init_msg = "Hi";
 
-	let mut tree = get_or_create_conversation(ip, init_msg, None);
+	let mut tree = get_or_create_conversation("tester", ip, init_msg, None);
 	let id = tree.id.clone();
 
 	// Add only user message (no system - that's handled separately)
 	let m_user = make_msg(Role::User, Some(init_msg));
 	tree.add_node(None, m_user);
 
-	save_conversation(&tree).unwrap();
+	save_conversation("tester", &tree).unwrap();
 
 	// Call again - should load the same tree
-	let tree2 = get_or_create_conversation(ip, init_msg, None);
+	let tree2 = get_or_create_conversation("tester", ip, init_msg, None);
 	assert_eq!(tree2.id, id, "Should return same ID");
 	assert_eq!(tree2.nodes.len(), 1, "Should load existing node");
 	assert_eq!(tree2.nodes[0].message.role, Role::User);
 
 	// Cleanup
 	let _ = std::fs::remove_file(
-		crate::config::data_dir().join(format!("conversations/{}.md", id)),
+		crate::config::data_dir().join(format!("conversations/tester/{}.md", id)),
 	);
 }
 

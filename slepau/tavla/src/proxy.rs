@@ -6,23 +6,25 @@
 //! - Injecting "Using tool: X" messages for UI feedback.
 //! - Conversation tree management (synchronizing client history with server tree).
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Instant};
 
+use auth::UserClaims;
 use axum::{
-	Json,
+	Extension, Json,
 	body::Body,
-	extract::{ConnectInfo, State},
+	extract::State,
 	http::{HeaderMap, StatusCode, header},
 	response::{IntoResponse, Response},
 };
 use bytes::Bytes;
 use chrono::{Datelike, Timelike};
+use common::{client_ip::ClientIp, vreji};
 use futures::{StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use tokio::sync::mpsc;
 
 use crate::{
-	config::{AppConfig, data_dir},
+	config::{AppConfig, auth_cookie, data_dir},
 	conversation::{
 		ConversationTree, get_or_create_conversation, load_conversation,
 		proquint::hash_str_to_proquint, save_conversation,
@@ -114,10 +116,17 @@ struct TurnState {
 	forked: bool,
 	start_time: Instant,
 	config: Arc<AppConfig>,
+	/// Whose turn this is — whose conversations load, whose tools exist,
+	/// whose media records the images become.
+	user: String,
+	admin: bool,
+	ip: IpAddr,
+	/// The user's own token, forwarded when a tool acts for them.
+	auth_cookie: Option<String>,
 }
 
 impl TurnState {
-	fn max_iterations(&self) -> u8 { self.config.tools.max_iterations }
+	fn max_iterations(&self) -> u8 { self.config.max_iterations }
 
 	/// Stable key of the node this turn currently hangs off.
 	fn current_key(&self) -> Option<&str> {
@@ -142,7 +151,7 @@ impl TurnState {
 
 	/// Persist the tree, logging (rather than swallowing) failures.
 	fn save(&self) {
-		if let Err(e) = save_conversation(&self.tree) {
+		if let Err(e) = save_conversation(&self.user, &self.tree) {
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
 		}
 	}
@@ -158,6 +167,7 @@ impl TurnState {
 			self.tree.nodes[idx].key.clone()
 		});
 		self.save();
+		vreji::log_actor("tavla_turn", self.ip, &self.user);
 		log::info!(
 			"conversation {} completed in {}",
 			self.tree.id,
@@ -195,10 +205,15 @@ impl TurnState {
 /// Handles request parsing, conversation synchronization, and dispatching to stream/non-stream handlers.
 pub async fn chat_endpoint(
 	State(app): State<AppState>,
-	ConnectInfo(addr): ConnectInfo<SocketAddr>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
 	headers: HeaderMap,
 	Json(mut request): Json<ChatRequest>,
 ) -> Response {
+	// Members only: whose token asked is whose transcript loads.
+	if user_claims.user == "public" {
+		return (StatusCode::FORBIDDEN, "You need to sign in to chat.").into_response();
+	}
 	let start_time = Instant::now();
 	let streaming = is_streaming(&request);
 
@@ -208,7 +223,6 @@ pub async fn chat_endpoint(
 	request.messages.retain(|m| m.role != Role::System);
 
 	// Sync with conversation tree
-	let ip = addr.ip().to_string();
 	let user_agent = headers
 		.get(header::USER_AGENT)
 		.and_then(|h| h.to_str().ok())
@@ -217,7 +231,12 @@ pub async fn chat_endpoint(
 		mut tree,
 		node_idx: current_node_idx,
 		forked,
-	} = sync_conversation_tree(&ip, user_agent, &mut request);
+	} = sync_conversation_tree(
+		&user_claims.user,
+		&ip.0.to_string(),
+		user_agent,
+		&mut request,
+	);
 
 	// Compute situational context: only inject if changed since last time.
 	let time_ctx = current_time_context();
@@ -234,8 +253,8 @@ pub async fn chat_endpoint(
 		&mut request,
 		&tree,
 		current_node_idx,
-		&app.config.tools.tool_whitelist,
-		app.config.tools.nsfw,
+		&app.config.tool_whitelist,
+		user_claims.admin,
 		context_update,
 	);
 
@@ -246,13 +265,17 @@ pub async fn chat_endpoint(
 
 	let state = TurnState {
 		client: app.client.clone(),
-		upstream_url: format!("{}/v1/chat/completions", app.config.upstream.url),
+		upstream_url: format!("{}/v1/chat/completions", app.config.upstream_url),
 		request,
 		tree,
 		current_node_idx,
 		forked,
 		start_time,
 		config: app.config,
+		user: user_claims.user.clone(),
+		admin: user_claims.admin,
+		ip: ip.0,
+		auth_cookie: auth_cookie(&headers),
 	};
 
 	if streaming {
@@ -296,18 +319,20 @@ struct Sync {
 }
 
 fn sync_conversation_tree(
+	user: &str,
 	ip: &str,
 	user_agent: Option<String>,
 	request: &mut ChatRequest,
 ) -> Sync {
-	// A client that names the conversation gets exactly that conversation.
+	// A client that names the conversation gets exactly that conversation —
+	// out of *this user's* dir, so naming another member's id loads nothing.
 	// Otherwise fall back to the hash of (client, first message), which is all
 	// an unmodified OpenAI client can offer.
 	let named =
 		request
 			.conversation
 			.as_deref()
-			.and_then(|id| match load_conversation(id) {
+			.and_then(|id| match load_conversation(user, id) {
 				Ok(mut tree) => {
 					tree.metrics.last_seen = std::time::SystemTime::now()
 						.duration_since(std::time::UNIX_EPOCH)
@@ -329,7 +354,7 @@ fn sync_conversation_tree(
 			.and_then(|m| m.content.as_ref())
 			.cloned()
 			.unwrap_or_else(|| "default".to_string());
-		get_or_create_conversation(ip, &initial_msg, user_agent)
+		get_or_create_conversation(user, ip, &initial_msg, user_agent)
 	});
 
 	let (mut current_node_idx, cursor) = resolve_insertion_point(&tree, request);
@@ -385,7 +410,7 @@ fn inject_params(
 	tree: &ConversationTree,
 	current_node_idx: Option<usize>,
 	tool_whitelist: &[String],
-	nsfw: bool,
+	admin: bool,
 	context_update: Option<String>,
 ) {
 	// Re-construct history from tree to ensure consistency
@@ -419,7 +444,7 @@ fn inject_params(
 
 	// Add Tool Specs if missing
 	if request.tools.is_none() {
-		request.tools = Some(get_tool_definitions(tool_whitelist, nsfw));
+		request.tools = Some(get_tool_definitions(tool_whitelist, admin));
 	}
 }
 
@@ -469,7 +494,13 @@ async fn handle_streaming_request(state: TurnState) -> Response {
 	let stream = tokio_stream::wrappers::ReceiverStream::new(rx)
 		.map(Ok::<_, std::convert::Infallible>);
 	(
-		[(header::CONTENT_TYPE, "text/event-stream")],
+		[
+			(header::CONTENT_TYPE, "text/event-stream"),
+			// nginx honors this per-response: tokens leave as they arrive
+			// instead of pooling in the proxy's buffer. The smallest hook —
+			// no rendered config learns tavla streams.
+			(header::HeaderName::from_static("x-accel-buffering"), "no"),
+		],
 		Body::from_stream(stream),
 	)
 		.into_response()
@@ -892,15 +923,24 @@ async fn execute_tool_batch(
 		let _ = tx.send(make_named_sse_event("tool_start", &data)).await;
 	}
 
-	// Context for tool execution
-	let ctx = ToolContext::new(
-		state.config.tools.image_gen_url.clone(),
-		state.config.upstream.url_small.clone(),
-		state.config.tools.search_engines.clone(),
-		state.config.probe_host(),
-		state.config.tools.tool_whitelist.clone(),
-		state.config.tools.nsfw,
-	);
+	// Context for tool execution: the config's knobs, plus who is asking —
+	// tools act for that user (gen_image posts to media with their token).
+	let ctx = ToolContext {
+		image_gen_url: state.config.image_gen_url.clone(),
+		upstream_small_url: state.config.upstream_small_url.clone(),
+		media_url: state.config.media_url.clone(),
+		search_engines: state.config.search_engines.clone(),
+		probe_host: state.config.probe_host(),
+		tool_whitelist: state.config.tool_whitelist.clone(),
+		user: state.user.clone(),
+		admin: state.admin,
+		auth_cookie: state.auth_cookie.clone(),
+		ip: Some(state.ip),
+		progress: None,
+	};
+	for call in calls {
+		vreji::log_actor_subject("tavla_tool", state.ip, &state.user, &call.function.name);
+	}
 
 	// Progress channel: tools report mid-execution status via ctx.report_progress().
 	// A dedicated task drains updates and emits `tool_progress` SSE events.

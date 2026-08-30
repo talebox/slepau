@@ -39,6 +39,7 @@ toml.workspace = true
 auth = { path = "../auth" }
 chunk = { path = "../chunk" }
 media = { path = "../media" }
+tavla = { path = "../tavla" }
 vreji = { path = "../vreji" }
 samn = { path = "../samn", optional = true }
 zarci = { path = "../zarci", optional = true }

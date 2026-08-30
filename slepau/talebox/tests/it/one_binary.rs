@@ -48,6 +48,7 @@ struct Ports {
 	auth: u16,
 	chunk: u16,
 	media: u16,
+	tavla: u16,
 	vreji: u16,
 	web: u16,
 }
@@ -91,6 +92,7 @@ fn boot(test: &str) -> Node {
 		auth: free_port(),
 		chunk: free_port(),
 		media: free_port(),
+		tavla: free_port(),
 		vreji: free_port(),
 		web: free_port(),
 	};
@@ -126,6 +128,8 @@ fn boot(test: &str) -> Node {
 		.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
 		.env("MEDIA_MEDIA_FOLDER", p("media"))
 		.env("MEDIA_CACHE_FOLDER", p("media_cache"))
+		.env("TAVLA_SOCKET", format!("127.0.0.1:{}", ports.tavla))
+		.env("TAVLA_DATA_FOLDER", p("tavla"))
 		.env("VREJI_SOCKET", format!("127.0.0.1:{}", ports.vreji))
 		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", ports.web))
 		.env("TALEBOX_WEB_DIST", p("dist"))
@@ -200,6 +204,7 @@ fn wait_up(node: &Node) {
 		node.ports.auth,
 		node.ports.chunk,
 		node.ports.media,
+		node.ports.tavla,
 		node.ports.vreji,
 		node.ports.web,
 	] {
@@ -237,6 +242,15 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	// media: gated on a token, so a 403 is the router answering
 	let (status, _) = request(node.ports.media, "GET", "/stats", None);
 	assert_eq!(status, 403, "media answers on its own port");
+
+	// tavla: chat is members-only, so a 403 is its router answering
+	let (status, _) = request(
+		node.ports.tavla,
+		"POST",
+		"/v1/chat/completions",
+		Some(r#"{"messages":[]}"#),
+	);
+	assert_eq!(status, 403, "tavla answers on its own port");
 
 	// vreji: the safety screen, gated on `status:read`
 	let (status, _) = request(node.ports.vreji, "GET", "/safety", None);
@@ -306,6 +320,15 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	// …and media, gated on a token: a 403 is media's router answering
 	let (status, _) = request(node.ports.web, "GET", "/media/stats", None);
 	assert_eq!(status, 403, "the door hands /media/* to media");
+
+	// …and tavla, the same way: prefix stripped, members-only refused
+	let (status, _) = request(
+		node.ports.web,
+		"POST",
+		"/tavla/v1/chat/completions",
+		Some(r#"{"messages":[]}"#),
+	);
+	assert_eq!(status, 403, "the door hands /tavla/* to tavla");
 
 	// The version the front door toasts, and the formats that ride heads
 	let (status, body) = request(node.ports.web, "GET", "/version", None);

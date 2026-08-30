@@ -5,6 +5,11 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Context provided to tools during execution.
 ///
+/// Carries who is asking (`user`, `ip`, `admin`, their `auth_cookie`)
+/// because tools act *for* that user: `gen_image` posts its output to media
+/// with the user's own token, so the image is their record, and vreji logs
+/// name them.
+///
 /// `progress` is an optional channel for tools to report multi-step status
 /// updates mid-execution (e.g. "rewriting prompt…", "generating image…").
 /// Each update is a JSON object sent as a `tool_progress` SSE event.
@@ -15,16 +20,27 @@ pub struct ToolContext {
 	pub image_gen_url: String,
 	/// Smaller/faster model endpoint, used for auxiliary tasks (e.g. prompt rewriting).
 	pub upstream_small_url: String,
+	/// Where media listens; generated images land there. `None` = no media
+	/// on this box, `gen_image` refuses.
+	pub media_url: Option<String>,
 	/// Engines the embedded metasearch queries (searxng-rs engine names).
 	pub search_engines: Vec<String>,
 	/// Host whose reachability `system_info` reports.
 	pub probe_host: String,
-	/// Whitelist of tool names. Empty means all tools allowed.
+	/// Whitelist of tool names (see `tools::find` for the rule).
 	pub tool_whitelist: Vec<String>,
-	/// Enables the `woman` style (NSFW) in `gen_image`.
-	pub nsfw: bool,
+	/// Who is asking, off the verified token.
+	pub user: String,
+	/// …and whether their token carries the admin flag (gates `execute`).
+	pub admin: bool,
+	/// The user's own `auth` token, forwarded when tavla acts for them.
+	pub auth_cookie: Option<String>,
+	/// The client address, for vreji records.
+	pub ip: Option<std::net::IpAddr>,
 	/// Optional channel for mid-execution progress updates (JSON values).
-	progress: Option<UnboundedSender<Value>>,
+	/// Set through [`ToolContext::with_progress`]; public only so the proxy
+	/// can build a context with struct syntax + `Default`.
+	pub progress: Option<UnboundedSender<Value>>,
 }
 
 impl std::fmt::Debug for ToolContext {
@@ -32,36 +48,19 @@ impl std::fmt::Debug for ToolContext {
 		f.debug_struct("ToolContext")
 			.field("image_gen_url", &self.image_gen_url)
 			.field("upstream_small_url", &self.upstream_small_url)
+			.field("media_url", &self.media_url)
 			.field("search_engines", &self.search_engines)
 			.field("probe_host", &self.probe_host)
 			.field("tool_whitelist", &self.tool_whitelist)
-			.field("nsfw", &self.nsfw)
+			.field("user", &self.user)
+			.field("admin", &self.admin)
+			.field("ip", &self.ip)
 			.field("progress", &self.progress.is_some())
 			.finish()
 	}
 }
 
 impl ToolContext {
-	/// Construct from the app config fields (no progress channel).
-	pub fn new(
-		image_gen_url: String,
-		upstream_small_url: String,
-		search_engines: Vec<String>,
-		probe_host: String,
-		tool_whitelist: Vec<String>,
-		nsfw: bool,
-	) -> Self {
-		Self {
-			image_gen_url,
-			upstream_small_url,
-			search_engines,
-			probe_host,
-			tool_whitelist,
-			nsfw,
-			progress: None,
-		}
-	}
-
 	/// Set the progress channel. Called by the executor before running a tool.
 	pub fn with_progress(mut self, tx: UnboundedSender<Value>) -> Self {
 		self.progress = Some(tx);

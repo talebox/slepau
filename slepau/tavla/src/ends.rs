@@ -1,4 +1,4 @@
-//! Axum endpoints: generated image/chart serving and upstream passthrough.
+//! Axum endpoints: generated chart serving and upstream passthrough.
 
 use axum::{
 	body::Body,
@@ -34,22 +34,20 @@ async fn serve_data_file(dir: &str, id: String, missing: &'static str) -> Respon
 		.into_response()
 }
 
-pub async fn serve_image(Path(image_id): Path<String>) -> Response {
-	serve_data_file("images", image_id, "Image not found").await
-}
-
 pub async fn serve_chart(Path(chart_id): Path<String>) -> Response {
 	serve_data_file("charts", chart_id, "Chart not found").await
 }
 
 /// Forward the request upstream unchanged (OpenAI API + llama.cpp extras).
 pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
+	// Both spellings arrive here; upstream only knows the bare one.
 	let path = req
 		.uri()
 		.path_and_query()
 		.map(|pq| pq.as_str())
 		.unwrap_or("");
-	let upstream = format!("{}{}", state.config.upstream.url, path);
+	let path = path.strip_prefix("/tavla").unwrap_or(path);
+	let upstream = format!("{}{}", state.config.upstream_url, path);
 	let method = req.method().clone();
 
 	// Prepare headers: drop host and content-length (reqwest recomputes them)

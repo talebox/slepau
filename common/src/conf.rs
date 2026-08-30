@@ -58,8 +58,9 @@ use crate::utils::pool_dataset;
 
 /// Every slepau there is. [`Conf::of`] accepts these names and no others,
 /// so `CHNUK_DB_PATH` fails loudly instead of silently defaulting.
-pub const SERVICES: [&str; 7] =
-	["auth", "chunk", "media", "vreji", "samn", "zarci", "lasna"];
+pub const SERVICES: [&str; 8] = [
+	"auth", "chunk", "media", "vreji", "samn", "zarci", "lasna", "tavla",
+];
 
 /// One service's slice of the process environment, plus the per-service
 /// state that used to be a global static. Resolved once, on [`Conf::of`].

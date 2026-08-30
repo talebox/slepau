@@ -1,5 +1,6 @@
 use std::{
 	fs::{self, File},
+	path::PathBuf,
 	time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,8 +16,21 @@ use crate::config::data_dir;
 /// Default "to" value for conversations (configurable in future)
 const DEFAULT_TO: &str = "localhost";
 
-pub fn save_conversation(tree: &ConversationTree) -> std::io::Result<()> {
-	let dir = data_dir().join("conversations");
+/// Where `user`'s conversations live. Conversations are per-user: whose
+/// token asked is whose transcript loads, never one global dir.
+///
+/// Usernames come out of a verified token and match auth's username regex,
+/// but a path component is a path component — refuse separators anyway.
+fn user_dir(user: &str) -> PathBuf {
+	assert!(
+		!user.is_empty() && !user.contains(['/', '\\', '.']),
+		"'{user}' isn't a username"
+	);
+	data_dir().join("conversations").join(user)
+}
+
+pub fn save_conversation(user: &str, tree: &ConversationTree) -> std::io::Result<()> {
+	let dir = user_dir(user);
 	if !dir.exists() {
 		fs::create_dir_all(&dir)?;
 	}
@@ -26,11 +40,15 @@ pub fn save_conversation(tree: &ConversationTree) -> std::io::Result<()> {
 	let md_path = dir.join(format!("{}.md", tree.id));
 	fs::write(md_path, md_content)?;
 
+	// The reference registry rides the save: media learns what this
+	// conversation now points at (crate::claims).
+	crate::claims::notify_saved();
+
 	Ok(())
 }
 
-pub fn load_conversation(id: &str) -> std::io::Result<ConversationTree> {
-	let conv_dir = data_dir().join("conversations");
+pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTree> {
+	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
 	// Try to load from Markdown first
@@ -47,7 +65,7 @@ pub fn load_conversation(id: &str) -> std::io::Result<ConversationTree> {
 		let tree: ConversationTree = serde_json::from_reader(f)?;
 
 		// Migrate: Save as Markdown
-		let _ = save_conversation(&tree);
+		let _ = save_conversation(user, &tree);
 
 		return Ok(tree);
 	}
@@ -68,6 +86,7 @@ fn generate_from(ip: &str, user_agent: Option<&str>) -> String {
 }
 
 pub fn get_or_create_conversation(
+	user: &str,
 	ip: &str,
 	initial_message: &str,
 	user_agent: Option<String>,
@@ -91,7 +110,7 @@ pub fn get_or_create_conversation(
 		let val = u32::from_le_bytes(hash[0..4].try_into().unwrap());
 		let id = u32_to_proquint(val);
 
-		if let Ok(mut tree) = load_conversation(&id) {
+		if let Ok(mut tree) = load_conversation(user, &id) {
 			// Match heuristic
 			let mut match_found = false;
 

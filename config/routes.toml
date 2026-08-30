@@ -77,6 +77,17 @@ media = true
 optional = true
 pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
 
+[slepau.tavla]
+port = 4008
+app = true
+# The chat embeds what it makes: generated images are media records
+# (`/media/<id>`), so tavla's doors route media too.
+media = true
+pages = { "= /" = "tavla/index.html" }
+# No `stream`: tavla's turns ride SSE on the plain api proxy, and the
+# service marks its own responses `X-Accel-Buffering: no` so nginx doesn't
+# pool the tokens — nothing here has to know it streams.
+
 # The front door: the default_server / `talebox` host, in the path shape.
 # The union of what `talebox.conf` and `monolithic.conf` exposed by hand,
 # minus the lasna relay (which is its own server block).
@@ -85,7 +96,7 @@ pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
 root = "talebox"
 # Which slepau are routed by path here. Optional ones are deliberately
 # absent: a route to a service the build doesn't carry is a 502.
-slepau = ["auth", "chunk", "media", "vreji"]
+slepau = ["auth", "chunk", "media", "vreji", "tavla"]
 # `/play` is the sandbox the design docs are settled in — the palette, the
 # chrome's motion, and the islands' motion, all under one roof. A gate, not a
 # destination: when the knobs stop moving the values land in the code and the

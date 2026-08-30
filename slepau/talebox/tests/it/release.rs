@@ -64,6 +64,7 @@ struct Ports {
 	auth: u16,
 	chunk: u16,
 	media: u16,
+	tavla: u16,
 	vreji: u16,
 	web: u16,
 }
@@ -74,6 +75,7 @@ impl Ports {
 			auth: free_port(),
 			chunk: free_port(),
 			media: free_port(),
+			tavla: free_port(),
 			vreji: free_port(),
 			web: free_port(),
 		}
@@ -150,6 +152,8 @@ fn node_command_at(program: &Path, dir: &Path, ports: &Ports) -> Command {
 		.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
 		.env("MEDIA_MEDIA_FOLDER", p("media"))
 		.env("MEDIA_CACHE_FOLDER", p("media_cache"))
+		.env("TAVLA_SOCKET", format!("127.0.0.1:{}", ports.tavla))
+		.env("TAVLA_DATA_FOLDER", p("tavla"))
 		.env("VREJI_SOCKET", format!("127.0.0.1:{}", ports.vreji))
 		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", ports.web))
 		.env("TALEBOX_WEB_DIST", p("dist"))

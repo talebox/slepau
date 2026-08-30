@@ -1,7 +1,14 @@
 //! Image generation tool using ComfyUI.
+//!
+//! Generated images are not derivable — same prompt, different image — so
+//! they never land in tavla's data dir. Each one is POSTed to media **with
+//! the asking user's own token**: the image becomes that user's curated
+//! media record, the conversation references it as `/media/<id>`, and the
+//! claims reconciler (`crate::claims`) keeps media's GC off the bytes.
 
-use std::{collections::HashMap, fs};
+use std::collections::HashMap;
 
+use common::proquint::Quintable;
 use phf::phf_map;
 use rand::RngExt;
 use serde_json::{Map, Value, json};
@@ -10,9 +17,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::http_client;
-use crate::{
-	config::data_dir, conversation::u32_to_proquint, engine::context::ToolContext,
-};
+use crate::engine::context::ToolContext;
 
 // ============================================================================
 // Tool Definition
@@ -93,15 +98,15 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		.unwrap_or(1)
 		.clamp(1, 4) as u32;
 
-	// The `woman` style (NSFW LoRAs + explicit rewriting) is gated behind the
-	// `nsfw` config flag. Coerce to "none" when disabled so even a stale schema
-	// or a model that ignores the enum can't bypass it.
+	// The `woman` style (NSFW LoRAs + explicit rewriting) is off: nsfw is a
+	// claim someday, not a server config. Coerced here too so even a stale
+	// schema or a model that ignores the enum can't reach it.
 	let style_raw = args
 		.get("style")
 		.and_then(|v| v.as_str())
 		.unwrap_or("none")
 		.to_string();
-	let style = if style_raw == "woman" && !ctx.nsfw {
+	let style = if style_raw == "woman" {
 		"none".to_string()
 	} else {
 		style_raw
@@ -140,6 +145,12 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 	if image_gen_url.is_empty() {
 		return json!({"error": "Image generation URL is not configured."});
 	}
+	let Some(media_url) = ctx.media_url.as_deref() else {
+		return json!({"error": "No media service on this box; an image needs a media record to live in."});
+	};
+	let Some(auth_cookie) = ctx.auth_cookie.as_deref() else {
+		return json!({"error": "No session to own the image."});
+	};
 
 	let parsed_url = match Url::parse(image_gen_url) {
 		Ok(url) => url,
@@ -278,27 +289,44 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 		}
 	}
 
-	let dir = data_dir().join("images");
-	if !dir.exists() {
-		fs::create_dir_all(&dir).unwrap_or(());
-	}
-
+	// Each image becomes the user's media record — their token, their file.
+	// Media answers with the record, whose `id` is the proquint the
+	// conversation (and the UI) reference it by.
 	let mut result_images = Vec::new();
-	// Short human-readable ID per image (e.g. "lipug-mutap"): long digit
-	// strings get mistranscribed when the LLM copies the URL into its markdown
-	// reply. Each image in a batch gets its own ID (no index suffix).
-
-	for img_bytes in images_output.iter() {
-		let id = u32_to_proquint(rand::rng().random_range(0..=u32::MAX));
-		let local_filename = format!("{}.png", id);
-		let path = dir.join(&local_filename);
-		if fs::write(&path, img_bytes).is_ok() {
-			result_images.push(json!({
-				"id": id,
-				// Relative URL: the frontend is served from the same origin
-				"url": format!("/images/{}", local_filename)
-			}));
+	for (i, img_bytes) in images_output.iter().enumerate() {
+		let size = img_bytes.len() as u64;
+		let res = http_client()
+			.post(format!("{}/media", media_url.trim_end_matches('/')))
+			.header(reqwest::header::COOKIE, format!("auth={auth_cookie}"))
+			.header(
+				reqwest::header::CONTENT_DISPOSITION,
+				format!("attachment; filename=\"tavla_{}_{}.png\"", prompt_id, i + 1),
+			)
+			// The chain is local and tavla speaks for itself
+			// (`common::client_ip`).
+			.header("x-real-ip", "127.0.0.1")
+			.body(img_bytes.clone())
+			.send();
+		let media: Value = match res.and_then(|r| r.error_for_status()) {
+			Ok(r) => r.json().unwrap_or_default(),
+			Err(e) => {
+				log::error!("couldn't hand a generated image to media: {e}");
+				result_images.push(json!({"error": format!("Couldn't save the image: {e}")}));
+				continue;
+			},
+		};
+		let Some(id) = media.get("id").and_then(|v| v.as_str()).map(String::from) else {
+			result_images.push(json!({"error": "Media answered without an id."}));
+			continue;
+		};
+		if let (Some(ip), Ok(id_u64)) = (ctx.ip, u64::from_quint(&id)) {
+			common::vreji::log_actor_id_bytes("tavla_image", ip, &ctx.user, id_u64, size);
 		}
+		result_images.push(json!({
+			"id": id,
+			// Relative URL: every door routes media on the same origin
+			"url": format!("/media/{}", id)
+		}));
 	}
 
 	json!(result_images)

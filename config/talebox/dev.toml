@@ -33,6 +33,16 @@ MEDIA_CACHE_FOLDER=".tmp/node/media_cache"
 VREJI_SOCKET="0.0.0.0:4004"
 VREJI_URL="http://localhost:4004"
 
+TAVLA_SOCKET="0.0.0.0:4008"
+TAVLA_URL="http://localhost:4008"
+TAVLA_DATA_FOLDER=".tmp/node/tavla"
+# Inference stays a configured URL, never a placement concern.
+TAVLA_UPSTREAM_URL="http://tarak:8079"
+TAVLA_UPSTREAM_SMALL_URL="http://rubendpc:8078"
+TAVLA_IMAGE_GEN_URL="http://rubendpc:8188"
+# Generated images land in media as the asking user's records; tavla finds
+# media through the bare MEDIA_SOCKET above, like chunk's claims poster.
+
 # Optional, and off unless the binary was built --features samn/zarci.
 SAMN_SOCKET="0.0.0.0:4005"
 SAMN_URL="http://localhost:4005"

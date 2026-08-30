@@ -7,6 +7,7 @@
 //! | `auth` | always | the node's front door and every other service's authority |
 //! | `chunk` | always | the family's notes; the app's one connection home |
 //! | `media` | always | the family's photos |
+//! | `tavla` | always | the family's LLM chat; inference stays a configured URL, never a placement concern |
 //! | `vreji` | always | the records the safety screen reads, and every service writes |
 //! | `samn` | `--features samn` | talks to an nRF24/CC1101 over `/dev/gpiochip0`; a family node has no radio, and `radio_service` on a box without one is a boot-time panic waiting to happen |
 //! | `zarci` | `--features zarci` | a store-management backend. Not family estate; nothing in the walkthrough touches it |
@@ -71,6 +72,13 @@ pub fn carried() -> Vec<Carried> {
 			name: media::serve::SERVICE,
 			has_db: true,
 			build: |rx| Box::pin(media::serve::build(rx)),
+		},
+		Carried {
+			name: tavla::serve::SERVICE,
+			// tavla's savefiles are markdown under TAVLA_DATA_FOLDER, not a
+			// DB/cache/pool of its own — like vreji, only SOCKET must differ
+			has_db: false,
+			build: |rx| Box::pin(tavla::serve::build(rx)),
 		},
 		Carried {
 			name: vreji::serve::SERVICE,

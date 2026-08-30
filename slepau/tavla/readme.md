@@ -1,35 +1,44 @@
 # tavla
 
 An OpenAI-compatible LLM proxy with local tool execution (web search, charts,
-image gen via ComfyUI, weather, shell, …) and a Svelte chat app
-(`web/apps/tavla`). It sits in front of any OpenAI-compatible backend
-(llama.cpp et al.) and gives it function calling even when the backend has
-none. Conversations persist as branching trees serialized to Markdown
-(`docs/conversation_format.txt`).
+image gen via ComfyUI, weather, …) and a Svelte chat app (`web/apps/tavla`,
+a shell island at `/app/tavla`). It sits in front of any OpenAI-compatible
+backend (llama.cpp et al.) and gives it function calling even when the
+backend has none. Conversations persist as branching trees serialized to
+Markdown (`docs/conversation_format.txt`), one folder per user.
 
-## Not wired in yet
-
-Tavla is **not a workspace member** — it keeps edition 2024 and newer deps
-(reqwest 0.13, rand 0.10, …) until the workspace catches up. The empty
-`[workspace]` in `Cargo.toml` keeps it standalone; the wire-in checklist
-lives right above it. Until then it also isn't in `config/routes.toml`, so
-no lane routes to it and it serves its own web dist as a fallback.
+A slepau like the others: `auth`'s cookie decides who is asking, nginx (or
+the node's own front door) serves the web dist and routes `/tavla/` here
+(`config/routes.toml`, port 4008), and the one binary carries it alongside
+auth/chunk/media/vreji.
 
 ## Running it
 
 ```sh
-cp config.example.toml config.toml   # set your upstream (gitignored)
-cargo run                            # from slepau/tavla; binds :9001
+nu -c 'source scripts/source.nu; dev service tavla'   # config/tavla/dev.toml
+# or the whole box:
+nu -c 'source scripts/source.nu; dev up auth chunk media tavla'
 ```
 
-The web app builds with the rest (`yarn watch` in `web/`, target `tavla`);
-in debug the service serves it from `web/dist_watch`. Data (conversations,
-generated charts/images, `system_prompt.md` override) lives in `.tmp/tavla`
-in debug, `./data` in release — `TAVLA_DATA` overrides.
+The web app builds with the rest (`yarn watch` in `web/`, target `tavla`).
+Data (conversations, generated charts, `system_prompt.md` override) lives in
+`.tmp/tavla` in debug, `./data` in release — `TAVLA_DATA_FOLDER` overrides.
 
-Env overrides: `TAVLA_HOST`, `TAVLA_PORT`, `TAVLA_UPSTREAM_URL`,
-`TAVLA_UPSTREAM_SMALL_URL`, `TAVLA_CONFIG`, `TAVLA_WEB`.
+Env (via `common::conf`, `TAVLA_{NAME}` then `{NAME}`): `SOCKET`, `URL`,
+`DATA_FOLDER`, `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`,
+`MEDIA_URL`/`MEDIA_SOCKET`, `SEARCH_ENGINES`, `MAX_ITERATIONS`,
+`PROBE_HOST`, `TOOL_WHITELIST`.
 
-Zero auth, by design: it trusts its network. Keep it on loopback/LAN, or put
-the front door (or basic auth) in front of it — proper household auth comes
-with the wire-in.
+## The sharp edges, decided
+
+- **`execute` is admin-only or nobody**: it has to be named in
+  `TOOL_WHITELIST` *and* the asking token has to carry the admin flag.
+  The default whitelist never includes it.
+- **`nsfw` is a claim someday, not a server config**: the `woman` style is
+  stripped from the schema and coerced off for everyone.
+- **Generated images go to media, not tavla's data dir**: `gen_image`
+  POSTs each image to media with the asking user's own token, the
+  conversation references `/media/<id>`, and `src/claims.rs` keeps media's
+  reference registry told so GC keeps the bytes. Charts stay tavla's own
+  files (`/tavla/charts/…`) — they are derivable from the transcript, so
+  they aren't records the way images are.

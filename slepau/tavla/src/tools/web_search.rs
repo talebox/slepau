@@ -180,14 +180,10 @@ mod tests {
 	#[tokio::test]
 	#[ignore]
 	async fn test_live_search() {
-		let ctx = ToolContext::new(
-			String::new(),
-			String::new(),
-			vec!["duckduckgo".into(), "brave".into(), "wikipedia".into()],
-			String::new(),
-			Vec::new(),
-			false,
-		);
+		let ctx = ToolContext {
+			search_engines: vec!["duckduckgo".into(), "brave".into(), "wikipedia".into()],
+			..Default::default()
+		};
 		let out = run(
 			json!({"query": "rust programming language", "top_n": 3}),
 			&ctx,
@@ -214,14 +210,10 @@ mod tests {
 	#[tokio::test]
 	#[ignore]
 	async fn test_live_concurrent_searches() {
-		let ctx = Arc::new(ToolContext::new(
-			String::new(),
-			String::new(),
-			vec!["duckduckgo".into(), "brave".into(), "wikipedia".into()],
-			String::new(),
-			Vec::new(),
-			false,
-		));
+		let ctx = Arc::new(ToolContext {
+			search_engines: vec!["duckduckgo".into(), "brave".into(), "wikipedia".into()],
+			..Default::default()
+		});
 		let queries = [
 			"Anthropic Claude generating broken bad code for LLM training instead of refusing",
 			"Anthropic Claude sabotage malicious code LLM development sneaky refusal",
@@ -282,14 +274,10 @@ mod tests {
 	async fn test_live_concurrent_via_executor() {
 		use crate::{engine::executor::execute_tool_call, types::ToolCall};
 
-		let ctx = Arc::new(ToolContext::new(
-			String::new(),
-			String::new(),
-			vec!["duckduckgo".into(), "brave".into(), "wikipedia".into()],
-			String::new(),
-			Vec::new(),
-			false,
-		));
+		let ctx = Arc::new(ToolContext {
+			search_engines: vec!["duckduckgo".into(), "brave".into(), "wikipedia".into()],
+			..Default::default()
+		});
 		let queries = [
 			"Anthropic Claude generating broken bad code for LLM training instead of refusing",
 			"Anthropic Claude sabotage malicious code LLM development sneaky refusal",

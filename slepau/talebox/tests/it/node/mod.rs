@@ -103,6 +103,7 @@ pub struct Ports {
 	pub auth: u16,
 	pub chunk: u16,
 	pub media: u16,
+	pub tavla: u16,
 	pub vreji: u16,
 	pub web: u16,
 }
@@ -113,6 +114,7 @@ impl Ports {
 			auth: free_port(),
 			chunk: free_port(),
 			media: free_port(),
+			tavla: free_port(),
 			vreji: free_port(),
 			web: free_port(),
 		}
@@ -248,6 +250,7 @@ impl Spawn {
 				auth: node.ports.auth,
 				chunk: node.ports.chunk,
 				media: node.ports.media,
+				tavla: node.ports.tavla,
 				vreji: node.ports.vreji,
 				web: node.ports.web,
 			},
@@ -340,6 +343,8 @@ impl Spawn {
 			.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
 			.env("MEDIA_MEDIA_FOLDER", p("media"))
 			.env("MEDIA_CACHE_FOLDER", p("media_cache"))
+			.env("TAVLA_SOCKET", format!("127.0.0.1:{}", self.ports.tavla))
+			.env("TAVLA_DATA_FOLDER", p("tavla"))
 			.env("VREJI_SOCKET", format!("127.0.0.1:{}", self.ports.vreji))
 			.env(
 				"TALEBOX_WEB_SOCKET",

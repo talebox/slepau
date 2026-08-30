@@ -23,7 +23,7 @@ use common::conf::Conf;
 
 /// The slepau the one binary carries by default (`serve::carried`), in
 /// the order it builds them.
-const CARRIED: [&str; 4] = ["auth", "chunk", "media", "vreji"];
+const CARRIED: [&str; 5] = ["auth", "chunk", "media", "tavla", "vreji"];
 
 fn repo(rest: &str) -> PathBuf {
 	PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(rest)
@@ -84,9 +84,10 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	for service in CARRIED {
 		let conf = carried(service, &env);
 		for (name, value) in per_service(&conf) {
-			// vreji has no DB of its own — its records are sonnerie's,
-			// under the one DB_PATH_LOG — so it is allowed to fall back
-			if service == "vreji" && name != "SOCKET" {
+			// vreji has no DB of its own — its records are sonnerie's, under
+			// the one DB_PATH_LOG — and tavla's savefiles are markdown under
+			// TAVLA_DATA_FOLDER, so both are allowed to fall back
+			if matches!(service, "vreji" | "tavla") && name != "SOCKET" {
 				continue;
 			}
 			if let Some(other) = seen.insert((name, value.clone()), service) {
@@ -119,7 +120,7 @@ fn the_pool_is_one_folder_for_the_box() {
 		shared.contains_key("POOL_FOLDER"),
 		"config/dev.toml sets the one pool"
 	);
-	for service in ["auth", "chunk", "media", "vreji", "samn", "zarci"] {
+	for service in ["auth", "chunk", "media", "tavla", "vreji", "samn", "zarci"] {
 		let per = read_env(&format!("config/{service}/dev.toml"));
 		assert!(
 			!per.contains_key("POOL_FOLDER"),

@@ -1,18 +1,23 @@
 //! tavla, as a library.
 //!
-//! `main.rs` is a shim over [`run`]; at wire-in [`build`] grows the
-//! `common::node::Slepau` shape (shutdown receiver, `common::conf` config)
-//! and the `talebox` bin calls the same function.
+//! `main.rs` is a shim over [`build`] and the `talebox` bin calls the same
+//! function, so there is one copy of tavla's wiring. No static serving and
+//! no CORS here: nginx (or the node's own front door) serves the web dist
+//! and terminates the doors — a slepau answers its API and nothing else.
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
 	Router,
+	middleware::from_fn,
 	routing::{any, get, post},
 };
-use tower_http::services::{ServeDir, ServeFile};
+use common::{conf::Conf, node::Slepau};
+use log::warn;
+use tokio::sync::watch;
 
 use crate::{
+	claims,
 	config::{AppConfig, build_http_client},
 	ends, proxy,
 };
@@ -25,7 +30,12 @@ pub const GREETING: &str = "\
 	I'm a rusty HTTP slepau\n\
 	that aims to be self contained.\n\
 	\n\
+	Cookie `auth` tells me who you are 😉\n\
+	\n\
 	";
+
+/// tavla's slice of the environment: `TAVLA_SOCKET`, else `SOCKET`, …
+pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Shared handler state: the config and the one pooled HTTP client
 /// (connection pooling only works when reused).
@@ -35,77 +45,44 @@ pub struct AppState {
 	pub client: reqwest::Client,
 }
 
-/// Where the built web apps live: `TAVLA_WEB` override, the repo's
-/// `web/dist_watch` in debug, `./web` in release.
-///
-/// Standalone-only: once tavla is in `routes.toml` the front door serves
-/// these pages and this fallback goes away.
-fn web_dist() -> PathBuf {
-	if let Ok(dir) = std::env::var("TAVLA_WEB") {
-		return PathBuf::from(dir);
+pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
+	let conf = conf();
+	let config = AppConfig::from_env();
+	if config.upstream_url.is_empty() {
+		warn!("No TAVLA_UPSTREAM_URL; chat turns will answer with an error.");
 	}
-
-	#[cfg(debug_assertions)]
-	return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/dist_watch");
-
-	#[cfg(not(debug_assertions))]
-	PathBuf::from("web")
-}
-
-/// Build tavla's router.
-pub fn build(config: AppConfig) -> Router {
+	if config.media_url.is_none() {
+		warn!(
+			"No MEDIA_URL/MEDIA_SOCKET; gen_image is off (an image needs a \
+			 media record to live in)."
+		);
+	}
 	let state = AppState {
 		config: Arc::new(config),
 		client: build_http_client(),
 	};
 
-	let dist = web_dist();
-	if !dist.join("tavla/index.html").exists() {
-		log::warn!(
-			"web app not built at {} (run `yarn watch` in web/)",
-			dist.display()
-		);
-	}
+	// The reference registry's keeper: states what conversations reference
+	// to media, so GC keeps the generated images alive (docs/anchor.md M0d).
+	let claims = tokio::spawn(claims::claims_service(shutdown_rx.clone()));
 
-	Router::new()
+	// Both spellings, like media: nginx and the front door strip `/tavla/`,
+	// a direct dev port doesn't.
+	let app = Router::new()
 		.route("/v1/chat/completions", post(proxy::chat_endpoint))
-		.route("/images/{image_id}", get(ends::serve_image))
+		.route("/tavla/v1/chat/completions", post(proxy::chat_endpoint))
+		// Charts stay tavla's own files: they are derivable (the data lives
+		// in the transcript), so they aren't records the way images are.
 		.route("/charts/{chart_id}", get(ends::serve_chart))
-		// Forward the rest of the OpenAI-compatible API (and llama.cpp extras) upstream
+		.route("/tavla/charts/{chart_id}", get(ends::serve_chart))
+		// The rest of the OpenAI-compatible surface, proxied upstream
+		// unchanged (model lists and llama.cpp extras).
 		.route("/v1/{*rest}", any(ends::forward))
-		.route("/health", any(ends::forward))
-		.route("/props", any(ends::forward))
-		// Serve the built web app for everything else (standalone-only, see web_dist)
-		.nest_service("/web", ServeDir::new(&dist))
-		.fallback_service(ServeFile::new(dist.join("tavla/index.html")))
-		.with_state(state)
-}
+		.route("/tavla/v1/{*rest}", any(ends::forward))
+		// Every route: tavla has no public face — who is asking decides
+		// whose conversations load and which tools exist.
+		.layer(from_fn(auth::validate::authenticate))
+		.with_state(state);
 
-/// Load config, bind, serve. What `main.rs` runs.
-pub async fn run() {
-	env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-		.init();
-	print!("{}", GREETING);
-
-	let config = match AppConfig::load() {
-		Ok(c) => c,
-		Err(e) => {
-			log::error!("{}", e);
-			return;
-		},
-	};
-	let addr = format!("{}:{}", config.server.host, config.server.port);
-	let app = build(config);
-
-	let listener = tokio::net::TcpListener::bind(&addr)
-		.await
-		.unwrap_or_else(|e| panic!("can't listen on {}: {}", addr, e));
-	log::info!("Listening on {}", addr);
-
-	axum::serve(
-		listener,
-		app.into_make_service_with_connect_info::<SocketAddr>(),
-	)
-	.await
-	.unwrap();
+	Slepau::bind(conf, app, vec![claims], Box::new(|| {})).await
 }

@@ -37,6 +37,13 @@ mod tmp;
 // The suites, cheapest first — the order a reader should meet them in, not
 // the order they run in.
 mod adopt;
+// The blind hunt against the anchor's promises (AGENTS.md, "The blind
+// rule"): authored from docs/anchor.md + docs/lanli.md and the harness
+// alone, never from the implementations. A red cell here is a finding,
+// not a broken test.
+mod anchor_blind_filing;
+mod anchor_blind_ingest;
+mod anchor_blind_progra;
 mod cli;
 mod config_audit;
 mod doc;

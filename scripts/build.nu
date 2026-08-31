@@ -4,6 +4,25 @@
 
 use env.nu *
 
+# The `profile`/`build_args` pair every lane derives from one `--release`
+# flag — cargo's profile directory name and the args that select it, in one
+# place (docs/dedup_2026-08-30.md 2.7).
+export def cargo_profile [release: bool]: nothing -> record {
+	if $release { {profile: "release", args: ["--release"]} } else { {profile: "debug", args: []} }
+}
+
+# Where `build node` / `build dacru` leave their artifact dirs, keyed on the
+# bare/host build having no suffix (docs/dedup_2026-08-30.md 1.6). release.nu
+# asks here rather than re-deriving, so a convention change can't build a
+# binary and then fail to find it — or seal a stale one.
+export def node_out_dir [target: string = ""]: nothing -> string {
+	if $target == "" { "out/bin_node" } else { $"out/bin_node_($target)" }
+}
+
+export def dacru_out_dir [target: string = ""]: nothing -> string {
+	if $target == "" { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
+}
+
 # The production web bundles, into `web/dist` — the canonical UI every
 # downstream reads (the rendered nginx roots, `build node`'s embed, the
 # Tauri shell's `app/dist`). `web/package.json` targets `dist_watch` (the
@@ -123,7 +142,7 @@ export def "build node" [--target: string = "", --features: string = ""] {
 	mut feats = "embed-web"
 	if $features != "" { $feats = $"($feats),($features)" }
 	mut args = [--release --bin talebox --features $feats]
-	let dir = if $target == "" { "out/bin_node" } else { $"out/bin_node_($target)" }
+	let dir = (node_out_dir $target)
 	if $target != "" { $args = ($args | append [--target $target]) }
 
 	mkdir $dir
@@ -139,7 +158,7 @@ export def "build dacru" [--target: string = ""] {
 	load_env_prod
 
 	mut args = [--release --bin dacru]
-	let dir = if $target == "" { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
+	let dir = (dacru_out_dir $target)
 	if $target != "" { $args = ($args | append [--target $target]) }
 
 	mkdir $dir

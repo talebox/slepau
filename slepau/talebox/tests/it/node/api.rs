@@ -10,9 +10,25 @@
 //! `chunk` call things. A suite reading `revoke_member(&box_, …)` should not
 //! have to scroll past a pty to find it.
 
+use client::conn::Config;
 use serde_json::json as j;
 
-use super::{Node, cookie_of, json, request};
+use super::{Node, SUPER, cookie_of, json, request};
+
+/// A door at the box's **front door** — the URL a `dacru login` would have
+/// saved — with `stream` picking the app (`"/media/stream"`,
+/// [`client::facets::STREAM`], …). One constructor for what used to be
+/// `mount_hosts::door_config` vs `mount_facets::lanli_config`, which
+/// differed only in the stream (docs/dedup_2026-08-30.md 2.17).
+pub fn door_config(box_: &Node, stream: &str) -> Config {
+	Config {
+		node: box_.door(),
+		stream: stream.into(),
+		brotli: false,
+		primary: false,
+		pocket: None,
+	}
+}
 
 /// The first `POST /register` on an empty DB is the bootstrap arm: it mints
 /// the super. It hands back a sentence, not a session — the login is
@@ -24,6 +40,16 @@ pub fn super_admin(box_: &Node, user: &str, pass: &str) -> String {
 	assert_eq!(status, 200, "bootstrapping the super admin:\n{res}");
 	login_admin(box_, user, pass)
 }
+
+/// [`super_admin`] with [`super::SUPER`] — the bootstrap every gate-off
+/// suite opens with, sourced once instead of the pair spelled ~28×
+/// (docs/dedup_2026-08-30.md 2.21).
+pub fn super_cookie(box_: &Node) -> String { super_admin(box_, SUPER.0, SUPER.1) }
+
+/// [`login`] as the same super on a box already past its ceremony — a
+/// [`super::founded`] box (which minted [`super::SUPER`] at the terminal)
+/// or a reboot (docs/dedup_2026-08-30.md 2.21).
+pub fn login_super(box_: &Node) -> String { login(box_, SUPER.0, SUPER.1) }
 
 /// One door for everyone now — the record says what you are. Kept beside
 /// [`login`] so a suite still reads "the admin signs in" where it means to.

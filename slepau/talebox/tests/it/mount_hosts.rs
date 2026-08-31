@@ -33,30 +33,26 @@ use crate::{
 };
 
 /// A media-door config at the box's front door — the URL a `dacru login`
-/// would have saved. Shared with `mount_tree`, which writes where this
-/// suite reads.
+/// would have saved, on the one constructor (`node::door_config`,
+/// docs/dedup_2026-08-30.md 2.17). Shared with `mount_tree`, `mount_facets`
+/// and `filing`, which write and read where this suite reads.
 pub(crate) fn door_config(box_: &Node) -> Config {
-	Config {
-		node: box_.door(),
-		stream: "/media/stream".into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
+	node::door_config(box_, "/media/stream")
 }
 
 /// A hosts room the way `dacru mount` builds one: the door, the token,
 /// a blob cache under the data dir (shared with the tree room in the
 /// real mount — here it stands alone).
 fn room_at(box_: &Node, cookie: &str, cache_dir: &Path, quota: u64) -> HostsRoom {
-	let token = cookie
-		.strip_prefix("auth=")
-		.expect("an auth cookie")
-		.to_string();
 	let cache = Arc::new(Mutex::new(
 		BlobCache::open(cache_dir, quota).expect("a blob cache dir"),
 	));
-	HostsRoom::new(door_config(box_), Some(token), cache).expect("a hosts room")
+	HostsRoom::new(
+		door_config(box_),
+		Some(node::token_of(cookie).into()),
+		cache,
+	)
+	.expect("a hosts room")
 }
 
 /// Walks a `/`-separated path down from `hosts/`, one lookup per
@@ -89,7 +85,7 @@ fn base_rel(root: &Path) -> String {
 #[test]
 fn the_old_laptop_reads_back_and_a_crawler_earns_metadata_only() {
 	let mut box_ = Spawn::new("mount_hosts", "read").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	let scratch = TmpDir::new("mount_hosts", "read_home");
 	let root = scratch.join("home");
@@ -181,9 +177,9 @@ fn the_old_laptop_reads_back_and_a_crawler_earns_metadata_only() {
 #[test]
 fn a_100k_file_dir_lists_with_a_dozen_calls() {
 	let mut box_ = Spawn::new("mount_hosts", "wide").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("mount_hosts", "wide_cache");
-	let token = cookie.strip_prefix("auth=").expect("an auth cookie");
+	let token = node::token_of(&cookie);
 	let cfg = door_config(&box_);
 
 	const N: usize = 100_000;

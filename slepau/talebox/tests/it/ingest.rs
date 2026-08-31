@@ -63,16 +63,16 @@ pub(crate) struct Dacru {
 }
 
 pub(crate) fn dacru_at(data: &Path, dir: &Path) -> Dacru {
-	let exe = std::env::current_exe().expect("this test binary knows itself");
-	let mut child = Command::new(exe)
-		.args(["ingest::dacru_child", "--exact", "--nocapture"])
-		.env("IT_DACRU_DATA", data)
-		.env("IT_DACRU_DIR", dir)
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.spawn()
-		.expect("dacru to start");
+	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
+	let mut child = node::sidecar("ingest::dacru_child", &[
+		("IT_DACRU_DATA", data.to_string_lossy().into_owned()),
+		("IT_DACRU_DIR", dir.to_string_lossy().into_owned()),
+	])
+	.stdin(Stdio::null())
+	.stdout(Stdio::piped())
+	.stderr(Stdio::piped())
+	.spawn()
+	.expect("dacru to start");
 	let out = Arc::new(Mutex::new(String::new()));
 	let drains = [
 		child.stdout.take().map(|p| drain(p, out.clone())),
@@ -119,8 +119,7 @@ impl Dacru {
 pub(crate) fn sign_in(data: &Path, box_: &Node, cookie: &str) {
 	fs::create_dir_all(data).unwrap();
 	fs::write(data.join("node"), box_.door()).unwrap();
-	let token = cookie.strip_prefix("auth=").expect("an auth cookie");
-	fs::write(data.join("token"), token).unwrap();
+	fs::write(data.join("token"), node::token_of(cookie)).unwrap();
 }
 
 /// This machine's name, the way `dacru/src/send.rs` reads it — the
@@ -171,6 +170,8 @@ pub(crate) fn sh_git(dir: &Path, args: &[&str]) -> String {
 
 /// Bytes under a subtree, with the receipt's own semantics: files only,
 /// symlinks not followed — the sum a `skip`/`git` line must account for.
+/// Stays hand-rolled beside `node::visit` on purpose (docs/dedup_2026-08-30.md
+/// 3.1): the `file_type` distinctions *are* the semantics under test.
 fn du(dir: &Path) -> u64 {
 	let Ok(rd) = fs::read_dir(dir) else { return 0 };
 	rd.filter_map(|e| e.ok())
@@ -292,40 +293,28 @@ fn blob_path(box_: &Node, hex: &str) -> PathBuf {
 	box_.file(&format!("media/blobs/{}/{}/{hex}", &hex[..2], &hex[2..4]))
 }
 
-/// Every file under the box's blob store, `(hex name, path)`.
+/// Every file under the box's blob store, `(hex name, path)` — the
+/// harness's walker (docs/dedup_2026-08-30.md 3.1).
 fn store_blobs(box_: &Node) -> Vec<(String, PathBuf)> {
-	fn walk(dir: &Path, into: &mut Vec<(String, PathBuf)>) {
-		let Ok(rd) = fs::read_dir(dir) else { return };
-		for entry in rd.flatten() {
-			let path = entry.path();
-			if path.is_dir() {
-				walk(&path, into);
-			} else {
-				into.push((entry.file_name().to_string_lossy().into_owned(), path));
-			}
-		}
-	}
 	let mut out = Vec::new();
-	walk(&box_.dir.join("media/blobs"), &mut out);
+	node::visit(&box_.dir.join("media/blobs"), &mut |path| {
+		out.push((
+			path.file_name().unwrap().to_string_lossy().into_owned(),
+			path.to_path_buf(),
+		))
+	});
 	out
 }
 
 /// Any `.part`-style temp anywhere under the media folder — the
 /// half-landed garbage the gate says must not survive.
 fn stray_parts(box_: &Node) -> Vec<PathBuf> {
-	fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
-		let Ok(rd) = fs::read_dir(dir) else { return };
-		for entry in rd.flatten() {
-			let path = entry.path();
-			if path.is_dir() {
-				walk(&path, into);
-			} else if path.to_string_lossy().ends_with(".part") {
-				into.push(path);
-			}
-		}
-	}
 	let mut out = Vec::new();
-	walk(&box_.dir.join("media"), &mut out);
+	node::visit(&box_.dir.join("media"), &mut |path| {
+		if path.to_string_lossy().ends_with(".part") {
+			out.push(path.to_path_buf());
+		}
+	});
 	out
 }
 
@@ -497,7 +486,7 @@ fn assert_kept(db: &Value, blobs: &HashMap<String, Vec<u8>>, owner: &str) {
 #[test]
 fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 	let mut box_ = Spawn::new("ingest", "twice").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	let scratch = TmpDir::new("ingest", "twice_home");
 	let root = scratch.join("home");
@@ -591,7 +580,7 @@ fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 	expected.insert(hex_of(&receipt_bytes), receipt_bytes);
 	box_.shut_down();
 	let db = media_db(&box_);
-	assert_kept(&db, &expected, "john12");
+	assert_kept(&db, &expected, node::SUPER.0);
 
 	let tree = TreeView::of(&db);
 	let base = tree.base(&root);
@@ -636,7 +625,7 @@ fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 #[test]
 fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 	let mut box_ = Spawn::new("ingest", "kill").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	let scratch = TmpDir::new("ingest", "kill_home");
 	let root = scratch.join("home");
@@ -705,7 +694,7 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 		.collect();
 	let receipt_bytes = fs::read(run_dir(&data).join("receipt.txt")).unwrap();
 	expected.insert(hex_of(&receipt_bytes), receipt_bytes);
-	assert_kept(&db, &expected, "john12");
+	assert_kept(&db, &expected, node::SUPER.0);
 	let tree = TreeView::of(&db);
 	assert_eq!(tree.files_under(&tree.base(&root)), files.len());
 }
@@ -717,7 +706,7 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 #[test]
 fn a_lying_blob_is_refused_into_the_receipt_and_the_exit_code() {
 	let mut box_ = Spawn::new("ingest", "liar").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	let scratch = TmpDir::new("ingest", "liar_home");
 	let root = scratch.join("home");

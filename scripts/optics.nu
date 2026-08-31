@@ -25,8 +25,9 @@ const HUES = {
 	auth: 15
 	chunk: -15
 	media: 30
+	tavla: 45
 	vreji: -30
-	samn: 45
+	samn: 60
 	zarci: -45
 	emojis: 0
 	login: null

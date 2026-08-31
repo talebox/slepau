@@ -18,25 +18,27 @@ use app.nu *
 # The channels a family node follows. Any [a-z0-9_] name works.
 const CHANNELS = [stable canary]
 
-# Where `build node` puts the one binary.
-const NODE_OUT = "out/bin_node"
-
 # This machine's Rust triple, the way rustc spells it.
 export def host_triple []: nothing -> string {
 	^rustc -vV | lines | where {|l| $l | str starts-with "host: " } | first
 	| str replace "host: " "" | str trim
 }
 
+# `release publish` builds the host triple bare (`build node`, no --target),
+# so the host maps to the suffix-less dir. The dirs themselves are build.nu's
+# (docs/dedup_2026-08-30.md 1.6) — never re-derived here.
+def out_target [target: string]: nothing -> string {
+	if $target == (host_triple) { "" } else { $target }
+}
+
 # Where `build node --target X` leaves its binary.
 def node_binary [target: string]: nothing -> string {
-	let dir = if $target == (host_triple) { $NODE_OUT } else { $"($NODE_OUT)_($target)" }
-	$"($dir)/talebox"
+	$"(node_out_dir (out_target $target))/talebox"
 }
 
 # Where `build dacru --target X` leaves the filesystem door.
 def dacru_binary [target: string]: nothing -> string {
-	let dir = if $target == (host_triple) { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
-	$"($dir)/dacru"
+	$"(dacru_out_dir (out_target $target))/dacru"
 }
 
 # dacru is FUSE, and FUSE is Linux — it rides beside the node binary for

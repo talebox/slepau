@@ -8,10 +8,13 @@
 use env.nu *
 use stack.nu *
 use fed.nu *
+use build.nu [cargo_profile]
 
-const E2E_DIR = ".tmp/e2e"
-const APP_E2E_DIR = ".tmp/app_e2e"
-const FED_DIR = ".tmp/fed"
+# The suites' lane homes, off the one lane registry (stack.nu's `lanes`,
+# docs/dedup_2026-08-30.md 1.2) — a suite that invents a directory is a
+# suite `dev status --all` can't see and `dev down --all` can't clean up.
+def e2e_dir [] { (lanes).e2e.home }
+def app_e2e_dir [] { (lanes).app_e2e.home }
 
 # The dataset the head assertions seal into. Bare (not `<node>/chunk`) so it
 # is nobody's by prefix: what is under test here is the wire's high-water
@@ -34,6 +37,40 @@ const FED_PARTED = "parted"
 # human — and it is minted at north, which is the box that then dies.
 const FED_USER = "alice"
 const FED_PASS = "alice-pass-1"
+
+# The suite skeleton `test e2e`/`test app`/`test fed` share
+# (docs/dedup_2026-08-30.md 2.6): run the checks, count the failures, tear
+# the lane down *whatever happened*, and only then fail the run.
+def run_suite [
+	label: string # what the verdict lines call the suite
+	checks: closure # returns a failure count; a throw counts as one
+	teardown: closure
+	--logs: string = "" # where to point a human on failure
+] {
+	let failures = (try { do $checks } catch {|e| print $e; 1 })
+	do $teardown
+	if $failures != 0 {
+		print ""
+		print $"($label) failed \(($failures) check\(s\)\). Logs: ($logs)"
+		# error make (not exit): fails `nu -c` runs without killing an
+		# interactive shell that sourced scripts/source.nu
+		error make {msg: $"($label) failed"}
+	}
+	print ""
+	print $"($label) passed."
+}
+
+# One `node --test` invocation per file, in the given order, on purpose: the
+# *first* register on a fresh db bootstraps the super admin + Default site,
+# and auth's rate limiter is per-ip for the whole run. `node --test <glob>`
+# would sort the files and run them concurrently.
+def node_tests [files: list<string>, suite_env: record]: nothing -> int {
+	for f in $files {
+		with-env $suite_env { ^node --test $f }
+		sleep 1sec
+	}
+	0
+}
 
 # `cargo test -p <package>`.
 export def "test unit" [package: string] {
@@ -85,56 +122,33 @@ export def "test matrix" [
 export def "test e2e" [--release, --one-binary] {
 	load_env_dev
 
-	let profile = if $release { "release" } else { "debug" }
-	let build_args = if $release { ["--release"] } else { [] }
+	let cargo = (cargo_profile $release)
 	print "[e2e] building the headless client…"
-	cargo build ...$build_args -p client --features conn --bin client_headless
+	cargo build ...$cargo.args -p client --features conn --bin client_headless
 
-	let stack = (stack up --dir $E2E_DIR --release=$release --one-binary=$one_binary --label "e2e")
+	let stack = (stack up --dir (e2e_dir) --release=$release --one-binary=$one_binary --label "e2e")
 
 	let e2e_env = {
 		E2E_BASE: $stack.node
 		E2E_BASE_WS: $stack.ws
-		E2E_CORE_BIN: $"($env.PWD)/target/($profile)/client_headless"
+		E2E_CORE_BIN: $"($env.PWD)/target/($cargo.profile)/client_headless"
 	}
 
-	let code = try {
+	run_suite "E2E" {
 		print "[e2e] running tests…"
-		# One invocation per file, in this order, on purpose: the *first*
-		# register on a fresh db bootstraps the super admin + Default site,
-		# and auth's rate limiter is per-ip for the whole run. `node --test
-		# <glob>` would sort the files and run them concurrently.
-		with-env $e2e_env { ^node --test web/e2e/stack.test.js }
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/core.test.js }
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/media_offline.test.js }
-		# The promise-level files, after the three acceptance ones for the same
-		# reason they run in a fixed order: each registers its own site user and
-		# needs the super admin stack.test.js bootstrapped.
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/sync.test.js }
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/honesty.test.js }
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/inbox.test.js }
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/one_login.test.js }
-		0
-	} catch {|e|
-		print $e
-		1
-	}
-
-	stack down --dir $E2E_DIR
-
-	if $code != 0 {
-		print $"E2E failed, logs in ($stack.dir)/logs/"
-		# error make (not exit): fails `nu -c` runs without killing an
-		# interactive shell that sourced scripts/source.nu
-		error make {msg: "e2e failed"}
-	}
-	print "E2E passed"
+		# The three acceptance files first, then the promise-level ones, for
+		# the same reason `node_tests` keeps the order: each registers its own
+		# site user and needs the super admin stack.test.js bootstrapped.
+		node_tests [
+			web/e2e/stack.test.js
+			web/e2e/core.test.js
+			web/e2e/media_offline.test.js
+			web/e2e/sync.test.js
+			web/e2e/honesty.test.js
+			web/e2e/inbox.test.js
+			web/e2e/one_login.test.js
+		] $e2e_env
+	} {|| stack down --dir (e2e_dir) } --logs $"($stack.dir)/logs/"
 }
 
 # The app shell, headless, over the real stack: web/e2e/shell.test.js drives
@@ -147,19 +161,18 @@ export def "test e2e" [--release, --one-binary] {
 export def "test app" [--release] {
 	load_env_dev
 
-	let profile = if $release { "release" } else { "debug" }
-	let build_args = if $release { ["--release"] } else { [] }
+	let cargo = (cargo_profile $release)
 	print "[app] building the headless shell…"
 	# The app is its own cargo workspace (app/), deliberately outside the
 	# root one — hence the manifest path and its own target dir.
-	cargo build ...$build_args --manifest-path app/src-tauri/Cargo.toml --features headless --bin app_headless
+	cargo build ...$cargo.args --manifest-path app/src-tauri/Cargo.toml --features headless --bin app_headless
 
-	let stack = (stack up --dir $APP_E2E_DIR --release=$release --label "app" --seed "ada:ada-pass-1" --weather)
+	let stack = (stack up --dir (app_e2e_dir) --release=$release --label "app" --seed "ada:ada-pass-1" --weather)
 
 	let e2e_env = {
 		E2E_BASE: $stack.node
 		E2E_BASE_WS: $stack.ws
-		E2E_APP_BIN: $"($env.PWD)/app/target/($profile)/app_headless"
+		E2E_APP_BIN: $"($env.PWD)/app/target/($cargo.profile)/app_headless"
 		# The test owns the door: it kills nginx by this pid file and respawns
 		# it with `nginx -p <dir>` (web/e2e/door.mjs).
 		E2E_STACK_DIR: $stack.dir
@@ -174,27 +187,12 @@ export def "test app" [--release] {
 		E2E_PASS: "ada-pass-1"
 	}
 
-	let code = try {
+	run_suite "App lane" {
 		print "[app] running scenarios…"
-		# One invocation per file, in order, like `test e2e`: shell.test.js
-		# leaves the door standing (its `after` restores nginx), and the
-		# weather file starts from clear skies on the same stack.
-		with-env $e2e_env { ^node --test web/e2e/shell.test.js }
-		sleep 1sec
-		with-env $e2e_env { ^node --test web/e2e/shell_weather.test.js }
-		0
-	} catch {|e|
-		print $e
-		1
-	}
-
-	stack down --dir $APP_E2E_DIR
-
-	if $code != 0 {
-		print $"App lane failed, logs in ($stack.dir)/logs/"
-		error make {msg: "test app failed"}
-	}
-	print "App lane passed"
+		# shell.test.js leaves the door standing \(its `after` restores nginx\),
+		# and the weather file starts from clear skies on the same stack.
+		node_tests [web/e2e/shell.test.js web/e2e/shell_weather.test.js] $e2e_env
+	} {|| stack down --dir (app_e2e_dir) } --logs $"($stack.dir)/logs/"
 }
 
 # ── the two-node lane ──────────────────────────────────────────────────
@@ -239,12 +237,12 @@ export def "test fed" [
 ] {
 	load_env_dev
 
-	let lane = (fed up --dir $FED_DIR --release=$release --label "fed")
+	let lane = (fed up --release=$release --label "fed")
 	let t = $lane.dir
 	let north = $lane.nodes.north
 	let south = $lane.nodes.south
 
-	let failures = try {
+	run_suite "Two-node lane" {
 		print ""
 		print "[fed] M1 acceptance:"
 		mut bad = 0
@@ -296,7 +294,9 @@ export def "test fed" [
 		# envelope over. Read back through `doc show` on south — the surface a
 		# human would use.
 		let was = (fed_epoch $t south --profile $lane.profile)
-		fed_cli_sign $t $lane.profile
+		# `doc sign` with no `--file`: the doc in force, re-signed — nothing
+		# changes and the epoch goes up by one, the fence and nothing but it.
+		fed_cli $lane.profile doc sign ...(fed_flags $t north) | ignore
 		let want = $was + 1
 		let fenced = (fed_until --within (wire_round) {
 			(fed_epoch $t south --profile $lane.profile) >= $want
@@ -351,14 +351,16 @@ export def "test fed" [
 		# honest; its name comes off the lane, derived from its minted key.
 		let northern = $"($north.name)-babab"
 		let southern = $"(($lane.nodes | get $FED_PI_BOX | get name))-babab"
-		let away = (fed_x $south.door $northern)
+		# `fed_req` never follows the redirect — the whole point is which door
+		# answers, and the `location` it keeps is the answer.
+		let away = (fed_req $"($south.door)/x/($northern)")
 		$bad = $bad + (fed_check "south 307s a northern id home"
 			($away.status == 307 and ($away.location | str starts-with $north.door))
 			$"($away.status) → ($away.location)")
-		let home = (fed_x $north.door $northern)
+		let home = (fed_req $"($north.door)/x/($northern)")
 		$bad = $bad + (fed_check "north resolves its own id locally"
 			($home.status != 307) $"($home.status)")
-		let addrless = (fed_x $north.door $southern)
+		let addrless = (fed_req $"($north.door)/x/($southern)")
 		$bad = $bad + (fed_check "an owner with no address is served here"
 			($addrless.status != 307) $"($addrless.status) for the Pi's ($southern)")
 
@@ -386,67 +388,23 @@ export def "test fed" [
 		}
 
 		$bad
-	} catch {|e|
-		print $e
-		1
-	}
-
-	fed down --dir $t
-
-	if $failures != 0 {
-		print $""
-		print $"($failures) check\(s\) failed. Logs: ($t)/north/logs/ and ($t)/south/logs/"
-		# error make (not exit): fails `nu -c` runs without killing an
-		# interactive shell that sourced scripts/source.nu
-		error make {msg: "test fed failed"}
-	}
-	print ""
-	print "Two-node lane passed."
+	} {|| fed down --dir $t } --logs $"($t)/north/logs/ and ($t)/south/logs/"
 }
 
-# `talebox doc sign` on north with no `--file`: the doc in force, re-signed.
-# Nothing about the federation changes and the epoch goes up by one, which is
-# the fence and nothing but the fence.
-def fed_cli_sign [t: string, profile: string] {
-	let exe = ($env.PWD | path join $"target/($profile)/talebox")
-	let r = (^$exe doc sign ...(fed_flags $t north) | complete)
-	if $r.exit_code != 0 {
-		error make {msg: $"`talebox doc sign` failed:\n($r.stdout)($r.stderr)"}
-	}
-}
-
-# `GET <door>/x/<id>`, without following the redirect — the whole point is
-# which door answers.
-def fed_x [door: string, id: string]: nothing -> record {
-	let r = (http get --full --allow-errors --redirect-mode manual --max-time 5sec $"($door)/x/($id)")
-	{
-		status: $r.status
-		location: ($r.headers.response | where name == "location" | get -o 0.value | default "")
-	}
-}
+# The pool readers below all ride fed.nu's `fed_pool_addresses`, so the
+# `pool/blobs/**/*` layout lives once (docs/dedup_2026-08-30.md 2.5).
 
 # How many blobs a box's pool holds. Reported by walkthrough 1's pending leg,
 # so the number is visible long before anything asserts on it.
 def fed_blobs [t: string, node: string]: nothing -> int {
-	glob $"($t)/($node)/pool/blobs/**/*" | where {|p| ($p | path type) == file } | length
+	fed_pool_addresses $t $node | length
 }
 
-# Does this box hold this exact blob? The store fans out two bytes at a time
-# (`pool::store::Store::path_of`), so the address is enough to find it without
-# knowing the layout. Asked of the *other* box's address, this is the whole
-# question M2 exists to answer.
+# Does this box hold this exact blob? Asked of the *other* box's address,
+# this is the whole question M2 exists to answer.
 def fed_holds [t: string, node: string, address: string]: nothing -> bool {
 	if ($address | is-empty) { return false }
-	glob $"($t)/($node)/pool/blobs/**/($address)" | is-not-empty
-}
-
-# Every address a box holds, by name. The store fans out two bytes at a time
-# (`pool::store::Store::path_of`), so the basenames are the addresses and the
-# layout doesn't have to be known here.
-def fed_addresses [t: string, node: string]: nothing -> list<string> {
-	glob $"($t)/($node)/pool/blobs/**/*"
-	| where {|p| ($p | path type) == file }
-	| each {|p| $p | path basename }
+	$address in (fed_pool_addresses $t $node)
 }
 
 # What `to` is missing of what `from` holds. Empty is the whole of M2: two
@@ -455,8 +413,8 @@ def fed_addresses [t: string, node: string]: nothing -> list<string> {
 # disjoint pools — which is exactly the state this lane was in before the
 # seal learned to rank over the doc.
 def fed_missing [t: string, from: string, to: string]: nothing -> list<string> {
-	let theirs = (fed_addresses $t $to)
-	fed_addresses $t $from | where {|a| $a not-in $theirs }
+	let theirs = (fed_pool_addresses $t $to)
+	fed_pool_addresses $t $from | where {|a| $a not-in $theirs }
 }
 
 # A write at one door, the way a client that isn't logged in sends one. The

@@ -19,6 +19,15 @@
 # 400 too; the copy here is only for a friendlier message before the POST.
 export const WEATHER_PROFILES = [clear rain storm silent refuse flap]
 
+# The shim's ports, off the door it fronts: the weathered twin at +5, the
+# control door at +9. **The one place the offsets live**
+# (docs/dedup_2026-08-30.md 2.1) — derived from the door so a lane offset
+# change carries them along, and so the leftover-port sweeps free the right
+# ports.
+export def weather_ports [base_nginx: int]: nothing -> record {
+	{door: ($base_nginx + 5), control: ($base_nginx + 9)}
+}
+
 # Spawns the shim in the background, its whole life under `home`:
 # config to tcima.toml, the weather report (stdout) to weather.log,
 # stderr to tcima.log, pid to tcima.pid.

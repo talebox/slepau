@@ -15,38 +15,25 @@ use std::{
 
 use pool::Pool;
 
-use crate::{node, tmp::TmpDir};
+// `free_port` is the harness's collision-proof counter, not a local
+// bind-`:0` copy — docs/dedup_2026-08-30.md 1.4.
+use crate::{
+	node::{self, free_port},
+	tmp::TmpDir,
+};
 
 fn p(path: &Path, name: &str) -> String { path.join(name).to_string_lossy().into_owned() }
-
-fn free_port() -> u16 {
-	std::net::TcpListener::bind("127.0.0.1:0")
-		.unwrap()
-		.local_addr()
-		.unwrap()
-		.port()
-}
 
 /// A fresh boot, no TTY: the binary mints keys, opens the pool, says where
 /// the browser reaches it, then refuses at the ceremony with instructions.
 #[test]
 fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 	let dir = TmpDir::new("first_boot", "fresh");
-	let web = free_port();
 
-	// A genuinely fresh box: clear the key env vars the dev shell sets, so
-	// first-boot defaults them into the data dir rather than inheriting
-	// `keys/family.k` from config/dev.toml.
-	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env_clear()
-		.env("PATH", std::env::var("PATH").unwrap_or_default())
-		.env("TALEBOX_DATA", dir.to_string_lossy().as_ref())
-		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{web}"))
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.output()
-		.expect("talebox to run");
+	// A genuinely fresh box: `fresh_boot` clears the env, so first-boot
+	// defaults the keys into the data dir rather than inheriting
+	// `keys/family.k` from config/dev.toml (docs/dedup_2026-08-30.md 2.22).
+	let out = node::fresh_boot(&dir);
 
 	// It must not come up — the ceremony is mandatory and there's no TTY
 	assert!(
@@ -106,33 +93,14 @@ fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 #[test]
 fn a_second_run_finds_what_the_first_made() {
 	let dir = TmpDir::new("first_boot", "second");
-	let web = free_port();
 
 	// First run: mints everything, refuses at the ceremony
-	let _ = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env_clear()
-		.env("PATH", std::env::var("PATH").unwrap_or_default())
-		.env("TALEBOX_DATA", dir.to_string_lossy().as_ref())
-		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{web}"))
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.output()
-		.unwrap();
+	let _ = node::fresh_boot(&dir);
 
 	let secret_before = fs::read(&dir.join("secret.k")).unwrap();
 
 	// Second run: same refusal, same keys (not regenerated)
-	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env_clear()
-		.env("PATH", std::env::var("PATH").unwrap_or_default())
-		.env("TALEBOX_DATA", dir.to_string_lossy().as_ref())
-		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{web}"))
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.output()
-		.unwrap();
+	let out = node::fresh_boot(&dir);
 
 	assert!(!out.status.success(), "still refuses without a TTY");
 	// The gate is silent on a second run: keys are found, so nothing is

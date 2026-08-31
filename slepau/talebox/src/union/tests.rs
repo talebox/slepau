@@ -16,16 +16,7 @@
 //! `cargo test` runs these at once. A shared key would be two tests handing
 //! each other's writes to each other's pen.
 
-use std::{
-	collections::BTreeSet,
-	fs,
-	net::SocketAddr,
-	path::PathBuf,
-	sync::{
-		Mutex as StdMutex,
-		atomic::{AtomicU16, Ordering},
-	},
-};
+use std::{collections::BTreeSet, net::SocketAddr, path::Path, sync::Mutex as StdMutex};
 
 use client::{
 	journal::{Entry, Outcome},
@@ -52,34 +43,20 @@ fn root() -> RootKey { RootKey::from_bytes([11u8; 32]) }
 
 /// A scratch folder that takes itself away again, unless the test failed —
 /// the journal on disk at the moment of the assertion is the post-mortem.
-/// Same shape as `crate::blob::tests`'s, which is private to that module.
-struct TmpDir(PathBuf);
+/// The guard is the workspace's one (`common::test_env::TmpDir`,
+/// docs/dedup_2026-08-30.md 2.16); this shim only keeps the module's
+/// one-argument call shape.
+struct TmpDir(common::test_env::TmpDir);
 
 impl TmpDir {
 	fn new(test: &str) -> Self {
-		static NTH: AtomicU16 = AtomicU16::new(0);
-		let dir = std::env::temp_dir().join(format!(
-			"talebox_union_{}_{test}_{}",
-			std::process::id(),
-			NTH.fetch_add(1, Ordering::Relaxed)
-		));
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		Self(dir)
+		Self(common::test_env::TmpDir::new("talebox_union", test))
 	}
 }
 
-impl Drop for TmpDir {
-	fn drop(&mut self) {
-		if std::thread::panicking() {
-			eprintln!(
-				"test failed, keeping {} for the post-mortem",
-				self.0.display()
-			);
-			return;
-		}
-		fs::remove_dir_all(&self.0).ok();
-	}
+impl std::ops::Deref for TmpDir {
+	type Target = Path;
+	fn deref(&self) -> &Path { &self.0 }
 }
 
 // ── the fake pen ───────────────────────────────────────────────────────
@@ -292,7 +269,7 @@ async fn pair(test: &str) -> (Box_, Box_) {
 /// given — the order is the run, and the run is what must not be torn.
 fn staged(test: &str, writes: &[(&str, &str)]) -> (TmpDir, Arc<Mutex<Journal>>) {
 	let dir = TmpDir::new(test);
-	let mut journal = Journal::open(&dir.0).unwrap();
+	let mut journal = Journal::open(&*dir.0).unwrap();
 	for (user, op) in writes {
 		journal
 			.accept_write(

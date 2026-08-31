@@ -22,6 +22,7 @@
 //! handle and one registered `chunk` fanout, and every assertion is made
 //! against subscribers the test itself takes.
 
+// `fs` rides along for the submodules' `use super::*`.
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
@@ -69,35 +70,16 @@ const ROOT: [u8; 32] = [7u8; 32];
 
 /// A scratch folder that takes itself away again, unless the test failed —
 /// in which case the two nodes on disk at the moment of the assertion are
-/// exactly what a human needs. Same rule as `tests/it/tmp/mod.rs`, which lives
-/// on the other side of the crate boundary and can't be shared with `src/`.
-struct TmpDir(PathBuf);
+/// exactly what a human needs. On the repo's `.tmp/` because these hold
+/// whole nodes — a leftover should cost disk, not RAM. The guard is the
+/// workspace's one (`common::test_env::TmpDir`, docs/dedup_2026-08-30.md
+/// 2.16); this shim only keeps the module's one-argument call shape and
+/// the `.0` its submodules reach.
+struct TmpDir(common::test_env::TmpDir);
 
 impl TmpDir {
 	fn new(what: &str) -> Self {
-		static N: AtomicU32 = AtomicU32::new(0);
-		let dir =
-			PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp")).join(format!(
-				"test_talebox_fed_{}_{what}_{}",
-				std::process::id(),
-				N.fetch_add(1, Ordering::SeqCst)
-			));
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		Self(dir)
-	}
-}
-
-impl Drop for TmpDir {
-	fn drop(&mut self) {
-		if std::thread::panicking() {
-			eprintln!(
-				"test failed, keeping {} for the post-mortem",
-				self.0.display()
-			);
-			return;
-		}
-		fs::remove_dir_all(&self.0).ok();
+		Self(common::test_env::TmpDir::new_disk("test_talebox_fed", what))
 	}
 }
 
@@ -115,7 +97,7 @@ struct Box_ {
 impl Box_ {
 	fn new(what: &str) -> Self {
 		let tmp = TmpDir::new(what);
-		let dir = tmp.0.clone();
+		let dir = tmp.0.to_path_buf();
 		// `open_at` mints family.k and node.k, exactly as first boot does.
 		let pool =
 			Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))

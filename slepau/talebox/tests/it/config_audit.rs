@@ -17,17 +17,22 @@
 //! test runner's own env would hand every box spawned on another thread a
 //! `.tmp/node` pool and a port in the 400x block.
 
-use std::{collections::HashMap, env, fs, path::PathBuf};
+use std::{
+	collections::{BTreeSet, HashMap},
+	fs,
+};
 
 use common::conf::Conf;
+
+// One repo/read pair for every audit suite — docs/dedup_2026-08-30.md 2.20.
+use crate::{
+	audit::{read, repo},
+	node,
+};
 
 /// The slepau the one binary carries by default (`serve::carried`), in
 /// the order it builds them.
 const CARRIED: [&str; 5] = ["auth", "chunk", "media", "tavla", "vreji"];
-
-fn repo(rest: &str) -> PathBuf {
-	PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(rest)
-}
 
 /// `KEY="value"` lines, which is all these config files are — the same
 /// shape `open … | load-env` reads in `scripts/start.nu`.
@@ -199,38 +204,63 @@ fn routes() -> toml::Table {
 ///
 /// The table is authoritative for the renderer, for the binary's first
 /// boot, and for the env the services read.
+///
+/// Widened per docs/dedup_2026-08-30.md 1.9: every per-service TOML in
+/// every lane (prod was unguarded), `URL` beside `SOCKET`, and the
+/// cross-service pointers (`MEDIA_SOCKET` in five files, chunk's
+/// `MEDIA_URL`, tavla's `LANLI_SOCKET`) — any key whose stem names a
+/// slepau is a claim about that slepau's port, wherever it appears.
 #[test]
 fn every_shipped_config_binds_the_routing_tables_port() {
 	let routes = routes();
 	let slepau = routes["slepau"].as_table().unwrap();
 
+	let port_of = |name: &str| {
+		slepau
+			.get(name)
+			.map(|svc| svc["port"].as_integer().unwrap())
+	};
 	let ends_with_port = |socket: &str, port: i64| socket.ends_with(&format!(":{port}"));
 
-	for (name, svc) in slepau {
-		let port = svc["port"].as_integer().unwrap();
-
-		// The per-service deployment (config/<svc>/dev.toml)
-		let per = format!("config/{name}/dev.toml");
-		if repo(&per).is_file() {
-			if let Some(socket) = read_env(&per).get("SOCKET") {
-				assert!(
-					ends_with_port(socket, port),
-					"{per} binds {socket}, but config/routes.toml gives {name} port \
-					{port} — nginx proxies to the table."
-				);
+	// Every shipped config that can name a socket or a URL, both lanes.
+	let mut files = vec![
+		"config/talebox/dev.toml".to_owned(),
+		"config/talebox/prod.toml".to_owned(),
+	];
+	for name in slepau.keys() {
+		for lane in ["dev", "prod"] {
+			let rest = format!("config/{name}/{lane}.toml");
+			if repo(&rest).is_file() {
+				files.push(rest);
 			}
 		}
+	}
 
-		// The one binary (config/talebox/{dev,prod}.toml)
-		let key = format!("{}_SOCKET", name.to_uppercase());
-		for node in ["config/talebox/dev.toml", "config/talebox/prod.toml"] {
-			if let Some(socket) = read_env(node).get(&key) {
-				assert!(
-					ends_with_port(socket, port),
-					"{node} sets {key}={socket}, but config/routes.toml gives \
-					{name} port {port}."
-				);
-			}
+	for rest in &files {
+		// The bare SOCKET/URL keys belong to the file's own service.
+		let own = rest.split('/').nth(1).unwrap();
+		for (key, value) in read_env(rest) {
+			let target = if key == "SOCKET" || key == "URL" {
+				own.to_owned()
+			} else if let Some(stem) = key
+				.strip_suffix("_SOCKET")
+				.or_else(|| key.strip_suffix("_URL"))
+			{
+				stem.to_lowercase()
+			} else {
+				continue;
+			};
+			// Stems that aren't a slepau say nothing about the table:
+			// TALEBOX_WEB_SOCKET is checked below, TAVLA_UPSTREAM_URL and
+			// friends point off-box by design.
+			let Some(port) = port_of(&target) else {
+				continue;
+			};
+			assert!(
+				ends_with_port(&value, port),
+				"{rest} sets {key}={value}, but config/routes.toml gives {target} \
+				port {port} — nginx and the front door proxy to the table."
+			);
 		}
 	}
 
@@ -247,6 +277,120 @@ fn every_shipped_config_binds_the_routing_tables_port() {
 			"{node} serves the web dist on {socket}, but config/routes.toml \
 			says [web] port = {web}."
 		);
+	}
+}
+
+/// docs/dedup_2026-08-30.md 1.3 — conf.rs's nothing-configured floor is the
+/// front door's port.
+///
+/// `Conf::build`'s `URL` and `SOCKET` fallbacks are in-code literals no
+/// shipped TOML can guard: they are what an *unconfigured* box answers on,
+/// which is first boot — the hardest place to debug a 502. So the source is
+/// read like a config file (the same file-against-table shape as the rest
+/// of this audit) and every port its fallbacks name is pinned to
+/// `[web].port`.
+#[test]
+fn confs_nothing_configured_floor_is_the_front_doors_port() {
+	let web = routes()["web"]["port"].as_integer().unwrap();
+	let text = read("common/src/conf.rs");
+	// The `unwrap_or_else(|| "…".into())` fallback literals that name a
+	// port — today `http://localhost:<port>` (URL) and `0.0.0.0:<port>`
+	// (SOCKET).
+	let ports: Vec<i64> = text
+		.match_indices("unwrap_or_else(|| \"")
+		.filter_map(|(at, needle)| {
+			let literal = &text[at + needle.len()..];
+			let literal = &literal[..literal.find('"')?];
+			literal.rsplit_once(':')?.1.parse().ok()
+		})
+		.collect();
+	assert_eq!(
+		ports.len(),
+		2,
+		"Conf::build carries two defaulted port literals (URL and SOCKET); \
+		 common/src/conf.rs changed shape under this audit — update the scrape \
+		 and keep the floor pinned"
+	);
+	for port in ports {
+		assert_eq!(
+			port, web,
+			"common/src/conf.rs defaults a socket off [web].port = {web} — the \
+			 nothing-configured floor has to be the front door's port."
+		);
+	}
+}
+
+/// TOML has no includes, so tavla's upstream URLs are copied by hand into
+/// the one-binary config; this pins the pairs per lane so the copies can't
+/// drift (docs/dedup_2026-08-30.md 3.5).
+#[test]
+fn the_one_binary_carries_tavlas_own_upstreams() {
+	for lane in ["dev", "prod"] {
+		let tavla = read_env(&format!("config/tavla/{lane}.toml"));
+		let node = read_env(&format!("config/talebox/{lane}.toml"));
+		for key in ["UPSTREAM_URL", "UPSTREAM_SMALL_URL", "IMAGE_GEN_URL"] {
+			assert_eq!(
+				node.get(&format!("TAVLA_{key}")),
+				tavla.get(key),
+				"config/talebox/{lane}.toml's TAVLA_{key} and \
+				config/tavla/{lane}.toml's {key} are one value copied twice; \
+				they have to say the same thing."
+			);
+		}
+	}
+}
+
+/// The harness's one env table (`node::env_for`) against the shipped
+/// `config/talebox/dev.toml` — the guard docs/dedup_2026-08-30.md 1.1 asks
+/// for. A key renamed or a slepau added in the shipped config now fails
+/// here instead of silently leaving a test lane on a default path; the nu
+/// side rides `node_service_env`.
+#[test]
+fn the_harness_env_table_tracks_the_shipped_config() {
+	let dev = read_env("config/talebox/dev.toml");
+	let ports = node::Ports {
+		auth: 1,
+		chunk: 2,
+		media: 3,
+		tavla: 4,
+		vreji: 5,
+		web: 6,
+	};
+	let table: BTreeSet<String> = node::env_for(std::path::Path::new("/x"), &ports)
+		.into_iter()
+		.map(|(key, _)| key)
+		.collect();
+
+	// Shipped → harness. Two deliberate gaps: `URL` keys (the suites dial
+	// sockets directly, and a test box must never inherit the dev lane's
+	// inference upstreams — TAVLA_UPSTREAM_URL & co. point at household
+	// machines), and the optional slepau the test build doesn't carry.
+	let optional = ["SAMN_", "ZARCI_", "LANLI_", "PROGRA_"];
+	for key in dev.keys() {
+		if key.contains("URL") || optional.iter().any(|p| key.starts_with(p)) {
+			continue;
+		}
+		assert!(
+			table.contains(key),
+			"config/talebox/dev.toml sets {key} and node::env_for doesn't — a box \
+			the harness boots would run that name on its default path. Add it to \
+			the table."
+		);
+	}
+
+	// Harness → shipped, for the per-service names: a key the harness sets
+	// that the shipped config dropped or renamed is the same drift, mirrored.
+	for key in &table {
+		if CARRIED
+			.iter()
+			.any(|s| key.starts_with(&format!("{}_", s.to_uppercase())))
+		{
+			assert!(
+				dev.contains_key(key),
+				"node::env_for sets {key}, which config/talebox/dev.toml no longer \
+				carries — renamed or dropped in the shipped config?"
+			);
+		}
 	}
 }
 

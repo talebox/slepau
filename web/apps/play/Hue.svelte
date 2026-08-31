@@ -11,10 +11,15 @@
 	 */
 	import { gear_path } from "@utils/utils_svg";
 	import Gears from "@comps/Gears.svelte";
+	import { HUES, SIZES } from "@stores/registry";
 
-	// talebox is the main hue; islands fan out around it in this order:
-	// +1, −1, +2, −2, +3, −3 … × spread.
-	const APPS = ["talebox", "auth", "chunk", "media", "vreji", "samn", "zarci"];
+	// talebox is the main hue; the rest fan out around it. The list is the
+	// registry's fan (islands + doors), ordered by fan position — |offset|
+	// ascending, positive before negative — so a new app shows up here by
+	// getting a hue, not by being remembered.
+	const APPS = Object.keys(HUES).sort(
+		(a, b) => Math.abs(HUES[a]) - Math.abs(HUES[b]) || HUES[b] - HUES[a]
+	);
 	// The locked-in palette (web/common/optics/styles/water.css) — Reset lands here.
 	const DEFAULTS = { hue: 150, c_bg: 0.024, c_acc: 0.2, spread: 15 };
 
@@ -110,9 +115,6 @@
 	/** the machine's other channel, so the rim can be watched taking the state */
 	let safety = null;
 	let etch = false;
-	/** the sizes the machine is drawn at today (Home.svelte), as gear ratios */
-	const SIZES = { vreji: 18 / 26, auth: 20 / 26, chunk: 24 / 26, media: 1 };
-
 	const KEY = "hue-playground";
 	try {
 		const s = JSON.parse(localStorage.getItem(KEY));
@@ -134,12 +136,11 @@
 		JSON.stringify({ hue, c_bg, c_acc, spread, cut, grain, grain_len, clear, machine })
 	);
 
-	// Derived, not stored — the spread slider IS the distribution.
+	// Derived, not stored — the registry's offsets were frozen at spread 15,
+	// so the slider scales that frozen fan instead of re-deriving it from
+	// list order. At 15 these are the registry's exactly.
 	$: offsets = Object.fromEntries(
-		APPS.map((name, i) => [
-			name,
-			i === 0 ? 0 : Math.ceil(i / 2) * (i % 2 === 1 ? 1 : -1) * spread,
-		])
+		APPS.map((name) => [name, (HUES[name] / 15) * spread])
 	);
 
 	/**

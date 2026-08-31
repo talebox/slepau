@@ -402,7 +402,7 @@ fn shelf_node(test: &str) -> (Node, Sidecar, String) {
 	let shelf = Sidecar::spawn(&node);
 	node.waits_up();
 	node::request(node.ports.media, "GET", "/", None, None);
-	let cookie = node::super_admin(&node, "john12", "john12");
+	let cookie = node::super_cookie(&node);
 	(node, shelf, cookie)
 }
 
@@ -1261,7 +1261,7 @@ fn the_ingest_receipts_preserved_repo_answers_on_the_shelf() {
 	let shelf = Sidecar::spawn_on(&node, shelf_port);
 	node.waits_up();
 	node::request(node.ports.media, "GET", "/", None, None);
-	let cookie = node::super_admin(&node, "john12", "john12");
+	let cookie = node::super_cookie(&node);
 
 	// Preflight: the front door must actually route /progra to the shelf,
 	// or this cell is testing nothing but a fallback. An explicit refusal
@@ -1281,7 +1281,7 @@ fn the_ingest_receipts_preserved_repo_answers_on_the_shelf() {
 	let data = node.file("dacru_data");
 	std::fs::create_dir_all(&data).unwrap();
 
-	dacru_login(&node, &data, "john12", "john12");
+	dacru_login(&node, &data, node::SUPER.0, node::SUPER.1);
 	let (ok, out) = dacru_ingest(&data, &dir);
 	assert!(ok, "dacru ingest failed:\n{out}");
 
@@ -1355,7 +1355,7 @@ fn without_progra_the_receipt_still_accounts_for_the_clone() {
 	.start();
 	node.waits_up();
 	node::request(node.ports.media, "GET", "/", None, None);
-	node::super_admin(&node, "john12", "john12");
+	node::super_cookie(&node);
 
 	let work = node.file("work");
 	std::fs::create_dir_all(&work).unwrap();
@@ -1363,7 +1363,7 @@ fn without_progra_the_receipt_still_accounts_for_the_clone() {
 	let data = node.file("dacru_data");
 	std::fs::create_dir_all(&data).unwrap();
 
-	dacru_login(&node, &data, "john12", "john12");
+	dacru_login(&node, &data, node::SUPER.0, node::SUPER.1);
 	let (ok, out) = dacru_ingest(&data, &dir);
 	assert!(ok, "dacru ingest failed:\n{out}");
 

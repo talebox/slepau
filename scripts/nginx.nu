@@ -33,6 +33,14 @@ export def route_ports [lane: string = "dev"]: nothing -> record {
 	}
 }
 
+# The proquint alphabet, off the one regex that already crosses languages
+# (config/regex.toml's PROQUINT) — never a second copy of the letters
+# (docs/dedup_2026-08-30.md 2.12).
+def proquint_class []: nothing -> string {
+	let abc = ((open config/regex.toml).PROQUINT | parse -r '\[(?<a>[a-z]+)\]' | get 0.a)
+	$"[($abc)]"
+}
+
 def indent []: string -> string {
 	$in | lines | each {|l| if ($l | str trim | is-empty) { "" } else { $"\t($l)" } } | str join "\n"
 }
@@ -60,6 +68,17 @@ def page_block [matcher: string, file: string, web: string]: nothing -> string {
 	brotli_static on;
 	rewrite ^ /($file) break;
 	root ($web);
+}"
+}
+
+# One `/stream` proxy block — the four websocket doors emit it from here
+# rather than four literals (docs/dedup_2026-08-30.md 2.10). `--rewrite`
+# moves a prefixed path back to the bare uri the service mounts.
+def stream_location [matcher: string, up: string, --rewrite: string = ""]: nothing -> string {
+	let rw = if ($rewrite | is-empty) { "" } else { $"rewrite ^ ($rewrite) break;\n\t" }
+	$"location ($matcher) {
+	($rw)proxy_pass ($up);
+	include sites/stream.part;
 }"
 }
 
@@ -119,11 +138,7 @@ def svc_locations [name: string, svc: record, prefix: string, ctx: record]: noth
 	if ($svc | get -o stream | default false) {
 		let paths = if $prefix == "" { ["", $"/($name)"] } else { [$prefix] }
 		for p in $paths {
-			$blocks = ($blocks | append $"location = ($p)/stream {
-	rewrite ^ /stream break;
-	proxy_pass ($up);
-	include sites/stream.part;
-}")
+			$blocks = ($blocks | append (stream_location $"= ($p)/stream" $up --rewrite "/stream"))
 		}
 	}
 
@@ -163,23 +178,23 @@ location /login {
 }"
 }
 
-# Media's routes on a host that isn't media's own.
+# The one include both media-routing hosts emit; the file itself is rendered
+# once per prefix (docs/dedup_2026-08-30.md 2.11).
+def media_internal_include []: nothing -> string {
+	$"# Internal-only sendfile\(\) targets, inert unless media sets MEDIA_XACCEL\ninclude sites/media.internal;"
+}
+
+# Media's routes on a host that isn't media's own — the same api + stream
+# blocks media's own door gets (docs/dedup_2026-08-30.md 2.11), so a
+# header or timeout fix lands on every host that embeds photos.
 def media_locations [ctx: record]: nothing -> string {
 	let media = $ctx.routes.slepau.media
 	let up = $"http://127.0.0.1:($media.port + $ctx.offset)"
-	$"# Media, for the photos embedded in a page
-location /media/ {
-	proxy_pass ($up)/;
-	include sites/media.part;
-	include sites/slepau.part;
-}
-location = /media/stream {
-	rewrite ^ /stream break;
-	proxy_pass ($up);
-	include sites/stream.part;
-}
-# Internal-only sendfile\(\) targets, inert unless media sets MEDIA_XACCEL
-include sites/media.internal;"
+	join_blocks [
+		$"# Media, for the photos embedded in a page\n(api_location $media '/media' $ctx)"
+		(stream_location "= /media/stream" $up --rewrite "/stream")
+		(media_internal_include)
+	]
 }
 
 def host_head [name: string, ctx: record]: nothing -> string {
@@ -243,7 +258,7 @@ def front_host [ctx: record]: nothing -> string {
 		if $name == "media" { $has_media = true }
 	}
 	if $has_media {
-		$blocks = ($blocks | append $"# Internal-only sendfile\(\) targets, inert unless media sets MEDIA_XACCEL\ninclude sites/media.internal;")
+		$blocks = ($blocks | append (media_internal_include))
 	}
 
 	# The node's own routes: what the talebox binary answers for itself, on
@@ -258,10 +273,7 @@ def front_host [ctx: record]: nothing -> string {
 		$blocks = ($blocks | append $"# The federation wire \(slepau/talebox/src/fed.rs\): one authenticated
 # websocket per peer pair, carrying doc/beacon/head/ping. The node's own,
 # not a slepau's, so nginx stays a dumb TLS front and the door decides.
-location = ($fed_stream) {
-	proxy_pass ($node_up)($fed_stream);
-	include sites/stream.part;
-}")
+(stream_location $"= ($fed_stream)" $"($node_up)($fed_stream)")")
 	}
 	let release = ($front | get -o release)
 	if $release != null {
@@ -347,11 +359,8 @@ def relay_host [ctx: record]: nothing -> string {
 	proxy_pass ($up);
 	include sites/slepau.part;
 }
-location ~ /stream$ {
-	proxy_pass ($up);
-	include sites/stream.part;
-}"
-	let name = '"~((?!lasna)[aioubdfghjklmnprstvz]{5})\.talebox"'
+(stream_location '~ /stream$' $up)"
+	let name = ('"~((?!lasna)' + (proquint_class) + '{5})\.talebox"')
 	server_block "lasna_relay" $name false $body $ctx
 }
 
@@ -404,7 +413,7 @@ export def "nginx render" [
 			listen: 80, lane: "docker", ipv6: false, ssl: false,
 			subdomains: false, relay: false, access_log: false, unprivileged: false,
 			web: "/srv/http/tale_web",
-			front_name: '"~^((?!lasna)[aioubdfghjklmnprstvz]{5}\.)?talebox"',
+			front_name: ('"~^((?!lasna)' + (proquint_class) + '{5}\.)?talebox"'),
 			out: "out/nginx_device",
 		}
 		"stack" => {
@@ -522,12 +531,31 @@ location /_media/cache/ {
 	$dir
 }
 
+# Runs an nginx against a rendered prefix — the one home of the
+# `pid logs/nginx.pid` incantation (docs/dedup_2026-08-30.md 2.2): the
+# rendered nginx.conf names no `pid`, and the compiled default is
+# /run/nginx.pid, which needs root, so every lane pins it under the
+# prefix's own logs/.
+export def "nginx start" [
+	prefix: string # a rendered prefix directory
+	--reload # `-s reload` the one already running instead of starting fresh
+	--foreground # `daemon off;` — `dev nginx`'s focused loop
+	--check # `-t` only: parse and validate, start nothing
+] {
+	let p = ($prefix | path expand)
+	mkdir $"($p)/logs"
+	let g = ([(if $foreground { "daemon off;" } else { "" }) "pid logs/nginx.pid;"] | str join "")
+	mut args = [-p $p -c nginx.conf -g $g]
+	if $reload { $args = ($args | append [-s reload]) }
+	if $check { $args = ($args | append "-t") }
+	^nginx ...$args
+}
+
 # `nginx -t` on a rendered flavor, or on every flavor when none is named.
 export def "nginx check" [flavor?: string] {
 	if $flavor != null {
 		let dir = (nginx render $flavor --quiet)
-		# No `pid` in nginx.conf, and the compiled default needs root to check.
-		^nginx -p $"($env.PWD)/($dir)" -c nginx.conf -g "pid logs/nginx.pid;" -t
+		nginx start $"($env.PWD)/($dir)" --check
 		print $"[nginx] ($flavor) config is valid"
 		return
 	}
@@ -544,7 +572,7 @@ export def "nginx check" [flavor?: string] {
 				| save --force $file
 			}
 		}
-		^nginx -p $"($env.PWD)/($dir)" -c nginx.conf -g "pid logs/nginx.pid;" -t
+		nginx start $"($env.PWD)/($dir)" --check
 		print $"[nginx] ($f) ok"
 	}
 	for f in [dev server device stack fed_north fed_south] {

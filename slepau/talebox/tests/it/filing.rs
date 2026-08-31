@@ -53,7 +53,7 @@ fn tree_walk(
 	cookie: &str,
 	comps: &[&str],
 ) -> Option<client::hosts::Row> {
-	let token = cookie.strip_prefix("auth=").expect("an auth cookie");
+	let token = node::token_of(cookie);
 	let cfg = door_config(box_);
 	let mut row: Option<client::hosts::Row> = None;
 	for comp in comps {
@@ -77,7 +77,7 @@ fn an_accepted_proposal_files_undoes_and_never_returns() {
 	let box_ = Spawn::new("filing", "accept")
 		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
 		.start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("filing", "accept_home");
 	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[]);
 

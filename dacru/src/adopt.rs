@@ -565,36 +565,14 @@ pub fn trash_cmd(data: &Path, empty: Option<String>) -> i32 {
 
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::{AtomicU32, Ordering};
+	use common::test_env::TmpDir;
 
 	use super::*;
 
-	/// A scratch folder that takes itself away — kept on panic for the
-	/// post-mortem, like the ingest tests'.
-	struct TmpDir(PathBuf);
-
-	impl TmpDir {
-		fn new(tag: &str) -> Self {
-			static NTH: AtomicU32 = AtomicU32::new(0);
-			let path = std::env::temp_dir().join(format!(
-				"dacru_adopt_{tag}_{}_{}",
-				std::process::id(),
-				NTH.fetch_add(1, Ordering::Relaxed)
-			));
-			fs::create_dir_all(&path).unwrap();
-			Self(path)
-		}
-
-		fn path(&self) -> &Path { &self.0 }
-	}
-
-	impl Drop for TmpDir {
-		fn drop(&mut self) {
-			if !std::thread::panicking() {
-				fs::remove_dir_all(&self.0).ok();
-			}
-		}
-	}
+	/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — this
+	/// module's copy kept the folder on panic *silently*; the shared one
+	/// announces the kept path for the post-mortem.
+	fn tmp_dir(tag: &str) -> TmpDir { TmpDir::new("dacru_adopt", tag) }
 
 	fn put(dir: &Path, rel: &str, contents: &str) {
 		let path = dir.join(rel);
@@ -609,7 +587,7 @@ mod tests {
 
 	#[test]
 	fn a_full_node_audits_clean_and_a_gap_names_its_path() {
-		let tmp = TmpDir::new("audit");
+		let tmp = tmp_dir("audit");
 		let root = tmp.path().join("Photos");
 		put(&root, "lake.jpg", "water");
 		put(&root, "trips/dunes.jpg", "sand");
@@ -630,7 +608,7 @@ mod tests {
 
 	#[test]
 	fn the_swap_and_undo_round_trip() {
-		let tmp = TmpDir::new("swap");
+		let tmp = tmp_dir("swap");
 		let data = tmp.path().join("data");
 		let root = tmp.path().join("Photos");
 		put(&root, "lake.jpg", "water");
@@ -656,7 +634,7 @@ mod tests {
 
 	#[test]
 	fn a_swap_refuses_to_clobber_a_trash_entry_and_undo_refuses_a_squatter() {
-		let tmp = TmpDir::new("refuse");
+		let tmp = tmp_dir("refuse");
 		let data = tmp.path().join("data");
 		let root = tmp.path().join("Docs");
 		put(&root, "a.txt", "a");
@@ -684,7 +662,7 @@ mod tests {
 
 	#[test]
 	fn trash_lists_what_it_holds_and_a_name_clash_counts_up() {
-		let tmp = TmpDir::new("trash");
+		let tmp = tmp_dir("trash");
 		let data = tmp.path().join("data");
 		assert!(
 			trash_list(&data).is_empty(),
@@ -717,7 +695,7 @@ mod tests {
 
 	#[test]
 	fn adoption_records_survive_and_forget() {
-		let tmp = TmpDir::new("records");
+		let tmp = tmp_dir("records");
 		let data = tmp.path().to_owned();
 		let a = Adoption {
 			dir: "/home/anna/Photos".into(),
@@ -737,7 +715,7 @@ mod tests {
 
 	#[test]
 	fn a_dir_still_being_written_reads_busy() {
-		let tmp = TmpDir::new("busy");
+		let tmp = tmp_dir("busy");
 		let data = tmp.path().join("data");
 		fs::create_dir_all(&data).unwrap();
 		let root = tmp.path().join("Inbox");

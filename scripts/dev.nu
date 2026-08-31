@@ -10,11 +10,12 @@
 
 use env.nu *
 use nginx.nu *
-use stack.nu [spawn_service, pid_alive, pid_of]
+use stack.nu [spawn_service, pid_alive, pid_of, kill_pidfile, free_ports, assert_spawned, tail_logs, lanes]
 use build.nu *
 
-# Where the dev lane keeps its pids and logs.
-export def dev_run_dir []: nothing -> string { $env.PWD | path join ".tmp/run" }
+# Where the dev lane keeps its pids and logs — the lane registry's row
+# (stack.nu's `lanes`).
+export def dev_run_dir []: nothing -> string { $env.PWD | path join (lanes).dev.run }
 
 # Kills any running `yarn watch` / `parcel watch`, whether we started it
 # (pidfile in the dev lane) or not (stray from a killed terminal, another
@@ -24,9 +25,7 @@ def kill_stray_watch [] {
 	let run = (dev_run_dir)
 	let pidfile = $"($run)/web.pid"
 	if (pid_alive $pidfile) {
-		let pid = (pid_of $pidfile)
-		do -i { ^kill -TERM $"-($pid)" out+err> /dev/null }
-		do -i { ^kill -TERM $pid out+err> /dev/null }
+		kill_pidfile $pidfile --signal "-TERM" --group
 		sleep 200ms
 	}
 	# Catch strays the pidfile doesn't cover (killed terminal, other lane).
@@ -42,6 +41,12 @@ def kill_stray_watch [] {
 # strip is `GET /vreji/safety`, so a lane without it opens on a member screen
 # with its main answer missing.
 const DEFAULT_SERVICES = [auth chunk media vreji tavla]
+
+# The one binary's dev-lane data dirs — `dev up --node` and `dev node` share
+# them (docs/dedup_2026-08-30.md 3.4).
+def node_dirs [] {
+	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
+}
 
 # The runtime env for one service in the dev lane: the shared config, then
 # the service's own `config/<name>/dev.toml` on top if it has one.
@@ -75,7 +80,7 @@ def media_converters []: nothing -> record {
 
 # Brings the whole dev stack up in the background and returns.
 export def "dev up" [
-	...services: string # which slepau to start (default: auth chunk media)
+	...services: string # which slepau to start (default: DEFAULT_SERVICES above)
 	--node # one `talebox` process instead of per-service ones
 	--release
 	--no-web # don't start `yarn watch`
@@ -86,7 +91,7 @@ export def "dev up" [
 	let root = $env.PWD
 	let run = (dev_run_dir)
 	let ports = (route_ports "dev")
-	let profile = if $release { "release" } else { "debug" }
+	let cargo = (cargo_profile $release)
 	let names = if $node { [talebox] } else if ($services | is-empty) { $DEFAULT_SERVICES } else { $services }
 	mkdir $run
 
@@ -120,9 +125,8 @@ export def "dev up" [
 	# Built, then spawned — a background `cargo run` hides its compile
 	# errors in a log file nobody reads.
 	print $"[dev] building ($names | str join ', ')…"
-	let build_args = if $release { ["--release"] } else { [] }
 	let bins = ($names | each {|n| [--bin $n] } | flatten)
-	cargo build ...$build_args ...$bins
+	cargo build ...$cargo.args ...$bins
 
 	for name in $names {
 		if (pid_alive $"($run)/($name).pid") {
@@ -135,24 +139,23 @@ export def "dev up" [
 			(dev_env $name)
 		}
 		if $name == "talebox" {
-			mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
+			node_dirs
 		}
-		spawn_service $name $run $svc_env --profile $profile
+		spawn_service $name $run $svc_env --profile $cargo.profile
 	}
 	sleep 500ms
-	for name in $names {
-		if not (pid_alive $"($run)/($name).pid") {
-			print $"[dev] ($name) died on startup — see ($run)/($name).log"
-		}
-	}
+	# `--soft`: a dead service here is a line to read, not a lane to abort.
+	assert_spawned ($names | each {|n|
+		{name: $n, pidfile: $"($run)/($n).pid", log: $"($run)/($n).log"}
+	}) --soft
 
 	# A second `dev up` reloads the nginx already running rather than
 	# failing to bind — which is how a routes.toml change lands.
 	if (pid_alive $"($conf_dir)/logs/nginx.pid") {
-		^nginx -p $"($root)/($conf_dir)" -c nginx.conf -g "pid logs/nginx.pid;" -s reload
+		nginx start $"($root)/($conf_dir)" --reload
 		print "[dev] nginx reloaded"
 	} else {
-		^nginx -p $"($root)/($conf_dir)" -c nginx.conf -g "pid logs/nginx.pid;"
+		nginx start $"($root)/($conf_dir)"
 		print "[dev] nginx started"
 	}
 
@@ -178,32 +181,25 @@ export def "dev logs" [name?: string] {
 	} else {
 		[$"($run)/($name).log"]
 	}
-	if ($files | is-empty) {
-		print $"nothing running \(no logs in ($run)\)"
-		return
-	}
-	^tail -n 40 -f ...$files
+	tail_logs $files $"in ($run)"
 }
 
-# The pid files a lane writes. `--all` is every lane the repo has.
+# The pid files a lane writes. `--all` is every lane in the registry
+# (stack.nu's `lanes`, docs/dedup_2026-08-30.md 1.2) plus every rendered
+# nginx prefix — never a hand-kept list, which is how `.tmp/app_e2e` got lost.
 def pidfiles [all: bool]: nothing -> list<string> {
 	let globs = if $all {
-		[
-			".tmp/run/*.pid" # this lane
-			".tmp/app_stack/logs/*.pid" # app stack
-			".tmp/e2e/logs/*.pid" # test e2e
-			".tmp/fed/*/logs/*.pid" # the two-node lane's boxes, nginx included
-			".tmp/nginx/*/logs/*.pid" # every rendered nginx prefix
-		]
+		(lanes | values | get run | each {|d| $"($d)/*.pid" })
+		| append ".tmp/nginx/*/logs/*.pid"
 	} else {
-		[".tmp/run/*.pid" ".tmp/nginx/dev/logs/*.pid"]
+		[$"((lanes).dev.run)/*.pid" ".tmp/nginx/dev/logs/*.pid"]
 	}
 	$globs | each {|g| glob $g } | flatten
 }
 
-# Every port config/routes.toml names, in any lane.
+# Every port config/routes.toml names, in any lane it names.
 def all_ports []: nothing -> list<int> {
-	[dev stack docker fed_north fed_south]
+	((load_routes).lanes | columns)
 	| each {|lane| route_ports $lane | values }
 	| flatten
 	| uniq
@@ -221,51 +217,36 @@ export def "dev down" [--all, --force] {
 	let signal = if $force { "-KILL" } else { "-TERM" }
 	for pidfile in (pidfiles $all) {
 		if (pid_alive $pidfile) {
-			let pid = (pid_of $pidfile)
-			print $"[dev] stopping ($pidfile | path basename | str replace '.pid' '') \(($pid)\)"
-			# The negative pid takes the process group with it: `yarn watch`
-			# is a shell that forks parcel, and killing the shell alone
-			# leaves the watcher holding its port.
-			do -i { ^kill $signal $"-($pid)" out+err> /dev/null }
-			do -i { ^kill $signal $pid out+err> /dev/null }
+			print $"[dev] stopping ($pidfile | path basename | str replace '.pid' '') \((pid_of $pidfile)\)"
+			# `--group`: `yarn watch` is a shell that forks parcel, and killing
+			# the shell alone leaves the watcher holding its port.
+			kill_pidfile $pidfile --signal $signal --group
 		}
 		rm -f $pidfile
 	}
-	if $all {
-		let specs = (all_ports | each {|p| $"($p)/tcp" })
-		do -i { ^fuser -k $signal ...$specs out+err> /dev/null }
-	}
-	sleep 300ms
+	if $all { free_ports (all_ports) --signal $signal } else { sleep 300ms }
 	print "[dev] stopped"
 }
 
 # What's running, from the pid files and the routing table's ports. `--all`
 # covers every lane, and adds any port answering that no pid file explains.
 export def "dev status" [--all]: nothing -> table {
-	let lanes = if $all {
-		{
-			dev: ".tmp/run"
-			stack: ".tmp/app_stack/logs"
-			e2e: ".tmp/e2e/logs"
-			fed_north: ".tmp/fed/north/logs"
-			fed_south: ".tmp/fed/south/logs"
-		}
-	} else {
-		{dev: ".tmp/run"}
-	}
-	let procs = ($lanes | transpose lane dir | each {|it|
-		# e2e runs on the stack lane's ports; the fed lanes are their own
-		let ports = (route_ports (if $it.lane == "e2e" { "stack" } else { $it.lane }))
-		glob $"($it.dir)/*.pid" | each {|f|
+	let known_lanes = if $all { lanes } else { {dev: (lanes).dev} }
+	let procs = ($known_lanes | transpose lane info | each {|it|
+		# Each lane names its routes.toml ports row in the registry (stack.nu's
+		# `lanes`) — the campsite Pi's included, [lanes.fed_campsite].
+		let ports = (route_ports $it.info.ports)
+		glob $"($it.info.run)/*.pid" | each {|f|
 			let name = ($f | path basename | str replace ".pid" "")
 			{lane: $it.lane, name: $name, pid: (pid_of $f), up: (pid_alive $f), port: ($ports | get -o $name)}
 		}
 	} | flatten)
 
 	let nginx_pids = if $all { (glob ".tmp/nginx/*/logs/nginx.pid") } else { [".tmp/nginx/dev/logs/nginx.pid"] }
+	let route_lanes = ((load_routes).lanes | columns)
 	let nginxes = ($nginx_pids | each {|f|
 		let lane = ($f | path dirname | path dirname | path basename)
-		{lane: $lane, name: "nginx", pid: (pid_of $f), up: (pid_alive $f), port: ((route_ports (if $lane in [dev stack docker fed_north fed_south] { $lane } else { "dev" })).nginx)}
+		{lane: $lane, name: "nginx", pid: (pid_of $f), up: (pid_alive $f), port: ((route_ports (if $lane in $route_lanes { $lane } else { "dev" })).nginx)}
 	})
 
 	let known = ($procs | append $nginxes)
@@ -292,7 +273,7 @@ export def "dev setup" [] {
 	mkdir keys
 	mkdir .tmp/vreji_db
 	cargo run --bin gen_key
-	print "Ready. `dev up` brings the whole box up at http://talebox.localhost:8000."
+	print $"Ready. `dev up` brings the whole box up at http://talebox.localhost:((route_ports 'dev').nginx)."
 }
 
 # A yarn script in web/: `watch`, `build`, `clean`.
@@ -340,7 +321,7 @@ export def "dev node" [--release, --features: string = ""] {
 	# :8000); ensure the prod build is fresh.
 	build web
 
-	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
+	node_dirs
 
 	mut args = [--bin talebox]
 	if $release { $args = ($args | append "--release") }
@@ -360,6 +341,6 @@ export def "dev nginx" [--port: int, --sudo] {
 	if $sudo {
 		^sudo nginx -g $"daemon off;pid /tmp/nginx.pid;user (whoami);" -p $prefix -c nginx.conf
 	} else {
-		^nginx -g "daemon off;pid logs/nginx.pid;" -p $prefix -c nginx.conf
+		nginx start $prefix --foreground
 	}
 }

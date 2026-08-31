@@ -1,3 +1,8 @@
+// One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
+:root {
+	--hue-offset: 45;
+}
+
 // Chat layout on top of water.css defaults.
 //
 // Scoped under `main.tavla`: this sheet is imported by the island seam

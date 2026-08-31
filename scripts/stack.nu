@@ -9,10 +9,35 @@
 use env.nu *
 use nginx.nu *
 use build.nu *
-use weather.nu [weather_spawn, weather_stop]
+use weather.nu [weather_spawn, weather_stop, weather_ports]
+
+# Every lane the repo can raise: the lane home a suite passes as `--dir`
+# (`home`), where its pids and logs land (`run`), and which ports row of
+# config/routes.toml it answers on. **The one lane registry**
+# (docs/dedup_2026-08-30.md 1.2): `dev status --all`/`dev down --all`,
+# test.nu's suites and fed.nu all read it — a lane not listed here is a
+# lane whose leftovers nothing can find (the `.tmp/app_e2e` hole was real).
+export def lanes []: nothing -> record {
+	{
+		dev: {home: ".tmp/run", run: ".tmp/run", ports: "dev"}
+		stack: {home: ".tmp/app_stack", run: ".tmp/app_stack/logs", ports: "stack"}
+		# `test e2e` and `test app` run on the stack lane's ports, each in its
+		# own directory so an interrupted suite can't poison `app stack`.
+		e2e: {home: ".tmp/e2e", run: ".tmp/e2e/logs", ports: "stack"}
+		app_e2e: {home: ".tmp/app_e2e", run: ".tmp/app_e2e/logs", ports: "stack"}
+		fed_north: {home: ".tmp/fed", run: ".tmp/fed/north/logs", ports: "fed_north"}
+		fed_south: {home: ".tmp/fed", run: ".tmp/fed/south/logs", ports: "fed_south"}
+		fed_campsite: {home: ".tmp/fed", run: ".tmp/fed/campsite/logs", ports: "fed_campsite"}
+	}
+}
+
+# The services the per-service stack raises — the lane's *intent*, hoisted
+# to one list (docs/dedup_2026-08-30.md 2.8). The universe the one binary
+# carries is a different thing: routes.toml's `node` marker (`node_slepau`).
+const STACK_SERVICES = [auth chunk media]
 
 # Where a stack lives unless told otherwise.
-export def stack_dir []: nothing -> string { $env.PWD | path join ".tmp/app_stack" }
+export def stack_dir []: nothing -> string { $env.PWD | path join (lanes).stack.home }
 
 # The stack lane's ports: `{auth: 4121, …, web: 4120, nginx: 8123}`.
 export def stack_ports []: nothing -> record { route_ports "stack" }
@@ -43,20 +68,30 @@ def one_env [name: string, port: int, t: string, keys: record]: nothing -> recor
 	}
 }
 
+# The slepau the one binary carries: config/routes.toml's `node = true`
+# marker, so the universe lives in the routing table
+# (docs/dedup_2026-08-30.md 2.8) and a new slepau lands in every lane by
+# being marked there, once.
+export def node_slepau []: nothing -> list<string> {
+	load_routes | get slepau | transpose name svc
+	| where {|it| $it.svc | get -o node | default false }
+	| get name
+}
+
 # The per-service half of the one binary's environment — sockets and urls
 # for every carried slepau, db paths under `home` for the ones that keep
 # one. **The one copy of this table in nu** (docs/dedup_2026-08-30.md,
 # item 1.1): `node_env` below and fed.nu's `fed_env` both build on it, so
-# a new slepau lands in every lane by being added here, once. The tavla
-# hole this closes was real: three lanes missing `TAVLA_SOCKET` had two
-# boxes fighting over the compiled-in `:4000`.
+# a new slepau lands in every lane by being marked in routes.toml, once.
+# The tavla hole this closes was real: three lanes missing `TAVLA_SOCKET`
+# had two boxes fighting over the compiled-in `:4000`.
 #
 # vreji's records are sonnerie's, and tavla's savefiles are markdown under
 # its own data folder — neither has a db of its own. tavla's debug default
 # is the repo-wide .tmp/tavla, which no lane may share.
 export def node_service_env [home: string, ports: record]: nothing -> record {
 	mut e = {}
-	for name in [auth chunk media vreji tavla lanli progra] {
+	for name in (node_slepau) {
 		let p = ($name | str uppercase)
 		let port = ($ports | get $name)
 		$e = ($e | merge {
@@ -122,6 +157,120 @@ export def pid_of [pidfile: string]: nothing -> any {
 	try { $raw | into int } catch { null }
 }
 
+# Kills whatever a pid file names, best-effort, through `pid_of` — which is
+# the point (docs/dedup_2026-08-30.md 1.8): nginx truncates its own pid
+# file on `-s quit`, and the inline `open | into int` teardowns this
+# replaces threw on that instead of killing. `--group` also signals the
+# process group: `yarn watch` is a shell that forks parcel, and killing the
+# shell alone leaves the watcher holding its port.
+export def kill_pidfile [pidfile: string, --signal: string = "", --group] {
+	let pid = (pid_of $pidfile)
+	if $pid == null { return }
+	let args = (if ($signal | is-empty) { [] } else { [$signal] })
+	if $group {
+		do -i { ^kill ...$args $"-($pid)" out+err> /dev/null }
+	}
+	do -i { ^kill ...$args $pid out+err> /dev/null }
+}
+
+# Frees TCP ports an interrupted run may still hold — the fuser preamble
+# every lane runs before binding (docs/dedup_2026-08-30.md 2.4).
+# Best-effort by design; the sleep gives the sockets time to actually close.
+export def free_ports [ports: list<int>, --signal: string = "-TERM"] {
+	let specs = ($ports | uniq | each {|p| $"($p)/tcp" })
+	do -i { ^fuser -k $signal ...$specs out+err> /dev/null }
+	sleep 300ms
+}
+
+# Did anything die on startup? The fail-fast sweep every lane runs right
+# after spawning (docs/dedup_2026-08-30.md 2.3). Each entry is
+# `{name, pidfile, log}`; `on_fail` is the lane's own teardown, run once
+# before the error. `--soft` prints instead of erroring — the dev lane's
+# choice: one dead service there is a line to read, not a lane to abort.
+export def assert_spawned [procs: list, on_fail?: closure, --soft] {
+	for p in $procs {
+		if (pid_alive $p.pidfile) { continue }
+		if $soft {
+			print $"($p.name) died on startup — see ($p.log)"
+		} else {
+			if $on_fail != null { do $on_fail }
+			error make {msg: $"($p.name) died on startup, see ($p.log)"}
+		}
+	}
+}
+
+# Tails a set of log files — the last 40 lines each, then follow. The one
+# home of that magic number (docs/dedup_2026-08-30.md 3.2).
+export def tail_logs [files: list<string>, where_hint: string] {
+	if ($files | is-empty) {
+		print $"nothing running \(no logs ($where_hint)\)"
+		return
+	}
+	^tail -n 40 -f ...$files
+}
+
+# ── asking a door a question and keeping the answer ────────────────────
+#
+# Door primitives, not fed-specific (docs/dedup_2026-08-30.md 2.9): they
+# live here — the primitives home — so `stack up --seed` and fed.nu's
+# walkthroughs share one HTTP shape instead of a nushell one and a
+# `node -e "fetch(...)"` one.
+
+# One request, one record: `{up, status, body, location, cookie}`.
+#
+# Errors are answers here, not exceptions — the whole point of most of these
+# is which status came back, and a 409 that raised would be a check that
+# couldn't be written. A door that isn't listening at all comes back
+# `up: false`, which is itself walkthrough 2's question.
+export def fed_req [
+	url: string
+	--method: string = "GET"
+	--json: any # a record, sent as the body
+	--cookie: string
+	--timeout: duration = 5sec
+]: nothing -> record {
+	let headers = if ($cookie | is-empty) { {} } else { {cookie: $cookie} }
+	try {
+		let r = match $method {
+			"GET" => (http get --full --allow-errors --redirect-mode manual --max-time $timeout --headers $headers $url)
+			"POST" => (http post --full --allow-errors --redirect-mode manual --max-time $timeout --headers $headers --content-type "application/json" $url ($json | default {} | to json -r))
+			"PUT" => (http put --full --allow-errors --redirect-mode manual --max-time $timeout --headers $headers --content-type "application/json" $url ($json | default {} | to json -r))
+			_ => { error make {msg: $"fed_req doesn't know the method '($method)'"} }
+		}
+		let hdrs = ($r.headers.response | each {|h| {name: ($h.name | str lowercase), value: $h.value} })
+		{
+			up: true
+			status: $r.status
+			# Always a string: nushell parses a json body into a record, and
+			# an assertion that wants to say "the refusal named the new owner"
+			# should not have to care which one it got.
+			body: (fed_text $r.body)
+			location: ($hdrs | where name == "location" | get -o 0.value | default "")
+			cookie: ($hdrs | where name == "set-cookie" | get -o 0.value | default "")
+		}
+	} catch {|e|
+		{up: false, status: 0, body: ($e.msg? | default ""), location: "", cookie: ""}
+	}
+}
+
+def fed_text [body: any]: nothing -> string {
+	if ($body | describe | str starts-with "string") { return $body }
+	try { $body | to json -r } catch { "" }
+}
+
+# Registers the box's first user — which auth promotes to super admin and
+# gives a Default site with `hosts = ["any"]` — and logs it in. Returns the
+# `auth=…` cookie, or "" if either step refused.
+export def fed_session [door: string, user: string, pass: string]: nothing -> string {
+	fed_req $"($door)/auth/register" --method POST --json {user: $user, pass: $pass} | ignore
+	let login = (fed_req $"($door)/login?admin=true" --method POST --json {user: $user, pass: $pass})
+	if not $login.up or $login.status != 200 { return "" }
+	# Just the `name=value` pair; the Domain the mint stamped is the door's ip
+	# and would keep the cookie from ever being sent to the other household —
+	# which is the whole thing under test.
+	$login.cookie | split row ";" | first | str trim
+}
+
 # Brings up nginx + the services in the background and returns
 # `{node, ws, dir, ports, profile, names}`. Wipes the previous stack's data:
 # a fresh db every time is the point.
@@ -147,23 +296,20 @@ export def "stack up" [
 	let root = $env.PWD
 	let t = ($dir | default (stack_dir) | path expand)
 	let ports = (stack_ports)
-	let profile = if $release { "release" } else { "debug" }
-	let build_args = if $release { ["--release"] } else { [] }
-	let names = if $one_binary { [talebox] } else { [auth chunk media] }
+	let cargo = (cargo_profile $release)
+	let profile = $cargo.profile
+	let names = if $one_binary { [talebox] } else { $STACK_SERVICES }
 
 	print $"[($label)] building services…"
 	let weather_bins = if $weather { ["--bin" "tcima"] } else { [] }
-	if $one_binary {
-		cargo build ...$build_args --bin talebox --bin gen_key ...$weather_bins
-	} else {
-		cargo build ...$build_args --bin auth --bin chunk --bin media --bin gen_key ...$weather_bins
-	}
+	let svc_bins = ($names | each {|n| [--bin $n] } | flatten)
+	cargo build ...$cargo.args ...$svc_bins --bin gen_key ...$weather_bins
 
 	# The renderer owns the directory and wipes what it writes into, which is
 	# also how the stack's data is wiped — so it goes first.
 	rm -rf $t
 	nginx render stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/media" --media-cache-dir $"($t)/media_cache" --quiet
-	mkdir $"($t)/vreji_auth" $"($t)/vreji_chunk" $"($t)/vreji_media" $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
+	mkdir ...($STACK_SERVICES | each {|n| $"($t)/vreji_($n)" }) $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
 
 	let keys = (stack_keys $t)
 	with-env $keys { ^$"($root)/target/($profile)/gen_key" }
@@ -171,11 +317,7 @@ export def "stack up" [
 
 	# Leftovers from an interrupted run would hold our ports — the weather
 	# shim's too, which a previous `--weather` run may hold.
-	let taken = ($ports | values
-		| append [($ports.nginx + 5) ($ports.nginx + 9)]
-		| each {|p| $"($p)/tcp" })
-	do -i { ^fuser -k -TERM ...$taken out+err> /dev/null }
-	sleep 300ms
+	free_ports ($ports | values | append (weather_ports $ports.nginx | values))
 
 	let logs = $"($t)/logs"
 	if $one_binary {
@@ -192,22 +334,19 @@ export def "stack up" [
 		print $"[($label)] services spawned"
 	}
 
-	# The rendered nginx.conf names no `pid`: the compiled default is
-	# /run/nginx.pid, which needs root.
-	^nginx -p $t -c nginx.conf -g "pid logs/nginx.pid;"
+	nginx start $t
 	print $"[($label)] nginx up on :($ports.nginx), checking liveness…"
 	sleep 500ms
 
 	# Fail fast if anything died on startup
-	for name in ($names | append "nginx") {
-		if not (pid_alive $"($t)/logs/($name).pid") {
-			stack down --dir $t
-			error make {msg: $"($name) died on startup, see ($t)/logs/($name).log"}
-		}
-	}
+	assert_spawned (($names | append "nginx") | each {|n|
+		{name: $n, pidfile: $"($t)/logs/($n).pid", log: $"($t)/logs/($n).log"}
+	}) {|| stack down --dir $t }
 
 	let node = $"http://chunk.localhost:($ports.nginx)"
 	print $"[($label)] waiting for stack…"
+	# The JS readiness probe; fed.nu's `fed_alive` asks the same question of a
+	# bare box (docs/dedup_2026-08-30.md 3.9 — two protocols, e2e owns this one).
 	let up = (try { with-env {E2E_BASE: $node} { ^node web/e2e/wait_up.mjs }; true } catch { false })
 	if not $up {
 		stack down --dir $t
@@ -219,18 +358,12 @@ export def "stack up" [
 		# auth promotes the first registered user to super admin, and a
 		# stack always starts empty — so this is the box's owner.
 		let parts = ($seed | split row ":")
-		let body = ({user: $parts.0, pass: $parts.1} | to json -r)
 		print $"[($label)] seeding default super user '($parts.0)'…"
-		let ok = (try {
-			with-env {E2E_BASE: $node} {
-				^node -e "const b=process.argv[1];fetch(process.env.E2E_BASE+'/auth/register',{method:'POST',headers:{'content-type':'application/json'},body:b}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" $body
-			}
-			true
-		} catch { false })
-		if $ok {
+		let reg = (fed_req $"($node)/auth/register" --method POST --json {user: $parts.0, pass: $parts.1})
+		if $reg.up and $reg.status >= 200 and $reg.status < 300 {
 			print $"[($label)] default super user ready: ($parts.0) / ($parts.1)"
 		} else {
-			print $"[($label)] WARNING: seeding failed; register manually at /login"
+			print $"[($label)] WARNING: seeding failed \(($reg.status): ($reg.body)\); register manually at /login"
 		}
 	}
 
@@ -240,21 +373,17 @@ export def "stack up" [
 	# command reports and waits on — the stack's own health is a different
 	# question from the weather it is wearing.
 	let weathered = if $weather {
-		let listen = ($ports.nginx + 5)
-		let control = ($ports.nginx + 9)
-		weather_spawn $"($t)/weather" $control {
-			door: {listen: $listen, upstream: $ports.nginx}
+		let w = (weather_ports $ports.nginx)
+		weather_spawn $"($t)/weather" $w.control {
+			door: {listen: $w.door, upstream: $ports.nginx}
 		} --profile $profile
 		sleep 200ms
-		if not (pid_alive $"($t)/weather/tcima.pid") {
-			stack down --dir $t
-			error make {msg: $"the weather shim died on startup, see ($t)/weather/tcima.log"}
-		}
-		print $"[($label)] weather on the door: http://chunk.localhost:($listen) \(control :($control), clear for now\)"
+		assert_spawned [{name: "the weather shim", pidfile: $"($t)/weather/tcima.pid", log: $"($t)/weather/tcima.log"}] {|| stack down --dir $t }
+		print $"[($label)] weather on the door: http://chunk.localhost:($w.door) \(control :($w.control), clear for now\)"
 		{
-			door: $"http://chunk.localhost:($listen)"
-			control: $control
-			links: {door: $"http://127.0.0.1:($listen)"}
+			door: $"http://chunk.localhost:($w.door)"
+			control: $w.control
+			links: {door: $"http://127.0.0.1:($w.door)"}
 		}
 	} else { null }
 
@@ -275,14 +404,13 @@ export def "stack up" [
 # app lane (docs/app_testing.md).
 export def "stack pause-door" [--dir: string] {
 	let t = ($dir | default (stack_dir) | path expand)
-	let pid = (pid_of $"($t)/logs/nginx.pid")
-	if $pid != null { do -i { ^kill $pid } }
+	kill_pidfile $"($t)/logs/nginx.pid"
 }
 
 # …and the door returns.
 export def "stack resume-door" [--dir: string] {
 	let t = ($dir | default (stack_dir) | path expand)
-	^nginx -p $t -c nginx.conf -g "pid logs/nginx.pid;"
+	nginx start $t
 }
 
 # Tears a stack down. Best-effort: SIGINT propagates to the process group, so
@@ -290,11 +418,8 @@ export def "stack resume-door" [--dir: string] {
 export def "stack down" [--dir: string] {
 	let t = ($dir | default (stack_dir) | path expand)
 	print "[stack] cleaning up…"
-	for name in [auth chunk media talebox nginx] {
-		let pidfile = ($t | path join $"logs/($name).pid")
-		if ($pidfile | path exists) {
-			do -i { ^kill (open $pidfile | into int) out+err> /dev/null }
-		}
+	for name in ($STACK_SERVICES | append [talebox nginx]) {
+		kill_pidfile ($t | path join $"logs/($name).pid")
 	}
 	weather_stop $"($t)/weather"
 }

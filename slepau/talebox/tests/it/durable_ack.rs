@@ -32,25 +32,16 @@ fn short_of_k(test: &str) -> (Node, String) {
 	// box". Setting it explicitly would have been a test agreeing with itself.
 	let box_ = Spawn::new("durable", test).start();
 	box_.waits_up();
-	let admin = node::super_admin(&box_, "john12", "john12");
+	let admin = node::super_cookie(&box_);
 	(box_, admin)
 }
 
+/// How many blobs the pool holds — the harness's walker
+/// (docs/dedup_2026-08-30.md 3.1).
 fn blobs(box_: &Node) -> usize {
-	fn count(dir: &std::path::Path) -> usize {
-		fs::read_dir(dir)
-			.map(|entries| {
-				entries
-					.flatten()
-					.map(|e| {
-						let path = e.path();
-						if path.is_dir() { count(&path) } else { 1 }
-					})
-					.sum()
-			})
-			.unwrap_or(0)
-	}
-	count(&box_.dir.join("pool/blobs"))
+	let mut count = 0;
+	node::visit(&box_.dir.join("pool/blobs"), &mut |_| count += 1);
+	count
 }
 
 // ── the promise ────────────────────────────────────────────────────────

@@ -14,58 +14,23 @@
 //! type it, and mints its own keys — nothing here depends on the developer's
 //! `keys/` folder, and nothing here writes to it.
 
-use std::{
-	fs,
-	path::Path,
-	process::{Command, Output, Stdio},
-};
+use std::{fs, path::Path, process::Output};
 
 use common::federation::{Doc, SignedDoc, Tier};
 use pool::{Pool, escrow::Escrow, seal::read_key32};
 
-use crate::tmp::TmpDir;
+use crate::{node, tmp::TmpDir};
 
 fn tmp(name: &str) -> TmpDir { TmpDir::new("doc", name) }
 
-fn free_port() -> u16 {
-	std::net::TcpListener::bind("127.0.0.1:0")
-		.unwrap()
-		.local_addr()
-		.unwrap()
-		.port()
-}
-
 /// The binary, with every key and the pool pointed inside `dir`.
 ///
-/// `env_clear` because the dev shell exports `K_FAMILY` and friends at the
-/// repo's own `keys/` — a test that signed a placement doc there would be a
-/// test that federated the developer's laptop.
-fn talebox(dir: &Path, args: &[&str]) -> Output {
-	Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.args(args)
-		.env_clear()
-		.env("PATH", std::env::var("PATH").unwrap_or_default())
-		.env("TALEBOX_DATA", dir)
-		.env("POOL_FOLDER", dir.join("pool"))
-		.env("K_FAMILY", dir.join("family.k"))
-		.env("K_NODE", dir.join("node.k"))
-		.env("K_ROOT", dir.join("root.k"))
-		.env("K_ROOT_PUB", dir.join("root.pub"))
-		.env("K_SECRET", dir.join("secret.k"))
-		.env("K_PUBLIC", dir.join("public.k"))
-		.env("K_PRIVATE", dir.join("private.k"))
-		.env("K_RELEASE", dir.join("release.k"))
-		.env("K_RELEASE_PUB", dir.join("release.pub"))
-		.env("K_APK_KEYSTORE", dir.join("apk-release.jks"))
-		.env("K_APK_PASS", dir.join("apk-release.pass"))
-		// `escrow seal` at hostile settings is a wall-clock second and 256 MiB
-		// per call. `env_clear` above means the harness's copy of this doesn't
-		// reach here, so it is set again — see `pool::escrow::argon2_light`.
-		.env("ARGON2_LIGHT", "1")
-		.stdin(Stdio::null())
-		.output()
-		.expect("talebox to run")
-}
+/// `env_clear` (inside `node::cli`) because the dev shell exports `K_FAMILY`
+/// and friends at the repo's own `keys/` — a test that signed a placement
+/// doc there would be a test that federated the developer's laptop. This
+/// used to be the only runner of four that cleared; now they all share one
+/// (docs/dedup_2026-08-30.md 1.5).
+fn talebox(dir: &Path, args: &[&str]) -> Output { node::cli(dir, args) }
 
 fn stdout(out: &Output) -> String { String::from_utf8_lossy(&out.stdout).into_owned() }
 fn both(out: &Output) -> String {
@@ -123,14 +88,8 @@ fn node_public(dir: &Path) -> [u8; 32] {
 #[test]
 fn first_boot_signs_an_epoch_one_doc_naming_this_box_root() {
 	let dir = tmp("first_boot");
-	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env_clear()
-		.env("PATH", std::env::var("PATH").unwrap_or_default())
-		.env("TALEBOX_DATA", &*dir)
-		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", free_port()))
-		.stdin(Stdio::null())
-		.output()
-		.expect("talebox to run");
+	// docs/dedup_2026-08-30.md 2.22: the env-cleared fresh boot, shared.
+	let out = node::fresh_boot(&dir);
 	let printed = both(&out);
 
 	assert!(
@@ -177,16 +136,7 @@ fn first_boot_signs_an_epoch_one_doc_naming_this_box_root() {
 #[test]
 fn a_second_boot_keeps_the_doc_it_already_signed() {
 	let dir = tmp("twice");
-	let boot = || {
-		Command::new(env!("CARGO_BIN_EXE_talebox"))
-			.env_clear()
-			.env("PATH", std::env::var("PATH").unwrap_or_default())
-			.env("TALEBOX_DATA", &*dir)
-			.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", free_port()))
-			.stdin(Stdio::null())
-			.output()
-			.expect("talebox to run")
-	};
+	let boot = || node::fresh_boot(&dir);
 	boot();
 	let first = fs::read(doc_path(&dir)).unwrap();
 	let printed = both(&boot());

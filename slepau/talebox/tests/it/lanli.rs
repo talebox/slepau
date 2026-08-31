@@ -30,7 +30,7 @@
 use std::{
 	fs,
 	path::Path,
-	process::{Child, Command, Stdio},
+	process::{Child, Stdio},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -98,14 +98,12 @@ pub(crate) fn lanli_at(
 	port: u16,
 	extra: &[(&str, String)],
 ) -> Lanli {
-	let exe = std::env::current_exe().expect("this test binary knows itself");
 	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 	for sub in ["lanli_back", "vreji_db"] {
 		fs::create_dir_all(dir.join(sub)).unwrap();
 	}
-	let mut child = Command::new(exe)
-		.args(["lanli::lanli_child", "--exact", "--nocapture"])
-		.env("IT_LANLI", "1")
+	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
+	let mut child = node::sidecar("lanli::lanli_child", &[("IT_LANLI", "1".into())])
 		.env("LOG_LEVEL", "info")
 		.env("LANLI_SOCKET", format!("127.0.0.1:{port}"))
 		.env("LANLI_URL", format!("http://127.0.0.1:{port}"))
@@ -240,14 +238,17 @@ pub(crate) fn magic(magic: &[u8], salt: &str) -> Vec<u8> {
 }
 
 pub(crate) const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0];
-const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+// The one copy of the PNG magic (docs/dedup_2026-08-30.md 2.21):
+// `exit_readable`'s known-format list reads it too — only its fixture needs
+// a *whole* 1×1 PNG, and that stays with the fixture.
+pub(crate) const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
 // ── the gate ────────────────────────────────────────────────────────────
 
 #[test]
 fn the_attic_reads_organized_without_a_byte_fetched() {
 	let box_ = Spawn::new("lanli", "facets").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	// The librarian, beside the box
 	let scratch = TmpDir::new("lanli", "facets_home");
@@ -471,6 +472,10 @@ async fn stub_embeddings(
 
 /// One OpenAI-shaped upstream on an ephemeral port — chat and embeddings,
 /// the two doors lanli's semantic pass dials.
+///
+/// Same OpenAI-shaped stub as `lanli/src/pass.rs`'s `fake_box`
+/// (docs/dedup_2026-08-30.md 3.8): sharing one copy needs a `test-util`
+/// feature on lanli; until the stub grows, keep the two aligned by hand.
 fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 	let stub = Arc::new(Stub::default());
 	let app = axum::Router::new()
@@ -507,7 +512,7 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 	let (stub, upstream) = stub_upstream(&rt);
 
 	let box_ = Spawn::new("lanli", "tiers").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "tiers_home");
 	let blob_max: usize = 256 * 1024; // lanli's default lease cap, restated
 	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[

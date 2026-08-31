@@ -5,38 +5,18 @@
 //! unknown prefix = local, a tampered doc refused, and the fence surviving
 //! a crash between writing the doc and writing the fence.
 
-use std::{
-	fs,
-	path::{Path, PathBuf},
-	sync::atomic::{AtomicU32, Ordering},
-};
+use std::{fs, path::Path};
 
 use pool::{Policy, PoolError, Spread, release::RootKey, seal::Address};
 
 use super::*;
+use crate::test_env::TmpDir;
 
 // ── scaffolding ────────────────────────────────────────────────────────
 
-static N: AtomicU32 = AtomicU32::new(0);
-
-/// A directory that removes itself. `pool`'s tests have the same one; it is
-/// four lines and importing it would make `pool` export a test helper.
-struct TmpDir(PathBuf);
-impl std::ops::Deref for TmpDir {
-	type Target = Path;
-	fn deref(&self) -> &Path { &self.0 }
-}
-impl Drop for TmpDir {
-	fn drop(&mut self) { fs::remove_dir_all(&self.0).ok(); }
-}
-
-fn tmp(what: &str) -> TmpDir {
-	let n = N.fetch_add(1, Ordering::SeqCst);
-	let dir = std::env::temp_dir().join(format!("fed-{what}-{}-{n}", std::process::id()));
-	fs::remove_dir_all(&dir).ok();
-	fs::create_dir_all(&dir).unwrap();
-	TmpDir(dir)
-}
+/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — kept on
+/// panic with its path announced, gone otherwise.
+fn tmp(what: &str) -> TmpDir { TmpDir::new("fed", what) }
 
 fn key(byte: u8) -> [u8; 32] { [byte; 32] }
 

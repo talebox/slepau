@@ -644,6 +644,11 @@ mod tests {
 	}
 
 	/// One fake box serving all three doors on an ephemeral port.
+	///
+	/// Same OpenAI-shaped stub as `talebox/tests/it/lanli.rs`'s
+	/// `stub_upstream` (docs/dedup_2026-08-30.md 3.8): sharing one copy needs
+	/// a `test-util` feature on lanli; until the stub grows, keep the two
+	/// aligned by hand.
 	async fn fake_box(up: Arc<Upstream>) -> String {
 		let app = Router::new()
 			.route("/v1/chat/completions", post(chat))

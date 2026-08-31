@@ -87,6 +87,19 @@ export const SIZES = Object.fromEntries(
 );
 
 /**
+ * The standalone doors' tilts — doors, not islands: no teeth, no loader;
+ * they tilt at `:root` in their own scss and `scripts/optics.nu` mirrors
+ * them. Kept beside the registry so the whole fan is one table and a new
+ * offset can't silently collide (registry.test.js holds it unique).
+ */
+export const DOOR_HUES = { samn: 60, zarci: -45 };
+/** Every app's hue tilt, islands and doors in one map — the fan. */
+export const HUES = {
+	...Object.fromEntries(REGISTRY.map((e) => [e.name, e.hue_offset ?? 0])),
+	...DOOR_HUES,
+};
+
+/**
  * A link into another island, in whichever shape this box is served in.
  *
  * `hosts.js` already decided the door shape: a subdomain per app when we're

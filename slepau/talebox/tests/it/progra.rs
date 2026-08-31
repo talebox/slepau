@@ -19,10 +19,8 @@
 
 use std::{
 	fs,
-	io::{Read, Write},
-	net::TcpStream,
 	path::Path,
-	process::{Child, Command, Stdio},
+	process::{Child, Stdio},
 	sync::{Arc, Mutex},
 	time::Duration,
 };
@@ -31,7 +29,7 @@ use serde_json::Value;
 
 use crate::{
 	ingest::{dacru_at, media_db, put, sh_git, sign_in},
-	node::{self, Node, Spawn, drain, json, poll, request},
+	node::{self, Node, Spawn, drain, json, poll, request, request_bytes},
 	tmp::TmpDir,
 };
 
@@ -73,14 +71,12 @@ impl Drop for Progra {
 }
 
 fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
-	let exe = std::env::current_exe().expect("this test binary knows itself");
 	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 	for sub in ["progra_back", "vreji_db"] {
 		fs::create_dir_all(dir.join(sub)).unwrap();
 	}
-	let mut child = Command::new(exe)
-		.args(["progra::progra_child", "--exact", "--nocapture"])
-		.env("IT_PROGRA", "1")
+	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
+	let mut child = node::sidecar("progra::progra_child", &[("IT_PROGRA", "1".into())])
 		.env("LOG_LEVEL", "info")
 		.env("PROGRA_SOCKET", format!("127.0.0.1:{port}"))
 		.env("PROGRA_URL", format!("http://127.0.0.1:{port}"))
@@ -112,60 +108,6 @@ fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
 	Progra { child, out }
 }
 
-/// [`node::request`], but the body comes back as bytes — a bundle is a
-/// packfile, and `from_utf8_lossy` would quietly corrupt it.
-fn request_bytes(port: u16, path: &str, cookie: &str) -> (u16, Vec<u8>) {
-	let mut stream = poll(Duration::from_secs(30), Duration::from_millis(100), || {
-		TcpStream::connect(("127.0.0.1", port)).ok()
-	})
-	.unwrap_or_else(|| panic!("nothing answered on {port} within 30s"));
-	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-	let req = format!(
-		"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
-		X-Real-IP: 127.0.0.1\r\nCookie: {cookie}\r\n\r\n"
-	);
-	stream.write_all(req.as_bytes()).unwrap();
-	let mut out = Vec::new();
-	stream.read_to_end(&mut out).ok();
-	let split = out
-		.windows(4)
-		.position(|w| w == b"\r\n\r\n")
-		.expect("a whole response");
-	let head = String::from_utf8_lossy(&out[..split]).into_owned();
-	let status: u16 = head
-		.split_whitespace()
-		.nth(1)
-		.and_then(|v| v.parse().ok())
-		.unwrap_or_else(|| panic!("{path} answered garbage: {head:?}"));
-	let mut body = out[split + 4..].to_vec();
-	// `Connection: close` still answers chunked when the length is a
-	// stream's (progra proxies media's bytes): unframe it.
-	if head
-		.to_ascii_lowercase()
-		.contains("transfer-encoding: chunked")
-	{
-		let mut plain = Vec::new();
-		let mut rest = body.as_slice();
-		loop {
-			let line_end = rest
-				.windows(2)
-				.position(|w| w == b"\r\n")
-				.expect("a chunk size line");
-			let size =
-				usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).trim(), 16)
-					.expect("a hex chunk size");
-			rest = &rest[line_end + 2..];
-			if size == 0 {
-				break;
-			}
-			plain.extend_from_slice(&rest[..size]);
-			rest = &rest[size + 2..];
-		}
-		body = plain;
-	}
-	(status, body)
-}
-
 /// The repo's own git line off the receipt, split into fields.
 fn git_line(data: &Path) -> Vec<String> {
 	let run = {
@@ -195,7 +137,7 @@ fn a_repo_without_a_remote_is_preserved_and_clones_back_whole() {
 	let mut box_ = Spawn::new("progra", "roundtrip")
 		.env("PROGRA_SOCKET", format!("127.0.0.1:{progra_port}"))
 		.start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("progra", "roundtrip_home");
 	let shelf = progra_at(&box_, &scratch.join("progra"), progra_port);
 	// The shelf turns itself off for the whole run on the first refusal, so
@@ -270,13 +212,17 @@ fn a_repo_without_a_remote_is_preserved_and_clones_back_whole() {
 		.to_owned();
 
 	// The bundle back through progra's door, and the history intact:
-	// `git clone` on the saved file round-trips
-	let (status, bytes) = request_bytes(
+	// `git clone` on the saved file round-trips. Bytes, not text — a bundle
+	// is a packfile (docs/dedup_2026-08-30.md 2.14's shared bytes client).
+	let res = request_bytes(
 		box_.ports.web,
+		"GET",
 		&format!("/progra/repos/{repo_id}/bundle"),
-		&cookie,
+		None,
+		Some(&cookie),
 	);
-	assert_eq!(status, 200, "the bundle streams back");
+	assert_eq!(res.status, 200, "the bundle streams back");
+	let bytes = res.body;
 	assert_eq!(
 		blake3::hash(&bytes).to_hex().to_string(),
 		bundle_b3,
@@ -350,7 +296,7 @@ fn a_repo_without_a_remote_is_preserved_and_clones_back_whole() {
 	assert_eq!(record["name"], "proj.bundle");
 	let record_id = record["id"].as_str().unwrap();
 	assert!(
-		db["by_owner"]["john12"]
+		db["by_owner"][node::SUPER.0]
 			.as_array()
 			.unwrap()
 			.iter()

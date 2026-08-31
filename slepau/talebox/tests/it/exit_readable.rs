@@ -20,9 +20,11 @@
 use std::{
 	fs,
 	path::{Path, PathBuf},
-	process::Command,
 };
 
+// The PNG *magic* is lanli's one copy (docs/dedup_2026-08-30.md 2.21); only
+// the whole-file fixture below stays here.
+use crate::lanli::PNG as PNG_MAGIC;
 use crate::node::{self, Node, founded, request};
 
 /// The note a family would look for, and the exact words they would search on.
@@ -37,16 +39,10 @@ const PNG: &[u8] = &[
 	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
+/// The harness's env-cleared runner (docs/dedup_2026-08-30.md 1.5); the old
+/// copy here inherited the dev shell's env, keys and all.
 fn cli(dir: &Path, args: &[&str]) -> (bool, String) {
-	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env("TALEBOX_DATA", dir)
-		.env("TALEBOX_FIRST_BOOT", "0")
-		.env("POOL_FOLDER", dir.join("pool"))
-		.env("K_FAMILY", dir.join("family.k"))
-		.env("K_NODE", dir.join("node.k"))
-		.args(args)
-		.output()
-		.expect("the binary should run");
+	let out = node::cli(dir, args);
 	let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
 	text.push_str(&String::from_utf8_lossy(&out.stderr));
 	(out.status.success(), text)
@@ -57,7 +53,7 @@ fn cli(dir: &Path, args: &[&str]) -> (bool, String) {
 fn with_a_note_and_a_photo(test: &str) -> Node {
 	let box_ = founded("exit", test, &[]);
 	// The founding ceremony minted john12; here they just sign in.
-	let cookie = node::login_admin(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	node::write_note(&box_, &cookie, NOTE);
 
 	// The photo goes in as bytes, so the export can be checked against them.
@@ -66,23 +62,11 @@ fn with_a_note_and_a_photo(test: &str) -> Node {
 }
 
 /// Every file under a root, so the assertions can be about *what came out*
-/// rather than about a layout somebody has to keep in sync.
+/// rather than about a layout somebody has to keep in sync — the harness's
+/// walker (docs/dedup_2026-08-30.md 3.1).
 fn walk(root: &Path) -> Vec<PathBuf> {
 	let mut out = vec![];
-	let mut stack = vec![root.to_path_buf()];
-	while let Some(dir) = stack.pop() {
-		let Ok(entries) = fs::read_dir(&dir) else {
-			continue;
-		};
-		for entry in entries.flatten() {
-			let path = entry.path();
-			if path.is_dir() {
-				stack.push(path);
-			} else {
-				out.push(path);
-			}
-		}
-	}
+	node::visit(root, &mut |path| out.push(path.to_path_buf()));
 	out
 }
 
@@ -169,7 +153,7 @@ fn a_materialized_export_is_readable_with_no_binary_left_in_the_world() {
 		}
 		let is_text = String::from_utf8(bytes.clone()).is_ok();
 		let is_known = [
-			&PNG[..8],
+			PNG_MAGIC,
 			&[0xFF, 0xD8, 0xFF][..],
 			b"GIF8",
 			b"%PDF",
@@ -221,7 +205,7 @@ fn an_exported_database_answers_a_question_without_a_schema() {
 			panic!("{} has a .json name and isn't JSON", path.display());
 		};
 		let flat = value.to_string();
-		if flat.contains("john12") {
+		if flat.contains(node::SUPER.0) {
 			answered_user = true;
 		}
 		if flat.contains("the good coffee") {
@@ -257,9 +241,9 @@ fn any_user_can_download_their_own_data_and_only_their_own() {
 	let box_ = with_a_note_and_a_photo("self_service");
 
 	// A second account with nothing of its own.
-	let admin = node::login_admin(&box_, "john12", "john12");
-	node::new_member(&box_, &admin, "grandma", "grandma's pass");
-	let member = node::login(&box_, "grandma", "grandma's pass");
+	let admin = node::login_super(&box_);
+	node::new_member(&box_, &admin, node::GRANDMA.0, node::GRANDMA.1);
+	let member = node::login(&box_, node::GRANDMA.0, node::GRANDMA.1);
 
 	// The right: no admin in the loop.
 	let (status, res) = request(box_.ports.chunk, "GET", "/export", None, Some(&member));

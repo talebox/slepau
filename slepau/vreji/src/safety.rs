@@ -666,57 +666,25 @@ pub async fn safety(
 
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::{AtomicU64, Ordering};
-
 	use chrono::NaiveDateTime;
+	use common::test_env::TmpDir;
 	use pool::release::version_number;
 	use sonnerie::{CreateTx, record};
 
 	use super::*;
-
-	static N: AtomicU64 = AtomicU64::new(0);
 
 	/// Where vreji's tests log: the workspace's one test log,
 	/// [`common::test_env::log_db`] — emptied per run, so this test never
 	/// reads whatever a previous one left.
 	fn log_db() { common::test_env::log_db(); }
 
-	/// A scratch folder that takes itself away again — `/tmp` here is tmpfs,
-	/// so anything left behind is RAM held for the rest of the boot.
-	///
-	/// A *failing* test keeps its folder: `Drop` bails out while the thread
-	/// is panicking, because the DB on disk at the moment of the assertion
-	/// is exactly what a human needs for the post-mortem.
-	struct TmpDir(std::path::PathBuf);
-
-	impl std::ops::Deref for TmpDir {
-		type Target = Path;
-		fn deref(&self) -> &Path { &self.0 }
-	}
-
-	impl Drop for TmpDir {
-		fn drop(&mut self) {
-			if std::thread::panicking() {
-				eprintln!(
-					"test failed, keeping {} for the post-mortem",
-					self.0.display()
-				);
-				return;
-			}
-			std::fs::remove_dir_all(&self.0).ok();
-		}
-	}
-
-	/// A fresh sonnerie DB in a unique temp dir
+	/// A fresh sonnerie DB in a scratch dir of its own — the guard is the
+	/// workspace's one (docs/dedup_2026-08-30.md 2.16): kept on panic with
+	/// its path announced, gone otherwise.
 	fn test_db() -> TmpDir {
-		let dir = std::env::temp_dir().join(format!(
-			"vreji-safety-{}-{}",
-			std::process::id(),
-			N.fetch_add(1, Ordering::Relaxed)
-		));
-		std::fs::create_dir_all(&dir).unwrap();
+		let dir = TmpDir::new("vreji_safety", "db");
 		std::fs::write(dir.join("main"), "").unwrap();
-		TmpDir(dir)
+		dir
 	}
 
 	fn time(secs: u64) -> NaiveDateTime {

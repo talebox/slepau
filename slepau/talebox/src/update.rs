@@ -440,7 +440,7 @@ pub fn reexec_failed(err: &std::io::Error, paths: &Paths) {
 
 #[cfg(test)]
 mod tests {
-	use std::{fs, path::Path, sync::atomic::AtomicU32};
+	use std::{fs, path::Path};
 
 	use pool::{
 		Pool,
@@ -460,33 +460,18 @@ mod tests {
 	/// without the test having to know what `VERSION` is today.
 	const NEXT: &str = "99.0.0";
 
-	struct TmpDir(PathBuf);
+	/// A staged-update box on the repo's `.tmp/`, kept for the post-mortem
+	/// on failure. The guard is the workspace's one
+	/// (`common::test_env::TmpDir`, docs/dedup_2026-08-30.md 2.16); this
+	/// shim only keeps the module's one-argument call shape.
+	struct TmpDir(common::test_env::TmpDir);
 
 	impl TmpDir {
 		fn new(what: &str) -> Self {
-			static N: AtomicU32 = AtomicU32::new(0);
-			let dir =
-				PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp")).join(format!(
-					"test_talebox_update_{}_{what}_{}",
-					std::process::id(),
-					N.fetch_add(1, Ordering::SeqCst)
-				));
-			fs::remove_dir_all(&dir).ok();
-			fs::create_dir_all(&dir).unwrap();
-			Self(dir)
-		}
-	}
-
-	impl Drop for TmpDir {
-		fn drop(&mut self) {
-			if std::thread::panicking() {
-				eprintln!(
-					"test failed, keeping {} for the post-mortem",
-					self.0.display()
-				);
-				return;
-			}
-			fs::remove_dir_all(&self.0).ok();
+			Self(common::test_env::TmpDir::new_disk(
+				"test_talebox_update",
+				what,
+			))
 		}
 	}
 
@@ -527,7 +512,7 @@ mod tests {
 		let tmp = TmpDir::new("gated");
 		let pool = published(&tmp.0, b"the new build");
 		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
-		let updater = Updater::at(&tmp.0, "talebox");
+		let updater = Updater::at(&*tmp.0, "talebox");
 		let mut staged = None;
 
 		let outcome = poll_channel(&chan, &updater, &|_| false, &mut staged);
@@ -550,7 +535,7 @@ mod tests {
 		let tmp = TmpDir::new("held");
 		let pool = published(&tmp.0, b"the new build");
 		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
-		let updater = Updater::at(&tmp.0, "talebox");
+		let updater = Updater::at(&*tmp.0, "talebox");
 		let mut staged = None;
 		poll_channel(&chan, &updater, &|_| false, &mut staged);
 		fs::write(updater.next(), b"not fetched again").unwrap();
@@ -571,7 +556,7 @@ mod tests {
 		let tmp = TmpDir::new("open");
 		let pool = published(&tmp.0, b"the new build");
 		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
-		let updater = Updater::at(&tmp.0, "talebox");
+		let updater = Updater::at(&*tmp.0, "talebox");
 		let mut staged = None;
 		poll_channel(&chan, &updater, &|_| false, &mut staged);
 

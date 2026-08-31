@@ -7,13 +7,14 @@
 //! `readme.md`.
 
 use std::{
-	path::{Path, PathBuf},
+	path::Path,
 	sync::{Arc, Once},
 	time::Duration,
 };
 
-use common::federation::{
-	CAP_MEMBER, DOC_FILE, DOC_FORMAT, Doc, FED_DIR, NodeEntry, SignedDoc,
+use common::{
+	federation::{CAP_MEMBER, DOC_FILE, DOC_FORMAT, Doc, FED_DIR, NodeEntry, SignedDoc},
+	test_env::TmpDir,
 };
 use ed25519_dalek::SigningKey;
 use pool::{release::RootKey, seal::write_key32};
@@ -37,35 +38,10 @@ const SECRET: &str = "3f7a1c9e5b2d804661aa73c0fe19d8b425c6e70918f3ad5cbb42e60d7a
 
 // ── scaffolding ────────────────────────────────────────────────────────
 
-/// A directory that cleans up after itself. lasna has no `tempfile`
-/// dependency and one test module is not a reason to grow one.
-struct Tmp(PathBuf);
-
-impl Tmp {
-	fn new(what: &str) -> Self {
-		let dir = std::env::temp_dir().join(format!(
-			"lasna-{what}-{}-{:x}",
-			std::process::id(),
-			rand_u64()
-		));
-		std::fs::create_dir_all(&dir).unwrap();
-		Self(dir)
-	}
-	fn path(&self) -> &Path { &self.0 }
-	fn join(&self, name: &str) -> PathBuf { self.0.join(name) }
-}
-
-impl Drop for Tmp {
-	fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-}
-
-fn rand_u64() -> u64 {
-	use std::{
-		collections::hash_map::RandomState,
-		hash::{BuildHasher, Hasher},
-	};
-	RandomState::new().build_hasher().finish()
-}
+/// The workspace's one scratch guard (docs/dedup_2026-08-30.md 2.16) —
+/// kept on panic with its path announced, gone otherwise. This replaced a
+/// local copy: one test module is not a reason to hand-roll a guard either.
+fn tmp(what: &str) -> TmpDir { TmpDir::new("lasna", what) }
 
 /// A deterministic node key: the secret bytes, and the public half a doc
 /// would carry.
@@ -111,15 +87,15 @@ fn write_doc(dir: &Path, root: &RootKey, doc: &Doc) {
 
 /// A box that holds `doc`, keyed by `secret`: pool dir, root public half and
 /// `K_NODE`, laid out where `Tls::open` looks for them.
-fn federated_box(what: &str, root: &RootKey, doc: &Doc, secret: [u8; 32]) -> Tmp {
-	let dir = Tmp::new(what);
+fn federated_box(what: &str, root: &RootKey, doc: &Doc, secret: [u8; 32]) -> TmpDir {
+	let dir = tmp(what);
 	write_doc(dir.path(), root, doc);
 	write_key32(&dir.join("root.pub"), &root.public()).unwrap();
 	write_key32(&dir.join("node.k"), &secret).unwrap();
 	dir
 }
 
-fn open_tls(mode: TlsMode, dir: &Tmp) -> crate::Result<Tls> {
+fn open_tls(mode: TlsMode, dir: &TmpDir) -> crate::Result<Tls> {
 	Tls::open(mode, dir.path(), &dir.join("root.pub"), &dir.join("node.k"))
 }
 
@@ -180,7 +156,7 @@ fn the_doc_decides_who_may_open_the_tunnel() {
 	let root = RootKey::mint();
 	let (_, enrolled) = node_key(1);
 	let (stranger_secret, stranger) = node_key(2);
-	let dir = Tmp::new("ca");
+	let dir = tmp("ca");
 	write_doc(dir.path(), &root, &doc_with(4, &[enrolled]));
 	write_key32(&dir.join("root.pub"), &root.public()).unwrap();
 
@@ -216,7 +192,7 @@ fn a_dropped_node_is_refused_once_the_doc_is_reread() {
 	let root = RootKey::mint();
 	let (keeper_secret, keeper) = node_key(11);
 	let (dropped_secret, dropped) = node_key(12);
-	let dir = Tmp::new("dropped");
+	let dir = tmp("dropped");
 	write_doc(dir.path(), &root, &doc_with(1, &[keeper, dropped]));
 	write_key32(&dir.join("root.pub"), &root.public()).unwrap();
 
@@ -246,7 +222,7 @@ fn a_dropped_node_is_refused_once_the_doc_is_reread() {
 
 #[tokio::test]
 async fn a_box_with_no_doc_keeps_chapter_twos_tunnel() {
-	let dir = Tmp::new("nodoc");
+	let dir = tmp("nodoc");
 	let tls = open_tls(TlsMode::Auto, &dir).expect("no doc is not an error");
 	assert!(!tls.enabled(), "nothing to key TLS with, so no TLS");
 	assert_eq!(tls.name(), None);
@@ -276,7 +252,7 @@ async fn a_box_with_no_doc_keeps_chapter_twos_tunnel() {
 /// keys land, with no restart (`main` swaps in what `upgraded` returns).
 #[test]
 fn a_doc_arriving_mid_run_upgrades_the_device_leg() {
-	let dir = Tmp::new("upgrade");
+	let dir = tmp("upgrade");
 	let (root_pub, node_k) = (dir.join("root.pub"), dir.join("node.k"));
 
 	let tls = open_tls(TlsMode::Auto, &dir).unwrap();
@@ -373,7 +349,7 @@ async fn require_refuses_a_plaintext_peer_by_name() {
 
 #[tokio::test]
 async fn a_tls_peer_meeting_a_plaintext_relay_is_told_so() {
-	let dir = Tmp::new("mismatch");
+	let dir = tmp("mismatch");
 	let tls = open_tls(TlsMode::Auto, &dir).unwrap();
 
 	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

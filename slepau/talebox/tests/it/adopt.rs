@@ -18,7 +18,7 @@ use std::{
 	fs,
 	io::Write,
 	path::{Path, PathBuf},
-	process::{Command, Stdio},
+	process::Stdio,
 };
 
 use crate::{
@@ -47,12 +47,13 @@ fn adopt_child() {
 /// One ceremony in flight: consent goes in as `answers`, one line per
 /// question. Blocks until it finishes; `(exited zero, everything said)`.
 fn adopt(data: &Path, dir: &Path, undo: bool, answers: &str) -> (bool, String) {
-	let exe = std::env::current_exe().expect("this test binary knows itself");
-	let mut cmd = Command::new(exe);
+	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19); the
+	// piped stdin stays here — the ceremony's questions are under test.
+	let mut cmd = node::sidecar("adopt::adopt_child", &[
+		("IT_ADOPT_DATA", data.to_string_lossy().into_owned()),
+		("IT_ADOPT_DIR", dir.to_string_lossy().into_owned()),
+	]);
 	cmd
-		.args(["adopt::adopt_child", "--exact", "--nocapture"])
-		.env("IT_ADOPT_DATA", data)
-		.env("IT_ADOPT_DIR", dir)
 		.stdin(Stdio::piped())
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped());
@@ -79,27 +80,19 @@ fn adopt(data: &Path, dir: &Path, undo: bool, answers: &str) -> (bool, String) {
 }
 
 /// Every file under `dir`, relative path → bytes — the byte-for-byte half
-/// of "reversible".
+/// of "reversible", on the harness's walker (docs/dedup_2026-08-30.md 3.1).
 fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-	fn walk(root: &Path, dir: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
-		for entry in fs::read_dir(dir).unwrap().flatten() {
-			let path = entry.path();
-			if path.is_dir() {
-				walk(root, &path, into);
-			} else {
-				into.insert(
-					path
-						.strip_prefix(root)
-						.unwrap()
-						.to_string_lossy()
-						.into_owned(),
-					fs::read(&path).unwrap(),
-				);
-			}
-		}
-	}
 	let mut out = BTreeMap::new();
-	walk(dir, dir, &mut out);
+	node::visit(dir, &mut |path| {
+		out.insert(
+			path
+				.strip_prefix(dir)
+				.unwrap()
+				.to_string_lossy()
+				.into_owned(),
+			fs::read(path).unwrap(),
+		);
+	});
 	out
 }
 
@@ -108,7 +101,7 @@ fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn the_cutover_swaps_trashes_and_undoes_byte_for_byte() {
 	let mut box_ = Spawn::new("adopt", "cutover").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("adopt", "cutover_home");
 
 	// The folder to adopt, fully ingested first

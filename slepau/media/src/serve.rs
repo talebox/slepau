@@ -144,8 +144,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			post(ingest::have).layer(short_timeout()),
 		)
 		// Big and slow like uploads — plus room for the batch itself:
-		// clients bound a batch to 128MB, nginx caps bodies at 200M, and
-		// axum's own 2MB default would refuse the multipart before us.
+		// clients bound a batch to 128MB, nginx caps bodies at the
+		// `max_body` config/routes.toml sets (200M today), and axum's own
+		// 2MB default would refuse the multipart before us.
 		.route(
 			"/ingest/blobs",
 			post(ingest::blobs)

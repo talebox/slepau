@@ -13,14 +13,7 @@
 //! it is a pure decode, and two tests running at once cannot hand each other
 //! anything.
 
-use std::{
-	fs,
-	path::PathBuf,
-	sync::{
-		Arc,
-		atomic::{AtomicU16, Ordering},
-	},
-};
+use std::{path::Path, sync::Arc};
 
 use client::{
 	demote::{Canon, CanonSnapshot, CanonView},
@@ -45,33 +38,20 @@ const SERVICE: &str = "samn";
 
 /// A scratch folder that takes itself away again, unless the test failed —
 /// in which case the pool at the moment of the assertion is the post-mortem.
-struct TmpDir(PathBuf);
+/// The guard is the workspace's one (`common::test_env::TmpDir`,
+/// docs/dedup_2026-08-30.md 2.16); this shim only keeps the module's
+/// one-argument call shape.
+struct TmpDir(common::test_env::TmpDir);
 
 impl TmpDir {
 	fn new(test: &str) -> Self {
-		static NTH: AtomicU16 = AtomicU16::new(0);
-		let dir = std::env::temp_dir().join(format!(
-			"talebox_canon_{}_{test}_{}",
-			std::process::id(),
-			NTH.fetch_add(1, Ordering::Relaxed)
-		));
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		Self(dir)
+		Self(common::test_env::TmpDir::new("talebox_canon", test))
 	}
 }
 
-impl Drop for TmpDir {
-	fn drop(&mut self) {
-		if std::thread::panicking() {
-			eprintln!(
-				"test failed, keeping {} for the post-mortem",
-				self.0.display()
-			);
-			return;
-		}
-		fs::remove_dir_all(&self.0).ok();
-	}
+impl std::ops::Deref for TmpDir {
+	type Target = Path;
+	fn deref(&self) -> &Path { &self.0 }
 }
 
 // ── the slepau that isn't ──────────────────────────────────────────────
@@ -372,7 +352,7 @@ fn a_matching_base_fast_forwards_and_a_forked_one_is_still_a_copy() {
 	let canon = read(&b.doc, &b.pool, &dataset);
 
 	let dir = TmpDir::new("drain_journal");
-	let mut journal = Journal::open(&dir.0).unwrap();
+	let mut journal = Journal::open(&*dir.0).unwrap();
 	for (op, resource, base) in [
 		("babab_dabab", kept, "where nina left it"),
 		("lusab_babad", moved, "where nina left that one"),

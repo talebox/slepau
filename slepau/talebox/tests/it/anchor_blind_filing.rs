@@ -880,7 +880,7 @@ fn dated_corpus() -> Vec<F> {
 #[test]
 fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 	let box_ = Spawn::new("blind_filing", "by_kind").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	let dup = format!("{SENTINEL} the same bytes on two old laptops");
 	let b3_dup = blake3::hash(dup.as_bytes()).to_hex().to_string();
@@ -942,7 +942,7 @@ fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 #[test]
 fn a_name_date_beats_mtime_in_by_date() {
 	let box_ = Spawn::new("blind_filing", "name_date").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} a whatsapp photo");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
 	ingest(&box_, &cookie, "oldbox", &[file(
@@ -996,7 +996,7 @@ fn a_name_date_beats_mtime_in_by_date() {
 #[test]
 fn a_lost_savefile_rebuilds_identical_facets() {
 	let box_ = Spawn::new("blind_filing", "regen").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let mut corpus = dated_corpus();
 	corpus.push(file(
 		"Documents/notes.txt",
@@ -1034,7 +1034,7 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 #[test]
 fn tier2_stops_exactly_at_its_budget() {
 	let box_ = Spawn::new("blind_filing", "budget").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(4, 3));
 
 	let stub = stub_upstream(good_label());
@@ -1092,7 +1092,7 @@ fn tier2_stops_exactly_at_its_budget() {
 #[test]
 fn a_second_identical_sweep_spends_zero_tokens() {
 	let box_ = Spawn::new("blind_filing", "cache").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(3, 3));
 
 	let stub = stub_upstream(good_label());
@@ -1134,7 +1134,7 @@ fn a_second_identical_sweep_spends_zero_tokens() {
 #[test]
 fn the_model_sees_listings_never_contents_and_never_every_file() {
 	let box_ = Spawn::new("blind_filing", "funnel").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	let mut corpus = ambiguous_corpus(3, 10);
 	for i in 0..210 {
@@ -1212,7 +1212,7 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 #[test]
 fn a_dismissed_proposal_never_comes_back() {
 	let box_ = Spawn::new("blind_filing", "dismiss").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &dated_corpus());
 
 	let l = librarian(&box_, &[("SWEEP_SECS", "3".into())]);
@@ -1268,7 +1268,7 @@ fn a_dismissed_proposal_never_comes_back() {
 #[test]
 fn accepting_files_under_the_users_token_and_undo_is_remembered() {
 	let box_ = Spawn::new("blind_filing", "accept_undo").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let b3s: BTreeSet<String> = ingest(&box_, &cookie, "oldbox", &dated_corpus())
 		.into_iter()
 		.collect();
@@ -1382,7 +1382,7 @@ fn accepting_files_under_the_users_token_and_undo_is_remembered() {
 #[test]
 fn answers_are_scoped_to_the_askers_token() {
 	let box_ = Spawn::new("blind_filing", "scoping").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &dated_corpus());
 	node::new_member(&box_, &cookie, "mary12", "mary12");
 	let mary = node::login(&box_, "mary12", "mary12");
@@ -1456,7 +1456,7 @@ fn answers_are_scoped_to_the_askers_token() {
 #[test]
 fn a_malformed_reply_is_a_refusal_never_a_label() {
 	let box_ = Spawn::new("blind_filing", "refusal").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
 	let stub = stub_upstream("I really cannot say, sorry.");
@@ -1514,7 +1514,7 @@ fn a_malformed_reply_is_a_refusal_never_a_label() {
 #[test]
 fn the_same_content_at_two_hosts_is_one_proposal() {
 	let box_ = Spawn::new("blind_filing", "two_hosts").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} one photo, two laptops");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
 	ingest(&box_, &cookie, "anna-old", &[file(
@@ -1576,7 +1576,7 @@ fn the_same_content_at_two_hosts_is_one_proposal() {
 #[test]
 fn a_budget_of_zero_means_zero_calls() {
 	let box_ = Spawn::new("blind_filing", "budget_zero").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
 	let stub = stub_upstream(good_label());
@@ -1621,7 +1621,7 @@ fn a_budget_of_zero_means_zero_calls() {
 #[test]
 fn a_nudged_dir_jumps_tier2s_queue() {
 	let box_ = Spawn::new("blind_filing", "nudge").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 
 	// Two big ambiguous dirs and one small one; largest-first would judge
 	// the small one last.
@@ -1694,7 +1694,7 @@ fn a_nudged_dir_jumps_tier2s_queue() {
 #[test]
 fn facet_edges_overlap_and_emptiness_answer_honestly() {
 	let box_ = Spawn::new("blind_filing", "facet_edges").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} a dated photo");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
 	ingest(&box_, &cookie, "oldbox", &[file(
@@ -1742,7 +1742,7 @@ fn facet_edges_overlap_and_emptiness_answer_honestly() {
 #[test]
 fn an_accepted_but_unfiled_proposal_stays_answered() {
 	let box_ = Spawn::new("blind_filing", "accept_unfiled").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &dated_corpus());
 
 	let l = librarian(&box_, &[("SWEEP_SECS", "3".into())]);
@@ -1775,7 +1775,7 @@ fn an_accepted_but_unfiled_proposal_stays_answered() {
 #[test]
 fn only_the_ops_own_actor_may_undo_them() {
 	let box_ = Spawn::new("blind_filing", "undo_actor").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let b3s: BTreeSet<String> = ingest(&box_, &cookie, "oldbox", &dated_corpus())
 		.into_iter()
 		.collect();
@@ -1819,7 +1819,7 @@ fn only_the_ops_own_actor_may_undo_them() {
 #[test]
 fn tier4_without_its_url_never_calls() {
 	let box_ = Spawn::new("blind_filing", "tier4_gate").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	// Ambiguous dirs whose stub labels come back — plus the residue tier 4
 	// would want: contents carry the sentinel.
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));

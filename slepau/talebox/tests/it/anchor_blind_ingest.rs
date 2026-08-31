@@ -170,10 +170,12 @@ fn dacru_login(box_: &Node) -> PathBuf {
 	let data = box_.file("dacru");
 	std::fs::create_dir_all(&data).unwrap();
 	let door = box_.door();
+	// The super pair, once (docs/dedup_2026-08-30.md 2.21): the name as the
+	// argument, the password down the pipe.
 	let (ok, out) = run_dacru(
 		&data,
-		&["login", "john12", "--node", &door],
-		Some("john12\n"),
+		&["login", node::SUPER.0, "--node", &door],
+		Some(&format!("{}\n", node::SUPER.1)),
 	);
 	assert!(ok, "dacru login:\n{out}");
 	data
@@ -292,7 +294,7 @@ fn ws_read_frame(s: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
 #[test]
 fn have_protocol_answers_exactly_the_missing_set() {
 	let box_ = node::founded("anchor_have", "have", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "have_src");
@@ -322,7 +324,7 @@ fn have_protocol_answers_exactly_the_missing_set() {
 #[test]
 fn a_second_ingest_carries_almost_nothing() {
 	let box_ = node::founded("anchor_twice", "twice", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "twice_src");
@@ -352,7 +354,7 @@ fn a_second_ingest_carries_almost_nothing() {
 #[test]
 fn identical_files_dedup_to_one_blob_two_names() {
 	let box_ = node::founded("anchor_dedup", "dedup", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "dedup_src");
@@ -387,7 +389,7 @@ fn identical_files_dedup_to_one_blob_two_names() {
 #[test]
 fn the_provenance_tree_mirrors_the_machine_paths() {
 	let box_ = node::founded("anchor_hosts", "hosts", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "hosts_src");
@@ -407,7 +409,7 @@ fn the_provenance_tree_mirrors_the_machine_paths() {
 #[test]
 fn reproducible_dirs_are_skipped_and_their_bytes_never_land() {
 	let box_ = node::founded("anchor_skip", "skip", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "skip_src");
@@ -455,7 +457,7 @@ fn the_git_rule_records_the_remote_and_skips_the_bytes() {
 		return;
 	}
 	let box_ = node::founded("anchor_git", "git", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "git_src");
@@ -566,7 +568,7 @@ fn the_receipt_accounts_for_every_skipped_byte() {
 #[test]
 fn receipts_converge_into_the_attic_as_tree_entries() {
 	let box_ = node::founded("anchor_rcpt_tree", "rcpt_tree", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "rcpt_src");
@@ -592,7 +594,7 @@ fn receipts_converge_into_the_attic_as_tree_entries() {
 #[test]
 fn ingested_files_stay_out_of_the_gallery_counter() {
 	let box_ = node::founded("anchor_tier", "tier", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "tier_src");
@@ -625,7 +627,7 @@ fn ingested_files_stay_out_of_the_gallery_counter() {
 #[test]
 fn the_hosts_root_is_read_only() {
 	let box_ = node::founded("anchor_ro", "ro", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "ro_src");
@@ -652,7 +654,7 @@ fn the_hosts_root_is_read_only() {
 #[test]
 fn an_entry_id_is_stable_across_mv_and_rename() {
 	let box_ = node::founded("anchor_mv", "mv", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "mv_src");
@@ -723,7 +725,7 @@ fn an_entry_id_is_stable_across_mv_and_rename() {
 #[test]
 fn undo_reverses_a_move_and_is_itself_undoable() {
 	let box_ = node::founded("anchor_undo", "undo", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "undo_src");
@@ -791,7 +793,7 @@ fn undo_reverses_a_move_and_is_itself_undoable() {
 #[test]
 fn undo_refuses_a_change_it_cannot_make() {
 	let box_ = node::founded("anchor_undo_bad", "undo_bad", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 
 	let (s_empty, r_empty) = m_post(&box_, &cookie, "/tree/undo", &jval!({ "seqs": [] }));
 	assert!(
@@ -819,7 +821,7 @@ fn undo_refuses_a_change_it_cannot_make() {
 #[test]
 fn every_landed_blob_verifies_against_its_address_and_fans_out() {
 	let box_ = node::founded("anchor_blob", "blob", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "blob_src");
@@ -856,7 +858,7 @@ fn every_landed_blob_verifies_against_its_address_and_fans_out() {
 #[test]
 fn a_thumb_of_a_non_visual_file_is_a_204() {
 	let box_ = node::founded("anchor_thumb", "thumb", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "thumb_src");
@@ -879,7 +881,7 @@ fn a_thumb_of_a_non_visual_file_is_a_204() {
 #[test]
 fn the_faithful_mirror_keeps_a_symlink_it_finds() {
 	let box_ = node::founded("anchor_link", "link", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "link_src");
@@ -908,7 +910,7 @@ fn the_faithful_mirror_keeps_a_symlink_it_finds() {
 #[test]
 fn watch_never_propagates_a_deletion() {
 	let box_ = node::founded("anchor_watch", "watch", &[]);
-	let cookie = node::login(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
 
 	let dir = src_dir(&box_, "watch_src");

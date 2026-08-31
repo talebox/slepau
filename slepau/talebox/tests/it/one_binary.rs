@@ -12,10 +12,7 @@
 
 use std::{
 	fs,
-	io::{Read, Write},
-	net::{Shutdown, TcpListener, TcpStream},
-	path::Path,
-	process::{Child, Command},
+	process::Command,
 	time::{Duration, Instant},
 };
 
@@ -24,181 +21,29 @@ use pasetors::{
 	version4::V4,
 };
 
-use crate::tmp::TmpDir;
+// The harness copies this file used to carry — its env table, its own
+// `request`/`request_as`, its `fake_dist`, its `wait_for_exit` — are all
+// `node`'s now (docs/dedup_2026-08-30.md 1.1, 1.4, 2.14, 2.15).
+use crate::{
+	node::{self, Node, Spawn, free_port},
+	tmp::TmpDir,
+};
 
-/// A port nothing is listening on, right now. Racy in principle; the
-/// alternative is a hard-coded port that collides with a dev stack.
-fn free_port() -> u16 {
-	TcpListener::bind("127.0.0.1:0")
-		.unwrap()
-		.local_addr()
-		.unwrap()
-		.port()
-}
+/// The shared table (docs/dedup_2026-08-30.md 1.1). What M3 changed — one
+/// pool for the box, one log, and every per-service name carrying its
+/// prefix — is the table's *values*, so consuming it wholesale is the
+/// assertion; nothing here overrides it.
+fn boot(test: &str) -> Node { Spawn::new("one_binary", test).start() }
 
-struct Node {
-	child: Child,
-	/// Dropped after `Drop for Node` has reaped the child, so the folder
-	/// goes away only once nothing is writing to it any more.
-	dir: TmpDir,
-	ports: Ports,
-}
-
-struct Ports {
-	auth: u16,
-	chunk: u16,
-	media: u16,
-	tavla: u16,
-	vreji: u16,
-	web: u16,
-}
-
-impl Drop for Node {
-	fn drop(&mut self) {
-		self.child.kill().ok();
-		self.child.wait().ok();
-	}
-}
-
-/// A dist with just enough in it to answer the paths nginx answers.
-fn fake_dist(root: &Path) {
-	for (path, body) in [
-		("talebox/home.html", "<h1>front door</h1>"),
-		("chunk/home.html", "<h1>chunk home</h1>"),
-		("chunk/index.abc.js", "export const a = 1;"),
-		("login/index.html", "<h1>login</h1>"),
-		("shell/shell.html", "<h1>shell</h1>"),
-	] {
-		let file = root.join(path);
-		fs::create_dir_all(file.parent().unwrap()).unwrap();
-		fs::write(file, body).unwrap();
-	}
-}
-
-fn boot(test: &str) -> Node {
-	let dir = TmpDir::new("one_binary", test);
-	for sub in ["", "vreji_db", "media", "media_cache", "dist"] {
-		fs::create_dir_all(dir.join(sub)).unwrap();
-	}
-	fake_dist(&dir.join("dist"));
-
-	// PASETO keys. The pool's own (K_FAMILY/K_NODE) are minted by the
-	// pool on first open, so they only need a path.
-	let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-	fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
-	fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
-
-	let ports = Ports {
-		auth: free_port(),
-		chunk: free_port(),
-		media: free_port(),
-		tavla: free_port(),
-		vreji: free_port(),
-		web: free_port(),
-	};
-	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-
-	let child = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env("LOG_LEVEL", "info")
-		.env("K_PUBLIC", p("public.k"))
-		.env("K_SECRET", p("secret.k"))
-		.env("K_FAMILY", p("family.k"))
-		.env("K_NODE", p("node.k"))
-		.env("REVOKED_PATH", p("revoked.json"))
-		.env("DEVICES_PATH", p("devices.json"))
-		.env("DB_PATH_LOG", p("vreji_db"))
-		// One pool for the box, one dataset per service — M3's collapse
-		.env("POOL_FOLDER", p("pool"))
-		// The supervisor's boot mark lands beside the binary; point it at
-		// this run's folder so it doesn't accumulate next to the shared
-		// `target/debug/talebox` that every test shares
-		.env("TALEBOX_BINARY", p("talebox"))
-		// …and every per-service name prefixed, which is M3's config change
-		.env("AUTH_SOCKET", format!("127.0.0.1:{}", ports.auth))
-		.env("AUTH_DB_PATH", p("auth.db.json"))
-		.env("AUTH_CACHE_PATH", p("auth.cache.json"))
-		.env("AUTH_DB_BACKUP_FOLDER", p("auth_back"))
-		.env("CHUNK_SOCKET", format!("127.0.0.1:{}", ports.chunk))
-		.env("CHUNK_DB_PATH", p("chunk.db.json"))
-		.env("CHUNK_CACHE_PATH", p("chunk.cache.json"))
-		.env("CHUNK_DB_BACKUP_FOLDER", p("chunk_back"))
-		.env("MEDIA_SOCKET", format!("127.0.0.1:{}", ports.media))
-		.env("MEDIA_DB_PATH", p("media.db.json"))
-		.env("MEDIA_CACHE_PATH", p("media.cache.json"))
-		.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
-		.env("MEDIA_MEDIA_FOLDER", p("media"))
-		.env("MEDIA_CACHE_FOLDER", p("media_cache"))
-		.env("TAVLA_SOCKET", format!("127.0.0.1:{}", ports.tavla))
-		.env("TAVLA_DATA_FOLDER", p("tavla"))
-		.env("VREJI_SOCKET", format!("127.0.0.1:{}", ports.vreji))
-		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", ports.web))
-		.env("TALEBOX_WEB_DIST", p("dist"))
-		.env("TALEBOX_FIRST_BOOT", "0")
-		.env("RATE_LIMIT_FACTOR", "1000")
-		.spawn()
-		.expect("talebox to start");
-
-	Node { child, dir, ports }
-}
-
-/// One HTTP/1.1 request, no client library: the point is that a socket
-/// on that port answers, and every service is on its own.
+/// [`node::request`] with no cookie — most of this suite is public doors.
 fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
-	request_as(port, method, path, None, body)
+	node::request(port, method, path, body, None)
 }
 
-/// [`request`], carrying a member's `auth` cookie.
-fn request_as(
-	port: u16,
-	method: &str,
-	path: &str,
-	cookie: Option<&str>,
-	body: Option<&str>,
-) -> (u16, String) {
-	let deadline = Instant::now() + Duration::from_secs(30);
-	let mut stream = loop {
-		match TcpStream::connect(("127.0.0.1", port)) {
-			Ok(v) => break v,
-			Err(err) if Instant::now() < deadline => {
-				std::thread::sleep(Duration::from_millis(100));
-				let _ = err;
-			},
-			Err(err) => panic!("nothing answered on {port}: {err}"),
-		}
-	};
-	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-
-	let body = body.unwrap_or_default();
-	let cookie = cookie
-		.map(|v| format!("Cookie: auth={v}\r\n"))
-		.unwrap_or_default();
-	// `X-Real-IP` because the services take their client IP from it
-	// (`common::client_ip::ClientIp`). nginx sets it
-	// (`config/nginx/parts/slepau.part`); a request straight at a
-	// service port has always had to say it itself, one binary or six.
-	let req = format!(
-		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
-		X-Real-IP: 127.0.0.1\r\n{cookie}\
-		Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-		body.len()
-	);
-	stream.write_all(req.as_bytes()).unwrap();
-	stream.flush().unwrap();
-	let mut out = Vec::new();
-	stream.read_to_end(&mut out).ok();
-	stream.shutdown(Shutdown::Both).ok();
-
-	let text = String::from_utf8_lossy(&out).into_owned();
-	let status = text
-		.split_whitespace()
-		.nth(1)
-		.and_then(|v| v.parse().ok())
-		.unwrap_or_else(|| panic!("{port} {path} answered garbage: {text:?}"));
-	(status, text)
-}
-
-/// Waits until every listener answers, so the assertions below are about
-/// behavior instead of about startup order.
+/// Waits until **every** listener answers — deliberately not
+/// [`Node::waits_up`]'s front-door-only check (docs/dedup_2026-08-30.md
+/// 2.14): this suite's subject is that each carried service is on its own
+/// port, so its "up" is the sweep.
 fn wait_up(node: &Node) {
 	for port in [
 		node.ports.auth,
@@ -336,14 +181,11 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	assert!(body.contains("\"talebox\""), "{body}");
 	assert!(body.contains("\"format\""), "format versions are visible");
 
-	// ── one signal, every DB saved and sealed ──────────────────────────
-	let pid = node.child.id();
-	Command::new("kill")
-		.arg(pid.to_string())
-		.status()
-		.expect("kill");
-	let status = wait_for_exit(&mut node.child);
-	assert!(status.success(), "a graceful shutdown exits cleanly");
+	// ── one signal, every DB saved and sealed ──────────────────────
+	// One SIGTERM, waited out and asserted clean — the harness's own
+	// family-shaped switch-off (docs/dedup_2026-08-30.md 2.15 retired the
+	// local kill + `wait_for_exit` pair this used to spell).
+	node.shut_down();
 
 	for name in ["auth", "chunk"] {
 		assert!(
@@ -513,20 +355,17 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		Some(r#"{"user":"anna22","pass":"rdpmzxqwer"}"#),
 	);
 	assert_eq!(status, 200, "{text}");
-	let cookie = {
-		let at = text.find("auth=").expect("a Set-Cookie with the token");
-		let rest = &text[at + 5..];
-		rest[..rest.find(';').unwrap()].to_string()
-	};
+	// The whole header value, the way `node::request` wants it (2.14).
+	let cookie = node::cookie_of(&text);
 	let cookie = Some(cookie.as_str());
 
 	// Her photo, and a note that shows it
-	let (status, text) = request_as(
+	let (status, text) = node::request(
 		node.ports.media,
 		"POST",
 		"/media",
-		cookie,
 		Some("some image bytes"),
+		cookie,
 	);
 	assert_eq!(status, 200, "{text}");
 	let media_id = field(&text, "id");
@@ -541,24 +380,24 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		.join(&b3[2..4])
 		.join(&b3);
 	assert!(blob.is_file(), "the original landed in the blob store");
-	let (status, text) = request_as(
+	let (status, text) = node::request(
 		node.ports.chunk,
 		"PUT",
 		"/chunks",
-		cookie,
 		Some(&format!(r##"{{"value":"# Trip\n(image/{media_id})"}}"##)),
+		cookie,
 	);
 	assert_eq!(status, 200, "{text}");
 
 	// chunk states the reference (debounced); media's registry learns it
 	let deadline = Instant::now() + Duration::from_secs(30);
 	let refs = loop {
-		let (status, text) = request_as(
+		let (status, text) = node::request(
 			node.ports.media,
 			"GET",
 			&format!("/{media_id}/refs"),
-			cookie,
 			None,
+			cookie,
 		);
 		if status == 200 && text.contains("chunk") {
 			break text;
@@ -573,12 +412,12 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 
 	// Delete from the gallery: ownership goes, the bytes stay, and the
 	// answer names the note — delete-safety, across two services
-	let (status, text) = request_as(
+	let (status, text) = node::request(
 		node.ports.media,
 		"DELETE",
 		&format!("/media/{media_id}"),
-		cookie,
 		None,
+		cookie,
 	);
 	assert_eq!(status, 200, "{text}");
 	assert!(
@@ -593,12 +432,12 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 
 	// The note lets go; the registry was the last root, so the record and
 	// the bytes collect
-	let (status, text) = request_as(
+	let (status, text) = node::request(
 		node.ports.chunk,
 		"DELETE",
 		"/chunks",
-		cookie,
 		Some(&format!(r#"["{note_id}"]"#)),
+		cookie,
 	);
 	assert_eq!(status, 200, "{text}");
 	let deadline = Instant::now() + Duration::from_secs(30);
@@ -606,12 +445,12 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		// While the record lives (unowned, claimed) this reads `AuthError`;
 		// once collected, `NotFound`. Both arrive as 403 — `DbError` renders
 		// every refusal that way — so the body is the distinguisher.
-		let (status, text) = request_as(
+		let (status, text) = node::request(
 			node.ports.media,
 			"GET",
 			&format!("/{media_id}/refs"),
-			cookie,
 			None,
+			cookie,
 		);
 		if status == 404 || text.contains("NotFound") {
 			break;
@@ -623,17 +462,6 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		std::thread::sleep(Duration::from_millis(250));
 	}
 	assert!(!blob.exists(), "the bytes collected with the record");
-}
-
-fn wait_for_exit(child: &mut Child) -> std::process::ExitStatus {
-	let deadline = Instant::now() + Duration::from_secs(30);
-	loop {
-		match child.try_wait().unwrap() {
-			Some(status) => return status,
-			None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-			None => panic!("talebox didn't shut down in 30s"),
-		}
-	}
 }
 
 #[test]

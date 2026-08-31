@@ -43,14 +43,17 @@ const SEEN_WITHIN: Duration = Duration::from_secs(15);
 /// A tree room the way `dacru mount` builds one: the door, the token, its
 /// own journal + spool + blob cache under `data`.
 fn room_at(box_: &Node, cookie: &str, data: &Path) -> TreeRoom {
-	let token = cookie
-		.strip_prefix("auth=")
-		.expect("an auth cookie")
-		.to_string();
 	let cache = Arc::new(Mutex::new(
 		BlobCache::open(data.join("blobs"), 64 * 1024 * 1024).expect("a blob cache dir"),
 	));
-	TreeRoom::new(door_config(box_), Some(token), cache, data, None).expect("a tree room")
+	TreeRoom::new(
+		door_config(box_),
+		Some(node::token_of(cookie).into()),
+		cache,
+		data,
+		None,
+	)
+	.expect("a tree room")
 }
 
 /// What the model says a path holds.
@@ -124,7 +127,7 @@ fn walk_media(
 	box_: &Node,
 	cookie: &str,
 ) -> BTreeMap<String, (bool, u64, Option<String>)> {
-	let token = cookie.strip_prefix("auth=").expect("an auth cookie");
+	let token = node::token_of(cookie);
 	let cfg = door_config(box_);
 	let rt = tokio::runtime::Builder::new_current_thread()
 		.enable_all()
@@ -220,22 +223,17 @@ impl Torture {
 	}
 }
 
-/// The room dials the front door with no retry of its own (a mount must
-/// not stall) — so the test waits for the door to bind, like the harness's
-/// own `request` does.
-fn wait_door(box_: &Node) {
-	node::poll(Duration::from_secs(30), Duration::from_millis(100), || {
-		std::net::TcpStream::connect(("127.0.0.1", box_.ports.web)).ok()
-	});
-}
-
 /// The mv-torture: the storm, then three-way agreement — the room, the
 /// straight-replay model, and media's own tree.
 #[test]
 fn the_mv_torture_ends_where_a_straight_replay_says() {
 	let mut box_ = Spawn::new("mount_tree", "torture").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
-	wait_door(&box_);
+	let cookie = node::super_cookie(&box_);
+	// The room dials the front door with no retry of its own (a mount must
+	// not stall), so wait until the door *answers* — `waits_up`, not the
+	// bare TCP connect this used to be: a box that accepts-then-panics
+	// connects fine (docs/dedup_2026-08-30.md 2.18).
+	box_.waits_up();
 	let scratch = TmpDir::new("mount_tree", "torture");
 	let mut t = Torture {
 		room: room_at(&box_, &cookie, &scratch.join("dacru")),
@@ -388,8 +386,8 @@ fn the_mv_torture_ends_where_a_straight_replay_says() {
 #[test]
 fn two_machines_see_one_edit() {
 	let mut box_ = Spawn::new("mount_tree", "two").start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
-	wait_door(&box_);
+	let cookie = node::super_cookie(&box_);
+	box_.waits_up();
 	let scratch = TmpDir::new("mount_tree", "two");
 	let mut a = room_at(&box_, &cookie, &scratch.join("machine_a"));
 	let mut b = room_at(&box_, &cookie, &scratch.join("machine_b"));

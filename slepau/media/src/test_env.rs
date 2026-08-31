@@ -11,10 +11,7 @@
 //!   removed. `/tmp` is tmpfs here, i.e. RAM held for the rest of the boot.
 //!   See [`TmpDir`].
 
-use std::{
-	path::{Path, PathBuf},
-	sync::Once,
-};
+use std::{path::Path, sync::Once};
 
 static ONCE: Once = Once::new();
 
@@ -51,45 +48,8 @@ pub fn init() {
 /// inline so a test can read back what it just did.
 pub fn log_db() { common::test_env::log_db(); }
 
-/// A scratch folder that takes itself away again — `/tmp` here is tmpfs, so
-/// anything left behind is RAM held for the rest of the boot.
-///
-/// A *failing* test keeps its folder: `Drop` bails out while the thread is
-/// panicking, because the files on disk at the moment of the assertion are
-/// exactly what a human needs for the post-mortem. That is the whole reason
-/// this is a guard and not a `remove_dir_all` at the end of each test.
-pub struct TmpDir(PathBuf);
-
-impl TmpDir {
-	/// `<temp>/media_<what>_<pid>_<test>`, emptied first so a leftover from
-	/// a previous *failed* run can't be mistaken for this one's output.
-	pub fn new(what: &str, test: &str) -> Self {
-		let dir =
-			std::env::temp_dir().join(format!("media_{what}_{}_{test}", std::process::id()));
-		std::fs::remove_dir_all(&dir).ok();
-		std::fs::create_dir_all(&dir).unwrap();
-		Self(dir)
-	}
-}
-
-impl std::ops::Deref for TmpDir {
-	type Target = Path;
-	fn deref(&self) -> &Path { &self.0 }
-}
-
-impl AsRef<Path> for TmpDir {
-	fn as_ref(&self) -> &Path { &self.0 }
-}
-
-impl Drop for TmpDir {
-	fn drop(&mut self) {
-		if std::thread::panicking() {
-			eprintln!(
-				"test failed, keeping {} for the post-mortem",
-				self.0.display()
-			);
-			return;
-		}
-		std::fs::remove_dir_all(&self.0).ok();
-	}
-}
+/// The per-test scratch guard: the workspace's one
+/// ([`common::test_env::TmpDir`], docs/dedup_2026-08-30.md 2.16) — media's
+/// copy had the same call shape and the same keep-on-panic rule, so the
+/// re-export is the whole adoption.
+pub use common::test_env::TmpDir;

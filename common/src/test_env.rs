@@ -12,7 +12,10 @@
 use std::{
 	fs,
 	path::{Path, PathBuf},
-	sync::Once,
+	sync::{
+		Once,
+		atomic::{AtomicU32, Ordering},
+	},
 };
 
 use crate::vreji::RecordValues;
@@ -125,14 +128,46 @@ pub fn keyed_since(key: &str, since: u64) -> Vec<String> {
 /// panicking, because the files on disk at the moment of the assertion are
 /// exactly what a human needs for the post-mortem. That is the whole reason
 /// this is a guard and not an `fs::remove_dir_all` at the end of each test.
+///
+/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16), with the one
+/// choice that used to justify a copy made a parameter: [`TmpDir::new`]
+/// for tmpfs scratch, [`TmpDir::new_disk`] for the repo's `.tmp/` when the
+/// folder holds whole nodes and a leftover should cost disk, not RAM.
 pub struct TmpDir(PathBuf);
 
 impl TmpDir {
-	/// `<temp>/<prefix>_<pid>_<test>`, emptied first so a leftover from a
-	/// previous *failed* run can't be mistaken for this one's output.
+	/// `<tmpfs>/<prefix>_<pid>_<test>_<n>`, emptied first so a leftover
+	/// from a previous *failed* run can't be mistaken for this one's
+	/// output. `n` counts up per process, so two guards under one tag — a
+	/// test's two boxes, say — never share a folder.
 	pub fn new(prefix: &str, test: &str) -> Self {
-		let dir =
-			std::env::temp_dir().join(format!("{prefix}_{}_{test}", std::process::id()));
+		Self::at(std::env::temp_dir(), prefix, test)
+	}
+
+	/// [`TmpDir::new`], but under the repo's gitignored `.tmp/` rather than
+	/// a RAM-backed `/tmp`: for tests whose folders hold whole nodes —
+	/// pools, DBs, media folders, a sonnerie log — so one kept behind for a
+	/// post-mortem costs disk, not memory. `CARGO_MANIFEST_DIR` is *this*
+	/// crate's at compile time, so the path is the repo's `.tmp/` no matter
+	/// which crate calls — the same trick [`LOG_DIR`] uses.
+	pub fn new_disk(prefix: &str, test: &str) -> Self {
+		Self::at(
+			PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp")),
+			prefix,
+			test,
+		)
+	}
+
+	/// The folder, for the call sites that read better named than deref'd.
+	pub fn path(&self) -> &Path { &self.0 }
+
+	fn at(base: PathBuf, prefix: &str, test: &str) -> Self {
+		static NTH: AtomicU32 = AtomicU32::new(0);
+		let dir = base.join(format!(
+			"{prefix}_{}_{test}_{}",
+			std::process::id(),
+			NTH.fetch_add(1, Ordering::Relaxed)
+		));
 		fs::remove_dir_all(&dir).ok();
 		fs::create_dir_all(&dir).unwrap();
 		Self(dir)

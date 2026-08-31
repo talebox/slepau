@@ -14,7 +14,7 @@
 //! holds one on paper. Anything the recovered box needs that isn't in those two
 //! things is a gap in the promise, not in the test.
 
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use crate::{
 	node::{self, Node, Spawn, chunk_read, founded, request, until},
@@ -24,18 +24,11 @@ use crate::{
 /// The exit hatch, run the way `docs/talebox_recovery.md` runs it: a
 /// subcommand, not a library call, because a human on blank hardware has a
 /// binary and a file and nothing else.
+///
+/// The harness's env-cleared runner (docs/dedup_2026-08-30.md 1.5); the old
+/// copy here inherited the dev shell's env, keys and all.
 fn cli(dir: &Path, args: &[&str]) -> (bool, String) {
-	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env("TALEBOX_DATA", dir)
-		.env("TALEBOX_FIRST_BOOT", "0")
-		.env("POOL_FOLDER", dir.join("pool"))
-		.env("K_FAMILY", dir.join("family.k"))
-		.env("K_NODE", dir.join("node.k"))
-		.env("K_ROOT", dir.join("root.k"))
-		.env("K_ROOT_PUB", dir.join("root.pub"))
-		.args(args)
-		.output()
-		.expect("the binary should run");
+	let out = node::cli(dir, args);
 	let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
 	text.push_str(&String::from_utf8_lossy(&out.stderr));
 	(out.status.success(), text)
@@ -54,7 +47,7 @@ fn with_a_note(test: &str) -> (Node, String, String) {
 	// this is the only place it will ever appear.
 	let passphrase = passphrase_of(&box_.output());
 	// The founding ceremony minted john12; here they just sign in.
-	let cookie = node::login_admin(&box_, "john12", "john12");
+	let cookie = node::login_super(&box_);
 	// One note, so "everything" has a referent a human would recognize.
 	node::write_note(&box_, &cookie, "# Groceries\nmilk, bread");
 	// Then off: one SIGTERM saves every DB and seals it into the pool. A kit
@@ -188,7 +181,7 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 		)
 		.start();
 	rebuilt.waits_up();
-	let cookie = node::login_admin(&rebuilt, "john12", "john12");
+	let cookie = node::login_super(&rebuilt);
 	let (status, res) = chunk_read(&rebuilt, &cookie, "Groceries");
 	assert_eq!(status, 200, "reading what came back:\n{res}");
 	assert!(
@@ -294,14 +287,14 @@ fn a_drill_prints_what_the_family_would_get_back_and_writes_nothing() {
 fn a_session_outlives_its_box_but_not_its_ttl() {
 	let box_ = Spawn::new("recovery", "ttl").start();
 	box_.waits_up();
-	let admin = node::super_admin(&box_, "john12", "john12");
+	let admin = node::super_cookie(&box_);
 	// A TTL short enough to wait out. It has to be set on the box's settings,
 	// because the box's `max_age` is what a mint carries — the same clock a
 	// family's tokens really run on, set before the session under test is
 	// minted.
 	node::set_max_age(&box_, &admin, 3);
-	node::new_member(&box_, &admin, "grandma", "grandma's pass");
-	let cookie = node::login(&box_, "grandma", "grandma's pass");
+	node::new_member(&box_, &admin, node::GRANDMA.0, node::GRANDMA.1);
+	let cookie = node::login(&box_, node::GRANDMA.0, node::GRANDMA.1);
 
 	// Alive now.
 	let (status, res) = chunk_read(&box_, &cookie, "anything");

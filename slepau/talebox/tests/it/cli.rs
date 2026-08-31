@@ -14,17 +14,10 @@ use std::{
 
 use crate::tmp::TmpDir;
 
-fn talebox(dir: &Path, args: &[&str]) -> Output {
-	Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.args(args)
-		// The pool's keyring defaults live under keys/; keep every test
-		// out of the repo's real one
-		.env("K_FAMILY", dir.join("family.k"))
-		.env("K_NODE", dir.join("node.k"))
-		.env("POOL_FOLDER", dir.join("pool"))
-		.output()
-		.expect("talebox to run")
-}
+/// The harness's env-cleared runner (docs/dedup_2026-08-30.md 1.5): the
+/// old copy here kept only the pool's keyring out of the repo's real
+/// `keys/`, and was one inherited env var away from signing with the rest.
+fn talebox(dir: &Path, args: &[&str]) -> Output { crate::node::cli(dir, args) }
 
 fn stdout(out: &Output) -> String { String::from_utf8_lossy(&out.stdout).into_owned() }
 

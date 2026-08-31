@@ -30,7 +30,8 @@
 //! that reason.
 
 // The harness, shared. `node` boots real processes; `tmp` says where their
-// bytes may go.
+// bytes may go; `audit` is how the audit suites read shipped files.
+mod audit;
 mod node;
 mod tmp;
 

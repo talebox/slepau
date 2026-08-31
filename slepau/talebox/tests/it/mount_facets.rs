@@ -16,7 +16,7 @@ use std::{
 	time::Duration,
 };
 
-use client::{blobs::BlobCache, conn::Config};
+use client::blobs::BlobCache;
 use dacru::{
 	facets::{FacetRooms, NodeFacets},
 	hosts::{HOSTS_ROOT_INO, HostsRoom},
@@ -33,27 +33,18 @@ use crate::{
 /// The pipeline's settle bound — ingest, probe pass, a sweep or two.
 const SETTLE: Duration = Duration::from_secs(120);
 
-/// lanli's wire, the way `dacru mount` builds it (`dacru/src/main.rs`,
-/// `lanli_config`): the **front door's** URL with `/lanli/stream` — the
-/// routing decision, exercised where it lives.
-fn lanli_config(box_: &Node) -> Config {
-	Config {
-		node: box_.door(),
-		stream: client::facets::STREAM.into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
-
 /// Facet rooms over the shared cache, like `mount()` assembles them.
+/// lanli's wire is the **front door's** URL with [`client::facets::STREAM`]
+/// (the way `dacru/src/main.rs` builds it) — the routing decision,
+/// exercised where it lives; the constructor is `node::door_config`, which
+/// retired the local `lanli_config` copy (docs/dedup_2026-08-30.md 2.17).
 fn rooms_at(box_: &Node, cookie: &str, cache: Arc<Mutex<BlobCache>>) -> FacetRooms {
-	let token = cookie
-		.strip_prefix("auth=")
-		.expect("an auth cookie")
-		.to_string();
-	let wire = NodeFacets::new(lanli_config(box_), door_config(box_), Some(token))
-		.expect("a facet wire");
+	let wire = NodeFacets::new(
+		node::door_config(box_, client::facets::STREAM),
+		door_config(box_),
+		Some(node::token_of(cookie).into()),
+	)
+	.expect("a facet wire");
 	FacetRooms::new(Box::new(wire), cache)
 }
 
@@ -63,7 +54,7 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	let box_ = Spawn::new("mount_facets", "rooms")
 		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
 		.start();
-	let cookie = node::super_admin(&box_, "john12", "john12");
+	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("mount_facets", "rooms_home");
 	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[]);
 
@@ -166,12 +157,7 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 
 	let mut hosts = HostsRoom::new(
 		door_config(&box_),
-		Some(
-			cookie
-				.strip_prefix("auth=")
-				.expect("an auth cookie")
-				.to_string(),
-		),
+		Some(node::token_of(&cookie).into()),
 		cache,
 	)
 	.expect("a hosts room");

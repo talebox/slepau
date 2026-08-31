@@ -33,7 +33,7 @@ use std::{
 	net::{Shutdown, TcpListener, TcpStream},
 	os::fd::{AsRawFd, FromRawFd, OwnedFd},
 	path::Path,
-	process::{Child, Command, Stdio},
+	process::{Child, Command, Output, Stdio},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicU16, Ordering},
@@ -63,6 +63,18 @@ pub use api::*;
 /// thread for two minutes before it read red. A deadline nobody waits out is
 /// worth having; one that turns a bug into a coffee break is not.
 pub const CEREMONY: Duration = Duration::from_secs(30);
+
+/// The box's first admin: the pair [`founded`] types at the terminal and
+/// [`super_cookie`]/[`login_super`] sign in with. One source
+/// (docs/dedup_2026-08-30.md 2.21) — the pair used to be hardcoded ~28×
+/// across 15 files, and every copy only worked while it agreed with the
+/// ceremony's typing below.
+pub const SUPER: (&str, &str) = ("john12", "john12");
+
+/// The suites' stock plain member: no caps, nothing of her own — the account
+/// a revocation, a TTL or a scoped export is measured against
+/// (docs/dedup_2026-08-30.md 2.21).
+pub const GRANDMA: (&str, &str) = ("grandma", "grandma's pass");
 
 /// The port block these tests own, below Linux's ephemeral range
 /// (32768–60999) so nothing the kernel hands out lands in it, and clear of
@@ -109,7 +121,7 @@ pub struct Ports {
 }
 
 impl Ports {
-	fn ephemeral() -> Self {
+	pub fn ephemeral() -> Self {
 		Self {
 			auth: free_port(),
 			chunk: free_port(),
@@ -121,11 +133,173 @@ impl Ports {
 	}
 }
 
+/// The one-binary env table, in one place (docs/dedup_2026-08-30.md 1.1).
+/// [`Spawn::start`], `one_binary::boot` and `release::node_command_at` all
+/// consume this and layer their deltas on top, instead of keeping a table
+/// each — the copies had already drifted.
+///
+/// It is `config/talebox/dev.toml`'s shape with every path under `dir`: one
+/// pool, one log, one gossip spool, and every per-service name carrying its
+/// prefix. `config_audit::the_harness_env_table_tracks_the_shipped_config`
+/// pins this key set against the shipped file, so a renamed key or a new
+/// slepau fails a test instead of silently pointing a lane at a default
+/// path — including the repo's real `keys/`.
+///
+/// Five keys here are ones the release suite's old copy omitted, now
+/// inherited deliberately: `TALEBOX_DATA`, `K_ROOT` and `K_ROOT_PUB` keep
+/// every key default inside `dir` (the release tests set the paths they
+/// care about explicitly, so these only close escape hatches), and the two
+/// test cadences `ARGON2_LIGHT`/`TALEBOX_JOIN_POLL_MS` are knobs on the
+/// *shipped* loops, not alternative code paths — harmless to a suite that
+/// never joins or seals escrow. The release suite passes unchanged on top
+/// of them.
+///
+/// `TALEBOX_FIRST_BOOT` defaults to "0" because every consumer skips the
+/// gate; [`Spawn::start`] overrides it when a ceremony is the point.
+pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
+	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
+	let s = |port: u16| format!("127.0.0.1:{port}");
+	[
+		("LOG_LEVEL", "info".to_owned()),
+		("TALEBOX_DATA", p("")),
+		("K_PUBLIC", p("public.k")),
+		("K_SECRET", p("secret.k")),
+		("K_FAMILY", p("family.k")),
+		("K_NODE", p("node.k")),
+		("K_ROOT", p("root.k")),
+		("K_ROOT_PUB", p("root.pub")),
+		("REVOKED_PATH", p("revoked.json")),
+		("DEVICES_PATH", p("devices.json")),
+		("DB_PATH_LOG", p("vreji_db")),
+		("POOL_FOLDER", p("pool")),
+		// Each box gets its own gossip spool; unset, the default is a bare
+		// relative `pocket`, and the dev shell's own `.tmp/pocket` would
+		// otherwise be inherited by every box at once.
+		("POCKET_DIR", p("pocket")),
+		// The supervisor's boot mark lands beside the binary; point it at
+		// this run's folder so it doesn't accumulate next to the shared
+		// `target/debug/talebox` that every test shares.
+		("TALEBOX_BINARY", p("talebox")),
+		("AUTH_SOCKET", s(ports.auth)),
+		("AUTH_DB_PATH", p("auth.db.json")),
+		("AUTH_CACHE_PATH", p("auth.cache.json")),
+		("AUTH_DB_BACKUP_FOLDER", p("auth_back")),
+		("CHUNK_SOCKET", s(ports.chunk)),
+		("CHUNK_DB_PATH", p("chunk.db.json")),
+		("CHUNK_CACHE_PATH", p("chunk.cache.json")),
+		("CHUNK_DB_BACKUP_FOLDER", p("chunk_back")),
+		("MEDIA_SOCKET", s(ports.media)),
+		("MEDIA_DB_PATH", p("media.db.json")),
+		("MEDIA_CACHE_PATH", p("media.cache.json")),
+		("MEDIA_DB_BACKUP_FOLDER", p("media_back")),
+		("MEDIA_MEDIA_FOLDER", p("media")),
+		("MEDIA_CACHE_FOLDER", p("media_cache")),
+		("TAVLA_SOCKET", s(ports.tavla)),
+		("TAVLA_DATA_FOLDER", p("tavla")),
+		("VREJI_SOCKET", s(ports.vreji)),
+		("TALEBOX_WEB_SOCKET", s(ports.web)),
+		("TALEBOX_WEB_DIST", p("dist")),
+		("TALEBOX_FIRST_BOOT", "0".to_owned()),
+		("RATE_LIMIT_FACTOR", "1000".to_owned()),
+		// The two test cadences. Both are knobs on the *shipped* loop, not
+		// alternative code paths — see `pool::escrow::argon2_light` and
+		// `talebox::first_boot::join_poll_interval` for why each exists.
+		("ARGON2_LIGHT", "1".to_owned()),
+		("TALEBOX_JOIN_POLL_MS", "200".to_owned()),
+	]
+	.into_iter()
+	.map(|(key, value)| (key.to_owned(), value))
+	.collect()
+}
+
+/// The CLI runners' env (docs/dedup_2026-08-30.md 1.5), built for
+/// `env_clear()`: `PATH` is the one thing carried over, and every key and
+/// the pool point inside `dir`. The four runners this replaced each
+/// guarded against the dev shell's `keys/` with a different subset of
+/// overrides — three of them were one inherited env var away from signing
+/// with the developer's real keys.
+pub fn cli_env(dir: &Path) -> Vec<(String, String)> {
+	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
+	[
+		("PATH", std::env::var("PATH").unwrap_or_default()),
+		("TALEBOX_DATA", p("")),
+		("TALEBOX_FIRST_BOOT", "0".to_owned()),
+		("POOL_FOLDER", p("pool")),
+		("K_FAMILY", p("family.k")),
+		("K_NODE", p("node.k")),
+		("K_ROOT", p("root.k")),
+		("K_ROOT_PUB", p("root.pub")),
+		("K_SECRET", p("secret.k")),
+		("K_PUBLIC", p("public.k")),
+		("K_PRIVATE", p("private.k")),
+		("K_RELEASE", p("release.k")),
+		("K_RELEASE_PUB", p("release.pub")),
+		("K_APK_KEYSTORE", p("apk-release.jks")),
+		("K_APK_PASS", p("apk-release.pass")),
+		// `escrow seal` at hostile settings is a wall-clock second and 256 MiB
+		// per call. `env_clear` means the harness's copy of this doesn't reach
+		// here, so it is set again — see `pool::escrow::argon2_light`.
+		("ARGON2_LIGHT", "1".to_owned()),
+	]
+	.into_iter()
+	.map(|(key, value)| (key.to_owned(), value))
+	.collect()
+}
+
+/// One process invocation of the talebox CLI against a scratch `dir`,
+/// exactly as a human would type it (docs/dedup_2026-08-30.md 1.5).
+/// Suites needing extras build their own `Command` on [`cli_env`].
+pub fn cli(dir: &Path, args: &[&str]) -> Output {
+	let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
+	cmd.args(args).env_clear();
+	for (key, value) in cli_env(dir) {
+		cmd.env(key, value);
+	}
+	cmd.stdin(Stdio::null()).output().expect("talebox to run")
+}
+
+/// The re-exec trick, in one place (docs/dedup_2026-08-30.md 2.19): this
+/// test binary run again, filtered down to exactly `test_fn` — a `#[test]`
+/// that only acts when its guard env is set, so an ordinary suite run passes
+/// it doing nothing. `--exact` is load-bearing and easy to forget: without
+/// it a name that prefixes another runs both. The guard env rides in `envs`,
+/// per suite; stdio and the kill-on-drop guard stay with the caller, which
+/// is where the four consumers genuinely differ.
+pub fn sidecar(test_fn: &str, envs: &[(&str, String)]) -> Command {
+	let exe = std::env::current_exe().expect("this test binary knows itself");
+	let mut cmd = Command::new(exe);
+	cmd.args([test_fn, "--exact", "--nocapture"]);
+	for (key, value) in envs {
+		cmd.env(key, value);
+	}
+	cmd
+}
+
+/// A fresh boot, no TTY (docs/dedup_2026-08-30.md 2.22): `env_clear` so
+/// the gate sees a genuinely fresh box — the dev shell exports `K_FAMILY`
+/// and friends at the repo's own `keys/`, and first-boot must default them
+/// into the data dir instead. The binary mints keys, opens the pool, then
+/// refuses at the ceremony for want of a terminal.
+pub fn fresh_boot(dir: &Path) -> Output {
+	Command::new(env!("CARGO_BIN_EXE_talebox"))
+		.env_clear()
+		.env("PATH", std::env::var("PATH").unwrap_or_default())
+		.env("TALEBOX_DATA", dir)
+		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", free_port()))
+		.stdin(Stdio::null())
+		.output()
+		.expect("talebox to run")
+}
+
 /// A dist with just enough in it to answer the paths the door answers.
+/// The one copy (docs/dedup_2026-08-30.md 2.14): `one_binary`'s retired
+/// duplicate also carried a module script, merged in — a superset costs the
+/// other suites nothing.
 pub fn fake_dist(root: &Path) {
 	for (path, body) in [
 		("talebox/home.html", "<h1>front door</h1>"),
 		("chunk/home.html", "<h1>chunk home</h1>"),
+		("chunk/index.abc.js", "export const a = 1;"),
 		("auth/home.html", "<h1>auth home</h1>"),
 		("login/index.html", "<h1>login</h1>"),
 		("shell/shell.html", "<h1>shell</h1>"),
@@ -313,54 +487,17 @@ impl Spawn {
 			_ => {},
 		}
 
-		let p = |name: &str| self.dir.join(name).to_string_lossy().into_owned();
 		let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
+		// The shared table (docs/dedup_2026-08-30.md 1.1); the gate switch and
+		// the suite's own overrides layer on top.
+		for (key, value) in env_for(&self.dir, &self.ports) {
+			cmd.env(key, value);
+		}
 		cmd
-			.env("LOG_LEVEL", "info")
-			.env("TALEBOX_DATA", p(""))
-			.env("K_PUBLIC", p("public.k"))
-			.env("K_SECRET", p("secret.k"))
-			.env("K_FAMILY", p("family.k"))
-			.env("K_NODE", p("node.k"))
-			.env("K_ROOT", p("root.k"))
-			.env("K_ROOT_PUB", p("root.pub"))
-			.env("REVOKED_PATH", p("revoked.json"))
-			.env("DEVICES_PATH", p("devices.json"))
-			.env("DB_PATH_LOG", p("vreji_db"))
-			.env("POOL_FOLDER", p("pool"))
-			.env("TALEBOX_BINARY", p("talebox"))
-			.env("AUTH_SOCKET", format!("127.0.0.1:{}", self.ports.auth))
-			.env("AUTH_DB_PATH", p("auth.db.json"))
-			.env("AUTH_CACHE_PATH", p("auth.cache.json"))
-			.env("AUTH_DB_BACKUP_FOLDER", p("auth_back"))
-			.env("CHUNK_SOCKET", format!("127.0.0.1:{}", self.ports.chunk))
-			.env("CHUNK_DB_PATH", p("chunk.db.json"))
-			.env("CHUNK_CACHE_PATH", p("chunk.cache.json"))
-			.env("CHUNK_DB_BACKUP_FOLDER", p("chunk_back"))
-			.env("MEDIA_SOCKET", format!("127.0.0.1:{}", self.ports.media))
-			.env("MEDIA_DB_PATH", p("media.db.json"))
-			.env("MEDIA_CACHE_PATH", p("media.cache.json"))
-			.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
-			.env("MEDIA_MEDIA_FOLDER", p("media"))
-			.env("MEDIA_CACHE_FOLDER", p("media_cache"))
-			.env("TAVLA_SOCKET", format!("127.0.0.1:{}", self.ports.tavla))
-			.env("TAVLA_DATA_FOLDER", p("tavla"))
-			.env("VREJI_SOCKET", format!("127.0.0.1:{}", self.ports.vreji))
-			.env(
-				"TALEBOX_WEB_SOCKET",
-				format!("127.0.0.1:{}", self.ports.web),
-			)
-			.env("TALEBOX_WEB_DIST", p("dist"))
 			.env(
 				"TALEBOX_FIRST_BOOT",
 				if self.first_boot { "1" } else { "0" },
 			)
-			.env("RATE_LIMIT_FACTOR", "1000")
-			// The two test cadences. Both are knobs on the *shipped* loop, not
-			// alternative code paths — see `pool::escrow::argon2_light` and
-			// `talebox::first_boot::join_poll_interval` for why each exists.
-			.env("ARGON2_LIGHT", "1")
-			.env("TALEBOX_JOIN_POLL_MS", "200")
 			.stdout(Stdio::piped())
 			.stderr(Stdio::piped());
 		for (key, value) in &self.env {
@@ -592,19 +729,36 @@ impl Node {
 		serde_json::from_str(&text).ok()
 	}
 
+	/// Up = the front door answers `GET /`. The harness's one definition,
+	/// picked deliberately (docs/dedup_2026-08-30.md 2.14/2.18): a bare TCP
+	/// connect is not it — a box that accepts-then-panics connects fine (the
+	/// retired `wait_door`). The two suites whose "up" is a different claim
+	/// keep it as their own assertion where it belongs: `one_binary` sweeps
+	/// every carried port (startup order is its subject), `release` wants
+	/// `/version` == 200 through the router.
 	pub fn waits_up(&self) { request(self.ports.web, "GET", "/", None, None); }
+}
+
+/// Blocks until `child` exits, `secs` at most (docs/dedup_2026-08-30.md
+/// 2.15 — one retired copy hardcoded 30 s, the other took a parameter; the
+/// parameter won, on the harness's own [`poll`]).
+pub fn wait_for_exit(child: &mut Child, secs: u64) -> std::process::ExitStatus {
+	poll(
+		Duration::from_secs(secs),
+		Duration::from_millis(100),
+		|| child.try_wait().unwrap(),
+	)
+	.unwrap_or_else(|| panic!("talebox didn't exit in {secs}s"))
 }
 
 // ── the founding ceremony ──────────────────────────────────────────────
 
-/// A box past its own first boot, **serving**, with `john12`/`john12` as
-/// its super.
-///
 /// The founding path is three questions — "new household or join?", "who's
 /// the first admin?" and "have you written the passphrase down?" — and it is
 /// not optional: the gate refuses to boot a box with no recovery path. So a
 /// suite that wants a founded box has to actually perform the ceremony,
 /// which is what this does.
+/// A box past its own first boot, **serving**, with [`SUPER`] as its super.
 pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	let mut spawn = Spawn::new(what, test).first_boot(true).interactive();
 	for (key, value) in env {
@@ -618,9 +772,9 @@ pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	// The box's first admin — the account every suite signs in with. Minted
 	// here, at the terminal, so `/register` never answers on a founded box.
 	box_.wait_for_line("Username:", CEREMONY);
-	box_.say("john12");
+	box_.say(SUPER.0);
 	box_.wait_for_line("Password:", CEREMONY);
-	box_.say("john12");
+	box_.say(SUPER.1);
 	// The one mandatory question. Anything but "yes" stops the boot.
 	box_.wait_for_line("Type 'yes' to continue", CEREMONY);
 	box_.say("yes");
@@ -629,8 +783,20 @@ pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	box_
 }
 
-/// One HTTP/1.1 request, no client library. `cookie` is the whole header
-/// value, which is how a browser sends it.
+/// One HTTP/1.1 request, no client library, `(status, raw response text)`.
+///
+/// Two drift decisions from merging the suites' copies onto this one
+/// (docs/dedup_2026-08-30.md 2.14), both deliberate:
+/// - **`cookie` is the whole header value** (`auth=<token>`) — what
+///   [`cookie_of`] hands back and what a browser resends. The retired
+///   `one_binary::request_as` took a bare token and prepended `auth=`
+///   itself; the browser shape won.
+/// - **An empty reply is `(0, "")`, not a panic.** Accepted the connection,
+///   then closed it without a status line: not garbage and not a status —
+///   it is what a panicking handler looks like from the outside, so it gets
+///   its own code and the caller gets to print the box's output beside it.
+///   (The retired copy panicked; an assertion on a real status still fails
+///   loudly against 0.)
 pub fn request(
 	port: u16,
 	method: &str,
@@ -638,39 +804,15 @@ pub fn request(
 	body: Option<&str>,
 	cookie: Option<&str>,
 ) -> (u16, String) {
-	// A box that is still binding its listeners is not a box that is down, so
-	// the connect is an eventually like everything else here.
-	let mut stream = poll(Duration::from_secs(30), Duration::from_millis(100), || {
-		TcpStream::connect(("127.0.0.1", port)).ok()
-	})
-	.unwrap_or_else(|| panic!("nothing answered on {port} within 30s"));
-	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-
-	let body = body.unwrap_or_default();
-	// `X-Real-IP` because the services take their client IP from it and refuse
-	// a request without one. nginx sets it; a request straight at a port has
-	// always had to say it itself.
-	let cookie = cookie
-		.map(|v| format!("Cookie: {v}\r\n"))
-		.unwrap_or_default();
-	let req = format!(
-		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
-		X-Real-IP: 127.0.0.1\r\n{cookie}\
-		Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-		body.len()
+	let raw = raw_request(
+		port,
+		method,
+		path,
+		body.unwrap_or_default().as_bytes(),
+		cookie,
 	);
-	stream.write_all(req.as_bytes()).unwrap();
-	stream.flush().unwrap();
-	let mut out = Vec::new();
-	stream.read_to_end(&mut out).ok();
-	stream.shutdown(Shutdown::Both).ok();
-
-	let text = String::from_utf8_lossy(&out).into_owned();
+	let text = String::from_utf8_lossy(&raw).into_owned();
 	if text.is_empty() {
-		// Accepted the connection, then closed it without a status line. Not
-		// garbage and not a status — it is what a panicking handler looks like
-		// from the outside, so it gets its own code and the caller gets to
-		// print the box's own output beside it.
 		return (0, text);
 	}
 	let status = text
@@ -681,6 +823,124 @@ pub fn request(
 	(status, text)
 }
 
+/// The wire once, for [`request`] and [`request_bytes`]: connect (an
+/// eventually — a box still binding its listeners is not a box that is
+/// down), send, read to close. `X-Real-IP` lives here and nowhere else now
+/// (docs/dedup_2026-08-30.md 2.14): the services take their client IP from
+/// it and refuse a request without one. nginx sets it; a request straight
+/// at a port has always had to say it itself.
+fn raw_request(
+	port: u16,
+	method: &str,
+	path: &str,
+	body: &[u8],
+	cookie: Option<&str>,
+) -> Vec<u8> {
+	let mut stream = poll(Duration::from_secs(30), Duration::from_millis(100), || {
+		TcpStream::connect(("127.0.0.1", port)).ok()
+	})
+	.unwrap_or_else(|| panic!("nothing answered on {port} within 30s"));
+	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+
+	let cookie = cookie
+		.map(|v| format!("Cookie: {v}\r\n"))
+		.unwrap_or_default();
+	let head = format!(
+		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+		X-Real-IP: 127.0.0.1\r\n{cookie}\
+		Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+		body.len()
+	);
+	stream.write_all(head.as_bytes()).unwrap();
+	stream.write_all(body).unwrap();
+	stream.flush().unwrap();
+	let mut out = Vec::new();
+	stream.read_to_end(&mut out).ok();
+	stream.shutdown(Shutdown::Both).ok();
+	out
+}
+
+/// What [`request_bytes`] hands back: the head parsed, the body untouched.
+pub struct Response {
+	pub status: u16,
+	pub headers: Vec<(String, String)>,
+	pub body: Vec<u8>,
+}
+
+impl Response {
+	pub fn header(&self, name: &str) -> Option<&str> {
+		self
+			.headers
+			.iter()
+			.find(|(k, _)| k.eq_ignore_ascii_case(name))
+			.map(|(_, v)| v.as_str())
+	}
+
+	pub fn text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
+}
+
+/// [`request`], but the reply stays bytes — a bundle is a packfile, an APK
+/// is an APK, and `from_utf8_lossy` would quietly corrupt either. One copy
+/// for what `release.rs`'s `Res` client and `progra.rs`'s `request_bytes`
+/// each hand-rolled (docs/dedup_2026-08-30.md 2.14). Chunked bodies are
+/// unframed: `Connection: close` still answers chunked when the length is a
+/// stream's. Unlike [`request`], a reply with no head/body split panics —
+/// the callers here are all past boot.
+pub fn request_bytes(
+	port: u16,
+	method: &str,
+	path: &str,
+	body: Option<&[u8]>,
+	cookie: Option<&str>,
+) -> Response {
+	let raw = raw_request(port, method, path, body.unwrap_or_default(), cookie);
+	let split = raw
+		.windows(4)
+		.position(|w| w == b"\r\n\r\n")
+		.unwrap_or_else(|| panic!("{port} {path} answered no whole response"));
+	let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+	let mut lines = head.lines();
+	let status = lines
+		.next()
+		.and_then(|line| line.split_whitespace().nth(1))
+		.and_then(|v| v.parse().ok())
+		.unwrap_or_else(|| panic!("{port} {path} answered garbage: {head:?}"));
+	let headers: Vec<(String, String)> = lines
+		.filter_map(|line| line.split_once(':'))
+		.map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+		.collect();
+	let mut body = raw[split + 4..].to_vec();
+	if headers.iter().any(|(k, v)| {
+		k.eq_ignore_ascii_case("transfer-encoding") && v.eq_ignore_ascii_case("chunked")
+	}) {
+		body = unchunk(&body);
+	}
+	Response {
+		status,
+		headers,
+		body,
+	}
+}
+
+fn unchunk(mut rest: &[u8]) -> Vec<u8> {
+	let mut plain = Vec::new();
+	loop {
+		let line_end = rest
+			.windows(2)
+			.position(|w| w == b"\r\n")
+			.expect("a chunk size line");
+		let size =
+			usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).trim(), 16)
+				.expect("a hex chunk size");
+		rest = &rest[line_end + 2..];
+		if size == 0 {
+			return plain;
+		}
+		plain.extend_from_slice(&rest[..size]);
+		rest = &rest[size + 2..];
+	}
+}
+
 /// The body of an HTTP/1.1 response, parsed.
 pub fn json(response: &str) -> serde_json::Value {
 	let body = response
@@ -688,6 +948,14 @@ pub fn json(response: &str) -> serde_json::Value {
 		.map(|(_, b)| b)
 		.unwrap_or_default();
 	serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
+}
+
+/// The bare token inside an `auth=` cookie — what a service config or a
+/// `dacru login` file wants, where a browser (and [`request`]) wants the
+/// whole header value (docs/dedup_2026-08-30.md 2.17; the strip was typed
+/// out 8×).
+pub fn token_of(cookie: &str) -> &str {
+	cookie.strip_prefix("auth=").expect("an auth cookie")
 }
 
 /// The `Set-Cookie` a login handed back, trimmed to what a browser resends.
@@ -731,4 +999,23 @@ pub fn poll<T>(
 /// an eventually.
 pub fn until(within: Duration, mut check: impl FnMut() -> bool) -> bool {
 	poll(within, Duration::from_millis(250), || check().then_some(())).is_some()
+}
+
+/// Depth-first over everything under `root` that is not a directory,
+/// handing each path to `f` (docs/dedup_2026-08-30.md 3.1 — the walk five
+/// suites each grew by hand). By `file_type()`, so a symlink is handed to
+/// `f` rather than followed; a missing `root` is an empty walk, matching
+/// the "count what's there" callers.
+pub fn visit(root: &Path, f: &mut dyn FnMut(&Path)) {
+	let Ok(entries) = std::fs::read_dir(root) else {
+		return;
+	};
+	for entry in entries.flatten() {
+		let path = entry.path();
+		if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+			visit(&path, f);
+		} else {
+			f(&path);
+		}
+	}
 }

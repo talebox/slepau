@@ -776,42 +776,13 @@ pub(crate) fn fmt_bytes(b: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::AtomicU32;
+	use common::test_env::TmpDir;
 
 	use super::*;
 
-	/// A scratch folder that takes itself away — kept on panic for the
-	/// post-mortem, like `client::test_env::TmpDir`.
-	struct TmpDir(PathBuf);
-
-	impl TmpDir {
-		fn new(test: &str) -> Self {
-			static NTH: AtomicU32 = AtomicU32::new(0);
-			let dir = std::env::temp_dir().join(format!(
-				"dacru_ingest_{}_{test}_{}",
-				std::process::id(),
-				NTH.fetch_add(1, Ordering::Relaxed)
-			));
-			fs::remove_dir_all(&dir).ok();
-			fs::create_dir_all(&dir).unwrap();
-			Self(dir)
-		}
-
-		fn path(&self) -> &Path { &self.0 }
-	}
-
-	impl Drop for TmpDir {
-		fn drop(&mut self) {
-			if std::thread::panicking() {
-				eprintln!(
-					"test failed, keeping {} for the post-mortem",
-					self.0.display()
-				);
-				return;
-			}
-			fs::remove_dir_all(&self.0).ok();
-		}
-	}
+	/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — kept on
+	/// panic with its path announced, gone otherwise.
+	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("dacru_ingest", test) }
 
 	fn put(root: &Path, rel: &str, contents: &[u8]) {
 		let path = root.join(rel);
@@ -870,7 +841,7 @@ mod tests {
 
 	#[test]
 	fn named_skips_are_receipted_with_byte_counts() {
-		let t = TmpDir::new("named");
+		let t = tmp_dir("named");
 		let root = t.path().join("home");
 		put(&root, "docs/a.txt", b"hello");
 		put(&root, "site/node_modules/x.js", &[7u8; 10]);
@@ -896,7 +867,7 @@ mod tests {
 
 	#[test]
 	fn git_with_remote_is_receipted_and_skipped() {
-		let t = TmpDir::new("git_remote");
+		let t = tmp_dir("git_remote");
 		let root = t.path().join("home");
 		put(&root, "code/repo/tracked.txt", b"v1");
 		let repo = root.join("code/repo");
@@ -957,7 +928,7 @@ mod tests {
 
 	#[test]
 	fn a_preserved_repo_bundles_natively_and_dirty_files_ride_along() {
-		let t = TmpDir::new("preserved");
+		let t = tmp_dir("preserved");
 		let root = t.path().join("home");
 		// No remote — the clone that used to die with the laptop
 		let repo = repo_fixture(&root, "local", None);
@@ -997,7 +968,7 @@ mod tests {
 
 	#[test]
 	fn a_preserved_remote_repo_keeps_its_line_shape_plus_the_field() {
-		let t = TmpDir::new("preserved_remote");
+		let t = tmp_dir("preserved_remote");
 		let root = t.path().join("home");
 		repo_fixture(&root, "repo", Some("https://example.com/repo.git"));
 		let preserve = |_: &Path, _: &GitFacts| Some("dabab_babab".to_string());
@@ -1013,7 +984,7 @@ mod tests {
 
 	#[test]
 	fn an_absent_progra_falls_back_to_todays_behavior() {
-		let t = TmpDir::new("fallback");
+		let t = tmp_dir("fallback");
 		let root = t.path().join("home");
 		repo_fixture(&root, "local", None);
 		repo_fixture(&root, "repo", Some("https://example.com/repo.git"));
@@ -1034,7 +1005,7 @@ mod tests {
 
 	#[test]
 	fn git_without_remote_is_ingested_normally() {
-		let t = TmpDir::new("git_no_remote");
+		let t = tmp_dir("git_no_remote");
 		let root = t.path().join("home");
 		put(&root, "code/local/notes.txt", b"only here");
 		let repo = root.join("code/local");
@@ -1051,7 +1022,7 @@ mod tests {
 
 	#[test]
 	fn manifest_hashes_are_blake3_and_duplicates_both_appear() {
-		let t = TmpDir::new("hashes");
+		let t = tmp_dir("hashes");
 		let root = t.path().join("home");
 		put(&root, "a.txt", b"hello");
 		put(&root, "b/dup.txt", b"hello");
@@ -1070,7 +1041,7 @@ mod tests {
 
 	#[test]
 	fn symlinks_are_receipted_never_followed() {
-		let t = TmpDir::new("symlink");
+		let t = tmp_dir("symlink");
 		let root = t.path().join("home");
 		put(&root, "a.txt", b"hello");
 		std::os::unix::fs::symlink(root.join("a.txt"), root.join("link.txt")).unwrap();
@@ -1097,7 +1068,7 @@ mod tests {
 
 	#[test]
 	fn second_run_reuses_hashes_for_unchanged_files() {
-		let t = TmpDir::new("rerun");
+		let t = tmp_dir("rerun");
 		let root = t.path().join("home");
 		put(&root, "a.txt", b"hello");
 		put(&root, "b/c.txt", b"more bytes here");

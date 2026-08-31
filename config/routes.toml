@@ -21,6 +21,8 @@
 #                  `/app/<name>…`. One member URL, one shape — the app has
 #                  no standalone member door to drift from the shell.
 #   stream         the service carries a websocket at /stream
+#   node           the one binary carries this slepau: the lanes' env tables
+#                  (stack.nu's `node_service_env`) are built from this marker
 #   root_redirect  `/` bounces here instead of proxying (samn, vreji)
 #   media          this host also routes media (its app embeds photos)
 #   optional       only present behind a cargo feature; kept off the front
@@ -34,11 +36,14 @@ port = 4000
 
 [slepau.auth]
 port = 4001
+# `node = true`: carried by the one binary — see the key table above.
+node = true
 app = true
 pages = { "= /" = "auth/home.html" }
 
 [slepau.chunk]
 port = 4002
+node = true
 stream = true
 media = true
 app = true
@@ -46,6 +51,7 @@ pages = { "= /" = "chunk/home.html", "~ ^/preview" = "chunk/preview.html" }
 
 [slepau.media]
 port = 4003
+node = true
 stream = true
 max_body = "200M"
 app = true
@@ -53,6 +59,7 @@ pages = { "= /" = "media/home.html" }
 
 [slepau.vreji]
 port = 4004
+node = true
 app = true
 root_redirect = "/app"
 
@@ -79,6 +86,7 @@ pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
 
 [slepau.tavla]
 port = 4008
+node = true
 app = true
 # The chat embeds what it makes: generated images are media records
 # (`/media/<id>`), so tavla's doors route media too.
@@ -90,6 +98,7 @@ pages = { "= /" = "tavla/index.html" }
 
 [slepau.lanli]
 port = 4009
+node = true
 stream = true
 # The librarian (docs/lanli.md): derivable meaning over the household's
 # bytes. Still `optional` (a cargo feature), but front-routed since the
@@ -99,6 +108,7 @@ optional = true
 
 [slepau.progra]
 port = 4010
+node = true
 # Code hosting: refs + objects over the anchor. A shim, deliberately.
 optional = true
 
@@ -235,6 +245,12 @@ nginx = 8140
 # 4001 -> 4161, front door on 8160.
 offset = 160
 nginx = 8160
+[lanes.fed_campsite]
+# The fed walkthroughs' Pi box — the entry fed.nu's `fed_pi_ports` comment
+# prescribed. 4001 -> 4181; it runs no nginx, so `nginx` is the node
+# binary's own door (web + 180), the same answer `fed_pi_ports` computed.
+offset = 180
+nginx = 4180
 
 [tls]
 # Certbot's live directory, used by the server flavor.

@@ -8,7 +8,7 @@
  * graph instead.) That is a vocabulary, not a decoration to imitate —
  * so here it is conjugated, the way `--hue-offset` conjugated one palette:
  * **one grammar** (the dot, the `0.1s × i` stagger, the easing family in
- * `web/common/optics/styles/home.scss`, one clock) and **four dialects**, each
+ * `web/common/optics/styles/home.scss`, one clock) and **five dialects**, each
  * choreographing the same atoms by its island's noun:
  *
  *   chunk   link up, a graph grows             a thought forming
@@ -16,6 +16,7 @@
  *   vreji   moments ping in, the trace         time, recorded — the trace
  *           extends to each                    becomes the sparkline
  *   auth    two sides gather, a ring closes    the handshake
+ *   tavla   words gather into a line           a reply forming
  *
  * One more shared rule, easy to break by accident: **an atom is unseen
  * until its turn**. Every dialect fades its dots in from nothing as their
@@ -287,6 +288,52 @@ export function auth(phi, k) {
 }
 
 /**
+ * tavla — words gather into a line: a reply forming. tavla's noun is the
+ * message, so its dialect is a sentence assembling itself: each atom
+ * drifts down from wherever the thought was (seeded, like media's fall)
+ * and settles into its slot on the baseline, left to right. The gaps are
+ * uneven like word lengths (`jitter`), and the last atom pulses like a
+ * caret while the reply is still forming — the blink fades out as phi
+ * reaches 1, so the settled pose is a finished line, steady.
+ */
+export function tavla(phi, k) {
+	const n = Math.max(1, Math.round(k.count));
+	const w = 100,
+		h = 24;
+	const pad = 8;
+	// resting slots: left to right on the baseline, gaps uneven like words.
+	const gaps = Array.from(
+		{ length: n - 1 },
+		(_, i) => 1 + (hash(i, 5) - 0.5) * k.jitter,
+	);
+	const span = gaps.reduce((a, b) => a + b, 0) || 1;
+	const xs = [pad];
+	for (const g of gaps) xs.push(xs[xs.length - 1] + (g / span) * (w - 2 * pad));
+	const y = h / 2;
+	const dots = [];
+	for (let i = 0; i < n; i++) {
+		const tr = travel(i, phi, n, k.stagger);
+		const t = ease(tr);
+		const fx = xs[i] + (hash(i, 1) - 0.5) * k.sway;
+		const fy = y - k.drop * (0.4 + 0.6 * hash(i, 2));
+		// the caret: the newest word blinks while the reply is still forming,
+		// and steadies exactly as it completes (the 1 − phi fades it out).
+		const blink =
+			i === n - 1
+				? k.pulse * (1 - phi) * 0.5 * (1 + Math.sin(6 * Math.PI * phi - Math.PI / 2))
+				: 0;
+		dots.push({
+			x: lerp(fx, xs[i], t),
+			y: lerp(fy, y, t),
+			r: GRAMMAR.dot_r * (1 + blink),
+			// unseen until its turn
+			o: ease(clamp01(tr / 0.3)),
+		});
+	}
+	return { w, h, paths: [], dots };
+}
+
+/**
  * The knobs, per dialect — the playground's to move (`/play/atoms`), this
  * file's to ship. The grammar rows (`count`, `stagger`, `duration`) are
  * GRAMMAR's values repeated on purpose: a dialect that tilts one has left
@@ -297,7 +344,8 @@ export const KNOBS = {
 	media: { count: 7, stagger: 0.1, duration: 2, drop: 16, sway: 30, jitter: 0.5 },
 	vreji: { count: 7, stagger: 0.1, duration: 2, amplitude: 1 / 3, width: 240, pulse: 2.5 },
 	auth: { count: 7, stagger: 0.1, duration: 2, ring_r: 13, apart: 26, meet: 0.75 },
+	tavla: { count: 7, stagger: 0.1, duration: 2, drop: 10, sway: 24, jitter: 0.5, pulse: 1.2 },
 };
 
 /** The dialects, in the order the playground shows them. */
-export const DIALECTS = { chunk, media, vreji, auth };
+export const DIALECTS = { chunk, media, vreji, auth, tavla };

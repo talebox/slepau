@@ -8,11 +8,11 @@
 //! node fetch the bytes, re-derive the address and refuse them if it
 //! doesn't match.
 
+// `fs` and `PathBuf` ride along for the submodules' `use super::*`.
 use std::{
 	fs,
 	net::SocketAddr,
-	path::PathBuf,
-	sync::atomic::{AtomicU16, Ordering},
+	path::{Path, PathBuf},
 };
 
 use common::federation::{CAP_BLIND, CAP_MEMBER, CAP_MOBILE, NodeEntry, SignedDoc};
@@ -26,35 +26,18 @@ fn root() -> RootKey { RootKey::from_bytes([7u8; 32]) }
 
 /// A scratch folder that takes itself away again, unless the test failed —
 /// the pool on disk at the moment of the assertion is the post-mortem.
-/// The same shape `pool`'s own `TmpDir` has; it is `#[cfg(test)]`-private
-/// to that crate, so it can't be borrowed.
-struct TmpDir(PathBuf);
+/// The guard is the workspace's one (`common::test_env::TmpDir`,
+/// docs/dedup_2026-08-30.md 2.16); this shim only keeps the module's
+/// one-argument call shape and the `.0` its submodules reach.
+struct TmpDir(common::test_env::TmpDir);
 
 impl TmpDir {
-	fn new(test: &str) -> Self {
-		static NTH: AtomicU16 = AtomicU16::new(0);
-		let dir = std::env::temp_dir().join(format!(
-			"talebox_blob_{}_{test}_{}",
-			std::process::id(),
-			NTH.fetch_add(1, Ordering::Relaxed)
-		));
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		Self(dir)
-	}
+	fn new(test: &str) -> Self { Self(common::test_env::TmpDir::new("talebox_blob", test)) }
 }
 
-impl Drop for TmpDir {
-	fn drop(&mut self) {
-		if std::thread::panicking() {
-			eprintln!(
-				"test failed, keeping {} for the post-mortem",
-				self.0.display()
-			);
-			return;
-		}
-		fs::remove_dir_all(&self.0).ok();
-	}
+impl std::ops::Deref for TmpDir {
+	type Target = Path;
+	fn deref(&self) -> &Path { &self.0 }
 }
 
 /// One node: its pool, its plane, its door, and where the others reach it.

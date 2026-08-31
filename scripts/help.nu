@@ -16,6 +16,7 @@ const INTERNALS = [
 	"fed box down"
 	"fed link up"
 	"fed link down"
+	"nginx start"
 ]
 
 # The commands this repo's scripts give you — library helpers aside, and with

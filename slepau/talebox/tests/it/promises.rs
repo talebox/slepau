@@ -18,16 +18,10 @@
 //! have to agree. It is deliberately cheap — no process, no network — because a
 //! gate that guards seventeen promises should be the fastest test in the tree.
 
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{collections::BTreeSet, fs};
 
-fn repo(rest: &str) -> PathBuf {
-	PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(rest)
-}
-
-fn read(rest: &str) -> String {
-	fs::read_to_string(repo(rest))
-		.unwrap_or_else(|err| panic!("{rest} should be readable: {err}"))
-}
+// One repo/read pair for every audit suite — docs/dedup_2026-08-30.md 2.20.
+use crate::audit::{read, repo};
 
 struct Promise {
 	n: u64,

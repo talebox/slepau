@@ -138,9 +138,9 @@ fn with_a_live_member(test: &str, extra: &[(&str, &str)]) -> Household {
 	let box_ = spawn.start();
 	box_.waits_up();
 
-	let admin = node::super_admin(&box_, "john12", "john12");
-	node::new_member(&box_, &admin, "grandma", "grandma's pass");
-	let member = node::login(&box_, "grandma", "grandma's pass");
+	let admin = node::super_cookie(&box_);
+	node::new_member(&box_, &admin, node::GRANDMA.0, node::GRANDMA.1);
+	let member = node::login(&box_, node::GRANDMA.0, node::GRANDMA.1);
 	Household {
 		box_,
 		admin,
@@ -203,7 +203,7 @@ fn revoking_a_member_drops_the_socket_they_are_holding() {
 		"the socket should be open before anything is revoked"
 	);
 
-	home.revoke("grandma");
+	home.revoke(node::GRANDMA.0);
 	assert!(
 		socket.closed_within(Duration::from_secs(30)),
 		"a revoked member's live socket has to close. Until it does, 'live \
@@ -221,7 +221,7 @@ fn a_stolen_token_not_on_a_socket_dies_at_its_ttl_and_not_sooner() {
 	// The read works now.
 	assert_eq!(home.reads(&home.member), 200, "a fresh member reads");
 
-	home.revoke("grandma");
+	home.revoke(node::GRANDMA.0);
 
 	// Revocation is checked at verification, so the *next* request is refused —
 	// that is the honest bound, and it is not instant for anything already in
@@ -242,7 +242,7 @@ fn revoking_one_member_leaves_everybody_elses_socket_alone() {
 	let mut theirs = Socket::open(home.box_.ports.chunk, &home.member);
 	let mut mine = Socket::open(home.box_.ports.chunk, &home.admin);
 
-	home.revoke("grandma");
+	home.revoke(node::GRANDMA.0);
 	assert!(
 		theirs.closed_within(Duration::from_secs(30)),
 		"the revoked member's socket closes"
@@ -262,7 +262,12 @@ fn changing_a_password_ends_the_sessions_that_used_the_old_one() {
 	let home = with_a_live_member("password", &[]);
 	let mut socket = Socket::open(home.box_.ports.chunk, &home.member);
 
-	node::set_password(&home.box_, &home.admin, "grandma", "a new one entirely");
+	node::set_password(
+		&home.box_,
+		&home.admin,
+		node::GRANDMA.0,
+		"a new one entirely",
+	);
 	assert!(
 		socket.closed_within(Duration::from_secs(30)),
 		"the socket the old password opened has to close, or a reset password \
@@ -280,7 +285,7 @@ fn changing_a_password_ends_the_sessions_that_used_the_old_one() {
 #[test]
 fn a_revoked_session_is_refused_as_a_credential_problem_not_a_server_one() {
 	let home = with_a_live_member("status", &[]);
-	home.revoke("grandma");
+	home.revoke(node::GRANDMA.0);
 	assert!(
 		until(Duration::from_secs(20), || home.reads(&home.member) != 200),
 		"the revocation lands"

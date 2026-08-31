@@ -21,6 +21,11 @@ use crate::{
 /// panicking, because the pool on disk at the moment of the assertion is
 /// exactly what a human needs for the post-mortem. That is the whole reason
 /// this is a guard and not an `fs::remove_dir_all` at the end of each test.
+///
+/// docs/dedup_2026-08-30.md 2.16: the workspace's guard is
+/// `common::test_env::TmpDir`, but `common` depends on `pool`, so using it
+/// here would be a cycle — this stays as the crate's one copy, same shape,
+/// same keep-on-panic rule.
 pub struct TmpDir(PathBuf);
 
 impl TmpDir {

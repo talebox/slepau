@@ -1,13 +1,9 @@
 //! The camping trip, as assertions: what a stage takes, what it still
 //! refuses, and the two things it must never do.
 
-use std::{
-	fs,
-	path::{Path, PathBuf},
-	sync::{
-		Arc,
-		atomic::{AtomicBool, AtomicU32, Ordering},
-	},
+use std::sync::{
+	Arc,
+	atomic::{AtomicBool, Ordering},
 };
 
 use client::journal::Journal;
@@ -18,28 +14,14 @@ use crate::{
 	federation::{CAP_MEMBER, DatasetEntry, Fed, NodeEntry},
 	fenced::Fence,
 	socket::SocketMessage,
+	test_env::TmpDir,
 };
 
 // ── scaffolding ────────────────────────────────────────────────────────
 
-static N: AtomicU32 = AtomicU32::new(0);
-
-struct TmpDir(PathBuf);
-impl std::ops::Deref for TmpDir {
-	type Target = Path;
-	fn deref(&self) -> &Path { &self.0 }
-}
-impl Drop for TmpDir {
-	fn drop(&mut self) { fs::remove_dir_all(&self.0).ok(); }
-}
-
-fn tmp(what: &str) -> TmpDir {
-	let n = N.fetch_add(1, Ordering::SeqCst);
-	let dir = std::env::temp_dir().join(format!("stage-{what}-{}-{n}", std::process::id()));
-	fs::remove_dir_all(&dir).ok();
-	fs::create_dir_all(&dir).unwrap();
-	TmpDir(dir)
-}
+/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — kept on
+/// panic with its path announced, gone otherwise.
+fn tmp(what: &str) -> TmpDir { TmpDir::new("stage", what) }
 
 fn key(byte: u8) -> [u8; 32] { [byte; 32] }
 fn root() -> RootKey { RootKey::from_bytes([7u8; 32]) }

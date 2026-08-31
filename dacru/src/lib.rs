@@ -27,6 +27,11 @@ pub mod ingest;
 pub mod send;
 pub mod watch;
 
+/// The dev lane's front door — `[lanes.dev]` nginx in `config/routes.toml`.
+/// dacru ships to boxes that have no repo to read the table from, so the one
+/// dev fallback is written down here, once, named for its source.
+const DEV_DOOR: &str = "http://chunk.localhost:8000";
+
 /// `--node`, then what login saved, then the dev door.
 pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
 	flag
@@ -36,5 +41,5 @@ pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
 				.map(|v| v.trim().to_owned())
 				.filter(|v| !v.is_empty())
 		})
-		.unwrap_or_else(|| "http://chunk.localhost:8000".into())
+		.unwrap_or_else(|| DEV_DOOR.into())
 }

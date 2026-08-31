@@ -23,8 +23,7 @@
 
 use std::{
 	fs,
-	io::{Read, Write},
-	net::{Shutdown, TcpListener, TcpStream},
+	io::Read,
 	os::unix::fs::symlink,
 	path::Path,
 	process::{Child, Command, Output, Stdio},
@@ -40,7 +39,15 @@ use pool::release::{
 	version_number,
 };
 
-use crate::tmp::TmpDir;
+// `Ports` is the harness's — its `free_port` is the collision-proof counter,
+// not a bind-`:0` copy (docs/dedup_2026-08-30.md 1.4) — and so is the HTTP
+// client this file used to hand-roll: `node::request_bytes` replaced `Res`/
+// `try_request` (docs/dedup_2026-08-30.md 2.14), `node::wait_for_exit` the
+// local exit poll (2.15).
+use crate::{
+	node::{self, Ports, Response, request_bytes, until, wait_for_exit},
+	tmp::TmpDir,
+};
 
 /// What this build says it is — the same string the binary stamps into
 /// `--version` and into every boot mark.
@@ -51,36 +58,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// A directory of our own: removed by every test that passes, left where
 /// it is by one that doesn't, which is when you want it.
 fn tmp(name: &str) -> TmpDir { TmpDir::new("release", name) }
-
-fn free_port() -> u16 {
-	TcpListener::bind("127.0.0.1:0")
-		.unwrap()
-		.local_addr()
-		.unwrap()
-		.port()
-}
-
-struct Ports {
-	auth: u16,
-	chunk: u16,
-	media: u16,
-	tavla: u16,
-	vreji: u16,
-	web: u16,
-}
-
-impl Ports {
-	fn pick() -> Self {
-		Self {
-			auth: free_port(),
-			chunk: free_port(),
-			media: free_port(),
-			tavla: free_port(),
-			vreji: free_port(),
-			web: free_port(),
-		}
-	}
-}
 
 /// Everything the node needs on disk before it can boot: the folders, the
 /// PASETO pair, a pool with its keyring already minted (so the test and
@@ -124,40 +101,16 @@ fn node_command(dir: &Path, ports: &Ports) -> Command {
 /// `TALEBOX_BINARY` — the node finds itself by `current_exe()`, the way a
 /// real box under a plain systemd unit does.
 fn node_command_at(program: &Path, dir: &Path, ports: &Ports) -> Command {
-	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 	let mut cmd = Command::new(program);
-	cmd
-		.env("LOG_LEVEL", "info")
-		.env("K_PUBLIC", p("public.k"))
-		.env("K_SECRET", p("secret.k"))
-		.env("K_FAMILY", p("family.k"))
-		.env("K_NODE", p("node.k"))
-		.env("K_RELEASE_PUB", p("release.pub"))
-		.env("REVOKED_PATH", p("revoked.json"))
-		.env("DEVICES_PATH", p("devices.json"))
-		.env("DB_PATH_LOG", p("vreji_db"))
-		.env("POOL_FOLDER", p("pool"))
-		.env("TALEBOX_FIRST_BOOT", "0")
-		.env("AUTH_SOCKET", format!("127.0.0.1:{}", ports.auth))
-		.env("AUTH_DB_PATH", p("auth.db.json"))
-		.env("AUTH_CACHE_PATH", p("auth.cache.json"))
-		.env("AUTH_DB_BACKUP_FOLDER", p("auth_back"))
-		.env("CHUNK_SOCKET", format!("127.0.0.1:{}", ports.chunk))
-		.env("CHUNK_DB_PATH", p("chunk.db.json"))
-		.env("CHUNK_CACHE_PATH", p("chunk.cache.json"))
-		.env("CHUNK_DB_BACKUP_FOLDER", p("chunk_back"))
-		.env("MEDIA_SOCKET", format!("127.0.0.1:{}", ports.media))
-		.env("MEDIA_DB_PATH", p("media.db.json"))
-		.env("MEDIA_CACHE_PATH", p("media.cache.json"))
-		.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
-		.env("MEDIA_MEDIA_FOLDER", p("media"))
-		.env("MEDIA_CACHE_FOLDER", p("media_cache"))
-		.env("TAVLA_SOCKET", format!("127.0.0.1:{}", ports.tavla))
-		.env("TAVLA_DATA_FOLDER", p("tavla"))
-		.env("VREJI_SOCKET", format!("127.0.0.1:{}", ports.vreji))
-		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{}", ports.web))
-		.env("TALEBOX_WEB_DIST", p("dist"))
-		.env("RATE_LIMIT_FACTOR", "1000");
+	// The shared table (docs/dedup_2026-08-30.md 1.1), plus this suite's one
+	// delta: the release verifying key. The old local copy omitted
+	// TALEBOX_DATA, K_ROOT, K_ROOT_PUB, ARGON2_LIGHT and TALEBOX_JOIN_POLL_MS;
+	// inheriting them is deliberate — see `node::env_for`'s doc comment.
+	for (key, value) in node::env_for(dir, ports) {
+		cmd.env(key, value);
+	}
+	cmd.env("K_RELEASE_PUB", dir.join("release.pub"));
+	cmd.env_remove("TALEBOX_BINARY");
 	cmd
 }
 
@@ -174,81 +127,30 @@ impl Drop for Node {
 }
 
 impl Node {
-	/// Boots and waits until the web listener answers, so every assertion
-	/// below is about behavior rather than about startup order.
+	/// Boots and waits until `/version` answers 200 — this suite's own "up"
+	/// (docs/dedup_2026-08-30.md 2.14, kept deliberately beside
+	/// `Node::waits_up`'s front-door `GET /`): the release lane rides the web
+	/// door's router, and a 200 there proves more than a bound port.
 	fn up(mut cmd: Command, web: u16) -> Self {
 		let node = Node {
 			child: cmd.spawn().expect("talebox to start"),
 			web,
 		};
-		let deadline = Instant::now() + Duration::from_secs(60);
-		while Instant::now() < deadline {
-			if let Some(res) = try_request(web, "GET", "/version") {
-				if res.status == 200 {
-					return node;
-				}
-			}
-			std::thread::sleep(Duration::from_millis(100));
-		}
-		panic!("talebox never came up on {web}");
+		assert!(
+			until(Duration::from_secs(60), || {
+				node::request(web, "GET", "/version", None, None).0 == 200
+			}),
+			"talebox never came up on {web}"
+		);
+		node
 	}
 
-	fn get(&self, path: &str) -> Res { request(self.web, "GET", path) }
-	fn head(&self, path: &str) -> Res { request(self.web, "HEAD", path) }
-}
-
-// ── the smallest HTTP client that can check a download ─────────────────
-
-struct Res {
-	status: u16,
-	headers: Vec<(String, String)>,
-	body: Vec<u8>,
-}
-
-impl Res {
-	fn header(&self, name: &str) -> Option<&str> {
-		self
-			.headers
-			.iter()
-			.find(|(k, _)| k.eq_ignore_ascii_case(name))
-			.map(|(_, v)| v.as_str())
+	fn get(&self, path: &str) -> Response {
+		request_bytes(self.web, "GET", path, None, None)
 	}
-	fn text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
-}
-
-fn try_request(port: u16, method: &str, path: &str) -> Option<Res> {
-	let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-	stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-	let req = format!(
-		"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
-		X-Real-IP: 127.0.0.1\r\n\r\n"
-	);
-	stream.write_all(req.as_bytes()).ok()?;
-	stream.flush().ok()?;
-	let mut raw = Vec::new();
-	stream.read_to_end(&mut raw).ok()?;
-	stream.shutdown(Shutdown::Both).ok();
-
-	// `\r\n\r\n` splits head from body; the body may be an APK, so it stays
-	// bytes and only the head is ever treated as text
-	let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-	let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-	let mut lines = head.lines();
-	let status = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
-	let headers = lines
-		.filter_map(|line| line.split_once(':'))
-		.map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-		.collect();
-	Some(Res {
-		status,
-		headers,
-		body: raw[split + 4..].to_vec(),
-	})
-}
-
-fn request(port: u16, method: &str, path: &str) -> Res {
-	try_request(port, method, path)
-		.unwrap_or_else(|| panic!("{port} {method} {path} answered garbage"))
+	fn head(&self, path: &str) -> Response {
+		request_bytes(self.web, "HEAD", path, None, None)
+	}
 }
 
 // ── publishing ─────────────────────────────────────────────────────────
@@ -318,17 +220,6 @@ fn record(dir: &Path, key: &str) -> Option<[u64; 5]> {
 	])
 }
 
-fn wait_for_exit(child: &mut Child, secs: u64) -> std::process::ExitStatus {
-	let deadline = Instant::now() + Duration::from_secs(secs);
-	loop {
-		match child.try_wait().unwrap() {
-			Some(status) => return status,
-			None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-			None => panic!("talebox didn't exit in {secs}s"),
-		}
-	}
-}
-
 fn stderr(out: &Output) -> String { String::from_utf8_lossy(&out.stderr).into_owned() }
 
 // ── E point 5: the node serves the family's own APK ────────────────────
@@ -346,7 +237,7 @@ fn the_node_serves_the_release_lane_and_says_no_to_what_it_never_built() {
 	// `release.pub` to exist before it can 404 for the right reason
 	RootKey::load_or_mint(&dir.join("release.k"), &dir.join("release.pub")).unwrap();
 
-	let ports = Ports::pick();
+	let ports = Ports::ephemeral();
 	let web = ports.web;
 	let node = Node::up(node_command(&dir, &ports), web);
 
@@ -510,7 +401,7 @@ fn the_channel_moves_and_the_node_updates_itself() {
 		"talebox",
 	)]);
 
-	let ports = Ports::pick();
+	let ports = Ports::ephemeral();
 	let web = ports.web;
 	let mut cmd = node_command(&dir, &ports);
 	cmd
@@ -621,7 +512,7 @@ fn the_node_updates_itself_where_it_stands() {
 		"talebox",
 	)]);
 
-	let ports = Ports::pick();
+	let ports = Ports::ephemeral();
 	let web = ports.web;
 	let mut cmd = node_command_at(&dir.join("talebox"), &dir, &ports);
 	cmd
@@ -675,7 +566,7 @@ fn a_nudge_ends_the_wait_for_the_next_tick() {
 		"talebox",
 	)]);
 
-	let ports = Ports::pick();
+	let ports = Ports::ephemeral();
 	let web = ports.web;
 	let mut cmd = node_command(&dir, &ports);
 	cmd

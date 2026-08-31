@@ -1,7 +1,7 @@
 <script>
 	/**
 	 * The atoms playground — `docs/ui/interiors.md`, "The motion layer",
-	 * sequencing step 1: the four choreographies, tuned by eye. Pays triple:
+	 * sequencing step 1: the five choreographies, tuned by eye. Pays triple:
 	 * guest-door heroes, empty states, and the dive's stage material.
 	 *
 	 * Two rules, same as the gears room: it mounts the **real component**
@@ -22,6 +22,7 @@
 		media: "settle into a grid — matter finding its shelf",
 		vreji: "moments ping in, the trace extends — time, recorded",
 		auth: "two sides gather, a ring closes — the handshake",
+		tavla: "words gather into a line — a reply forming",
 	};
 
 	// [min, max, step] per knob name; a dialect renders the ones its KNOBS
@@ -93,7 +94,7 @@
 <header>
 	<h1>Atoms</h1>
 	<p>
-		Slepau means atoms, and the dots are slepau: one grammar, four dialects —
+		Slepau means atoms, and the dots are slepau: one grammar, five dialects —
 		each island choreographing the same seven dots by its noun. Turn the knobs
 		until a dialect reads as its line below, then copy its entry into
 		<code>@utils/atoms</code>.

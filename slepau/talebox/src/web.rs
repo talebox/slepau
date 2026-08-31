@@ -131,8 +131,10 @@ use plane::*;
 use pool::seal::Address;
 use tokio::{sync::watch, task::JoinHandle};
 
-/// Serves the front door on `TALEBOX_WEB_SOCKET` (default `0.0.0.0:4000`
-/// — the one port in the 400x block no slepau uses).
+/// Serves the front door on `TALEBOX_WEB_SOCKET` (default: `[web].port`
+/// from `config/routes.toml`, generated into
+/// `first_boot::default_ports::WEB_SOCKET` — the one port in the block no
+/// slepau uses; docs/dedup_2026-08-30.md 1.3).
 ///
 /// `TALEBOX_WEB=0` turns it off, for a deployment where nginx does all
 /// the routing and serves the dist off disk itself.
@@ -155,7 +157,8 @@ pub async fn spawn(
 		return None;
 	}
 	let socket = SocketAddr::from_str(
-		&std::env::var("TALEBOX_WEB_SOCKET").unwrap_or_else(|_| "0.0.0.0:4000".into()),
+		&std::env::var("TALEBOX_WEB_SOCKET")
+			.unwrap_or_else(|_| crate::first_boot::default_ports::WEB_SOCKET.into()),
 	)
 	.expect("TALEBOX_WEB_SOCKET to be valid");
 

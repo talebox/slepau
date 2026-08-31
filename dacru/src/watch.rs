@@ -295,34 +295,14 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::{AtomicU32, Ordering};
+	use common::test_env::TmpDir;
 
 	use super::*;
 
-	struct TmpDir(PathBuf);
-
-	impl TmpDir {
-		fn new(tag: &str) -> Self {
-			static NTH: AtomicU32 = AtomicU32::new(0);
-			let path = std::env::temp_dir().join(format!(
-				"dacru_watch_{tag}_{}_{}",
-				std::process::id(),
-				NTH.fetch_add(1, Ordering::Relaxed)
-			));
-			fs::create_dir_all(&path).unwrap();
-			Self(path)
-		}
-
-		fn path(&self) -> &Path { &self.0 }
-	}
-
-	impl Drop for TmpDir {
-		fn drop(&mut self) {
-			if !std::thread::panicking() {
-				fs::remove_dir_all(&self.0).ok();
-			}
-		}
-	}
+	/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — this
+	/// module's copy kept the folder on panic *silently*; the shared one
+	/// announces the kept path for the post-mortem.
+	fn tmp_dir(tag: &str) -> TmpDir { TmpDir::new("dacru_watch", tag) }
 
 	fn put(dir: &Path, rel: &str, contents: &str) {
 		let path = dir.join(rel);
@@ -342,7 +322,7 @@ mod tests {
 
 	#[test]
 	fn a_new_file_flows_and_the_receipt_is_dated() {
-		let tmp = TmpDir::new("flow");
+		let tmp = tmp_dir("flow");
 		let data = tmp.path().join("data");
 		let root = tmp.path().join("Inbox");
 		put(&root, "one.txt", "one");
@@ -373,7 +353,7 @@ mod tests {
 
 	#[test]
 	fn deletions_are_receipted_never_sent() {
-		let tmp = TmpDir::new("keep");
+		let tmp = tmp_dir("keep");
 		let data = tmp.path().join("data");
 		let root = tmp.path().join("Docs");
 		put(&root, "keep.txt", "keep");
@@ -398,7 +378,7 @@ mod tests {
 
 	#[test]
 	fn a_quiet_pass_sends_nothing() {
-		let tmp = TmpDir::new("quiet");
+		let tmp = tmp_dir("quiet");
 		let data = tmp.path().join("data");
 		let root = tmp.path().join("Still");
 		put(&root, "same.txt", "same");
@@ -416,7 +396,7 @@ mod tests {
 
 	#[test]
 	fn the_status_line_accumulates_today_and_resets_tomorrow() {
-		let tmp = TmpDir::new("status");
+		let tmp = tmp_dir("status");
 		let data = tmp.path().to_owned();
 		let noon = 1_562_241_600; // 2019-07-04 12:00
 		bump_status(&data, 2, 3, noon);
@@ -433,7 +413,7 @@ mod tests {
 
 	#[test]
 	fn the_registry_remembers_and_dedupes() {
-		let tmp = TmpDir::new("registry");
+		let tmp = tmp_dir("registry");
 		let data = tmp.path().to_owned();
 		let a = tmp.path().join("A");
 		let b = tmp.path().join("B");

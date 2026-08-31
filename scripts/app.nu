@@ -14,12 +14,14 @@
 #   app android --debug    # an unsigned APK you can sideload
 
 use env.nu *
+use nginx.nu *
 use stack.nu *
 use build.nu *
 
-# The dev stack behind nginx (front-door layout: /chunk/stream, /auth/login)
-const DEV_NODE = "http://localhost:8000"
-
+# The dev stack behind nginx (front-door layout: /chunk/stream, /auth/login).
+# The port is the dev lane's, off config/routes.toml — never a second literal
+# (docs/dedup_2026-08-30.md 2.13).
+def dev_node []: nothing -> string { $"http://localhost:((route_ports 'dev').nginx)" }
 
 
 # `cp` with a content check: only writes when the destination is missing or
@@ -172,7 +174,7 @@ export def app_dist [] {
 # and is built in release mode. Routing and storage now match; build flags and
 # asset freshness don't.
 export def "app run" [
-	--node: string = $DEV_NODE
+	--node: string = "" # the door to run against (default: the dev lane's, `dev_node`)
 	--data: string = ".tmp/app"
 	--bundled     # build a real binary and run that
 	--dev-server  # the CLI's static server on :1430 instead of the front door
@@ -180,6 +182,7 @@ export def "app run" [
 	load_env_dev
 	app_dist
 
+	let node = (if ($node | is-empty) { dev_node } else { $node })
 	$env.TALEBOX_NODE = $node
 	$env.TALEBOX_DATA = $"(pwd)/($data)"
 	print $"Running the app against ($node), data in ($data)."

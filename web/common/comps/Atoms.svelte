@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The islands' atoms — one renderer, four dialects (`@utils/atoms`;
+	 * The islands' atoms — one renderer, five dialects (`@utils/atoms`;
 	 * docs/ui/interiors.md, "The motion layer").
 	 *
 	 * Atoms live at thresholds only: the guest-door hero, the empty state,
@@ -23,8 +23,8 @@
 	import { onMount, onDestroy } from "svelte";
 	import { DIALECTS, KNOBS } from "@utils/atoms";
 
-	/** "chunk" | "media" | "vreji" | "auth" — vreji shipped first and keeps
-	 *  the bare-mount contract its thresholds already use. */
+	/** "chunk" | "media" | "vreji" | "auth" | "tavla" — vreji shipped first
+	 *  and keeps the bare-mount contract its thresholds already use. */
 	export let dialect = "vreji";
 	/** `loop` for the loading moment, `once` for the empty-state identity. */
 	export let loop = true;

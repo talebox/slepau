@@ -12,16 +12,10 @@
 //! `config_audit.rs` does this for *ports*. This is the same audit for paths.
 //! The node-door half is `src/web/tests_dialed.rs`.
 
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::collections::BTreeSet;
 
-fn repo(rest: &str) -> PathBuf {
-	PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(rest)
-}
-
-fn read(rest: &str) -> String {
-	fs::read_to_string(repo(rest))
-		.unwrap_or_else(|err| panic!("{rest} should be readable: {err}"))
-}
+// One repo/read pair for every audit suite — docs/dedup_2026-08-30.md 2.20.
+use crate::audit::{read, repo};
 
 struct Dialed {
 	/// What a caller types at a front door.

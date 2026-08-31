@@ -27,7 +27,7 @@
 	import PassedSince from "@comps/PassedSince.svelte";
 	import Lanes from "@comps/paint/Lanes.svelte";
 	import Spark from "@comps/paint/Spark.svelte";
-	import { room$, history$, toggle_history, mark_time } from "./store";
+	import { room$, history$, toggle_history, mark_time, SPACE_CAP } from "./store";
 
 	const tone = { green: "", amber: "warn", red: "bad" };
 
@@ -52,6 +52,12 @@
 					g.delta > 0 ? `, +${bytes_to_pretty(g.delta)} this month` : ""
 			  }.`
 			: `+${bytes_to_pretty(g.delta)} this month.`;
+
+	/** "Most of it is stowed files — 240 GB, mostly from anna-old-laptop." */
+	$: space_sentence = (s) =>
+		`Most of it is ${s.top_place} — ${bytes_to_pretty(s.top_size) ?? "0 B"}${
+			s.top_machine ? `, mostly from ${s.top_machine}` : ""
+		}.`;
 
 	/** "38 GB free, shrinking ~2 GB/month." */
 	$: disk_sentence = (d) => {
@@ -319,6 +325,61 @@
 								<h4>growth</h4>
 								<p class="sentence">{growth_sentence(hist.growth)}</p>
 								<Spark buckets={hist.growth.buckets} height={40} wide area />
+							</div>
+						{/if}
+
+						{#if hist.space}
+							<div class="piece">
+								<h4>what's taking the space</h4>
+								<p class="sentence">{space_sentence(hist.space)}</p>
+								<details class="numbers">
+									<summary><span class="muted">the numbers</span></summary>
+									<dl>
+										<dt>By place</dt>
+										<dd>
+											{#each hist.space.places as [name, size, count] (name)}
+												<div>
+													{name} — {bytes_to_pretty(size) ?? "0 B"}{#if count != null}
+														<span class="muted">{plural(count, "file")}</span>{/if}
+												</div>
+											{/each}
+										</dd>
+
+										{#if hist.space.people.length}
+											<dt>By person</dt>
+											<dd>
+												{#each hist.space.people.slice(0, SPACE_CAP) as p (p.user)}
+													<div>
+														<code>{p.user}</code>
+														{bytes_to_pretty(p.size) ?? "0 B"}
+													</div>
+												{/each}
+												{#if hist.space.people.length > SPACE_CAP}
+													<div class="muted">
+														…and {hist.space.people.length - SPACE_CAP} more
+													</div>
+												{/if}
+											</dd>
+										{/if}
+
+										{#if hist.space.machines.length}
+											<dt>By machine</dt>
+											<dd>
+												{#each hist.space.machines.slice(0, SPACE_CAP) as m (m.host)}
+													<div>
+														<code>{m.host}</code>
+														{bytes_to_pretty(m.size) ?? "0 B"}
+													</div>
+												{/each}
+												{#if hist.space.machines.length > SPACE_CAP}
+													<div class="muted">
+														…and {hist.space.machines.length - SPACE_CAP} more
+													</div>
+												{/if}
+											</dd>
+										{/if}
+									</dl>
+								</details>
 							</div>
 						{/if}
 

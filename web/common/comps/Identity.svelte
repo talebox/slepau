@@ -26,7 +26,7 @@
 	 */
 	import { user_promise } from "@stores/user";
 	import { identity$ } from "@stores/chrome";
-	import { logout, login } from "@utils/utils";
+	import { logout, login, bytes_to_pretty } from "@utils/utils";
 	import { app_href } from "@stores/registry";
 	import UserImg from "@comps/UserImg.svelte";
 
@@ -62,6 +62,23 @@
 
 	let open = false;
 	$: card_open = variant === "panel" || open;
+
+	// Media's per-user stats are growing: `{size, gallery: {count, size},
+	// stowed: {count, size}, conversions: {size}?}`. When the island publishes
+	// the raw `stats` alongside its `lines` and the new fields are there, one
+	// quiet line says what's yours; the old plain `{size}` shape (or no stats
+	// at all) keeps today's rendering — the `lines` table alone.
+	$: stats = $identity$?.stats;
+	$: mine_line =
+		stats?.gallery || stats?.stowed
+			? [
+					stats.gallery &&
+						`Your gallery ${bytes_to_pretty(stats.gallery.size) ?? "0 B"}`,
+					stats.stowed && `stowed ${bytes_to_pretty(stats.stowed.size) ?? "0 B"}`,
+				]
+					.filter(Boolean)
+					.join(" · ")
+			: "";
 </script>
 
 {#if variant === "chrome"}
@@ -155,6 +172,10 @@
 				</table>
 			{/if}
 
+			{#if mine_line}
+				<p class="mine">{mine_line}</p>
+			{/if}
+
 		{:else}
 			<button class="act wide" on:click={login}>Sign in</button>
 		{/if}
@@ -235,6 +256,11 @@
 	.lines td:first-child {
 		color: var(--text-muted);
 		text-align: right;
+	}
+	.mine {
+		margin: 0;
+		font-size: 0.85em;
+		color: var(--text-muted);
 	}
 	.grow {
 		flex: 1;

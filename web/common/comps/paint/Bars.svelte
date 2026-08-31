@@ -11,8 +11,10 @@
 	 * patching a lifecycle.
 	 *
 	 * Data-shaped props, no options bag: `datasets`, `labels`, `height`. No
-	 * colour prop — series take the room's hue stepped by index
-	 * (`paint/tones.js`), so the same call gives a legend elsewhere the
+	 * colour prop on the paint — a dataset may carry its own `color` (an ink
+	 * from `paint/tones.js`, e.g. `series_color_for(name)` so a named series
+	 * keeps its colour across filters); without one, series take the room's
+	 * hue stepped by index, so the same call gives a legend elsewhere the
 	 * matching swatch.
 	 *
 	 * Deliberately no axis. An axis is a different paint with a different
@@ -21,7 +23,7 @@
 	 */
 	import { series_color } from "./tones";
 
-	/** `[{name, values: [n, …]}]` — bottom of the stack first. */
+	/** `[{name, values: [n, …], color?}]` — bottom of the stack first. */
 	export let datasets = [];
 	/** One label per bucket. Thinned to what fits; `[]` draws none. */
 	export let labels = [];
@@ -53,7 +55,7 @@
 						<div
 							class="seg"
 							style="height:{((d.values?.[i] ?? 0) / max) *
-								100}%;background:{series_color(j)}"
+								100}%;background:{d.color ?? series_color(j)}"
 						/>
 					{/each}
 				</div>

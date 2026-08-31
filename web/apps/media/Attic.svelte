@@ -1,9 +1,10 @@
 <script>
 	/**
-	 * The attic (docs/anchor.md, M2b) — the media island's second room.
-	 * Your machines' files, browsed as the folders they came in: crumbs
-	 * across the top, one folder listing at a time, tap a file to open or
-	 * download the original.
+	 * Machines (docs/anchor.md, M2b; demoted to a utility in wave 2d) —
+	 * provenance and recovery, deliberately utilitarian. Your machines'
+	 * files, browsed as the folders they came in: crumbs across the top,
+	 * one folder listing at a time, tap a file to open or download the
+	 * original.
 	 *
 	 * Read-only, and light: rows carry a name, a size, a date and — for
 	 * image/video kinds — a lazy thumbnail (`thumb_href`), derived by the
@@ -41,7 +42,7 @@
 		wants_thumb,
 	} from "./attic";
 
-	/** The walk, from the route's splat (`attic/*rest`), names joined by `/`.
+	/** The walk, from the route's splat (`machines/*rest`, `/attic` aliased), names joined by `/`.
 	 * (The Route also passes `location`; like `All`, we don't declare it —
 	 * the walk in `rest` is all we read.) */
 	export let rest = "";

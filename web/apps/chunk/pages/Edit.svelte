@@ -9,7 +9,17 @@
 	} from "../store";
 	import notifications from "/common/stores/notifications";
 	import { mdToHtml, valueTransform } from "@utils/formatting";
-	import { applyDiff, fnv1a, REGEX_CHUNK, str_insert, str_remove } from "@utils/utils";
+	import {
+		applyDiff,
+		fnv1a,
+		plural,
+		REGEX_CHUNK,
+		REGEX_IMAGE,
+		REGEX_MEDIA,
+		REGEX_VIDEO,
+		str_insert,
+		str_remove,
+	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import Emojis from "@comps/Emojis.svelte";
@@ -136,17 +146,30 @@
 			db.maybe_request_views();
 		}
 	}
+	// Sharing a note shares its media too — the same ids the claims
+	// reconciler states to media — so the toast says what the link carries.
+	// Only well-formed media ids count (four quint groups), like the server.
+	function carries() {
+		const v = editor?.value || value || "";
+		const ids = new Set();
+		for (const regex of [REGEX_IMAGE, REGEX_VIDEO, REGEX_MEDIA])
+			for (const [, id] of v.matchAll(regex))
+				if (id.split("_").length === 4) ids.add(id);
+		return ids.size
+			? ` — it carries ${plural(ids.size, "picture")} with it.`
+			: ".";
+	}
 	// `share_origin`, not `location`: in the app the page's origin is the
 	// webview's, and a share link built from it is a link nobody else can open.
 	function share_live() {
 		navigator.clipboard.writeText(`${share_origin()}/preview/${_id}`).then(
-			() => notifications.add("Preview link copied."),
+			() => notifications.add(`Preview link copied${carries()}`),
 			() => notifications.addError("Couldn't copy, select it by hand."),
 		);
 	}
 	function share_static() {
 		navigator.clipboard.writeText(`${share_origin()}/page/${_id}`).then(
-			() => notifications.add("Public page link copied."),
+			() => notifications.add(`Public page link copied${carries()}`),
 			() => notifications.addError("Couldn't copy, select it by hand."),
 		);
 	}

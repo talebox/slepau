@@ -1,32 +1,48 @@
 <script>
 	/**
-	 * The warehouse's front counter (docs/ui/interiors.md, "media — the
-	 * warehouse"). A counter has exactly three jobs, and they are this
-	 * whole screen: find (search + kind facets), drop (drag anywhere, the
-	 * + button), take stock ("Biggest first"). Moments — the album — is
-	 * not another room: it's the Images facet growing time sections.
+	 * The media room (docs/anchor.md, wave 2a) — one grid, two lenses.
+	 *
+	 * Timeline, the default: your memories by the day they were taken
+	 * (the capture-date ladder — EXIF and friends, never upload date),
+	 * month-sectioned, newest first, both wings, straight from
+	 * `GET /media/timeline`. Gallery: the warehouse's front counter it
+	 * always was (docs/ui/interiors.md) — find (search + kind facets),
+	 * drop (drag anywhere, the + button), take stock ("Biggest first") —
+	 * fed by the `views/all` socket view. Moments — the album — is not
+	 * another room: it's the gallery's Images facet growing time sections.
 	 *
 	 * What it refuses: file-manager features. No folders, no move-into —
-	 * hierarchy is chunk's job; the counter stays flat with facets.
+	 * hierarchy is chunk's job; the room stays flat with lenses and chips.
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
-	import { Link } from "routing";
+	import { Link, navigate } from "routing";
 	import { at } from "./base";
-	import { actions, db, editing_id$, search$, kind$, sort$, view_list$, view_query, PAGE } from "./store";
+	import { create_album, album_path } from "./albums";
+	import notifications from "@stores/notifications";
+	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, PAGE } from "./store";
+	import { thumb_href } from "./attic";
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
 	import Media from "./Media.svelte";
 	import Empty from "./Empty.svelte";
+	import ConfirmDelete from "./ConfirmDelete.svelte";
+	import { delete_shape } from "./refs";
 	import Loading from "@comps/Loading.svelte";
 	import { debounce } from "@utils/timeout";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { aspect_of } from "@utils/media";
 	import { covering } from "@stores/cover";
 
-	// The facet taxonomy the backend speaks (`view::KindFacet`). These lenses
-	// ARE the navigation — media has no other pages, so they get the weight
-	// a nav deserves, not chip-sized buttons.
+	// The room's two lenses — one grid, two listings. These ARE the
+	// navigation — media has no other pages, so they get the weight a nav
+	// deserves; the kind chips live a row below, per lens.
 	const LENSES = [
+		["timeline", "Timeline"],
+		["gallery", "Gallery"],
+	];
+	// The facet taxonomy the backend speaks (`view::KindFacet`) — the
+	// gallery's chips.
+	const FACETS = [
 		["", "All"],
 		["image", "Images"],
 		["video", "Video"],
@@ -75,7 +91,7 @@
 			}
 		} else {
 			// A whole-list answer is a scene change — one swap, one transition
-			swap(() => {
+			const apply = () => {
 				loaded_once = true;
 				done_after = merged.length < limit;
 				medias = merged;
@@ -85,7 +101,11 @@
 				// animating — with the real answer landing on top mid-flight.
 				shown_sort = answer.query.sort ?? "created";
 				shown_kind = answer.query.kind ?? "";
-			});
+			};
+			// …unless it lands behind the timeline lens: nothing on screen is
+			// the gallery's, so apply it quietly and spare the capture.
+			if ($lens$ === "gallery") swap(apply);
+			else apply();
 		}
 	}
 
@@ -175,8 +195,8 @@
 	// custom-ident — keys carry spaces and colons
 	const vt_name = (key) => "vt-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
 
-	// What the lightbox walks with ←/→
-	$: view_list$.set(medias.map((v) => v.id));
+	// What the lightbox walks with ←/→ — the lens that's showing owns it
+	$: view_list$.set(($lens$ === "timeline" ? t_entries : medias).map((v) => v.id));
 
 	/**
 	 * Any facet/sort/search change asks the server for the fresh slice. A new
@@ -194,16 +214,138 @@
 		refresh();
 	}
 	function toggle_size_sort() {
+		// "Biggest first" is the gallery's sort (the socket view's) — asking
+		// for it from the timeline walks you there first.
+		if ($lens$ === "timeline") set_lens("gallery");
 		$sort$ = $sort$ === "size" ? "created" : "size";
 		refresh();
 	}
+	function set_lens(lens) {
+		if ($lens$ === lens) return;
+		to_top = true;
+		// The other lens's list is (usually) already in hand, so the swap is
+		// instant; the nudge tracker below re-asks only when it's gone stale.
+		swap(() => lens$.set(lens));
+	}
 
-	// Moments: the Images facet is time-narrated — day sections under
-	// month headers. Only there: the mixed grid keeps its flow, and a
+	// ─── The timeline lens ───
+	// It asks its own door (`GET /media/timeline`) — no socket view — so
+	// freshness is a nudge: `media` pings bump `timeline_nudge$` (coalesced
+	// in the store) and a *showing* timeline re-asks for what's on screen
+	// without moving you. First look, lens switches and stale returns all
+	// funnel through the reactive block below.
+	const T_KINDS = [
+		["image", "Images"],
+		["video", "Video"],
+		["audio", "Audio"],
+	];
+	// The machines browser's glyphs (`row_emoji`) — a cell with no thumb
+	// still says what it is.
+	const T_GLYPH = { image: "🖼️", video: "🎬", audio: "🎵" };
+
+	let t_entries = [],
+		t_next = null,
+		t_loaded = false,
+		t_fetching = false,
+		t_error = "";
+	/** The undated chip's count — the door reports it on every reply. */
+	let t_undated_count = 0;
+	/** Chips: a kind narrows (a toggle), the undated chip swaps the listing. */
+	let t_kind = "";
+	let t_undated = false;
+	/** What the rows on screen actually follow (same reason as `shown_kind`). */
+	let t_shown_undated = false;
+	/** Answers landing after another ask started are dropped. */
+	let t_stamp = 0;
+	/** Hashes whose thumb answered "nothing to show" (a 204, a failed
+	 * build): those cells keep their glyph. Reassigned to tell Svelte. */
+	let no_thumb = new Set();
+
+	const t_query = (extra = {}) => ({
+		...(t_undated ? { undated: true } : {}),
+		...(t_kind ? { kind: t_kind } : {}),
+		...extra,
+	});
+
+	async function t_refresh({ top = true } = {}) {
+		const s = ++t_stamp;
+		t_fetching = true;
+		t_error = "";
+		const und = t_undated;
+		try {
+			// A refresh-in-place replaces what's on screen (like `view_query`);
+			// a new listing starts at one page.
+			const page = await timeline_page(
+				t_query({
+					limit: top ? PAGE : Math.min(Math.max(PAGE, t_entries.length), 4 * PAGE),
+				}),
+			);
+			if (s !== t_stamp) return;
+			const apply = () => {
+				loaded_once = true;
+				t_loaded = true;
+				t_entries = page.entries;
+				t_next = page.next;
+				t_undated_count = page.undated_count;
+				t_shown_undated = und;
+			};
+			// The answer may land after a hop to the gallery — apply quietly then
+			if ($lens$ === "timeline") {
+				to_top = top;
+				swap(apply);
+			} else apply();
+		} catch (e) {
+			if (s !== t_stamp) return;
+			t_error = String(e);
+		} finally {
+			if (s === t_stamp) t_fetching = false;
+		}
+	}
+	function t_fetch_more() {
+		t_fetching = true;
+		const s = t_stamp;
+		timeline_page(t_query({ limit: PAGE, before: t_next }))
+			.then((page) => {
+				if (s !== t_stamp) return;
+				// Same as the gallery's pages: the floor extending, not a scene
+				appending = true;
+				t_entries = [...t_entries, ...page.entries];
+				t_next = page.next;
+				t_undated_count = page.undated_count;
+				tick().then(() => (appending = false));
+			})
+			.catch((e) => s === t_stamp && (t_error = String(e)))
+			.finally(() => s === t_stamp && (t_fetching = false));
+	}
+	function t_set_kind(kind) {
+		// A chip is a toggle: tapping the active one lifts it
+		t_kind = t_kind === kind ? "" : kind;
+		t_refresh();
+	}
+	function t_toggle_undated() {
+		t_undated = !t_undated;
+		t_refresh();
+	}
+	/** `t_error` gates the bare-load retry, or a failing door would loop —
+	 * the "Try again" button is the way back in. */
+	let t_nudge_seen = 0;
+	$: if (
+		$lens$ === "timeline" &&
+		($timeline_nudge$ !== t_nudge_seen || (!t_loaded && !t_fetching && !t_error))
+	) {
+		t_nudge_seen = $timeline_nudge$;
+		t_refresh({ top: !t_loaded });
+	}
+
+	// Moments: the gallery's Images facet is time-narrated — day sections
+	// under month headers. Only there: the mixed grid keeps its flow, and a
 	// size sort is its own narration. Derived from what arrived, not from
 	// the clicked button (see the incoming block).
 	$: sectioned = shown_kind === "image" && shown_sort === "created";
-	$: items = make_items(medias, sectioned);
+	$: items =
+		$lens$ === "timeline"
+			? make_t_items(t_entries, t_shown_undated)
+			: make_items(medias, sectioned);
 
 	/**
 	 * One flat, keyed list — headers included — into one grid. That's what
@@ -244,6 +386,29 @@
 		return out;
 	}
 
+	/**
+	 * The timeline's sections: month headers from `taken.ts` — the day it
+	 * was taken, never the day it arrived. The undated listing gets no
+	 * headers at all: a date we don't have is a date we don't show.
+	 */
+	function make_t_items(entries, undated) {
+		if (undated) return entries.map((entry) => ({ key: entry.id, entry }));
+		const out = [];
+		let last_month;
+		for (const entry of entries) {
+			const month = new Date(entry.taken.ts * 1000).toLocaleDateString(undefined, {
+				month: "long",
+				year: "numeric",
+			});
+			if (month !== last_month) {
+				out.push({ key: `m:${month}`, month });
+				last_month = month;
+			}
+			out.push({ key: entry.id, entry });
+		}
+		return out;
+	}
+
 	/** What the rows on screen actually follow (see `on_answer`) */
 	let shown_sort = "created";
 	let shown_kind = "";
@@ -262,12 +427,42 @@
 	function on_add() {
 		file_input?.click();
 	}
-	function on_remove() {
+	/** A selection becomes an album: one note, the marker, the embeds
+	 * (`albums.js`) — then straight to the shelf's new card. Same island,
+	 * so `navigate` is fine here (the cross-island rule is about links). */
+	async function on_album() {
 		if (!selected?.length) return;
-		if (!confirm(`Remove ${selected.length} item(s)? This cannot be undone.`))
-			return;
-		actions.media.remove_many(selected);
-		selected = undefined;
+		const title = prompt("Album name:", "New album");
+		if (title == null) return;
+		try {
+			const id = await create_album(title.trim() || "New album", selected);
+			selected = undefined;
+			navigate(at(album_path(id)));
+		} catch {
+			notifications.addError("Couldn't make the album.");
+		}
+	}
+
+	/** The delete dialog's ask, once the conscience answers: `{ids, claims}`. */
+	let deleting;
+	async function on_remove() {
+		if (!selected?.length) return;
+		const ids = selected;
+		// Ask who still uses these before anything goes. Quietly — and if the
+		// question itself fails, the dialog just asks plain.
+		let claims;
+		try {
+			const shape = delete_shape(ids, await actions.media.refs_many(ids));
+			if (shape.claimed)
+				claims = {
+					claimed: shape.claimed,
+					titles: await Promise.all(
+						shape.named.map((cid) => actions.media.note_title(cid))
+					),
+					more: shape.more,
+				};
+		} catch {}
+		deleting = { ids, claims };
 	}
 
 	function on_click(media) {
@@ -294,9 +489,15 @@
 	 * call it after data lands and when the viewport resizes too.
 	 */
 	function maybe_fetch_more() {
-		if (done_after || fetching_after || transitioning || !medias.length || !scroller)
+		if (transitioning || !scroller) return;
+		if (scroller.scrollTop + scroller.clientHeight + 30 <= scroller.scrollHeight)
 			return;
-		if (scroller.scrollTop + scroller.clientHeight + 30 > scroller.scrollHeight) {
+		if ($lens$ === "timeline") {
+			// `next: null` is the door saying "that's all of it"
+			if (t_next == null || t_fetching || t_error || !t_entries.length) return;
+			t_fetch_more();
+		} else {
+			if (done_after || fetching_after || !medias.length) return;
 			fetching_after = true;
 			db.send(
 				{
@@ -351,6 +552,10 @@
 	let search_open = false;
 	const focus = (node) => node.focus();
 	function toggle_search() {
+		// Search speaks the gallery's language (the socket view's `search`);
+		// the timeline door has none, so opening it hops lenses rather than
+		// pretending to filter by date and name at once.
+		if (!search_open && $lens$ === "timeline") set_lens("gallery");
 		search_open = !search_open;
 		if (!search_open && $search$) {
 			search = "";
@@ -387,25 +592,29 @@
 				on:scroll={measure_lenses}
 				class:more-right={can_right}
 			>
-				{#each LENSES as [kind, label] (kind)}
+				{#each LENSES as [lens, label] (lens)}
 					<button
 						class="lens"
-						class:active={$kind$ === kind}
-						on:click={() => set_facet(kind)}>{label}</button
+						class:active={$lens$ === lens}
+						on:click={() => set_lens(lens)}>{label}</button
 					>
 				{/each}
+				<!-- The shelf — its own page, not a listing of this grid, so a
+				     Link among the lens buttons (`:global`, like the tools'). -->
+				<Link class="lens" to={at("/albums")}>Albums</Link>
 			</nav>
 			<div class="tools">
-				<!-- The attic — the island's second room (docs/anchor.md, M2b), not
-				     another lens on the gallery: your machines' files, browsed as
-				     the folders they came in. Same island, so a Link, not app_href. -->
-				<Link class="tool" to={at("/attic")} title="Your machines' files">
+				<!-- Machines — the island's second room (docs/anchor.md, M2b), not
+				     another lens on the grid: your machines' files, browsed as the
+				     folders they came in. A small tool, not a nav tab — deliberate
+				     demotion. Same island, so a Link, not app_href. -->
+				<Link class="tool" to={at("/machines")} title="Your machines' files">
 					<svg viewBox="0 0 16 16" fill="currentColor">
 						<path
 							d="M0 2a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1v7.5A2.5 2.5 0 0 1 12.5 15h-9A2.5 2.5 0 0 1 1 12.5V5a1 1 0 0 1-1-1V2zm2 3v7.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V5H2zm13-3H1v2h14V2zM5 7.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5z"
 						/>
 					</svg>
-					<span>Attic</span>
+					<span>Machines</span>
 				</Link>
 				<button
 					class="tool"
@@ -434,6 +643,39 @@
 				</button>
 			</div>
 		</div>
+		<!-- The chips — each lens's kinds. The timeline speaks memories only
+		     (image/video/audio) plus the honest Undated count; the gallery
+		     keeps all five facets it always had. -->
+		<div class="chips">
+			{#if $lens$ === "timeline"}
+				{#each T_KINDS as [kind, label] (kind)}
+					<button
+						class="chip"
+						class:active={t_kind === kind}
+						on:click={() => t_set_kind(kind)}>{label}</button
+					>
+				{/each}
+				<!-- Never a fake date: what has no day gets its own listing,
+				     one tap in, one tap back. Hidden only when there's nothing
+				     to count. -->
+				{#if t_undated_count || t_undated}
+					<button
+						class="chip"
+						class:active={t_undated}
+						title="Media with no capture date"
+						on:click={t_toggle_undated}>Undated {t_undated_count}</button
+					>
+				{/if}
+			{:else}
+				{#each FACETS as [kind, label] (kind)}
+					<button
+						class="chip"
+						class:active={$kind$ === kind}
+						on:click={() => set_facet(kind)}>{label}</button
+					>
+				{/each}
+			{/if}
+		</div>
 		{#if search_open}
 			<input
 				class="search"
@@ -456,26 +698,49 @@
 		<!-- `data-vt` is the cell's identity across a swap — `name_cells` promotes
 		     it to a real view-transition-name for cells near the viewport. -->
 		{#each items as item (item.key)}
+			{@const cell = item.media ?? item.entry}
 			<!-- The fade is for pages landing under your scroll only — during a
 			     swap the entrance belongs to the view transition, and layering a
-			     second one on top of it is what jank is made of (see `cell_in`). -->
+			     second one on top of it is what jank is made of (see `cell_in`).
+			     `cell` is either lens's record — same key for the same media, so
+			     a photo living in both lenses morphs across the switch. -->
 			<div
 				style={item.media ? `--ar: ${aspect_of(item.media)}` : ""}
 				data-vt={vt_name(item.key)}
 				in:cell_in
-				class:head={!item.media}
-				class:element={item.media}
-				class:clickable={item.media && !selected}
-				class:selected={item.media && selected?.includes(item.media.id)}
-				class:selectable={item.media &&
-					selected &&
-					!selected.includes(item.media.id)}
-				on:click={() => item.media && on_click(item.media)}
+				class:head={!cell}
+				class:element={cell}
+				class:clickable={cell && !selected}
+				class:selected={cell && selected?.includes(cell.id)}
+				class:selectable={cell && selected && !selected.includes(cell.id)}
+				on:click={() => cell && on_click(cell)}
 			>
 				{#if item.month}
 					<h2 class="month-h">{item.month}</h2>
 				{:else if item.day}
 					<h3 class="day-h">{item.day}</h3>
+				{:else if item.entry}
+					<!-- A timeline cell: the machines' thumb door by content hash
+					     (`/media/blob/{hash}/thumb`, built on first look), and the
+					     glyph when there's no thumb to have — no bytes yet, audio,
+					     or the door's 204. -->
+					{#if item.entry.blake3 && item.entry.kind !== "audio" && !no_thumb.has(item.entry.blake3)}
+						<img
+							class="t-thumb"
+							src={thumb_href(item.entry)}
+							alt={item.entry.name}
+							title={item.entry.name}
+							loading="lazy"
+							on:error={() =>
+								(no_thumb = new Set(no_thumb).add(item.entry.blake3))}
+						/>
+					{:else}
+						<span class="t-glyph" aria-hidden="true">{T_GLYPH[item.entry.kind]}</span>
+						<span class="t-name">{item.entry.name}</span>
+					{/if}
+					{#if item.entry.on_display}
+						<span class="display-dot" title="On display"></span>
+					{/if}
 				{:else}
 					<!-- `sizes` is what makes the probe-derived srcset mean anything: without
 					     it the browser assumes 100vw and always picks the largest. An estimate
@@ -497,7 +762,40 @@
 		{/each}
 	</div>
 
-	{#if !medias.length}
+	{#if $lens$ === "timeline"}
+		{#if t_error}
+			<div class="scroll-hint err-hint">
+				<span>{t_error}</span>
+				<button on:click={() => t_refresh({ top: !t_loaded })}>Try again</button>
+			</div>
+		{:else if !t_loaded}
+			<div class="scroll-hint">
+				<Loading size="48px" />
+			</div>
+		{:else if !t_entries.length}
+			{#if t_shown_undated}
+				<Empty title="Nothing undated — every memory has its day." emoji="✨" />
+			{:else}
+				<Empty
+					title="No dated memories yet — photos land here by the day they were taken."
+					emoji="📅"
+					drag={true}
+					on_add={on_add}
+				/>
+			{/if}
+		{:else if t_next != null}
+			{#if t_fetching}
+				<div class="scroll-hint">
+					<Loading size="48px" />
+				</div>
+			{:else}
+				<div class="scroll-hint">
+					---------------------- <br />
+					Scroll for more 👇
+				</div>
+			{/if}
+		{/if}
+	{:else if !medias.length}
 		{#if !loaded_once}
 			<div class="scroll-hint">
 				<Loading size="48px" />
@@ -529,6 +827,29 @@
 </div>
 
 <SelectedButtons bind:selected {on_add} {on_remove} />
+{#if selected?.length}
+	<button class="album-new icon fixed" title="New album" in:slide on:click={on_album}>
+		<svg fill="currentColor" viewBox="0 0 16 16">
+			<path d="M4.502 9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z" />
+			<path
+				d="M14.002 13a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2V5A2 2 0 0 1 2 3a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-1.998 2zM14 2H4a1 1 0 0 0-1 1h9.002a2 2 0 0 1 2 2v7A1 1 0 0 0 15 11V3a1 1 0 0 0-1-1zM2.002 4a1 1 0 0 0-1 1v8l2.646-2.354a.5.5 0 0 1 .63-.062l2.66 1.773 3.71-3.71a.5.5 0 0 1 .577-.094l1.777 1.947V5a1 1 0 0 0-1-1h-10z"
+			/>
+		</svg>
+	</button>
+{/if}
+
+{#if deleting}
+	<ConfirmDelete
+		count={deleting.ids.length}
+		claims={deleting.claims}
+		on_delete={() => {
+			actions.media.remove_many(deleting.ids);
+			selected = undefined;
+			deleting = undefined;
+		}}
+		on_keep={() => (deleting = undefined)}
+	/>
+{/if}
 
 <style>
 	.main {
@@ -588,6 +909,21 @@
 		color: var(--text-bright);
 		font-weight: bold;
 		border-bottom-color: var(--selection);
+	}
+	/* The Albums door is a `Link`, whose <a> is rendered by the routing
+	   component and so misses the scope class — same story as the tools'. */
+	.lenses :global(a.lens) {
+		display: flex;
+		align-items: center;
+		padding: 10px 14px;
+		font-size: 1.05em;
+		border-bottom: 3px solid transparent;
+		color: var(--text-muted);
+		white-space: nowrap;
+		text-decoration: none;
+	}
+	.lenses :global(a.lens:hover) {
+		color: var(--text-bright);
 	}
 	.tools {
 		display: flex;
@@ -656,6 +992,36 @@
 		color: var(--text-bright);
 		background: var(--selection);
 		border-color: var(--selection);
+	}
+	/* The chips — one quiet row under the lenses, scrolling sideways when a
+	   phone runs out of width. Pills, not tabs: the lens row above carries
+	   the nav weight, these only narrow it. */
+	.chips {
+		display: flex;
+		gap: 6px;
+		padding: 2px 4px 4px;
+		overflow-x: auto;
+	}
+	.chip {
+		padding: 4px 12px;
+		font-size: 0.9em;
+		background: none;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		color: var(--text-muted);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.chip:hover {
+		color: var(--text-bright);
+	}
+	.chip.active {
+		color: var(--text-bright);
+		background: var(--selection);
+		border-color: var(--selection);
+	}
+	.chip:active {
+		transform: none;
 	}
 	.search {
 		width: 100%;
@@ -748,6 +1114,57 @@
 		border-radius: 3px;
 		pointer-events: none;
 	}
+	/* Timeline cells: entries carry no probe shape, so they sit square
+	   (`--ar` defaults to 1) — a calendar's rhythm, not the gallery's rag. */
+	img.t-thumb {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		background: var(--background-alt);
+	}
+	.t-glyph {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 2.2em;
+		background: var(--background-alt);
+	}
+	.t-name {
+		position: absolute;
+		left: 4px;
+		right: 4px;
+		bottom: 4px;
+		font-size: 0.75em;
+		color: var(--text-muted);
+		text-align: center;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		pointer-events: none;
+	}
+	/* The on-display marker — a quiet corner dot, hover says why. Timeline
+	   only: in the gallery everything is on display by definition. */
+	.display-dot {
+		position: absolute;
+		top: 4px;
+		right: 4px;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--selection);
+		box-shadow: 0 0 0 1px #0006;
+	}
+	.err-hint {
+		font-size: 1em;
+		font-weight: normal;
+	}
+	.err-hint button {
+		margin-left: 0.6em;
+	}
 	/* Only the named cells animate. The root is opted out entirely: letting
 	   the browser snapshot the whole page had everything that *wasn't moving*
 	   (toolbar included) re-rendered as a bitmap a hair off-scale for the
@@ -768,8 +1185,17 @@
 	   otherwise left to capture order; say it instead. */
 	:global(::view-transition-group(sb-add)),
 	:global(::view-transition-group(sb-select)),
-	:global(::view-transition-group(sb-del)) {
+	:global(::view-transition-group(sb-del)),
+	:global(::view-transition-group(sb-album)) {
 		z-index: 10;
+	}
+	.album-new {
+		right: calc(2 * var(--button-icon-size));
+		bottom: 0;
+		border-radius: 20px 0 0 0;
+		opacity: 1;
+		transition: opacity 1s;
+		view-transition-name: sb-album;
 	}
 	/* The shell's machine is the other fixed thing a swap must not bury — the
 	   save that triggered the swap is the save its gear rolls in to report, so

@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert"
 import {
 	PAGE,
+	MACHINES_PATH,
 	segments_of,
 	attic_path,
 	crumbs_of,
@@ -26,8 +27,11 @@ test("a splat walks into folder names, and back into an encoded path", () => {
 	// Stray slashes (a trailing one, a doubled one) never become folders
 	assert.deepEqual(segments_of("/hosts//home/"), ["hosts", "home"])
 
-	assert.equal(attic_path([]), "/attic")
-	assert.equal(attic_path(["hosts", "anna-laptop"]), "/attic/hosts/anna-laptop")
+	assert.equal(attic_path([]), "/machines")
+	assert.equal(
+		attic_path(["hosts", "anna-laptop"]),
+		"/machines/hosts/anna-laptop"
+	)
 	// Names are the filesystem's: spaces, #, ? and % must survive the URL.
 	// The router decodes per segment on the way in, so this must round-trip.
 	const rough = ["my files", "50% off?.txt", "#1"]
@@ -35,20 +39,24 @@ test("a splat walks into folder names, and back into an encoded path", () => {
 	assert.deepEqual(
 		path
 			.split("/")
-			.slice(2) // "", "attic"
+			.slice(2) // "", "machines"
 			.map(decodeURIComponent),
 		rough
 	)
 	// …and a name with a slash-in-disguise can't escape its segment
 	assert.ok(!attic_path(["a/b"]).includes("a/b"))
+	// Every link this file builds walks through the one constant
+	assert.ok(attic_path([]).startsWith(MACHINES_PATH))
 })
 
-test("crumbs start at the attic and walk down, each with its own path", () => {
-	assert.deepEqual(crumbs_of([]), [{ name: "Attic", path: "/attic" }])
+test("crumbs start at your machines and walk down, each with its own path", () => {
+	assert.deepEqual(crumbs_of([]), [
+		{ name: "Your machines", path: "/machines" },
+	])
 	assert.deepEqual(crumbs_of(["hosts", "anna-laptop"]), [
-		{ name: "Attic", path: "/attic" },
-		{ name: "hosts", path: "/attic/hosts" },
-		{ name: "anna-laptop", path: "/attic/hosts/anna-laptop" },
+		{ name: "Your machines", path: "/machines" },
+		{ name: "hosts", path: "/machines/hosts" },
+		{ name: "anna-laptop", path: "/machines/hosts/anna-laptop" },
 	])
 })
 
@@ -105,8 +113,8 @@ test("thumbs ask by content hash, and only for kinds the door will thumb", () =>
 
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "IMG_2041.JPG" }))
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "clip.MOV" }))
-	// The attic's classics: formats a browser can't show raw still thumb,
-	// because the server's converters render them
+	// The old machines' classics: formats a browser can't show raw still
+	// thumb, because the server's converters render them
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "photo.heic" }))
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "shot.CR2" }))
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "logo.svg" }))

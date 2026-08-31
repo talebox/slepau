@@ -7,8 +7,12 @@ import { batch_upload } from "../../common/utils/utils"
 import { fetchJson } from "../../common/utils/network"
 import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
+import { title_of } from "./refs"
 
 export const editing_id$ = writable()
+/** The room's lens: "timeline" (the default — your media by capture
+ * date) or "gallery" (the curated socket grid). */
+export const lens$ = writable("timeline")
 export const search$ = writable("")
 /** Kind facet ("" = all): image | video | audio | document | other */
 export const kind$ = writable("")
@@ -48,6 +52,23 @@ export const view_query = (extra = {}) => {
 		...extra,
 	})
 }
+
+/**
+ * One page of the timeline door (`GET /media/timeline`) — your media by
+ * capture date, newest first, both wings. `query` speaks the door's
+ * words: `limit`, `before` (the echo of the last reply's `next`),
+ * `undated`, `kind`.
+ */
+export const timeline_page = (query = {}) =>
+	fetchE("/media/timeline", { query }).then((v) => v.json())
+
+/**
+ * The timeline's refresh nudge. It has no socket view to re-request, so
+ * a `media` ping lands here instead: bump a counter and let a mounted
+ * timeline re-ask for its first page. Coalesced exactly like the views —
+ * lead with the first, fold the rest of a burst into one more.
+ */
+export const timeline_nudge$ = writable(0)
 
 class MediaDB extends SocketDB {
 	constructor() {
@@ -95,6 +116,20 @@ class MediaDB extends SocketDB {
 			this.maybe_request_views()
 		}, VIEWS_COALESCE_MS)
 	}
+	/** Same cooling as the views, for `timeline_nudge$` (see it above). */
+	maybe_nudge_timeline() {
+		if (this.timeline_cooling) {
+			this.timeline_pending = true
+			return
+		}
+		timeline_nudge$.update((n) => n + 1)
+		this.timeline_cooling = setTimeout(() => {
+			this.timeline_cooling = undefined
+			if (!this.timeline_pending) return
+			this.timeline_pending = false
+			this.maybe_nudge_timeline()
+		}, VIEWS_COALESCE_MS)
+	}
 	on_message(text) {
 		let m = super.on_message(text)
 
@@ -102,6 +137,7 @@ class MediaDB extends SocketDB {
 		if (m.resource && typeof m.value === "undefined") {
 			if (m.resource === "media") {
 				this.maybe_request_views()
+				this.maybe_nudge_timeline()
 			} else if (m.resource.startsWith("media")) {
 				this.maybe_request_update(m.resource)
 			}
@@ -154,12 +190,41 @@ let notification_id
 export const actions = {
 	media: {
 		...media,
-		post_many: (...v) => media.post_many(...v).then(v => {db.maybe_request_views();return v}),
+		post_many: (...v) => media.post_many(...v).then(v => {db.maybe_request_views();db.maybe_nudge_timeline();return v}),
 		patch: ({ id, ...v }) => {
 			setStatus(fetchJson(`/media/media/${id}`, { method: "PATCH", body: v }), { on_resolve: "Changes saved!" }).then((v) =>
 				v.json()
 			)
 		},
+		/** What still points at one record (`GET /media/media/{id}/refs`):
+		 * `[{service, id}, …]` — the lightbox's "Used by" line. */
+		refs_of: (id) => fetchE(`/media/media/${id}/refs`).then((v) => v.json()),
+		/** The batched ask (`POST /media/refs`) — the delete dialog's
+		 * conscience: `{id: [{service, id}], …}`, claimed ids only. The door
+		 * takes 512 ids per ask, so bigger batches go in slices. Quiet: a
+		 * read that has to be a POST, like chunk's search. */
+		refs_many: async (ids) => {
+			const out = {}
+			for (let i = 0; i < ids.length; i += 512)
+				Object.assign(
+					out,
+					await fetchJson("/media/refs", {
+						body: { ids: ids.slice(i, i + 512) },
+						quiet: true,
+					}).then((v) => v.json())
+				)
+			return out
+		},
+		/** Where a record's bytes sit in your machines' trees
+		 * (`GET /media/media/{id}/spots`): `{spots: [{host, dirs, name, entry}]}`. */
+		spots_of: (id) => fetchE(`/media/media/${id}/spots`).then((v) => v.json()),
+		/** A note's name, for "Used by" and the delete ask — `null` when the
+		 * note isn't yours to see (or the door isn't reachable from here). */
+		note_title: (id) =>
+			fetchE(`/chunk/chunks/${id}`)
+				.then((v) => v.json())
+				.then((v) => title_of(v.value))
+				.catch(() => null),
 		remove_many: (v_array) =>
 			batch_upload(
 				v_array,
@@ -183,6 +248,7 @@ export const actions = {
 					})
 					notification_id = undefined
 					db.maybe_request_views()
+					db.maybe_nudge_timeline()
 				}
 			),
 	},

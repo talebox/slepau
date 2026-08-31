@@ -19,12 +19,19 @@
 	 * rebuilt.
 	 */
 	import Bars from "@comps/paint/Bars.svelte";
-	import { series_color } from "@comps/paint/tones";
+	import { series_color_for } from "@comps/paint/tones";
 	import Chip from "./Chip.svelte";
 	import Rows from "./Rows.svelte";
 	import { room$ } from "./store";
 
 	$: d = $room$.data;
+	// Colour by *name*, not index: filtering a chip away must not reshuffle
+	// everyone else's colours, and a series named after a slepau paints with
+	// that slepau's own hue (`series_color_for`).
+	$: activity_datasets = (d.activity?.datasets ?? []).map((ds, i) => ({
+		...ds,
+		color: series_color_for(ds.name, i),
+	}));
 	// The plan's "and the grid reflows" (docs/ui/vreji.md, panels adjust to
 	// their data): when no list earned its frame the two-column split would
 	// hold a dead zone, so the canvas goes solo and the paint-and-ledger
@@ -37,11 +44,11 @@
 			<div class="panel activity">
 				<!-- The legend is vreji's, not the kit's: these names are chips, and
 				     a paint that knew about chips would be a paint that knew about
-				     vreji. Same index, same colour. -->
+				     vreji. Same name, same colour. -->
 				<div class="legend">
-					{#each d.activity.datasets as ds, i (ds.name)}
+					{#each activity_datasets as ds, i (ds.name)}
 						<span class="key">
-							<i class="swatch" style="background:{series_color(i)}" />
+							<i class="swatch" style="background:{ds.color}" />
 							{#if ds.name === "other"}
 								<span class="muted">other</span>
 							{:else}
@@ -51,7 +58,7 @@
 					{/each}
 				</div>
 				<Bars
-					datasets={d.activity.datasets}
+					datasets={activity_datasets}
 					labels={d.activity.labels}
 					height={240}
 					unit="visits"

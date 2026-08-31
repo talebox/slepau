@@ -1,5 +1,6 @@
 import { fetchE } from "@utils/network";
 import { plural } from "@utils/utils";
+import { door_of } from "@stores/registry";
 import { get, writable } from "svelte/store";
 
 /**
@@ -478,7 +479,7 @@ async function gather_history() {
 	// calls; `group=key` makes them one, and names each boot by its service
 	// for free. The scrub-corrupt check keeps its own — `agg=max` is not the
 	// same question as "did it run".
-	const [beacons, seals, disk, counts, corrupt] = await Promise.all([
+	const [beacons, seals, disk, counts, corrupt, breakdown] = await Promise.all([
 		actions.series({
 			key: "fed_beacon",
 			group: "col0",
@@ -514,6 +515,11 @@ async function gather_history() {
 			period: 3600,
 			from: now - 30 * DAY,
 		}),
+		// What's taking the space — media's door, admins only. A refusal or a
+		// silence just means the piece doesn't render, like every other piece.
+		fetchE(`${door_of("media")}/breakdown`)
+			.then((v) => v.json())
+			.catch(() => null),
 	]);
 
 	return {
@@ -524,8 +530,40 @@ async function gather_history() {
 			.map((_, i) => mark_time(beacons.from + i * beacons.period)),
 		growth: shape_growth(seals, pool),
 		disk: shape_disk(disk),
+		space: shape_space(breakdown, pool),
 		marks: shape_marks(counts, corrupt),
 	};
+}
+
+/** How many people or machines the folded table names before "…and N more". */
+export const SPACE_CAP = 4;
+
+/**
+ * What's taking the space: media's breakdown plus the backup pool, shaped
+ * for a sentence and a folded table. `null` when there's nothing to say —
+ * the piece renders only when its data exists, like its neighbours.
+ */
+function shape_space(b, pool) {
+	if (!b?.places) return null;
+	const places = [
+		["the gallery", b.places.gallery?.size ?? 0, b.places.gallery?.count],
+		["stowed files", b.places.stowed?.size ?? 0, b.places.stowed?.count],
+		["conversions", b.places.conversions?.size ?? 0],
+	];
+	if (pool != null) places.push(["backups", pool]);
+	places.sort((x, y) => y[1] - x[1]);
+	const [top_place, top_size] = places[0];
+	if (!top_size) return null;
+	const machines = (b.machines ?? [])
+		.slice()
+		.sort((x, y) => (y.size ?? 0) - (x.size ?? 0));
+	const people = (b.people ?? [])
+		.map((p) => ({
+			user: p.user,
+			size: (p.gallery_size ?? 0) + (p.stowed_size ?? 0),
+		}))
+		.sort((x, y) => y.size - x.size);
+	return { top_place, top_size, top_machine: machines[0]?.host, places, people, machines };
 }
 
 /**

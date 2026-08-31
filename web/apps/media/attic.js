@@ -1,10 +1,12 @@
 /**
- * The attic's walking logic — paths, crumbs, pages — kept out of the
- * component so `node --test` can hold it without a DOM.
+ * The Machines tool's walking logic — paths, crumbs, pages — kept out of
+ * the component so `node --test` can hold it without a DOM.
  *
- * The attic is the media island's second room (docs/anchor.md, M2b): the
- * files brought over from your machines, browsed as the folders they came
- * in. Read-only — originals, plus on-demand thumbnails.
+ * Machines (docs/anchor.md, wave 2d — the attic browser, demoted) is the
+ * media island's utility room: provenance and recovery. The files brought
+ * over from your machines, browsed as the folders they came in — "which
+ * machine did this come from", "grep the dead laptop's tree". Read-only —
+ * originals, plus on-demand thumbnails.
  *
  * The server side (media's tree doors):
  * - `GET /media/tree/{id}` — stat; `{id}` a quint or `root`
@@ -26,20 +28,24 @@ export const PAGE = 500
 /** The route's splat → the folder names it walks, root-relative. */
 export const segments_of = (splat) => (splat ?? "").split("/").filter(Boolean)
 
+/** The tool's route. Every link built here points at it; `/attic` stays
+ * alive as an alias for old links (the route defs live in Index.svelte). */
+export const MACHINES_PATH = "/machines"
+
 /**
  * The app-relative path for a walk — `at()` wraps it into a real href.
  * Each name is one URI segment, encoded (names are the filesystem's,
  * spaces and `#` included; the router decodes per segment on the way in).
  */
 export const attic_path = (segments = []) =>
-	"/attic" + segments.map((s) => "/" + encodeURIComponent(s)).join("")
+	MACHINES_PATH + segments.map((s) => "/" + encodeURIComponent(s)).join("")
 
 /**
- * The breadcrumb trail for a walk: the attic itself, then every folder
+ * The breadcrumb trail for a walk: the tool itself, then every folder
  * down to the current one. `path` is app-relative (feed it to `at()`).
  */
 export const crumbs_of = (segments = []) => [
-	{ name: "Attic", path: attic_path([]) },
+	{ name: "Your machines", path: attic_path([]) },
 	...segments.map((name, i) => ({
 		name,
 		path: attic_path(segments.slice(0, i + 1)),

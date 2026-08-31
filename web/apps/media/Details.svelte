@@ -18,6 +18,9 @@
   import { bytes_to_pretty } from "@utils/utils"
   import { duration_pretty, kind_of, probe_of } from "@utils/media"
   import { share_origin } from "@utils/origin"
+  import { app_href } from "@stores/registry"
+  import { at } from "./base"
+  import { used_by_shape, spot_path, spot_label } from "./refs"
   import notifications from "../../common/stores/notifications"
   export let id = undefined
 
@@ -89,6 +92,45 @@
   }
   function close() {
     $editing_id$ = undefined
+  }
+
+  // Which wing it lives in. The backend's words (`tier`, `curated`,
+  // `kept`) never reach the screen — here it's "on display" / "stowed".
+  $: stowed = media?.tier === "kept"
+  function flip_place() {
+    actions.media.patch({ id: media.id, tier: stowed ? "curated" : "kept" })
+  }
+
+  // The record's conscience — who uses it ("Used by"), where its bytes
+  // came from ("From"). Two quiet reads per item; a failure renders
+  // nothing, because an inspector line is never worth an error box.
+  let used_by // {named: [{id, title}], more} — set once the titles are in
+  let spots = []
+  let conscience_id
+  $: {
+    if (_id !== conscience_id) {
+      conscience_id = _id
+      used_by = undefined
+      spots = []
+      if (_id) load_conscience(_id)
+    }
+  }
+  async function load_conscience(id) {
+    actions.media
+      .spots_of(id)
+      .then((v) => {
+        if (id === conscience_id) spots = v.spots ?? []
+      })
+      .catch(() => {})
+    try {
+      const shape = used_by_shape(await actions.media.refs_of(id))
+      const named = await Promise.all(
+        shape.named.map((cid) =>
+          actions.media.note_title(cid).then((title) => ({ id: cid, title }))
+        )
+      )
+      if (id === conscience_id) used_by = { named, more: shape.more }
+    } catch {}
   }
 
   // Walk the grid without going back to it. Only when we were opened
@@ -241,30 +283,106 @@
           >
         </div>
 
+        <!-- Which wing of the house it lives in — a state line and one
+             flip, not a form field. The wall (a stowed record has no share
+             bit at all) is the server's; this just says it warmly. -->
+        <div class="place">
+          <span class="where">{stowed ? "Stowed" : "On display"}</span>
+          <button on:click={flip_place}
+            >{stowed ? "Put on display" : "Stow"}</button
+          >
+        </div>
+        <p class="hint">
+          {#if stowed}
+            Tucked away, yours alone. Put it on display and it joins your
+            gallery.
+          {:else}
+            In your gallery. Stowing tucks it away, just for you — any share
+            link quietly stops working.
+          {/if}
+        </p>
+
         <!-- The public tier, from the owner's side. Off means a logged-out
              request gets a 404 no matter who has the id; on means anyone
              with the link can read the original and whatever conversions
              already exist — their requests never build new ones. This is
-             also what a picture inside a public note needs. -->
-        <label class="share">
-          <input
-            type="checkbox"
-            checked={!!media.shared}
-            on:change={(e) =>
-              actions.media.patch({ id: media.id, shared: e.target.checked })}
-          />
-          Share with a link
-        </label>
-        <p class="hint">
-          {#if media.shared}
-            Anyone with the link can view this — no login needed. Turn it off
-            and the link goes back to answering "not found".
-          {:else}
-            This file is yours alone: its link answers "not found" to anyone
-            logged out. Turn this on to make the link viewable — a picture in
-            a public note needs it too.
-          {/if}
-        </p>
+             also what a picture inside a public note needs. Stowed records
+             have no checkbox to offer: the server refuses the patch. -->
+        {#if stowed}
+          <p class="hint">To share it, put it on display first.</p>
+        {:else}
+          <label class="share">
+            <input
+              type="checkbox"
+              checked={!!media.shared}
+              on:change={(e) =>
+                actions.media.patch({ id: media.id, shared: e.target.checked })}
+            />
+            Share with a link
+          </label>
+          <p class="hint">
+            {#if media.shared}
+              Anyone with the link can view this — no login needed. Turn it off
+              and the link goes back to answering "not found".
+            {:else}
+              This file is yours alone: its link answers "not found" to anyone
+              logged out. Turn this on to make the link viewable — a picture in
+              a public note needs it too.
+            {/if}
+          </p>
+        {/if}
+
+        <!-- Backlinks: the notes still pointing here. Cross-island links,
+             so plain <a> via app_href — never navigate() (AGENTS.md,
+             "Shell & island navigation"). Names capped by refs.js. -->
+        {#if used_by?.named.length}
+          <p class="refs">
+            Used by{#each used_by.named as n, i (n.id)}{i
+                ? ", "
+                : " "}{#if n.title}<a
+                  href={app_href("chunk", `/app/edit/${n.id}`)}>"{n.title}"</a
+                >{:else}a note you can't see{/if}{/each}{#if used_by.more}
+              …and {used_by.more} more{/if}.
+          </p>
+        {:else if used_by?.more}
+          <p class="refs">
+            Used in {used_by.more} other {used_by.more === 1
+              ? "place"
+              : "places"}.
+          </p>
+        {/if}
+
+        <!-- Provenance: where the bytes sit in your machines' trees.
+             Same-island links into the Machines tool; the click closes the
+             lightbox so the tool isn't opened underneath it. Uploads have
+             no spots, and that absence renders nothing — it's normal. -->
+        {#if spots.length}
+          <div class="spots">
+            <p class="from">
+              From
+              <a href={at(spot_path(spots[0]))} on:click={close}
+                >{spot_label(spots[0])}</a
+              >
+            </p>
+            {#if spots.length > 1}
+              <details class="more-spots">
+                <summary
+                  >…and {spots.length - 1} more {spots.length === 2
+                    ? "place"
+                    : "places"}</summary
+                >
+                {#each spots.slice(1) as s (s.entry)}
+                  <p class="from">
+                    From
+                    <a href={at(spot_path(s))} on:click={close}
+                      >{spot_label(s)}</a
+                    >
+                  </p>
+                {/each}
+              </details>
+            {/if}
+          </div>
+        {/if}
 
         <details>
           <summary>
@@ -478,6 +596,35 @@
   }
   .share input {
     width: auto;
+  }
+  .place {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-block: 0.6em;
+  }
+  .where {
+    font-size: 0.85em;
+    padding: 1px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .refs,
+  .spots {
+    font-size: 0.9em;
+    margin-block: 0.6em;
+  }
+  .from {
+    margin-block: 0.2em;
+  }
+  .more-spots {
+    margin-block: 0.2em;
+  }
+  .more-spots summary {
+    cursor: pointer;
+    color: var(--text-muted);
   }
   details {
     margin-block: 0.6em;

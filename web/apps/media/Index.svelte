@@ -7,10 +7,10 @@
 	 * held: the `tasks` subscription below is this component's, so unmounting
 	 * it lets the connection go on its own (`@stores/socket`). What does need
 	 * saying goodbye is the state that outlives a mount — `editing_id$`,
-	 * `search$`, `kind$` and `sort$` live in the module, so coming back to
-	 * media would otherwise reopen the lightbox on whatever you were last
-	 * looking at and filter the grid by a search or facet you can no longer
-	 * see — and the queued-tasks notification, which has `timeout: 0` and
+	 * `lens$`, `search$`, `kind$` and `sort$` live in the module, so coming
+	 * back to media would otherwise reopen the lightbox on whatever you were
+	 * last looking at and filter the grid by a lens, search or facet you can
+	 * no longer see — and the queued-tasks notification, which has `timeout: 0` and
 	 * would sit in the chrome forever with no island left to take it down.
 	 *
 	 * **The gate.** Members only, like chunk (docs/ui/auth.md, "The doors that
@@ -26,9 +26,10 @@
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import All from "./All.svelte";
+	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
 	import Filing from "./Filing.svelte";
-	import { actions, db, editing_id$, search$, kind$, sort$, view_list$ } from "./store";
+	import { actions, db, editing_id$, lens$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
 	import Drawer from "./Drawer.svelte";
@@ -75,11 +76,16 @@
 						}`,
 			],
 		],
+		// The raw stats ride along for the popover's "your gallery / stowed"
+		// line (Identity.svelte reads `stats.gallery`/`stats.stowed` when the
+		// server sends the grown shape; the old plain `{size}` stays quiet).
+		stats: $user$,
 	});
 
 	onDestroy(() => {
 		identity$.set(null);
 		editing_id$.set(undefined);
+		lens$.set("timeline");
 		search$.set("");
 		kind$.set("");
 		sort$.set("created");
@@ -133,9 +139,15 @@
 	<Drawer />
 
 	<Router basepath={BASE}>
-		<!-- The attic (docs/anchor.md, M2b): your machines' files, read-only.
+		<!-- Machines (docs/anchor.md, M2b): your machines' files, read-only.
 		     The splat is the walk — folder names from the root. -->
+		<Route path="machines/*rest" component={Attic} />
+		<!-- The old name still answers: links minted before the rename (and
+		     the browser's own internal `/attic/…` walk links) must not break. -->
 		<Route path="attic/*rest" component={Attic} />
+		<!-- Albums (anchor wave 2c): notes surfaced as galleries — the shelf,
+		     and one album open at `/albums/<note id>`. -->
+		<Route path="albums/*rest" component={Albums} />
 		<!-- Filing (M5): the librarian's suggestions — the inbox's media room.
 		     Home's strip lands here; accept runs with your session, undo is
 		     one tap. -->

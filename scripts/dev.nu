@@ -344,3 +344,21 @@ export def "dev nginx" [--port: int, --sudo] {
 		nginx start $prefix --foreground
 	}
 }
+
+# --- dacru: the filesystem door, against the dev lane ---------------------
+#
+#   dev up                          # first, so a node answers
+#   dev dacru login <user>          # dacru's own dev fallback is chunk.localhost:8000
+#   mkdir .tmp/dacru_mount; dev dacru mount .tmp/dacru_mount   # Ctrl-C unmounts
+#   dev dacru status / logout / ingest / adopt / trash / watch / pin / rm
+#   dev dacru -- watch ~/notes --every 30   # a bare `--` before any dacru flag
+
+# Runs dacru against the dev lane: everything after `dev dacru` goes to the
+# binary as-is, env loaded (REGEX_* are compile-time), with its own data dir
+# (.tmp/dacru) so it never touches a real ~/.local/share/dacru install.
+export def "dev dacru" [...args: string] {
+	load_env_dev
+	let data = ($env.PWD | path join ".tmp/dacru")
+	mkdir $data
+	cargo run --bin dacru -- --data $data ...$args
+}

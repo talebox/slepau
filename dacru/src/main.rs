@@ -82,6 +82,10 @@ enum Cmd {
 		#[arg(long)]
 		empty: Option<String>,
 	},
+	/// Forgets your token — the mount stops working until you log in again.
+	/// Doesn't touch the journal, so a later `login` picks up right where
+	/// you left off
+	Logout,
 	/// Keep folders flowing to your node — a look on a timer, receipts
 	Watch {
 		/// Folders to watch (remembered for next time)
@@ -112,6 +116,7 @@ fn main() {
 		Cmd::Ingest { dir } => ingest::run(&data, &dir),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
+		Cmd::Logout => logout(&data),
 		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
 		Cmd::Status => status(&data),
 		Cmd::Pin { .. } => {
@@ -218,6 +223,21 @@ fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
 		},
 		Err(reason) => {
 			eprintln!("{reason}");
+			1
+		},
+	}
+}
+
+/// Forgets the token without touching the journal — a re-`login` picks up
+/// right where you left off, exactly like the app's own logout.
+fn logout(data: &std::path::Path) -> i32 {
+	match FileToken::new(data.join("token")).clear() {
+		Ok(()) => {
+			println!("Signed out. `dacru login <user>` when you're ready.");
+			0
+		},
+		Err(err) => {
+			eprintln!("Couldn't clear the token at {}: {err}", data.display());
 			1
 		},
 	}

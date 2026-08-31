@@ -37,7 +37,8 @@ Not a webview: the filesystem *is* the UI.
   A mount behaves like a disk — present at login, survives any app
   quitting, unmounts at logout.
 - **CLI:** `dacru login`, `dacru mount <dir>`, `dacru status`,
-  `dacru pin <path>`, `dacru rm <path>` (the explicit delete verb).
+  `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`,
+  `dacru rm <path>` (the explicit delete verb).
 - **UI surface:** placeholders, xattr badges
   (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`),
   conflict copies as files beside their originals, `ENOSPC`. The

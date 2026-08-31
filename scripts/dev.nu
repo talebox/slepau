@@ -41,7 +41,7 @@ def kill_stray_watch [] {
 # vreji is in here because the front door reads it: the home island's safety
 # strip is `GET /vreji/safety`, so a lane without it opens on a member screen
 # with its main answer missing.
-const DEFAULT_SERVICES = [auth chunk media vreji]
+const DEFAULT_SERVICES = [auth chunk media vreji tavla]
 
 # The runtime env for one service in the dev lane: the shared config, then
 # the service's own `config/<name>/dev.toml` on top if it has one.

@@ -379,3 +379,52 @@ greps once did.
   warning; the survivor is delivered on the same session, no status
   change, and the very socket still answers requests. A skipped
   client-facing ping is lost silently and finally, same as on the wire.
+
+## The anchor blind hunt (2026-08-31)
+
+Three fresh authors, one cell file each, contract-only (anchor.md,
+lanli.md, dacru.md, promises.toml, offline.md, talebox_plan.md + the
+`node` harness): `anchor_blind_ingest.rs` (17 cells), `_filing.rs`
+(17), `_progra.rs` (13). **45 GREEN, 2 RED** — both in the ingest/attic
+cells, both confirmed bugs against the seam census, both fixed
+red-first:
+
+- **Receipts never converged.** anchor §seam census promises the
+  receipt as an immutable blob + a tree entry under
+  `hosts/<host>/.receipts/` + a vreji event pointing at it; the receipt
+  only ever lived in dacru's local data dir. Fixed: `dacru ingest`
+  converges the final receipt (refusals and all) after the send —
+  content-keyed blob, upserted entry `hosts/<host>/.receipts/
+  <root-key>.txt`, so a re-run with an identical receipt moves nothing;
+  media's tree door logs `media_ingest_receipt` with the blob hash for
+  entries filed under that corner. Best-effort: a failed convergence
+  warns and the next run heals it, never a failed ingest.
+- **The faithful mirror dropped symlinks.** anchor §spine calls
+  `hosts/` "faithful, unjudged", media's tree already had
+  `EntryKind::Symlink` and the attic UI a renderer for it — but dacru's
+  walk sent nothing: name and target lived only in the receipt line.
+  Fixed: the link's *name* rides the manifest as a `symlink` entry (no
+  blob — its target stays in the receipt, bytes never carried); two
+  in-tree tests that had pinned the dropping behavior were flipped to
+  the doc's promise.
+- **Follow-through:** lanli's sweep now treats exactly
+  `hosts/<host>/.receipts/` as machine matter — walked for its hashes
+  (so receipt content is never mistaken for an unfiled app upload) but
+  kept out of every listing, view and facet. Only that corner: a
+  dot-named folder a user ingests on purpose files like anything else
+  (first attempt darkened every dot component and the harness's own
+  `.tmp` roots went invisible — the scoped rule is the lesson).
+
+Named untestable through the public surface (the authors' honest
+list): kill-9 mid-ingest determinism (the white-box `ingest` suite is
+the gate; idempotence half covered), the type-level `shared`-on-`kept`
+wall (no HTTP path exists — which is the point; its observable shadow
+is pinned), boot-speed/no-sweep claims, GC grace (no public GC door),
+vreji legs on standalone services, EXIF-beats-name (needs real probe
+converters), tier-3 embedding promises (stubable, out of scope this
+hunt), "pushes serialize at the owner" (no observable ordering
+contract). Two author-side wrong expectations were fixed as author
+bugs, never by weakening a doc assertion: proposal rows carry no `b3`
+field, and a missing facet key answers honest ENOENT (`Nothing
+there.`), identical for keys the asker can't see — the no-side-channel
+probe that grew out of it passes.

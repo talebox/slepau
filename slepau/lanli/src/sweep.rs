@@ -11,7 +11,7 @@
 //! ancestors, mtimes). What it never reads: a byte of content — the
 //! `blob_bytes` column in the stats is the promise made countable.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use common::{
 	socket::ResourceSender,
@@ -192,14 +192,31 @@ async fn fetch_facts(
 /// (smallest path wins — "lanli picks one for display and heals it on the
 /// next ping"), and one [`DirInfo`] per directory — tier 2's raw material:
 /// names, sizes, dates, subdir counts. Never a byte of content. Returns
-/// the spots, the dirs and how many files it saw.
-type Walked = (HashMap<B3, Spot>, BTreeMap<String, DirInfo>, u64);
+/// the spots, the dirs, how many files it saw, and the hashes it met only
+/// under hidden paths.
+///
+/// `hosts/<host>/.receipts/` is machine matter — the ingest's audit
+/// trail, converged (anchor §seam census) — auditable through the mount,
+/// never the librarian's to file. The walk keeps that subtree out of
+/// every listing and view, but still notes its hashes so [`derive`] can
+/// tell "lives only in the receipts corner" apart from "has no tree spot
+/// at all" (an app upload — that one is organized). Only that exact
+/// corner: a user who ingests a dot-named folder of their own wants it
+/// filed like anything else.
+type Walked = (
+	HashMap<B3, Spot>,
+	BTreeMap<String, DirInfo>,
+	u64,
+	HashSet<B3>,
+);
 async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, String> {
 	let mut spots: HashMap<B3, Spot> = HashMap::new();
 	let mut dirs: BTreeMap<String, DirInfo> = BTreeMap::new();
 	let mut files = 0u64;
-	let mut stack: Vec<(String, Vec<String>)> = vec![("root".into(), Vec::new())];
-	while let Some((id, chain)) = stack.pop() {
+	let mut hidden: HashSet<B3> = HashSet::new();
+	let mut stack: Vec<(String, Vec<String>, bool)> =
+		vec![("root".into(), Vec::new(), false)];
+	while let Some((id, chain, dark)) = stack.pop() {
 		let dir_path = chain.join("/");
 		let mut info = DirInfo::default();
 		let mut after = String::new();
@@ -210,11 +227,16 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 			])
 			.await?;
 			for row in &page.entries {
+				let dark =
+					dark || (row.name == ".receipts" && chain.len() == 2 && chain[0] == "hosts");
 				match row.kind.as_str() {
 					"dir" => {
 						let mut chain = chain.clone();
 						chain.push(row.name.clone());
-						stack.push((row.id.clone(), chain));
+						stack.push((row.id.clone(), chain, dark));
+						if dark {
+							continue;
+						}
 						info.subdirs += 1;
 						info.entries.push(DirEntry {
 							name: row.name.clone(),
@@ -224,6 +246,12 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 						});
 					},
 					"file" => {
+						if dark {
+							if let Some(b3) = &row.blake3 {
+								hidden.insert(b3.clone());
+							}
+							continue;
+						}
 						files += 1;
 						info.total_files += 1;
 						info.entries.push(DirEntry {
@@ -258,22 +286,34 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 				break;
 			}
 		}
+		if dark {
+			continue;
+		}
 		// The listing sample is the first N sorted — deterministic, so the
 		// same dir on the second machine hashes to the same tier-2 question
 		info.entries.sort_by(|a, b| a.name.cmp(&b.name));
 		info.entries.truncate(LISTING_CAP);
 		dirs.insert(dir_path, info);
 	}
-	Ok((spots, dirs, files))
+	Ok((spots, dirs, files, hidden))
 }
 
 /// The deterministic join: media's rows × the tree's spots → facts, one
 /// per hash. Pure, so regeneration is idempotent by construction. Content
 /// media holds no record for is skipped — no owner could see it anyway.
-fn derive(rows: &[FactsRowIn], spots: &HashMap<B3, Spot>) -> BTreeMap<B3, Facts> {
+/// Content living *only* under hidden paths (receipts, machine matter) is
+/// skipped too: auditable through the mount, never filed into a view.
+fn derive(
+	rows: &[FactsRowIn],
+	spots: &HashMap<B3, Spot>,
+	hidden: &HashSet<B3>,
+) -> BTreeMap<B3, Facts> {
 	let mut out = BTreeMap::new();
 	for row in rows {
 		let spot = spots.get(&row.b3);
+		if spot.is_none() && hidden.contains(&row.b3) {
+			continue;
+		}
 		let dirs: &[String] = spot.map(|s| s.dirs.as_slice()).unwrap_or(&[]);
 		let name = spot
 			.map(|s| s.name.clone())
@@ -314,8 +354,8 @@ async fn sweep_once(
 ) -> Result<SweepStats, String> {
 	let start = std::time::Instant::now();
 	let rows = fetch_facts(client, base).await?;
-	let (spots, dirs, files) = walk_tree(client, base).await?;
-	let new = derive(&rows, &spots);
+	let (spots, dirs, files, hidden) = walk_tree(client, base).await?;
+	let new = derive(&rows, &spots, &hidden);
 	let mut db = db.write().unwrap();
 	let changed = db.replace_facts(new);
 	db.set_dirs(dirs);
@@ -577,7 +617,7 @@ mod tests {
 				42_000_000_000,
 			),
 		);
-		let facts = derive(&rows, &spots);
+		let facts = derive(&rows, &spots, &HashSet::new());
 
 		let a = &facts[&"aa".to_string()];
 		assert_eq!(a.kind, "image");
@@ -595,18 +635,35 @@ mod tests {
 		assert_eq!(b.source, rules::DateSource::Name);
 
 		// Pure: the same join again is byte-identical
-		assert_eq!(facts, derive(&rows, &spots));
+		assert_eq!(facts, derive(&rows, &spots, &HashSet::new()));
 	}
 
 	#[test]
 	fn a_record_with_no_tree_spot_still_gets_judged() {
 		// A gallery upload: no path, no mtime — record name and created
 		let rows = vec![facts_row("cc", "song.mp3", "audio/mpeg", None)];
-		let facts = derive(&rows, &HashMap::new());
+		let facts = derive(&rows, &HashMap::new(), &HashSet::new());
 		let c = &facts[&"cc".to_string()];
 		assert_eq!(c.kind, "audio");
 		assert_eq!(c.source, rules::DateSource::Mtime);
 		assert_eq!(c.date, 1_600_000_000, "created stands in for mtime");
 		assert!(c.entry.is_empty());
+	}
+
+	#[test]
+	fn hidden_only_content_is_never_filed() {
+		// A receipt: media holds the blob, the tree holds it only under
+		// `.receipts/` — auditable through the mount, never a view's row
+		let rows = vec![facts_row("dd", "receipt.txt", "text/plain", None)];
+		let hidden: HashSet<B3> = ["dd".to_string()].into();
+		assert!(derive(&rows, &HashMap::new(), &hidden).is_empty());
+		// …but the same hash with a visible spot is organized normally:
+		// hidden means "only lives in a hidden corner", not "tainted"
+		let mut spots = HashMap::new();
+		spots.insert(
+			"dd".to_string(),
+			spot("hosts/laptop/notes/receipt.txt", "e_dd", 0),
+		);
+		assert_eq!(derive(&rows, &spots, &hidden).len(), 1);
 	}
 }

@@ -113,14 +113,15 @@ pub fn audit(
 	let mut seen = HashSet::new();
 	let unique: Vec<String> = entries
 		.iter()
-		.filter(|e| seen.insert(e.blake3.as_str()))
-		.map(|e| e.blake3.clone())
+		.filter_map(|e| e.blake3.as_deref())
+		.filter(|h| seen.insert(*h))
+		.map(String::from)
 		.collect();
 	let missing_hashes: HashSet<String> = have(&unique)?.into_iter().collect();
 	let path_of: HashMap<&str, &str> = entries
 		.iter()
 		.rev() // first path wins after the reversal
-		.map(|e| (e.blake3.as_str(), e.path.as_str()))
+		.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
 		.collect();
 	let mut missing: Vec<String> = missing_hashes
 		.iter()

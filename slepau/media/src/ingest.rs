@@ -18,7 +18,7 @@ use common::{
 	client_ip::ClientIp,
 	socket::ResourceSender,
 	utils::LockedAtomic,
-	vreji::{log_actor_id, log_actor_id_bytes},
+	vreji::{log_actor_id, log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
 use media::MEDIA_FOLDER;
@@ -359,6 +359,7 @@ pub async fn tree(
 		));
 	}
 	let root_comps = components(&body.root)?;
+	let is_receipts = root_comps.first() == Some(&".receipts");
 
 	let (mut created, mut updated) = (0, 0);
 	let mut refused: Option<(StatusCode, String)> = None;
@@ -439,6 +440,15 @@ pub async fn tree(
 		&user_claims.user,
 		(created + updated) as u64,
 	);
+	// Receipts converge with an event pointing at each one (docs/anchor.md
+	// §seam census) — the audit trail is content-addressed end to end.
+	if is_receipts {
+		for entry in &body.entries {
+			if let Some(hash) = &entry.blake3 {
+				log_actor_subject("media_ingest_receipt", ip.0, &user_claims.user, &hash.hex());
+			}
+		}
+	}
 
 	if created + updated > 0 {
 		// The tree moved — the librarian's watcher re-sweeps off this ping.

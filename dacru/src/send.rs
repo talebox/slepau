@@ -60,21 +60,37 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 	let cfg = config(crate::node_url(data, None));
 	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
 	match rt.block_on(send(&cfg, Some(token), root, &entries, true)) {
-		Ok(stats) if stats.refused.is_empty() => {
-			println!(
-				"All done — everything's on your node. Receipt: {}",
-				out.receipt.display()
-			);
-			0
-		},
 		Ok(stats) => {
-			receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
-			eprintln!(
-				"Done, but your node refused {} — see the receipt: {}",
-				fmt_count(stats.refused.len()),
-				out.receipt.display()
-			);
-			1
+			if !stats.refused.is_empty() {
+				receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
+			}
+			// The receipt converges too (docs/anchor.md §seam census): its
+			// final bytes — refusals and all — land as one immutable blob,
+			// filed under `hosts/<host>/.receipts/` so the audit trail is
+			// browsable through the mount. Best-effort: the files are safe
+			// either way, and a re-run converges it then.
+			if let Err(why) =
+				rt.block_on(converge_receipt(&cfg, Some(token), root, &out.receipt))
+			{
+				eprintln!(
+					"Couldn't file the receipt on your node ({why}) — it's still at {}.",
+					out.receipt.display()
+				);
+			}
+			if stats.refused.is_empty() {
+				println!(
+					"All done — everything's on your node. Receipt: {}",
+					out.receipt.display()
+				);
+				0
+			} else {
+				eprintln!(
+					"Done, but your node refused {} — see the receipt: {}",
+					fmt_count(stats.refused.len()),
+					out.receipt.display()
+				);
+				1
+			}
 		},
 		Err(why) => {
 			eprintln!("Couldn't send: {why}");
@@ -111,8 +127,9 @@ pub(crate) async fn send(
 	let mut seen = HashSet::new();
 	let unique: Vec<String> = entries
 		.iter()
-		.filter(|e| seen.insert(e.blake3.as_str()))
-		.map(|e| e.blake3.clone())
+		.filter_map(|e| e.blake3.as_deref())
+		.filter(|h| seen.insert(*h))
+		.map(String::from)
 		.collect();
 	let missing: HashSet<String> = batch::have(cfg, token, &unique)
 		.await?
@@ -180,7 +197,7 @@ pub(crate) async fn send(
 			kind: e.kind.clone(),
 			size: e.size,
 			mtime: e.mtime,
-			blake3: Some(e.blake3.clone()),
+			blake3: e.blake3.clone(),
 		})
 		.collect();
 	let (created, _) =
@@ -220,9 +237,10 @@ fn to_send(entries: &[Entry], root: &Path, missing: &HashSet<String>) -> Vec<Blo
 	let mut seen = HashSet::new();
 	entries
 		.iter()
-		.filter(|e| missing.contains(&e.blake3) && seen.insert(e.blake3.as_str()))
-		.map(|e| Blob {
-			hash: e.blake3.clone(),
+		.filter_map(|e| e.blake3.as_deref().map(|h| (e, h)))
+		.filter(|(_, h)| missing.contains(*h) && seen.insert(*h))
+		.map(|(e, h)| Blob {
+			hash: h.into(),
 			size: e.size,
 			path: root.join(&e.path),
 		})
@@ -238,7 +256,7 @@ pub(crate) fn receipt_refusals(
 ) -> io::Result<()> {
 	let rel: HashMap<&str, &str> = entries
 		.iter()
-		.map(|e| (e.blake3.as_str(), e.path.as_str()))
+		.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
 		.collect();
 	let mut w = fs::OpenOptions::new().append(true).open(receipt)?;
 	for r in refused {
@@ -250,6 +268,47 @@ pub(crate) fn receipt_refusals(
 			r.why
 		)?;
 	}
+	Ok(())
+}
+
+/// The receipt converges (`docs/anchor.md` §seam census — "Receipts are
+/// bytes"): one immutable blob in the anchor, one tree entry under
+/// `hosts/<host>/.receipts/<root-key>.txt` pointing at it. Keyed on
+/// content and upserted — a re-run with an identical receipt moves
+/// nothing, which is the same idempotence the send itself rests on.
+pub(crate) async fn converge_receipt(
+	cfg: &Config,
+	token: Option<&str>,
+	root: &Path,
+	receipt: &Path,
+) -> Result<(), String> {
+	let bytes = fs::read(receipt).map_err(|e| e.to_string())?;
+	let size = bytes.len() as u64;
+	let hash = blake3::hash(&bytes).to_hex().to_string();
+	drop(bytes);
+	let missing = batch::have(cfg, token, std::slice::from_ref(&hash)).await?;
+	if !missing.is_empty() {
+		let reply = batch::send_blobs(cfg, token, &[Blob {
+			hash: hash.clone(),
+			size,
+			path: receipt.to_path_buf(),
+		}])
+		.await?;
+		if let Some(r) = reply.refused.first() {
+			return Err(r.why.clone());
+		}
+	}
+	let mtime = fs::metadata(receipt)
+		.map(|md| crate::ingest::mtime_ns(&md))
+		.unwrap_or(0);
+	batch::tree(cfg, token, &hostname(), ".receipts", &[TreeEntry {
+		path: format!("{}.txt", crate::ingest::out_key(root)),
+		kind: "file".into(),
+		size,
+		mtime,
+		blake3: Some(hash),
+	}])
+	.await?;
 	Ok(())
 }
 
@@ -376,7 +435,7 @@ mod tests {
 			kind: "file".into(),
 			size,
 			mtime: 7,
-			blake3: hash.into(),
+			blake3: Some(hash.into()),
 		}
 	}
 

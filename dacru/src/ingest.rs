@@ -41,13 +41,15 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Entry {
 	/// Relative to the ingest root, `/`-separated
 	pub(crate) path: String,
-	/// `file` for now; the wire may grow more kinds
+	/// `file` or `symlink` — the tree door's kinds
 	pub(crate) kind: String,
 	pub(crate) size: u64,
 	/// Nanoseconds since the epoch — the re-run key together with `size`
 	pub(crate) mtime: u64,
-	/// Full blake3 of the contents, 64 hex chars
-	pub(crate) blake3: String,
+	/// Full blake3 of the contents, 64 hex chars — `None` for symlinks,
+	/// which carry no bytes
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) blake3: Option<String>,
 }
 
 /// A named-reproducible directory: a suffix of relative-path components,
@@ -186,9 +188,17 @@ struct FileMeta {
 	hash: Option<String>,
 }
 
+/// A symlink the walk found — the mirror keeps its name (the tree entry),
+/// the receipt keeps its target. Never followed, no bytes carried.
+struct LinkMeta {
+	rel: String,
+	mtime: u64,
+}
+
 #[derive(Default)]
 struct Walked {
 	files: Vec<FileMeta>,
+	links: Vec<LinkMeta>,
 	receipts: Vec<ReceiptLine>,
 	skipped_bytes: u64,
 }
@@ -319,7 +329,7 @@ pub(crate) fn ingest(
 	let receipt = out_dir.join("receipt.txt");
 	let prev = load_manifest(&manifest);
 	let (hashed, reused) = hash_all(&mut walked, &prev);
-	write_manifest(&manifest, &walked.files)?;
+	write_manifest(&manifest, &walked.files, &walked.links)?;
 	write_receipt(&receipt, root, &walked.receipts, walked.skipped_bytes)?;
 	Ok(Outcome {
 		files: walked.files.len(),
@@ -411,6 +421,13 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 			let target = fs::read_link(&abs)
 				.map(|t| t.to_string_lossy().into_owned())
 				.unwrap_or_default();
+			// The mirror is faithful: the link's name rides the manifest as a
+			// `symlink` tree entry; its target stays in the receipt.
+			let mtime = abs.symlink_metadata().map(|md| mtime_ns(&md)).unwrap_or(0);
+			w.links.push(LinkMeta {
+				rel: rel.clone(),
+				mtime,
+			});
 			w.receipts.push(ReceiptLine::Symlink { rel, target });
 		} else if ft.is_dir() {
 			if let Some(rule) = skip_rule(root, &abs) {
@@ -531,14 +548,14 @@ pub(crate) fn du(dir: &Path) -> u64 {
 /// `(hashed, reused)`.
 fn hash_all(
 	walked: &mut Walked,
-	prev: &HashMap<String, (u64, u64, String)>,
+	prev: &HashMap<String, (u64, u64, Option<String>)>,
 ) -> (usize, usize) {
 	let mut files = std::mem::take(&mut walked.files);
 	let mut todo = Vec::new();
 	let mut reused = 0;
 	for (i, f) in files.iter_mut().enumerate() {
 		match prev.get(&f.rel) {
-			Some((size, mtime, hash)) if *size == f.size && *mtime == f.mtime => {
+			Some((size, mtime, Some(hash))) if *size == f.size && *mtime == f.mtime => {
 				f.hash = Some(hash.clone());
 				reused += 1;
 			},
@@ -607,7 +624,7 @@ fn hash_file(path: &Path) -> Result<String, String> {
 }
 
 /// The previous run's manifest, keyed by path — the re-run/resume story
-pub(crate) fn load_manifest(path: &Path) -> HashMap<String, (u64, u64, String)> {
+pub(crate) fn load_manifest(path: &Path) -> HashMap<String, (u64, u64, Option<String>)> {
 	let Ok(file) = fs::File::open(path) else {
 		return HashMap::new();
 	};
@@ -621,7 +638,7 @@ pub(crate) fn load_manifest(path: &Path) -> HashMap<String, (u64, u64, String)> 
 
 /// JSON lines, written whole then renamed into place — a crash mid-write
 /// leaves the previous manifest intact for the next resume.
-fn write_manifest(path: &Path, files: &[FileMeta]) -> io::Result<()> {
+fn write_manifest(path: &Path, files: &[FileMeta], links: &[LinkMeta]) -> io::Result<()> {
 	let tmp = path.with_extension("tmp");
 	{
 		let mut w = BufWriter::new(fs::File::create(&tmp)?);
@@ -631,7 +648,17 @@ fn write_manifest(path: &Path, files: &[FileMeta]) -> io::Result<()> {
 				kind: "file".into(),
 				size: f.size,
 				mtime: f.mtime,
-				blake3: f.hash.clone().expect("every kept file was hashed"),
+				blake3: Some(f.hash.clone().expect("every kept file was hashed")),
+			};
+			writeln!(w, "{}", serde_json::to_string(&entry)?)?;
+		}
+		for l in links {
+			let entry = Entry {
+				path: l.rel.clone(),
+				kind: "symlink".into(),
+				size: 0,
+				mtime: l.mtime,
+				blake3: None,
 			};
 			writeln!(w, "{}", serde_json::to_string(&entry)?)?;
 		}
@@ -701,7 +728,7 @@ fn rel_str(root: &Path, abs: &Path) -> String {
 		.into_owned()
 }
 
-fn mtime_ns(md: &fs::Metadata) -> u64 {
+pub(crate) fn mtime_ns(md: &fs::Metadata) -> u64 {
 	md.modified()
 		.ok()
 		.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -1035,7 +1062,7 @@ mod tests {
 		let all = entries(&manifest);
 		assert_eq!(all.len(), 2);
 		for e in &all {
-			assert_eq!(e.blake3, want);
+			assert_eq!(e.blake3.as_deref(), Some(want.as_str()));
 			assert_eq!(e.size, 5);
 			assert_eq!(e.kind, "file");
 		}
@@ -1051,7 +1078,21 @@ mod tests {
 		let (_, manifest, receipt) = run(&root, &t.path().join("out"));
 
 		assert!(receipt.contains("symlink\tlink.txt\t"));
-		assert_eq!(entries(&manifest).len(), 1, "the link itself isn't carried");
+		let all = entries(&manifest);
+		assert_eq!(
+			all.len(),
+			2,
+			"the file, and the link's name — the mirror is faithful"
+		);
+		let link = all
+			.iter()
+			.find(|e| e.path == "link.txt")
+			.expect("the link rides");
+		assert_eq!(link.kind, "symlink");
+		assert_eq!(
+			link.blake3, None,
+			"no bytes carried — the target lives in the receipt"
+		);
 	}
 
 	#[test]

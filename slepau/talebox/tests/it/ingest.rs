@@ -518,17 +518,20 @@ fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 			.unwrap_or_else(|e| panic!("{hex} should be in the store: {e}"));
 		assert_eq!(&landed, bytes, "{hex} landed verbatim");
 	}
-	// …and nothing else: the dup rode once, the skipped bytes stayed home
+	// …and nothing else: the dup rode once, the skipped bytes stayed home.
+	// The one extra blob is the receipt — it converges too (anchor §seam
+	// census), one immutable blob under `hosts/<host>/.receipts/`.
 	assert_eq!(
 		store_blobs(&box_).len(),
-		home.blobs.len(),
-		"exactly the unique content, nothing more"
+		home.blobs.len() + 1,
+		"exactly the unique content plus the receipt, nothing more"
 	);
 
-	// The manifest carries every kept file — the resume story's substrate
+	// The manifest carries every kept file — the resume story's substrate —
+	// plus the symlink's name (the mirror is faithful; its bytes stay home)
 	let run = run_dir(&data);
 	let manifest = fs::read_to_string(run.join("manifest.jsonl")).unwrap();
-	assert_eq!(manifest.lines().count(), home.files.len());
+	assert_eq!(manifest.lines().count(), home.files.len() + 1);
 
 	// The receipt accounts for every skipped byte, exactly
 	let receipt = fs::read_to_string(run.join("receipt.txt")).unwrap();
@@ -577,14 +580,18 @@ fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 	);
 	assert_eq!(
 		store_blobs(&box_).len(),
-		home.blobs.len(),
-		"the store didn't move either"
+		home.blobs.len() + 1,
+		"the store didn't move either — the identical receipt converged to itself"
 	);
 
-	// The savefile: kept records, invisible tiers, and the tree's shape
+	// The savefile: kept records, invisible tiers, and the tree's shape.
+	// The receipt is a kept record like any other — that's the promise.
+	let receipt_bytes = fs::read(run.join("receipt.txt")).unwrap();
+	let mut expected = home.blobs.clone();
+	expected.insert(hex_of(&receipt_bytes), receipt_bytes);
 	box_.shut_down();
 	let db = media_db(&box_);
-	assert_kept(&db, &home.blobs, "john12");
+	assert_kept(&db, &expected, "john12");
 
 	let tree = TreeView::of(&db);
 	let base = tree.base(&root);
@@ -600,8 +607,14 @@ fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 	}
 	assert_eq!(
 		tree.files_under(&base),
-		home.files.len(),
-		"the tree holds the fixture's shape and nothing else"
+		home.files.len() + 1,
+		"the tree holds the fixture's shape — files plus the symlink's name — and nothing else"
+	);
+	// …and the link rides as its own kind: a name in the mirror, no bytes
+	let link = tree.file(&base, "link_to_dup");
+	assert_eq!(
+		link["kind"], "symlink",
+		"the mirror keeps the link it found"
 	);
 	// The ladder's leavings never became entries
 	let web = tree
@@ -614,10 +627,6 @@ fn a_home_dir_lands_whole_and_a_second_run_moves_nothing() {
 	assert!(
 		tree.lookup(&base, "proj").is_none(),
 		"skipped by the git rule"
-	);
-	assert!(
-		tree.lookup(&base, "link_to_dup").is_none(),
-		"symlinks stay home"
 	);
 }
 
@@ -666,11 +675,12 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 		"the have-protocol skipped what the first run landed:\n{out}"
 	);
 
-	// Every blob accounted for, once, and the store verifies end to end
+	// Every blob accounted for, once, and the store verifies end to end —
+	// plus the receipt, which converges as a blob of its own
 	let blobs = store_blobs(&box_);
 	assert_eq!(
 		blobs.len(),
-		files.len(),
+		files.len() + 1,
 		"every blob, no dupes by construction"
 	);
 	for (name, path) in &blobs {
@@ -689,10 +699,12 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 	// And the records: one kept record per file, the tree complete
 	box_.shut_down();
 	let db = media_db(&box_);
-	let expected: HashMap<String, Vec<u8>> = files
+	let mut expected: HashMap<String, Vec<u8>> = files
 		.values()
 		.map(|bytes| (hex_of(bytes), bytes.clone()))
 		.collect();
+	let receipt_bytes = fs::read(run_dir(&data).join("receipt.txt")).unwrap();
+	expected.insert(hex_of(&receipt_bytes), receipt_bytes);
 	assert_kept(&db, &expected, "john12");
 	let tree = TreeView::of(&db);
 	assert_eq!(tree.files_under(&tree.base(&root)), files.len());

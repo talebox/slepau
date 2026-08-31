@@ -79,6 +79,13 @@ pub enum Op {
 		referrer: String,
 		ids: BTreeSet<MediaId>,
 	},
+	/// One service's public-read grants, whole (`DB::reconcile_public`,
+	/// post-merge): which of its referrers' records a logged-out request
+	/// may read — the share closure's media half.
+	PublicSet {
+		service: String,
+		sources: BTreeSet<String>,
+	},
 	/// A directory born (`mkdir`, or an ingest's implicit dir).
 	TreeMkdir {
 		entry: Entry,
@@ -150,12 +157,26 @@ impl DB {
 				if let Some(medias) = self.by_owner.get_mut(owner) {
 					medias.retain(|v| !v.ptr_eq(&weak));
 				}
+				if let Some(t) = media.read().unwrap().taken {
+					self.taken_index_del(owner, *id, t.ts);
+				}
 			},
 			Op::MediaDel { id } => {
 				self.task_queue.retain(|task| task._ref.id != *id);
 				if let Some(media) = self.media.remove(id) {
-					if let Some(b3) = media.read().unwrap().meta.b3() {
+					let (b3, taken) = {
+						let m = media.read().unwrap();
+						(m.meta.b3(), m.taken)
+					};
+					if let Some(b3) = b3 {
 						self.by_hash.remove(&b3);
+					}
+					if let Some(t) = taken {
+						let key = (t.ts, *id);
+						for set in self.by_taken.values_mut() {
+							set.remove(&key);
+						}
+						self.by_taken.retain(|_, set| !set.is_empty());
 					}
 				}
 			},
@@ -195,6 +216,7 @@ impl DB {
 					ids.clone(),
 				);
 			},
+			Op::PublicSet { service, sources } => self.set_public_mem(service, sources.clone()),
 			// The tree's rows are its own to move
 			_ => self.tree.apply(op),
 		}
@@ -205,9 +227,19 @@ impl DB {
 	fn apply_owner(&mut self, id: MediaId, owner: &str) {
 		let Some(media) = self.get(id) else { return };
 		let weak = Arc::downgrade(&media);
-		let medias = self.by_owner.entry(owner.into()).or_default();
-		if !medias.iter().any(|v| v.ptr_eq(&weak)) {
-			medias.push(weak);
+		let added = {
+			let medias = self.by_owner.entry(owner.into()).or_default();
+			if medias.iter().any(|v| v.ptr_eq(&weak)) {
+				false
+			} else {
+				medias.push(weak);
+				true
+			}
+		};
+		if added {
+			if let Some(t) = media.read().unwrap().taken {
+				self.taken_index_add(owner, id, t.ts);
+			}
 		}
 	}
 }

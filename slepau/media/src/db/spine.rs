@@ -26,6 +26,7 @@
 //! leaves no marker and the next boot simply imports again.
 
 use std::{
+	collections::HashMap,
 	path::{Path, PathBuf},
 	sync::atomic::{AtomicU64, Ordering},
 };
@@ -59,6 +60,11 @@ const ENTRIES: TableDefinition<u64, &[u8]> = TableDefinition::new("tree_entries"
 /// `(parent, name) → id` — the tree's directory slots, range-scannable by
 /// parent exactly like the in-memory `BTreeMap`.
 const CHILDREN: TableDefinition<(u64, &str), u64> = TableDefinition::new("tree_children");
+/// `(owner, ts, id) → ()` — the timeline's index: dated records only,
+/// range-scannable per owner in timestamp order. Derived from the
+/// records (each carries its `taken`), maintained write-through so a
+/// future lazy read path can page it straight off disk.
+const TAKEN: TableDefinition<(&str, i64, u64), ()> = TableDefinition::new("taken");
 /// The scalars: `allow_public_post`, the version policies, the
 /// `initialized` marker, the op-log's next seq.
 const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
@@ -70,6 +76,9 @@ const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_PUBLIC_POST: &str = "allow_public_post";
 const K_INITIAL_VERSIONS: &str = "initial_versions";
 const K_DEFAULT_VERSION: &str = "default_version";
+/// The public-claim grants (`DB::public_sources`), whole — the set is
+/// small (one row per publicly shared referrer).
+const K_PUBLIC_SOURCES: &str = "public_sources";
 
 /// Where the spine lives: under the media data folder, beside the blobs.
 pub fn path() -> PathBuf { Path::new(MEDIA_FOLDER.as_str()).join("spine.redb") }
@@ -88,6 +97,10 @@ pub struct Rows {
 	pub entries_del: Vec<EntryId>,
 	pub children_put: Vec<(EntryId, String, EntryId)>,
 	pub children_del: Vec<(EntryId, String)>,
+	pub taken_put: Vec<(String, i64, MediaId)>,
+	pub taken_del: Vec<(String, i64, MediaId)>,
+	/// The whole grants set, re-stated — [`K_PUBLIC_SOURCES`]'s new value.
+	pub public_put: Option<Vec<u8>>,
 }
 
 impl Rows {
@@ -102,6 +115,9 @@ impl Rows {
 			&& self.entries_del.is_empty()
 			&& self.children_put.is_empty()
 			&& self.children_del.is_empty()
+			&& self.taken_put.is_empty()
+			&& self.taken_del.is_empty()
+			&& self.public_put.is_none()
 	}
 }
 
@@ -182,6 +198,24 @@ impl Spine {
 					.insert((parent.inner(), name.as_str()), id.inner())
 					.map_err(|e| err(&e))?;
 			}
+			// The timeline's index: one row per (owner, dated record)
+			let mut taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
+			let dated: HashMap<u64, i64> = data
+				.media
+				.iter()
+				.filter_map(|m| m.taken.map(|t| (m.id.inner(), t.ts)))
+				.collect();
+			let mut taken_rows = 0usize;
+			for (owner, ids) in &data.by_owner {
+				for id in ids {
+					if let Some(ts) = dated.get(&id.inner()) {
+						taken
+							.insert((owner.as_str(), *ts, id.inner()), ())
+							.map_err(|e| err(&e))?;
+						taken_rows += 1;
+					}
+				}
+			}
 			// Verify the counts before anything commits: what the savefile
 			// said is what the tables hold, or none of this happened
 			let owner_rows: usize = data.by_owner.values().map(|ids| ids.len()).sum();
@@ -207,6 +241,7 @@ impl Spine {
 					children.len().map_err(|e| err(&e))?,
 					tree.children.len(),
 				),
+				("taken", taken.len().map_err(|e| err(&e))?, taken_rows),
 			];
 			for (table, got, expected) in verify {
 				if got != expected as u64 {
@@ -225,6 +260,11 @@ impl Spine {
 			config
 				.insert(K_DEFAULT_VERSION, json(&data.default_version)?.as_slice())
 				.map_err(|e| err(&e))?;
+			if !data.public_sources.is_empty() {
+				config
+					.insert(K_PUBLIC_SOURCES, json(&data.public_sources)?.as_slice())
+					.map_err(|e| err(&e))?;
+			}
 			config
 				.insert(K_INITIALIZED, json(&true)?.as_slice())
 				.map_err(|e| err(&e))?;
@@ -255,6 +295,9 @@ impl Spine {
 		data.default_version = read_config(&self.db, K_DEFAULT_VERSION)
 			.and_then(|v| serde_json::from_slice(&v).ok())
 			.unwrap_or(defaults.default_version);
+		data.public_sources = read_config(&self.db, K_PUBLIC_SOURCES)
+			.and_then(|v| serde_json::from_slice(&v).ok())
+			.unwrap_or_default();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -387,28 +430,46 @@ impl Spine {
 					.insert((parent.inner(), name.as_str()), id.inner())
 					.map_err(|e| err(&e))?;
 			}
-			if !ops.is_empty() {
-				let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
-				let time = get_secs();
-				let mut seq = self.next_seq.load(Ordering::Relaxed);
-				for op in ops {
-					let entry = OpEntry {
-						seq,
-						time,
-						actor: actor.into(),
-						op,
-					};
-					oplog
-						.insert(seq, json(&entry)?.as_slice())
-						.map_err(|e| err(&e))?;
-					seqs.push(seq);
-					seq += 1;
-				}
-				let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
-				config
-					.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
+			let mut taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
+			for (owner, ts, id) in &rows.taken_del {
+				taken
+					.remove((owner.as_str(), *ts, id.inner()))
 					.map_err(|e| err(&e))?;
-				self.next_seq.store(seq, Ordering::Relaxed);
+			}
+			for (owner, ts, id) in &rows.taken_put {
+				taken
+					.insert((owner.as_str(), *ts, id.inner()), ())
+					.map_err(|e| err(&e))?;
+			}
+			if rows.public_put.is_some() || !ops.is_empty() {
+				let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+				if let Some(value) = &rows.public_put {
+					config
+						.insert(K_PUBLIC_SOURCES, value.as_slice())
+						.map_err(|e| err(&e))?;
+				}
+				if !ops.is_empty() {
+					let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+					let time = get_secs();
+					let mut seq = self.next_seq.load(Ordering::Relaxed);
+					for op in ops {
+						let entry = OpEntry {
+							seq,
+							time,
+							actor: actor.into(),
+							op,
+						};
+						oplog
+							.insert(seq, json(&entry)?.as_slice())
+							.map_err(|e| err(&e))?;
+						seqs.push(seq);
+						seq += 1;
+					}
+					config
+						.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
+						.map_err(|e| err(&e))?;
+					self.next_seq.store(seq, Ordering::Relaxed);
+				}
 			}
 		}
 		txn.commit().map_err(|e| err(&e))?;
@@ -646,8 +707,9 @@ mod test {
 
 	use super::*;
 	use crate::db::{
-		ClaimSource, TierKind,
+		ClaimSource,
 		meta::FileMeta,
+		taken::{Confidence, Taken},
 		tree::{EntryKind, Stat, Tree},
 	};
 
@@ -693,6 +755,68 @@ mod test {
 			}
 		}
 		v
+	}
+
+	/// The date ladder and the public-claim grants ride the spine: the
+	/// import writes the taken index and the grants row, commits maintain
+	/// them, and a reload rebuilds the same state.
+	#[test]
+	fn taken_rows_and_grants_survive_the_spine() {
+		test_env::init();
+		let dir = tmp("taken");
+		let mut db = DB::default();
+		let mut media = test_media(1, &vec![1u8, 2, 3]);
+		media.taken = Some(Taken {
+			ts: 1_562_889_600,
+			confidence: Confidence::Name,
+		});
+		db.add(media, "john".into());
+		db.set_claims(claim("note1"), [MediaId::from(1u64)].into());
+		db.reconcile_public(
+			"chunk",
+			&["note1".into()].into(),
+			["note1".into()].into(),
+			false,
+		);
+		adopt(&mut db, spine_at(&dir));
+
+		// Post-adopt mutations ride commits: a dated add, and a late date
+		let mut media = test_media(2, &vec![4u8, 5]);
+		media.taken = Some(Taken {
+			ts: 1_600_000_000,
+			confidence: Confidence::Exif,
+		});
+		db.add(media, "john".into());
+		db.add(test_media(3, &vec![6u8]), "john".into());
+		db.set_taken(
+			3u64.into(),
+			Some(Taken {
+				ts: 1_700_000_000,
+				confidence: Confidence::Exif,
+			}),
+		);
+		db.persist_barrier();
+		drop(db);
+
+		let db = load(spine_at(&dir));
+		let dated: Vec<MediaId> = db
+			.dated_desc("john", None)
+			.map(|m| m.read().unwrap().id)
+			.collect();
+		assert_eq!(
+			dated,
+			vec![3u64.into(), 2u64.into(), 1u64.into()],
+			"the index rebuilt, newest capture first"
+		);
+		assert!(
+			db.public_readable(1u64.into()),
+			"the grant survived the reload"
+		);
+		// The on-disk index holds exactly the dated rows
+		let spine = db.spine().unwrap();
+		let txn = spine.db.begin_read().unwrap();
+		let table = txn.open_table(TAKEN).unwrap();
+		assert_eq!(table.len().unwrap(), 3);
 	}
 
 	/// M0b's boot-migration gate, in-crate: a savefile built the old way

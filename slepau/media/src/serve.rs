@@ -28,7 +28,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, socket};
+use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -81,6 +81,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// store, cache orphans.
 				db::def::clean_parts();
 				db::def::migrate_legacy(&scan_db);
+				// The date ladder's backfill: records already carrying the
+				// facts (a stored probe date, a dated name) get their `taken`
+				// without re-reading a byte; the rest wait for the probe sweep
+				db::taken::backfill(&scan_db);
 				db::def::cache_sweep(&scan_db.read().unwrap());
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
 				scan_db.read().unwrap().trim_oplog();
@@ -127,6 +131,33 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route(
 			"/media/{id}/refs",
 			get(ends::media_refs).layer(short_timeout()),
+		)
+		// Where a record's bytes sit in your machines' trees — the
+		// lightbox's provenance line. Owner-scoped inside, like the refs read.
+		.route("/{id}/spots", get(attic::spots).layer(short_timeout()))
+		.route(
+			"/media/{id}/spots",
+			get(attic::spots).layer(short_timeout()),
+		)
+		// …and batched: `{ids: […]}` → `{id: [claims]}`, owned ids only
+		.route("/refs", post(ends::media_refs_batch).layer(short_timeout()))
+		.route(
+			"/media/refs",
+			post(ends::media_refs_batch).layer(short_timeout()),
+		)
+		// The timeline: the caller's media by capture date (the date
+		// ladder), plus its undated shelf — see `crate::timeline`
+		.route("/timeline", get(timeline::timeline).layer(short_timeout()))
+		.route(
+			"/media/timeline",
+			get(timeline::timeline).layer(short_timeout()),
+		)
+		// The caretaker's numbers: household bytes by place, person and
+		// machine. Admin-gated inside.
+		.route("/breakdown", get(ends::breakdown).layer(short_timeout()))
+		.route(
+			"/media/breakdown",
+			get(ends::breakdown).layer(short_timeout()),
 		)
 		// The reference registry's write door (docs/anchor.md M0d): a sibling
 		// service states which media its records reference. Gated on a

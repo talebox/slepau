@@ -21,9 +21,14 @@ proquint.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 lazy_static.workspace = true
+regex.workspace = true
 infer = "0.22"
 tokio-util = {version = "0.7.4", features = ["io"]}
 image = {version= "0.25"}
+# Encode-only libwebp: the `image` crate's WebP encoder is lossless-only,
+# which is the wrong thing for every preview we make. Untrusted bytes still
+# only ever meet the memory-safe decoders; libwebp gets our own pixels.
+webp = { version = "0.3", default-features = false }
 num_cpus = "1.15.0"
 futures.workspace = true
 kamadak-exif = "0.6"

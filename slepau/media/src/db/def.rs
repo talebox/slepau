@@ -10,10 +10,12 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, MediaStats, Tier, TierKind, VersionInfo, blobs,
+	Breakdown, ClaimSource, DB, MachineUse, Media, MediaId, MediaStats, PersonUse, Tier,
+	TierKind, VersionInfo, blobs,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	spine::Rows,
+	taken::Taken,
 	task::{Task, TaskCriteria, TaskQuery},
 	tree,
 	version::{VersionPath, VersionReference, VersionString},
@@ -320,20 +322,25 @@ impl DB {
 			})
 			.unwrap_or_default()
 	}
-	/// Quota accounting: curated only, like the views — the attic doesn't
-	/// count against the gallery's quota.
+	/// The user's ledger, both wings. Quota accounting rides `size`, which
+	/// stays curated-only (originals + conversions), as ever — the attic
+	/// doesn't count against the gallery's quota. The gallery/stowed/
+	/// conversions split covers everything they own; see [`MediaStats`].
 	pub fn user_stats(&self, user: &str) -> MediaStats {
 		self
 			.by_owner
 			.get(user)
-			.map(|v| {
-				v.iter()
-					.filter(|w| {
-						w.upgrade()
-							.is_some_and(|m| m.read().unwrap().tier.is_curated())
-					})
-					.collect()
-			})
+			.map(|v| v.iter().collect())
+			.unwrap_or_default()
+	}
+
+	/// Everything `user` owns, both wings — the timeline's population.
+	/// The gallery listings stay [`DB::get_all`] (curated only).
+	pub fn owned(&self, user: &str) -> Vec<LockedAtomic<Media>> {
+		self
+			.by_owner
+			.get(user)
+			.map(|v| v.iter().filter_map(|v| v.upgrade()).collect())
 			.unwrap_or_default()
 	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
@@ -361,6 +368,13 @@ impl DB {
 			medias.push(_media_weak);
 			true
 		};
+		// A dated record feeds this owner's timeline index
+		let taken_ts = _media.read().unwrap().taken.map(|t| t.ts);
+		if owner_added {
+			if let Some(ts) = taken_ts {
+				self.taken_index_add(&owner, id, ts);
+			}
+		}
 
 		// The write-through: the record row (fresh only), the owner row, the
 		// journal. The batch lane — an ingest lands thousands of these per
@@ -382,6 +396,11 @@ impl DB {
 				});
 			}
 			rows.owners_put.push((owner.clone(), id));
+			if owner_added {
+				if let Some(ts) = taken_ts {
+					rows.taken_put.push((owner.clone(), ts, id));
+				}
+			}
 			self.spine_commit(rows, ops, &owner, false);
 		}
 
@@ -472,20 +491,28 @@ impl DB {
 		let media = self.get(id)?;
 		let media_weak = Arc::downgrade(&media);
 		let medias = self.by_owner.entry(owner.clone()).or_default();
-		if !medias.iter().any(|v| v.ptr_eq(&media_weak)) {
-			medias.push(media_weak);
-			let mut rows = Rows::default();
-			rows.owners_put.push((owner.clone(), id));
-			self.spine_commit(
-				rows,
-				vec![Op::OwnerAdd {
-					id,
-					owner: owner.clone(),
-				}],
-				&owner,
-				false,
-			);
+		if medias.iter().any(|v| v.ptr_eq(&media_weak)) {
+			return Some(media);
 		}
+		medias.push(media_weak);
+		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
+		if let Some(ts) = taken_ts {
+			self.taken_index_add(&owner, id, ts);
+		}
+		let mut rows = Rows::default();
+		rows.owners_put.push((owner.clone(), id));
+		if let Some(ts) = taken_ts {
+			rows.taken_put.push((owner.clone(), ts, id));
+		}
+		self.spine_commit(
+			rows,
+			vec![Op::OwnerAdd {
+				id,
+				owner: owner.clone(),
+			}],
+			&owner,
+			false,
+		);
 		Some(media)
 	}
 	/// Finds media by its full content hash, for upload deduplication.
@@ -493,6 +520,123 @@ impl DB {
 	/// hit needs no post-check against the record.
 	pub fn get_by_hash(&self, hash: &super::meta::BlobHash) -> Option<LockedAtomic<Media>> {
 		self.by_hash.get(hash).and_then(|id| self.get(*id))
+	}
+	/// The record holding these exact bytes, if any — the attic listing's
+	/// bridge from a tree entry to its media record.
+	pub fn id_by_hash(&self, hash: &super::meta::BlobHash) -> Option<MediaId> {
+		self.by_hash.get(hash).copied()
+	}
+
+	// ── the date ladder's index (super::taken) ───────────────────────
+
+	/// One owner's dated records, newest capture first; `before` is an
+	/// exclusive bound on the timestamp — the timeline's cursor.
+	pub fn dated_desc<'a>(
+		&'a self,
+		user: &str,
+		before: Option<i64>,
+	) -> impl Iterator<Item = LockedAtomic<Media>> + 'a {
+		use std::ops::Bound::{Excluded, Unbounded};
+		let upper = match before {
+			Some(b) => Excluded((b, MediaId::from(u64::MIN))),
+			None => Unbounded,
+		};
+		self.by_taken.get(user).into_iter().flat_map(move |set| {
+			set
+				.range((Unbounded, upper))
+				.rev()
+				.filter_map(|(_, id)| self.get(*id))
+		})
+	}
+
+	pub(crate) fn taken_index_add(&mut self, owner: &str, id: MediaId, ts: i64) {
+		self
+			.by_taken
+			.entry(owner.into())
+			.or_default()
+			.insert((ts, id));
+	}
+	pub(crate) fn taken_index_del(&mut self, owner: &str, id: MediaId, ts: i64) {
+		if let Some(set) = self.by_taken.get_mut(owner) {
+			set.remove(&(ts, id));
+			if set.is_empty() {
+				self.by_taken.remove(owner);
+			}
+		}
+	}
+
+	/// Every owner of every record, one scan — the backfill's batch helper
+	/// (a per-record scan would be quadratic).
+	pub(crate) fn owners_map(&self) -> HashMap<MediaId, Vec<String>> {
+		let mut map: HashMap<MediaId, Vec<String>> = Default::default();
+		for (owner, medias) in &self.by_owner {
+			for m in medias.iter().filter_map(|w| w.upgrade()) {
+				map
+					.entry(m.read().unwrap().id)
+					.or_default()
+					.push(owner.clone());
+			}
+		}
+		map
+	}
+
+	/// Everyone who owns `id` — [`DB::owners_map`]'s single-record spelling.
+	fn owners_of(&self, id: MediaId) -> Vec<String> {
+		let Some(media) = self.get(id) else {
+			return vec![];
+		};
+		let weak = Arc::downgrade(&media);
+		self
+			.by_owner
+			.iter()
+			.filter(|(_, medias)| medias.iter().any(|v| v.ptr_eq(&weak)))
+			.map(|(owner, _)| owner.clone())
+			.collect()
+	}
+
+	/// Sets a record's capture date: the record, the per-owner index and
+	/// the spine's rows move together. A date is derived from the bytes or
+	/// the name, so it rides the batch lane with no journal entry (like
+	/// probes — see `super::oplog`).
+	pub fn set_taken(&mut self, id: MediaId, taken: Option<Taken>) {
+		let owners = self.owners_of(id);
+		self.set_taken_with(id, taken, &owners);
+	}
+
+	/// [`DB::set_taken`] with the owners already known — the backfill's lane.
+	pub(crate) fn set_taken_with(
+		&mut self,
+		id: MediaId,
+		taken: Option<Taken>,
+		owners: &[String],
+	) {
+		let Some(media) = self.get(id) else { return };
+		let old = media.read().unwrap().taken;
+		if old == taken {
+			return;
+		}
+		media.write().unwrap().taken = taken;
+		for owner in owners {
+			if let Some(t) = old {
+				self.taken_index_del(owner, id, t.ts);
+			}
+			if let Some(t) = taken {
+				self.taken_index_add(owner, id, t.ts);
+			}
+		}
+		if self.spine.is_some() {
+			let mut rows = Rows::default();
+			rows.records_put.push(media.read().unwrap().clone());
+			for owner in owners {
+				if let Some(t) = old {
+					rows.taken_del.push((owner.clone(), t.ts, id));
+				}
+				if let Some(t) = taken {
+					rows.taken_put.push((owner.clone(), t.ts, id));
+				}
+			}
+			self.spine_commit(rows, vec![], "", false);
+		}
 	}
 	/// Checks that media `id` exists and belongs to `user`.
 	pub fn is_owner(&self, id: MediaId, user: &str) -> bool {
@@ -737,6 +881,92 @@ impl DB {
 		removed
 	}
 
+	// ── the share closure's media half: public-claim read grants ────────
+
+	/// May a logged-out request read this record? The owner's own share
+	/// bit ([`Tier::Curated`]'s `shared`), or a grant: the record is
+	/// claimed by a source its service declared public — a shared note
+	/// embedding this image. A grant is *not* the bit: the type-level wall
+	/// stands, a `kept` record stays unpublishable and unlisted, and the
+	/// read a grant opens is exactly the shared read — originals and
+	/// already-built artifacts, never new work ([`DB::public_version_path`]).
+	pub fn public_readable(&self, id: MediaId) -> bool {
+		if self.is_shared(id) {
+			return true;
+		}
+		self
+			.claims
+			.get(&id)
+			.is_some_and(|sources| sources.iter().any(|s| self.public_sources.contains(s)))
+	}
+
+	/// One service's statement of which of its sources are public.
+	/// Mirrors [`DB::reconcile_claims`]: `full` makes the set
+	/// authoritative (a source not named falls out), incremental touches
+	/// only the referrers `named` in the same statement. Either way a
+	/// source that no longer claims anything drops — a grant dies with its
+	/// claim.
+	pub fn reconcile_public(
+		&mut self,
+		service: &str,
+		named: &BTreeSet<String>,
+		public: BTreeSet<String>,
+		full: bool,
+	) {
+		let current: BTreeSet<String> = self
+			.public_sources
+			.iter()
+			.filter(|s| s.service == service)
+			.map(|s| s.id.clone())
+			.collect();
+		let mut next: BTreeSet<String> = if full {
+			public
+		} else {
+			current
+				.iter()
+				.filter(|id| !named.contains(*id))
+				.cloned()
+				.chain(public)
+				.collect()
+		};
+		next.retain(|id| {
+			self.by_claim.contains_key(&ClaimSource {
+				service: service.into(),
+				id: id.clone(),
+			})
+		});
+		if next == current {
+			return;
+		}
+		self.set_public_mem(service, next.clone());
+		if self.spine.is_some() {
+			let mut rows = Rows::default();
+			rows.public_put =
+				Some(serde_json::to_vec(&self.public_sources).unwrap_or_default());
+			self.spine_commit(
+				rows,
+				vec![Op::PublicSet {
+					service: service.into(),
+					sources: next,
+				}],
+				service,
+				false,
+			);
+		}
+	}
+
+	/// [`DB::reconcile_public`]'s memory half — also the replay path
+	/// ([`Op::PublicSet`]), which is why it must not write through.
+	pub(crate) fn set_public_mem(&mut self, service: &str, sources: BTreeSet<String>) {
+		self.public_sources.retain(|s| s.service != service);
+		for id in sources {
+			self.public_sources.insert(ClaimSource {
+				service: service.into(),
+				id,
+			});
+		}
+	}
+
 	/// Removes `user`'s ownership of media `id`.
 	///
 	/// Returns `Ok(Some(media))` when no owners remain and the media was fully removed
@@ -757,12 +987,19 @@ impl DB {
 		}
 		let media_weak = Arc::downgrade(&media);
 
-		// Remove this user's ownership
+		// Remove this user's ownership — their timeline row goes with it
 		if let Some(medias) = self.by_owner.get_mut(user) {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
 		}
+		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
+		if let Some(ts) = taken_ts {
+			self.taken_index_del(user, id, ts);
+		}
 		let mut rows = Rows::default();
 		rows.owners_del.push((user.into(), id));
+		if let Some(ts) = taken_ts {
+			rows.taken_del.push((user.into(), ts, id));
+		}
 		let mut ops = vec![Op::OwnerDel {
 			id,
 			owner: user.into(),
@@ -912,6 +1149,80 @@ impl DB {
 
 	/// The spine, for its op-log readers.
 	pub fn spine(&self) -> Option<&super::spine::Spine> { self.spine.as_deref() }
+
+	/// The caretaker's numbers: household bytes by place, person and
+	/// machine — the admin door's answer ([`Breakdown`]). Walks the
+	/// in-memory indexes (records, owners, the tree), never a file: one
+	/// pass over each, live at 100k+ records.
+	pub fn breakdown(&self) -> Breakdown {
+		let mut out = Breakdown::default();
+		// Places: by record, so a three-owner record is one record
+		for m in self.media.values() {
+			let m = m.read().unwrap();
+			let versions: u64 = m.versions.values().map(|v| v.meta.size).sum();
+			out.places.conversions.size += versions;
+			let place = if m.tier.is_curated() {
+				&mut out.places.gallery
+			} else {
+				&mut out.places.stowed
+			};
+			place.count += 1;
+			place.size += m.meta.size;
+		}
+		// People: by ownership — each owner holds the file
+		out.people = self
+			.by_owner
+			.iter()
+			.map(|(user, medias)| {
+				let mut row = PersonUse {
+					user: user.clone(),
+					gallery_size: 0,
+					stowed_size: 0,
+				};
+				for m in medias.iter().filter_map(|w| w.upgrade()) {
+					let m = m.read().unwrap();
+					if m.tier.is_curated() {
+						row.gallery_size += m.meta.size;
+					} else {
+						row.stowed_size += m.meta.size;
+					}
+				}
+				row
+			})
+			.collect();
+		out.people.sort_by(|a, b| {
+			(b.gallery_size + b.stowed_size)
+				.cmp(&(a.gallery_size + a.stowed_size))
+				.then_with(|| a.user.cmp(&b.user))
+		});
+		// Machines: per hosts/ root, blob bytes deduped within the machine
+		if let Some(hosts) = self.tree.lookup(tree::Tree::root(), "hosts") {
+			for (name, root) in self.tree.readdir(hosts) {
+				let mut seen: HashSet<super::meta::BlobHash> = Default::default();
+				let mut size = 0u64;
+				let mut stack = vec![root.id];
+				while let Some(dir) = stack.pop() {
+					for (_, e) in self.tree.readdir(dir) {
+						if e.kind == tree::EntryKind::Dir {
+							stack.push(e.id);
+						} else if let Some(b3) = e.blob {
+							if seen.insert(b3) {
+								size += e.size;
+							}
+						}
+					}
+				}
+				out.machines.push(MachineUse {
+					host: name.into(),
+					size,
+				});
+			}
+		}
+		out
+			.machines
+			.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.host.cmp(&b.host)));
+		out
+	}
 
 	/// Retention: drops op-log entries past the history window
 	/// (`media::MEDIA_HISTORY_WINDOW_SECS`). Run at boot.
@@ -1101,6 +1412,9 @@ pub struct DBData {
 	/// round-trips unchanged.
 	#[serde(skip_serializing_if = "HashMap::is_empty")]
 	pub(crate) claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
+	/// The public-claim grants (`DB::public_sources`) — same courtesy.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub(crate) public_sources: BTreeSet<ClaimSource>,
 	/// Same courtesy for the tree: nothing journaled, nothing written.
 	#[serde(skip_serializing_if = "tree::Tree::is_empty")]
 	pub(crate) tree: tree::Tree,
@@ -1121,7 +1435,7 @@ impl From<DBData> for DB {
 				(id, arc)
 			})
 			.collect();
-		let by_owner = data
+		let by_owner: HashMap<String, Vec<common::utils::LockedWeak<Media>>> = data
 			.by_owner
 			.into_iter()
 			.map(|(owner, ids)| {
@@ -1134,6 +1448,20 @@ impl From<DBData> for DB {
 				)
 			})
 			.collect();
+
+		// The timeline's index is derived, like `by_hash`: (ts, id) per owner
+		let mut by_taken: HashMap<String, BTreeSet<(i64, MediaId)>> = Default::default();
+		for (owner, medias) in &by_owner {
+			for m in medias.iter().filter_map(|w| w.upgrade()) {
+				let m = m.read().unwrap();
+				if let Some(t) = m.taken {
+					by_taken
+						.entry(owner.clone())
+						.or_default()
+						.insert((t.ts, m.id));
+				}
+			}
+		}
 
 		let by_hash = media
 			.values()
@@ -1160,6 +1488,8 @@ impl From<DBData> for DB {
 			by_hash,
 			claims: data.claims,
 			by_claim,
+			public_sources: data.public_sources,
+			by_taken,
 			tree: data.tree,
 			task_queue: Default::default(),
 			spine: None,
@@ -1197,6 +1527,7 @@ impl From<&DB> for DBData {
 			initial_versions: db.initial_versions.clone(),
 			default_version: db.default_version.clone(),
 			claims: db.claims.clone(),
+			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
 		}
 	}
@@ -2292,5 +2623,148 @@ mod test {
 		}
 		assert!(db.public_version_path(id, &key).is_err());
 		assert_eq!(db.tasks_len(), queued);
+	}
+
+	/// The ledger's split: `size` keeps meaning what it always has (the
+	/// gallery's originals + conversions — the quota's number), while
+	/// gallery/stowed/conversions cover both wings.
+	#[test]
+	fn stats_split_the_gallery_the_attic_and_the_conversions() {
+		let mut db = DB::default();
+		let gallery = db.add(test_media(1, &vec![0u8; 10]), "john".into());
+		let kept = db.add(test_media(2, &vec![0u8; 20]), "john".into());
+		kept.write().unwrap().tier = Tier::Kept;
+		// A conversion on each wing
+		let artifact = |size: u64| {
+			let mut info = VersionInfo::default();
+			info.meta.size = size;
+			info
+		};
+		gallery
+			.write()
+			.unwrap()
+			.versions
+			.insert(VersionString::from("max=2000_2"), artifact(5));
+		kept
+			.write()
+			.unwrap()
+			.versions
+			.insert(VersionString::from("max=2000_2"), artifact(7));
+
+		let stats = db.user_stats("john");
+		assert_eq!(stats.size, 15, "the quota's number: curated only, as ever");
+		assert_eq!((stats.gallery.count, stats.gallery.size), (1, 10));
+		assert_eq!((stats.stowed.count, stats.stowed.size), (1, 20));
+		assert_eq!(stats.conversions.size, 12, "derived bytes, both wings");
+	}
+
+	/// The caretaker's numbers add up from the indexes alone: places by
+	/// record, people by ownership, machines by deduped blob bytes.
+	#[test]
+	fn the_breakdown_adds_up_places_people_and_machines() {
+		let mut db = DB::default();
+		let shared_bytes = vec![1u8; 8];
+		let a = db.add(test_media(1, &shared_bytes), "john".into());
+		db.add_owner(1u64.into(), "nina".into()); // dedup: one record, two owners
+		let kept = db.add(test_media(2, &vec![2u8; 4]), "nina".into());
+		kept.write().unwrap().tier = Tier::Kept;
+		let mut info = VersionInfo::default();
+		info.meta.size = 3;
+		a.write()
+			.unwrap()
+			.versions
+			.insert(VersionString::from("max=2000_2"), info);
+
+		// Two machines, one blob shared between them — dedup is per machine
+		let b3 = BlobHash::from(blake3::hash(&shared_bytes));
+		let stat = |size: u64| crate::db::tree::Stat {
+			kind: crate::db::tree::EntryKind::File,
+			blob: Some(b3),
+			size,
+			mtime: 0,
+		};
+		let tree = db.tree_mut();
+		let root = crate::db::tree::Tree::root();
+		let laptop = tree
+			.ensure_path(root, ["hosts", "laptop", "pics"], "john")
+			.unwrap();
+		tree.upsert(laptop, "a.jpg", stat(8), "john").unwrap();
+		// The same bytes under two names on one machine count once
+		tree.upsert(laptop, "copy.jpg", stat(8), "john").unwrap();
+		let pc = tree.ensure_path(root, ["hosts", "pc"], "nina").unwrap();
+		tree.upsert(pc, "b.jpg", stat(8), "nina").unwrap();
+
+		let b = db.breakdown();
+		assert_eq!((b.places.gallery.count, b.places.gallery.size), (1, 8));
+		assert_eq!((b.places.stowed.count, b.places.stowed.size), (1, 4));
+		assert_eq!(b.places.conversions.size, 3);
+		let person = |user: &str| {
+			b.people
+				.iter()
+				.find(|p| p.user == user)
+				.map(|p| (p.gallery_size, p.stowed_size))
+				.unwrap()
+		};
+		assert_eq!(person("john"), (8, 0));
+		assert_eq!(person("nina"), (8, 4), "each owner holds the file");
+		let machine = |host: &str| b.machines.iter().find(|m| m.host == host).unwrap().size;
+		assert_eq!(machine("laptop"), 8, "deduped within the machine");
+		assert_eq!(machine("pc"), 8);
+	}
+
+	/// The share closure's media half: a claim by a public source opens
+	/// the read, the grant dies with the claim (or the statement), and
+	/// the whole thing rides the savefile and the replay.
+	#[test]
+	fn public_claims_grant_reads_and_die_with_their_claims() {
+		let mut db = DB::default();
+		let id: MediaId = 1u64.into();
+		db.add(test_media(1, &vec![1u8, 2]), "john".into());
+		db.get(id).unwrap().write().unwrap().tier = Tier::Kept;
+		assert!(!db.public_readable(id), "kept and unclaimed: dark");
+
+		// A claim alone grants nothing
+		db.set_claims(claim("note1"), [id].into());
+		assert!(!db.public_readable(id));
+
+		// The service says note1 is public: the read opens — and the
+		// record's own `shared` bit never moved (it has none: it's kept)
+		db.reconcile_public(
+			"chunk",
+			&["note1".into()].into(),
+			["note1".into()].into(),
+			false,
+		);
+		assert!(db.public_readable(id));
+		assert!(!db.is_shared(id), "a grant is not the bit");
+
+		// The savefile carries it
+		let json = serde_json::to_string(&db).unwrap();
+		let reloaded: DB = serde_json::from_str(&json).unwrap();
+		assert!(reloaded.public_readable(id));
+
+		// …and the replay path speaks it too
+		let mut fresh: DB = serde_json::from_str(&json).unwrap();
+		fresh.apply(&Op::PublicSet {
+			service: "chunk".into(),
+			sources: Default::default(),
+		});
+		assert!(!fresh.public_readable(id));
+
+		// Flipping public off closes it
+		db.reconcile_public("chunk", &["note1".into()].into(), Default::default(), false);
+		assert!(!db.public_readable(id));
+
+		// A full statement is authoritative: absent = no longer public
+		db.reconcile_public("chunk", &Default::default(), ["note1".into()].into(), true);
+		assert!(db.public_readable(id));
+		db.reconcile_public("chunk", &Default::default(), Default::default(), true);
+		assert!(!db.public_readable(id));
+
+		// The claim going away closes it even while the statement stands
+		db.reconcile_public("chunk", &Default::default(), ["note1".into()].into(), true);
+		assert!(db.public_readable(id));
+		db.set_claims(claim("note1"), Default::default());
+		assert!(!db.public_readable(id), "a grant dies with its claim");
 	}
 }

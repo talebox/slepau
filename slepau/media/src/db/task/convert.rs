@@ -276,11 +276,35 @@ fn raster_pass(
 		})?;
 	}
 
-	img
-		.save_with_format(path_part, format)
-		.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+	if format == ImageFormat::WebP {
+		save_webp_lossy(&img, path_part).map_err(|err| (_ref.clone(), err.into()))?;
+	} else {
+		img
+			.save_with_format(path_part, format)
+			.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+	}
 
 	finish(path_part, path_out, _ref, false)
+}
+
+/// libwebp's quality knob, cwebp's own default. At 80 a photograph lands
+/// around a tenth of its lossless size with no artifacts a preview would show.
+const WEBP_QUALITY: f32 = 80.0;
+
+/// Lossy WebP via libwebp. The `image` crate's WebP encoder is lossless-only —
+/// it made "previews" of photographs *bigger* than their JPEG originals, at
+/// ten times the encode time. Only the encoder is C: these are our own decoded
+/// pixels, while attacker-supplied bytes keep meeting the memory-safe readers
+/// in [`load_limited`].
+fn save_webp_lossy(img: &DynamicImage, path: &Path) -> Result<(), String> {
+	let bytes = if img.color().has_alpha() {
+		let rgba = img.to_rgba8();
+		webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height()).encode(WEBP_QUALITY)
+	} else {
+		let rgb = img.to_rgb8();
+		webp::Encoder::from_rgb(&rgb, rgb.width(), rgb.height()).encode(WEBP_QUALITY)
+	};
+	std::fs::write(path, &*bytes).map_err(|e| e.to_string())
 }
 
 /// Where an extractor writes its intermediate: `<out>.part.<ext>`, which is
@@ -1112,6 +1136,58 @@ mod test {
 		assert!(!dir.join("out.part.png").exists());
 		assert_eq!(meta_out._type, "image/webp");
 		dims_of(&path)
+	}
+
+	#[test]
+	fn webp_previews_are_lossy() {
+		let dir = temp_dir("webp_lossy");
+		let src = dir.join("in.png");
+		// A gradient: content a lossless encode can't shrink much
+		image::ImageBuffer::from_fn(64, 64, |x, y| {
+			image::Rgb([(x * 4) as u8, (y * 4) as u8, (x ^ y) as u8])
+		})
+		.save(&src)
+		.unwrap();
+		let converted = raster_pass(
+			&src,
+			ImageFormat::Png,
+			None,
+			&version("type=image/webp&max=32_2"),
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+		);
+		let (_, meta_out, path) = converted.expect("conversion failed");
+		assert_eq!(meta_out._type, "image/webp");
+		let bytes = std::fs::read(&path).unwrap();
+		// The RIFF fourcc must be lossy VP8. The `image` crate's encoder only
+		// writes VP8L (lossless), which made photo "previews" *bigger* than
+		// their JPEG originals — this pins the libwebp path.
+		assert_eq!(&bytes[8..16], b"WEBPVP8 ");
+
+		// Alpha keeps its channel (VP8X + ALPH) without falling back to VP8L
+		let src = dir.join("in_alpha.png");
+		image::ImageBuffer::from_fn(64, 64, |x, y| {
+			image::Rgba([(x * 4) as u8, (y * 4) as u8, 0, (x + y) as u8])
+		})
+		.save(&src)
+		.unwrap();
+		let converted = raster_pass(
+			&src,
+			ImageFormat::Png,
+			None,
+			&version("type=image/webp&max=32_2"),
+			&dir.join("out_a.part"),
+			&dir.join("out_a"),
+			VersionReference::default(),
+		);
+		let (_, _, path) = converted.expect("conversion failed");
+		let bytes = std::fs::read(&path).unwrap();
+		assert_eq!(&bytes[8..16], b"WEBPVP8X");
+		assert!(
+			!bytes.windows(4).any(|w| w == b"VP8L"),
+			"alpha must not silently fall back to lossless"
+		);
 	}
 
 	#[test]

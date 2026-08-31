@@ -12,6 +12,10 @@
 //!   call, ≤[`MAX_PAGE`] rows per page — a 100k-file dir is ten calls,
 //!   not 100k. `after` is the last name of the previous page.
 //! - `GET /tree/{id}/lookup?name=x` — one child, by name.
+//! - `GET /{id}/spots` — where a media record's bytes sit in the
+//!   `hosts/` trees: machine, folders, name, entry id — the lightbox's
+//!   "From anna-laptop › Documents/taxes/" line. Owner-scoped like the
+//!   record's own door. See [`spots`].
 //! - `GET /blob/{hash}?name=` — the bytes behind a full blake3, for a user
 //!   who owns a record of them (kept or curated — the attic and the
 //!   gallery both count; a claim doesn't). Single ranges honored, like the
@@ -44,7 +48,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 use crate::db::{
-	DB, blobs as store,
+	DB, MediaId, blobs as store,
 	meta::BlobHash,
 	probe::SourceKind,
 	task::Task,
@@ -111,9 +115,13 @@ pub struct Row {
 	pub mtime: u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub blake3: Option<BlobHash>,
+	/// The media record holding these exact bytes, when one exists
+	/// (`DB::id_by_hash`) — the bridge to `/media/{id}` and its doors.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub media_id: Option<MediaId>,
 }
 impl Row {
-	fn of(name: &str, e: &Entry) -> Self {
+	fn of(name: &str, e: &Entry, db: &DB) -> Self {
 		Self {
 			name: name.into(),
 			id: e.id,
@@ -121,6 +129,7 @@ impl Row {
 			size: e.size,
 			mtime: e.mtime,
 			blake3: e.blob,
+			media_id: e.blob.as_ref().and_then(|b3| db.id_by_hash(b3)),
 		}
 	}
 }
@@ -136,7 +145,7 @@ pub async fn stat(
 	let id = entry_id(&id)?;
 	let db = db.read().unwrap();
 	let entry = db.tree().stat(id).ok_or_else(nothing)?;
-	Ok(Json(Row::of("", entry)))
+	Ok(Json(Row::of("", entry, &db)))
 }
 
 #[derive(Deserialize, Default)]
@@ -178,7 +187,7 @@ pub async fn list(
 	let mut entries: Vec<Row> = tree
 		.readdir_after(id, &query.after)
 		.take(limit + 1)
-		.map(|(name, e)| Row::of(name, e))
+		.map(|(name, e)| Row::of(name, e, &db))
 		.collect();
 	let more = entries.len() > limit;
 	entries.truncate(limit);
@@ -206,7 +215,94 @@ pub async fn lookup(
 		.lookup(id, &query.name)
 		.and_then(|child| tree.stat(child))
 		.ok_or_else(nothing)?;
-	Ok(Json(Row::of(&query.name, entry)))
+	Ok(Json(Row::of(&query.name, entry, &db)))
+}
+
+/// The most spots one ask answers — plenty for a lightbox's provenance
+/// line and its "where else" list.
+const MAX_SPOTS: usize = 12;
+
+/// One place a record's bytes sit in the ingested trees: the machine,
+/// the folders under it (the `hosts/<host>` prefix and the filename
+/// excluded), the file's name, and the tree entry behind it — a
+/// deep-link key into the tree walk above.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Spot {
+	pub host: String,
+	pub dirs: Vec<String>,
+	pub name: String,
+	pub entry: EntryId,
+}
+#[derive(Serialize, Deserialize, Default, Debug)]
+pub struct Spots {
+	pub spots: Vec<Spot>,
+}
+
+/// Where a record's bytes came from (`GET /{id}/spots`): every `hosts/`
+/// entry holding its exact blake3 that the asker journaled — what lets
+/// a lightbox say "From anna-laptop › Documents/taxes/".
+///
+/// Owner-scoped, and 404 on a miss either way: whether an id exists is
+/// its owner's business, like the tree walk's [`nothing`]. `.receipts`
+/// subtrees are machine matter and never answer. Capped at
+/// [`MAX_SPOTS`], smallest paths first — lanli's "smallest path wins"
+/// instinct, so the cut is deterministic.
+///
+/// v1 walks the `hosts/` trees whole on every ask: there is no
+/// blob→entry index ([`crate::db::tree`] keeps point lookups and range
+/// scans only), and at today's scale one in-memory walk beats another
+/// index to keep honest. Revisit if the trees outgrow it.
+pub async fn spots(
+	Path(id): Path<MediaId>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Spots>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let db = db.read().unwrap();
+	if !db.is_owner(id, &user_claims.user) {
+		return Err(nothing());
+	}
+	let b3 = db.get(id).ok_or_else(nothing)?.read().unwrap().meta.b3();
+	let tree = db.tree();
+	let mut spots = Vec::new();
+	if let (Some(b3), Some(hosts)) = (b3, tree.lookup(Tree::root(), "hosts")) {
+		for (host, machine) in tree.readdir(hosts) {
+			if machine.kind != EntryKind::Dir {
+				continue;
+			}
+			let mut stack = vec![(machine.id, Vec::new())];
+			while let Some((dir, dirs)) = stack.pop() {
+				for (name, e) in tree.readdir(dir) {
+					if e.kind == EntryKind::Dir {
+						// Receipts are the ingest's audit trail, not a place
+						if name == ".receipts" {
+							continue;
+						}
+						let mut below = dirs.clone();
+						below.push(name.to_string());
+						stack.push((e.id, below));
+					} else if e.blob == Some(b3) && e.provenance == user_claims.user {
+						spots.push(Spot {
+							host: host.to_string(),
+							dirs: dirs.clone(),
+							name: name.to_string(),
+							entry: e.id,
+						});
+					}
+				}
+			}
+		}
+	}
+	spots.sort_by(|a, b| {
+		(a.dirs.len(), &a.host, &a.dirs, &a.name).cmp(&(
+			b.dirs.len(),
+			&b.host,
+			&b.dirs,
+			&b.name,
+		))
+	});
+	spots.truncate(MAX_SPOTS);
+	Ok(Json(Spots { spots }))
 }
 
 /// What a name's extension says the bytes are — the browser-tab courtesy.
@@ -611,7 +707,7 @@ mod tests {
 	use media::MEDIA_FOLDER;
 
 	use super::*;
-	use crate::db::{Media, MediaId, Tier, tree::Stat};
+	use crate::db::{Media, Tier, tree::Stat};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -626,6 +722,58 @@ mod tests {
 		crate::test_env::init();
 		crate::test_env::log_db();
 		Arc::new(RwLock::new(DB::default()))
+	}
+
+	/// A listing row names the media record behind its bytes (`media_id`,
+	/// via `by_hash`), and stays quiet where none exists.
+	#[tokio::test]
+	async fn listings_name_the_record_behind_the_bytes() {
+		let db = new_db();
+		let held = ingested(&db, "keeper", b"bytes with a record");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		// An entry whose bytes this box never landed
+		let unheld = BlobHash::from(blake3::hash(b"bytes nobody holds"));
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "keeper")
+				.unwrap();
+			tree
+				.upsert(dir, "a.bin", file_stat(19, 1, Some(held)), "keeper")
+				.unwrap();
+			tree
+				.upsert(dir, "b.bin", file_stat(2, 1, Some(unheld)), "keeper")
+				.unwrap();
+		}
+		let laptop = {
+			let db = db.read().unwrap();
+			let tree = db.tree();
+			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
+			tree.lookup(hosts, "laptop").unwrap()
+		};
+		let page = list_of(&db, "keeper", &laptop.to_quint(), "", None)
+			.await
+			.unwrap();
+		let row = |name: &str| page.entries.iter().find(|r| r.name == name).unwrap();
+		assert_eq!(
+			row("a.bin").media_id,
+			Some(media_id),
+			"the bridge to /media/{{id}}"
+		);
+		assert_eq!(row("b.bin").media_id, None, "no record, no id");
+		// The point lookups speak it too
+		let looked = lookup_of(&db, "keeper", &laptop.to_quint(), "a.bin")
+			.await
+			.unwrap();
+		assert_eq!(looked.media_id, Some(media_id));
 	}
 
 	/// Lands `data` in the store and births a `kept` record for `owner` —
@@ -715,6 +863,216 @@ mod tests {
 		.await
 		.map(|Json(v)| v)
 		.map_err(|(s, _)| s)
+	}
+
+	async fn spots_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: MediaId,
+	) -> Result<Spots, StatusCode> {
+		spots(Path(id), Extension(db.clone()), Extension(user(as_user)))
+			.await
+			.map(|Json(v)| v)
+			.map_err(|(s, _)| s)
+	}
+
+	/// A record's spots name every machine holding its bytes, with the
+	/// folders below the machine and the entry behind each — and only
+	/// what the asker journaled: a housemate's copy of the same bytes on
+	/// their machine is their spot, not ours.
+	#[tokio::test]
+	async fn spots_name_the_machines_holding_the_bytes() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"the same bytes on two machines");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		let (laptop_entry, pc_entry);
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let taxes = tree
+				.ensure_path(
+					Tree::root(),
+					["hosts", "anna-laptop", "Documents", "taxes"],
+					"anna",
+				)
+				.unwrap();
+			laptop_entry = tree
+				.upsert(taxes, "w2.pdf", file_stat(30, 1, Some(held)), "anna")
+				.unwrap()
+				.0;
+			let backup = tree
+				.ensure_path(Tree::root(), ["hosts", "pc", "backup"], "anna")
+				.unwrap();
+			pc_entry = tree
+				.upsert(backup, "w2.pdf", file_stat(30, 1, Some(held)), "anna")
+				.unwrap()
+				.0;
+			// Bob journaled the same bytes on his own machine
+			let bobs = tree
+				.ensure_path(Tree::root(), ["hosts", "bob-pc"], "bob")
+				.unwrap();
+			tree
+				.upsert(bobs, "w2.pdf", file_stat(30, 1, Some(held)), "bob")
+				.unwrap();
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), 2, "two machines, two spots — bob's is his");
+		// Smallest path first: pc/backup sits above anna-laptop/Documents/taxes
+		assert_eq!(spots[0].host, "pc");
+		assert_eq!(spots[0].dirs, ["backup"]);
+		assert_eq!(spots[0].name, "w2.pdf");
+		assert_eq!(spots[0].entry, pc_entry, "the deep-link key");
+		assert_eq!(spots[1].host, "anna-laptop");
+		assert_eq!(spots[1].dirs, ["Documents", "taxes"]);
+		assert_eq!(spots[1].entry, laptop_entry);
+	}
+
+	/// Spots are the owner's business: a housemate's ask 404s, an id
+	/// nobody holds 404s, the logged-out world is refused outright.
+	#[tokio::test]
+	async fn spots_are_the_owners_business() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"private bytes");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			tree
+				.upsert(dir, "a.pdf", file_stat(13, 1, Some(held)), "anna")
+				.unwrap();
+		}
+		assert_eq!(
+			spots_of(&db, "bob", media_id).await.err(),
+			Some(StatusCode::NOT_FOUND),
+			"whether an id exists is its owner's business"
+		);
+		assert_eq!(
+			spots_of(&db, "anna", MediaId::default()).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			spots_of(&db, "public", media_id).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		// The owner still gets the answer
+		assert_eq!(
+			spots_of(&db, "anna", media_id).await.unwrap().spots.len(),
+			1
+		);
+	}
+
+	/// `.receipts` subtrees are the ingest's audit trail — the same bytes
+	/// journaled there never answer as a spot.
+	#[tokio::test]
+	async fn receipts_never_answer_as_spots() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"receipted bytes");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let receipts = tree
+				.ensure_path(
+					Tree::root(),
+					["hosts", "laptop", ".receipts", "2026"],
+					"anna",
+				)
+				.unwrap();
+			tree
+				.upsert(receipts, "run.json", file_stat(15, 1, Some(held)), "anna")
+				.unwrap();
+			let docs = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop", "docs"], "anna")
+				.unwrap();
+			tree
+				.upsert(docs, "real.pdf", file_stat(15, 1, Some(held)), "anna")
+				.unwrap();
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), 1);
+		assert_eq!(spots[0].dirs, ["docs"]);
+		assert_eq!(spots[0].name, "real.pdf");
+	}
+
+	/// Twenty names for one blob answer as [`MAX_SPOTS`], smallest paths
+	/// first — and the same twelve every time.
+	#[tokio::test]
+	async fn the_spots_cap_holds_smallest_first() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"everywhere at once");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let top = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			for i in 0..8 {
+				tree
+					.upsert(
+						top,
+						&format!("copy{i:02}.bin"),
+						file_stat(18, 1, Some(held)),
+						"anna",
+					)
+					.unwrap();
+			}
+			let deep = tree.ensure_path(top, ["a", "b"], "anna").unwrap();
+			for i in 0..12 {
+				tree
+					.upsert(
+						deep,
+						&format!("deep{i:02}.bin"),
+						file_stat(18, 1, Some(held)),
+						"anna",
+					)
+					.unwrap();
+			}
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), MAX_SPOTS);
+		// The eight at the machine's top all made the cut…
+		assert!(spots.iter().take(8).all(|s| s.dirs.is_empty()));
+		// …and the deep ones fill the rest, in name order
+		assert_eq!(spots[8].dirs, ["a", "b"]);
+		assert_eq!(spots[8].name, "deep00.bin");
+		let again = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(
+			spots.iter().map(|s| s.entry).collect::<Vec<_>>(),
+			again.spots.iter().map(|s| s.entry).collect::<Vec<_>>(),
+			"the cut is deterministic"
+		);
 	}
 
 	async fn get_blob(

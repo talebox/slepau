@@ -16,6 +16,7 @@ pub mod serve;
 pub mod socket;
 #[cfg(test)]
 pub mod test_env;
+pub mod timeline;
 
 /// `MEDIA_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule, for the
 /// names only media reads. They were never a one-binary collision (one

@@ -4,7 +4,7 @@
 //!
 //! 1. **Walk + hash** — full blake3 per file, streamed, parallel, disk-bound.
 //! 2. **The ladder, locally** — named-reproducible directories (`node_modules`,
-//!    caches, venvs — [`RULES`]) are skipped with a receipt line each; a git
+//!    caches, venvs — [`crate::rules`]) are skipped with a receipt line each; a git
 //!    repo with commits takes the native path when the node keeps repos: a
 //!    bundle of all refs goes to progra and the receipt's `git` line gains
 //!    `preserved=<repo-id>` (the seam grew a field, not a shape). Dirty
@@ -23,7 +23,7 @@
 use std::{
 	collections::HashMap,
 	fs,
-	io::{self, BufRead, BufWriter, Write},
+	io::{self, BufRead, BufWriter, IsTerminal, Write},
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
 	sync::{
@@ -52,109 +52,17 @@ pub(crate) struct Entry {
 	pub(crate) blake3: Option<String>,
 }
 
-/// A named-reproducible directory: a suffix of relative-path components,
-/// optionally gated on a file sitting *beside* the directory.
-struct Rule {
-	pattern: &'static str,
-	sibling: Option<&'static str>,
-}
-
-/// The named, testable skip list. Order doesn't matter — first match wins
-/// and the patterns don't overlap.
-const RULES: &[Rule] = &[
-	Rule {
-		pattern: "node_modules",
-		sibling: None,
-	},
-	// `target` only counts as cargo's when a Cargo.toml sits beside it
-	Rule {
-		pattern: "target",
-		sibling: Some("Cargo.toml"),
-	},
-	Rule {
-		pattern: ".cache",
-		sibling: None,
-	},
-	Rule {
-		pattern: "__pycache__",
-		sibling: None,
-	},
-	Rule {
-		pattern: "venv",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".venv",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".npm",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".cargo/registry",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".cargo/git",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".rustup",
-		sibling: None,
-	},
-	Rule {
-		pattern: "go/pkg/mod",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".gradle/caches",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".m2/repository",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".yarn/cache",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".pnpm-store",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".parcel-cache",
-		sibling: None,
-	},
-	Rule {
-		pattern: ".thumbnails",
-		sibling: None,
-	},
-	// chromium-family disk caches that live outside `~/.cache`
-	Rule {
-		pattern: "GPUCache",
-		sibling: None,
-	},
-	Rule {
-		pattern: "Code Cache",
-		sibling: None,
-	},
-	Rule {
-		pattern: "Service Worker/CacheStorage",
-		sibling: None,
-	},
-];
-
 /// One line of the receipt. The receipt is a seam — progra consumes the
 /// git line now — so it stays line-oriented and tab-separated (see
-/// [`write_receipt`] for the exact rendering).
-enum ReceiptLine {
+/// [`write_receipt`] for the exact rendering). The `files` counts never
+/// hit the receipt — they feed the rehearsal summary.
+pub(crate) enum ReceiptLine {
 	/// `skip\t<rule>\t<path>\t<bytes>`
 	Named {
-		rule: &'static str,
+		rule: &'static crate::rules::Rule,
 		rel: String,
 		bytes: u64,
+		files: u64,
 	},
 	/// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>[\tpreserved=<repo-id>]`,
 	/// then one `dirty\t<path>\t<file>` line per dirty file. `preserved`
@@ -163,6 +71,7 @@ enum ReceiptLine {
 	Git {
 		rel: String,
 		bytes: u64,
+		files: u64,
 		remote: String,
 		commit: String,
 		dirty: Vec<String>,
@@ -180,27 +89,27 @@ enum ReceiptLine {
 	},
 }
 
-struct FileMeta {
-	rel: String,
-	abs: PathBuf,
-	size: u64,
-	mtime: u64,
-	hash: Option<String>,
+pub(crate) struct FileMeta {
+	pub(crate) rel: String,
+	pub(crate) abs: PathBuf,
+	pub(crate) size: u64,
+	pub(crate) mtime: u64,
+	pub(crate) hash: Option<String>,
 }
 
 /// A symlink the walk found — the mirror keeps its name (the tree entry),
 /// the receipt keeps its target. Never followed, no bytes carried.
-struct LinkMeta {
-	rel: String,
-	mtime: u64,
+pub(crate) struct LinkMeta {
+	pub(crate) rel: String,
+	pub(crate) mtime: u64,
 }
 
 #[derive(Default)]
-struct Walked {
-	files: Vec<FileMeta>,
-	links: Vec<LinkMeta>,
-	receipts: Vec<ReceiptLine>,
-	skipped_bytes: u64,
+pub(crate) struct Walked {
+	pub(crate) files: Vec<FileMeta>,
+	pub(crate) links: Vec<LinkMeta>,
+	pub(crate) receipts: Vec<ReceiptLine>,
+	pub(crate) skipped_bytes: u64,
 }
 
 /// What one run did — the numbers the tests and the final lines both read
@@ -219,7 +128,47 @@ pub struct Outcome {
 /// old rungs. A closure so the tests can fake a node without a wire.
 pub(crate) type Preserve<'a> = &'a dyn Fn(&Path, &GitFacts) -> Option<String>;
 
-/// The `dacru ingest <dir>` entry: the local pipeline, then — signed in —
+/// The `dacru ingest` subcommand: a root this data dir has never
+/// ingested (no receipt yet — the cheapest tell) gets the first-ingest
+/// ceremony — the rehearsal summary, then one prompt. `--yes` skips it;
+/// repeat runs never see it. The ceremony asks a *human*: piped stdin
+/// (scripts, tests) walks straight in, same as `--yes`.
+pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
+	if !yes
+		&& io::stdin().is_terminal()
+		&& let Ok(root) = dir.canonicalize()
+		&& root.is_dir()
+		&& first_run(data, &root)
+	{
+		match crate::rehearse::summary(data, &root, true) {
+			Ok(s) => print!("{s}"),
+			Err(err) => {
+				eprintln!("Couldn't read {}: {err}", dir.display());
+				return 1;
+			},
+		}
+		print!("Type 'yes' to start: ");
+		io::stdout().flush().ok();
+		let answer = io::stdin().lock().lines().next();
+		if !matches!(&answer, Some(Ok(v)) if v.trim() == "yes") {
+			println!("Left alone — `dacru rehearse` anytime to see the plan again.");
+			return 0;
+		}
+	}
+	run(data, dir)
+}
+
+/// Has this data dir ever finished a walk of this root? The receipt is
+/// written every run, so its absence is the first-time tell.
+pub(crate) fn first_run(data: &Path, root: &Path) -> bool {
+	!data
+		.join("ingest")
+		.join(out_key(root))
+		.join("receipt.txt")
+		.exists()
+}
+
+/// The ingest pipeline entry: the local half, then — signed in —
 /// the send (`crate::send`). One line per phase.
 pub fn run(data: &Path, dir: &Path) -> i32 {
 	let root = match dir.canonicalize() {
@@ -345,7 +294,7 @@ pub(crate) fn ingest(
 /// One directory: the git rule for the directory itself, then the named
 /// rules for each child. Never follows symlinks; sorted so re-runs are
 /// byte-identical.
-fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
+pub(crate) fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 	if dir.join(".git").symlink_metadata().is_ok()
 		&& let Some(facts) = git_probe(dir)
 	{
@@ -355,7 +304,7 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 		// the tree stays home; otherwise fall through and ingest it raw.
 		let preserved = preserve.and_then(|p| p(dir, &facts));
 		if preserved.is_some() || facts.remote.is_some() {
-			let mut bytes = du(dir);
+			let (mut bytes, mut files) = du_all(dir);
 			if preserved.is_some() {
 				// Dirty files aren't in the bundle — they ride the regular
 				// ingest, so uncommitted work doesn't die with the laptop
@@ -370,6 +319,7 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 						continue;
 					}
 					bytes = bytes.saturating_sub(md.len());
+					files = files.saturating_sub(1);
 					w.files.push(FileMeta {
 						rel: rel_str(root, &abs),
 						abs,
@@ -383,6 +333,7 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 			w.receipts.push(ReceiptLine::Git {
 				rel: rel_str(root, dir),
 				bytes,
+				files,
 				remote: facts.remote.unwrap_or_default(),
 				commit: facts.commit,
 				dirty: facts.dirty,
@@ -430,10 +381,15 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 			});
 			w.receipts.push(ReceiptLine::Symlink { rel, target });
 		} else if ft.is_dir() {
-			if let Some(rule) = skip_rule(root, &abs) {
-				let bytes = du(&abs);
+			if let Some(rule) = crate::rules::matching(root, &abs) {
+				let (bytes, files) = du_all(&abs);
 				w.skipped_bytes += bytes;
-				w.receipts.push(ReceiptLine::Named { rule, rel, bytes });
+				w.receipts.push(ReceiptLine::Named {
+					rule,
+					rel,
+					bytes,
+					files,
+				});
 			} else {
 				visit(root, &abs, w, preserve);
 			}
@@ -456,21 +412,6 @@ fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
 			w.receipts.push(ReceiptLine::Special { rel });
 		}
 	}
-}
-
-/// Does this directory match a named-reproducible rule?
-fn skip_rule(root: &Path, dir: &Path) -> Option<&'static str> {
-	let rel = dir.strip_prefix(root).ok()?;
-	let comps: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
-	RULES.iter().find_map(|r| {
-		let pat: Vec<&str> = r.pattern.split('/').collect();
-		(comps.len() >= pat.len()
-			&& comps[comps.len() - pat.len()..] == pat[..]
-			&& r
-				.sibling
-				.is_none_or(|s| dir.parent().is_some_and(|p| p.join(s).exists())))
-		.then_some(r.pattern)
-	})
 }
 
 /// The git rule's facts: the upstream (when there is one), where HEAD
@@ -526,27 +467,31 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// Bytes under a subtree we're not carrying — files only, symlinks not
 /// followed, unreadable corners count as zero (they weren't going anywhere
 /// either).
-pub(crate) fn du(dir: &Path) -> u64 {
-	let Ok(rd) = fs::read_dir(dir) else { return 0 };
-	rd.filter_map(|e| e.ok())
-		.map(|e| {
-			let Ok(ft) = e.file_type() else { return 0 };
-			if ft.is_dir() {
-				du(&e.path())
-			} else if ft.is_file() {
-				e.metadata().map(|m| m.len()).unwrap_or(0)
-			} else {
-				0
-			}
-		})
-		.sum()
+pub(crate) fn du(dir: &Path) -> u64 { du_all(dir).0 }
+
+/// [`du`] plus a file count — the rehearsal's "how many" beside the bytes
+pub(crate) fn du_all(dir: &Path) -> (u64, u64) {
+	let Ok(rd) = fs::read_dir(dir) else {
+		return (0, 0);
+	};
+	rd.filter_map(|e| e.ok()).fold((0, 0), |(b, n), e| {
+		let Ok(ft) = e.file_type() else { return (b, n) };
+		if ft.is_dir() {
+			let (db, dn) = du_all(&e.path());
+			(b + db, n + dn)
+		} else if ft.is_file() {
+			(b + e.metadata().map(|m| m.len()).unwrap_or(0), n + 1)
+		} else {
+			(b, n)
+		}
+	})
 }
 
 /// Hashes every file that the previous manifest can't vouch for —
 /// unchanged `(size, mtime)` reuses the recorded hash. Parallel, streamed,
 /// disk-bound. Files that fail to read move to the receipt. Returns
 /// `(hashed, reused)`.
-fn hash_all(
+pub(crate) fn hash_all(
 	walked: &mut Walked,
 	prev: &HashMap<String, (u64, u64, Option<String>)>,
 ) -> (usize, usize) {
@@ -685,9 +630,9 @@ fn write_receipt(
 	)?;
 	for line in lines {
 		match line {
-			ReceiptLine::Named { rule, rel, bytes } => {
-				writeln!(w, "skip\t{rule}\t{rel}\t{bytes}")?
-			},
+			ReceiptLine::Named {
+				rule, rel, bytes, ..
+			} => writeln!(w, "skip\t{}\t{rel}\t{bytes}", rule.pattern)?,
 			ReceiptLine::Git {
 				rel,
 				bytes,
@@ -695,6 +640,7 @@ fn write_receipt(
 				commit,
 				dirty,
 				preserved,
+				..
 			} => {
 				write!(
 					w,

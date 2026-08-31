@@ -24,6 +24,7 @@ pub mod oplog;
 pub mod plan;
 pub mod probe;
 pub mod spine;
+pub mod taken;
 pub mod task;
 pub mod tool;
 pub mod tree;
@@ -50,6 +51,13 @@ pub struct Media {
 	///
 	/// Note: this is not the image's metadata creation time
 	pub created: u64,
+
+	/// When this was captured, off the date ladder ([`taken`]): EXIF/
+	/// container metadata, or a filename pattern — never mtime, never
+	/// ingest time. `None` is an honest "undated". Additive: savefiles
+	/// and spines from before the ladder load as undated and backfill.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub taken: Option<taken::Taken>,
 }
 
 /// Where a record lives (docs/anchor.md, "Tiers"): the gallery
@@ -140,16 +148,48 @@ impl<'de> Deserialize<'de> for Tier {
 		})
 	}
 }
+/// One place's share of the ledger: how many records, how many original
+/// bytes.
+#[derive(Default, Serialize, Clone, Copy)]
+pub struct PlaceStats {
+	pub count: u64,
+	pub size: u64,
+}
+/// Derived bytes — rebuildable, so counted apart.
+#[derive(Default, Serialize, Clone, Copy)]
+pub struct ConversionStats {
+	pub size: u64,
+}
+
 #[derive(Default, Serialize)]
 pub struct MediaStats {
-	/// The size, in bytes
+	/// The quota's number, kept meaning exactly what it always has: the
+	/// gallery's originals plus their conversions. The attic never counts
+	/// here — back-compat for every existing consumer.
 	pub size: u64,
+	/// The gallery: curated records, original bytes.
+	pub gallery: PlaceStats,
+	/// The attic: kept records, original bytes.
+	pub stowed: PlaceStats,
+	/// Cache/derived bytes across all this user's records.
+	pub conversions: ConversionStats,
 }
 impl std::ops::Add<Self> for MediaStats {
 	type Output = Self;
 	fn add(self, rhs: Self) -> Self::Output {
 		Self {
 			size: self.size + rhs.size,
+			gallery: PlaceStats {
+				count: self.gallery.count + rhs.gallery.count,
+				size: self.gallery.size + rhs.gallery.size,
+			},
+			stowed: PlaceStats {
+				count: self.stowed.count + rhs.stowed.count,
+				size: self.stowed.size + rhs.stowed.size,
+			},
+			conversions: ConversionStats {
+				size: self.conversions.size + rhs.conversions.size,
+			},
 		}
 	}
 }
@@ -159,8 +199,17 @@ impl From<&LockedWeak<Media>> for MediaStats {
 			.upgrade()
 			.map(|v| {
 				let v = v.read().unwrap();
+				let versions = v.versions.values().fold(0, |a, v| a + v.meta.size);
+				let place = PlaceStats {
+					count: 1,
+					size: v.meta.size,
+				};
+				let curated = v.tier.is_curated();
 				Self {
-					size: v.meta.size + v.versions.values().fold(0, |a, v| a + v.meta.size),
+					size: if curated { v.meta.size + versions } else { 0 },
+					gallery: if curated { place } else { Default::default() },
+					stowed: if curated { Default::default() } else { place },
+					conversions: ConversionStats { size: versions },
 				}
 			})
 			.unwrap_or_default()
@@ -258,6 +307,15 @@ pub struct DB {
 	/// Reverse of `claims`, rebuilt on load: what each referrer points at,
 	/// so a reconcile drops exactly the stale half of an edit.
 	by_claim: HashMap<ClaimSource, BTreeSet<MediaId>>,
+	/// Claim sources whose records are publicly readable — the share
+	/// closure's media half. A grant, not the `shared` bit (see
+	/// [`DB::public_readable`]); persisted and journaled like claims.
+	public_sources: BTreeSet<ClaimSource>,
+
+	/// `(ts, id)` per owner — the timeline's index, dated records only.
+	/// Derived from the records at load (like `by_hash`); its on-disk
+	/// mirror is the spine's `taken` table.
+	by_taken: HashMap<String, BTreeSet<(i64, MediaId)>>,
 
 	/// The tree (docs/anchor.md, "The spine"): `hosts/` provenance trees
 	/// this wave, `tree/` (the canonical, human-owned one) in M3.
@@ -319,11 +377,45 @@ impl Default for DB {
 			by_hash: Default::default(),
 			claims: Default::default(),
 			by_claim: Default::default(),
+			public_sources: Default::default(),
+			by_taken: Default::default(),
 			tree: Default::default(),
 			task_queue: Default::default(),
 			spine: None,
 		}
 	}
+}
+
+/// The caretaker's numbers (`GET /media/breakdown`): the household's
+/// bytes by place, person and machine. Computed from the in-memory
+/// indexes — no file is visited.
+#[derive(Default, Serialize)]
+pub struct Breakdown {
+	pub places: Places,
+	pub people: Vec<PersonUse>,
+	pub machines: Vec<MachineUse>,
+}
+/// Household-wide, deduped by record (a record with three owners is one
+/// record here).
+#[derive(Default, Serialize)]
+pub struct Places {
+	pub gallery: PlaceStats,
+	pub stowed: PlaceStats,
+	pub conversions: ConversionStats,
+}
+/// One member's original bytes, by wing. Dedup'd records count for each
+/// of their owners — each of them holds the file.
+#[derive(Serialize)]
+pub struct PersonUse {
+	pub user: String,
+	pub gallery_size: u64,
+	pub stowed_size: u64,
+}
+/// One `hosts/` root: the deduped blob bytes reachable under it.
+#[derive(Serialize)]
+pub struct MachineUse {
+	pub host: String,
+	pub size: u64,
 }
 
 #[derive(Serialize)]

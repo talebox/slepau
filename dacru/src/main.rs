@@ -33,7 +33,7 @@ use dacru::{
 	canon::TreeRoom,
 	facets::{FacetRooms, NodeFacets},
 	hosts::HostsRoom,
-	ingest, node_url, watch,
+	ingest, node_url, rehearse, watch,
 };
 use fs::DacruFs;
 use world::World;
@@ -67,7 +67,20 @@ enum Cmd {
 	},
 	/// Read a folder and send it to your node — a manifest and a receipt
 	/// stay behind, and running it again picks up where it left off
-	Ingest { dir: PathBuf },
+	Ingest {
+		dir: PathBuf,
+		/// Skip the first-time summary and prompt
+		#[arg(long)]
+		yes: bool,
+	},
+	/// The dry run: the same walk and skip ladder, nothing uploaded,
+	/// nothing written — see the plan before you commit
+	Rehearse {
+		dir: PathBuf,
+		/// Skip hashing — quicker, but no already-on-your-node line
+		#[arg(long)]
+		fast: bool,
+	},
 	/// The cutover ceremony: verify every byte is on your node, then swap
 	/// the folder for a window into the mount — originals to your trash
 	Adopt {
@@ -113,7 +126,8 @@ fn main() {
 	let code = match cli.cmd {
 		Cmd::Login { user, node } => login(&data, &user, node),
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
-		Cmd::Ingest { dir } => ingest::run(&data, &dir),
+		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
+		Cmd::Rehearse { dir, fast } => rehearse::run(&data, &dir, fast),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
 		Cmd::Logout => logout(&data),

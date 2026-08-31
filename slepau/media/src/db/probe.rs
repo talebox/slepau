@@ -109,10 +109,12 @@ pub struct Probe {
 	/// property of the source, not of the request.
 	pub has_cover: bool,
 	pub kind: SourceKind,
-	/// EXIF `DateTimeOriginal`, seconds since epoch — when the camera says
-	/// the shot was taken. The librarian's best date fact (`docs/lanli.md`),
-	/// and it rides the *probe* because the EXIF blob itself never touches
-	/// the savefile (`FileMeta::exif` is `#[serde(skip)]`).
+	/// When the shot was taken, seconds since epoch: EXIF
+	/// `DateTimeOriginal`, or for av containers their creation time. The
+	/// librarian's best date fact (`docs/lanli.md`) and the date ladder's
+	/// top rung ([`super::taken`]); it rides the *probe* because the EXIF
+	/// blob itself never touches the savefile (`FileMeta::exif` is
+	/// `#[serde(skip)]`).
 	pub taken: Option<u64>,
 }
 impl Probe {
@@ -142,9 +144,10 @@ pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe>
 		}),
 	};
 	// The taken date is read whatever the kind turned out to be — a raw the
-	// raster reader couldn't measure still knows when it was shot
+	// raster reader couldn't measure still knows when it was shot. EXIF
+	// first; a container date the av probe already found stands otherwise.
 	probe.map(|mut p| {
-		p.taken = exif.and_then(exif_taken);
+		p.taken = exif.and_then(exif_taken).or(p.taken);
 		p
 	})
 }
@@ -165,7 +168,7 @@ fn exif_taken(exif: &Exif) -> Option<u64> {
 /// Midnight of a civil date as seconds since epoch (days-from-civil,
 /// Hinnant's algorithm). `None` before 1970 — a pre-epoch EXIF date is a
 /// broken camera clock, not a fact worth a negative number.
-fn civil_secs(y: i64, m: i64, d: i64) -> Option<u64> {
+pub(crate) fn civil_secs(y: i64, m: i64, d: i64) -> Option<u64> {
 	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
 		return None;
 	}
@@ -291,6 +294,26 @@ struct FfDisposition {
 #[derive(Deserialize)]
 struct FfFormat {
 	duration: Option<String>,
+	tags: Option<FfTags>,
+}
+#[derive(Deserialize)]
+struct FfTags {
+	creation_time: Option<String>,
+}
+
+/// A container's `creation_time` (`2019-07-12T18:30:00.000000Z`) as
+/// seconds since epoch. The date, and the time when one follows; the
+/// fraction and any zone suffix are ignored (read as UTC — as honest as
+/// a camera's container gets).
+fn iso_secs(s: &str) -> Option<u64> {
+	let field = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+	let mut secs = civil_secs(field(0..4)?, field(5..7)?, field(8..10)?)?;
+	if let (Some(h), Some(m), Some(sec)) = (field(11..13), field(14..16), field(17..19)) {
+		if h < 24 && m < 60 && sec < 60 {
+			secs += (h * 3600 + m * 60 + sec) as u64;
+		}
+	}
+	Some(secs)
 }
 
 fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
@@ -334,15 +357,16 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		s.and_then(|s| s.bit_rate.as_ref())
 			.and_then(|b| b.parse::<u64>().ok())
 	};
+	let format = ff.format;
 	Some(Probe {
 		fps: video
 			.and_then(|v| v.avg_frame_rate.as_deref())
 			.and_then(parse_rate),
 		width: video.and_then(|v| v.width),
 		height: video.and_then(|v| v.height),
-		duration: ff
-			.format
-			.and_then(|f| f.duration)
+		duration: format
+			.as_ref()
+			.and_then(|f| f.duration.as_ref())
 			.and_then(|d| d.parse::<f32>().ok()),
 		c_v: video.and_then(|v| v.codec_name.clone()),
 		c_a: audio.and_then(|a| a.codec_name.clone()),
@@ -352,7 +376,12 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		has_audio: audio.is_some(),
 		has_cover: streams.iter().any(|s| attached_pic(&s)),
 		kind,
-		taken: None,
+		// The container's creation time: what a phone's video has instead
+		// of EXIF
+		taken: format
+			.and_then(|f| f.tags)
+			.and_then(|t| t.creation_time)
+			.and_then(|t| iso_secs(&t)),
 	})
 }
 
@@ -402,7 +431,12 @@ pub async fn probe_sweep(
 			.ok()
 			.flatten();
 			let mut filled = false;
-			if let Some(m) = db.read().unwrap().get(id) {
+			// The guard must not live into this block: `set_taken` below takes
+			// the write lock, and an `if let` scrutinee's read guard survives
+			// the then-branch — a self-deadlock that parks a writer and (the
+			// lock preferring writers) wedges every reader behind it.
+			let media = db.read().unwrap().get(id);
+			if let Some(m) = media {
 				{
 					let mut m = m.write().unwrap();
 					if m.meta.probe.is_none() {
@@ -416,6 +450,19 @@ pub async fn probe_sweep(
 					// Derived facts — the row updates, no journal entry; a
 					// crash just means one re-probe
 					db.read().unwrap().persist_media(&m, false);
+					// The date ladder rides the fresh probe: capture metadata
+					// first, the name second — never mtime (`super::taken`)
+					let derived = {
+						let m = m.read().unwrap();
+						if m.taken.is_none() {
+							super::taken::derive(&m.meta, &m.name)
+						} else {
+							None
+						}
+					};
+					if derived.is_some() {
+						db.write().unwrap().set_taken(id, derived);
+					}
 				}
 			}
 			if filled {
@@ -659,6 +706,15 @@ mod test {
 		if extract::available("pdfinfo") {
 			assert_eq!(probe.pages, Some(1));
 		}
+	}
+
+	#[test]
+	fn container_dates_parse_and_refuse_garbage() {
+		assert_eq!(iso_secs("2019-07-12T18:30:00.000000Z"), Some(1_562_956_200));
+		// The date alone still answers midnight
+		assert_eq!(iso_secs("2019-07-12"), Some(1_562_889_600));
+		assert_eq!(iso_secs("not a date"), None);
+		assert_eq!(iso_secs("1969-12-31T23:00:00Z"), None, "pre-epoch refused");
 	}
 
 	#[test]

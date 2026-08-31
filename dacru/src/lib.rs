@@ -24,6 +24,8 @@ pub(crate) mod clock;
 pub mod facets;
 pub mod hosts;
 pub mod ingest;
+pub mod rehearse;
+pub(crate) mod rules;
 pub mod send;
 pub mod watch;
 

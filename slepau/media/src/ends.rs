@@ -59,12 +59,13 @@ pub async fn media_get(
 	let path;
 	let mut version = query.version;
 	let wants_raw = query.raw.as_deref() == Some("true");
-	// The public tier: a share link, or nothing. An id is not a
-	// credential, so a logged-out request only reaches media its owner
-	// published (`Media::shared`). 404 and not 403: whether an id exists
-	// is itself the owner's business.
+	// The public tier: a share link, a public-claim grant, or nothing. An
+	// id is not a credential, so a logged-out request only reaches media
+	// its owner published (`Media::shared`) — or that a publicly shared
+	// referrer (a shared note) claims: `DB::public_readable`. 404 and not
+	// 403: whether an id exists is itself the owner's business.
 	let is_guest = user_claims.user == "public";
-	if is_guest && !db.read().unwrap().is_shared(id) {
+	if is_guest && !db.read().unwrap().public_readable(id) {
 		return Err(
 			(
 				StatusCode::NOT_FOUND,
@@ -560,6 +561,65 @@ pub async fn media_refs(
 	Ok(Json(db.referenced_by(id)))
 }
 
+/// How many ids one batched refs ask may carry.
+const REFS_BATCH_CAP: usize = 512;
+
+/// A batched backlinks ask: which media ids to look up.
+#[derive(Deserialize)]
+pub struct RefsIn {
+	ids: Vec<MediaId>,
+}
+
+/// [`media_refs`], batched (`POST /media/refs`): answers
+/// `{id: [ClaimSource, …]}` for every asked id the caller owns that
+/// anything still points at. Ids that aren't theirs — or aren't known —
+/// drop silently, and empty answers drop too.
+pub async fn media_refs_batch(
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Json(body): Json<RefsIn>,
+) -> Result<impl IntoResponse, Response> {
+	if user_claims.user == "public" {
+		return Err(DbError::AuthError.into_response());
+	}
+	if body.ids.len() > REFS_BATCH_CAP {
+		return Err(
+			(
+				StatusCode::BAD_REQUEST,
+				format!("At most {REFS_BATCH_CAP} ids per ask."),
+			)
+				.into_response(),
+		);
+	}
+	let db = db.read().unwrap();
+	let mut out = serde_json::Map::new();
+	for id in body.ids {
+		if !db.is_owner(id, &user_claims.user) {
+			continue;
+		}
+		let refs = db.referenced_by(id);
+		if refs.is_empty() {
+			continue;
+		}
+		out.insert(id.to_quint(), serde_json::json!(refs));
+	}
+	Ok(Json(serde_json::Value::Object(out)))
+}
+
+/// The caretaker's numbers (`GET /media/breakdown`): household bytes by
+/// place, person and machine. Admins only — this door sees every user.
+pub async fn breakdown(
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	if !user_claims.admin {
+		return Err(DbError::AuthError);
+	}
+	log_actor("media_breakdown", ip.0, &user_claims.user);
+	Ok(Json(db.read().unwrap().breakdown()))
+}
+
 /// One referrer's statement, from [`crate::db::DB::reconcile_claims`]'s
 /// point of view: which media each of the caller's records references.
 #[derive(Deserialize)]
@@ -568,6 +628,12 @@ pub struct ClaimsIn {
 	#[serde(default)]
 	full: bool,
 	refs: std::collections::HashMap<String, std::collections::BTreeSet<MediaId>>,
+	/// The subset of my source ids whose records are publicly readable —
+	/// the share closure's media half (`DB::reconcile_public`). Same
+	/// semantics as `refs` + `full`: with `full: true` the set is
+	/// authoritative, and absent means none are.
+	#[serde(default)]
+	public: Option<std::collections::BTreeSet<String>>,
 }
 
 /// The reference registry's write door: `service` states its referrers.
@@ -586,10 +652,23 @@ pub async fn claims_post(
 		return Err(DbError::AuthError);
 	}
 
+	let named: std::collections::BTreeSet<String> = body.refs.keys().cloned().collect();
 	let removed = db
 		.write()
 		.unwrap()
 		.reconcile_claims(&service, body.refs, body.full);
+	// The grants ride the same statement: authoritative under `full`
+	// (absent = none are public), incremental otherwise — and an
+	// incremental call that says nothing about `public` changes nothing.
+	if body.full || body.public.is_some() {
+		db.write().unwrap().reconcile_public(
+			&service,
+			&named,
+			body.public.unwrap_or_default(),
+			body.full,
+		);
+		log_actor("media_public_set", ip.0, &service);
+	}
 	// A reconcile is many statements on the batch lane — one fsync here
 	db.read().unwrap().persist_barrier();
 
@@ -937,11 +1016,15 @@ pub async fn media_post(
 				.flatten();
 	}
 
+	// The date ladder, at the door: the fresh probe's capture date, or a
+	// name pattern — never mtime (`crate::db::taken`)
+	let taken = crate::db::taken::derive(&meta, &name);
 	let media = db.write().unwrap().add(
 		Media {
 			id,
 			name,
 			meta,
+			taken,
 			..Default::default()
 		},
 		user_claims.user.clone(),
@@ -1500,5 +1583,188 @@ mod tests {
 		assert!(db.read().unwrap().is_shared(id));
 		assert!(patch("alice", false).await.is_ok());
 		assert!(!db.read().unwrap().is_shared(id));
+	}
+
+	/// The share closure's media half, at the door: a kept record claimed
+	/// by a public source is anonymously readable — exactly the shared
+	/// read, no new work — and the grant closing (either half) closes it.
+	#[tokio::test]
+	async fn a_public_claim_opens_a_kept_record_to_the_logged_out() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 46, false);
+		db.read().unwrap().get(id).unwrap().write().unwrap().tier = Tier::Kept;
+
+		// Unclaimed kept: dark, raw included
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND
+		);
+
+		// A shared note claims it: the service states the claim and the
+		// public subset in one statement (`/claims/chunk` semantics)
+		db.write().unwrap().reconcile_claims(
+			"chunk",
+			[("note1".to_string(), [id].into())].into(),
+			false,
+		);
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND,
+			"a claim alone is not a grant"
+		);
+		db.write().unwrap().reconcile_public(
+			"chunk",
+			&["note1".into()].into(),
+			["note1".into()].into(),
+			false,
+		);
+		let queued = db.read().unwrap().tasks_len();
+		let r = get(&db, id, "public", Default::default()).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			queued,
+			"a grant-read never schedules planner work"
+		);
+		assert!(
+			!db.read().unwrap().is_shared(id),
+			"the wall stands: kept has no bit to flip"
+		);
+
+		// Public flips off: closed
+		db.write().unwrap().reconcile_public(
+			"chunk",
+			&["note1".into()].into(),
+			Default::default(),
+			false,
+		);
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND
+		);
+
+		// Granted again, then the claim itself goes: closed again
+		db.write().unwrap().reconcile_public(
+			"chunk",
+			&["note1".into()].into(),
+			["note1".into()].into(),
+			false,
+		);
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::OK
+		);
+		db.write().unwrap().reconcile_claims(
+			"chunk",
+			[("note1".to_string(), [].into())].into(),
+			false,
+		);
+		assert_eq!(
+			get(&db, id, "public", Default::default()).await.status(),
+			StatusCode::NOT_FOUND,
+			"the claim going away closes the read"
+		);
+	}
+
+	/// The wire shape: `public` is additive and optional on `ClaimsIn`.
+	#[test]
+	fn claims_in_reads_the_public_field() {
+		let c: ClaimsIn =
+			serde_json::from_str(r#"{"refs":{"note1":[]},"public":["note1"],"full":true}"#)
+				.unwrap();
+		assert!(c.full);
+		assert!(c.public.unwrap().contains("note1"));
+		// A statement from before the field existed parses unchanged
+		let c: ClaimsIn = serde_json::from_str(r#"{"refs":{}}"#).unwrap();
+		assert!(c.public.is_none());
+	}
+
+	/// The batched backlinks door: owned ids with claims answer, the rest
+	/// drop silently, and the cap refuses politely.
+	#[tokio::test]
+	async fn batched_refs_answer_the_owners_claimed_ids_only() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let claimed = seed(&db, 47, false);
+		let quiet = seed(&db, 48, false); // owned, but nothing points at it
+		let hers = db
+			.write()
+			.unwrap()
+			.add(
+				Media {
+					id: 49u64.into(),
+					..Default::default()
+				},
+				"nina".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		db.write().unwrap().reconcile_claims(
+			"chunk",
+			[("note1".to_string(), [claimed, hers].into())].into(),
+			false,
+		);
+
+		let ask = |ids: Vec<MediaId>, as_user: &str| {
+			let db = db.clone();
+			let user = user(as_user);
+			async move {
+				media_refs_batch(Extension(user), Extension(db), Json(RefsIn { ids })).await
+			}
+		};
+
+		let r = ask(vec![claimed, quiet, hers, 999u64.into()], "alice")
+			.await
+			.unwrap()
+			.into_response();
+		assert_eq!(r.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+		let map = v.as_object().unwrap();
+		assert_eq!(map.len(), 1, "only the owned, claimed id answers");
+		assert_eq!(
+			map[&claimed.to_quint()],
+			serde_json::json!([{"service": "chunk", "id": "note1"}])
+		);
+
+		// The logged-out have no backlinks to ask about
+		assert!(ask(vec![claimed], "public").await.is_err());
+
+		// The cap refuses, politely
+		let too_many: Vec<MediaId> = (0..600u64).map(Into::into).collect();
+		let r = ask(too_many, "alice").await.map(|_| ()).unwrap_err();
+		assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+	}
+
+	/// The breakdown door is the caretaker's alone.
+	#[tokio::test]
+	async fn the_breakdown_is_for_admins_only() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		seed(&db, 50, false);
+
+		let ask = |claims: UserClaims| {
+			let db = db.clone();
+			async move { breakdown(test_ip(), Extension(db), Extension(claims)).await }
+		};
+		assert!(ask(user("alice")).await.is_err(), "a member is refused");
+		assert!(ask(user("public")).await.is_err());
+
+		let mut admin = user("boss");
+		admin.admin = true;
+		let r = ask(admin).await.unwrap().into_response();
+		assert_eq!(r.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+		assert_eq!(v["places"]["gallery"]["count"], serde_json::json!(1));
+		assert!(v["people"].as_array().is_some());
+		assert!(v["machines"].as_array().is_some());
 	}
 }

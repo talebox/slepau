@@ -348,9 +348,9 @@ export def "test fed" [
 		# lists no `addrs`, and a 307 to a box nobody can dial is worse than a
 		# replica. Both real boxes carry an address now (the blob plane needs
 		# one to push a claim to), so the Pi is what keeps that third rule
-		# honest; see `FED_PI` in fed.nu.
+		# honest; its name comes off the lane, derived from its minted key.
 		let northern = $"($north.name)-babab"
-		let southern = $"($FED_PI)-babab"
+		let southern = $"(($lane.nodes | get $FED_PI_BOX | get name))-babab"
 		let away = (fed_x $south.door $northern)
 		$bad = $bad + (fed_check "south 307s a northern id home"
 			($away.status == 307 and ($away.location | str starts-with $north.door))
@@ -796,20 +796,20 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	# exception instead it would hand north's history to a box that is about to
 	# drive away, which is the one thing a pin must never be able to do.
 	let demotions = ($FED_BOXES | each {|b| fed_log_count $t $b "has lost the pen" } | math sum)
-	let pinned = (fed_pin $t north $FED_PI $pen --closure --profile $lane.profile)
-	let pins = (fed_pins $t north $FED_PI --profile $lane.profile)
+	let pinned = (fed_pin $t north $pi.name $pen --closure --profile $lane.profile)
+	let pins = (fed_pins $t north $pi.name --profile $lane.profile)
 	let pinned_names = ($pins | each {|p| $p.dataset } | str join ", ")
 	$bad = $bad + (fed_check "the pin is one placement line on the Pi's node entry"
 		($pinned.ok and ($pins | any {|p| $p.dataset == $pen and $p.closure }))
-		$"($FED_PI) pins ($pins | length): ($pinned_names)")
+		$"($pi.name) pins ($pins | length): ($pinned_names)")
 
 	# …and it travels like any other doc, which is what makes it *placement* and
 	# not local config: the campsite learns what it is holding from the family.
 	let arrived = (fed_until --within (wire_round) {
-		((fed_pins $t $FED_PI_BOX $FED_PI --profile $lane.profile) | is-not-empty)
+		((fed_pins $t $FED_PI_BOX $pi.name --profile $lane.profile) | is-not-empty)
 	})
 	$bad = $bad + (fed_check "…and reaches the Pi on the wire, not by hand" $arrived
-		$"the campsite reads ((fed_pins $t $FED_PI_BOX $FED_PI --profile $lane.profile) | length) pin\(s\)")
+		$"the campsite reads ((fed_pins $t $FED_PI_BOX $pi.name --profile $lane.profile) | length) pin\(s\)")
 	$bad = $bad + (fed_check "…and moves no pen: nobody is fenced, nobody demotes"
 		((fed_owner $t north $pen --profile $lane.profile) == $north.name
 			and (fed_owner $t $FED_PI_BOX $pen --profile $lane.profile) == $north.name
@@ -905,12 +905,12 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 		--json {user: $FED_USER, pass: $FED_PASS})
 	$bad = $bad + (fed_check "…and the campsite mints nothing: there is no auth to reach"
 		($fresh.status != 200) $"($fresh.status) at the Pi's door")
-	# The Pi lists no `addrs`, so `web.rs` resolves a `ridif-…` here instead of
+	# The Pi lists no `addrs`, so `web.rs` resolves one of its ids here instead of
 	# 307ing it at a box nobody can dial. A *northern* id is still a 307 for the
 	# first two minutes of any partition — see the pending below.
 	$bad = $bad + (fed_check "…and serves the campsite's own ids while home is dark"
-		(fed_serves $pi.door $"($FED_PI)-babab" --cookie $session)
-		$"/x/($FED_PI)-babab at ($pi.door)")
+		(fed_serves $pi.door $"($pi.name)-babab" --cookie $session)
+		$"/x/($pi.name)-babab at ($pi.door)")
 
 	# **Staged is not owned.** An HTTP `PUT /chunks` carries no client-minted op
 	# id, and `common::stage::Ask.journaled` is a *condition* of staging — so the
@@ -997,10 +997,10 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	# it just may not be counted for durability, and the plan names this exact
 	# command.
 	let was = (fed_epoch $t north --profile $lane.profile)
-	let out = (fed_checkout $t north $pen $FED_PI --profile $lane.profile)
+	let out = (fed_checkout $t north $pen $pi.name --profile $lane.profile)
 	let now = (fed_epoch $t north --profile $lane.profile)
 	$bad = $bad + (fed_check "`checkout --to <pi>` moves the pen, and costs exactly one epoch"
-		($out.ok and (fed_owner $t north $pen --profile $lane.profile) == $FED_PI
+		($out.ok and (fed_owner $t north $pen --profile $lane.profile) == $pi.name
 			and $now == $was + 1)
 		$"'($pen)' → ((fed_owner $t north $pen --profile $lane.profile)), epoch ($was) → ($now)")
 
@@ -1015,7 +1015,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	let fenced = (fed_until --within (wire_round) { (fed_write $north.door).status == 409 })
 	let refusal = (fed_write $north.door)
 	$bad = $bad + (fed_check "the Pi holds the pen for real: it takes the write, home refuses it"
-		($cabin and $fenced and ($refusal.body | str contains $FED_PI))
+		($cabin and $fenced and ($refusal.body | str contains $pi.name))
 		$"the Pi ((fed_write $pi.door).status), home ($refusal.status) ($refusal.body)")
 
 	# …and back again, while still connected. `plan_move`'s `returning` branch
@@ -1025,10 +1025,10 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	# ceremony's cost and not the wire's latency; north's side is `$restored`.
 	let back = (fed_checkout $t $FED_PI_BOX $pen $north.name --profile $lane.profile)
 	let restored = (fed_until --within (wire_round) { (fed_write $north.door).status != 409 })
-	let still_pinned = ((fed_pins $t north $FED_PI --profile $lane.profile) | is-not-empty)
+	let still_pinned = ((fed_pins $t north $pi.name --profile $lane.profile) | is-not-empty)
 	$bad + (fed_check "…and back again: one epoch each way, and the pin outlives the pen"
 		($back.ok and $restored and $still_pinned
 			and (fed_owner $t north $pen --profile $lane.profile) == $north.name
 			and (fed_epoch $t $FED_PI_BOX --profile $lane.profile) == $now + 1)
-		$"'($pen)' back with ($north.name) at epoch ((fed_epoch $t $FED_PI_BOX --profile $lane.profile)); the pin stayed")
+		$"ok ($back.ok), restored ($restored), pinned ($still_pinned), owner at north \"((fed_owner $t north $pen --profile $lane.profile))\", the Pi at epoch ((fed_epoch $t $FED_PI_BOX --profile $lane.profile)) — ($back.out | str trim)")
 }

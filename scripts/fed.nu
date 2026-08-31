@@ -86,12 +86,6 @@ export const FED_NODES = [north south]
 # runs" rule north and south follow.
 export const FED_PI_BOX = "campsite"
 
-# The Pi's one quint **in the doc**. Chosen rather than derived, which is
-# legal: `Doc::check` asks only that a node name be one proquint and that no
-# two nodes share a key, and `Fed::me` finds a box by its **key**, never by
-# its name. Fixed rather than minted so the id shapes the lane asks about
-# (`ridif-babab`, in M1's `/x/` checks) can be written down.
-export const FED_PI = "ridif"
 
 # Every box this lane can raise, in the order everything iterates them.
 #
@@ -235,22 +229,10 @@ export def fed_env [t: string, node: string, name?: string]: nothing -> record {
 	if $node == $FED_PI_BOX {
 		$e = ($e | merge {TALEBOX_STAGE: "1"})
 	}
-	for name in [auth chunk media vreji] {
-		let p = ($name | str uppercase)
-		let port = ($ports | get $name)
-		$e = ($e | merge {
-			$"($p)_SOCKET": $"127.0.0.1:($port)"
-			$"($p)_URL": $"http://localhost:($port)"
-		})
-		# vreji has no db of its own; its records are sonnerie's
-		if $name != "vreji" {
-			$e = ($e | merge {
-				$"($p)_DB_PATH": $"($home)/($name).db.json"
-				$"($p)_CACHE_PATH": $"($home)/($name).cache.json"
-				$"($p)_DB_BACKUP_FOLDER": $"($home)/($name)_back"
-			})
-		}
-	}
+	# The per-service table is stack.nu's `node_service_env` — one copy for
+	# every lane (docs/dedup_2026-08-30.md, item 1.1). This box's DB_PATH_LOG
+	# above stays: the node's vreji folder is per-box, not per-service.
+	$e = ($e | merge (node_service_env $home $ports))
 	# **chunk's pen has a prefix here, and a chapter-2 box's does not.**
 	#
 	# Ownership follows the prefix (`common::federation::Doc::owner_of`): the
@@ -267,10 +249,7 @@ export def fed_env [t: string, node: string, name?: string]: nothing -> record {
 	if ($name | is-not-empty) {
 		$e = ($e | merge {CHUNK_POOL_DATASET: $"($name)/chunk"})
 	}
-	$e | merge {
-		MEDIA_MEDIA_FOLDER: $"($home)/media"
-		MEDIA_CACHE_FOLDER: $"($home)/media_cache"
-	}
+	$e
 }
 
 # One box's node process, in the background, with its log **appended** to.
@@ -407,7 +386,7 @@ def fed_join_body [
 		'caps = ["member"]'
 		"weight = 1"
 		""
-		$"[nodes.($FED_PI)]"
+		$"[nodes.((fed_name $pi))]"
 		"# The camping-trip Pi (docs/talebox_plan.md, walkthrough 5). A real box"
 		"# with a real minted key, in a third household, that nothing starts until"
 		"# somebody drives to a campsite (`fed pi up`). Mobile, and so with no"
@@ -417,7 +396,8 @@ def fed_join_body [
 		"# rather than 307'd at a box nobody can reach, and a `mobile` node is"
 		"# excluded from `placement_nodes()` entirely — pins hold, never count — so"
 		"# `copies` below still means the two real households and not three."
-		"# The name is chosen, not derived; `Fed::me` matches on the key below."
+		"# The name is derived from the key below, like every node's: `Doc::check`"
+		"# refuses a doc that names a key off its key."
 		"addrs = []"
 		$"node_pk = \"(fed_node_pk $pi)\""
 		$"household = \"($FED_PI_BOX)\""
@@ -492,7 +472,7 @@ export def "fed join" [
 		}
 	}
 	{north: (fed_name $north), south: (fed_name $south), epoch: (fed_epoch $t south --profile $profile), addr: $addr}
-	| insert $FED_PI_BOX $FED_PI
+	| insert $FED_PI_BOX (fed_name $pi)
 }
 
 # Is the box's own listener answering right now? `/version` is the node's,
@@ -576,7 +556,14 @@ export def "fed up" [
 	}
 
 	for box in $started {
-		fed_spawn $t $box ($doc | get $box) --profile $profile
+		# The campsite's chunk carries *home's* pen, not a prefix of its own:
+		# the campers bring north's notes (docs/talebox_plan.md, walkthrough 5
+		# — "a shared stage + pinned holder"), so a write at its door is a
+		# write to a dataset it doesn't own, which is the whole posture the
+		# stage legs assert. Its own prefix would make every write local and
+		# the fence unreachable.
+		let pen = if $box == $FED_PI_BOX { $doc.north } else { $doc | get $box }
+		fed_spawn $t $box $pen --profile $profile
 		fed_nginx_start $t $box
 	}
 	print $"[($label)] ($started | length) boxes spawned, checking liveness…"
@@ -939,7 +926,9 @@ export def "fed box up" [box: string, --dir: string] {
 	if $state == null {
 		error make {msg: $"No lane at ($t) — `fed up` first."}
 	}
-	fed_spawn $t $box ($state.nodes | get $box | get name) --profile $state.profile
+	# The campsite stages *north's* pen — see the note in `fed up`.
+	let pen = if $box == $FED_PI_BOX { $state.nodes.north.name } else { $state.nodes | get $box | get name }
+	fed_spawn $t $box $pen --profile $state.profile
 	if not (fed_until --within 60sec --every 500ms { fed_alive $box }) {
 		error make {msg: $"($box) never came back on :((fed_ports $box).web), see (fed_home $t $box)/logs/talebox.log"}
 	}
@@ -1158,19 +1147,35 @@ export def fed_pin [
 	if not ($body | str contains $header) {
 		error make {msg: $"The doc in force at ($node) has no ($header) to pin onto."}
 	}
-	# Two `pin` keys in one table is a TOML error, not a second pin — refuse here
-	# rather than hand `doc sign` a body it will reject for a confusing reason.
-	if (($body | str contains "pin = [") or ($body | str contains $"[[nodes.($on).pin]]")) {
+	# Refused off the *parsed* body, not its text: the body prints every
+	# node's `pin`, `[]` when empty, so "contains a pin line" stopped meaning
+	# "already pinned" the day it started doing that.
+	if ((fed_pins $t $node $on --profile $profile) | is-not-empty) {
 		error make {msg: $"($on) is already pinned in the doc at ($node); amending a pin isn't what this writes."}
 	}
 	let line = $"pin = [{ dataset = \"($dataset)\", closure = ($closure) }]"
-	let next = (
-		$body
-		| lines
-		| each {|l| if ($l | str trim) == $header { [$l, $line] } else { [$l] } }
-		| flatten
-		| str join "\n"
-	)
+	# Replace the empty `pin = []` inside `on`'s own table — a second `pin`
+	# key in one table is a TOML error — and only fall back to inserting under
+	# the header for an older body that never printed one.
+	mut rewritten = []
+	mut table = ""
+	mut replaced = false
+	for l in ($body | lines) {
+		let trimmed = ($l | str trim)
+		if ($trimmed | str starts-with "[") { $table = $trimmed }
+		if $table == $header and ($trimmed | str starts-with "pin = ") {
+			$rewritten = ($rewritten | append $line)
+			$replaced = true
+		} else {
+			$rewritten = ($rewritten | append $l)
+		}
+	}
+	if not $replaced {
+		$rewritten = ($rewritten
+			| each {|l| if ($l | str trim) == $header { [$l, $line] } else { [$l] } }
+			| flatten)
+	}
+	let next = ($rewritten | str join "\n")
 	let path = $"($t)/ceremony/pin-(random chars --length 6).toml"
 	$next | save --force $path
 	let exe = ($env.PWD | path join $"target/($profile)/talebox")

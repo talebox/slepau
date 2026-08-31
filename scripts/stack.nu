@@ -43,38 +43,53 @@ def one_env [name: string, port: int, t: string, keys: record]: nothing -> recor
 	}
 }
 
-# The one binary carrying the same routers on the same ports. Per-service
-# names carry their prefix (common::conf resolves {SERVICE}_{NAME}, then
-# {NAME}).
-def node_env [t: string, root: string, keys: record, ports: record]: nothing -> record {
-	mut e = $keys | merge {
-		POOL_FOLDER: $"($t)/pool"
-		DB_PATH_LOG: $"($t)/vreji_node"
-		TALEBOX_WEB_SOCKET: $"127.0.0.1:($ports.web)"
-		TALEBOX_WEB_DIST: $"($root)/web/dist"
-		TALEBOX_FIRST_BOOT: "0"
-		RATE_LIMIT_FACTOR: "1000"
-	}
-	for name in [auth chunk media vreji] {
+# The per-service half of the one binary's environment — sockets and urls
+# for every carried slepau, db paths under `home` for the ones that keep
+# one. **The one copy of this table in nu** (docs/dedup_2026-08-30.md,
+# item 1.1): `node_env` below and fed.nu's `fed_env` both build on it, so
+# a new slepau lands in every lane by being added here, once. The tavla
+# hole this closes was real: three lanes missing `TAVLA_SOCKET` had two
+# boxes fighting over the compiled-in `:4000`.
+#
+# vreji's records are sonnerie's, and tavla's savefiles are markdown under
+# its own data folder — neither has a db of its own. tavla's debug default
+# is the repo-wide .tmp/tavla, which no lane may share.
+export def node_service_env [home: string, ports: record]: nothing -> record {
+	mut e = {}
+	for name in [auth chunk media vreji tavla lanli progra] {
 		let p = ($name | str uppercase)
 		let port = ($ports | get $name)
 		$e = ($e | merge {
 			$"($p)_SOCKET": $"127.0.0.1:($port)"
 			$"($p)_URL": $"http://localhost:($port)"
 		})
-		# vreji has no db of its own; its records are sonnerie's
-		if $name != "vreji" {
+		if $name not-in [vreji tavla] {
 			$e = ($e | merge {
-				$"($p)_DB_PATH": $"($t)/($name).db.json"
-				$"($p)_CACHE_PATH": $"($t)/($name).cache.json"
-				$"($p)_DB_BACKUP_FOLDER": $"($t)/($name)_back"
+				$"($p)_DB_PATH": $"($home)/($name).db.json"
+				$"($p)_CACHE_PATH": $"($home)/($name).cache.json"
+				$"($p)_DB_BACKUP_FOLDER": $"($home)/($name)_back"
 			})
 		}
 	}
 	$e | merge {
-		MEDIA_MEDIA_FOLDER: $"($t)/media"
-		MEDIA_CACHE_FOLDER: $"($t)/media_cache"
+		TAVLA_DATA_FOLDER: $"($home)/tavla"
+		MEDIA_MEDIA_FOLDER: $"($home)/media"
+		MEDIA_CACHE_FOLDER: $"($home)/media_cache"
 	}
+}
+
+# The one binary carrying the same routers on the same ports. Per-service
+# names carry their prefix (common::conf resolves {SERVICE}_{NAME}, then
+# {NAME}).
+def node_env [t: string, root: string, keys: record, ports: record]: nothing -> record {
+	$keys | merge {
+		POOL_FOLDER: $"($t)/pool"
+		DB_PATH_LOG: $"($t)/vreji_node"
+		TALEBOX_WEB_SOCKET: $"127.0.0.1:($ports.web)"
+		TALEBOX_WEB_DIST: $"($root)/web/dist"
+		TALEBOX_FIRST_BOOT: "0"
+		RATE_LIMIT_FACTOR: "1000"
+	} | merge (node_service_env $t $ports)
 }
 
 # Spawns a built binary in the background: stdout+stderr to

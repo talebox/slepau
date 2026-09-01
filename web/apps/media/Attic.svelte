@@ -1,13 +1,17 @@
 <script>
 	/**
-	 * The Attic (docs/anchor.md, M2b; a utility room since wave 2d) —
-	 * provenance and recovery, deliberately utilitarian. Your machines'
-	 * files, browsed as the folders they came in: crumbs across the top,
-	 * one folder listing at a time, tap a file to open or download the
+	 * The Attic (docs/anchor.md, M2b; a room since wave 2d) — provenance
+	 * and recovery, deliberately utilitarian. Your machines' files,
+	 * browsed as the folders they came in: the home shows the machines
+	 * themselves (`hosts/` is plumbing, never a room — `doors_of`), one
+	 * folder listing at a time below, tap a file to open or download the
 	 * original. Corridors — folders holding exactly one subfolder and
-	 * nothing else — are never stood in: the walk fast-forwards to the
-	 * first place a choice exists (`corridor_of`), and the crumb line
-	 * folds the skipped middle (`crumbs_shown`).
+	 * nothing else — are folded into their row by the server (`tail`):
+	 * one row walks straight to the first place a choice exists, the
+	 * in-between folders one hover away (`dir_title`) and the crumb line
+	 * folding its long middles the same way (`crumbs_shown`). Every
+	 * crumb is a real folder, and standing anywhere is stable — the walk
+	 * never yanks you elsewhere.
 	 *
 	 * Read-only, and light: rows carry a name, a size, a date and — for
 	 * image/video kinds — a lazy thumbnail (`thumb_href`), derived by the
@@ -23,20 +27,24 @@
 	 * the list door pages by name, so a 100k-file folder never lands in one
 	 * swap. The walk itself is lookups from the root, cached per mount.
 	 */
-	import { Link, navigate } from "routing";
+	import { Link } from "routing";
 	import { at } from "./base";
 	import Loading from "@comps/Loading.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import Empty from "./Empty.svelte";
+	import LensBar from "./LensBar.svelte";
 	import { fetchE } from "@utils/network";
 	import { bytes_to_pretty } from "@utils/utils";
 	import {
 		PAGE,
 		segments_of,
+		doors_of,
 		attic_path,
 		crumbs_of,
 		crumbs_shown,
-		corridor_of,
+		walk_of,
+		tail_shown,
+		dir_title,
 		row_label,
 		next_query,
 		apply_page,
@@ -78,11 +86,13 @@
 	const walked = new Map();
 
 	$: segments = segments_of(rest);
+	/** The rooms actually walked — home *is* the hosts room (attic.js). */
+	$: doors = doors_of(segments);
 	$: crumbs = crumbs_of(segments);
 	/** The fold, and the tap that opens it — re-folds on every new walk. */
 	let crumbs_open = false;
 	$: shown_crumbs = crumbs_open ? crumbs : crumbs_shown(crumbs);
-	$: load(segments);
+	$: load(doors);
 
 	const get_json = (url, query) => fetchE(url, { query }).then((r) => r.json());
 
@@ -107,7 +117,25 @@
 		return id;
 	}
 
-	async function load(segments) {
+	/**
+	 * A listing told us ids for every dir row and every folded hop —
+	 * remember them, so walking a link is one list call at its end,
+	 * never a lookup per segment.
+	 */
+	function seed(doors, entries) {
+		const base = doors.map((n) => "/" + n).join("");
+		for (const e of entries) {
+			if (e.kind !== "dir") continue;
+			let path = base + "/" + e.name;
+			walked.set(path, e);
+			for (const h of e.tail ?? []) {
+				path += "/" + h.name;
+				walked.set(path, h);
+			}
+		}
+	}
+
+	async function load(doors) {
 		const s = ++stamp;
 		loading = true;
 		loading_more = false;
@@ -118,21 +146,17 @@
 		if (scroller) scroller.scrollTop = 0;
 		crumbs_open = false;
 		try {
-			const id = await resolve_dir(segments);
+			const id = await resolve_dir(doors);
 			const page = await get_json(`/media/tree/${id}/list`, next_query([]));
 			if (s !== stamp) return;
-			// A corridor is walked through, not into — `replace`, so Back
-			// skips it too and never bounces you forward again.
-			const lone = corridor_of(page.entries, page.more);
-			if (lone) {
-				navigate(at(attic_path([...segments, lone])), { replace: true });
-				return;
-			}
 			dir_id = id;
 			({ entries, more } = apply_page([], page));
+			seed(doors, entries);
 		} catch (e) {
 			if (s !== stamp) return;
-			error = String(e);
+			// The home before any ingest has no hosts/ room to walk into —
+			// that 404 is an empty attic (the dacru hint below), not an error.
+			if (segments.length || !String(e).startsWith("404")) error = String(e);
 		}
 		if (s === stamp) loading = false;
 	}
@@ -149,6 +173,7 @@
 			);
 			if (s !== stamp) return;
 			({ entries, more } = apply_page(entries, page));
+			seed(doors, entries);
 		} catch (e) {
 			if (s !== stamp) return;
 			error = String(e);
@@ -193,23 +218,29 @@
 
 <div class="main" bind:this={scroller}>
 	<div class="toolbar serration-pad">
-		<nav class="crumbs notch-clear" aria-label="Where you are">
-			<Link class="crumb" to={at()} title="Back to your library">‹ Library</Link>
-			{#each shown_crumbs as c, i (c.path)}
-				<span class="sep" aria-hidden="true">/</span>
-				{#if c.gap}
-					<button
-						class="crumb gap"
-						title="The folders in between"
-						on:click={() => (crumbs_open = true)}>{c.name}</button
-					>
-				{:else if i < shown_crumbs.length - 1}
-					<Link class="crumb" to={at(c.path)}>{c.name}</Link>
-				{:else}
-					<span class="crumb here" aria-current="page">{c.name}</span>
-				{/if}
-			{/each}
-		</nav>
+		<LensBar active="attic" />
+		<!-- The context row — where the chips sit in the Library. Only once
+		     you're inside a machine: the home is its own top, and the lens
+		     above already names it. Every crumb is a real folder and clicking
+		     one *stays* there; long middles fold behind the … (tap to ask). -->
+		{#if segments.length}
+			<nav class="crumbs notch-clear" aria-label="Where you are">
+				{#each shown_crumbs as c, i (c.path)}
+					{#if i}<span class="sep" aria-hidden="true">/</span>{/if}
+					{#if c.gap}
+						<button
+							class="crumb gap"
+							title="The folders in between"
+							on:click={() => (crumbs_open = true)}>{c.name}</button
+						>
+					{:else if i < shown_crumbs.length - 1}
+						<Link class="crumb" to={at(c.path)}>{c.name}</Link>
+					{:else}
+						<span class="crumb here" aria-current="page">{c.name}</span>
+					{/if}
+				{/each}
+			</nav>
+		{/if}
 	</div>
 
 	{#if loading}
@@ -217,7 +248,7 @@
 	{:else if error && !entries.length}
 		<div class="tip fc">
 			<span>{error}</span>
-			<button on:click={() => load(segments)}>Try again</button>
+			<button on:click={() => load(doors)}>Try again</button>
 		</div>
 	{:else if !entries.length}
 		{#if segments.length <= 1}
@@ -232,9 +263,25 @@
 		<div class="rows">
 			{#each entries as e (e.name)}
 				{#if e.kind === "dir"}
-					<Link class="row" to={at(attic_path([...segments, e.name]))}>
+					<!-- The link walks the folded corridor whole — straight to the
+					     first room with a choice; the hover title spells the full
+					     walk for whoever asks. -->
+					<Link
+						class="row"
+						to={at(attic_path(walk_of(doors, e)))}
+						title={dir_title(e)}
+					>
 						<span class="glyph" aria-hidden="true">📁</span>
-						<span class="name">{row_label(segments, e.name)}</span>
+						<span class="name">
+							{row_label(doors, e.name)}
+							{#if e.tail?.length}
+								<span class="tail"
+									>{tail_shown(e.tail)
+										.map((t) => `› ${t}`)
+										.join(" ")}</span
+								>
+							{/if}
+						</span>
 						<span class="chev" aria-hidden="true">›</span>
 					</Link>
 				{:else if e.blake3}
@@ -417,6 +464,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* The folded corridor rides its row quietly — the destination is the
+	   name; the hallway is context. */
+	.tail {
+		color: var(--text-muted);
+		font-size: 0.9em;
 	}
 	.meta {
 		flex: none;

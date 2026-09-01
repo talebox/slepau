@@ -28,6 +28,15 @@ export const PAGE = 500
 /** The route's splat → the folder names it walks, root-relative. */
 export const segments_of = (splat) => (splat ?? "").split("/").filter(Boolean)
 
+/**
+ * The rooms the walk actually opens: the attic's home *is* the hosts
+ * room — `hosts/` is mount plumbing, not a place a person stands — so
+ * an empty walk lists it, and the home shows machines, not a folder
+ * named "hosts".
+ */
+export const doors_of = (segments = []) =>
+	segments.length ? segments : ["hosts"]
+
 /** The tool's route. Every link built here points at it; `/machines`
  * stays alive as an alias for old links (the route defs live in
  * Index.svelte). */
@@ -42,15 +51,19 @@ export const attic_path = (segments = []) =>
 	ATTIC_PATH + segments.map((s) => "/" + encodeURIComponent(s)).join("")
 
 /**
- * The breadcrumb trail for a walk: the tool itself, then every folder
+ * The breadcrumb trail for a walk: the room itself, then every folder
  * down to the current one. `path` is app-relative (feed it to `at()`).
+ * The `hosts/` segment never becomes a crumb — it's plumbing, and the
+ * Attic's own crumb already lands on the machines (see `doors_of`).
  */
 export const crumbs_of = (segments = []) => [
 	{ name: "Attic", path: attic_path([]) },
-	...segments.map((name, i) => ({
-		name,
-		path: attic_path(segments.slice(0, i + 1)),
-	})),
+	...segments
+		.map((name, i) => ({
+			name,
+			path: attic_path(segments.slice(0, i + 1)),
+		}))
+		.filter((_, i) => !(i === 0 && segments[0] === "hosts")),
 ]
 
 /**
@@ -65,16 +78,29 @@ export const crumbs_shown = (crumbs = [], max = 4) =>
 		: [crumbs[0], { name: "…", path: "…", gap: true }, ...crumbs.slice(-2)]
 
 /**
- * The corridor rule: a folder holding exactly one subfolder and nothing
- * else is a corridor, not a room — there is no choice to make in it, so
- * the walk never stops there. Returns the lone child's name (descend!)
- * or null (a real room: files, branches, or an unfinished page — a
- * listing with more to come is never judged by its first page).
+ * The corridor rule, folded into the rows: the server names each dir
+ * row's lone-subfolder chain up front (`entry.tail`, hops of
+ * `{name, id}`), so one row walks straight past the hallways to the
+ * first room where a choice exists. These three read that fold.
  */
-export const corridor_of = (entries = [], more = false) =>
-	!more && entries.length === 1 && entries[0].kind === "dir"
-		? entries[0].name
-		: null
+
+/** Where a dir row's link walks: through its corridor, to its end. */
+export const walk_of = (segments = [], entry) => [
+	...segments,
+	entry.name,
+	...(entry.tail ?? []).map((h) => h.name),
+]
+
+/** The corridor as a row shows it: short chains whole, long ones pinched
+ * to `… › last` — the full walk stays a hover away (`dir_title`). */
+export const tail_shown = (tail = [], max = 2) => {
+	const names = tail.map((h) => h.name)
+	return names.length <= max ? names : ["…", names[names.length - 1]]
+}
+
+/** The whole walk, for those who ask: the row's hover title. */
+export const dir_title = (entry) =>
+	[entry.name, ...(entry.tail ?? []).map((h) => h.name)].join("/")
 
 /**
  * What a row calls itself. Folders straight under `hosts/` are whole

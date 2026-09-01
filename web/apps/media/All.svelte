@@ -19,9 +19,10 @@
 	 * flat with chips.
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
-	import { Link, navigate } from "routing";
+	import { navigate } from "routing";
 	import { at } from "./base";
 	import { create_album, album_path } from "./albums";
+	import LensBar from "./LensBar.svelte";
 	import notifications from "@stores/notifications";
 	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, PAGE } from "./store";
 	import { thumb_href } from "./attic";
@@ -547,24 +548,6 @@
 	});
 	onDestroy(() => ro?.disconnect());
 
-	// The lenses scroll horizontally when the facet row overflows; a soft
-	// shadow cast from the tools' left edge says "there's more this way"
-	// while it does. `can_right` is recomputed on scroll and on every resize
-	// of the row — a search toggle repacks the nav-row's widths, the viewport
-	// changes on rotate/resize, and the fonts settling late can flip it too.
-	let lenses_el;
-	let can_right = false;
-	function measure_lenses() {
-		const el = lenses_el;
-		if (el) can_right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-	}
-	let ro_lens;
-	onMount(() => {
-		ro_lens = new ResizeObserver(measure_lenses);
-		if (lenses_el) ro_lens.observe(lenses_el);
-	});
-	onDestroy(() => ro_lens?.disconnect());
-
 	// Search folds away: find-by-scanning is the common case at a counter,
 	// find-by-name is the occasional one — it costs one tap, not a bar of
 	// permanent screen.
@@ -604,72 +587,42 @@
 
 <div class="main" bind:this={scroller} on:scroll={on_scroll}>
 	<div class="toolbar serration-pad">
-		<div class="nav-row notch-clear">
-			<nav
-				class="lenses"
-				bind:this={lenses_el}
-				on:scroll={measure_lenses}
-				class:more-right={can_right}
+		<!-- The one nav row (LensBar) — the same bar Albums and the Attic
+		     wear, so switching rooms never moves the furniture. Tapping
+		     Library while home clears every facet: home in one tap. The
+		     tools are this room's own and ride the bar's right edge. -->
+		<LensBar active="library" on_home={reset_room}>
+			<button
+				class="tool"
+				class:active={$sort$ === "size"}
+				title="What's big?"
+				on:click={toggle_size_sort}
 			>
-				<!-- The room's name — always home, and tapping it takes you
-				     there: every facet cleared, the top of your time. -->
-				<button
-					class="lens active"
-					title="Everything you own, by the day it was taken"
-					on:click={reset_room}>Library</button
-				>
-				<!-- The shelf — its own page, not a listing of this grid, so a
-				     Link among the lens buttons (`:global`, like the tools'). -->
-				<Link class="lens" to={at("/albums")}>Albums</Link>
-			</nav>
-			<div class="tools">
-				<!-- The Attic — the island's utility room (docs/anchor.md, M2b),
-				     not another view of this grid: your machines' files, browsed
-				     as the folders they came in. A small tool, not a nav tab —
-				     deliberate demotion. Same island, so a Link, not app_href. -->
-				<Link
-					class="tool"
-					to={at("/attic")}
-					title="The attic — your machines' files, as they came"
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor">
-						<path
-							d="M0 2a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1v7.5A2.5 2.5 0 0 1 12.5 15h-9A2.5 2.5 0 0 1 1 12.5V5a1 1 0 0 1-1-1V2zm2 3v7.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V5H2zm13-3H1v2h14V2zM5 7.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5z"
-						/>
-					</svg>
-					<span>Attic</span>
-				</Link>
-				<button
-					class="tool"
-					class:active={$sort$ === "size"}
-					title="What's big?"
-					on:click={toggle_size_sort}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor">
-						<path
-							d="M1 13h4v2H1v-2zm0-4h7v2H1V9zm0-4h10v2H1V5zm0-4h14v2H1V1z"
-						/>
-					</svg>
-					<span>Biggest</span>
-				</button>
-				<button
-					class="tool"
-					class:active={search_open}
-					title="Search by name or id"
-					on:click={toggle_search}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor">
-						<path
-							d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
-						/>
-					</svg>
-				</button>
-			</div>
-		</div>
+				<svg viewBox="0 0 16 16" fill="currentColor">
+					<path
+						d="M1 13h4v2H1v-2zm0-4h7v2H1V9zm0-4h10v2H1V5zm0-4h14v2H1V1z"
+					/>
+				</svg>
+				<span>Biggest</span>
+			</button>
+			<button
+				class="tool"
+				class:active={search_open}
+				title="Search by name or id"
+				on:click={toggle_search}
+			>
+				<svg viewBox="0 0 16 16" fill="currentColor">
+					<path
+						d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
+					/>
+				</svg>
+			</button>
+		</LensBar>
 		<!-- The one chip row — kinds, whatever door answers them. Undated
 		     rides along while time is telling the story: never a fake date,
-		     what has no day gets its own listing, one tap in, one tap back. -->
-		<div class="chips">
+		     what has no day gets its own listing, one tap in, one tap back.
+		     `.notch-clear`: the gear's corner reaches this row too. -->
+		<div class="chips notch-clear">
 			{#each FACETS as [kind, label] (kind)}
 				<button
 					class="chip"
@@ -890,123 +843,9 @@
 		padding-bottom: 4px;
 		border-bottom: 1px solid var(--border);
 	}
-	.nav-row {
-		display: flex;
-		align-items: stretch;
-		gap: 8px;
-		/* …and the corner belongs to the gear by decree, so the lenses start
-		   past it — `.notch-clear` carries the indent and the follow. This bar
-		   sits at the island's left edge, so it owes the whole width. */
-	}
-	.lenses {
-		display: flex;
-		align-items: stretch;
-		gap: 2px;
-		flex: 1;
-		overflow-x: auto;
-	}
-	.lens {
-		padding: 10px 14px;
-		font-size: 1.05em;
-		background: none;
-		border: none;
-		border-radius: 0;
-		border-bottom: 3px solid transparent;
-		color: var(--text-muted);
-		white-space: nowrap;
-		cursor: pointer;
-	}
-	.lens:hover {
-		color: var(--text-bright);
-	}
-	.lens.active {
-		color: var(--text-bright);
-		font-weight: bold;
-		border-bottom-color: var(--selection);
-	}
-	/* The Albums door is a `Link`, whose <a> is rendered by the routing
-	   component and so misses the scope class — same story as the tools'. */
-	.lenses :global(a.lens) {
-		display: flex;
-		align-items: center;
-		padding: 10px 14px;
-		font-size: 1.05em;
-		border-bottom: 3px solid transparent;
-		color: var(--text-muted);
-		white-space: nowrap;
-		text-decoration: none;
-	}
-	.lenses :global(a.lens:hover) {
-		color: var(--text-bright);
-	}
-	.tools {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		position: relative;
-		z-index: 1;
-	}
-	/* The right-edge scroll cue: a 0-width caster on the tools' left edge, cast
-	   leftward over the lenses' tail while more facets live off-screen right.
-	   It's a sibling (`::before` on `.tools`, which doesn't scroll) so the
-	   lenses' `overflow-x: auto` can't clip it, and it's stretched out to the
-	   toolbar's own top/bottom edges (the nav-row sits inside the toolbar's
-	   padding: serration top, 4px + border bottom) so the shadow runs the bar's
-	   full height instead of just the row. Gated by `can_right`. */
-	.tools::before {
-		content: "";
-		position: absolute;
-		top: calc(-1 * (var(--serration-h, 0px) + var(--serration-gap, 4px)));
-		bottom: calc(-4px - 1px);
-		left: 0;
-		width: 0;
-		box-shadow: -8px 0 6px -4px rgba(0, 0, 0, 0.16);
-		pointer-events: none;
-		opacity: 0;
-		transition: opacity 0.15s ease;
-	}
-	.lenses.more-right + .tools::before {
-		opacity: 1;
-	}
-	@media (prefers-color-scheme: dark) {
-		.tools::before {
-			box-shadow: -8px 0 6px -4px rgba(0, 0, 0, 0.4);
-		}
-	}
-	/* No press-jump on the facet/tool row: the selected lens already carries the
-	   signal (`border-bottom-color`), and the global `button:active` translate
-	   reads as the whole bar shifting under a tap. */
-	/* `:global` under `.tools`: the attic door is a `Link`, whose <a> is
-	   rendered by the routing component and so misses the scope class — one
-	   set of rules covers it and the buttons alike. */
-	.lens:active,
-	.tools :global(.tool:active) {
-		transform: none;
-	}
-	.tools :global(.tool) {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 6px 10px;
-		background: none;
-		border: 1px solid transparent;
-		border-radius: 999px;
-		color: var(--text-muted);
-		text-decoration: none;
-		cursor: pointer;
-	}
-	.tools :global(.tool svg) {
-		width: 16px;
-		height: 16px;
-	}
-	.tools :global(.tool:hover) {
-		color: var(--text-bright);
-	}
-	.tools :global(.tool.active) {
-		color: var(--text-bright);
-		background: var(--selection);
-		border-color: var(--selection);
-	}
+	/* The nav row itself lives in LensBar.svelte — the same bar every room
+	   wears. The tool buttons slotted into it are authored here, so their
+	   scope class is ours; LensBar styles them via `.tools :global(.tool)`. */
 	/* The chips — one quiet row under the lenses, scrolling sideways when a
 	   phone runs out of width. Pills, not tabs: the lens row above carries
 	   the nav weight, these only narrow it. */

@@ -4,10 +4,13 @@ import {
 	PAGE,
 	ATTIC_PATH,
 	segments_of,
+	doors_of,
 	attic_path,
 	crumbs_of,
 	crumbs_shown,
-	corridor_of,
+	walk_of,
+	tail_shown,
+	dir_title,
 	row_label,
 	next_query,
 	apply_page,
@@ -48,11 +51,21 @@ test("a splat walks into folder names, and back into an encoded path", () => {
 	assert.ok(attic_path([]).startsWith(ATTIC_PATH))
 })
 
+test("the attic's home is the hosts room — plumbing never shown as a place", () => {
+	// An empty walk opens hosts/: the home lists machines, not one folder
+	assert.deepEqual(doors_of([]), ["hosts"])
+	// A real walk opens exactly what the URL says
+	assert.deepEqual(doors_of(["hosts", "anna-laptop"]), [
+		"hosts",
+		"anna-laptop",
+	])
+})
+
 test("crumbs start at the attic and walk down, each with its own path", () => {
 	assert.deepEqual(crumbs_of([]), [{ name: "Attic", path: "/attic" }])
+	// hosts/ is plumbing: never a crumb — Attic itself lands on the machines
 	assert.deepEqual(crumbs_of(["hosts", "anna-laptop"]), [
 		{ name: "Attic", path: "/attic" },
-		{ name: "hosts", path: "/attic/hosts" },
 		{ name: "anna-laptop", path: "/attic/hosts/anna-laptop" },
 	])
 })
@@ -66,6 +79,7 @@ test("a deep crumb line folds its middle; a short one shows whole", () => {
 		"anna-laptop",
 		"home",
 		"anna",
+		"stuff",
 		"Documents",
 		"pics",
 	])
@@ -82,20 +96,51 @@ test("a deep crumb line folds its middle; a short one shows whole", () => {
 	assert.equal(shown[3].path, deep[deep.length - 1].path)
 })
 
-test("a lone subfolder is a corridor — the walk never stops in one", () => {
-	assert.equal(corridor_of([{ name: "home", kind: "dir" }]), "home")
-	// A room: anything besides one subfolder means there's a choice here
+test("a dir row's link walks its folded corridor whole", () => {
+	const entry = {
+		name: "home",
+		kind: "dir",
+		tail: [
+			{ name: "anna", id: "x" },
+			{ name: "Documents", id: "y" },
+		],
+	}
+	assert.deepEqual(walk_of(["hosts", "anna-laptop"], entry), [
+		"hosts",
+		"anna-laptop",
+		"home",
+		"anna",
+		"Documents",
+	])
+	// A room with no corridor walks one step, tail or no tail field at all
+	assert.deepEqual(walk_of(["hosts"], { name: "pc", kind: "dir" }), [
+		"hosts",
+		"pc",
+	])
+})
+
+test("a corridor shows short chains whole and pinches long ones", () => {
+	const hops = (names) => names.map((name) => ({ name, id: name }))
+	assert.deepEqual(tail_shown([]), [])
+	assert.deepEqual(tail_shown(hops(["anna"])), ["anna"])
+	assert.deepEqual(tail_shown(hops(["anna", "Documents"])), [
+		"anna",
+		"Documents",
+	])
+	// Long hallways say where they end, not every door on the way
+	assert.deepEqual(tail_shown(hops(["home", "anna", "Documents", "pics"])), [
+		"…",
+		"pics",
+	])
+	// …but the full walk is always one ask away
 	assert.equal(
-		corridor_of([
-			{ name: "a", kind: "dir" },
-			{ name: "b", kind: "dir" },
-		]),
-		null
+		dir_title({
+			name: "home",
+			tail: hops(["anna", "Documents", "pics"]),
+		}),
+		"home/anna/Documents/pics"
 	)
-	assert.equal(corridor_of([{ name: "x.jpg", kind: "file" }]), null)
-	assert.equal(corridor_of([]), null)
-	// An unfinished page is never judged by its first entry
-	assert.equal(corridor_of([{ name: "home", kind: "dir" }], true), null)
+	assert.equal(dir_title({ name: "pc" }), "pc")
 })
 
 test("machine roots say where the files came from; everything else is its name", () => {

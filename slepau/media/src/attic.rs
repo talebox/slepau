@@ -10,7 +10,9 @@
 //! - `GET /tree/{id}/list?after=&limit=` — one page of a directory,
 //!   sorted by name: names + kinds + sizes + mtimes + ids + hashes in one
 //!   call, ≤[`MAX_PAGE`] rows per page — a 100k-file dir is ten calls,
-//!   not 100k. `after` is the last name of the previous page.
+//!   not 100k. `after` is the last name of the previous page. Dir rows
+//!   carry their corridor folded ([`Row::tail`]): the lone-subfolder
+//!   chain below, so a UI can skip the hallways without guessing.
 //! - `GET /tree/{id}/lookup?name=x` — one child, by name.
 //! - `GET /{id}/spots` — where a media record's bytes sit in the
 //!   `hosts/` trees: machine, folders, name, entry id — the lightbox's
@@ -119,6 +121,14 @@ pub struct Row {
 	/// (`DB::id_by_hash`) — the bridge to `/media/{id}` and its doors.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub media_id: Option<MediaId>,
+	/// The corridor under a folder, folded: an ingested tree is mostly
+	/// hallway (`home/rubend/Documents/…`), and a folder holding exactly
+	/// one subfolder and nothing else offers no choice — so a listing
+	/// names the whole chain down to the first real room up front, and a
+	/// client can draw one row that walks straight to its end. Only on
+	/// `list` dir rows; empty everywhere else.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub tail: Vec<Hop>,
 }
 impl Row {
 	fn of(name: &str, e: &Entry, db: &DB) -> Self {
@@ -130,8 +140,42 @@ impl Row {
 			mtime: e.mtime,
 			blake3: e.blob,
 			media_id: e.blob.as_ref().and_then(|b3| db.id_by_hash(b3)),
+			tail: Vec::new(),
 		}
 	}
+}
+
+/// One hop of a folded corridor: the lone subfolder's name and id — the
+/// id so a client can keep walking from the chain's end without
+/// re-looking-up every hop it was already told about.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Hop {
+	pub name: String,
+	pub id: EntryId,
+}
+
+/// The longest corridor a row folds — past this a chain is pathological,
+/// and the client just walks the remainder the ordinary way.
+const MAX_TAIL: usize = 32;
+
+/// The lone-subfolder chain under `id`, ended at the first room where a
+/// choice exists (anything besides exactly one subfolder). Each hop is
+/// two point lookups on in-memory maps — a page of dir rows stays cheap.
+fn tail_of(tree: &Tree, mut id: EntryId) -> Vec<Hop> {
+	let mut tail = Vec::new();
+	while tail.len() < MAX_TAIL {
+		let mut kids = tree.readdir(id);
+		let Some((name, e)) = kids.next() else { break };
+		if e.kind != EntryKind::Dir || kids.next().is_some() {
+			break;
+		}
+		id = e.id;
+		tail.push(Hop {
+			name: name.into(),
+			id,
+		});
+	}
+	tail
 }
 
 /// One point lookup: the entry behind an id.
@@ -191,6 +235,10 @@ pub async fn list(
 		.collect();
 	let more = entries.len() > limit;
 	entries.truncate(limit);
+	// Dir rows carry their corridor folded (see `Row::tail`)
+	for row in entries.iter_mut().filter(|r| r.kind == EntryKind::Dir) {
+		row.tail = tail_of(tree, row.id);
+	}
 	Ok(Json(Page { entries, more }))
 }
 
@@ -774,6 +822,61 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(looked.media_id, Some(media_id));
+	}
+
+	/// A dir row folds the hallway below it: `home` holding only `rubend`
+	/// holding only `Documents` answers as one row with a two-hop tail;
+	/// a room where a choice exists folds nothing.
+	#[tokio::test]
+	async fn dir_rows_fold_their_corridors() {
+		let db = new_db();
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			// laptop/home/rubend/Documents/{pics/, notes.txt}
+			let docs = tree
+				.ensure_path(
+					Tree::root(),
+					["hosts", "laptop", "home", "rubend", "Documents"],
+					"keeper",
+				)
+				.unwrap();
+			tree.ensure_dir(docs, "pics", "keeper").unwrap();
+			tree
+				.upsert(docs, "notes.txt", file_stat(1, 1, None), "keeper")
+				.unwrap();
+		}
+		let laptop = {
+			let db = db.read().unwrap();
+			let tree = db.tree();
+			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
+			tree.lookup(hosts, "laptop").unwrap()
+		};
+		let page = list_of(&db, "keeper", &laptop.to_quint(), "", None)
+			.await
+			.unwrap();
+		assert_eq!(page.entries.len(), 1);
+		let home = &page.entries[0];
+		assert_eq!(home.name, "home");
+		assert_eq!(
+			home
+				.tail
+				.iter()
+				.map(|h| h.name.as_str())
+				.collect::<Vec<_>>(),
+			["rubend", "Documents"],
+			"the corridor ends where the choice begins"
+		);
+		// The hops carry real ids — the chain's end lists without re-walking
+		let end = home.tail.last().unwrap().id;
+		let page = list_of(&db, "keeper", &end.to_quint(), "", None)
+			.await
+			.unwrap();
+		assert_eq!(page.entries.len(), 2, "Documents is a real room");
+		assert!(
+			page.entries.iter().all(|r| r.tail.is_empty()),
+			"an empty dir and a file fold nothing"
+		);
 	}
 
 	/// Lands `data` in the store and births a `kept` record for `owner` —

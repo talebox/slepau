@@ -17,6 +17,7 @@
 	 */
 	import { Link } from "routing";
 	import { at } from "./base";
+	import LensBar from "./LensBar.svelte";
 	import Media from "./Media.svelte";
 	import Empty from "./Empty.svelte";
 	import Loading from "@comps/Loading.svelte";
@@ -74,10 +75,12 @@
 
 <div class="main">
 	<div class="toolbar serration-pad">
-		<nav class="crumbs notch-clear" aria-label="Where you are">
-			<Link class="crumb" to={at()} title="Back to your library">‹ Library</Link>
-			<span class="sep" aria-hidden="true">/</span>
-			{#if album_id}
+		<!-- The same bar every room wears (LensBar) — tapping Albums while
+		     here walks back to the shelf. The context row below only exists
+		     once an album is open, like the Attic's crumbs. -->
+		<LensBar active="albums" />
+		{#if album_id}
+			<nav class="crumbs notch-clear" aria-label="Where you are">
 				<Link class="crumb" to={at(ALBUMS_PATH)}>Albums</Link>
 				<span class="sep" aria-hidden="true">/</span>
 				<span class="crumb here" aria-current="page"
@@ -95,10 +98,8 @@
 						>Edit ✏️</a
 					>
 				{/if}
-			{:else}
-				<span class="crumb here" aria-current="page">Albums</span>
-			{/if}
-		</nav>
+			</nav>
+		{/if}
 	</div>
 
 	{#if album_id}

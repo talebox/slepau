@@ -426,7 +426,7 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 
 /// media's boot: the spine when it's the truth, the old recovery ladder
 /// (savefile → pool head → legacy backups) imported once when it isn't.
-pub async fn boot(conf: &'static Conf) -> DB {
+pub fn boot(conf: &'static Conf) -> DB {
 	let path = path();
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
 		// A media that can't open its truth must not serve and quietly
@@ -436,16 +436,25 @@ pub async fn boot(conf: &'static Conf) -> DB {
 	if spine.initialized() {
 		load(spine)
 	} else {
-		let mut db = common::init::init::<DB>(conf).await;
+		let mut db = ladder(conf);
 		adopt(&mut db, spine);
 		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim. (The
-		// backup loop keeps writing fresh snapshots at the old path for the
-		// pool seal; those are exports of the spine's truth, never read back
-		// while the marker stands.)
+		// delete it, so the pre-transplant original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
+}
+
+/// The recovery ladder ([`common::spine::boot::ladder`]), media-shaped:
+/// whatever Data it found, plus an envelope head's ops-since replayed
+/// through [`DB::apply`], folds into a [`DB`].
+fn ladder(conf: &'static Conf) -> DB {
+	let (data, ops) = common::spine::boot::ladder::<MediaSchema>(conf);
+	let mut db = DB::from(data);
+	for entry in &ops {
+		db.apply(&entry.op);
+	}
+	db
 }
 
 /// Second boot onward: the spine is the truth, loaded whole into the same

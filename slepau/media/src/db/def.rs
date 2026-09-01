@@ -1143,8 +1143,11 @@ impl DB {
 		self.spine_commit(rows, ops, actor, true)
 	}
 
-	/// The spine, for its op-log readers.
-	pub fn spine(&self) -> Option<&super::spine::Spine> { self.spine.as_deref() }
+	/// The spine, once [`super::spine::boot`] attached it — the op-log
+	/// readers' and the seal lane's handle.
+	pub fn spine(&self) -> Option<std::sync::Arc<super::spine::Spine>> {
+		self.spine.clone()
+	}
 
 	/// The caretaker's numbers: household bytes by place, person and
 	/// machine — the admin door's answer ([`Breakdown`]). Walks the

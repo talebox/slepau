@@ -510,6 +510,8 @@ pub async fn media_delete(
 	Extension(tx_resource): Extension<ResourceSender>,
 ) -> Result<impl IntoResponse, DbError> {
 	let deleted = db.write().unwrap().del(id, &user_claims.user)?;
+	// The row is durable already; this wakes the debounced seal
+	crate::serve::conf().notify_saved();
 
 	log_actor_id("media_del", ip.0, &user_claims.user, id.inner());
 
@@ -669,8 +671,10 @@ pub async fn claims_post(
 		);
 		log_actor("media_public_set", ip.0, &service);
 	}
-	// A reconcile is many statements on the batch lane — one fsync here
+	// A reconcile is many statements on the batch lane — one fsync here,
+	// and a nudge so the debounced seal follows in seconds
 	db.read().unwrap().persist_barrier();
+	crate::serve::conf().notify_saved();
 
 	// Records whose last reason to exist was a claim that just went: the
 	// registry is a GC root, and this is the sweep.
@@ -728,6 +732,8 @@ pub async fn media_patch(
 		media_patch.name.map(|v| sanitize_filename(&v)),
 		media_patch.shared,
 	)?;
+	// The rows are durable already; this wakes the debounced seal
+	crate::serve::conf().notify_saved();
 
 	// Notify the item and the views (name is searchable)
 	let users = [user_claims.user.to_owned()].into();
@@ -958,6 +964,7 @@ pub async fn media_post(
 			.expect("Media was just found by hash");
 		let media = media.read().unwrap().clone();
 		db.read().unwrap().persist_barrier();
+		crate::serve::conf().notify_saved();
 
 		// Notify
 		tx_resource
@@ -1032,6 +1039,7 @@ pub async fn media_post(
 	let media = media.read().unwrap().clone();
 	// The add rode the batch lane — durable before the 200 says so
 	db.read().unwrap().persist_barrier();
+	crate::serve::conf().notify_saved();
 
 	// Notify
 	tx_resource

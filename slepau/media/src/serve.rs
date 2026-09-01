@@ -20,7 +20,7 @@ use common::{
 	Cache,
 	conf::Conf,
 	fenced::fence_writes,
-	init::backup::backup_service,
+	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
 };
@@ -64,7 +64,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine (docs/anchor.md M0b): redb is the truth once it exists; a
 	// savefile (or pool head, or legacy backup) imports into it exactly once
-	let db = db::spine::boot(conf).await;
+	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
 	let maintenance_handle;
 	{
@@ -309,11 +309,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		task_rx,
 	));
 
-	// Backup service
-	let backup = tokio::spawn(backup_service(
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved` — the doors notify at their barriers, so the household
+	// RPO is the debounce, not a 2-hour timer. No plaintext dumps — the
+	// spine is write-through, so there is nothing to save on a timer
+	// anymore (`talebox spine media export` is the break-glass).
+	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
-		db.clone(),
+		spine,
 		shutdown_rx.clone(),
 	));
 
@@ -324,8 +329,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		Box::new(move || {
 			// No savefile on the way out (M0b): every accepted write is
 			// already committed to the spine — one durable barrier makes
-			// the batch lane's tail crash-proof too. The backup service
-			// keeps sealing snapshots to the pool as before.
+			// the batch lane's tail crash-proof too. The seal loop cuts
+			// its free checkpoint and seals last.
 			db.read().unwrap().persist_barrier();
 			cache.read().unwrap().save(conf);
 		}),

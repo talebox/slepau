@@ -455,13 +455,9 @@ fn the_channel_moves_and_the_node_updates_itself() {
 	assert_eq!(boots.previous.as_deref(), Some(VERSION));
 
 	// The blip, not the crash: everything was saved and sealed on the way
-	// through, exactly as a SIGTERM would have. auth's and chunk's truth is
-	// their spine (persistence.md steps 1 and 3) — write-through, so there
-	// is no savefile; the pool heads asserted below are their exit evidence.
-	assert!(
-		dir.join("media.db.json").is_file(),
-		"media's DB was saved before the exec"
-	);
+	// through, exactly as a SIGTERM would have. Every service's truth is
+	// its spine (persistence.md) — write-through, so there is no savefile;
+	// the pool heads asserted below are their exit evidence.
 	assert!(
 		dir.join("auth.spine.redb").is_file(),
 		"auth's spine is on disk"
@@ -470,8 +466,12 @@ fn the_channel_moves_and_the_node_updates_itself() {
 		dir.join("chunk.spine.redb").is_file(),
 		"chunk's spine is on disk"
 	);
+	assert!(
+		dir.join("media/spine.redb").is_file(),
+		"media's spine is on disk"
+	);
 	let pool = open_pool(&dir);
-	for dataset in ["auth", "chunk"] {
+	for dataset in ["auth", "chunk", "media"] {
 		assert!(
 			pool.latest_head(dataset).unwrap().is_some(),
 			"'{dataset}' was sealed before the exec"

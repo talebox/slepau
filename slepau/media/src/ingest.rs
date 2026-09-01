@@ -259,8 +259,10 @@ pub async fn blobs(
 	}
 
 	// The batch lane's promise: thousands of parts, one fsync — durable
-	// before the answer says "landed"
+	// before the answer says "landed" — and a nudge so the debounced seal
+	// follows in seconds
 	db.read().unwrap().persist_barrier();
+	crate::serve::conf().notify_saved();
 
 	// One row per call — a batch can be thousands of parts; the id column
 	// carries how many landed
@@ -429,6 +431,8 @@ pub async fn tree(
 		// not disagree with it
 		db.flush_tree(&user_claims.user);
 	}
+	// Durable either way; this wakes the debounced seal
+	crate::serve::conf().notify_saved();
 	if let Some(err) = refused {
 		return Err(err);
 	}

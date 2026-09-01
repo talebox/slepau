@@ -158,6 +158,8 @@ pub async fn mkdir(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
+	// The rows are durable already; this wakes the debounced seal
+	crate::serve::conf().notify_saved();
 	log_actor_id("media_tree_mkdir", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
 	Ok(Json(Done { id, seqs }))
@@ -195,6 +197,7 @@ pub async fn mv(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
+	crate::serve::conf().notify_saved();
 	log_actor_id("media_tree_mv", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
 	Ok(Json(Done { id, seqs }))
@@ -247,6 +250,7 @@ pub async fn rm(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
+	crate::serve::conf().notify_saved();
 	log_actor_id("media_tree_rm", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
 	Ok(Json(Done { id, seqs }))
@@ -299,6 +303,7 @@ pub async fn link(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
+	crate::serve::conf().notify_saved();
 	log_actor_id("media_tree_link", ip.0, &user_claims.user, id.inner());
 	tx_resource.send("tree".into()).ok();
 	Ok(Json(Done { id, seqs }))
@@ -542,6 +547,7 @@ pub async fn undo(
 		let seqs = db.flush_tree(&user);
 		(entries.iter().map(|e| e.seq).collect::<Vec<_>>(), seqs)
 	};
+	crate::serve::conf().notify_saved();
 	for seq in &undone {
 		log_actor_id("media_tree_undo", ip.0, &user_claims.user, *seq);
 	}

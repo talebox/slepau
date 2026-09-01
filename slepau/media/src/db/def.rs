@@ -240,34 +240,47 @@ impl DB {
 		})
 	}
 
+	/// The deque is kept sorted by priority (descending) at all times, so
+	/// enqueueing is a partition point and an insert — never a full sort
+	/// under the write lock (a batch ingest queues thousands of these).
 	pub fn queue(&mut self, task: Task) {
-		// if cfg!(debug_assertions) {
-		// 	info!("Trying to queue {}", task._ref);
-		// }
-		let sort = |db: &mut Self| {
-			db.task_queue
-				.make_contiguous()
-				.sort_by_key(|t| -(t.priority as isize));
-		};
-		// If you can't find a task with that version reference
-		match self.task_queue.iter_mut().find(|v| v._ref == task._ref) {
-			Some(_task) => {
+		match self.task_queue.iter().position(|v| v._ref == task._ref) {
+			Some(i) => {
 				info!("Merged task {}.", task._ref);
-				_task.priority = std::cmp::max(_task.priority, task.priority);
-				_task.callbacks.extend(task.callbacks);
+				self.task_queue[i].callbacks.extend(task.callbacks);
+				// Promotion is the one merge that can break the order: pull it
+				// out and re-insert at its new place, after its new equals —
+				// exactly where the old stable sort would have left it
+				if task.priority > self.task_queue[i].priority {
+					let mut promoted = self.task_queue.remove(i).unwrap();
+					promoted.priority = task.priority;
+					let at = self
+						.task_queue
+						.partition_point(|t| t.priority >= promoted.priority);
+					self.task_queue.insert(at, promoted);
+				}
+				// No wake: the service already knows about this task, and a merge
+				// never changes whether anything fits the budget, only the order
 			},
 			None => {
 				info!("Scheduled task {}.", task._ref);
-				// Schedule a task for it
-				if task.priority > 0 {
-					self.task_queue.push_front(task);
+				// Ahead of its equals for urgent work (a viewer is waiting),
+				// behind them for background pre-warm — what push_front/push_back
+				// did before the sort this replaces
+				let at = if task.priority > 0 {
+					self
+						.task_queue
+						.partition_point(|t| t.priority > task.priority)
 				} else {
-					self.task_queue.push_back(task);
-				}
+					self.task_queue.len()
+				};
+				self.task_queue.insert(at, task);
+				// New work: ring the conversion service so it starts now, not at
+				// the next poll — 5 seconds of dispatch lag on an idle box used
+				// to dwarf the build itself
+				self.task_wake.notify_one();
 			},
 		}
-		// Priority may have changed on merge, keep the queue ordered
-		sort(self);
 	}
 
 	fn _tick(&mut self, media: &LockedAtomic<Media>) {
@@ -1487,6 +1500,7 @@ impl From<DBData> for DB {
 			by_taken,
 			tree: data.tree,
 			task_queue: Default::default(),
+			task_wake: Default::default(),
 			spine: None,
 		};
 		db.tick_all();
@@ -1883,6 +1897,69 @@ mod test {
 
 		assert_eq!(db.tasks_len(), 1, "same version reference should merge");
 		assert_eq!(db.task_queue[0].priority, 5, "merge keeps max priority");
+	}
+
+	/// The deque's invariant, without a sort: priority descending, urgent
+	/// tasks ahead of their equals (newest ask first — a viewer is looking
+	/// at it now), background pre-warm behind theirs (FIFO), and a
+	/// promotion re-files a task where a fresh urgent enqueue would land.
+	#[test]
+	fn queue_keeps_priority_order_on_insert_and_promotion() {
+		test_env::init();
+		let mut db = DB::default();
+		let _ref =
+			|i: u64| VersionReference::from((i.into(), VersionString::from("max=100x100")));
+
+		db.queue((0, _ref(1)).into());
+		db.queue((10, _ref(2)).into());
+		db.queue((0, _ref(3)).into());
+		db.queue((10, _ref(4)).into());
+
+		let order = |db: &DB| {
+			db.task_queue
+				.iter()
+				.map(|t| (t._ref.id.inner(), t.priority))
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(
+			order(&db),
+			vec![(4, 10), (2, 10), (1, 0), (3, 0)],
+			"urgent LIFO among equals, background FIFO, never interleaved"
+		);
+
+		// A promotion moves the task ahead of every background one — and
+		// keeps the callbacks accumulated across both asks
+		let (sender, _receiver) = tokio::sync::oneshot::channel();
+		db.queue(Task::from((10, _ref(3), sender)));
+		assert_eq!(order(&db), vec![(4, 10), (2, 10), (3, 10), (1, 0)]);
+		assert_eq!(
+			db.task_queue[2].callbacks.len(),
+			1,
+			"merge kept the callback"
+		);
+		assert_eq!(db.tasks_len(), 4, "promotion is a move, not a duplicate");
+	}
+
+	/// The wake: a fresh enqueue rings the conversion service's bell, so a
+	/// queued build starts now instead of at the service's next poll — the
+	/// difference between a ~100ms thumb and a 5s wait on an idle box.
+	#[tokio::test]
+	async fn queue_rings_the_wake_for_new_work_only() {
+		test_env::init();
+		let mut db = DB::default();
+		let wake = db.task_wake.clone();
+		let rang = |wake: std::sync::Arc<tokio::sync::Notify>| async move {
+			tokio::time::timeout(std::time::Duration::from_millis(20), wake.notified()).await
+		};
+
+		let _ref = VersionReference::from((1u64.into(), VersionString::from("max=100x100")));
+		db.queue((0, _ref.clone()).into());
+		rang(wake.clone()).await.expect("new work rings");
+
+		// A merge changes order at most, never whether anything fits the
+		// budget — no ring, the service already knows about this task
+		db.queue((10, _ref).into());
+		assert!(rang(wake).await.is_err(), "a merge doesn't ring");
 	}
 
 	#[test]

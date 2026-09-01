@@ -129,11 +129,17 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 /// but only what fits `cpus` ever runs at once.
 fn pick_task(db: &DB, used: usize, cpus: usize) -> Option<(VersionReference, usize)> {
 	let free = cpus.saturating_sub(used);
+	// A full budget starts nothing — say so without walking a (possibly
+	// hundreds-long) backlog weighing every candidate on the way
+	if free == 0 && used > 0 {
+		return None;
+	}
 	db.task_queue
 		.iter()
 		.filter(|t| t.started.is_none())
-		.map(|t| (t._ref.to_owned(), task_weight(db, &t._ref, cpus)))
+		.map(|t| (t, task_weight(db, &t._ref, cpus)))
 		.find(|(_, weight)| used == 0 || *weight <= free)
+		.map(|(t, weight)| (t._ref.to_owned(), weight))
 }
 
 pub async fn conversion_service(
@@ -149,6 +155,10 @@ pub async fn conversion_service(
 	let mut in_flight: HashMap<VersionReference, usize> = HashMap::new();
 
 	let cpus = num_cpus::get();
+	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
+	// stand-in upgrades, upload pre-warm) — the producers that don't go
+	// through `task_rx`. The sleep below is only a backstop.
+	let wake = db.read().unwrap().task_wake.clone();
 	let send_tasks = |db: &DB| {
 		tx_resource
 			.send(SocketMessage::from(("tasks", &db.tasks_len())).into())
@@ -281,10 +291,24 @@ pub async fn conversion_service(
 				}
 			}
 			Some(task) = task_rx.recv() => {
-				db.write().unwrap().queue(task);
-				continue;
+				let mut db = db.write().unwrap();
+				db.queue(task);
+				// The channel is a burst lane (a dir listing's thumbs): drain
+				// what's already waiting so one scan starts the whole batch
+				while let Ok(task) = task_rx.try_recv() {
+					db.queue(task);
+				}
 			}
+			_ = wake.notified() => {}
 			_ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+		}
+	}
+
+	// Anyone still awaiting a build gets an answer, not a hang that stalls
+	// the graceful shutdown behind a request that can never finish
+	for task in db.write().unwrap().task_queue.iter_mut() {
+		for callback in task.callbacks.drain(..) {
+			callback.send(Err(DbError::from("Shutting down"))).ok();
 		}
 	}
 
@@ -394,5 +418,38 @@ mod test {
 			pick_task(&db, used, cpus).is_none(),
 			"a full budget starts nothing new"
 		);
+	}
+
+	/// A handler awaiting a build must get an answer on shutdown — an
+	/// error, a result, or a dropped channel — never a hang that stalls
+	/// the graceful exit behind a request that can no longer finish.
+	#[tokio::test]
+	async fn shutdown_answers_waiting_callbacks() {
+		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
+		let (task_tx, task_rx) = mpsc::channel(8);
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let (resource_tx, _) = broadcast::channel(16);
+		let service = tokio::spawn(conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+		));
+
+		let (sender, receiver) = oneshot::channel();
+		let _ref = VersionReference::from((
+			MediaId::from(9u64),
+			VersionString::from("type=image/webp&max=500_2"),
+		));
+		task_tx.send(Task::from((10, _ref, sender))).await.unwrap();
+		shutdown_tx.send(()).unwrap();
+
+		// Whatever the race resolved to (task ran, task queued then drained,
+		// task still in the channel), the waiter is unblocked promptly
+		tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+			.await
+			.expect("shutdown answers, not hangs")
+			.ok();
+		service.await.unwrap();
 	}
 }

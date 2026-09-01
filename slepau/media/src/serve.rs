@@ -57,8 +57,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// What media has changed, mainly used to inform the UI
 	// let (media_tx, media_rx) = broadcast::channel(5);
-	// Immediate tasks being requested from the task service
-	let (task_tx, task_rx) = mpsc::channel(5);
+	// Immediate tasks being requested from the task service. Sized for a
+	// burst (a browsed dir's thumbs all ask at once); the service drains
+	// it greedily, so senders shouldn't stall on capacity.
+	let (task_tx, task_rx) = mpsc::channel(64);
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));

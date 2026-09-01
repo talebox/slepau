@@ -369,6 +369,10 @@ pub struct DB {
 	tree: tree::Tree,
 
 	task_queue: VecDeque<task::Task>,
+	/// Rung by [`DB::queue`] whenever new work lands, so the conversion
+	/// service starts it now instead of at its next poll. An `Arc` because
+	/// the service clones it out from behind the DB's lock and sleeps on it.
+	task_wake: std::sync::Arc<tokio::sync::Notify>,
 
 	/// The truth on disk (M0b): every mutation writes through, the op-log
 	/// rides each commit. `None` is a DB that lives in memory only — the

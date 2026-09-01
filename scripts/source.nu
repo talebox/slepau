@@ -14,5 +14,6 @@ use app.nu *
 use optics.nu *
 use atlas.nu *
 use release.nu *
+use daily.nu *
 use help.nu *
 use agent.nu *

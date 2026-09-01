@@ -3,8 +3,9 @@
 # The index: what `source scripts/source.nu` puts in your shell.
 
 # The families, plus the few commands that stand alone. `commands` is the
-# index itself, listed last so the table reads naturally.
-const FAMILIES = [dev stack fed build app nginx optics atlas release test check load_env load_env_dev load_env_prod commands]
+# index itself, listed last so the table reads naturally. The one-worders
+# (up/down/status/dacru/deploy) are the daily drivers from daily.nu.
+const FAMILIES = [dev stack fed build app nginx optics atlas release test check up down status dacru deploy load_env load_env_dev load_env_prod commands]
 
 # Lane/test primitives — called by `app stack`, `test e2e`, `test fed`, `fed up`.
 # A dev types the wrappers, not these. `commands --all` shows them.

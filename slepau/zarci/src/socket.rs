@@ -13,7 +13,7 @@ use common::{
 use tokio::sync::watch;
 
 use crate::{
-	serve::socket_opts,
+	serve::{conf, socket_opts},
 	store::{
 		Store,
 		defs::{ItemId, Product},
@@ -29,6 +29,7 @@ pub async fn websocket_handler(
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
+	let actor = user.user.clone();
 	upgrade_socket(
 		ws,
 		user.user,
@@ -36,7 +37,7 @@ pub async fn websocket_handler(
 		tx_resource,
 		rx_shutdown,
 		opts,
-		move |m, _ctx| dispatch(m, &db),
+		move |m, _ctx| dispatch(m, &db, &actor),
 	)
 }
 
@@ -44,6 +45,7 @@ pub async fn websocket_handler(
 fn dispatch(
 	m: SocketMessage,
 	db: &LockedAtomic<Store>,
+	actor: &str,
 ) -> Result<Option<SocketMessage>, String> {
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
 	let piece = res.pop_front();
@@ -56,7 +58,10 @@ fn dispatch(
 						// They want to insert a product
 						match toml::from_str::<Product>(&value) {
 							Ok(product) => {
-								db.write().unwrap().set_product(product);
+								db.write().unwrap().set_product(product, actor);
+								// The row is durable already; this wakes the
+								// debounced seal so the pool follows in seconds
+								conf().notify_saved();
 								return Ok(Some(MessageType::Ok.into()));
 							},
 							Err(err) => {
@@ -143,6 +148,7 @@ mod tests {
 		let r = dispatch(
 			msg_with_value(&format!("products/{id}"), product_toml(id, "Widget")),
 			&db,
+			"tester",
 		)
 		.unwrap()
 		.unwrap();
@@ -160,10 +166,11 @@ mod tests {
 		dispatch(
 			msg_with_value(&format!("products/{id}"), product_toml(id, "Widget")),
 			&db,
+			"tester",
 		)
 		.unwrap();
 
-		let r = dispatch(msg(&format!("products/{id}")), &db)
+		let r = dispatch(msg(&format!("products/{id}")), &db, "tester")
 			.unwrap()
 			.unwrap();
 		let v = value_json(&r);
@@ -180,11 +187,12 @@ mod tests {
 			dispatch(
 				msg_with_value(&format!("products/{id}"), product_toml(id, name)),
 				&db,
+				"tester",
 			)
 			.unwrap();
 		}
 
-		let r = dispatch(msg("products"), &db).unwrap().unwrap();
+		let r = dispatch(msg("products"), &db, "tester").unwrap().unwrap();
 		let v = value_json(&r);
 		let arr = v.as_array().unwrap();
 		assert_eq!(arr.len(), 2);
@@ -200,7 +208,7 @@ mod tests {
 	fn missing_product_errors() {
 		let db = test_db();
 		let id = test_id();
-		let r = dispatch(msg(&format!("products/{id}")), &db)
+		let r = dispatch(msg(&format!("products/{id}")), &db, "tester")
 			.unwrap()
 			.unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
@@ -210,7 +218,9 @@ mod tests {
 	#[test]
 	fn unparseable_id_errors() {
 		let db = test_db();
-		let r = dispatch(msg("products/not_a_quint"), &db).unwrap().unwrap();
+		let r = dispatch(msg("products/not_a_quint"), &db, "tester")
+			.unwrap()
+			.unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
 		assert!(
 			r.value
@@ -227,6 +237,7 @@ mod tests {
 		let r = dispatch(
 			msg_with_value(&format!("products/{id}"), "not = = toml".into()),
 			&db,
+			"tester",
 		)
 		.unwrap()
 		.unwrap();
@@ -245,7 +256,7 @@ mod tests {
 	fn unknown_resource_errors() {
 		let db = test_db();
 		assert_eq!(
-			dispatch(msg("nope"), &db),
+			dispatch(msg("nope"), &db, "tester"),
 			Err("Resource 'nope' not recognized".into())
 		);
 	}

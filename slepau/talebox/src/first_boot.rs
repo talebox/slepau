@@ -551,9 +551,15 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 ///
 /// Same TTY rule as the escrow: non-interactive refuses with instructions
 /// rather than minting an account nobody named. Quiet when auth's DB
-/// already holds a super — which is every boot after the first.
+/// already holds a super — which is every boot after the first — or when
+/// auth's spine finished its import: from then on the spine is the truth
+/// and a db.json written here would be ignored, even if a crash before
+/// the first seal took the set-aside savefile and left no pool head.
 fn ensure_super(pool: &Pool) -> PoolResult<()> {
 	let conf = auth::serve::conf();
+	if common::spine::initialized_at(&auth::db::spine::path(conf)) {
+		return Ok(());
+	}
 	let path = Path::new(conf.db_path.as_str());
 	let mut db: auth::db::DBAuth = if path.is_file() {
 		let text = std::fs::read_to_string(path)

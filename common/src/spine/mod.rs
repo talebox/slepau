@@ -42,9 +42,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::utils::get_secs;
 
+pub mod boot;
 pub mod seal;
 #[cfg(test)]
 pub(crate) mod toy;
+
+pub use boot::ladder;
 
 /// The scalars: the `initialized` marker, the op-log's next seq, the
 /// checkpoint list, plus the service's own policy keys.
@@ -605,6 +608,17 @@ fn core_len<K: redb::Key + 'static, V: redb::Value + 'static>(
 		Err(redb::TableError::TableDoesNotExist(_)) => Ok(0),
 		Err(e) => Err(e.to_string()),
 	}
+}
+
+/// Whether a spine at `path` exists and finished its one-time import —
+/// the `initialized` marker, read without creating anything. A cheap
+/// probe (open, read, drop) for gates that run before the service does;
+/// redb's exclusive lock is held only for the read.
+pub fn initialized_at(path: &Path) -> bool {
+	let Ok(db) = Database::open(path) else {
+		return false;
+	};
+	read_config(&db, K_INITIALIZED).is_some()
 }
 
 /// The whole spine as savefile-shaped JSON — a stopped box's state, the

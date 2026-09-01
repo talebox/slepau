@@ -125,7 +125,7 @@ fn init_at<T: DeserializeOwned + Default>(
 }
 
 /// The DB file, or `None` when it isn't there or doesn't parse.
-fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
+pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 	let text = fs::read_to_string(db_path).ok()?;
 	match serde_json::from_str(&text) {
 		Ok(v) => Some(v),
@@ -138,6 +138,28 @@ fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 
 /// The dataset's highest verified head, unsealed and parsed.
 fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
+	let (seq, plain) = pool_head_bytes(pool, dataset)?;
+	match serde_json::from_slice(&plain) {
+		Ok(v) => {
+			info!("Recovered '{dataset}' from the pool head at seq {seq}.");
+			Some(v)
+		},
+		Err(err) => {
+			error!("The pool head for '{dataset}' doesn't parse: {err}");
+			None
+		},
+	}
+}
+
+/// The dataset's highest verified head, unsealed to its plain bytes plus
+/// the seq it was sealed at — the shared half of every recovery ladder
+/// ([`init`]'s plain one and [`crate::spine::boot::ladder`]'s
+/// envelope-aware one).
+///
+/// # Panics
+///
+/// On [`PoolError::FromTheFuture`] — see [`refuse_the_future`].
+pub(crate) fn pool_head_bytes(pool: &Pool, dataset: &str) -> Option<(u64, Vec<u8>)> {
 	let head: SignedHead = match pool.latest_head(dataset) {
 		Ok(Some(v)) => v,
 		Ok(None) => {
@@ -149,24 +171,11 @@ fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
 			return None;
 		},
 	};
-	let plain = match pool.restore_head(&head) {
-		Ok(v) => v,
+	match pool.restore_head(&head) {
+		Ok(v) => Some((head.head.seq, v)),
 		Err(err @ PoolError::FromTheFuture { .. }) => refuse_the_future(dataset, &err),
 		Err(err) => {
 			error!("Couldn't restore '{dataset}' seq {}: {err}", head.head.seq);
-			return None;
-		},
-	};
-	match serde_json::from_slice(&plain) {
-		Ok(v) => {
-			info!(
-				"Recovered '{dataset}' from the pool head at seq {}.",
-				head.head.seq
-			);
-			Some(v)
-		},
-		Err(err) => {
-			error!("The pool head for '{dataset}' doesn't parse: {err}");
 			None
 		},
 	}
@@ -233,7 +242,7 @@ pub(crate) fn save_db_quiet<T: Serialize>(
 }
 
 /// Try loading the DB from the newest valid backup in `folder`
-fn newest_backup<T: DeserializeOwned>(folder: &str) -> Option<T> {
+pub(crate) fn newest_backup<T: DeserializeOwned>(folder: &str) -> Option<T> {
 	let mut backups = fs::read_dir(folder)
 		.ok()?
 		.filter_map(|e| e.ok())

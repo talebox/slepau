@@ -787,6 +787,12 @@ mod tests {
 	}
 
 	/// Counts per group, the window honoured, buckets oldest-first.
+	///
+	/// The window is anchored at `since`, stamped *before* the writes —
+	/// `now() - 3600` taken after them is a race: buckets are anchored at
+	/// `from`, so a second ticking between the log and the question moves
+	/// every record one bucket down. That flaked under a loaded workspace
+	/// run; the three series tests below anchor the same way.
 	#[tokio::test]
 	async fn query_groups_counts_and_buckets() {
 		let since = log_db_since();
@@ -798,7 +804,7 @@ mod tests {
 		let Json(v) = query(
 			RawQuery(Some("query_groups_counts_and_buckets".into())),
 			Query(QueryParams {
-				from: now() - 3600,
+				from: since - 3600,
 				key: "eq_%".into(),
 				group: Group::Key,
 				period: 3600,
@@ -930,14 +936,14 @@ mod tests {
 	/// unsampled bucket is `null` — never a zero that reads as a fact.
 	#[tokio::test]
 	async fn series_buckets_aggregate_and_leave_gaps_null() {
-		log_db();
+		let since = log_db_since();
 		log_node("ebb_beacon", [7, 0, 0, 0, 5]);
 		log_node("ebb_beacon", [7, 0, 0, 0, 9]);
 		log_node("ebb_beacon", [8, 0, 0, 0, 1]);
 
-		let ask = |agg: Agg, col: usize, raw: &str| {
+		let ask = move |agg: Agg, col: usize, raw: &str| {
 			let params = SeriesParams {
-				from: now() - 3 * 3600,
+				from: since - 3 * 3600,
 				key: "ebb_beacon".into(),
 				period: 3600,
 				agg,
@@ -969,7 +975,7 @@ mod tests {
 	/// gc, release, boot — from six questions into one.
 	#[tokio::test]
 	async fn series_groups_by_key() {
-		log_db();
+		let since = log_db_since();
 		log_node("eky_seal", [1, 0, 0, 0, 0]);
 		log_node("eky_seal", [2, 0, 0, 0, 0]);
 		log_node("eky_gc", [3, 0, 0, 0, 0]);
@@ -977,7 +983,7 @@ mod tests {
 		let Json(v) = series(
 			RawQuery(Some("series_groups_by_key".into())),
 			Query(SeriesParams {
-				from: now() - 3600,
+				from: since - 3600,
 				key: "eky_%".into(),
 				group: SeriesGroup::Key,
 				..Default::default()
@@ -995,7 +1001,7 @@ mod tests {
 	/// `group=col0` names a peer by its quint — the uptime-lane grouping.
 	#[tokio::test]
 	async fn series_groups_col0_by_peer_name() {
-		log_db();
+		let since = log_db_since();
 		log_node("ecg_beacon", [7, 0, 0, 0, 0]);
 		log_node("ecg_beacon", [8, 0, 0, 0, 0]);
 		log_node("ecg_beacon", [8, 0, 0, 0, 0]);
@@ -1003,7 +1009,7 @@ mod tests {
 		let Json(v) = series(
 			RawQuery(Some("series_groups_col0_by_peer_name".into())),
 			Query(SeriesParams {
-				from: now() - 3600,
+				from: since - 3600,
 				key: "ecg_beacon".into(),
 				group: SeriesGroup::Col0,
 				..Default::default()

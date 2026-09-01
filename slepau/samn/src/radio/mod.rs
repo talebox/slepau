@@ -160,7 +160,17 @@ pub async fn radio_service(
 				match (message.clone(), id_node_db, payload.address()) {
 					(Message::SearchingNetwork(node_id), _, Some(payload_address)) => {
 						// Only use node_id
-						let node_addr = db.write().unwrap().issue_address(node_id, is_nrf);
+						let node_addr = {
+							let mut db = db.write().unwrap();
+							let known = db.addresses.contains_left(&node_id);
+							let node_addr = db.issue_address(node_id, is_nrf);
+							if !known {
+								// A fresh pairing is precious blob content: poke the seal
+								// loop (interim rule until samn gets a spine)
+								crate::serve::conf().notify_saved();
+							}
+							node_addr
+						};
 						// Send message
 						let message = Message::Network(node_id, node_addr);
 						// let tx_start = Instant::now();

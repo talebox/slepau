@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::{
 	db::{DB, NodeUiData},
-	serve::socket_opts,
+	serve::{conf, socket_opts},
 	views::{self, LimbQuery, limb_history},
 };
 
@@ -72,12 +72,18 @@ fn dispatch(
 				.and_then(|v| serde_json::from_str::<NodeUiData>(&v).ok())
 			{
 				db.write().unwrap().set_ui_data(node_id.inner(), ui_data);
+				// Precious blob content: poke the seal loop (interim rule
+				// until samn gets a spine)
+				conf().notify_saved();
 				return Ok(None);
 			}
 		}
 	} else if piece == Some("schedule") {
 		if let Some(schedule_raw) = m.value.clone() {
+			// set_schedule writes schedule.txt itself; the notify covers the
+			// debounced pool seal (interim rule until samn gets a spine)
 			db.write().unwrap().set_schedule(schedule_raw);
+			conf().notify_saved();
 		}
 		let raw;
 		let parsed;

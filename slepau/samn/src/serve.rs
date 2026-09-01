@@ -65,8 +65,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// Read cache
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// DB Init
-	let db = init::<db::DB>(conf).await;
+	let mut db = init::<db::DB>(conf).await;
 	// info!("{db:?}");
+	// The schedule is policy, not data: it lives in schedule.txt next to
+	// the blob (and an old blob's inline copy heals into it once)
+	db.load_schedule(db::schedule::schedule_file(conf));
 	let db = Arc::new(RwLock::new(db));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);

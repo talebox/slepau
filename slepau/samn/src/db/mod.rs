@@ -1,5 +1,6 @@
 use std::{
 	collections::{HashMap, LinkedList},
+	path::PathBuf,
 	time::Instant,
 };
 
@@ -37,7 +38,22 @@ pub struct DB {
 	/// Id <> Address
 	pub addresses: BiMap<NodeId, NodeAddress>,
 	pub node_ui_data: HashMap<NodeId, NodeUiData>,
+
+	/// The schedule is policy, not data: it lives in its own plain-text
+	/// file next to the DB blob ([`DB::load_schedule`] wires it up at
+	/// boot), never inside it.
+	#[serde(skip)]
 	pub schedule_raw: String,
+	#[serde(skip)]
+	pub schedule: Schedule,
+	/// Where [`DB::set_schedule`] writes; `None` writes nowhere (tests).
+	#[serde(skip)]
+	schedule_path: Option<PathBuf>,
+	/// Old blobs persisted the schedule inline (policy-in-data). Still
+	/// read — never written back — so [`DB::load_schedule`] can heal it
+	/// into the file once; the next blob save drops the key.
+	#[serde(rename = "schedule_raw", skip_serializing)]
+	legacy_schedule_raw: String,
 
 	/// Instant (used to measure now - last), a fast way of checking elapsed time
 	/// Last Message (u64) unix system time in nanoseconds
@@ -70,8 +86,6 @@ pub struct DB {
 
 	#[serde(skip)]
 	pub response_callbacks: LinkedList<(u8, oneshot::Sender<Response>)>,
-
-	pub schedule: Schedule,
 }
 
 impl DB {

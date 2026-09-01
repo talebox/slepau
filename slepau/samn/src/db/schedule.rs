@@ -1,9 +1,18 @@
-use std::{collections::HashMap, num::ParseIntError, str::FromStr};
+use std::{
+	collections::HashMap,
+	fs,
+	io::Write,
+	num::ParseIntError,
+	path::{Path, PathBuf},
+	str::FromStr,
+};
 
 use common::{
+	conf::Conf,
 	proquint::Proquint,
 	utils::{REGEX_ALIAS, REGEX_EVENT},
 };
+use log::error;
 use samn_common::node::{Actuator, Command, Limb, LimbType, NodeId};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -233,10 +242,59 @@ impl From<&str> for Schedule {
 	}
 }
 
+/// The schedule's own file, next to the DB blob. Plain text because the
+/// schedule IS a human-editable DSL — with the box stopped, editing this
+/// file directly is the sanctioned knob (persistence.md law 4).
+pub fn schedule_file(conf: &Conf) -> PathBuf {
+	Path::new(&conf.db_path).with_file_name("schedule.txt")
+}
+
 impl DB {
+	/// Boot: reads the schedule from its file. Missing file = empty
+	/// schedule, no complaint.
+	///
+	/// Old blobs carried the schedule inline; if this one did and the file
+	/// isn't there yet, write it out once so nobody's schedule is lost on
+	/// the way over. The next blob save drops the inline copy, so the heal
+	/// happens exactly once.
+	pub fn load_schedule(&mut self, path: PathBuf) {
+		let legacy = std::mem::take(&mut self.legacy_schedule_raw);
+		let file = fs::read_to_string(&path).ok();
+		self.schedule_path = Some(path);
+		match file {
+			Some(raw) => {
+				self.schedule = raw.as_str().into();
+				self.schedule_raw = raw;
+			},
+			None if !legacy.is_empty() => self.set_schedule(legacy),
+			None => {},
+		}
+	}
+
+	/// Parses the raw text and writes it straight to the schedule file: an
+	/// edit is an acked user action, so it's durable before the reply.
 	pub fn set_schedule(&mut self, schedule_raw: String) {
+		self.schedule = schedule_raw.as_str().into();
 		self.schedule_raw = schedule_raw;
-		self.schedule = self.schedule_raw.as_str().into();
+		self.save_schedule();
+	}
+
+	/// tmp-then-rename so a crash mid-write can't truncate it, fsynced
+	/// because it's small and precious.
+	fn save_schedule(&self) {
+		let Some(path) = &self.schedule_path else {
+			return;
+		};
+		let tmp = path.with_extension("txt.tmp");
+		let write = || -> std::io::Result<()> {
+			let mut file = fs::File::create(&tmp)?;
+			file.write_all(self.schedule_raw.as_bytes())?;
+			file.sync_all()?;
+			fs::rename(&tmp, path)
+		};
+		if let Err(err) = write() {
+			error!("Saving schedule to {path:?}: {err}");
+		}
 	}
 }
 
@@ -350,6 +408,47 @@ mod tests {
 			tschedule
 		);
 	}
+	#[test]
+	fn schedule_lives_in_its_own_file() {
+		let dir = common::test_env::TmpDir::new("samn_schedule", "own_file");
+		let path = dir.join("schedule.txt");
+		let raw = "at 9am for hizig_dujig set light on";
+
+		// An edit lands in the file right away
+		let mut db = DB::default();
+		db.load_schedule(path.clone());
+		assert!(db.schedule.events.is_empty(), "no file, empty schedule");
+		db.set_schedule(raw.into());
+		assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+		// A fresh boot reads it back
+		let mut db = DB::default();
+		db.load_schedule(path.clone());
+		assert_eq!(db.schedule_raw, raw);
+		assert_eq!(db.schedule.events.len(), 1);
+
+		// An old blob still carrying the schedule inline defers to an
+		// existing file…
+		let legacy_blob = r#"{"schedule_raw":"at 8pm for sonoh_giguk set light on"}"#;
+		let mut db: DB = serde_json::from_str(legacy_blob).unwrap();
+		db.load_schedule(path.clone());
+		assert_eq!(db.schedule_raw, raw, "the file wins over the old blob");
+		assert!(
+			!serde_json::to_string(&db).unwrap().contains("schedule"),
+			"the blob never carries the schedule again"
+		);
+
+		// …but with no file yet, the old blob's schedule heals into one
+		fs::remove_file(&path).unwrap();
+		let mut db: DB = serde_json::from_str(legacy_blob).unwrap();
+		db.load_schedule(path.clone());
+		assert_eq!(
+			fs::read_to_string(&path).unwrap(),
+			"at 8pm for sonoh_giguk set light on"
+		);
+		assert_eq!(db.schedule.events.len(), 1);
+	}
+
 	fn event_matches(schedule: &Schedule, now: &OffsetDateTime) -> bool {
 		schedule.events.iter().any(|event| event.time.matches(now))
 	}

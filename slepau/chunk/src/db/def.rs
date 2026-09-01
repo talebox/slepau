@@ -217,7 +217,8 @@ impl DB {
 		}
 
 		let mut changed = HashSet::<String>::default();
-		let mut to_remove = HashSet::<ChunkId>::default();
+		// `(id, owner)` — the owner rides the spine's `ChunkDel` for audit
+		let mut to_remove = Vec::<(ChunkId, String)>::default();
 
 		for id in ids {
 			// Temporary variables for update
@@ -225,7 +226,7 @@ impl DB {
 			if let Some(chunk_ref) = self.chunks.get(&id) {
 				let chunk = chunk_ref.write().unwrap();
 				if chunk.has_access(&(user.to_owned(), Access::Admin).into()) {
-					to_remove.insert(chunk.chunk().id.to_owned());
+					to_remove.push((chunk.chunk().id.to_owned(), chunk.chunk().owner.clone()));
 					changed.extend(chunk.access_diff(None));
 				} else if chunk.has_access(&user.into()) {
 					// Have to think about this a bit more, specially when concerning groups
@@ -260,7 +261,7 @@ impl DB {
 		}
 
 		// Delete all them chunks which have to be deleted
-		to_remove.iter().for_each(|id| {
+		to_remove.iter().for_each(|(id, _)| {
 			{
 				// Invalidate all parents
 				self
@@ -273,6 +274,22 @@ impl DB {
 			}
 			self.chunks.remove(id);
 		});
+
+		// Write-through (the self-removal branch above committed via its
+		// `set_chunk`): the deletions, rows + ops, in one durable commit
+		if !to_remove.is_empty() {
+			self.commit(
+				super::spine::Rows {
+					chunks_del: to_remove.iter().map(|(id, _)| *id).collect(),
+					..Default::default()
+				},
+				to_remove
+					.into_iter()
+					.map(|(id, owner)| super::spine::Op::ChunkDel { id, owner })
+					.collect(),
+				user,
+			);
+		}
 
 		Ok(changed)
 	}
@@ -325,6 +342,29 @@ impl DB {
 		}
 
 		self.chunks.insert(id, chunk);
+
+		// Write-through: the stored post-state (owner set, `modified`
+		// stamped), whole — so a replayed `ChunkSet` is an upsert
+		if self.spine.is_some() {
+			let stored = self
+				.chunks
+				.get(&id)
+				.unwrap()
+				.read()
+				.unwrap()
+				.chunk()
+				.clone();
+			self.commit(
+				super::spine::Rows {
+					chunks_put: vec![stored.clone()],
+					..Default::default()
+				},
+				vec![super::spine::Op::ChunkSet {
+					chunk: Box::new(stored),
+				}],
+				user,
+			);
+		}
 
 		Ok(diff_users)
 	}
@@ -459,6 +499,7 @@ impl From<DBData> for DB {
 		let mut db = Self {
 			chunks,
 			ops: data.ops,
+			spine: None,
 		};
 		db.link_all().unwrap();
 		db

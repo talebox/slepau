@@ -9,6 +9,10 @@ use super::{DB, DBMap, chunk::ChunkId};
 /// A client-minted op id, naming one queued write
 pub type OpId = Proquint<u32>;
 
+/// One user's slice of the ring: the last [`RING_SIZE`] `(op, outcome)`
+/// pairs. Also the spine's `op_ring` row shape (`super::spine`).
+pub type RingRow = VecDeque<(String, OpOutcome)>;
+
 /// Ops remembered per user. Enough to cover a phone's reunion after a
 /// long stretch offline, small enough to ride along in every backup.
 const RING_SIZE: usize = 256;
@@ -80,7 +84,7 @@ fn not(v: &bool) -> bool { !v }
 /// everything else: a restored owner still refuses to double-apply.
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
 #[serde(transparent)]
-pub struct OpRing(DBMap<String, VecDeque<(String, OpOutcome)>>);
+pub struct OpRing(DBMap<String, RingRow>);
 
 impl OpRing {
 	pub fn is_empty(&self) -> bool { self.0.is_empty() }
@@ -90,12 +94,24 @@ impl OpRing {
 			.get(user)
 			.and_then(|ring| ring.iter().find(|(v, _)| v == op).map(|(_, o)| o))
 	}
-	fn record(&mut self, user: &str, op: &str, outcome: OpOutcome) {
+	/// The append-and-trim itself. `pub(crate)` because replaying an
+	/// [`super::spine::Op::RingRecord`] runs the very same mutation
+	/// ([`crate::db::def::DBData::apply`]) — one implementation, so a
+	/// replayed ring can't drift from a written one.
+	pub(crate) fn record(&mut self, user: &str, op: &str, outcome: OpOutcome) {
 		let ring = self.0.entry(user.to_owned()).or_default();
 		ring.push_back((op.to_owned(), outcome));
 		while ring.len() > RING_SIZE {
 			ring.pop_front();
 		}
+	}
+	/// One user's row, post-state — what a write-through commit restates.
+	pub(crate) fn row(&self, user: &str) -> Option<&RingRow> { self.0.get(user) }
+	/// Every row, for the spine's import/export.
+	pub(crate) fn rows(&self) -> &DBMap<String, RingRow> { &self.0 }
+	/// One row, whole, back out of the spine's `op_ring` table.
+	pub(crate) fn set_row(&mut self, user: String, row: RingRow) {
+		self.0.insert(user, row);
 	}
 
 	/// **Everything this pen applied, newest first, one camper at a time.**
@@ -144,7 +160,24 @@ impl DB {
 		self.ops.get(user, op).cloned()
 	}
 	pub fn op_record(&mut self, user: &str, op: &str, outcome: OpOutcome) {
-		self.ops.record(user, op, outcome);
+		self.ops.record(user, op, outcome.clone());
+		// Write-through: the row restated (checkpoint truth), the delta
+		// journaled (envelope replay) — one durable commit.
+		if self.spine.is_some() {
+			let row = self.ops.row(user).cloned().unwrap_or_default();
+			self.commit(
+				super::spine::Rows {
+					ring_put: vec![(user.to_owned(), row)],
+					..Default::default()
+				},
+				vec![super::spine::Op::RingRecord {
+					user: user.to_owned(),
+					op_id: op.to_owned(),
+					outcome,
+				}],
+				user,
+			);
+		}
 	}
 
 	/// What this pen has applied lately, newest first — what the next head

@@ -1,0 +1,487 @@
+//! The spine (docs/persistence.md, migration step 3): redb is chunk's
+//! truth on disk, behind the *existing* [`DB`] API — chunk's [`Schema`]
+//! over the generic core ([`common::spine`], proven by media and auth).
+//!
+//! **The shape is write-through, and every commit is durable.** A chunk
+//! write is a person's keystrokes-become-save — human-scale volume — so
+//! each mutation fsyncs at commit time and the ack contract holds: nothing
+//! is acknowledged before it is durable on this box. (A journaled write is
+//! two commits — the chunk and its ring entry — and both are durable
+//! before `write_journaled` answers.)
+//!
+//! **The [`OpRing`] moves into its real home.** It rides the `op_ring`
+//! table — one row per user, the row *is* the replay-dedupe truth — so it
+//! exports inside [`DBData`] at checkpoint time exactly as it always rode
+//! the savefile, and a restored owner still refuses to double-apply.
+//!
+//! **Ring changes ride the op-log too**, as [`Op::RingRecord`] — the
+//! *delta* (one recorded outcome), not the whole row. Replaying it through
+//! [`OpRing::record`] is the very mutation the writer made (append + trim
+//! to the ring size, deterministic), so a pool head — checkpoint +
+//! ops-since — folds back to the writer's complete state, ring included:
+//! that is what makes per-commit pool deltas an honest RPO ≈ 0 for both
+//! the notes and the dedupe promises about them.
+//!
+//! **Chunk ops carry post-state.** [`Op::ChunkSet`] holds the record
+//! whole, so replay is an upsert; [`Op::ChunkDel`] names the id and, for
+//! the audit trail, whose note went.
+//!
+//! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
+//! it is the truth and the savefile is ignored — which closes the old bug
+//! where a boot preferred a 2-hour-old db.json over a newer pool head: the
+//! ladder only runs before the one-time import, and after it the spine is
+//! write-through. Not yet → the recovery ladder (savefile → pool head,
+//! envelope-aware → legacy backups) is read one last time and imported in
+//! a single transaction; a crash mid-import leaves no marker and the next
+//! boot imports again.
+
+use std::{
+	path::{Path, PathBuf},
+	sync::Arc,
+};
+
+use common::{
+	conf::Conf,
+	spine::{Schema, json},
+};
+use log::info;
+use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use serde::{Deserialize, Serialize};
+
+use super::{
+	DB,
+	chunk::{Chunk, ChunkId},
+	def::DBData,
+	ops::{OpOutcome, RingRow},
+};
+
+/// chunk's spine: the generic core carrying [`ChunkSchema`].
+pub type Spine = common::spine::Spine<ChunkSchema>;
+
+/// `id → Chunk` (JSON) — the notes, whole. Keyed by the proquint's inner
+/// `u32`, so the range scan walks the same order the in-memory `BTreeMap`
+/// keeps.
+const CHUNKS: TableDefinition<u32, &[u8]> = TableDefinition::new("chunks");
+/// `user → RingRow` (JSON) — one row per user, the last [`super::ops`]
+/// ring's worth of `(op, outcome)` pairs. The row is the replay-dedupe
+/// truth and rides checkpoints inside [`DBData`]; the op-log carries its
+/// deltas ([`Op::RingRecord`]).
+const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
+
+/// Where the spine lives: beside the savefile the box used to write —
+/// `CHUNK_DB_PATH`'s folder, `chunk.spine.redb`.
+pub fn path(conf: &Conf) -> PathBuf {
+	Path::new(&conf.db_path)
+		.parent()
+		.unwrap_or_else(|| Path::new(""))
+		.join("chunk.spine.redb")
+}
+
+/// The row-level half of one commit. Deletes apply before puts, so a
+/// batch that vacates a slot and refills it lands right.
+#[derive(Default)]
+pub struct Rows {
+	pub chunks_put: Vec<Chunk>,
+	pub chunks_del: Vec<ChunkId>,
+	/// A user's whole ring row, restated post-record.
+	pub ring_put: Vec<(String, RingRow)>,
+}
+
+impl Rows {
+	fn is_empty(&self) -> bool {
+		self.chunks_put.is_empty() && self.chunks_del.is_empty() && self.ring_put.is_empty()
+	}
+}
+
+/// The op body — chunk's replay log, one entry per mutation. Chunk ops
+/// carry the record whole (post-state), so [`DBData::apply`] replays any
+/// sequence of these into the state the writer had.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+	/// A note created or edited — carried whole.
+	ChunkSet { chunk: Box<Chunk> },
+	/// A note deleted; the owner rides for the audit trail.
+	ChunkDel { id: ChunkId, owner: String },
+	/// One outcome recorded in a user's dedupe ring — the delta, replayed
+	/// through the same append-and-trim the writer ran.
+	RingRecord {
+		user: String,
+		op_id: String,
+		outcome: OpOutcome,
+	},
+}
+
+impl DB {
+	/// The write-through: one durable transaction of row changes plus
+	/// their ops. A no-op without a spine — the unit tests' DB, and
+	/// exactly what a savefile-era DB was.
+	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
+		if let Some(spine) = &self.spine {
+			spine.commit(rows, ops, actor, true);
+		}
+	}
+}
+
+impl DBData {
+	/// Replays one op — the reader's half of the log, on the *stored*
+	/// shape. The boot ladder folds an envelope head's Data and then
+	/// applies its ops-since through here; [`crate::canon`] does the same
+	/// to answer what the writer held. Never writes through — replay is
+	/// not a new mutation to journal.
+	pub fn apply(&mut self, op: &Op) {
+		match op {
+			Op::ChunkSet { chunk } => match self.chunks.iter_mut().find(|c| c.id == chunk.id) {
+				Some(held) => *held = (**chunk).clone(),
+				None => self.chunks.push((**chunk).clone()),
+			},
+			Op::ChunkDel { id, .. } => self.chunks.retain(|c| c.id != *id),
+			Op::RingRecord {
+				user,
+				op_id,
+				outcome,
+			} => self.ops.record(user, op_id, outcome.clone()),
+		}
+	}
+}
+
+/// Chunk's [`Schema`]: two state tables, savefile-shaped [`DBData`]
+/// (unchanged serde — pool and canon compatibility), the [`Op`]
+/// vocabulary above.
+pub struct ChunkSchema;
+
+impl Schema for ChunkSchema {
+	const SERVICE: &'static str = "chunk";
+	type Data = DBData;
+	type Op = Op;
+	type Rows = Rows;
+
+	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
+
+	fn apply_rows(txn: &WriteTransaction, rows: &Rows) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
+		for id in &rows.chunks_del {
+			chunks.remove(id.inner()).map_err(|e| err(&e))?;
+		}
+		for chunk in &rows.chunks_put {
+			chunks
+				.insert(chunk.id.inner(), json(chunk)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let mut ring = txn.open_table(OP_RING).map_err(|e| err(&e))?;
+		for (user, row) in &rows.ring_put {
+			ring
+				.insert(user.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		Ok(())
+	}
+
+	/// The one-time import: both state tables written from the savefile's
+	/// shape, counts verified before returning. A count that doesn't
+	/// match aborts the whole transaction — no marker, nothing
+	/// half-adopted, the savefile intact.
+	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
+		for chunk in &data.chunks {
+			chunks
+				.insert(chunk.id.inner(), json(chunk)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let mut ring = txn.open_table(OP_RING).map_err(|e| err(&e))?;
+		for (user, row) in data.ops.rows() {
+			ring
+				.insert(user.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let verify = [
+			(
+				"chunks",
+				chunks.len().map_err(|e| err(&e))?,
+				data.chunks.len(),
+			),
+			(
+				"op_ring",
+				ring.len().map_err(|e| err(&e))?,
+				data.ops.rows().len(),
+			),
+		];
+		for (table, got, expected) in verify {
+			if got != expected as u64 {
+				return Err(format!(
+					"The import lost rows: {table} holds {got}, the savefile said {expected}."
+				));
+			}
+		}
+		Ok(())
+	}
+
+	/// Everything back out, savefile-shaped — one range scan per table.
+	/// `DB::from` then rebuilds (links included) exactly as a savefile
+	/// load always has.
+	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut data = DBData::default();
+		let chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
+		for row in chunks.range::<u32>(..).map_err(|e| err(&e))? {
+			let (_, v) = row.map_err(|e| err(&e))?;
+			data
+				.chunks
+				.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+		}
+		let ring = txn.open_table(OP_RING).map_err(|e| err(&e))?;
+		for row in ring.range::<&str>(..).map_err(|e| err(&e))? {
+			let (k, v) = row.map_err(|e| err(&e))?;
+			data.ops.set_row(
+				k.value().to_owned(),
+				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+			);
+		}
+		Ok(data)
+	}
+
+	fn tables() -> &'static [&'static str] { &["chunks", "op_ring"] }
+
+	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		match name {
+			"chunks" => txn.open_table(CHUNKS).map_err(|e| err(&e))?.len(),
+			"op_ring" => txn.open_table(OP_RING).map_err(|e| err(&e))?.len(),
+			_ => return Err(format!("chunk has no table named '{name}'")),
+		}
+		.map_err(|e| err(&e))
+	}
+
+	/// `cat <id>`: a note by its quint, else a user's dedupe ring by name —
+	/// the things a human asks a stopped box about.
+	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		if let Ok(quint) = id.parse::<ChunkId>() {
+			let chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
+			if let Some(row) = chunks.get(quint.inner()).map_err(|e| err(&e))? {
+				return serde_json::from_slice(row.value())
+					.map(Some)
+					.map_err(|e| err(&e));
+			}
+		}
+		let ring = txn.open_table(OP_RING).map_err(|e| err(&e))?;
+		if let Some(row) = ring.get(id).map_err(|e| err(&e))? {
+			return serde_json::from_slice(row.value())
+				.map(Some)
+				.map_err(|e| err(&e));
+		}
+		Ok(None)
+	}
+}
+
+/// The whole spine as savefile-shaped JSON — a stopped box's state, for
+/// whoever used to read `chunk.db.json`. Needs the box stopped: redb
+/// holds its file exclusively.
+pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
+	common::spine::export_json::<ChunkSchema>(path)
+}
+
+/// chunk's boot: the spine when it's the truth, the old recovery ladder
+/// (savefile → pool head → legacy backups) imported once when it isn't.
+pub fn boot(conf: &'static Conf) -> DB {
+	let path = path(conf);
+	let spine = Spine::open(&path).unwrap_or_else(|e| {
+		// A chunk that can't open its truth must not serve and quietly
+		// rebuild an empty world over it
+		panic!("Couldn't open the spine at {path:?}: {e}");
+	});
+	if spine.initialized() {
+		load(spine)
+	} else {
+		let mut db = ladder(conf);
+		adopt(&mut db, spine);
+		// The savefile is imported and verified — set it aside rather than
+		// delete it, so the pre-transplant original survives verbatim.
+		common::spine::set_aside_savefile(&conf.db_path);
+		db
+	}
+}
+
+/// Second boot onward: the spine is the truth, loaded whole into the same
+/// in-memory shape a savefile load always built — links and all.
+pub fn load(spine: Spine) -> DB {
+	let data = spine
+		.export()
+		.unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));
+	info!(
+		"The spine is the truth: {} chunk(s), op-log at seq {}.",
+		data.chunks.len(),
+		spine.oplog_end()
+	);
+	let mut db = DB::from(data);
+	db.spine = Some(Arc::new(spine));
+	db
+}
+
+/// First boot: whatever the ladder found — a real savefile, a pool head,
+/// or an empty world — goes into the spine in one transaction, counts
+/// verified before the commit, and the savefile is never read again.
+pub fn adopt(db: &mut DB, spine: Spine) {
+	let data = DBData::from(&*db);
+	spine
+		.import(&data)
+		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
+	info!(
+		"Imported the savefile into the spine ({} chunk(s), counts verified) — redb is \
+		 the truth now.",
+		data.chunks.len()
+	);
+	db.spine = Some(Arc::new(spine));
+}
+
+/// The recovery ladder ([`common::spine::boot::ladder`]), chunk-shaped:
+/// whatever Data it found, plus an envelope head's ops-since replayed
+/// through [`DBData::apply`], folds into a [`DB`].
+fn ladder(conf: &'static Conf) -> DB {
+	let (mut data, ops) = common::spine::boot::ladder::<ChunkSchema>(conf);
+	for entry in &ops {
+		data.apply(&entry.op);
+	}
+	DB::from(data)
+}
+
+#[cfg(test)]
+mod tests {
+	use std::collections::HashSet;
+
+	use common::test_env::TmpDir;
+	use serde_json::Value;
+
+	use super::*;
+	use crate::db::ops::{OpOutcome, Outcome};
+
+	fn tmp(test: &str) -> TmpDir { TmpDir::new("chunk_spine", test) }
+
+	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("chunk.spine.redb")).unwrap() }
+
+	fn outcome() -> OpOutcome {
+		OpOutcome {
+			outcome: Outcome::Applied,
+			id: "lusab_babad".parse().unwrap(),
+			conflict_id: None,
+			seq: Some(7),
+			staged: false,
+		}
+	}
+
+	/// The whole DB as one comparable value: [`DBData`]'s JSON, chunks
+	/// sorted by id so a Vec built in op order compares against one built
+	/// off the `BTreeMap`.
+	fn canonical(data: &DBData) -> Value {
+		let mut v = serde_json::to_value(data).unwrap();
+		if let Some(arr) = v.get_mut("chunks").and_then(Value::as_array_mut) {
+			arr.sort_by_key(|c| c.get("id").and_then(Value::as_str).map(str::to_owned));
+		}
+		v
+	}
+
+	fn ids_of(db: &DB, user: &str) -> Vec<super::ChunkId> {
+		db.get_chunks(user)
+			.iter()
+			.map(|c| c.read().unwrap().chunk().id)
+			.collect()
+	}
+
+	/// The boot-migration gate, in-crate: a savefile built the old way —
+	/// ring row included — imports on first boot; the marker says redb is
+	/// the truth; the second boot reads the spine and never the savefile.
+	#[test]
+	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+		let dir = tmp("import");
+
+		// The old world, exactly as a savefile-era chunk built it
+		let mut old = DB::default();
+		old
+			.set_chunk("# Packing list\ntent".into(), "john")
+			.unwrap();
+		old
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		old.op_record("anna", "babab_dabab", outcome());
+		let savefile = serde_json::to_string(&old).unwrap();
+
+		// First boot: the ladder's parse, then the one-time import
+		let mut db: DB = serde_json::from_str(&savefile).unwrap();
+		let spine = spine_at(&dir);
+		assert!(!spine.initialized(), "a fresh spine has no marker");
+		adopt(&mut db, spine);
+		let before = canonical(&DBData::from(&db));
+		// redb holds its file exclusively — the reboot needs it back
+		drop(db);
+
+		// Second boot: the marker is what skips the import
+		let spine = spine_at(&dir);
+		assert!(spine.initialized(), "redb is the truth now, and says so");
+		let db = load(spine);
+		assert_eq!(
+			canonical(&DBData::from(&db)),
+			before,
+			"everything rode the transplant"
+		);
+		assert_eq!(
+			db.op_seen("anna", "babab_dabab"),
+			Some(outcome()),
+			"the ring row rode too — a restored owner still refuses to double-apply"
+		);
+
+		// …and a mutation after the load writes through like any other
+		let mut db = db;
+		db.set_chunk("# After the transplant\n".into(), "nina")
+			.unwrap();
+		db.op_record("nina", "dabab_babab", outcome());
+		let again = canonical(&DBData::from(&db));
+		drop(db);
+		let reloaded = load(spine_at(&dir));
+		assert_eq!(canonical(&DBData::from(&reloaded)), again);
+		assert!(reloaded.op_seen("nina", "dabab_babab").is_some());
+	}
+
+	/// The op-log's promise: the ops a writer journaled, replayed into a
+	/// fresh Data, are the writer's state — ring included — which is what
+	/// makes a checkpoint+ops pool head recoverable.
+	#[test]
+	fn mutations_replay_from_the_op_log_to_the_same_state() {
+		let dir = tmp("replay");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+
+		// One of everything the log records: create, edit, ring, delete
+		db.set_chunk("# Todo\n".into(), "nina").unwrap();
+		db.set_chunk("# Doomed\n".into(), "nina").unwrap();
+		let ids = ids_of(&db, "nina");
+		let edited = ids[0];
+		db.set_chunk((edited, "# Todo\nbuy a tent").into(), "nina")
+			.unwrap();
+		db.op_record("nina", "babab_dabab", outcome());
+		db.op_record("anna", "lusab_babad", outcome());
+		let doomed = ids_of(&db, "nina")
+			.into_iter()
+			.find(|id| *id != edited)
+			.unwrap();
+		db.del_chunk(HashSet::from([doomed]), "nina").unwrap();
+
+		let ops = db.spine().unwrap().oplog_since(0, usize::MAX);
+		assert!(!ops.is_empty());
+		assert!(
+			ops.iter().any(|e| e.actor == "nina"),
+			"actors ride the entries"
+		);
+
+		let mut fresh = DBData::default();
+		for entry in &ops {
+			fresh.apply(&entry.op);
+		}
+		assert_eq!(
+			canonical(&fresh),
+			canonical(&DBData::from(&db)),
+			"the log replays to the writer's state"
+		);
+	}
+}

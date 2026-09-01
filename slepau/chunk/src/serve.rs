@@ -23,7 +23,7 @@ use common::{
 	client_ip::ClientIpKey,
 	conf::Conf,
 	fenced::{Fence, fence_writes},
-	init::{backup::backup_service, save_db},
+	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
 	stage::Stage,
@@ -212,7 +212,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// Read cache
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	let db = Arc::new(RwLock::new(common::init::init::<db::DB>(conf).await));
+	// The spine is chunk's truth (docs/persistence.md, step 3): first boot
+	// runs the old recovery ladder — savefile, pool head (envelope-aware),
+	// legacy backups — and imports it exactly once. Every mutation is
+	// committed durably at ack time, so a stale db.json can never outrank
+	// a newer pool head again: the ladder only runs pre-import.
+	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
 
@@ -247,11 +252,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	);
 
-	// Backup service
-	let backup = tokio::spawn(backup_service(
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved` — chunk notifies per write, so the household RPO is
+	// the debounce, not a 2-hour timer. No plaintext dumps — the spine is
+	// write-through, so there is nothing to save on a timer anymore.
+	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
-		db.clone(),
+		spine,
 		shutdown_rx.clone(),
 	));
 
@@ -268,7 +277,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		app,
 		vec![backup, claims],
 		Box::new(move || {
-			save_db(conf, &db, true);
+			// No savefile on the way out: every accepted write was already
+			// committed durably. The seal loop cuts its free checkpoint and
+			// seals last.
 			cache.read().unwrap().save(conf);
 		}),
 	)

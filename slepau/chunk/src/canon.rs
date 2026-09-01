@@ -38,7 +38,7 @@ use client::demote::{CanonSnapshot, CanonView};
 use common::utils::fnv1a;
 use log::warn;
 
-use crate::db::def::DBData;
+use crate::db::spine::ChunkSchema;
 
 /// One sealed snapshot of chunk's DB, as canon.
 ///
@@ -47,11 +47,20 @@ use crate::db::def::DBData;
 /// degrades to "I don't know", which is the answer this box gave before it
 /// could read a head at all.
 ///
+/// The bytes are whatever the seal lane wrote: a spine-seal envelope —
+/// `{"spine_seal":1, "data": <DBData>, "ops": […]}`, checkpoint plus
+/// ops-since, folded here by the same [`DBData::apply`] the boot ladder
+/// replays through — or a legacy head, plain [`DBData`] JSON with no ops.
+/// [`common::spine::seal::from_pool_head`] tells them apart.
+///
 /// [`DBData`] and not [`crate::db::DB`] on purpose: this wants the *stored*
 /// shape, and building the live one would link every parent and child of
 /// every note to answer a question about values.
+///
+/// [`DBData`]: crate::db::def::DBData
+/// [`DBData::apply`]: crate::db::def::DBData::apply
 pub fn read(snapshot: &[u8]) -> Option<CanonSnapshot> {
-	let data: DBData = serde_json::from_slice(snapshot)
+	let (mut data, ops) = common::spine::seal::from_pool_head::<ChunkSchema>(snapshot)
 		.map_err(|err| {
 			warn!(
 				"A sealed snapshot of {} bytes doesn't read as a chunk DB ({err}), so \
@@ -61,6 +70,10 @@ pub fn read(snapshot: &[u8]) -> Option<CanonSnapshot> {
 			);
 		})
 		.ok()?;
+	// An envelope's delta, folded: base + ops = the state the writer sealed
+	for entry in &ops {
+		data.apply(&entry.op);
+	}
 
 	let mut holds = CanonView::new();
 	for chunk in &data.chunks {
@@ -197,6 +210,49 @@ mod tests {
 		assert!(
 			!canon.of("anna").absorbed("held"),
 			"a write this box took for an owner it couldn't reach is nobody's canon"
+		);
+	}
+
+	/// **A spine-seal envelope reads as canon too** — checkpoint plus
+	/// ops-since, folded, so the versions and the ring are the writer's
+	/// state at seal time, not the checkpoint's. This is what chunk's seal
+	/// lane writes now (persistence.md step 3); the plain-DBData tests
+	/// above pin that legacy heads keep parsing.
+	#[test]
+	fn a_spine_envelope_folds_to_the_writers_state() {
+		use common::{spine::seal::Sealer, test_env::TmpDir, utils::get_secs};
+
+		use crate::db::spine::{Spine, adopt};
+
+		let dir = TmpDir::new("chunk_canon", "envelope");
+		let mut db = DB::default();
+		adopt(&mut db, Spine::open(&dir.join("chunk.spine.redb")).unwrap());
+
+		// The base: one note, one ring entry, checkpointed
+		db.set_chunk("# Packing list\ntent".into(), "john").unwrap();
+		let id = db.get_chunks("john")[0].read().unwrap().chunk().id;
+		db.op_record("anna", "babab_dabab", outcome());
+		let mut sealer = Sealer::new(db.spine().unwrap());
+		sealer.checkpoint(get_secs()).unwrap();
+
+		// The delta: an edit and another ring entry ride as ops-since
+		let value = "# Packing list\ntent and stove";
+		db.set_chunk((id, value).into(), "john").unwrap();
+		db.op_record("john", "lusab_babad", outcome());
+		let bytes = sealer.envelope(get_secs()).unwrap();
+		assert!(bytes.windows(12).any(|w| w == b"\"spine_seal\""));
+
+		let canon = read(&bytes).expect("an envelope reads as canon");
+		let resource = format!("chunks/{id}/value");
+		assert_eq!(
+			canon.of("anna").version(&resource),
+			Some(fnv1a(value).to_string().as_str()),
+			"the delta folded — the version is the writer's, not the checkpoint's"
+		);
+		assert!(canon.of("anna").absorbed("babab_dabab"));
+		assert!(
+			canon.of("john").absorbed("lusab_babad"),
+			"a ring entry that rode as an op is absorbed too"
 		);
 	}
 

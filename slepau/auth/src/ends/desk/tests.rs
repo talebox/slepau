@@ -83,7 +83,7 @@ fn node_link(db: &LockedAtomic<DBAuth>, admin: &str, age: u64) -> (String, Strin
 
 #[tokio::test]
 async fn only_an_admin_reaches_the_desk() {
-	let (db, ceremony) = household("desk_gate");
+	let (db, ceremony, _unrevoked) = household("desk_gate");
 	let capless = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
@@ -101,7 +101,7 @@ async fn only_an_admin_reaches_the_desk() {
 /// three of them.
 #[tokio::test]
 async fn the_desk_answers_the_queue_the_links_and_the_house() {
-	let (db, ceremony) = household("desk_bands");
+	let (db, ceremony, _unrevoked) = household("desk_bands");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	member_link(&db, "john12", "cousin", 60 * 60);
@@ -166,7 +166,7 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 /// — a promise burning down is the desk's business, whoever minted it.
 #[tokio::test]
 async fn every_admin_sees_the_houses_links() {
-	let (db, ceremony) = household("desk_scope");
+	let (db, ceremony, _unrevoked) = household("desk_scope");
 	db.write()
 		.unwrap()
 		.new_user("bob", "bob's pass", Role::Admin)

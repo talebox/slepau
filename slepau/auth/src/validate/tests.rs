@@ -136,6 +136,9 @@ async fn missing_host_header_is_fine() {
 
 #[tokio::test]
 async fn mint_verify_round_trip() {
+	// The read half: this token must be accepted, so no other test may be
+	// mid-publish of a watermark naming john12.
+	let _unrevoked = test_env::unrevoked_guard();
 	let token = mint("john12", "talebox", 60 * 60);
 	let claims = resolve(Some(&token)).await;
 
@@ -168,6 +171,7 @@ async fn host_shaped_audience_is_refused() {
 
 #[tokio::test]
 async fn caps_round_trip() {
+	let _unrevoked = test_env::unrevoked_guard();
 	let claims = resolve(Some(&mint_caps("nina", &[
 		CAP_STATUS_READ,
 		"tavla:tool:ls",
@@ -200,6 +204,7 @@ async fn caps_default_to_empty() {
 
 #[tokio::test]
 async fn admins_and_supers_can_anything() {
+	let _unrevoked = test_env::unrevoked_guard();
 	// `mint` sets admin, the same short-circuit `only_admins` relies on.
 	let claims = resolve(Some(&mint("john12", "talebox", 60 * 60))).await;
 	assert!(claims.admin && claims.caps.is_empty());
@@ -307,6 +312,7 @@ async fn a_live_connections_own_check_is_the_one_the_door_uses() {
 
 #[tokio::test]
 async fn ttl_is_capped() {
+	let _unrevoked = test_env::unrevoked_guard();
 	assert_eq!(TOKEN_MAX_AGE_CAP, 60 * 60 * 24 * 7);
 	assert_eq!(
 		token_max_age(60 * 60),

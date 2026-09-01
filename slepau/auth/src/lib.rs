@@ -185,18 +185,29 @@ impl UserClaims {
 /// password ([`user::User::hash`]) or an invite secret
 /// ([`db::invite::mint_secret`]).
 ///
-/// `Argon2::default()` is the shipped answer, and the only reason this
-/// exists is [`pool::escrow::argon2_light`]: an integration test that boots
-/// twenty-five real boxes pays two to four production-cost hashes per box
-/// to reach a subject that is about sockets or routing. The knob is set by
-/// the test harness and by nothing else — `tests/it/config_audit.rs` fails
-/// if any shipped config so much as names it.
+/// `Argon2::default()` is the shipped answer. Two things — both test
+/// lanes, never production — pick the cheap branch instead:
+///
+/// - `cfg!(test)`, this crate's own unit tests: they mint users and
+///   invites constantly, and at production cost the suite is argon2, not
+///   auth (~20 s of wall for 91 tests, all of it hashing).
+/// - [`pool::escrow::argon2_light`]: an integration test that boots
+///   twenty-five real boxes pays two to four production-cost hashes per
+///   box to reach a subject that is about sockets or routing. The knob is
+///   set by the test harness and by nothing else — `tests/it/config_audit.rs`
+///   fails if any shipped config so much as names it.
 ///
 /// Verifying takes no equivalent: a PHC string carries the parameters it
 /// was made with, so `verify_password` is as cheap or as dear as the hash
 /// in front of it, whatever this says today.
 pub(crate) fn hasher() -> argon2::Argon2<'static> {
-	if !pool::escrow::argon2_light() {
+	hasher_costed(cfg!(test) || pool::escrow::argon2_light())
+}
+
+/// The two costs [`hasher`] chooses between, split out so a test can pin
+/// the strong branch without being able to take it.
+fn hasher_costed(light: bool) -> argon2::Argon2<'static> {
+	if !light {
 		return argon2::Argon2::default();
 	}
 	argon2::Argon2::new(
@@ -226,3 +237,32 @@ pub mod validate;
 
 #[cfg(test)]
 pub(crate) mod test_env;
+
+#[cfg(test)]
+mod tests {
+	/// What every real boot hashes with. `cfg!(test)` and `ARGON2_LIGHT`
+	/// only ever weaken hashes made *inside a test process*; the strong
+	/// branch has to stay [`argon2::Argon2::default`]-grade — OWASP's
+	/// recommended parameters — and a dependency bump that quietly lowered
+	/// them should fail here, not in production.
+	#[test]
+	fn shipped_hasher_params_stay_strong() {
+		assert!(
+			!pool::escrow::argon2_light(),
+			"nothing shipped may set ARGON2_LIGHT"
+		);
+		let strong = super::hasher_costed(false);
+		let params = strong.params();
+		assert!(
+			params.m_cost() >= 19 * 1024,
+			"memory cost fell below 19 MiB: {}",
+			params.m_cost()
+		);
+		assert!(
+			params.t_cost() >= 2,
+			"passes fell below 2: {}",
+			params.t_cost()
+		);
+		assert!(params.p_cost() >= 1);
+	}
+}

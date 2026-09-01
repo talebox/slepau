@@ -8,7 +8,7 @@ use std::{
 	collections::BTreeSet,
 	fs,
 	path::PathBuf,
-	sync::{Arc, RwLock},
+	sync::{Arc, RwLock, RwLockReadGuard},
 };
 
 use auth::{db::invite::NodeGrant, user::Role};
@@ -43,8 +43,20 @@ fn key(n: u8) -> [u8; 32] {
 /// `pub(crate)` because the desk's tests knock on the same box with the same
 /// two people (`crate::ends::desk::tests`). A second household would be a
 /// second set of facts for one screen to disagree with.
-pub(crate) fn household(test: &str) -> (LockedAtomic<DBAuth>, Arc<Ceremony>) {
-	auth::test_env::init();
+///
+/// The third element is the read half of the revocation guard
+/// ([`auth::test_env::unrevoked_guard`]): every test here logs the household
+/// in and expects the cookie honored, which only holds while no other test
+/// is publishing a watermark for these names. Riding the return value means
+/// a future test can't forget it.
+pub(crate) fn household(
+	test: &str,
+) -> (
+	LockedAtomic<DBAuth>,
+	Arc<Ceremony>,
+	RwLockReadGuard<'static, ()>,
+) {
+	let unrevoked = auth::test_env::unrevoked_guard();
 	let dir = tmp(test);
 	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
 	let root = RootKey::load_or_mint(&secret, &public).unwrap();
@@ -65,6 +77,7 @@ pub(crate) fn household(test: &str) -> (LockedAtomic<DBAuth>, Arc<Ceremony>) {
 	(
 		Arc::new(RwLock::new(db)),
 		Arc::new(Ceremony::at(&dir, &public, &secret, node_pk)),
+		unrevoked,
 	)
 }
 
@@ -199,7 +212,7 @@ fn with_body(
 
 #[tokio::test]
 async fn only_an_admin_reaches_a_ceremony() {
-	let (db, ceremony) = household("gate");
+	let (db, ceremony, _unrevoked) = household("gate");
 	let capless = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
@@ -241,7 +254,7 @@ async fn only_an_admin_reaches_a_ceremony() {
 /// isn't theirs to do and the count would be a nag they can't act on.
 #[tokio::test]
 async fn a_member_reads_the_doc() {
-	let (db, ceremony) = household("member_doc");
+	let (db, ceremony, _unrevoked) = household("member_doc");
 	let member = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
@@ -315,7 +328,7 @@ async fn a_member_reads_the_doc() {
 
 #[tokio::test]
 async fn an_enrollment_secret_is_single_use() {
-	let (db, ceremony) = household("single_use");
+	let (db, ceremony, _unrevoked) = household("single_use");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	let minted = call(
@@ -384,7 +397,7 @@ async fn an_enrollment_secret_is_single_use() {
 /// normally arrive over requires a doc on both sides and the joiner has none.
 #[tokio::test]
 async fn the_signed_doc_is_public_and_verifies() {
-	let (db, ceremony) = household("doc_public");
+	let (db, ceremony, _unrevoked) = household("doc_public");
 
 	// No account, no cookie — the joining box has neither yet.
 	let res = call(
@@ -444,7 +457,7 @@ async fn a_box_with_no_doc_answers_not_found() {
 
 #[tokio::test]
 async fn approving_through_the_door_enrols_at_the_offered_tier() {
-	let (db, ceremony) = household("approve");
+	let (db, ceremony, _unrevoked) = household("approve");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let before = ceremony.doc().unwrap().doc_epoch;
 
@@ -503,7 +516,7 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 
 #[tokio::test]
 async fn the_flip_door_refuses_what_it_cannot_fence() {
-	let (db, ceremony) = household("flip");
+	let (db, ceremony, _unrevoked) = household("flip");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let me = ceremony.me().unwrap();
 
@@ -622,7 +635,7 @@ async fn mint(
 /// the flattening (`invite.grant.tier`) rather than at it.
 #[tokio::test]
 async fn a_mint_carries_every_field_the_admin_screen_reads() {
-	let (db, ceremony) = household("mint_shape");
+	let (db, ceremony, _unrevoked) = household("mint_shape");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
 
@@ -664,7 +677,7 @@ async fn a_mint_carries_every_field_the_admin_screen_reads() {
 /// box behind a reverse proxy hands out the proxy's URL by luck.
 #[tokio::test]
 async fn a_founding_box_mints_an_invite_with_no_address_in_it() {
-	let (db, ceremony) = household("mint_addrs");
+	let (db, ceremony, _unrevoked) = household("mint_addrs");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
 	assert_eq!(
@@ -680,7 +693,7 @@ async fn a_founding_box_mints_an_invite_with_no_address_in_it() {
 /// in a QR code is one thing, a whole mint response is another) and no fewer.
 #[tokio::test]
 async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
-	let (db, ceremony) = household("blob_shape");
+	let (db, ceremony, _unrevoked) = household("blob_shape");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "blind", "south").await;
 
@@ -729,7 +742,7 @@ async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 /// `common`'s `generate_js_fixtures` writes for the diff fixtures.
 #[tokio::test]
 async fn generate_js_fixtures() {
-	let (db, ceremony) = household("js_fixtures");
+	let (db, ceremony, _unrevoked) = household("js_fixtures");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	let mut cases = vec![];

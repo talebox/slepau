@@ -5,10 +5,10 @@
 //! Tests never touch the repo's `keys/`, never need a running stack, and
 //! never revoke each other's users.
 
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{Mutex, MutexGuard, Once, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 static ONCE: Once = Once::new();
-static REVOKED: Mutex<()> = Mutex::new(());
+static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
 
 /// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH` at a freshly
@@ -67,11 +67,30 @@ pub fn init() {
 	});
 }
 
-/// Serializes the tests that write the process-wide revocation file, so
-/// one of them can't wipe the watermark another is asserting on.
-pub fn revoked_guard() -> MutexGuard<'static, ()> {
+/// The write half of the process-wide revocation watermark: exclusive, so
+/// one publishing test can't wipe the watermark another is asserting on.
+///
+/// Hold it to *revoke anybody* — `revoke`, `reset`, `del_user`, a demotion
+/// or deactivation — because each of those publishes the file every
+/// [`authenticate`](crate::validate::authenticate) in this process reads.
+/// Leave the file the way you found it (`revoke::publish(Default::default())`)
+/// before dropping the guard.
+pub fn revoked_guard() -> RwLockWriteGuard<'static, ()> {
 	init();
-	REVOKED.lock().unwrap_or_else(|err| err.into_inner())
+	REVOKED.write().unwrap_or_else(|err| err.into_inner())
+}
+
+/// The read half: hold it wherever a test mints a token and needs it
+/// *accepted* — the fed/desk doors logging in as the household, the
+/// validate round trips.
+///
+/// The watermark is keyed by username and compared in whole seconds
+/// (`iat > revoked_at`), so a writer revoking its own `grandma` refuses a
+/// reader's `grandma` cookie minted in the same second. Readers share the
+/// lock with each other and exclude only the writers.
+pub fn unrevoked_guard() -> RwLockReadGuard<'static, ()> {
+	init();
+	REVOKED.read().unwrap_or_else(|err| err.into_inner())
 }
 
 /// The same, for the device registry: it is one file per process too, and

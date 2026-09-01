@@ -25,9 +25,10 @@
 //! it is the truth and the savefile is ignored. Not yet → the recovery
 //! ladder (savefile, pool head, legacy backups) is read one last time and
 //! imported in a single transaction; a crash mid-import leaves no marker
-//! and the next boot simply imports again. The pool half is
-//! envelope-aware ([`seal::from_pool_head`]) — a checkpoint+ops head folds
-//! by replay, a legacy plain head parses as it always did.
+//! and the next boot simply imports again. The ladder itself lives in
+//! [`common::spine::boot::ladder`], envelope-aware — a checkpoint+ops
+//! head folds by replay ([`DBAuth::apply`]), a legacy plain head parses
+//! as it always did.
 
 use std::{
 	collections::BTreeMap,
@@ -37,13 +38,10 @@ use std::{
 
 use common::{
 	conf::Conf,
-	spine::{Schema, config_get_txn, config_put_txn, json, seal},
+	spine::{Schema, config_get_txn, config_put_txn, json},
 };
-use log::{error, info};
-use redb::{
-	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
-	WriteTransaction,
-};
+use log::info;
+use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -533,118 +531,16 @@ pub fn adopt(db: &mut DBAuth, spine: Spine) {
 	db.spine = Some(Arc::new(spine));
 }
 
-/// The recovery ladder, envelope-aware. Same order as `common::init`'s —
-/// savefile, pool head, legacy backups, empty — but the pool half goes
-/// through [`seal::from_pool_head`]: a checkpoint+ops envelope folds by
-/// replay, and must never be handed to `DBAuthData`'s serde (which would
-/// quietly read it as an empty world).
-fn ladder(conf: &Conf) -> DBAuth {
-	if let Some(db) = read_savefile(&conf.db_path) {
-		info!("Read {}", conf.db_path);
-		return db;
+/// The recovery ladder ([`common::spine::boot::ladder`]), auth-shaped:
+/// whatever Data it found folds into a [`DBAuth`], and an envelope head's
+/// ops-since replay through [`DBAuth::apply`].
+fn ladder(conf: &'static Conf) -> DBAuth {
+	let (data, ops) = common::spine::boot::ladder::<AuthSchema>(conf);
+	let mut db = DBAuth::from(data);
+	for entry in &ops {
+		db.apply(&entry.op);
 	}
-	if let Some(db) = pool_head(conf) {
-		return db;
-	}
-	if let Some(db) = newest_backup(&conf.db_backup_folder) {
-		return db;
-	}
-	info!("Reading {} failed, initializing empty DB", conf.db_path);
-	DBAuth::default()
-}
-
-/// The savefile, or `None` when it isn't there or doesn't parse.
-fn read_savefile(db_path: &str) -> Option<DBAuth> {
-	let text = std::fs::read_to_string(db_path).ok()?;
-	match serde_json::from_str(&text) {
-		Ok(v) => Some(v),
-		Err(err) => {
-			error!("Failed parsing {db_path}: {err}. Trying the pool head.");
-			None
-		},
-	}
-}
-
-/// The dataset's highest verified head: `Data` folded, ops replayed.
-///
-/// # Panics
-///
-/// On [`pool::PoolError::FromTheFuture`] — old code never loads a
-/// snapshot from the future, and it must not quietly boot empty over one
-/// either: an empty DB here would be sealed back over that head within
-/// the hour.
-fn pool_head(conf: &Conf) -> Option<DBAuth> {
-	let pool = common::init::pool()?;
-	let dataset = &conf.pool_dataset;
-	let head = match pool.latest_head(dataset) {
-		Ok(Some(v)) => v,
-		Ok(None) => {
-			info!("No pool head for '{dataset}' to recover from.");
-			return None;
-		},
-		Err(err) => {
-			error!("Couldn't read '{dataset}''s heads: {err}");
-			return None;
-		},
-	};
-	let plain = match pool.restore_head(&head) {
-		Ok(v) => v,
-		Err(err @ pool::PoolError::FromTheFuture { .. }) => {
-			let message = format!(
-				"Pool dataset '{dataset}' was sealed by a newer build ({err}). Refusing \
-				 to boot: starting empty here would overwrite that snapshot within the \
-				 hour. Upgrade this node, or point it at another pool."
-			);
-			error!("{message}");
-			panic!("{message}");
-		},
-		Err(err) => {
-			error!("Couldn't restore '{dataset}' seq {}: {err}", head.head.seq);
-			return None;
-		},
-	};
-	match seal::from_pool_head::<AuthSchema>(&plain) {
-		Ok((data, ops)) => {
-			let mut db = DBAuth::from(data);
-			for entry in &ops {
-				db.apply(&entry.op);
-			}
-			info!(
-				"Recovered '{dataset}' from the pool head at seq {} ({} op(s) replayed).",
-				head.head.seq,
-				ops.len()
-			);
-			Some(db)
-		},
-		Err(err) => {
-			error!("The pool head for '{dataset}' doesn't parse: {err}");
-			None
-		},
-	}
-}
-
-/// The newest readable legacy plaintext backup, kept readable so the
-/// spine is an addition and never a one-way door.
-fn newest_backup(folder: &str) -> Option<DBAuth> {
-	let mut backups: Vec<(u64, PathBuf)> = std::fs::read_dir(folder)
-		.ok()?
-		.filter_map(|e| e.ok())
-		.filter_map(|e| {
-			let name = e.file_name().into_string().ok()?;
-			let days: u64 = name.strip_suffix(".json")?.parse().ok()?;
-			Some((days, e.path()))
-		})
-		.collect();
-	backups.sort_unstable_by_key(|(days, _)| *days);
-	for (_, path) in backups.into_iter().rev() {
-		if let Ok(text) = std::fs::read_to_string(&path) {
-			if let Ok(db) = serde_json::from_str::<DBAuth>(&text) {
-				info!("Recovered DB from backup {path:?}.");
-				return Some(db);
-			}
-		}
-	}
-	None
+	db
 }
 
 #[cfg(test)]
@@ -766,6 +662,12 @@ mod tests {
 		let reloaded = load(spine_at(&dir));
 		assert_eq!(canonical(&reloaded), again);
 		assert!(reloaded.users.contains_key("carol1"));
+
+		// Leave the process-wide files the way we found them: `del_user`
+		// published a watermark for 'nina', and another test's nina logs in
+		// without holding the write half of the guard.
+		crate::revoke::publish(Default::default());
+		crate::device::publish(Default::default());
 	}
 
 	/// The op-log's promise: the ops a writer journaled, replayed into a
@@ -860,6 +762,12 @@ mod tests {
 			canonical(&db),
 			"the log replays to the writer's state"
 		);
+
+		// Leave the process-wide files the way we found them: the revokes and
+		// the reset above published a watermark for 'grandma', which refuses
+		// every same-second grandma cookie another test is holding.
+		crate::revoke::publish(Default::default());
+		crate::device::publish(Default::default());
 	}
 
 	/// The policy cure (docs/persistence.md, law 4): the box settings live

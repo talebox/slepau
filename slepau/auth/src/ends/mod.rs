@@ -501,7 +501,7 @@ fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
-	use std::sync::{Arc, Once, RwLock};
+	use std::sync::{Arc, RwLock};
 
 	use auth::{CAP_STATUS_READ, db::invite::InviteSet, user::UserSet};
 	use axum::{
@@ -514,44 +514,14 @@ mod tests {
 
 	use super::*;
 
-	static KEYS: Once = Once::new();
-
-	/// The bin crate's copy of the lib's hermetic key harness (a
-	/// `#[cfg(test)]` module doesn't cross the crate boundary). Separate
-	/// test binary, separate process, so the two never collide.
-	///
-	/// Fixed path in the repo's gitignored `.tmp/`, emptied here, for the
-	/// reason `auth::test_env::init` spells out: the folder has to outlive
-	/// every test in the process, so one reused folder beats a
-	/// `/tmp/auth-ends-test-<pid>` per run that nothing ever reclaimed.
-	fn keys() {
-		KEYS.call_once(|| {
-			use pasetors::{
-				keys::{AsymmetricKeyPair, Generate},
-				version4::V4,
-			};
-
-			let dir = std::path::Path::new(concat!(
-				env!("CARGO_MANIFEST_DIR"),
-				"/../../.tmp/test_auth_ends_keys"
-			));
-			std::fs::remove_dir_all(dir).ok();
-			std::fs::create_dir_all(dir).unwrap();
-
-			let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-			std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
-			std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
-
-			// FIXME: Audit that the environment access only happens in single-threaded code.
-			unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
-			// FIXME: Audit that the environment access only happens in single-threaded code.
-			unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
-			// FIXME: Audit that the environment access only happens in single-threaded code.
-			unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
-			// FIXME: Audit that the environment access only happens in single-threaded code.
-			unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
-		});
-	}
+	/// One process, one key harness. This module used to carry its own copy
+	/// (from when `ends` lived in the bin crate and ran as a separate test
+	/// binary); now that `ends` is in the lib, a second `Once` setting
+	/// `K_PUBLIC`/`K_SECRET` raced [`crate::test_env::init`] over which
+	/// keypair the process's `KP` would read — losing the race half-set
+	/// meant tokens minted with one dir's secret and verified against the
+	/// other's public.
+	fn keys() { crate::test_env::init(); }
 
 	/// The public doors plus the two gated reads, wired the way `main`
 	/// wires them: `authenticate` underneath, no role middleware.
@@ -635,6 +605,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn invite_redeem_lands_the_member_logged_in() {
+		// This nina's cookies must verify, so no watermark may name her.
+		let _unrevoked = crate::test_env::unrevoked_guard();
 		let db = household();
 		let minted = db
 			.write()
@@ -714,6 +686,9 @@ mod tests {
 	/// enrol as whoever the token in its hand already is.
 	#[tokio::test]
 	async fn a_device_enrols_as_whoever_holds_the_token() {
+		// Grandma's cookie must verify — the read half, before the device
+		// registry's lock, in the same order every writer takes them.
+		let _unrevoked = crate::test_env::unrevoked_guard();
 		let _devices = crate::test_env::devices_guard();
 		let db = household();
 		crate::device::publish(Default::default());
@@ -778,6 +753,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn status_is_gated_on_the_capability() {
+		let _unrevoked = crate::test_env::unrevoked_guard();
 		let db = household();
 
 		let anonymous = call(&db, build("GET", "/status").body(Body::empty()).unwrap()).await;
@@ -829,6 +805,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn home_rides_the_token_and_absent_is_chapter_two() {
+		let _unrevoked = crate::test_env::unrevoked_guard();
 		let db = household();
 
 		// Absent: the claim simply isn't in the token, which is what every

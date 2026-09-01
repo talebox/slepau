@@ -1,0 +1,719 @@
+//! The spine (docs/persistence.md): redb as a service's truth on disk,
+//! behind that service's existing in-memory API.
+//!
+//! Extracted from media's spine — the built reference (docs/anchor.md,
+//! M0b) — because the container is the same for every service: rows +
+//! config + op-log, write-through per mutation, a one-time verified
+//! import, two-speed durability. What varies is the [`Schema`]: the state
+//! tables, the savefile shape, the op vocabulary.
+//!
+//! **The shape is write-through.** The hot indexes stay in memory; every
+//! mutation commits its rows here, plus its ops into the op-log, in one
+//! transaction.
+//!
+//! **Durability is two-speed.** Rare, precious commits fsync immediately.
+//! Batched hot paths commit with [`Durability::None`] (atomic,
+//! crash-consistent, not yet synced) and a door ends its request with one
+//! [`Spine::barrier`]: one fsync per request, never one per record, and
+//! nothing is acknowledged to a client before it is durable.
+//!
+//! **The CLI door is the API's forcing function** (docs/persistence.md):
+//! a stopped box answers `ls` / `cat <id>` / `oplog tail` / `export` /
+//! `verify` / `compact` off exactly what this module exposes, for any
+//! `Spine<S>`.
+//!
+//! The core owns two tables — `config` (`&str → &[u8]`, JSON values) and
+//! `oplog` (`u64 → &[u8]`) — and three of config's keys: `initialized`,
+//! `oplog_next_seq`, `checkpoints`. A service's own policy keys ride the
+//! same config table through [`Spine::config_get`]/[`Spine::config_put`].
+
+use std::{
+	marker::PhantomData,
+	path::Path,
+	sync::atomic::{AtomicU64, Ordering},
+};
+
+use log::{error, info};
+use redb::{
+	Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable,
+	ReadableTableMetadata, TableDefinition, WriteTransaction,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::utils::get_secs;
+
+pub mod seal;
+#[cfg(test)]
+pub(crate) mod toy;
+
+/// The scalars: the `initialized` marker, the op-log's next seq, the
+/// checkpoint list, plus the service's own policy keys.
+const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
+/// `seq → OpEntry` (JSON) — the op-log.
+const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
+
+const K_INITIALIZED: &str = "initialized";
+const K_NEXT_SEQ: &str = "oplog_next_seq";
+const K_CHECKPOINTS: &str = "checkpoints";
+
+/// How many [`Checkpoint`]s the bookkeeping keeps. The trim rule only
+/// needs two (the newest and the federation-headroom generation behind
+/// it); a couple more cost nothing and help a human read the history.
+const CHECKPOINTS_KEPT: usize = 4;
+
+/// What a service teaches the core about its data: the state tables, the
+/// savefile shape, the op vocabulary. Everything here runs inside a
+/// transaction the core opened — the core decides durability, verifies
+/// the import marker, and owns the op-log.
+pub trait Schema: Sized + Send + Sync + 'static {
+	const SERVICE: &'static str;
+	/// The savefile-shaped full state — the import/export/checkpoint unit.
+	type Data: Serialize + DeserializeOwned + Send;
+	/// One replayable mutation (the op-log's body).
+	type Op: Serialize + DeserializeOwned + Clone + Send;
+	/// A batch of row writes — one commit's row-level half.
+	type Rows: Default + Send;
+
+	/// `true` when a batch says nothing — the commit skips the
+	/// transaction entirely (unless ops ride along).
+	fn rows_empty(rows: &Self::Rows) -> bool;
+	/// One batch into the state tables: deletes before puts, per table,
+	/// in a fixed table order — so a batch that vacates a slot and
+	/// refills it lands right.
+	fn apply_rows(txn: &WriteTransaction, rows: &Self::Rows) -> Result<(), String>;
+	/// The one-time import: every state table written from `data`,
+	/// counts verified before returning. `Err` aborts the transaction —
+	/// no marker, nothing half-adopted, the savefile intact.
+	fn import(txn: &WriteTransaction, data: &Self::Data) -> Result<(), String>;
+	/// Everything back out, savefile-shaped — one range scan per table.
+	fn export(txn: &ReadTransaction) -> Result<Self::Data, String>;
+	/// The state tables' names — what the CLI's `ls` walks.
+	fn tables() -> &'static [&'static str];
+	/// One table's row count, for `ls`/`verify`.
+	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String>;
+	/// One record as greppable JSON, for the CLI's `cat <id>`. `Ok(None)`
+	/// is a well-formed id this spine doesn't hold.
+	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String>;
+}
+
+/// One journal row: what happened, when, and who did it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct OpEntry<O> {
+	pub seq: u64,
+	/// Seconds since epoch, as this box's clock said at write time — one
+	/// clock per batch, so times are nondecreasing in seq.
+	pub time: u64,
+	/// The user or service that moved — `""` when the writer didn't
+	/// cheaply know.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub actor: String,
+	#[serde(flatten)]
+	pub op: O,
+}
+
+/// One checkpoint's bookkeeping row (docs/persistence.md, "Checkpoints,
+/// deltas, trim") — kept in config under `checkpoints`, newest last.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+	/// The op-log seq the checkpoint was cut at — the *next* entry's seq,
+	/// so ops with `seq >= seq` happened after it.
+	pub seq: u64,
+	pub time: u64,
+}
+
+pub struct Spine<S: Schema> {
+	db: Database,
+	/// The op-log's next seq, kept here (and in config, transactionally)
+	/// rather than derived from the last key — a trimmed-empty log must
+	/// not restart at zero.
+	next_seq: AtomicU64,
+	_schema: PhantomData<S>,
+}
+
+impl<S: Schema> std::fmt::Debug for Spine<S> {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(
+			f,
+			"Spine({} seq {})",
+			S::SERVICE,
+			self.next_seq.load(Ordering::Relaxed)
+		)
+	}
+}
+
+impl<S: Schema> Spine<S> {
+	pub fn open(path: &Path) -> Result<Self, String> {
+		if let Some(parent) = path.parent() {
+			std::fs::create_dir_all(parent).ok();
+		}
+		let db = Database::create(path).map_err(|e| e.to_string())?;
+		// Seqs start at 1, so `oplog_since(0, …)` is "everything"
+		let next_seq = read_config(&db, K_NEXT_SEQ)
+			.and_then(|v| serde_json::from_slice(&v).ok())
+			.unwrap_or(1u64);
+		Ok(Self {
+			db,
+			next_seq: AtomicU64::new(next_seq),
+			_schema: PhantomData,
+		})
+	}
+
+	/// Has a savefile (or an empty world) been imported here already? Set
+	/// in the same transaction as the import, so a crash mid-import means
+	/// "not yet" and the next boot imports again.
+	pub fn initialized(&self) -> bool { read_config(&self.db, K_INITIALIZED).is_some() }
+
+	/// The one-time import: the schema writes and verifies every state
+	/// table, then the marker lands in the same transaction —
+	/// last-but-together. An `Err` from the schema aborts the whole
+	/// transaction, savefile intact.
+	pub fn import(&self, data: &S::Data) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
+		txn.set_durability(Durability::Immediate).ok();
+		{
+			S::import(&txn, data)?;
+			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+			config
+				.insert(K_INITIALIZED, json(&true)?.as_slice())
+				.map_err(|e| err(&e))?;
+			drop(config);
+			// The op-log table exists from day one, even empty
+			txn.open_table(OPLOG).map_err(|e| err(&e))?;
+		}
+		txn.commit().map_err(|e| err(&e))
+	}
+
+	/// Everything back out, savefile-shaped. The service's load then
+	/// rebuilds its derived indexes exactly as a savefile load always has.
+	pub fn export(&self) -> Result<S::Data, String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		S::export(&txn)
+	}
+
+	/// [`Spine::export`] plus the op-log's next seq, off the *same*
+	/// snapshot — so a checkpoint's claimed seq can never be older than
+	/// the data it labels (a commit racing in lands in the ops-since,
+	/// never silently inside the base).
+	pub fn export_with_seq(&self) -> Result<(S::Data, u64), String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		let data = S::export(&txn)?;
+		let seq = config_get_txn(&txn, K_NEXT_SEQ).unwrap_or(1);
+		Ok((data, seq))
+	}
+
+	/// The write-through: one transaction of row changes plus their ops.
+	/// `durable: false` is the batch lane — atomic and crash-consistent,
+	/// synced by the next durable commit (see [`Spine::barrier`]).
+	///
+	/// Answers the op-log seqs this commit wrote — what a door hands back
+	/// so its caller can undo exactly what it caused.
+	///
+	/// A failure here is loud and non-fatal: memory stays consistent and
+	/// keeps serving; the next commit tries again. The alternative —
+	/// panicking mid-request over a transient disk error — trades a stale
+	/// row for an outage.
+	pub fn commit(
+		&self,
+		rows: S::Rows,
+		ops: Vec<S::Op>,
+		actor: &str,
+		durable: bool,
+	) -> Vec<u64> {
+		if S::rows_empty(&rows) && ops.is_empty() {
+			return Vec::new();
+		}
+		match self.try_commit(rows, ops, actor, durable) {
+			Ok(seqs) => seqs,
+			Err(e) => {
+				error!("The spine couldn't commit: {e}");
+				Vec::new()
+			},
+		}
+	}
+
+	fn try_commit(
+		&self,
+		rows: S::Rows,
+		ops: Vec<S::Op>,
+		actor: &str,
+		durable: bool,
+	) -> Result<Vec<u64>, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut seqs = Vec::new();
+		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
+		if !durable {
+			txn.set_durability(Durability::None).ok();
+		}
+		{
+			S::apply_rows(&txn, &rows)?;
+			if !ops.is_empty() {
+				let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+				let time = get_secs();
+				let mut seq = self.next_seq.load(Ordering::Relaxed);
+				for op in ops {
+					let entry = OpEntry {
+						seq,
+						time,
+						actor: actor.into(),
+						op,
+					};
+					oplog
+						.insert(seq, json(&entry)?.as_slice())
+						.map_err(|e| err(&e))?;
+					seqs.push(seq);
+					seq += 1;
+				}
+				drop(oplog);
+				// The new next_seq lands in the same transaction as the
+				// entries it accounts for
+				let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+				config
+					.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
+					.map_err(|e| err(&e))?;
+				self.next_seq.store(seq, Ordering::Relaxed);
+			}
+		}
+		txn.commit().map_err(|e| err(&e))?;
+		Ok(seqs)
+	}
+
+	/// One empty, durable commit: everything the batch lane wrote before
+	/// this is on disk when it returns. A door calls it once per request.
+	pub fn barrier(&self) {
+		let commit = || -> Result<(), String> {
+			let txn = self.db.begin_write().map_err(|e| e.to_string())?;
+			txn.commit().map_err(|e| e.to_string())
+		};
+		if let Err(e) = commit() {
+			error!("The spine couldn't sync: {e}");
+		}
+	}
+
+	// ── config: the service's policy keys, and the core's own ────────────
+
+	/// One config row, parsed.
+	pub fn config_get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+		read_config(&self.db, key).and_then(|v| serde_json::from_slice(&v).ok())
+	}
+
+	/// One config row written durably, on its own transaction.
+	pub fn config_put<T: Serialize>(&self, key: &str, value: &T) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		config_put_txn(&txn, key, value)?;
+		txn.commit().map_err(|e| err(&e))
+	}
+
+	/// Drops config rows, answering whether any were there. A no-op
+	/// leaves no transaction behind (nothing written, nothing synced).
+	pub fn config_del(&self, keys: &[&str]) -> Result<bool, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		let mut removed = false;
+		{
+			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+			for key in keys {
+				removed |= config.remove(*key).map_err(|e| err(&e))?.is_some();
+			}
+		}
+		if removed {
+			txn.commit().map_err(|e| err(&e))?;
+		}
+		Ok(removed)
+	}
+
+	// ── the op-log's read API — what the window and the wire start from ──
+
+	/// Where the log ends: the seq the *next* entry will get.
+	pub fn oplog_end(&self) -> u64 { self.next_seq.load(Ordering::Relaxed) }
+
+	/// The tail: every entry with `seq > after`, oldest first, up to
+	/// `limit`. `oplog_since(0, …)` from a fresh follower is the wire's
+	/// first pull; a `seq` cursor makes every later pull incremental.
+	pub fn oplog_since(&self, after: u64, limit: usize) -> Vec<OpEntry<S::Op>> {
+		self.oplog_read(Some, after.saturating_add(1), limit)
+	}
+
+	/// The window: entries with `from_secs <= time < to_secs`, oldest
+	/// first, up to `limit`. Times are nondecreasing in seq (one clock,
+	/// appended under one lock), so this is one range walk.
+	pub fn oplog_between(
+		&self,
+		from_secs: u64,
+		to_secs: u64,
+		limit: usize,
+	) -> Vec<OpEntry<S::Op>> {
+		self.oplog_read(
+			|entry| {
+				if entry.time >= to_secs {
+					None
+				} else if entry.time >= from_secs {
+					Some(entry)
+				} else {
+					// Older than the window: skip, keep walking
+					Some(OpEntry {
+						seq: u64::MAX,
+						..entry
+					})
+				}
+			},
+			0,
+			limit,
+		)
+	}
+
+	/// The newest `n` entries, oldest first — the CLI's `oplog tail`.
+	pub fn oplog_tail(&self, n: usize) -> Vec<OpEntry<S::Op>> {
+		let mut out = Vec::new();
+		let mut read = || -> Result<(), String> {
+			let err = |e: &dyn std::fmt::Display| e.to_string();
+			let txn = self.db.begin_read().map_err(|e| err(&e))?;
+			let table = match txn.open_table(OPLOG) {
+				Ok(v) => v,
+				Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
+				Err(e) => return Err(err(&e)),
+			};
+			for row in table.range::<u64>(..).map_err(|e| err(&e))?.rev().take(n) {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				out.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			}
+			Ok(())
+		};
+		if let Err(e) = read() {
+			error!("The spine couldn't read its op-log: {e}");
+		}
+		out.reverse();
+		out
+	}
+
+	/// The shared walk: map each entry (`None` stops, `seq == u64::MAX`
+	/// skips), starting at `from` in key order.
+	fn oplog_read(
+		&self,
+		mut keep: impl FnMut(OpEntry<S::Op>) -> Option<OpEntry<S::Op>>,
+		from: u64,
+		limit: usize,
+	) -> Vec<OpEntry<S::Op>> {
+		let mut out = Vec::new();
+		let mut read = || -> Result<(), String> {
+			let err = |e: &dyn std::fmt::Display| e.to_string();
+			let txn = self.db.begin_read().map_err(|e| err(&e))?;
+			let table = match txn.open_table(OPLOG) {
+				Ok(v) => v,
+				// A spine that never journaled has nothing to say
+				Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
+				Err(e) => return Err(err(&e)),
+			};
+			for row in table.range(from..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				let entry: OpEntry<S::Op> =
+					serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+				match keep(entry) {
+					None => break,
+					Some(entry) if entry.seq == u64::MAX => {},
+					Some(entry) => out.push(entry),
+				}
+				if out.len() >= limit {
+					break;
+				}
+			}
+			Ok(())
+		};
+		if let Err(e) = read() {
+			error!("The spine couldn't read its op-log: {e}");
+		}
+		out
+	}
+
+	/// Retention by time: drops entries older than `cutoff_secs`, front
+	/// of the log first, and returns how many went. The seq counter
+	/// survives a trim — a follower's cursor stays meaningful.
+	pub fn oplog_trim(&self, cutoff_secs: u64) -> usize {
+		let trim = || -> Result<usize, String> {
+			let err = |e: &dyn std::fmt::Display| e.to_string();
+			let txn = self.db.begin_write().map_err(|e| err(&e))?;
+			let removed;
+			{
+				let mut table = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+				let mut old = Vec::new();
+				for row in table.range::<u64>(..).map_err(|e| err(&e))? {
+					let (k, v) = row.map_err(|e| err(&e))?;
+					let entry: OpEntry<S::Op> =
+						serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+					if entry.time >= cutoff_secs {
+						break;
+					}
+					old.push(k.value());
+				}
+				removed = old.len();
+				for seq in old {
+					table.remove(seq).map_err(|e| err(&e))?;
+				}
+			}
+			txn.commit().map_err(|e| err(&e))?;
+			Ok(removed)
+		};
+		match trim() {
+			Ok(removed) => removed,
+			Err(e) => {
+				error!("The spine couldn't trim its op-log: {e}");
+				0
+			},
+		}
+	}
+
+	// ── checkpoints — the seal lane's base, and the by-seq trim ──────────
+
+	/// The bookkeeping, newest last.
+	pub fn checkpoints(&self) -> Vec<Checkpoint> {
+		self.config_get(K_CHECKPOINTS).unwrap_or_default()
+	}
+
+	/// Records a checkpoint cut at `seq` and trims the op-log back to the
+	/// **second-newest** checkpoint's seq — the extra generation is
+	/// federation headroom: a box that slept a day pulls deltas since
+	/// *its* last seen checkpoint (docs/persistence.md). One durable
+	/// transaction; answers the checkpoint and how many entries the trim
+	/// dropped.
+	pub fn checkpoint_at(
+		&self,
+		seq: u64,
+		time: u64,
+	) -> Result<(Checkpoint, usize), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let cp = Checkpoint { seq, time };
+		let mut list = self.checkpoints();
+		list.push(cp);
+		if list.len() > CHECKPOINTS_KEPT {
+			list.drain(..list.len() - CHECKPOINTS_KEPT);
+		}
+		let keep_from = if list.len() >= 2 {
+			list[list.len() - 2].seq
+		} else {
+			// The first checkpoint trims nothing: there is no older
+			// generation to stand behind yet
+			0
+		};
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		let removed;
+		{
+			config_put_txn(&txn, K_CHECKPOINTS, &list)?;
+			let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+			let mut old = Vec::new();
+			for row in oplog.range(..keep_from).map_err(|e| err(&e))? {
+				let (k, _) = row.map_err(|e| err(&e))?;
+				old.push(k.value());
+			}
+			removed = old.len();
+			for seq in old {
+				oplog.remove(seq).map_err(|e| err(&e))?;
+			}
+		}
+		txn.commit().map_err(|e| err(&e))?;
+		Ok((cp, removed))
+	}
+
+	// ── the CLI's remaining verbs ─────────────────────────────────────────
+
+	/// Every table's row count — the state tables, then the core's own.
+	pub fn ls(&self) -> Result<Vec<(String, u64)>, String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		let mut out = Vec::new();
+		for name in S::tables() {
+			out.push((name.to_string(), S::table_len(&txn, name)?));
+		}
+		out.push(("config".into(), core_len(&txn, CONFIG)?));
+		out.push(("oplog".into(), core_len(&txn, OPLOG)?));
+		Ok(out)
+	}
+
+	/// One record as greppable JSON. `Ok(None)` is an id this spine
+	/// doesn't hold.
+	pub fn cat(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		S::cat(&txn, id)
+	}
+
+	/// Reclaims the file's never-shrinking space — a trim frees pages for
+	/// reuse, not disk. The CLI's verb, for a stopped box.
+	pub fn compact(&mut self) -> Result<bool, String> {
+		self.db.compact().map_err(|e| e.to_string())
+	}
+
+	/// A raw read transaction — for a service's own range scans over
+	/// tables the core doesn't know (and its tests).
+	pub fn read_txn(&self) -> Result<ReadTransaction, String> {
+		self.db.begin_read().map_err(|e| e.to_string())
+	}
+}
+
+/// A row's JSON bytes — the encoding every table speaks (law 5:
+/// transactional container, greppable rows, swappable encoding).
+pub fn json<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+	serde_json::to_vec(value).map_err(|e| e.to_string())
+}
+
+/// One config row, read outside any caller transaction.
+fn read_config(db: &Database, key: &str) -> Option<Vec<u8>> {
+	let txn = db.begin_read().ok()?;
+	let table = txn.open_table(CONFIG).ok()?;
+	let row = table.get(key).ok()??;
+	Some(row.value().to_vec())
+}
+
+/// One config row off a caller's read snapshot — what a [`Schema`]'s
+/// `export` uses for its policy keys.
+pub fn config_get_txn<T: DeserializeOwned>(
+	txn: &ReadTransaction,
+	key: &str,
+) -> Option<T> {
+	let table = txn.open_table(CONFIG).ok()?;
+	let row = table.get(key).ok()??;
+	serde_json::from_slice(row.value()).ok()
+}
+
+/// One config row into a caller's write transaction — what a [`Schema`]'s
+/// `import`/`apply_rows` use for their policy keys.
+pub fn config_put_txn<T: Serialize>(
+	txn: &WriteTransaction,
+	key: &str,
+	value: &T,
+) -> Result<(), String> {
+	config_put_raw_txn(txn, key, json(value)?.as_slice())
+}
+
+/// [`config_put_txn`] for a value already serialized.
+pub fn config_put_raw_txn(
+	txn: &WriteTransaction,
+	key: &str,
+	value: &[u8],
+) -> Result<(), String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let mut table = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+	table.insert(key, value).map_err(|e| err(&e))?;
+	Ok(())
+}
+
+/// A core table's row count, `0` when it was never created.
+fn core_len<K: redb::Key + 'static, V: redb::Value + 'static>(
+	txn: &ReadTransaction,
+	def: TableDefinition<K, V>,
+) -> Result<u64, String> {
+	match txn.open_table(def) {
+		Ok(table) => table.len().map_err(|e| e.to_string()),
+		Err(redb::TableError::TableDoesNotExist(_)) => Ok(0),
+		Err(e) => Err(e.to_string()),
+	}
+}
+
+/// The whole spine as savefile-shaped JSON — a stopped box's state, the
+/// CLI's break-glass `export`. Needs the box stopped: redb holds its file
+/// exclusively.
+pub fn export_json<S: Schema>(path: &Path) -> Result<serde_json::Value, String> {
+	if !path.exists() {
+		return Err(format!("No spine at {path:?}."));
+	}
+	let spine = Spine::<S>::open(path)?;
+	let data = spine.export()?;
+	serde_json::to_value(&data).map_err(|e| e.to_string())
+}
+
+/// The imported savefile, set aside rather than deleted — the
+/// pre-transplant original survives verbatim at `<path>.imported`.
+pub fn set_aside_savefile(db_path: &str) {
+	let savefile = Path::new(db_path);
+	if !savefile.is_file() {
+		return;
+	}
+	let aside = format!("{db_path}.imported");
+	match std::fs::rename(savefile, &aside) {
+		Ok(()) => info!("Savefile set aside at {aside}."),
+		Err(e) => error!("Couldn't set the savefile aside at {aside}: {e}"),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json as j;
+
+	use super::{toy::*, *};
+	use crate::test_env::TmpDir;
+
+	fn tmp(test: &str) -> TmpDir { TmpDir::new("common_spine", test) }
+
+	fn spine_at(dir: &Path) -> Spine<Toy> { Spine::open(&dir.join("spine.redb")).unwrap() }
+
+	fn data(pairs: &[(u64, &str)]) -> ToyData {
+		ToyData {
+			notes: pairs.iter().map(|(id, s)| (*id, s.to_string())).collect(),
+		}
+	}
+
+	/// The core's whole life in one file: a verified import sets the
+	/// marker, commits journal, the CLI verbs answer, and a reopen finds
+	/// the same world at the same seq.
+	#[test]
+	fn a_spine_imports_once_commits_and_reads_back() {
+		let dir = tmp("core");
+		let spine = spine_at(&dir);
+		assert!(!spine.initialized(), "a fresh spine has no marker");
+		spine.import(&data(&[(1, "a")])).unwrap();
+		assert!(spine.initialized());
+
+		// One commit: rows + op in one transaction, seqs answered
+		let mut rows = ToyRows::default();
+		rows.put.push((2, "b".into()));
+		let seqs = spine.commit(
+			rows,
+			vec![ToyOp::Put {
+				id: 2,
+				text: "b".into(),
+			}],
+			"anna",
+			true,
+		);
+		assert_eq!(seqs, vec![1], "seqs start at 1");
+		assert_eq!(spine.export().unwrap(), data(&[(1, "a"), (2, "b")]));
+
+		// The CLI's verbs, off the same handle a stopped box would open
+		let ls = spine.ls().unwrap();
+		assert!(ls.contains(&("notes".into(), 2)));
+		assert!(ls.iter().any(|(name, _)| name == "oplog"));
+		assert_eq!(spine.cat("2").unwrap(), Some(j!("b")));
+		assert_eq!(spine.cat("9").unwrap(), None);
+		let tail = spine.oplog_tail(5);
+		assert_eq!(tail.len(), 1);
+		assert_eq!(tail[0].actor, "anna");
+
+		// Reopened: the marker, the state and the seq counter survive
+		drop(spine);
+		let mut spine = spine_at(&dir);
+		assert!(spine.initialized(), "redb is the truth now, and says so");
+		assert_eq!(spine.oplog_end(), 2);
+		assert_eq!(spine.export().unwrap(), data(&[(1, "a"), (2, "b")]));
+		spine.compact().unwrap();
+		assert_eq!(spine.export().unwrap(), data(&[(1, "a"), (2, "b")]));
+	}
+
+	/// The service's policy keys ride the core's config table — written,
+	/// read back, and healed away without touching anything else.
+	#[test]
+	fn config_rows_hold_the_policy_keys() {
+		let dir = tmp("config");
+		let spine = spine_at(&dir);
+		spine.import(&ToyData::default()).unwrap();
+
+		assert_eq!(spine.config_get::<bool>("allow_things"), None);
+		spine.config_put("allow_things", &true).unwrap();
+		assert_eq!(spine.config_get("allow_things"), Some(true));
+
+		assert!(spine.config_del(&["allow_things", "never_was"]).unwrap());
+		assert_eq!(spine.config_get::<bool>("allow_things"), None);
+		assert!(
+			!spine.config_del(&["allow_things"]).unwrap(),
+			"a heal that finds nothing says so (and writes nothing)"
+		);
+		assert!(spine.initialized(), "the marker never went anywhere");
+	}
+}

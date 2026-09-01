@@ -1118,6 +1118,7 @@ dependencies = [
  "proquint",
  "psl",
  "rand 0.10.2",
+ "redb",
  "regex",
  "samn-common",
  "serde",

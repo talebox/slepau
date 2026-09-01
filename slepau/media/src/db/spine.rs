@@ -1,23 +1,24 @@
 //! The spine (docs/anchor.md, M0b): redb is the truth on disk, behind the
-//! *existing* `DB` API.
+//! *existing* `DB` API — media's [`Schema`] over the generic core
+//! ([`common::spine`], docs/persistence.md), which media's spine proved
+//! and then donated: the container, the op-log, the verified import and
+//! the two-speed durability live there now. What's here is media's shape:
+//! the six state tables, the row batches, the policy keys and the boot
+//! ladder.
 //!
 //! **The shape is write-through.** The hot indexes stay in memory exactly
 //! as before — every read path (the planner, the views, the tree walks)
 //! is untouched — and every mutation commits its rows here, plus its
-//! [`Op`] into the op-log, in one transaction. This is deliberately the
-//! lower-risk half of the anchor's ask: the spine on disk behind the
-//! fixed API, not a rewrite of every read. v1 loads the indexes at boot
-//! with one range scan per table ([`load`]); the honesty benchmark in the
-//! tests measures what that costs at scale.
+//! [`Op`] into the op-log, in one transaction. v1 loads the indexes at
+//! boot with one range scan per table ([`load`]); the honesty benchmark
+//! in the tests measures what that costs at scale.
 //!
 //! **Durability is two-speed.** Rare, precious commits (`del`, a tier
 //! flip, a tree op, a finished conversion) fsync immediately. The batched
 //! hot paths — an ingest's thousand parts, the count-bump hints — commit
-//! with [`Durability::None`] (atomic, crash-consistent, not yet synced)
-//! and a door ends its request with one [`Spine::barrier`]: one fsync per
-//! request, never one per record, and nothing is acknowledged to a client
-//! before it is durable. A kill -9 between the two loses only work that
-//! was never answered — redb recovers to the last durable commit, whole.
+//! unsynced and a door ends its request with one [`Spine::barrier`]: one
+//! fsync per request, never one per record, and nothing is acknowledged
+//! to a client before it is durable.
 //!
 //! **Boot.** [`boot`] opens `MEDIA_FOLDER/spine.redb`. Initialized →
 //! it is the truth and the savefile is ignored. Not yet → the common
@@ -28,23 +29,28 @@
 use std::{
 	collections::HashMap,
 	path::{Path, PathBuf},
-	sync::atomic::{AtomicU64, Ordering},
 };
 
-use common::{conf::Conf, utils::get_secs};
+use common::{
+	conf::Conf,
+	spine::{Schema, config_get_txn, config_put_raw_txn, config_put_txn, json},
+};
 use log::{error, info};
 use media::MEDIA_FOLDER;
 use redb::{
-	Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-	TableDefinition,
+	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
+	WriteTransaction,
 };
 
 use super::{
 	DB, Media, MediaId,
 	def::DBData,
-	oplog::{Op, OpEntry},
+	oplog::Op,
 	tree::{Entry, EntryId, Tree, TreeData},
 };
+
+/// media's spine: the generic core carrying [`MediaSchema`].
+pub type Spine = common::spine::Spine<MediaSchema>;
 
 /// `id → Media` (JSON) — the records, whole. Versions, counts and probes
 /// ride along: they're derived, but they're cheap here and losing them
@@ -65,19 +71,12 @@ const CHILDREN: TableDefinition<(u64, &str), u64> = TableDefinition::new("tree_c
 /// records (each carries its `taken`), maintained write-through so a
 /// future lazy read path can page it straight off disk.
 const TAKEN: TableDefinition<(&str, i64, u64), ()> = TableDefinition::new("taken");
-/// The scalars: `allow_public_post`, the `initialized` marker, the
-/// op-log's next seq.
-const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
-/// `seq → OpEntry` (JSON) — the op-log (see [`super::oplog`]).
-const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
 
-const K_INITIALIZED: &str = "initialized";
-const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_PUBLIC_POST: &str = "allow_public_post";
 /// Legacy rows: the version policies used to be stamped in at import,
 /// freezing the initializing binary's defaults into every box — policy is
 /// code now (`INITIAL_VERSIONS`/`DEFAULT_VERSION`), and these keys exist
-/// only so [`Spine::drop_policy_rows`] can delete them.
+/// only so [`drop_policy_rows`] can delete them.
 const K_INITIAL_VERSIONS: &str = "initial_versions";
 const K_DEFAULT_VERSION: &str = "default_version";
 /// The public-claim grants (`DB::public_sources`), whole — the set is
@@ -125,168 +124,194 @@ impl Rows {
 	}
 }
 
-pub struct Spine {
-	db: Database,
-	/// The op-log's next seq, kept here (and in [`CONFIG`], transactionally)
-	/// rather than derived from the last key — a trimmed-empty log must not
-	/// restart at zero.
-	next_seq: AtomicU64,
-}
+/// Media's [`Schema`]: the six state tables, savefile-shaped [`DBData`],
+/// the op vocabulary from [`super::oplog`].
+pub struct MediaSchema;
 
-impl std::fmt::Debug for Spine {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		write!(f, "Spine(seq {})", self.next_seq.load(Ordering::Relaxed))
-	}
-}
+impl Schema for MediaSchema {
+	const SERVICE: &'static str = "media";
+	type Data = DBData;
+	type Op = Op;
+	type Rows = Rows;
 
-impl Spine {
-	pub fn open(path: &Path) -> Result<Self, String> {
-		if let Some(parent) = path.parent() {
-			std::fs::create_dir_all(parent).ok();
+	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
+
+	fn apply_rows(txn: &WriteTransaction, rows: &Rows) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+		for id in &rows.records_del {
+			records.remove(id.inner()).map_err(|e| err(&e))?;
 		}
-		let db = Database::create(path).map_err(|e| e.to_string())?;
-		// Seqs start at 1, so `oplog_since(0, …)` is "everything"
-		let next_seq = read_config(&db, K_NEXT_SEQ)
-			.and_then(|v| serde_json::from_slice(&v).ok())
-			.unwrap_or(1u64);
-		Ok(Self {
-			db,
-			next_seq: AtomicU64::new(next_seq),
-		})
+		for media in &rows.records_put {
+			records
+				.insert(media.id.inner(), json(media)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let mut owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
+		for (owner, id) in &rows.owners_del {
+			owners
+				.remove((owner.as_str(), id.inner()))
+				.map_err(|e| err(&e))?;
+		}
+		for (owner, id) in &rows.owners_put {
+			owners
+				.insert((owner.as_str(), id.inner()), ())
+				.map_err(|e| err(&e))?;
+		}
+		let mut claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
+		for id in &rows.claims_del {
+			claims.remove(id.inner()).map_err(|e| err(&e))?;
+		}
+		for (id, value) in &rows.claims_put {
+			claims
+				.insert(id.inner(), value.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let mut entries = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
+		for id in &rows.entries_del {
+			entries.remove(id.inner()).map_err(|e| err(&e))?;
+		}
+		for entry in &rows.entries_put {
+			entries
+				.insert(entry.id.inner(), json(entry)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let mut children = txn.open_table(CHILDREN).map_err(|e| err(&e))?;
+		for (parent, name) in &rows.children_del {
+			children
+				.remove((parent.inner(), name.as_str()))
+				.map_err(|e| err(&e))?;
+		}
+		for (parent, name, id) in &rows.children_put {
+			children
+				.insert((parent.inner(), name.as_str()), id.inner())
+				.map_err(|e| err(&e))?;
+		}
+		let mut taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
+		for (owner, ts, id) in &rows.taken_del {
+			taken
+				.remove((owner.as_str(), *ts, id.inner()))
+				.map_err(|e| err(&e))?;
+		}
+		for (owner, ts, id) in &rows.taken_put {
+			taken
+				.insert((owner.as_str(), *ts, id.inner()), ())
+				.map_err(|e| err(&e))?;
+		}
+		if let Some(value) = &rows.public_put {
+			config_put_raw_txn(txn, K_PUBLIC_SOURCES, value)?;
+		}
+		Ok(())
 	}
-
-	/// Has a savefile (or an empty world) been imported here already? Set
-	/// in the same transaction as the import, so a crash mid-import means
-	/// "not yet" and the next boot imports again.
-	pub fn initialized(&self) -> bool { read_config(&self.db, K_INITIALIZED).is_some() }
 
 	/// The one-time import: every state table written from the savefile's
-	/// shape in a single transaction, counts verified before the commit,
-	/// marker last-but-together. A count that doesn't match aborts the
-	/// transaction — no marker, nothing half-adopted, the savefile intact.
-	fn import(&self, data: &DBData) -> Result<(), String> {
+	/// shape, counts verified before returning. A count that doesn't
+	/// match aborts the whole transaction — no marker, nothing
+	/// half-adopted, the savefile intact.
+	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
-		txn.set_durability(Durability::Immediate).ok();
-		{
-			let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
-			for media in &data.media {
-				records
-					.insert(media.id.inner(), json(media)?.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			let mut owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
-			for (owner, ids) in &data.by_owner {
-				for id in ids {
-					owners
-						.insert((owner.as_str(), id.inner()), ())
-						.map_err(|e| err(&e))?;
-				}
-			}
-			let mut claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
-			for (id, sources) in &data.claims {
-				claims
-					.insert(id.inner(), json(sources)?.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			let tree = TreeData::from(&data.tree);
-			let mut entries = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
-			for entry in &tree.entries {
-				entries
-					.insert(entry.id.inner(), json(entry)?.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			let mut children = txn.open_table(CHILDREN).map_err(|e| err(&e))?;
-			for (parent, name, id) in &tree.children {
-				children
-					.insert((parent.inner(), name.as_str()), id.inner())
-					.map_err(|e| err(&e))?;
-			}
-			// The timeline's index: one row per (owner, dated record)
-			let mut taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
-			let dated: HashMap<u64, i64> = data
-				.media
-				.iter()
-				.filter_map(|m| m.taken.map(|t| (m.id.inner(), t.ts)))
-				.collect();
-			let mut taken_rows = 0usize;
-			for (owner, ids) in &data.by_owner {
-				for id in ids {
-					if let Some(ts) = dated.get(&id.inner()) {
-						taken
-							.insert((owner.as_str(), *ts, id.inner()), ())
-							.map_err(|e| err(&e))?;
-						taken_rows += 1;
-					}
-				}
-			}
-			// Verify the counts before anything commits: what the savefile
-			// said is what the tables hold, or none of this happened
-			let owner_rows: usize = data.by_owner.values().map(|ids| ids.len()).sum();
-			let verify = [
-				(
-					"records",
-					records.len().map_err(|e| err(&e))?,
-					data.media.len(),
-				),
-				("owners", owners.len().map_err(|e| err(&e))?, owner_rows),
-				(
-					"claims",
-					claims.len().map_err(|e| err(&e))?,
-					data.claims.len(),
-				),
-				(
-					"entries",
-					entries.len().map_err(|e| err(&e))?,
-					tree.entries.len(),
-				),
-				(
-					"children",
-					children.len().map_err(|e| err(&e))?,
-					tree.children.len(),
-				),
-				("taken", taken.len().map_err(|e| err(&e))?, taken_rows),
-			];
-			for (table, got, expected) in verify {
-				if got != expected as u64 {
-					return Err(format!(
-						"The import lost rows: {table} holds {got}, the savefile said {expected}."
-					));
-				}
-			}
-			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
-			config
-				.insert(K_PUBLIC_POST, json(&data.allow_public_post)?.as_slice())
+		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+		for media in &data.media {
+			records
+				.insert(media.id.inner(), json(media)?.as_slice())
 				.map_err(|e| err(&e))?;
-			if !data.public_sources.is_empty() {
-				config
-					.insert(K_PUBLIC_SOURCES, json(&data.public_sources)?.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			config
-				.insert(K_INITIALIZED, json(&true)?.as_slice())
-				.map_err(|e| err(&e))?;
-			// The op-log table exists from day one, even empty
-			txn.open_table(OPLOG).map_err(|e| err(&e))?;
 		}
-		txn.commit().map_err(|e| err(&e))
+		let mut owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
+		for (owner, ids) in &data.by_owner {
+			for id in ids {
+				owners
+					.insert((owner.as_str(), id.inner()), ())
+					.map_err(|e| err(&e))?;
+			}
+		}
+		let mut claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
+		for (id, sources) in &data.claims {
+			claims
+				.insert(id.inner(), json(sources)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let tree = TreeData::from(&data.tree);
+		let mut entries = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
+		for entry in &tree.entries {
+			entries
+				.insert(entry.id.inner(), json(entry)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		let mut children = txn.open_table(CHILDREN).map_err(|e| err(&e))?;
+		for (parent, name, id) in &tree.children {
+			children
+				.insert((parent.inner(), name.as_str()), id.inner())
+				.map_err(|e| err(&e))?;
+		}
+		// The timeline's index: one row per (owner, dated record)
+		let mut taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
+		let dated: HashMap<u64, i64> = data
+			.media
+			.iter()
+			.filter_map(|m| m.taken.map(|t| (m.id.inner(), t.ts)))
+			.collect();
+		let mut taken_rows = 0usize;
+		for (owner, ids) in &data.by_owner {
+			for id in ids {
+				if let Some(ts) = dated.get(&id.inner()) {
+					taken
+						.insert((owner.as_str(), *ts, id.inner()), ())
+						.map_err(|e| err(&e))?;
+					taken_rows += 1;
+				}
+			}
+		}
+		// Verify the counts before anything commits: what the savefile
+		// said is what the tables hold, or none of this happened
+		let owner_rows: usize = data.by_owner.values().map(|ids| ids.len()).sum();
+		let verify = [
+			(
+				"records",
+				records.len().map_err(|e| err(&e))?,
+				data.media.len(),
+			),
+			("owners", owners.len().map_err(|e| err(&e))?, owner_rows),
+			(
+				"claims",
+				claims.len().map_err(|e| err(&e))?,
+				data.claims.len(),
+			),
+			(
+				"entries",
+				entries.len().map_err(|e| err(&e))?,
+				tree.entries.len(),
+			),
+			(
+				"children",
+				children.len().map_err(|e| err(&e))?,
+				tree.children.len(),
+			),
+			("taken", taken.len().map_err(|e| err(&e))?, taken_rows),
+		];
+		for (table, got, expected) in verify {
+			if got != expected as u64 {
+				return Err(format!(
+					"The import lost rows: {table} holds {got}, the savefile said {expected}."
+				));
+			}
+		}
+		config_put_txn(txn, K_PUBLIC_POST, &data.allow_public_post)?;
+		if !data.public_sources.is_empty() {
+			config_put_txn(txn, K_PUBLIC_SOURCES, &data.public_sources)?;
+		}
+		Ok(())
 	}
 
 	/// Everything back out, savefile-shaped — one range scan per table.
 	/// [`DB::from`] then rebuilds the derived indexes exactly as a
 	/// savefile load always has.
-	fn export(&self) -> Result<DBData, String> {
+	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let txn = self.db.begin_read().map_err(|e| err(&e))?;
 		let mut data = DBData {
-			allow_public_post: read_config(&self.db, K_PUBLIC_POST)
-				.and_then(|v| serde_json::from_slice(&v).ok())
-				.unwrap_or(false),
+			allow_public_post: config_get_txn(txn, K_PUBLIC_POST).unwrap_or(false),
 			..Default::default()
 		};
-		data.public_sources = read_config(&self.db, K_PUBLIC_SOURCES)
-			.and_then(|v| serde_json::from_slice(&v).ok())
-			.unwrap_or_default();
+		data.public_sources = config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -332,317 +357,71 @@ impl Spine {
 		Ok(data)
 	}
 
-	/// One-time heal: spines initialized before policy moved back into code
-	/// carry the stamping binary's `initial_versions`/`default_version` —
-	/// rows nothing reads anymore. Deleted so nobody ever mistakes them for
-	/// config again; a no-op (txn dropped, nothing written) once they're gone.
-	fn drop_policy_rows(&self) -> Result<(), String> {
+	fn tables() -> &'static [&'static str] {
+		&[
+			"records",
+			"owners",
+			"claims",
+			"tree_entries",
+			"tree_children",
+			"taken",
+		]
+	}
+
+	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let txn = self.db.begin_write().map_err(|e| err(&e))?;
-		let stale = {
-			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
-			let a = config
-				.remove(K_INITIAL_VERSIONS)
-				.map_err(|e| err(&e))?
-				.is_some();
-			let b = config
-				.remove(K_DEFAULT_VERSION)
-				.map_err(|e| err(&e))?
-				.is_some();
-			a || b
-		};
-		if stale {
-			txn.commit().map_err(|e| err(&e))?;
-			info!("Dropped the spine's stale policy rows — policy is code now.");
+		match name {
+			"records" => txn.open_table(RECORDS).map_err(|e| err(&e))?.len(),
+			"owners" => txn.open_table(OWNERS).map_err(|e| err(&e))?.len(),
+			"claims" => txn.open_table(CLAIMS).map_err(|e| err(&e))?.len(),
+			"tree_entries" => txn.open_table(ENTRIES).map_err(|e| err(&e))?.len(),
+			"tree_children" => txn.open_table(CHILDREN).map_err(|e| err(&e))?.len(),
+			"taken" => txn.open_table(TAKEN).map_err(|e| err(&e))?.len(),
+			_ => return Err(format!("media has no table named '{name}'")),
 		}
-		Ok(())
+		.map_err(|e| err(&e))
 	}
 
-	/// The write-through: one transaction of row changes plus their ops.
-	/// `durable: false` is the batch lane — atomic and crash-consistent,
-	/// synced by the next durable commit (see [`Spine::barrier`]).
-	///
-	/// Answers the op-log seqs this commit wrote — what a door hands back
-	/// so its caller can undo exactly what it caused (`canon::undo`).
-	///
-	/// A failure here is loud and non-fatal: memory stays consistent and
-	/// keeps serving; the next commit tries again. The alternative —
-	/// panicking mid-request over a transient disk error — trades a stale
-	/// row for an outage.
-	pub fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str, durable: bool) -> Vec<u64> {
-		if rows.is_empty() && ops.is_empty() {
-			return Vec::new();
-		}
-		match self.try_commit(rows, ops, actor, durable) {
-			Ok(seqs) => seqs,
-			Err(e) => {
-				error!("The spine couldn't commit: {e}");
-				Vec::new()
-			},
-		}
-	}
-
-	fn try_commit(
-		&self,
-		rows: Rows,
-		ops: Vec<Op>,
-		actor: &str,
-		durable: bool,
-	) -> Result<Vec<u64>, String> {
+	/// `cat <id>`: a media record by its quint, else a tree entry — the
+	/// two tables a human asks about by id.
+	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let mut seqs = Vec::new();
-		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
-		if !durable {
-			txn.set_durability(Durability::None).ok();
-		}
-		{
-			let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
-			for id in &rows.records_del {
-				records.remove(id.inner()).map_err(|e| err(&e))?;
-			}
-			for media in &rows.records_put {
-				records
-					.insert(media.id.inner(), json(media)?.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			let mut owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
-			for (owner, id) in &rows.owners_del {
-				owners
-					.remove((owner.as_str(), id.inner()))
-					.map_err(|e| err(&e))?;
-			}
-			for (owner, id) in &rows.owners_put {
-				owners
-					.insert((owner.as_str(), id.inner()), ())
-					.map_err(|e| err(&e))?;
-			}
-			let mut claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
-			for id in &rows.claims_del {
-				claims.remove(id.inner()).map_err(|e| err(&e))?;
-			}
-			for (id, value) in &rows.claims_put {
-				claims
-					.insert(id.inner(), value.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			let mut entries = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
-			for id in &rows.entries_del {
-				entries.remove(id.inner()).map_err(|e| err(&e))?;
-			}
-			for entry in &rows.entries_put {
-				entries
-					.insert(entry.id.inner(), json(entry)?.as_slice())
-					.map_err(|e| err(&e))?;
-			}
-			let mut children = txn.open_table(CHILDREN).map_err(|e| err(&e))?;
-			for (parent, name) in &rows.children_del {
-				children
-					.remove((parent.inner(), name.as_str()))
-					.map_err(|e| err(&e))?;
-			}
-			for (parent, name, id) in &rows.children_put {
-				children
-					.insert((parent.inner(), name.as_str()), id.inner())
-					.map_err(|e| err(&e))?;
-			}
-			let mut taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
-			for (owner, ts, id) in &rows.taken_del {
-				taken
-					.remove((owner.as_str(), *ts, id.inner()))
-					.map_err(|e| err(&e))?;
-			}
-			for (owner, ts, id) in &rows.taken_put {
-				taken
-					.insert((owner.as_str(), *ts, id.inner()), ())
-					.map_err(|e| err(&e))?;
-			}
-			if rows.public_put.is_some() || !ops.is_empty() {
-				let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
-				if let Some(value) = &rows.public_put {
-					config
-						.insert(K_PUBLIC_SOURCES, value.as_slice())
-						.map_err(|e| err(&e))?;
-				}
-				if !ops.is_empty() {
-					let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
-					let time = get_secs();
-					let mut seq = self.next_seq.load(Ordering::Relaxed);
-					for op in ops {
-						let entry = OpEntry {
-							seq,
-							time,
-							actor: actor.into(),
-							op,
-						};
-						oplog
-							.insert(seq, json(&entry)?.as_slice())
-							.map_err(|e| err(&e))?;
-						seqs.push(seq);
-						seq += 1;
-					}
-					config
-						.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
-						.map_err(|e| err(&e))?;
-					self.next_seq.store(seq, Ordering::Relaxed);
-				}
-			}
-		}
-		txn.commit().map_err(|e| err(&e))?;
-		Ok(seqs)
-	}
-
-	/// One empty, durable commit: everything the batch lane wrote before
-	/// this is on disk when it returns. A door calls it once per request.
-	pub fn barrier(&self) {
-		let commit = || -> Result<(), String> {
-			let txn = self.db.begin_write().map_err(|e| e.to_string())?;
-			txn.commit().map_err(|e| e.to_string())
+		let Ok(id) = id.parse::<MediaId>() else {
+			return Err(format!("'{id}' isn't an id I recognize."));
 		};
-		if let Err(e) = commit() {
-			error!("The spine couldn't sync: {e}");
+		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+		if let Some(row) = records.get(id.inner()).map_err(|e| err(&e))? {
+			return serde_json::from_slice(row.value())
+				.map(Some)
+				.map_err(|e| err(&e));
 		}
-	}
-
-	// ── the op-log's read API — what the window and the wire start from ──
-
-	/// Where the log ends: the seq the *next* entry will get.
-	pub fn oplog_end(&self) -> u64 { self.next_seq.load(Ordering::Relaxed) }
-
-	/// The tail: every entry with `seq > after`, oldest first, up to
-	/// `limit`. `oplog_since(0, …)` from a fresh follower is the wire's
-	/// first pull; a `seq` cursor makes every later pull incremental.
-	pub fn oplog_since(&self, after: u64, limit: usize) -> Vec<OpEntry> {
-		self.oplog_read(Some, after.saturating_add(1), limit)
-	}
-
-	/// The window: entries with `from_secs <= time < to_secs`, oldest
-	/// first, up to `limit`. Times are nondecreasing in seq (one clock,
-	/// appended under one lock), so this is one range walk.
-	pub fn oplog_between(
-		&self,
-		from_secs: u64,
-		to_secs: u64,
-		limit: usize,
-	) -> Vec<OpEntry> {
-		self.oplog_read(
-			|entry| {
-				if entry.time >= to_secs {
-					None
-				} else if entry.time >= from_secs {
-					Some(entry)
-				} else {
-					// Older than the window: skip, keep walking
-					Some(OpEntry {
-						seq: u64::MAX,
-						..entry
-					})
-				}
-			},
-			0,
-			limit,
-		)
-	}
-
-	/// The shared walk: map each entry (`None` stops, `seq == u64::MAX`
-	/// skips), starting at `from` in key order.
-	fn oplog_read(
-		&self,
-		mut keep: impl FnMut(OpEntry) -> Option<OpEntry>,
-		from: u64,
-		limit: usize,
-	) -> Vec<OpEntry> {
-		let mut out = Vec::new();
-		let mut read = || -> Result<(), String> {
-			let err = |e: &dyn std::fmt::Display| e.to_string();
-			let txn = self.db.begin_read().map_err(|e| err(&e))?;
-			let table = match txn.open_table(OPLOG) {
-				Ok(v) => v,
-				// A spine that never journaled has nothing to say
-				Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
-				Err(e) => return Err(err(&e)),
-			};
-			for row in table.range(from..).map_err(|e| err(&e))? {
-				let (_, v) = row.map_err(|e| err(&e))?;
-				let entry: OpEntry = serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
-				match keep(entry) {
-					None => break,
-					Some(entry) if entry.seq == u64::MAX => {},
-					Some(entry) => out.push(entry),
-				}
-				if out.len() >= limit {
-					break;
-				}
-			}
-			Ok(())
-		};
-		if let Err(e) = read() {
-			error!("The spine couldn't read its op-log: {e}");
+		drop(records);
+		let entries = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
+		if let Some(row) = entries.get(id.inner()).map_err(|e| err(&e))? {
+			return serde_json::from_slice(row.value())
+				.map(Some)
+				.map_err(|e| err(&e));
 		}
-		out
-	}
-
-	/// Retention: drops entries older than `cutoff_secs`, front of the log
-	/// first, and returns how many went. The seq counter survives a trim —
-	/// a follower's cursor stays meaningful. The window this enforces is
-	/// [`media::MEDIA_HISTORY_WINDOW_SECS`]; blob GC's grace period must
-	/// be ≥ it (docs/anchor.md's invariant), and reads the same constant
-	/// when it arrives.
-	pub fn oplog_trim(&self, cutoff_secs: u64) -> usize {
-		let trim = || -> Result<usize, String> {
-			let err = |e: &dyn std::fmt::Display| e.to_string();
-			let txn = self.db.begin_write().map_err(|e| err(&e))?;
-			let removed;
-			{
-				let mut table = txn.open_table(OPLOG).map_err(|e| err(&e))?;
-				let mut old = Vec::new();
-				for row in table.range::<u64>(..).map_err(|e| err(&e))? {
-					let (k, v) = row.map_err(|e| err(&e))?;
-					let entry: OpEntry = serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
-					if entry.time >= cutoff_secs {
-						break;
-					}
-					old.push(k.value());
-				}
-				removed = old.len();
-				for seq in old {
-					table.remove(seq).map_err(|e| err(&e))?;
-				}
-			}
-			txn.commit().map_err(|e| err(&e))?;
-			Ok(removed)
-		};
-		match trim() {
-			Ok(removed) => removed,
-			Err(e) => {
-				error!("The spine couldn't trim its op-log: {e}");
-				0
-			},
-		}
+		Ok(None)
 	}
 }
 
-fn json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, String> {
-	serde_json::to_vec(value).map_err(|e| e.to_string())
-}
-
-/// One config row, read outside any caller transaction.
-fn read_config(db: &Database, key: &str) -> Option<Vec<u8>> {
-	let txn = db.begin_read().ok()?;
-	let table = txn.open_table(CONFIG).ok()?;
-	let row = table.get(key).ok()??;
-	Some(row.value().to_vec())
+/// One-time heal: spines initialized before policy moved back into code
+/// carry the stamping binary's `initial_versions`/`default_version` —
+/// rows nothing reads anymore. Deleted so nobody ever mistakes them for
+/// config again; a no-op (nothing written) once they're gone.
+fn drop_policy_rows(spine: &Spine) -> Result<(), String> {
+	if spine.config_del(&[K_INITIAL_VERSIONS, K_DEFAULT_VERSION])? {
+		info!("Dropped the spine's stale policy rows — policy is code now.");
+	}
+	Ok(())
 }
 
 /// The whole spine as savefile-shaped JSON — a stopped box's state, for
 /// whoever used to read `media.db.json` (talebox's `it` suite does).
 /// Needs the box stopped: redb holds its file exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
-	if !path.exists() {
-		return Err(format!("No spine at {path:?}."));
-	}
-	let spine = Spine::open(path)?;
-	let data = spine.export()?;
-	serde_json::to_value(&data).map_err(|e| e.to_string())
+	common::spine::export_json::<MediaSchema>(path)
 }
 
 /// media's boot: the spine when it's the truth, the old recovery ladder
@@ -664,14 +443,7 @@ pub async fn boot(conf: &'static Conf) -> DB {
 		// backup loop keeps writing fresh snapshots at the old path for the
 		// pool seal; those are exports of the spine's truth, never read back
 		// while the marker stands.)
-		let savefile = Path::new(conf.db_path.as_str());
-		if savefile.is_file() {
-			let aside = format!("{}.imported", conf.db_path);
-			match std::fs::rename(savefile, &aside) {
-				Ok(()) => info!("Savefile set aside at {aside}."),
-				Err(e) => error!("Couldn't set the savefile aside at {aside}: {e}"),
-			}
-		}
+		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
 }
@@ -682,7 +454,7 @@ pub async fn boot(conf: &'static Conf) -> DB {
 /// benchmark, and the named v1 tradeoff: correctness and the fixed API
 /// over a lazy read path.
 pub fn load(spine: Spine) -> DB {
-	if let Err(e) = spine.drop_policy_rows() {
+	if let Err(e) = drop_policy_rows(&spine) {
 		// Dead rows are harmless; the load must not be
 		error!("Couldn't drop the stale policy rows: {e}");
 	}
@@ -703,7 +475,7 @@ pub fn load(spine: Spine) -> DB {
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again
 /// (though the backup service keeps exporting snapshots beside the pool;
-/// see the module docs).
+/// see [`boot`]).
 pub fn adopt(db: &mut DB, spine: Spine) {
 	let data = DBData::from(&*db);
 	spine
@@ -721,6 +493,7 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 mod test {
 	use std::{collections::BTreeSet, time::Instant};
 
+	use common::utils::get_secs;
 	use media::test_env::{self, TmpDir};
 	use serde_json::Value;
 
@@ -833,7 +606,7 @@ mod test {
 		);
 		// The on-disk index holds exactly the dated rows
 		let spine = db.spine().unwrap();
-		let txn = spine.db.begin_read().unwrap();
+		let txn = spine.read_txn().unwrap();
 		let table = txn.open_table(TAKEN).unwrap();
 		assert_eq!(table.len().unwrap(), 3);
 	}

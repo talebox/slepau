@@ -33,19 +33,9 @@ use super::{
 	tree::{Entry, EntryId},
 };
 
-/// One journal row: what happened, when, and who did it.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct OpEntry {
-	pub seq: u64,
-	/// Seconds since epoch, as this box's clock said at write time.
-	pub time: u64,
-	/// The user or service that moved — `""` when the writer didn't
-	/// cheaply know (a tier flip deep in a patch, say).
-	#[serde(default, skip_serializing_if = "String::is_empty")]
-	pub actor: String,
-	#[serde(flatten)]
-	pub op: Op,
-}
+/// One journal row: what happened, when, and who did it — the generic
+/// shape ([`common::spine::OpEntry`]) carrying media's [`Op`].
+pub type OpEntry = common::spine::OpEntry<Op>;
 
 /// The op body. Small and replayable: [`DB::apply`] takes any sequence of
 /// these into the same state the writer had.

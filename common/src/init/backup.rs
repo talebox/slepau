@@ -31,6 +31,16 @@
 //! the pool sets `DB_BACKUP_LEGACY=0` and they stop appearing; nothing
 //! deletes them for anybody automatically, because the honest moment to
 //! earn that is M2's exit hatch, not a flag flip.
+//!
+//! ## The spine lane ([`spine_backup_service`])
+//!
+//! [`backup_service`]'s successor for services on `common::spine`
+//! (docs/persistence.md): the same debounced pool lane, but what seals is
+//! **checkpoint + ops-since** (`common::spine::seal`) instead of a whole
+//! snapshot per seal — and the plaintext ritual is gone entirely. No
+//! 2-hourly dump, no rotation: every accepted write is already durable in
+//! the spine, and plaintext survives only as the CLI's explicit `export`.
+//! The legacy loop stays beside it for unmigrated services.
 
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
@@ -109,22 +119,7 @@ pub async fn backup_service<T: Serialize>(
 ) {
 	let dataset = conf.pool_dataset.clone();
 	let pool = super::pool();
-	if let Some(pool) = pool {
-		// Where the last run left off, before anyone can ask
-		match pool.high_water(&dataset) {
-			Ok(high) => {
-				let secs = pool
-					.latest_head(&dataset)
-					.ok()
-					.flatten()
-					.map(|v| v.head.secs)
-					.unwrap_or(0);
-				info!("Pool dataset '{dataset}' is at seq {}.", high.seq);
-				conf.publish_sealed(high.seq, secs);
-			},
-			Err(err) => error!("Couldn't read '{dataset}''s high-water: {err}"),
-		}
-	}
+	publish_high_water(conf, pool, &dataset);
 
 	let backup_folder = Path::new(conf.db_backup_folder.as_str());
 	if *DB_BACKUP_LEGACY && !backup_folder.is_dir() {
@@ -195,6 +190,98 @@ pub async fn backup_service<T: Serialize>(
 	seal(conf, pool, &dataset, &db).await;
 }
 
+/// The spine services' lane — see the module docs. Same debounce, same
+/// scrub/GC schedule, same final seal; what's gone is every plaintext
+/// write, and what's new is the checkpoint bookkeeping: the 2-hourly tick
+/// survives only as a floor (it bounds a stream of saves that never
+/// settles, and a quiet day still gets the seal where the 24 h checkpoint
+/// policy runs), and a clean shutdown cuts one free checkpoint so the
+/// next boot starts from a fresh base.
+pub async fn spine_backup_service<S: crate::spine::Schema>(
+	conf: &'static Conf,
+	cache: LockedAtomic<Cache>,
+	spine: std::sync::Arc<crate::spine::Spine<S>>,
+	mut shutdown_rx: watch::Receiver<()>,
+) {
+	let dataset = conf.pool_dataset.clone();
+	let pool = super::pool();
+	publish_high_water(conf, pool, &dataset);
+
+	let mut sealer = crate::spine::seal::Sealer::new(spine);
+	let mut next_scrub = get_secs() + SCRUB_EVERY_SECS;
+	let mut next_gc = get_secs() + GC_EVERY_SECS;
+	let mut seal_at: Option<u64> = None;
+
+	loop {
+		let now = get_secs();
+		let next_tick = cache.read().unwrap().last_backup + BACKUP_EVERY_SECS;
+
+		if now >= next_tick {
+			cache.write().unwrap().last_backup = now;
+			seal_at = Some(now);
+		}
+		if seal_at.is_some_and(|at| now >= at) {
+			seal_at = match seal_spine(conf, pool, &dataset, &mut sealer).await {
+				// The budget ran out: pick up where we left off, soon
+				Some(Paused) => Some(get_secs() + SEAL_RESUME_SECS),
+				_ => None,
+			};
+		}
+		if now >= next_scrub {
+			scrub(pool).await;
+			next_scrub = get_secs() + SCRUB_EVERY_SECS;
+		}
+		if now >= next_gc {
+			gc(pool).await;
+			next_gc = get_secs() + GC_EVERY_SECS;
+		}
+
+		let wake = [next_tick, next_scrub, next_gc]
+			.into_iter()
+			.chain(seal_at)
+			.min()
+			.unwrap_or(next_tick);
+		let wait = Duration::from_secs(wake.saturating_sub(get_secs()));
+		tokio::select! {
+			_ = time::sleep(wait) => {},
+			// The debounce: every save pushes the seal out again, so a burst
+			// is one seal; the tick above bounds a stream that never settles.
+			_ = conf.saved() => {
+				seal_at = Some(get_secs() + SEAL_DEBOUNCE_SECS);
+			},
+			_ = shutdown_rx.changed() => break,
+		}
+	}
+
+	// The free checkpoint: a clean shutdown folds the ops into a fresh
+	// base, so the next boot's first seal costs nothing extra…
+	match sealer.checkpoint_if_dirty(get_secs()) {
+		Ok(Some(cp)) => info!("Checkpointed '{dataset}' at seq {} on the way out.", cp.seq),
+		Ok(None) => {},
+		Err(e) => error!("Couldn't checkpoint '{dataset}' on the way out: {e}"),
+	}
+	// …and the last thing a node does is make the last thing it did durable.
+	seal_spine(conf, pool, &dataset, &mut sealer).await;
+}
+
+/// Where the last run left off, before anyone can ask.
+fn publish_high_water(conf: &Conf, pool: Option<&'static Pool>, dataset: &str) {
+	let Some(pool) = pool else { return };
+	match pool.high_water(dataset) {
+		Ok(high) => {
+			let secs = pool
+				.latest_head(dataset)
+				.ok()
+				.flatten()
+				.map(|v| v.head.secs)
+				.unwrap_or(0);
+			info!("Pool dataset '{dataset}' is at seq {}.", high.seq);
+			conf.publish_sealed(high.seq, secs);
+		},
+		Err(err) => error!("Couldn't read '{dataset}''s high-water: {err}"),
+	}
+}
+
 /// A seal that stopped on its budget rather than finishing.
 struct Paused;
 
@@ -226,7 +313,40 @@ async fn seal<T: Serialize>(
 			},
 		}
 	};
+	seal_bytes(conf, pool, dataset, applied, plain).await
+}
 
+/// [`seal`]'s spine-shaped twin: the bytes are checkpoint + ops-since
+/// ([`crate::spine::seal::Sealer::envelope`]) instead of the whole DB.
+async fn seal_spine<S: crate::spine::Schema>(
+	conf: &Conf,
+	pool: Option<&'static Pool>,
+	dataset: &str,
+	sealer: &mut crate::spine::seal::Sealer<S>,
+) -> Option<Paused> {
+	let pool = pool?;
+	// Before the bytes — the same promise `seal` keeps, spelled out there
+	let applied = applied(conf);
+	let plain = match sealer.envelope(get_secs()) {
+		Ok(v) => v,
+		Err(e) => {
+			error!("Couldn't build '{dataset}''s seal envelope: {e}");
+			return None;
+		},
+	};
+	seal_bytes(conf, pool, dataset, applied, plain).await
+}
+
+/// The shared tail of both lanes: the bytes, whoever shaped them, into
+/// the pool off the runtime — then the bookkeeping (vreji, the published
+/// sequence, the durability claim).
+async fn seal_bytes(
+	conf: &Conf,
+	pool: &'static Pool,
+	dataset: &str,
+	applied: Applied,
+	plain: Vec<u8>,
+) -> Option<Paused> {
 	let name = dataset.to_owned();
 	let budget = budget();
 	// zstd + AEAD over the whole DB is not something to do on the runtime

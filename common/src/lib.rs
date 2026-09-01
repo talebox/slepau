@@ -15,6 +15,7 @@ pub mod proquint;
 pub mod samn;
 pub mod socket;
 pub mod sonnerie;
+pub mod spine;
 pub mod stage;
 pub mod test_env;
 pub mod utils;

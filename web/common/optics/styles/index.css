@@ -274,20 +274,29 @@ button.icon.fixed {
   height: 1em;
 }
 
+/* Selection speaks the palette: candidates wear the island's focus ring
+   (it rotates with the hue, like every accent), the chosen wear --tone-ok —
+   the same green the select checkmark turns, because green always means
+   "picked/safe". Rings sit inside the box (negative offset) so a cell
+   flush against a clipping ancestor never loses its edge. */
 .selectable, .selected {
   cursor: pointer;
+  transition: outline-color 0.15s, outline-offset 0.15s;
 }
 
 .selectable {
-  outline: 1px dashed #238dea;
+  outline: 1px dashed var(--focus);
+  outline-offset: -1px;
 }
 
 .selectable:hover {
-  outline: 1px solid #238dea;
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .selectable.selected, .selected {
-  outline: 2px solid #27af49;
+  outline: 3px solid var(--tone-ok);
+  outline-offset: -3px;
 }
 
 .side-actions {

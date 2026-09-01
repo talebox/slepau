@@ -68,13 +68,16 @@
 	// the raw `stats` alongside its `lines` and the new fields are there, one
 	// quiet line says what's yours; the old plain `{size}` shape (or no stats
 	// at all) keeps today's rendering — the `lines` table alone.
+	// The server's field names are the tier's (gallery/stowed); the words
+	// here are the places a person knows — uploads, and the attic. Tier
+	// verbs never reach a screen (docs/anchor.md).
 	$: stats = $identity$?.stats;
 	$: mine_line =
 		stats?.gallery || stats?.stowed
 			? [
 					stats.gallery &&
-						`Your gallery ${bytes_to_pretty(stats.gallery.size) ?? "0 B"}`,
-					stats.stowed && `stowed ${bytes_to_pretty(stats.stowed.size) ?? "0 B"}`,
+						`Uploads ${bytes_to_pretty(stats.gallery.size) ?? "0 B"}`,
+					stats.stowed && `attic ${bytes_to_pretty(stats.stowed.size) ?? "0 B"}`,
 				]
 					.filter(Boolean)
 					.join(" · ")

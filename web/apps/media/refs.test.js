@@ -136,18 +136,18 @@ test("the conscience line stays one bounded sentence, whatever the batch", () =>
 	)
 })
 
-test("a spot links into the machines tool, and says where it is", () => {
+test("a spot links into the attic, and says where it is", () => {
 	const spot = {
 		host: "anna-laptop",
 		dirs: ["Documents", "taxes"],
 		name: "w2.pdf",
 		entry: "e1",
 	}
-	assert.equal(spot_path(spot), "/machines/hosts/anna-laptop/Documents/taxes")
+	assert.equal(spot_path(spot), "/attic/hosts/anna-laptop/Documents/taxes")
 	assert.equal(spot_label(spot), "anna-laptop › Documents/taxes/")
 	// A file at a machine's root: just the machine
 	const root = { host: "anna-laptop", dirs: [], name: "note.txt", entry: "e2" }
-	assert.equal(spot_path(root), "/machines/hosts/anna-laptop")
+	assert.equal(spot_path(root), "/attic/hosts/anna-laptop")
 	assert.equal(spot_label(root), "anna-laptop")
 	// Folder names are the filesystem's — they can't escape their segment
 	const rough = { host: "old nas", dirs: ["50% off?"], name: "x", entry: "e3" }

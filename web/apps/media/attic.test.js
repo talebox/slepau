@@ -2,10 +2,12 @@ import test from "node:test"
 import assert from "node:assert"
 import {
 	PAGE,
-	MACHINES_PATH,
+	ATTIC_PATH,
 	segments_of,
 	attic_path,
 	crumbs_of,
+	crumbs_shown,
+	corridor_of,
 	row_label,
 	next_query,
 	apply_page,
@@ -27,11 +29,8 @@ test("a splat walks into folder names, and back into an encoded path", () => {
 	// Stray slashes (a trailing one, a doubled one) never become folders
 	assert.deepEqual(segments_of("/hosts//home/"), ["hosts", "home"])
 
-	assert.equal(attic_path([]), "/machines")
-	assert.equal(
-		attic_path(["hosts", "anna-laptop"]),
-		"/machines/hosts/anna-laptop"
-	)
+	assert.equal(attic_path([]), "/attic")
+	assert.equal(attic_path(["hosts", "anna-laptop"]), "/attic/hosts/anna-laptop")
 	// Names are the filesystem's: spaces, #, ? and % must survive the URL.
 	// The router decodes per segment on the way in, so this must round-trip.
 	const rough = ["my files", "50% off?.txt", "#1"]
@@ -39,25 +38,64 @@ test("a splat walks into folder names, and back into an encoded path", () => {
 	assert.deepEqual(
 		path
 			.split("/")
-			.slice(2) // "", "machines"
+			.slice(2) // "", "attic"
 			.map(decodeURIComponent),
 		rough
 	)
 	// …and a name with a slash-in-disguise can't escape its segment
 	assert.ok(!attic_path(["a/b"]).includes("a/b"))
 	// Every link this file builds walks through the one constant
-	assert.ok(attic_path([]).startsWith(MACHINES_PATH))
+	assert.ok(attic_path([]).startsWith(ATTIC_PATH))
 })
 
-test("crumbs start at your machines and walk down, each with its own path", () => {
-	assert.deepEqual(crumbs_of([]), [
-		{ name: "Your machines", path: "/machines" },
-	])
+test("crumbs start at the attic and walk down, each with its own path", () => {
+	assert.deepEqual(crumbs_of([]), [{ name: "Attic", path: "/attic" }])
 	assert.deepEqual(crumbs_of(["hosts", "anna-laptop"]), [
-		{ name: "Your machines", path: "/machines" },
-		{ name: "hosts", path: "/machines/hosts" },
-		{ name: "anna-laptop", path: "/machines/hosts/anna-laptop" },
+		{ name: "Attic", path: "/attic" },
+		{ name: "hosts", path: "/attic/hosts" },
+		{ name: "anna-laptop", path: "/attic/hosts/anna-laptop" },
 	])
+})
+
+test("a deep crumb line folds its middle; a short one shows whole", () => {
+	const short = crumbs_of(["hosts", "anna-laptop"])
+	assert.deepEqual(crumbs_shown(short), short)
+
+	const deep = crumbs_of([
+		"hosts",
+		"anna-laptop",
+		"home",
+		"anna",
+		"Documents",
+		"pics",
+	])
+	const shown = crumbs_shown(deep)
+	assert.equal(shown.length, 4)
+	assert.equal(shown[0].name, "Attic")
+	assert.ok(shown[1].gap, "the middle is one fold, not five crumbs")
+	assert.deepEqual(
+		shown.slice(2).map((c) => c.name),
+		["Documents", "pics"],
+		"the last two rooms always show"
+	)
+	// The fold's neighbors keep their real paths — links still walk
+	assert.equal(shown[3].path, deep[deep.length - 1].path)
+})
+
+test("a lone subfolder is a corridor — the walk never stops in one", () => {
+	assert.equal(corridor_of([{ name: "home", kind: "dir" }]), "home")
+	// A room: anything besides one subfolder means there's a choice here
+	assert.equal(
+		corridor_of([
+			{ name: "a", kind: "dir" },
+			{ name: "b", kind: "dir" },
+		]),
+		null
+	)
+	assert.equal(corridor_of([{ name: "x.jpg", kind: "file" }]), null)
+	assert.equal(corridor_of([]), null)
+	// An unfinished page is never judged by its first entry
+	assert.equal(corridor_of([{ name: "home", kind: "dir" }], true), null)
 })
 
 test("machine roots say where the files came from; everything else is its name", () => {

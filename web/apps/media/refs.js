@@ -106,7 +106,7 @@ export function claims_line({ count, claimed, titles = [], more = 0 }) {
 	return `${who} in ${where}: ${names.join(", ")}${tail} ${hole}`
 }
 
-/** Where a spot's link walks: the Machines tool, at its folder. */
+/** Where a spot's link walks: the Attic, at its folder. */
 export const spot_path = (s) => attic_path(["hosts", s.host, ...(s.dirs ?? [])])
 
 /** `anna-laptop › Documents/taxes/` — the machine, then the folders. */

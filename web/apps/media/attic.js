@@ -1,11 +1,11 @@
 /**
- * The Machines tool's walking logic — paths, crumbs, pages — kept out of
- * the component so `node --test` can hold it without a DOM.
+ * The Attic's walking logic — paths, crumbs, pages — kept out of the
+ * component so `node --test` can hold it without a DOM.
  *
- * Machines (docs/anchor.md, wave 2d — the attic browser, demoted) is the
- * media island's utility room: provenance and recovery. The files brought
- * over from your machines, browsed as the folders they came in — "which
- * machine did this come from", "grep the dead laptop's tree". Read-only —
+ * The Attic (docs/anchor.md, M2b/wave 2d) is the media island's utility
+ * room: provenance and recovery. The files brought over from your
+ * machines, browsed as the folders they came in — "which machine did
+ * this come from", "grep the dead laptop's tree". Read-only —
  * originals, plus on-demand thumbnails.
  *
  * The server side (media's tree doors):
@@ -28,9 +28,10 @@ export const PAGE = 500
 /** The route's splat → the folder names it walks, root-relative. */
 export const segments_of = (splat) => (splat ?? "").split("/").filter(Boolean)
 
-/** The tool's route. Every link built here points at it; `/attic` stays
- * alive as an alias for old links (the route defs live in Index.svelte). */
-export const MACHINES_PATH = "/machines"
+/** The tool's route. Every link built here points at it; `/machines`
+ * stays alive as an alias for old links (the route defs live in
+ * Index.svelte). */
+export const ATTIC_PATH = "/attic"
 
 /**
  * The app-relative path for a walk — `at()` wraps it into a real href.
@@ -38,19 +39,42 @@ export const MACHINES_PATH = "/machines"
  * spaces and `#` included; the router decodes per segment on the way in).
  */
 export const attic_path = (segments = []) =>
-	MACHINES_PATH + segments.map((s) => "/" + encodeURIComponent(s)).join("")
+	ATTIC_PATH + segments.map((s) => "/" + encodeURIComponent(s)).join("")
 
 /**
  * The breadcrumb trail for a walk: the tool itself, then every folder
  * down to the current one. `path` is app-relative (feed it to `at()`).
  */
 export const crumbs_of = (segments = []) => [
-	{ name: "Your machines", path: attic_path([]) },
+	{ name: "Attic", path: attic_path([]) },
 	...segments.map((name, i) => ({
 		name,
 		path: attic_path(segments.slice(0, i + 1)),
 	})),
 ]
+
+/**
+ * The crumb line, folded: a deep walk is mostly corridor, and eight
+ * crumbs of `home / rubend / Documents` say nothing worth their width.
+ * Past `max` crumbs the middle folds into one `…` (tap it to unfold —
+ * the component's affair); the root and the last two always show.
+ */
+export const crumbs_shown = (crumbs = [], max = 4) =>
+	crumbs.length <= max
+		? crumbs
+		: [crumbs[0], { name: "…", path: "…", gap: true }, ...crumbs.slice(-2)]
+
+/**
+ * The corridor rule: a folder holding exactly one subfolder and nothing
+ * else is a corridor, not a room — there is no choice to make in it, so
+ * the walk never stops there. Returns the lone child's name (descend!)
+ * or null (a real room: files, branches, or an unfinished page — a
+ * listing with more to come is never judged by its first page).
+ */
+export const corridor_of = (entries = [], more = false) =>
+	!more && entries.length === 1 && entries[0].kind === "dir"
+		? entries[0].name
+		: null
 
 /**
  * What a row calls itself. Folders straight under `hosts/` are whole

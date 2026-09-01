@@ -233,14 +233,17 @@ pub async fn media_get(
 		);
 		// Version URLs are content-hashed, so a resolved artifact can be pinned
 		// forever (`immutable` also skips revalidation on back/forward). A
-		// fallback-while-building must not be: the browser would keep the
-		// heavyweight original for a year and never fetch the built version.
+		// fallback-while-building must not be cached at all — `no-store`,
+		// since these bytes never mean this URL for long. Note the browser
+		// *still* reuses a same-document image by URL regardless of any
+		// cache header; the viewer works around that pin with its own
+		// upgrade list (Media.svelte).
 		headers.insert(
 			header::CACHE_CONTROL,
 			HeaderValue::from_static(if is_final {
 				"public, max-age=31536000, immutable"
 			} else {
-				"no-cache"
+				"no-store"
 			}),
 		);
 		// A stand-in says when to look again, so a viewer can upgrade in place
@@ -1357,8 +1360,8 @@ mod tests {
 			assert_eq!(r.status(), StatusCode::OK);
 			assert_eq!(
 				r.headers().get(header::CACHE_CONTROL).unwrap(),
-				"no-cache",
-				"a stand-in original must not be pinned for a year"
+				"no-store",
+				"a stand-in must never be reusable — not even by the in-document memory cache"
 			);
 			assert_eq!(
 				db.read().unwrap().tasks_len(),

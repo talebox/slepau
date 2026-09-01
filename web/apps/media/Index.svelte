@@ -76,8 +76,8 @@
 						}`,
 			],
 		],
-		// The raw stats ride along for the popover's "your gallery / stowed"
-		// line (Identity.svelte reads `stats.gallery`/`stats.stowed` when the
+		// The raw stats ride along for the popover's "uploads / attic" line
+		// (Identity.svelte reads `stats.gallery`/`stats.stowed` when the
 		// server sends the grown shape; the old plain `{size}` stays quiet).
 		stats: $user$,
 	});
@@ -139,11 +139,8 @@
 	<Drawer />
 
 	<Router basepath={BASE}>
-		<!-- Machines (docs/anchor.md, M2b): your machines' files, read-only.
+		<!-- The Attic (docs/anchor.md, M2b): your machines' files, read-only.
 		     The splat is the walk — folder names from the root. -->
-		<Route path="machines/*rest" component={Attic} />
-		<!-- The old name still answers: links minted before the rename (and
-		     the browser's own internal `/attic/…` walk links) must not break. -->
 		<Route path="attic/*rest" component={Attic} />
 		<!-- Albums (anchor wave 2c): notes surfaced as galleries — the shelf,
 		     and one album open at `/albums/<note id>`. -->

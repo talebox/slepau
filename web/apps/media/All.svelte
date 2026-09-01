@@ -1,18 +1,22 @@
 <script>
 	/**
-	 * The media room (docs/anchor.md, wave 2a) — one grid, two lenses.
+	 * The Library (docs/anchor.md, wave 2a) — one room, two doors.
 	 *
-	 * Timeline, the default: your memories by the day they were taken
-	 * (the capture-date ladder — EXIF and friends, never upload date),
-	 * month-sectioned, newest first, both wings, straight from
-	 * `GET /media/timeline`. Gallery: the warehouse's front counter it
-	 * always was (docs/ui/interiors.md) — find (search + kind facets),
-	 * drop (drag anywhere, the + button), take stock ("Biggest first") —
-	 * fed by the `views/all` socket view. Moments — the album — is not
-	 * another room: it's the gallery's Images facet growing time sections.
+	 * Everything you own, by the day it was taken (the capture-date
+	 * ladder — EXIF and friends, never upload date), month-sectioned,
+	 * newest first, from `GET /media/timeline`. Some asks that door
+	 * doesn't speak — search, the Docs/Other facets, "Biggest first" —
+	 * and those swing the same grid onto the `views/all` socket view
+	 * instead. The person only ever taps chips; which door answers is
+	 * plumbing (`sync_door`). Moments is not another room: it's the
+	 * Images facet growing day sections.
 	 *
-	 * What it refuses: file-manager features. No folders, no move-into —
-	 * hierarchy is chunk's job; the room stays flat with lenses and chips.
+	 * What it refuses: tier words. curated/kept is a cost tier the
+	 * server runs (docs/anchor.md: "tiers stay underwater") — nothing
+	 * here names it, flips it, or marks it; acts of curation (an album,
+	 * a share) warm records on their own. And file-manager features: no
+	 * folders, no move-into — hierarchy is chunk's job; the room stays
+	 * flat with chips.
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import { Link, navigate } from "routing";
@@ -33,15 +37,9 @@
 	import { aspect_of } from "@utils/media";
 	import { covering } from "@stores/cover";
 
-	// The room's two lenses — one grid, two listings. These ARE the
-	// navigation — media has no other pages, so they get the weight a nav
-	// deserves; the kind chips live a row below, per lens.
-	const LENSES = [
-		["timeline", "Timeline"],
-		["gallery", "Gallery"],
-	];
-	// The facet taxonomy the backend speaks (`view::KindFacet`) — the
-	// gallery's chips.
+	// The one chip row. The first four kinds the timeline door speaks;
+	// Docs and Other only exist behind the socket view — the chip is the
+	// same either way, the door is sync_door's business.
 	const FACETS = [
 		["", "All"],
 		["image", "Images"],
@@ -208,22 +206,50 @@
 		to_top = true;
 		db.send({ resource: "views/all/paged", value: view_query() });
 	}
+
+	// The kinds the timeline door speaks; anything else needs the view door.
+	const MEMORY_KINDS = ["", "image", "video", "audio"];
+	/**
+	 * One room, two doors: whatever facet just changed, walk the room
+	 * through the right door and ask it fresh. The person only ever
+	 * picked a chip — the door swap is a view transition like any other.
+	 */
+	function sync_door() {
+		const want =
+			$search$ || $sort$ === "size" || !MEMORY_KINDS.includes($kind$)
+				? "gallery"
+				: "timeline";
+		if ($lens$ !== want) set_lens(want);
+		if (want === "gallery") refresh();
+		else t_refresh({ top: true });
+	}
 	function set_facet(kind) {
 		if ($kind$ === kind) return;
 		$kind$ = kind;
-		refresh();
+		// The two doors keep one idea of "what kind" — a chip tapped behind
+		// either speaks for both.
+		if (MEMORY_KINDS.includes(kind)) t_kind = kind;
+		sync_door();
 	}
 	function toggle_size_sort() {
-		// "Biggest first" is the gallery's sort (the socket view's) — asking
-		// for it from the timeline walks you there first.
-		if ($lens$ === "timeline") set_lens("gallery");
 		$sort$ = $sort$ === "size" ? "created" : "size";
-		refresh();
+		sync_door();
+	}
+	/** Tapping the room's name empties every facet — home in one tap. */
+	function reset_room() {
+		search = "";
+		$search$ = "";
+		search_open = false;
+		$kind$ = "";
+		t_kind = "";
+		$sort$ = "created";
+		t_undated = false;
+		sync_door();
 	}
 	function set_lens(lens) {
 		if ($lens$ === lens) return;
 		to_top = true;
-		// The other lens's list is (usually) already in hand, so the swap is
+		// The other door's list is (usually) already in hand, so the swap is
 		// instant; the nudge tracker below re-asks only when it's gone stale.
 		swap(() => lens$.set(lens));
 	}
@@ -234,12 +260,7 @@
 	// in the store) and a *showing* timeline re-asks for what's on screen
 	// without moving you. First look, lens switches and stale returns all
 	// funnel through the reactive block below.
-	const T_KINDS = [
-		["image", "Images"],
-		["video", "Video"],
-		["audio", "Audio"],
-	];
-	// The machines browser's glyphs (`row_emoji`) — a cell with no thumb
+	// The attic browser's glyphs (`row_emoji`) — a cell with no thumb
 	// still says what it is.
 	const T_GLYPH = { image: "🖼️", video: "🎬", audio: "🎵" };
 
@@ -316,11 +337,6 @@
 			})
 			.catch((e) => s === t_stamp && (t_error = String(e)))
 			.finally(() => s === t_stamp && (t_fetching = false));
-	}
-	function t_set_kind(kind) {
-		// A chip is a toggle: tapping the active one lifts it
-		t_kind = t_kind === kind ? "" : kind;
-		t_refresh();
 	}
 	function t_toggle_undated() {
 		t_undated = !t_undated;
@@ -435,7 +451,11 @@
 		const title = prompt("Album name:", "New album");
 		if (title == null) return;
 		try {
-			const id = await create_album(title.trim() || "New album", selected);
+			const ids = selected;
+			const id = await create_album(title.trim() || "New album", ids);
+			// An album is an act of curation — it warms its members quietly
+			// (tier is a cost tier; docs/anchor.md keeps it underwater).
+			actions.media.warm_many(ids);
 			selected = undefined;
 			navigate(at(album_path(id)));
 		} catch {
@@ -552,22 +572,21 @@
 	let search_open = false;
 	const focus = (node) => node.focus();
 	function toggle_search() {
-		// Search speaks the gallery's language (the socket view's `search`);
-		// the timeline door has none, so opening it hops lenses rather than
-		// pretending to filter by date and name at once.
-		if (!search_open && $lens$ === "timeline") set_lens("gallery");
 		search_open = !search_open;
+		// Closing hands the room back to whatever the other facets say;
+		// opening changes nothing until text lands (see `on_search`) —
+		// search only exists behind the view door, and sync_door knows.
 		if (!search_open && $search$) {
 			search = "";
 			$search$ = "";
-			refresh();
+			sync_door();
 		}
 	}
 	function on_search() {
 		debounce(
 			() => {
 				$search$ = search;
-				refresh();
+				sync_door();
 			},
 			400,
 			"search",
@@ -592,29 +611,33 @@
 				on:scroll={measure_lenses}
 				class:more-right={can_right}
 			>
-				{#each LENSES as [lens, label] (lens)}
-					<button
-						class="lens"
-						class:active={$lens$ === lens}
-						on:click={() => set_lens(lens)}>{label}</button
-					>
-				{/each}
+				<!-- The room's name — always home, and tapping it takes you
+				     there: every facet cleared, the top of your time. -->
+				<button
+					class="lens active"
+					title="Everything you own, by the day it was taken"
+					on:click={reset_room}>Library</button
+				>
 				<!-- The shelf — its own page, not a listing of this grid, so a
 				     Link among the lens buttons (`:global`, like the tools'). -->
 				<Link class="lens" to={at("/albums")}>Albums</Link>
 			</nav>
 			<div class="tools">
-				<!-- Machines — the island's second room (docs/anchor.md, M2b), not
-				     another lens on the grid: your machines' files, browsed as the
-				     folders they came in. A small tool, not a nav tab — deliberate
-				     demotion. Same island, so a Link, not app_href. -->
-				<Link class="tool" to={at("/machines")} title="Your machines' files">
+				<!-- The Attic — the island's utility room (docs/anchor.md, M2b),
+				     not another view of this grid: your machines' files, browsed
+				     as the folders they came in. A small tool, not a nav tab —
+				     deliberate demotion. Same island, so a Link, not app_href. -->
+				<Link
+					class="tool"
+					to={at("/attic")}
+					title="The attic — your machines' files, as they came"
+				>
 					<svg viewBox="0 0 16 16" fill="currentColor">
 						<path
 							d="M0 2a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1v7.5A2.5 2.5 0 0 1 12.5 15h-9A2.5 2.5 0 0 1 1 12.5V5a1 1 0 0 1-1-1V2zm2 3v7.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V5H2zm13-3H1v2h14V2zM5 7.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5z"
 						/>
 					</svg>
-					<span>Machines</span>
+					<span>Attic</span>
 				</Link>
 				<button
 					class="tool"
@@ -643,37 +666,24 @@
 				</button>
 			</div>
 		</div>
-		<!-- The chips — each lens's kinds. The timeline speaks memories only
-		     (image/video/audio) plus the honest Undated count; the gallery
-		     keeps all five facets it always had. -->
+		<!-- The one chip row — kinds, whatever door answers them. Undated
+		     rides along while time is telling the story: never a fake date,
+		     what has no day gets its own listing, one tap in, one tap back. -->
 		<div class="chips">
-			{#if $lens$ === "timeline"}
-				{#each T_KINDS as [kind, label] (kind)}
-					<button
-						class="chip"
-						class:active={t_kind === kind}
-						on:click={() => t_set_kind(kind)}>{label}</button
-					>
-				{/each}
-				<!-- Never a fake date: what has no day gets its own listing,
-				     one tap in, one tap back. Hidden only when there's nothing
-				     to count. -->
-				{#if t_undated_count || t_undated}
-					<button
-						class="chip"
-						class:active={t_undated}
-						title="Media with no capture date"
-						on:click={t_toggle_undated}>Undated {t_undated_count}</button
-					>
-				{/if}
-			{:else}
-				{#each FACETS as [kind, label] (kind)}
-					<button
-						class="chip"
-						class:active={$kind$ === kind}
-						on:click={() => set_facet(kind)}>{label}</button
-					>
-				{/each}
+			{#each FACETS as [kind, label] (kind)}
+				<button
+					class="chip"
+					class:active={$kind$ === kind}
+					on:click={() => set_facet(kind)}>{label}</button
+				>
+			{/each}
+			{#if $lens$ === "timeline" && (t_undated_count || t_undated)}
+				<button
+					class="chip"
+					class:active={t_undated}
+					title="Media with no capture date"
+					on:click={t_toggle_undated}>Undated {t_undated_count}</button
+				>
 			{/if}
 		</div>
 		{#if search_open}
@@ -737,9 +747,6 @@
 					{:else}
 						<span class="t-glyph" aria-hidden="true">{T_GLYPH[item.entry.kind]}</span>
 						<span class="t-name">{item.entry.name}</span>
-					{/if}
-					{#if item.entry.on_display}
-						<span class="display-dot" title="On display"></span>
 					{/if}
 				{:else}
 					<!-- `sizes` is what makes the probe-derived srcset mean anything: without
@@ -831,10 +838,15 @@
 <SelectedButtons bind:selected {on_add} {on_remove} />
 {#if selected?.length}
 	<button class="album-new icon fixed" title="New album" in:slide on:click={on_album}>
+		<!-- A book and a `+`: the selection becomes a story on the shelf. -->
 		<svg fill="currentColor" viewBox="0 0 16 16">
-			<path d="M4.502 9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z" />
 			<path
-				d="M14.002 13a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2V5A2 2 0 0 1 2 3a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-1.998 2zM14 2H4a1 1 0 0 0-1 1h9.002a2 2 0 0 1 2 2v7A1 1 0 0 0 15 11V3a1 1 0 0 0-1-1zM2.002 4a1 1 0 0 0-1 1v8l2.646-2.354a.5.5 0 0 1 .63-.062l2.66 1.773 3.71-3.71a.5.5 0 0 1 .577-.094l1.777 1.947V5a1 1 0 0 0-1-1h-10z"
+				transform="translate(0 3.4) scale(0.78)"
+				d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811V2.828zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492V2.687zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783z"
+			/>
+			<path
+				transform="translate(7.8 -2.6) scale(0.65)"
+				d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4z"
 			/>
 		</svg>
 	</button>
@@ -1103,6 +1115,14 @@
 		   rows should land in the same height band, or the sparse ones read
 		   as inexplicably bigger. */
 		max-width: calc(var(--ar, 1) * var(--row-h) * 1.3);
+		transition: transform 0.15s;
+	}
+	/* A picked cell steps back a touch — the green ring (optics' .selected)
+	   plus the shrink reads as "in the basket" without hiding a pixel more
+	   than it must. */
+	.element.selected {
+		transform: scale(0.94);
+		border-radius: 8px;
 	}
 	.size-chip {
 		position: absolute;
@@ -1148,18 +1168,6 @@
 		white-space: nowrap;
 		pointer-events: none;
 	}
-	/* The on-display marker — a quiet corner dot, hover says why. Timeline
-	   only: in the gallery everything is on display by definition. */
-	.display-dot {
-		position: absolute;
-		top: 4px;
-		right: 4px;
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--selection);
-		box-shadow: 0 0 0 1px #0006;
-	}
 	.err-hint {
 		font-size: 1em;
 		font-weight: normal;
@@ -1191,10 +1199,12 @@
 	:global(::view-transition-group(sb-album)) {
 		z-index: 10;
 	}
+	/* The selection's one action continues SelectedButtons' column up the
+	   right border: select (0) and del (1×) below, the album above. */
 	.album-new {
-		right: calc(2 * var(--button-icon-size));
-		bottom: 0;
-		border-radius: 20px 0 0 0;
+		right: 0;
+		bottom: calc(2 * var(--button-icon-size));
+		border-radius: 0;
 		opacity: 1;
 		transition: opacity 1s;
 		view-transition-name: sb-album;

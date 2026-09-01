@@ -53,7 +53,7 @@
 			  }.`
 			: `+${bytes_to_pretty(g.delta)} this month.`;
 
-	/** "Most of it is stowed files — 240 GB, mostly from anna-old-laptop." */
+	/** "Most of it is attic files — 240 GB, mostly from anna-old-laptop." */
 	$: space_sentence = (s) =>
 		`Most of it is ${s.top_place} — ${bytes_to_pretty(s.top_size) ?? "0 B"}${
 			s.top_machine ? `, mostly from ${s.top_machine}` : ""

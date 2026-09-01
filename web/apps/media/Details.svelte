@@ -76,6 +76,14 @@
   }
 
   function copy_path() {
+    // Copying a link IS meaning to share it — a checkbox would only ask
+    // what the copy already said, so it flips on quietly here. The
+    // promotion rides along (tier is a cost tier, underwater by doctrine:
+    // docs/anchor.md): the server's one-statement patch promotes and
+    // publishes together, so the wall — no share bit on a kept record —
+    // is never climbed, only walked around through the front door.
+    if (!media.shared)
+      actions.media.patch({ id: media.id, tier: "curated", shared: true })
     // A link is for pasting elsewhere, so it's absolute — a bare path only
     // means something to this app. `share_origin`, not `location.origin`:
     // in the app the page's origin is the webview's, which nobody else
@@ -86,7 +94,7 @@
           .href
       )
       .then(
-        () => notifications.add("Link copied."),
+        () => notifications.add("Link copied — anyone with it can view."),
         () => notifications.addError("Couldn't copy, select it by hand.")
       )
   }
@@ -94,12 +102,21 @@
     $editing_id$ = undefined
   }
 
-  // Which wing it lives in. The backend's words (`tier`, `curated`,
-  // `kept`) never reach the screen — here it's "on display" / "stowed".
-  $: stowed = media?.tier === "kept"
-  function flip_place() {
-    actions.media.patch({ id: media.id, tier: stowed ? "curated" : "kept" })
+  function flip_share() {
+    // On: the same promote-and-publish statement Copy link uses. Off:
+    // just the bit — unsharing never demotes anything anywhere.
+    actions.media.patch(
+      media.shared
+        ? { id: media.id, shared: false }
+        : { id: media.id, tier: "curated", shared: true }
+    )
   }
+
+  // The build pile, summed for the workbench line: one muted row with a
+  // health dot instead of the old full-width section.
+  $: v_list = media ? Object.values(media.versions) : []
+  $: v_hits = v_list.reduce((a, v) => a + v.count, 0)
+  $: v_failed = v_list.some((v) => v.error)
 
   // The record's conscience — who uses it ("Used by"), where its bytes
   // came from ("From"). Two quiet reads per item; a failure renders
@@ -287,59 +304,38 @@
           </a>
           <button
             on:click={copy_path}
-            title="A link to this view{query ? ', transform included' : ''}"
+            title="Copy a link to this view{query
+              ? ', transform included'
+              : ''} — copying also turns sharing on"
             >Copy link</button
           >
         </div>
 
-        <!-- Which wing of the house it lives in — a state line and one
-             flip, not a form field. The wall (a stowed record has no share
-             bit at all) is the server's; this just says it warmly. -->
-        <div class="place">
-          <span class="where">{stowed ? "Stowed" : "On display"}</span>
-          <button on:click={flip_place}
-            >{stowed ? "Put on display" : "Stow"}</button
+        <!-- The one state that's yours to hold: who can see it. A chip
+             that is also the flip — green means eyes on it, muted means
+             yours alone; the colour says it before the words do. No
+             checkbox: Copy link turns sharing on itself, and the chip is
+             the way back. -->
+        <div class="state">
+          <button
+            class="chip"
+            class:on={media.shared}
+            on:click={flip_share}
+            title={media.shared
+              ? "Anyone with the link can view — click to make it yours alone"
+              : "Yours alone — click to let the link work for anyone"}
           >
+            <span class="dot" />
+            {media.shared ? "Link is live" : "Private"}
+          </button>
         </div>
         <p class="hint">
-          {#if stowed}
-            Tucked away, yours alone. Put it on display and it joins your
-            gallery.
+          {#if media.shared}
+            Anyone with the link can view this, no login needed.
           {:else}
-            In your gallery. Stowing tucks it away, just for you — any share
-            link quietly stops working.
+            Yours alone — copying the link shares it.
           {/if}
         </p>
-
-        <!-- The public tier, from the owner's side. Off means a logged-out
-             request gets a 404 no matter who has the id; on means anyone
-             with the link can read the original and whatever conversions
-             already exist — their requests never build new ones. This is
-             also what a picture inside a public note needs. Stowed records
-             have no checkbox to offer: the server refuses the patch. -->
-        {#if stowed}
-          <p class="hint">To share it, put it on display first.</p>
-        {:else}
-          <label class="share">
-            <input
-              type="checkbox"
-              checked={!!media.shared}
-              on:change={(e) =>
-                actions.media.patch({ id: media.id, shared: e.target.checked })}
-            />
-            Share with a link
-          </label>
-          <p class="hint">
-            {#if media.shared}
-              Anyone with the link can view this — no login needed. Turn it off
-              and the link goes back to answering "not found".
-            {:else}
-              This file is yours alone: its link answers "not found" to anyone
-              logged out. Turn this on to make the link viewable — a picture in
-              a public note needs it too.
-            {/if}
-          </p>
-        {/if}
 
         <!-- Backlinks: the notes still pointing here. Cross-island links,
              so plain <a> via app_href — never navigate() (AGENTS.md,
@@ -393,56 +389,59 @@
           </div>
         {/if}
 
-        <details>
-          <summary>
-            <b>Versions</b>
-            <code
-              >{Object.values(media.versions).length} built, {Object.values(
-                media.versions
-              ).reduce((a, v) => a + v.count, 0)} hits</code
+        <!-- The workbench, folded small: builds and transforms are the
+             machine's business, not the room's — a muted line each, at the
+             bottom where they stop shouting. The dot is the build pile's
+             health: green when every conversion landed, red when one
+             failed (open the line for the story). -->
+        <div class="dev">
+          <details>
+            <summary
+              ><span class="dot" class:bad={v_failed} />{v_list.length} built · {v_hits}
+              hits</summary
             >
-          </summary>
-          {#each Object.entries(media.versions) as [version, info] (version)}
-            <div class="version">
-              <code>{version}</code>
-              {info.meta.type}
-              {#if info.error}
-                <b class="failed" title={info.error}>Failed ⚠️</b>
-              {:else}
-                <b>{info.time.toFixed(1)}s {bytes_to_pretty(info.meta.size)}</b>
-                <small>{info.count} hits</small>
-              {/if}
-            </div>
-          {:else}
-            <div>No conversions yet.</div>
-          {/each}
-          <small class="hash">hash: {media.meta.hash}</small>
-          {#if !probe}
-            <small
-              >Not probed yet — legacy uploads are swept in the background, and
-              anything served from here heals at its first conversion.</small
-            >
-          {/if}
-        </details>
+            {#each Object.entries(media.versions) as [version, info] (version)}
+              <div class="version">
+                <code>{version}</code>
+                {info.meta.type}
+                {#if info.error}
+                  <b class="failed" title={info.error}>Failed ⚠️</b>
+                {:else}
+                  <b>{info.time.toFixed(1)}s {bytes_to_pretty(info.meta.size)}</b>
+                  <small>{info.count} hits</small>
+                {/if}
+              </div>
+            {:else}
+              <div>No conversions yet.</div>
+            {/each}
+            <small class="hash">hash: {media.meta.hash}</small>
+            {#if !probe}
+              <small
+                >Not probed yet — legacy uploads are swept in the background,
+                and anything served from here heals at its first conversion.</small
+              >
+            {/if}
+          </details>
 
-        <details>
-          <summary>
-            <b>Transform</b>
-            {#if query}<code>{query}</code>{/if}
-          </summary>
-          <input
-            bind:value={query_typed}
-            on:input={on_query_input}
-            on:keydown={on_query_keydown}
-            on:blur={apply_query}
-            placeholder="max=800x&type=auto"
-          />
-          <p class="hint">
-            Changes what the stage shows — and what Copy link carries. Try
-            <code>max=800x</code>, <code>crop=800x600+10+20</code>,
-            <code>ss=50%</code>, <code>cut=10-20</code>, <code>page=2</code>.
-          </p>
-        </details>
+          <details>
+            <summary
+              >Transform{#if query}
+                <code>{query}</code>{/if}</summary
+            >
+            <input
+              bind:value={query_typed}
+              on:input={on_query_input}
+              on:keydown={on_query_keydown}
+              on:blur={apply_query}
+              placeholder="max=800x&type=auto"
+            />
+            <p class="hint">
+              Changes what the stage shows — and what Copy link carries. Try
+              <code>max=800x</code>, <code>crop=800x600+10+20</code>,
+              <code>ss=50%</code>, <code>cut=10-20</code>, <code>page=2</code>.
+            </p>
+          </details>
+        </div>
       </aside>
     </div>
   </div>
@@ -593,32 +592,69 @@
   .facts small {
     opacity: 0.7;
   }
+  /* The doing zone: two equal buttons, then the state chips — one column
+     rhythm instead of the old ragged widths. */
   .actions {
     display: flex;
     gap: 8px;
-    align-items: center;
-    margin-block: 0.4em;
-  }
-  .share {
-    display: block;
+    align-items: stretch;
     margin-block: 0.6em;
   }
-  .share input {
-    width: auto;
+  .actions a {
+    flex: 1;
+    display: grid;
   }
-  .place {
+  .actions a button,
+  .actions > button {
+    flex: 1;
+    width: 100%;
+    margin: 0;
+  }
+  .state {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     margin-block: 0.6em;
   }
-  .where {
+  /* A chip is the state and the flip in one: outline pill, muted when the
+     thing is yours alone, --tone-ok when eyes are on it (the same green
+     the whole selection story uses). */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 3px 12px;
     font-size: 0.85em;
-    padding: 1px 10px;
+    background: none;
     border: 1px solid var(--border);
     border-radius: 999px;
     color: var(--text-muted);
     white-space: nowrap;
+    cursor: pointer;
+  }
+  .chip:hover {
+    border-color: var(--focus);
+    color: var(--text-main);
+  }
+  .chip.on {
+    color: var(--tone-ok);
+    border-color: var(--tone-ok);
+  }
+  .dot {
+    display: inline-block;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--tone-ok);
+  }
+  .chip:not(.on) .dot {
+    background: var(--border);
+  }
+  .dot.bad {
+    background: var(--tone-bad);
   }
   .refs,
   .spots {
@@ -640,6 +676,25 @@
   }
   details input {
     width: 100%;
+  }
+  /* The workbench: dev-facing, so it whispers — small, muted, fenced off
+     by the one border, at the end of the column. */
+  .dev {
+    margin-top: 1.2em;
+    padding-top: 0.6em;
+    border-top: 1px solid var(--border);
+    font-size: 0.8em;
+    color: var(--text-muted);
+  }
+  .dev details {
+    margin-block: 0.4em;
+  }
+  .dev summary {
+    cursor: pointer;
+  }
+  .dev summary .dot {
+    margin-right: 6px;
+    vertical-align: baseline;
   }
   .version code {
     word-break: break-all;

@@ -75,7 +75,7 @@
 <div class="main">
 	<div class="toolbar serration-pad">
 		<nav class="crumbs notch-clear" aria-label="Where you are">
-			<Link class="crumb" to={at()} title="Back to the gallery">‹ Gallery</Link>
+			<Link class="crumb" to={at()} title="Back to your library">‹ Library</Link>
 			<span class="sep" aria-hidden="true">/</span>
 			{#if album_id}
 				<Link class="crumb" to={at(ALBUMS_PATH)}>Albums</Link>

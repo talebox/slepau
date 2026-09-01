@@ -1,10 +1,13 @@
 <script>
 	/**
-	 * Machines (docs/anchor.md, M2b; demoted to a utility in wave 2d) —
+	 * The Attic (docs/anchor.md, M2b; a utility room since wave 2d) —
 	 * provenance and recovery, deliberately utilitarian. Your machines'
 	 * files, browsed as the folders they came in: crumbs across the top,
 	 * one folder listing at a time, tap a file to open or download the
-	 * original.
+	 * original. Corridors — folders holding exactly one subfolder and
+	 * nothing else — are never stood in: the walk fast-forwards to the
+	 * first place a choice exists (`corridor_of`), and the crumb line
+	 * folds the skipped middle (`crumbs_shown`).
 	 *
 	 * Read-only, and light: rows carry a name, a size, a date and — for
 	 * image/video kinds — a lazy thumbnail (`thumb_href`), derived by the
@@ -20,7 +23,7 @@
 	 * the list door pages by name, so a 100k-file folder never lands in one
 	 * swap. The walk itself is lookups from the root, cached per mount.
 	 */
-	import { Link } from "routing";
+	import { Link, navigate } from "routing";
 	import { at } from "./base";
 	import Loading from "@comps/Loading.svelte";
 	import Modal from "@comps/Modal.svelte";
@@ -32,6 +35,8 @@
 		segments_of,
 		attic_path,
 		crumbs_of,
+		crumbs_shown,
+		corridor_of,
 		row_label,
 		next_query,
 		apply_page,
@@ -42,7 +47,7 @@
 		wants_thumb,
 	} from "./attic";
 
-	/** The walk, from the route's splat (`machines/*rest`, `/attic` aliased), names joined by `/`.
+	/** The walk, from the route's splat (`attic/*rest`, `/machines` aliased), names joined by `/`.
 	 * (The Route also passes `location`; like `All`, we don't declare it —
 	 * the walk in `rest` is all we read.) */
 	export let rest = "";
@@ -74,6 +79,9 @@
 
 	$: segments = segments_of(rest);
 	$: crumbs = crumbs_of(segments);
+	/** The fold, and the tap that opens it — re-folds on every new walk. */
+	let crumbs_open = false;
+	$: shown_crumbs = crumbs_open ? crumbs : crumbs_shown(crumbs);
 	$: load(segments);
 
 	const get_json = (url, query) => fetchE(url, { query }).then((r) => r.json());
@@ -108,10 +116,18 @@
 		more = false;
 		preview = null;
 		if (scroller) scroller.scrollTop = 0;
+		crumbs_open = false;
 		try {
 			const id = await resolve_dir(segments);
 			const page = await get_json(`/media/tree/${id}/list`, next_query([]));
 			if (s !== stamp) return;
+			// A corridor is walked through, not into — `replace`, so Back
+			// skips it too and never bounces you forward again.
+			const lone = corridor_of(page.entries, page.more);
+			if (lone) {
+				navigate(at(attic_path([...segments, lone])), { replace: true });
+				return;
+			}
 			dir_id = id;
 			({ entries, more } = apply_page([], page));
 		} catch (e) {
@@ -178,10 +194,16 @@
 <div class="main" bind:this={scroller}>
 	<div class="toolbar serration-pad">
 		<nav class="crumbs notch-clear" aria-label="Where you are">
-			<Link class="crumb" to={at()} title="Back to the gallery">‹ Gallery</Link>
-			{#each crumbs as c, i (c.path)}
+			<Link class="crumb" to={at()} title="Back to your library">‹ Library</Link>
+			{#each shown_crumbs as c, i (c.path)}
 				<span class="sep" aria-hidden="true">/</span>
-				{#if i < crumbs.length - 1}
+				{#if c.gap}
+					<button
+						class="crumb gap"
+						title="The folders in between"
+						on:click={() => (crumbs_open = true)}>{c.name}</button
+					>
+				{:else if i < shown_crumbs.length - 1}
 					<Link class="crumb" to={at(c.path)}>{c.name}</Link>
 				{:else}
 					<span class="crumb here" aria-current="page">{c.name}</span>
@@ -338,6 +360,17 @@
 		flex: none;
 	}
 	.crumbs :global(a.crumb:hover) {
+		color: var(--text-bright);
+	}
+	/* The fold is a button dressed as a crumb — no chrome, just the … */
+	.gap {
+		background: none;
+		border: none;
+		margin: 0;
+		font-size: inherit;
+		cursor: pointer;
+	}
+	.gap:hover {
 		color: var(--text-bright);
 	}
 	.crumbs :global(.here) {

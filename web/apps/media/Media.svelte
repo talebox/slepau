@@ -1,3 +1,44 @@
+<script context="module">
+	import { writable } from "svelte/store";
+	// The browser reuses a same-document image by URL without consulting
+	// HTTP semantics — `no-store` included — so once stand-in pixels have
+	// painted under the canonical URL, that URL means the stand-in for the
+	// whole page session, whatever the network says. The antidote has the
+	// same lifetime: a page-session list of URL → object URL of the real
+	// bytes, consulted by every stage paint. Module-level on purpose —
+	// walks recreate the component; the pin (and so the list) outlives it.
+	const upgraded$ = writable(new Map());
+	// Keys are path+query: `currentSrc` reports absolute URLs, our src
+	// attributes are relative.
+	const key_of = (url) => {
+		try {
+			const u = new URL(url, location.origin);
+			return u.pathname + u.search;
+		} catch {
+			return url;
+		}
+	};
+	// The element's pick is whichever candidate loaded (`currentSrc`), so
+	// an upgrade matches if *any* candidate has one.
+	const upgrade_of = (map, src, srcset) =>
+		map.get(key_of(src)) ??
+		(srcset
+			? srcset
+					.split(",")
+					.map((c) => map.get(key_of(c.trim().split(/\s+/)[0])))
+					.find(Boolean)
+			: undefined);
+	function record_upgrade(url, blob) {
+		upgraded$.update((map) => {
+			const key = key_of(url);
+			const old = map.get(key);
+			if (old) URL.revokeObjectURL(old);
+			map.set(key, URL.createObjectURL(blob));
+			return map;
+		});
+	}
+</script>
+
 <script>
 	import { onDestroy } from "svelte";
 	import { retry_after, upgrade_eta } from "@utils/network";
@@ -118,6 +159,10 @@
 			: undefined;
 	$: doc_src = doc_src_of(m?.id);
 	$: doc_srcset = srcset_for(m?.id, m, stage_q);
+	// The upgrade list wins over any candidate the element would pick —
+	// the canonical URLs are pinned to stand-in pixels for the session
+	$: up = upgrade_of($upgraded$, src, srcset);
+	$: doc_up = upgrade_of($upgraded$, doc_src, doc_srcset);
 	$: duration = probe_of(m)?.duration;
 	// A length is worth showing where the element can't: on a poster, not next to
 	// a player's own controls
@@ -214,24 +259,35 @@
 		if (a === "image") {
 			const qn = query_from_uri(next_q) ?? {};
 			// Mirrors the stage's own srcset exactly — warming a different
-			// URL than the element will pick would fetch twice
+			// URL than the element will pick would fetch twice. An upgraded
+			// URL warms the upgrade instead, like the stage will paint it.
 			const ss = qn.type?.startsWith("image")
 				? srcset_for(next.id, next, qn)
 				: !next_q && kind_of(next) === "raster"
 					? srcset_for(next.id, next, stage_q)
 					: undefined;
-			if (ss) {
-				im.srcset = ss;
-				if (sizes) im.sizes = sizes;
+			const u = upgrade_of($upgraded$, url_of(next.id, next_q), ss);
+			if (u) {
+				im.src = u;
+			} else {
+				if (ss) {
+					im.srcset = ss;
+					if (sizes) im.sizes = sizes;
+				}
+				im.src = url_of(next.id, next_q);
 			}
-			im.src = url_of(next.id, next_q);
 		} else if (a === "document") {
 			const ss = srcset_for(next.id, next, stage_q);
-			if (ss) {
-				im.srcset = ss;
-				im.sizes = sizes ?? "100vw";
+			const u = upgrade_of($upgraded$, doc_src_of(next.id), ss);
+			if (u) {
+				im.src = u;
+			} else {
+				if (ss) {
+					im.srcset = ss;
+					im.sizes = sizes ?? "100vw";
+				}
+				im.src = doc_src_of(next.id);
 			}
-			im.src = doc_src_of(next.id);
 		} else {
 			// Video and audio paint their poster first; the element itself is
 			// preload="none" either way.
@@ -267,8 +323,9 @@
 		building = false;
 		// Grid thumbs are the pre-warmed rungs themselves — a HEAD per cell
 		// would be a hundred pointless round trips. The stage is one element.
+		// A blob: src is the upgrade itself landing — nothing left to ask.
 		const url = e?.target?.currentSrc || e?.target?.src;
-		if (!g && url) check_upgrade(url);
+		if (!g && url && !url.startsWith("blob:")) check_upgrade(url);
 	}
 	/**
 	 * A cached image is `complete` the moment the element exists, and its
@@ -293,10 +350,13 @@
 	/**
 	 * The bytes on screen may be a stand-in — a smaller rung the service
 	 * handed out while the real one builds (`x-upgrade-eta`). Wait out the
-	 * build, warm the cache with the real thing, and only then recreate the
-	 * element: the old frame stays up the whole time, so the upgrade is a
-	 * swap, not a flash. Capped so a build that keeps failing can't turn
-	 * into a polling loop.
+	 * build, fetch the real bytes, and record them in the page-session
+	 * upgrade list (see the module block): the stage then swaps its src to
+	 * the object URL in place, old frame up the whole time — a swap, not a
+	 * flash. Recreating the element on the canonical URL is *not* an
+	 * option: the document would repaint the pinned stand-in without ever
+	 * touching the network. Capped so a build that keeps failing can't
+	 * turn into a polling loop.
 	 */
 	let upgrades = 0;
 	let upgrade_timer;
@@ -316,20 +376,25 @@
 		clearTimeout(upgrade_timer);
 		upgrade_timer = setTimeout(() => try_upgrade(url), wait * 1000);
 	}
-	/** Warm the real rung into the cache, then recreate the element. */
+	/** Fetch the real rung and put it on the upgrade list — every stage
+	 * paint of this URL, this one and future walks alike, takes it from
+	 * there. (`cache: "reload"` also fixes the HTTP cache for the next
+	 * page load.) */
 	async function try_upgrade(url) {
 		upgrades++;
+		let blob;
 		try {
 			const r = await fetch(url, { cache: "reload" });
 			if (!r.ok) return;
-			// Still a stand-in? Look again — recreating now would refetch
+			// Still a stand-in? Look again — listing it now would paint
 			// the same rung for nothing.
 			if (r.headers.has("x-upgrade-eta")) return check_upgrade(url);
+			blob = await r.blob();
 		} catch {
 			return;
 		}
 		standin_url = undefined;
-		retry_n++;
+		record_upgrade(url, blob);
 	}
 	// The eta is a guess; the socket knows. A finished build broadcasts
 	// `media/<id>`, the subscription hands the stage a fresh record, and its
@@ -433,15 +498,15 @@
 				on:click|stopPropagation={() => (doc_opened = true)}
 			>
 				<img
-					use:settled={[doc_src, loaded]}
+					use:settled={[doc_up ?? doc_src, loaded]}
 					on:error={on_error}
 					on:load={on_load}
 					class="fade"
 					class:shown={loaded}
 					alt={m?.name ?? ""}
-					src={doc_src}
-					srcset={doc_srcset}
-					sizes={sizes ?? "100vw"}
+					src={doc_up ?? doc_src}
+					srcset={doc_up ? undefined : doc_srcset}
+					sizes={doc_up ? undefined : (sizes ?? "100vw")}
 					loading="lazy"
 				/>
 				<span class="doc-pill">Open document</span>
@@ -480,7 +545,7 @@
 	     The retry and upgrade paths still recreate it to force a refetch. -->
 	{#key retry_n}
 		<img
-			use:settled={[src, loaded]}
+			use:settled={[up ?? src, loaded]}
 			on:error={on_error}
 			on:load={on_load}
 			class="fade"
@@ -490,9 +555,9 @@
 			class:tiny={tiny}
 			style={stack_style}
 			alt={m?.name ?? ""}
-			src={src}
-			{srcset}
-			{sizes}
+			src={up ?? src}
+			srcset={up ? undefined : srcset}
+			sizes={up ? undefined : sizes}
 			loading="lazy"
 			{...rest}
 		/>

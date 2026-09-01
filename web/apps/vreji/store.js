@@ -545,9 +545,11 @@ export const SPACE_CAP = 4;
  */
 function shape_space(b, pool) {
 	if (!b?.places) return null;
+	// The server's field names are the tier's (gallery/stowed); the words a
+	// verdict says are the places people know — uploads, and the attic.
 	const places = [
-		["the gallery", b.places.gallery?.size ?? 0, b.places.gallery?.count],
-		["stowed files", b.places.stowed?.size ?? 0, b.places.stowed?.count],
+		["uploads", b.places.gallery?.size ?? 0, b.places.gallery?.count],
+		["attic files", b.places.stowed?.size ?? 0, b.places.stowed?.count],
 		["conversions", b.places.conversions?.size ?? 0],
 	];
 	if (pool != null) places.push(["backups", pool]);

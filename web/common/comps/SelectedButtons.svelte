@@ -16,7 +16,9 @@
 			/>
 		</svg>
 	</button>
-{:else}
+{:else if selected.length}
+	<!-- The bin waits until there's something in hand — an empty selection
+	     has nothing to delete, so it offers nothing. -->
 	<button class="chunk-del icon fixed" title="Remove" in:slide on:click={on_remove}>
 		<svg fill="currentColor" viewBox="0 0 16 16">
 			<path
@@ -30,7 +32,13 @@
 	</button>
 {/if}
 
-<button class="chunk-select icon fixed" title="Select" in:slide on:click={selected_toggle}>
+<button
+	class="chunk-select icon fixed"
+	class:selecting={!!selected}
+	title="Select"
+	in:slide
+	on:click={selected_toggle}
+>
 	<svg fill="currentColor" viewBox="0 0 16 16">
 		<path
 			d="M12.354 4.354a.5.5 0 0 0-.708-.708L5 10.293 1.854 7.146a.5.5 0 1 0-.708.708l3.5 3.5a.5.5 0 0 0 .708 0l7-7zm-4.208 7-.896-.897.707-.707.543.543 6.646-6.647a.5.5 0 0 1 .708.708l-7 7a.5.5 0 0 1-.708 0z"
@@ -40,30 +48,35 @@
 </button>
 
 <style>
+	/* The column: select anchors the bottom-right corner, every other action
+	   flows up the right border from it (hosts stack theirs above these). */
 	.chunk-new,
 	.chunk-select,
 	.chunk-del {
 		opacity: 1;
-		transition: opacity 1s;
-		bottom: 0;
-	}
-	.chunk-new {
+		transition: opacity 1s, color 0.3s;
 		right: 0;
 		border-radius: 0;
+	}
+	.chunk-select {
+		bottom: 0;
 		/* Named so a view transition (media's grid swaps) can't fly cells over
 		   them: a name makes each its own layer, stacked above the grid's like
 		   the live buttons are. Inert anywhere no transition runs (chunk). */
-		view-transition-name: sb-add;
-	}
-	.chunk-select {
-		right: var(--button-icon-size);
-		border-radius: 20px 0 0 0;
 		view-transition-name: sb-select;
 	}
+	/* Selection mode is on — the checkmark says so in the one colour that
+	   always means "go" (--tone-ok never rotates with the app's hue). */
+	.chunk-select.selecting {
+		color: var(--tone-ok, #39a33c);
+	}
+	.chunk-new {
+		bottom: var(--button-icon-size);
+		view-transition-name: sb-add;
+	}
 	.chunk-del {
-		right: 0;
+		bottom: var(--button-icon-size);
 		color: #b93737;
-		border-radius: 0;
 		view-transition-name: sb-del;
 	}
 </style>

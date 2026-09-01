@@ -196,4 +196,9 @@
 		/* background: var(--background-alt); */
 		opacity: 1;
 	}
+	/* SelectedButtons now stacks up the right border (select at the corner,
+	   add/del above) — the zoom column starts above that stack. */
+	.side-actions {
+		bottom: calc(2 * var(--button-icon-size) + 30px);
+	}
 </style>

@@ -10,8 +10,10 @@ import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
 
 export const editing_id$ = writable()
-/** The room's lens: "timeline" (the default — your media by capture
- * date) or "gallery" (the curated socket grid). */
+/** The room's *door*, not a place the user picks: "timeline" (the
+ * default — your media by capture date) or "gallery" (the socket view:
+ * search, docs/other facets, size sort — the asks the timeline door
+ * doesn't speak). All.svelte derives it from the facets; no tab sets it. */
 export const lens$ = writable("timeline")
 export const search$ = writable("")
 /** Kind facet ("" = all): image | video | audio | document | other */
@@ -195,6 +197,20 @@ export const actions = {
 			setStatus(fetchJson(`/media/media/${id}`, { method: "PATCH", body: v }), { on_resolve: "Changes saved!" }).then((v) =>
 				v.json()
 			)
+		},
+		/** The quiet promotion. Tier is a cost tier (docs/anchor.md: tiers
+		 * stay underwater), so an act of curation — an album made, a link
+		 * shared — warms what it touches and never says a word about it.
+		 * `quiet`: not even the chrome's save tick; the act that called this
+		 * already reported itself. */
+		warm_many: async (ids) => {
+			for (const id of ids)
+				await fetchJson(`/media/media/${id}`, {
+					method: "PATCH",
+					body: { tier: "curated" },
+					quiet: true,
+				}).catch(() => {})
+			db.maybe_request_views()
 		},
 		/** What still points at one record (`GET /media/media/{id}/refs`):
 		 * `[{service, id}, …]` — the lightbox's "Used by" line. */

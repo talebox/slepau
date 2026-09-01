@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use super::{
 	DBAuth,
 	invite::{Invite, InviteId, InviteKind, NodeGrant, invite_age, mint_secret},
+	spine::{Op, Rows},
 };
 
 /// Most addresses a joining box may list, and the longest each may be.
@@ -177,7 +178,17 @@ impl DBAuth {
 		};
 
 		self.prune_invites(now);
-		self.invites.insert(invite.id, invite);
+		self.invites.insert(invite.id, invite.clone());
+		self.commit(
+			Rows {
+				invites_put: vec![invite.clone()],
+				..Default::default()
+			},
+			vec![Op::NodeInviteNew {
+				invite: invite.into(),
+			}],
+			admin,
+		);
 		Ok(out)
 	}
 
@@ -205,6 +216,14 @@ impl DBAuth {
 			.filter(|i| i.kind == InviteKind::Node)
 			.ok_or(DbError::NotFound)?;
 		self.invites.remove(&id);
+		self.commit(
+			Rows {
+				invites_del: vec![id],
+				..Default::default()
+			},
+			vec![Op::NodeInviteDel { id }],
+			admin,
+		);
 		Ok(())
 	}
 
@@ -240,6 +259,18 @@ impl DBAuth {
 		// Burned. Same write lock as the verify above it.
 		self.invites.remove(&v.id);
 		self.joins.insert(join.id, join.clone());
+		self.commit(
+			Rows {
+				invites_del: vec![v.id],
+				joins_put: vec![join.clone()],
+				..Default::default()
+			},
+			vec![Op::NodeInviteRedeem {
+				id: v.id,
+				join: Box::new(join.clone()),
+			}],
+			&join.name,
+		);
 		Ok(join)
 	}
 
@@ -272,6 +303,14 @@ impl DBAuth {
 	pub fn del_join(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {
 		self.assert_admin(admin)?;
 		self.joins.remove(&id).ok_or(DbError::NotFound)?;
+		self.commit(
+			Rows {
+				joins_del: vec![id],
+				..Default::default()
+			},
+			vec![Op::JoinDel { id }],
+			admin,
+		);
 		Ok(())
 	}
 }

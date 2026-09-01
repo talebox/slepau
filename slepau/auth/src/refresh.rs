@@ -93,6 +93,7 @@ impl Minter for Refresh {
 		}
 		let device = client::secret::device_id(&request.device).unwrap_or_else(|| "?".into());
 		db.record_session(&user.user, minted.at, minted.exp, "pocket", &device);
+		Conf::of("auth").notify_saved();
 		info!(
 			"Minted a refresh session for {} via {}'s window, sealed to device {}.",
 			user.user, request.host, device

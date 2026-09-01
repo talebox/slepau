@@ -297,6 +297,7 @@ dependencies = [
  "pasetors",
  "pool",
  "rand 0.10.2",
+ "redb",
  "regex",
  "serde",
  "serde_json",

@@ -37,7 +37,11 @@ use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{DBAuth, modify::parse_claims};
+use super::{
+	DBAuth,
+	modify::parse_claims,
+	spine::{Op, Rows},
+};
 use crate::user::{Role, User};
 
 pub type InviteId = Proquint<u32>;
@@ -280,7 +284,24 @@ pub struct InviteRedeem {
 impl DBAuth {
 	/// Drops invites nobody can redeem anymore.
 	pub fn prune_invites(&mut self, now: u64) {
+		let expired: Vec<InviteId> = self
+			.invites
+			.values()
+			.filter(|i| i.expired(now))
+			.map(|i| i.id)
+			.collect();
+		if expired.is_empty() {
+			return;
+		}
 		self.invites.retain(|_, i| !i.expired(now));
+		self.commit(
+			Rows {
+				invites_del: expired.clone(),
+				..Default::default()
+			},
+			vec![Op::InvitePrune { ids: expired }],
+			"",
+		);
 	}
 
 	pub fn new_invite(
@@ -336,7 +357,17 @@ impl DBAuth {
 		};
 
 		self.prune_invites(now);
-		self.invites.insert(invite.id, invite);
+		self.invites.insert(invite.id, invite.clone());
+		self.commit(
+			Rows {
+				invites_put: vec![invite.clone()],
+				..Default::default()
+			},
+			vec![Op::InviteNew {
+				invite: invite.into(),
+			}],
+			admin,
+		);
 		Ok(out)
 	}
 
@@ -398,6 +429,14 @@ impl DBAuth {
 			.filter(|i| i.kind != InviteKind::Node)
 			.ok_or(DbError::NotFound)?;
 		self.invites.remove(&id);
+		self.commit(
+			Rows {
+				invites_del: vec![id],
+				..Default::default()
+			},
+			vec![Op::InviteDel { id }],
+			admin,
+		);
 		Ok(())
 	}
 
@@ -458,7 +497,9 @@ impl DBAuth {
 
 		match kind {
 			InviteKind::Enroll => {
-				self.new_user(&user, pass, Role::Member)?;
+				// The quiet insert: the whole act — burn, member, claims —
+				// commits as one entry below.
+				self.insert_user(&user, pass, Role::Member)?;
 				if !claims.is_empty() {
 					let u = self.users.get(&user).ok_or(DbError::NotFound)?;
 					u.write().unwrap().claims = claims;
@@ -477,8 +518,23 @@ impl DBAuth {
 		// redemptions can't both get here.
 		self.invites.remove(&id);
 
-		let u = self.users.get(&user).ok_or(DbError::NotFound)?;
-		let u = u.read().unwrap();
-		Ok((u.clone(), self.max_age))
+		let post = {
+			let u = self.users.get(&user).ok_or(DbError::NotFound)?;
+			let u = u.read().unwrap();
+			u.clone()
+		};
+		self.commit(
+			Rows {
+				invites_del: vec![id],
+				users_put: vec![post.clone()],
+				..Default::default()
+			},
+			vec![Op::InviteRedeem {
+				id,
+				user: Box::new(post.clone()),
+			}],
+			&user,
+		);
+		Ok((post, self.max_age))
 	}
 }

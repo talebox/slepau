@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+	collections::{BTreeMap, HashMap},
+	sync::Arc,
+};
 
 use common::utils::{DbError, LockedAtomic, get_secs};
 use serde::{Deserialize, Serialize};
@@ -7,11 +10,13 @@ use serde_json::Value;
 use self::{
 	invite::{Invite, InviteId},
 	node::Join,
+	spine::{Op, Rows},
 };
 use crate::user::{Role, SessionsView, User};
 pub mod data;
 pub mod invite;
 pub mod node;
+pub mod spine;
 pub mod stats;
 
 pub mod delete;
@@ -51,6 +56,11 @@ pub struct DBAuth {
 	/// unless a super explicitly reclaims it: data is keyed by name
 	/// everywhere, so name reuse is identity reuse.
 	pub departed: BTreeMap<String, u64>,
+	/// The spine (docs/persistence.md): redb as the truth on disk. Every
+	/// mutation commits its rows and its audit op here, durably. `None` is
+	/// a DB that lives in memory only — the unit tests' default, and
+	/// exactly what a savefile-era DBAuth was.
+	pub(crate) spine: Option<Arc<spine::Spine>>,
 }
 
 impl Default for DBAuth {
@@ -62,6 +72,7 @@ impl Default for DBAuth {
 			invites: Default::default(),
 			joins: Default::default(),
 			departed: Default::default(),
+			spine: None,
 		}
 	}
 }
@@ -76,6 +87,10 @@ pub struct Settings {
 }
 
 impl DBAuth {
+	/// The spine, once [`spine::boot`] attached it — what the seal lane
+	/// rides.
+	pub fn spine(&self) -> Option<Arc<spine::Spine>> { self.spine.clone() }
+
 	/// Make sure the given user is an active super.
 	pub(crate) fn assert_super(&self, user: &str) -> Result<(), DbError> {
 		self
@@ -165,6 +180,12 @@ impl DBAuth {
 			let mut target = target.write().unwrap();
 			target.reset_pass(old_pass, pass)?;
 			target.revoke(get_secs());
+			let post = target.clone();
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::PassReset { user: post.into() }],
+				user,
+			);
 		}
 		self.revoked(user);
 		Ok(())
@@ -177,8 +198,18 @@ impl DBAuth {
 	/// Takes `&self` — the user lives behind its own lock, so this doesn't
 	/// need the DB's write lock and logins stay concurrent.
 	pub fn record_session(&self, user: &str, at: u64, exp: u64, ip: &str, device: &str) {
-		if let Some(user) = self.users.get(user) {
-			user.write().unwrap().session_new(at, exp, ip, device);
+		if let Some(held) = self.users.get(user) {
+			// The commit rides inside the record's own write guard, so two
+			// concurrent logins can't land their rows out of order — and the
+			// login that just got its cookie is on disk before the ack.
+			let mut guard = held.write().unwrap();
+			guard.session_new(at, exp, ip, device);
+			let post = guard.clone();
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::SessionNew { user: post.into() }],
+				user,
+			);
 		}
 	}
 
@@ -188,7 +219,16 @@ impl DBAuth {
 	pub fn revoke(&self, admin: &str, user: &str) -> Result<(), DbError> {
 		let target = self.users.get(user).ok_or(DbError::NotFound)?;
 		self.assert_may_manage(admin, target.read().unwrap().role)?;
-		target.write().unwrap().revoke(get_secs());
+		{
+			let mut guard = target.write().unwrap();
+			guard.revoke(get_secs());
+			let post = guard.clone();
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::Revoke { user: post.into() }],
+				admin,
+			);
+		}
 		self.revoked(user);
 		Ok(())
 	}
@@ -217,13 +257,17 @@ impl DBAuth {
 	/// sockets — including the one the browser asking this is holding, which
 	/// is what "everywhere" has to mean or it means nothing.
 	pub fn revoke_self(&self, user: &str) -> Result<(), DbError> {
-		self
-			.users
-			.get(user)
-			.ok_or(DbError::NotFound)?
-			.write()
-			.unwrap()
-			.revoke(get_secs());
+		{
+			let held = self.users.get(user).ok_or(DbError::NotFound)?;
+			let mut guard = held.write().unwrap();
+			guard.revoke(get_secs());
+			let post = guard.clone();
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::Revoke { user: post.into() }],
+				user,
+			);
+		}
 		self.revoked(user);
 		Ok(())
 	}
@@ -240,13 +284,19 @@ impl DBAuth {
 		if !crate::device::is_key(key) {
 			return Err(DbError::InvalidUsername("That isn't a device key."));
 		}
-		let fresh = self
-			.users
-			.get(user)
-			.ok_or(DbError::NotFound)?
-			.write()
-			.unwrap()
-			.device_new(key, get_secs());
+		let fresh = {
+			let held = self.users.get(user).ok_or(DbError::NotFound)?;
+			let mut guard = held.write().unwrap();
+			let fresh = guard.device_new(key, get_secs());
+			let post = guard.clone();
+			// A heartbeat writes too: `seen` moved, and the fold has to see it
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::DeviceEnroll { user: post.into() }],
+				user,
+			);
+			fresh
+		};
 		crate::device::publish(self.devices());
 		Ok(fresh)
 	}
@@ -371,6 +421,19 @@ impl DBAuth {
 			v.max_age
 		};
 		self.claims = claims;
+		// The settings are config rows on the spine (docs/persistence.md,
+		// law 4) — restated here, plus the audit op, in one transaction.
+		self.commit(
+			Rows {
+				settings_put: Some((self.max_age, self.claims.clone())),
+				..Default::default()
+			},
+			vec![Op::SettingsSet {
+				max_age: self.max_age,
+				claims: self.claims.clone(),
+			}],
+			admin,
+		);
 		Ok(())
 	}
 }

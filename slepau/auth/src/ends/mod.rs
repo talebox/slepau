@@ -220,6 +220,7 @@ pub async fn login(
 				&ip.0.to_string(),
 				&device_of(agent),
 			);
+			auth::serve::conf().notify_saved();
 
 			log_actor("auth_login", ip.0, &user.user);
 			[(header::SET_COOKIE, minted.cookie(&host))]
@@ -290,6 +291,7 @@ pub async fn invite_redeem(
 				&ip.0.to_string(),
 				&device_of(agent),
 			);
+			auth::serve::conf().notify_saved();
 
 			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
 			log_actor("auth_invite_redeem", ip.0, &user.user);
@@ -324,6 +326,7 @@ pub async fn register(
 
 	db.new_user(&user, &pass, Role::Super)
 		.map(|_| {
+			auth::serve::conf().notify_saved();
 			info!("First account created '{user}' — the super.");
 			log_actor("auth_register", ip.0, &user);
 			"You're in — this box is yours."
@@ -349,6 +352,7 @@ pub async fn reset(
 
 	db.reset(&user, &pass, Some(&old_pass))
 		.map(|_| {
+			auth::serve::conf().notify_saved();
 			info!("User password reset '{user}'.");
 			log_actor("auth_reset", ip.0, &user);
 			"User pass reset."
@@ -399,6 +403,7 @@ pub async fn user_device(
 ) -> Result<impl IntoResponse, DbError> {
 	let db = db.read().unwrap();
 	let fresh = db.enroll_device(&user_claims.user, &body.key)?;
+	auth::serve::conf().notify_saved();
 	if fresh {
 		info!(
 			"Device {} now signs for '{}'.",
@@ -434,6 +439,7 @@ pub async fn user_revoke(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	db.read().unwrap().revoke_self(&user_claims.user)?;
+	auth::serve::conf().notify_saved();
 	info!("{} signed out everywhere", user_claims.user);
 	log_actor("auth_revoke_self", ip.0, &user_claims.user);
 	Ok(())
@@ -448,6 +454,7 @@ pub async fn user_patch(
 	db.write()
 		.unwrap()
 		.mod_user_self(&user_claims.user, patch)?;
+	auth::serve::conf().notify_saved();
 	Ok(())
 }
 

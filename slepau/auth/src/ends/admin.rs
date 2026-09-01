@@ -36,6 +36,7 @@ pub async fn post_user(
 	db.write()
 		.unwrap()
 		.new_user(&user, &pass, Default::default())?;
+	auth::serve::conf().notify_saved();
 	info!("New user {} created by {}", user, user_claims.user);
 	Ok(())
 }
@@ -65,6 +66,7 @@ pub async fn post_service(
 	db.write()
 		.unwrap()
 		.new_service(&user_claims.user, &v.user, &v.pass, v.caps)?;
+	auth::serve::conf().notify_saved();
 	info!(
 		"New service account {} created by {}",
 		v.user, user_claims.user
@@ -83,6 +85,7 @@ pub async fn post_invite(
 	Json(v): Json<InviteSet>,
 ) -> Result<impl IntoResponse, DbError> {
 	let out = db.write().unwrap().new_invite(&user_claims.user, v)?;
+	auth::serve::conf().notify_saved();
 	info!("New invite {} created by {}", out.id, user_claims.user);
 	log_actor("auth_invite_new", ip.0, &user_claims.user);
 	Ok(Json(out))
@@ -100,6 +103,7 @@ pub async fn del_invite(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	db.write().unwrap().del_invite(&user_claims.user, id)?;
+	auth::serve::conf().notify_saved();
 	log_actor("auth_invite_del", ip.0, &user_claims.user);
 	Ok(())
 }
@@ -117,6 +121,7 @@ pub async fn post_revoke_user(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	db.read().unwrap().revoke(&user_claims.user, &user_id)?;
+	auth::serve::conf().notify_saved();
 	info!("Sessions of {} revoked by {}", user_id, user_claims.user);
 	log_actor_subject("auth_revoke", ip.0, &user_claims.user, &user_id);
 	Ok(())
@@ -187,7 +192,11 @@ pub async fn put_user(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<UserSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().mod_user(&user_claims.user, &user_id, v)
+	db.write()
+		.unwrap()
+		.mod_user(&user_claims.user, &user_id, v)?;
+	auth::serve::conf().notify_saved();
+	Ok(())
 }
 
 // The box settings — what the site's `max_age` and `claims` became.
@@ -204,7 +213,9 @@ pub async fn put_settings(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<Settings>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().mod_settings(&user_claims.user, v)
+	db.write().unwrap().mod_settings(&user_claims.user, v)?;
+	auth::serve::conf().notify_saved();
+	Ok(())
 }
 
 // DEL
@@ -215,6 +226,7 @@ pub async fn del_user(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	db.write().unwrap().del_user(&user_claims.user, &user_id)?;
+	auth::serve::conf().notify_saved();
 	info!("{} deleted by {}", user_id, user_claims.user);
 	// Actor = the admin, subject = the departed — like `auth_revoke`.
 	log_actor_subject("auth_user_del", ip.0, &user_claims.user, &user_id);
@@ -233,6 +245,7 @@ pub async fn post_reclaim(
 	db.write()
 		.unwrap()
 		.reclaim_name(&user_claims.user, &user_id, &pass)?;
+	auth::serve::conf().notify_saved();
 	info!("{} reclaimed by {}", user_id, user_claims.user);
 	log_actor_subject("auth_user_reclaim", ip.0, &user_claims.user, &user_id);
 	Ok(())

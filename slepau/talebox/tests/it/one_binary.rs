@@ -187,15 +187,18 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	// local kill + `wait_for_exit` pair this used to spell).
 	node.shut_down();
 
-	for name in ["auth", "chunk"] {
-		assert!(
-			node.dir.join(format!("{name}.db.json")).is_file(),
-			"{name}'s DB was saved on the way out"
-		);
-	}
-	// media's truth is its spine (M0b): every accepted write was already
-	// committed, so there is nothing to save on the way out — the file's
-	// existence and the marker inside it are the promise now
+	assert!(
+		node.dir.join("chunk.db.json").is_file(),
+		"chunk's DB was saved on the way out"
+	);
+	// auth's and media's truth is their spine (persistence.md step 1, M0b):
+	// every accepted write is already committed, so there is nothing to
+	// save on the way out — the file's existence and the marker inside it
+	// are the promise now
+	assert!(
+		node.dir.join("auth.spine.redb").is_file(),
+		"auth's spine is on disk"
+	);
 	assert!(
 		node.dir.join("media/spine.redb").is_file(),
 		"media's spine is on disk"

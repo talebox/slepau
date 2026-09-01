@@ -6,7 +6,10 @@ use std::{
 use common::utils::DbError;
 use serde_json::json;
 
-use super::DBAuth;
+use super::{
+	DBAuth,
+	spine::{Op, Rows},
+};
 use crate::user::{Role, User};
 
 impl DBAuth {
@@ -31,13 +34,31 @@ impl DBAuth {
 	}
 
 	pub fn new_user(&mut self, user: &str, pass: &str, role: Role) -> Result<(), DbError> {
+		let post = self.insert_user(user, pass, role)?;
+		self.commit(
+			Rows::user(post.clone()),
+			vec![Op::UserNew { user: post.into() }],
+			"",
+		);
+		Ok(())
+	}
+
+	/// [`DBAuth::new_user`] without the spine commit — for the callers
+	/// that finish the record first (a service's caps, an invite's claims)
+	/// and commit the whole act as one entry.
+	pub(crate) fn insert_user(
+		&mut self,
+		user: &str,
+		pass: &str,
+		role: Role,
+	) -> Result<User, DbError> {
 		self.assert_name_free(user)?;
 		let mut instance = User::new(user, pass)?;
 		instance.role = role;
 		self
 			.users
-			.insert(user.into(), Arc::new(RwLock::new(instance)));
-		Ok(())
+			.insert(user.into(), Arc::new(RwLock::new(instance.clone())));
+		Ok(instance)
 	}
 
 	/// A service account: a user with caps and nothing interactive about it.
@@ -52,15 +73,18 @@ impl DBAuth {
 		caps: BTreeSet<String>,
 	) -> Result<(), DbError> {
 		self.assert_admin(admin)?;
-		self.new_user(user, pass, Role::Member)?;
-		self
-			.users
-			.get(user)
-			.ok_or(DbError::NotFound)?
-			.write()
-			.unwrap()
-			.claims
-			.insert("caps".into(), json!(caps));
+		self.insert_user(user, pass, Role::Member)?;
+		let post = {
+			let held = self.users.get(user).ok_or(DbError::NotFound)?;
+			let mut guard = held.write().unwrap();
+			guard.claims.insert("caps".into(), json!(caps));
+			guard.clone()
+		};
+		self.commit(
+			Rows::user(post.clone()),
+			vec![Op::UserNew { user: post.into() }],
+			admin,
+		);
 		Ok(())
 	}
 
@@ -87,8 +111,19 @@ impl DBAuth {
 		instance.revoked_at = at;
 		self
 			.users
-			.insert(user.into(), Arc::new(RwLock::new(instance)));
+			.insert(user.into(), Arc::new(RwLock::new(instance.clone())));
 		self.departed.remove(user);
+		self.commit(
+			Rows {
+				users_put: vec![instance.clone()],
+				departed_del: vec![user.into()],
+				..Default::default()
+			},
+			vec![Op::NameReclaim {
+				user: instance.into(),
+			}],
+			_super,
+		);
 		Ok(())
 	}
 }

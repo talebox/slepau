@@ -1,6 +1,9 @@
 use common::utils::{DbError, get_secs};
 
-use super::DBAuth;
+use super::{
+	DBAuth,
+	spine::{Op, Rows},
+};
 use crate::user::Role;
 
 impl DBAuth {
@@ -40,6 +43,18 @@ impl DBAuth {
 		// rejected (time doesn't make inheriting a name safer). Only its
 		// watermark lapses, inside `revocations()`.
 		self.departed.insert(user.into(), now);
+		self.commit(
+			Rows {
+				users_del: vec![user.into()],
+				departed_put: vec![(user.into(), now)],
+				..Default::default()
+			},
+			vec![Op::UserDel {
+				user: user.into(),
+				at: now,
+			}],
+			actor,
+		);
 		self.revoked(user);
 		Ok(())
 	}

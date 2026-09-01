@@ -147,6 +147,7 @@ pub async fn post_node_invite(
 	let facts = ceremony.invite_facts()?;
 	let tier = v.grant.tier;
 	let invite = db.write().unwrap().new_node_invite(&user_claims.user, v)?;
+	auth::serve::conf().notify_saved();
 	info!(
 		"Node invite {} ({}) minted by {}",
 		invite.id,
@@ -173,6 +174,7 @@ pub async fn del_node_invite(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
 	db.write().unwrap().del_node_invite(&user_claims.user, id)?;
+	auth::serve::conf().notify_saved();
 	log_actor("auth_fed_invite_del", ip.0, &user_claims.user);
 	Ok(())
 }
@@ -190,6 +192,7 @@ pub async fn post_join(
 ) -> Result<impl IntoResponse, Refused> {
 	let id = v.id;
 	let join = db.write().unwrap().redeem_node_invite(v)?;
+	auth::serve::conf().notify_saved();
 	info!(
 		"Node '{}' redeemed invite {id} and is waiting for approval",
 		join.name
@@ -291,6 +294,7 @@ pub async fn post_join_approve(
 	let join = db.read().unwrap().get_join(&user_claims.user, id)?;
 	let approved = ceremony.approve(&join)?;
 	db.write().unwrap().del_join(&user_claims.user, id).ok();
+	auth::serve::conf().notify_saved();
 	info!(
 		"Node '{}' enrolled at {} by {} \u{2014} placement doc epoch {}",
 		approved.node,
@@ -309,6 +313,7 @@ pub async fn del_join(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
 	db.write().unwrap().del_join(&user_claims.user, id)?;
+	auth::serve::conf().notify_saved();
 	log_actor("auth_fed_decline", ip.0, &user_claims.user);
 	Ok(())
 }

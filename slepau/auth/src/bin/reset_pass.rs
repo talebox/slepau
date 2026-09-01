@@ -1,4 +1,4 @@
-//! Resets a password by opening auth's DB file directly.
+//! Resets a password by opening auth's spine directly.
 //!
 //! This is the admin's own help desk: whoever can run this already has the
 //! box, its disk and its keys, so possession of the machine *is* the
@@ -8,43 +8,60 @@
 
 use std::process::ExitCode;
 
-use auth::{db::DBAuth, serve::conf};
-
-/// auth's own `AUTH_DB_PATH`, else the shared `DB_PATH` — the same
-/// resolution the service uses, so this always opens the file auth wrote.
-fn db_path() -> &'static str { conf().db_path.as_str() }
+use auth::{
+	db::{DBAuth, spine},
+	serve::conf,
+};
 
 fn help() {
 	println!(
 		"\
-	Resets a password straight in auth's DB, at DB_PATH:'{}'.\n\
+	Resets a password straight in auth's spine, at '{}'.\n\
 	\n\
 	  reset_pass <user> <new-password>   anyone's — there is one list\n\
 	  reset_pass --list                  who is in there\n\
 	\n\
 	Possession of the machine is the credential: this asks for no old\n\
 	password and no token, because it is the door you walk through when\n\
-	the browser one is shut. Stop auth first, it writes the same file on\n\
-	shutdown and would overwrite this.\n\
+	the browser one is shut. Stop the box first — it holds the spine\n\
+	while it runs.\n\
 	\n\
 	Passwords go through the same argon2 hashing and the same rules the\n\
-	HTTP endpoints use, and the DB is written tmp-then-rename.\n\
+	HTTP endpoints use, and the reset lands as one durable commit.\n\
 	",
-		db_path()
+		spine::path(conf()).display()
 	);
 }
 
+/// The spine when it's the truth; the savefile on a box that hasn't
+/// migrated yet. The service's own boot does the same dance.
 fn load() -> Result<DBAuth, String> {
-	let path = db_path();
-	let data =
-		std::fs::read_to_string(path).map_err(|err| format!("Reading {path}: {err}"))?;
-	serde_json::from_str(&data).map_err(|err| format!("Parsing {path}: {err}"))
+	let conf = conf();
+	let path = spine::path(conf);
+	if path.is_file() {
+		let opened = spine::Spine::open(&path).map_err(|err| {
+			format!(
+				"Couldn't open {} — stop the box first, it holds the spine while it \
+				 runs.\n({err})",
+				path.display()
+			)
+		})?;
+		if opened.initialized() {
+			return Ok(spine::load(opened));
+		}
+	}
+	// Not migrated yet: the savefile is still the truth.
+	let db_path = conf.db_path.as_str();
+	let data = std::fs::read_to_string(db_path)
+		.map_err(|err| format!("Reading {db_path}: {err}"))?;
+	serde_json::from_str(&data).map_err(|err| format!("Parsing {db_path}: {err}"))
 }
 
-/// Same tmp-then-rename `common::init::save_db` does, so an interrupted
-/// write can't leave a truncated DB behind.
+/// The savefile-era write, kept for a box that hasn't migrated: same
+/// tmp-then-rename `common::init::save_db` does, so an interrupted write
+/// can't leave a truncated DB behind.
 fn save(db: &DBAuth) -> Result<(), String> {
-	let path = db_path();
+	let path = conf().db_path.as_str();
 
 	#[cfg(debug_assertions)]
 	let data = serde_json::to_string_pretty(db).unwrap();
@@ -82,9 +99,13 @@ fn run(args: Vec<String>) -> Result<String, String> {
 		return Err("Expected a user and a password, see --help.".into());
 	};
 
+	// With the spine attached the reset (and its revocation) commits
+	// durably right here; the savefile era still needs the write below.
 	db.reset(user, pass, None)
 		.map_err(|err| format!("{err:?}"))?;
-	save(&db)?;
+	if db.spine().is_none() {
+		save(&db)?;
+	}
 
 	Ok(format!("Password of '{user}' reset."))
 }

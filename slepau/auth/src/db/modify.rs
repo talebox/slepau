@@ -7,7 +7,10 @@ use common::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::DBAuth;
+use super::{
+	DBAuth,
+	spine::{Op, Rows},
+};
 use crate::user::{Role, UserSet};
 
 impl DBAuth {
@@ -66,6 +69,12 @@ impl DBAuth {
 			if revoke {
 				t.revoke(get_secs());
 			}
+			let post = t.clone();
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::UserMod { user: post.into() }],
+				actor,
+			);
 		}
 		if revoke {
 			self.revoked(user);
@@ -77,12 +86,19 @@ impl DBAuth {
 	/// Allows a user to modify certain fields of themselves
 	pub fn mod_user_self(&mut self, user: &str, v: Value) -> Result<(), DbError> {
 		let claims: ClaimPatch = serde_json::from_value(v).map_err(|_| DbError::AuthError)?;
-		let user = self.users.get(user).ok_or(DbError::AuthError)?;
-		user
-			.write()
-			.unwrap()
-			.claims
-			.extend(json!(claims).as_object().unwrap().clone());
+		let held = self.users.get(user).ok_or(DbError::AuthError)?;
+		let post = {
+			let mut guard = held.write().unwrap();
+			guard
+				.claims
+				.extend(json!(claims).as_object().unwrap().clone());
+			guard.clone()
+		};
+		self.commit(
+			Rows::user(post.clone()),
+			vec![Op::UserSelfMod { user: post.into() }],
+			user,
+		);
 		Ok(())
 	}
 }

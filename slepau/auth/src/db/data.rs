@@ -172,6 +172,7 @@ impl From<DBAuthData> for DBAuth {
 			invites: value.invites.into_iter().map(|i| (i.id, i)).collect(),
 			joins: value.joins.into_iter().map(|j| (j.id, j)).collect(),
 			departed: value.departed,
+			spine: None,
 		}
 	}
 }

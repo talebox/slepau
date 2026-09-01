@@ -15,13 +15,8 @@ use axum::{
 	routing::{delete, get, patch, post},
 };
 use common::{
-	Cache,
-	client_ip::ClientIpKey,
-	conf::Conf,
-	http::static_routes,
-	init::{backup::backup_service, save_db},
-	node::Slepau,
-	utils::rate_limit,
+	Cache, client_ip::ClientIpKey, conf::Conf, http::static_routes,
+	init::backup::spine_backup_service, node::Slepau, utils::rate_limit,
 };
 use hyper::StatusCode;
 use tokio::sync::watch;
@@ -56,7 +51,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// Read cache
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	let db = Arc::new(RwLock::new(common::init::init::<db::DBAuth>(conf).await));
+	// The spine (docs/persistence.md, step 1): redb is the truth once it
+	// exists; a savefile (or pool head, or legacy backup) imports into it
+	// exactly once. Every mutation is committed durably at ack time — the
+	// 2-hour crash window is gone.
+	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	// The placement doc beside the pool, and the root key that can sign the
 	// next one. Always present, even on a box that has never joined a
@@ -224,11 +223,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// }
 	// app = app.layer(CorsLayer::permissive());
 
-	// Backup service
-	let backup = tokio::spawn(backup_service(
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved`. No plaintext dumps — the spine is write-through, so
+	// there is nothing to save on a timer anymore.
+	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
-		db.clone(),
+		spine,
 		shutdown_rx.clone(),
 	));
 
@@ -237,7 +239,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		app,
 		vec![backup],
 		Box::new(move || {
-			save_db(conf, &db, true);
+			// No savefile on the way out: every accepted write was already
+			// committed durably. The seal loop cuts its free checkpoint and
+			// seals last.
 			cache.read().unwrap().save(conf);
 		}),
 	)

@@ -19,6 +19,9 @@ client.workspace = true
 pool.workspace = true
 # Node keys and root fingerprints, as hex — the shape the doc already uses.
 hex.workspace = true
+# The spine (docs/persistence.md, step 1): redb as auth's truth on disk,
+# behind the same `DBAuth` API — the schema lives in `db/spine.rs`.
+redb.workspace = true
 hyper.workspace = true
 tower = { workspace = true, features = [] }
 tower-http.workspace = true

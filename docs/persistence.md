@@ -1,0 +1,191 @@
+# Persistence
+
+How anything in Slepau that holds data across a restart should behave — the
+laws, the stores, the budgets, and the migration out of what we have now.
+Media's spine (`docs/media_planner.md`, `docs/anchor.md` M0b) is the built
+reference; this doc generalizes what it proved.
+
+## Background: what this replaces
+
+The grandfathered pattern was one hand-written `DBData` struct per service:
+mirror the whole in-memory DB into serde, write it as one JSON file (atomic
+tmp-then-rename, no fsync), on a 2-hour timer plus an exit hook, with a
+plaintext backup rotation (`backups/<days>.json`, 90d/12m) and a debounced
+encrypted **pool seal** riding the same whole-DB serialization. It was simple,
+debuggable, and wrong in four ways that only show up over time:
+
+- **The crash window.** auth and zarci saved every 2 h + on exit — `kill -9`
+  and up to two hours of *logins* and *sales* are gone. The ack was a lie.
+- **Write amplification.** A media box with 100MB of metadata rewrote it 12×/day
+  — ~1.2GB/day of writes carrying zero new information, on SD-card boxes.
+- **A real bug.** chunk sealed to the pool ~5 s after every write, but the boot
+  ladder preferred the db.json file, which only rewrote every 2 h. A hard crash
+  left a pool head newer than the file — and boot silently took the stale file.
+- **Policy in data.** Config maps rode inside `DBData`, freezing the
+  initializing binary's defaults into every box with no interface to change
+  them (see the media planner's "Defaults, retuned" — cured there; auth's
+  `max_age`/default claims and samn's schedule are the remaining carriers).
+
+Media already left: `spine.redb`, write-through per mutation, an op-log,
+two-speed durability (fsync on precious commits, one barrier per request on
+the batch lane), verified one-time import, ≈0 acked loss. That is the model.
+
+## The laws
+
+1. **Two kinds of bytes, two laws.** *Truth* (acked user actions) is durable
+   at ack time — locally write-through, replicated within a stated, small RPO.
+   *Derivable* (indexes, caches, conversions, waveforms) is never backed up,
+   only rebuilt — and the rebuild path is tested.
+2. **The ack is the contract.** If the server said OK, a `kill -9` one
+   millisecond later loses nothing. No timer between the user and durability.
+3. **Append is the native shape of truth.** Every service's truth is an event
+   stream (a chunk edit, a user created, a sale, an ingest). Snapshots are an
+   optimization *of* the log, not the storage model.
+4. **Policy is code, config is a CLI away, data is neither.** Defaults ship in
+   the binary and retune with it; the sanctioned knobs live behind the CLI/
+   admin door; neither rides inside the data store.
+5. **Transactional container, greppable rows, swappable encoding.** The
+   problem with JSON was never JSON — it was one giant JSON file as a write
+   unit. JSON rows inside redb keep atomic partial writes and human-readable
+   records; if boot profiling ever complains, swap a table's row encoding
+   (postcard) without touching the container.
+
+## The stores — one winner per law
+
+> **Truth goes in the spine. Observations go in sonnerie. The op-log is the
+> spine's delta mechanism, never a data store.**
+
+- **The spine** (`redb`, per service — extraction of media's into
+  `common::spine`): rows + config + op-log, write-through, two-speed
+  durability. Holds everything anyone needs in five years.
+- **Sonnerie** holds *retained observations* — samn's sensor readings,
+  vreji's activity records. Nothing replays them to rebuild state; they *are*
+  the state, queried by key and time range. Two structural properties redb
+  can't offer keep it in the tree: **multi-process shared append** (every
+  slepau appends to vreji's dataset; each txn is its own file until
+  compaction — redb holds an exclusive lock, one process, period) and
+  **dense-series file size** (compacted sorted segments, tens of bytes per
+  reading, vs. 3–10× that for row-per-reading in redb, which also never
+  shrinks and doesn't compress).
+- **The op-log** is a *trimmed replay log of mutations* — undo, audit, pool
+  deltas. Its records expire behind checkpoints; an op-log that grows forever
+  is a bug. Telemetry in the op-log breaks the trim rule for one of its
+  tenants forever — don't.
+
+The boundary is a property of the data, not a mood: *is it replayed or
+queried? does anyone need it in five years?* Sonnerie stays a **leaf**, never
+load-bearing for truth — if samn ever grows something precious, that datum
+moves to its spine. Only truth gets pooled; observations are unrepeatable but
+low-value-per-record, local-only, governed by retention.
+
+## Checkpoints, deltas, trim
+
+The pool lane seals **checkpoint + ops-since**, not a whole snapshot per seal.
+Deltas are bytes-proportional-to-change, so chunk-class services can seal
+per commit — household RPO ≈ 0 — while total pool bytes go *down*.
+
+- **Checkpoint when** `ops_since_checkpoint > 10_000` OR
+  `24 h elapsed && at least 1 op` — plus one free checkpoint on clean
+  shutdown, so every clean restart is a fresh base.
+- **Trim ops back to the second-newest checkpoint.** The extra generation is
+  federation headroom: a box that slept a day pulls deltas since *its* last
+  seen checkpoint; trim too eagerly and every laggard forces the full
+  snapshot re-sync deltas exist to avoid.
+- One heuristic, one trim rule derived from it, no independent timers. The
+  2-hour backup ritual retires; "the timer" becomes the checkpoint policy,
+  which is data-driven.
+
+Plaintext dumps survive only as an **explicit, on-demand CLI export** —
+break-glass against our own crypto bugs, eyes open — never a rotation writing
+the household's notes to disk in the clear on a schedule.
+
+## Budgets: what each service could consume
+
+One household, decades. Nothing here ever needs a query engine — the worst
+ceiling fits in RAM on a Pi. Slepau's scaling problem is write amplification
+and crash windows, not read volume — which is why redb + sonnerie, not sqlite.
+
+| Service | Truth ceiling | Shape | Store |
+|---|---|---|---|
+| auth | 10s of users, 100s of invites/sessions — **low MBs, forever** | tiny rows + audit ops | spine |
+| chunk | decades of writing, 10–100k chunks — **10–200MB** + edit history | doc rows + op-log | spine |
+| media | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ (built) |
+| zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine |
+| samn | sonnerie history + KBs of config | time-series + config | sonnerie + (schedule moves out of the data blob) |
+| vreji | activity records, unbounded | time-series | sonnerie |
+| lanli | rebuildable facts + f16 sidecars ("a re-sweep, never a loss") | savefile | stays as-is |
+| lasna | stateless (fed doc is `common::federation`'s) | — | — |
+
+## Retention (observations only)
+
+Truth is never expired — it's trimmed behind checkpoints (ops) or kept (rows).
+Observations get a shared retention sweep, one implementation, per-dataset
+policy:
+
+- **vreji: indefinite by default**, configurable. Activity records are small
+  and people grep old ones; deleting by default costs more trust than disk.
+- **samn: downsample after a year to 5-minute means.** Raw cadence matters for
+  a week of debugging, not for last spring's temperature graph.
+
+Neither store does retention automatically — we own the sweep either way, so
+we own it once.
+
+## The CLI door
+
+Phasing out db.json deletes the only inspection interface most services had;
+the CLI replaces it and becomes the sanctioned config interface (law 4). It
+lives in the one binary — `talebox` grows subcommands, no new artifact.
+
+One wrinkle decides the design: **redb holds an exclusive lock**, so:
+
+- **Box stopped** → open the spine file directly.
+- **Box running** → same verbs over localhost/unix socket with admin auth.
+
+The starting six verbs:
+
+| Verb | What it answers |
+|---|---|
+| `ls` | what records does this service hold |
+| `cat <id>` | one record, greppable JSON |
+| `oplog tail` | what just happened / audit trail |
+| `export` | break-glass plaintext dump, on demand |
+| `verify` | do counts/hashes agree with the pool |
+| `compact` | reclaim redb's never-shrinking file |
+
+Design the verbs *before* extracting `common::spine` — "what would I ask a
+stopped box" is the forcing function for which tables and cursors the crate
+must expose.
+
+## Migration order
+
+1. **Extract `common::spine` while porting auth.** Smallest dataset, simplest
+   rows, lowest blast radius — the second consumer that forces genericity.
+   Closes auth's indefensible 2 h window and lands the op-log as a security
+   feature: "who minted the invite that admitted this box" is auth's own
+   truth, not vreji's expendable telemetry.
+2. **zarci.** Most value at risk (money on a 2 h timer), and an event log is
+   *less* code than what it has: the events become the spine's truth and
+   `Store` becomes a fold rebuilt at boot.
+3. **chunk.** The `OpRing` inside the savefile moves into its real home;
+   per-commit pool deltas are the prize (household RPO ≈ 0 for the writing).
+4. **samn's schedule** moves out of the data blob whenever we're nearby —
+   same disease media's policy had, same cure (code default + CLI knob).
+5. media is done; lanli, vreji, lasna stay as they are.
+
+Until a service migrates, the interim rule stands: the boot ladder must
+prefer **the newest of file vs. pool head** (the chunk bug), and mutations to
+precious data call `notify_saved()` at minimum.
+
+## Gotchas (keep current)
+
+- **redb is single-process.** No CLI against a running box's file, no shared
+  redb log across processes — that's why sonnerie keeps the shared-append
+  role and why the CLI has two modes.
+- **redb never shrinks.** Trim frees pages for reuse, not disk; `compact` is
+  the reclaim story.
+- **A seal is a snapshot too.** Killing db.json doesn't kill O(N)-per-save by
+  itself — checkpoint+delta sealing does.
+- **`cache.json` is a plain `fs::write`** (not tmp-rename) and `save_db` does
+  not fsync before its rename — acceptable for caches, cheap wins if touched.
+- **Trim serves two masters.** Undo depth and federation catch-up both read
+  the op-log window; the second-newest-checkpoint rule is the floor for both.

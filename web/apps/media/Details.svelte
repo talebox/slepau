@@ -235,8 +235,17 @@
         <div class="stage-media">
           <!-- Scrub previews only here: minting a storyboard sheet is a
                transform, so it needs an account — the owner builds it by
-               watching, exactly like a crop. -->
-          <Media {media} {query} scrub grid={kind === "unknown"} />
+               watching, exactly like a crop.
+               `sizes` mirrors .body's grid (the inspector takes 340px past
+               900px): it's what lets the browser take the 1000 rung off the
+               stage's srcset when that's all this screen actually needs. -->
+          <Media
+            {media}
+            {query}
+            sizes="(min-width: 900px) calc(100vw - 340px), 100vw"
+            scrub
+            grid={kind === "unknown"}
+          />
         </div>
         {#if can_walk}
           <button

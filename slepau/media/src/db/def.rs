@@ -10,13 +10,13 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Breakdown, ClaimSource, DB, MachineUse, Media, MediaId, MediaStats, PersonUse, Tier,
-	TierKind, VersionInfo, blobs,
+	Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse, Media,
+	MediaId, MediaStats, PersonUse, Tier, TierKind, VersionInfo, blobs,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	spine::Rows,
 	taken::Taken,
-	task::{Task, TaskCriteria, TaskQuery},
+	task::Task,
 	tree,
 	version::{VersionPath, VersionReference, VersionString},
 };
@@ -132,8 +132,7 @@ impl DB {
 	/// present, a `find_map` over the HashMap would pick
 	/// nondeterministically.
 	fn default_version_of(&self, media: &Media) -> Option<VersionString> {
-		self
-			.default_version
+		DEFAULT_VERSION
 			.iter()
 			.filter(|(criteria, _)| criteria.matches(media))
 			.max_by_key(|(criteria, _)| criteria.specificity())
@@ -273,7 +272,6 @@ impl DB {
 
 	fn _tick(&mut self, media: &LockedAtomic<Media>) {
 		let id = media.read().unwrap().id;
-		let initial_versions = self.initial_versions.clone();
 
 		// Which criteria apply is decided up front, with the read guard scoped
 		// to that decision: `version_path` takes the media's *write* lock to
@@ -285,7 +283,7 @@ impl DB {
 			if !m.tier.is_curated() {
 				return;
 			}
-			initial_versions
+			INITIAL_VERSIONS
 				.iter()
 				.filter(|(criteria, _)| criteria.matches(&m))
 				.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone()))
@@ -660,14 +658,12 @@ impl DB {
 	/// a stored default (`c_v=h264&…`) and the key it actually builds (fully
 	/// specified) aren't the same string.
 	fn protected_keys(&self, media: &Media) -> HashSet<VersionString> {
-		self
-			.default_version
+		DEFAULT_VERSION
 			.iter()
 			.filter(|(criteria, _)| criteria.matches(media))
 			.map(|(_, version)| version.to_owned())
 			.chain(
-				self
-					.initial_versions
+				INITIAL_VERSIONS
 					.iter()
 					.filter(|(criteria, _)| criteria.matches(media))
 					.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone())),
@@ -1404,8 +1400,6 @@ fn heal(media: &mut Media) {
 #[serde(default)]
 pub struct DBData {
 	pub(crate) allow_public_post: bool,
-	pub(crate) initial_versions: HashMap<TaskCriteria, Vec<TaskQuery>>,
-	pub(crate) default_version: HashMap<TaskCriteria, VersionString>,
 	pub(crate) media: Vec<Media>,
 	pub(crate) by_owner: HashMap<String, HashSet<MediaId>>,
 	/// Omitted while empty, so a db.json from before the registry existed
@@ -1481,8 +1475,6 @@ impl From<DBData> for DB {
 
 		let mut db = Self {
 			allow_public_post: data.allow_public_post,
-			initial_versions: data.initial_versions,
-			default_version: data.default_version,
 			media,
 			by_owner,
 			by_hash,
@@ -1524,8 +1516,6 @@ impl From<&DB> for DBData {
 					)
 				})
 				.collect(),
-			initial_versions: db.initial_versions.clone(),
-			default_version: db.default_version.clone(),
 			claims: db.claims.clone(),
 			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
@@ -2166,11 +2156,14 @@ mod test {
 	#[test]
 	fn tick_resolves_built_artifacts() {
 		test_env::init();
-		let key = VersionString::from("max=2000_2&type=image/webp");
-		let _ref = VersionReference::from((4u64.into(), key));
-		let path = _ref.path_out();
-		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-		std::fs::write(&path, b"artifact").unwrap();
+		// Every rung the image pre-warm asks for, already on disk
+		let paths = ["max=2000_2&type=image/webp", "max=1000_2&type=image/webp"].map(|key| {
+			VersionReference::from((4u64.into(), VersionString::from(key))).path_out()
+		});
+		for path in &paths {
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(path, b"artifact").unwrap();
+		}
 
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![16u8, 17]);
@@ -2186,7 +2179,9 @@ mod test {
 		assert_eq!(db.tasks_len(), 0, "a built initial version isn't queued");
 
 		// Not the folder: see `resolved_artifact_bumps_count`
-		std::fs::remove_file(&path).ok();
+		for path in &paths {
+			std::fs::remove_file(path).ok();
+		}
 	}
 
 	#[test]

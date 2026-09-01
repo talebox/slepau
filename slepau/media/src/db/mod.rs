@@ -7,6 +7,7 @@ use common::{
 	proquint::Proquint,
 	utils::{LockedAtomic, LockedWeak},
 };
+use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -273,20 +274,66 @@ impl Media {
 	}
 }
 
-#[derive(Debug)]
+lazy_static! {
+	/// What every upload pre-warms, keyed by mime-prefix criteria — executed
+	/// per media by `_tick`; `tick_all()` ticks all media at every load.
+	///
+	/// Policy, not data: it lives in code and ships with the binary, because
+	/// the frontend's `IMAGE_LADDER` is its compile-time mirror and a savefile
+	/// copy could — and did — silently drift from it. Normalization makes
+	/// pre-warm free when the upload already qualifies (a phone's h264/aac mp4
+	/// collapses to the original, a mov only remuxes), so retuning this only
+	/// ever costs the builds that are genuinely missing.
+	pub(crate) static ref INITIAL_VERSIONS: HashMap<TaskCriteria, Vec<TaskQuery>> =
+		serde_json::from_value(json!({
+			// The stage's key (also the bare-URL default), plus the middle
+			// rung a retina grid cell actually picks from the srcset —
+			// without it the browser's only honest choice was 2000², 4× the
+			// pixels, for every cell on every phone
+			"image": [
+				{"version": "type=image/webp&max=2000_2"},
+				{"version": "type=image/webp&max=1000_2"}
+			],
+			"video": [
+				// ss=1: frame 0 of real-world video is routinely black
+				{"version": "type=image/webp&max=1000_2&ss=1"},
+				{"version": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"}
+			],
+			// Kinds with no viewing default of their own still show up in the
+			// gallery, which asks every media for `type=image/webp&max=500_2` — so
+			// that exact key is what gets pre-warmed: an audio waveform, and a pdf's
+			// first page (browsers render the pdf itself natively, so there's
+			// nothing else worth building)
+			"audio": [{"version": "type=image/webp&max=500_2"}],
+			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
+		}))
+		.unwrap();
+	/// What an empty query resolves to, keyed by mime-prefix criteria — same
+	/// code-not-data rule as [`INITIAL_VERSIONS`].
+	///
+	/// Picked to match what people actually upload, so the common case
+	/// collapses to ServeOriginal/Remux instead of transcoding. Keys name
+	/// codec *families* (`h264`, not `libx264`) — the executor picks the
+	/// encoder.
+	pub(crate) static ref DEFAULT_VERSION: HashMap<TaskCriteria, VersionString> =
+		serde_json::from_value(json!({
+			"video": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k",
+			"image": "type=image/webp&max=2000_2",
+			// flac/wav/ogg get a web-safe version; aac ≤256k collapses to the
+			// original. 256k and not 128k because re-encoding a 256k m4a down is
+			// quality loss plus CPU for marginal bytes — audio is small.
+			"audio": "c_a=aac&b_a=256k",
+			// mp3 plays everywhere; mp3→aac is lossy→lossy for zero gain.
+			// Relies on longest-criteria matching to beat the "audio" entry.
+			"audio/mpeg": ""
+		}))
+		.unwrap();
+}
+
+#[derive(Debug, Default)]
 pub struct DB {
 	/// Should we allow new media by `public` user?
 	pub allow_public_post: bool,
-	/// Key is matcher, gets applied to whoever's mime type begins with this.
-	///
-	/// Makes sure entry has X version/s.
-	/// Executed when doing a _tick on the media.
-	/// tick_all() ticks all media.
-	initial_versions: HashMap<TaskCriteria, Vec<TaskQuery>>,
-	/// Key is matcher, gets applied to whoever's mime type begins with this.
-	///
-	/// On empty query, provide X version.
-	default_version: HashMap<TaskCriteria, VersionString>,
 
 	media: HashMap<MediaId, LockedAtomic<Media>>,
 	by_owner: HashMap<String, Vec<LockedWeak<Media>>>,
@@ -332,58 +379,6 @@ impl DB {
 	pub fn tasks_len(&self) -> usize { self.task_queue.len() }
 	pub fn tree(&self) -> &tree::Tree { &self.tree }
 	pub fn tree_mut(&mut self) -> &mut tree::Tree { &mut self.tree }
-}
-impl Default for DB {
-	fn default() -> Self {
-		Self {
-			allow_public_post: false,
-			// Defaults are pre-warmed at upload. Normalization makes them free
-			// when the source already qualifies (e.g. a phone's h264/aac mp4
-			// collapses to the original, a mov only remuxes).
-			initial_versions: serde_json::from_value(json!({
-				"image": [{"version": "type=image/webp&max=2000_2"}],
-				"video": [
-					// ss=1: frame 0 of real-world video is routinely black
-					{"version": "type=image/webp&max=1000_2&ss=1"},
-					{"version": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"}
-				],
-				// Kinds with no viewing default of their own still show up in the
-				// gallery, which asks every media for `type=image/webp&max=500_2` — so
-				// that exact key is what gets pre-warmed: an audio waveform, and a pdf's
-				// first page (browsers render the pdf itself natively, so there's
-				// nothing else worth building)
-				"audio": [{"version": "type=image/webp&max=500_2"}],
-				"application/pdf": [{"version": "type=image/webp&max=500_2"}]
-			}))
-			.unwrap(),
-			// Picked to match what people actually upload, so the common case
-			// collapses to ServeOriginal/Remux instead of transcoding. Keys name
-			// codec *families* (`h264`, not `libx264`) — the executor picks the
-			// encoder.
-			default_version: serde_json::from_value(json!({
-				"video": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k",
-				"image": "type=image/webp&max=2000_2",
-				// flac/wav/ogg get a web-safe version; aac ≤256k collapses to the
-				// original. 256k and not 128k because re-encoding a 256k m4a down is
-				// quality loss plus CPU for marginal bytes — audio is small.
-				"audio": "c_a=aac&b_a=256k",
-				// mp3 plays everywhere; mp3→aac is lossy→lossy for zero gain.
-				// Relies on longest-criteria matching to beat the "audio" entry.
-				"audio/mpeg": ""
-			}))
-			.unwrap(),
-			media: Default::default(),
-			by_owner: Default::default(),
-			by_hash: Default::default(),
-			claims: Default::default(),
-			by_claim: Default::default(),
-			public_sources: Default::default(),
-			by_taken: Default::default(),
-			tree: Default::default(),
-			task_queue: Default::default(),
-			spine: None,
-		}
-	}
 }
 
 /// The caretaker's numbers (`GET /media/breakdown`): the household's

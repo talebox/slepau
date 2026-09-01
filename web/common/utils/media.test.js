@@ -73,6 +73,7 @@ test("srcset only offers artifacts that are already pre-warmed", () => {
 	assert.equal(
 		set,
 		"/media/media/babab-babab?type=image/webp&max=500_2 577w, " +
+			"/media/media/babab-babab?type=image/webp&max=1000_2 1155w, " +
 			"/media/media/babab-babab?type=image/webp&max=2000_2 2309w"
 	)
 	// Every step is one the service pre-warms

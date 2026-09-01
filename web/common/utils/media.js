@@ -12,14 +12,18 @@
 
 /**
  * Image sizes the service pre-warms (its `initial_versions`: the gallery's
- * `500_2` and the image default's `2000_2`).
+ * `500_2`, the retina grid's `1000_2`, and the image default's `2000_2`).
  *
  * A `srcset` built from exactly these costs nothing — every entry is an
- * artifact that already exists. Offering ladder steps *outside* this set would
- * quietly turn one build per upload into three, which is the opposite of what
- * pre-warming is for.
+ * artifact that already exists. Offering ladder steps *outside* this set
+ * would quietly mint extra builds, the opposite of what pre-warming is for.
+ * 1000 earned its place by traffic: a DPR-2 grid cell needs more pixels than
+ * the 500 rung has, so without a middle candidate the browser's only honest
+ * pick was the 2000² artifact — 4× the pixels — for every cell on every
+ * phone. Media that predate the rung get it at their box's next boot; the
+ * stand-in path serves the 500 meanwhile.
  */
-export const IMAGE_LADDER = [500, 2000]
+export const IMAGE_LADDER = [500, 1000, 2000]
 
 /** Tile width of the storyboard sheets the scrub preview reads. */
 export const SPRITE_TILE = 160

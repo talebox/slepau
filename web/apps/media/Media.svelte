@@ -90,10 +90,12 @@
 		: "";
 
 	const url_of = (id, query) => `/media/media/${id}${make_query(query)}`;
-	// A document's first page is a pre-warmed image (`max=500_2`), so the
-	// stage can show it without ever loading the PDF viewer — which renders
-	// every page and is jank each time ←/→ lands on one.
-	const doc_q = { type: "image/webp", max: "2000_2" };
+	// The image default's key (`default_version["image"]`), spelled out: it's
+	// what a bare `/media/media/{id}` resolves to for a raster, and naming it
+	// here is what lets the no-query stage carry an honest srcset. Also the
+	// document stage's first page, shown without ever loading the PDF viewer
+	// — which renders every page and is jank each time ←/→ lands on one.
+	const stage_q = { type: "image/webp", max: "2000_2" };
 	const doc_src_of = (id) => `/media/media/${id}?type=image/webp&max=2000_2`;
 	// The pre-warmed poster keys, and they have to be *exactly* those: a poster
 	// the service didn't pre-warm is a second build per media. `ss=1` because
@@ -105,9 +107,17 @@
 	const poster_of = (id) => `/media/media/${id}?type=image/webp&max=500_2`;
 
 	$: src = url_of(m?.id, mq);
-	$: srcset = wants_image ? srcset_for(m?.id, m, q) : undefined;
+	// A bare stage URL serves the image default — the same rungs an explicit
+	// `max=2000_2` ask offers, so the browser may take a smaller one when the
+	// box it's painting into doesn't need 2000². Only for an empty query: an
+	// explicit query is the user's exact ask and stays untouched.
+	$: srcset = wants_image
+		? srcset_for(m?.id, m, q)
+		: !mq && kind === "raster"
+			? srcset_for(m?.id, m, stage_q)
+			: undefined;
 	$: doc_src = doc_src_of(m?.id);
-	$: doc_srcset = srcset_for(m?.id, m, doc_q);
+	$: doc_srcset = srcset_for(m?.id, m, stage_q);
 	$: duration = probe_of(m)?.duration;
 	// A length is worth showing where the element can't: on a poster, not next to
 	// a player's own controls
@@ -169,6 +179,7 @@
 			clearTimeout(timer);
 			clearTimeout(upgrade_timer);
 			upgrades = 0;
+			standin_url = undefined;
 			// A warm landing paints on ready bytes — no placeholder over the
 			// swap. Cold ones (timed out or failed) keep it for images;
 			// video/audio/document have their own first frame to show.
@@ -202,19 +213,23 @@
 		const im = new Image();
 		if (a === "image") {
 			const qn = query_from_uri(next_q) ?? {};
+			// Mirrors the stage's own srcset exactly — warming a different
+			// URL than the element will pick would fetch twice
 			const ss = qn.type?.startsWith("image")
 				? srcset_for(next.id, next, qn)
-				: undefined;
+				: !next_q && kind_of(next) === "raster"
+					? srcset_for(next.id, next, stage_q)
+					: undefined;
 			if (ss) {
 				im.srcset = ss;
 				if (sizes) im.sizes = sizes;
 			}
 			im.src = url_of(next.id, next_q);
 		} else if (a === "document") {
-			const ss = srcset_for(next.id, next, doc_q);
+			const ss = srcset_for(next.id, next, stage_q);
 			if (ss) {
 				im.srcset = ss;
-				im.sizes = "100vw";
+				im.sizes = sizes ?? "100vw";
 			}
 			im.src = doc_src_of(next.id);
 		} else {
@@ -285,24 +300,55 @@
 	 */
 	let upgrades = 0;
 	let upgrade_timer;
+	// Set while the bytes on stage are a smaller rung: the URL to upgrade,
+	// and the versions snapshot it was detected against.
+	let standin_url;
+	let standin_mark;
 	async function check_upgrade(url) {
 		if (upgrades >= 3) return;
 		const wait = await upgrade_eta(url);
-		if (!wait) return;
+		if (!wait) {
+			standin_url = undefined;
+			return;
+		}
+		standin_url = url;
+		standin_mark = JSON.stringify(m?.versions ?? null);
 		clearTimeout(upgrade_timer);
-		upgrade_timer = setTimeout(async () => {
-			upgrades++;
-			try {
-				const r = await fetch(url, { cache: "reload" });
-				if (!r.ok) return;
-				// Still a stand-in? Look again — recreating now would refetch
-				// the same rung for nothing.
-				if (r.headers.has("x-upgrade-eta")) return check_upgrade(url);
-			} catch {
-				return;
-			}
-			retry_n++;
-		}, wait * 1000);
+		upgrade_timer = setTimeout(() => try_upgrade(url), wait * 1000);
+	}
+	/** Warm the real rung into the cache, then recreate the element. */
+	async function try_upgrade(url) {
+		upgrades++;
+		try {
+			const r = await fetch(url, { cache: "reload" });
+			if (!r.ok) return;
+			// Still a stand-in? Look again — recreating now would refetch
+			// the same rung for nothing.
+			if (r.headers.has("x-upgrade-eta")) return check_upgrade(url);
+		} catch {
+			return;
+		}
+		standin_url = undefined;
+		retry_n++;
+	}
+	// The eta is a guess; the socket knows. A finished build broadcasts
+	// `media/<id>`, the subscription hands the stage a fresh record, and its
+	// versions map changing is the tell — act right then instead of waiting
+	// out a mis-predicted timer that gives up after a few tries. Covers both
+	// pending shapes: a stand-in rung on stage, and the "Building…" wait.
+	$: push_upgrade(m);
+	function push_upgrade(mm) {
+		if (!standin_url && !building) return;
+		const mark = JSON.stringify(mm?.versions ?? null);
+		if (mark === standin_mark) return;
+		standin_mark = mark;
+		if (standin_url) {
+			clearTimeout(upgrade_timer);
+			try_upgrade(standin_url);
+		} else {
+			clearTimeout(timer);
+			retry();
+		}
 	}
 	/**
 	 * An element only ever says "error". Ask the server why: a build it predicts
@@ -319,6 +365,9 @@
 		attempt++;
 		building = true;
 		error = undefined;
+		// The snapshot the push compares against — a versions change while
+		// building means the build (or its error) just landed
+		standin_mark = JSON.stringify(m?.versions ?? null);
 		clearTimeout(timer);
 		timer = setTimeout(retry, wait * 1000);
 	}
@@ -392,7 +441,7 @@
 					alt={m?.name ?? ""}
 					src={doc_src}
 					srcset={doc_srcset}
-					sizes="100vw"
+					sizes={sizes ?? "100vw"}
 					loading="lazy"
 				/>
 				<span class="doc-pill">Open document</span>

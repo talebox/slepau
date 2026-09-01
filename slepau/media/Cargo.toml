@@ -29,6 +29,9 @@ image = {version= "0.25"}
 # which is the wrong thing for every preview we make. Untrusted bytes still
 # only ever meet the memory-safe decoders; libwebp gets our own pixels.
 webp = { version = "0.3", default-features = false }
+# SIMD resize (pure Rust): the `image` crate's own convolution is scalar and
+# an order of magnitude slower on the multi-megapixel downscales previews do.
+fast_image_resize = { version = "6", features = ["image"] }
 num_cpus = "1.15.0"
 futures.workspace = true
 kamadak-exif = "0.6"

@@ -65,8 +65,8 @@ const CHILDREN: TableDefinition<(u64, &str), u64> = TableDefinition::new("tree_c
 /// records (each carries its `taken`), maintained write-through so a
 /// future lazy read path can page it straight off disk.
 const TAKEN: TableDefinition<(&str, i64, u64), ()> = TableDefinition::new("taken");
-/// The scalars: `allow_public_post`, the version policies, the
-/// `initialized` marker, the op-log's next seq.
+/// The scalars: `allow_public_post`, the `initialized` marker, the
+/// op-log's next seq.
 const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
 /// `seq → OpEntry` (JSON) — the op-log (see [`super::oplog`]).
 const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
@@ -74,6 +74,10 @@ const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
 const K_INITIALIZED: &str = "initialized";
 const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_PUBLIC_POST: &str = "allow_public_post";
+/// Legacy rows: the version policies used to be stamped in at import,
+/// freezing the initializing binary's defaults into every box — policy is
+/// code now (`INITIAL_VERSIONS`/`DEFAULT_VERSION`), and these keys exist
+/// only so [`Spine::drop_policy_rows`] can delete them.
 const K_INITIAL_VERSIONS: &str = "initial_versions";
 const K_DEFAULT_VERSION: &str = "default_version";
 /// The public-claim grants (`DB::public_sources`), whole — the set is
@@ -254,12 +258,6 @@ impl Spine {
 			config
 				.insert(K_PUBLIC_POST, json(&data.allow_public_post)?.as_slice())
 				.map_err(|e| err(&e))?;
-			config
-				.insert(K_INITIAL_VERSIONS, json(&data.initial_versions)?.as_slice())
-				.map_err(|e| err(&e))?;
-			config
-				.insert(K_DEFAULT_VERSION, json(&data.default_version)?.as_slice())
-				.map_err(|e| err(&e))?;
 			if !data.public_sources.is_empty() {
 				config
 					.insert(K_PUBLIC_SOURCES, json(&data.public_sources)?.as_slice())
@@ -286,15 +284,6 @@ impl Spine {
 				.unwrap_or(false),
 			..Default::default()
 		};
-		// The policy maps fall back to the shipped defaults, like a
-		// savefile from before they were configurable would
-		let defaults = DB::default();
-		data.initial_versions = read_config(&self.db, K_INITIAL_VERSIONS)
-			.and_then(|v| serde_json::from_slice(&v).ok())
-			.unwrap_or(defaults.initial_versions);
-		data.default_version = read_config(&self.db, K_DEFAULT_VERSION)
-			.and_then(|v| serde_json::from_slice(&v).ok())
-			.unwrap_or(defaults.default_version);
 		data.public_sources = read_config(&self.db, K_PUBLIC_SOURCES)
 			.and_then(|v| serde_json::from_slice(&v).ok())
 			.unwrap_or_default();
@@ -341,6 +330,32 @@ impl Spine {
 		}
 		data.tree = Tree::from(tree);
 		Ok(data)
+	}
+
+	/// One-time heal: spines initialized before policy moved back into code
+	/// carry the stamping binary's `initial_versions`/`default_version` —
+	/// rows nothing reads anymore. Deleted so nobody ever mistakes them for
+	/// config again; a no-op (txn dropped, nothing written) once they're gone.
+	fn drop_policy_rows(&self) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		let stale = {
+			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+			let a = config
+				.remove(K_INITIAL_VERSIONS)
+				.map_err(|e| err(&e))?
+				.is_some();
+			let b = config
+				.remove(K_DEFAULT_VERSION)
+				.map_err(|e| err(&e))?
+				.is_some();
+			a || b
+		};
+		if stale {
+			txn.commit().map_err(|e| err(&e))?;
+			info!("Dropped the spine's stale policy rows — policy is code now.");
+		}
+		Ok(())
 	}
 
 	/// The write-through: one transaction of row changes plus their ops.
@@ -667,6 +682,10 @@ pub async fn boot(conf: &'static Conf) -> DB {
 /// benchmark, and the named v1 tradeoff: correctness and the fixed API
 /// over a lazy read path.
 pub fn load(spine: Spine) -> DB {
+	if let Err(e) = spine.drop_policy_rows() {
+		// Dead rows are harmless; the load must not be
+		error!("Couldn't drop the stale policy rows: {e}");
+	}
 	let data = spine
 		.export()
 		.unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));

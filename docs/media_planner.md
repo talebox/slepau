@@ -652,7 +652,10 @@ nondeterministic. It now picks the **longest matching criteria**
 every matching entry rather than choosing one.
 
 Pre-warm (`initial_versions`) mirrors the defaults so the first viewer never
-eats the full original: image default; video poster
+eats the full original: image default **plus the `1000_2` middle rung** (the
+srcset candidate a DPR-2 grid cell actually picks — without it the browser's
+only honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every
+cell on every phone); video poster
 `type=image/webp&max=1000_2` (+`ss=1` in P4) + video default. Normalization makes
 pre-warm free when the upload already qualifies — no task is even queued.
 
@@ -667,11 +670,17 @@ heic and camera raws need no new entry at all: their mime starts with `image`, s
 the image default already covers them — it just never worked before, because
 nothing could decode one.
 
-Persistence caveat: `default_version`/`initial_versions` live in `DBData`,
-so existing deployments keep their saved values; new defaults apply to fresh
-DBs or by editing the savefile. Old cached artifacts stay valid either way —
-the ½-floor serves legacy `1600_2` artifacts for new `2000_2` bounds instead
-of stampede-rebuilding.
+Policy is code, not data. `default_version`/`initial_versions` used to live
+in `DBData` (and then the spine's config table), which froze the initializing
+binary's defaults into every box forever — with no endpoint or UI to change
+them, that wasn't configuration, it was drift: the frontend's `IMAGE_LADDER`
+ships in the same binary as the backend and the savefile copy was the one
+thing that could (and did) make them disagree. They're `lazy_static`s in
+`db/mod.rs` now; the spine drops its stale rows at the next load. Every
+deployment tracks the shipped defaults: a retune converges existing libraries
+at the next boot (`tick_all` queues only what's missing — niced, low-priority,
+once). Old cached artifacts stay valid either way — the ½-floor serves legacy
+`1600_2` artifacts for new `2000_2` bounds instead of stampede-rebuilding.
 
 ## Performance *(P3–P6, as built)*
 
@@ -824,9 +833,12 @@ it runs, and what the frontend does with facts it has had all along.
   - **Real `srcset`**: `max=500_2` is an *area* bound, so the width an artifact
     comes out at depends on the source's aspect — `fit_width` mirrors
     `plan::target_dims` to get the `w` descriptors right. Candidates are
-    **only the pre-warmed sizes** (`IMAGE_LADDER = [500, 2000]`), so a retina
-    grid cell costs no extra build; and never with a transform in the query,
-    because other sizes of another frame is not what `srcset` means.
+    **only the pre-warmed sizes** (`IMAGE_LADDER = [500, 1000, 2000]`), so a
+    retina grid cell costs no extra build; and never with a transform in the
+    query, because other sizes of another frame is not what `srcset` means.
+    The detail stage's bare URL (which resolves to the image default) carries
+    the same srcset plus a `sizes` mirroring its layout, so a laptop or phone
+    stage takes the 1000 rung instead of eating 2000² unconditionally.
   - **Duration badges** on posters (not next to a player's own controls), and
     measured facts in `Details.svelte` — listing only what exists for the kind,
     since a document has pages and no pixel size and a raw has neither.
@@ -1129,10 +1141,15 @@ frontend change at all. P6 is where the frontend finally reads the probe
   is 500² *pixels*, so a 2:1 image comes out 707 wide, not 500 — and a `w`
   descriptor that lies makes the browser pick the wrong candidate on purpose.
   That's the whole reason this lives where the probe is.
-- **`srcset` candidates have to be pre-warmed keys** *(P6)*. Offering the
-  intermediate ladder steps would quietly turn one build per upload into three,
-  which is the exact opposite of what pre-warming is for. `IMAGE_LADDER` is
-  `[500, 2000]` because those are the two keys `initial_versions` builds.
+- **`srcset` candidates have to be pre-warmed keys**, and the pre-warm has to
+  contain what browsers actually pick *(P6, retuned)*. `IMAGE_LADDER` is
+  `[500, 1000, 2000]` and `INITIAL_VERSIONS` builds all three for images: the
+  original `[500, 2000]` set made every DPR-2 grid cell pick 2000² (a 480-CSS-px
+  cell needs ~960 device px; the 500 rung tops out around 600w), 4× the pixels on
+  the hottest path. Existing libraries converge at the next boot (`tick_all`
+  queues the missing rung), with the 500 standing in until each build lands —
+  don't "optimize" the rung back out of the pre-warm: on retina it is the
+  highest-volume key in the system.
 - **The chunk markdown embeds exist twice** — `chunk/src/format.rs` and
   `web/common/utils/formatting.js` (server render vs. editor preview). Any media
   key in one belongs in the other, and both should name ladder values and stored

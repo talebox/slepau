@@ -745,7 +745,9 @@
 					<!-- `sizes` is what makes the probe-derived srcset mean anything: without
 					     it the browser assumes 100vw and always picks the largest. An estimate
 					     of the cell's real width (shape × tallest row, plus typical row growth);
-					     both candidates are pre-warmed keys, so a retina cell costs no extra build. -->
+					     every candidate is a pre-warmed key, so no cell ever costs a build —
+					     and the 1000 rung is the one a retina cell actually picks, where the
+					     jump from 500 straight to 2000 used to cost it 4× the pixels. -->
 					<Media
 						media={item.media}
 						query="type=image/webp&max=500_2"

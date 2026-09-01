@@ -4,7 +4,7 @@ use std::{
 };
 
 use common::utils::{DbError, LockedAtomic};
-use image::{DynamicImage, ImageFormat, imageops::FilterType};
+use image::{DynamicImage, ImageFormat};
 use log::{error, info};
 use media::CACHE_FOLDER;
 
@@ -95,7 +95,22 @@ pub fn do_convert(
 		},
 		Plan::Remux(v) => remux(&meta, &v, &path_in, &path_part, &path_out, _ref),
 		Plan::Transcode(v) => {
-			transcode(&meta, &v, &path_in, &path_part, &path_out, _ref, threads)
+			let (_ref, meta_out, path) =
+				transcode(&meta, &v, &path_in, &path_part, &path_out, _ref, threads)?;
+			// Backstop on the pipeline's promise: a viewing copy is never heavier
+			// than its source. When the encode comes out at least as big (a
+			// well-compressed original, a marginal resize) and nothing about the
+			// content changed, the original is strictly better — full quality,
+			// fewer bytes — so reference it instead. Only for stills a browser
+			// renders as-is; a tiff or a pdf can't stand in for its own preview.
+			let displayable = matches!(
+				meta._type.as_str(),
+				"image/jpeg" | "image/png" | "image/webp" | "image/gif"
+			);
+			if displayable && !v.has_transform() && meta_out.size >= meta.size {
+				return link_or_copy(&path_in, &path_part, &path_out, _ref);
+			}
+			Ok((_ref, meta_out, path))
 		},
 	}
 }
@@ -263,7 +278,7 @@ fn raster_pass(
 	if let Some(max) = &v.max {
 		let (tw, th) = plan::target_dims(img.width(), img.height(), max);
 		if (tw, th) != (img.width(), img.height()) {
-			img = img.resize_exact(tw, th, FilterType::Triangle);
+			img = resize(&img, tw, th).map_err(|err| (_ref.clone(), err.into()))?;
 		}
 	}
 
@@ -285,6 +300,19 @@ fn raster_pass(
 	}
 
 	finish(path_part, path_out, _ref, false)
+}
+
+/// SIMD downscale via `fast_image_resize`: an order of magnitude faster than
+/// the `image` crate's scalar convolution on the multi-megapixel sources
+/// previews start from. Defaults are Lanczos3 — sharper on a downscale than
+/// the Triangle used before — with alpha premultiplied around the convolution,
+/// which `image` never did (dark fringes on transparent edges).
+fn resize(img: &DynamicImage, tw: u32, th: u32) -> Result<DynamicImage, String> {
+	let mut dst = DynamicImage::new(tw, th, img.color());
+	fast_image_resize::Resizer::new()
+		.resize(img, &mut dst, None)
+		.map_err(|e| e.to_string())?;
+	Ok(dst)
 }
 
 /// libwebp's quality knob, cwebp's own default. At 80 a photograph lands
@@ -665,10 +693,14 @@ fn transcode_video(
 				let img =
 					load_limited(path_part, format).map_err(|err| (_ref.clone(), err.into()))?;
 				let (tw, th) = plan::target_dims(img.width(), img.height(), &max);
-				img
-					.resize_exact(tw, th, FilterType::Triangle)
-					.save_with_format(path_part, format)
-					.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+				let img = resize(&img, tw, th).map_err(|err| (_ref.clone(), err.into()))?;
+				if format == ImageFormat::WebP {
+					save_webp_lossy(&img, path_part).map_err(|err| (_ref.clone(), err.into()))?;
+				} else {
+					img
+						.save_with_format(path_part, format)
+						.map_err(|err| (_ref.clone(), err.to_string().into()))?;
+				}
 			}
 		}
 	} else {

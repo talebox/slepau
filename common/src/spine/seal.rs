@@ -40,10 +40,11 @@ struct EnvelopeOut<'a, O> {
 	ops: &'a [OpEntry<O>],
 }
 
-/// What a boot reads back — `checkpoint_seq` isn't needed to fold, so it
-/// isn't asked for.
+/// What a boot reads back — `checkpoint_seq` rides along for
+/// [`from_pool_head_with_end`]'s cursor; the fold itself never needs it.
 #[derive(Deserialize)]
 struct EnvelopeIn<D, O> {
+	checkpoint_seq: u64,
 	data: D,
 	ops: Vec<OpEntry<O>>,
 }
@@ -54,16 +55,32 @@ struct EnvelopeIn<D, O> {
 pub fn from_pool_head<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>), String> {
+	from_pool_head_with_end::<S>(bytes).map(|(data, ops, _)| (data, ops))
+}
+
+/// [`from_pool_head`] plus where the writer's op-log ended when it sealed:
+/// the last riding op's seq + 1, or the checkpoint's cut when none rode.
+/// `None` for a legacy plain-Data head, which carries no cursor at all.
+/// The CLI's `verify` compares this against a stopped spine's `oplog_end`.
+pub fn from_pool_head_with_end<S: Schema>(
+	bytes: &[u8],
+) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), String> {
 	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| err(&e))?;
 	if value.get("spine_seal").is_some() {
 		let env: EnvelopeIn<S::Data, S::Op> =
 			serde_json::from_value(value).map_err(|e| err(&e))?;
-		Ok((env.data, env.ops))
+		let end = env
+			.ops
+			.last()
+			.map(|entry| entry.seq + 1)
+			.unwrap_or(env.checkpoint_seq);
+		Ok((env.data, env.ops, Some(end)))
 	} else {
 		Ok((
 			serde_json::from_value(value).map_err(|e| err(&e))?,
 			Vec::new(),
+			None,
 		))
 	}
 }

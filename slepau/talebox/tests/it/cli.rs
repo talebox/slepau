@@ -30,9 +30,10 @@ fn help_lists_the_exit_hatch() {
 	assert!(out.status.success(), "--help exits 0");
 	let text = stdout(&out);
 
-	// Workstream D's four, plus the three `pool::cli::Cmd` also carries
+	// Workstream D's four, plus the three `pool::cli::Cmd` also carries,
+	// plus the spine's inspection door (docs/persistence.md, "The CLI door")
 	for cmd in [
-		"export", "verify", "import", "drill", "seal", "escrow", "release", "serve",
+		"export", "verify", "import", "drill", "seal", "escrow", "release", "serve", "spine",
 	] {
 		assert!(
 			text.contains(cmd),
@@ -117,6 +118,131 @@ fn print_nginx_is_gone_because_the_door_is_built_in() {
 		!out.status.success(),
 		"print-nginx should no longer be a subcommand"
 	);
+}
+
+#[test]
+fn spine_help_lists_the_six_verbs() {
+	let dir = tmp("spine_help");
+	let text = stdout(&talebox(&dir, &["spine", "--help"]));
+	for verb in ["ls", "cat", "oplog", "export", "verify", "compact"] {
+		assert!(
+			text.contains(verb),
+			"`talebox spine --help` should list {verb}:\n{text}"
+		);
+	}
+}
+
+/// The six verbs against a real auth spine, exactly where a stopped box
+/// keeps it: `TALEBOX_DATA` is the scratch dir, so `node_env` resolves
+/// `AUTH_DB_PATH` there and the spine sits beside it.
+#[test]
+fn spine_reads_verifies_and_compacts_a_stopped_auth_box() {
+	let dir = tmp("spine");
+	let spine_path = dir.join("auth.spine.redb");
+	{
+		// A box's worth of auth truth, built the way first boot builds it
+		let mut db = auth::db::DBAuth::default();
+		auth::db::spine::adopt(&mut db, auth::db::spine::Spine::open(&spine_path).unwrap());
+		db.new_user("john12", "john12", auth::user::Role::Super)
+			.unwrap();
+	} // dropped: redb frees the lock for the CLI
+
+	// ls: tables + row counts
+	let out = talebox(&dir, &["spine", "auth", "ls"]);
+	assert!(
+		out.status.success(),
+		"ls: {}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+	let text = stdout(&out);
+	assert!(text.contains("users\t1"), "{text}");
+	assert!(
+		text.contains("oplog\t1"),
+		"new_user journaled one op:\n{text}"
+	);
+
+	// cat: one record by the id a human knows; a miss exits nonzero, like grep
+	let out = talebox(&dir, &["spine", "auth", "cat", "john12"]);
+	assert!(out.status.success());
+	assert!(stdout(&out).contains("john12"));
+	assert!(
+		!talebox(&dir, &["spine", "auth", "cat", "nobody"])
+			.status
+			.success()
+	);
+
+	// oplog: one JSON line per entry
+	let out = talebox(&dir, &["spine", "auth", "oplog"]);
+	assert!(out.status.success());
+	let text = stdout(&out);
+	let lines: Vec<&str> = text.lines().collect();
+	assert_eq!(lines.len(), 1, "{text}");
+	let entry: serde_json::Value = serde_json::from_str(lines[0]).expect("a JSON line");
+	assert_eq!(entry["seq"], 1);
+
+	// export: the break-glass dump, with its eyes-open warning on stderr
+	let dump = dir.join("auth.json");
+	let out = talebox(&dir, &["spine", "auth", "export", dump.to_str().unwrap()]);
+	assert!(out.status.success());
+	assert!(
+		String::from_utf8_lossy(&out.stderr).contains("in the clear"),
+		"a plaintext dump warns before it lands"
+	);
+	let data: serde_json::Value =
+		serde_json::from_str(&fs::read_to_string(&dump).unwrap()).unwrap();
+	assert_eq!(data["users"].as_array().unwrap().len(), 1);
+
+	// verify: agree when the head is exactly this state (a plain-Data
+	// head, sealed by hand into the box's own pool)
+	let pool =
+		pool::Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))
+			.unwrap();
+	pool
+		.snapshot("auth", &fs::read(&dump).unwrap(), &pool::Budget::default())
+		.unwrap();
+	drop(pool);
+	let out = talebox(&dir, &["spine", "auth", "verify"]);
+	assert!(
+		out.status.success(),
+		"verify agrees: {}{}",
+		stdout(&out),
+		String::from_utf8_lossy(&out.stderr)
+	);
+	assert!(stdout(&out).contains("Everything agrees."));
+
+	// …and a nonzero exit once the spine moves past the head
+	{
+		let mut db =
+			auth::db::spine::load(auth::db::spine::Spine::open(&spine_path).unwrap());
+		db.new_user("grandma", "grandma's pass", auth::user::Role::Member)
+			.unwrap();
+	}
+	let out = talebox(&dir, &["spine", "auth", "verify"]);
+	assert!(
+		!out.status.success(),
+		"a spine ahead of the head is a mismatch:\n{}",
+		stdout(&out)
+	);
+	assert!(stdout(&out).contains("DIFFER"), "{}", stdout(&out));
+
+	// compact: before/after sizes, exit 0 either way
+	let out = talebox(&dir, &["spine", "auth", "compact"]);
+	assert!(
+		out.status.success(),
+		"compact: {}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+
+	// …and the one friendly line while something holds the file
+	let held = auth::db::spine::Spine::open(&spine_path).unwrap();
+	let out = talebox(&dir, &["spine", "auth", "ls"]);
+	assert!(!out.status.success());
+	assert!(
+		String::from_utf8_lossy(&out.stderr).contains("stop it first"),
+		"{}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+	drop(held);
 }
 
 #[test]

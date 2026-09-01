@@ -9,6 +9,7 @@
 //! talebox doc show              # the placement doc this box is running on
 //! talebox status --json         # is my replica current?
 //! talebox checkout D --to N     # move a dataset's pen, or refuse to
+//! talebox spine auth ls         # a stopped box's tables, inspected
 //! talebox export --out fam.tale # …and every `pool` subcommand, unduplicated
 //! ```
 //!
@@ -19,7 +20,7 @@
 
 use clap::{Parser, Subcommand};
 use env_logger::Env;
-use talebox::{VERSION, doc, first_boot, serve, status, update};
+use talebox::{VERSION, doc, first_boot, serve, spine, status, update};
 
 #[derive(Parser)]
 #[command(
@@ -47,6 +48,9 @@ enum Cmd {
 	/// Is my replica current? The merged `fed/*` view: peers, their epochs,
 	/// their builds, and how far behind this box's datasets are.
 	Status(status::StatusArgs),
+	/// A stopped box's spine, read straight off the file: ls / cat / oplog /
+	/// export / verify / compact — the inspection door db.json used to be.
+	Spine(spine::SpineArgs),
 	/// Move a dataset's pen to another node — the spelling the plan uses.
 	///
 	/// The same command as `talebox doc checkout`, which is where the code
@@ -87,6 +91,15 @@ fn main() {
 		},
 		Some(Cmd::Status(args)) => {
 			if let Err(err) = status::run(args) {
+				eprintln!("{err}");
+				std::process::exit(1);
+			}
+		},
+		// Synchronous like `doc`: a stopped box's file, no runtime. `node_env`
+		// so the verbs find *this box's* spine, never the cwd's.
+		Some(Cmd::Spine(args)) => {
+			first_boot::node_env();
+			if let Err(err) = spine::run(args) {
 				eprintln!("{err}");
 				std::process::exit(1);
 			}

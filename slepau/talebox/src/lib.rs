@@ -31,6 +31,7 @@
 //! | [`first_boot`] | the terminal ceremony that turns a binary into a box |
 //! | [`heal`] | the pool's maintenance pass |
 //! | [`release`] | the release lane this box serves to its peers |
+//! | [`spine`] | `talebox spine` — a stopped box's tables, inspected |
 //! | [`status`] | `talebox status` — the merged `fed/*` view |
 //! | [`update`] | self-update: check, stage, re-exec |
 
@@ -42,6 +43,7 @@ pub mod first_boot;
 pub mod heal;
 pub mod release;
 pub mod serve;
+pub mod spine;
 pub mod status;
 pub mod union;
 pub mod update;

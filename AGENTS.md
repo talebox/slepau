@@ -42,6 +42,8 @@ Note: `samn-common/` is a git submodule — clone with
 When executing a plan with multiple steps or phases (with or without subagents), keep this in mind:
 
 - **Subagents block.** When working as Zed, spawning subagents — parallel or otherwise — blocks the orchestrator until they finish. Plan phases accordingly: batch independent subagent work into one parallel wave rather than dribbling out sequential spawns, and don't expect to do other work while a wave runs
+- Autonomously commit after each appropriate seam/step in the plan.
+- Be efficient but thorough while implementing (this is a fine line, tread it carefully).
 
 ## Websocket Flow
 

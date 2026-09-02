@@ -72,7 +72,7 @@ pub fn read(snapshot: &[u8]) -> Option<CanonSnapshot> {
 		.ok()?;
 	// An envelope's delta, folded: base + ops = the state the writer sealed
 	for entry in &ops {
-		data.apply(&entry.op);
+		data.apply(&entry.op, &entry.actor);
 	}
 
 	let mut holds = CanonView::new();

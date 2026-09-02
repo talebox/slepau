@@ -3,8 +3,8 @@
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
 the grace-name mechanism that makes editors safe, and the one small PR
-chunk owes it. Companion-to-be: `docs/history.md` (trash/undo at the
-owner — named deferral, thesis recorded at the end).
+chunk owes it — plus, landed since, the history window that makes a
+write to a mounted note something you can walk back (§History).
 
 The parent plans already pinned dacru's identity, and nothing here
 reopens it (`talebox_plan.md` §dacru, `talebox_implementation.md` §"The
@@ -38,7 +38,8 @@ Not a webview: the filesystem *is* the UI.
   quitting, unmounts at logout.
 - **CLI:** `dacru login`, `dacru mount <dir>`, `dacru status`,
   `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`,
-  `dacru rm <path>` (the explicit delete verb).
+  `dacru rm <path>` (the explicit delete verb), and the three that walk
+  it back — `dacru history`, `dacru undo`, `dacru restore` (§History).
 - **UI surface:** placeholders, xattr badges
   (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`),
   conflict copies as files beside their originals, `ENOSPC`. The
@@ -310,16 +311,65 @@ logic are pure and unit-testable; `client` already has the journal's
 tests. The fed lanes are not for this — dacru talks to one node like
 any client.
 
+## History — the log holds the move, so you can walk it back
+
+The thesis the brainstorm parked, now tested and built: every version
+of a value already passes through the owner's one write door, so **a
+retention window of superseded values per note at the owner is
+history**, and chunk's note history and dacru's trash are two views of
+one thing. It lives in chunk (`db/history.rs`); dacru adds verbs, no
+state of its own.
+
+- **What is kept.** Per note, the last **32** records a write replaced,
+  none older than **30 days** — a *step back* is `{at, by, was}`: when
+  it was replaced, by whom, and the record whole. A delete is one more
+  superseding: the record it took goes in as the newest step, which is
+  what makes a deleted note a trash entry rather than a hole. A save
+  that changed nothing is not a step. Both bounds trim on the way in, a
+  whole-map sweep runs at boot and on every delete (the only time the
+  trash grows), and an emptied ring leaves no row behind — a log that
+  grows forever is a box lying about its size.
+- **Where it lives.** A `history` table in the spine, one row per note,
+  restated whole on every step — the same shape as the dedupe ring —
+  and inside `DBData` at checkpoint time, so a pool head carries it.
+  **No op of its own:** history is a fold of the `ChunkSet`/`ChunkDel`
+  ops already in the log (`DBData::apply` runs the very `supersede`/
+  `delete` the writer ran; `ChunkDel` grew an `at` so a replay stamps
+  the trash entry the way the writer did). The step and the value that
+  replaced it land in one commit — the two never disagree on disk.
+- **Restore is a new version, never a rewrite of history.** Step `n`
+  becomes the note's value through the ordinary edit door, so the value
+  it replaces is itself the next step back: undo an undo and you are
+  where you were. A deleted note comes back under its own id, owner and
+  `created` intact — the same note, every link to it working again.
+- **Access.** A live note's history answers to whoever can read it;
+  restoring one takes write access (the edit door checks). A deleted
+  note's history answers to whoever could read the record the delete
+  took, and only its owner brings it back; the trash listing is the
+  owner's own.
+- **The API.** Socket: `chunks/<id>/history` (the list, newest first —
+  `{id, n, at, by, modified, title?, bytes}`), `chunks/<id>/history/<n>`
+  (that step's value; with any value sent, a restore), `views/trash`.
+  HTTP, the same rows: `GET /chunk/history/<id>`,
+  `GET|POST /chunk/history/<id>/<n>` (the POST fenced like `/chunks`),
+  `GET /chunk/trash`. Not dacru-special — the app's doors too.
+- **The verbs.** `dacru history <path>` lists a note's steps;
+  `dacru undo <path>` steps back one; `dacru restore <path> --to <n>`
+  picks. With no path, `dacru history` is the trash, and
+  `dacru restore <id>` brings a deleted note back — the id is the only
+  handle it has left. A path is resolved by the mount's own
+  `user.talebox.id` badge; an id typed as-is passes through. The verbs
+  talk HTTP because a one-shot process can't share the mount's journal
+  (the true delete's reason too), and the mount hears the ping and
+  refreshes the file like any other edit. `dacru rm` still asks, and
+  now tells the truth: the owner keeps the note thirty days.
+
+Left out on purpose: history for the media room (the counter sells no
+mutation, so there is nothing to walk back), and an offline undo — the
+window is the owner's, not the cache's.
+
 ## Open questions — parked, not lost
 
-- **History/trash** (`docs/history.md`, companion): thesis to test —
-  every version of every value already passes through the owner's
-  journal apply path; a retention window of superseded values per
-  resource at the owner is history for *every* slepau in one
-  mechanism. Chunk's note history and dacru's root-`rm` trash (latest
-  value = tombstone, restorable within the window) become two views of
-  it. Root-level `rm` stays the one destructive act until this lands;
-  `dacru rm` can warn.
 - **`mkdir` friendliness:** start `EPERM`; revisit if humans miss it.
 - **vreji room:** read-only JSONL projections, after M3, if wanted.
 - **macOS/Windows doors:** File Provider / Cloud Filter are the real

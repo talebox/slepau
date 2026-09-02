@@ -2216,7 +2216,7 @@ async fn post_bytes(
 /// [`login`] is and for the same reason: one TLS stack for the whole core,
 /// and no HTTP client in a crate that has to build for a phone. The ingest
 /// doors (`crate::batch`) ride here.
-pub(crate) async fn post_raw(
+pub async fn post_raw(
 	cfg: &Config,
 	endpoint: &str,
 	token: Option<&str>,
@@ -2266,7 +2266,7 @@ pub(crate) async fn post_raw(
 /// raw bytes, and a lossy string round-trip would corrupt them — which is
 /// why this returns `Vec<u8>` where [`post_raw`] returns text. The mount's
 /// read doors (`crate::hosts`) ride here.
-pub(crate) async fn get_raw(
+pub async fn get_raw(
 	cfg: &Config,
 	endpoint: &str,
 	token: Option<&str>,

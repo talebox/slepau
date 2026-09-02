@@ -86,8 +86,20 @@ pub fn router(
 		// behind an admin gate on purpose — the exit hatch is a personal right,
 		// and the read scope it exports is the one this service already owns.
 		.route("/export", get(ends::export))
+		// Undo's window (`db::history`): a note's steps back, and the trash
+		.route("/history/{id}", get(ends::history_get))
+		.route("/trash", get(ends::trash_get))
 		// ONLY if NOT public ^
 		.route_layer(from_fn(auth::validate::flow::auth_required))
+		// One step's value, and — a write, so fenced like `/chunks` — its
+		// restore
+		.route(
+			"/history/{id}/{n}",
+			get(ends::history_step_get)
+				.post(ends::history_restore)
+				.layer(from_fn(auth::validate::flow::auth_required))
+				.layer(from_fn(fence_writes)),
+		)
 		// `/chunks` carries its own copy of that gate rather than joining the
 		// `route_layer` above, because the fence has to sit *outside* it, and
 		// the fence cannot go on the router: `/search` is a read that arrives

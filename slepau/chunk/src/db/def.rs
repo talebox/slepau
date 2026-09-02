@@ -3,7 +3,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::utils::{DbError, LockedAtomic, LockedWeak, diff_calc};
+use common::utils::{DbError, LockedAtomic, LockedWeak, diff_calc, get_secs};
 /**
  * A DB without a reference (normalized title) implementation and actual dynamic memory pointers instead of repetitive lookups.
  * Should be orders of magnitud simpler and faster.
@@ -16,7 +16,9 @@ use super::{
 	DB, DBMap, GraphView,
 	chunk::{Chunk, ChunkId},
 	dbchunk::DBChunk,
+	history::{History, Step, StepView},
 	ops::OpRing,
+	spine::{Op, Rows},
 	user_access::{Access, UserAccess},
 };
 
@@ -31,6 +33,10 @@ pub struct DBData {
 	/// round-trips unchanged
 	#[serde(skip_serializing_if = "OpRing::is_empty")]
 	pub ops: OpRing,
+	/// The steps back each note keeps (`super::history`). Omitted while
+	/// empty for the same reason.
+	#[serde(skip_serializing_if = "History::is_empty")]
+	pub history: History,
 }
 
 // impl From<DBData> for DB {
@@ -217,8 +223,9 @@ impl DB {
 		}
 
 		let mut changed = HashSet::<String>::default();
-		// `(id, owner)` — the owner rides the spine's `ChunkDel` for audit
-		let mut to_remove = Vec::<(ChunkId, String)>::default();
+		// The records going: the owner rides the spine's `ChunkDel` for
+		// audit, the whole record goes into history as the trash entry
+		let mut to_remove = Vec::<Chunk>::default();
 
 		for id in ids {
 			// Temporary variables for update
@@ -226,7 +233,7 @@ impl DB {
 			if let Some(chunk_ref) = self.chunks.get(&id) {
 				let chunk = chunk_ref.write().unwrap();
 				if chunk.has_access(&(user.to_owned(), Access::Admin).into()) {
-					to_remove.push((chunk.chunk().id.to_owned(), chunk.chunk().owner.clone()));
+					to_remove.push(chunk.chunk().clone());
 					changed.extend(chunk.access_diff(None));
 				} else if chunk.has_access(&user.into()) {
 					// Have to think about this a bit more, specially when concerning groups
@@ -261,37 +268,64 @@ impl DB {
 		}
 
 		// Delete all them chunks which have to be deleted
-		to_remove.iter().for_each(|(id, _)| {
+		to_remove.iter().for_each(|record| {
 			{
 				// Invalidate all parents
 				self
 					.chunks
-					.get(id)
+					.get(&record.id)
 					.unwrap()
 					.write()
 					.unwrap()
 					.invalidate(&vec![], true)
 			}
-			self.chunks.remove(id);
+			self.chunks.remove(&record.id);
 		});
 
 		// Write-through (the self-removal branch above committed via its
-		// `set_chunk`): the deletions, rows + ops, in one durable commit
+		// `set_chunk`): the deletions, rows + ops, in one durable commit.
+		// Each record goes into history on its way out — the trash entry —
+		// and a delete is when the trash grows, so it is also when the
+		// window is swept.
 		if !to_remove.is_empty() {
-			self.commit(
-				super::spine::Rows {
-					chunks_del: to_remove.iter().map(|(id, _)| *id).collect(),
-					..Default::default()
-				},
-				to_remove
-					.into_iter()
-					.map(|(id, owner)| super::spine::Op::ChunkDel { id, owner })
-					.collect(),
-				user,
-			);
+			let at = get_secs();
+			let mut rows = Rows {
+				chunks_del: to_remove.iter().map(|record| record.id).collect(),
+				..Default::default()
+			};
+			let ops = to_remove
+				.iter()
+				.map(|record| Op::ChunkDel {
+					id: record.id,
+					owner: record.owner.clone(),
+					at,
+				})
+				.collect();
+			let mut touched: Vec<ChunkId> = to_remove.iter().map(|record| record.id).collect();
+			for record in to_remove {
+				self.history.delete(record, at, user);
+			}
+			touched.extend(self.history.sweep(at));
+			self.restate_history(&mut rows, touched);
+			self.commit(rows, ops, user);
 		}
 
 		Ok(changed)
+	}
+
+	/// The row-level half of a history change: every touched id restated
+	/// whole, or dropped when its ring emptied.
+	pub(crate) fn restate_history(&self, rows: &mut Rows, touched: Vec<ChunkId>) {
+		let mut seen = HashSet::new();
+		for id in touched {
+			if !seen.insert(id) {
+				continue;
+			}
+			match self.history.row(id) {
+				Some(row) => rows.history_put.push((id, row.clone())),
+				None => rows.history_del.push(id),
+			}
+		}
 	}
 	/// Receives a Chunk which it validates & links, returns the list of users for which access changed
 	///
@@ -307,6 +341,8 @@ impl DB {
 		}
 
 		let diff_users;
+		// The record being replaced, whole — history's step back
+		let was;
 		// let diff_props;
 		match self.chunks.get(&chunk.chunk().id).cloned() {
 			Some(chunk_old) => {
@@ -320,6 +356,7 @@ impl DB {
 
 				// Find diff, link and insert
 				diff_users = chunk_old.access_diff(Some(&chunk));
+				was = Some(chunk_old.chunk().clone());
 				// diff_props = chunk_old.props_diff(Some(&chunk));
 			},
 			_ => {
@@ -329,6 +366,7 @@ impl DB {
 
 				// Find diff, link and insert
 				diff_users = chunk.access_diff(None);
+				was = None;
 				// diff_props = chunk.props_diff(None);
 			},
 		}
@@ -343,23 +381,31 @@ impl DB {
 
 		self.chunks.insert(id, chunk);
 
-		// Write-through: the stored post-state (owner set, `modified`
-		// stamped), whole — so a replayed `ChunkSet` is an upsert
+		// The stored post-state (owner set, `modified` stamped), whole
+		let stored = self
+			.chunks
+			.get(&id)
+			.unwrap()
+			.read()
+			.unwrap()
+			.chunk()
+			.clone();
+		let mut rows = Rows {
+			chunks_put: vec![stored.clone()],
+			..Default::default()
+		};
+		// A replaced value is a step back, in the same commit as the value
+		// that replaced it — the two never disagree on disk
+		if was.is_some_and(|was| self.history.supersede(was, &stored, user)) {
+			self.restate_history(&mut rows, vec![id]);
+		}
+
+		// Write-through: the row, and a `ChunkSet` carried whole so a
+		// replay is an upsert (and folds the same history step)
 		if self.spine.is_some() {
-			let stored = self
-				.chunks
-				.get(&id)
-				.unwrap()
-				.read()
-				.unwrap()
-				.chunk()
-				.clone();
 			self.commit(
-				super::spine::Rows {
-					chunks_put: vec![stored.clone()],
-					..Default::default()
-				},
-				vec![super::spine::Op::ChunkSet {
+				rows,
+				vec![Op::ChunkSet {
 					chunk: Box::new(stored),
 				}],
 				user,
@@ -367,6 +413,101 @@ impl DB {
 		}
 
 		Ok(diff_users)
+	}
+
+	/// **The steps back a user may take on a note, newest first.**
+	///
+	/// A live note answers to whoever can read it. A deleted one — the
+	/// trash — answers to whoever could read the record the delete took,
+	/// which is the only access it has left. `NotFound` is a note with no
+	/// history in the window, or none at all; the two are deliberately
+	/// indistinguishable, because to the asker they are.
+	pub fn history(&self, id: ChunkId, user: &str) -> Result<Vec<&Step>, DbError> {
+		// public assertion: the door is by id and by value, never by history
+		if user == "public" {
+			return Err(DbError::AuthError);
+		}
+		let steps: Vec<&Step> = self.history.steps(id).collect();
+		let Some(newest) = steps.first() else {
+			return Err(DbError::NotFound);
+		};
+		let allowed = match self.chunks.get(&id) {
+			Some(live) => live.read().unwrap().has_access(&user.into()),
+			None => DBChunk::from(newest.was.clone()).has_access(&user.into()),
+		};
+		if !allowed {
+			return Err(DbError::AuthError);
+		}
+		Ok(steps)
+	}
+
+	/// The listing shape of [`DB::history`].
+	pub fn history_views(&self, id: ChunkId, user: &str) -> Result<Vec<StepView>, DbError> {
+		Ok(
+			self
+				.history(id, user)?
+				.into_iter()
+				.enumerate()
+				.map(|(n, step)| StepView::new(n, step))
+				.collect(),
+		)
+	}
+
+	/// **The trash: notes that were deleted and are still within the
+	/// window, newest delete first** — one row each, the step `restore`
+	/// brings back. Only the user's own: a deleted note has no `share:`
+	/// line anyone can still edit, so its owner is who gets to say.
+	pub fn trash(&self, user: &str) -> Vec<StepView> {
+		if user == "public" {
+			return vec![];
+		}
+		let mut rows: Vec<StepView> = self
+			.history
+			.ids()
+			.filter(|id| !self.chunks.contains_key(id))
+			.filter_map(|id| self.history.steps(id).next())
+			.filter(|step| step.was.owner == user)
+			.map(|step| StepView::new(0, step))
+			.collect();
+		rows.sort_by_key(|row| std::cmp::Reverse(row.at));
+		rows
+	}
+
+	/// **Restore is a new version, never a rewrite of history.** Step `n`
+	/// (`0` = the newest, what `undo` means) becomes the note's value
+	/// through the same door every edit takes, so the value it replaces is
+	/// itself the next step back — undo an undo and you are where you were.
+	///
+	/// A live note restores for anyone who may write it. A deleted note
+	/// comes back for its owner only, with its id, owner and `created`
+	/// intact, so every link to it works again.
+	pub fn restore_chunk(
+		&mut self,
+		id: ChunkId,
+		n: usize,
+		user: &str,
+	) -> Result<ChunkUpdate, DbError> {
+		let was = self
+			.history(id, user)?
+			.get(n)
+			.map(|step| step.was.clone())
+			.ok_or(DbError::NotFound)?;
+		if self.chunks.contains_key(&id) {
+			// The value the write would replace is what `update_chunk` diffs
+			// against; the write itself checks the caller may make it
+			return self.update_chunk(DBChunk::from((id, was.value.as_str())), user);
+		}
+		if was.owner != user {
+			return Err(DbError::AuthError);
+		}
+		let value = was.value.clone();
+		let back = DBChunk::from(Chunk {
+			modified: get_secs(),
+			..was
+		});
+		let users_to_notify = self.set_chunk(back, user)?;
+		let db_chunk = self.get_chunk(id, user).ok_or(DbError::NotFound)?;
+		Ok((users_to_notify, diff_calc("", &value), db_chunk))
 	}
 
 	/// Chunk update called by socket, adds `diff` information to returned Result
@@ -499,6 +640,7 @@ impl From<DBData> for DB {
 		let mut db = Self {
 			chunks,
 			ops: data.ops,
+			history: data.history,
 			spine: None,
 		};
 		db.link_all().unwrap();
@@ -517,6 +659,7 @@ impl From<&DB> for DBData {
 				.map(|v| v.read().unwrap().chunk().clone())
 				.collect(),
 			ops: db.ops.clone(),
+			history: db.history.clone(),
 		}
 	}
 }

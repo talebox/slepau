@@ -32,6 +32,7 @@ use dacru::{
 	adopt,
 	canon::TreeRoom,
 	facets::{FacetRooms, NodeFacets},
+	history,
 	hosts::HostsRoom,
 	ingest, node_url, rehearse, watch,
 };
@@ -115,8 +116,24 @@ enum Cmd {
 	/// Prefetch a file's payload under the quota (arrives with the media
 	/// room, M3)
 	Pin { path: PathBuf },
-	/// The explicit delete verb — asks first, because there's no trash yet
+	/// The explicit delete verb — asks first. The note stays in your
+	/// node's trash for 30 days: `dacru history` lists it, `dacru restore
+	/// <id>` brings it back
 	Rm { path: PathBuf },
+	/// A note's steps back, newest first — or, with no path, your trash:
+	/// what you deleted lately and can still bring back
+	History { path: Option<PathBuf> },
+	/// Back one step: the note is what it was before the last edit. An
+	/// undo is a new version, so undoing it again puts you right back
+	Undo { path: PathBuf },
+	/// Pick a step from `dacru history <path>`, or bring a deleted note
+	/// back by its id
+	Restore {
+		path: PathBuf,
+		/// The step to go back to (`0` is the newest, what `undo` takes)
+		#[arg(long, default_value_t = 0)]
+		to: usize,
+	},
 }
 
 fn main() {
@@ -138,14 +155,20 @@ fn main() {
 			2
 		},
 		Cmd::Rm { path } => rm(&path),
+		Cmd::History { path } => history::run(&data, path.as_deref()),
+		Cmd::Undo { path } => history::undo(&data, &path),
+		Cmd::Restore { path, to } => history::restore(&data, &path, to),
 	};
 	std::process::exit(code);
 }
 
-/// The explicit delete verb. Until history lands, a root-level delete is
-/// the one destructive act — so this one asks.
+/// The explicit delete verb. A root-level delete is still the one act
+/// that takes a whole note off the tree — so this one asks — but it is no
+/// longer the end: the owner keeps it for 30 days (`dacru history`).
 fn rm(path: &std::path::Path) -> i32 {
-	println!("This deletes the note for real — there's no trash yet.");
+	println!(
+		"This deletes the note. Your node keeps it 30 days — `dacru history` finds it."
+	);
 	print!("Type 'yes' to continue: ");
 	io::stdout().flush().ok();
 	let answer = io::stdin().lock().lines().next();

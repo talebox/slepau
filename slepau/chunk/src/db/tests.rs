@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use common::utils::DbError;
 use serde_json::{Value, json};
 
 use super::{DB, GraphView, dbchunk::DBChunk};
@@ -603,3 +604,133 @@ fn linking() {
 // 		}
 // 	});
 // }
+
+// History: the steps back a note keeps, and what restoring one means
+
+use crate::db::chunk::ChunkId as Id;
+
+fn value_of(db: &DB, id: Id, user: &str) -> String {
+	db.get_chunk(id, user)
+		.unwrap()
+		.read()
+		.unwrap()
+		.chunk()
+		.value
+		.clone()
+}
+
+fn init_note(db: &mut DB, value: &str) -> Id {
+	let chunk: DBChunk = value.into();
+	let id = chunk.chunk().id;
+	db.set_chunk(chunk, "john").unwrap();
+	id
+}
+
+/// **Restore is a new version, never a rewrite of history.** Two edits
+/// leave two steps; undo (step 0) brings the value back and is itself the
+/// next step, so undoing the undo lands where you were.
+#[test]
+fn an_undo_is_a_new_version_and_undoes_itself() {
+	let mut db = DB::default();
+	let id = init_note(&mut db, "# Notes\none");
+	db.set_chunk((id, "# Notes\ntwo").into(), "john").unwrap();
+	db.set_chunk((id, "# Notes\nthree").into(), "john").unwrap();
+
+	let steps = db.history(id, "john").unwrap();
+	assert_eq!(steps.len(), 2, "two values were replaced");
+	assert_eq!(steps[0].was.value, "# Notes\ntwo", "newest first");
+	assert_eq!(steps[1].was.value, "# Notes\none");
+	assert_eq!(steps[0].by, "john");
+
+	// Undo: back to "two" — and "three" is now what step 0 remembers
+	db.restore_chunk(id, 0, "john").unwrap();
+	assert_eq!(value_of(&db, id, "john"), "# Notes\ntwo");
+	let steps = db.history(id, "john").unwrap();
+	assert_eq!(steps.len(), 3);
+	assert_eq!(steps[0].was.value, "# Notes\nthree");
+
+	// Undo the undo: forward again, still by adding, never by erasing
+	db.restore_chunk(id, 0, "john").unwrap();
+	assert_eq!(value_of(&db, id, "john"), "# Notes\nthree");
+	assert_eq!(db.history(id, "john").unwrap().len(), 4);
+
+	// A save that changed nothing is not a step
+	db.set_chunk((id, "# Notes\nthree").into(), "john").unwrap();
+	assert_eq!(db.history(id, "john").unwrap().len(), 4);
+
+	// Reaching past the window is NotFound, not a panic
+	assert!(matches!(
+		db.restore_chunk(id, 9, "john"),
+		Err(DbError::NotFound)
+	));
+}
+
+/// **A deleted note is a trash entry, not a hole.** It lists for its
+/// owner, restores under its old id with its `created` intact, and the
+/// restore leaves the trash.
+#[test]
+fn a_deleted_note_comes_back_from_the_trash_under_its_own_id() {
+	let mut db = DB::default();
+	let id = init_note(&mut db, "# Packing list\ntent");
+	let created = db
+		.get_chunk(id, "john")
+		.unwrap()
+		.read()
+		.unwrap()
+		.chunk()
+		.created;
+	assert!(db.trash("john").is_empty());
+
+	db.del_chunk(HashSet::from([id]), "john").unwrap();
+	assert!(db.get_chunk(id, "john").is_none());
+	let trash = db.trash("john");
+	assert_eq!(trash.len(), 1);
+	assert_eq!(trash[0].id, id);
+	assert_eq!(trash[0].title.as_deref(), Some("Packing list"));
+	assert_eq!(trash[0].by, "john");
+	assert!(db.trash("nina").is_empty(), "the trash is the owner's own");
+
+	db.restore_chunk(id, 0, "john").unwrap();
+	let back = db.get_chunk(id, "john").unwrap();
+	let back = back.read().unwrap();
+	assert_eq!(back.chunk().value, "# Packing list\ntent");
+	assert_eq!(back.chunk().owner, "john");
+	assert_eq!(back.chunk().created, created, "the same note, not a copy");
+	assert!(db.trash("john").is_empty(), "back means out of the trash");
+	// …and the delete is still a step it remembers
+	assert_eq!(db.history(id, "john").unwrap().len(), 1);
+}
+
+/// History answers to whoever can read the note; restoring a live note
+/// takes write access, and a deleted one only its owner brings back.
+#[test]
+fn history_keeps_the_notes_access_rules() {
+	let mut db = DB::default();
+	let id = init_note(&mut db, "# Notes\none\nshare: nina r, anna w");
+	db.set_chunk((id, "# Notes\ntwo\nshare: nina r, anna w").into(), "john")
+		.unwrap();
+
+	assert!(db.history(id, "nina").is_ok(), "a reader may look");
+	assert!(matches!(db.history(id, "poca"), Err(DbError::AuthError)));
+	assert!(matches!(db.history(id, "public"), Err(DbError::AuthError)));
+	assert!(
+		matches!(db.restore_chunk(id, 0, "nina"), Err(DbError::AuthError)),
+		"a reader may not restore"
+	);
+	assert!(db.restore_chunk(id, 0, "anna").is_ok(), "a writer may");
+	assert_eq!(
+		value_of(&db, id, "anna"),
+		"# Notes\none\nshare: nina r, anna w"
+	);
+
+	db.del_chunk(HashSet::from([id]), "john").unwrap();
+	assert!(
+		db.history(id, "nina").is_ok(),
+		"the last record still says who could read it"
+	);
+	assert!(
+		matches!(db.restore_chunk(id, 0, "anna"), Err(DbError::AuthError)),
+		"but only the owner brings it back"
+	);
+	assert!(db.restore_chunk(id, 0, "john").is_ok());
+}

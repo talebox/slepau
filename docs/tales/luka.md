@@ -118,8 +118,9 @@ old one. Nobody is woken up.
 - **Notes** — he starts moving lists and drafts out of six scattered
   apps. Every note has an address; a note can embed a photo, another
   note, anything.
-- **The gallery** — photos he uploads by hand, curated, warm: thumbnails
-  ready, shareable by link.
+- **The library** — his photos and videos on one timeline, by the day
+  they were taken. Albums on a shelf beside it — an album is a note,
+  pictures and words together — and any picture shareable by link.
 - **The log** — who did what, when, from which device. Quiet until it
   matters.
 
@@ -147,7 +148,14 @@ His notes are files now. `grep` works on them. `vim` works on them.
 
 ## The backup
 
-The real reason he came. One command per messy folder:
+The real reason he came. First the dry run — the same walk, nothing
+uploaded, nothing written — because a plan you can read beats a promise:
+
+```sh
+dacru rehearse ~/Pictures
+```
+
+Then one command per messy folder:
 
 ```sh
 dacru ingest ~/Pictures
@@ -161,8 +169,10 @@ The walk is deterministic and polite:
   hash, not by name;
 - `node_modules`, caches, venvs are skipped, **each with a receipt
   line** — every byte he didn't carry, accounted for;
-- a git clone with a remote is recorded as `remote + commit + dirty`
-  instead of shipped — it's reproducible, and the receipt says so.
+- a git clone isn't walked file by file — signed in, the whole repo goes
+  to the node's code shelf as one bundle, history and all, one receipt
+  line; offline it's recorded as `remote + commit + dirty` instead —
+  reproducible, and the receipt says so.
 
 The first terabyte is an overnight job. He kills it once by closing the
 lid; running it again picks up where it left off. The second run, weeks
@@ -173,9 +183,9 @@ later, takes minutes — almost everything already matches.
 
 ## The attic
 
-Where did it all go? **Not** into his gallery — that would have buried
-his fifty good photos under ninety thousand screenshots. Ingested files
-land in the **attic**: the archive wing, browsable, out of the way.
+Where did it all go? **Not** dumped over his fifty good photos —
+ninety thousand screenshots must not bury them. Ingested files land in
+the **attic**: the archive wing, browsable, out of the way.
 
 Two doors into it:
 
@@ -186,8 +196,12 @@ Two doors into it:
 - in the browser: the attic room — crumbs, folder listings, thumbnails
   on demand, tap to download the original. Works from any device.
 
-When a photo in the attic deserves the gallery: **"Add to gallery"** —
-one tap, zero bytes copied.
+Out of the way isn't hidden, though. A dated memory shows on the
+library's timeline under the day it was taken — the beach in 2009 right
+where it belongs — while the undated pile waits behind one count and
+the tax PDFs stay shelved. The photos that deserve more he puts in an
+album or shares, and that act alone warms them — thumbnails ready, zero
+bytes copied. There is no promote button; curation is the button.
 
 And beside the machine mirrors, `~/tale/tree/` — the canonical tree,
 writable. On a Sunday he drags a decade into shape with a file manager.
@@ -244,9 +258,9 @@ a household you can trust.
 
 ## Alone
 
-That's Luka's whole day now: notes in the mount, photos to the gallery,
-folders flowing to the box, receipts for everything else, a passphrase
-on paper in two rooms.
+That's Luka's whole day now: notes in the mount, photos on the
+timeline, folders flowing to the box, receipts for everything else, a
+passphrase on paper in two rooms.
 
 But look at the map: **one box**. His laptop — and a laptop travels 🚗.
 Every copy under one roof, and the roof has a rucksack.

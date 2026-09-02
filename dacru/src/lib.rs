@@ -16,12 +16,15 @@
 //! two-machine gates drive its syscalls directly. So do the [`facets`]
 //! rooms (M4's render), the [`adopt`] ceremony's mechanics (M6) and the
 //! [`watch`] passes (M7) — each testable in-crate with no kernel and no
-//! node in the loop.
+//! node in the loop. [`history`] (undo, restore, the trash) is the same
+//! kind of one-shot verb as adopt: a path map and a door, no mount of its
+//! own.
 
 pub mod adopt;
 pub mod canon;
 pub(crate) mod clock;
 pub mod facets;
+pub mod history;
 pub mod hosts;
 pub mod ingest;
 pub mod rehearse;

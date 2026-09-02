@@ -262,6 +262,42 @@ fn dispatch(
 						(&ChunkView::from((v, user.as_str(), ViewType::Edit)).badge(&badges)).into(),
 					));
 				}
+			} else if piece == Some("history") {
+				// The steps back: `chunks/<id>/history` lists them, `…/<n>`
+				// reads one's value, and `…/<n>` with any value restores it —
+				// a new version through the ordinary edit door, never a
+				// rewrite of what came before (`db::history`)
+				let Some(n) = res.pop_front() else {
+					return match db.read().unwrap().history_views(id, user) {
+						Ok(views) => Ok(Some((&json!(views)).into())),
+						Err(err) => Ok(Some((MessageType::Error, &format!("{err:?}")).into())),
+					};
+				};
+				let Ok(n) = n.parse::<usize>() else {
+					return Err(format!("'{n}' is not a step back"));
+				};
+				if m.value.is_none() {
+					let db = db.read().unwrap();
+					return match db.history(id, user) {
+						Ok(steps) => match steps.get(n) {
+							Some(step) => Ok(Some((&json!(step.was.value)).into())),
+							None => Ok(Some((MessageType::Error, &"NotFound".to_string()).into())),
+						},
+						Err(err) => Ok(Some((MessageType::Error, &format!("{err:?}")).into())),
+					};
+				}
+				return match db.write().unwrap().restore_chunk(id, n, user) {
+					Ok((users_to_notify, diff, db_chunk)) => {
+						broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
+						conf().notify_saved();
+						log_actor_id("chunk_restore", ip.0, user, id.inner().into());
+						Ok(Some(MessageType::Ok.into()))
+					},
+					Err(err) => {
+						log_actor_id("chunk_restore_error", ip.0, user, id.inner().into());
+						Ok(Some((MessageType::Error, &format!("{err:?}")).into()))
+					},
+				};
 			}
 
 			return Ok(Some((MessageType::Error, &"NotFound".to_string()).into()));
@@ -282,6 +318,9 @@ fn dispatch(
 			return Ok(Some((&get_notes()).into()));
 		} else if piece == Some("conflicts") {
 			return Ok(Some((&get_conflicts()).into()));
+		} else if piece == Some("trash") {
+			// What the user deleted lately, still within the window
+			return Ok(Some((&json!(db.read().unwrap().trash(user))).into()));
 		} else if piece == Some("well") {
 			return Ok(Some((&get_subtree(root_id, ViewType::Well)).into()));
 		} else if piece == Some("graph") {
@@ -1664,6 +1703,134 @@ mod tests {
 
 		// Access didn't change, so no "chunks" list ping
 		assert!(rx.try_recv().is_err());
+	}
+
+	/// The steps back over the socket: the list, one step's value, and a
+	/// restore that broadcasts like any edit — the mount refreshes the
+	/// file the same way it does for every other write.
+	#[test]
+	fn history_lists_reads_and_restores_over_the_socket() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		let edit = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some("# Notes\nHello :)\nshare: nina r".into()),
+			..Default::default()
+		};
+		dispatch(edit, &ctx, &db, &user("john"), test_ip()).unwrap();
+		while rx.try_recv().is_ok() {}
+
+		// The list, newest first — nina reads it too
+		let r = dispatch(
+			msg(&format!("chunks/{id}/history")),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let steps = value_json(&r);
+		assert_eq!(steps.as_array().unwrap().len(), 1);
+		assert_eq!(steps[0]["n"], json!(0));
+		assert_eq!(steps[0]["by"], json!("john"));
+		assert_eq!(steps[0]["title"], json!("Notes"));
+
+		// One step's value, the way `chunks/<id>/value` answers
+		let r = dispatch(
+			msg(&format!("chunks/{id}/history/0")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r), json!("# Notes\nshare: nina r"));
+
+		// Nobody else sees it at all
+		let r = dispatch(
+			msg(&format!("chunks/{id}/history")),
+			&ctx,
+			&db,
+			&user("poca"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+
+		// A restore: any value on the step's resource
+		let restore = SocketMessage {
+			resource: format!("chunks/{id}/history/0"),
+			value: Some("".into()),
+			..Default::default()
+		};
+		let r = dispatch(restore, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Ok));
+		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		// …broadcast like the edit it is: the diff, then the view
+		let diff = rx.try_recv().unwrap();
+		assert_eq!(diff.message.resource, format!("chunks/{id}/value/diff"));
+		let view = rx.try_recv().unwrap();
+		assert_eq!(view.message.resource, format!("chunks/{id}"));
+		// …and it is itself a step back now
+		let r = dispatch(
+			msg(&format!("chunks/{id}/history")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r).as_array().unwrap().len(), 2);
+	}
+
+	/// `views/trash`: a delete is the newest step of a note that is gone,
+	/// listed for its owner, and gone from the list once it is back.
+	#[test]
+	fn views_trash_lists_what_was_deleted() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(msg("views/trash"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r), json!([]));
+
+		db.write()
+			.unwrap()
+			.del_chunk(HashSet::from([id]), "john")
+			.unwrap();
+		let r = dispatch(msg("views/trash"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let rows = value_json(&r);
+		assert_eq!(rows.as_array().unwrap().len(), 1);
+		assert_eq!(rows[0]["id"], json!(id.to_quint()));
+		assert_eq!(rows[0]["title"], json!("Notes"));
+		// nina could read it; the trash is still john's own
+		let r = dispatch(msg("views/trash"), &ctx, &db, &user("nina"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r), json!([]));
+
+		let restore = SocketMessage {
+			resource: format!("chunks/{id}/history/0"),
+			value: Some("".into()),
+			..Default::default()
+		};
+		let r = dispatch(restore, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Ok));
+		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		let r = dispatch(msg("views/trash"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r), json!([]));
 	}
 
 	#[test]

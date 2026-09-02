@@ -347,6 +347,72 @@ pub async fn chunks_del(
 	Ok(())
 }
 
+/// The steps back on one note, newest first — `GET /history/{id}`. The
+/// same rows the socket's `chunks/<id>/history` answers; see `db::history`.
+pub async fn history_get(
+	Path(id): Path<ChunkId>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	Ok(Json(
+		db.read().unwrap().history_views(id, &user_claims.user)?,
+	))
+}
+
+/// One step's value, as it was — `GET /history/{id}/{n}`.
+pub async fn history_step_get(
+	Path((id, n)): Path<(ChunkId, usize)>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	let db = db.read().unwrap();
+	let steps = db.history(id, &user_claims.user)?;
+	let step = steps.get(n).ok_or(DbError::NotFound)?;
+	Ok(Json(step.was.value.clone()))
+}
+
+/// Restore step `n` — `POST /history/{id}/{n}`. A new version through the
+/// ordinary edit door (or, for a deleted note, its owner's re-creation
+/// under the same id), so the value it replaces is the next step back.
+pub async fn history_restore(
+	Path((id, n)): Path<(ChunkId, usize)>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_r): Extension<ResourceSender>,
+	ip: ClientIp,
+) -> Result<impl IntoResponse, DbError> {
+	let (users_to_notify, _, chunk) =
+		db.write()
+			.unwrap()
+			.restore_chunk(id, n, &user_claims.user)?;
+	crate::serve::conf().notify_saved();
+	log_actor_id("chunk_restore", ip.0, &user_claims.user, id.inner().into());
+
+	// Everyone who can see it gets the new value; anyone whose access
+	// moved (a note back from the trash is news to all its readers) gets
+	// the list ping
+	let users = chunk.read().unwrap().access_users();
+	tx_r
+		.send(ResourceMessage::from((
+			format!("chunks/{id}").as_str(),
+			users,
+			&ChunkView::from((chunk, user_claims.user.as_str())),
+		)))
+		.ok();
+	tx_r
+		.send(ResourceMessage::from(("chunks", users_to_notify)))
+		.ok();
+	Ok(())
+}
+
+/// What the caller deleted lately and can still bring back — `GET /trash`.
+pub async fn trash_get(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	Ok(Json(db.read().unwrap().trash(&user_claims.user)))
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{

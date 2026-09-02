@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
-use self::{chunk::ChunkId, ops::OpRing};
+use self::{chunk::ChunkId, history::History, ops::OpRing};
 
 /// Graphview allows for a tree structure to be represented
 /// - If there's a GraphView, there's a value
@@ -30,6 +30,8 @@ pub struct DB {
 	// by_owner: DBMap<String, Vec<LockedWeak<dbchunk::DBChunk>>>,
 	/// Ops we've already applied, so a replay can't double-apply
 	ops: OpRing,
+	/// The steps back each note keeps — undo's window, and the trash
+	history: History,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
 	/// unit tests' DB, and exactly what a savefile-era DB was.
 	spine: Option<Arc<spine::Spine>>,
@@ -47,6 +49,8 @@ pub mod dbchunk;
 /// Public because [`def::DBData`] **is** what a pool snapshot contains, and
 /// [`crate::canon`] reads one back out rather than restating its fields.
 pub mod def;
+/// Note history: the retention window behind undo and the trash.
+pub mod history;
 pub mod ops;
 /// The spine (docs/persistence.md, step 3): redb as chunk's truth on
 /// disk, behind the same [`DB`] API — the schema, the boot ladder, the

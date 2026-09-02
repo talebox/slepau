@@ -52,6 +52,7 @@ use super::{
 	DB,
 	chunk::{Chunk, ChunkId},
 	def::DBData,
+	history::HistoryRow,
 	ops::{OpOutcome, RingRow},
 };
 
@@ -67,6 +68,10 @@ const CHUNKS: TableDefinition<u32, &[u8]> = TableDefinition::new("chunks");
 /// truth and rides checkpoints inside [`DBData`]; the op-log carries its
 /// deltas ([`Op::RingRecord`]).
 const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
+/// `id → HistoryRow` (JSON) — one row per note with steps back in the
+/// window (`super::history`). Restated whole on every step, like the
+/// ring; no op of its own, because it folds out of `ChunkSet`/`ChunkDel`.
+const HISTORY: TableDefinition<u32, &[u8]> = TableDefinition::new("history");
 
 /// Where the spine lives: beside the savefile the box used to write —
 /// `CHUNK_DB_PATH`'s folder, `chunk.spine.redb`.
@@ -85,11 +90,19 @@ pub struct Rows {
 	pub chunks_del: Vec<ChunkId>,
 	/// A user's whole ring row, restated post-record.
 	pub ring_put: Vec<(String, RingRow)>,
+	/// A note's whole history row, restated post-step.
+	pub history_put: Vec<(ChunkId, HistoryRow)>,
+	/// A note whose history the window emptied.
+	pub history_del: Vec<ChunkId>,
 }
 
 impl Rows {
 	fn is_empty(&self) -> bool {
-		self.chunks_put.is_empty() && self.chunks_del.is_empty() && self.ring_put.is_empty()
+		self.chunks_put.is_empty()
+			&& self.chunks_del.is_empty()
+			&& self.ring_put.is_empty()
+			&& self.history_put.is_empty()
+			&& self.history_del.is_empty()
 	}
 }
 
@@ -101,8 +114,16 @@ impl Rows {
 pub enum Op {
 	/// A note created or edited — carried whole.
 	ChunkSet { chunk: Box<Chunk> },
-	/// A note deleted; the owner rides for the audit trail.
-	ChunkDel { id: ChunkId, owner: String },
+	/// A note deleted; the owner rides for the audit trail, and the clock
+	/// so a replay stamps the trash entry the way the writer did. Absent
+	/// from entries written before there was a trash: those fold to a
+	/// step at `0`, which the next sweep lets go.
+	ChunkDel {
+		id: ChunkId,
+		owner: String,
+		#[serde(default)]
+		at: u64,
+	},
 	/// One outcome recorded in a user's dedupe ring — the delta, replayed
 	/// through the same append-and-trim the writer ran.
 	RingRecord {
@@ -129,13 +150,27 @@ impl DBData {
 	/// applies its ops-since through here; [`crate::canon`] does the same
 	/// to answer what the writer held. Never writes through — replay is
 	/// not a new mutation to journal.
-	pub fn apply(&mut self, op: &Op) {
+	///
+	/// `actor` is the entry's — who made the move — because history names
+	/// them, and the op body doesn't carry it twice.
+	pub fn apply(&mut self, op: &Op, actor: &str) {
 		match op {
 			Op::ChunkSet { chunk } => match self.chunks.iter_mut().find(|c| c.id == chunk.id) {
-				Some(held) => *held = (**chunk).clone(),
+				Some(held) => {
+					// The same step the writer recorded: a replaced value is
+					// history, an unchanged one is not
+					let was = std::mem::replace(held, (**chunk).clone());
+					self.history.supersede(was, chunk, actor);
+				},
 				None => self.chunks.push((**chunk).clone()),
 			},
-			Op::ChunkDel { id, .. } => self.chunks.retain(|c| c.id != *id),
+			Op::ChunkDel { id, at, .. } => {
+				if let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
+					let was = self.chunks.remove(at_);
+					self.history.delete(was, *at, actor);
+					self.history.sweep(*at);
+				}
+			},
 			Op::RingRecord {
 				user,
 				op_id,
@@ -175,6 +210,15 @@ impl Schema for ChunkSchema {
 				.insert(user.as_str(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
+		let mut history = txn.open_table(HISTORY).map_err(|e| err(&e))?;
+		for id in &rows.history_del {
+			history.remove(id.inner()).map_err(|e| err(&e))?;
+		}
+		for (id, row) in &rows.history_put {
+			history
+				.insert(id.inner(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		Ok(())
 	}
 
@@ -196,6 +240,12 @@ impl Schema for ChunkSchema {
 				.insert(user.as_str(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
+		let mut history = txn.open_table(HISTORY).map_err(|e| err(&e))?;
+		for (id, row) in data.history.rows() {
+			history
+				.insert(id.inner(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		let verify = [
 			(
 				"chunks",
@@ -206,6 +256,11 @@ impl Schema for ChunkSchema {
 				"op_ring",
 				ring.len().map_err(|e| err(&e))?,
 				data.ops.rows().len(),
+			),
+			(
+				"history",
+				history.len().map_err(|e| err(&e))?,
+				data.history.rows().len(),
 			),
 		];
 		for (table, got, expected) in verify {
@@ -239,28 +294,51 @@ impl Schema for ChunkSchema {
 				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
 			);
 		}
+		// A spine from before there was history has no table; that is an
+		// empty window, not an error
+		if let Ok(history) = txn.open_table(HISTORY) {
+			for row in history.range::<u32>(..).map_err(|e| err(&e))? {
+				let (k, v) = row.map_err(|e| err(&e))?;
+				data.history.set_row(
+					ChunkId::from(k.value()),
+					serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+				);
+			}
+		}
 		Ok(data)
 	}
 
-	fn tables() -> &'static [&'static str] { &["chunks", "op_ring"] }
+	fn tables() -> &'static [&'static str] { &["chunks", "op_ring", "history"] }
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		match name {
 			"chunks" => txn.open_table(CHUNKS).map_err(|e| err(&e))?.len(),
 			"op_ring" => txn.open_table(OP_RING).map_err(|e| err(&e))?.len(),
+			"history" => match txn.open_table(HISTORY) {
+				Ok(table) => table.len(),
+				Err(_) => return Ok(0),
+			},
 			_ => return Err(format!("chunk has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
 	}
 
-	/// `cat <id>`: a note by its quint, else a user's dedupe ring by name —
-	/// the things a human asks a stopped box about.
+	/// `cat <id>`: a note by its quint — or, when the note is gone, its
+	/// trash entry — else a user's dedupe ring by name: the things a human
+	/// asks a stopped box about.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		if let Ok(quint) = id.parse::<ChunkId>() {
 			let chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
 			if let Some(row) = chunks.get(quint.inner()).map_err(|e| err(&e))? {
+				return serde_json::from_slice(row.value())
+					.map(Some)
+					.map_err(|e| err(&e));
+			}
+			if let Ok(history) = txn.open_table(HISTORY)
+				&& let Some(row) = history.get(quint.inner()).map_err(|e| err(&e))?
+			{
 				return serde_json::from_slice(row.value())
 					.map(Some)
 					.map_err(|e| err(&e));
@@ -317,6 +395,15 @@ pub fn load(spine: Spine) -> DB {
 	);
 	let mut db = DB::from(data);
 	db.spine = Some(Arc::new(spine));
+	// The window moves with the clock even while nobody writes: whatever
+	// it no longer covers goes now, rows and all — no op, a sweep isn't a
+	// move anyone made
+	let swept = db.history.sweep(common::utils::get_secs());
+	if !swept.is_empty() {
+		let mut rows = Rows::default();
+		db.restate_history(&mut rows, swept);
+		db.commit(rows, vec![], ChunkSchema::SERVICE);
+	}
 	db
 }
 
@@ -342,7 +429,7 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 fn ladder(conf: &'static Conf) -> DB {
 	let (mut data, ops) = common::spine::boot::ladder::<ChunkSchema>(conf);
 	for entry in &ops {
-		data.apply(&entry.op);
+		data.apply(&entry.op, &entry.actor);
 	}
 	DB::from(data)
 }
@@ -431,16 +518,31 @@ mod tests {
 			"the ring row rode too — a restored owner still refuses to double-apply"
 		);
 
-		// …and a mutation after the load writes through like any other
+		// …and a mutation after the load writes through like any other —
+		// an edit's step back included, in the `history` table beside it
 		let mut db = db;
 		db.set_chunk("# After the transplant\n".into(), "nina")
 			.unwrap();
+		let edited = ids_of(&db, "nina")[0];
+		db.set_chunk(
+			(edited, "# After the transplant\nand an edit").into(),
+			"nina",
+		)
+		.unwrap();
 		db.op_record("nina", "dabab_babab", outcome());
 		let again = canonical(&DBData::from(&db));
 		drop(db);
 		let reloaded = load(spine_at(&dir));
 		assert_eq!(canonical(&DBData::from(&reloaded)), again);
 		assert!(reloaded.op_seen("nina", "dabab_babab").is_some());
+		let steps = reloaded.history(edited, "nina").unwrap();
+		assert_eq!(steps.len(), 1, "the step back survived the reboot");
+		assert_eq!(steps[0].was.value, "# After the transplant\n");
+		let ls = reloaded.spine().unwrap().ls().unwrap();
+		assert!(
+			ls.contains(&("history".to_string(), 1)),
+			"one row, the edited note's: {ls:?}"
+		);
 	}
 
 	/// The op-log's promise: the ops a writer journaled, replayed into a
@@ -455,8 +557,11 @@ mod tests {
 		// One of everything the log records: create, edit, ring, delete
 		db.set_chunk("# Todo\n".into(), "nina").unwrap();
 		db.set_chunk("# Doomed\n".into(), "nina").unwrap();
-		let ids = ids_of(&db, "nina");
-		let edited = ids[0];
+		// Ids are minted at random, so pick by value rather than by order
+		let edited = ids_of(&db, "nina")
+			.into_iter()
+			.find(|id| db.get_chunk_(*id).unwrap().read().unwrap().chunk().value == "# Todo\n")
+			.unwrap();
 		db.set_chunk((edited, "# Todo\nbuy a tent").into(), "nina")
 			.unwrap();
 		db.op_record("nina", "babab_dabab", outcome());
@@ -476,12 +581,22 @@ mod tests {
 
 		let mut fresh = DBData::default();
 		for entry in &ops {
-			fresh.apply(&entry.op);
+			fresh.apply(&entry.op, &entry.actor);
 		}
 		assert_eq!(
 			canonical(&fresh),
 			canonical(&DBData::from(&db)),
 			"the log replays to the writer's state"
+		);
+		// History has no op of its own: it is a fold of the edit and the
+		// delete above, and the fold names who moved
+		assert!(!fresh.history.is_empty(), "the replay folded history too");
+		let step = fresh.history.steps(doomed).next().unwrap();
+		assert_eq!(step.was.value, "# Doomed\n");
+		assert_eq!(step.by, "nina");
+		assert_eq!(
+			fresh.history.steps(edited).next().unwrap().was.value,
+			"# Todo\n"
 		);
 	}
 }

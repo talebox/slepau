@@ -108,31 +108,31 @@ test("the conscience line stays one bounded sentence, whatever the batch", () =>
 			titles: ["Trip plan", "Recipes"],
 			more: 1,
 		}),
-		'3 of them live in notes: "Trip plan", "Recipes" …and 1 more. Those spots will show a hole.'
+		'3 of them live in notes: "Trip plan", "Recipes" …and 1 more. They\'ll stay there — this only clears your library.'
 	)
 	// One file, one note
 	assert.equal(
 		claims_line({ count: 1, claimed: 1, titles: ["Trip plan"] }),
-		'It lives in a note: "Trip plan". That spot will show a hole.'
+		'It lives in a note: "Trip plan". It\'ll stay there — this only clears your library.'
 	)
 	// Every file claimed
 	assert.equal(
 		claims_line({ count: 2, claimed: 2, titles: ["Trip plan"] }),
-		'All of them live in notes: "Trip plan". Those spots will show a hole.'
+		'All of them live in notes: "Trip plan". They\'ll stay there — this only clears your library.'
 	)
 	// Someone else's notes never leak a title
 	assert.equal(
 		claims_line({ count: 5, claimed: 2, titles: ["Recipes", null, null] }),
-		'2 of them live in notes: "Recipes", 2 notes you can\'t see. Those spots will show a hole.'
+		'2 of them live in notes: "Recipes", 2 notes you can\'t see. They\'ll stay there — this only clears your library.'
 	)
 	// Claimed by something that isn't a note at all
 	assert.equal(
 		claims_line({ count: 5, claimed: 3, titles: [], more: 1 }),
-		"3 of them are still in use. Those spots will show a hole."
+		"3 of them are still in use. They'll stay there — this only clears your library."
 	)
 	assert.equal(
 		claims_line({ count: 1, claimed: 1, titles: [], more: 1 }),
-		"It's still in use. That spot will show a hole."
+		"It's still in use. It'll stay there — this only clears your library."
 	)
 })
 

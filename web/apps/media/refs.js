@@ -75,6 +75,10 @@ export const delete_ask = (count) =>
  * The conscience line under it. `titles` are the named notes' names —
  * `null` where the ask refused (someone else's note). Bounded whatever
  * the batch was: names arrive already capped, the rest is one number.
+ *
+ * The tail tells the truth the registry keeps (docs/anchor.md): a claim
+ * keeps the record alive, so deleting here only clears your library —
+ * the notes and albums keep their pictures. No holes.
  */
 export function claims_line({ count, claimed, titles = [], more = 0 }) {
 	if (!claimed) return ""
@@ -84,8 +88,10 @@ export function claims_line({ count, claimed, titles = [], more = 0 }) {
 		names.push(
 			unseen === 1 ? "a note you can't see" : `${unseen} notes you can't see`
 		)
-	const hole =
-		claimed === 1 ? "That spot will show a hole." : "Those spots will show a hole."
+	const stays =
+		claimed === 1
+			? "It'll stay there — this only clears your library."
+			: "They'll stay there — this only clears your library."
 	if (!names.length) {
 		const who =
 			count === 1
@@ -93,7 +99,7 @@ export function claims_line({ count, claimed, titles = [], more = 0 }) {
 				: claimed === count
 					? "All of them are"
 					: `${claimed} of them are`
-		return `${who} still in use. ${hole}`
+		return `${who} still in use. ${stays}`
 	}
 	const who =
 		count === 1
@@ -103,7 +109,7 @@ export function claims_line({ count, claimed, titles = [], more = 0 }) {
 				: `${claimed} of them live`
 	const where = claimed === 1 && names.length === 1 && !more ? "a note" : "notes"
 	const tail = more ? ` …and ${more} more.` : "."
-	return `${who} in ${where}: ${names.join(", ")}${tail} ${hole}`
+	return `${who} in ${where}: ${names.join(", ")}${tail} ${stays}`
 }
 
 /** Where a spot's link walks: the Attic, at its folder. */

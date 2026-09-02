@@ -1,37 +1,25 @@
-# Luka's box
+# Luka -> nivid_barop
 
-## The itch
+My cloud drive's rent went up again 😔. 20 years of photos live in it, and a folder literally named `SORT_ME_2019`.
 
-Luka has a laptop running Arch, a cloud drive whose rent went up again
-📈, and twenty years of photos spread across it, two dead externals, and
-a folder literally named `SORT_ME_2019`.
+One evening the cloud mails me: <u>storage almost full, upgrade now.</u>
 
-One evening the cloud mails him: *storage almost full, upgrade now.* He
-doesn't upgrade. He goes looking for the thing he's half-believed should
-exist all along — his things, on his hardware, organized once, leaving
-him a way out at any moment. A forum thread points at **talebox**: one
-binary, your own roof.
+No. I refuse to pay my datacenter overlords one more cent.
 
-> The pitch that lands: not "sync", not "NAS". *A household for your
-> things.*
+So I go looking for the thing I've half-believed should exist all along — **my things, everywhere, all at once**. A forum thread points at **talebox**: a single binary.
+
+> The pitch that lands: not "sync", not "NAS". *A household for your things.*
 
 ## One binary
 
-Talebox is one file. No database to stand up, no reverse proxy to
-configure, no YAML. He downloads it and makes it runnable:
+I download it and make it runnable:
 
 ```sh
 curl -LO https://talebox.example/get/talebox
 chmod +x talebox
 ```
 
-That binary carries the whole box: accounts, notes, photos, the
-activity log — and it routes itself. The front door is the binary.
-
 ## First boot
-
-He runs it in a terminal, because the first run is a **ceremony** and a
-ceremony needs a human:
 
 ```sh
 ./talebox
@@ -40,54 +28,42 @@ ceremony needs a human:
 ```text
 Welcome to Talebox!
 
-Lets setup your tale :)
+Let's set up your tale :)
 
-1) New household (mint fresh keys + a recovery kit)
-2) Join an existing household (you have an invite link)
-3) Restore from a recovery kit (the household was lost)
-Type 1, 2, or 3: 1
-```
+1) New
+2) Join (with an invite)
+3) Restore
+What do we do?: 1
 
-He's first, so: `1`. Keys are minted, the household's document is
-signed — epoch 1, one box, his. Then the box asks who holds it:
+Who are you?
+User: luka
+Pass:
 
-```text
-Your account — the box's first admin.
-Everyone else joins by invite link, later, from your desk.
-Username: luka
-Password:
-```
+Recovery ceremony.
+  o  o  o
+ /|\/|\/|\
+  \ 🔥 /
+ o \ | / o
 
-And then the one question that must not be skimmed:
 
-```text
-Recovery ceremony — sealing your keys into a kit.
-A passphrase will be generated and printed once.
-It is the only way to recover your tale if the hardware is lost.
-
-Write it on paper, TWICE.
+Write it on 2 papers... so... TWICE.
+If a fire were to happen, these words resurrect us.
 
 Passphrase:
   crayon mumble ostrich velvet napkin brook tundra eleven madly quartz
 
-Type 'yes' to continue: yes
-Recovery kit: sealed.
+Type 'got it' to continue: got it
 
-Front door: http://<this-box>:4000
-You're live, have fun!
+Recovery kit SEALED ◌──[✦]──◌
+
+Go here: http://<this-box>:4000
+
+We're live, have fun!
 ```
-
-Ten words, on paper, twice, in two rooms. The passphrase is generated,
-never invented — nobody's dog's name is guarding twenty years of photos.
-
-> If the laptop burns 🔥, the paper and a fresh binary bring the whole
-> tale back.
 
 ## A fixture
 
-A box should outlive terminal windows. The ceremony is done, so from now
-on talebox boots quietly — he gives it a systemd unit and a channel to
-follow:
+A box should outlive terminal windows — from now on it boots quietly, a fixture of the house:
 
 ```ini
 # ~/.config/systemd/user/talebox.service
@@ -96,6 +72,9 @@ Description=talebox — the household's box
 
 [Service]
 ExecStart=%h/bin/talebox
+# stable: the box updates itself. A new signed binary arrives, it restarts
+# into it; if the new one crash-loops, it rolls back on its own. Nobody is
+# woken up.
 Environment=TALEBOX_UPDATE=stable
 
 [Install]
@@ -106,34 +85,21 @@ WantedBy=default.target
 systemctl --user enable --now talebox
 ```
 
-`TALEBOX_UPDATE=stable` means the box watches the release shelf, fetches
-a new binary when one is signed, verifies it, and restarts itself into
-it — and if a new build crash-loops, it rolls itself back and boots the
-old one. Nobody is woken up.
-
 ## The browser
 
-`http://localhost:4000` — one page, his things behind it:
+`http://localhost:4000` — one page, my things behind it:
 
-- **Notes** — he starts moving lists and drafts out of six scattered
-  apps. Every note has an address; a note can embed a photo, another
-  note, anything.
-- **The library** — his photos and videos on one timeline, by the day
-  they were taken. Albums on a shelf beside it — an album is a note,
-  pictures and words together — and any picture shareable by link.
-- **The log** — who did what, when, from which device. Quiet until it
-  matters.
+- **Notes** — I start moving lists and drafts out of six scattered apps. Every note has an address; a note can embed a photo, another note, anything.
+- **The library** — my photos and videos on one timeline, by the day they were taken. Albums on a shelf beside it — an album is a note, pictures and words together — and any picture shareable by link.
+- **The log** — who did what, when, from which device. Quiet until it matters.
 
-Nothing installs on his phone yet, and doesn't need to: the front door
-is a web page, and his LAN can see it.
+Nothing installs on my phone, and nothing needs to: the front door is a web page, and any screen in the house can see it.
 
 ## The filesystem door
 
-The browser is a screen. Luka lives in a terminal, so he takes the other
-door — `dacru`, a mount, not a screen:
+The browser is a screen. I live in a terminal, so I take the other door — `dacru`, a mount, not a screen:
 
 ```sh
-sudo pacman -S fuse3
 curl -LO https://talebox.example/get/dacru && chmod +x dacru
 
 dacru login luka --node http://localhost:4000
@@ -144,85 +110,71 @@ dacru mount ~/tale
 Mounted at /home/luka/tale — Ctrl-C to unmount.
 ```
 
-His notes are files now. `grep` works on them. `vim` works on them.
+My notes are files now. `grep` works on them. `vim` works on them. I may never leave.
 
 ## The backup
 
-The real reason he came. First the dry run — the same walk, nothing
-uploaded, nothing written — because a plan you can read beats a promise:
+The real reason I came. First, the plan:
 
 ```sh
 dacru rehearse ~/Pictures
 ```
 
-Then one command per messy folder:
+```text
+1.2TB walked. Would upload 310GB — the rest is caches, builds,
+and files already on your box. Nothing moved: this was a rehearsal.
+```
+
+It reads right, so:
 
 ```sh
 dacru ingest ~/Pictures
 dacru ingest ~/Documents
-dacru ingest /run/media/luka/OLD_EXTERNAL
+dacru ingest /run/media/luka/OLD_EXTERNAL   # the drive that barely spins
 ```
 
-The walk is deterministic and polite:
+The walk is polite:
 
-- what the box already holds uploads **nothing** — content is matched by
-  hash, not by name;
-- `node_modules`, caches, venvs are skipped, **each with a receipt
-  line** — every byte he didn't carry, accounted for;
-- a git clone isn't walked file by file — signed in, the whole repo goes
-  to the node's code shelf as one bundle, history and all, one receipt
-  line; offline it's recorded as `remote + commit + dirty` instead —
-  reproducible, and the receipt says so.
+- what the box already holds uploads **nothing** — content is matched by its bytes, not its name;
+- `node_modules`, caches, venvs are skipped, **each with a receipt line** — every byte I didn't carry, accounted for;
+- a git clone isn't walked file by file — the whole repo goes over as one bundle, history and all; offline it's one receipt line, `remote + commit + dirty`, reproducible.
 
-The first terabyte is an overnight job. He kills it once by closing the
-lid; running it again picks up where it left off. The second run, weeks
-later, takes minutes — almost everything already matches.
+The first terabyte is an overnight job. I kill it once by closing the lid 🙈; running it again picks up where it left off. The second run, weeks later, takes minutes — almost everything already matches.
 
-> "1.2TB walked, 780GB skipped (receipt saved), 310GB uploaded, 96k
-> deduped." Nothing organized yet; already sleeping better.
+```text
+1.2TB walked, 780GB skipped (receipt saved), 310GB uploaded, 96k matched.
+```
+
+> Nothing organized yet; already sleeping better.
 
 ## The attic
 
-Where did it all go? **Not** dumped over his fifty good photos —
-ninety thousand screenshots must not bury them. Ingested files land in
-the **attic**: the archive wing, browsable, out of the way.
+Where did it all go? **Not** dumped over my fifty good photos — ninety thousand screenshots must not bury them. It all landed in the **attic**, out of the way.
 
 Two doors into it:
 
-- in the mount: `~/tale/hosts/luka-laptop/…` — his machine's folders,
-  read-only, exactly as they were. The dead external too. `grep -r
-  lease ~/tale/hosts/old-external/` finds the contract the drive itself
-  no longer can.
-- in the browser: the attic room — crumbs, folder listings, thumbnails
-  on demand, tap to download the original. Works from any device.
+- in the mount: `~/tale/hosts/luka-laptop/…` — my machine's folders, read-only, exactly as they were. The dying drive too: `grep -r lease ~/tale/hosts/old-external/` finds a contract it can no longer serve itself.
+- in the browser: the attic room — crumbs, folders, thumbnails on demand, tap for the original. Any screen in the house.
 
-Out of the way isn't hidden, though. A dated memory shows on the
-library's timeline under the day it was taken — the beach in 2009 right
-where it belongs — while the undated pile waits behind one count and
-the tax PDFs stay shelved. The photos that deserve more he puts in an
-album or shares, and that act alone warms them — thumbnails ready, zero
-bytes copied. There is no promote button; curation is the button.
+Out of the way isn't hidden, though. The beach in 2009 shows on the library's timeline under its day; the undated pile waits behind one count; the tax PDFs stay shelved. And the photos that deserve more? An album, a share — curation *is* the promote button. Zero bytes copied.
 
-And beside the machine mirrors, `~/tale/tree/` — the canonical tree,
-writable. On a Sunday he drags a decade into shape with a file manager.
-Renaming a 60k-file folder is instant, because a folder is a name, not a
-million paths.
+And beside the machine mirrors, `~/tale/tree/` — the one tree that's mine to shape. On a Sunday I drag a decade into place with a file manager. Renaming a 60k-file folder is instant: a folder is a name, not a million paths.
 
 ## The cutover
 
-Months in, the trust question: why is `~/Pictures` still *also* on the
-laptop's small disk?
+Months in, the trust question: why is `~/Pictures` still *also* on the laptop's small disk?
 
 ```sh
 dacru adopt ~/Pictures
 ```
 
-The ceremony verifies every byte is on the box first, then swaps the
-folder for a window into the mount. The originals go to dacru's trash,
-not oblivion:
+```text
+Every byte of ~/Pictures verified on your box.
+Swapped for a window into the mount — the originals wait in your trash.
+```
 
 ```sh
-dacru trash                  # what adopt set aside
+dacru trash                     # what adopt set aside
 dacru adopt ~/Pictures --undo   # cold feet? everything back
 ```
 
@@ -232,8 +184,7 @@ And for the folders that keep growing:
 dacru watch ~/Pictures ~/Documents --every 60
 ```
 
-New files flow to the box on a timer. Deletions never propagate —
-a mistake on the laptop stays a mistake on the laptop.
+New files flow to the box on a timer. Deletions never propagate — a mistake on the laptop stays a mistake on the laptop.
 
 ```sh
 dacru status
@@ -246,27 +197,24 @@ Watching 2 folders — last sync 40s ago, 12 files today.
 
 ## The exit that isn't a threat
 
-Once a season, Luka checks the door he hopes never to use:
+Once a season, I check the door I hope never to use:
 
 ```sh
 talebox export --out family.tale
 ```
 
-One file, everything, sealed — his to copy to a disk in a drawer, to
-verify, to drill a restore against. A household you can leave whole is
-a household you can trust.
+```text
+family.tale — everything, sealed.
+```
+
+Mine to copy to a disk in a drawer, to drill a restore against. A household you can leave whole is a household you can trust.
 
 ## Alone
 
-That's Luka's whole day now: notes in the mount, photos on the
-timeline, folders flowing to the box, receipts for everything else, a
-passphrase on paper in two rooms.
+That's my whole day now: notes in the mount, photos on the timeline, folders flowing to the box, receipts for everything else, a passphrase on paper in two rooms.
 
-But look at the map: **one box**. His laptop — and a laptop travels 🚗.
-Every copy under one roof, and the roof has a rucksack.
+But look at the map: **one box**. My laptop — and a laptop travels 🚗.
 
-> This is you. Cozy. One fire away from nothing.
+> That's me. Cozy. One fire away from nothing.
 
-The fix isn't a bigger disk. It's an **invite** 🎟 — the desktop in the
-study, the cousin's spare disk under a different roof. Which is the next
-tale: [how this family works](how.md).
+The fix isn't a bigger disk. It's an **invite** 🎟 — the desktop in the study, the cousin's spare disk under a different roof. Which is the next tale: [the family](the_family.md).

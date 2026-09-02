@@ -134,3 +134,6 @@ just the default.
 
 Boxes in households 🏘️. Copies with spread. One signed document, and one
 pen per pile, moved on purpose. Have fun :)
+
+And *inside* a box — who holds one photo, and how a box remembers — is
+the next tale: [one photo, three hands](spine.md).

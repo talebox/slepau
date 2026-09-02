@@ -43,7 +43,7 @@ const SUBTYPE = [
 
 /** Which family a mime + name lands in — a `FAMILIES` key, `"file"` if none. */
 export function family_of(type = "", name = "") {
-	const ext = /\.([a-z0-9]+)$/i.exec(name ?? "")?.[1]?.toLowerCase()
+	const ext = ext_of(name)
 	if (ext && EXT[ext]) return EXT[ext]
 	const t = (type ?? "").toLowerCase()
 	if (t.startsWith("font/")) return "font"
@@ -51,4 +51,34 @@ export function family_of(type = "", name = "") {
 	const subtype = t.split("/").pop() ?? ""
 	for (const [re, family] of SUBTYPE) if (re.test(subtype)) return family
 	return "file"
+}
+
+const ext_of = (name) => /\.([a-z0-9]{1,8})$/i.exec(name ?? "")?.[1]?.toLowerCase()
+
+// Vendor subtypes spell a whole ancestry
+// (`vnd.openxmlformats-officedocument.wordprocessingml.document`); a human
+// says "docx".
+const VND = [
+	[/wordprocessingml/, "docx"],
+	[/spreadsheetml/, "xlsx"],
+	[/presentationml/, "pptx"],
+	[/opendocument\.text/, "odt"],
+	[/opendocument\.spreadsheet/, "ods"],
+	[/opendocument\.presentation/, "odp"],
+]
+
+/**
+ * The tile's chip: a short word for what the file *is*. The extension first —
+ * it's what the user calls the file — then a cleaned mime subtype, and
+ * `"file"` for anything that would still read like a spec.
+ */
+export function label_of(type = "", name = "") {
+	const ext = ext_of(name)
+	if (ext && /[a-z]/.test(ext)) return ext
+	const t = (type ?? "").toLowerCase().split("/").pop()?.split(/[+;]/)[0] ?? ""
+	for (const [re, label] of VND) if (re.test(t)) return label
+	const short = t.replace(/^x-/, "").replace(/^vnd\./, "")
+	return !short || short === "octet-stream" || short.length > 10 || short.includes(".")
+		? "file"
+		: short
 }

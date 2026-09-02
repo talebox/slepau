@@ -44,7 +44,7 @@
 	import { retry_after, upgrade_eta } from "@utils/network";
 	import { dims_of, duration_pretty, kind_of, probe_of, srcset_for } from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
-	import { FAMILIES, family_of } from "./file_icons";
+	import { FAMILIES, family_of, label_of } from "./file_icons";
 	import { make_query, query_from_uri } from "./store";
 	import Scrub from "./Scrub.svelte";
 
@@ -96,13 +96,10 @@
 	$: kind = kind_of(m);
 	$: as = as_of(m, mq, g);
 	// A binary has no pre-warmed thumb; the grid shows a text tile instead of
-	// a broken <img>. The label is the mime's subtype (zip, x-gzip, …), with
-	// the unreadable ones (`octet-stream`, empty) collapsed to "binary".
-	$: kind_label =
-		m?.meta?.type?.split("/").pop()?.split("+")[0]?.replace(
-			"octet-stream",
-			"binary",
-		) || "file";
+	// a broken <img>. The chip is a short word for the file's kind (zip, docx,
+	// …) — extension first, cleaned mime second, "file" if neither reads.
+	$: kind_label = label_of(m?.meta?.type, m?.name);
+	$: size_label = bytes_to_pretty(m?.meta?.size);
 	// The tile's family icon: one hue and one mark per family (see file_icons),
 	// so a shelf of binaries reads at a glance. Light chroma, hue does the work.
 	$: family = FAMILIES[family_of(m?.meta?.type, m?.name)];
@@ -536,7 +533,7 @@
 		<span class="name">{m?.name || "untitled"}</span>
 		<span class="meta-line">
 			<span class="chip">{kind_label}</span>
-			<span class="size">{bytes_to_pretty(m?.meta?.size)}</span>
+			{#if size_label}<span class="size">{size_label}</span>{/if}
 		</span>
 	</div>
 {:else}
@@ -820,6 +817,7 @@
 		gap: 8px;
 		font-size: 0.8em;
 		color: var(--text-muted);
+		max-width: 100%;
 	}
 	.binary .chip {
 		padding: 1px 6px;
@@ -828,6 +826,9 @@
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
 		font-size: 0.85em;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.binary .size {
 		white-space: nowrap;

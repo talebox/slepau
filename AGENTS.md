@@ -43,6 +43,7 @@ When executing a plan with multiple steps or phases (with or without subagents),
 
 - **Subagents block.** When working as Zed, spawning subagents — parallel or otherwise — blocks the orchestrator until they finish. Plan phases accordingly: batch independent subagent work into one parallel wave rather than dribbling out sequential spawns, and don't expect to do other work while a wave runs
 - Autonomously commit after each appropriate seam/step in the plan.
+- **Worktrees are ephemeral.** When working as Claude in a git worktree (`.claude/worktrees/…`, a `worktree-agent-*` branch), the worktree is scratch, not a home: commit there, then merge the branch into `master` and remove both the worktree and the branch (`git worktree remove <path>`, `git branch -d <branch>`; if the worktree grew submodule clones git refuses the remove — `rm -rf` the path and `git worktree prune` instead) as soon as the merge lands. If a merge can't happen yet (conflicts, unfinished work), say so explicitly in the report and leave the branch — never leave a merged worktree lying around, and never do lasting work in one that only lives there.
 - Be efficient but thorough while implementing (this is a fine line, tread it carefully).
 
 ## Websocket Flow

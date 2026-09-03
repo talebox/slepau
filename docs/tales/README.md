@@ -127,6 +127,8 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **No fragment stacks.** "one of me, on one laptop, and laptops travel" read as three shards. One clause with a picture in it — "all of me lived in his laptop bag 🎒" — beat it.
 - **The dare shows scale.** "All of it. The whole laptop, the old drive in the drawer, the phone. Bring the mess 🗑️." Scale is what you'd point it at, in the imperative — never an adjective.
 - **The running joke stays quiet.** The unsorted folder is `later`, lowercase, no screaming caps. A joke that shouts once is a joke that's over.
+- **Luka is past tense, petty, and never quotes the box.** The box tells his story from across the room; he tells it from inside, after the fact. "Rent", "live in me", the pitch — those are the box's lines. His humor is the subscription and the folder he renamed from `later2`.
+- **No taglines.** "My things, everywhere, all at once" went. Nobody thinks in a slogan, and a movie wink is a wink.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

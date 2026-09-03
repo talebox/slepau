@@ -1,18 +1,14 @@
 # The rent -> nivid_barop
 
-My cloud drive's rent went up again 😔. Twenty years of photos live in it, and a folder called `later`.
+The email came on a Tuesday. *You're running out of space.* Third one this year, and the price went up in between.
 
-One evening the cloud mails me: *storage almost full, upgrade now.*
+Twenty years of photos, up there. Also a folder called `later`, which I renamed from `later2` in 2019 and haven't opened since 🫠.
 
-No. I refuse to pay my datacenter overlords one more cent.
-
-So I go looking for the thing I've half-believed should exist all along — **my things, everywhere, all at once**. A forum thread points at **talebox**: a single binary.
-
-> The pitch that gets me: not "sync", not "NAS". *A house for your things.*
+What I wanted didn't feel complicated: my stuff, on my own machine, and nobody charging me monthly to keep it. A forum thread said that existed, and that it was one file.
 
 ```sh
 curl -LO https://talebox.example/get/talebox
 chmod +x talebox
 ```
 
-One file. Which leaves the part where I run it, and it asks me [who I am](chunk/pafup_pokol).
+Fine. One file. Let's [run it](chunk/pafup_pokol).

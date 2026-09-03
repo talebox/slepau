@@ -40,3 +40,5 @@ pocket/
 # web/common/utils/diff.test.js; regenerate with
 # `cargo test -p common generate_js_fixtures`.
 /web/tests/fixtures/diffs.json
+
+.claude

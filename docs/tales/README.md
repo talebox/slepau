@@ -124,6 +124,7 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **ASCII pictures lose their labels.** "🦴" alone, not "spine 🦴"; "what is", not "what is, now".
 - **The tale may point at itself.** "There is no *once in a while* in this tale."
 - **Titles may carry an emoji.** "The spine 🦴".
+- **No fragment stacks.** "one of me, on one laptop, and laptops travel" read as three shards. One clause with a picture in it — "all of me lived in his laptop bag 🎒" — beat it.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

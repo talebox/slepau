@@ -6,4 +6,4 @@ I don't rent you space. I don't "sync". I'm a house 🏠 for your things, and a 
 
 Not a datacenter. A fixture 🕯️ — something that boots when the lights come on and remembers when they go out.
 
-Luka found that out the hard way, the month his cloud [raised the rent](chunk/buzup_sazil) 😔. He moved twenty years into me, slept better for about a week, then lay awake wondering whether I'd [eat one](chunk/sanuz_dafuf). I didn't 😇. The real worry turned out to be simpler: one of me, on one laptop, and laptops travel 🚗. Which is how I ended up with [a family](chunk/bajor_finar).
+Luka found that out the hard way, the month his cloud [raised the rent](chunk/buzup_sazil) 😔. He moved twenty years into me, slept better for about a week, then lay awake wondering whether I'd [eat one](chunk/sanuz_dafuf). I didn't 😇. The real worry turned out to be simpler: all of me lived in his laptop bag 🎒. Which is how I ended up with [a family](chunk/bajor_finar).

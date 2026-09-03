@@ -6,6 +6,6 @@ Each box carries a **weight** — its share of what's new, decided on its invite
 
 *The same family, with the study's box drawn dashed — it is draining.*
 
-The desktop in the study has seen some winters. Its weight is down to zero, and we call that **draining** 🍂: it keeps every copy it has, takes nothing new, and we suck the data out of it *gently* until it can be switched off with a clear conscience.
+The desktop in the study has seen some winters. Its weight is down to zero, and we call that **draining** 🍂: it keeps every copy it has, takes nothing new, and we ease your things out of it *gently* until it can be switched off with a clear conscience.
 
 Weight zero is one way not to count. There's another, and it [comes with a rucksack](chunk/livin_radup).

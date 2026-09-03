@@ -42,6 +42,6 @@ Go here: http://<this-box>:4000
 We're live, have fun!
 ```
 
-Two papers. One went in the desk. The other went in the kitchen drawer with the takeaway menus, the one place in this flat nothing has ever been lost 🫠.
+Two papers. One went in the desk drawer. The other went in the kitchen drawer with the takeaway menus, the one place in this flat nothing has ever been lost 🫠.
 
 It was live. It was also going to die the second I closed this terminal, [which wouldn't do](chunk/zoruj_gogor).

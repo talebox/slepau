@@ -19,12 +19,12 @@ dacru ingest ~/Documents
 dacru ingest /run/media/luka/OLD_EXTERNAL   # the drive that barely spins
 ```
 
-The walk was polite about it. Anything the box already had uploaded nothing — it matched the file, not the filename. `node_modules`, caches, venvs were skipped, each with a receipt line, so every byte I didn't carry was accounted for.
+The walk was polite about it. `node_modules`, caches, venvs — skipped, and it said so.
 
-The first terabyte was an overnight job. I killed it once by closing the lid 🫠. Running it again picked up where it stopped. The second run, weeks later, took minutes.
+The first terabyte was an overnight job. I killed it once by closing the lid 🫠. Running it again picked up where it stopped. The second run, weeks later, took minutes:
 
 ```text
-1.2TB walked, 780GB skipped (receipt saved), 310GB uploaded, 96k matched.
+1.2TB walked, 780GB skipped (receipt saved), 0 uploaded, 96k matched.
 ```
 
 Nothing organized yet. Already sleeping better. Though it did raise the question of [where it all went](chunk/rurif_sifol).

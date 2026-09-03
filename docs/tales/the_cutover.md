@@ -26,13 +26,4 @@ dacru watch ~/Pictures ~/Documents --every 60
 
 New files flowed to the box on a timer. Deletions never did — a mistake on the laptop stayed a mistake on the laptop, which is more than I can say for the cloud.
 
-```sh
-dacru status
-```
-
-```text
-Signed in to http://localhost:4000. 214 notes cached at /home/luka/.local/share/dacru.
-Watching 2 folders — last sync 40s ago, 12 files today.
-```
-
 That was the day. Then it was night, and I did what anyone does with twenty years on one small machine: I lay there and [asked it a question](chunk/sanuz_dafuf).

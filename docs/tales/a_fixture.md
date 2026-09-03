@@ -5,7 +5,7 @@ I close terminals the way other people close doors. So the box got a unit file, 
 ```ini
 # ~/.config/systemd/user/talebox.service
 [Unit]
-Description=talebox — the house's box
+Description=talebox
 
 [Service]
 ExecStart=%h/bin/talebox

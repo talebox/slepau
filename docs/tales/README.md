@@ -18,7 +18,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 1 | [The rent](chunk/buzup_sazil) | `the_rent.md` | the cloud's rent, the itch; **talebox**, one binary; *a house for your things* | — |
+| 1 | [The rent](chunk/buzup_sazil) | `the_rent.md` | the cloud's rent, the itch; **talebox**, one file | — |
 | 2 | [First boot](chunk/pafup_pokol) | `first_boot.md` | the **ceremony**; an owner ("Who are you?"); the passphrase on two papers; the front door address | the binary (1) |
 | 3 | [A fixture](chunk/zoruj_gogor) | `a_fixture.md` | the box as a fixture of the house; it updates itself, rolls back on its own | first boot (2), house (1) |
 | 4 | [Two doors](chunk/govok_mofan) | `two_doors.md` | the browser rooms — **notes**, the **library** and its timeline, the **log**; the **mount** (`dacru`), notes as files; any screen in the house | the front door (2) |
@@ -33,7 +33,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 | 8 | [One of it](chunk/sanuz_dafuf) | `one_of_it.md` | **one of it**: the stuff vs the nametag; no accidental duplicates | ingest (5), the timeline (4) |
 | 9 | [Three hands](chunk/gabah_ditur) | `three_hands.md` | **owner**, **claim**, **tag**; delete is a hand coming off; **bury** | notes, albums, the timeline (4); the attic (6); one of it (8) |
 | 10 | [The spine](chunk/hagas_parum) | `the_spine.md` | the **spine**: tables and log; "done" means written down; two speeds | the rooms as wings (4), ingest (5) |
-| 11 | [The log gossips](chunk/rinol_jorok) | `the_log_gossips.md` | **undo** and a note's steps back; the record; retirement; *the wire* — teases the family (18) | the spine (10), the mount (4), the log room (4) |
+| 11 | [The log gossips](chunk/rinol_jorok) | `the_log_gossips.md` | **undo** and a note's steps back; who did what; retirement; *the wire* — teases the family (18) | the spine (10), the mount (4), the log room (4) |
 | 12 | [Homework](chunk/gobut_kutot) | `homework.md` | **homework**: redone, never backed up; truth vs homework; the night's summit — "Sleep." | the spine (10), one of it (8), three hands (9), gossips (11); teases export (13) and a fresh box catching up (18) |
 
 **Luka's morning — his voice.** The door out, and the map.
@@ -137,6 +137,6 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 
 **Never an index.** A tale that lists the others is a table of contents with feelings. Links ride the story: what happened, to whom, and the phrase that earns the link.
 
-**Emoji, one per beat.** The house shelf: 🔥 💥 🪳 🍂 🎒 🎟 🤝 🔑 📜 ✏️ 🏘️ 🚗 🦴. The dark shelf: 💀 🪦 ⚰️ 🕯️ 👻 🫠 🔪 🐀 🕷️ 🧟. Seasoning, not decoration; the sentence never winks at it.
+**Emoji, one per beat.** The house shelf: 🔥 💥 🪳 🍂 🎒 🎟 🤝 🔑 📜 ✏️ 🏘️ 🏠 🚗 🦴 🗑️ 🫸 💨 😴 😇 🫠. The dark shelf: 💀 🪦 ⚰️ 🕯️ 👻 🫠 🔪 🐀 🕷️ 🧟. Seasoning, not decoration; the sentence never winks at it.
 
 **Lines that stay.** "A log that grows forever is a box lying about its size." "There is no once in a while between you and my disk." "Sleep. We've got this."

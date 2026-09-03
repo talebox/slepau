@@ -8,4 +8,4 @@ A house can have more than one box in it — the desktop in the study, a cousin'
 
 Not a datacenter. [A fixture](chunk/zoruj_gogor) 🕯️ — something that boots when the lights come on and [remembers](chunk/hagas_parum) when they go out.
 
-Luka found that out the hard way, the month his cloud [raised the rent](chunk/buzup_sazil) 😔. He moved twenty years into me, slept better for about a week, then lay awake wondering whether I'd [eat one](chunk/sanuz_dafuf). I didn't 😇. The real worry turned out to be simpler: all of me lived in his [laptop bag](chunk/kokam_risil) 🎒. Which is how I ended up with [a family](chunk/bajor_finar).
+Luka found that out the hard way, the month his cloud [raised the rent](chunk/buzup_sazil) 😔. He moved twenty years into me, slept better for a season, then lay awake wondering whether I'd [eat one](chunk/sanuz_dafuf). I didn't 😇. The real worry turned out to be simpler: all of me lived in his [laptop bag](chunk/kokam_risil) 🎒. Which is how I ended up with [a family](chunk/bajor_finar).

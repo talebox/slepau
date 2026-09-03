@@ -2,7 +2,9 @@
 
 This is you. Cozy. One fire away from nothing 🔥.
 
-Let's fix that. You make an **invite** 🎟 from your desk, spawn a second me on the old desktop in the study, and it joins — option 2, [the same first boot](chunk/pafup_pokol) you did. Then you come back here and approve it 🤝. That approval is a **ceremony**. I don't do family quietly.
+Let's fix that. You make an **invite** 🎟 from your desk and start a second me on the old desktop in the study. It joins — option 2, [the same first boot](chunk/pafup_pokol) you did.
+
+Then you come back here and approve it 🤝. That approval is a **ceremony**. I don't do family quietly.
 
 *Two boxes, one house: home.*
 

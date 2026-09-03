@@ -1,6 +1,6 @@
 # Alone -> nivid_barop
 
-That was my whole day now. Notes in the mount, photos on the timeline, folders flowing to the box, receipts for everything else, a passphrase in two drawers.
+That was my whole day now. My notes were files, my photos had a timeline, and the passphrase sat in two drawers.
 
 But look at the map. **One box.** My laptop. And I take the laptop to cafés.
 

@@ -12,7 +12,7 @@ dacru undo groceries.md
 Groceries is what it was 2m ago.
 ```
 
-**The record.** "Who deleted that, and when?" Ask me. I'll gossip 🗣️ — any day, in order, and I say who.
+**Who did what.** "Who deleted that, and when?" Ask me. I'll gossip 🗣️ — any day, in order, and I say who.
 
 **The wire.** When a copy leaves for another house, it packs light 🎒: a bookmark, and everything since. Same log, travel size.
 

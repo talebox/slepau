@@ -14,7 +14,7 @@ A photo moves in once. I know it by what it *is*, not by what it's called — th
  backup  copy(3).jpg  ──╯
 ```
 
-So run ingest again. Run it every night. Whatever I already keep uploads **nothing** — I match the stuff, not the nametag, and an accidental duplicate is not a thing that happens down here.
+So run ingest again. Run it every night. Whatever I already keep uploads **nothing** — I match the stuff, not the nametag, and an accidental duplicate is not a thing that happens here.
 
 > The old cloud charged you rent on the same photo eleven times. I am **not** the old cloud.
 

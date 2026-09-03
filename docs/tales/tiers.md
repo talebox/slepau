@@ -10,6 +10,8 @@ Lit means the box can read what it keeps. `tuvok`'s is dark.
 
 | tier | what it means |
 |---|---|
-| **blind** | a full copy of everything, and can read none of it |
-| **member** | opens what it keeps, and stands by to take over |
-| **root** | has the pen — [we're getting there](chunk/vubim_rupid) ✏️ |
+| **blind** | keeps everything, reads none of it |
+| **member** | reads what it keeps, stands by to take over |
+| **root** | has the pen |
+
+Root is the one with the pen ✏️, and [that's a tale of its own](chunk/vubim_rupid).

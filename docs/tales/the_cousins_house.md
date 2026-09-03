@@ -2,7 +2,7 @@
 
 Your cousin has a spare disk and a different house. Perfect. The family albums, though, are none of their business 🙈.
 
-Their box can join anyway. It keeps your things and cannot open them — a full copy of everything, and not one lit window. Keep that thought; there's a word for it, [a little later](chunk/fakid_togog).
+Their box — `tuvok` — can join anyway. It keeps your things and cannot open them — a full copy of everything, and not one lit window. Keep that thought. There's a word for it — [a tier](chunk/fakid_togog) — when we get there.
 
 *Three boxes in two houses: home, and the cousin's.*
 

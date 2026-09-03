@@ -6,4 +6,4 @@ Your things are the truth. Everything I work out *from* them is homework. Copies
 
 > Lose my homework? I sulk for an evening and redo it 🕯️. Lose your things? That's the one I don't let happen.
 
-Sleep 😴. We've got this. Have fun :)
+Sleep 😴. We've got this 👌

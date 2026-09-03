@@ -16,6 +16,4 @@ A photo moves in once. I know it by what it *is*, not by what it's called — th
 
 So run ingest again. Run it every night. Whatever I already keep uploads **nothing** — I match the stuff, not the nametag, and an accidental duplicate is not a thing that happens here.
 
-> The old cloud charged you rent on the same photo eleven times. I am **not** the old cloud.
-
 Ninety thousand nametags, one of each thing. Which raises the question of who, exactly, is [hanging on to it](chunk/gabah_ditur).

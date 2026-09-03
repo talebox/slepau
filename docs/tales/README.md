@@ -137,6 +137,11 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **Links climb the arc.** The first link a reader meets goes to tale 1; every link after it lands later than the one before. Tale zero's run 1, 4, then 1 again on the closer — the concept first, the story last, both the way in for a lost reader. The sentence comes first, though: a link rides a phrase the sentence already has, never a phrase bent to fit a tale's title ("writes it down", "I'll remember where you lost it" both went). Two links in one sentence come in the sentence's order.
 - **The intro is one thought, with highs and lows.** Concepts in a row — a house, a fixture, a count — read as a shelf. The arc is: the problem (you forget, and what you kept is used against you), the trade nobody asked you about, the fix (one file, your things, only you open them), the dare, Luka. That's where it stops.
 - **The intro ends at the dare.** Once it's in it's in, the fire, keep two — each read right on its own and still got cut, because after the dare the intro was carrying the tales' arc for them. Problem, trade, fix, Luka: four paragraphs and two links. The spine, the fire and the family are the tales' to tell, in order, one at a time.
+- **The reader's own line gets cut too.** "being used against you and what's best for you" was the brief, and it still went once the paragraph had "silently stolen, sorted, and shown back to you on someone else's agenda". One accusation per paragraph.
+- **"I'm different" over "I'm the other way round".** Two words, no figure. Same edit made "on **your machine**" out of "on a machine you own" — bold the possessive again, and the clause after it ("and only you can open them") went as a tail.
+- **The box doesn't confess its plumbing in Luka's tale.** "It had also, without asking, made itself a fixture of the flat" went; "It was alive" stayed. The fixture is in OPEN.md, and it'll get its line where Luka meets it, if he ever does.
+- **Luka's pettiness is in the verb.** "the one tree that was mine to shape" became "`~/tale/tree/` I was allowed to shape". "Curating *was* the promote button. Zero bytes copied." went as a tail.
+- **The old cloud's landlord line went from one of it.** The box has "once in a while" (10) left; Luka has "the cloud with extra steps" (13).
 - **The emoji can ride inside the link.** "[Luka didn't 👦]" — the face is part of the phrase, so it's part of the link.
 - **Cut the explaining tail.** "…so nothing moves in twice and nothing goes missing on the way" and "…decides what it costs to see it again. You end up working for your things instead of them working for you" both went in one edit. The sentence before the tail already landed; the tail is the narrator checking. The guest door's slogan didn't survive as prose either — a philosophy page reads as a pitch when a tale quotes it.
 - **The box doesn't lecture.** "I'm not here to keep your things. I'm here to keep *you*", "there's a catch, and it's an honest one", "you get to change your mind, question what you knew yesterday" — a pitch, a narrator, a philosophy page read aloud. The same beats as story: "once it's in, it's in", "the one thing I can't remember my way out of is a fire 🔥", "so don't keep one of me".
@@ -145,7 +150,7 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 
 ## The kit
 
-**Bold** vocabulary on first use. *Italic scene captions.* One-line `>` asides that land a punch. A table when it's the clearest shape. End warm and terse — on the beat, not on a sign-off. *Have fun :)* closes a summit (a ceremony, a season), not every tale.
+**Bold** vocabulary on first use. *Italic scene captions.* One-line `>` asides that land a punch. A table when it's the clearest shape. End warm and terse — on the beat, not on a sign-off. *Have fun :)* closes the ceremony, and nothing else — the summit ends "We've got this 👌".
 
 **Never an index.** A tale that lists the others is a table of contents with feelings. Links ride the story: what happened, to whom, and the phrase that earns the link.
 

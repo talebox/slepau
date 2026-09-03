@@ -2,25 +2,8 @@ import { fetchE } from "./network"
 
 // applyDiff lives in its own dependency-free module so it's testable in Node
 export { applyDiff, fnv1a } from "./diff.js"
-
-export const REGEX_TITLE = new RegExp(process.env.REGEX_TITLE)
-export const REGEX_ACCESS = new RegExp(process.env.REGEX_ACCESS, "im")
-export const REGEX_IMAGE = new RegExp(
-	`\\(image\\/(${process.env.REGEX_PROQUINT})\\)`,
-	"g"
-)
-export const REGEX_VIDEO = new RegExp(
-	`\\(video\\/(${process.env.REGEX_PROQUINT})\\)`,
-	"g"
-)
-export const REGEX_MEDIA = new RegExp(
-	`\\(media\\/(${process.env.REGEX_PROQUINT})\\)`,
-	"g"
-)
-export const REGEX_CHUNK = new RegExp(
-	`\\(chunks?\\/(${process.env.REGEX_PROQUINT})\\)`,
-	"g"
-)
+// The shared regexes, likewise (the note renderer's test wants them)
+export * from "./regex.js"
 
 export const stringToColour = (str) => {
   let hash = 0;

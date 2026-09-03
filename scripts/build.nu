@@ -100,7 +100,9 @@ def heal_web_dist [] {
 				glob $"($dir)/*.{js,html}"
 				| each {|f|
 					open --raw $f
-					| parse --regex '(?<name>[\w-]+\.[0-9a-f]{8}\.(?:js|css))'
+					# A stem may carry dots (`mermaid.core.<hash>.js`); a name cut
+					# at the last one is a bundle no target holds — falsely.
+					| parse --regex '(?<name>[\w-]+(?:\.[\w-]+)*\.[0-9a-f]{8}\.(?:js|css))'
 					| get name
 				}
 				| flatten | uniq

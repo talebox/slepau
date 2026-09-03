@@ -1,6 +1,7 @@
 <script>
 	import { db } from "../store";
 	import { chunkValueToHtml } from "@utils/formatting";
+	import { diagrams } from "@utils/diagrams";
 	import { get } from "svelte/store";
 
 	export let id = undefined;
@@ -37,7 +38,7 @@
 </script>
 
 {#if preview}
-	<div class="page">
+	<div class="page" use:diagrams>
 		{@html preview}
 	</div>
 {:else}

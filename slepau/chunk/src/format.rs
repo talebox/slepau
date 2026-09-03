@@ -1,12 +1,34 @@
 use common::utils::{REGEX_ACCESS, REGEX_TITLE};
 use lazy_static::lazy_static;
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
 
+/// GitHub-flavoured: CommonMark plus tables and strikethrough, raw html
+/// passed through. The mirror of `web/common/utils/formatting.js` (marked,
+/// gfm) — both render the same markdown, so they have to agree, and the
+/// tests below pin the shapes they agree on.
 fn md_to_html(value: &str) -> String {
 	let mut options = Options::empty();
 	options.insert(Options::ENABLE_STRIKETHROUGH);
-	let parser = Parser::new_ext(value, options);
+	options.insert(Options::ENABLE_TABLES);
+
+	// A ```mermaid fence is left as `<pre class="mermaid">source</pre>` for
+	// the browser to draw (`web/common/utils/diagrams.js`); its text still
+	// goes through the writer, escaped like any other.
+	let mut in_diagram = false;
+	let parser = Parser::new_ext(value, options).map(|event| match event {
+		Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)))
+			if info.split_whitespace().next() == Some("mermaid") =>
+		{
+			in_diagram = true;
+			Event::Html("<pre class=\"mermaid\">".into())
+		},
+		Event::End(TagEnd::CodeBlock) if in_diagram => {
+			in_diagram = false;
+			Event::Html("</pre>\n".into())
+		},
+		event => event,
+	});
 
 	let mut html_output = String::with_capacity(value.len() * 3);
 	html::push_html(&mut html_output, parser);
@@ -131,5 +153,39 @@ mod test {
 			value_transform("(media/babab_babab_babab_babab)"),
 			"(/media/media/babab_babab_babab_babab)"
 		);
+	}
+
+	/// The shapes `formatting.js` (marked, gfm) renders too — a table is a
+	/// table on both sides of the wire, and a mermaid fence is the block the
+	/// browser draws, not a code block. Pinned by `formatting.test.js` over
+	/// there with the same inputs.
+	#[test]
+	fn tables_and_diagrams_agree_with_the_web() {
+		let html = value_to_html("| Name | Age |\n| --- | ---: |\n| Ann | 3 |\n");
+		for tag in [
+			"<table>",
+			"<thead>",
+			"<th>Name</th>",
+			"<tbody>",
+			"<td>Ann</td>",
+		] {
+			assert!(html.contains(tag), "{html}");
+		}
+		assert!(!html.contains("<p>| Name"), "{html}");
+
+		assert_eq!(
+			value_to_html("```mermaid\ngraph TD; A-->B\n```\n"),
+			"<pre class=\"mermaid\">graph TD; A--&gt;B\n</pre>\n"
+		);
+		// The info string's first word is the language, like every other fence
+		assert!(
+			value_to_html("```mermaid extra\nA\n```\n").starts_with("<pre class=\"mermaid\">")
+		);
+		// Any other fence is still a code block, and raw html still passes
+		assert!(
+			value_to_html("```js\nlet a\n```\n")
+				.contains("<pre><code class=\"language-js\">let a\n</code></pre>")
+		);
+		assert!(value_to_html("a <b>bold</b> line\n").contains("<b>bold</b>"));
 	}
 }

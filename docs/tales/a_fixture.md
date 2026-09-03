@@ -22,4 +22,4 @@ WantedBy=default.target
 systemctl --user enable --now talebox
 ```
 
-That was the last time I thought about whether it was running 🕯️. Which left the question of what was actually [behind the address](chunk/govok_mofan).
+That was the last time I thought about whether it was running 🕯️. So — what was actually [behind the address](chunk/govok_mofan)?

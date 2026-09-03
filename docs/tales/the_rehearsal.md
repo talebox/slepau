@@ -1,6 +1,6 @@
 # The rehearsal -> nivid_barop
 
-Twenty years, one command. I wanted to see the plan before I trusted it with anything, and there was a verb for exactly that:
+All of it, one command. I wanted to see the plan before I trusted it with anything, and there was a verb for exactly that:
 
 ```sh
 dacru rehearse ~/Pictures
@@ -19,12 +19,10 @@ dacru ingest ~/Documents
 dacru ingest /run/media/luka/OLD_EXTERNAL   # the drive that barely spins
 ```
 
-The walk was polite about it. `node_modules`, caches, venvs — skipped, and it said so.
-
 The first terabyte was an overnight job. I killed it once by closing the lid 🫠. Running it again picked up where it stopped. The second run, weeks later, took minutes:
 
 ```text
 1.2TB walked, 780GB skipped (receipt saved), 0 uploaded, 96k matched.
 ```
 
-Nothing organized yet. Already sleeping better. Though it did raise the question of [where it all went](chunk/rurif_sifol).
+Nothing organized yet. Already sleeping better. [Where it all went](chunk/rurif_sifol) was the next morning's problem.

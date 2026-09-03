@@ -18,6 +18,4 @@ Groceries is what it was 2m ago.
 
 And I don't hoard 🐀. Once a bookmark covers an entry, the entry retires. A log that grows forever is a box lying about its size.
 
-> The old cloud kept a log too. You just weren't allowed to read it.
-
 Tables, log — and a whole pile of things I don't bother remembering at all. That's [homework](chunk/gobut_kutot) 📓.

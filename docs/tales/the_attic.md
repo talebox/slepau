@@ -8,7 +8,7 @@ Two doors into it. In the mount, `~/tale/hosts/luka-laptop/…` — my folders, 
 grep -r lease ~/tale/hosts/old-external/
 ```
 
-That found a contract the drive itself could no longer read 💀. In the browser, the attic room: folders, thumbnails on demand, tap for the original. Any screen in the flat.
+That found a contract the drive itself could no longer read 💀. In the browser, the attic room: folders, thumbnails on demand, tap for the original.
 
 Out of the way isn't hidden, though. The beach in 2009 showed up on the library's timeline under its day. The undated pile sat behind one number. The tax PDFs stayed shelved. And the photos that deserved better? An album, a share — curating *was* the promote button. Zero bytes copied.
 

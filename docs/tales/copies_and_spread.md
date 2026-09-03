@@ -8,6 +8,6 @@ Spread is the one that matters. We two share a house, and two copies in one hous
 
 (Each pile of things — your photos, your notes — is a **dataset**, and a dataset can carry its own copies and spread. The family's rule is just the default.)
 
-*Two boxes, one house, and a rule that says: not enough.*
+*Two boxes, one house.*
 
-So you need another house, and you've only got the one. Luckily [your cousin](chunk/fikar_nunik) has a spare disk 🙈.
+So you need another house, and you've only got the one. Luckily [your cousin](chunk/fikar_nunik) has a spare disk.

@@ -14,4 +14,4 @@ family.tale — everything, sealed.
 
 One file. Mine to copy to a disk in a drawer, mine to drill a restore against once a season. Small, too — the box keeps its own [homework](chunk/gobut_kutot) out of it.
 
-A place you can leave whole is a place you can trust. Then I [looked at the map](chunk/kokam_risil).
+Then I [looked at the map](chunk/kokam_risil).

@@ -8,4 +8,4 @@ Then you come back here and approve it 🤝. That approval is a **ceremony**. I 
 
 *Two boxes, one house: home.*
 
-Two boxes. One house. Better — and not enough, for [a reason with legs](chunk/palaf_bisul) 🪳.
+Better — and not enough, for [a reason with legs](chunk/palaf_bisul) 🪳.

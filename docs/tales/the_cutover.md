@@ -16,7 +16,7 @@ dacru trash                     # what adopt set aside
 dacru adopt ~/Pictures --undo   # cold feet? everything back
 ```
 
-I did not use the second one. I did check it existed.
+I did not use the second one.
 
 For the folders that keep growing:
 
@@ -24,6 +24,6 @@ For the folders that keep growing:
 dacru watch ~/Pictures ~/Documents --every 60
 ```
 
-New files flowed to the box on a timer. Deletions never did — a mistake on the laptop stayed a mistake on the laptop, which is more than I can say for the cloud.
+New files flowed to the box on a timer. Deletions never did — a mistake on the laptop stayed a mistake on the laptop.
 
-That was the day. Then it was night, and I did what anyone does with twenty years on one small machine: I lay there and [asked it a question](chunk/sanuz_dafuf).
+That was the day. Then it was night, and I did what anyone does with everything on one small machine: I lay there and [asked it a question](chunk/sanuz_dafuf).

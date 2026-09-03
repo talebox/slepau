@@ -6,4 +6,4 @@ Their box — `tuvok` — can join anyway. It keeps your things and cannot open 
 
 *Three boxes in two houses: home, and the cousin's.*
 
-Two houses. Now spread has somewhere to go. Watch what happens to [one photo](chunk/jopug_zilif).
+Now spread has somewhere to go. Watch what happens to [one photo](chunk/jopug_zilif).

@@ -6,8 +6,6 @@ That's its **tier** — which keys 🔑 a box carries. A key you've handed over 
 
 *The three boxes again — two windows lit, the cousin's dark.*
 
-Lit means the box can read what it keeps. `tuvok`'s is dark.
-
 | tier | what it means |
 |---|---|
 | **blind** | keeps everything, reads none of it |

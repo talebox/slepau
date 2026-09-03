@@ -23,4 +23,4 @@ Mounted at /home/luka/tale — Ctrl-C to unmount.
 
 My notes were files now. `grep` worked on them. `vim` worked on them. I may never leave.
 
-Which brought me to the actual reason I'd downloaded any of this: [the backup](chunk/safij_vukid).
+The actual reason I'd downloaded any of this was [the backup](chunk/safij_vukid).

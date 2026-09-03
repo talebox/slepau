@@ -8,4 +8,4 @@ Every copy of everything, in one bag, on one chair.
 
 > That's me. Cozy. One fire away from nothing 🔥.
 
-The fix wasn't a bigger disk. It was an **invite** 🎟 — the old desktop in the study, my cousin's spare disk two towns over. And for that part the box can [speak for itself](chunk/bajor_finar).
+The fix wasn't a bigger disk. It was an [invite](chunk/bajor_finar) 🎟 — and for that part the box can speak for itself.

@@ -129,6 +129,10 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **The running joke stays quiet.** The unsorted folder is `later`, lowercase, no screaming caps. A joke that shouts once is a joke that's over.
 - **Luka is past tense, petty, and never quotes the box.** The box tells his story from across the room; he tells it from inside, after the fact. "Rent", "live in me", the pitch — those are the box's lines. His humor is the subscription and the folder he renamed from `later2`.
 - **No taglines.** "My things, everywhere, all at once" went. Nobody thinks in a slogan, and a movie wink is a wink.
+- **No recap lists.** Homework's "So, tonight:" bullets re-explained four earlier tales. A summit gets one echo line, never a checklist.
+- **The caption already said it.** "*Two boxes, one house: home.*" then "Two boxes. One house." is the narrator reading the picture aloud. Prose after a caption adds, or goes.
+- **One "old cloud" line per voice.** The box gets the landlord (8) and "once in a while" (10); Luka gets "the cloud with extra steps" (13). The rest were cut.
+- **Handoffs vary their shape.** Eight of the first twenty-two ended in "which raised the question of…". A question, a plain statement, a next-morning — not the same hinge every time.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

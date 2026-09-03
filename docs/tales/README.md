@@ -8,11 +8,11 @@ They chain, and every tale links the next one *inside* a sentence, on the phrase
 
 One concept per tale, 150–300 words, one transcript or one picture, one joke. Each tale **introduces** its own words and **leans on** the ones already told — never on one that's still ahead, except as a tease that links forward. The order is the concept timeline: a day, a night, a morning, then the family. A name links to its note once it's written; the file column is its copy in this directory.
 
-**Tale zero — the box's voice.** The map note on the mount (`The tales`, the parent of every other note). This README is the writers' guide and lives only in this directory.
+**Tale zero — the box's voice.** The note `Talebox` on the mount, the parent of every other tale: an introduction, not an index. This README is the writers' guide and lives only in this directory.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 0 | [The tales](chunk/nivid_barop) | `the_tales.md` | the box speaks; three stories, the first of each linked | — |
+| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks: what it is, a house for your things; the three stories, the first of each linked | — |
 
 **Luka's day — his voice.** The itch, the box, the backup.
 

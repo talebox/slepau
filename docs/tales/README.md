@@ -12,7 +12,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; what you keep is who you are; one file on a machine you own; the dare; one line hands to Luka | — |
+| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; the trade nobody asked you about; one file on a machine you own, the dare; why — to keep *you*, not your things; the catch, houses burn; more than one; one line hands to Luka | — |
 
 **Luka's day — his voice.** The itch, the box, the backup.
 
@@ -134,7 +134,8 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **Handoffs vary their shape.** Eight of the first twenty-one ended in "which raised the question of…". A question, a plain statement, a next-morning — not the same hinge every time.
 - **Tale zero is a story, not a pitch.** "I'm a box. One file…" opened on the spec. It now opens on you — "You forget. I don't 🕯️." — and says what it is two paragraphs in. The philosophy is the front page's (`what.html`: I am you, your knowledge = you; the guest door: from the cloud 🌧 into your hand 🫴), read as a story, never quoted as a slogan.
 - **The intro stays in the philosophy.** "A bill that went up again in March", "a cousin's spare disk two towns over", and a four-sentence summary of Luka's year all pulled tale zero into one person's Tuesday. Not everyone has that Tuesday. The intro talks about you and what you keep; the specifics belong to the tales that own them, and the handoff to Luka is one line, not his arc in miniature.
-- **Links climb the arc.** The first link a reader meets goes to tale 1; every link after it lands later than the one before. Tale zero's run 1, 4, 7, 5, 9, 14, 15, then 1 again on the closer — the concept first, the story last, both the way in for a lost reader. The sentence comes first, though: a link rides a phrase the sentence already has, never a phrase bent to fit a tale's title ("writes it down", "I'll remember where you lost it" both went). Two links in one sentence come in the sentence's order.
+- **Links climb the arc.** The first link a reader meets goes to tale 1; every link after it lands later than the one before. Tale zero's run 1, 4, 7, 5, 9, 10, 14, 15, then 1 again on the closer — the concept first, the story last, both the way in for a lost reader. The sentence comes first, though: a link rides a phrase the sentence already has, never a phrase bent to fit a tale's title ("writes it down", "I'll remember where you lost it" both went). Two links in one sentence come in the sentence's order.
+- **The intro is one thought, with highs and lows.** Concepts in a row — a house, a fixture, a count — read as a shelf. The arc is: the problem (you forget, and what you kept is used against you), the trade nobody asked you about, the fix (one file, your things, only you open them), the why (keeping *you*, not your things; still having yesterday to look at), the catch (houses burn 🔥), the way out (more than one). Every concept shows up because the thought needs it there, and the guest door's philosophy — your things working for you, not you for them — is said in prose, once.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

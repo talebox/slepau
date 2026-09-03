@@ -12,7 +12,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks: what it is, a house for your things; the three stories, the first of each linked | — |
+| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; what you keep is who you are; one file on a machine you own; the dare; Luka, in four sentences | — |
 
 **Luka's day — his voice.** The itch, the box, the backup.
 
@@ -132,6 +132,7 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **The caption already said it.** "*Two boxes, one house: home.*" then "Two boxes. One house." is the narrator reading the picture aloud. Prose after a caption adds, or goes.
 - **One "old cloud" line per voice.** The box gets the landlord (8) and "once in a while" (10); Luka gets "the cloud with extra steps" (13). The rest were cut.
 - **Handoffs vary their shape.** Eight of the first twenty-one ended in "which raised the question of…". A question, a plain statement, a next-morning — not the same hinge every time.
+- **Tale zero is a story, not a pitch.** "I'm a box. One file…" opened on the spec. It now opens on you — "You forget. I don't 🕯️." — and says what it is two paragraphs in. The philosophy is the front page's (`what.html`: I am you, your knowledge = you; the guest door: from the cloud 🌧 into your hand 🫴), read as a story, never quoted as a slogan.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

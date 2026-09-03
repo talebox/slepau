@@ -91,17 +91,27 @@ fn page_template() -> Cow<'static, str> {
 	}
 	Cow::Borrowed(include_str!(env!("CHUNK_PAGE_PATH")))
 }
+/// Fills the template's slots: `PAGE_TITLE`, `PAGE_BODY`, and the edit
+/// button's `PAGE_EDIT_CLASS` / `PAGE_EDIT_HREF`. Slots are bare tokens, not
+/// markup, because the prod build's minifier rewrites markup (`class="x"`
+/// comes out `class=x`) and a replace keyed on it misses without a sound.
+fn fill_page(template: &str, title: &str, body: &str, edit: Option<&str>) -> String {
+	// The member UI is a shell island, so the edit link is its route in the
+	// shell (`/app/chunk/edit/<id>`): right from the front door, where this
+	// page is served, and on chunk's own door nginx bounces `/app…` there.
+	let (class, href) = match edit {
+		Some(id) => ("visible", format!("/app/{SERVICE}/edit/{id}")),
+		None => ("", String::new()),
+	};
+	// The body last: it is the one slot whose content someone else wrote.
+	template
+		.replace("PAGE_EDIT_CLASS", class)
+		.replace("PAGE_EDIT_HREF", &href)
+		.replace("PAGE_TITLE", title)
+		.replace("PAGE_BODY", body)
+}
 fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
-	let page = page_template();
-	let mut page = page.replace("PAGE_TITLE", title);
-	page = page.replace("PAGE_BODY", body);
-	if let Some(edit) = edit {
-		page = page.replace(
-			"class=\"edit-button\"",
-			format!("class=\"edit-button visible\" href=\"/app/edit/{edit}\"",).as_str(),
-		)
-	}
-	page
+	fill_page(&page_template(), title, body, edit)
 }
 /// Returns an html page
 /// Supers will be able to see any page they have the id to
@@ -516,6 +526,26 @@ mod tests {
 
 		// The listing stays empty either way
 		assert_eq!(db.read().unwrap().get_chunks("public").len(), 0);
+	}
+
+	/// The page is served from the front door, where `/app/…` is the shell:
+	/// its edit link has to name chunk's island, or it lands on the home one.
+	/// And it has to land however the build quoted the template — the prod
+	/// minifier drops the quotes the source has.
+	#[test]
+	fn the_edit_button_is_the_islands_route_however_the_build_quoted_it() {
+		for template in [
+			r#"<a class="edit-button PAGE_EDIT_CLASS" href="PAGE_EDIT_HREF">"#,
+			r#"<a class="edit-button PAGE_EDIT_CLASS" href=PAGE_EDIT_HREF>"#,
+		] {
+			let page = fill_page(template, "t", "", Some("babab_babab"));
+			assert!(page.contains("/app/chunk/edit/babab_babab"), "{page}");
+			assert!(page.contains("edit-button visible"), "{page}");
+
+			let page = fill_page(template, "t", "", None);
+			assert!(!page.contains("/app/"), "a guest gets no edit link: {page}");
+			assert!(!page.contains("visible"), "{page}");
+		}
 	}
 
 	#[tokio::test]

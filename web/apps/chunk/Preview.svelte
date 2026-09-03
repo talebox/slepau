@@ -4,7 +4,8 @@
 	import Preview from "./pages/Preview.svelte";
 </script>
 
-<Router>
+<!-- A guest door: its routes hang off the served prefix (`/chunk` on the front door, none on chunk's own) -->
+<Router basepath={globalThis.PREFIX || "/"}>
 	<Route>
 		<div class="tip">
 			Previews need an <b>id</b> <br /> 

@@ -25,6 +25,10 @@
 	</a>
 
 	<div id="app"></div>
+	<script>
+		// The door shape, read off the path — same line everywhere, see index.html
+		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|media|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
+	</script>
 	<script type="module" src="preview.js"></script>
 </body>
 

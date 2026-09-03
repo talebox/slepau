@@ -123,7 +123,7 @@ Routes:
 - `BASE/preview/:id` → Preview
 
 **Preview** — `BASE/preview/:id`
-- pages/Preview.svelte — socket: `chunks/{id}/value`
+- pages/Preview.svelte — socket: `chunks/{id}/value` · links: `BASE/edit/{id}`
 - store.js — socket: `views/conflicts` · http: `PATCH /auth/user`, `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
 - @stores/media.ts — http: `POST /media/media`
 - @stores/socket.ts — socket: `user`

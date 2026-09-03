@@ -1,5 +1,6 @@
 <script>
 	import { db } from "../store";
+	import { at } from "../base";
 	import { chunkValueToHtml } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
 	import { get } from "svelte/store";
@@ -22,7 +23,7 @@
 	let edit_href = false;
 	$: {
 		edit_href =
-			value && user_info && user_info.user !== "public" ? `/app/edit/${id}` : false;
+			value && user_info && user_info.user !== "public" ? at(`/edit/${id}`) : false;
 	}
 	$: {
 		const edit_btn = document.querySelector(".edit-button");

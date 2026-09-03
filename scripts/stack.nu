@@ -163,7 +163,11 @@ export def pid_of [pidfile: string]: nothing -> any {
 # replaces threw on that instead of killing. `--group` also signals the
 # process group: `yarn watch` is a shell that forks parcel, and killing the
 # shell alone leaves the watcher holding its port.
-export def kill_pidfile [pidfile: string, --signal: string = "", --group] {
+# Signals the process a pid file names, then *waits for it to go*: up to
+# `--grace` for the polite signal, and SIGKILL if it's still there after.
+# A service wedged on a lock never finishes its graceful shutdown, so a
+# TERM alone left it running and `down` said "stopped" over a live pid.
+export def kill_pidfile [pidfile: string, --signal: string = "", --group, --grace: duration = 5sec] {
 	let pid = (pid_of $pidfile)
 	if $pid == null { return }
 	let args = (if ($signal | is-empty) { [] } else { [$signal] })
@@ -171,6 +175,30 @@ export def kill_pidfile [pidfile: string, --signal: string = "", --group] {
 		do -i { ^kill ...$args $"-($pid)" out+err> /dev/null }
 	}
 	do -i { ^kill ...$args $pid out+err> /dev/null }
+	if $signal == "-KILL" or $signal == "-9" { return }
+
+	# Poll, rather than sleep the whole grace: a healthy service is gone in
+	# well under a second and the lane shouldn't wait on it.
+	let step = 100ms
+	mut waited = 0sec
+	while $waited < $grace {
+		if not (alive $pid) { return }
+		sleep $step
+		$waited = $waited + $step
+	}
+	if (alive $pid) {
+		print $"  ($pidfile | path basename | str replace '.pid' '') \(($pid)\) didn't exit in ($grace) — SIGKILL"
+		if $group {
+			do -i { ^kill -KILL $"-($pid)" out+err> /dev/null }
+		}
+		do -i { ^kill -KILL $pid out+err> /dev/null }
+		sleep 200ms
+	}
+}
+
+# `kill -0`: is this pid still around?
+def alive [pid: int]: nothing -> bool {
+	(do -i { ^kill -0 $pid } | complete | get exit_code) == 0
 }
 
 # Frees TCP ports an interrupted run may still hold — the fuser preamble

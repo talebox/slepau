@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use auth::UserClaims;
 use axum::{
@@ -9,12 +9,14 @@ use axum::{
 use axum_extra::TypedHeader;
 use common::{
 	client_ip::ClientIp,
+	conf::Conf,
 	socket::{ResourceMessage, ResourceSender},
 	utils::{DbError, LockedAtomic},
 	vreji::{log_actor, log_actor_id},
 };
 use headers::ContentType;
 use hyper::StatusCode;
+use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -25,6 +27,7 @@ use crate::{
 		view::{CONFLICT_OF, ChunkExport, ChunkView, ViewType},
 	},
 	format::value_to_html,
+	serve::SERVICE,
 };
 
 // pub async fn chunks_get(
@@ -64,8 +67,32 @@ pub async fn chunks_get_id(
 		_ => Err(DbError::NotFound),
 	}
 }
+/// The page template, `web/dist/chunk/page.html`: baked in at build time
+/// from the prod build (`CHUNK_PAGE_PATH`, scripts/env.nu), so a release
+/// carries the one its own door serves.
+///
+/// `PAGE_TEMPLATE` points a running chunk at another copy. The dev lane
+/// needs it: nginx there serves `web/dist_watch` (scripts/nginx.nu), and
+/// Parcel's watch build hashes its assets differently from the prod build,
+/// so the baked template names stylesheets that door doesn't have. Read
+/// on every render so a `yarn watch` rebuild lands without a restart; a
+/// copy that isn't there yet falls back to the baked one.
+fn page_template() -> Cow<'static, str> {
+	if let Some(path) = Conf::var(SERVICE, "PAGE_TEMPLATE") {
+		match std::fs::read_to_string(&path) {
+			Ok(page) => return Cow::Owned(page),
+			Err(err) => {
+				static ONCE: std::sync::Once = std::sync::Once::new();
+				ONCE.call_once(|| {
+					warn!("PAGE_TEMPLATE '{path}' can't be read ({err}); using the baked-in page")
+				});
+			},
+		}
+	}
+	Cow::Borrowed(include_str!(env!("CHUNK_PAGE_PATH")))
+}
 fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
-	let page = include_str!(env!("CHUNK_PAGE_PATH"));
+	let page = page_template();
 	let mut page = page.replace("PAGE_TITLE", title);
 	page = page.replace("PAGE_BODY", body);
 	if let Some(edit) = edit {

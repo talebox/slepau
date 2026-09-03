@@ -201,7 +201,7 @@ impl DB {
 			return self.get_chunk_public(id);
 		}
 		self.chunks.get(&id).and_then(|chunk_ref| {
-			let chunk = chunk_ref.write().unwrap();
+			let chunk = chunk_ref.read().unwrap();
 			if chunk.is_public() || chunk.has_access(&user.into()) {
 				Some(chunk_ref.clone())
 			} else {

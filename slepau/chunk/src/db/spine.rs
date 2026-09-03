@@ -523,7 +523,15 @@ mod tests {
 		let mut db = db;
 		db.set_chunk("# After the transplant\n".into(), "nina")
 			.unwrap();
-		let edited = ids_of(&db, "nina")[0];
+		// Hers, not the one john shares with her — the listing's order is
+		// nobody's promise
+		let edited = db
+			.get_chunks("nina")
+			.iter()
+			.map(|c| c.read().unwrap().chunk().clone())
+			.find(|c| c.owner == "nina")
+			.map(|c| c.id)
+			.unwrap();
 		db.set_chunk(
 			(edited, "# After the transplant\nand an edit").into(),
 			"nina",

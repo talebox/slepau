@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::RwLockWriteGuard};
+use std::{collections::HashSet, sync::RwLockReadGuard};
 
 use common::utils::{LockedAtomic, fnv1a};
 use serde::Serialize;
@@ -98,8 +98,8 @@ impl From<(LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 }
 impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 	fn from((rc, user, view_type): (&LockedAtomic<DBChunk>, &str, ViewType)) -> Self {
-		let mut db_chunk = rc.write().unwrap();
-		let value_short = |db_chunk: &RwLockWriteGuard<DBChunk>| {
+		let db_chunk = rc.read().unwrap();
+		let value_short = |db_chunk: &RwLockReadGuard<DBChunk>| {
 			let mut line = 0;
 			let mut chars = 0;
 			db_chunk
@@ -295,7 +295,7 @@ impl ChunkVec {
 				SortType::Created => v.read().unwrap().chunk().created,
 				SortType::Modified => v.read().unwrap().chunk().modified,
 				SortType::ModifiedDynamic(ua) => v
-					.write()
+					.read()
 					.unwrap()
 					.get_prop_dynamic("modified", ua)
 					.unwrap_or_default(),

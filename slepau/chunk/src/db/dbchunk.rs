@@ -1,7 +1,7 @@
 use std::{
 	collections::{HashMap, HashSet},
 	fmt::Debug,
-	sync::{Arc, RwLock, Weak},
+	sync::{Arc, Mutex, RwLock, Weak},
 };
 
 use common::utils::{
@@ -19,7 +19,7 @@ use super::{
 
 struct DynamicProperty {
 	key: String,
-	function: fn(v: &mut DBChunk, others: Vec<LockedAtomic<DBChunk>>, &UserAccess) -> Value,
+	function: fn(v: &DBChunk, others: Vec<LockedAtomic<DBChunk>>, &UserAccess) -> Value,
 	// depends_on: Option<Vec<String>>,
 	/// Is the value derived from the parents?
 	///
@@ -44,7 +44,15 @@ pub struct DBChunk {
 	props_dynamic_custom: Vec<DynamicProperty>,
 
 	/// Dynamic prop values defined by  (User + Key) -> Value
-	props_per_user: HashMap<(String, String), Value>,
+	///
+	/// A memo behind its own mutex, so a *read* of the graph never needs
+	/// the note's write lock. Two readers walking the tree in opposite
+	/// directions — a note's view climbing to its parents while a listing
+	/// descends to its children — each holding one note's write lock and
+	/// wanting the other's, is a deadlock that took the whole service with
+	/// it. The mutex is held only for the get or the insert, never while
+	/// another note is locked.
+	props_per_user: Mutex<HashMap<(String, String), Value>>,
 
 	/// parents, whoever modifies these refs, has to make sure there are no circular references
 	pub parents: Vec<Weak<RwLock<DBChunk>>>,
@@ -71,14 +79,10 @@ impl<T: Into<Chunk>> From<T> for DBChunk {
 // 	// v.get_prop::<Vec<UserAccess>>("access")
 // 	Value::Null
 // }
-fn modified_f(
-	v: &mut DBChunk,
-	others: Vec<LockedAtomic<DBChunk>>,
-	ua: &UserAccess,
-) -> Value {
+fn modified_f(v: &DBChunk, others: Vec<LockedAtomic<DBChunk>>, ua: &UserAccess) -> Value {
 	let modified = others.iter().fold(v.chunk.modified, |acc, v| {
 		std::cmp::max(
-			v.write()
+			v.read()
 				.unwrap()
 				.get_prop_dynamic::<u64>("modified", ua)
 				.unwrap_or(0),
@@ -242,10 +246,12 @@ impl DBChunk {
 	) -> Option<T> {
 		self
 			.props_per_user
+			.lock()
+			.unwrap()
 			.get(user_key)
 			.and_then(|v| serde_json::from_value(v.clone()).ok())
 	}
-	pub fn props_dynamic(&mut self, ua: &UserAccess) -> Vec<(String, Value)> {
+	pub fn props_dynamic(&self, ua: &UserAccess) -> Vec<(String, Value)> {
 		let keys = DYNAMIC_PROPS
 			.iter()
 			.chain(self.props_dynamic_custom.iter())
@@ -263,7 +269,7 @@ impl DBChunk {
 	///
 	/// If it's not present, will recalculate by calling it's corresponding function.
 	pub fn get_prop_dynamic<T: for<'de> Deserialize<'de>>(
-		&mut self,
+		&self,
 		key: &str,
 		ua: &UserAccess,
 	) -> Option<T> {
@@ -293,6 +299,8 @@ impl DBChunk {
 					let value_new = function(self, others, ua);
 					self
 						.props_per_user
+						.lock()
+						.unwrap()
 						.insert((ua.user.clone(), key.to_string()), value_new.clone());
 					return serde_json::from_value(value_new).ok();
 				}
@@ -306,7 +314,7 @@ impl DBChunk {
 	/// up: true (recurse parents) / false (children)
 	pub fn invalidate(&mut self, _keys: &Vec<&str>, up: bool) {
 		// self.props_per_user.retain(|(_, k), _| !keys.contains(&k.as_str()));
-		self.props_per_user.clear(); // FOR NOW CLEAR IT ALL
+		self.props_per_user.lock().unwrap().clear(); // FOR NOW CLEAR IT ALL
 
 		let others = if up { &self.parents } else { &self.children };
 		others
@@ -429,7 +437,7 @@ impl DBChunk {
 				match v_weak.upgrade() {
 					Some(v_rc) => {
 						if let Some(ua) = ua {
-							if let Ok(v) = v_rc.write() {
+							if let Ok(v) = v_rc.read() {
 								if !v.has_access(ua) {
 									return None;
 								}
@@ -454,7 +462,7 @@ impl DBChunk {
 				match v_weak.upgrade() {
 					Some(v_rc) => {
 						if let Some(ua) = ua {
-							if let Ok(v) = v_rc.write() {
+							if let Ok(v) = v_rc.read() {
 								if !v.has_access(ua) {
 									return None;
 								}

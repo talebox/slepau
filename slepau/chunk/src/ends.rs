@@ -390,13 +390,18 @@ pub async fn history_restore(
 
 	// Everyone who can see it gets the new value; anyone whose access
 	// moved (a note back from the trash is news to all its readers) gets
-	// the list ping
-	let users = chunk.read().unwrap().access_users();
+	// the list ping. The view walks the graph, so it is built under the
+	// DB's read lock like every other read — never beside a writer.
+	let (users, view) = {
+		let _db = db.read().unwrap();
+		let users = chunk.read().unwrap().access_users();
+		(users, ChunkView::from((chunk, user_claims.user.as_str())))
+	};
 	tx_r
 		.send(ResourceMessage::from((
 			format!("chunks/{id}").as_str(),
 			users,
-			&ChunkView::from((chunk, user_claims.user.as_str())),
+			&view,
 		)))
 		.ok();
 	tx_r

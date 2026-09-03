@@ -734,3 +734,68 @@ fn history_keeps_the_notes_access_rules() {
 	);
 	assert!(db.restore_chunk(id, 0, "john").is_ok());
 }
+
+/// **Two readers walking the graph in opposite directions never
+/// deadlock.** A note's view climbs to its parents while a listing
+/// descends to its children — with each walk taking a note's *write*
+/// lock for what is only a read, one thread held the child and wanted the
+/// parent while the other held the parent and wanted the child, and the
+/// service stopped answering. Reads take read locks now; this races the
+/// two walks and fails loudly if they ever wait on each other again.
+#[test]
+fn opposite_walks_do_not_deadlock() {
+	use std::{
+		sync::{Arc, RwLock, mpsc},
+		time::Duration,
+	};
+
+	let mut db = DB::default();
+	let c_notes: DBChunk = "# Notes\n".into();
+	let id_notes = c_notes.chunk().id;
+	db.set_chunk(c_notes, "john").unwrap();
+	let c_note1: DBChunk = format!("# Note1 -> {id_notes}\n").as_str().into();
+	let id_note1 = c_note1.chunk().id;
+	db.set_chunk(c_note1, "john").unwrap();
+	let db = Arc::new(RwLock::new(db));
+
+	// Up: the child's edit view counts its parents
+	let up = {
+		let db = db.clone();
+		std::thread::spawn(move || {
+			for _ in 0..2000 {
+				let db = db.read().unwrap();
+				let child = db.get_chunk(id_note1, "john").unwrap();
+				let view = ChunkView::from((child, "john", ViewType::Edit));
+				assert_eq!(view.parents, Some(1));
+			}
+		})
+	};
+	// Down: the parent's subtree lists its children, each as a view
+	let down = {
+		let db = db.clone();
+		std::thread::spawn(move || {
+			for _ in 0..2000 {
+				let db = db.read().unwrap();
+				let root = db.get_chunk(id_notes, "john");
+				db.subtree(
+					root.as_ref(),
+					&"john".into(),
+					&|v| v,
+					&|v| json!(ChunkView::from((v, "john", ViewType::Well))),
+					1,
+				);
+			}
+		})
+	};
+
+	let (tx, rx) = mpsc::channel();
+	std::thread::spawn(move || {
+		up.join().unwrap();
+		down.join().unwrap();
+		tx.send(()).ok();
+	});
+	assert!(
+		rx.recv_timeout(Duration::from_secs(20)).is_ok(),
+		"the two walks deadlocked on each other's note locks"
+	);
+}

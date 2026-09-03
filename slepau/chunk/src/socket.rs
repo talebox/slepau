@@ -151,8 +151,11 @@ fn dispatch(
 
 	// [[parent,parent], [child,child]]
 	let get_subtree = |root: Option<ChunkId>, view_type: ViewType| {
-		let root = root.and_then(|id| db.try_read().unwrap().get_chunk(id, user));
-		let subtree = db.try_read().unwrap().subtree(
+		// `read`, not `try_read().unwrap()`: a writer on another task is the
+		// ordinary case under a burst of saves, and it used to panic this
+		// socket task with "WouldBlock" — dropping the connection mid-listing
+		let root = root.and_then(|id| db.read().unwrap().get_chunk(id, user));
+		let subtree = db.read().unwrap().subtree(
 			root.as_ref(),
 			&user.as_str().into(),
 			&|v| {

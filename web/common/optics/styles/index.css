@@ -143,6 +143,35 @@ a.button {
   margin: auto;
 }
 
+/* A ```mermaid fence in a note (@utils/formatting, chunk/src/format.rs).
+   Until @utils/diagrams draws it — or where nothing does — it reads as the
+   code block it is; drawn, the svg takes the block and the monospace goes. */
+pre.mermaid {
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--background);
+  overflow-x: auto;
+  font-family: MonaspaceKrypton, monospace;
+}
+pre.mermaid.drawn {
+  font: inherit;
+  white-space: normal;
+  background: none;
+  text-align: center;
+}
+pre.mermaid.drawn > svg {
+  max-width: 100%;
+  height: auto;
+}
+/* The source stays; this one line under it says why it isn't a picture */
+pre.mermaid > .diagram-error {
+  margin-top: 8px;
+  font-family: inherit;
+  white-space: normal;
+  color: var(--form-text, inherit);
+  opacity: 0.8;
+}
+
 /* A document-style island root (auth, vreji): the centered 800px column
    water.css used to give `body`, restored at the island level now that the
    shell's body is full-bleed. Also the island's scroll container — `#island`

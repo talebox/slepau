@@ -1,0 +1,63 @@
+/**
+ * The note renderer. `utils.js` reads the shared regexes from the env at
+ * load, the way Parcel bakes them in, so `config/regex.toml` goes in first.
+ */
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+
+const toml = readFileSync(new URL("../../../config/regex.toml", import.meta.url), "utf8")
+for (const [, name, value] of toml.matchAll(/^(\w+) = '(.*)'$/gm))
+	process.env[`REGEX_${name}`] ??= value
+
+const { chunkValueToHtml, mdToHtml, valueTransform } = await import("./formatting.js")
+
+test("a GitHub-style table renders as a table", () => {
+	const html = mdToHtml("| Name | Age |\n| --- | ---: |\n| Ann | 3 |\n")
+	for (const tag of ["<table>", "<thead>", "<th>Name</th>", "<tbody>", "<td>Ann</td>"])
+		assert.ok(html.includes(tag), html)
+	// Not a pipe-riddled paragraph
+	assert.ok(!html.includes("<p>| Name"), html)
+})
+
+test("a mermaid fence is left for the client to draw, escaped", () => {
+	const html = mdToHtml("```mermaid\ngraph TD; A-->B\n```\n")
+	assert.equal(html, '<pre class="mermaid">graph TD; A--&gt;B\n</pre>\n')
+	// The info string's first word is the language, like every other fence
+	assert.ok(mdToHtml("```mermaid extra\nA\n```\n").startsWith('<pre class="mermaid">'))
+	// Any other fence is still a code block
+	assert.ok(mdToHtml("```js\nlet a\n```\n").includes('<pre><code class="language-js">let a\n</code></pre>'))
+	assert.ok(mdToHtml("```\nplain\n```\n").includes("<pre><code>plain\n</code></pre>"))
+})
+
+test("raw html passes through, as it always has", () => {
+	// The media embeds in `valueTransform` are html; the renderer must keep
+	// carrying it. Not a loosening — the CommonMark renderer before did too.
+	assert.ok(mdToHtml("a <b>bold</b> line\n").includes("<b>bold</b>"))
+	const img = chunkValueToHtml("(image/babab_babab_babab_babab)")
+	assert.ok(img.includes("<img"), img)
+	assert.ok(img.includes("/media/media/babab_babab_babab_babab?max=1000x"), img)
+	const video = chunkValueToHtml("(video/babab_babab_babab_babab)")
+	assert.equal(video.match(/<source/g).length, 1, video)
+})
+
+test("every note transform still lands", () => {
+	const note = [
+		"# Trip -> losab_barub",
+		"share: john read",
+		"- [ ] pack",
+		"- [x] book",
+		"see (chunk/lusab_balib) and (media/babab_babab_babab_babab)",
+		"",
+	].join("\n")
+	const html = chunkValueToHtml(note)
+	assert.ok(html.includes("<h1>Trip</h1>"), html)
+	assert.ok(!html.includes("share:"), html)
+	assert.ok(html.includes("&#x2610; pack"), html)
+	assert.ok(html.includes("&#x2612; book"), html)
+	assert.ok(html.includes("(/chunk/page/lusab_balib)"), html)
+	assert.ok(html.includes("(/media/media/babab_babab_babab_babab)"), html)
+	// The editor's own rewrite happens on the transformed text, before parsing
+	assert.ok(valueTransform(note).includes("(chunk/lusab_balib)"))
+})

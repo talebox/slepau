@@ -1,16 +1,39 @@
-import { Parser, HtmlRenderer } from "commonmark"
-import { REGEX_ACCESS, REGEX_CHUNK, REGEX_IMAGE, REGEX_MEDIA, REGEX_TITLE, REGEX_VIDEO } from "./utils";
+import { Marked } from "marked"
+import { REGEX_ACCESS, REGEX_CHUNK, REGEX_IMAGE, REGEX_MEDIA, REGEX_TITLE, REGEX_VIDEO } from "./regex.js";
 
-export const parser = new Parser();
-export const renderer_html = new HtmlRenderer();
+const escape_html = (s) =>
+	s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
 
-export function mdToHtml(md) {
-	if (!md) return null;
-	const parsed = parser.parse(md);
-	return renderer_html.render(parsed)
+// GitHub-flavoured markdown: CommonMark plus tables and strikethrough. Its
+// own instance, so tavla's `marked` (chat text, sanitized) and this one (a
+// note, trusted as written) never share settings. Raw HTML passes through
+// untouched — the same policy the CommonMark renderer before it had, and what
+// the media embeds in `valueTransform` rely on. Mirrored by
+// `chunk/src/format.rs` (pulldown-cmark, tables on); both render the same
+// markdown, so they have to agree.
+const md = new Marked({
+	gfm: true,
+	renderer: {
+		// A ```mermaid fence is left as `<pre class="mermaid">source</pre>` for
+		// `diagrams.js` to draw once the HTML is in the DOM; every other fence
+		// is the default `<pre><code class="language-…">`.
+		code({ text, lang, escaped }) {
+			if ((lang || "").split(/\s/)[0] !== "mermaid") return false
+			const source = text.replace(/\n$/, "") + "\n"
+			return `<pre class="mermaid">${escaped ? source : escape_html(source)}</pre>\n`
+		},
+	},
+})
+
+export function mdToHtml(value) {
+	if (!value) return null;
+	return md.parse(value)
 }
 export function valueTransform(value) {
-	value = value.replace(REGEX_TITLE, (m, p1, p2) => `# ${p1} `);
+	// The newline goes back: the regex eats it, and without it the next line
+	// rode along in the heading (an access line right under the title never
+	// got stripped). The server's tidier writes `# $1\n` too.
+	value = value.replace(REGEX_TITLE, (m, p1, p2) => `# ${p1}\n`);
 	value = value.replace(/\[ \]/g, '&#x2610;');
 	value = value.replace(/\[x\]/g, '&#x2612;');
 	value = value.replace(/\[check\]/g, '&#x2713;');

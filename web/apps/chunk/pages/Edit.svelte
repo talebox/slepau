@@ -10,6 +10,7 @@
 	} from "../store";
 	import notifications from "/common/stores/notifications";
 	import { mdToHtml, valueTransform } from "@utils/formatting";
+	import { diagrams } from "@utils/diagrams";
 	import {
 		applyDiff,
 		fnv1a,
@@ -619,7 +620,7 @@
 
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
-				<div class="page">
+				<div class="page" use:diagrams>
 					{@html preview_html}
 				</div>
 			</div>

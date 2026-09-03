@@ -1,5 +1,6 @@
 <script>
 	import { debounce, debounce_clear } from "@utils/timeout";
+	import { BASE } from "../base";
 	import {
 		db,
 		local_settings$,
@@ -126,7 +127,9 @@
 		if (preview_value && (id || showing_preview)) {
 			let v = valueTransform(preview_value);
 
-			v = v.replace(REGEX_CHUNK, (m, id) => `(/edit/${id})`);
+			// The editor's own door, wherever the app is served — a bare `/edit/`
+			// only ever existed at the root, and the root 404s it
+			v = v.replace(REGEX_CHUNK, (m, id) => `(${BASE}/edit/${id})`);
 			preview_html = mdToHtml(v);
 		}
 	}

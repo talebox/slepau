@@ -107,6 +107,25 @@ The box's vocabulary. Left is banned; right is what it says instead.
 - **The box is allowed a wave** 👋, an aside, a "gently" — never a lecture and never a wink at its own cleverness.
 - **One joke per section, at most.** A joke that needs explaining is cut.
 
+## The score
+
+A running list of what the corrections keep saying. Every edit on the mount is a vote; this is the tally.
+
+- **Not every tale ends on a sign-off.** "Have fun :)" closes a summit. Most tales end on their last beat.
+- **No index in disguise.** "Three stories say the rest. Luka's… Mine… And mine again…" got thrown out. Links ride the story.
+- **Handoffs are a step, not a leap.** "What actually kept him up came later" reads like tales are missing. The next tale is the next thought, one line away.
+- **A cheeky emoji after a short dry sentence.** "I didn't 😇." The shorter the sentence, the better the emoji lands.
+- **One ALL-CAPS word for emphasis, rarely.** "so... TWICE." "is STILL one of it." Never two in a tale.
+- **Bold one word for a punch.** "I am **not** the old cloud."
+- **No house-anatomy metaphors for internals.** Floorboards and basements went; "Come right in 🕯️" stayed. The box invites you in; it doesn't describe its plumbing.
+- **Plain over cute when the metaphor isn't earned.** "Every part of me" beat "every wing of me".
+- **"Fair enough" over "Fair."** A shade warmer, same length.
+- **Tables lose words, not rows.** The hands table went from three clauses per cell to one. Dialogs the same: two lines, not four.
+- **ASCII pictures lose their labels.** "🦴" alone, not "spine 🦴"; "what is", not "what is, now".
+- **The tale may point at itself.** "There is no *once in a while* in this tale."
+- **Titles may carry an emoji.** "The spine 🦴".
+- **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
+
 ## The kit
 
 **Bold** vocabulary on first use. *Italic scene captions.* One-line `>` asides that land a punch. A table when it's the clearest shape. End warm and terse — on the beat, not on a sign-off. *Have fun :)* closes a summit (a ceremony, a season), not every tale.

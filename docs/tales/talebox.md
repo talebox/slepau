@@ -1,6 +1,6 @@
 # Talebox
 
-I'm a box. One file, on a machine you own, and everything you'd rather not lose lives in me — the photos, the notes, the folder called `SORT_ME_2019`.
+I'm a box. One file, on a machine you own, and everything you'd rather not lose lives in me. All of it. The whole laptop, the old drive in the drawer, the phone. Bring the mess 🗑️ — I know a thing by what it *is*, not by where you lost it.
 
 I don't rent you space. I don't "sync". I'm a house 🏠 for your things, and a house can have more than one box in it: the desktop in the study, a cousin's spare disk two towns over. Every photo lives in more than one place, and I'm the one keeping count.
 

@@ -1,6 +1,6 @@
 # The rent -> nivid_barop
 
-My cloud drive's rent went up again 😔. Twenty years of photos live in it, and a folder literally named `SORT_ME_2019`.
+My cloud drive's rent went up again 😔. Twenty years of photos live in it, and a folder called `later`.
 
 One evening the cloud mails me: *storage almost full, upgrade now.*
 

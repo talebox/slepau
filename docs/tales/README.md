@@ -125,6 +125,8 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **The tale may point at itself.** "There is no *once in a while* in this tale."
 - **Titles may carry an emoji.** "The spine 🦴".
 - **No fragment stacks.** "one of me, on one laptop, and laptops travel" read as three shards. One clause with a picture in it — "all of me lived in his laptop bag 🎒" — beat it.
+- **The dare shows scale.** "All of it. The whole laptop, the old drive in the drawer, the phone. Bring the mess 🗑️." Scale is what you'd point it at, in the imperative — never an adjective.
+- **The running joke stays quiet.** The unsorted folder is `later`, lowercase, no screaming caps. A joke that shouts once is a joke that's over.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

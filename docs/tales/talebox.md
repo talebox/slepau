@@ -6,9 +6,9 @@ The name of the street, the face at that wedding, which of the two drawers has t
 
 What you keep is who you are.
 
-I'm the other way round. [One file](chunk/buzup_sazil), on a machine you own 🫴, and everything you'd rather not lose lives in me. All of it. The whole laptop, the old drive in the drawer, the phone. [Bring the mess](chunk/safij_vukid) 🗑️ — I'll remember [where you lost it](chunk/rurif_sifol), but I know a thing by [what it *is*](chunk/sanuz_dafuf).
+I'm the other way round. [One file](chunk/buzup_sazil), on a machine you own 🫴, and everything you'd rather not lose lives in me. All of it. The whole laptop, the old drive in the drawer, the phone. [Bring the mess](chunk/safij_vukid) 🗑️ — I know a thing by [what it *is*](chunk/sanuz_dafuf), not by [where you lost it](chunk/rurif_sifol).
 
-I don't sync. I'm the part of you that [writes it down](chunk/hagas_parum) 📜, and I'm still there when the lights come back on.
+I don't sync. I'm the part of you that [remembers](chunk/hagas_parum) when the lights go out, and I'm still here when they come back on.
 
 There can be [more than one of me](chunk/bajor_finar), in more than one house 🏠, and every photo lives in more than one place. [I'm the one keeping count](chunk/palaf_bisul).
 

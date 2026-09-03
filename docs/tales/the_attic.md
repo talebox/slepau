@@ -2,10 +2,10 @@
 
 Not on top of my fifty good photos, thank god. Ninety thousand screenshots would have buried them. It all went to the **attic**, out of the way.
 
-Two doors into it. In the mount, `~/tale/hosts/luka-laptop/…` — my folders, read-only, exactly as they were. The dying drive too:
+Two doors into it. In the mount, `~/tale/hosts/luka-laptop/…` — my folders, read-only, exactly as they were. The dying drive too, filed under the machine it was plugged into:
 
 ```sh
-grep -r lease ~/tale/hosts/old-external/
+grep -r lease ~/tale/hosts/luka-laptop/run/media/luka/OLD_EXTERNAL/
 ```
 
 That found a contract the drive itself could no longer read 💀. In the browser, the attic room: folders, thumbnails on demand, tap for the original.

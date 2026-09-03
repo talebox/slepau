@@ -19,7 +19,7 @@ They keep living under: "Gatitos".
            [ Delete ]  [ Keep them ]
 ```
 
-Only when the last hand lets go do I bury it 🪦.
+Only when you and every note let go do I bury it 🪦.
 
 
 > Hands come off. Nothing gets eaten. And every move gets written down, because [I have a spine about it](chunk/hagas_parum) 🦴.

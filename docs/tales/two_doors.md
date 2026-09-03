@@ -18,7 +18,7 @@ dacru mount ~/tale
 ```
 
 ```text
-Mounted at /home/luka/tale — Ctrl-C to unmount.
+Mounted at /home/luka/tale.
 ```
 
 My notes were files now. `grep` worked on them. `vim` worked on them. I may never leave.

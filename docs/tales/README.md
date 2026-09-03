@@ -19,42 +19,41 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
 | 1 | [The rent](chunk/buzup_sazil) | `the_rent.md` | the cloud's rent, the itch; **talebox**, one file | — |
-| 2 | [First boot](chunk/pafup_pokol) | `first_boot.md` | the **ceremony**; an owner ("Who are you?"); the passphrase on two papers; the front door address | the binary (1) |
-| 3 | [A fixture](chunk/zoruj_gogor) | `a_fixture.md` | the box as a fixture of the house; it updates itself, rolls back on its own | first boot (2), house (1) |
-| 4 | [Two doors](chunk/govok_mofan) | `two_doors.md` | the browser rooms — **notes**, the **library** and its timeline, the **log**; the **mount** (`dacru`), notes as files; any screen in the house | the front door (2) |
-| 5 | [The rehearsal](chunk/safij_vukid) | `the_rehearsal.md` | **rehearse**, then **ingest**; receipts for everything skipped; resume after a closed lid; "what I already keep uploads nothing" | the mount (4) |
-| 6 | [The attic](chunk/rurif_sifol) | `the_attic.md` | the **attic**; `hosts/…` as it was, `tree/…` as you shape it; the timeline shows what's dated; curating *is* the promote button | ingest (5), library and albums (4) |
-| 7 | [The cutover](chunk/lanob_jusit) | `the_cutover.md` | **adopt**; the trash; **watch**; a deletion on the laptop stays on the laptop | the mount (4), ingest (5) |
+| 2 | [First boot](chunk/pafup_pokol) | `first_boot.md` | the **ceremony**; an owner ("Who are you?"); the passphrase on two papers; the front door address; the box installs itself as a fixture | the binary (1) |
+| 3 | [Two doors](chunk/govok_mofan) | `two_doors.md` | the browser rooms — **notes**, the **library** and its timeline, the **log**; the **mount** (`dacru`), notes as files; any screen in the house | the front door (2) |
+| 4 | [The rehearsal](chunk/safij_vukid) | `the_rehearsal.md` | **rehearse**, then **ingest**; receipts for everything skipped; resume after a closed lid; "what I already keep uploads nothing" | the mount (3) |
+| 5 | [The attic](chunk/rurif_sifol) | `the_attic.md` | the **attic**; `hosts/…` as it was, `tree/…` as you shape it; the timeline shows what's dated; curating *is* the promote button | ingest (4), library and albums (3) |
+| 6 | [The cutover](chunk/lanob_jusit) | `the_cutover.md` | **adopt**; the trash; **watch**; a deletion on the laptop stays on the laptop | the mount (3), ingest (4) |
 
 **The night — the box's voice.** Luka asks in bed; the box answers from the basement.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 8 | [One of it](chunk/sanuz_dafuf) | `one_of_it.md` | **one of it**: the stuff vs the nametag; no accidental duplicates | ingest (5), the timeline (4) |
-| 9 | [Three hands](chunk/gabah_ditur) | `three_hands.md` | **owner**, **claim**, **tag**; delete is a hand coming off; **bury** | notes, albums, the timeline (4); the attic (6); one of it (8) |
-| 10 | [The spine](chunk/hagas_parum) | `the_spine.md` | the **spine**: tables and log; "done" means written down; two speeds | the rooms as wings (4), ingest (5) |
-| 11 | [The log gossips](chunk/rinol_jorok) | `the_log_gossips.md` | **undo** and a note's steps back; who did what; retirement; *the wire* — teases the family (18) | the spine (10), the mount (4), the log room (4) |
-| 12 | [Homework](chunk/gobut_kutot) | `homework.md` | **homework**: redone, never backed up; truth vs homework; the night's summit — "Sleep." | the spine (10), one of it (8), three hands (9), gossips (11); teases export (13) and a fresh box catching up (18) |
+| 7 | [One of it](chunk/sanuz_dafuf) | `one_of_it.md` | **one of it**: the stuff vs the nametag; no accidental duplicates | ingest (4), the timeline (3) |
+| 8 | [Three hands](chunk/gabah_ditur) | `three_hands.md` | **owner**, **claim**, **tag**; delete is a hand coming off; **bury** | notes, albums, the timeline (3); the attic (5); one of it (7) |
+| 9 | [The spine](chunk/hagas_parum) | `the_spine.md` | the **spine**: tables and log; "done" means written down; two speeds | the rooms as wings (3), ingest (4) |
+| 10 | [The log gossips](chunk/rinol_jorok) | `the_log_gossips.md` | **undo** and a note's steps back; who did what; retirement; *the wire* — teases the family (17) | the spine (9), the mount (3), the log room (3) |
+| 11 | [Homework](chunk/gobut_kutot) | `homework.md` | **homework**: redone, never backed up; truth vs homework; the night's summit — "Sleep." | the spine (9), one of it (7), three hands (8), gossips (10); teases export (12) and a fresh box catching up (17) |
 
 **Luka's morning — his voice.** The door out, and the map.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 13 | [The exit](chunk/dihiv_zobud) | `the_exit.md` | **export** (`family.tale`); drill a restore against it | the fixture (3), "exports carry truth only" (12) |
-| 14 | [Alone](chunk/kokam_risil) | `alone.md` | one box is one house is one fire; a laptop travels; the **invite**, teased | house (1), the passphrase (2), the whole day |
+| 12 | [The exit](chunk/dihiv_zobud) | `the_exit.md` | **export** (`family.tale`); drill a restore against it | the fixture (3), "exports carry truth only" (11) |
+| 13 | [Alone](chunk/kokam_risil) | `alone.md` | one box is one house is one fire; a laptop travels; the **invite**, teased | house (1), the passphrase (2), the whole day |
 
 **The family — the box's voice.** More boxes, more houses, and who gets to write.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 15 | [Two boxes, one house](chunk/bajor_finar) | `two_boxes_one_house.md` | the **invite**; the approval is a ceremony; a second box | alone (14), the ceremony (2) |
-| 16 | [Copies and spread](chunk/palaf_bisul) | `copies_and_spread.md` | **copies**, **spread** 🪳 — the family's one rule; a **dataset** can carry its own, as an aside | house (1), two boxes (15) |
-| 17 | [The cousin's house](chunk/fikar_nunik) | `the_cousins_house.md` | another house; a box that keeps your things and can't read them (a tier, teased) | spread (16) |
-| 18 | [One photo, three boxes](chunk/jopug_zilif) | `one_photo_three_boxes.md` | a box goes dark and comes back; catching up | copies and spread (16), the cousin (17), the wire (11) |
-| 19 | [Big disks, little disks](chunk/nahis_gukut) | `big_disks_little_disks.md` | **weight**; **draining** 🍂 | the invite (15), copies (16) |
-| 20 | [The rucksack](chunk/livin_radup) | `the_rucksack.md` | a **mobile** box; copies that never count | the laptop (14), copies (16) |
-| 21 | [Tiers](chunk/fakid_togog) | `tiers.md` | **blind**, **member**, **root**; a key handed over is handed over | the cousin (17) |
-| 22 | [The pen](chunk/vubim_rupid) | `the_pen.md` | the **document**; the **pen**; root signs; an old copy is cast out; who root is comes with the invite | the ceremony (15), tiers (21) |
+| 14 | [Two boxes, one house](chunk/bajor_finar) | `two_boxes_one_house.md` | the **invite**; the approval is a ceremony; a second box | alone (13), the ceremony (2) |
+| 15 | [Copies and spread](chunk/palaf_bisul) | `copies_and_spread.md` | **copies**, **spread** 🪳 — the family's one rule; a **dataset** can carry its own, as an aside | house (1), two boxes (14) |
+| 16 | [The cousin's house](chunk/fikar_nunik) | `the_cousins_house.md` | another house; a box that keeps your things and can't read them (a tier, teased) | spread (15) |
+| 17 | [One photo, three boxes](chunk/jopug_zilif) | `one_photo_three_boxes.md` | a box goes dark and comes back; catching up | copies and spread (15), the cousin (16), the wire (10) |
+| 18 | [Big disks, little disks](chunk/nahis_gukut) | `big_disks_little_disks.md` | **weight**; **draining** 🍂 | the invite (14), copies (15) |
+| 19 | [The rucksack](chunk/livin_radup) | `the_rucksack.md` | a **mobile** box; copies that never count | the laptop (13), copies (15) |
+| 20 | [Tiers](chunk/fakid_togog) | `tiers.md` | **blind**, **member**, **root**; a key handed over is handed over | the cousin (16) |
+| 21 | [The pen](chunk/vubim_rupid) | `the_pen.md` | the **document**; the **pen**; root signs; an old copy is cast out; who root is comes with the invite | the ceremony (14), tiers (20) |
 
 The three long originals — `luka.md`, `the_family.md`, `remembering.md` — stay until their tales replace them, then go.
 
@@ -132,7 +131,7 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **No recap lists.** Homework's "So, tonight:" bullets re-explained four earlier tales. A summit gets one echo line, never a checklist.
 - **The caption already said it.** "*Two boxes, one house: home.*" then "Two boxes. One house." is the narrator reading the picture aloud. Prose after a caption adds, or goes.
 - **One "old cloud" line per voice.** The box gets the landlord (8) and "once in a while" (10); Luka gets "the cloud with extra steps" (13). The rest were cut.
-- **Handoffs vary their shape.** Eight of the first twenty-two ended in "which raised the question of…". A question, a plain statement, a next-morning — not the same hinge every time.
+- **Handoffs vary their shape.** Eight of the first twenty-one ended in "which raised the question of…". A question, a plain statement, a next-morning — not the same hinge every time.
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 
 ## The kit

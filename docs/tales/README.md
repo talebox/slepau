@@ -8,11 +8,11 @@ They chain, and every tale links the next one *inside* a sentence, on the phrase
 
 One concept per tale, 150–300 words, one transcript or one picture, one joke. Each tale **introduces** its own words and **leans on** the ones already told — never on one that's still ahead, except as a tease that links forward. The order is the concept timeline: a day, a night, a morning, then the family. A name links to its note once it's written; the file column is its copy in this directory.
 
-**Tale zero — the box's voice.** The map note on the mount: what the three stories are, with the first of each linked inside a sentence.
+**Tale zero — the box's voice.** The map note on the mount (`The tales`, the parent of every other note). This README is the writers' guide and lives only in this directory.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 0 | The tales | `README.md` on disk, the map note on the mount | the box speaks; three stories | — |
+| 0 | [The tales](chunk/nivid_barop) | `the_tales.md` | the box speaks; three stories, the first of each linked | — |
 
 **Luka's day — his voice.** The itch, the box, the backup.
 
@@ -47,7 +47,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 15 | Two boxes, one house | `two_boxes_one_house.md` | the **invite**; the approval is a ceremony; a second box | alone (14), the ceremony (2) |
+| 15 | [Two boxes, one house](chunk/bajor_finar) | `two_boxes_one_house.md` | the **invite**; the approval is a ceremony; a second box | alone (14), the ceremony (2) |
 | 16 | Copies and spread | `copies_and_spread.md` | **copies**, **spread** 🪳 — the family's one rule; a **dataset** can carry its own, as an aside | house (1), two boxes (15) |
 | 17 | The cousin's house | `the_cousins_house.md` | another house; a box that keeps your things and can't read them (a tier, teased) | spread (16) |
 | 18 | One photo, three boxes | `one_photo_three_boxes.md` | a box goes dark and comes back; catching up | copies and spread (16), the cousin (17), the wire (11) |

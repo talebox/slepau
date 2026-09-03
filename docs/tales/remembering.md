@@ -20,46 +20,39 @@ So run ingest again. Run it every night. What I already hold uploads **nothing**
 
 ## Three hands
 
-Who holds that one record? Up to three hands, each typed on purpose:
+Who holds that one record? Three hands 🖐:
 
 | hand | who | what it grants |
 |---|---|---|
-| **owner** | you | the Library timeline, the quota, the right to let go |
-| **claim** | a note or album | keeps it alive, answers "who points here?" |
+| **owner** | you | the Library timeline |
+| **claim** | a note or album | keeps it alive |
 | **name** | the attic | a place — `hosts/…` as it was, `tree/…` as you shape it |
 
 > A person never claims and a note never owns — it's how my dialogs get to tell the truth.
 
-Delete is your hand coming off, nothing more:
+Delete is a hand coming off, nothing more:
 
 ```text
-Delete 3 files?
+Delete 3 files from Timeline?
 
-All of them live in notes: "Gatitos".
-They'll stay there — this only clears your library.
+They keep living in album: "Gatitos".
 
            [ Delete ]  [ Keep them ]
 ```
 
-```text
-chunk babab_dabab still points here — it stays.
-```
+Only when the last hand lets go do I sweep 🧹: record, bytes, and thumbnails 🖼.
 
-Only when the last hand lets go do I sweep: record, bytes, every thumbnail 🍂.
+## The spine 🦴
 
-Use this. An album, a share, a Sunday of dragging folders — names and claims over the same bytes, zero copies made. Curation costs nothing, and delete has no teeth you can't see.
-
-## The spine
-
-Now the bones. Every wing of me — accounts, notes, photos — remembers on its own **spine** 🦴: one file, two halves.
+Now the bones. Every part of me — accounts, notes, photos — remembers on its own **spine**: one file, two halves.
 
 ```
- spine 🦴
+ spine 
  ├─ tables   what is, now
  └─ log      every change, in order
 ```
 
-Each change lands in both, one stroke: the tables stay current, and the log can retell them.
+Each change... atomic: the tables stay current, and the log can retell them.
 
 And here is the promise the whole house stands on: **"done" means on disk.** Yank my cord a blink later — the change is there when I wake.
 
@@ -71,7 +64,7 @@ Two speeds, one promise: a delete hits the disk *now*; a ten-thousand-photo inge
 
 The tables answer *today*; the log answers *how it got here* — and it earns its keep three ways:
 
-- **Undo.** Dragged a decade into the wrong folder? The log holds the move, so I can walk it back.
+- **Undo.** Dragged a decade into the wrong folder? The log holds the move, so I can bring it back.
 - **The record.** "Who deleted that, and when?" — any day, retold in order.
 - **The wire.** When a copy leaves for another roof, nothing ships whole — a bookmark plus every change since. The same log, at travel length.
 

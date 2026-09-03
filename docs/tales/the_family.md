@@ -26,7 +26,7 @@ From now on, every new thing you give us lands in more than one place. How many,
 
 Spread is the one that matters. We two share a roof — two copies in one house is still one fire 🔥 away from destruction 💥.
 
-## A third box — the cousin's
+## A third box
 
 So you need another roof, and you only have the one. Your cousin has a spare disk and a different roof — perfect. The family albums, though, are none of their business 🙈.
 

@@ -1,5 +1,12 @@
 # dacru — the filesystem door
 
+> **Status: M0–M2 built** (the chunk PR, the mount with writes, clashes,
+> scratch, grace names, `.by-id/`, `ENOSPC`) **plus §History and the
+> anchor's verbs** (`ingest`, `rehearse`, `adopt`, `trash`, `watch`, the
+> `hosts/`/`tree/`/facet rooms — `docs/anchor.md`). **Not built:** M3, the
+> media room (`dacru pin` answers "Not yet"), and M4, the daemon —
+> `dacru mount` stays in the foreground.
+
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
 the grace-name mechanism that makes editors safe, and the one small PR
@@ -37,9 +44,13 @@ Not a webview: the filesystem *is* the UI.
   A mount behaves like a disk — present at login, survives any app
   quitting, unmounts at logout.
 - **CLI:** `dacru login`, `dacru mount <dir>`, `dacru status`,
-  `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`,
-  `dacru rm <path>` (the explicit delete verb), and the three that walk
-  it back — `dacru history`, `dacru undo`, `dacru restore` (§History).
+  `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`
+  (M3, not yet), `dacru rm <path>` (the explicit delete verb), the three
+  that walk it back — `dacru history`, `dacru undo`, `dacru restore`
+  (§History) — and the anchor's folder verbs, `dacru ingest <dir>`,
+  `dacru rehearse <dir>` (the dry run), `dacru adopt <dir>` (`--undo`),
+  `dacru trash`, `dacru watch <dirs…>` (`docs/anchor.md`). Against the
+  dev lane: `dev dacru …`.
 - **UI surface:** placeholders, xattr badges
   (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`),
   conflict copies as files beside their originals, `ENOSPC`. The

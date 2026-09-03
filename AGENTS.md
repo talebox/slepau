@@ -22,16 +22,21 @@ Core principles:
 
 | Path | Purpose |
 |------|---------|
-| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `media`, `samn`, `vreji`, `lasna`, `zarci` |
-| `dacru/` | The filesystem door: a FUSE client that mounts chunk as files (a client, forever — not a slepau; see `docs/dacru.md`) |
-| `common/` | Shared Rust crate used by all services |
+| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `media`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries the others (`node = true` in `routes.toml`) and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
+| `client/` | The client core: wire protocol (`proto`), journal, cache, one connection home. No axum, no server deps — the app, dacru and the stages consume it |
+| `pool/` | The sealed content-addressed pool: seal/heads/scrub/GC, escrow, exit hatch, release channels; `pool` CLI = `talebox`'s subcommands |
+| `dacru/` | The filesystem door: a FUSE client that mounts chunk as files, plus `ingest`/`adopt`/`watch` (a client, forever — not a slepau; see `docs/dacru.md`) |
+| `tcima/` | The network-weather shim behind `fed up --weather` / `stack up --weather` (`docs/net_testing.md`) |
+| `app/` | The Tauri 2 shell — **its own cargo workspace**, excluded from the root one (`app/readme.md`) |
+| `common/` | Shared Rust crate used by all services (`socket`, `spine`, `federation`, `wire`, `node`, `vreji`) |
+| `docs/` | Design docs and plans; `docs/tales/` are stories with their own process — leave them alone |
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
 | `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), the routing table `routes.toml`, and the nginx templates it renders against (`nginx/nginx.conf`, `nginx/mime.types`, `nginx/parts/`) |
-| `scripts/` | Nushell automation scripts (dev/test/build/app/release), incl. `nginx.nu`, the one nginx renderer |
+| `scripts/` | Nushell automation scripts (dev/stack/fed/test/build/app/release/agent), incl. `nginx.nu`, the one nginx renderer |
 | `container/` | `talebox.dockerfile`, the one binary's image |
 | `out/` | Build artifacts (`build node` → `out/bin_node[_<target>]/talebox`) |
-| `.tmp/` | Local savefiles/cache for debugging/testing |
+| `.tmp/` | Local savefiles/cache for every lane — and a **live dacru mount and data dir** (`.tmp/dacru*`); never wipe it wholesale |
 | `keys/` | Secrets — **gitignored, never commit** |
 
 Note: `samn-common/` is a git submodule — clone with
@@ -110,13 +115,14 @@ commands                     # every command this gives you, with descriptions
 commands nginx               # …filtered; `help <command>` has the parameters
 
 # The whole dev box in one command: renders nginx, starts `yarn watch`,
-# spawns auth+chunk+media in the background, then nginx on :8000.
+# spawns auth+chunk+media+vreji+tavla in the background, then nginx on :8000.
 # No sudo, no /etc/hosts — `*.localhost` is loopback.
 dev up                       # -> http://talebox.localhost:8000
 dev up auth chunk            # just these; --node for the one binary
 dev logs                     # tail .tmp/run/*.log
 dev status                   # what's up, from the pid files (--all: every lane)
 dev down                     # tears down exactly what `dev up` started
+up / down / status           # the same three, one word each (daily.nu)
 
 # Or the pieces, one terminal each, for focused work
 dev web watch                # web apps: build and watch for changes
@@ -124,11 +130,13 @@ dev nginx                    # nginx alone (--port 80 --sudo for the real door)
 dev service auth
 dev service chunk
 dev service media
+dev dacru login <user>       # the filesystem door against the dev lane (data in .tmp/dacru)
 ```
 
 For the full set of commands run `commands`, or read the scripts in
-`scripts/` (`env.nu`, `nginx.nu`, `dev.nu`, `stack.nu`, `build.nu`, `test.nu`,
-`app.nu`, `release.nu`, `help.nu`).
+`scripts/` (`env.nu`, `nginx.nu`, `dev.nu`, `stack.nu`, `fed.nu`,
+`weather.nu`, `build.nu`, `test.nu`, `app.nu`, `release.nu`, `daily.nu`,
+`atlas.nu`, `optics.nu`, `help.nu`, `agent.nu`).
 
 Plain Cargo also works from the workspace root, **but only with the dev
 environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
@@ -159,6 +167,8 @@ wrappers the same way:
 ```sh
 nu -c 'source scripts/source.nu; dev service chunk'  # dev * / test * also work
 nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/testing.md)
+nu -c 'source scripts/source.nu; test matrix'        # floor A of docs/matrix.md, ~11 s
+nu -c 'source scripts/source.nu; test app'           # the headless shell lane (docs/app_testing.md)
 
 # Raw cargo needs the env loaded first — prefer `agent check`/`agent test`,
 # which do this and keep the transcript clean:
@@ -210,7 +220,11 @@ Note: if a Parcel build fails with a cryptic `hashReferences` error, its
 cache is stale — `rm -rf .parcel-cache dist` and build again.
 
 Parcel targets are defined per-app in `web/package.json` (`login`, `auth`,
-`chunk`, `talebox`, `emojis`, `vreji`, `samn`, `media`, `zarci`).
+`chunk`, `talebox`, `emojis`, `samn`, `media`, `tavla`, `zarci`, `play`,
+`shell`); vreji has no target of its own — it is only ever an island, loaded
+by `shell` (`web/common/stores/islands.js`). `web/common/optics/gen/` is
+generated and gitignored: run `optics render` once after a fresh clone,
+before `build web` or `atlas render`.
 
 ## Coding Style
 
@@ -227,7 +241,7 @@ need paragraphs upon paragraphs of reasoning.
 ### Rust
 
 - Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound = 2` (see `rustfmt.toml`).
-- Module layout per service: `main.rs` (init), `lib.rs`, `ends.rs` (axum endpoints), `db.rs`, `validate.rs`, `site.rs`.
+- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router + boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/` (with `spine.rs` where the service is on the spine — auth, chunk, media, zarci).
 - Use workspace dependencies — add versions to the root `Cargo.toml` `[workspace.dependencies]`, then reference with `dep.workspace = true`.
 - Common patterns: View/Set/Data structs, `lazy_static` config, `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers via `axum-macros`.
 - Naming: structs PascalCase, functions/modules snake_case, constants SCREAMING_SNAKE, reserved keywords prefixed with `_` (e.g. `_super`, `_type`).
@@ -296,9 +310,14 @@ Hard rules:
 - No `/etc/hosts` entries and no sudo for local dev: the doors are `*.localhost` (loopback by RFC 6761) on port 8000.
 - Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`, `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and re-render.
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
-- Release profile has `lto = true` and `debug = true` (full debug info kept intentionally).
+- Release profile has `lto = "thin"` and `debug = "line-tables-only"` (backtraces, not full debug info).
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
 - Cross-island links must be plain `<a href>` (via `app_href`), not `button` + `navigate()` — see "Shell & island navigation"; `navigate()` alone doesn't swap islands.
+- **Per-IP rate limits are real in dev.** chunk and auth answer one request per 2 s per IP with a burst of 5 (`common::utils::rate_limit`, `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed 5/s tier for some routes). Scripts that hit the API back-to-back get 429, and a burst of writes into the dacru mount lands slowly — pace loops, or set `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
+- Raw `cargo` needs `load_env_dev` first (`REGEX_*` are compile-time `env!`s) — `agent check`/`agent test` do it for you.
+- Nushell is not sh: redirect with `out+err> file` / `out+err>| complete`, never `2>&1`; `error make` is the exception path; a `--` is needed before flags meant for a wrapped binary (`dev dacru -- watch ~/notes --every 30`).
+- `git worktree remove` refuses a worktree that grew submodule clones (`samn-common/`): `rm -rf <path>` then `git worktree prune`.
+- `docs/ui/atlas.md` is generated — `atlas render` after touching routes, stores or links, never by hand.
 
 ## Validation
 
@@ -322,13 +341,15 @@ plausibly break. Most edits never need anything past the second row.
 | `cargo test -p talebox --test it <module>::` | seconds | one suite of the integration binary — it spawns real processes |
 | `cargo test -p talebox` | ~25 s | all 73 of them, overlapped: they are one binary, so libtest runs them together |
 | `cargo test --workspace` | ~1 min | everything above, serialized by cargo |
-| **`test fed` / `test e2e`** | **many minutes** | full multi-box lanes: two boxes, two rendered nginx, real pools |
+| `test matrix` | ~11 s | docs/matrix.md's floor A: in-process nodes under paused time, plus the real client core against real chunk doors |
+| **`test fed` / `test e2e` / `test app`** | **many minutes** | full lanes: real boxes behind rendered nginx, real pools, the headless shell |
 
 **Do not run the fed lanes (`test fed`, `test fed --m1`, `fed up`, `test
-walk`, `test e2e`) unless the change is actually about federation, the wire,
-placement docs, or cross-box routing.** They boot several real boxes with
-their own nginx and pools, take many minutes, hold ports, and leave state in
-`.tmp/`. They are the last gate before a release, not a feedback loop.
+e2e`, `test app`) unless the change is actually about federation, the wire,
+placement docs, cross-box routing, or the shell's offline seams.** They boot
+several real boxes with their own nginx and pools, take many minutes, hold
+ports, and leave state in `.tmp/`. They are the last gate before a release,
+not a feedback loop.
 
 For changes *inside* one slepau, `cargo test -p <crate>` plus the
 `tests/it` module that covers the behaviour is the honest gate.

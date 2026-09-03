@@ -995,9 +995,10 @@ What this deliberately did **not** buy. Media-level priority tiers —
 thumbnails-then-originals, the evaluator inside the want list — are a
 named deferral. The carried class and the want-driven rule are in; the
 priority that decides which wanted blob a half-full pocket fetches first
-is not. And dacru (the FS mount consumer) is out of scope entirely: its
-rules ("two: mount, and the mount is read-only") are documented, but the
-mount itself is a separate story.
+is not. And dacru (the FS mount consumer) was out of scope entirely at the
+time: its rules ("two: mount, and the mount is read-only") are documented,
+and the mount itself has since been built as its own story
+(`docs/dacru.md`).
 
 ### Where step 9 landed (2026-08-09)
 

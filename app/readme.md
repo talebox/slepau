@@ -29,6 +29,10 @@ app/
 		                    uploader that drains queued photos over it
 		src/protocol.rs     the front door: tauri://localhost, routed the way
 		                    nginx routes (see "The front door")
+		src/blob_cache.rs   viewed media bytes, a capped disk LRU (docs/offline.md)
+		src/bin/headless.rs app_headless — the shell minus the webview, for
+		                    `test app` (docs/app_testing.md); behind the
+		                    `headless` feature
 	dist/                 generated, gitignored
 ```
 
@@ -338,8 +342,8 @@ Two decisions worth knowing:
 Login is **not** a dedicated command: the Svelte `/login` app's
 `fetchJson('/auth/login')` goes through the bridge's `fetch` → `http_fetch`,
 which captures the `Set-Cookie: auth=<token>` response and stores it in the
-keystore. This is why the shell doesn't duplicate the login UI — Register,
-Reset, and the "as admin?" checkbox all come from the Svelte app unchanged.
+keystore. This is why the shell doesn't duplicate the login UI — sign-in,
+Reset and the invite landing all come from the Svelte app unchanged.
 
 | Event | Payload |
 |---|---|

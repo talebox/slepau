@@ -1,8 +1,13 @@
 # The app, end to end — headless seams and real pixels
 
-Status: **plan**, with the analysis already done. This doc is the handoff:
-a next agent (or a rested human) should be able to build each lane from
-here without re-deriving the design.
+Status: **lane 1 built** — `app_headless` (`app/src-tauri/src/bin/headless.rs`,
+feature `headless`), the `test app` lane in `scripts/test.nu` (with
+`stack pause-door` / `stack resume-door` as the airplane-mode primitive),
+`web/e2e/shell.test.js`, and its weather cousin `shell_weather.test.js`
+(`docs/net_testing.md`). **Lanes 2 and 3 (the webview seam, pixels) are
+still plans.** The rest of this doc is the handoff as written: a next agent
+should be able to build each remaining lane from here without re-deriving
+the design.
 
 ## Why
 

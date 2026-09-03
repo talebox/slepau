@@ -36,6 +36,15 @@ nu -c 'source scripts/source.nu; test e2e'            # add --release to test re
 nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox'
 nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox --test it revocation::'
 
+# The matrix (docs/matrix.md): floor A in-process cells + the real client
+# core against real chunk doors, ~11 s; --soak N rolls floor C.
+nu -c 'source scripts/source.nu; test matrix'
+
+# The shell minus the webview (app_headless) against the stack, with the
+# door going dark and back mid-scenario, then the same shell behind the
+# weather shim (docs/app_testing.md, docs/net_testing.md).
+nu -c 'source scripts/source.nu; test app'
+
 # Two nodes: two talebox boxes in two households on one placement doc,
 # each behind its own nginx (all state under .tmp/fed). ~70s, no TTY.
 nu -c 'source scripts/source.nu; test fed'            # --release works here too
@@ -63,7 +72,7 @@ nu -c 'source scripts/source.nu; fed down'
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
 | Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect backoff, brotli, store updates) with a `FakeWebSocket` | `web/common/stores/socket.test.js` | ✅ 12 tests |
-| Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media-planner.md` |
+| Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media_planner.md` |
 | Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
 | Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
 | End-to-end (stack) | `test e2e` (`scripts/test.nu`) on top of `scripts/stack.nu`: temp ports/keys/savefiles + real nginx (`nginx render stack`, the shipped front-door layout) + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
@@ -75,8 +84,9 @@ nu -c 'source scripts/source.nu; fed down'
 | One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/it/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/it/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
 | The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 73 tests in ~22 s |
-| Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and four named gaps, below |
-| The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill (the owner-vs-signer hole, pinned not fixed), the epoch chasm — catalog and floors in `docs/matrix.md` | `fed/tests.rs` `floor A` section | ✅ first cells; three findings await design decisions |
+| Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and two named gaps, below |
+| The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill, the epoch chasm, the firehose, the roaming journal, the lagging watcher — catalog, floors and findings in `docs/matrix.md` | `slepau/talebox/src/fed/tests/{matrix,conn_driver}.rs`; the blind hunts in `fed/tests/{blind,conn_blind}.rs`, `blob/tests/blind.rs`, `tests/it/anchor_blind_*.rs` | ✅ `test matrix`; every finding so far fixed red-first |
+| The shell (`test app`) | `app_headless` — the real `core.rs`/`commands.rs`/`http.rs` with no webview — over the real stack: offline creates and deletes, cached views and bytes, the drain order on reunion, with the door stopped and restarted mid-scenario; then the same shell behind the `tcima` shim (slow / silent / flapping) | `web/e2e/shell.test.js`, `web/e2e/shell_weather.test.js`, `app/src-tauri/src/bin/headless.rs` | ✅ lane 1 of `docs/app_testing.md`; lanes 2–3 (webview seam, pixels) not built |
 
 ## Conventions
 
@@ -254,10 +264,10 @@ wire, which is the part under test.
   pool's `heads/<dataset>/high.json`, the two rendered nginx doors and the
   wire's own log lines. A JS runner would have bought a second language
   for zero coverage.
-- **The lane reads `talebox.log` for the connection checks** because
-  `vreji::fed` writes the right records and nothing yet *reads* them out
-  (see the gaps below). When `talebox status` lands, those two checks
-  should move onto it.
+- **The connection checks ask `talebox status`** (`fed_status_of`), the
+  merged `fed/*` view — a peer with a row there is a peer this box heard.
+  The log is still read for the walkthroughs' sentences (`fed_log_count`:
+  "has lost the pen", "SHARED STAGE"), which have no structured surface.
 - Every check runs even after one fails (`fed_check` returns 0/1 and the
   suite sums them), because on a lane this slow "and the other five?" is
   worth the wait. One non-zero exit at the end, teardown always.
@@ -410,14 +420,13 @@ The promotion convention, in the order a failure walks it:
   `vreji::log_node_now` because an `exec` doesn't flush the queued log
   writer. Any *other* record still in that queue when a node re-execs is
   lost, and nothing tests for it — the queue is deliberately best-effort.
-- The Tauri shell (`app/`) has unit tests but no automated UI run: the
-  webview matrix (WebKitGTK, Android System WebView) is a manual tax, and
-  the Android lane needs an SDK/NDK the harness doesn't have. `core.test.js`
-  covers everything the shell delegates to the core, which is all the
-  network and all the durability — but nothing drives the shell's *own*
-  seams (`socket_send` → cache fallback, the offline overlays, the front
-  door), which is where the offline bugs of 2026-08 lived. The plan that
-  closes this is `docs/app_testing.md`.
+- The Tauri shell (`app/`) has no automated *webview* run: the webview
+  matrix (WebKitGTK, Android System WebView) is a manual tax, and the
+  Android lane needs an SDK/NDK the harness doesn't have. Its *own* seams
+  (`socket_send` → cache fallback, the offline overlays, the front door)
+  are driven headless by `test app` (`web/e2e/shell.test.js` over
+  `app_headless`); what is still by hand is pixels and the real webview —
+  lanes 2–3 of `docs/app_testing.md`.
 - `client`'s `conn` loop now has the fake transport it was waiting for: a
   test-only connector seam (`Config::connector`, the same shape as
   `fed::Node`'s) hands the session a websocket over an in-memory pipe,
@@ -425,21 +434,13 @@ The promotion convention, in the order a failure walks it:
   stall and the flap). The reconnect/backoff path itself is still only
   exercised by the e2e run — the seam makes that test cheap to write
   when it earns its keep.
-- **Four things the two-node lane is named for and does not assert**, in
-  the order they are worth having:
-  - *"A ping re-requests a view across nodes"* — the ping plane reaches
-    `fed::Node::resource` and stops there: the carried services' own
-    `ResourceSender`s aren't exposed by `common::node::Slepau`, so a
-    chunk saved at north does not yet re-request a view at south. Said
-    out loud in `slepau/talebox/src/fed.rs`'s module docs too. Nothing to
-    assert until that field exists.
-  - *`talebox status`* ("is my replica current?", off merged `fed/*`
-    records) **is not a command**. The records are written as they
-    happen; nothing reads them back. That is also why the lane's
-    connection checks read `talebox.log` — the honest surface today.
-  - *A blob sealed at north appearing at south* is M2: there is no heal
-    loop, so each pool holds only its own blobs. The lane prints both
-    counts and asserts nothing about them.
+- **Two things the two-node lane is named for and does not assert**:
+  - *"A ping re-requests a view across nodes"* — the join exists now
+    (`common::node::Plane`: each carried service's `ResourceSender` is
+    joined to the wire's ping plane by `Slepau::with_resource`), but no
+    lane asserts a view re-requested at south after a save at north; the
+    `media_firehose` cell in `docs/matrix.md`'s floor B is where that
+    assertion is planned to land.
   - *The doc-fence timing* is asserted as "within 90 s", not "~instantly".
     Delivery is one beacon comparison away by design; a tighter bound
     would be testing the scheduler.

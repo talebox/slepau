@@ -47,11 +47,11 @@ last leg and then quietly stopping is a passing test that asserts
 nothing, which is worse than no test: it reads like coverage.
 
 - **Walkthrough 2's deadline** — that a session stops working at its
-  token's TTL. The TTL is the site's `max_age`, a day for the Default
-  site, and a lane can neither wait a day nor move the clock of a box
-  it didn't start with a faked one. `auth`'s own tests pin expiry;
+  token's TTL. The TTL is the box's `max_age` setting (`auth/src/db/data.rs`,
+  a day by default), and a lane can neither wait a day nor move the clock
+  of a box it didn't start with a faked one. `auth`'s own tests pin expiry;
   what is federation-specific (that the *other* household honours it)
-  wants a mintable short-TTL site, which is an auth change.
+  wants a mintable short-TTL session, which is an auth change.
 - **Walkthrough 3's staging leg.** Shared-stage mode only takes a
   *journalled* write — a write with no client-minted op id cannot be
   replayed idempotently, so it is fenced exactly as before — and the

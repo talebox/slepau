@@ -1,5 +1,13 @@
 # Talebox federation plan
 
+> **Status: chapters 1–3 built** ([talebox_family.md](talebox_family.md),
+> [talebox_federation.md](talebox_federation.md)); the mesh that grew out
+> of them is [talebox_implementation.md](talebox_implementation.md). Of
+> the onboardings (item 12) tavla, lanli and progra live in `slepau/` and
+> dacru in `dacru/` today. The promises are enforced by
+> `docs/promises.toml`; promise 16 (notifications) is the one with nothing
+> built behind it. This is the vision and the vocabulary, kept as written.
+
 Where slepau is going: from one box behind nginx to a small federation of
 family-owned nodes — without consensus protocols, external databases, or
 giving up the minimalist core. Second revision (2026-08): same goals, same
@@ -151,8 +159,11 @@ layout unless noted) and how each maps onto the federation:
 Web-only slepau — pure clients riding the release artifact, never
 owners: `login` (shared sign-in), `talebox` (the landing app — grows
 into the federation's front door and the installed app's home screen),
-`emojis` (utility). Four more are planned — tavla, dacru, lanli,
-progra — profiled in "How other projects fold in".
+`emojis` (utility). Four more — tavla, dacru, lanli, progra — were
+planned when this was written and are in the tree now (`slepau/tavla`,
+`dacru/`, `slepau/lanli`, `slepau/progra`); their profiles are in "How
+other projects fold in", and `docs/{dacru,lanli,anchor}.md` are their
+own plans.
 
 Two roster notes worth locking in: samn is the proof that some ownership
 is *hardware-bound* (the doc records it, but no ceremony can move it away

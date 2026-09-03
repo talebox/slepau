@@ -1,5 +1,11 @@
 # Persistence
 
+> **Status: built.** `common::spine` carries auth, chunk, media and zarci
+> (`slepau/*/src/db/spine.rs`, `slepau/zarci/src/store/spine.rs`); samn's
+> schedule left the data blob (`schedule.txt`); the CLI door is `talebox
+> spine <auth|chunk|media|zarci> ls|cat|oplog|export|verify|compact`
+> (`slepau/talebox/src/spine.rs`). Kept as the laws and the record of why.
+
 How anything in Slepau that holds data across a restart should behave — the
 laws, the stores, the budgets, and the migration out of what we have now.
 Media's spine (`docs/media_planner.md`, `docs/anchor.md` M0b) is the built
@@ -107,11 +113,11 @@ and crash windows, not read volume — which is why redb + sonnerie, not sqlite.
 
 | Service | Truth ceiling | Shape | Store |
 |---|---|---|---|
-| auth | 10s of users, 100s of invites/sessions — **low MBs, forever** | tiny rows + audit ops | spine |
-| chunk | decades of writing, 10–100k chunks — **10–200MB** + edit history | doc rows + op-log | spine |
-| media | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ (built) |
-| zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine |
-| samn | sonnerie history + KBs of config | time-series + config | sonnerie + (schedule moves out of the data blob) |
+| auth | 10s of users, 100s of invites/sessions — **low MBs, forever** | tiny rows + audit ops | spine ✅ |
+| chunk | decades of writing, 10–100k chunks — **10–200MB** + edit history (`db/history.rs`, the 32-step / 30-day window) | doc rows + op-log | spine ✅ |
+| media | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ |
+| zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine ✅ |
+| samn | sonnerie history + KBs of config | time-series + config | sonnerie + `schedule.txt` ✅ |
 | vreji | activity records, unbounded | time-series | sonnerie |
 | lanli | rebuildable facts + f16 sidecars ("a re-sweep, never a loss") | savefile | stays as-is |
 | lasna | stateless (fed doc is `common::federation`'s) | — | — |
@@ -157,6 +163,9 @@ stopped box" is the forcing function for which tables and cursors the crate
 must expose.
 
 ## Migration order
+
+All five steps below have landed, in this order; the interim rule at the
+end no longer applies to any service.
 
 1. **Extract `common::spine` while porting auth.** Smallest dataset, simplest
    rows, lowest blast radius — the second consumer that forces genericity.

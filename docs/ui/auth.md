@@ -17,6 +17,15 @@ to be decided nowhere and enforced inconsistently.
 > Invites top-level, the old site settings on `/settings`. The sections
 > below are updated where the change lands and left as written where
 > they still hold.
+>
+> **Status: built, steps 1–7** — the desk (`GET /auth/desk`, `Desk.svelte`),
+> the gate's two sentences, the gated doors, pins' `dry_run`, the member's
+> own sessions (`GET /auth/user/sessions`, `POST /auth/user/revoke`). Step
+> 8 (the handshake atoms) is not. One thing moved since the map below was
+> drawn: the four ceremony pages are **sections of `/app/auth/fed`** now
+> (`Federation.svelte` mounts `NodeInvites`, `Flip`, `Pins`, `RootKey`);
+> `/fed/how` is the only other federation route. `docs/ui/atlas.md` has
+> the routes as built.
 
 ## The meaning
 

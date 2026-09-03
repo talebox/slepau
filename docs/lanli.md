@@ -1,5 +1,12 @@
 # lanli — the librarian
 
+> **Status: built, L0 through L5** — `slepau/lanli/src/{rules,sweep,
+> clusters,vectors,tier2,tier4,proposals}.rs`, the facet and nudge doors
+> in `socket.rs`, the proposals doors in `ends.rs`; port 4009, `node =
+> true`, front-routed (`config/routes.toml`). Gated by
+> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs`. Kept as the
+> record of why.
+
 *This document records the design settled in the 2026-08-29 brainstorm.*
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:

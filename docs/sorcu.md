@@ -1,5 +1,9 @@
 # sorcu — the household stock
 
+> **Status: plan, nothing built.** No `slepau/sorcu`, and zarci's spine
+> (`slepau/zarci/src/store/spine.rs`) has neither `Recount` nor `admit`
+> yet — M0 is where this starts.
+
 *This document records the design settled in the 2026-09-01 brainstorm.*
 It began as "can zarci generalize to a pantry?" and ended with a shared
 ledger kernel, a friction doctrine, and a name coming back from the

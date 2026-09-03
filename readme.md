@@ -26,7 +26,7 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
 <b>The whole thing, in one command</b>
 
 - `dev up` — renders the nginx config, starts `yarn watch`, and brings up
-  auth, chunk and media in the background, then nginx. The door is
+  auth, chunk, media, vreji and tavla in the background, then nginx. The door is
   <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
   app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
   and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
@@ -60,8 +60,9 @@ No nginx config is ever edited in place.
 
 <b>The node</b> (all of them, in one process)
 
-- `dev node` — the `talebox` binary: auth, chunk, media and vreji in one
-  process, each still on its own port, plus the web dist on `:4000`.
+- `dev node` — the `talebox` binary: auth, chunk, media, vreji and tavla in
+  one process (lanli, progra, samn and zarci too when built with their
+  features), each still on its own port, plus the web dist on `:4000`.
 
 This is a *packaging* change, not an architecture one. The services are
 the same crates, the ports are the ones nginx already proxies to, and
@@ -113,7 +114,7 @@ what's tested versus best-effort. Open items: `app/TO_FIX.md`.
   with no config: `apt install poppler-utils librsvg2-bin libheif-examples
   libraw-bin imagemagick` (pdf pages, svg renders, heic/avif, camera raw, and
   anything else ImageMagick opens). Missing ones simply answer 400 for that
-  kind; see `docs/media-planner.md`.
+  kind; see `docs/media_planner.md`.
 - Optional byte offload — set `MEDIA_XACCEL="/_media/"` for `media` and nginx
   serves resolved files itself (`sendfile()` + native ranges) instead of
   streaming them through a Rust task. The other half is the rendered
@@ -149,6 +150,24 @@ one connection home. No axum, no server deps: it builds for Android.
 ## App 📱
 
 The Tauri 2 shell. Its own workspace, consumes `client/` by path.
+
+## Pool 🧰
+
+The sealed, content-addressed pool every durable byte lives in: seal,
+heads, scrub and GC, the escrow object, the exit hatch and the release
+channels (`docs/talebox_recovery.md`, `docs/talebox_release.md`). Its
+CLI is the same code `talebox` mounts.
+
+## Dacru 🗄
+
+The filesystem door: a FUSE mount of your notes, plus `ingest`, `adopt`
+and `watch` for folders. A client of the node, never a service
+(`docs/dacru.md`, `docs/anchor.md`).
+
+## Tcima 🌧
+
+The network-weather shim the test lanes put in front of a door
+(`docs/net_testing.md`).
 
 ## Web 🪟
 

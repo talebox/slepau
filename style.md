@@ -2,6 +2,14 @@
 
 > **Slepau** (meaning "atoms" in Lojban) is a modular microservices architecture. This document captures the hand-programmed coding style throughout the project for LLM consumption and consistency.
 
+> The code excerpts below are illustrations of *shape*, lifted when auth
+> still had sites and every service kept a `db.json` savefile. Both are
+> gone — auth has one users map with a `role` field (`docs/auth_roles.md`),
+> and auth, chunk, media and zarci persist through `common::spine`
+> (`docs/persistence.md`). The patterns (View/Set/Data, `LockedAtomic`,
+> `lazy_static` config, handler ordering, serde rules) still hold; read
+> the crate for today's names.
+
 ---
 
 ## Table of Contents
@@ -794,7 +802,7 @@ fails if a config drifts from it.
 | Context | Convention | Example |
 |---------|------------|---------|
 | **Rust structs** | PascalCase | `UserClaims`, `DBAuth` |
-| **Rust functions** | snake_case | `host_to_site_id`, `verify_login` |
+| **Rust functions** | snake_case | `write_journaled`, `verify_login` |
 | **Rust constants** | SCREAMING_SNAKE_CASE | `SECS_IN_DAY`, `BLACKLIST` |
 | **Rust modules** | snake_case | `validate`, `ends` |
 | **Rust type aliases** | PascalCase | `LockedAtomic<T>`, `SiteId` |
@@ -803,7 +811,7 @@ fails if a config drifts from it.
 | **JS/TS functions** | camelCase | `stringToColour`, `fetchJson` |
 | **CSS classes** | kebab-case or abbreviated | `container`, `fc`, `fac` |
 | **CSS custom props** | `--kebab-case` | `--button-icon-size` |
-| **Files (Rust)** | snake_case | `mod.rs`, `site.rs` |
+| **Files (Rust)** | snake_case | `mod.rs`, `spine.rs` |
 | **Files (Svelte)** | PascalCase | `Modal.svelte`, `Drawer.svelte` |
 | **Files (JS/TS utils)** | camelCase or kebab | `network.ts`, `timeout.js` |
 

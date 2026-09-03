@@ -1,5 +1,12 @@
 # Interiors — what each island is like inside
 
+> **Status: plan, partly built** — the route table at the bottom says
+> which move landed (media's facets, time sections and the Moments lens;
+> the atoms playground at `/play/atoms`; vreji's reorder via
+> `docs/ui/vreji.md`; auth's desk via `docs/ui/auth.md`) and which are
+> still open (chunk's ghost labels, reveal and ancestry, the sync-ladder
+> merge — `Status.svelte` is still there — the gear dive).
+
 `docs/ui/plan.md` owns the system: the shell, the islands, the hue,
 the launcher. This doc is one level down — the *inside* of each
 island: what kind of room it is, and what its first screen owes the

@@ -298,7 +298,11 @@ same string the approve screen's "still owed" list uses.
 
 ## Sequencing
 
-**All seven are built.** What each one turned out to be:
+**All seven are built.** (One later move: the ceremonies are no longer
+separate pages — `Federation.svelte` fetches the doc once and mounts
+`NodeInvites`, `Flip`, `Pins` and `RootKey` as sections of `/app/auth/fed`,
+so "`/app/fed/root`" below means that section, and the only other
+federation route is `/fed/how`.) What each one turned out to be:
 
 1. **Root leaves the picker.** `TIERS` keeps all three — the badges and
    the approve dialog still name them — and gains a `by_link` flag the

@@ -1,5 +1,12 @@
 # Talebox family — implementation plan
 
+> **Status: built, M0–M5** — see "What exists today" in
+> [talebox_federation.md](talebox_federation.md) for where each workstream
+> landed (`pool/`, `slepau/talebox`, the release lane, the recovery kit,
+> the public tier, invites, service accounts, media offline). Kept as the
+> record of the design; sites, mentioned below, have since been folded
+> away (`auth_roles.md`).
+
 Chapter 2 of [the federation plan](talebox_plan.md), scoped for building:
 **the family**. The itch is retired (chapter 1, the MVP — built, its plan
 retired with it); this

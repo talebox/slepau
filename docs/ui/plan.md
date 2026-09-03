@@ -1,5 +1,12 @@
 # The UI plan — one machine, many islands
 
+> **Status: built** — steps 1–6 and 9 of the sequencing at the bottom: the
+> shell, the lazy islands, the hue, the gears, the home strips, every app
+> an island. **Not built:** step 7 (the chrome's search overlay — chunk's
+> Ctrl-F `Search.svelte` is still chunk's own) and step 8 (no
+> `Resolve.svelte`; foreign ids render as plain links). The per-app
+> interiors are `docs/ui/interiors.md`, the chrome is `docs/ui/chrome.md`.
+
 > The `talebox` app grows into the launcher — in the browser and as the
 > installed app's home screen. — `docs/talebox_plan.md`, "Everyday UX"
 
@@ -342,8 +349,9 @@ then.
 ## Sequencing — each step pays alone
 
 1. **Hue playground.** The utility page with live sliders, on real
-   components. **Built and harvested**: `web/apps/hue`, served at
-   `/hue` (a `[front].pages` route beside `/emojis`). The chosen
+   components. **Built and harvested**: `web/apps/play`'s `Hue.svelte`,
+   served at `/play/hue` (the `/play` sandbox is a `[front].pages` route
+   beside `/emojis`; it also holds the gears, atoms and fed scenes). The chosen
    palette is locked into `web/common/optics/styles/water.css` (see "Color" above);
    the playground stays for the next repaint — its `RECIPES` table and
    the shipped tokens are the same recipe, and its defaults are the
@@ -367,8 +375,10 @@ then.
    conflicts badge, family line, export link — mostly rearranging
    already-built work.
 7. **Search overlay** generalized from chunk's, scoped-then-widen.
+   **Not built** — search stays chunk's own, and `docs/ui/chrome.md`
+   defers it deliberately.
 8. **`Resolve.svelte`, local-first.** Registry-rendered inline views;
-   the 307 phase waits for the doc layer.
+   the 307 phase waits for the doc layer. **Not built.**
 9. **vreji, samn, zarci adopt**; dedup chores land as their files are
    touched. **Done.** Two things it settled that the earlier steps had
    left open:

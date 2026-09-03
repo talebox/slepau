@@ -1,5 +1,13 @@
 # The anchor — media grows tiers, bytes converge
 
+> **Status: built, M0a through M7** — the spine, tiers, the reference
+> registry (`slepau/chunk/src/claims.rs`, `slepau/media/src/db/tree.rs`),
+> `dacru ingest`/`adopt`/`watch`, the `hosts/` and `tree/` rooms, the
+> attic and filing rooms in the media island, lanli's tiers (`docs/lanli.md`).
+> Gated by `slepau/talebox/tests/it/{ingest,adopt,mount_*,filing,lanli,
+> progra,anchor_blind_*}.rs`. The history window it parks lives in
+> `docs/dacru.md` §History. Kept as the record of why.
+
 *This document records the design settled in the 2026-08-29 brainstorm.*
 It began as "ingest and organize every scattered file the family owns,
 terabytes across every computer" and ended somewhere larger: a storage
@@ -7,9 +15,9 @@ doctrine for the whole system, one service becoming the household's byte
 anchor, and a census of interoperability seams — each kept only because
 it has multiple customers. It supersedes the same-day `sorcu` draft (a
 separate archive slepau), reversed below with reasons. Companions:
-`docs/dacru.md` (the mount this feeds), `docs/history.md` (companion-to-be,
-promoted from parked here), `docs/media_planner.md` (the planner this
-deliberately does *not* touch).
+`docs/dacru.md` (the mount this feeds, and §History — the retention
+window promoted from parked here), `docs/media_planner.md` (the planner
+this deliberately does *not* touch).
 
 The founding itch, in one move: **invert ownership.** Today a personal
 file's identity is its accidental location on one machine. After this
@@ -200,7 +208,7 @@ Two roots, different contracts:
 Blob GC is mark-and-sweep from both roots plus receipts plus the
 reference registry (next section), offline, explicitly invoked — never
 automatic on unlink. **Invariant: GC's grace period ≥ the history
-window** (`docs/history.md`) — otherwise a retention-window undo
+window** (`docs/dacru.md` §History) — otherwise a retention-window undo
 restores a record pointing at collected bytes, and undo is a lie
 exactly when it matters. This also settles deletion semantics for
 humans: referenced things quietly survive their referrer's deletion;
@@ -350,7 +358,7 @@ tax and get refused. The census:
 |---|---|---|
 | blob anchor (tiered media) | chunk, tavla, dacru, receipts, quota, progra-adjacent | this plan |
 | reference registry | GC, export, shares, pins, backlinks, delete-safety | one PR, six customers |
-| journal retention window (`docs/history.md`) | note history, trash, `mv` undo, proposal-accept | **promoted from parked** — M5's accept is only safe because this undo exists; the same op-log at wire length is attic replication (the honest paragraph) |
+| journal retention window (`docs/dacru.md` §History) | note history, trash, `mv` undo, proposal-accept | **promoted from parked** — M5's accept is only safe because this undo exists; the same op-log at wire length is attic replication (the honest paragraph) |
 | the have-protocol (hashes in → missing set out; batched, verified, idempotent streams) | ingest, dacru pins/offline closure, the app's uploads, pool blob replication someday | client half already in the core (`client/src/batch.rs`); one door semantic parked below |
 | pings + service account + `/x/{id}` + Resolve | lanli, search, inbox badges | exists; search proves they compose — **scoped at query time** (invariant below) |
 | one embedding space | attic organization, tavla retrieval | computed once, hash-cached |

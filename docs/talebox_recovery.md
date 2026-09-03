@@ -5,11 +5,10 @@ This is workstream C of [the family plan](talebox_family.md) written
 down: pool object #0, the two pieces of paper, the drill, and an
 honest account of what is lost if both pieces are lost.
 
-The commands below are `pool …` because that is the binary that
-exists today. Workstream E folds the same subcommands into the one
-`talebox` binary — `talebox export` and `pool export` are the same
-code, not two copies of it, so nothing here has to be rewritten when
-the name changes.
+The commands below are written `pool …`; the one `talebox` binary mounts
+the same subcommands from `pool::cli` — `talebox export` and `pool export`
+are the same code, not two copies of it — so on a node read `talebox`
+wherever this says `pool`.
 
 ## The shape of it
 
@@ -53,6 +52,8 @@ gitignored and always has been; nothing here belongs in the repo.
 | `private.k` | `K_PRIVATE` | **Legacy.** The old symmetric key. Out of the token path since workstream A; `gen_key` still writes it so older slepau boot. Escrowed for the same reason, and it will be dropped when they are. |
 | `family.k` | `K_FAMILY` | The symmetric **sealing** key. Every blob in the pool is encrypted under it. Without it the pool is verifiable and unreadable — including, if you are not careful, the escrow object itself. See the next section. |
 | `node.k` | `K_NODE` | The node's Ed25519 key. Signs the pool's heads. A pool refuses heads signed by a key it does not hold, so a kit imported onto a box with a different `node.k` lands its blobs and refuses its heads. Restore this first. |
+| `root.k` | `K_ROOT` | The family root's Ed25519 secret — signs the placement doc, epoch by epoch (chapter 3). Only the root-tier box holds it; it never travels over a link, which is why it is in the kit (`slepau/talebox/tests/it/doc.rs` pins that). |
+| `root.pub` | `K_ROOT_PUB` | Its public half: every joining box pins it from the invite and refuses a doc it didn't sign. |
 
 Four more belong to the release lane. They **exist now** — workstream
 E built it — and the default ceremony picks them up without being

@@ -19,58 +19,36 @@ Routes:
 - `BASE/account` → Account
 - `BASE` → AdminPanel
   - `BASE` → Desk
-  - `BASE/sites` → Sites
-  - `BASE/admins` → Admins
-  - `BASE/sites/:site_id/users` → Users
-  - `BASE/sites/:site_id/invites` → Invites
+  - `BASE/users` → Users
+  - `BASE/invites` → Invites
+  - `BASE/settings` → Settings
   - `BASE/fed` → Federation
   - `BASE/fed/how` → How
-  - `BASE/fed/invites` → NodeInvites
-  - `BASE/fed/flip` → Flip
-  - `BASE/fed/pins` → Pins
-  - `BASE/fed/root` → RootKey
 
 **Account** — `BASE/account`
-- Account.svelte — gate: logged_in · http: `POST /media/media`, `PATCH /auth/user`
+- Account.svelte — gate: logged_in · http: `POST /media/media`, `PATCH /auth/user` · links: `/#change-node`
+- @utils/updates.js — http: `GET /release/latest`
 
 **AdminPanel** — `BASE`
 - AdminPanel.svelte — gate: admin
 
 **Desk** — `BASE`
-- Desk.svelte — links: `BASE/fed/invites`, `BASE/sites`, `BASE/fed`, `BASE/admins`, `BASE/sites/{invite.site}/invites`
+- Desk.svelte — links: `BASE/fed`, `BASE/users`, `BASE/invites`, `BASE/settings`
 
-**Sites** — `BASE/sites`
-- Sites.svelte — links: `BASE/sites/{site.id}/users`, `BASE/sites/{site.id}/invites`
+**Users** — `BASE/users`
+- Users.svelte — links: `BASE/invites`
 
-**Admins** — `BASE/admins`
-- Admins.svelte — gate: super
-
-**Users** — `BASE/sites/:site_id/users`
-- Users.svelte — links: `BASE/sites/{site_id}/invites`
-
-**Invites** — `BASE/sites/:site_id/invites`
-- Invites.svelte — links: `BASE/sites/{site_id}/users`
+**Invites** — `BASE/invites`
+- Invites.svelte — links: `BASE/users`
 
 **Federation** — `BASE/fed`
-- Federation.svelte — links: `BASE/fed/how`, `BASE/fed/{path}`
+- Federation.svelte — links: `BASE/fed/how`
 
 **How** — `BASE/fed/how`
-- How.svelte — links: `BASE/fed/invites`, `BASE/fed/root`, `BASE/fed/flip`, `BASE/fed/pins`, `BASE/fed`
-
-**NodeInvites** — `BASE/fed/invites`
-- NodeInvites.svelte — links: `BASE/fed/how`, `BASE/fed/root`, `BASE/fed`
-
-**Flip** — `BASE/fed/flip`
-- Flip.svelte — links: `BASE/fed/how`, `BASE/fed/invites`, `BASE/fed`
-
-**Pins** — `BASE/fed/pins`
-- Pins.svelte — links: `BASE/fed/how`, `BASE/fed/invites`, `BASE/fed`
-
-**RootKey** — `BASE/fed/root`
-- RootKey.svelte — links: `BASE/fed/how`, `BASE/fed/invites`, `BASE/fed`
+- How.svelte — links: `BASE/fed`
 
 Shared by several screens:
-- store.js — http: `GET /auth/desk`, `GET /auth/sites`, `POST /auth/sites`, `PUT /auth/sites/{site_id}`, `DELETE /auth/sites/{site_id}`, `GET /auth/sites/{site_id}/users`, `POST /auth/sites/{site_id}/users/{user_id}/revoke`, `POST /auth/sites/{site_id}/users`, `PATCH /auth/sites/{site_id}/users/{user_id}`, `DELETE /auth/sites/{site_id}/users/{user_id}`, `GET /auth/sites/{site_id}/invites`, `POST /auth/sites/{site_id}/invites`, `DELETE /auth/sites/{site_id}/invites/{id}`, `POST /auth/sites/{site_id}/services`, `GET /auth/admins`, `POST /auth/admins/{user_id}/revoke`, `POST /auth/admins`, `PUT /auth/admins/{user_id}`, `DELETE /auth/admins/{user_id}`, `GET /auth/fed`, `GET /auth/fed/invites`, `POST /auth/fed/invites`, `DELETE /auth/fed/invites/{id}`, `GET /auth/fed/joins`, `POST /auth/fed/joins/{id}/approve`, `DELETE /auth/fed/joins/{id}`, `POST /auth/fed/flip`, `POST /auth/fed/root/handover`, `PUT /auth/fed/nodes/{node}/pins`, `GET /auth/user/sessions`, `POST /auth/user/revoke`
+- store.js — http: `GET /auth/desk`, `GET /auth/users`, `POST /auth/users/{user_id}/revoke`, `POST /auth/users`, `PATCH /auth/users/{user_id}`, `DELETE /auth/users/{user_id}`, `GET /auth/invites`, `POST /auth/invites`, `DELETE /auth/invites/{id}`, `POST /auth/services`, `GET /auth/settings`, `PUT /auth/settings`, `GET /auth/fed`, `GET /auth/fed/invites`, `POST /auth/fed/invites`, `DELETE /auth/fed/invites/{id}`, `GET /auth/fed/joins`, `POST /auth/fed/joins/{id}/approve`, `DELETE /auth/fed/joins/{id}`, `POST /auth/fed/flip`, `POST /auth/fed/root/handover`, `PUT /auth/fed/nodes/{node}/pins`, `GET /auth/user/sessions`, `POST /auth/user/revoke`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -130,7 +108,7 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}`
-- store.js — http: `GET /auth/user`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`
+- store.js — http: `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
 Shared by several screens:
@@ -166,10 +144,9 @@ Routes:
 - `BASE/invite` → Invite
 - `BASE` → (inline)
 - `BASE/reset` → (inline)
-- `BASE/register` → (inline)
 
 Always on (root + everything every screen drags in):
-- Login.svelte — http: `POST /auth/login`, `POST /auth/reset`, `POST /auth/register` · links: `./`, `register`, `reset`, `/login`
+- Login.svelte — http: `POST /auth/login`, `POST /auth/reset` · links: `./`, `reset`, `/login`
 
 **Invite** — `BASE/invite`
 - Invite.svelte — http: `GET /auth/invite`, `POST /auth/invite`
@@ -180,12 +157,15 @@ Always on (root + everything every screen drags in):
 (BASE = `/app/media` — the shell is the only member door; the old `/media/app` shape redirects here)
 
 Routes:
+- `BASE/attic/*rest` → Attic
+- `BASE/albums/*rest` → Albums
+- `BASE/filing` → Filing
 - `BASE` → All
 
 Always on (root + everything every screen drags in):
-- Details.svelte — socket: `media/{_id}` · links: `/media/media/{media.id}?raw=true`
+- Details.svelte — socket: `media/{_id}` · links: `/media/media/{media.id}?raw=true`, `/app/chunk/edit/{n.id}`
 - Index.svelte — gate: logged_in · socket: `tasks`
-- store.js — http: `GET /auth/user`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`
+- store.js — http: `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /media/media`
@@ -193,8 +173,14 @@ Always on (root + everything every screen drags in):
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
+**Albums** — `BASE/albums/*rest`
+- Albums.svelte — links: `/app/chunk/edit/{album_id}`
+
 **All** — `BASE`
 - All.svelte — socket: `views/all/paged`
+
+Shared by several screens:
+- albums.js — http: `POST /chunk/search`, `GET /chunk/chunks/{id}`, `GET /chunk/chunks/{candidate}`, `PUT /chunk/chunks`
 
 ## play
 
@@ -204,6 +190,8 @@ Routes:
 - `BASE/hue` → Hue
 - `BASE/gears` → Gears
 - `BASE/atoms` → AtomsPlay
+- `BASE/fed` → FedPlay
+- `BASE/marks` → Marks
 - `BASE` → Door
 
 Always on (root + everything every screen drags in):
@@ -214,6 +202,7 @@ Always on (root + everything every screen drags in):
 
 Shared by several screens:
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
+- @stores/user.ts — http: `GET /auth/user`
 
 ## samn
 
@@ -249,11 +238,12 @@ Always on (root + everything every screen drags in):
 (BASE = `/app` — the shell is the only member door; the old `/talebox/app` shape redirects here)
 
 Always on (root + everything every screen drags in):
-- Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/chunk/export`, `/`
+- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/chunk/export`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
 - @stores/user.ts — http: `GET /auth/user`
+- @utils/updates.js — http: `GET /release/latest`
 - @utils/utils.js — http: `GET /auth/logout`
 
 ### @comps/SyncStatus.svelte — `home.html`
@@ -262,22 +252,38 @@ Always on (root + everything every screen drags in):
 - @stores/socket.ts — socket: `user`
 - @utils/utils.js — http: `GET /auth/logout`
 
-### GuestFed.svelte — `home.html`
-
 ### HomeLocal.svelte — `home.html`
 
 Always on (root + everything every screen drags in):
 - HomeLocal.svelte — links: `run.html`, `/login`
 
+### Run.svelte — `run.html`
+
+Always on (root + everything every screen drags in):
+- Run.svelte — http: `GET /release/latest` · links: `/release/latest`, `/`
+
 ### Shell.svelte — `shell.html`
 
 Always on (root + everything every screen drags in):
-- Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/chunk/export`, `/`
+- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/chunk/export`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/Machine.svelte — links: `#{arc_id}`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
 - @stores/socket.ts — socket: `user`
+- @stores/user.ts — http: `GET /auth/user`
+- @utils/updates.js — http: `GET /release/latest`
+- @utils/utils.js — http: `GET /auth/logout`
+
+## tavla
+
+### Index.svelte — island `/app/tavla`
+(BASE = `/app/tavla` — the shell is the only member door; the old `/tavla/app` shape redirects here)
+
+Always on (root + everything every screen drags in):
+- Index.svelte — gate: logged_in
+- store.js — http: `POST /tavla/v1/chat/completions`
+- @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
@@ -289,7 +295,7 @@ Always on (root + everything every screen drags in):
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: super
 - Watch.svelte — links: `/app/auth`
-- store.js — http: `GET /vreji/safety`, `GET /vreji/query`, `GET /vreji/series`, `GET /vreji/records`
+- store.js — http: `GET /vreji/safety`, `GET /vreji/query`, `GET /vreji/series`, `GET /vreji/records`, `GET {door_of("media")}/breakdown`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`

@@ -1,5 +1,13 @@
 # Chrome — the serration, the visiting gear, and the machine's poses
 
+> **Status: mostly built** — see the route table under "Implementation
+> notes": the singleton machine, serration, transient gear, tick contract,
+> takeovers, overlay, the narrow curve and the entrance roll-in are in
+> (`web/common/comps/{Chrome,Gears,Takeover}.svelte`, `@stores/chrome`,
+> `@utils/chrome`, `@utils/entrance`); still open are the recency store,
+> the viewBox tween, `beacon.free_bytes` (the wire field exists, nothing
+> fills it), and the download-my-data relocation (still a home strip).
+
 `docs/ui/plan.md` owns the system and `docs/ui/interiors.md` owns the
 inside of each island. This doc is the *seam* between them: the chrome
 that wraps every island, the launcher you reach from it, and the motion

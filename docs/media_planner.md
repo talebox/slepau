@@ -961,8 +961,8 @@ dismissed. What we skip, and what would change our mind:
    waveform; canonical media keys in the chunk markdown embeds (both copies).
    *Not in it, still: decode-source selection.*
 
-Each phase ships green: `nu -c 'source scripts/source.nu; test media'`,
-workspace `check`, `cargo fmt --check`. Web was untouched through P5 apart from
+Each phase ships green: `nu -c 'source scripts/source.nu; agent test media'`,
+`agent check`, `agent fmt`. Web was untouched through P5 apart from
 P4's one-line poster URL — P5 deliberately spends its poster pre-warm on the key
 the gallery *already* asks for, so pdfs, audio and heic start rendering with no
 frontend change at all. P6 is where the frontend finally reads the probe

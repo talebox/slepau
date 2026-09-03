@@ -109,7 +109,9 @@ The box's vocabulary. Left is banned; right is what it says instead.
 
 ## The kit
 
-**Bold** vocabulary on first use. *Italic scene captions.* One-line `>` asides that land a punch. A table when it's the clearest shape. End warm and terse: *Have fun :)*
+**Bold** vocabulary on first use. *Italic scene captions.* One-line `>` asides that land a punch. A table when it's the clearest shape. End warm and terse — on the beat, not on a sign-off. *Have fun :)* closes a summit (a ceremony, a season), not every tale.
+
+**Never an index.** A tale that lists the others is a table of contents with feelings. Links ride the story: what happened, to whom, and the phrase that earns the link.
 
 **Emoji, one per beat.** The house shelf: 🔥 💥 🪳 🍂 🎒 🎟 🤝 🔑 📜 ✏️ 🏘️ 🚗 🦴. The dark shelf: 💀 🪦 ⚰️ 🕯️ 👻 🫠 🔪 🐀 🕷️ 🧟. Seasoning, not decoration; the sentence never winks at it.
 

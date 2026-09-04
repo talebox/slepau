@@ -346,6 +346,10 @@ fn status(data: &std::path::Path) -> i32 {
 		.and_then(|v| v.trim().parse::<u64>().ok())
 		.or_else(|| claims.as_ref().filter(|c| c.expired_at(now)).map(|c| c.exp));
 	match (&token, since) {
+		(None, _) if waiting > 0 => println!(
+			"Not signed in, {} — `dacru login <user>` to send it.",
+			sync::waiting(waiting)
+		),
 		(None, _) => println!("Not signed in — `dacru login <user>` first."),
 		(Some(_), Some(since)) => println!(
 			"Signed out since {}, {}. `dacru login {}` to reconnect.",
@@ -465,9 +469,9 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	)));
 	// The wire's end of the rooms: a fresh session reaches them through here
 	let rooms = sync::Rooms {
-		hosts: hosts_room.clone(),
-		tree: tree_room.clone(),
-		facets: facet_rooms.clone(),
+		hosts: Arc::downgrade(&hosts_room),
+		tree: Arc::downgrade(&tree_room),
+		facets: Arc::downgrade(&facet_rooms),
 	};
 
 	// Everything a syscall decides travels to the wire on this channel

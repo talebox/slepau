@@ -11,7 +11,7 @@
 use std::{
 	collections::HashSet,
 	path::PathBuf,
-	sync::{Arc, Mutex},
+	sync::{Arc, Mutex, Weak},
 	time::Duration,
 };
 
@@ -86,17 +86,28 @@ fn cached_value(cache: &Cache, id: &str) -> Option<String> {
 /// The other rooms' wires, which dial with a token of their own: a fresh
 /// session has to reach them too, or their reads keep failing auth until
 /// the next remount.
+///
+/// Weak on purpose: the rooms belong to the mount (fuser's thread), and
+/// each owns a runtime of its own. If the wire's end were the last to let
+/// go, that runtime would drop inside this async task — which tokio
+/// refuses, loudly, at unmount.
 pub struct Rooms {
-	pub hosts: Arc<Mutex<HostsRoom>>,
-	pub tree: Arc<Mutex<TreeRoom>>,
-	pub facets: Arc<Mutex<FacetRooms>>,
+	pub hosts: Weak<Mutex<HostsRoom>>,
+	pub tree: Weak<Mutex<TreeRoom>>,
+	pub facets: Weak<Mutex<FacetRooms>>,
 }
 
 impl Rooms {
 	fn set_token(&self, token: Option<String>) {
-		self.hosts.lock().unwrap().set_token(token.clone());
-		self.tree.lock().unwrap().set_token(token.clone());
-		self.facets.lock().unwrap().set_token(token);
+		if let Some(hosts) = self.hosts.upgrade() {
+			hosts.lock().unwrap().set_token(token.clone());
+		}
+		if let Some(tree) = self.tree.upgrade() {
+			tree.lock().unwrap().set_token(token.clone());
+		}
+		if let Some(facets) = self.facets.upgrade() {
+			facets.lock().unwrap().set_token(token);
+		}
 	}
 }
 
@@ -155,21 +166,25 @@ impl Syncer {
 		}
 	}
 
-	/// The node stopped knowing us — said once, on the terminal, and
-	/// badged on the root. The mount serves on; nothing else changes.
+	/// The node stopped knowing us — badged on the root, marked for
+	/// `dacru status`, and said once on the terminal when it is news: a
+	/// token we held and the door wouldn't renew. No token at all is a
+	/// logout the person did themselves (or a mount that said so at start).
+	/// The mount serves on; nothing else changes.
 	fn on_signed_out(&mut self) {
-		if self.signed_out_since.is_some() || self.token.is_none() {
-			// Already said — or never signed in, which `mount` said itself
+		if self.signed_out_since.is_some() {
 			return;
 		}
 		let now = now_secs();
 		self.signed_out_since = Some(now);
 		self.world.lock().unwrap().signed_out = Some(now);
 		std::fs::write(self.data.join(SIGNED_OUT), now.to_string()).ok();
-		eprintln!(
-			"Signed out — your edits stay here until you're back ({}). `dacru login <user>` to reconnect.",
-			waiting(self.waiting)
-		);
+		if self.token.is_some() {
+			eprintln!(
+				"Signed out — your edits stay here until you're back ({}). `dacru login <user>` to reconnect.",
+				waiting(self.waiting)
+			);
+		}
 	}
 
 	/// Somebody again, after a stretch as nobody.
@@ -180,7 +195,7 @@ impl Syncer {
 		self.world.lock().unwrap().signed_out = None;
 		std::fs::remove_file(self.data.join(SIGNED_OUT)).ok();
 		if self.waiting > 0 {
-			eprintln!("Signed in again — sending {}.", waiting(self.waiting));
+			eprintln!("Signed in again — sending {}.", edits(self.waiting));
 		} else {
 			eprintln!("Signed in again.");
 		}
@@ -458,12 +473,19 @@ fn id_of_resource(resource: &str) -> Option<String> {
 	resource.split('/').nth(1).map(String::from)
 }
 
+/// "1 edit" / "4 edits"
+fn edits(n: usize) -> String {
+	match n {
+		1 => "1 edit".into(),
+		n => format!("{n} edits"),
+	}
+}
+
 /// "1 edit waiting" / "4 edits waiting" / "nothing waiting"
 pub fn waiting(n: usize) -> String {
 	match n {
 		0 => "nothing waiting".into(),
-		1 => "1 edit waiting".into(),
-		n => format!("{n} edits waiting"),
+		n => format!("{} waiting", edits(n)),
 	}
 }
 

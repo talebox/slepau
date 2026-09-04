@@ -4,7 +4,7 @@ The tales describe the finished box. Where the built box does something else, th
 
 ## Behaviour to change
 
-1. **The box and the mount install themselves.** `talebox` on first boot and `dacru mount` on first run each write their own systemd user unit, enable it, and from then on watch themselves as daemons — one-time managers, not foreground processes. No hand-written unit file, no "Ctrl-C to unmount". *First boot* says the box "made itself a fixture of the flat"; *Two doors* prints only "Mounted at /home/luka/tale."
+1. **The box and the mount install themselves.** `talebox` on first boot and `dacru mount` on first run each write their own systemd user unit, enable it, and from then on watch themselves as daemons — one-time managers, not foreground processes. No hand-written unit file, no "Ctrl-C to unmount". *First boot* says the box "made itself a fixture of the flat"; *The back door* prints only "Mounted at /home/luka/tale."
    - Today: `first_boot.rs` defaults the data dir to a relative `node/`, refuses a non-interactive first boot, and nothing writes a unit. `dacru mount` stays in the foreground.
 2. **Export is one compressed file.** `talebox export --out family.tale` writes a single compressed archive, not a directory. *The exit*: "One file. Mine to copy to a disk in a drawer."
    - Today: the CLI writes "the archive directory"; `docs/talebox_recovery.md` tells you to `tar czf` it yourself.

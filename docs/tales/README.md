@@ -20,7 +20,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 |---|---|---|---|---|
 | 1 | [The rent](chunk/buzup_sazil) | `the_rent.md` | the cloud's rent, the itch; **talebox**, one file | — |
 | 2 | [First boot](chunk/pafup_pokol) | `first_boot.md` | the **ceremony**; an owner ("Who are you?"); the passphrase on two papers; the front door address; the box installs itself as a fixture | the binary (1) |
-| 3 | [Two doors](chunk/govok_mofan) | `two_doors.md` | the browser rooms — **notes**, the **library** and its timeline, the **log**; the **mount** (`dacru`), notes as files; any screen in the house | the front door (2) |
+| 3 | [The back door](chunk/govok_mofan) | `the_back_door.md` | one evening behind the address: **notes**, the empty **library** and its timeline, the **log**; then the **mount** (`dacru`), notes as files — vim to phone, same house | the front door (2) |
 | 4 | [The rehearsal](chunk/safij_vukid) | `the_rehearsal.md` | **rehearse**, then **ingest**; receipts for everything skipped; resume after a closed lid; "what I already keep uploads nothing" | the mount (3) |
 | 5 | [The attic](chunk/rurif_sifol) | `the_attic.md` | the **attic**; `hosts/…` as it was, `tree/…` as you shape it; the timeline shows what's dated; curating *is* the promote button | ingest (4), library and albums (3) |
 | 6 | [The cutover](chunk/lanob_jusit) | `the_cutover.md` | **adopt**; the trash; **watch**; a deletion on the laptop stays on the laptop | the mount (3), ingest (4) |
@@ -148,6 +148,7 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **Bold the possessive when ownership is the point.** "— **your things**, and only you can open them."
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 - **A link lands on the beat it names.** "One file" is the binary; it goes to first boot, where the binary runs. "Luka didn't" is the person; it goes to the rent. Two links into the same tale means one of them is lying about where it lands.
+- **A feature list is not a tale.** Two doors was three bullets and a mount; the back door is one evening: a phone on the couch, an empty library "not being subtle about it", *eggs* typed in vim landing on the phone. The concepts that didn't fit one evening (addresses, albums as notes, share by link) left rather than ride as bullets.
 - **Luka doesn't borrow the box's verbs, or its argument.** A draft of the rent that had a Sunday update "eat" a database reused the box's verb, and a draft that said the cloud "shows you back your things" was the intro in Luka's clothes. Luka's tales bring something the intro didn't say, in his own verbs, and short.
 
 ## The kit

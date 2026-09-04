@@ -117,6 +117,9 @@ pub struct World {
 	nlink: HashMap<u64, u32>,
 	/// Notes a journal entry still covers (`user.talebox.pending`)
 	pub pending: HashSet<Id>,
+	/// Since when the node has stopped knowing us (`user.talebox.signed_out`
+	/// on the root), if it has. The mount serves on; this is the badge.
+	pub signed_out: Option<u64>,
 
 	// ── the write side ────────────────────────────────────────────────
 	locals: HashMap<u64, Local>,

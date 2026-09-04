@@ -10,7 +10,9 @@
 
 use std::{
 	collections::HashSet,
+	path::PathBuf,
 	sync::{Arc, Mutex},
+	time::Duration,
 };
 
 use client::{
@@ -19,6 +21,7 @@ use client::{
 	journal::Outcome,
 	secret::TokenStore,
 };
+use dacru::{canon::TreeRoom, facets::FacetRooms, hosts::HostsRoom};
 use log::{info, warn};
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -27,6 +30,15 @@ use crate::{
 	tree::{Id, Note},
 	world::{Action, World},
 };
+
+/// How often the mount looks at the token file: `dacru login` (and
+/// `logout`) write it from another process, and a mount that's up should
+/// notice on its own, not at the next remount.
+const TOKEN_POLL: Duration = Duration::from_secs(15);
+
+/// The marker `dacru status` reads when a token exists but the node
+/// stopped knowing us — seconds since, beside the token.
+pub const SIGNED_OUT: &str = "signed_out";
 
 /// Where the mount keeps its own index in the cache: the ids it knew at
 /// last sync, so a cold start serves yesterday's tree before the wire
@@ -71,6 +83,23 @@ fn cached_value(cache: &Cache, id: &str) -> Option<String> {
 	serde_json::from_str(cache.get(&format!("chunks/{id}/value"))?).ok()
 }
 
+/// The other rooms' wires, which dial with a token of their own: a fresh
+/// session has to reach them too, or their reads keep failing auth until
+/// the next remount.
+pub struct Rooms {
+	pub hosts: Arc<Mutex<HostsRoom>>,
+	pub tree: Arc<Mutex<TreeRoom>>,
+	pub facets: Arc<Mutex<FacetRooms>>,
+}
+
+impl Rooms {
+	fn set_token(&self, token: Option<String>) {
+		self.hosts.lock().unwrap().set_token(token.clone());
+		self.tree.lock().unwrap().set_token(token.clone());
+		self.facets.lock().unwrap().set_token(token);
+	}
+}
+
 pub struct Syncer {
 	pub handle: Handle,
 	pub cache: Cache,
@@ -78,6 +107,13 @@ pub struct Syncer {
 	/// For the one HTTP verb (the true delete), same door as the stream
 	pub cfg: Config,
 	pub token: Option<String>,
+	pub rooms: Rooms,
+	/// The data dir, for the signed-out marker `dacru status` reads
+	pub data: PathBuf,
+	/// Since when the node stopped knowing us, while it does
+	pub signed_out_since: Option<u64>,
+	/// This device's own writes still waiting for the owner
+	pub waiting: usize,
 }
 
 impl Syncer {
@@ -89,6 +125,8 @@ impl Syncer {
 		mut actions: UnboundedReceiver<Action>,
 		token_store: impl TokenStore,
 	) {
+		let mut token_at = tokio::time::interval(TOKEN_POLL);
+		token_at.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		loop {
 			tokio::select! {
 				ev = events.recv() => {
@@ -99,22 +137,66 @@ impl Syncer {
 					let Some(a) = a else { break };
 					self.on_action(a).await;
 				},
+				_ = token_at.tick() => {
+					// A `dacru login` (or `logout`) from another terminal: the
+					// mount picks it up here, and the core reconnects with it.
+					// The core's own renewals land in the file first, so they
+					// never read as news.
+					let stored = token_store.get();
+					if stored != self.token {
+						info!("The token changed on disk; reconnecting with it.");
+						self.token = stored.clone();
+						self.rooms.set_token(stored.clone());
+						self.handle.set_token(stored);
+					}
+				},
 			}
 			self.cache.flush().ok();
 		}
 	}
 
+	/// The node stopped knowing us — said once, on the terminal, and
+	/// badged on the root. The mount serves on; nothing else changes.
+	fn on_signed_out(&mut self) {
+		if self.signed_out_since.is_some() || self.token.is_none() {
+			// Already said — or never signed in, which `mount` said itself
+			return;
+		}
+		let now = now_secs();
+		self.signed_out_since = Some(now);
+		self.world.lock().unwrap().signed_out = Some(now);
+		std::fs::write(self.data.join(SIGNED_OUT), now.to_string()).ok();
+		eprintln!(
+			"Signed out — your edits stay here until you're back ({}). `dacru login <user>` to reconnect.",
+			waiting(self.waiting)
+		);
+	}
+
+	/// Somebody again, after a stretch as nobody.
+	fn on_signed_in(&mut self) {
+		if self.signed_out_since.take().is_none() {
+			return;
+		}
+		self.world.lock().unwrap().signed_out = None;
+		std::fs::remove_file(self.data.join(SIGNED_OUT)).ok();
+		if self.waiting > 0 {
+			eprintln!("Signed in again — sending {}.", waiting(self.waiting));
+		} else {
+			eprintln!("Signed in again.");
+		}
+	}
+
 	async fn on_event(&mut self, ev: Event, token_store: &impl TokenStore) {
 		match ev {
-			Event::Status(Status::Online) => self.resync().await,
-			Event::Status(Status::SignedOut) => {
-				warn!(
-					"Signed out — the mount keeps serving the cache. `dacru login` to reconnect."
-				)
+			Event::Status(Status::Online) => {
+				self.on_signed_in();
+				self.resync().await
 			},
+			Event::Status(Status::SignedOut) => self.on_signed_out(),
 			Event::Status(_) => {},
 			Event::Message(m) => self.on_message(m.resource, m.value).await,
-			Event::Pending { resources, .. } => {
+			Event::Pending { resources, count } => {
+				self.waiting = count;
 				let cleared = self.on_pending(resources);
 				// The owner answered: converge on its truth (and its
 				// `value_hash`, the base the next edit rides under)
@@ -123,9 +205,14 @@ impl Syncer {
 				}
 				self.world.lock().unwrap().rebuild();
 			},
+			// A fresh session, renewed by the core. Saved before anything else,
+			// so a restart keeps it — and the other rooms dial with it too.
 			Event::Token(token) => {
 				self.token = Some(token.clone());
-				token_store.set(&token).ok();
+				if let Err(err) = token_store.set(&token) {
+					warn!("Couldn't save the renewed session ({err}); it lives in memory only.");
+				}
+				self.rooms.set_token(Some(token));
 			},
 			Event::Acked {
 				op, outcome, id, ..
@@ -369,4 +456,20 @@ impl Syncer {
 /// `chunks/<id>/value` → `<id>`
 fn id_of_resource(resource: &str) -> Option<String> {
 	resource.split('/').nth(1).map(String::from)
+}
+
+/// "1 edit waiting" / "4 edits waiting" / "nothing waiting"
+pub fn waiting(n: usize) -> String {
+	match n {
+		0 => "nothing waiting".into(),
+		1 => "1 edit waiting".into(),
+		n => format!("{n} edits waiting"),
+	}
+}
+
+fn now_secs() -> u64 {
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0)
 }

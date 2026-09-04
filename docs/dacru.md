@@ -52,10 +52,23 @@ Not a webview: the filesystem *is* the UI.
   `dacru trash`, `dacru watch <dirs…>` (`docs/anchor.md`). Against the
   dev lane: `dev dacru …`.
 - **UI surface:** placeholders, xattr badges
-  (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`),
-  conflict copies as files beside their originals, `ENOSPC`. The
-  talebox app may later *read* dacru's status for the honesty widget —
-  integration by observation, never embedding.
+  (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`;
+  on the root, `user.talebox.signed_out` — the seconds since the node
+  stopped knowing us, absent while signed in), conflict copies as files
+  beside their originals, `ENOSPC`. The talebox app may later *read*
+  dacru's status for the honesty widget — integration by observation,
+  never embedding.
+- **The session keeps itself alive.** A token is a day long; a mount is
+  up for weeks. The client core renews at the home door
+  (`POST /auth/refresh`, D7's mint-request without the pocket) at half
+  the token's life and again the moment a reconnect comes back as
+  `public` — signed by the device key `dacru login` enrolled, so no
+  password is asked. Only when the door says no does the mount say
+  anything: one line on its terminal, the root badge, and `dacru status`
+  telling the truth: "Signed out since 2 hours ago, 4 edits waiting.
+  `dacru login anna` to reconnect." The mount serves the cache and
+  queues edits throughout; a `dacru login` from another terminal is
+  picked up by the running mount within seconds and the queue drains.
 - **Own device identity.** On a laptop that also runs the app, dacru is
   a second device: own `DeviceKey`, own token, own journal, own data
   dir. Two processes appending one journal is a locking problem; two

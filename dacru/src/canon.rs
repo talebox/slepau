@@ -147,6 +147,10 @@ pub struct TreeRoom {
 }
 
 impl TreeRoom {
+	/// A fresh session (a renewal, a re-login): the room's wire rides it
+	/// from here on.
+	pub fn set_token(&mut self, token: Option<String>) { self.token = token; }
+
 	/// `data` is dacru's data dir: the journal and spool live under it
 	/// (`tree-journal/`, `tree-spool/`). `quota` bounds the queue itself —
 	/// pressure refuses new writes visibly (`ENOSPC`), never trims.

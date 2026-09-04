@@ -43,6 +43,9 @@ const TTL: Duration = Duration::from_secs(1);
 const XATTR_ID: &str = "user.talebox.id";
 const XATTR_PENDING: &str = "user.talebox.pending";
 const XATTR_PLACEHOLDER: &str = "user.talebox.placeholder";
+/// On the root only: the seconds since which the node hasn't known us.
+/// Absent while signed in — the honest bit a script can `getfattr`.
+const XATTR_SIGNED_OUT: &str = "user.talebox.signed_out";
 
 pub struct DacruFs {
 	world: Arc<Mutex<World>>,
@@ -952,6 +955,14 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let world = self.world.lock().unwrap();
+		if ino.0 == ROOT_INO {
+			return match (name.to_str(), world.signed_out) {
+				(Some(XATTR_SIGNED_OUT), Some(since)) => {
+					xattr_reply(reply, size, since.to_string().as_bytes())
+				},
+				_ => reply.error(Errno::NO_XATTR),
+			};
+		}
 		let Some(id) = Self::id_of(&world, ino.0) else {
 			reply.error(Errno::NO_XATTR);
 			return;
@@ -1009,6 +1020,15 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let world = self.world.lock().unwrap();
+		if ino.0 == ROOT_INO {
+			let names = if world.signed_out.is_some() {
+				format!("{XATTR_SIGNED_OUT}\0")
+			} else {
+				String::new()
+			};
+			xattr_reply(reply, size, names.as_bytes());
+			return;
+		}
 		let Some(id) = Self::id_of(&world, ino.0) else {
 			xattr_reply(reply, size, b"");
 			return;

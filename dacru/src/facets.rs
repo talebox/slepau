@@ -75,6 +75,9 @@ pub trait FacetWire: Send {
 	fn view(&mut self, path: &str) -> Result<Option<wire::View>, String>;
 	/// The bytes behind a leaf's full blake3.
 	fn blob(&mut self, hex: &str) -> Result<Option<Vec<u8>>, String>;
+	/// A fresh session (a renewal, a re-login). A fake node has no token
+	/// to speak of.
+	fn set_token(&mut self, _token: Option<String>) {}
 }
 
 /// The real wire: one ask per view over lanli's socket, bytes from
@@ -122,6 +125,8 @@ impl FacetWire for NodeFacets {
 			.rt
 			.block_on(blob_wire::blob(&self.media, self.token.as_deref(), hex))
 	}
+
+	fn set_token(&mut self, token: Option<String>) { self.token = token; }
 }
 
 /// What the rooms know about one entry. `path` is lanli's facet path
@@ -163,6 +168,9 @@ pub struct FacetRooms {
 }
 
 impl FacetRooms {
+	/// A fresh session for the wire underneath.
+	pub fn set_token(&mut self, token: Option<String>) { self.wire.set_token(token); }
+
 	pub fn new(wire: Box<dyn FacetWire>, cache: Arc<Mutex<BlobCache>>) -> Self {
 		Self {
 			wire,

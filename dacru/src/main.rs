@@ -52,7 +52,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-	/// Sign in to your node
+	/// Sign in to your node. A mount that's up picks it up by itself
 	Login {
 		user: String,
 		/// Your node, e.g. `https://tale.example` — saved for `mount`
@@ -111,7 +111,7 @@ enum Cmd {
 		#[arg(long)]
 		once: bool,
 	},
-	/// One line about the mount's health
+	/// One line of truth: signed in or out, and what's waiting
 	Status,
 	/// Prefetch a file's payload under the quota (arrives with the media
 	/// room, M3)
@@ -255,13 +255,48 @@ fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
 				eprintln!("Signed in, but couldn't save it ({err}).");
 				return 1;
 			}
-			println!("Signed in. `dacru mount <dir>` when you're ready.");
+			// A login is the one moment we certainly hold a good token, so
+			// it is when this device says its name — which is what lets the
+			// session renew itself from here on, password or no password.
+			rt.block_on(enroll(data, &cfg, &token));
+			println!(
+				"Signed in. A mount that's up picks it up by itself; otherwise `dacru mount <dir>`."
+			);
 			0
 		},
 		Err(reason) => {
 			eprintln!("{reason}");
 			1
 		},
+	}
+}
+
+/// Tells the node which device this is, so it can renew the session
+/// without a password later. Best-effort: writes land either way, they
+/// just won't say who made them until a login gets through.
+async fn enroll(data: &std::path::Path, cfg: &Config, token: &str) {
+	let Ok(device) = DeviceKey::open(data.join("device.key")) else {
+		return;
+	};
+	let body = serde_json::json!({ "key": device.public() }).to_string();
+	match conn::post_raw(
+		cfg,
+		"/auth/user/device",
+		Some(token),
+		"application/json",
+		body.as_bytes(),
+	)
+	.await
+	{
+		Ok((status, _)) if (200..300).contains(&status) => {},
+		Ok((status, reason)) => log::warn!(
+			"Your node didn't take this device ({status}: {reason}); the session won't \
+			 renew on its own."
+		),
+		Err(reason) => log::warn!(
+			"Couldn't tell your node about this device: {reason}; the session won't renew \
+			 on its own."
+		),
 	}
 }
 
@@ -291,21 +326,58 @@ fn status(data: &std::path::Path) -> i32 {
 		})
 		.map(|v| v.len())
 		.unwrap_or(0);
-	match token {
-		Some(_) => println!(
-			"Signed in to {}. {notes} notes cached at {}.",
-			node_url(data, None),
-			data.display()
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0);
+	// This device's own edits still waiting for the owner: the notes'
+	// journal and the tree room's, read the way the mount reads them
+	let waiting: usize = ["journal", "tree-journal"]
+		.iter()
+		.filter(|dir| data.join(dir).is_dir())
+		.filter_map(|dir| Journal::open(data.join(dir)).ok())
+		.map(|j| j.pending_count())
+		.sum();
+	// Signed out is either a token past its cliff or a node that stopped
+	// knowing us while the token looked fine (the mount leaves a marker).
+	let claims = token.as_deref().and_then(client::secret::claims);
+	let since = std::fs::read_to_string(data.join(sync::SIGNED_OUT))
+		.ok()
+		.and_then(|v| v.trim().parse::<u64>().ok())
+		.or_else(|| claims.as_ref().filter(|c| c.expired_at(now)).map(|c| c.exp));
+	match (&token, since) {
+		(None, _) => println!("Not signed in — `dacru login <user>` first."),
+		(Some(_), Some(since)) => println!(
+			"Signed out since {}, {}. `dacru login {}` to reconnect.",
+			watch::ago(now.saturating_sub(since)),
+			sync::waiting(waiting),
+			claims
+				.as_ref()
+				.map(|c| c.user.as_str())
+				.filter(|u| !u.is_empty())
+				.unwrap_or("<user>")
 		),
-		None => println!("Not signed in — `dacru login <user>` first."),
+		(Some(_), None) => {
+			let who = claims
+				.as_ref()
+				.filter(|c| !c.user.is_empty())
+				.map(|c| format!(" as {}", c.user))
+				.unwrap_or_default();
+			let tail = if waiting > 0 {
+				format!(" {}.", sync::waiting(waiting))
+			} else {
+				String::new()
+			};
+			println!(
+				"Signed in to {}{who}. {notes} notes cached at {}.{tail}",
+				node_url(data, None),
+				data.display()
+			)
+		},
 	}
 	if let Some(w) = watch::status_of(data)
 		&& w.watching > 0
 	{
-		let now = std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.map(|d| d.as_secs())
-			.unwrap_or(0);
 		println!(
 			"Watching {} — last sync {}, {} files today.",
 			match w.watching {
@@ -391,6 +463,12 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		Box::new(facet_wire),
 		blob_cache,
 	)));
+	// The wire's end of the rooms: a fresh session reaches them through here
+	let rooms = sync::Rooms {
+		hosts: hosts_room.clone(),
+		tree: tree_room.clone(),
+		facets: facet_rooms.clone(),
+	};
 
 	// Everything a syscall decides travels to the wire on this channel
 	let (actions_tx, actions_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -426,6 +504,9 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		std::fs::write(data.join("mountpoint"), here.to_string_lossy().as_bytes()).ok();
 	}
 
+	// A stale marker from a previous run says nothing about this one
+	std::fs::remove_file(data.join(sync::SIGNED_OUT)).ok();
+
 	// The wire lives on its own thread: fuser owns this one until unmount
 	let sync_world = world.clone();
 	let data_owned = data.to_owned();
@@ -458,6 +539,10 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 				world: sync_world,
 				cfg,
 				token,
+				rooms,
+				data: data_owned.clone(),
+				signed_out_since: None,
+				waiting: 0,
 			};
 			syncer
 				.run(events, actions_rx, FileToken::new(data_owned.join("token")))

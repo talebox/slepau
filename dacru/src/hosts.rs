@@ -103,6 +103,10 @@ pub struct HostsRoom {
 }
 
 impl HostsRoom {
+	/// A fresh session (a renewal, a re-login): the room's reads ride it
+	/// from here on.
+	pub fn set_token(&mut self, token: Option<String>) { self.token = token; }
+
 	pub fn new(
 		cfg: Config,
 		token: Option<String>,

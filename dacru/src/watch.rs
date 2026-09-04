@@ -223,7 +223,9 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		println!("Nothing to watch yet — `dacru watch <folder>` to start.");
 		return 0;
 	}
-	let Some(token) = client::secret::FileToken::new(data.join("token")).get() else {
+	let cfg = send::config(crate::node_url(data, None));
+	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let Some(mut token) = session_token(data, &cfg, &rt) else {
 		eprintln!("Sign in first: `dacru login <user> --node <url>`.");
 		return 1;
 	};
@@ -234,10 +236,13 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			n => format!("{n} folders"),
 		}
 	);
-	let cfg = send::config(crate::node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
 	let mut first = true;
 	loop {
+		// A look every minute for days: the session has to keep itself alive
+		// here the way a mount's does, or the third morning refuses everything
+		if !first {
+			token = session_token(data, &cfg, &rt).unwrap_or(token);
+		}
 		let mut flowed = 0u64;
 		for root in &list {
 			let mut sender = |o: &Outcome| -> Result<usize, String> {
@@ -290,6 +295,39 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			return 0;
 		}
 		std::thread::sleep(Duration::from_secs(every.max(1)));
+	}
+}
+
+/// The token to send with, renewed at the home door when it is due
+/// (`client::conn::due`) — the one-shot verbs' version of what a mount's
+/// session does on its own. `None` when there is no token at all; a
+/// renewal that fails leaves the old one, which the node then judges.
+pub fn session_token(
+	data: &Path,
+	cfg: &client::conn::Config,
+	rt: &tokio::runtime::Runtime,
+) -> Option<String> {
+	let store = client::secret::FileToken::new(data.join("token"));
+	let token = store.get()?;
+	let now = clock::now_secs();
+	if !client::conn::due(&token, now) {
+		return Some(token);
+	}
+	let user = client::secret::claims(&token)
+		.map(|c| c.user)
+		.filter(|u| !u.is_empty())?;
+	let key = client::secret::DeviceKey::open(data.join("device.key")).ok()?;
+	match rt.block_on(client::conn::refresh(cfg, &key, &user)) {
+		Ok(fresh) => {
+			store.set(&fresh).ok();
+			Some(fresh)
+		},
+		Err(reason) => {
+			eprintln!(
+				"Couldn't renew the session ({reason}) — `dacru login {user}` if sends fail."
+			);
+			Some(token)
+		},
 	}
 }
 

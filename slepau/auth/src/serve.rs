@@ -186,6 +186,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.route("/logout", get(ends::logout)), // .layer(security_limit(1, 1)),
 		)
 		.route("/login", post(ends::login))
+		// The login a device key answers for — the home door's half of D7
+		// (`ends::refresh`). Public like `/login`, and limited with it.
+		.route("/refresh", post(ends::refresh))
 		// Public invite doors, rate limited with /login below.
 		//
 		// `/fed/join` is public for the same reason `/invite` is: the box

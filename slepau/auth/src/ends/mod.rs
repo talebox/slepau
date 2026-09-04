@@ -231,6 +231,40 @@ pub async fn login(
 		})
 }
 
+/// **A login without a password: the device's key vouches.**
+///
+/// The home door's half of D7 (`crate::refresh`). A device that is online
+/// all day never meets a pocket, so it asks here instead, with the same
+/// signed request and the same freshness window, and gets the same
+/// sealed envelope back. The token in its hand plays no part — expired or
+/// not, it is the enrolled key that proves the request — which is why a
+/// mount that slept through its cliff wakes up signed in rather than
+/// asking for a password.
+///
+/// Public and rate-limited like `/login`: it *is* a login, just one that
+/// a key answers for.
+pub async fn refresh(
+	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	ip: ClientIp,
+	Json(request): Json<client::envelope::MintRequest>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+	match crate::refresh::answer(&db, &request, &ip.0.to_string()) {
+		Ok(envelope) => {
+			log_actor("auth_refresh", ip.0, &request.user);
+			Ok(Json(envelope))
+		},
+		Err(reason) => {
+			info!(
+				"Didn't renew a session for '{}' (device {}): {reason}.",
+				request.user,
+				client::secret::device_id(&request.device).unwrap_or_else(|| "?".into())
+			);
+			log_actor("auth_refresh_error", ip.0, &request.user);
+			Err((StatusCode::UNAUTHORIZED, reason))
+		},
+	}
+}
+
 #[derive(Deserialize)]
 pub struct InviteQuery {
 	/// Invite record id, the proquint half of the link.
@@ -531,6 +565,7 @@ mod tests {
 			.route("/invite", get(invite_peek).post(invite_redeem))
 			.route("/user", get(user))
 			.route("/user/device", axum::routing::post(user_device))
+			.route("/refresh", axum::routing::post(refresh))
 			.route("/status", get(admin::get_status))
 			.layer(axum::middleware::from_fn(auth::validate::authenticate))
 			.layer(Extension(db))
@@ -747,6 +782,84 @@ mod tests {
 		)
 		.await;
 		assert_ne!(bad.status(), StatusCode::OK);
+
+		crate::device::publish(Default::default());
+	}
+
+	/// The home door's refresh: an enrolled device gets a fresh member
+	/// session with no password and no token in hand; a stranger, a stale
+	/// window and a bent proof get the door.
+	#[tokio::test]
+	async fn an_enrolled_device_renews_its_session_at_the_door() {
+		let _unrevoked = crate::test_env::unrevoked_guard();
+		let _devices = crate::test_env::devices_guard();
+		let db = household();
+		crate::device::publish(Default::default());
+		let laptop = client::secret::DeviceKey::mint();
+		let ask = |request: &client::envelope::MintRequest| {
+			build("POST", "/refresh")
+				.body(Body::from(serde_json::to_string(request).unwrap()))
+				.unwrap()
+		};
+		let now = get_secs();
+
+		// Not enrolled yet: nobody here knows this key.
+		let request =
+			client::envelope::MintRequest::new("grandma", "auth.local", &laptop, now, 600);
+		assert_eq!(
+			call(&db, ask(&request)).await.status(),
+			StatusCode::UNAUTHORIZED
+		);
+
+		// Enrol it the way a login does — with a good token — then ask again
+		// with nothing but the key.
+		let cookie = login_as(&db, "grandma", "grandma's pass").await;
+		let enrolled = call(
+			&db,
+			build("POST", "/user/device")
+				.header("Cookie", cookie)
+				.body(Body::from(json!({ "key": laptop.public() }).to_string()))
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(enrolled.status(), StatusCode::OK);
+		let res = call(&db, ask(&request)).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		let envelope: client::envelope::Envelope =
+			serde_json::from_value(body_json(res).await).unwrap();
+		assert_eq!(envelope.id, request.id, "the answer wears the ask's name");
+		let token =
+			String::from_utf8(envelope.unseal(&laptop).expect("ours to open")).unwrap();
+		// …and it is a real session: the token opens the member doors.
+		let me = call(
+			&db,
+			build("GET", "/user")
+				.header("Cookie", format!("auth={token}"))
+				.body(Body::empty())
+				.unwrap(),
+		)
+		.await;
+		assert_eq!(me.status(), StatusCode::OK);
+		assert_eq!(body_json(me).await["user"], "grandma");
+
+		// A window that already closed, and a proof that was bent in transit.
+		let stale = client::envelope::MintRequest::new(
+			"grandma",
+			"auth.local",
+			&laptop,
+			now - 9_000,
+			600,
+		);
+		assert_eq!(
+			call(&db, ask(&stale)).await.status(),
+			StatusCode::UNAUTHORIZED
+		);
+		let mut bent = request.clone();
+		bent.user = "john12".into();
+		assert_eq!(
+			call(&db, ask(&bent)).await.status(),
+			StatusCode::UNAUTHORIZED
+		);
 
 		crate::device::publish(Default::default());
 	}

@@ -1,12 +1,20 @@
-//! **Asynchronous token refresh** — the first customer of the addressed
-//! envelope (D7).
+//! **Token refresh** — the first customer of the addressed envelope (D7).
 //!
-//! A mint-request rides pockets like any fact
-//! (`client::envelope::MintRequest`); this module is what answers it, on
-//! the one box entitled to: the holder of auth's pen. The fresh session
-//! rides back sealed to the asking device — carriers hold ciphertext they
-//! cannot spend — and the cabin's token cliff closes: sessions renew
-//! because somebody bought groceries.
+//! A mint-request (`client::envelope::MintRequest`) reaches this module
+//! two ways, and both get the same answer from the same [`answer`]:
+//!
+//! - **by pocket**, riding entry-union like any fact — the cabin's path,
+//!   where the fresh session rides back sealed to the asking device and
+//!   sessions renew because somebody bought groceries;
+//! - **at the door**, `POST /auth/refresh` from a device sitting at home
+//!   (`ends::refresh`) — a mount or an app that is online all day and
+//!   would otherwise walk off a daily cliff for want of a pocket.
+//!
+//! One minter, one set of refusals, whichever way the request arrived.
+//! The token in the device's hand is never what proves the request —
+//! the device's key is, and auth only knows that key because a good
+//! token once presented it (`ends::user_device`). So an expired token is
+//! never enough on its own, and a revoked member's devices are cleared.
 //!
 //! ## What a mint refuses, in order
 //!
@@ -47,68 +55,80 @@ pub struct Refresh {
 
 impl Minter for Refresh {
 	fn mint(&self, request: &MintRequest) -> Result<Envelope, String> {
-		// The pen, before anything: a box that may not write auth's dataset
-		// may not mint sessions against it either.
-		common::node::fence(Conf::of("auth"))
-			.check(true)
-			.map_err(|fenced| fenced.to_string())?;
-		if !request.verified() {
-			return Err("the request doesn't prove itself".into());
-		}
-		let now = get_secs();
-		if !request.fresh_at(now) {
-			return Err("the request's freshness window has closed".into());
-		}
-		match crate::device::user_of(&request.device) {
-			Some(owner) if owner == request.user => {},
-			Some(owner) => {
-				return Err(format!(
-					"the device is {owner}'s, and the request claims to be {}'s",
-					request.user
-				));
-			},
-			None => {
-				return Err(
-					"the device isn't enrolled here \u{2014} it enrols at login, and a \
-					 revoked member's devices are cleared"
-						.into(),
-				);
-			},
-		}
-		let db = self.db.read().map_err(|_| "auth's DB is poisoned")?;
-		let user = db
-			.users
-			.get(&request.user)
-			.ok_or("no such member here")?
-			.read()
-			.map_err(|_| "auth's DB is poisoned")?
-			.clone();
-		if !user.active {
-			return Err("that member is deactivated".into());
-		}
-		// A plain member session: admin and super are a password's to say.
-		let minted = ends::mint(&user, &db.claims, false, false, db.max_age);
-		if !revoke::accepts(&user.user, &ends::rfc3339(minted.at)) {
-			return Err("that member is revoked".into());
-		}
-		let device = client::secret::device_id(&request.device).unwrap_or_else(|| "?".into());
-		db.record_session(&user.user, minted.at, minted.exp, "pocket", &device);
-		Conf::of("auth").notify_saved();
-		info!(
-			"Minted a refresh session for {} via {}'s window, sealed to device {}.",
-			user.user, request.host, device
-		);
-		Envelope::seal(
-			&request.id,
-			&request.device,
-			"token",
-			minted.token.as_bytes(),
-			// Carriers may drop it when the request that asked for it would
-			// have expired anyway — one window, no second clock.
-			request.until_secs,
-		)
-		.ok_or_else(|| "the device key can't be sealed to".into())
+		answer(&self.db, request, "pocket")
 	}
+}
+
+/// **The one answer to a mint-request**, by pocket or at the door.
+///
+/// `via` is where the request came from, for the session record an admin
+/// reads — `pocket`, or the address that knocked.
+pub fn answer(
+	db: &LockedAtomic<DBAuth>,
+	request: &MintRequest,
+	via: &str,
+) -> Result<Envelope, String> {
+	// The pen, before anything: a box that may not write auth's dataset
+	// may not mint sessions against it either.
+	common::node::fence(Conf::of("auth"))
+		.check(true)
+		.map_err(|fenced| fenced.to_string())?;
+	if !request.verified() {
+		return Err("the request doesn't prove itself".into());
+	}
+	let now = get_secs();
+	if !request.fresh_at(now) {
+		return Err("the request's freshness window has closed".into());
+	}
+	match crate::device::user_of(&request.device) {
+		Some(owner) if owner == request.user => {},
+		Some(owner) => {
+			return Err(format!(
+				"the device is {owner}'s, and the request claims to be {}'s",
+				request.user
+			));
+		},
+		None => {
+			return Err(
+				"the device isn't enrolled here \u{2014} it enrols at login, and a \
+				 revoked member's devices are cleared"
+					.into(),
+			);
+		},
+	}
+	let db = db.read().map_err(|_| "auth's DB is poisoned")?;
+	let user = db
+		.users
+		.get(&request.user)
+		.ok_or("no such member here")?
+		.read()
+		.map_err(|_| "auth's DB is poisoned")?
+		.clone();
+	if !user.active {
+		return Err("that member is deactivated".into());
+	}
+	// A plain member session: admin and super are a password's to say.
+	let minted = ends::mint(&user, &db.claims, false, false, db.max_age);
+	if !revoke::accepts(&user.user, &ends::rfc3339(minted.at)) {
+		return Err("that member is revoked".into());
+	}
+	let device = client::secret::device_id(&request.device).unwrap_or_else(|| "?".into());
+	db.record_session(&user.user, minted.at, minted.exp, via, &device);
+	Conf::of("auth").notify_saved();
+	info!(
+		"Minted a refresh session for {} ({via}, {}'s window), sealed to device {}.",
+		user.user, request.host, device
+	);
+	Envelope::seal(
+		&request.id,
+		&request.device,
+		"token",
+		minted.token.as_bytes(),
+		// Carriers may drop it when the request that asked for it would
+		// have expired anyway — one window, no second clock.
+		request.until_secs,
+	)
+	.ok_or_else(|| "the device key can't be sealed to".into())
 }
 
 /// Registers the minter on the node plane, if this process has one. Called

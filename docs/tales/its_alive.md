@@ -1,6 +1,5 @@
-# First boot -> nivid_barop
+# Its alive -> nivid_barop
 
-I ran it in a terminal, because I run everything in a terminal.
 
 ```sh
 ./talebox
@@ -42,6 +41,4 @@ Go here: http://<this-box>:4000
 We're live, have fun!
 ```
 
-Two papers. One went in the desk drawer. The other went in the kitchen drawer with the takeaway menus, the one place in this flat nothing has ever been lost 🫠.
-
-It was alive. I closed the terminal and went to see what was [behind the address](chunk/govok_mofan).
+It was [alive!!](chunk/govok_mofan)

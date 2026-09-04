@@ -4,14 +4,14 @@ The tales describe the finished box. Where the built box does something else, th
 
 ## Behaviour to change
 
-1. **The box and the mount install themselves.** `talebox` on first boot and `dacru mount` on first run each write their own systemd user unit, enable it, and from then on watch themselves as daemons — one-time managers, not foreground processes. No hand-written unit file, no "Ctrl-C to unmount". *First boot* says the box "made itself a fixture of the flat"; *The back door* prints only "Mounted at /home/luka/tale."
+1. **The box and the mount install themselves.** `talebox` on first boot and `dacru mount` on first run each write their own systemd user unit, enable it, and from then on watch themselves as daemons — one-time managers, not foreground processes. No hand-written unit file, no "Ctrl-C to unmount". *Its alive* says the box "made itself a fixture of the flat"; *Huh* prints only "Mounted at /home/luka/tale."
    - Today: `first_boot.rs` defaults the data dir to a relative `node/`, refuses a non-interactive first boot, and nothing writes a unit. `dacru mount` stays in the foreground.
 2. **Export is one compressed file.** `talebox export --out family.tale` writes a single compressed archive, not a directory. *The exit*: "One file. Mine to copy to a disk in a drawer."
    - Today: the CLI writes "the archive directory"; `docs/talebox_recovery.md` tells you to `tar czf` it yourself.
 3. **Updates are never automatic.** No timer, no fetching from the web. A person either downloads a release by hand, or presses an explicit "update" in the app that shows the release version and its notes first. Crash-loop rollback stays.
    - **Escape hatch:** someone who runs the box they downloaded and later builds from source must be able to upload their own release. They prove they physically own the box and the family — the recovery passphrase, or something with the same weight — and the family accepts the self-built release from then on. Not designed yet.
    - Today: `update.rs` polls the box's own pool on a channel; a head arrives by `talebox release deploy` or family spread; the tale no longer mentions any of it.
-4. **First boot asks who you are before it announces the front door.** Order: menu → "Who are you?" → recovery ceremony → "Go here: http://…" → "We're live". *First boot* shows this order.
+4. **First boot asks who you are before it announces the front door.** Order: menu → "Who are you?" → recovery ceremony → "Go here: http://…" → "We're live". *Its alive* shows this order.
    - Today: `first_boot.rs` announces the door before "Who are you?".
 
 ## Waiting on a decision

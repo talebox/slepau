@@ -1,6 +1,6 @@
 # Three hands -> nivid_barop
 
-[One of each thing](chunk/sanuz_dafuf), and up to three hands on it:
+[One of each thing](chunk/sanuz_dafuf), and up to three hands 🖐 on it:
 
 | hand | who | what it gets you |
 |---|---|---|
@@ -22,4 +22,4 @@ They keep living under: "Gatitos".
 Only when you and every note let go do I bury it 🪦.
 
 
-> Hands come off. Nothing gets eaten. And every move gets written down, because [I have a spine about it](chunk/hagas_parum) 🦴.
+Hands come off. Nothing gets eaten 🐁🧀. And every move gets written down, because [I have a spine about it 🦴](chunk/hagas_parum).

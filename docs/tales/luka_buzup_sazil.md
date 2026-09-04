@@ -1,4 +1,4 @@
-# The rent -> nivid_barop
+# Luka -> nivid_barop
 
 The email came on a Tuesday. *You're running out of space.* Third one this year, and the price went up in between.
 

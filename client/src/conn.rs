@@ -11,13 +11,18 @@
 //! path is untouched — a carried entry rides the exchange, never the
 //! drain, and [`Event::Pending`] counts this device's own writes exactly
 //! as before, because a write John carries for Anna is not John's promise.
+//!
+//! The session also keeps itself alive: near its cliff — or past it, when
+//! the node answers the whoami probe with `public` — it asks the home door
+//! for a fresh one ([`refresh`]), signed by this device, and reconnects
+//! with the answer. The app hears [`Event::Token`] and persists it; only
+//! when the door says no does anyone hear [`Status::SignedOut`].
 
 use std::{
 	collections::HashMap, future::Future, path::PathBuf, pin::Pin, sync::Arc,
 	time::Duration,
 };
 
-use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
@@ -39,10 +44,11 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-	envelope::MintRequest,
+	envelope::{Envelope, MintRequest},
 	journal::{Acked as JournalAcked, Entry, Journal, Outcome, now_secs},
 	pocket::{self, BLOB_CARRY_MAX, Bundle, Pocket},
 	proto::{self, MessageType, SEALED, Sealed, SocketMessage, remint_resource},
+	secret::{self, DeviceKey},
 	union::{Cargo, Held, Landings, Offer, Want},
 	upload::{self, Spool, Upload},
 };
@@ -76,12 +82,22 @@ const UNION_CARGO: &str = "union/cargo";
 const UNION_REGISTERS: &str = "union/registers";
 const UNION_BLOBS: &str = "union/blobs";
 
-/// How close to expiry a token asks for its successor (D7). Two days:
-/// wide enough that one Saturday in town renews the whole cabin's week,
-/// narrow enough that a phone at home never bothers.
+/// The furthest ahead of expiry a token asks for its successor (D7). Two
+/// days: wide enough that one Saturday in town renews the whole cabin's
+/// week. Shorter sessions ask at half their life — see [`refresh_ahead`].
 const REFRESH_AHEAD_SECS: u64 = 2 * 24 * 3600;
-/// The freshness window a refresh request rides under.
+/// The freshness window a refresh request rides a pocket under.
 const REFRESH_WINDOW_SECS: u64 = 7 * 24 * 3600;
+/// The home door's refresh (`/auth/refresh`): where a session sitting at
+/// home renews, with the same signed request a pocket would carry.
+const REFRESH_POST: &str = "/auth/refresh";
+/// A request asked at the door is answered now, so its window is only as
+/// wide as the two clocks might disagree: this much either side.
+const REFRESH_SKEW_SECS: u64 = 5 * 60;
+/// How long a refused or failed renewal waits before asking again — long
+/// enough not to be noise, short enough that a node that comes back
+/// mid-morning renews before lunch.
+const REFRESH_RETRY: Duration = Duration::from_secs(15 * 60);
 
 /// The configured home node. Members type this once, on first run.
 #[derive(Clone, Debug)]
@@ -418,6 +434,8 @@ async fn run(
 	let mut backoff = BACKOFF_START;
 	// The first failure of an outage is news; the retries after it aren't
 	let mut outage_told = false;
+	// The session's renewal at the home door, remembered across reconnects
+	let mut renewal = Renewal::default();
 	loop {
 		ev_tx.send(Event::Status(Status::Connecting)).ok();
 		// Nothing is in flight after a drop: the whole queue is eligible
@@ -444,6 +462,7 @@ async fn run(
 					&mut pocket,
 					uploads.as_ref(),
 					&mut token,
+					&mut renewal,
 					&mut cmd_rx,
 					&ev_tx,
 				)
@@ -773,6 +792,7 @@ async fn session<S>(
 	pocket: &mut Option<Pocket>,
 	uploads: Option<&Uploads>,
 	token: &mut Option<String>,
+	renewal: &mut Renewal,
 	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
 	ev_tx: &mpsc::UnboundedSender<Event>,
 ) -> Exit
@@ -786,6 +806,14 @@ where
 	// auto-answered ping's pong included.
 	let mut last_received = Instant::now();
 	let mut signed_out = false;
+	// The renewal at the home door: its answer lands here, off the socket.
+	// A session the node downgraded to `public` asks before it says
+	// "signed out" — the token may simply have run out overnight, and a
+	// mount that wakes up signed in has nothing to tell anyone.
+	let (renew_tx, mut renew_rx) = mpsc::unbounded_channel::<Result<String, String>>();
+	let mut renewing = false;
+	// Held while the renewal is in flight, said only if it fails
+	let mut signed_out_untold = false;
 	// An upload is a POST on its own task: a photo must never hold the
 	// socket — not while it uploads, and not while the node pings us.
 	// One at a time, so a camera roll can't open twenty connections.
@@ -1110,16 +1138,40 @@ where
 									}
 								}
 							}
-						} else if let Some(exit) = on_message(
-							m,
-							journal,
-							&mut inflight,
-							&mut signed_out,
-							&mut probing,
-							&mut draining,
-							ev_tx,
-						) {
-							return exit;
+						} else {
+							let was_probing = probing;
+							if let Some(exit) = on_message(
+								m,
+								journal,
+								&mut inflight,
+								&mut signed_out,
+								&mut probing,
+								&mut draining,
+								ev_tx,
+							) {
+								return exit;
+							}
+							// The whoami answer: as nobody, ask the door for a fresh
+							// session before saying so; as somebody near the cliff,
+							// ask now rather than at noon.
+							if was_probing && !probing {
+								let now = now_secs();
+								let asking = signed_out
+									|| token.as_deref().is_some_and(|t| due(t, now));
+								if asking && !renewing && renewal.may_ask() {
+									renewing = renewal.ask(cfg, journal, token.as_deref(), &renew_tx);
+								}
+								if signed_out {
+									if renewing {
+										signed_out_untold = true;
+									} else {
+										warn!("The node doesn't know us; waiting for a login.");
+										ev_tx.send(Event::Status(Status::SignedOut)).ok();
+									}
+								} else {
+									renewal.told = false;
+								}
+							}
 						}
 					}
 				}
@@ -1191,6 +1243,16 @@ where
 					if last_received.elapsed() > WIRE_SILENT {
 						return Exit::Reconnect { now: true };
 					}
+					// The renewal's clock: a session that reached its cliff while
+					// connected asks here, and a refused one asks again later. Only
+					// while a token is held — signed out on purpose (a logout) is a
+					// session the key must not quietly undo.
+					if cfg.primary && !probing && !renewing && renewal.may_ask() {
+						let now = now_secs();
+						if token.as_deref().is_some_and(|t| signed_out || due(t, now)) {
+							renewing = renewal.ask(cfg, journal, token.as_deref(), &renew_tx);
+						}
+					}
 					if last_ping.elapsed() >= PING_EVERY {
 						last_ping = Instant::now();
 						if tx.send(Message::Ping(vec![50u8].into())).await.is_err() {
@@ -1203,6 +1265,28 @@ where
 				on_posted(op, resource, posted, journal, uploads, ev_tx);
 				// The next photo (and anything the socket skipped meanwhile)
 				draining = !signed_out && !probing;
+			}
+			Some(answer) = renew_rx.recv() => {
+				renewing = false;
+				match answer {
+					Ok(fresh) => {
+						info!("The session was renewed. Nobody did anything.");
+						renewal.renewed();
+						// The core starts using it now; the app hears about it and
+						// persists it. The cookie rides the handshake, so a fresh one
+						// means a fresh connection.
+						*token = Some(fresh.clone());
+						ev_tx.send(Event::Token(fresh)).ok();
+						return Exit::Reconnect { now: true };
+					},
+					Err(reason) => {
+						renewal.failed(&reason, signed_out);
+						if signed_out_untold {
+							signed_out_untold = false;
+							ev_tx.send(Event::Status(Status::SignedOut)).ok();
+						}
+					},
+				}
 			}
 		}
 	}
@@ -1419,9 +1503,10 @@ fn on_message(
 				.map(|v| v.user)
 				.unwrap_or_default();
 			if failed || me == "public" || me.is_empty() {
-				warn!("The node doesn't know us (as '{me}'); waiting for a login.");
+				// The session says so — after asking the door for a fresh one,
+				// since a token that ran out overnight is the usual reason.
+				debug!("The node doesn't know us (as '{me}').");
 				*signed_out = true;
-				ev_tx.send(Event::Status(Status::SignedOut)).ok();
 			} else {
 				// The pocket learns its name here: `held()` offers this device's
 				// own queue only once the journal knows whose it is.
@@ -1626,9 +1711,7 @@ fn registers_handout(
 	// its window. Signed by this device, addressed back to this device.
 	if let (Some(me), Some(key), Some(token)) = (journal.me(), journal.device_key(), token)
 	{
-		let expiring =
-			token_exp(token).is_some_and(|exp| exp.saturating_sub(now) < REFRESH_AHEAD_SECS);
-		if expiring && !host.is_empty() && !pocket.asking(key.public(), now) {
+		if due(token, now) && !host.is_empty() && !pocket.asking(key.public(), now) {
 			let request = MintRequest::new(me, host, key, now, REFRESH_WINDOW_SECS);
 			info!(
 				"This session is near its cliff; asking for a fresh one ({}). The \
@@ -1750,47 +1833,129 @@ fn blobs_taken(failed: bool, value: &str, pocket: Option<&mut Pocket>) {
 	}
 }
 
-/// When a PASETO v4.public token expires, in seconds — read, not verified:
-/// the claims ride in the clear beside their signature, and the only thing
-/// this answers is "should I ask for a fresh one", which a forged answer
-/// could only make needlessly eager.
-fn token_exp(token: &str) -> Option<u64> {
-	let payload = token.strip_prefix("v4.public.")?.split('.').next()?;
-	let bytes = BASE64_URL_SAFE_NO_PAD.decode(payload).ok()?;
-	// The last 64 bytes are the signature; the rest is the claims JSON.
-	let claims = bytes.get(..bytes.len().checked_sub(64)?)?;
-	let claims: serde_json::Value = serde_json::from_slice(claims).ok()?;
-	rfc3339_secs(claims.get("exp")?.as_str()?)
+// ── renewing at home: the same request a pocket carries, asked at the door ──
+
+/// How far ahead of expiry a session asks for its successor: half its
+/// life, at most [`REFRESH_AHEAD_SECS`]. A day-long token asks at noon; a
+/// week-long one two days out, as the pocket path always has. A token
+/// that doesn't say when it was minted gets the two days.
+pub fn refresh_ahead(life: Option<u64>) -> u64 {
+	life.map_or(REFRESH_AHEAD_SECS, |life| {
+		(life / 2).min(REFRESH_AHEAD_SECS)
+	})
 }
 
-/// RFC3339 → UNIX seconds, UTC. Tiny on purpose: this crate builds for
-/// Android and doesn't carry a date library for one comparison a day.
-/// Offsets other than `Z`/`+00:00` are read as UTC, which for a two-day
-/// refresh horizon errs by at most a timezone.
-fn rfc3339_secs(s: &str) -> Option<u64> {
-	let (date, time) = s.split_once('T')?;
-	let mut date = date.split('-');
-	let (y, m, d) = (
-		date.next()?.parse::<i64>().ok()?,
-		date.next()?.parse::<u64>().ok()?,
-		date.next()?.parse::<u64>().ok()?,
+/// Should this session be asking for a fresh one at `now`? Near its
+/// cliff, or past it — an expired token is the most due of all.
+pub fn due(token: &str, now: u64) -> bool {
+	secret::claims(token)
+		.is_some_and(|c| c.exp.saturating_sub(now) < refresh_ahead(c.life()))
+}
+
+/// **Asks the home door for a fresh session** (D7 without the pocket):
+/// `user`'s, signed by this device, answered with an envelope only this
+/// device can open. The token in hand isn't sent — the node knows this key
+/// from a login, and that is what vouches — so this works exactly as well
+/// the morning after a cliff as the evening before it.
+///
+/// `Err` is the door's reason in a person's words, or the wire's.
+pub async fn refresh(
+	cfg: &Config,
+	key: &DeviceKey,
+	user: &str,
+) -> Result<String, String> {
+	let (_, host, _) = cfg.address()?;
+	let now = now_secs();
+	let request = MintRequest::new(
+		user,
+		&host,
+		key,
+		now.saturating_sub(REFRESH_SKEW_SECS),
+		2 * REFRESH_SKEW_SECS,
 	);
-	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-		return None;
+	let body = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+	let (status, answer) =
+		post_raw(cfg, REFRESH_POST, None, "application/json", &body).await?;
+	if status != 200 {
+		let reason = answer.trim();
+		return Err(if reason.is_empty() {
+			format!("{host} wouldn't renew the session ({status})")
+		} else {
+			reason.to_owned()
+		});
 	}
-	let (h, min, sec) = (
-		time.get(0..2)?.parse::<u64>().ok()?,
-		time.get(3..5)?.parse::<u64>().ok()?,
-		time.get(6..8)?.parse::<u64>().ok()?,
-	);
-	// Days since the epoch, by the civil-from-days arithmetic everyone uses.
-	let y = if m <= 2 { y - 1 } else { y };
-	let era = if y >= 0 { y } else { y - 399 } / 400;
-	let yoe = (y - era * 400) as u64;
-	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-	let days = era * 146_097 + doe as i64 - 719_468;
-	u64::try_from(days * 86_400 + (h * 3_600 + min * 60 + sec) as i64).ok()
+	let envelope: Envelope = serde_json::from_str(&answer)
+		.map_err(|_| format!("{host} answered with something that isn't a session"))?;
+	let plain = envelope
+		.unseal(key)
+		.ok_or_else(|| format!("{host}'s answer isn't addressed to this device"))?;
+	String::from_utf8(plain).map_err(|_| format!("{host}'s session isn't text"))
+}
+
+/// The renewal's memory across sessions: when it last asked, and whether
+/// the person has been told it isn't working. One line the first time, a
+/// debug line after — a mount that can't renew is news once, not every
+/// quarter hour.
+#[derive(Default)]
+struct Renewal {
+	asked: Option<Instant>,
+	told: bool,
+}
+
+impl Renewal {
+	/// Time to ask again? Never sooner than [`REFRESH_RETRY`] after the last try.
+	fn may_ask(&self) -> bool { self.asked.is_none_or(|at| at.elapsed() >= REFRESH_RETRY) }
+	/// Who asks, for whom. `None` when this session can't: no key to sign
+	/// with, or a token that doesn't say whose it is.
+	fn asker(journal: &Journal, token: Option<&str>) -> Option<(Arc<DeviceKey>, String)> {
+		let key = journal.device_key()?.clone();
+		let user = journal
+			.me()
+			.map(str::to_owned)
+			.or_else(|| secret::claims(token?).map(|c| c.user))
+			.filter(|u| !u.is_empty())?;
+		Some((key, user))
+	}
+	/// Sends the ask, on a task of its own — a renewal must never hold the
+	/// socket. `false` when there's nobody to ask as.
+	fn ask(
+		&mut self,
+		cfg: &Config,
+		journal: &Journal,
+		token: Option<&str>,
+		reply: &mpsc::UnboundedSender<Result<String, String>>,
+	) -> bool {
+		let Some((key, user)) = Self::asker(journal, token) else {
+			return false;
+		};
+		self.asked = Some(Instant::now());
+		debug!("Asking {} for a fresh session as {user}.", cfg.node);
+		let (cfg, reply) = (cfg.clone(), reply.clone());
+		tokio::spawn(async move {
+			reply.send(refresh(&cfg, &key, &user).await).ok();
+		});
+		true
+	}
+	fn renewed(&mut self) {
+		self.asked = None;
+		self.told = false;
+	}
+	/// The door said no, or never answered. Said once out loud.
+	fn failed(&mut self, reason: &str, signed_out: bool) {
+		let line = if signed_out {
+			format!(
+				"Signed out — the node wouldn't renew the session: {reason}. Waiting for a login."
+			)
+		} else {
+			format!("Couldn't renew the session ({reason}); trying again later.")
+		};
+		if self.told {
+			debug!("{line}");
+		} else {
+			self.told = true;
+			warn!("{line}");
+		}
+	}
 }
 
 /// The node's sealed sequence, however it arrived: retire whatever it
@@ -3204,6 +3369,7 @@ mod tests {
 
 	#[test]
 	fn an_expiring_token_asks_once_and_a_fresh_one_never_asks() {
+		use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 		let dir = TmpDir::new("client_conn_union", "registers_ask");
 		let key = Arc::new(DeviceKey::mint());
 		let john = Journal::open(dir.join("j"))
@@ -3231,6 +3397,55 @@ mod tests {
 		assert!(out.requests[0].verified());
 		let again = registers_handout(&mut pocket, &john, Some(&dying), "tale.box");
 		assert_eq!(again.requests.len(), 1, "asked once, not per connect");
+	}
+
+	/// The home door's clock: a day-long session asks at noon, a week-long
+	/// one two days out, and one past its cliff is the most due of all.
+	#[test]
+	fn a_session_asks_at_half_life_and_never_later_than_two_days_out() {
+		use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
+		let day = 24 * 3600;
+		assert_eq!(refresh_ahead(Some(day)), 12 * 3600);
+		assert_eq!(refresh_ahead(Some(7 * day)), 2 * day);
+		assert_eq!(refresh_ahead(None), 2 * day);
+		let token = |iat: u64, exp: u64| {
+			let claims = serde_json::json!({
+				"user": "john", "iat": rfc3339_of(iat), "exp": rfc3339_of(exp),
+			})
+			.to_string();
+			let mut bytes = claims.into_bytes();
+			bytes.extend_from_slice(&[0u8; 64]);
+			format!("v4.public.{}", BASE64_URL_SAFE_NO_PAD.encode(bytes))
+		};
+		let minted = 1_786_276_800;
+		let daily = token(minted, minted + day);
+		assert!(!due(&daily, minted + 11 * 3600), "morning: plenty left");
+		assert!(due(&daily, minted + 13 * 3600), "afternoon: ask");
+		assert!(due(&daily, minted + 2 * day), "yesterday's: most of all");
+		let weekly = token(minted, minted + 7 * day);
+		assert!(!due(&weekly, minted + 4 * day));
+		assert!(due(&weekly, minted + 6 * day));
+		assert!(!due("not a token", minted));
+
+		// Who asks: the journal's name once whoami said it, the token's
+		// before — and nobody without a key to sign with.
+		let dir = TmpDir::new("client_conn", "asker");
+		let nameless = Journal::open(dir.join("a")).unwrap();
+		assert!(Renewal::asker(&nameless, Some(&daily)).is_none());
+		let key = Arc::new(DeviceKey::mint());
+		let keyed = Journal::open(dir.join("b")).unwrap().signed_by(key.clone());
+		assert_eq!(
+			Renewal::asker(&keyed, Some(&daily))
+				.map(|(_, u)| u)
+				.as_deref(),
+			Some("john")
+		);
+		assert!(Renewal::asker(&keyed, None).is_none());
+		let named = keyed.as_user("anna");
+		assert_eq!(
+			Renewal::asker(&named, None).map(|(_, u)| u).as_deref(),
+			Some("anna")
+		);
 	}
 
 	/// RFC3339 the way auth writes it, for the parser test.
@@ -3280,18 +3495,21 @@ mod tests {
 
 	#[test]
 	fn the_token_clock_reads_rfc3339() {
-		assert_eq!(rfc3339_secs("1970-01-01T00:00:00Z"), Some(0));
-		assert_eq!(rfc3339_secs("2026-08-09T12:00:00Z"), Some(1_786_276_800));
+		assert_eq!(secret::rfc3339_secs("1970-01-01T00:00:00Z"), Some(0));
 		assert_eq!(
-			rfc3339_secs("2026-08-09T12:00:00.123456Z"),
+			secret::rfc3339_secs("2026-08-09T12:00:00Z"),
+			Some(1_786_276_800)
+		);
+		assert_eq!(
+			secret::rfc3339_secs("2026-08-09T12:00:00.123456Z"),
 			Some(1_786_276_800),
 			"fractional seconds are noise here"
 		);
 		assert_eq!(
-			rfc3339_secs("2026-08-09T12:00:00+00:00"),
+			secret::rfc3339_secs("2026-08-09T12:00:00+00:00"),
 			Some(1_786_276_800)
 		);
-		assert_eq!(rfc3339_secs("not a date"), None);
+		assert_eq!(secret::rfc3339_secs("not a date"), None);
 		// And our test-side formatter agrees with the parser.
 		assert_eq!(rfc3339_of(1_786_276_800), "2026-08-09T12:00:00Z");
 	}

@@ -22,6 +22,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use log::{info, warn};
 use proquint::Quintable;
@@ -94,6 +95,78 @@ fn write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(not(unix))]
 fn write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
 	fs::write(path, bytes)
+}
+
+// ── what a token says about itself ─────────────────────────────────────
+
+/// The claims a token carries, **read, not verified**: they ride in the
+/// clear beside their signature, and the only questions this answers are
+/// "whose is it" and "when does it run out" — for a status line and for
+/// deciding when to ask for a fresh one. A forged answer could only make a
+/// renewal needlessly eager; the node verifies, always.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claims {
+	pub user: String,
+	/// Issued at, seconds — absent on a token minted before it was written.
+	pub iat: Option<u64>,
+	/// Expires at, seconds.
+	pub exp: u64,
+}
+
+impl Claims {
+	/// How long this session was minted for, when the token says.
+	pub fn life(&self) -> Option<u64> { self.iat.map(|iat| self.exp.saturating_sub(iat)) }
+
+	pub fn expired_at(&self, now: u64) -> bool { now >= self.exp }
+}
+
+/// Reads a PASETO v4.public token's claims. `None` for anything that isn't
+/// one, or one with no expiry.
+pub fn claims(token: &str) -> Option<Claims> {
+	let payload = token.strip_prefix("v4.public.")?.split('.').next()?;
+	let bytes = BASE64_URL_SAFE_NO_PAD.decode(payload).ok()?;
+	// The last 64 bytes are the signature; the rest is the claims JSON.
+	let json = bytes.get(..bytes.len().checked_sub(64)?)?;
+	let json: serde_json::Value = serde_json::from_slice(json).ok()?;
+	Some(Claims {
+		user: json
+			.get("user")
+			.and_then(|v| v.as_str())
+			.unwrap_or_default()
+			.to_owned(),
+		iat: json.get("iat").and_then(|v| rfc3339_secs(v.as_str()?)),
+		exp: rfc3339_secs(json.get("exp")?.as_str()?)?,
+	})
+}
+
+/// RFC3339 → UNIX seconds, UTC. Tiny on purpose: this crate builds for
+/// Android and doesn't carry a date library for one comparison a day.
+/// Offsets other than `Z`/`+00:00` are read as UTC, which for a refresh
+/// horizon of hours errs by at most a timezone.
+pub(crate) fn rfc3339_secs(s: &str) -> Option<u64> {
+	let (date, time) = s.split_once('T')?;
+	let mut date = date.split('-');
+	let (y, m, d) = (
+		date.next()?.parse::<i64>().ok()?,
+		date.next()?.parse::<u64>().ok()?,
+		date.next()?.parse::<u64>().ok()?,
+	);
+	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+		return None;
+	}
+	let (h, min, sec) = (
+		time.get(0..2)?.parse::<u64>().ok()?,
+		time.get(3..5)?.parse::<u64>().ok()?,
+		time.get(6..8)?.parse::<u64>().ok()?,
+	);
+	// Days since the epoch, by the civil-from-days arithmetic everyone uses.
+	let y = if m <= 2 { y - 1 } else { y };
+	let era = if y >= 0 { y } else { y - 399 } / 400;
+	let yoe = (y - era * 400) as u64;
+	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	let days = era * 146_097 + doe as i64 - 719_468;
+	u64::try_from(days * 86_400 + (h * 3_600 + min * 60 + sec) as i64).ok()
 }
 
 // ── the device's own name ──────────────────────────────────────────────
@@ -281,6 +354,23 @@ mod tests {
 		let store = FileToken::new(&dir.join("token"));
 		store.set("   \n").unwrap();
 		assert_eq!(store.get(), None);
+	}
+
+	#[test]
+	fn a_tokens_claims_read_without_verifying() {
+		let json =
+			r#"{"user":"john","iat":"2026-08-09T12:00:00Z","exp":"2026-08-10T12:00:00Z"}"#;
+		let mut bytes = json.as_bytes().to_vec();
+		bytes.extend_from_slice(&[0u8; 64]);
+		let token = format!("v4.public.{}", BASE64_URL_SAFE_NO_PAD.encode(bytes));
+		let c = claims(&token).unwrap();
+		assert_eq!(c.user, "john");
+		assert_eq!(c.exp, 1_786_276_800 + 86_400);
+		assert_eq!(c.life(), Some(86_400));
+		assert!(!c.expired_at(1_786_276_800 + 86_399));
+		assert!(c.expired_at(1_786_276_800 + 86_400));
+		assert_eq!(claims("v4.local.nope"), None);
+		assert_eq!(claims("v4.public.!!!"), None);
 	}
 
 	#[test]

@@ -12,7 +12,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; the trade nobody asked you about; one file on a machine you own, the dare; one line hands to Luka | — |
+| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; the trade nobody asked you about; one file on a machine you own (→ first boot), the dare; one line hands to Luka | — |
 
 **Luka's day — his voice.** The itch, the box, the backup.
 
@@ -147,6 +147,8 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **The box doesn't lecture.** "I'm not here to keep your things. I'm here to keep *you*", "there's a catch, and it's an honest one", "you get to change your mind, question what you knew yesterday" — a pitch, a narrator, a philosophy page read aloud. The same beats as story: "once it's in, it's in", "the one thing I can't remember my way out of is a fire 🔥", "so don't keep one of me".
 - **Bold the possessive when ownership is the point.** "— **your things**, and only you can open them."
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
+- **A link lands on the beat it names.** "One file" is the binary; it goes to first boot, where the binary runs. "Luka didn't" is the person; it goes to the rent. Two links into the same tale means one of them is lying about where it lands.
+- **Luka doesn't borrow the box's verbs, or its argument.** A draft of the rent that had a Sunday update "eat" a database reused the box's verb, and a draft that said the cloud "shows you back your things" was the intro in Luka's clothes. Luka's tales bring something the intro didn't say, in his own verbs, and short.
 
 ## The kit
 

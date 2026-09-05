@@ -18,6 +18,12 @@
 //!   honored. The user-facing `/blob/{hash}` stays owners-only — this is
 //!   a separate, service-gated door, and every byte it moves is logged
 //!   (`lanli_bytes`).
+//! - `GET /librarian/thumb/{hash}?max=` — the look ([`thumb_lease`]): a
+//!   **jpeg** rendition of the image behind a full blake3, built on
+//!   demand through the planner and cached as a version. Same gate, same
+//!   log line. Jpeg on purpose — the model server's image loader can't
+//!   decode webp and hallucinates over it in silence. Kinds with no
+//!   picture (audio, documents) answer 415.
 //! - `/stream` — the librarian holds a client socket for resource pings
 //!   (the wire's first fanout customer), beside logged-in members.
 //!
@@ -41,8 +47,16 @@ use common::{
 };
 use hyper::StatusCode;
 use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::db::{DB, blobs as store, facts::FactsPage, meta::BlobHash};
+use crate::db::{
+	DB, blobs as store,
+	facts::FactsPage,
+	meta::BlobHash,
+	probe::SourceKind,
+	task::Task,
+	version::{VersionPath, VersionReference, VersionString},
+};
 
 /// The one name the interim service token may carry.
 pub const LIBRARIAN: &str = "lanli";
@@ -164,6 +178,159 @@ pub async fn blob_lease(
 		headers,
 		|bytes| log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id, bytes),
 	)
+	.await
+}
+
+/// The look's default side, and the most it will ever be.
+const THUMB_MAX: u32 = 800;
+const THUMB_CAP: u32 = 1600;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ThumbQuery {
+	/// The longest side, in pixels: `max=<px>` (default 800, capped at
+	/// 1600). Bounds the area like the gallery's own keys do.
+	max: Option<u32>,
+}
+
+/// The version key behind a look: a jpeg, bounded by `max`² pixels — the
+/// gallery's own grammar (`max=500_2`), in the one format the model can
+/// read. Video grabs the `ss=1` frame the curated poster uses. `None` is
+/// "this kind has no picture".
+pub(crate) fn thumb_key(kind: SourceKind, max: Option<u32>) -> Option<VersionString> {
+	let max = max.unwrap_or(THUMB_MAX).clamp(1, THUMB_CAP);
+	match kind {
+		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector => {
+			Some(format!("max={max}_2&type=image/jpeg").as_str().into())
+		},
+		SourceKind::Video => {
+			Some(format!("max={max}_2&ss=1&type=image/jpeg").as_str().into())
+		},
+		_ => None,
+	}
+}
+
+/// `GET /librarian/thumb/{hash}?max=` — the look: a jpeg of the image
+/// behind a full blake3, for the librarian only (the byte lease's gate).
+///
+/// Built through the planner like the attic's thumbs ([`crate::attic::
+/// thumb`]) — on demand, at a viewer's priority, cached as a version under
+/// the record's own cap — so a `kept` record answers as readily as a
+/// curated one: the librarian may look at the attic. Never webp: the
+/// model server's image loader can't decode it and hallucinates over it
+/// in silence, so what leaves here is jpeg (or the png a build settled
+/// on), checked at the door. Kinds with no picture, and builds that
+/// couldn't make one, answer 415 — one line, no glyph to fall back to.
+pub async fn thumb_lease(
+	Path(hash): Path<String>,
+	Query(query): Query<ThumbQuery>,
+	ip: ClientIp,
+	headers_in: HeaderMap,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(task_tx): Extension<tokio::sync::mpsc::Sender<Task>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	librarian_only(&user_claims, &headers_in)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+	let nothing = || (StatusCode::NOT_FOUND, "Nothing there.".to_string());
+
+	// The record behind the content, and what kind of thing it is: the
+	// probe when the sweep has been by, the mime otherwise
+	let (media_id, kind, mime) = {
+		let db = db.read().unwrap();
+		let Some(media) = db.get_by_hash(&b3) else {
+			return Err(nothing());
+		};
+		let m = media.read().unwrap();
+		let kind = m
+			.meta
+			.probe
+			.as_ref()
+			.map(|p| p.kind)
+			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type));
+		(m.id, kind, m.meta._type.clone())
+	};
+	let no_picture = |why: String| (StatusCode::UNSUPPORTED_MEDIA_TYPE, why);
+	let Some(version) = thumb_key(kind, query.max) else {
+		return Err(no_picture(format!("No picture to make of {mime}.")));
+	};
+
+	let _ref = VersionReference::from((media_id, version));
+	let could_not = || no_picture("Couldn't make a picture of that one.".into());
+	// Bound first so the read guard drops before any await (media_get's rule)
+	let resolved = db.read().unwrap().version_path(_ref.clone());
+	let path = match resolved {
+		VersionPath::Ready(path) => path,
+		VersionPath::Failed(_) => return Err(could_not()),
+		VersionPath::Queue(_ref) => {
+			let (sender, receiver) = tokio::sync::oneshot::channel();
+			let queued = task_tx
+				.send(Task::from((10, _ref.clone(), sender)))
+				.await
+				.is_ok();
+			if !queued || !matches!(receiver.await, Ok(Ok(()))) {
+				return Err(could_not());
+			}
+			// The file the build just wrote is the answer. Asked again, the
+			// planner may now call it something else — a record probed on
+			// its first build re-plans against measured dims, and a tiny
+			// source whose jpeg came out heavier was handed its own bytes
+			// back — and a re-plan can queue a second, redundant build.
+			let built = _ref.path_out();
+			if built.exists() {
+				built
+			} else {
+				match db.read().unwrap().version_path(_ref) {
+					VersionPath::Ready(path) => path,
+					_ => return Err(could_not()),
+				}
+			}
+		},
+	};
+
+	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+	// Artifacts are bare hashes on disk, and a small jpeg original stands
+	// for its own look — sniff what's really there, and hold the promise:
+	// jpeg or png leave, nothing else does
+	let mut buf = [0u8; 64];
+	let sniffed = file
+		.read(&mut buf)
+		.await
+		.ok()
+		.and_then(|_| infer::get(&buf))
+		.map(|t| t.mime_type())
+		.filter(|t| matches!(*t, "image/jpeg" | "image/png"));
+	let Some(content_type) = sniffed else {
+		return Err(no_picture(
+			"Couldn't make a picture the model can read of that one.".into(),
+		));
+	};
+	file.rewind().await.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Couldn't read the file: {e}"),
+		)
+	})?;
+	let mut headers = HeaderMap::new();
+	headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+	crate::attic::stream_blob(file, file_size, None, headers, |bytes| {
+		log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id.inner(), bytes)
+	})
 	.await
 }
 
@@ -368,5 +535,180 @@ mod tests {
 			.await
 			.unwrap_err();
 		assert_eq!(err.0, StatusCode::NOT_FOUND);
+	}
+
+	/// Lands `data` and gives it a `kept` record — an attic file, the way
+	/// an ingest leaves one.
+	fn kept(db: &LockedAtomic<DB>, data: &[u8]) -> BlobHash {
+		let b3 = land(data);
+		let id = db.read().unwrap().new_id();
+		let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
+		meta.set_b3(b3);
+		db.write().unwrap().add(
+			crate::db::Media {
+				id,
+				tier: crate::db::Tier::Kept,
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		b3
+	}
+
+	/// A real png of noise — big enough that a jpeg of it is the smaller
+	/// file, so the converter's "never heavier than the source" backstop
+	/// doesn't hand the original back and the look is a real re-encode.
+	fn png_bytes() -> Vec<u8> {
+		let mut seed = 0x2545_F491u32;
+		let mut noise = || {
+			seed ^= seed << 13;
+			seed ^= seed >> 17;
+			seed ^= seed << 5;
+			seed as u8
+		};
+		let img = image::ImageBuffer::from_fn(256, 256, |_, _| {
+			image::Rgb([noise(), noise(), noise()])
+		});
+		let mut bytes = std::io::Cursor::new(Vec::new());
+		img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+		bytes.into_inner()
+	}
+
+	/// A conversion service on this db — the look's build runs there.
+	fn service(
+		db: &LockedAtomic<DB>,
+	) -> (
+		tokio::sync::mpsc::Sender<Task>,
+		tokio::sync::watch::Sender<()>,
+	) {
+		let (task_tx, task_rx) = tokio::sync::mpsc::channel(64);
+		let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+		let (resource_tx, _) = tokio::sync::broadcast::channel(16);
+		tokio::spawn(crate::db::task::conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+		));
+		(task_tx, shutdown_tx)
+	}
+
+	async fn look(
+		db: &LockedAtomic<DB>,
+		task_tx: &tokio::sync::mpsc::Sender<Task>,
+		claims: UserClaims,
+		hash: &str,
+		max: Option<u32>,
+	) -> Result<Response, (StatusCode, String)> {
+		thumb_lease(
+			Path(hash.to_string()),
+			Query(ThumbQuery { max }),
+			test_ip(),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(task_tx.clone()),
+			Extension(claims),
+		)
+		.await
+	}
+
+	/// The look: a jpeg of an attic image, built on the first ask and
+	/// cached for the next, for the librarian alone — and 415 for what has
+	/// no picture, 404 for what was never here.
+	#[tokio::test]
+	async fn the_look_is_a_jpeg_for_the_librarian_only() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let photo = kept(&db, &png_bytes());
+		let words = kept(&db, b"a shopping list, not a photo");
+		let (task_tx, _shutdown) = service(&db);
+
+		// A member — the record's own owner, even — is refused: this door
+		// is the librarian's
+		let err = look(&db, &task_tx, member("anna"), &photo.hex(), None)
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::FORBIDDEN);
+
+		let mut librarian = member("lanli");
+		librarian.caps = [auth::CAP_LANLI_READ.to_string()].into();
+
+		// Words have no picture: one line, and nothing queued
+		let err = look(&db, &task_tx, librarian.clone(), &words.hex(), None)
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+		assert_eq!(db.read().unwrap().tasks_len(), 0);
+
+		// A kept png: built on demand, and what leaves is a jpeg — never
+		// the webp the gallery's own thumbs are
+		let r = look(&db, &task_tx, librarian.clone(), &photo.hex(), Some(200))
+			.await
+			.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+		let body = body_of(r).await;
+		assert_eq!(&body[..2], &[0xFF, 0xD8], "a jpeg starts with its marker");
+
+		// Cached: the second ask is a plain read
+		let r = look(&db, &task_tx, librarian.clone(), &photo.hex(), Some(200))
+			.await
+			.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			0,
+			"a cache hit schedules nothing"
+		);
+
+		// A tiny png whose jpeg would be the heavier file: the converter
+		// hands its own bytes back, and png is a picture the model reads —
+		// answered on the first ask, not after a second build
+		let mut bytes = std::io::Cursor::new(Vec::new());
+		image::ImageBuffer::from_pixel(64, 32, image::Rgb([10u8, 200, 40]))
+			.write_to(&mut bytes, image::ImageFormat::Png)
+			.unwrap();
+		let tiny = kept(&db, &bytes.into_inner());
+		let r = look(&db, &task_tx, librarian.clone(), &tiny.hex(), None)
+			.await
+			.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/png");
+
+		// What was never here is nothing
+		let ghost = BlobHash::from(blake3::hash(b"never a photo"));
+		let err = look(&db, &task_tx, librarian, &ghost.hex(), None)
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::NOT_FOUND);
+	}
+
+	/// The keys a look rides: jpeg always, the side defaulted and capped,
+	/// the poster's `ss=1` for video, and none for kinds with no picture.
+	#[test]
+	fn looks_speak_jpeg_and_bound_their_side() {
+		use SourceKind::*;
+		for kind in [Raster, Raw, Vector] {
+			assert_eq!(
+				thumb_key(kind, None),
+				Some("max=800_2&type=image/jpeg".into()),
+				"{kind:?} defaults to 800"
+			);
+		}
+		assert_eq!(
+			thumb_key(Raster, Some(5000)),
+			Some("max=1600_2&type=image/jpeg".into()),
+			"the cap holds"
+		);
+		assert_eq!(
+			thumb_key(Video, Some(400)),
+			Some("max=400_2&ss=1&type=image/jpeg".into()),
+			"video skips the routinely-black frame 0"
+		);
+		for kind in [Audio, Document, Unknown] {
+			assert_eq!(thumb_key(kind, None), None, "{kind:?} has no picture");
+		}
 	}
 }

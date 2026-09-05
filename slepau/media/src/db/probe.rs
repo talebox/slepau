@@ -451,18 +451,9 @@ pub async fn probe_sweep(
 					// crash just means one re-probe
 					db.read().unwrap().persist_media(&m, false);
 					// The date ladder rides the fresh probe: capture metadata
-					// first, the name second — never mtime (`super::taken`)
-					let derived = {
-						let m = m.read().unwrap();
-						if m.taken.is_none() {
-							super::taken::derive(&m.meta, &m.name)
-						} else {
-							None
-						}
-					};
-					if derived.is_some() {
-						db.write().unwrap().set_taken(id, derived);
-					}
+					// first, the name second — never mtime, and never over a
+					// date already on the record (`super::taken`)
+					super::taken::date_fresh_probe(&db, id);
 				}
 			}
 			if filled {

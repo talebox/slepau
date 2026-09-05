@@ -15,7 +15,7 @@ use super::{
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	spine::Rows,
-	taken::Taken,
+	taken::{self, Taken},
 	task::Task,
 	tree,
 	version::{VersionPath, VersionReference, VersionString},
@@ -458,16 +458,24 @@ impl DB {
 	/// Exactly the door's old semantics, wall included: `shared` on a
 	/// `kept` record refuses — there is nowhere to put the bit — while a
 	/// `name` in the same statement still lands, as it always has.
+	///
+	/// `taken` is the date ladder's hand-set rung (`super::taken`):
+	/// `Some(Some(date))` sets a told date, `Some(None)` clears it and
+	/// puts the record back on the ladder (capture metadata, the name,
+	/// else undated). A rename alone re-runs the name rung on a record
+	/// that is undated or name-dated — never over an EXIF or told date.
 	pub fn patch(
-		&self,
+		&mut self,
 		id: MediaId,
 		name: Option<String>,
 		shared: Option<bool>,
+		taken: Option<Option<Taken>>,
 	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		let mut refused = false;
-		let snapshot = {
+		let (snapshot, old_taken, new_taken) = {
 			let mut m = media.write().unwrap();
+			let renamed = name.as_ref().is_some_and(|v| *v != m.name);
 			if let Some(v) = &name {
 				m.name = v.clone();
 			}
@@ -478,13 +486,61 @@ impl DB {
 					Tier::Kept => refused = true,
 				}
 			}
-			m.clone()
+			let old = m.taken;
+			let new = match taken {
+				Some(set) => set.or_else(|| taken::derive(&m.meta, &m.name)),
+				None
+					if renamed && !old.is_some_and(|t| t.confidence != taken::Confidence::Name) =>
+				{
+					taken::derive(&m.meta, &m.name)
+				},
+				None => old,
+			};
+			m.taken = new;
+			(m.clone(), old, new)
+		};
+		// The outcome, when the date moved — what the journal carries, so a
+		// replay lands the same date without re-deriving
+		let taken = (new_taken != old_taken).then_some(new_taken);
+		let owners = if taken.is_some() {
+			let owners = self.owners_of(id);
+			for owner in &owners {
+				if let Some(t) = old_taken {
+					self.taken_index_del(owner, id, t.ts);
+				}
+				if let Some(t) = new_taken {
+					self.taken_index_add(owner, id, t.ts);
+				}
+			}
+			owners
+		} else {
+			vec![]
 		};
 		let shared = shared.filter(|_| !refused);
-		if name.is_some() || shared.is_some() {
+		if name.is_some() || shared.is_some() || taken.is_some() {
 			let mut rows = Rows::default();
 			rows.records_put.push(snapshot.clone());
-			self.spine_commit(rows, vec![Op::MediaPatch { id, name, shared }], "", true);
+			if taken.is_some() {
+				for owner in &owners {
+					if let Some(t) = old_taken {
+						rows.taken_del.push((owner.clone(), t.ts, id));
+					}
+					if let Some(t) = new_taken {
+						rows.taken_put.push((owner.clone(), t.ts, id));
+					}
+				}
+			}
+			self.spine_commit(
+				rows,
+				vec![Op::MediaPatch {
+					id,
+					name,
+					shared,
+					taken,
+				}],
+				"",
+				true,
+			);
 		}
 		if refused {
 			return Err(
@@ -592,7 +648,7 @@ impl DB {
 	}
 
 	/// Everyone who owns `id` — [`DB::owners_map`]'s single-record spelling.
-	fn owners_of(&self, id: MediaId) -> Vec<String> {
+	pub(crate) fn owners_of(&self, id: MediaId) -> Vec<String> {
 		let Some(media) = self.get(id) else {
 			return vec![];
 		};

@@ -2,6 +2,10 @@
 //! (`Media::taken`), with the confidence of the rung it came off.
 //!
 //! The ladder, in order:
+//! 0. **A person said so** — a date set by hand through the patch door
+//!    (`{"taken": {"ts": …}}`, [`Confidence::Told`]). Nothing below it
+//!    ever overwrites it: not a probe, not a rename, not the backfill.
+//!    Clearing it (`"taken": null`) puts the record back on the ladder.
 //! 1. **Capture metadata** — EXIF `DateTimeOriginal` for images, the
 //!    container's creation time for videos. Both ride the probe
 //!    ([`super::probe::Probe::taken`]), so anything already probed
@@ -32,6 +36,8 @@ pub struct Taken {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
+	/// A person set it. Outranks everything the bytes or the name say.
+	Told,
 	/// Capture metadata: EXIF `DateTimeOriginal`, or a video container's
 	/// creation time.
 	Exif,
@@ -46,6 +52,18 @@ const YEAR_1990_SECS: u64 = 631_152_000;
 /// year from now. A camera with an unset clock says 1970, and neither
 /// that nor a far-future date is a fact worth indexing.
 fn ts_ok(ts: u64) -> bool { ts >= YEAR_1990_SECS && ts <= get_secs() + 366 * 86400 }
+
+/// The hand-set rung: a date a person typed, held to the same sanity
+/// bounds as every other rung. `None` is "I won't believe that one".
+pub fn told(ts: i64) -> Option<Taken> {
+	u64::try_from(ts)
+		.ok()
+		.filter(|ts| ts_ok(*ts))
+		.map(|_| Taken {
+			ts,
+			confidence: Confidence::Told,
+		})
+}
 
 lazy_static! {
 	/// `20190712_183000` / `20190712-183000` — the compact datetime
@@ -111,11 +129,35 @@ pub fn derive(meta: &FileMeta, name: &str) -> Option<Taken> {
 	})
 }
 
+/// The probe sweep's dating step: a freshly probed record gets the whole
+/// ladder — unless a date already sits on it. A told date, or one an
+/// earlier rung set, is never overwritten here.
+pub fn date_fresh_probe(db: &LockedAtomic<DB>, id: MediaId) {
+	// The guards must not live into the write below: `set_taken` takes
+	// the write lock, and an `if let` scrutinee's guard survives the
+	// then-branch
+	let derived = {
+		let Some(m) = db.read().unwrap().get(id) else {
+			return;
+		};
+		let m = m.read().unwrap();
+		if m.taken.is_none() {
+			derive(&m.meta, &m.name)
+		} else {
+			None
+		}
+	};
+	if derived.is_some() {
+		db.write().unwrap().set_taken(id, derived);
+	}
+}
+
 /// Dates records that don't have one yet, from facts already on the
 /// record — the stored probe's date, or the name — so existing spines
 /// backfill without re-reading a byte. Records with no probe at all keep
 /// their `None` here and get the whole ladder when the probe sweep
-/// reaches them. Run at boot, batch lane, one barrier.
+/// reaches them. Run at boot, batch lane, one barrier. A record already
+/// carrying a date — told, or off any rung — is left alone.
 pub fn backfill(db: &LockedAtomic<DB>) {
 	let pending: Vec<(MediaId, Taken)> = {
 		let db = db.read().unwrap();
@@ -198,6 +240,97 @@ mod test {
 			..Default::default()
 		});
 		assert_eq!(derive(&meta, "x.jpg"), None);
+	}
+
+	/// A person's date sits above the whole ladder, is bounded like every
+	/// other rung, and neither the backfill nor the sweep touch it.
+	#[test]
+	fn a_told_date_outranks_exif_and_the_name() {
+		let db = Arc::new(RwLock::new(DB::default()));
+		let mut media = Media {
+			id: 1u64.into(),
+			name: "20010101_000000.jpg".into(),
+			..Default::default()
+		};
+		media.meta.probe = Some(Probe {
+			taken: Some(1_562_889_600),
+			..Default::default()
+		});
+		media.taken = derive(&media.meta, &media.name);
+		assert_eq!(media.taken.unwrap().confidence, Confidence::Exif);
+		db.write().unwrap().add(media, "john".into());
+		let get = || {
+			db.read()
+				.unwrap()
+				.get(1u64.into())
+				.unwrap()
+				.read()
+				.unwrap()
+				.taken
+		};
+
+		// Told, and the index follows the person
+		let by_hand = told(1_700_000_000).unwrap();
+		assert_eq!(by_hand.confidence, Confidence::Told);
+		db.write().unwrap().set_taken(1u64.into(), Some(by_hand));
+		assert_eq!(get(), Some(by_hand));
+		let dated: Vec<i64> = db
+			.read()
+			.unwrap()
+			.dated_desc("john", None)
+			.map(|m| m.read().unwrap().taken.unwrap().ts)
+			.collect();
+		assert_eq!(dated, vec![1_700_000_000]);
+
+		// Neither the boot backfill nor the sweep's dating step touch it
+		backfill(&db);
+		date_fresh_probe(&db, 1u64.into());
+		assert_eq!(get(), Some(by_hand));
+
+		// The sanity bounds hold for a person too: a 1970 clock and a far
+		// future are refused, not believed
+		assert_eq!(told(100), None);
+		assert_eq!(told(-5), None);
+		assert_eq!(told((get_secs() + 2 * 366 * 86400) as i64), None);
+	}
+
+	/// The sweep's step dates an undated record off the fresh probe, and
+	/// leaves a dated one — whichever rung — alone.
+	#[test]
+	fn a_fresh_probe_dates_only_the_undated() {
+		let db = Arc::new(RwLock::new(DB::default()));
+		let mut media = Media {
+			id: 1u64.into(),
+			name: "beach.jpg".into(),
+			..Default::default()
+		};
+		media.meta.probe = Some(Probe {
+			taken: Some(1_600_000_000),
+			..Default::default()
+		});
+		db.write().unwrap().add(media, "john".into());
+		let get = || {
+			db.read()
+				.unwrap()
+				.get(1u64.into())
+				.unwrap()
+				.read()
+				.unwrap()
+				.taken
+		};
+		date_fresh_probe(&db, 1u64.into());
+		assert_eq!(
+			get().map(|t| (t.ts, t.confidence)),
+			Some((1_600_000_000, Confidence::Exif))
+		);
+		// A name-dated record keeps its name date when a probe comes by
+		let name_dated = Taken {
+			ts: 1_562_889_600,
+			confidence: Confidence::Name,
+		};
+		db.write().unwrap().set_taken(1u64.into(), Some(name_dated));
+		date_fresh_probe(&db, 1u64.into());
+		assert_eq!(get(), Some(name_dated));
 	}
 
 	/// The boot backfill dates what it can from stored facts and feeds

@@ -30,8 +30,18 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	ClaimSource, DB, Media, MediaId, Tier, TierKind,
+	taken::Taken,
 	tree::{Entry, EntryId},
 };
+
+/// Serde folds a present `null` into an absent `Option`; an outcome needs
+/// the two apart ("became undated" vs "untouched"), so `null` reads as
+/// `Some(None)` here and only a missing key is `None` (the default).
+fn de_outcome<'de, D: serde::Deserializer<'de>>(
+	d: D,
+) -> Result<Option<Option<Taken>>, D::Error> {
+	Option::<Taken>::deserialize(d).map(Some)
+}
 
 /// One journal row: what happened, when, and who did it — the generic
 /// shape ([`common::spine::OpEntry`]) carrying media's [`Op`].
@@ -53,13 +63,23 @@ pub enum Op {
 	/// The tier flip: promotion warms, demotion tucks away (and `shared`
 	/// evaporates with the variant — replay holds the same wall).
 	TierSet { id: MediaId, tier: TierKind },
-	/// The owner-editable fields, as the patch stated them.
+	/// The owner-editable fields, as the patch stated them — and the date
+	/// ladder's outcome when the patch moved it: absent = untouched,
+	/// `null` = the record became undated, a date = what it became (a told
+	/// one, or the rung a clear or a rename fell back to). Additive: rows
+	/// from before the rung load as untouched.
 	MediaPatch {
 		id: MediaId,
 		#[serde(skip_serializing_if = "Option::is_none")]
 		name: Option<String>,
 		#[serde(skip_serializing_if = "Option::is_none")]
 		shared: Option<bool>,
+		#[serde(
+			default,
+			skip_serializing_if = "Option::is_none",
+			deserialize_with = "de_outcome"
+		)]
+		taken: Option<Option<Taken>>,
 	},
 	/// One referrer's full statement (`DB::set_claims` semantics: what it
 	/// no longer says is dropped; orphans that lose their last reason to
@@ -180,16 +200,41 @@ impl DB {
 					};
 				}
 			},
-			Op::MediaPatch { id, name, shared } => {
+			Op::MediaPatch {
+				id,
+				name,
+				shared,
+				taken,
+			} => {
 				let Some(media) = self.get(*id) else { return };
-				let mut m = media.write().unwrap();
-				if let Some(v) = name {
-					m.name = v.clone();
-				}
-				if let Some(v) = shared {
-					// The wall held at write time; replay holds it again
-					if let Tier::Curated { shared } = &mut m.tier {
-						*shared = *v;
+				let old_taken = {
+					let mut m = media.write().unwrap();
+					if let Some(v) = name {
+						m.name = v.clone();
+					}
+					if let Some(v) = shared {
+						// The wall held at write time; replay holds it again
+						if let Tier::Curated { shared } = &mut m.tier {
+							*shared = *v;
+						}
+					}
+					let old = m.taken;
+					if let Some(new) = taken {
+						m.taken = *new;
+					}
+					old
+				};
+				// The date moved: the per-owner index follows, like the writer's did
+				if let Some(new) = taken
+					&& *new != old_taken
+				{
+					for owner in self.owners_of(*id) {
+						if let Some(t) = old_taken {
+							self.taken_index_del(&owner, *id, t.ts);
+						}
+						if let Some(t) = new {
+							self.taken_index_add(&owner, *id, t.ts);
+						}
 					}
 				}
 			},

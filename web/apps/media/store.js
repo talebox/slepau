@@ -8,6 +8,7 @@ import { fetchJson } from "../../common/utils/network"
 import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
+import { hit_ids } from "./librarian"
 
 export const editing_id$ = writable()
 /** The room's *door*, not a place the user picks: "timeline" (the
@@ -23,6 +24,37 @@ export const sort$ = writable("created")
 /** The ids the counter currently shows, in order — what the lightbox
  * walks with ←/→ so you never have to go back to the grid to move on. */
 export const view_list$ = writable([])
+/** What the librarian found for the search on screen —
+ * `[{media, b3, name, caption, score}]` (`GET /lanli/search`). Empty
+ * when nothing's searched, when it hasn't answered yet, and on a box
+ * with no librarian at all. */
+export const lanli_hits$ = writable([])
+search$.subscribe((s) => {
+	if (!s) lanli_hits$.set([])
+})
+
+/**
+ * Asks the librarian in the person's own words, for the search that's
+ * on screen. Resolves with whether the hit set changed (the caller
+ * re-asks the view then); every failure is silence — a box without a
+ * librarian still has a search.
+ */
+export const ask_librarian = (text) => {
+	if (!text) {
+		lanli_hits$.set([])
+		return Promise.resolve(false)
+	}
+	return fetchE("/lanli/search", { query: { q: text, limit: 200 } })
+		.then((v) => v.json())
+		.then((rows) => {
+			// A stale answer for a search that's already gone
+			if (get(search$) !== text) return false
+			const before = hit_ids(get(lanli_hits$)).join(" ")
+			lanli_hits$.set(Array.isArray(rows) ? rows : [])
+			return hit_ids(get(lanli_hits$)).join(" ") !== before
+		})
+		.catch(() => false)
+}
 
 /** One comfortable screenful — the paging unit. */
 export const PAGE = 48
@@ -46,8 +78,11 @@ export const view_query = (extra = {}) => {
 	const kind = get(kind$)
 	const sort = get(sort$)
 	const limit = Math.min(Math.max(PAGE, get(view_list$).length), 4 * PAGE)
+	// The librarian's hits join the name hits — only ever beside a search
+	const ids = search ? hit_ids(get(lanli_hits$)) : []
 	return JSON.stringify({
 		...(search ? { search } : {}),
+		...(ids.length ? { ids } : {}),
 		...(kind ? { kind } : {}),
 		...(sort !== "created" ? { sort } : {}),
 		limit,

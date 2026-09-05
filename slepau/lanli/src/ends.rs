@@ -231,6 +231,27 @@ pub async fn told_delete(
 	Ok(Json(json!({ "id": id })))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct AboutQuery {
+	b3: String,
+}
+
+/// `GET /about?b3=` — one content as the librarian sees it, for its owner:
+/// what the look saw and what people told it, newest first. Not yours, or
+/// never heard of, is a 404.
+pub async fn about(
+	Query(query): Query<AboutQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	db.read()
+		.unwrap()
+		.about(&user_claims.user, &query.b3)
+		.map(Json)
+		.ok_or((StatusCode::NOT_FOUND, "Nothing there.".into()))
+}
+
 // ── search ────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize, Default)]

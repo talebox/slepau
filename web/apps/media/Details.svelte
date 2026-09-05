@@ -22,6 +22,9 @@
   import { at } from "./base"
   import { used_by_shape, spot_path, spot_label } from "./refs"
   import notifications from "../../common/stores/notifications"
+  import { fetchE, fetchJson } from "@utils/network"
+  import { user_claims } from "@stores/user"
+  import { taken_label, day_of, ts_of_day, when_label, by_label } from "./librarian"
   export let id = undefined
 
   $: _id = id || $editing_id$
@@ -148,6 +151,84 @@
       )
       if (id === conscience_id) used_by = { named, more: shape.more }
     } catch {}
+  }
+
+  // The librarian's word on this item (`GET /lanli/about`) — asked when
+  // it opens and again on every `media/{id}` ping, so a told fact or a
+  // fresh look lands without a reload. A 404 or no lanli on this box just
+  // hides the block: the inspector never shows an error for it.
+  let librarian
+  let librarian_b3
+  $: if (view && view.id === _id) load_librarian(view.meta?.b3)
+  $: if (!_id) librarian = undefined
+  async function load_librarian(b3) {
+    librarian_b3 = b3
+    if (!b3) {
+      librarian = undefined
+      return
+    }
+    try {
+      const v = await fetchE("/lanli/about", { query: { b3 } }).then((r) =>
+        r.json()
+      )
+      if (librarian_b3 === b3) librarian = v
+    } catch {
+      if (librarian_b3 === b3) librarian = undefined
+    }
+  }
+
+  // The date row: the one fact you may overrule. Noon UTC of the day you
+  // pick, so the day survives every timezone (`librarian.js`).
+  let date_editing = false
+  let date_value = ""
+  let date_id
+  $: if (_id !== date_id) {
+    date_id = _id
+    date_editing = false
+  }
+  function edit_date() {
+    date_value = media.taken?.ts ? day_of(media.taken.ts) : ""
+    date_editing = true
+  }
+  function patch_taken(taken) {
+    // The reply's own `media/{id}` ping refreshes the row
+    fetchJson(`/media/media/${media.id}`, { method: "PATCH", body: { taken } })
+      .then(() => (date_editing = false))
+      .catch((e) => notifications.addError(`Couldn't save the date: ${e}`))
+  }
+  function save_date() {
+    const ts = ts_of_day(date_value)
+    if (ts === undefined) return notifications.addError("Pick a day first.")
+    patch_taken({ ts })
+  }
+  function clear_date() {
+    patch_taken(null)
+  }
+
+  // Telling the librarian, in your words (`POST /lanli/told`), and taking
+  // a word back (`DELETE /lanli/told/{id}` — only your own; the server
+  // says so if not).
+  let tell_text = ""
+  let telling = false
+  async function tell() {
+    const text = tell_text.trim()
+    const b3 = media?.meta?.b3
+    if (!text || telling || !b3) return
+    telling = true
+    try {
+      await fetchJson("/lanli/told", { body: { b3s: [b3], text } })
+      tell_text = ""
+      await load_librarian(b3)
+    } catch (e) {
+      notifications.addError(`Couldn't tell the librarian: ${e}`)
+    }
+    telling = false
+  }
+  function untell(told_id) {
+    const b3 = media?.meta?.b3
+    fetchJson(`/lanli/told/${told_id}`, { method: "DELETE" })
+      .then(() => load_librarian(b3))
+      .catch((e) => notifications.addError(`Couldn't take that back: ${e}`))
   }
 
   // Walk the grid without going back to it. Only when we were opened
@@ -290,6 +371,84 @@
               <span><small>{fact}</small> <b>{value}</b></span>
             {/each}
           </p>
+        {/if}
+
+        <!-- When it was taken, and on whose word: the camera's, the name's,
+             or yours. Edit overrules the ladder; Clear hands it back. -->
+        <div class="date">
+          {#if date_editing}
+            <input
+              type="date"
+              bind:value={date_value}
+              on:keydown={(e) => e.key === "Enter" && save_date()}
+            />
+            <button on:click={save_date}>Save</button>
+            {#if media.taken}
+              <button
+                on:click={clear_date}
+                title="Back to what the camera or the name says">Clear</button
+              >
+            {/if}
+            <button class="quiet" on:click={() => (date_editing = false)}
+              >Cancel</button
+            >
+          {:else}
+            <span>{taken_label(media.taken)}</span>
+            <button class="quiet" on:click={edit_date} title="Set the day by hand"
+              >Edit</button
+            >
+          {/if}
+        </div>
+
+        <!-- The librarian speaks as itself: what it saw, what it read, and
+             what you've told it. Only for the item on stage — a held
+             previous item keeps its own words, not the next one's. -->
+        {#if librarian && librarian.b3 === media.meta?.b3}
+          <div class="librarian">
+            {#if librarian.caption}
+              <p class="caption">I see: {librarian.caption}</p>
+            {/if}
+            {#if librarian.tags?.length}
+              <p class="tags">
+                {#each librarian.tags as tag (tag)}
+                  <span class="tag">{tag}</span>
+                {/each}
+              </p>
+            {/if}
+            {#if librarian.seen_text}
+              <p class="reads"><small>It reads:</small> {librarian.seen_text}</p>
+            {/if}
+            {#if librarian.when_guess}
+              <p class="guess">{when_label(librarian.when_guess)}</p>
+            {/if}
+            <form class="tell" on:submit|preventDefault={tell}>
+              <input
+                placeholder="Tell me about this — who, where, when…"
+                maxlength="2000"
+                bind:value={tell_text}
+              />
+              <button type="submit" disabled={!tell_text.trim() || telling}
+                >Send</button
+              >
+            </form>
+            {#if librarian.told?.length}
+              <ul class="told">
+                {#each librarian.told as t (t.id)}
+                  <li>
+                    <span>{t.text}</span>
+                    <small>— {by_label(t.by, user_claims.user)}</small>
+                    {#if t.by === user_claims.user}
+                      <button
+                        class="untell"
+                        title="Take it back"
+                        on:click={() => untell(t.id)}>✕</button
+                      >
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
         {/if}
 
         <div class="actions">
@@ -591,6 +750,101 @@
   }
   .facts small {
     opacity: 0.7;
+  }
+  /* The date row and the librarian: the inspector's quiet register —
+     small type, the muted colour, the same pill the state chip wears. */
+  .date {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-block: 0.6em;
+    font-size: 0.9em;
+  }
+  .date input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .date button,
+  .tell button {
+    margin: 0;
+    padding: 2px 10px;
+    font-size: 0.85em;
+  }
+  .quiet {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .quiet:hover {
+    color: var(--text-main);
+  }
+  .librarian {
+    margin-block: 0.6em;
+    font-size: 0.9em;
+  }
+  .librarian p {
+    margin-block: 0.3em;
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .tag {
+    padding: 1px 10px;
+    font-size: 0.85em;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .reads small,
+  .guess {
+    color: var(--text-muted);
+  }
+  .tell {
+    display: flex;
+    gap: 6px;
+    margin-block: 0.4em;
+  }
+  .tell input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .told {
+    list-style: none;
+    padding: 0;
+    margin-block: 0.3em;
+  }
+  .told li {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-block: 0.2em;
+  }
+  .told li span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .told small {
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .untell {
+    margin: 0;
+    padding: 0 4px;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .untell:hover {
+    color: var(--text-main);
   }
   /* The doing zone: two equal buttons, then the state chips — one column
      rhythm instead of the old ragged widths. */

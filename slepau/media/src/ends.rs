@@ -482,8 +482,9 @@ pub struct MediaDeleted {
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub referenced_by: Vec<ClaimSource>,
 	/// The names under `tree/` that came off with the bytes
-	/// (`DB::unfile`) — `tree/videos/2026/06/clip.mp4` — so the asker can
-	/// say where it was filed. `hosts/` names stay as provenance.
+	/// (`DB::unfile`) — `tree/videos/2026/06/clip.mp4`, and any folder
+	/// that left empty, `tree/videos/2026/06/` — so the asker can say
+	/// where it was filed. `hosts/` names stay as provenance.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub unfiled: Vec<String>,
 }

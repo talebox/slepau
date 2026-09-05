@@ -116,7 +116,7 @@
 	 * new one (position and size both), leavers fade out, arrivals fade in.
 	 * Lens, sort, search, a delete's re-request: same door, same behavior.
 	 * A transition started while one runs skips the old one to its end — the
-	 * interruption handoff we used to hand-roll. The scroll jump happens
+	 * interruption handoff we used to hand-batch. The scroll jump happens
 	 * *inside* the mutation, so a lens landing at its top is one continuous
 	 * move. No browser support (or reduced motion) degrades to the swap alone.
 	 */
@@ -281,7 +281,7 @@
 	/** Answers landing after another ask started are dropped. */
 	let t_stamp = 0;
 	/**
-	 * The librarian's questions about what's on the shelf: rolls that came
+	 * The librarian's questions about what's on the shelf: batches that came
 	 * in together with no date (`/lanli/proposals`, `kind: "question"`).
 	 * Asked when the undated listing shows; one line each, answered on the
 	 * filing page. No librarian, no lines.
@@ -682,18 +682,18 @@
 		</p>
 	{/if}
 
-	<!-- The undated shelf's questions: a roll the librarian noticed, one
+	<!-- The undated shelf's questions: a batch the librarian noticed, one
 	     line each, answered on the filing page — a plain in-island link
 	     (`at`), the way Details' spots link, never `navigate()` alone. -->
 	{#if $lens$ === "timeline" && t_shown_undated}
 		{#each t_asks as g (g.batch)}
-			<a class="librarian-line roll-line" href={at("/filing")} transition:slide={{ duration: 150 }}>
+			<a class="librarian-line batch-line" href={at("/filing")} transition:slide={{ duration: 150 }}>
 				<span>
 					{g.count ?? g.rows?.length ?? 0} of these came in together{g.when_guess
 						? `, and look like the ${g.when_guess}`
 						: ""}. When was this?
 				</span>
-				<span class="roll-go">Say when →</span>
+				<span class="batch-go">Say when →</span>
 			</a>
 		{/each}
 	{/if}
@@ -932,17 +932,17 @@
 		color: var(--text-muted);
 	}
 	/* A question is a door, not a whisper: the line's own colour, a hand. */
-	.roll-line {
+	.batch-line {
 		display: flex;
 		gap: 0.6em;
 		align-items: baseline;
 		color: var(--text-main);
 		text-decoration: none;
 	}
-	.roll-line:hover {
+	.batch-line:hover {
 		text-decoration: underline;
 	}
-	.roll-go {
+	.batch-go {
 		flex: none;
 		color: var(--text-muted);
 	}
@@ -1115,7 +1115,7 @@
 		view-transition-name: sb-album;
 	}
 	/* The shell's machine is the other fixed thing a swap must not bury — the
-	   save that triggered the swap is the save its gear rolls in to report, so
+	   save that triggered the swap is the save its gear batches in to report, so
 	   the two always play at once. Its layer carries the name
 	   (`Machine.svelte`); here it stands above the flying cells, its old frame
 	   is dropped and its new image left unanimated — the "new" image is a live

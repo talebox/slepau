@@ -15,8 +15,8 @@
 //! - **keeps the undo in hand**: media answers the journal seqs of every
 //!   op it ran; they ride the tool's reply so "put it back" is one
 //!   `/tree/undo` away (the inbox offers the same tap);
-//! - **carries a question's answer**: a roll (`kind: "question"`, docs/
-//!   lanli.md "Rolls — the librarian asks") is answered with a date the
+//! - **carries a question's answer**: a batch (`kind: "question"`, docs/
+//!   lanli.md "Batches — the librarian asks") is answered with a date the
 //!   user gives; lanli turns it into `taken` ops the tool runs as `PATCH
 //!   {media}/{id}` with the same cookie, exactly like `tell_librarian`.
 
@@ -30,7 +30,7 @@ pub fn definition() -> Value {
 		"type": "function",
 		"function": {
 			"name": "review_filing",
-			"description": "Look over what the household's librarian wants to file, and what it wants to ask. It groups what it's sure of and keeps an unsure tail for review — that tail is what conversation is for. Groups of kind 'question' are rolls: undated photos that came in together, which the librarian asks one date for — ask the user when they were taken, then accept with the answer. List the open groups, show one row's evidence, and — only when the user says so — accept or dismiss. Accepting files the entries (or dates the roll) with the user's own account, and can be undone.",
+			"description": "Look over what the household's librarian wants to file, and what it wants to ask. It groups what it's sure of and keeps an unsure tail for review — that tail is what conversation is for. Groups of kind 'question' are batches: undated photos that came in together, which the librarian asks one date for — ask the user when they were taken, then accept with the answer. List the open groups, show one row's evidence, and — only when the user says so — accept or dismiss. Accepting files the entries (or dates the batch) with the user's own account, and can be undone.",
 			"parameters": {
 				"type": "object",
 				"properties": {
@@ -41,11 +41,11 @@ pub fn definition() -> Value {
 					},
 					"batch": {
 						"type": "string",
-						"description": "A group's batch key from list (e.g. 'dates', 'label/home/taxes', 'roll/…'). Accept takes the group's sure rows; dismiss covers the whole group."
+						"description": "A group's batch key from list (e.g. 'dates', 'label/home/taxes', 'batch/…'). Accept takes the group's sure rows; dismiss covers the whole group."
 					},
 					"answer": {
 						"type": "object",
-						"description": "For a question group (batch 'roll/…'): what the user said. date is required — YYYY, YYYY-MM or YYYY-MM-DD, a year is enough; text is anything else they said about these photos, remembered in their words.",
+						"description": "For a question group (batch 'batch/…'): what the user said. date is required — YYYY, YYYY-MM or YYYY-MM-DD, a year is enough; text is anything else they said about these photos, remembered in their words.",
 						"properties": {
 							"date": { "type": "string" },
 							"text": { "type": "string" }
@@ -97,7 +97,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			);
 			if questions > 0 {
 				note.push_str(
-					" Groups of kind 'question' are rolls — photos that came in together with no date: ask the user when they were taken ('why' says what the librarian saw; 'when_guess' is its guess, never a fact), then accept the batch with answer {date, text?}.",
+					" Groups of kind 'question' are batches — photos that came in together with no date: ask the user when they were taken ('why' says what the librarian saw; 'when_guess' is its guess, never a fact), then accept the batch with answer {date, text?}.",
 				);
 			}
 			json!({ "groups": groups, "note": note })
@@ -139,7 +139,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			for op in accepted["ops"].as_array().into_iter().flatten() {
 				let door = op["door"].as_str().unwrap_or_default();
 				if door == "taken" {
-					// A roll's answer: the date, on each record, by hand
+					// A batch's answer: the date, on each record, by hand
 					let id = op["media"].as_str().unwrap_or_default();
 					match patch_json(&format!("{media}/{id}"), cookie, &op["body"]) {
 						Ok(_) => dated += 1,
@@ -175,7 +175,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 				// What POST /media/tree/undo takes to put this batch back —
 				// the inbox offers the same tap
 				"undo_seqs": undo_seqs,
-				// …and what clears a roll's dates again, op by op
+				// …and what clears a batch's dates again, op by op
 				"undo_ops": accepted["undo_ops"],
 			})
 		},
@@ -297,10 +297,10 @@ mod tests {
 	) -> axum::response::Response {
 		b.lanli_accepts.fetch_add(1, Ordering::SeqCst);
 		*b.lanli_accept_body.lock().unwrap() = body.clone();
-		// A roll: the real door's contract — no date, no accept
+		// A batch: the real door's contract — no date, no accept
 		if body["batch"]
 			.as_str()
-			.is_some_and(|b| b.starts_with("roll/"))
+			.is_some_and(|b| b.starts_with("batch/"))
 		{
 			let date = body["answer"]["date"].as_str().unwrap_or_default();
 			if date.is_empty() {
@@ -344,7 +344,7 @@ mod tests {
 		.into_response()
 	}
 
-	/// media's record door: a roll's answer lands here, one patch a record.
+	/// media's record door: a batch's answer lands here, one patch a record.
 	async fn media_patch(
 		State(b): State<Arc<Box_>>,
 		Path(id): Path<String>,
@@ -474,7 +474,7 @@ mod tests {
 		// No date: lanli's refusal comes through in its own words, and
 		// nothing reaches media
 		let out = run_tool(
-			json!({"action": "accept", "batch": "roll/babab_dabab"}),
+			json!({"action": "accept", "batch": "batch/babab_dabab"}),
 			ctx_at(&base),
 		)
 		.await;
@@ -487,7 +487,7 @@ mod tests {
 		let out = run_tool(
 			json!({
 				"action": "accept",
-				"batch": "roll/babab_dabab",
+				"batch": "batch/babab_dabab",
 				"answer": {"date": "1999-07", "text": "the lake trip"},
 			}),
 			ctx_at(&base),
@@ -495,7 +495,7 @@ mod tests {
 		.await;
 		// The answer went to lanli as given
 		let asked = b.lanli_accept_body.lock().unwrap().clone();
-		assert_eq!(asked["batch"], "roll/babab_dabab");
+		assert_eq!(asked["batch"], "batch/babab_dabab");
 		assert_eq!(asked["answer"]["date"], "1999-07");
 		assert_eq!(asked["answer"]["text"], "the lake trip");
 		// …and every taken op ran as a patch on the record, as the user

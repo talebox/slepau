@@ -14,7 +14,7 @@
  *    `POST /media/tree/undo {seqs}`, then `POST /lanli/proposals/undone`
  *    so the librarian remembers it was wrong.
  *
- * A group can also be a QUESTION (`kind: "question"`): a roll — files
+ * A group can also be a QUESTION (`kind: "question"`): a batch — files
  * that came in together with no date — where the librarian asks one
  * thing ("When was this?") instead of proposing a place. The answer is
  * a date (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`) and maybe a word; the ops
@@ -68,12 +68,12 @@ export const strip_line = (groups) => {
 }
 
 /**
- * A roll's headline, out of the librarian's `why`: it opens with
+ * A batch's headline, out of the librarian's `why`: it opens with
  * "27 scans came in together — …", so the page bolds the count and its
  * noun and keeps the rest, instead of saying the sentence twice. A `why`
  * shaped any other way keeps the group's count, "files", and all of it.
  */
-export const roll_lead = (group) => {
+export const batch_lead = (group) => {
 	const why = String(group?.why ?? "")
 	const m = why.match(/^\s*(\d[\d,.]*)\s+(\S+)\s+came in together\s*(?:[—–\-;:,]\s*)?/u)
 	if (m) return { n: m[1], noun: m[2], rest: why.slice(m[0].length) }
@@ -106,15 +106,15 @@ export const when_of = (text) => {
 	return `${y}-${mm}-${String(day).padStart(2, "0")}`
 }
 
-/** The accept body for a roll: the date, and the note only when there is one. */
-export const roll_answer = (batch, when, text = "") => {
+/** The accept body for a batch: the date, and the note only when there is one. */
+export const batch_answer = (batch, when, text = "") => {
 	const date = when_of(when)
 	if (!date) return null
 	const note = String(text ?? "").trim()
 	return { batch, answer: note ? { date, text: note } : { date } }
 }
 
-/** What the page says once a roll is dated. */
+/** What the page says once a batch is dated. */
 export const dated_line = ({ dated = 0, skipped = [] } = {}) =>
 	`Dated ${dated} — they're on the timeline now.` +
 	(skipped.length ? ` ${skipped.length} wouldn't take it.` : "")
@@ -129,7 +129,7 @@ export const shrug = (op, error) =>
  * through `patch(path, body)` — `PATCH /media/media/{id}`, the date
  * itself. Answers `{filed, dated, skipped, seqs}`: how many entries
  * gained a name, how many a date, what refused (with the server's own
- * sentence), and the journal seqs — a filing's undo handle (a roll's
+ * sentence), and the journal seqs — a filing's undo handle (a batch's
  * undo is its own op list, run through here again).
  */
 export async function run_ops(ops = [], post, patch) {

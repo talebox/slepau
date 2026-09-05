@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use crate::{
 	db::{B3, DB, DBStats},
 	proposals::{
-		Answer, Proposal, State, date_secs, is_roll, left_view, ops_for, taken_ops,
+		Answer, Proposal, State, date_secs, is_batch, left_view, ops_for, taken_ops,
 	},
 	search, told,
 };
@@ -92,7 +92,7 @@ pub struct ProposalAction {
 /// CALLER runs the ops against media with the user's own token — a `mkdir`
 /// answering 409 ("already there") is fine to skip, the seqs media answers
 /// are a filing's undo, and a `taken` op is `PATCH {media}/media/{media}`
-/// with `body` (its undo rides `undo_ops`). A roll REQUIRES a date — a
+/// with `body` (its undo rides `undo_ops`). A batch REQUIRES a date — a
 /// year is enough; the date becomes the members' `taken`, and `text`, if
 /// given, is told about all of them in the asker's name (`told`).
 pub async fn proposals_accept(
@@ -106,11 +106,11 @@ pub async fn proposals_accept(
 	// A question needs its answer before anything flips
 	let asks_a_date = {
 		let db = db.read().unwrap();
-		body.batch.as_deref().is_some_and(is_roll)
+		body.batch.as_deref().is_some_and(is_batch)
 			|| body
 				.ids
 				.iter()
-				.any(|id| db.proposals().get(id).is_some_and(|p| is_roll(&p.batch)))
+				.any(|id| db.proposals().get(id).is_some_and(|p| is_batch(&p.batch)))
 	};
 	let answer = body.answer.unwrap_or_default();
 	let ts = if asks_a_date {
@@ -141,7 +141,7 @@ pub async fn proposals_accept(
 		return Err((StatusCode::NOT_FOUND, "Nothing open matches that.".into()));
 	}
 	let (questions, filings): (Vec<Proposal>, Vec<Proposal>) =
-		rows.iter().cloned().partition(|p| is_roll(&p.batch));
+		rows.iter().cloned().partition(|p| is_batch(&p.batch));
 	let mut ops = ops_for(&filings);
 	let mut undo_ops = Vec::new();
 	if let (Some(ts), false) = (ts, questions.is_empty()) {
@@ -149,7 +149,7 @@ pub async fn proposals_accept(
 		ops.extend(dated);
 		undo_ops.extend(undo);
 	}
-	// What they said about the roll, in their words — the one thing here
+	// What they said about the batch, in their words — the one thing here
 	// nobody can recompute, so it's on disk before the reply
 	let mut told = Value::Null;
 	if !questions.is_empty() && !text.is_empty() {

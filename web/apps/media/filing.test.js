@@ -25,16 +25,16 @@ import {
 	left_label,
 	is_question,
 	split_count,
-	roll_lead,
+	batch_lead,
 	when_of,
-	roll_answer,
+	batch_answer,
 	dated_line,
 	WHEN_HINT,
 } from "./filing.js"
 
-/** The contract's roll: 27 polaroid scans, one question. */
-const roll = {
-	batch: "roll/babab_dabab",
+/** The contract's batch: 27 polaroid scans, one question. */
+const batch = {
+	batch: "batch/babab_dabab",
 	kind: "question",
 	question: "When was this?",
 	count: 27,
@@ -45,23 +45,23 @@ const roll = {
 }
 
 test("a question group counts its rows, and a strip splits wants from asks", () => {
-	assert.ok(is_question(roll) && !is_question(groups[0]) && !is_question(undefined))
-	assert.equal(open_count([roll]), 27)
-	assert.equal(open_count([...groups, roll]), 3053)
+	assert.ok(is_question(batch) && !is_question(groups[0]) && !is_question(undefined))
+	assert.equal(open_count([batch]), 27)
+	assert.equal(open_count([...groups, batch]), 3053)
 	assert.equal(
 		open_count([{ kind: "question", rows: [{}, {}] }]),
 		2,
-		"a roll without a count is as big as its rows",
+		"a batch without a count is as big as its rows",
 	)
-	assert.deepEqual(split_count([...groups, roll]), { files: 3026, asks: 27 })
+	assert.deepEqual(split_count([...groups, batch]), { files: 3026, asks: 27 })
 	assert.deepEqual(split_count(undefined), { files: 0, asks: 0 })
-	assert.equal(group_title(roll), "When was this?")
+	assert.equal(group_title(batch), "When was this?")
 	assert.equal(group_title({ kind: "question" }), "When was this?")
 })
 
 test("the strip asks, wants, or both", () => {
 	assert.equal(
-		strip_line([roll]),
+		strip_line([batch]),
 		"The librarian has a question about 27 files — look?",
 	)
 	assert.equal(
@@ -69,24 +69,24 @@ test("the strip asks, wants, or both", () => {
 		"The librarian has a question about 1 file — look?",
 	)
 	assert.match(
-		strip_line([...groups, roll]),
+		strip_line([...groups, batch]),
 		/^The librarian wants to file 3.026 files and has a question — look\?$/u,
 	)
 })
 
-test("a roll's headline bolds what came in together and keeps the rest", () => {
-	assert.deepEqual(roll_lead(roll), {
+test("a batch's headline bolds what came in together and keeps the rest", () => {
+	assert.deepEqual(batch_lead(batch), {
 		n: "27",
 		noun: "scans",
 		rest: "a lake, a goose, sushi; most look like the 1990s.",
 	})
-	assert.deepEqual(roll_lead({ count: 3, why: "a beach, maybe." }), {
+	assert.deepEqual(batch_lead({ count: 3, why: "a beach, maybe." }), {
 		n: "3",
 		noun: "files",
 		rest: "a beach, maybe.",
 	})
-	assert.deepEqual(roll_lead({ count: 1 }), { n: "1", noun: "file", rest: "" })
-	assert.deepEqual(roll_lead({ rows: [{}, {}] }), { n: "2", noun: "files", rest: "" })
+	assert.deepEqual(batch_lead({ count: 1 }), { n: "1", noun: "file", rest: "" })
+	assert.deepEqual(batch_lead({ rows: [{}, {}] }), { n: "2", noun: "files", rest: "" })
 })
 
 test("a date is a year, a month or a day — tidied, or refused", () => {
@@ -109,20 +109,20 @@ test("a date is a year, a month or a day — tidied, or refused", () => {
 	assert.equal(WHEN_HINT, "1999, or 1999-07")
 })
 
-test("a roll's answer carries the date, and the note only when there is one", () => {
-	assert.deepEqual(roll_answer("roll/x", "1999-7"), {
-		batch: "roll/x",
+test("a batch's answer carries the date, and the note only when there is one", () => {
+	assert.deepEqual(batch_answer("batch/x", "1999-7"), {
+		batch: "batch/x",
 		answer: { date: "1999-07" },
 	})
-	assert.deepEqual(roll_answer("roll/x", "1999", "  Lake week with Ana  "), {
-		batch: "roll/x",
+	assert.deepEqual(batch_answer("batch/x", "1999", "  Lake week with Ana  "), {
+		batch: "batch/x",
 		answer: { date: "1999", text: "Lake week with Ana" },
 	})
-	assert.deepEqual(roll_answer("roll/x", "1999", "   "), {
-		batch: "roll/x",
+	assert.deepEqual(batch_answer("batch/x", "1999", "   "), {
+		batch: "batch/x",
 		answer: { date: "1999" },
 	})
-	assert.equal(roll_answer("roll/x", "soon"), null)
+	assert.equal(batch_answer("batch/x", "soon"), null)
 })
 
 test("taken ops are PATCHes on media, counted as dated, undone the same way", async () => {

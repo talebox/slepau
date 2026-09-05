@@ -198,7 +198,7 @@
 	$: conflicts = inbox === UNREACHABLE ? 0 : (inbox?.copies ?? 0);
 	// Open rows across groups: the sure counts plus the unsure tails, split
 	// by what the librarian wants — to file them, or (`kind: "question"`,
-	// a roll with no date) to ask about them. The wording is the same as
+	// a batch with no date) to ask about them. The wording is the same as
 	// media's `strip_line` (`web/apps/media/filing.js`), which is the one
 	// that is tested. Like conflicts, unreachable stays silent — a
 	// suggestion is never urgent.

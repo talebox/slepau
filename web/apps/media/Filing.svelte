@@ -17,7 +17,7 @@
 	 * All of it on demand — a closed group costs nothing. At the bottom,
 	 * what the librarian passed on (`/lanli/left`), read-only.
 	 *
-	 * Some groups are a QUESTION instead (`kind: "question"`): a roll of
+	 * Some groups are a QUESTION instead (`kind: "question"`): a batch of
 	 * files that came in together with no date, where the librarian asks
 	 * "When was this?" once for all of them. You answer with a year (a
 	 * month or a day if you have it) and maybe a word; the ops that come
@@ -49,9 +49,9 @@
 		left_of,
 		left_label,
 		is_question,
-		roll_lead,
+		batch_lead,
 		when_of,
-		roll_answer,
+		batch_answer,
 		dated_line,
 		WHEN_HINT,
 	} from "./filing";
@@ -66,10 +66,10 @@
 	/**
 	 * One-tap undo for what was just done: key → {title, filed, seqs, ids}
 	 * for a filing (media's journal puts it back), {title, dated, undo_ops}
-	 * for a roll (the librarian's own inverse, run as you).
+	 * for a batch (the librarian's own inverse, run as you).
 	 */
 	let undoable = {};
-	/** What you've typed for each roll, by batch: {when, text}. */
+	/** What you've typed for each batch, by batch: {when, text}. */
 	let answers = {};
 	const NO_ANSWER = { when: "", text: "" };
 	const answer_of = (batch) => answers[batch] ?? NO_ANSWER;
@@ -128,14 +128,14 @@
 	}
 
 	/**
-	 * A roll's one answer: the date (a year is enough) and maybe a word.
+	 * A batch's one answer: the date (a year is enough) and maybe a word.
 	 * The ops that come back are dates, run as you; the reply's `undo_ops`
 	 * are the way back.
 	 */
-	async function accept_roll(g) {
+	async function accept_batch(g) {
 		if (busy) return;
 		const { when, text } = answer_of(g.batch);
-		const body = roll_answer(g.batch, when, text);
+		const body = batch_answer(g.batch, when, text);
 		if (!body) {
 			notifications.addError("Say when — a year is enough.");
 			return;
@@ -174,7 +174,7 @@
 	}
 
 	/**
-	 * Media puts the files back; lanli remembers it was wrong. A roll's
+	 * Media puts the files back; lanli remembers it was wrong. A batch's
 	 * undo is its own op list — the dates come off, and the question can
 	 * come back.
 	 */
@@ -301,7 +301,7 @@
 								on:keydown={(e) => e.key === "Enter" && toggle(g.batch)}
 							>
 								{#if is_question(g)}
-									{@const lead = roll_lead(g)}
+									{@const lead = batch_lead(g)}
 									<!-- The librarian asking, not proposing: what came in
 									     together, and why it thinks so. -->
 									<b>{lead.n} {lead.noun}</b> came in together{lead.rest
@@ -347,7 +347,7 @@
 							{@const a = answer_of(g.batch)}
 							<!-- The one question, and the one answer. A year is enough;
 							     the picker is there for anyone who has the day. -->
-							<form class="ask" on:submit|preventDefault={() => accept_roll(g)}>
+							<form class="ask" on:submit|preventDefault={() => accept_batch(g)}>
 								<p class="question">
 									{group_title(g)}
 									{#if g.when_guess}

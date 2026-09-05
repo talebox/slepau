@@ -721,7 +721,7 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 		json!(10),
 		"nine labeled files + the residue, every one an answerable row — and \
 		 the undated scans that came in through the ingest are the attic's, \
-		 never a roll: {status}"
+		 never a batch: {status}"
 	);
 }
 
@@ -931,30 +931,30 @@ fn the_look_remembers_and_answers_in_your_words() {
 	assert_eq!(code, 404, "gone is gone");
 }
 
-// ── rolls — the librarian asks ────────────────────────────────────
+// ── batches — the librarian asks ────────────────────────────────────
 
-/// A drop of undated scans is ONE question (docs/lanli.md, "Rolls — the
+/// A drop of undated scans is ONE question (docs/lanli.md, "Batches — the
 /// librarian asks"): three pictures with no EXIF and no date in the name,
 /// ingested together, through the real pipeline. What must hold:
 ///
-/// - the librarian asks once: one `roll/…` group, `kind: "question"`,
+/// - the librarian asks once: one `batch/…` group, `kind: "question"`,
 ///   `count: 3`, an answer shape — and never a date on the timeline by
 ///   itself (the rows move nothing);
 /// - an accept without a date is refused in plain words; with one, the
 ///   reply is `taken` ops (plus their undo) and, for the text, a told row;
 /// - the ops run against media with the user's own token land the date at
 ///   `told` confidence, and the words are searchable;
-/// - the next sweep sees the dates: the roll is gone, and the date facet
+/// - the next sweep sees the dates: the batch is gone, and the date facet
 ///   files the three under the year the person said.
 #[test]
-fn a_roll_of_undated_scans_is_one_question() {
-	let box_ = Spawn::new("lanli", "roll").start();
+fn a_batch_of_undated_scans_is_one_question() {
+	let box_ = Spawn::new("lanli", "batch").start();
 	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "roll_home");
+	let scratch = TmpDir::new("lanli", "batch_home");
 	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[]);
 
 	// Three scans in one drop, by hand, into the gallery: no header, no
-	// date in the name. A roll is never the attic's — an ingest brings a
+	// date in the name. A batch is never the attic's — an ingest brings a
 	// whole folder in within a minute, and that says nothing.
 	let names = ["Scan-R1-026.jpg", "Scan-R1-027.jpg", "Scan-R1-028.jpg"];
 	let mut b3s: Vec<String> = Vec::new();
@@ -1005,7 +1005,7 @@ fn a_roll_of_undated_scans_is_one_question() {
 			.as_array()?
 			.iter()
 			.find(|g| {
-				g["batch"].as_str().is_some_and(|b| b.starts_with("roll/"))
+				g["batch"].as_str().is_some_and(|b| b.starts_with("batch/"))
 					&& g["count"] == json!(3)
 			})
 			.cloned()
@@ -1013,7 +1013,7 @@ fn a_roll_of_undated_scans_is_one_question() {
 	let Some(group) = settled else {
 		librarian.child.kill().ok();
 		panic!(
-			"the roll never derived.\n— lanli said —\n{}\n— the box said —\n{}",
+			"the batch never derived.\n— lanli said —\n{}\n— the box said —\n{}",
 			librarian.out.lock().unwrap(),
 			box_.output()
 		);
@@ -1153,7 +1153,7 @@ fn a_roll_of_undated_scans_is_one_question() {
 	hit_b3s.sort();
 	assert_eq!(hit_b3s, want, "{hits}");
 
-	// The next sweep sees the dates: no roll, and the three file under the
+	// The next sweep sees the dates: no batch, and the three file under the
 	// year the person said
 	let july = poll(SETTLE, Duration::from_millis(500), || {
 		let july = ask(&rt, librarian.port, &cookie, "facets/date/1999/07").ok()?;
@@ -1174,8 +1174,8 @@ fn a_roll_of_undated_scans_is_one_question() {
 			.as_array()
 			.unwrap()
 			.iter()
-			.all(|g| !g["batch"].as_str().unwrap().starts_with("roll/")),
-		"dated, so no roll: {groups}"
+			.all(|g| !g["batch"].as_str().unwrap().starts_with("batch/")),
+		"dated, so no batch: {groups}"
 	);
 	let dates = groups
 		.as_array()

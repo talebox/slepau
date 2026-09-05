@@ -466,30 +466,30 @@ Mechanics, keeping every refusal above true:
   confidently; here are 200 I'm unsure about" — conversation for the
   residue, the inbox for the bulk.
 
-**Rolls — the librarian asks.** Twenty-seven polaroid scans dropped in
+**Batches — the librarian asks.** Twenty-seven polaroid scans dropped in
 one minute — no EXIF, no date in the name — sit on the timeline's
 undated shelf, and the look's "1990s" is a guess that must never land
-there by itself. So the librarian treats them as ONE roll and asks ONE
-question. A roll is one owner's image/video contents, all undated
+there by itself. So the librarian treats them as ONE batch and asks ONE
+question. A batch is one owner's image/video contents, all undated
 (nothing better than mtime), whose `created` times chain with gaps of
 ≤ 15 minutes, at least 3 of them; its id is a quint of blake3(owner ‖
 sorted hashes) — derived every sweep, never persisted, stable while the
 membership holds. A content that gains a `taken` (told or otherwise)
-leaves; a roll under 3 dissolves. Every `GET /proposals` group now says
-its `kind` — `filing` for the moves above, `question` for a roll:
+leaves; a batch under 3 dissolves. Every `GET /proposals` group now says
+its `kind` — `filing` for the moves above, `question` for a batch:
 
 ```
-{ batch: "roll/<id>", kind: "question", question: "When was this?",
+{ batch: "batch/<id>", kind: "question", question: "When was this?",
   count, when_guess?: "1990s", why: "27 scans came in together — lake,
   goose, sushi; most look like the 1990s.", rows: [row…],
   answer: { type: "date" } }
 ```
 
-Rows carry `rule: "roll:undated"`, an empty `to` (nothing moves) and
-the roll's one line as `why` (top tags, common era, ≤ 120 chars).
+Rows carry `rule: "batch:undated"`, an empty `to` (nothing moves) and
+the batch's one line as `why` (top tags, common era, ≤ 120 chars).
 Answering is the accept door with an answer — `POST /proposals/accept
 {batch, answer: {date: "YYYY" | "YYYY-MM" | "YYYY-MM-DD", text?}}` — a
-roll REQUIRES a date (400 "Say when — a year is enough." otherwise; a
+batch REQUIRES a date (400 "Say when — a year is enough." otherwise; a
 filing ignores it). The date becomes noon UTC of the day, the 1st of a
 month or year, and the reply is the same contract as every accept —
 lanli never calls media:
@@ -507,8 +507,8 @@ confidence); `undo_ops` puts them back. Filing accepts answer
 `undo_ops: []` — their undo is media's journal seqs, as before. If
 `text` rides the answer, lanli tells it about every member as the
 asker (the told table, searchable from then on) and hands the row back
-as `told`. A dismissed roll stays dismissed while its membership holds
-— the ids hang off the roll's id, so the same roll never re-asks and a
+as `told`. A dismissed batch stays dismissed while its membership holds
+— the ids hang off the batch's id, so the same batch never re-asks and a
 changed one asks afresh. tavla's `review_filing` describes question
 groups so the model asks the person, and its `accept` carries the
 `answer` through, running the `taken` ops with the user's cookie.

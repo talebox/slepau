@@ -180,6 +180,9 @@ pub async fn told_post(
 		.tell(&user_claims.user, &body.b3s, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_told", ip.0, &user_claims.user);
+	// A told fact is the one thing here nobody can recompute: on disk now,
+	// not at shutdown
+	write_down(&db).await;
 	// The leaves carry what was said — open views re-request off this
 	tx_resource.send("facets".into()).ok();
 	Ok(Json(row.view()))
@@ -227,8 +230,20 @@ pub async fn told_delete(
 				why,
 			)
 		})?;
+	write_down(&db).await;
 	tx_resource.send("facets".into()).ok();
 	Ok(Json(json!({ "id": id })))
+}
+
+/// The savefile, written off the runtime — what the told doors call after
+/// a write, so a crash never eats what a person said.
+async fn write_down(db: &LockedAtomic<DB>) {
+	let db = db.clone();
+	tokio::task::spawn_blocking(move || {
+		common::init::save_db(crate::serve::conf(), &db, false)
+	})
+	.await
+	.ok();
 }
 
 #[derive(Deserialize, Default)]

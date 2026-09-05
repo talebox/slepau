@@ -420,7 +420,16 @@ pub async fn sweep_service(
 		);
 		return;
 	};
-	let client = reqwest::Client::new();
+	// Patient, not infinite: a household model answers one request at a
+	// time, so a call queued behind a person's own question can take
+	// minutes — and one that never answers must not hold the next sweep,
+	// the told facts or a shutdown hostage. A timeout is a transport
+	// error: nothing cached, asked again next sweep.
+	let client = reqwest::Client::builder()
+		.connect_timeout(std::time::Duration::from_secs(pass::CONNECT_SECS))
+		.timeout(std::time::Duration::from_secs(pass::REQUEST_SECS))
+		.build()
+		.expect("a plain http client builds");
 	// Tiers 2–3's knobs — read once; a URL change is a restart, like every
 	// other config here.
 	let pass_env = PassEnv::from_env();
@@ -467,6 +476,13 @@ pub async fn sweep_service(
 						let token = auth::service::mint("lanli");
 						let (p, moved, proposals_moved) =
 							pass::pass_once(&pass_env, &token, &client, &db, &nudges).await;
+						// Written down while it's fresh: a pass's judgments were
+						// paid for in model calls, and a told fact can't be
+						// recomputed at all — neither waits for a shutdown
+						let spent = p.look_calls + p.tier2_calls + p.tier4_calls + p.embedded;
+						if stats.changed > 0 || moved || proposals_moved || spent > 0 {
+							common::init::save_db(crate::serve::conf(), &db, false);
+						}
 						if moved {
 							resource_tx.send("facets".into()).ok();
 						}

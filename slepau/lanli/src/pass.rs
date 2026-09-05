@@ -65,6 +65,32 @@ pub const DEFAULT_BLOB_MAX: u64 = 256 * 1024;
 /// rest queue for the next sweep.
 pub const EMBED_BATCH: usize = 256;
 
+/// How long one model call may take. Generous on purpose: a household box
+/// answers one request at a time, and the librarian's call may sit behind
+/// a person's own question for minutes. Past this it's a transport error —
+/// nothing cached, asked again next sweep.
+pub const REQUEST_SECS: u64 = 300;
+
+/// How long a connection may take to open.
+pub const CONNECT_SECS: u64 = 10;
+
+/// The big model's wake-up probe: any answer within this means it's
+/// listening; silence means it's busy or away, and tiers 3–4 skip this
+/// pass rather than queue the whole loop behind it.
+pub const PROBE_SECS: u64 = 5;
+
+/// Is the big model listening right now? Any HTTP answer counts — even a
+/// 404 from a box that doesn't serve `/v1/models` — only silence (a
+/// timeout, a refused connection) says no.
+pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
+	client
+		.get(format!("{}/v1/models", upstream.trim_end_matches('/')))
+		.timeout(std::time::Duration::from_secs(PROBE_SECS))
+		.send()
+		.await
+		.is_ok()
+}
+
 /// Everything the pass needs from outside, so tests can point it at fake
 /// upstreams without an environment.
 #[derive(Clone, Default)]
@@ -167,8 +193,15 @@ pub async fn pass_once(
 		moved |= tier2_pass(env, chat, client, db, nudges, &mut stats).await;
 	}
 	if let (Some(media), Some(upstream)) = (&env.media, &env.upstream) {
-		tier3_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
-		tier4_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+		// The big model answers one request at a time, and a person's own
+		// question outranks the librarian's. Busy or away this pass means
+		// tiers 3–4 wait for the next sweep — never the looks behind them.
+		if awake(client, upstream).await {
+			tier3_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+			tier4_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+		} else {
+			log::info!("The big model is busy; tiers 3–4 wait for the next sweep.");
+		}
 	}
 	moved |= recluster(env, db, &mut stats);
 
@@ -752,7 +785,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::db::{DirEntry, Facts};
+	use crate::db::{DirEntry, DirInfo, Facts};
 
 	/// What the fake upstreams count and say — the wire, observable.
 	#[derive(Default)]

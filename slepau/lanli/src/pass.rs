@@ -285,6 +285,7 @@ struct Candidate {
 	nudged: bool,
 	evidence: u64,
 	told: u64,
+	answer: u64,
 }
 
 /// Judge the groups: cache first, the rule for what stands, budget for
@@ -327,13 +328,18 @@ async fn judge_pass(
 			let key = judge::input_hash(&input);
 			let evidence = judge::evidence_count(&db, &g.members);
 			let told = judge::told_texts(&db, &g.members).len() as u64;
+			let answer = judge::answer_mark(&db, &g.id);
 			let nudged = nudges.covers(&g.id);
 			// The rule: what it was judged on last time still covers it,
-			// unless something the rule watches moved
-			if let Some(then) = db.judged().get(&g.id)
+			// unless something the rule watches moved — or a person is
+			// looking at it right now (the nudge), in which case the group
+			// is re-read as it stands, and the cache says what that costs
+			if !nudged
+				&& let Some(then) = db.judged().get(&g.id)
 				&& let Some(j) = db.judgment(&then.key)
 			{
-				let rejudge = judge::wants_rejudge(then, g.members.len() as u64, evidence, told);
+				let rejudge =
+					judge::wants_rejudge(then, g.members.len() as u64, evidence, told, answer);
 				let fresh_refusal =
 					j.refused().is_some() && now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS;
 				if j.refused().is_none() && !rejudge {
@@ -357,6 +363,7 @@ async fn judge_pass(
 						nudged,
 						evidence,
 						told,
+						answer,
 					});
 					continue;
 				},
@@ -372,6 +379,7 @@ async fn judge_pass(
 				nudged,
 				evidence,
 				told,
+				answer,
 			});
 		}
 		(queue, left)
@@ -472,6 +480,7 @@ async fn judge_pass(
 										members: c.group.members.len() as u64,
 										evidence: c.evidence,
 										told: c.told,
+										answer: c.answer,
 										when: now,
 									});
 									None
@@ -490,6 +499,7 @@ async fn judge_pass(
 				members: c.group.members.len() as u64,
 				evidence: c.evidence,
 				told: c.told,
+				answer: c.answer,
 				when: now,
 			});
 		}
@@ -1626,11 +1636,13 @@ mod tests {
 		let dir = scratch("leave");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
-		// A checkout and its fixtures beneath, under the machine's root
+		// A checkout and its fixtures beneath, deep enough that its leave
+		// needs nobody (two under hosts/ would); and the machine's root,
+		// whose leave is a question
 		let db = db_with(vec![
 			("hosts/a", 3),
-			("hosts/a/proj", 3),
-			("hosts/a/proj/testdata", 3),
+			("hosts/a/code/proj", 3),
+			("hosts/a/code/proj/testdata", 3),
 		]);
 		let client = reqwest::Client::new();
 
@@ -1640,10 +1652,10 @@ mod tests {
 		assert_eq!(p.judge_calls, 2, "{p:?}");
 		{
 			let db = db.read().unwrap();
-			let proj = judgment_of_group(&db, "hosts/a/proj").unwrap();
+			let proj = judgment_of_group(&db, "hosts/a/code/proj").unwrap();
 			assert_eq!(proj.verdict(), Some(Verdict::Leave));
 			assert!(
-				judgment_of_group(&db, "hosts/a/proj/testdata").is_none(),
+				judgment_of_group(&db, "hosts/a/code/proj/testdata").is_none(),
 				"a dir inside a left place is never a question"
 			);
 			let cards = db.proposal_groups("anna");
@@ -1671,7 +1683,7 @@ mod tests {
 			let left = crate::proposals::left_view(&db, "anna");
 			let rows = left.as_array().unwrap();
 			assert_eq!(rows.len(), 1, "{left}");
-			assert_eq!(rows[0]["path"], "hosts/a/proj");
+			assert_eq!(rows[0]["path"], "hosts/a/code/proj");
 			assert_eq!(rows[0]["name"], "proj");
 			assert_eq!(rows[0]["count"], 6, "the fixtures fold into the checkout");
 			assert_eq!(rows[0]["reason"], "A Go project checkout.");

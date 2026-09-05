@@ -36,9 +36,10 @@ pub const TOLD_CAP: usize = 5;
 /// Chars of a caption, a told text or a what-line the input keeps.
 pub const LINE_CAP: usize = 120;
 
-/// A `leave` this close to a machine's root (`hosts/<machine>` is 2) is a
-/// question, not a verdict: it would unfile a whole machine in silence.
-pub const LEAVE_ASKS_AT_DEPTH: u32 = 2;
+/// A `leave` this close to a machine's root — two or less under `hosts/`:
+/// `hosts/<machine>` is 2, `hosts/<machine>/<top>` is 3 — is a question,
+/// not a verdict: it would unfile a whole machine in silence.
+pub const LEAVE_ASKS_AT_DEPTH: u32 = 3;
 
 /// …and so is a `leave` on a directory with this many subdirectories.
 pub const LEAVE_ASKS_SUBDIRS: usize = 3;
@@ -588,17 +589,43 @@ pub struct Judged {
 	pub members: u64,
 	pub evidence: u64,
 	pub told: u64,
+	/// The mark of the person's answer on the group at the time
+	/// ([`answer_mark`]) — a dismissal is a word too.
+	pub answer: u64,
 	pub when: u64,
+}
+
+/// A person's answer on a group, as one number the rule can compare: 0
+/// when nobody answered, else a hash of the state, the words and when.
+pub fn answer_mark(db: &DB, group: &str) -> u64 {
+	let Some(a) = db.answers().get(group) else {
+		return 0;
+	};
+	let hex = blake3::Hasher::new()
+		.update(a.state.word().as_bytes())
+		.update(b"\x00")
+		.update(a.text.as_bytes())
+		.update(b"\x00")
+		.update(&a.when.to_le_bytes())
+		.finalize();
+	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
 }
 
 /// The rule: a standing judgment covers new members until the group's
 /// membership has grown by [`REJUDGE_GROWTH`] or a fifth, a person told
-/// or answered something about it, or evidence landed on its members
-/// that the judgment never saw. A new file alone re-asks nothing — and
-/// neither does a nudge: the cache is by input, and the same input has
-/// the same answer; a nudge is the queue's order, never a re-ask.
-pub fn wants_rejudge(then: &Judged, members: u64, evidence: u64, told: u64) -> bool {
-	if told != then.told || evidence > then.evidence {
+/// or answered something about it (a dismissal included), or evidence
+/// landed on its members that the judgment never saw. A new file alone
+/// re-asks nothing. A nudge steps around the rule and re-reads the group
+/// as it stands — the cache is by input, so the same input still answers
+/// for free; only a changed one costs a call.
+pub fn wants_rejudge(
+	then: &Judged,
+	members: u64,
+	evidence: u64,
+	told: u64,
+	answer: u64,
+) -> bool {
+	if told != then.told || answer != then.answer || evidence > then.evidence {
 		return true;
 	}
 	let grown = members.saturating_sub(then.members);
@@ -666,14 +693,19 @@ mod tests {
 			members: 30,
 			evidence: 20,
 			told: 0,
+			answer: 0,
 			when: 1,
 		};
-		assert!(!wants_rejudge(&then, 31, 20, 0), "one new file");
-		assert!(!wants_rejudge(&then, 35, 20, 0), "five of thirty");
-		assert!(wants_rejudge(&then, 36, 20, 0), "a fifth");
-		assert!(wants_rejudge(&then, 40, 20, 0), "ten");
-		assert!(wants_rejudge(&then, 30, 21, 0), "a look landed");
-		assert!(wants_rejudge(&then, 30, 20, 1), "someone said something");
-		assert!(!wants_rejudge(&then, 29, 20, 0), "shrinking is nothing");
+		assert!(!wants_rejudge(&then, 31, 20, 0, 0), "one new file");
+		assert!(!wants_rejudge(&then, 35, 20, 0, 0), "five of thirty");
+		assert!(wants_rejudge(&then, 36, 20, 0, 0), "a fifth");
+		assert!(wants_rejudge(&then, 40, 20, 0, 0), "ten");
+		assert!(wants_rejudge(&then, 30, 21, 0, 0), "a look landed");
+		assert!(wants_rejudge(&then, 30, 20, 1, 0), "someone said something");
+		assert!(
+			wants_rejudge(&then, 30, 20, 0, 7),
+			"someone answered — a no is a word too"
+		);
+		assert!(!wants_rejudge(&then, 29, 20, 0, 0), "shrinking is nothing");
 	}
 }

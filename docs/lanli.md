@@ -259,11 +259,13 @@ The verdicts:
 key is the input, and a live directory's input changes with every
 drop, so "cached forever" holds only for dead directories. The rule: a
 standing judgment covers new members — a `file` label files them, an
-`ask` stays asked — until the group is nudged, its membership has grown
-by a fifth or ten files since it was judged, a person told or answered
-something about it, or evidence landed on its members that the judgment
-never saw (a look that finished after it). Any of those re-judges; a
-new file alone does not.
+`ask` stays asked — until its membership has grown by a fifth or ten
+files since it was judged, a person told or answered something about it
+(a dismissal is a word too), or evidence landed on its members that the
+judgment never saw (a look that finished after it). Any of those
+re-judges; a new file alone does not. A nudge steps around the rule and
+re-reads the group as it stands: the cache is by input, so the same
+input still answers for free, and only a changed one costs a call.
 
 **`leave` near a machine's root is a question.** Leave covers the
 subtree and is never a card, so a `leave` on `hosts/laptop/` would

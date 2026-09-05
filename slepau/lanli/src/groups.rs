@@ -19,13 +19,28 @@ use crate::db::{B3, DB, is_tree};
 
 /// The clock chain's gap for records from before the stamp: one owner's
 /// gallery drops whose `created` sit this close chain. A drop lands in
-/// seconds; a minute apart is a different drop.
+/// seconds; a minute apart is a different drop. (`LANLI_GROUP_GAP_SECS`
+/// tunes it.)
 pub const GROUP_GAP_SECS: u64 = 60;
 
 /// The chain's gap for stamped one-file drops: a phone's auto-upload lands
 /// one file every few minutes, and that is one group a day, not a big
-/// call each.
+/// call each. (`LANLI_SINGLE_GAP_SECS` tunes it.)
 pub const SINGLE_GAP_SECS: u64 = 6 * 3600;
+
+/// The two gaps as configured — the constants unless the household said
+/// otherwise.
+pub fn gaps() -> (u64, u64) {
+	let num = |name: &str, default: u64| {
+		crate::var(name)
+			.and_then(|v| v.parse().ok())
+			.unwrap_or(default)
+	};
+	(
+		num("GROUP_GAP_SECS", GROUP_GAP_SECS),
+		num("SINGLE_GAP_SECS", SINGLE_GAP_SECS),
+	)
+}
 
 /// Where a group came from — its key's shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,13 +262,10 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 	}
 
 	// ── chains: one owner's loose arrivals, by the clock ──
+	let (group_gap, single_gap) = gaps();
 	for ((owner, stamped), mut rows) in loose {
 		rows.sort();
-		let gap = if stamped {
-			SINGLE_GAP_SECS
-		} else {
-			GROUP_GAP_SECS
-		};
+		let gap = if stamped { single_gap } else { group_gap };
 		let mut run: Vec<(u64, &B3)> = Vec::new();
 		let mut close = |run: &mut Vec<(u64, &B3)>, out: &mut BTreeMap<String, Group>| {
 			if run.is_empty() {

@@ -428,3 +428,69 @@ bugs, never by weakening a doc assertion: proposal rows carry no `b3`
 field, and a missing facet key answers honest ENOENT (`Nothing
 there.`), identical for keys the asker can't see — the no-side-channel
 probe that grew out of it passes.
+
+### The librarian re-hunted (2026-09-05)
+
+The groups design (`docs/lanli.md`, settled 2026-09-05) retired the
+tiers, and `anchor_blind_filing.rs`'s 17 cells encoded them — 11 red
+on the rename alone. Re-authored blind against the new doc (the tier
+cells moved to the promises that replaced them: `JUDGE_BUDGET` per
+pass, judgments at `UPSTREAM_URL` only, `judge_group`'s shape, cards
+with `kind`, the hand path under `FILE=0`) and grown by six cells for
+the doc's new promises: 24 cells, **21 GREEN, 3 RED**. Two things the
+author learned the hard way and pinned in the harness rather than the
+doc: the librarian probes a box with `GET /v1/models` before every pass
+(the doc's patience — not a model call, never counted as one), and the
+boot runs two passes (the sweep and the connect-ping), so a budget is
+asserted as the per-pass wall the meter reports, not as a wire total.
+The reds, each the doc's promise against the door's answer:
+
+- **A `leave` at depth two under `hosts/` unfiles silently.** lanli.md
+  §Judgment: "A leave at depth two or less under `hosts/` … renders as a
+  yes/no card ('Leave `hosts/laptop/old` alone?') and covers nothing
+  until a person says yes." Observed
+  (`a_leave_near_a_machines_root_is_a_yes_no_card_that_covers_nothing_until_yes`):
+  one judgment, `group: dir hosts/oldbox/disk (4 files, 1 dirs)` →
+  `leave`; `GET /proposals` answers `[]`, `GET /left` answers
+  `[{what: dir, path: hosts/oldbox/disk, count: 4, …}]` — the machine's
+  root folded with its subtree, `misc-a` beneath never judged on its
+  own, nobody asked.
+- **Stampless drops chain by the phone's rule, not the drop's.**
+  lanli.md §Groups: a clock chain is "records that predate the stamp:
+  one owner's drops whose `created` sit within `GROUP_GAP_SECS`" — the
+  stamped one-file rule (`SINGLE_GAP_SECS`, hours) is the other clause.
+  Observed (`a_stampless_drop_a_minute_apart_is_two_groups`): three
+  single uploads through the web's `POST /media` with no `X-Batch`, the
+  third 3.5 s after the second under `GROUP_GAP_SECS=2`, judged as ONE
+  pile: `group: one by one around 2026-09-05 08:32 (3 files)` listing
+  `pic-a.jpg`, `pic-b.jpg`, `pic-c.jpg`. The "one by one" chain is the
+  phone's SINGLE_GAP rule applied to stampless singles; either the doc's
+  table is wrong about which clause a stampless single belongs to, or the
+  grouping is — the fixer decides, and the 33-file lesson (§what went
+  wrong) says a stampless pile a minute apart was the bug being fixed.
+- **A dismissal never reaches a prompt; a nudge does not re-judge a
+  standing judgment.** lanli.md §Judgment: a standing judgment is
+  re-asked when "the group is nudged … a person told or answered
+  something about it"; §Memory: "Answers — accept, dismiss, undo, the
+  text of every answer — are remembered against group identities and
+  read back into the next judgment's prompt." Observed
+  (`a_dismissed_card_is_not_re_asked_after_a_re_judgment`): `misc-a`
+  judged once (`ask`); after `POST /proposals/dismiss {group}`, two more
+  sweeps and a nudge on `hosts/oldbox/disk/misc-a`, the box saw no
+  further judgment — "still 1 judgments, none since the no". The card
+  itself stays closed (that leg is green), but the model is never told
+  the person said no. Contrast the green
+  `an_answer_with_no_date_closes_a_question`: an answer WITH text does
+  re-judge and the prompt carries "random files :/" as told — so it is
+  the text-less answers (dismiss, and presumably undo/accept) and the
+  nudge-on-judged path that fall through.
+
+Named, not asserted: `by-date/` still falls back to an mtime for a file
+with no EXIF and no name date (the `.dat` corpus shows under 2021), while
+the doc's refusals say "Only a person's word, EXIF, or a name dates a
+thing" — the facet view and the receipt (which does read `taken` alone:
+green) disagree about what a date is, and the doc should say which.
+`LISTING_CAP` is named by the doc but is not a config knob (the default
+of 200 holds). A `JUDGE_BUDGET` of zero still probes `/v1/models` each
+pass — not a model call, but a request to the box the household set to
+none.

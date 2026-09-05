@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	clusters::{self, COSINE_THRESHOLD, Member},
-	db::{B3, DB, DirInfo, Judgment, PassStats},
+	db::{B3, DB, Judgment, PassStats},
 	look, tier2, tier4,
 	vectors::{self, VectorFile},
 };
@@ -345,7 +345,7 @@ async fn look_pass(
 		if stats.look_calls >= env.look_budget {
 			continue; // budget spent: the rest waits for the next sweep
 		}
-		let mut refuse = |reason: &str, stats: &mut PassStats| {
+		let refuse = |reason: &str, stats: &mut PassStats| {
 			stats.look_refusals += 1;
 			db.write()
 				.unwrap()

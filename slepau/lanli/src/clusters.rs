@@ -112,7 +112,7 @@ pub fn cluster(
 	// Vectors are fetched once per member, lazily — most members have
 	// none and cost nothing.
 	let mut vecs: Vec<Option<Option<Vec<f32>>>> = vec![None; members.len()];
-	let mut vec_of = |i: usize, vecs: &mut Vec<Option<Option<Vec<f32>>>>| -> bool {
+	let vec_of = |i: usize, vecs: &mut Vec<Option<Option<Vec<f32>>>>| -> bool {
 		if vecs[i].is_none() {
 			vecs[i] = Some(vector(members[i].b3));
 		}

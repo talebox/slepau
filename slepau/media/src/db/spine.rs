@@ -37,10 +37,7 @@ use common::{
 };
 use log::{error, info};
 use media::MEDIA_FOLDER;
-use redb::{
-	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
-	WriteTransaction,
-};
+use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 
 use super::{
 	DB, Media, MediaId,

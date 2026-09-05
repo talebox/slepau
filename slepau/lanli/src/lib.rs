@@ -44,6 +44,7 @@ pub mod tier2;
 pub mod tier4;
 pub mod told;
 pub mod vectors;
+pub mod when;
 
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.
 pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }

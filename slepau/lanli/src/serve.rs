@@ -180,6 +180,7 @@ fn user_routes(prefix: &str) -> Router {
 		.route(&format!("{prefix}/told/{{id}}"), delete(ends::told_delete))
 		.route(&format!("{prefix}/about"), get(ends::about))
 		.route(&format!("{prefix}/search"), get(ends::search))
+		.route(&format!("{prefix}/when"), post(ends::when))
 		.layer((
 			from_fn(auth::validate::flow::auth_required),
 			short_timeout(),

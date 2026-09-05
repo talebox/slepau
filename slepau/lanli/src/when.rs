@@ -1,0 +1,203 @@
+//! `POST /when` — the librarian reads a when out of one sentence a person
+//! wrote ("Diego's trip here last weekend"), for the page's Save when its
+//! own parser found none. The words and today's date, nothing else: no
+//! memory, no photo. What comes back is a **suggestion** the person
+//! confirms — never applied on its own, the same rule every date here
+//! lives by (a fabricated date is worse than none).
+
+use serde_json::{Value, json};
+
+/// The contract's version — bump when a word of the prompt or the tool
+/// changes.
+pub const WHEN_VERSION: &str = "lanli-when-v1";
+
+pub const SYSTEM_PROMPT: &str = "\
+You read when something happened out of one sentence a person wrote about \
+their photos. Answer only what the sentence says, at the precision it says: \
+a year, a month, or a day - never more precise than the words. Relative \
+words (last weekend, two summers ago, yesterday) count from today. If the \
+sentence names no time at all, call read_when with date null.";
+
+/// The one tool: the reading, typed by the box.
+pub fn tool() -> Value {
+	json!({
+		"type": "function",
+		"function": {
+			"name": "read_when",
+			"description": "Record the time the sentence names, or that it names none.",
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"date": {
+						"type": ["string", "null"],
+						"description": "YYYY, YYYY-MM or YYYY-MM-DD - as precise as the sentence and no more - or null when it names no time.",
+					},
+					"why": {
+						"type": "string",
+						"description": "The words you read it from.",
+					},
+				},
+				"required": ["date"],
+			},
+		},
+	})
+}
+
+/// The request — OpenAI-compatible, non-streaming, temperature 0, today
+/// in the words so "last weekend" has a from.
+pub fn request_body(model: &str, today: &str, text: &str) -> Value {
+	json!({
+		"model": model,
+		"messages": [
+			{ "role": "system", "content": SYSTEM_PROMPT },
+			{ "role": "user", "content": format!("Today is {today}. The sentence: {text}") },
+		],
+		"tools": [tool()],
+		"tool_choice": "required",
+		"temperature": 0,
+		"stream": false,
+	})
+}
+
+/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, on the civil calendar, 1000..=2999.
+pub fn is_date(s: &str) -> bool {
+	let parts: Vec<&str> = s.split('-').collect();
+	if parts.is_empty() || parts.len() > 3 || parts[0].len() != 4 {
+		return false;
+	}
+	let num = |p: &str, len: usize| {
+		(p.len() == len && p.bytes().all(|b| b.is_ascii_digit()))
+			.then(|| p.parse::<u32>().ok())
+			.flatten()
+	};
+	let Some(y) = num(parts[0], 4) else {
+		return false;
+	};
+	if !(1000..=2999).contains(&y) {
+		return false;
+	}
+	let m = match parts.get(1) {
+		None => return true,
+		Some(p) => match num(p, 2) {
+			Some(m) if (1..=12).contains(&m) => m,
+			_ => return false,
+		},
+	};
+	match parts.get(2) {
+		None => true,
+		Some(p) => match num(p, 2) {
+			Some(d) => (1..=days_in(y, m)).contains(&d),
+			None => false,
+		},
+	}
+}
+
+fn days_in(y: u32, m: u32) -> u32 {
+	match m {
+		1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+		4 | 6 | 9 | 11 => 30,
+		_ if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+		_ => 28,
+	}
+}
+
+/// The reading, out of the tool call's arguments: `Ok(Some(date))`,
+/// `Ok(None)` when the sentence names no time, `Err` when the reply isn't
+/// the shape — a named refusal, never a made-up date.
+pub fn parse_reply(text: &str) -> Result<Option<String>, String> {
+	let text = text.trim();
+	let text = text
+		.strip_prefix("```")
+		.map(|r| r.split_once('\n').map(|(_, b)| b).unwrap_or(r))
+		.and_then(|r| r.strip_suffix("```"))
+		.map(str::trim)
+		.unwrap_or(text);
+	let v: Value =
+		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
+	match &v["date"] {
+		Value::Null => Ok(None),
+		Value::String(s) => {
+			let s = s.trim();
+			if s.is_empty() || s.eq_ignore_ascii_case("null") || s.eq_ignore_ascii_case("none")
+			{
+				Ok(None)
+			} else if is_date(s) {
+				Ok(Some(s.to_string()))
+			} else {
+				Err(format!("the reply's date wasn't one: {s}"))
+			}
+		},
+		_ => Err("the reply's date wasn't a string".into()),
+	}
+}
+
+/// Today as `YYYY-MM-DD` (UTC), from seconds since epoch — days-from-civil
+/// inverted (Hinnant), no dependency.
+pub fn today_ymd(secs: u64) -> String {
+	let z = (secs / 86_400) as i64 + 719_468;
+	let era = z.div_euclid(146_097);
+	let doe = z.rem_euclid(146_097);
+	let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+	let y = yoe + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let d = doy - (153 * mp + 2) / 5 + 1;
+	let m = if mp < 10 { mp + 3 } else { mp - 9 };
+	let y = if m <= 2 { y + 1 } else { y };
+	format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_reading_is_a_date_at_the_sentences_precision_or_nothing() {
+		assert_eq!(
+			parse_reply(r#"{"date": "1999-07"}"#),
+			Ok(Some("1999-07".into()))
+		);
+		assert_eq!(
+			parse_reply(r#"{"date": "2026-08-29", "why": "last weekend"}"#),
+			Ok(Some("2026-08-29".into()))
+		);
+		assert_eq!(parse_reply(r#"{"date": null}"#), Ok(None));
+		assert_eq!(parse_reply(r#"{"date": "none"}"#), Ok(None));
+		assert_eq!(
+			parse_reply("```json\n{\"date\": \"1999\"}\n```"),
+			Ok(Some("1999".into()))
+		);
+		assert!(parse_reply(r#"{"date": "the 90s"}"#).is_err());
+		assert!(parse_reply(r#"{"date": "1999-13"}"#).is_err());
+		assert!(parse_reply("Sure! It was in 1999.").is_err());
+	}
+
+	#[test]
+	fn the_calendar_is_civil() {
+		assert!(is_date("2000-02-29"));
+		assert!(!is_date("1999-02-29"));
+		assert!(!is_date("1999-04-31"));
+		assert!(!is_date("99"));
+		assert!(!is_date("1999-7"));
+	}
+
+	#[test]
+	fn today_reads_off_the_clock() {
+		assert_eq!(today_ymd(0), "1970-01-01");
+		assert_eq!(today_ymd(951_782_400), "2000-02-29");
+		assert_eq!(today_ymd(1_788_573_397), "2026-09-05");
+	}
+
+	#[test]
+	fn the_request_carries_today_and_the_tool() {
+		let b = request_body("small", "2026-09-05", "Diego's trip last weekend");
+		assert_eq!(b["tools"][0]["function"]["name"], "read_when");
+		assert_eq!(b["tool_choice"], "required");
+		assert!(
+			b["messages"][1]["content"]
+				.as_str()
+				.unwrap()
+				.starts_with("Today is 2026-09-05.")
+		);
+	}
+}

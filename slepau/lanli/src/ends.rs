@@ -34,8 +34,66 @@ use crate::{
 	proposals::{
 		Answer, Proposal, State, date_secs, is_batch, left_view, ops_for, taken_ops,
 	},
-	search, told,
+	search, told, when,
 };
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct WhenBody {
+	text: String,
+}
+
+/// `POST /when` `{text}` — the librarian reads a when out of one sentence,
+/// for the page's Save when its own parser found none. Answers
+/// `{date: "YYYY[-MM[-DD]]" | null}`: a suggestion for the person to
+/// confirm, never applied here. 503 when no model is configured, 502 when
+/// the model didn't answer the shape.
+pub async fn when(
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(body): Json<WhenBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let text: String = body.text.trim().chars().take(500).collect();
+	if text.is_empty() {
+		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
+	}
+	let env = crate::pass::PassEnv::from_env();
+	let Some(chat) = env.chat.as_deref() else {
+		return Err((
+			StatusCode::SERVICE_UNAVAILABLE,
+			"No model here to read it — a year is enough.".into(),
+		));
+	};
+	let client = reqwest::Client::builder()
+		.connect_timeout(std::time::Duration::from_secs(5))
+		.timeout(std::time::Duration::from_secs(30))
+		.build()
+		.expect("a plain http client builds");
+	log_actor("lanli_when", ip.0, &user_claims.user);
+	let today = when::today_ymd(get_secs());
+	let reply = crate::pass::ask_chat(
+		&client,
+		chat,
+		&when::request_body(&env.tier2_model, &today, &text),
+	)
+	.await
+	.map_err(|err| {
+		(
+			StatusCode::BAD_GATEWAY,
+			format!("The model didn't answer: {err}"),
+		)
+	})?;
+	let answer = crate::pass::answer_text(&reply)
+		.ok_or("the reply had no content".to_string())
+		.and_then(|c| when::parse_reply(&c))
+		.map_err(|why| {
+			(
+				StatusCode::BAD_GATEWAY,
+				format!("I couldn't read that: {why}"),
+			)
+		})?;
+	Ok(Json(json!({ "date": answer })))
+}
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
 /// Logged-in, like media's.

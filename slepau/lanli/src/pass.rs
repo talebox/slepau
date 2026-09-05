@@ -408,7 +408,7 @@ pub fn answer_text(reply: &Value) -> Option<String> {
 	message["content"].as_str().map(str::to_string)
 }
 
-async fn ask_chat(
+pub(crate) async fn ask_chat(
 	client: &reqwest::Client,
 	base: &str,
 	body: &Value,

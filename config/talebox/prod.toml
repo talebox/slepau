@@ -33,6 +33,9 @@ LANLI_SOCKET="0.0.0.0:4009"
 LANLI_DB_PATH="node/lanli.db.json"
 LANLI_CACHE_PATH="node/lanli.cache.json"
 LANLI_DB_BACKUP_FOLDER="node/lanli_back"
+# The librarian's models, tavla's shape (config/lanli/dev.toml has the notes).
+LANLI_UPSTREAM_SMALL_URL="http://rubendpc:8078"
+LANLI_UPSTREAM_URL="http://tarak:8079"
 
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_DB_PATH="node/progra.db.json"

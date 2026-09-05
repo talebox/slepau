@@ -1,20 +1,23 @@
-//! The semantic pass — tiers 2–4 and the proposal derivation, run after
-//! every sweep, still zero cloud unless the household pointed the URLs
-//! somewhere else (the landlord clause, a config choice, watched through
-//! the meter).
+//! The semantic pass — the look, tiers 2–4 and the proposal derivation,
+//! run after every sweep, still zero cloud unless the household pointed
+//! the URLs somewhere else (the landlord clause, a config choice, watched
+//! through the meter).
 //!
 //! The honesty rules, enforced here:
 //!
 //! - **every judgment cached by input hash** — a second pass (or a second
 //!   machine with the same listings/contents) re-derives nothing;
-//! - **budgeted** — [`PassEnv::budget`] tier-2 calls and
-//!   [`PassEnv::tier4_budget`] tier-4 calls per sweep, metered to vreji
-//!   (`lanli_tier2`, `lanli_tier4`) and visible in `status`;
+//! - **budgeted** — [`PassEnv::budget`] tier-2 calls,
+//!   [`PassEnv::look_budget`] looks and [`PassEnv::tier4_budget`] tier-4
+//!   calls per sweep, metered to vreji (`lanli_tier2`, `lanli_look`,
+//!   `lanli_tier4`) and visible in `status`;
 //! - **the nudge jumps the queue** — a nudged path's dirs are judged
-//!   first, a nudged hash embeds (and tier-4-judges) first;
+//!   first, a nudged hash is looked at, embedded and tier-4-judged first;
 //! - **content stays size-capped** — tiers 3–4's only byte path is
 //!   media's lease (`/librarian/blob/{hash}?max=…`), and an over-cap
-//!   answer (413) is a *named, cached* skip, never a retry loop;
+//!   answer (413) is a *named, cached* skip, never a retry loop; the
+//!   look's only byte path is media's JPEG thumb
+//!   (`/librarian/thumb/{hash}?max=…`), the same gate, size-capped too;
 //! - **no model, no problem** — with no upstream configured, tiers 2 and
 //!   4 and the embeddings idle; the stem rung of the clusters still runs,
 //!   free — and the deterministic date proposals still derive;
@@ -31,7 +34,7 @@ use serde_json::{Value, json};
 use crate::{
 	clusters::{self, COSINE_THRESHOLD, Member},
 	db::{B3, DB, DirInfo, Judgment, PassStats},
-	tier2, tier4,
+	look, tier2, tier4,
 	vectors::{self, VectorFile},
 };
 
@@ -47,6 +50,12 @@ pub const DEFAULT_TIER2_BUDGET: u64 = 64;
 /// surprising anyone's bill. (`LANLI_TIER4_BUDGET` tunes it; no
 /// `LANLI_UPSTREAM_URL` means zero calls regardless.)
 pub const DEFAULT_TIER4_BUDGET: u64 = 8;
+
+/// The look's default per-sweep cap — one thumb a second on a household
+/// box, so a sweep's looks fit inside the sweep's own cadence.
+/// (`LANLI_LOOK_BUDGET` tunes it; no `LANLI_UPSTREAM_SMALL_URL` means zero
+/// looks regardless.)
+pub const DEFAULT_LOOK_BUDGET: u64 = 64;
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
 /// what doesn't is skipped with a named reason, never streamed whole.
@@ -76,6 +85,8 @@ pub struct PassEnv {
 	pub budget: u64,
 	/// `LANLI_TIER4_BUDGET` — tier-4 model calls per sweep.
 	pub tier4_budget: u64,
+	/// `LANLI_LOOK_BUDGET` — photos shown to the small model per sweep.
+	pub look_budget: u64,
 	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes.
 	pub blob_max: u64,
 	/// The savefile's path — the vector sidecars live beside it.
@@ -98,6 +109,9 @@ impl PassEnv {
 			tier4_budget: set("TIER4_BUDGET")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(DEFAULT_TIER4_BUDGET),
+			look_budget: set("LOOK_BUDGET")
+				.and_then(|v| v.parse().ok())
+				.unwrap_or(DEFAULT_LOOK_BUDGET),
 			blob_max: set("BLOB_MAX")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(DEFAULT_BLOB_MAX),
@@ -125,10 +139,11 @@ impl Nudges {
 	}
 }
 
-/// One whole pass: tier 2 over the ambiguous dirs, tier 3 over unvectored
-/// text, tier 4 over the residue, then the cluster ladder and the
-/// proposal derivation. Answers (stats, facets moved, proposals moved) —
-/// the caller pings each surface off its own flag.
+/// One whole pass: the look over unseen photos, tier 2 over the ambiguous
+/// dirs, tier 3 over unvectored text, tier 4 over the residue, then the
+/// cluster ladder and the proposal derivation. Answers (stats, facets
+/// moved, proposals moved) — the caller pings each surface off its own
+/// flag.
 pub async fn pass_once(
 	env: &PassEnv,
 	token: &str,
@@ -140,11 +155,15 @@ pub async fn pass_once(
 	let mut stats = PassStats {
 		tier2_budget: env.budget,
 		tier4_budget: env.tier4_budget,
+		look_budget: env.look_budget,
 		..Default::default()
 	};
 	let mut moved = false;
 
 	if let Some(chat) = &env.chat {
+		if let Some(media) = &env.media {
+			moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
+		}
 		moved |= tier2_pass(env, chat, client, db, nudges, &mut stats).await;
 	}
 	if let (Some(media), Some(upstream)) = (&env.media, &env.upstream) {
@@ -212,7 +231,12 @@ async fn tier2_pass(
 					continue;
 				}
 				stats.tier2_calls += 1;
-				let reply = ask_model(client, chat, &env.tier2_model, &listing).await;
+				let reply = ask_chat(
+					client,
+					chat,
+					&tier2::request_body(&env.tier2_model, &listing),
+				)
+				.await;
 				let reply = match reply {
 					Err(err) => {
 						warn!("Couldn't reach the household model ({err}); the rest waits.");
@@ -257,16 +281,15 @@ async fn tier2_pass(
 /// One non-streaming chat call. `Err` is transport-shaped (unreachable,
 /// non-2xx, non-JSON body) and is never cached; what the *model* said
 /// wrong is the caller's refusal to cache.
-async fn ask_model(
+async fn ask_chat(
 	client: &reqwest::Client,
 	base: &str,
-	model: &str,
-	listing: &str,
+	body: &Value,
 ) -> Result<Value, String> {
 	let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
 	let res = client
 		.post(&url)
-		.json(&tier2::request_body(model, listing))
+		.json(body)
 		.send()
 		.await
 		.map_err(|err| err.to_string())?;
@@ -274,6 +297,134 @@ async fn ask_model(
 		return Err(format!("{url}: {}", res.status()));
 	}
 	res.json().await.map_err(|err| err.to_string())
+}
+
+// ── the look ────────────────────────────────────────────────────────────
+
+/// Show unseen photos to the small model: media's JPEG thumb in, a caption
+/// and tags out, cached by content hash forever. Curated before kept,
+/// newest first, the nudge ahead of everything; a thumb the door won't
+/// give (415) or won't fit ([`look::THUMB_BYTES_MAX`]) is a named, final
+/// refusal; a thumb not there yet (404), the wrong type, or a reply that
+/// isn't the shape cools off and is asked again. Never sits on the DB lock
+/// across a call.
+#[allow(clippy::too_many_arguments)]
+async fn look_pass(
+	env: &PassEnv,
+	media: &str,
+	chat: &str,
+	token: &str,
+	client: &reqwest::Client,
+	db: &LockedAtomic<DB>,
+	nudges: &Nudges,
+	stats: &mut PassStats,
+) -> bool {
+	let mut queue = { db.read().unwrap().look_candidates() };
+	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
+	let mut landed = false;
+
+	for b3 in queue {
+		let key = look::input_hash(&b3);
+		let now = get_secs();
+		match { db.read().unwrap().judgment(&key).cloned() } {
+			Some(j) if j.refused().is_some_and(look::final_refusal) => continue,
+			Some(j)
+				if j.refused().is_some()
+					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
+			{
+				continue;
+			},
+			Some(j) if j.refused().is_none() => {
+				// (Candidates are the unseen; a hit here means a look landed
+				// between the snapshot and now.)
+				stats.look_hits += 1;
+				continue;
+			},
+			_ => {},
+		}
+		if stats.look_calls >= env.look_budget {
+			continue; // budget spent: the rest waits for the next sweep
+		}
+		let mut refuse = |reason: &str, stats: &mut PassStats| {
+			stats.look_refusals += 1;
+			db.write()
+				.unwrap()
+				.remember(key.clone(), tier2::refusal(&env.tier2_model, reason, now));
+		};
+
+		let res = client
+			.get(format!("{media}/librarian/thumb/{b3}"))
+			.query(&[("max", look::THUMB_MAX.to_string())])
+			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+			.header("x-real-ip", "127.0.0.1")
+			.send()
+			.await;
+		let res = match res {
+			Err(err) => {
+				warn!("Couldn't reach media's thumbs ({err}); the rest waits.");
+				return landed;
+			},
+			Ok(res) => res,
+		};
+		match res.status() {
+			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+				refuse(look::NO_PICTURE, stats);
+				continue;
+			},
+			reqwest::StatusCode::NOT_FOUND => {
+				refuse(look::NO_THUMB, stats);
+				continue;
+			},
+			s if !s.is_success() => continue, // transient: next sweep
+			_ => {},
+		}
+		let jpeg = res
+			.headers()
+			.get(reqwest::header::CONTENT_TYPE)
+			.and_then(|v| v.to_str().ok())
+			.is_none_or(|v| v.starts_with("image/jpeg"));
+		if !jpeg {
+			// The one format the model reads honestly — anything else is
+			// refused rather than hallucinated over
+			refuse(look::NOT_JPEG, stats);
+			continue;
+		}
+		let Ok(bytes) = res.bytes().await else {
+			continue;
+		};
+		if bytes.len() > look::THUMB_BYTES_MAX {
+			refuse(look::TOO_BIG, stats);
+			continue;
+		}
+		stats.blob_bytes += bytes.len() as u64;
+
+		stats.look_calls += 1;
+		let reply =
+			ask_chat(client, chat, &look::request_body(&env.tier2_model, &bytes)).await;
+		let reply = match reply {
+			Err(err) => {
+				warn!("Couldn't reach the household model ({err}); the rest waits.");
+				return landed;
+			},
+			Ok(reply) => reply,
+		};
+		let content = reply["choices"][0]["message"]["content"].as_str();
+		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
+		let judged = content
+			.ok_or("the reply had no content".to_string())
+			.and_then(look::parse_reply);
+		match judged {
+			Ok(out) => {
+				db.write()
+					.unwrap()
+					.remember(key, look::judgment_of(&env.tier2_model, &out, tokens, now));
+				landed = true;
+			},
+			Err(reason) => refuse(&reason, stats),
+		}
+	}
+	// Captions show now, not next sweep
+	landed && db.write().unwrap().adopt_looks()
 }
 
 // ── tier 3 ──────────────────────────────────────────────────────────────
@@ -607,11 +758,25 @@ mod tests {
 		chat_reply: RwLock<String>,
 		/// b3 → bytes; a missing hash answers 413 (the lease's "too big").
 		blobs: RwLock<std::collections::HashMap<String, Vec<u8>>>,
+		/// b3 → JPEG bytes; a missing hash answers 415 (not a picture).
+		thumbs: RwLock<std::collections::HashMap<String, Vec<u8>>>,
+		/// Chat calls that carried a picture — the look's, split from tier
+		/// 2's — and the model's canned look reply.
+		look_calls: AtomicUsize,
+		look_reply: RwLock<String>,
 	}
 
-	async fn chat(State(up): State<Arc<Upstream>>) -> impl IntoResponse {
-		up.chat_calls.fetch_add(1, Ordering::SeqCst);
-		let content = up.chat_reply.read().unwrap().clone();
+	async fn chat(
+		State(up): State<Arc<Upstream>>,
+		body: axum::Json<Value>,
+	) -> impl IntoResponse {
+		let content = if body["messages"][1]["content"].is_array() {
+			up.look_calls.fetch_add(1, Ordering::SeqCst);
+			up.look_reply.read().unwrap().clone()
+		} else {
+			up.chat_calls.fetch_add(1, Ordering::SeqCst);
+			up.chat_reply.read().unwrap().clone()
+		};
 		axum::Json(json!({
 			"choices": [ { "message": { "content": content } } ],
 			"usage": { "total_tokens": 42 },
@@ -643,7 +808,25 @@ mod tests {
 		}
 	}
 
-	/// One fake box serving all three doors on an ephemeral port.
+	async fn thumb(
+		State(up): State<Arc<Upstream>>,
+		Path(b3): Path<String>,
+	) -> impl IntoResponse {
+		match up.thumbs.read().unwrap().get(&b3) {
+			Some(bytes) => (
+				StatusCode::OK,
+				[(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+				bytes.clone(),
+			),
+			None => (
+				StatusCode::UNSUPPORTED_MEDIA_TYPE,
+				[(axum::http::header::CONTENT_TYPE, "text/plain")],
+				Vec::new(),
+			),
+		}
+	}
+
+	/// One fake box serving all four doors on an ephemeral port.
 	///
 	/// Same OpenAI-shaped stub as `talebox/tests/it/lanli.rs`'s
 	/// `stub_upstream` (docs/dedup_2026-08-30.md 3.8): sharing one copy needs
@@ -654,6 +837,7 @@ mod tests {
 			.route("/v1/chat/completions", post(chat))
 			.route("/v1/embeddings", post(embeddings))
 			.route("/librarian/blob/{b3}", get(lease))
+			.route("/librarian/thumb/{b3}", get(thumb))
 			.with_state(up);
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let addr = listener.local_addr().unwrap();
@@ -673,10 +857,13 @@ mod tests {
 			// Off unless a test is about it — the conservative default writ
 			// smaller: the expensive tier only spends when pointed at
 			tier4_budget: 0,
+			look_budget: DEFAULT_LOOK_BUDGET,
 			blob_max: DEFAULT_BLOB_MAX,
 			db_path: dir.join("db.json").to_string_lossy().into_owned(),
 		}
 	}
+
+	const LOOKED: &str = r#"{"caption": "A paddle boat floats on a lake in front of a bridge in a park.", "tags": ["lake","bridge","paddle boat","park","trees","people","water","nature"], "people": 30, "text": null, "when": "1990s", "kind": "photo"}"#;
 
 	fn scratch(name: &str) -> std::path::PathBuf {
 		let dir =
@@ -1062,6 +1249,155 @@ mod tests {
 		assert_eq!(db_r.judgments_len(), 0, "zero tokens, zero cache rows");
 		let groups = db_r.facet("anna", "dups").unwrap();
 		assert_eq!(groups["dirs"][0]["count"], 14, "{groups}");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	// ── the look ────────────────────────────────────────────────────────────────
+
+	#[tokio::test]
+	async fn the_look_captions_within_the_budget_and_never_twice() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("look");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		env.look_budget = 1;
+
+		// Three images: a kept old one, a curated new one, a curated older
+		// one — and only two have a thumb behind media's door
+		let (b_kept, b_new, b_old) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		let mut kept = fact("image", "attic.jpg", 100);
+		kept.kept = true;
+		kept.created = 900;
+		let mut newest = fact("image", "lake.jpg", 100);
+		newest.created = 500;
+		let mut older = fact("image", "scan.jpg", 100);
+		older.created = 100;
+		facts.insert(b_kept.clone(), kept);
+		facts.insert(b_new.clone(), newest);
+		facts.insert(b_old.clone(), older);
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		for b3 in [&b_kept, &b_new] {
+			up.thumbs
+				.write()
+				.unwrap()
+				.insert(b3.clone(), b"\xFF\xD8\xFFjpeg".to_vec());
+		}
+		let client = reqwest::Client::new();
+
+		// Budget one: the curated newest goes first, kept last
+		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_budget), (1, 1));
+		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
+		assert!(moved, "a caption landed on a facet leaf");
+		{
+			let db = db.read().unwrap();
+			let f = db.get(&b_new).unwrap();
+			assert!(f.caption.starts_with("A paddle boat"), "{f:?}");
+			assert_eq!(f.tags.len(), 8);
+			assert_eq!((f.people, f.when_guess.as_str()), (Some(30), "1990s"));
+			assert_eq!(f.look_kind, "photo");
+			assert!(db.get(&b_old).unwrap().caption.is_empty(), "budget held");
+			let leaf = &db.facet("anna", "kind/image").unwrap()["files"][1];
+			assert_eq!(leaf["name"], "lake.jpg");
+			assert!(leaf["caption"].as_str().unwrap().contains("lake"));
+		}
+
+		// Next sweep: the older curated one has no picture — a named,
+		// final refusal, no call spent — so the kept one gets the call
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_refusals), (1, 1));
+		assert_eq!(up.look_calls.load(Ordering::SeqCst), 2);
+		{
+			let db = db.read().unwrap();
+			let j = db.judgment(&look::input_hash(&b_old)).unwrap();
+			assert_eq!(j.refused(), Some(look::NO_PICTURE));
+			assert!(!db.get(&b_kept).unwrap().caption.is_empty());
+		}
+
+		// A third pass spends nothing: seen once, cached forever
+		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_refusals, p.look_hits), (0, 0, 0));
+		assert_eq!(up.look_calls.load(Ordering::SeqCst), 2);
+		assert!(!moved);
+
+		// …and a re-derive (a fresh sweep, a dropped savefile) refills the
+		// captions from the cache: same facts, no change counted
+		{
+			let mut db = db.write().unwrap();
+			let mut again = BTreeMap::new();
+			for (b3, f) in db.facts_iter() {
+				let mut bare = f.clone();
+				bare.set_look(None);
+				again.insert(b3.clone(), bare);
+			}
+			db.fill_looks(&mut again);
+			assert_eq!(db.replace_facts(again), 0, "regenerable, exactly");
+		}
+		// Search finds it in the model's words, and nothing tier-2-shaped
+		// was ever asked
+		let hits = db.read().unwrap().search("anna", "paddle", 10);
+		let names: Vec<&str> = hits.iter().map(|h| h["name"].as_str().unwrap()).collect();
+		assert_eq!(
+			names,
+			["attic.jpg", "lake.jpg"],
+			"the two the model saw, same words, name as the tie"
+		);
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 0);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[tokio::test]
+	async fn a_rambling_look_is_refused_briefly_and_a_missing_thumb_is_retried() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new("What a lovely lake!".into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("look_refuse");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		let b3 = "44".repeat(32);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b3.clone(), fact("image", "lake.jpg", 100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		up.thumbs
+			.write()
+			.unwrap()
+			.insert(b3.clone(), b"jpeg".to_vec());
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_refusals), (1, 1));
+		{
+			let db = db.read().unwrap();
+			let j = db.judgment(&look::input_hash(&b3)).unwrap();
+			assert_eq!(j.refused(), Some("the reply wasn't JSON"));
+			assert!(db.get(&b3).unwrap().caption.is_empty(), "never made up");
+		}
+		// Fresh: not re-asked
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_refusals), (0, 0));
+		// Stale, and the model has learned manners: asked again, captioned
+		{
+			let mut db = db.write().unwrap();
+			let key = look::input_hash(&b3);
+			let mut stale = db.judgment(&key).unwrap().clone();
+			stale.when = 1;
+			db.remember(key, stale);
+			*up.look_reply.write().unwrap() = LOOKED.into();
+		}
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.look_calls, 1);
+		assert!(!db.read().unwrap().get(&b3).unwrap().caption.is_empty());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

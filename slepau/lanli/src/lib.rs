@@ -13,10 +13,14 @@
 //! exception to "never holds a byte", counted and size-capped — to the
 //! household embeddings endpoint, and near-dups cluster by stem and
 //! cosine. Every judgment is cached by input hash, every call budgeted
-//! and metered. Everything it knows is recomputable: a lost savefile is
-//! a re-sweep plus one semantic pass, never a loss — and a lanli with
-//! no model configured is still useful (the deterministic tiers and the
-//! stem clusters spend zero tokens, forever).
+//! and metered. The look shows each photo once to the small model for a
+//! caption and tags; told facts keep what people said in their own words;
+//! search ranks the asker's contents over all of it. Everything it
+//! derives is recomputable: a lost savefile is a re-sweep plus one
+//! semantic pass, never a loss — except what people told it, which rides
+//! the savefile whole — and a lanli with no model configured is still
+//! useful (the deterministic tiers and the stem clusters spend zero
+//! tokens, forever).
 
 // `serve` and friends say `use lanli::…`, which inside the crate resolves
 // only through this alias — same shape as media/auth.
@@ -27,14 +31,17 @@ use common::conf::Conf;
 pub mod clusters;
 pub mod db;
 pub mod ends;
+pub mod look;
 pub mod pass;
 pub mod proposals;
 pub mod rules;
+pub mod search;
 pub mod serve;
 pub mod socket;
 pub mod sweep;
 pub mod tier2;
 pub mod tier4;
+pub mod told;
 pub mod vectors;
 
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.

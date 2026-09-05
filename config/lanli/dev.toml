@@ -25,15 +25,22 @@ MEDIA_SOCKET="0.0.0.0:4003"
 
 # Tier 2's chat upstream (OpenAI-compatible /v1/chat/completions,
 # non-streaming) — the smaller/faster auxiliary model, tavla's
-# UPSTREAM_SMALL_URL shape. E.g. "http://llama-box:8080".
-#UPSTREAM_SMALL_URL=""
+# UPSTREAM_SMALL_URL shape. The look (photos, below) dials the same
+# box, so it has to see images (a llama-server with a multimodal model).
+UPSTREAM_SMALL_URL="http://rubendpc:8078"
 #TIER2_MODEL="household-small"
 # Model calls per sweep — the budget `status` shows.
 #TIER2_BUDGET="64"
 
+# The look (docs/lanli.md, "The look, told facts and search"): every photo
+# shown once to the small model as a JPEG thumb from media, for a caption,
+# tags, readable text, a when-guess. Cached by content hash, forever.
+# Looks per sweep — the budget `status` shows beside tier 2's.
+#LOOK_BUDGET="64"
+
 # The household's big model box: tier 3's /v1/embeddings and tier 4's
 # /v1/chat/completions live at the same base.
-#UPSTREAM_URL=""
+UPSTREAM_URL="http://tarak:8079"
 #EMBED_MODEL="household-embed"
 # The byte lease's size cap: content over this is skipped with a named,
 # cached reason (media answers 413 past it).

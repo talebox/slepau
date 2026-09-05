@@ -66,6 +66,11 @@ LANLI_URL="http://localhost:4009"
 LANLI_DB_PATH=".tmp/node/lanli.db.json"
 LANLI_CACHE_PATH=".tmp/node/lanli.cache.json"
 LANLI_DB_BACKUP_FOLDER=".tmp/node/lanli_back"
+# The librarian's models, tavla's shape: the small one sees photos (the
+# look) and judges listings; the big one embeds and judges the residue.
+# Unset means no calls — see config/lanli/dev.toml for every knob.
+LANLI_UPSTREAM_SMALL_URL="http://rubendpc:8078"
+LANLI_UPSTREAM_URL="http://tarak:8079"
 
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"

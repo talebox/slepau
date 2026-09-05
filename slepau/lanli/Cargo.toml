@@ -24,6 +24,8 @@ serde_json.workspace = true
 # and tier 3's byte lease (`/librarian/blob/…`, size-capped).
 reqwest.workspace = true
 
+# The look: a JPEG thumb rides the chat request as a data URL.
+base64.workspace = true
 # Tier 2/3's cache keys: judgments keyed by blake3(version ‖ input),
 # the same address family the blob store uses.
 blake3.workspace = true

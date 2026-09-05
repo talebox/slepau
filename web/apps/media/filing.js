@@ -23,7 +23,7 @@
  */
 
 /** Whether a group asks instead of proposing. */
-import { parseDate } from "chrono-node"
+import { parseDate, parse, casual } from "chrono-node"
 
 export const is_question = (group) => group?.kind === "question"
 
@@ -131,6 +131,55 @@ export const when_of = (text) => {
 	const days = new Date(Date.UTC(Number(y), month, 0)).getUTCDate()
 	if (day < 1 || day > days) return null
 	return `${y}-${mm}-${String(day).padStart(2, "0")}`
+}
+
+/**
+ * A when inside a whole sentence ("Diego's trip in july 1999 :)"), at the
+ * precision the words carry: the tidy shapes first, then a month or a
+ * season with a year, a year-month-day, a bare year — and chrono's casual
+ * reading ("two weeks ago", "yesterday") for the rest. `{date, words}`, or
+ * `null` when the sentence names no time the page can read; that's when
+ * the librarian is asked.
+ */
+export const when_in = (text) => {
+	const t = String(text ?? "").trim()
+	if (!t) return null
+	const named = t.match(/\b([A-Za-z]+)\.?,?\s+((?:19|20)\d{2})\b/) || t.match(/\b((?:19|20)\d{2})\s+([A-Za-z]+)\b/)
+	if (named) {
+		const date = when_of(named[0])
+		if (date) return { date, words: named[0] }
+	}
+	const ymd = t.match(/\b((?:19|20)\d{2})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?\b/)
+	if (ymd) {
+		const date = when_of(ymd[0])
+		if (date) return { date, words: ymd[0] }
+	}
+	// A full day spelled out inside the sentence ("july 4th 1999") beats a
+	// bare year
+	const spelled = parse(t)[0]
+	if (spelled && spelled.start.isCertain("day")) {
+		const day = spelled.start.date()
+		const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`
+		return { date, words: spelled.text }
+	}
+	const year = t.match(/\b((?:19|20)\d{2})\b/)
+	if (year) return { date: year[1], words: year[0] }
+	// The whole sentence as one date ("July 4th 1999"), then chrono's casual
+	// reading of a phrase inside it ("two weeks ago")
+	const whole = when_of(t)
+	if (whole) return { date: whole, words: t }
+	const r = casual.parse(t)[0]
+	if (r) {
+		const d = r.start
+		const day = d.date()
+		const y = day.getFullYear()
+		const mm = String(day.getMonth() + 1).padStart(2, "0")
+		const dd = String(day.getDate()).padStart(2, "0")
+		const relative = !d.isCertain("year") && !d.isCertain("month") && !d.isCertain("day")
+		const date = d.isCertain("day") || relative ? `${y}-${mm}-${dd}` : d.isCertain("month") ? `${y}-${mm}` : `${y}`
+		return { date, words: r.text }
+	}
+	return null
 }
 
 /** The accept body for a batch: the date, and the note only when there is one. */

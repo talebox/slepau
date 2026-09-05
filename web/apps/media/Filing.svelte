@@ -51,6 +51,7 @@
 		is_question,
 		batch_lead,
 		when_of,
+		when_in,
 		batch_answer,
 		dated_line,
 		WHEN_HINT,
@@ -71,7 +72,8 @@
 	let undoable = {};
 	/** What you've typed for each batch, by batch: {when, text}. */
 	let answers = {};
-	const NO_ANSWER = { when: "", text: "" };
+	/** `when`: the sentence; `read`: the librarian's reading of it, when asked. */
+	const NO_ANSWER = { when: "", read: null };
 	/** Rows shown per open group before "show more"; a dozen decides most. */
 	const PAGE_ROWS = 12;
 	/** How many rows each open group shows, by batch key. */
@@ -138,12 +140,38 @@
 	 */
 	async function accept_batch(g) {
 		if (busy) return;
-		const { when, text } = answer_of(g.batch);
-		const body = batch_answer(g.batch, when, text);
-		if (!body) {
-			notifications.addError("Say when — a year is enough.");
+		const { when, read } = answer_of(g.batch);
+		const sentence = when.trim();
+		if (!sentence) return;
+		// The page's own reading first; the librarian's only when it found
+		// none, and only once — a suggestion the next Save agrees to
+		let date = when_in(sentence)?.date ?? read?.date ?? null;
+		if (!date) {
+			busy = true;
+			try {
+				const r = await post_json("/lanli/when", { text: sentence });
+				if (r?.date) {
+					set_answer(g.batch, { read: { date: r.date } });
+					busy = false;
+					return;
+				}
+			} catch {
+				// no model, or it didn't answer — the note is still worth keeping
+			}
+			// Nothing names a when: keep the note on every file, the question stays
+			try {
+				const b3s = rows_of(g).map((r) => r.b3).filter(Boolean);
+				await post_json("/lanli/told", { b3s, text: sentence });
+				notifications.add("Kept. A year would place them.");
+				set_answer(g.batch, { when: "", read: null });
+				await load();
+			} catch (e) {
+				notifications.addError(String(e));
+			}
+			busy = false;
 			return;
 		}
+		const body = batch_answer(g.batch, date, sentence);
 		busy = true;
 		try {
 			const a = await post_json("/lanli/proposals/accept", body);
@@ -279,10 +307,6 @@
 					</div>
 				{/if}
 			{:else}
-				<p class="detail">
-					Nothing has moved — you decide. Filed things get one tap of Undo.
-				</p>
-
 				{#each list as g (g.batch)}
 					{@const open = !!expanded[g.batch]}
 					{@const hidden = hidden_count(g)}
@@ -379,26 +403,23 @@
 									<input
 										class="when"
 										type="text"
-										placeholder={WHEN_HINT}
+										placeholder="Say when, however you like — a year is enough. Anything else you say, I'll keep."
 										aria-label="When"
 										value={a.when}
-										on:input={(e) => set_answer(g.batch, { when: e.target.value })}
+										on:input={(e) => set_answer(g.batch, { when: e.target.value, read: null })}
 									/>
-									<input
-										class="note"
-										type="text"
-										placeholder="Say a word about them, if you like — I'll remember it"
-										aria-label="A word about them"
-										value={a.text}
-										on:input={(e) => set_answer(g.batch, { text: e.target.value })}
-									/>
-									<button type="submit" disabled={busy || !when_of(a.when)}>
-										That's when
-									</button>
+									<button type="submit" disabled={busy || !a.when.trim()}>Save</button>
 								</div>
 								{#if a.when.trim()}
+									{@const found = when_in(a.when)}
 									<p class="detail parsed">
-										{when_of(a.when) ? `Parsed: ${when_of(a.when)}` : "That's not a date I can read yet."}
+										{#if found}
+											Parsed: {found.date} — from “{found.words}”
+										{:else if a.read?.date}
+											I read that as {a.read.date}. Save again to agree.
+										{:else}
+											No when in that yet — Save keeps the note and asks me to read it.
+										{/if}
 									</p>
 								{/if}
 							</form>
@@ -738,10 +759,6 @@
 	}
 	.show-more {
 		margin: 0.5em 0 0;
-	}
-	.fields .note {
-		flex: 1 1 16em;
-		min-width: 0;
 	}
 	.fields button {
 		margin: 0;

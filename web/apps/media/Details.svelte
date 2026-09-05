@@ -25,7 +25,7 @@
   import { fetchE, fetchJson } from "@utils/network"
   import { user_claims } from "@stores/user"
   import { taken_label, day_of, ts_of_when, when_label, by_label, reads_label } from "./librarian"
-  import { when_of, WHEN_HINT } from "./filing"
+  import { when_of, when_in, WHEN_HINT } from "./filing"
   export let id = undefined
 
   $: _id = id || $editing_id$
@@ -63,6 +63,7 @@
   $: if (_id !== last_id) {
     last_id = _id
     more = false
+    offer_when = null
     query = ""
     query_typed = ""
     query_pending = false
@@ -208,12 +209,19 @@
   function clear_date() {
     patch_taken(null)
   }
+  function take_offer() {
+    const ts = ts_of_when(offer_when)
+    offer_when = null
+    if (ts !== undefined) patch_taken({ ts })
+  }
 
   // Telling the librarian, in your words (`POST /lanli/told`), and taking
   // a word back (`DELETE /lanli/told/{id}` — only your own; the server
   // says so if not).
   let tell_text = ""
   let telling = false
+  /** A when the last Tell carried, offered — never applied on its own. */
+  let offer_when = null
   async function tell() {
     const text = tell_text.trim()
     const b3 = media?.meta?.b3
@@ -222,6 +230,16 @@
     try {
       await fetchJson("/lanli/told", { body: { b3s: [b3], text } })
       tell_text = ""
+      // A when in the words? The page reads it; the librarian only when
+      // the page can't. Either way it's an offer, one tap away.
+      let found = when_in(text)?.date ?? null
+      if (!found) {
+        try {
+          const r = await fetchJson("/lanli/when", { body: { text } }).then((v) => v.json())
+          found = r?.date ?? null
+        } catch {}
+      }
+      offer_when = found
       await load_librarian(b3)
     } catch (e) {
       notifications.addError(`Couldn't tell the librarian: ${e}`)
@@ -428,6 +446,11 @@
                 <input placeholder="Who, where, when…" maxlength="2000" bind:value={tell_text} />
                 <button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
               </form>
+              {#if offer_when}
+                <button class="act offer" on:click={take_offer}
+                  >Set {offer_when} as the date</button
+                >
+              {/if}
             </dd>
           {/if}
         </dl>
@@ -965,6 +988,9 @@
     display: flex;
     gap: 6px;
     margin: 0;
+  }
+  .lines .offer {
+    margin: 0.3em 0 0;
   }
   .lines .tell input {
     flex: 1;

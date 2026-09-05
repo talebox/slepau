@@ -60,15 +60,52 @@ pub fn receipt_key(owner: &str) -> String { format!("{DATES}/{owner}") }
 /// The rules that make a row a question's (never a move).
 pub fn is_question_rule(rule: &str) -> bool { matches!(rule, "ask" | "flag" | "leave?") }
 
-/// A person's answer to a question card: `date` as `YYYY`, `YYYY-MM` or
+/// A person's answer to a card: `date` as `YYYY`, `YYYY-MM` or
 /// `YYYY-MM-DD` (a year is enough), `text` — what they said, kept in
-/// their words — and `yes` for a yes/no question.
+/// their words — `yes` for a yes/no question, and `to`, a place of their
+/// own ("resumes", "home/finances/taxes") that files the card there.
 #[derive(Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct Answer {
 	pub date: String,
 	pub text: String,
 	pub yes: Option<bool>,
+	pub to: String,
+}
+
+/// The tree's roots a person may name outright; anything else they say
+/// lands under `home/` — where the librarian files a person's things.
+const ROOTS: [&str; 2] = ["home", "photos"];
+
+/// A place as a person typed it, as a label under the tree: `tree/` and
+/// stray slashes off, `home/` on unless they named a root. `None` when
+/// nothing is left.
+pub fn place_of(raw: &str) -> Option<String> {
+	let raw = raw.trim();
+	let raw = raw.strip_prefix("tree/").unwrap_or(raw);
+	let label = crate::tier2::clean_label(raw);
+	if label.is_empty() || label.len() > 160 {
+		return None;
+	}
+	let root = label.split('/').next().unwrap_or_default();
+	Some(if ROOTS.contains(&root) {
+		label
+	} else {
+		format!("home/{label}")
+	})
+}
+
+/// Points every row at the person's place, by its own name — a question
+/// row becomes a filing, a filing changes folders.
+pub fn retarget(db: &DB, rows: &mut [Proposal], place: &str) {
+	let mut taken = BTreeSet::new();
+	for row in rows.iter_mut() {
+		let name = db
+			.get(&row.b3)
+			.map(|f| f.name.clone())
+			.unwrap_or_else(|| row.from.rsplit('/').next().unwrap_or(&row.from).to_string());
+		row.to = self::place(&mut taken, &format!("tree/{place}"), &name, &row.b3);
+	}
 }
 
 /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` → seconds since epoch at noon UTC; a
@@ -208,6 +245,22 @@ pub struct CardMeta {
 	pub judged: String,
 	/// The names the model saw, a sample.
 	pub listing: Vec<String>,
+	/// Where these came from, for a person ([`Group::from_line`]).
+	pub from: String,
+}
+
+/// The field a question's answer wants — as a hint for the page. A
+/// yes/no belongs to the folder guard alone: the model's yes_no on an
+/// either/or question would meet two buttons that answer neither.
+fn asked(q: Question) -> Question {
+	if q.answer == "yes_no" {
+		Question {
+			answer: "name".into(),
+			..q
+		}
+	} else {
+		q
+	}
 }
 
 /// One derivation: the rows, and each card's meta by group id.
@@ -322,6 +375,7 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 		taken: &mut taken,
 		now,
 		out: &mut out,
+		from: String::new(),
 	};
 	for (id, g) in db.groups() {
 		if places.beneath(id) {
@@ -330,6 +384,7 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 		let Some((j, _)) = db.group_judgment(g) else {
 			continue;
 		};
+		ctx.from = g.from_line();
 		let what = j.what().unwrap_or_default();
 		let why = j
 			.reason()
@@ -354,10 +409,10 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 				}
 			},
 			Some(Verdict::Ask) => {
-				let q = j.question().unwrap_or_else(|| Question {
+				let q = asked(j.question().unwrap_or_else(|| Question {
 					text: "What are these, and when?".into(),
 					answer: "date".into(),
-				});
+				}));
 				ctx.question_rows(g, &g.members, "ask", id, &why);
 				ctx.card(
 					id,
@@ -426,10 +481,10 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 							ctx.card(&pid, "action", &pwhat, &pwhat, None, None, id, &plisting);
 						},
 						Verdict::Ask => {
-							let q = part.question.clone().unwrap_or_else(|| Question {
+							let q = asked(part.question.clone().unwrap_or_else(|| Question {
 								text: "What are these, and when?".into(),
 								answer: "date".into(),
-							});
+							}));
 							ctx.question_rows(g, &members, "ask", &pid, &pwhat);
 							ctx.card(
 								&pid,
@@ -506,6 +561,8 @@ struct Ctx<'a> {
 	taken: &'a mut BTreeSet<String>,
 	now: u64,
 	out: &'a mut Derived,
+	/// The group at hand's from line — every card it yields wears it.
+	from: String,
 }
 
 impl Ctx<'_> {
@@ -613,6 +670,7 @@ impl Ctx<'_> {
 			when_guess,
 			judged: judged.to_string(),
 			listing: listing.to_vec(),
+			from: self.from.clone(),
 		});
 	}
 }
@@ -845,12 +903,21 @@ impl DB {
 					"kind": kind,
 					"what": meta.what,
 					"why": why,
+					"from": meta.from,
 					"count": sure.len(),
 					"sample": sure.iter().take(5).map(row).collect::<Vec<_>>(),
 					"rows": sure.iter().take(ROWS_CAP).map(row).collect::<Vec<_>>(),
 					"more": sure.len() > ROWS_CAP,
 					"unsure": unsure.iter().map(row).collect::<Vec<_>>(),
 				});
+				// What the person last said back on this card — it came back
+				// anyway, so they see the librarian heard them
+				if let Some(a) = self.answers().get(batch)
+					&& a.state == AnswerState::Answered
+					&& !a.text.is_empty()
+				{
+					g["said"] = json!(a.text);
+				}
 				if kind == "question" {
 					let q = meta.question.clone().unwrap_or_else(|| Question {
 						text: "What are these, and when?".into(),
@@ -1050,6 +1117,60 @@ mod tests {
 
 	fn filed(label: &str, confidence: f64, reason: &str) -> Value {
 		json!({ "what": reason, "verdict": "file", "label": label, "confidence": confidence, "reason": reason })
+	}
+
+	#[test]
+	fn a_place_of_your_own_lands_under_home_unless_you_named_a_root() {
+		assert_eq!(place_of("resumes").as_deref(), Some("home/resumes"));
+		assert_eq!(place_of(" tree/home/x/ ").as_deref(), Some("home/x"));
+		assert_eq!(place_of("photos/2019").as_deref(), Some("photos/2019"));
+		assert_eq!(
+			place_of("finances/../taxes").as_deref(),
+			Some("home/finances/taxes"),
+			"no climbing"
+		);
+		assert_eq!(place_of(""), None);
+		assert_eq!(place_of("/"), None);
+		assert_eq!(place_of("tree/"), None);
+	}
+
+	#[test]
+	fn retarget_points_every_row_at_the_place_by_its_own_name() {
+		let db = DB::default();
+		let row = |id: &str, from: &str| Proposal {
+			id: id.into(),
+			b3: format!("b3_{id}"),
+			from: from.into(),
+			to: "tree/home/taxes/a.pdf".into(),
+			..Default::default()
+		};
+		let mut rows = vec![
+			row("1", "hosts/x/a.pdf"),
+			row("2", "hosts/y/a.pdf"),
+			row("3", "b.pdf"),
+		];
+		retarget(&db, &mut rows, "home/letters/2019");
+		assert_eq!(rows[0].to, "tree/home/letters/2019/a.pdf");
+		assert!(
+			rows[1].to.starts_with("tree/home/letters/2019/a") && rows[1].to != rows[0].to,
+			"a clash takes the suffix: {}",
+			rows[1].to
+		);
+		assert_eq!(rows[2].to, "tree/home/letters/2019/b.pdf");
+	}
+
+	#[test]
+	fn a_yes_no_from_the_model_is_shown_as_a_name() {
+		let q = asked(Question {
+			text: "A paper to keep, or one you read once?".into(),
+			answer: "yes_no".into(),
+		});
+		assert_eq!(q.answer, "name", "two buttons answer neither");
+		let q = asked(Question {
+			text: "When?".into(),
+			answer: "date".into(),
+		});
+		assert_eq!(q.answer, "date");
 	}
 
 	/// Two dated photos, a judged dir of two texts (sure), one unsure text

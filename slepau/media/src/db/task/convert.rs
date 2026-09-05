@@ -692,13 +692,15 @@ fn transcode_video(
 		// Export a single frame as an image — one pass, scaling included
 		command.args(["-frames:v", "1"]);
 		command.args(["-f", "image2"]);
-		command.args([
-			"-c:v",
-			v._type
-				.as_deref()
-				.and_then(|t| t.split('/').last())
-				.unwrap_or("webp"),
-		]);
+		// The encoder by the type's subtype — except that ffmpeg's JPEG
+		// encoder answers to `mjpeg`; there is no `jpeg`, and a poster asked
+		// for as image/jpeg (the librarian's strict thumb) used to fail on it
+		let still = match v._type.as_deref().and_then(|t| t.split('/').last()) {
+			Some("jpeg") | Some("jpg") => "mjpeg",
+			Some(sub) => sub,
+			None => "webp",
+		};
+		command.args(["-c:v", still]);
 		command.arg(path_part);
 		// A storyboard sheet samples the whole media, a frame grab is one seek
 		let timeout = match v.sprite {
@@ -1418,6 +1420,45 @@ mod test {
 		)
 		.expect("waveform failed");
 		assert_eq!(dims_of(&path), (500, 200));
+	}
+
+	#[test]
+	/// The librarian's strict thumb of a video is a JPEG frame — ffmpeg's
+	/// encoder for it is `mjpeg`, and asking for `jpeg` used to fail every
+	/// poster the look wanted.
+	#[test]
+	fn a_jpeg_poster_grabs_a_frame() {
+		let dir = temp_dir("jpeg_poster");
+		let video = dir.join("v.mp4");
+		if !ffmpeg_makes(
+			&[
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc=duration=2:size=320x240:rate=10",
+				"-c:v",
+				"libx264",
+				"-pix_fmt",
+				"yuv420p",
+			],
+			&video,
+		) {
+			return;
+		}
+		let mut meta = FileMeta::from_path(&video);
+		meta.probe = probe::probe_path(&video, &meta._type, None);
+		let converted = transcode_video(
+			&meta,
+			&version("type=image/jpeg&ss=1&strict=1&max=160_2"),
+			&video,
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+			1,
+		);
+		let (_, out, path) = converted.expect("a jpeg poster");
+		assert_eq!(out._type, "image/jpeg", "{out:?}");
+		assert_eq!(FileMeta::from_path(&path)._type, "image/jpeg");
 	}
 
 	#[test]

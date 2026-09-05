@@ -157,6 +157,10 @@ fn user_routes(prefix: &str) -> Router {
 	Router::new()
 		.route(&format!("{prefix}/proposals"), get(ends::proposals))
 		.route(
+			&format!("{prefix}/proposals/reply"),
+			post(ends::proposals_reply),
+		)
+		.route(
 			&format!("{prefix}/proposals/accept"),
 			post(ends::proposals_accept),
 		)

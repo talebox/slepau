@@ -81,6 +81,23 @@ pub struct Group {
 impl Group {
 	pub fn is_dir(&self) -> bool { matches!(self.kind, Provenance::Dir { .. }) }
 
+	/// Where these came from, for a person: "dropped by hand, Sep 4 2026",
+	/// "laptop · old/tmp", "one by one, Sep 4 2026".
+	pub fn from_line(&self) -> String {
+		let day = day_line(self.created);
+		match &self.kind {
+			Provenance::Drop { path, .. } if path.is_empty() => {
+				format!("dropped by hand, {day}")
+			},
+			Provenance::Drop { path, .. } => format!("{path}/ in a drop, {day}"),
+			Provenance::Chain { .. } => format!("one by one, {day}"),
+			Provenance::Dir { path } => match path.strip_prefix("hosts/") {
+				Some(rest) => rest.replacen('/', " · ", 1),
+				None => path.clone(),
+			},
+		}
+	}
+
 	/// The one line the prompt and a card open with: what kind of together
 	/// this is, and how big.
 	pub fn label(&self) -> String {
@@ -124,6 +141,15 @@ pub fn clock_line(secs: u64) -> String {
 		rest / 3600,
 		(rest % 3600) / 60
 	)
+}
+
+/// "Sep 4 2026" — the day a card says its files arrived.
+pub fn day_line(secs: u64) -> String {
+	const MONTHS: [&str; 12] = [
+		"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+	];
+	let (y, m, d) = crate::rules::civil_ymd(secs);
+	format!("{} {d} {y}", MONTHS[(m.clamp(1, 12) - 1) as usize])
 }
 
 /// The groups in the current facts and dirs, by id.
@@ -353,6 +379,59 @@ mod tests {
 	use crate::db::{DirInfo, Facts};
 
 	const T: u64 = 1_756_382_400; // 2026-08-28 12:00 UTC
+
+	#[test]
+	fn a_from_line_reads_like_a_person_says_it() {
+		let g = |kind| Group {
+			id: "g".into(),
+			kind,
+			owners: Default::default(),
+			members: vec![],
+			parent: None,
+			children: vec![],
+			total_files: 1,
+			depth: 0,
+			created: T,
+		};
+		assert_eq!(
+			g(Provenance::Drop {
+				batch: "b".into(),
+				path: String::new()
+			})
+			.from_line(),
+			"dropped by hand, Aug 28 2025"
+		);
+		assert_eq!(
+			g(Provenance::Drop {
+				batch: "b".into(),
+				path: "scans".into()
+			})
+			.from_line(),
+			"scans/ in a drop, Aug 28 2025"
+		);
+		assert_eq!(
+			g(Provenance::Chain {
+				owner: "anna".into()
+			})
+			.from_line(),
+			"one by one, Aug 28 2025"
+		);
+		assert_eq!(
+			g(Provenance::Dir {
+				path: "hosts/laptop/old/tmp".into()
+			})
+			.from_line(),
+			"laptop · old/tmp"
+		);
+		assert_eq!(
+			g(Provenance::Dir {
+				path: "hosts/laptop".into()
+			})
+			.from_line(),
+			"laptop"
+		);
+		assert_eq!(day_line(0), "Jan 1 1970");
+	}
 
 	fn dropped(name: &str, drop: &str, path: &str, created: u64) -> Facts {
 		Facts {

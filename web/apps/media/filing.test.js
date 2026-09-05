@@ -25,7 +25,15 @@ import {
 	left_label,
 	is_question,
 	split_count,
-	batch_lead,
+	count_line,
+	names_line,
+	lead_of,
+	hint_of,
+	place_in,
+	place_shown,
+	place_answer,
+	reply_body,
+	ext_of,
 	when_of,
 	batch_answer,
 	dated_line,
@@ -74,19 +82,108 @@ test("the strip asks, wants, or both", () => {
 	)
 })
 
-test("a batch's headline bolds what came in together and keeps the rest", () => {
-	assert.deepEqual(batch_lead(batch), {
-		n: "27",
-		noun: "scans",
-		rest: "a lake, a goose, sushi; most look like the 1990s.",
+test("a card counts the way a person does: PDFs, pictures, files", () => {
+	const pdfs = {
+		count: 2,
+		rows: [
+			{ id: "a", name: "2025-Form-5498.pdf", kind: "document" },
+			{ id: "b", name: "2022-Form-5498.pdf", kind: "document" },
+		],
+	}
+	assert.deepEqual(count_line(pdfs), { n: "2", noun: "PDFs" })
+	assert.deepEqual(count_line({ count: 1, rows: [{ id: "a", name: "cv.pdf", kind: "document" }] }), {
+		n: "1",
+		noun: "PDF",
 	})
-	assert.deepEqual(batch_lead({ count: 3, why: "a beach, maybe." }), {
-		n: "3",
-		noun: "files",
-		rest: "a beach, maybe.",
+	assert.deepEqual(count_line(batch), { n: "27", noun: "pictures" }, "pictures over JPGs")
+	assert.deepEqual(count_line({ count: 1, rows: [{ id: "a", name: "x.jpg", kind: "image" }] }), {
+		n: "1",
+		noun: "picture",
 	})
-	assert.deepEqual(batch_lead({ count: 1 }), { n: "1", noun: "file", rest: "" })
-	assert.deepEqual(batch_lead({ rows: [{}, {}] }), { n: "2", noun: "files", rest: "" })
+	assert.deepEqual(
+		count_line({ count: 2, rows: [{ id: "a", name: "x.pdf", kind: "document" }, { id: "b", name: "y.docx", kind: "document" }] }),
+		{ n: "2", noun: "documents" },
+		"mixed extensions, one kind",
+	)
+	assert.deepEqual(
+		count_line({ count: 3, rows: [{ id: "a", name: "x.pdf", kind: "document" }, { id: "b", name: "y.mp3", kind: "audio" }] }),
+		{ n: "3", noun: "files" },
+	)
+	assert.deepEqual(count_line({ count: 1 }), { n: "1", noun: "file" })
+	assert.deepEqual(count_line({ rows: [{}, {}] }), { n: "2", noun: "files" })
+	assert.equal(ext_of("IMG_9664.CR2"), "CR2")
+	assert.equal(ext_of("notes"), "")
+})
+
+test("the names line shows a few and counts the rest", () => {
+	assert.equal(
+		names_line({ count: 5, rows: [{ name: "a.pdf" }, { name: "b.pdf" }, { name: "c.pdf" }, { name: "d.pdf" }] }),
+		"a.pdf · b.pdf · c.pdf +2 more",
+	)
+	assert.equal(names_line({ count: 1, rows: [{ name: "cv.pdf" }] }), "cv.pdf")
+	assert.equal(names_line({ count: 0, rows: [] }), "")
+})
+
+test("a lead says how many, where to, and where from — never 'came in together'", () => {
+	assert.deepEqual(lead_of({ ...groups[1], rows: [{ id: "a", name: "x.jpg", kind: "image" }], from: "laptop · flat" }), {
+		n: "12",
+		noun: "pictures",
+		to: "home/apartment-2021",
+		from: "laptop · flat",
+	})
+	const q = lead_of({ ...batch, from: "dropped by hand, Sep 4 2026" })
+	assert.equal(q.to, "", "a question proposes no place")
+	assert.equal(q.from, "dropped by hand, Sep 4 2026")
+	assert.doesNotMatch(JSON.stringify(q), /came in together/)
+})
+
+test("the field's hint follows what the card asks for", () => {
+	assert.match(hint_of({ kind: "action" }), /^Not there\?/)
+	assert.match(hint_of({ kind: "question", answer: { type: "date" } }), /^When was this\?/)
+	assert.match(hint_of({ kind: "question", answer: { type: "label" } }), /^Where should it go\?/)
+	assert.match(hint_of({ kind: "question", answer: { type: "name" } }), /say where it goes/)
+})
+
+test("a place is read out of what a person types, and only a place", () => {
+	assert.deepEqual(place_in("put it in resumes"), { place: "resumes", words: "put it in resumes" })
+	assert.deepEqual(place_in("Put them under finances/taxes please."), {
+		place: "finances/taxes",
+		words: "Put them under finances/taxes please",
+	})
+	assert.equal(place_in("this goes in the insurance folder")?.place, "insurance")
+	assert.equal(place_in("move to resumes")?.place, "resumes")
+	assert.equal(place_in("home/finances/taxes")?.place, "home/finances/taxes", "a slashed path is a place")
+	assert.equal(place_in("tree/home/x/")?.place, "home/x")
+	assert.equal(place_in("-> home/x")?.place, "home/x")
+	assert.equal(place_in("in resumes")?.place, "resumes")
+	assert.equal(
+		place_in("these are Diego's, put them in home/photos/2019 :)")?.place,
+		undefined,
+		"a trailing smiley is not part of a path, and the sentence isn't only a place",
+	)
+	assert.equal(place_in("these are Diego's, put them in home/photos/2019")?.place, "home/photos/2019")
+	assert.equal(place_in("resumes"), null, "one word is not a place unless asked where")
+	assert.equal(place_in("resumes", true)?.place, "resumes")
+	assert.equal(place_in("1999", true), null, "a year is never a place")
+	assert.equal(place_in("Diego sleeping lol"), null)
+	assert.equal(place_in("I put these in 2019 in the attic"), null, "a when inside a story")
+	assert.equal(place_in("yes"), null)
+	assert.equal(place_in(""), null)
+	assert.equal(place_shown("resumes"), "home/resumes")
+	assert.equal(place_shown("tree/home/x/"), "home/x")
+	assert.equal(place_shown("photos/2019"), "photos/2019", "a root stays a root")
+	assert.equal(place_shown(""), "")
+	assert.deepEqual(place_answer("part/x", "resumes"), {
+		group: "part/x",
+		batch: "part/x",
+		answer: { to: "resumes" },
+	})
+	assert.deepEqual(place_answer("part/x", "resumes", " mine "), {
+		group: "part/x",
+		batch: "part/x",
+		answer: { to: "resumes", text: "mine" },
+	})
+	assert.deepEqual(reply_body("part/x", " not taxes "), { group: "part/x", batch: "part/x", text: "not taxes" })
 })
 
 test("a date is a year, a month or a day — tidied, or refused", () => {

@@ -24,7 +24,7 @@
 	 * back date them (`PATCH /media/media/{id}`, still as you), and the
 	 * Undo is the `undo_ops` the same reply carries.
 	 */
-	import { onMount } from "svelte";
+	import { onMount, onDestroy } from "svelte";
 	import { slide } from "svelte/transition";
 	import { fetchE, fetchJson } from "@utils/network";
 	import { bytes_to_pretty } from "@utils/utils";
@@ -51,13 +51,17 @@
 		is_question,
 		is_receipt,
 		is_yes_no,
-		batch_lead,
-		when_of,
+		lead_of,
+		names_line,
+		hint_of,
+		place_in,
+		place_shown,
+		place_answer,
+		reply_body,
 		when_in,
 		without,
 		batch_answer,
 		dated_line,
-		WHEN_HINT,
 	} from "./filing";
 
 	/** The groups, `undefined` while asking, `null` when nobody answered. */
@@ -85,31 +89,37 @@
 	const set_answer = (batch, part) =>
 		(answers = { ...answers, [batch]: { ...answer_of(batch), ...part } });
 
+	/** One word is a place when the librarian asked where. */
+	const bare_ok = (g) => g?.answer?.type === "label";
 	/**
 	 * The librarian reads the sentence one second after typing stops — and
-	 * only when the page's own parser found no when in it. Its reading
-	 * shows under the field as a suggestion; Save is what agrees to it.
+	 * only when the page's own parser found neither a when nor a where in
+	 * it. Its reading shows under the field as a suggestion; Save is what
+	 * agrees to it.
 	 */
 	let read_timers = {};
-	function typed(batch, when) {
+	function typed(g, when) {
+		const batch = g.batch;
 		set_answer(batch, { when, read: null });
 		clearTimeout(read_timers[batch]);
 		const sentence = when.trim();
-		if (!sentence || when_in(sentence)) return;
+		if (!sentence || when_in(sentence) || place_in(sentence, bare_ok(g))) return;
 		read_timers[batch] = setTimeout(async () => {
 			set_answer(batch, { read: { reading: true } });
-			let date = null;
-			let note = null;
+			let read = { date: null, place: null, note: null, asked: true };
 			try {
 				const r = await post_json("/lanli/when", { text: sentence });
-				date = r?.date ?? null;
-				note = r?.note ?? null;
+				read = {
+					date: r?.date ?? null,
+					place: r?.place ?? null,
+					note: r?.note ?? null,
+					asked: true,
+				};
 			} catch {
-				// no model, or it didn't answer: nothing read, the note still keeps
+				// no model, or it didn't answer: nothing read, the words still keep
 			}
 			// Still the same sentence? Typing on invalidates the reading.
-			if (answer_of(batch).when.trim() === sentence)
-				set_answer(batch, { read: { date, note, asked: true } });
+			if (answer_of(batch).when.trim() === sentence) set_answer(batch, { read });
 		}, 1000);
 	}
 	/** Peeks by row id: {open, loading, text, binary, more, error}. */
@@ -118,6 +128,11 @@
 	let whys = {};
 	/** Thumbs that answered with nothing (a 204, a build that failed) — glyph instead. */
 	let no_thumb = new Set();
+	/** A card's contact sheet: the first few rows a thumb can show. */
+	const sheet_of = (g) =>
+		(g.sample ?? g.rows ?? [])
+			.filter((r) => has_thumb(r.kind) && r.media && !no_thumb.has(r.id))
+			.slice(0, 6);
 
 	const get_json = (path) => fetchE(path).then((r) => r.json());
 	const post_json = (path, body) => fetchJson(path, { body }).then((r) => r.json());
@@ -136,7 +151,14 @@
 		// The passed-on list is a side note: empty or failing, it just hides.
 		left = await get_json("/lanli/left").then(left_of, () => []);
 	}
-	onMount(load);
+	// A reply comes back as a fresh card once the librarian has thought
+	// again — seconds to a minute — so the page looks in now and then
+	let poll;
+	onMount(() => {
+		load();
+		poll = setInterval(load, 20_000);
+	});
+	onDestroy(() => clearInterval(poll));
 
 	/**
 	 * The one-accept path (shared as a contract with tavla's review tool):
@@ -165,53 +187,64 @@
 	}
 
 	/**
-	 * A batch's one answer: the date (a year is enough) and maybe a word.
-	 * The ops that come back are dates, run as you; the reply's `undo_ops`
-	 * are the way back.
+	 * The one field's Save, on any card. What the page (or the librarian)
+	 * read out of the words decides: a place files the card there, as
+	 * you — the librarian's place overruled, the unsure tail included; a
+	 * date, on a question, dates the members; anything else is a word back
+	 * — the card comes down and the librarian thinks again with your words
+	 * in front of it.
 	 */
-	async function accept_batch(g) {
+	async function answer(g) {
 		if (busy) return;
 		const { when, read } = answer_of(g.batch);
 		const sentence = when.trim();
 		if (!sentence) return;
-		// Save agrees to what the field shows: the page's own reading, else
-		// the librarian's. Nothing shown means the button said "Keep the note".
-		const found = when_in(sentence);
-		const date = found?.date ?? read?.date ?? null;
-		// The note is the what: the sentence without its time words
-		const note = found ? without(sentence, found.words) : (read?.note ?? sentence);
-		if (!date) {
-			busy = true;
-			// Nothing names a when: the note is still an answer — kept on
-			// every file, read by the librarian next time, and the card closes
-			try {
-				await post_json("/lanli/proposals/accept", {
-					group: g.batch,
-					answer: { text: note },
-				});
-				notifications.add("Kept.");
-				set_answer(g.batch, { when: "", read: null });
-				await load();
-			} catch (e) {
-				notifications.addError(String(e));
-			}
-			busy = false;
-			return;
-		}
-		const body = batch_answer(g.batch, date, note);
+		const found_place = place_in(sentence, bare_ok(g));
+		const place = found_place?.place ?? read?.place ?? null;
+		const found_when = when_in(sentence);
+		const date = is_question(g) ? (found_when?.date ?? read?.date ?? null) : null;
 		busy = true;
 		try {
-			const a = await post_json("/lanli/proposals/accept", body);
-			const done = await run_ops(a.ops, post_json, patch_json);
-			undoable = {
-				...undoable,
-				[g.batch]: {
-					title: group_title(g),
-					dated: done.dated,
-					undo_ops: a.undo_ops ?? [],
-				},
-			};
-			notifications.add(dated_line(done));
+			if (place) {
+				// The note is the sentence without its place words — nothing
+				// when that was all it said
+				const rest = found_place ? without(sentence, found_place.words) : (read?.note ?? "");
+				const note = found_place && found_place.words === sentence ? "" : rest;
+				const a = await post_json(
+					"/lanli/proposals/accept",
+					place_answer(g.batch, place, note),
+				);
+				const done = await run_ops(a.ops, post_json);
+				undoable = {
+					...undoable,
+					[g.batch]: { title: place_shown(place), filed: done.filed, seqs: done.seqs, ids: a.ids },
+				};
+				notifications.add(
+					done.skipped.length
+						? `Filed ${done.filed} — ${done.skipped.length} stayed put (their names were taken).`
+						: `Filed ${done.filed} → ${place_shown(place)}.`,
+				);
+			} else if (date) {
+				const note = found_when ? without(sentence, found_when.words) : (read?.note ?? sentence);
+				const a = await post_json(
+					"/lanli/proposals/accept",
+					batch_answer(g.batch, date, note),
+				);
+				const done = await run_ops(a.ops, post_json, patch_json);
+				undoable = {
+					...undoable,
+					[g.batch]: {
+						title: group_title(g),
+						dated: done.dated,
+						undo_ops: a.undo_ops ?? [],
+					},
+				};
+				notifications.add(dated_line(done));
+			} else {
+				await post_json("/lanli/proposals/reply", reply_body(g.batch, sentence));
+				notifications.add("Got it — I'll think again.");
+			}
+			set_answer(g.batch, { when: "", read: null });
 		} catch (e) {
 			notifications.addError(String(e));
 		}
@@ -373,7 +406,16 @@
 							{/if}
 						</div>
 					{:else}
+						{@const lead = lead_of(g)}
+						{@const a = answers[g.batch] ?? NO_ANSWER}
+						{@const found_when = when_in(a.when)}
+						{@const found_place = place_in(a.when, bare_ok(g))}
+						{@const sheet = sheet_of(g)}
+						{@const names = names_line(g)}
 					<div class="entry" transition:slide>
+						<!-- The head is the decision: what, how many, where it would go,
+						     where it came from, and the librarian's one sentence about
+						     it — enough to say yes without opening a thing. -->
 						<div class="head">
 							<button
 								class="chevron"
@@ -391,27 +433,21 @@
 								on:click={() => toggle(g.batch)}
 								on:keydown={(e) => e.key === "Enter" && toggle(g.batch)}
 							>
-								{#if is_question(g)}
-									{@const lead = batch_lead(g)}
-									<!-- The librarian asking, not proposing: what came in
-									     together, and why it thinks so. -->
-									<b>{lead.n} {lead.noun}</b> came in together{lead.rest
-										? ` — ${lead.rest}`
-										: ""}
-								{:else}
-									{#if g.count}
-										{g.count.toLocaleString()}
-										{g.count === 1 ? "file" : "files"}
-									{:else}
-										{g.unsure?.length ?? 0} it's not so sure about
+								<div class="title">
+									<b>{lead.n} {lead.noun}</b>
+									{#if lead.to}
+										→ <b>{lead.to}</b>
 									{/if}
-									→ <b>{group_title(g)}</b>
-									{#if g.why}<span class="detail"> · {g.why}</span>{/if}
+									{#if lead.from}<span class="detail"> · {lead.from}</span>{/if}
 									{#if g.count && g.unsure?.length}
 										<span class="detail">
 											· and {g.unsure.length} it's not so sure about
 										</span>
 									{/if}
+								</div>
+								{#if g.what}<div class="what">{g.what}</div>{/if}
+								{#if g.why && g.why !== g.what && !is_question(g)}
+									<div class="detail">{g.why}</div>
 								{/if}
 							</div>
 							<div class="acts">
@@ -434,51 +470,56 @@
 							</div>
 						</div>
 
+						<!-- The contact sheet: a glance at what's inside, and the names -->
+						{#if sheet.length || names}
+							<div class="sheet">
+								{#each sheet as r (r.id)}
+									<button class="thumb" title={r.name} on:click={() => open_stage(r)}>
+										<img
+											src={thumb_src(r.media, r.kind)}
+											alt=""
+											loading="lazy"
+											on:error={() => (no_thumb = new Set(no_thumb).add(r.id))}
+										/>
+									</button>
+								{/each}
+								{#if names}<span class="names detail">{names}</span>{/if}
+							</div>
+						{/if}
+
+						{#if g.said}
+							<p class="said detail">You said: “{g.said}”</p>
+						{/if}
+
 						{#if is_yes_no(g)}
 							<div class="ask fr fac">
-								<span class="detail" style="flex-grow:1">{g.question}</span>
+								<span class="question" style="flex-grow:1">{g.question}</span>
 								<button disabled={busy} on:click={() => answer_yes(g, true)}>Yes, leave it</button>
 								<button class="quiet" disabled={busy} on:click={() => answer_yes(g, false)}>
 									No, look closer
 								</button>
 							</div>
-						{:else if is_question(g)}
-							{@const a = answers[g.batch] ?? NO_ANSWER}
-							{@const found = when_in(a.when)}
-							{@const sheet = (g.sample ?? g.rows ?? [])
-								.filter((r) => has_thumb(r.kind) && r.media && !no_thumb.has(r.id))
-								.slice(0, 6)}
-							{#if sheet.length}
-								<div class="sheet">
-									{#each sheet as r (r.id)}
-										<button class="thumb" title={r.name} on:click={() => open_stage(r)}>
-											<img
-												src={thumb_src(r.media)}
-												alt=""
-												loading="lazy"
-												on:error={() => (no_thumb = new Set(no_thumb).add(r.id))}
-											/>
-										</button>
-									{/each}
-								</div>
-							{/if}
-							<!-- The one question, and the one answer: a year is enough, a
-							     month is nicer, a day is welcome — one field takes all three. -->
-							<form class="ask" on:submit|preventDefault={() => accept_batch(g)}>
-								<!-- <p class="question">
-									{group_title(g)}
-									{#if g.when_guess}
-										<span class="detail">— , I'd guess</span>
-									{/if}
-								</p> -->
+						{:else}
+							<!-- One field on every card: the question's answer, a place of
+							     your own, or a word back — the line under it says which
+							     the page read. -->
+							<form class="ask" on:submit|preventDefault={() => answer(g)}>
+								{#if is_question(g)}
+									<p class="question">
+										{g.question}
+										{#if g.when_guess}
+											<span class="detail">I'd guess {g.when_guess}.</span>
+										{/if}
+									</p>
+								{/if}
 								<div class="fields">
 									<input
 										class="when"
 										type="text"
-										placeholder="I'd guess {g.when_guess}? Any notes...?"
-										aria-label="When"
+										placeholder={hint_of(g)}
+										aria-label="Your answer"
 										value={a.when}
-										on:input={(e) => typed(g.batch, e.target.value)}
+										on:input={(e) => typed(g, e.target.value)}
 									/>
 									<button type="submit" disabled={busy || !a.when.trim() || a.read?.reading}>
 										Save
@@ -486,14 +527,18 @@
 								</div>
 								{#if a.when.trim()}
 									<p class="detail parsed">
-										{#if found}
-											{found.date} · “{without(a.when, found.words)}”
+										{#if found_place}
+											→ {place_shown(found_place.place)} · Save files {lead.n === "1" ? "it" : "them"} there
+										{:else if found_when && is_question(g)}
+											{found_when.date} · “{without(a.when, found_when.words)}”
 										{:else if a.read?.reading}
 											Reading…
-										{:else if a.read?.date}
+										{:else if a.read?.place}
+											→ {place_shown(a.read.place)} · Save files {lead.n === "1" ? "it" : "them"} there
+										{:else if a.read?.date && is_question(g)}
 											{a.read.date} · “{a.read.note}”
-										{:else if a.read?.asked}
-											No date in that — saving keeps the note.
+										{:else if a.read?.asked || found_when}
+											Save keeps that — I'll think again.
 										{:else}
 											…
 										{/if}
@@ -521,7 +566,7 @@
 												on:click={() => open_stage(row)}
 											>
 												<img
-													src={thumb_src(row.media)}
+													src={thumb_src(row.media, row.kind)}
 													alt=""
 													loading="lazy"
 													on:error={() =>
@@ -823,16 +868,34 @@
 		min-width: 0;
 		box-sizing: border-box;
 	}
+	.title {
+		line-height: 1.35;
+	}
+	.what {
+		margin-top: 0.15em;
+	}
+	/* The sheet: a few thumbs and the names, wrapping on a phone */
 	.sheet {
 		display: flex;
-		gap: 6px;
-		padding: 0.4em 0.7em 0.2em;
-		overflow-x: auto;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
+		padding: 0.4em 0.7em;
+		border-top: 1px solid var(--border);
 	}
 	.sheet .thumb {
 		width: 56px;
 		height: 56px;
 		flex: none;
+	}
+	.sheet .names {
+		flex: 1 1 12em;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+	.said {
+		margin: 0;
+		padding: 0.3em 0.7em 0;
 	}
 	.parsed {
 		margin: 0.2em 0 0;

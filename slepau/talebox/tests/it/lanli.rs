@@ -503,7 +503,9 @@ async fn stub_chat(
 		);
 		stub.big_calls.fetch_add(1, Ordering::SeqCst);
 		stub.big_saw.lock().unwrap().push_str(user);
-		if user.contains("Scan-R1") {
+		if user.contains("Tax-Letter") {
+			r#"{"what": "a scanned tax letter", "verdict": "file", "label": "home/taxes", "confidence": 0.9, "reason": "A letter from the tax office."}"#
+		} else if user.contains("Scan-R1") {
 			ASKED
 		} else if user.contains("main.go") || user.contains("one by one") {
 			// (The paste has no name of its own — its group reads "one by
@@ -1092,6 +1094,54 @@ fn a_drop_of_undated_scans_is_one_question() {
 		"no date to file by yet: {cards}"
 	);
 
+	// A word back, first: the rows come down, the librarian reads the
+	// words and thinks again — and the question comes back wearing them
+	let (code, replied) = door(
+		&librarian,
+		"POST",
+		"/proposals/reply",
+		Some(&json!({ "group": group, "text": "polaroids from the lake" }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{replied}");
+	assert_eq!(replied["count"], 3, "{replied}");
+	let back = poll(SETTLE, Duration::from_millis(500), || {
+		let (code, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+		if code != 200 {
+			return None;
+		}
+		cards
+			.as_array()?
+			.iter()
+			.find(|g| {
+				g["group"] == json!(group) && g["said"] == json!("polaroids from the lake")
+			})
+			.cloned()
+	});
+	let Some(back) = back else {
+		librarian.child.kill().ok();
+		panic!(
+			"the question never came back after a reply.\n— lanli said —\n{}",
+			librarian.out.lock().unwrap()
+		);
+	};
+	assert_eq!(back["kind"], "question", "{back}");
+	assert_eq!(back["count"], json!(3), "{back}");
+	assert!(
+		stub
+			.big_saw
+			.lock()
+			.unwrap()
+			.contains("told: \"polaroids from the lake\""),
+		"the words reached the model"
+	);
+	assert!(
+		back["from"]
+			.as_str()
+			.is_some_and(|f| f.starts_with("one by one, ")),
+		"a card says where its files came from: {back}"
+	);
+
 	// No answer at all: a refusal in plain words, nothing flipped
 	let (code, why) = request(
 		librarian.port,
@@ -1245,4 +1295,139 @@ fn a_drop_of_undated_scans_is_one_question() {
 			.all(|g| g["group"] != json!("dates")),
 		"undone, and it remembers: {cards}"
 	);
+}
+
+/// A place of your own: the librarian wanted `home/taxes`, the person says
+/// `letters/2019` — accept with `answer.to` files the card there instead,
+/// under `home/`, and the librarian remembers where this person files
+/// such things.
+#[test]
+fn a_place_of_your_own_files_the_card_there() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+	let box_ = Spawn::new("lanli", "place").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "place_home");
+	let mut librarian =
+		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
+			"LANLI_UPSTREAM_URL",
+			upstream.clone(),
+		)]);
+
+	let name = "Tax-Letter-1.jpg";
+	let bytes = magic(JPEG, name);
+	let b3 = blake3::hash(&bytes).to_hex().to_string();
+	let res = node::request_bytes(
+		box_.ports.media,
+		"POST",
+		&format!("/media?filename={name}"),
+		Some(&bytes),
+		Some(&cookie),
+	);
+	assert_eq!(res.status, 200, "{}", String::from_utf8_lossy(&res.body));
+	let body = String::from_utf8_lossy(&res.body).into_owned();
+	let id = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["id"]
+		.as_str()
+		.unwrap_or_else(|| panic!("the drop's reply names no id: {body}"))
+		.to_string();
+	let (code, _) = node::request(
+		box_.ports.media,
+		"PATCH",
+		&format!("/media/{id}"),
+		Some(&json!({ "name": name }).to_string()),
+		Some(&cookie),
+	);
+	assert_eq!(code, 200);
+
+	// The librarian's own place: a card for home/taxes
+	let card = poll(SETTLE, Duration::from_millis(500), || {
+		let (code, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+		if code != 200 {
+			return None;
+		}
+		cards
+			.as_array()?
+			.iter()
+			.find(|g| g["to"] == json!("tree/home/taxes") && g["count"] == json!(1))
+			.cloned()
+	});
+	let Some(card) = card else {
+		librarian.child.kill().ok();
+		panic!(
+			"the card never derived.\n— lanli said —\n{}",
+			librarian.out.lock().unwrap()
+		);
+	};
+	let group = card["group"].as_str().unwrap().to_string();
+
+	// Nowhere is a 400; somewhere files it there, as the person
+	let (code, why) = request(
+		librarian.port,
+		"POST",
+		"/proposals/accept",
+		Some(&json!({ "group": group, "answer": { "to": "/" } }).to_string()),
+		Some(&cookie),
+	);
+	assert_eq!(code, 400, "{why}");
+	let (code, accepted) = door(
+		&librarian,
+		"POST",
+		"/proposals/accept",
+		Some(&json!({ "group": group, "answer": { "to": "letters/2019" } }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{accepted}");
+	assert_eq!(accepted["count"], 1, "{accepted}");
+	let ops = accepted["ops"].as_array().unwrap();
+	let dirs: Vec<String> = ops
+		.iter()
+		.filter(|op| op["door"] == json!("mkdir"))
+		.map(|op| {
+			let b = &op["body"];
+			format!(
+				"{}/{}",
+				b["parent"].as_str().unwrap(),
+				b["name"].as_str().unwrap()
+			)
+			.trim_start_matches('/')
+			.to_string()
+		})
+		.collect();
+	assert_eq!(
+		dirs,
+		["home", "home/letters", "home/letters/2019"],
+		"{ops:?}"
+	);
+	let link = ops
+		.iter()
+		.find(|op| op["door"] == json!("link"))
+		.unwrap_or_else(|| panic!("no link op: {ops:?}"));
+	assert_eq!(link["body"]["parent"], "home/letters/2019", "{link}");
+	assert_eq!(link["body"]["name"], name, "{link}");
+	assert_eq!(link["body"]["blake3"], b3, "{link}");
+
+	// Gone from the cards; remembered against the file
+	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+	assert!(
+		cards
+			.as_array()
+			.unwrap()
+			.iter()
+			.all(|g| g["group"] != json!(group)),
+		"{cards}"
+	);
+	let (code, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	assert_eq!(code, 200, "{about}");
+	assert!(
+		about["told"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.any(|t| t["text"] == json!("→ home/letters/2019")),
+		"the place is told: {about}"
+	);
+	librarian.child.kill().ok();
 }

@@ -392,11 +392,17 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		has_cover: streams.iter().any(|s| attached_pic(&s)),
 		kind,
 		// The container's creation time: what a phone's video has instead
-		// of EXIF
-		taken: format
-			.and_then(|f| f.tags)
-			.and_then(|t| t.creation_time)
-			.and_then(|t| iso_secs(&t)),
+		// of EXIF. A video's is the recording; an audio file's is its
+		// encoding — a track, a ringtone, a UI sound — so no audio is dated
+		// off it: a voice memo is dated by its name or by hand.
+		taken: if matches!(kind, SourceKind::Video) {
+			format
+				.and_then(|f| f.tags)
+				.and_then(|t| t.creation_time)
+				.and_then(|t| iso_secs(&t))
+		} else {
+			None
+		},
 		// `probe_path` marks the date pass done, whatever the kind
 		date_read: false,
 	})

@@ -33,7 +33,9 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{AnswerState, B3, DB, DBStats, GroupAnswer},
-	proposals::{Answer, Proposal, State, date_secs, left_view, ops_for, taken_ops},
+	proposals::{
+		Answer, Proposal, State, date_secs, left_view, ops_for, place_of, retarget, taken_ops,
+	},
 	search, told, when,
 };
 
@@ -43,11 +45,12 @@ pub struct WhenBody {
 	text: String,
 }
 
-/// `POST /when` `{text}` — the librarian reads a when out of one sentence,
-/// for the page's Save when its own parser found none. Answers
-/// `{date: "YYYY[-MM[-DD]]" | null}`: a suggestion for the person to
-/// confirm, never applied here. 503 when no model is configured, 502 when
-/// the model didn't answer the shape.
+/// `POST /when` `{text}` — the librarian reads a when and a where out of
+/// one sentence, for the page's Save when its own parser found neither.
+/// Answers `{date: "YYYY[-MM[-DD]]" | null, place: "a/folder" | null,
+/// note}`: suggestions for the person to confirm, never applied here. 503
+/// when no model is configured, 502 when the model didn't answer the
+/// shape.
 pub async fn when(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
@@ -100,7 +103,9 @@ pub async fn when(
 	} else {
 		reading.note
 	};
-	Ok(Json(json!({ "date": reading.date, "note": note })))
+	Ok(Json(
+		json!({ "date": reading.date, "place": reading.place, "note": note }),
+	))
 }
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
@@ -169,6 +174,11 @@ impl ProposalAction {
 /// (a year is enough), `text` is told about all of them in the asker's
 /// name and read by the next judgment, and a yes/no question takes `yes`.
 /// Nothing at all is a 400.
+///
+/// `answer.to` is a place ("resumes", "home/finances/taxes") — the
+/// person's own filing, on any card: every open row of the card, the
+/// unsure tail included, files under it (`tree/home/…` unless they named
+/// a root), and the librarian remembers where they put it.
 pub async fn proposals_accept(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -194,6 +204,13 @@ pub async fn proposals_accept(
 			"That's not a date I can read — a year will do.".to_string(),
 		))?)
 	};
+	let place = place_of(&answer.to);
+	if !answer.to.trim().is_empty() && place.is_none() {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"That's not a place I can file under.".into(),
+		));
+	}
 	// What the named rows ask for, before anything flips
 	let (asks, yes_no) = {
 		let db = db.read().unwrap();
@@ -215,26 +232,39 @@ pub async fn proposals_accept(
 	if yes_no && answer.yes.is_none() {
 		return Err((StatusCode::BAD_REQUEST, "Yes or no?".into()));
 	}
-	if asks && !yes_no && ts.is_none() && text.is_empty() {
+	if asks && !yes_no && ts.is_none() && text.is_empty() && place.is_none() {
 		return Err((
 			StatusCode::BAD_REQUEST,
-			"Say something — a year, or a word about them.".into(),
+			"Say something — a year, a place, or a word about them.".into(),
 		));
 	}
 
-	let rows = db.write().unwrap().proposal_flip(
+	// A person's own place takes the whole card, tail included; the
+	// librarian's place takes what it was sure of
+	let mut rows = db.write().unwrap().proposal_flip(
 		user,
 		body.card(),
 		&body.ids,
 		State::Open,
 		State::Accepted,
-		true,
+		place.is_none(),
 	);
 	if rows.is_empty() {
 		return Err((StatusCode::NOT_FOUND, "Nothing open matches that.".into()));
 	}
-	let (questions, filings): (Vec<Proposal>, Vec<Proposal>) =
-		rows.iter().cloned().partition(|p| p.is_question());
+	if let Some(place) = &place {
+		let mut db = db.write().unwrap();
+		retarget(&db, &mut rows, place);
+		for row in &rows {
+			if let Some(p) = db.proposals_mut().get_mut(&row.id) {
+				p.to = row.to.clone();
+			}
+		}
+	}
+	let (questions, filings): (Vec<Proposal>, Vec<Proposal>) = rows
+		.iter()
+		.cloned()
+		.partition(|p| p.is_question() && place.is_none());
 	let mut ops = ops_for(&filings);
 	let mut undo_ops = Vec::new();
 	if let (Some(ts), false) = (ts, questions.is_empty()) {
@@ -243,12 +273,17 @@ pub async fn proposals_accept(
 		undo_ops.extend(undo);
 	}
 	// What they said, in their words — the one thing here nobody can
-	// recompute, so it's on disk before the reply
+	// recompute, so it's on disk before the reply. A place is a word too:
+	// the next judgment learns where this person files such things.
 	let mut told = Value::Null;
 	let now = get_secs();
-	if !questions.is_empty() && !text.is_empty() {
-		let b3s: Vec<B3> = questions.iter().map(|p| p.b3.clone()).collect();
-		if let Ok(row) = db.write().unwrap().tell(user, &b3s, &text, now) {
+	let said = match (&place, text.is_empty()) {
+		(Some(place), true) => format!("→ {place}"),
+		_ => text.clone(),
+	};
+	if (!questions.is_empty() || place.is_some()) && !said.is_empty() {
+		let b3s: Vec<B3> = rows.iter().map(|p| p.b3.clone()).collect();
+		if let Ok(row) = db.write().unwrap().tell(user, &b3s, &said, now) {
 			log_actor("lanli_told", ip.0, user);
 			told = row.view();
 		}
@@ -257,20 +292,28 @@ pub async fn proposals_accept(
 	{
 		let mut db = db.write().unwrap();
 		let mut cards: BTreeSet<&str> = questions.iter().map(|p| p.batch.as_str()).collect();
-		if yes_no {
+		if yes_no || place.is_some() {
 			cards.extend(rows.iter().map(|p| p.batch.as_str()));
 		}
+		let cards: Vec<String> = cards.into_iter().map(String::from).collect();
 		for card in cards {
 			let state = match answer.yes {
 				Some(true) if yes_no => AnswerState::Confirmed,
 				Some(false) if yes_no => AnswerState::Dismissed,
 				_ => AnswerState::Answered,
 			};
-			db.answers_mut().insert(card.to_string(), GroupAnswer {
+			let (judged, about) = db
+				.cards()
+				.get(&card)
+				.map(|m| (m.judged.clone(), m.what.clone()))
+				.unwrap_or_default();
+			db.answers_mut().insert(card, GroupAnswer {
 				state,
-				text: text.clone(),
+				text: said.clone(),
 				by: user.clone(),
 				when: now,
+				judged,
+				about,
 				..Default::default()
 			});
 		}
@@ -288,6 +331,105 @@ pub async fn proposals_accept(
 		"undo_ops": undo_ops,
 		"told": told,
 	})))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ReplyBody {
+	group: Option<String>,
+	batch: Option<String>,
+	ids: Vec<String>,
+	text: String,
+}
+
+/// `POST /proposals/reply` `{group|ids, text}` — a word back on any card,
+/// when it names neither a date nor a place: "these are bank statements,
+/// not tax forms". The words are told about every row of the card in
+/// the person's name, the card's rows come down, and the group is judged
+/// again first thing, with the words in front of the model. Whatever it
+/// says next comes back as a fresh card — the same one, if it still
+/// thinks so. Nothing moves here.
+pub async fn proposals_reply(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	ip: ClientIp,
+	Json(body): Json<ReplyBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let user = &user_claims.user;
+	let text = body.text.trim().to_string();
+	if text.is_empty() {
+		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
+	}
+	if text.chars().count() > told::TEXT_MAX {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("Keep it under {} characters.", told::TEXT_MAX),
+		));
+	}
+	let card = body.group.as_deref().or(body.batch.as_deref());
+	let rows: Vec<Proposal> = {
+		let db = db.read().unwrap();
+		db.proposals()
+			.values()
+			.filter(|p| p.state == State::Open && p.owners.contains(user))
+			.filter(|p| {
+				if !body.ids.is_empty() {
+					body.ids.contains(&p.id)
+				} else {
+					card.is_some_and(|c| c == p.batch)
+				}
+			})
+			.cloned()
+			.collect()
+	};
+	if rows.is_empty() {
+		return Err((StatusCode::NOT_FOUND, "Nothing open matches that.".into()));
+	}
+	let now = get_secs();
+	let b3s: Vec<B3> = rows.iter().map(|p| p.b3.clone()).collect();
+	let cards: BTreeSet<String> = rows.iter().map(|p| p.batch.clone()).collect();
+	let mut judged: BTreeSet<String> = BTreeSet::new();
+	{
+		let mut db = db.write().unwrap();
+		if let Ok(_row) = db.tell(user, &b3s, &text, now) {
+			log_actor("lanli_told", ip.0, user);
+		}
+		for card in &cards {
+			let (backing, about) = db
+				.cards()
+				.get(card)
+				.map(|m| (m.judged.clone(), m.what.clone()))
+				.unwrap_or_default();
+			judged.insert(if backing.is_empty() {
+				card.clone()
+			} else {
+				backing.clone()
+			});
+			db.answers_mut().insert(card.clone(), GroupAnswer {
+				state: AnswerState::Answered,
+				text: text.clone(),
+				by: user.clone(),
+				when: now,
+				judged: backing,
+				about,
+				..Default::default()
+			});
+		}
+		// The rows come down: the next derivation brings back whatever the
+		// re-judgment says — the same card again, if it still thinks so
+		for row in &rows {
+			db.proposals_mut().remove(&row.id);
+		}
+	}
+	log_node("lanli_proposals", [0, 0, rows.len() as u64, 0, 0]);
+	write_down(&db).await;
+	for g in judged {
+		crate::sweep::nudge_path(&g);
+	}
+	tx_resource.send("facets".into()).ok();
+	tx_resource.send("proposals".into()).ok();
+	Ok(Json(json!({ "count": rows.len() })))
 }
 
 /// `POST /proposals/dismiss` — a state flip, remembered against the

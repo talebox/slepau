@@ -86,8 +86,9 @@ pub const ROOM_MAX_SECS: u64 = 4 * 3600;
 
 /// How long a "no picture" (415) refusal stands before the look tries
 /// again: content can't change under its hash, but what media can make a
-/// picture of does — a converter installed, a document door grown.
-pub const NO_PICTURE_TTL_SECS: u64 = 24 * 3600;
+/// picture of does — a converter installed, a document door grown. An
+/// hour: a 415 costs no model, only a round trip.
+pub const NO_PICTURE_TTL_SECS: u64 = 3600;
 
 /// How many bytes of a text's head the read shows the small model.
 pub const READ_HEAD_BYTES: usize = 4 * 1024;
@@ -286,6 +287,7 @@ struct Candidate {
 	evidence: u64,
 	told: u64,
 	answer: u64,
+	names: u64,
 }
 
 /// Judge the groups: cache first, the rule for what stands, budget for
@@ -329,6 +331,7 @@ async fn judge_pass(
 			let evidence = judge::evidence_count(&db, &g.members);
 			let told = judge::told_texts(&db, &g.members).len() as u64;
 			let answer = judge::answer_mark(&db, &g.id);
+			let names = judge::names_mark(&db, &g.members);
 			let nudged = nudges.covers(&g.id);
 			// The rule: what it was judged on last time still covers it,
 			// unless something the rule watches moved — or a person is
@@ -338,8 +341,14 @@ async fn judge_pass(
 				&& let Some(then) = db.judged().get(&g.id)
 				&& let Some(j) = db.judgment(&then.key)
 			{
-				let rejudge =
-					judge::wants_rejudge(then, g.members.len() as u64, evidence, told, answer);
+				let rejudge = judge::wants_rejudge(
+					then,
+					g.members.len() as u64,
+					evidence,
+					told,
+					answer,
+					names,
+				);
 				let fresh_refusal =
 					j.refused().is_some() && now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS;
 				if j.refused().is_none() && !rejudge {
@@ -364,6 +373,7 @@ async fn judge_pass(
 						evidence,
 						told,
 						answer,
+						names,
 					});
 					continue;
 				},
@@ -380,6 +390,7 @@ async fn judge_pass(
 				evidence,
 				told,
 				answer,
+				names,
 			});
 		}
 		(queue, left)
@@ -481,6 +492,7 @@ async fn judge_pass(
 										evidence: c.evidence,
 										told: c.told,
 										answer: c.answer,
+										names: c.names,
 										when: now,
 									});
 									None
@@ -500,6 +512,7 @@ async fn judge_pass(
 				evidence: c.evidence,
 				told: c.told,
 				answer: c.answer,
+				names: c.names,
 				when: now,
 			});
 		}

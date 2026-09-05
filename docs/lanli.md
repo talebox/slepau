@@ -322,9 +322,30 @@ media island, dacru and tavla all render:
 - **An action is accepted or dismissed.** Accept runs the ops with the
   accepting person's token (the client acts, provenance stays honest);
   dismiss flips state and is remembered against the group's identity.
+- **Any card takes a word back, and a place of the person's own.** The
+  one field under every card reads three ways. A place ("put it in
+  resumes", "home/finances/taxes", one word when the librarian asked
+  where) is `accept` with `answer.to`: every open row of the card, the
+  unsure tail included, files under it — `home/` on unless a root was
+  named — as the person, and the place is told about the members so the
+  next judgment knows where this person files such things. A date, on a
+  question, dates the members. Anything else is `POST /proposals/reply
+  {group|ids, text}`: the words are told about the rows, the card's
+  rows come down, and the group is judged again first thing with the
+  words in front of the model — whatever it says next comes back as a
+  fresh card, the same one if it still thinks so, wearing what the
+  person said (`said`). The page's own parser reads places and dates
+  first; `POST /when` (the big model reading a sentence into `{date,
+  place, note}`) only when it finds neither.
+- **A card says where its files came from** (`from`: "dropped by hand,
+  Sep 4 2026", "laptop · old/tmp", "one by one, Sep 4 2026") and shows
+  a contact sheet of what's inside — a document's first page included —
+  so the head alone is enough to decide.
 - **The answer type is a hint for the field**, not a contract: the
   reader turns any sentence into a date and a note, and `name` and
-  `label` only shape the field the page shows.
+  `label` only shape the field the page shows. `yes_no` belongs to the
+  folder guard alone — a model's `yes_no` on an either/or question is
+  shown as `name`, since two buttons would answer neither.
 - **A receipt is what the librarian did alone**, with undo, and it is
   deterministic: members dated by EXIF, a name or a person's word are
   filed under `by-date/` in the tree with no model in the loop. Undo
@@ -336,7 +357,8 @@ media island, dacru and tavla all render:
   ship only where media's op-log can put them back.
 
 The doors keep their names for now (`GET /proposals`, `POST
-/proposals/accept`, `/left`, `/about`, `/told`, `/search`, `/when`);
+/proposals/accept`, `/proposals/reply`, `/left`, `/about`, `/told`,
+`/search`, `/when`);
 `kind: filing | question` becomes `ask.action | ask.question |
 ask.receipt` when the card lands, and the rename to `/cards` is a
 seam, not a prerequisite.

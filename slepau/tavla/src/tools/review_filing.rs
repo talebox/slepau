@@ -36,8 +36,8 @@ pub fn definition() -> Value {
 				"properties": {
 					"action": {
 						"type": "string",
-						"enum": ["list", "why", "accept", "dismiss", "undo"],
-						"description": "list: the open cards. why: one row's evidence (needs id). accept/dismiss: answer a card (group) or single rows (ids) — only on the user's explicit say-so; a question's accept carries answer {date?, text?, yes?}. undo: put a receipt back."
+						"enum": ["list", "why", "accept", "dismiss", "reply", "undo"],
+						"description": "list: the open cards. why: one row's evidence (needs id). accept/dismiss: answer a card (group) or single rows (ids) — only on the user's explicit say-so; a question's accept carries answer {date?, text?, yes?}, and answer.to files a card under the user's own place. reply: a word back on a card (text) — the librarian thinks again with it. undo: put a receipt back."
 					},
 					"group": {
 						"type": "string",
@@ -49,11 +49,17 @@ pub fn definition() -> Value {
 					},
 					"answer": {
 						"type": "object",
-						"description": "For a question group (batch 'batch/…'): what the user said. date is required — YYYY, YYYY-MM or YYYY-MM-DD, a year is enough; text is anything else they said about these photos, remembered in their words.",
+						"description": "What the user said, on accept. date — YYYY, YYYY-MM or YYYY-MM-DD, a year is enough — dates a question's files; to is a place of the user's own ('resumes', 'home/finances/taxes') that files the card there instead of where the librarian wanted; text is anything else they said, remembered in their words; yes answers the folder guard.",
 						"properties": {
 							"date": { "type": "string" },
-							"text": { "type": "string" }
+							"to": { "type": "string" },
+							"text": { "type": "string" },
+							"yes": { "type": "boolean" }
 						}
+					},
+					"text": {
+						"type": "string",
+						"description": "For reply: what the user said back about the card, in their words."
 					},
 					"ids": {
 						"type": "array",
@@ -117,6 +123,25 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			};
 			match get_json(&format!("{lanli}/proposals/{id}"), cookie) {
 				Ok(v) => v,
+				Err(e) => json!({"error": e}),
+			}
+		},
+		"reply" => {
+			let mut body = action_body(&args);
+			if body.is_null() {
+				return json!({"error": "Say which card — a group, or ids."});
+			}
+			let text = args["text"].as_str().unwrap_or_default().trim();
+			if text.is_empty() {
+				return json!({"error": "Say what to tell it."});
+			}
+			body["text"] = json!(text);
+			match post_json(&format!("{lanli}/proposals/reply"), cookie, &body) {
+				Ok(v) => json!({
+					"ok": true,
+					"count": v["count"],
+					"note": "Told. The librarian is thinking again; list in a moment for what it says now.",
+				}),
 				Err(e) => json!({"error": e}),
 			}
 		},

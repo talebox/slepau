@@ -80,21 +80,140 @@ export const strip_line = (groups) => {
 	return asks ? `${want} and has a question — look?` : `${want} — look?`
 }
 
-/**
- * A question card's headline: the count, and what the librarian thinks
- * these are (`what`), with its reason (`why`) as the rest when it adds
- * something. An older `why` shaped "27 scans came in together — …" still
- * reads: the count and noun come off the front.
- */
-export const batch_lead = (card) => {
-	const why = String(card?.why ?? "")
-	const what = String(card?.what ?? "")
-	const m = why.match(/^\s*(\d[\d,.]*)\s+(\S+)\s+came in together\s*(?:[—–\-;:,]\s*)?/u)
-	if (m) return { n: m[1], noun: m[2], rest: why.slice(m[0].length) }
-	const n = card?.count ?? card?.rows?.length ?? 0
-	const rest = what && why && what !== why ? `${what} · ${why}` : what || why
-	return { n: n.toLocaleString(), noun: n === 1 ? "file" : "files", rest }
+/** A name's extension, uppercased — `PDF`, `CR2` — or "" when it has none. */
+export const ext_of = (name) => {
+	const m = String(name ?? "").match(/\.([a-z0-9]{1,5})$/i)
+	return m ? m[1].toUpperCase() : ""
 }
+
+const KIND_NOUN = {
+	image: ["picture", "pictures"],
+	video: ["video", "videos"],
+	audio: ["audio file", "audio files"],
+	document: ["document", "documents"],
+	text: ["note", "notes"],
+	code: ["code file", "code files"],
+	archive: ["archive", "archives"],
+	other: ["file", "files"],
+}
+/** Kinds whose extension says more than the kind: "2 PDFs" over "2 documents". */
+const EXT_KINDS = new Set(["document", "audio", "video", "archive", "code", "other"])
+
+/**
+ * What a card holds, the way a person counts: `2 PDFs`, `38 pictures`,
+ * `1 CR2`, `5 files` — the extension when every row shares one and it says
+ * more than the kind, the kind when they share that, files otherwise.
+ */
+export const count_line = (card) => {
+	const rows = rows_of(card)
+	const n = card?.count ?? rows.length
+	const kinds = [...new Set(rows.map((r) => r.kind).filter(Boolean))]
+	const exts = [...new Set(rows.map((r) => ext_of(r.name)).filter(Boolean))]
+	const one = n === 1
+	let noun
+	if (rows.length && kinds.length === 1 && exts.length === 1 && EXT_KINDS.has(kinds[0]))
+		noun = exts[0] + (one ? "" : "s")
+	else if (rows.length && kinds.length === 1)
+		noun = (KIND_NOUN[kinds[0]] ?? KIND_NOUN.other)[one ? 0 : 1]
+	else noun = one ? "file" : "files"
+	return { n: n.toLocaleString(), noun }
+}
+
+/** The first few names, and how many more there are: `a.pdf · b.pdf +3 more`. */
+export const names_line = (card, max = 3) => {
+	const names = rows_of(card)
+		.map((r) => r.name ?? r.media)
+		.filter(Boolean)
+	const total = Math.max((card?.count ?? 0) + (card?.unsure?.length ?? 0), names.length)
+	const shown = names.slice(0, max)
+	const more = total - shown.length
+	return more > 0 ? `${shown.join(" · ")} +${more.toLocaleString()} more` : shown.join(" · ")
+}
+
+/**
+ * A card's headline in pieces: the count and noun, where it goes (an
+ * action), and where these came from (the door's `from` line).
+ */
+export const lead_of = (card) => ({
+	...count_line(card),
+	to: is_question(card) || is_receipt(card) ? "" : group_title(card),
+	from: String(card?.from ?? ""),
+})
+
+/** What the reply field suggests, by what the card is asking for. */
+export const hint_of = (card) => {
+	if (!is_question(card)) return "Not there? Say where — or tell me more."
+	const type = card?.answer?.type
+	if (type === "date") return "When was this? A year is enough — say anything else too."
+	if (type === "label") return "Where should it go? Or tell me more."
+	return "Answer here — or say where it goes."
+}
+
+/** The tree's roots a person may name outright; anything else lands under home/. */
+const ROOTS = new Set(["home", "photos"])
+
+/** A place as the door will file it: `tree/` off, `home/` on unless a root was named. */
+export const place_shown = (place) => {
+	const p = String(place ?? "")
+		.replace(/^tree\//, "")
+		.replace(/^\/+|\/+$/g, "")
+	if (!p) return ""
+	return ROOTS.has(p.split("/")[0]) ? p : `home/${p}`
+}
+
+// A path the way a person types one: segments of word characters, dots,
+// dashes, apostrophes — no spaces, so "in 2019 at the lake" never reads
+// as a folder called "2019 at the lake"
+const SEG = "[\\w][\\w.'&-]*"
+const PATH = `(?:tree\\/)?(${SEG}(?:\\/${SEG})*)\\/?`
+// Filler a person tacks on after the place
+const TAIL = "(?:\\s+(?:folder|directory|dir|please|pls|thanks|thx))*"
+const LEAD = "(?:the\\s+|my\\s+|our\\s+)?"
+const PLACE_RES = [
+	// "→ home/x", "-> x"
+	new RegExp(`(?:^|\\s)(?:->|→|=>)\\s*${PATH}${TAIL}$`, "i"),
+	// "put it in resumes", "file them under finances/taxes", "this goes in the insurance folder"
+	new RegExp(
+		`\\b(?:put|file|move|stick|drop|save|keep|store|goes?|belongs?|should\\s+(?:go|be))\\b` +
+			`(?:\\s+(?:it|them|these|this|that|those|all|everything))?` +
+			`\\s+(?:in(?:to)?|under|to|at|inside)\\s+${LEAD}${PATH}${TAIL}$`,
+		"i",
+	),
+	// "in resumes", "under finances/taxes" — the whole reply is the place
+	new RegExp(`^(?:in(?:to)?|under|to|inside)\\s+${LEAD}${PATH}${TAIL}$`, "i"),
+]
+const SLASHED = new RegExp(`^${PATH}${TAIL}$`, "i")
+
+/**
+ * A place inside what a person typed: a path with a slash on its own
+ * ("home/finances/taxes"), an arrow, or a sentence that says where ("put
+ * it in resumes", "these go under finances/taxes"). With `bare` — the
+ * librarian asked where — one word is a place too ("resumes"). Answers
+ * `{place, words}` (the words to take off the note), or `null`.
+ */
+export const place_in = (text, bare = false) => {
+	const t = String(text ?? "")
+		.trim()
+		.replace(/[.!\s]+$/, "")
+	if (!t) return null
+	const slashed = t.match(SLASHED)
+	if (slashed && (bare || slashed[1].includes("/")) && !/^\d{4}(?:[-/]\d{1,2}){0,2}$/.test(slashed[1]))
+		return { place: slashed[1].replace(/\/+$/, ""), words: t }
+	for (const re of PLACE_RES) {
+		const m = t.match(re)
+		if (m) return { place: m[1].replace(/\/+$/, ""), words: m[0].trim() }
+	}
+	return null
+}
+
+/** The accept body for a place of the person's own — the note only when there is one. */
+export const place_answer = (group, place, text = "") => {
+	const note = String(text ?? "").trim()
+	return { group, batch: group, answer: note ? { to: place, text: note } : { to: place } }
+}
+
+/** The reply body: a word back on a card that names neither a date nor a place. */
+export const reply_body = (group, text) => ({ group, batch: group, text: String(text ?? "").trim() })
 
 /** What the date field suggests — a year is enough, a month is nicer. */
 export const WHEN_HINT = "1999, July 1999, or July 4th 1999"
@@ -289,9 +408,12 @@ export const glyph_of = (kind) => KIND_GLYPH[kind] ?? KIND_GLYPH.other
 /**
  * The thumb: the grid's own pre-warmed rung (All.svelte's cells ask for
  * the same key), so this page never costs a build — and for video it is
- * the stage's poster, which media builds under that key too.
+ * the stage's poster, which media builds under that key too. A document
+ * asks strictly: its first page as a picture, or nothing — never the
+ * file itself handed back as "close enough".
  */
-export const thumb_src = (media) => `/media/media/${media}?type=image/webp&max=500_2`
+export const thumb_src = (media, kind = "image") =>
+	`/media/media/${media}?type=image/webp&max=500_2${kind === "document" ? "&strict=1" : ""}`
 
 /** The original bytes, exactly as they sit — Open and Peek both read here. */
 export const raw_href = (media) => `/media/media/${media}?raw=true`
@@ -302,15 +424,15 @@ export const PEEK_BYTES = 2048
 /** The fetch init for a peek — a Range for the first `PEEK_BYTES`. */
 export const peek_init = () => ({ headers: { Range: `bytes=0-${PEEK_BYTES - 1}` } })
 
-/** Which kinds a thumb is worth asking for. */
-export const has_thumb = (kind) => kind === "image" || kind === "video"
+/** Which kinds a thumb is worth asking for — a document's is its first page. */
+export const has_thumb = (kind) => kind === "image" || kind === "video" || kind === "document"
 
 /** Which kinds a Peek could show as text. */
 export const can_peek = (kind) =>
 	kind === "text" || kind === "code" || kind === "document"
 
-/** Where Open goes: the lightbox for what the stage shows, the file otherwise. */
-export const opens_in = (kind) => (has_thumb(kind) ? "lightbox" : "file")
+/** Where Open goes: the lightbox for what the stage plays, the file otherwise. */
+export const opens_in = (kind) => (kind === "image" || kind === "video" ? "lightbox" : "file")
 
 /**
  * Whether a peek's text is really bytes in disguise (a pdf, say): a NUL,

@@ -1054,6 +1054,13 @@ pub struct GroupAnswer {
 	/// What the receipt says it did — "Filed 50 by the day they were taken".
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub receipt: String,
+	/// The group whose judgment the card stood on (a part's parent) — so
+	/// the answer reaches that judgment's prompt even after the parts move.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub judged: String,
+	/// What the card said these were, at the time — the prompt's handle.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub about: String,
 }
 
 /// How the DB crosses the savefile: the tables and a format mark, nothing

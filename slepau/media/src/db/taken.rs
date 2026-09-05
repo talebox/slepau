@@ -22,7 +22,7 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::{DB, MediaId, meta::FileMeta, probe::civil_secs};
+use super::{DB, MediaId, meta::FileMeta, probe::civil_secs, view::KindFacet};
 
 /// When a record was captured, and how sure we are.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,23 +159,34 @@ pub fn date_fresh_probe(db: &LockedAtomic<DB>, id: MediaId) {
 /// reaches them. Run at boot, batch lane, one barrier. A record already
 /// carrying a date — told, or off any rung — is left alone.
 pub fn backfill(db: &LockedAtomic<DB>) {
-	let pending: Vec<(MediaId, Taken)> = {
+	let (pending, undated): (Vec<(MediaId, Taken)>, Vec<MediaId>) = {
 		let db = db.read().unwrap();
-		db.media
-			.values()
-			.filter_map(|m| {
-				let m = m.read().unwrap();
-				if m.taken.is_some() {
-					return None;
-				}
-				derive(&m.meta, &m.name).map(|t| (m.id, t))
-			})
-			.collect()
+		let mut pending = Vec::new();
+		let mut undated = Vec::new();
+		for m in db.media.values() {
+			let m = m.read().unwrap();
+			match m.taken {
+				None => {
+					if let Some(t) = derive(&m.meta, &m.name) {
+						pending.push((m.id, t));
+					}
+				},
+				// An audio file's container time was never a taking (a
+				// track's tag is its encoding); one the sweep stamped that
+				// way, before the probe knew better, comes off here. A
+				// person's own date is a `Told` and stays.
+				Some(t) if t.confidence == Confidence::Exif && KindFacet::Audio.matches(&m) => {
+					undated.push(m.id);
+				},
+				Some(_) => {},
+			}
+		}
+		(pending, undated)
 	};
-	if pending.is_empty() {
+	if pending.is_empty() && undated.is_empty() {
 		return;
 	}
-	let count = pending.len();
+	let (count, cleared) = (pending.len(), undated.len());
 	let mut db = db.write().unwrap();
 	// Owners once — per-record scans would be quadratic
 	let owners = db.owners_map();
@@ -183,8 +194,16 @@ pub fn backfill(db: &LockedAtomic<DB>) {
 	for (id, taken) in pending {
 		db.set_taken_with(id, Some(taken), owners.get(&id).unwrap_or(&nobody));
 	}
+	for id in undated {
+		db.set_taken_with(id, None, owners.get(&id).unwrap_or(&nobody));
+	}
 	db.persist_barrier();
-	log::info!("Dated {count} record(s) from stored facts.");
+	if count > 0 {
+		log::info!("Dated {count} record(s) from stored facts.");
+	}
+	if cleared > 0 {
+		log::info!("Undated {cleared} audio record(s) stamped off their container.");
+	}
 }
 
 #[cfg(test)]

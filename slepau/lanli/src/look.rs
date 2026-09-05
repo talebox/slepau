@@ -53,7 +53,9 @@ pub const TEXT_MAX: usize = 500;
 /// dropped, never invented.
 pub const KINDS: [&str; 6] = ["photo", "screenshot", "document", "scan", "art", "other"];
 
-/// The final refusal: media has no picture for this content (415).
+/// The cooling-off refusal: media has no picture for this content (415)
+/// — today. A converter can arrive, a document door can grow, so it's
+/// asked again after [`crate::pass::NO_PICTURE_TTL_SECS`].
 pub const NO_PICTURE: &str = "not a picture — nothing to look at";
 
 /// The final refusal: the thumb outweighs [`THUMB_BYTES_MAX`].
@@ -125,7 +127,7 @@ pub fn tool() -> Value {
 }
 
 /// Is this cached refusal forever, or just cooling off?
-pub fn final_refusal(reason: &str) -> bool { reason == NO_PICTURE || reason == TOO_BIG }
+pub fn final_refusal(reason: &str) -> bool { reason == TOO_BIG }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
 pub fn input_hash(b3: &str) -> String { input_hash_versioned(LOOK_VERSION, b3) }
@@ -384,7 +386,7 @@ mod tests {
 		}
 		let j = refusal("small", "the reply had no caption", 7);
 		assert_eq!(j.look(), None, "a refusal never captions");
-		assert!(final_refusal(NO_PICTURE));
+		assert!(!final_refusal(NO_PICTURE), "a box can gain a converter");
 		assert!(final_refusal(TOO_BIG));
 		assert!(!final_refusal(NO_THUMB), "a missing thumb is asked again");
 		assert!(!final_refusal(NOT_A_PICTURE));

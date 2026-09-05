@@ -1,25 +1,30 @@
-//! `POST /when` — the librarian reads a when out of one sentence a person
-//! wrote ("Diego's trip here last weekend"), for the page's Save when its
-//! own parser found none. The words and today's date, nothing else: no
-//! memory, no photo. What comes back is a **suggestion** the person
-//! confirms — never applied on its own, the same rule every date here
-//! lives by (a fabricated date is worse than none).
+//! `POST /when` — the librarian reads a when, and a where, out of one
+//! sentence a person wrote ("Diego's trip here last weekend", "put it in
+//! resumes"), for the page's Save when its own parser found none. The
+//! words and today's date, nothing else: no memory, no photo. What comes
+//! back is a **suggestion** the person confirms — never applied on its
+//! own, the same rule every date here lives by (a fabricated date is
+//! worse than none, and a fabricated place is a file lost).
 
 use serde_json::{Value, json};
 
 /// The contract's version — bump when a word of the prompt or the tool
 /// changes.
-pub const WHEN_VERSION: &str = "lanli-when-v2";
+pub const WHEN_VERSION: &str = "lanli-when-v3";
 
 pub const SYSTEM_PROMPT: &str = "\
-You read one sentence a person wrote about their photos and split it in \
-two: WHEN it happened, and the rest. The date is only what the words say, \
-at their precision - a year, a month, or a day, never finer. Relative words \
-(last weekend, the weekend before last, two summers ago, yesterday) count \
-from today; a weekend is its Saturday. The note is the sentence with the \
-time words taken out and nothing else changed - the person's own words, \
-their emoji included. If the sentence names no time, date is null and the \
-note is the whole sentence.";
+You read one sentence a person wrote about their files and split it in \
+three: WHEN it happened, WHERE they want it filed, and the rest. The date \
+is only what the words say, at their precision - a year, a month, or a \
+day, never finer. Relative words (last weekend, the weekend before last, \
+two summers ago, yesterday) count from today; a weekend is its Saturday. \
+The place is a folder path, only when the sentence asks for one (put it \
+in resumes; this goes under finances/taxes) - the person's own words for \
+it, joined by /, nothing invented; null otherwise. The note is the \
+sentence with the time and place words taken out and nothing else changed \
+- the person's own words, their emoji included. If the sentence names no \
+time, date is null; no place, place is null; the note is then the whole \
+sentence.";
 
 /// The one tool: the reading, typed by the box.
 pub fn tool() -> Value {
@@ -27,7 +32,7 @@ pub fn tool() -> Value {
 		"type": "function",
 		"function": {
 			"name": "read_when",
-			"description": "Record the time the sentence names (or that it names none) and the sentence without its time words.",
+			"description": "Record the time and the place the sentence names (or that it names none) and the sentence without those words.",
 			"parameters": {
 				"type": "object",
 				"properties": {
@@ -35,12 +40,16 @@ pub fn tool() -> Value {
 						"type": ["string", "null"],
 						"description": "YYYY, YYYY-MM or YYYY-MM-DD - as precise as the sentence and no more - or null when it names no time.",
 					},
+					"place": {
+						"type": ["string", "null"],
+						"description": "A folder path the sentence asks for (resumes, finances/taxes), or null.",
+					},
 					"note": {
 						"type": "string",
-						"description": "The sentence with its time words removed, otherwise verbatim.",
+						"description": "The sentence with its time and place words removed, otherwise verbatim.",
 					},
 				},
-				"required": ["date", "note"],
+				"required": ["date", "place", "note"],
 			},
 		},
 	})
@@ -104,10 +113,12 @@ fn days_in(y: u32, m: u32) -> u32 {
 	}
 }
 
-/// One reading: the date the words named, and the words without it.
+/// One reading: the date the words named, the place they asked for, and
+/// the words without either.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Reading {
 	pub date: Option<String>,
+	pub place: Option<String>,
 	pub note: String,
 }
 
@@ -145,8 +156,12 @@ pub fn parse_reply(text: &str) -> Result<Reading, String> {
 		},
 		_ => return Err("the reply's date wasn't a string".into()),
 	};
+	let place = v["place"]
+		.as_str()
+		.map(crate::tier2::clean_label)
+		.filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("null") && p.len() <= 120);
 	let note = v["note"].as_str().unwrap_or_default().trim().to_string();
-	Ok(Reading { date, note })
+	Ok(Reading { date, place, note })
 }
 
 /// Today with its weekday — "Saturday, 2026-09-05" — the from that "last
@@ -191,8 +206,28 @@ mod tests {
 	fn read(d: Option<&str>, n: &str) -> Reading {
 		Reading {
 			date: d.map(String::from),
+			place: None,
 			note: n.into(),
 		}
+	}
+
+	#[test]
+	fn a_reading_carries_the_place_the_words_asked_for() {
+		let r =
+			parse_reply(r#"{"date": null, "place": "resumes", "note": "put it"}"#).unwrap();
+		assert_eq!(r.place.as_deref(), Some("resumes"));
+		let r = parse_reply(r#"{"date": null, "place": " /finances/taxes/ ", "note": ""}"#)
+			.unwrap();
+		assert_eq!(
+			r.place.as_deref(),
+			Some("finances/taxes"),
+			"tidied like a label"
+		);
+		let r =
+			parse_reply(r#"{"date": "1999", "place": null, "note": "the lake"}"#).unwrap();
+		assert_eq!(r.place, None);
+		let r = parse_reply(r#"{"date": null, "place": "null", "note": "x"}"#).unwrap();
+		assert_eq!(r.place, None, "a spelled-out null is none");
 	}
 
 	#[test]

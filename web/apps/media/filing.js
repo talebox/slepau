@@ -47,12 +47,16 @@ export const open_count = (cards = []) =>
 		.filter((g) => !is_receipt(g))
 		.reduce((n, g) => n + card_rows(g), 0)
 
-/** Open rows split by what the librarian wants: `files` to file, `asks` about. */
+/**
+ * Open rows split by what the librarian wants: `files` to file, `asks`
+ * about — and `filed`, what it already did alone (receipts, with undo).
+ */
 export const split_count = (cards = []) => {
 	const list = Array.isArray(cards) ? cards : []
 	return {
 		files: open_count(list.filter((g) => !is_question(g))),
 		asks: open_count(list.filter(is_question)),
+		filed: list.filter(is_receipt).reduce((n, g) => n + card_rows(g), 0),
 	}
 }
 
@@ -68,12 +72,16 @@ export const group_title = (card) => {
 
 /**
  * The home strip's one line; empty string when there's nothing to say.
- * Filing alone wants; a question alone asks; both, it wants and asks.
+ * Filing alone wants; a question alone asks; both, it wants and asks;
+ * only a receipt, it says what it did.
  */
 export const strip_line = (groups) => {
-	const { files, asks } = split_count(groups)
-	if (!files && !asks) return ""
+	const { files, asks, filed } = split_count(groups)
 	const plural = (n) => (n === 1 ? "file" : "files")
+	if (!files && !asks)
+		return filed
+			? `The librarian filed ${filed.toLocaleString()} ${plural(filed)} by the day they were taken — look?`
+			: ""
 	if (!files)
 		return `The librarian has a question about ${asks.toLocaleString()} ${plural(asks)} — look?`
 	const want = `The librarian wants to file ${files.toLocaleString()} ${plural(files)}`

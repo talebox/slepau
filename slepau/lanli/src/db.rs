@@ -603,7 +603,11 @@ impl DB {
 
 	/// The cached look for one content, when the model has seen it — under
 	/// the current prompt, else the one still standing from an older one.
-	pub fn look_of(&self, b3: &str) -> Option<Look> {
+	pub fn look_of(&self, kind: &str, b3: &str) -> Option<Look> {
+		if kind == "audio" {
+			// The sound read has one version and no standing older one
+			return self.judgment(&look::key_of(kind, b3))?.look();
+		}
 		self
 			.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))?
 			.0
@@ -631,8 +635,8 @@ impl DB {
 	/// captions from the cache and an unchanged corpus stays unchanged.
 	pub fn fill_looks(&self, facts: &mut BTreeMap<B3, Facts>) {
 		for (b3, f) in facts.iter_mut() {
-			if look::looks_at(&f.kind) {
-				f.set_look(self.look_of(b3).as_ref());
+			if look::refills(&f.kind) {
+				f.set_look(self.look_of(&f.kind, b3).as_ref());
 			}
 			if hear::hears(&f.kind) {
 				f.heard = self.heard_of(b3).unwrap_or_default();
@@ -648,8 +652,8 @@ impl DB {
 		let looks: Vec<(B3, Option<Look>)> = self
 			.facts
 			.iter()
-			.filter(|(_, f)| look::looks_at(&f.kind))
-			.map(|(b3, _)| (b3.clone(), self.look_of(b3)))
+			.filter(|(_, f)| look::refills(&f.kind))
+			.map(|(b3, f)| (b3.clone(), self.look_of(&f.kind, b3)))
 			.collect();
 		for (b3, look) in looks {
 			let Some(f) = self.facts.get_mut(&b3) else {
@@ -713,11 +717,11 @@ impl DB {
 			.facts
 			.iter()
 			.filter(|(b3, f)| {
-				look::looks_at(&f.kind)
+				(look::looks_at(&f.kind) || look::reads_sound(&f.kind, &f.heard))
 					&& !f.owners.is_empty()
 					&& self
 						.judgments
-						.get(&look::input_hash(b3))
+						.get(&look::key_of(&f.kind, b3))
 						.and_then(|j| j.look())
 						.is_none()
 			})

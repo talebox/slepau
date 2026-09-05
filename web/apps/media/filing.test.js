@@ -63,8 +63,8 @@ test("a question group counts its rows, and a strip splits wants from asks", () 
 		2,
 		"a batch without a count is as big as its rows",
 	)
-	assert.deepEqual(split_count([...groups, batch]), { files: 3026, asks: 27 })
-	assert.deepEqual(split_count(undefined), { files: 0, asks: 0 })
+	assert.deepEqual(split_count([...groups, batch]), { files: 3026, asks: 27, filed: 0 })
+	assert.deepEqual(split_count(undefined), { files: 0, asks: 0, filed: 0 })
 	assert.equal(group_title(batch), "What are these, and when?")
 	assert.equal(group_title({ kind: "question" }), "What are these, and when?")
 })
@@ -472,4 +472,13 @@ test("what was left lists folders first, and says what each is", () => {
 	assert.equal(left_label(left[1]), "folder · 1 file")
 	assert.equal(left_label(left[2]), "file")
 	assert.equal(left_label({ what: "dir" }), "folder")
+})
+
+test("a receipt alone says what the librarian did, not what it wants", () => {
+	const receipt = { group: "dates", kind: "receipt", count: 38, receipt: { text: "Filed 38 by the day they were taken." } }
+	assert.equal(strip_line([receipt]), "The librarian filed 38 files by the day they were taken — look?")
+	assert.deepEqual(split_count([receipt]), { files: 0, asks: 0, filed: 38 })
+	const wants = { group: "drop/x", kind: "action", count: 2, to: "tree/home/work" }
+	assert.equal(strip_line([receipt, wants]), "The librarian wants to file 2 files — look?")
+	assert.equal(strip_line([]), "")
 })

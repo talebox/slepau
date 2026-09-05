@@ -652,8 +652,9 @@ pub(crate) async fn ask_chat(
 // ── the look ────────────────────────────────────────────────────────────
 
 /// Show unseen content to the small model: media's JPEG thumb for
-/// anything with a picture, the head of the bytes for a text — a caption
-/// and tags out, cached by content hash forever. The order is the
+/// anything with a picture, the head of the bytes for a text, the words
+/// the listen heard for sound — a caption and tags out, cached by
+/// content hash forever. The order is the
 /// candidates' (nudged, spoken about, the gallery, the biggest, the
 /// newest); a thumb the door won't give (415) stands as a refusal for a
 /// day, one that won't fit ([`look::THUMB_BYTES_MAX`]) forever; a thumb
@@ -675,7 +676,20 @@ async fn look_pass(
 	let mut landed = false;
 
 	for b3 in queue {
-		let key = look::input_hash(&b3);
+		let (kind, name, tagged, heard) = {
+			let db = db.read().unwrap();
+			db.get(&b3)
+				.map(|f| {
+					(
+						f.kind.clone(),
+						f.name.clone(),
+						f.tagged.clone(),
+						f.heard.clone(),
+					)
+				})
+				.unwrap_or_default()
+		};
+		let key = look::key_of(&kind, &b3);
 		let now = get_secs();
 		match { db.read().unwrap().judgment(&key).cloned() } {
 			Some(j) if j.refused().is_some_and(look::final_refusal) => continue,
@@ -709,14 +723,10 @@ async fn look_pass(
 				.unwrap()
 				.remember(key.clone(), tier2::refusal(&env.small_model, reason, now));
 		};
-		let (kind, name) = {
-			let db = db.read().unwrap();
-			db.get(&b3)
-				.map(|f| (f.kind.clone(), f.name.clone()))
-				.unwrap_or_default()
-		};
-
-		let body = if kind == "text" {
+		let body = if kind == "audio" {
+			// A read of the words the listen heard — no bytes to fetch
+			look::request_body_heard(&env.small_model, &name, &tagged, &heard)
+		} else if kind == "text" {
 			// A read: the head of the bytes through the lease
 			let res = client
 				.get(format!("{media}/librarian/blob/{b3}"))
@@ -2276,6 +2286,33 @@ mod tests {
 		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (0, 0, 0));
 		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
+
+		// The words read: the small model captions and tags the track off
+		// its transcript, one call, cached like any look
+		env.chat = Some(base.clone());
+		*up.chat_reply.write().unwrap() = r#"{"caption": "A court hearing, Google versus Singular Computing.", "tags": ["hearing","patent","google"], "kind": "other"}"#.into();
+		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.hear_calls), (1, 0));
+		assert_eq!(
+			up.chat_calls.load(Ordering::SeqCst),
+			1,
+			"the words go as text, not a picture"
+		);
+		{
+			let db = db.read().unwrap();
+			let f = db.get(&b_talk).unwrap();
+			assert_eq!(
+				f.caption,
+				"A court hearing, Google versus Singular Computing."
+			);
+			assert_eq!(f.tags, ["hearing", "patent", "google"]);
+			assert_eq!(
+				db.get(&b_mute).unwrap().caption,
+				"",
+				"unheard sound isn't read"
+			);
+		}
+		env.chat = None;
 
 		// No words in the minute is a refusal for good — no made-up line
 		let b_hum = "77".repeat(32);

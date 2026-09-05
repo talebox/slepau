@@ -24,7 +24,17 @@
   import notifications from "../../common/stores/notifications"
   import { fetchE, fetchJson } from "@utils/network"
   import { user_claims } from "@stores/user"
-  import { taken_label, day_of, ts_of_when, when_label, by_label, reads_label } from "./librarian"
+  import {
+    taken_label,
+    day_of,
+    ts_of_when,
+    when_label,
+    by_label,
+    reads_label,
+    heard_excerpt,
+    heard_rows,
+    HEARD_EXCERPT,
+  } from "./librarian"
   import { when_of, when_in, without, WHEN_HINT } from "./filing"
   export let id = undefined
 
@@ -162,8 +172,11 @@
   // hides the block: the inspector never shows an error for it.
   let librarian
   let librarian_b3
+  /** The whole transcript, unfolded — folds again on the next item. */
+  let heard_open = false
   $: if (view && view.id === _id) load_librarian(view.meta?.b3)
   $: if (!_id) librarian = undefined
+  $: _id, (heard_open = false)
   async function load_librarian(b3) {
     librarian_b3 = b3
     if (!b3) {
@@ -393,8 +406,10 @@
       <aside class="inspector">
         <!-- Four lines and a row of buttons: what it is, when, where it
              sits, who can see it. Everything else waits behind More. -->
-        {#if librarian && librarian.b3 === media.meta?.b3 && librarian.caption}
-          <p class="caption">{librarian.caption}</p>
+        <!-- What it is, in a line: the look's caption, else what the file
+             says of itself (a track's title, artist, album) -->
+        {#if librarian && librarian.b3 === media.meta?.b3 && (librarian.caption || librarian.tagged)}
+          <p class="caption">{librarian.caption || librarian.tagged}</p>
         {/if}
         {#if librarian && librarian.b3 === media.meta?.b3 && librarian.told?.length}
           <p class="said">
@@ -502,7 +517,27 @@
                 </p>
               {/if}
               {#if reads}
-                <p class="reads"><small>It reads:</small> {reads}</p>
+                <p class="reads"><small>Read as:</small> {reads}</p>
+              {/if}
+              {#if librarian.tagged && librarian.caption}
+                <p class="reads"><small>Tagged:</small> {librarian.tagged}</p>
+              {/if}
+              {#if librarian.heard}
+                <!-- The first minute's words: an excerpt, and all of it on
+                     request, in a box that grows with the text -->
+                <div class="reads heard">
+                  <small>Heard as:</small>
+                  {#if heard_open}
+                    <textarea readonly rows={heard_rows(librarian.heard)}>{librarian.heard}</textarea>
+                  {:else}
+                    <span>“{heard_excerpt(librarian.heard)}”</span>
+                  {/if}
+                  {#if librarian.heard.length > HEARD_EXCERPT}
+                    <button class="quiet" on:click={() => (heard_open = !heard_open)}>
+                      {heard_open ? "Less" : "All of it"}
+                    </button>
+                  {/if}
+                </div>
               {/if}
               {#if librarian.when_guess && !media.taken}
                 <p class="guess">{when_label(librarian.when_guess)}</p>
@@ -807,6 +842,33 @@
   .reads small,
   .guess {
     color: var(--text-muted);
+  }
+  .heard {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 6px;
+    margin: 0;
+  }
+  .heard span {
+    font-style: italic;
+  }
+  .heard textarea {
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: 0.9em;
+    line-height: 1.4;
+    resize: vertical;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+  }
+  .heard button {
+    font-size: 0.85em;
+    padding: 0 6px;
   }
   .tell {
     display: flex;

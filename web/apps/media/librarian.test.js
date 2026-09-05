@@ -7,6 +7,9 @@ import { reads_label,
 	ts_of_day,
 	when_label,
 	by_label,
+	heard_excerpt,
+	heard_rows,
+	HEARD_EXCERPT,
 } from "./librarian.js"
 
 test("the librarian's hits become a unique id list, rank kept", () => {
@@ -70,4 +73,16 @@ test("reads_label drops the model's spoken nulls", () => {
 	assert.equal(reads_label(" null "), "")
 	assert.equal(reads_label(null), "")
 	assert.equal(reads_label("Grazing, Chicken"), "Grazing, Chicken")
+})
+
+test("a transcript's excerpt ends at a word and the whole fits when short", () => {
+	assert.equal(heard_excerpt("Our next case is Google."), "Our next case is Google.")
+	const long = "word ".repeat(100).trim()
+	const cut = heard_excerpt(long)
+	assert.ok(cut.length <= HEARD_EXCERPT + 1, cut.length)
+	assert.ok(cut.endsWith("word…"), cut)
+	assert.equal(heard_excerpt("a,b,c,d,e,f,g,h,i,j,k,l", 8), "a,b,c,d…")
+	assert.equal(heard_rows(""), 4)
+	assert.equal(heard_rows("x".repeat(600)), 10)
+	assert.equal(heard_rows("x".repeat(6000)), 14)
 })

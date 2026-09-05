@@ -77,6 +77,32 @@ pub fn looks_at(kind: &str) -> bool {
 	matches!(kind, "image" | "video" | "document" | "text")
 }
 
+/// Sound is read by its words: once the listen (`crate::hear`) has heard
+/// an audio file, the transcript gets the read a text's head gets — a
+/// caption and tags for a song, a memo, a hearing.
+pub fn reads_sound(kind: &str, heard: &str) -> bool {
+	kind == "audio" && !heard.is_empty()
+}
+
+/// The kinds whose look fields the cache refills: what the look reaches,
+/// and sound, whose look is a read of its words.
+pub fn refills(kind: &str) -> bool { looks_at(kind) || kind == "audio" }
+
+/// The sound read's own contract version — its cache key's first half,
+/// apart from the picture look's, so a change to how words are read
+/// re-reads the tracks and never re-looks at a single photo.
+pub const SOUND_VERSION: &str = "lanli-look-sound-v1";
+
+/// The cache key of a content's look, by kind: the picture look's for
+/// anything with a picture or a head, the sound read's for audio.
+pub fn key_of(kind: &str, b3: &str) -> String {
+	if kind == "audio" {
+		input_hash_versioned(SOUND_VERSION, b3)
+	} else {
+		input_hash(b3)
+	}
+}
+
 /// The thumb content types the model decodes for real. Anything else —
 /// WebP above all — is refused, never sent.
 pub fn readable(content_type: &str) -> bool {
@@ -177,6 +203,30 @@ pub fn request_body(model: &str, mime: &str, picture: &[u8]) -> Value {
 }
 
 pub const READ_PROMPT: &str = "Read the head of this file and record what it is: the caption says what the file is in one plain sentence, tags say what it is about, kind is document.";
+
+pub const HEARD_PROMPT: &str = "These are the words heard in the first minute of an audio file. Record what the recording is: the caption says what it is in one plain sentence (a song and its singer if you know it, a voice memo, a hearing, a lecture, a podcast, a sound effect), tags say what it is about, kind is other.";
+
+/// The request for a read of sound — the same tool, the words a
+/// transcriber heard instead of a picture, with the track's own tags
+/// (title, artist, album) when it has them, so a song is named right.
+pub fn request_body_heard(model: &str, name: &str, tagged: &str, heard: &str) -> Value {
+	let tagged = if tagged.is_empty() {
+		String::new()
+	} else {
+		format!("\ntagged: {tagged}")
+	};
+	json!({
+		"model": model,
+		"messages": [
+			{ "role": "system", "content": SYSTEM_PROMPT },
+			{ "role": "user", "content": format!("{HEARD_PROMPT}\n\nfile: {name}{tagged}\n\n{heard}") },
+		],
+		"tools": [tool()],
+		"tool_choice": "required",
+		"temperature": 0,
+		"stream": false,
+	})
+}
 
 /// The request for a read — the same tool, the head of a text instead of
 /// a picture: what the file is, in a line, and what it is about.

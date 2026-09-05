@@ -203,17 +203,19 @@
 	// that is tested. Like conflicts, unreachable stays silent — a
 	// suggestion is never urgent.
 	$: filing_split = !Array.isArray(filing)
-		? { files: 0, asks: 0 }
+		? { files: 0, asks: 0, filed: 0 }
 		: filing.reduce(
 				(s, g) => {
 					const n = (g.count ?? g.rows?.length ?? 0) + (g.unsure?.length ?? 0);
-					if (g.kind === "question") s.asks += n;
+					// A receipt is what it did alone (undo waits there), not a want
+					if (g.kind === "receipt") s.filed += n;
+					else if (g.kind === "question") s.asks += n;
 					else s.files += n;
 					return s;
 				},
-				{ files: 0, asks: 0 },
+				{ files: 0, asks: 0, filed: 0 },
 			);
-	$: filing_count = filing_split.files + filing_split.asks;
+	$: filing_count = filing_split.files + filing_split.asks + filing_split.filed;
 	// One sentence out of one payload. A box on its own says so — that is the
 	// moment the federation question is live, and the panel is where it's asked.
 	$: family = !doc
@@ -315,7 +317,10 @@
 				{#if filing_count}
 					<a class="strip line" href={app_href("media", "/app/filing")}>
 						<span>
-							{#if !filing_split.files}
+							{#if !filing_split.files && !filing_split.asks}
+								The librarian filed {filing_split.filed.toLocaleString()}
+								{filing_split.filed === 1 ? "file" : "files"} by the day they were taken
+							{:else if !filing_split.files}
 								The librarian has a question about {filing_split.asks.toLocaleString()}
 								{filing_split.asks === 1 ? "file" : "files"}
 							{:else}

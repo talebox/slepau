@@ -65,5 +65,23 @@ export const reads_label = (text) => {
 	return /^(none|null|n\/a|nothing|no text|-)$/i.test(t) ? "" : t
 }
 
+/** Chars of a transcript the inspector shows before "All of it". */
+export const HEARD_EXCERPT = 220
+
+/**
+ * The first words of a transcript, cut at a word so the ellipsis never
+ * lands mid-word — the whole thing when it fits.
+ */
+export const heard_excerpt = (text, max = HEARD_EXCERPT) => {
+	const t = (text ?? "").trim()
+	if (t.length <= max) return t
+	const cut = t.slice(0, max)
+	const at = cut.lastIndexOf(" ")
+	return `${(at > max / 2 ? cut.slice(0, at) : cut).replace(/[,;:.!?]$/, "")}…`
+}
+
+/** Rows a read-only textarea needs for a transcript: enough, never a wall. */
+export const heard_rows = (text) => Math.min(14, Math.max(4, Math.ceil((text ?? "").length / 60)))
+
 /** Who said it, from where you stand: "you", or their name. */
 export const by_label = (by, me) => (by && by === me ? "you" : by || "someone")

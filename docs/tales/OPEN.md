@@ -24,6 +24,8 @@ The tales describe the finished box. Where the built box does something else, th
 - The attic's tag doesn't keep a photo alive; only the owner and notes do. *Three hands*: "Only when you and every note let go do I bury it 🪦." No code change.
 - Ingest files a drive under the machine it was plugged into: `hosts/luka-laptop/run/media/luka/OLD_EXTERNAL/`. *The attic* shows that path.
 
+7. **The phone has no way in but an upload button.** *Lucy* ends on it: "You have to click on upload and select something so... what's the point?" Tale zero says "Bring all of it: the phone 📱". Today the front door on a phone offers a file picker, nothing keeps the camera roll flowing the way `dacru watch` keeps a folder flowing. The box needs the phone's equivalent of watch — the tale stays open until it has one.
+
 ## Left out as overstated in the review
 
 - A box on an old document is sent the new one and falls in line; only a box the new document leaves out is closed. *The pen* keeps "cast out 🫸".

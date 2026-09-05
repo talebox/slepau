@@ -366,52 +366,16 @@
       </div>
 
       <aside class="inspector">
-        {#if facts.length}
-          <p class="facts">
-            {#each facts as [fact, value] (fact)}
-              <span><small>{fact}</small> <b>{value}</b></span>
-            {/each}
-          </p>
-        {/if}
+        <!-- The order is the person's: what it is, when, what you'd say
+             about it, where it sits, who can see it — and the machine's
+             facts and folds last, where they stop shouting. -->
 
-        <!-- When it was taken, and on whose word: the camera's, the name's,
-             or yours. Edit overrules the ladder; Clear hands it back. -->
-        <div class="date">
-          {#if date_editing}
-            <input
-              type="text"
-              placeholder={WHEN_HINT}
-              bind:value={date_value}
-              on:keydown={(e) => e.key === "Enter" && save_date()}
-            />
-            {#if date_value.trim()}
-              <small class="detail parsed">
-                {when_of(date_value) ? `Parsed: ${when_of(date_value)}` : "Not a date I can read yet."}
-              </small>
-            {/if}
-            <button on:click={save_date}>Save</button>
-            {#if media.taken}
-              <button
-                on:click={clear_date}
-                title="Back to what the camera or the name says">Clear</button
-              >
-            {/if}
-            <button class="quiet" on:click={() => (date_editing = false)}
-              >Cancel</button
-            >
-          {:else}
-            <span>{taken_label(media.taken)}</span>
-            <button class="quiet" on:click={edit_date} title="Set the day by hand"
-              >Edit</button
-            >
-          {/if}
-        </div>
-
-        <!-- The librarian speaks as itself: what it saw, what it read, and
-             what you've told it. Only for the item on stage — a held
-             previous item keeps its own words, not the next one's. -->
-        {#if librarian && librarian.b3 === media.meta?.b3}
-          <div class="librarian">
+        <!-- 1. The librarian speaks as itself: what it saw and what it
+             read. Only for the item on stage — a held previous item keeps
+             its own words, not the next one's. -->
+        {#if librarian && librarian.b3 === media.meta?.b3 && (librarian.caption || librarian.tags?.length)}
+          {@const reads = reads_label(librarian.seen_text)}
+          <section class="what">
             {#if librarian.caption}
               <p class="caption">I see: {librarian.caption}</p>
             {/if}
@@ -422,13 +386,67 @@
                 {/each}
               </p>
             {/if}
-            {#if reads_label(librarian.seen_text)}
-              <p class="reads"><small>It reads:</small> {reads_label(librarian.seen_text)}</p>
+            {#if reads}
+              {#if reads.length > 120}
+                <details class="reads">
+                  <summary><small>It reads:</small> {reads.slice(0, 80)}…</summary>
+                  <p>{reads}</p>
+                </details>
+              {:else}
+                <p class="reads"><small>It reads:</small> {reads}</p>
+              {/if}
             {/if}
             <!-- An era guess is only worth a line when nothing better dates it -->
             {#if librarian.when_guess && !media.taken}
               <p class="guess">{when_label(librarian.when_guess)}</p>
             {/if}
+          </section>
+        {/if}
+
+        <!-- 2. When it was taken, and on whose word: the camera's, the
+             name's, or yours. Edit overrules the ladder; Clear hands it
+             back. The field has the whole line to itself. -->
+        <section class="when">
+          <small class="label">When</small>
+          {#if date_editing}
+            <input
+              type="text"
+              placeholder={WHEN_HINT}
+              bind:value={date_value}
+              on:keydown={(e) => e.key === "Enter" && save_date()}
+            />
+            <small class="detail parsed">
+              {#if date_value.trim()}
+                {when_of(date_value) ? `Parsed: ${when_of(date_value)}` : "Not a date I can read yet."}
+              {:else}
+                A year is enough — a month or a day if you have it.
+              {/if}
+            </small>
+            <div class="row">
+              <button on:click={save_date}>Save</button>
+              {#if media.taken}
+                <button
+                  on:click={clear_date}
+                  title="Back to what the camera or the name says">Clear</button
+                >
+              {/if}
+              <button class="quiet" on:click={() => (date_editing = false)}
+                >Cancel</button
+              >
+            </div>
+          {:else}
+            <div class="row">
+              <span>{taken_label(media.taken)}</span>
+              <button class="quiet" on:click={edit_date} title="Set it by hand"
+                >Edit</button
+              >
+            </div>
+          {/if}
+        </section>
+
+        <!-- 3. Telling the librarian, in your words, and what's been said -->
+        {#if librarian && librarian.b3 === media.meta?.b3}
+          <section class="say">
             <form class="tell" on:submit|preventDefault={tell}>
               <input
                 placeholder="Tell me about this — who, where, when…"
@@ -456,53 +474,53 @@
                 {/each}
               </ul>
             {/if}
-          </div>
+          </section>
         {/if}
 
-        <div class="actions">
-          <!-- `raw`: a download is taking your bytes back, not the web-friendly
-               conversion the viewer streams -->
-          <a
-            href="/media/media/{media.id}?raw=true"
-            download={media.name || media.id}
-            title="The original file, exactly as uploaded"
-          >
-            <button>Download</button>
-          </a>
-          <button
-            on:click={copy_path}
-            title="Copy a link to this view{query
-              ? ', transform included'
-              : ''} — copying also turns sharing on"
-            >Copy link</button
-          >
-        </div>
-
-        <!-- The one state that's yours to hold: who can see it. A chip
-             that is also the flip — green means eyes on it, muted means
-             yours alone; the colour says it before the words do. No
-             checkbox: Copy link turns sharing on itself, and the chip is
-             the way back. -->
-        <div class="state">
-          <button
-            class="chip"
-            class:on={media.shared}
-            on:click={flip_share}
-            title={media.shared
-              ? "Anyone with the link can view — click to make it yours alone"
-              : "Yours alone — click to let the link work for anyone"}
-          >
-            <span class="dot" />
-            {media.shared ? "Link is live" : "Private"}
-          </button>
-        </div>
-        <p class="hint">
-          {#if media.shared}
-            Anyone with the link can view this, no login needed.
-          {:else}
-            Yours alone — copying the link shares it.
-          {/if}
-        </p>
+        <!-- 4. Who can see it, and the two ways out: a link, or the bytes.
+             The chip is the state and the flip in one — green means eyes on
+             it, muted means yours alone; Copy link turns sharing on itself,
+             the chip is the way back. -->
+        <section class="share">
+          <div class="row">
+            <button
+              class="chip"
+              class:on={media.shared}
+              on:click={flip_share}
+              title={media.shared
+                ? "Anyone with the link can view — click to make it yours alone"
+                : "Yours alone — click to let the link work for anyone"}
+            >
+              <span class="dot" />
+              {media.shared ? "Link is live" : "Private"}
+            </button>
+            <small class="hint">
+              {#if media.shared}
+                Anyone with the link can view this, no login needed.
+              {:else}
+                Yours alone — copying the link shares it.
+              {/if}
+            </small>
+          </div>
+          <div class="actions">
+            <button
+              on:click={copy_path}
+              title="Copy a link to this view{query
+                ? ', transform included'
+                : ''} — copying also turns sharing on"
+              >Copy link</button
+            >
+            <!-- `raw`: a download is taking your bytes back, not the web-friendly
+                 conversion the viewer streams -->
+            <a
+              href="/media/media/{media.id}?raw=true"
+              download={media.name || media.id}
+              title="The original file, exactly as uploaded"
+            >
+              <button>Download</button>
+            </a>
+          </div>
+        </section>
 
         <!-- Backlinks: the notes still pointing here. Cross-island links,
              so plain <a> via app_href — never navigate() (AGENTS.md,
@@ -554,6 +572,16 @@
               </details>
             {/if}
           </div>
+        {/if}
+
+        <!-- The machine's facts — kind, pixels, bytes, mime — muted, down
+             here with the folds. -->
+        {#if facts.length}
+          <p class="facts">
+            {#each facts as [fact, value] (fact)}
+              <span><small>{fact}</small> <b>{value}</b></span>
+            {/each}
+          </p>
         {/if}
 
         <!-- The workbench, folded small: builds and transforms are the
@@ -759,22 +787,44 @@
   .facts small {
     opacity: 0.7;
   }
-  /* The date row and the librarian: the inspector's quiet register —
-     small type, the muted colour, the same pill the state chip wears. */
-  .date {
+  /* Sections: one thought each, a hairline between them, the quiet
+     register throughout — small type, the muted colour, the same pill the
+     state chip wears. */
+  .inspector > section {
+    padding-block: 0.6em;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.9em;
+  }
+  .inspector > section:last-of-type {
+    border-bottom: none;
+  }
+  .label {
+    display: block;
+    color: var(--text-muted);
+    font-size: 0.8em;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 0.2em;
+  }
+  .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
-    margin-block: 0.6em;
-    font-size: 0.9em;
+    gap: 6px 8px;
   }
-  .date input {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
+  /* The date field has the whole line: nothing shares it, nothing
+     squeezes it. */
+  .when input {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0.2em 0;
   }
-  .date button,
+  .when .parsed {
+    display: block;
+    margin-bottom: 0.3em;
+  }
+  .when button,
   .tell button {
     margin: 0;
     padding: 2px 10px;
@@ -789,12 +839,14 @@
   .quiet:hover {
     color: var(--text-main);
   }
-  .librarian {
-    margin-block: 0.6em;
-    font-size: 0.9em;
-  }
-  .librarian p {
+  .what p {
     margin-block: 0.3em;
+  }
+  .reads summary {
+    cursor: pointer;
+  }
+  .reads p {
+    margin-top: 0.3em;
   }
   .tags {
     display: flex;
@@ -860,7 +912,7 @@
     display: flex;
     gap: 8px;
     align-items: stretch;
-    margin-block: 0.6em;
+    margin-top: 0.5em;
   }
   .actions a {
     flex: 1;
@@ -872,12 +924,9 @@
     width: 100%;
     margin: 0;
   }
-  .state {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-block: 0.6em;
+  .share .hint {
+    flex: 1 1 12em;
+    margin: 0;
   }
   /* A chip is the state and the flip in one: outline pill, muted when the
      thing is yours alone, --tone-ok when eyes are on it (the same green

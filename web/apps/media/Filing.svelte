@@ -212,7 +212,7 @@
 					{@const open = !!expanded[g.batch]}
 					{@const hidden = hidden_count(g)}
 					<div class="entry" transition:slide>
-						<div class="head fr fac">
+						<div class="head">
 							<button
 								class="chevron"
 								aria-expanded={open}
@@ -221,7 +221,14 @@
 							>
 								{open ? "▾" : "▸"}
 							</button>
-							<button class="lead" on:click={() => toggle(g.batch)}>
+							<!-- svelte-ignore a11y-no-static-element-interactions -->
+							<div
+								class="lead"
+								role="button"
+								tabindex="0"
+								on:click={() => toggle(g.batch)}
+								on:keydown={(e) => e.key === "Enter" && toggle(g.batch)}
+							>
 								{#if g.count}
 									{g.count.toLocaleString()}
 									{g.count === 1 ? "file" : "files"}
@@ -235,27 +242,35 @@
 										· and {g.unsure.length} it's not so sure about
 									</span>
 								{/if}
-							</button>
-							{#if g.count}
+							</div>
+							<div class="acts">
+								{#if g.count}
+									<button
+										disabled={busy}
+										on:click={() =>
+											accept(g.batch, group_title(g), { batch: g.batch })}
+									>
+										File them
+									</button>
+								{/if}
 								<button
+									class="quiet"
 									disabled={busy}
-									on:click={() =>
-										accept(g.batch, group_title(g), { batch: g.batch })}
+									on:click={() => dismiss({ batch: g.batch })}
 								>
-									File them
+									Leave them
 								</button>
-							{/if}
-							<button
-								class="quiet"
-								disabled={busy}
-								on:click={() => dismiss({ batch: g.batch })}
-							>
-								Leave them
-							</button>
+							</div>
 						</div>
 
 						{#if open}
 							<div class="rows" transition:slide>
+								{#if !rows_of(g).length}
+									<p class="detail empty">
+										I can't list these yet — the file rows come with the
+										librarian's next update.
+									</p>
+								{/if}
 								{#each rows_of(g) as row (row.id)}
 									{@const p = peeks[row.id]}
 									{@const w = whys[row.id]}
@@ -467,16 +482,38 @@
 		background: var(--background-alt);
 	}
 	.head {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: center;
 		gap: 0.5em;
 		padding: 0.5em 0.7em 0.5em 0.4em;
 		background: var(--background-alt);
-		flex-wrap: wrap;
+	}
+	.acts {
+		display: flex;
+		gap: 0.5em;
+		flex: none;
+	}
+	@media (max-width: 640px) {
+		.head {
+			grid-template-columns: auto minmax(0, 1fr);
+		}
+		.acts {
+			grid-column: 2;
+		}
+	}
+	.empty {
+		padding: 0.6em 0 0.2em;
+		margin: 0;
 	}
 	.head button,
 	.tools button,
 	.entry.done button {
 		margin: 0;
 		flex: none;
+	}
+	.head .acts button {
+		white-space: nowrap;
 	}
 	.quiet {
 		opacity: 0.75;
@@ -497,10 +534,11 @@
 		color: var(--text-muted);
 	}
 	.lead {
-		flex: 1 1 12em;
 		min-width: 0;
 		text-align: left;
+		white-space: normal;
 		overflow-wrap: anywhere;
+		line-height: 1.35;
 	}
 	.rows {
 		padding: 0 0.7em 0.5em;

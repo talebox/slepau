@@ -108,9 +108,16 @@ pub fn roll_id(owner: &str, members: &[B3]) -> String {
 pub fn rolls(db: &DB) -> Vec<Roll> {
 	let mut by_owner: BTreeMap<&str, Vec<(u64, &B3)>> = BTreeMap::new();
 	for (b3, f) in db.facts_iter() {
+		// A roll is what a person dropped in by hand: pictures of the world
+		// — photos and scans, or a picture the look hasn't reached yet — in
+		// the gallery. An ingest brings a whole folder in within a minute,
+		// so "came in together" says nothing about the attic; and icons,
+		// screenshots, art and documents in the same minute are a pile.
 		if f.source != DateSource::Mtime
 			|| f.created == 0
+			|| f.kept
 			|| !matches!(f.kind.as_str(), "image" | "video")
+			|| !matches!(f.look_kind.as_str(), "" | "photo" | "scan")
 		{
 			continue;
 		}
@@ -1183,6 +1190,18 @@ mod tests {
 			("a5", {
 				let mut f = scan("r5.jpg", "anna", T + 30);
 				f.source = DateSource::Exif;
+				f
+			}),
+			// an ingested scan is the attic's, not a drop — even in the minute
+			("a8", {
+				let mut f = scan("scan_0008.jpg", "anna", T + 50);
+				f.kept = true;
+				f
+			}),
+			// an icon the look named is a pile, not a roll — even in the minute
+			("a7", {
+				let mut f = scan("ic_zoom.png", "anna", T + 45);
+				f.look_kind = "screenshot".into();
 				f
 			}),
 			// a text in the same minute is not a picture

@@ -718,10 +718,10 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 	assert_eq!(status["vectors"], json!(1), "one vector, for the one text");
 	assert_eq!(
 		status["proposals_open"],
-		json!(19),
+		json!(10),
 		"nine labeled files + the residue, every one an answerable row — and \
-		 the nine undated scans that came in together are one question, a row \
-		 each: {status}"
+		 the undated scans that came in through the ingest are the attic's, \
+		 never a roll: {status}"
 	);
 }
 
@@ -953,20 +953,43 @@ fn a_roll_of_undated_scans_is_one_question() {
 	let scratch = TmpDir::new("lanli", "roll_home");
 	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[]);
 
-	// Three scans in one drop: no header, no date in the name
-	let root = scratch.join("home");
-	fs::create_dir_all(&root).unwrap();
+	// Three scans in one drop, by hand, into the gallery: no header, no
+	// date in the name. A roll is never the attic's — an ingest brings a
+	// whole folder in within a minute, and that says nothing.
 	let names = ["Scan-R1-026.jpg", "Scan-R1-027.jpg", "Scan-R1-028.jpg"];
 	let mut b3s: Vec<String> = Vec::new();
 	for name in names {
 		let bytes = magic(JPEG, name);
 		b3s.push(blake3::hash(&bytes).to_hex().to_string());
-		put(&root, &format!("scans/{name}"), &bytes);
+		let res = node::request_bytes(
+			box_.ports.media,
+			"POST",
+			&format!("/media?filename={name}"),
+			Some(&bytes),
+			Some(&cookie),
+		);
+		assert_eq!(
+			res.status,
+			200,
+			"the drop lands: {}",
+			String::from_utf8_lossy(&res.body)
+		);
+		// A raw drop carries no Content-Disposition, so the name rides a
+		// patch — the same door the library's rename uses
+		let body = String::from_utf8_lossy(&res.body).into_owned();
+		let id = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["id"]
+			.as_str()
+			.unwrap_or_else(|| panic!("the drop's reply names no id: {body}"))
+			.to_string();
+		let (code, _) = node::request(
+			box_.ports.media,
+			"PATCH",
+			&format!("/media/{id}"),
+			Some(&json!({ "name": name }).to_string()),
+			Some(&cookie),
+		);
+		assert_eq!(code, 200, "the drop takes its name");
 	}
-	let data = scratch.join("dacru");
-	sign_in(&data, &box_, &cookie);
-	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
-	assert!(ok, "the ingest finishes clean:\n{out}");
 	let rt = tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()

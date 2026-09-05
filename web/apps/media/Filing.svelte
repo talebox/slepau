@@ -72,6 +72,10 @@
 	/** What you've typed for each batch, by batch: {when, text}. */
 	let answers = {};
 	const NO_ANSWER = { when: "", text: "" };
+	/** Rows shown per open group before "show more"; a dozen decides most. */
+	const PAGE_ROWS = 12;
+	/** How many rows each open group shows, by batch key. */
+	let shown = {};
 	const answer_of = (batch) => answers[batch] ?? NO_ANSWER;
 	const set_answer = (batch, part) =>
 		(answers = { ...answers, [batch]: { ...answer_of(batch), ...part } });
@@ -344,9 +348,26 @@
 						</div>
 
 						{#if is_question(g)}
-							{@const a = answer_of(g.batch)}
-							<!-- The one question, and the one answer. A year is enough;
-							     the picker is there for anyone who has the day. -->
+							{@const a = answers[g.batch] ?? NO_ANSWER}
+							{@const sheet = (g.sample ?? g.rows ?? [])
+								.filter((r) => has_thumb(r.kind) && r.media && !no_thumb.has(r.id))
+								.slice(0, 6)}
+							{#if sheet.length}
+								<div class="sheet">
+									{#each sheet as r (r.id)}
+										<button class="thumb" title={r.name} on:click={() => open_stage(r)}>
+											<img
+												src={thumb_src(r.media)}
+												alt=""
+												loading="lazy"
+												on:error={() => (no_thumb = new Set(no_thumb).add(r.id))}
+											/>
+										</button>
+									{/each}
+								</div>
+							{/if}
+							<!-- The one question, and the one answer: a year is enough, a
+							     month is nicer, a day is welcome — one field takes all three. -->
 							<form class="ask" on:submit|preventDefault={() => accept_batch(g)}>
 								<p class="question">
 									{group_title(g)}
@@ -362,14 +383,6 @@
 										aria-label="When"
 										value={a.when}
 										on:input={(e) => set_answer(g.batch, { when: e.target.value })}
-									/>
-									<input
-										class="pick"
-										type="date"
-										aria-label="Or pick the day"
-										title="Or pick the day"
-										on:change={(e) =>
-											e.target.value && set_answer(g.batch, { when: e.target.value })}
 									/>
 									<input
 										class="note"
@@ -394,7 +407,7 @@
 										librarian's next update.
 									</p>
 								{/if}
-								{#each rows_of(g) as row (row.id)}
+								{#each rows_of(g).slice(0, shown[g.batch] ?? PAGE_ROWS) as row (row.id)}
 									{@const p = peeks[row.id]}
 									{@const w = whys[row.id]}
 									<div class="row" class:unsure={row.unsure}>
@@ -532,6 +545,21 @@
 										</div>
 									</div>
 								{/each}
+								{#if rows_of(g).length > (shown[g.batch] ?? PAGE_ROWS)}
+									<button
+										class="small show-more"
+										on:click={() =>
+											(shown = {
+												...shown,
+												[g.batch]: (shown[g.batch] ?? PAGE_ROWS) + PAGE_ROWS * 2,
+											})}
+									>
+										Show {Math.min(
+											PAGE_ROWS * 2,
+											rows_of(g).length - (shown[g.batch] ?? PAGE_ROWS),
+										)} more of {rows_of(g).length}
+									</button>
+								{/if}
 								{#if hidden}
 									<p class="detail more">
 										…and {hidden.toLocaleString()} more like these — {is_question(g)
@@ -689,8 +717,19 @@
 	.fields .when {
 		width: 9em;
 	}
-	.fields .pick {
-		width: auto;
+	.sheet {
+		display: flex;
+		gap: 6px;
+		padding: 0.4em 0.7em 0.2em;
+		overflow-x: auto;
+	}
+	.sheet .thumb {
+		width: 56px;
+		height: 56px;
+		flex: none;
+	}
+	.show-more {
+		margin: 0.5em 0 0;
 	}
 	.fields .note {
 		flex: 1 1 16em;

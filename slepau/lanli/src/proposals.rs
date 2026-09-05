@@ -581,6 +581,10 @@ fn row_json(db: &DB, p: &Proposal) -> Value {
 	let f = db.get(&p.b3);
 	let mut row = json!({
 		"id": p.id,
+		// The record and the content: the route to a thumbnail, the
+		// lightbox and the bytes (`/media/{media}`), and what `told` takes
+		"media": p.media,
+		"b3": p.b3,
 		"from": p.from,
 		"to": p.to,
 		"why": p.why,

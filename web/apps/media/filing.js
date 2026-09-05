@@ -23,6 +23,8 @@
  */
 
 /** Whether a group asks instead of proposing. */
+import { parseDate } from "chrono-node"
+
 export const is_question = (group) => group?.kind === "question"
 
 /** The rows one group holds: the sure count plus the unsure tail. */
@@ -82,18 +84,43 @@ export const batch_lead = (group) => {
 }
 
 /** What the date field suggests — a year is enough, a month is nicer. */
-export const WHEN_HINT = "1999, or 1999-07"
+export const WHEN_HINT = "1999, July 1999, summer 1999, or July 4th 1999"
+
+const MONTHS = {
+	jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+	may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9,
+	september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+}
+/** A season is a month, near enough: the middle of it. */
+const SEASONS = { spring: 4, summer: 7, autumn: 10, fall: 10, winter: 1 }
 
 /**
- * A typed date, tidied: `1999`, `1999-7`, `1999/07/04` → `1999`,
- * `1999-07`, `1999-07-04` — the three shapes the accept door takes.
- * `null` when it isn't one (a word, a 13th month, a February 30th).
+ * A date the way a person writes it, tidied to the three shapes the accept
+ * door takes: `1999`, `1999-07`, `1999-07-04`. Years, `1999-7`,
+ * `1999/07/04`, "July 1999", "summer 1999" keep their own precision; any
+ * other phrase ("July 4th 1999", "last Christmas") goes through chrono,
+ * the same parser the account page reads a birthday with, and comes back
+ * as a day. `null` when it isn't a date (a word, a 13th month, a February
+ * 30th).
  */
 export const when_of = (text) => {
-	const m = String(text ?? "")
-		.trim()
-		.match(/^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$/)
-	if (!m) return null
+	const t = String(text ?? "").trim()
+	if (!t) return null
+	// "July 1999", "summer 1999": a month's worth of precision, kept
+	const named = t.match(/^([a-z]+)\.?,?\s+(\d{4})$/i) || t.match(/^(\d{4})\s+([a-z]+)$/i)
+	if (named) {
+		const [word, year] = /^\d/.test(named[1]) ? [named[2], named[1]] : [named[1], named[2]]
+		const month = MONTHS[word.toLowerCase()] ?? SEASONS[word.toLowerCase()]
+		if (month) return `${year}-${String(month).padStart(2, "0")}`
+	}
+	const m = t.match(/^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$/)
+	if (!m) {
+		const d = parseDate(t)
+		if (!(d instanceof Date) || Number.isNaN(d.getTime())) return null
+		const y = d.getFullYear()
+		if (y < 1000) return null
+		return `${y}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+	}
 	const [, y, mo, d] = m
 	if (mo === undefined) return y
 	const month = Number(mo)

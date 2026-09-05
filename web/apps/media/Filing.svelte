@@ -396,6 +396,11 @@
 										That's when
 									</button>
 								</div>
+								{#if a.when.trim()}
+									<p class="detail parsed">
+										{when_of(a.when) ? `Parsed: ${when_of(a.when)}` : "That's not a date I can read yet."}
+									</p>
+								{/if}
 							</form>
 						{/if}
 
@@ -727,6 +732,9 @@
 		width: 56px;
 		height: 56px;
 		flex: none;
+	}
+	.parsed {
+		margin: 0.2em 0 0;
 	}
 	.show-more {
 		margin: 0.5em 0 0;

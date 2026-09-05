@@ -105,8 +105,8 @@ test("a date is a year, a month or a day — tidied, or refused", () => {
 	assert.equal(when_of("the 90s"), null)
 	assert.equal(when_of(""), null)
 	assert.equal(when_of(undefined), null)
-	assert.equal(when_of("1999-07-04T10:00"), null)
-	assert.equal(WHEN_HINT, "1999, or 1999-07")
+	assert.equal(when_of("1999-07-04T10:00"), "1999-07-04", "a timestamp reads as its day")
+	assert.equal(WHEN_HINT, "1999, July 1999, summer 1999, or July 4th 1999")
 })
 
 test("a batch's answer carries the date, and the note only when there is one", () => {

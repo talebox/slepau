@@ -973,11 +973,21 @@ async fn receipt_pass(
 			};
 			match res.status() {
 				reqwest::StatusCode::FORBIDDEN => {
-					warn!(
-						"media doesn't let the librarian file yet (no lanli:file); the cards stay yours."
-					);
-					db.write().unwrap().patience.no_file = true;
-					return moved;
+					// Two refusals wear 403: the hand itself (no `lanli:file`
+					// on this media — the cards stay a person's until a
+					// restart) and this one owner's (no tree of their own yet,
+					// say — theirs waits, the rest go on)
+					let said = res.text().await.unwrap_or_default();
+					if said.contains("librarian's hand") {
+						warn!(
+							"media doesn't let the librarian file yet (no lanli:file); the cards stay yours."
+						);
+						db.write().unwrap().patience.no_file = true;
+						return moved;
+					}
+					warn!("media won't file for {owner} ({said}); theirs waits.");
+					failed = true;
+					break;
 				},
 				reqwest::StatusCode::CONFLICT if door == "mkdir" => continue, // already there
 				s if !s.is_success() => {

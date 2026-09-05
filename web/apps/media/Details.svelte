@@ -383,7 +383,9 @@
           </p>
         {/if}
 
-        <div class="when">
+        <dl class="lines">
+          <dt>When</dt>
+          <dd class="when">
           {#if date_editing}
             <input
               type="text"
@@ -413,15 +415,15 @@
               >{media.taken ? "Edit" : "Set one"}</button
             >
           {/if}
-        </div>
-
-        {#if spots.length}
-          <p class="from">
-            From
-            <a href={at(spot_path(spots[0]))} on:click={close}>{spot_label(spots[0])}</a>
-            {#if spots.length > 1}<small>+{spots.length - 1}</small>{/if}
-          </p>
-        {/if}
+          </dd>
+          {#if spots.length}
+            <dt>From</dt>
+            <dd class="from">
+              <a href={at(spot_path(spots[0]))} on:click={close}>{spot_label(spots[0])}</a>
+              {#if spots.length > 1}<small>+{spots.length - 1}</small>{/if}
+            </dd>
+          {/if}
+        </dl>
 
         <div class="bar">
           <button
@@ -927,14 +929,31 @@
     font-size: 0.9em;
     color: var(--text-muted);
   }
+  /* When and From: a labelled pair of lines, the labels a quiet column. */
+  .lines {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 12px;
+    align-items: baseline;
+    margin: 0.6em 0;
+    font-size: 0.9em;
+  }
+  .lines dt {
+    color: var(--text-muted);
+    font-size: 0.8em;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .lines dd {
+    margin: 0;
+    min-width: 0;
+  }
   .when,
   .from {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 8px;
-    margin: 0.4em 0;
-    font-size: 0.9em;
+    gap: 4px 8px;
   }
   .when input {
     display: block;
@@ -955,16 +974,36 @@
   .from a {
     overflow-wrap: anywhere;
   }
+  /* One toolbar, five of the same button, filling their rows evenly:
+     the state chip, the two ways out, Tell, More. */
   .bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(5.5em, 1fr));
     gap: 6px;
-    margin: 0.6em 0;
+    margin: 0.7em 0;
+  }
+  .bar a {
+    display: grid;
   }
   .bar button,
-  .bar a {
+  .bar .chip,
+  .bar .quiet {
+    width: 100%;
     margin: 0;
+    padding: 6px 8px;
+    font-size: 0.9em;
+    background: var(--background-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text-main);
+    justify-content: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .bar .quiet:hover,
+  .bar button:hover {
+    border-color: var(--text-muted);
   }
   .more {
     font-size: 0.9em;

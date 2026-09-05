@@ -22,36 +22,47 @@
  * undo is the `undo_ops` the same reply carries — no journal seqs.
  */
 
-/** Whether a group asks instead of proposing. */
 import { parseDate, parse, casual } from "chrono-node"
 
-export const is_question = (group) => group?.kind === "question"
+/** A card's key — `group` (the door's word), `batch` on older answers. */
+export const key_of = (card) => String(card?.group ?? card?.batch ?? "")
 
-/** The rows one group holds: the sure count plus the unsure tail. */
-const group_rows = (g) =>
+/** Whether a card asks instead of proposing. */
+export const is_question = (card) => card?.kind === "question"
+
+/** Whether a card is a receipt: what the librarian did alone, with undo. */
+export const is_receipt = (card) => card?.kind === "receipt"
+
+/** A yes/no question — a leave near a machine's root. */
+export const is_yes_no = (card) => is_question(card) && card?.answer?.type === "yes_no"
+
+/** The rows one card holds: the sure count plus the unsure tail. */
+const card_rows = (g) =>
 	(g?.count ?? (is_question(g) ? (g?.rows?.length ?? 0) : 0)) +
 	(g?.unsure?.length ?? 0)
 
-/** Open rows across groups — the strip's badge count. */
-export const open_count = (groups = []) =>
-	(Array.isArray(groups) ? groups : []).reduce((n, g) => n + group_rows(g), 0)
+/** Open rows across cards — the strip's badge count. Receipts don't wait. */
+export const open_count = (cards = []) =>
+	(Array.isArray(cards) ? cards : [])
+		.filter((g) => !is_receipt(g))
+		.reduce((n, g) => n + card_rows(g), 0)
 
 /** Open rows split by what the librarian wants: `files` to file, `asks` about. */
-export const split_count = (groups = []) => {
-	const list = Array.isArray(groups) ? groups : []
+export const split_count = (cards = []) => {
+	const list = Array.isArray(cards) ? cards : []
 	return {
 		files: open_count(list.filter((g) => !is_question(g))),
 		asks: open_count(list.filter(is_question)),
 	}
 }
 
-/** What a group calls itself — the place it files to, or the question it asks. */
-export const group_title = (group) => {
-	if (is_question(group)) return String(group.question ?? "When was this?")
-	if (group?.to) return String(group.to)
-	const b = group?.batch ?? ""
+/** What a card calls itself — the place it files to, or the question it asks. */
+export const group_title = (card) => {
+	if (is_question(card)) return String(card.question ?? "What are these, and when?")
+	if (is_receipt(card)) return String(card.receipt?.text ?? card.what ?? "")
+	if (card?.to) return String(card.to).replace(/^tree\//, "")
+	const b = key_of(card)
 	if (b === "dates") return "by the day they were taken"
-	if (b.startsWith("label/")) return b.slice("label/".length)
 	return b
 }
 
@@ -70,21 +81,23 @@ export const strip_line = (groups) => {
 }
 
 /**
- * A batch's headline, out of the librarian's `why`: it opens with
- * "27 scans came in together — …", so the page bolds the count and its
- * noun and keeps the rest, instead of saying the sentence twice. A `why`
- * shaped any other way keeps the group's count, "files", and all of it.
+ * A question card's headline: the count, and what the librarian thinks
+ * these are (`what`), with its reason (`why`) as the rest when it adds
+ * something. An older `why` shaped "27 scans came in together — …" still
+ * reads: the count and noun come off the front.
  */
-export const batch_lead = (group) => {
-	const why = String(group?.why ?? "")
+export const batch_lead = (card) => {
+	const why = String(card?.why ?? "")
+	const what = String(card?.what ?? "")
 	const m = why.match(/^\s*(\d[\d,.]*)\s+(\S+)\s+came in together\s*(?:[—–\-;:,]\s*)?/u)
 	if (m) return { n: m[1], noun: m[2], rest: why.slice(m[0].length) }
-	const n = group?.count ?? group?.rows?.length ?? 0
-	return { n: n.toLocaleString(), noun: n === 1 ? "file" : "files", rest: why }
+	const n = card?.count ?? card?.rows?.length ?? 0
+	const rest = what && why && what !== why ? `${what} · ${why}` : what || why
+	return { n: n.toLocaleString(), noun: n === 1 ? "file" : "files", rest }
 }
 
 /** What the date field suggests — a year is enough, a month is nicer. */
-export const WHEN_HINT = "1999, July 1999, summer 1999, or July 4th 1999"
+export const WHEN_HINT = "1999, July 1999, or July 4th 1999"
 
 const MONTHS = {
 	jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
@@ -182,12 +195,33 @@ export const when_in = (text) => {
 	return null
 }
 
+/**
+ * The sentence without the words that named its date — the note is the
+ * what, the date lives where dates live. Tidies the seam it leaves
+ * ("trip here last weekend :)" → "trip here :)").
+ */
+export const without = (sentence, words) => {
+	const s = String(sentence ?? "")
+	if (!words) return s.trim()
+	const i = s.toLowerCase().indexOf(String(words).toLowerCase())
+	if (i < 0) return s.trim()
+	// The preposition that led into the date goes with it: "in july 1999" → ""
+	const left = s.slice(0, i).replace(/\b(in|on|at|from|around|since|during|the)\s*$/i, "")
+	let out = left + s.slice(i + words.length)
+	out = out
+		.replace(/\s{2,}/g, " ")
+		.replace(/\s+([,.;!?])/g, "$1")
+		.replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "")
+	return out.trim() || s.trim()
+}
+
 /** The accept body for a batch: the date, and the note only when there is one. */
-export const batch_answer = (batch, when, text = "") => {
+export const batch_answer = (group, when, text = "") => {
+	const batch = group
 	const date = when_of(when)
 	if (!date) return null
 	const note = String(text ?? "").trim()
-	return { batch, answer: note ? { date, text: note } : { date } }
+	return { group: batch, batch, answer: note ? { date, text: note } : { date } }
 }
 
 /** What the page says once a batch is dated. */

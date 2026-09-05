@@ -13,9 +13,10 @@ MEDIA_SOCKET="0.0.0.0:4003"
 # deterministic tiers and stem clusters still work. See config/lanli/dev.toml
 # for the full notes on each knob.
 UPSTREAM_SMALL_URL="http://rubendpc:8078"
-#TIER2_BUDGET="64"
+#SMALL_MODEL="household-small"
+#JUDGE_MODEL="household-big"
+#JUDGE_BUDGET="8"
+#FILE="1"
 #LOOK_BUDGET="64"
 UPSTREAM_URL="http://tarak:8079"
 #BLOB_MAX="262144"
-#TIER4_MODEL="household-big"
-#TIER4_BUDGET="2"

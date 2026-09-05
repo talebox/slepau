@@ -331,14 +331,16 @@ pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 			return 1;
 		},
 	};
-	let sent = match rt.block_on(send::send(&cfg, Some(&token), &root, &entries, true)) {
-		Ok(stats) => stats,
-		Err(why) => {
-			eprintln!("Couldn't reach your node: {why}");
-			eprintln!("Nothing was moved — run this again when it's back.");
-			return 1;
-		},
-	};
+	let run = batch::run_id();
+	let sent =
+		match rt.block_on(send::send(&cfg, Some(&token), &run, &root, &entries, true)) {
+			Ok(stats) => stats,
+			Err(why) => {
+				eprintln!("Couldn't reach your node: {why}");
+				eprintln!("Nothing was moved — run this again when it's back.");
+				return 1;
+			},
+		};
 	if !sent.refused.is_empty() {
 		send::receipt_refusals(&outcome.receipt, &entries, &sent.refused).ok();
 		eprintln!(
@@ -351,7 +353,8 @@ pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 	}
 	// The audit: every manifest hash, answered present — no trust in the
 	// send's bookkeeping, just the have-protocol asked fresh
-	let have = |hashes: &[String]| rt.block_on(batch::have(&cfg, Some(&token), hashes));
+	let have =
+		|hashes: &[String]| rt.block_on(batch::have(&cfg, Some(&token), Some(&run), hashes));
 	let audited = match audit(&outcome.manifest, &have) {
 		Ok(a) => a,
 		Err(why) => {
@@ -393,7 +396,7 @@ pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 		},
 	}
 	println!(
-		"Verified — all {} files ({}) are on your node.",
+		"Verified — all {} files ({}) are on your node (run {run}).",
 		fmt_count(audited.files),
 		fmt_bytes(audited.bytes)
 	);

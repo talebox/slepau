@@ -450,8 +450,8 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 #[derive(Default)]
 struct Stub {
 	/// `/v1/chat/completions` calls, split by the model named in the body
-	/// — tier 2 asks the small one, tier 4 the big one — and the look's,
-	/// which carry a picture and are counted apart.
+	/// — the reads ask the small one, the judgments the big one — and the
+	/// look's, which carry a picture and are counted apart.
 	small_calls: AtomicUsize,
 	big_calls: AtomicUsize,
 	look_calls: AtomicUsize,
@@ -459,11 +459,17 @@ struct Stub {
 	/// cap, observed from the model's side of the wire.
 	embed_calls: AtomicUsize,
 	embed_max: AtomicUsize,
-	/// Everything the big model was ever shown, concatenated — proof the
-	/// residue's *content* crossed the lease (and that over-cap content
-	/// never did).
+	/// Everything the big model was ever shown, concatenated — proof that
+	/// no content crosses to it (names and evidence do); and everything
+	/// the small model read.
 	big_saw: Mutex<String>,
+	small_saw: Mutex<String>,
 }
+
+const ASKED: &str = r#"{"what": "a pile of scans with no date", "verdict": "ask", "when_guess": "1990s", "question": {"text": "When were these taken?", "answer": "date"}, "confidence": 0.8, "reason": "No date anywhere."}"#;
+
+const READ: &str =
+	r#"{"caption": "A till receipt.", "tags": ["receipt"], "kind": "document"}"#;
 
 async fn stub_chat(
 	axum::extract::State(stub): axum::extract::State<Arc<Stub>>,
@@ -489,12 +495,30 @@ async fn stub_chat(
 		stub.look_calls.fetch_add(1, Ordering::SeqCst);
 		LOOKED
 	} else if body["model"] == json!("household-big") {
+		// The judgment: one group at a time, by what the listing shows
+		assert_eq!(
+			body["tools"][0]["function"]["name"],
+			json!("judge_group"),
+			"the judgment hands the model its one tool"
+		);
 		stub.big_calls.fetch_add(1, Ordering::SeqCst);
 		stub.big_saw.lock().unwrap().push_str(user);
-		r#"{"label": "paperwork/receipts", "confidence": 0.8, "reason": "Reads like a till receipt."}"#
+		if user.contains("Scan-R1") {
+			ASKED
+		} else if user.contains("main.go") || user.contains("one by one") {
+			// (The paste has no name of its own — its group reads "one by
+			// one", a chain of one — and no content ever reaches this model.)
+			r#"{"what": "a source file nobody files", "verdict": "leave", "confidence": 0.9, "reason": "Code, not a keepsake."}"#
+		} else if user.contains("/solo") {
+			r#"{"what": "a till receipt and an export", "verdict": "file", "label": "paperwork/receipts", "confidence": 0.8, "reason": "Reads like a till receipt."}"#
+		} else {
+			r#"{"what": "scans of tax letters", "verdict": "file", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#
+		}
 	} else {
+		// The read: a text's head, to the small model
 		stub.small_calls.fetch_add(1, Ordering::SeqCst);
-		r#"{"label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#
+		stub.small_saw.lock().unwrap().push_str(user);
+		READ
 	};
 	// The typed way: the box answers the tool it was handed, arguments as
 	// the JSON string the OpenAI shape carries — never prose
@@ -539,43 +563,43 @@ fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 	(stub, format!("http://{addr}"))
 }
 
-// ── tiers 2 + 4, live ─────────────────────────────────────────
+// ── the judgments, live ─────────────────────────────────────────
 
-/// L5's live half: the real pipeline — dacru → media → lanli — with the
-/// household model stubbed at the env seam. What must hold:
+/// The one judgment's live half: the real pipeline — dacru → media →
+/// lanli — with the household models stubbed at the env seam. What must
+/// hold (docs/lanli.md, "Judgment"):
 ///
-/// - the tier-2 label (the stub's canned one) lands as a `label/…` facet
-///   over every file of every ambiguous dir;
-/// - the budget is a wall *per sweep* and the questions still all get
-///   asked — three dirs, budget two, exactly three calls ever (the cache
-///   answers the re-asks, so no fourth call exists to make);
-/// - tier 4 judges the residue *with content*, through media's real byte
-///   lease — and the lease's cap holds: over-cap content is a named skip
-///   on both tiers, its bytes never seen by any upstream.
+/// - every group is judged once — three piles, a residue dir, a source
+///   dir and a gallery paste: six calls ever, cached forever after — and
+///   the budget is a wall *per sweep*;
+/// - a `file` verdict's label lands as a `label/…` facet over every
+///   member, and as one card per group;
+/// - the reads see a text's head through media's real byte lease, and
+///   the lease's cap holds: over-cap content is a named skip, its bytes
+///   never seen by any upstream; the big model never sees content at all;
+/// - a `leave` is no card, and `/left` lists it as a unit.
 #[test]
-fn tiers_two_and_four_judge_live_within_the_budget() {
+fn groups_are_judged_live_within_the_budget() {
 	let rt = tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()
 		.unwrap();
 	let (stub, upstream) = stub_upstream(&rt);
 
-	let box_ = Spawn::new("lanli", "tiers").start();
+	let box_ = Spawn::new("lanli", "judge").start();
 	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "tiers_home");
+	let scratch = TmpDir::new("lanli", "judge_home");
 	let blob_max: usize = 256 * 1024; // lanli's default lease cap, restated
 	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[
 		("LANLI_UPSTREAM_SMALL_URL", upstream.clone()),
 		("LANLI_UPSTREAM_URL", upstream.clone()),
-		// Three ambiguous dirs against a budget of two: the wall has
-		// to show, and the next sweep has to finish the job
-		("LANLI_TIER2_BUDGET", "2".into()),
+		// Six groups against a budget of two: the wall has to show, and
+		// the next sweeps have to finish the job
+		("LANLI_JUDGE_BUDGET", "2".into()),
 	]);
 
-	// The fixture: three ambiguous photo piles (no EXIF, no name dates —
-	// nothing tiers 0–1 can place), a residue dir too small for tier 2
-	// (under MIN_DIR_FILES) holding one judgeable text and one over-cap one,
-	// and two things that are never anybody's filing question
+	// The fixture: three undated photo piles, a residue dir holding one
+	// readable text and one over-cap one, and a source dir nobody files
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
 	for pile in ["pile_a", "pile_b", "pile_c"] {
@@ -595,8 +619,6 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 		"the big file overflows the lease"
 	);
 	put(&root, "solo/big_export.txt", over_cap.as_bytes());
-	// A source file on its own: nobody files code, so the big model is
-	// never asked to find it a shelf
 	put(
 		&root,
 		"src/main.go",
@@ -608,8 +630,7 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
 	assert!(ok, "the ingest finishes clean:\n{out}");
 
-	// …and a text dragged straight into the gallery: no host, no folder,
-	// no neighbours — nowhere to reason from, so never a question either
+	// …and a text dragged straight into the gallery: a group of one
 	let (status, res) = request(
 		box_.ports.media,
 		"POST",
@@ -624,104 +645,110 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 	let mut passes_over_budget = 0u32;
 	let settled = poll(SETTLE, Duration::from_millis(250), || {
 		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
-		if status["last_pass"]["tier2_calls"].as_u64() > Some(2) {
+		if status["last_pass"]["judge_calls"].as_u64() > Some(2) {
 			passes_over_budget += 1;
 		}
 		let labeled =
 			ask(&rt, librarian.port, &cookie, "facets/label/home/taxes").ok()?["files"]
 				.as_array()?
 				.len();
-		let proposals = ask(&rt, librarian.port, &cookie, "proposals").ok()?;
-		let residue_proposed = proposals
-			.as_array()?
-			.iter()
-			.any(|g| g["batch"] == json!("label/paperwork/receipts") && g["count"] == json!(1));
-		(labeled == 9 && residue_proposed).then_some(status)
+		let cards = ask(&rt, librarian.port, &cookie, "proposals").ok()?;
+		let solo_carded = cards.as_array()?.iter().any(|g| {
+			g["group"].as_str().is_some_and(|k| k.ends_with("/solo"))
+				&& g["to"] == json!("tree/paperwork/receipts")
+				&& g["count"] == json!(2)
+		});
+		let (_, left) = door(&librarian, "GET", "/left", None, &cookie);
+		let left_two = left.as_array().is_some_and(|l| l.len() == 2);
+		(labeled == 9 && solo_carded && left_two).then_some(status)
 	});
 	let Some(status) = settled else {
 		librarian.child.kill().ok();
 		panic!(
-			"tiers 2+4 never settled.\n— lanli said —\n{}\n— the box said —\n{}",
+			"the judgments never settled.\n— lanli said —\n{}\n— the box said —\n{}",
 			librarian.out.lock().unwrap(),
 			box_.output()
 		);
 	};
 	assert_eq!(passes_over_budget, 0, "no pass ever spent past its budget");
 
-	// The budget across sweeps: three questions, budget two — so at least
-	// two sweeps spent them, and the cache means exactly three calls ever
+	// Six groups, budget two — so at least three sweeps spent them, and
+	// the cache means exactly six calls ever
 	assert_eq!(
-		stub.small_calls.load(Ordering::SeqCst),
-		3,
-		"every ambiguous dir asked exactly once, cached forever after"
+		stub.big_calls.load(Ordering::SeqCst),
+		6,
+		"every group asked exactly once, cached forever after"
 	);
 	assert_eq!(
-		status["last_pass"]["tier2_budget"],
+		status["last_pass"]["judge_budget"],
 		json!(2),
 		"…and status shows the wall it ran under: {status}"
 	);
 
-	// Tier 4: the one judgeable residue file, judged WITH its content —
-	// which can only have arrived through media's byte lease
-	assert_eq!(
-		stub.big_calls.load(Ordering::SeqCst),
-		1,
-		"the residue is one file; the piles are images and refuse free"
-	);
+	// The read: the receipt's head crossed the lease to the small model;
+	// the big model saw names and evidence, never a byte of content
 	assert!(
-		stub.big_saw.lock().unwrap().contains("3 pears, 1 ladder"),
-		"tier 4 saw the residue's bytes — the lease served them"
+		stub.small_saw.lock().unwrap().contains("3 pears, 1 ladder"),
+		"the read saw the residue's bytes — the lease served them"
 	);
-
+	for secret in [
+		"3 pears",
+		"NEVER_LEASED",
+		"NOBODYS_KEEPSAKE",
+		"NOWHERE_TO_REASON_FROM",
+	] {
+		assert!(
+			!stub.big_saw.lock().unwrap().contains(secret),
+			"content never reaches the big model: {secret}"
+		);
+	}
 	// The cap: the over-cap file was never leased whole to anybody — not
-	// embedded, not judged — and the skip is named, not silent
-	assert_eq!(
-		stub.embed_calls.load(Ordering::SeqCst),
-		1,
-		"one embeddable text under the cap"
+	// read, not embedded — and the skip is named, not silent
+	assert!(
+		!stub.small_saw.lock().unwrap().contains("NEVER_LEASED"),
+		"the over-cap bytes never crossed"
 	);
 	assert!(
 		stub.embed_max.load(Ordering::SeqCst) <= blob_max,
 		"nothing over the lease's cap ever reached an upstream"
 	);
 	assert!(
-		!stub.big_saw.lock().unwrap().contains("NEVER_LEASED"),
-		"the over-cap bytes never crossed"
-	);
-	// Nor did what no person files, or what sits nowhere: the model is
-	// never asked to invent a home for either
-	assert!(
-		!stub.big_saw.lock().unwrap().contains("NOBODYS_KEEPSAKE"),
-		"code never reaches the big model"
-	);
-	assert!(
-		!stub
-			.big_saw
-			.lock()
-			.unwrap()
-			.contains("NOWHERE_TO_REASON_FROM"),
-		"a gallery paste with no place never reaches the big model"
-	);
-	// …and the cache holds named rows, refusals included: 3 tier-2 labels,
-	// the tier-4 judgment, the two too-big refusals, the code and the
-	// paste — at least. (The unjudgeable-image rows depend on whether a
-	// sweep saw a pile before tier 2 covered it, so their count is
-	// scheduling's, not the gate's.)
-	assert!(
-		status["judgments"].as_u64() >= Some(8),
+		status["judgments"].as_u64() >= Some(6),
 		"every question and every refusal is a cached row: {status}"
 	);
-	// Nothing here was left: the canned model always files
+
+	// What was left: the source dir and the paste, as units, and neither
+	// is a card
 	let (code, left) = door(&librarian, "GET", "/left", None, &cookie);
 	assert_eq!(code, 200, "{left}");
-	assert_eq!(left, json!([]), "the door answers, and honestly");
-	assert_eq!(status["vectors"], json!(1), "one vector, for the one text");
+	let left_paths: Vec<&str> = left
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|r| r["path"].as_str().unwrap())
+		.collect();
+	assert!(
+		left_paths.iter().any(|p| p.ends_with("/src"))
+			&& left_paths.iter().any(|p| p.starts_with("chain/")),
+		"{left}"
+	);
+	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+	let groups: Vec<&str> = cards
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|g| g["group"].as_str().unwrap())
+		.collect();
+	assert_eq!(groups.len(), 4, "three piles and the residue: {cards}");
+	assert!(
+		groups
+			.iter()
+			.all(|g| !g.ends_with("/src") && !g.starts_with("chain/"))
+	);
 	assert_eq!(
 		status["proposals_open"],
-		json!(10),
-		"nine labeled files + the residue, every one an answerable row — and \
-		 the undated scans that came in through the ingest are the attic's, \
-		 never a batch: {status}"
+		json!(11),
+		"nine labeled scans + the residue's two: {status}"
 	);
 }
 
@@ -946,16 +973,29 @@ fn the_look_remembers_and_answers_in_your_words() {
 ///   `told` confidence, and the words are searchable;
 /// - the next sweep sees the dates: the batch is gone, and the date facet
 ///   files the three under the year the person said.
+/// A drop of undated scans is one group and one question (docs/lanli.md,
+/// "Cards"): the judgment asks, the card carries the question and the
+/// guess, an answer dates the members through the person's own token and
+/// tells the librarian what they said — and, dated, the librarian files
+/// them by day on its own and hands back a receipt with undo.
 #[test]
-fn a_batch_of_undated_scans_is_one_question() {
-	let box_ = Spawn::new("lanli", "batch").start();
+fn a_drop_of_undated_scans_is_one_question() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (stub, upstream) = stub_upstream(&rt);
+	let box_ = Spawn::new("lanli", "drop").start();
 	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "batch_home");
-	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[]);
+	let scratch = TmpDir::new("lanli", "drop_home");
+	let mut librarian =
+		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
+			"LANLI_UPSTREAM_URL",
+			upstream.clone(),
+		)]);
 
-	// Three scans in one drop, by hand, into the gallery: no header, no
-	// date in the name. A batch is never the attic's — an ingest brings a
-	// whole folder in within a minute, and that says nothing.
+	// Three scans by hand into the gallery, seconds apart: no header, no
+	// date in the name, no stamp (a bare POST) — the clock chains them
 	let names = ["Scan-R1-026.jpg", "Scan-R1-027.jpg", "Scan-R1-028.jpg"];
 	let mut b3s: Vec<String> = Vec::new();
 	for name in names {
@@ -974,8 +1014,6 @@ fn a_batch_of_undated_scans_is_one_question() {
 			"the drop lands: {}",
 			String::from_utf8_lossy(&res.body)
 		);
-		// A raw drop carries no Content-Disposition, so the name rides a
-		// patch — the same door the library's rename uses
 		let body = String::from_utf8_lossy(&res.body).into_owned();
 		let id = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["id"]
 			.as_str()
@@ -990,44 +1028,45 @@ fn a_batch_of_undated_scans_is_one_question() {
 		);
 		assert_eq!(code, 200, "the drop takes its name");
 	}
-	let rt = tokio::runtime::Builder::new_multi_thread()
-		.enable_all()
-		.build()
-		.unwrap();
 
-	// The question derives — an eventually: ingest, a sweep
+	// The question derives — an eventually: a sweep, a judgment
 	let settled = poll(SETTLE, Duration::from_millis(500), || {
-		let (code, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
+		let (code, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
 		if code != 200 {
 			return None;
 		}
-		groups
+		cards
 			.as_array()?
 			.iter()
 			.find(|g| {
-				g["batch"].as_str().is_some_and(|b| b.starts_with("batch/"))
+				g["group"].as_str().is_some_and(|b| b.starts_with("chain/"))
 					&& g["count"] == json!(3)
 			})
 			.cloned()
 	});
-	let Some(group) = settled else {
+	let Some(card) = settled else {
 		librarian.child.kill().ok();
 		panic!(
-			"the batch never derived.\n— lanli said —\n{}\n— the box said —\n{}",
+			"the question never derived.\n— lanli said —\n{}\n— the box said —\n{}",
 			librarian.out.lock().unwrap(),
 			box_.output()
 		);
 	};
-	let batch = group["batch"].as_str().unwrap().to_string();
-	assert_eq!(group["kind"], "question", "{group}");
-	assert_eq!(group["question"], "When was this?");
-	assert_eq!(group["answer"], json!({ "type": "date" }));
-	assert_eq!(group["why"], "3 photos came in together.", "{group}");
-	assert!(
-		group["when_guess"].is_null(),
-		"nobody looked, so nothing to guess: {group}"
+	let group = card["group"].as_str().unwrap().to_string();
+	assert_eq!(card["kind"], "question", "{card}");
+	assert_eq!(card["question"], "When were these taken?");
+	assert_eq!(card["answer"], json!({ "type": "date" }));
+	assert_eq!(card["what"], "a pile of scans with no date", "{card}");
+	assert_eq!(
+		card["when_guess"], "1990s",
+		"a guess rides the card: {card}"
 	);
-	let rows = group["rows"].as_array().unwrap();
+	assert_eq!(
+		stub.big_calls.load(Ordering::SeqCst),
+		1,
+		"one group, one call"
+	);
+	let rows = card["rows"].as_array().unwrap();
 	assert_eq!(rows.len(), 3);
 	let mut row_names: Vec<&str> =
 		rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
@@ -1039,32 +1078,32 @@ fn a_batch_of_undated_scans_is_one_question() {
 			.all(|r| r["to"] == json!("") && r["kind"] == json!("image")),
 		"a question moves nothing: {rows:?}"
 	);
-	// Nothing dated by itself: the date facet holds only today's mtimes
-	let (_, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
+	// Nothing dated by itself: no dates card, and the guess never landed
+	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
 	assert!(
-		groups
+		cards
 			.as_array()
 			.unwrap()
 			.iter()
-			.all(|g| g["batch"] != json!("dates")),
-		"no date to file by yet: {groups}"
+			.all(|g| g["group"] != json!("dates")),
+		"no date to file by yet: {cards}"
 	);
 
-	// No date: a refusal in plain words, nothing flipped
+	// No answer at all: a refusal in plain words, nothing flipped
 	let (code, why) = request(
 		librarian.port,
 		"POST",
 		"/proposals/accept",
-		Some(&json!({ "batch": batch }).to_string()),
+		Some(&json!({ "group": group }).to_string()),
 		Some(&cookie),
 	);
 	assert_eq!(code, 400, "{why}");
-	assert!(why.contains("Say when — a year is enough."), "{why}");
+	assert!(why.contains("Say something"), "{why}");
 	let (code, _) = door(
 		&librarian,
 		"POST",
 		"/proposals/accept",
-		Some(&json!({ "batch": batch, "answer": { "date": "soon" } }).to_string()),
+		Some(&json!({ "group": group, "answer": { "date": "soon" } }).to_string()),
 		&cookie,
 	);
 	assert_eq!(code, 400);
@@ -1076,7 +1115,7 @@ fn a_batch_of_undated_scans_is_one_question() {
 		"/proposals/accept",
 		Some(
 			&json!({
-				"batch": batch,
+				"group": group,
 				"answer": { "date": "1999-07", "text": "the lake trip" },
 			})
 			.to_string(),
@@ -1098,11 +1137,6 @@ fn a_batch_of_undated_scans_is_one_question() {
 	);
 	let undo = accepted["undo_ops"].as_array().unwrap();
 	assert_eq!(undo.len(), 3);
-	assert!(
-		undo
-			.iter()
-			.all(|op| op["door"] == json!("taken") && op["body"] == json!({ "taken": null }))
-	);
 	let told = &accepted["told"];
 	assert_eq!(told["text"], "the lake trip", "{accepted}");
 	assert_eq!(told["by"], "john12");
@@ -1116,12 +1150,11 @@ fn a_batch_of_undated_scans_is_one_question() {
 	let mut want = b3s.clone();
 	want.sort();
 	assert_eq!(told_b3s, want, "told about every member");
-	let (_, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
-	assert_eq!(groups, json!([]), "asked and answered");
+	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+	assert_eq!(cards, json!([]), "asked and answered");
 
 	// The client runs the ops — the user's own token, media's record door.
 	// lanli never did: the records are still undated until now
-	let mut ids: Vec<String> = Vec::new();
 	for op in ops {
 		let id = op["media"].as_str().unwrap();
 		let (code, res) = request(
@@ -1135,11 +1168,7 @@ fn a_batch_of_undated_scans_is_one_question() {
 		let record = node::json(&res);
 		assert_eq!(record["taken"]["confidence"], "told", "{record}");
 		assert_eq!(record["taken"]["ts"], json!(ts));
-		ids.push(id.to_string());
 	}
-	// …and media says so when asked again
-	let record = ask(&rt, box_.ports.media, &cookie, &format!("media/{}", ids[0])).unwrap();
-	assert_eq!(record["taken"]["confidence"], "told", "{record}");
 
 	// The words are searchable, over every member
 	let (code, hits) = door(&librarian, "GET", "/search?q=lake", None, &cookie);
@@ -1153,8 +1182,9 @@ fn a_batch_of_undated_scans_is_one_question() {
 	hit_b3s.sort();
 	assert_eq!(hit_b3s, want, "{hits}");
 
-	// The next sweep sees the dates: no batch, and the three file under the
-	// year the person said
+	// The next sweep sees the dates: the three file under the year the
+	// person said, and — dated now — the librarian files them by day on
+	// its own: a receipt, with undo
 	let july = poll(SETTLE, Duration::from_millis(500), || {
 		let july = ask(&rt, librarian.port, &cookie, "facets/date/1999/07").ok()?;
 		(july["files"].as_array()?.len() == 3).then_some(july)
@@ -1168,28 +1198,48 @@ fn a_batch_of_undated_scans_is_one_question() {
 		.collect();
 	filed.sort();
 	assert_eq!(filed, names);
-	let (_, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
-	assert!(
-		groups
-			.as_array()
-			.unwrap()
+	let receipt = poll(SETTLE, Duration::from_millis(500), || {
+		let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+		cards
+			.as_array()?
 			.iter()
-			.all(|g| !g["batch"].as_str().unwrap().starts_with("batch/")),
-		"dated, so no batch: {groups}"
-	);
-	let dates = groups
-		.as_array()
-		.unwrap()
-		.iter()
-		.find(|g| g["batch"] == json!("dates"))
-		.expect("the dates group files them now");
-	assert_eq!(dates["kind"], "filing");
-	assert_eq!(dates["count"], 3, "{dates}");
+			.find(|g| g["group"] == json!("dates") && g["kind"] == json!("receipt"))
+			.cloned()
+	})
+	.expect("the librarian files dated pictures by itself");
+	assert_eq!(receipt["count"], 3, "{receipt}");
 	assert!(
-		dates["rows"][0]["to"]
+		receipt["receipt"]["text"]
+			.as_str()
+			.unwrap()
+			.starts_with("Filed 3 by the day"),
+		"{receipt}"
+	);
+	assert_eq!(receipt["receipt"]["undo"], true);
+	assert!(
+		receipt["rows"][0]["to"]
 			.as_str()
 			.unwrap()
 			.starts_with("tree/photos/1999/07/"),
-		"{dates}"
+		"{receipt}"
+	);
+	// One tap puts it back: the librarian's own undo, and the card is gone
+	let (code, undone) = door(
+		&librarian,
+		"POST",
+		"/proposals/undo",
+		Some(&json!({ "group": "dates" }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{undone}");
+	assert_eq!(undone["count"], 3);
+	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
+	assert!(
+		cards
+			.as_array()
+			.unwrap()
+			.iter()
+			.all(|g| g["group"] != json!("dates")),
+		"undone, and it remembers: {cards}"
 	);
 }

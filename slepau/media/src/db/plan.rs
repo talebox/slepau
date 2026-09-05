@@ -180,6 +180,12 @@ pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError>
 	if v._type.as_deref() == Some(meta._type.as_str()) {
 		v._type = None;
 	}
+	// `strict` qualifies the type: with none asked (or the source's own,
+	// just dropped) there is nothing to be strict about, and it must not
+	// fork the key
+	if v._type.is_none() {
+		v.strict = false;
+	}
 	let targets_image = targets_image(&v);
 
 	let Some(probe) = &meta.probe else {
@@ -837,6 +843,11 @@ pub fn standin(
 		if info.meta._type.split('/').next().unwrap_or_default() != family {
 			continue;
 		}
+		// A strict ask wants the format, today included: nothing of another
+		// type stands in for it
+		if effective.strict && info.meta._type != target {
+			continue;
+		}
 		// Never *bigger* than asked: a stand-in that outweighs the answer on
 		// the wire defeats the point
 		if let (Some(max), Some((w, h))) = (&effective.max, aprobe.dims()) {
@@ -855,7 +866,10 @@ pub fn standin(
 	// No rung at all. The original itself then, when a browser could render
 	// it as-is: same content (no transform), a raster it decodes natively,
 	// asked at stage size, and light enough that "now" stays true on the wire.
+	// A strict ask has already dropped `type` when the original is that
+	// type, so with it still set the original is the wrong answer.
 	(!effective.has_transform()
+		&& !effective.strict
 		&& family == "image"
 		&& WEB_SAFE_RASTERS.contains(&meta._type.as_str())
 		&& meta.size <= STANDIN_WIRE_CAP
@@ -1236,6 +1250,94 @@ mod test {
 			plan(&m, &request("max=800_2"), &Default::default()),
 			Plan::ServeOriginal
 		));
+	}
+
+	/// `strict=1`: the format asked for, not the lightest bytes.
+	#[test]
+	fn strict_wants_the_format_not_the_lightest_bytes() {
+		let webp = raster_meta(2000, 1000, "image/webp");
+		let jpeg = raster_meta(2000, 1000, "image/jpeg");
+		let ask = "max=1000_2&type=image/jpeg&strict=1";
+
+		// Another format: a transcode, and the flag rides the key so the
+		// artifact can't be confused with the non-strict one the backstop
+		// may have handed the original to
+		let v = norm(&webp, ask);
+		assert!(v.strict);
+		assert_eq!(v._type.as_deref(), Some("image/jpeg"));
+		assert_eq!(
+			VersionString::from(&v).0,
+			"max=1000_2&strict=1&type=image/jpeg"
+		);
+		assert!(matches!(
+			plan(&webp, &request(ask), &Default::default()),
+			Plan::Transcode(v) if v.strict
+		));
+
+		// The source's own format: nothing to be strict about — same key
+		// as a plain ask, and an unbounded strict ask is the original itself
+		let v = norm(&jpeg, ask);
+		assert!(!v.strict);
+		assert_eq!(VersionString::from(&v).0, "max=1000_2");
+		assert!(
+			plan(
+				&jpeg,
+				&request("type=image/jpeg&strict=1"),
+				&Default::default()
+			)
+			.is_original()
+		);
+		// …but a webp asked for as a strict jpeg is never the original,
+		// bound or no bound
+		assert!(matches!(
+			plan(&webp, &request("type=image/jpeg&strict=1"), &Default::default()),
+			Plan::Transcode(v) if v.strict && v._type.as_deref() == Some("image/jpeg")
+		));
+
+		// The non-strict key's artifact is the original webp the backstop
+		// linked (jpeg came out heavier). It fits the bound and sits under a
+		// jpeg key — and still doesn't answer the strict ask
+		let mut versions = HashMap::new();
+		versions.insert(
+			VersionString::from("max=1000_2&type=image/jpeg"),
+			raster_artifact("image/webp", 1000, 500),
+		);
+		assert!(matches!(
+			plan(&webp, &request(ask), &versions),
+			Plan::Transcode(v) if v.strict
+		));
+		// Nor does it stand in while the strict one builds; a real jpeg does
+		assert!(standin(&webp, &request(ask), &versions).is_none());
+		versions.insert(
+			VersionString::from("max=500_2&strict=1&type=image/jpeg"),
+			raster_artifact("image/jpeg", 500, 250),
+		);
+		assert!(matches!(
+			standin(&webp, &request(ask), &versions),
+			Some(Standin::Artifact(k)) if k.0 == "max=500_2&strict=1&type=image/jpeg"
+		));
+		// A web-safe original stands in for a plain ask, never for a strict one
+		let small = {
+			let mut m = raster_meta(2000, 1000, "image/webp");
+			m.size = 100_000;
+			m
+		};
+		assert!(matches!(
+			standin(
+				&small,
+				&request("max=1000_2&type=image/jpeg"),
+				&Default::default()
+			),
+			Some(Standin::Original)
+		));
+		assert!(
+			standin(
+				&small,
+				&request("max=1000_2&type=image/jpeg&strict=1"),
+				&Default::default()
+			)
+			.is_none()
+		);
 	}
 
 	#[test]

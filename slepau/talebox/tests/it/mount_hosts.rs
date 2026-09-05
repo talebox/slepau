@@ -197,7 +197,14 @@ fn a_100k_file_dir_lists_with_a_dozen_calls() {
 		.build()
 		.unwrap();
 	let (created, _) = rt
-		.block_on(batch::tree(&cfg, Some(token), "wide-host", "/", &entries))
+		.block_on(batch::tree(
+			&cfg,
+			Some(token),
+			None,
+			"wide-host",
+			"/",
+			&entries,
+		))
 		.expect("the journal takes the batch");
 	assert_eq!(created as usize, N);
 

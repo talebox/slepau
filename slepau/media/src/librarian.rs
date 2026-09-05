@@ -19,17 +19,29 @@
 //!   a separate, service-gated door, and every byte it moves is logged
 //!   (`lanli_bytes`).
 //! - `GET /librarian/thumb/{hash}?max=` — the look ([`thumb_lease`]): a
-//!   **jpeg** rendition of the image behind a full blake3, built on
-//!   demand through the planner and cached as a version. Same gate, same
-//!   log line. Jpeg on purpose — the model server's image loader can't
-//!   decode webp and hallucinates over it in silence. Kinds with no
-//!   picture (audio, documents) answer 415.
+//!   **jpeg** rendition of the picture behind a full blake3 — an image,
+//!   a video's poster frame, a document's first page — built on demand
+//!   through the planner and cached as a version. Same gate, same log
+//!   line. Jpeg on purpose, and strictly so (`strict=1` in the key): the
+//!   model server's image loader can't decode webp and hallucinates over
+//!   it in silence, so the planner's "lightest bytes" shortcuts are off
+//!   for this door. Kinds with no picture (audio, text, archives) answer
+//!   415.
 //! - `/stream` — the librarian holds a client socket for resource pings
 //!   (the wire's first fanout customer), beside logged-in members.
 //!
-//! What there is **not**: a write. lanli never touches media's DB or tree
-//! — proposals, when they land (M5), are accepted by a human with the
-//! human's token.
+//! And one write, scoped (`docs/lanli.md`, receipts; ask #4): the
+//! librarian's hand, `lanli:file` ([`auth::CAP_LANLI_FILE`]). A request
+//! on the tree's write doors (`/tree/{mkdir,link,mv,rm,undo}`) or the
+//! record patch (`PATCH /media/{id}`) that names who it is for (`X-For:
+//! <user>`) runs exactly as that member would have sent it — the claims
+//! are swapped at one gate ([`for_user`]), so ownership, the journal's
+//! actor, the seqs answered and the undo all see the member — and vreji
+//! writes it down as the librarian's (`lanli_file`, actor `lanli`, the
+//! member as subject). The patch takes `taken` alone (a date, or `null`)
+//! that way; anything else is refused. A card a person accepts still runs
+//! with the person's own token — this is only for what the librarian does
+//! by itself and receipts.
 
 use auth::UserClaims;
 use axum::{
@@ -42,8 +54,8 @@ use axum::{
 use axum_extra::{TypedHeader, headers};
 use common::{
 	client_ip::ClientIp,
-	utils::{DbError, LockedAtomic},
-	vreji::log_actor_id_bytes,
+	utils::{DbError, LockedAtomic, REGEX_USERNAME},
+	vreji::{log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
 use serde::Deserialize;
@@ -195,18 +207,28 @@ pub struct ThumbQuery {
 
 /// The version key behind a look: a jpeg, bounded by `max`² pixels — the
 /// gallery's own grammar (`max=500_2`), in the one format the model can
-/// read. Video grabs the `ss=1` frame the curated poster uses. `None` is
-/// "this kind has no picture".
+/// read, and `strict=1` so it *is* that format: without the flag a webp
+/// or a gif whose jpeg came out heavier gets its own bytes handed back
+/// (`Version::strict`). Video grabs the `ss=1` frame the curated poster
+/// uses; a document renders its first page (`page=0`, the default —
+/// poppler or mupdf, whichever the box has). `None` is "this kind has no
+/// picture".
 pub(crate) fn thumb_key(kind: SourceKind, max: Option<u32>) -> Option<VersionString> {
 	let max = max.unwrap_or(THUMB_MAX).clamp(1, THUMB_CAP);
 	match kind {
-		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector => {
-			Some(format!("max={max}_2&type=image/jpeg").as_str().into())
+		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector | SourceKind::Document => {
+			Some(
+				format!("max={max}_2&strict=1&type=image/jpeg")
+					.as_str()
+					.into(),
+			)
 		},
-		SourceKind::Video => {
-			Some(format!("max={max}_2&ss=1&type=image/jpeg").as_str().into())
-		},
-		_ => None,
+		SourceKind::Video => Some(
+			format!("max={max}_2&ss=1&strict=1&type=image/jpeg")
+				.as_str()
+				.into(),
+		),
+		SourceKind::Audio | SourceKind::Unknown => None,
 	}
 }
 
@@ -218,9 +240,11 @@ pub(crate) fn thumb_key(kind: SourceKind, max: Option<u32>) -> Option<VersionStr
 /// the record's own cap — so a `kept` record answers as readily as a
 /// curated one: the librarian may look at the attic. Never webp: the
 /// model server's image loader can't decode it and hallucinates over it
-/// in silence, so what leaves here is jpeg (or the png a build settled
-/// on), checked at the door. Kinds with no picture, and builds that
-/// couldn't make one, answer 415 — one line, no glyph to fall back to.
+/// in silence, so the key asks for jpeg strictly ([`thumb_key`]) and what
+/// leaves is checked at the door — jpeg, or png, the other format the
+/// model reads. Kinds with no picture, and builds that couldn't make one
+/// (a pdf on a box with no renderer), answer 415 — one line, no glyph to
+/// fall back to.
 pub async fn thumb_lease(
 	Path(hash): Path<String>,
 	Query(query): Query<ThumbQuery>,
@@ -352,12 +376,76 @@ pub async fn stream_auth(mut req: Request, next: Next) -> Result<Response, DbErr
 	if auth::service::from_headers(req.headers()).as_deref() == Some(LIBRARIAN) {
 		req.extensions_mut().insert(UserClaims {
 			user: LIBRARIAN.into(),
-			caps: [auth::CAP_LANLI_READ.to_string()].into(),
+			caps: [
+				auth::CAP_LANLI_READ.to_string(),
+				auth::CAP_LANLI_FILE.to_string(),
+			]
+			.into(),
 			..Default::default()
 		});
 		return Ok(next.run(req).await);
 	}
 	Err(DbError::AuthError)
+}
+
+/// Who a request is for — the member named in `X-For`, once [`for_user`]
+/// has let it through. Handlers that must treat the librarian's hand
+/// differently from the member's own (the patch, which takes a date and
+/// nothing else that way) read it as an `Option<Extension<ForUser>>`.
+#[derive(Clone, Debug)]
+pub struct ForUser(pub String);
+
+/// The librarian's write hand, at one gate: a request carrying `X-For:
+/// <user>` from a bearer of `lanli:file` (the cap on a token — admins
+/// short-circuit, like every cap — or the lanli service token) goes on
+/// with `<user>`'s claims in place of its own, so the door behind runs it
+/// exactly as that member would have: ownership checks, the journal's
+/// actor, the seqs answered, the undo. When the door says yes, vreji gets
+/// `lanli_file` — actor `lanli`, the member as subject — beside the door's
+/// own line. `X-For` from anyone else is 403; a request without it passes
+/// untouched (a service token then reads as `public`, and the doors refuse
+/// that themselves).
+pub async fn for_user(
+	ip: ClientIp,
+	mut req: Request,
+	next: Next,
+) -> Result<Response, (StatusCode, String)> {
+	let Some(raw) = req.headers().get("x-for") else {
+		return Ok(next.run(req).await);
+	};
+	let user = raw
+		.to_str()
+		.ok()
+		.map(str::trim)
+		.filter(|u| REGEX_USERNAME.is_match(u))
+		.ok_or((
+			StatusCode::BAD_REQUEST,
+			"X-For names a member — one username, nothing else.".to_string(),
+		))?
+		.to_string();
+	let own = req
+		.extensions()
+		.get::<UserClaims>()
+		.cloned()
+		.unwrap_or_default();
+	let hand = own.can(auth::CAP_LANLI_FILE)
+		|| auth::service::from_headers(req.headers()).as_deref() == Some(LIBRARIAN);
+	if !hand {
+		return Err((
+			StatusCode::FORBIDDEN,
+			"Acting for someone is the librarian's hand.".into(),
+		));
+	}
+	req.extensions_mut().insert(UserClaims {
+		user: user.clone(),
+		..Default::default()
+	});
+	req.extensions_mut().insert(ForUser(user.clone()));
+	let res = next.run(req).await;
+	if res.status().is_success() {
+		log_actor_subject("lanli_file", ip.0, LIBRARIAN, &user);
+	}
+	Ok(res)
 }
 
 #[cfg(test)]
@@ -663,9 +751,10 @@ mod tests {
 			"a cache hit schedules nothing"
 		);
 
-		// A tiny png whose jpeg would be the heavier file: the converter
-		// hands its own bytes back, and png is a picture the model reads —
-		// answered on the first ask, not after a second build
+		// A tiny png whose jpeg is the heavier file: the gallery's own keys
+		// would get the png handed back (the "never heavier" backstop), the
+		// look asks strictly and gets the jpeg it can read — on the first
+		// ask, not after a second build
 		let mut bytes = std::io::Cursor::new(Vec::new());
 		image::ImageBuffer::from_pixel(64, 32, image::Rgb([10u8, 200, 40]))
 			.write_to(&mut bytes, image::ImageFormat::Png)
@@ -675,7 +764,8 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(r.status(), StatusCode::OK);
-		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/png");
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+		assert_eq!(&body_of(r).await[..2], &[0xFF, 0xD8]);
 
 		// What was never here is nothing
 		let ghost = BlobHash::from(blake3::hash(b"never a photo"));
@@ -685,30 +775,323 @@ mod tests {
 		assert_eq!(err.0, StatusCode::NOT_FOUND);
 	}
 
-	/// The keys a look rides: jpeg always, the side defaulted and capped,
-	/// the poster's `ss=1` for video, and none for kinds with no picture.
+	/// A document's look is its first page, rendered — when the box has a
+	/// renderer; without one the planner says so and the door answers 415.
+	#[tokio::test]
+	async fn the_look_at_a_document_is_its_first_page() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		// One 200×100pt page with a line on it — the smallest pdf poppler
+		// renders (it reconstructs the missing xref)
+		let pdf = concat!(
+			"%PDF-1.4\n",
+			"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+			"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n",
+			"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]",
+			"/Contents 4 0 R/Resources<<>>>>endobj\n",
+			"4 0 obj<</Length 31>>stream\n",
+			"1 0 0 RG 4 w 10 10 m 190 90 l S\n",
+			"endstream\nendobj\ntrailer<</Root 1 0 R>>\n"
+		);
+		let doc = kept(&db, pdf.as_bytes());
+		let (task_tx, _shutdown) = service(&db);
+		let mut librarian = member("lanli");
+		librarian.caps = [auth::CAP_LANLI_READ.to_string()].into();
+
+		let r = look(&db, &task_tx, librarian, &doc.hex(), Some(200)).await;
+		let renders = crate::db::extract::supports(SourceKind::Document, "application/pdf");
+		if !renders {
+			assert_eq!(r.unwrap_err().0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+			return;
+		}
+		let r = r.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+		let body = body_of(r).await;
+		let dims = image::ImageReader::new(std::io::Cursor::new(body))
+			.with_guessed_format()
+			.unwrap()
+			.into_dimensions()
+			.unwrap();
+		// The 200×100pt page, 2:1 like itself, at the ladder step the bound
+		// snapped up to (250) — never the gallery's webp
+		assert_eq!(dims.0, 2 * dims.1, "{dims:?}");
+		assert!(dims.0 >= 200, "{dims:?}");
+	}
+
+	/// The doors the hand reaches, behind the gate — the way `serve.rs`
+	/// mounts them, minus `authenticate`: the claims are handed in as an
+	/// extension, which is exactly what the middleware leaves behind.
+	fn doors(db: &LockedAtomic<DB>, claims: UserClaims) -> axum::Router {
+		use axum::{
+			Router,
+			handler::Handler,
+			middleware::from_fn,
+			routing::{patch, post},
+		};
+		let (tx, _) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(8);
+		Router::new()
+			.route(
+				"/tree/link",
+				post(crate::canon::link.layer(from_fn(for_user))),
+			)
+			.route(
+				"/tree/undo",
+				post(crate::canon::undo.layer(from_fn(for_user))),
+			)
+			.route(
+				"/media/{id}",
+				patch(crate::ends::media_patch.layer(from_fn(for_user))),
+			)
+			.layer(Extension(claims))
+			.layer(Extension(db.clone()))
+			.layer(Extension(tx))
+	}
+
+	async fn knock(
+		doors: &axum::Router,
+		method: &str,
+		uri: &str,
+		x_for: Option<&str>,
+		body: serde_json::Value,
+	) -> (StatusCode, serde_json::Value) {
+		use tower::ServiceExt;
+		let mut req = axum::http::Request::builder()
+			.method(method)
+			.uri(uri)
+			.header("content-type", "application/json")
+			// No socket behind a oneshot: the door on this box says who asked
+			.header("x-real-ip", "127.0.0.1");
+		if let Some(user) = x_for {
+			req = req.header("x-for", user);
+		}
+		let res = doors
+			.clone()
+			.oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap())
+			.await
+			.unwrap();
+		let status = res.status();
+		let body = body_of(res).await;
+		(
+			status,
+			serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+		)
+	}
+
+	fn with_cap(user: &str, cap: &str) -> UserClaims {
+		let mut c = member(user);
+		c.caps = [cap.to_string()].into();
+		c
+	}
+
+	/// The hand files under a member's tree, as the member: the journal's
+	/// actor is theirs, the seqs come back, the member can undo it, and
+	/// vreji says who really did it. Without `X-For` a service token is
+	/// `public` and refused; a member can't borrow the header; a member
+	/// without it is untouched.
+	#[tokio::test]
+	async fn the_librarians_hand_files_for_a_member_and_only_with_x_for() {
+		crate::test_env::init();
+		let since = common::test_env::log_db_since();
+		let dir = crate::test_env::TmpDir::new("librarian_hand", "files");
+		let db: LockedAtomic<DB> = {
+			let mut db = DB::default();
+			let spine = crate::db::spine::Spine::open(&dir.join("spine.redb")).unwrap();
+			crate::db::spine::adopt(&mut db, spine);
+			Arc::new(RwLock::new(db))
+		};
+		let b3 = land(b"a photo anna dropped");
+		let link =
+			|name: &str| serde_json::json!({"parent": "", "name": name, "blake3": b3.hex()});
+
+		// The hand, for anna
+		let hand = doors(&db, with_cap("lanli", auth::CAP_LANLI_FILE));
+		let (status, done) =
+			knock(&hand, "POST", "/tree/link", Some("anna"), link("a.jpg")).await;
+		assert_eq!(status, StatusCode::OK, "{done}");
+		let seqs: Vec<u64> = serde_json::from_value(done["seqs"].clone()).unwrap();
+		assert!(
+			!seqs.is_empty(),
+			"the journal rows come back, like anna's own would"
+		);
+		{
+			let db = db.read().unwrap();
+			let base = db
+				.tree()
+				.lookup(crate::db::tree::Tree::root(), "tree")
+				.unwrap();
+			assert!(
+				db.tree().lookup(base, "a.jpg").is_some(),
+				"filed under tree/"
+			);
+			let rows = db.spine().unwrap().oplog_since(0, usize::MAX);
+			assert!(!rows.is_empty());
+			assert!(
+				rows.iter().all(|e| e.actor == "anna"),
+				"the journal's actor is the member: {rows:?}"
+			);
+		}
+		let logged = common::test_env::logged_since("lanli_file", since);
+		assert!(
+			logged
+				.iter()
+				.any(|r| r.user.as_deref() == Some(LIBRARIAN)
+					&& r.subject.as_deref() == Some("anna")),
+			"vreji names the librarian's hand and whose tree: {logged:?}"
+		);
+
+		// …and anna can take it back herself: it was hers to make
+		let anna = doors(&db, member("anna"));
+		let (status, undone) = knock(
+			&anna,
+			"POST",
+			"/tree/undo",
+			None,
+			serde_json::json!({"seqs": seqs}),
+		)
+		.await;
+		assert_eq!(status, StatusCode::OK, "{undone}");
+
+		// A service token with no X-For reads as public, and the door
+		// refuses public — with the header, public has no hand either
+		let public = doors(&db, member("public"));
+		let (status, _) = knock(&public, "POST", "/tree/link", None, link("b.jpg")).await;
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		let (status, _) =
+			knock(&public, "POST", "/tree/link", Some("anna"), link("b.jpg")).await;
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		// The read cap alone is not the hand
+		let reader = doors(&db, with_cap("lanli", auth::CAP_LANLI_READ));
+		let (status, _) =
+			knock(&reader, "POST", "/tree/link", Some("anna"), link("b.jpg")).await;
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		// A member can't borrow the header to file in someone else's tree…
+		let bob = doors(&db, member("bob"));
+		let (status, _) =
+			knock(&bob, "POST", "/tree/link", Some("anna"), link("b.jpg")).await;
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		// …and without it is exactly who they were
+		let (status, done) = knock(&bob, "POST", "/tree/link", None, link("mine.jpg")).await;
+		assert_eq!(status, StatusCode::OK, "{done}");
+		// A header that isn't a username is a bad request, hand or not
+		let (status, _) = knock(
+			&hand,
+			"POST",
+			"/tree/link",
+			Some("not a user!"),
+			link("c.jpg"),
+		)
+		.await;
+		assert_eq!(status, StatusCode::BAD_REQUEST);
+		// Refusals log nothing: bob was named twice and never filed for
+		assert!(
+			common::test_env::logged_since("lanli_file", since)
+				.iter()
+				.all(|r| r.subject.as_deref() != Some("bob")),
+		);
+	}
+
+	/// The hand dates a member's record — a date or `null`, on the
+	/// member's own ownership — and nothing else that way.
+	#[tokio::test]
+	async fn the_librarians_hand_sets_dates_and_nothing_else() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let b3 = kept(&db, b"anna's undated scan");
+		let id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&b3)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		let uri = format!("/media/{id}");
+		let taken = || db.read().unwrap().get(id).unwrap().read().unwrap().taken;
+		let hand = doors(&db, with_cap("lanli", auth::CAP_LANLI_FILE));
+
+		let (status, _) = knock(
+			&hand,
+			"PATCH",
+			&uri,
+			Some("anna"),
+			serde_json::json!({"taken": {"ts": 1_562_243_400}}),
+		)
+		.await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(
+			taken().map(|t| (t.ts, t.confidence)),
+			Some((1_562_243_400, crate::db::taken::Confidence::Told))
+		);
+		// A name, a share, a tier: not the hand's to set, date or no date
+		for body in [
+			serde_json::json!({"name": "renamed.jpg"}),
+			serde_json::json!({"taken": null, "name": "renamed.jpg"}),
+			serde_json::json!({"taken": null, "shared": true}),
+			serde_json::json!({"tier": "curated"}),
+			serde_json::json!({}),
+		] {
+			let (status, _) = knock(&hand, "PATCH", &uri, Some("anna"), body.clone()).await;
+			assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+		}
+		assert_eq!(
+			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			"",
+			"nothing else moved"
+		);
+		// Ownership is the named member's: bob doesn't own it
+		let (status, _) = knock(
+			&hand,
+			"PATCH",
+			&uri,
+			Some("bob"),
+			serde_json::json!({"taken": {"ts": 1_562_243_400}}),
+		)
+		.await;
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		// `null` is the undo of a receipt: back on the ladder
+		let (status, _) = knock(
+			&hand,
+			"PATCH",
+			&uri,
+			Some("anna"),
+			serde_json::json!({"taken": null}),
+		)
+		.await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(taken(), None);
+	}
+
+	/// The keys a look rides: jpeg always and strictly, the side defaulted
+	/// and capped, the poster's `ss=1` for video, a document's first page,
+	/// and none for kinds with no picture.
 	#[test]
 	fn looks_speak_jpeg_and_bound_their_side() {
 		use SourceKind::*;
-		for kind in [Raster, Raw, Vector] {
+		for kind in [Raster, Raw, Vector, Document] {
 			assert_eq!(
 				thumb_key(kind, None),
-				Some("max=800_2&type=image/jpeg".into()),
+				Some("max=800_2&strict=1&type=image/jpeg".into()),
 				"{kind:?} defaults to 800"
 			);
 		}
 		assert_eq!(
 			thumb_key(Raster, Some(5000)),
-			Some("max=1600_2&type=image/jpeg".into()),
+			Some("max=1600_2&strict=1&type=image/jpeg".into()),
 			"the cap holds"
 		);
 		assert_eq!(
 			thumb_key(Video, Some(400)),
-			Some("max=400_2&ss=1&type=image/jpeg".into()),
+			Some("max=400_2&ss=1&strict=1&type=image/jpeg".into()),
 			"video skips the routinely-black frame 0"
 		);
-		for kind in [Audio, Document, Unknown] {
+		for kind in [Audio, Unknown] {
 			assert_eq!(thumb_key(kind, None), None, "{kind:?} has no picture");
 		}
+		// Strict is what keeps a webp original from answering for itself
+		let key = thumb_key(Raster, None).unwrap().to_version().unwrap();
+		assert!(key.strict);
 	}
 }

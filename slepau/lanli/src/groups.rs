@@ -1,0 +1,482 @@
+//! Groups — the unit of judgment (`docs/lanli.md`, "Groups"). Every
+//! content belongs to one group by **provenance**: the drop it came in
+//! with (media's `X-Batch` stamp, and the folder inside the drop when a
+//! whole folder was dropped), the ingested directory it sits in, or — for
+//! records that predate the stamp, and for one-file drops — a chain on
+//! the clock. No minimum size, no kind filter: the judgment decides what
+//! it is looking at; the grouping does not pre-decide.
+//!
+//! Identity is the provenance key, derived every sweep, never persisted;
+//! answers, dismissals and receipts hang off it (`crate::db::DB::answers`)
+//! and survive re-derivation. A chain's key is its first member's
+//! arrival, so a late member joins without re-keying it. Groups nest —
+//! a directory under a directory, a folder inside a drop — and a parent's
+//! judgment is context for the child's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::db::{B3, DB, is_tree};
+
+/// The clock chain's gap for records from before the stamp: one owner's
+/// gallery drops whose `created` sit this close chain. A drop lands in
+/// seconds; a minute apart is a different drop.
+pub const GROUP_GAP_SECS: u64 = 60;
+
+/// The chain's gap for stamped one-file drops: a phone's auto-upload lands
+/// one file every few minutes, and that is one group a day, not a big
+/// call each.
+pub const SINGLE_GAP_SECS: u64 = 6 * 3600;
+
+/// Where a group came from — its key's shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Provenance {
+	/// A person's drop, by media's stamp; `path` is the folder inside the
+	/// drop (empty at the drop's root).
+	Drop { batch: String, path: String },
+	/// An ingested directory — the walked path (`hosts/<machine>/…`).
+	Dir { path: String },
+	/// One owner's drops chained on the clock.
+	Chain { owner: String },
+}
+
+/// One group, as [`groups`] derives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+	/// `drop/<batch>[/<path>]`, the dir path itself, or
+	/// `chain/<owner>/<first created>`.
+	pub id: String,
+	pub kind: Provenance,
+	/// The members' owners, united: a shared machine or an event two
+	/// people dropped is one group, asked once, answerable by any of them.
+	pub owners: BTreeSet<String>,
+	/// The direct members, hash-sorted.
+	pub members: Vec<B3>,
+	pub parent: Option<String>,
+	/// The child groups' ids, sorted.
+	pub children: Vec<String>,
+	/// Members here and beneath.
+	pub total_files: u64,
+	/// `hosts/<machine>` is 2; a drop's root is 0, a folder inside it 1+.
+	pub depth: u32,
+	/// The earliest member's arrival, seconds — the chain's key, the
+	/// drop's date line.
+	pub created: u64,
+}
+
+impl Group {
+	pub fn is_dir(&self) -> bool { matches!(self.kind, Provenance::Dir { .. }) }
+
+	/// The one line the prompt and a card open with: what kind of together
+	/// this is, and how big.
+	pub fn label(&self) -> String {
+		let n = self.total_files;
+		let files = if n == 1 {
+			"1 file".to_string()
+		} else {
+			format!("{n} files")
+		};
+		match &self.kind {
+			Provenance::Drop { path, .. } if path.is_empty() => {
+				format!("drop {} ({files})", clock_line(self.created))
+			},
+			Provenance::Drop { path, .. } => {
+				format!(
+					"folder {path}/ in a drop {} ({files})",
+					clock_line(self.created)
+				)
+			},
+			Provenance::Dir { path } => {
+				let dirs = self.children.len();
+				if dirs == 0 {
+					format!("dir {path} ({files})")
+				} else {
+					format!("dir {path} ({files}, {dirs} dirs)")
+				}
+			},
+			Provenance::Chain { .. } => {
+				format!("one by one around {} ({files})", clock_line(self.created))
+			},
+		}
+	}
+}
+
+/// `2026-08-28 12:05`, UTC.
+pub fn clock_line(secs: u64) -> String {
+	let (y, m, d) = crate::rules::civil_ymd(secs);
+	let rest = secs % 86_400;
+	format!(
+		"{y:04}-{m:02}-{d:02} {:02}:{:02}",
+		rest / 3600,
+		(rest % 3600) / 60
+	)
+}
+
+/// The groups in the current facts and dirs, by id.
+pub fn groups(db: &DB) -> BTreeMap<String, Group> {
+	let mut out: BTreeMap<String, Group> = BTreeMap::new();
+
+	// ── ingested directories: the walk's dirs, hosts/<machine> and below ──
+	// Anything with a place in a walked directory — the attic's, or a name
+	// under tree/ — is never loose
+	let mut spotted: BTreeSet<&B3> = BTreeSet::new();
+	for (path, dir) in db.dirs() {
+		spotted.extend(dir.files.iter());
+		if is_tree(path) || path.is_empty() {
+			continue;
+		}
+		let depth = path.split('/').count() as u32;
+		if depth < 2 {
+			continue; // "hosts" itself is the machines' shelf, not a place
+		}
+		let members: Vec<B3> = dir.files.iter().cloned().collect();
+		let parent = path
+			.rsplit_once('/')
+			.map(|(p, _)| p.to_string())
+			.filter(|p| p.split('/').count() >= 2);
+		out.insert(path.clone(), Group {
+			id: path.clone(),
+			kind: Provenance::Dir { path: path.clone() },
+			owners: owners_of(db, &members),
+			created: created_of(db, &members),
+			members,
+			parent,
+			children: Vec::new(),
+			total_files: 0,
+			depth,
+		});
+	}
+
+	// ── drops: the stamp, and the folder inside it ──
+	let mut by_drop: BTreeMap<&str, Vec<(&str, &B3)>> = BTreeMap::new();
+	// Loose arrivals per owner, the stamped one-file drops apart from the
+	// records that predate the stamp: each chains by its own gap
+	let mut loose: BTreeMap<(&str, bool), Vec<(u64, &B3)>> = BTreeMap::new();
+	for (b3, f) in db.facts_iter() {
+		if f.owners.is_empty() || f.arrived == "ingest" || spotted.contains(b3) {
+			continue;
+		}
+		if f.arrived == "drop" && !f.drop.is_empty() {
+			by_drop
+				.entry(f.drop.as_str())
+				.or_default()
+				.push((f.drop_path.as_str(), b3));
+		} else if f.created > 0 {
+			for owner in &f.owners {
+				loose
+					.entry((owner, false))
+					.or_default()
+					.push((f.created, b3));
+			}
+		}
+	}
+	for (batch, mut rows) in by_drop {
+		if rows.len() == 1 && rows[0].0.is_empty() {
+			// One file by hand joins its owner's chain: a phone's day, one
+			// group — never a big call per photo
+			let b3 = rows[0].1;
+			if let Some(f) = db.get(b3)
+				&& f.created > 0
+			{
+				for owner in &f.owners {
+					loose
+						.entry((owner, true))
+						.or_default()
+						.push((f.created, b3));
+				}
+			}
+			continue;
+		}
+		rows.sort();
+		let root = format!("drop/{batch}");
+		let mut by_path: BTreeMap<&str, Vec<B3>> = BTreeMap::new();
+		for (path, b3) in rows {
+			by_path.entry(path).or_default().push(b3.clone());
+		}
+		// Every folder on the way to a member exists, members or not
+		let mut paths: BTreeSet<String> = BTreeSet::new();
+		for path in by_path.keys().filter(|p| !p.is_empty()) {
+			let mut acc = String::new();
+			for seg in path.split('/') {
+				acc = if acc.is_empty() {
+					seg.to_string()
+				} else {
+					format!("{acc}/{seg}")
+				};
+				paths.insert(acc.clone());
+			}
+		}
+		let members = by_path.remove("").unwrap_or_default();
+		let created = created_of(db, &members);
+		out.insert(root.clone(), Group {
+			id: root.clone(),
+			kind: Provenance::Drop {
+				batch: batch.to_string(),
+				path: String::new(),
+			},
+			owners: owners_of(db, &members),
+			members,
+			parent: None,
+			children: Vec::new(),
+			total_files: 0,
+			depth: 0,
+			created,
+		});
+		for path in paths {
+			let members = by_path.remove(path.as_str()).unwrap_or_default();
+			let id = format!("{root}/{path}");
+			let parent = match path.rsplit_once('/') {
+				Some((p, _)) => format!("{root}/{p}"),
+				None => root.clone(),
+			};
+			let depth = path.split('/').count() as u32;
+			out.insert(id.clone(), Group {
+				id,
+				kind: Provenance::Drop {
+					batch: batch.to_string(),
+					path,
+				},
+				owners: owners_of(db, &members),
+				created: created_of(db, &members),
+				members,
+				parent: Some(parent),
+				children: Vec::new(),
+				total_files: 0,
+				depth,
+			});
+		}
+	}
+
+	// ── chains: one owner's loose arrivals, by the clock ──
+	for ((owner, stamped), mut rows) in loose {
+		rows.sort();
+		let gap = if stamped {
+			SINGLE_GAP_SECS
+		} else {
+			GROUP_GAP_SECS
+		};
+		let mut run: Vec<(u64, &B3)> = Vec::new();
+		let mut close = |run: &mut Vec<(u64, &B3)>, out: &mut BTreeMap<String, Group>| {
+			if run.is_empty() {
+				return;
+			}
+			let first = run[0].0;
+			let mut members: Vec<B3> = run.iter().map(|(_, b3)| (*b3).clone()).collect();
+			members.sort();
+			members.dedup();
+			let id = format!("chain/{owner}/{first}");
+			out.insert(id.clone(), Group {
+				id,
+				kind: Provenance::Chain {
+					owner: owner.to_string(),
+				},
+				owners: [owner.to_string()].into(),
+				members,
+				parent: None,
+				children: Vec::new(),
+				total_files: 0,
+				depth: 0,
+				created: first,
+			});
+			run.clear();
+		};
+		let mut last = 0u64;
+		for row in rows {
+			let created = row.0;
+			if !run.is_empty() && created.saturating_sub(last) > gap {
+				close(&mut run, &mut out);
+			}
+			run.push(row);
+			last = created;
+		}
+		close(&mut run, &mut out);
+	}
+
+	// ── the tree: children, and the totals beneath ──
+	let ids: Vec<String> = out.keys().cloned().collect();
+	for id in &ids {
+		if let Some(parent) = out[id].parent.clone()
+			&& out.contains_key(&parent)
+		{
+			out.get_mut(&parent).unwrap().children.push(id.clone());
+		}
+	}
+	// Deepest first, so a parent sums children already summed
+	let mut order: Vec<String> = ids.clone();
+	order.sort_by_key(|id| std::cmp::Reverse(id.matches('/').count()));
+	for id in order {
+		let own = out[&id].members.len() as u64;
+		let beneath: u64 = out[&id]
+			.children
+			.iter()
+			.map(|c| out.get(c).map(|g| g.total_files).unwrap_or(0))
+			.sum();
+		let g = out.get_mut(&id).unwrap();
+		g.children.sort();
+		g.total_files = own + beneath;
+	}
+	out
+}
+
+fn owners_of(db: &DB, members: &[B3]) -> BTreeSet<String> {
+	members
+		.iter()
+		.filter_map(|b3| db.get(b3))
+		.flat_map(|f| f.owners.iter().cloned())
+		.collect()
+}
+
+fn created_of(db: &DB, members: &[B3]) -> u64 {
+	members
+		.iter()
+		.filter_map(|b3| db.get(b3))
+		.map(|f| f.created)
+		.filter(|c| *c > 0)
+		.min()
+		.unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::db::{DirInfo, Facts};
+
+	const T: u64 = 1_756_382_400; // 2026-08-28 12:00 UTC
+
+	fn dropped(name: &str, drop: &str, path: &str, created: u64) -> Facts {
+		Facts {
+			kind: "image".into(),
+			name: name.into(),
+			media: format!("id_{name}"),
+			owners: ["anna".to_string()].into(),
+			created,
+			arrived: "drop".into(),
+			drop: drop.into(),
+			drop_path: path.into(),
+			..Default::default()
+		}
+	}
+
+	fn old(name: &str, created: u64) -> Facts {
+		Facts {
+			kind: "image".into(),
+			name: name.into(),
+			media: format!("id_{name}"),
+			owners: ["anna".to_string()].into(),
+			created,
+			..Default::default()
+		}
+	}
+
+	fn db_of(rows: Vec<(&str, Facts)>) -> DB {
+		let mut db = DB::default();
+		db.replace_facts(
+			rows
+				.into_iter()
+				.map(|(b3, f)| (b3.to_string(), f))
+				.collect(),
+		);
+		db
+	}
+
+	#[test]
+	fn a_stamped_drop_is_one_group_and_a_folder_in_it_nests() {
+		let db = db_of(vec![
+			("a1", dropped("a.jpg", "drop_one", "", T)),
+			("a2", dropped("b.jpg", "drop_one", "", T + 1)),
+			(
+				"a3",
+				dropped("c.jpg", "drop_one", "Photos 2019/june", T + 2),
+			),
+			("a4", dropped("d.jpg", "drop_one", "Photos 2019", T + 3)),
+		]);
+		let gs = groups(&db);
+		let root = &gs["drop/drop_one"];
+		assert_eq!(root.members, vec!["a1".to_string(), "a2".into()]);
+		assert_eq!(root.children, vec!["drop/drop_one/Photos 2019".to_string()]);
+		assert_eq!(root.total_files, 4);
+		assert_eq!(root.depth, 0);
+		let june = &gs["drop/drop_one/Photos 2019/june"];
+		assert_eq!(june.parent.as_deref(), Some("drop/drop_one/Photos 2019"));
+		assert_eq!(june.depth, 2);
+		assert_eq!(gs["drop/drop_one/Photos 2019"].total_files, 2);
+		assert_eq!(root.label(), "drop 2025-08-28 12:00 (4 files)");
+	}
+
+	#[test]
+	fn old_records_chain_by_the_minute_and_one_file_drops_by_the_hours() {
+		let db = db_of(vec![
+			// three old drops: 11:52, 11:54, 12:05 — two minutes apart is two
+			("o1", old("nrf24.png", T - 480)),
+			("o2", old("Aphie.webp", T - 360)),
+			("o3", old("Aphie.jpeg", T - 359)),
+			("o4", old("png_1.png", T + 300)),
+			("o5", old("png_2.png", T + 301)),
+			// a phone's day: one file each, minutes apart, one group
+			("p1", dropped("PXL_1.jpg", "drop_p1", "", T + 3600)),
+			("p2", dropped("PXL_2.jpg", "drop_p2", "", T + 3600 + 900)),
+			("p3", dropped("PXL_3.jpg", "drop_p3", "", T + 3600 + 1800)),
+		]);
+		let gs = groups(&db);
+		let mut ids: Vec<&String> = gs.keys().collect();
+		ids.sort();
+		assert_eq!(ids, vec![
+			&format!("chain/anna/{}", T - 480),
+			&format!("chain/anna/{}", T - 360),
+			&format!("chain/anna/{}", T + 300),
+			&format!("chain/anna/{}", T + 3600),
+		]);
+		assert_eq!(gs[&format!("chain/anna/{}", T + 3600)].members.len(), 3);
+		assert_eq!(gs[&format!("chain/anna/{}", T - 360)].members.len(), 2);
+		assert_eq!(
+			gs[&format!("chain/anna/{}", T - 480)].members.len(),
+			1,
+			"a single is a chain of one"
+		);
+	}
+
+	#[test]
+	fn ingested_dirs_are_groups_from_the_machine_down_and_never_the_tree() {
+		let mut db = db_of(vec![
+			("i1", old("shot.jpg", T)),
+			("i2", old("notes.txt", T)),
+			("t1", old("filed.jpg", T)),
+		]);
+		let dir = |files: &[&str], subdirs: u64| DirInfo {
+			files: files.iter().map(|s| s.to_string()).collect(),
+			subdirs,
+			..Default::default()
+		};
+		db.set_dirs(
+			[
+				("".to_string(), dir(&[], 2)),
+				("hosts".to_string(), dir(&[], 1)),
+				("hosts/laptop".to_string(), dir(&[], 1)),
+				("hosts/laptop/old".to_string(), dir(&["i1"], 1)),
+				("hosts/laptop/old/notes".to_string(), dir(&["i2"], 0)),
+				("tree/photos".to_string(), dir(&["t1"], 0)),
+			]
+			.into(),
+		);
+		let gs = groups(&db);
+		assert!(
+			!gs.contains_key("hosts")
+				&& !gs.contains_key("")
+				&& !gs.contains_key("tree/photos")
+		);
+		let laptop = &gs["hosts/laptop"];
+		assert_eq!(laptop.depth, 2);
+		assert_eq!(laptop.parent, None);
+		assert_eq!(laptop.children, vec!["hosts/laptop/old".to_string()]);
+		assert_eq!(laptop.total_files, 2);
+		assert_eq!(
+			gs["hosts/laptop/old/notes"].parent.as_deref(),
+			Some("hosts/laptop/old")
+		);
+		// an ingested file never chains, a filed one neither
+		assert!(
+			gs.keys().all(|k| !k.starts_with("chain/")),
+			"{:?}",
+			gs.keys()
+		);
+	}
+}

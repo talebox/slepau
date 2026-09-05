@@ -129,12 +129,14 @@ pub(crate) struct DirOutcome {
 /// One look at one folder: rescan, diff against the previous manifest,
 /// send what moved, receipt the batch. `first` forces one sync so a run
 /// always starts honest (a crash between hash and send left work the
-/// have-protocol will skip anyway). `send` is the seam — the wire in the
-/// CLI, a closure in the tests.
+/// have-protocol will skip anyway). `run` is this cycle's id — one for
+/// every folder of the pass, on the wire and in the receipt. `send` is
+/// the seam — the wire in the CLI, a closure in the tests.
 pub(crate) fn pass_dir(
 	data: &Path,
 	root: &Path,
 	first: bool,
+	run: &str,
 	send: &mut dyn FnMut(&Outcome) -> Result<usize, String>,
 ) -> Result<DirOutcome, String> {
 	let out_dir = data.join("ingest").join(ingest::out_key(root));
@@ -158,7 +160,7 @@ pub(crate) fn pass_dir(
 		sent = send(&outcome)?;
 	}
 	if changed > 0 || sent > 0 || !deleted.is_empty() {
-		receipt(data, root, changed, sent, &deleted).ok();
+		receipt(data, root, run, changed, sent, &deleted).ok();
 	}
 	Ok(DirOutcome {
 		changed,
@@ -167,11 +169,13 @@ pub(crate) fn pass_dir(
 	})
 }
 
-/// One dated batch in the rolling receipt: a `sync` line, then one
-/// `deleted` line per path that left this machine — the attic keeps.
+/// One dated batch in the rolling receipt: a `sync` line (ending in the
+/// cycle's `run=` id), then one `deleted` line per path that left this
+/// machine — the attic keeps.
 fn receipt(
 	data: &Path,
 	root: &Path,
+	run: &str,
 	changed: usize,
 	sent: usize,
 	deleted: &[String],
@@ -184,7 +188,7 @@ fn receipt(
 	let stamp = clock::date_time(clock::now_secs());
 	writeln!(
 		w,
-		"sync\t{stamp}\t{}\tchanged={changed}\tsent={sent}\tdeleted={}",
+		"sync\t{stamp}\t{}\tchanged={changed}\tsent={sent}\tdeleted={}\trun={run}",
 		root.display(),
 		deleted.len()
 	)?;
@@ -243,11 +247,14 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		if !first {
 			token = session_token(data, &cfg, &rt).unwrap_or(token);
 		}
+		// One run id per cycle: every folder's calls carry it
+		let run = client::batch::run_id();
 		let mut flowed = 0u64;
 		for root in &list {
 			let mut sender = |o: &Outcome| -> Result<usize, String> {
 				let entries = send::entries_of(&o.manifest).map_err(|err| err.to_string())?;
-				let stats = rt.block_on(send::send(&cfg, Some(&token), root, &entries, false))?;
+				let stats =
+					rt.block_on(send::send(&cfg, Some(&token), &run, root, &entries, false))?;
 				if !stats.refused.is_empty() {
 					send::receipt_refusals(&o.receipt, &entries, &stats.refused).ok();
 					println!(
@@ -259,7 +266,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 				}
 				Ok(stats.sent)
 			};
-			match pass_dir(data, root, first, &mut sender) {
+			match pass_dir(data, root, first, &run, &mut sender) {
 				Ok(d) => {
 					flowed += d.changed as u64;
 					if d.changed > 0 {
@@ -358,6 +365,9 @@ mod tests {
 		}
 	}
 
+	/// A cycle's id, as `run` would mint it
+	const RUN: &str = "ingest_t1h69s_test00";
+
 	#[test]
 	fn a_new_file_flows_and_the_receipt_is_dated() {
 		let tmp = tmp_dir("flow");
@@ -368,12 +378,12 @@ mod tests {
 		let mut sender = counting(calls.clone());
 
 		// The first pass syncs (and ships the one file)
-		let d = pass_dir(&data, &root, true, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, true, RUN, &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent, d.deleted.len()), (1, 1, 0));
 
 		// A new file arrives: the next pass picks up exactly it
 		put(&root, "two.txt", "two");
-		let d = pass_dir(&data, &root, false, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent), (1, 1), "only the newcomer is hashed");
 		assert_eq!(calls.get(), 2);
 
@@ -384,6 +394,8 @@ mod tests {
 			.collect();
 		assert_eq!(syncs.len(), 2, "one dated line per batch");
 		assert!(syncs[1].contains("changed=1\tsent=1\tdeleted=0"));
+		// Named for its run, so the line matches what the librarian grouped
+		assert!(syncs[1].ends_with(&format!("\trun={RUN}")), "{}", syncs[1]);
 		// Dated: the second field reads as a civil timestamp
 		let stamp = syncs[0].split('\t').nth(1).unwrap();
 		assert_eq!(stamp.len(), "2026-08-30 11:42:33".len());
@@ -398,10 +410,10 @@ mod tests {
 		put(&root, "gone.txt", "gone");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut sender = counting(calls.clone());
-		pass_dir(&data, &root, true, &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &mut sender).unwrap();
 
 		fs::remove_file(root.join("gone.txt")).unwrap();
-		let d = pass_dir(&data, &root, false, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut sender).unwrap();
 		assert_eq!(d.deleted, vec!["gone.txt".to_string()]);
 		assert_eq!(d.changed, 0, "a deletion changes no content");
 
@@ -422,11 +434,11 @@ mod tests {
 		put(&root, "same.txt", "same");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut sender = counting(calls.clone());
-		pass_dir(&data, &root, true, &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &mut sender).unwrap();
 		assert_eq!(calls.get(), 1);
 		// Nothing moved: the wire stays quiet and the receipt grows nothing
 		let before = fs::read_to_string(receipt_path(&data)).unwrap();
-		let d = pass_dir(&data, &root, false, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent), (0, 0));
 		assert_eq!(calls.get(), 1, "no changes, no send");
 		assert_eq!(fs::read_to_string(receipt_path(&data)).unwrap(), before);

@@ -36,6 +36,7 @@
 	import { identity$ } from "@stores/chrome";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
+	import { drop_dir } from "./drop_paths";
 
 	const tasks$ = db.subscribeTo("tasks", { init_with: 0 });
 	$: tasks = $tasks$;
@@ -104,23 +105,63 @@
 		// Prevent default behavior (Prevent file from being opened)
 		ev.preventDefault();
 	}
-	function drop(ev) {
+	/**
+	 * Files or folders. A folder is walked, and each file carries where it
+	 * sat — `{file, path}`, path relative to the drop root with the folder's
+	 * own name first (`Photos 2019/june`; a file dropped bare is `""`) — so
+	 * media can file the folder as one group (docs/lanli.md, Groups). The
+	 * items must be read before the first `await`: the list empties once the
+	 * event is over.
+	 */
+	async function drop(ev) {
 		// Prevent default behavior (Prevent file from being opened)
 		ev.preventDefault();
 		dragging = 0;
 
-		let files = [];
+		let drops = [];
 
 		if (ev.dataTransfer.items) {
 			// Use DataTransferItemList interface to access the file(s)
-			files = [...ev.dataTransfer.items]
+			const taken = [...ev.dataTransfer.items]
 				.filter((v) => v.kind === "file")
-				.map((v) => v.getAsFile());
+				.map((v) => ({ entry: v.webkitGetAsEntry?.() ?? null, file: v.getAsFile() }));
+			try {
+				drops = (
+					await Promise.all(
+						taken.map(({ entry, file }) =>
+							entry ? walk(entry) : file ? [{ file, path: "" }] : [],
+						),
+					)
+				).flat();
+			} catch {
+				notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
+				return;
+			}
 		} else {
 			// Use DataTransfer interface to access the file(s)
-			files = [...ev.dataTransfer.files];
+			drops = [...ev.dataTransfer.files].map((file) => ({ file, path: "" }));
 		}
-		actions.media.post_many(files);
+		if (drops.length) actions.media.post_many(drops);
+	}
+
+	/**
+	 * Every file under an entry, with where it sat. `readEntries` answers a
+	 * batch at a time — it's done when a batch comes back empty.
+	 */
+	async function walk(entry) {
+		if (entry.isFile) {
+			const file = await new Promise((res, rej) => entry.file(res, rej));
+			return [{ file, path: drop_dir(entry.fullPath) }];
+		}
+		if (!entry.isDirectory) return [];
+		const reader = entry.createReader();
+		const out = [];
+		for (;;) {
+			const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+			if (!batch.length) break;
+			for (const child of batch) out.push(...(await walk(child)));
+		}
+		return out;
 	}
 </script>
 
@@ -155,7 +196,7 @@
 	<Details />
 
 	{#if dragging}
-		<div class="drop-overlay">Drop files to upload 📤</div>
+		<div class="drop-overlay">Drop files or folders to upload 📤</div>
 	{/if}
 </Gate>
 

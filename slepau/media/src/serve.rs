@@ -13,6 +13,7 @@ use axum::{
 	Extension, Router,
 	error_handling::HandleErrorLayer,
 	extract::DefaultBodyLimit,
+	handler::Handler,
 	middleware::from_fn,
 	routing::{get, post},
 };
@@ -111,12 +112,18 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
 	};
 
+	// The librarian's hand (`librarian::for_user`): on the tree's write
+	// doors and the record patch — those and nothing else — a request
+	// naming who it's for (`X-For`) runs as that member. A per-handler
+	// layer, so the GET and DELETE sharing a route never see it.
+	let hand = || from_fn(librarian::for_user);
+
 	// Build router
 	let app = Router::new()
 		.route(
 			"/{id}",
 			get(ends::media_get)
-				.patch(ends::media_patch)
+				.patch(ends::media_patch.layer(hand()))
 				.delete(ends::media_delete)
 				.layer(media_timeout()),
 		)
@@ -124,7 +131,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route(
 			"/media/{id}",
 			get(ends::media_get)
-				.patch(ends::media_patch)
+				.patch(ends::media_patch.layer(hand()))
 				.delete(ends::media_delete)
 				.layer(media_timeout()),
 		)
@@ -198,22 +205,49 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// The tree/ write doors (docs/anchor.md M3): the canonical,
 		// human-owned root, organized by hand from a mount. Logged-in,
 		// short — every op is one or two B-tree rows.
-		.route("/tree/mkdir", post(canon::mkdir).layer(short_timeout()))
+		.route(
+			"/tree/mkdir",
+			post(canon::mkdir.layer(hand())).layer(short_timeout()),
+		)
 		.route(
 			"/media/tree/mkdir",
-			post(canon::mkdir).layer(short_timeout()),
+			post(canon::mkdir.layer(hand())).layer(short_timeout()),
 		)
-		.route("/tree/mv", post(canon::mv).layer(short_timeout()))
-		.route("/media/tree/mv", post(canon::mv).layer(short_timeout()))
-		.route("/tree/rm", post(canon::rm).layer(short_timeout()))
-		.route("/media/tree/rm", post(canon::rm).layer(short_timeout()))
-		.route("/tree/link", post(canon::link).layer(short_timeout()))
-		.route("/media/tree/link", post(canon::link).layer(short_timeout()))
+		.route(
+			"/tree/mv",
+			post(canon::mv.layer(hand())).layer(short_timeout()),
+		)
+		.route(
+			"/media/tree/mv",
+			post(canon::mv.layer(hand())).layer(short_timeout()),
+		)
+		.route(
+			"/tree/rm",
+			post(canon::rm.layer(hand())).layer(short_timeout()),
+		)
+		.route(
+			"/media/tree/rm",
+			post(canon::rm.layer(hand())).layer(short_timeout()),
+		)
+		.route(
+			"/tree/link",
+			post(canon::link.layer(hand())).layer(short_timeout()),
+		)
+		.route(
+			"/media/tree/link",
+			post(canon::link.layer(hand())).layer(short_timeout()),
+		)
 		// The history window, cashed in (docs/anchor.md M5): invert op-log
 		// rows — what makes accepting a librarian proposal safe. Logged-in,
 		// and gated inside on the row's own actor.
-		.route("/tree/undo", post(canon::undo).layer(short_timeout()))
-		.route("/media/tree/undo", post(canon::undo).layer(short_timeout()))
+		.route(
+			"/tree/undo",
+			post(canon::undo.layer(hand())).layer(short_timeout()),
+		)
+		.route(
+			"/media/tree/undo",
+			post(canon::undo.layer(hand())).layer(short_timeout()),
+		)
 		// The mount's read doors (docs/anchor.md M2): the tree walk dacru's
 		// hosts/ room readdirs and stats through, and the blob fetch its
 		// open() faults bytes in with. Logged-in, like the ingest doors.

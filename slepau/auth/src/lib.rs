@@ -45,6 +45,16 @@ pub const CAP_STATUS_READ: &str = "status:read";
 /// gets the same doors.
 pub const CAP_LANLI_READ: &str = "lanli:read";
 
+/// The librarian's write hand (`docs/lanli.md`, receipts; media ask #4):
+/// the ops a card lists, done *for* a member and nothing else.
+///
+/// Held beside [`CAP_LANLI_READ`] by lanli. media takes it on the tree's
+/// write doors and the record patch only when the request names who it
+/// is for (`X-For: <user>`), runs the op exactly as that member would
+/// have, and logs it as the librarian's own hand (`lanli_file`). The
+/// interim service token reads as carrying both caps.
+pub const CAP_LANLI_FILE: &str = "lanli:file";
+
 /// The claim naming a member's **home** node. See [`UserClaims::home`].
 ///
 /// A claim and not a column, for the same reason `caps` is one: `claims` is

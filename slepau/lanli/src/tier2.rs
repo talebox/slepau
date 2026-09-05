@@ -182,14 +182,9 @@ pub fn request_body(model: &str, listing: &str) -> Value {
 	})
 }
 
-/// The librarian's two answers: this belongs in the tree, or leave it be.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-	#[default]
-	File,
-	Leave,
-}
+/// The verdict vocabulary is the judgment's (`crate::judge`); the old
+/// directory prompt only ever said `file` and `leave`.
+pub use crate::judge::Verdict;
 
 /// What a well-behaved reply parses into.
 #[derive(Debug, PartialEq)]
@@ -220,12 +215,12 @@ pub fn parse_reply(text: &str) -> Result<Tier2Out, String> {
 		_ => return Err("the verdict wasn't file or leave".into()),
 	};
 	let label = match verdict {
-		Verdict::File => v["label"]
+		Verdict::Leave => String::new(),
+		_ => v["label"]
 			.as_str()
 			.map(clean_label)
 			.filter(|l| !l.is_empty() && l.len() <= 120)
 			.ok_or("the reply had no usable label")?,
-		Verdict::Leave => String::new(),
 	};
 	let confidence = v["confidence"]
 		.as_f64()
@@ -265,7 +260,7 @@ pub fn parse_reply(text: &str) -> Result<Tier2Out, String> {
 
 /// A label is a path fragment: keep clean segments, drop empties and any
 /// attempt to walk up.
-fn clean_label(label: &str) -> String {
+pub fn clean_label(label: &str) -> String {
 	label
 		.split('/')
 		.map(str::trim)

@@ -1,20 +1,22 @@
 # lanli — the librarian
 
-> **Status: built, L0 through L5, plus the look** — `slepau/lanli/src/
-> {rules,sweep,clusters,vectors,tier2,tier4,proposals,look,told,search}.rs`,
-> the facet and nudge doors in `socket.rs`, the proposals, told and search
-> doors in `ends.rs`; port 4009, `node = true`, front-routed
-> (`config/routes.toml`). Gated by
-> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs`. Kept as the
-> record of why.
+> **Status: built as tiers, being reshaped into groups.** The code today
+> is `slepau/lanli/src/{rules,sweep,clusters,vectors,tier2,tier4,
+> proposals,look,told,search,about,when}.rs`; port 4009, `node = true`,
+> front-routed (`config/routes.toml`); gated by
+> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs`. This document
+> is the design settled on 2026-09-05, after two weeks of watching the
+> tiered librarian work on a real library, then reviewed the same day
+> (`split`, the dated shortcut, the `when` rule, standing judgments,
+> hand moves as answers, trust, near-dups, tavla's tools, people). The
+> seams at the end say what is built and what is next. The 2026-08-29
+> design it replaces lives in git history. Companion: `docs/faces.md`.
 
-*This document records the design settled in the 2026-08-29 brainstorm.*
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
-the service that makes the attic *feel* organized, tiers 0–3 on
-household hardware, zero landlord. Parents: `docs/anchor.md` (the
-funnel, the facet views, M4/M5), `docs/talebox_plan.md` §lanli (the
-identity: derivable annotations, never writes other services' DBs,
+the service that makes the library *feel* organized, on household
+hardware, zero landlord. Parents: `docs/anchor.md` (the funnel, the
+facet views), `docs/talebox_plan.md` §lanli (derivable annotations,
 relaxed pool policy, the wire's first fanout customer). Companion:
 `docs/dacru.md` (the mount that renders lanli's output as folders).
 
@@ -22,625 +24,620 @@ The founding division of labor, stated once and enforced everywhere:
 
 > **media states facts about bytes; lanli derives meaning from facts.**
 
-media already probes MIME, dimensions, codecs and EXIF for its records
-(`db/probe.rs`, `db/extract.rs`) — it holds the bytes, so it reads the
-bytes. lanli never holds a byte. It reads the facts through views,
-derives kinds, dates, labels, clusters and judgments, and serves them
-back as queryable annotations. Anything lanli knows is recomputable at
-inference cost — which is exactly its pool profile, and why losing its
-disk is an inconvenience, never a loss.
+media probes MIME, dimensions, codecs and EXIF for its records — it
+holds the bytes, so it reads the bytes. lanli never holds a byte. It
+reads facts through views, gathers evidence, judges, and serves the
+result back as annotations and cards. Anything lanli derives is
+recomputable at inference cost; the one thing it holds that nobody can
+re-derive is what people *told* it.
+
+## What went wrong with tiers — the lesson this design comes from
+
+The first librarian was a stack of tiers by kind of thing: a look per
+image, a listing judgment per directory, embeddings, a content judgment
+per text file, a "batch" question per pile of undated photos, each with
+its own gates, prompt, cache key, budget and output shape. Every gate
+was added to stop one bad answer from a small model: no icons in
+batches, no code in tier 4, nothing without a spot on a host, three or
+more, fifteen minutes apart. Watched on a real library, the gates did
+the wrong work:
+
+- A drop of 30 format-test files plus two unrelated hand drops became
+  one "batch of 33 photos", because none carried a stamp and the clock
+  chain allowed fifteen minutes between files.
+- The look called all twenty of them `photo`, an Android icon and a
+  black rectangle included. The classifier *was* the filter, and it did
+  not discriminate, so the gate on it was a no-op.
+- Documents dropped in the gallery were never judged (no host spot).
+  Videos were never seen (images only). Raw camera files were never
+  dated (a converter bug), so the *dated* things in the pile read as
+  undated.
+- The person answered the question with "random files :/". The note
+  was kept; the question stood, because the answer had no date.
+- The model never saw the one thing that sorts such a pile: the pile
+  as a whole, thirty names and captions side by side.
+
+The lesson: **gates on kinds are rules-in-code pretending to be
+judgment.** The librarian needs few gates about what is *true* (who
+owns it, where it came from, whether a person already answered) and one
+good judgment with the whole context. That is the design below.
 
 ## What lanli is not — the refusals, up front
 
-- **Never a byte-mover.** No blob downloads, no uploads, no proxying
-  bytes to facet consumers. Leaves carry a media id; the consumer
-  fetches from media like everyone else.
-- **Never writes another service's DB.** Not media's tree, not chunk's
-  values — not even on an accepted proposal (the acceptance mechanics
-  below keep this true).
-- **Proposals, never actions.** Tiers 2–4 emit *proposed* moves; a
-  human accepts; the undo window catches mistakes. lanli has no verb
-  that changes what anyone else stores.
-- **Never deletes, demotes or judges bytes out of existence.**
-  "Garbage" is at most a label; byte operations belong to media's GC
-  and to humans.
-- **Not the inference gateway.** tavla earns its keep with the
-  gateway and tools; lanli sends its own requests to a configured URL
-  (the plan's words: a config-level choice, watched). It borrows
-  tavla's *pattern*, not tavla's process.
-- **Not the search box.** It answers `GET /search` over what it knows
-  in words (the section below) — plain ranking over facts, captions
-  and told text, scoped to the asker; the embedding-backed,
-  cross-service search stays the front door's story.
+- **Never a byte-mover.** No blob downloads, no proxying bytes. Leaves
+  and cards carry a media id; the consumer fetches from media.
+- **Never invents a date.** A date the model guessed is a `when_guess`
+  on a card, never a value written anywhere. Only a person's word, EXIF,
+  or a name dates a thing — and a receipt that files by date reads
+  `facts.taken` alone, never the judgment. A model *will* read
+  `IMG_2019.jpg` as 2019; that is a question, not a fact.
+- **Never deletes, demotes or judges bytes out of existence.** `leave`
+  and `tuck` are labels; byte operations belong to media's GC and to
+  humans.
+- **Never hides.** Leave means unfiled, never unseen: everything the
+  librarian looked at stays searchable, whatever it decided.
+- **Not the inference gateway.** lanli sends its own requests to
+  configured URLs (the landlord clause: a per-household choice, watched
+  through the vreji meter). It borrows tavla's pattern, not its process.
+- **Writes exactly what a card says, and receipts it.** The first
+  design said "proposals, never actions". Decided 2026-09-05: the
+  librarian may *do* what is deterministic and undoable — file dated
+  photos by their date — and tell you, with undo one tap away. It never
+  does anything a person would need to be asked about. The write is a
+  named, scoped cap (`lanli:file`) covering the ops a card lists,
+  nothing else, and vreji records it as the librarian's own hand.
 
-A useful corollary: **a lanli with no model configured is still
-useful.** Tiers 0–1 and the name-stem clusters are deterministic;
-`by-date/` and `by-kind/` work on a box that has never loaded a model.
-The semantic tiers are additive, never load-bearing.
+A corollary that still holds: **a lanli with no model configured is
+still useful.** Facts, facets and stem clusters are deterministic;
+`by-date/` and `by-kind/` work on a box that never loaded a model.
 
-## The datasets — hash first, id second
+## The five layers
 
-The anchor's rule is the schema: **every judgment is cached by content
-hash.** Full blake3, the same address the blob store uses — because
-dedup already matched the second machine's files to content the first
-machine judged, and a hash-keyed cache makes every judgment transfer
-across machines, hosts trees and renames for free. Node-prefixed
-resource ids (the plan's phrasing) are the *second* key, reserved for
-the day lanli annotates things that have no stable content — chunks,
-conversations. v1 is about the attic, and the attic is
-content-addressed, so v1 is hash-first with the id column present and
-empty.
-
-Five tables:
+Tiers are gone as a concept. There are five layers, each with one
+shape:
 
 ```
-facts:      BlobHash → { kind, date (+ source: exif|name|mtime),
-                         labels: [screenshot, camera, whatsapp, …],
-                         name, entry, media, size, cluster }
-judgments:  InputHash → { model, output (JSON: label, confidence, reason),
-                          tokens, when }
-vectors:    per model: flat f16 file, mmap'd; BlobHash → offset beside it
-proposals:  ProposalId → { subjects: [entry], to: "tree/…", confidence,
-                           evidence: InputHash, state: open|accepted|dismissed,
-                           by, when }
-told:       ToldId → { b3s: [BlobHash], text, by, when }   — a person's words
+groups    what arrived together        — the unit of judgment
+evidence  what is known about a file   — gathered, cached, never judged
+judgment  one prompt, one tool         — per group, on the big model
+cards     what a person sees           — a question or a receipt
+memory    told, answers, search        — the floor nothing falls through
 ```
 
-- **`facts`** — the deterministic tier's output, one row per unique
-  content. `name`/`entry`/`media` are denormalized from media's tree
-  at derivation time (a hash has many names across hosts; lanli picks
-  one for display and heals it on the next ping) so facet rendering
-  never has to walk media's tree live.
-- **`judgments`** — the model-output cache. `InputHash` is the blake3
-  of the exact canonical input sent (a directory listing, later a file
-  excerpt) — same input, same judgment, zero tokens, on any machine.
-  Small (thousands of rows) and the only table whose loss costs real
-  recompute, so it is the one that most earns its persistence.
-- **`vectors`** — never in the savefile. A flat file per model,
-  append-only, mmap'd for scan; the offset map rides the savefile.
-- **`proposals`** — the M5 seam's state, below.
-- **`told`** — what people said, in their words; the one table nothing
-  can re-derive ("The look, told facts and search", below).
+### 1. Groups — the unit of judgment
 
-**Persistence: the savefile pattern carries v1, with the numbers
-stated.** The anchor's lesson was "2M records need journal-shaped
-persistence" — but lanli's row count tracks *unique judged content*,
-not files: on the plausible 1TB / 2M-file corpus, tier 0 leaves ~300k
-uniques that matter, so `facts` is ~300k rows × ~120 B ≈ 40 MB of
-savefile, settling in well under a second, with low churn after the
-first sweep (only new content writes rows). That is inside the pattern
-every other slepau uses, and unlike media, lanli's data is derived —
-a lost savefile is a re-sweep, not a lost photo. Escape hatch, named:
-if `facts` crosses ~1M rows or the settle crosses ~2 s, lanli moves to
-redb behind the same API — the crate and the shape are already in-tree
-(media M0b), so the move is mechanical, not research.
+Every content belongs to one group by **provenance**, and a group is
+the thing the librarian thinks about. Four provenances:
 
-## Tiers 0–1 — the deterministic librarian
-
-Tier 0 is already done by the time lanli hears about anything: dedup
-and the reproducible-skip happened at ingest, receipted, and lanli
-only ever sees what media anchored. Tier 1 is lanli's v1 core.
-
-**Where the facts come from — the two options, costed.** For the
-photo/video bulk, "organized" means EXIF dates — and media's kept tier
-deliberately never ticks, so attic records today have no probe and no
-EXIF. Someone has to read those headers once:
-
-| option | cost | verdict |
+| provenance | key | how it is known |
 |---|---|---|
-| media grows a **probe-only pass** for `kept` | one more `TaskCriteria` on machinery that exists; header reads (~64 KB) local to the box that holds the bytes, no network; ~150k photos ≈ minutes-to-an-hour of background IO, once | **picked** |
-| lanli pulls blobs and extracts itself | the same IO plus an HTTP round trip per file, plus a second extractor stack (exif, probing) drifting against media's forever, plus lanli becoming a byte-mover | refused |
+| a drop | `drop_<ts>_<rand>` | the web mints one per `post_many` and stamps every file (`X-Batch`); media keeps it as `arrival {how: drop, batch}` |
+| an ingested directory | `hosts/<machine>/<path>` | dacru's ingest, the spot's parent |
+| a clock chain | `chain/<owner>/<first created>` | records that predate the stamp: one owner's drops whose `created` sit within `GROUP_GAP_SECS` (about a minute — a drop lands in seconds); and, stamped, one owner's one-file drops within `SINGLE_GAP_SECS` (hours — a phone's auto-upload, one file every few minutes, is one group a day, not a big call each) |
+| a single | `one/<b3>` | a file with no company |
 
-The probe-only pass is *not* the pre-warm avalanche the tiers exist to
-prevent: no thumbnails, no transcodes, no versions — it fills `probe`
-and `exif` on the record and stops. Facts about bytes are media's
-record data; lanli reads them through views like any client.
+Rules about groups, and nothing else:
 
-**The rule list** — named and testable, dacru's ingest `RULES` being
-the precedent (a `const` table, unit-tested, order-independent):
+- **No minimum size, no kind filter.** One dropped document is a group
+  of one. A drop of ten text files is a group. A drop of videos is a
+  group. The judgment decides what it is looking at; the grouping does
+  not pre-decide.
+- **Groups nest.** An ingested directory's children are its member
+  groups; a judgment on the parent is context for the child. A drop is
+  a directory without a path; an ingest is a tree of them. One code
+  path serves both doors.
+- **Identity is the provenance key**, derived every sweep, never
+  persisted; a chain's key is its first member's arrival, so a late
+  member joins without re-keying it. Answers, dismissals and receipts
+  hang off the identity and survive re-derivation. A group's owners are
+  its members' owners, united: a shared machine or an event two people
+  dropped is one group, asked once, answerable by any of them.
+- **Dated members need no judgment.** A member whose `taken` stands on
+  EXIF, a name or a person's word is filed by date deterministically
+  (the corollary above: `by-date/` never needed a model). The judgment
+  is for what is left: undated, or unplaced. A drop of 500 phone photos
+  with EXIF costs zero calls.
+- **An ingest run** is stamped (`ingest_<ts>_<rand>` on `X-Batch`, one
+  per `dacru ingest`, `adopt` or `watch` cycle — dacru ask #1, landed),
+  but the directory stays the unit: an ingest is folders by definition,
+  and the run id is there for the day a night's ingest is the better
+  one.
 
-| rule | matches | yields |
+### 2. Evidence — gathered, not judged
+
+Per content, cached by content hash and version, invalidated by its
+input changing, never by time:
+
+| evidence | from | cost |
 |---|---|---|
-| `kind` | media's probe/MIME → image, video, audio, document, text, archive, code | `kind` fact |
-| `exif-date` | EXIF DateTimeOriginal | `date`, source `exif` |
-| `name-date` | `2019-07-04`, `20190704_123456`, `IMG-20190704-WA0001`, `PXL_20210613_…` | `date`, source `name` |
-| `camera` | `IMG_1234`, `DSC…`, `PXL_…`, a `DCIM/` or `Camera/` ancestor | label `camera` |
-| `whatsapp` | `IMG-…-WA0001`, `WhatsApp Images/` ancestor | label `whatsapp` |
-| `screenshot` | `Screenshot*`, `Screen Shot…`, `Screenshots/` ancestor | label `screenshot` |
-| `download` | `Downloads/` ancestor + installer/archive extensions | label `download` |
-| `dir-signal` | the parent chain's names, verbatim | kept as evidence for tier 2, not a fact |
+| facts | media's views: name, type, size, pixels, duration, EXIF `taken` + camera, spots, arrival, tier, `phash`, `faces` | free |
+| rules | `rules.rs`: kind, name-date, camera/whatsapp/screenshot/download labels, stem cluster, near-dup cluster (from `phash`) | free |
+| a look | the small multimodal model, shown media's JPEG thumb: caption, tags ≤8, people, seen text, when-guess, kind | one small call, once |
+| a read | the small model, shown the head of a text or a PDF's first page: what it is in a line, seen text | one small call, once |
+| told | what people said about it, verbatim (`told.rs`) | a person's time |
+| answers | what the person decided on the group(s) it sat in: accepted, dismissed, undone, answered | remembered |
 
-Date precedence, fixed: **EXIF > name > mtime** — copies and ingests
-reset mtime, so it is the fallback of last resort and the `source`
-field says so, which is what lets a UI render "date approximate"
-honestly.
+The look and the read are the **only per-file model cost**, and the
+small model's only job. What they see:
+
+- images, as the JPEG or PNG thumb media renders (`GET
+  {media}/librarian/thumb/{b3}?max=800`; never WebP — the llama.cpp
+  loader can't decode it and hallucinates silently, verified);
+- videos, as media's poster (the `ss=1` frame, never the black frame
+  0) — the thumb door already serves it;
+- PDFs and documents, as the first page media renders;
+- text, as its head through the byte lease (`BLOB_MAX`).
+
+**Priority, by cheap signals.** The budget per sweep is finite and a
+library is not, so the queue is ordered by what is likely to matter:
+the nudge first, then anything a person touched or told about, then
+by pixel size, camera make, `IMG_`/`DSC_`/`PXL_` names, curated before
+kept, newest first. Icons and progress bars go last, and eventually.
+The order is a heuristic for *when*; nothing is ever excluded from
+being looked at.
+
+**Near-dups are one row.** A perceptual hash is a fact about bytes,
+so media computes it at probe time (`phash`, a 64-bit dHash on the
+display-space raster; media ask #5) and lanli clusters on it
+deterministically: Hamming distance ≤ `NEAR_DUP_BITS` (about 6) within
+one owner's records. A burst of twelve near-identical shots is one
+look (the cluster's sharpest member, by size then pixels), one line in
+the listing (`IMG_4410.jpg ×12 similar`), and one row in `by-date/`
+with the rest folded under it. This is the cheap half of parked tier
+3 and needs no model at all.
+
+The evidence rides `facts` (`caption`, `tags`, `seen_text`, `people`,
+`when_guess`, `look_kind`, `near`, each skipped when empty), refilled
+from the cache on every derive, so a dropped savefile and a re-sweep
+rebuild them.
+
+### 3. Judgment — one prompt, one tool, per group
+
+The big model (`UPSTREAM_URL`, tarak in the expected household) judges
+**groups**; groups are few where files are many. One request per
+group, one tool call back, cached under blake3(`JUDGE_VERSION` ‖
+canonical input), standing across version bumps exactly as before
+(`PREVIOUS_VERSIONS`; a standing answer renders and proposes as it did
+and goes to the front of the budget).
+
+**In** — the group's summary, canonical text, sampled deterministically
+to `LISTING_CAP`:
+
+```
+group:     drop 2026-08-28 12:05 (30 files)      | hosts/laptop/old/tmp (7 files, 2 dirs)
+owner:     rubend
+parent:    leave — "a project checkout" (for a nested directory)
+told:      "random files :/" (rubend, 2026-09-05)
+answers:   sibling old/tmp2 → leave (dismissed 2026-09-01)
+members:   name  type  size  taken  camera  people  kind  caption / read
+           png_1_keyboard.png  image/png  48K  -  -  0  photo  a gray keyboard…
+           cr2_1_IMG_8930.CR2  image/x-canon-cr2  22M  2019-07-04 (exif)  Canon  -  -  -
+           …
+```
+
+**Out** — the one tool, `judge_group`, `tool_choice: required`, read
+from the call's arguments (a box that answers in prose is read as JSON
+content, as before):
+
+```
+what:        one sentence — "a format test corpus", "polaroid scans of one trip"
+verdict:     file | ask | leave | tuck | split
+label:       where, when verdict is file — a tree/ path fragment ("home/apartment-2021")
+when_guess:  YYYY | YYYYs, from the evidence — prefills the question, is never applied
+question:    the one thing to ask a person, with a hint for the field:
+             { text, answer: date | name | label | yes_no }
+parts:       when verdict is split — this is several things: [{ names, what,
+             verdict, label?, when_guess?, question? }], each a group of its own
+flags:       members that don't fit the verdict: [{ name, why }]
+confidence, reason
+```
+
+The verdicts:
+
+- **file** — this belongs in the tree at `label` (or, for dated
+  photos, by their date). Deterministic and undoable → done and
+  receipted; anything else → a card to accept.
+- **ask** — the librarian can't place it without a person: an undated
+  batch of scans, a pile of documents with no obvious home. The card
+  carries `question`.
+- **leave** — no place in the tree: build output, caches, fixtures,
+  app internals, a test corpus. A cached, named judgment, never a
+  card, and it covers the **subtree** for filing. It does *not* stop
+  evidence: files beneath are still looked at, at low priority, and
+  a contradiction flags (below). `GET /left` lists them.
+- **tuck** — keep it, out of the way: screenshots, memes, receipts —
+  things a person wants findable but not on the timeline or in the
+  tree. Renders as a facet (`by-kind/tucked/`), never a move.
+- **split** — this is several things. A drop of 33 unrelated files, a
+  `Downloads/` with three thousand, has no directory seam to nest on,
+  so the model draws the seam: each part is a group of its own
+  (`part/<quint of parent ‖ members>`) with its own verdict and card.
+  One level only — a part never splits again — and a member the parts
+  don't name stays with the parent.
+
+**Judgments are re-asked by rule, not by every new file.** The cache
+key is the input, and a live directory's input changes with every
+drop, so "cached forever" holds only for dead directories. The rule: a
+standing judgment covers new members — a `file` label files them, an
+`ask` stays asked — until the group is nudged, its membership has grown
+by a fifth or ten files since it was judged, a person told or answered
+something about it, or evidence landed on its members that the judgment
+never saw (a look that finished after it). Any of those re-judges; a
+new file alone does not.
+
+**`leave` near a machine's root is a question.** Leave covers the
+subtree and is never a card, so a `leave` on `hosts/laptop/` would
+unfile a whole machine in silence. A leave at depth two or less under
+`hosts/`, or on a directory with three or more subdirectories, renders
+as a yes/no card ("Leave `hosts/laptop/old` alone? It looks like a
+project checkout.") and covers nothing until a person says yes.
+
+**Flags are the escape hatch.** A group verdict says what the *group*
+is; a member's own evidence can outrank it. Bride and groom, three
+people, a 3890×5847 JPEG in a directory judged build output is not
+build output. Flags come from the judgment itself — the model names
+the members that don't fit — and evidence that arrives *after* a
+judgment (a look that finished later) re-judges the group by the rule
+above, so the model gets to flag with the new evidence in hand. There
+is no rule-of-kinds deciding what deserves a flag; that was the old
+species. Flagged members form a group of their own —
+`flag/<parent identity>` — with one card: "7 files under `old/tmp`
+look like photos of people. Keep them?" One question per folder, never
+per file.
+
+**Leave covers the subtree, questions are rare.** On a machine with
+thousands of folders the librarian must not ask about each one. A
+child under a `leave` is judged only when flagged. `ask` is reserved
+for groups the model is unsure about *and* that hold what a person
+keeps — photos of the world, documents, notes.
+
+### 4. Cards — what a person sees
+
+Every judgment that wants something becomes a card, the one shape the
+media island, dacru and tavla all render:
+
+```
+{ group:   "drop/…" | "hosts/…" | "flag/…",
+  what:    "27 polaroid scans of one trip",
+  why:     "no EXIF, no date in the name; the look says the 1990s",
+  count, sample: [row×5], rows: [row×≤200], more,
+  ask:     { question: "What are these, and when?", answer: { type: "date" } }
+         | { action: "file", ops: […], undo_ops: […] }
+         | { receipt: "Filed 50 by the day they were taken", undo_ops: […], when },
+  state:   open | answered | done | dismissed }
+```
+
+- **A question is answered in a person's words.** The answer text goes
+  through the reader (`POST /when` today: the big model reads a
+  sentence into `{date, note}`, the note being the sentence without
+  its time words; the page's own parser runs first and the model only
+  when it finds nothing). The date is applied at `told` confidence
+  through media's `taken` door; the note is told about every member;
+  the card is done. **An answer with no date still closes the card**
+  — "random files :/" is an answer. What it says rides into the next
+  judgment of that group as `told`, so a re-judgment can turn it into
+  `leave` or `tuck`.
+- **An action is accepted or dismissed.** Accept runs the ops with the
+  accepting person's token (the client acts, provenance stays honest);
+  dismiss flips state and is remembered against the group's identity.
+- **The answer type is a hint for the field**, not a contract: the
+  reader turns any sentence into a date and a note, and `name` and
+  `label` only shape the field the page shows.
+- **A receipt is what the librarian did alone**, with undo, and it is
+  deterministic: members dated by EXIF, a name or a person's word are
+  filed under `by-date/` in the tree with no model in the loop. Undo
+  runs `undo_ops` — media's journal for tree moves, `taken: null` for
+  dates — and marks the card undone, which the next judgment sees.
+  `file` is tree-path-or-date, which is photo-shaped; a receipt for
+  anything else waits for the open question at the end.
+- **Undo is the history window**, inherited: cards that move things
+  ship only where media's op-log can put them back.
+
+The doors keep their names for now (`GET /proposals`, `POST
+/proposals/accept`, `/left`, `/about`, `/told`, `/search`, `/when`);
+`kind: filing | question` becomes `ask.action | ask.question |
+ask.receipt` when the card lands, and the rename to `/cards` is a
+seam, not a prerequisite.
+
+### 5. Memory — the floor
+
+- **Told** is the one dataset nobody can re-derive, sealed with the
+  savefile whole: `POST /told {b3s, text}`, `GET /told?b3=`, `DELETE
+  /told/{id}` (the author only), scoped to what you own.
+- **Answers** — accept, dismiss, undo, the text of every answer — are
+  remembered against group identities and read back into the next
+  judgment's prompt. The librarian is told once.
+- **A hand move is an answer.** When a person moves a file in media's
+  tree themselves, that is the strongest word the librarian will ever
+  get — they filed it. lanli hears tree pings already; a move by a
+  person's token into `tree/<path>` is remembered against the file's
+  group as `filed by hand → <path>`, and a move *out* of where a card
+  put it is a dismiss after the fact, against that card's label. Both
+  ride into the next judgment like any answer, so a `Downloads/` whose
+  owner keeps dragging PDFs into `home/bills/` is judged with that in
+  the prompt. Nothing is asked; the tree itself is the taxonomy, which
+  is the open question about `by-topic/`'s vocabulary answering itself.
+- **Trust is counted, not felt.** Per verdict and per label prefix,
+  `answers` already holds accept, dismiss and undo; a few counters
+  over them (`GET /trust`) say how often the librarian's `file` cards
+  are accepted as-is. Moves by label graduate from card to receipt
+  when their acceptance sits above `TRUST_RATE` over `TRUST_MIN` cards,
+  and fall back to cards when undo climbs. This is the mechanism
+  behind "how much a receipt may do", below — per household,
+  deterministic, no new layer.
+- **Search** ranks over everything evidence and memory hold — name,
+  caption, tags, seen text, told text, labels — scoped to the asker,
+  whatever got filed. A hit in what a person said outranks a hit in a
+  name. `GET /search?q=` and `GET /about?b3=` are the person's escape
+  hatch of last resort, which is why the look must eventually reach
+  every image, not just the ones a verdict favors.
+- **tavla asks lanli.** "Where are the photos from the trip with
+  grandma?" is a tool call, not a door: `search`, `about` and `cards`
+  are exposed to tavla as claims-gated tools (`talebox_plan.md`
+  §tavla), called with the asker's token so the scoping invariant
+  holds, answering with media ids the chat renders. tavla talks, lanli
+  knows; lanli never gets a chat loop of its own, and the one big
+  model does the reading in tavla's process, not lanli's.
+
+### People — the sixth facet, optional
+
+Faces are the one thing every photo library wants and the one
+derivation people are right to be careful about, so it has a doc of
+its own: `docs/faces.md`. The division of labor is the founding one:
+**media detects and embeds** (a fact about bytes — boxes, landmarks, a
+512-d vector per face, from an optional sidecar it finds the way it
+finds `pdftoppm`; media ask #6), **lanli clusters and remembers names**
+(meaning: clusters are derived and recomputable, names are `told`).
+No LLM is anywhere in identity — a multimodal model describes a face,
+it cannot verify one. What lanli adds: `people` in memory (`PersonId →
+{name, by, when}`), a cluster pass over `faces`, one card per cluster
+("These 40 faces look like one person — who?", never one per photo),
+a `person` answer type for the reader, names instead of a count in the
+group listing (`people: Rosa, Pete, +1 unknown`), and `by-person/`
+(`<name>/`, `_unknown/<n>/` by cluster size). Off by default; on when
+the sidecar is present *and* the household turns it on; embeddings
+never leave the box; a face can be told to be forgotten. The refusals
+and the rest are in the companion.
 
 ## Facets — organization renders as directories
 
-The anchor's doctrine sentence is the contract: *organization renders
-as directories without ever being directories.* Facets are derived,
+Unchanged from the anchor's doctrine: *organization renders as
+directories without ever being directories.* Facets are derived,
 read-only, regenerable views over `facts` — never rows in media's
-tree, never a write into anyone's dataset.
+tree, never a write into anyone's dataset. `by-date/`, `by-kind/`,
+`by-kind/tucked/`, later `by-topic/` from `file` labels and
+`by-person/` from named face clusters (`docs/faces.md`). lanli owns the
+index and serves views over its socket (`facets`, `facets/date/2019/07`
+→ `{dirs, files: [{name, b3, media, size, mtime, caption}]}`); dacru's
+facet room and the media island render them. Leaves are contents, not
+entries (one photo on three laptops is one row); bytes come from media.
+Regenerable and proven so: dropping the savefile and re-sweeping
+rebuilds identical facets.
 
-**Who renders what:** lanli owns the facet *index* and serves facet
-*views*; consumers render them as UI. dacru's media room grows a facet
-subtree (`by-date/`, `by-kind/`, later `by-topic/`) whose `readdir` is
-a lanli view request; the attic's web door (anchor M2b) renders the
-same views as a browser page. The discipline rule is inherited from
-dacru verbatim: **lanli only serves views any app could render** — a
-consumer missing a field means the view gets richer, never a
-consumer-special endpoint.
+## The datasets — hash first, id second
 
-The view shape, over lanli's socket (`/lanli/stream`, standard
-`common::socket` protocol):
-
-```
-facets                     → [ { facet: "date"|"kind"|…, count } ]
-facets/date                → { dirs: [ { name: "2019", count } ] }
-facets/date/2019/07        → { dirs: […],
-                               files: [ { name, b3, media, size, mtime } ] }
-facets/kind/image/…        → same shape
-```
-
-- **Leaves are contents, not entries.** One photo on three old
-  laptops is one row in `by-date/2019/07/` — that is the payoff of
-  hash-keying. Name clashes take the `_<quint>` suffix, dacru's
-  convention, using `digest_to_quint` on the content hash (the u64
-  short-hash's one honest job, again).
-- **Bytes come from media.** The leaf's `media` id is the route —
-  `/file/<id>`, thumbnails through M2b's on-demand machinery. lanli
-  answers listings only, so a facet `readdir` is a range scan over a
-  `(facet, key)` index in lanli's memory: milliseconds, no media
-  round trip.
-- **Regenerable, and proven so:** dropping lanli's savefile and
-  re-sweeping must rebuild identical facets (L0's gate below).
-
-## Tier 2 — directory-listing classification, designed
-
-The funnel's tuning: the unit of intuition is the directory. One model
-call labels a whole ambiguous subtree, and a few thousand calls cover
-what two million files could not be individually judged for.
-
-**The upstream is a configured URL,** exactly tavla's shape
-(`upstream.url_small` in tavla's config — a smaller/faster household
-model for auxiliary tasks): lanli carries its own
-`[upstream] url_small` pointed, in the expected household, at the same
-llama.cpp box tavla already uses. The plan already ruled on this:
-inference is not a placement concern; tavla and lanli send requests to
-a configured URL; pointing it at a cloud API is the landlord clause —
-a per-household choice made with open eyes, watched, not architected.
-Routing lanli's calls *through* tavla was considered and refused: it
-makes tavla a broker for traffic it adds nothing to. The cost of the
-refusal is honest too — budget metering lives in lanli (below), not
-centrally.
-
-**The prompt contract**, versioned as part of the input hash:
-
-- **In:** the directory's relative path (under its host root), and a
-  listing — child names, sizes, mtimes, subdirectory counts — sampled
-  to a cap (~200 entries, deterministically: first N sorted). **Never
-  file contents.**
-- **Out:** strict JSON, `{ "verdict": "file"|"leave", "label"?: str,
-  "confidence": 0..1, "reason": str }` — `file` places the dir at
-  `label`, a proposed `tree/` path fragment ("home/apartment-2021");
-  confidence gates whether the result becomes a proposal (high) or
-  evidence for tier 4 (low); reason is what the inbox shows a human.
-- **The librarian may say "leave it".** `leave` = this has no place in
-  the tree — a project checkout, an app's own data, caches, build
-  output, fixtures, tool internals — and `reason` says which. A leave
-  is still a cached, named judgment (never re-asked while the version
-  stands), never a proposal, and it covers the **whole subtree**: no
-  tier asks about a dir or file beneath it, nothing beneath is
-  proposed. `GET /left` lists them. A row with no verdict (before v3)
-  reads as `file`.
-- **Cached by `InputHash`** = blake3(prompt-version ‖ canonical
-  listing text). Same dir content on the second machine → same
-  listing → cache hit, zero tokens. A judgment is invalidated by its
-  input changing, never by time.
-- **A version bump keeps the old answer standing.** Each tier names
-  its `PREVIOUS_VERSIONS` (tier 2 `v2, v1`; tier 4 likewise; the look
-  `v1`). On a miss under the current version, the input is looked up
-  under those; a hit is *standing*: it renders and proposes exactly
-  as before, and the input goes to the **front** of that tier's
-  budget (after the nudge), so the fresh answer replaces it first.
-  `status.last_pass.standing` counts what is currently borrowed.
-- **Budgeted:** a per-sweep call cap in config, spent lowest-hanging
-  first (largest unjudged subtrees first), metered through vreji so
-  the honesty widget can show "librarian: 3,120 calls this month, all
-  local."
-- **Tier 4 asks only what a person keeps, and only where it sits.**
-  `document`, `text`, `image`, `video`, `audio` are filing questions
-  (of those, only `text` rides the prompt — the rest are "not text");
-  `code`, `archive`, `other` are refused as "not something a person
-  files"; a file with no `hosts/` spot at all (a gallery paste) is
-  "nowhere to reason from". All cached, named, final; the model is
-  never asked to invent a home.
-
-## Tier 3 — clusters and vectors
-
-Near-dup arrives as a ladder, cheapest rung first:
-
-1. **Exact dup — already solved.** Same hash, one `facts` row. Dedup
-   did this at ingest; lanli inherits it by keying on content.
-2. **Name-stem clustering — free, deterministic (v1.1).** Normalize
-   the stem (strip `_final`, `_v2`, `(1)`, `copy`, case), group
-   within kind. This alone catches `resume_final_v2.docx` × 14 when
-   the fourteen are literal renames — no model, no vectors.
-3. **Embedding near-dup (L4).** Same document re-exported, re-saved,
-   OCR'd — different bytes, same meaning. Needs vectors.
-
-**The embedding stack — the lean, with the decision parked properly.**
-The constraint that decides everything: nothing ONNX-shaped links into
-the talebox binary — the one-node release must stay small and
-cross-compile to ARM. So embeddings are always *out of process*, two
-candidate shapes:
-
-- **Text: the upstream endpoint, probably free.** llama.cpp serves
-  `/v1/embeddings` with a GGUF embedding model; the household that
-  runs a model for tavla can serve vectors from the same box with
-  zero new binaries on the node. This is the lean for text.
-- **Image (CLIP-family): a sidecar probed from `PATH`,** exactly
-  media's converter pattern — `lanli-embed` present unlocks image
-  vectors, absent means the capability is off and nothing errors. A
-  fastembed/ort-based sidecar is the plausible build; final model
-  pick (CLIP ViT-B/32 vs SigLIP) is **parked to L4 with its
-  criterion**: whatever a household CPU embeds ≥10 images/s with,
-  under ~500 MB of weights.
-
-Scale: MiniLM-class text vectors are 384-d — f16 is 768 B each, so
-~100k text-ish uniques ≈ 75 MB flat file; image vectors ~1 KB each,
-~150 MB when they land. Clustering at these counts is brute-force
-scans, not a vector DB — 300k × 384-d dot products is a coffee-break
-batch job on household hardware, and "one embedding space, computed
-once, hash-cached" already has its second customer named in the
-anchor's seam census: tavla retrieval.
-
-## The look, told facts and search
-
-Three powers on top of the tiers, all built and gated
-(`slepau/lanli/src/{look,told,search}.rs`, the doors in `ends.rs`,
-`slepau/talebox/tests/it/lanli.rs`): the librarian **looks** at photos,
-**remembers** what people tell it, and **answers** searches in a
-person's own words.
-
-**The look.** Every image content is shown once to the household's
-small multimodal model (`UPSTREAM_SMALL_URL`, the same box tier 2
-dials) — as the JPEG thumb media renders for it, never the original:
+Every judgment and every piece of evidence is cached by content hash
+(full blake3, the blob store's address) or by input hash, so it
+transfers across machines, hosts trees and renames for free.
 
 ```
-GET {media}/librarian/thumb/{b3}?max=800   → image/jpeg (a tiny source: its own image/png)
-    service token, like the byte lease; 415 not a picture, 404 unknown
+facts:      BlobHash  → { kind, taken, labels, name, entry, media, size, cluster,
+                          arrival, caption, tags, seen_text, people, when_guess, look_kind,
+                          phash, near, faces: [{n, cluster}] }
+judgments:  InputHash → { version, model, output (the tool call), tokens, when }
+answers:    GroupId   → { state, answer_text?, by, when, undo_ops?,
+                          hand?: { path, by, when } }
+told:       ToldId    → { b3s, text, by, when }
+people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md)
+vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset — faces first,
+                          image embeddings when a box serves them
 ```
 
-The thumb rides the chat request as a `data:image/jpeg;base64,…` (or
-`data:image/png`) content part. **JPEG or PNG, never WebP:** the
-llama.cpp image loader can't decode WebP and hallucinates silently
-(verified) — media's door renders JPEG by contract, hands a tiny source
-back as the PNG it already is, and lanli refuses any other content type
-rather than look through it.
+Persistence: the savefile pattern, with the numbers as before (~300k
+`facts` rows ≈ 40 MB, settle under a second); redb behind the same API
+if `facts` crosses ~1M rows. `judgments` is the one table whose loss
+costs real recompute; `told` and `answers` are the ones whose loss
+costs a person's words, so they seal with the rest.
 
-Every model call is a **tool call**: the request carries one function
-(`record_look`, `judge_directory`, `judge_file`) and `tool_choice:
-required`, and the tier reads the call's arguments — typed by the box,
-never fished out of prose. A box that answers in prose anyway is read
-the old way, content as JSON. The prompt is versioned (`LOOK_VERSION`), the reply
-strict JSON — `{caption, tags ≤8, people, text, when: YYYY|YYYYs,
-kind: photo|screenshot|document|scan|art|other}` — one fence
-tolerated, every loose field dropped rather than guessed, no caption a
-named refusal. Cached under blake3(`LOOK_VERSION` ‖ b3): the input
-*is* the picture, so one look is forever, on any machine. Refusals are
-named: 415 and a thumb over 2 MB are final; a missing thumb (404), the
-wrong type or a rambling reply cool off and are asked again. Budgeted
-at `LOOK_BUDGET` looks per sweep (default 64) — curated before kept,
-newest `created` first, the nudge ahead of all — metered to vreji as
-`lanli_look` beside `lanli_tier2`, and shown in `status`
-(`last_pass.look_*`). No `UPSTREAM_SMALL_URL`, zero looks, silently.
+## The models — two, by job
 
-What the model saw rides `facts` — `caption`, `tags`, `seen_text`,
-`people`, `when_guess`, `look_kind`, each skipped when empty — refilled
-from the cache on every sweep's derive, so a dropped savefile and a
-re-sweep rebuild them. The facet leaf carries `caption`. media's feed
-grew two columns lanli reads too: `taken {ts, confidence:
-exif|name|told}` (an EXIF- or person-confidence date counts as the
-header's) and `tier: curated|kept` (the look's order).
+| job | model | why |
+|---|---|---|
+| looks and reads (per file) | `UPSTREAM_SMALL_URL` — the small multimodal box (rubendpc, ~1 s a photo) | many, cheap, cacheable forever |
+| judgments and the reader (per group, per answer) | `UPSTREAM_URL` — the big box (tarak, ~20 s, one request at a time) | few, and the whole context has to fit in one head |
+| embeddings | `UPSTREAM_URL/v1/embeddings` when the box serves them; off for the process when it 404s | tier 3's rung, parked |
 
-**Told facts** — the fourth dataset, and the one thing here that is
-**not regenerable**: what a person said about content, in their words.
-Nobody can re-derive "grandma's lake trip" from bytes, so it rides the
-savefile whole, sealed with the rest.
-
-```
-POST   /told         {b3s, text ≤2000}  → {id, b3s, text, by, when}
-GET    /told?b3=<b3>                    → [rows]
-DELETE /told/{id}                       → {id}   (the author only)
-```
-
-All three take the asker's own token and are scoped: you may only tell
-about content you own — the rest of a request's hashes are dropped
-quietly, none left is a 400; reads answer only what you own; a row
-comes back only to whoever said it (403 otherwise, 404 when gone). Told
-rows ride the facet leaf as `told: [{text, by, when}]`.
-
-**Search** — plain, and honest about it:
-
-```
-GET /search?q=<words>&limit=50   → [{media, b3, name, caption, score}]
-```
-
-Your contents, ranked by case-insensitive word-prefix match over the
-name, the caption, the tags, the readable text, what people told it and
-the labels; every word must land somewhere; a hit in a told text or
-the caption outranks a hit in the name — the name is what a machine
-said, those are what the picture *is*. Empty `q` is a 400. Logged as
-`lanli_search`. No embeddings yet: tier 3's vectors may join the
-ranking later; the door's shape stays.
+Every call is a **tool call** (`tools` + `tool_choice: required`), typed
+by the box, read from the arguments — never fished out of prose.
+Patience is per box: a silent big model backs off (10 min → 4 h) and
+is probed before the next pass; client timeouts (connect 10 s, request
+300 s) keep a queued request from hanging the sweep; the savefile is
+written after every pass and every told write.
 
 ## The wire — how lanli hears
 
-lanli is the wire's first fanout customer, and the plan's rule stands:
-it consumes **the same resource pings apps do** — if that shape can't
-carry its needs, the fix is the ping's shape, never a broker.
-
-**v1, honestly:** on one box, the machinery already exists. lanli
-holds a websocket to media's `/stream` as a client (its service
+lanli holds a websocket to media's `/stream` as a client (its service
 token), reacts to resource pings by re-requesting the affected views,
-and runs a periodic full sweep besides. The self-healing shape is
-copied from chunk's claims reconciler (`chunk/src/claims.rs`, the
-registry's first customer): debounce a burst into one pass, retry on
-failure, and let the periodic sweep catch anything a lagged
-subscription dropped — correctness by construction, not by care. The
-plan's "interim: view polling" is this sweep; the socket makes it
-prompt, the sweep makes it honest. Cross-node fanout (annotating
-content whose facts live on another box) waits for the wire's chapter
-and changes nothing above — same pings, hop count 1, dataset-scoped
-keys.
+and runs a periodic sweep besides — chunk's reconciler shape: debounce
+a burst into one pass, retry on failure, let the sweep catch what a
+lagged subscription dropped. The **nudge** door (`nudge {path | b3}`,
+fire-and-forget) promotes a group to the front of every queue: the
+media island on a directory open, dacru's facet room on `readdir`,
+anything a person touches. Cross-node fanout waits for the wire's
+chapter and changes nothing above.
 
-**The nudge door — on-demand jumps the queue.** The background sweep
-runs at low priority; anything a human touches is judged next. The
-door is a fire-and-forget socket message (no `id`, the protocol's
-existing fire-and-forget shape):
-
-```
-nudge          value: { "path": "hosts/anna-old-laptop/Documents" }
-               — or —  { "b3": "<hash>" }
-```
-
-Callers: the M2b browser on every directory open, dacru's facet room
-on `readdir` of an unjudged dir. The nudge promotes the subtree to the
-front of the judgment queue — rules immediately, a tier-2 call if the
-dir is ambiguous and budget remains. The attic feels organized long
-before the corpus is fully judged, because the parts someone looks at
-are organized first.
-
-## Proposals — the M5 seam, design only
-
-The inbox contract, guarded by the anchor's sentence: an inbox item
-must be *answerable*. A lanli proposal is exactly one decision:
-
-> "These 214 files look like your 2021 apartment hunt — move to
-> `tree/home/apartment-2021/`?" — accept / dismiss, with the evidence
-> one tap away (the judgment's `reason`, the file list).
-
-Mechanics, keeping every refusal above true:
-
-- lanli serves `proposals/open` as a view; the chrome's inbox lists
-  it beside chunk conflicts and auth approvals (the seam census
-  already seats lanli there).
-- **Only `file` verdicts propose** (`label ≥ FLOOR`; sure at `≥ SURE`);
-  a standing answer from an older prompt proposes as a fresh one
-  would. What sits nowhere or inside a left place never does.
-- **The doors, scoped through owners** (`GET /proposals`, `/proposals/
-  {id}`, `/left`; `/lanli/…` the same):
-
-  ```
-  GET /proposals        → [{ batch, why, count, sample: [row×5],
-                             rows: [row×≤200], more, unsure: [row] }]
-  row                   = { id, from, to, why, confidence,
-                            name, kind, size, caption? }
-  GET /proposals/{id}   → row + { rule, batch, state, media,
-                            verdict, reason, confidence, model, standing,
-                            listing: [name×≤40]  (tier-2 rows) }
-  GET /left             → [{ what: "dir", path, name, reason, confidence,
-                             count, when },
-                           { what: "file", path, name, media, reason,
-                             confidence, when }]   — newest judgment first
-  ```
-
-  A left dir is one unit: the topmost, its descendants folded into
-  `count`; a `file` row is a tier-4 leave on its own. Nothing on
-  `/left` is answerable — it is what the librarian would not touch.
-- **Accept = the client acts, not lanli.** The inbox UI runs the
-  `tree/` move against media *with the accepting user's token*, then
-  marks the proposal accepted in lanli. lanli never writes media even
-  when it wins — and provenance stays honest: vreji shows the human
-  moved it, on which device, not "the librarian did something."
-- Reject = state flip, nothing else. A dismissed proposal's judgment
-  stays cached — re-proposing the same thing is a bug, not
-  persistence.
-- **Undo is the history window.** A wrongly-accepted proposal is a
-  `tree/` op in media's op-log (anchor M0b), undone like any bad
-  `mv`. The constraint is inherited, not restated: proposals ship
-  only after the history window exists — accept without undo is a
-  loaded gun in the inbox.
-- tavla is the review surface for the ambiguous tail — "3k placed
-  confidently; here are 200 I'm unsure about" — conversation for the
-  residue, the inbox for the bulk.
-
-**Batches — the librarian asks.** Twenty-seven polaroid scans dropped in
-one minute — no EXIF, no date in the name — sit on the timeline's
-undated shelf, and the look's "1990s" is a guess that must never land
-there by itself. So the librarian treats them as ONE batch and asks ONE
-question. A batch is one owner's image/video contents, all undated
-(nothing better than mtime), whose `created` times chain with gaps of
-≤ 15 minutes, at least 3 of them; its id is a quint of blake3(owner ‖
-sorted hashes) — derived every sweep, never persisted, stable while the
-membership holds. A content that gains a `taken` (told or otherwise)
-leaves; a batch under 3 dissolves. Every `GET /proposals` group now says
-its `kind` — `filing` for the moves above, `question` for a batch:
-
-```
-{ batch: "batch/<id>", kind: "question", question: "When was this?",
-  count, when_guess?: "1990s", why: "27 scans came in together — lake,
-  goose, sushi; most look like the 1990s.", rows: [row…],
-  answer: { type: "date" } }
-```
-
-Rows carry `rule: "batch:undated"`, an empty `to` (nothing moves) and
-the batch's one line as `why` (top tags, common era, ≤ 120 chars).
-Answering is the accept door with an answer — `POST /proposals/accept
-{batch, answer: {date: "YYYY" | "YYYY-MM" | "YYYY-MM-DD", text?}}` — a
-batch REQUIRES a date (400 "Say when — a year is enough." otherwise; a
-filing ignores it). The date becomes noon UTC of the day, the 1st of a
-month or year, and the reply is the same contract as every accept —
-lanli never calls media:
-
-```
-{ ids, count,
-  ops:      [ { door: "taken", media, body: { taken: { ts } } } … ],
-  undo_ops: [ { door: "taken", media, body: { taken: null } } … ],
-  told: row | null }
-```
-
-The client runs each `taken` op as `PATCH {media}/media/{media}` with
-`body` and its own token (media records the date at `told`
-confidence); `undo_ops` puts them back. Filing accepts answer
-`undo_ops: []` — their undo is media's journal seqs, as before. If
-`text` rides the answer, lanli tells it about every member as the
-asker (the told table, searchable from then on) and hands the row back
-as `told`. A dismissed batch stays dismissed while its membership holds
-— the ids hang off the batch's id, so the same batch never re-asks and a
-changed one asks afresh. tavla's `review_filing` describes question
-groups so the model asks the person, and its `accept` carries the
-`answer` through, running the `taken` ops with the user's cookie.
-
-## The shape — one short section
+## The shape
 
 A standard slepau: axum, `ends.rs`/`db.rs`/`socket.rs`, savefile via
-`common::init`, PASETO through the front door like everyone.
-`config/routes.toml` grows:
+`common::init`, PASETO through the front door. Service account `lanli`
+holding `lanli:read` (media serves its views read-only to it) and, with
+receipts, `lanli:file` (the ops a card lists, nothing else). **The
+scoping invariant:** the index is built with the read-everything
+account; every answer is scoped at query time to what the asker's own
+token can read.
 
-```toml
-[slepau.lanli]
-port = 4009
-stream = true
-```
-
-No pages in v1 — lanli's output surfaces in the media island (M2b),
-dacru's facet room and the inbox; a librarian island can earn a page
-later. Front-door routing lands when the first browser consumer does.
-
-**Auth, interim and honest.** The plan's "broad read-only service
-account" is chapter-2 machinery, but its skeleton exists today: a
-service account is a user with caps (`auth/db/new.rs`), caps ride
-`UserClaims` into every slepau, and auth's own source already names
-`lanli:read` as the mechanism's next customer (beside the safety
-screen's `status:read`). The interim is a down-payment on that
-mechanism, not a detour: lanli runs as service account `lanli` holding
-`lanli:read`; media checks the cap on its tree/meta views and serves
-everything, read-only. Custody follows the plan: that token lives on
-root-household nodes only.
-
-**The scoping invariant, inherited from the anchor's strain test:**
-the index is built with the read-everything account; **every query is
-scoped at query time** to what the asker's own token can read. Facet
-and search answers join hash → entries the asker owns before anything
-leaves lanli. One household index, per-user visibility — anything
-less is a side channel wearing a search box.
-
-**The two media-side asks** (dacru's "chunk-side PR" being the
-precedent for naming these):
-
-1. the `lanli:read` cap check on media's tree/meta views (L0);
-2. the probe-only pass for `kept` records (L1) — one `TaskCriteria`,
-   headers only, no derivables.
+Config (`config/lanli/*.toml`, `LANLI_*` in the one binary):
+`UPSTREAM_SMALL_URL`/`LOOK_BUDGET` for evidence, `UPSTREAM_URL`/
+`JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `GROUP_GAP_SECS`/
+`SINGLE_GAP_SECS` for the chains, `NEAR_DUP_BITS` for near-dups,
+`TRUST_RATE`/`TRUST_MIN` for receipts by label, `FACES` (off | on) with
+`FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease. The
+`TIER2_*`/`TIER4_*` names read as aliases until the seam that retires
+them.
 
 ## Cost and scale — the honest table
 
-The plausible corpus from the anchor: 1 TB, 2M files, ~300k uniques
-that matter after tier 0.
+The plausible corpus: 1 TB, 2M files, ~300k uniques after dedup.
 
 | thing | count | cost |
 |---|---|---|
-| `facts` rows | ~300k | ~40 MB savefile; settle < 1 s; churn ≈ new content only |
-| first sweep (rules) | ~300k uniques | minutes — string rules over metadata already in memory |
-| media's probe-only pass | ~150k photos/videos | header reads, local IO, once; minutes-to-an-hour background |
-| tier-2 judgments | 3–5k ambiguous dirs | 3–5k small calls ≈ an evening on a household 7B, once, cached forever |
-| text vectors | ~100k | ~75 MB flat file; overnight CPU batch to build, rebuildable |
-| image vectors (L4, parked) | ~150k | ~150 MB when the sidecar lands |
-| tier-4 residue | hundreds of files | budgeted, off by default — the landlord clause lives here |
-| open proposals | hundreds | noise |
+| `facts` rows | ~300k | ~40 MB savefile; settle < 1 s |
+| looks + reads | ~150k pictures, ~50k texts | small calls, ~1 s each, once, in the background over days; never all at once |
+| group judgments | 3–5k directories + every drop | big calls, ~20 s each, one at a time: 17–28 hours for a machine's first pass. The first week is facets, dates and looks; judgments arrive as they come, the parts a person opens first |
+| answer readings | one per question answered | a big call when the page's parser finds nothing |
+| flags | hundreds | a card per folder, not per file |
+| near-dup clusters | tens of thousands | Hamming over 64 bits per owner; folds ~a third of the looks away on a phone-heavy library |
+| faces (optional) | ~225k, ~1.5 a photo | detect + embed on media's side, ~5–10 photos/s on a household CPU, hours to a day once; 1 KB per face → ~250 MB of vectors |
+| open cards | dozens | the inbox |
 
 Meaning costs roughly half a GB per TB of matter — derived, never
-replicated, rebuilt overnight if lost. The second machine costs almost
-nothing: dedup already matched its files to judged content.
+replicated, rebuilt if lost. The second machine costs almost nothing:
+dedup already matched its files to judged content.
 
-## Milestones — each pays alone
+## Seams — each pays alone, in this order
 
-L0–L3 together are the anchor's **M4** (zero LLM tokens spent, most of
-"organized" already true); L4 is tier 3; L5 is the anchor's **M5** and
-inherits its dependency on the history window.
+What is built: facts and rules, facets, the look, told, search, about,
+the answer reader (`/when`), the drop stamp on media, a group-shaped
+"batch" for undated drops, directory and text judgments with `leave`,
+standing answers, patience. What follows reshapes it, one seam at a
+time, each gated in-crate and by `tests/it/lanli.rs`:
 
-1. **L0 — the skeleton and the watcher.** Service on 4009, service
-   account + the `lanli:read` cap check in media (ask #1), the
-   socket-watcher + sweep, `kind` facts from what media already
-   knows, `by-kind/` views. Gate: ingest a machine and `by-kind/`
-   lists it; delete lanli's savefile and the re-sweep rebuilds
-   identical facts from views alone — regenerability proven, not
-   assumed.
-2. **L1 — dates.** The probe-only pass (ask #2), the rule list,
-   `by-date/`. Gate: a real ingested photo corpus dates ≥90% by
-   EXIF/name (not mtime), and the rule table is unit-tested like
-   dacru's `RULES`.
-3. **L2 — the doors.** dacru's facet room and the M2b browser consume
-   the views; the nudge door; nudged dirs judged next. Gate: a phone
-   browses `by-date/2019/07/` and opens a file; opening an unjudged
-   dir gets it judged ahead of the sweep.
-4. **L3 — clusters, free.** Stem near-dup + kind/size grouping, a
-   `clusters` view. Gate: a seeded `_final_v2` family of 14 is one
-   cluster; vreji's meter still reads zero model calls.
-5. **L4 — vectors.** Text embeddings via the upstream `/v1/embeddings`;
-   the image-sidecar decision closes here (criterion recorded above);
-   embedding near-dup; the space offered to search/tavla (the seam's
-   second customer). Gate: a renamed re-export of the same document
-   clusters with its original; a from-scratch vector rebuild is timed
-   and written down.
-6. **L5 — the semantic pass.** Tier-2 listing classification on the
-   prompt contract, the judgment cache, proposals, the inbox, tavla
-   review. Blocked, deliberately, on media's history window. Gate: a
-   real messy dir yields proposals; accept moves files under the
-   user's token and undo restores them; a second identical sweep
-   spends zero tokens.
+1. **Cards close on any answer, and the pile splits.** An answer with
+   no date closes the question (the note is told, the state is
+   answered); the clock chain's gap drops to `GROUP_GAP_SECS` ≈ 60 s;
+   the raw converter gets an absolute `-Z` path so CR2/DNG/HEIC get
+   thumbs and dates (media ask #3). Gate: "random files :/" ends the
+   33's card; the same records re-derive as three groups; a CR2 dates
+   by EXIF.
+2. **Groups.** Provenance replaces the batch's gates: drop stamp,
+   ingest directory, clock chain, single; no kind filter, no minimum;
+   nesting with the parent's verdict as context. Gate: a one-file text
+   drop is a group; an ingested tree judges parent before child.
+3. **One judgment.** `judge_group` replaces `judge_directory`,
+   `judge_file` and the batch's `why`; the prompt carries evidence,
+   told and answers; verdicts `file | ask | leave | tuck | split` with
+   `parts`; `when_guess` never applied; dated members short-circuit to
+   the by-date receipt with no call; the re-judgment rule and the
+   root-leave guard. Gate: the 30-file corpus judges `leave` in one
+   call; 27 polaroids judge `ask` with a date question; a dated drop
+   files by date with zero calls; a split yields part cards; a new file
+   in a judged directory spends nothing.
+4. **Evidence for everything.** Video posters and PDF first pages to
+   the look; text heads to a read; priority by cheap signals; nothing
+   excluded. Gate: a dropped video gets a caption; a dropped PDF reads
+   its first page; an icon is looked at last, not never.
+5. **Cards.** One shape for question, action and receipt; `state`
+   remembered by group identity; undo on every kind. The island, dacru
+   and tavla render the one shape. Gate: accept, answer, dismiss and
+   undo on each kind round-trip through the door.
+6. **Receipts.** `lanli:file` on media; dated photos filed by date
+   without asking, receipted with undo; vreji shows the librarian's
+   hand. Gate: 50 dated photos land under `by-date/` in the tree with
+   no click, and one tap puts them back.
+7. **Flags.** The model's flags and the deterministic contradiction
+   check; `flag/<parent>` groups with one card per folder. Gate: a
+   wedding JPEG in a left `tmp/` gets a card; ten icons in it do not.
+8. **Memory in the prompt.** Answers and told text feed the next
+   judgment; a re-judgment after "random files" turns `ask` into
+   `leave`. Gate: the same group asked twice spends zero tokens and
+   never re-asks what was answered.
+9. **Hand moves and trust.** A person's tree move is remembered as an
+   answer against the file's group; a move out of a card's label is a
+   dismiss; `GET /trust` counts acceptance per verdict and label
+   prefix, and `file` by label graduates to a receipt above
+   `TRUST_RATE`. Gate: three PDFs dragged into `home/bills/` put
+   `filed by hand → home/bills` in the next judgment of `Downloads/`;
+   a label with ten accepts and no undo files the eleventh without a
+   click, and one undo puts it back to cards.
+10. **Near-dups.** `phash` from media (ask #5), the Hamming cluster in
+    `rules.rs`, one look and one listing row per cluster, folded rows
+    in `by-date/`. Gate: a burst of twelve is one look, one row, and
+    all twelve are still found by `/about`.
+11. **tavla's tools.** `search`, `about` and `cards` as claims-gated
+    tools on tavla, called with the asker's token. Gate: a question in
+    the chat returns media ids the asker can read and none they can't.
+12. **People.** `docs/faces.md`, in its own seams: the sidecar and
+    `faces` on media (ask #6), the cluster pass, `people`, the cluster
+    card, `by-person/`. Gate: forty faces of one person become one
+    card; "that's Rosa" names the cluster and `by-person/Rosa/` lists
+    the photos; "forget this face" empties it and search still finds
+    them by everything else.
 
-Validation stays cheap throughout: rules, facet scans, the input-hash
-cache and the proposal state machine are pure and unit-testable
-in-crate; the watcher's reconciler shape is already proven in chunk.
-The fed lanes are not for this — lanli talks to one media like any
-client, and nothing here touches placement.
+Asks on other services, named as dacru named its chunk-side PR:
+
+- **media #3** — the raw converter's absolute output path; EXIF from
+  CR2/DNG/HEIC surfacing as `taken` (the probe reads headers media's
+  decoder can't yet render).
+- **media #4** — the `lanli:file` cap and the scoped write path for a
+  card's ops (seam 6).
+- **dacru #1** — an ingest run id on the wire, so a night's ingest can
+  be one group when the directory is not the right unit.
+- **media #5** — `phash` on the probe: a 64-bit dHash of the
+  display-space raster (and of a video's poster), recorded once like
+  dimensions are; `Raw` kinds get it from the converted thumb.
+- **media #6** — the face sidecar as an optional converter found on
+  the `PATH` at boot, `faces: [{box, landmarks, quality, vec}]` on the
+  probe versioned by `FACE_MODEL`, and a crop door
+  (`librarian/face/{b3}/{n}`) so a card can show a chip without lanli
+  holding a byte. Detail in `docs/faces.md`.
+- **media #7** — tree moves carry the mover on the ping (person's
+  token vs. `lanli:file`), so a hand move and a receipt are told apart
+  without lanli reading the op-log.
+- **tavla #1** — `search`, `about`, `cards` as tools behind claims,
+  forwarding the asker's token.
+- **web #1** — dropping a *folder* walks it (`webkitGetAsEntry`) and
+  sends relative paths as the group's structure; today a dropped
+  directory is a useless `File`. Files dragged out of a folder carry
+  no folder, by the browser's rules; that is not a gap we can close.
+
+Validation stays cheap: canonicalization, hashing, parsing, grouping
+and the card state machine are pure and unit-testable in-crate; the
+door is gated by `tests/it/lanli.rs` against a real media. The fed
+lanes are not for this.
 
 ## Open questions — parked, not lost
 
-- **The image-embedding pick** — CLIP vs SigLIP vs skip-until-asked;
-  decided at L4 by the recorded criterion (≥10 images/s on a
-  household CPU, ≤500 MB weights, sidecar only).
-- **OCR** — the plan names it as a lanli dataset; it is tier-4-shaped
-  (per-file, contents, expensive) and waits for L5's budget
-  machinery. The judgment cache's shape already fits it (input hash =
-  content hash ‖ extractor version).
-- **`by-topic/`'s vocabulary** — open label set from tier-2 outputs
-  vs a curated household taxonomy. Lean open: labels are proposals,
-  and humans correcting them *is* the taxonomy emerging. Revisit when
-  L5's labels exist to argue about.
-- **Nudge from observation** — should media accesses (mount opens,
-  browser views) nudge implicitly via vreji events instead of callers
-  calling the door? Lean explicit door first; observation is a
-  second customer that can promote it later.
-- **Facts for record-things** — annotating chunks/conversations (the
-  resource-id key's purpose) waits until a facet or search customer
-  actually asks for it; the column exists so the schema doesn't churn.
+- **The image-embedding pick and tier 3** — vectors as evidence for
+  semantic search; near-dup is now `phash`'s job, so what remains is
+  the search half. The criterion stands (≥10 images/s on a household
+  CPU, ≤500 MB weights, sidecar only). Off until a box serves
+  embeddings; the face sidecar's runtime (`docs/faces.md`) is the
+  natural place for it to land when it does.
+- **`by-topic/`'s vocabulary** — open label set from `file` labels vs
+  a household taxonomy. Lean open: people correcting labels *is* the
+  taxonomy emerging, and hand moves now feed it without a card.
+- **How much a receipt may do.** Dates by their own EXIF is the only
+  receipt today. Moves by label graduate through `GET /trust` (seam
+  9); what the thresholds should be is the open part.
+- **Contact sheets for the look** — tile 9–16 thumbs into one image
+  and caption the sheet in one small call, with an individual look
+  only on nudge, flag or when the sheet says the members differ. 10×
+  fewer look calls and the small model sees the pile; coarser per-file
+  captions is the price. Try after near-dups land, which take the
+  cheap third first.
+- **A golden set** — the 33-file corpus, the polaroids, the wedding
+  JPEG in `tmp/`, frozen with expected verdicts and a non-gating
+  bench that prints agreement per `JUDGE_VERSION`. Today prompt edits
+  are validated by watching a real library; this codifies that.
+- **The librarian's note in the mount** — a read-only `.lanli` per
+  directory in dacru's facet room with `what`, `verdict`, `reason`,
+  when: the one way a `leave` becomes visible without becoming a card.
+- **Quiet hours** — `JUDGE_BUDGET` caps count, not when; a window (or
+  "only when the big box's queue is empty") turns the first pass into
+  nights and keeps a daytime nudge from queuing behind old directories.
+- **Nudge from observation** — media accesses nudging implicitly via
+  vreji instead of callers calling the door. Explicit door first.
+- **Proposal staging in the mount** — `_proposed/` dirs a person `mv`s
+  to accept; if it lands, cards are the source.
 - **Cross-node fanout** — the wire's chapter; the ping shape is the
-  contract and the plan already owns the rule (fix the ping, never a
-  broker). Nothing in v1 pre-builds it.
-- **Proposal staging in the mount** — the anchor parked `_proposed/`
-  dirs humans `mv` to accept; if it lands there, lanli's proposal
-  views are the source and the inbox rule (answerable, in place)
-  still governs. Decide after L5 exists, same as the anchor said.
+  contract.

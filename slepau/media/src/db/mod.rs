@@ -76,6 +76,13 @@ pub struct Arrival {
 	/// The drop or run it came with; empty when the caller sent none.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub batch: String,
+	/// The folder a drop came with, relative to the drop's root — `X-Path`
+	/// on the door, sent when someone drops a whole folder (`Photos
+	/// 2019/june`): the group's structure, for the librarian. Tidied by
+	/// [`Arrival::path_of`]; empty when the caller sent none. Ingests leave
+	/// it empty — their path is the spot in `hosts/`.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub path: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,13 +100,33 @@ impl Arrival {
 		Self {
 			how: Arrived::Drop,
 			batch: batch.into(),
+			path: String::new(),
 		}
 	}
 	pub fn ingested(batch: impl Into<String>) -> Self {
 		Self {
 			how: Arrived::Ingest,
 			batch: batch.into(),
+			path: String::new(),
 		}
+	}
+	/// …with the folder it came in ([`Arrival::path_of`]).
+	pub fn along(mut self, path: String) -> Self {
+		self.path = path;
+		self
+	}
+	/// The `X-Path` header, tidied to a path a key can carry: percent-encoded
+	/// UTF-8 decoded, split on `/`, empty and `.` segments dropped, a `..`
+	/// walking back one segment (never above the root — with nothing to
+	/// walk back it's dropped), each segment cleaned like a filename
+	/// ([`crate::ends::sanitize_filename`]), rejoined with `/` — no leading
+	/// or trailing slash, at most 512 characters. Empty when absent.
+	pub fn path_of(headers: &axum::http::HeaderMap) -> String {
+		headers
+			.get("x-path")
+			.and_then(|v| v.to_str().ok())
+			.map(tidy_path)
+			.unwrap_or_default()
 	}
 	/// The `X-Batch` header, tidied to something a key can carry.
 	pub fn batch_of(headers: &axum::http::HeaderMap) -> String {
@@ -114,6 +141,36 @@ impl Arrival {
 			})
 			.unwrap_or_default()
 	}
+}
+
+/// [`Arrival::path_of`]'s cleaning, on the raw header value.
+fn tidy_path(raw: &str) -> String {
+	let decoded = crate::ends::percent_decode_utf8(raw);
+	let mut segments: Vec<String> = Vec::new();
+	for segment in decoded.split('/') {
+		match segment {
+			"" | "." => {},
+			".." => {
+				segments.pop();
+			},
+			s => {
+				let clean = crate::ends::sanitize_filename(s);
+				if !clean.is_empty() {
+					segments.push(clean);
+				}
+			},
+		}
+	}
+	let joined = segments.join("/");
+	if joined.chars().count() <= 512 {
+		return joined;
+	}
+	joined
+		.chars()
+		.take(512)
+		.collect::<String>()
+		.trim_end_matches('/')
+		.to_string()
 }
 
 /// Where a record lives (docs/anchor.md, "Tiers"): the gallery
@@ -491,5 +548,56 @@ impl From<&DB> for DBStats {
 			task_queue: db.task_queue.len(),
 			media: db.media.len(),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn with_path(raw: &str) -> String {
+		let mut h = axum::http::HeaderMap::new();
+		h.insert("x-path", raw.parse().unwrap());
+		Arrival::path_of(&h)
+	}
+
+	/// The folder a drop came with is a fact, not a path to walk: nothing
+	/// in it can climb, nothing in it is a control character, and it reads
+	/// the way the person named it.
+	#[test]
+	fn a_drops_folder_is_tidied_never_walked() {
+		assert_eq!(with_path("a/../b"), "b");
+		assert_eq!(
+			with_path("../../etc/passwd"),
+			"etc/passwd",
+			"no root to climb past"
+		);
+		assert_eq!(with_path("/Photos 2019//june/"), "Photos 2019/june");
+		assert_eq!(with_path("./."), "");
+		// Percent-encoded UTF-8 comes back as the name it was
+		assert_eq!(with_path("Caf%C3%A9/f%C3%AAte%202019"), "Café/fête 2019");
+		// A segment's filename cleaning: controls out, a backslash path is
+		// its leaf
+		assert_eq!(with_path("tabs\there/x\\y"), "tabshere/y");
+		// Long is cut, never left dangling on a slash: 8 chars a segment
+		// puts a slash exactly 512th, and it goes with the tail
+		let long = ["abcdefg"; 80].join("/");
+		let cut = with_path(&long);
+		assert_eq!(cut.chars().count(), 511, "{cut}");
+		assert!(!cut.ends_with('/'));
+		// Absent is empty, and an ingest never carries one
+		assert_eq!(Arrival::path_of(&axum::http::HeaderMap::new()), "");
+		assert_eq!(Arrival::ingested("run").path, "");
+		let dropped = Arrival::dropped("drop_1").along(with_path("a/b"));
+		assert_eq!(dropped.path, "a/b");
+		let json = serde_json::to_value(&dropped).unwrap();
+		assert_eq!(json["path"], "a/b");
+		assert!(
+			serde_json::to_value(Arrival::dropped("drop_1"))
+				.unwrap()
+				.get("path")
+				.is_none(),
+			"empty is skipped on the wire"
+		);
 	}
 }

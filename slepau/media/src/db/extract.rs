@@ -82,6 +82,31 @@ pub enum Opener {
 	None,
 }
 
+/// The external tools that can open `kind`, best first — the registry's one
+/// table, whether or not this box has them. [`opener`] picks the first one
+/// installed; [`fallback`] hands the executor the next when that one
+/// couldn't read the file.
+fn candidates(kind: SourceKind, mime: &str) -> &'static [&'static str] {
+	match kind {
+		// A psd, a jxr or a djvu is still a picture; ImageMagick opens what
+		// the in-process decoder can't
+		SourceKind::Raster => &["magick"],
+		// heic/avif are hevc/av1 stills in a heif box, so libheif reads them and
+		// libraw doesn't
+		SourceKind::Raw if is_heif(mime) => &["heif-convert", "magick"],
+		// Camera raw: libraw's sample binary, or ImageMagick delegating to it.
+		// ImageMagick second on purpose — a plain tiff the in-process reader
+		// choked on wears the same header, and libraw refuses it ("not RAW")
+		SourceKind::Raw if is_camera_raw(mime) => &["dcraw_emu", "magick"],
+		// Whatever else the raster reader couldn't even measure — a psd, a jxr, a
+		// corrupt png. ImageMagick is the only one worth asking.
+		SourceKind::Raw => &["magick"],
+		SourceKind::Vector => &["rsvg-convert", "resvg"],
+		SourceKind::Document => &["pdftoppm", "mutool"],
+		SourceKind::Video | SourceKind::Audio | SourceKind::Unknown => &[],
+	}
+}
+
 /// Which converter opens `kind`, given the source's mime.
 ///
 /// This is the whole registry: a pdf page, a waveform, an svg render and a
@@ -91,25 +116,29 @@ pub fn opener(kind: SourceKind, mime: &str) -> Opener {
 	match kind {
 		SourceKind::Raster => match raster_format(mime) {
 			Some(format) => Opener::Image(format),
-			// A psd, a jxr or a djvu is still a picture; ImageMagick opens what
-			// the in-process decoder can't
-			None => first_of(&["magick"]),
+			None => first_of(candidates(kind, mime)),
 		},
-		// heic/avif are hevc/av1 stills in a heif box, so libheif reads them and
-		// libraw doesn't
-		SourceKind::Raw if is_heif(mime) => first_of(&["heif-convert", "magick"]),
-		// Camera raw: libraw's sample binary, or ImageMagick delegating to it
-		SourceKind::Raw if is_camera_raw(mime) => first_of(&["dcraw_emu", "magick"]),
-		// Whatever else the raster reader couldn't even measure — a psd, a jxr, a
-		// corrupt png. ImageMagick is the only one worth asking.
-		SourceKind::Raw => first_of(&["magick"]),
-		SourceKind::Vector => first_of(&["rsvg-convert", "resvg"]),
-		SourceKind::Document => first_of(&["pdftoppm", "mutool"]),
+		SourceKind::Raw | SourceKind::Vector | SourceKind::Document => {
+			first_of(candidates(kind, mime))
+		},
 		// ffmpeg isn't driven like the one-shot extractors — it has its own filter
 		// graph and its own timeouts — so it gets its own variant
 		SourceKind::Video | SourceKind::Audio if available("ffmpeg") => Opener::Ffmpeg,
 		SourceKind::Video | SourceKind::Audio | SourceKind::Unknown => Opener::None,
 	}
+}
+
+/// The next installed converter after `failed`, when `failed` couldn't open
+/// the source — a tiff dcraw calls "not RAW" is ImageMagick's to read, a pdf
+/// poppler chokes on may still render in mupdf. `None` once the box has run
+/// out of them.
+pub fn fallback(kind: SourceKind, mime: &str, failed: &str) -> Option<&'static str> {
+	candidates(kind, mime)
+		.iter()
+		.copied()
+		.skip_while(|t| *t != failed)
+		.skip(1)
+		.find(|t| available(t))
 }
 
 /// Can this box convert `kind` at all? The planner's capability check.
@@ -377,6 +406,20 @@ mod test {
 			);
 		}
 		assert_eq!(opener(SourceKind::Unknown, "application/zip"), Opener::None);
+	}
+
+	#[test]
+	fn a_tool_that_cant_read_the_file_hands_over_to_the_next() {
+		// A tiff libraw refuses is ImageMagick's turn — when the box has it
+		assert_eq!(
+			fallback(SourceKind::Raw, "image/tiff", "dcraw_emu"),
+			available("magick").then_some("magick")
+		);
+		// The last candidate has nobody behind it; nor does a tool that was
+		// never in the list for that kind
+		assert_eq!(fallback(SourceKind::Raw, "image/tiff", "magick"), None);
+		assert_eq!(fallback(SourceKind::Raw, "image/heif", "dcraw_emu"), None);
+		assert_eq!(fallback(SourceKind::Video, "video/mp4", "ffmpeg"), None);
 	}
 
 	#[test]

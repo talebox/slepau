@@ -90,6 +90,8 @@ fn period() -> std::time::Duration {
 struct ProbeIn {
 	kind: String,
 	taken: Option<u64>,
+	width: Option<u64>,
+	height: Option<u64>,
 }
 
 /// media's own verdict on when a picture was taken: the EXIF header, the
@@ -125,6 +127,8 @@ struct FactsRowIn {
 struct ArrivalIn {
 	how: String,
 	batch: String,
+	/// The folder inside the drop, when a whole folder was dropped.
+	path: String,
 }
 
 impl FactsRowIn {
@@ -389,6 +393,17 @@ fn derive(
 				.filter(|a| a.how == "drop")
 				.map(|a| a.batch.clone())
 				.unwrap_or_default(),
+			drop_path: row
+				.arrival
+				.as_ref()
+				.filter(|a| a.how == "drop")
+				.map(|a| a.path.clone())
+				.unwrap_or_default(),
+			pixels: row
+				.probe
+				.as_ref()
+				.and_then(|p| Some(p.width? * p.height?))
+				.unwrap_or(0),
 			..Default::default()
 		});
 	}
@@ -499,7 +514,7 @@ pub async fn sweep_service(
 						// Written down while it's fresh: a pass's judgments were
 						// paid for in model calls, and a told fact can't be
 						// recomputed at all — neither waits for a shutdown
-						let spent = p.look_calls + p.tier2_calls + p.tier4_calls + p.embedded;
+						let spent = p.look_calls + p.judge_calls + p.embedded + p.filed;
 						if stats.changed > 0 || moved || proposals_moved || spent > 0 {
 							common::init::save_db(crate::serve::conf(), &db, false);
 						}
@@ -510,14 +525,14 @@ pub async fn sweep_service(
 							// The inbox re-requests off this
 							resource_tx.send("proposals".into()).ok();
 						}
-						if p.tier2_calls + p.tier2_hits + p.tier2_refusals > 0 {
-							// The budget meter the honesty widget reads:
-							// calls, cache hits, refusals, budget
-							log_node("lanli_tier2", [
-								p.tier2_calls,
-								p.tier2_hits,
-								p.tier2_refusals,
-								p.tier2_budget,
+						if p.judge_calls + p.judge_hits + p.judge_refusals > 0 {
+							// The judgment's meter — the landlord clause,
+							// watched: calls, cache hits, refusals, budget
+							log_node("lanli_judge", [
+								p.judge_calls,
+								p.judge_hits,
+								p.judge_refusals,
+								p.judge_budget,
 								0,
 							]);
 						}
@@ -540,17 +555,6 @@ pub async fn sweep_service(
 								p.blob_bytes,
 								p.clusters,
 								p.ms,
-							]);
-						}
-						if p.tier4_calls + p.tier4_hits + p.tier4_refusals > 0 {
-							// The expensive tier's meter — the landlord clause,
-							// watched: calls, cache hits, refusals, budget
-							log_node("lanli_tier4", [
-								p.tier4_calls,
-								p.tier4_hits,
-								p.tier4_refusals,
-								p.tier4_budget,
-								0,
 							]);
 						}
 						if p.proposals > 0 {
@@ -656,6 +660,8 @@ mod tests {
 			size: 9,
 			created: 1_600_000_000,
 			probe: taken.map(|t| ProbeIn {
+				width: None,
+				height: None,
 				kind: "raw".into(),
 				taken: Some(t),
 			}),

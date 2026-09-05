@@ -1,29 +1,29 @@
-//! The semantic pass — the look, tiers 2–4 and the proposal derivation,
-//! run after every sweep, still zero cloud unless the household pointed
-//! the URLs somewhere else (the landlord clause, a config choice, watched
-//! through the meter).
+//! The semantic pass — evidence, judgment, receipts and the card
+//! derivation, run after every sweep, still zero cloud unless the
+//! household pointed the URLs somewhere else (the landlord clause, a
+//! config choice, watched through the meter).
 //!
 //! The honesty rules, enforced here:
 //!
 //! - **every judgment cached by input hash** — a second pass (or a second
-//!   machine with the same listings/contents) re-derives nothing;
-//! - **budgeted** — [`PassEnv::budget`] tier-2 calls,
-//!   [`PassEnv::look_budget`] looks and [`PassEnv::tier4_budget`] tier-4
-//!   calls per sweep, metered to vreji (`lanli_tier2`, `lanli_look`,
-//!   `lanli_tier4`) and visible in `status`;
-//! - **the nudge jumps the queue** — a nudged path's dirs are judged
-//!   first, a nudged hash is looked at, embedded and tier-4-judged first;
-//! - **content stays size-capped** — tiers 3–4's only byte path is
-//!   media's lease (`/librarian/blob/{hash}?max=…`), and an over-cap
-//!   answer (413) is a *named, cached* skip, never a retry loop; the
-//!   look's only byte path is media's JPEG thumb
-//!   (`/librarian/thumb/{hash}?max=…`), the same gate, size-capped too;
-//! - **no model, no problem** — with no upstream configured, tiers 2 and
-//!   4 and the embeddings idle; the stem rung of the clusters still runs,
-//!   free — and the deterministic date proposals still derive;
-//! - **proposals, never actions** — the derivation writes lanli's own
-//!   table and nothing else; media moves only when a human's token runs
-//!   the accepted ops (`crate::proposals`).
+//!   machine with the same groups) re-derives nothing; a live group is
+//!   re-asked by [`crate::judge::wants_rejudge`]'s rule, never by every
+//!   new file;
+//! - **budgeted** — [`PassEnv::look_budget`] looks and reads,
+//!   [`PassEnv::judge_budget`] judgments per sweep, metered to vreji
+//!   (`lanli_look`, `lanli_judge`) and visible in `status`;
+//! - **the nudge jumps the queue** — a nudged path's groups are judged
+//!   first, a nudged hash is looked at and embedded first;
+//! - **content stays size-capped** — the only byte paths are media's
+//!   lease (`/librarian/blob/{hash}?max=…`) and its thumb
+//!   (`/librarian/thumb/{hash}?max=…`), both the same gate; an over-cap
+//!   answer is a *named, cached* skip, never a retry loop;
+//! - **no model, no problem** — with no upstream configured, the looks
+//!   and the judgments idle; the stem rung of the clusters still runs,
+//!   free — and the deterministic date cards still derive;
+//! - **writes exactly what a card says** — the receipt pass files dated
+//!   members by their date through media's `lanli:file` door, receipted
+//!   with undo; nothing else moves without a person's token.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,23 +33,21 @@ use serde_json::{Value, json};
 
 use crate::{
 	clusters::{self, COSINE_THRESHOLD, Member},
-	db::{B3, DB, DirInfo, Judgment, PassStats},
-	look, tier2, tier4,
+	db::{AnswerState, B3, DB, GroupAnswer, Judgment, PassStats},
+	groups::Group,
+	judge::{self, Judged, Verdict},
+	look,
+	proposals::{self, State},
+	tier2,
 	vectors::{self, VectorFile},
 };
 
-/// Tier 2's default per-sweep call cap. The doc budgets 3–5k ambiguous
-/// dirs at "an evening on a household 7B": at the sweep's 5-minute
-/// cadence this covers them in one, cached forever after.
-pub const DEFAULT_TIER2_BUDGET: u64 = 64;
-
-/// Tier 4's default per-sweep call cap — deliberately the smallest
-/// number here: this is the expensive tier, per-file, with content, at
-/// the big model. The doc's residue is "hundreds of files, ever"; two
-/// per five-minute sweep clears a few hundred in a day without ever
-/// surprising anyone's bill — or crowding a box a person is using. (`LANLI_TIER4_BUDGET` tunes it; no
-/// `LANLI_UPSTREAM_URL` means zero calls regardless.)
-pub const DEFAULT_TIER4_BUDGET: u64 = 2;
+/// The judgment's default per-sweep call cap: the big model answers one
+/// request at a time, ~20 s each, and a person's own question outranks
+/// the librarian's. Eight per five-minute sweep is a machine's first
+/// pass in a day or two, cached forever after. (`LANLI_JUDGE_BUDGET`
+/// tunes it; no `LANLI_UPSTREAM_URL` means zero calls regardless.)
+pub const DEFAULT_JUDGE_BUDGET: u64 = 8;
 
 /// The look's default per-sweep cap — one thumb a second on a household
 /// box, so a sweep's looks fit inside the sweep's own cadence.
@@ -75,8 +73,8 @@ pub const REQUEST_SECS: u64 = 300;
 pub const CONNECT_SECS: u64 = 10;
 
 /// The big model's wake-up probe: any answer within this means it's
-/// listening; silence means it's busy or away, and tiers 3–4 skip this
-/// pass rather than queue the whole loop behind it.
+/// listening; silence means it's busy or away, and the judgments skip
+/// this pass rather than queue the whole loop behind it.
 pub const PROBE_SECS: u64 = 5;
 
 /// The room a silent or timed-out big model gets before the next try:
@@ -85,6 +83,17 @@ pub const PROBE_SECS: u64 = 5;
 /// librarian's second.
 pub const ROOM_MIN_SECS: u64 = 600;
 pub const ROOM_MAX_SECS: u64 = 4 * 3600;
+
+/// How long a "no picture" (415) refusal stands before the look tries
+/// again: content can't change under its hash, but what media can make a
+/// picture of does — a converter installed, a document door grown.
+pub const NO_PICTURE_TTL_SECS: u64 = 24 * 3600;
+
+/// How many bytes of a text's head the read shows the small model.
+pub const READ_HEAD_BYTES: usize = 4 * 1024;
+
+/// How long a receipt shows on the filing page before it folds away.
+pub const RECEIPT_SHOWN_SECS: u64 = 7 * 24 * 3600;
 
 /// The big model went quiet: double the wait and say how long. Answers
 /// the seconds granted.
@@ -119,26 +128,30 @@ pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
 /// upstreams without an environment.
 #[derive(Clone, Default)]
 pub struct PassEnv {
-	/// Where media listens — the byte lease's base.
+	/// Where media listens — the byte lease's and the thumb's base, and
+	/// the receipt pass's doors.
 	pub media: Option<String>,
-	/// Tier 2's chat upstream (`LANLI_UPSTREAM_SMALL_URL`), OpenAI-shaped.
+	/// The small model's chat upstream (`LANLI_UPSTREAM_SMALL_URL`),
+	/// OpenAI-shaped, multimodal: the looks and the reads.
 	pub chat: Option<String>,
-	/// The household's big model box (`LANLI_UPSTREAM_URL`): tier 3's
-	/// `/v1/embeddings` and tier 4's `/v1/chat/completions`. The landlord
-	/// clause lives here — a cloud URL is the household's config choice;
-	/// lanli treats it as a URL and meters it visibly.
+	/// The household's big model box (`LANLI_UPSTREAM_URL`): the
+	/// judgments, the answer reader, and `/v1/embeddings` when it has
+	/// them. The landlord clause lives here — a cloud URL is the
+	/// household's config choice; lanli treats it as a URL and meters it
+	/// visibly.
 	pub upstream: Option<String>,
-	pub tier2_model: String,
+	pub small_model: String,
 	pub embed_model: String,
-	pub tier4_model: String,
-	/// `LANLI_TIER2_BUDGET` — tier-2 model calls per sweep.
-	pub budget: u64,
-	/// `LANLI_TIER4_BUDGET` — tier-4 model calls per sweep.
-	pub tier4_budget: u64,
-	/// `LANLI_LOOK_BUDGET` — photos shown to the small model per sweep.
+	pub big_model: String,
+	/// `LANLI_JUDGE_BUDGET` — group judgments per sweep.
+	pub judge_budget: u64,
+	/// `LANLI_LOOK_BUDGET` — looks and reads per sweep.
 	pub look_budget: u64,
 	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes.
 	pub blob_max: u64,
+	/// `LANLI_FILE` — whether the receipt pass files dated members by
+	/// itself (on unless `0`; media still has to grant `lanli:file`).
+	pub file: bool,
 	/// The savefile's path — the vector sidecars live beside it.
 	pub db_path: String,
 }
@@ -146,25 +159,24 @@ pub struct PassEnv {
 impl PassEnv {
 	pub fn from_env() -> Self {
 		let set = |name: &str| crate::var(name).filter(|v| !v.is_empty());
+		let num = |name: &str, default: u64| {
+			set(name).and_then(|v| v.parse().ok()).unwrap_or(default)
+		};
 		Self {
 			media: crate::media_url(),
 			chat: set("UPSTREAM_SMALL_URL"),
 			upstream: set("UPSTREAM_URL"),
-			tier2_model: set("TIER2_MODEL").unwrap_or_else(|| "household-small".into()),
+			small_model: set("SMALL_MODEL")
+				.or_else(|| set("TIER2_MODEL"))
+				.unwrap_or_else(|| "household-small".into()),
 			embed_model: set("EMBED_MODEL").unwrap_or_else(|| "household-embed".into()),
-			tier4_model: set("TIER4_MODEL").unwrap_or_else(|| "household-big".into()),
-			budget: set("TIER2_BUDGET")
-				.and_then(|v| v.parse().ok())
-				.unwrap_or(DEFAULT_TIER2_BUDGET),
-			tier4_budget: set("TIER4_BUDGET")
-				.and_then(|v| v.parse().ok())
-				.unwrap_or(DEFAULT_TIER4_BUDGET),
-			look_budget: set("LOOK_BUDGET")
-				.and_then(|v| v.parse().ok())
-				.unwrap_or(DEFAULT_LOOK_BUDGET),
-			blob_max: set("BLOB_MAX")
-				.and_then(|v| v.parse().ok())
-				.unwrap_or(DEFAULT_BLOB_MAX),
+			big_model: set("JUDGE_MODEL")
+				.or_else(|| set("TIER4_MODEL"))
+				.unwrap_or_else(|| "household-big".into()),
+			judge_budget: num("JUDGE_BUDGET", DEFAULT_JUDGE_BUDGET),
+			look_budget: num("LOOK_BUDGET", DEFAULT_LOOK_BUDGET),
+			blob_max: num("BLOB_MAX", DEFAULT_BLOB_MAX),
+			file: set("FILE").as_deref() != Some("0"),
 			db_path: crate::serve::conf().db_path.clone(),
 		}
 	}
@@ -173,27 +185,27 @@ impl PassEnv {
 /// What the nudge door collected since the last pass: judge these first.
 #[derive(Default, Debug)]
 pub struct Nudges {
-	/// Tree paths — their dirs (and subtrees) go to tier 2's front.
+	/// Tree paths — their groups (and subtrees) go to the judgment's front.
 	pub paths: Vec<String>,
-	/// Content hashes — embedded first.
+	/// Content hashes — looked at and embedded first.
 	pub b3s: Vec<String>,
 }
 
 impl Nudges {
-	fn covers(&self, dir_path: &str) -> bool {
+	fn covers(&self, group_id: &str) -> bool {
 		self.paths.iter().any(|p| {
-			dir_path == p
-				|| dir_path.starts_with(&format!("{p}/"))
-				|| p.starts_with(&format!("{dir_path}/"))
+			group_id == p
+				|| group_id.starts_with(&format!("{p}/"))
+				|| p.starts_with(&format!("{group_id}/"))
 		})
 	}
 }
 
-/// One whole pass: the look over unseen photos, tier 2 over the ambiguous
-/// dirs, tier 3 over unvectored text, tier 4 over the residue, then the
-/// cluster ladder and the proposal derivation. Answers (stats, facets
-/// moved, proposals moved) — the caller pings each surface off its own
-/// flag.
+/// One whole pass: the looks and reads over unseen content, the
+/// embeddings over unvectored text, the judgments over the groups, the
+/// receipts, then the cluster ladder and the card derivation. Answers
+/// (stats, facets moved, cards moved) — the caller pings each surface off
+/// its own flag.
 pub async fn pass_once(
 	env: &PassEnv,
 	token: &str,
@@ -203,159 +215,266 @@ pub async fn pass_once(
 ) -> (PassStats, bool, bool) {
 	let start = std::time::Instant::now();
 	let mut stats = PassStats {
-		tier2_budget: env.budget,
-		tier4_budget: env.tier4_budget,
+		judge_budget: env.judge_budget,
 		look_budget: env.look_budget,
 		..Default::default()
 	};
 	let mut moved = false;
 
-	if let Some(chat) = &env.chat {
-		if let Some(media) = &env.media {
-			moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
-		}
-		moved |= tier2_pass(env, chat, client, db, nudges, &mut stats).await;
+	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
+		moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
 	}
 	if let (Some(media), Some(upstream)) = (&env.media, &env.upstream) {
 		// The big model answers one request at a time, and a person's own
 		// question outranks the librarian's. Busy or away this pass means
-		// tiers 3–4 wait for the next sweep — never the looks behind them.
+		// the judgments wait for the next sweep — never the looks.
 		let now = get_secs();
 		let patience = db.read().unwrap().patience;
 		if now < patience.big_until {
 			log::info!(
-				"The big model asked for room; tiers 3–4 wait another {}s.",
+				"The big model asked for room; the judgments wait another {}s.",
 				patience.big_until - now
 			);
 		} else if awake(client, upstream).await {
 			if !patience.no_embeddings {
 				tier3_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
 			}
-			tier4_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+			moved |= judge_pass(env, upstream, client, db, nudges, &mut stats).await;
 		} else {
 			let room = give_room(db, now);
-			log::info!("The big model is busy; tiers 3–4 wait {room}s.");
+			log::info!("The big model is busy; the judgments wait {room}s.");
 		}
 	}
 	moved |= recluster(env, db, &mut stats);
 
-	// The derivation — always, model or no model: tier-1 dates alone fill
-	// the "dates" group, and content organized since drops its open rows
-	let proposals_moved = {
-		let derived = { crate::proposals::derive(&db.read().unwrap(), get_secs()) };
-		let (emitted, changed) = db.write().unwrap().upsert_proposals(derived);
+	// The derivation — always, model or no model: the dates alone fill
+	// the by-date receipt, and content organized since drops its open rows
+	let mut cards_moved = {
+		let derived = { proposals::derive(&db.read().unwrap(), get_secs()) };
+		let mut db = db.write().unwrap();
+		db.set_cards(derived.cards);
+		let (emitted, changed) = db.upsert_proposals(derived.rows);
 		stats.proposals = emitted;
 		changed
 	};
+	// What is deterministic and undoable, the librarian does alone
+	if env.file
+		&& let Some(media) = &env.media
+	{
+		cards_moved |= receipt_pass(media, token, client, db, &mut stats).await;
+	}
 	// What still stands on an older prompt's answer, after this pass
 	stats.standing = db.read().unwrap().standing_count();
 
 	stats.ms = start.elapsed().as_millis() as u64;
 	stats.when = get_secs();
 	db.write().unwrap().last_pass = Some(stats);
-	(stats, moved, proposals_moved)
+	(stats, moved, cards_moved)
 }
 
-// ── tier 2 ──────────────────────────────────────────────────────────────
+// ── the judgment ──────────────────────────────────────────────────────────
 
-/// Judge the ambiguous dirs: cache first, budget for the rest, labels out
-/// as facets. An answer standing on an older prompt version is used as if
-/// fresh and re-asked first — the person sees continuity, the budget goes
-/// where it's cheapest to lose. A leave covers its subtree: nothing beneath
-/// is asked, and nothing beneath is labeled. Never sits on the DB lock
-/// across a call.
-async fn tier2_pass(
+/// One candidate for the big model, snapshotted under the lock.
+struct Candidate {
+	group: Group,
+	input: String,
+	key: String,
+	/// Borrowed from an older prompt (the old directory answer, or a
+	/// judgment this group stood on before the rule re-asked).
+	standing: bool,
+	nudged: bool,
+	evidence: u64,
+	told: u64,
+}
+
+/// Judge the groups: cache first, the rule for what stands, budget for
+/// the rest, labels out as facets. Parents before children, so a
+/// parent's verdict is the child's context; a leave covers its subtree
+/// this very pass. Never sits on the DB lock across a call.
+async fn judge_pass(
 	env: &PassEnv,
-	chat: &str,
+	upstream: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) -> bool {
-	// Nudged dirs first, then what stands on an old answer, then the
-	// sweep's largest-first order
-	let (mut dirs, mut left) = {
+	let now = get_secs();
+	let (mut queue, mut left) = {
 		let db = db.read().unwrap();
-		let dirs: Vec<_> = db
-			.ambiguous_dirs()
-			.into_iter()
-			.map(|(path, dir)| {
-				let listing = tier2::canonical_listing(&path, &dir);
-				let key = tier2::input_hash(&listing);
-				let standing = match db.judgment(&key) {
-					Some(_) => None,
-					None => db
-						.judgment_standing(&key, &tier2::standing_hashes(&listing))
-						.map(|(j, _)| j.clone()),
-				};
-				(path, dir, listing, key, standing)
-			})
-			.collect();
-		(dirs, db.left_places())
+		let left = db.left_places();
+		let mut queue: Vec<Candidate> = Vec::new();
+		for g in db.groups().values() {
+			if g.members.is_empty() || left.beneath(&g.id) {
+				continue;
+			}
+			// Dated pictures file by date with no call; a group with
+			// nothing else in it is never a question
+			let wants = g
+				.members
+				.iter()
+				.any(|b3| db.get(b3).is_some_and(judge::wants_judgment));
+			if !wants {
+				continue;
+			}
+			let parent = g
+				.parent
+				.as_deref()
+				.and_then(|p| db.groups().get(p))
+				.and_then(|p| db.group_judgment(p))
+				.map(|(j, _)| j);
+			let input = judge::canonical_input(&db, g, parent);
+			let key = judge::input_hash(&input);
+			let evidence = judge::evidence_count(&db, &g.members);
+			let told = judge::told_texts(&db, &g.members).len() as u64;
+			let nudged = nudges.covers(&g.id);
+			// The rule: what it was judged on last time still covers it,
+			// unless something the rule watches moved
+			if let Some(then) = db.judged().get(&g.id)
+				&& let Some(j) = db.judgment(&then.key)
+			{
+				let rejudge = judge::wants_rejudge(then, g.members.len() as u64, evidence, told);
+				let fresh_refusal =
+					j.refused().is_some() && now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS;
+				if j.refused().is_none() && !rejudge {
+					stats.judge_hits += 1;
+					continue;
+				}
+				if fresh_refusal {
+					continue;
+				}
+			}
+			match db.judgment(&key) {
+				Some(j) if j.refused().is_none() => {
+					// The same input, judged before (another machine, a
+					// re-derive): borrow it, and remember what it covers
+					stats.judge_hits += 1;
+					queue.push(Candidate {
+						group: g.clone(),
+						input,
+						key,
+						standing: false,
+						nudged,
+						evidence,
+						told,
+					});
+					continue;
+				},
+				Some(j) if now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS => continue,
+				_ => {},
+			}
+			let standing = db.group_judgment(g).is_some();
+			queue.push(Candidate {
+				group: g.clone(),
+				input,
+				key,
+				standing,
+				nudged,
+				evidence,
+				told,
+			});
+		}
+		(queue, left)
 	};
-	dirs
-		.sort_by_key(|(path, _, _, _, standing)| (!nudges.covers(path), standing.is_none()));
+	// Nudged first, then what stands on an older answer (cheapest to
+	// lose, and the person sees continuity), parents before children,
+	// then the biggest drops and directories, newest first
+	queue.sort_by(|a, b| {
+		b.nudged
+			.cmp(&a.nudged)
+			.then(b.standing.cmp(&a.standing))
+			.then(a.group.depth.cmp(&b.group.depth))
+			.then(b.group.total_files.cmp(&a.group.total_files))
+			.then(b.group.created.cmp(&a.group.created))
+			.then(a.group.id.cmp(&b.group.id))
+	});
 
-	let mut judged: Vec<(String, DirInfo, Judgment)> = Vec::new();
+	let mut landed = false;
 	let mut upstream_down = false;
-	for (path, dir, listing, key, standing) in dirs {
-		if left.beneath(&path) {
+	for c in queue {
+		if left.beneath(&c.group.id) {
 			continue; // a leave landed above it this very pass
 		}
 		let now = get_secs();
-		let cached = { db.read().unwrap().judgment(&key).cloned() };
+		let cached = { db.read().unwrap().judgment(&c.key).cloned() };
 		let judgment = match cached {
-			// A fresh refusal: don't re-ask every sweep (the old answer, if
-			// any, keeps standing); stale ones fall through and become
-			// askable again
-			Some(j)
-				if j.refused().is_some()
-					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
-			{
-				standing
-			},
-			Some(j) if j.refused().is_none() => {
-				stats.tier2_hits += 1;
-				Some(j)
-			},
+			Some(j) if j.refused().is_none() => Some(j),
 			_ => {
-				if upstream_down || stats.tier2_calls >= env.budget {
-					// Budget spent (or the model unreachable): the rest
-					// waits for the next sweep — cache hits above still
-					// applied for free, old answers still standing
-					standing
+				if upstream_down || stats.judge_calls >= env.judge_budget {
+					// Budget spent (or the model away): the rest waits for
+					// the next sweep — cache hits still applied for free,
+					// old answers still standing
+					None
 				} else {
-					stats.tier2_calls += 1;
-					let reply = ask_chat(
-						client,
-						chat,
-						&tier2::request_body(&env.tier2_model, &listing),
-					)
-					.await;
-					match reply {
+					stats.judge_calls += 1;
+					let url = format!("{}/v1/chat/completions", upstream.trim_end_matches('/'));
+					let reply = client
+						.post(&url)
+						.json(&judge::request_body(&env.big_model, &c.input))
+						.send()
+						.await;
+					let reply = match reply {
 						Err(err) => {
-							warn!("Couldn't reach the household model ({err}); the rest waits.");
+							// A timeout is the usual shape: the call sat behind
+							// a person's own question. Room, doubling — never
+							// the same queue again next sweep
+							let room = give_room(db, get_secs());
+							warn!(
+								"Couldn't reach the household's big model ({err}); the judgments wait {room}s."
+							);
 							upstream_down = true;
-							standing
+							None
 						},
-						Ok(reply) => {
+						Ok(res) if !res.status().is_success() => {
+							let room = give_room(db, get_secs());
+							warn!("{url}: {} — the judgments wait {room}s.", res.status());
+							upstream_down = true;
+							None
+						},
+						Ok(res) => match res.json::<Value>().await {
+							Ok(v) => Some(v),
+							Err(err) => {
+								warn!(
+									"The big model's reply wasn't JSON at all ({err}); the rest waits."
+								);
+								upstream_down = true;
+								None
+							},
+						},
+					};
+					match reply {
+						None => None,
+						Some(reply) => {
+							room_taken(db);
 							let content = answer_text(&reply);
 							let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 							let judged = content
 								.ok_or("the reply had no content".to_string())
-								.and_then(|c| tier2::parse_reply(&c));
+								.and_then(|c| judge::parse_reply(&c));
 							match judged {
 								Ok(out) => {
-									let j = tier2::judgment_of(&env.tier2_model, &out, tokens, now);
-									db.write().unwrap().remember(key, j.clone());
+									let j = judge::judgment_of(&env.big_model, &out, tokens, now);
+									db.write().unwrap().remember(c.key.clone(), j.clone());
+									landed = true;
 									Some(j)
 								},
 								Err(reason) => {
-									stats.tier2_refusals += 1;
-									db.write()
-										.unwrap()
-										.remember(key, tier2::refusal(&env.tier2_model, &reason, now));
-									standing
+									stats.judge_refusals += 1;
+									let mut db = db.write().unwrap();
+									db.remember(
+										c.key.clone(),
+										tier2::refusal(&env.big_model, &reason, now),
+									);
+									// Remembered as judged so the rule, not every
+									// pass, decides when to ask again
+									db.judged_mut().insert(c.group.id.clone(), Judged {
+										key: c.key.clone(),
+										members: c.group.members.len() as u64,
+										evidence: c.evidence,
+										told: c.told,
+										when: now,
+									});
+									None
 								},
 							}
 						},
@@ -364,38 +483,93 @@ async fn tier2_pass(
 			},
 		};
 		let Some(judgment) = judgment else { continue };
-		if judgment.verdict() == Some(tier2::Verdict::Leave) {
-			left.insert(&path);
+		{
+			let mut db = db.write().unwrap();
+			db.judged_mut().insert(c.group.id.clone(), Judged {
+				key: c.key.clone(),
+				members: c.group.members.len() as u64,
+				evidence: c.evidence,
+				told: c.told,
+				when: now,
+			});
 		}
-		judged.push((path, dir, judgment));
+		if judgment.verdict() == Some(Verdict::Leave)
+			&& !judge::leave_needs_a_person(&c.group)
+		{
+			left.insert(&c.group.id);
+		}
 	}
 
-	// Labels out — none for a dir inside a place left whole
-	let mut labels: BTreeMap<String, BTreeSet<B3>> = BTreeMap::new();
-	for (path, dir, judgment) in judged {
-		if left.beneath(&path) {
-			continue;
-		}
-		if let Some((label, confidence)) = judgment.label()
-			&& confidence >= tier2::LABEL_CONFIDENCE
-		{
-			labels
-				.entry(label.to_string())
-				.or_default()
-				.extend(dir.files.iter().cloned());
-		}
-	}
-	db.write().unwrap().set_labels(labels)
+	// Labels out, from every judgment that stands — none inside a left place
+	let labels = { render_labels(&db.read().unwrap()) };
+	db.write().unwrap().set_labels(labels) || landed
 }
 
-/// One non-streaming chat call. `Err` is transport-shaped (unreachable,
-/// non-2xx, non-JSON body) and is never cached; what the *model* said
-/// wrong is the caller's refusal to cache.
-/// What the model answered, whichever way it spoke: the first tool call's
-/// arguments — the typed way both household boxes take, `tools` in and a
-/// `tool_calls` entry out — else the message content, for a box that
-/// ignored the tool and wrote JSON in prose. Either is the text the tier's
-/// strict parse reads.
+/// The label facets: a `file` verdict's label covers the group's direct
+/// members (and a part's its members); `tuck` shelves them under
+/// `tucked`. A child with no judgment of its own inherits its parent's.
+pub fn render_labels(db: &DB) -> BTreeMap<String, BTreeSet<B3>> {
+	let left = db.left_places();
+	let mut labels: BTreeMap<String, BTreeSet<B3>> = BTreeMap::new();
+	let mut inherited: BTreeMap<String, String> = BTreeMap::new();
+	// Parents before children: BTreeMap order puts `a` before `a/b`
+	for (id, g) in db.groups() {
+		if left.beneath(id) {
+			continue;
+		}
+		let own = db.group_judgment(g).map(|(j, _)| j);
+		let label: Option<String> = match own {
+			Some(j) => match j.verdict() {
+				Some(Verdict::File) => j
+					.label()
+					.filter(|(_, c)| *c >= tier2::LABEL_CONFIDENCE)
+					.map(|(l, _)| l.to_string()),
+				Some(Verdict::Tuck) => Some("tucked".into()),
+				Some(Verdict::Split) => {
+					let by_name = names_of(db, g);
+					for part in j.parts() {
+						let label = match part.verdict {
+							Verdict::File if !part.label.is_empty() => part.label.clone(),
+							Verdict::Tuck => "tucked".into(),
+							_ => continue,
+						};
+						for name in &part.names {
+							if let Some(b3s) = by_name.get(name) {
+								labels
+									.entry(label.clone())
+									.or_default()
+									.extend(b3s.iter().cloned());
+							}
+						}
+					}
+					None
+				},
+				_ => None,
+			},
+			None => g.parent.as_ref().and_then(|p| inherited.get(p).cloned()),
+		};
+		if let Some(label) = label {
+			labels
+				.entry(label.clone())
+				.or_default()
+				.extend(g.members.iter().cloned());
+			inherited.insert(id.clone(), label);
+		}
+	}
+	labels
+}
+
+/// A group's members by name — how a part or a flag names them.
+pub fn names_of(db: &DB, g: &Group) -> BTreeMap<String, Vec<B3>> {
+	let mut out: BTreeMap<String, Vec<B3>> = BTreeMap::new();
+	for b3 in &g.members {
+		if let Some(f) = db.get(b3) {
+			out.entry(f.name.clone()).or_default().push(b3.clone());
+		}
+	}
+	out
+}
+
 pub fn answer_text(reply: &Value) -> Option<String> {
 	let message = &reply["choices"][0]["message"];
 	let arguments = &message["tool_calls"][0]["function"]["arguments"];
@@ -428,13 +602,14 @@ pub(crate) async fn ask_chat(
 
 // ── the look ────────────────────────────────────────────────────────────
 
-/// Show unseen photos to the small model: media's JPEG thumb in, a caption
-/// and tags out, cached by content hash forever. Curated before kept,
-/// newest first, the nudge ahead of everything; a thumb the door won't
-/// give (415) or won't fit ([`look::THUMB_BYTES_MAX`]) is a named, final
-/// refusal; a thumb not there yet (404), the wrong type, or a reply that
-/// isn't the shape cools off and is asked again. Never sits on the DB lock
-/// across a call.
+/// Show unseen content to the small model: media's JPEG thumb for
+/// anything with a picture, the head of the bytes for a text — a caption
+/// and tags out, cached by content hash forever. The order is the
+/// candidates' (nudged, spoken about, the gallery, the biggest, the
+/// newest); a thumb the door won't give (415) stands as a refusal for a
+/// day, one that won't fit ([`look::THUMB_BYTES_MAX`]) forever; a thumb
+/// not there yet (404), the wrong type, or a reply that isn't the shape
+/// cools off and is asked again. Never sits on the DB lock across a call.
 #[allow(clippy::too_many_arguments)]
 async fn look_pass(
 	env: &PassEnv,
@@ -456,7 +631,14 @@ async fn look_pass(
 		match { db.read().unwrap().judgment(&key).cloned() } {
 			Some(j) if j.refused().is_some_and(look::final_refusal) => continue,
 			Some(j)
+				if j.refused() == Some(look::NO_PICTURE)
+					&& now.saturating_sub(j.when) < NO_PICTURE_TTL_SECS =>
+			{
+				continue;
+			},
+			Some(j)
 				if j.refused().is_some()
+					&& j.refused() != Some(look::NO_PICTURE)
 					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
 			{
 				continue;
@@ -476,64 +658,102 @@ async fn look_pass(
 			stats.look_refusals += 1;
 			db.write()
 				.unwrap()
-				.remember(key.clone(), tier2::refusal(&env.tier2_model, reason, now));
+				.remember(key.clone(), tier2::refusal(&env.small_model, reason, now));
+		};
+		let (kind, name) = {
+			let db = db.read().unwrap();
+			db.get(&b3)
+				.map(|f| (f.kind.clone(), f.name.clone()))
+				.unwrap_or_default()
 		};
 
-		let res = client
-			.get(format!("{media}/librarian/thumb/{b3}"))
-			.query(&[("max", look::THUMB_MAX.to_string())])
-			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.send()
-			.await;
-		let res = match res {
-			Err(err) => {
-				warn!("Couldn't reach media's thumbs ({err}); the rest waits.");
-				return landed;
-			},
-			Ok(res) => res,
-		};
-		match res.status() {
-			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
-				refuse(look::NO_PICTURE, stats);
+		let body = if kind == "text" {
+			// A read: the head of the bytes through the lease
+			let res = client
+				.get(format!("{media}/librarian/blob/{b3}"))
+				.query(&[("max", env.blob_max.to_string())])
+				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+				.header("x-real-ip", "127.0.0.1")
+				.send()
+				.await;
+			let res = match res {
+				Err(err) => {
+					warn!("Couldn't reach media's byte lease ({err}); the rest waits.");
+					return landed;
+				},
+				Ok(res) => res,
+			};
+			match res.status() {
+				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+					refuse(look::TOO_BIG, stats);
+					continue;
+				},
+				reqwest::StatusCode::NOT_FOUND => {
+					refuse(look::NO_THUMB, stats);
+					continue;
+				},
+				s if !s.is_success() => continue,
+				_ => {},
+			}
+			let Ok(bytes) = res.bytes().await else {
 				continue;
-			},
-			reqwest::StatusCode::NOT_FOUND => {
-				refuse(look::NO_THUMB, stats);
+			};
+			stats.blob_bytes += bytes.len() as u64;
+			let head =
+				String::from_utf8_lossy(&bytes[..bytes.len().min(READ_HEAD_BYTES)]).into_owned();
+			look::request_body_text(&env.small_model, &name, &head)
+		} else {
+			let res = client
+				.get(format!("{media}/librarian/thumb/{b3}"))
+				.query(&[("max", look::THUMB_MAX.to_string())])
+				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+				.header("x-real-ip", "127.0.0.1")
+				.send()
+				.await;
+			let res = match res {
+				Err(err) => {
+					warn!("Couldn't reach media's thumbs ({err}); the rest waits.");
+					return landed;
+				},
+				Ok(res) => res,
+			};
+			match res.status() {
+				reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+					refuse(look::NO_PICTURE, stats);
+					continue;
+				},
+				reqwest::StatusCode::NOT_FOUND => {
+					refuse(look::NO_THUMB, stats);
+					continue;
+				},
+				s if !s.is_success() => continue, // transient: next sweep
+				_ => {},
+			}
+			let mime = res
+				.headers()
+				.get(reqwest::header::CONTENT_TYPE)
+				.and_then(|v| v.to_str().ok())
+				.unwrap_or("image/jpeg")
+				.to_string();
+			if !look::readable(&mime) {
+				// JPEG or PNG, the formats the model reads honestly — anything
+				// else is refused rather than hallucinated over
+				refuse(look::NOT_A_PICTURE, stats);
 				continue;
-			},
-			s if !s.is_success() => continue, // transient: next sweep
-			_ => {},
-		}
-		let mime = res
-			.headers()
-			.get(reqwest::header::CONTENT_TYPE)
-			.and_then(|v| v.to_str().ok())
-			.unwrap_or("image/jpeg")
-			.to_string();
-		if !look::readable(&mime) {
-			// JPEG or PNG, the formats the model reads honestly — anything
-			// else is refused rather than hallucinated over
-			refuse(look::NOT_A_PICTURE, stats);
-			continue;
-		}
-		let Ok(bytes) = res.bytes().await else {
-			continue;
+			}
+			let Ok(bytes) = res.bytes().await else {
+				continue;
+			};
+			if bytes.len() > look::THUMB_BYTES_MAX {
+				refuse(look::TOO_BIG, stats);
+				continue;
+			}
+			stats.blob_bytes += bytes.len() as u64;
+			look::request_body(&env.small_model, &mime, &bytes)
 		};
-		if bytes.len() > look::THUMB_BYTES_MAX {
-			refuse(look::TOO_BIG, stats);
-			continue;
-		}
-		stats.blob_bytes += bytes.len() as u64;
 
 		stats.look_calls += 1;
-		let reply = ask_chat(
-			client,
-			chat,
-			&look::request_body(&env.tier2_model, &mime, &bytes),
-		)
-		.await;
-		let reply = match reply {
+		let reply = match ask_chat(client, chat, &body).await {
 			Err(err) => {
 				warn!("Couldn't reach the household model ({err}); the rest waits.");
 				return landed;
@@ -549,7 +769,7 @@ async fn look_pass(
 			Ok(out) => {
 				db.write()
 					.unwrap()
-					.remember(key, look::judgment_of(&env.tier2_model, &out, tokens, now));
+					.remember(key, look::judgment_of(&env.small_model, &out, tokens, now));
 				landed = true;
 			},
 			Err(reason) => refuse(&reason, stats),
@@ -695,195 +915,119 @@ async fn embed_one(
 		.ok_or_else(|| EmbedErr::Other("the reply held no embedding".into()))
 }
 
-// ── tier 4 ────────────────────────────────────────────────────────────────────
+// ── receipts ────────────────────────────────────────────────────────────
 
-/// The budgeted residue: per-file judgment WITH content, for what tiers
-/// 0–3 left unplaced — never a file inside a place tier 2 left whole. Only
-/// what a person keeps is asked about ([`tier4::memory_shaped`]), and of
-/// that only text can ride the prompt — the rest is honestly
-/// [`tier4::NOT_KEPT`] or [`tier4::UNJUDGEABLE`], named on a cached
-/// judgment, never a silent hole. An answer standing on an older prompt is
-/// re-asked first. Same lease, same budget shape, same cache honesty as the
-/// tiers before it.
-#[allow(clippy::too_many_arguments)]
-async fn tier4_pass(
-	env: &PassEnv,
+/// What the librarian does alone: dated members file by their date, per
+/// owner, through media's `tree/` doors with the librarian's own token
+/// and `X-For: <owner>` — the ops a card lists, nothing else — and the
+/// journal seqs media answers are the receipt's undo. A media that
+/// doesn't grant `lanli:file` (403) says so once; the card stays an
+/// action a person can accept.
+async fn receipt_pass(
 	media: &str,
-	upstream: &str,
 	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
-	nudges: &Nudges,
 	stats: &mut PassStats,
-) {
-	// The residue: unconfident facts whose dir tier 2 didn't place surely
-	// or leave whole. Deterministic hash order; the nudge jumps the queue,
-	// then what stands on an old answer.
-	let mut queue: Vec<(String, String, String, Option<String>, bool)> = {
-		let db = db.read().unwrap();
-		let left = db.left_files(&db.left_places());
-		let mut covered: std::collections::HashSet<B3> = std::collections::HashSet::new();
-		// Where each hash sits outside tree/ — smallest path wins
-		let mut spot: BTreeMap<&B3, &str> = BTreeMap::new();
-		for (path, dir) in db.dirs() {
-			if crate::db::is_tree(path) {
-				continue;
-			}
-			for b3 in &dir.files {
-				spot.entry(b3).or_insert(path.as_str());
-			}
-			if db
-				.tier2_judgment(path, dir)
-				.and_then(|(j, _)| j.label())
-				.is_some_and(|(_, c)| c >= tier2::LABEL_CONFIDENCE)
-			{
-				covered.extend(dir.files.iter().cloned());
-			}
-		}
-		db.facts_iter()
-			.filter(|(b3, f)| {
-				!crate::db::confident(f) && !covered.contains(*b3) && !left.contains(*b3)
-			})
-			.map(|(b3, f)| {
-				let standing = db.tier4_judgment(b3).is_some_and(|(_, s)| s);
-				let from = spot.get(b3).map(|dir| format!("{dir}/{}", f.name));
-				(b3.clone(), f.kind.clone(), f.name.clone(), from, standing)
-			})
-			.collect()
-	};
-	queue.sort_by_key(|(b3, _, _, _, standing)| (!nudges.b3s.contains(b3), !standing));
-
-	for (b3, kind, name, from, _) in queue {
-		let key = tier4::input_hash(&b3);
-		let now = get_secs();
-		match { db.read().unwrap().judgment(&key).cloned() } {
-			// A final refusal never re-asks — the content can't change under
-			// its hash; a malformed-reply refusal cools off like tier 2's
-			Some(j) if j.refused().is_some_and(tier4::final_refusal) => continue,
-			Some(j)
-				if j.refused().is_some()
-					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
-			{
-				continue;
-			},
-			Some(j) if j.refused().is_none() => {
-				stats.tier4_hits += 1;
-				continue; // the proposal derivation reads it from the cache
-			},
-			_ => {},
-		}
-		if !tier4::memory_shaped(&kind) {
-			// Nobody files code or archives: the model is never asked to
-			// find them a shelf — honest, cached, final
-			stats.tier4_refusals += 1;
-			db.write()
-				.unwrap()
-				.remember(key, tier2::refusal(&env.tier4_model, tier4::NOT_KEPT, now));
-			continue;
-		}
-		let Some(from) = from else {
-			// No host, no folder, no neighbours: bytes alone are nowhere to
-			// reason from, and asked anyway a model invents a home
-			stats.tier4_refusals += 1;
-			db.write()
-				.unwrap()
-				.remember(key, tier2::refusal(&env.tier4_model, tier4::NOWHERE, now));
-			continue;
-		};
-		if !tier4::text_representable(&kind) {
-			// Honest, cached, final: no pretending a JPEG reads as prose
-			stats.tier4_refusals += 1;
-			db.write().unwrap().remember(
-				key,
-				tier2::refusal(&env.tier4_model, tier4::UNJUDGEABLE, now),
-			);
-			continue;
-		}
-		if stats.tier4_calls >= env.tier4_budget {
-			continue; // budget spent: the rest waits for the next sweep
-		}
-		let res = client
-			.get(format!("{media}/librarian/blob/{b3}"))
-			.query(&[("max", env.blob_max.to_string())])
-			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.send()
-			.await;
-		let res = match res {
-			Err(err) => {
-				warn!("Couldn't reach media's byte lease ({err}); the rest waits.");
-				return;
-			},
-			Ok(res) => res,
-		};
-		if res.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-			stats.tier4_refusals += 1;
-			db.write()
-				.unwrap()
-				.remember(key, tier2::refusal(&env.tier4_model, tier4::TOO_BIG, now));
-			continue;
-		}
-		if !res.status().is_success() {
-			continue; // transient (a record mid-GC, a race): next sweep
-		}
-		let Ok(bytes) = res.bytes().await else {
-			continue;
-		};
-		stats.blob_bytes += bytes.len() as u64;
-		let text = String::from_utf8_lossy(&bytes).into_owned();
-		let prompt = tier4::prompt(&name, &from, &text);
-
-		stats.tier4_calls += 1;
-		let url = format!("{}/v1/chat/completions", upstream.trim_end_matches('/'));
-		let reply = client
-			.post(&url)
-			.json(&tier4::request_body(&env.tier4_model, &prompt))
-			.send()
-			.await;
-		let reply = match reply {
-			Err(err) => {
-				// A timeout is the usual shape: the call sat behind a person's
-				// own question. Room, doubling — never the same queue again
-				// next sweep
-				let room = give_room(db, get_secs());
-				warn!(
-					"Couldn't reach the household's big model ({err}); tiers 3–4 wait {room}s."
-				);
-				return;
-			},
-			Ok(res) if !res.status().is_success() => {
-				let room = give_room(db, get_secs());
-				warn!("{url}: {} — tiers 3–4 wait {room}s.", res.status());
-				return;
-			},
-			Ok(res) => match res.json::<Value>().await {
-				Ok(v) => v,
-				Err(err) => {
-					warn!("The big model's reply wasn't JSON at all ({err}); the rest waits.");
-					return;
-				},
-			},
-		};
-		room_taken(db);
-		let content = answer_text(&reply);
-		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
-		let judged = content
-			.ok_or("the reply had no content".to_string())
-			.and_then(|c| tier2::parse_reply(&c));
-		match judged {
-			Ok(out) => {
-				db.write()
-					.unwrap()
-					.remember(key, tier2::judgment_of(&env.tier4_model, &out, tokens, now));
-			},
-			Err(reason) => {
-				stats.tier4_refusals += 1;
-				db.write()
-					.unwrap()
-					.remember(key, tier2::refusal(&env.tier4_model, &reason, now));
-			},
-		}
+) -> bool {
+	if db.read().unwrap().patience.no_file {
+		return false;
 	}
+	let by_owner: BTreeMap<String, Vec<proposals::Proposal>> = {
+		let db = db.read().unwrap();
+		let mut out: BTreeMap<String, Vec<proposals::Proposal>> = BTreeMap::new();
+		for p in db.proposals().values() {
+			if p.state != State::Open || p.batch != proposals::DATES {
+				continue;
+			}
+			// One owner runs it: the smallest name, deterministically
+			if let Some(owner) = p.owners.iter().next() {
+				out.entry(owner.clone()).or_default().push(p.clone());
+			}
+		}
+		out
+	};
+	let mut moved = false;
+	for (owner, rows) in by_owner {
+		let ops = proposals::ops_for(&rows);
+		let mut seqs: Vec<u64> = Vec::new();
+		let mut filed = 0u64;
+		let mut failed = false;
+		for op in &ops {
+			let door = op["door"].as_str().unwrap_or_default();
+			let res = client
+				.post(format!("{media}/tree/{door}"))
+				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+				.header("x-for", &owner)
+				.header("x-real-ip", "127.0.0.1")
+				.json(&op["body"])
+				.send()
+				.await;
+			let res = match res {
+				Err(err) => {
+					warn!("Couldn't reach media's tree doors ({err}); the receipts wait.");
+					failed = true;
+					break;
+				},
+				Ok(res) => res,
+			};
+			match res.status() {
+				reqwest::StatusCode::FORBIDDEN => {
+					warn!(
+						"media doesn't let the librarian file yet (no lanli:file); the cards stay yours."
+					);
+					db.write().unwrap().patience.no_file = true;
+					return moved;
+				},
+				reqwest::StatusCode::CONFLICT if door == "mkdir" => continue, // already there
+				s if !s.is_success() => {
+					warn!("media said {s} to a {door}; the receipt waits.");
+					failed = true;
+					break;
+				},
+				_ => {},
+			}
+			if let Ok(v) = res.json::<Value>().await {
+				seqs.extend(
+					v["seqs"]
+						.as_array()
+						.into_iter()
+						.flatten()
+						.filter_map(Value::as_u64),
+				);
+			}
+			if door == "link" {
+				filed += 1;
+			}
+		}
+		if failed && filed == 0 {
+			continue;
+		}
+		let now = get_secs();
+		let receipt = if filed == 1 {
+			"Filed 1 by the day it was taken.".to_string()
+		} else {
+			format!("Filed {filed} by the day they were taken.")
+		};
+		{
+			let mut db = db.write().unwrap();
+			let ids: Vec<String> = rows.iter().map(|p| p.id.clone()).collect();
+			db.proposal_flip(&owner, None, &ids, State::Open, State::Done, false);
+			db.answers_mut()
+				.insert(proposals::receipt_key(&owner), GroupAnswer {
+					state: AnswerState::Done,
+					by: crate::serve::SERVICE.into(),
+					when: now,
+					seqs,
+					receipt,
+					..Default::default()
+				});
+		}
+		common::vreji::log_node("lanli_file", [filed, 0, 0, 0, 0]);
+		stats.filed += filed;
+		moved = true;
+	}
+	moved
 }
 
 // ── clusters ──────────────────────────────────────────────────────────────────
@@ -1082,15 +1226,15 @@ mod tests {
 			media: Some(base.to_string()),
 			chat: Some(base.to_string()),
 			upstream: Some(base.to_string()),
-			tier2_model: "fake-small".into(),
+			small_model: "fake-small".into(),
 			embed_model: "fake-embed".into(),
-			tier4_model: "fake-big".into(),
-			budget: DEFAULT_TIER2_BUDGET,
-			// Off unless a test is about it — the conservative default writ
-			// smaller: the expensive tier only spends when pointed at
-			tier4_budget: 0,
+			big_model: "fake-big".into(),
+			judge_budget: DEFAULT_JUDGE_BUDGET,
 			look_budget: DEFAULT_LOOK_BUDGET,
 			blob_max: DEFAULT_BLOB_MAX,
+			// The receipt pass dials media's tree doors; the fake box has
+			// none, so it stays off unless a test is about it
+			file: false,
 			db_path: dir.join("db.json").to_string_lossy().into_owned(),
 		}
 	}
@@ -1112,6 +1256,16 @@ mod tests {
 			size,
 			owners: ["anna".to_string()].into(),
 			..Default::default()
+		}
+	}
+
+	/// A dropped file: stamped, in the gallery, undated.
+	fn dropped(kind: &str, name: &str, drop: &str, created: u64) -> Facts {
+		Facts {
+			created,
+			arrived: "drop".into(),
+			drop: drop.into(),
+			..fact(kind, name, 100)
 		}
 	}
 
@@ -1138,8 +1292,15 @@ mod tests {
 		(facts, info)
 	}
 
+	/// The judgments are the question in most tests here; the embeddings
+	/// would lease every text and muddy the counts, so they're off.
+	fn no_embeddings(db: &LockedAtomic<DB>) {
+		db.write().unwrap().patience.no_embeddings = true;
+	}
+
 	fn db_with(dirs: Vec<(&str, usize)>) -> LockedAtomic<DB> {
 		let mut db = DB::default();
+		db.patience.no_embeddings = true;
 		let mut all_facts = BTreeMap::new();
 		let mut all_dirs = BTreeMap::new();
 		for (path, n) in dirs {
@@ -1153,38 +1314,17 @@ mod tests {
 		Arc::new(RwLock::new(db))
 	}
 
-	/// One walked dir holding these contents — a spot for each, so tier 4
-	/// has somewhere to reason from. Keep it under `MIN_DIR_FILES` and
-	/// tier 2 never asks about it.
-	fn placed(path: &str, files: &[(&str, &str)]) -> (String, DirInfo) {
-		let mut info = DirInfo {
-			subdirs: 0,
-			total_files: files.len() as u64,
-			..Default::default()
-		};
-		for (b3, name) in files {
-			info.files.insert(b3.to_string());
-			info.entries.push(DirEntry {
-				name: name.to_string(),
-				size: 100,
-				mtime_secs: 0,
-				dir: false,
-			});
-		}
-		(path.to_string(), info)
+	/// The judgment a group stands on right now, by id.
+	fn judgment_of_group(db: &DB, id: &str) -> Option<Judgment> {
+		let g = db.groups().get(id)?;
+		db.group_judgment(g).map(|(j, _)| j.clone())
 	}
 
-	/// The tier-2 key of one walked dir, current version.
-	fn key_of(db: &DB, path: &str) -> String {
-		let dir = db.dirs().get(path).unwrap();
-		tier2::input_hash(&tier2::canonical_listing(path, dir))
-	}
+	const GOOD: &str = r#"{"what": "scans of tax letters", "verdict": "file", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#;
 
-	const GOOD: &str =
-		r#"{"label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#;
+	const LEAVE: &str = r#"{"what": "a Go project checkout", "verdict": "leave", "confidence": 0.85, "reason": "A Go project checkout."}"#;
 
-	const LEAVE: &str =
-		r#"{"verdict": "leave", "confidence": 0.85, "reason": "A Go project checkout."}"#;
+	const ASK: &str = r#"{"what": "a pile of scans with no date", "verdict": "ask", "when_guess": "1990s", "question": {"text": "When were these taken?", "answer": "date"}, "confidence": 0.8, "reason": "No date anywhere."}"#;
 
 	#[tokio::test]
 	async fn the_budget_stops_the_calls_and_the_next_sweep_resumes() {
@@ -1195,8 +1335,8 @@ mod tests {
 		let base = fake_box(up.clone()).await;
 		let dir = scratch("budget");
 		let mut env = env_at(&base, &dir);
-		env.upstream = None; // tier 2 alone
-		env.budget = 2;
+		env.chat = None; // the judgments alone
+		env.judge_budget = 2;
 		let db = db_with(vec![
 			("hosts/a/one", 3),
 			("hosts/a/two", 4),
@@ -1205,25 +1345,29 @@ mod tests {
 		let client = reqwest::Client::new();
 
 		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.tier2_calls, 2, "the budget is the wall");
-		assert_eq!(p.tier2_budget, 2, "…and status shows it");
+		assert_eq!(p.judge_calls, 2, "the budget is the wall: {p:?}");
+		assert_eq!(p.judge_budget, 2, "…and status shows it");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
 		assert!(moved, "two judged dirs render as label facets");
 		assert_eq!(db.read().unwrap().judgments_len(), 2);
 
 		// The next sweep's pass: the third dir gets its call, the first
-		// two answer from cache — zero tokens
+		// two stand on what they were judged — zero tokens
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier2_calls, p.tier2_hits), (1, 2), "resumed, cached");
+		assert_eq!(
+			(p.judge_calls, p.judge_hits),
+			(1, 2),
+			"resumed, cached: {p:?}"
+		);
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 3);
 		assert_eq!(db.read().unwrap().judgments_len(), 3);
 
 		// A third pass re-derives nothing at all
-		let (p, moved, proposals_moved) =
+		let (p, moved, cards_moved) =
 			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier2_calls, p.tier2_hits), (0, 3));
+		assert_eq!((p.judge_calls, p.judge_hits), (0, 3));
 		assert!(!moved, "same judgments, same facets");
-		assert!(!proposals_moved, "…and the same proposals");
+		assert!(!cards_moved, "…and the same cards");
 
 		// …and the labels render, scoped to the owner
 		let facets = db
@@ -1237,6 +1381,87 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// The rule: one new file re-asks nothing; a fifth more, or something
+	/// told, does.
+	#[tokio::test]
+	async fn a_judged_group_stands_until_the_rule_says_otherwise() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("rule");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/taxes", 10)]);
+		let client = reqwest::Client::new();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1);
+
+		// One more file lands in the dir: the label covers it, no call
+		let grow = |db: &LockedAtomic<DB>, n: usize| {
+			let mut db = db.write().unwrap();
+			let mut facts: BTreeMap<B3, Facts> = db
+				.facts_iter()
+				.map(|(b, f)| (b.clone(), f.clone()))
+				.collect();
+			let mut dirs = db.dirs().clone();
+			let info = dirs.get_mut("hosts/a/taxes").unwrap();
+			for i in 0..n {
+				let b3 = format!("new{i:x}").repeat(64)[..64].to_string();
+				let name = format!("new_{i}.txt");
+				facts.insert(b3.clone(), fact("text", &name, 500));
+				info.files.insert(b3);
+				info.entries.push(DirEntry {
+					name,
+					size: 500,
+					mtime_secs: 0,
+					dir: false,
+				});
+			}
+			db.replace_facts(facts);
+			db.set_dirs(dirs);
+		};
+		grow(&db, 1);
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.judge_calls, p.judge_hits),
+			(0, 1),
+			"one file is nothing: {p:?}"
+		);
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.facet("anna", "label/home/taxes")
+				.unwrap()["files"]
+				.as_array()
+				.unwrap()
+				.len(),
+			11,
+			"the standing label covers the newcomer"
+		);
+		// A fifth more: re-asked
+		grow(&db, 2);
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1, "a fifth more re-asks: {p:?}");
+		// Someone said something: re-asked
+		{
+			let mut db = db.write().unwrap();
+			let b3 = db.facts_iter().next().unwrap().0.clone();
+			db.tell("anna", &[b3], "these are the apartment papers", 5)
+				.unwrap();
+		}
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1, "a told text re-asks: {p:?}");
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.judge_calls, p.judge_hits),
+			(0, 1),
+			"and then it stands again"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	#[tokio::test]
 	async fn a_malformed_reply_is_a_named_refusal_cached_briefly() {
 		let up = Arc::new(Upstream {
@@ -1246,27 +1471,25 @@ mod tests {
 		let base = fake_box(up.clone()).await;
 		let dir = scratch("refusal");
 		let mut env = env_at(&base, &dir);
-		env.upstream = None;
+		env.chat = None;
 		let db = db_with(vec![("hosts/a/mess", 3)]);
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier2_calls, p.tier2_refusals), (1, 1));
+		assert_eq!((p.judge_calls, p.judge_refusals), (1, 1));
 		{
 			let db = db.read().unwrap();
 			assert_eq!(db.judgments_len(), 1, "the refusal is a cache row");
-			let listing = {
-				let (path, info) = &db.ambiguous_dirs()[0];
-				tier2::canonical_listing(path, info)
-			};
-			let j = db.judgment(&tier2::input_hash(&listing)).unwrap();
+			let then = &db.judged()["hosts/a/mess"];
+			let j = db.judgment(&then.key).unwrap();
 			assert_eq!(j.refused(), Some("the reply wasn't JSON"), "named");
 			assert_eq!(j.label(), None, "never a made-up label");
+			assert!(judgment_of_group(&db, "hosts/a/mess").is_none());
 		}
 
 		// The next sweep doesn't re-ask — the refusal is fresh
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier2_calls, p.tier2_refusals), (0, 0));
+		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0));
 		assert_eq!(
 			up.chat_calls.load(Ordering::SeqCst),
 			1,
@@ -1277,27 +1500,24 @@ mod tests {
 		// meanwhile learned manners)
 		{
 			let mut db = db.write().unwrap();
-			let listing = {
-				let (path, info) = &db.ambiguous_dirs()[0];
-				tier2::canonical_listing(path, info)
-			};
-			let key = tier2::input_hash(&listing);
+			let key = db.judged()["hosts/a/mess"].key.clone();
 			let mut stale = db.judgment(&key).unwrap().clone();
 			stale.when = 1; // 1970 called
 			db.remember(key, stale);
 			*up.chat_reply.write().unwrap() = GOOD.into();
 		}
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.tier2_calls, 1, "stale refusals become questions again");
+		assert_eq!(
+			p.judge_calls, 1,
+			"stale refusals become questions again: {p:?}"
+		);
 		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	/// A prompt bump re-asks everything — but the answer cached under the
-	/// previous version keeps standing meanwhile: same facet, same
-	/// proposal, and its dir goes to the front of the budget so the fresh
-	/// answer replaces it first. A version nobody remembers stands for
-	/// nothing.
+	/// The old directory prompt's answer keeps standing for an ingested
+	/// dir until the judgment replaces it: same facet, same card, and it
+	/// goes to the front of the budget so the fresh answer lands first.
 	#[tokio::test]
 	async fn an_old_answer_stands_until_the_new_prompt_replaces_it() {
 		let up = Arc::new(Upstream {
@@ -1307,8 +1527,9 @@ mod tests {
 		let base = fake_box(up.clone()).await;
 		let dir = scratch("standing");
 		let mut env = env_at(&base, &dir);
-		env.upstream = None;
-		// "old" was judged under v2; "new" is bigger and never judged
+		env.chat = None;
+		// "old" was judged under the directory prompt; "new" is bigger and
+		// never judged
 		let db = db_with(vec![("hosts/a/old", 4), ("hosts/a/new", 6)]);
 		let client = reqwest::Client::new();
 		{
@@ -1317,44 +1538,41 @@ mod tests {
 				let info = db_w.dirs().get("hosts/a/old").unwrap();
 				tier2::canonical_listing("hosts/a/old", info)
 			};
-			// The row's shape before verdicts existed: a label, nothing else
-			db_w.remember(
-				tier2::input_hash_versioned("lanli-tier2-v2", &listing),
-				Judgment {
-					model: "old".into(),
-					output: json!({ "label": "home/taxes", "confidence": 0.9,
+			db_w.remember(tier2::input_hash(&listing), Judgment {
+				model: "old".into(),
+				output: json!({ "verdict": "file", "label": "home/taxes", "confidence": 0.9,
 						"reason": "Scans of tax letters." }),
-					tokens: 1,
-					when: 1,
-				},
-			);
-			// …and one under a version nobody keeps: stands for nothing
-			db_w.remember(
-				tier2::input_hash_versioned("lanli-tier2-v0", &listing),
-				tier2::refusal("older", "whatever", u64::MAX),
-			);
+				tokens: 1,
+				when: 1,
+			});
 		}
 
 		// No budget at all: the old answer still renders and proposes
-		env.budget = 0;
+		env.judge_budget = 0;
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier2_calls, p.tier2_hits), (0, 0));
-		assert_eq!(p.standing, 1, "one answer borrowed from v2: {p:?}");
+		assert_eq!(p.judge_calls, 0);
+		assert_eq!(
+			p.standing, 1,
+			"one answer borrowed from the old prompt: {p:?}"
+		);
 		{
 			let db = db.read().unwrap();
 			let facet = db.facet("anna", "label/home/taxes").unwrap();
 			assert_eq!(facet["files"].as_array().unwrap().len(), 4, "{facet}");
-			let groups = db.proposal_groups("anna");
-			let g = &groups.as_array().unwrap()[0];
-			assert_eq!(g["batch"], "label/home/taxes", "{groups}");
+			let cards = db.proposal_groups("anna");
+			let g = &cards.as_array().unwrap()[0];
+			assert_eq!(g["group"], "hosts/a/old", "{cards}");
+			assert_eq!(g["kind"], "action");
 			assert_eq!(g["count"], 4);
 			assert_eq!(g["rows"].as_array().unwrap().len(), 4);
 			assert_eq!(g["more"], false);
-			// The rows carry what a person decides on
 			let row = &g["rows"][0];
 			assert_eq!(row["kind"], "text");
 			assert!(row["name"].as_str().unwrap().starts_with("old_"), "{row}");
-			assert!(row["size"].as_u64().unwrap() >= 100);
+			assert!(
+				row["to"].as_str().unwrap().starts_with("tree/home/taxes/"),
+				"{row}"
+			);
 			// …and the why door says the evidence stands on an older prompt
 			let why = db
 				.proposal_why("anna", row["id"].as_str().unwrap())
@@ -1363,35 +1581,33 @@ mod tests {
 			assert_eq!(why["reason"], "Scans of tax letters.");
 			assert_eq!(why["standing"], true, "{why}");
 			assert_eq!(why["listing"].as_array().unwrap().len(), 4);
-			assert_eq!(why["confidence"], 0.9);
 		}
 
 		// One call's worth of budget: it goes to "old" — cheapest to lose,
 		// and the person sees continuity — not to the bigger "new"
-		env.budget = 1;
-		let (p, _, proposals_moved) =
+		env.judge_budget = 1;
+		let (p, _, cards_moved) =
 			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.tier2_calls, 1);
+		assert_eq!(p.judge_calls, 1);
 		assert_eq!(p.standing, 0, "the fresh answer replaced the borrowed one");
 		{
 			let db = db.read().unwrap();
-			assert!(db.judgment(&key_of(&db, "hosts/a/old")).is_some());
-			assert!(db.judgment(&key_of(&db, "hosts/a/new")).is_none());
+			assert!(db.judged().contains_key("hosts/a/old"));
+			assert!(!db.judged().contains_key("hosts/a/new"));
 		}
 		assert!(
-			!proposals_moved,
-			"the same proposal, the same id — nothing flickered"
+			!cards_moved,
+			"the same card, the same ids — nothing flickered"
 		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
 	/// The librarian may say "leave it" — and a leave is the place whole:
-	/// nothing beneath is asked about by any tier, nothing beneath is
-	/// proposed, and `/left` shows the unit with its count. Tier 4 asks
-	/// about what a person keeps and only where it sits somewhere: code is
-	/// never sent, nor is a gallery upload with no place at all.
+	/// nothing beneath is asked about, nothing beneath is proposed, and
+	/// `/left` shows the unit with its count. A leave near a machine's
+	/// root is a question instead.
 	#[tokio::test]
-	async fn a_leave_covers_the_place_whole_and_junk_is_never_asked_about() {
+	async fn a_leave_covers_the_place_whole_and_a_root_leave_asks() {
 		let up = Arc::new(Upstream {
 			chat_reply: RwLock::new(LEAVE.into()),
 			..Default::default()
@@ -1399,101 +1615,211 @@ mod tests {
 		let base = fake_box(up.clone()).await;
 		let dir = scratch("leave");
 		let mut env = env_at(&base, &dir);
-		env.tier4_budget = 8;
-		// A checkout and its fixtures beneath; beside them a lone note, a
-		// lone source file, and a text that was dragged into the gallery
-		let db = db_with(vec![("hosts/a/proj", 3), ("hosts/a/proj/testdata", 3)]);
-		let (b_note, b_code, b_gallery) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
-		{
-			let mut db = db.write().unwrap();
-			let mut facts: BTreeMap<B3, Facts> = db
-				.facts_iter()
-				.map(|(b, f)| (b.clone(), f.clone()))
-				.collect();
-			facts.insert(b_note.clone(), fact("text", "note.txt", 100));
-			facts.insert(b_code.clone(), fact("code", "main.go", 100));
-			facts.insert(b_gallery.clone(), fact("text", "pasted.txt", 100));
-			db.replace_facts(facts);
-			let mut dirs = db.dirs().clone();
-			dirs.extend([
-				placed("hosts/a/notes", &[(&b_note, "note.txt")]),
-				placed("hosts/a/src", &[(&b_code, "main.go")]),
-			]);
-			db.set_dirs(dirs);
-			for b3 in [&b_note, &b_code, &b_gallery] {
-				up.blobs
-					.write()
-					.unwrap()
-					.insert(b3.clone(), b"some words".to_vec());
-			}
-			// Tiers 2 and 4 are the question here; tier 3 would lease every
-			// text to embed it and muddy the count
-			db.patience.no_embeddings = true;
-		}
+		env.chat = None;
+		// A checkout and its fixtures beneath, under the machine's root
+		let db = db_with(vec![
+			("hosts/a", 3),
+			("hosts/a/proj", 3),
+			("hosts/a/proj/testdata", 3),
+		]);
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		// Tier 2 asked about the checkout and stopped there; tier 4 asked
-		// about the note and nothing else
-		assert_eq!(p.tier2_calls, 1, "{p:?}");
-		assert_eq!(p.tier4_calls, 1, "{p:?}");
-		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
-		assert_eq!(
-			up.lease_calls.load(Ordering::SeqCst),
-			1,
-			"only the note was leased"
-		);
+		// The root is asked and says leave — a question, covering nothing;
+		// the checkout says leave and covers its fixtures
+		assert_eq!(p.judge_calls, 2, "{p:?}");
 		{
 			let db = db.read().unwrap();
-			let proj = db.judgment(&key_of(&db, "hosts/a/proj")).unwrap();
-			assert_eq!(proj.verdict(), Some(tier2::Verdict::Leave));
-			assert_eq!(proj.label(), None);
+			let proj = judgment_of_group(&db, "hosts/a/proj").unwrap();
+			assert_eq!(proj.verdict(), Some(Verdict::Leave));
 			assert!(
-				db.judgment(&key_of(&db, "hosts/a/proj/testdata")).is_none(),
+				judgment_of_group(&db, "hosts/a/proj/testdata").is_none(),
 				"a dir inside a left place is never a question"
 			);
-			let refused = |b3: &str| {
-				db.judgment(&tier4::input_hash(b3))
-					.and_then(|j| j.refused().map(String::from))
-			};
-			for b3 in db.dirs()["hosts/a/proj/testdata"].files.iter() {
-				assert!(
-					db.judgment(&tier4::input_hash(b3)).is_none(),
-					"nor is a file"
-				);
-			}
-			assert_eq!(refused(&b_code).as_deref(), Some(tier4::NOT_KEPT));
-			assert_eq!(refused(&b_gallery).as_deref(), Some(tier4::NOWHERE));
+			let cards = db.proposal_groups("anna");
+			let rows = cards.as_array().unwrap();
 			assert_eq!(
-				db.judgment(&tier4::input_hash(&b_note)).unwrap().verdict(),
-				Some(tier2::Verdict::Leave)
+				rows.len(),
+				1,
+				"the root's leave is a card, the checkout's is not: {cards}"
 			);
-			// Nothing proposed, no label facet pretends
-			assert_eq!(db.proposal_groups("anna"), json!([]));
+			let root = &rows[0];
+			assert_eq!(root["group"], "hosts/a");
+			assert_eq!(root["kind"], "question");
+			assert_eq!(root["answer"], json!({ "type": "yes_no" }));
+			assert!(
+				root["question"]
+					.as_str()
+					.unwrap()
+					.starts_with("Leave hosts/a alone?"),
+				"{root}"
+			);
 			assert!(db.facet("anna", "label/home/taxes").is_err());
 
 			// What the librarian would leave, as units: the checkout with
-			// everything beneath folded in, and the one file on its own
+			// everything beneath folded in
 			let left = crate::proposals::left_view(&db, "anna");
 			let rows = left.as_array().unwrap();
-			assert_eq!(rows.len(), 2, "{left}");
-			let place = rows.iter().find(|r| r["what"] == "dir").unwrap();
-			assert_eq!(place["path"], "hosts/a/proj");
-			assert_eq!(place["name"], "proj");
-			assert_eq!(place["count"], 6, "the fixtures fold into the checkout");
-			assert_eq!(place["reason"], "A Go project checkout.");
-			assert_eq!(place["confidence"], 0.85);
-			let file = rows.iter().find(|r| r["what"] == "file").unwrap();
-			assert_eq!(file["path"], "hosts/a/notes/note.txt");
-			assert_eq!(file["name"], "note.txt");
-			assert!(file["media"].is_string());
+			assert_eq!(rows.len(), 1, "{left}");
+			assert_eq!(rows[0]["path"], "hosts/a/proj");
+			assert_eq!(rows[0]["name"], "proj");
+			assert_eq!(rows[0]["count"], 6, "the fixtures fold into the checkout");
+			assert_eq!(rows[0]["reason"], "A Go project checkout.");
 			assert_eq!(crate::proposals::left_view(&db, "bob"), json!([]), "scoped");
 		}
 
 		// The next pass re-asks nothing: a leave is a cached, named judgment
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier2_calls, p.tier4_calls, p.tier2_hits), (0, 0, 1));
+		assert_eq!((p.judge_calls, p.judge_hits), (0, 2), "{p:?}");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// A drop of undated scans is one group and one question; the model's
+	/// era guess rides the card and never lands anywhere.
+	#[tokio::test]
+	async fn a_drop_is_one_question_and_a_split_yields_parts() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(ASK.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("drop");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		for (i, name) in ["Scan-026.jpg", "Scan-027.jpg", "Scan-028.jpg"]
+			.iter()
+			.enumerate()
+		{
+			facts.insert(
+				format!("{i}a").repeat(32),
+				dropped("image", name, "drop_one", 1000 + i as u64),
+			);
+		}
+		facts.insert(
+			"bb".repeat(32),
+			dropped("text", "notes.txt", "drop_two", 5000),
+		);
+		facts.insert(
+			"cc".repeat(32),
+			dropped("image", "IMG_1.jpg", "drop_two", 5001),
+		);
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		no_embeddings(&db);
+		let client = reqwest::Client::new();
+
+		let (p, _, cards_moved) =
+			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 2, "one call per drop: {p:?}");
+		assert!(cards_moved);
+		{
+			let db = db.read().unwrap();
+			let cards = db.proposal_groups("anna");
+			let one = cards
+				.as_array()
+				.unwrap()
+				.iter()
+				.find(|c| c["group"] == "drop/drop_one")
+				.unwrap();
+			assert_eq!(one["kind"], "question");
+			assert_eq!(one["question"], "When were these taken?");
+			assert_eq!(one["answer"], json!({ "type": "date" }));
+			assert_eq!(one["when_guess"], "1990s");
+			assert_eq!(one["what"], "a pile of scans with no date");
+			assert_eq!(one["count"], 3);
+			for f in db.facts_iter().map(|(_, f)| f) {
+				assert_eq!(
+					f.source,
+					crate::rules::DateSource::Mtime,
+					"a guess never dates"
+				);
+			}
+		}
+
+		// The second drop is two things: told so, the model splits it, each
+		// part a card of its own (a nudge alone re-asks nothing — the same
+		// input has the same answer; a told text is a new input)
+		*up.chat_reply.write().unwrap() = r#"{"what": "a note and a photo", "verdict": "split", "confidence": 0.8, "reason": "", "parts": [{"names": ["notes.txt"], "what": "a note", "verdict": "file", "label": "notes"}, {"names": ["IMG_1.jpg"], "what": "a photo", "verdict": "ask", "question": {"text": "When?", "answer": "date"}}]}"#.into();
+		let nudges = Nudges {
+			paths: vec!["drop/drop_two".into()],
+			b3s: vec![],
+		};
+		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
+		assert_eq!(p.judge_calls, 0, "a nudge alone re-asks nothing: {p:?}");
+		db.write()
+			.unwrap()
+			.tell("anna", &["bb".repeat(32)], "two different things", 9)
+			.unwrap();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
+		assert_eq!(
+			p.judge_calls, 1,
+			"a told text re-asks the second drop: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			let cards = db.proposal_groups("anna");
+			let parts: Vec<&Value> = cards
+				.as_array()
+				.unwrap()
+				.iter()
+				.filter(|c| c["group"].as_str().unwrap().starts_with("part/"))
+				.collect();
+			assert_eq!(parts.len(), 2, "{cards}");
+			let note = parts.iter().find(|c| c["kind"] == "action").unwrap();
+			assert!(
+				note["rows"][0]["to"]
+					.as_str()
+					.unwrap()
+					.starts_with("tree/notes/"),
+				"{note}"
+			);
+			let photo = parts.iter().find(|c| c["kind"] == "question").unwrap();
+			assert_eq!(photo["question"], "When?");
+			assert!(
+				cards
+					.as_array()
+					.unwrap()
+					.iter()
+					.all(|c| c["group"] != "drop/drop_two"),
+				"the parent of a split is no card: {cards}"
+			);
+			let facet = db.facet("anna", "label/notes").unwrap();
+			assert_eq!(facet["files"].as_array().unwrap().len(), 1);
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[tokio::test]
+	async fn a_nudged_path_jumps_the_judgment_queue() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("nudge");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		env.judge_budget = 1;
+		// "big" would win on size; the nudge says the human is looking at
+		// "small" right now
+		let db = db_with(vec![("hosts/a/big", 8), ("hosts/a/small", 3)]);
+		let client = reqwest::Client::new();
+		let nudges = Nudges {
+			paths: vec!["hosts/a/small".into()],
+			b3s: vec![],
+		};
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
+		assert_eq!(p.judge_calls, 1);
+		let db_r = db.read().unwrap();
+		assert!(
+			db_r.judged().contains_key("hosts/a/small")
+				&& !db_r.judged().contains_key("hosts/a/big"),
+			"the one budgeted call went to the nudged dir"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -1505,6 +1831,7 @@ mod tests {
 		let mut env = env_at(&base, &dir);
 		env.chat = None; // tier 3 alone
 		let db = db_with(vec![("hosts/a/big", 1)]);
+		db.write().unwrap().patience.no_embeddings = false;
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -1614,42 +1941,6 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_nudged_path_jumps_the_tier2_queue() {
-		let up = Arc::new(Upstream {
-			chat_reply: RwLock::new(GOOD.into()),
-			..Default::default()
-		});
-		let base = fake_box(up.clone()).await;
-		let dir = scratch("nudge");
-		let mut env = env_at(&base, &dir);
-		env.upstream = None;
-		env.budget = 1;
-		// "big" would win on size; the nudge says the human is looking at
-		// "small" right now
-		let db = db_with(vec![("hosts/a/big", 8), ("hosts/a/small", 3)]);
-		let client = reqwest::Client::new();
-		let nudges = Nudges {
-			paths: vec!["hosts/a/small".into()],
-			b3s: vec![],
-		};
-
-		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
-		assert_eq!(p.tier2_calls, 1);
-		let db_r = db.read().unwrap();
-		let (small_path, small) = db_r
-			.ambiguous_dirs()
-			.into_iter()
-			.find(|(p, _)| p == "hosts/a/small")
-			.unwrap();
-		let key = tier2::input_hash(&tier2::canonical_listing(&small_path, &small));
-		assert!(
-			db_r.judgment(&key).is_some(),
-			"the one budgeted call went to the nudged dir"
-		);
-		std::fs::remove_dir_all(&dir).ok();
-	}
-
-	#[tokio::test]
 	async fn no_upstream_means_zero_calls_and_the_free_rung_still_runs() {
 		let dir = scratch("idle");
 		let env = PassEnv {
@@ -1672,7 +1963,7 @@ mod tests {
 
 		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(
-			(p.tier2_calls, p.tier4_calls, p.embedded, p.blob_bytes),
+			(p.judge_calls, p.look_calls, p.embedded, p.blob_bytes),
 			(0, 0, 0, 0),
 			"no model configured, no wire touched"
 		);
@@ -1834,157 +2125,45 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	// ── tier 4 ──────────────────────────────────────────────────────────────────────
-
+	/// A dropped text is read — its head through the lease, to the small
+	/// model — and the read is a caption like any look's.
 	#[tokio::test]
-	async fn tier4_judges_the_residue_budgeted_and_cached() {
+	async fn a_text_is_read_by_its_head() {
+		// (The stub answers `chat_reply` to a text-only request — a read
+		// carries no picture, so that's the one it reads.)
 		let up = Arc::new(Upstream {
-			chat_reply: RwLock::new(GOOD.into()),
+			chat_reply: RwLock::new(r#"{"caption": "A rental contract for Hauptstr. 5.", "tags": ["contract","rent"], "kind": "document"}"#.into()),
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
-		let dir = scratch("tier4");
+		let dir = scratch("read");
 		let mut env = env_at(&base, &dir);
-		env.chat = None; // no tier 2: every chat call below is tier 4's
-		env.tier4_budget = 1;
-
-		// Two unconfident texts — the residue — with bytes behind the lease,
-		// each sitting somewhere
+		env.upstream = None;
+		let b3 = "55".repeat(32);
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		for (b3, name, text) in [
-			("aa".repeat(32), "scan_0001.txt", "Mietvertrag, Hauptstr. 5"),
-			("bb".repeat(32), "scan_0002.txt", "Nebenkosten 2021"),
-		] {
-			facts.insert(b3.clone(), fact("text", name, 100));
-			up.blobs
-				.write()
-				.unwrap()
-				.insert(b3, text.as_bytes().to_vec());
-		}
+		facts.insert(b3.clone(), fact("text", "Mietvertrag.txt", 100));
 		db.replace_facts(facts);
-		db.set_dirs(
-			[placed("hosts/a/scans", &[
-				(&"aa".repeat(32), "scan_0001.txt"),
-				(&"bb".repeat(32), "scan_0002.txt"),
-			])]
-			.into(),
-		);
 		let db = Arc::new(RwLock::new(db));
-		let client = reqwest::Client::new();
-
-		// The budget is the wall: one call, one judgment
-		let (p, _, proposals_moved) =
-			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier4_calls, p.tier4_budget), (1, 1));
-		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
-		assert!(p.blob_bytes > 0, "the lease bytes are counted");
-		assert!(proposals_moved, "a sure judgment lands in the inbox");
-		assert_eq!(p.proposals, 1);
-
-		// The next sweep: the second file gets its call, the first answers
-		// from cache — zero tokens
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier4_calls, p.tier4_hits), (1, 1), "resumed, cached");
-		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
-
-		// A second identical sweep spends zero tokens — the doc's gate
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier4_calls, p.tier4_hits), (0, 2));
-		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
-
-		// …and the rows read as one label group, tier invisible
-		let groups = db.read().unwrap().proposal_groups("anna");
-		let g = &groups.as_array().unwrap()[0];
-		assert_eq!(g["batch"], "label/home/taxes", "{groups}");
-		assert_eq!(g["count"], 2);
-		std::fs::remove_dir_all(&dir).ok();
-	}
-
-	#[tokio::test]
-	async fn tier4_refusals_are_named_and_the_final_ones_stay_final() {
-		let up = Arc::new(Upstream {
-			chat_reply: RwLock::new("It's probably taxes?".into()), // prose
-			..Default::default()
-		});
-		let base = fake_box(up.clone()).await;
-		let dir = scratch("tier4_refuse");
-		let mut env = env_at(&base, &dir);
-		env.chat = None;
-		env.tier4_budget = 8;
-
-		let b_image = "11".repeat(32); // no text to read: unjudgeable
-		let b_big = "22".repeat(32); // no blob in the fake box: lease 413
-		let b_text = "33".repeat(32); // fetched, but the model rambles
-		let mut db = DB::default();
-		let mut facts = BTreeMap::new();
-		facts.insert(b_image.clone(), fact("image", "holiday.jpg", 100));
-		facts.insert(b_big.clone(), fact("text", "huge.log", 100));
-		facts.insert(b_text.clone(), fact("text", "notes.txt", 100));
 		up.blobs
 			.write()
 			.unwrap()
-			.insert(b_text.clone(), b"some notes".to_vec());
-		db.replace_facts(facts);
-		db.set_dirs(
-			[
-				placed("hosts/a/pics", &[(&b_image, "holiday.jpg")]),
-				placed("hosts/a/logs", &[(&b_big, "huge.log")]),
-				placed("hosts/a/misc", &[(&b_text, "notes.txt")]),
-			]
-			.into(),
-		);
-		let db = Arc::new(RwLock::new(db));
+			.insert(b3.clone(), b"Mietvertrag, Hauptstr. 5".to_vec());
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.tier4_refusals, 3, "every refusal named, none silent");
+		assert_eq!(p.look_calls, 1, "{p:?}");
+		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 1);
 		assert_eq!(
-			up.chat_calls.load(Ordering::SeqCst),
-			1,
-			"only readable content reaches the model"
+			up.look_calls.load(Ordering::SeqCst),
+			0,
+			"no picture rode the request"
 		);
-		{
-			let db = db.read().unwrap();
-			let reason = |b3: &str| {
-				db.judgment(&tier4::input_hash(b3))
-					.and_then(|j| j.refused().map(String::from))
-			};
-			assert_eq!(reason(&b_image).as_deref(), Some(tier4::UNJUDGEABLE));
-			assert_eq!(reason(&b_big).as_deref(), Some(tier4::TOO_BIG));
-			assert_eq!(
-				reason(&b_text).as_deref(),
-				Some("the reply wasn't JSON"),
-				"never a made-up label"
-			);
-		}
-
-		// The next pass re-asks nothing: the final two are final, the
-		// malformed one is still cooling off
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.tier4_calls, p.tier4_refusals), (0, 0));
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
-
-		// A stale malformed refusal becomes a question again — and only it
-		{
-			let mut db = db.write().unwrap();
-			let key = tier4::input_hash(&b_text);
-			let mut stale = db.judgment(&key).unwrap().clone();
-			stale.when = 1;
-			db.remember(key, stale);
-			*up.chat_reply.write().unwrap() = GOOD.into();
-		}
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.tier4_calls, 1);
-		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
-		assert!(
-			db.read()
-				.unwrap()
-				.judgment(&tier4::input_hash(&b_text))
-				.unwrap()
-				.label()
-				.is_some()
-		);
+		let db = db.read().unwrap();
+		let f = db.get(&b3).unwrap();
+		assert_eq!(f.caption, "A rental contract for Hauptstr. 5.");
+		assert_eq!(f.look_kind, "document");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 }

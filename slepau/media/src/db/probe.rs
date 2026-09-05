@@ -116,8 +116,22 @@ pub struct Probe {
 	/// blob itself never touches the savefile (`FileMeta::exif` is
 	/// `#[serde(skip)]`).
 	pub taken: Option<u64>,
+	/// Was a date looked for at all? A probe from before `taken` existed
+	/// says `None` there for "never asked", not "none in the file" — and
+	/// a raw's header is exactly what such a probe skipped. The sweep
+	/// revisits those once ([`probe_sweep`]) and this flips, so a file with
+	/// no date isn't re-read at every boot. Absent on old rows, i.e. false.
+	pub date_read: bool,
 }
 impl Probe {
+	/// What a file nothing here can read gets: no facts, and the date pass
+	/// marked done, so the sweep doesn't come back for it at every boot.
+	pub fn unreadable() -> Self {
+		Self {
+			date_read: true,
+			..Default::default()
+		}
+	}
 	pub fn dims(&self) -> Option<(u32, u32)> { self.width.zip(self.height) }
 	pub fn pixels(&self) -> u64 {
 		self.dims().map(|(w, h)| w as u64 * h as u64).unwrap_or(0)
@@ -148,6 +162,7 @@ pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe>
 	// first; a container date the av probe already found stands otherwise.
 	probe.map(|mut p| {
 		p.taken = exif.and_then(exif_taken).or(p.taken);
+		p.date_read = true;
 		p
 	})
 }
@@ -382,6 +397,8 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 			.and_then(|f| f.tags)
 			.and_then(|t| t.creation_time)
 			.and_then(|t| iso_secs(&t)),
+		// `probe_path` marks the date pass done, whatever the kind
+		date_read: false,
 	})
 }
 
@@ -401,6 +418,10 @@ fn wake() -> &'static Notify {
 /// included) on the record and stops. No thumbnails, no transcodes, no
 /// versions; `kept` stays never-ticked. Sequential and paced — background
 /// maintenance, not a hurry.
+///
+/// A record probed before dates were read ([`Probe::date_read`]) gets one
+/// more visit, for the date alone: the facts already on it stand, so a
+/// header read that fails today can't blank what a good look recorded.
 pub async fn probe_sweep(
 	db: LockedAtomic<DB>,
 	tx_resource: ResourceSender,
@@ -439,11 +460,21 @@ pub async fn probe_sweep(
 			if let Some(m) = media {
 				{
 					let mut m = m.write().unwrap();
-					if m.meta.probe.is_none() {
-						// A failed probe still gets recorded (as an empty one)
-						// so we don't retry it on every boot
-						m.meta.probe = Some(probed.unwrap_or_default());
-						filled = true;
+					match m.meta.probe.as_mut() {
+						None => {
+							// A failed probe still gets recorded (as an empty one)
+							// so we don't retry it on every boot
+							m.meta.probe = Some(probed.unwrap_or_else(Probe::unreadable));
+							filled = true;
+						},
+						// Probed before anyone looked for a date: the date joins,
+						// nothing else moves
+						Some(old) if !old.date_read => {
+							old.taken = probed.and_then(|p| p.taken);
+							old.date_read = true;
+							filled = true;
+						},
+						Some(_) => {},
 					}
 				}
 				if filled {
@@ -495,30 +526,98 @@ mod test {
 	/// enough container for the exif reader and the mime sniffer, no image
 	/// data at all (the raster probe's failure is part of the point: the
 	/// taken date must survive the `Raw` fallback).
-	fn tiff_with_taken(date: &str) -> Vec<u8> {
+	fn tiff_with_taken(date: &str) -> Vec<u8> { exif_tiff(date, false) }
+
+	/// The same header wearing Canon's CR2 mark (`CR` + major version 2 at
+	/// offset 8 — what the mime sniffer keys on), so it reads as
+	/// `image/x-canon-cr2`: a raw the in-process decoder can't render, whose
+	/// EXIF is a plain TIFF IFD chain all the same.
+	fn cr2_with_taken(date: &str) -> Vec<u8> { exif_tiff(date, true) }
+
+	fn exif_tiff(date: &str, cr2: bool) -> Vec<u8> {
 		assert_eq!(date.len(), 19, "EXIF dates are 'YYYY:MM:DD HH:MM:SS'");
+		let ifd0: u32 = if cr2 { 16 } else { 8 };
+		let exif_ifd = ifd0 + 2 + 12 + 4;
+		let date_at = exif_ifd + 2 + 12 + 4;
 		let mut b = Vec::new();
 		b.extend(b"II"); // little-endian TIFF
 		b.extend(42u16.to_le_bytes());
-		b.extend(8u32.to_le_bytes()); // IFD0 offset
-		// IFD0: one entry — the Exif sub-IFD pointer (LONG @ 26)
+		b.extend(ifd0.to_le_bytes()); // IFD0 offset
+		if cr2 {
+			b.extend(b"CR\x02\x00\0\0\0\0");
+		}
+		// IFD0: one entry — the Exif sub-IFD pointer (LONG)
 		b.extend(1u16.to_le_bytes());
 		b.extend(0x8769u16.to_le_bytes());
 		b.extend(4u16.to_le_bytes());
 		b.extend(1u32.to_le_bytes());
-		b.extend(26u32.to_le_bytes());
+		b.extend(exif_ifd.to_le_bytes());
 		b.extend(0u32.to_le_bytes()); // no next IFD
-		// Exif IFD @26: one entry — DateTimeOriginal (ASCII × 20 @ 44)
+		// Exif IFD: one entry — DateTimeOriginal (ASCII × 20)
 		b.extend(1u16.to_le_bytes());
 		b.extend(0x9003u16.to_le_bytes());
 		b.extend(2u16.to_le_bytes());
 		b.extend(20u32.to_le_bytes());
-		b.extend(44u32.to_le_bytes());
+		b.extend(date_at.to_le_bytes());
 		b.extend(0u32.to_le_bytes()); // no next IFD
-		// @44: the date, nul-terminated
+		// The date, nul-terminated
 		b.extend(date.as_bytes());
 		b.push(0);
 		b
+	}
+
+	/// A minimal HEIF: `ftyp` (brand heic, compatible with mif1), a `meta`
+	/// box whose one item is `Exif`, located in `mdat` — the container a
+	/// phone's heic wraps its EXIF in, with the TIFF above as the payload.
+	fn heic_with_taken(date: &str) -> Vec<u8> {
+		fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+			let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+			b.extend(kind);
+			b.extend(body);
+			b
+		}
+		// A "full" box carries a version byte and three flag bytes first
+		fn full(kind: &[u8; 4], version: u8, body: &[u8]) -> Vec<u8> {
+			let mut b = vec![version, 0, 0, 0];
+			b.extend(body);
+			boxed(kind, &b)
+		}
+		let ftyp = boxed(b"ftyp", b"heic\0\0\0\0mif1heic");
+		// The Exif item's payload: the TIFF header's offset, then "Exif\0\0"
+		// and the TIFF itself — offset 6 says where that header starts
+		let mut payload = 6u32.to_be_bytes().to_vec();
+		payload.extend(b"Exif\0\0");
+		payload.extend(exif_tiff(date, false));
+		let mdat = boxed(b"mdat", &payload);
+		// iinf: one entry, item 1 is of type Exif
+		let mut infe = 1u16.to_be_bytes().to_vec(); // item id
+		infe.extend(0u16.to_be_bytes()); // protection index
+		infe.extend(b"Exif\0"); // item type, empty name
+		let mut iinf = 1u16.to_be_bytes().to_vec(); // entry count
+		iinf.extend(full(b"infe", 2, &infe));
+		let iinf = full(b"iinf", 0, &iinf);
+		// iloc: item 1 lives at one extent in the file, sized in 4-byte
+		// fields, no base offset — filled in once the sizes are known
+		let iloc_body = |offset: u32| {
+			let mut b = vec![0x44u8, 0x00]; // offset and length sizes 4, base 0
+			b.extend(1u16.to_be_bytes()); // item count
+			b.extend(1u16.to_be_bytes()); // item id
+			b.extend(0u16.to_be_bytes()); // data reference: this file
+			b.extend(1u16.to_be_bytes()); // extent count
+			b.extend(offset.to_be_bytes());
+			b.extend((payload.len() as u32).to_be_bytes());
+			b
+		};
+		let meta_len = |iloc: &[u8]| 8 + 4 + iinf.len() + iloc.len();
+		let iloc_len = full(b"iloc", 0, &iloc_body(0)).len();
+		let offset = (ftyp.len() + meta_len(&vec![0; iloc_len]) + 8) as u32;
+		let mut meta = iinf.clone();
+		meta.extend(full(b"iloc", 0, &iloc_body(offset)));
+		let meta = full(b"meta", 0, &meta);
+		let mut file = ftyp;
+		file.extend(meta);
+		file.extend(mdat);
+		file
 	}
 
 	#[test]
@@ -534,6 +633,98 @@ mod test {
 		let probe = probe_path(&path, &meta._type, meta.exif.as_ref()).unwrap();
 		// 2019-07-04 12:30:00 UTC
 		assert_eq!(probe.taken, Some(1_562_243_400));
+		assert!(probe.date_read, "the probe says it looked");
+	}
+
+	/// A camera raw and a heic are rasters behind readers this box may not
+	/// have — the date is in the header all the same, and the probe reads
+	/// it whether or not anything can render the picture.
+	#[test]
+	fn raws_and_heics_date_by_their_headers() {
+		let dir = tmp("raw_dates");
+		for (name, bytes, mime) in [
+			(
+				"shot.cr2",
+				cr2_with_taken("2022:09:13 08:56:24"),
+				"image/x-canon-cr2",
+			),
+			(
+				"shot.heic",
+				heic_with_taken("2022:09:13 08:56:24"),
+				"image/heif",
+			),
+		] {
+			let path = dir.join(name);
+			std::fs::write(&path, bytes).unwrap();
+			let meta = super::super::meta::FileMeta::from_path(&path);
+			assert_eq!(meta._type, mime, "{name}: the sniffer names the container");
+			assert!(meta.exif.is_some(), "{name}: the exif reader reads it");
+			let probe = probe_path(&path, &meta._type, meta.exif.as_ref()).unwrap();
+			assert_eq!(probe.kind, SourceKind::Raw, "{name}");
+			// 2022-09-13 08:56:24 UTC
+			assert_eq!(probe.taken, Some(1_663_059_384), "{name}");
+			assert!(probe.date_read, "{name}");
+		}
+	}
+
+	/// A record probed before dates were read — every raw uploaded before
+	/// `Probe::taken` existed — gets one more visit from the sweep, for the
+	/// date alone: the facts it already had stand, the date joins, the
+	/// ladder dates the record, and the fanout hears about it.
+	#[tokio::test]
+	async fn the_sweep_revisits_probes_that_never_looked_for_a_date() {
+		use std::sync::{Arc, RwLock};
+
+		use crate::db::{Media, taken::Confidence};
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let bytes = cr2_with_taken("2022:09:13 08:56:24");
+		let mut meta = super::super::meta::FileMeta::from(&bytes);
+		let blob = crate::db::blobs::path(&meta.b3().unwrap());
+		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+		std::fs::write(&blob, &bytes).unwrap();
+		// The probe an older binary recorded: the kind, and never a date
+		meta.probe = Some(Probe {
+			kind: SourceKind::Raw,
+			width: Some(5184),
+			height: Some(3456),
+			..Default::default()
+		});
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.read().unwrap().new_id();
+		db.write().unwrap().add(
+			Media {
+				id,
+				name: "IMG_8930.CR2".into(),
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		assert_eq!(db.read().unwrap().unprobed(), vec![id], "it's owed a visit");
+
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
+		let sweep = {
+			let db = db.clone();
+			tokio::spawn(async move { probe_sweep(db, tx, &mut shutdown_rx).await })
+		};
+		let heard = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+			.await
+			.expect("the sweep reaches the record")
+			.unwrap();
+		assert_eq!(heard.message.resource, format!("media/{id}"));
+		shutdown_tx.send(()).unwrap();
+		sweep.await.unwrap();
+
+		let m = db.read().unwrap().get(id).unwrap();
+		let m = m.read().unwrap();
+		let probe = m.meta.probe.as_ref().unwrap();
+		assert_eq!(probe.taken, Some(1_663_059_384), "the date joined");
+		assert!(probe.date_read);
+		assert_eq!(probe.dims(), Some((5184, 3456)), "the old facts stand");
+		assert_eq!(m.taken.map(|t| t.confidence), Some(Confidence::Exif));
+		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
 	}
 
 	#[test]

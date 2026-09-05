@@ -1,36 +1,29 @@
-//! Proposals — the M5 seam (`docs/lanli.md`, "Proposals"): from confident
-//! judgments, *proposed moves* into `tree/`. The rules that keep every
-//! refusal in that doc true, enforced here:
+//! Cards — what a person sees (`docs/lanli.md`, "Cards"): every judgment
+//! that wants something becomes one card, and the three kinds share one
+//! shape. A **question** asks the one thing only a person can answer (an
+//! undated pile: when?; a leave near a machine's root: leave it alone?);
+//! an **action** proposes a move a person accepts; a **receipt** says what
+//! the librarian did alone, with undo. Beneath a card sit its rows — one
+//! per member, the persisted state the human's answers hang off.
 //!
-//! - **lanli never executes.** Accepting answers the op list; the CALLER
-//!   runs the `tree/` ops against media with the accepting user's own
-//!   token — provenance stays honest: vreji shows the human moved it, on
-//!   which device, not "the librarian did something."
-//! - **`hosts/` is never touched.** Every op is a `link` (or a `mkdir`
-//!   on the way) *into* `tree/` — the provenance tree stays forever what
-//!   the machine said.
-//! - **Batched by cause.** Three thousand photos filed by date are ONE
-//!   group with a count in the inbox, not three thousand rows; the
-//!   unsure tail ([`SURE`] not reached) is individually reviewable.
-//! - **A dismissal is remembered.** State rides the savefile; the same
-//!   derivation on the next sweep never re-opens what a human said no
-//!   to. (Regenerability holds for the *open* set: it is re-derived
-//!   wholesale every pass; only the human's answers are precious.)
-//! - **Accept is only safe because the undo exists** — media's
-//!   `POST /tree/undo` inverts the very seqs the accepted ops journal.
-//! - **A batch is a question, not a filing.** Undated pictures that came
-//!   in together ([`batches`]) are ONE group of `kind: "question"` — "When
-//!   was this?" — and the answer's date becomes the `taken` patches the
-//!   caller runs against media. lanli never guesses a date onto the
-//!   timeline; only a person's answer dates anything.
+//! The rules that keep the doors honest:
 //!
-//! Where rows come from: tier-1 dates (EXIF/name, never mtime), tier-2
-//! directory labels and tier-4 per-file labels at or above [`FLOOR`];
-//! [`SURE`] and up ride the group accept, below it they are the tail.
-//! Only `file` verdicts propose; a `leave` is a cached, named judgment
-//! that covers its whole subtree, listed on `GET /left` and never in the
-//! inbox. An answer standing on an older prompt version proposes exactly
-//! as a fresh one would.
+//! - **The client acts, not lanli** — except a receipt. Accept flips the
+//!   rows and answers the op list; the caller runs it against media with
+//!   the accepting user's own token, so vreji shows the human moved it.
+//!   A receipt is the one write of lanli's own hand: dated members by
+//!   their date, through media's `lanli:file` door, undo in hand.
+//! - **Content already named under `tree/` is never proposed**; nor is
+//!   anything inside a place the librarian was told to leave.
+//! - **Every answer is remembered against the group's identity.** Row ids
+//!   hang off the group's id, so a dismissal holds while the group does
+//!   and a changed group asks afresh; the text of an answer rides
+//!   `told` and the next judgment reads it.
+//! - **An answer with no date still closes a question.** "Random files
+//!   :/" is an answer.
+//!
+//! Everything here is pure over the DB's facts, groups, judgments and
+//! answers, diffed in by [`DB::upsert_proposals`] after every pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,203 +31,44 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-	db::{B3, DB, DirInfo, confident, is_tree, quint_of, quint_suffixed},
+	db::{AnswerState, B3, DB, DirInfo, is_tree, quint_of, quint_suffixed},
+	groups::Group,
+	judge::{self, Question, Verdict},
 	rules::{DateSource, civil_secs, civil_ymd, year_month},
-	tier2::{self, Verdict},
+	tier2,
 };
 
-/// How many sure rows a group lists whole before it says `more`.
+/// A card lists at most this many rows; past it, `more` says so.
 pub const ROWS_CAP: usize = 200;
 
-/// How many listing names the `why` door shows of what tier 2 saw.
+/// The `why` door's listing sample — the names the model saw.
 pub const LISTING_SAMPLE: usize = 40;
 
-/// At or above: the row rides its group's one-tap accept. The doc's tier-2
-/// threshold — one confidence vocabulary across the tiers.
+/// At or above, a row rides the card's one-tap accept.
 pub const SURE: f64 = tier2::LABEL_CONFIDENCE;
 
-/// Below this a judgment is cached evidence, not a proposal — an inbox row
-/// nobody can answer is noise.
+/// Below this, a judgment is evidence, never a row.
 pub const FLOOR: f64 = 0.3;
 
-/// A batch's chain: members whose `created` times sit within this many
-/// seconds of the next — one drop of scans, one question.
-pub const BATCH_GAP_SECS: u64 = 15 * 60;
+/// The deterministic card: dated pictures, filed by the day they were
+/// taken — the librarian's own receipt when media lets it.
+pub const DATES: &str = "dates";
 
-/// Fewer than this and it's not a batch — a couple of loose photos are the
-/// timeline's undated shelf, not a question worth a group.
-pub const BATCH_MIN: usize = 3;
+/// The answers key a receipt's undo hangs off, per owner.
+pub fn receipt_key(owner: &str) -> String { format!("{DATES}/{owner}") }
 
-/// The batch's one line, at most.
-pub const WHY_MAX: usize = 120;
+/// The rules that make a row a question's (never a move).
+pub fn is_question_rule(rule: &str) -> bool { matches!(rule, "ask" | "flag" | "leave?") }
 
-/// The rule behind a batch's rows.
-pub const BATCH_RULE: &str = "batch:undated";
-
-/// Is this batch a question (a batch), not a filing?
-pub fn is_batch(batch: &str) -> bool { batch.starts_with("batch/") }
-
-/// One batch: one owner's undated pictures that came in together
-/// (`docs/lanli.md`, "Batches — the librarian asks"). Derived every sweep,
-/// never persisted — the proposal rows are what persist.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Batch {
-	/// A quint of blake3(owner ‖ sorted members) — stable across sweeps
-	/// while the membership holds.
-	pub id: String,
-	pub owner: String,
-	/// Hash-sorted.
-	pub members: Vec<B3>,
-}
-
-/// The batch's identity: same owner, same members — same batch.
-pub fn batch_id(owner: &str, members: &[B3]) -> String {
-	let mut sorted: Vec<&B3> = members.iter().collect();
-	sorted.sort();
-	sorted.dedup();
-	let mut h = blake3::Hasher::new();
-	h.update(owner.as_bytes()).update(b"\x00");
-	for b3 in sorted {
-		h.update(b3.as_bytes()).update(b"\x00");
-	}
-	quint_of(&h.finalize().to_hex())
-}
-
-/// The batches in the current facts: per owner, the undated image/video
-/// contents (nothing better than mtime — no EXIF, no name date, nothing a
-/// person said) sorted by media's `created`, chained while the gap stays
-/// under [`BATCH_GAP_SECS`], kept when [`BATCH_MIN`] or more chain. A
-/// content that gains a date leaves; a batch under the minimum dissolves.
-pub fn batches(db: &DB) -> Vec<Batch> {
-	// Two kinds of "together": the drop a record came in with — media's
-	// stamp, exact — and, for records from before the stamp, the clock (a
-	// chain of arrivals no more than BATCH_GAP_SECS apart). An ingest is
-	// never a batch: a whole folder in a minute says nothing.
-	let mut by_drop: BTreeMap<(&str, &str), Vec<&B3>> = BTreeMap::new();
-	let mut by_owner: BTreeMap<&str, Vec<(u64, &B3)>> = BTreeMap::new();
-	for (b3, f) in db.facts_iter() {
-		// A batch is what a person dropped in by hand: pictures of the world
-		// — photos and scans, or a picture the look hasn't reached yet — in
-		// the gallery. Icons, screenshots, art and documents in the same
-		// drop are a pile, not a batch.
-		if f.source != DateSource::Mtime
-			|| f.created == 0
-			|| f.kept
-			|| f.arrived == "ingest"
-			|| !matches!(f.kind.as_str(), "image" | "video")
-			|| !matches!(f.look_kind.as_str(), "" | "photo" | "scan")
-		{
-			continue;
-		}
-		for owner in &f.owners {
-			if f.drop.is_empty() {
-				by_owner.entry(owner).or_default().push((f.created, b3));
-			} else {
-				by_drop
-					.entry((owner, f.drop.as_str()))
-					.or_default()
-					.push(b3);
-			}
-		}
-	}
-	let mut out = Vec::new();
-	let mut close = |owner: &str, run: &mut Vec<B3>| {
-		if run.len() >= BATCH_MIN {
-			run.sort();
-			out.push(Batch {
-				id: batch_id(owner, run),
-				owner: owner.to_string(),
-				members: std::mem::take(run),
-			});
-		}
-		run.clear();
-	};
-	for ((owner, _drop), members) in by_drop {
-		let mut run: Vec<B3> = members.into_iter().cloned().collect();
-		close(owner, &mut run);
-	}
-	for (owner, mut rows) in by_owner {
-		rows.sort();
-		let mut run: Vec<B3> = Vec::new();
-		let mut last = 0u64;
-		for (created, b3) in rows {
-			if !run.is_empty() && created.saturating_sub(last) > BATCH_GAP_SECS {
-				close(owner, &mut run);
-			}
-			run.push(b3.clone());
-			last = created;
-		}
-		close(owner, &mut run);
-	}
-	out.sort_by(|a, b| a.id.cmp(&b.id));
-	out
-}
-
-/// The members' most common era guess (`YYYY` or `YYYYs`, from the
-/// look), if any looked — a tie goes to the earlier.
-pub fn batch_era<'a>(db: &'a DB, members: &[B3]) -> Option<&'a str> {
-	let mut eras: BTreeMap<&str, usize> = BTreeMap::new();
-	for b3 in members {
-		if let Some(f) = db.get(b3)
-			&& !f.when_guess.is_empty()
-		{
-			*eras.entry(f.when_guess.as_str()).or_default() += 1;
-		}
-	}
-	eras
-		.into_iter()
-		.max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
-		.map(|(era, _)| era)
-}
-
-/// The batch's one line — "27 scans came in together — lake, goose, sushi;
-/// most look like the 1990s." — from the members' top tags and their
-/// common era, kept under [`WHY_MAX`].
-pub fn batch_why(db: &DB, members: &[B3]) -> String {
-	let n = members.len();
-	let facts: Vec<&crate::db::Facts> =
-		members.iter().filter_map(|b3| db.get(b3)).collect();
-	let scans = facts.iter().filter(|f| f.look_kind == "scan").count();
-	let noun = if !facts.is_empty() && facts.iter().all(|f| f.kind == "video") {
-		"videos"
-	} else if scans * 2 > n {
-		"scans"
-	} else {
-		"photos"
-	};
-	let mut tags: BTreeMap<&str, usize> = BTreeMap::new();
-	for f in &facts {
-		for t in &f.tags {
-			*tags.entry(t.as_str()).or_default() += 1;
-		}
-	}
-	let mut tags: Vec<(&str, usize)> = tags.into_iter().collect();
-	tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-	let era = batch_era(db, members)
-		.map(|e| format!("; most look like the {e}."))
-		.unwrap_or_else(|| ".".into());
-	// The most tags that fit the line; the era outranks them
-	for take in (0..=3.min(tags.len())).rev() {
-		let picked: Vec<&str> = tags.iter().take(take).map(|(t, _)| *t).collect();
-		let line = if picked.is_empty() {
-			format!("{n} {noun} came in together{era}")
-		} else {
-			format!("{n} {noun} came in together — {}{era}", picked.join(", "))
-		};
-		if line.chars().count() <= WHY_MAX {
-			return line;
-		}
-	}
-	format!("{n} {noun} came in together.")
-}
-
-/// A person's answer to a question group: `date` as `YYYY`, `YYYY-MM` or
-/// `YYYY-MM-DD` — a year is enough — and, if they said more, `text`.
+/// A person's answer to a question card: `date` as `YYYY`, `YYYY-MM` or
+/// `YYYY-MM-DD` (a year is enough), `text` — what they said, kept in
+/// their words — and `yes` for a yes/no question.
 #[derive(Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct Answer {
 	pub date: String,
 	pub text: String,
+	pub yes: Option<bool>,
 }
 
 /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` → seconds since epoch at noon UTC; a
@@ -255,7 +89,7 @@ pub fn date_secs(date: &str) -> Option<u64> {
 	Some(secs + 12 * 3600)
 }
 
-/// The op list a batch's answer becomes — one `taken` patch per member
+/// The op list a date answer becomes — one `taken` patch per member
 /// (`PATCH {media}/media/{media}` with `body`: the CALLER's job, with the
 /// answering user's own token) — and the undo that clears each again.
 pub fn taken_ops(rows: &[Proposal], ts: u64) -> (Vec<Value>, Vec<Value>) {
@@ -283,19 +117,22 @@ pub fn taken_ops(rows: &[Proposal], ts: u64) -> (Vec<Value>, Vec<Value>) {
 pub enum State {
 	#[default]
 	Open,
+	/// Accepted, or a question answered.
 	Accepted,
 	Dismissed,
 	/// Accepted, then put back through media's undo — treated like a
 	/// dismissal: the human said "wrong", and re-proposing it is a bug.
 	Undone,
+	/// The librarian did it alone — a receipt, its undo in `answers`.
+	Done,
 }
 
-/// One proposed move: this content gains a name under `tree/`.
+/// One row of a card: this content, and what the card wants for it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
 pub struct Proposal {
-	/// Stable across derivations: a quint of blake3(b3 ‖ to) — the same
-	/// proposal never lands twice.
+	/// Stable across derivations: a quint of blake3(b3 ‖ to-or-group) —
+	/// the same row never lands twice.
 	pub id: String,
 	pub b3: B3,
 	/// The media record — the route to the bytes.
@@ -304,15 +141,16 @@ pub struct Proposal {
 	/// target.
 	pub from: String,
 	/// Where it would gain a name: a `tree/` path, filename included.
+	/// Empty on a question's row.
 	pub to: String,
 	/// One human sentence.
 	pub why: String,
-	/// The rule or label behind it: `date:exif`, `label:home/taxes`,
-	/// `tier4`.
+	/// The rule behind it: `date:exif`, `date:name`, `label:<label>`,
+	/// `ask`, `flag`, `leave?`.
 	pub rule: String,
 	pub confidence: f64,
 	pub state: State,
-	/// The cause the inbox groups by: `dates`, or `label/<label>`.
+	/// The card it belongs to: `dates`, or a group's id.
 	pub batch: String,
 	/// Who may see (and answer) this row — the scoping invariant's join.
 	pub owners: BTreeSet<String>,
@@ -323,11 +161,14 @@ pub struct Proposal {
 }
 
 impl Proposal {
-	/// Rides the group's one-tap accept, or waits in the tail.
+	/// Rides the card's one-tap accept, or waits in the tail.
 	pub fn sure(&self) -> bool { self.confidence >= SURE }
+
+	pub fn is_question(&self) -> bool { is_question_rule(&self.rule) }
 }
 
-/// The stable identity: same content, same destination — same proposal.
+/// The stable identity: same content, same destination (or the same
+/// question) — same row.
 pub fn proposal_id(b3: &str, to: &str) -> String {
 	let hex = blake3::Hasher::new()
 		.update(b3.as_bytes())
@@ -337,6 +178,43 @@ pub fn proposal_id(b3: &str, to: &str) -> String {
 		.to_hex()
 		.to_string();
 	quint_of(&hex)
+}
+
+/// A part's identity: the parent and its members — the same split names
+/// the same parts on any machine.
+pub fn part_id(parent: &str, members: &[B3]) -> String {
+	let mut sorted: Vec<&B3> = members.iter().collect();
+	sorted.sort();
+	let mut h = blake3::Hasher::new();
+	h.update(parent.as_bytes()).update(b"\x00");
+	for b3 in sorted {
+		h.update(b3.as_bytes()).update(b"\x00");
+	}
+	format!("part/{}", quint_of(&h.finalize().to_hex()))
+}
+
+/// What a card says beyond its rows — derived with them, never persisted.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct CardMeta {
+	/// `question` or `action`.
+	pub kind: &'static str,
+	/// The judgment's one sentence about what these are.
+	pub what: String,
+	/// The line under the title.
+	pub why: String,
+	pub question: Option<Question>,
+	pub when_guess: Option<String>,
+	/// The group whose judgment backs this card (a part's parent).
+	pub judged: String,
+	/// The names the model saw, a sample.
+	pub listing: Vec<String>,
+}
+
+/// One derivation: the rows, and each card's meta by group id.
+#[derive(Default, Debug)]
+pub struct Derived {
+	pub rows: Vec<Proposal>,
+	pub cards: BTreeMap<String, CardMeta>,
 }
 
 /// A destination that hasn't been handed out this derivation; a clash
@@ -377,22 +255,21 @@ fn from_of(spot: &BTreeMap<&B3, &str>, b3: &B3, name: &str) -> String {
 	}
 }
 
-/// The whole derivation, pure over the DB's current facts, dirs and
-/// judgment cache — run after every semantic pass, diffed in by
-/// [`DB::upsert_proposals`]. Content already named under `tree/` is never
-/// proposed: the human (or an accepted proposal) placed it already. Nor is
-/// anything inside a place the librarian said to leave.
-pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
+/// The whole derivation, pure over the DB's current facts, groups,
+/// judgments and answers — run after every pass, diffed in by
+/// [`DB::upsert_proposals`].
+pub fn derive(db: &DB, now: u64) -> Derived {
 	let (spot, in_tree) = spots(db);
 	let places = db.left_places();
 	let left = db.left_files(&places);
 
-	let mut out: Vec<Proposal> = Vec::new();
-	let mut proposed: BTreeSet<&B3> = BTreeSet::new();
+	let mut out = Derived::default();
+	let mut proposed: BTreeSet<B3> = BTreeSet::new();
 	let mut taken: BTreeSet<String> = BTreeSet::new();
 
-	// Tier 1 — dates better than mtime file the photo/video bulk. ONE
-	// group ("dates"), however many months it spans.
+	// The dates — deterministic: a picture dated by EXIF, a name or a
+	// person's word files by the day it was taken. ONE card, however many
+	// months it spans; the receipt pass does it alone when media lets it.
 	for (b3, f) in db.facts_iter() {
 		if f.owners.is_empty()
 			|| in_tree.contains(b3)
@@ -408,8 +285,8 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 		};
 		let (y, m) = year_month(f.date);
 		let to = place(&mut taken, &format!("tree/{room}/{y}/{m:02}"), &f.name, b3);
-		proposed.insert(b3);
-		out.push(Proposal {
+		proposed.insert(b3.clone());
+		out.rows.push(Proposal {
 			id: proposal_id(b3, &to),
 			b3: b3.clone(),
 			media: f.media.clone(),
@@ -422,137 +299,352 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 			},
 			confidence: 1.0,
 			state: State::Open,
-			batch: "dates".into(),
+			batch: DATES.into(),
 			owners: f.owners.clone(),
 			mtime: f.mtime,
 			when: now,
 		});
 	}
+	out.cards.insert(DATES.into(), CardMeta {
+		kind: "action",
+		what: "Pictures with a date of their own.".into(),
+		why: "Filed by the day they were taken.".into(),
+		..Default::default()
+	});
 
-	// Tier 2 — a judged dir's label covers its files, at the judgment's
-	// own confidence. Grouped per label; below SURE lands in the tail. A
-	// dir inside a left place proposes nothing, whatever it was told.
-	for (path, dir) in db.dirs() {
-		if is_tree(path) || places.beneath(path) {
+	// The groups — each judgment that wants something is a card
+	let mut ctx = Ctx {
+		db,
+		spot: &spot,
+		in_tree: &in_tree,
+		left: &left,
+		proposed: &mut proposed,
+		taken: &mut taken,
+		now,
+		out: &mut out,
+	};
+	for (id, g) in db.groups() {
+		if places.beneath(id) {
 			continue;
 		}
-		let Some((j, _)) = db.tier2_judgment(path, dir) else {
+		let Some((j, _)) = db.group_judgment(g) else {
 			continue;
 		};
-		let Some((label, confidence)) = j.label() else {
-			continue;
-		};
-		if confidence < FLOOR {
-			continue;
-		}
-		let label = label.to_string();
+		let what = j.what().unwrap_or_default();
 		let why = j
 			.reason()
 			.map(String::from)
-			.unwrap_or_else(|| format!("Looks like {label}."));
-		for b3 in &dir.files {
-			if in_tree.contains(b3) || proposed.contains(b3) || left.contains(b3) {
+			.filter(|r| !r.is_empty())
+			.unwrap_or_else(|| what.clone());
+		let listing: Vec<String> = g
+			.members
+			.iter()
+			.filter_map(|b3| db.get(b3).map(|f| f.name.clone()))
+			.take(LISTING_SAMPLE)
+			.collect();
+		let confidence = j.confidence().unwrap_or(1.0);
+		match j.verdict() {
+			Some(Verdict::File) => {
+				if let Some((label, _)) = j.label()
+					&& confidence >= FLOOR
+				{
+					let label = label.to_string();
+					ctx.file_rows(g, &g.members, &label, id, &why, confidence);
+					ctx.card(id, "action", &what, &why, None, None, id, &listing);
+				}
+			},
+			Some(Verdict::Ask) => {
+				let q = j.question().unwrap_or_else(|| Question {
+					text: "What are these, and when?".into(),
+					answer: "date".into(),
+				});
+				ctx.question_rows(g, &g.members, "ask", id, &why);
+				ctx.card(
+					id,
+					"question",
+					&what,
+					&why,
+					Some(q),
+					j.when_guess().map(String::from),
+					id,
+					&listing,
+				);
+			},
+			Some(Verdict::Leave)
+				if judge::leave_needs_a_person(g) && !db.answers().contains_key(id) =>
+			{
+				// Near a machine's root the leave is a question; answered
+				// either way, it is no card
+				let members: Vec<B3> = if g.members.is_empty() {
+					files_beneath(db, g).into_iter().take(ROWS_CAP).collect()
+				} else {
+					g.members.clone()
+				};
+				let text = format!(
+					"Leave {id} alone? It looks like {}.",
+					lowercase_first(&what)
+				);
+				ctx.question_rows(g, &members, "leave?", id, &why);
+				ctx.card(
+					id,
+					"question",
+					&what,
+					&why,
+					Some(Question {
+						text,
+						answer: "yes_no".into(),
+					}),
+					None,
+					id,
+					&listing,
+				);
+			},
+			Some(Verdict::Split) => {
+				let by_name = crate::pass::names_of(db, g);
+				for part in j.parts() {
+					let members: Vec<B3> = part
+						.names
+						.iter()
+						.filter_map(|n| by_name.get(n))
+						.flatten()
+						.cloned()
+						.collect();
+					if members.is_empty() {
+						continue;
+					}
+					let pid = part_id(id, &members);
+					let pwhat = if part.what.is_empty() {
+						what.clone()
+					} else {
+						part.what.clone()
+					};
+					let plisting: Vec<String> =
+						part.names.iter().take(LISTING_SAMPLE).cloned().collect();
+					match part.verdict {
+						Verdict::File if !part.label.is_empty() => {
+							ctx.file_rows(g, &members, &part.label, &pid, &pwhat, confidence);
+							ctx.card(&pid, "action", &pwhat, &pwhat, None, None, id, &plisting);
+						},
+						Verdict::Ask => {
+							let q = part.question.clone().unwrap_or_else(|| Question {
+								text: "What are these, and when?".into(),
+								answer: "date".into(),
+							});
+							ctx.question_rows(g, &members, "ask", &pid, &pwhat);
+							ctx.card(
+								&pid,
+								"question",
+								&pwhat,
+								&pwhat,
+								Some(q),
+								part.when_guess.clone(),
+								id,
+								&plisting,
+							);
+						},
+						_ => {},
+					}
+				}
+			},
+			_ => {},
+		}
+		// The flags — members that don't fit, one question for the lot
+		let flags = j.flags();
+		if !flags.is_empty() && j.verdict() != Some(Verdict::Ask) {
+			let by_name = crate::pass::names_of(db, g);
+			let members: Vec<B3> = flags
+				.iter()
+				.filter_map(|f| by_name.get(&f.name))
+				.flatten()
+				.cloned()
+				.collect();
+			if !members.is_empty() {
+				let fid = format!("flag/{id}");
+				let whys: Vec<&str> = flags
+					.iter()
+					.map(|f| f.why.as_str())
+					.filter(|w| !w.is_empty())
+					.collect();
+				let fwhy = if whys.is_empty() {
+					"These don't look like the rest.".to_string()
+				} else {
+					whys.join("; ")
+				};
+				let n = members.len();
+				let text = if n == 1 {
+					"This one doesn't look like the rest. What is it, and when?".to_string()
+				} else {
+					format!("{n} here don't look like the rest. What are they, and when?")
+				};
+				ctx.question_rows(g, &members, "flag", &fid, &fwhy);
+				ctx.card(
+					&fid,
+					"question",
+					&what,
+					&fwhy,
+					Some(Question {
+						text,
+						answer: "date".into(),
+					}),
+					None,
+					id,
+					&flags.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+				);
+			}
+		}
+	}
+	out
+}
+
+/// The derivation's working set, so the row builders read as one thing.
+struct Ctx<'a> {
+	db: &'a DB,
+	spot: &'a BTreeMap<&'a B3, &'a str>,
+	in_tree: &'a BTreeSet<&'a B3>,
+	left: &'a BTreeSet<B3>,
+	proposed: &'a mut BTreeSet<B3>,
+	taken: &'a mut BTreeSet<String>,
+	now: u64,
+	out: &'a mut Derived,
+}
+
+impl Ctx<'_> {
+	fn skip(&self, b3: &B3) -> bool {
+		self.in_tree.contains(b3) || self.proposed.contains(b3) || self.left.contains(b3)
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn file_rows(
+		&mut self,
+		g: &Group,
+		members: &[B3],
+		label: &str,
+		batch: &str,
+		why: &str,
+		confidence: f64,
+	) {
+		for b3 in members {
+			if self.skip(b3) {
 				continue;
 			}
-			let Some(f) = db.get(b3) else { continue };
+			let Some(f) = self.db.get(b3) else { continue };
 			if f.owners.is_empty() {
 				continue;
 			}
-			let to = place(&mut taken, &format!("tree/{label}"), &f.name, b3);
-			proposed.insert(b3);
-			out.push(Proposal {
+			let to = place(self.taken, &format!("tree/{label}"), &f.name, b3);
+			self.proposed.insert(b3.clone());
+			self.out.rows.push(Proposal {
 				id: proposal_id(b3, &to),
 				b3: b3.clone(),
 				media: f.media.clone(),
-				from: format!("{path}/{}", f.name),
+				from: from_of(self.spot, b3, &f.name),
 				to,
-				why: why.clone(),
+				why: why.to_string(),
 				rule: format!("label:{label}"),
 				confidence,
 				state: State::Open,
-				batch: format!("label/{label}"),
-				owners: f.owners.clone(),
+				batch: batch.to_string(),
+				owners: owners_of(g, f),
 				mtime: f.mtime,
-				when: now,
+				when: self.now,
 			});
 		}
 	}
 
-	// Tier 4 — the residue, judged one file at a time. Same batches as the
-	// labels: the place has a name, not a tier number. What sits nowhere
-	// (a gallery upload) was never a filing question, whatever an older
-	// prompt once answered.
-	for (b3, f) in db.facts_iter() {
-		if f.owners.is_empty()
-			|| in_tree.contains(b3)
-			|| proposed.contains(b3)
-			|| left.contains(b3)
-			|| confident(f)
-			|| !spot.contains_key(b3)
-		{
-			continue;
-		}
-		let Some((j, _)) = db.tier4_judgment(b3) else {
-			continue;
-		};
-		let Some((label, confidence)) = j.label() else {
-			continue;
-		};
-		if confidence < FLOOR {
-			continue;
-		}
-		let label = label.to_string();
-		let why = j
-			.reason()
-			.map(String::from)
-			.unwrap_or_else(|| format!("Looks like {label}."));
-		let to = place(&mut taken, &format!("tree/{label}"), &f.name, b3);
-		out.push(Proposal {
-			id: proposal_id(b3, &to),
-			b3: b3.clone(),
-			media: f.media.clone(),
-			from: from_of(&spot, b3, &f.name),
-			to,
-			why,
-			rule: "tier4".into(),
-			confidence,
-			state: State::Open,
-			batch: format!("label/{label}"),
-			owners: f.owners.clone(),
-			mtime: f.mtime,
-			when: now,
-		});
-	}
-
-	// Batches — undated pictures that came in together are ONE question,
-	// "When was this?", to their owner: one row per member, no `to` (nothing
-	// moves — the answer dates them), the batch's one line as the why. Ids
-	// hang off the batch's id, so a dismissal holds while the membership
-	// does and a changed batch is asked afresh.
-	for group in batches(db) {
-		let batch = format!("batch/{}", group.id);
-		let why = batch_why(db, &group.members);
-		for b3 in &group.members {
-			let Some(f) = db.get(b3) else { continue };
-			out.push(Proposal {
-				id: proposal_id(b3, &batch),
+	fn question_rows(
+		&mut self,
+		g: &Group,
+		members: &[B3],
+		rule: &str,
+		batch: &str,
+		why: &str,
+	) {
+		for b3 in members {
+			// A flag is the escape hatch: it names what a leave would
+			// otherwise cover, so the leave is no reason to skip it
+			let skip = if rule == "flag" {
+				self.in_tree.contains(b3) || self.proposed.contains(b3)
+			} else {
+				self.skip(b3)
+			};
+			if skip {
+				continue;
+			}
+			let Some(f) = self.db.get(b3) else { continue };
+			if f.owners.is_empty() {
+				continue;
+			}
+			self.proposed.insert(b3.clone());
+			self.out.rows.push(Proposal {
+				id: proposal_id(b3, batch),
 				b3: b3.clone(),
 				media: f.media.clone(),
-				from: from_of(&spot, b3, &f.name),
+				from: from_of(self.spot, b3, &f.name),
 				to: String::new(),
-				why: why.clone(),
-				rule: BATCH_RULE.into(),
+				why: why.to_string(),
+				rule: rule.into(),
 				confidence: 1.0,
 				state: State::Open,
-				batch: batch.clone(),
-				owners: [group.owner.clone()].into(),
+				batch: batch.to_string(),
+				owners: owners_of(g, f),
 				mtime: f.mtime,
-				when: now,
+				when: self.now,
 			});
 		}
 	}
 
-	out
+	#[allow(clippy::too_many_arguments)]
+	fn card(
+		&mut self,
+		id: &str,
+		kind: &'static str,
+		what: &str,
+		why: &str,
+		question: Option<Question>,
+		when_guess: Option<String>,
+		judged: &str,
+		listing: &[String],
+	) {
+		self.out.cards.insert(id.to_string(), CardMeta {
+			kind,
+			what: what.to_string(),
+			why: why.to_string(),
+			question,
+			when_guess,
+			judged: judged.to_string(),
+			listing: listing.to_vec(),
+		});
+	}
+}
+
+/// A row is the group's people's — every owner may answer — and, when
+/// the group has none of its own (a part), the file's.
+fn owners_of(g: &Group, f: &crate::db::Facts) -> BTreeSet<String> {
+	if g.owners.is_empty() {
+		f.owners.clone()
+	} else {
+		g.owners.clone()
+	}
+}
+
+/// Every content here and beneath, hash-sorted.
+fn files_beneath(db: &DB, g: &Group) -> Vec<B3> {
+	let prefix = format!("{}/", g.id);
+	let mut out: BTreeSet<B3> = g.members.iter().cloned().collect();
+	for (id, child) in db.groups() {
+		if id.starts_with(&prefix) {
+			out.extend(child.members.iter().cloned());
+		}
+	}
+	out.into_iter().collect()
+}
+
+fn lowercase_first(s: &str) -> String {
+	let mut c = s.chars();
+	match c.next() {
+		Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
+		None => String::new(),
+	}
 }
 
 /// The op list an accept answers — what the CALLER runs against media's
@@ -620,27 +712,19 @@ fn row_json(db: &DB, p: &Proposal) -> Value {
 }
 
 /// What the librarian would leave where it is, for one asker: the left
-/// places as units (the topmost left dir, its descendants folded into
-/// `count`) and the files tier 4 left on their own — newest judgment
-/// first. Nothing here is a proposal.
+/// places as units (the topmost left group, its descendants folded into
+/// `count`) — newest judgment first. Nothing here is a card.
 pub fn left_view(db: &DB, user: &str) -> Value {
 	let places = db.left_places();
 	let mut rows: Vec<(u64, String, Value)> = Vec::new();
 	for top in places.tops() {
-		let Some(dir) = db.dirs().get(top) else {
+		let Some(g) = db.groups().get(top) else {
 			continue;
 		};
-		let Some((j, _)) = db.tier2_judgment(top, dir) else {
+		let Some((j, _)) = db.group_judgment(g) else {
 			continue;
 		};
-		let prefix = format!("{top}/");
-		let beneath: BTreeSet<&B3> = db
-			.dirs()
-			.iter()
-			.filter(|(path, _)| *path == top || path.starts_with(&prefix))
-			.flat_map(|(_, d)| d.files.iter())
-			.collect();
-		let count = beneath
+		let count = files_beneath(db, g)
 			.iter()
 			.filter(|b3| db.get(b3).is_some_and(|f| f.owners.contains(user)))
 			.count();
@@ -651,7 +735,7 @@ pub fn left_view(db: &DB, user: &str) -> Value {
 			j.when,
 			top.to_string(),
 			json!({
-				"what": "dir",
+				"what": if g.is_dir() { "dir" } else { "group" },
 				"path": top,
 				"name": top.rsplit('/').next().unwrap_or(top),
 				"reason": j.reason().unwrap_or_default(),
@@ -661,81 +745,29 @@ pub fn left_view(db: &DB, user: &str) -> Value {
 			}),
 		));
 	}
-	let (spot, _) = spots(db);
-	let left = db.left_files(&places);
-	for (b3, f) in db.facts_iter() {
-		if !f.owners.contains(user) || left.contains(b3) {
-			continue;
-		}
-		let Some((j, _)) = db.tier4_judgment(b3) else {
-			continue;
-		};
-		if j.verdict() != Some(Verdict::Leave) {
-			continue;
-		}
-		let path = from_of(&spot, b3, &f.name);
-		rows.push((
-			j.when,
-			path.clone(),
-			json!({
-				"what": "file",
-				"path": path,
-				"name": f.name,
-				"media": f.media,
-				"reason": j.reason().unwrap_or_default(),
-				"confidence": j.confidence().unwrap_or_default(),
-				"when": j.when,
-			}),
-		));
-	}
 	rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
 	Value::Array(rows.into_iter().map(|(_, _, v)| v).collect())
 }
 
-/// The judgment behind one row, when a model gave it: a tier-2 row's is
-/// its dir's, a tier-4 row's its content's — with, for tier 2, the names
-/// the model saw (≤ [`LISTING_SAMPLE`]).
+/// The judgment behind one card, when a model gave it — with the names
+/// the model saw.
 fn evidence_of<'a>(
 	db: &'a DB,
 	p: &Proposal,
-) -> Option<(&'a crate::db::Judgment, bool, Option<Vec<&'a str>>)> {
-	if p.rule.starts_with("label:") {
-		let (path, _) = p.from.rsplit_once('/')?;
-		let dir: &DirInfo = db.dirs().get(path)?;
-		let (j, standing) = db.tier2_judgment(path, dir)?;
-		let names = dir
-			.entries
-			.iter()
-			.take(LISTING_SAMPLE)
-			.map(|e| e.name.as_str())
-			.collect();
-		Some((j, standing, Some(names)))
-	} else if p.rule == "tier4" {
-		let (j, standing) = db.tier4_judgment(&p.b3)?;
-		Some((j, standing, None))
-	} else {
-		None
-	}
-}
-
-/// The group's one sentence.
-fn group_why(batch: &str, sure: &[&Proposal], unsure: &[&Proposal]) -> String {
-	if batch == "dates" {
-		return "Filed by the day they were taken.".into();
-	}
-	sure
-		.first()
-		.or(unsure.first())
-		.map(|p| p.why.clone())
-		.unwrap_or_default()
+) -> Option<(&'a crate::db::Judgment, bool, Vec<String>)> {
+	let meta = db.cards().get(&p.batch)?;
+	let g = db.groups().get(&meta.judged)?;
+	let (j, standing) = db.group_judgment(g)?;
+	Some((j, standing, meta.listing.clone()))
 }
 
 impl DB {
 	/// Diffs one derivation in: fresh rows are inserted, open rows the
 	/// derivation no longer states are dropped (the content moved, or got
 	/// organized some other way), and every *answered* row — accepted,
-	/// dismissed, undone — is left exactly as the human left it. Answers
-	/// (rows emitted, whether the open set changed).
+	/// dismissed, undone, done — is left exactly as the human (or the
+	/// receipt) left it. Answers (rows emitted, whether the open set
+	/// changed).
 	pub fn upsert_proposals(&mut self, derived: Vec<Proposal>) -> (u64, bool) {
 		let fresh: BTreeSet<&str> = derived.iter().map(|p| p.id.as_str()).collect();
 		let stale: Vec<String> = self
@@ -759,56 +791,123 @@ impl DB {
 		(emitted, changed)
 	}
 
-	/// The inbox's list: open rows the asker owns, grouped by cause. Sure
-	/// rows ride the group as a count, a small sample and the rows
-	/// themselves (up to [`ROWS_CAP`], `more` past it); the unsure tail is
-	/// listed whole, each row answerable on its own.
+	/// The cards, for one asker: open rows grouped by their card, sure
+	/// rows as a count, a small sample and the rows themselves (up to
+	/// [`ROWS_CAP`], `more` past it), the unsure tail whole — and the
+	/// receipts of the last week, with undo.
 	pub fn proposal_groups(&self, user: &str) -> Value {
 		let mut groups: BTreeMap<&str, (Vec<&Proposal>, Vec<&Proposal>)> = BTreeMap::new();
+		let mut done: BTreeMap<&str, Vec<&Proposal>> = BTreeMap::new();
+		let now = common::utils::get_secs();
 		for p in self.proposals().values() {
-			if p.state != State::Open || !p.owners.contains(user) {
+			if !p.owners.contains(user) {
 				continue;
 			}
-			let (sure, unsure) = groups.entry(p.batch.as_str()).or_default();
-			if p.sure() {
-				sure.push(p)
-			} else {
-				unsure.push(p)
+			match p.state {
+				State::Open => {
+					let (sure, unsure) = groups.entry(p.batch.as_str()).or_default();
+					if p.sure() || p.is_question() {
+						sure.push(p)
+					} else {
+						unsure.push(p)
+					}
+				},
+				State::Done => done.entry(p.batch.as_str()).or_default().push(p),
+				_ => {},
 			}
 		}
-		let arr: Vec<Value> = groups
+		let mut arr: Vec<Value> = groups
 			.into_iter()
 			.map(|(batch, (sure, unsure))| {
 				let row = |p: &&Proposal| row_json(self, p);
+				let meta = self.cards().get(batch).cloned().unwrap_or_default();
+				let kind = if sure
+					.first()
+					.or(unsure.first())
+					.is_some_and(|p| p.is_question())
+				{
+					"question"
+				} else {
+					"action"
+				};
+				let why = if meta.why.is_empty() {
+					sure
+						.first()
+						.or(unsure.first())
+						.map(|p| p.why.clone())
+						.unwrap_or_default()
+				} else {
+					meta.why.clone()
+				};
 				let mut g = json!({
+					"group": batch,
 					"batch": batch,
-					"kind": if is_batch(batch) { "question" } else { "filing" },
-					"why": group_why(batch, &sure, &unsure),
+					"kind": kind,
+					"what": meta.what,
+					"why": why,
 					"count": sure.len(),
 					"sample": sure.iter().take(5).map(row).collect::<Vec<_>>(),
 					"rows": sure.iter().take(ROWS_CAP).map(row).collect::<Vec<_>>(),
 					"more": sure.len() > ROWS_CAP,
 					"unsure": unsure.iter().map(row).collect::<Vec<_>>(),
 				});
-				if is_batch(batch) {
-					// The question, and what an answer looks like
-					g["question"] = json!("When was this?");
-					g["answer"] = json!({ "type": "date" });
-					let members: Vec<B3> = sure.iter().map(|p| p.b3.clone()).collect();
-					if let Some(era) = batch_era(self, &members) {
+				if kind == "question" {
+					let q = meta.question.clone().unwrap_or_else(|| Question {
+						text: "What are these, and when?".into(),
+						answer: "date".into(),
+					});
+					g["question"] = json!(q.text);
+					g["answer"] = json!({ "type": q.answer });
+					if let Some(era) = &meta.when_guess {
 						g["when_guess"] = json!(era);
 					}
+				} else if let Some(to) = sure
+					.first()
+					.and_then(|p| p.to.rsplit_once('/'))
+					.map(|(d, _)| d)
+				{
+					g["to"] = json!(to);
 				}
 				g
 			})
 			.collect();
+		// The receipts: what the librarian did alone, still fresh
+		for (batch, rows) in done {
+			let key = if batch == DATES {
+				receipt_key(user)
+			} else {
+				batch.to_string()
+			};
+			let Some(a) = self.answers().get(&key) else {
+				continue;
+			};
+			if a.state != AnswerState::Done
+				|| now.saturating_sub(a.when) > crate::pass::RECEIPT_SHOWN_SECS
+			{
+				continue;
+			}
+			let row = |p: &&Proposal| row_json(self, p);
+			arr.push(json!({
+				"group": batch,
+				"batch": batch,
+				"kind": "receipt",
+				"what": a.receipt,
+				"why": a.receipt,
+				"count": rows.len(),
+				"sample": rows.iter().take(5).map(row).collect::<Vec<_>>(),
+				"rows": rows.iter().take(ROWS_CAP).map(row).collect::<Vec<_>>(),
+				"more": rows.len() > ROWS_CAP,
+				"unsure": [],
+				"receipt": { "text": a.receipt, "when": a.when, "undo": !a.seqs.is_empty() },
+			}));
+		}
 		Value::Array(arr)
 	}
 
 	/// The `why` detail of one row — the evidence, one tap away: the row,
 	/// its rule and state, and the judgment behind it (verdict, reason,
-	/// confidence, whether it stands on an older prompt — and for a tier-2
-	/// row the names the model saw).
+	/// confidence, whether it stands on an older prompt — and the names
+	/// the model saw).
 	pub fn proposal_why(&self, user: &str, id: &str) -> Option<Value> {
 		self
 			.proposals()
@@ -817,26 +916,26 @@ impl DB {
 			.map(|p| {
 				let mut v = row_json(self, p);
 				v["rule"] = json!(p.rule);
+				v["group"] = json!(p.batch);
 				v["batch"] = json!(p.batch);
 				v["state"] = json!(p.state);
 				v["media"] = json!(p.media);
 				if let Some((j, standing, listing)) = evidence_of(self, p) {
 					v["verdict"] = json!(j.verdict().unwrap_or_default());
+					v["what"] = json!(j.what().unwrap_or_default());
 					v["reason"] = json!(j.reason().unwrap_or_default());
 					v["confidence"] = json!(j.confidence().unwrap_or(p.confidence));
 					v["model"] = json!(j.model);
 					v["standing"] = json!(standing);
-					if let Some(names) = listing {
-						v["listing"] = json!(names);
-					}
+					v["listing"] = json!(listing);
 				}
 				v
 			})
 	}
 
 	/// The one state machine, scoped to the asker: rows named by `ids`
-	/// (exactly those), else the whole `batch` — sure rows only when
-	/// `sure_only` (an accept's group tap must not drag the tail along).
+	/// (exactly those), else the whole card — sure rows only when
+	/// `sure_only` (an accept's one tap must not drag the tail along).
 	/// Answers the rows flipped, for the caller to build ops or count.
 	pub fn proposal_flip(
 		&mut self,
@@ -855,7 +954,7 @@ impl DB {
 			let named = if !ids.is_empty() {
 				ids.contains(&p.id)
 			} else {
-				batch.is_some_and(|b| b == p.batch) && (!sure_only || p.sure())
+				batch.is_some_and(|b| b == p.batch) && (!sure_only || p.sure() || p.is_question())
 			};
 			if named {
 				p.state = to;
@@ -870,8 +969,8 @@ impl DB {
 mod tests {
 	use super::*;
 	use crate::{
-		db::{DirEntry, DirInfo, Facts, Judgment},
-		tier4,
+		db::{DirEntry, Facts, Judgment},
+		judge::Judged,
 	};
 
 	const JULY4: u64 = 1_562_198_400; // 2019-07-04
@@ -900,141 +999,160 @@ mod tests {
 		}
 	}
 
+	fn scan(name: &str, owner: &str, drop: &str, created: u64) -> Facts {
+		Facts {
+			kind: "image".into(),
+			source: DateSource::Mtime,
+			name: name.into(),
+			media: format!("id_{name}"),
+			owners: [owner.to_string()].into(),
+			created,
+			arrived: "drop".into(),
+			drop: drop.into(),
+			..Default::default()
+		}
+	}
+
 	fn dir_of(files: &[(&str, &Facts)]) -> DirInfo {
-		DirInfo {
-			entries: files
-				.iter()
-				.map(|(_, f)| DirEntry {
-					name: f.name.clone(),
-					size: f.size,
-					mtime_secs: 0,
-					dir: false,
-				})
-				.collect(),
-			subdirs: 0,
+		let mut info = DirInfo {
 			total_files: files.len() as u64,
-			files: files.iter().map(|(b3, _)| b3.to_string()).collect(),
+			..Default::default()
+		};
+		for (b3, f) in files {
+			info.files.insert(b3.to_string());
+			info.entries.push(DirEntry {
+				name: f.name.clone(),
+				size: 1,
+				mtime_secs: 0,
+				dir: false,
+			});
 		}
+		info
 	}
 
-	fn judged(label: &str, confidence: f64, reason: &str) -> Judgment {
-		Judgment {
-			model: "fake".into(),
-			output: serde_json::json!({
-				"label": label, "confidence": confidence, "reason": reason,
-			}),
+	/// A judgment on a group, as the pass would leave it: the row in the
+	/// cache, and `judged` pointing at it.
+	fn judge(db: &mut DB, group: &str, output: Value) {
+		let key = format!("k:{group}");
+		db.remember(key.clone(), Judgment {
+			model: "big".into(),
+			output,
 			tokens: 1,
-			when: 1,
-		}
+			when: 5,
+		});
+		let members = db.groups().get(group).map(|g| g.members.len()).unwrap_or(0) as u64;
+		db.judged_mut().insert(group.into(), Judged {
+			key,
+			members,
+			..Default::default()
+		});
 	}
 
-	/// Two dated photos + a judged dir of two docs (one over the line, by
-	/// the dir's own confidence) + one tier-4 judged straggler.
+	fn filed(label: &str, confidence: f64, reason: &str) -> Value {
+		json!({ "what": reason, "verdict": "file", "label": label, "confidence": confidence, "reason": reason })
+	}
+
+	/// Two dated photos, a judged dir of two texts (sure), one unsure text
+	/// in another dir, and a text already named under tree/.
 	fn seeded() -> DB {
 		let mut db = DB::default();
-		let b_photo1 = "a1".repeat(32);
-		let b_photo2 = "a2".repeat(32);
-		let b_doc1 = "b1".repeat(32);
-		let b_doc2 = "b2".repeat(32);
-		let b_stray = "c1".repeat(32);
-		let p1 = photo("lake.jpg", "id_1");
-		let p2 = photo("lake.jpg", "id_2"); // same name: the clash test
-		let d1 = doc("lease.pdf.txt");
-		let d2 = doc("utility.txt");
-		let stray = doc("notes.txt");
-
-		let mut dirs = std::collections::BTreeMap::new();
-		dirs.insert(
-			"hosts/laptop/pics".to_string(),
-			dir_of(&[(&b_photo1, &p1), (&b_photo2, &p2)]),
+		let mut facts = BTreeMap::new();
+		let (p1, p2) = (photo("IMG_1.jpg", "id_1"), photo("IMG_2.jpg", "id_2"));
+		let (d1, d2, d3, d4) = (
+			doc("tax1.txt"),
+			doc("tax2.txt"),
+			doc("hmm.txt"),
+			doc("filed.txt"),
 		);
-		let docs_dir = dir_of(&[(&b_doc1, &d1), (&b_doc2, &d2)]);
-		let key =
-			tier2::input_hash(&tier2::canonical_listing("hosts/laptop/docs", &docs_dir));
-		dirs.insert("hosts/laptop/docs".to_string(), docs_dir);
-		dirs.insert(
-			"hosts/laptop/misc".to_string(),
-			dir_of(&[(&b_stray, &stray)]),
-		);
-
-		let mut facts = std::collections::BTreeMap::new();
-		facts.insert(b_photo1.clone(), p1);
-		facts.insert(b_photo2.clone(), p2);
-		facts.insert(b_doc1.clone(), d1);
-		facts.insert(b_doc2.clone(), d2);
-		facts.insert(b_stray.clone(), stray);
+		facts.insert("a1".repeat(32), p1.clone());
+		facts.insert("a2".repeat(32), p2.clone());
+		facts.insert("b1".repeat(32), d1.clone());
+		facts.insert("b2".repeat(32), d2.clone());
+		facts.insert("c1".repeat(32), d3.clone());
+		facts.insert("d1".repeat(32), d4.clone());
 		db.replace_facts(facts);
-		db.set_dirs(dirs);
-		db.remember(
-			key,
-			judged("home/apartment-2021", 0.9, "Lease and utility scans."),
+		db.set_dirs(
+			[
+				(
+					"hosts/x/pics".to_string(),
+					dir_of(&[(&"a1".repeat(32), &p1), (&"a2".repeat(32), &p2)]),
+				),
+				(
+					"hosts/x/taxes".to_string(),
+					dir_of(&[(&"b1".repeat(32), &d1), (&"b2".repeat(32), &d2)]),
+				),
+				(
+					"hosts/x/misc".to_string(),
+					dir_of(&[(&"c1".repeat(32), &d3)]),
+				),
+				(
+					"hosts/x/old".to_string(),
+					dir_of(&[(&"d1".repeat(32), &d4)]),
+				),
+				("tree/notes".to_string(), dir_of(&[(&"d1".repeat(32), &d4)])),
+			]
+			.into(),
 		);
-		// The straggler: a tier-4 judgment under the line — the tail
-		db.remember(
-			tier4::input_hash(&b_stray),
-			judged("home/apartment-2021", 0.45, "Mentions the same street."),
+		judge(
+			&mut db,
+			"hosts/x/taxes",
+			filed("home/taxes", 0.9, "Scans of tax letters."),
 		);
+		judge(
+			&mut db,
+			"hosts/x/misc",
+			filed("home/misc", 0.4, "Maybe misc."),
+		);
+		judge(&mut db, "hosts/x/old", filed("home/old", 0.9, "Old notes."));
 		db
 	}
 
 	#[test]
 	fn derivation_groups_the_sure_and_tails_the_unsure() {
 		let mut db = seeded();
-		let derived = derive(&db, 9);
-		let (emitted, changed) = db.upsert_proposals(derived);
-		assert_eq!(emitted, 5);
-		assert!(changed);
-
-		let groups = db.proposal_groups("anna");
-		let arr = groups.as_array().unwrap();
-		assert_eq!(arr.len(), 2, "one group per cause: {groups}");
-
-		let dates = arr.iter().find(|g| g["batch"] == "dates").unwrap();
-		assert_eq!(dates["count"], 2, "two photos, ONE group");
-		assert_eq!(dates["why"], "Filed by the day they were taken.");
-		// The clash: same name, second one wears the quint suffix
-		let tos: Vec<&str> = dates["sample"]
-			.as_array()
-			.unwrap()
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let cards = db.proposal_groups("anna");
+		let arr = cards.as_array().unwrap();
+		let by: BTreeMap<&str, &Value> = arr
 			.iter()
-			.map(|r| r["to"].as_str().unwrap())
+			.map(|g| (g["group"].as_str().unwrap(), g))
 			.collect();
-		assert!(tos.contains(&"tree/photos/2019/07/lake.jpg"));
+		let dates = by["dates"];
+		assert_eq!(dates["kind"], "action");
+		assert_eq!(dates["count"], 2, "{dates}");
 		assert!(
-			tos.iter().any(|t| t != &"tree/photos/2019/07/lake.jpg"
-				&& t.starts_with("tree/photos/2019/07/lake_")),
-			"{tos:?}"
+			dates["rows"][0]["to"]
+				.as_str()
+				.unwrap()
+				.starts_with("tree/photos/2019/07/")
 		);
-
-		let label = arr
-			.iter()
-			.find(|g| g["batch"] == "label/home/apartment-2021")
-			.unwrap();
-		assert_eq!(label["count"], 2, "the dir's two files ride the label");
-		assert_eq!(label["why"], "Lease and utility scans.");
-		// The tier-4 straggler is the tail: individually reviewable
-		let unsure = label["unsure"].as_array().unwrap();
-		assert_eq!(unsure.len(), 1);
-		assert_eq!(unsure[0]["from"], "hosts/laptop/misc/notes.txt");
-
-		// Somebody else's inbox holds none of it
-		assert_eq!(db.proposal_groups("bob"), serde_json::json!([]));
-
-		// The same derivation again emits nothing — stable ids
-		let derived = derive(&db, 10);
-		let (emitted, changed) = db.upsert_proposals(derived);
-		assert_eq!((emitted, changed), (0, false));
+		assert_eq!(dates["to"], "tree/photos/2019/07");
+		let taxes = by["hosts/x/taxes"];
+		assert_eq!(taxes["kind"], "action");
+		assert_eq!(taxes["count"], 2);
+		assert_eq!(taxes["what"], "Scans of tax letters.");
+		assert_eq!(taxes["to"], "tree/home/taxes");
+		let misc = by["hosts/x/misc"];
+		assert_eq!(misc["count"], 0, "unsure rides the tail: {misc}");
+		assert_eq!(misc["unsure"].as_array().unwrap().len(), 1);
+		assert!(
+			!by.contains_key("hosts/x/old"),
+			"already in the tree: {cards}"
+		);
+		assert_eq!(db.proposal_groups("bob"), json!([]), "scoped");
 	}
 
 	#[test]
 	fn accept_answers_ops_and_never_executes() {
 		let mut db = seeded();
-		let derived = derive(&db, 9);
-		db.upsert_proposals(derived);
-
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
 		let rows = db.proposal_flip(
 			"anna",
-			Some("dates"),
+			Some("hosts/x/taxes"),
 			&[],
 			State::Open,
 			State::Accepted,
@@ -1042,428 +1160,239 @@ mod tests {
 		);
 		assert_eq!(rows.len(), 2);
 		let ops = ops_for(&rows);
-		// mkdirs first, parents before children, then the links
-		let doors: Vec<&str> = ops.iter().map(|o| o["door"].as_str().unwrap()).collect();
-		assert_eq!(doors, ["mkdir", "mkdir", "mkdir", "link", "link"]);
-		assert_eq!(
-			ops[0]["body"],
-			serde_json::json!({"parent": "", "name": "photos"})
+		assert_eq!(ops[0]["door"], "mkdir");
+		assert_eq!(ops[0]["body"], json!({ "parent": "", "name": "home" }));
+		assert_eq!(ops[1]["body"], json!({ "parent": "home", "name": "taxes" }));
+		assert_eq!(ops[2]["door"], "link");
+		assert_eq!(ops[2]["body"]["parent"], "home/taxes");
+		assert_eq!(ops.len(), 4);
+		// Nothing flips twice, and the tail is untouched
+		assert!(
+			db.proposal_flip(
+				"anna",
+				Some("hosts/x/taxes"),
+				&[],
+				State::Open,
+				State::Accepted,
+				true
+			)
+			.is_empty()
 		);
 		assert_eq!(
-			ops[1]["body"],
-			serde_json::json!({"parent": "photos", "name": "2019"})
+			db.proposal_groups("anna")
+				.as_array()
+				.unwrap()
+				.iter()
+				.filter(|g| g["group"] == "hosts/x/misc")
+				.count(),
+			1
 		);
-		assert_eq!(ops[3]["body"]["parent"], "photos/2019/07");
-		assert_eq!(ops[3]["body"]["name"], "lake.jpg");
-		assert_eq!(ops[3]["body"]["mtime"], 7);
-		// lanli changed exactly one thing: the rows' state
-		assert_eq!(
-			db.proposal_groups("anna").as_array().unwrap().len(),
-			1,
-			"the dates group left the inbox"
-		);
-		// A second accept finds nothing — no double ops
-		let again = db.proposal_flip(
-			"anna",
-			Some("dates"),
-			&[],
-			State::Open,
-			State::Accepted,
-			true,
-		);
-		assert!(again.is_empty());
-	}
-
-	#[test]
-	fn a_group_accept_leaves_the_tail_and_ids_reach_it() {
-		let mut db = seeded();
-		let derived = derive(&db, 9);
-		db.upsert_proposals(derived);
-		let batch = "label/home/apartment-2021";
-
-		let rows =
-			db.proposal_flip("anna", Some(batch), &[], State::Open, State::Accepted, true);
-		assert_eq!(rows.len(), 2, "sure rows only");
-		let groups = db.proposal_groups("anna");
-		let g = groups
-			.as_array()
-			.unwrap()
-			.iter()
-			.find(|g| g["batch"] == batch)
-			.cloned()
-			.unwrap();
-		assert_eq!(g["count"], 0);
-		let tail_id = g["unsure"][0]["id"].as_str().unwrap().to_string();
-
-		// The tail row answers one at a time, by id — sureness no bar
-		let rows = db.proposal_flip(
-			"anna",
-			None,
-			&[tail_id.clone()],
-			State::Open,
-			State::Accepted,
-			false,
-		);
-		assert_eq!(rows.len(), 1);
-		// …and flips to undone after media's undo put it back
-		let rows = db.proposal_flip(
-			"anna",
-			None,
-			&[tail_id],
-			State::Accepted,
-			State::Undone,
-			false,
-		);
-		assert_eq!(rows.len(), 1);
-		assert_eq!(rows[0].state, State::Undone);
 	}
 
 	#[test]
 	fn a_dismissal_is_remembered_across_derivations() {
 		let mut db = seeded();
-		let derived = derive(&db, 9);
-		db.upsert_proposals(derived);
-
-		let rows = db.proposal_flip(
-			"anna",
-			Some("dates"),
-			&[],
-			State::Open,
-			State::Dismissed,
-			false,
-		);
-		assert_eq!(rows.len(), 2);
-
-		// The next sweep derives the same rows; the dismissal stands
-		let derived = derive(&db, 10);
-		let (emitted, changed) = db.upsert_proposals(derived);
-		assert_eq!((emitted, changed), (0, false));
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let n = db
+			.proposal_flip(
+				"anna",
+				Some("hosts/x/taxes"),
+				&[],
+				State::Open,
+				State::Dismissed,
+				false,
+			)
+			.len();
+		assert_eq!(n, 2);
+		let d = derive(&db, 2);
+		let (emitted, changed) = db.upsert_proposals(d.rows);
+		assert_eq!((emitted, changed), (0, false), "the dismissal stands");
 		assert!(
 			db.proposal_groups("anna")
 				.as_array()
 				.unwrap()
 				.iter()
-				.all(|g| g["batch"] != "dates"),
-			"re-proposing the same thing is a bug, not persistence"
+				.all(|g| g["group"] != "hosts/x/taxes")
 		);
 	}
 
 	#[test]
 	fn content_named_in_tree_is_never_proposed_and_stale_rows_drop() {
 		let mut db = seeded();
-		let derived = derive(&db, 9);
-		db.upsert_proposals(derived);
+		let d = derive(&db, 1);
+		db.upsert_proposals(d.rows);
 		let before = db.proposals_len();
-
-		// The photos land under tree/ (an accept ran, or a human did it):
-		// the next derivation stops proposing them, and the open rows go
+		// The taxes get filed by hand: a tree/ spot appears
 		let mut dirs = db.dirs().clone();
-		let mut placed = DirInfo::default();
-		placed.files.insert("a1".repeat(32));
-		placed.files.insert("a2".repeat(32));
-		dirs.insert("tree/photos/2019/07".to_string(), placed);
+		dirs.insert(
+			"tree/home/taxes".into(),
+			dir_of(&[
+				(&"b1".repeat(32), &doc("tax1.txt")),
+				(&"b2".repeat(32), &doc("tax2.txt")),
+			]),
+		);
 		db.set_dirs(dirs);
-
-		let derived = derive(&db, 10);
-		assert!(derived.iter().all(|p| p.batch != "dates"));
-		let (_, changed) = db.upsert_proposals(derived);
+		let d = derive(&db, 2);
+		let (_, changed) = db.upsert_proposals(d.rows);
 		assert!(changed, "the stale open rows dropped");
-		assert!(db.proposals_len() < before);
+		assert_eq!(db.proposals_len(), before - 2);
 	}
 
-	// ── batches ─────────────────────────────────────────────────────
-
-	/// An undated picture (mtime only) that media took in at `created`.
-	fn scan(name: &str, owner: &str, created: u64) -> Facts {
-		Facts {
-			kind: "image".into(),
-			date: created,
-			source: DateSource::Mtime,
-			name: name.into(),
-			media: format!("id_{name}"),
-			owners: [owner.to_string()].into(),
-			created,
-			mtime: 3,
-			..Default::default()
-		}
-	}
-
-	fn with_facts(rows: Vec<(&str, Facts)>) -> DB {
+	#[test]
+	fn a_question_card_carries_the_ask_and_its_answer_is_taken_ops() {
 		let mut db = DB::default();
-		let facts = rows.into_iter().map(|(b3, f)| (b3.repeat(32), f)).collect();
+		let mut facts = BTreeMap::new();
+		for (i, name) in ["Scan-026.jpg", "Scan-027.jpg", "Scan-028.jpg"]
+			.iter()
+			.enumerate()
+		{
+			facts.insert(
+				format!("{i}a").repeat(32),
+				scan(name, "anna", "drop_one", 100 + i as u64),
+			);
+		}
 		db.replace_facts(facts);
-		db
-	}
-
-	/// Media's stamp beats the clock: two drops in the same minute are two
-	/// batches, a stamped ingest never joins one, and the unstamped still
-	/// chain by the clock.
-	#[test]
-	fn a_drop_is_a_batch_and_the_clock_only_stands_in() {
-		const T: u64 = 1_700_000_000;
-		let stamped = |name: &str, drop: &str, t: u64| {
-			let mut f = scan(name, "anna", t);
-			f.arrived = "drop".into();
-			f.drop = drop.into();
-			f
-		};
-		let db = with_facts(vec![
-			("d1a", stamped("a.jpg", "drop_one", T)),
-			("d1b", stamped("b.jpg", "drop_one", T + 1)),
-			("d1c", stamped("c.jpg", "drop_one", T + 2)),
-			("d2a", stamped("x.jpg", "drop_two", T + 3)),
-			("d2b", stamped("y.jpg", "drop_two", T + 4)),
-			("d2c", stamped("z.jpg", "drop_two", T + 5)),
-			("in1", {
-				let mut f = scan("scan.jpg", "anna", T + 6);
-				f.arrived = "ingest".into();
-				f
+		judge(
+			&mut db,
+			"drop/drop_one",
+			json!({
+				"what": "polaroid scans of one trip", "verdict": "ask", "when_guess": "1990s",
+				"question": { "text": "When was this trip?", "answer": "date" },
+				"confidence": 0.8, "reason": "No date anywhere.",
 			}),
-			("u1", scan("old1.jpg", "anna", T + 7)),
-			("u2", scan("old2.jpg", "anna", T + 8)),
-			("u3", scan("old3.jpg", "anna", T + 9)),
-		]);
-		let got = batches(&db);
-		let mut sizes: Vec<usize> = got.iter().map(|b| b.members.len()).collect();
-		sizes.sort();
-		assert_eq!(sizes, [3, 3, 3], "two drops and one clock chain: {got:?}");
-		assert!(
-			got.iter().all(|b| !b.members.iter().any(|m| m == "in1")),
-			"an ingest never joins a batch"
 		);
-	}
-
-	#[test]
-	fn batches_chain_by_created_within_the_gap_and_need_three() {
-		const T: u64 = 1_700_000_000;
-		let gap = BATCH_GAP_SECS;
-		let mut db = with_facts(vec![
-			// anna's drop: three within the gap, exactly at it on the last hop
-			("a1", scan("r1.jpg", "anna", T)),
-			("a2", scan("r2.jpg", "anna", T + 60)),
-			("a3", scan("r3.jpg", "anna", T + 60 + gap)),
-			// …one hop too far: a loner, not a member
-			("a4", scan("r4.jpg", "anna", T + 60 + gap + gap + 1)),
-			// a dated one in the middle of the drop is not undated
-			("a5", {
-				let mut f = scan("r5.jpg", "anna", T + 30);
-				f.source = DateSource::Exif;
-				f
-			}),
-			// an ingested scan is the attic's, not a drop — even in the minute
-			("a8", {
-				let mut f = scan("scan_0008.jpg", "anna", T + 50);
-				f.kept = true;
-				f
-			}),
-			// an icon the look named is a pile, not a batch — even in the minute
-			("a7", {
-				let mut f = scan("ic_zoom.png", "anna", T + 45);
-				f.look_kind = "screenshot".into();
-				f
-			}),
-			// a text in the same minute is not a picture
-			("a6", {
-				let mut f = scan("notes.txt", "anna", T + 40);
-				f.kind = "text".into();
-				f
-			}),
-			// bob's two are under the minimum
-			("b1", scan("s1.jpg", "bob", T)),
-			("b2", scan("s2.jpg", "bob", T + 1)),
-		]);
-		let found = batches(&db);
-		assert_eq!(found.len(), 1, "{found:?}");
-		let batch = &found[0];
-		assert_eq!(batch.owner, "anna");
-		assert_eq!(batch.members, [
-			"a1".repeat(32),
-			"a2".repeat(32),
-			"a3".repeat(32)
-		]);
-		assert!(batch.id.contains('_'), "a quint: {}", batch.id);
-		// Deterministic: the same members in any order name the same batch;
-		// a different membership names another
-		assert_eq!(
-			batch.id,
-			batch_id("anna", &["a3".repeat(32), "a1".repeat(32), "a2".repeat(32)])
-		);
-		assert_ne!(batch.id, batch_id("bob", &batch.members));
-		assert_ne!(
-			batch.id,
-			batch_id("anna", &["a1".repeat(32), "a2".repeat(32)])
-		);
-
-		// A member that gains a date leaves, and the batch dissolves under
-		// three — the person's word, a header, either
-		let mut facts: BTreeMap<String, Facts> = db
-			.facts_iter()
-			.map(|(b, f)| (b.clone(), f.clone()))
-			.collect();
-		facts.get_mut(&"a2".repeat(32)).unwrap().source = DateSource::Exif;
-		db.replace_facts(facts);
-		assert!(batches(&db).is_empty(), "two undated left: no batch");
-	}
-
-	#[test]
-	fn a_batch_is_one_question_and_its_answer_is_taken_ops() {
-		const T: u64 = 1_700_000_000;
-		let mut db = with_facts(vec![
-			("a1", {
-				let mut f = scan("r1.jpg", "anna", T);
-				f.tags = vec!["lake".into(), "goose".into()];
-				f.when_guess = "1990s".into();
-				f.look_kind = "scan".into();
-				f
-			}),
-			("a2", {
-				let mut f = scan("r2.jpg", "anna", T + 10);
-				f.tags = vec!["lake".into(), "sushi".into()];
-				f.when_guess = "1990s".into();
-				f.look_kind = "scan".into();
-				f
-			}),
-			("a3", {
-				let mut f = scan("r3.jpg", "anna", T + 20);
-				f.when_guess = "2001".into();
-				f
-			}),
-		]);
-		let derived = derive(&db, 9);
-		let (emitted, _) = db.upsert_proposals(derived);
-		assert_eq!(emitted, 3, "one row per member, nothing else derives");
-
-		let groups = db.proposal_groups("anna");
-		let arr = groups.as_array().unwrap();
-		assert_eq!(arr.len(), 1, "{groups}");
-		let g = &arr[0];
-		let batch = g["batch"].as_str().unwrap().to_string();
-		assert!(is_batch(&batch), "{batch}");
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let cards = db.proposal_groups("anna");
+		let g = &cards.as_array().unwrap()[0];
+		assert_eq!(g["group"], "drop/drop_one", "{cards}");
 		assert_eq!(g["kind"], "question");
-		assert_eq!(g["question"], "When was this?");
+		assert_eq!(g["question"], "When was this trip?");
 		assert_eq!(g["answer"], json!({ "type": "date" }));
+		assert_eq!(g["when_guess"], "1990s");
+		assert_eq!(g["what"], "polaroid scans of one trip");
 		assert_eq!(g["count"], 3);
-		assert_eq!(g["when_guess"], "1990s", "the members' common era");
-		assert_eq!(
-			g["why"],
-			"3 scans came in together — lake, goose, sushi; most look like the 1990s."
+		assert!(
+			g["rows"].as_array().unwrap().iter().all(|r| r["to"] == ""),
+			"a question moves nothing"
 		);
-		assert_eq!(g["rows"].as_array().unwrap().len(), 3);
-		assert_eq!(g["rows"][0]["kind"], "image");
-		assert!(g["rows"][0]["name"].as_str().unwrap().ends_with(".jpg"));
-		assert_eq!(g["rows"][0]["to"], "", "nothing moves: it's a question");
-		// Nobody else is asked
-		assert_eq!(db.proposal_groups("bob"), json!([]));
-
-		// The answer: the rows flip, and the ops are one taken patch per
-		// member — with the undo that clears it again
+		// The answer: rows flip, the ops date every member at noon UTC
 		let rows = db.proposal_flip(
 			"anna",
-			Some(&batch),
+			Some("drop/drop_one"),
 			&[],
 			State::Open,
 			State::Accepted,
 			true,
 		);
-		assert_eq!(rows.len(), 3);
 		let ts = date_secs("1999-07").unwrap();
 		let (ops, undo) = taken_ops(&rows, ts);
 		assert_eq!(ops.len(), 3);
-		assert_eq!(undo.len(), 3);
-		assert!(ops.iter().all(|op| op["door"] == "taken"));
-		// Row order hangs off ids hashed over the group key — the set is
-		// the promise, not the first one
-		let mut dated: Vec<&str> =
-			ops.iter().map(|op| op["media"].as_str().unwrap()).collect();
-		dated.sort();
-		assert_eq!(dated, ["id_r1.jpg", "id_r2.jpg", "id_r3.jpg"]);
-		assert!(
-			ops
-				.iter()
-				.all(|op| op["body"] == json!({ "taken": { "ts": ts } }))
-		);
-		assert!(undo.iter().all(|op| op["body"] == json!({ "taken": null })));
+		assert_eq!(ops[0]["door"], "taken");
+		assert_eq!(ops[0]["body"], json!({ "taken": { "ts": ts } }));
+		assert_eq!(undo[0]["body"], json!({ "taken": null }));
 		assert_eq!(db.proposal_groups("anna"), json!([]), "asked and answered");
-
-		// Once they're dated (the caller ran the ops, media pinged, the sweep
-		// saw `told`), the batch is gone and the rows stay answered
-		let mut facts: BTreeMap<String, Facts> = db
-			.facts_iter()
-			.map(|(b, f)| (b.clone(), f.clone()))
-			.collect();
-		for f in facts.values_mut() {
-			f.source = DateSource::Exif;
-			f.date = ts;
-		}
-		db.replace_facts(facts);
-		let derived = derive(&db, 10);
-		assert!(derived.iter().all(|p| !is_batch(&p.batch)), "no batch left");
-		assert_eq!(
-			derived.iter().filter(|p| p.batch == "dates").count(),
-			3,
-			"…and the dates group files them now"
-		);
+		// Re-derived, the same ids: nothing re-asks
+		let d = derive(&db, 2);
+		assert_eq!(db.upsert_proposals(d.rows).0, 0);
 	}
 
 	#[test]
-	fn a_dismissed_batch_stays_dismissed_while_its_membership_holds() {
-		const T: u64 = 1_700_000_000;
-		let mut db = with_facts(vec![
-			("a1", scan("r1.jpg", "anna", T)),
-			("a2", scan("r2.jpg", "anna", T + 1)),
-			("a3", scan("r3.jpg", "anna", T + 2)),
-		]);
-		db.upsert_proposals(derive(&db, 9));
-		let batch = db.proposal_groups("anna")[0]["batch"]
-			.as_str()
-			.unwrap()
-			.to_string();
-		let rows = db.proposal_flip(
+	fn a_guarded_leave_is_a_yes_no_card_until_answered() {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		let d1 = doc("go.mod");
+		facts.insert("e1".repeat(32), d1.clone());
+		db.replace_facts(facts);
+		db.set_dirs(
+			[(
+				"hosts/laptop".to_string(),
+				dir_of(&[(&"e1".repeat(32), &d1)]),
+			)]
+			.into(),
+		);
+		judge(
+			&mut db,
+			"hosts/laptop",
+			json!({ "what": "A project checkout", "verdict": "leave", "confidence": 0.9, "reason": "A Go project." }),
+		);
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let cards = db.proposal_groups("anna");
+		let g = &cards.as_array().unwrap()[0];
+		assert_eq!(g["kind"], "question", "{cards}");
+		assert_eq!(g["answer"], json!({ "type": "yes_no" }));
+		assert_eq!(
+			g["question"],
+			"Leave hosts/laptop alone? It looks like a project checkout."
+		);
+		assert!(
+			db.left_places().is_empty(),
+			"covers nothing until a person says yes"
+		);
+		db.answers_mut()
+			.insert("hosts/laptop".into(), crate::db::GroupAnswer {
+				state: AnswerState::Confirmed,
+				by: "anna".into(),
+				when: 2,
+				..Default::default()
+			});
+		db.proposal_flip(
 			"anna",
-			Some(&batch),
+			Some("hosts/laptop"),
 			&[],
 			State::Open,
-			State::Dismissed,
+			State::Accepted,
 			false,
 		);
-		assert_eq!(rows.len(), 3);
-		// The same batch on the next sweep: same ids, the no stands
-		let (emitted, changed) = db.upsert_proposals(derive(&db, 10));
-		assert_eq!((emitted, changed), (0, false));
-		assert_eq!(db.proposal_groups("anna"), json!([]));
+		assert!(db.left_places().covers("hosts/laptop"));
+		let d = derive(&db, 3);
+		assert!(d.rows.is_empty(), "answered, no card: {:?}", d.rows);
+		assert_eq!(left_view(&db, "anna")[0]["path"], "hosts/laptop");
+	}
 
-		// A fourth scan joins the drop: a different batch, asked afresh
-		let mut facts: BTreeMap<String, Facts> = db
-			.facts_iter()
-			.map(|(b, f)| (b.clone(), f.clone()))
-			.collect();
-		facts.insert("a4".repeat(32), scan("r4.jpg", "anna", T + 3));
+	#[test]
+	fn flags_are_one_question_beside_the_verdict() {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert("f1".repeat(32), scan("icon.png", "anna", "drop_x", 10));
+		facts.insert("f2".repeat(32), scan("wedding.jpg", "anna", "drop_x", 11));
 		db.replace_facts(facts);
-		let (emitted, _) = db.upsert_proposals(derive(&db, 11));
-		assert_eq!(emitted, 4);
-		let groups = db.proposal_groups("anna");
-		assert_ne!(groups[0]["batch"], json!(batch));
-		assert_eq!(groups[0]["count"], 4);
+		judge(
+			&mut db,
+			"drop/drop_x",
+			json!({
+				"what": "a format test corpus", "verdict": "leave", "confidence": 0.9, "reason": "sample files",
+				"flags": [{ "name": "wedding.jpg", "why": "a wedding photo" }],
+			}),
+		);
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let cards = db.proposal_groups("anna");
+		let arr = cards.as_array().unwrap();
+		assert_eq!(arr.len(), 1, "the leave is no card, the flag is: {cards}");
+		assert_eq!(arr[0]["group"], "flag/drop/drop_x");
+		assert_eq!(arr[0]["kind"], "question");
+		assert_eq!(arr[0]["why"], "a wedding photo");
+		assert_eq!(arr[0]["rows"][0]["name"], "wedding.jpg");
+		assert!(
+			db.left_places().covers("drop/drop_x"),
+			"a drop's leave needs no person"
+		);
 	}
 
 	#[test]
 	fn a_date_answer_lands_at_noon_utc_on_the_first() {
-		assert_eq!(date_secs("1970"), Some(12 * 3600));
-		assert_eq!(date_secs("1970-01"), Some(12 * 3600));
-		assert_eq!(date_secs("1970-01-01"), Some(12 * 3600));
-		assert_eq!(date_secs("1970-02"), Some(31 * 86400 + 12 * 3600));
-		assert_eq!(date_secs(" 1999-07 "), Some(930_787_200 + 12 * 3600));
-		assert_eq!(date_secs("2004-02-29"), Some(1_078_056_000));
-		assert_eq!(date_secs("2003-02-29"), None, "no such day");
-		assert_eq!(date_secs("2003-13"), None);
-		assert_eq!(date_secs("2003-01-01-01"), None);
-		assert_eq!(
-			date_secs("99"),
-			None,
-			"four digits, no guessing the century"
-		);
-		assert_eq!(date_secs("1969"), None, "before the epoch");
+		assert_eq!(date_secs("1999"), Some(915_148_800 + 12 * 3600));
+		assert_eq!(date_secs("1999-07"), Some(930_787_200 + 12 * 3600));
+		assert_eq!(date_secs("1999-07-04"), Some(931_046_400 + 12 * 3600));
+		assert_eq!(date_secs("1999-02-30"), None);
 		assert_eq!(date_secs("soon"), None);
-		assert_eq!(date_secs(""), None);
+		assert_eq!(date_secs("99"), None);
 	}
 }

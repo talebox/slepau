@@ -732,8 +732,26 @@ pub async fn media_patch(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
+	for_user: Option<Extension<crate::librarian::ForUser>>,
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, Response> {
+	// The librarian's hand (`librarian::for_user`) dates, and does nothing
+	// else: a name, a share or a tier is a person's to set
+	if for_user.is_some() {
+		let dates_only = media_patch.taken.is_some()
+			&& media_patch.name.is_none()
+			&& media_patch.shared.is_none()
+			&& media_patch.tier.is_none();
+		if !dates_only {
+			return Err(
+				(
+					StatusCode::FORBIDDEN,
+					"The librarian's hand sets dates, nothing else.",
+				)
+					.into_response(),
+			);
+		}
+	}
 	{
 		let db = db.read().unwrap();
 		db.get(id).ok_or(DbError::NotFound.into_response())?;
@@ -823,7 +841,7 @@ fn filename_from_disposition(value: &str) -> Option<String> {
 
 /// Percent-decodes UTF-8 (`%xx` → bytes, then lossy). No crate, no allocation
 /// beyond the one `String`.
-fn percent_decode_utf8(s: &str) -> String {
+pub(crate) fn percent_decode_utf8(s: &str) -> String {
 	fn hex(b: u8) -> Option<u8> {
 		match b {
 			b'0'..=b'9' => Some(b - b'0'),
@@ -1077,10 +1095,12 @@ pub async fn media_post(
 			meta,
 			taken,
 			// What it came in with: one drag-and-drop is one batch — what
-			// "came in together" means to the librarian
-			arrival: Some(crate::db::Arrival::dropped(crate::db::Arrival::batch_of(
-				&headers,
-			))),
+			// "came in together" means to the librarian — and, for a dropped
+			// folder, where in it this file sat
+			arrival: Some(
+				crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
+					.along(crate::db::Arrival::path_of(&headers)),
+			),
 			..Default::default()
 		},
 		user_claims.user.clone(),
@@ -1263,6 +1283,10 @@ mod tests {
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
 		let data = b"blob store landing".to_vec();
 
+		// A folder drop stamps the drop and the folder the file sat in
+		let mut headers = HeaderMap::new();
+		headers.insert("x-batch", "drop_1".parse().unwrap());
+		headers.insert("x-path", "Photos%202019/june".parse().unwrap());
 		let posted = media_post(
 			Extension(db.clone()),
 			Extension(tx_resource),
@@ -1270,7 +1294,7 @@ mod tests {
 			// and her upload tests count bytes by user
 			Extension(user("blob_lander")),
 			test_ip(),
-			HeaderMap::new(),
+			headers,
 			Body::from(data.clone()),
 		)
 		.await;
@@ -1282,6 +1306,10 @@ mod tests {
 			.pop()
 			.map(Media::from);
 		let media = media.expect("the upload made alice a record");
+		let arrival = media.arrival.as_ref().expect("a drop is stamped");
+		assert_eq!(arrival.how, crate::db::Arrived::Drop);
+		assert_eq!(arrival.batch, "drop_1");
+		assert_eq!(arrival.path, "Photos 2019/june");
 
 		let b3 = media.meta.b3().expect("records carry the full hash now");
 		assert_eq!(b3, BlobHash::from(blake3::hash(&data)));
@@ -1532,6 +1560,7 @@ mod tests {
 				Extension(db.clone()),
 				Extension(tx.clone()),
 				Extension(user("alice")),
+				None,
 				Json(p),
 			)
 		};
@@ -1625,6 +1654,7 @@ mod tests {
 					user: user.into(),
 					..Default::default()
 				}),
+				None,
 				Json(MediaPatch {
 					shared: Some(shared),
 					..Default::default()
@@ -1660,6 +1690,7 @@ mod tests {
 				Extension(db.clone()),
 				Extension(tx.clone()),
 				Extension(user("alice")),
+				None,
 				Json(p),
 			)
 		};

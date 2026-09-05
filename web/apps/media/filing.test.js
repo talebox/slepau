@@ -36,7 +36,7 @@ import {
 const batch = {
 	batch: "batch/babab_dabab",
 	kind: "question",
-	question: "When was this?",
+	question: "What are these, and when?",
 	count: 27,
 	when_guess: "1990s",
 	why: "27 scans came in together — a lake, a goose, sushi; most look like the 1990s.",
@@ -55,8 +55,8 @@ test("a question group counts its rows, and a strip splits wants from asks", () 
 	)
 	assert.deepEqual(split_count([...groups, batch]), { files: 3026, asks: 27 })
 	assert.deepEqual(split_count(undefined), { files: 0, asks: 0 })
-	assert.equal(group_title(batch), "When was this?")
-	assert.equal(group_title({ kind: "question" }), "When was this?")
+	assert.equal(group_title(batch), "What are these, and when?")
+	assert.equal(group_title({ kind: "question" }), "What are these, and when?")
 })
 
 test("the strip asks, wants, or both", () => {
@@ -106,23 +106,26 @@ test("a date is a year, a month or a day — tidied, or refused", () => {
 	assert.equal(when_of(""), null)
 	assert.equal(when_of(undefined), null)
 	assert.equal(when_of("1999-07-04T10:00"), "1999-07-04", "a timestamp reads as its day")
-	assert.equal(WHEN_HINT, "1999, July 1999, summer 1999, or July 4th 1999")
+	assert.equal(WHEN_HINT, "1999, July 1999, or July 4th 1999")
 })
 
-test("a batch's answer carries the date, and the note only when there is one", () => {
-	assert.deepEqual(batch_answer("batch/x", "1999-7"), {
-		batch: "batch/x",
+test("a card's answer carries the date, and the note only when there is one", () => {
+	assert.deepEqual(batch_answer("drop/x", "1999-7"), {
+		group: "drop/x",
+		batch: "drop/x",
 		answer: { date: "1999-07" },
 	})
-	assert.deepEqual(batch_answer("batch/x", "1999", "  Lake week with Ana  "), {
-		batch: "batch/x",
+	assert.deepEqual(batch_answer("drop/x", "1999", "  Lake week with Ana  "), {
+		group: "drop/x",
+		batch: "drop/x",
 		answer: { date: "1999", text: "Lake week with Ana" },
 	})
-	assert.deepEqual(batch_answer("batch/x", "1999", "   "), {
-		batch: "batch/x",
+	assert.deepEqual(batch_answer("drop/x", "1999", "   "), {
+		group: "drop/x",
+		batch: "drop/x",
 		answer: { date: "1999" },
 	})
-	assert.equal(batch_answer("batch/x", "soon"), null)
+	assert.equal(batch_answer("drop/x", "soon"), null)
 })
 
 test("taken ops are PATCHes on media, counted as dated, undone the same way", async () => {
@@ -171,7 +174,10 @@ test("taken ops are PATCHes on media, counted as dated, undone the same way", as
 const groups = [
 	{ batch: "dates", count: 3012, unsure: [] },
 	{
-		batch: "label/home/apartment-2021",
+		group: "hosts/laptop/flat",
+		batch: "hosts/laptop/flat",
+		kind: "action",
+		to: "tree/home/apartment-2021",
 		count: 12,
 		unsure: [{ id: "a" }, { id: "b" }],
 	},

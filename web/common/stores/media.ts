@@ -1,11 +1,23 @@
 import { fetchE, post_progress, disposition_for } from "../utils/network"
 import { batch_upload, bytes_to_pretty } from "../utils/utils"
+import notifications from "./notifications"
+import { setStatus } from "./status"
 
 /** A drop's id — unique enough for one person's uploads, readable in a log. */
 const drop_id = () =>
 	`drop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-import notifications from "./notifications"
-import { setStatus } from "./status"
+
+/**
+ * One thing to upload: a bare `File`, or a file with where it sat —
+ * `{file, path}`, `path` the directory relative to the drop root with the
+ * dropped folder's own name first (`Photos 2019/june`), `""` when dropped
+ * bare (`apps/media/drop_paths.js` derives it). The path rides as `X-Path`,
+ * percent-encoded UTF-8; a bare file sends none.
+ */
+type Drop = File | { file: File; path?: string }
+const drop_of = (v: Drop) => ("file" in v ? v : { file: v, path: "" })
+const path_headers = (path?: string) =>
+	path ? { "X-Path": encodeURIComponent(path) } : {}
 
 let notification_id
 
@@ -24,12 +36,15 @@ const media = {
 		),
 	// One drop is one batch: its id rides every file of it (`X-Batch`), so
 	// the librarian knows what came in together without guessing off the
-	// clock.
-	post_many: (v_array, batch = drop_id()) =>
+	// clock. A folder drop's files carry where they sat too (`X-Path`).
+	post_many: (v_array: Drop[], batch = drop_id()) =>
 		setStatus(batch_upload(
-			v_array,
-			(v: any, on_progress: any) =>
-				post_progress("/media/media", v, on_progress, { "X-Batch": batch }),
+			Array.isArray(v_array) ? v_array.map(drop_of) : v_array,
+			({ file, path }: any, on_progress: any) =>
+				post_progress("/media/media", file, on_progress, {
+					"X-Batch": batch,
+					...path_headers(path),
+				}),
 			({ done, left, failed = 0, progress }: any) => {
 				let value = `Uploaded ${done} of ${done + left + failed}.`
 				if (progress)

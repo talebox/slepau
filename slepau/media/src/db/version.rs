@@ -269,6 +269,24 @@ fn ser_num<S: serde::Serializer>(v: &Option<u32>, s: S) -> Result<S::Ok, S::Erro
 	}
 }
 
+/// A flag field arrives as a string like everything else: `1`/`true` set
+/// it, `0`/`false` leave it off (and off is dropped from the key, so the
+/// two spellings of "not strict" are one key). Anything else is a typo.
+fn de_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+	let s = String::deserialize(d)?;
+	match s.as_str() {
+		"1" | "true" => Ok(true),
+		"0" | "false" => Ok(false),
+		_ => Err(serde::de::Error::custom(format!(
+			"'{s}' isn't a flag — say 1 or 0."
+		))),
+	}
+}
+fn ser_flag<S: serde::Serializer>(_: &bool, s: S) -> Result<S::Ok, S::Error> {
+	"1".serialize(s)
+}
+fn is_false(v: &bool) -> bool { !*v }
+
 /// The transform chain of a version, as one value.
 ///
 /// Transforms must match *exactly* for one artifact to substitute for another,
@@ -344,11 +362,30 @@ pub struct Version {
 		deserialize_with = "de_sprite"
 	)]
 	pub sprite: Option<u32>,
+
+	/// `strict=1`: exactly the `type` asked for, or fail. Without it a
+	/// request names constraints and the planner answers with the lightest
+	/// bytes that meet them — which may be the original itself, in its own
+	/// format, when the transcode came out heavier. A caller that needs the
+	/// *format* (the librarian's look: a model loader that can't decode
+	/// webp) says so here: the original only answers when it already is
+	/// that type, no other-typed artifact stands in, and the executor's
+	/// "never heavier than the source" backstop is skipped. Qualifies
+	/// `type`, so it normalizes away when the source is that type already
+	/// or no type was asked; off is never written into a key.
+	#[serde(
+		default,
+		skip_serializing_if = "is_false",
+		serialize_with = "ser_flag",
+		deserialize_with = "de_flag"
+	)]
+	pub strict: bool,
 }
 impl Version {
 	/// A version with no constraints at all maps back to the original file
 	pub fn is_empty(&self) -> bool {
-		// Destructured on purpose: a new field must be considered here
+		// Destructured on purpose: a new field must be considered here.
+		// `strict` qualifies `type`; alone it asks for nothing
 		let Version {
 			_type,
 			max,
@@ -362,6 +399,7 @@ impl Version {
 			ss,
 			page,
 			sprite,
+			strict: _,
 		} = self;
 		_type.is_none()
 			&& max.is_none()
@@ -391,6 +429,7 @@ impl Version {
 			ss,
 			page,
 			sprite,
+			strict: _,
 		} = self;
 		(crop, cut, ss, page, sprite)
 	}
@@ -567,6 +606,40 @@ mod test {
 		assert!(VersionString::new("too=many=equals").is_err());
 		assert!(VersionString::new("unknown_key=1").is_err());
 		assert!(VersionString::new("").is_ok(), "empty is the original file");
+	}
+
+	#[test]
+	fn strict_is_a_flag_with_one_spelling() {
+		// On has one spelling in a key, whatever the caller typed
+		for s in ["strict=1", "strict=true"] {
+			assert_eq!(
+				VersionString::from(&format!("{s}&type=image/jpeg") as &str).0,
+				"strict=1&type=image/jpeg"
+			);
+		}
+		// Off is the same key as never saying it
+		for s in ["strict=0", "strict=false"] {
+			assert_eq!(
+				VersionString::from(&format!("{s}&type=image/jpeg") as &str).0,
+				"type=image/jpeg"
+			);
+		}
+		assert!(VersionString::new("strict=maybe").is_err());
+		// Alone it asks for nothing: the original
+		assert!(
+			VersionString::from("strict=1")
+				.to_version()
+				.unwrap()
+				.is_empty()
+		);
+		assert!(
+			!Version {
+				strict: true,
+				..Default::default()
+			}
+			.has_transform(),
+			"a flag on the format is not a transform"
+		);
 	}
 
 	#[test]

@@ -17,38 +17,43 @@ MEDIA_SOCKET="0.0.0.0:4003"
 # sweep makes it honest).
 #SWEEP_SECS="300"
 
-# ── tiers 2–4: the household model (docs/lanli.md) ────────────────────
-# All unset by default: no model, no calls — the deterministic tiers and
-# the stem clusters work on a box that never loaded one. Pointing these at
-# a cloud API is the landlord clause: a per-household choice, watched
-# through the vreji meter (lanli_tier2 / lanli_tier3 / lanli_tier4).
+# ── the two models (docs/lanli.md, "The models — two, by job") ──────────
+# Both unset by default: no model, no calls — facts, facets and the stem
+# clusters work on a box that never loaded one. Pointing these at a cloud
+# API is the landlord clause: a per-household choice, watched through the
+# vreji meter (lanli_look / lanli_judge / lanli_tier3 / lanli_file).
 
-# Tier 2's chat upstream (OpenAI-compatible /v1/chat/completions,
-# non-streaming) — the smaller/faster auxiliary model, tavla's
-# UPSTREAM_SMALL_URL shape. The look (photos, below) dials the same
-# box, so it has to see images (a llama-server with a multimodal model).
+# The small model (OpenAI-compatible /v1/chat/completions, non-streaming;
+# tavla's UPSTREAM_SMALL_URL shape): the evidence. Every picture shown
+# once as media's JPEG thumb, every text read by its head — so the box has
+# to see images (a llama-server with a multimodal model). Cached by
+# content hash, forever.
 UPSTREAM_SMALL_URL="http://rubendpc:8078"
-#TIER2_MODEL="household-small"
-# Model calls per sweep — the budget `status` shows.
-#TIER2_BUDGET="64"
-
-# The look (docs/lanli.md, "The look, told facts and search"): every photo
-# shown once to the small model as a JPEG thumb from media, for a caption,
-# tags, readable text, a when-guess. Cached by content hash, forever.
-# Looks per sweep — the budget `status` shows beside tier 2's.
+#SMALL_MODEL="household-small"
+# Looks and reads per sweep — the budget `status` shows.
 #LOOK_BUDGET="64"
 
-# The household's big model box: tier 3's /v1/embeddings and tier 4's
-# /v1/chat/completions live at the same base.
+# The big model: one judgment per group (what arrived together — a drop,
+# an ingested directory, a chain on the clock), the answer reader
+# (POST /when), and /v1/embeddings when the box serves them. No
+# UPSTREAM_URL, no judgments, ever — a small model alone never judges.
 UPSTREAM_URL="http://tarak:8079"
+#JUDGE_MODEL="household-big"
+# Judgments per sweep. The big box answers one request at a time, ~20 s
+# each, and a person's own question outranks the librarian's.
+#JUDGE_BUDGET="8"
 #EMBED_MODEL="household-embed"
 # The byte lease's size cap: content over this is skipped with a named,
 # cached reason (media answers 413 past it).
 #BLOB_MAX="262144"
 
-# Tier 4 — the budgeted residue: per-file judgment WITH content, for the
-# final files tiers 0–3 couldn't place. The expensive tier, so the budget
-# defaults smallest (2 calls per sweep); text-representable content only,
-# the rest is honestly refused. No UPSTREAM_URL, no calls, ever.
-#TIER4_MODEL="household-big"
-#TIER4_BUDGET="2"
+# Whether the librarian files dated pictures by day on its own — a
+# receipt with undo, through media's lanli:file door. "0" keeps every
+# card a person's to accept.
+#FILE="1"
+
+# The clock chains, seconds: records from before the drop stamp chain
+# within GROUP_GAP_SECS; one-file drops (a phone's day) within
+# SINGLE_GAP_SECS. (The TIER2_*/TIER4_* names still read as aliases.)
+#GROUP_GAP_SECS="60"
+#SINGLE_GAP_SECS="21600"

@@ -542,9 +542,12 @@ impl TreeRoom {
 				// by content address, so a replay after a crash is safe
 				let missing = {
 					self.calls += 1;
-					self
-						.rt
-						.block_on(batch::have(&self.cfg, token, std::slice::from_ref(blake3)))?
+					self.rt.block_on(batch::have(
+						&self.cfg,
+						token,
+						None,
+						std::slice::from_ref(blake3),
+					))?
 				};
 				if !missing.is_empty() {
 					let blob = batch::Blob {
@@ -559,7 +562,7 @@ impl TreeRoom {
 					self.calls += 1;
 					let reply = self
 						.rt
-						.block_on(batch::send_blobs(&self.cfg, token, &[blob]))?;
+						.block_on(batch::send_blobs(&self.cfg, token, None, &[blob]))?;
 					if let Some(refusal) = reply.refused.first() {
 						return Ok(wire::Reply::Refused(refusal.why.clone()));
 					}

@@ -13,6 +13,8 @@
 //! for the same reason: a fetch from the browser, a tool call from tavla.
 //! Same scoping, same voice.
 
+use std::collections::BTreeSet;
+
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
@@ -30,10 +32,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-	db::{B3, DB, DBStats},
-	proposals::{
-		Answer, Proposal, State, date_secs, is_batch, left_view, ops_for, taken_ops,
-	},
+	db::{AnswerState, B3, DB, DBStats, GroupAnswer},
+	proposals::{Answer, Proposal, State, date_secs, left_view, ops_for, taken_ops},
 	search, told, when,
 };
 
@@ -57,12 +57,18 @@ pub async fn when(
 	if text.is_empty() {
 		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
 	}
+	// The big model reads this one — dates from words is where a small
+	// model slips — and the small one stands in when there is no big one
 	let env = crate::pass::PassEnv::from_env();
-	let Some(chat) = env.chat.as_deref() else {
-		return Err((
-			StatusCode::SERVICE_UNAVAILABLE,
-			"No model here to read it — a year is enough.".into(),
-		));
+	let (chat, model) = match (env.upstream.as_deref(), env.chat.as_deref()) {
+		(Some(big), _) => (big, env.big_model.as_str()),
+		(None, Some(small)) => (small, env.small_model.as_str()),
+		(None, None) => {
+			return Err((
+				StatusCode::SERVICE_UNAVAILABLE,
+				"No model here to read it — a year will do.".into(),
+			));
+		},
 	};
 	let client = reqwest::Client::builder()
 		.connect_timeout(std::time::Duration::from_secs(5))
@@ -70,20 +76,17 @@ pub async fn when(
 		.build()
 		.expect("a plain http client builds");
 	log_actor("lanli_when", ip.0, &user_claims.user);
-	let today = when::today_ymd(get_secs());
-	let reply = crate::pass::ask_chat(
-		&client,
-		chat,
-		&when::request_body(&env.tier2_model, &today, &text),
-	)
-	.await
-	.map_err(|err| {
-		(
-			StatusCode::BAD_GATEWAY,
-			format!("The model didn't answer: {err}"),
-		)
-	})?;
-	let answer = crate::pass::answer_text(&reply)
+	let today = when::today_line(get_secs());
+	let reply =
+		crate::pass::ask_chat(&client, chat, &when::request_body(model, &today, &text))
+			.await
+			.map_err(|err| {
+				(
+					StatusCode::BAD_GATEWAY,
+					format!("The model didn't answer: {err}"),
+				)
+			})?;
+	let reading = crate::pass::answer_text(&reply)
 		.ok_or("the reply had no content".to_string())
 		.and_then(|c| when::parse_reply(&c))
 		.map_err(|why| {
@@ -92,7 +95,12 @@ pub async fn when(
 				format!("I couldn't read that: {why}"),
 			)
 		})?;
-	Ok(Json(json!({ "date": answer })))
+	let note = if reading.note.is_empty() {
+		text.clone()
+	} else {
+		reading.note
+	};
+	Ok(Json(json!({ "date": reading.date, "note": note })))
 }
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
@@ -134,25 +142,33 @@ pub async fn proposal_why(
 		.ok_or((StatusCode::NOT_FOUND, "Nothing there.".into()))
 }
 
-/// Which rows a door means: named ids exactly, else a whole batch — and,
-/// for a question group, the person's answer.
+/// Which rows a door means: named ids exactly, else a whole card (`group`;
+/// `batch` still works) — and, for a question, the person's answer.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ProposalAction {
+	group: Option<String>,
 	batch: Option<String>,
 	ids: Vec<String>,
 	answer: Option<Answer>,
 }
 
-/// `POST /proposals/accept` `{batch}` or `{ids}`, plus `answer: {date,
-/// text?}` for a question — flips the rows and answers the ops. A batch
-/// accept takes the sure rows only (the tail is answered one by one); the
-/// CALLER runs the ops against media with the user's own token — a `mkdir`
-/// answering 409 ("already there") is fine to skip, the seqs media answers
-/// are a filing's undo, and a `taken` op is `PATCH {media}/media/{media}`
-/// with `body` (its undo rides `undo_ops`). A batch REQUIRES a date — a
-/// year is enough; the date becomes the members' `taken`, and `text`, if
-/// given, is told about all of them in the asker's name (`told`).
+impl ProposalAction {
+	fn card(&self) -> Option<&str> { self.group.as_deref().or(self.batch.as_deref()) }
+}
+
+/// `POST /proposals/accept` `{group}` or `{ids}`, plus `answer: {date?,
+/// text?, yes?}` for a question — flips the rows and answers the ops. A
+/// card's accept takes the sure rows (the tail is answered one by one);
+/// the CALLER runs the ops against media with the user's own token — a
+/// `mkdir` answering 409 ("already there") is fine to skip, the seqs media
+/// answers are a filing's undo, and a `taken` op is `PATCH
+/// {media}/media/{media}` with `body` (its undo rides `undo_ops`).
+///
+/// A question closes on any answer: a date becomes the members' `taken`
+/// (a year is enough), `text` is told about all of them in the asker's
+/// name and read by the next judgment, and a yes/no question takes `yes`.
+/// Nothing at all is a 400.
 pub async fn proposals_accept(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -161,35 +177,54 @@ pub async fn proposals_accept(
 	Json(body): Json<ProposalAction>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	let user = &user_claims.user;
-	// A question needs its answer before anything flips
-	let asks_a_date = {
-		let db = db.read().unwrap();
-		body.batch.as_deref().is_some_and(is_batch)
-			|| body
-				.ids
-				.iter()
-				.any(|id| db.proposals().get(id).is_some_and(|p| is_batch(&p.batch)))
-	};
-	let answer = body.answer.unwrap_or_default();
-	let ts = if asks_a_date {
-		Some(date_secs(&answer.date).ok_or((
-			StatusCode::BAD_REQUEST,
-			"Say when — a year is enough.".to_string(),
-		))?)
-	} else {
-		None
-	};
-	let text = answer.text.trim();
+	let answer = body.answer.clone().unwrap_or_default();
+	let text = answer.text.trim().to_string();
 	if text.chars().count() > told::TEXT_MAX {
 		return Err((
 			StatusCode::BAD_REQUEST,
 			format!("Keep it under {} characters.", told::TEXT_MAX),
 		));
 	}
+	let date = answer.date.trim();
+	let ts = if date.is_empty() {
+		None
+	} else {
+		Some(date_secs(date).ok_or((
+			StatusCode::BAD_REQUEST,
+			"That's not a date I can read — a year will do.".to_string(),
+		))?)
+	};
+	// What the named rows ask for, before anything flips
+	let (asks, yes_no) = {
+		let db = db.read().unwrap();
+		let mut asks = false;
+		let mut yes_no = false;
+		for p in db.proposals().values() {
+			let named = if !body.ids.is_empty() {
+				body.ids.contains(&p.id)
+			} else {
+				body.card().is_some_and(|c| c == p.batch)
+			};
+			if named && p.state == State::Open {
+				asks |= p.is_question();
+				yes_no |= p.rule == "leave?";
+			}
+		}
+		(asks, yes_no)
+	};
+	if yes_no && answer.yes.is_none() {
+		return Err((StatusCode::BAD_REQUEST, "Yes or no?".into()));
+	}
+	if asks && !yes_no && ts.is_none() && text.is_empty() {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"Say something — a year, or a word about them.".into(),
+		));
+	}
 
 	let rows = db.write().unwrap().proposal_flip(
 		user,
-		body.batch.as_deref(),
+		body.card(),
 		&body.ids,
 		State::Open,
 		State::Accepted,
@@ -199,7 +234,7 @@ pub async fn proposals_accept(
 		return Err((StatusCode::NOT_FOUND, "Nothing open matches that.".into()));
 	}
 	let (questions, filings): (Vec<Proposal>, Vec<Proposal>) =
-		rows.iter().cloned().partition(|p| is_batch(&p.batch));
+		rows.iter().cloned().partition(|p| p.is_question());
 	let mut ops = ops_for(&filings);
 	let mut undo_ops = Vec::new();
 	if let (Some(ts), false) = (ts, questions.is_empty()) {
@@ -207,19 +242,42 @@ pub async fn proposals_accept(
 		ops.extend(dated);
 		undo_ops.extend(undo);
 	}
-	// What they said about the batch, in their words — the one thing here
-	// nobody can recompute, so it's on disk before the reply
+	// What they said, in their words — the one thing here nobody can
+	// recompute, so it's on disk before the reply
 	let mut told = Value::Null;
+	let now = get_secs();
 	if !questions.is_empty() && !text.is_empty() {
 		let b3s: Vec<B3> = questions.iter().map(|p| p.b3.clone()).collect();
-		if let Ok(row) = db.write().unwrap().tell(user, &b3s, text, get_secs()) {
+		if let Ok(row) = db.write().unwrap().tell(user, &b3s, &text, now) {
 			log_actor("lanli_told", ip.0, user);
 			told = row.view();
 		}
 	}
+	// The answer, remembered against the card — the next judgment reads it
+	{
+		let mut db = db.write().unwrap();
+		let mut cards: BTreeSet<&str> = questions.iter().map(|p| p.batch.as_str()).collect();
+		if yes_no {
+			cards.extend(rows.iter().map(|p| p.batch.as_str()));
+		}
+		for card in cards {
+			let state = match answer.yes {
+				Some(true) if yes_no => AnswerState::Confirmed,
+				Some(false) if yes_no => AnswerState::Dismissed,
+				_ => AnswerState::Answered,
+			};
+			db.answers_mut().insert(card.to_string(), GroupAnswer {
+				state,
+				text: text.clone(),
+				by: user.clone(),
+				when: now,
+				..Default::default()
+			});
+		}
+	}
 	log_node("lanli_proposals", [0, rows.len() as u64, 0, 0, 0]);
+	write_down(&db).await;
 	if !told.is_null() {
-		write_down(&db).await;
 		tx_resource.send("facets".into()).ok();
 	}
 	tx_resource.send("proposals".into()).ok();
@@ -232,10 +290,10 @@ pub async fn proposals_accept(
 	})))
 }
 
-/// `POST /proposals/dismiss` — a state flip, nothing else. The judgment
-/// stays cached; the same thing is never re-proposed. A batch dismiss
-/// covers every open row of the cause, tail included — the human said no
-/// to the whole idea.
+/// `POST /proposals/dismiss` — a state flip, remembered against the
+/// card. The judgment stays cached; the same thing is never re-proposed,
+/// and the next judgment sees the person said no. A card's dismiss
+/// covers every open row of it, tail included.
 pub async fn proposals_dismiss(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -244,7 +302,7 @@ pub async fn proposals_dismiss(
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	let rows = db.write().unwrap().proposal_flip(
 		&user_claims.user,
-		body.batch.as_deref(),
+		body.card(),
 		&body.ids,
 		State::Open,
 		State::Dismissed,
@@ -253,7 +311,19 @@ pub async fn proposals_dismiss(
 	if rows.is_empty() {
 		return Err((StatusCode::NOT_FOUND, "Nothing open matches that.".into()));
 	}
+	if let Some(card) = body.card() {
+		db.write()
+			.unwrap()
+			.answers_mut()
+			.insert(card.to_string(), GroupAnswer {
+				state: AnswerState::Dismissed,
+				by: user_claims.user.clone(),
+				when: get_secs(),
+				..Default::default()
+			});
+	}
 	log_node("lanli_proposals", [0, 0, rows.len() as u64, 0, 0]);
+	write_down(&db).await;
 	tx_resource.send("proposals".into()).ok();
 	Ok(Json(json!({ "count": rows.len() })))
 }
@@ -269,7 +339,7 @@ pub async fn proposals_undone(
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	let rows = db.write().unwrap().proposal_flip(
 		&user_claims.user,
-		body.batch.as_deref(),
+		body.card(),
 		&body.ids,
 		State::Accepted,
 		State::Undone,
@@ -281,8 +351,81 @@ pub async fn proposals_undone(
 			"Nothing accepted matches that.".into(),
 		));
 	}
+	if let Some(card) = body.card() {
+		db.write().unwrap().answers_mut().remove(card);
+	}
 	log_node("lanli_proposals", [0, 0, 0, rows.len() as u64, 0]);
 	tx_resource.send("proposals".into()).ok();
+	Ok(Json(json!({ "count": rows.len() })))
+}
+
+/// `POST /proposals/undo` `{group}` — put a receipt back: the librarian
+/// runs media's `tree/undo` with the seqs it kept, as itself for the
+/// asker (`X-For`), and the rows flip to undone so it remembers.
+pub async fn proposals_undo(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<ProposalAction>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let user = &user_claims.user;
+	let Some(card) = body.card() else {
+		return Err((StatusCode::BAD_REQUEST, "Say which receipt.".into()));
+	};
+	let key = if card == crate::proposals::DATES {
+		crate::proposals::receipt_key(user)
+	} else {
+		card.to_string()
+	};
+	let seqs = {
+		let db = db.read().unwrap();
+		match db.answers().get(&key) {
+			Some(a) if a.state == AnswerState::Done => a.seqs.clone(),
+			_ => return Err((StatusCode::NOT_FOUND, "Nothing to put back.".into())),
+		}
+	};
+	let Some(media) = crate::media_url() else {
+		return Err((StatusCode::SERVICE_UNAVAILABLE, "No media here.".into()));
+	};
+	let token = auth::service::mint(crate::serve::SERVICE);
+	let client = reqwest::Client::builder()
+		.connect_timeout(std::time::Duration::from_secs(5))
+		.timeout(std::time::Duration::from_secs(30))
+		.build()
+		.expect("a plain http client builds");
+	let res = client
+		.post(format!("{media}/tree/undo"))
+		.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+		.header("x-for", user)
+		.header("x-real-ip", "127.0.0.1")
+		.json(&json!({ "seqs": seqs }))
+		.send()
+		.await
+		.map_err(|err| {
+			(
+				StatusCode::BAD_GATEWAY,
+				format!("media didn't answer: {err}"),
+			)
+		})?;
+	if !res.status().is_success() {
+		return Err((
+			StatusCode::BAD_GATEWAY,
+			format!("media said no: {}", res.status()),
+		));
+	}
+	let rows = {
+		let mut db = db.write().unwrap();
+		let rows = db.proposal_flip(user, Some(card), &[], State::Done, State::Undone, false);
+		if let Some(a) = db.answers_mut().get_mut(&key) {
+			a.state = AnswerState::Undone;
+			a.seqs.clear();
+		}
+		rows
+	};
+	log_node("lanli_proposals", [0, 0, 0, rows.len() as u64, 0]);
+	write_down(&db).await;
+	tx_resource.send("proposals".into()).ok();
+	tx_resource.send("facets".into()).ok();
 	Ok(Json(json!({ "count": rows.len() })))
 }
 

@@ -79,7 +79,12 @@ fn an_accepted_proposal_files_undoes_and_never_returns() {
 		.start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("filing", "accept_home");
-	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[]);
+	// The hand path is the lane: with receipts on, the librarian would file
+	// the dates itself before anyone could accept them
+	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[(
+		"LANLI_FILE",
+		"0".into(),
+	)]);
 
 	// Two photos only a real judgment can date: EXIF says 2019-07, the
 	// name says 2021-06 — mtime says today for both

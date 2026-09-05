@@ -103,11 +103,13 @@ pub fn do_convert(
 			// content changed, the original is strictly better — full quality,
 			// fewer bytes — so reference it instead. Only for stills a browser
 			// renders as-is; a tiff or a pdf can't stand in for its own preview.
+			// And never for a strict ask: that one wants the format, not the
+			// lightest bytes (`Version::strict`).
 			let displayable = matches!(
 				meta._type.as_str(),
 				"image/jpeg" | "image/png" | "image/webp" | "image/gif"
 			);
-			if displayable && !v.has_transform() && meta_out.size >= meta.size {
+			if displayable && !v.strict && !v.has_transform() && meta_out.size >= meta.size {
 				return link_or_copy(&path_in, &path_part, &path_out, _ref);
 			}
 			Ok((_ref, meta_out, path))
@@ -219,7 +221,22 @@ fn transcode(
 				_ref,
 			),
 			Opener::Tool(tool) => {
-				extract_image(tool, meta, v, path_in, path_part, path_out, _ref)
+				let mut tried = tool;
+				let mut result =
+					extract_image(tool, meta, v, path_in, path_part, path_out, _ref.clone());
+				// A tool that couldn't read the source isn't the last word: the
+				// next converter in the registry gets its turn (a tiff dcraw calls
+				// "not RAW" is ImageMagick's), until the box runs out of them
+				while let Err((_, err)) = &result {
+					let Some(next) = extract::fallback(other, &meta._type, tried) else {
+						break;
+					};
+					info!("{tried} couldn't open {_ref} ({err:?}); trying {next}");
+					result =
+						extract_image(next, meta, v, path_in, path_part, path_out, _ref.clone());
+					tried = next;
+				}
+				result
 			},
 			_ => Err((
 				_ref.clone(),
@@ -424,10 +441,15 @@ fn extract_command(
 			command.arg(path_in).arg(tmp);
 		},
 		"dcraw_emu" => {
-			// Camera white balance, fastest demosaic, TIFF out (`-Z` names the file,
-			// or libraw would write next to the *original*)
-			command.args(["-w", "-q", "0", "-T", "-Z"]).arg(tmp);
-			command.arg(path_in);
+			// Camera white balance, fastest demosaic, TIFF out. `-Z` names the
+			// file, or libraw would write next to the *original* — and it has
+			// to be absolute: a `-Z` value starting with `.` is read as a
+			// *suffix* to append to the input path, which the dev lane's
+			// `.tmp/…` cache folder is exactly
+			command
+				.args(["-w", "-q", "0", "-T", "-Z"])
+				.arg(absolute(tmp))
+				.arg(absolute(path_in));
 		},
 		// ImageMagick is the catch-all: psd, jxr, and whatever else it delegates
 		_ => {
@@ -445,6 +467,11 @@ fn extract_command(
 }
 
 fn strip_ext(path: &Path) -> PathBuf { path.with_extension("") }
+
+/// The path as the tool must see it: anchored at the cwd, no `.` in front.
+fn absolute(path: &Path) -> PathBuf {
+	std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
 
 /// The picture an audio file gets: its own cover art when it has one, a drawn
 /// waveform when it doesn't.
@@ -1104,6 +1131,30 @@ mod test {
 		let dcraw = args("dcraw_emu", "tiff");
 		assert!(dcraw.contains("-Z /out/x.part.tiff"), "{dcraw}");
 		assert!(dcraw.ends_with("/in/doc"), "{dcraw}");
+		// …and told with an absolute path: a `-Z` value starting with `.` is a
+		// *suffix* to libraw, glued onto the input — the dev lane's `.tmp/` is
+		// exactly that, so a relative cache folder must never reach it
+		let cwd = std::env::current_dir().unwrap();
+		let relative = extract_command(
+			"dcraw_emu",
+			Path::new(".tmp/in/raw"),
+			&PathBuf::from(".tmp/cache/x.part.tiff"),
+			&v,
+		)
+		.get_args()
+		.map(|a| a.to_string_lossy().to_string())
+		.collect::<Vec<_>>();
+		let z = relative.iter().position(|a| a == "-Z").unwrap();
+		assert_eq!(
+			relative[z + 1],
+			cwd.join(".tmp/cache/x.part.tiff").to_string_lossy(),
+			"{relative:?}"
+		);
+		assert_eq!(
+			relative.last().unwrap(),
+			&cwd.join(".tmp/in/raw").to_string_lossy(),
+			"{relative:?}"
+		);
 
 		// A request with no bound renders at the source's own size
 		let plain = extract_command(

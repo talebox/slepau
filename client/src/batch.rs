@@ -15,8 +15,18 @@
 //! network errors and 5xx (a 4xx is a refusal to surface, never to retry)
 //! and ride the same hand-rolled HTTP `conn::login` uses — one TLS stack
 //! for the whole core.
+//!
+//! Every door takes a `run` — one [`run_id`] per ingest, stamped on each
+//! call as [`X_BATCH`] — so media files a run's content under one
+//! `arrival.batch` and the librarian can hold it as one group
+//! (`docs/lanli.md` §Groups). `None` is a call that isn't a run: the
+//! mount's write-through, a rehearsal's have.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+	collections::HashSet,
+	path::PathBuf,
+	time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +42,43 @@ pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_PARTS: usize = 1_000;
 /// Hashes per `have` ask, and entries per `tree` call
 pub const MAX_HASHES: usize = 10_000;
+
+/// The header a run's id rides on — the same one the web's drop id takes
+/// on `POST /media/media`, so media keeps both as `arrival.batch`.
+pub const X_BATCH: &str = "X-Batch";
+
+/// One ingest run's id: `ingest_<seconds since the epoch, base 36>_<6
+/// random base-36 chars>` — the web's `drop_<ts>_<rand>` shape with the
+/// door's name on it. dacru mints one per `ingest`, `adopt` and `watch`
+/// cycle, stamps every call of that run with it, and writes it in the
+/// receipt, so a night's ingest can be matched to what the librarian
+/// grouped. Only `[0-9a-z_]`: header-clean, and exactly what media keeps.
+pub fn run_id() -> String {
+	let secs = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0);
+	let tail: String = (0..6)
+		.map(|_| BASE36[(rand::random::<u32>() % 36) as usize] as char)
+		.collect();
+	format!("ingest_{}_{tail}", base36(secs))
+}
+
+const BASE36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// `n` in base 36, lowercase — what JavaScript's `toString(36)` prints
+fn base36(mut n: u64) -> String {
+	if n == 0 {
+		return "0".into();
+	}
+	let mut out = Vec::new();
+	while n > 0 {
+		out.push(BASE36[(n % 36) as usize]);
+		n /= 36;
+	}
+	out.reverse();
+	String::from_utf8(out).expect("base-36 digits are ascii")
+}
 
 /// One piece of content to send: its address, its weight, where its bytes
 /// live. Two equal files are one blob — dedup happens before this.
@@ -178,6 +225,7 @@ mod wire {
 		cfg: &Config,
 		endpoint: &str,
 		token: Option<&str>,
+		headers: &[(&str, &str)],
 		content_type: &str,
 		body: Vec<u8>,
 	) -> Result<String, String> {
@@ -191,7 +239,7 @@ mod wire {
 			}
 			let posted = tokio::time::timeout(
 				patience,
-				conn::post_raw(cfg, endpoint, token, content_type, &body),
+				conn::post_raw_with(cfg, endpoint, token, content_type, headers, &body),
 			)
 			.await;
 			match posted {
@@ -214,20 +262,36 @@ mod wire {
 
 	fn garbled<E>(_: E) -> String { "the node's answer didn't make sense".into() }
 
+	/// The run's stamp as request headers: `X-Batch: <run>`, or nothing
+	fn stamp(run: Option<&str>) -> Vec<(&'static str, &str)> {
+		run.map(|r| vec![(X_BATCH, r)]).unwrap_or_default()
+	}
+
 	/// Asks the node which of `hashes` it doesn't have yet. Any number in;
-	/// the asks go out ≤[`MAX_HASHES`] at a time.
+	/// the asks go out ≤[`MAX_HASHES`] at a time. `run` stamps the asks
+	/// (harmless here — nothing lands — but one id for the whole run).
 	pub async fn have(
 		cfg: &Config,
 		token: Option<&str>,
+		run: Option<&str>,
 		hashes: &[String],
 	) -> Result<Vec<String>, String> {
 		#[derive(Deserialize)]
 		struct Reply {
 			missing: Vec<String>,
 		}
+		let headers = stamp(run);
 		let mut missing = Vec::new();
 		for body in have_bodies(hashes) {
-			let text = call(cfg, HAVE, token, "application/json", body.into_bytes()).await?;
+			let text = call(
+				cfg,
+				HAVE,
+				token,
+				&headers,
+				"application/json",
+				body.into_bytes(),
+			)
+			.await?;
 			let reply: Reply = serde_json::from_str(&text).map_err(garbled)?;
 			missing.extend(reply.missing);
 		}
@@ -236,10 +300,12 @@ mod wire {
 
 	/// Sends one batch (a [`split`] output) as one multipart request. A
 	/// file that turned unreadable since it was hashed becomes a local
-	/// refusal rather than sinking the run.
+	/// refusal rather than sinking the run. `run` is the stamp media keeps
+	/// on everything that lands here (`arrival.batch`).
 	pub async fn send_blobs(
 		cfg: &Config,
 		token: Option<&str>,
+		run: Option<&str>,
 		batch: &[Blob],
 	) -> Result<BlobsReply, String> {
 		let mut reply = BlobsReply::default();
@@ -257,7 +323,7 @@ mod wire {
 			return Ok(reply);
 		}
 		let m = multipart(parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
-		let text = call(cfg, BLOBS, token, &m.content_type, m.body).await?;
+		let text = call(cfg, BLOBS, token, &stamp(run), &m.content_type, m.body).await?;
 		let server: BlobsReply = serde_json::from_str(&text).map_err(garbled)?;
 		reply.landed = server.landed;
 		reply.refused.extend(server.refused);
@@ -265,10 +331,12 @@ mod wire {
 	}
 
 	/// Upserts tree entries under `hosts/<host>/…`, ≤[`MAX_HASHES`] per
-	/// call. Returns `(created, updated)` summed over the calls.
+	/// call. Returns `(created, updated)` summed over the calls. `run`
+	/// stamps the calls like the others'.
 	pub async fn tree(
 		cfg: &Config,
 		token: Option<&str>,
+		run: Option<&str>,
 		host: &str,
 		root: &str,
 		entries: &[TreeEntry],
@@ -280,9 +348,18 @@ mod wire {
 			#[serde(default)]
 			updated: u64,
 		}
+		let headers = stamp(run);
 		let (mut created, mut updated) = (0, 0);
 		for body in tree_bodies(host, root, entries) {
-			let text = call(cfg, TREE, token, "application/json", body.into_bytes()).await?;
+			let text = call(
+				cfg,
+				TREE,
+				token,
+				&headers,
+				"application/json",
+				body.into_bytes(),
+			)
+			.await?;
 			let reply: Reply = serde_json::from_str(&text).map_err(garbled)?;
 			created += reply.created;
 			updated += reply.updated;
@@ -303,6 +380,41 @@ mod tests {
 			hash: hash.into(),
 			size,
 			path: PathBuf::from(hash),
+		}
+	}
+
+	#[test]
+	fn a_run_id_is_the_drop_shape_with_the_door_on_it() {
+		let id = run_id();
+		let mut parts = id.split('_');
+		assert_eq!(parts.next(), Some("ingest"), "{id}");
+		let ts = parts.next().expect("a timestamp");
+		let secs = u64::from_str_radix(ts, 36).expect("base-36 seconds");
+		let now = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.unwrap()
+			.as_secs();
+		assert!(now.abs_diff(secs) < 60, "minted just now: {id}");
+		let tail = parts.next().expect("a random tail");
+		assert_eq!(tail.len(), 6, "{id}");
+		assert_eq!(parts.next(), None, "three parts and no more: {id}");
+		assert!(
+			id.bytes()
+				.all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'_'),
+			"header-clean, and exactly what media keeps: {id}"
+		);
+		assert_ne!(run_id(), id, "two mints differ");
+	}
+
+	#[test]
+	fn base36_prints_what_javascript_prints() {
+		// `(1756000000).toString(36)` in node
+		assert_eq!(base36(1_756_000_000), "t1h69s");
+		assert_eq!(base36(0), "0");
+		assert_eq!(base36(35), "z");
+		assert_eq!(base36(36), "10");
+		for n in [1u64, 1295, 1296, u64::MAX] {
+			assert_eq!(u64::from_str_radix(&base36(n), 36), Ok(n));
 		}
 	}
 

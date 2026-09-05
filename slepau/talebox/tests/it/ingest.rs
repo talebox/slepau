@@ -464,6 +464,19 @@ fn assert_kept(db: &Value, blobs: &HashMap<String, Vec<u8>>, owner: &str) {
 			record.get("shared").is_none_or(|v| v.is_null()),
 			"a kept record has no shared bit to leak: {record}"
 		);
+		// Stamped with its run (docs/lanli.md, Groups): dacru's
+		// `ingest_<ts36>_<rand>` rides `X-Batch` and media keeps it as
+		// `arrival {how: ingest, batch}`
+		assert_eq!(
+			record["arrival"]["how"], "ingest",
+			"an ingested record knows how it came: {record}"
+		);
+		assert!(
+			record["arrival"]["batch"]
+				.as_str()
+				.is_some_and(|b| b.starts_with("ingest_")),
+			"an ingested record carries its run id: {record}"
+		);
 		let id = record["id"].as_str().unwrap();
 		assert!(
 			owned.binary_search(&id).is_ok(),

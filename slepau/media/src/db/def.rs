@@ -67,12 +67,21 @@ impl DB {
 		}
 	}
 
-	/// Ids of media that have no probe data yet (legacy uploads, pre-sweep)
+	/// Ids of media the probe sweep still owes a visit: no probe yet
+	/// (legacy uploads, pre-sweep), or one from before dates were read
+	/// ([`probe::Probe::date_read`]).
 	pub fn unprobed(&self) -> Vec<MediaId> {
 		self
 			.media
 			.values()
-			.filter(|m| m.read().unwrap().meta.probe.is_none())
+			.filter(|m| {
+				m.read()
+					.unwrap()
+					.meta
+					.probe
+					.as_ref()
+					.map_or(true, |p| !p.date_read)
+			})
 			.map(|m| m.read().unwrap().id)
 			.collect()
 	}

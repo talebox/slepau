@@ -615,7 +615,8 @@ fn write_manifest(path: &Path, files: &[FileMeta], links: &[LinkMeta]) -> io::Re
 /// The receipt: every skipped byte, and why. Line-oriented and
 /// tab-separated — progra consumes this later, so the shapes in
 /// [`ReceiptLine`] are the contract. Ends with `total\t<bytes>`, after
-/// which the send may append `refused` lines (`crate::send`).
+/// which the send may append `refused` lines (`crate::send`). The run's id
+/// never lands here: this file converges to one blob across re-runs.
 fn write_receipt(
 	path: &Path,
 	root: &Path,

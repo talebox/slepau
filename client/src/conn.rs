@@ -2388,6 +2388,20 @@ pub async fn post_raw(
 	content_type: &str,
 	body: &[u8],
 ) -> Result<(u16, String), String> {
+	post_raw_with(cfg, endpoint, token, content_type, &[], body).await
+}
+
+/// [`post_raw`] with extra request headers — the ingest doors' run stamp
+/// (`crate::batch::X_BATCH`) rides here. Names and values go on the wire
+/// as given, so they must be header-clean: no CR or LF.
+pub async fn post_raw_with(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+	content_type: &str,
+	headers: &[(&str, &str)],
+	body: &[u8],
+) -> Result<(u16, String), String> {
 	let (_, host, port) = cfg.address()?;
 	let mut stream = open(cfg).await?;
 	let mut head = format!(
@@ -2397,6 +2411,9 @@ pub async fn post_raw(
 	);
 	if let Some(token) = token {
 		head.push_str(&format!("cookie: auth={token}\r\n"));
+	}
+	for (name, value) in headers {
+		head.push_str(&format!("{name}: {value}\r\n"));
 	}
 	head.push_str("\r\n");
 	stream

@@ -49,9 +49,12 @@
 		left_of,
 		left_label,
 		is_question,
+		is_receipt,
+		is_yes_no,
 		batch_lead,
 		when_of,
 		when_in,
+		without,
 		batch_answer,
 		dated_line,
 		WHEN_HINT,
@@ -96,14 +99,17 @@
 		read_timers[batch] = setTimeout(async () => {
 			set_answer(batch, { read: { reading: true } });
 			let date = null;
+			let note = null;
 			try {
 				const r = await post_json("/lanli/when", { text: sentence });
 				date = r?.date ?? null;
+				note = r?.note ?? null;
 			} catch {
 				// no model, or it didn't answer: nothing read, the note still keeps
 			}
 			// Still the same sentence? Typing on invalidates the reading.
-			if (answer_of(batch).when.trim() === sentence) set_answer(batch, { read: { date, asked: true } });
+			if (answer_of(batch).when.trim() === sentence)
+				set_answer(batch, { read: { date, note, asked: true } });
 		}, 1000);
 	}
 	/** Peeks by row id: {open, loading, text, binary, more, error}. */
@@ -170,14 +176,20 @@
 		if (!sentence) return;
 		// Save agrees to what the field shows: the page's own reading, else
 		// the librarian's. Nothing shown means the button said "Keep the note".
-		const date = when_in(sentence)?.date ?? read?.date ?? null;
+		const found = when_in(sentence);
+		const date = found?.date ?? read?.date ?? null;
+		// The note is the what: the sentence without its time words
+		const note = found ? without(sentence, found.words) : (read?.note ?? sentence);
 		if (!date) {
 			busy = true;
-			// Nothing names a when: keep the note on every file, the question stays
+			// Nothing names a when: the note is still an answer — kept on
+			// every file, read by the librarian next time, and the card closes
 			try {
-				const b3s = rows_of(g).map((r) => r.b3).filter(Boolean);
-				await post_json("/lanli/told", { b3s, text: sentence });
-				notifications.add("Kept. A year would place them.");
+				await post_json("/lanli/proposals/accept", {
+					group: g.batch,
+					answer: { text: note },
+				});
+				notifications.add("Kept.");
 				set_answer(g.batch, { when: "", read: null });
 				await load();
 			} catch (e) {
@@ -186,7 +198,7 @@
 			busy = false;
 			return;
 		}
-		const body = batch_answer(g.batch, date, sentence);
+		const body = batch_answer(g.batch, date, note);
 		busy = true;
 		try {
 			const a = await post_json("/lanli/proposals/accept", body);
@@ -200,6 +212,34 @@
 				},
 			};
 			notifications.add(dated_line(done));
+		} catch (e) {
+			notifications.addError(String(e));
+		}
+		busy = false;
+		await load();
+	}
+
+	/** A yes/no card's answer: leave the place alone, or look closer. */
+	async function answer_yes(g, yes) {
+		if (busy) return;
+		busy = true;
+		try {
+			await post_json("/lanli/proposals/accept", { group: g.batch, answer: { yes } });
+			notifications.add(yes ? "Left alone." : "Noted — I'll look closer.");
+		} catch (e) {
+			notifications.addError(String(e));
+		}
+		busy = false;
+		await load();
+	}
+
+	/** A receipt's undo: the librarian puts back what it filed itself. */
+	async function undo_receipt(g) {
+		if (busy) return;
+		busy = true;
+		try {
+			await post_json("/lanli/proposals/undo", { group: g.batch });
+			notifications.add("Put back.");
 		} catch (e) {
 			notifications.addError(String(e));
 		}
@@ -292,7 +332,7 @@
      view scrolls its own `.main` — this page is no exception. -->
 <div class="main">
 	<div class="filing page serration-pad">
-		<h2 class="notch-clear">Filing {waiting ? `(${waiting})` : ""}</h2>
+		<h2 class="notch-clear">Filing</h2>
 
 		{#if groups === undefined}
 			<p class="detail">Asking the librarian…</p>
@@ -325,6 +365,14 @@
 				{#each list as g (g.batch)}
 					{@const open = !!expanded[g.batch]}
 					{@const hidden = hidden_count(g)}
+					{#if is_receipt(g)}
+						<div class="entry done fr fac" transition:slide>
+							<span style="flex-grow:1">{g.receipt?.text ?? g.what}</span>
+							{#if g.receipt?.undo}
+								<button disabled={busy} on:click={() => undo_receipt(g)}>Undo</button>
+							{/if}
+						</div>
+					{:else}
 					<div class="entry" transition:slide>
 						<div class="head">
 							<button
@@ -386,10 +434,17 @@
 							</div>
 						</div>
 
-						{#if is_question(g)}
+						{#if is_yes_no(g)}
+							<div class="ask fr fac">
+								<span class="detail" style="flex-grow:1">{g.question}</span>
+								<button disabled={busy} on:click={() => answer_yes(g, true)}>Yes, leave it</button>
+								<button class="quiet" disabled={busy} on:click={() => answer_yes(g, false)}>
+									No, look closer
+								</button>
+							</div>
+						{:else if is_question(g)}
 							{@const a = answers[g.batch] ?? NO_ANSWER}
 							{@const found = when_in(a.when)}
-							{@const known = found?.date ?? a.read?.date ?? null}
 							{@const sheet = (g.sample ?? g.rows ?? [])
 								.filter((r) => has_thumb(r.kind) && r.media && !no_thumb.has(r.id))
 								.slice(0, 6)}
@@ -410,40 +465,40 @@
 							<!-- The one question, and the one answer: a year is enough, a
 							     month is nicer, a day is welcome — one field takes all three. -->
 							<form class="ask" on:submit|preventDefault={() => accept_batch(g)}>
-								<p class="question">
+								<!-- <p class="question">
 									{group_title(g)}
 									{#if g.when_guess}
-										<span class="detail">— {g.when_guess}, I'd guess</span>
+										<span class="detail">— , I'd guess</span>
 									{/if}
-								</p>
+								</p> -->
 								<div class="fields">
 									<input
 										class="when"
 										type="text"
-										placeholder="When was this? Say it however you like."
+										placeholder="I'd guess {g.when_guess}? Any notes...?"
 										aria-label="When"
 										value={a.when}
 										on:input={(e) => typed(g.batch, e.target.value)}
 									/>
 									<button type="submit" disabled={busy || !a.when.trim() || a.read?.reading}>
-										{known ? "Save" : "Keep the note"}
+										Save
 									</button>
 								</div>
-								<p class="detail parsed">
-									{#if !a.when.trim()}
-										A year is enough. Anything else you say, I'll keep with them.
-									{:else if found}
-										Parsed: {found.date} — from “{found.words}”
-									{:else if a.read?.reading}
-										Reading it…
-									{:else if a.read?.date}
-										I read that as {a.read.date}. Save agrees.
-									{:else if a.read?.asked}
-										No when in that. Keep the note, and add a year when you know it.
-									{:else}
-										…
-									{/if}
-								</p>
+								{#if a.when.trim()}
+									<p class="detail parsed">
+										{#if found}
+											{found.date} · “{without(a.when, found.words)}”
+										{:else if a.read?.reading}
+											Reading…
+										{:else if a.read?.date}
+											{a.read.date} · “{a.read.note}”
+										{:else if a.read?.asked}
+											No date in that — saving keeps the note.
+										{:else}
+											…
+										{/if}
+									</p>
+								{/if}
 							</form>
 						{/if}
 
@@ -618,6 +673,7 @@
 							</div>
 						{/if}
 					</div>
+					{/if}
 				{/each}
 			{/if}
 
@@ -891,7 +947,7 @@
 	.small {
 		padding: 3px 10px;
 		font-size: 0.85em;
-		border: 1px solid var(--text-muted);
+		/*border: 1px solid var(--text-muted);*/
 		border-radius: 4px;
 		background: var(--background-alt);
 	}

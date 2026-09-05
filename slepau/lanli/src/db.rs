@@ -33,11 +33,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+	groups::{self, Group},
+	judge::{self, Judged, Verdict},
 	look::{self, Look},
 	proposals::{Proposal, State},
 	rules::{DateSource, year_month},
-	tier2::{self, Verdict},
-	tier4,
+	tier2,
 	told::Told,
 };
 
@@ -64,6 +65,10 @@ pub struct Facts {
 	/// The media record — the route to the bytes (`/file/<id>`).
 	pub media: String,
 	pub size: u64,
+	/// Width × height when media probed a picture — the look's "likely to
+	/// matter" order: a 3890×5847 JPEG before a 48×48 icon.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub pixels: u64,
 	/// Nanoseconds since epoch, as the source machine reported it.
 	pub mtime: u64,
 	/// Who may see this content in a facet answer — media's owners,
@@ -87,6 +92,11 @@ pub struct Facts {
 	pub arrived: String,
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop: String,
+	/// The folder inside the drop, when a whole folder was dropped (media's
+	/// `X-Path`, sanitized): a drop is a directory without a path, and this
+	/// is the path it has after all.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub drop_path: String,
 	// ── the look (`crate::look`) — filled from the judgment cache on every
 	// derive, so a re-sweep rebuilds them; empty until the model has seen it
 	#[serde(skip_serializing_if = "String::is_empty")]
@@ -140,18 +150,17 @@ impl Judgment {
 		self.output.get("refused").and_then(|v| v.as_str())
 	}
 
-	/// File it, or leave it — when this row is a tier-2/4 judgment at all
-	/// (a look or a refusal has no verdict). A row from before verdicts
-	/// existed carries a label and nothing else: a filing.
+	/// The verdict, when this row is a judgment at all (a look or a
+	/// refusal has no verdict). A row from before verdicts existed carries
+	/// a label and nothing else: a filing.
 	pub fn verdict(&self) -> Option<Verdict> {
 		if self.refused().is_some() {
 			return None;
 		}
 		match self.output.get("verdict").and_then(Value::as_str) {
-			Some("leave") => Some(Verdict::Leave),
-			Some("file") => Some(Verdict::File),
+			Some(v) => Verdict::parse(v),
 			None if self.output.get("label").is_some() => Some(Verdict::File),
-			_ => None,
+			None => None,
 		}
 	}
 
@@ -248,10 +257,6 @@ pub struct DirInfo {
 	pub files: BTreeSet<B3>,
 }
 
-/// A dir needs at least this many direct files before tier 2 is asked —
-/// below it, the rules' verdict per file is cheaper than a model call.
-pub const MIN_DIR_FILES: usize = 3;
-
 /// Tiers 0–1 placed this content confidently: a date better than mtime,
 /// or any label. What's left is what tier 2 exists for.
 pub fn confident(f: &Facts) -> bool {
@@ -289,19 +294,21 @@ pub struct SweepStats {
 	pub when: u64,
 }
 
-/// What one semantic pass (tiers 2–3) did — the budget and the meter,
-/// visible in `status` beside the sweep's account.
+/// What one semantic pass did — the budget and the meter, visible in
+/// `status` beside the sweep's account.
 #[derive(Serialize, Deserialize, Clone, Copy, Default, Debug)]
 #[serde(default)]
 pub struct PassStats {
-	/// The per-sweep call cap this pass ran under.
-	pub tier2_budget: u64,
-	/// Model calls actually made.
-	pub tier2_calls: u64,
-	/// Questions the cache answered — zero tokens each.
-	pub tier2_hits: u64,
-	/// Malformed replies refused (and cached, briefly) this pass.
-	pub tier2_refusals: u64,
+	/// The judgments — groups shown to the big model: the per-sweep call
+	/// cap this pass ran under, the calls actually made, the groups that
+	/// stood on what they were judged (zero tokens each), the malformed
+	/// replies refused (and cached, briefly).
+	pub judge_budget: u64,
+	pub judge_calls: u64,
+	pub judge_hits: u64,
+	pub judge_refusals: u64,
+	/// Members the receipt pass filed by date this pass.
+	pub filed: u64,
 	/// Contents embedded this pass.
 	pub embedded: u64,
 	/// Contents skipped with a named reason (the lease said too big).
@@ -310,15 +317,9 @@ pub struct PassStats {
 	pub blob_bytes: u64,
 	/// Near-dup groups after the pass.
 	pub clusters: u64,
-	/// Tier 4 — the budgeted residue: the per-sweep call cap this pass ran
-	/// under, the calls actually made, the cache's free answers, and the
-	/// named refusals (unjudgeable, too big, malformed).
-	pub tier4_budget: u64,
-	pub tier4_calls: u64,
-	pub tier4_hits: u64,
-	pub tier4_refusals: u64,
-	/// The look — photos shown to the small model: the per-sweep cap, the
-	/// calls made, the cache's free answers, the named refusals.
+	/// The look — pictures and text heads shown to the small model: the
+	/// per-sweep cap, the calls made, the cache's free answers, the named
+	/// refusals.
 	pub look_budget: u64,
 	pub look_calls: u64,
 	pub look_hits: u64,
@@ -342,6 +343,9 @@ pub struct PassStats {
 pub struct Patience {
 	/// `/v1/embeddings` answered 404: tier 3 is off until a restart.
 	pub no_embeddings: bool,
+	/// media answered 403 to the librarian's own filing: no `lanli:file`
+	/// there, the cards stay a person's until a restart.
+	pub no_file: bool,
 	/// The current wait, seconds — 0 until the first silence.
 	pub big_backoff_secs: u64,
 	/// Don't ask the big model before this, epoch seconds.
@@ -360,6 +364,12 @@ pub struct DB {
 	index: BTreeMap<String, BTreeSet<B3>>,
 	/// The walked directories — derived by every sweep, never persisted.
 	dirs: BTreeMap<String, DirInfo>,
+	/// The groups (`crate::groups`) — derived from the facts and the dirs
+	/// whenever either lands, never persisted.
+	groups: BTreeMap<String, Group>,
+	/// What each open card says beyond its rows (`crate::proposals::
+	/// CardMeta`), by group id — derived with the rows, never persisted.
+	cards: BTreeMap<String, crate::proposals::CardMeta>,
 	/// Tier 2's rendered output: label → members. Derived every pass from
 	/// the judgment cache × the current dirs; never persisted.
 	labels: BTreeMap<String, BTreeSet<B3>>,
@@ -376,6 +386,12 @@ pub struct DB {
 	/// What people said (`crate::told`), by id. Rides the savefile — the
 	/// one table here nothing could ever re-derive.
 	told: BTreeMap<String, Told>,
+	/// What each group was judged on, last time (`crate::judge::Judged`),
+	/// by group id — the re-judgment rule's memory. Rides the savefile.
+	judged: BTreeMap<String, Judged>,
+	/// A person's answer per group (`GroupAnswer`): answered, confirmed,
+	/// dismissed, done with its undo. Rides the savefile — not derivable.
+	answers: BTreeMap<String, GroupAnswer>,
 	pub last_sweep: Option<SweepStats>,
 	pub last_pass: Option<PassStats>,
 }
@@ -421,72 +437,70 @@ impl DB {
 		)
 	}
 
-	/// Tier 4's answer for one content, current or standing.
-	pub fn tier4_judgment(&self, b3: &str) -> Option<(&Judgment, bool)> {
-		self.judgment_standing(&tier4::input_hash(b3), &tier4::standing_hashes(b3))
-	}
-
 	/// Caches one judgment (or refusal) under its input hash.
 	pub fn remember(&mut self, key: B3, judgment: Judgment) {
 		self.judgments.insert(key, judgment);
 	}
 
 	/// How many answers are borrowed from an older prompt version right
-	/// now — tier 2's dirs, tier 4's contents, the look's pictures.
+	/// now — the groups standing on the old directory prompt, the look's
+	/// pictures.
 	pub fn standing_count(&self) -> u64 {
-		let dirs = self
-			.dirs
-			.iter()
-			.filter(|(path, _)| !is_tree(path))
-			.filter(|(path, dir)| self.tier2_judgment(path, dir).is_some_and(|(_, s)| s))
-			.count();
-		let files = self
-			.facts
-			.keys()
-			.filter(|b3| self.tier4_judgment(b3).is_some_and(|(_, s)| s))
+		let groups = self
+			.groups
+			.values()
+			.filter(|g| self.group_judgment(g).is_some_and(|(_, s)| s))
 			.count();
 		let looks = self
 			.facts
 			.iter()
-			.filter(|(b3, f)| f.kind == "image" && self.look_standing(b3))
+			.filter(|(b3, f)| look::looks_at(&f.kind) && self.look_standing(b3))
 			.count();
-		(dirs + files + looks) as u64
+		(groups + looks) as u64
 	}
 
 	// ── left places ───────────────────────────────────────────────────
 
-	/// Every walked dir the librarian said to leave, current or standing.
+	/// Every group the librarian said to leave, current or standing — and,
+	/// where the leave sits near a machine's root, only once a person said
+	/// yes (`crate::judge::leave_needs_a_person`).
 	pub fn left_places(&self) -> LeftPlaces {
 		let mut left = LeftPlaces::default();
-		for (path, dir) in &self.dirs {
-			if is_tree(path) {
+		for (id, g) in &self.groups {
+			let Some((j, _)) = self.group_judgment(g) else {
+				continue;
+			};
+			if j.verdict() != Some(Verdict::Leave) {
 				continue;
 			}
-			if self
-				.tier2_judgment(path, dir)
-				.is_some_and(|(j, _)| j.verdict() == Some(Verdict::Leave))
-			{
-				left.insert(path);
+			let confirmed = self
+				.answers
+				.get(id)
+				.is_some_and(|a| a.state == AnswerState::Confirmed);
+			if !judge::leave_needs_a_person(g) || confirmed {
+				left.insert(id);
 			}
 		}
 		left
 	}
 
 	/// Contents that sit nowhere but inside left places — one copy in a
-	/// kept dir and the content is still somebody's.
+	/// group that isn't left and the content is still somebody's.
 	pub fn left_files(&self, left: &LeftPlaces) -> BTreeSet<B3> {
 		if left.is_empty() {
 			return BTreeSet::new();
 		}
 		let mut inside: BTreeSet<B3> = BTreeSet::new();
 		let mut outside: BTreeSet<&B3> = BTreeSet::new();
+		for (id, g) in &self.groups {
+			if left.covers(id) {
+				inside.extend(g.members.iter().cloned());
+			} else {
+				outside.extend(g.members.iter());
+			}
+		}
 		for (path, dir) in &self.dirs {
 			if is_tree(path) {
-				continue;
-			}
-			if left.covers(path) {
-				inside.extend(dir.files.iter().cloned());
-			} else {
 				outside.extend(dir.files.iter());
 			}
 		}
@@ -497,7 +511,25 @@ impl DB {
 	// ── the walked directories ──────────────────────────────
 
 	/// The sweep's other product: what the tree looked like, per dir.
-	pub fn set_dirs(&mut self, dirs: BTreeMap<String, DirInfo>) { self.dirs = dirs; }
+	pub fn set_dirs(&mut self, dirs: BTreeMap<String, DirInfo>) {
+		self.dirs = dirs;
+		self.regroup();
+	}
+
+	/// Re-derives the groups from the facts and the dirs as they stand.
+	pub fn regroup(&mut self) { self.groups = groups::groups(self); }
+
+	/// The groups, by id — the unit of judgment.
+	pub fn groups(&self) -> &BTreeMap<String, Group> { &self.groups }
+
+	/// What the derivation said about each card, beyond its rows.
+	pub(crate) fn cards(&self) -> &BTreeMap<String, crate::proposals::CardMeta> {
+		&self.cards
+	}
+
+	pub fn set_cards(&mut self, cards: BTreeMap<String, crate::proposals::CardMeta>) {
+		self.cards = cards;
+	}
 
 	/// What the proposal derivation walks (`crate::proposals::derive`).
 	pub(crate) fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
@@ -517,6 +549,39 @@ impl DB {
 	pub(crate) fn told(&self) -> &BTreeMap<String, Told> { &self.told }
 
 	pub(crate) fn told_mut(&mut self) -> &mut BTreeMap<String, Told> { &mut self.told }
+
+	// ── groups: what was judged, what was answered ─────────────────────
+
+	pub(crate) fn judged(&self) -> &BTreeMap<String, Judged> { &self.judged }
+
+	pub(crate) fn judged_mut(&mut self) -> &mut BTreeMap<String, Judged> {
+		&mut self.judged
+	}
+
+	pub(crate) fn answers(&self) -> &BTreeMap<String, GroupAnswer> { &self.answers }
+
+	pub(crate) fn answers_mut(&mut self) -> &mut BTreeMap<String, GroupAnswer> {
+		&mut self.answers
+	}
+
+	/// The judgment a group stands on: the one it was last judged under
+	/// (`judged`), else — for an ingested directory — the old directory
+	/// prompt's answer, still standing. `true` when borrowed from an
+	/// older prompt.
+	pub fn group_judgment(&self, g: &crate::groups::Group) -> Option<(&Judgment, bool)> {
+		if let Some(then) = self.judged.get(&g.id)
+			&& let Some(j) = self.judgments.get(&then.key)
+			&& j.refused().is_none()
+		{
+			return Some((j, false));
+		}
+		if let crate::groups::Provenance::Dir { path } = &g.kind
+			&& let Some(dir) = self.dirs.get(path)
+		{
+			return self.tier2_judgment(path, dir).map(|(j, _)| (j, true));
+		}
+		None
+	}
 
 	/// Tier 2's rendered labels, label → members (`crate::search` reads them).
 	pub(crate) fn labels(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.labels }
@@ -544,7 +609,7 @@ impl DB {
 	/// cache and an unchanged corpus stays unchanged.
 	pub fn fill_looks(&self, facts: &mut BTreeMap<B3, Facts>) {
 		for (b3, f) in facts.iter_mut() {
-			if f.kind == "image" {
+			if look::looks_at(&f.kind) {
 				f.set_look(self.look_of(b3).as_ref());
 			}
 		}
@@ -558,7 +623,7 @@ impl DB {
 		let looks: Vec<(B3, Option<Look>)> = self
 			.facts
 			.iter()
-			.filter(|(_, f)| f.kind == "image")
+			.filter(|(_, f)| look::looks_at(&f.kind))
 			.map(|(b3, _)| (b3.clone(), self.look_of(b3)))
 			.collect();
 		for (b3, look) in looks {
@@ -581,11 +646,12 @@ impl DB {
 	/// `created` first, hash as the tie. Cloned on purpose: the caller
 	/// looks over the network and must not sit on the lock.
 	pub fn look_candidates(&self) -> Vec<B3> {
+		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
 		let mut out: Vec<(&B3, &Facts, bool)> = self
 			.facts
 			.iter()
 			.filter(|(b3, f)| {
-				f.kind == "image"
+				look::looks_at(&f.kind)
 					&& !f.owners.is_empty()
 					&& self
 						.judgments
@@ -595,10 +661,16 @@ impl DB {
 			})
 			.map(|(b3, f)| (b3, f, self.look_standing(b3)))
 			.collect();
+		// Standing first (a caption someone saw, refreshed), then what a
+		// person spoke about, the gallery before the attic, the biggest
+		// pictures before the icons, newest first — an order for *when*;
+		// nothing is left out
 		out.sort_by(|a, b| {
 			b.2
 				.cmp(&a.2)
+				.then(told.contains(b.0).cmp(&told.contains(a.0)))
 				.then(a.1.kept.cmp(&b.1.kept))
+				.then(b.1.pixels.cmp(&a.1.pixels))
 				.then(b.1.created.cmp(&a.1.created))
 				.then(a.0.cmp(b.0))
 		});
@@ -612,32 +684,6 @@ impl DB {
 			.values()
 			.filter(|p| p.state == State::Open)
 			.count()
-	}
-
-	/// Tier 2's queue: dirs whose contents tiers 0–1 couldn't place —
-	/// under half the files [`confident`], at least [`MIN_DIR_FILES`] of
-	/// them, and not inside a place the librarian said to leave — largest
-	/// first (the doc's "lowest-hanging"), path as the tie. Cloned on
-	/// purpose: the caller judges over the network and must not sit on
-	/// the lock.
-	pub fn ambiguous_dirs(&self) -> Vec<(String, DirInfo)> {
-		let left = self.left_places();
-		let mut out: Vec<(String, DirInfo)> = self
-			.dirs
-			.iter()
-			.filter(|(path, _)| !left.beneath(path))
-			.filter(|(_, d)| {
-				let placed = d
-					.files
-					.iter()
-					.filter(|b3| self.facts.get(*b3).is_some_and(confident))
-					.count();
-				d.files.len() >= MIN_DIR_FILES && placed * 2 < d.files.len()
-			})
-			.map(|(path, d)| (path.clone(), d.clone()))
-			.collect();
-		out.sort_by(|a, b| b.1.total_files.cmp(&a.1.total_files).then(a.0.cmp(&b.0)));
-		out
 	}
 
 	// ── tier 2/3 output → facets ────────────────────────────────
@@ -742,6 +788,7 @@ impl DB {
 		if changed > 0 {
 			self.facts = new;
 			self.rebuild_index();
+			self.regroup();
 		}
 		changed
 	}
@@ -958,6 +1005,57 @@ impl From<&DB> for DBStats {
 	}
 }
 
+/// Where a group's card stands with its people — the state a card
+/// carries, and the memory the next judgment reads.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerState {
+	/// A question answered — dated, named, or just told about.
+	#[default]
+	Answered,
+	/// A yes to a guarded leave: the place is left alone from here down.
+	Confirmed,
+	/// The person said no to the whole idea.
+	Dismissed,
+	/// The librarian did it alone (a receipt), with `seqs` as the undo.
+	Done,
+	/// A receipt put back: the librarian remembers it was wrong.
+	Undone,
+}
+
+impl AnswerState {
+	pub fn word(self) -> &'static str {
+		match self {
+			Self::Answered => "answered",
+			Self::Confirmed => "left alone",
+			Self::Dismissed => "dismissed",
+			Self::Done => "done",
+			Self::Undone => "undone",
+		}
+	}
+}
+
+/// A person's (or the librarian's own) answer to one group, by group id.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct GroupAnswer {
+	pub state: AnswerState,
+	/// What they said, when they said something.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub text: String,
+	pub by: String,
+	pub when: u64,
+	/// A receipt's undo: media's journal seqs, and the ops that clear
+	/// what else it set.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub seqs: Vec<u64>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub undo_ops: Vec<Value>,
+	/// What the receipt says it did — "Filed 50 by the day they were taken".
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub receipt: String,
+}
+
 /// How the DB crosses the savefile: the tables and a format mark, nothing
 /// derived. The index, dirs, labels and clusters never ride — they are
 /// rebuilt on load and by the next sweep + pass. Of the vectors, only the
@@ -973,6 +1071,8 @@ struct DBData {
 	vectors: BTreeMap<String, VecIndex>,
 	proposals: BTreeMap<String, Proposal>,
 	told: BTreeMap<String, Told>,
+	judged: BTreeMap<String, Judged>,
+	answers: BTreeMap<String, GroupAnswer>,
 }
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
@@ -982,6 +1082,8 @@ impl From<DBData> for DB {
 			vectors: data.vectors,
 			proposals: data.proposals,
 			told: data.told,
+			judged: data.judged,
+			answers: data.answers,
 			..Default::default()
 		};
 		db.rebuild_index();
@@ -991,12 +1093,14 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 4,
+			format: 5,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
 			proposals: db.proposals.clone(),
 			told: db.told.clone(),
+			judged: db.judged.clone(),
+			answers: db.answers.clone(),
 		}
 	}
 }

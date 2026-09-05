@@ -6,6 +6,14 @@
 //! again — the have-protocol skips whatever already landed. The verbs
 //! ride the client core (`client::batch`); nothing here speaks HTTP
 //! itself, because anything the core can't express dacru must not do.
+//!
+//! Every run has an id (`client::batch::run_id`, `ingest_<ts>_<rand>`):
+//! minted once per `ingest`, `adopt` or `watch` cycle, stamped on every
+//! call of it, and named in the closing line (the watcher's rolling
+//! receipt) — so a night's ingest can be matched to the group the
+//! librarian makes of it (`docs/lanli.md`). It stays out of `receipt.txt`
+//! on purpose: that file converges to one blob, and a re-run must move
+//! nothing.
 
 use std::{
 	cell::Cell,
@@ -58,8 +66,9 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 		},
 	};
 	let cfg = config(crate::node_url(data, None));
+	let run = batch::run_id();
 	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	match rt.block_on(send(&cfg, Some(token), root, &entries, true)) {
+	match rt.block_on(send(&cfg, Some(token), &run, root, &entries, true)) {
 		Ok(stats) => {
 			if !stats.refused.is_empty() {
 				receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
@@ -69,9 +78,13 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 			// filed under `hosts/<host>/.receipts/` so the audit trail is
 			// browsable through the mount. Best-effort: the files are safe
 			// either way, and a re-run converges it then.
-			if let Err(why) =
-				rt.block_on(converge_receipt(&cfg, Some(token), root, &out.receipt))
-			{
+			if let Err(why) = rt.block_on(converge_receipt(
+				&cfg,
+				Some(token),
+				Some(&run),
+				root,
+				&out.receipt,
+			)) {
 				eprintln!(
 					"Couldn't file the receipt on your node ({why}) — it's still at {}.",
 					out.receipt.display()
@@ -79,13 +92,13 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 			}
 			if stats.refused.is_empty() {
 				println!(
-					"All done — everything's on your node. Receipt: {}",
+					"All done — everything's on your node. Receipt: {} (run {run})",
 					out.receipt.display()
 				);
 				0
 			} else {
 				eprintln!(
-					"Done, but your node refused {} — see the receipt: {}",
+					"Done, but your node refused {} — see the receipt: {} (run {run})",
 					fmt_count(stats.refused.len()),
 					out.receipt.display()
 				);
@@ -102,11 +115,12 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 
 /// The three phases, in order. Returns what moved and what was refused —
 /// a wire that never answered is an `Err` instead, and a re-run's
-/// business. `progress` gates the warm lines: the watcher runs this
-/// quietly, many times a day.
+/// business. `run` is this run's id, stamped on every call; `progress`
+/// gates the warm lines: the watcher runs this quietly, many times a day.
 pub(crate) async fn send(
 	cfg: &Config,
 	token: Option<&str>,
+	run: &str,
 	root: &Path,
 	entries: &[Entry],
 	progress: bool,
@@ -131,7 +145,7 @@ pub(crate) async fn send(
 		.filter(|h| seen.insert(*h))
 		.map(String::from)
 		.collect();
-	let missing: HashSet<String> = batch::have(cfg, token, &unique)
+	let missing: HashSet<String> = batch::have(cfg, token, Some(run), &unique)
 		.await?
 		.into_iter()
 		.collect();
@@ -165,7 +179,7 @@ pub(crate) async fn send(
 		let batches = batch::split(blobs);
 		let many = batches.len() > 1;
 		for blobs in &batches {
-			let reply = batch::send_blobs(cfg, token, blobs).await?;
+			let reply = batch::send_blobs(cfg, token, Some(run), blobs).await?;
 			// The contract: every hash lands or is refused. One that got
 			// neither answer surfaces — never assumed landed.
 			for hash in batch::unaccounted(blobs, &reply) {
@@ -200,8 +214,15 @@ pub(crate) async fn send(
 			blake3: e.blake3.clone(),
 		})
 		.collect();
-	let (created, _) =
-		batch::tree(cfg, token, &hostname(), &root.to_string_lossy(), &tree).await?;
+	let (created, _) = batch::tree(
+		cfg,
+		token,
+		Some(run),
+		&hostname(),
+		&root.to_string_lossy(),
+		&tree,
+	)
+	.await?;
 	stats.created = created;
 	// Say what the upsert did — a re-run filing nothing new is the
 	// idempotence the resume story rests on, so it's worth a line.
@@ -279,6 +300,7 @@ pub(crate) fn receipt_refusals(
 pub(crate) async fn converge_receipt(
 	cfg: &Config,
 	token: Option<&str>,
+	run: Option<&str>,
 	root: &Path,
 	receipt: &Path,
 ) -> Result<(), String> {
@@ -286,9 +308,9 @@ pub(crate) async fn converge_receipt(
 	let size = bytes.len() as u64;
 	let hash = blake3::hash(&bytes).to_hex().to_string();
 	drop(bytes);
-	let missing = batch::have(cfg, token, std::slice::from_ref(&hash)).await?;
+	let missing = batch::have(cfg, token, run, std::slice::from_ref(&hash)).await?;
 	if !missing.is_empty() {
-		let reply = batch::send_blobs(cfg, token, &[Blob {
+		let reply = batch::send_blobs(cfg, token, run, &[Blob {
 			hash: hash.clone(),
 			size,
 			path: receipt.to_path_buf(),
@@ -301,7 +323,7 @@ pub(crate) async fn converge_receipt(
 	let mtime = fs::metadata(receipt)
 		.map(|md| crate::ingest::mtime_ns(&md))
 		.unwrap_or(0);
-	batch::tree(cfg, token, &hostname(), ".receipts", &[TreeEntry {
+	batch::tree(cfg, token, run, &hostname(), ".receipts", &[TreeEntry {
 		path: format!("{}.txt", crate::ingest::out_key(root)),
 		kind: "file".into(),
 		size,

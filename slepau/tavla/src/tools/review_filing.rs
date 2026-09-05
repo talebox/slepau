@@ -36,8 +36,12 @@ pub fn definition() -> Value {
 				"properties": {
 					"action": {
 						"type": "string",
-						"enum": ["list", "why", "accept", "dismiss"],
-						"description": "list: the open groups. why: one row's evidence (needs id). accept/dismiss: answer a group (batch) or single rows (ids) — only on the user's explicit say-so. A question group's accept needs an answer with a date."
+						"enum": ["list", "why", "accept", "dismiss", "undo"],
+						"description": "list: the open cards. why: one row's evidence (needs id). accept/dismiss: answer a card (group) or single rows (ids) — only on the user's explicit say-so; a question's accept carries answer {date?, text?, yes?}. undo: put a receipt back."
+					},
+					"group": {
+						"type": "string",
+						"description": "A card's group key from list (e.g. 'dates', 'hosts/laptop/old', 'drop/…', 'chain/…', 'part/…', 'flag/…'). Accept takes the card's sure rows; dismiss covers the whole card; undo puts a receipt back."
 					},
 					"batch": {
 						"type": "string",
@@ -86,18 +90,23 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			if groups.as_array().is_some_and(|a| a.is_empty()) {
 				return json!({"groups": [], "note": "Nothing waiting — the librarian has no open suggestions for you."});
 			}
-			let questions = groups
+			let kinds: Vec<&str> = groups
 				.as_array()
 				.into_iter()
 				.flatten()
-				.filter(|g| g["kind"] == "question")
-				.count();
+				.filter_map(|g| g["kind"].as_str())
+				.collect();
 			let mut note = String::from(
-				"Each group is one cause. 'count' rows are the sure ones (accepted together); 'unsure' rows are reviewed one by one, by id. Nothing moves until the user says so.",
+				"Each card is one group of files that arrived together ('group' is its key; 'what' is what the librarian thinks they are). Kind 'action' proposes a place: 'count' rows are the sure ones (accepted together), 'unsure' rows are reviewed one by one, by id. Nothing moves until the user says so.",
 			);
-			if questions > 0 {
+			if kinds.contains(&"question") {
 				note.push_str(
-					" Groups of kind 'question' are batches — photos that came in together with no date: ask the user when they were taken ('why' says what the librarian saw; 'when_guess' is its guess, never a fact), then accept the batch with answer {date, text?}.",
+					" Kind 'question' asks the user one thing ('question'; 'answer.type' hints what helps: a date, a name, a place, or yes/no; 'when_guess' is the librarian's guess, never a fact). Answer by accepting the group with answer {date?, text?, yes?}: a date dates them, text is remembered in the user's words, and a word with no date still closes the question.",
+				);
+			}
+			if kinds.contains(&"receipt") {
+				note.push_str(
+					" Kind 'receipt' is what the librarian already did on its own (dated pictures filed by day); 'receipt.undo' says one tap puts it back — the undo action does that.",
 				);
 			}
 			json!({ "groups": groups, "note": note })
@@ -182,10 +191,21 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		"dismiss" => {
 			let body = action_body(&args);
 			if body.is_null() {
-				return json!({"error": "Say what to dismiss — a batch, or ids."});
+				return json!({"error": "Say what to dismiss — a group, or ids."});
 			}
 			match post_json(&format!("{lanli}/proposals/dismiss"), cookie, &body) {
 				Ok(v) => json!({"dismissed": v["count"]}),
+				Err(e) => json!({"error": e}),
+			}
+		},
+		"undo" => {
+			// A receipt's undo: the librarian puts back what it filed itself
+			let body = action_body(&args);
+			if body.is_null() {
+				return json!({"error": "Say which receipt — its group."});
+			}
+			match post_json(&format!("{lanli}/proposals/undo"), cookie, &body) {
+				Ok(v) => json!({"undone": v["count"]}),
 				Err(e) => json!({"error": e}),
 			}
 		},
@@ -193,13 +213,18 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 	}
 }
 
-/// `{batch}` or `{ids}` out of the args — `Null` when neither is said.
+/// `{group}` (or the older `batch`) or `{ids}` out of the args — `Null`
+/// when neither is said.
 fn action_body(args: &Value) -> Value {
 	if let Some(ids) = args["ids"].as_array().filter(|a| !a.is_empty()) {
 		return json!({ "ids": ids });
 	}
-	if let Some(batch) = args["batch"].as_str().filter(|b| !b.is_empty()) {
-		return json!({ "batch": batch });
+	if let Some(group) = args["group"]
+		.as_str()
+		.or_else(|| args["batch"].as_str())
+		.filter(|b| !b.is_empty())
+	{
+		return json!({ "group": group, "batch": group });
 	}
 	Value::Null
 }

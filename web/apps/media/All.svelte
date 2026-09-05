@@ -691,7 +691,7 @@
 				<span>
 					{g.count ?? g.rows?.length ?? 0} of these came in together{g.when_guess
 						? `, and look like the ${g.when_guess}`
-						: ""}. When was this?
+						: ""}. What are they, and when?
 				</span>
 				<span class="batch-go">Say when →</span>
 			</a>

@@ -25,7 +25,7 @@
   import { fetchE, fetchJson } from "@utils/network"
   import { user_claims } from "@stores/user"
   import { taken_label, day_of, ts_of_when, when_label, by_label, reads_label } from "./librarian"
-  import { when_of, when_in, WHEN_HINT } from "./filing"
+  import { when_of, when_in, without, WHEN_HINT } from "./filing"
   export let id = undefined
 
   $: _id = id || $editing_id$
@@ -228,18 +228,22 @@
     if (!text || telling || !b3) return
     telling = true
     try {
-      await fetchJson("/lanli/told", { body: { b3s: [b3], text } })
-      tell_text = ""
       // A when in the words? The page reads it; the librarian only when
-      // the page can't. Either way it's an offer, one tap away.
-      let found = when_in(text)?.date ?? null
+      // the page can't. The note kept is the what — the sentence without
+      // its time words — and the date is an offer, one tap away.
+      const found = when_in(text)
+      let date = found?.date ?? null
+      let note = found ? without(text, found.words) : text
       if (!found) {
         try {
           const r = await fetchJson("/lanli/when", { body: { text } }).then((v) => v.json())
-          found = r?.date ?? null
+          date = r?.date ?? null
+          if (r?.note) note = r.note
         } catch {}
       }
-      offer_when = found
+      await fetchJson("/lanli/told", { body: { b3s: [b3], text: note } })
+      tell_text = ""
+      offer_when = date
       await load_librarian(b3)
     } catch (e) {
       notifications.addError(`Couldn't tell the librarian: ${e}`)
@@ -413,7 +417,7 @@
               {#if date_value.trim()}
                 {when_of(date_value) ? `Parsed: ${when_of(date_value)}` : "Not a date I can read yet."}
               {:else}
-                A year is enough.
+                A year will do.
               {/if}
             </small>
             <span class="row">
@@ -443,12 +447,12 @@
             <dt>Tell</dt>
             <dd>
               <form class="tell" on:submit|preventDefault={tell}>
-                <input placeholder="Who, where, when…" maxlength="2000" bind:value={tell_text} />
+                <input placeholder="What, who, when…" maxlength="2000" bind:value={tell_text} />
                 <button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
               </form>
               {#if offer_when}
                 <button class="act offer" on:click={take_offer}
-                  >Set {offer_when} as the date</button
+                  >Date it {offer_when}</button
                 >
               {/if}
             </dd>

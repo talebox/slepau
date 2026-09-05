@@ -68,6 +68,13 @@ pub const NO_THUMB: &str = "media had no thumb for it";
 /// comes back as its own PNG; WebP would be hallucinated over).
 pub const NOT_A_PICTURE: &str = "the thumb wasn't a JPEG or PNG";
 
+/// The kinds the look reaches: anything media can make a picture of — a
+/// photo, a video's poster, a document's first page — and text, read by
+/// its head. Nothing is left out; the order says when.
+pub fn looks_at(kind: &str) -> bool {
+	matches!(kind, "image" | "video" | "document" | "text")
+}
+
 /// The thumb content types the model decodes for real. Anything else —
 /// WebP above all — is refused, never sent.
 pub fn readable(content_type: &str) -> bool {
@@ -159,6 +166,24 @@ pub fn request_body(model: &str, mime: &str, picture: &[u8]) -> Value {
 					"url": format!("data:{mime};base64,{data}"),
 				} },
 			] },
+		],
+		"tools": [tool()],
+		"tool_choice": "required",
+		"temperature": 0,
+		"stream": false,
+	})
+}
+
+pub const READ_PROMPT: &str = "Read the head of this file and record what it is: the caption says what the file is in one plain sentence, tags say what it is about, kind is document.";
+
+/// The request for a read — the same tool, the head of a text instead of
+/// a picture: what the file is, in a line, and what it is about.
+pub fn request_body_text(model: &str, name: &str, head: &str) -> Value {
+	json!({
+		"model": model,
+		"messages": [
+			{ "role": "system", "content": SYSTEM_PROMPT },
+			{ "role": "user", "content": format!("{READ_PROMPT}\n\nfile: {name}\n\n{head}") },
 		],
 		"tools": [tool()],
 		"tool_choice": "required",
@@ -373,8 +398,8 @@ mod tests {
 		assert_ne!(input_hash(&b3), input_hash(&"cd".repeat(32)));
 		assert_ne!(
 			input_hash(&b3),
-			crate::tier4::input_hash(&b3),
-			"a look never collides with a tier-4 question"
+			crate::judge::input_hash(&b3),
+			"a look never collides with a judgment"
 		);
 	}
 

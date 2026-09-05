@@ -186,6 +186,36 @@ impl Tree {
 			.is_some_and(|((parent, _), _)| *parent == id)
 	}
 
+	/// The slash path from the root to `id` — `hosts/laptop/a.bin` — walking
+	/// the slot chain up, O(depth). `None` for the root itself and for an
+	/// entry that sits nowhere.
+	pub fn path_of(&self, id: EntryId) -> Option<String> {
+		let mut parts: Vec<&str> = Vec::new();
+		let mut cur = id;
+		while cur != Self::root() {
+			let (parent, name) = self.slots.get(&cur)?;
+			parts.push(name);
+			cur = *parent;
+		}
+		if parts.is_empty() {
+			return None;
+		}
+		parts.reverse();
+		Some(parts.join("/"))
+	}
+
+	/// Every file entry naming these bytes, wherever it sits. A scan of the
+	/// entries — the one question the tree has no index for, asked once per
+	/// record delete, never per read.
+	pub fn named(&self, blob: &BlobHash) -> Vec<EntryId> {
+		self
+			.entries
+			.values()
+			.filter(|e| e.kind == EntryKind::File && e.blob.as_ref() == Some(blob))
+			.map(|e| e.id)
+			.collect()
+	}
+
 	/// One point lookup on the `children` table.
 	pub fn lookup(&self, parent: EntryId, name: &str) -> Option<EntryId> {
 		self.children.get(&(parent, name.to_string())).copied()
@@ -637,6 +667,44 @@ impl<'de> Deserialize<'de> for Tree {
 #[cfg(test)]
 mod test {
 	use super::*;
+
+	#[test]
+	fn a_path_walks_up_and_named_finds_every_name_of_the_bytes() {
+		let mut tree = Tree::default();
+		let b3: BlobHash = blake3::hash(b"named twice").into();
+		let stat = Stat {
+			kind: EntryKind::File,
+			blob: Some(b3.clone()),
+			size: 11,
+			mtime: 1,
+		};
+		let laptop = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let videos = tree
+			.ensure_path(Tree::root(), ["tree", "videos"], "anna")
+			.unwrap();
+		let (a, _) = tree.upsert(laptop, "a.bin", stat, "anna").unwrap();
+		let (b, _) = tree.upsert(videos, "clip.mp4", stat, "anna").unwrap();
+		let other: BlobHash = blake3::hash(b"other").into();
+		tree
+			.upsert(
+				videos,
+				"other.mp4",
+				Stat {
+					blob: Some(other),
+					..stat
+				},
+				"anna",
+			)
+			.unwrap();
+		assert_eq!(tree.path_of(a).as_deref(), Some("hosts/laptop/a.bin"));
+		assert_eq!(tree.path_of(b).as_deref(), Some("tree/videos/clip.mp4"));
+		assert_eq!(tree.path_of(Tree::root()), None);
+		let named = tree.named(&b3);
+		assert!(named.len() == 2 && named.contains(&a) && named.contains(&b));
+		assert!(tree.named(&blake3::hash(b"nobody").into()).is_empty());
+	}
 
 	fn stat_file(size: u64, mtime: u64, blob: Option<BlobHash>) -> Stat {
 		Stat {

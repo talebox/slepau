@@ -1104,6 +1104,32 @@ impl DB {
 		Ok(Some(media))
 	}
 
+	/// The names a record's bytes have under `tree/` come off when the
+	/// record goes: a person deleting a file here means it, and a name in
+	/// the tree pointing at nothing would be the worse answer. `hosts/`
+	/// names stay — they are provenance, what a machine's disk held, not a
+	/// claim this box still has the bytes. Journaled as tree removals, so
+	/// the tree's undo puts them back with the bytes' return. Answers the
+	/// paths that came off; the door flushes.
+	pub fn unfile(&mut self, b3: &super::meta::BlobHash) -> Vec<String> {
+		let Some(canonical) = self.tree.lookup(tree::Tree::root(), "tree") else {
+			return Vec::new();
+		};
+		let mut paths = Vec::new();
+		for id in self.tree.named(b3) {
+			if !self.tree.is_under(canonical, id) {
+				continue;
+			}
+			let Some(path) = self.tree.path_of(id) else {
+				continue;
+			};
+			if self.tree.rm(id).is_ok() {
+				paths.push(path);
+			}
+		}
+		paths
+	}
+
 	/// Serves a built version's cache file, or asks to (re)build it when missing.
 	///
 	/// Every artifact hit passes through here, so this is where the use count gets
@@ -1705,6 +1731,53 @@ mod test {
 		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
 		assert!(db.get(id).is_none());
 		assert!(db.get_all("alice").is_empty());
+	}
+
+	#[test]
+	fn a_deleted_record_loses_its_tree_names_and_keeps_its_hosts_ones() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![7u8, 8, 9];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		db.add(test_media(1, &data), "alice".into());
+		let stat = tree::Stat {
+			kind: tree::EntryKind::File,
+			blob: Some(b3.clone()),
+			size: 3,
+			mtime: 1,
+		};
+		{
+			let tree = db.tree_mut();
+			let laptop = tree
+				.ensure_path(tree::Tree::root(), ["hosts", "laptop"], "alice")
+				.unwrap();
+			let month = tree
+				.ensure_path(tree::Tree::root(), ["tree", "videos", "2026"], "alice")
+				.unwrap();
+			tree.upsert(laptop, "clip.mp4", stat, "alice").unwrap();
+			tree.upsert(month, "clip.mp4", stat, "alice").unwrap();
+			tree.upsert(month, "copy.mp4", stat, "alice").unwrap();
+		}
+		let mut gone = db.unfile(&b3);
+		gone.sort();
+		assert_eq!(gone, [
+			"tree/videos/2026/clip.mp4",
+			"tree/videos/2026/copy.mp4"
+		]);
+		let tree = db.tree();
+		let root = tree::Tree::root();
+		let hosts = tree.lookup(root, "hosts").unwrap();
+		let laptop = tree.lookup(hosts, "laptop").unwrap();
+		assert!(
+			tree.lookup(laptop, "clip.mp4").is_some(),
+			"provenance stays"
+		);
+		let canonical = tree.lookup(root, "tree").unwrap();
+		let videos = tree.lookup(canonical, "videos").unwrap();
+		let month = tree.lookup(videos, "2026").unwrap();
+		assert!(tree.lookup(month, "clip.mp4").is_none());
+		assert!(tree.lookup(month, "copy.mp4").is_none());
+		assert!(db.unfile(&b3).is_empty(), "nothing left to unfile");
 	}
 
 	#[test]

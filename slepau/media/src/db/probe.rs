@@ -1,4 +1,4 @@
-use std::{path::Path, sync::OnceLock, time::Duration};
+use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
 
 use common::{socket::ResourceSender, utils::LockedAtomic};
 use log::info;
@@ -108,6 +108,16 @@ pub struct Probe {
 	/// unchanged either way — which picture an `image/webp` of an mp3 is, is a
 	/// property of the source, not of the request.
 	pub has_cover: bool,
+	/// What an audio file says about itself — the track's tags (ID3,
+	/// Vorbis comments): the one thing that tells a song from a hearing
+	/// before anyone listens. Audio only; a video's title tag is its
+	/// encoder's.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub title: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub artist: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub album: Option<String>,
 	pub kind: SourceKind,
 	/// When the shot was taken, seconds since epoch: EXIF
 	/// `DateTimeOriginal`, or for av containers their creation time. The
@@ -122,6 +132,10 @@ pub struct Probe {
 	/// revisits those once ([`probe_sweep`]) and this flips, so a file with
 	/// no date isn't re-read at every boot. Absent on old rows, i.e. false.
 	pub date_read: bool,
+	/// Were the tags looked for? Same story as `date_read`, for the audio
+	/// tags: a probe from before them says nothing, and the sweep revisits
+	/// it once. Absent on old rows, i.e. false.
+	pub tags_read: bool,
 }
 impl Probe {
 	/// What a file nothing here can read gets: no facts, and the date pass
@@ -129,8 +143,27 @@ impl Probe {
 	pub fn unreadable() -> Self {
 		Self {
 			date_read: true,
+			tags_read: true,
 			..Default::default()
 		}
+	}
+	/// The tags in one line, the way a person reads a track: "Title —
+	/// Artist · Album", whichever of the three the file has.
+	pub fn tagged(&self) -> String {
+		let mut out = self.title.clone().unwrap_or_default();
+		if let Some(artist) = &self.artist {
+			if !out.is_empty() {
+				out.push_str(" — ");
+			}
+			out.push_str(artist);
+		}
+		if let Some(album) = &self.album {
+			if !out.is_empty() {
+				out.push_str(" · ");
+			}
+			out.push_str(album);
+		}
+		out
 	}
 	pub fn dims(&self) -> Option<(u32, u32)> { self.width.zip(self.height) }
 	pub fn pixels(&self) -> u64 {
@@ -165,6 +198,7 @@ pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe>
 	probe.map(|mut p| {
 		p.taken = exif.and_then(exif_taken).or(p.taken);
 		p.date_read = true;
+		p.tags_read = true;
 		p
 	})
 }
@@ -341,6 +375,7 @@ struct FfStream {
 	bit_rate: Option<String>,
 	avg_frame_rate: Option<String>,
 	disposition: Option<FfDisposition>,
+	tags: Option<HashMap<String, String>>,
 }
 #[derive(Deserialize)]
 struct FfDisposition {
@@ -349,11 +384,17 @@ struct FfDisposition {
 #[derive(Deserialize)]
 struct FfFormat {
 	duration: Option<String>,
-	tags: Option<FfTags>,
+	tags: Option<HashMap<String, String>>,
 }
-#[derive(Deserialize)]
-struct FfTags {
-	creation_time: Option<String>,
+
+/// One tag by name, whichever case the container wrote it in: ID3 says
+/// `title`, Vorbis comments say `TITLE`. Blank counts as absent.
+fn tag<'a>(tags: Option<&'a HashMap<String, String>>, name: &str) -> Option<&'a str> {
+	tags?
+		.iter()
+		.find(|(k, _)| k.eq_ignore_ascii_case(name))
+		.map(|(_, v)| v.trim())
+		.filter(|v| !v.is_empty())
 }
 
 /// A container's `creation_time` (`2019-07-12T18:30:00.000000Z`) as
@@ -413,7 +454,20 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 			.and_then(|b| b.parse::<u64>().ok())
 	};
 	let format = ff.format;
+	// The track's tags: the container's first, the audio stream's where
+	// the container keeps none (ogg). Video never — its title is junk
+	let track = |name: &str| -> Option<String> {
+		if kind != SourceKind::Audio {
+			return None;
+		}
+		tag(format.as_ref().and_then(|f| f.tags.as_ref()), name)
+			.or_else(|| tag(audio.and_then(|a| a.tags.as_ref()), name))
+			.map(|v| v.chars().take(200).collect())
+	};
 	Some(Probe {
+		title: track("title"),
+		artist: track("artist"),
+		album: track("album"),
 		fps: video
 			.and_then(|v| v.avg_frame_rate.as_deref())
 			.and_then(parse_rate),
@@ -436,15 +490,17 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		// encoding — a track, a ringtone, a UI sound — so no audio is dated
 		// off it: a voice memo is dated by its name or by hand.
 		taken: if matches!(kind, SourceKind::Video) {
-			format
-				.and_then(|f| f.tags)
-				.and_then(|t| t.creation_time)
-				.and_then(|t| iso_secs(&t))
+			tag(
+				format.as_ref().and_then(|f| f.tags.as_ref()),
+				"creation_time",
+			)
+			.and_then(iso_secs)
 		} else {
 			None
 		},
-		// `probe_path` marks the date pass done, whatever the kind
+		// `probe_path` marks the passes done, whatever the kind
 		date_read: false,
+		tags_read: false,
 	})
 }
 
@@ -516,8 +572,22 @@ pub async fn probe_sweep(
 						// Probed before anyone looked for a date: the date joins,
 						// nothing else moves
 						Some(old) if !old.date_read => {
-							old.taken = probed.and_then(|p| p.taken);
+							let fresh = probed.unwrap_or_default();
+							old.taken = fresh.taken;
+							old.title = fresh.title;
+							old.artist = fresh.artist;
+							old.album = fresh.album;
 							old.date_read = true;
+							old.tags_read = true;
+							filled = true;
+						},
+						// Probed before anyone read the tags: those join
+						Some(old) if !old.tags_read => {
+							let fresh = probed.unwrap_or_default();
+							old.title = fresh.title;
+							old.artist = fresh.artist;
+							old.album = fresh.album;
+							old.tags_read = true;
 							filled = true;
 						},
 						Some(_) => {},
@@ -549,6 +619,33 @@ mod test {
 	use media::test_env::TmpDir;
 
 	use super::*;
+
+	#[test]
+	fn a_tag_is_read_whatever_its_case_and_blank_is_absent() {
+		let tags: HashMap<String, String> = [
+			("TITLE", "Always Remember Us This Way"),
+			("artist", "  "),
+			("Album", "A Star Is Born"),
+		]
+		.into_iter()
+		.map(|(k, v)| (k.to_string(), v.to_string()))
+		.collect();
+		assert_eq!(
+			tag(Some(&tags), "title"),
+			Some("Always Remember Us This Way")
+		);
+		assert_eq!(tag(Some(&tags), "artist"), None);
+		assert_eq!(tag(Some(&tags), "album"), Some("A Star Is Born"));
+		assert_eq!(tag(None, "title"), None);
+		let probe = Probe {
+			title: Some("The Beast".into()),
+			album: Some("Nightmare".into()),
+			..Default::default()
+		};
+		assert_eq!(probe.tagged(), "The Beast · Nightmare");
+		assert_eq!(Probe::default().tagged(), "");
+		assert!(Probe::unreadable().tags_read, "nothing to come back for");
+	}
 
 	/// A throwaway folder for this test's fixtures. Removes itself unless
 	/// the test failed — see [`TmpDir`].

@@ -29,6 +29,9 @@ impl DB {
 		if !f.seen_text.is_empty() {
 			out.insert("seen_text".into(), f.seen_text.as_str().into());
 		}
+		if !f.tagged.is_empty() {
+			out.insert("tagged".into(), f.tagged.as_str().into());
+		}
 		if let Some(people) = f.people {
 			out.insert("people".into(), people.into());
 		}

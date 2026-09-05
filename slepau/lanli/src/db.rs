@@ -97,6 +97,10 @@ pub struct Facts {
 	/// is the path it has after all.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop_path: String,
+	/// What the file says about itself: an audio track's tags, as one
+	/// line ("Title — Artist · Album"). A fact from media, not a look.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub tagged: String,
 	// ── the look (`crate::look`) — filled from the judgment cache on every
 	// derive, so a re-sweep rebuilds them; empty until the model has seen it
 	#[serde(skip_serializing_if = "String::is_empty")]

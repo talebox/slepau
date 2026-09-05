@@ -314,7 +314,24 @@ fn from_of(spot: &BTreeMap<&B3, &str>, b3: &B3, name: &str) -> String {
 pub fn derive(db: &DB, now: u64) -> Derived {
 	let (spot, in_tree) = spots(db);
 	let places = db.left_places();
-	let left = db.left_files(&places);
+	let mut left = db.left_files(&places);
+	// What a person said by hand outlives any card: a file they left stays
+	// left whatever asks next, and one they said a word about is never
+	// flagged as a stranger again — a card's identity changes when the
+	// judgment re-splits, a file's doesn't
+	let dismissed: BTreeSet<B3> = db
+		.proposals()
+		.values()
+		.filter(|p| p.state == State::Dismissed)
+		.map(|p| p.b3.clone())
+		.collect();
+	let mut spoken: BTreeSet<B3> = db
+		.told()
+		.values()
+		.flat_map(|t| t.b3s.iter().cloned())
+		.collect();
+	spoken.extend(dismissed.iter().cloned());
+	left.extend(dismissed);
 
 	let mut out = Derived::default();
 	let mut proposed: BTreeSet<B3> = BTreeSet::new();
@@ -371,6 +388,7 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 		spot: &spot,
 		in_tree: &in_tree,
 		left: &left,
+		spoken: &spoken,
 		proposed: &mut proposed,
 		taken: &mut taken,
 		now,
@@ -503,9 +521,14 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 			},
 			_ => {},
 		}
-		// The flags — members that don't fit, one question for the lot
+		// The flags — members that don't fit, one question for the lot. A
+		// leave a person confirmed covers its strangers too
 		let flags = j.flags();
-		if !flags.is_empty() && j.verdict() != Some(Verdict::Ask) {
+		let confirmed = db
+			.answers()
+			.get(id)
+			.is_some_and(|a| a.state == AnswerState::Confirmed);
+		if !flags.is_empty() && j.verdict() != Some(Verdict::Ask) && !confirmed {
 			let by_name = crate::pass::names_of(db, g);
 			let members: Vec<B3> = flags
 				.iter()
@@ -557,6 +580,8 @@ struct Ctx<'a> {
 	spot: &'a BTreeMap<&'a B3, &'a str>,
 	in_tree: &'a BTreeSet<&'a B3>,
 	left: &'a BTreeSet<B3>,
+	/// Files a person spoke about — a word, or a dismissal.
+	spoken: &'a BTreeSet<B3>,
 	proposed: &'a mut BTreeSet<B3>,
 	taken: &'a mut BTreeSet<String>,
 	now: u64,
@@ -618,9 +643,12 @@ impl Ctx<'_> {
 	) {
 		for b3 in members {
 			// A flag is the escape hatch: it names what a leave would
-			// otherwise cover, so the leave is no reason to skip it
+			// otherwise cover, so the leave is no reason to skip it — a
+			// person's own word about the file is
 			let skip = if rule == "flag" {
-				self.in_tree.contains(b3) || self.proposed.contains(b3)
+				self.in_tree.contains(b3)
+					|| self.proposed.contains(b3)
+					|| self.spoken.contains(b3)
 			} else {
 				self.skip(b3)
 			};
@@ -1505,6 +1533,98 @@ mod tests {
 			db.left_places().covers("drop/drop_x"),
 			"a drop's leave needs no person"
 		);
+	}
+
+	/// Two files in a drop, the second the stranger every flag names.
+	fn corpus() -> DB {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert("f1".repeat(32), scan("icon.png", "anna", "drop_x", 10));
+		facts.insert("f2".repeat(32), scan("wedding.jpg", "anna", "drop_x", 11));
+		db.replace_facts(facts);
+		db
+	}
+
+	fn flag_the_wedding(db: &mut DB) {
+		judge(
+			db,
+			"drop/drop_x",
+			json!({
+				"what": "a format test corpus", "verdict": "leave", "confidence": 0.9, "reason": "sample files",
+				"flags": [{ "name": "wedding.jpg", "why": "a wedding photo" }],
+			}),
+		);
+	}
+
+	fn groups_of(db: &DB) -> Vec<String> {
+		db.proposal_groups("anna")
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|g| g["group"].as_str().unwrap().to_string())
+			.collect()
+	}
+
+	#[test]
+	fn a_file_a_person_left_is_never_flagged_by_another_card() {
+		let mut db = corpus();
+		// First the librarian wants to file the drop; anna leaves it
+		judge(
+			&mut db,
+			"drop/drop_x",
+			json!({ "what": "wedding pictures", "verdict": "file", "label": "wedding", "confidence": 0.9, "reason": "a wedding" }),
+		);
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert_eq!(groups_of(&db), ["drop/drop_x"]);
+		let n = db
+			.proposal_flip(
+				"anna",
+				Some("drop/drop_x"),
+				&[],
+				State::Open,
+				State::Dismissed,
+				false,
+			)
+			.len();
+		assert_eq!(n, 2);
+		// Then it thinks again and flags the wedding photo as a stranger:
+		// a new card, the same file — anna already said to leave it
+		flag_the_wedding(&mut db);
+		let d = derive(&db, 2);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert!(groups_of(&db).is_empty(), "{:?}", groups_of(&db));
+	}
+
+	#[test]
+	fn a_file_a_person_spoke_about_is_not_flagged() {
+		let mut db = corpus();
+		db.tell("anna", &["f2".repeat(32)], "our wedding, 2019", 1)
+			.unwrap();
+		flag_the_wedding(&mut db);
+		let d = derive(&db, 2);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert!(groups_of(&db).is_empty(), "{:?}", groups_of(&db));
+	}
+
+	#[test]
+	fn a_leave_a_person_confirmed_covers_its_flags() {
+		let mut db = corpus();
+		flag_the_wedding(&mut db);
+		db.answers_mut()
+			.insert("drop/drop_x".into(), crate::db::GroupAnswer {
+				state: AnswerState::Confirmed,
+				by: "anna".into(),
+				when: 1,
+				..Default::default()
+			});
+		let d = derive(&db, 2);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert!(groups_of(&db).is_empty(), "{:?}", groups_of(&db));
 	}
 
 	#[test]

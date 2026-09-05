@@ -229,10 +229,14 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 		} else {
 			f.look_kind.as_str()
 		};
-		let caption = if f.caption.is_empty() {
-			"-".to_string()
-		} else {
+		// The caption column carries what the file says about itself when
+		// nothing has looked at it: a track's tags read like a caption
+		let caption = if !f.caption.is_empty() {
 			cap(&f.caption, LINE_CAP)
+		} else if !f.tagged.is_empty() {
+			format!("tagged: {}", cap(&f.tagged, LINE_CAP))
+		} else {
+			"-".to_string()
 		};
 		out.push_str(&format!(
 			"{}\t{}\t{}\t{taken}\t{labels}\t{people}\t{kind}\t{caption}\n",

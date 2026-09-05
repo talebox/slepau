@@ -91,7 +91,7 @@ impl DB {
 				{
 					best = best.max(W_TOLD);
 				}
-				if hits(&f.caption, token) {
+				if hits(&f.caption, token) || hits(&f.tagged, token) {
 					best = best.max(W_CAPTION);
 				}
 				if f.tags.iter().any(|t| hits(t, token)) {

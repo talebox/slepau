@@ -97,7 +97,8 @@
 	 * The librarian reads the sentence one second after typing stops — and
 	 * only when the page's own parser found neither a when nor a where in
 	 * it. Its reading shows under the field as a suggestion; Save is what
-	 * agrees to it.
+	 * agrees to it. Save never waits for it: pressed mid-reading, the words
+	 * go as they are, and the reading is dropped.
 	 */
 	let read_timers = {};
 	function typed(g, when) {
@@ -198,6 +199,7 @@
 	 */
 	async function answer(g) {
 		if (busy) return;
+		clearTimeout(read_timers[g.batch]);
 		const { when, read } = answer_of(g.batch);
 		const sentence = when.trim();
 		if (!sentence) return;
@@ -530,7 +532,7 @@
 										value={a.when}
 										on:input={(e) => typed(g, e.target.value)}
 									/>
-									<button type="submit" disabled={busy || !a.when.trim() || a.read?.reading}>
+									<button type="submit" disabled={busy || !a.when.trim()}>
 										Save
 									</button>
 								</div>
@@ -541,7 +543,7 @@
 										{:else if found_when && is_question(g)}
 											{found_when.date} · “{without(a.when, found_when.words)}”
 										{:else if a.read?.reading}
-											Reading…
+											Reading… Save now keeps the words as they are.
 										{:else if a.read?.place}
 											→ {place_shown(a.read.place)} · Save files {lead.n === "1" ? "it" : moving} there
 										{:else if a.read?.date && is_question(g)}

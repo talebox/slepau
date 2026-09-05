@@ -92,6 +92,31 @@ struct ProbeIn {
 	taken: Option<u64>,
 	width: Option<u64>,
 	height: Option<u64>,
+	/// An audio file's own tags, when it has them.
+	title: Option<String>,
+	artist: Option<String>,
+	album: Option<String>,
+}
+
+impl ProbeIn {
+	/// The tags in one line — "Title — Artist · Album", whichever it has.
+	fn tagged(&self) -> String {
+		[&self.title, &self.artist, &self.album]
+			.into_iter()
+			.flatten()
+			.map(|s| s.trim())
+			.filter(|s| !s.is_empty())
+			.enumerate()
+			.fold(String::new(), |mut out, (i, s)| {
+				if i == 1 {
+					out.push_str(" — ");
+				} else if i == 2 {
+					out.push_str(" · ");
+				}
+				out.push_str(s);
+				out
+			})
+	}
 }
 
 /// media's own verdict on when a picture was taken: the EXIF header, the
@@ -404,6 +429,7 @@ fn derive(
 				.as_ref()
 				.and_then(|p| Some(p.width? * p.height?))
 				.unwrap_or(0),
+			tagged: row.probe.as_ref().map(ProbeIn::tagged).unwrap_or_default(),
 			..Default::default()
 		});
 	}
@@ -660,10 +686,9 @@ mod tests {
 			size: 9,
 			created: 1_600_000_000,
 			probe: taken.map(|t| ProbeIn {
-				width: None,
-				height: None,
 				kind: "raw".into(),
 				taken: Some(t),
+				..Default::default()
 			}),
 			owners: ["anna".to_string()].into(),
 			..Default::default()

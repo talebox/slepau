@@ -69,19 +69,18 @@ impl DB {
 	}
 
 	/// Ids of media the probe sweep still owes a visit: no probe yet
-	/// (legacy uploads, pre-sweep), or one from before dates were read
-	/// ([`probe::Probe::date_read`]).
+	/// (legacy uploads, pre-sweep), or one from before dates or tags were
+	/// read ([`probe::Probe::date_read`], [`probe::Probe::tags_read`]) —
+	/// the tags matter to audio alone, so only audio goes back for them.
 	pub fn unprobed(&self) -> Vec<MediaId> {
 		self
 			.media
 			.values()
 			.filter(|m| {
-				m.read()
-					.unwrap()
-					.meta
-					.probe
-					.as_ref()
-					.map_or(true, |p| !p.date_read)
+				let m = m.read().unwrap();
+				m.meta.probe.as_ref().map_or(true, |p| {
+					!p.date_read || (!p.tags_read && p.kind == SourceKind::Audio)
+				})
 			})
 			.map(|m| m.read().unwrap().id)
 			.collect()

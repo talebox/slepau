@@ -48,7 +48,7 @@ UPSTREAM_URL="http://tarak:8079"
 
 # Tier 4 — the budgeted residue: per-file judgment WITH content, for the
 # final files tiers 0–3 couldn't place. The expensive tier, so the budget
-# defaults smallest (8 calls per sweep); text-representable content only,
+# defaults smallest (2 calls per sweep); text-representable content only,
 # the rest is honestly refused. No UPSTREAM_URL, no calls, ever.
 #TIER4_MODEL="household-big"
-#TIER4_BUDGET="8"
+#TIER4_BUDGET="2"

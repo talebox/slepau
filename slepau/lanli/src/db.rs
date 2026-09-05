@@ -245,8 +245,25 @@ pub struct PassStats {
 	pub when: u64,
 }
 
+/// The big model's mood, remembered across passes and never persisted:
+/// a box that answered 404 to embeddings doesn't embed, and one that
+/// timed out or was busy gets room — a doubling wait before the next try,
+/// so the librarian never queues behind a person's own question every
+/// sweep (`pass::give_room`).
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct Patience {
+	/// `/v1/embeddings` answered 404: tier 3 is off until a restart.
+	pub no_embeddings: bool,
+	/// The current wait, seconds — 0 until the first silence.
+	pub big_backoff_secs: u64,
+	/// Don't ask the big model before this, epoch seconds.
+	pub big_until: u64,
+}
+
 #[derive(Default, Debug)]
 pub struct DB {
+	/// The big model's mood — see [`Patience`]. Derived, never persisted.
+	pub patience: Patience,
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
 	/// Facet key (`date/2019/07`, `kind/image`, `label/home/taxes`,

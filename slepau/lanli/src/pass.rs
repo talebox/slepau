@@ -45,11 +45,11 @@ pub const DEFAULT_TIER2_BUDGET: u64 = 64;
 
 /// Tier 4's default per-sweep call cap — deliberately the smallest
 /// number here: this is the expensive tier, per-file, with content, at
-/// the big model. The doc's residue is "hundreds of files, ever"; eight
+/// the big model. The doc's residue is "hundreds of files, ever"; two
 /// per five-minute sweep clears a few hundred in a day without ever
-/// surprising anyone's bill. (`LANLI_TIER4_BUDGET` tunes it; no
+/// surprising anyone's bill — or crowding a box a person is using. (`LANLI_TIER4_BUDGET` tunes it; no
 /// `LANLI_UPSTREAM_URL` means zero calls regardless.)
-pub const DEFAULT_TIER4_BUDGET: u64 = 8;
+pub const DEFAULT_TIER4_BUDGET: u64 = 2;
 
 /// The look's default per-sweep cap — one thumb a second on a household
 /// box, so a sweep's looks fit inside the sweep's own cadence.
@@ -78,6 +78,30 @@ pub const CONNECT_SECS: u64 = 10;
 /// listening; silence means it's busy or away, and tiers 3–4 skip this
 /// pass rather than queue the whole loop behind it.
 pub const PROBE_SECS: u64 = 5;
+
+/// The room a silent or timed-out big model gets before the next try:
+/// this at first, doubling every time, never more than [`ROOM_MAX_SECS`].
+/// One answer resets it. The household's box is a person's first, the
+/// librarian's second.
+pub const ROOM_MIN_SECS: u64 = 600;
+pub const ROOM_MAX_SECS: u64 = 4 * 3600;
+
+/// The big model went quiet: double the wait and say how long. Answers
+/// the seconds granted.
+pub fn give_room(db: &LockedAtomic<DB>, now: u64) -> u64 {
+	let mut db = db.write().unwrap();
+	let p = &mut db.patience;
+	p.big_backoff_secs = (p.big_backoff_secs * 2).clamp(ROOM_MIN_SECS, ROOM_MAX_SECS);
+	p.big_until = now + p.big_backoff_secs;
+	p.big_backoff_secs
+}
+
+/// The big model answered: no room owed.
+pub fn room_taken(db: &LockedAtomic<DB>) {
+	let mut db = db.write().unwrap();
+	db.patience.big_backoff_secs = 0;
+	db.patience.big_until = 0;
+}
 
 /// Is the big model listening right now? Any HTTP answer counts — even a
 /// 404 from a box that doesn't serve `/v1/models` — only silence (a
@@ -196,11 +220,21 @@ pub async fn pass_once(
 		// The big model answers one request at a time, and a person's own
 		// question outranks the librarian's. Busy or away this pass means
 		// tiers 3–4 wait for the next sweep — never the looks behind them.
-		if awake(client, upstream).await {
-			tier3_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+		let now = get_secs();
+		let patience = db.read().unwrap().patience;
+		if now < patience.big_until {
+			log::info!(
+				"The big model asked for room; tiers 3–4 wait another {}s.",
+				patience.big_until - now
+			);
+		} else if awake(client, upstream).await {
+			if !patience.no_embeddings {
+				tier3_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+			}
 			tier4_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
 		} else {
-			log::info!("The big model is busy; tiers 3–4 wait for the next sweep.");
+			let room = give_room(db, now);
+			log::info!("The big model is busy; tiers 3–4 wait {room}s.");
 		}
 	}
 	moved |= recluster(env, db, &mut stats);
@@ -526,8 +560,15 @@ async fn tier3_pass(
 		stats.blob_bytes += bytes.len() as u64;
 		let text = String::from_utf8_lossy(&bytes).into_owned();
 		let vector = match embed_one(client, embed, &env.embed_model, &text).await {
-			Err(err) => {
-				warn!("The embeddings upstream said no ({err}); the rest waits.");
+			Err(EmbedErr::NoDoor(url)) => {
+				// Not a fault to retry every sweep: this box doesn't embed
+				warn!("{url} answered 404 — no embeddings there; tier 3 is off until a restart.");
+				db.write().unwrap().patience.no_embeddings = true;
+				return;
+			},
+			Err(EmbedErr::Other(err)) => {
+				let room = give_room(db, get_secs());
+				warn!("The embeddings upstream said no ({err}); tiers 3–4 wait {room}s.");
 				return;
 			},
 			Ok(v) if v.is_empty() => continue,
@@ -553,23 +594,37 @@ async fn tier3_pass(
 }
 
 /// One `/v1/embeddings` call, one input.
+/// Why one embedding didn't come: the door isn't there at all (a 404 —
+/// this box doesn't embed), or anything else (a timeout, a 5xx, a reply
+/// with no vector in it).
+enum EmbedErr {
+	NoDoor(String),
+	Other(String),
+}
+
 async fn embed_one(
 	client: &reqwest::Client,
 	base: &str,
 	model: &str,
 	text: &str,
-) -> Result<Vec<f32>, String> {
+) -> Result<Vec<f32>, EmbedErr> {
 	let url = format!("{}/v1/embeddings", base.trim_end_matches('/'));
 	let res = client
 		.post(&url)
 		.json(&json!({ "model": model, "input": text }))
 		.send()
 		.await
-		.map_err(|err| err.to_string())?;
-	if !res.status().is_success() {
-		return Err(format!("{url}: {}", res.status()));
+		.map_err(|err| EmbedErr::Other(err.to_string()))?;
+	if res.status() == reqwest::StatusCode::NOT_FOUND {
+		return Err(EmbedErr::NoDoor(url));
 	}
-	let v: Value = res.json().await.map_err(|err| err.to_string())?;
+	if !res.status().is_success() {
+		return Err(EmbedErr::Other(format!("{url}: {}", res.status())));
+	}
+	let v: Value = res
+		.json()
+		.await
+		.map_err(|err| EmbedErr::Other(err.to_string()))?;
 	v["data"][0]["embedding"]
 		.as_array()
 		.map(|a| {
@@ -577,7 +632,7 @@ async fn embed_one(
 				.filter_map(|x| x.as_f64().map(|x| x as f32))
 				.collect()
 		})
-		.ok_or_else(|| "the reply held no embedding".into())
+		.ok_or_else(|| EmbedErr::Other("the reply held no embedding".into()))
 }
 
 // ── tier 4 ────────────────────────────────────────────────────────────────────
@@ -696,11 +751,18 @@ async fn tier4_pass(
 			.await;
 		let reply = match reply {
 			Err(err) => {
-				warn!("Couldn't reach the household's big model ({err}); the rest waits.");
+				// A timeout is the usual shape: the call sat behind a person's
+				// own question. Room, doubling — never the same queue again
+				// next sweep
+				let room = give_room(db, get_secs());
+				warn!(
+					"Couldn't reach the household's big model ({err}); tiers 3–4 wait {room}s."
+				);
 				return;
 			},
 			Ok(res) if !res.status().is_success() => {
-				warn!("{url}: {} — the rest waits.", res.status());
+				let room = give_room(db, get_secs());
+				warn!("{url}: {} — tiers 3–4 wait {room}s.", res.status());
 				return;
 			},
 			Ok(res) => match res.json::<Value>().await {
@@ -711,6 +773,7 @@ async fn tier4_pass(
 				},
 			},
 		};
+		room_taken(db);
 		let content = reply["choices"][0]["message"]["content"].as_str();
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 		let judged = content
@@ -770,6 +833,22 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 
 #[cfg(test)]
 mod tests {
+	/// A silent big model gets room, doubling to a cap; one answer clears
+	/// it — and while it's owed, tiers 3–4 don't even knock.
+	#[test]
+	fn room_doubles_and_one_answer_clears_it() {
+		let db = std::sync::Arc::new(std::sync::RwLock::new(crate::db::DB::default()));
+		assert_eq!(give_room(&db, 1000), ROOM_MIN_SECS);
+		assert_eq!(db.read().unwrap().patience.big_until, 1000 + ROOM_MIN_SECS);
+		assert_eq!(give_room(&db, 2000), ROOM_MIN_SECS * 2);
+		for _ in 0..20 {
+			give_room(&db, 3000);
+		}
+		assert_eq!(db.read().unwrap().patience.big_backoff_secs, ROOM_MAX_SECS);
+		room_taken(&db);
+		assert_eq!(db.read().unwrap().patience, crate::db::Patience::default());
+	}
+
 	use std::sync::{
 		Arc, RwLock,
 		atomic::{AtomicUsize, Ordering},

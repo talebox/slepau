@@ -378,15 +378,16 @@ async fn look_pass(
 			s if !s.is_success() => continue, // transient: next sweep
 			_ => {},
 		}
-		let jpeg = res
+		let mime = res
 			.headers()
 			.get(reqwest::header::CONTENT_TYPE)
 			.and_then(|v| v.to_str().ok())
-			.is_none_or(|v| v.starts_with("image/jpeg"));
-		if !jpeg {
-			// The one format the model reads honestly — anything else is
-			// refused rather than hallucinated over
-			refuse(look::NOT_JPEG, stats);
+			.unwrap_or("image/jpeg")
+			.to_string();
+		if !look::readable(&mime) {
+			// JPEG or PNG, the formats the model reads honestly — anything
+			// else is refused rather than hallucinated over
+			refuse(look::NOT_A_PICTURE, stats);
 			continue;
 		}
 		let Ok(bytes) = res.bytes().await else {
@@ -399,8 +400,12 @@ async fn look_pass(
 		stats.blob_bytes += bytes.len() as u64;
 
 		stats.look_calls += 1;
-		let reply =
-			ask_chat(client, chat, &look::request_body(&env.tier2_model, &bytes)).await;
+		let reply = ask_chat(
+			client,
+			chat,
+			&look::request_body(&env.tier2_model, &mime, &bytes),
+		)
+		.await;
 		let reply = match reply {
 			Err(err) => {
 				warn!("Couldn't reach the household model ({err}); the rest waits.");

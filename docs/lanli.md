@@ -286,15 +286,16 @@ small multimodal model (`UPSTREAM_SMALL_URL`, the same box tier 2
 dials) — as the JPEG thumb media renders for it, never the original:
 
 ```
-GET {media}/librarian/thumb/{b3}?max=800   → image/jpeg
+GET {media}/librarian/thumb/{b3}?max=800   → image/jpeg (a tiny source: its own image/png)
     service token, like the byte lease; 415 not a picture, 404 unknown
 ```
 
-The thumb rides the chat request as a `data:image/jpeg;base64,…`
-content part. **JPEG, never WebP:** the llama.cpp image loader can't
-decode WebP and hallucinates silently (verified) — media's door is
-JPEG by contract and lanli refuses any other content type rather than
-look through it. The prompt is versioned (`LOOK_VERSION`), the reply
+The thumb rides the chat request as a `data:image/jpeg;base64,…` (or
+`data:image/png`) content part. **JPEG or PNG, never WebP:** the
+llama.cpp image loader can't decode WebP and hallucinates silently
+(verified) — media's door renders JPEG by contract, hands a tiny source
+back as the PNG it already is, and lanli refuses any other content type
+rather than look through it. The prompt is versioned (`LOOK_VERSION`), the reply
 strict JSON — `{caption, tags ≤8, people, text, when: YYYY|YYYYs,
 kind: photo|screenshot|document|scan|art|other}` — one fence
 tolerated, every loose field dropped rather than guessed, no caption a

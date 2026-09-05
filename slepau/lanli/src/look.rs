@@ -19,7 +19,7 @@
 //!   Never a made-up caption.
 //! - **JPEG, never WebP** — the llama.cpp image loader can't decode WebP
 //!   and hallucinates silently; media's thumb door is JPEG by contract
-//!   and a reply with another content type is refused ([`NOT_JPEG`]).
+//!   and a reply with another content type is refused ([`NOT_A_PICTURE`]).
 //!
 //! Everything here is pure (prompt, hashing, parsing, finality); the HTTP
 //! half lives in [`crate::pass`], where the budget is spent.
@@ -59,8 +59,15 @@ pub const TOO_BIG: &str = "the picture is too big to look at";
 pub const NO_THUMB: &str = "media had no thumb for it";
 
 /// The cooling-off refusal: the thumb came back as something other than
-/// JPEG — the one format the model reads honestly.
-pub const NOT_JPEG: &str = "the thumb wasn't a JPEG";
+/// JPEG or PNG — the two formats the model reads honestly (a tiny source
+/// comes back as its own PNG; WebP would be hallucinated over).
+pub const NOT_A_PICTURE: &str = "the thumb wasn't a JPEG or PNG";
+
+/// The thumb content types the model decodes for real. Anything else —
+/// WebP above all — is refused, never sent.
+pub fn readable(content_type: &str) -> bool {
+	content_type.starts_with("image/jpeg") || content_type.starts_with("image/png")
+}
 
 pub const SYSTEM_PROMPT: &str =
 	"You are a household photo librarian. Reply with strict JSON only.";
@@ -85,9 +92,11 @@ pub fn input_hash(b3: &str) -> String {
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0, the
-/// thumb riding as a `data:image/jpeg` content part.
-pub fn request_body(model: &str, jpeg: &[u8]) -> Value {
-	let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+/// thumb riding as a `data:<mime>` content part (`image/jpeg` or
+/// `image/png`, see [`readable`]).
+pub fn request_body(model: &str, mime: &str, picture: &[u8]) -> Value {
+	let mime = mime.split(';').next().unwrap_or(mime).trim();
+	let data = base64::engine::general_purpose::STANDARD.encode(picture);
 	json!({
 		"model": model,
 		"messages": [
@@ -95,7 +104,7 @@ pub fn request_body(model: &str, jpeg: &[u8]) -> Value {
 			{ "role": "user", "content": [
 				{ "type": "text", "text": USER_PROMPT },
 				{ "type": "image_url", "image_url": {
-					"url": format!("data:image/jpeg;base64,{data}"),
+					"url": format!("data:{mime};base64,{data}"),
 				} },
 			] },
 		],
@@ -299,7 +308,7 @@ mod tests {
 		assert!(final_refusal(NO_PICTURE));
 		assert!(final_refusal(TOO_BIG));
 		assert!(!final_refusal(NO_THUMB), "a missing thumb is asked again");
-		assert!(!final_refusal(NOT_JPEG));
+		assert!(!final_refusal(NOT_A_PICTURE));
 		assert!(!final_refusal("the reply wasn't JSON"));
 	}
 
@@ -316,8 +325,18 @@ mod tests {
 	}
 
 	#[test]
-	fn the_request_carries_the_thumb_as_a_jpeg_data_url() {
-		let body = request_body("small", b"\xFF\xD8\xFF");
+	fn the_request_carries_the_thumb_as_a_data_url() {
+		assert!(readable("image/jpeg") && readable("image/png"));
+		assert!(
+			!readable("image/webp"),
+			"webp is hallucinated over, never sent"
+		);
+		let png = request_body("small", "image/png", b"\x89PNG");
+		let url = png["messages"][1]["content"][1]["image_url"]["url"]
+			.as_str()
+			.unwrap();
+		assert!(url.starts_with("data:image/png;base64,"), "{url}");
+		let body = request_body("small", "image/jpeg; charset=binary", b"\xFF\xD8\xFF");
 		assert_eq!(body["temperature"], 0);
 		let parts = body["messages"][1]["content"].as_array().unwrap();
 		assert_eq!(parts[0]["text"], USER_PROMPT);

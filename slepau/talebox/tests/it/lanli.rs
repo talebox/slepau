@@ -471,14 +471,15 @@ async fn stub_chat(
 ) -> axum::Json<Value> {
 	let user = body["messages"][1]["content"].as_str().unwrap_or_default();
 	let content = if body["messages"][1]["content"].is_array() {
-		// A picture rides as a content part: the look. It must be a JPEG
-		// data URL — the one format the real model reads honestly.
+		// A picture rides as a content part: the look. It must be a JPEG or
+		// PNG data URL — the formats the real model reads honestly.
 		let url = body["messages"][1]["content"][1]["image_url"]["url"]
 			.as_str()
 			.unwrap_or_default();
 		assert!(
-			url.starts_with("data:image/jpeg;base64,"),
-			"the look sends JPEG, never anything else: {url:.40}"
+			url.starts_with("data:image/jpeg;base64,")
+				|| url.starts_with("data:image/png;base64,"),
+			"the look sends JPEG or PNG, never anything else: {url:.40}"
 		);
 		stub.look_calls.fetch_add(1, Ordering::SeqCst);
 		LOOKED

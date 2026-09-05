@@ -573,8 +573,9 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 	]);
 
 	// The fixture: three ambiguous photo piles (no EXIF, no name dates —
-	// nothing tiers 0–1 can place), and a residue dir too small for tier 2
-	// (under MIN_DIR_FILES) holding one judgeable text and one over-cap one
+	// nothing tiers 0–1 can place), a residue dir too small for tier 2
+	// (under MIN_DIR_FILES) holding one judgeable text and one over-cap one,
+	// and two things that are never anybody's filing question
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
 	for pile in ["pile_a", "pile_b", "pile_c"] {
@@ -594,11 +595,29 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 		"the big file overflows the lease"
 	);
 	put(&root, "solo/big_export.txt", over_cap.as_bytes());
+	// A source file on its own: nobody files code, so the big model is
+	// never asked to find it a shelf
+	put(
+		&root,
+		"src/main.go",
+		b"package main // NOBODYS_KEEPSAKE\nfunc main() {}\n",
+	);
 
 	let data = scratch.join("dacru");
 	sign_in(&data, &box_, &cookie);
 	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
 	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// …and a text dragged straight into the gallery: no host, no folder,
+	// no neighbours — nowhere to reason from, so never a question either
+	let (status, res) = request(
+		box_.ports.media,
+		"POST",
+		"/media",
+		Some("NOWHERE_TO_REASON_FROM: pasted words, no place\n"),
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "the gallery takes the paste:\n{res}");
 
 	// Everything the pipeline owes, as one eventually — and every pass
 	// observed on the way must respect the budget wall
@@ -669,14 +688,33 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 		!stub.big_saw.lock().unwrap().contains("NEVER_LEASED"),
 		"the over-cap bytes never crossed"
 	);
-	// …and the cache holds named rows, refusals included: 3 tier-2 labels,
-	// the tier-4 judgment, the two too-big refusals — at least. (The
-	// unjudgeable-image rows depend on whether a sweep saw a pile before
-	// tier 2 covered it, so their count is scheduling's, not the gate's.)
+	// Nor did what no person files, or what sits nowhere: the model is
+	// never asked to invent a home for either
 	assert!(
-		status["judgments"].as_u64() >= Some(6),
+		!stub.big_saw.lock().unwrap().contains("NOBODYS_KEEPSAKE"),
+		"code never reaches the big model"
+	);
+	assert!(
+		!stub
+			.big_saw
+			.lock()
+			.unwrap()
+			.contains("NOWHERE_TO_REASON_FROM"),
+		"a gallery paste with no place never reaches the big model"
+	);
+	// …and the cache holds named rows, refusals included: 3 tier-2 labels,
+	// the tier-4 judgment, the two too-big refusals, the code and the
+	// paste — at least. (The unjudgeable-image rows depend on whether a
+	// sweep saw a pile before tier 2 covered it, so their count is
+	// scheduling's, not the gate's.)
+	assert!(
+		status["judgments"].as_u64() >= Some(8),
 		"every question and every refusal is a cached row: {status}"
 	);
+	// Nothing here was left: the canned model always files
+	let (code, left) = door(&librarian, "GET", "/left", None, &cookie);
+	assert_eq!(code, 200, "{left}");
+	assert_eq!(left, json!([]), "the door answers, and honestly");
 	assert_eq!(status["vectors"], json!(1), "one vector, for the one text");
 	assert_eq!(
 		status["proposals_open"],

@@ -22,6 +22,10 @@
 //! Where rows come from: tier-1 dates (EXIF/name, never mtime), tier-2
 //! directory labels and tier-4 per-file labels at or above [`FLOOR`];
 //! [`SURE`] and up ride the group accept, below it they are the tail.
+//! Only `file` verdicts propose; a `leave` is a cached, named judgment
+//! that covers its whole subtree, listed on `GET /left` and never in the
+//! inbox. An answer standing on an older prompt version proposes exactly
+//! as a fresh one would.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,10 +33,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-	db::{B3, DB, confident, quint_of, quint_suffixed},
+	db::{B3, DB, DirInfo, confident, is_tree, quint_of, quint_suffixed},
 	rules::{DateSource, year_month},
-	tier2, tier4,
+	tier2::{self, Verdict},
 };
+
+/// How many sure rows a group lists whole before it says `more`.
+pub const ROWS_CAP: usize = 200;
+
+/// How many listing names the `why` door shows of what tier 2 saw.
+pub const LISTING_SAMPLE: usize = 40;
 
 /// At or above: the row rides its group's one-tap accept. The doc's tier-2
 /// threshold — one confidence vocabulary across the tiers.
@@ -117,38 +127,53 @@ fn place(taken: &mut BTreeSet<String>, dir: &str, name: &str, b3: &str) -> Strin
 	to
 }
 
-/// The whole derivation, pure over the DB's current facts, dirs and
-/// judgment cache — run after every semantic pass, diffed in by
-/// [`DB::upsert_proposals`]. Content already named under `tree/` is never
-/// proposed: the human (or an accepted proposal) placed it already.
-pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
+/// Where each hash sits outside `tree/`, for the evidence line — smallest
+/// path wins, deterministically (BTreeMap order) — and what already has a
+/// name under `tree/`.
+fn spots(db: &DB) -> (BTreeMap<&B3, &str>, BTreeSet<&B3>) {
 	let mut in_tree: BTreeSet<&B3> = BTreeSet::new();
-	// Where a hash sits, for the evidence line — smallest path wins,
-	// deterministically (BTreeMap order).
 	let mut spot: BTreeMap<&B3, &str> = BTreeMap::new();
 	for (path, dir) in db.dirs() {
-		let tree = path == "tree" || path.starts_with("tree/");
 		for b3 in &dir.files {
-			if tree {
+			if is_tree(path) {
 				in_tree.insert(b3);
 			} else {
 				spot.entry(b3).or_insert(path.as_str());
 			}
 		}
 	}
+	(spot, in_tree)
+}
+
+fn from_of(spot: &BTreeMap<&B3, &str>, b3: &B3, name: &str) -> String {
+	match spot.get(b3) {
+		Some(path) if !path.is_empty() => format!("{path}/{name}"),
+		_ => name.to_string(),
+	}
+}
+
+/// The whole derivation, pure over the DB's current facts, dirs and
+/// judgment cache — run after every semantic pass, diffed in by
+/// [`DB::upsert_proposals`]. Content already named under `tree/` is never
+/// proposed: the human (or an accepted proposal) placed it already. Nor is
+/// anything inside a place the librarian said to leave.
+pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
+	let (spot, in_tree) = spots(db);
+	let places = db.left_places();
+	let left = db.left_files(&places);
 
 	let mut out: Vec<Proposal> = Vec::new();
 	let mut proposed: BTreeSet<&B3> = BTreeSet::new();
 	let mut taken: BTreeSet<String> = BTreeSet::new();
-	let from_of = |spot: &BTreeMap<&B3, &str>, b3: &B3, name: &str| match spot.get(b3) {
-		Some(path) if !path.is_empty() => format!("{path}/{name}"),
-		_ => name.to_string(),
-	};
 
 	// Tier 1 — dates better than mtime file the photo/video bulk. ONE
 	// group ("dates"), however many months it spans.
 	for (b3, f) in db.facts_iter() {
-		if f.owners.is_empty() || in_tree.contains(b3) || f.source == DateSource::Mtime {
+		if f.owners.is_empty()
+			|| in_tree.contains(b3)
+			|| left.contains(b3)
+			|| f.source == DateSource::Mtime
+		{
 			continue;
 		}
 		let room = match f.kind.as_str() {
@@ -180,13 +205,15 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 	}
 
 	// Tier 2 — a judged dir's label covers its files, at the judgment's
-	// own confidence. Grouped per label; below SURE lands in the tail.
+	// own confidence. Grouped per label; below SURE lands in the tail. A
+	// dir inside a left place proposes nothing, whatever it was told.
 	for (path, dir) in db.dirs() {
-		if path == "tree" || path.starts_with("tree/") {
+		if is_tree(path) || places.beneath(path) {
 			continue;
 		}
-		let key = tier2::input_hash(&tier2::canonical_listing(path, dir));
-		let Some(j) = db.judgment(&key) else { continue };
+		let Some((j, _)) = db.tier2_judgment(path, dir) else {
+			continue;
+		};
 		let Some((label, confidence)) = j.label() else {
 			continue;
 		};
@@ -194,13 +221,12 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 			continue;
 		}
 		let label = label.to_string();
-		let why = j.output["reason"]
-			.as_str()
-			.filter(|r| !r.is_empty())
+		let why = j
+			.reason()
 			.map(String::from)
 			.unwrap_or_else(|| format!("Looks like {label}."));
 		for b3 in &dir.files {
-			if in_tree.contains(b3) || proposed.contains(b3) {
+			if in_tree.contains(b3) || proposed.contains(b3) || left.contains(b3) {
 				continue;
 			}
 			let Some(f) = db.get(b3) else { continue };
@@ -228,16 +254,20 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 	}
 
 	// Tier 4 — the residue, judged one file at a time. Same batches as the
-	// labels: the place has a name, not a tier number.
+	// labels: the place has a name, not a tier number. What sits nowhere
+	// (a gallery upload) was never a filing question, whatever an older
+	// prompt once answered.
 	for (b3, f) in db.facts_iter() {
 		if f.owners.is_empty()
 			|| in_tree.contains(b3)
 			|| proposed.contains(b3)
+			|| left.contains(b3)
 			|| confident(f)
+			|| !spot.contains_key(b3)
 		{
 			continue;
 		}
-		let Some(j) = db.judgment(&tier4::input_hash(b3)) else {
+		let Some((j, _)) = db.tier4_judgment(b3) else {
 			continue;
 		};
 		let Some((label, confidence)) = j.label() else {
@@ -247,9 +277,8 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 			continue;
 		}
 		let label = label.to_string();
-		let why = j.output["reason"]
-			.as_str()
-			.filter(|r| !r.is_empty())
+		let why = j
+			.reason()
 			.map(String::from)
 			.unwrap_or_else(|| format!("Looks like {label}."));
 		let to = place(&mut taken, &format!("tree/{label}"), &f.name, b3);
@@ -309,15 +338,127 @@ pub fn ops_for(rows: &[Proposal]) -> Vec<Value> {
 	ops
 }
 
-/// One row as the doors show it.
-fn row_json(p: &Proposal) -> Value {
-	json!({
+/// One row as the doors show it — with what a person needs to decide:
+/// the name, the kind, the size, the caption when the look gave one.
+fn row_json(db: &DB, p: &Proposal) -> Value {
+	let f = db.get(&p.b3);
+	let mut row = json!({
 		"id": p.id,
 		"from": p.from,
 		"to": p.to,
 		"why": p.why,
 		"confidence": p.confidence,
-	})
+		"name": f.map(|f| f.name.as_str()).unwrap_or_else(|| {
+			p.from.rsplit('/').next().unwrap_or(&p.from)
+		}),
+		"kind": f.map(|f| f.kind.as_str()).unwrap_or_default(),
+		"size": f.map(|f| f.size).unwrap_or_default(),
+	});
+	if let Some(f) = f
+		&& !f.caption.is_empty()
+	{
+		row["caption"] = json!(f.caption);
+	}
+	row
+}
+
+/// What the librarian would leave where it is, for one asker: the left
+/// places as units (the topmost left dir, its descendants folded into
+/// `count`) and the files tier 4 left on their own — newest judgment
+/// first. Nothing here is a proposal.
+pub fn left_view(db: &DB, user: &str) -> Value {
+	let places = db.left_places();
+	let mut rows: Vec<(u64, String, Value)> = Vec::new();
+	for top in places.tops() {
+		let Some(dir) = db.dirs().get(top) else {
+			continue;
+		};
+		let Some((j, _)) = db.tier2_judgment(top, dir) else {
+			continue;
+		};
+		let prefix = format!("{top}/");
+		let beneath: BTreeSet<&B3> = db
+			.dirs()
+			.iter()
+			.filter(|(path, _)| *path == top || path.starts_with(&prefix))
+			.flat_map(|(_, d)| d.files.iter())
+			.collect();
+		let count = beneath
+			.iter()
+			.filter(|b3| db.get(b3).is_some_and(|f| f.owners.contains(user)))
+			.count();
+		if count == 0 {
+			continue; // nothing of theirs in it
+		}
+		rows.push((
+			j.when,
+			top.to_string(),
+			json!({
+				"what": "dir",
+				"path": top,
+				"name": top.rsplit('/').next().unwrap_or(top),
+				"reason": j.reason().unwrap_or_default(),
+				"confidence": j.confidence().unwrap_or_default(),
+				"count": count,
+				"when": j.when,
+			}),
+		));
+	}
+	let (spot, _) = spots(db);
+	let left = db.left_files(&places);
+	for (b3, f) in db.facts_iter() {
+		if !f.owners.contains(user) || left.contains(b3) {
+			continue;
+		}
+		let Some((j, _)) = db.tier4_judgment(b3) else {
+			continue;
+		};
+		if j.verdict() != Some(Verdict::Leave) {
+			continue;
+		}
+		let path = from_of(&spot, b3, &f.name);
+		rows.push((
+			j.when,
+			path.clone(),
+			json!({
+				"what": "file",
+				"path": path,
+				"name": f.name,
+				"media": f.media,
+				"reason": j.reason().unwrap_or_default(),
+				"confidence": j.confidence().unwrap_or_default(),
+				"when": j.when,
+			}),
+		));
+	}
+	rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+	Value::Array(rows.into_iter().map(|(_, _, v)| v).collect())
+}
+
+/// The judgment behind one row, when a model gave it: a tier-2 row's is
+/// its dir's, a tier-4 row's its content's — with, for tier 2, the names
+/// the model saw (≤ [`LISTING_SAMPLE`]).
+fn evidence_of<'a>(
+	db: &'a DB,
+	p: &Proposal,
+) -> Option<(&'a crate::db::Judgment, bool, Option<Vec<&'a str>>)> {
+	if p.rule.starts_with("label:") {
+		let (path, _) = p.from.rsplit_once('/')?;
+		let dir: &DirInfo = db.dirs().get(path)?;
+		let (j, standing) = db.tier2_judgment(path, dir)?;
+		let names = dir
+			.entries
+			.iter()
+			.take(LISTING_SAMPLE)
+			.map(|e| e.name.as_str())
+			.collect();
+		Some((j, standing, Some(names)))
+	} else if p.rule == "tier4" {
+		let (j, standing) = db.tier4_judgment(&p.b3)?;
+		Some((j, standing, None))
+	} else {
+		None
+	}
 }
 
 /// The group's one sentence.
@@ -362,8 +503,9 @@ impl DB {
 	}
 
 	/// The inbox's list: open rows the asker owns, grouped by cause. Sure
-	/// rows ride the group as a count (plus a small sample); the unsure
-	/// tail is listed whole, each row answerable on its own.
+	/// rows ride the group as a count, a small sample and the rows
+	/// themselves (up to [`ROWS_CAP`], `more` past it); the unsure tail is
+	/// listed whole, each row answerable on its own.
 	pub fn proposal_groups(&self, user: &str) -> Value {
 		let mut groups: BTreeMap<&str, (Vec<&Proposal>, Vec<&Proposal>)> = BTreeMap::new();
 		for p in self.proposals().values() {
@@ -380,30 +522,46 @@ impl DB {
 		let arr: Vec<Value> = groups
 			.into_iter()
 			.map(|(batch, (sure, unsure))| {
+				let row = |p: &&Proposal| row_json(self, p);
 				json!({
 					"batch": batch,
 					"why": group_why(batch, &sure, &unsure),
 					"count": sure.len(),
-					"sample": sure.iter().take(5).map(|p| row_json(p)).collect::<Vec<_>>(),
-					"unsure": unsure.iter().map(|p| row_json(p)).collect::<Vec<_>>(),
+					"sample": sure.iter().take(5).map(row).collect::<Vec<_>>(),
+					"rows": sure.iter().take(ROWS_CAP).map(row).collect::<Vec<_>>(),
+					"more": sure.len() > ROWS_CAP,
+					"unsure": unsure.iter().map(row).collect::<Vec<_>>(),
 				})
 			})
 			.collect();
 		Value::Array(arr)
 	}
 
-	/// The `why` detail of one row — the evidence, one tap away.
+	/// The `why` detail of one row — the evidence, one tap away: the row,
+	/// its rule and state, and the judgment behind it (verdict, reason,
+	/// confidence, whether it stands on an older prompt — and for a tier-2
+	/// row the names the model saw).
 	pub fn proposal_why(&self, user: &str, id: &str) -> Option<Value> {
 		self
 			.proposals()
 			.get(id)
 			.filter(|p| p.owners.contains(user))
 			.map(|p| {
-				let mut v = row_json(p);
+				let mut v = row_json(self, p);
 				v["rule"] = json!(p.rule);
 				v["batch"] = json!(p.batch);
 				v["state"] = json!(p.state);
 				v["media"] = json!(p.media);
+				if let Some((j, standing, listing)) = evidence_of(self, p) {
+					v["verdict"] = json!(j.verdict().unwrap_or_default());
+					v["reason"] = json!(j.reason().unwrap_or_default());
+					v["confidence"] = json!(j.confidence().unwrap_or(p.confidence));
+					v["model"] = json!(j.model);
+					v["standing"] = json!(standing);
+					if let Some(names) = listing {
+						v["listing"] = json!(names);
+					}
+				}
 				v
 			})
 	}
@@ -443,7 +601,10 @@ impl DB {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::db::{DirEntry, DirInfo, Facts, Judgment};
+	use crate::{
+		db::{DirEntry, DirInfo, Facts, Judgment},
+		tier4,
+	};
 
 	const JULY4: u64 = 1_562_198_400; // 2019-07-04
 

@@ -33,6 +33,11 @@ use crate::db::Judgment;
 /// word of the prompts or the thumb size must bump this.
 pub const LOOK_VERSION: &str = "lanli-look-v2";
 
+/// The versions whose cached looks still stand while the current one
+/// re-looks — newest first (`crate::tier2::PREVIOUS_VERSIONS` tells the
+/// rule): a caption a person already saw stays until the fresh one lands.
+pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-look-v1"];
+
 /// The thumb's longest side, pixels — what the model sees. Part of the
 /// contract [`LOOK_VERSION`] versions.
 pub const THUMB_MAX: u32 = 800;
@@ -116,14 +121,26 @@ pub fn tool() -> Value {
 pub fn final_refusal(reason: &str) -> bool { reason == NO_PICTURE || reason == TOO_BIG }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
-pub fn input_hash(b3: &str) -> String {
+pub fn input_hash(b3: &str) -> String { input_hash_versioned(LOOK_VERSION, b3) }
+
+/// [`input_hash`] with the version explicit.
+pub fn input_hash_versioned(version: &str, b3: &str) -> String {
 	blake3::Hasher::new()
-		.update(LOOK_VERSION.as_bytes())
+		.update(version.as_bytes())
 		.update(b"\x00")
 		.update(b3.as_bytes())
 		.finalize()
 		.to_hex()
 		.to_string()
+}
+
+/// The keys an old look may still stand under — [`PREVIOUS_VERSIONS`],
+/// newest first.
+pub fn standing_hashes(b3: &str) -> Vec<String> {
+	PREVIOUS_VERSIONS
+		.iter()
+		.map(|v| input_hash_versioned(v, b3))
+		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0, the

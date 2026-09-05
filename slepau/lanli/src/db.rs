@@ -36,6 +36,8 @@ use crate::{
 	look::{self, Look},
 	proposals::{Proposal, State},
 	rules::{DateSource, year_month},
+	tier2::{self, Verdict},
+	tier4,
 	told::Told,
 };
 
@@ -114,8 +116,8 @@ impl Facts {
 }
 
 /// One model-output cache row — the doc's shape. `output` is either the
-/// parsed reply (`{label, confidence, reason, date_range?}`) or a named
-/// refusal (`{refused}`), never raw model text.
+/// parsed reply (`{verdict, label?, confidence, reason, date_range?}`) or
+/// a named refusal (`{refused}`), never raw model text.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
 pub struct Judgment {
@@ -131,13 +133,89 @@ impl Judgment {
 		self.output.get("refused").and_then(|v| v.as_str())
 	}
 
-	/// The label and its confidence, when the judgment carries one.
-	pub fn label(&self) -> Option<(&str, f64)> {
-		Some((
-			self.output.get("label")?.as_str()?,
-			self.output.get("confidence")?.as_f64()?,
-		))
+	/// File it, or leave it — when this row is a tier-2/4 judgment at all
+	/// (a look or a refusal has no verdict). A row from before verdicts
+	/// existed carries a label and nothing else: a filing.
+	pub fn verdict(&self) -> Option<Verdict> {
+		if self.refused().is_some() {
+			return None;
+		}
+		match self.output.get("verdict").and_then(Value::as_str) {
+			Some("leave") => Some(Verdict::Leave),
+			Some("file") => Some(Verdict::File),
+			None if self.output.get("label").is_some() => Some(Verdict::File),
+			_ => None,
+		}
 	}
+
+	/// The label and its confidence, when the judgment places something.
+	/// A leave is never a place.
+	pub fn label(&self) -> Option<(&str, f64)> {
+		if self.verdict()? != Verdict::File {
+			return None;
+		}
+		Some((self.output.get("label")?.as_str()?, self.confidence()?))
+	}
+
+	pub fn confidence(&self) -> Option<f64> {
+		self.output.get("confidence").and_then(Value::as_f64)
+	}
+
+	/// The one sentence a person reads, when the model gave one.
+	pub fn reason(&self) -> Option<&str> {
+		self
+			.output
+			.get("reason")
+			.and_then(Value::as_str)
+			.filter(|r| !r.is_empty())
+	}
+}
+
+/// The places the librarian said to leave where they are — every walked
+/// dir whose tier-2 verdict (current or standing) is a leave. A leave
+/// covers its whole subtree: the unit a person recognizes is the place,
+/// not the file, so nothing beneath is asked about or proposed.
+#[derive(Default, Debug, Clone)]
+pub struct LeftPlaces {
+	dirs: BTreeSet<String>,
+}
+
+impl LeftPlaces {
+	pub fn insert(&mut self, path: &str) { self.dirs.insert(path.to_string()); }
+
+	/// The topmost left place `path` sits in — itself included — if any.
+	pub fn place_of(&self, path: &str) -> Option<&str> {
+		let ends = path
+			.char_indices()
+			.filter(|(_, c)| *c == '/')
+			.map(|(i, _)| i)
+			.chain(std::iter::once(path.len()));
+		for end in ends {
+			if let Some(p) = self.dirs.get(&path[..end]) {
+				return Some(p.as_str());
+			}
+		}
+		None
+	}
+
+	pub fn covers(&self, path: &str) -> bool { self.place_of(path).is_some() }
+
+	/// Strictly inside a left place — not the place itself, which keeps
+	/// its own judgment (and is re-asked when the prompt moves on).
+	pub fn beneath(&self, path: &str) -> bool {
+		self.place_of(path).is_some_and(|p| p != path)
+	}
+
+	/// The units: left places with no left ancestor.
+	pub fn tops(&self) -> impl Iterator<Item = &str> {
+		self
+			.dirs
+			.iter()
+			.map(String::as_str)
+			.filter(|p| self.place_of(p) == Some(p))
+	}
+
+	pub fn is_empty(&self) -> bool { self.dirs.is_empty() }
 }
 
 /// One child of a walked directory — tier 2's raw material: a name, a
@@ -240,6 +318,9 @@ pub struct PassStats {
 	pub look_refusals: u64,
 	/// Proposals emitted (fresh rows) by this pass's derivation.
 	pub proposals: u64,
+	/// Judgments currently borrowed from an older prompt version — the
+	/// answers that keep standing until the fresh ones land.
+	pub standing: u64,
 	pub ms: u64,
 	/// Seconds since epoch.
 	pub when: u64,
@@ -306,9 +387,104 @@ impl DB {
 
 	pub fn judgment(&self, key: &str) -> Option<&Judgment> { self.judgments.get(key) }
 
+	/// The cache under the current key — else the answer still standing
+	/// under an older version's (`older`, newest first), flagged `true`.
+	/// A refusal never stands: it was no answer.
+	pub fn judgment_standing(
+		&self,
+		key: &str,
+		older: &[String],
+	) -> Option<(&Judgment, bool)> {
+		if let Some(j) = self.judgments.get(key) {
+			return Some((j, false));
+		}
+		older
+			.iter()
+			.find_map(|k| self.judgments.get(k))
+			.filter(|j| j.refused().is_none())
+			.map(|j| (j, true))
+	}
+
+	/// Tier 2's answer for one walked dir, current or standing.
+	pub fn tier2_judgment(&self, path: &str, dir: &DirInfo) -> Option<(&Judgment, bool)> {
+		let listing = tier2::canonical_listing(path, dir);
+		self.judgment_standing(
+			&tier2::input_hash(&listing),
+			&tier2::standing_hashes(&listing),
+		)
+	}
+
+	/// Tier 4's answer for one content, current or standing.
+	pub fn tier4_judgment(&self, b3: &str) -> Option<(&Judgment, bool)> {
+		self.judgment_standing(&tier4::input_hash(b3), &tier4::standing_hashes(b3))
+	}
+
 	/// Caches one judgment (or refusal) under its input hash.
 	pub fn remember(&mut self, key: B3, judgment: Judgment) {
 		self.judgments.insert(key, judgment);
+	}
+
+	/// How many answers are borrowed from an older prompt version right
+	/// now — tier 2's dirs, tier 4's contents, the look's pictures.
+	pub fn standing_count(&self) -> u64 {
+		let dirs = self
+			.dirs
+			.iter()
+			.filter(|(path, _)| !is_tree(path))
+			.filter(|(path, dir)| self.tier2_judgment(path, dir).is_some_and(|(_, s)| s))
+			.count();
+		let files = self
+			.facts
+			.keys()
+			.filter(|b3| self.tier4_judgment(b3).is_some_and(|(_, s)| s))
+			.count();
+		let looks = self
+			.facts
+			.iter()
+			.filter(|(b3, f)| f.kind == "image" && self.look_standing(b3))
+			.count();
+		(dirs + files + looks) as u64
+	}
+
+	// ── left places ───────────────────────────────────────────────────
+
+	/// Every walked dir the librarian said to leave, current or standing.
+	pub fn left_places(&self) -> LeftPlaces {
+		let mut left = LeftPlaces::default();
+		for (path, dir) in &self.dirs {
+			if is_tree(path) {
+				continue;
+			}
+			if self
+				.tier2_judgment(path, dir)
+				.is_some_and(|(j, _)| j.verdict() == Some(Verdict::Leave))
+			{
+				left.insert(path);
+			}
+		}
+		left
+	}
+
+	/// Contents that sit nowhere but inside left places — one copy in a
+	/// kept dir and the content is still somebody's.
+	pub fn left_files(&self, left: &LeftPlaces) -> BTreeSet<B3> {
+		if left.is_empty() {
+			return BTreeSet::new();
+		}
+		let mut inside: BTreeSet<B3> = BTreeSet::new();
+		let mut outside: BTreeSet<&B3> = BTreeSet::new();
+		for (path, dir) in &self.dirs {
+			if is_tree(path) {
+				continue;
+			}
+			if left.covers(path) {
+				inside.extend(dir.files.iter().cloned());
+			} else {
+				outside.extend(dir.files.iter());
+			}
+		}
+		inside.retain(|b3| !outside.contains(b3));
+		inside
 	}
 
 	// ── the walked directories ──────────────────────────────
@@ -340,9 +516,20 @@ impl DB {
 
 	// ── the look ───────────────────────────────────────────────────
 
-	/// The cached look for one content, when the model has seen it.
+	/// The cached look for one content, when the model has seen it — under
+	/// the current prompt, else the one still standing from an older one.
 	pub fn look_of(&self, b3: &str) -> Option<Look> {
-		self.judgments.get(&look::input_hash(b3))?.look()
+		self
+			.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))?
+			.0
+			.look()
+	}
+
+	/// Is this picture's caption borrowed from an older look?
+	fn look_standing(&self, b3: &str) -> bool {
+		self
+			.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))
+			.is_some_and(|(j, standing)| standing && j.look().is_some())
 	}
 
 	/// Fills a derivation's look fields from the cache — called on every
@@ -381,25 +568,34 @@ impl DB {
 		changed
 	}
 
-	/// The look's queue: images the model hasn't seen — curated before
-	/// kept, newest `created` first, hash as the tie. Cloned on purpose:
-	/// the caller looks over the network and must not sit on the lock.
+	/// The look's queue: images the current prompt hasn't seen — the ones
+	/// standing on an older look first (the caption a person sees stays
+	/// while the fresh one comes), then curated before kept, newest
+	/// `created` first, hash as the tie. Cloned on purpose: the caller
+	/// looks over the network and must not sit on the lock.
 	pub fn look_candidates(&self) -> Vec<B3> {
-		let mut out: Vec<(&B3, &Facts)> = self
+		let mut out: Vec<(&B3, &Facts, bool)> = self
 			.facts
 			.iter()
 			.filter(|(b3, f)| {
-				f.kind == "image" && !f.owners.is_empty() && self.look_of(b3).is_none()
+				f.kind == "image"
+					&& !f.owners.is_empty()
+					&& self
+						.judgments
+						.get(&look::input_hash(b3))
+						.and_then(|j| j.look())
+						.is_none()
 			})
+			.map(|(b3, f)| (b3, f, self.look_standing(b3)))
 			.collect();
 		out.sort_by(|a, b| {
-			a.1
-				.kept
-				.cmp(&b.1.kept)
+			b.2
+				.cmp(&a.2)
+				.then(a.1.kept.cmp(&b.1.kept))
 				.then(b.1.created.cmp(&a.1.created))
 				.then(a.0.cmp(b.0))
 		});
-		out.into_iter().map(|(b3, _)| b3.clone()).collect()
+		out.into_iter().map(|(b3, ..)| b3.clone()).collect()
 	}
 
 	/// Open rows — the inbox's badge count, before scoping.
@@ -413,13 +609,16 @@ impl DB {
 
 	/// Tier 2's queue: dirs whose contents tiers 0–1 couldn't place —
 	/// under half the files [`confident`], at least [`MIN_DIR_FILES`] of
-	/// them — largest first (the doc's "lowest-hanging"), path as the tie.
-	/// Cloned on purpose: the caller judges over the network and must not
-	/// sit on the lock.
+	/// them, and not inside a place the librarian said to leave — largest
+	/// first (the doc's "lowest-hanging"), path as the tie. Cloned on
+	/// purpose: the caller judges over the network and must not sit on
+	/// the lock.
 	pub fn ambiguous_dirs(&self) -> Vec<(String, DirInfo)> {
+		let left = self.left_places();
 		let mut out: Vec<(String, DirInfo)> = self
 			.dirs
 			.iter()
+			.filter(|(path, _)| !left.beneath(path))
 			.filter(|(_, d)| {
 				let placed = d
 					.files
@@ -693,6 +892,10 @@ impl DB {
 		out
 	}
 }
+
+/// Is this walked path the household's own tree (never judged, never
+/// proposed into again)?
+pub fn is_tree(path: &str) -> bool { path == "tree" || path.starts_with("tree/") }
 
 /// `photo.jpg` + `<hash>` → `photo_<quint>.jpg` — the u64 short-hash's one
 /// honest job, again (`digest_to_quint`'s twin over the hex spelling).

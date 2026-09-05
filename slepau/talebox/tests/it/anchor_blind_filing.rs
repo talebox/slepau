@@ -143,17 +143,30 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		"TIER4_BUDGET",
 		"EMBED_MODEL",
 		"BLOB_MAX",
+		"POOL_FOLDER",
+		"K_FAMILY",
+		"K_NODE",
+		"DB_PATH_LOG",
 	] {
 		cmd.env_remove(k);
 		cmd.env_remove(format!("LANLI_{k}"));
 	}
 
+	std::fs::create_dir_all(box_.file("lanli_vreji_db")).ok();
 	let mut pairs: Vec<(String, String)> = vec![
 		("SOCKET".into(), format!("127.0.0.1:{port}")),
 		("URL".into(), format!("http://127.0.0.1:{port}")),
 		("DB_PATH".into(), p("lanli.db.json")),
 		("CACHE_PATH".into(), p("lanli.cache.json")),
 		("DB_BACKUP_FOLDER".into(), p("lanli_back")),
+		// A pool and a log of its own (as `lanli::lanli_at` gives its
+		// librarian): with the dev lane's pool inherited, a fresh librarian
+		// wakes up with the previous run's judgment cache — and a cell that
+		// counts calls counts none.
+		("POOL_FOLDER".into(), p("lanli_pool")),
+		("K_FAMILY".into(), p("lanli_family.k")),
+		("K_NODE".into(), p("lanli_node.k")),
+		("DB_PATH_LOG".into(), p("lanli_vreji_db")),
 		(
 			"MEDIA_URL".into(),
 			format!("http://127.0.0.1:{}", box_.ports.media),

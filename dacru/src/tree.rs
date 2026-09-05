@@ -111,7 +111,8 @@ impl Tree {
 			.unwrap_or_default()
 	}
 
-	/// Mount root = parentless notes, exactly chunk's own root rule. A
+	/// The chunk room's root (`chunks/` on the mount) = parentless notes,
+	/// exactly chunk's own root rule. A
 	/// parent this user can't see doesn't count as one — the note still
 	/// has to surface somewhere.
 	pub fn roots(&self) -> Vec<&Note> {

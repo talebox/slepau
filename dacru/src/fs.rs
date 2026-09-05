@@ -6,7 +6,8 @@
 //! journal locally and drain to the node's tree doors. Since M4 the
 //! [`FacetRooms`] render beside them ([`facets::FACET_BIT`]): lanli's
 //! derived views as read-only directories, appearing at the root only
-//! when lanli answers.
+//! when lanli answers. The notes themselves sit behind one more door,
+//! `chunks/` ([`CHUNKS_INO`]): the mount root is rooms, nothing else.
 //!
 //! Deliberately thin — every decision (names, clashes, hard links,
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
@@ -34,7 +35,20 @@ use fuser::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::world::{Action, BY_ID_INO, ROOT_INO, World};
+use crate::world::{Action, BY_ID_INO, Entry, ROOT_INO, World};
+
+/// The chunk room's door at the mount root. The notes were the whole
+/// root once; now they live under `chunks/` beside `hosts/`, `tree/` and
+/// the facet rooms, and the root holds rooms only. One inode outside
+/// every allocation range (bit 60; the rooms hold 61–63), translated at
+/// this seam and nowhere else — the world keeps calling its own root
+/// [`ROOT_INO`].
+pub const CHUNKS_BIT: u64 = 1 << 60;
+pub const CHUNKS_INO: u64 = CHUNKS_BIT | 1;
+pub const CHUNKS_NAME: &str = "chunks";
+
+/// The world's inode behind a FUSE one: the door is the world's root.
+fn to_world(ino: u64) -> u64 { if ino == CHUNKS_INO { ROOT_INO } else { ino } }
 
 /// Kernel cache TTL: short, because a resource ping can rename anything
 const TTL: Duration = Duration::from_secs(1);
@@ -109,6 +123,16 @@ impl DacruFs {
 			blksize: 4096,
 			flags: 0,
 		})
+	}
+
+	/// [`Self::attr`] through the door: the chunk room's root wears
+	/// [`CHUNKS_INO`] outside and [`ROOT_INO`] inside.
+	fn world_attr(&self, world: &World, ino: u64) -> Option<FileAttr> {
+		let mut attr = self.attr(world, to_world(ino))?;
+		if ino == CHUNKS_INO {
+			attr.ino = INodeNo(CHUNKS_INO);
+		}
+		Some(attr)
 	}
 
 	fn dir_attr(&self, ino: u64, created: u64, modified: u64) -> FileAttr {
@@ -197,8 +221,8 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		// The rooms own their names at the mount root, like `.by-id` — a
-		// note that happens to be titled "hosts" is shadowed here, not raced
+		// The mount root is the rooms' doors and nothing else — a note
+		// titled "hosts" lives behind `chunks/`, never beside it
 		if parent.0 == ROOT_INO && name == hosts::HOSTS_NAME {
 			let meta = self.hosts.lock().unwrap().attr(hosts::HOSTS_ROOT_INO);
 			match meta {
@@ -216,11 +240,22 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		// The facet rooms only own root names while lanli answers — absent,
-		// the lookup falls through to the chunk world like any other name
+		// the name is nobody's
 		if parent.0 == ROOT_INO
 			&& let Some(meta) = self.facets.lock().unwrap().lookup_room(name)
 		{
 			reply.entry(&TTL, &self.hosts_attr(meta), Generation(0));
+			return;
+		}
+		if parent.0 == ROOT_INO {
+			let world = self.world.lock().unwrap();
+			let door = (name == CHUNKS_NAME)
+				.then(|| self.world_attr(&world, CHUNKS_INO))
+				.flatten();
+			match door {
+				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
+				None => reply.error(Errno::ENOENT),
+			}
 			return;
 		}
 		if facets::in_room(parent.0) {
@@ -245,7 +280,7 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let world = self.world.lock().unwrap();
-		match world.lookup(parent.0, name) {
+		match world.lookup(to_world(parent.0), name) {
 			Some(entry) => match self.attr(&world, entry.ino) {
 				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
 				None => reply.error(Errno::ENOENT),
@@ -283,7 +318,7 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let world = self.world.lock().unwrap();
-		match self.attr(&world, ino.0) {
+		match self.world_attr(&world, ino.0) {
 			Some(attr) => reply.attr(&TTL, &attr),
 			None => reply.error(Errno::ENOENT),
 		}
@@ -374,8 +409,12 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if parent.0 == ROOT_INO {
+			reply.error(Errno::EPERM); // the root is rooms; notes go in chunks/
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
-		match world.create(parent.0, name, false) {
+		match world.create(to_world(parent.0), name, false) {
 			Ok(ino) => match self.attr(&world, ino) {
 				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
 				None => reply.error(Errno::EIO),
@@ -429,9 +468,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if parent.0 == ROOT_INO {
+			reply.error(Errno::EPERM);
+			return;
+		}
 		let actions = {
 			let mut world = self.world.lock().unwrap();
-			world.unlink(parent.0, name)
+			world.unlink(to_world(parent.0), name)
 		};
 		match actions {
 			Ok(actions) => {
@@ -458,8 +501,12 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if parent.0 == ROOT_INO {
+			reply.error(Errno::EPERM);
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
-		match world.rmdir(parent.0, name) {
+		match world.rmdir(to_world(parent.0), name) {
 			Ok(()) => reply.ok(),
 			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
@@ -516,14 +563,19 @@ impl Filesystem for DacruFs {
 				return;
 			},
 		}
+		if parent.0 == ROOT_INO || newparent.0 == ROOT_INO {
+			reply.error(Errno::EPERM); // nothing of the root's moves
+			return;
+		}
+		let (parent, newparent) = (to_world(parent.0), to_world(newparent.0));
 		let actions = {
 			let mut world = self.world.lock().unwrap();
 			if flags.contains(RenameFlags::RENAME_NOREPLACE)
-				&& world.lookup(newparent.0, newname).is_some()
+				&& world.lookup(newparent, newname).is_some()
 			{
 				Err(libc::EEXIST)
 			} else {
-				world.rename(parent.0, name, newparent.0, newname)
+				world.rename(parent, name, newparent, newname)
 			}
 		};
 		match actions {
@@ -568,9 +620,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if parent.0 == ROOT_INO {
+			reply.error(Errno::EPERM); // the root is rooms; notes go in chunks/
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		let trunc = flags & libc::O_TRUNC != 0;
-		match world.create(parent.0, name, trunc) {
+		match world.create(to_world(parent.0), name, trunc) {
 			Ok(ino) => {
 				world.open_file(ino);
 				match self.attr(&world, ino) {
@@ -828,15 +884,22 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let world = self.world.lock().unwrap();
-		let Some(entries) = world.entries(ino.0) else {
+		// The mount root lists the rooms' doors and nothing else; the notes
+		// list behind `chunks/`, whose inside is the world's root
+		let at_root = ino.0 == ROOT_INO;
+		let entries: &[Entry] = if at_root {
+			&[]
+		} else if let Some(entries) = world.entries(to_world(ino.0)) {
+			entries
+		} else {
 			// A grace dir readdir tells only the truth: itself and up
-			if world.is_dir(ino.0) {
+			if world.is_dir(to_world(ino.0)) {
 				if offset < 1 && reply.add(ino, 1, FileType::Directory, ".") {
 					reply.ok();
 					return;
 				}
 				if offset < 2 {
-					let _ = reply.add(INodeNo(ROOT_INO), 2, FileType::Directory, "..");
+					let _ = reply.add(INodeNo(CHUNKS_INO), 2, FileType::Directory, "..");
 				}
 				reply.ok();
 			} else {
@@ -845,13 +908,21 @@ impl Filesystem for DacruFs {
 			return;
 		};
 		// `.`/`..` first, then the listing; offsets are 1-based positions.
-		// `..` points at the root: a multi-parent note has no single parent,
-		// and the kernel resolves `..` itself on real path walks anyway.
+		// `..` points at the chunk door: a multi-parent note has no single
+		// parent, and the kernel resolves `..` itself on real path walks
+		// anyway. The door's own `..` is the mount root.
+		let up = if at_root || ino.0 == CHUNKS_INO {
+			ROOT_INO
+		} else {
+			CHUNKS_INO
+		};
 		let head = [
 			(ino.0, FileType::Directory, ".".to_string()),
-			(ROOT_INO, FileType::Directory, "..".to_string()),
+			(up, FileType::Directory, "..".to_string()),
 		];
-		// The mount root also carries the rooms' doors
+		// The mount root carries the rooms' doors
+		let chunks_row =
+			at_root.then(|| (CHUNKS_INO, FileType::Directory, CHUNKS_NAME.to_string()));
 		let hosts_row = (ino.0 == ROOT_INO).then(|| {
 			(
 				hosts::HOSTS_ROOT_INO,
@@ -881,6 +952,7 @@ impl Filesystem for DacruFs {
 		};
 		let rows = head
 			.into_iter()
+			.chain(chunks_row)
 			.chain(hosts_row)
 			.chain(tree_row)
 			.chain(facet_rows)

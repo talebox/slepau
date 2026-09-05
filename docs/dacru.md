@@ -151,9 +151,13 @@ between wire, storage, and `$EDITOR`.
 - Multi-parent notes appear under each parent as **hard links** — same
   inode, `st_nlink` counts the edges. Chunk forbids cycles
   (`link_chunk`), so the DAG walk terminates.
-- Mount root = parentless notes, exactly chunk's own root rule
+- The mount root is the rooms' doors and nothing else: `chunks/` (the
+  notes), `hosts/` (the attic), `tree/` (the canonical root) and, while
+  lanli answers, `by-date/`, `by-kind/`, `dups/`. Nothing is born at
+  the root (`EPERM`).
+- `chunks/` = parentless notes, exactly chunk's own root rule
   (`parents.is_empty()`).
-- **`.by-id/`** at the mount root: `konud_gabov.md` hardlinks to the
+- **`.by-id/`** inside `chunks/`: `konud_gabov.md` hardlinks to the
   same inodes — the path that never moves, the filesystem twin of
   `/x/{id}`. The only place a filename is an id, and there it is the
   whole name.
@@ -165,13 +169,13 @@ Every syscall is a line-1 edit:
 | `echo '# Trip' > groceries/trip.md` | create note under Groceries (parent injected into line 1) |
 | `mv trip.md groceries/` | reparent |
 | `rm groceries/trip.md` | drop *this* edge (unlink; nlink decrements) |
-| `rm trip.md` at mount root | the true delete — root is where it's visibly the last name |
+| `rm chunks/trip.md` | the true delete — the room's root is where it's visibly the last name |
 | rename `trip.md` → `cabin_trip.md` | title edit |
 | edit line 1's `->` and save | also `mv` — self-describing text doing its thing; named here so nobody files it as a bug |
 
 **`rm -r` aligns with chunk's delete semantics by construction:**
 unlinking each child drops an edge (children whose last parent vanished
-become parentless — i.e. roots, surfacing at the mount root), then the
+become parentless — i.e. roots, surfacing in `chunks/`), then the
 note itself dies. Deleting a note deletes *that* note; children are
 orphaned upward, never cascaded. No special-casing.
 

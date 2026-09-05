@@ -58,6 +58,8 @@
 		place_shown,
 		place_answer,
 		reply_body,
+		targets_in,
+		targets_line,
 		when_in,
 		without,
 		batch_answer,
@@ -210,14 +212,19 @@
 				// when that was all it said
 				const rest = found_place ? without(sentence, found_place.words) : (read?.note ?? "");
 				const note = found_place && found_place.words === sentence ? "" : rest;
+				// Named rows go alone; the whole card otherwise
+				const rows = rows_of(g);
+				const targets = targets_in(sentence, rows, found_place ?? read);
+				const ids = targets.length && targets.length < rows.length ? targets.map((r) => r.id) : [];
 				const a = await post_json(
 					"/lanli/proposals/accept",
-					place_answer(g.batch, place, note),
+					place_answer(g.batch, place, note, ids),
 				);
 				const done = await run_ops(a.ops, post_json);
+				const key = ids.length ? `${g.batch}/${ids[0]}` : g.batch;
 				undoable = {
 					...undoable,
-					[g.batch]: { title: place_shown(place), filed: done.filed, seqs: done.seqs, ids: a.ids },
+					[key]: { title: place_shown(place), filed: done.filed, seqs: done.seqs, ids: a.ids },
 				};
 				notifications.add(
 					done.skipped.length
@@ -410,6 +417,8 @@
 						{@const a = answers[g.batch] ?? NO_ANSWER}
 						{@const found_when = when_in(a.when)}
 						{@const found_place = place_in(a.when, bare_ok(g))}
+						{@const named = targets_in(a.when, rows_of(g), found_place ?? a.read)}
+						{@const moving = named.length && named.length < rows_of(g).length ? targets_line(named) : "them"}
 						{@const sheet = sheet_of(g)}
 						{@const names = names_line(g)}
 					<div class="entry" transition:slide>
@@ -528,13 +537,13 @@
 								{#if a.when.trim()}
 									<p class="detail parsed">
 										{#if found_place}
-											→ {place_shown(found_place.place)} · Save files {lead.n === "1" ? "it" : "them"} there
+											→ {place_shown(found_place.place)} · Save files {lead.n === "1" ? "it" : moving} there
 										{:else if found_when && is_question(g)}
 											{found_when.date} · “{without(a.when, found_when.words)}”
 										{:else if a.read?.reading}
 											Reading…
 										{:else if a.read?.place}
-											→ {place_shown(a.read.place)} · Save files {lead.n === "1" ? "it" : "them"} there
+											→ {place_shown(a.read.place)} · Save files {lead.n === "1" ? "it" : moving} there
 										{:else if a.read?.date && is_question(g)}
 											{a.read.date} · “{a.read.note}”
 										{:else if a.read?.asked || found_when}

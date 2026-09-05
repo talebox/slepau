@@ -172,10 +172,13 @@ const LEAD = "(?:the\\s+|my\\s+|our\\s+)?"
 const PLACE_RES = [
 	// "→ home/x", "-> x"
 	new RegExp(`(?:^|\\s)(?:->|→|=>)\\s*${PATH}${TAIL}$`, "i"),
-	// "put it in resumes", "file them under finances/taxes", "this goes in the insurance folder"
+	// "put it in resumes", "file them under finances/taxes", "this goes in
+	// the insurance folder", "put robot under work/dls" — a few words may
+	// name what goes, none of them a preposition of their own ("I put
+	// these in 2019 in the attic" is a story, not an order)
 	new RegExp(
 		`\\b(?:put|file|move|stick|drop|save|keep|store|goes?|belongs?|should\\s+(?:go|be))\\b` +
-			`(?:\\s+(?:it|them|these|this|that|those|all|everything))?` +
+			`(?:\\s+(?!(?:in|into|under|to|at|inside)\\b)\\S+){0,4}` +
 			`\\s+(?:in(?:to)?|under|to|at|inside)\\s+${LEAD}${PATH}${TAIL}$`,
 		"i",
 	),
@@ -206,10 +209,55 @@ export const place_in = (text, bare = false) => {
 	return null
 }
 
-/** The accept body for a place of the person's own — the note only when there is one. */
-export const place_answer = (group, place, text = "") => {
+/**
+ * The accept body for a place of the person's own — the note only when
+ * there is one; `ids` names the rows when the words did ("put robot under
+ * work/dls"), else the whole card goes.
+ */
+export const place_answer = (group, place, text = "", ids = []) => {
 	const note = String(text ?? "").trim()
-	return { group, batch: group, answer: note ? { to: place, text: note } : { to: place } }
+	const answer = note ? { to: place, text: note } : { to: place }
+	return ids.length ? { ids, answer } : { group, batch: group, answer }
+}
+
+// Words that say what to do, not which file: dropped before a word is
+// matched against the names
+const FILLER = new Set(
+	(
+		"put file move stick drop save keep store go goes belong belongs should be " +
+		"it them these this that those all everything both in into under to at inside on " +
+		"the my our a an of and please pls thanks thx folder directory dir one ones"
+	).split(" "),
+)
+
+/**
+ * The rows a reply names: "put robot under work/dls" names the robot and
+ * not the keyboard beside it. Each word left after the place and the
+ * filler is matched against the rows' names (three letters or more, case
+ * aside); the rows any word hits are the targets. Nothing named — "put
+ * it in resumes" — is the whole card, answered as `[]`.
+ */
+export const targets_in = (text, rows = [], found = null) => {
+	let t = String(text ?? "")
+	if (found?.place) t = t.replace(found.place, " ")
+	const words = t
+		.toLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter((w) => w.length >= 3 && !FILLER.has(w))
+	if (!words.length) return []
+	return rows.filter((r) => {
+		const name = String(r?.name ?? "").toLowerCase()
+		return name && words.some((w) => name.includes(w))
+	})
+}
+
+/** The targets as a person reads them: "webm_1_robot.webm", "a.pdf and b.pdf", "3 files". */
+export const targets_line = (targets = []) => {
+	const names = targets.map((r) => r.name ?? r.media).filter(Boolean)
+	if (!names.length) return "them"
+	if (names.length === 1) return names[0]
+	if (names.length === 2) return `${names[0]} and ${names[1]}`
+	return `${names.length} files`
 }
 
 /** The reply body: a word back on a card that names neither a date nor a place. */

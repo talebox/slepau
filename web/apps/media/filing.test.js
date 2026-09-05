@@ -33,6 +33,8 @@ import {
 	place_shown,
 	place_answer,
 	reply_body,
+	targets_in,
+	targets_line,
 	ext_of,
 	when_of,
 	batch_answer,
@@ -184,6 +186,34 @@ test("a place is read out of what a person types, and only a place", () => {
 		answer: { to: "resumes", text: "mine" },
 	})
 	assert.deepEqual(reply_body("part/x", " not taxes "), { group: "part/x", batch: "part/x", text: "not taxes" })
+	assert.deepEqual(place_answer("part/x", "work/dls", "", ["r2"]), {
+		ids: ["r2"],
+		answer: { to: "work/dls" },
+	})
+})
+
+test("a reply that names a file moves that file, not the card", () => {
+	const rows = [
+		{ id: "r1", name: "png_1_keyboard.png" },
+		{ id: "r2", name: "webm_1_robot_baile_vuelta_pulgar_1782786703247.webm" },
+	]
+	const found = place_in("put robot under work/dls")
+	assert.equal(found.place, "work/dls")
+	assert.deepEqual(
+		targets_in("put robot under work/dls", rows, found).map((r) => r.id),
+		["r2"],
+	)
+	assert.deepEqual(targets_in("put it in resumes", rows, place_in("put it in resumes")), [], "nothing named: the card")
+	assert.deepEqual(
+		targets_in("the keyboard and the robot go in home/toys", rows, place_in("the keyboard and the robot go in home/toys")).map((r) => r.id),
+		["r1", "r2"],
+	)
+	assert.deepEqual(targets_in("work/dls", rows, place_in("work/dls")), [], "the place's own words name no file")
+	assert.deepEqual(targets_in("", rows), [])
+	assert.equal(targets_line([rows[1]]), rows[1].name)
+	assert.equal(targets_line(rows), "png_1_keyboard.png and webm_1_robot_baile_vuelta_pulgar_1782786703247.webm")
+	assert.equal(targets_line([{ name: "a" }, { name: "b" }, { name: "c" }]), "3 files")
+	assert.equal(targets_line([]), "them")
 })
 
 test("a date is a year, a month or a day — tidied, or refused", () => {

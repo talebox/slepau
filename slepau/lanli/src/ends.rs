@@ -292,7 +292,9 @@ pub async fn proposals_accept(
 	{
 		let mut db = db.write().unwrap();
 		let mut cards: BTreeSet<&str> = questions.iter().map(|p| p.batch.as_str()).collect();
-		if yes_no || place.is_some() {
+		// A place names the card's answer only when the whole card went; a
+		// row or two filed by name leave the card open and unanswered
+		if yes_no || (place.is_some() && body.ids.is_empty()) {
 			cards.extend(rows.iter().map(|p| p.batch.as_str()));
 		}
 		let cards: Vec<String> = cards.into_iter().map(String::from).collect();

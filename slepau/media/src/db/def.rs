@@ -14,6 +14,7 @@ use super::{
 	MediaId, MediaStats, PersonUse, Tier, TierKind, VersionInfo, blobs,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
+	probe::SourceKind,
 	spine::Rows,
 	taken::{self, Taken},
 	task::Task,
@@ -1470,6 +1471,33 @@ fn heal(media: &mut Media) {
 	if let Some(probe) = &media.meta.probe {
 		if !probe.kind.agrees_with(&media.meta._type) {
 			media.meta.probe = None;
+		}
+	}
+
+	// A camera raw measured by its preview — a DNG's IFD0, which the raster
+	// reader took for the picture — or a raw never measured at all (a CR2
+	// from before the tiff walk). Forgetting the probe sends it back to the
+	// sweep, which measures the picture; and what was built from the
+	// preview comes down, so thumbs and looks rebuild from the picture.
+	if super::extract::is_camera_raw(&media.meta._type)
+		&& let Some(probe) = &media.meta.probe
+		&& (probe.kind == SourceKind::Raster
+			|| (probe.kind == SourceKind::Raw && probe.dims().is_none()))
+		&& let Some(m) = super::tiff::measure(&media.original_path())
+		&& (m.raw() || probe.kind == SourceKind::Raw)
+	{
+		let preview_built = probe.kind == SourceKind::Raster;
+		media.meta.probe = None;
+		if preview_built {
+			for key in media.versions.keys() {
+				std::fs::remove_file(VersionReference::from((media.id, key.clone())).path_out())
+					.ok();
+			}
+			media.versions.clear();
+			info!(
+				"{}: a raw measured by its preview — re-measuring, its versions dropped.",
+				media.id
+			);
 		}
 	}
 }

@@ -143,15 +143,17 @@ impl Probe {
 pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe> {
 	let kind = kind_of(mime, path);
 	let probe = match kind {
-		// Last step of the detection chain is a tool attempt: a file the raster
-		// reader can't even measure is a raw for an external decoder to open —
-		// which is how DNG/NEF masquerading as `image/tiff` get found
-		SourceKind::Raster => probe_raster(path, exif).or(Some(Probe {
-			kind: SourceKind::Raw,
-			..Default::default()
-		})),
+		// A raw hiding in a tiff (a DNG) is measured by its picture before
+		// the raster reader gets a word — that one reads IFD0 and stops,
+		// which is the preview. Then the raster reader; and last, a file it
+		// can't even measure is a raw for an external decoder to open —
+		// which is how NEF/ARW masquerading as `image/tiff` get found
+		SourceKind::Raster => probe_raw_in_tiff(path, mime, exif)
+			.or_else(|| probe_raster(path, exif))
+			.or_else(|| Some(probe_raw(path, SourceKind::Raw, exif))),
 		SourceKind::Video | SourceKind::Audio => probe_av(path, kind),
 		SourceKind::Document => Some(probe_document(path)),
+		SourceKind::Raw => Some(probe_raw(path, kind, exif)),
 		_ => Some(Probe {
 			kind,
 			..Default::default()
@@ -260,13 +262,55 @@ fn probe_raster(path: &Path, exif: Option<&Exif>) -> Option<Probe> {
 	// from. `image::image_dimensions` guesses from the path — here that is
 	// always a guess with nothing to go on, so it failed for *every* raster
 	// and dropped the lot into the `Raw` fallback below.
-	let (mut width, mut height) = image::ImageReader::open(path)
+	let (width, height) = image::ImageReader::open(path)
 		.ok()?
 		.with_guessed_format()
 		.ok()?
 		.into_dimensions()
 		.ok()?;
-	// EXIF orientation 5-8 swaps width/height in display space
+	let (width, height) = oriented(exif, width, height);
+	Some(Probe {
+		width: Some(width),
+		height: Some(height),
+		kind: SourceKind::Raster,
+		..Default::default()
+	})
+}
+
+/// A camera raw wearing a tiff's mime (a DNG, a NEF): measured by its
+/// picture, marked raw for the external decoder. `None` for a tiff that is
+/// just a tiff — the raster reader's to measure.
+fn probe_raw_in_tiff(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe> {
+	if !extract::is_camera_raw(mime) {
+		return None;
+	}
+	let m = super::tiff::measure(path)?;
+	if !m.raw() {
+		return None;
+	}
+	let (width, height) = oriented(exif, m.width, m.height);
+	Some(Probe {
+		width: Some(width),
+		height: Some(height),
+		kind: SourceKind::Raw,
+		..Default::default()
+	})
+}
+
+/// A raw by its mime (a CR2, a HEIC): its size when the tiff walk finds
+/// one, none when the container isn't a tiff at all.
+fn probe_raw(path: &Path, kind: SourceKind, exif: Option<&Exif>) -> Probe {
+	let dims = super::tiff::measure(path).map(|m| oriented(exif, m.width, m.height));
+	Probe {
+		width: dims.map(|d| d.0),
+		height: dims.map(|d| d.1),
+		kind,
+		..Default::default()
+	}
+}
+
+/// EXIF orientation 5-8 swaps width/height in display space.
+fn oriented(exif: Option<&Exif>, width: u32, height: u32) -> (u32, u32) {
 	let rotated = exif
 		.and_then(|e| e.to_exif())
 		.and_then(|e| {
@@ -274,16 +318,12 @@ fn probe_raster(path: &Path, exif: Option<&Exif>) -> Option<Probe> {
 				.cloned()
 		})
 		.and_then(|f| f.value.get_uint(0))
-		.map_or(false, |v| (5..=8).contains(&v));
+		.is_some_and(|v| (5..=8).contains(&v));
 	if rotated {
-		std::mem::swap(&mut width, &mut height);
+		(height, width)
+	} else {
+		(width, height)
 	}
-	Some(Probe {
-		width: Some(width),
-		height: Some(height),
-		kind: SourceKind::Raster,
-		..Default::default()
-	})
 }
 
 /// ffprobe JSON output (only the fields we use)
@@ -671,6 +711,27 @@ mod test {
 			assert_eq!(probe.taken, Some(1_663_059_384), "{name}");
 			assert!(probe.date_read, "{name}");
 		}
+	}
+
+	/// A DNG sniffs as `image/tiff` and its IFD0 is a 256 × 171 preview the
+	/// raster reader would happily measure; the probe must answer with the
+	/// picture, and call it a raw so the external decoder renders it.
+	#[test]
+	fn a_dng_probes_as_a_raw_the_size_of_its_picture() {
+		let dir = tmp("dng_size");
+		let path = dir.join("shot.dng");
+		std::fs::write(&path, super::super::tiff::tests::dng_bytes()).unwrap();
+		let meta = super::super::meta::FileMeta::from_path(&path);
+		assert_eq!(meta._type, "image/tiff", "the sniffer sees a tiff");
+		let probe = probe_path(&path, &meta._type, None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Raw);
+		assert_eq!(probe.dims(), Some((5344, 3516)));
+		// A CR2 by its mime gets its size the same way
+		let path = dir.join("shot.cr2");
+		std::fs::write(&path, super::super::tiff::tests::cr2_bytes()).unwrap();
+		let probe = probe_path(&path, "image/x-canon-cr2", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Raw);
+		assert_eq!(probe.dims(), Some((5184, 3456)));
 	}
 
 	/// A record probed before dates were read — every raw uploaded before

@@ -27,6 +27,7 @@ pub mod probe;
 pub mod spine;
 pub mod taken;
 pub mod task;
+pub mod tiff;
 pub mod tool;
 pub mod tree;
 pub mod version;

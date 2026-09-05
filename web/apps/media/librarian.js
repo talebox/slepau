@@ -17,18 +17,23 @@ const SOURCE = {
 	told: "your word",
 }
 
-/** "Taken 12 Jul 2019 · from the camera", or "No date yet". */
-export const taken_label = (taken, locale) => {
-	if (!taken?.ts) return "No date yet"
-	const day = new Date(taken.ts * 1000).toLocaleDateString(locale, {
-		day: "numeric",
-		month: "short",
-		year: "numeric",
-		timeZone: "UTC",
-	})
-	const source = SOURCE[taken.confidence]
-	return `Taken ${day}` + (source ? ` · ${source}` : "")
-}
+/** The When row's fact: "12 Jul 2019", or "No date yet". */
+export const taken_label = (taken, locale) =>
+	!taken?.ts
+		? "No date yet"
+		: new Date(taken.ts * 1000).toLocaleDateString(locale, {
+				day: "numeric",
+				month: "short",
+				year: "numeric",
+				timeZone: "UTC",
+			})
+
+/**
+ * The muted line under it: where the date came from ("from the camera",
+ * "your word") — or, with no date, the librarian's guess of an era.
+ */
+export const taken_note = (taken, guess) =>
+	taken?.ts ? (SOURCE[taken.confidence] ?? "") : when_label(guess)
 
 /** The `<input type="date">` value for a ts — its UTC day. */
 export const day_of = (ts) => new Date(ts * 1000).toISOString().slice(0, 10)
@@ -52,9 +57,9 @@ export const ts_of_when = (when) => {
 	return Number.isFinite(ts) ? ts : undefined
 }
 
-/** "Looks like the 1990s" / "Looks like 1994"; nothing for no guess. */
+/** "looks like the 1990s" / "looks like 1994" — mid-sentence; nothing for no guess. */
 export const when_label = (guess) =>
-	!guess ? "" : /s$/.test(guess) ? `Looks like the ${guess}` : `Looks like ${guess}`
+	!guess ? "" : /s$/.test(guess) ? `looks like the ${guess}` : `looks like ${guess}`
 
 /**
  * What the picture says, or nothing: a small model answers "None" or

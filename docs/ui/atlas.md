@@ -108,7 +108,7 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}`
-- store.js — http: `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
+- store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
 Shared by several screens:
@@ -163,9 +163,10 @@ Routes:
 - `BASE` → All
 
 Always on (root + everything every screen drags in):
-- Details.svelte — socket: `media/{_id}` · links: `/media/media/{media.id}?raw=true`, `/app/chunk/edit/{n.id}`
+- Details.svelte — socket: `media/{_id}`
 - Index.svelte — gate: logged_in · socket: `tasks`
-- store.js — http: `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
+- Inspector.svelte — http: `GET /lanli/about`, `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /media/media/{media.id}` · links: `/media/media/{media.id}?raw=true`, `/app/chunk/edit/{n.id}`
+- store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /media/media`
@@ -177,7 +178,7 @@ Always on (root + everything every screen drags in):
 - Albums.svelte — links: `/app/chunk/edit/{album_id}`
 
 **All** — `BASE`
-- All.svelte — socket: `views/all/paged`
+- All.svelte — socket: `views/all/paged` · http: `GET /lanli/proposals` · links: `BASE/filing`
 
 Shared by several screens:
 - albums.js — http: `POST /chunk/search`, `GET /chunk/chunks/{id}`, `GET /chunk/chunks/{candidate}`, `PUT /chunk/chunks`

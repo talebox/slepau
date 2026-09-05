@@ -81,6 +81,31 @@
 	const answer_of = (batch) => answers[batch] ?? NO_ANSWER;
 	const set_answer = (batch, part) =>
 		(answers = { ...answers, [batch]: { ...answer_of(batch), ...part } });
+
+	/**
+	 * The librarian reads the sentence one second after typing stops — and
+	 * only when the page's own parser found no when in it. Its reading
+	 * shows under the field as a suggestion; Save is what agrees to it.
+	 */
+	let read_timers = {};
+	function typed(batch, when) {
+		set_answer(batch, { when, read: null });
+		clearTimeout(read_timers[batch]);
+		const sentence = when.trim();
+		if (!sentence || when_in(sentence)) return;
+		read_timers[batch] = setTimeout(async () => {
+			set_answer(batch, { read: { reading: true } });
+			let date = null;
+			try {
+				const r = await post_json("/lanli/when", { text: sentence });
+				date = r?.date ?? null;
+			} catch {
+				// no model, or it didn't answer: nothing read, the note still keeps
+			}
+			// Still the same sentence? Typing on invalidates the reading.
+			if (answer_of(batch).when.trim() === sentence) set_answer(batch, { read: { date, asked: true } });
+		}, 1000);
+	}
 	/** Peeks by row id: {open, loading, text, binary, more, error}. */
 	let peeks = {};
 	/** Why? answers by row id: {open, loading, verdict, reason, confidence, listing, error}. */
@@ -143,21 +168,11 @@
 		const { when, read } = answer_of(g.batch);
 		const sentence = when.trim();
 		if (!sentence) return;
-		// The page's own reading first; the librarian's only when it found
-		// none, and only once — a suggestion the next Save agrees to
-		let date = when_in(sentence)?.date ?? read?.date ?? null;
+		// Save agrees to what the field shows: the page's own reading, else
+		// the librarian's. Nothing shown means the button said "Keep the note".
+		const date = when_in(sentence)?.date ?? read?.date ?? null;
 		if (!date) {
 			busy = true;
-			try {
-				const r = await post_json("/lanli/when", { text: sentence });
-				if (r?.date) {
-					set_answer(g.batch, { read: { date: r.date } });
-					busy = false;
-					return;
-				}
-			} catch {
-				// no model, or it didn't answer — the note is still worth keeping
-			}
 			// Nothing names a when: keep the note on every file, the question stays
 			try {
 				const b3s = rows_of(g).map((r) => r.b3).filter(Boolean);
@@ -373,6 +388,8 @@
 
 						{#if is_question(g)}
 							{@const a = answers[g.batch] ?? NO_ANSWER}
+							{@const found = when_in(a.when)}
+							{@const known = found?.date ?? a.read?.date ?? null}
 							{@const sheet = (g.sample ?? g.rows ?? [])
 								.filter((r) => has_thumb(r.kind) && r.media && !no_thumb.has(r.id))
 								.slice(0, 6)}
@@ -403,25 +420,30 @@
 									<input
 										class="when"
 										type="text"
-										placeholder="Say when, however you like — a year is enough. Anything else you say, I'll keep."
+										placeholder="When was this? Say it however you like."
 										aria-label="When"
 										value={a.when}
-										on:input={(e) => set_answer(g.batch, { when: e.target.value, read: null })}
+										on:input={(e) => typed(g.batch, e.target.value)}
 									/>
-									<button type="submit" disabled={busy || !a.when.trim()}>Save</button>
+									<button type="submit" disabled={busy || !a.when.trim() || a.read?.reading}>
+										{known ? "Save" : "Keep the note"}
+									</button>
 								</div>
-								{#if a.when.trim()}
-									{@const found = when_in(a.when)}
-									<p class="detail parsed">
-										{#if found}
-											Parsed: {found.date} — from “{found.words}”
-										{:else if a.read?.date}
-											I read that as {a.read.date}. Save again to agree.
-										{:else}
-											No when in that yet — Save keeps the note and asks me to read it.
-										{/if}
-									</p>
-								{/if}
+								<p class="detail parsed">
+									{#if !a.when.trim()}
+										A year is enough. Anything else you say, I'll keep with them.
+									{:else if found}
+										Parsed: {found.date} — from “{found.words}”
+									{:else if a.read?.reading}
+										Reading it…
+									{:else if a.read?.date}
+										I read that as {a.read.date}. Save agrees.
+									{:else if a.read?.asked}
+										No when in that. Keep the note, and add a year when you know it.
+									{:else}
+										…
+									{/if}
+								</p>
 							</form>
 						{/if}
 
@@ -732,8 +754,8 @@
 		font-weight: normal;
 	}
 	.fields {
-		display: flex;
-		flex-wrap: wrap;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 0.4em;
 	}
@@ -741,7 +763,9 @@
 		margin: 0;
 	}
 	.fields .when {
-		width: 9em;
+		width: 100%;
+		min-width: 0;
+		box-sizing: border-box;
 	}
 	.sheet {
 		display: flex;

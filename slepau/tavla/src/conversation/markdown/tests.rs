@@ -24,6 +24,7 @@ fn make_metrics() -> ClientMetrics {
 		turn_count: 3,
 		branch_count: 1,
 		last_context: None,
+		..Default::default()
 	}
 }
 
@@ -592,6 +593,7 @@ fn test_metadata_roundtrip() {
 		turn_count: 5,
 		branch_count: 2,
 		last_context: None,
+		..Default::default()
 	};
 	let mut tree = ConversationTree::new("test-meta".to_string(), metrics);
 	add_node_with_timestamp(

@@ -1,0 +1,409 @@
+//! What a device sees of a conversation: the path to the head, folded into
+//! the messages the chat renders.
+//!
+//! The tree holds every node — user turns, assistant text, tool calls, tool
+//! results, and the branches edits left behind. A client shows one linear
+//! transcript where an assistant turn is a single message with *parts*
+//! (text, a group of tool chips, more text) in arrival order. This module
+//! is that fold, done once on the box so every device renders the same
+//! shape the live stream assembles (`web/apps/tavla/lib/parts.js`).
+//!
+//! Thinking is never in the tree, so it is never in a view: the device that
+//! watched a turn stream keeps its reasoning locally, the others see the
+//! answer.
+
+use serde::Serialize;
+
+use super::tree::ConversationTree;
+use crate::types::{Role, truncate_preview};
+
+/// How many characters of the first message make the sidebar title.
+const TITLE_CHARS: usize = 50;
+
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewRole {
+	User,
+	Assistant,
+}
+
+/// One tool call as the chat shows it: a chip with its arguments, and its
+/// result once it has one. Always `done` in a view — a call still running
+/// belongs to the live stream, not the saved transcript.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct ToolView {
+	pub id: String,
+	pub name: String,
+	pub arguments: String,
+	pub result: Option<String>,
+	pub done: bool,
+}
+
+/// A slice of an assistant message, in the shape the client's reveal loop
+/// leaves a streamed part in once it has settled (`text == full`, no
+/// segments left to fade in).
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Part {
+	Text {
+		text: String,
+		full: String,
+		segs: Vec<()>,
+	},
+	Tools {
+		tools: Vec<ToolView>,
+	},
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct ViewMessage {
+	pub role: ViewRole,
+	/// All the text of the message. For an assistant turn, the text parts
+	/// concatenated — what copy takes and what a follow-up echoes.
+	pub content: String,
+	/// Key of the last tree node in this message: the anchor a fork names,
+	/// and what `drop` takes to remove the message.
+	pub node: String,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub parts: Vec<Part>,
+}
+
+/// The transcript view, `conversations/<id>` on the stream.
+#[derive(Debug, Serialize, Clone)]
+pub struct Transcript {
+	pub id: String,
+	pub title: String,
+	pub effort: Option<String>,
+	pub effort_used: Option<String>,
+	pub head: Option<String>,
+	/// A turn is running: `messages` stop at the node it continues from, and
+	/// the rest of the conversation is the live stream (attach to it).
+	pub running: bool,
+	pub messages: Vec<ViewMessage>,
+}
+
+/// One row of `conversations`, the sidebar.
+#[derive(Debug, Serialize, Clone)]
+pub struct Summary {
+	pub id: String,
+	pub title: String,
+	/// Unix seconds.
+	pub updated: u64,
+	pub created: u64,
+	pub effort: Option<String>,
+	pub running: bool,
+}
+
+/// The path the conversation currently reads along: root to head, cut after
+/// `upto` when that node is on it.
+fn visible_path(tree: &ConversationTree, upto: Option<&str>) -> Vec<usize> {
+	let Some(head) = tree.head_idx() else {
+		return Vec::new();
+	};
+	let mut path = tree.path_to(head);
+	if let Some(key) = upto
+		&& let Some(pos) = path.iter().position(|&i| tree.nodes[i].key == key)
+	{
+		path.truncate(pos + 1);
+	}
+	path
+}
+
+/// The sidebar title: the first thing the user said on the visible path,
+/// flattened to one line.
+pub fn title(tree: &ConversationTree) -> String {
+	visible_path(tree, None)
+		.into_iter()
+		.map(|i| &tree.nodes[i].message)
+		.find(|m| m.role == Role::User)
+		.and_then(|m| m.content.as_deref())
+		.map(|c| truncate_preview(c.trim(), TITLE_CHARS))
+		.filter(|t| !t.is_empty())
+		.unwrap_or_else(|| "New chat".to_string())
+}
+
+/// Fold the visible path into displayed messages. `upto` is the node a
+/// running turn continues from — the view stops there, the stream has the
+/// rest.
+pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> {
+	let mut out: Vec<ViewMessage> = Vec::new();
+	let mut current: Option<ViewMessage> = None;
+
+	let flush = |current: &mut Option<ViewMessage>, out: &mut Vec<ViewMessage>| {
+		if let Some(m) = current.take()
+			&& !m.parts.is_empty()
+		{
+			out.push(m);
+		}
+	};
+
+	for idx in visible_path(tree, upto) {
+		let node = &tree.nodes[idx];
+		let msg = &node.message;
+		match msg.role {
+			Role::System => {},
+			Role::User => {
+				flush(&mut current, &mut out);
+				out.push(ViewMessage {
+					role: ViewRole::User,
+					content: msg.content.clone().unwrap_or_default(),
+					node: node.key.clone(),
+					parts: Vec::new(),
+				});
+			},
+			Role::Assistant => {
+				let a = current.get_or_insert_with(|| ViewMessage {
+					role: ViewRole::Assistant,
+					content: String::new(),
+					node: node.key.clone(),
+					parts: Vec::new(),
+				});
+				if let Some(text) = msg.content.as_deref().filter(|c| !c.is_empty()) {
+					a.content.push_str(text);
+					match a.parts.last_mut() {
+						Some(Part::Text { text: t, full, .. }) => {
+							t.push_str(text);
+							full.push_str(text);
+						},
+						_ => a.parts.push(Part::Text {
+							text: text.to_string(),
+							full: text.to_string(),
+							segs: Vec::new(),
+						}),
+					}
+				}
+				if let Some(calls) = &msg.tool_calls
+					&& !calls.is_empty()
+				{
+					let views = calls.iter().map(|c| ToolView {
+						id: c.id.clone(),
+						name: c.function.name.clone(),
+						arguments: c.function.arguments.clone(),
+						result: None,
+						done: false,
+					});
+					match a.parts.last_mut() {
+						Some(Part::Tools { tools }) => tools.extend(views),
+						_ => a.parts.push(Part::Tools {
+							tools: views.collect(),
+						}),
+					}
+				}
+				a.node = node.key.clone();
+			},
+			Role::Tool => {
+				if let Some(a) = current.as_mut() {
+					let id = msg.tool_call_id.as_deref().unwrap_or_default();
+					let tool = a.parts.iter_mut().rev().find_map(|p| match p {
+						Part::Tools { tools } => tools.iter_mut().find(|t| t.id == id && !t.done),
+						_ => None,
+					});
+					if let Some(t) = tool {
+						t.result = Some(msg.content.clone().unwrap_or_default());
+						t.done = true;
+					}
+					a.node = node.key.clone();
+				}
+			},
+		}
+	}
+	flush(&mut current, &mut out);
+
+	// A view is a settled transcript: a call the tree never saw answered
+	// (a turn stopped between the call and its result) is over, not pending.
+	for m in &mut out {
+		for p in &mut m.parts {
+			if let Part::Tools { tools } = p {
+				for t in tools {
+					t.done = true;
+				}
+			}
+		}
+	}
+	out
+}
+
+/// `running`: `None` when no turn runs, `Some(anchor)` when one does —
+/// with the key of the node it continues from, if it has one.
+pub fn transcript(tree: &ConversationTree, running: Option<Option<&str>>) -> Transcript {
+	let upto = running.flatten();
+	Transcript {
+		id: tree.id.clone(),
+		title: title(tree),
+		effort: tree.metrics.effort.clone(),
+		effort_used: tree.metrics.effort_used.clone(),
+		head: tree.head_idx().map(|i| tree.nodes[i].key.clone()),
+		running: running.is_some(),
+		messages: project(tree, upto),
+	}
+}
+
+pub fn summary(tree: &ConversationTree, running: bool) -> Summary {
+	Summary {
+		id: tree.id.clone(),
+		title: title(tree),
+		updated: tree.metrics.last_seen,
+		created: tree.metrics.first_seen,
+		effort: tree.metrics.effort.clone(),
+		running,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		conversation::ClientMetrics,
+		types::{FunctionCall, Message, ToolCall},
+	};
+
+	fn call(id: &str, name: &str) -> ToolCall {
+		ToolCall {
+			id: id.into(),
+			tool_type: "function".into(),
+			function: FunctionCall {
+				name: name.into(),
+				arguments: "{}".into(),
+			},
+		}
+	}
+
+	/// user → assistant("Let me look" + call) → tool → assistant("Found it")
+	/// → user → assistant("Bye")
+	fn tree() -> ConversationTree {
+		let mut t = ConversationTree::new("view_test".into(), ClientMetrics::default());
+		let u1 = t.add_node(None, Message::user("find the lake photo\nplease"));
+		let a1 = t.add_node(
+			Some(u1),
+			Message::assistant_tool_calls(Some("Let me look. ".into()), vec![call(
+				"jarob",
+				"find_photos",
+			)]),
+		);
+		let r1 = t.add_node(
+			Some(a1),
+			Message::tool("jarob", "find_photos", "[1]".into()),
+		);
+		let a2 = t.add_node(Some(r1), Message::assistant(Some("Found it".into())));
+		let u2 = t.add_node(Some(a2), Message::user("thanks"));
+		t.add_node(Some(u2), Message::assistant(Some("Bye".into())));
+		t
+	}
+
+	#[test]
+	fn an_assistant_turn_is_one_message_with_parts_in_order() {
+		let t = tree();
+		let msgs = project(&t, None);
+		assert_eq!(msgs.len(), 4);
+		assert_eq!(msgs[0].role, ViewRole::User);
+		assert_eq!(msgs[0].node, t.nodes[0].key);
+
+		let a = &msgs[1];
+		assert_eq!(a.role, ViewRole::Assistant);
+		assert_eq!(a.content, "Let me look. Found it");
+		assert_eq!(a.node, t.nodes[3].key, "the last node of the run");
+		assert_eq!(a.parts.len(), 3);
+		assert!(matches!(&a.parts[0], Part::Text { text, .. } if text == "Let me look. "));
+		match &a.parts[1] {
+			Part::Tools { tools } => {
+				assert_eq!(tools.len(), 1);
+				assert_eq!(tools[0].name, "find_photos");
+				assert_eq!(tools[0].result.as_deref(), Some("[1]"));
+				assert!(tools[0].done);
+			},
+			other => panic!("expected tools, got {other:?}"),
+		}
+		assert!(matches!(&a.parts[2], Part::Text { text, .. } if text == "Found it"));
+		assert_eq!(msgs[3].content, "Bye");
+	}
+
+	#[test]
+	fn a_running_turn_cuts_the_view_at_its_anchor() {
+		let t = tree();
+		let anchor = t.nodes[4].key.clone(); // "thanks"
+		let v = transcript(&t, Some(Some(&anchor)));
+		assert!(v.running);
+		assert_eq!(v.messages.len(), 3);
+		assert_eq!(v.messages.last().unwrap().content, "thanks");
+
+		let v = transcript(&t, None);
+		assert!(!v.running);
+		assert_eq!(v.messages.len(), 4);
+	}
+
+	#[test]
+	fn the_title_is_the_first_line_of_the_first_question() {
+		let t = tree();
+		assert_eq!(title(&t), "find the lake photo please");
+		assert_eq!(
+			title(&ConversationTree::new("x".into(), ClientMetrics::default())),
+			"New chat"
+		);
+	}
+
+	#[test]
+	fn the_view_follows_the_head_not_the_deepest_leaf() {
+		let mut t = tree();
+		// Move the head up to "Found it": the later turn becomes invisible.
+		t.set_head(Some(3));
+		let msgs = project(&t, None);
+		assert_eq!(msgs.len(), 2);
+		assert_eq!(msgs[1].content, "Let me look. Found it");
+		// And a head that names nothing falls back to the newest leaf.
+		t.metrics.head = Some("zzzzz".into());
+		assert_eq!(project(&t, None).len(), 4);
+	}
+
+	#[test]
+	fn dropping_a_message_replays_the_rest_onto_a_branch() {
+		// Dropping an assistant turn takes its whole run (text, call, result)
+		// and replays what followed onto a branch under the question.
+		let mut t = tree();
+		let before = t.nodes.len();
+		let run_end = t.nodes[3].key.clone();
+		assert!(t.drop_message(&run_end));
+		let msgs = project(&t, None);
+		let texts: Vec<&str> = msgs.iter().map(|m| m.content.as_str()).collect();
+		assert_eq!(texts, ["find the lake photo\nplease", "thanks", "Bye"]);
+		// Nothing deleted: the old thread is still in the tree; "thanks" and
+		// "Bye" were copied onto the new branch.
+		assert_eq!(t.nodes.len(), before + 2);
+		assert_eq!(
+			t.metrics.head.as_deref(),
+			Some(msgs.last().unwrap().node.as_str())
+		);
+		assert_eq!(
+			t.nodes[0].children.len(),
+			2,
+			"the question now has two answers: the old run and the branch"
+		);
+
+		// Dropping a question takes its answer with it.
+		let mut t = tree();
+		let thanks = t.nodes[4].key.clone();
+		assert!(t.drop_message(&thanks));
+		let texts: Vec<String> = project(&t, None)
+			.iter()
+			.map(|m| m.content.clone())
+			.collect();
+		assert_eq!(texts, [
+			"find the lake photo\nplease",
+			"Let me look. Found it"
+		]);
+		assert_eq!(t.metrics.head.as_deref(), Some(t.nodes[3].key.as_str()));
+
+		// A key off the visible path is refused.
+		assert!(!t.drop_message("nope"));
+	}
+
+	#[test]
+	fn dropping_the_first_message_starts_a_new_root() {
+		let mut t = tree();
+		let first = t.nodes[0].key.clone();
+		assert!(t.drop_message(&first));
+		let msgs = project(&t, None);
+		assert_eq!(msgs[0].content, "thanks");
+		assert_eq!(msgs[1].content, "Bye");
+		assert_eq!(t.nodes.iter().filter(|n| n.parent_id.is_none()).count(), 2);
+	}
+}

@@ -8,18 +8,23 @@
 use std::sync::Arc;
 
 use axum::{
-	Router,
+	Extension, Router,
 	middleware::from_fn,
-	routing::{any, get, post},
+	routing::{any, get, patch, post},
 };
-use common::{conf::Conf, node::Slepau};
+use common::{
+	conf::Conf,
+	node::Slepau,
+	socket::{ResourceMessage, ResourceSender},
+};
 use log::warn;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
 	claims,
 	config::{AppConfig, build_http_client},
-	ends, proxy,
+	ends, proxy, socket,
+	turns::Turns,
 };
 
 pub const SERVICE: &str = "tavla";
@@ -37,12 +42,15 @@ pub const GREETING: &str = "\
 /// tavla's slice of the environment: `TAVLA_SOCKET`, else `SOCKET`, …
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
-/// Shared handler state: the config and the one pooled HTTP client
-/// (connection pooling only works when reused).
+/// Shared handler state: the config, the one pooled HTTP client
+/// (connection pooling only works when reused), the turns running right
+/// now, and the fanout the stream's pings ride.
 #[derive(Clone)]
 pub struct AppState {
 	pub config: Arc<AppConfig>,
 	pub client: reqwest::Client,
+	pub turns: Arc<Turns>,
+	pub resource_tx: ResourceSender,
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
@@ -57,9 +65,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			 media record to live in)."
 		);
 	}
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(64);
+	socket::set_sender(resource_tx.clone());
 	let state = AppState {
 		config: Arc::new(config),
 		client: build_http_client(),
+		turns: Turns::new(),
+		resource_tx,
 	};
 
 	// The reference registry's keeper: states what conversations reference
@@ -79,10 +91,42 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// unchanged (model lists and llama.cpp extras).
 		.route("/v1/{*rest}", any(ends::forward))
 		.route("/tavla/v1/{*rest}", any(ends::forward))
+		// The member's own doors: the stream of views and pings, the
+		// conversation doors (effort, dropping a message, delete, attaching
+		// to and stopping the running turn), and the user's defaults.
+		.merge(member_routes(""))
+		.merge(member_routes("/tavla"))
 		// Every route: tavla has no public face — who is asking decides
 		// whose conversations load and which tools exist.
 		.layer(from_fn(auth::validate::authenticate))
+		.layer(Extension(shutdown_rx.clone()))
 		.with_state(state);
 
 	Slepau::bind(conf, app, vec![claims], Box::new(|| {})).await
+}
+
+/// The doors only a signed-in member may open, under `prefix`.
+fn member_routes(prefix: &str) -> Router<AppState> {
+	let required = || from_fn(auth::validate::flow::auth_required);
+	Router::new()
+		.route(
+			&format!("{prefix}/stream"),
+			get(socket::websocket_handler).layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
+			&format!("{prefix}/conversations/{{id}}"),
+			patch(ends::patch_conversation)
+				.delete(ends::delete_conversation)
+				.layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
+			&format!("{prefix}/conversations/{{id}}/turn"),
+			get(ends::attach_turn)
+				.delete(ends::stop_turn)
+				.layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
+			&format!("{prefix}/user"),
+			patch(ends::patch_user).layer::<_, std::convert::Infallible>(required()),
+		)
 }

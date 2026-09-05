@@ -6,7 +6,9 @@
 //! - Injecting "Using tool: X" messages for UI feedback.
 //! - Conversation tree management (synchronizing client history with server tree).
 
-use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Instant};
+use std::{
+	collections::HashMap, convert::Infallible, net::IpAddr, sync::Arc, time::Instant,
+};
 
 use auth::UserClaims;
 use axum::{
@@ -19,7 +21,7 @@ use axum::{
 use bytes::Bytes;
 use chrono::{Datelike, Timelike};
 use common::{client_ip::ClientIp, vreji};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{Stream, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use tokio::sync::mpsc;
 
@@ -34,7 +36,9 @@ use crate::{
 		executor::{ToolProgress, execute_tool_call},
 	},
 	serve::AppState,
+	settings, socket,
 	tools::get_tool_definitions,
+	turns::{Turn, Turns},
 	types::{
 		ChatRequest, CompletionResponse, DeltaToolCall, FunctionCall, Message, Role,
 		StreamResponse, ToolCall, truncate_preview,
@@ -70,6 +74,11 @@ You run on **Tarak**, a home server. You have access to local system tools, shel
 /// it is stored as the turn's assistant message, so the model reads it (along
 /// with every tool result above it) when the user says "go ahead".
 const TOOL_BUDGET_NOTE: &str = "\n\n[Tool budget reached - no answer written yet; the results gathered above are still available.]";
+
+/// What a tool call still out when the user pressed Stop answers with, so
+/// the tree keeps every call paired with a result and the next turn's
+/// prompt stays well-formed.
+const STOPPED_TOOL_NOTE: &str = "[Stopped before this finished.]";
 
 /// System prompt: `data/system_prompt.md` when present, else the built-in default.
 /// Read once at first use.
@@ -124,6 +133,13 @@ struct TurnState {
 	ip: IpAddr,
 	/// The user's own token, forwarded when a tool acts for them.
 	auth_cookie: Option<String>,
+	/// Where every event of this turn goes: the replay log every follower
+	/// reads, present and future (`crate::turns`).
+	turn: Arc<Turn>,
+	turns: Arc<Turns>,
+	/// The turn has been recorded and taken off the registry. Every exit
+	/// path goes through `finish_with_content` once; this is the guard.
+	closed: bool,
 }
 
 impl TurnState {
@@ -138,27 +154,33 @@ impl TurnState {
 
 	/// Tell the client where in the tree its message landed, so the next request
 	/// can name that node instead of replaying (and hoping we re-derive) history.
-	async fn send_anchor(&self, tx: &mpsc::Sender<Bytes>) {
-		let Some(node) = self.current_key() else {
-			return;
-		};
+	fn send_anchor(&self) {
 		let data = serde_json::json!({
 			"conversation": self.tree.id,
-			"node": node,
+			"node": self.current_key(),
 			"forked": self.forked,
 		});
-		let _ = tx.send(make_named_sse_event("anchor", &data)).await;
+		self.turn.emit(make_named_sse_event("anchor", &data));
 	}
 
-	/// Persist the tree, logging (rather than swallowing) failures.
-	fn save(&self) {
+	/// Persist the tree with the head where this turn currently stands,
+	/// logging (rather than swallowing) failures. The save pings the user's
+	/// devices (`conversation::save_conversation`).
+	fn save(&mut self) {
+		self.tree.set_head(self.current_node_idx);
 		if let Err(e) = save_conversation(&self.user, &self.tree) {
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
 		}
 	}
 
-	/// Record the final assistant message, save, and log turn completion.
-	/// Returns the new node's key, if a message was recorded.
+	/// Record the final assistant message, take the turn off the registry,
+	/// save, and log turn completion. Returns the new node's key, if a
+	/// message was recorded.
+	///
+	/// Off the registry *before* the save on purpose: the save pings the
+	/// transcript view, and the view a device then fetches must already say
+	/// "not running" with the answer in it — that is what tells the device
+	/// to drop its live copy.
 	fn finish_with_content(&mut self, content: Option<String>) -> Option<String> {
 		let key = content.filter(|c| !c.is_empty()).map(|content| {
 			let idx = self
@@ -167,7 +189,10 @@ impl TurnState {
 			self.current_node_idx = Some(idx);
 			self.tree.nodes[idx].key.clone()
 		});
+		self.turns.finish(&self.turn);
+		self.closed = true;
 		self.save();
+		socket::ping(&self.user, "turns");
 		vreji::log_actor("tavla_turn", self.ip, &self.user);
 		log::info!(
 			"conversation {} completed in {}",
@@ -177,13 +202,27 @@ impl TurnState {
 		key
 	}
 
+	/// The last word on the stream: which node holds the answer (the
+	/// client's anchor for a fork), whether it was stopped, and that nothing
+	/// more is coming.
+	fn end_turn(&self, node: Option<String>, stopped: bool) {
+		let data = serde_json::json!({ "node": node, "stopped": stopped });
+		self.turn.emit(make_named_sse_event("turn_end", &data));
+		self.turn.end();
+	}
+
 	/// Close a streamed turn: record the answer and hand the client the key of
-	/// the node holding it, which becomes its anchor for the next request.
-	async fn finish_stream(&mut self, tx: &mpsc::Sender<Bytes>, content: Option<String>) {
-		if let Some(node) = self.finish_with_content(content) {
-			let data = serde_json::json!({ "node": node });
-			let _ = tx.send(make_named_sse_event("turn_end", &data)).await;
-		}
+	/// the node holding it.
+	fn finish_stream(&mut self, content: Option<String>) {
+		let node = self.finish_with_content(content);
+		self.end_turn(node, false);
+	}
+
+	/// Close a turn somebody stopped: keep what was said so far — every
+	/// device that watched it has that text, so the tree must too.
+	fn finish_stopped(&mut self, content: Option<String>) {
+		let node = self.finish_with_content(content);
+		self.end_turn(node, true);
 	}
 
 	/// Stream a proxy-generated note to the client *and* record it as this turn's
@@ -192,9 +231,18 @@ impl TurnState {
 	/// Anything sent on the content channel becomes part of the answer the client
 	/// displays and stores, so it has to exist in the tree too - otherwise the
 	/// transcript the user sees and the transcript the model reads disagree.
-	async fn finish_with_note(&mut self, tx: &mpsc::Sender<Bytes>, note: String) {
-		let _ = tx.send(make_sse_event(&note, false)).await;
-		self.finish_stream(tx, Some(note)).await;
+	fn finish_with_note(&mut self, note: String) {
+		self.turn.emit(make_sse_event(&note, false));
+		self.finish_stream(Some(note));
+	}
+
+	/// The safety net: whatever path a loop took out, the turn ends closed.
+	fn close_if_open(&mut self) {
+		if !self.closed {
+			let stopped = self.turn.is_cancelled();
+			let node = self.finish_with_content(None);
+			self.end_turn(node, stopped);
+		}
 	}
 }
 
@@ -239,6 +287,25 @@ pub async fn chat_endpoint(
 		&mut request,
 	);
 
+	// The effort this turn thinks at — the conversation's, unless the body
+	// says otherwise — applied here so every device runs the same prompt.
+	resolve_effort(&mut request, &mut tree, &user_claims.user);
+
+	// One turn per conversation: a second device asking while the first is
+	// still being answered waits, or stops it. Nothing was saved yet, so a
+	// refusal leaves no trace.
+	let anchor = current_node_idx.map(|i| tree.nodes[i].key.clone());
+	let turn = match app.turns.start(&user_claims.user, &tree.id, anchor) {
+		Ok(turn) => turn,
+		Err(_) => {
+			return (
+				StatusCode::CONFLICT,
+				"Still answering that one. Wait for it, or stop it.",
+			)
+				.into_response();
+		},
+	};
+
 	// Compute situational context: only inject if changed since last time.
 	let time_ctx = current_time_context();
 	let context_update = if tree.metrics.last_context.as_deref() != Some(time_ctx.as_str())
@@ -264,7 +331,7 @@ pub async fn chat_endpoint(
 		tree.metrics.last_context = Some(time_ctx);
 	}
 
-	let state = TurnState {
+	let mut state = TurnState {
 		client: app.client.clone(),
 		upstream_url: format!("{}/v1/chat/completions", app.config.upstream_url),
 		request,
@@ -277,7 +344,16 @@ pub async fn chat_endpoint(
 		admin: user_claims.admin,
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
+		turn,
+		turns: app.turns.clone(),
+		closed: false,
 	};
+
+	// The turn is on the record before the first token: the user's message
+	// and the head land in the file, and every device hears the sidebar
+	// move and this conversation start answering.
+	state.save();
+	socket::ping(&user_claims.user, "turns");
 
 	if streaming {
 		handle_streaming_request(state).await
@@ -347,6 +423,7 @@ fn sync_conversation_tree(
 				},
 			});
 
+	let is_named = named.is_some();
 	let mut tree = named.unwrap_or_else(|| {
 		let initial_msg = request
 			.messages
@@ -358,7 +435,7 @@ fn sync_conversation_tree(
 		get_or_create_conversation(user, ip, &initial_msg, user_agent)
 	});
 
-	let (mut current_node_idx, cursor) = resolve_insertion_point(&tree, request);
+	let (mut current_node_idx, cursor) = resolve_insertion_point(&tree, request, is_named);
 	let forked = current_node_idx
 		.map(|idx| !tree.nodes[idx].children.is_empty())
 		.unwrap_or(false);
@@ -378,17 +455,31 @@ fn sync_conversation_tree(
 /// Decide which node the request's messages attach to, and how many of them are
 /// already in the tree.
 ///
-/// With an anchor this is exact: the client names the node it continues from and
-/// says whether it means to branch. Without one, the client's history is matched
-/// against the tree by content — a guess that fails whenever the transcript the
-/// client shows isn't a verbatim projection of the tree (see `match_history`).
+/// A named conversation with no anchor continues from its head: the client
+/// saw the view, the view ends at the head, and every message it sends is
+/// new. With an anchor it is exact too: the client names the node it
+/// continues from and says whether it means to branch. Without either, the
+/// client's history is matched against the tree by content — a guess that
+/// fails whenever the transcript the client shows isn't a verbatim
+/// projection of the tree (see `match_history`).
 fn resolve_insertion_point(
 	tree: &ConversationTree,
 	request: &ChatRequest,
+	named: bool,
 ) -> (Option<usize>, usize) {
 	let Some(anchor) = &request.anchor else {
-		return tree.match_history(&request.messages);
+		return if named {
+			(tree.head_idx(), 0)
+		} else {
+			tree.match_history(&request.messages)
+		};
 	};
+
+	// A fork above the first message: the edit becomes a new root, and the
+	// old thread stays as the other one.
+	if anchor.node.is_empty() && anchor.branch {
+		return (None, 0);
+	}
 
 	match tree.node_by_key(&anchor.node) {
 		// Every message in the request is new by definition: the client only
@@ -449,6 +540,57 @@ fn inject_params(
 	}
 }
 
+/// Settle the reasoning effort this turn runs at, write it on the
+/// conversation, and put it in the upstream request.
+///
+/// The body wins when it says anything — `enable_thinking: false` is `off`,
+/// a `reasoning_effort` is itself — so a plain OpenAI client keeps working
+/// and what it asked for is what the conversation remembers. Otherwise the
+/// conversation's own effort applies, and a conversation that never had one
+/// starts at the user's default. Either way the request carries the
+/// settled value, and `effort_used` records it: from here until someone
+/// changes the effort again, every device agrees on the prompt prefix the
+/// upstream has cached.
+fn resolve_effort(request: &mut ChatRequest, tree: &mut ConversationTree, user: &str) {
+	let thinking = request
+		.extra
+		.get("enable_thinking")
+		.and_then(|v| v.as_bool());
+	let asked = request
+		.extra
+		.get("reasoning_effort")
+		.and_then(|v| v.as_str())
+		.map(str::to_string);
+	let stored = tree.metrics.effort.clone();
+
+	let effort = match (thinking, asked) {
+		(Some(false), _) => "off".to_string(),
+		(_, Some(level)) => level,
+		// "Thinking on" with no level: the conversation's own level unless
+		// that is off, then the plain one.
+		(Some(true), None) => stored
+			.filter(|e| e != "off")
+			.unwrap_or_else(|| "high".to_string()),
+		(None, None) => stored.unwrap_or_else(|| settings::load(user).effort().to_string()),
+	};
+
+	if effort == "off" {
+		request
+			.extra
+			.insert("enable_thinking".to_string(), serde_json::json!(false));
+		request.extra.remove("reasoning_effort");
+	} else {
+		request
+			.extra
+			.insert("enable_thinking".to_string(), serde_json::json!(true));
+		request
+			.extra
+			.insert("reasoning_effort".to_string(), serde_json::json!(effort));
+	}
+	tree.metrics.effort = Some(effort.clone());
+	tree.metrics.effort_used = Some(effort);
+}
+
 // ============================================================================
 // Upstream Communication
 // ============================================================================
@@ -483,17 +625,17 @@ async fn post_upstream(
 // Streaming Handling
 // ============================================================================
 
+/// The response that started a turn is one follower of it, like any device
+/// attaching later. Closing it changes nothing: the loop runs in its own
+/// task and writes to the turn, not to this body.
 async fn handle_streaming_request(state: TurnState) -> Response {
-	let (tx, rx) = mpsc::channel::<Bytes>(32);
+	let turn = state.turn.clone();
+	tokio::spawn(run_stream_loop(state));
+	sse_response(turn.follow(None))
+}
 
-	tokio::spawn(async move {
-		run_stream_loop(tx, state).await;
-	});
-
-	// Dropping the response body drops `rx`, which is how a gone client is
-	// noticed mid-stream (`tx.send` fails -> StreamOutcome::Aborted).
-	let stream = tokio_stream::wrappers::ReceiverStream::new(rx)
-		.map(Ok::<_, std::convert::Infallible>);
+/// An SSE body over any event stream.
+pub fn sse_response(stream: impl Stream<Item = Bytes> + Send + 'static) -> Response {
 	(
 		[
 			(header::CONTENT_TYPE, "text/event-stream"),
@@ -502,42 +644,53 @@ async fn handle_streaming_request(state: TurnState) -> Response {
 			// no rendered config learns tavla streams.
 			(header::HeaderName::from_static("x-accel-buffering"), "no"),
 		],
-		Body::from_stream(stream),
+		Body::from_stream(stream.map(Ok::<_, Infallible>)),
 	)
 		.into_response()
 }
 
-async fn run_stream_loop(tx: mpsc::Sender<Bytes>, mut state: TurnState) {
-	state.send_anchor(&tx).await;
+/// The event a follower attaching mid-turn gets right after the replay:
+/// "everything from here on is live".
+pub fn caught_up_event() -> Bytes {
+	make_named_sse_event("caught_up", &serde_json::json!({}))
+}
+
+async fn run_stream_loop(mut state: TurnState) {
+	state.send_anchor();
+	let turn = state.turn.clone();
 
 	for iteration in 1..=state.max_iterations() {
-		let response =
-			match post_upstream(&state.client, &state.upstream_url, &state.request).await {
+		let response = tokio::select! {
+			r = post_upstream(&state.client, &state.upstream_url, &state.request) => match r {
 				Ok(res) => res,
 				Err(e) => {
-					state.finish_with_note(&tx, format!("\n\n{}", e)).await;
+					state.finish_with_note(format!("\n\n{}", e));
 					return;
 				},
-			};
+			},
+			_ = turn.cancelled() => {
+				state.finish_stopped(None);
+				return;
+			},
+		};
 
-		match process_upstream_stream(&tx, response).await {
+		match process_upstream_stream(&turn, response).await {
 			StreamOutcome::Content(content) => {
-				state.finish_stream(&tx, Some(content)).await;
+				state.finish_stream(Some(content));
 				return;
 			},
 
-			// The client is gone, so there is nobody to tell - but it kept the
-			// text it had already received and will show it as the answer, so
-			// the tree has to hold the same text. Recording an error string
-			// instead (as this used to) leaves the two transcripts disagreeing
-			// about what was said.
-			StreamOutcome::Aborted(content) => {
+			// Somebody pressed Stop. Every device that was watching has the
+			// text so far and shows it as the answer, so the tree has to
+			// hold the same text. Recording an error string instead (as this
+			// used to) leaves the transcripts disagreeing about what was said.
+			StreamOutcome::Stopped(content) => {
 				log::info!(
-					"conversation {} stopped by client after {}",
+					"conversation {} stopped after {}",
 					state.tree.id,
 					format_size(content.len())
 				);
-				state.finish_with_content(Some(content));
+				state.finish_stopped(Some(content));
 				return;
 			},
 
@@ -547,9 +700,7 @@ async fn run_stream_loop(tx: mpsc::Sender<Bytes>, mut state: TurnState) {
 				calls,
 			} => {
 				if calls.is_empty() {
-					state
-						.finish_with_note(&tx, "\n\nError: No tool calls found".to_string())
-						.await;
+					state.finish_with_note("\n\nError: No tool calls found".to_string());
 					return;
 				}
 
@@ -559,20 +710,17 @@ async fn run_stream_loop(tx: mpsc::Sender<Bytes>, mut state: TurnState) {
 					iteration
 				);
 
-				match execute_tool_batch(
-					&calls,
-					Some(content),
-					Some(reasoning),
-					&mut state,
-					Some(&tx),
-				)
-				.await
+				match execute_tool_batch(&calls, Some(content), Some(reasoning), &mut state).await
 				{
-					Ok(_) => state.save(),
+					Ok(_) => {
+						state.save();
+						if turn.is_cancelled() {
+							state.finish_stopped(None);
+							return;
+						}
+					},
 					Err(e) => {
-						state
-							.finish_with_note(&tx, format!("\n\nTool execution error: {}", e))
-							.await;
+						state.finish_with_note(format!("\n\nTool execution error: {}", e));
 						return;
 					},
 				}
@@ -580,9 +728,7 @@ async fn run_stream_loop(tx: mpsc::Sender<Bytes>, mut state: TurnState) {
 
 			StreamOutcome::Error(e) => {
 				log::error!("conversation {} stream error: {}", state.tree.id, e);
-				state
-					.finish_with_note(&tx, format!("\n\nStream error: {}", e))
-					.await;
+				state.finish_with_note(format!("\n\nStream error: {}", e));
 				return;
 			},
 		}
@@ -594,9 +740,7 @@ async fn run_stream_loop(tx: mpsc::Sender<Bytes>, mut state: TurnState) {
 		state.max_iterations(),
 		format_duration(state.start_time.elapsed().as_millis())
 	);
-	state
-		.finish_with_note(&tx, TOOL_BUDGET_NOTE.to_string())
-		.await;
+	state.finish_with_note(TOOL_BUDGET_NOTE.to_string());
 }
 
 enum StreamOutcome {
@@ -607,8 +751,8 @@ enum StreamOutcome {
 		reasoning: String,
 		calls: Vec<ToolCall>,
 	},
-	/// The client went away mid-stream; carries what it had already received.
-	Aborted(String),
+	/// Somebody stopped the turn mid-stream; carries what was said so far.
+	Stopped(String),
 	Error(String),
 }
 
@@ -622,7 +766,7 @@ enum LineAction {
 /// buffering partial lines across network chunks (a `data:` line may be split
 /// across TCP segments).
 async fn process_upstream_stream(
-	tx: &mpsc::Sender<Bytes>,
+	turn: &Turn,
 	response: reqwest::Response,
 ) -> StreamOutcome {
 	let mut stream = response.bytes_stream();
@@ -633,7 +777,16 @@ async fn process_upstream_stream(
 	let mut has_tool_calls = false;
 	let mut tool_names_sent = false;
 
-	while let Some(chunk_result) = stream.next().await {
+	loop {
+		// Stop is a word, not a dropped connection: it reaches a loop parked
+		// on a slow upstream the same as one mid-token.
+		let chunk_result = tokio::select! {
+			c = stream.next() => c,
+			_ = turn.cancelled() => return StreamOutcome::Stopped(content_accum),
+		};
+		let Some(chunk_result) = chunk_result else {
+			break;
+		};
 		let chunk = match chunk_result {
 			Ok(c) => c,
 			Err(e) => return StreamOutcome::Error(e.to_string()),
@@ -652,10 +805,8 @@ async fn process_upstream_stream(
 				&mut has_tool_calls,
 			);
 
-			if matches!(action, LineAction::Forward)
-				&& tx.send(Bytes::from(line)).await.is_err()
-			{
-				return StreamOutcome::Aborted(content_accum);
+			if matches!(action, LineAction::Forward) {
+				turn.emit(Bytes::from(line));
 			}
 
 			// Announce tool names once, as soon as they are known
@@ -664,9 +815,7 @@ async fn process_upstream_stream(
 				&& let Some(names) = tool_accum.get_tool_names()
 			{
 				let msg = format!("\n[Using tools: {}]\n\n", names.join(", "));
-				if tx.send(make_sse_event(&msg, true)).await.is_err() {
-					return StreamOutcome::Aborted(content_accum);
-				}
+				turn.emit(make_sse_event(&msg, true));
 				tool_names_sent = true;
 			}
 		}
@@ -682,7 +831,7 @@ async fn process_upstream_stream(
 			&mut has_tool_calls,
 		);
 		if matches!(action, LineAction::Forward) {
-			let _ = tx.send(Bytes::from(buf)).await;
+			turn.emit(Bytes::from(buf));
 		}
 	}
 
@@ -753,17 +902,26 @@ fn process_sse_line(
 // Non-Streaming Handling
 // ============================================================================
 
-async fn handle_non_streaming_request(state: TurnState) -> Response {
-	match run_non_stream_loop(state).await {
+async fn handle_non_streaming_request(mut state: TurnState) -> Response {
+	let result = run_non_stream_loop(&mut state).await;
+	// An early `?` above left the turn open: close it, or the conversation
+	// reads as answering forever.
+	state.close_if_open();
+	match result {
 		Ok(response) => Json(response).into_response(),
 		Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
 	}
 }
 
-async fn run_non_stream_loop(mut state: TurnState) -> Result<CompletionResponse, String> {
+async fn run_non_stream_loop(
+	state: &mut TurnState,
+) -> Result<CompletionResponse, String> {
 	let mut accumulated_reasoning = String::new();
 
 	for iteration in 1..=state.max_iterations() {
+		if state.turn.is_cancelled() {
+			return Err("Stopped".to_string());
+		}
 		let response =
 			post_upstream(&state.client, &state.upstream_url, &state.request).await?;
 		let (mut resp, tool_calls) = process_non_stream_response(response).await?;
@@ -782,6 +940,7 @@ async fn run_non_stream_loop(mut state: TurnState) -> Result<CompletionResponse,
 
 				let content = resp.choices.first().and_then(|c| c.message.content.clone());
 				let node = state.finish_with_content(content);
+				state.end_turn(node.clone(), false);
 
 				// Same anchor the streaming path reports via SSE events.
 				resp
@@ -825,7 +984,7 @@ async fn run_non_stream_loop(mut state: TurnState) -> Result<CompletionResponse,
 					.choices
 					.first()
 					.and_then(|c| c.message.reasoning_content.clone());
-				execute_tool_batch(&calls, content, reasoning, &mut state, None).await?;
+				execute_tool_batch(&calls, content, reasoning, state).await?;
 				state.save();
 			},
 		}
@@ -839,7 +998,8 @@ async fn run_non_stream_loop(mut state: TurnState) -> Result<CompletionResponse,
 		state.max_iterations(),
 		format_duration(state.start_time.elapsed().as_millis())
 	);
-	state.finish_with_content(Some(TOOL_BUDGET_NOTE.to_string()));
+	let node = state.finish_with_content(Some(TOOL_BUDGET_NOTE.to_string()));
+	state.end_turn(node, false);
 	Err("Max tool iterations reached".to_string())
 }
 
@@ -885,7 +1045,7 @@ async fn process_non_stream_response(
 /// `reasoning` is the thinking the model emitted in this same step: it goes
 /// back upstream but never into the tree (see below).
 ///
-/// When `progress` is provided (streaming mode), structured SSE events are emitted:
+/// Structured SSE events go to the turn as it happens:
 /// - `event: tool_start` with all calls (id, name, arguments) before execution.
 /// - `event: tool_result` with (id, name, result) as each call finishes.
 async fn execute_tool_batch(
@@ -893,8 +1053,8 @@ async fn execute_tool_batch(
 	content: Option<String>,
 	reasoning: Option<String>,
 	state: &mut TurnState,
-	progress: Option<&mpsc::Sender<Bytes>>,
 ) -> Result<(), String> {
+	let turn = state.turn.clone();
 	// 1. Add Assistant Message (declaring tool calls) to Tree & Request
 	let asst_msg = Message::assistant_tool_calls(content, calls.to_vec());
 	let asst_node_id = state
@@ -913,16 +1073,14 @@ async fn execute_tool_batch(
 		.push(asst_msg.with_reasoning(reasoning));
 
 	// Announce tool calls to the client
-	if let Some(tx) = progress {
-		let data = serde_json::json!({
-			"calls": calls.iter().map(|c| serde_json::json!({
-				"id": c.id,
-				"name": c.function.name,
-				"arguments": c.function.arguments,
-			})).collect::<Vec<_>>()
-		});
-		let _ = tx.send(make_named_sse_event("tool_start", &data)).await;
-	}
+	let data = serde_json::json!({
+		"calls": calls.iter().map(|c| serde_json::json!({
+			"id": c.id,
+			"name": c.function.name,
+			"arguments": c.function.arguments,
+		})).collect::<Vec<_>>()
+	});
+	turn.emit(make_named_sse_event("tool_start", &data));
 
 	// Context for tool execution: the config's knobs, plus who is asking —
 	// tools act for that user (gen_image posts to media with their token).
@@ -947,15 +1105,14 @@ async fn execute_tool_batch(
 	// Progress channel: tools report mid-execution status via ctx.report_progress().
 	// A dedicated task drains updates and emits `tool_progress` SSE events.
 	let (prog_tx, mut prog_rx) = mpsc::unbounded_channel::<ToolProgress>();
-	let progress_task = async {
+	let progress_turn = turn.clone();
+	let progress_task = async move {
 		while let Some(p) = prog_rx.recv().await {
-			if let Some(tx) = &progress {
-				let data = serde_json::json!({
-					"id": p.tool_id,
-					"data": p.data,
-				});
-				let _ = tx.send(make_named_sse_event("tool_progress", &data)).await;
-			}
+			let data = serde_json::json!({
+				"id": p.tool_id,
+				"data": p.data,
+			});
+			progress_turn.emit(make_named_sse_event("tool_progress", &data));
 		}
 	};
 	tokio::pin!(progress_task);
@@ -986,9 +1143,19 @@ async fn execute_tool_batch(
 	drop(prog_tx);
 
 	let mut results: Vec<Option<String>> = vec![None; calls.len()];
+	let report = |call: &ToolCall, result: &str| {
+		let data = serde_json::json!({
+			"id": call.id,
+			"name": call.function.name,
+			"result": result,
+		});
+		turn.emit(make_named_sse_event("tool_result", &data));
+	};
 	// Drive tool futures and progress forwarding concurrently.
 	// progress_task completes when all prog_tx clones drop (i.e. all tools
-	// finish), so we drain both until the futures are empty.
+	// finish), so we drain both until the futures are empty — unless
+	// somebody stops the turn, in which case the calls still out answer
+	// with a note and the batch is over.
 	loop {
 		tokio::select! {
 			Some(join_res) = futures.next() => {
@@ -999,14 +1166,7 @@ async fn execute_tool_batch(
 						continue;
 					},
 				};
-				if let Some(tx) = &progress {
-					let data = serde_json::json!({
-						"id": call.id,
-						"name": call.function.name,
-						"result": result,
-					});
-					let _ = tx.send(make_named_sse_event("tool_result", &data)).await;
-				}
+				report(&call, &result);
 				results[i] = Some(result);
 			},
 			_ = &mut progress_task => {
@@ -1019,15 +1179,17 @@ async fn execute_tool_batch(
 							continue;
 						},
 					};
-					if let Some(tx) = &progress {
-						let data = serde_json::json!({
-							"id": call.id,
-							"name": call.function.name,
-							"result": result,
-						});
-						let _ = tx.send(make_named_sse_event("tool_result", &data)).await;
-					}
+					report(&call, &result);
 					results[i] = Some(result);
+				}
+				break;
+			},
+			_ = turn.cancelled() => {
+				for (call, result) in calls.iter().zip(results.iter_mut()) {
+					if result.is_none() {
+						report(call, STOPPED_TOOL_NOTE);
+						*result = Some(STOPPED_TOOL_NOTE.to_string());
+					}
 				}
 				break;
 			},
@@ -1304,6 +1466,7 @@ mod tests {
 			turn_count: 0,
 			branch_count: 0,
 			last_context: None,
+			..Default::default()
 		};
 		let mut tree = ConversationTree::new("anchor_test".to_string(), metrics);
 		let call = ToolCall {
@@ -1335,7 +1498,7 @@ mod tests {
 		let (tree, keys) = interrupted_turn();
 		let request = anchored_request(&keys[0], false, vec![Message::user("go ahead")]);
 
-		let (idx, cursor) = resolve_insertion_point(&tree, &request);
+		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
 		assert_eq!(tree.nodes[idx.unwrap()].key, keys[3]);
 		assert_eq!(cursor, 0, "an anchored request sends only new messages");
 		assert_eq!(tree.get_history(idx.unwrap()).len(), 4);
@@ -1349,7 +1512,7 @@ mod tests {
 		let request =
 			anchored_request(&keys[0], true, vec![Message::user("different question")]);
 
-		let (idx, _) = resolve_insertion_point(&tree, &request);
+		let (idx, _) = resolve_insertion_point(&tree, &request, true);
 		assert_eq!(tree.nodes[idx.unwrap()].key, keys[0]);
 	}
 
@@ -1361,9 +1524,102 @@ mod tests {
 			Message::user("go ahead"),
 		]);
 
-		let (idx, cursor) = resolve_insertion_point(&tree, &request);
+		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
 		assert!(idx.is_some());
 		assert_eq!(cursor, 1, "the first message matched the tree");
+	}
+
+	#[test]
+	fn test_named_conversation_without_anchor_continues_from_the_head() {
+		// The new client: it saw the view, which ends at the head, so it sends
+		// only what's new and names nothing. A dropped message moved the head
+		// above the interrupted turn; that turn must stay a branch.
+		let (mut tree, keys) = interrupted_turn();
+		tree.metrics.head = Some(keys[0].clone());
+		let request = ChatRequest {
+			messages: vec![Message::user("go ahead")],
+			tools: None,
+			conversation: Some("anchor_test".to_string()),
+			anchor: None,
+			extra: serde_json::Map::new(),
+		};
+		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
+		assert_eq!(tree.nodes[idx.unwrap()].key, keys[0]);
+		assert_eq!(cursor, 0);
+
+		// A file from before heads: the newest leaf.
+		tree.metrics.head = None;
+		let (idx, _) = resolve_insertion_point(&tree, &request, true);
+		assert_eq!(tree.nodes[idx.unwrap()].key, keys[3]);
+
+		// An empty-node fork is a new root.
+		let request = anchored_request("", true, vec![Message::user("start over")]);
+		assert_eq!(resolve_insertion_point(&tree, &request, true), (None, 0));
+	}
+
+	fn request_with(extra: serde_json::Value) -> ChatRequest {
+		ChatRequest {
+			messages: vec![],
+			tools: None,
+			conversation: None,
+			anchor: None,
+			extra: extra.as_object().cloned().unwrap_or_default(),
+		}
+	}
+
+	fn effort_tree(effort: Option<&str>) -> ConversationTree {
+		let mut tree = ConversationTree::new("effort_test".to_string(), Default::default());
+		tree.metrics.effort = effort.map(str::to_string);
+		tree
+	}
+
+	#[test]
+	fn test_effort_the_body_wins_and_is_remembered() {
+		let mut tree = effort_tree(Some("high"));
+		let mut req = request_with(serde_json::json!({ "reasoning_effort": "max" }));
+		resolve_effort(&mut req, &mut tree, "anna");
+		assert_eq!(tree.metrics.effort.as_deref(), Some("max"));
+		assert_eq!(tree.metrics.effort_used.as_deref(), Some("max"));
+		assert_eq!(req.extra["enable_thinking"], serde_json::json!(true));
+		assert_eq!(req.extra["reasoning_effort"], serde_json::json!("max"));
+
+		// Thinking off is `off`, whatever level rode along.
+		let mut tree = effort_tree(Some("high"));
+		let mut req = request_with(
+			serde_json::json!({ "enable_thinking": false, "reasoning_effort": "max" }),
+		);
+		resolve_effort(&mut req, &mut tree, "anna");
+		assert_eq!(tree.metrics.effort.as_deref(), Some("off"));
+		assert_eq!(req.extra["enable_thinking"], serde_json::json!(false));
+		assert!(req.extra.get("reasoning_effort").is_none());
+	}
+
+	#[test]
+	fn test_effort_the_conversation_applies_when_the_body_is_silent() {
+		let mut tree = effort_tree(Some("off"));
+		let mut req = request_with(serde_json::json!({}));
+		resolve_effort(&mut req, &mut tree, "anna");
+		assert_eq!(req.extra["enable_thinking"], serde_json::json!(false));
+		assert_eq!(tree.metrics.effort_used.as_deref(), Some("off"));
+
+		// "Thinking on" without a level lifts an off conversation to high and
+		// keeps a leveled one where it was.
+		let mut req = request_with(serde_json::json!({ "enable_thinking": true }));
+		resolve_effort(&mut req, &mut tree, "anna");
+		assert_eq!(tree.metrics.effort.as_deref(), Some("high"));
+		let mut tree = effort_tree(Some("max"));
+		let mut req = request_with(serde_json::json!({ "enable_thinking": true }));
+		resolve_effort(&mut req, &mut tree, "anna");
+		assert_eq!(req.extra["reasoning_effort"], serde_json::json!("max"));
+
+		// A conversation that never had one starts at a default and keeps it.
+		let mut tree = effort_tree(None);
+		let mut req = request_with(serde_json::json!({}));
+		resolve_effort(&mut req, &mut tree, "nobody_with_settings");
+		let e = tree.metrics.effort.clone().unwrap();
+		assert!(!e.is_empty());
+		assert_eq!(tree.metrics.effort_used, tree.metrics.effort);
+		assert_eq!(req.extra["reasoning_effort"], serde_json::json!(e));
 	}
 
 	#[test]

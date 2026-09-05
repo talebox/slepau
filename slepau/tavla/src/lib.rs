@@ -7,6 +7,10 @@
 //!   scoped per user
 //! - Handing generated images to media as the user's own records, and
 //!   keeping media's reference registry told about them
+//! - Owning running turns (`turns`), so an answer finishes whether or not
+//!   the device that asked is still listening, and any device can attach
+//! - A stream of views and pings (`socket`), so every device of a user sees
+//!   the same conversations, the same effort, the same answer as it lands
 
 pub mod claims;
 pub mod config;
@@ -15,5 +19,8 @@ pub mod ends;
 pub mod engine;
 pub mod proxy;
 pub mod serve;
+pub mod settings;
+pub mod socket;
 pub mod tools;
+pub mod turns;
 pub mod types;

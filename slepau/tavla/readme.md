@@ -29,6 +29,53 @@ Env (via `common::conf`, `TAVLA_{NAME}` then `{NAME}`): `SOCKET`, `URL`,
 `MEDIA_URL`/`MEDIA_SOCKET`, `SEARCH_ENGINES`, `MAX_ITERATIONS`,
 `PROBE_HOST`, `TOOL_WHITELIST`.
 
+## Every device, one conversation
+
+The box owns the conversation; a device holds a view of it. Open the same
+chat on your phone and your laptop and it is the same chat: send from one
+and the other sees your message before the first token, then the same
+tokens as they land. Close the app mid-answer and the answer finishes
+anyway — the turn belongs to the box, not to the connection that asked.
+
+- **`/tavla/stream`** (`src/socket.rs`) carries the views, each scoped to
+  whose token is asking: `conversations` (the sidebar), `conversations/<id>`
+  (the transcript: the tree's path to its *head*, folded into the messages
+  the chat renders — `src/conversation/view.rs`), `turns` (what's answering
+  now) and `user` (the defaults new chats start at). Every save pings the
+  first two; a turn starting or ending pings `turns`. The tokens themselves
+  still ride SSE on `/v1/chat/completions`, unchanged for plain OpenAI
+  clients.
+- **A turn is a record on the box** (`src/turns.rs`): a replay log of every
+  event it emitted plus a wake-up for whoever follows. The POST's response
+  body is one follower; `GET /conversations/<id>/turn` is another — it
+  replays what was said, marks `caught_up`, then streams the rest. One
+  turn per conversation: a second send while one runs is a 409. Stop is
+  `DELETE /conversations/<id>/turn`, from any device; what was said so far
+  is kept, and any tool still out answers with a note so the tree stays
+  well-formed.
+- **The head** (`ClientMetrics::head`) is where the conversation currently
+  ends: the leaf every device sees and the node a named conversation's next
+  turn continues from. Forks (edit, retry) and dropped messages
+  (`PATCH /conversations/<id> {drop: <node>}`) move it; the branches they
+  leave behind stay in the file.
+- **Effort lives on the conversation** (`effort`, and `effort_used` for
+  what the last turn ran with — their disagreement is the "next reply
+  re-reads the whole chat" warning, the same on every device). The box
+  applies it when it builds the upstream request; a body that names its
+  own `reasoning_effort`/`enable_thinking` wins and is written back. New
+  chats start at the user's default (`data/users/<user>.json`,
+  `PATCH /user`). Changing a conversation's effort is
+  `PATCH /conversations/<id> {effort}`, refused with a 409 while it is
+  answering.
+- **What stays on a device**: the model's thinking. It is never in the
+  tree, so the device that watched a turn stream keeps its reasoning in
+  its cache (`web/apps/tavla/lib/storage.js`) and the others see the
+  answer. localStorage is a cache of the views, never the truth.
+
+Inside the Talebox app the shell's bridge carries only chunk's and media's
+streams today, so tavla's views there wait on the bridge learning a third;
+the browser door is complete.
+
 ## The sharp edges, decided
 
 - **`execute` is admin-only or nobody**: it has to be named in

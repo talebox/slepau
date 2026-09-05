@@ -1,14 +1,202 @@
-//! Axum endpoints: generated chart serving and upstream passthrough.
+//! Axum endpoints: generated chart serving, upstream passthrough, and the
+//! member's doors — a conversation's effort, dropping a message, deleting
+//! it, attaching to or stopping its running turn, and the user's defaults.
+//!
+//! Reads are views on the stream (`crate::socket`); these are the writes,
+//! and the one read that can't be a view — a running turn's live events.
 
+use std::time::Duration;
+
+use auth::UserClaims;
 use axum::{
+	Extension, Json,
 	body::Body,
 	extract::{Path, Request, State},
 	http::{HeaderMap, StatusCode, header},
 	response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use tokio_util::io::ReaderStream;
 
-use crate::{config::data_dir, serve::AppState};
+use crate::{
+	config::data_dir,
+	conversation::{self, view},
+	proxy,
+	serve::AppState,
+	settings, socket,
+};
+
+// ============================================================================
+// The member's doors
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ConversationPatch {
+	/// The effort this conversation thinks at from its next turn on.
+	#[serde(default)]
+	pub effort: Option<String>,
+	/// Take one displayed message out of the conversation, by the node key
+	/// the view gave it (`ConversationTree::drop_message`).
+	#[serde(default)]
+	pub drop: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct UserPatch {
+	#[serde(default)]
+	pub effort: Option<String>,
+}
+
+fn bad_id() -> Response {
+	(StatusCode::BAD_REQUEST, "That isn't a conversation id").into_response()
+}
+
+fn not_found() -> Response {
+	(StatusCode::NOT_FOUND, "No such conversation").into_response()
+}
+
+fn bad_effort() -> Response {
+	(
+		StatusCode::BAD_REQUEST,
+		"An effort is a short word: off, high, max, or one your model knows.",
+	)
+		.into_response()
+}
+
+/// `PATCH /conversations/{id}` — change the effort, or drop a message.
+///
+/// Refused while the conversation is answering: the running turn holds
+/// the tree in memory and would write over the change at its next save.
+pub async fn patch_conversation(
+	State(app): State<AppState>,
+	Extension(user): Extension<UserClaims>,
+	Path(id): Path<String>,
+	Json(patch): Json<ConversationPatch>,
+) -> Response {
+	if !socket::valid_id(&id) {
+		return bad_id();
+	}
+	if app.turns.is_running(&user.user, &id) {
+		return (
+			StatusCode::CONFLICT,
+			"Still answering. Change it once it's done, or stop it.",
+		)
+			.into_response();
+	}
+	let Ok(mut tree) = conversation::load_conversation(&user.user, &id) else {
+		return not_found();
+	};
+	if let Some(effort) = &patch.effort {
+		if !settings::valid_effort(effort) {
+			return bad_effort();
+		}
+		tree.metrics.effort = Some(effort.clone());
+	}
+	if let Some(key) = &patch.drop
+		&& !tree.drop_message(key)
+	{
+		return (
+			StatusCode::NOT_FOUND,
+			"That message isn't in this conversation.",
+		)
+			.into_response();
+	}
+	if let Err(e) = conversation::save_conversation(&user.user, &tree) {
+		log::warn!("failed to save conversation {id}: {e}");
+		return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save that.").into_response();
+	}
+	Json(view::transcript(&tree, None)).into_response()
+}
+
+/// `DELETE /conversations/{id}` — gone for good. A turn still answering is
+/// stopped first and given a moment to close, so it can't write the file
+/// back after it's gone.
+pub async fn delete_conversation(
+	State(app): State<AppState>,
+	Extension(user): Extension<UserClaims>,
+	Path(id): Path<String>,
+) -> Response {
+	if !socket::valid_id(&id) {
+		return bad_id();
+	}
+	if let Some(turn) = app.turns.get(&user.user, &id) {
+		turn.cancel();
+		if tokio::time::timeout(Duration::from_secs(10), turn.finished())
+			.await
+			.is_err()
+		{
+			return (
+				StatusCode::CONFLICT,
+				"Still answering and not stopping. Try again in a moment.",
+			)
+				.into_response();
+		}
+	}
+	match conversation::delete_conversation(&user.user, &id) {
+		Ok(()) => StatusCode::OK.into_response(),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => not_found(),
+		Err(e) => {
+			log::warn!("failed to delete conversation {id}: {e}");
+			(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't delete that.").into_response()
+		},
+	}
+}
+
+/// `GET /conversations/{id}/turn` — follow the turn answering right now:
+/// everything it has said so far, a `caught_up` mark, then the rest live.
+/// The same SSE the turn's own request streams, so one parser reads both.
+pub async fn attach_turn(
+	State(app): State<AppState>,
+	Extension(user): Extension<UserClaims>,
+	Path(id): Path<String>,
+) -> Response {
+	if !socket::valid_id(&id) {
+		return bad_id();
+	}
+	let Some(turn) = app.turns.get(&user.user, &id) else {
+		return (StatusCode::NOT_FOUND, "Nothing answering here right now.").into_response();
+	};
+	proxy::sse_response(turn.follow(Some(proxy::caught_up_event())))
+}
+
+/// `DELETE /conversations/{id}/turn` — the Stop button, from any device.
+pub async fn stop_turn(
+	State(app): State<AppState>,
+	Extension(user): Extension<UserClaims>,
+	Path(id): Path<String>,
+) -> Response {
+	if !socket::valid_id(&id) {
+		return bad_id();
+	}
+	let Some(turn) = app.turns.get(&user.user, &id) else {
+		return (StatusCode::NOT_FOUND, "Nothing answering here right now.").into_response();
+	};
+	turn.cancel();
+	StatusCode::OK.into_response()
+}
+
+/// `PATCH /user` — the defaults new chats start with.
+pub async fn patch_user(
+	Extension(user): Extension<UserClaims>,
+	Json(patch): Json<UserPatch>,
+) -> Response {
+	let mut current = settings::load(&user.user);
+	if let Some(effort) = patch.effort {
+		if !settings::valid_effort(&effort) {
+			return bad_effort();
+		}
+		current.effort = Some(effort);
+	}
+	if let Err(e) = settings::save(&user.user, &current) {
+		log::warn!("failed to save settings for {}: {e}", user.user);
+		return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save that.").into_response();
+	}
+	Json(current.view()).into_response()
+}
+
+// ============================================================================
+// Files and passthrough
+// ============================================================================
 
 /// Serve a generated file from a data subdir, content type by extension.
 async fn serve_data_file(dir: &str, id: String, missing: &'static str) -> Response {

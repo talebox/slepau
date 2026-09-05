@@ -18,6 +18,9 @@ mod tests;
 /// updated: 1705349999
 /// turns: 5
 /// branches: 1
+/// effort: high
+/// effort_used: high
+/// head: babaj
 ///
 /// ## Main
 /// user      [1705340000 babab]: Hello world\nThis is a multiline message escaped to one line.
@@ -56,6 +59,15 @@ pub fn to_markdown(tree: &ConversationTree) -> String {
 	out.push_str(&format!("branches: {}\n", tree.metrics.branch_count));
 	if let Some(ctx) = &tree.metrics.last_context {
 		out.push_str(&format!("context: {}\n", ctx));
+	}
+	if let Some(effort) = &tree.metrics.effort {
+		out.push_str(&format!("effort: {}\n", effort));
+	}
+	if let Some(effort) = &tree.metrics.effort_used {
+		out.push_str(&format!("effort_used: {}\n", effort));
+	}
+	if let Some(head) = &tree.metrics.head {
+		out.push_str(&format!("head: {}\n", head));
 	}
 	out.push('\n');
 
@@ -349,6 +361,9 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 	let mut turns: u32 = 0;
 	let mut branch_count: u32 = 0;
 	let mut last_context: Option<String> = None;
+	let mut effort: Option<String> = None;
+	let mut effort_used: Option<String> = None;
+	let mut head: Option<String> = None;
 
 	for line in lines.by_ref() {
 		if line.starts_with("## ") {
@@ -372,6 +387,12 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 			branch_count = val.parse().unwrap_or(0);
 		} else if let Some(val) = line.strip_prefix("context: ") {
 			last_context = Some(val.to_string());
+		} else if let Some(val) = line.strip_prefix("effort: ") {
+			effort = Some(val.trim().to_string());
+		} else if let Some(val) = line.strip_prefix("effort_used: ") {
+			effort_used = Some(val.trim().to_string());
+		} else if let Some(val) = line.strip_prefix("head: ") {
+			head = Some(val.trim().to_string());
 		}
 	}
 
@@ -383,6 +404,9 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 		turn_count: turns,
 		branch_count,
 		last_context,
+		effort,
+		effort_used,
+		head,
 	};
 
 	let mut tree = ConversationTree::new(id, metrics);

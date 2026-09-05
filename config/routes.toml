@@ -92,9 +92,12 @@ app = true
 # (`/media/<id>`), so tavla's doors route media too.
 media = true
 pages = { "= /" = "tavla/index.html" }
-# No `stream`: tavla's turns ride SSE on the plain api proxy, and the
-# service marks its own responses `X-Accel-Buffering: no` so nginx doesn't
-# pool the tokens — nothing here has to know it streams.
+# `/tavla/stream` carries views and pings (the sidebar, a transcript,
+# what's answering), like every other island's socket. The tokens themselves
+# still ride SSE on the plain api proxy: the service marks those responses
+# `X-Accel-Buffering: no` so nginx doesn't pool them — nothing here has to
+# know it streams.
+stream = true
 
 [slepau.lanli]
 port = 4009

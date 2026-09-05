@@ -102,8 +102,11 @@
 					class="thinking-select"
 					class:changed={$thinking_changed}
 					value={$thinking}
+					disabled={$busy}
 					on:change={(e) => set_thinking(e.target.value)}
-					title="Reasoning effort for this conversation. Changing it mid-chat makes the model re-read the whole conversation."
+					title={$current_id
+						? "Reasoning effort for this conversation, on every device. Changing it mid-chat makes the model re-read the whole conversation."
+						: "Reasoning effort new chats start at."}
 				>
 					<option value="off">Thinking: Off</option>
 					<option value="high">Thinking: High</option>

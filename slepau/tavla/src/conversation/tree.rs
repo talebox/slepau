@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::proquint::u16_to_proquint;
 use crate::types::{Message, Role};
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct ClientMetrics {
 	pub from: Option<String>,
 	pub to: Option<String>,
@@ -16,6 +16,22 @@ pub struct ClientMetrics {
 	/// Last injected situational context (e.g. time bucket), so we only
 	/// re-inject when something changed. `None` = never injected.
 	pub last_context: Option<String>,
+	/// Reasoning effort this conversation runs at (`off`, `high`, `max`, or
+	/// whatever the upstream accepts). It lives here, not on a device: a
+	/// changed effort re-renders the prompt prefix upstream and throws the
+	/// KV cache away, so two devices disagreeing about it would re-process
+	/// the whole conversation on every swap. `None` = the user's default.
+	pub effort: Option<String>,
+	/// The effort the last turn actually ran with. Differs from `effort`
+	/// between a change and the next turn — that gap is the "next reply
+	/// re-reads the whole chat" warning, computed the same on every device.
+	pub effort_used: Option<String>,
+	/// Key of the node the conversation currently ends at: the leaf every
+	/// device sees, and the one the next turn continues from. Forks and
+	/// dropped messages move it; the branches they leave behind stay in the
+	/// tree. `None` on files from before heads existed — resolved to the
+	/// newest leaf by [`ConversationTree::head_idx`].
+	pub head: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -309,14 +325,103 @@ impl ConversationTree {
 	}
 
 	pub fn get_history(&self, leaf_idx: usize) -> Vec<Message> {
+		self
+			.path_to(leaf_idx)
+			.into_iter()
+			.map(|idx| self.nodes[idx].message.clone())
+			.collect()
+	}
+
+	/// Node indices from the root down to `leaf_idx`, inclusive.
+	pub fn path_to(&self, leaf_idx: usize) -> Vec<usize> {
 		let mut path = Vec::new();
 		let mut curr = Some(leaf_idx);
 		while let Some(idx) = curr {
-			path.push(self.nodes[idx].message.clone());
+			path.push(idx);
 			curr = self.nodes[idx].parent_id;
 		}
 		path.reverse();
 		path
+	}
+
+	/// The newest leaf: from the newest root, the newest child all the way
+	/// down. What a file from before heads existed means by "the end".
+	pub fn newest_leaf(&self) -> Option<usize> {
+		let mut curr = self
+			.nodes
+			.iter()
+			.filter(|n| n.parent_id.is_none())
+			.map(|n| n.id)
+			.max()?;
+		while let Some(&next) = self.nodes[curr].children.iter().max() {
+			curr = next;
+		}
+		Some(curr)
+	}
+
+	/// Where the conversation currently ends: the recorded head when it names
+	/// a node that exists, else the newest leaf. `None` only for an empty tree.
+	pub fn head_idx(&self) -> Option<usize> {
+		self
+			.metrics
+			.head
+			.as_deref()
+			.and_then(|key| self.node_by_key(key))
+			.or_else(|| self.newest_leaf())
+	}
+
+	/// Record `idx` as the head. `None` empties the visible conversation
+	/// without touching the nodes.
+	pub fn set_head(&mut self, idx: Option<usize>) {
+		self.metrics.head = idx.map(|i| self.nodes[i].key.clone());
+	}
+
+	/// Take one displayed message out of the visible conversation.
+	///
+	/// `key` names any node of the message as the client shows it. An
+	/// assistant turn is its whole run of nodes up to the next user turn
+	/// (text, tool calls, results) and goes alone; a user turn takes the
+	/// answer it got with it — an answer with no question would only fold
+	/// into the previous answer's run. Nothing is deleted: the path below
+	/// the dropped span is replayed onto a fresh branch, and the head moves
+	/// to that branch's end. The old thread stays in the tree the way an
+	/// edit's does.
+	///
+	/// Returns false when `key` is not on the path to the head.
+	pub fn drop_message(&mut self, key: &str) -> bool {
+		let Some(head) = self.head_idx() else {
+			return false;
+		};
+		let path = self.path_to(head);
+		let Some(pos) = path.iter().position(|&i| self.nodes[i].key == key) else {
+			return false;
+		};
+		let is_user = |i: usize| self.nodes[i].message.role == Role::User;
+		// The span on the path: a user node and its answer, or an assistant
+		// run — from the node after the previous user turn to the node before
+		// the next one.
+		let start = if is_user(path[pos]) {
+			pos
+		} else {
+			(0..pos)
+				.rev()
+				.find(|&p| is_user(path[p]))
+				.map_or(0, |p| p + 1)
+		};
+		let end = (pos + 1..path.len())
+			.find(|&p| is_user(path[p]))
+			.unwrap_or(path.len());
+
+		let mut parent = start.checked_sub(1).map(|p| path[p]);
+		let tail: Vec<Message> = path[end..]
+			.iter()
+			.map(|&i| self.nodes[i].message.clone())
+			.collect();
+		for msg in tail {
+			parent = Some(self.add_node(parent, msg));
+		}
+		self.set_head(parent);
+		true
 	}
 }
 

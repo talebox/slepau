@@ -6,10 +6,12 @@
 	 * guest has no conversations to load and the first turn would 403; the
 	 * gate says "sign in" instead of showing a chat that refuses to chat.
 	 *
-	 * **The destroy contract.** Nothing to release: the store holds no
-	 * socket (turns are per-request SSE), and its module-level conversation
-	 * state is localStorage-backed on purpose — coming back to tavla should
-	 * land you in the chat you left.
+	 * **The destroy contract.** Nothing to release: the store's views are
+	 * `SocketDB` subscriptions held by the components that render them, so
+	 * unmounting lets `/tavla/stream` go on its own (`@stores/socket`). A
+	 * turn in flight is the box's, not this page's — it keeps answering,
+	 * and coming back attaches to it. The chat you left is remembered in
+	 * the cache, so you land in it again.
 	 */
 	import Gate from "@comps/Gate.svelte";
 	import { user_assert_logged_in } from "@stores/user";

@@ -1,61 +1,69 @@
 /**
- * localStorage persistence for conversations and settings.
+ * The device's copy of what the box knows.
  *
- * Conversations are stored as a single JSON array under `tavla:conversations`.
- * Each entry:
- *   { id, title, messages, created, updated, thinking, thinking_sent,
- *     server_id, branch_next }.
- * `thinking` is the conversation's reasoning effort and `thinking_sent` the one
- * its last request actually used (see store.js). `server_id` is the proxy-side
- * conversation id; together with the per-message `node` keys it anchors the
- * next request in the server's conversation tree. `branch_next` marks a pending
- * edit/retry/delete, which forks at the anchor instead of continuing from it.
- * Settings (the default thinking mode for new chats) live under `tavla:settings`.
+ * Conversations live on the box (`slepau/tavla`, one markdown tree per
+ * conversation per user) and reach the page as views over `/tavla/stream`.
+ * localStorage is a cache of those views, so coming back lands you in the
+ * chat you left before the socket has said a word — and shows last-known
+ * when it can't. Nothing here is the truth; the box is.
+ *
+ * One JSON blob under `tavla:cache`:
+ *   { conversations, transcripts: { id: view }, user, current_id, local }
+ * `local` is the one thing the box never has: what the model *thought*
+ * while this device watched (reasoning parts) and whether the turn was
+ * stopped here, keyed by the answer's node key. Other devices see the
+ * answer; this one keeps the thinking it saw.
  */
 
-const CONV_KEY = "tavla:conversations"
-const SETTINGS_KEY = "tavla:settings"
+const KEY = "tavla:cache"
+/** Keys from before the box owned the conversations — cleared once. */
+const LEGACY_KEYS = ["tavla:conversations", "tavla:settings"]
 
-export const default_settings = {
-	thinking: "high", // "off" | "high" | "max"
-}
+/** How many transcripts and how many answers' local parts to keep. */
+export const TRANSCRIPT_CAP = 30
+export const LOCAL_CAP = 300
 
-export function load_conversations() {
+export const empty_cache = () => ({
+	conversations: [],
+	transcripts: {},
+	user: null,
+	current_id: null,
+	local: {},
+})
+
+export function load_cache() {
 	try {
-		const raw = localStorage.getItem(CONV_KEY)
-		if (!raw) return []
-		const convs = JSON.parse(raw)
-		return Array.isArray(convs) ? convs : []
+		for (const k of LEGACY_KEYS) localStorage.removeItem(k)
+		const raw = localStorage.getItem(KEY)
+		if (!raw) return empty_cache()
+		const c = JSON.parse(raw)
+		return { ...empty_cache(), ...(c && typeof c === "object" ? c : {}) }
 	} catch {
-		return []
+		return empty_cache()
 	}
 }
 
-export function save_conversations(convs) {
+export function save_cache(cache) {
 	try {
-		localStorage.setItem(CONV_KEY, JSON.stringify(convs))
+		localStorage.setItem(KEY, JSON.stringify(trim_cache(cache)))
 	} catch {}
 }
 
-export function load_settings() {
-	try {
-		const raw = localStorage.getItem(SETTINGS_KEY)
-		if (!raw) return { ...default_settings }
-		return { ...default_settings, ...JSON.parse(raw) }
-	} catch {
-		return { ...default_settings }
-	}
-}
-
-export function save_settings(s) {
-	try {
-		localStorage.setItem(SETTINGS_KEY, JSON.stringify(s))
-	} catch {}
+/** Keep the cache bounded: the transcripts of the newest conversations, and
+ *  the most recently stashed local parts. */
+export function trim_cache(cache) {
+	const keep = new Set((cache.conversations || []).slice(0, TRANSCRIPT_CAP).map((c) => c.id))
+	if (cache.current_id) keep.add(cache.current_id)
+	const transcripts = {}
+	for (const [id, v] of Object.entries(cache.transcripts || {})) if (keep.has(id)) transcripts[id] = v
+	const entries = Object.entries(cache.local || {})
+	const local = Object.fromEntries(entries.slice(Math.max(0, entries.length - LOCAL_CAP)))
+	return { ...cache, transcripts, local }
 }
 
 /**
- * Normalize restored messages so they display correctly without a live
- * reveal loop: snap text→full, clear segs, and mark interrupted tools.
+ * Normalize messages for display without a live reveal loop: snap text→full,
+ * clear segs, and mark interrupted tools.
  */
 export function normalize_messages(msgs) {
 	for (const msg of msgs) {
@@ -77,9 +85,4 @@ export function normalize_messages(msgs) {
 		)
 	}
 	return msgs
-}
-
-/** Generate a unique conversation ID. */
-export function gen_id() {
-	return crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)
 }

@@ -43,7 +43,81 @@ pub fn save_conversation(user: &str, tree: &ConversationTree) -> std::io::Result
 	// The reference registry rides the save: media learns what this
 	// conversation now points at (crate::claims).
 	crate::claims::notify_saved();
+	// And so do the user's other devices: the sidebar and this transcript
+	// re-request themselves (crate::socket).
+	crate::socket::ping(user, "conversations");
+	crate::socket::ping(user, &format!("conversations/{}", tree.id));
 
+	Ok(())
+}
+
+/// Every conversation `user` has, newest first. Small markdown files and
+/// few of them (one person's chats), so reading the lot is the honest
+/// index; a file that no longer parses is skipped, not fatal.
+pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
+	let dir = user_dir(user);
+	let Ok(entries) = fs::read_dir(&dir) else {
+		return Vec::new();
+	};
+	let mut ids: Vec<String> = entries
+		.flatten()
+		.filter_map(|e| {
+			let path = e.path();
+			let ext = path.extension().and_then(|x| x.to_str())?;
+			// Legacy JSON files count too: loading one migrates it.
+			if ext != "md" && ext != "json" {
+				return None;
+			}
+			path
+				.file_stem()
+				.and_then(|s| s.to_str())
+				.map(str::to_string)
+		})
+		.collect();
+	ids.sort();
+	ids.dedup();
+	let mut trees: Vec<ConversationTree> = ids
+		.iter()
+		.filter_map(|id| load_conversation(user, id).ok())
+		.collect();
+	trees.sort_by(|a, b| {
+		b.metrics
+			.last_seen
+			.cmp(&a.metrics.last_seen)
+			.then_with(|| a.id.cmp(&b.id))
+	});
+	trees
+}
+
+/// Remove a conversation for good. Its generated images are media's
+/// records and follow media's own rules (the registry is restated, so
+/// their claim lapses); the transcript itself is gone.
+pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
+	if id.is_empty() || id.contains(['/', '\\', '.']) {
+		return Err(std::io::Error::new(
+			std::io::ErrorKind::InvalidInput,
+			"That isn't a conversation id",
+		));
+	}
+	let dir = user_dir(user);
+	let md = dir.join(format!("{id}.md"));
+	let json = dir.join(format!("{id}.json"));
+	let mut found = false;
+	for path in [md, json] {
+		match fs::remove_file(&path) {
+			Ok(()) => found = true,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+			Err(e) => return Err(e),
+		}
+	}
+	if !found {
+		return Err(std::io::Error::new(
+			std::io::ErrorKind::NotFound,
+			"Conversation not found",
+		));
+	}
+	crate::claims::notify_saved();
+	crate::socket::ping(user, "conversations");
 	Ok(())
 }
 
@@ -166,6 +240,7 @@ pub fn get_or_create_conversation(
 				turn_count: 0,
 				branch_count: 1,
 				last_context: None,
+				..Default::default()
 			};
 			return ConversationTree::new(id, metrics);
 		}

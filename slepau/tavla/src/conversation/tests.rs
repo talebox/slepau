@@ -16,6 +16,7 @@ fn build_sample_tree() -> ConversationTree {
 		turn_count: 0,
 		branch_count: 1,
 		last_context: None,
+		..Default::default()
 	};
 	let mut tree = ConversationTree::new("sample".to_string(), metrics);
 	// root user
@@ -87,6 +88,7 @@ fn mock_metrics() -> ClientMetrics {
 		turn_count: 0,
 		branch_count: 0,
 		last_context: None,
+		..Default::default()
 	}
 }
 
@@ -432,6 +434,7 @@ fn test_persistence_with_metrics() {
 		turn_count: 0,
 		branch_count: 0,
 		last_context: None,
+		..Default::default()
 	});
 
 	let m1 = make_msg(Role::User, Some("hello"));

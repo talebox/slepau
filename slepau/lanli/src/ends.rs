@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, DBStats},
-	proposals::{State, ops_for},
+	proposals::{State, left_view, ops_for},
 	search,
 };
 
@@ -48,6 +48,17 @@ pub async fn proposals(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
 	Json(db.read().unwrap().proposal_groups(&user_claims.user))
+}
+
+/// `GET /left` — what the librarian would leave where it is, for the
+/// asker: `[ { what: "dir"|"file", path, name, media?, reason, confidence,
+/// count? } ]`, newest judgment first. A left dir is one unit, its
+/// descendants folded into `count`.
+pub async fn left(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> impl IntoResponse {
+	Json(left_view(&db.read().unwrap(), &user_claims.user))
 }
 
 /// `GET /proposals/{id}` — one row's evidence, one tap away.

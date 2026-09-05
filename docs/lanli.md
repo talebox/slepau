@@ -220,19 +220,41 @@ centrally.
   listing — child names, sizes, mtimes, subdirectory counts — sampled
   to a cap (~200 entries, deterministically: first N sorted). **Never
   file contents.**
-- **Out:** strict JSON, `{ "label": str, "confidence": 0..1,
-  "reason": str }` — label is a proposed `tree/` path fragment
-  ("home/apartment-2021"), confidence gates whether the result
-  becomes a proposal (high) or evidence for tier 4 (low), reason is
-  what the inbox shows a human.
+- **Out:** strict JSON, `{ "verdict": "file"|"leave", "label"?: str,
+  "confidence": 0..1, "reason": str }` — `file` places the dir at
+  `label`, a proposed `tree/` path fragment ("home/apartment-2021");
+  confidence gates whether the result becomes a proposal (high) or
+  evidence for tier 4 (low); reason is what the inbox shows a human.
+- **The librarian may say "leave it".** `leave` = this has no place in
+  the tree — a project checkout, an app's own data, caches, build
+  output, fixtures, tool internals — and `reason` says which. A leave
+  is still a cached, named judgment (never re-asked while the version
+  stands), never a proposal, and it covers the **whole subtree**: no
+  tier asks about a dir or file beneath it, nothing beneath is
+  proposed. `GET /left` lists them. A row with no verdict (before v3)
+  reads as `file`.
 - **Cached by `InputHash`** = blake3(prompt-version ‖ canonical
   listing text). Same dir content on the second machine → same
   listing → cache hit, zero tokens. A judgment is invalidated by its
   input changing, never by time.
+- **A version bump keeps the old answer standing.** Each tier names
+  its `PREVIOUS_VERSIONS` (tier 2 `v2, v1`; tier 4 likewise; the look
+  `v1`). On a miss under the current version, the input is looked up
+  under those; a hit is *standing*: it renders and proposes exactly
+  as before, and the input goes to the **front** of that tier's
+  budget (after the nudge), so the fresh answer replaces it first.
+  `status.last_pass.standing` counts what is currently borrowed.
 - **Budgeted:** a per-sweep call cap in config, spent lowest-hanging
   first (largest unjudged subtrees first), metered through vreji so
   the honesty widget can show "librarian: 3,120 calls this month, all
   local."
+- **Tier 4 asks only what a person keeps, and only where it sits.**
+  `document`, `text`, `image`, `video`, `audio` are filing questions
+  (of those, only `text` rides the prompt — the rest are "not text");
+  `code`, `archive`, `other` are refused as "not something a person
+  files"; a file with no `hosts/` spot at all (a gallery paste) is
+  "nowhere to reason from". All cached, named, final; the model is
+  never asked to invent a home.
 
 ## Tier 3 — clusters and vectors
 
@@ -404,6 +426,29 @@ Mechanics, keeping every refusal above true:
 - lanli serves `proposals/open` as a view; the chrome's inbox lists
   it beside chunk conflicts and auth approvals (the seam census
   already seats lanli there).
+- **Only `file` verdicts propose** (`label ≥ FLOOR`; sure at `≥ SURE`);
+  a standing answer from an older prompt proposes as a fresh one
+  would. What sits nowhere or inside a left place never does.
+- **The doors, scoped through owners** (`GET /proposals`, `/proposals/
+  {id}`, `/left`; `/lanli/…` the same):
+
+  ```
+  GET /proposals        → [{ batch, why, count, sample: [row×5],
+                             rows: [row×≤200], more, unsure: [row] }]
+  row                   = { id, from, to, why, confidence,
+                            name, kind, size, caption? }
+  GET /proposals/{id}   → row + { rule, batch, state, media,
+                            verdict, reason, confidence, model, standing,
+                            listing: [name×≤40]  (tier-2 rows) }
+  GET /left             → [{ what: "dir", path, name, reason, confidence,
+                             count, when },
+                           { what: "file", path, name, media, reason,
+                             confidence, when }]   — newest judgment first
+  ```
+
+  A left dir is one unit: the topmost, its descendants folded into
+  `count`; a `file` row is a tier-4 leave on its own. Nothing on
+  `/left` is answerable — it is what the librarian would not touch.
 - **Accept = the client acts, not lanli.** The inbox UI runs the
   `tree/` move against media *with the accepting user's token*, then
   marks the proposal accepted in lanli. lanli never writes media even

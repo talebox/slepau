@@ -9,15 +9,23 @@
 //! - **In:** the directory's relative path and a listing — child names,
 //!   sizes, dates, subdirectory count — sampled deterministically to
 //!   [`LISTING_CAP`] entries (first N, name-sorted). **Never contents.**
-//! - **Out:** strict JSON — `{ label, confidence, reason, date_range? }`.
+//! - **Out:** strict JSON — `{ verdict, label?, confidence, reason,
+//!   date_range? }`. The verdict is the librarian's right to say "leave
+//!   it": `file` places the dir in the tree at `label`; `leave` says it
+//!   has no place there (build output, caches, fixtures, app internals,
+//!   junk) — still a cached, named judgment, never a proposal.
 //! - **Cached by** blake3([`PROMPT_VERSION`] ‖ canonical listing): same
 //!   dir content on a second machine is the same listing is a cache hit,
 //!   zero tokens. A judgment is invalidated by its input changing, never
-//!   by time — and bumping the version invalidates the lot at once.
+//!   by time. Bumping the version asks everything again — but an answer
+//!   cached under a [`PREVIOUS_VERSIONS`] entry keeps **standing** until
+//!   the fresh one lands: it renders and proposes exactly as before, and
+//!   its input goes to the front of the budget.
 //!
 //! Everything here is pure (canonicalization, hashing, parsing); the HTTP
 //! half lives in [`crate::pass`], where the budget is spent.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -28,7 +36,12 @@ use crate::{
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of [`SYSTEM_PROMPT`] or the listing's shape must bump this, so old
 /// judgments go stale instead of quietly mixing vintages.
-pub const PROMPT_VERSION: &str = "lanli-tier2-v2";
+pub const PROMPT_VERSION: &str = "lanli-tier2-v3";
+
+/// The versions whose cached answers still stand while the current one
+/// re-asks — newest first. An old answer is borrowed, never mixed: the
+/// fresh judgment replaces it the moment the model is reached.
+pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-tier2-v2", "lanli-tier2-v1"];
 
 /// The doc's ~200 entries, deterministically the first N sorted by name.
 pub const LISTING_CAP: usize = 200;
@@ -47,8 +60,22 @@ pub const LABEL_CONFIDENCE: f64 = 0.6;
 pub const SYSTEM_PROMPT: &str = "\
 You are a household archive's librarian. You will be shown one directory \
 listing: its path, child names, sizes, dates and subdirectory count - \
-never file contents. Say what this directory holds by calling \
-judge_directory.";
+never file contents. Call judge_directory: say where in the household's \
+tree this directory belongs, or say to leave it where it is if it has no \
+place there.";
+
+/// The verdict's field, shared with tier 4's tool — one vocabulary, so the
+/// model meets the same two words whichever tier asks.
+pub fn verdict_field() -> Value {
+	json!({
+		"type": "string",
+		"enum": ["file", "leave"],
+		"description": "\"file\": this belongs in the household's tree, at label. \
+	\"leave\": it does not deserve a place in the tree - build output, caches, \
+	test fixtures, generated files, an app's internals, junk. Say leave rather \
+	than invent a label for it.",
+	})
+}
 
 /// The one tool tier 2 hands the model — the reply's shape, typed by the
 /// box. Part of the contract [`PROMPT_VERSION`] versions.
@@ -57,18 +84,19 @@ pub fn tool() -> Value {
 		"type": "function",
 		"function": {
 			"name": "judge_directory",
-			"description": "Say what this directory holds.",
+			"description": "Say where this directory belongs in the household's tree, or that it should be left where it is. Filing is for what a person keeps: photos, videos, documents, personal text. A project or repo checkout, an app's own data folder, caches or build output, generated or test fixtures, system or tool internals: verdict leave, and say which in the reason (\"a Go project checkout\", \"the app's own data\"). A leave covers the whole directory beneath.",
 			"parameters": {
 				"type": "object",
 				"properties": {
+					"verdict": verdict_field(),
 					"label": {
 						"type": "string",
-						"description": "A short tree path fragment, e.g. home/apartment-2021.",
+						"description": "A short tree path fragment, e.g. home/apartment-2021. Required when the verdict is file; ignored when it is leave.",
 					},
 					"confidence": { "type": "number", "description": "0 to 1." },
 					"reason": {
 						"type": "string",
-						"description": "One short sentence a person can read in an inbox.",
+						"description": "One short sentence a person can read in an inbox - for a leave, why it has no place in the tree.",
 					},
 					"date_range": {
 						"type": "array",
@@ -76,7 +104,7 @@ pub fn tool() -> Value {
 						"description": "[\"YYYY-MM\", \"YYYY-MM\"], only when the dates clearly bound the directory's period.",
 					},
 				},
-				"required": ["label", "confidence", "reason"],
+				"required": ["verdict", "confidence", "reason"],
 			},
 		},
 	})
@@ -118,7 +146,7 @@ pub fn input_hash(listing: &str) -> String {
 }
 
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
-/// invalidates the cache" testable instead of asserted.
+/// re-asks" testable instead of asserted.
 pub fn input_hash_versioned(version: &str, listing: &str) -> String {
 	blake3::Hasher::new()
 		.update(version.as_bytes())
@@ -127,6 +155,15 @@ pub fn input_hash_versioned(version: &str, listing: &str) -> String {
 		.finalize()
 		.to_hex()
 		.to_string()
+}
+
+/// The keys an old answer may still stand under — [`PREVIOUS_VERSIONS`],
+/// newest first.
+pub fn standing_hashes(listing: &str) -> Vec<String> {
+	PREVIOUS_VERSIONS
+		.iter()
+		.map(|v| input_hash_versioned(v, listing))
+		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0 (a
@@ -145,11 +182,22 @@ pub fn request_body(model: &str, listing: &str) -> Value {
 	})
 }
 
+/// The librarian's two answers: this belongs in the tree, or leave it be.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+	#[default]
+	File,
+	Leave,
+}
+
 /// What a well-behaved reply parses into.
 #[derive(Debug, PartialEq)]
 pub struct Tier2Out {
+	pub verdict: Verdict,
 	/// A `tree/` path fragment (`home/apartment-2021`), sanitized: no
-	/// empty or `..` segments, no leading/trailing slash.
+	/// empty or `..` segments, no leading/trailing slash. Empty on a
+	/// [`Verdict::Leave`].
 	pub label: String,
 	pub confidence: f64,
 	pub reason: String,
@@ -164,11 +212,21 @@ pub fn parse_reply(text: &str) -> Result<Tier2Out, String> {
 	let text = strip_fence(text.trim());
 	let v: Value =
 		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
-	let label = v["label"]
-		.as_str()
-		.map(clean_label)
-		.filter(|l| !l.is_empty() && l.len() <= 120)
-		.ok_or("the reply had no usable label")?;
+	// A missing verdict is a filing — the shape every row before v3 had
+	let verdict = match &v["verdict"] {
+		Value::Null => Verdict::File,
+		Value::String(s) if s == "file" => Verdict::File,
+		Value::String(s) if s == "leave" => Verdict::Leave,
+		_ => return Err("the verdict wasn't file or leave".into()),
+	};
+	let label = match verdict {
+		Verdict::File => v["label"]
+			.as_str()
+			.map(clean_label)
+			.filter(|l| !l.is_empty() && l.len() <= 120)
+			.ok_or("the reply had no usable label")?,
+		Verdict::Leave => String::new(),
+	};
 	let confidence = v["confidence"]
 		.as_f64()
 		.filter(|c| (0.0..=1.0).contains(c))
@@ -197,6 +255,7 @@ pub fn parse_reply(text: &str) -> Result<Tier2Out, String> {
 		_ => return Err("date_range wasn't [\"YYYY-MM\", \"YYYY-MM\"]".into()),
 	};
 	Ok(Tier2Out {
+		verdict,
 		label,
 		confidence,
 		reason,
@@ -225,13 +284,17 @@ pub(crate) fn strip_fence(text: &str) -> &str {
 	rest.strip_suffix("```").map(str::trim_end).unwrap_or(text)
 }
 
-/// A good reply as a cache row.
+/// A good reply as a cache row. A leave carries no label — nothing
+/// downstream can mistake it for a place.
 pub fn judgment_of(model: &str, out: &Tier2Out, tokens: u64, when: u64) -> Judgment {
 	let mut output = json!({
-		"label": out.label,
+		"verdict": out.verdict,
 		"confidence": out.confidence,
 		"reason": out.reason,
 	});
+	if out.verdict == Verdict::File {
+		output["label"] = json!(out.label);
+	}
 	if let Some(range) = &out.date_range {
 		output["date_range"] = json!(range);
 	}
@@ -322,7 +385,7 @@ mod tests {
 			input_hash("dir: a\nsubdirs: 0\nfiles: 1\nb.txt\t2\t2019-07-04\n"),
 			"any listing change is a new question"
 		);
-		// The bump: a new prompt version orphans every cached judgment
+		// The bump: a new prompt version is a new key…
 		assert_eq!(
 			input_hash(listing),
 			input_hash_versioned(PROMPT_VERSION, listing)
@@ -331,6 +394,47 @@ mod tests {
 			input_hash_versioned("lanli-tier2-v99", listing),
 			input_hash(listing)
 		);
+		// …and the previous ones are exactly where an old answer stands
+		assert_eq!(
+			standing_hashes(listing),
+			PREVIOUS_VERSIONS
+				.iter()
+				.map(|v| input_hash_versioned(v, listing))
+				.collect::<Vec<_>>()
+		);
+		assert!(!PREVIOUS_VERSIONS.contains(&PROMPT_VERSION));
+	}
+
+	#[test]
+	fn the_verdict_files_or_leaves_and_never_guesses() {
+		// No verdict: every row before v3 — a filing
+		let out = parse_reply(r#"{"label": "home/taxes", "confidence": 0.9}"#).unwrap();
+		assert_eq!(
+			(out.verdict, out.label.as_str()),
+			(Verdict::File, "home/taxes")
+		);
+		// A leave needs no label, and any label it brought is dropped
+		let out = parse_reply(
+			r#"{"verdict": "leave", "label": "dev/golang/testdata", "confidence": 0.8,
+			    "reason": "Go test fixtures, not a person's files."}"#,
+		)
+		.unwrap();
+		assert_eq!((out.verdict, out.label.as_str()), (Verdict::Leave, ""));
+		let j = judgment_of("small", &out, 3, 9);
+		assert_eq!(j.verdict(), Some(Verdict::Leave));
+		assert_eq!(j.label(), None, "a leave is never a place");
+		assert_eq!(j.reason(), Some("Go test fixtures, not a person's files."));
+		assert_eq!(j.confidence(), Some(0.8));
+		// A filing rides its label
+		let out =
+			parse_reply(r#"{"verdict": "file", "label": "home/taxes", "confidence": 0.9}"#)
+				.unwrap();
+		let j = judgment_of("small", &out, 3, 9);
+		assert_eq!(j.verdict(), Some(Verdict::File));
+		assert_eq!(j.label(), Some(("home/taxes", 0.9)));
+		// An unknown verdict is a refusal, and a file with no label still is
+		assert!(parse_reply(r#"{"verdict": "burn", "confidence": 0.9}"#).is_err());
+		assert!(parse_reply(r#"{"verdict": "file", "confidence": 0.9}"#).is_err());
 	}
 
 	#[test]

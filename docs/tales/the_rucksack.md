@@ -17,4 +17,4 @@ flowchart LR
 
 *🚪 Side room — counting is about where a copy is. Whether a box can read what it keeps is a different question, and it comes in [three sizes](chunk/fakid_togog).*
 
-That's me. Luka's still around, if you want the end of his story: he's [at lunch](chunk/jijof_tugis) 🍝.
+That's me. The end of the story isn't Luka's, though. It's his sister's, and she's [at lunch](chunk/jijof_tugis) 🍝.

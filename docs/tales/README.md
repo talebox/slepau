@@ -57,11 +57,11 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 | 20 🚪 | [Tiers](chunk/fakid_togog) | `tiers.md` | *side room* — **blind**, **member**, **root**; a key handed over is handed over; the map | the cousin (16) |
 | 21 🚪 | [The pen](chunk/vubim_rupid) | `the_pen.md` | *side room* — the **document**; the **pen**; root signs, "the first box you set up"; an old copy is cast out; the map; back out to one photo (17) | the ceremony (14), tiers (20) |
 
-**Lunch — Luka's voice, the end.** The email again, and the other door.
+**Lunch — Lucy's voice, the end.** The sister who never ran a thing; the email again, and the other door.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 22 | [Lunch](chunk/jijof_tugis) | `lunch.md` | the plan cancelled; a person's **invite**: one link, good once, pick a password and you're in; a photo from a phone lands on three boxes; "someone in your family runs the box, the rest of you get a link" | the invite (14), the cousin (16), spread (15) |
+| 22 | [Lunch](chunk/jijof_tugis) | `lunch.md` | a weird link from her brother; a person's **invite**: pick a password and you're in; the timeline with no days, the empty shelf; a photo from a phone lands on three boxes, on his say-so; "someone in your family runs it, the rest of us get a link" | the invite (14), the study (14), the cousin (16) |
 
 The three long originals — `luka.md`, `the_family.md`, `remembering.md` — stay until their tales replace them, then go.
 
@@ -70,6 +70,7 @@ The three long originals — `luka.md`, `the_family.md`, `remembering.md` — st
 - **Luka speaks for himself.** "I", "my", "me". He lives in a terminal, so terminal words are his to use — that's character, not jargon. The narrator never speaks over him.
 - **The family and Remembering are the box talking to you.** "I" is the box, "you" is its human, "we" is the two of you. Never "the box" from across the room, never "the user".
 - **The box is a deadpan, slightly gothic roommate.** Fond of you, honest about death, and convinced the old cloud was a landlord. It keeps a straight face; the emoji does the dark bit.
+- **Lucy speaks for herself, last.** The sister who got the link. "My brother", "whatever that means", a photo of the lasagna. She has no terminal words and wants none; the box's words reach her only as what she saw on the phone. She's the reader tale zero's second door is for.
 - **Luka ends where the box begins.** His last aside ("That's me. Cozy.") is the box's first line ("This is you. Cozy.") — the handoff is the echo.
 
 ## The rules
@@ -164,7 +165,7 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **Teases are words, never links.** "The wire — later 🎒", "a fresh box catches up fast", unlinked. A linked tease can't satisfy both "links climb" and "the next tale's link is last".
 - **A caption needs a picture.** Every family tale's italic caption became a small mermaid map — houses as boxes, the cousin's dark, the study dashed, the rucksack on a dotted tether — and Alone's "look at the map" has one to look at.
 - **Name the box before you count it.** "On the box AND on the laptop" read as two objects; "in the box AND still in the laptop's own folders — the same small disk, twice" is one. "The mount" became "the `tale` folder" wherever Luka says it.
-- **The arc ends where it began.** The email comes again, Luka cancels, and his sister gets a link at lunch. The last page answers the three questions a reader closes on: what happened to him, what you'd need, what to do next.
+- **The arc ends where it began, in the third voice.** The email comes again, Luka cancels, and his sister Lucy gets a link at lunch — told by her, not him: the invited reader has to hear it from someone who never ran a thing. The last page answers the three questions a reader closes on: what happened to him, what you'd need, what to do next.
 - **Luka doesn't borrow the box's verbs, or its argument.** A draft of the rent that had a Sunday update "eat" a database reused the box's verb, and a draft that said the cloud "shows you back your things" was the intro in Luka's clothes. Luka's tales bring something the intro didn't say, in his own verbs, and short.
 
 ## The kit

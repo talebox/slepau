@@ -1,11 +1,11 @@
 # Lunch -> nivid_barop
 
-The email came again, a year on, on a Tuesday. *You're running out of space.* I cancelled the plan from the couch, on the phone, and felt nothing, which is how you know it's over.
+My brother sent me a weird link. No explanation, just the link and *open it on your phone*, which is how he says hello.
 
-My sister had the same email, about as many photos, and no laptop she'd let me near. So on Sunday I made her an invite from my desk — one link, good once — and put it on the kitchen table.
+I'd had the email that morning, the *you're running out of space* one, and I'd paid it, because what else do you do. He'd cancelled his, he said. "It's all at home now." Whatever that means.
 
-She opened it on her phone. It said *Welcome, ana 👋. Pick a password and you're in.* She picked one. She was in. Nothing typed, nothing installed, and I never learned the password, which she pointed out twice.
+I opened the link at his kitchen table. It said *Welcome, lucy 👋. Pick a password and you're in.* I picked one. I was in. No app, no card, nothing typed but the password, and he didn't know it, which I made sure he knew.
 
-Then she put a photo of the lasagna in from her phone, and it was in the library before the plate came back around 🫠 — on my laptop, on the desktop in the study, and at the cousin's, where nobody can open it.
+There wasn't much to see: a timeline with no days on it, an empty shelf. So I took a photo of the lasagna and put it in, and it was there before I'd put the phone down. He said it was also on the old computer in his study, and at our cousin's, who can't open it. I said nothing, because I didn't believe him, and then I did.
 
-That's the whole thing. Someone in your family runs the box. The rest of you get a link.
+That's the whole thing. Someone in your family runs it. The rest of us get a link 🍝.

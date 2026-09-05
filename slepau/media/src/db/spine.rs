@@ -510,7 +510,7 @@ mod test {
 	use crate::db::{
 		ClaimSource,
 		meta::FileMeta,
-		taken::{Confidence, Taken},
+		taken::{self, Confidence, Taken},
 		tree::{EntryKind, Stat, Tree},
 	};
 
@@ -720,7 +720,23 @@ mod test {
 			.unwrap()
 			.id;
 		db.add_owner(a, "bob".into());
-		db.patch(a, Some("sunset.jpg".into()), Some(true)).unwrap();
+		db.patch(a, Some("sunset.jpg".into()), Some(true), None)
+			.unwrap();
+		// The hand-set date: told, then cleared back onto the ladder (the
+		// name rung, once the name carries one) — both ride the journal
+		db.patch(a, None, None, Some(taken::told(1_700_000_000)))
+			.unwrap();
+		db.patch(a, Some("IMG-20190712-WA0001.jpg".into()), None, Some(None))
+			.unwrap();
+		assert_eq!(
+			db.get(a)
+				.unwrap()
+				.read()
+				.unwrap()
+				.taken
+				.map(|t| t.confidence),
+			Some(Confidence::Name)
+		);
 		let b = db
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
 			.read()

@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use super::{DB, MediaId, probe::Probe};
+use super::{DB, MediaId, TierKind, probe::Probe, taken::Taken};
 
 /// Rows per page, and its cap — one bite, like the read doors'.
 pub const MAX_PAGE: usize = 10_000;
@@ -37,6 +37,14 @@ pub struct FactsRow {
 	pub probe: Option<Probe>,
 	#[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
 	pub owners: BTreeSet<String>,
+	/// The shot's date off the ladder (`super::taken`) — told, capture
+	/// metadata, or the name — with its rung; absent is "undated".
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub taken: Option<Taken>,
+	/// The gallery (`curated`) or the attic (`kept`), so the librarian
+	/// can prefer what a person has already picked out.
+	#[serde(default)]
+	pub tier: TierKind,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug)]
@@ -83,6 +91,8 @@ impl DB {
 					created: m.created,
 					probe: m.meta.probe.clone(),
 					owners: owners.remove(&m.id).unwrap_or_default(),
+					taken: m.taken,
+					tier: m.tier.kind(),
 				})
 			})
 			.collect();
@@ -140,5 +150,19 @@ mod test {
 		assert_eq!(two.owners, ["anna".to_string(), "bob".to_string()].into());
 		let one = all.rows.iter().find(|r| r.b3 == a).unwrap();
 		assert_eq!(one.owners, ["anna".to_string()].into());
+
+		// Each row says which wing it lives in, and what the ladder knows
+		assert_eq!(one.tier, TierKind::Kept);
+		assert_eq!(two.tier, TierKind::Curated);
+		assert_eq!(two.taken, None, "undated is an honest absence");
+		let told = crate::db::taken::told(1_700_000_000).unwrap();
+		let two_id = two.id;
+		db.set_taken(two_id, Some(told));
+		let row = db.facts_page("", 10);
+		let two = row.rows.iter().find(|r| r.b3 == b).unwrap();
+		assert_eq!(two.taken, Some(told));
+		let json = serde_json::to_value(two).unwrap();
+		assert_eq!(json["tier"], "curated");
+		assert_eq!(json["taken"]["confidence"], "told");
 	}
 }

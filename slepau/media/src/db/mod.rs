@@ -100,6 +100,13 @@ impl Default for Tier {
 impl Tier {
 	pub fn is_curated(&self) -> bool { matches!(self, Self::Curated { .. }) }
 	pub fn is_shared(&self) -> bool { matches!(self, Self::Curated { shared: true }) }
+	/// The wing alone, without the share bit.
+	pub fn kind(&self) -> TierKind {
+		match self {
+			Self::Curated { .. } => TierKind::Curated,
+			Self::Kept => TierKind::Kept,
+		}
+	}
 }
 
 /// The tier's name alone — what a patch says, and the shim's tag.

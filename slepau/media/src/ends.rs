@@ -26,7 +26,7 @@ use tokio_util::io::ReaderStream;
 use crate::db::{
 	ClaimSource, DB, DBStats, Media, MediaId, TierKind, blobs, extract,
 	meta::{BlobHash, FileMeta},
-	plan, probe,
+	plan, probe, taken,
 	task::Task,
 	version::{Version, VersionPath, VersionReference},
 };
@@ -704,6 +704,27 @@ pub struct MediaPatch {
 	/// shareable — zero bytes move), `kept` tucks it back into the attic
 	/// (and any share evaporates with the variant).
 	tier: Option<TierKind>,
+	/// The date ladder's hand-set rung (`crate::db::taken`): `{"ts": …}`
+	/// sets when this was taken, on your word; `null` clears it and puts
+	/// the record back on the ladder (capture metadata, the name, else
+	/// undated). Left out, the date is untouched.
+	#[serde(deserialize_with = "de_taken_set")]
+	taken: Option<Option<TakenSet>>,
+}
+
+/// A told date, as the patch spells it.
+#[derive(Deserialize)]
+pub struct TakenSet {
+	/// Seconds since epoch.
+	ts: i64,
+}
+
+/// Keeps "left out" apart from `null`: serde folds a present `null` into
+/// an absent `Option`, and here they mean different things.
+fn de_taken_set<'de, D: serde::Deserializer<'de>>(
+	d: D,
+) -> Result<Option<Option<TakenSet>>, D::Error> {
+	Option::<TakenSet>::deserialize(d).map(Some)
 }
 
 pub async fn media_patch(
@@ -712,33 +733,53 @@ pub async fn media_patch(
 	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(media_patch): Json<MediaPatch>,
-) -> Result<impl IntoResponse, DbError> {
+) -> Result<impl IntoResponse, Response> {
 	{
 		let db = db.read().unwrap();
-		db.get(id).ok_or(DbError::NotFound)?;
+		db.get(id).ok_or(DbError::NotFound.into_response())?;
 		if !db.is_owner(id, &user_claims.user) {
-			return Err(DbError::AuthError);
+			return Err(DbError::AuthError.into_response());
 		}
 	}
+	// A date is believed within the ladder's bounds, like every rung —
+	// refused before anything else lands, so a bad date changes nothing
+	let taken = match media_patch.taken {
+		None => None,
+		Some(None) => Some(None),
+		Some(Some(TakenSet { ts })) => Some(Some(taken::told(ts).ok_or_else(|| {
+			(
+				StatusCode::BAD_REQUEST,
+				"That date's outside what I'll believe.",
+			)
+				.into_response()
+		})?)),
+	};
 	// The flip first, so `{"tier": "curated", "shared": true}` promotes and
 	// publishes in one statement
 	if let Some(kind) = media_patch.tier {
 		db.write()
 			.unwrap()
-			.set_curated(id, kind == TierKind::Curated)?;
+			.set_curated(id, kind == TierKind::Curated)
+			.map_err(IntoResponse::into_response)?;
 	}
 
 	// The fields themselves live in `DB::patch` (M0b), so the change, its
 	// row and its journal entry are one motion — the wall included
-	let media = db.read().unwrap().patch(
-		id,
-		media_patch.name.map(|v| sanitize_filename(&v)),
-		media_patch.shared,
-	)?;
+	let media = db
+		.write()
+		.unwrap()
+		.patch(
+			id,
+			media_patch.name.map(|v| sanitize_filename(&v)),
+			media_patch.shared,
+			taken,
+		)
+		.map_err(IntoResponse::into_response)?;
 	// The rows are durable already; this wakes the debounced seal
 	crate::serve::conf().notify_saved();
 
-	// Notify the item and the views (name is searchable)
+	// Notify the item and the views (name is searchable, the timeline
+	// pages on the date)
 	let users = [user_claims.user.to_owned()].into();
 	tx_resource
 		.send((format!("media/{id}").as_str(), users).into())
@@ -953,9 +994,9 @@ pub async fn media_post(
 		// name an owner already set. Through `DB::patch`, so the spine and
 		// the journal see it too.
 		let filled_name = if !name.is_empty() && existing.read().unwrap().name.is_empty() {
-			db.read()
+			db.write()
 				.unwrap()
-				.patch(existing_id, Some(name.clone()), None)
+				.patch(existing_id, Some(name.clone()), None, None)
 				.is_ok()
 		} else {
 			false
@@ -1594,6 +1635,92 @@ mod tests {
 		assert!(db.read().unwrap().is_shared(id));
 		assert!(patch("alice", false).await.is_ok());
 		assert!(!db.read().unwrap().is_shared(id));
+	}
+
+	/// The hand-set rung at the door: a rename dates an undated record off
+	/// its name, a told date outranks that and survives a rename, a date
+	/// outside the bounds is refused before anything lands, and clearing
+	/// puts the record back on the ladder — the timeline index following
+	/// every step.
+	#[tokio::test]
+	async fn a_told_date_is_yours_to_set_and_clear() {
+		use crate::db::taken::{Confidence, Taken};
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 47, false);
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let patch = |p: MediaPatch| {
+			media_patch(
+				Path(id),
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(user("alice")),
+				Json(p),
+			)
+		};
+		let taken = || db.read().unwrap().get(id).unwrap().read().unwrap().taken;
+		let dated = || -> Vec<i64> {
+			db.read()
+				.unwrap()
+				.dated_desc("alice", None)
+				.map(|m| m.read().unwrap().taken.unwrap().ts)
+				.collect()
+		};
+		let named = |name: &str| MediaPatch {
+			name: Some(name.into()),
+			..Default::default()
+		};
+		let told = |ts: i64| MediaPatch {
+			taken: Some(Some(TakenSet { ts })),
+			..Default::default()
+		};
+
+		// Undated, then renamed onto a dated name: the name rung answers
+		assert_eq!(taken(), None);
+		assert!(patch(named("IMG-20190712-WA0001.jpg")).await.is_ok());
+		assert_eq!(
+			taken().map(|t| (t.ts, t.confidence)),
+			Some((1_562_889_600, Confidence::Name))
+		);
+		assert_eq!(dated(), vec![1_562_889_600]);
+
+		// A person's word outranks the name…
+		assert!(patch(told(1_700_000_000)).await.is_ok());
+		let by_hand = Taken {
+			ts: 1_700_000_000,
+			confidence: Confidence::Told,
+		};
+		assert_eq!(taken(), Some(by_hand));
+		assert_eq!(dated(), vec![1_700_000_000]);
+		// …and a rename, dated name or not, leaves it alone
+		assert!(patch(named("20010101_000000.jpg")).await.is_ok());
+		assert_eq!(taken(), Some(by_hand));
+
+		// A 1970 clock is refused, with nothing moved
+		let refused = patch(told(100)).await.err().map(|r| r.status());
+		assert_eq!(refused, Some(StatusCode::BAD_REQUEST));
+		assert_eq!(taken(), Some(by_hand));
+
+		// Cleared: back on the ladder, which now reads the new name
+		assert!(
+			patch(MediaPatch {
+				taken: Some(None),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert_eq!(
+			taken().map(|t| (t.ts, t.confidence)),
+			Some((978_307_200, Confidence::Name))
+		);
+		assert_eq!(dated(), vec![978_307_200]);
+
+		// A name-dated record renamed to a plain name is undated again —
+		// the evidence left with the name
+		assert!(patch(named("holiday.jpg")).await.is_ok());
+		assert_eq!(taken(), None);
+		assert!(dated().is_empty());
 	}
 
 	/// The share closure's media half, at the door: a kept record claimed

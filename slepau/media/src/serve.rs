@@ -263,6 +263,17 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			"/media/librarian/blob/{hash}",
 			get(librarian::blob_lease).layer(media_timeout()),
 		)
+		// …and its look: a jpeg rendition the model can read, built on
+		// demand through the planner like the attic's thumbs. Generous like
+		// media_get's — a cold ask may wait behind a burst.
+		.route(
+			"/librarian/thumb/{hash}",
+			get(librarian::thumb_lease).layer(media_timeout()),
+		)
+		.route(
+			"/media/librarian/thumb/{hash}",
+			get(librarian::thumb_lease).layer(media_timeout()),
+		)
 		.route(
 			"/stream",
 			// Members, and the librarian listening for pings — see

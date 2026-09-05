@@ -224,7 +224,10 @@ pub async fn blobs(
 			let id = existing.read().unwrap().id;
 			if !filename.is_empty() && existing.read().unwrap().name.is_empty() {
 				// Through `DB::patch`, so the spine and the journal see it too
-				db.read().unwrap().patch(id, Some(filename), None).ok();
+				db.write()
+					.unwrap()
+					.patch(id, Some(filename), None, None)
+					.ok();
 			}
 			db.write().unwrap().add_owner(id, user_claims.user.clone());
 		} else {

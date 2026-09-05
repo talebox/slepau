@@ -62,7 +62,6 @@
   let last_id
   $: if (_id !== last_id) {
     last_id = _id
-    telling_open = false
     more = false
     query = ""
     query_typed = ""
@@ -182,8 +181,7 @@
 
   // The date row: the one fact you may overrule. Noon UTC of the day you
   // pick, so the day survives every timezone (`librarian.js`).
-  /** The row's two folds: the tell field, and everything else. */
-  let telling_open = false
+  /** The fold at the bottom: everything else. */
   let more = false
   let date_editing = false
   let date_value = ""
@@ -411,7 +409,7 @@
             </span>
           {:else}
             <span>{taken_label(media.taken)}</span>
-            <button class="quiet" on:click={edit_date} title="Set it by hand"
+            <button class="act" on:click={edit_date} title="Set it by hand"
               >{media.taken ? "Edit" : "Set one"}</button
             >
           {/if}
@@ -421,6 +419,15 @@
             <dd class="from">
               <a href={at(spot_path(spots[0]))} on:click={close}>{spot_label(spots[0])}</a>
               {#if spots.length > 1}<small>+{spots.length - 1}</small>{/if}
+            </dd>
+          {/if}
+          {#if librarian && librarian.b3 === media.meta?.b3}
+            <dt>Tell</dt>
+            <dd>
+              <form class="tell" on:submit|preventDefault={tell}>
+                <input placeholder="Who, where, when…" maxlength="2000" bind:value={tell_text} />
+                <button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
+              </form>
             </dd>
           {/if}
         </dl>
@@ -449,26 +456,12 @@
           >
             <button>Download</button>
           </a>
-          {#if librarian && librarian.b3 === media.meta?.b3}
-            <button
-              class:quiet={!telling_open}
-              on:click={() => (telling_open = !telling_open)}
-              title="Say something about this — I'll keep it with the photo">Tell</button
-            >
-          {/if}
-          <button class="quiet" on:click={() => (more = !more)}>{more ? "Less" : "More"}</button>
         </div>
 
-        {#if telling_open && librarian && librarian.b3 === media.meta?.b3}
-          <form class="tell" on:submit|preventDefault={tell}>
-            <input
-              placeholder="Who, where, when…"
-              maxlength="2000"
-              bind:value={tell_text}
-            />
-            <button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
-          </form>
-        {/if}
+        <!-- The fold: everything else, another thing entirely, below a rule -->
+        <div class="fold">
+          <button class="quiet" on:click={() => (more = !more)}>{more ? "Less ▴" : "More ▾"}</button>
+        </div>
 
         {#if more}
           <div class="more">
@@ -955,6 +948,39 @@
     align-items: center;
     gap: 4px 8px;
   }
+  /* The one action on a line sits on the right edge, and looks like one */
+  .act {
+    margin: 0 0 0 auto;
+    padding: 3px 12px;
+    font-size: 0.9em;
+    border: 1px solid var(--text-muted);
+    border-radius: 6px;
+    background: var(--background-alt);
+    color: var(--text-main);
+  }
+  .act:hover {
+    border-color: var(--text-main);
+  }
+  .lines .tell {
+    display: flex;
+    gap: 6px;
+    margin: 0;
+  }
+  .lines .tell input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .fold {
+    margin-top: 0.8em;
+    padding-top: 0.5em;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+  }
+  .fold .quiet {
+    font-size: 0.85em;
+  }
   .when input {
     display: block;
     width: 100%;
@@ -974,11 +1000,11 @@
   .from a {
     overflow-wrap: anywhere;
   }
-  /* One toolbar, five of the same button, filling their rows evenly:
-     the state chip, the two ways out, Tell, More. */
+  /* One row, three of the same button: the state chip and the two ways
+     out. */
   .bar {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(5.5em, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     margin: 0.7em 0;
   }
@@ -1008,8 +1034,7 @@
   .more {
     font-size: 0.9em;
     color: var(--text-muted);
-    border-top: 1px solid var(--border);
-    padding-top: 0.5em;
+    padding-top: 0.3em;
   }
   .more p {
     margin-block: 0.3em;

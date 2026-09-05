@@ -845,9 +845,17 @@
 	.tools a {
 		display: contents;
 	}
+	/* A row's tools: squarer than the page's buttons, an outline, a
+	   little presence — and where they were. */
 	.small {
-		padding: 2px 10px;
+		padding: 3px 10px;
 		font-size: 0.85em;
+		border: 1px solid var(--text-muted);
+		border-radius: 4px;
+		background: var(--background-alt);
+	}
+	.small:hover {
+		border-color: var(--text-main);
 	}
 	.spacer {
 		flex: 1;

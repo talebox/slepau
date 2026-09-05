@@ -41,6 +41,10 @@ pub struct FactsRow {
 	/// metadata, or the name — with its rung; absent is "undated".
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub taken: Option<Taken>,
+	/// How it arrived and with what (`super::Arrival`): a drop's batch id or
+	/// an ingest; absent on records from before the stamp.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub arrival: Option<super::Arrival>,
 	/// The gallery (`curated`) or the attic (`kept`), so the librarian
 	/// can prefer what a person has already picked out.
 	#[serde(default)]
@@ -92,6 +96,7 @@ impl DB {
 					probe: m.meta.probe.clone(),
 					owners: owners.remove(&m.id).unwrap_or_default(),
 					taken: m.taken,
+					arrival: m.arrival.clone(),
 					tier: m.tier.kind(),
 				})
 			})

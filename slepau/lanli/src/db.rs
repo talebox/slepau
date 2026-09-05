@@ -80,6 +80,13 @@ pub struct Facts {
 	/// content first.
 	#[serde(skip_serializing_if = "is_false")]
 	pub kept: bool,
+	/// How it arrived — `drop` (a person, by hand) or `ingest` — and the
+	/// drop it came with (media's `X-Batch`): what "came in together"
+	/// means. Empty on records from before the stamp; the clock stands in.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub arrived: String,
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub drop: String,
 	// ── the look (`crate::look`) — filled from the judgment cache on every
 	// derive, so a re-sweep rebuilds them; empty until the model has seen it
 	#[serde(skip_serializing_if = "String::is_empty")]

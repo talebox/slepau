@@ -122,9 +122,12 @@ pub async fn blobs(
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(tx_resource): Extension<ResourceSender>,
 	ip: ClientIp,
+	headers: axum::http::HeaderMap,
 	mut multipart: Multipart,
 ) -> Result<Json<BlobsOut>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
+	// An ingest run, wholesale — never a person's drop
+	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
 
 	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !folder.exists() {
@@ -253,6 +256,7 @@ pub async fn blobs(
 					name: filename,
 					tier: Tier::Kept,
 					meta,
+					arrival: Some(arrival.clone()),
 					..Default::default()
 				},
 				user_claims.user.clone(),
@@ -549,6 +553,7 @@ mod tests {
 			Extension(user(as_user)),
 			Extension(resource_tx()),
 			test_ip(),
+			axum::http::HeaderMap::new(),
 			multipart_of(parts).await,
 		)
 		.await
@@ -610,6 +615,7 @@ mod tests {
 			Extension(user("public")),
 			Extension(resource_tx()),
 			test_ip(),
+			axum::http::HeaderMap::new(),
 			multipart_of(&[]).await,
 		)
 		.await

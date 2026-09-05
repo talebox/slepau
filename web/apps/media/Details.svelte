@@ -24,7 +24,8 @@
   import notifications from "../../common/stores/notifications"
   import { fetchE, fetchJson } from "@utils/network"
   import { user_claims } from "@stores/user"
-  import { taken_label, day_of, ts_of_day, when_label, by_label, reads_label } from "./librarian"
+  import { taken_label, day_of, ts_of_when, when_label, by_label, reads_label } from "./librarian"
+  import { when_of, WHEN_HINT } from "./filing"
   export let id = undefined
 
   $: _id = id || $editing_id$
@@ -197,8 +198,8 @@
       .catch((e) => notifications.addError(`Couldn't save the date: ${e}`))
   }
   function save_date() {
-    const ts = ts_of_day(date_value)
-    if (ts === undefined) return notifications.addError("Pick a day first.")
+    const ts = ts_of_when(when_of(date_value))
+    if (ts === undefined) return notifications.addError("Say when — a year is enough.")
     patch_taken({ ts })
   }
   function clear_date() {
@@ -378,10 +379,16 @@
         <div class="date">
           {#if date_editing}
             <input
-              type="date"
+              type="text"
+              placeholder={WHEN_HINT}
               bind:value={date_value}
               on:keydown={(e) => e.key === "Enter" && save_date()}
             />
+            {#if date_value.trim()}
+              <small class="detail parsed">
+                {when_of(date_value) ? `Parsed: ${when_of(date_value)}` : "Not a date I can read yet."}
+              </small>
+            {/if}
             <button on:click={save_date}>Save</button>
             {#if media.taken}
               <button

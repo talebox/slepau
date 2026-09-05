@@ -116,6 +116,15 @@ struct FactsRowIn {
 	taken: Option<TakenIn>,
 	/// `curated` (missing means curated) or `kept`.
 	tier: String,
+	/// How it arrived: `{how: "drop"|"ingest", batch}` — media's stamp.
+	arrival: Option<ArrivalIn>,
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(default)]
+struct ArrivalIn {
+	how: String,
+	batch: String,
 }
 
 impl FactsRowIn {
@@ -369,6 +378,17 @@ fn derive(
 			rules: verdict.rules,
 			created: row.created,
 			kept: row.tier == "kept",
+			arrived: row
+				.arrival
+				.as_ref()
+				.map(|a| a.how.clone())
+				.unwrap_or_default(),
+			drop: row
+				.arrival
+				.as_ref()
+				.filter(|a| a.how == "drop")
+				.map(|a| a.batch.clone())
+				.unwrap_or_default(),
 			..Default::default()
 		});
 	}

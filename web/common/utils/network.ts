@@ -114,13 +114,13 @@ export const disposition_for = (body): Record<string, string> =>
  * reports progress **once**, at the end — the IPC hands the core a whole body,
  * so a byte-by-byte curve would be an animation, not information.
  */
-export const post_progress = (input, body, on_progress?) =>
+export const post_progress = (input, body, on_progress?, extra = {}) =>
 	// An upload is an action leaving the island like any other — it just takes
 	// its own door, because `fetch` cannot report progress.
-	report(post_raw(input, body, on_progress))
+	report(post_raw(input, body, on_progress, extra))
 
-const post_raw = (input, body, on_progress?) => {
-	const headers = disposition_for(body)
+const post_raw = (input, body, on_progress?, extra = {}) => {
+	const headers = { ...disposition_for(body), ...extra }
 	if (bridge_fetch) return post_bridge(input, body, on_progress, headers)
 	return new Promise((resolve, reject) => {
 		const xhr = new XMLHttpRequest()

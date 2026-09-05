@@ -106,49 +106,65 @@ pub fn batch_id(owner: &str, members: &[B3]) -> String {
 /// under [`BATCH_GAP_SECS`], kept when [`BATCH_MIN`] or more chain. A
 /// content that gains a date leaves; a batch under the minimum dissolves.
 pub fn batches(db: &DB) -> Vec<Batch> {
+	// Two kinds of "together": the drop a record came in with — media's
+	// stamp, exact — and, for records from before the stamp, the clock (a
+	// chain of arrivals no more than BATCH_GAP_SECS apart). An ingest is
+	// never a batch: a whole folder in a minute says nothing.
+	let mut by_drop: BTreeMap<(&str, &str), Vec<&B3>> = BTreeMap::new();
 	let mut by_owner: BTreeMap<&str, Vec<(u64, &B3)>> = BTreeMap::new();
 	for (b3, f) in db.facts_iter() {
 		// A batch is what a person dropped in by hand: pictures of the world
 		// — photos and scans, or a picture the look hasn't reached yet — in
-		// the gallery. An ingest brings a whole folder in within a minute,
-		// so "came in together" says nothing about the attic; and icons,
-		// screenshots, art and documents in the same minute are a pile.
+		// the gallery. Icons, screenshots, art and documents in the same
+		// drop are a pile, not a batch.
 		if f.source != DateSource::Mtime
 			|| f.created == 0
 			|| f.kept
+			|| f.arrived == "ingest"
 			|| !matches!(f.kind.as_str(), "image" | "video")
 			|| !matches!(f.look_kind.as_str(), "" | "photo" | "scan")
 		{
 			continue;
 		}
 		for owner in &f.owners {
-			by_owner.entry(owner).or_default().push((f.created, b3));
+			if f.drop.is_empty() {
+				by_owner.entry(owner).or_default().push((f.created, b3));
+			} else {
+				by_drop
+					.entry((owner, f.drop.as_str()))
+					.or_default()
+					.push(b3);
+			}
 		}
 	}
 	let mut out = Vec::new();
+	let mut close = |owner: &str, run: &mut Vec<B3>| {
+		if run.len() >= BATCH_MIN {
+			run.sort();
+			out.push(Batch {
+				id: batch_id(owner, run),
+				owner: owner.to_string(),
+				members: std::mem::take(run),
+			});
+		}
+		run.clear();
+	};
+	for ((owner, _drop), members) in by_drop {
+		let mut run: Vec<B3> = members.into_iter().cloned().collect();
+		close(owner, &mut run);
+	}
 	for (owner, mut rows) in by_owner {
 		rows.sort();
 		let mut run: Vec<B3> = Vec::new();
 		let mut last = 0u64;
-		let mut close = |run: &mut Vec<B3>| {
-			if run.len() >= BATCH_MIN {
-				run.sort();
-				out.push(Batch {
-					id: batch_id(owner, run),
-					owner: owner.to_string(),
-					members: std::mem::take(run),
-				});
-			}
-			run.clear();
-		};
 		for (created, b3) in rows {
 			if !run.is_empty() && created.saturating_sub(last) > BATCH_GAP_SECS {
-				close(&mut run);
+				close(owner, &mut run);
 			}
 			run.push(b3.clone());
 			last = created;
 		}
-		close(&mut run);
+		close(owner, &mut run);
 	}
 	out.sort_by(|a, b| a.id.cmp(&b.id));
 	out
@@ -1177,6 +1193,44 @@ mod tests {
 		let facts = rows.into_iter().map(|(b3, f)| (b3.repeat(32), f)).collect();
 		db.replace_facts(facts);
 		db
+	}
+
+	/// Media's stamp beats the clock: two drops in the same minute are two
+	/// batches, a stamped ingest never joins one, and the unstamped still
+	/// chain by the clock.
+	#[test]
+	fn a_drop_is_a_batch_and_the_clock_only_stands_in() {
+		const T: u64 = 1_700_000_000;
+		let stamped = |name: &str, drop: &str, t: u64| {
+			let mut f = scan(name, "anna", t);
+			f.arrived = "drop".into();
+			f.drop = drop.into();
+			f
+		};
+		let db = with_facts(vec![
+			("d1a", stamped("a.jpg", "drop_one", T)),
+			("d1b", stamped("b.jpg", "drop_one", T + 1)),
+			("d1c", stamped("c.jpg", "drop_one", T + 2)),
+			("d2a", stamped("x.jpg", "drop_two", T + 3)),
+			("d2b", stamped("y.jpg", "drop_two", T + 4)),
+			("d2c", stamped("z.jpg", "drop_two", T + 5)),
+			("in1", {
+				let mut f = scan("scan.jpg", "anna", T + 6);
+				f.arrived = "ingest".into();
+				f
+			}),
+			("u1", scan("old1.jpg", "anna", T + 7)),
+			("u2", scan("old2.jpg", "anna", T + 8)),
+			("u3", scan("old3.jpg", "anna", T + 9)),
+		]);
+		let got = batches(&db);
+		let mut sizes: Vec<usize> = got.iter().map(|b| b.members.len()).collect();
+		sizes.sort();
+		assert_eq!(sizes, [3, 3, 3], "two drops and one clock chain: {got:?}");
+		assert!(
+			got.iter().all(|b| !b.members.iter().any(|m| m == "in1")),
+			"an ingest never joins a batch"
+		);
 	}
 
 	#[test]

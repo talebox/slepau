@@ -1076,6 +1076,11 @@ pub async fn media_post(
 			name,
 			meta,
 			taken,
+			// What it came in with: one drag-and-drop is one batch — what
+			// "came in together" means to the librarian
+			arrival: Some(crate::db::Arrival::dropped(crate::db::Arrival::batch_of(
+				&headers,
+			))),
 			..Default::default()
 		},
 		user_claims.user.clone(),

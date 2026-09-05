@@ -41,6 +41,17 @@ export const ts_of_day = (day) => {
 	return Number.isFinite(ts) ? ts : undefined
 }
 
+/**
+ * Noon UTC of a tidied "YYYY", "YYYY-MM" or "YYYY-MM-DD" (the 1st for a
+ * month or a year), in seconds; `undefined` when it isn't one.
+ */
+export const ts_of_when = (when) => {
+	const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(when ?? "")
+	if (!m) return undefined
+	const ts = Date.UTC(+m[1], m[2] ? +m[2] - 1 : 0, m[3] ? +m[3] : 1, 12) / 1000
+	return Number.isFinite(ts) ? ts : undefined
+}
+
 /** "Looks like the 1990s" / "Looks like 1994"; nothing for no guess. */
 export const when_label = (guess) =>
 	!guess ? "" : /s$/.test(guess) ? `Looks like the ${guess}` : `Looks like ${guess}`

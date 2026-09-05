@@ -59,6 +59,61 @@ pub struct Media {
 	/// and spines from before the ladder load as undated and backfill.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub taken: Option<taken::Taken>,
+	/// How it arrived ([`Arrival`]): a person's drop, with the drop it came
+	/// in with, or an ingest run. Additive: records from before the stamp
+	/// have none, and the librarian falls back to the clock for those.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub arrival: Option<Arrival>,
+}
+
+/// How a record arrived, and with what. One drag-and-drop is one `batch`
+/// (the client's id for the drop, `X-Batch` on the door); an ingest is a
+/// run. This is what "came in together" means — a fact from the door, so
+/// the librarian never has to guess it off the clock.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Arrival {
+	pub how: Arrived,
+	/// The drop or run it came with; empty when the caller sent none.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub batch: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Arrived {
+	/// A person, by hand — the gallery's uploads, and a program acting for
+	/// one (Lyra's pictures, the shelf).
+	Drop,
+	/// dacru's ingest or adopt: a machine's folder, wholesale.
+	Ingest,
+}
+
+impl Arrival {
+	pub fn dropped(batch: impl Into<String>) -> Self {
+		Self {
+			how: Arrived::Drop,
+			batch: batch.into(),
+		}
+	}
+	pub fn ingested(batch: impl Into<String>) -> Self {
+		Self {
+			how: Arrived::Ingest,
+			batch: batch.into(),
+		}
+	}
+	/// The `X-Batch` header, tidied to something a key can carry.
+	pub fn batch_of(headers: &axum::http::HeaderMap) -> String {
+		headers
+			.get("x-batch")
+			.and_then(|v| v.to_str().ok())
+			.map(|v| {
+				v.chars()
+					.filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+					.take(64)
+					.collect()
+			})
+			.unwrap_or_default()
+	}
 }
 
 /// Where a record lives (docs/anchor.md, "Tiers"): the gallery

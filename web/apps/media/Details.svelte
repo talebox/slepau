@@ -1012,8 +1012,7 @@
     display: grid;
   }
   .bar button,
-  .bar .chip,
-  .bar .quiet {
+  .bar .chip {
     width: 100%;
     margin: 0;
     padding: 6px 8px;
@@ -1027,7 +1026,6 @@
     align-items: center;
     gap: 6px;
   }
-  .bar .quiet:hover,
   .bar button:hover {
     border-color: var(--text-muted);
   }

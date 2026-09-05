@@ -18,6 +18,11 @@
 //!   wholesale every pass; only the human's answers are precious.)
 //! - **Accept is only safe because the undo exists** — media's
 //!   `POST /tree/undo` inverts the very seqs the accepted ops journal.
+//! - **A roll is a question, not a filing.** Undated pictures that came
+//!   in together ([`rolls`]) are ONE group of `kind: "question"` — "When
+//!   was this?" — and the answer's date becomes the `taken` patches the
+//!   caller runs against media. lanli never guesses a date onto the
+//!   timeline; only a person's answer dates anything.
 //!
 //! Where rows come from: tier-1 dates (EXIF/name, never mtime), tier-2
 //! directory labels and tier-4 per-file labels at or above [`FLOOR`];
@@ -34,7 +39,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, DirInfo, confident, is_tree, quint_of, quint_suffixed},
-	rules::{DateSource, year_month},
+	rules::{DateSource, civil_secs, civil_ymd, year_month},
 	tier2::{self, Verdict},
 };
 
@@ -51,6 +56,203 @@ pub const SURE: f64 = tier2::LABEL_CONFIDENCE;
 /// Below this a judgment is cached evidence, not a proposal — an inbox row
 /// nobody can answer is noise.
 pub const FLOOR: f64 = 0.3;
+
+/// A roll's chain: members whose `created` times sit within this many
+/// seconds of the next — one drop of scans, one question.
+pub const ROLL_GAP_SECS: u64 = 15 * 60;
+
+/// Fewer than this and it's not a roll — a couple of loose photos are the
+/// timeline's undated shelf, not a question worth a group.
+pub const ROLL_MIN: usize = 3;
+
+/// The roll's one line, at most.
+pub const WHY_MAX: usize = 120;
+
+/// The rule behind a roll's rows.
+pub const ROLL_RULE: &str = "roll:undated";
+
+/// Is this batch a question (a roll), not a filing?
+pub fn is_roll(batch: &str) -> bool { batch.starts_with("roll/") }
+
+/// One roll: one owner's undated pictures that came in together
+/// (`docs/lanli.md`, "Rolls — the librarian asks"). Derived every sweep,
+/// never persisted — the proposal rows are what persist.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Roll {
+	/// A quint of blake3(owner ‖ sorted members) — stable across sweeps
+	/// while the membership holds.
+	pub id: String,
+	pub owner: String,
+	/// Hash-sorted.
+	pub members: Vec<B3>,
+}
+
+/// The roll's identity: same owner, same members — same roll.
+pub fn roll_id(owner: &str, members: &[B3]) -> String {
+	let mut sorted: Vec<&B3> = members.iter().collect();
+	sorted.sort();
+	sorted.dedup();
+	let mut h = blake3::Hasher::new();
+	h.update(owner.as_bytes()).update(b"\x00");
+	for b3 in sorted {
+		h.update(b3.as_bytes()).update(b"\x00");
+	}
+	quint_of(&h.finalize().to_hex())
+}
+
+/// The rolls in the current facts: per owner, the undated image/video
+/// contents (nothing better than mtime — no EXIF, no name date, nothing a
+/// person said) sorted by media's `created`, chained while the gap stays
+/// under [`ROLL_GAP_SECS`], kept when [`ROLL_MIN`] or more chain. A
+/// content that gains a date leaves; a roll under the minimum dissolves.
+pub fn rolls(db: &DB) -> Vec<Roll> {
+	let mut by_owner: BTreeMap<&str, Vec<(u64, &B3)>> = BTreeMap::new();
+	for (b3, f) in db.facts_iter() {
+		if f.source != DateSource::Mtime
+			|| f.created == 0
+			|| !matches!(f.kind.as_str(), "image" | "video")
+		{
+			continue;
+		}
+		for owner in &f.owners {
+			by_owner.entry(owner).or_default().push((f.created, b3));
+		}
+	}
+	let mut out = Vec::new();
+	for (owner, mut rows) in by_owner {
+		rows.sort();
+		let mut run: Vec<B3> = Vec::new();
+		let mut last = 0u64;
+		let mut close = |run: &mut Vec<B3>| {
+			if run.len() >= ROLL_MIN {
+				run.sort();
+				out.push(Roll {
+					id: roll_id(owner, run),
+					owner: owner.to_string(),
+					members: std::mem::take(run),
+				});
+			}
+			run.clear();
+		};
+		for (created, b3) in rows {
+			if !run.is_empty() && created.saturating_sub(last) > ROLL_GAP_SECS {
+				close(&mut run);
+			}
+			run.push(b3.clone());
+			last = created;
+		}
+		close(&mut run);
+	}
+	out.sort_by(|a, b| a.id.cmp(&b.id));
+	out
+}
+
+/// The members' most common era guess (`YYYY` or `YYYYs`, from the
+/// look), if any looked — a tie goes to the earlier.
+pub fn roll_era<'a>(db: &'a DB, members: &[B3]) -> Option<&'a str> {
+	let mut eras: BTreeMap<&str, usize> = BTreeMap::new();
+	for b3 in members {
+		if let Some(f) = db.get(b3)
+			&& !f.when_guess.is_empty()
+		{
+			*eras.entry(f.when_guess.as_str()).or_default() += 1;
+		}
+	}
+	eras
+		.into_iter()
+		.max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+		.map(|(era, _)| era)
+}
+
+/// The roll's one line — "27 scans came in together — lake, goose, sushi;
+/// most look like the 1990s." — from the members' top tags and their
+/// common era, kept under [`WHY_MAX`].
+pub fn roll_why(db: &DB, members: &[B3]) -> String {
+	let n = members.len();
+	let facts: Vec<&crate::db::Facts> =
+		members.iter().filter_map(|b3| db.get(b3)).collect();
+	let scans = facts.iter().filter(|f| f.look_kind == "scan").count();
+	let noun = if !facts.is_empty() && facts.iter().all(|f| f.kind == "video") {
+		"videos"
+	} else if scans * 2 > n {
+		"scans"
+	} else {
+		"photos"
+	};
+	let mut tags: BTreeMap<&str, usize> = BTreeMap::new();
+	for f in &facts {
+		for t in &f.tags {
+			*tags.entry(t.as_str()).or_default() += 1;
+		}
+	}
+	let mut tags: Vec<(&str, usize)> = tags.into_iter().collect();
+	tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+	let era = roll_era(db, members)
+		.map(|e| format!("; most look like the {e}."))
+		.unwrap_or_else(|| ".".into());
+	// The most tags that fit the line; the era outranks them
+	for take in (0..=3.min(tags.len())).rev() {
+		let picked: Vec<&str> = tags.iter().take(take).map(|(t, _)| *t).collect();
+		let line = if picked.is_empty() {
+			format!("{n} {noun} came in together{era}")
+		} else {
+			format!("{n} {noun} came in together — {}{era}", picked.join(", "))
+		};
+		if line.chars().count() <= WHY_MAX {
+			return line;
+		}
+	}
+	format!("{n} {noun} came in together.")
+}
+
+/// A person's answer to a question group: `date` as `YYYY`, `YYYY-MM` or
+/// `YYYY-MM-DD` — a year is enough — and, if they said more, `text`.
+#[derive(Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct Answer {
+	pub date: String,
+	pub text: String,
+}
+
+/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` → seconds since epoch at noon UTC; a
+/// month or a year lands on its first day. Nonsense is `None`.
+pub fn date_secs(date: &str) -> Option<u64> {
+	let mut parts = date.trim().split('-');
+	let y = parts.next().filter(|y| y.len() == 4)?.parse::<i64>().ok()?;
+	let m = parts.next().map_or(Some(1), |p| p.parse::<i64>().ok())?;
+	let d = parts.next().map_or(Some(1), |p| p.parse::<i64>().ok())?;
+	if parts.next().is_some() {
+		return None;
+	}
+	let secs = civil_secs(y, m, d)?;
+	// A 31st of a short month is nonsense, not the next month's 1st
+	if civil_ymd(secs) != (y, m as u32, d as u32) {
+		return None;
+	}
+	Some(secs + 12 * 3600)
+}
+
+/// The op list a roll's answer becomes — one `taken` patch per member
+/// (`PATCH {media}/media/{media}` with `body`: the CALLER's job, with the
+/// answering user's own token) — and the undo that clears each again.
+pub fn taken_ops(rows: &[Proposal], ts: u64) -> (Vec<Value>, Vec<Value>) {
+	let mut seen = BTreeSet::new();
+	let mut ops = Vec::new();
+	let mut undo = Vec::new();
+	for row in rows.iter().filter(|r| seen.insert(r.media.clone())) {
+		ops.push(json!({
+			"door": "taken",
+			"media": row.media,
+			"body": { "taken": { "ts": ts } },
+		}));
+		undo.push(json!({
+			"door": "taken",
+			"media": row.media,
+			"body": { "taken": null },
+		}));
+	}
+	(ops, undo)
+}
 
 /// The one decision an inbox item is (`docs/anchor.md`: answerable).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -299,6 +501,34 @@ pub fn derive(db: &DB, now: u64) -> Vec<Proposal> {
 		});
 	}
 
+	// Rolls — undated pictures that came in together are ONE question,
+	// "When was this?", to their owner: one row per member, no `to` (nothing
+	// moves — the answer dates them), the roll's one line as the why. Ids
+	// hang off the roll's id, so a dismissal holds while the membership
+	// does and a changed roll is asked afresh.
+	for roll in rolls(db) {
+		let batch = format!("roll/{}", roll.id);
+		let why = roll_why(db, &roll.members);
+		for b3 in &roll.members {
+			let Some(f) = db.get(b3) else { continue };
+			out.push(Proposal {
+				id: proposal_id(b3, &batch),
+				b3: b3.clone(),
+				media: f.media.clone(),
+				from: from_of(&spot, b3, &f.name),
+				to: String::new(),
+				why: why.clone(),
+				rule: ROLL_RULE.into(),
+				confidence: 1.0,
+				state: State::Open,
+				batch: batch.clone(),
+				owners: [roll.owner.clone()].into(),
+				mtime: f.mtime,
+				when: now,
+			});
+		}
+	}
+
 	out
 }
 
@@ -523,15 +753,26 @@ impl DB {
 			.into_iter()
 			.map(|(batch, (sure, unsure))| {
 				let row = |p: &&Proposal| row_json(self, p);
-				json!({
+				let mut g = json!({
 					"batch": batch,
+					"kind": if is_roll(batch) { "question" } else { "filing" },
 					"why": group_why(batch, &sure, &unsure),
 					"count": sure.len(),
 					"sample": sure.iter().take(5).map(row).collect::<Vec<_>>(),
 					"rows": sure.iter().take(ROWS_CAP).map(row).collect::<Vec<_>>(),
 					"more": sure.len() > ROWS_CAP,
 					"unsure": unsure.iter().map(row).collect::<Vec<_>>(),
-				})
+				});
+				if is_roll(batch) {
+					// The question, and what an answer looks like
+					g["question"] = json!("When was this?");
+					g["answer"] = json!({ "type": "date" });
+					let members: Vec<B3> = sure.iter().map(|p| p.b3.clone()).collect();
+					if let Some(era) = roll_era(self, &members) {
+						g["when_guess"] = json!(era);
+					}
+				}
+				g
 			})
 			.collect();
 		Value::Array(arr)
@@ -901,5 +1142,242 @@ mod tests {
 		let (_, changed) = db.upsert_proposals(derived);
 		assert!(changed, "the stale open rows dropped");
 		assert!(db.proposals_len() < before);
+	}
+
+	// ── rolls ─────────────────────────────────────────────────────
+
+	/// An undated picture (mtime only) that media took in at `created`.
+	fn scan(name: &str, owner: &str, created: u64) -> Facts {
+		Facts {
+			kind: "image".into(),
+			date: created,
+			source: DateSource::Mtime,
+			name: name.into(),
+			media: format!("id_{name}"),
+			owners: [owner.to_string()].into(),
+			created,
+			mtime: 3,
+			..Default::default()
+		}
+	}
+
+	fn with_facts(rows: Vec<(&str, Facts)>) -> DB {
+		let mut db = DB::default();
+		let facts = rows.into_iter().map(|(b3, f)| (b3.repeat(32), f)).collect();
+		db.replace_facts(facts);
+		db
+	}
+
+	#[test]
+	fn rolls_chain_by_created_within_the_gap_and_need_three() {
+		const T: u64 = 1_700_000_000;
+		let gap = ROLL_GAP_SECS;
+		let mut db = with_facts(vec![
+			// anna's drop: three within the gap, exactly at it on the last hop
+			("a1", scan("r1.jpg", "anna", T)),
+			("a2", scan("r2.jpg", "anna", T + 60)),
+			("a3", scan("r3.jpg", "anna", T + 60 + gap)),
+			// …one hop too far: a loner, not a member
+			("a4", scan("r4.jpg", "anna", T + 60 + gap + gap + 1)),
+			// a dated one in the middle of the drop is not undated
+			("a5", {
+				let mut f = scan("r5.jpg", "anna", T + 30);
+				f.source = DateSource::Exif;
+				f
+			}),
+			// a text in the same minute is not a picture
+			("a6", {
+				let mut f = scan("notes.txt", "anna", T + 40);
+				f.kind = "text".into();
+				f
+			}),
+			// bob's two are under the minimum
+			("b1", scan("s1.jpg", "bob", T)),
+			("b2", scan("s2.jpg", "bob", T + 1)),
+		]);
+		let found = rolls(&db);
+		assert_eq!(found.len(), 1, "{found:?}");
+		let roll = &found[0];
+		assert_eq!(roll.owner, "anna");
+		assert_eq!(roll.members, [
+			"a1".repeat(32),
+			"a2".repeat(32),
+			"a3".repeat(32)
+		]);
+		assert!(roll.id.contains('_'), "a quint: {}", roll.id);
+		// Deterministic: the same members in any order name the same roll;
+		// a different membership names another
+		assert_eq!(
+			roll.id,
+			roll_id("anna", &["a3".repeat(32), "a1".repeat(32), "a2".repeat(32)])
+		);
+		assert_ne!(roll.id, roll_id("bob", &roll.members));
+		assert_ne!(
+			roll.id,
+			roll_id("anna", &["a1".repeat(32), "a2".repeat(32)])
+		);
+
+		// A member that gains a date leaves, and the roll dissolves under
+		// three — the person's word, a header, either
+		let mut facts: BTreeMap<String, Facts> = db
+			.facts_iter()
+			.map(|(b, f)| (b.clone(), f.clone()))
+			.collect();
+		facts.get_mut(&"a2".repeat(32)).unwrap().source = DateSource::Exif;
+		db.replace_facts(facts);
+		assert!(rolls(&db).is_empty(), "two undated left: no roll");
+	}
+
+	#[test]
+	fn a_roll_is_one_question_and_its_answer_is_taken_ops() {
+		const T: u64 = 1_700_000_000;
+		let mut db = with_facts(vec![
+			("a1", {
+				let mut f = scan("r1.jpg", "anna", T);
+				f.tags = vec!["lake".into(), "goose".into()];
+				f.when_guess = "1990s".into();
+				f.look_kind = "scan".into();
+				f
+			}),
+			("a2", {
+				let mut f = scan("r2.jpg", "anna", T + 10);
+				f.tags = vec!["lake".into(), "sushi".into()];
+				f.when_guess = "1990s".into();
+				f.look_kind = "scan".into();
+				f
+			}),
+			("a3", {
+				let mut f = scan("r3.jpg", "anna", T + 20);
+				f.when_guess = "2001".into();
+				f
+			}),
+		]);
+		let derived = derive(&db, 9);
+		let (emitted, _) = db.upsert_proposals(derived);
+		assert_eq!(emitted, 3, "one row per member, nothing else derives");
+
+		let groups = db.proposal_groups("anna");
+		let arr = groups.as_array().unwrap();
+		assert_eq!(arr.len(), 1, "{groups}");
+		let g = &arr[0];
+		let batch = g["batch"].as_str().unwrap().to_string();
+		assert!(is_roll(&batch), "{batch}");
+		assert_eq!(g["kind"], "question");
+		assert_eq!(g["question"], "When was this?");
+		assert_eq!(g["answer"], json!({ "type": "date" }));
+		assert_eq!(g["count"], 3);
+		assert_eq!(g["when_guess"], "1990s", "the members' common era");
+		assert_eq!(
+			g["why"],
+			"3 scans came in together — lake, goose, sushi; most look like the 1990s."
+		);
+		assert_eq!(g["rows"].as_array().unwrap().len(), 3);
+		assert_eq!(g["rows"][0]["kind"], "image");
+		assert!(g["rows"][0]["name"].as_str().unwrap().ends_with(".jpg"));
+		assert_eq!(g["rows"][0]["to"], "", "nothing moves: it's a question");
+		// Nobody else is asked
+		assert_eq!(db.proposal_groups("bob"), json!([]));
+
+		// The answer: the rows flip, and the ops are one taken patch per
+		// member — with the undo that clears it again
+		let rows = db.proposal_flip(
+			"anna",
+			Some(&batch),
+			&[],
+			State::Open,
+			State::Accepted,
+			true,
+		);
+		assert_eq!(rows.len(), 3);
+		let ts = date_secs("1999-07").unwrap();
+		let (ops, undo) = taken_ops(&rows, ts);
+		assert_eq!(ops.len(), 3);
+		assert_eq!(undo.len(), 3);
+		assert_eq!(ops[0]["door"], "taken");
+		assert_eq!(ops[0]["media"], "id_r1.jpg");
+		assert_eq!(ops[0]["body"], json!({ "taken": { "ts": ts } }));
+		assert_eq!(undo[0]["body"], json!({ "taken": null }));
+		assert_eq!(db.proposal_groups("anna"), json!([]), "asked and answered");
+
+		// Once they're dated (the caller ran the ops, media pinged, the sweep
+		// saw `told`), the roll is gone and the rows stay answered
+		let mut facts: BTreeMap<String, Facts> = db
+			.facts_iter()
+			.map(|(b, f)| (b.clone(), f.clone()))
+			.collect();
+		for f in facts.values_mut() {
+			f.source = DateSource::Exif;
+			f.date = ts;
+		}
+		db.replace_facts(facts);
+		let derived = derive(&db, 10);
+		assert!(derived.iter().all(|p| !is_roll(&p.batch)), "no roll left");
+		assert_eq!(
+			derived.iter().filter(|p| p.batch == "dates").count(),
+			3,
+			"…and the dates group files them now"
+		);
+	}
+
+	#[test]
+	fn a_dismissed_roll_stays_dismissed_while_its_membership_holds() {
+		const T: u64 = 1_700_000_000;
+		let mut db = with_facts(vec![
+			("a1", scan("r1.jpg", "anna", T)),
+			("a2", scan("r2.jpg", "anna", T + 1)),
+			("a3", scan("r3.jpg", "anna", T + 2)),
+		]);
+		db.upsert_proposals(derive(&db, 9));
+		let batch = db.proposal_groups("anna")[0]["batch"]
+			.as_str()
+			.unwrap()
+			.to_string();
+		let rows = db.proposal_flip(
+			"anna",
+			Some(&batch),
+			&[],
+			State::Open,
+			State::Dismissed,
+			false,
+		);
+		assert_eq!(rows.len(), 3);
+		// The same roll on the next sweep: same ids, the no stands
+		let (emitted, changed) = db.upsert_proposals(derive(&db, 10));
+		assert_eq!((emitted, changed), (0, false));
+		assert_eq!(db.proposal_groups("anna"), json!([]));
+
+		// A fourth scan joins the drop: a different roll, asked afresh
+		let mut facts: BTreeMap<String, Facts> = db
+			.facts_iter()
+			.map(|(b, f)| (b.clone(), f.clone()))
+			.collect();
+		facts.insert("a4".repeat(32), scan("r4.jpg", "anna", T + 3));
+		db.replace_facts(facts);
+		let (emitted, _) = db.upsert_proposals(derive(&db, 11));
+		assert_eq!(emitted, 4);
+		let groups = db.proposal_groups("anna");
+		assert_ne!(groups[0]["batch"], json!(batch));
+		assert_eq!(groups[0]["count"], 4);
+	}
+
+	#[test]
+	fn a_date_answer_lands_at_noon_utc_on_the_first() {
+		assert_eq!(date_secs("1970"), Some(12 * 3600));
+		assert_eq!(date_secs("1970-01"), Some(12 * 3600));
+		assert_eq!(date_secs("1970-01-01"), Some(12 * 3600));
+		assert_eq!(date_secs("1970-02"), Some(31 * 86400 + 12 * 3600));
+		assert_eq!(date_secs(" 1999-07 "), Some(930_787_200 + 12 * 3600));
+		assert_eq!(date_secs("2004-02-29"), Some(1_078_056_000));
+		assert_eq!(date_secs("2003-02-29"), None, "no such day");
+		assert_eq!(date_secs("2003-13"), None);
+		assert_eq!(date_secs("2003-01-01-01"), None);
+		assert_eq!(
+			date_secs("99"),
+			None,
+			"four digits, no guessing the century"
+		);
+		assert_eq!(date_secs("1969"), None, "before the epoch");
+		assert_eq!(date_secs("soon"), None);
+		assert_eq!(date_secs(""), None);
 	}
 }

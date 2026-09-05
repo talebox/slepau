@@ -14,7 +14,11 @@
 //!   default whitelist;
 //! - **keeps the undo in hand**: media answers the journal seqs of every
 //!   op it ran; they ride the tool's reply so "put it back" is one
-//!   `/tree/undo` away (the inbox offers the same tap).
+//!   `/tree/undo` away (the inbox offers the same tap);
+//! - **carries a question's answer**: a roll (`kind: "question"`, docs/
+//!   lanli.md "Rolls — the librarian asks") is answered with a date the
+//!   user gives; lanli turns it into `taken` ops the tool runs as `PATCH
+//!   {media}/{id}` with the same cookie, exactly like `tell_librarian`.
 
 use serde_json::{Value, json};
 
@@ -26,18 +30,26 @@ pub fn definition() -> Value {
 		"type": "function",
 		"function": {
 			"name": "review_filing",
-			"description": "Look over what the household's librarian wants to file. It groups what it's sure of and keeps an unsure tail for review — that tail is what conversation is for. List the open groups, show one row's evidence, and — only when the user says so — accept or dismiss. Accepting files the entries with the user's own account, and can be undone.",
+			"description": "Look over what the household's librarian wants to file, and what it wants to ask. It groups what it's sure of and keeps an unsure tail for review — that tail is what conversation is for. Groups of kind 'question' are rolls: undated photos that came in together, which the librarian asks one date for — ask the user when they were taken, then accept with the answer. List the open groups, show one row's evidence, and — only when the user says so — accept or dismiss. Accepting files the entries (or dates the roll) with the user's own account, and can be undone.",
 			"parameters": {
 				"type": "object",
 				"properties": {
 					"action": {
 						"type": "string",
 						"enum": ["list", "why", "accept", "dismiss"],
-						"description": "list: the open groups. why: one row's evidence (needs id). accept/dismiss: answer a group (batch) or single rows (ids) — only on the user's explicit say-so."
+						"description": "list: the open groups. why: one row's evidence (needs id). accept/dismiss: answer a group (batch) or single rows (ids) — only on the user's explicit say-so. A question group's accept needs an answer with a date."
 					},
 					"batch": {
 						"type": "string",
-						"description": "A group's batch key from list (e.g. 'dates', 'label/home/taxes'). Accept takes the group's sure rows; dismiss covers the whole group."
+						"description": "A group's batch key from list (e.g. 'dates', 'label/home/taxes', 'roll/…'). Accept takes the group's sure rows; dismiss covers the whole group."
+					},
+					"answer": {
+						"type": "object",
+						"description": "For a question group (batch 'roll/…'): what the user said. date is required — YYYY, YYYY-MM or YYYY-MM-DD, a year is enough; text is anything else they said about these photos, remembered in their words.",
+						"properties": {
+							"date": { "type": "string" },
+							"text": { "type": "string" }
+						}
 					},
 					"ids": {
 						"type": "array",
@@ -74,10 +86,21 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			if groups.as_array().is_some_and(|a| a.is_empty()) {
 				return json!({"groups": [], "note": "Nothing waiting — the librarian has no open suggestions for you."});
 			}
-			json!({
-				"groups": groups,
-				"note": "Each group is one cause. 'count' rows are the sure ones (accepted together); 'unsure' rows are reviewed one by one, by id. Nothing moves until the user says so.",
-			})
+			let questions = groups
+				.as_array()
+				.into_iter()
+				.flatten()
+				.filter(|g| g["kind"] == "question")
+				.count();
+			let mut note = String::from(
+				"Each group is one cause. 'count' rows are the sure ones (accepted together); 'unsure' rows are reviewed one by one, by id. Nothing moves until the user says so.",
+			);
+			if questions > 0 {
+				note.push_str(
+					" Groups of kind 'question' are rolls — photos that came in together with no date: ask the user when they were taken ('why' says what the librarian saw; 'when_guess' is its guess, never a fact), then accept the batch with answer {date, text?}.",
+				);
+			}
+			json!({ "groups": groups, "note": note })
 		},
 		"why" => {
 			let Some(id) = args["id"].as_str() else {
@@ -92,9 +115,13 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			let Some(media) = ctx.media_url.as_deref() else {
 				return json!({"error": "No media service on this box — nowhere to file into."});
 			};
-			let body = action_body(&args);
+			let mut body = action_body(&args);
 			if body.is_null() {
 				return json!({"error": "Say what to accept — a batch, or ids."});
+			}
+			// A question's answer rides along; lanli says if it's missing
+			if args["answer"].is_object() {
+				body["answer"] = args["answer"].clone();
 			}
 			// One: lanli flips the rows and answers the ops. It never
 			// executes — that's the next step, with the user's own token.
@@ -106,10 +133,20 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			// Two: run the ops against media, in order, as the user.
 			let media = media.trim_end_matches('/');
 			let mut filed = 0u64;
+			let mut dated = 0u64;
 			let mut skipped: Vec<Value> = Vec::new();
 			let mut undo_seqs: Vec<u64> = Vec::new();
 			for op in accepted["ops"].as_array().into_iter().flatten() {
 				let door = op["door"].as_str().unwrap_or_default();
+				if door == "taken" {
+					// A roll's answer: the date, on each record, by hand
+					let id = op["media"].as_str().unwrap_or_default();
+					match patch_json(&format!("{media}/{id}"), cookie, &op["body"]) {
+						Ok(_) => dated += 1,
+						Err(e) => skipped.push(json!({ "op": op, "said": e })),
+					}
+					continue;
+				}
 				let url = format!("{media}/tree/{door}");
 				match post_json(&url, cookie, &op["body"]) {
 					Ok(done) => {
@@ -132,10 +169,14 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			json!({
 				"accepted": accepted["count"],
 				"filed": filed,
+				"dated": dated,
+				"told": accepted["told"],
 				"skipped": skipped,
 				// What POST /media/tree/undo takes to put this batch back —
 				// the inbox offers the same tap
 				"undo_seqs": undo_seqs,
+				// …and what clears a roll's dates again, op by op
+				"undo_ops": accepted["undo_ops"],
 			})
 		},
 		"dismiss" => {
@@ -235,6 +276,8 @@ mod tests {
 		/// (door, body, cookie) per media call, in order.
 		media_calls: Mutex<Vec<(String, Value, String)>>,
 		lanli_accepts: AtomicUsize,
+		/// What the last accept asked lanli, verbatim.
+		lanli_accept_body: Mutex<Value>,
 		mkdir_conflicts: AtomicUsize,
 	}
 
@@ -248,8 +291,44 @@ mod tests {
 		}]))
 	}
 
-	async fn lanli_accept(State(b): State<Arc<Box_>>) -> impl IntoResponse {
+	async fn lanli_accept(
+		State(b): State<Arc<Box_>>,
+		axum::Json(body): axum::Json<Value>,
+	) -> axum::response::Response {
 		b.lanli_accepts.fetch_add(1, Ordering::SeqCst);
+		*b.lanli_accept_body.lock().unwrap() = body.clone();
+		// A roll: the real door's contract — no date, no accept
+		if body["batch"]
+			.as_str()
+			.is_some_and(|b| b.starts_with("roll/"))
+		{
+			let date = body["answer"]["date"].as_str().unwrap_or_default();
+			if date.is_empty() {
+				return (StatusCode::BAD_REQUEST, "Say when — a year is enough.").into_response();
+			}
+			let told = if body["answer"]["text"]
+				.as_str()
+				.is_some_and(|t| !t.is_empty())
+			{
+				json!({"id": "told_1", "b3s": ["aa", "bb"], "text": body["answer"]["text"], "by": "anna", "when": 1})
+			} else {
+				Value::Null
+			};
+			return axum::Json(json!({
+				"ids": ["q1", "q2"],
+				"count": 2,
+				"ops": [
+					{"door": "taken", "media": "babab", "body": {"taken": {"ts": 930830400}}},
+					{"door": "taken", "media": "dabab", "body": {"taken": {"ts": 930830400}}},
+				],
+				"undo_ops": [
+					{"door": "taken", "media": "babab", "body": {"taken": null}},
+					{"door": "taken", "media": "dabab", "body": {"taken": null}},
+				],
+				"told": told,
+			}))
+			.into_response();
+		}
 		axum::Json(json!({
 			"ids": ["p1", "p2"],
 			"count": 2,
@@ -259,7 +338,29 @@ mod tests {
 				{"door": "link", "body": {"parent": "home/taxes", "name": "a.txt", "blake3": "aa", "mtime": 1}},
 				{"door": "link", "body": {"parent": "home/taxes", "name": "b.txt", "blake3": "bb", "mtime": 2}},
 			],
+			"undo_ops": [],
+			"told": null,
 		}))
+		.into_response()
+	}
+
+	/// media's record door: a roll's answer lands here, one patch a record.
+	async fn media_patch(
+		State(b): State<Arc<Box_>>,
+		Path(id): Path<String>,
+		headers: HeaderMap,
+		axum::Json(body): axum::Json<Value>,
+	) -> impl IntoResponse {
+		let cookie = headers
+			.get(axum::http::header::COOKIE)
+			.and_then(|v| v.to_str().ok())
+			.unwrap_or_default()
+			.to_string();
+		b.media_calls
+			.lock()
+			.unwrap()
+			.push((format!("patch {id}"), body, cookie));
+		axum::Json(json!({"id": id, "taken": {"ts": 930830400, "confidence": "told"}}))
 	}
 
 	async fn media_door(
@@ -299,6 +400,7 @@ mod tests {
 				post(|| async { axum::Json(json!({"count": 1})) }),
 			)
 			.route("/tree/{door}", post(media_door))
+			.route("/{id}", axum::routing::patch(media_patch))
 			.with_state(b);
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let addr = listener.local_addr().unwrap();
@@ -363,6 +465,58 @@ mod tests {
 			3,
 			"one per journaled op (the conflicted mkdir wrote nothing): {out}"
 		);
+	}
+
+	#[tokio::test]
+	async fn a_question_is_answered_with_a_date_and_dated_as_the_user() {
+		let b = Arc::new(Box_::default());
+		let base = fake_box(b.clone()).await;
+		// No date: lanli's refusal comes through in its own words, and
+		// nothing reaches media
+		let out = run_tool(
+			json!({"action": "accept", "batch": "roll/babab_dabab"}),
+			ctx_at(&base),
+		)
+		.await;
+		assert!(
+			out["error"].as_str().unwrap().contains("a year is enough"),
+			"{out}"
+		);
+		assert!(b.media_calls.lock().unwrap().is_empty());
+
+		let out = run_tool(
+			json!({
+				"action": "accept",
+				"batch": "roll/babab_dabab",
+				"answer": {"date": "1999-07", "text": "the lake trip"},
+			}),
+			ctx_at(&base),
+		)
+		.await;
+		// The answer went to lanli as given
+		let asked = b.lanli_accept_body.lock().unwrap().clone();
+		assert_eq!(asked["batch"], "roll/babab_dabab");
+		assert_eq!(asked["answer"]["date"], "1999-07");
+		assert_eq!(asked["answer"]["text"], "the lake trip");
+		// …and every taken op ran as a patch on the record, as the user
+		let calls = b.media_calls.lock().unwrap();
+		assert_eq!(
+			calls.iter().map(|(d, ..)| d.as_str()).collect::<Vec<_>>(),
+			["patch babab", "patch dabab"]
+		);
+		assert!(
+			calls
+				.iter()
+				.all(|(_, body, _)| body == &json!({"taken": {"ts": 930830400}}))
+		);
+		assert!(calls.iter().all(|(.., c)| c == "auth=v4.public.usertoken"));
+		drop(calls);
+		assert_eq!(out["accepted"], 2);
+		assert_eq!(out["dated"], 2);
+		assert_eq!(out["filed"], 0);
+		assert_eq!(out["told"]["text"], "the lake trip");
+		assert_eq!(out["skipped"], json!([]));
+		assert_eq!(out["undo_ops"].as_array().unwrap().len(), 2, "{out}");
 	}
 
 	#[tokio::test]

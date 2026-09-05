@@ -718,8 +718,10 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 	assert_eq!(status["vectors"], json!(1), "one vector, for the one text");
 	assert_eq!(
 		status["proposals_open"],
-		json!(10),
-		"nine labeled files + the residue, every one an answerable row: {status}"
+		json!(19),
+		"nine labeled files + the residue, every one an answerable row — and \
+		 the nine undated scans that came in together are one question, a row \
+		 each: {status}"
 	);
 }
 
@@ -927,4 +929,244 @@ fn the_look_remembers_and_answers_in_your_words() {
 		&cookie,
 	);
 	assert_eq!(code, 404, "gone is gone");
+}
+
+// ── rolls — the librarian asks ────────────────────────────────────
+
+/// A drop of undated scans is ONE question (docs/lanli.md, "Rolls — the
+/// librarian asks"): three pictures with no EXIF and no date in the name,
+/// ingested together, through the real pipeline. What must hold:
+///
+/// - the librarian asks once: one `roll/…` group, `kind: "question"`,
+///   `count: 3`, an answer shape — and never a date on the timeline by
+///   itself (the rows move nothing);
+/// - an accept without a date is refused in plain words; with one, the
+///   reply is `taken` ops (plus their undo) and, for the text, a told row;
+/// - the ops run against media with the user's own token land the date at
+///   `told` confidence, and the words are searchable;
+/// - the next sweep sees the dates: the roll is gone, and the date facet
+///   files the three under the year the person said.
+#[test]
+fn a_roll_of_undated_scans_is_one_question() {
+	let box_ = Spawn::new("lanli", "roll").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "roll_home");
+	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[]);
+
+	// Three scans in one drop: no header, no date in the name
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let names = ["Scan-R1-026.jpg", "Scan-R1-027.jpg", "Scan-R1-028.jpg"];
+	let mut b3s: Vec<String> = Vec::new();
+	for name in names {
+		let bytes = magic(JPEG, name);
+		b3s.push(blake3::hash(&bytes).to_hex().to_string());
+		put(&root, &format!("scans/{name}"), &bytes);
+	}
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+
+	// The question derives — an eventually: ingest, a sweep
+	let settled = poll(SETTLE, Duration::from_millis(500), || {
+		let (code, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
+		if code != 200 {
+			return None;
+		}
+		groups
+			.as_array()?
+			.iter()
+			.find(|g| {
+				g["batch"].as_str().is_some_and(|b| b.starts_with("roll/"))
+					&& g["count"] == json!(3)
+			})
+			.cloned()
+	});
+	let Some(group) = settled else {
+		librarian.child.kill().ok();
+		panic!(
+			"the roll never derived.\n— lanli said —\n{}\n— the box said —\n{}",
+			librarian.out.lock().unwrap(),
+			box_.output()
+		);
+	};
+	let batch = group["batch"].as_str().unwrap().to_string();
+	assert_eq!(group["kind"], "question", "{group}");
+	assert_eq!(group["question"], "When was this?");
+	assert_eq!(group["answer"], json!({ "type": "date" }));
+	assert_eq!(group["why"], "3 photos came in together.", "{group}");
+	assert!(
+		group["when_guess"].is_null(),
+		"nobody looked, so nothing to guess: {group}"
+	);
+	let rows = group["rows"].as_array().unwrap();
+	assert_eq!(rows.len(), 3);
+	let mut row_names: Vec<&str> =
+		rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+	row_names.sort();
+	assert_eq!(row_names, names);
+	assert!(
+		rows
+			.iter()
+			.all(|r| r["to"] == json!("") && r["kind"] == json!("image")),
+		"a question moves nothing: {rows:?}"
+	);
+	// Nothing dated by itself: the date facet holds only today's mtimes
+	let (_, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
+	assert!(
+		groups
+			.as_array()
+			.unwrap()
+			.iter()
+			.all(|g| g["batch"] != json!("dates")),
+		"no date to file by yet: {groups}"
+	);
+
+	// No date: a refusal in plain words, nothing flipped
+	let (code, why) = request(
+		librarian.port,
+		"POST",
+		"/proposals/accept",
+		Some(&json!({ "batch": batch }).to_string()),
+		Some(&cookie),
+	);
+	assert_eq!(code, 400, "{why}");
+	assert!(why.contains("Say when — a year is enough."), "{why}");
+	let (code, _) = door(
+		&librarian,
+		"POST",
+		"/proposals/accept",
+		Some(&json!({ "batch": batch, "answer": { "date": "soon" } }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 400);
+
+	// The answer: a month, and a few words
+	let (code, accepted) = door(
+		&librarian,
+		"POST",
+		"/proposals/accept",
+		Some(
+			&json!({
+				"batch": batch,
+				"answer": { "date": "1999-07", "text": "the lake trip" },
+			})
+			.to_string(),
+		),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{accepted}");
+	assert_eq!(accepted["count"], 3);
+	let ops = accepted["ops"].as_array().unwrap();
+	assert_eq!(ops.len(), 3, "{accepted}");
+	// 1999-07-01, noon UTC
+	let ts = 930_787_200 + 12 * 3600;
+	assert!(
+		ops
+			.iter()
+			.all(|op| op["door"] == json!("taken")
+				&& op["body"] == json!({ "taken": { "ts": ts } })),
+		"{ops:?}"
+	);
+	let undo = accepted["undo_ops"].as_array().unwrap();
+	assert_eq!(undo.len(), 3);
+	assert!(
+		undo
+			.iter()
+			.all(|op| op["door"] == json!("taken") && op["body"] == json!({ "taken": null }))
+	);
+	let told = &accepted["told"];
+	assert_eq!(told["text"], "the lake trip", "{accepted}");
+	assert_eq!(told["by"], "john12");
+	let mut told_b3s: Vec<&str> = told["b3s"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|v| v.as_str().unwrap())
+		.collect();
+	told_b3s.sort();
+	let mut want = b3s.clone();
+	want.sort();
+	assert_eq!(told_b3s, want, "told about every member");
+	let (_, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
+	assert_eq!(groups, json!([]), "asked and answered");
+
+	// The client runs the ops — the user's own token, media's record door.
+	// lanli never did: the records are still undated until now
+	let mut ids: Vec<String> = Vec::new();
+	for op in ops {
+		let id = op["media"].as_str().unwrap();
+		let (code, res) = request(
+			box_.ports.media,
+			"PATCH",
+			&format!("/{id}"),
+			Some(&op["body"].to_string()),
+			Some(&cookie),
+		);
+		assert_eq!(code, 200, "media takes the date:\n{res}");
+		let record = node::json(&res);
+		assert_eq!(record["taken"]["confidence"], "told", "{record}");
+		assert_eq!(record["taken"]["ts"], json!(ts));
+		ids.push(id.to_string());
+	}
+	// …and media says so when asked again
+	let record = ask(&rt, box_.ports.media, &cookie, &format!("media/{}", ids[0])).unwrap();
+	assert_eq!(record["taken"]["confidence"], "told", "{record}");
+
+	// The words are searchable, over every member
+	let (code, hits) = door(&librarian, "GET", "/search?q=lake", None, &cookie);
+	assert_eq!(code, 200, "{hits}");
+	let mut hit_b3s: Vec<&str> = hits
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|h| h["b3"].as_str().unwrap())
+		.collect();
+	hit_b3s.sort();
+	assert_eq!(hit_b3s, want, "{hits}");
+
+	// The next sweep sees the dates: no roll, and the three file under the
+	// year the person said
+	let july = poll(SETTLE, Duration::from_millis(500), || {
+		let july = ask(&rt, librarian.port, &cookie, "facets/date/1999/07").ok()?;
+		(july["files"].as_array()?.len() == 3).then_some(july)
+	})
+	.expect("the told dates reach the librarian");
+	let mut filed: Vec<&str> = july["files"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|f| f["name"].as_str().unwrap())
+		.collect();
+	filed.sort();
+	assert_eq!(filed, names);
+	let (_, groups) = door(&librarian, "GET", "/proposals", None, &cookie);
+	assert!(
+		groups
+			.as_array()
+			.unwrap()
+			.iter()
+			.all(|g| !g["batch"].as_str().unwrap().starts_with("roll/")),
+		"dated, so no roll: {groups}"
+	);
+	let dates = groups
+		.as_array()
+		.unwrap()
+		.iter()
+		.find(|g| g["batch"] == json!("dates"))
+		.expect("the dates group files them now");
+	assert_eq!(dates["kind"], "filing");
+	assert_eq!(dates["count"], 3, "{dates}");
+	assert!(
+		dates["rows"][0]["to"]
+			.as_str()
+			.unwrap()
+			.starts_with("tree/photos/1999/07/"),
+		"{dates}"
+	);
 }

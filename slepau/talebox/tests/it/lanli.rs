@@ -481,6 +481,11 @@ async fn stub_chat(
 				|| url.starts_with("data:image/png;base64,"),
 			"the look sends JPEG or PNG, never anything else: {url:.40}"
 		);
+		assert_eq!(
+			body["tools"][0]["function"]["name"],
+			json!("record_look"),
+			"the look hands the model its one tool"
+		);
 		stub.look_calls.fetch_add(1, Ordering::SeqCst);
 		LOOKED
 	} else if body["model"] == json!("household-big") {
@@ -491,8 +496,15 @@ async fn stub_chat(
 		stub.small_calls.fetch_add(1, Ordering::SeqCst);
 		r#"{"label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#
 	};
+	// The typed way: the box answers the tool it was handed, arguments as
+	// the JSON string the OpenAI shape carries — never prose
+	let tool = body["tools"][0]["function"]["name"].clone();
 	axum::Json(json!({
-		"choices": [ { "message": { "content": content } } ],
+		"choices": [ { "message": {
+			"content": null,
+			"tool_calls": [ { "id": "call_1", "type": "function",
+				"function": { "name": tool, "arguments": content } } ],
+		} } ],
 		"usage": { "total_tokens": 42 },
 	}))
 }

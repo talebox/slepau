@@ -31,7 +31,7 @@ use crate::db::Judgment;
 
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of the prompts or the thumb size must bump this.
-pub const LOOK_VERSION: &str = "lanli-look-v1";
+pub const LOOK_VERSION: &str = "lanli-look-v2";
 
 /// The thumb's longest side, pixels — what the model sees. Part of the
 /// contract [`LOOK_VERSION`] versions.
@@ -72,10 +72,45 @@ pub fn readable(content_type: &str) -> bool {
 pub const SYSTEM_PROMPT: &str =
 	"You are a household photo librarian. Reply with strict JSON only.";
 
-pub const USER_PROMPT: &str = "Look at this photo. Reply {\"caption\": one plain \
-sentence, \"tags\": up to 8 short lowercase tags, \"people\": number of people \
-visible, \"text\": any readable text or null, \"when\": a year or decade guess from \
-visual cues or null, \"kind\": one of photo|screenshot|document|scan|art|other}";
+pub const USER_PROMPT: &str = "Look at this photo and record what you see.";
+
+/// The one tool the look hands the model — the reply's shape, typed by the
+/// box rather than fished out of prose. Part of the contract
+/// [`LOOK_VERSION`] versions.
+pub fn tool() -> Value {
+	json!({
+		"type": "function",
+		"function": {
+			"name": "record_look",
+			"description": "Record what you see in the photo.",
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"caption": { "type": "string", "description": "One plain sentence." },
+					"tags": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "Up to 8 short lowercase tags.",
+					},
+					"people": { "type": "integer", "description": "How many people are visible." },
+					"text": {
+						"type": ["string", "null"],
+						"description": "Any readable text in the picture, or null.",
+					},
+					"when": {
+						"type": ["string", "null"],
+						"description": "A year YYYY or a decade YYYYs guessed from visual cues, or null.",
+					},
+					"kind": {
+						"type": "string",
+						"enum": ["photo", "screenshot", "document", "scan", "art", "other"],
+					},
+				},
+				"required": ["caption", "tags", "kind"],
+			},
+		},
+	})
+}
 
 /// Is this cached refusal forever, or just cooling off?
 pub fn final_refusal(reason: &str) -> bool { reason == NO_PICTURE || reason == TOO_BIG }
@@ -108,6 +143,8 @@ pub fn request_body(model: &str, mime: &str, picture: &[u8]) -> Value {
 				} },
 			] },
 		],
+		"tools": [tool()],
+		"tool_choice": "required",
 		"temperature": 0,
 		"stream": false,
 	})
@@ -336,6 +373,8 @@ mod tests {
 			.as_str()
 			.unwrap();
 		assert!(url.starts_with("data:image/png;base64,"), "{url}");
+		assert_eq!(png["tools"][0]["function"]["name"], "record_look");
+		assert_eq!(png["tool_choice"], "required");
 		let body = request_body("small", "image/jpeg; charset=binary", b"\xFF\xD8\xFF");
 		assert_eq!(body["temperature"], 0);
 		let parts = body["messages"][1]["content"].as_array().unwrap();

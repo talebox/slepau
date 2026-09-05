@@ -28,7 +28,7 @@ use crate::{
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of [`SYSTEM_PROMPT`] or the listing's shape must bump this, so old
 /// judgments go stale instead of quietly mixing vintages.
-pub const PROMPT_VERSION: &str = "lanli-tier2-v1";
+pub const PROMPT_VERSION: &str = "lanli-tier2-v2";
 
 /// The doc's ~200 entries, deterministically the first N sorted by name.
 pub const LISTING_CAP: usize = 200;
@@ -47,14 +47,40 @@ pub const LABEL_CONFIDENCE: f64 = 0.6;
 pub const SYSTEM_PROMPT: &str = "\
 You are a household archive's librarian. You will be shown one directory \
 listing: its path, child names, sizes, dates and subdirectory count - \
-never file contents. Say what this directory holds.\n\
-Reply with strict JSON, one object, nothing else - no prose, no code \
-fences:\n\
-{\"label\": \"<short tree path fragment, e.g. home/apartment-2021>\", \
-\"confidence\": <0..1>, \"reason\": \"<one short sentence a person can \
-read in an inbox>\", \"date_range\": [\"YYYY-MM\", \"YYYY-MM\"]}\n\
-date_range is optional: include it only when the dates clearly bound the \
-directory's period.";
+never file contents. Say what this directory holds by calling \
+judge_directory.";
+
+/// The one tool tier 2 hands the model — the reply's shape, typed by the
+/// box. Part of the contract [`PROMPT_VERSION`] versions.
+pub fn tool() -> Value {
+	json!({
+		"type": "function",
+		"function": {
+			"name": "judge_directory",
+			"description": "Say what this directory holds.",
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"label": {
+						"type": "string",
+						"description": "A short tree path fragment, e.g. home/apartment-2021.",
+					},
+					"confidence": { "type": "number", "description": "0 to 1." },
+					"reason": {
+						"type": "string",
+						"description": "One short sentence a person can read in an inbox.",
+					},
+					"date_range": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "[\"YYYY-MM\", \"YYYY-MM\"], only when the dates clearly bound the directory's period.",
+					},
+				},
+				"required": ["label", "confidence", "reason"],
+			},
+		},
+	})
+}
 
 /// The exact text the model sees (and the second half of the cache key):
 ///
@@ -112,6 +138,8 @@ pub fn request_body(model: &str, listing: &str) -> Value {
 			{ "role": "system", "content": SYSTEM_PROMPT },
 			{ "role": "user", "content": listing },
 		],
+		"tools": [tool()],
+		"tool_choice": "required",
 		"temperature": 0,
 		"stream": false,
 	})
@@ -300,7 +328,7 @@ mod tests {
 			input_hash_versioned(PROMPT_VERSION, listing)
 		);
 		assert_ne!(
-			input_hash_versioned("lanli-tier2-v2", listing),
+			input_hash_versioned("lanli-tier2-v99", listing),
 			input_hash(listing)
 		);
 	}

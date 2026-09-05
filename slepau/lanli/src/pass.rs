@@ -312,11 +312,11 @@ async fn tier2_pass(
 					},
 					Ok(reply) => reply,
 				};
-				let content = reply["choices"][0]["message"]["content"].as_str();
+				let content = answer_text(&reply);
 				let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 				let judged = content
 					.ok_or("the reply had no content".to_string())
-					.and_then(|c| tier2::parse_reply(c));
+					.and_then(|c| tier2::parse_reply(&c));
 				match judged {
 					Ok(out) => {
 						let j = tier2::judgment_of(&env.tier2_model, &out, tokens, now);
@@ -348,6 +348,23 @@ async fn tier2_pass(
 /// One non-streaming chat call. `Err` is transport-shaped (unreachable,
 /// non-2xx, non-JSON body) and is never cached; what the *model* said
 /// wrong is the caller's refusal to cache.
+/// What the model answered, whichever way it spoke: the first tool call's
+/// arguments — the typed way both household boxes take, `tools` in and a
+/// `tool_calls` entry out — else the message content, for a box that
+/// ignored the tool and wrote JSON in prose. Either is the text the tier's
+/// strict parse reads.
+pub fn answer_text(reply: &Value) -> Option<String> {
+	let message = &reply["choices"][0]["message"];
+	let arguments = &message["tool_calls"][0]["function"]["arguments"];
+	if let Some(text) = arguments.as_str() {
+		return Some(text.to_string());
+	}
+	if arguments.is_object() {
+		return Some(arguments.to_string());
+	}
+	message["content"].as_str().map(str::to_string)
+}
+
 async fn ask_chat(
 	client: &reqwest::Client,
 	base: &str,
@@ -480,11 +497,11 @@ async fn look_pass(
 			},
 			Ok(reply) => reply,
 		};
-		let content = reply["choices"][0]["message"]["content"].as_str();
+		let content = answer_text(&reply);
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 		let judged = content
 			.ok_or("the reply had no content".to_string())
-			.and_then(look::parse_reply);
+			.and_then(|c| look::parse_reply(&c));
 		match judged {
 			Ok(out) => {
 				db.write()
@@ -774,11 +791,11 @@ async fn tier4_pass(
 			},
 		};
 		room_taken(db);
-		let content = reply["choices"][0]["message"]["content"].as_str();
+		let content = answer_text(&reply);
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 		let judged = content
 			.ok_or("the reply had no content".to_string())
-			.and_then(tier2::parse_reply);
+			.and_then(|c| tier2::parse_reply(&c));
 		match judged {
 			Ok(out) => {
 				db.write()
@@ -833,6 +850,30 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 
 #[cfg(test)]
 mod tests {
+	/// The typed answer wins; prose is the fallback; nothing is nothing.
+	#[test]
+	fn answer_text_reads_a_tool_call_before_prose() {
+		let typed = json!({ "choices": [ { "message": {
+			"content": null,
+			"tool_calls": [ { "function": { "name": "record_look",
+				"arguments": "{\"caption\": \"a goose\"}" } } ],
+		} } ] });
+		assert_eq!(
+			answer_text(&typed).as_deref(),
+			Some("{\"caption\": \"a goose\"}")
+		);
+		let object = json!({ "choices": [ { "message": {
+			"tool_calls": [ { "function": { "arguments": { "caption": "a goose" } } } ],
+		} } ] });
+		assert_eq!(
+			answer_text(&object).as_deref(),
+			Some("{\"caption\":\"a goose\"}")
+		);
+		let prose = json!({ "choices": [ { "message": { "content": "{}" } } ] });
+		assert_eq!(answer_text(&prose).as_deref(), Some("{}"));
+		assert_eq!(answer_text(&json!({})), None);
+	}
+
 	/// A silent big model gets room, doubling to a cap; one answer clears
 	/// it — and while it's owed, tiers 3–4 don't even knock.
 	#[test]

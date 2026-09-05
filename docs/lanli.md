@@ -295,7 +295,13 @@ The thumb rides the chat request as a `data:image/jpeg;base64,…` (or
 llama.cpp image loader can't decode WebP and hallucinates silently
 (verified) — media's door renders JPEG by contract, hands a tiny source
 back as the PNG it already is, and lanli refuses any other content type
-rather than look through it. The prompt is versioned (`LOOK_VERSION`), the reply
+rather than look through it.
+
+Every model call is a **tool call**: the request carries one function
+(`record_look`, `judge_directory`, `judge_file`) and `tool_choice:
+required`, and the tier reads the call's arguments — typed by the box,
+never fished out of prose. A box that answers in prose anyway is read
+the old way, content as JSON. The prompt is versioned (`LOOK_VERSION`), the reply
 strict JSON — `{caption, tags ≤8, people, text, when: YYYY|YYYYs,
 kind: photo|screenshot|document|scan|art|other}` — one fence
 tolerated, every loose field dropped rather than guessed, no caption a

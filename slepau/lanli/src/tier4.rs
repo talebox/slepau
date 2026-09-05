@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of [`SYSTEM_PROMPT`] or the excerpt shape must bump this.
-pub const PROMPT_VERSION: &str = "lanli-tier4-v1";
+pub const PROMPT_VERSION: &str = "lanli-tier4-v2";
 
 /// How much content the prompt carries, in bytes of lossy UTF-8. The byte
 /// lease already caps the fetch; this caps what a judgment costs.
@@ -52,12 +52,34 @@ pub fn final_refusal(reason: &str) -> bool { reason == UNJUDGEABLE || reason == 
 pub const SYSTEM_PROMPT: &str = "\
 You are a household archive's librarian. You will be shown ONE file: its \
 name, where it currently sits, and its text content (possibly truncated). \
-Say where in the household's tree it belongs.\n\
-Reply with strict JSON, one object, nothing else - no prose, no code \
-fences:\n\
-{\"label\": \"<short tree path fragment, e.g. home/apartment-2021>\", \
-\"confidence\": <0..1>, \"reason\": \"<one short sentence a person can \
-read in an inbox>\"}";
+Say where in the household's tree it belongs by calling judge_file.";
+
+/// The one tool tier 4 hands the model — the reply's shape, typed by the
+/// box. Part of the contract [`PROMPT_VERSION`] versions.
+pub fn tool() -> Value {
+	json!({
+		"type": "function",
+		"function": {
+			"name": "judge_file",
+			"description": "Say where in the household's tree this file belongs.",
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"label": {
+						"type": "string",
+						"description": "A short tree path fragment, e.g. home/apartment-2021.",
+					},
+					"confidence": { "type": "number", "description": "0 to 1." },
+					"reason": {
+						"type": "string",
+						"description": "One short sentence a person can read in an inbox.",
+					},
+				},
+				"required": ["label", "confidence", "reason"],
+			},
+		},
+	})
+}
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
 /// The content hash is the whole input — the excerpt derives from it.
@@ -98,6 +120,8 @@ pub fn request_body(model: &str, prompt: &str) -> Value {
 			{ "role": "system", "content": SYSTEM_PROMPT },
 			{ "role": "user", "content": prompt },
 		],
+		"tools": [tool()],
+		"tool_choice": "required",
 		"temperature": 0,
 		"stream": false,
 	})

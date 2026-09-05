@@ -4,7 +4,7 @@ From now on, every new thing you give us moves into more than one place. How man
 
 **Copies**: how many boxes keep it. **Spread**: how many *houses* it spreads to 🪳.
 
-Spread is the one that matters. We two share a house, and two copies in one house is still one fire away from destruction 💥.
+Spread is the one that matters. Two of us share a house, and two copies in one house is still one fire away from nothing 💥.
 
 (Each pile of things — your photos, your notes — is a **dataset**, and a dataset can carry its own copies and spread. The family's rule is just the default.)
 

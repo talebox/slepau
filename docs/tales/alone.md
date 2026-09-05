@@ -1,6 +1,6 @@
 # Alone -> nivid_barop
 
-That was my whole day now. My notes were files, my photos had a timeline, and the passphrase sat in two drawers.
+That was my whole day now. Notes were files, photos had a timeline, and the passphrase sat in two drawers.
 
 But look at the map.
 

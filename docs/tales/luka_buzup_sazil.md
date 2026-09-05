@@ -1,16 +1,16 @@
 # Luka -> nivid_barop
 
-The email came on a Tuesday. *You're running out of space.* Third one this year, and the price went up in between.
+Third email this year. *You're running out of space.* And the price had crept up between the second and the third, which felt less like a reminder and more like a negotiation I was losing.
 
-Twenty years of photos, up there. Also a folder called `later`, which I renamed from `later2` in 2019 and haven't opened since 🫠.
+Twenty years of photos sat up there in somebody's building. Somewhere among them, a folder called `later` — renamed from `later2` in 2019, never opened since 🫠. I'm not even sure what's in it. That's the kind of thing you don't find out until you go looking, and you don't go looking until you have to, and you don't have to until it's too late.
 
-What I wanted didn't feel complicated: my stuff, on my own machine, and nobody charging me monthly to keep it. A forum thread said that existed, and that it was one file.
+What I wanted wasn't exotic: my stuff, on my machine, no monthly invoice for the privilege of keeping it. A forum thread from 2021 said this existed, said it was one file. I bookmarked it and forgot about it for eight months, which is also very me.
 
-It was. I downloaded it.
+It was one file. I downloaded it on a Tuesday.
 
 ```sh
 curl -LO https://talebox.example/get/talebox
 chmod +x talebox
 ```
 
-Fine. One file. Let's [run it](chunk/pafup_pokol).
+Sat there in my downloads folder for three days. Then I [ran it](chunk/pafup_pokol).

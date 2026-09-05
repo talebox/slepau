@@ -2,7 +2,7 @@
 
 Your cousin has a spare disk and a different house. Perfect. The family albums, though, are none of their business 🙈.
 
-Their box — `tuvok` — can join anyway. It keeps your things and cannot open them — a full copy of everything, and not one lit window.
+Their box — `tuvok` — can join anyway. It keeps your things and cannot open them: a full copy of everything, and not one lit window.
 
 ```mermaid
 flowchart LR

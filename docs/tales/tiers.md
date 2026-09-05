@@ -2,9 +2,7 @@
 
 *🚪 Side room.*
 
-The kept thought: the cousin's box has your photo and cannot open it.
-
-That's its **tier** — which keys 🔑 a box carries. A key you've handed over is handed over. A tier is not a setting you flip back.
+The cousin's box has your photo and cannot open it. That's its **tier** — which keys 🔑 a box carries. A key you've handed over is handed over. A tier is not a setting you flip back.
 
 ```mermaid
 flowchart LR

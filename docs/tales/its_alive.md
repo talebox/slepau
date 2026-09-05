@@ -1,6 +1,6 @@
 # Its alive -> nivid_barop
 
-I ran it. It asked what we were doing and who I was, and then it stopped being casual.
+It asked what we were doing and who I was, and then it got serious in a way I wasn't expecting.
 
 ```sh
 ./talebox
@@ -41,6 +41,6 @@ Go here: http://<this-box>:4000
 We're live, have fun!
 ```
 
-Ten words, two papers, two drawers. That was the whole setup, and the ten words are the only part that matters: everything else can be typed again, those can't.
+Ten words. Two papers, two drawers — that's the part I took seriously, because everything else can be retyped. Those ten words can't. I wrote them on a receipt from the pharmacy and a sticky note, put them in separate drawers, and felt oddly formal about it.
 
-Then it gave me an address for the phone, and it was [alive!!](chunk/govok_mofan)
+Then it handed me an address and told me to open it on my phone, and it was [alive](chunk/govok_mofan).

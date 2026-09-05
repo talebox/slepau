@@ -13,10 +13,12 @@
 
 pub mod basic;
 pub mod execute;
+pub mod find_photos;
 pub mod gen_chart;
 pub mod gen_image;
 pub mod review_filing;
 pub mod system_info;
+pub mod tell_librarian;
 pub mod weather;
 pub mod web_search;
 
@@ -108,6 +110,18 @@ pub static TOOLS: &[ToolSpec] = &[
 		name: "review_filing",
 		definition: review_filing::definition,
 		runner: Runner::Blocking(review_filing::run),
+	},
+	// Same footing: the librarian answers with the user's own token, so
+	// these only ever see (and say things about) what the user owns.
+	ToolSpec {
+		name: "find_photos",
+		definition: find_photos::definition,
+		runner: Runner::Blocking(find_photos::run),
+	},
+	ToolSpec {
+		name: "tell_librarian",
+		definition: tell_librarian::definition,
+		runner: Runner::Blocking(tell_librarian::run),
 	},
 ];
 

@@ -63,6 +63,7 @@ You run on **Tarak**, a home server. You have access to local system tools, shel
 
 # Tools
 - Image generation: always use the `gen_image` tool.
+- The household's photos: `find_photos` finds the user's own from a description; `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to.
 - Only provide URLs that were returned by a tool — never invent them."#;
 
 /// Note ending a turn that spent its tool budget. Phrased for the transcript:

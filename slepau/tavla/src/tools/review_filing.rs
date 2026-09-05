@@ -163,7 +163,7 @@ fn action_body(args: &Value) -> Value {
 	Value::Null
 }
 
-fn get_json(url: &str, cookie: &str) -> Result<Value, String> {
+pub(super) fn get_json(url: &str, cookie: &str) -> Result<Value, String> {
 	let res = http_client()
 		.get(url)
 		.header(reqwest::header::COOKIE, format!("auth={cookie}"))
@@ -175,9 +175,20 @@ fn get_json(url: &str, cookie: &str) -> Result<Value, String> {
 	read(res)
 }
 
-fn post_json(url: &str, cookie: &str, body: &Value) -> Result<Value, String> {
+pub(super) fn post_json(url: &str, cookie: &str, body: &Value) -> Result<Value, String> {
 	let res = http_client()
 		.post(url)
+		.header(reqwest::header::COOKIE, format!("auth={cookie}"))
+		.header("x-real-ip", "127.0.0.1")
+		.json(body)
+		.send()
+		.map_err(|e| e.to_string())?;
+	read(res)
+}
+
+pub(super) fn patch_json(url: &str, cookie: &str, body: &Value) -> Result<Value, String> {
+	let res = http_client()
+		.patch(url)
 		.header(reqwest::header::COOKIE, format!("auth={cookie}"))
 		.header("x-real-ip", "127.0.0.1")
 		.json(body)

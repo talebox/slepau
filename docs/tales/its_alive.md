@@ -1,9 +1,16 @@
 # Its alive -> nivid_barop
 
+I ran it. It asked what we were doing and who I was, and then it stopped being casual.
+
+<details>
+<summary>The terminal, if you're the type</summary>
 
 ```sh
 ./talebox
 ```
+
+</details>
+
 
 ```text
 Welcome to Talebox!
@@ -41,4 +48,6 @@ Go here: http://<this-box>:4000
 We're live, have fun!
 ```
 
-It was [alive!!](chunk/govok_mofan)
+Ten words, two papers, two drawers. That was the whole setup, and the ten words are the only part that matters: everything else can be typed again, those can't.
+
+Then it gave me an address for the phone, and it was [alive!!](chunk/govok_mofan)

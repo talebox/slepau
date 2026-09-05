@@ -1,5 +1,7 @@
 # The spine 🦴 -> nivid_barop
 
+*🚪 Side room. The bones, for whoever wants them.*
+
 Now the bones. Every part of me — accounts, notes, photos — remembers on its own **spine**: one file, two halves.
 
 ```

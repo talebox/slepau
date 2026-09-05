@@ -2,12 +2,12 @@
 
 Not on top of my fifty good photos, thank god. Ninety thousand screenshots would have buried them. It all went to the **attic**, out of the way.
 
-In the mount, `~/tale/hosts/luka-laptop/…` - my folders, exactly as they were. The dying drive too, filed under the machine it was plugged into.
+In the `tale` folder, under `hosts/luka-laptop/…` — my folders, exactly as they were. The dying drive too, filed under the machine it was plugged into.
 
 
 
 Out of the way isn't hidden, though. The beach in 2009 showed up on the library's timeline under its day. The undated pile sat behind one number. The tax PDFs stayed shelved.
 
-Beside the machine mirrors, `~/tale/tree/` I was allowed to shape. One Sunday I dragged a decade into place with a file manager. Renaming a 60k-file folder was instant, because a folder is a name, not sixty thousand paths.
+Beside those mirrors of my machines, `~/tale/tree/` I was allowed to shape. One Sunday I dragged a decade into place with a file manager. Renaming a 60k-file folder was instant, and nothing uploaded twice.
 
 Months of that, and one question was left: why was `~/Pictures` [still on the laptop](chunk/lanob_jusit)?

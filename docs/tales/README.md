@@ -6,54 +6,62 @@ They chain, and every tale links the next one *inside* a sentence, on the phrase
 
 ## The arc
 
-One concept per tale, 150–300 words, one transcript or one picture, one joke. Each tale **introduces** its own words and **leans on** the ones already told — never on one that's still ahead, except as a tease that links forward. The order is the concept timeline: a day, a night, a morning, then the family. A name links to its note once it's written; the file column is its copy in this directory.
+One concept per tale, 150–300 words, one transcript or one picture, one joke. Each tale **introduces** its own words and **leans on** the ones already told — never on one that's still ahead. A tease ahead is words only, never a link. A name links to its note once it's written; the file column is its copy in this directory.
 
-**Tale zero — the box's voice.** The note `Talebox` on the mount, the parent of every other tale: an introduction, not an index. This README is the writers' guide and lives only in this directory.
+**The road and the side rooms.** Two readers walk the same tales: the one who'll run the box, and the one who'll get a link. The prose is for both and carries the whole meaning; every terminal sits in a `<details>` fold titled *The terminal, if you're the type*, and a reader who never opens one loses nothing. The road is the chain below, read in order. A **side room** is a tale for whoever wants the bones — it is entered from a line that starts `🚪 Side room` and says *skip it and nothing is lost*, it says `🚪 Side room` at its top, and its last link is `🚪 Back out` onto the road. The road never passes through a side room, and a road tale's last link is always the next road tale.
+
+**Tale zero — the box's voice.** The note `Talebox` on the mount, the parent of every other tale: an introduction, not an index. Its closer has two doors, Luka for the one who'll run it, his sister for the one who won't. This README is the writers' guide and lives only in this directory.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; the trade nobody asked you about; one file on a machine you own (→ first boot), the dare; one line hands to Luka | — |
+| 0 | [Talebox](chunk/nivid_barop) | `talebox.md` | the box speaks, and says who it is last: you forget, it doesn't; the trade nobody asked you about; one file on your machine, all of it; two doors out — Luka (1), his sister (22) | — |
 
 **Luka's day — his voice.** The itch, the box, the backup.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 1 | [The rent](chunk/buzup_sazil) | `the_rent.md` | the cloud's rent, the itch; **talebox**, one file | — |
-| 2 | [First boot](chunk/pafup_pokol) | `first_boot.md` | the **ceremony**; an owner ("Who are you?"); the passphrase on two papers; the front door address; the box installs itself as a fixture | the binary (1) |
-| 3 | [The back door](chunk/govok_mofan) | `the_back_door.md` | one evening behind the address: **notes**, the empty **library** and its timeline, the **log**; then the **mount** (`dacru`), notes as files — vim to phone, same house | the front door (2) |
-| 4 | [The rehearsal](chunk/safij_vukid) | `the_rehearsal.md` | **rehearse**, then **ingest**; receipts for everything skipped; resume after a closed lid; "what I already keep uploads nothing" | the mount (3) |
-| 5 | [The attic](chunk/rurif_sifol) | `the_attic.md` | the **attic**; `hosts/…` as it was, `tree/…` as you shape it; the timeline shows what's dated; curating *is* the promote button | ingest (4), library and albums (3) |
-| 6 | [The cutover](chunk/lanob_jusit) | `the_cutover.md` | **adopt**; the trash; **watch**; a deletion on the laptop stays on the laptop | the mount (3), ingest (4) |
+| 1 | [Luka](chunk/buzup_sazil) | `luka_buzup_sazil.md` | the cloud's rent, the itch; **talebox**, one file, downloaded | — |
+| 2 | [Its alive](chunk/pafup_pokol) | `its_alive.md` | the **ceremony**; an owner ("Who are you?"); ten words on two papers — the only part that matters; the address for the phone | one file (1) |
+| 3 | [Huh](chunk/govok_mofan) | `huh.md` | behind the address: **notes**, the empty **library** and its timeline, the **log**; the door for people (his sister's) and the other one — the `tale` folder, every note a file; eggs, vim to phone | the address (2) |
+| 4 | [The ingestion](chunk/safij_vukid) | `the_ingestion.md` | **ingest**: hand it folders; resume after a closed lid; the second run skips what it's seen and keeps a receipt | the `tale` folder (3) |
+| 5 | [The attic](chunk/rurif_sifol) | `the_attic.md` | the **attic**; `hosts/…` as it was, `tree/…` as you shape it; the timeline shows what's dated; a rename uploads nothing twice | ingest (4), library and albums (3) |
+| 6 | [The cutover](chunk/lanob_jusit) | `the_cutover.md` | in the box *and* on the same disk; **adopt**: the folder becomes a window, originals set aside; **watch**; a delete on the laptop stays on the laptop | the `tale` folder (3), ingest (4) |
 
-**The night — the box's voice.** Luka asks in bed; the box answers from the basement.
+**The night — the box's voice.** Luka asks in bed; the box answers, and says so once.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 7 | [One of it](chunk/sanuz_dafuf) | `one_of_it.md` | **one of it**: the stuff vs the nametag; no accidental duplicates | ingest (4), the timeline (3) |
-| 8 | [Three hands](chunk/gabah_ditur) | `three_hands.md` | **owner**, **claim**, **tag**; delete is a hand coming off; **bury** | notes, albums, the timeline (3); the attic (5); one of it (7) |
-| 9 | [The spine](chunk/hagas_parum) | `the_spine.md` | the **spine**: tables and log; "done" means written down; two speeds | the rooms as wings (3), ingest (4) |
-| 10 | [The log gossips](chunk/rinol_jorok) | `the_log_gossips.md` | **undo** and a note's steps back; who did what; retirement; *the wire* — teases the family (17) | the spine (9), the mount (3), the log room (3) |
-| 11 | [Homework](chunk/gobut_kutot) | `homework.md` | **homework**: redone, never backed up; truth vs homework; the night's summit — "Sleep." | the spine (9), one of it (7), three hands (8), gossips (10); teases export (12) and a fresh box catching up (17) |
+| 7 | [The question](chunk/sanuz_dafuf) | `the_question.md` | "from here on, the box answers for itself"; **one of it**: the stuff vs the nametag; no accidental duplicates | ingest (4), the timeline (3) |
+| 8 | [Three hands](chunk/gabah_ditur) | `three_hands.md` | **owner**, **claim**, **tag**; delete is a hand coming off; **bury**; the road goes to the morning (12), the bones are a side room (9) | notes, albums, the timeline (3); the attic (5); one of it (7) |
+| 9 🚪 | [The spine](chunk/hagas_parum) | `the_spine.md` | *side room* — the **spine**: tables and log; "done" means written down; two speeds | the rooms (3), ingest (4) |
+| 10 🚪 | [The log gossips](chunk/rinol_jorok) | `the_log_gossips.md` | *side room* — **undo** and a note's steps back; who did what; *the wire*, words only | the spine (9), the `tale` folder (3), the log room (3) |
+| 11 🚪 | [Homework](chunk/gobut_kutot) | `homework.md` | *side room* — **homework**: redone, never backed up; truth vs homework; "Go sleep"; back out to the morning (12) | the spine (9), one of it (7), three hands (8), gossips (10) |
 
 **Luka's morning — his voice.** The door out, and the map.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 12 | [The exit](chunk/dihiv_zobud) | `the_exit.md` | **export** (`family.tale`); drill a restore against it | the fixture (3), "exports carry truth only" (11) |
-| 13 | [Alone](chunk/kokam_risil) | `alone.md` | one box is one house is one fire; a laptop travels; the **invite**, teased | house (1), the passphrase (2), the whole day |
+| 12 | [The exit](chunk/dihiv_zobud) | `the_exit.md` | **export** (`family.tale`), one command one file; drill a restore against it | the box (6), homework (11) |
+| 13 | [Alone](chunk/kokam_risil) | `alone.md` | the map, drawn: one box is one house is one fire; a laptop travels; the **invite**, teased; "the box can speak for itself" | the passphrase (2), the whole day |
 
-**The family — the box's voice.** More boxes, more houses, and who gets to write.
+**The family — the box's voice.** More boxes, more houses, and who gets to write. Every tale carries its map, drawn.
 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
-| 14 | [Two boxes, one house](chunk/bajor_finar) | `two_boxes_one_house.md` | the **invite**; the approval is a ceremony; a second box | alone (13), the ceremony (2) |
-| 15 | [Copies and spread](chunk/palaf_bisul) | `copies_and_spread.md` | **copies**, **spread** 🪳 — the family's one rule; a **dataset** can carry its own, as an aside | house (1), two boxes (14) |
-| 16 | [The cousin's house](chunk/fikar_nunik) | `the_cousins_house.md` | another house; a box that keeps your things and can't read them (a tier, teased) | spread (15) |
-| 17 | [One photo, three boxes](chunk/jopug_zilif) | `one_photo_three_boxes.md` | a box goes dark and comes back; catching up | copies and spread (15), the cousin (16), the wire (10) |
-| 18 | [Big disks, little disks](chunk/nahis_gukut) | `big_disks_little_disks.md` | **weight**; **draining** 🍂 | the invite (14), copies (15) |
-| 19 | [The rucksack](chunk/livin_radup) | `the_rucksack.md` | a **mobile** box; copies that never count | the laptop (13), copies (15) |
-| 20 | [Tiers](chunk/fakid_togog) | `tiers.md` | **blind**, **member**, **root**; a key handed over is handed over | the cousin (16) |
-| 21 | [The pen](chunk/vubim_rupid) | `the_pen.md` | the **document**; the **pen**; root signs; an old copy is cast out; who root is comes with the invite | the ceremony (14), tiers (20) |
+| 14 | [Two boxes, one house](chunk/bajor_finar) | `two_boxes_one_house.md` | the **invite**; the approval is a ceremony; a second box; the map | alone (13), the ceremony (2) |
+| 15 | [Copies and spread](chunk/palaf_bisul) | `copies_and_spread.md` | **copies**, **spread** 🪳 — the family's one rule; a **dataset** can carry its own, as an aside | house (13), two boxes (14) |
+| 16 | [The cousin's house](chunk/fikar_nunik) | `the_cousins_house.md` | another house; a box that keeps your things and can't read them; the map; tiers are a side room (20) | spread (15) |
+| 17 | [One photo, three boxes](chunk/jopug_zilif) | `one_photo_three_boxes.md` | a box goes dark and comes back; catching up; the map | copies and spread (15), the cousin (16) |
+| 18 | [Big disks, little disks](chunk/nahis_gukut) | `big_disks_little_disks.md` | **weight**; **draining** 🍂; the map | the invite (14), copies (15) |
+| 19 | [The rucksack](chunk/livin_radup) | `the_rucksack.md` | a **mobile** box; copies that never count; the map; back to Alone; tiers as a side room; the road ends at lunch (22) | the laptop (13), copies (15) |
+| 20 🚪 | [Tiers](chunk/fakid_togog) | `tiers.md` | *side room* — **blind**, **member**, **root**; a key handed over is handed over; the map | the cousin (16) |
+| 21 🚪 | [The pen](chunk/vubim_rupid) | `the_pen.md` | *side room* — the **document**; the **pen**; root signs, "the first box you set up"; an old copy is cast out; the map; back out to one photo (17) | the ceremony (14), tiers (20) |
+
+**Lunch — Luka's voice, the end.** The email again, and the other door.
+
+| # | tale | file | introduces | leans on |
+|---|---|---|---|---|
+| 22 | [Lunch](chunk/jijof_tugis) | `lunch.md` | the plan cancelled; a person's **invite**: one link, good once, pick a password and you're in; a photo from a phone lands on three boxes; "someone in your family runs the box, the rest of you get a link" | the invite (14), the cousin (16), spread (15) |
 
 The three long originals — `luka.md`, `the_family.md`, `remembering.md` — stay until their tales replace them, then go.
 
@@ -149,6 +157,14 @@ A running list of what the corrections keep saying. Every edit on the mount is a
 - **Say the mechanics straight, even when the cute line is close.** "Before it's written down" beat "before I can back it up" because the second one isn't true.
 - **A link lands on the beat it names.** "One file" is the binary; it goes to first boot, where the binary runs. "Luka didn't" is the person; it goes to the rent. Two links into the same tale means one of them is lying about where it lands.
 - **A feature list is not a tale.** Two doors was three bullets and a mount; the back door is one evening: a phone on the couch, an empty library "not being subtle about it", *eggs* typed in vim landing on the phone. The concepts that didn't fit one evening (addresses, albums as notes, share by link) left rather than ride as bullets.
+- **Lucy read it.** A reader who has never opened a terminal read all 22 pages in link order and reported. Her tab closes were the spine and the pen; her best pages were the attic, the question, one photo, and the exit's "the cloud with extra steps". Where the sentence after a grey box said what happened (eggs on the phone, "Adopted!", "Groceries is what it was 2m ago") she got it; where the box was the page (first boot) she drowned. Her sister sentence: "an app a computer person installs on an old laptop… but you'd need Luka to set it up, because I couldn't." That reader is the invited one, and she needed her own door on tale zero.
+- **A code block is an illustration, never the sentence.** Every terminal now sits in a `<details>` fold titled *The terminal, if you're the type*, and the prose around it says what happened. The ceremony's screen stays in the open — it's the one thing that must not be skimmed.
+- **Main road, side rooms.** The bones (spine, gossips, homework) and the keys (tiers, the pen) are side rooms: entered from a `🚪 Side room` line that says *skip it and nothing is lost*, marked at their top, and leaving by `🚪 Back out` onto the road. A road tale's last link is the next road tale, always.
+- **Say the switch once.** The narrator changes at the question; "from here on, the box answers for itself" says so there, and Alone's "the box can speak for itself" is the echo, not the first notice.
+- **Teases are words, never links.** "The wire — later 🎒", "a fresh box catches up fast", unlinked. A linked tease can't satisfy both "links climb" and "the next tale's link is last".
+- **A caption needs a picture.** Every family tale's italic caption became a small mermaid map — houses as boxes, the cousin's dark, the study dashed, the rucksack on a dotted tether — and Alone's "look at the map" has one to look at.
+- **Name the box before you count it.** "On the box AND on the laptop" read as two objects; "in the box AND still in the laptop's own folders — the same small disk, twice" is one. "The mount" became "the `tale` folder" wherever Luka says it.
+- **The arc ends where it began.** The email comes again, Luka cancels, and his sister gets a link at lunch. The last page answers the three questions a reader closes on: what happened to him, what you'd need, what to do next.
 - **Luka doesn't borrow the box's verbs, or its argument.** A draft of the rent that had a Sunday update "eat" a database reused the box's verb, and a draft that said the cloud "shows you back your things" was the intro in Luka's clothes. Luka's tales bring something the intro didn't say, in his own verbs, and short.
 
 ## The kit

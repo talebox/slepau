@@ -22,4 +22,6 @@ They keep living under: "Gatitos".
 Only when you and every note let go do I bury it 🪦.
 
 
-Hands come off. Nothing gets eaten 🐁🧀. And every move gets written down, because [I have a spine about it 🦴](chunk/hagas_parum).
+*🚪 Side room — every move gets written down, because [I have a spine about it 🦴](chunk/hagas_parum). Skip it and nothing is lost.*
+
+Hands come off. Nothing gets eaten 🐁🧀. Sleep on it, and [check in the morning](chunk/dihiv_zobud).

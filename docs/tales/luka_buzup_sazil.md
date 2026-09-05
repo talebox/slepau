@@ -6,9 +6,16 @@ Twenty years of photos, up there. Also a folder called `later`, which I renamed 
 
 What I wanted didn't feel complicated: my stuff, on my own machine, and nobody charging me monthly to keep it. A forum thread said that existed, and that it was one file.
 
+It was. I downloaded it.
+
+<details>
+<summary>The terminal, if you're the type</summary>
+
 ```sh
 curl -LO https://talebox.example/get/talebox
 chmod +x talebox
 ```
+
+</details>
 
 Fine. One file. Let's [run it](chunk/pafup_pokol).

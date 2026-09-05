@@ -6,6 +6,12 @@ Let's fix that. You make an **invite** 🎟 from your desk and start a second me
 
 Then you come back here and approve it 🤝. That approval is a **ceremony**. I don't do family quietly.
 
-*Two boxes, one house: home.*
+```mermaid
+flowchart LR
+  subgraph home["🏠 home"]
+    laptop["💻 laptop"]
+    study["🖥️ the desktop in the study"]
+  end
+```
 
 Better — and not enough, for [a reason with legs](chunk/palaf_bisul) 🪳.

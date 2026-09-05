@@ -1,10 +1,23 @@
 # Tiers -> nivid_barop
 
+*🚪 Side room.*
+
 The kept thought: the cousin's box has your photo and cannot open it.
 
 That's its **tier** — which keys 🔑 a box carries. A key you've handed over is handed over. A tier is not a setting you flip back.
 
-*The three boxes again — two windows lit, the cousin's dark.*
+```mermaid
+flowchart LR
+  subgraph home["🏠 home"]
+    laptop["💻 laptop 🔑🔑"]
+    study["🖥️ study 🔑"]
+  end
+  subgraph cousin["🏠 the cousin's"]
+    tuvok["📦 tuvok"]
+  end
+  classDef dark fill:#333,color:#eee,stroke:#555
+  class tuvok dark
+```
 
 | tier | what it means |
 |---|---|

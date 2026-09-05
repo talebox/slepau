@@ -19,7 +19,8 @@ the whole laptop 💻<br/>
 the old drive 💾<br/>
 the phone 📱
 
-You don't have to take **my** word for it. [Luka certainly didn't 👦](chunk/buzup_sazil).
+You don't have to take **my** word for it. [Luka certainly didn't 👦](chunk/buzup_sazil).<br/>
+His sister [never ran a thing](chunk/jijof_tugis) 🍝.
 
 </div>
 

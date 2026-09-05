@@ -1,13 +1,11 @@
 <!--
 	The inspector: the lightbox's panel — a black column beside the stage
 	past 900px, a translucent sheet that rides up over the picture on a
-	phone. What it says, in a person's order:
-
-	  your words, the librarian's under them, a word to add one;
-	  when, and where the bytes sit;
-	  the three ways out;
-	  everything else behind More, in the same labelled column, the
-	  workbench (id, hash, builds, transform) whispering at its tail.
+	phone. One labelled column, so no string outshouts the picture: when,
+	and where the bytes sit; the librarian's caption, then your words and a
+	way to add one; what else it read or heard; who uses it; the measured
+	facts; the workbench (id, builds, transform) whispering at the tail —
+	and the three ways out last.
 
 	Nothing here asks for anything by default: every field is a word you
 	tap first. Text that may be any length is a Clamped, never a wall.
@@ -128,6 +126,7 @@
 	let tell_text = ""
 	let telling = false
 	let offer = null
+	// Leaving it empty closes it again — Escape, or a click elsewhere
 	function close_tell() {
 		tell_open = false
 		tell_text = ""
@@ -233,52 +232,10 @@
 
 	$: facts = facts_of(media, bytes_to_pretty)
 	$: builds = builds_of(media)
-	let more = false
 	let heard_open = false
 </script>
 
 <aside class="inspector">
-	{#if told.length || caption}
-		<div class="story">
-			{#each told as t (t.id)}
-				<div class="word">
-					<Clamped text="“{t.text}”" tail="— {by_label(t.by, me)}">
-						{#if t.by === me}
-							<button class="quiet" title="Take it back" on:click={() => untell(t.id)}>✕</button>
-						{/if}
-					</Clamped>
-				</div>
-			{/each}
-			{#if caption}
-				<div class="caption" class:second={told.length > 0}>
-					<Clamped text={caption} />
-				</div>
-			{/if}
-		</div>
-	{/if}
-	{#if look}
-		{#if tell_open}
-			<form class="field" on:submit|preventDefault={tell}>
-				<input
-					placeholder="What, who, when…"
-					maxlength="2000"
-					bind:value={tell_text}
-					use:focus
-					on:keydown={esc(close_tell)}
-				/>
-				<button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
-				<button type="button" class="quiet" title="Never mind" on:click={close_tell}>✕</button>
-			</form>
-		{:else}
-			<div class="acts">
-				<button class="quiet act" on:click={() => (tell_open = true)}>Add a word</button>
-				{#if offer}
-					<button class="quiet act" on:click={take_offer}>Date it {offer}?</button>
-				{/if}
-			</div>
-		{/if}
-	{/if}
-
 	<dl class="lines">
 		<dt>When</dt>
 		<dd>
@@ -321,9 +278,163 @@
 				{#if spots.length > 1}<small class="muted">+{spots.length - 1}</small>{/if}
 			</dd>
 		{/if}
+
+		<!-- The librarian's line on it, then yours under it — and the way to add one -->
+		{#if caption}
+			<dt>Caption</dt>
+			<dd class="muted"><Clamped text={caption} /></dd>
+		{/if}
+		{#if look}
+			<dt>Words</dt>
+			<dd>
+				{#each told as t (t.id)}
+					<div class="word">
+						<Clamped text="“{t.text}”" tail="— {by_label(t.by, me)}">
+							{#if t.by === me}
+								<button class="quiet" title="Take it back" on:click={() => untell(t.id)}>✕</button>
+							{/if}
+						</Clamped>
+					</div>
+				{/each}
+				{#if tell_open}
+					<form class="field" on:submit|preventDefault={tell}>
+						<input
+							placeholder="What, who, when…"
+							maxlength="2000"
+							bind:value={tell_text}
+							use:focus
+							on:keydown={esc(close_tell)}
+							on:blur={() => tell_text.trim() || close_tell()}
+						/>
+						<button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
+					</form>
+				{:else}
+					<div class="acts">
+						<button class="quiet act" on:click={() => (tell_open = true)}>Add a word</button>
+						{#if offer}
+							<button class="quiet act" on:click={take_offer}>Date it {offer}?</button>
+						{/if}
+					</div>
+				{/if}
+			</dd>
+		{/if}
+
+		{#if tags.length}
+			<dt>Tags</dt>
+			<dd class="tags">
+				{#each all_tags ? tags : tags.slice(0, TAGS) as tag (tag)}<span class="tag">{tag}</span>{/each}
+				{#if tags.length > TAGS}
+					<button class="quiet act" on:click={() => (all_tags = !all_tags)}
+						>{all_tags ? "less" : `+${tags.length - TAGS}`}</button
+					>
+				{/if}
+			</dd>
+		{/if}
+		{#if look?.tagged && look?.caption}
+			<dt>Tagged</dt>
+			<dd><Clamped text={look.tagged} /></dd>
+		{/if}
+		{#if reads}
+			<dt>Read as</dt>
+			<dd><Clamped text={reads} lines={4} /></dd>
+		{/if}
+		{#if look?.heard}
+			<!-- The first minute's words: an excerpt, and all of it on request -->
+			<dt>Heard as</dt>
+			<dd class="heard">
+				{#if heard_open}
+					<textarea readonly rows={heard_rows(look.heard)}>{look.heard}</textarea>
+				{:else}
+					<i>“{heard_excerpt(look.heard)}”</i>
+				{/if}
+				{#if look.heard.length > HEARD_EXCERPT}
+					<button class="quiet act" on:click={() => (heard_open = !heard_open)}
+						>{heard_open ? "less" : "all of it"}</button
+					>
+				{/if}
+			</dd>
+		{/if}
+		{#if used_by?.named.length || used_by?.more}
+			<dt>Used by</dt>
+			<dd>
+				{#each used_by.named as n, i (n.id)}{i ? ", " : ""}{#if n.title}<a
+							href={app_href("chunk", `/app/edit/${n.id}`)}>“{n.title}”</a
+						>{:else}a note you can't see{/if}{/each}{used_tail}
+			</dd>
+		{/if}
+		{#if spots.length > 1}
+			<dt>Also at</dt>
+			<dd>
+				{#each spots.slice(1) as sp (sp.entry)}
+					<div><a href={at(spot_path(sp))} on:click={close}>{spot_label(sp)}</a></div>
+				{/each}
+			</dd>
+		{/if}
+		{#each facts as [fact, value] (fact)}
+			<dt>{fact}</dt>
+			<dd>{value}</dd>
+		{/each}
 	</dl>
 
-	<!-- Three of the same button: the state you can flip, and the two ways out -->
+	<!-- The workbench: dev-facing, so it whispers -->
+	<dl class="lines dev">
+		<dt>Id</dt>
+		<dd><code>{media.id}</code></dd>
+		<dt>Builds</dt>
+		<dd>
+			<details>
+				<summary
+					><span class="dot" class:bad={builds.failed} />{builds.list.length} built · {builds.hits}
+					hits</summary
+				>
+				{#each builds.list as v (v.key)}
+					<div class="build">
+						<code>{v.key}</code>
+						{v.meta.type}
+						{#if v.error}
+							<b class="failed" title={v.error}>Failed ⚠️</b>
+						{:else}
+							<b>{v.time.toFixed(1)}s {bytes_to_pretty(v.meta.size)}</b>
+							<small>{v.count} hits</small>
+						{/if}
+					</div>
+				{:else}
+					<div>No conversions yet.</div>
+				{/each}
+				<div class="hash">hash <code>{media.meta.hash}</code></div>
+				{#if !media.meta?.probe}
+					<small class="hint"
+						>Not probed yet — legacy uploads are swept in the background, and anything
+						served from here heals at its first conversion.</small
+					>
+				{/if}
+			</details>
+		</dd>
+		<dt>Transform</dt>
+		<dd>
+			{#if transform_open || query}
+				<form class="field" on:submit|preventDefault={apply}>
+					<input
+						bind:value={typed}
+						on:input={on_typed}
+						on:blur={apply}
+						placeholder="max=800x&type=auto"
+						use:focus
+						on:keydown={esc(leave_transform)}
+					/>
+				</form>
+				<small class="hint">
+					Changes the stage — and what Copy link carries. Try <code>max=800x</code>,
+					<code>crop=800x600+10+20</code>, <code>ss=50%</code>, <code>cut=10-20</code>,
+					<code>page=2</code>.
+				</small>
+			{:else}
+				<button class="quiet act" on:click={() => (transform_open = true)}>Set one</button>
+			{/if}
+		</dd>
+	</dl>
+
+	<!-- Last: the state you can flip, and the two ways out -->
 	<div class="bar">
 		<button
 			class:on={media.shared}
@@ -344,131 +455,6 @@
 			title="The original file, exactly as uploaded">Download</a
 		>
 	</div>
-
-	<!-- The fold: one word on a row of its own height, so nothing moves
-	     when it flips -->
-	<div class="fold">
-		<button class="quiet" on:click={() => (more = !more)}>{more ? "Less ▴" : "More ▾"}</button>
-	</div>
-
-	{#if more}
-		<dl class="lines">
-			{#if tags.length}
-				<dt>Tags</dt>
-				<dd class="tags">
-					{#each all_tags ? tags : tags.slice(0, TAGS) as tag (tag)}<span class="tag">{tag}</span>{/each}
-					{#if tags.length > TAGS}
-						<button class="quiet act" on:click={() => (all_tags = !all_tags)}
-							>{all_tags ? "less" : `+${tags.length - TAGS}`}</button
-						>
-					{/if}
-				</dd>
-			{/if}
-			{#if look?.tagged && look?.caption}
-				<dt>Tagged</dt>
-				<dd><Clamped text={look.tagged} /></dd>
-			{/if}
-			{#if reads}
-				<dt>Read as</dt>
-				<dd><Clamped text={reads} lines={4} /></dd>
-			{/if}
-			{#if look?.heard}
-				<!-- The first minute's words: an excerpt, and all of it on request -->
-				<dt>Heard as</dt>
-				<dd class="heard">
-					{#if heard_open}
-						<textarea readonly rows={heard_rows(look.heard)}>{look.heard}</textarea>
-					{:else}
-						<i>“{heard_excerpt(look.heard)}”</i>
-					{/if}
-					{#if look.heard.length > HEARD_EXCERPT}
-						<button class="quiet act" on:click={() => (heard_open = !heard_open)}
-							>{heard_open ? "less" : "all of it"}</button
-						>
-					{/if}
-				</dd>
-			{/if}
-			{#if used_by?.named.length || used_by?.more}
-				<dt>Used by</dt>
-				<dd>
-					{#each used_by.named as n, i (n.id)}{i ? ", " : ""}{#if n.title}<a
-								href={app_href("chunk", `/app/edit/${n.id}`)}>“{n.title}”</a
-							>{:else}a note you can't see{/if}{/each}{used_tail}
-				</dd>
-			{/if}
-			{#if spots.length > 1}
-				<dt>Also at</dt>
-				<dd>
-					{#each spots.slice(1) as sp (sp.entry)}
-						<div><a href={at(spot_path(sp))} on:click={close}>{spot_label(sp)}</a></div>
-					{/each}
-				</dd>
-			{/if}
-			{#each facts as [fact, value] (fact)}
-				<dt>{fact}</dt>
-				<dd>{value}</dd>
-			{/each}
-		</dl>
-
-		<!-- The workbench: dev-facing, so it whispers -->
-		<dl class="lines dev">
-			<dt>Id</dt>
-			<dd><code>{media.id}</code></dd>
-			<dt>Hash</dt>
-			<dd><code>{media.meta.hash}</code></dd>
-			<dt>Builds</dt>
-			<dd>
-				<details>
-					<summary
-						><span class="dot" class:bad={builds.failed} />{builds.list.length} built · {builds.hits}
-						hits</summary
-					>
-					{#each builds.list as v (v.key)}
-						<div class="build">
-							<code>{v.key}</code>
-							{v.meta.type}
-							{#if v.error}
-								<b class="failed" title={v.error}>Failed ⚠️</b>
-							{:else}
-								<b>{v.time.toFixed(1)}s {bytes_to_pretty(v.meta.size)}</b>
-								<small>{v.count} hits</small>
-							{/if}
-						</div>
-					{:else}
-						<div>No conversions yet.</div>
-					{/each}
-					{#if !media.meta?.probe}
-						<small class="hint"
-							>Not probed yet — legacy uploads are swept in the background, and anything
-							served from here heals at its first conversion.</small
-						>
-					{/if}
-				</details>
-			</dd>
-			<dt>Transform</dt>
-			<dd>
-				{#if transform_open || query}
-					<form class="field" on:submit|preventDefault={apply}>
-						<input
-							bind:value={typed}
-							on:input={on_typed}
-							on:blur={apply}
-							placeholder="max=800x&type=auto"
-							use:focus
-							on:keydown={esc(leave_transform)}
-						/>
-					</form>
-					<small class="hint">
-						Changes the stage — and what Copy link carries. Try <code>max=800x</code>,
-						<code>crop=800x600+10+20</code>, <code>ss=50%</code>, <code>cut=10-20</code>,
-						<code>page=2</code>.
-					</small>
-				{:else}
-					<button class="quiet act" on:click={() => (transform_open = true)}>Set one</button>
-				{/if}
-			</dd>
-		</dl>
-	{/if}
 </aside>
 
 <style>
@@ -519,27 +505,16 @@
 		color: var(--text-muted);
 	}
 
-	/* Your words lead, at full size; the librarian's caption follows,
-	   muted. With no word of yours the caption is the lead and keeps its
-	   colour. Both are Clamped, so the longest of them is three lines. */
-	.story {
-		margin: 0 0 0.3em;
-	}
-	.word,
-	.caption {
-		margin-block: 0.25em;
-		font-size: 1.1em;
-		line-height: 1.35;
-	}
-	.caption.second {
-		font-size: 1em;
-		color: var(--text-muted);
+	/* Your words, one under the other, each a Clamped; the way to add one
+	   under them */
+	.word {
+		margin-block: 0.15em;
 	}
 	.acts {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0 1em;
-		margin: 0.1em 0 0.2em;
+		margin-top: 0.1em;
 	}
 
 	/* A field is an input and its one button on a line, and nothing else
@@ -642,7 +617,7 @@
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 6px;
-		margin: 0.9em 0 0.2em;
+		margin: 1.2em 0 0.2em;
 	}
 	.bar button,
 	.bar a {
@@ -691,13 +666,6 @@
 		background: var(--tone-bad);
 	}
 
-	/* The fold: one word at the right edge, on a row that keeps its height */
-	.fold {
-		display: flex;
-		justify-content: flex-end;
-		align-items: center;
-		height: 2.2em;
-	}
 	.tags {
 		display: flex;
 		flex-wrap: wrap;
@@ -764,6 +732,13 @@
 	}
 	.build {
 		margin-block: 0.2em;
+	}
+	.hash {
+		margin-top: 0.3em;
+	}
+	.hash code {
+		white-space: normal;
+		word-break: break-all;
 	}
 	.failed {
 		color: var(--tone-bad);

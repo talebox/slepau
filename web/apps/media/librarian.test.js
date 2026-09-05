@@ -1,0 +1,66 @@
+import test from "node:test"
+import assert from "node:assert"
+import {
+	hit_ids,
+	taken_label,
+	day_of,
+	ts_of_day,
+	when_label,
+	by_label,
+} from "./librarian.js"
+
+test("the librarian's hits become a unique id list, rank kept", () => {
+	assert.deepEqual(
+		hit_ids([
+			{ media: "babab_dabab", score: 9 },
+			{ media: "fofof_gogog", score: 5 },
+			{ media: "babab_dabab", score: 1 },
+			{ score: 1 },
+		]),
+		["babab_dabab", "fofof_gogog"]
+	)
+	assert.deepEqual(hit_ids(undefined), [])
+	assert.deepEqual(hit_ids("nope"), [])
+})
+
+test("the date row says the day and where it came from", () => {
+	// 2019-07-12 12:00 UTC
+	const ts = Date.UTC(2019, 6, 12, 12) / 1000
+	assert.equal(
+		taken_label({ ts, confidence: "exif" }, "en-GB"),
+		"Taken 12 Jul 2019 · from the camera"
+	)
+	assert.equal(
+		taken_label({ ts, confidence: "name" }, "en-GB"),
+		"Taken 12 Jul 2019 · from the name"
+	)
+	assert.equal(
+		taken_label({ ts, confidence: "told" }, "en-GB"),
+		"Taken 12 Jul 2019 · your word"
+	)
+	assert.equal(taken_label({ ts }, "en-GB"), "Taken 12 Jul 2019")
+	assert.equal(taken_label(undefined), "No date yet")
+	assert.equal(taken_label(null), "No date yet")
+})
+
+test("a picked day round-trips through noon UTC", () => {
+	const ts = ts_of_day("2019-07-12")
+	assert.equal(ts, Date.UTC(2019, 6, 12, 12) / 1000)
+	assert.equal(day_of(ts), "2019-07-12")
+	// Late in the day on either side of the globe, it's still that day
+	assert.equal(day_of(ts + 11 * 3600), "2019-07-12")
+	assert.equal(day_of(ts - 11 * 3600), "2019-07-12")
+	assert.equal(ts_of_day(""), undefined)
+	assert.equal(ts_of_day(undefined), undefined)
+	assert.equal(ts_of_day("12/07/2019"), undefined)
+})
+
+test("the guess and the byline read like a person", () => {
+	assert.equal(when_label("1990s"), "Looks like the 1990s")
+	assert.equal(when_label("1994"), "Looks like 1994")
+	assert.equal(when_label(""), "")
+	assert.equal(when_label(undefined), "")
+	assert.equal(by_label("anna", "anna"), "you")
+	assert.equal(by_label("bob", "anna"), "bob")
+	assert.equal(by_label(undefined, "anna"), "someone")
+})

@@ -108,6 +108,10 @@ pub struct CursorQuery {
 	pub limit: usize,
 	/// Case-insensitive substring matched against name and id
 	pub search: Option<String>,
+	/// Ids that count as search hits too — the librarian's answers joining
+	/// the name hits. Only meaningful alongside `search`.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub ids: Vec<super::MediaId>,
 	/// Kind facet, applied before the cursor so pages stay dense
 	pub kind: Option<KindFacet>,
 	/// Newest first by default; `size` answers "what's big?"
@@ -119,6 +123,7 @@ impl Default for CursorQuery {
 			cursor: None,
 			limit: 10,
 			search: None,
+			ids: Vec::new(),
 			kind: None,
 			sort: SortType::default(),
 		}

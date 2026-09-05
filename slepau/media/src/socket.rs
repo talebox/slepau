@@ -76,6 +76,7 @@ fn dispatch(
 					&& search.as_ref().map_or(true, |s| {
 						m.name.to_lowercase().contains(s.as_str())
 							|| m.id.to_quint().contains(s.as_str())
+							|| query.ids.contains(&m.id)
 					})
 			})
 			.collect::<Vec<_>>();
@@ -336,6 +337,45 @@ mod tests {
 			.collect::<Vec<_>>();
 		// 'c' isn't in the proquint alphabet, so no id can accidentally match
 		assert_eq!(names, ["Wildcat", "Cat Picture"]);
+	}
+
+	#[test]
+	fn views_all_paged_search_unions_the_given_ids() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		let dog = add_media(&db, 2, "Dog Photo", "john", 2);
+		add_media(&db, 3, "Wildcat", "john", 3);
+		let unknown = add_media(&db, 4, "IMG_0004", "john", 4);
+		// Someone else's id never joins, whatever the librarian said
+		let theirs = add_media(&db, 5, "Cat Nap", "jane", 5);
+
+		let names = |query: CursorQuery| {
+			let r = dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
+			value_json(&r)["data"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|m| m["name"].as_str().unwrap().to_string())
+				.collect::<Vec<_>>()
+		};
+		// The name hits and the ids together, still newest first
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("cat".into()),
+				ids: vec![dog, unknown, theirs],
+				..Default::default()
+			}),
+			["IMG_0004", "Wildcat", "Dog Photo", "Cat Picture"]
+		);
+		// Ids alone, with nothing searched, change nothing
+		assert_eq!(
+			names(CursorQuery {
+				ids: vec![dog],
+				..Default::default()
+			})
+			.len(),
+			4
+		);
 	}
 
 	#[test]

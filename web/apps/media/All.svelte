@@ -24,7 +24,7 @@
 	import { create_album, album_path } from "./albums";
 	import LensBar from "./LensBar.svelte";
 	import notifications from "@stores/notifications";
-	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, PAGE } from "./store";
+	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, lanli_hits$, ask_librarian, PAGE } from "./store";
 	import { thumb_href } from "./attic";
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
@@ -570,6 +570,11 @@
 			() => {
 				$search$ = search;
 				sync_door();
+				// The librarian answers in its own time; when it names records
+				// the name search didn't, the view is asked once more with them.
+				ask_librarian(search).then((changed) => {
+					if (changed && $search$ === search) refresh();
+				});
 			},
 			400,
 			"search",
@@ -651,6 +656,14 @@
 			/>
 		{/if}
 	</div>
+
+	<!-- The librarian's share of a search — the hits found by caption, tags,
+	     what you told it — already folded into the rows below. -->
+	{#if $search$ && $lanli_hits$.length}
+		<p class="librarian-line" transition:slide={{ duration: 150 }}>
+			The librarian found {$lanli_hits$.length}
+		</p>
+	{/if}
 
 	<!-- Justified rows: each cell's width is its aspect ratio × the row height
 	     (flex-basis), and rows fill the container because every cell grows in
@@ -879,6 +892,11 @@
 	.search {
 		width: 100%;
 		margin-block: 4px;
+	}
+	.librarian-line {
+		margin: 2px 4px 6px;
+		font-size: 0.85em;
+		color: var(--text-muted);
 	}
 	.flow {
 		--row-h: 170px;

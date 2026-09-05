@@ -144,7 +144,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	.with_resource(resource_tx, shutdown_rx)
 }
 
-/// The logged-in doors — proposals, told, search — once per spelling:
+/// The logged-in doors — proposals, told, about, search — once per spelling:
 /// nginx and the front door strip `/lanli/`, a direct dev port doesn't.
 /// All short.
 fn user_routes(prefix: &str) -> Router {
@@ -177,6 +177,7 @@ fn user_routes(prefix: &str) -> Router {
 			get(ends::told_get).post(ends::told_post),
 		)
 		.route(&format!("{prefix}/told/{{id}}"), delete(ends::told_delete))
+		.route(&format!("{prefix}/about"), get(ends::about))
 		.route(&format!("{prefix}/search"), get(ends::search))
 		.layer((
 			from_fn(auth::validate::flow::auth_required),

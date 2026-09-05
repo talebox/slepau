@@ -24,7 +24,7 @@
   import notifications from "../../common/stores/notifications"
   import { fetchE, fetchJson } from "@utils/network"
   import { user_claims } from "@stores/user"
-  import { taken_label, day_of, ts_of_day, when_label, by_label } from "./librarian"
+  import { taken_label, day_of, ts_of_day, when_label, by_label, reads_label } from "./librarian"
   export let id = undefined
 
   $: _id = id || $editing_id$
@@ -415,10 +415,11 @@
                 {/each}
               </p>
             {/if}
-            {#if librarian.seen_text}
-              <p class="reads"><small>It reads:</small> {librarian.seen_text}</p>
+            {#if reads_label(librarian.seen_text)}
+              <p class="reads"><small>It reads:</small> {reads_label(librarian.seen_text)}</p>
             {/if}
-            {#if librarian.when_guess}
+            <!-- An era guess is only worth a line when nothing better dates it -->
+            {#if librarian.when_guess && !media.taken}
               <p class="guess">{when_label(librarian.when_guess)}</p>
             {/if}
             <form class="tell" on:submit|preventDefault={tell}>

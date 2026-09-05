@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert"
-import {
+import { reads_label,
 	hit_ids,
 	taken_label,
 	day_of,
@@ -63,4 +63,11 @@ test("the guess and the byline read like a person", () => {
 	assert.equal(by_label("anna", "anna"), "you")
 	assert.equal(by_label("bob", "anna"), "bob")
 	assert.equal(by_label(undefined, "anna"), "someone")
+})
+
+test("reads_label drops the model's spoken nulls", () => {
+	assert.equal(reads_label("None"), "")
+	assert.equal(reads_label(" null "), "")
+	assert.equal(reads_label(null), "")
+	assert.equal(reads_label("Grazing, Chicken"), "Grazing, Chicken")
 })

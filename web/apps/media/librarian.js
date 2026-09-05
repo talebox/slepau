@@ -45,5 +45,14 @@ export const ts_of_day = (day) => {
 export const when_label = (guess) =>
 	!guess ? "" : /s$/.test(guess) ? `Looks like the ${guess}` : `Looks like ${guess}`
 
+/**
+ * What the picture says, or nothing: a small model answers "None" or
+ * "null" as words when it saw no text, and those are not text.
+ */
+export const reads_label = (text) => {
+	const t = (text ?? "").trim()
+	return /^(none|null|n\/a|nothing|no text|-)$/i.test(t) ? "" : t
+}
+
 /** Who said it, from where you stand: "you", or their name. */
 export const by_label = (by, me) => (by && by === me ? "you" : by || "someone")

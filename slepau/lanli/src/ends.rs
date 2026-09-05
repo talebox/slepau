@@ -31,8 +31,10 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, DBStats},
-	proposals::{State, left_view, ops_for},
-	search,
+	proposals::{
+		Answer, Proposal, State, date_secs, is_roll, left_view, ops_for, taken_ops,
+	},
+	search, told,
 };
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
@@ -74,27 +76,61 @@ pub async fn proposal_why(
 		.ok_or((StatusCode::NOT_FOUND, "Nothing there.".into()))
 }
 
-/// Which rows a door means: named ids exactly, else a whole batch.
+/// Which rows a door means: named ids exactly, else a whole batch — and,
+/// for a question group, the person's answer.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ProposalAction {
 	batch: Option<String>,
 	ids: Vec<String>,
+	answer: Option<Answer>,
 }
 
-/// `POST /proposals/accept` `{batch}` or `{ids}` — flips the rows and
-/// answers the ops. A batch accept takes the sure rows only (the tail is
-/// answered one by one); the CALLER runs the ops against media with the
-/// user's own token — a `mkdir` answering 409 ("already there") is fine
-/// to skip, and the seqs media answers are the undo's handle.
+/// `POST /proposals/accept` `{batch}` or `{ids}`, plus `answer: {date,
+/// text?}` for a question — flips the rows and answers the ops. A batch
+/// accept takes the sure rows only (the tail is answered one by one); the
+/// CALLER runs the ops against media with the user's own token — a `mkdir`
+/// answering 409 ("already there") is fine to skip, the seqs media answers
+/// are a filing's undo, and a `taken` op is `PATCH {media}/media/{media}`
+/// with `body` (its undo rides `undo_ops`). A roll REQUIRES a date — a
+/// year is enough; the date becomes the members' `taken`, and `text`, if
+/// given, is told about all of them in the asker's name (`told`).
 pub async fn proposals_accept(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(tx_resource): Extension<ResourceSender>,
+	ip: ClientIp,
 	Json(body): Json<ProposalAction>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+	let user = &user_claims.user;
+	// A question needs its answer before anything flips
+	let asks_a_date = {
+		let db = db.read().unwrap();
+		body.batch.as_deref().is_some_and(is_roll)
+			|| body
+				.ids
+				.iter()
+				.any(|id| db.proposals().get(id).is_some_and(|p| is_roll(&p.batch)))
+	};
+	let answer = body.answer.unwrap_or_default();
+	let ts = if asks_a_date {
+		Some(date_secs(&answer.date).ok_or((
+			StatusCode::BAD_REQUEST,
+			"Say when — a year is enough.".to_string(),
+		))?)
+	} else {
+		None
+	};
+	let text = answer.text.trim();
+	if text.chars().count() > told::TEXT_MAX {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("Keep it under {} characters.", told::TEXT_MAX),
+		));
+	}
+
 	let rows = db.write().unwrap().proposal_flip(
-		&user_claims.user,
+		user,
 		body.batch.as_deref(),
 		&body.ids,
 		State::Open,
@@ -104,12 +140,37 @@ pub async fn proposals_accept(
 	if rows.is_empty() {
 		return Err((StatusCode::NOT_FOUND, "Nothing open matches that.".into()));
 	}
+	let (questions, filings): (Vec<Proposal>, Vec<Proposal>) =
+		rows.iter().cloned().partition(|p| is_roll(&p.batch));
+	let mut ops = ops_for(&filings);
+	let mut undo_ops = Vec::new();
+	if let (Some(ts), false) = (ts, questions.is_empty()) {
+		let (dated, undo) = taken_ops(&questions, ts);
+		ops.extend(dated);
+		undo_ops.extend(undo);
+	}
+	// What they said about the roll, in their words — the one thing here
+	// nobody can recompute, so it's on disk before the reply
+	let mut told = Value::Null;
+	if !questions.is_empty() && !text.is_empty() {
+		let b3s: Vec<B3> = questions.iter().map(|p| p.b3.clone()).collect();
+		if let Ok(row) = db.write().unwrap().tell(user, &b3s, text, get_secs()) {
+			log_actor("lanli_told", ip.0, user);
+			told = row.view();
+		}
+	}
 	log_node("lanli_proposals", [0, rows.len() as u64, 0, 0, 0]);
+	if !told.is_null() {
+		write_down(&db).await;
+		tx_resource.send("facets".into()).ok();
+	}
 	tx_resource.send("proposals".into()).ok();
 	Ok(Json(json!({
 		"ids": rows.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
 		"count": rows.len(),
-		"ops": ops_for(&rows),
+		"ops": ops,
+		"undo_ops": undo_ops,
+		"told": told,
 	})))
 }
 

@@ -1,24 +1,28 @@
 # The librarian -> nivid_barop
 
-The undated pile, then. Twenty-seven of Diego's polaroids, fresh off the scanner, nametags like `DiegoFranc007680-R1-026.jpg`. No camera had written a date on them, because no camera was involved. The timeline put them behind that one number and moved on.
+You asked me for the one where dad's laughing at the barbecue.
 
-Sorting by the date on the cover is what a clerk does. I wanted the **librarian** — the one who takes a photo out of the box and actually looks at it.
+I keep nineteen thousand photos and I had never met dad 🫠.
 
-It needs somewhere to think, and mine was the old gaming PC in the closet. The first useful thing that machine had done since 2019 🎮.
-
-It looked at the pictures, not the nametags. Twenty-seven that came in together, the same white borders, the same beach, the same two people. It didn't file them anywhere. It asked.
+A search box would have shrugged. A **librarian** brings out what she has and asks.
 
 ```text
-27 scans came in together: polaroids, a beach, the same two people.
-When was this?
-> Diego's trip, summer 2019
-Got it. They're on the timeline under July 2019 — your word, not a camera's.
+Barbecues: I found four. Which one?
+> the one with all the smoke
+And the man laughing, that's dad?
+> yes
 ```
 
-That was the whole job. One question on the front page, mine to answer or ignore. My word stuck to the roll and outranked anything a machine could have guessed, and the roll was on the timeline where it belonged, marked as mine.
+So now I know dad. I know that was the summer of 2016, that you call it *the barbecue* though there were four, and that it's the one with the smoke. I wrote it all down beside the photo, in your words, and it stays there.
 
-It never moved a thing on its own. Every answer could be taken back. And it remembered: the next roll, it already knew the beach, and only asked whether this was the same trip.
+That's the whole trick. I'm not the one who knows where everything is. I'm the one who learns what you call things.
 
-Without a machine to think on, it says so and sleeps 😴. The timeline still works. It's just a clerk again.
+The next time was easier. You asked for dad at the lake, and I knew dad. I knew the lake, too, from the time you'd typed *lake* under a note and never thought about it again. Two questions became none.
 
-Which left the one thing I hadn't dealt with: `~/Pictures`, [still on the laptop](chunk/lanob_jusit).
+Some things I notice on my own and hang on to until you're around 👋. Four hundred screenshots of recipes, ten years of them, nowhere. Want them on one shelf? One tap. Nothing moved until you tapped, and anything I do you can take back.
+
+Your brother asked me for dad on Tuesday. Same dad. He didn't have to explain.
+
+I do the looking here, in the house, on whatever machine your brother lent me for it. No machine, no looking. I still find what you've told me, I just stop noticing things.
+
+Ask me for something you've never told me. I'll bring what I've got.

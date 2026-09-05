@@ -315,23 +315,28 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 	let (spot, in_tree) = spots(db);
 	let places = db.left_places();
 	let mut left = db.left_files(&places);
-	// What a person said by hand outlives any card: a file they left stays
-	// left whatever asks next, and one they said a word about is never
-	// flagged as a stranger again — a card's identity changes when the
-	// judgment re-splits, a file's doesn't
-	let dismissed: BTreeSet<B3> = db
-		.proposals()
-		.values()
-		.filter(|p| p.state == State::Dismissed)
-		.map(|p| p.b3.clone())
-		.collect();
+	// What a person said by hand outlives any card — a card's identity
+	// changes when the judgment re-splits, a file's doesn't. A dismissed
+	// filing leaves the file where it is for good; a dismissed question is
+	// never asked again, though a filing may still be proposed; and a file
+	// they said a word about is never flagged as a stranger
+	let mut asked_off: BTreeSet<B3> = BTreeSet::new();
 	let mut spoken: BTreeSet<B3> = db
 		.told()
 		.values()
 		.flat_map(|t| t.b3s.iter().cloned())
 		.collect();
-	spoken.extend(dismissed.iter().cloned());
-	left.extend(dismissed);
+	for p in db.proposals().values() {
+		if p.state != State::Dismissed {
+			continue;
+		}
+		spoken.insert(p.b3.clone());
+		if p.is_question() {
+			asked_off.insert(p.b3.clone());
+		} else {
+			left.insert(p.b3.clone());
+		}
+	}
 
 	let mut out = Derived::default();
 	let mut proposed: BTreeSet<B3> = BTreeSet::new();
@@ -389,6 +394,7 @@ pub fn derive(db: &DB, now: u64) -> Derived {
 		in_tree: &in_tree,
 		left: &left,
 		spoken: &spoken,
+		asked_off: &asked_off,
 		proposed: &mut proposed,
 		taken: &mut taken,
 		now,
@@ -582,6 +588,8 @@ struct Ctx<'a> {
 	left: &'a BTreeSet<B3>,
 	/// Files a person spoke about — a word, or a dismissal.
 	spoken: &'a BTreeSet<B3>,
+	/// Files a person declined a question about — never asked again.
+	asked_off: &'a BTreeSet<B3>,
 	proposed: &'a mut BTreeSet<B3>,
 	taken: &'a mut BTreeSet<String>,
 	now: u64,
@@ -650,7 +658,7 @@ impl Ctx<'_> {
 					|| self.proposed.contains(b3)
 					|| self.spoken.contains(b3)
 			} else {
-				self.skip(b3)
+				self.skip(b3) || self.asked_off.contains(b3)
 			};
 			if skip {
 				continue;
@@ -1599,6 +1607,49 @@ mod tests {
 		// a new card, the same file — anna already said to leave it
 		flag_the_wedding(&mut db);
 		let d = derive(&db, 2);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert!(groups_of(&db).is_empty(), "{:?}", groups_of(&db));
+	}
+
+	#[test]
+	fn a_dismissed_question_is_not_asked_again_but_a_filing_still_comes() {
+		let mut db = corpus();
+		flag_the_wedding(&mut db);
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert_eq!(groups_of(&db), ["flag/drop/drop_x"]);
+		db.proposal_flip(
+			"anna",
+			Some("flag/drop/drop_x"),
+			&[],
+			State::Open,
+			State::Dismissed,
+			false,
+		);
+		// The librarian thinks again and wants to file the drop: the
+		// declined question stays declined, the filing is new
+		judge(
+			&mut db,
+			"drop/drop_x",
+			json!({ "what": "wedding pictures", "verdict": "file", "label": "wedding", "confidence": 0.9, "reason": "a wedding" }),
+		);
+		let d = derive(&db, 2);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		assert_eq!(groups_of(&db), ["drop/drop_x"]);
+		let cards = db.proposal_groups("anna");
+		let names: Vec<&str> = cards[0]["rows"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|r| r["name"].as_str().unwrap())
+			.collect();
+		assert!(names.contains(&"wedding.jpg"), "{names:?}");
+		// …and asked once more, the answer is still no
+		flag_the_wedding(&mut db);
+		let d = derive(&db, 3);
 		db.set_cards(d.cards);
 		db.upsert_proposals(d.rows);
 		assert!(groups_of(&db).is_empty(), "{:?}", groups_of(&db));

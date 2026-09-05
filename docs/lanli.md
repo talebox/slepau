@@ -330,10 +330,11 @@ media island, dacru and tavla all render:
 - **An action is accepted or dismissed.** Accept runs the ops with the
   accepting person's token (the client acts, provenance stays honest);
   dismiss flips state and is remembered against the group's identity
-  *and* its files: a file a person left is never proposed or flagged
-  again, however the judgment re-splits its group, and a file a person
-  said a word about is never flagged as a stranger. A leave a person
-  confirmed covers its flags too.
+  *and* its files, however the judgment re-splits the group: a
+  dismissed filing leaves the file where it is for good, a dismissed
+  question is never asked again (a filing may still be proposed), and a
+  file a person said a word about is never flagged as a stranger. A
+  leave a person confirmed covers its flags too.
 - **Any card takes a word back, and a place of the person's own.** The
   one field under every card reads three ways. A place ("put it in
   resumes", "home/finances/taxes", one word when the librarian asked

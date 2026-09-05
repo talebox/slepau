@@ -435,11 +435,12 @@ pub async fn proposals_reply(
 }
 
 /// `POST /proposals/dismiss` — a state flip, remembered against the
-/// card and, through its rows, against the files: a file a person left
-/// is never proposed or flagged again, whatever card would ask next
-/// (`proposals::derive`). The judgment stays cached and the next one
-/// sees the person said no. A card's dismiss covers every open row of
-/// it, tail included.
+/// card and, through its rows, against the files (`proposals::derive`):
+/// a dismissed filing leaves the file where it is for good, a dismissed
+/// question is never asked again (a filing may still be proposed), and
+/// neither is ever flagged as a stranger. The judgment stays cached and
+/// the next one sees the person said no. A card's dismiss covers every
+/// open row of it, tail included.
 pub async fn proposals_dismiss(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,

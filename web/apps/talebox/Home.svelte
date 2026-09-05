@@ -196,11 +196,24 @@
 	// answering has already broken every screen that matters more than a
 	// badge, and "can't count your conflicts" is not a line anybody needs.
 	$: conflicts = inbox === UNREACHABLE ? 0 : (inbox?.copies ?? 0);
-	// Open rows across groups: the sure counts plus the unsure tails. Like
-	// conflicts, unreachable stays silent — a suggestion is never urgent.
-	$: filing_count = !Array.isArray(filing)
-		? 0
-		: filing.reduce((n, g) => n + (g.count ?? 0) + (g.unsure?.length ?? 0), 0);
+	// Open rows across groups: the sure counts plus the unsure tails, split
+	// by what the librarian wants — to file them, or (`kind: "question"`,
+	// a roll with no date) to ask about them. The wording is the same as
+	// media's `strip_line` (`web/apps/media/filing.js`), which is the one
+	// that is tested. Like conflicts, unreachable stays silent — a
+	// suggestion is never urgent.
+	$: filing_split = !Array.isArray(filing)
+		? { files: 0, asks: 0 }
+		: filing.reduce(
+				(s, g) => {
+					const n = (g.count ?? g.rows?.length ?? 0) + (g.unsure?.length ?? 0);
+					if (g.kind === "question") s.asks += n;
+					else s.files += n;
+					return s;
+				},
+				{ files: 0, asks: 0 },
+			);
+	$: filing_count = filing_split.files + filing_split.asks;
 	// One sentence out of one payload. A box on its own says so — that is the
 	// moment the federation question is live, and the panel is where it's asked.
 	$: family = !doc
@@ -302,8 +315,15 @@
 				{#if filing_count}
 					<a class="strip line" href={app_href("media", "/app/filing")}>
 						<span>
-							The librarian wants to file {filing_count.toLocaleString()}
-							{filing_count === 1 ? "file" : "files"}
+							{#if !filing_split.files}
+								The librarian has a question about {filing_split.asks.toLocaleString()}
+								{filing_split.asks === 1 ? "file" : "files"}
+							{:else}
+								The librarian wants to file {filing_split.files.toLocaleString()}
+								{filing_split.files === 1 ? "file" : "files"}{filing_split.asks
+									? " and has a question"
+									: ""}
+							{/if}
 						</span>
 						<div class="grow" />
 						<span class="go">Look →</span>

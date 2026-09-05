@@ -16,6 +16,13 @@
 	 * that asks lanli for its verdict, reason and the folder sample it saw.
 	 * All of it on demand — a closed group costs nothing. At the bottom,
 	 * what the librarian passed on (`/lanli/left`), read-only.
+	 *
+	 * Some groups are a QUESTION instead (`kind: "question"`): a roll of
+	 * files that came in together with no date, where the librarian asks
+	 * "When was this?" once for all of them. You answer with a year (a
+	 * month or a day if you have it) and maybe a word; the ops that come
+	 * back date them (`PATCH /media/media/{id}`, still as you), and the
+	 * Undo is the `undo_ops` the same reply carries.
 	 */
 	import { onMount } from "svelte";
 	import { slide } from "svelte/transition";
@@ -41,6 +48,12 @@
 		sure_label,
 		left_of,
 		left_label,
+		is_question,
+		roll_lead,
+		when_of,
+		roll_answer,
+		dated_line,
+		WHEN_HINT,
 	} from "./filing";
 
 	/** The groups, `undefined` while asking, `null` when nobody answered. */
@@ -50,8 +63,18 @@
 	let busy = false;
 	/** Which groups are open. */
 	let expanded = {};
-	/** One-tap undo for what was just filed: key → {title, filed, seqs, ids}. */
+	/**
+	 * One-tap undo for what was just done: key → {title, filed, seqs, ids}
+	 * for a filing (media's journal puts it back), {title, dated, undo_ops}
+	 * for a roll (the librarian's own inverse, run as you).
+	 */
 	let undoable = {};
+	/** What you've typed for each roll, by batch: {when, text}. */
+	let answers = {};
+	const NO_ANSWER = { when: "", text: "" };
+	const answer_of = (batch) => answers[batch] ?? NO_ANSWER;
+	const set_answer = (batch, part) =>
+		(answers = { ...answers, [batch]: { ...answer_of(batch), ...part } });
 	/** Peeks by row id: {open, loading, text, binary, more, error}. */
 	let peeks = {};
 	/** Why? answers by row id: {open, loading, verdict, reason, confidence, listing, error}. */
@@ -61,6 +84,8 @@
 
 	const get_json = (path) => fetchE(path).then((r) => r.json());
 	const post_json = (path, body) => fetchJson(path, { body }).then((r) => r.json());
+	/** A `taken` op's door: media's own PATCH, nothing to read back. */
+	const patch_json = (path, body) => fetchJson(path, { method: "PATCH", body });
 
 	async function load() {
 		try {
@@ -102,6 +127,39 @@
 		await load();
 	}
 
+	/**
+	 * A roll's one answer: the date (a year is enough) and maybe a word.
+	 * The ops that come back are dates, run as you; the reply's `undo_ops`
+	 * are the way back.
+	 */
+	async function accept_roll(g) {
+		if (busy) return;
+		const { when, text } = answer_of(g.batch);
+		const body = roll_answer(g.batch, when, text);
+		if (!body) {
+			notifications.addError("Say when — a year is enough.");
+			return;
+		}
+		busy = true;
+		try {
+			const a = await post_json("/lanli/proposals/accept", body);
+			const done = await run_ops(a.ops, post_json, patch_json);
+			undoable = {
+				...undoable,
+				[g.batch]: {
+					title: group_title(g),
+					dated: done.dated,
+					undo_ops: a.undo_ops ?? [],
+				},
+			};
+			notifications.add(dated_line(done));
+		} catch (e) {
+			notifications.addError(String(e));
+		}
+		busy = false;
+		await load();
+	}
+
 	async function dismiss(body) {
 		if (busy) return;
 		busy = true;
@@ -115,14 +173,23 @@
 		await load();
 	}
 
-	/** Media puts the files back; lanli remembers it was wrong. */
+	/**
+	 * Media puts the files back; lanli remembers it was wrong. A roll's
+	 * undo is its own op list — the dates come off, and the question can
+	 * come back.
+	 */
 	async function undo(key) {
 		const u = undoable[key];
 		if (!u || busy) return;
 		busy = true;
 		try {
-			if (u.seqs.length) await post_json("/media/tree/undo", { seqs: u.seqs });
-			await post_json("/lanli/proposals/undone", { ids: u.ids }).catch(() => {});
+			if (u.undo_ops) {
+				const done = await run_ops(u.undo_ops, post_json, patch_json);
+				if (done.skipped.length) throw new Error(done.skipped[0].said);
+			} else {
+				if (u.seqs.length) await post_json("/media/tree/undo", { seqs: u.seqs });
+				await post_json("/lanli/proposals/undone", { ids: u.ids }).catch(() => {});
+			}
 			const { [key]: _, ...rest } = undoable;
 			undoable = rest;
 			notifications.add("Put back.");
@@ -191,7 +258,11 @@
 			{#each Object.entries(undoable) as [key, u] (key)}
 				<div class="entry done fr fac" transition:slide>
 					<span style="flex-grow:1">
-						Filed {u.filed} — {u.title}.
+						{#if u.undo_ops}
+							Dated {u.dated} — they're on the timeline now.
+						{:else}
+							Filed {u.filed} — {u.title}.
+						{/if}
 					</span>
 					<button disabled={busy} on:click={() => undo(key)}>Undo</button>
 				</div>
@@ -229,22 +300,31 @@
 								on:click={() => toggle(g.batch)}
 								on:keydown={(e) => e.key === "Enter" && toggle(g.batch)}
 							>
-								{#if g.count}
-									{g.count.toLocaleString()}
-									{g.count === 1 ? "file" : "files"}
+								{#if is_question(g)}
+									{@const lead = roll_lead(g)}
+									<!-- The librarian asking, not proposing: what came in
+									     together, and why it thinks so. -->
+									<b>{lead.n} {lead.noun}</b> came in together{lead.rest
+										? ` — ${lead.rest}`
+										: ""}
 								{:else}
-									{g.unsure?.length ?? 0} it's not so sure about
-								{/if}
-								→ <b>{group_title(g)}</b>
-								{#if g.why}<span class="detail"> · {g.why}</span>{/if}
-								{#if g.count && g.unsure?.length}
-									<span class="detail">
-										· and {g.unsure.length} it's not so sure about
-									</span>
+									{#if g.count}
+										{g.count.toLocaleString()}
+										{g.count === 1 ? "file" : "files"}
+									{:else}
+										{g.unsure?.length ?? 0} it's not so sure about
+									{/if}
+									→ <b>{group_title(g)}</b>
+									{#if g.why}<span class="detail"> · {g.why}</span>{/if}
+									{#if g.count && g.unsure?.length}
+										<span class="detail">
+											· and {g.unsure.length} it's not so sure about
+										</span>
+									{/if}
 								{/if}
 							</div>
 							<div class="acts">
-								{#if g.count}
+								{#if g.count && !is_question(g)}
 									<button
 										disabled={busy}
 										on:click={() =>
@@ -262,6 +342,49 @@
 								</button>
 							</div>
 						</div>
+
+						{#if is_question(g)}
+							{@const a = answer_of(g.batch)}
+							<!-- The one question, and the one answer. A year is enough;
+							     the picker is there for anyone who has the day. -->
+							<form class="ask" on:submit|preventDefault={() => accept_roll(g)}>
+								<p class="question">
+									{group_title(g)}
+									{#if g.when_guess}
+										<span class="detail">— {g.when_guess}, I'd guess</span>
+									{/if}
+								</p>
+								<div class="fields">
+									<input
+										class="when"
+										type="text"
+										placeholder={WHEN_HINT}
+										aria-label="When"
+										value={a.when}
+										on:input={(e) => set_answer(g.batch, { when: e.target.value })}
+									/>
+									<input
+										class="pick"
+										type="date"
+										aria-label="Or pick the day"
+										title="Or pick the day"
+										on:change={(e) =>
+											e.target.value && set_answer(g.batch, { when: e.target.value })}
+									/>
+									<input
+										class="note"
+										type="text"
+										placeholder="Say a word about them, if you like — I'll remember it"
+										aria-label="A word about them"
+										value={a.text}
+										on:input={(e) => set_answer(g.batch, { text: e.target.value })}
+									/>
+									<button type="submit" disabled={busy || !when_of(a.when)}>
+										That's when
+									</button>
+								</div>
+							</form>
+						{/if}
 
 						{#if open}
 							<div class="rows" transition:slide>
@@ -411,8 +534,9 @@
 								{/each}
 								{#if hidden}
 									<p class="detail more">
-										…and {hidden.toLocaleString()} more like these — File them takes
-										those too.
+										…and {hidden.toLocaleString()} more like these — {is_question(g)
+											? "That's when"
+											: "File them"} takes those too.
 									</p>
 								{/if}
 							</div>
@@ -539,6 +663,43 @@
 		white-space: normal;
 		overflow-wrap: anywhere;
 		line-height: 1.35;
+	}
+	/* The question's form: its own row under the head, the fields wrapping
+	   so a phone gets the date on one line and the note on the next. */
+	.ask {
+		padding: 0.5em 0.7em 0.6em;
+		border-top: 1px solid var(--border);
+	}
+	.question {
+		margin: 0 0 0.4em;
+		font-weight: bold;
+	}
+	.question .detail {
+		font-weight: normal;
+	}
+	.fields {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.4em;
+	}
+	.fields input {
+		margin: 0;
+	}
+	.fields .when {
+		width: 9em;
+	}
+	.fields .pick {
+		width: auto;
+	}
+	.fields .note {
+		flex: 1 1 16em;
+		min-width: 0;
+	}
+	.fields button {
+		margin: 0;
+		flex: none;
+		white-space: nowrap;
 	}
 	.rows {
 		padding: 0 0.7em 0.5em;

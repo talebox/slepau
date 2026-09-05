@@ -20,6 +20,7 @@
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import { navigate } from "routing";
+	import { fetchE } from "@utils/network";
 	import { at } from "./base";
 	import { create_album, album_path } from "./albums";
 	import LensBar from "./LensBar.svelte";
@@ -279,6 +280,20 @@
 	let t_shown_undated = false;
 	/** Answers landing after another ask started are dropped. */
 	let t_stamp = 0;
+	/**
+	 * The librarian's questions about what's on the shelf: rolls that came
+	 * in together with no date (`/lanli/proposals`, `kind: "question"`).
+	 * Asked when the undated listing shows; one line each, answered on the
+	 * filing page. No librarian, no lines.
+	 */
+	let t_asks = [];
+	const t_load_asks = () =>
+		fetchE("/lanli/proposals")
+			.then((r) => r.json())
+			.then((v) => {
+				t_asks = Array.isArray(v) ? v.filter((g) => g?.kind === "question") : [];
+			})
+			.catch(() => (t_asks = []));
 	/** Hashes whose thumb answered "nothing to show" (a 204, a failed
 	 * build): those cells keep their glyph. Reassigned to tell Svelte. */
 	let no_thumb = new Set();
@@ -310,6 +325,8 @@
 				t_next = page.next;
 				t_undated_count = page.undated_count;
 				t_shown_undated = und;
+				if (und) t_load_asks();
+				else t_asks = [];
 			};
 			// The answer may land after a hop to the gallery — apply quietly then
 			if ($lens$ === "timeline") {
@@ -665,6 +682,22 @@
 		</p>
 	{/if}
 
+	<!-- The undated shelf's questions: a roll the librarian noticed, one
+	     line each, answered on the filing page — a plain in-island link
+	     (`at`), the way Details' spots link, never `navigate()` alone. -->
+	{#if $lens$ === "timeline" && t_shown_undated}
+		{#each t_asks as g (g.batch)}
+			<a class="librarian-line roll-line" href={at("/filing")} transition:slide={{ duration: 150 }}>
+				<span>
+					{g.count ?? g.rows?.length ?? 0} of these came in together{g.when_guess
+						? `, and look like the ${g.when_guess}`
+						: ""}. When was this?
+				</span>
+				<span class="roll-go">Say when →</span>
+			</a>
+		{/each}
+	{/if}
+
 	<!-- Justified rows: each cell's width is its aspect ratio × the row height
 	     (flex-basis), and rows fill the container because every cell grows in
 	     proportion to that same ratio — one scale factor per row, so the row
@@ -896,6 +929,21 @@
 	.librarian-line {
 		margin: 2px 4px 6px;
 		font-size: 0.85em;
+		color: var(--text-muted);
+	}
+	/* A question is a door, not a whisper: the line's own colour, a hand. */
+	.roll-line {
+		display: flex;
+		gap: 0.6em;
+		align-items: baseline;
+		color: var(--text-main);
+		text-decoration: none;
+	}
+	.roll-line:hover {
+		text-decoration: underline;
+	}
+	.roll-go {
+		flex: none;
 		color: var(--text-muted);
 	}
 	.flow {

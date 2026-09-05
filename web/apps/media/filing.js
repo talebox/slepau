@@ -13,17 +13,39 @@
  * 4. Every door answers the journal seqs it wrote; those are the undo:
  *    `POST /media/tree/undo {seqs}`, then `POST /lanli/proposals/undone`
  *    so the librarian remembers it was wrong.
+ *
+ * A group can also be a QUESTION (`kind: "question"`): a roll — files
+ * that came in together with no date — where the librarian asks one
+ * thing ("When was this?") instead of proposing a place. The answer is
+ * a date (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`) and maybe a word; the ops
+ * that come back are `taken` doors (`PATCH /media/media/{id}`), and the
+ * undo is the `undo_ops` the same reply carries — no journal seqs.
  */
+
+/** Whether a group asks instead of proposing. */
+export const is_question = (group) => group?.kind === "question"
+
+/** The rows one group holds: the sure count plus the unsure tail. */
+const group_rows = (g) =>
+	(g?.count ?? (is_question(g) ? (g?.rows?.length ?? 0) : 0)) +
+	(g?.unsure?.length ?? 0)
 
 /** Open rows across groups — the strip's badge count. */
 export const open_count = (groups = []) =>
-	(Array.isArray(groups) ? groups : []).reduce(
-		(n, g) => n + (g.count ?? 0) + (g.unsure?.length ?? 0),
-		0,
-	)
+	(Array.isArray(groups) ? groups : []).reduce((n, g) => n + group_rows(g), 0)
 
-/** What a group calls itself — the place it files to; causes don't show. */
+/** Open rows split by what the librarian wants: `files` to file, `asks` about. */
+export const split_count = (groups = []) => {
+	const list = Array.isArray(groups) ? groups : []
+	return {
+		files: open_count(list.filter((g) => !is_question(g))),
+		asks: open_count(list.filter(is_question)),
+	}
+}
+
+/** What a group calls itself — the place it files to, or the question it asks. */
 export const group_title = (group) => {
+	if (is_question(group)) return String(group.question ?? "When was this?")
 	if (group?.to) return String(group.to)
 	const b = group?.batch ?? ""
 	if (b === "dates") return "by the day they were taken"
@@ -31,30 +53,98 @@ export const group_title = (group) => {
 	return b
 }
 
-/** The home strip's one line; empty string when there's nothing to say. */
+/**
+ * The home strip's one line; empty string when there's nothing to say.
+ * Filing alone wants; a question alone asks; both, it wants and asks.
+ */
 export const strip_line = (groups) => {
-	const n = open_count(groups)
-	if (!n) return ""
-	const files = n === 1 ? "file" : "files"
-	return `The librarian wants to file ${n.toLocaleString()} ${files} — look?`
+	const { files, asks } = split_count(groups)
+	if (!files && !asks) return ""
+	const plural = (n) => (n === 1 ? "file" : "files")
+	if (!files)
+		return `The librarian has a question about ${asks.toLocaleString()} ${plural(asks)} — look?`
+	const want = `The librarian wants to file ${files.toLocaleString()} ${plural(files)}`
+	return asks ? `${want} and has a question — look?` : `${want} — look?`
 }
+
+/**
+ * A roll's headline, out of the librarian's `why`: it opens with
+ * "27 scans came in together — …", so the page bolds the count and its
+ * noun and keeps the rest, instead of saying the sentence twice. A `why`
+ * shaped any other way keeps the group's count, "files", and all of it.
+ */
+export const roll_lead = (group) => {
+	const why = String(group?.why ?? "")
+	const m = why.match(/^\s*(\d[\d,.]*)\s+(\S+)\s+came in together\s*(?:[—–\-;:,]\s*)?/u)
+	if (m) return { n: m[1], noun: m[2], rest: why.slice(m[0].length) }
+	const n = group?.count ?? group?.rows?.length ?? 0
+	return { n: n.toLocaleString(), noun: n === 1 ? "file" : "files", rest: why }
+}
+
+/** What the date field suggests — a year is enough, a month is nicer. */
+export const WHEN_HINT = "1999, or 1999-07"
+
+/**
+ * A typed date, tidied: `1999`, `1999-7`, `1999/07/04` → `1999`,
+ * `1999-07`, `1999-07-04` — the three shapes the accept door takes.
+ * `null` when it isn't one (a word, a 13th month, a February 30th).
+ */
+export const when_of = (text) => {
+	const m = String(text ?? "")
+		.trim()
+		.match(/^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$/)
+	if (!m) return null
+	const [, y, mo, d] = m
+	if (mo === undefined) return y
+	const month = Number(mo)
+	if (month < 1 || month > 12) return null
+	const mm = String(month).padStart(2, "0")
+	if (d === undefined) return `${y}-${mm}`
+	const day = Number(d)
+	const days = new Date(Date.UTC(Number(y), month, 0)).getUTCDate()
+	if (day < 1 || day > days) return null
+	return `${y}-${mm}-${String(day).padStart(2, "0")}`
+}
+
+/** The accept body for a roll: the date, and the note only when there is one. */
+export const roll_answer = (batch, when, text = "") => {
+	const date = when_of(when)
+	if (!date) return null
+	const note = String(text ?? "").trim()
+	return { batch, answer: note ? { date, text: note } : { date } }
+}
+
+/** What the page says once a roll is dated. */
+export const dated_line = ({ dated = 0, skipped = [] } = {}) =>
+	`Dated ${dated} — they're on the timeline now.` +
+	(skipped.length ? ` ${skipped.length} wouldn't take it.` : "")
 
 /** A mkdir hitting an existing folder is the goal, not a failure. */
 export const shrug = (op, error) =>
 	op?.door === "mkdir" && String(error).includes("already there")
 
 /**
- * Runs an accept's ops in order with `post(path, body)` (a fetchJson-ish
- * promise of the parsed answer). Answers `{filed, skipped, seqs}`: how
- * many entries gained a name, what refused (with the server's own
- * sentence), and the journal seqs — the undo's handle.
+ * Runs an accept's ops in order: a `tree/*` door through `post(path,
+ * body)` (a fetchJson-ish promise of the parsed answer), a `taken` door
+ * through `patch(path, body)` — `PATCH /media/media/{id}`, the date
+ * itself. Answers `{filed, dated, skipped, seqs}`: how many entries
+ * gained a name, how many a date, what refused (with the server's own
+ * sentence), and the journal seqs — a filing's undo handle (a roll's
+ * undo is its own op list, run through here again).
  */
-export async function run_ops(ops = [], post) {
+export async function run_ops(ops = [], post, patch) {
 	let filed = 0
+	let dated = 0
 	const skipped = []
 	let seqs = []
 	for (const op of ops) {
 		try {
+			if (op.door === "taken") {
+				if (!patch) throw new Error("no way to date it from here")
+				await patch(`/media/media/${op.media}`, op.body)
+				dated++
+				continue
+			}
 			const done = await post(`/media/tree/${op.door}`, op.body)
 			if (op.door === "link") filed++
 			seqs = seqs.concat(done?.seqs ?? [])
@@ -62,7 +152,7 @@ export async function run_ops(ops = [], post) {
 			if (!shrug(op, e)) skipped.push({ op, said: String(e) })
 		}
 	}
-	return { filed, skipped, seqs }
+	return { filed, dated, skipped, seqs }
 }
 
 /**

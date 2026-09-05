@@ -1,9 +1,10 @@
 # lanli — the librarian
 
-> **Status: built, L0 through L5** — `slepau/lanli/src/{rules,sweep,
-> clusters,vectors,tier2,tier4,proposals}.rs`, the facet and nudge doors
-> in `socket.rs`, the proposals doors in `ends.rs`; port 4009, `node =
-> true`, front-routed (`config/routes.toml`). Gated by
+> **Status: built, L0 through L5, plus the look** — `slepau/lanli/src/
+> {rules,sweep,clusters,vectors,tier2,tier4,proposals,look,told,search}.rs`,
+> the facet and nudge doors in `socket.rs`, the proposals, told and search
+> doors in `ends.rs`; port 4009, `node = true`, front-routed
+> (`config/routes.toml`). Gated by
 > `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs`. Kept as the
 > record of why.
 
@@ -47,9 +48,10 @@ disk is an inconvenience, never a loss.
   gateway and tools; lanli sends its own requests to a configured URL
   (the plan's words: a config-level choice, watched). It borrows
   tavla's *pattern*, not tavla's process.
-- **Not search.** It feeds search — the embedding space and the facts
-  are the index's raw material — but the query door and ranking are
-  the front door's story.
+- **Not the search box.** It answers `GET /search` over what it knows
+  in words (the section below) — plain ranking over facts, captions
+  and told text, scoped to the asker; the embedding-backed,
+  cross-service search stays the front door's story.
 
 A useful corollary: **a lanli with no model configured is still
 useful.** Tiers 0–1 and the name-stem clusters are deterministic;
@@ -69,7 +71,7 @@ conversations. v1 is about the attic, and the attic is
 content-addressed, so v1 is hash-first with the id column present and
 empty.
 
-Four tables:
+Five tables:
 
 ```
 facts:      BlobHash → { kind, date (+ source: exif|name|mtime),
@@ -81,6 +83,7 @@ vectors:    per model: flat f16 file, mmap'd; BlobHash → offset beside it
 proposals:  ProposalId → { subjects: [entry], to: "tree/…", confidence,
                            evidence: InputHash, state: open|accepted|dismissed,
                            by, when }
+told:       ToldId → { b3s: [BlobHash], text, by, when }   — a person's words
 ```
 
 - **`facts`** — the deterministic tier's output, one row per unique
@@ -96,6 +99,8 @@ proposals:  ProposalId → { subjects: [entry], to: "tree/…", confidence,
 - **`vectors`** — never in the savefile. A flat file per model,
   append-only, mmap'd for scan; the offset map rides the savefile.
 - **`proposals`** — the M5 seam's state, below.
+- **`told`** — what people said, in their words; the one table nothing
+  can re-derive ("The look, told facts and search", below).
 
 **Persistence: the savefile pattern carries v1, with the numbers
 stated.** The anchor's lesson was "2M records need journal-shaped
@@ -267,6 +272,79 @@ scans, not a vector DB — 300k × 384-d dot products is a coffee-break
 batch job on household hardware, and "one embedding space, computed
 once, hash-cached" already has its second customer named in the
 anchor's seam census: tavla retrieval.
+
+## The look, told facts and search
+
+Three powers on top of the tiers, all built and gated
+(`slepau/lanli/src/{look,told,search}.rs`, the doors in `ends.rs`,
+`slepau/talebox/tests/it/lanli.rs`): the librarian **looks** at photos,
+**remembers** what people tell it, and **answers** searches in a
+person's own words.
+
+**The look.** Every image content is shown once to the household's
+small multimodal model (`UPSTREAM_SMALL_URL`, the same box tier 2
+dials) — as the JPEG thumb media renders for it, never the original:
+
+```
+GET {media}/librarian/thumb/{b3}?max=800   → image/jpeg
+    service token, like the byte lease; 415 not a picture, 404 unknown
+```
+
+The thumb rides the chat request as a `data:image/jpeg;base64,…`
+content part. **JPEG, never WebP:** the llama.cpp image loader can't
+decode WebP and hallucinates silently (verified) — media's door is
+JPEG by contract and lanli refuses any other content type rather than
+look through it. The prompt is versioned (`LOOK_VERSION`), the reply
+strict JSON — `{caption, tags ≤8, people, text, when: YYYY|YYYYs,
+kind: photo|screenshot|document|scan|art|other}` — one fence
+tolerated, every loose field dropped rather than guessed, no caption a
+named refusal. Cached under blake3(`LOOK_VERSION` ‖ b3): the input
+*is* the picture, so one look is forever, on any machine. Refusals are
+named: 415 and a thumb over 2 MB are final; a missing thumb (404), the
+wrong type or a rambling reply cool off and are asked again. Budgeted
+at `LOOK_BUDGET` looks per sweep (default 64) — curated before kept,
+newest `created` first, the nudge ahead of all — metered to vreji as
+`lanli_look` beside `lanli_tier2`, and shown in `status`
+(`last_pass.look_*`). No `UPSTREAM_SMALL_URL`, zero looks, silently.
+
+What the model saw rides `facts` — `caption`, `tags`, `seen_text`,
+`people`, `when_guess`, `look_kind`, each skipped when empty — refilled
+from the cache on every sweep's derive, so a dropped savefile and a
+re-sweep rebuild them. The facet leaf carries `caption`. media's feed
+grew two columns lanli reads too: `taken {ts, confidence:
+exif|name|told}` (an EXIF- or person-confidence date counts as the
+header's) and `tier: curated|kept` (the look's order).
+
+**Told facts** — the fourth dataset, and the one thing here that is
+**not regenerable**: what a person said about content, in their words.
+Nobody can re-derive "grandma's lake trip" from bytes, so it rides the
+savefile whole, sealed with the rest.
+
+```
+POST   /told         {b3s, text ≤2000}  → {id, b3s, text, by, when}
+GET    /told?b3=<b3>                    → [rows]
+DELETE /told/{id}                       → {id}   (the author only)
+```
+
+All three take the asker's own token and are scoped: you may only tell
+about content you own — the rest of a request's hashes are dropped
+quietly, none left is a 400; reads answer only what you own; a row
+comes back only to whoever said it (403 otherwise, 404 when gone). Told
+rows ride the facet leaf as `told: [{text, by, when}]`.
+
+**Search** — plain, and honest about it:
+
+```
+GET /search?q=<words>&limit=50   → [{media, b3, name, caption, score}]
+```
+
+Your contents, ranked by case-insensitive word-prefix match over the
+name, the caption, the tags, the readable text, what people told it and
+the labels; every word must land somewhere; a hit in a told text or
+the caption outranks a hit in the name — the name is what a machine
+said, those are what the picture *is*. Empty `q` is a 400. Logged as
+`lanli_search`. No embeddings yet: tier 3's vectors may join the
+ranking later; the door's shape stays.
 
 ## The wire — how lanli hears
 

@@ -92,6 +92,15 @@ struct ProbeIn {
 	taken: Option<u64>,
 }
 
+/// media's own verdict on when a picture was taken: the EXIF header, the
+/// name, or what a person told it.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TakenIn {
+	ts: i64,
+	confidence: String,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct FactsRowIn {
@@ -104,6 +113,23 @@ struct FactsRowIn {
 	created: u64,
 	probe: Option<ProbeIn>,
 	owners: BTreeSet<String>,
+	taken: Option<TakenIn>,
+	/// `curated` (missing means curated) or `kept`.
+	tier: String,
+}
+
+impl FactsRowIn {
+	/// A taken date the rules may trust as the header's: the probe's, else
+	/// media's row-level one when it came from EXIF or a person.
+	fn taken(&self) -> Option<u64> {
+		self.probe.as_ref().and_then(|p| p.taken).or_else(|| {
+			self
+				.taken
+				.as_ref()
+				.filter(|t| t.ts > 0 && matches!(t.confidence.as_str(), "exif" | "told"))
+				.map(|t| t.ts as u64)
+		})
+	}
 }
 
 #[derive(Deserialize, Default)]
@@ -326,7 +352,7 @@ fn derive(
 			dirs,
 			mime: &row.mime,
 			probe_kind: row.probe.as_ref().map(|p| p.kind.as_str()),
-			taken: row.probe.as_ref().and_then(|p| p.taken),
+			taken: row.taken(),
 			mtime_secs: mtime / 1_000_000_000,
 		});
 		out.insert(row.b3.clone(), Facts {
@@ -341,6 +367,9 @@ fn derive(
 			mtime,
 			owners: row.owners.clone(),
 			rules: verdict.rules,
+			created: row.created,
+			kept: row.tier == "kept",
+			..Default::default()
 		});
 	}
 	out
@@ -355,8 +384,11 @@ async fn sweep_once(
 	let start = std::time::Instant::now();
 	let rows = fetch_facts(client, base).await?;
 	let (spots, dirs, files, hidden) = walk_tree(client, base).await?;
-	let new = derive(&rows, &spots, &hidden);
+	let mut new = derive(&rows, &spots, &hidden);
 	let mut db = db.write().unwrap();
+	// What the model saw rides the facts, refilled from the cache on every
+	// derive — a dropped savefile and a re-sweep rebuild the captions
+	db.fill_looks(&mut new);
 	let changed = db.replace_facts(new);
 	db.set_dirs(dirs);
 	let stats = SweepStats {
@@ -450,6 +482,17 @@ pub async fn sweep_service(
 								p.tier2_hits,
 								p.tier2_refusals,
 								p.tier2_budget,
+								0,
+							]);
+						}
+						if p.look_calls + p.look_hits + p.look_refusals > 0 {
+							// The look's meter: photos shown, cache hits,
+							// refusals, budget
+							log_node("lanli_look", [
+								p.look_calls,
+								p.look_hits,
+								p.look_refusals,
+								p.look_budget,
 								0,
 							]);
 						}
@@ -581,6 +624,7 @@ mod tests {
 				taken: Some(t),
 			}),
 			owners: ["anna".to_string()].into(),
+			..Default::default()
 		}
 	}
 
@@ -636,6 +680,31 @@ mod tests {
 
 		// Pure: the same join again is byte-identical
 		assert_eq!(facts, derive(&rows, &spots, &HashSet::new()));
+	}
+
+	#[test]
+	fn medias_own_taken_and_tier_ride_the_row() {
+		// No probe, but media says EXIF dated it — the rules trust that
+		let mut row = facts_row("ee", "shot.jpg", "image/jpeg", None);
+		row.taken = Some(TakenIn {
+			ts: JULY4 as i64,
+			confidence: "exif".into(),
+		});
+		row.tier = "kept".into();
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let e = &facts[&"ee".to_string()];
+		assert_eq!((e.date, e.source), (JULY4, rules::DateSource::Exif));
+		assert!(e.kept);
+		assert_eq!(e.created, 1_600_000_000);
+		// A name-confidence taken isn't a header: the name rule owns that
+		let mut row = facts_row("ff", "IMG_0001.jpg", "image/jpeg", None);
+		row.taken = Some(TakenIn {
+			ts: JULY4 as i64,
+			confidence: "name".into(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		assert_eq!(facts[&"ff".to_string()].source, rules::DateSource::Mtime);
+		assert!(!facts[&"ff".to_string()].kept, "missing tier is curated");
 	}
 
 	#[test]

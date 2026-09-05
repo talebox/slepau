@@ -15,6 +15,9 @@
 //!   never a made-up label.
 //! - **`vectors`** — the offset maps only. The floats live in the flat
 //!   f16 sidecars (`crate::vectors`), never in the savefile.
+//! - **`told`** — what people said about content, in their words
+//!   (`crate::told`). The one dataset here that is NOT regenerable; it
+//!   rides the savefile whole.
 //! - **the facet index, dirs, labels and clusters** — derived, never
 //!   persisted: dropping the savefile and re-sweeping (plus one semantic
 //!   pass over the cache) rebuilds identical facets from views alone.
@@ -30,8 +33,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+	look::{self, Look},
 	proposals::{Proposal, State},
 	rules::{DateSource, year_month},
+	told::Told,
 };
 
 /// A full blake3, lowercase hex.
@@ -66,6 +71,46 @@ pub struct Facts {
 	/// Provenance: the rule names that fired.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub rules: Vec<String>,
+	/// media's record creation, seconds — the look's "newest first".
+	#[serde(skip_serializing_if = "is_zero")]
+	pub created: u64,
+	/// media's `kept` tier (the attic's bulk) — the look takes curated
+	/// content first.
+	#[serde(skip_serializing_if = "is_false")]
+	pub kept: bool,
+	// ── the look (`crate::look`) — filled from the judgment cache on every
+	// derive, so a re-sweep rebuilds them; empty until the model has seen it
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub caption: String,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub tags: Vec<String>,
+	/// Readable text in the picture.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub seen_text: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub people: Option<u32>,
+	/// `YYYY` or `YYYYs`, from visual cues alone — a guess, named as one.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub when_guess: String,
+	/// photo, screenshot, document, scan, art, other — what the model saw.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub look_kind: String,
+}
+
+fn is_zero(v: &u64) -> bool { *v == 0 }
+fn is_false(v: &bool) -> bool { !v }
+
+impl Facts {
+	/// Fills the look fields from one look, clearing them from `None`.
+	pub fn set_look(&mut self, look: Option<&crate::look::Look>) {
+		let look = look.cloned().unwrap_or_default();
+		self.caption = look.caption;
+		self.tags = look.tags;
+		self.seen_text = look.text.unwrap_or_default();
+		self.people = look.people;
+		self.when_guess = look.when.unwrap_or_default();
+		self.look_kind = look.kind.unwrap_or_default();
+	}
 }
 
 /// One model-output cache row — the doc's shape. `output` is either the
@@ -187,6 +232,12 @@ pub struct PassStats {
 	pub tier4_calls: u64,
 	pub tier4_hits: u64,
 	pub tier4_refusals: u64,
+	/// The look — photos shown to the small model: the per-sweep cap, the
+	/// calls made, the cache's free answers, the named refusals.
+	pub look_budget: u64,
+	pub look_calls: u64,
+	pub look_hits: u64,
+	pub look_refusals: u64,
 	/// Proposals emitted (fresh rows) by this pass's derivation.
 	pub proposals: u64,
 	pub ms: u64,
@@ -217,6 +268,9 @@ pub struct DB {
 	/// re-derived every pass, but a human's answers (accepted, dismissed,
 	/// undone) are the one thing here that isn't derivable.
 	proposals: BTreeMap<String, Proposal>,
+	/// What people said (`crate::told`), by id. Rides the savefile — the
+	/// one table here nothing could ever re-derive.
+	told: BTreeMap<String, Told>,
 	pub last_sweep: Option<SweepStats>,
 	pub last_pass: Option<PassStats>,
 }
@@ -257,6 +311,79 @@ impl DB {
 	}
 
 	pub fn proposals_len(&self) -> usize { self.proposals.len() }
+
+	// ── told (the table; `crate::told` holds the doors' logic) ─────────
+
+	pub(crate) fn told(&self) -> &BTreeMap<String, Told> { &self.told }
+
+	pub(crate) fn told_mut(&mut self) -> &mut BTreeMap<String, Told> { &mut self.told }
+
+	/// Tier 2's rendered labels, label → members (`crate::search` reads them).
+	pub(crate) fn labels(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.labels }
+
+	// ── the look ───────────────────────────────────────────────────
+
+	/// The cached look for one content, when the model has seen it.
+	pub fn look_of(&self, b3: &str) -> Option<Look> {
+		self.judgments.get(&look::input_hash(b3))?.look()
+	}
+
+	/// Fills a derivation's look fields from the cache — called on every
+	/// sweep before the diff, so a re-sweep rebuilds captions from the
+	/// cache and an unchanged corpus stays unchanged.
+	pub fn fill_looks(&self, facts: &mut BTreeMap<B3, Facts>) {
+		for (b3, f) in facts.iter_mut() {
+			if f.kind == "image" {
+				f.set_look(self.look_of(b3).as_ref());
+			}
+		}
+	}
+
+	/// Re-fills every image's look fields from the cache — the pass calls
+	/// it after new looks land, so captions show without waiting for the
+	/// next sweep. Answers whether any row changed.
+	pub fn adopt_looks(&mut self) -> bool {
+		let mut changed = false;
+		let looks: Vec<(B3, Option<Look>)> = self
+			.facts
+			.iter()
+			.filter(|(_, f)| f.kind == "image")
+			.map(|(b3, _)| (b3.clone(), self.look_of(b3)))
+			.collect();
+		for (b3, look) in looks {
+			let Some(f) = self.facts.get_mut(&b3) else {
+				continue;
+			};
+			let mut next = f.clone();
+			next.set_look(look.as_ref());
+			if next != *f {
+				*f = next;
+				changed = true;
+			}
+		}
+		changed
+	}
+
+	/// The look's queue: images the model hasn't seen — curated before
+	/// kept, newest `created` first, hash as the tie. Cloned on purpose:
+	/// the caller looks over the network and must not sit on the lock.
+	pub fn look_candidates(&self) -> Vec<B3> {
+		let mut out: Vec<(&B3, &Facts)> = self
+			.facts
+			.iter()
+			.filter(|(b3, f)| {
+				f.kind == "image" && !f.owners.is_empty() && self.look_of(b3).is_none()
+			})
+			.collect();
+		out.sort_by(|a, b| {
+			a.1
+				.kept
+				.cmp(&b.1.kept)
+				.then(b.1.created.cmp(&a.1.created))
+				.then(a.0.cmp(b.0))
+		});
+		out.into_iter().map(|(b3, _)| b3.clone()).collect()
+	}
 
 	/// Open rows — the inbox's badge count, before scoping.
 	pub fn proposals_open(&self) -> usize {
@@ -527,13 +654,22 @@ impl DB {
 				} else {
 					quint_suffixed(name, b3)
 				};
-				out.push(json!({
+				let mut leaf = json!({
 					"name": name,
 					"b3": b3,
 					"media": f.media,
 					"size": f.size,
 					"mtime": f.mtime,
-				}));
+				});
+				// What the look saw and what people said ride the leaf
+				if !f.caption.is_empty() {
+					leaf["caption"] = json!(f.caption);
+				}
+				let told: Vec<Value> = self.told_for(user, b3).iter().map(|t| t.leaf()).collect();
+				if !told.is_empty() {
+					leaf["told"] = Value::Array(told);
+				}
+				out.push(leaf);
 			}
 		}
 		out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -573,6 +709,8 @@ pub struct DBStats {
 	/// Open proposals, household-wide — the honest count; the per-user
 	/// inbox scopes its own.
 	proposals_open: usize,
+	/// Things people told the librarian, household-wide.
+	told: usize,
 	last_sweep: Option<SweepStats>,
 	/// The budget and the meter — the semantic pass's honesty row.
 	last_pass: Option<PassStats>,
@@ -586,6 +724,7 @@ impl From<&DB> for DBStats {
 			clusters: db.clusters.len(),
 			labels: db.labels.len(),
 			proposals_open: db.proposals_open(),
+			told: db.told.len(),
 			last_sweep: db.last_sweep,
 			last_pass: db.last_pass,
 		}
@@ -597,7 +736,7 @@ impl From<&DB> for DBStats {
 /// rebuilt on load and by the next sweep + pass. Of the vectors, only the
 /// offset maps ride; the floats stay in the flat sidecars. Proposals ride
 /// whole: the open set is re-derived anyway, but the human's answers are
-/// the one non-derivable thing here.
+/// non-derivable. So is everything people told it.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct DBData {
@@ -606,6 +745,7 @@ struct DBData {
 	judgments: BTreeMap<B3, Judgment>,
 	vectors: BTreeMap<String, VecIndex>,
 	proposals: BTreeMap<String, Proposal>,
+	told: BTreeMap<String, Told>,
 }
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
@@ -614,6 +754,7 @@ impl From<DBData> for DB {
 			judgments: data.judgments,
 			vectors: data.vectors,
 			proposals: data.proposals,
+			told: data.told,
 			..Default::default()
 		};
 		db.rebuild_index();
@@ -623,11 +764,12 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 3,
+			format: 4,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
 			proposals: db.proposals.clone(),
+			told: db.told.clone(),
 		}
 	}
 }

@@ -26,6 +26,12 @@
 //! OpenAI-shaped stub (canned strict-JSON labels, fixture embeddings) the
 //! env points `LANLI_UPSTREAM_SMALL_URL`/`LANLI_UPSTREAM_URL` at. The
 //! byte lease is media's real door; only the model is canned.
+//!
+//! The third is **the look, told facts and search** (docs/lanli.md, the
+//! section of that name): one real picture through the real pipeline,
+//! media's real JPEG thumb door, the multimodal model canned — the
+//! caption lands on the leaf, search finds it in the model's words and
+//! then in the person's own, and the second sweep spends nothing.
 
 use std::{
 	fs,
@@ -42,7 +48,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	ingest::{dacru_at, hostname, put, set_mtime, sign_in},
-	node::{self, Node, Spawn, drain, poll},
+	node::{self, Node, Spawn, drain, poll, request},
 	tmp::TmpDir,
 };
 
@@ -243,6 +249,22 @@ pub(crate) const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0];
 // a *whole* 1×1 PNG, and that stays with the fixture.
 pub(crate) const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
+/// One whole one-pixel PNG — a picture media can actually render a thumb
+/// of, which is what the look needs (`magic` junk decodes to nothing).
+/// `exit_readable` keeps the same bytes for its own gate; here they are
+/// the *input*, there they are what must come back out.
+const PIXEL: &[u8] = &[
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+	0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+	0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+	0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// What the canned multimodal model says about any picture — a real reply
+/// from the household's small model, verbatim (docs/lanli.md).
+const LOOKED: &str = r#"{"caption": "A paddle boat floats on a lake in front of a bridge in a park.", "tags": ["lake","bridge","paddle boat","park","trees","people","water","nature"], "people": 30, "text": null, "when": "1990s", "kind": "photo"}"#;
+
 // ── the gate ────────────────────────────────────────────────────────────
 
 #[test]
@@ -428,9 +450,11 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 #[derive(Default)]
 struct Stub {
 	/// `/v1/chat/completions` calls, split by the model named in the body
-	/// — tier 2 asks the small one, tier 4 the big one.
+	/// — tier 2 asks the small one, tier 4 the big one — and the look's,
+	/// which carry a picture and are counted apart.
 	small_calls: AtomicUsize,
 	big_calls: AtomicUsize,
+	look_calls: AtomicUsize,
 	/// The biggest single `/v1/embeddings` input, bytes — the byte lease's
 	/// cap, observed from the model's side of the wire.
 	embed_calls: AtomicUsize,
@@ -446,7 +470,19 @@ async fn stub_chat(
 	axum::Json(body): axum::Json<Value>,
 ) -> axum::Json<Value> {
 	let user = body["messages"][1]["content"].as_str().unwrap_or_default();
-	let content = if body["model"] == json!("household-big") {
+	let content = if body["messages"][1]["content"].is_array() {
+		// A picture rides as a content part: the look. It must be a JPEG
+		// data URL — the one format the real model reads honestly.
+		let url = body["messages"][1]["content"][1]["image_url"]["url"]
+			.as_str()
+			.unwrap_or_default();
+		assert!(
+			url.starts_with("data:image/jpeg;base64,"),
+			"the look sends JPEG, never anything else: {url:.40}"
+		);
+		stub.look_calls.fetch_add(1, Ordering::SeqCst);
+		LOOKED
+	} else if body["model"] == json!("household-big") {
 		stub.big_calls.fetch_add(1, Ordering::SeqCst);
 		stub.big_saw.lock().unwrap().push_str(user);
 		r#"{"label": "paperwork/receipts", "confidence": 0.8, "reason": "Reads like a till receipt."}"#
@@ -634,4 +670,210 @@ fn tiers_two_and_four_judge_live_within_the_budget() {
 		json!(10),
 		"nine labeled files + the residue, every one an answerable row: {status}"
 	);
+}
+
+// ── the look, told facts and search ───────────────────────────────
+
+/// One authenticated call at the librarian's own door.
+fn door(
+	librarian: &Lanli,
+	method: &str,
+	path: &str,
+	body: Option<&str>,
+	cookie: &str,
+) -> (u16, Value) {
+	let (status, text) = request(librarian.port, method, path, body, Some(cookie));
+	(status, node::json(&text))
+}
+
+/// The librarian's eyes and memory, live (docs/lanli.md, "The look, told
+/// facts and search"): one real picture through the real pipeline — dacru
+/// → media → lanli — media's real JPEG thumb door, the small model canned.
+/// What must hold:
+///
+/// - the look lands: the facet leaf carries the model's caption;
+/// - search answers in the model's words (`paddle`), then — after `POST
+///   /told` — in the person's own (`grandma`), and the person's words
+///   outrank the model's;
+/// - told rows read back, scope to their owner, and only the author takes
+///   one back;
+/// - a second sweep spends nothing: seen once, cached forever.
+#[test]
+fn the_look_remembers_and_answers_in_your_words() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (stub, upstream) = stub_upstream(&rt);
+
+	let box_ = Spawn::new("lanli", "look").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "look_home");
+	let mut librarian =
+		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
+			"LANLI_UPSTREAM_SMALL_URL",
+			upstream.clone(),
+		)]);
+
+	// One real picture, ingested exactly as a human would
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The look lands on the leaf — an eventually: probe, thumb, a sweep
+	let settled = poll(SETTLE, Duration::from_millis(500), || {
+		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		let leaf = images["files"]
+			.as_array()?
+			.iter()
+			.find(|f| f["b3"] == json!(b3))?
+			.clone();
+		leaf["caption"].as_str()?;
+		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
+		Some((leaf, status))
+	});
+	let Some((leaf, status)) = settled else {
+		let status = ask(&rt, librarian.port, &cookie, "status").unwrap_or_default();
+		librarian.child.kill().ok();
+		panic!(
+			"the look never landed (is media's /librarian/thumb door there?).\n— status —\n{status}\n— lanli said —\n{}\n— the box said —\n{}",
+			librarian.out.lock().unwrap(),
+			box_.output()
+		);
+	};
+	assert_eq!(
+		leaf["caption"],
+		json!("A paddle boat floats on a lake in front of a bridge in a park."),
+		"the model's words, verbatim, on the leaf: {leaf}"
+	);
+	assert_eq!(
+		stub.look_calls.load(Ordering::SeqCst),
+		1,
+		"one picture, one look"
+	);
+	assert_eq!(
+		status["last_pass"]["look_budget"],
+		json!(64),
+		"…under the default cap"
+	);
+	let seen_at = status["last_pass"]["when"].as_u64().unwrap();
+
+	// Search, in the model's words
+	let (code, rows) = door(&librarian, "GET", "/search?q=paddle", None, &cookie);
+	assert_eq!(code, 200, "{rows}");
+	assert_eq!(rows[0]["b3"], json!(b3), "{rows}");
+	assert_eq!(rows[0]["name"], "one.png");
+	assert!(rows[0]["caption"].as_str().unwrap().contains("paddle boat"));
+	let by_caption = rows[0]["score"].as_u64().unwrap();
+	let (code, _) = door(&librarian, "GET", "/search?q=", None, &cookie);
+	assert_eq!(code, 400, "nothing asked is a refusal, not an empty list");
+	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &cookie);
+	assert_eq!(rows, json!([]), "nobody has said grandma yet");
+
+	// Tell it something, in your own words — a hash you don't own rides
+	// along and is dropped quietly
+	let body = json!({
+		"b3s": [b3, "ff".repeat(32)],
+		"text": "grandma's lake trip, the summer we all went",
+	});
+	let (code, told) = door(
+		&librarian,
+		"POST",
+		"/told",
+		Some(&body.to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{told}");
+	assert_eq!(told["b3s"], json!([b3]), "only what's yours: {told}");
+	assert_eq!(told["by"], "john12");
+	let told_id = told["id"].as_str().unwrap().to_string();
+	assert!(told_id.contains('_'), "a quint id: {told_id}");
+
+	// …and search answers in those words, ranked above the model's
+	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &cookie);
+	assert_eq!(rows[0]["b3"], json!(b3), "{rows}");
+	assert!(
+		rows[0]["score"].as_u64().unwrap() > by_caption,
+		"your words outrank the model's: {rows}"
+	);
+	// The row reads back, and rides the leaf
+	let (_, rows) = door(&librarian, "GET", &format!("/told?b3={b3}"), None, &cookie);
+	assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+	assert_eq!(rows[0]["id"], json!(told_id));
+	let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").unwrap();
+	let leaf = images["files"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.find(|f| f["b3"] == json!(b3))
+		.unwrap();
+	assert_eq!(
+		leaf["told"][0]["text"],
+		"grandma's lake trip, the summer we all went"
+	);
+	// Nothing you don't own can be told about
+	let (code, why) = door(
+		&librarian,
+		"POST",
+		"/told",
+		Some(&json!({ "b3s": ["ff".repeat(32)], "text": "nope" }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 400, "{why}");
+
+	// Scoped: a second member sees none of it — not the leaf, not the
+	// search hit, not the told row — and can't take it back
+	node::new_member(&box_, &cookie, "nadia1", "nadia1");
+	let nadia = node::login(&box_, "nadia1", "nadia1");
+	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &nadia);
+	assert_eq!(rows, json!([]));
+	let (_, rows) = door(&librarian, "GET", &format!("/told?b3={b3}"), None, &nadia);
+	assert_eq!(rows, json!([]));
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&nadia,
+	);
+	assert_eq!(code, 403, "not hers to take back");
+
+	// A second sweep spends nothing: seen once, cached forever
+	let later = poll(SETTLE, Duration::from_millis(250), || {
+		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
+		(status["last_pass"]["when"].as_u64()? >= seen_at + 3).then_some(status)
+	})
+	.expect("another sweep");
+	assert_eq!(later["last_pass"]["look_calls"], json!(0), "{later}");
+	assert_eq!(
+		stub.look_calls.load(Ordering::SeqCst),
+		1,
+		"never looked twice"
+	);
+	assert_eq!(later["told"], json!(1), "what was said is still there");
+
+	// The author takes it back; the words are gone from search
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&cookie,
+	);
+	assert_eq!(code, 200);
+	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &cookie);
+	assert_eq!(rows, json!([]));
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&cookie,
+	);
+	assert_eq!(code, 404, "gone is gone");
 }

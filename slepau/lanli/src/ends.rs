@@ -8,17 +8,31 @@
 //! those ops against media's `tree/` doors with the accepting user's own
 //! token, then (if it undoes) tells the undone door. Every answer and
 //! every flip is scoped to what the asker owns.
+//!
+//! The told doors (`crate::told`) and search (`crate::search`) are HTTP
+//! for the same reason: a fetch from the browser, a tool call from tavla.
+//! Same scoping, same voice.
 
 use auth::UserClaims;
-use axum::{Extension, Json, extract::Path, response::IntoResponse};
-use common::{socket::ResourceSender, utils::LockedAtomic, vreji::log_node};
+use axum::{
+	Extension, Json,
+	extract::{Path, Query},
+	response::IntoResponse,
+};
+use common::{
+	client_ip::ClientIp,
+	socket::ResourceSender,
+	utils::{LockedAtomic, get_secs},
+	vreji::{log_actor, log_node},
+};
 use hyper::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-	db::{DB, DBStats},
+	db::{B3, DB, DBStats},
 	proposals::{State, ops_for},
+	search,
 };
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
@@ -140,4 +154,108 @@ pub async fn proposals_undone(
 	log_node("lanli_proposals", [0, 0, 0, rows.len() as u64, 0]);
 	tx_resource.send("proposals".into()).ok();
 	Ok(Json(json!({ "count": rows.len() })))
+}
+
+// ── told ────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct TellBody {
+	b3s: Vec<B3>,
+	text: String,
+}
+
+/// `POST /told` `{b3s, text}` — says something about content you own.
+/// Hashes that aren't yours are dropped quietly; none left is a 400.
+pub async fn told_post(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	ip: ClientIp,
+	Json(body): Json<TellBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let row = db
+		.write()
+		.unwrap()
+		.tell(&user_claims.user, &body.b3s, &body.text, get_secs())
+		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
+	log_actor("lanli_told", ip.0, &user_claims.user);
+	// The leaves carry what was said — open views re-request off this
+	tx_resource.send("facets".into()).ok();
+	Ok(Json(row.view()))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ToldQuery {
+	b3: String,
+}
+
+/// `GET /told?b3=` — everything said about one content you own.
+pub async fn told_get(
+	Query(query): Query<ToldQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> impl IntoResponse {
+	let rows: Vec<Value> = db
+		.read()
+		.unwrap()
+		.told_for(&user_claims.user, &query.b3)
+		.iter()
+		.map(|t| t.view())
+		.collect();
+	Json(rows)
+}
+
+/// `DELETE /told/{id}` — the author takes it back; nobody else can.
+pub async fn told_delete(
+	Path(id): Path<String>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	db.write()
+		.unwrap()
+		.untell(&user_claims.user, &id)
+		.map_err(|(there, why)| {
+			(
+				if there {
+					StatusCode::FORBIDDEN
+				} else {
+					StatusCode::NOT_FOUND
+				},
+				why,
+			)
+		})?;
+	tx_resource.send("facets".into()).ok();
+	Ok(Json(json!({ "id": id })))
+}
+
+// ── search ────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SearchQuery {
+	q: String,
+	limit: Option<usize>,
+}
+
+/// `GET /search?q=&limit=` — your contents in your words, best first:
+/// `[ { media, b3, name, caption, score } ]`. Nothing asked is a 400.
+pub async fn search(
+	Query(query): Query<SearchQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
+	if search::tokens(&query.q).is_empty() {
+		return Err((StatusCode::BAD_REQUEST, "What are you looking for?".into()));
+	}
+	let rows = db.read().unwrap().search(
+		&user_claims.user,
+		&query.q,
+		query.limit.unwrap_or(search::LIMIT),
+	);
+	log_actor("lanli_search", ip.0, &user_claims.user);
+	Ok(Json(rows))
 }

@@ -187,8 +187,9 @@ fn clean_label(label: &str) -> String {
 		.join("/")
 }
 
-/// Drops one wrapping markdown code fence, if present.
-fn strip_fence(text: &str) -> &str {
+/// Drops one wrapping markdown code fence, if present. The look's parser
+/// tolerates the same one layer.
+pub(crate) fn strip_fence(text: &str) -> &str {
 	let Some(rest) = text.strip_prefix("```") else {
 		return text;
 	};

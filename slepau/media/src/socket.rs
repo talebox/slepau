@@ -59,24 +59,35 @@ fn dispatch(
 	};
 	// Like get_all, but paged
 	let get_paged = |query: CursorQuery| {
-		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
-		chunks.sort(query.sort);
-		let limit = query.limit.min(MAX_PAGE_LIMIT);
 		let search = query
 			.search
 			.as_deref()
 			.map(str::to_lowercase)
 			.filter(|s| !s.is_empty());
+		// The attic is invisible to every listing — but a search that names
+		// ids (the librarian's hits) is not a listing: a named record the
+		// caller owns answers from either wing. Ids without a search still
+		// change nothing.
+		let naming = search.is_some() && !query.ids.is_empty();
+		let mut chunks: MediaVec = if naming {
+			db.read().unwrap().owned(user).into()
+		} else {
+			db.read().unwrap().get_all(user).into()
+		};
+		chunks.sort(query.sort);
+		let limit = query.limit.min(MAX_PAGE_LIMIT);
 		let items = chunks
 			.0
 			.iter()
 			.filter(|v| {
 				let m = v.read().unwrap();
-				query.kind.map_or(true, |k| k.matches(&m))
+				let named = naming && query.ids.contains(&m.id);
+				(m.tier.is_curated() || named)
+					&& query.kind.map_or(true, |k| k.matches(&m))
 					&& search.as_ref().map_or(true, |s| {
 						m.name.to_lowercase().contains(s.as_str())
 							|| m.id.to_quint().contains(s.as_str())
-							|| query.ids.contains(&m.id)
+							|| named
 					})
 			})
 			.collect::<Vec<_>>();
@@ -375,6 +386,36 @@ mod tests {
 			})
 			.len(),
 			4
+		);
+		// The attic: invisible to a plain search, but a named, owned id
+		// answers from either wing — the librarian's hits are attic photos
+		// as often as not
+		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
+		db.write().unwrap().set_curated(attic, false).unwrap();
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("autumn".into()),
+				..Default::default()
+			}),
+			Vec::<String>::new(),
+			"a listing never shows the attic"
+		);
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("autumn".into()),
+				ids: vec![attic],
+				..Default::default()
+			}),
+			["Autumn forest"]
+		);
+		assert_eq!(
+			names(CursorQuery {
+				ids: vec![attic],
+				..Default::default()
+			})
+			.len(),
+			4,
+			"ids without a search still change nothing"
 		);
 	}
 

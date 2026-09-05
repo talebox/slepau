@@ -6,9 +6,6 @@ One page. Notes, where I typed *test*, then a shopping list, then noticed I keep
 
 That's the door for people, the one my sister would use. I live in a terminal, so I took the other one: a second, small download for people like me, and two lines later there was a folder on my laptop called `tale` with every note in it as a plain file.
 
-<details>
-<summary>The terminal, if you're the type</summary>
-
 ```sh
 curl -LO https://talebox.example/get/dacru && chmod +x dacru
 
@@ -19,8 +16,6 @@ dacru mount ~/tale
 ```text
 Mounted at /home/luka/tale.
 ```
-
-</details>
 
 I opened the shopping list in `vim`, added *eggs*, and it was on the phone before I'd put it down.
 

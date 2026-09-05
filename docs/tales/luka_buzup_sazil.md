@@ -8,14 +8,9 @@ What I wanted didn't feel complicated: my stuff, on my own machine, and nobody c
 
 It was. I downloaded it.
 
-<details>
-<summary>The terminal, if you're the type</summary>
-
 ```sh
 curl -LO https://talebox.example/get/talebox
 chmod +x talebox
 ```
-
-</details>
 
 Fine. One file. Let's [run it](chunk/pafup_pokol).

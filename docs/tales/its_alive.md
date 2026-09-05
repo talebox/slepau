@@ -2,15 +2,9 @@
 
 I ran it. It asked what we were doing and who I was, and then it stopped being casual.
 
-<details>
-<summary>The terminal, if you're the type</summary>
-
 ```sh
 ./talebox
 ```
-
-</details>
-
 
 ```text
 Welcome to Talebox!
@@ -31,7 +25,6 @@ Recovery ceremony.
  /|\/|\/|\
   \ 🔥 /
  o \ | / o
-
 
 Write it on 2 papers... so... TWICE.
 If a fire were to happen, these words resurrect us.

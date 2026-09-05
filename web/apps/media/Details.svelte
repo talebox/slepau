@@ -62,6 +62,8 @@
   let last_id
   $: if (_id !== last_id) {
     last_id = _id
+    telling_open = false
+    more = false
     query = ""
     query_typed = ""
     query_pending = false
@@ -180,6 +182,9 @@
 
   // The date row: the one fact you may overrule. Noon UTC of the day you
   // pick, so the day survives every timezone (`librarian.js`).
+  /** The row's two folds: the tell field, and everything else. */
+  let telling_open = false
+  let more = false
   let date_editing = false
   let date_value = ""
   let date_id
@@ -366,48 +371,19 @@
       </div>
 
       <aside class="inspector">
-        <!-- The order is the person's: what it is, when, what you'd say
-             about it, where it sits, who can see it — and the machine's
-             facts and folds last, where they stop shouting. -->
-
-        <!-- 1. The librarian speaks as itself: what it saw and what it
-             read. Only for the item on stage — a held previous item keeps
-             its own words, not the next one's. -->
-        {#if librarian && librarian.b3 === media.meta?.b3 && (librarian.caption || librarian.tags?.length)}
-          {@const reads = reads_label(librarian.seen_text)}
-          <section class="what">
-            {#if librarian.caption}
-              <p class="caption">I see: {librarian.caption}</p>
-            {/if}
-            {#if librarian.tags?.length}
-              <p class="tags">
-                {#each librarian.tags as tag (tag)}
-                  <span class="tag">{tag}</span>
-                {/each}
-              </p>
-            {/if}
-            {#if reads}
-              {#if reads.length > 120}
-                <details class="reads">
-                  <summary><small>It reads:</small> {reads.slice(0, 80)}…</summary>
-                  <p>{reads}</p>
-                </details>
-              {:else}
-                <p class="reads"><small>It reads:</small> {reads}</p>
-              {/if}
-            {/if}
-            <!-- An era guess is only worth a line when nothing better dates it -->
-            {#if librarian.when_guess && !media.taken}
-              <p class="guess">{when_label(librarian.when_guess)}</p>
-            {/if}
-          </section>
+        <!-- Four lines and a row of buttons: what it is, when, where it
+             sits, who can see it. Everything else waits behind More. -->
+        {#if librarian && librarian.b3 === media.meta?.b3 && librarian.caption}
+          <p class="caption">{librarian.caption}</p>
+        {/if}
+        {#if librarian && librarian.b3 === media.meta?.b3 && librarian.told?.length}
+          <p class="said">
+            “{librarian.told[0].text}”
+            <small>— {by_label(librarian.told[0].by, user_claims.user)}</small>
+          </p>
         {/if}
 
-        <!-- 2. When it was taken, and on whose word: the camera's, the
-             name's, or yours. Edit overrules the ladder; Clear hands it
-             back. The field has the whole line to itself. -->
-        <section class="when">
-          <small class="label">When</small>
+        <div class="when">
           {#if date_editing}
             <input
               type="text"
@@ -415,180 +391,148 @@
               bind:value={date_value}
               on:keydown={(e) => e.key === "Enter" && save_date()}
             />
-            <small class="detail parsed">
+            <small class="parsed">
               {#if date_value.trim()}
                 {when_of(date_value) ? `Parsed: ${when_of(date_value)}` : "Not a date I can read yet."}
               {:else}
-                A year is enough — a month or a day if you have it.
+                A year is enough.
               {/if}
             </small>
-            <div class="row">
+            <span class="row">
               <button on:click={save_date}>Save</button>
               {#if media.taken}
-                <button
-                  on:click={clear_date}
-                  title="Back to what the camera or the name says">Clear</button
+                <button on:click={clear_date} title="Back to what the camera or the name says"
+                  >Clear</button
                 >
               {/if}
-              <button class="quiet" on:click={() => (date_editing = false)}
-                >Cancel</button
-              >
-            </div>
+              <button class="quiet" on:click={() => (date_editing = false)}>Cancel</button>
+            </span>
           {:else}
-            <div class="row">
-              <span>{taken_label(media.taken)}</span>
-              <button class="quiet" on:click={edit_date} title="Set it by hand"
-                >Edit</button
-              >
-            </div>
+            <span>{taken_label(media.taken)}</span>
+            <button class="quiet" on:click={edit_date} title="Set it by hand"
+              >{media.taken ? "Edit" : "Set one"}</button
+            >
           {/if}
-        </section>
+        </div>
 
-        <!-- 3. Telling the librarian, in your words, and what's been said -->
-        {#if librarian && librarian.b3 === media.meta?.b3}
-          <section class="say">
-            <form class="tell" on:submit|preventDefault={tell}>
-              <input
-                placeholder="Tell me about this — who, where, when…"
-                maxlength="2000"
-                bind:value={tell_text}
-              />
-              <button type="submit" disabled={!tell_text.trim() || telling}
-                >Send</button
-              >
-            </form>
-            {#if librarian.told?.length}
-              <ul class="told">
-                {#each librarian.told as t (t.id)}
-                  <li>
-                    <span>{t.text}</span>
-                    <small>— {by_label(t.by, user_claims.user)}</small>
-                    {#if t.by === user_claims.user}
-                      <button
-                        class="untell"
-                        title="Take it back"
-                        on:click={() => untell(t.id)}>✕</button
-                      >
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
-        {/if}
-
-        <!-- 4. Who can see it, and the two ways out: a link, or the bytes.
-             The chip is the state and the flip in one — green means eyes on
-             it, muted means yours alone; Copy link turns sharing on itself,
-             the chip is the way back. -->
-        <section class="share">
-          <div class="row">
-            <button
-              class="chip"
-              class:on={media.shared}
-              on:click={flip_share}
-              title={media.shared
-                ? "Anyone with the link can view — click to make it yours alone"
-                : "Yours alone — click to let the link work for anyone"}
-            >
-              <span class="dot" />
-              {media.shared ? "Link is live" : "Private"}
-            </button>
-            <small class="hint">
-              {#if media.shared}
-                Anyone with the link can view this, no login needed.
-              {:else}
-                Yours alone — copying the link shares it.
-              {/if}
-            </small>
-          </div>
-          <div class="actions">
-            <button
-              on:click={copy_path}
-              title="Copy a link to this view{query
-                ? ', transform included'
-                : ''} — copying also turns sharing on"
-              >Copy link</button
-            >
-            <!-- `raw`: a download is taking your bytes back, not the web-friendly
-                 conversion the viewer streams -->
-            <a
-              href="/media/media/{media.id}?raw=true"
-              download={media.name || media.id}
-              title="The original file, exactly as uploaded"
-            >
-              <button>Download</button>
-            </a>
-          </div>
-        </section>
-
-        <!-- Backlinks: the notes still pointing here. Cross-island links,
-             so plain <a> via app_href — never navigate() (AGENTS.md,
-             "Shell & island navigation"). Names capped by refs.js. -->
-        {#if used_by?.named.length}
-          <p class="refs">
-            Used by{#each used_by.named as n, i (n.id)}{i
-                ? ", "
-                : " "}{#if n.title}<a
-                  href={app_href("chunk", `/app/edit/${n.id}`)}>"{n.title}"</a
-                >{:else}a note you can't see{/if}{/each}{#if used_by.more}
-              …and {used_by.more} more{/if}.
-          </p>
-        {:else if used_by?.more}
-          <p class="refs">
-            Used in {used_by.more} other {used_by.more === 1
-              ? "place"
-              : "places"}.
-          </p>
-        {/if}
-
-        <!-- Provenance: where the bytes sit in your machines' trees.
-             Same-island links into the Machines tool; the click closes the
-             lightbox so the tool isn't opened underneath it. Uploads have
-             no spots, and that absence renders nothing — it's normal. -->
         {#if spots.length}
-          <div class="spots">
-            <p class="from">
-              From
-              <a href={at(spot_path(spots[0]))} on:click={close}
-                >{spot_label(spots[0])}</a
-              >
-            </p>
-            {#if spots.length > 1}
-              <details class="more-spots">
-                <summary
-                  >…and {spots.length - 1} more {spots.length === 2
-                    ? "place"
-                    : "places"}</summary
-                >
-                {#each spots.slice(1) as s (s.entry)}
-                  <p class="from">
-                    From
-                    <a href={at(spot_path(s))} on:click={close}
-                      >{spot_label(s)}</a
-                    >
-                  </p>
-                {/each}
-              </details>
-            {/if}
-          </div>
-        {/if}
-
-        <!-- The machine's facts — kind, pixels, bytes, mime — muted, down
-             here with the folds. -->
-        {#if facts.length}
-          <p class="facts">
-            {#each facts as [fact, value] (fact)}
-              <span><small>{fact}</small> <b>{value}</b></span>
-            {/each}
+          <p class="from">
+            From
+            <a href={at(spot_path(spots[0]))} on:click={close}>{spot_label(spots[0])}</a>
+            {#if spots.length > 1}<small>+{spots.length - 1}</small>{/if}
           </p>
         {/if}
 
-        <!-- The workbench, folded small: builds and transforms are the
-             machine's business, not the room's — a muted line each, at the
-             bottom where they stop shouting. The dot is the build pile's
-             health: green when every conversion landed, red when one
-             failed (open the line for the story). -->
+        <div class="bar">
+          <button
+            class="chip"
+            class:on={media.shared}
+            on:click={flip_share}
+            title={media.shared
+              ? "Anyone with the link can view — click to make it yours alone"
+              : "Yours alone — copying the link shares it; click to share now"}
+          >
+            <span class="dot" />
+            {media.shared ? "Link is live" : "Private"}
+          </button>
+          <button
+            on:click={copy_path}
+            title="Copy a link to this view{query ? ', transform included' : ''} — copying also turns sharing on"
+            >Copy link</button
+          >
+          <a
+            href="/media/media/{media.id}?raw=true"
+            download={media.name || media.id}
+            title="The original file, exactly as uploaded"
+          >
+            <button>Download</button>
+          </a>
+          {#if librarian && librarian.b3 === media.meta?.b3}
+            <button
+              class:quiet={!telling_open}
+              on:click={() => (telling_open = !telling_open)}
+              title="Say something about this — I'll keep it with the photo">Tell</button
+            >
+          {/if}
+          <button class="quiet" on:click={() => (more = !more)}>{more ? "Less" : "More"}</button>
+        </div>
+
+        {#if telling_open && librarian && librarian.b3 === media.meta?.b3}
+          <form class="tell" on:submit|preventDefault={tell}>
+            <input
+              placeholder="Who, where, when…"
+              maxlength="2000"
+              bind:value={tell_text}
+            />
+            <button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
+          </form>
+        {/if}
+
+        {#if more}
+          <div class="more">
+            {#if librarian && librarian.b3 === media.meta?.b3}
+              {@const reads = reads_label(librarian.seen_text)}
+              {#if librarian.tags?.length}
+                <p class="tags">
+                  {#each librarian.tags as tag (tag)}
+                    <span class="tag">{tag}</span>
+                  {/each}
+                </p>
+              {/if}
+              {#if reads}
+                <p class="reads"><small>It reads:</small> {reads}</p>
+              {/if}
+              {#if librarian.when_guess && !media.taken}
+                <p class="guess">{when_label(librarian.when_guess)}</p>
+              {/if}
+              {#if librarian.told?.length > 1 || (librarian.told?.length && librarian.told[0].by === user_claims.user)}
+                <ul class="told">
+                  {#each librarian.told as t (t.id)}
+                    <li>
+                      <span>{t.text}</span>
+                      <small>— {by_label(t.by, user_claims.user)}</small>
+                      {#if t.by === user_claims.user}
+                        <button class="untell" title="Take it back" on:click={() => untell(t.id)}
+                          >✕</button
+                        >
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            {/if}
+
+            {#if used_by?.named.length}
+              <p class="refs">
+                Used by{#each used_by.named as n, i (n.id)}{i
+                    ? ", "
+                    : " "}{#if n.title}<a
+                      href={app_href("chunk", `/app/edit/${n.id}`)}>"{n.title}"</a
+                    >{:else}a note you can't see{/if}{/each}{#if used_by.more}
+                  …and {used_by.more} more{/if}.
+              </p>
+            {:else if used_by?.more}
+              <p class="refs">
+                Used in {used_by.more} other {used_by.more === 1 ? "place" : "places"}.
+              </p>
+            {/if}
+
+            {#if spots.length > 1}
+              {#each spots.slice(1) as sp (sp.entry)}
+                <p class="from">
+                  Also at <a href={at(spot_path(sp))} on:click={close}>{spot_label(sp)}</a>
+                </p>
+              {/each}
+            {/if}
+
+            {#if facts.length}
+              <p class="facts">
+                {#each facts as [fact, value] (fact)}
+                  <span><small>{fact}</small> <b>{value}</b></span>
+                {/each}
+              </p>
+            {/if}
+
         <div class="dev">
           <details>
             <summary
@@ -637,6 +581,8 @@
             </p>
           </details>
         </div>
+          </div>
+        {/if}
       </aside>
     </div>
   </div>
@@ -790,22 +736,6 @@
   /* Sections: one thought each, a hairline between them, the quiet
      register throughout — small type, the muted colour, the same pill the
      state chip wears. */
-  .inspector > section {
-    padding-block: 0.6em;
-    border-bottom: 1px solid var(--border);
-    font-size: 0.9em;
-  }
-  .inspector > section:last-of-type {
-    border-bottom: none;
-  }
-  .label {
-    display: block;
-    color: var(--text-muted);
-    font-size: 0.8em;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin-bottom: 0.2em;
-  }
   .row {
     display: flex;
     flex-wrap: wrap;
@@ -838,15 +768,6 @@
   }
   .quiet:hover {
     color: var(--text-main);
-  }
-  .what p {
-    margin-block: 0.3em;
-  }
-  .reads summary {
-    cursor: pointer;
-  }
-  .reads p {
-    margin-top: 0.3em;
   }
   .tags {
     display: flex;
@@ -908,26 +829,6 @@
   }
   /* The doing zone: two equal buttons, then the state chips — one column
      rhythm instead of the old ragged widths. */
-  .actions {
-    display: flex;
-    gap: 8px;
-    align-items: stretch;
-    margin-top: 0.5em;
-  }
-  .actions a {
-    flex: 1;
-    display: grid;
-  }
-  .actions a button,
-  .actions > button {
-    flex: 1;
-    width: 100%;
-    margin: 0;
-  }
-  .share .hint {
-    flex: 1 1 12em;
-    margin: 0;
-  }
   /* A chip is the state and the flip in one: outline pill, muted when the
      thing is yours alone, --tone-ok when eyes are on it (the same green
      the whole selection story uses). */
@@ -968,19 +869,8 @@
     background: var(--tone-bad);
   }
   .refs,
-  .spots {
-    font-size: 0.9em;
-    margin-block: 0.6em;
-  }
   .from {
     margin-block: 0.2em;
-  }
-  .more-spots {
-    margin-block: 0.2em;
-  }
-  .more-spots summary {
-    cursor: pointer;
-    color: var(--text-muted);
   }
   details {
     margin-block: 0.6em;
@@ -1024,5 +914,65 @@
     font-size: 0.85em;
     color: var(--text-muted);
     margin-block: 0.4em;
+  }
+
+  /* The lean inspector: four lines and a row. The quiet register — small
+     type, the muted colour — everywhere but the caption. */
+  .caption {
+    margin: 0.4em 0 0.2em;
+    line-height: 1.35;
+  }
+  .said {
+    margin: 0.2em 0;
+    font-size: 0.9em;
+    color: var(--text-muted);
+  }
+  .when,
+  .from {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin: 0.4em 0;
+    font-size: 0.9em;
+  }
+  .when input {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0.1em 0;
+  }
+  .when .parsed {
+    width: 100%;
+    color: var(--text-muted);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+  .from a {
+    overflow-wrap: anywhere;
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0.6em 0;
+  }
+  .bar button,
+  .bar a {
+    margin: 0;
+  }
+  .more {
+    font-size: 0.9em;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border);
+    padding-top: 0.5em;
+  }
+  .more p {
+    margin-block: 0.3em;
   }
 </style>

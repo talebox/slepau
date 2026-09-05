@@ -609,6 +609,8 @@
 												{/if}
 											</div>
 											{#if row.caption}<p class="caption">{row.caption}</p>{/if}
+											{#if row.tagged}<p class="caption">{row.tagged}</p>{/if}
+											{#if row.heard}<p class="caption heard">“{row.heard}”</p>{/if}
 											{#if row.unsure && row.why}<p class="why">{row.why}</p>{/if}
 
 											<div class="tools">
@@ -995,6 +997,13 @@
 		border-radius: 999px;
 		color: var(--text-muted);
 		white-space: nowrap;
+	}
+	.caption.heard {
+		font-style: italic;
+		display: -webkit-box;
+		-webkit-line-clamp: 3;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
 	}
 	.caption,
 	.why {

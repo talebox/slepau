@@ -18,6 +18,8 @@
 //!   honored. The user-facing `/blob/{hash}` stays owners-only — this is
 //!   a separate, service-gated door, and every byte it moves is logged
 //!   (`lanli_bytes`).
+//! - `GET /librarian/hear/{hash}?secs=` — the listen ([`hear_lease`]): the
+//!   first minute as a 16 kHz mono WAV, for a transcriber.
 //! - `GET /librarian/thumb/{hash}?max=` — the look ([`thumb_lease`]): a
 //!   **jpeg** rendition of the picture behind a full blake3 — an image,
 //!   a video's poster frame, a document's first page — built on demand
@@ -229,6 +231,141 @@ pub(crate) fn thumb_key(kind: SourceKind, max: Option<u32>) -> Option<VersionStr
 				.into(),
 		),
 		SourceKind::Audio | SourceKind::Unknown => None,
+	}
+}
+
+/// The listen's excerpt: seconds from the top, and the most a caller may
+/// ask for — a minute says what a recording is; nobody needs the whole
+/// hearing to know it's one.
+const HEAR_SECS: u32 = 60;
+const HEAR_CAP: u32 = 180;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct HearQuery {
+	/// Seconds from the top: `secs=<n>` (default 60, capped at 180).
+	secs: Option<u32>,
+}
+
+/// `GET /librarian/hear/{hash}?secs=` — the listen: the first seconds of
+/// what's behind a full blake3 as a 16 kHz mono WAV, the one shape every
+/// transcriber takes without a converter of its own. For the librarian
+/// only (the byte lease's gate). Audio, and a video's soundtrack; a kind
+/// with nothing to hear answers 415, one line. Rendered by ffmpeg on the
+/// first ask and kept in the version cache under its own key — not a
+/// planner version (there is no channel or rate grammar there), so
+/// nothing else ever serves it.
+pub async fn hear_lease(
+	Path(hash): Path<String>,
+	Query(query): Query<HearQuery>,
+	ip: ClientIp,
+	headers_in: HeaderMap,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	librarian_only(&user_claims, &headers_in)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+	let nothing = || (StatusCode::NOT_FOUND, "Nothing there.".to_string());
+	let secs = query.secs.unwrap_or(HEAR_SECS).clamp(1, HEAR_CAP);
+
+	let (media_id, kind, has_audio, mime, original) = {
+		let db = db.read().unwrap();
+		let Some(media) = db.get_by_hash(&b3) else {
+			return Err(nothing());
+		};
+		let m = media.read().unwrap();
+		let probe = m.meta.probe.as_ref();
+		let kind = probe
+			.map(|p| p.kind)
+			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type));
+		// Unprobed, a video may still have sound — ffmpeg gets to say
+		let has_audio = probe.map_or(true, |p| p.has_audio || p.kind == SourceKind::Audio);
+		(
+			m.id,
+			kind,
+			has_audio,
+			m.meta._type.clone(),
+			m.original_path(),
+		)
+	};
+	let nothing_to_hear = |why: String| (StatusCode::UNSUPPORTED_MEDIA_TYPE, why);
+	if !matches!(kind, SourceKind::Audio | SourceKind::Video) || !has_audio {
+		return Err(nothing_to_hear(format!("Nothing to hear in {mime}.")));
+	}
+
+	let _ref = VersionReference {
+		id: media_id,
+		version: VersionString(format!("hear={secs}")),
+	};
+	let path = _ref.path_out();
+	if !path.exists() {
+		let (src, out) = (original, path.clone());
+		let rendered = tokio::task::spawn_blocking(move || render_excerpt(&src, &out, secs))
+			.await
+			.unwrap_or_else(|_| Err("the render didn't finish".into()));
+		if let Err(why) = rendered {
+			log::warn!("Couldn't render a listen for {media_id}: {why}");
+			return Err(nothing_to_hear(
+				"Couldn't make an excerpt of that one.".into(),
+			));
+		}
+	}
+
+	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+	let mut headers = HeaderMap::new();
+	headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+	crate::attic::stream_blob(file, file_size, None, headers, |bytes| {
+		log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id.inner(), bytes)
+	})
+	.await
+}
+
+/// ffmpeg, from the top: `secs` seconds, mono, 16 kHz, 16-bit PCM in a
+/// WAV — into a `.part` beside the target, renamed whole.
+fn render_excerpt(
+	src: &std::path::Path,
+	out: &std::path::Path,
+	secs: u32,
+) -> Result<(), String> {
+	let part = out.with_extension("part");
+	let mut command = crate::db::tool::niced("ffmpeg");
+	command
+		.args(["-y", "-nostdin", "-v", "error", "-i"])
+		.arg(src)
+		.args(["-t", &secs.to_string(), "-vn", "-ac", "1", "-ar", "16000"])
+		.args(["-c:a", "pcm_s16le", "-f", "wav"])
+		.arg(&part);
+	let res = crate::db::tool::run(command, crate::db::tool::transcode(Some(secs as f32)));
+	match res {
+		Ok(o) if o.status.success() => std::fs::rename(&part, out).map_err(|e| e.to_string()),
+		Ok(o) => {
+			std::fs::remove_file(&part).ok();
+			Err(
+				String::from_utf8_lossy(&o.stderr)
+					.chars()
+					.take(300)
+					.collect(),
+			)
+		},
+		Err(e) => {
+			std::fs::remove_file(&part).ok();
+			Err(e)
+		},
 	}
 }
 
@@ -699,6 +836,78 @@ mod tests {
 			Extension(claims),
 		)
 		.await
+	}
+
+	async fn hear(
+		db: &LockedAtomic<DB>,
+		claims: UserClaims,
+		hash: &str,
+		secs: Option<u32>,
+	) -> Result<Response, (StatusCode, String)> {
+		hear_lease(
+			Path(hash.to_string()),
+			Query(HearQuery { secs }),
+			test_ip(),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(claims),
+		)
+		.await
+	}
+
+	/// The listen: a short mono 16 kHz WAV of an attic track, rendered on
+	/// the first ask and kept for the next, for the librarian alone — and
+	/// 415 for what has nothing to hear.
+	#[tokio::test]
+	async fn the_listen_is_a_short_wav_for_the_librarian_only() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let dir = std::env::temp_dir().join(format!("media_hear_{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let tone_path = dir.join("tone.wav");
+		let made = std::process::Command::new("ffmpeg")
+			.args(["-y", "-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+			.arg("sine=frequency=440:duration=3")
+			.arg(&tone_path)
+			.status()
+			.map_or(false, |s| s.success());
+		if !made {
+			return; // no ffmpeg on this box: nothing to render with
+		}
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let tone = kept(&db, &std::fs::read(&tone_path).unwrap());
+		let words = kept(&db, b"a shopping list, not a song");
+
+		let err = hear(&db, member("anna"), &tone.hex(), None)
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::FORBIDDEN);
+		let mut librarian = member("lanli");
+		librarian.caps = [auth::CAP_LANLI_READ.to_string()].into();
+
+		let err = hear(&db, librarian.clone(), &words.hex(), None)
+			.await
+			.unwrap_err();
+		assert_eq!(err.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+		// One second of the tone: a WAV, mono, 16 kHz, 16-bit — 32 000
+		// bytes of samples and a header
+		let r = hear(&db, librarian.clone(), &tone.hex(), Some(1))
+			.await
+			.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers()[header::CONTENT_TYPE], "audio/wav");
+		let bytes = body_of(r).await;
+		assert_eq!(&bytes[..4], b"RIFF");
+		assert!(
+			(32_000..33_000).contains(&bytes.len()),
+			"a second of 16 kHz mono s16: {}",
+			bytes.len()
+		);
+		// The next ask serves the same file
+		let again = body_of(hear(&db, librarian, &tone.hex(), Some(1)).await.unwrap()).await;
+		assert_eq!(again, bytes);
+		std::fs::remove_dir_all(&dir).ok();
 	}
 
 	/// The look: a jpeg of an attic image, built on the first ask and

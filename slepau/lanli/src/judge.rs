@@ -36,6 +36,10 @@ pub const TOLD_CAP: usize = 5;
 /// Chars of a caption, a told text or a what-line the input keeps.
 pub const LINE_CAP: usize = 120;
 
+/// Chars of a transcript the members table keeps — a song's first verse,
+/// a hearing's opening line.
+pub const HEARD_CAP: usize = 240;
+
 /// A `leave` this close to a machine's root — two or less under `hosts/`:
 /// `hosts/<machine>` is 2, `hosts/<machine>/<top>` is 3 — is a question,
 /// not a verdict: it would unfile a whole machine in silence.
@@ -229,14 +233,23 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 		} else {
 			f.look_kind.as_str()
 		};
-		// The caption column carries what the file says about itself when
-		// nothing has looked at it: a track's tags read like a caption
-		let caption = if !f.caption.is_empty() {
-			cap(&f.caption, LINE_CAP)
-		} else if !f.tagged.is_empty() {
-			format!("tagged: {}", cap(&f.tagged, LINE_CAP))
-		} else {
+		// The caption column carries everything said about the content:
+		// the look's caption, a track's own tags, the words a transcriber
+		// heard — the last is the only evidence sound has, so it gets room
+		let mut said: Vec<String> = Vec::new();
+		if !f.caption.is_empty() {
+			said.push(cap(&f.caption, LINE_CAP));
+		}
+		if !f.tagged.is_empty() {
+			said.push(format!("tagged: {}", cap(&f.tagged, LINE_CAP)));
+		}
+		if !f.heard.is_empty() {
+			said.push(format!("heard: {}", cap(&f.heard, HEARD_CAP)));
+		}
+		let caption = if said.is_empty() {
 			"-".to_string()
+		} else {
+			said.join(" · ")
 		};
 		out.push_str(&format!(
 			"{}\t{}\t{}\t{taken}\t{labels}\t{people}\t{kind}\t{caption}\n",
@@ -294,7 +307,11 @@ pub fn told_texts(db: &DB, members: &[B3]) -> Vec<String> {
 pub fn evidence_count(db: &DB, members: &[B3]) -> u64 {
 	members
 		.iter()
-		.filter(|b3| db.get(b3).is_some_and(|f| !f.caption.is_empty()))
+		.filter(|b3| {
+			db.get(b3).is_some_and(|f| {
+				!f.caption.is_empty() || !f.tagged.is_empty() || !f.heard.is_empty()
+			})
+		})
 		.count() as u64
 }
 

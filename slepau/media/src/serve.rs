@@ -300,6 +300,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// …and its look: a jpeg rendition the model can read, built on
 		// demand through the planner like the attic's thumbs. Generous like
 		// media_get's — a cold ask may wait behind a burst.
+		// …and its listen: the first minute as a WAV a transcriber takes,
+		// rendered on the first ask
+		.route(
+			"/librarian/hear/{hash}",
+			get(librarian::hear_lease).layer(media_timeout()),
+		)
+		.route(
+			"/media/librarian/hear/{hash}",
+			get(librarian::hear_lease).layer(media_timeout()),
+		)
 		.route(
 			"/librarian/thumb/{hash}",
 			get(librarian::thumb_lease).layer(media_timeout()),

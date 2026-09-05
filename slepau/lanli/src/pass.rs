@@ -10,13 +10,15 @@
 //!   re-asked by [`crate::judge::wants_rejudge`]'s rule, never by every
 //!   new file;
 //! - **budgeted** — [`PassEnv::look_budget`] looks and reads,
-//!   [`PassEnv::judge_budget`] judgments per sweep, metered to vreji
-//!   (`lanli_look`, `lanli_judge`) and visible in `status`;
+//!   [`PassEnv::hear_budget`] listens, [`PassEnv::judge_budget`]
+//!   judgments per sweep, metered to vreji (`lanli_look`, `lanli_hear`,
+//!   `lanli_judge`) and visible in `status`;
 //! - **the nudge jumps the queue** — a nudged path's groups are judged
 //!   first, a nudged hash is looked at and embedded first;
 //! - **content stays size-capped** — the only byte paths are media's
-//!   lease (`/librarian/blob/{hash}?max=…`) and its thumb
-//!   (`/librarian/thumb/{hash}?max=…`), both the same gate; an over-cap
+//!   lease (`/librarian/blob/{hash}?max=…`), its thumb
+//!   (`/librarian/thumb/{hash}?max=…`) and its excerpt
+//!   (`/librarian/hear/{hash}?secs=…`), all the same gate; an over-cap
 //!   answer is a *named, cached* skip, never a retry loop;
 //! - **no model, no problem** — with no upstream configured, the looks
 //!   and the judgments idle; the stem rung of the clusters still runs,
@@ -35,6 +37,7 @@ use crate::{
 	clusters::{self, COSINE_THRESHOLD, Member},
 	db::{AnswerState, B3, DB, GroupAnswer, Judgment, PassStats},
 	groups::Group,
+	hear,
 	judge::{self, Judged, Verdict},
 	look,
 	proposals::{self, State},
@@ -54,6 +57,11 @@ pub const DEFAULT_JUDGE_BUDGET: u64 = 8;
 /// (`LANLI_LOOK_BUDGET` tunes it; no `LANLI_UPSTREAM_SMALL_URL` means zero
 /// looks regardless.)
 pub const DEFAULT_LOOK_BUDGET: u64 = 64;
+
+/// The listen's default per-sweep cap — a minute of sound is half a
+/// second on a household's whisper box, and the excerpt itself is one
+/// ffmpeg run; a drop of a hundred tracks clears in a few sweeps.
+pub const DEFAULT_HEAR_BUDGET: u64 = 32;
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
 /// what doesn't is skipped with a named reason, never streamed whole.
@@ -148,6 +156,16 @@ pub struct PassEnv {
 	pub judge_budget: u64,
 	/// `LANLI_LOOK_BUDGET` — looks and reads per sweep.
 	pub look_budget: u64,
+	/// The transcriber's door (`LANLI_HEAR_URL`), the whole URL —
+	/// whisper.cpp's `/inference` or an OpenAI-shaped
+	/// `/v1/audio/transcriptions`: the listens. Unset means no ears.
+	pub hear: Option<String>,
+	/// `LANLI_HEAR_MODEL` — named in the form when the door wants one.
+	pub hear_model: Option<String>,
+	/// `LANLI_HEAR_KEY` — a bearer token, when the door wants one.
+	pub hear_key: Option<String>,
+	/// `LANLI_HEAR_BUDGET` — listens per sweep.
+	pub hear_budget: u64,
 	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes.
 	pub blob_max: u64,
 	/// `LANLI_FILE` — whether the receipt pass files dated members by
@@ -176,6 +194,10 @@ impl PassEnv {
 				.unwrap_or_else(|| "household-big".into()),
 			judge_budget: num("JUDGE_BUDGET", DEFAULT_JUDGE_BUDGET),
 			look_budget: num("LOOK_BUDGET", DEFAULT_LOOK_BUDGET),
+			hear: set("HEAR_URL"),
+			hear_model: set("HEAR_MODEL"),
+			hear_key: set("HEAR_KEY"),
+			hear_budget: num("HEAR_BUDGET", DEFAULT_HEAR_BUDGET),
 			blob_max: num("BLOB_MAX", DEFAULT_BLOB_MAX),
 			file: set("FILE").as_deref() != Some("0"),
 			db_path: crate::serve::conf().db_path.clone(),
@@ -218,12 +240,16 @@ pub async fn pass_once(
 	let mut stats = PassStats {
 		judge_budget: env.judge_budget,
 		look_budget: env.look_budget,
+		hear_budget: env.hear_budget,
 		..Default::default()
 	};
 	let mut moved = false;
 
 	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
 		moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
+	}
+	if let (Some(hear), Some(media)) = (&env.hear, &env.media) {
+		moved |= hear_pass(env, media, hear, token, client, db, nudges, &mut stats).await;
 	}
 	if let (Some(media), Some(upstream)) = (&env.media, &env.upstream) {
 		// The big model answers one request at a time, and a person's own
@@ -802,6 +828,142 @@ async fn look_pass(
 	landed && db.write().unwrap().adopt_looks()
 }
 
+// ── the listen ──────────────────────────────────────────────────────────
+
+/// Send unheard sound to the transcriber: media's first-minute WAV for
+/// anything with a soundtrack — the words out, cached by content hash
+/// forever. The order is the candidates' (nudged, spoken about, the
+/// gallery, the newest); a kind the door won't excerpt (415) and a minute
+/// with no words stand as refusals for good; an excerpt not there yet
+/// (404) or a reply that isn't the shape cools off and is asked again.
+/// Never sits on the DB lock across a call.
+#[allow(clippy::too_many_arguments)]
+async fn hear_pass(
+	env: &PassEnv,
+	media: &str,
+	door: &str,
+	token: &str,
+	client: &reqwest::Client,
+	db: &LockedAtomic<DB>,
+	nudges: &Nudges,
+	stats: &mut PassStats,
+) -> bool {
+	let mut queue = { db.read().unwrap().hear_candidates() };
+	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
+	let mut landed = false;
+	let model = env
+		.hear_model
+		.clone()
+		.unwrap_or_else(|| "transcriber".into());
+
+	for b3 in queue {
+		let key = hear::input_hash(&b3);
+		let now = get_secs();
+		match { db.read().unwrap().judgment(&key).cloned() } {
+			Some(j) if j.refused().is_some_and(hear::final_refusal) => continue,
+			Some(j)
+				if j.refused().is_some()
+					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
+			{
+				continue;
+			},
+			Some(j) if j.refused().is_none() => {
+				stats.hear_hits += 1;
+				continue;
+			},
+			_ => {},
+		}
+		if stats.hear_calls >= env.hear_budget {
+			continue; // budget spent: the rest waits for the next sweep
+		}
+		let refuse = |reason: &str, stats: &mut PassStats| {
+			stats.hear_refusals += 1;
+			db.write()
+				.unwrap()
+				.remember(key.clone(), tier2::refusal(&model, reason, now));
+		};
+
+		let res = client
+			.get(format!("{media}/librarian/hear/{b3}"))
+			.query(&[("secs", hear::EXCERPT_SECS.to_string())])
+			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+			.header("x-real-ip", "127.0.0.1")
+			.send()
+			.await;
+		let res = match res {
+			Err(err) => {
+				warn!("Couldn't reach media's excerpts ({err}); the rest waits.");
+				return landed;
+			},
+			Ok(res) => res,
+		};
+		match res.status() {
+			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+				refuse(hear::NO_SOUND, stats);
+				continue;
+			},
+			reqwest::StatusCode::NOT_FOUND => {
+				refuse(hear::NO_EXCERPT, stats);
+				continue;
+			},
+			s if !s.is_success() => continue, // transient: next sweep
+			_ => {},
+		}
+		let Ok(bytes) = res.bytes().await else {
+			continue;
+		};
+		if bytes.len() > hear::EXCERPT_BYTES_MAX {
+			refuse(hear::TOO_BIG, stats);
+			continue;
+		}
+		stats.blob_bytes += bytes.len() as u64;
+
+		// The transcriber's own multipart: whisper.cpp and OpenAI's door
+		// read the same fields and answer the same `{text}`
+		let part = reqwest::multipart::Part::bytes(bytes.to_vec())
+			.file_name(format!("{b3}.wav"))
+			.mime_str("audio/wav")
+			.expect("a fixed mime parses");
+		let mut form = reqwest::multipart::Form::new()
+			.part("file", part)
+			.text("response_format", "json");
+		if let Some(m) = &env.hear_model {
+			form = form.text("model", m.clone());
+		}
+		let mut req = client.post(door).multipart(form);
+		if let Some(k) = &env.hear_key {
+			req = req.bearer_auth(k);
+		}
+		stats.hear_calls += 1;
+		let res = match req.send().await {
+			Err(err) => {
+				warn!("Couldn't reach the transcriber ({err}); the rest waits.");
+				return landed;
+			},
+			Ok(res) => res,
+		};
+		if !res.status().is_success() {
+			warn!(
+				"The transcriber said {} to {b3}; the rest waits.",
+				res.status()
+			);
+			return landed;
+		}
+		let text = res.text().await.unwrap_or_default();
+		match hear::parse_reply(&text) {
+			Ok(heard) => {
+				db.write()
+					.unwrap()
+					.remember(key, hear::judgment_of(&model, &heard, now));
+				landed = true;
+			},
+			Err(reason) => refuse(&reason, stats),
+		}
+	}
+	// The words show now, not next sweep
+	landed && db.write().unwrap().adopt_looks()
+}
+
 // ── tier 3 ──────────────────────────────────────────────────────────────
 
 /// Embed unvectored text through the byte lease. Over-cap contents are
@@ -1173,6 +1335,42 @@ mod tests {
 		/// 2's — and the model's canned look reply.
 		look_calls: AtomicUsize,
 		look_reply: RwLock<String>,
+		/// b3 → WAV bytes; a missing hash answers 415 (nothing to hear).
+		sounds: RwLock<std::collections::HashMap<String, Vec<u8>>>,
+		/// The transcriber's calls and its canned `{text}` reply.
+		hear_calls: AtomicUsize,
+		hear_reply: RwLock<String>,
+	}
+
+	async fn excerpt(
+		State(up): State<Arc<Upstream>>,
+		Path(b3): Path<String>,
+	) -> impl IntoResponse {
+		match up.sounds.read().unwrap().get(&b3) {
+			Some(bytes) => (
+				StatusCode::OK,
+				[(axum::http::header::CONTENT_TYPE, "audio/wav")],
+				bytes.clone(),
+			),
+			None => (
+				StatusCode::UNSUPPORTED_MEDIA_TYPE,
+				[(axum::http::header::CONTENT_TYPE, "text/plain")],
+				Vec::new(),
+			),
+		}
+	}
+
+	/// whisper.cpp's door: a multipart in, `{text}` out. The form isn't
+	/// read — the reply is canned, the call is what's observed.
+	async fn inference(
+		State(up): State<Arc<Upstream>>,
+		_body: axum::body::Bytes,
+	) -> impl IntoResponse {
+		up.hear_calls.fetch_add(1, Ordering::SeqCst);
+		(
+			[(axum::http::header::CONTENT_TYPE, "application/json")],
+			up.hear_reply.read().unwrap().clone(),
+		)
 	}
 
 	async fn chat(
@@ -1247,6 +1445,8 @@ mod tests {
 			.route("/v1/embeddings", post(embeddings))
 			.route("/librarian/blob/{b3}", get(lease))
 			.route("/librarian/thumb/{b3}", get(thumb))
+			.route("/librarian/hear/{b3}", get(excerpt))
+			.route("/inference", post(inference))
 			.with_state(up);
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let addr = listener.local_addr().unwrap();
@@ -1264,6 +1464,10 @@ mod tests {
 			big_model: "fake-big".into(),
 			judge_budget: DEFAULT_JUDGE_BUDGET,
 			look_budget: DEFAULT_LOOK_BUDGET,
+			hear: Some(format!("{base}/inference")),
+			hear_model: None,
+			hear_key: None,
+			hear_budget: DEFAULT_HEAR_BUDGET,
 			blob_max: DEFAULT_BLOB_MAX,
 			// The receipt pass dials media's tree doors; the fake box has
 			// none, so it stays off unless a test is about it
@@ -2008,6 +2212,97 @@ mod tests {
 		assert_eq!(db_r.judgments_len(), 0, "zero tokens, zero cache rows");
 		let groups = db_r.facet("anna", "dups").unwrap();
 		assert_eq!(groups["dirs"][0]["count"], 14, "{groups}");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	// ── the listen ──────────────────────────────────────────────────────────────
+
+	#[tokio::test]
+	async fn the_listen_hears_sound_once_and_its_words_reach_the_facts() {
+		let up = Arc::new(Upstream {
+			hear_reply: RwLock::new(
+				r#"{"text":" Our next case is Google versus Singular.\n May it please the court.\n"}"#
+					.into(),
+			),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("hear");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		env.chat = None;
+
+		// A hearing with an excerpt behind media's door, a track media has
+		// nothing to hear in, and a picture — which isn't sound at all
+		let (b_talk, b_mute, b_pic) = ("44".repeat(32), "55".repeat(32), "66".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_talk.clone(), fact("audio", "hearing.mp3", 1000));
+		facts.insert(b_mute.clone(), fact("audio", "tone.flac", 1000));
+		facts.insert(b_pic.clone(), fact("image", "lake.jpg", 100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		up.sounds
+			.write()
+			.unwrap()
+			.insert(b_talk.clone(), b"RIFF....WAVEfmt ".to_vec());
+		let client = reqwest::Client::new();
+
+		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (1, 1, 0));
+		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
+		assert!(moved, "the words landed on a facet leaf");
+		{
+			let db = db.read().unwrap();
+			assert_eq!(
+				db.get(&b_talk).unwrap().heard,
+				"Our next case is Google versus Singular. May it please the court."
+			);
+			assert_eq!(db.get(&b_mute).unwrap().heard, "");
+			assert_eq!(
+				db.judgment(&hear::input_hash(&b_mute)).unwrap().refused(),
+				Some(hear::NO_SOUND)
+			);
+			assert_eq!(
+				db.about("anna", &b_talk).unwrap()["heard"],
+				"Our next case is Google versus Singular. May it please the court."
+			);
+			let hits = db.search("anna", "singular", 5);
+			assert_eq!(hits[0]["name"], "hearing.mp3", "{hits:?}");
+		}
+
+		// Again: heard once is no candidate again, the final refusal stays
+		// quiet — no call
+		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (0, 0, 0));
+		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
+
+		// No words in the minute is a refusal for good — no made-up line
+		let b_hum = "77".repeat(32);
+		{
+			let mut db = db.write().unwrap();
+			let mut facts: BTreeMap<B3, Facts> = db
+				.facts_iter()
+				.map(|(b3, f)| (b3.clone(), f.clone()))
+				.collect();
+			facts.insert(b_hum.clone(), fact("audio", "hum.ogg", 1000));
+			db.replace_facts(facts);
+		}
+		up.sounds
+			.write()
+			.unwrap()
+			.insert(b_hum.clone(), b"RIFF....WAVEfmt ".to_vec());
+		*up.hear_reply.write().unwrap() = r#"{"text":"[BLANK_AUDIO]"}"#.into();
+		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1));
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.judgment(&hear::input_hash(&b_hum))
+				.unwrap()
+				.refused(),
+			Some(hear::NOTHING_HEARD)
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

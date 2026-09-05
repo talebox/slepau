@@ -33,6 +33,7 @@ pub mod clusters;
 pub mod db;
 pub mod ends;
 pub mod groups;
+pub mod hear;
 pub mod judge;
 pub mod look;
 pub mod pass;

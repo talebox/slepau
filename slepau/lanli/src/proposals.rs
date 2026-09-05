@@ -789,10 +789,16 @@ fn row_json(db: &DB, p: &Proposal) -> Value {
 		"kind": f.map(|f| f.kind.as_str()).unwrap_or_default(),
 		"size": f.map(|f| f.size).unwrap_or_default(),
 	});
-	if let Some(f) = f
-		&& !f.caption.is_empty()
-	{
-		row["caption"] = json!(f.caption);
+	if let Some(f) = f {
+		for (key, text) in [
+			("caption", &f.caption),
+			("tagged", &f.tagged),
+			("heard", &f.heard),
+		] {
+			if !text.is_empty() {
+				row[key] = json!(text);
+			}
+		}
 	}
 	row
 }

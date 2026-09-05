@@ -97,7 +97,7 @@ impl DB {
 				if f.tags.iter().any(|t| hits(t, token)) {
 					best = best.max(W_TAG);
 				}
-				if hits(&f.seen_text, token) {
+				if hits(&f.seen_text, token) || hits(&f.heard, token) {
 					best = best.max(W_SEEN_TEXT);
 				}
 				if f.labels.iter().any(|l| hits(l, token))

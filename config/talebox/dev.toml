@@ -71,6 +71,8 @@ LANLI_DB_BACKUP_FOLDER=".tmp/node/lanli_back"
 # Unset means no calls — see config/lanli/dev.toml for every knob.
 LANLI_UPSTREAM_SMALL_URL="http://rubendpc:8078"
 LANLI_UPSTREAM_URL="http://tarak:8079"
+# The transcriber (whisper.cpp's server): the listens. Unset means no ears.
+LANLI_HEAR_URL="http://rubendpc:8077/inference"
 
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"

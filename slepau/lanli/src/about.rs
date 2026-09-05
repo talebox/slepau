@@ -32,6 +32,9 @@ impl DB {
 		if !f.tagged.is_empty() {
 			out.insert("tagged".into(), f.tagged.as_str().into());
 		}
+		if !f.heard.is_empty() {
+			out.insert("heard".into(), f.heard.as_str().into());
+		}
 		if let Some(people) = f.people {
 			out.insert("people".into(), people.into());
 		}

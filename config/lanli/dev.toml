@@ -33,6 +33,20 @@ UPSTREAM_SMALL_URL="http://rubendpc:8078"
 # Looks and reads per sweep — the budget `status` shows.
 #LOOK_BUDGET="64"
 
+# The listen (optional): a transcriber's door — whisper.cpp's server
+# (`POST /inference`) or any OpenAI-shaped `/v1/audio/transcriptions`, the
+# whole URL. Every audio file's first minute, and a video's soundtrack,
+# sent once as a 16 kHz mono WAV; the words come back as `heard`, cached by
+# content hash forever. Unset means no listening. HEAR_MODEL rides in the
+# form as `model` (OpenAI's door wants one, whisper.cpp ignores it);
+# HEAR_KEY is a bearer token. Run whisper.cpp with `-l auto` for a
+# household that speaks more than one language.
+HEAR_URL="http://rubendpc:8077/inference"
+#HEAR_MODEL=""
+#HEAR_KEY=""
+# Listens per sweep — the budget `status` shows.
+#HEAR_BUDGET="32"
+
 # The big model: one judgment per group (what arrived together — a drop,
 # an ingested directory, a chain on the clock), the answer reader
 # (POST /when), and /v1/embeddings when the box serves them. No

@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	groups::{self, Group},
+	hear,
 	judge::{self, Judged, Verdict},
 	look::{self, Look},
 	proposals::{Proposal, State},
@@ -101,6 +102,10 @@ pub struct Facts {
 	/// line ("Title — Artist · Album"). A fact from media, not a look.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub tagged: String,
+	/// The listen (`crate::hear`): the words in the first minute, from
+	/// the judgment cache like the look. Empty until a transcriber heard it.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub heard: String,
 	// ── the look (`crate::look`) — filled from the judgment cache on every
 	// derive, so a re-sweep rebuilds them; empty until the model has seen it
 	#[serde(skip_serializing_if = "String::is_empty")]
@@ -328,6 +333,10 @@ pub struct PassStats {
 	pub look_calls: u64,
 	pub look_hits: u64,
 	pub look_refusals: u64,
+	pub hear_budget: u64,
+	pub hear_calls: u64,
+	pub hear_hits: u64,
+	pub hear_refusals: u64,
 	/// Proposals emitted (fresh rows) by this pass's derivation.
 	pub proposals: u64,
 	/// Judgments currently borrowed from an older prompt version — the
@@ -608,13 +617,25 @@ impl DB {
 			.is_some_and(|(j, standing)| standing && j.look().is_some())
 	}
 
-	/// Fills a derivation's look fields from the cache — called on every
-	/// sweep before the diff, so a re-sweep rebuilds captions from the
-	/// cache and an unchanged corpus stays unchanged.
+	/// The words a transcriber heard in this content, from the cache.
+	pub fn heard_of(&self, b3: &str) -> Option<String> {
+		self
+			.judgments
+			.get(&hear::input_hash(b3))
+			.and_then(|j| j.heard())
+			.map(|h| h.text)
+	}
+
+	/// Fills a derivation's look and listen fields from the cache —
+	/// called on every sweep before the diff, so a re-sweep rebuilds
+	/// captions from the cache and an unchanged corpus stays unchanged.
 	pub fn fill_looks(&self, facts: &mut BTreeMap<B3, Facts>) {
 		for (b3, f) in facts.iter_mut() {
 			if look::looks_at(&f.kind) {
 				f.set_look(self.look_of(b3).as_ref());
+			}
+			if hear::hears(&f.kind) {
+				f.heard = self.heard_of(b3).unwrap_or_default();
 			}
 		}
 	}
@@ -641,7 +662,44 @@ impl DB {
 				changed = true;
 			}
 		}
+		let heards: Vec<(B3, String)> = self
+			.facts
+			.iter()
+			.filter(|(_, f)| hear::hears(&f.kind))
+			.map(|(b3, _)| (b3.clone(), self.heard_of(b3).unwrap_or_default()))
+			.collect();
+		for (b3, heard) in heards {
+			if let Some(f) = self.facts.get_mut(&b3) {
+				if f.heard != heard {
+					f.heard = heard;
+					changed = true;
+				}
+			}
+		}
 		changed
+	}
+
+	/// Sound nobody has listened to yet, in the order it's worth hearing:
+	/// what a person spoke about first, the gallery before the attic,
+	/// newest first. Refusals still cooling off are the pass's to skip.
+	pub fn hear_candidates(&self) -> Vec<B3> {
+		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
+		let mut out: Vec<(&B3, &Facts)> = self
+			.facts
+			.iter()
+			.filter(|(b3, f)| {
+				hear::hears(&f.kind) && !f.owners.is_empty() && self.heard_of(b3).is_none()
+			})
+			.collect();
+		out.sort_by(|a, b| {
+			told
+				.contains(b.0)
+				.cmp(&told.contains(a.0))
+				.then(a.1.kept.cmp(&b.1.kept))
+				.then(b.1.created.cmp(&a.1.created))
+				.then(a.0.cmp(b.0))
+		});
+		out.into_iter().map(|(b3, _)| b3.clone()).collect()
 	}
 
 	/// The look's queue: images the current prompt hasn't seen — the ones

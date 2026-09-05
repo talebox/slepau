@@ -84,7 +84,7 @@ futures = "0.3"
 futures-util = "0.3"
 # tavla's outward half: the SSE proxy loop to the LLM upstream, and the
 # blocking tool client (weather, ComfyUI, the image POST to media).
-reqwest = { version = "0.13", features = ["json", "query", "stream", "blocking"] }
+reqwest = { version = "0.13", features = ["json", "query", "stream", "blocking", "multipart"] }
 # Client-side websocket + TLS (the app's one connection home).
 # Version pinned to axum's, so the tree stays shared.
 tokio-tungstenite = "0.29"

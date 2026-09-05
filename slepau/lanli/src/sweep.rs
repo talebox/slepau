@@ -540,7 +540,8 @@ pub async fn sweep_service(
 						// Written down while it's fresh: a pass's judgments were
 						// paid for in model calls, and a told fact can't be
 						// recomputed at all — neither waits for a shutdown
-						let spent = p.look_calls + p.judge_calls + p.embedded + p.filed;
+						let spent =
+							p.look_calls + p.hear_calls + p.judge_calls + p.embedded + p.filed;
 						if stats.changed > 0 || moved || proposals_moved || spent > 0 {
 							common::init::save_db(crate::serve::conf(), &db, false);
 						}
@@ -570,6 +571,17 @@ pub async fn sweep_service(
 								p.look_hits,
 								p.look_refusals,
 								p.look_budget,
+								0,
+							]);
+						}
+						if p.hear_calls + p.hear_hits + p.hear_refusals > 0 {
+							// The listen's meter: excerpts sent, cache hits,
+							// refusals, budget
+							log_node("lanli_hear", [
+								p.hear_calls,
+								p.hear_hits,
+								p.hear_refusals,
+								p.hear_budget,
 								0,
 							]);
 						}

@@ -154,11 +154,13 @@ input changing, never by time:
 | rules | `rules.rs`: kind, name-date, camera/whatsapp/screenshot/download labels, stem cluster, near-dup cluster (from `phash`) | free |
 | a look | the small multimodal model, shown media's JPEG thumb: caption, tags ≤8, people, seen text, when-guess, kind | one small call, once |
 | a read | the small model, shown the head of a text or a PDF's first page: what it is in a line, seen text | one small call, once |
+| a listen | a transcriber (whisper.cpp's server, or an OpenAI-shaped door), sent the first minute of an audio file or a video's soundtrack as media's 16 kHz mono WAV: the words, verbatim (`heard`) | one transcriber call, once |
+| tags | an audio file's own title, artist and album, read by media's probe (`tagged`) | free |
 | told | what people said about it, verbatim (`told.rs`) | a person's time |
 | answers | what the person decided on the group(s) it sat in: accepted, dismissed, undone, answered | remembered |
 
-The look and the read are the **only per-file model cost**, and the
-small model's only job. What they see:
+The look, the read and the listen are the **only per-file model
+cost**. What they see and hear:
 
 - images, as the JPEG or PNG thumb media renders (`GET
   {media}/librarian/thumb/{b3}?max=800`; never WebP — the llama.cpp
@@ -166,7 +168,13 @@ small model's only job. What they see:
 - videos, as media's poster (the `ss=1` frame, never the black frame
   0) — the thumb door already serves it;
 - PDFs and documents, as the first page media renders;
-- text, as its head through the byte lease (`BLOB_MAX`).
+- text, as its head through the byte lease (`BLOB_MAX`);
+- sound — an audio file, a video's soundtrack — as the first minute
+  media renders (`GET {media}/librarian/hear/{b3}?secs=60`, 16 kHz
+  mono WAV, what every transcriber takes bare). A song comes back as
+  its lyrics, a hearing as its opening lines; a minute with no words is
+  a named refusal, never a made-up line. This is the one evidence that
+  tells three tracks with strange names apart before anyone plays them.
 
 **Priority, by cheap signals.** The budget per sweep is finite and a
 library is not, so the queue is ordered by what is likely to matter:
@@ -187,9 +195,9 @@ with the rest folded under it. This is the cheap half of parked tier
 3 and needs no model at all.
 
 The evidence rides `facts` (`caption`, `tags`, `seen_text`, `people`,
-`when_guess`, `look_kind`, `near`, each skipped when empty), refilled
-from the cache on every derive, so a dropped savefile and a re-sweep
-rebuild them.
+`when_guess`, `look_kind`, `heard`, `tagged`, `near`, each skipped when
+empty), refilled from the cache on every derive, so a dropped savefile
+and a re-sweep rebuild them.
 
 ### 3. Judgment — one prompt, one tool, per group
 
@@ -472,6 +480,7 @@ costs a person's words, so they seal with the rest.
 | job | model | why |
 |---|---|---|
 | looks and reads (per file) | `UPSTREAM_SMALL_URL` — the small multimodal box (rubendpc, ~1 s a photo) | many, cheap, cacheable forever |
+| listens (per file) | `HEAR_URL` — a whisper.cpp server (rubendpc, half a second a minute of sound; `HEAR_MODEL`/`HEAR_KEY` for an OpenAI-shaped door) | many, cheap, cacheable forever |
 | judgments and the reader (per group, per answer) | `UPSTREAM_URL` — the big box (tarak, ~20 s, one request at a time) | few, and the whole context has to fit in one head |
 | embeddings | `UPSTREAM_URL/v1/embeddings` when the box serves them; off for the process when it 404s | tier 3's rung, parked |
 

@@ -13,8 +13,10 @@ flowchart LR
   class tuvok dark
 ```
 
-1. A photo moves in. Sealed, then kept on all three of us.
-2. The cousin's box goes dark. Two copies left, one house — not safe. I say so.
-3. It comes back and catches up 🎒 — and the family breathes again.
+A photo moved in. Sealed, then kept on all three of us.
 
-That's the whole game: keep the sockets filled. Which of us fills them first is a question of [size](chunk/nahis_gukut).
+Then the cousin's box went dark — a power outage, a few days. Two copies left, one house. The box said so, which I appreciated more than I expected.
+
+It came back and caught up 🎒. The family breathed again.
+
+Which of us takes the new thing is a question of [size](chunk/nahis_gukut).

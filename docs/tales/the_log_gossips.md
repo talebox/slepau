@@ -1,19 +1,17 @@
 # The log 🪵 gossips -> nivid_barop
 
-[The tables](chunk/hagas_parum) tell you *today*. The log tells you *how it got here* — three ways.
-
-**Undo.** Dragged a decade into the wrong folder? The log kept the move, so I walk it back. Every note keeps a month of its old selves, and an undo is a new step, never a rewrite — undo the undo and you're right back where you were 🧟.
+At 1 a.m. I dragged a decade into the wrong folder. I knew it was wrong because the folder was called `tmp` and a decade doesn't belong in `tmp`. I swore, opened the box, and asked it to walk it back.
 
 ```sh
-dacru undo groceries.md
+dacru undo ~/tale/tree/2010s
 ```
 
 ```text
-Groceries is what it was 2m ago.
+2010s is what it was 4m ago. Moved back.
 ```
 
-**Who did what.** "Who deleted that, and when?" Ask me. I'll gossip 🗣️ — any day, in order, and I'll name names.
+That's the log. Every note keeps a month of its old selves, and an undo is a new step, never a rewrite — undo the undo and you're right back where you were 🧟.
 
-**The wire.** A third way, for when there's more than one of me. Later 🎒.
+The log answers *how it got here* two more ways. **Who did what**: "Who deleted that, and when?" — ask me, any day, in order, and I'll name names 🗣️. **The wire**: for when there's more than one of me. Later 🎒.
 
 Tables, log — and a whole pile of things I don't bother remembering at all. That's [homework](chunk/gobut_kutot) 📓.

@@ -1,8 +1,8 @@
 # Tiers -> nivid_barop
 
-*🚪 Side room.*
+My cousin's kid found the box and clicked around. The photos were all there — every one of them — and not one would open. No error, no preview, no thumbnail. Just there, and sealed.
 
-The cousin's box has your photo and cannot open it. That's its **tier** — which keys 🔑 a box carries. A key you've handed over is handed over. A tier is not a setting you flip back.
+That's the **tier** — which keys 🔑 a box carries. My cousin's box is **blind**: it keeps everything, reads none of it. A key you've handed over is handed over. A tier is not a setting you flip back.
 
 ```mermaid
 flowchart LR

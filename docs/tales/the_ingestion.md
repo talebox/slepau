@@ -8,7 +8,7 @@ dacru ingest ~/Documents
 dacru ingest /run/media/luka/OLD_EXTERNAL  # it barely spins
 ```
 
-The first terabyte took all night. I closed the laptop lid at some point without thinking, which killed it 🫠, and I figured I'd have to start over. I didn't. It picked up where it stopped, like it had been waiting.
+The first terabyte took all night. I closed the laptop lid at some point without thinking, which killed it 🫠, and I figured I'd have to start over. I didn't. It picked up where it stopped.
 
 Weeks later I ran it again — took minutes. Everything it had already seen, it skipped, and it wrote me a receipt to prove it.
 

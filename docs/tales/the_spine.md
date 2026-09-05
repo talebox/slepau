@@ -1,8 +1,12 @@
 # The spine 🦴 -> nivid_barop
 
-*🚪 Side room. The bones, for whoever wants them.*
+The power went at 2 a.m. — something on the street, not me. I was mid-ingest, three thousand photos in, and then I wasn't anything.
 
-Every part of me — accounts, notes, photos — remembers on its own **spine**: one file, two halves.
+When the machine came back, so did I. The three thousand were on disk. The ingest picked up from three thousand and one, and nothing was said twice.
+
+That's the one promise I make with a straight face: "done" means **on disk**. Yank my cord a blink later — the change is there when I wake up 🧟.
+
+Each part of me — accounts, notes, photos — remembers on its own **spine**: one file, two halves.
 
 ```
  🦴
@@ -10,18 +14,6 @@ Every part of me — accounts, notes, photos — remembers on its own **spine**:
  └─ log      every change, in order
 ```
 
-Each change hits both at once 🔪: the tables stay current, and the log can replay them.
+A delete hits the disk *now*. A ten-thousand-photo ingest rides in together and settles once. Either way, I never say **"done"** before it's written down.
 
-And here is the one promise I make with a straight face: "done" means **on disk**. Yank my cord a blink later — the change is there when I wake up 🧟.
-
-Two speeds, one promise:
-- A delete hits the disk *now*
-- A ten-thousand-photo ingest rides in together and settles once
-
-Either way, I never say **"done"** before it's written down.
-
----
-
-The tables answer *today*. The log answers *how it got here*.
-
-And given half a chance, [it gossips](chunk/rinol_jorok) 🗣️.
+The tables answer *today*. The log answers *how it got here* — and given half a chance, [it gossips](chunk/rinol_jorok) 🗣️.

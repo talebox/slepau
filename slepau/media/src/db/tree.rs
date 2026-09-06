@@ -99,10 +99,13 @@ impl Default for Tree {
 	fn default() -> Self {
 		let root = Self::root();
 		let mut entries = HashMap::new();
+		// The root is where a tree starts, not something this box wrote: no
+		// op carries it, so a clock stamp here would be the one entry a
+		// replay of the log could never reproduce. Zero, on every box.
 		entries.insert(root, Entry {
 			id: root,
 			kind: EntryKind::Dir,
-			created: get_secs(),
+			created: 0,
 			..Default::default()
 		});
 		Self {
@@ -672,10 +675,11 @@ impl From<TreeData> for Tree {
 			dirt: Default::default(),
 		};
 		// A savefile from before the tree (or an emptied one) still gets a root
+		// — stamped the way `Default` stamps it, see there
 		tree.entries.entry(Self::root()).or_insert_with(|| Entry {
 			id: Self::root(),
 			kind: EntryKind::Dir,
-			created: get_secs(),
+			created: 0,
 			..Default::default()
 		});
 		tree

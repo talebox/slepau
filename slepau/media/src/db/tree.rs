@@ -186,6 +186,36 @@ impl Tree {
 			.is_some_and(|((parent, _), _)| *parent == id)
 	}
 
+	/// The slash path from the root to `id` — `hosts/laptop/a.bin` — walking
+	/// the slot chain up, O(depth). `None` for the root itself and for an
+	/// entry that sits nowhere.
+	pub fn path_of(&self, id: EntryId) -> Option<String> {
+		let mut parts: Vec<&str> = Vec::new();
+		let mut cur = id;
+		while cur != Self::root() {
+			let (parent, name) = self.slots.get(&cur)?;
+			parts.push(name);
+			cur = *parent;
+		}
+		if parts.is_empty() {
+			return None;
+		}
+		parts.reverse();
+		Some(parts.join("/"))
+	}
+
+	/// Every file entry naming these bytes, wherever it sits. A scan of the
+	/// entries — the one question the tree has no index for, asked once per
+	/// record delete, never per read.
+	pub fn named(&self, blob: &BlobHash) -> Vec<EntryId> {
+		self
+			.entries
+			.values()
+			.filter(|e| e.kind == EntryKind::File && e.blob.as_ref() == Some(blob))
+			.map(|e| e.id)
+			.collect()
+	}
+
 	/// One point lookup on the `children` table.
 	pub fn lookup(&self, parent: EntryId, name: &str) -> Option<EntryId> {
 		self.children.get(&(parent, name.to_string())).copied()
@@ -492,6 +522,34 @@ impl Tree {
 		Ok(entry)
 	}
 
+	/// The scaffolding, taken back: from `from` upward, every folder left
+	/// empty comes off, stopping short of `stop` (a room's root stays even
+	/// when bare). The mirror of [`Tree::ensure_path`] — a deep path's
+	/// implicit folders were nobody's decision, so their going is nobody's
+	/// chore either. Each one is a [`Tree::rm`], journaled in order, so an
+	/// undo (newest first) puts the outermost back first. Answers the
+	/// folders' paths, innermost first, each with a trailing `/`.
+	pub fn prune(&mut self, from: EntryId, stop: EntryId) -> Vec<String> {
+		let mut gone = Vec::new();
+		let mut cur = from;
+		while cur != stop
+			&& self.is_under(stop, cur)
+			&& self.stat(cur).is_some_and(|e| e.kind == EntryKind::Dir)
+			&& !self.has_children(cur)
+		{
+			let Some((parent, _)) = self.slot_of(cur) else {
+				break;
+			};
+			let Some(path) = self.path_of(cur) else { break };
+			if self.rm(cur).is_err() {
+				break;
+			}
+			gone.push(format!("{path}/"));
+			cur = parent;
+		}
+		gone
+	}
+
 	/// The undo's re-link: a removed entry comes back, id and all. Journaled
 	/// as a [`Op::TreeLink`] carrying that id — replay uses carried ids, so
 	/// the log stays one line of truth — and strict like [`Tree::link`]: a
@@ -637,6 +695,100 @@ impl<'de> Deserialize<'de> for Tree {
 #[cfg(test)]
 mod test {
 	use super::*;
+
+	#[test]
+	fn a_path_walks_up_and_named_finds_every_name_of_the_bytes() {
+		let mut tree = Tree::default();
+		let b3: BlobHash = blake3::hash(b"named twice").into();
+		let stat = Stat {
+			kind: EntryKind::File,
+			blob: Some(b3.clone()),
+			size: 11,
+			mtime: 1,
+		};
+		let laptop = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let videos = tree
+			.ensure_path(Tree::root(), ["tree", "videos"], "anna")
+			.unwrap();
+		let (a, _) = tree.upsert(laptop, "a.bin", stat, "anna").unwrap();
+		let (b, _) = tree.upsert(videos, "clip.mp4", stat, "anna").unwrap();
+		let other: BlobHash = blake3::hash(b"other").into();
+		tree
+			.upsert(
+				videos,
+				"other.mp4",
+				Stat {
+					blob: Some(other),
+					..stat
+				},
+				"anna",
+			)
+			.unwrap();
+		assert_eq!(tree.path_of(a).as_deref(), Some("hosts/laptop/a.bin"));
+		assert_eq!(tree.path_of(b).as_deref(), Some("tree/videos/clip.mp4"));
+		assert_eq!(tree.path_of(Tree::root()), None);
+		let named = tree.named(&b3);
+		assert!(named.len() == 2 && named.contains(&a) && named.contains(&b));
+		assert!(tree.named(&blake3::hash(b"nobody").into()).is_empty());
+	}
+
+	#[test]
+	fn prune_takes_back_the_empty_folders_and_stops_at_the_room() {
+		let mut tree = Tree::default();
+		let base = tree.ensure_path(Tree::root(), ["tree"], "anna").unwrap();
+		let may = tree
+			.ensure_path(base, ["videos", "2026", "05"], "anna")
+			.unwrap();
+		let june = tree
+			.ensure_path(base, ["videos", "2026", "06"], "anna")
+			.unwrap();
+		let (clip, _) = tree
+			.upsert(may, "clip.mp4", stat_file(3, 1, None), "anna")
+			.unwrap();
+		let (keep, _) = tree
+			.upsert(june, "keep.mp4", stat_file(3, 1, None), "anna")
+			.unwrap();
+
+		// 05 empties and goes; 2026 still holds 06, so the walk stops there
+		tree.rm(clip).unwrap();
+		assert_eq!(tree.prune(may, base), ["tree/videos/2026/05/"]);
+		let videos = tree.lookup(base, "videos").unwrap();
+		let year = tree.lookup(videos, "2026").unwrap();
+		assert!(tree.lookup(year, "05").is_none());
+		assert_eq!(tree.lookup(year, "06"), Some(june));
+
+		// The last file leaves: everything up to the room comes off, the
+		// room itself stays
+		tree.rm(keep).unwrap();
+		assert_eq!(tree.prune(june, base), [
+			"tree/videos/2026/06/",
+			"tree/videos/2026/",
+			"tree/videos/"
+		]);
+		assert!(tree.lookup(base, "videos").is_none());
+		assert!(tree.stat(base).is_some(), "the room itself stays");
+
+		// Outside the room nothing is touched, bare or not
+		let attic = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		assert!(tree.prune(attic, base).is_empty());
+		assert!(tree.stat(attic).is_some());
+
+		// The journal saw every removal in order: a file, then its folders
+		// innermost first — the order an undo unwinds
+		let rms: Vec<String> = tree
+			.take_dirt()
+			.into_iter()
+			.filter_map(|op| match op {
+				Op::TreeRm { name, .. } => Some(name),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(rms, ["clip.mp4", "05", "keep.mp4", "06", "2026", "videos"]);
+	}
 
 	fn stat_file(size: u64, mtime: u64, blob: Option<BlobHash>) -> Stat {
 		Stat {

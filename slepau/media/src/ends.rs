@@ -481,6 +481,12 @@ pub struct MediaDeleted {
 	/// album still point here"), rendered by whoever asked.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub referenced_by: Vec<ClaimSource>,
+	/// The names under `tree/` that came off with the bytes
+	/// (`DB::unfile`) — `tree/videos/2026/06/clip.mp4`, and any folder
+	/// that left empty, `tree/videos/2026/06/` — so the asker can say
+	/// where it was filed. `hosts/` names stay as provenance.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub unfiled: Vec<String>,
 }
 
 /// Deletes a removed record's bytes: the original and every cache artifact.
@@ -536,16 +542,33 @@ pub async fn media_delete(
 				media,
 				removed: false,
 				referenced_by,
+				unfiled: vec![],
 			}))
 		},
-		// No owners left, remove all files
+		// No owners left: remove all files, and the names the tree gave
+		// them — a name pointing at nothing is the worse answer
 		Some(media) => {
 			let media = Media::from(media);
 			remove_media_files(&media).await?;
+			let unfiled = match media.meta.b3() {
+				Some(b3) => {
+					let mut db = db.write().unwrap();
+					let paths = db.unfile(&b3);
+					if !paths.is_empty() {
+						db.flush_tree(&user_claims.user);
+					}
+					paths
+				},
+				None => vec![],
+			};
+			if !unfiled.is_empty() {
+				tx_resource.send("tree".into()).ok();
+			}
 			Ok(Json(MediaDeleted {
 				media,
 				removed: true,
 				referenced_by: vec![],
+				unfiled,
 			}))
 		},
 	}

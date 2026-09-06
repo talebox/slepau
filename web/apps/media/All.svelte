@@ -139,9 +139,16 @@
 		// browser's top layer, above the slab's z: the grid flashed *over* the
 		// cover for a frame. Nobody can see a scene change behind a cover anyway,
 		// and the capture cost only prolongs the calm hold.
+		//
+		// And while the lightbox is up: it's a takeover (docs/ui/chrome.md),
+		// and a share flip or a rename in there lands its `media` ping here.
+		// The named cells' groups would paint in the top layer over the room,
+		// and the root cross-fade would blink the picture. The list still
+		// swaps; nobody watching the picture sees it happen.
 		if (
 			!loaded_once ||
 			covering() ||
+			$editing_id$ ||
 			!document.startViewTransition ||
 			matchMedia("(prefers-reduced-motion: reduce)").matches
 		)

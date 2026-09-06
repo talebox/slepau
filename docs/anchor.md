@@ -214,6 +214,16 @@ exactly when it matters. This also settles deletion semantics for
 humans: referenced things quietly survive their referrer's deletion;
 true orphans wait out the grace window, then collect.
 
+A record's own delete is the one exception with a name: when the last
+owner deletes a record here, its names under `tree/` come off with the
+bytes (`DB::unfile`, journaled as tree removals, so the tree's undo
+brings them back with the bytes' return), and a folder that leaves
+empty goes with them, up to `tree/` itself (`Tree::prune`) — a filing
+makes its folders implicitly, so its unmaking takes them back the same
+way; a hand `rm` on the mount stays POSIX and leaves the folder. `hosts/`
+names stay — they are provenance, what a machine's disk held, never a
+claim this box holds the bytes.
+
 ## The reference registry — the mega-seam
 
 Media's dedup already gives a record **multiple owners** (`add_owner`,

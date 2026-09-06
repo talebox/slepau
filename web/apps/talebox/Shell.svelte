@@ -44,7 +44,7 @@
 	import { DIALECTS } from "@utils/atoms";
 	import { island$ } from "@stores/islands";
 	import { berth$ } from "@stores/chrome";
-	import { cover$, leaving$, arriving$, raised, UP, DOWN } from "@stores/cover";
+	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";
 	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$ } from "@stores/bridge";
@@ -327,8 +327,11 @@
      `introend` rather than a timer — the transition's own end is the only
      honest "it is opaque now". -->
 {#if $cover$}
+	<!-- `.darkroom` pinned the same way as the tilt: <body> drops it at the
+	     swap, and this slab must keep leaving from the ground it left. -->
 	<div
 		class="slab hue-scope"
+		class:darkroom={$leaving_dark$}
 		style="--hue-offset: {$leaving$}"
 		in:fade={{ duration: UP }}
 		out:fade={{ duration: DOWN }}

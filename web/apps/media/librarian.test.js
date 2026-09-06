@@ -3,6 +3,7 @@ import assert from "node:assert"
 import { reads_label,
 	hit_ids,
 	taken_label,
+	taken_note,
 	day_of,
 	ts_of_day,
 	when_label,
@@ -26,24 +27,20 @@ test("the librarian's hits become a unique id list, rank kept", () => {
 	assert.deepEqual(hit_ids("nope"), [])
 })
 
-test("the date row says the day and where it came from", () => {
+test("the date row says the day, and under it where it came from", () => {
 	// 2019-07-12 12:00 UTC
 	const ts = Date.UTC(2019, 6, 12, 12) / 1000
-	assert.equal(
-		taken_label({ ts, confidence: "exif" }, "en-GB"),
-		"Taken 12 Jul 2019 · from the camera"
-	)
-	assert.equal(
-		taken_label({ ts, confidence: "name" }, "en-GB"),
-		"Taken 12 Jul 2019 · from the name"
-	)
-	assert.equal(
-		taken_label({ ts, confidence: "told" }, "en-GB"),
-		"Taken 12 Jul 2019 · your word"
-	)
-	assert.equal(taken_label({ ts }, "en-GB"), "Taken 12 Jul 2019")
+	assert.equal(taken_label({ ts, confidence: "exif" }, "en-GB"), "12 Jul 2019")
 	assert.equal(taken_label(undefined), "No date yet")
 	assert.equal(taken_label(null), "No date yet")
+	assert.equal(taken_note({ ts, confidence: "exif" }), "from the camera")
+	assert.equal(taken_note({ ts, confidence: "name" }), "from the name")
+	assert.equal(taken_note({ ts, confidence: "told" }), "your word")
+	assert.equal(taken_note({ ts }), "")
+	// A guess only stands in for a date that isn't there
+	assert.equal(taken_note(null, "1990s"), "looks like the 1990s")
+	assert.equal(taken_note({ ts, confidence: "exif" }, "1990s"), "from the camera")
+	assert.equal(taken_note(null), "")
 })
 
 test("a picked day round-trips through noon UTC", () => {
@@ -59,8 +56,8 @@ test("a picked day round-trips through noon UTC", () => {
 })
 
 test("the guess and the byline read like a person", () => {
-	assert.equal(when_label("1990s"), "Looks like the 1990s")
-	assert.equal(when_label("1994"), "Looks like 1994")
+	assert.equal(when_label("1990s"), "looks like the 1990s")
+	assert.equal(when_label("1994"), "looks like 1994")
 	assert.equal(when_label(""), "")
 	assert.equal(when_label(undefined), "")
 	assert.equal(by_label("anna", "anna"), "you")

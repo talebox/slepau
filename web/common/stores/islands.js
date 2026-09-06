@@ -46,6 +46,10 @@ function announce(entry) {
 	// an already-tilted ground (`Shell.svelte`'s .slab). Do not put a transition
 	// on the offset to soften this — water.css says what that cost.
 	document.body.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
+	// Same element, same cut: an island that keeps its lights down (`dark`,
+	// `@stores/registry`) wears `.darkroom` where the palette is re-run
+	// (water.css) — the machine's corner goes dark with it.
+	document.body.classList.toggle("darkroom", !!entry.dark);
 	document.body.dataset.island = entry.name;
 	island$.set(entry);
 	return entry;

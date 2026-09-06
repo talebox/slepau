@@ -40,11 +40,14 @@ export const REGISTRY = [
 		teeth: 24,
 		prefix: island_prefix("chunk"),
 	},
+	// The library keeps its lights down in both themes (`dark` → `.darkroom`,
+	// water.css): the pictures are the only bright thing in that room.
 	{
 		name: "media",
 		hue_offset: 30,
 		teeth: 26,
 		prefix: island_prefix("media"),
+		dark: true,
 	},
 	// tavla gates itself (`@comps/Gate.svelte`, members). An island and not a
 	// standalone door because — unlike samn/zarci — it *is* routed on the

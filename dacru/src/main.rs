@@ -554,7 +554,10 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		});
 	});
 
-	println!("Mounted at {} — Ctrl-C to unmount.", dir.display());
+	println!(
+		"Mounted at {} — chunks/, hosts/, tree/ inside. Ctrl-C to unmount.",
+		dir.display()
+	);
 	match session.run() {
 		Ok(()) => {
 			// Grace names live until TTL *or unmount* — this is the unmount

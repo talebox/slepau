@@ -37,7 +37,7 @@ pulldown-cmark = "0.13"
 regex.workspace = true
 futures.workspace = true
 headers = "0.4"
-brotli = "8"
+brotli.workspace = true
 
 [dev-dependencies]
 # The fence's tests sign a placement doc, and only a root key can.

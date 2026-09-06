@@ -10,7 +10,6 @@
     "test": "node --test \"common/**/*.test.js\" \"apps/**/*.test.js\""
   },
   "devDependencies": {
-    "@fullhuman/postcss-purgecss": "^5.0.0",
     "@parcel/compressor-brotli": "^2.16.4",
     "@parcel/compressor-gzip": "^2.16.4",
     "@parcel/optimizer-data-url": "^2.16.4",

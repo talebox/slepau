@@ -145,13 +145,25 @@ macro_rules! apply_opts {
 	}};
 }
 
+/// A lone series that never got a name has nothing a legend could say. A
+/// macro for the same reason as `apply_opts!` — and the read comes before
+/// the write, since charts-rs reaches both fields through one `Deref`.
+macro_rules! hide_default_legend {
+	($chart:expr) => {
+		if $chart.series_list.len() == 1 && $chart.series_list[0].name == DEFAULT_SERIES_NAME
+		{
+			$chart.legend_show = Some(false);
+		}
+	};
+}
+
 fn render_svg(data: &Value, kind: &str, opts: &ChartOpts) -> Result<String, String> {
 	match kind {
 		"line" | "area" => {
 			let (categories, series_list) = cartesian_series(data)?;
 			let mut chart = LineChart::new_with_theme(series_list, categories, &opts.theme);
 			apply_opts!(chart, opts);
-			hide_default_legend(&mut chart.legend_show, &chart.series_list);
+			hide_default_legend!(chart);
 			if kind == "area" {
 				chart.series_smooth = true;
 				chart.series_fill = true;
@@ -162,7 +174,7 @@ fn render_svg(data: &Value, kind: &str, opts: &ChartOpts) -> Result<String, Stri
 			let (categories, series_list) = cartesian_series(data)?;
 			let mut chart = BarChart::new_with_theme(series_list, categories, &opts.theme);
 			apply_opts!(chart, opts);
-			hide_default_legend(&mut chart.legend_show, &chart.series_list);
+			hide_default_legend!(chart);
 			// Value labels on bars read well for small single-series charts
 			if chart.series_list.len() == 1 && chart.series_list[0].data.len() <= 12 {
 				chart.series_list[0].label_show = true;
@@ -174,7 +186,7 @@ fn render_svg(data: &Value, kind: &str, opts: &ChartOpts) -> Result<String, Stri
 			let mut chart =
 				HorizontalBarChart::new_with_theme(series_list, categories, &opts.theme);
 			apply_opts!(chart, opts);
-			hide_default_legend(&mut chart.legend_show, &chart.series_list);
+			hide_default_legend!(chart);
 			chart.svg().map_err(|e| e.to_string())
 		},
 		"pie" => {
@@ -205,7 +217,7 @@ fn render_svg(data: &Value, kind: &str, opts: &ChartOpts) -> Result<String, Stri
 			let series_list = scatter_series(data)?;
 			let mut chart = ScatterChart::new_with_theme(series_list, &opts.theme);
 			apply_opts!(chart, opts);
-			hide_default_legend(&mut chart.legend_show, &chart.series_list);
+			hide_default_legend!(chart);
 			chart.series_symbol_sizes = vec![6.0; chart.series_list.len()];
 			chart.svg().map_err(|e| e.to_string())
 		},
@@ -217,12 +229,6 @@ fn render_svg(data: &Value, kind: &str, opts: &ChartOpts) -> Result<String, Stri
 }
 
 /// Hide the legend when there's just one auto-named series (it adds noise).
-fn hide_default_legend(legend_show: &mut Option<bool>, series_list: &[Series]) {
-	if series_list.len() == 1 && series_list[0].name == DEFAULT_SERIES_NAME {
-		*legend_show = Some(false);
-	}
-}
-
 fn write_chart(svg: &str, format: &str, kind: &str, opts: &ChartOpts) -> Value {
 	let dir = data_dir().join("charts");
 	if !dir.exists() {

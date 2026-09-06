@@ -47,7 +47,7 @@ log.workspace = true
 env_logger.workspace = true
 
 # Crypto
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Static maps for tool dispatch
 phf = { version = "0.11", features = ["macros"] }
@@ -63,7 +63,7 @@ sys-info = "0.9"
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 
 # Chart generation (SVG native, PNG via resvg with `image-encoder`)
-charts-rs = { version = "0.7", features = ["image-encoder"] }
+charts-rs = { version = "1", features = ["image-encoder"] }
 
 # Embedded metasearch (web_search tool) — our fork, as a git dep like the
 # workspace's sonnerie/proquint forks (it was a path submodule in the old repo)

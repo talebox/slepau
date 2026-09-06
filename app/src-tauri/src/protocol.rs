@@ -159,8 +159,7 @@ pub fn front_door<R: Runtime>(
 	let body = request.into_body();
 
 	tauri::async_runtime::spawn(async move {
-		let answer =
-			dispatch(&app, &method, uri.path(), uri.query(), headers, body).await;
+		let answer = dispatch(&app, &method, uri.path(), uri.query(), headers, body).await;
 		responder.respond(answer);
 	});
 }

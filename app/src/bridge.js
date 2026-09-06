@@ -165,8 +165,8 @@
 
 	// ── the socket ──────────────────────────────────────────────────────────
 	/**
-	 * The streams the core carries — `STREAM` and `MEDIA_STREAM` in
-	 * `src-tauri/src/core.rs`.
+	 * The streams the core carries — `STREAM` and `SECONDARY_STREAMS`
+	 * (media's and tavla's) in `src-tauri/src/core.rs`.
 	 *
 	 * A page holds more than one `SocketDB`: chunk's editor pulls in
 	 * `AllSelectable.svelte`, which brings media's store and its
@@ -180,7 +180,7 @@
 	 * A stream we still don't carry (vreji, samn, zarci) gets a socket that
 	 * refuses (see `_refuse`) rather than one that lies in either direction.
 	 */
-	const CARRIED = ["/chunk/stream", "/media/stream"]
+	const CARRIED = ["/chunk/stream", "/media/stream", "/tavla/stream"]
 	/** Which carried stream a url is, or `undefined` for one we don't hold */
 	const stream_of = (url) => {
 		const path = path_of(url)
@@ -349,7 +349,7 @@
 	 * differently depending on which element made it. An init script can't
 	 * read the table at runtime, so `bridge.test.js` pins these to it.
 	 */
-	const NODE_PATH = /^\/(auth|chunk|media|tavla|vreji|samn|zarci)\//
+	const NODE_PATH = /^\/(auth|chunk|media|tavla|vreji|samn|zarci|lanli|progra)\//
 	const GUEST_PATH = /^\/(chunk)\/$/
 	// The node's own lanes ([front].release in the table): not a slepau, but
 	// the node answers — the update strip reads `/release/latest` and saves

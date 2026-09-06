@@ -72,9 +72,9 @@ anyway — the turn belongs to the box, not to the connection that asked.
   its cache (`web/apps/tavla/lib/storage.js`) and the others see the
   answer. localStorage is a cache of the views, never the truth.
 
-Inside the Talebox app the shell's bridge carries only chunk's and media's
-streams today, so tavla's views there wait on the bridge learning a third;
-the browser door is complete.
+Inside the Talebox app the shell's core carries `/tavla/stream` beside
+chunk's and media's (`app/readme.md`), read-only with its own cache, so
+the same views answer there — last-known when the box is out of reach.
 
 ## The sharp edges, decided
 

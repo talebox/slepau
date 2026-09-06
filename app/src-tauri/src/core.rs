@@ -6,7 +6,7 @@
 //! sends one straight to the node.
 
 use std::{
-	collections::HashSet,
+	collections::{HashMap, HashSet},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
@@ -51,6 +51,32 @@ pub const STREAM: &str = "/chunk/stream";
 /// and nothing else. Media's writes are uploads, and those are POSTs that
 /// go through the journal (see [`crate::http::ShellUploader`]).
 pub const MEDIA_STREAM: &str = "/media/stream";
+
+/// tavla's stream, carried the same way: the views every device of a
+/// member shares (the sidebar, a transcript, what's answering) and the
+/// pings that refresh them. Read-only like media's — tavla's writes are
+/// HTTP doors through the bridge's `fetch`, and its tokens ride SSE
+/// through the front door — so it is a secondary connection too.
+pub const TAVLA_STREAM: &str = "/tavla/stream";
+
+/// The read-only connections carried beside the core's own. Each has its
+/// own handle, its own journal (opened, never written) and its own cache
+/// namespace: resource names are per service (`user` exists on all three),
+/// so one map would answer each with another's values.
+pub const SECONDARY_STREAMS: [&str; 2] = [MEDIA_STREAM, TAVLA_STREAM];
+
+/// Is `stream` one of the carried read-only connections?
+pub fn is_secondary(stream: &str) -> bool { SECONDARY_STREAMS.contains(&stream) }
+
+/// The service a stream belongs to (`/media/stream` → `media`), which
+/// names its files beside chunk's.
+fn service_of(stream: &str) -> &str {
+	stream
+		.trim_start_matches('/')
+		.split('/')
+		.next()
+		.unwrap_or("")
+}
 
 /// Socket messages the bridge hands to `SocketDB`'s message listener.
 /// Payload: `{stream, text}` — the stream is what routes a reply to the
@@ -137,10 +163,11 @@ pub struct Shell {
 	/// Last-known values per resource, with our own queued writes laid over
 	/// them: what the UI sees when it opens with no network.
 	cache: Mutex<Cache>,
-	/// media's last-known answers, in their own namespace: resource names
-	/// are per service (`user`, `views/…` exist on both chunk and media), so
-	/// one map for two streams would answer each with the other's values.
-	media_cache: Mutex<Cache>,
+	/// The secondary streams' last-known answers, one namespace each:
+	/// resource names are per service (`user`, `views/…` exist on chunk,
+	/// media and tavla alike), so one map would answer each with another's
+	/// values. Keyed by stream (`SECONDARY_STREAMS`).
+	caches: Mutex<HashMap<String, Cache>>,
 	/// Notes deleted offline, waiting for the node: plain ids. The journal
 	/// can't say "delete" (an `Entry` is a signed value), so this queue rides
 	/// beside it — see docs/offline.md, "Deletes".
@@ -150,8 +177,9 @@ pub struct Shell {
 	/// One mirror walk at a time (see [`resync`])
 	resyncing: AtomicBool,
 	core: Mutex<Option<Handle>>,
-	/// media's stream, read-only. Not the journal's connection.
-	media: Mutex<Option<Handle>>,
+	/// The secondary streams, read-only, by stream. Not the journal's
+	/// connection.
+	secondary: Mutex<HashMap<String, Handle>>,
 	live: Mutex<Live>,
 	/// Bumped on every (re)start, so a shutting-down core's events can't
 	/// speak for the current one
@@ -169,7 +197,7 @@ impl Shell {
 		let node = read_node(&data);
 		let cache = Cache::open(cache_path(&data, node.as_deref()))
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
-		let media_cache = Cache::open(media_cache_path(&data, node.as_deref()))
+		let caches = open_caches(&data, node.as_deref())
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
 		let signed_in = node.is_some()
 			&& FileToken::new(token_path(&data, node.as_deref()))
@@ -191,12 +219,12 @@ impl Shell {
 			device,
 			node: Mutex::new(node),
 			cache: Mutex::new(cache),
-			media_cache: Mutex::new(media_cache),
+			caches: Mutex::new(caches),
 			deletes: Mutex::new(deletes),
 			blobs: Mutex::new(blobs),
 			resyncing: AtomicBool::new(false),
 			core: Mutex::new(None),
-			media: Mutex::new(None),
+			secondary: Mutex::new(HashMap::new()),
 			live: Mutex::new(Live {
 				// No token is honestly signed out; with one we're merely not
 				// connected yet
@@ -268,13 +296,13 @@ impl Shell {
 		})
 	}
 
-	/// media's, on the same node. Plain text, and secondary: the whoami
-	/// probe and the seal poll are questions about the node, and the
-	/// primary connection has already asked them.
-	pub fn media_config(&self) -> Option<Config> {
+	/// A secondary stream's config, on the same node. Plain text, and
+	/// secondary: the whoami probe and the seal poll are questions about the
+	/// node, and the primary connection has already asked them.
+	pub fn secondary_config(&self, stream: &str) -> Option<Config> {
 		self.node().map(|node| Config {
 			node,
-			stream: MEDIA_STREAM.into(),
+			stream: stream.into(),
 			brotli: false,
 			primary: false,
 			// A read-only connection carries no freshness; the primary does.
@@ -285,22 +313,22 @@ impl Shell {
 	/// The core's handle, when there is a node to talk to
 	pub fn handle(&self) -> Option<Handle> { self.core.lock().unwrap().clone() }
 
-	/// Every wire the core holds — chunk's and media's. A token change
-	/// belongs to all of them: handing it only to the primary leaves media
-	/// dialing unauthenticated forever, and its reads never answer.
+	/// Every wire the core holds — chunk's and the secondary ones. A token
+	/// change belongs to all of them: handing it only to the primary leaves
+	/// the others dialing unauthenticated forever, and their reads never
+	/// answer.
 	pub fn handles(&self) -> Vec<Handle> {
-		[self.handle(), self.media.lock().unwrap().clone()]
-			.into_iter()
-			.flatten()
-			.collect()
+		let mut all: Vec<Handle> = self.handle().into_iter().collect();
+		all.extend(self.secondary.lock().unwrap().values().cloned());
+		all
 	}
 
 	/// The handle a stream's messages belong on. An unknown stream has
 	/// none, and the bridge is told so rather than being answered by the
 	/// wrong service.
 	pub fn handle_for(&self, stream: &str) -> Option<Handle> {
-		if stream == MEDIA_STREAM {
-			self.media.lock().unwrap().clone()
+		if is_secondary(stream) {
+			self.secondary.lock().unwrap().get(stream).cloned()
 		} else {
 			self.handle()
 		}
@@ -498,25 +526,23 @@ impl Shell {
 
 	/// [`cached`](Self::cached), for the stream the question belongs to.
 	pub fn cached_for(&self, stream: &str, resource: &str) -> Option<String> {
-		if stream == MEDIA_STREAM {
+		if is_secondary(stream) {
 			return self
-				.media_cache
+				.caches
 				.lock()
 				.unwrap()
-				.get(resource)
-				.map(str::to_owned);
+				.get(stream)
+				.and_then(|cache| cache.get(resource).map(str::to_owned));
 		}
 		self.cached(resource)
 	}
 
 	/// [`cache_set_from_node`](Self::cache_set_from_node), per stream.
 	pub fn cache_set_from_node_for(&self, stream: &str, resource: &str, wire: &str) {
-		if stream == MEDIA_STREAM {
-			self
-				.media_cache
-				.lock()
-				.unwrap()
-				.set(resource, &raw_from_wire(wire));
+		if is_secondary(stream) {
+			if let Some(cache) = self.caches.lock().unwrap().get_mut(stream) {
+				cache.set(resource, &raw_from_wire(wire));
+			}
 		} else {
 			self.cache_set_from_node(resource, wire);
 		}
@@ -542,8 +568,10 @@ impl Shell {
 		if let Err(err) = self.cache.lock().unwrap().flush() {
 			warn!("Couldn't persist the cache: {err}");
 		}
-		if let Err(err) = self.media_cache.lock().unwrap().flush() {
-			warn!("Couldn't persist media's cache: {err}");
+		for (stream, cache) in self.caches.lock().unwrap().iter_mut() {
+			if let Err(err) = cache.flush() {
+				warn!("Couldn't persist {}'s cache: {err}", service_of(stream));
+			}
 		}
 	}
 
@@ -567,7 +595,7 @@ impl Shell {
 		// the old node keeps running as if we were never asked.
 		let cache = Cache::open(cache_path(&self.data, Some(&node)))
 			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
-		let media_cache = Cache::open(media_cache_path(&self.data, Some(&node)))
+		let caches = open_caches(&self.data, Some(&node))
 			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
 		// Retire the old cores *before* the swap: a late pump event or a
 		// pocket token landing after it would file the old node's values
@@ -579,7 +607,7 @@ impl Shell {
 		write_node(&self.data, &node)?;
 		*self.node.lock().unwrap() = Some(node.clone());
 		*self.cache.lock().unwrap() = cache;
-		*self.media_cache.lock().unwrap() = media_cache;
+		*self.caches.lock().unwrap() = caches;
 		// The delete queue and the media bytes are per node, like everything
 		// else under `nodes/`
 		*self.deletes.lock().unwrap() = read_deletes(&self.data, Some(&node));
@@ -593,13 +621,10 @@ impl Shell {
 	/// generation, the one the next cores will speak under.
 	fn retire(&self) -> u64 {
 		let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-		for old in [
-			self.core.lock().unwrap().take(),
-			self.media.lock().unwrap().take(),
-		] {
-			if let Some(old) = old {
-				old.shutdown();
-			}
+		let mut old: Vec<Handle> = self.core.lock().unwrap().take().into_iter().collect();
+		old.extend(self.secondary.lock().unwrap().drain().map(|(_, h)| h));
+		for old in old {
+			old.shutdown();
 		}
 		generation
 	}
@@ -679,26 +704,33 @@ impl Shell {
 			tokio::spawn(async move { pump(app, events, generation, stream).await });
 		}
 
-		// media's stream, carried beside it. Its journal is opened and never
-		// written to: uploads belong to the core's queue above, and every
-		// other media message is a read.
-		let Some(media_cfg) = self.media_config() else {
-			return;
-		};
-		match Journal::open(media_journal_path(&self.data, Some(&cfg.node)))
-			.map(|j| j.signed_by(self.device.clone()))
-		{
-			Ok(journal) => {
-				let (handle, events) =
-					conn::spawn_with(media_cfg.clone(), self.token().get(), journal, None);
-				*self.media.lock().unwrap() = Some(handle);
-				info!("Also carrying {}{}.", media_cfg.node, media_cfg.stream);
-				let app = app.clone();
-				tokio::spawn(
-					async move { pump(app, events, generation, MEDIA_STREAM.into()).await },
-				);
-			},
-			Err(err) => warn!("Couldn't carry {}: {err}", media_cfg.stream),
+		// The secondary streams, carried beside it: media's and tavla's.
+		// Each journal is opened and never written to: uploads belong to the
+		// core's queue above, tavla's writes are HTTP doors, and every other
+		// message on these wires is a read.
+		for stream in SECONDARY_STREAMS {
+			let Some(sec_cfg) = self.secondary_config(stream) else {
+				continue;
+			};
+			match Journal::open(secondary_journal_path(&self.data, Some(&cfg.node), stream))
+				.map(|j| j.signed_by(self.device.clone()))
+			{
+				Ok(journal) => {
+					let (handle, events) =
+						conn::spawn_with(sec_cfg.clone(), self.token().get(), journal, None);
+					self
+						.secondary
+						.lock()
+						.unwrap()
+						.insert(stream.to_string(), handle);
+					info!("Also carrying {}{}.", sec_cfg.node, sec_cfg.stream);
+					let app = app.clone();
+					tokio::spawn(
+						async move { pump(app, events, generation, stream.to_string()).await },
+					);
+				},
+				Err(err) => warn!("Couldn't carry {}: {err}", sec_cfg.stream),
+			}
 		}
 	}
 
@@ -740,10 +772,10 @@ async fn pump<R: Runtime>(
 	stream: String,
 ) {
 	let shell = app.state::<std::sync::Arc<Shell>>().inner().clone();
-	// media's connection carries reads: its queue is always empty and its
-	// health is not what the honesty widget speaks for (chunk's is, and one
-	// widget saying two things would be worse than it saying one).
-	let primary = stream != MEDIA_STREAM;
+	// A secondary connection carries reads: its queue is always empty and
+	// its health is not what the honesty widget speaks for (chunk's is, and
+	// one widget saying two things would be worse than it saying one).
+	let primary = !is_secondary(&stream);
 	while let Some(event) = events.recv().await {
 		if !shell.is_current(generation) {
 			debug!("A retired core still had something to say; dropping it.");
@@ -834,12 +866,15 @@ async fn pump<R: Runtime>(
 			Event::Token(token) => {
 				info!("A fresh session arrived by pocket; keeping it.");
 				shell.token().set(&token).ok();
-				// media dials with the token it was spawned with, and a read-only
-				// wire never hears about a mint — hand it over, or its reads keep
-				// failing auth until the next restart. Not the primary's: its own
-				// wire holds the fresh one and is already reconnecting.
-				if let Some(media) = shell.handle_for(MEDIA_STREAM) {
-					media.set_token(Some(token));
+				// The secondary wires dial with the token they were spawned with,
+				// and a read-only wire never hears about a mint — hand it over, or
+				// their reads keep failing auth until the next restart. Not the
+				// primary's: its own wire holds the fresh one and is already
+				// reconnecting.
+				for stream in SECONDARY_STREAMS {
+					if let Some(wire) = shell.handle_for(stream) {
+						wire.set_token(Some(token.clone()));
+					}
 				}
 			},
 		}
@@ -849,16 +884,21 @@ async fn pump<R: Runtime>(
 
 /// A broadcast, or a reply nobody was holding: cache it and hand it to the
 /// webview as text (see `bridge.js` on why text and not binary).
-fn on_message<R: Runtime>(app: &AppHandle<R>, shell: &Shell, stream: &str, m: SocketMessage) {
+fn on_message<R: Runtime>(
+	app: &AppHandle<R>,
+	shell: &Shell,
+	stream: &str,
+	m: SocketMessage,
+) {
 	// Each stream feeds its own cache — resource names are per service
-	// (`user`, `views/…` exist on both), which is why media has its own
-	// namespace instead of being left uncached: one map for two streams
-	// would hand the editor somebody's photo stats as a note, and poison
-	// the `base` its next write travels with.
+	// (`user`, `views/…` exist on all of them), which is why the secondary
+	// streams have their own namespaces instead of being left uncached: one
+	// map would hand the editor somebody's photo stats as a note, and
+	// poison the `base` its next write travels with.
 	if let Some(value) = &m.value
 		&& !m.resource.is_empty()
 	{
-		if stream == MEDIA_STREAM {
+		if is_secondary(stream) {
 			shell.cache_set_from_node_for(stream, &m.resource, value);
 		} else if let Some(resource) = m.resource.strip_suffix("/diff") {
 			// A diff is only meaningful to whoever holds the old value —
@@ -904,7 +944,11 @@ fn refresh<R: Runtime>(app: &AppHandle<R>, resource: String) {
 	});
 }
 
-pub fn emit<S: Serialize + Clone, R: Runtime>(app: &AppHandle<R>, event: &str, payload: S) {
+pub fn emit<S: Serialize + Clone, R: Runtime>(
+	app: &AppHandle<R>,
+	event: &str,
+	payload: S,
+) {
 	if let Err(err) = app.emit(event, payload) {
 		warn!("Couldn't emit {event}: {err}");
 	}
@@ -1152,13 +1196,30 @@ fn token_path(data: &Path, node: Option<&str>) -> PathBuf {
 fn spool_path(data: &Path, node: Option<&str>) -> PathBuf {
 	node_dir(data, node).join("spool")
 }
-/// media's connection needs a journal to be handed; it never gets a write
-fn media_journal_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("media.journal")
+/// A secondary connection needs a journal to be handed; it never gets a
+/// write (`media.journal`, `tavla.journal`)
+fn secondary_journal_path(data: &Path, node: Option<&str>, stream: &str) -> PathBuf {
+	node_dir(data, node).join(format!("{}.journal", service_of(stream)))
 }
-/// media's last-known answers — its own namespace, beside chunk's
-fn media_cache_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("media_cache.json")
+/// A secondary stream's last-known answers — its own namespace, beside
+/// chunk's (`media_cache.json`, `tavla_cache.json`)
+fn secondary_cache_path(data: &Path, node: Option<&str>, stream: &str) -> PathBuf {
+	node_dir(data, node).join(format!("{}_cache.json", service_of(stream)))
+}
+/// One cache per secondary stream. All or nothing: a node whose caches
+/// can't open is a node we don't switch to.
+fn open_caches(
+	data: &Path,
+	node: Option<&str>,
+) -> Result<HashMap<String, Cache>, String> {
+	SECONDARY_STREAMS
+		.iter()
+		.map(|stream| {
+			Cache::open(secondary_cache_path(data, node, stream))
+				.map(|cache| (stream.to_string(), cache))
+				.map_err(|err| err.to_string())
+		})
+		.collect()
 }
 /// Viewed media bytes, for offline viewing
 fn blobs_dir(data: &Path, node: Option<&str>) -> PathBuf {
@@ -1364,6 +1425,27 @@ mod tests {
 		);
 		assert_eq!(cache.get("media/uploads/babab_dabab"), None);
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn secondary_streams_keep_their_own_files() {
+		// media's names are the ones it always had; tavla's sit beside them.
+		let data = Path::new("/d");
+		assert!(is_secondary(MEDIA_STREAM) && is_secondary(TAVLA_STREAM));
+		assert!(!is_secondary(STREAM));
+		assert!(
+			secondary_cache_path(data, Some("n"), MEDIA_STREAM).ends_with("media_cache.json")
+		);
+		assert!(
+			secondary_cache_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla_cache.json")
+		);
+		assert!(
+			secondary_journal_path(data, Some("n"), MEDIA_STREAM).ends_with("media.journal")
+		);
+		assert!(
+			secondary_journal_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla.journal")
+		);
+		assert_eq!(service_of("/tavla/stream"), "tavla");
 	}
 
 	#[test]

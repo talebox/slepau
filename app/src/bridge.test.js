@@ -155,6 +155,32 @@ test("media's stream rides the core, and the two never cross", async () => {
 	assert.deepEqual(closed, [])
 })
 
+test("tavla's stream is carried too, on its own connection", async () => {
+	// The chat's views (the sidebar, a transcript, what's answering) ride
+	// the core like media's do — read-only, and told apart by stream.
+	const chat = bridge.make_socket("ws://tauri.localhost/tavla/stream")
+	const heard = []
+	chat.addEventListener("message", (e) => heard.push(e.data))
+	await tick()
+	assert.equal(chat.readyState, 1)
+	assert.equal(chat.carried, true)
+	assert.equal(chat.stream, "/tavla/stream")
+
+	calls.length = 0
+	chat.send('{"id":1,"resource":"conversations"}')
+	await tick()
+	assert.deepEqual(sent(), [
+		[
+			"socket_send",
+			{ text: '{"id":1,"resource":"conversations"}', stream: "/tavla/stream" },
+		],
+	])
+	// An answer on media's stream with the same id is not this socket's
+	deliver("/media/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
+	deliver("/tavla/stream", '{"id":1,"type":"Ok","resource":"conversations"}')
+	assert.deepEqual(heard, ['{"id":1,"type":"Ok","resource":"conversations"}'])
+})
+
 test("a stream the core still doesn't carry refuses, and never lies", async () => {
 	// vreji, samn, zarci: nothing in the shell hosts them yet, and a socket
 	// that pretended otherwise would strand every request on SocketDB's 15s

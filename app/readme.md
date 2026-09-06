@@ -290,20 +290,25 @@ Two decisions worth knowing:
   text over IPC and the bridge delivers `{data: <string>}`. `on_message(text)`
   and chunk's `store.js` override behave exactly as in a browser, and the
   brotli path stays load-bearing there, where the node really does send bytes.
-- **The core carries chunk's stream and media's; the rest are refused, not
-  re-pointed.** A page holds more than one `SocketDB`: chunk's editor pulls in
-  `AllSelectable.svelte`, which brings media's store and its `/media/stream`.
-  Both are carried, and **every message names its stream** in both directions
+- **The core carries chunk's stream, media's and tavla's; the rest are
+  refused, not re-pointed.** A page holds more than one `SocketDB`: chunk's
+  editor pulls in `AllSelectable.svelte`, which brings media's store and its
+  `/media/stream`, and the chat island holds `/tavla/stream` for the views
+  every device of a member shares (`slepau/tavla/readme.md`). All are
+  carried, and **every message names its stream** in both directions
   — `socket_send(text, stream)` on the way out, `{stream, text}` on
   `talebox://socket` on the way back. That is not decoration: every core
   message reaches every bridge socket, and two `SocketDB`s each numbering
-  their ids from 1 would otherwise answer each other's requests. media's is a
-  *secondary* connection (`Config::primary` is false): it carries reads, skips
-  the whoami probe and the seal poll, and feeds its **own** cache
-  (`media_cache.json`) — `user` and `views/…` exist on both services, and one
-  map for two connections would hand the editor somebody's photo stats as a
-  note. Two namespaces is what lets media's lists and stats answer last-known
-  offline the way chunk's do (docs/offline.md).
+  their ids from 1 would otherwise answer each other's requests. media's and
+  tavla's are *secondary* connections (`Config::primary` is false,
+  `SECONDARY_STREAMS`): they carry reads, skip the whoami probe and the seal
+  poll, and each feeds its **own** cache (`media_cache.json`,
+  `tavla_cache.json`) — `user` and `views/…` exist on every service, and one
+  map would hand the editor somebody's photo stats as a note. A namespace
+  each is what lets media's lists and tavla's transcripts answer last-known
+  offline the way chunk's notes do (docs/offline.md). tavla's writes are
+  doors (PATCH/DELETE) and its tokens are SSE, both through the bridge's
+  `fetch` and the front door, so nothing on its stream is ever a write.
   A stream the core still doesn't carry (vreji, samn, zarci) gets a socket
   that reports **open** (so `SocketDB` neither backs off nor sets
   `socket_status$` — one store shared by every `SocketDB` on the page, which

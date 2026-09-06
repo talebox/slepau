@@ -26,7 +26,12 @@ fn main() {
 /// door route. The JS twin (`app/src/bridge.js`) can't read a file at
 /// runtime; `app/src/bridge.test.js` pins it to the same table instead.
 fn routing() {
-	let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+	// Read at run time, not `env!`-ed at compile time: cargo keeps a build
+	// script's binary across a moved checkout, and a baked path would then
+	// point at where the repo used to live.
+	let manifest = std::path::PathBuf::from(
+		std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+	);
 	let table_path = manifest.join("../../config/routes.toml");
 	println!("cargo:rerun-if-changed={}", table_path.display());
 	let text = std::fs::read_to_string(&table_path)

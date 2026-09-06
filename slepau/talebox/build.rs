@@ -40,7 +40,7 @@ fn main() {
 
 	let root = env::var("WEB_DIST_EMBED")
 		.map(PathBuf::from)
-		.unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
+		.unwrap_or_else(|_| manifest_dir().join("../../web/dist"));
 	let root = root.canonicalize().unwrap_or_else(|err| {
 		panic!(
 			"feature `embed-web` needs the web bundles: {root:?} ({err}). \
@@ -69,11 +69,17 @@ fn main() {
 	println!("cargo:warning=talebox embedded {} web files", files.len());
 }
 
+/// Where this crate lives, read at run time rather than `env!`-ed at compile
+/// time: cargo keeps a build script's binary across a moved checkout, and a
+/// baked path would then point at where the repo used to live.
+fn manifest_dir() -> PathBuf {
+	PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+}
+
 /// Reads and parses `config/routes.toml`, the one routing table, and
 /// registers the rerun so a table edit rebuilds everything generated here.
 fn load_routes() -> toml::Table {
-	let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-	let table_path = manifest.join("../../config/routes.toml");
+	let table_path = manifest_dir().join("../../config/routes.toml");
 	println!("cargo:rerun-if-changed={}", table_path.display());
 	let text = fs::read_to_string(&table_path)
 		.unwrap_or_else(|err| panic!("the routing table {table_path:?} is missing: {err}"));

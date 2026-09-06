@@ -189,6 +189,7 @@ export def "optics render" [] {
 	# placeholder again. Keep `ic_launcher_background` (Android's adaptive
 	# icon color, res/values/colors.xml) in step with this tile's ground.
 	let p = (palette "talebox")
+	mkdir app/src-tauri/icons
 	tile $"($OPTICS)/icons/talebox.svg" app/src-tauri/icons/icon.png 1024 $p.ink $p.bg 0.62
 	if (which cargo-tauri | is-not-empty) {
 		cd app/src-tauri

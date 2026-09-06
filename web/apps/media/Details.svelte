@@ -12,14 +12,22 @@
 	picture from wherever the scroll starts — the stage is sticky, the sheet
 	is what moves. The whole room keeps its own dark palette whatever the
 	page's theme: a viewer is black.
+
+	A walk turns the picture and its facts together. The stage holds its
+	old frame until the new one is warm; the inspector holds its old column
+	until the new item's facts are gathered whole (`viewer.js`) *and* the
+	stage has landed — then both turn in one frame. The grid's neighbours
+	are gathered ahead, so the next walk finds its facts on the shelf.
 -->
 <script>
 	import { debounce } from "@utils/timeout"
 	import { kind_of } from "@utils/media"
+	import { fetchE } from "@utils/network"
 	import Takeover from "@comps/Takeover.svelte"
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
 	import { editing_id$, db, actions, view_list$ } from "./store"
+	import { gather, neighbors_of, Kept } from "./viewer"
 
 	/** A fixed id means someone embedded us; otherwise it's the grid's pick */
 	export let id = undefined
@@ -47,15 +55,107 @@
 	}
 	$: kind = kind_of(media)
 
-	// The transform is the inspector's; the stage shows it, and a walk
-	// starts clean
+	// The doors the facts come through (`viewer.js`). The view is a
+	// one-shot ask on the socket — the subscription above is what keeps the
+	// one on show fresh; this is for gathering, and for the neighbours
+	// ahead of a walk.
+	const doors = {
+		view: (id) => db.send_promise({ resource: `media/${id}` }).then(([v]) => v),
+		about: (b3) => fetchE("/lanli/about", { query: { b3 } }).then((r) => r.json()),
+		spots: actions.media.spots_of,
+		refs: actions.media.refs_of,
+		title: actions.media.note_title,
+	}
+	// The shelf outlives an open: coming back to an item is instant
+	const kept = new Kept()
+
+	// What the inspector shows — whole, and turned once. It holds its old
+	// column until the new item's facts are in *and* the stage has landed
+	// its frame, so the picture and its facts turn together. A walk the
+	// shelf saw coming turns as the picture does; a cold one gathers
+	// through the doors, capped so a slow librarian can't pin stale facts.
+	let shown
+	let bundle // gathered for `_id`, waiting on the stage — or already shown
+	let landed_id
 	let query = ""
 	let pending = false
-	let last_id
-	$: if (_id !== last_id) {
-		last_id = _id
+	let walk_id
+	$: if (_id !== walk_id) walk(_id)
+	function walk(id) {
+		walk_id = id
+		// The transform is the inspector's; a walk starts clean
 		query = ""
 		pending = false
+		bundle = undefined
+		if (!id) return (shown = undefined)
+		const hit = kept.get(id)
+		if (hit) {
+			bundle = hit
+			return turn()
+		}
+		gather_once(id).then((b) => {
+			// A walk that moved on, or nothing answered (the hold above closes)
+			if (b.id !== _id || !b.media) return
+			bundle = b
+			turn()
+		})
+	}
+	function turn() {
+		if (!bundle || bundle.id !== _id || landed_id !== _id) return
+		shown = bundle
+		ahead()
+	}
+	function on_land(e) {
+		landed_id = e.detail.id
+		turn()
+	}
+	// The picture has turned and its facts aren't in: the old column says
+	// nothing about this picture, so it fades until they are. Rare — a cold
+	// walk over a slow link; the shelf usually has them.
+	$: stale = !!shown && landed_id === _id && shown.id !== _id
+	// One gather per id at a time: a walk onto a neighbour still being
+	// gathered joins it instead of asking everything twice
+	const gathering = new Map()
+	function gather_once(id) {
+		let g = gathering.get(id)
+		if (!g) {
+			g = gather(id, doors).then((b) => {
+				gathering.delete(id)
+				if (b.whole && b.media) kept.set(id, b)
+				return b
+			})
+			gathering.set(id, g)
+		}
+		return g
+	}
+	// The neighbours, gathered ahead of the walk
+	function ahead() {
+		for (const n of neighbors_of(list, _id)) if (!kept.has(n)) gather_once(n)
+	}
+
+	// The one on show stays live: a `media/{id}` ping's fresh view lands in
+	// place (a rename, a date, a share flip), and the librarian is asked
+	// again so a told word lands without a reload. In place — never a turn.
+	$: if (view && shown && view.id === shown.id && view !== shown.media) refresh(view)
+	function refresh(v) {
+		shown = { ...shown, media: v }
+		if (shown.whole) kept.set(shown.id, shown)
+		relook()
+	}
+	let relook_n = 0
+	function relook() {
+		const b3 = shown?.media?.meta?.b3
+		const sid = shown?.id
+		if (!b3) return Promise.resolve()
+		const n = ++relook_n
+		return doors.about(b3).then(
+			(look) => {
+				if (n !== relook_n || shown?.id !== sid) return
+				shown = { ...shown, look: look?.b3 === b3 ? look : undefined }
+				if (shown.whole) kept.set(sid, shown)
+			},
+			() => {}
+		)
 	}
 
 	// Walk the grid without going back to it — only when opened *from* the
@@ -86,8 +186,10 @@
 	// is the truth — the debounced patch's own reply would otherwise snap the
 	// text back mid-word — so it's set by hand when the record changes under
 	// an unfocused input.
+	// It turns when the stage does — the view is in a beat before the frame
+	// is warm, and the name shouldn't lead the picture.
 	let name_input
-	$: if (media && name_input && document.activeElement !== name_input)
+	$: if (media && media.id === landed_id && name_input && document.activeElement !== name_input)
 		name_input.value = media.name ?? ""
 	function on_name(e) {
 		// Not while a walk's new view is in flight — `media` is still the
@@ -123,6 +225,7 @@
 					sizes="(min-width: 900px) calc(100vw - 340px), 100vw"
 					scrub
 					grid={kind === "unknown"}
+					on:land={on_land}
 				/>
 			</div>
 			{#if can_walk}
@@ -143,9 +246,19 @@
 			{/if}
 		</div>
 
-		<!-- Fresh for every item, so its per-item state needs no resetting -->
-		{#key _id}
-			<Inspector {media} id={_id} bind:query bind:pending on:close={close} />
+		<!-- Fresh per item, turned in step with the stage -->
+		{#key shown?.id}
+			{#if shown}
+				<Inspector
+					item={shown}
+					id={_id}
+					{stale}
+					bind:query
+					bind:pending
+					{relook}
+					on:close={close}
+				/>
+			{/if}
 		{/key}
 
 		<!-- Last, so it paints over the sheet as it rises -->
@@ -249,8 +362,8 @@
 		background: #0008;
 		-webkit-backdrop-filter: blur(18px) saturate(1.3);
 		backdrop-filter: blur(18px) saturate(1.3);
-		-webkit-mask-image: linear-gradient(#000 65%, transparent);
-		mask-image: linear-gradient(#000 65%, transparent);
+		/*-webkit-mask-image: linear-gradient(#000 90%, transparent);
+		mask-image: linear-gradient(#000 90%, transparent);*/
 	}
 	.name {
 		flex: 1;

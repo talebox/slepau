@@ -9,23 +9,28 @@
 
 	Nothing here asks for anything by default: every field is a word you
 	tap first. Text that may be any length is a Clamped, never a wall.
-	Details mounts this fresh for every item (`{#key}`), so nothing has to
-	remember to reset; `media` is the held view while a walk's next one is
-	in flight, and `ready` says whether it is ours yet.
+
+	It shows one whole item — the view, the librarian's word, the spots,
+	who uses it — gathered by Details (`viewer.js`) and handed in as
+	`item`; it fetches nothing of its own, so it never shows half a thing.
+	Details mounts it fresh per item, in step with the stage's landing, and
+	it fades in; `item` is the previous item until the wanted one lands,
+	and `ready` says whether it is ours yet.
 -->
 <script>
 	import { createEventDispatcher } from "svelte"
+	import { fade } from "svelte/transition"
 	import { debounce } from "@utils/timeout"
 	import { bytes_to_pretty } from "@utils/utils"
 	import { share_origin } from "@utils/origin"
-	import { fetchE, fetchJson } from "@utils/network"
+	import { fetchJson } from "@utils/network"
 	import { app_href } from "@stores/registry"
 	import { user_claims } from "@stores/user"
 	import notifications from "@stores/notifications"
 	import Clamped from "./Clamped.svelte"
 	import { actions, make_query } from "./store"
 	import { at } from "./base"
-	import { used_by_shape, spot_path, spot_label } from "./refs"
+	import { spot_path, spot_label } from "./refs"
 	import { facts_of, builds_of } from "./facts"
 	import {
 		taken_label,
@@ -40,17 +45,25 @@
 	} from "./librarian"
 	import { when_of, when_in, without, WHEN_HINT } from "./filing"
 
-	/** The item on show — the previous one until `id` answers */
-	export let media
-	/** The item this inspector is for */
+	/** The item on show, whole: `{id, media, look, spots, used_by}` */
+	export let item
+	/** The item the lightbox wants — `item` is the previous one until it lands */
 	export let id
 	/** The transform the stage shows (and Copy link carries) — bound up */
 	export let query = ""
 	/** …and whether one is typed but not applied yet */
 	export let pending = false
+	/** Asks the librarian again about the item on show — a told word lands without a reload */
+	export let relook = () => Promise.resolve()
+	/** The picture has turned and these facts are the last one's: fade until the new ones land */
+	export let stale = false
 
 	const dispatch = createEventDispatcher()
 	const close = () => dispatch("close")
+	$: media = item.media
+	$: look = item.look
+	$: spots = item.spots ?? []
+	$: used_by = item.used_by
 	$: ready = media?.id === id
 	const me = user_claims.user
 	/** A field you opened takes the caret */
@@ -62,26 +75,6 @@
 		leave()
 	}
 
-	// The librarian's word on this item (`GET /lanli/about`): asked once
-	// the view is in, and again on every `media/{id}` ping, so a told fact
-	// or a fresh look lands without a reload. A 404, or no lanli on this
-	// box, just leaves its lines out — an inspector line is never worth an
-	// error box.
-	let librarian
-	let asked_b3
-	$: if (ready) load_librarian(media.meta?.b3)
-	async function load_librarian(b3) {
-		asked_b3 = b3
-		if (!b3) return (librarian = undefined)
-		try {
-			const v = await fetchE("/lanli/about", { query: { b3 } }).then((r) => r.json())
-			if (asked_b3 === b3) librarian = v
-		} catch {
-			if (asked_b3 === b3) librarian = undefined
-		}
-	}
-	// Its answer, only while it is about these bytes
-	$: look = librarian?.b3 === media?.meta?.b3 ? librarian : undefined
 	$: told = look?.told ?? []
 	// What it is, in a line: the look's caption, else what the file says
 	// of itself (a track's title, artist, album)
@@ -91,25 +84,6 @@
 	/** Tags past this many wait behind a "+N" */
 	const TAGS = 8
 	let all_tags = false
-
-	// The record's conscience — who uses it ("Used by"), where its bytes
-	// came from ("From"). Two quiet reads; a failure renders nothing.
-	let spots = []
-	let used_by // {named: [{id, title}], more} — once the titles are in
-	actions.media
-		.spots_of(id)
-		.then((v) => (spots = v.spots ?? []))
-		.catch(() => {})
-	actions.media
-		.refs_of(id)
-		.then(async (refs) => {
-			const shape = used_by_shape(refs)
-			const named = await Promise.all(
-				shape.named.map((cid) => actions.media.note_title(cid).then((title) => ({ id: cid, title })))
-			)
-			used_by = { named, more: shape.more }
-		})
-		.catch(() => {})
 	$: used_tail = !used_by?.more
 		? ""
 		: used_by.named.length
@@ -150,7 +124,7 @@
 			await fetchJson("/lanli/told", { body: { b3s: [b3], text: note } })
 			close_tell()
 			offer = date
-			await load_librarian(b3)
+			await relook()
 		} catch (e) {
 			notifications.addError(`Couldn't tell the librarian: ${e}`)
 		}
@@ -158,7 +132,7 @@
 	}
 	function untell(told_id) {
 		fetchJson(`/lanli/told/${told_id}`, { method: "DELETE" })
-			.then(() => load_librarian(media.meta?.b3))
+			.then(() => relook())
 			.catch((e) => notifications.addError(`Couldn't take that back: ${e}`))
 	}
 
@@ -235,7 +209,7 @@
 	let heard_open = false
 </script>
 
-<aside class="inspector">
+<aside class="inspector" class:stale in:fade={{ duration: 160 }}>
 	<dl class="lines">
 		<dt>When</dt>
 		<dd>
@@ -466,6 +440,11 @@
 		font-size: 0.9em;
 		line-height: 1.4;
 		color: var(--text-main);
+		transition: opacity 0.12s ease;
+	}
+	.inspector.stale {
+		opacity: 0;
+		pointer-events: none;
 	}
 	/* Beside the stage: a black column that scrolls on its own, its first
 	   lines under the bar's blur */

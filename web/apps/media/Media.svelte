@@ -40,7 +40,7 @@
 </script>
 
 <script>
-	import { onDestroy } from "svelte";
+	import { createEventDispatcher, onDestroy } from "svelte";
 	import { retry_after, upgrade_eta } from "@utils/network";
 	import { dims_of, duration_pretty, kind_of, probe_of, srcset_for } from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
@@ -170,6 +170,7 @@
 	$: video_poster = video_poster_of(m?.id);
 	$: poster = poster_of(m?.id);
 
+	const dispatch = createEventDispatcher();
 	let loaded = as_of(media, query, grid) !== "image";
 	let error;
 	let building = false;
@@ -211,6 +212,8 @@
 			m = next;
 			mq = next_q;
 			g = next_g;
+			// The landing, announced: the lightbox turns its facts in step
+			dispatch("land", { id: next?.id });
 			// Same id/query (list refreshes hand us fresh objects) keeps all
 			// its state — resetting `loaded` then would show a spinner that
 			// never clears (no new load event fires).

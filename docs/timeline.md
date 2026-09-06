@@ -1,0 +1,428 @@
+# The timeline — from here to a box the family moves into
+
+> **Status: plan, ratified 2026-09-06.** Solo owner + agent waves, phases with
+> hard gates, no calendar. Written against `docs/robustness_2026-09-06.md`
+> (findings + §5 decisions, all nine ratified) and every design/record doc in
+> `docs/`. This doc is the orchestration layer: it points at ledgers, it does
+> not restate them. When a phase lands, flip its gate line to ✅ with the date
+> and move on.
+
+The one-sentence trajectory: **the mechanisms are built (chapters 1–3,
+federation M0–M5, anchor M0a–M7); what remains is making them robust, honest,
+visible, and quiet — in that order — then proving it on real hardware and
+moving the family in.**
+
+---
+
+## 0. What "done" means
+
+Ratified by the owner, 2026-09-06. Every gate below serves one of these:
+
+1. **Robust as designed.** Every finding in `robustness_2026-09-06.md` is
+   fixed red-first or explicitly named *ugly-but-fine*; the ten patterns are
+   extinct in new code.
+2. **The library moves in.** A day-one user ingests an entire photo/notes
+   library through any door — `dacru ingest/watch`, the app, the Takeout
+   importer — without babysitting it, and the safety screen is green after.
+3. **Every slepau just works.** chunk, media, tavla, lanli, dacru, auth,
+   vreji, progra: the day-to-day paths are seamless, no dead ends (a
+   forgotten password has a road; deleted notes have a trash; history has a
+   door). Rollback/history is carried into the UI *tastefully* where a
+   day-to-day user would reach for it — chunk especially.
+4. **Notifications arrive** — updates, shared chunks, conflicts, lanli
+   questions — on Android, web, and desktop. Few by design (promise 16's
+   budget).
+5. **The voice is right.** Ceremonies and UI are terse and out of the way;
+   the gear is the only ambient status (D6); words are the exception.
+   `first_boot.rs` is the reference voice everywhere.
+6. **Proven.** `promises.toml` all kept (or a deliberate deferral re-ratified
+   at the end, never a silent absence); matrix floors A+B green; a webview
+   lane exists; the camping-trip acceptance passes on real hardware.
+7. **Clean house.** Docs match code, atlas fresh, no dead code, no stale
+   status headers, ledgers emptied or re-dated.
+
+**Explicitly after 1.0** (taste passes beyond *solid* also come after): see §4.
+
+**Standing rule (owner, answer 5):** everything admin-only that isn't on a
+day-to-day user's path stays terminal-only. Recovery kit, drills, release
+staging/publish/rollback, spine surgery: CLI forever. The UI gets *status*
+(vreji Verdict, the update strip) and *day-to-day* history/undo — nothing
+bureaucratic.
+
+---
+
+## 1. Where we stand (2026-09-06)
+
+- Built and recorded: plan chapters 1–3, federation M0–M5, anchor M0a–M7,
+  auth roles, recovery/escrow/exit hatch, release lane incl. the gate wave,
+  media planner phases 1–6, app offline story, dacru M0–M2 + history.
+- Promises: 8 kept, 8 covered-with-named-pendings, 1 (16, notifications)
+  entirely open.
+- The robustness review just landed — **review only, nothing fixed yet**
+  beyond the ledger edits already sitting uncommitted in the working tree
+  (the ⚑ pendings in `promises.toml`, D6/D7/D8 named in `chrome.md` /
+  `offline.md` / `dacru.md`).
+- The tavla sync rewrite **landed** (`d59edf29`..`c8217e20`); its remaining
+  tail is performance (Phase 3, or Phase 0's rider while context is warm)
+  and the TAVLA-1..4 absorption check.
+- Three librarian findings sit RED in `docs/matrix.md` (LAN-R1..3, hunted
+  against the *groups* design) — and `075f577e` landed the *shelves* design
+  the same day, which may retire the promises two of those cells assert.
+  Reconcile before fixing.
+- The live deferral ledgers, per the 2026-08-26 triage retirement: pool
+  `TO_FIX.md` (#2 re-seal CPU, #4 zeroization, #5 escrow AAD, #7 wontfix,
+  #8 → wire), `app/TO_FIX.md` (device-only items + the checklist),
+  `slepau/lasna/TO_FIX.md` (deploy-only items + the nginx sites drift).
+  Their items are placed in phases below — the ledgers stay authoritative.
+- Known-stale prose: `talebox_release.md` §"What is deliberately not built"
+  (the gate wave landed), `talebox_plan.md` §Custody escrow note.
+
+---
+
+## 2. How to run it
+
+- **Phases gate sequentially.** A phase's gate is green before the next
+  phase's dependent work starts. Named overlaps only (each phase lists them).
+- **Agent waves, disjoint write scopes.** Within a phase, items are
+  independent unless noted — batch them into one parallel wave per the
+  robustness doc's rule; the orchestrator synthesizes and commits per seam.
+- **Red first, fix second, commit test+fix together** for every known
+  finding. The blind rule (AGENTS.md) applies only to Phase 8's hunt cells.
+- **Validation ladder per AGENTS.md**, cost-ordered; `test fed` / `test e2e` /
+  `test app` only where a gate names them, once, with the reason stated.
+- **End of every phase:** reconcile `promises.toml` (flip pendings the phase
+  closed, add any it opened — a named absence, never a silent weakening),
+  `atlas render` if routes/stores/links moved, and re-date any doc the phase
+  made true or false.
+- **Decisions are ratified** (`robustness_2026-09-06.md` §5, D1–D9). Execute,
+  don't re-litigate.
+
+---
+
+## 3. The phases
+
+### Phase 0 — land what's in flight (days)
+
+Goal: a clean tree, an honest ledger, no red tests aging in the matrix.
+
+| Item | What | Refs |
+|---|---|---|
+| Close the tavla landing | The rewrite is merged; what's left: run `tavla_sync.md`'s acceptance ritual, and verify TAVLA-1..4 are absorbed (auth+cap+limiter on the `/v1` passthrough, no leaked turn/pending can lock a conversation, lanli-grade client timeouts, tmp+rename saves) — anything not absorbed becomes a Phase 2 line | `docs/tavla_sync.md`, TAVLA-1..4 |
+| Reconcile the librarian reds | LAN-R1..3 were hunted against the *groups* design; the *shelves* design (`075f577e`) landed after. Per cell: promise retired by the shelf doc → retire the cell with a note; promise stands → fix red-first (LAN-R2's doc-vs-code call included). The "named, not asserted" trio (`by-date/` mtime fallback, `LISTING_CAP` knob, budget-zero probe) gets the same triage | `docs/matrix.md` §librarian re-hunt, `docs/lanli.md` |
+| Commit the ledger honesty | The ⚑ pendings (5 → FED-1, 12 → WEB-1, 17 → SOCK-1) and the D6/D7/D8 doc namings are already written in the working tree — review, run `promises.rs`, commit | robustness §4 Phase 0; uncommitted diff |
+| Prose-vs-code comment fixes | The pure-comment P10 items: `fenced.rs` "no window" scoped per-process, `blobs.rs:16`, pool `TO_FIX.md` #8, `release.rs:1544` — unless the code fix lands in P1/P2 anyway | robustness P10 |
+| Stale doc sections | `talebox_release.md` gate section (the wave landed), `talebox_plan.md` custody/escrow note | survey findings |
+| Dedup residuals | `optics render` (favicons after samn's hue move); re-run `test app` once | `docs/dedup_2026-08-30.md` header |
+
+**Gate:** clean working tree · `agent check` + `agent fmt` · `promises.rs`
+green · `test matrix`.
+
+*Optional rider while tavla context is warm:* pull Phase 3's tavla
+performance item forward. Owner's call; don't let it stall the gate.
+
+---
+
+### Phase 1 — stop losing data (≈1–2 weeks)
+
+Goal: the `[DATA]` highs are dead. This is the cheapest insurance in the plan
+and it protects the promise the product is named for. Execute robustness
+**§4 Phase 1 verbatim** — the table there is the work order:
+
+CLIENT-1 (Fresh re-home through the real `drain`), DACRU-1 (the five-line
+4xx carve-out), DACRU-3 (journal before ack; journal opens before mount),
+DACRU-5 (Link before Rm), MEDIA-1 (dedup under the write lock + refcounted
+delete), POOL-1 (strict `read_key`, no mint over a non-empty store), POOL-3
+(`rustix` flock — D4 signed — unique `.part.<pid>` names, `high.json`
+recovery), CHUNK-3 (re-check base in the critical section), WEB-6 (never
+revert the editor on transient failure), CLIENT-6 (tmp+rename for secrets).
+
+Riders (XS, same theme, from `persistence.md` §Gotchas): `cache.json` gets
+tmp+rename; `save_db` fsyncs before rename.
+
+**Gate:** `cargo test -p pool -p client -p media -p chunk` · dacru's suite ·
+`test matrix`. Robustness §6 items 2 and 3 (the junk-manifest release test,
+the drain-path Fresh test) land *inside* their fixes here.
+
+---
+
+### Phase 2 — stop dying (≈3–4 weeks; the heaviest phase)
+
+Goal: no ordinary contention, hostile input, or slow peer can kill or wedge a
+service, a mount, or the updater. Execute robustness **§4 Phase 2** with the
+ratified shapes:
+
+| Item | Ratified shape |
+|---|---|
+| CHUNK-1/2/4 | **D2 structural**: immutable graph snapshots under the DB guard, props computed lock-free, per-chunk locks deleted, cycles by id-walk. The biggest single item in the plan — give it its own agent wave and review pass |
+| DACRU-2 (+3 interplay) | **D9 the bigger rewrite**: FUSE ops answer from local state only, the syncer owns the wire. The `get_raw` read deadline lands first as its own commit |
+| AUTH-1 | typed claims at the edit door; `UserClaims::from` answers 401, never panics |
+| SOCK-1 | pinned interval outside the loop; validity re-check on `Lagged` |
+| POOL-2 | accept-time manifest validation + GC mark tolerance for carrier heads |
+| POOL-4 | journaled, idempotent updater flip; heal at boot |
+| DACRU-4/9 | metered dirty bytes, checked arithmetic (EFBIG/ENOSPC); pagination guard |
+| MEDIA-2/3 | boot sweeps sequenced before the conversion service; pixel-priced decode weights |
+| VREJI-1 | `spawn_blocking` + cache + bounded reads on `/safety` |
+| FED-6 | keepalive + write deadline; a fresh authenticated dial replaces a wedged link |
+| WEB-3 | catch the island import; "reload to continue" sentence |
+| TAVLA-1/2/3 | only what Phase 0 found unabsorbed by the rewrite |
+
+**Gate:** per-crate tests · `cargo test -p talebox --test it` (POOL-4's
+kill-injection lives there) · `test matrix`.
+
+---
+
+### Phase 3 — stop lying, and show what already exists (≈1–2 weeks)
+
+Goal: the UI tells the truth, and the finished backends users would reach for
+get their pixels. One frontend wave, one review pass. This is the "last-mile"
+phase.
+
+**Honesty (robustness §4 Phase 3, with D6):**
+
+- WEB-1 per **D6**: the gear is the status — always on screen, every door,
+  plain browser included; `honesty_status` stops muting on
+  `watching_socket: false`; no badges, no pills, no per-island Status.
+  Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
+- WEB-2 (queue↔timeout reconciliation — "queued, will send" is the honest
+  grey-check), WEB-4 (401 discrimination — copy `app/src/shell.js`), WEB-5
+  (reconcile-on-reconnect for `request_on:false` subs), WEB-8c (forward
+  bridge refusals).
+- CLIENT-4 (renewal survives reconnect), CLIENT-5 (pins persist).
+- DACRU-6 (watch send-watermark), DACRU-8 (value-ping hash).
+- AUTH-2 (merge-not-replace at boot), VREJI-2/3, TAVLA-4 if the rewrite
+  didn't already.
+- §6 item 4: delete or use `ever_opened`.
+
+**Last-mile surfaces (backends finished, zero pixels today):**
+
+| Surface | What lands | Refs |
+|---|---|---|
+| **chunk trash + history** | The flagship of the owner's "carry rollback/history into the UI tastefully" rule: a trash view with restore (`/trash`), a history door on the editor (`/history/{id}`, the 32-step/30-day window), undo receipts following the lanli/media receipt-card pattern (`6da8dc63`) | `slepau/chunk/src/serve.rs`; dacru already has the verbs |
+| media's history seams | Same pattern only where it earns itself (deleted-media receipt with restore window if the backend allows; otherwise stop) — chunk first, media second, nobody else begs | owner answer 5 |
+| login's dead end | "Forgot?" path on `/login` pointing at the admin-minted reset link | `docs/ui/plan.md` L293 |
+| `reclaim` wiring | `users/{id}/reclaim` exists server-side; wire it into Users | atlas gap B6 |
+| chrome search overlay | `docs/ui/plan.md` step 7 — the planned, unbuilt chrome piece | `docs/ui/plan.md` |
+| `Resolve.svelte` | step 8 — the conflicts inbox's resolution surface | `docs/ui/plan.md` |
+| **tavla performance** | Faster-than-4 Hz *feel*: letter-reveal animation over the throttle (or raise the cadence), and incremental markdown rendering so long answers — ``` code blocks especially — never crawl or jump the screen | owner answer 3 |
+| chores | `Edit.svelte:344` not-implemented action; remove/route `Test.svelte`; the three `docs/ui/plan.md` L301 dedups (login?path=, profile-photo upload out of chunk Settings, drawer/user-card); vreji dash reorder; vreji countries: **drop** unless offline geoip is trivial | inventory C |
+
+**Gate:** `yarn test` targets incl. `honesty.test.js` · per-crate tests ·
+`atlas render` · a by-hand pass through every door (app, browser, dacru) with
+the wire pulled: the gear says so, nothing lies, nothing typed is lost.
+
+---
+
+### Phase 4 — the federation seams (≈2–3 weeks)
+
+Goal: the promises that cross boxes hold, and the key actually travels.
+Execute robustness **§4 Phase 4** with the ratified shapes:
+
+- **FED-1 per D1**: the family key travels sealed to the joiner's *node* key,
+  over the enrolled wire, at approval time; delivery gated on the tier the
+  just-signed doc records; the invite defaults to blind; the member approval
+  says the consequence in ceremony voice. `keys_for` becomes honest by the
+  key traveling. §6 item 1 (key-equality assertion) is the acceptance test.
+- FED-2 (fail closed on an unverifiable doc — `DocSource` philosophy at
+  boot), FED-3 (the one-line named-owner check), FED-4 (checkout nudges the
+  daemon synchronously; the flip confirms delivery from the *named* old
+  owner), FED-5 (beacon identity = authenticated `from`), FED-7 (fit-at-sign),
+  FED-8 (spine seal version fence; unparseable = refuse, never boot-empty —
+  §6 item 5 rides this), FED-9 (serialized sign/accept), FED-10 (monotonic
+  watermark counter; wire or delete `hops`).
+- **Promise 17 per D5**: the revocation watermark rides FED-10's counter on
+  the wire; the peer refuses the reconnection. Never queued behind promise 16.
+- Walkthrough 4's replay tail (the ex-owner's tail from sealed snapshots):
+  decide build-vs-keep-degraded *here*, alongside FED-4b — if kept degraded,
+  the doc and `test fed`'s pending line stay, re-ratified.
+- POOL-5/6/7/8, CLIENT-2/3/7, MEDIA-4/5/6, DACRU-7 per **D7** (EINVAL with
+  the carry-over tail, named in `docs/dacru.md`), D8 already named, CHUNK-5
+  per **D3** (`CSP: sandbox allow-scripts`, tradeoff named in docs),
+  WEB-7 (the navigate() lint in `agent web`/CI).
+- Persistence residuals: auth `max_age`/default claims out of data; the
+  retention sweep (vreji configurable, samn downsample) — small, this is
+  their seam.
+
+**Gate:** full ladder · **`test fed --m1` once, at the end, for the federation
+batch** (the stated reason: FED-1..10 + promise 17 change the wire). §6
+item 6's mutation spot-check discipline starts here: once per release, delete
+a mechanism, watch its promise test fail.
+
+*Named overlap:* Phase 5's Part 1 (the desktop tray — app-local, zero node
+changes) may ride alongside this phase in a disjoint wave.
+
+---
+
+### Phase 5 — notifications (promise 16, whole stack) (≈2–3 weeks)
+
+Goal: the six budgeted rows arrive on Android, web, and desktop; the join
+ceremony stops polling in a print loop; safety amber finds an admin. Execute
+`docs/notifications.md`'s two sequencing lists in order:
+
+1. **Part 1, desktop stay-up**: tray, hide-on-close, `prevent_exit` — the
+   core in `client::conn` is already the background worker.
+2. **Part 2, the watcher**: one Rust-side `notify.rs`, the attention budget,
+   the rows — update, shared chunks, conflicts, lanli questions — native
+   delivery, webview uninvolved; `talebox://open`.
+3. **The node half**: `push` on device enrollment, auth-published
+   `keys/push.json`, `common/src/push.rs` (empty-body UnifiedPush POSTs —
+   the carrier learns *when*, never *what*), the join booking pushes root
+   admins at `post_join` (closes P16b, the print-loop shame), the vreji
+   safety watcher + **the injectable clock** (closes P15b's "amber 3+ days";
+   the same clock unblocks Phase 8's `clock_skew` cell and the drill cadence).
+4. **Android**: the Kotlin UnifiedPush receiver — wake, fetch, speak. Code
+   lands here; the on-device proof rides Phase 9's device pass.
+5. lanli ping scoping; promises 15/16 rows flipped; `atlas render`.
+
+**Gate:** `promises.rs` green with 16's rows covered · `test app` (lane 1) ·
+desktop + web notifications demonstrated by hand; Android demonstrated on the
+emulator at minimum.
+
+---
+
+### Phase 6 — the library moves in (≈1–2 weeks + drill time)
+
+Goal: "a day-to-day user can ingest his entire library" is a demonstrated
+fact, not a sentence. This is dacru's finish line plus the flagship importer.
+
+| Item | What | Refs |
+|---|---|---|
+| dacru M3 — the media room | blob cache, placeholders, fault-in, `dacru pin`, upload births | `docs/dacru.md` §Milestones |
+| dacru M4 — daemon polish | systemd user unit, status feeding the app's honesty widget (the gear, not a new surface), packaging | `docs/dacru.md` |
+| **Google Takeout importer** | Promise 9's named migration: albums + JSON-sidecar fixture, `by_hash` dedup means the re-run case is asserted too. Flips P9's pending | `promises.toml` P9 |
+| Bulk-ingest hardening | The end-to-end drill: a real multi-GB library through `ingest`/`watch` + media's pipeline on one box — paced against the rate limiter (or the lane sets `RATE_LIMIT_FACTOR` honestly), scrub green after, safety screen green after | AGENTS gotchas; `docs/media_planner.md` |
+| Parked dacru calls | `mkdir` friendliness and the vreji room only if the drill makes them beg; macOS/Windows doors stay post-1.0 | `docs/dacru.md` §Open questions |
+| media decode-source selection | Named optional refinement — take it only if the drill shows conversion waste | `docs/media_planner.md` §Status |
+| pool re-seal CPU (#2) | The nonce→address index so an unchanged corpus skips sealing — zero protocol cost, *not* format-bound; take it when the drill shows the cadence re-sealing a multi-GB library that didn't change | `pool/TO_FIX.md` #2 |
+
+**Gate:** the drill itself — one command stream ingests the library, nothing
+babysat, `pool scrub` and the safety screen green at the end · P9 flipped ·
+dacru suite + `test matrix`.
+
+---
+
+### Phase 7 — the librarian's shelves (≈2–4 weeks)
+
+Goal: lanli stops being cards and becomes shelves; tavla gets its tools; the
+system starts *feeling* smart instead of noisy. Execute `docs/lanli.md`
+§Seams **1–9 in their stated order** (shelves from cached judgments →
+`describe_group` → `POST /correct` → the inbox dies → sorting table → mount
+verb matrix/xattrs → settle line → near-dups `phash` → tavla tools), plus the
+cross-service asks it names (media #3/#5/#6/#7, dacru #2–#4, web #1–#2,
+tavla #1). **Seam 10 (people) waits on faces — post-1.0.**
+
+**Gate:** `tests/it/{lanli,filing,mount_facets}.rs` + the matrix librarian
+cells stay green · one *fresh blind hunt* over the reshaped librarian (the
+2026-09-05 re-hunt found three reds; the reshape must earn a clean one) ·
+the parked §Open questions re-triaged: each becomes a seam, a post-1.0 line,
+or a named refusal.
+
+*Named overlap:* Phase 8's lane scaffolding (fed.nu N-node, tcima per-link)
+is disjoint from lanli and may start here.
+
+---
+
+### Phase 8 — proving lanes (≈2–3 weeks)
+
+Goal: the promises are asserted where they actually live — across boxes, in a
+real webview, under weather. This is where the remaining `promises.toml`
+pendings die. The blind rule applies to every hunt cell: fresh agents, contract
+docs + harness API only.
+
+| Item | Closes | Refs |
+|---|---|---|
+| App lanes 2–3: webview seam (`webview.test.js`) + pixels (Playwright, 3 viewports, `test pixels`) | P1 (the phone half), P11 (the install), P15a | `docs/app_testing.md` §Build order 5–7 |
+| Three-box lane | P3 (K−1 kills a holder, then *opens the photo*) | `promises.toml` P3 |
+| Blind-disk fixture | P4 (no plaintext on a blind holder's disk — walk the pool) | `promises.toml` P4 |
+| Two-box revocation assert | P17 (the close lands across; the watermark traveled — Phase 4 built it) | `promises.toml` P17 |
+| Matrix floor B | `half_open_recovery`, `ping_vs_proxy`, `media_firehose` (expected red — the cross-node view-ping gap), `rate_limited_drain` (likely red), then `crash_points`, `version_skew`, `fuse_driver` (dacru harness — new), `full_house` | `docs/matrix.md` §Build order 5–6 |
+| Floor A stragglers | `staged_reunion`; `clock_skew` via the `test_clock` seam Phase 5 built | `docs/matrix.md` §Catalog A |
+| Blind hunt cells from robustness §6.7 | the flip window (FED-4), revocation on a chatty socket (SOCK-1), reunion with a deleted home (CLIENT-1 end-to-end), a second process sealing beside the daemon (POOL-3) — the Phase 1/2 regression tests pinned the code; these hunt the *promises* | robustness §6.7 |
+| Fed walkthrough legs 2 + 3 | the short-TTL session mint (auth change) and the staging leg under `TALEBOX_STAGE=1` — `test fed` stops printing pendings (leg 4 per Phase 4's ruling) | `talebox_federation.md` §pending legs |
+| Media serving e2e | X-Accel handoff, `type=auto`+`Vary`, `202+Retry-After` — automated at last | `docs/testing.md` §Known gaps |
+| Scripted weather checks | half-open recovery, ping-vs-proxy under `tcima` | `docs/net_testing.md` §Status |
+| P13's counter | the ≤10-ceremony click counter — take it only if cheap; else re-ratify the pending | `promises.toml` P13 |
+
+**Gate:** the full ladder green — unit → it → matrix → `test e2e` → `test fed`
+→ `test app` — each expensive lane run once, reasons stated. `promises.toml`
+pendings reduced to deliberate, re-ratified deferrals only.
+
+---
+
+### Phase 9 — the taste pass + the camping trip (≈1–2 weeks + hardware time)
+
+Goal: quiet, terse, productive — then proven outdoors. Taste *on top of*
+solid, as ratified: this phase polishes what exists; it adds nothing.
+
+- **The voice audit.** Every user-facing string in every door against
+  `first_boot.rs`'s register and AGENTS' rules: warm, casual, terse; status
+  is one line; ceremonies keep their weight, everything else gets out of the
+  way. Kill verbosity found in prompts, receipts, empty states, errors.
+- **The noise audit.** Notification budget honored end-to-end; receipts
+  dismissible and never naggy; the gear carries all ambient truth (D6 —
+  nothing else blinks); lanli asks few questions and remembers dismissals
+  (Phase 0's LAN-R3 fix, re-checked at the surface).
+- **Clean house.** Dead code out, `TO_FIX.md` ledgers emptied or re-dated,
+  every doc status header true, `atlas render`, `agent check --warnings`
+  clean, the §6 mutation spot-check run once against this release.
+- **The device pass (real hardware).** Android: the app device-test
+  checklist (`app/TO_FIX.md`), ISS-3.3 video playback, the UnifiedPush
+  receiver live on a phone. Desktop: tray + notifications on a clean
+  install from the household pacman repo.
+- **lasna in the wild.** Real-network validation (NAT, TLS keepalive/MTU,
+  doc `addrs`); provision `LASNA_SECRET` in the real units and flip both
+  ends to `LASNA_TLS=require`; resolve the repo↔device nginx sites drift
+  (`gibos.conf`/`monolithic.conf` vs `config/nginx/sites/`) — the whole
+  deploy-only remainder of `slepau/lasna/TO_FIX.md`.
+- **The camping trip.** The 9-item real-hardware acceptance from
+  `talebox_federation.md` §Acceptance, run as written — two households,
+  a partition, a flip, a restore.
+- **The drill, once, for real.** The yearly recovery drill executed on blank
+  hardware from the kit + passphrase card (`talebox_recovery.md`) — before
+  real data exists to be nervous about.
+
+**Gate — the finish line:** every item in §0 checked · `promises.rs` green
+with only re-ratified deferrals · camping trip passed · drill passed · then
+**the family moves in.**
+
+---
+
+## 4. After 1.0 (named, so nothing sneaks back in)
+
+- **faces** — all five seams (`docs/faces.md`), and lanli seam 10 (people).
+- **sorcu** — M0–M5 (`docs/sorcu.md`), including M0's `Recount` in zarci.
+- **Deeper taste passes** — the ones beyond *solid* (owner answer 2).
+- macOS/Windows dacru doors (File Provider / Cloud Filter); iOS.
+- Triggered deferrals, unchanged: `parity:k+m` (≥3 households),
+  per-household sealing keys, guest pools, passkeys, client↔client
+  discovery, pacman PGP signing.
+- The chunk guest island story (`docs/ui/auth.md`); semantic search in the
+  front door; the tavla `pending/<id>` push escape hatch (only if the
+  refetch tax hurts); journal tombstones (only if deletes ever travel
+  signed through stages).
+- Pool seal-format-bump batch: zeroization + derived subkeys (#4), escrow
+  envelope AAD (#5) — format-affecting, so they wait for the next bump
+  together (`pool/TO_FIX.md`; #7 is wontfix-documented, #2 moved to
+  Phase 6, #8 rides Phase 4's FED-10/gossip work).
+
+---
+
+## 5. The shape of it
+
+```
+P0  land what's in flight          days
+P1  stop losing data               1-2w
+P2  stop dying                     3-4w   (D2 chunk + D9 dacru — the mass)
+P3  honesty + last-mile UI         1-2w
+P4  federation seams               2-3w   ┐
+P5  notifications                  2-3w   ┘ P5 part 1 (tray) rides P4
+P6  the library moves in           1-2w + drill
+P7  the librarian's shelves        2-4w   ┐
+P8  proving lanes                  2-3w   ┘ P8 scaffolding rides P7
+P9  taste + camping trip           1-2w + hardware
+```
+
+Call the whole trace a season and a half of focused solo-plus-agents work,
+not a fortnight — the two structural rewrites (D2 chunk, D9 dacru) and the
+three greenfield stacks (notifications, dacru M3/M4 + importer, lanli
+shelves) are the mass; everything else is disciplined small work the ledgers
+have already specified to the line number.

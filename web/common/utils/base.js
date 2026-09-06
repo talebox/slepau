@@ -50,6 +50,16 @@ export const app_base = (name) =>
 	globalThis.SHELL ? island_prefix(name) : `${globalThis.PREFIX ?? ""}${APP}`;
 
 /**
+ * The guest side of a door: routes that hang off the served prefix alone,
+ * before `/app` — chunk's `/preview/:id`. A guest page is only ever served
+ * behind an app's own door (the shell has no guest side; an island is always
+ * the member side), so there is no shell shape to swap and no `/app` to add.
+ * A router wants a non-empty basepath, so the subdomain shape's empty prefix
+ * is the root.
+ */
+export const door_base = () => globalThis.PREFIX || "/";
+
+/**
  * What an app imports: its base, and `at()` to build a link from an
  * app-relative path.
  *

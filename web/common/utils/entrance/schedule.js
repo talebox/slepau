@@ -46,15 +46,17 @@ import { release } from "./release.js";
 /** tip circle tangent to tip circle — the metal's boundary (`clearance.js`) */
 const KISS = 2 * ADD;
 /**
- * How long a gear takes to come up, on a leg of `dur`.
+ * How long a gear takes to come up, given `span` seconds in which it can be
+ * seen doing so.
  *
  * The knob, but capped so it is over *before* the gear lands rather than
  * exactly at it — a gear still fading as it seats snaps to solid on the frame
- * the entrance is dropped, which is the pop the fade is for. Read in two
- * places, `fly` (to pull the start back far enough) and `pose` (to spend it),
- * and they have to be the same number.
+ * the entrance is dropped, which is the pop the fade is for. Decided once, in
+ * `fly` (from the moment the gear reaches the frame to the seat) and for a
+ * gear that fades in place (its whole arrival), and carried on the leg as
+ * `fade` so `pose` spends exactly what was decided.
  */
-const fade_of = (k, dur) => Math.max(1e-9, Math.min(k.fade, dur * 0.9));
+const fade_of = (k, span) => Math.max(1e-9, Math.min(k.fade, span * 0.9));
 
 /** the ring's arrival: radians of a planet's own turn spent rolling the rim.
  * In the planet's own angle, not bearing, so an 18-tooth planet and a
@@ -193,8 +195,9 @@ function fly(g, segs, k, extras) {
 	 * of why the knob read as dead: it was working, out of shot.
 	 *
 	 * So it is anchored here instead: the first distance along the path at
-	 * which the gear's tips reach the box, in that trip's own time. Pulled
-	 * back far enough that the fade always finishes before the seat — landing
+	 * which the gear's tips reach the box, in that trip's own time. The fade
+	 * is then cut to fit what is left of the trip from there — never pulled
+	 * back to start off the frame, and always over before the seat: landing
 	 * part-transparent and snapping to solid is the very pop this prevents.
 	 */
 	const box = g.arrive?.frame;
@@ -211,11 +214,10 @@ function fly(g, segs, k, extras) {
 				at[1] + g.tip > 0 &&
 				at[1] - g.tip < box[1]
 			) {
-				seen = tp.first_at(d);
+				seen = Math.max(0, Math.min(tp.dur, tp.first_at(d)));
 				break;
 			}
 		}
-		seen = Math.max(0, Math.min(seen, tp.dur - fade_of(k, tp.dur)));
 	}
 	return {
 		segs,
@@ -223,6 +225,8 @@ function fly(g, segs, k, extras) {
 		dur: tp.dur,
 		/** time into the trip the fade starts at — see above */
 		seen,
+		/** …and how long it takes from there, over before the seat */
+		fade: fade_of(k, tp.dur - seen),
 		tp,
 		runs,
 		extras: extras ?? stops.map(() => 0),
@@ -581,17 +585,21 @@ export function start(sol, k = KNOBS, phi0 = 0) {
 		// it simply *be there* from the first frame would be worse than dull:
 		// the gears that do roll would roll straight through it, since a walk
 		// only goes round what the schedule says has already arrived.
-		if (!segs?.length)
+		if (!segs?.length) {
+			// its whole arrival *is* the fade — give it the time to be seen
+			const dur = Math.max(MIN, k.fade);
 			return {
 				segs: null,
 				seat: g.at,
 				len: 0,
-				// its whole arrival *is* the fade — give it the time to be seen
-				dur: Math.max(MIN, k.fade),
+				dur,
+				seen: 0,
+				fade: fade_of(k, dur),
 				at: () => g.at,
 				on_at: () => null,
 				after,
 			};
+		}
 		const l = fly(g, segs, k);
 		l.at = (dt) => walk_at(l, dt);
 		l.after = after;
@@ -736,8 +744,9 @@ export function pose(st, i) {
 	// The fade is *time* — seconds of coming up, however long the trip — so a
 	// short trip (or a gear that only fades in place) is never a pop. And it is
 	// counted from the moment the gear reaches the frame rather than from its
-	// departure, because a departure happens off screen (`fly`'s `seen`).
-	const up = clamp01((dt - (l.seen ?? 0)) / fade_of(k, l.dur));
+	// departure, because a departure happens off screen (`fly`'s `seen`), and
+	// cut to fit what is left of the trip from there (`fly`'s `fade`).
+	const up = clamp01((dt - l.seen) / l.fade);
 	// nobody could roll it in: it arrives by simply being there, in its turn
 	if (!l.segs)
 		return {

@@ -4,6 +4,8 @@
  * app too, and it must not pull `store.js` in to ask where — that would open
  * a websocket on a page for people who don't have an account.
  */
-import { app_routes } from "@utils/base";
+import { app_routes, door_base } from "@utils/base";
 
 export const { BASE, at } = app_routes("chunk");
+/** the guest door — `/preview/:id` hangs off the served prefix, before `/app` */
+export const DOOR = door_base();

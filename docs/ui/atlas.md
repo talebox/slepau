@@ -107,7 +107,7 @@ Always on (root + everything every screen drags in):
 
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
-- pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}`
+- pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`
 - store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 

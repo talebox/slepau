@@ -21,7 +21,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync, statSync } from "node:fs"
-import { APP, island_prefix, app_base, app_routes } from "./base.js"
+import { APP, island_prefix, app_base, app_routes, door_base } from "./base.js"
 
 const APPS = new URL("../../apps/", import.meta.url)
 
@@ -78,6 +78,14 @@ test("at() builds app-relative links", (t) => {
 	assert.equal(at("/fed"), "/auth/app/fed")
 })
 
+test("a guest door hangs off the served prefix alone", (t) => {
+	t.after(() => delete globalThis.PREFIX)
+	globalThis.PREFIX = "/chunk"
+	assert.equal(door_base(), "/chunk", "path shape")
+	globalThis.PREFIX = ""
+	assert.equal(door_base(), "/", "subdomain shape: a router wants a real root")
+})
+
 test("no component derives a route base itself", () => {
 	const instead = {
 		"globalThis.PREFIX": "BASE/at from the app's base.js",
@@ -106,8 +114,12 @@ test("links are built with at(), not by splicing BASE into a string", () => {
 
 test("every router basepath comes from a base module", () => {
 	// One dialect. There used to be four: `${PREFIX}/app`, `${PREFIX || ''}/app`,
-	// "app" (broken in the path shape) and BASE.
-	const allowed = /basepath=(\{BASE\}|"\/login"|"emojis")/
+	// "app" (broken in the path shape) and BASE. A guest door's router sits
+	// before `/app`, and says so with the base module's DOOR — never PREFIX.
+	// The literals are the front door's own fixed pages (config/routes.toml
+	// `front.pages`): served at one path on one door, so there is no shape
+	// to derive.
+	const allowed = /basepath=(\{BASE\}|\{DOOR\}|"\/login"|"\/play"|"emojis")/
 	for (const [path, src] of svelte) {
 		for (const m of src.matchAll(/basepath=(\S+)/g)) {
 			assert.match(

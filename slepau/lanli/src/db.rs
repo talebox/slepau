@@ -859,13 +859,16 @@ impl DB {
 		changed
 	}
 
-	/// The facet keys one row files under.
-	fn keys_of(facts: &Facts) -> [String; 2] {
-		let (year, month) = year_month(facts.date);
-		[
-			format!("date/{year}/{month:02}"),
-			format!("kind/{}", facts.kind),
-		]
+	/// The facet keys one row files under. Only a person's word, EXIF, or
+	/// a name dates a thing (docs/lanli.md, refusals) — an mtime files
+	/// nothing under by-date.
+	fn keys_of(facts: &Facts) -> Vec<String> {
+		let mut keys = vec![format!("kind/{}", facts.kind)];
+		if facts.source != DateSource::Mtime {
+			let (year, month) = year_month(facts.date);
+			keys.push(format!("date/{year}/{month:02}"));
+		}
+		keys
 	}
 
 	/// Regenerates the index from `facts`, `labels` and `clusters` —
@@ -910,6 +913,12 @@ impl DB {
 			.values()
 			.filter(|f| f.owners.contains(user))
 			.count();
+		// by-date holds what has a real date — mtime dates nothing
+		let dated = self
+			.facts
+			.values()
+			.filter(|f| f.owners.contains(user) && f.source != DateSource::Mtime)
+			.count();
 		let owned = |map: &BTreeMap<String, BTreeSet<B3>>| {
 			map
 				.values()
@@ -919,7 +928,7 @@ impl DB {
 				.len()
 		};
 		let mut out = vec![
-			json!({ "facet": "date", "count": mine }),
+			json!({ "facet": "date", "count": dated }),
 			json!({ "facet": "kind", "count": mine }),
 		];
 		let labeled = owned(&self.labels);
@@ -1204,6 +1213,9 @@ mod tests {
 		Facts {
 			kind: kind.into(),
 			date,
+			// A dated row carries a real source — an mtime dates nothing,
+			// so a Default (Mtime) row would file under no by-date at all
+			source: DateSource::Name,
 			name: name.into(),
 			media: media.into(),
 			size: 10,

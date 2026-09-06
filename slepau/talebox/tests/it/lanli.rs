@@ -47,7 +47,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-	ingest::{dacru_at, hostname, put, set_mtime, sign_in},
+	ingest::{dacru_at, put, set_mtime, sign_in},
 	node::{self, Node, Spawn, drain, poll, request},
 	tmp::TmpDir,
 };
@@ -289,7 +289,8 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 		"phone/WhatsApp Images/IMG-20210613-WA0001.jpg",
 		&magic(JPEG, "whatsapp"),
 	);
-	// Nothing but mtime: pinned to 2020-05-01 below
+	// Nothing but mtime: pinned to 2020-05-01 below — which must date
+	// nothing (only a person's word, EXIF, or a name dates a thing)
 	put(
 		&root,
 		"phone/DCIM/Camera/IMG_1234.jpg",
@@ -365,9 +366,8 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 	);
 	assert_eq!(status["judgments"], json!(0), "v1 spends zero model tokens");
 
-	// by-date: EXIF > name > mtime, each proven by a file that only that
-	// source can have filed there
-	let host = hostname();
+	// by-date: EXIF and names file, each proven by a file that only that
+	// source can have filed there — and an mtime files nothing
 	let july = ask(&rt, librarian.port, &cookie, "facets/date/2019/07").unwrap();
 	let files = july["files"].as_array().unwrap();
 	let shot = files
@@ -397,10 +397,13 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 		"name-dates file the phone dump and the screenshot together"
 	);
 
-	let may = ask(&rt, librarian.port, &cookie, "facets/date/2020/05").unwrap();
-	assert_eq!(
-		may["files"][0]["name"], "IMG_1234.jpg",
-		"nothing but mtime, so mtime files it — {host}'s clock, honestly"
+	// Flipped 2026-09-06 with the shelves design: this leg used to pin the
+	// mtime fallback ("mtime files it"), and the doc says the opposite —
+	// by-date is fed by EXIF, names and told words, never a clock a copy
+	// reset. The undated camera shot sits in no by-date at all.
+	assert!(
+		ask(&rt, librarian.port, &cookie, "facets/date/2020/05").is_err(),
+		"an mtime never files anything under by-date (docs/lanli.md, refusals)"
 	);
 
 	// by-kind: the groups match, the dup is one leaf under its first name

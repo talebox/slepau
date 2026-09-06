@@ -258,7 +258,12 @@ pub async fn pass_once(
 		// the judgments wait for the next sweep — never the looks.
 		let now = get_secs();
 		let patience = db.read().unwrap().patience;
-		if now < patience.big_until {
+		if env.judge_budget == 0 {
+			// The cap is the household's word: zero means the box is never
+			// touched — not even asked whether it's awake. What the cache
+			// already holds still applies for free.
+			moved |= judge_pass(env, upstream, client, db, nudges, &mut stats).await;
+		} else if now < patience.big_until {
 			log::info!(
 				"The big model asked for room; the judgments wait another {}s.",
 				patience.big_until - now

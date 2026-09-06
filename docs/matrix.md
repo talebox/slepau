@@ -494,3 +494,69 @@ green) disagree about what a date is, and the doc should say which.
 of 200 holds). A `JUDGE_BUDGET` of zero still probes `/v1/models` each
 pass — not a model call, but a request to the box the household set to
 none.
+
+#### Reconciled against the shelves design (2026-09-06)
+
+The three reds were fixed red-first the same morning against the groups
+doc (ba2a964d: the guard's depth, the gaps as knobs, answer marks + the
+nudge step-around) — and that evening 075f577e rewrote `docs/lanli.md`
+into the shelves design, so the cells were re-read against the new
+contract:
+
+- **Root-leave guard: cell retired.** The shelves doc retires the
+  promise itself (§Judgment: "The root-leave guard is retired … nothing
+  files now, so nothing can unfile"). The safeguard's replacement is
+  annotation-over-placement plus visibility — the `system` shelf stays
+  in search and the mount, explains itself, children still get looks at
+  low priority, `worth_a_look` outranks the cover, one correction
+  reverses it — all seam 1–2 gates, not this suite's. The guard code
+  stands until seam 2 pays it down, gated in-crate (pass.rs,
+  proposals.rs); a note marks where the cell sat.
+- **Stampless chains: promise stands, cell stands.** §Groups keeps both
+  chain clauses word for word (stampless within `GROUP_GAP_SECS`,
+  stamped one-file drops within `SINGLE_GAP_SECS`); the 09-05 fix
+  carries over. Green as written.
+- **Dismissal memory: half retired, half re-authored.** The answers
+  state machine dies with the card economy (§Memory: "a dismissal loses
+  its object when nothing is proposed"; `/proposals*` retires at seam
+  4) — the dismissal legs go with it, and answer *texts* folding into
+  told is already pinned green (`an_answer_with_no_date_closes_a_
+  question`). The nudge promise survives verbatim (§Judgment: "A nudge
+  steps around the rule and re-reads the group as it stands; … an
+  unchanged group answers free"), so the cell is re-authored as
+  `a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it`:
+  one new file under the growth rule spends nothing; the nudge re-reads
+  it (one call, the newcomer in the listing); a second nudge with
+  nothing changed spends nothing. Green.
+
+The named-not-asserted trio, each asserted or made true:
+
+- **by-date's mtime fallback: the doc decided, the code lied, fixed.**
+  The shelves doc is unambiguous twice over (§Shelves: by-date is fed
+  by "EXIF, names, told"; refusals: "Only a person's word, EXIF, or a
+  name dates a thing") — an undated content now earns no `date/` key,
+  sits in no by-date at all, and stays findable by kind and search
+  (lanli `db::keys_of`/`facets`). `a_name_date_beats_mtime_in_by_date`
+  grew the undated corpus file and asserts the absence; the in-tree leg
+  that had pinned the fallback ("mtime files it") was flipped to the
+  doc's promise — the 08-31 symlink precedent.
+- **`LISTING_CAP` is a knob now** (`judge::listing_cap`, named by the
+  doc's config paragraph and config/lanli); the listings cell sets 150
+  over a 210-file dir and the prompt cuts at exactly 150.
+- **A budget of zero touches nothing.** `pass_once` skips the awake
+  probe when the budget is zero — the doc now says it ("the household's
+  word whole … no judgment, and no asking whether it's awake"); what
+  the cache holds still applies free and labels still render.
+  `a_budget_of_zero_means_zero_calls` asserts the wire saw ZERO
+  requests, probes included.
+
+One flake stabilized in the re-run, reported not hidden:
+`a_nudged_group_is_judged_first` pinned "judged next" as the very next
+chat, but a pass already in flight when the nudge lands has taken the
+nudge queue as it started — its one budgeted judgment can slip in
+ahead. The cell now allows exactly that one in-flight judgment of
+slack — same class as the boot's two passes the 09-05 author pinned in
+the harness, and the front-of-queue promise still asserted. The suite
+stands at 22 cells (one retired, one re-authored), all green; lanli's
+85 in-crate tests and the `lanli`/`mount_facets` it-suites green with
+the flipped leg.

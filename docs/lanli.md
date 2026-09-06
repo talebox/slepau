@@ -539,10 +539,13 @@ can read.
 
 Config (`config/lanli/*.toml`, `LANLI_*` in the one binary):
 `UPSTREAM_SMALL_URL`/`LOOK_BUDGET` for evidence, `UPSTREAM_URL`/
-`JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `HEAR_*` for the listen,
+`JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `LISTING_CAP` for the
+prompt's member listing, `HEAR_*` for the listen,
 `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains, `SETTLE_SECS` for
 arrivals, `NEAR_DUP_BITS` for near-dups, `FACES` (off | on) with
-`FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease.
+`FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease. A
+`JUDGE_BUDGET` of zero is the household's word whole: the big box is
+never touched — no judgment, and no asking whether it's awake.
 `TRUST_RATE`/`TRUST_MIN` retire with the machinery they tuned; the
 `TIER2_*`/`TIER4_*` names read as aliases until the seam that
 retires them.

@@ -27,8 +27,17 @@ use crate::{
 pub const JUDGE_VERSION: &str = "lanli-judge-v2";
 
 /// The most members the input lists — deterministically the first N by
-/// name; the counts say how many there really are.
+/// name; the counts say how many there really are. (`LANLI_LISTING_CAP`
+/// tunes it.)
 pub const LISTING_CAP: usize = 200;
+
+/// The cap as configured — [`LISTING_CAP`] unless the household said
+/// otherwise.
+pub fn listing_cap() -> usize {
+	crate::var("LISTING_CAP")
+		.and_then(|v| v.parse().ok())
+		.unwrap_or(LISTING_CAP)
+}
 
 /// The most told texts the input carries, newest first.
 pub const TOLD_CAP: usize = 5;
@@ -210,7 +219,7 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 		.filter_map(|b3| db.get(b3).map(|f| (f.name.as_str(), b3)))
 		.collect();
 	rows.sort();
-	for (_, b3) in rows.into_iter().take(LISTING_CAP) {
+	for (_, b3) in rows.into_iter().take(listing_cap()) {
 		let Some(f) = db.get(b3) else { continue };
 		let taken = match f.source {
 			DateSource::Mtime => "-".to_string(),

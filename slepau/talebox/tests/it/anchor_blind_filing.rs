@@ -11,17 +11,17 @@
 //! | cell | promise |
 //! |---|---|
 //! | `by_kind_answers_with_no_model_and_the_dup_is_one_leaf` | docs/lanli.md corollary: "a lanli with no model configured is still useful"; "Facets": leaves are contents, not entries; no model means zero looks and zero judgments |
-//! | `a_name_date_beats_mtime_in_by_date` | docs/lanli.md refusals: "Only a person's word, EXIF, or a name dates a thing" — never the mtime |
+//! | `a_name_date_beats_mtime_in_by_date` | docs/lanli.md refusals: "Only a person's word, EXIF, or a name dates a thing" — never the mtime; an undated thing sits in no by-date at all ("Shelves": by-date is fed by EXIF, names, told) |
 //! | `a_lost_savefile_rebuilds_identical_facets` | docs/lanli.md "Facets": "dropping the savefile and re-sweeping rebuilds identical facets" |
 //! | `judgments_stop_exactly_at_the_budget` | docs/lanli.md "The shape": `JUDGE_BUDGET` per sweep — at the cap, never one past it, and the meter agrees with the wire |
 //! | `a_second_identical_sweep_spends_zero_tokens` | docs/lanli.md "Judgment": cached under the input; seam 8's gate: "the same group asked twice spends zero tokens" |
-//! | `the_model_sees_listings_never_contents_and_never_every_file` | docs/lanli.md "Judgment": the group's summary, sampled to `LISTING_CAP` — names, types, sizes, dates, evidence; never contents; groups are few where files are many |
+//! | `the_model_sees_listings_never_contents_and_never_every_file` | docs/lanli.md "Judgment": the group's summary, sampled to `LISTING_CAP` (a knob, "The shape") — names, types, sizes, dates, evidence; never contents; groups are few where files are many |
 //! | `a_dismissed_proposal_never_comes_back` | docs/lanli.md "Cards": dismiss "is remembered against the group's identity"; ends: "the same thing is never re-proposed" |
 //! | `accepting_files_under_the_users_token_and_undo_is_remembered` | docs/lanli.md "Cards": accept runs the ops with the accepting person's token; undo through media's journal; an undone card is remembered |
 //! | `answers_are_scoped_to_the_askers_token` | docs/lanli.md "The shape": every answer scoped at query time to what the asker's own token can read |
 //! | `a_malformed_reply_is_a_refusal_never_a_label` | docs/lanli.md "The models": a call is read from the tool's arguments, never fished out of prose — a bad reply is a metered refusal, never a label, not re-asked every sweep |
 //! | `the_same_content_at_two_hosts_is_one_proposal` | docs/lanli.md "Facets"/"Cards": leaves are contents, not entries — one content, one row, however many hosts hold it |
-//! | `a_budget_of_zero_means_zero_calls` | docs/lanli.md "The shape": the cap is the household's word — zero must not read as unset |
+//! | `a_budget_of_zero_means_zero_calls` | docs/lanli.md "The shape": the cap is the household's word — zero must not read as unset, and zero leaves the box untouched, the awake probe included |
 //! | `a_nudged_group_is_judged_first` | docs/lanli.md "The wire": the nudge "promotes a group to the front of every queue"; "Judgment": a nudge re-judges |
 //! | `facet_edges_overlap_and_emptiness_answer_honestly` | docs/lanli.md "Facets": views any app could render — an empty key answers empty, one content renders in every facet its facts earn |
 //! | `an_accepted_but_unfiled_proposal_stays_answered` | docs/lanli.md "Groups": answers "hang off the identity and survive re-derivation" — even while the ops are unrun |
@@ -29,10 +29,21 @@
 //! | `a_small_model_alone_never_judges` | config/lanli + docs/lanli.md "The models": "No UPSTREAM_URL, no judgments, ever — a small model alone never judges" |
 //! | `dated_pictures_are_filed_by_the_librarian_and_one_undo_puts_them_back` | docs/lanli.md "Groups": dated members need no judgment (zero calls); seam 6's gate: dated photos land under the tree with no click, receipted, and one tap puts them back |
 //! | `an_answer_with_no_date_closes_a_question` | docs/lanli.md "Cards": "An answer with no date still closes the card"; the note is told and rides into the next judgment; `when_guess` is never applied |
-//! | `a_leave_near_a_machines_root_is_a_yes_no_card_that_covers_nothing_until_yes` | docs/lanli.md "Judgment": a leave at depth ≤ 2 under `hosts/` renders as a yes/no card and covers nothing until a person says yes; a deeper leave is never a card and `GET /left` lists it |
-//! | `a_dismissed_card_is_not_re_asked_after_a_re_judgment` | docs/lanli.md "Memory": answers are read back into the next judgment's prompt; "the librarian is told once" |
+//! | `a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it` | docs/lanli.md "Judgment": "A nudge steps around the rule and re-reads the group as it stands; the cache is by input, so an unchanged group answers free" |
 //! | `a_new_file_in_a_judged_directory_spends_nothing` | docs/lanli.md "Judgment": a standing judgment covers new members until membership grows by a fifth or ten files; seam 3's gate |
 //! | `a_stampless_drop_a_minute_apart_is_two_groups` | docs/lanli.md "Groups": records that predate the stamp chain within `GROUP_GAP_SECS`; past the gap, a new group |
+//!
+//! Reconciled 2026-09-06 against the shelves design (docs/lanli.md,
+//! 075f577e). `a_leave_near_a_machines_root_is_a_yes_no_card_that_covers_
+//! nothing_until_yes` retired — the doc retires the root-leave guard
+//! itself ("Judgment": "nothing files now, so nothing can unfile"); the
+//! guard code stands until seam 2 and is gated in-crate.
+//! `a_dismissed_card_is_not_re_asked_after_a_re_judgment` re-authored as
+//! the nudge cell — the answers state machine dies with the card economy
+//! ("Memory": "a dismissal loses its object"), answer texts fold into
+//! told (pinned by `an_answer_with_no_date_closes_a_question`), and the
+//! nudge promise survives verbatim. The stampless-chain cell stands as
+//! written: "Groups" keeps both chain clauses word for word.
 //!
 //! The librarian process is the real `lanli::serve::build`, re-exec'd
 //! from this very test binary (`lanli_server` below) with its whole
@@ -301,11 +312,6 @@ fn file_judgment() -> &'static str {
 /// which prefills the card and is never applied.
 fn ask_judgment() -> &'static str {
 	r#"{"what": "a pile the stub cannot place", "verdict": "ask", "when_guess": "2010s", "question": {"text": "What are these, and when?", "answer": "date"}, "confidence": 0.4, "reason": "no date anywhere"}"#
-}
-
-/// `judge_group`: `leave` — no place in the tree.
-fn leave_judgment() -> &'static str {
-	r#"{"what": "a project checkout", "verdict": "leave", "confidence": 0.9, "reason": "build output and fixtures"}"#
 }
 
 /// The one tool a request names, if it names one.
@@ -1334,21 +1340,24 @@ fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 
 /// docs/lanli.md, refusals: "Only a person's word, EXIF, or a name dates
 /// a thing." A file named for 2019 with a 2022 mtime belongs to 2019 in
-/// by-date, and 2022 must not exist as a facet dir.
+/// by-date, and 2022 must not exist as a facet dir. And a file with no
+/// date of any kind sits in no by-date at all — "Shelves": by-date is
+/// fed by EXIF, names and told words, never a clock a copy reset.
 #[test]
 fn a_name_date_beats_mtime_in_by_date() {
 	let box_ = Spawn::new("blind_filing", "name_date").start();
 	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} a whatsapp photo");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
-	ingest(&box_, &cookie, "oldbox", &[file(
-		"Photos/IMG-20190704-WA0001.jpg",
-		&body,
-		TS_2022_01_01,
-	)]);
+	let undated = format!("{SENTINEL} a corpus file with no date anywhere");
+	let undated_b3 = blake3::hash(undated.as_bytes()).to_hex().to_string();
+	ingest(&box_, &cookie, "oldbox", &[
+		file("Photos/IMG-20190704-WA0001.jpg", &body, TS_2022_01_01),
+		file("Documents/corpus.dat", &undated, TS_2021_03_02),
+	]);
 
 	let l = librarian(&box_, &[]);
-	wait_uniques(&l, &cookie, 1);
+	wait_uniques(&l, &cookie, 2);
 
 	let date = ws_view(&l, &cookie, "facets/date");
 	let years: Vec<String> = date
@@ -1368,6 +1377,21 @@ fn a_name_date_beats_mtime_in_by_date() {
 	assert!(
 		!years.contains(&"2022".to_string()),
 		"an mtime never dates a thing — it must not win over a name date; by-date years: {years:?}"
+	);
+	assert!(
+		!years.contains(&"2021".to_string()),
+		"a file with no EXIF and no name date is undated — its mtime year must not exist as a \
+		 facet dir; by-date years: {years:?}"
+	);
+	let date_leaves = facet_leaf_b3s(&l, &cookie, "date");
+	assert!(
+		!date_leaves.contains(&undated_b3),
+		"an undated thing sits in no by-date at all (docs/lanli.md, refusals; it stays findable \
+		 by kind and search); date leaves: {date_leaves:?}"
+	);
+	assert!(
+		facet_leaf_b3s(&l, &cookie, "kind").contains(&undated_b3),
+		"… and 'never hides': the undated file still renders under by-kind"
 	);
 
 	let july = ws_view(&l, &cookie, "facets/date/2019/07");
@@ -1559,7 +1583,8 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 
 	let stub = stub_upstream(file_judgment());
 	let mut env = judging(&stub, 64);
-	env.push(("LISTING_CAP", "200".into()));
+	// Below the default: the cap is a knob, the household's word
+	env.push(("LISTING_CAP", "150".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 240);
 	wait_pass(&l, &cookie);
@@ -1609,9 +1634,13 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 		"the listing samples deterministically — f005.bin belongs in it:\n{big}"
 	);
 	assert!(
-		!big.contains("f205.bin"),
-		"the listing is capped at LISTING_CAP (200, set here) — entry 206 must not be in the \
-		 prompt:\n{big}"
+		big.contains("f149.bin"),
+		"the sample runs to the cap — the 150th name is still in:\n{big}"
+	);
+	assert!(
+		!big.contains("f150.bin"),
+		"the listing is capped at LISTING_CAP (150, set here — the knob is the household's \
+		 word): entry 151 must not be in the prompt:\n{big}"
 	);
 }
 
@@ -1993,7 +2022,9 @@ fn the_same_content_at_two_hosts_is_one_proposal() {
 /// docs/lanli.md, "The shape": `JUDGE_BUDGET` is the household's word. A
 /// cap of zero is a cap: zero calls, and the deterministic librarian
 /// still works. (The gap being hunted: does 0 read as "unset → default"?
-/// That would spend the default 8 calls the household set to none.)
+/// That would spend the default 8 calls the household set to none.) And
+/// "the household's word whole": zero touches the box not at all — not
+/// even to ask whether it's awake.
 #[test]
 fn a_budget_of_zero_means_zero_calls() {
 	let box_ = Spawn::new("blind_filing", "budget_zero").start();
@@ -2014,6 +2045,18 @@ fn a_budget_of_zero_means_zero_calls() {
 		 (docs/lanli.md); the stub saw:\n{:?}\n{}",
 		stub
 			.calls()
+			.iter()
+			.map(|(p, _)| p.clone())
+			.collect::<Vec<_>>(),
+		llog(&l)
+	);
+	assert_eq!(
+		stub.count(),
+		0,
+		"zero leaves the box untouched entirely — the awake probe included (docs/lanli.md, The \
+		 shape); the stub saw:\n{:?}\n{}",
+		stub
+			.snapshot()
 			.iter()
 			.map(|(p, _)| p.clone())
 			.collect::<Vec<_>>(),
@@ -2090,22 +2133,28 @@ fn a_nudged_group_is_judged_first() {
 	);
 
 	// A human opens the tiny dir: it must be judged next — the nudged
-	// group goes to the FRONT of the queue.
+	// group goes to the FRONT of the queue. One pass may already be in
+	// flight when the nudge lands (the wire dribbles pings; a pass takes
+	// the nudge queue as it starts), so at most ONE judgment may slip in
+	// ahead — a harness reality like the boot's two passes, not a promise.
 	ws_nudge(&l, &cookie, Some(j!({ "path": "hosts/oldbox/disk/tiny" })));
-	let ok = node::until(WAIT, || stub.judged() > before);
+	let ok = node::until(WAIT, || {
+		stub.chats().iter().skip(before).any(|b| tiny_own(b))
+	});
 	assert!(
 		ok,
-		"a nudge brings a pass — the door is fire-and-forget but not fire-and-nothing \
-		 (docs/lanli.md, the nudge re-judges); still {before} judgments\n{}",
+		"a nudge brings a pass and the nudged group is judged — the door is fire-and-forget \
+		 but not fire-and-nothing (docs/lanli.md, the nudge re-judges); judged: {:?}\n{}",
+		groups_judged(&stub),
 		llog(&l)
 	);
-	let next = &stub.chats()[before];
+	let since: Vec<String> = stub.chats().into_iter().skip(before).collect();
+	let place = since.iter().position(|b| tiny_own(b)).unwrap();
 	assert!(
-		tiny_own(next),
+		place <= 1,
 		"the nudged group jumps the queue — judged next, ahead of the rest \
-		 (docs/lanli.md, the nudge door); judged instead: {:?}\n{}",
-		groups_judged(&stub),
-		&next[..next.len().min(400)]
+		 (docs/lanli.md, the nudge door; one in-flight pass of slack); judged since the nudge: {:?}",
+		heads(&since, 400)
 	);
 }
 
@@ -2544,155 +2593,59 @@ fn an_answer_with_no_date_closes_a_question() {
 	);
 }
 
-/// docs/lanli.md, "Judgment": "`leave` near a machine's root is a
-/// question … A leave at depth two or less under `hosts/` … renders as a
-/// yes/no card and covers nothing until a person says yes"; a deeper
-/// leave is "a cached, named judgment, never a card" that `GET /left`
-/// lists. `hosts/oldbox/disk` (depth 2) holds a file of its own and one
-/// subdir; the model says `leave` to everything.
+// Retired 2026-09-06: `a_leave_near_a_machines_root_is_a_yes_no_card_that_
+// covers_nothing_until_yes` sat here — the shelves design retires the
+// root-leave guard itself (docs/lanli.md, "Judgment": "The root-leave
+// guard is retired … nothing files now, so nothing can unfile"); the
+// guard code stands until seam 2 pays it down, gated in-crate
+// (pass.rs, proposals.rs).
+
+/// docs/lanli.md, "Judgment": "A nudge steps around the rule and
+/// re-reads the group as it stands; the cache is by input, so an
+/// unchanged group answers free." One new file is under the growth rule
+/// (the standing judgment covers it, sweeps spend nothing); the nudge
+/// re-reads anyway — one call, the newcomer in the listing — and a
+/// second nudge with nothing changed spends nothing.
+///
+/// (Re-authored 2026-09-06 from `a_dismissed_card_is_not_re_asked_after_
+/// a_re_judgment`: the shelves design retires the answers state machine
+/// with the card economy — "a dismissal loses its object when nothing is
+/// proposed"; answer texts fold into told, pinned green by
+/// `an_answer_with_no_date_closes_a_question`.)
 #[test]
-fn a_leave_near_a_machines_root_is_a_yes_no_card_that_covers_nothing_until_yes() {
-	let box_ = Spawn::new("blind_filing", "root_leave").start();
+fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
+	let box_ = Spawn::new("blind_filing", "nudge_rereads").start();
 	let cookie = node::super_cookie(&box_);
-	let mut corpus = ambiguous_corpus(1, 3);
-	corpus.push(file(
-		"readme.dat",
-		&format!("{SENTINEL} at the machine's root"),
-		TS_2021_03_02,
-	));
-	ingest(&box_, &cookie, "oldbox", &corpus);
-
-	let stub = stub_upstream(leave_judgment());
-	let mut env = judging(&stub, 64);
-	env.push(("SWEEP_SECS", "3".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 4);
-	wait_pass(&l, &cookie);
-	settled(&stub);
-	let left_view = |l: &Librarian| {
-		let (status, left) = lreq(l, "GET", "/left", None, &cookie);
-		assert_eq!(status, 200, "/left answers the owner:\n{left}");
-		left
-	};
-
-	// The shallow leave (hosts/oldbox/disk, or hosts/oldbox) is a yes/no card.
-	let shallow = cards(&l, &cookie)
-		.into_iter()
-		.find(|c| card_group(c).contains("oldbox") && !card_group(c).contains("misc-a"))
-		.unwrap_or_else(|| {
-			panic!(
-				"a leave at depth ≤ 2 under hosts/ renders as a yes/no card, never a silent \
-				 unfiling; cards: {:?}; judged: {:?}; /left: {}\n{}",
-				cards(&l, &cookie),
-				groups_judged(&stub),
-				left_view(&l),
-				llog(&l)
-			)
-		});
-	assert_eq!(
-		card_kind(&shallow),
-		"question",
-		"the shallow leave is a question, not a silent unfiling: {shallow}"
-	);
-	assert_eq!(
-		answer_type(&shallow),
-		"yes_no",
-		"a yes/no card ('Leave hosts/oldbox/disk alone?'): {shallow}"
-	);
-
-	// The deep leave (misc-a, depth 3, no subdirs) is never a card …
-	assert!(
-		card_for(&l, &cookie, "misc-a").is_none(),
-		"a leave below the root is a cached judgment, never a card: {:?}",
-		cards(&l, &cookie)
-	);
-	// … and /left lists it.
-	let left = left_view(&l);
-	assert!(
-		left.contains("misc-a"),
-		"GET /left lists what the librarian would leave where it is:\n{left}"
-	);
-
-	// Covers nothing until yes: the child under the unanswered shallow
-	// leave was judged on its own (its members named in a call).
-	assert!(
-		stub.chats().iter().any(|b| b.contains("aa.dat")),
-		"an unanswered root leave covers nothing — misc-a is judged on its own; judged: {:?}",
-		groups_judged(&stub)
-	);
-
-	// The person says yes: the card closes and the dir is left.
-	let group = card_group(&shallow);
-	flip(
-		&l,
-		&cookie,
-		"accept",
-		j!({ "group": group, "answer": { "yes": true } }),
-		"a yes/no question takes yes",
-	);
-	assert!(
-		!cards(&l, &cookie).iter().any(|c| card_group(c) == group),
-		"answered, the card closes; still open: {:?}",
-		cards(&l, &cookie)
-	);
-	let left = left_view(&l);
-	let tail = group.rsplit('/').next().unwrap_or(&group);
-	assert!(
-		left.contains(tail),
-		"once a person says yes the leave covers the subtree and /left says so ({group}):\n{left}"
-	);
-}
-
-/// docs/lanli.md, "Memory": "Answers — accept, dismiss, undo, the text of
-/// every answer — are remembered against group identities and read back
-/// into the next judgment's prompt. The librarian is told once." A
-/// dismissed question, re-judged (an answer re-judges, so does a nudge;
-/// the model still says `ask`), is not asked again — and the
-/// re-judgment saw the no.
-#[test]
-fn a_dismissed_card_is_not_re_asked_after_a_re_judgment() {
-	let box_ = Spawn::new("blind_filing", "dismiss_rejudge").start();
-	let cookie = node::super_cookie(&box_);
-	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 3));
+	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
 	let stub = stub_upstream(ask_judgment());
 	let mut env = judging(&stub, 64);
 	env.push(("SWEEP_SECS", "3".into()));
 	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 3);
-	let ok = node::until(WAIT, || card_for(&l, &cookie, "misc-a").is_some());
-	assert!(
-		ok,
-		"an `ask` on misc-a becomes a question card; cards: {:?}\n{}",
-		cards(&l, &cookie),
-		llog(&l)
-	);
-	let group = card_group(&card_for(&l, &cookie, "misc-a").unwrap());
+	wait_uniques(&l, &cookie, 30);
+	let ok = node::until(WAIT, || stub.chats().iter().any(|b| b.contains("aa.dat")));
+	assert!(ok, "misc-a is judged (positive control)\n{}", llog(&l));
 	let asked = settled(&stub);
 
-	// No.
-	flip(
-		&l,
-		&cookie,
-		"dismiss",
-		j!({ "group": group }),
-		"a question can be dismissed",
-	);
-	assert!(
-		card_for(&l, &cookie, "misc-a").is_none(),
-		"dismissed now: {:?}",
-		cards(&l, &cookie)
-	);
+	// One more file: under the growth rule, the standing judgment covers
+	// it — sweeps spend nothing (the rule's own cell pins this too).
+	ingest(&box_, &cookie, "oldbox", &[file(
+		"misc-a/zz.dat",
+		&format!("{SENTINEL} one more"),
+		TS_2021_03_02,
+	)]);
+	wait_uniques(&l, &cookie, 31);
 	wait_more_sweeps(&l, &cookie, 2);
-	assert!(
-		card_for(&l, &cookie, "misc-a").is_none(),
-		"a dismissal is remembered across sweeps: {:?}",
-		cards(&l, &cookie)
+	assert_eq!(
+		stub.judged(),
+		asked,
+		"one new file is covered by the standing judgment (docs/lanli.md, Judgment); judged: {:?}\n{}",
+		groups_judged(&stub),
+		llog(&l)
 	);
 
-	// A person opens it: the group is re-judged (the no is an answer, and
-	// the nudge is a trigger of its own), the model says `ask` again — and
-	// the prompt carried the no.
+	// A person looks at it: the nudge steps around the rule and re-reads
+	// the group as it stands — the changed listing costs one call.
 	ws_nudge(
 		&l,
 		&cookie,
@@ -2701,27 +2654,32 @@ fn a_dismissed_card_is_not_re_asked_after_a_re_judgment() {
 	let ok = node::until(WAIT, || stub.judged() > asked);
 	assert!(
 		ok,
-		"a dismissal is an answer, and an answer or a nudge re-judges the group (docs/lanli.md, \
-		 Judgment: 'a person told or answered something about it … until the group is nudged'); \
-		 still {asked} judgments, none since the no; judged: {:?}\n{}",
+		"a nudge re-reads a standing group (docs/lanli.md, Judgment: 'A nudge steps around the \
+		 rule and re-reads the group as it stands'); still {asked} judgments; judged: {:?}\n{}",
 		groups_judged(&stub),
 		llog(&l)
 	);
 	let rejudged: Vec<String> = stub.chats().into_iter().skip(asked).collect();
 	assert!(
-		rejudged
-			.iter()
-			.any(|b| b.contains("misc-a") && b.to_ascii_lowercase().contains("dismiss")),
-		"the re-judgment's prompt reads the dismissal back (docs/lanli.md, Memory); judgments:\n{:?}",
+		rejudged.iter().any(|b| b.contains("zz.dat")),
+		"the re-read sees the group as it stands — the newcomer is in the listing:\n{:?}",
 		heads(&rejudged, 1200)
 	);
-	settled(&stub);
-	wait_more_sweeps(&l, &cookie, 1);
-	assert!(
-		card_for(&l, &cookie, "misc-a").is_none(),
-		"the librarian is told once — a re-judged `ask` does not re-open a dismissed card; \
-		 re-opened: {:?}\n{}",
-		cards(&l, &cookie),
+	let spent = settled(&stub);
+
+	// Nudged again with nothing changed: the cache is by input — free.
+	ws_nudge(
+		&l,
+		&cookie,
+		Some(j!({ "path": "hosts/oldbox/disk/misc-a" })),
+	);
+	wait_more_sweeps(&l, &cookie, 2);
+	assert_eq!(
+		stub.judged(),
+		spent,
+		"an unchanged group answers free — the cache is by input (docs/lanli.md, Judgment); \
+		 judged since:\n{:?}\n{}",
+		heads(&stub.chats()[spent.min(stub.judged())..], 400),
 		llog(&l)
 	);
 }

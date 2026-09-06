@@ -56,6 +56,9 @@ UPSTREAM_URL="http://tarak:8079"
 # Judgments per sweep. The big box answers one request at a time, ~20 s
 # each, and a person's own question outranks the librarian's.
 #JUDGE_BUDGET="8"
+# The judgment prompt's member listing cap — first N by name; the counts
+# still say how many there really are.
+#LISTING_CAP="200"
 #EMBED_MODEL="household-embed"
 # The byte lease's size cap: content over this is skipped with a named,
 # cached reason (media answers 413 past it).

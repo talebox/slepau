@@ -209,8 +209,9 @@ body {
 
 /* The darkroom: a room that keeps its lights down in *both* themes, for an
    island where the pictures are the only bright thing (media). It is the
-   dark theme above with its four grounds at half their lightness — the same
-   tilt (--h), the same ink, the same metal — and nothing of the light theme:
+   dark theme above with its four grounds a step lower (0.2 for the page,
+   chosen by eye; the same spacing between surfaces) — the same tilt (--h),
+   the same ink, the same metal — and nothing of the light theme:
    a page that halved its ground would keep its dark text and drown it, so a
    room can only get darker by going dark first. Keep it in step with the
    block above; only the grounds differ.
@@ -223,10 +224,10 @@ body {
    the arrival is under it. Same weight as `.hue-scope`, later, so it wins. */
 .darkroom {
   color-scheme: dark;
-  --background-body: oklch(0.135 var(--c-bg) var(--h));
-  --background: oklch(0.115 var(--c-bg) var(--h));
-  --background-alt: oklch(0.125 var(--c-bg) var(--h));
-  --veil: oklch(0.1 calc(var(--c-bg) * 2) var(--h) / 0.76);
+  --background-body: oklch(0.2 var(--c-bg) var(--h));
+  --background: oklch(0.16 var(--c-bg) var(--h));
+  --background-alt: oklch(0.18 var(--c-bg) var(--h));
+  --veil: oklch(0.13 calc(var(--c-bg) * 2) var(--h) / 0.76);
   --serration: oklch(0.72 0.15 var(--h));
   --selection: oklch(0.5 calc(var(--c-acc) * 0.7) var(--h));
   --text-main: oklch(0.87 calc(var(--c-bg) * 0.5) var(--h));

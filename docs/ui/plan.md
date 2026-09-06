@@ -182,8 +182,8 @@ and emojis sit on the main hue). The tokens live in
 derived in OKLCH), which every page already bundles; each island sets
 only `--hue-offset` in its own entry stylesheet. One island asks for one
 more thing: media is a **darkroom** — `dark: true` in the registry puts
-`.darkroom` on `<body>` (water.css), the dark theme with its grounds at
-half their lightness in *both* preferences, so the pictures are the only
+`.darkroom` on `<body>` (water.css), the dark theme with its grounds a
+step lower (0.2) in *both* preferences, so the pictures are the only
 bright thing in the room; the shell's cover pins it for a crossing out,
 the same way it pins the tilt. The status tones
 (`--tone-ok/warn/bad`) never rotate with the hue — green must always

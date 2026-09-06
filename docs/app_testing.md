@@ -325,7 +325,7 @@ after 4.
   `chunk.localhost`, `RATE_LIMIT_FACTOR=1000`, first register mints the
   super — all in docs/testing.md and `scripts/{stack,test}.nu`.
 - `app/` is its own cargo workspace: validate with plain `cargo
-  check/test/fmt` from `slepau/app/`, **not** `agent *` (root workspace
+  check/test/fmt` from `app/`, **not** `agent *` (root workspace
   only). `nu -c 'source scripts/source.nu; …'` must run from the repo
   root.
 - The shell's remaining clippy warnings (`http.rs:126/168/704`,

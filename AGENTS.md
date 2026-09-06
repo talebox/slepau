@@ -339,8 +339,8 @@ plausibly break. Most edits never need anything past the second row.
 |---|---|---|
 | `cargo test -p <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
 | `cargo test -p talebox --test it <module>::` | seconds | one suite of the integration binary — it spawns real processes |
-| `cargo test -p talebox` | ~25 s | all 73 of them, overlapped: they are one binary, so libtest runs them together |
-| `cargo test --workspace` | ~1 min | everything above, serialized by cargo |
+| `cargo test -p talebox` | ~45 s | all 162 of them, overlapped: they are one binary, so libtest runs them together |
+| `cargo test --workspace` | ~1.5 min | everything above, serialized by cargo |
 | `test matrix` | ~11 s | docs/matrix.md's floor A: in-process nodes under paused time, plus the real client core against real chunk doors |
 | **`test fed` / `test e2e` / `test app`** | **many minutes** | full lanes: real boxes behind rendered nginx, real pools, the headless shell |
 

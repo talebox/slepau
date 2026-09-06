@@ -20,7 +20,7 @@ app/
 		tauri.conf.json
 		Info.ios.plist      iOS-only keys, merged into the generated Info.plist
 		capabilities/       core:default, for the one window
-		icons/icon.png      placeholder — see "Icons"
+		icons/              rendered by `optics render`, gitignored — see "Icons"
 		src/lib.rs          run(): state, window, commands, event pump
 		src/main.rs         the desktop entry
 		src/core.rs         Shell state: journal, cache, token, pending, events
@@ -158,7 +158,7 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
   `--public-url /web`, so every asset is referenced absolutely as
   `/web/<app>/…`, and each app reads its router basepath off the path it is
   served under (`globalThis.PREFIX`, set by an inline script in its html — see
-  `web/common/utils/prefix.test.js` for why it can't be a hostname guess). The
+  `web/common/utils/base.test.js` for why it can't be a hostname guess). The
   bundles are therefore mirrored into the same URL layout nginx serves — the
   front-door layout `scripts/nginx.nu` renders from `config/routes.toml`:
 
@@ -623,5 +623,8 @@ from the browser.
   `src-tauri/Info.ios.plist` (`NSAllowsLocalNetworking`, for a node at
   `http://something.local`) are all that survive of it — neither changes how
   the app behaves anywhere else.
-- **Icons.** `icons/icon.png` is a placeholder. `cargo tauri icon path/to.png`
-  generates the real set (and the Android/iOS ones) when there is artwork.
+- **Icons.** `src-tauri/icons/` is rendered by `optics render`
+  (`scripts/optics.nu`) from the svgs in `web/common/optics/`, along with the
+  Android launcher rasters, and gitignored — run it once after a fresh clone,
+  before `cargo check` here. Only the adaptive-icon XMLs and `colors.xml` stay
+  tracked.

@@ -13,7 +13,7 @@
 This is the plan for the whole web surface: the front door, the shell
 that makes nine apps feel like one system, and the revamp each app needs
 to stand in it while still feeling like its own island. It supersedes
-the first draft of `docs/ui/frontdoor.md`; the per-app inventory at the
+the first draft (`docs/ui/frontdoor.md`, since removed); the per-app inventory at the
 bottom is the index future `docs/ui/` entries hang off. First of those:
 `docs/ui/federation.md` — auth's map, and the one visualization the
 whole surface gets. Second: `docs/ui/interiors.md` — one level down,

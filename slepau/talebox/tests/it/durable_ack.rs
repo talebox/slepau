@@ -30,7 +30,12 @@ fn short_of_k(test: &str) -> (Node, String) {
 	// No policy override: `Policy::default()` is already `copies: 2` across
 	// `households`, which the plan calls "deliberately unsatisfiable on one
 	// box". Setting it explicitly would have been a test agreeing with itself.
-	let box_ = Spawn::new("durable", test).start();
+	// The scrub is daily and never runs at boot (`common::init::backup`):
+	// the one eventually in this file has to fit in a test, so the lane asks
+	// for it every few seconds — the cadence is the knob, the finding isn't.
+	let box_ = Spawn::new("durable", test)
+		.env("POOL_SCRUB_EVERY_SECS", "3")
+		.start();
 	box_.waits_up();
 	let admin = node::super_cookie(&box_);
 	(box_, admin)

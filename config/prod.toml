@@ -17,6 +17,9 @@ POOL_HOUSEHOLD="home"
 # pauses and resumes, and an optional rest after each blob written.
 POOL_SEAL_MAX_BYTES="67108864"
 POOL_SEAL_PACE_MS="0"
+# How often every blob is re-hashed against its address. A day; the test
+# lanes turn it down to seconds to watch a scrub find a damaged one.
+POOL_SCRUB_EVERY_SECS="86400"
 
 # Plaintext JSON dumps beside an encrypted pool. Kept for now — init()
 # still reads them, so the pool is an addition and not a one-way door —

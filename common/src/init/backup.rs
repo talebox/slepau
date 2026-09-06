@@ -75,9 +75,6 @@ pub const SEAL_DEBOUNCE_SECS: u64 = 5;
 /// How soon a budget-paused seal picks up again. The pause exists to keep
 /// the box answering HTTP, not to slow the work down.
 const SEAL_RESUME_SECS: u64 = 5;
-/// Re-hash every blob daily. Cheap on a family-sized pool, and a day is
-/// the longest anybody should be storing a corrupt blob without knowing.
-const SCRUB_EVERY_SECS: u64 = SECS_IN_DAY;
 /// Retention, mark-from-heads, then the freshness-gated sweep. Daily, and
 /// deliberately not more often: a sweep that runs constantly is a sweep
 /// nobody reads the records of.
@@ -96,6 +93,15 @@ lazy_static::lazy_static! {
 		.ok()
 		.and_then(|v| v.parse().ok())
 		.unwrap_or(0);
+	/// Re-hash every blob this often. Daily: cheap on a family-sized pool,
+	/// and a day is the longest anybody should be storing a corrupt blob
+	/// without knowing. A knob so a test lane can watch a scrub find one
+	/// (`tests/it/durable_ack.rs`) — never at boot either way, see below.
+	pub static ref POOL_SCRUB_EVERY_SECS: u64 = std::env::var("POOL_SCRUB_EVERY_SECS")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.filter(|&secs| secs > 0)
+		.unwrap_or(SECS_IN_DAY);
 }
 
 fn budget() -> Budget {
@@ -131,7 +137,7 @@ pub async fn backup_service<T: Serialize>(
 
 	// Neither of these runs at boot: a scrub of a big pool the moment the
 	// service comes up is the "looks like a hang" failure again
-	let mut next_scrub = get_secs() + SCRUB_EVERY_SECS;
+	let mut next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
 	// A seal that is owed but not yet due: the debounce, and the resume
 	// after a budget ran out
@@ -158,7 +164,7 @@ pub async fn backup_service<T: Serialize>(
 		}
 		if now >= next_scrub {
 			scrub(pool).await;
-			next_scrub = get_secs() + SCRUB_EVERY_SECS;
+			next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
 		}
 		if now >= next_gc {
 			gc(pool).await;
@@ -208,7 +214,7 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 	publish_high_water(conf, pool, &dataset);
 
 	let mut sealer = crate::spine::seal::Sealer::new(spine);
-	let mut next_scrub = get_secs() + SCRUB_EVERY_SECS;
+	let mut next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
 	let mut seal_at: Option<u64> = None;
 
@@ -229,7 +235,7 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 		}
 		if now >= next_scrub {
 			scrub(pool).await;
-			next_scrub = get_secs() + SCRUB_EVERY_SECS;
+			next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
 		}
 		if now >= next_gc {
 			gc(pool).await;

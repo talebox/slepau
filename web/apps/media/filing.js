@@ -139,12 +139,39 @@ export const names_line = (card, max = 3) => {
 }
 
 /**
+ * The folders a card's rows went to — a receipt's "where" — `tree/` off,
+ * sorted, each once.
+ */
+export const places_of = (card) => {
+	const places = new Set()
+	for (const r of rows_of(card)) {
+		const to = String(r?.to ?? "").replace(/^tree\//, "")
+		const cut = to.lastIndexOf("/")
+		if (cut > 0) places.add(to.slice(0, cut))
+	}
+	return [...places].sort()
+}
+
+/**
+ * Where a receipt put things, in one line: the folder, or the first and
+ * how many more — the card's own `to` when its rows haven't come.
+ */
+export const places_line = (card) => {
+	const places = places_of(card)
+	if (!places.length) return String(card?.to ?? "").replace(/^tree\//, "")
+	if (places.length === 1) return places[0]
+	const more = places.length - 1
+	return `${places[0]} and ${more} more ${more === 1 ? "folder" : "folders"}`
+}
+
+/**
  * A card's headline in pieces: the count and noun, where it goes (an
- * action), and where these came from (the door's `from` line).
+ * action) or went (a receipt), and where these came from (the door's
+ * `from` line).
  */
 export const lead_of = (card) => ({
 	...count_line(card),
-	to: is_question(card) || is_receipt(card) ? "" : group_title(card),
+	to: is_question(card) ? "" : is_receipt(card) ? places_line(card) : group_title(card),
 	from: String(card?.from ?? ""),
 })
 

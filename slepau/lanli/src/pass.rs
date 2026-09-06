@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	clusters::{self, COSINE_THRESHOLD, Member},
-	db::{AnswerState, B3, DB, GroupAnswer, Judgment, PassStats},
+	db::{B3, DB, Judgment, PassStats},
 	groups::Group,
 	hear,
 	judge::{self, Judged, Verdict},
@@ -101,7 +101,8 @@ pub const NO_PICTURE_TTL_SECS: u64 = 3600;
 /// How many bytes of a text's head the read shows the small model.
 pub const READ_HEAD_BYTES: usize = 4 * 1024;
 
-/// How long a receipt shows on the filing page before it folds away.
+/// How long an unread receipt stays on the filing page before it folds
+/// away on its own — "Got it" puts it away sooner.
 pub const RECEIPT_SHOWN_SECS: u64 = 7 * 24 * 3600;
 
 /// The big model went quiet: double the wait and say how long. Answers
@@ -1208,26 +1209,21 @@ async fn receipt_pass(
 		if failed && filed == 0 {
 			continue;
 		}
-		let now = get_secs();
-		let receipt = if filed == 1 {
-			"Filed 1 by the day it was taken.".to_string()
-		} else {
-			format!("Filed {filed} by the day they were taken.")
-		};
-		{
-			let mut db = db.write().unwrap();
-			let ids: Vec<String> = rows.iter().map(|p| p.id.clone()).collect();
-			db.proposal_flip(&owner, None, &ids, State::Open, State::Done, false);
-			db.answers_mut()
-				.insert(proposals::receipt_key(&owner), GroupAnswer {
-					state: AnswerState::Done,
-					by: crate::serve::SERVICE.into(),
-					when: now,
-					seqs,
-					receipt,
-					..Default::default()
-				});
-		}
+		// The links ran in row order and stopped at the first refusal, so
+		// the rows filed are the first `filed`; the rest stay open for the
+		// next pass, which adds to the same receipt
+		let ids: Vec<String> = rows
+			.iter()
+			.take(filed as usize)
+			.map(|p| p.id.clone())
+			.collect();
+		db.write().unwrap().receipt_filed(
+			&owner,
+			&ids,
+			seqs,
+			crate::serve::SERVICE,
+			get_secs(),
+		);
 		common::vreji::log_node("lanli_file", [filed, 0, 0, 0, 0]);
 		stats.filed += filed;
 		moved = true;

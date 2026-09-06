@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-	db::{AnswerState, B3, DB, is_tree, quint_of, quint_suffixed},
+	db::{AnswerState, B3, DB, GroupAnswer, is_tree, quint_of, quint_suffixed},
 	groups::Group,
 	judge::{self, Question, Verdict},
 	rules::{DateSource, civil_secs, civil_ymd, year_month},
@@ -56,6 +56,15 @@ pub const DATES: &str = "dates";
 
 /// The answers key a receipt's undo hangs off, per owner.
 pub fn receipt_key(owner: &str) -> String { format!("{DATES}/{owner}") }
+
+/// What a by-date receipt says for `filed` rows.
+pub fn receipt_text(filed: usize) -> String {
+	if filed == 1 {
+		"Filed 1 by the day it was taken.".to_string()
+	} else {
+		format!("Filed {filed} by the day they were taken.")
+	}
+}
 
 /// The rules that make a row a question's (never a move).
 pub fn is_question_rule(rule: &str) -> bool { matches!(rule, "ask" | "flag" | "leave?") }
@@ -891,10 +900,57 @@ impl DB {
 		(emitted, changed)
 	}
 
+	/// The librarian filed `ids` (open dates rows of `owner`) by their date:
+	/// the rows flip to done and the owner's receipt says so — one receipt
+	/// per person, growing while it goes unread, so a second pass adds to
+	/// the sentence and to the undo instead of losing the first. A receipt
+	/// already seen, or put back, starts a fresh one. Answers the rows
+	/// flipped.
+	pub fn receipt_filed(
+		&mut self,
+		owner: &str,
+		ids: &[String],
+		seqs: Vec<u64>,
+		by: &str,
+		now: u64,
+	) -> usize {
+		let key = receipt_key(owner);
+		let mut a = match self.answers().get(&key) {
+			Some(a) if a.state == AnswerState::Done => a.clone(),
+			_ => GroupAnswer::default(),
+		};
+		// A receipt from before rows were named covers every done row of
+		// the batch: name them now, so the new ones join rather than replace
+		if a.state == AnswerState::Done && a.ids.is_empty() {
+			a.ids = self
+				.proposals()
+				.values()
+				.filter(|p| {
+					p.state == State::Done && p.batch == DATES && p.owners.contains(owner)
+				})
+				.map(|p| p.id.clone())
+				.collect();
+		}
+		let flipped = self.proposal_flip(owner, None, ids, State::Open, State::Done, false);
+		for p in &flipped {
+			if !a.ids.contains(&p.id) {
+				a.ids.push(p.id.clone());
+			}
+		}
+		a.seqs.extend(seqs);
+		a.state = AnswerState::Done;
+		a.by = by.into();
+		a.when = now;
+		a.receipt = receipt_text(a.ids.len());
+		self.answers_mut().insert(key, a);
+		flipped.len()
+	}
+
 	/// The cards, for one asker: open rows grouped by their card, sure
 	/// rows as a count, a small sample and the rows themselves (up to
 	/// [`ROWS_CAP`], `more` past it), the unsure tail whole — and the
-	/// receipts of the last week, with undo.
+	/// receipt: what the librarian did alone, with undo, until it is seen
+	/// or a week goes by unread.
 	pub fn proposal_groups(&self, user: &str) -> Value {
 		let mut groups: BTreeMap<&str, (Vec<&Proposal>, Vec<&Proposal>)> = BTreeMap::new();
 		let mut done: BTreeMap<&str, Vec<&Proposal>> = BTreeMap::new();
@@ -980,7 +1036,7 @@ impl DB {
 				g
 			})
 			.collect();
-		// The receipts: what the librarian did alone, still fresh
+		// The receipts: what the librarian did alone, unread and still fresh
 		for (batch, rows) in done {
 			let key = if batch == DATES {
 				receipt_key(user)
@@ -995,8 +1051,22 @@ impl DB {
 			{
 				continue;
 			}
+			// The rows the receipt names — or, on a receipt from before rows
+			// were named, every done row of its batch
+			let named: BTreeSet<&str> = a.ids.iter().map(String::as_str).collect();
+			let rows: Vec<&Proposal> = if named.is_empty() {
+				rows
+			} else {
+				rows
+					.into_iter()
+					.filter(|p| named.contains(p.id.as_str()))
+					.collect()
+			};
+			if rows.is_empty() {
+				continue;
+			}
 			let row = |p: &&Proposal| row_json(self, p);
-			arr.push(json!({
+			let mut g = json!({
 				"group": batch,
 				"batch": batch,
 				"kind": "receipt",
@@ -1008,7 +1078,16 @@ impl DB {
 				"more": rows.len() > ROWS_CAP,
 				"unsure": [],
 				"receipt": { "text": a.receipt, "when": a.when, "undo": !a.seqs.is_empty() },
-			}));
+			});
+			// Where it put them: the first row's folder, as an action card says
+			if let Some(to) = rows
+				.first()
+				.and_then(|p| p.to.rsplit_once('/'))
+				.map(|(d, _)| d)
+			{
+				g["to"] = json!(to);
+			}
+			arr.push(g);
 		}
 		Value::Array(arr)
 	}
@@ -1305,6 +1384,119 @@ mod tests {
 			"already in the tree: {cards}"
 		);
 		assert_eq!(db.proposal_groups("bob"), json!([]), "scoped");
+	}
+
+	/// The ids of one batch's rows, in a stable order.
+	fn ids_of(db: &DB, batch: &str) -> Vec<String> {
+		let mut ids: Vec<String> = db
+			.proposals()
+			.values()
+			.filter(|p| p.batch == batch)
+			.map(|p| p.id.clone())
+			.collect();
+		ids.sort();
+		ids
+	}
+
+	/// The one card of `kind` named `group` in a listing, if any.
+	fn card<'a>(cards: &'a Value, group: &str, kind: &str) -> Option<&'a Value> {
+		cards
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|g| g["group"] == group && g["kind"] == kind)
+	}
+
+	#[test]
+	fn a_receipt_names_what_it_filed_grows_unread_and_leaves_once_seen() {
+		let mut db = seeded();
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let ids = ids_of(&db, DATES);
+		assert_eq!(ids.len(), 2);
+		let now = common::utils::get_secs();
+
+		// The first pass files one: the receipt names it, and where it went
+		assert_eq!(
+			db.receipt_filed("anna", &ids[..1], vec![7], "lanli", now - 10),
+			1
+		);
+		let cards = db.proposal_groups("anna");
+		let receipt = card(&cards, DATES, "receipt").expect("a receipt");
+		assert_eq!(receipt["count"], 1, "{receipt}");
+		assert_eq!(receipt["rows"][0]["id"], json!(ids[0]));
+		assert_eq!(receipt["what"], "Filed 1 by the day it was taken.");
+		assert_eq!(receipt["to"], "tree/photos/2019/07");
+		assert_eq!(receipt["receipt"]["undo"], true);
+		let open = card(&cards, DATES, "action").expect("the other still waits");
+		assert_eq!(open["count"], 1);
+
+		// The second pass files the other: one receipt, grown — the sentence,
+		// the rows and the undo all cover both
+		assert_eq!(
+			db.receipt_filed("anna", &ids[1..], vec![8], "lanli", now),
+			1
+		);
+		let cards = db.proposal_groups("anna");
+		let receipt = card(&cards, DATES, "receipt").unwrap();
+		assert_eq!(receipt["count"], 2, "{receipt}");
+		assert_eq!(receipt["what"], "Filed 2 by the day they were taken.");
+		assert!(
+			card(&cards, DATES, "action").is_none(),
+			"nothing left to file"
+		);
+		let a = db.answers().get(&receipt_key("anna")).unwrap();
+		assert_eq!(a.seqs, vec![7, 8]);
+		assert_eq!(a.when, now, "fresh news again");
+		assert_eq!(a.ids, ids);
+		assert!(
+			card(&db.proposal_groups("bob"), DATES, "receipt").is_none(),
+			"scoped"
+		);
+
+		// Got it: off the list; a receipt put away never comes back
+		db.answers_mut()
+			.get_mut(&receipt_key("anna"))
+			.unwrap()
+			.state = AnswerState::Seen;
+		let cards = db.proposal_groups("anna");
+		assert!(card(&cards, DATES, "receipt").is_none(), "seen: {cards}");
+		assert!(
+			card(&cards, DATES, "action").is_none(),
+			"and nothing re-opens"
+		);
+	}
+
+	#[test]
+	fn an_unread_receipt_folds_away_after_a_week_and_an_old_one_lists_its_batch() {
+		let mut db = seeded();
+		let d = derive(&db, 1);
+		db.set_cards(d.cards);
+		db.upsert_proposals(d.rows);
+		let ids = ids_of(&db, DATES);
+		let now = common::utils::get_secs();
+		let stale = now - crate::pass::RECEIPT_SHOWN_SECS - 1;
+		db.receipt_filed("anna", &ids, vec![1], "lanli", stale);
+		assert!(
+			card(&db.proposal_groups("anna"), DATES, "receipt").is_none(),
+			"a week unread"
+		);
+
+		// A receipt from before rows were named lists every done row of its
+		// batch — and a filing on top of it joins them instead of replacing
+		{
+			let a = db.answers_mut().get_mut(&receipt_key("anna")).unwrap();
+			a.when = now;
+			a.ids.clear();
+		}
+		let cards = db.proposal_groups("anna");
+		let receipt = card(&cards, DATES, "receipt").expect("the old shape still shows");
+		assert_eq!(receipt["count"], 2, "{receipt}");
+		db.receipt_filed("anna", &[], vec![2], "lanli", now);
+		let a = db.answers().get(&receipt_key("anna")).unwrap();
+		assert_eq!(a.ids, ids, "named after the fact");
+		assert_eq!(a.receipt, "Filed 2 by the day they were taken.");
 	}
 
 	#[test]

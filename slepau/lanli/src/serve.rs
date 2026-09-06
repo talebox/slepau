@@ -177,6 +177,10 @@ fn user_routes(prefix: &str) -> Router {
 			post(ends::proposals_undo),
 		)
 		.route(
+			&format!("{prefix}/proposals/seen"),
+			post(ends::proposals_seen),
+		)
+		.route(
 			&format!("{prefix}/proposals/{{id}}"),
 			get(ends::proposal_why),
 		)

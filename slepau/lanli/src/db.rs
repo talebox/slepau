@@ -1087,6 +1087,8 @@ pub enum AnswerState {
 	Done,
 	/// A receipt put back: the librarian remembers it was wrong.
 	Undone,
+	/// A receipt read and put away: off the list, its undo folded with it.
+	Seen,
 }
 
 impl AnswerState {
@@ -1097,6 +1099,7 @@ impl AnswerState {
 			Self::Dismissed => "dismissed",
 			Self::Done => "done",
 			Self::Undone => "undone",
+			Self::Seen => "seen",
 		}
 	}
 }
@@ -1120,6 +1123,11 @@ pub struct GroupAnswer {
 	/// What the receipt says it did — "Filed 50 by the day they were taken".
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub receipt: String,
+	/// The rows a receipt covers — exactly what it filed, what it lists,
+	/// and what its undo puts back. Empty on receipts older than the field,
+	/// which cover every done row of their batch.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub ids: Vec<String>,
 	/// The group whose judgment the card stood on (a part's parent) — so
 	/// the answer reaches that judgment's prompt even after the parts move.
 	#[serde(skip_serializing_if = "String::is_empty")]

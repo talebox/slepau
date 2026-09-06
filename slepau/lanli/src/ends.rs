@@ -506,9 +506,42 @@ pub async fn proposals_undone(
 	Ok(Json(json!({ "count": rows.len() })))
 }
 
+/// `POST /proposals/seen` `{group}` — a receipt read and put away: off
+/// the list, and its one-tap undo folds with it (media's history still
+/// holds the moves). Nothing unread under that name is a 404.
+pub async fn proposals_seen(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	Json(body): Json<ProposalAction>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let user = &user_claims.user;
+	let Some(card) = body.card() else {
+		return Err((StatusCode::BAD_REQUEST, "Say which receipt.".into()));
+	};
+	let key = if card == crate::proposals::DATES {
+		crate::proposals::receipt_key(user)
+	} else {
+		card.to_string()
+	};
+	let count = {
+		let mut db = db.write().unwrap();
+		match db.answers_mut().get_mut(&key) {
+			Some(a) if a.state == AnswerState::Done => {
+				a.state = AnswerState::Seen;
+				a.ids.len()
+			},
+			_ => return Err((StatusCode::NOT_FOUND, "No receipt here.".into())),
+		}
+	};
+	write_down(&db).await;
+	tx_resource.send("proposals".into()).ok();
+	Ok(Json(json!({ "count": count })))
+}
+
 /// `POST /proposals/undo` `{group}` — put a receipt back: the librarian
 /// runs media's `tree/undo` with the seqs it kept, as itself for the
-/// asker (`X-For`), and the rows flip to undone so it remembers.
+/// asker (`X-For`), and the rows it names flip to undone so it remembers.
 pub async fn proposals_undo(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -524,10 +557,10 @@ pub async fn proposals_undo(
 	} else {
 		card.to_string()
 	};
-	let seqs = {
+	let (seqs, ids) = {
 		let db = db.read().unwrap();
 		match db.answers().get(&key) {
-			Some(a) if a.state == AnswerState::Done => a.seqs.clone(),
+			Some(a) if a.state == AnswerState::Done => (a.seqs.clone(), a.ids.clone()),
 			_ => return Err((StatusCode::NOT_FOUND, "Nothing to put back.".into())),
 		}
 	};
@@ -562,7 +595,13 @@ pub async fn proposals_undo(
 	}
 	let rows = {
 		let mut db = db.write().unwrap();
-		let rows = db.proposal_flip(user, Some(card), &[], State::Done, State::Undone, false);
+		// The rows the receipt names; a receipt from before rows were named
+		// covers its whole batch
+		let rows = if ids.is_empty() {
+			db.proposal_flip(user, Some(card), &[], State::Done, State::Undone, false)
+		} else {
+			db.proposal_flip(user, None, &ids, State::Done, State::Undone, false)
+		};
 		if let Some(a) = db.answers_mut().get_mut(&key) {
 			a.state = AnswerState::Undone;
 			a.seqs.clear();

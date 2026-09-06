@@ -23,6 +23,12 @@
 	 * month or a day if you have it) and maybe a word; the ops that come
 	 * back date them (`PATCH /media/media/{id}`, still as you), and the
 	 * Undo is the `undo_ops` the same reply carries.
+	 *
+	 * And some are a RECEIPT (`kind: "receipt"`): what the librarian did
+	 * alone — dated pictures filed by their day — shown like any card, the
+	 * rows and where each went one tap away. Nothing to answer: Undo puts
+	 * it all back, Got it puts the receipt away (`/lanli/proposals/seen`),
+	 * and one left unread folds away on its own after a week.
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { slide } from "svelte/transition";
@@ -275,6 +281,19 @@
 		await load();
 	}
 
+	/** A receipt read: off the list, and off the home strip with it. */
+	async function seen(g) {
+		if (busy) return;
+		busy = true;
+		try {
+			await post_json("/lanli/proposals/seen", { group: g.batch });
+		} catch (e) {
+			notifications.addError(String(e));
+		}
+		busy = false;
+		await load();
+	}
+
 	/** A receipt's undo: the librarian puts back what it filed itself. */
 	async function undo_receipt(g) {
 		if (busy) return;
@@ -407,26 +426,20 @@
 				{#each list as g (g.batch)}
 					{@const open = !!expanded[g.batch]}
 					{@const hidden = hidden_count(g)}
-					{#if is_receipt(g)}
-						<div class="entry done fr fac" transition:slide>
-							<span style="flex-grow:1">{g.receipt?.text ?? g.what}</span>
-							{#if g.receipt?.undo}
-								<button disabled={busy} on:click={() => undo_receipt(g)}>Undo</button>
-							{/if}
-						</div>
-					{:else}
-						{@const lead = lead_of(g)}
-						{@const a = answers[g.batch] ?? NO_ANSWER}
-						{@const found_when = when_in(a.when)}
-						{@const found_place = place_in(a.when, bare_ok(g))}
-						{@const named = targets_in(a.when, rows_of(g), found_place ?? a.read)}
-						{@const moving = named.length && named.length < rows_of(g).length ? targets_line(named) : "them"}
-						{@const sheet = sheet_of(g)}
-						{@const names = names_line(g)}
-					<div class="entry" transition:slide>
+					{@const receipt = is_receipt(g)}
+					{@const lead = lead_of(g)}
+					{@const a = answers[g.batch] ?? NO_ANSWER}
+					{@const found_when = when_in(a.when)}
+					{@const found_place = place_in(a.when, bare_ok(g))}
+					{@const named = targets_in(a.when, rows_of(g), found_place ?? a.read)}
+					{@const moving = named.length && named.length < rows_of(g).length ? targets_line(named) : "them"}
+					{@const sheet = sheet_of(g)}
+					{@const names = names_line(g)}
+					<div class="entry" class:receipt transition:slide>
 						<!-- The head is the decision: what, how many, where it would go,
 						     where it came from, and the librarian's one sentence about
-						     it — enough to say yes without opening a thing. -->
+						     it — enough to say yes without opening a thing. On a receipt
+						     it is the news instead: what went where, Undo or Got it. -->
 						<div class="head">
 							<button
 								class="chevron"
@@ -456,28 +469,46 @@
 										</span>
 									{/if}
 								</div>
-								{#if g.what}<div class="what">{g.what}</div>{/if}
-								{#if g.why && g.why !== g.what && !is_question(g)}
+								{#if receipt}
+									<div class="what">{g.receipt?.text ?? g.what}</div>
+								{:else if g.what}
+									<div class="what">{g.what}</div>
+								{/if}
+								{#if g.why && g.why !== g.what && !is_question(g) && !receipt}
 									<div class="detail">{g.why}</div>
 								{/if}
 							</div>
 							<div class="acts">
-								{#if g.count && !is_question(g)}
+								{#if receipt}
+									{#if g.receipt?.undo}
+										<button
+											class="quiet"
+											disabled={busy}
+											title="Put them back where they were"
+											on:click={() => undo_receipt(g)}
+										>
+											Undo
+										</button>
+									{/if}
+									<button disabled={busy} on:click={() => seen(g)}>Got it</button>
+								{:else}
+									{#if g.count && !is_question(g)}
+										<button
+											disabled={busy}
+											on:click={() =>
+												accept(g.batch, group_title(g), { batch: g.batch })}
+										>
+											File them
+										</button>
+									{/if}
 									<button
+										class="quiet"
 										disabled={busy}
-										on:click={() =>
-											accept(g.batch, group_title(g), { batch: g.batch })}
+										on:click={() => dismiss({ batch: g.batch })}
 									>
-										File them
+										Leave them
 									</button>
 								{/if}
-								<button
-									class="quiet"
-									disabled={busy}
-									on:click={() => dismiss({ batch: g.batch })}
-								>
-									Leave them
-								</button>
 							</div>
 						</div>
 
@@ -502,7 +533,9 @@
 							<p class="said detail">You said: “{g.said}”</p>
 						{/if}
 
-						{#if is_yes_no(g)}
+						{#if receipt}
+							<!-- Nothing to answer on a receipt: the rows say where each went -->
+						{:else if is_yes_no(g)}
 							<div class="ask fr fac">
 								<span class="question" style="flex-grow:1">{g.question}</span>
 								<button disabled={busy} on:click={() => answer_yes(g, true)}>Yes, leave it</button>
@@ -723,15 +756,13 @@
 								{/if}
 								{#if hidden}
 									<p class="detail more">
-										…and {hidden.toLocaleString()} more like these — {is_question(g)
-											? "That's when"
-											: "File them"} takes those too.
+										…and {hidden.toLocaleString()} more like these{#if !receipt}
+											— {is_question(g) ? "That's when" : "File them"} takes those too{/if}.
 									</p>
 								{/if}
 							</div>
 						{/if}
 					</div>
-					{/if}
 				{/each}
 			{/if}
 
@@ -794,6 +825,10 @@
 		padding: 0.6em 1em;
 		gap: 0.7em;
 		background: var(--background-alt);
+	}
+	/* A receipt is news, not a decision: the same card, a touch quieter */
+	.entry.receipt .head {
+		background: transparent;
 	}
 	.head {
 		display: grid;

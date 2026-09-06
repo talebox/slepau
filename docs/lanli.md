@@ -366,12 +366,21 @@ media island, dacru and tavla all render:
   dates — and marks the card undone, which the next judgment sees.
   `file` is tree-path-or-date, which is photo-shaped; a receipt for
   anything else waits for the open question at the end.
+- **A receipt reads like any card and leaves like one.** It names the
+  rows it filed (`ids`) and where each went, so a person can look;
+  there is one per person, and it grows while it goes unread — a
+  second pass adds to the sentence and to the undo rather than losing
+  the first. "Got it" (`POST /proposals/seen`) puts it away: off the
+  list, off the home strip, its one-tap undo folded with it (media's
+  history still holds the moves). Left unread, it folds away on its
+  own after a week. A receipt put away or put back never comes up
+  again; the next filing starts a fresh one.
 - **Undo is the history window**, inherited: cards that move things
   ship only where media's op-log can put them back.
 
 The doors keep their names for now (`GET /proposals`, `POST
-/proposals/accept`, `/proposals/reply`, `/left`, `/about`, `/told`,
-`/search`, `/when`);
+/proposals/accept`, `/proposals/reply`, `/proposals/undo`,
+`/proposals/seen`, `/left`, `/about`, `/told`, `/search`, `/when`);
 `kind: filing | question` becomes `ask.action | ask.question |
 ask.receipt` when the card lands, and the rename to `/cards` is a
 seam, not a prerequisite.

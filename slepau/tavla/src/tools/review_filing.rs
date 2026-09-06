@@ -36,12 +36,12 @@ pub fn definition() -> Value {
 				"properties": {
 					"action": {
 						"type": "string",
-						"enum": ["list", "why", "accept", "dismiss", "reply", "undo"],
-						"description": "list: the open cards. why: one row's evidence (needs id). accept/dismiss: answer a card (group) or single rows (ids) — only on the user's explicit say-so; a question's accept carries answer {date?, text?, yes?}, and answer.to files a card under the user's own place. reply: a word back on a card (text) — the librarian thinks again with it. undo: put a receipt back."
+						"enum": ["list", "why", "accept", "dismiss", "reply", "undo", "seen"],
+						"description": "list: the open cards. why: one row's evidence (needs id). accept/dismiss: answer a card (group) or single rows (ids) — only on the user's explicit say-so; a question's accept carries answer {date?, text?, yes?}, and answer.to files a card under the user's own place. reply: a word back on a card (text) — the librarian thinks again with it. undo: put a receipt back. seen: put a receipt away once the user has read it."
 					},
 					"group": {
 						"type": "string",
-						"description": "A card's group key from list (e.g. 'dates', 'hosts/laptop/old', 'drop/…', 'chain/…', 'part/…', 'flag/…'). Accept takes the card's sure rows; dismiss covers the whole card; undo puts a receipt back."
+						"description": "A card's group key from list (e.g. 'dates', 'hosts/laptop/old', 'drop/…', 'chain/…', 'part/…', 'flag/…'). Accept takes the card's sure rows; dismiss covers the whole card; undo puts a receipt back; seen puts a receipt away."
 					},
 					"batch": {
 						"type": "string",
@@ -112,7 +112,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			}
 			if kinds.contains(&"receipt") {
 				note.push_str(
-					" Kind 'receipt' is what the librarian already did on its own (dated pictures filed by day); 'receipt.undo' says one tap puts it back — the undo action does that.",
+					" Kind 'receipt' is what the librarian already did on its own (dated pictures filed by day; each row's 'to' is where it went); 'receipt.undo' says one tap puts it back — the undo action does that. Once the user has read it, seen puts it away; unread, it folds away on its own after a week.",
 				);
 			}
 			json!({ "groups": groups, "note": note })
@@ -231,6 +231,17 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			}
 			match post_json(&format!("{lanli}/proposals/undo"), cookie, &body) {
 				Ok(v) => json!({"undone": v["count"]}),
+				Err(e) => json!({"error": e}),
+			}
+		},
+		"seen" => {
+			// A receipt read: off the list, undo folded with it
+			let body = action_body(&args);
+			if body.is_null() {
+				return json!({"error": "Say which receipt — its group."});
+			}
+			match post_json(&format!("{lanli}/proposals/seen"), cookie, &body) {
+				Ok(v) => json!({"seen": v["count"]}),
 				Err(e) => json!({"error": e}),
 			}
 		},

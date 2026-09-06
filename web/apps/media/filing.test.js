@@ -24,6 +24,9 @@ import {
 	left_of,
 	left_label,
 	is_question,
+	is_receipt,
+	places_of,
+	places_line,
 	split_count,
 	count_line,
 	names_line,
@@ -82,6 +85,46 @@ test("the strip asks, wants, or both", () => {
 		strip_line([...groups, batch]),
 		/^The librarian wants to file 3.026 files and has a question — look\?$/u,
 	)
+})
+
+test("a receipt says what it did and where, and counts as filed until it's seen", () => {
+	const receipt = {
+		group: "dates",
+		batch: "dates",
+		kind: "receipt",
+		count: 3,
+		what: "Filed 3 by the day they were taken.",
+		receipt: { text: "Filed 3 by the day they were taken.", when: 1, undo: true },
+		to: "tree/photos/2019/07",
+		rows: [
+			{ id: "r1", media: "m1", name: "b.jpg", kind: "image", to: "tree/photos/2019/07/b.jpg" },
+			{ id: "r2", media: "m2", name: "a.jpg", kind: "image", to: "tree/photos/2019/07/a.jpg" },
+			{ id: "r3", media: "m3", name: "c.jpg", kind: "image", to: "tree/photos/2021/12/c.jpg" },
+		],
+	}
+	assert.ok(is_receipt(receipt) && !is_receipt(batch) && !is_receipt(undefined))
+	assert.equal(open_count([receipt]), 0, "a receipt isn't waiting on anyone")
+	assert.deepEqual(split_count([receipt]), { files: 0, asks: 0, filed: 3 })
+	assert.equal(
+		strip_line([receipt]),
+		"The librarian filed 3 files by the day they were taken — look?",
+	)
+	assert.equal(strip_line([]), "", "seen, or nothing: the strip says nothing")
+	assert.equal(group_title(receipt), "Filed 3 by the day they were taken.")
+	assert.deepEqual(places_of(receipt), ["photos/2019/07", "photos/2021/12"])
+	assert.equal(places_line(receipt), "photos/2019/07 and 1 more folder")
+	assert.equal(places_line({ ...receipt, rows: receipt.rows.slice(0, 2) }), "photos/2019/07")
+	assert.equal(
+		places_line({ kind: "receipt", to: "tree/photos/2019/07" }),
+		"photos/2019/07",
+		"no rows yet: the card's own folder",
+	)
+	assert.deepEqual(lead_of(receipt), {
+		n: "3",
+		noun: "pictures",
+		to: "photos/2019/07 and 1 more folder",
+		from: "",
+	})
 })
 
 test("a card counts the way a person does: PDFs, pictures, files", () => {

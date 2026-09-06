@@ -2,10 +2,7 @@
 //! keys, a two-verb op vocabulary, and a fold — the smallest thing that
 //! exercises every seam a real service will.
 
-use redb::{
-	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
-	WriteTransaction,
-};
+use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use super::{Schema, json};

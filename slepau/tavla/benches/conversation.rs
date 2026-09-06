@@ -18,6 +18,7 @@ fn make_metrics() -> ClientMetrics {
 		turn_count: 0,
 		branch_count: 0,
 		last_context: None,
+		..Default::default()
 	}
 }
 

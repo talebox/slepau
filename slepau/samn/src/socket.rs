@@ -140,10 +140,7 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests {
-	use std::{
-		fs,
-		sync::{Arc, Once, RwLock},
-	};
+	use std::sync::{Arc, Once, RwLock};
 
 	use samn_common::node::{Actuator, Command, Limb, LimbType};
 	use serde_json::Value;

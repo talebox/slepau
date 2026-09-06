@@ -745,7 +745,8 @@ mod tests {
 	#[tokio::test]
 	async fn a_read_logs_itself() {
 		let since = log_db_since();
-		records(
+		// The reply is beside the point; the record it leaves is the test
+		let _ = records(
 			RawQuery(Some("a_read_logs_itself".into())),
 			Query(Default::default()),
 			claims("nosy"),

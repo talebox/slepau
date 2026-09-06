@@ -1422,7 +1422,6 @@ mod test {
 		assert_eq!(dims_of(&path), (500, 200));
 	}
 
-	#[test]
 	/// The librarian's strict thumb of a video is a JPEG frame — ffmpeg's
 	/// encoder for it is `mjpeg`, and asking for `jpeg` used to fail every
 	/// poster the look wanted.

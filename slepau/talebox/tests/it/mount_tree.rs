@@ -227,7 +227,7 @@ impl Torture {
 /// straight-replay model, and media's own tree.
 #[test]
 fn the_mv_torture_ends_where_a_straight_replay_says() {
-	let mut box_ = Spawn::new("mount_tree", "torture").start();
+	let box_ = Spawn::new("mount_tree", "torture").start();
 	let cookie = node::super_cookie(&box_);
 	// The room dials the front door with no retry of its own (a mount must
 	// not stall), so wait until the door *answers* — `waits_up`, not the
@@ -385,7 +385,7 @@ fn the_mv_torture_ends_where_a_straight_replay_says() {
 /// the freshness bound on its own, and instantly on the nudge.
 #[test]
 fn two_machines_see_one_edit() {
-	let mut box_ = Spawn::new("mount_tree", "two").start();
+	let box_ = Spawn::new("mount_tree", "two").start();
 	let cookie = node::super_cookie(&box_);
 	box_.waits_up();
 	let scratch = TmpDir::new("mount_tree", "two");

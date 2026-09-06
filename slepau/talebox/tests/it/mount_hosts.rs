@@ -84,7 +84,7 @@ fn base_rel(root: &Path) -> String {
 /// rule held the whole way.
 #[test]
 fn the_old_laptop_reads_back_and_a_crawler_earns_metadata_only() {
-	let mut box_ = Spawn::new("mount_hosts", "read").start();
+	let box_ = Spawn::new("mount_hosts", "read").start();
 	let cookie = node::super_cookie(&box_);
 
 	let scratch = TmpDir::new("mount_hosts", "read_home");
@@ -176,7 +176,7 @@ fn the_old_laptop_reads_back_and_a_crawler_earns_metadata_only() {
 /// number of wire calls — that's the honest assertion.
 #[test]
 fn a_100k_file_dir_lists_with_a_dozen_calls() {
-	let mut box_ = Spawn::new("mount_hosts", "wide").start();
+	let box_ = Spawn::new("mount_hosts", "wide").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("mount_hosts", "wide_cache");
 	let token = node::token_of(&cookie);

@@ -68,7 +68,7 @@ mod tests {
 	}
 	#[test]
 	#[should_panic]
-	fn sorcount_invalid() { let count = SOrCount::count(SOrCount::PAYLOAD_MASK + 1); }
+	fn sorcount_invalid() { let _ = SOrCount::count(SOrCount::PAYLOAD_MASK + 1); }
 }
 
 pub type ItemId = Proquint<u32>;

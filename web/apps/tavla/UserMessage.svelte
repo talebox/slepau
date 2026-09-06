@@ -1,6 +1,6 @@
 <script>
 	import { tick } from "svelte"
-	import { busy, edit_user, delete_queued, delete_message } from "./store.js"
+	import { busy, edit_user, delete_message } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { touch } from "./lib/env.js"
 
@@ -51,12 +51,10 @@
 				<button class="ghost" on:click={() => (editing = false)}>Cancel</button>
 			</div>
 		</div>
-	{:else if msg.queued}
-		<div class="queued-msg">
-			<span class="queued-label">queued</span>
-			<span class="queued-text">{msg.content}</span>
-			<button class="queued-delete" on:click={() => delete_queued(msg)} title="Cancel">✕</button>
-		</div>
+	{:else if msg.ghost}
+		<!-- The ghost: sent, echoed here, not yet the box's word. It dies the
+		     moment the save's view arrives (store.js, rule 4). -->
+		<div class="bubble sending">{msg.content}</div>
 	{:else}
 		<div class="bubble">{msg.content}</div>
 		<div class="actions">

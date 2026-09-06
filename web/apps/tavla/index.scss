@@ -458,60 +458,9 @@ header {
 				max-width: 90%;
 			}
 
-			&.queued {
-				opacity: 0.5;
-				border: 1px dashed var(--border, #526980);
-			}
-		}
-	}
-
-	// Queued message: compact pill with label + cancel button
-	.queued-msg {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		max-width: 75%;
-		padding: 0.35rem 0.6rem;
-		border-radius: 0.4rem;
-		border: 1px dashed var(--border, #526980);
-		opacity: 0.6;
-		font-size: 0.85rem;
-
-		@media (max-width: 40rem) {
-			max-width: 90%;
-		}
-
-		.queued-label {
-			flex-shrink: 0;
-			font-size: 0.65rem;
-			text-transform: uppercase;
-			letter-spacing: 0.05em;
-			opacity: 0.5;
-			font-weight: 600;
-		}
-
-		.queued-text {
-			flex: 1;
-			min-width: 0;
-			white-space: nowrap;
-			overflow: hidden;
-			text-overflow: ellipsis;
-		}
-
-		.queued-delete {
-			flex-shrink: 0;
-			background: none;
-			border: none;
-			color: inherit;
-			opacity: 0.5;
-			cursor: pointer;
-			font-size: 0.8rem;
-			padding: 0.1rem 0.3rem;
-			border-radius: 0.2rem;
-			line-height: 1;
-
-			&:hover {
-				opacity: 1;
+			// The ghost: sent, not yet the box's word (docs/tavla_sync.md).
+			&.sending {
+				animation: sending-pulse 1.6s ease-in-out infinite;
 			}
 		}
 	}
@@ -674,18 +623,6 @@ header {
 			}
 		}
 	}
-}
-
-// Streamed tokens enter with a one-shot fade. The spans are emitted by the
-// markdown renderer (lib/markdown.js) *into the {@html} string* — each reveal
-// tick re-injects the growing block with the animation resumed at each
-// token's age via a negative animation-delay. The duration comes from the
-// --fade-ms CSS variable, which is set on :root by markdown.js (FADE_MS),
-// so changing that one number tunes everything. At ~7 tok/s with 60 Hz
-// ticks, a 2s fade keeps ~14 tokens mid-fade at once, forming a visible
-// gradient from faint to opaque.
-.fade-tok {
-	animation: fade-tok-in var(--fade-ms, 2s) ease-out both;
 }
 
 .reasoning,
@@ -1105,6 +1042,16 @@ footer {
 	}
 }
 
+@keyframes sending-pulse {
+	0%,
+	100% {
+		opacity: 0.75;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+
 @keyframes dot-pulse {
 	0%,
 	80%,
@@ -1115,15 +1062,6 @@ footer {
 	40% {
 		opacity: 1;
 		transform: scale(1);
-	}
-}
-
-@keyframes fade-tok-in {
-	from {
-		opacity: 0;
-	}
-	to {
-		opacity: 1;
 	}
 }
 

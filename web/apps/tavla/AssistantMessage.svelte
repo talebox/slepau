@@ -1,5 +1,6 @@
 <script>
-	import { busy, retry, has_running_tool, delete_message } from "./store.js"
+	import { busy, retry, delete_message } from "./store.js"
+	import { has_running_tool } from "./lib/parts.js"
 	import { render_md_blocks } from "./lib/markdown.js"
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { export_images } from "./lib/export_images.js"
@@ -11,11 +12,11 @@
 
 	let copied = false
 
-	// Reasoning details: auto-open while streaming on this message, respect
-	// user interaction otherwise. The reactive statement only fires when
-	// $busy or `last` changes, so a manual close during streaming sticks.
+	// Reasoning details: auto-open while this message is the turn in flight,
+	// respect user interaction otherwise — the component survives the
+	// pending→saved swap (keyed by node), so a manual close sticks.
 	let reasoning_open = false
-	$: if (last && $busy) reasoning_open = true
+	$: if (msg.pending) reasoning_open = true
 
 	function tool_summary(tool) {
 		let args = tool.arguments
@@ -92,7 +93,7 @@
 		{#if part.kind === "reasoning"}
 			<details class="reasoning" bind:open={reasoning_open}>
 				<summary>
-					{#if $busy && last && pi === (msg.parts || []).length - 1}
+					{#if msg.pending && pi === (msg.parts || []).length - 1}
 						<span class="spinner" />
 					{/if}
 					<span>Reasoning</span>
@@ -192,9 +193,9 @@
 		{/if}
 	{/each}
 
-	{#if $busy && last && !has_running_tool(msg)}
+	{#if msg.pending && !has_running_tool(msg)}
 		<!-- Waiting on the model: initial wait, prompt processing after tool
-		     results, or between streamed chunks. Tool spinners cover the rest. -->
+		     results, or between refetches. Tool spinners cover the rest. -->
 		<div class="bubble pending"><span class="dots"><span /><span /><span /></span></div>
 	{/if}
 
@@ -210,7 +211,7 @@
 		</div>
 	{/if}
 
-	{#if !$busy || !last}
+	{#if !msg.pending && (!$busy || !last)}
 		<div class="actions">
 			{#if msg.content}
 				<button title="Copy raw markdown" on:click={copy}>{copied ? "✓" : "⧉"}</button>

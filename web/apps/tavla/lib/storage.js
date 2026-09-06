@@ -9,10 +9,11 @@
  *
  * One JSON blob under `tavla:cache`:
  *   { conversations, transcripts: { id: view }, user, current_id, local }
- * `local` is the one thing the box never has: what the model *thought*
- * while this device watched (reasoning parts) and whether the turn was
- * stopped here, keyed by the answer's node key. Other devices see the
- * answer; this one keeps the thinking it saw.
+ * `local` is the one thing the box never has: the thinking this device
+ * watched ride `pending` while the turn ran (a string, keyed by the
+ * answer's node) — the tree never stores it. Other devices see the
+ * answer; this one keeps the thinking it saw. A cosmetic extra, never
+ * consulted for sync (docs/tavla_sync.md).
  */
 
 const KEY = "tavla:cache"
@@ -61,28 +62,3 @@ export function trim_cache(cache) {
 	return { ...cache, transcripts, local }
 }
 
-/**
- * Normalize messages for display without a live reveal loop: snap text→full,
- * clear segs, and mark interrupted tools.
- */
-export function normalize_messages(msgs) {
-	for (const msg of msgs) {
-		if (!msg.parts) continue
-		for (const part of msg.parts) {
-			if (part.full !== undefined) {
-				part.text = part.full
-				part.segs = []
-			}
-			if (part.kind === "tools") {
-				for (const tool of part.tools || []) {
-					if (!tool.done && !tool.stopped) tool.stopped = true
-				}
-				part.tools = (part.tools || []).filter((t) => !t.preparing)
-			}
-		}
-		msg.parts = msg.parts.filter(
-			(p) => p.kind !== "tools" || (p.tools && p.tools.length > 0),
-		)
-	}
-	return msgs
-}

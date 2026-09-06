@@ -28,12 +28,16 @@
 		return () => mq?.removeEventListener("change", on)
 	})
 
-	function submit() {
+	async function submit() {
 		// Trimmed: the box stores it that way (a markdown line).
 		const text = input.trim()
+		if (!text || $busy) return
 		input = ""
 		if (input_el) input_el.style.height = ""
-		send(text)
+		const sent = await send(text)
+		// A failed POST returns the text to the input box (rule 4) — unless
+		// something new is already being typed there.
+		if (sent && !sent.ok && !input) input = text
 	}
 
 	function on_keydown(e) {
@@ -123,9 +127,9 @@
 		el.select()
 	}
 
-	// Index of the last assistant message — pending dots / reasoning auto-open
-	// should track this, not the overall last message (which may be a queued
-	// user message appended after the streaming assistant).
+	// Index of the last assistant message — the action row should track
+	// this, not the overall last message (the log may end with the ghost,
+	// the user's just-sent bubble).
 	$: last_assistant_idx = (() => {
 		for (let i = $messages.length - 1; i >= 0; i--) {
 			if ($messages[i].role === "assistant") return i
@@ -243,10 +247,10 @@
 				</div>
 			{/if}
 
-			<!-- Keyed by the box's node, or the local key of what this page sent
-			     and is still waiting on: the live answer takes its node at
-			     `turn_end`, so the view's copy steps into the same component. -->
-			{#each $messages as msg, i (msg.node ?? msg.key ?? i)}
+			<!-- Keyed by the box's node — pending carries the node its save will
+			     have, so the DOM survives the pending→saved swap; the ghost is
+			     the one nodeless entry, and there is at most one. -->
+			{#each $messages as msg, i (msg.node ?? "ghost")}
 				{#if msg.role === "user"}
 					<UserMessage {msg} />
 				{:else}
@@ -272,7 +276,7 @@
 			{#if $busy}
 				<button class="stop-btn" on:click={stop}>Stop</button>
 			{/if}
-			<button on:click={submit} disabled={!input.trim()}>Send</button>
+			<button on:click={submit} disabled={!input.trim() || $busy}>Send</button>
 		</footer>
 	</div>
 </main>

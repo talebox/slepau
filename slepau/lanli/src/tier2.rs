@@ -25,7 +25,6 @@
 //! Everything here is pure (canonicalization, hashing, parsing); the HTTP
 //! half lives in [`crate::pass`], where the budget is spent.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{

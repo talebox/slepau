@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
 	anchor::Anchor,
 	bundle,
-	db::{DB, Push, Repo, RepoId},
+	db::{DB, Repo, RepoId},
 };
 
 type Reply<T> = Result<T, (StatusCode, String)>;

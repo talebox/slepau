@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-	db::{AnswerState, B3, DB, DirInfo, is_tree, quint_of, quint_suffixed},
+	db::{AnswerState, B3, DB, is_tree, quint_of, quint_suffixed},
 	groups::Group,
 	judge::{self, Question, Verdict},
 	rules::{DateSource, civil_secs, civil_ymd, year_month},
@@ -1078,7 +1078,7 @@ impl DB {
 mod tests {
 	use super::*;
 	use crate::{
-		db::{DirEntry, Facts, Judgment},
+		db::{DirEntry, DirInfo, Facts, Judgment},
 		judge::Judged,
 	};
 

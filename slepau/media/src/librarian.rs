@@ -316,7 +316,7 @@ pub async fn hear_lease(
 		}
 	}
 
-	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
 	let file_size = file
 		.metadata()
 		.await

@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::{conf::Conf, proquint::Quintable};
+use common::proquint::Quintable;
 use lazy_static::lazy_static;
 use log::{error, info, warn};
 use regex::Regex;

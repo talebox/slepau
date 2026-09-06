@@ -293,7 +293,7 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 		rows.sort();
 		let gap = if stamped { single_gap } else { group_gap };
 		let mut run: Vec<(u64, &B3)> = Vec::new();
-		let mut close = |run: &mut Vec<(u64, &B3)>, out: &mut BTreeMap<String, Group>| {
+		let close = |run: &mut Vec<(u64, &B3)>, out: &mut BTreeMap<String, Group>| {
 			if run.is_empty() {
 				return;
 			}

@@ -3351,7 +3351,7 @@ mod tests {
 		let blob = |fill: u8| crate::pocket::Blob {
 			address: addr(fill),
 			b64: {
-				use base64::prelude::BASE64_STANDARD;
+				use base64::prelude::{BASE64_STANDARD, Engine};
 				BASE64_STANDARD.encode(vec![fill; 64])
 			},
 		};

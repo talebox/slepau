@@ -602,7 +602,9 @@ pub(super) type Connector = Arc<
 >;
 
 /// The one place the dial-out side escapes [`Link`] into real TCP — or, in
-/// a test build holding a connector, doesn't.
+/// a test build holding a connector, doesn't. `node` is only read for that
+/// connector, so a non-test build has no use for it.
+#[cfg_attr(not(test), allow(unused_variables))]
 async fn connect_link(node: &Node, addr: &str) -> Result<Link, String> {
 	#[cfg(test)]
 	{

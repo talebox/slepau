@@ -78,6 +78,9 @@ covers = [
 	"slepau/talebox/tests/it/join_ceremony.rs:the_tier_in_the_invite_is_the_tier_the_doc_grants",
 	"slepau/talebox/tests/it/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
 ]
+pending = [
+	"the key itself: `an_enrolled_member_ends_up_holding_the_keys_its_tier_promises` asserts only that a `family.k` file exists, and `ensure_pool` mints a fresh one on every joiner, so a member's key is never the household's and the member/blind distinction has no teeth (FED-1). Decided (robustness 2026-09-06 §5-D1): the key travels sealed to the joiner's node key over the enrolled wire at approval, gated on the tier the signed doc records — no interim `keys_for` rewording. Closed when the test asserts key equality with the root's `family.k`.",
+]
 
 [[promise]]
 n = 6
@@ -152,6 +155,9 @@ covers = [
 	"web/e2e/honesty.test.js",
 	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
 ]
+pending = [
+	"the plain browser: `honesty_status` returns undefined whenever no Rust core watches the socket, so a dead socket has no pixel and views go silently stale (WEB-1). Decided (robustness 2026-09-06 §5-D6): the pixel is the gear — a gear is always on screen and the machine is the only status surface, in every door; no badge, pill or per-island status returns (words are the bottom-left card and, rarely, OS notifications). Closed when honesty.test.js drives browser-shell inputs with a dropped socket and the status is not ok.",
+]
 
 [[promise]]
 n = 13
@@ -207,5 +213,6 @@ covers = [
 	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
 ]
 pending = [
-	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. `common::node::close_sessions` puts the close on every carried service's fanout, and the fanout task does hand it to the wire as a ping carrying `close_for_users` — but nothing asserts it lands, and the watermark file it would have to agree with does not travel, so a user closed at a peer could reconnect there. Needs the two-box lane to assert the close across, and a revocation the wire itself carries so the peer refuses the reconnection too.",
+	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. `common::node::close_sessions` puts the close on every carried service's fanout, and the fanout task does hand it to the wire as a ping carrying `close_for_users` — but nothing asserts it lands, and the watermark file it would have to agree with does not travel, so a user closed at a peer could reconnect there. Needs the two-box lane to assert the close across, and a revocation the wire itself carries so the peer refuses the reconnection too. Decided (robustness 2026-09-06 §5-D5): that carried revocation rides FED-10's monotonic gossip counter — never the promise-16 notification transport, which must stay inconsequential to revocation.",
+	"the single-box floor: the 20 s validity check in `common/src/socket.rs` is recreated on every `select!` iteration, so a chatty connection does not re-check and a `Lagged` broadcast can drop the close itself (SOCK-1) — a revoked phone that only listens keeps receiving. Needs a pinned interval outside the loop and a validity re-check on `Lagged`, pinned by a red test: chatty stream + revoked token still closes within the interval.",
 ]

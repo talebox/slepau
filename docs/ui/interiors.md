@@ -96,7 +96,9 @@ ships (*play before you tokenize*, the hue precedent).
   saved locally → accepted by server → synced home. They merge into
   one indicator in the chrome's honesty slot showing the deepest
   satisfied rung: syncing / saved / offline-will-retry / conflict.
-  The two-dot state is retired.
+  The two-dot state is retired. The slot is the machine itself — the
+  always-on-screen gear (`docs/ui/chrome.md` §"The gear is the
+  status", ratified 2026-09-06); no dot or badge returns, in any door.
 
 Closed-chunk scent is done: title-dominant, content blurred to a
 texture, emoji carrying weight. Don't touch it.

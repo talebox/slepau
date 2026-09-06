@@ -232,9 +232,9 @@ The gear's presence is the signal. Three poses:
 
 What this buys: the permanent rent of the entire chrome is one
 serrated hairline; the three states are unmistakable without reading
-color (hidden = all well, visiting = working, parked-with-gap = needs
-you); and the tap target is **self-teaching** — the thing that keeps
-appearing in that corner is the thing you learn to tap.
+color (resting sliver = all well, visiting = working, parked-with-gap =
+needs you); and the tap target is **self-teaching** — the thing that
+keeps appearing in that corner is the thing you learn to tap.
 
 Costs, named: the launcher affordance is a sliver, not a button —
 mitigated by the constant self-teaching, watched with real household
@@ -245,6 +245,25 @@ furniture.
 Tap contract: the corner hitbox opens the overlay. The
 tap-the-serration-goes-home idea is dropped — 6px is not a target;
 home is one tap inside the overlay via the ring anchor.
+
+### The gear is the status — decided (2026-09-06)
+
+Ratified by the owner, said once so no doc re-asks it: **a gear is
+always on screen** — the rest crescent at minimum, at whatever size
+the pose grants — **and the machine is the only status surface**, in
+every door, the plain browser included. Sync is its motion, trouble is
+its jam, identity and safety are the frame's hue — and connection
+state is its business like everything else: `honesty_status` must not
+mute on `watching_socket: false`; in a browser the socket *is* the
+machine's truth (the robustness review's WEB-1). Nothing else may
+spend ambient pixels on status — no badges, no pills, no per-island
+status bars, no launcher-only words. Words are the exception, not a
+surface: the disappearing bottom-left card (`Notifications.svelte`)
+carries in-app sentences, and the OS's app notifications carry the
+rare events that strictly need words outside it — few by design,
+promise 16 budgets them. If a fact needs telling, it turns, jams or
+tints the machine; if it needs *reading*, it waits in the launcher or
+arrives as a card.
 
 ### The tick contract — decided, and wired
 

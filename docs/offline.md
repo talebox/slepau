@@ -124,6 +124,15 @@ sync") live in the launcher: the tinted frame says *that*, tapping the gear
 says *what*. The old corner pill is gone; it used to sit exactly on the
 editor's close button.
 
+Ratified (robustness 2026-09-06 §5-D6), so it stops being re-asked: a gear
+is **always on screen**, whatever its size, and the machine is the **only**
+status surface — in the plain browser too, where the socket is the truth
+`honesty_status` must not mute (WEB-1). No badges, no pills, no per-island
+status. Words are the exception: the disappearing bottom-left card
+(`Notifications.svelte`) for in-app sentences, OS app notifications for the
+rare things that strictly need words (promise 16 keeps them few). Canonical
+wording: `docs/ui/chrome.md` §"The gear is the status".
+
 ## What still needs the node
 
 - Media bytes never seen from this device.

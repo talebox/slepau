@@ -241,9 +241,10 @@ writers share `high.part` → a torn `high.json` wedges every future accept for
 the dataset (`head.rs:784`), and the only self-heal covers the `SEQ_CEILING`
 band (`head.rs:792-805`), not unparseable JSON. The obvious human fix (delete
 `high.json`) resets to seq 0 — new snapshots land *below* retained heads.
-*Fix:* `flock` on the pool dir for head writes (new dep, justify it);
-`.part.<pid>` temp names; a recovery path for unparseable `high.json` that
-re-derives from the newest believable head instead of seq 0.
+*Fix:* `flock` on the pool dir for head writes (decided §5-D4: `rustix`,
+already in the lockfile); `.part.<pid>` temp names; a recovery path for
+unparseable `high.json` that re-derives from the newest believable head
+instead of seq 0.
 *Red test:* two threads/processes signing seq n+1 → one wins, one *errors*
 (never a silent replace); torn `high.json` → accept path heals, not wedges.
 
@@ -399,9 +400,11 @@ process; rate limiting makes the benign version chronic (a 20-file `cp`
 serializes 40-60 round trips through `release()`). Ctrl-C then swallows the
 unmount failure (`main.rs:529` `.ok()`) and the one-shot signal task never
 fires again → `kill -9` + stranded mount.
-*Fix (structural, two parts):* (a) a read deadline on `get_raw`; (b) move
-network off the dispatch thread — answer from local state and hand the wire
-to the syncer, or run fuser multi-threaded with a bounded worker pool.
+*Fix (structural, two parts — decided §5-D9):* (a) a read deadline on
+`get_raw`, first, as its own commit; (b) the rewrite: answer FUSE ops from
+local state only and hand the wire to the syncer. The multi-threaded-fuser
+stopgap is rejected — it converts freeze-risk into poison-risk and keeps
+`block_on`.
 *Red test:* a mock door that accepts and never answers → `ls` on the mount
 returns (EIO) within the deadline; Ctrl-C unmounts.
 
@@ -451,9 +454,10 @@ separate from "hashed", retry while they differ.
 
 **DACRU-7 [DATA · low-med] `commit()` mangles non-UTF8 via `from_utf8_lossy`.**
 `world.rs:637` — bytes the kernel acked verbatim become U+FFFD at commit,
-silently; reads flip at release. *Decision needed (§5-D7):* refuse at
-`write()` with EINVAL (honest, early) vs store bytes. Don't leave the silent
-mangle.
+silently; reads flip at release. *Decided (§5-D7):* refuse at `write()`
+with EINVAL — validate incrementally with a carry-over tail so a multi-byte
+char straddling two `write()`s doesn't false-positive. Contract named in
+`docs/dacru.md`.
 
 **DACRU-8 [LIE · low] Sync TOCTOU flicker + the value-ping's stale hash.**
 `sync.rs:357-391` (dirty-check, await, upsert — a local save in between is
@@ -467,8 +471,9 @@ loops forever on a hostile `more=true`/empty page; `hosts.rs:292-295` has the
 guard, canon lost it. *Fix:* copy the guard.
 
 *Ugly but fine:* `lock().unwrap()` in `fs.rs` (single-threaded dispatch dies
-before poisoning matters — revisit if DACRU-2 goes multi-threaded);
-rename-over-existing answers `EPERM` (deliberate anti-clobber — §5-D8);
+before poisoning matters — and dispatch stays single-threaded under §5-D9);
+rename-over-existing answers `EPERM` (deliberate anti-clobber, confirmed
+§5-D8 and named in `docs/dacru.md`);
 parent cycles vanish from `chunks/` but stay reachable via `.by-id/`.
 
 ### 3.4 federation / wire / spine (`common/` + `slepau/talebox/src/fed/` + `slepau/auth/src/fed.rs`)
@@ -486,10 +491,12 @@ data but can never unseal the household's; member/blind is void until a human
 hand-copies the key, and the UI hides that. (`with_wire` did gain its
 production caller — `auth/serve.rs:72` — so the *doc*-delivery half is
 closed; the key half regressed from named workaround to named lie.)
-*Fix:* design decision first (§5-D1), then: carry the key sealed to the
-joiner's device key during the ceremony (or an explicit admin-carried kit),
-make `keys_for` honest meanwhile, and rewrite the test to assert **key
-equality with the root's `family.k`**. Update `promises.toml` *now*.
+*Fix (decided §5-D1):* carry the key sealed to the joiner's node key over
+the enrolled wire at approval time, gated on the tier the just-signed doc
+records — no admin-carried kit, and **no interim patches**: `keys_for` gets
+honest by the key actually traveling, not by rewording. Rewrite the test to
+assert **key equality with the root's `family.k`**. `promises.toml` pending
+added (2026-09-06).
 
 **FED-2 [SEC · high-blast/low-likelihood] An unverifiable doc at boot fails open.**
 `serve.rs:210-218`: any `fed::open` error (unreadable `root.pub`, torn
@@ -594,7 +601,8 @@ the file body; either wire `hops` up or delete it and fix the comment (P10).
 
 *Also carried from promises.toml:* promise 17's cross-box revocation
 (watermark doesn't travel; close-ping never asserted across boxes) — see
-AUTH-2/SOCK-1 and §5-D5. *Ugly but fine:* `fenced::check` with `me=""` fails
+AUTH-2/SOCK-1; decided §5-D5: it rides FED-10's monotonic counter, never
+the promise-16 transport. *Ugly but fine:* `fenced::check` with `me=""` fails
 closed; refusal messages are exemplary.
 
 ### 3.5 auth + chunk + shared socket loop
@@ -610,8 +618,10 @@ collision. The codebase already learned this on the read side
 (`socket.rs:154-156`: "it used to panic this socket task with WouldBlock") —
 the write side kept the unwrap. `del_chunk`'s `set_chunk(...).unwrap()`
 (`def.rs:264`) is the same bomb.
-*Fix:* see §5-D2 — this and CHUNK-2/4 share one root; fix the model.
-Minimum: `try_write` → wait-or-retry, no unwraps under the DB guard.
+*Fix (decided §5-D2):* this and CHUNK-2/4 share one root; fix the model —
+structural: graph snapshots under the DB guard, props computed lock-free,
+per-chunk locks deleted. The minimal patch (wait-or-retry, no unwraps) is
+rejected; it was tried once (`props_per_user`) and the pattern returned.
 *Red test:* loop a writer linking under a parent against a reader iterating
 that parent's views → zero panics over N seconds.
 
@@ -623,8 +633,9 @@ P.read wants C.read. Nobody panics; everything behind the DB lock queues
 forever. The `props_per_user` doc-comment (`dbchunk.rs:47-54`) records this
 shape "took the whole service with it" once — the memo-mutex fixed one
 instance, not the pattern.
-*Fix:* one traversal direction for lock acquisition (topological order by id),
-or snapshot the graph under the DB guard and compute props lock-free.
+*Fix (decided §5-D2):* snapshot the graph under the DB guard and compute
+props lock-free — traversal-order discipline is exactly what this codebase
+has proven it can't hold.
 
 **AUTH-1 [DEATH · high] One wrong-typed claim bricks a user — or every member — across every slepau.**
 `ends/mod.rs:104-124` copies arbitrary admin-edited claim values into tokens
@@ -679,8 +690,12 @@ at `:189`); pages serve on the cookie's origin (`ends.rs:118-175`). HttpOnly
 protects the token; a `<script>` in a shared/public note still runs as the
 viewer and can call `/chunks` PUT, `/export`, `/auth/user/revoke` with their
 cookie. The public-link tier makes "anyone with the link" the blast radius.
-*Decision §5-D3: sanitize, sandbox (separate origin / CSP), or name the
-tradeoff in docs.* Currently nothing in the tree names it.
+*Decided §5-D3: sandbox.* `/page` answers carry
+`Content-Security-Policy: sandbox allow-scripts` (no `allow-same-origin`):
+raw HTML keeps rendering (the pinned test stands), scripts run in an opaque
+origin — no cookies, no same-origin API reach. Name the caveat in `docs/`:
+private `/media` embeds in pages lose credentials; if that matters someday,
+the upgrade is a separate cookie-less pages origin in `routes.toml`.
 
 **AUTH-2 [SEC · med-low] Boot clobbers gossip-merged revocations; a missing file un-revokes.**
 `auth/serve.rs:77` republishes `db.revocations()` as a **full-table replace**
@@ -888,9 +903,11 @@ wifi: socket drops, views go silently stale (first retry 10 s, backoff to
 60 s), no pixel anywhere says so. Promise 12, violated by omission in the
 most common member configuration. Three files each locally correct; the
 contradiction lives across them.
-*Fix:* product decision §5-D6, then: the shell chrome shows connection state
-for the browser door too (badge on the machine/launcher), and
-`honesty_status` stops muting on `watching_socket: false`.
+*Fix (decided §5-D6):* the pixel is the gear — always on screen, and the
+machine is the *only* status surface, browser door included: connection
+state feeds it like everything else, `honesty_status` stops muting on
+`watching_socket: false`, and no badge, pill or per-island surface returns.
+Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
 *Red test:* `honesty.test.js`: browser-shell inputs with a dropped socket →
 status ≠ ok.
 
@@ -997,11 +1014,12 @@ across crates (disjoint write scopes), serialize within one file.
 
 ### Phase 0 — make the ledger honest (hours)
 
-1. Add ⚑ pendings to `docs/promises.toml`: promise 5 (key half regressed —
-   rewrite the pending to name FED-1), promise 12 (browser door shows no
-   staleness — WEB-1), promise 17 (socket floor starves on chatty
-   connections — SOCK-1). `slepau/talebox/tests/it/promises.rs` keeps this
-   file honest — run it.
+1. ✅ (2026-09-06) Pendings landed in `docs/promises.toml`: promise 5 (key
+   half regressed — FED-1, decision D1 recorded), promise 12 (browser door
+   shows no staleness — WEB-1, decision D6 recorded), promise 17 (socket
+   floor starves on chatty connections — SOCK-1; cross-box decision D5
+   recorded). `slepau/talebox/tests/it/promises.rs` keeps that file honest
+   — re-run it after any further edit.
 2. Fix the P10 prose-vs-code lies that are *pure comment fixes* (5 min each,
    zero risk): `fenced.rs` "no window" (scope it to "per process"),
    `blobs.rs:16`, pool `TO_FIX.md` #8, `release.rs:1544` — unless the code
@@ -1017,7 +1035,7 @@ across crates (disjoint write scopes), serialize within one file.
 | DACRU-5 Link-before-Rm ordering | `dacru/src/canon.rs` | S |
 | MEDIA-1 dedup under the write lock + refcounted delete | `slepau/media/src/db/def.rs`, `ends.rs`, `ingest.rs` | S-M |
 | POOL-1 strict `read_key` + no-mint-on-nonempty | `pool/src/seal.rs`, `head.rs`, `release.rs`, `escrow.rs` | S |
-| POOL-3 flock + unique part names + high.json recovery | `pool/src/head.rs`, `store.rs` (new dep: justify `fs2`/`rustix` flock) | M |
+| POOL-3 flock + unique part names + high.json recovery | `pool/src/head.rs`, `store.rs` (decided §5-D4: `rustix` flock — already in the lockfile) | M |
 | CHUNK-3 re-check base in the critical section | `slepau/chunk/src/socket.rs` | S |
 | WEB-6 never revert on transient failure | `web/apps/chunk/pages/Edit.svelte` | S |
 | CLIENT-6 tmp+rename for secrets | `client/src/secret.rs` | XS |
@@ -1029,12 +1047,12 @@ Gate: `cargo test -p pool -p client -p media -p chunk`, dacru's suite,
 
 | Item | Scope | Effort |
 |---|---|---|
-| CHUNK-1/2/4 locking model (one design, three bugs — §5-D2 first) | `slepau/chunk/src/db/` | L — the biggest single item in this doc |
+| CHUNK-1/2/4 locking model (one design, three bugs — decided §5-D2: structural) | `slepau/chunk/src/db/` | L — the biggest single item in this doc |
 | AUTH-1 typed claims + non-panicking `UserClaims::from` | `slepau/auth` | S |
 | SOCK-1 pinned interval + validity-on-Lagged | `common/src/socket.rs` | S |
 | POOL-2 junk-head GC tolerance + accept-time validation | `pool/src/lib.rs`, `head.rs`, `fed/node.rs` | M |
 | POOL-4 idempotent updater flip + heal at boot | `pool/src/release.rs` | M |
-| DACRU-2 read deadline + network off the dispatch thread | `dacru/`, `client/src/conn.rs` | L — §5-D9 |
+| DACRU-2 read deadline + network off the dispatch thread | `dacru/`, `client/src/conn.rs` | L — decided §5-D9: the rewrite, syncer owns the wire |
 | DACRU-4 metered buffers + checked arithmetic | `dacru/src/world.rs`, `canon.rs` | S |
 | DACRU-9 pagination guard | `dacru/src/canon.rs` | XS |
 | TAVLA-1/2/3 auth + drop-guard/reaper + timeouts | fold into `docs/tavla_sync.md` rewrite | — |
@@ -1048,7 +1066,8 @@ processes — POOL-4's kill-injection lives there), `test matrix`.
 
 ### Phase 3 — stop lying (honesty & sessions)
 
-- WEB-1 browser-door status surface (product call §5-D6 first).
+- WEB-1 browser-door status surface (decided §5-D6: the gear — canonical
+  in `docs/ui/chrome.md` §"The gear is the status").
 - WEB-2 queue/timeout reconciliation; WEB-4 401 discrimination (copy
   `app/src/shell.js`); WEB-5 reconcile-on-reconnect hook; WEB-8c forward
   bridge refusals.
@@ -1066,8 +1085,9 @@ Gate: `web/` unit tests (`yarn test` targets incl. `honesty.test.js`),
 Order matters less; each is independent. **This is the only phase where
 `test fed --m1` is justified, once, at the end.**
 
-- **FED-1** family-key delivery (§5-D1 first — design, then wire message or
-  ceremony artifact, honest `keys_for`, promise-asserting test).
+- **FED-1** family-key delivery (decided §5-D1: the wire message, sealed to
+  the joiner's node key, tier-gated by the signed doc; no interim `keys_for`
+  patch; the test asserts key equality with the root's `family.k`).
 - FED-2 fail-closed boot on unverifiable doc; FED-3 named-owner check
   (one line — could also ride Phase 2); FED-4 checkout nudge + confirmed
   delivery; FED-5 beacon identity (one line); FED-7 fit-at-sign;
@@ -1077,54 +1097,85 @@ Order matters less; each is independent. **This is the only phase where
   ride the flock.
 - CLIENT-2 windowed drain; CLIENT-3 durable trim; CLIENT-7 named matrix cell.
 - MEDIA-4 orphan sweep; MEDIA-5/6 small containments.
-- DACRU-7 non-UTF8 decision (§5-D7); CHUNK-5 XSS decision (§5-D3).
+- DACRU-7 EINVAL at `write()` (decided §5-D7); CHUNK-5 CSP sandbox on
+  `/page` (decided §5-D3).
 - WEB-7 navigate() lint in CI.
-- Promise 17 cross-box revocation (the watermark that travels) — pairs with
-  FED-10 and the two-box lane; keep it `pending` until then.
+- Promise 17 cross-box revocation (the watermark that travels) — decided
+  §5-D5: it rides FED-10's monotonic counter, never the promise-16
+  transport; keep it `pending` until the two-box lane asserts it.
 
 Gate: full ladder, then `test fed --m1` once for the federation batch, with
 a stated reason.
 
 ---
 
-## 5. Decisions that need the owner (don't guess these)
+## 5. Decisions — ratified by the owner, 2026-09-06
 
-- **D1 (FED-1): how does the family key travel?** Options: (a) sealed to the
-  joiner's device key over the enrolled wire during the ceremony (new `Wire`
-  variant — mind FED-7's 4 KiB ceiling); (b) inside the invite/recovery-kit
-  artifact the admin already carries (offline, matches "joining is rare and
-  heavy"); (c) keep manual and make `keys_for` + UI say so honestly. The
-  member/blind tier distinction is void until one of these lands.
-- **D2 (CHUNK-1/2/4): chunk's locking strategy.** Minimal (replace unwraps,
-  one traversal order) vs structural (immutable graph snapshots under the DB
-  guard, props computed lock-free, per-chunk locks deleted). The reviewers'
-  read: three findings share the root; the structural fix is the honest one,
-  and `props_per_user`'s history says the minimal fix has been tried once
-  already.
-- **D3 (CHUNK-5): `/page` XSS.** Sanitize (lose "raw html passed through" —
-  a pinned test exists), sandbox (serve pages on a cookie-less origin /
-  strict CSP), or accept and *name* the tradeoff in `docs/`. Family-trust
-  argues for naming; public links argue for sandboxing.
-- **D4 (POOL-3): the flock dependency.** Adding `fs2`/`rustix` flock to the
-  workspace is a new dep on the hottest crate — cheap, but the repo's
-  minimalism rule says the owner signs it.
-- **D5 (promise 17): cross-box revocation transport.** The pending note in
-  `promises.toml` already names the shape (watermark travels with the wire;
-  peer refuses reconnection). Decide whether it rides FED-10's monotonic
-  counter or waits for the notification transport (promise 16).
-- **D6 (WEB-1): where does the browser door show connection state?** The
-  chrome badge (always visible), the launcher only (status quo, muted), or
-  resurrect per-island `Status.svelte`. Promise 12 needs *a* pixel; pick it.
-- **D7 (DACRU-7): non-UTF8 in the chunks room.** Refuse at `write()` with
-  EINVAL (honest, breaks `cp` of binaries into `chunks/` — arguably good) vs
-  accept bytes. The silent U+FFFD mangle is the one non-option.
-- **D8 (dacru rename semantics):** `mv a.md b.md` onto an existing note
-  answers EPERM (anti-clobber, breaks POSIX scripts). Deliberate — confirm
-  it stays, and name it in `docs/dacru.md`.
-- **D9 (DACRU-2): threading model.** Serve FUSE ops from local state only
-  (syncer owns the wire — bigger refactor, best behavior) vs multi-threaded
-  fuser + bounded pool (smaller, keeps `block_on`). Both need the `get_raw`
-  deadline first.
+All nine are decided. Execute them; don't re-litigate them.
+
+- **D1 (FED-1): the family key travels — option (a), ONLY.** Sealed to the
+  joiner's node key, over the enrolled wire, at approval time (new `Wire`
+  variant; a sealed 32-byte key is nowhere near FED-7's 4 KiB ceiling).
+  Delivery is gated on the tier the just-signed doc records — the doc is
+  the authority, never UI state — so a blind holder is structurally unable
+  to receive it. The invite defaults to blind; choosing member makes the
+  approval screen say the consequence in ceremony voice ("This machine
+  will be able to read everything in the pool."). **No patches like (c):**
+  `keys_for` gets honest by the key actually traveling, not by rewording,
+  and the admin-carried artifact (b) is rejected — an invite is minted
+  before the joiner has any key, so it would carry the family key
+  effectively plaintext through QR/chat.
+- **D2 (CHUNK-1/2/4): structural.** Immutable graph snapshots under the DB
+  guard, props computed lock-free, per-chunk locks deleted, cycles checked
+  by id-walk. The minimal fix is rejected: `props_per_user`'s memo-mutex
+  *was* the minimal fix once, and the pattern returned — a lock-ordering
+  invariant held by discipline is the thing this codebase has already
+  proven it can't hold.
+- **D3 (CHUNK-5): sandbox, the cheap way.** `/page` responses carry
+  `Content-Security-Policy: sandbox allow-scripts` (no `allow-same-origin`)
+  — an opaque origin: raw HTML still renders (the pinned test stands),
+  scripts run without cookies or same-origin API reach. Named tradeoff for
+  `docs/`: private `/media` embeds in pages lose credentials (public ones
+  are unaffected); if that ever matters, the upgrade is a separate
+  cookie-less pages origin in `routes.toml`.
+- **D4 (POOL-3): signed — `rustix`.** Already in `Cargo.lock` transitively
+  (1.1.4), so the direct dep adds zero new code to the build graph, no
+  `unsafe`, and it's maintained. Not `fs2` (dead since 2018).
+- **D5 (promise 17): rides FED-10's monotonic counter.** Revocation is a
+  critical part of the system; the notification transport (promise 16)
+  must stay inconsequential to it — a security floor never queues behind a
+  feature. The watermark travels with the wire; the peer refuses the
+  reconnection.
+- **D6 (WEB-1): the pixel is the gear.** A gear is **always** on screen —
+  the rest crescent at minimum, at whatever size — and the machine is the
+  *only* status surface, in every door, plain browser included: connection
+  state feeds it like everything else, and `honesty_status` stops muting
+  on `watching_socket: false`. Nothing else distracts the user: no badges,
+  no pills, no per-island `Status.svelte`, no launcher-only words. Words
+  are the exception — the disappearing bottom-left card
+  (`Notifications.svelte`) for in-app sentences, OS app notifications for
+  the rare events that strictly need words (few by design; promise 16
+  budgets them). Canonical wording lives in `docs/ui/chrome.md` §"The gear
+  is the status"; `docs/offline.md` repeats it. Stop re-asking this one.
+- **D7 (DACRU-7): refuse at `write()` with EINVAL.** The chunks room is
+  markdown on a `String` store — accepting bytes would be a chunk model
+  change, out of all proportion. Breaking `cp` of a binary into `chunks/`
+  is the feature working. Validate incrementally with a carry-over tail (a
+  multi-byte char may straddle two `write()`s); refuse only a sequence
+  that can never resume into valid UTF-8. Named in `docs/dacru.md`.
+- **D8 (dacru rename semantics): the anti-clobber stays.** `mv a.md b.md`
+  onto an existing note keeps answering EPERM — silent clobber by rename
+  is the loss-shape the journal exists to prevent, and this door is
+  deliberately non-POSIX elsewhere too. Now named in `docs/dacru.md`,
+  escape hatch included (`mv` to a fresh name, or `rm` then `mv`).
+- **D9 (DACRU-2): the bigger rewrite — do it right.** FUSE ops answer from
+  local state only; the syncer owns the wire. It's where the rest of this
+  doc already points: DACRU-3 makes the journal the ack, DACRU-1 makes the
+  syncer the retry-owner, and `client/` is "journal, cache, one connection
+  home" by charter. Multi-threaded fuser + bounded pool is rejected — it
+  converts freeze-risk into poison-risk (`fs.rs`'s `lock().unwrap()`s stop
+  being fine) and keeps `block_on`. The `get_raw` deadline still lands
+  first, as its own commit.
 
 ---
 

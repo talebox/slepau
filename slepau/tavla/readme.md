@@ -93,8 +93,6 @@ the same views answer there — last-known when the box is out of reach.
 - **`execute` is admin-only or nobody**: it has to be named in
   `TOOL_WHITELIST` *and* the asking token has to carry the admin flag.
   The default whitelist never includes it.
-- **`nsfw` is a claim someday, not a server config**: the `woman` style is
-  stripped from the schema and coerced off for everyone.
 - **Generated images go to media, not tavla's data dir**: `gen_image`
   POSTs each image to media with the asking user's own token, the
   conversation references `/media/<id>`, and `src/claims.rs` keeps media's

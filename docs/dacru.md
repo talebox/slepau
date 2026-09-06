@@ -181,6 +181,22 @@ become parentless — i.e. roots, surfacing in `chunks/`), then the
 note itself dies. Deleting a note deletes *that* note; children are
 orphaned upward, never cascaded. No special-casing.
 
+### Two refusals — decided (2026-09-06)
+
+- **Rename never clobbers.** `mv a.md b.md` onto an existing note
+  answers `EPERM`, deliberately: silently replacing a note by rename is
+  the exact loss-shape the journal exists to prevent, so POSIX's
+  rename-replaces rule loses this one. Want the name? `mv` to a fresh
+  name, or `rm` the incumbent and mean it. (Robustness 2026-09-06
+  §5-D8.)
+- **The chunks room speaks UTF-8.** Notes are text; a `write()` whose
+  bytes can never resume into valid UTF-8 answers `EINVAL` at the call
+  — never a U+FFFD mangle at commit. The validator carries a tail,
+  since a multi-byte char may straddle two `write()`s; only a sequence
+  that cannot become valid refuses. `cp` of a binary into `chunks/`
+  failing early and honestly is the feature working — binaries don't
+  belong among the notes. (Robustness 2026-09-06 §5-D7.)
+
 ### Clashes — `<name>_<id>.md`
 
 - Scope is **per directory**, and the namespace includes derived dirs

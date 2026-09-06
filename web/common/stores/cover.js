@@ -82,6 +82,14 @@ export const DOWN = 280;
 export const leaving$ = writable(0);
 
 /**
+ * …and whether that ground was a darkroom (water.css, `.darkroom`): an island
+ * that keeps its lights down in both themes leaves through a slab that does
+ * too, or the crossing would fade from a ground the eye never saw. Read off
+ * <body>'s class for the same reason the offset is read off its style.
+ */
+export const leaving_dark$ = writable(false);
+
+/**
  * …and the island it is *arriving* at — the registry entry, or null. The slab
  * plays the arrival's atoms dialect over the leaving ground (`Shell.svelte`):
  * the destination speaking while the swap happens behind it. Set on every
@@ -115,9 +123,9 @@ export function raise(to) {
 	if (reduce?.matches) return Promise.resolve(false);
 	if (phase === "hold") return Promise.resolve(true);
 	if (phase !== "in") {
-		leaving$.set(
-			globalThis.document?.body?.style.getPropertyValue("--hue-offset") || 0,
-		);
+		const body = globalThis.document?.body;
+		leaving$.set(body?.style.getPropertyValue("--hue-offset") || 0);
+		leaving_dark$.set(!!body?.classList.contains("darkroom"));
 		set("in");
 	}
 	return new Promise((r) => waiting.push(r));

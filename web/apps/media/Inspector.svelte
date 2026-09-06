@@ -209,225 +209,227 @@
 	let heard_open = false
 </script>
 
-<aside class="inspector" class:stale in:fade={{ duration: 160 }}>
-	<dl class="lines">
-		<dt>When</dt>
-		<dd>
-			{#if date_editing}
-				<form class="field" on:submit|preventDefault={save_date}>
-					<input
-						placeholder={WHEN_HINT}
-						bind:value={date_text}
-						use:focus
-						on:keydown={esc(leave_date)}
-					/>
-					<button type="submit">Save</button>
-				</form>
-				<small class="hint">
-					{#if !date_text.trim()}A year will do.{:else if parsed}Parsed: {parsed}{:else}Not a date I
-						can read yet.{/if}
-				</small>
-				<span class="row">
-					{#if media.taken}
-						<button
-							class="quiet act"
-							title="Back to what the camera or the name says"
-							on:click={() => patch_taken(null)}>Clear</button
+<aside class="inspector">
+	<div class="facts" class:stale in:fade={{ duration: 320 }}>
+		<dl class="lines">
+			<dt>When</dt>
+			<dd>
+				{#if date_editing}
+					<form class="field" on:submit|preventDefault={save_date}>
+						<input
+							placeholder={WHEN_HINT}
+							bind:value={date_text}
+							use:focus
+							on:keydown={esc(leave_date)}
+						/>
+						<button type="submit">Save</button>
+					</form>
+					<small class="hint">
+						{#if !date_text.trim()}A year will do.{:else if parsed}Parsed: {parsed}{:else}Not a date I
+							can read yet.{/if}
+					</small>
+					<span class="row">
+						{#if media.taken}
+							<button
+								class="quiet act"
+								title="Back to what the camera or the name says"
+								on:click={() => patch_taken(null)}>Clear</button
+							>
+						{/if}
+						<button class="quiet" on:click={leave_date}>Cancel</button>
+					</span>
+				{:else}
+					{taken_label(media.taken)}
+					<button class="quiet act" title="Set it by hand" on:click={edit_date}
+						>{media.taken ? "Edit" : "Set one"}</button
+					>
+					{#if note}<small class="hint">{note}</small>{/if}
+				{/if}
+			</dd>
+			{#if spots.length}
+				<dt>From</dt>
+				<dd>
+					<a href={at(spot_path(spots[0]))} on:click={close}>{spot_label(spots[0])}</a>
+					{#if spots.length > 1}<small class="muted">+{spots.length - 1}</small>{/if}
+				</dd>
+			{/if}
+
+			<!-- The librarian's line on it, then yours under it — and the way to add one -->
+			{#if caption}
+				<dt>Caption</dt>
+				<dd class="muted"><Clamped text={caption} /></dd>
+			{/if}
+			{#if look}
+				<dt>Words</dt>
+				<dd>
+					{#each told as t (t.id)}
+						<div class="word">
+							<Clamped text="“{t.text}”" tail="— {by_label(t.by, me)}">
+								{#if t.by === me}
+									<button class="quiet" title="Take it back" on:click={() => untell(t.id)}>✕</button>
+								{/if}
+							</Clamped>
+						</div>
+					{/each}
+					{#if tell_open}
+						<form class="field" on:submit|preventDefault={tell}>
+							<input
+								placeholder="What, who, when…"
+								maxlength="2000"
+								bind:value={tell_text}
+								use:focus
+								on:keydown={esc(close_tell)}
+								on:blur={() => tell_text.trim() || close_tell()}
+							/>
+							<button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
+						</form>
+					{:else}
+						<div class="acts">
+							<button class="quiet act" on:click={() => (tell_open = true)}>Add a word</button>
+							{#if offer}
+								<button class="quiet act" on:click={take_offer}>Date it {offer}?</button>
+							{/if}
+						</div>
+					{/if}
+				</dd>
+			{/if}
+
+			{#if tags.length}
+				<dt>Tags</dt>
+				<dd class="tags">
+					{#each all_tags ? tags : tags.slice(0, TAGS) as tag (tag)}<span class="tag">{tag}</span>{/each}
+					{#if tags.length > TAGS}
+						<button class="quiet act" on:click={() => (all_tags = !all_tags)}
+							>{all_tags ? "less" : `+${tags.length - TAGS}`}</button
 						>
 					{/if}
-					<button class="quiet" on:click={leave_date}>Cancel</button>
-				</span>
-			{:else}
-				{taken_label(media.taken)}
-				<button class="quiet act" title="Set it by hand" on:click={edit_date}
-					>{media.taken ? "Edit" : "Set one"}</button
-				>
-				{#if note}<small class="hint">{note}</small>{/if}
+				</dd>
 			{/if}
-		</dd>
-		{#if spots.length}
-			<dt>From</dt>
-			<dd>
-				<a href={at(spot_path(spots[0]))} on:click={close}>{spot_label(spots[0])}</a>
-				{#if spots.length > 1}<small class="muted">+{spots.length - 1}</small>{/if}
-			</dd>
-		{/if}
+			{#if look?.tagged && look?.caption}
+				<dt>Tagged</dt>
+				<dd><Clamped text={look.tagged} /></dd>
+			{/if}
+			{#if reads}
+				<dt>Read as</dt>
+				<dd><Clamped text={reads} lines={4} /></dd>
+			{/if}
+			{#if look?.heard}
+				<!-- The first minute's words: an excerpt, and all of it on request -->
+				<dt>Heard as</dt>
+				<dd class="heard">
+					{#if heard_open}
+						<textarea readonly rows={heard_rows(look.heard)}>{look.heard}</textarea>
+					{:else}
+						<i>“{heard_excerpt(look.heard)}”</i>
+					{/if}
+					{#if look.heard.length > HEARD_EXCERPT}
+						<button class="quiet act" on:click={() => (heard_open = !heard_open)}
+							>{heard_open ? "less" : "all of it"}</button
+						>
+					{/if}
+				</dd>
+			{/if}
+			{#if used_by?.named.length || used_by?.more}
+				<dt>Used by</dt>
+				<dd>
+					{#each used_by.named as n, i (n.id)}{i ? ", " : ""}{#if n.title}<a
+								href={app_href("chunk", `/app/edit/${n.id}`)}>“{n.title}”</a
+							>{:else}a note you can't see{/if}{/each}{used_tail}
+				</dd>
+			{/if}
+			{#if spots.length > 1}
+				<dt>Also at</dt>
+				<dd>
+					{#each spots.slice(1) as sp (sp.entry)}
+						<div><a href={at(spot_path(sp))} on:click={close}>{spot_label(sp)}</a></div>
+					{/each}
+				</dd>
+			{/if}
+			{#each facts as [fact, value] (fact)}
+				<dt>{fact}</dt>
+				<dd>{value}</dd>
+			{/each}
+		</dl>
 
-		<!-- The librarian's line on it, then yours under it — and the way to add one -->
-		{#if caption}
-			<dt>Caption</dt>
-			<dd class="muted"><Clamped text={caption} /></dd>
-		{/if}
-		{#if look}
-			<dt>Words</dt>
+		<!-- The workbench: dev-facing, so it whispers -->
+		<dl class="lines dev">
+			<dt>Id</dt>
+			<dd><code>{media.id}</code></dd>
+			<dt>Builds</dt>
 			<dd>
-				{#each told as t (t.id)}
-					<div class="word">
-						<Clamped text="“{t.text}”" tail="— {by_label(t.by, me)}">
-							{#if t.by === me}
-								<button class="quiet" title="Take it back" on:click={() => untell(t.id)}>✕</button>
+				<details>
+					<summary
+						><span class="dot" class:bad={builds.failed} />{builds.list.length} built · {builds.hits}
+						hits</summary
+					>
+					{#each builds.list as v (v.key)}
+						<div class="build">
+							<code>{v.key}</code>
+							{v.meta.type}
+							{#if v.error}
+								<b class="failed" title={v.error}>Failed ⚠️</b>
+							{:else}
+								<b>{v.time.toFixed(1)}s {bytes_to_pretty(v.meta.size)}</b>
+								<small>{v.count} hits</small>
 							{/if}
-						</Clamped>
-					</div>
-				{/each}
-				{#if tell_open}
-					<form class="field" on:submit|preventDefault={tell}>
+						</div>
+					{:else}
+						<div>No conversions yet.</div>
+					{/each}
+					<div class="hash">hash <code>{media.meta.hash}</code></div>
+					{#if !media.meta?.probe}
+						<small class="hint"
+							>Not probed yet — legacy uploads are swept in the background, and anything
+							served from here heals at its first conversion.</small
+						>
+					{/if}
+				</details>
+			</dd>
+			<dt>Transform</dt>
+			<dd>
+				{#if transform_open || query}
+					<form class="field" on:submit|preventDefault={apply}>
 						<input
-							placeholder="What, who, when…"
-							maxlength="2000"
-							bind:value={tell_text}
+							bind:value={typed}
+							on:input={on_typed}
+							on:blur={apply}
+							placeholder="max=800x&type=auto"
 							use:focus
-							on:keydown={esc(close_tell)}
-							on:blur={() => tell_text.trim() || close_tell()}
+							on:keydown={esc(leave_transform)}
 						/>
-						<button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
 					</form>
+					<small class="hint">
+						Changes the stage — and what Copy link carries. Try <code>max=800x</code>,
+						<code>crop=800x600+10+20</code>, <code>ss=50%</code>, <code>cut=10-20</code>,
+						<code>page=2</code>.
+					</small>
 				{:else}
-					<div class="acts">
-						<button class="quiet act" on:click={() => (tell_open = true)}>Add a word</button>
-						{#if offer}
-							<button class="quiet act" on:click={take_offer}>Date it {offer}?</button>
-						{/if}
-					</div>
+					<button class="quiet act" on:click={() => (transform_open = true)}>Set one</button>
 				{/if}
 			</dd>
-		{/if}
+		</dl>
 
-		{#if tags.length}
-			<dt>Tags</dt>
-			<dd class="tags">
-				{#each all_tags ? tags : tags.slice(0, TAGS) as tag (tag)}<span class="tag">{tag}</span>{/each}
-				{#if tags.length > TAGS}
-					<button class="quiet act" on:click={() => (all_tags = !all_tags)}
-						>{all_tags ? "less" : `+${tags.length - TAGS}`}</button
-					>
-				{/if}
-			</dd>
-		{/if}
-		{#if look?.tagged && look?.caption}
-			<dt>Tagged</dt>
-			<dd><Clamped text={look.tagged} /></dd>
-		{/if}
-		{#if reads}
-			<dt>Read as</dt>
-			<dd><Clamped text={reads} lines={4} /></dd>
-		{/if}
-		{#if look?.heard}
-			<!-- The first minute's words: an excerpt, and all of it on request -->
-			<dt>Heard as</dt>
-			<dd class="heard">
-				{#if heard_open}
-					<textarea readonly rows={heard_rows(look.heard)}>{look.heard}</textarea>
-				{:else}
-					<i>“{heard_excerpt(look.heard)}”</i>
-				{/if}
-				{#if look.heard.length > HEARD_EXCERPT}
-					<button class="quiet act" on:click={() => (heard_open = !heard_open)}
-						>{heard_open ? "less" : "all of it"}</button
-					>
-				{/if}
-			</dd>
-		{/if}
-		{#if used_by?.named.length || used_by?.more}
-			<dt>Used by</dt>
-			<dd>
-				{#each used_by.named as n, i (n.id)}{i ? ", " : ""}{#if n.title}<a
-							href={app_href("chunk", `/app/edit/${n.id}`)}>“{n.title}”</a
-						>{:else}a note you can't see{/if}{/each}{used_tail}
-			</dd>
-		{/if}
-		{#if spots.length > 1}
-			<dt>Also at</dt>
-			<dd>
-				{#each spots.slice(1) as sp (sp.entry)}
-					<div><a href={at(spot_path(sp))} on:click={close}>{spot_label(sp)}</a></div>
-				{/each}
-			</dd>
-		{/if}
-		{#each facts as [fact, value] (fact)}
-			<dt>{fact}</dt>
-			<dd>{value}</dd>
-		{/each}
-	</dl>
-
-	<!-- The workbench: dev-facing, so it whispers -->
-	<dl class="lines dev">
-		<dt>Id</dt>
-		<dd><code>{media.id}</code></dd>
-		<dt>Builds</dt>
-		<dd>
-			<details>
-				<summary
-					><span class="dot" class:bad={builds.failed} />{builds.list.length} built · {builds.hits}
-					hits</summary
-				>
-				{#each builds.list as v (v.key)}
-					<div class="build">
-						<code>{v.key}</code>
-						{v.meta.type}
-						{#if v.error}
-							<b class="failed" title={v.error}>Failed ⚠️</b>
-						{:else}
-							<b>{v.time.toFixed(1)}s {bytes_to_pretty(v.meta.size)}</b>
-							<small>{v.count} hits</small>
-						{/if}
-					</div>
-				{:else}
-					<div>No conversions yet.</div>
-				{/each}
-				<div class="hash">hash <code>{media.meta.hash}</code></div>
-				{#if !media.meta?.probe}
-					<small class="hint"
-						>Not probed yet — legacy uploads are swept in the background, and anything
-						served from here heals at its first conversion.</small
-					>
-				{/if}
-			</details>
-		</dd>
-		<dt>Transform</dt>
-		<dd>
-			{#if transform_open || query}
-				<form class="field" on:submit|preventDefault={apply}>
-					<input
-						bind:value={typed}
-						on:input={on_typed}
-						on:blur={apply}
-						placeholder="max=800x&type=auto"
-						use:focus
-						on:keydown={esc(leave_transform)}
-					/>
-				</form>
-				<small class="hint">
-					Changes the stage — and what Copy link carries. Try <code>max=800x</code>,
-					<code>crop=800x600+10+20</code>, <code>ss=50%</code>, <code>cut=10-20</code>,
-					<code>page=2</code>.
-				</small>
-			{:else}
-				<button class="quiet act" on:click={() => (transform_open = true)}>Set one</button>
-			{/if}
-		</dd>
-	</dl>
-
-	<!-- Last: the state you can flip, and the two ways out -->
-	<div class="bar">
-		<button
-			class:on={media.shared}
-			title={media.shared
-				? "Anyone with the link can view — click to make it yours alone"
-				: "Yours alone — copying the link shares it; click to share now"}
-			on:click={() => share(!media.shared)}
-		>
-			<span class="dot" />{media.shared ? "Link is live" : "Private"}
-		</button>
-		<button
-			title="Copy a link to this view{query ? ', transform included' : ''} — copying also turns sharing on"
-			on:click={copy_link}>Copy link</button
-		>
-		<a
-			href="/media/media/{media.id}?raw=true"
-			download={media.name || media.id}
-			title="The original file, exactly as uploaded">Download</a
-		>
+		<!-- Last: the state you can flip, and the two ways out -->
+		<div class="bar">
+			<button
+				class:on={media.shared}
+				title={media.shared
+					? "Anyone with the link can view — click to make it yours alone"
+					: "Yours alone — copying the link shares it; click to share now"}
+				on:click={() => share(!media.shared)}
+			>
+				<span class="dot" />{media.shared ? "Link is live" : "Private"}
+			</button>
+			<button
+				title="Copy a link to this view{query ? ', transform included' : ''} — copying also turns sharing on"
+				on:click={copy_link}>Copy link</button
+			>
+			<a
+				href="/media/media/{media.id}?raw=true"
+				download={media.name || media.id}
+				title="The original file, exactly as uploaded">Download</a
+			>
+		</div>
 	</div>
 </aside>
 
@@ -440,9 +442,15 @@
 		font-size: 0.9em;
 		line-height: 1.4;
 		color: var(--text-main);
-		transition: opacity 0.12s ease;
 	}
-	.inspector.stale {
+	/* The facts turn, the room doesn't: only the lines fade — in once the
+	   picture has landed, out while they still belong to the last one — so
+	   the column's black and the sheet's glass never blink between two
+	   inspectors. */
+	.facts {
+		transition: opacity 0.2s ease;
+	}
+	.facts.stale {
 		opacity: 0;
 		pointer-events: none;
 	}

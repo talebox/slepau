@@ -181,6 +181,28 @@
 		if (e.key === "ArrowLeft") go(-1)
 		else if (e.key === "ArrowRight") go(1)
 	}
+	// A swipe across the stage walks too — the phone has no arrow keys.
+	// Judged at the lift, not while moving: mostly sideways and far enough.
+	// Not from a player's controls or the scrub's bar, whose drags are their
+	// own; and a second finger is a pinch, not a swipe.
+	let touch
+	function on_touch_start(e) {
+		const t = e.touches[0]
+		touch =
+			e.touches.length === 1 && !e.target.closest("video, audio, .bar")
+				? { x: t.clientX, y: t.clientY }
+				: undefined
+	}
+	function on_touch_end(e) {
+		const from = touch
+		touch = undefined
+		if (!from || !can_walk) return
+		const t = e.changedTouches[0]
+		const dx = t.clientX - from.x
+		const dy = t.clientY - from.y
+		if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+		go(dx < 0 ? 1 : -1)
+	}
 
 	// The name is typed in place. The input isn't bound: while you type, it
 	// is the truth — the debounced patch's own reply would otherwise snap the
@@ -211,7 +233,13 @@
 	     avoid. The house default until this lightbox names its own bare corner. -->
 	<Takeover />
 	<div class="lightbox">
-		<div class="stage" on:click={(e) => e.target === e.currentTarget && close()}>
+		<div
+			class="stage"
+			on:click={(e) => e.target === e.currentTarget && close()}
+			on:touchstart|passive={on_touch_start}
+			on:touchend={on_touch_end}
+			on:touchcancel={() => (touch = undefined)}
+		>
 			<div class="stage-media">
 				<!-- Scrub previews only here: minting a storyboard sheet is a
 				     transform, so it needs an account — the owner builds it by

@@ -207,6 +207,62 @@ body {
   }
 }
 
+/* The darkroom: a room that keeps its lights down in *both* themes, for an
+   island where the pictures are the only bright thing (media). It is the
+   dark theme above with its four grounds at half their lightness — the same
+   tilt (--h), the same ink, the same metal — and nothing of the light theme:
+   a page that halved its ground would keep its dark text and drown it, so a
+   room can only get darker by going dark first. Keep it in step with the
+   block above; only the grounds differ.
+
+   Worn like the tilt, on the element that re-runs the palette: the shell
+   writes it on <body> for an island that asks (`dark` in `@stores/registry`,
+   set by `mount_island`), an app's own door writes it on its <body> in the
+   html, and the shell's cover pins it for a crossing *out* of one
+   (`@stores/cover`, `Shell.svelte`) so the leaving ground stays dark until
+   the arrival is under it. Same weight as `.hue-scope`, later, so it wins. */
+.darkroom {
+  color-scheme: dark;
+  --background-body: oklch(0.135 var(--c-bg) var(--h));
+  --background: oklch(0.115 var(--c-bg) var(--h));
+  --background-alt: oklch(0.125 var(--c-bg) var(--h));
+  --veil: oklch(0.1 calc(var(--c-bg) * 2) var(--h) / 0.76);
+  --serration: oklch(0.72 0.15 var(--h));
+  --selection: oklch(0.5 calc(var(--c-acc) * 0.7) var(--h));
+  --text-main: oklch(0.87 calc(var(--c-bg) * 0.5) var(--h));
+  --text-bright: oklch(0.98 calc(var(--c-bg) * 0.3) var(--h));
+  --text-muted: oklch(0.68 var(--c-bg) var(--h));
+  --links: oklch(0.72 var(--c-acc) var(--h));
+  --focus: oklch(0.68 var(--c-acc) var(--h) / 0.67);
+  --border: oklch(0.45 var(--c-bg) var(--h));
+  --code: oklch(0.8 var(--c-acc) var(--h));
+  --animation-duration: 0.1s;
+  --button-base: oklch(0.33 var(--c-btn) var(--h));
+  --button-hover: oklch(0.4 var(--c-btn) var(--h));
+  --scrollbar-thumb: oklch(0.35 var(--c-bg) var(--h));
+  --scrollbar-thumb-hover: oklch(0.3 var(--c-btn) var(--h));
+  --form-placeholder: oklch(0.6 var(--c-bg) var(--h));
+  --form-text: oklch(0.95 calc(var(--c-bg) * 0.3) var(--h));
+  --variable: #d941e2;
+  --highlight: #efdb43;
+  --tone-ok: oklch(0.72 0.15 150);
+  --tone-warn: oklch(0.72 0.15 85);
+  --tone-bad: oklch(0.72 0.15 25);
+  --paint-l: 0.72;
+  --rim-l: 0.3;
+  --rim-cm: 0.3;
+  --etch-floor-d: 0.12;
+  --etch-d: 0.31;
+  --etch-cm: 0.7;
+  --grain-d: 0.1;
+  --grain-w: 0.5;
+  --sel-l: 0.68;
+  --sel-cm: 1.0;
+  --hov-l: 0.3;
+  --hov-cm: 0.65;
+  --select-arrow: url("data:image/svg+xml;charset=utf-8,%3C?xml version='1.0' encoding='utf-8'?%3E %3Csvg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' height='62.5' width='116.9' fill='%23efefef'%3E %3Cpath d='M115.3,1.6 C113.7,0 111.1,0 109.5,1.6 L58.5,52.7 L7.4,1.6 C5.8,0 3.2,0 1.6,1.6 C0,3.2 0,5.8 1.6,7.4 L55.5,61.3 C56.3,62.1 57.3,62.5 58.4,62.5 C59.4,62.5 60.5,62.1 61.3,61.3 L115.2,7.4 C116.9,5.8 116.9,3.2 115.3,1.6Z'/%3E %3C/svg%3E");
+}
+
 /* Scrollbars: not furniture.
 
    Every scroller here is inside a room the shell already framed — an

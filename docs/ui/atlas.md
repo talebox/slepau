@@ -163,9 +163,9 @@ Routes:
 - `BASE` → All
 
 Always on (root + everything every screen drags in):
-- Details.svelte — socket: `media/{_id}`
+- Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
 - Index.svelte — gate: logged_in · socket: `tasks`
-- Inspector.svelte — http: `GET /lanli/about`, `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /media/media/{media.id}` · links: `/media/media/{media.id}?raw=true`, `/app/chunk/edit/{n.id}`
+- Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /media/media/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/media/media/{media.id}?raw=true`
 - store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`

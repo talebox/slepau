@@ -1,6 +1,8 @@
 <script>
+	import { onMount } from "svelte"
+	import Takeover from "@comps/Takeover.svelte"
 	import {
-		messages, busy, busy_ids, error, send, stop, new_chat, switch_chat, delete_chat,
+		messages, busy, error, send, stop, new_chat, switch_chat, delete_chat, rename_chat,
 		conversations, current_id, sidebar_open,
 		thinking, thinking_changed, set_thinking,
 	} from "./store.js"
@@ -15,8 +17,20 @@
 
 	const thinking_labels = { off: "Off", high: "High", max: "Max" }
 
+	// Narrow, the sidebar is a drawer over the chat — a takeover, so the
+	// corner gear steps aside (docs/ui/chrome.md). Wide, it is a column
+	// beside it: furniture, which pays the notch like everything else.
+	const mq = typeof window !== "undefined" ? window.matchMedia("(max-width: 40rem)") : null
+	let narrow = mq?.matches ?? false
+	onMount(() => {
+		const on = (e) => (narrow = e.matches)
+		mq?.addEventListener("change", on)
+		return () => mq?.removeEventListener("change", on)
+	})
+
 	function submit() {
-		const text = input
+		// Trimmed: the box stores it that way (a markdown line).
+		const text = input.trim()
 		input = ""
 		if (input_el) input_el.style.height = ""
 		send(text)
@@ -29,20 +43,84 @@
 		}
 	}
 
+	// ── The drawer ────────────────────────────────────────────────────
 	function conv_title(c) {
 		return c.title || "New chat"
 	}
 
-	function time_ago(ts) {
-		if (!ts) return ""
-		const min = Math.floor((Date.now() - ts) / 60000)
-		if (min < 1) return "now"
-		if (min < 60) return `${min}m`
-		const hr = Math.floor(min / 60)
-		if (hr < 24) return `${hr}h`
-		const day = Math.floor(hr / 24)
-		if (day < 7) return `${day}d`
-		return `${Math.floor(day / 7)}w`
+	/** Newest first, under the day it was last touched. */
+	function group_by_day(list) {
+		const now = new Date()
+		const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+		const day = 86400000
+		const since = [
+			["Today", today],
+			["Yesterday", today - day],
+			["This week", today - 6 * day],
+			["This month", today - 30 * day],
+		]
+		const groups = new Map()
+		for (const c of list) {
+			const t = c.updated || 0
+			const label = since.find(([, from]) => t >= from)?.[0] ?? "Earlier"
+			if (!groups.has(label)) groups.set(label, [])
+			groups.get(label).push(c)
+		}
+		return [...groups].map(([label, items]) => ({ label, items }))
+	}
+	$: groups = group_by_day($conversations)
+
+	function open(id) {
+		switch_chat(id)
+		if (narrow) sidebar_open.set(false)
+	}
+
+	function start_new() {
+		new_chat()
+		if (narrow) sidebar_open.set(false)
+	}
+
+	/** The row being renamed, and the name as typed. */
+	let renaming = null
+	let rename_text = ""
+	/** The row asking "delete this?" */
+	let confirming = null
+
+	function start_rename(conv) {
+		confirming = null
+		renaming = conv.id
+		rename_text = conv.title || ""
+	}
+
+	function finish_rename() {
+		const id = renaming
+		renaming = null
+		if (id) rename_chat(id, rename_text)
+	}
+
+	function rename_key(e) {
+		e.stopPropagation()
+		if (e.key === "Enter") {
+			e.preventDefault()
+			finish_rename()
+		} else if (e.key === "Escape") {
+			renaming = null
+		}
+	}
+
+	function ask_delete(conv) {
+		renaming = null
+		confirming = conv.id
+	}
+
+	function confirm_delete(id) {
+		confirming = null
+		delete_chat(id)
+	}
+
+	const select_all = (el) => {
+		el.focus()
+		el.select()
 	}
 
 	// Index of the last assistant message — pending dots / reasoning auto-open
@@ -60,41 +138,76 @@
      the sheet can ride along into the shell without touching the chrome. -->
 <main class="tavla">
 	{#if $sidebar_open}
-		<button class="sidebar-backdrop" on:click={() => sidebar_open.set(false)} aria-label="Close sidebar"></button>
-		<aside class="sidebar">
-			<button class="new-chat-btn" on:click={new_chat}>+ New chat</button>
-			<div class="conv-list">
-				{#each $conversations as conv (conv.id)}
-					<div
-						class="conv-item"
-						role="button"
-						tabindex="0"
-						class:active={conv.id === $current_id}
-						on:click={() => { switch_chat(conv.id); if (window.innerWidth <= 640) sidebar_open.set(false); }}
-						on:keydown={(e) => e.key === "Enter" && switch_chat(conv.id)}
-					>
-						{#if $busy_ids.has(conv.id)}
-							<span class="conv-spinner" />
-						{/if}
-						<span class="conv-title">{conv_title(conv)}</span>
-						{#if conv.updated}
-							<span class="conv-time">{time_ago(conv.updated)}</span>
-						{/if}
-						<button
-							class="conv-delete"
-							on:click|stopPropagation={() => delete_chat(conv.id)}
-							title="Delete"
-						>✕</button>
-					</div>
-				{/each}
+		{#if narrow}
+			<Takeover />
+			<button class="sidebar-backdrop" on:click={() => sidebar_open.set(false)} aria-label="Close the drawer"></button>
+		{/if}
+		<!-- The notch classes only when it stands beside the chat: a takeover
+		     must not wear them (there is no gear in front of it to dodge). -->
+		<aside class="sidebar" class:serration-pad={!narrow} class:drawer={narrow}>
+			<div class="sidebar-top" class:notch-clear={!narrow}>
+				<button class="new-chat-btn" on:click={start_new}>+ New chat</button>
+				{#if narrow}
+					<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
+				{/if}
 			</div>
+			<nav class="conv-list">
+				{#if !$conversations.length}
+					<p class="conv-empty">Nothing yet. Ask something.</p>
+				{/if}
+				{#each groups as g (g.label)}
+					<h3 class="conv-group">{g.label}</h3>
+					{#each g.items as conv (conv.id)}
+						<div
+							class="conv-item"
+							role="button"
+							tabindex="0"
+							class:active={conv.id === $current_id}
+							class:confirming={confirming === conv.id}
+							on:click={() => open(conv.id)}
+							on:keydown={(e) => e.key === "Enter" && open(conv.id)}
+						>
+							{#if conv.running}
+								<span class="conv-spinner" />
+							{/if}
+							{#if renaming === conv.id}
+								<input
+									class="conv-rename"
+									bind:value={rename_text}
+									use:select_all
+									maxlength="80"
+									placeholder={conv_title(conv)}
+									on:keydown={rename_key}
+									on:blur={finish_rename}
+									on:click|stopPropagation
+								/>
+							{:else if confirming === conv.id}
+								<span class="conv-title">Delete this chat?</span>
+								<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
+								<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
+							{:else}
+								<span class="conv-title">{conv_title(conv)}</span>
+								<span class="conv-acts">
+									<button
+										class="conv-act"
+										title={conv.running ? "Still answering" : "Rename"}
+										disabled={conv.running}
+										on:click|stopPropagation={() => start_rename(conv)}
+									>✎</button>
+									<button class="conv-act" title="Delete" on:click|stopPropagation={() => ask_delete(conv)}>✕</button>
+								</span>
+							{/if}
+						</div>
+					{/each}
+				{/each}
+			</nav>
 		</aside>
 	{/if}
 
 	<div class="chat-area">
-		<header>
-			<div class="header-left">
-				<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Toggle sidebar">☰</button>
+		<header class="serration-pad">
+			<div class="header-left notch-clear">
+				<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
 				<h1>Tavla</h1>
 			</div>
 			<div class="header-right">
@@ -130,7 +243,10 @@
 				</div>
 			{/if}
 
-			{#each $messages as msg, i}
+			<!-- Keyed by the box's node, or the local key of what this page sent
+			     and is still waiting on: the live answer takes its node at
+			     `turn_end`, so the view's copy steps into the same component. -->
+			{#each $messages as msg, i (msg.node ?? msg.key ?? i)}
 				{#if msg.role === "user"}
 					<UserMessage {msg} />
 				{:else}

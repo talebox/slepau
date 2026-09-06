@@ -24,7 +24,12 @@ main.tavla {
 	width: 100%;
 	overflow: hidden;
 
-// ── Sidebar ────────────────────────────────────────────────────────
+// ── The drawer ─────────────────────────────────────────────────────
+// Wide it is a column beside the chat — furniture, so it pays the notch
+// (docs/ui/chrome.md): `.serration-pad` on the aside, `.notch-clear` on its
+// first row, which sits in the corner the gear owns. Narrow it slides over
+// the chat as a takeover (App.svelte mounts `Takeover`), wears neither, and
+// pads the top itself.
 .sidebar-backdrop {
 	display: none;
 }
@@ -37,19 +42,32 @@ main.tavla {
 	border-right: 1px solid var(--border, #526980);
 	background: var(--background-alt, #1a242f);
 	overflow: hidden;
+	--serration-gap: 0.4rem;
+	// the first row already stands its own padding in from the edge
+	--notch-inset: 0.6rem;
+
+	.sidebar-top {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		padding: 0.4rem 0.6rem 0.3rem;
+	}
 
 	.new-chat-btn {
-		margin: 0.6rem;
-		padding: 0.5rem 0.8rem;
+		flex: 1;
+		margin: 0;
+		padding: 0.45rem 0.8rem;
 		border-radius: 0.4rem;
 		font-size: 0.85rem;
 		text-align: left;
 		cursor: pointer;
 		background: transparent;
-		border: none;
+		border: 1px solid var(--border, #526980);
 		color: inherit;
+		opacity: 0.85;
 
 		&:hover {
+			opacity: 1;
 			background: var(--background-body, #202b38);
 		}
 	}
@@ -57,26 +75,44 @@ main.tavla {
 	.conv-list {
 		flex: 1;
 		overflow-y: auto;
-		padding: 0 0.4rem 0.4rem;
+		padding: 0 0.4rem 0.6rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.15rem;
+		gap: 0.1rem;
 		scrollbar-width: thin;
 		scrollbar-color: var(--border, #526980) transparent;
+	}
+
+	.conv-group {
+		margin: 0.7rem 0.5rem 0.2rem;
+		font-size: 0.68rem;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		opacity: 0.45;
+	}
+
+	.conv-empty {
+		margin: 0.6rem 0.5rem;
+		font-size: 0.85rem;
+		opacity: 0.5;
 	}
 
 	.conv-item {
 		display: flex;
 		align-items: center;
 		gap: 0.3rem;
-		padding: 0.4rem 0.5rem;
+		min-height: 2rem;
+		box-sizing: border-box;
+		padding: 0.3rem 0.3rem 0.3rem 0.5rem;
 		border-radius: 0.3rem;
 		cursor: pointer;
 		font-size: 0.85rem;
-		opacity: 0.7;
+		opacity: 0.75;
 		transition: opacity 0.1s ease, background 0.1s ease;
 
-		&:hover {
+		&:hover,
+		&:focus-visible {
 			opacity: 1;
 			background: var(--background-body, #202b38);
 		}
@@ -85,6 +121,12 @@ main.tavla {
 			opacity: 1;
 			background: var(--background-body, #202b38);
 			font-weight: 600;
+		}
+
+		&.confirming {
+			opacity: 1;
+			background: var(--background-body, #202b38);
+			font-weight: 400;
 		}
 
 		.conv-spinner {
@@ -105,41 +147,89 @@ main.tavla {
 			text-overflow: ellipsis;
 		}
 
-		.conv-time {
+		// Rename and delete: on hover, on focus, and on the open row for
+		// fingers that can't hover.
+		.conv-acts {
+			display: flex;
 			flex-shrink: 0;
-			font-size: 0.7rem;
-			opacity: 0.5;
-			white-space: nowrap;
+			gap: 0.1rem;
+			opacity: 0;
+			transition: opacity 0.1s ease;
 		}
 
-		.conv-delete {
-			flex-shrink: 0;
-			background: none;
-			border: none;
-			color: inherit;
-			opacity: 0;
-			font-size: 0.75rem;
-			padding: 0;
-			margin: 0;
-			border-radius: 0.2rem;
-			cursor: pointer;
-			line-height: 1;
+		&:hover .conv-acts,
+		&:focus-within .conv-acts {
+			opacity: 1;
+		}
 
-			&:hover {
-				opacity: 1;
-				background: none;
-			}
+		.conv-rename {
+			flex: 1;
+			min-width: 0;
+			margin: 0;
+			padding: 0.15rem 0.35rem;
+			font: inherit;
+			font-size: 0.85rem;
+			font-weight: 400;
+			color: inherit;
+			background: var(--background-body, #202b38);
+			border: 1px solid #d0a34c;
+			border-radius: 0.25rem;
+			outline: none;
+		}
+	}
+
+	.conv-act {
+		flex-shrink: 0;
+		margin: 0;
+		padding: 0.15rem 0.35rem;
+		font-size: 0.8rem;
+		line-height: 1;
+		color: inherit;
+		background: none;
+		border: none;
+		border-radius: 0.2rem;
+		cursor: pointer;
+		opacity: 0.6;
+
+		&:hover:not(:disabled) {
+			opacity: 1;
+			background: var(--background-alt, #1a242f);
+		}
+
+		&:active {
+			transform: none;
+		}
+
+		&:disabled {
+			opacity: 0.25;
+			cursor: default;
+		}
+
+		&.yes {
+			color: #e0605c;
+			font-weight: 600;
+			opacity: 1;
+		}
+
+		&.close {
+			font-size: 1rem;
+			padding: 0.35rem 0.5rem;
+		}
+	}
+
+	@media (hover: none) {
+		.conv-item.active .conv-acts {
+			opacity: 1;
 		}
 	}
 
 	@media (max-width: 40rem) {
 		position: absolute;
-		top: 0;
-		left: 0;
-		bottom: 0;
+		inset: 0 auto 0 0;
 		z-index: 100;
-		width: 80%;
-		max-width: 15rem;
+		width: min(82%, 18rem);
+		padding-top: calc(0.4rem + env(safe-area-inset-top, 0px));
+		box-shadow: 0.5rem 0 2rem rgba(0, 0, 0, 0.35);
 	}
 }
 
@@ -149,17 +239,21 @@ main.tavla {
 	@media (max-width: 40rem) {
 		display: block;
 		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
-		bottom: 0;
+		inset: 0;
 		background: rgba(0, 0, 0, 0.5);
 		z-index: 99;
 		cursor: default;
 		border: none;
+		margin: 0;
+		padding: 0;
+		border-radius: 0;
 
 		&:hover {
 			background: rgba(0, 0, 0, 0.5);
+		}
+
+		&:active {
+			transform: none;
 		}
 	}
 }
@@ -173,7 +267,11 @@ main.tavla {
 	min-width: 0;
 }
 
-// Slim floating header
+// Slim floating header. `.serration-pad` owns its top (the gap is ours, and
+// carries the phone's safe area); `.notch-clear` on the left group keeps the
+// ☰ out of the corner. The column is centred, so it tells the notch how far
+// from the viewport's edge it already stands — the sidebar's width when one
+// is beside it.
 header {
 	display: flex;
 	align-items: center;
@@ -181,8 +279,11 @@ header {
 	max-width: $column;
 	width: 100%;
 	margin: 0 auto;
-	padding: calc(0.6rem + env(safe-area-inset-top, 0px)) 1rem 0.6rem;
+	padding-inline: 1rem;
+	padding-bottom: 0.6rem;
 	box-sizing: border-box;
+	--serration-gap: calc(0.6rem + env(safe-area-inset-top, 0px));
+	--notch-inset: calc(max(0px, (100vw - #{$column}) / 2) + 1rem);
 
 	h1 {
 		margin: 0;
@@ -206,9 +307,9 @@ header {
 		}
 
 		&.icon {
-		padding: 0.3rem 0.5rem;
-		font-size: 1rem;
-		line-height: 1;
+			padding: 0.3rem 0.5rem;
+			font-size: 1rem;
+			line-height: 1;
 		}
 	}
 
@@ -245,6 +346,15 @@ header {
 			border-color: #d0a34c;
 			opacity: 1;
 		}
+	}
+}
+
+.sidebar + .chat-area header {
+	--notch-inset: calc(15rem + max(0px, (100vw - 15rem - #{$column}) / 2) + 1rem);
+
+	// the drawer is over the chat, not beside it: the header is at the edge
+	@media (max-width: 40rem) {
+		--notch-inset: 1rem;
 	}
 }
 

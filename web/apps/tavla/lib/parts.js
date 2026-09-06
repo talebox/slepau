@@ -1,5 +1,5 @@
 /**
- * Assistant message assembly from stream events.
+ * Assistant message assembly from a turn's events.
  *
  * Assistant `parts` preserve arrival order (text → tools → text …):
  *   { kind: "text" | "reasoning", text, full, segs }
@@ -48,67 +48,65 @@ export function has_running_tool(msg) {
 }
 
 /**
- * Fold one SSE event into the assistant message.
+ * Fold one turn event into the assistant message. `event` is the kind
+ * ("message" for an OpenAI delta chunk), `data` its payload — an object off
+ * the socket, or the same as a JSON string.
  * `reveal` (lib/reveal.js) paces the display of appended text.
  */
 export function handle_event(asst, { event, data }, reveal) {
-	if (data === "[DONE]") return
+	let d = data
+	if (typeof d === "string") {
+		try {
+			d = JSON.parse(d)
+		} catch {
+			return
+		}
+	}
+	if (!d || typeof d !== "object") return
 
 	if (event === "tool_start") {
-		try {
-			const { calls } = JSON.parse(data)
-			remove_preparing(asst)
-			const part = tools_part(asst)
-			for (const c of calls) part.tools.push({ ...c, result: null, done: false, _open: true })
-		} catch {}
+		remove_preparing(asst)
+		const part = tools_part(asst)
+		for (const c of d.calls || []) part.tools.push({ ...c, result: null, done: false, _open: true })
 		return
 	}
 
 	if (event === "tool_result") {
-		try {
-			const r = JSON.parse(data)
-			const tool = all_tools(asst).find((t) => t.id === r.id && !t.done)
-			if (tool) {
-				tool.result = r.result
-				tool.done = true
-				tool._open = false
-			}
-		} catch {}
+		const tool = all_tools(asst).find((t) => t.id === d.id && !t.done)
+		if (tool) {
+			tool.result = d.result
+			tool.done = true
+			tool._open = false
+		}
 		return
 	}
 
 	if (event === "tool_progress") {
-		try {
-			const r = JSON.parse(data)
-			const tool = all_tools(asst).find((t) => t.id === r.id && !t.done)
-			if (tool) {
-				if (!tool.progress) tool.progress = []
-				tool.progress.push(r.data)
-			}
-		} catch {}
+		const tool = all_tools(asst).find((t) => t.id === d.id && !t.done)
+		if (tool) {
+			if (!tool.progress) tool.progress = []
+			tool.progress.push(d.data)
+		}
 		return
 	}
 
-	// Default: OpenAI stream chunk
-	try {
-		const chunk = JSON.parse(data)
-		const delta = chunk.choices?.[0]?.delta
-		if (!delta) return
-		if (delta.content) {
-			asst.content += delta.content
-			append_text(asst, "text", delta.content, reveal)
+	// Default: OpenAI delta chunk
+	const delta = d.choices?.[0]?.delta
+	if (!delta) return
+	if (delta.content) {
+		asst.content += delta.content
+		append_text(asst, "text", delta.content, reveal)
+	}
+	if (delta.reasoning_content) {
+		// The "[Using tools: …]" announcement is meant for generic OpenAI
+		// clients; we turn it into placeholder chips instead of reasoning text.
+		const using = /^\s*\[Using tools: ([^\]]*)\]\s*$/.exec(delta.reasoning_content)
+		if (using) {
+			const part = tools_part(asst)
+			for (const name of using[1].split(",").map((s) => s.trim()).filter(Boolean))
+				part.tools.push({ name, arguments: "", result: null, done: false, preparing: true })
+		} else {
+			append_text(asst, "reasoning", delta.reasoning_content, reveal)
 		}
-		if (delta.reasoning_content) {
-			// The "[Using tools: …]" announcement is meant for generic OpenAI
-			// clients; we turn it into placeholder chips instead of reasoning text.
-			const using = /^\s*\[Using tools: ([^\]]*)\]\s*$/.exec(delta.reasoning_content)
-			if (using) {
-				const part = tools_part(asst)
-				for (const name of using[1].split(",").map((s) => s.trim()).filter(Boolean))
-					part.tools.push({ name, arguments: "", result: null, done: false, preparing: true })
-			} else {
-				append_text(asst, "reasoning", delta.reasoning_content, reveal)
-			}
-		}
-	} catch {}
+	}
 }

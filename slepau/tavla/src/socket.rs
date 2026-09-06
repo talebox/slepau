@@ -10,13 +10,18 @@
 //!   it stops at the node the turn continues from and says `running`; the
 //!   rest is the live stream (`GET /conversations/<id>/turn`).
 //! - `turns` → `[ { conversation, anchor } ]`, what's answering right now.
+//! - `turns/<id>` → the running turn's log so far (`turns::Snapshot`:
+//!   `{ events, next, done }`); `{ events: [], next: 0, done: true }` when
+//!   nothing is answering there.
 //! - `user` → `{ effort }`, the default new chats start at.
 //!
-//! Tokens still ride SSE on the chat endpoint: the socket carries pings and
-//! views, like every other island's. The pings — `conversations`,
-//! `conversations/<id>` on every save, `turns` when one starts or ends,
-//! `user` when the default changes — are sent through [`ping`], scoped to
-//! the one user they concern.
+//! The pings — `conversations`, `conversations/<id>` on every save, `turns`
+//! when one starts or ends, `user` when the default changes — are sent
+//! through [`ping`], scoped to the one user they concern. A running turn's
+//! events ride the same socket through [`broadcast`]: one `turns/<id>`
+//! message per event, `{ i, event?, data }` with `i` its index in the log,
+//! so a device that sees a gap re-requests the snapshot. Plain OpenAI
+//! clients still get the same events as SSE on the chat endpoint.
 
 use std::{
 	collections::HashSet,
@@ -39,7 +44,7 @@ use crate::{
 	conversation::{list_conversations, load_conversation, view},
 	serve::AppState,
 	settings,
-	turns::Turns,
+	turns::{Snapshot, Turns},
 };
 
 static SENDER: OnceLock<ResourceSender> = OnceLock::new();
@@ -54,6 +59,16 @@ pub fn ping(user: &str, resource: &str) {
 	if let Some(tx) = SENDER.get() {
 		let users: HashSet<String> = HashSet::from([user.to_string()]);
 		tx.send(ResourceMessage::from((resource, users))).ok();
+	}
+}
+
+/// Hand `user`'s devices `value` under `resource` outright — no
+/// re-request. A no-op with nobody to send to, like [`ping`].
+pub fn broadcast(user: &str, resource: &str, value: &impl serde::Serialize) {
+	if let Some(tx) = SENDER.get() {
+		let users: HashSet<String> = HashSet::from([user.to_string()]);
+		tx.send(ResourceMessage::from((resource, users, value)))
+			.ok();
 	}
 }
 
@@ -120,6 +135,16 @@ pub fn dispatch(
 			view::transcript(&tree, running.as_ref().map(|t| t.anchor.as_deref()));
 		return Ok(Some((&transcript).into()));
 	}
+	if let Some(id) = resource.strip_prefix("turns/") {
+		if !valid_id(id) {
+			return Err("That isn't a conversation id".to_string());
+		}
+		let snapshot = turns
+			.get(user, id)
+			.map(|t| t.snapshot())
+			.unwrap_or_else(Snapshot::empty);
+		return Ok(Some((&snapshot).into()));
+	}
 	if resource == "turns" {
 		return Ok(Some((&turns.running(user)).into()));
 	}
@@ -167,6 +192,52 @@ mod tests {
 		assert!(dispatch(msg("nope"), &turns, "anna").is_err());
 		assert!(dispatch(msg("conversations/../x"), &turns, "anna").is_err());
 		assert!(dispatch(msg("conversations/zzzzz_zzzzz"), &turns, "anna").is_err());
+	}
+
+	#[test]
+	fn a_turn_answers_with_its_log_so_far() {
+		let turns = Turns::new();
+		// Nothing running: an empty log that is over.
+		let r = dispatch(msg("turns/babab_dabab"), &turns, "anna")
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&r),
+			serde_json::json!({ "events": [], "next": 0, "done": true })
+		);
+
+		let turn = turns
+			.start("anna", "babab_dabab", Some("babab".into()))
+			.unwrap();
+		turn.emit(crate::turns::TurnEvent {
+			event: Some("anchor".into()),
+			data: serde_json::json!({ "conversation": "babab_dabab", "node": "babab" }),
+		});
+		turn.emit(crate::turns::TurnEvent {
+			event: None,
+			data: serde_json::json!({ "choices": [{ "delta": { "content": "hi" } }] }),
+		});
+		let r = dispatch(msg("turns/babab_dabab"), &turns, "anna")
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["next"], 2);
+		assert_eq!(v["done"], false);
+		assert_eq!(v["events"][0]["event"], "anchor");
+		assert_eq!(v["events"][0]["data"]["node"], "babab");
+		assert!(v["events"][1].get("event").is_none());
+		assert_eq!(
+			v["events"][1]["data"]["choices"][0]["delta"]["content"],
+			"hi"
+		);
+
+		// Another user's socket sees nothing of it.
+		let r = dispatch(msg("turns/babab_dabab"), &turns, "bo")
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r)["done"], true);
+
+		assert!(dispatch(msg("turns/../x"), &turns, "anna").is_err());
 	}
 
 	#[test]

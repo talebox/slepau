@@ -440,14 +440,18 @@ fn test_persistence_with_metrics() {
 	let m1 = make_msg(Role::User, Some("hello"));
 	tree.add_node(None, m1.clone());
 
-	// 2. Save
-	save_conversation("tester", &tree).expect("Save failed");
+	// 2. Save: each one is a new version
+	save_conversation("tester", &mut tree).expect("Save failed");
+	assert_eq!(tree.metrics.seq, 1);
+	save_conversation("tester", &mut tree).expect("Save failed");
+	assert_eq!(tree.metrics.seq, 2);
 
 	// 3. Load via manager
 	let loaded = load_conversation("tester", "persist_test").expect("Load failed");
 
 	// 4. Verify
 	assert_eq!(loaded.id, "persist_test");
+	assert_eq!(loaded.metrics.seq, 2);
 	assert_eq!(loaded.metrics.from.as_deref(), Some("1.2.3.4 + TestAgent"));
 	assert_eq!(loaded.nodes.len(), 1);
 	assert_eq!(loaded.nodes[0].message.content.as_deref(), Some("hello"));
@@ -473,7 +477,7 @@ fn test_get_or_create_conversation_matching() {
 	let m_user = make_msg(Role::User, Some(init_msg));
 	tree.add_node(None, m_user);
 
-	save_conversation("tester", &tree).unwrap();
+	save_conversation("tester", &mut tree).unwrap();
 
 	// Call again - should load the same tree
 	let tree2 = get_or_create_conversation("tester", ip, init_msg, None);

@@ -51,6 +51,15 @@ pub fn proquint_to_u16(s: &str) -> Option<u16> {
 	Some(val)
 }
 
+/// Is `s` an 11-character proquint (`xxxxx_xxxxx`) — the shape of a
+/// conversation id, whoever minted it?
+pub fn is_u32_proquint(s: &str) -> bool {
+	let Some((high, low)) = s.split_once('_') else {
+		return false;
+	};
+	proquint_to_u16(high).is_some() && proquint_to_u16(low).is_some()
+}
+
 fn consonant_index(c: char) -> Option<u8> {
 	CONSONANTS
 		.iter()
@@ -143,5 +152,17 @@ mod tests {
 		// u16_to_proquint(1) = "babad" (since 1 only sets the last consonant bit)
 		let pq = u32_to_proquint(0x00010000);
 		assert_eq!(pq, "babad_babab");
+	}
+
+	#[test]
+	fn test_is_u32_proquint() {
+		assert!(is_u32_proquint("babab_babab"));
+		assert!(is_u32_proquint(&u32_to_proquint(0xDEADBEEF)));
+		assert!(!is_u32_proquint("babab"));
+		assert!(!is_u32_proquint("babab-babab"));
+		assert!(!is_u32_proquint("babab_xxxxx"));
+		assert!(!is_u32_proquint("babab_babab_babab"));
+		assert!(!is_u32_proquint("anchor_test"));
+		assert!(!is_u32_proquint(""));
 	}
 }

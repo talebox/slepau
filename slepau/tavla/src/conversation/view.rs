@@ -72,6 +72,9 @@ pub struct ViewMessage {
 #[derive(Debug, Serialize, Clone)]
 pub struct Transcript {
 	pub id: String,
+	/// Version of the file this view was folded from (`ClientMetrics::seq`):
+	/// a device drops a view older than the one it holds.
+	pub seq: u64,
 	pub title: String,
 	pub effort: Option<String>,
 	pub effort_used: Option<String>,
@@ -109,9 +112,35 @@ fn visible_path(tree: &ConversationTree, upto: Option<&str>) -> Vec<usize> {
 	path
 }
 
-/// The sidebar title: the first thing the user said on the visible path,
-/// flattened to one line.
+/// How long a name the user gives a conversation may be.
+pub const TITLE_MAX: usize = 80;
+
+/// A name as the user typed it, made fit for the header: one line, trimmed,
+/// at most [`TITLE_MAX`] characters. `None` when nothing is left — that
+/// clears the name, and the derived title is back.
+pub fn clean_title(raw: &str) -> Option<String> {
+	let one_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+	if one_line.is_empty() {
+		return None;
+	}
+	Some(
+		one_line
+			.chars()
+			.take(TITLE_MAX)
+			.collect::<String>()
+			.trim_end()
+			.to_string(),
+	)
+}
+
+/// The sidebar title: the name the user gave it, else the first thing they
+/// said on the visible path, flattened to one line.
 pub fn title(tree: &ConversationTree) -> String {
+	if let Some(t) = &tree.metrics.title
+		&& !t.is_empty()
+	{
+		return t.clone();
+	}
 	visible_path(tree, None)
 		.into_iter()
 		.map(|i| &tree.nodes[i].message)
@@ -229,6 +258,7 @@ pub fn transcript(tree: &ConversationTree, running: Option<Option<&str>>) -> Tra
 	let upto = running.flatten();
 	Transcript {
 		id: tree.id.clone(),
+		seq: tree.metrics.seq,
 		title: title(tree),
 		effort: tree.metrics.effort.clone(),
 		effort_used: tree.metrics.effort_used.clone(),
@@ -319,16 +349,32 @@ mod tests {
 
 	#[test]
 	fn a_running_turn_cuts_the_view_at_its_anchor() {
-		let t = tree();
+		let mut t = tree();
 		let anchor = t.nodes[4].key.clone(); // "thanks"
 		let v = transcript(&t, Some(Some(&anchor)));
 		assert!(v.running);
 		assert_eq!(v.messages.len(), 3);
 		assert_eq!(v.messages.last().unwrap().content, "thanks");
+		assert_eq!(v.seq, 0);
 
+		t.metrics.seq = 3;
 		let v = transcript(&t, None);
 		assert!(!v.running);
 		assert_eq!(v.messages.len(), 4);
+		assert_eq!(v.seq, 3, "the view carries the file's version");
+	}
+
+	#[test]
+	fn a_given_name_beats_the_first_question() {
+		let mut t = tree();
+		t.metrics.title = clean_title("  Lake   photo\nhunt  ");
+		assert_eq!(t.metrics.title.as_deref(), Some("Lake photo hunt"));
+		assert_eq!(title(&t), "Lake photo hunt");
+		t.metrics.title = clean_title("   \n ");
+		assert_eq!(t.metrics.title, None);
+		assert_eq!(title(&t), "find the lake photo please");
+		let long = "x".repeat(200);
+		assert_eq!(clean_title(&long).unwrap().chars().count(), TITLE_MAX);
 	}
 
 	#[test]

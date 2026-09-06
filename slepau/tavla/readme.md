@@ -41,15 +41,22 @@ anyway — the turn belongs to the box, not to the connection that asked.
   whose token is asking: `conversations` (the sidebar), `conversations/<id>`
   (the transcript: the tree's path to its *head*, folded into the messages
   the chat renders — `src/conversation/view.rs`), `turns` (what's answering
-  now) and `user` (the defaults new chats start at). Every save pings the
-  first two; a turn starting or ending pings `turns`. The tokens themselves
-  still ride SSE on `/v1/chat/completions`, unchanged for plain OpenAI
-  clients.
-- **A turn is a record on the box** (`src/turns.rs`): a replay log of every
-  event it emitted plus a wake-up for whoever follows. The POST's response
-  body is one follower; `GET /conversations/<id>/turn` is another — it
-  replays what was said, marks `caught_up`, then streams the rest. One
-  turn per conversation: a second send while one runs is a 409. Stop is
+  now) and `user` (the defaults new chats start at). Every save bumps the
+  file's `seq`, which every transcript view carries, and pings the first
+  two; a turn starting or ending pings `turns`.
+- **A turn is a record on the box** (`src/turns.rs`): a log of every event
+  it emitted — delta chunks and the named ones (`anchor`, `tool_start`,
+  `tool_progress`, `tool_result`, `turn_end`, the last with the `seq` the
+  finishing save wrote). Its events ride the same stream as the views, so
+  they are ordered by construction: `turns/<id>` on request is the
+  snapshot so far (`{events, next, done}`), and every event lands as one
+  `turns/<id>` broadcast with its index `i` — a gap means re-request the
+  snapshot. The UI sends `detach: true` and gets `{conversation, node,
+  seq, forked}` back at once; it mints new conversation ids itself
+  (`xxxxx_xxxxx`), so a new chat never has a draft state. Plain OpenAI
+  clients still get SSE on the POST and on `GET /conversations/<id>/turn`
+  (replay, `caught_up`, the rest live, `[DONE]`). One turn per
+  conversation: a second send while one runs is a 409. Stop is
   `DELETE /conversations/<id>/turn`, from any device; what was said so far
   is kept, and any tool still out answers with a note so the tree stays
   well-formed.

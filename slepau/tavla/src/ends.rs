@@ -3,7 +3,8 @@
 //! it, attaching to or stopping its running turn, and the user's defaults.
 //!
 //! Reads are views on the stream (`crate::socket`); these are the writes,
-//! and the one read that can't be a view — a running turn's live events.
+//! plus a running turn's events as SSE for clients that don't hold the
+//! stream (the talebox UI follows `turns/<id>` there instead).
 
 use std::time::Duration;
 
@@ -39,6 +40,10 @@ pub struct ConversationPatch {
 	/// the view gave it (`ConversationTree::drop_message`).
 	#[serde(default)]
 	pub drop: Option<String>,
+	/// A name for the sidebar. Empty clears it: the first question is the
+	/// title again.
+	#[serde(default)]
+	pub title: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -63,7 +68,8 @@ fn bad_effort() -> Response {
 		.into_response()
 }
 
-/// `PATCH /conversations/{id}` — change the effort, or drop a message.
+/// `PATCH /conversations/{id}` — change the effort, name it, or drop a
+/// message.
 ///
 /// Refused while the conversation is answering: the running turn holds
 /// the tree in memory and would write over the change at its next save.
@@ -92,6 +98,9 @@ pub async fn patch_conversation(
 		}
 		tree.metrics.effort = Some(effort.clone());
 	}
+	if let Some(title) = &patch.title {
+		tree.metrics.title = view::clean_title(title);
+	}
 	if let Some(key) = &patch.drop
 		&& !tree.drop_message(key)
 	{
@@ -101,7 +110,7 @@ pub async fn patch_conversation(
 		)
 			.into_response();
 	}
-	if let Err(e) = conversation::save_conversation(&user.user, &tree) {
+	if let Err(e) = conversation::save_conversation(&user.user, &mut tree) {
 		log::warn!("failed to save conversation {id}: {e}");
 		return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save that.").into_response();
 	}
@@ -143,8 +152,9 @@ pub async fn delete_conversation(
 }
 
 /// `GET /conversations/{id}/turn` — follow the turn answering right now:
-/// everything it has said so far, a `caught_up` mark, then the rest live.
-/// The same SSE the turn's own request streams, so one parser reads both.
+/// everything it has said so far, a `caught_up` mark, then the rest live,
+/// and `[DONE]` at the end. The same SSE the turn's own request streams,
+/// so one parser reads both.
 pub async fn attach_turn(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
@@ -156,7 +166,7 @@ pub async fn attach_turn(
 	let Some(turn) = app.turns.get(&user.user, &id) else {
 		return (StatusCode::NOT_FOUND, "Nothing answering here right now.").into_response();
 	};
-	proxy::sse_response(turn.follow(Some(proxy::caught_up_event())))
+	proxy::sse_response(turn.follow(true))
 }
 
 /// `DELETE /conversations/{id}/turn` — the Stop button, from any device.

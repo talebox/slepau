@@ -161,6 +161,7 @@ fn test_strict_one_line_per_message() {
 			|| line.starts_with("updated:")
 			|| line.starts_with("turns:")
 			|| line.starts_with("branches:")
+			|| line.starts_with("seq:")
 		{
 			continue; // Metadata
 		}
@@ -593,6 +594,7 @@ fn test_metadata_roundtrip() {
 		turn_count: 5,
 		branch_count: 2,
 		last_context: None,
+		seq: 7,
 		..Default::default()
 	};
 	let mut tree = ConversationTree::new("test-meta".to_string(), metrics);
@@ -610,6 +612,7 @@ fn test_metadata_roundtrip() {
 	assert!(md.contains("updated: 1705349999"));
 	assert!(md.contains("turns: 5"));
 	assert!(md.contains("branches: 2"));
+	assert!(md.contains("seq: 7"));
 
 	let parsed = from_markdown(&md).expect("should parse");
 	assert_eq!(
@@ -621,6 +624,15 @@ fn test_metadata_roundtrip() {
 	assert_eq!(parsed.metrics.last_seen, 1705349999);
 	assert_eq!(parsed.metrics.turn_count, 5);
 	assert_eq!(parsed.metrics.branch_count, 2);
+	assert_eq!(parsed.metrics.seq, 7);
+
+	// A file from before seqs existed reads as version 0.
+	let without = md
+		.lines()
+		.filter(|l| !l.starts_with("seq: "))
+		.collect::<Vec<_>>()
+		.join("\n");
+	assert_eq!(from_markdown(&without).unwrap().metrics.seq, 0);
 }
 
 #[test]

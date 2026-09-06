@@ -29,11 +29,16 @@ fn user_dir(user: &str) -> PathBuf {
 	data_dir().join("conversations").join(user)
 }
 
-pub fn save_conversation(user: &str, tree: &ConversationTree) -> std::io::Result<()> {
+/// Write the tree to its file. Every save is a new version: `seq` is
+/// bumped first, so the view a device fetches after the ping carries a
+/// number it can compare with the one it holds.
+pub fn save_conversation(user: &str, tree: &mut ConversationTree) -> std::io::Result<()> {
 	let dir = user_dir(user);
 	if !dir.exists() {
 		fs::create_dir_all(&dir)?;
 	}
+
+	tree.metrics.seq += 1;
 
 	// Save as Markdown
 	let md_content = to_markdown(tree);
@@ -121,29 +126,40 @@ pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
 	Ok(())
 }
 
+/// `NotFound` means exactly that — no file under `id` — so a caller may
+/// start a conversation there. A file that is there but won't parse is
+/// `InvalidData`: never something to write over.
 pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTree> {
 	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
 	// Try to load from Markdown first
-	if let Ok(md_content) = fs::read_to_string(&md_path)
-		&& let Some(tree) = from_markdown(&md_content)
-	{
-		return Ok(tree);
-	}
+	let md_broken = match fs::read_to_string(&md_path) {
+		Ok(md_content) => match from_markdown(&md_content) {
+			Some(tree) => return Ok(tree),
+			None => true,
+		},
+		Err(_) => false,
+	};
 
 	// Fallback to JSON (for migration)
 	let json_path = conv_dir.join(format!("{}.json", id));
 	if json_path.exists() {
 		let f = File::open(json_path)?;
-		let tree: ConversationTree = serde_json::from_reader(f)?;
+		let mut tree: ConversationTree = serde_json::from_reader(f)?;
 
 		// Migrate: Save as Markdown
-		let _ = save_conversation(user, &tree);
+		let _ = save_conversation(user, &mut tree);
 
 		return Ok(tree);
 	}
 
+	if md_broken {
+		return Err(std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			"Conversation file doesn't parse",
+		));
+	}
 	Err(std::io::Error::new(
 		std::io::ErrorKind::NotFound,
 		"Conversation not found",
@@ -156,6 +172,24 @@ fn generate_from(ip: &str, user_agent: Option<&str>) -> String {
 	match user_agent {
 		Some(ua) => format!("{} + {}", ip, ua),
 		None => ip.to_string(),
+	}
+}
+
+/// The metrics a conversation starts with: who it is from, first seen now.
+pub fn new_metrics(ip: &str, user_agent: Option<&str>) -> ClientMetrics {
+	let now = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap()
+		.as_secs();
+	ClientMetrics {
+		from: Some(generate_from(ip, user_agent)),
+		to: Some(DEFAULT_TO.to_string()),
+		first_seen: now,
+		last_seen: now,
+		turn_count: 0,
+		branch_count: 1,
+		last_context: None,
+		..Default::default()
 	}
 }
 
@@ -226,23 +260,7 @@ pub fn get_or_create_conversation(
 			// Collision detected
 			collision_counter += 1;
 		} else {
-			// New conversation
-			let now = SystemTime::now()
-				.duration_since(UNIX_EPOCH)
-				.unwrap()
-				.as_secs();
-
-			let metrics = ClientMetrics {
-				from: Some(from_str),
-				to: Some(to_str),
-				first_seen: now,
-				last_seen: now,
-				turn_count: 0,
-				branch_count: 1,
-				last_context: None,
-				..Default::default()
-			};
-			return ConversationTree::new(id, metrics);
+			return ConversationTree::new(id, new_metrics(ip, user_agent.as_deref()));
 		}
 	}
 }

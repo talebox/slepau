@@ -32,6 +32,13 @@ pub struct ClientMetrics {
 	/// tree. `None` on files from before heads existed — resolved to the
 	/// newest leaf by [`ConversationTree::head_idx`].
 	pub head: Option<String>,
+	/// A name the user gave the conversation. `None` = the sidebar shows
+	/// the first thing they asked ([`crate::conversation::view::title`]).
+	pub title: Option<String>,
+	/// Version of the file: bumped by every save
+	/// (`conversation::save_conversation`). Every view carries it, so a
+	/// device can tell a stale view from a fresh one without comparing text.
+	pub seq: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

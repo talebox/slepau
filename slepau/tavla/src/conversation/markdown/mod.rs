@@ -21,6 +21,8 @@ mod tests;
 /// effort: high
 /// effort_used: high
 /// head: babaj
+/// title: The lake photo
+/// seq: 12
 ///
 /// ## Main
 /// user      [1705340000 babab]: Hello world\nThis is a multiline message escaped to one line.
@@ -69,6 +71,10 @@ pub fn to_markdown(tree: &ConversationTree) -> String {
 	if let Some(head) = &tree.metrics.head {
 		out.push_str(&format!("head: {}\n", head));
 	}
+	if let Some(title) = &tree.metrics.title {
+		out.push_str(&format!("title: {}\n", title));
+	}
+	out.push_str(&format!("seq: {}\n", tree.metrics.seq));
 	out.push('\n');
 
 	if tree.nodes.is_empty() {
@@ -364,6 +370,8 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 	let mut effort: Option<String> = None;
 	let mut effort_used: Option<String> = None;
 	let mut head: Option<String> = None;
+	let mut title: Option<String> = None;
+	let mut seq: u64 = 0;
 
 	for line in lines.by_ref() {
 		if line.starts_with("## ") {
@@ -393,6 +401,10 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 			effort_used = Some(val.trim().to_string());
 		} else if let Some(val) = line.strip_prefix("head: ") {
 			head = Some(val.trim().to_string());
+		} else if let Some(val) = line.strip_prefix("title: ") {
+			title = Some(val.trim().to_string()).filter(|t| !t.is_empty());
+		} else if let Some(val) = line.strip_prefix("seq: ") {
+			seq = val.trim().parse().unwrap_or(0);
 		}
 	}
 
@@ -407,6 +419,8 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 		effort,
 		effort_used,
 		head,
+		title,
+		seq,
 	};
 
 	let mut tree = ConversationTree::new(id, metrics);

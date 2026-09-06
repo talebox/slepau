@@ -3,36 +3,43 @@
  *
  * **The box owns the conversation.** Every conversation is a tree on the
  * box, one per user; this page reads it as views over `/tavla/stream`
- * (`SocketDB`, like every other island): `conversations` is the sidebar,
- * `conversations/<id>` the transcript the chat renders, `turns` what's
- * answering right now, `user` the defaults new chats start at. A save on
- * the box pings the views and every device re-requests — so the same chat
- * on your phone and your laptop is the same chat, and a message sent from
- * one shows up on the other before the first token does.
+ * (`SocketDB`, like every other island): `conversations` is the sidebar
+ * (each row says whether it's `running`), `conversations/<id>` the
+ * transcript the chat renders, `user` the defaults new chats start at.
+ * Every save on the box bumps the transcript's `seq` and pings the views,
+ * and every device re-requests — so the same chat on your phone and your
+ * laptop is the same chat, and a message sent from one shows up on the
+ * other before the first token does.
  *
- * **A turn belongs to the box, not to this page.** POSTing a message
- * starts a turn the box keeps running whether or not the response body
- * stays open. What this page holds while it runs is a *live copy* of the
- * answer, assembled from the SSE events (lib/parts.js, lib/sse.js): either
- * the response of the POST it made, or `GET /conversations/<id>/turn` when
- * it finds a view that says `running` — the box replays what was said so
- * far, marks `caught_up`, and streams the rest. Two devices watching one
- * turn both see the tokens. Stop is a door (`DELETE …/turn`), not a
- * dropped connection.
+ * **A turn is a log on the box, read over the same socket.** POSTing a
+ * message registers the turn and saves the question; the box replies at
+ * once with where it went (`{conversation, node, seq}`) and keeps answering
+ * on its own. What this page holds while it runs is a *live copy* of the
+ * answer, folded from the turn's event log (`turns/<id>`, lib/parts.js):
+ * asking for it gets a snapshot of everything said so far, and each event
+ * after is broadcast with its index — a gap means ask for the snapshot
+ * again. Two devices watching one turn both see the tokens; a view that
+ * says `running` with no live copy here is a turn started somewhere else,
+ * and this page follows it the same way. Stop is a door (`DELETE …/turn`),
+ * from any device.
  *
- * **Composition** (lib/compose.js): the view's messages, then the user
- * message this page sent that the view doesn't carry yet, then the live
- * copy, then anything queued behind it. When the turn ends the box pings
- * the view; once a view arrives that no longer says `running`, the live
- * copy is let go and the view's answer stands in its place — with the
- * reasoning this device watched stashed beside it (`local`), because the
- * box never stores thinking and the other devices never saw it.
+ * **Identity is ids, causality is seq — never text, never clocks.** A
+ * message this page sent is shown from its own copy until the box names
+ * its node (the POST's reply) and a view carries a message with that node
+ * (lib/compose.js). The live copy is let go when a view arrives that no
+ * longer says `running` and whose `seq` is past the save that started the
+ * turn: `turn_end` says the answer is done, the view says it is saved, and
+ * only the view settles. The reasoning this device watched is stashed
+ * beside the view's answer (`local`), because the box never stores thinking
+ * and the other devices never saw it. Messages typed while a turn runs wait
+ * in a queue and go when the view says nothing is running.
  *
- * **Effort lives on the conversation**, on the box (`effort`, and
- * `effort_used` for what the last turn ran with): changing it is a PATCH,
- * and both devices' pickers move. The default for new chats is the `user`
- * view, also a PATCH. The one exception is a chat that doesn't exist yet:
- * its first POST carries the picker's value, and the box records it.
+ * **New chats are named here.** The id is minted on this page (a proquint,
+ * lib/ids.js) and the box creates the conversation under it on the first
+ * POST — which carries the picker's effort, so the box records it. From
+ * then on effort lives on the conversation (`effort`, and `effort_used` for
+ * what the last turn ran with): changing it is a PATCH, and both devices'
+ * pickers move. The default for new chats is the `user` view, also a PATCH.
  *
  * localStorage is a cache of the views (lib/storage.js), never the truth.
  */
@@ -43,9 +50,9 @@ import { make_socket } from "../../common/stores/bridge"
 import { fetchE, fetchJson } from "@utils/network"
 import { create_reveal } from "./lib/reveal.js"
 import { all_tools, handle_event, remove_preparing } from "./lib/parts.js"
-import { sse_events } from "./lib/sse.js"
 import { compose, settled } from "./lib/compose.js"
 import { load_cache, save_cache, normalize_messages } from "./lib/storage.js"
+import { mint_id } from "./lib/ids.js"
 
 export { all_tools, has_running_tool } from "./lib/parts.js"
 
@@ -63,27 +70,43 @@ function schedule_cache() {
 // ── The socket and its views ───────────────────────────────────────────
 // tavla's stream, by path: the front door and every subdomain door route
 // `/tavla/` to the service. Through the bridge inside the app, like media.
-const socket = new SocketDB(`${API}/stream`, make_socket)
+//
+// A ping — a bare `{resource}`, no id, no value — is the box saying it
+// saved something of ours. `SocketDB` only turns the gear for one; what a
+// ping *means* is each island's to decide, and here every one means "ask
+// again": the sidebar after a save, the transcript after every save of its
+// conversation, `user` when the default moves. Without this the page holds
+// each view as it was first fetched. A turn's events come *with* a value
+// and need nothing from us here: `SocketDB` sets them on the `turns/<id>`
+// store and `follow` folds them.
+class TavlaDB extends SocketDB {
+	on_message(text) {
+		const m = super.on_message(text)
+		if (m.resource && !m.id && !m.type && typeof m.value === "undefined") {
+			this.maybe_request_update(m.resource)
+		}
+		return m
+	}
+}
+const socket = new TavlaDB(`${API}/stream`, make_socket)
 
 const conversations_view = socket.subscribeTo("conversations", { init_with: cache.conversations })
-const turns_view = socket.subscribeTo("turns", { init_with: [] })
 const user_view = socket.subscribeTo("user", { init_with: cache.user })
 
-/** The open conversation's id, or null for a new chat. A chat that has
- *  been sent but not yet named by the box carries a `draft:` id. */
+/** Ids minted here whose first POST hasn't come back: the box doesn't
+ *  know them yet, so their first POST carries the effort and nothing is
+ *  PATCHed or DELETEd under them. */
+const unborn = new Set()
+
+/** The open conversation's id, or null for a new chat. */
 export const current_id = writable(cache.current_id)
 current_id.subscribe((id) => {
-	cache.current_id = is_draft(id) ? null : id
+	cache.current_id = id && !unborn.has(id) ? id : null
 	schedule_cache()
 })
 
-const is_draft = (id) => typeof id === "string" && id.startsWith("draft:")
-
-/** The latest view of each conversation this page has seen, and when. A
- *  live copy only settles against a view that arrived after its turn
- *  began — a stale "not running" from before must not let it go early. */
+/** The latest view of each conversation the socket has delivered. */
 const views = new Map()
-const view_at = new Map()
 
 /**
  * The transcript view of the current conversation. Subscribing to the
@@ -93,30 +116,35 @@ const view_at = new Map()
 export const transcript = derived(
 	current_id,
 	($id, set) => {
-		if (!$id || is_draft($id)) {
+		if (!$id) {
 			set(null)
 			return
 		}
-		const view = socket.subscribeTo(`conversations/${$id}`, { init_with: cache.transcripts[$id] })
+		// The cache's copy is shown, but it is last-known, not news: only a
+		// view the socket delivers gets to attach, settle or drain.
+		const cached = cache.transcripts[$id]
+		const view = socket.subscribeTo(`conversations/${$id}`, { init_with: cached })
 		return view.subscribe((v) => {
 			if (!v) {
 				set(null)
 				return
 			}
-			cache.transcripts[$id] = v
-			schedule_cache()
-			views.set($id, v)
-			view_at.set($id, performance.now())
+			if (v !== cached) {
+				cache.transcripts[$id] = v
+				schedule_cache()
+				views.set($id, v)
+				on_view($id, v)
+			}
 			set(v)
-			on_view($id, v)
 		})
 	},
 	null,
 )
 
 // ── What only this page knows yet ──────────────────────────────────────
-/** conversation id → the assistant message being streamed here:
- *  { asst, ended, abort } */
+/** conversation id → the answer being followed here:
+ *  { asst, ended, stopped, start_seq, cursor, ready, unfollow,
+ *    posting, posted, stop_requested } */
 const live = writable(new Map())
 /** conversation id → user messages sent here the view may not hold yet:
  *  the first in flight, the rest `queued` */
@@ -125,8 +153,9 @@ const pending = writable(new Map())
 const errors = writable(new Map())
 
 const touch = () => live.update((m) => m)
+const touch_pending = () => pending.update((m) => m)
 const { reveal, flush: flush_reveal } = create_reveal(touch)
-/** A reveal that doesn't pace: the replay of a turn already underway. */
+/** A reveal that doesn't pace: the snapshot of a turn already underway. */
 const snap = (part) => {
 	part.text = part.full
 	part.segs = []
@@ -141,6 +170,16 @@ function set_in(store, id, value) {
 	})
 }
 
+/** Is a turn in flight for this conversation — followed here, or running
+ *  by the last the box told us? */
+function answering(id) {
+	return (
+		get(live).has(id) ||
+		!!views.get(id)?.running ||
+		!!get(conversations).find((c) => c.id === id)?.running
+	)
+}
+
 // ── Reactive views for the components ──────────────────────────────────
 /** Sidebar rows: `{ id, title, updated (ms), running }`, newest first. */
 export const conversations = derived(conversations_view, ($rows) => {
@@ -150,16 +189,11 @@ export const conversations = derived(conversations_view, ($rows) => {
 	return rows.map((c) => ({ ...c, updated: (c.updated || 0) * 1000 }))
 })
 
-/** Conversation ids with a turn in flight — on the box, or started here
- *  and not yet acknowledged. */
-export const busy_ids = derived([turns_view, live], ([$turns, $live]) => {
-	const ids = new Set((Array.isArray($turns) ? $turns : []).map((t) => t.conversation))
-	for (const [id, entry] of $live) if (!entry.ended) ids.add(id)
-	return ids
-})
-
 /** True when the *current* conversation has a turn in flight. */
-export const busy = derived([current_id, busy_ids], ([$id, $ids]) => ($id ? $ids.has($id) : false))
+export const busy = derived(
+	[current_id, live, transcript],
+	([$id, $live, $t]) => !!$id && ($live.has($id) || !!$t?.running),
+)
 
 /** The log: the view, then what this page knows on top of it. */
 export const messages = derived(
@@ -178,9 +212,9 @@ export const messages = derived(
 export const error = derived([errors, current_id], ([$errors, $id]) => ($id ? $errors.get($id) ?? null : null))
 
 // ── Effort ─────────────────────────────────────────────────────────────
-/** The picker's value for a chat that doesn't exist yet, when it was moved
- *  before the first message; the user's default otherwise. */
-const draft_effort = writable(null)
+/** Where the picker was moved for a chat the box doesn't have yet: its
+ *  first POST carries it. Cleared on `new_chat`/`switch_chat`. */
+const new_chat_effort = writable(null)
 
 export const user_settings = derived(user_view, ($u) => {
 	if ($u) {
@@ -192,11 +226,11 @@ export const user_settings = derived(user_view, ($u) => {
 
 /** What the picker shows: the conversation's effort, or the default. */
 export const thinking = derived(
-	[transcript, user_settings, current_id, draft_effort],
-	([$t, $user, $id, $draft]) => {
+	[transcript, user_settings, current_id, new_chat_effort],
+	([$t, $user, $id, $fresh]) => {
 		const fallback = $user?.effort || DEFAULT_EFFORT
-		if (!$id || is_draft($id)) return $draft || fallback
-		return $t?.effort || fallback
+		if (!$id) return $fresh || fallback
+		return $t?.effort || $fresh || fallback
 	},
 )
 
@@ -215,8 +249,9 @@ export const thinking_changed = derived(
  *  conversation open, the default new chats start at. */
 export async function set_thinking(value) {
 	const id = get(current_id)
-	if (!id || is_draft(id)) {
-		draft_effort.set(value)
+	if (!id || unborn.has(id)) {
+		new_chat_effort.set(value)
+		if (id) return
 		try {
 			await fetchJson(`${API}/user`, { method: "PATCH", body: { effort: value } })
 		} catch (e) {
@@ -246,34 +281,62 @@ function fail(id, e) {
 	else console.error(text)
 }
 
+/** `fetchE` rejects with "<status> <body>": is this that status? */
+const is_status = (e, code) => String(e).startsWith(`${code}`)
+
 // ── Navigation ────────────────────────────────────────────────────────
 export function new_chat() {
 	flush_reveal()
-	draft_effort.set(null)
+	new_chat_effort.set(null)
 	current_id.set(null)
 }
 
 export function switch_chat(id) {
 	flush_reveal()
+	new_chat_effort.set(null)
 	current_id.set(id)
+}
+
+/** Name a conversation, on the box: the sidebar shows it on every device.
+ *  Empty clears the name, and the first question is the title again. */
+export async function rename_chat(id, title) {
+	if (unborn.has(id) || answering(id)) return
+	try {
+		const view = await fetchJson(`${API}/conversations/${id}`, {
+			method: "PATCH",
+			body: { title },
+		}).then((r) => r.json())
+		socket.subs[`conversations/${id}`]?.set(view)
+	} catch (e) {
+		fail(id, e)
+	}
 }
 
 export async function delete_chat(id) {
 	const entry = get(live).get(id)
-	entry?.abort?.abort()
+	if (entry) {
+		// Let the box register the turn before asking it to stop, so the
+		// answer doesn't land in a conversation that's gone.
+		if (entry.posting) await entry.posted
+		if (!entry.ended && !unborn.has(id)) {
+			await fetchE(`${API}/conversations/${id}/turn`, { method: "DELETE" }).catch(() => {})
+		}
+		entry.unfollow?.()
+	}
 	set_in(live, id, undefined)
 	set_in(pending, id, undefined)
 	set_in(errors, id, undefined)
-	if (!is_draft(id)) {
+	if (!unborn.has(id)) {
 		try {
 			await fetchE(`${API}/conversations/${id}`, { method: "DELETE" })
 		} catch (e) {
 			fail(get(current_id), e)
 			return
 		}
-		delete cache.transcripts[id]
-		views.delete(id)
 	}
+	unborn.delete(id)
+	delete cache.transcripts[id]
+	views.delete(id)
 	if (get(current_id) === id) {
 		const remaining = get(conversations).filter((c) => c.id !== id)
 		if (remaining.length > 0) switch_chat(remaining[0].id)
@@ -283,20 +346,24 @@ export async function delete_chat(id) {
 
 // ── The view arriving: attach, settle, drain ──────────────────────────
 function on_view(id, view) {
-	const entry = get(live).get(id)
-	if (view.running && !entry) {
-		// Answering somewhere — maybe this page, before a reload; maybe
-		// another device. Follow it.
-		attach(id)
-		return
+	let entry = get(live).get(id)
+	if (entry && settled(view, entry)) {
+		settle(id, entry)
+		entry = null
 	}
-	if (settled(view, entry)) settle(id, entry)
-	if (!view.running) drain(id)
+	if (entry) return
+	// Answering somewhere — maybe this page, before a reload; maybe another
+	// device, maybe the very next turn. Follow it. Otherwise the queue goes.
+	if (view.running) attach(id, view.seq)
+	else drain(id)
 }
 
 /** The turn is over and the view carries the answer: keep what this device
- *  saw the model think, and let the live copy go. */
+ *  saw the model think, and let the live copy go. The in-flight message is
+ *  the view's now too. */
 function settle(id, entry) {
+	entry.unfollow?.()
+	flush_reveal()
 	const { asst } = entry
 	if (asst.node) {
 		normalize_messages([asst])
@@ -307,6 +374,8 @@ function settle(id, entry) {
 		}
 	}
 	set_in(live, id, undefined)
+	const q = (get(pending).get(id) || []).filter((m) => m.queued)
+	set_in(pending, id, q.length ? q : undefined)
 }
 
 /** Nothing is answering: the message queued behind the last turn goes. */
@@ -317,7 +386,7 @@ function drain(id) {
 	if (!next) return
 	next.queued = false
 	set_in(pending, id, q)
-	run_turn(id, [{ role: "user", content: next.content }], null)
+	run_turn(id, [next], null)
 }
 
 // ── Turns ─────────────────────────────────────────────────────────────
@@ -325,25 +394,33 @@ export function stop() {
 	const id = get(current_id)
 	if (!id) return
 	const entry = get(live).get(id)
-	if (is_draft(id)) {
-		// Not named yet: the box hasn't told us where it lives, so the only
-		// handle we have is our own request.
-		entry?.abort?.abort()
+	if (entry?.posting) {
+		// The box hasn't said where the turn lives yet; stop it once it has.
+		entry.stop_requested = true
 		return
 	}
+	stop_turn(id)
+}
+
+function stop_turn(id) {
 	fetchE(`${API}/conversations/${id}/turn`, { method: "DELETE" }).catch((e) => fail(id, e))
 }
+
+/** A user message this page sent: `key` is its local identity for the
+ *  log, `node` the key the box gives it when the POST comes back. */
+const user_message = (content) => ({ role: "user", content, key: mint_id(), node: null })
 
 export function send(text) {
 	if (!text.trim()) return
 	let id = get(current_id)
 	if (!id) {
-		id = `draft:${Date.now().toString(36)}`
+		id = mint_id()
+		unborn.add(id)
 		current_id.set(id)
 	}
 	const q = [...(get(pending).get(id) || [])]
-	const msg = { role: "user", content: text }
-	if (get(busy_ids).has(id)) {
+	const msg = user_message(text)
+	if (answering(id)) {
 		// Answering already: queued, sent when the turn ends (here, or
 		// wherever it's being answered — the view's `running` flipping is
 		// what drains).
@@ -368,9 +445,9 @@ export function delete_queued(msg) {
 /** Re-generate an assistant message: fork at the question above it. */
 export async function retry(msg) {
 	const id = get(current_id)
-	if (!id || is_draft(id) || get(busy_ids).has(id)) return
+	if (!id || unborn.has(id) || answering(id) || !msg.node) return
 	const msgs = get(transcript)?.messages || []
-	const i = msgs.indexOf(msg)
+	const i = msgs.findIndex((m) => m.node === msg.node)
 	if (i <= 0) return
 	const prev = msgs[i - 1]
 	if (!prev?.node) return
@@ -388,7 +465,7 @@ export async function delete_message(msg) {
 		delete_queued(msg)
 		return
 	}
-	if (is_draft(id) || get(busy_ids).has(id)) return
+	if (unborn.has(id) || answering(id)) return
 	try {
 		const view = await fetchJson(`${API}/conversations/${id}`, {
 			method: "PATCH",
@@ -407,12 +484,12 @@ export async function delete_message(msg) {
 export async function edit_user(msg, text) {
 	if (!text.trim()) return
 	const id = get(current_id)
-	if (!id || is_draft(id) || get(busy_ids).has(id)) return
+	if (!id || unborn.has(id) || answering(id) || !msg.node) return
 	const msgs = get(transcript)?.messages || []
-	const i = msgs.indexOf(msg)
+	const i = msgs.findIndex((m) => m.node === msg.node)
 	if (i === -1) return
 	const prev = msgs[i - 1]
-	const user_msg = { role: "user", content: text }
+	const user_msg = user_message(text)
 	set_in(pending, id, [user_msg])
 	await run_turn(id, [user_msg], { node: prev?.node ?? "", branch: true })
 }
@@ -430,145 +507,174 @@ function effort_fields(body) {
 /**
  * Start a turn on the box and follow it. `to_send` is what's new — the
  * user message, or nothing for a retry — and `anchor` where it goes when
- * it isn't simply the end of the conversation.
+ * it isn't simply the end of the conversation. The box replies as soon as
+ * the turn is registered: `{conversation, node, seq, forked}`, `node` being
+ * the message just recorded (or the anchor, for a retry) and `seq` the save
+ * that recorded it.
  */
-async function run_turn(id, to_send, anchor) {
+function run_turn(id, to_send, anchor) {
 	if (get(live).has(id)) return
 	set_in(errors, id, undefined)
 
-	const body = { messages: to_send.map((m) => ({ role: m.role, content: m.content })), stream: true }
-	if (is_draft(id)) effort_fields(body)
-	else body.conversation = id
+	const body = {
+		messages: to_send.map((m) => ({ role: m.role, content: m.content })),
+		conversation: id,
+		detach: true,
+	}
+	if (unborn.has(id)) effort_fields(body)
 	if (anchor) body.anchor = anchor
 
 	const entry = open_live(id)
-	try {
-		// Plain `fetch`, not `fetchE`: this is a streamed SSE body.
-		const res = await fetch(`${API}/v1/chat/completions`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(body),
-			signal: entry.abort.signal,
-		})
-		if (res.status === 409) {
-			// Somebody else got there first: the message waits its turn.
-			set_in(live, id, undefined)
-			const q = (get(pending).get(id) || []).map((m) => ({ ...m, queued: true }))
-			set_in(pending, id, q)
-			return
-		}
-		if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`)
-		await consume(id, entry, res, false)
-	} catch (e) {
-		if (e.name === "AbortError") entry.asst.stopped = true
-		else fail(current_of(id), e)
-	} finally {
-		close_live(current_of(id), entry)
-	}
+	entry.posting = true
+	entry.posted = fetchJson(`${API}/v1/chat/completions`, { body })
+		.then((r) => r.json())
+		.then(
+			(reply) => on_posted(id, entry, to_send, reply),
+			(e) => on_post_failed(id, entry, e),
+		)
+	return entry.posted
 }
 
-/** Follow a turn the box is already answering. */
-async function attach(id) {
-	const entry = open_live(id)
-	try {
-		const res = await fetch(`${API}/conversations/${id}/turn`, { signal: entry.abort.signal })
-		if (res.status === 404) {
-			// Over between the view and now; the next view has the answer.
-			set_in(live, id, undefined)
-			return
-		}
-		if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`)
-		await consume(id, entry, res, true)
-	} catch (e) {
-		if (e.name !== "AbortError") fail(id, e)
-	} finally {
-		close_live(id, entry)
+function on_posted(id, entry, to_send, reply) {
+	entry.posting = false
+	if (unborn.delete(id) && get(current_id) === id) {
+		cache.current_id = id
+		schedule_cache()
 	}
+	for (const m of to_send) m.node = reply.node
+	touch_pending()
+	// Deleted while the POST was out: nothing to follow.
+	if (get(live).get(id) !== entry) return
+	entry.start_seq = reply.seq
+	// The answer may already be saved and viewed — a quick turn, or a slow
+	// reply. Then there is nothing left to follow.
+	const view = views.get(id)
+	if (view && settled(view, entry)) {
+		on_view(id, view)
+		return
+	}
+	follow(id, entry)
+	if (entry.stop_requested) stop_turn(id)
+}
+
+function on_post_failed(id, entry, e) {
+	entry.posting = false
+	if (get(live).get(id) === entry) set_in(live, id, undefined)
+	const q = get(pending).get(id) || []
+	if (is_status(e, 409)) {
+		// Somebody else got there first: the message waits its turn.
+		set_in(pending, id, q.map((m) => ({ ...m, queued: true })))
+		return
+	}
+	const rest = q.filter((m) => m.queued)
+	set_in(pending, id, rest.length ? rest : undefined)
+	fail(id, e)
+}
+
+/** Follow a turn another device (or this page, before a reload) started:
+ *  the view that says `running` is the save the turn began at. */
+function attach(id, seq) {
+	const entry = open_live(id)
+	entry.start_seq = seq
+	follow(id, entry)
 }
 
 function open_live(id) {
 	const entry = {
-		asst: { role: "assistant", content: "", parts: [] },
+		asst: { role: "assistant", content: "", parts: [], key: mint_id() },
 		ended: false,
-		started: performance.now(),
-		abort: new AbortController(),
+		stopped: false,
+		start_seq: null,
+		cursor: -1,
+		ready: false,
+		resyncing: false,
+		unfollow: null,
+		posting: false,
+		posted: null,
+		stop_requested: false,
 	}
 	set_in(live, id, entry)
 	return entry
 }
 
-/** A draft's id becomes real when the box names it; the live copy and the
- *  pending message move with it. */
-const renamed = new Map()
-const current_of = (id) => renamed.get(id) || id
-
-function rename(from, to) {
-	if (from === to || !is_draft(from)) return
-	renamed.set(from, to)
-	const l = get(live).get(from)
-	const p = get(pending).get(from)
-	live.update((m) => {
-		const next = new Map(m)
-		next.delete(from)
-		if (l) next.set(to, l)
-		return next
+// ── Following a turn's log ────────────────────────────────────────────
+/**
+ * Read the turn's events off the socket. Requesting `turns/<id>` answers
+ * with a snapshot `{events, next, done}` — the whole log so far — and each
+ * event after arrives on its own as `{i, event, data}`, `i` its index in the
+ * log. A snapshot rebuilds the copy from nothing; an event is folded onto it
+ * when it is the next one, dropped when it's already in, and a gap means the
+ * socket lagged: ask for the snapshot again.
+ */
+function follow(id, entry) {
+	const resource = `turns/${id}`
+	// The store keeps its last value; an earlier turn's last event must not
+	// be mistaken for this one's.
+	socket.subs[resource]?.reset()
+	const events = socket.subscribeTo(resource)
+	entry.unfollow = events.subscribe((value) => {
+		if (!value || get(live).get(id) !== entry) return
+		if (Array.isArray(value.events)) on_snapshot(id, entry, value)
+		else if (typeof value.i === "number") on_turn_event(id, entry, value)
 	})
-	pending.update((m) => {
-		const next = new Map(m)
-		next.delete(from)
-		if (p) next.set(to, p)
-		return next
-	})
-	if (get(current_id) === from) current_id.set(to)
-	draft_effort.set(null)
 }
 
-/** Fold a turn's SSE into the live copy until the stream closes. */
-async function consume(id, entry, res, replaying) {
-	const { asst } = entry
-	for await (const event of sse_events(res.body)) {
-		if (event.event === "anchor") {
-			try {
-				const a = JSON.parse(event.data)
-				if (a.conversation && a.conversation !== current_of(id)) rename(id, a.conversation)
-			} catch {}
-			continue
+function on_snapshot(id, entry, snapshot) {
+	// The box has let the turn go (a reconnect after `turn_end`): ours is
+	// the only copy left, and the view is about to settle it.
+	if (snapshot.done && !snapshot.events.length && entry.ended) return
+	entry.asst = { role: "assistant", content: "", parts: [], key: entry.asst.key }
+	entry.ended = false
+	entry.stopped = false
+	for (const e of snapshot.events) fold(entry, e, snap)
+	entry.cursor = snapshot.next - 1
+	entry.ready = true
+	entry.resyncing = false
+	// Said its last word — or nothing was running at all.
+	if (snapshot.done) end_live(entry)
+	touch()
+}
+
+function on_turn_event(id, entry, ev) {
+	if (!entry.ready || ev.i <= entry.cursor) return
+	if (ev.i > entry.cursor + 1) {
+		if (!entry.resyncing) {
+			entry.resyncing = true
+			socket.maybe_request_update(`turns/${id}`)
 		}
-		if (event.event === "caught_up") {
-			replaying = false
-			continue
-		}
-		if (event.event === "turn_end") {
-			try {
-				const t = JSON.parse(event.data)
-				asst.node = t.node || undefined
-				if (t.stopped) asst.stopped = true
-			} catch {}
-			entry.ended = true
-			continue
-		}
-		handle_event(asst, event, replaying ? snap : reveal)
-		touch()
+		return
 	}
+	entry.cursor = ev.i
+	fold(entry, ev, reveal)
+	touch()
 }
 
-/** The stream closed: tidy the live copy, and let it go if the view has
- *  already caught up (otherwise `on_view` will, when it does). */
-function close_live(id, entry) {
+/** One event into the live copy. */
+function fold(entry, { event, data }, pace) {
+	const kind = event ?? "message"
+	if (kind === "anchor") return // ids are ours already
+	if (kind === "turn_end") {
+		const t = typeof data === "string" ? JSON.parse(data) : data
+		entry.asst.node = t?.node || undefined
+		if (t?.stopped) {
+			entry.asst.stopped = true
+			entry.stopped = true
+		}
+		end_live(entry)
+		return
+	}
+	handle_event(entry.asst, { event: kind, data }, pace)
+}
+
+/** The answer is done (the view will say when it's saved): show it all,
+ *  and tidy what never finished. */
+function end_live(entry) {
+	if (entry.ended) return
+	entry.ended = true
 	flush_reveal()
 	// Placeholder chips (from the "[Using tools: …]" announcement) that were
 	// never claimed by a tool_start are UI artifacts, not cancelled calls
 	remove_preparing(entry.asst)
-	// Any tool still in flight when the stream ends was cancelled
+	// Any tool still in flight when the turn ends was cancelled
 	for (const t of all_tools(entry.asst)) if (!t.done) t.stopped = true
-	entry.ended = true
-	// The pending message is the view's now (or never made it): either way
-	// it isn't in flight.
-	const q = (get(pending).get(id) || []).filter((m) => m.queued)
-	set_in(pending, id, q.length ? q : undefined)
-	touch()
-	const view = views.get(id)
-	const fresh = (view_at.get(id) ?? 0) >= entry.started
-	if (fresh && settled(view, entry)) settle(id, entry)
-	if (fresh && view && !view.running) drain(id)
 }

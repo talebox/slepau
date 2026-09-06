@@ -2,11 +2,17 @@
 //!
 //! A turn used to live exactly as long as the response body that started
 //! it: the client closing the tab was the Stop button. Now the loop writes
-//! into a [`Turn`] — a replay log of every SSE event it has emitted plus a
+//! into a [`Turn`] — a replay log of every event it has emitted plus a
 //! wake-up for whoever is following — and a connection is just one
 //! follower. Close the app and the answer keeps coming; open it on another
 //! device and [`Turn::follow`] replays what was said so far and then
 //! streams the rest. Stop is its own word ([`Turn::cancel`]).
+//!
+//! Every event lands twice: in the log, where [`Turn::snapshot`] and
+//! [`Turn::follow`] read it, and on the user's sockets as a `turns/<id>`
+//! broadcast carrying its index in that log — so a device following over
+//! `/tavla/stream` can tell a gap from a duplicate and re-request the
+//! snapshot when it missed one.
 //!
 //! The registry holds one turn per conversation per user: the second
 //! device asking the same conversation to answer while it already is gets
@@ -22,12 +28,64 @@ use futures::Stream;
 use serde::Serialize;
 use tokio::sync::watch;
 
+use crate::socket;
+
 #[derive(Clone, Copy, Default, Debug)]
 struct Progress {
 	/// Events in the log so far.
 	len: usize,
 	/// No more will come.
 	done: bool,
+}
+
+/// One thing a turn said.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TurnEvent {
+	/// `None` for an OpenAI delta chunk; otherwise `anchor`, `tool_start`,
+	/// `tool_progress`, `tool_result`, `turn_end`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub event: Option<String>,
+	pub data: serde_json::Value,
+}
+
+impl TurnEvent {
+	/// The event as one SSE frame: `event: <name>` when named, then `data:`.
+	fn to_sse(&self) -> Bytes {
+		let frame = match &self.event {
+			Some(name) => format!("event: {}\ndata: {}\n\n", name, self.data),
+			None => format!("data: {}\n\n", self.data),
+		};
+		Bytes::from(frame)
+	}
+}
+
+/// The whole log so far, `turns/<id>` on the stream. `next` is the index
+/// the next broadcast will carry.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Snapshot {
+	pub events: Vec<TurnEvent>,
+	pub next: usize,
+	pub done: bool,
+}
+
+impl Snapshot {
+	/// What `turns/<id>` answers when nothing is running there.
+	pub fn empty() -> Self {
+		Self {
+			events: Vec::new(),
+			next: 0,
+			done: true,
+		}
+	}
+}
+
+/// One event as it rides the socket: where in the log it sits, then the
+/// event itself flattened in.
+#[derive(Serialize)]
+struct Broadcast<'a> {
+	i: usize,
+	#[serde(flatten)]
+	event: &'a TurnEvent,
 }
 
 pub struct Turn {
@@ -37,7 +95,7 @@ pub struct Turn {
 	/// client had before it. A view of a running conversation stops here;
 	/// the live stream is the rest.
 	pub anchor: Option<String>,
-	log: Mutex<Vec<Bytes>>,
+	log: Mutex<Vec<TurnEvent>>,
 	progress: watch::Sender<Progress>,
 	cancel: watch::Sender<bool>,
 }
@@ -81,20 +139,39 @@ impl Turn {
 		}
 	}
 
-	/// Append one event for every follower, present and future. Never
-	/// fails: a turn with nobody watching is still a turn.
-	pub fn emit(&self, event: Bytes) {
+	/// Append one event for every follower, present and future, and tell
+	/// the user's sockets. Never fails: a turn with nobody watching is
+	/// still a turn.
+	pub fn emit(&self, event: TurnEvent) {
 		let mut log = self.log.lock().unwrap();
-		log.push(event);
+		let i = log.len();
+		log.push(event.clone());
 		let len = log.len();
 		drop(log);
 		self.progress.send_modify(|p| p.len = len);
+		socket::broadcast(
+			&self.user,
+			&format!("turns/{}", self.conversation),
+			&Broadcast { i, event: &event },
+		);
 	}
 
 	/// Nothing more will be said: followers finish their replay and close.
 	pub fn end(&self) { self.progress.send_modify(|p| p.done = true); }
 
 	pub fn is_done(&self) -> bool { self.progress.borrow().done }
+
+	/// Everything said so far, in one piece. `done` is read after the log:
+	/// `end` only ever follows the last `emit`, so a snapshot that says done
+	/// has every event.
+	pub fn snapshot(&self) -> Snapshot {
+		let events = self.log.lock().unwrap().clone();
+		Snapshot {
+			next: events.len(),
+			events,
+			done: self.is_done(),
+		}
+	}
 
 	/// The Stop button, from any device.
 	pub fn cancel(&self) { self.cancel.send_replace(true); }
@@ -122,35 +199,41 @@ impl Turn {
 		}
 	}
 
-	/// Everything said so far, then everything still to come, until `end`.
+	/// Everything said so far, then everything still to come, as SSE, and
+	/// `data: [DONE]` once the turn has ended — the terminator a plain
+	/// OpenAI client waits for (upstream's is never logged).
 	///
-	/// `caught_up`, when given, is emitted once right after the replay — so
-	/// a client attaching mid-turn can show the backlog at once and pace only
-	/// the live tail. Reading the log and marking it seen happen under one
-	/// version, so an event landing between the two is never skipped.
+	/// With `caught_up`, an `event: caught_up` frame is emitted once right
+	/// after the replay — so a client attaching mid-turn can show the
+	/// backlog at once and pace only the live tail. Reading the log and
+	/// marking it seen happen under one version, so an event landing
+	/// between the two is never skipped.
 	pub fn follow(
 		self: &Arc<Self>,
-		caught_up: Option<Bytes>,
+		caught_up: bool,
 	) -> impl Stream<Item = Bytes> + Send + use<> {
 		let turn = self.clone();
 		let rx = self.progress.subscribe();
-		let mark_at = rx.borrow().len;
+		let mark_at = caught_up.then(|| rx.borrow().len);
 		futures::stream::unfold(
-			(turn, 0usize, rx, Some(mark_at), caught_up),
-			|(turn, cursor, mut rx, mark_at, caught_up)| async move {
+			(turn, 0usize, rx, mark_at, false),
+			|(turn, cursor, mut rx, mark_at, ended)| async move {
+				if ended {
+					return None;
+				}
 				loop {
-					if mark_at == Some(cursor)
-						&& let Some(mark) = caught_up.clone()
-					{
-						return Some((mark, (turn, cursor, rx, None, None)));
+					if mark_at == Some(cursor) {
+						let mark = Bytes::from_static(b"event: caught_up\ndata: {}\n\n");
+						return Some((mark, (turn, cursor, rx, None, false)));
 					}
 					let p = *rx.borrow_and_update();
 					if cursor < p.len {
-						let event = turn.log.lock().unwrap()[cursor].clone();
-						return Some((event, (turn, cursor + 1, rx, mark_at, caught_up)));
+						let event = turn.log.lock().unwrap()[cursor].to_sse();
+						return Some((event, (turn, cursor + 1, rx, mark_at, false)));
 					}
 					if p.done {
-						return None;
+						let done = Bytes::from_static(b"data: [DONE]\n\n");
+						return Some((done, (turn, cursor, rx, None, true)));
 					}
 					if rx.changed().await.is_err() {
 						return None;
@@ -228,54 +311,150 @@ impl Turns {
 #[cfg(test)]
 mod tests {
 	use futures::StreamExt;
+	use serde_json::json;
 
 	use super::*;
 
-	fn text(s: &str) -> Bytes { Bytes::from(s.to_string()) }
+	fn delta(s: &str) -> TurnEvent {
+		TurnEvent {
+			event: None,
+			data: json!({ "choices": [{ "delta": { "content": s } }] }),
+		}
+	}
+
+	fn named(name: &str, data: serde_json::Value) -> TurnEvent {
+		TurnEvent {
+			event: Some(name.to_string()),
+			data,
+		}
+	}
+
+	fn text(b: Bytes) -> String { String::from_utf8(b.to_vec()).unwrap() }
+
+	const MARK: &str = "event: caught_up\ndata: {}\n\n";
+	const DONE: &str = "data: [DONE]\n\n";
 
 	#[tokio::test]
 	async fn a_follower_gets_the_backlog_then_the_live_tail() {
 		let turns = Turns::new();
 		let turn = turns.start("anna", "babab", Some("babab".into())).unwrap();
-		turn.emit(text("one"));
-		turn.emit(text("two"));
+		turn.emit(delta("one"));
+		turn.emit(named("tool_start", json!({ "calls": [] })));
 
 		// Attached mid-turn: the two said so far, the mark, then what comes.
-		let mut late = Box::pin(turn.follow(Some(text("mark"))));
-		assert_eq!(late.next().await.unwrap(), "one");
-		assert_eq!(late.next().await.unwrap(), "two");
-		assert_eq!(late.next().await.unwrap(), "mark");
+		let mut late = Box::pin(turn.follow(true));
+		assert_eq!(late.next().await.unwrap(), delta("one").to_sse());
+		assert_eq!(
+			text(late.next().await.unwrap()),
+			"event: tool_start\ndata: {\"calls\":[]}\n\n"
+		);
+		assert_eq!(text(late.next().await.unwrap()), MARK);
 
 		let t2 = turn.clone();
 		let writer = tokio::spawn(async move {
-			t2.emit(text("three"));
+			t2.emit(delta("three"));
 			t2.end();
 		});
-		assert_eq!(late.next().await.unwrap(), "three");
+		assert_eq!(late.next().await.unwrap(), delta("three").to_sse());
+		// The terminator plain OpenAI clients wait for, then nothing.
+		assert_eq!(text(late.next().await.unwrap()), DONE);
 		assert!(late.next().await.is_none());
 		writer.await.unwrap();
 
 		// A follower from the very start gets the mark first.
-		let mut early = Box::pin(turn.follow(Some(text("mark"))));
+		let got: Vec<String> = turn.follow(true).map(text).collect().await;
 		// (mark_at was taken at subscribe time — here the log is full, so the
 		// mark comes after the replay, like above)
-		let got: Vec<Bytes> = (&mut early).collect().await;
-		assert_eq!(got, ["one", "two", "three", "mark"]);
+		assert_eq!(got, [
+			text(delta("one").to_sse()),
+			"event: tool_start\ndata: {\"calls\":[]}\n\n".to_string(),
+			text(delta("three").to_sse()),
+			MARK.to_string(),
+			DONE.to_string(),
+		]);
 	}
 
 	#[tokio::test]
 	async fn the_mark_leads_when_nothing_was_said_yet() {
 		let turns = Turns::new();
 		let turn = turns.start("anna", "dabab", None).unwrap();
-		let mut f = Box::pin(turn.follow(Some(text("mark"))));
-		turn.emit(text("a"));
+		let mut f = Box::pin(turn.follow(true));
+		turn.emit(delta("a"));
 		turn.end();
-		let got: Vec<Bytes> = (&mut f).collect().await;
-		assert_eq!(got, ["mark", "a"]);
+		let got: Vec<String> = (&mut f).map(text).collect().await;
+		assert_eq!(got, [
+			MARK.to_string(),
+			text(delta("a").to_sse()),
+			DONE.to_string()
+		]);
 
 		// And no mark at all when none was asked for.
-		let got: Vec<Bytes> = turn.follow(None).collect().await;
-		assert_eq!(got, ["a"]);
+		let got: Vec<String> = turn.follow(false).map(text).collect().await;
+		assert_eq!(got, [text(delta("a").to_sse()), DONE.to_string()]);
+	}
+
+	#[tokio::test]
+	async fn a_snapshot_is_the_whole_log_and_whether_it_is_over() {
+		let turns = Turns::new();
+		let turn = turns.start("anna", "babab", None).unwrap();
+		assert_eq!(turn.snapshot(), Snapshot {
+			events: vec![],
+			next: 0,
+			done: false
+		});
+
+		turn.emit(named("anchor", json!({ "node": "babad" })));
+		turn.emit(delta("hi"));
+		let snap = turn.snapshot();
+		assert_eq!(snap.next, 2);
+		assert!(!snap.done);
+		assert_eq!(snap.events, [
+			named("anchor", json!({ "node": "babad" })),
+			delta("hi")
+		]);
+		// A delta has no `event` on the wire; a named one does.
+		let v = serde_json::to_value(&snap).unwrap();
+		assert_eq!(v["events"][0]["event"], "anchor");
+		assert!(v["events"][1].get("event").is_none());
+		assert_eq!(
+			v["events"][1]["data"]["choices"][0]["delta"]["content"],
+			"hi"
+		);
+
+		turn.end();
+		let snap = turn.snapshot();
+		assert!(snap.done);
+		assert_eq!(snap.next, 2);
+		assert_eq!(Snapshot::empty(), Snapshot {
+			events: vec![],
+			next: 0,
+			done: true
+		});
+	}
+
+	#[test]
+	fn a_broadcast_is_the_event_with_its_index() {
+		let event = named("turn_end", json!({ "node": null, "stopped": false }));
+		let v = serde_json::to_value(Broadcast {
+			i: 4,
+			event: &event,
+		})
+		.unwrap();
+		assert_eq!(
+			v,
+			json!({
+				"i": 4,
+				"event": "turn_end",
+				"data": { "node": null, "stopped": false }
+			})
+		);
+		let event = delta("x");
+		let v = serde_json::to_value(Broadcast {
+			i: 0,
+			event: &event,
+		})
+		.unwrap();
+		assert_eq!(v, json!({ "i": 0, "data": event.data }));
 	}
 
 	#[tokio::test]

@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 use crate::{
 	config::{AppConfig, auth_cookie, data_dir},
 	conversation::{
-		ConversationTree, get_or_create_conversation, load_conversation,
-		proquint::hash_str_to_proquint, save_conversation,
+		ConversationTree, get_or_create_conversation, is_u32_proquint, load_conversation,
+		new_metrics, proquint::hash_str_to_proquint, save_conversation,
 	},
 	engine::{
 		context::ToolContext,
@@ -38,7 +38,7 @@ use crate::{
 	serve::AppState,
 	settings, socket,
 	tools::get_tool_definitions,
-	turns::{Turn, Turns},
+	turns::{Turn, TurnEvent, Turns},
 	types::{
 		ChatRequest, CompletionResponse, DeltaToolCall, FunctionCall, Message, Role,
 		StreamResponse, ToolCall, truncate_preview,
@@ -160,15 +160,27 @@ impl TurnState {
 			"node": self.current_key(),
 			"forked": self.forked,
 		});
-		self.turn.emit(make_named_sse_event("anchor", &data));
+		self.turn.emit(named_event("anchor", data));
+	}
+
+	/// What a detached POST answers with: where the turn is, so the client
+	/// can follow it over the stream and knows which view is newer than
+	/// what it holds.
+	fn receipt(&self) -> serde_json::Value {
+		serde_json::json!({
+			"conversation": self.tree.id,
+			"node": self.current_key(),
+			"seq": self.tree.metrics.seq,
+			"forked": self.forked,
+		})
 	}
 
 	/// Persist the tree with the head where this turn currently stands,
 	/// logging (rather than swallowing) failures. The save pings the user's
-	/// devices (`conversation::save_conversation`).
+	/// devices (`conversation::save_conversation`) and bumps `seq`.
 	fn save(&mut self) {
 		self.tree.set_head(self.current_node_idx);
-		if let Err(e) = save_conversation(&self.user, &self.tree) {
+		if let Err(e) = save_conversation(&self.user, &mut self.tree) {
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
 		}
 	}
@@ -203,11 +215,16 @@ impl TurnState {
 	}
 
 	/// The last word on the stream: which node holds the answer (the
-	/// client's anchor for a fork), whether it was stopped, and that nothing
-	/// more is coming.
+	/// client's anchor for a fork), whether it was stopped, the version of
+	/// the file the finishing save wrote (so the view that has the answer is
+	/// recognizable), and that nothing more is coming.
 	fn end_turn(&self, node: Option<String>, stopped: bool) {
-		let data = serde_json::json!({ "node": node, "stopped": stopped });
-		self.turn.emit(make_named_sse_event("turn_end", &data));
+		let data = serde_json::json!({
+			"node": node,
+			"stopped": stopped,
+			"seq": self.tree.metrics.seq,
+		});
+		self.turn.emit(named_event("turn_end", data));
 		self.turn.end();
 	}
 
@@ -232,7 +249,7 @@ impl TurnState {
 	/// displays and stores, so it has to exist in the tree too - otherwise the
 	/// transcript the user sees and the transcript the model reads disagree.
 	fn finish_with_note(&mut self, note: String) {
-		self.turn.emit(make_sse_event(&note, false));
+		self.turn.emit(delta_event(&note, false));
 		self.finish_stream(Some(note));
 	}
 
@@ -264,7 +281,7 @@ pub async fn chat_endpoint(
 		return (StatusCode::FORBIDDEN, "You need to sign in to chat.").into_response();
 	}
 	let start_time = Instant::now();
-	let streaming = is_streaming(&request);
+	let streaming = settle_stream_flag(&mut request);
 
 	log_incoming_user_message(&request);
 
@@ -355,6 +372,14 @@ pub async fn chat_endpoint(
 	state.save();
 	socket::ping(&user_claims.user, "turns");
 
+	// A detached client follows the turn over the stream; this body only
+	// tells it where to look.
+	if state.request.detach {
+		let receipt = state.receipt();
+		tokio::spawn(run_stream_loop(state));
+		return (StatusCode::ACCEPTED, Json(receipt)).into_response();
+	}
+
 	if streaming {
 		handle_streaming_request(state).await
 	} else {
@@ -366,12 +391,23 @@ pub async fn chat_endpoint(
 // Request Preparation & Conversation Sync
 // ============================================================================
 
-fn is_streaming(request: &ChatRequest) -> bool {
+/// Whether this turn streams, decided here and written into the body that
+/// goes upstream. A detached turn always streams: the client isn't reading
+/// this response, and the turn's log is built from deltas. Upstream has to
+/// be told the same thing — a body without `stream` gets one JSON object
+/// back, which the SSE line parser reads as nothing, and the turn
+/// "completes" with no answer.
+fn settle_stream_flag(request: &mut ChatRequest) -> bool {
+	let streaming = request.detach
+		|| request
+			.extra
+			.get("stream")
+			.and_then(|v| v.as_bool())
+			.unwrap_or(true);
 	request
 		.extra
-		.get("stream")
-		.and_then(|v| v.as_bool())
-		.unwrap_or(true)
+		.insert("stream".to_string(), serde_json::Value::Bool(streaming));
+	streaming
 }
 
 fn log_incoming_user_message(request: &ChatRequest) {
@@ -403,8 +439,10 @@ fn sync_conversation_tree(
 ) -> Sync {
 	// A client that names the conversation gets exactly that conversation —
 	// out of *this user's* dir, so naming another member's id loads nothing.
-	// Otherwise fall back to the hash of (client, first message), which is all
-	// an unmodified OpenAI client can offer.
+	// A well-formed id that names nothing yet is a new conversation the
+	// client minted itself, so a new chat never has a draft state. Otherwise
+	// fall back to the hash of (client, first message), which is all an
+	// unmodified OpenAI client can offer.
 	let named =
 		request
 			.conversation
@@ -416,6 +454,12 @@ fn sync_conversation_tree(
 						.map(|d| d.as_secs())
 						.unwrap_or(tree.metrics.last_seen);
 					Some(tree)
+				},
+				Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_u32_proquint(id) => {
+					Some(ConversationTree::new(
+						id.to_string(),
+						new_metrics(ip, user_agent.as_deref()),
+					))
 				},
 				Err(e) => {
 					log::warn!("requested conversation {} not loadable: {}", id, e);
@@ -631,7 +675,7 @@ async fn post_upstream(
 async fn handle_streaming_request(state: TurnState) -> Response {
 	let turn = state.turn.clone();
 	tokio::spawn(run_stream_loop(state));
-	sse_response(turn.follow(None))
+	sse_response(turn.follow(false))
 }
 
 /// An SSE body over any event stream.
@@ -647,12 +691,6 @@ pub fn sse_response(stream: impl Stream<Item = Bytes> + Send + 'static) -> Respo
 		Body::from_stream(stream.map(Ok::<_, Infallible>)),
 	)
 		.into_response()
-}
-
-/// The event a follower attaching mid-turn gets right after the replay:
-/// "everything from here on is live".
-pub fn caught_up_event() -> Bytes {
-	make_named_sse_event("caught_up", &serde_json::json!({}))
 }
 
 async fn run_stream_loop(mut state: TurnState) {
@@ -675,6 +713,14 @@ async fn run_stream_loop(mut state: TurnState) {
 		};
 
 		match process_upstream_stream(&turn, response).await {
+			StreamOutcome::Content(content) if content.is_empty() => {
+				// Nothing came back as deltas: an upstream that ignored `stream`,
+				// or a model with nothing to say. Silence would look like a turn
+				// that never happened, so say so.
+				log::warn!("conversation {} got no content from upstream", state.tree.id);
+				state.finish_with_note("The model didn't answer. Try again?".to_string());
+				return;
+			},
 			StreamOutcome::Content(content) => {
 				state.finish_stream(Some(content));
 				return;
@@ -758,7 +804,11 @@ enum StreamOutcome {
 
 /// What to do with a single SSE line from upstream.
 enum LineAction {
-	Forward,
+	/// A delta chunk the followers get, as parsed.
+	Forward(serde_json::Value),
+	/// Tool-call deltas, `[DONE]`, comments, blank separators: the turn's
+	/// own events stand in for the first, `follow` appends its own
+	/// terminator, and the rest carry nothing.
 	Suppress,
 }
 
@@ -805,8 +855,8 @@ async fn process_upstream_stream(
 				&mut has_tool_calls,
 			);
 
-			if matches!(action, LineAction::Forward) {
-				turn.emit(Bytes::from(line));
+			if let LineAction::Forward(data) = action {
+				turn.emit(TurnEvent { event: None, data });
 			}
 
 			// Announce tool names once, as soon as they are known
@@ -815,7 +865,7 @@ async fn process_upstream_stream(
 				&& let Some(names) = tool_accum.get_tool_names()
 			{
 				let msg = format!("\n[Using tools: {}]\n\n", names.join(", "));
-				turn.emit(make_sse_event(&msg, true));
+				turn.emit(delta_event(&msg, true));
 				tool_names_sent = true;
 			}
 		}
@@ -830,8 +880,8 @@ async fn process_upstream_stream(
 			&mut tool_accum,
 			&mut has_tool_calls,
 		);
-		if matches!(action, LineAction::Forward) {
-			turn.emit(Bytes::from(buf));
+		if let LineAction::Forward(data) = action {
+			turn.emit(TurnEvent { event: None, data });
 		}
 	}
 
@@ -847,9 +897,11 @@ async fn process_upstream_stream(
 }
 
 /// Parse one SSE line, accumulating content/tool-call deltas.
-/// Tool-call delta lines are suppressed (the client sees structured
-/// `tool_start`/`tool_result` events instead); `[DONE]` is suppressed while a
-/// tool loop is pending since the stream continues after execution.
+///
+/// Only `data: <json>` lines become events. Tool-call delta lines are
+/// suppressed (the client sees structured `tool_start`/`tool_result` events
+/// instead), and so is `[DONE]`: the turn may go on after a tool batch, and
+/// `Turn::follow` writes the terminator itself once it really is over.
 fn process_sse_line(
 	line: &str,
 	content_accum: &mut String,
@@ -858,23 +910,22 @@ fn process_sse_line(
 	has_tool_calls: &mut bool,
 ) -> LineAction {
 	let Some(data) = line.trim().strip_prefix("data: ") else {
-		// Comments, event names, blank separators: pass through untouched
-		return LineAction::Forward;
+		// Comments, event names, blank separators: nothing to log
+		return LineAction::Suppress;
 	};
 
 	if data.trim() == "[DONE]" {
-		return if *has_tool_calls {
-			LineAction::Suppress
-		} else {
-			LineAction::Forward
-		};
+		return LineAction::Suppress;
 	}
 
-	let Ok(json) = serde_json::from_str::<StreamResponse>(data) else {
-		return LineAction::Forward;
+	let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+		return LineAction::Suppress;
+	};
+	let Ok(json) = serde_json::from_value::<StreamResponse>(value.clone()) else {
+		return LineAction::Forward(value);
 	};
 	let Some(choice) = json.choices.first() else {
-		return LineAction::Forward;
+		return LineAction::Forward(value);
 	};
 
 	if let Some(content) = &choice.delta.content {
@@ -895,7 +946,7 @@ fn process_sse_line(
 		return LineAction::Suppress;
 	}
 
-	LineAction::Forward
+	LineAction::Forward(value)
 }
 
 // ============================================================================
@@ -1045,9 +1096,9 @@ async fn process_non_stream_response(
 /// `reasoning` is the thinking the model emitted in this same step: it goes
 /// back upstream but never into the tree (see below).
 ///
-/// Structured SSE events go to the turn as it happens:
-/// - `event: tool_start` with all calls (id, name, arguments) before execution.
-/// - `event: tool_result` with (id, name, result) as each call finishes.
+/// Structured events go to the turn as it happens:
+/// - `tool_start` with all calls (id, name, arguments) before execution.
+/// - `tool_result` with (id, name, result) as each call finishes.
 async fn execute_tool_batch(
 	calls: &[ToolCall],
 	content: Option<String>,
@@ -1080,7 +1131,7 @@ async fn execute_tool_batch(
 			"arguments": c.function.arguments,
 		})).collect::<Vec<_>>()
 	});
-	turn.emit(make_named_sse_event("tool_start", &data));
+	turn.emit(named_event("tool_start", data));
 
 	// Context for tool execution: the config's knobs, plus who is asking —
 	// tools act for that user (gen_image posts to media with their token).
@@ -1103,7 +1154,7 @@ async fn execute_tool_batch(
 	}
 
 	// Progress channel: tools report mid-execution status via ctx.report_progress().
-	// A dedicated task drains updates and emits `tool_progress` SSE events.
+	// A dedicated task drains updates and emits `tool_progress` events.
 	let (prog_tx, mut prog_rx) = mpsc::unbounded_channel::<ToolProgress>();
 	let progress_turn = turn.clone();
 	let progress_task = async move {
@@ -1112,7 +1163,7 @@ async fn execute_tool_batch(
 				"id": p.tool_id,
 				"data": p.data,
 			});
-			progress_turn.emit(make_named_sse_event("tool_progress", &data));
+			progress_turn.emit(named_event("tool_progress", data));
 		}
 	};
 	tokio::pin!(progress_task);
@@ -1149,7 +1200,7 @@ async fn execute_tool_batch(
 			"name": call.function.name,
 			"result": result,
 		});
-		turn.emit(make_named_sse_event("tool_result", &data));
+		turn.emit(named_event("tool_result", data));
 	};
 	// Drive tool futures and progress forwarding concurrently.
 	// progress_task completes when all prog_tx clones drop (i.e. all tools
@@ -1292,28 +1343,35 @@ fn format_duration(ms: u128) -> String {
 	}
 }
 
-fn make_sse_event(content: &str, is_reasoning: bool) -> Bytes {
+/// A proxy-made delta chunk, in the shape upstream's come in, so a plain
+/// OpenAI client reads it like any other token.
+fn delta_event(content: &str, is_reasoning: bool) -> TurnEvent {
 	let delta_field = if is_reasoning {
 		"reasoning_content"
 	} else {
 		"content"
 	};
 
-	let json = serde_json::json!({
-		"choices": [{
-			"delta": {
-				delta_field: content
-			}
-		}]
-	});
-	Bytes::from(format!("data: {}\n\n", json))
+	TurnEvent {
+		event: None,
+		data: serde_json::json!({
+			"choices": [{
+				"delta": {
+					delta_field: content
+				}
+			}]
+		}),
+	}
 }
 
-/// Builds a named SSE event (e.g. `event: tool_start`) with a JSON payload.
-/// Spec-compliant SSE parsers that only listen for `message` events ignore these,
-/// so plain OpenAI clients are unaffected.
-fn make_named_sse_event(event: &str, data: &serde_json::Value) -> Bytes {
-	Bytes::from(format!("event: {}\ndata: {}\n\n", event, data))
+/// A named event (`tool_start`, `turn_end`, …) with a JSON payload. On SSE
+/// it goes out as `event: <name>`, which parsers listening only for
+/// `message` ignore, so plain OpenAI clients are unaffected.
+fn named_event(event: &str, data: serde_json::Value) -> TurnEvent {
+	TurnEvent {
+		event: Some(event.to_string()),
+		data,
+	}
 }
 
 #[cfg(test)]
@@ -1381,19 +1439,21 @@ mod tests {
 		let mut acc = ToolCallAccumulator::default();
 		let mut has_tools = false;
 
-		// Content line forwards and accumulates
+		// Content line forwards, as parsed JSON, and accumulates
 		let line = r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#;
-		assert!(matches!(
-			process_sse_line(line, &mut content, &mut reasoning, &mut acc, &mut has_tools),
-			LineAction::Forward
-		));
+		match process_sse_line(line, &mut content, &mut reasoning, &mut acc, &mut has_tools) {
+			LineAction::Forward(v) => {
+				assert_eq!(v["choices"][0]["delta"]["content"], "hi")
+			},
+			LineAction::Suppress => panic!("a content delta is forwarded"),
+		}
 		assert_eq!(content, "hi");
 
 		// Thinking is accumulated (to be echoed back upstream) and still forwarded
 		let line = r#"data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}"#;
 		assert!(matches!(
 			process_sse_line(line, &mut content, &mut reasoning, &mut acc, &mut has_tools),
-			LineAction::Forward
+			LineAction::Forward(_)
 		));
 		assert_eq!(reasoning, "hmm");
 		assert_eq!(content, "hi");
@@ -1406,7 +1466,7 @@ mod tests {
 		));
 		assert!(has_tools);
 
-		// [DONE] suppressed while tools pending, forwarded otherwise
+		// [DONE] is never logged: `follow` writes its own once the turn ends
 		assert!(matches!(
 			process_sse_line(
 				"data: [DONE]",
@@ -1426,13 +1486,29 @@ mod tests {
 				&mut acc,
 				&mut no_tools
 			),
-			LineAction::Forward
+			LineAction::Suppress
 		));
 
-		// Blank / event lines forward
+		// Blank lines, comments, event names and non-JSON data carry nothing
+		for line in ["", ": keep-alive", "event: ping", "data: not json"] {
+			assert!(
+				matches!(
+					process_sse_line(line, &mut content, &mut reasoning, &mut acc, &mut no_tools),
+					LineAction::Suppress
+				),
+				"{line:?} should not be logged"
+			);
+		}
+		// JSON that isn't a delta chunk (usage, say) still reaches followers
 		assert!(matches!(
-			process_sse_line("", &mut content, &mut reasoning, &mut acc, &mut has_tools),
-			LineAction::Forward
+			process_sse_line(
+				r#"data: {"usage":{"total_tokens":3}}"#,
+				&mut content,
+				&mut reasoning,
+				&mut acc,
+				&mut no_tools
+			),
+			LineAction::Forward(_)
 		));
 	}
 
@@ -1452,6 +1528,7 @@ mod tests {
 				node: node.to_string(),
 				branch,
 			}),
+			detach: false,
 			extra: serde_json::Map::new(),
 		}
 	}
@@ -1541,6 +1618,7 @@ mod tests {
 			tools: None,
 			conversation: Some("anchor_test".to_string()),
 			anchor: None,
+			detach: false,
 			extra: serde_json::Map::new(),
 		};
 		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
@@ -1563,8 +1641,84 @@ mod tests {
 			tools: None,
 			conversation: None,
 			anchor: None,
+			detach: false,
 			extra: extra.as_object().cloned().unwrap_or_default(),
 		}
+	}
+
+	#[test]
+	fn test_a_client_minted_id_starts_a_new_conversation() {
+		// The talebox UI names a conversation before its first message, so a
+		// new chat never has a draft state. A well-formed id nobody has yet
+		// is that conversation, empty, named: the request's messages all land
+		// as new, from the root.
+		let id = crate::conversation::u32_to_proquint(0x5EED_1234);
+		let mut request = ChatRequest {
+			messages: vec![Message::user("first words")],
+			tools: None,
+			conversation: Some(id.clone()),
+			anchor: None,
+			detach: true,
+			extra: serde_json::Map::new(),
+		};
+		// (Nothing is written: `sync_conversation_tree` only reads.)
+		let sync =
+			sync_conversation_tree("nobody_with_files", "127.0.0.1", None, &mut request);
+		assert_eq!(sync.tree.id, id);
+		assert_eq!(sync.tree.nodes.len(), 1);
+		assert_eq!(sync.node_idx, Some(0));
+		assert!(!sync.forked);
+		assert_eq!(sync.tree.metrics.from.as_deref(), Some("127.0.0.1"));
+		assert_eq!(sync.tree.metrics.seq, 0);
+		assert_eq!(sync.tree.metrics.branch_count, 1);
+
+		// An id that isn't a proquint still falls back to the hash of the
+		// first message, as a plain client's would.
+		let mut request = ChatRequest {
+			conversation: Some("not_an_id".to_string()),
+			messages: vec![Message::user("first words")],
+			..request
+		};
+		let sync =
+			sync_conversation_tree("nobody_with_files", "127.0.0.1", None, &mut request);
+		assert_ne!(sync.tree.id, "not_an_id");
+		assert!(crate::conversation::is_u32_proquint(&sync.tree.id));
+	}
+
+	#[test]
+	fn test_detach_is_proxy_only() {
+		let request: ChatRequest = serde_json::from_str(
+			r#"{"messages":[],"detach":true,"conversation":"babab_babab","stream":true}"#,
+		)
+		.unwrap();
+		assert!(request.detach);
+		let upstream = serde_json::to_value(&request).unwrap();
+		assert!(upstream.get("detach").is_none());
+		assert!(upstream.get("conversation").is_none());
+		assert_eq!(upstream["stream"], true);
+		let plain: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).unwrap();
+		assert!(!plain.detach);
+	}
+
+	#[test]
+	fn test_the_stream_flag_goes_upstream_as_decided_here() {
+		// A detached body says nothing about streaming; upstream must still
+		// be asked for deltas, or the turn completes empty.
+		let mut detached: ChatRequest =
+			serde_json::from_str(r#"{"messages":[],"detach":true}"#).unwrap();
+		assert!(settle_stream_flag(&mut detached));
+		assert_eq!(serde_json::to_value(&detached).unwrap()["stream"], true);
+
+		// A plain client that asked for one answer gets one.
+		let mut whole: ChatRequest =
+			serde_json::from_str(r#"{"messages":[],"stream":false}"#).unwrap();
+		assert!(!settle_stream_flag(&mut whole));
+		assert_eq!(serde_json::to_value(&whole).unwrap()["stream"], false);
+
+		// And one that said nothing streams, as OpenAI clients expect of us.
+		let mut silent: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).unwrap();
+		assert!(settle_stream_flag(&mut silent));
+		assert_eq!(serde_json::to_value(&silent).unwrap()["stream"], true);
 	}
 
 	fn effort_tree(effort: Option<&str>) -> ConversationTree {
@@ -1630,14 +1784,16 @@ mod tests {
 	}
 
 	#[test]
-	fn test_make_sse_event() {
-		let e = make_sse_event("hello", false);
-		let s = String::from_utf8(e.to_vec()).unwrap();
-		assert!(s.starts_with("data: "));
-		assert!(s.contains("\"content\":\"hello\""));
+	fn test_delta_and_named_events() {
+		let e = delta_event("hello", false);
+		assert!(e.event.is_none());
+		assert_eq!(e.data["choices"][0]["delta"]["content"], "hello");
 
-		let e = make_sse_event("think", true);
-		let s = String::from_utf8(e.to_vec()).unwrap();
-		assert!(s.contains("\"reasoning_content\":\"think\""));
+		let e = delta_event("think", true);
+		assert_eq!(e.data["choices"][0]["delta"]["reasoning_content"], "think");
+
+		let e = named_event("turn_end", serde_json::json!({ "node": "babad" }));
+		assert_eq!(e.event.as_deref(), Some("turn_end"));
+		assert_eq!(e.data["node"], "babad");
 	}
 }

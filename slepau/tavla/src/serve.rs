@@ -65,7 +65,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			 media record to live in)."
 		);
 	}
-	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(64);
+	// Token events ride this channel too, one per delta; a socket that lags
+	// skips messages (and its client re-requests the snapshot on the gap), so
+	// a deep queue keeps that rare.
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(1024);
 	socket::set_sender(resource_tx.clone());
 	let state = AppState {
 		config: Arc::new(config),

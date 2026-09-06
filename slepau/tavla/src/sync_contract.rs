@@ -1,0 +1,524 @@
+//! The phase-1 gate of docs/tavla_sync.md: one scripted turn against a
+//! mock upstream, and at every point — before send, mid-stream, mid-tool,
+//! after stop, after the natural end — the transcript view is complete and
+//! message-shaped. `seq` never goes backwards, `pending` is a message, a
+//! node is never shown twice, a stopped turn keeps its partial.
+//!
+//! The devices' seam is exercised for real: sends go through
+//! `proxy::chat_endpoint`, views through `socket::dispatch` — the same
+//! functions the HTTP door and `/tavla/stream` call.
+
+use std::{
+	collections::VecDeque,
+	convert::Infallible,
+	net::{IpAddr, Ipv4Addr},
+	sync::{Arc, Mutex, OnceLock},
+	time::Duration,
+};
+
+use auth::UserClaims;
+use axum::{
+	Extension, Json, Router,
+	body::{Body, to_bytes},
+	extract::{Path, State},
+	http::{HeaderMap, StatusCode, header},
+	response::{IntoResponse, Response},
+	routing::post,
+};
+use bytes::Bytes;
+use common::{
+	client_ip::ClientIp,
+	socket::{ResourceMessage, SocketMessage},
+};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use tokio::sync::{Semaphore, broadcast, mpsc};
+use tokio_stream::wrappers::UnboundedReceiverStream;
+
+use crate::{
+	config::{AppConfig, build_http_client},
+	conversation, ends, proxy,
+	serve::AppState,
+	socket,
+	turns::Turns,
+	types::{ChatRequest, Message},
+};
+
+const USER: &str = "sync_gate_tester";
+const B3: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+// ============================================================================
+// The rig: a scripted upstream, a holdable librarian, the app state
+// ============================================================================
+
+type Bodies = Arc<Mutex<VecDeque<mpsc::UnboundedReceiver<Bytes>>>>;
+
+/// Each POST to the mock upstream answers with the next scripted body,
+/// streamed frame by frame as the test feeds its channel.
+async fn next_body(State(bodies): State<Bodies>) -> Response {
+	let rx = bodies
+		.lock()
+		.unwrap()
+		.pop_front()
+		.expect("a scripted upstream body");
+	(
+		[(header::CONTENT_TYPE, "text/event-stream")],
+		Body::from_stream(UnboundedReceiverStream::new(rx).map(Ok::<_, Infallible>)),
+	)
+		.into_response()
+}
+
+/// The mock librarian: holds every `/told` until the test opens the gate,
+/// so "mid-tool" is a place the test can stand still in.
+async fn told(State(gate): State<Arc<Semaphore>>) -> Json<Value> {
+	gate.acquire().await.unwrap().forget();
+	Json(json!({ "text": "noted" }))
+}
+
+async fn serve_router(app: Router) -> String {
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+	format!("http://{addr}")
+}
+
+/// One pings channel for the whole test binary: `socket::set_sender` is a
+/// process-wide once, so every test taps the same stream and filters.
+fn pings() -> broadcast::Receiver<ResourceMessage> {
+	static PINGS: OnceLock<broadcast::Sender<ResourceMessage>> = OnceLock::new();
+	PINGS
+		.get_or_init(|| {
+			let (tx, _rx) = broadcast::channel(1024);
+			socket::set_sender(tx.clone());
+			tx
+		})
+		.subscribe()
+}
+
+async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
+	let upstream = serve_router(
+		Router::new()
+			.route("/v1/chat/completions", post(next_body))
+			.with_state(bodies),
+	)
+	.await;
+	let lanli =
+		serve_router(Router::new().route("/told", post(told)).with_state(gate)).await;
+	AppState {
+		config: Arc::new(AppConfig {
+			upstream_url: upstream,
+			lanli_url: Some(lanli),
+			max_iterations: 4,
+			..Default::default()
+		}),
+		client: build_http_client(),
+		turns: Turns::new(),
+		resource_tx: broadcast::channel(64).0,
+	}
+}
+
+// ============================================================================
+// Speaking both dialects: sends like a device, frames like a model
+// ============================================================================
+
+fn claims() -> UserClaims {
+	UserClaims {
+		user: USER.to_string(),
+		..Default::default()
+	}
+}
+
+fn headers() -> HeaderMap {
+	let mut h = HeaderMap::new();
+	// The user's own token, so the librarian tool has a session to act with.
+	h.insert(header::COOKIE, "auth=test_token".parse().unwrap());
+	h
+}
+
+async fn send(app: &AppState, id: &str, text: &str) -> (StatusCode, Value) {
+	let request = ChatRequest {
+		messages: vec![Message::user(text)],
+		tools: None,
+		conversation: Some(id.to_string()),
+		anchor: None,
+		detach: true,
+		extra: serde_json::Map::new(),
+	};
+	let resp = proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims()),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		headers(),
+		Json(request),
+	)
+	.await;
+	let status = resp.status();
+	let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+	let value = serde_json::from_slice(&bytes)
+		.unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+	(status, value)
+}
+
+fn frame(v: &Value) -> Bytes { Bytes::from(format!("data: {v}\n\n")) }
+
+fn text_delta(s: &str) -> Bytes {
+	frame(&json!({ "choices": [{ "delta": { "content": s } }] }))
+}
+
+fn think_delta(s: &str) -> Bytes {
+	frame(&json!({ "choices": [{ "delta": { "reasoning_content": s } }] }))
+}
+
+fn librarian_call() -> Bytes {
+	let args = json!({ "b3s": [B3], "text": "the lake one is from 2019" }).to_string();
+	frame(&json!({ "choices": [{ "delta": { "tool_calls": [{
+		"index": 0,
+		"id": "call_1",
+		"function": { "name": "tell_librarian", "arguments": args },
+	}] } }] }))
+}
+
+const DONE: &[u8] = b"data: [DONE]\n\n";
+
+// ============================================================================
+// The view, checked on every look
+// ============================================================================
+
+fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
+	let m = socket::dispatch(
+		SocketMessage {
+			resource: format!("conversations/{id}"),
+			..Default::default()
+		},
+		turns,
+		USER,
+	)
+	.expect("the transcript view answers")
+	.expect("with a value");
+	serde_json::from_str(m.value.as_deref().unwrap()).unwrap()
+}
+
+/// Every fetch passes through here: complete, message-shaped, `seq` never
+/// backwards, and no node shown twice — the contract's shape, at any
+/// instant whatsoever.
+fn check(v: &Value, last_seq: &mut u64) {
+	let seq = v["seq"].as_u64().expect("seq is a number");
+	assert!(
+		seq >= *last_seq,
+		"seq went backwards: {seq} < {last_seq}\n{v}"
+	);
+	*last_seq = seq;
+	let mut nodes: Vec<&str> = Vec::new();
+	for m in v["messages"].as_array().expect("messages is an array") {
+		assert!(
+			matches!(m["role"].as_str(), Some("user") | Some("assistant")),
+			"a message has a role\n{m}"
+		);
+		assert!(m["content"].is_string(), "a message has content\n{m}");
+		assert!(m.get("thinking").is_none(), "thinking never persists\n{m}");
+		nodes.push(m["node"].as_str().expect("every message has a node"));
+	}
+	let pending = &v["pending"];
+	if !pending.is_null() {
+		assert_eq!(
+			pending["role"], "assistant",
+			"pending is message-shaped\n{pending}"
+		);
+		assert!(pending["content"].is_string());
+		nodes.push(pending["node"].as_str().expect("pending has a node"));
+	}
+	let unique: std::collections::HashSet<&&str> = nodes.iter().collect();
+	assert_eq!(
+		unique.len(),
+		nodes.len(),
+		"a node is never shown twice\n{v}"
+	);
+}
+
+/// Fetch until `pred` holds, checking shape and `seq` on the way.
+async fn view_when(
+	turns: &Arc<Turns>,
+	id: &str,
+	last_seq: &mut u64,
+	what: &str,
+	pred: impl Fn(&Value) -> bool,
+) -> Value {
+	for _ in 0..1000 {
+		let v = fetch(turns, id);
+		check(&v, last_seq);
+		if pred(&v) {
+			return v;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!("{what} never showed; last view:\n{}", fetch(turns, id));
+}
+
+/// Wait for a ping naming `resource`, scoped to exactly this user.
+async fn ping_for(rx: &mut broadcast::Receiver<ResourceMessage>, resource: &str) {
+	for _ in 0..1000 {
+		while let Ok(m) = rx.try_recv() {
+			if m.message.resource == resource && m.message.value.is_none() {
+				let users = m.users.expect("pings are scoped");
+				assert!(users.contains(USER) && users.len() == 1);
+				return;
+			}
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!("no ping for {resource}");
+}
+
+fn drain(rx: &mut broadcast::Receiver<ResourceMessage>) { while rx.try_recv().is_ok() {} }
+
+// ============================================================================
+// The gate
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scripted_turn_reads_whole_at_every_point() {
+	let mut ping_rx = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0001);
+	conversation::delete_conversation(USER, &id).ok();
+
+	// Three POSTs will reach the upstream: the tool round, the answer
+	// round, and the second turn (the one that gets stopped).
+	let (tx1, rx1) = mpsc::unbounded_channel::<Bytes>();
+	let (tx2, rx2) = mpsc::unbounded_channel::<Bytes>();
+	let (tx3, rx3) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx1, rx2, rx3])));
+	let gate = Arc::new(Semaphore::new(0));
+	let app = rig(bodies, gate.clone()).await;
+	let mut seq = 0u64;
+
+	// BEFORE SEND — a well-formed id nobody saved yet is the empty
+	// transcript, not an error.
+	let v = fetch(&app.turns, &id);
+	check(&v, &mut seq);
+	assert_eq!(v["id"], json!(id));
+	assert_eq!(v["seq"], 0);
+	assert_eq!(v["messages"], json!([]));
+	assert!(v["pending"].is_null());
+
+	// SEND — the receipt is exactly {conversation, seq}, and the user
+	// message is on disk before the reply.
+	let (status, receipt) =
+		send(&app, &id, "tell the librarian about the lake photo").await;
+	assert_eq!(status, StatusCode::ACCEPTED);
+	println!("RECEIPT: {receipt}");
+	assert_eq!(receipt["conversation"], json!(id));
+	assert_eq!(receipt["seq"], 1);
+	assert_eq!(
+		receipt.as_object().unwrap().len(),
+		2,
+		"node and forked are gone"
+	);
+	let v = fetch(&app.turns, &id);
+	check(&v, &mut seq);
+	assert_eq!(v["seq"], 1);
+	assert_eq!(
+		v["messages"][0]["content"],
+		"tell the librarian about the lake photo"
+	);
+	assert!(!v["pending"].is_null(), "a turn is in flight");
+	drain(&mut ping_rx);
+
+	// MID-STREAM — pending grows, message-shaped; nothing but the user
+	// message in `messages`; the first change pings at once.
+	tx1.send(text_delta("Let me ask")).unwrap();
+	let v = view_when(&app.turns, &id, &mut seq, "the first tokens", |v| {
+		v["pending"]["content"] == "Let me ask"
+	})
+	.await;
+	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+	assert_eq!(v["pending"]["parts"][0]["kind"], "text");
+	ping_for(&mut ping_rx, &format!("conversations/{id}")).await;
+
+	// (No whitespace at the seam: the markdown save trims block edges, and
+	// this test wants the settled text byte-equal to the pending one.)
+	tx1.send(text_delta(" the librarian.")).unwrap();
+	tx1.send(think_delta("they keep the dates")).unwrap();
+	let v = view_when(
+		&app.turns,
+		&id,
+		&mut seq,
+		"growing text and thinking",
+		|v| {
+			v["pending"]["content"] == "Let me ask the librarian."
+				&& v["pending"]["thinking"] == "they keep the dates"
+		},
+	)
+	.await;
+	assert_eq!(v["seq"], 1, "no save mid-stream");
+
+	// MID-TOOL — the chip is there, unfinished; the tree nodes the batch
+	// added aren't saved yet, and nothing is shown twice.
+	tx1.send(librarian_call()).unwrap();
+	tx1.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx1);
+	let v = view_when(&app.turns, &id, &mut seq, "the tool chip", |v| {
+		v["pending"]["parts"][1]["tools"][0]["name"] == "tell_librarian"
+	})
+	.await;
+	println!("MID-TOOL VIEW: {v}");
+	assert_eq!(v["pending"]["parts"][1]["tools"][0]["done"], false);
+	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+	assert!(
+		v["pending"]["thinking"]
+			.as_str()
+			.unwrap()
+			.contains("[Using tools: tell_librarian]")
+	);
+
+	// The librarian answers; the chip settles, the batch saves, and the
+	// second round streams the answer — all while `messages` still end at
+	// the user message.
+	gate.add_permits(1);
+	tx2.send(text_delta("It's noted.")).unwrap();
+	let v = view_when(
+		&app.turns,
+		&id,
+		&mut seq,
+		"the settled chip and more text",
+		|v| {
+			v["pending"]["parts"][1]["tools"][0]["done"] == true
+				&& v["pending"]["content"] == "Let me ask the librarian.It's noted."
+		},
+	)
+	.await;
+	assert_eq!(v["seq"], 2, "the tool batch saved");
+	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+	assert!(
+		v["pending"]["parts"][1]["tools"][0]["result"]
+			.as_str()
+			.unwrap()
+			.contains("noted")
+	);
+
+	// NATURAL END — pending null, the whole answer in `messages`, once.
+	// (The turn leaves the registry a hair before the finishing save lands;
+	// a fetch in that gap is still complete and well-formed — `check` ran
+	// on it — and the save's own ping settles everyone. Poll to the save.)
+	tx2.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx2);
+	let v = view_when(&app.turns, &id, &mut seq, "the settled turn", |v| {
+		v["pending"].is_null() && v["seq"] == 3
+	})
+	.await;
+	let messages = v["messages"].as_array().unwrap();
+	assert_eq!(messages.len(), 2);
+	assert_eq!(messages[1]["role"], "assistant");
+	assert_eq!(
+		messages[1]["content"],
+		"Let me ask the librarian.It's noted."
+	);
+	assert_eq!(messages[1]["parts"][1]["tools"][0]["done"], true);
+	assert_eq!(messages[1]["parts"][2]["kind"], "text");
+	assert_eq!(
+		messages
+			.iter()
+			.filter(|m| m["content"].as_str().unwrap().contains("It's noted."))
+			.count(),
+		1,
+		"the answer lands in exactly one message"
+	);
+	ping_for(&mut ping_rx, "conversations").await;
+
+	// SECOND TURN — a second send while it runs is 409 with nothing
+	// saved; stop keeps the partial.
+	let (status, receipt) = send(&app, &id, "and the mountain one?").await;
+	assert_eq!(status, StatusCode::ACCEPTED);
+	assert_eq!(receipt["seq"], 4);
+	tx3.send(text_delta("42 is")).unwrap();
+	let v = view_when(&app.turns, &id, &mut seq, "the second turn's tokens", |v| {
+		v["pending"]["content"] == "42 is"
+	})
+	.await;
+	let before = (v["seq"].clone(), v["messages"].as_array().unwrap().len());
+
+	let (status, refusal) = send(&app, &id, "impatient retry").await;
+	assert_eq!(status, StatusCode::CONFLICT);
+	assert!(refusal.as_str().unwrap().contains("Still answering"));
+	let v = fetch(&app.turns, &id);
+	check(&v, &mut seq);
+	assert_eq!(
+		(v["seq"].clone(), v["messages"].as_array().unwrap().len()),
+		before,
+		"a refused send saves nothing"
+	);
+
+	// AFTER STOP — from "any device": the door, not the turn handle.
+	let resp =
+		ends::stop_turn(State(app.clone()), Extension(claims()), Path(id.clone())).await;
+	assert_eq!(resp.status(), StatusCode::OK);
+	let v = view_when(&app.turns, &id, &mut seq, "the stopped turn", |v| {
+		v["pending"].is_null() && v["seq"] == 5
+	})
+	.await;
+	let messages = v["messages"].as_array().unwrap();
+	assert_eq!(messages.len(), 4);
+	assert_eq!(messages[3]["content"], "42 is", "the partial is kept");
+
+	// And with nothing running, stop has nothing to stop.
+	let resp =
+		ends::stop_turn(State(app.clone()), Extension(claims()), Path(id.clone())).await;
+	assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+	drop(tx3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_openai_client_still_streams_sse_on_the_post() {
+	// No `detach`: the POST body is the stream — OpenAI chunks, then
+	// `[DONE]`. No caught_up, no named events, nothing else.
+	let _keep_sender_alive = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0002);
+	conversation::delete_conversation(USER, &id).ok();
+
+	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx])));
+	let app = rig(bodies, Arc::new(Semaphore::new(0))).await;
+
+	// The whole script upfront: the body streams it back out.
+	tx.send(text_delta("Hi")).unwrap();
+	tx.send(text_delta(" there")).unwrap();
+	tx.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx);
+
+	let request = ChatRequest {
+		messages: vec![Message::user("hello?")],
+		tools: None,
+		conversation: Some(id.clone()),
+		anchor: None,
+		detach: false,
+		extra: serde_json::Map::new(),
+	};
+	let resp = proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims()),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		HeaderMap::new(),
+		Json(request),
+	)
+	.await;
+	assert_eq!(resp.status(), StatusCode::OK);
+	assert_eq!(
+		resp.headers().get(header::CONTENT_TYPE).unwrap(),
+		"text/event-stream"
+	);
+	let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+	let body = String::from_utf8(body.to_vec()).unwrap();
+	assert_eq!(
+		body,
+		"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n\
+		 data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\n\
+		 data: [DONE]\n\n"
+	);
+
+	// And the box owns the result like any other turn.
+	let mut seq = 0u64;
+	let v = view_when(&app.turns, &id, &mut seq, "the settled plain turn", |v| {
+		v["pending"].is_null() && v["messages"].as_array().unwrap().len() == 2
+	})
+	.await;
+	assert_eq!(v["messages"][1]["content"], "Hi there");
+}

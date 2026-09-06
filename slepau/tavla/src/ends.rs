@@ -1,10 +1,11 @@
 //! Axum endpoints: generated chart serving, upstream passthrough, and the
-//! member's doors — a conversation's effort, dropping a message, deleting
-//! it, attaching to or stopping its running turn, and the user's defaults.
+//! member's doors — a conversation's effort, naming it, dropping a
+//! message, deleting it, stopping its running turn, and the user's
+//! defaults.
 //!
-//! Reads are views on the stream (`crate::socket`); these are the writes,
-//! plus a running turn's events as SSE for clients that don't hold the
-//! stream (the talebox UI follows `turns/<id>` there instead).
+//! Reads are views on the stream (`crate::socket`); these are the writes.
+//! Every write saves, bumps `seq` and pings, so every device settles on
+//! the same view.
 
 use std::time::Duration;
 
@@ -22,7 +23,6 @@ use tokio_util::io::ReaderStream;
 use crate::{
 	config::data_dir,
 	conversation::{self, view},
-	proxy,
 	serve::AppState,
 	settings, socket,
 };
@@ -151,25 +151,9 @@ pub async fn delete_conversation(
 	}
 }
 
-/// `GET /conversations/{id}/turn` — follow the turn answering right now:
-/// everything it has said so far, a `caught_up` mark, then the rest live,
-/// and `[DONE]` at the end. The same SSE the turn's own request streams,
-/// so one parser reads both.
-pub async fn attach_turn(
-	State(app): State<AppState>,
-	Extension(user): Extension<UserClaims>,
-	Path(id): Path<String>,
-) -> Response {
-	if !socket::valid_id(&id) {
-		return bad_id();
-	}
-	let Some(turn) = app.turns.get(&user.user, &id) else {
-		return (StatusCode::NOT_FOUND, "Nothing answering here right now.").into_response();
-	};
-	proxy::sse_response(turn.follow(true))
-}
-
 /// `DELETE /conversations/{id}/turn` — the Stop button, from any device.
+/// The partial answer is saved by the turn's own loop; the save's ping
+/// settles everyone.
 pub async fn stop_turn(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,

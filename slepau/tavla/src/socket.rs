@@ -4,24 +4,20 @@
 //! The views, every one scoped to whose token is asking:
 //!
 //! - `conversations` → `[ { id, title, updated, created, effort, running } ]`,
-//!   newest first — the sidebar.
+//!   newest first — the sidebar (its spinners are the `running` flags).
 //! - `conversations/<id>` → the transcript (`conversation::view::Transcript`):
-//!   the path to the head folded into displayed messages. While a turn runs
-//!   it stops at the node the turn continues from and says `running`; the
-//!   rest is the live stream (`GET /conversations/<id>/turn`).
-//! - `turns` → `[ { conversation, anchor } ]`, what's answering right now.
-//! - `turns/<id>` → the running turn's log so far (`turns::Snapshot`:
-//!   `{ events, next, done }`); `{ events: [], next: 0, done: true }` when
-//!   nothing is answering there.
+//!   `{ seq, messages, pending, … }`, complete at any instant. While a turn
+//!   runs, `messages` stop at the node it continues from and `pending`
+//!   carries the rest, message-shaped. A well-formed id nobody saved yet is
+//!   the empty transcript, not an error — a chat exists once its first send
+//!   saves.
 //! - `user` → `{ effort }`, the default new chats start at.
 //!
-//! The pings — `conversations`, `conversations/<id>` on every save, `turns`
-//! when one starts or ends, `user` when the default changes — are sent
-//! through [`ping`], scoped to the one user they concern. A running turn's
-//! events ride the same socket through [`broadcast`]: one `turns/<id>`
-//! message per event, `{ i, event?, data }` with `i` its index in the log,
-//! so a device that sees a gap re-requests the snapshot. Plain OpenAI
-//! clients still get the same events as SSE on the chat endpoint.
+//! Everything on the wire to devices is a view or a bare ping, sent
+//! through [`ping`] and scoped to the one user it concerns: every save
+//! pings `conversations` and `conversations/<id>`, and a running turn
+//! pings `conversations/<id>` throttled (`crate::turns`). A ping means
+//! "refetch" — there is no event vocabulary.
 
 use std::{
 	collections::HashSet,
@@ -41,10 +37,12 @@ use common::socket::{
 use tokio::sync::watch;
 
 use crate::{
-	conversation::{list_conversations, load_conversation, view},
+	conversation::{
+		ConversationTree, is_u32_proquint, list_conversations, load_conversation, view,
+	},
 	serve::AppState,
 	settings,
-	turns::{Snapshot, Turns},
+	turns::Turns,
 };
 
 static SENDER: OnceLock<ResourceSender> = OnceLock::new();
@@ -54,21 +52,11 @@ static SENDER: OnceLock<ResourceSender> = OnceLock::new();
 pub fn set_sender(tx: ResourceSender) { SENDER.set(tx).ok(); }
 
 /// Tell `user`'s devices that `resource` changed, so the ones watching it
-/// re-request it. Nobody else hears it.
+/// re-request it. Nobody else hears it, and it carries no value.
 pub fn ping(user: &str, resource: &str) {
 	if let Some(tx) = SENDER.get() {
 		let users: HashSet<String> = HashSet::from([user.to_string()]);
 		tx.send(ResourceMessage::from((resource, users))).ok();
-	}
-}
-
-/// Hand `user`'s devices `value` under `resource` outright — no
-/// re-request. A no-op with nobody to send to, like [`ping`].
-pub fn broadcast(user: &str, resource: &str, value: &impl serde::Serialize) {
-	if let Some(tx) = SENDER.get() {
-		let users: HashSet<String> = HashSet::from([user.to_string()]);
-		tx.send(ResourceMessage::from((resource, users, value)))
-			.ok();
 	}
 }
 
@@ -128,25 +116,21 @@ pub fn dispatch(
 		if !valid_id(id) {
 			return Err("That isn't a conversation id".to_string());
 		}
-		let tree =
-			load_conversation(user, id).map_err(|_| format!("No conversation {id}"))?;
+		let tree = match load_conversation(user, id) {
+			Ok(tree) => tree,
+			// A chat exists once its first send saves; until then a minted
+			// id is the empty transcript, never an error.
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_u32_proquint(id) => {
+				ConversationTree::new(id.to_string(), Default::default())
+			},
+			Err(_) => return Err(format!("No conversation {id}")),
+		};
 		let running = turns.get(user, id);
-		let transcript =
-			view::transcript(&tree, running.as_ref().map(|t| t.anchor.as_deref()));
+		let transcript = view::transcript(
+			&tree,
+			running.as_ref().map(|t| (t.anchor.as_deref(), t.pending())),
+		);
 		return Ok(Some((&transcript).into()));
-	}
-	if let Some(id) = resource.strip_prefix("turns/") {
-		if !valid_id(id) {
-			return Err("That isn't a conversation id".to_string());
-		}
-		let snapshot = turns
-			.get(user, id)
-			.map(|t| t.snapshot())
-			.unwrap_or_else(Snapshot::empty);
-		return Ok(Some((&snapshot).into()));
-	}
-	if resource == "turns" {
-		return Ok(Some((&turns.running(user)).into()));
 	}
 	if resource == "user" {
 		return Ok(Some((&settings::load(user).view()).into()));
@@ -173,71 +157,40 @@ mod tests {
 	}
 
 	#[test]
-	fn turns_and_user_answer_and_unknown_is_refused() {
+	fn user_answers_and_unknown_is_refused() {
 		let turns = Turns::new();
-		let r = dispatch(msg("turns"), &turns, "anna").unwrap().unwrap();
-		assert_eq!(value_json(&r), serde_json::json!([]));
-
-		turns.start("anna", "babab", Some("babab".into())).unwrap();
-		turns.start("bo", "dabab", None).unwrap();
-		let r = dispatch(msg("turns"), &turns, "anna").unwrap().unwrap();
-		assert_eq!(
-			value_json(&r),
-			serde_json::json!([{ "conversation": "babab", "anchor": "babab" }])
-		);
-
 		let r = dispatch(msg("user"), &turns, "anna").unwrap().unwrap();
 		assert!(value_json(&r)["effort"].is_string());
 
 		assert!(dispatch(msg("nope"), &turns, "anna").is_err());
+		assert!(
+			dispatch(msg("turns"), &turns, "anna").is_err(),
+			"the turns resource is gone"
+		);
+		assert!(dispatch(msg("turns/babab_dabab"), &turns, "anna").is_err());
 		assert!(dispatch(msg("conversations/../x"), &turns, "anna").is_err());
+		// Well-formed shape, invalid proquint letters: still a refusal.
 		assert!(dispatch(msg("conversations/zzzzz_zzzzz"), &turns, "anna").is_err());
 	}
 
 	#[test]
-	fn a_turn_answers_with_its_log_so_far() {
+	fn an_unsaved_minted_id_is_the_empty_transcript() {
+		// A chat exists once its first send saves — before that, a device
+		// asking about the id it just minted gets an empty view, no error.
 		let turns = Turns::new();
-		// Nothing running: an empty log that is over.
-		let r = dispatch(msg("turns/babab_dabab"), &turns, "anna")
-			.unwrap()
-			.unwrap();
-		assert_eq!(
-			value_json(&r),
-			serde_json::json!({ "events": [], "next": 0, "done": true })
-		);
-
-		let turn = turns
-			.start("anna", "babab_dabab", Some("babab".into()))
-			.unwrap();
-		turn.emit(crate::turns::TurnEvent {
-			event: Some("anchor".into()),
-			data: serde_json::json!({ "conversation": "babab_dabab", "node": "babab" }),
-		});
-		turn.emit(crate::turns::TurnEvent {
-			event: None,
-			data: serde_json::json!({ "choices": [{ "delta": { "content": "hi" } }] }),
-		});
-		let r = dispatch(msg("turns/babab_dabab"), &turns, "anna")
-			.unwrap()
-			.unwrap();
+		let id = crate::conversation::u32_to_proquint(0xF01D_C0DE);
+		let r = dispatch(
+			msg(&format!("conversations/{id}")),
+			&turns,
+			"nobody_with_files",
+		)
+		.unwrap()
+		.unwrap();
 		let v = value_json(&r);
-		assert_eq!(v["next"], 2);
-		assert_eq!(v["done"], false);
-		assert_eq!(v["events"][0]["event"], "anchor");
-		assert_eq!(v["events"][0]["data"]["node"], "babab");
-		assert!(v["events"][1].get("event").is_none());
-		assert_eq!(
-			v["events"][1]["data"]["choices"][0]["delta"]["content"],
-			"hi"
-		);
-
-		// Another user's socket sees nothing of it.
-		let r = dispatch(msg("turns/babab_dabab"), &turns, "bo")
-			.unwrap()
-			.unwrap();
-		assert_eq!(value_json(&r)["done"], true);
-
-		assert!(dispatch(msg("turns/../x"), &turns, "anna").is_err());
+		assert_eq!(v["id"], serde_json::json!(id));
+		assert_eq!(v["seq"], 0);
+		assert_eq!(v["messages"], serde_json::json!([]));
+		assert!(v["pending"].is_null());
 	}
 
 	#[test]

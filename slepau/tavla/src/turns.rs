@@ -2,17 +2,18 @@
 //!
 //! A turn used to live exactly as long as the response body that started
 //! it: the client closing the tab was the Stop button. Now the loop writes
-//! into a [`Turn`] — a replay log of every event it has emitted plus a
-//! wake-up for whoever is following — and a connection is just one
-//! follower. Close the app and the answer keeps coming; open it on another
-//! device and [`Turn::follow`] replays what was said so far and then
-//! streams the rest. Stop is its own word ([`Turn::cancel`]).
+//! into a [`Turn`] — the message the answer is becoming. Close the app and
+//! the answer keeps coming; every device sees it by fetching the
+//! transcript view, where the turn rides along whole as `pending`
+//! (`conversation::view::Pending`), thinking included.
 //!
-//! Every event lands twice: in the log, where [`Turn::snapshot`] and
-//! [`Turn::follow`] read it, and on the user's sockets as a `turns/<id>`
-//! broadcast carrying its index in that log — so a device following over
-//! `/tavla/stream` can tell a gap from a duplicate and re-request the
-//! snapshot when it missed one.
+//! There is no event vocabulary to devices: a change to `pending` sends a
+//! bare `conversations/<id>` ping, throttled to [`PING_EVERY`] (leading
+//! edge immediate; the turn-end save's own ping settles the tail), and
+//! whoever heard it refetches the whole view. The one live tap left is
+//! [`Turn::follow`] — SSE frames for a plain OpenAI client still holding
+//! the POST that started the turn. No replay, no indices: that reader
+//! subscribes before the first token.
 //!
 //! The registry holds one turn per conversation per user: the second
 //! device asking the same conversation to answer while it already is gets
@@ -21,83 +22,79 @@
 use std::{
 	collections::HashMap,
 	sync::{Arc, Mutex},
+	time::{Duration, Instant},
 };
 
 use bytes::Bytes;
 use futures::Stream;
-use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
-use crate::socket;
+use crate::{
+	conversation::view::{Part, Pending, ToolView, ViewMessage, ViewRole},
+	socket,
+	types::ToolCall,
+};
 
-#[derive(Clone, Copy, Default, Debug)]
-struct Progress {
-	/// Events in the log so far.
-	len: usize,
-	/// No more will come.
-	done: bool,
-}
+/// Mid-turn pings ride `conversations/<id>` at most this often — the
+/// device-facing token rate is a refetch rate, so it is bounded here.
+const PING_EVERY: Duration = Duration::from_millis(250);
 
-/// One thing a turn said.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct TurnEvent {
-	/// `None` for an OpenAI delta chunk; otherwise `anchor`, `tool_start`,
-	/// `tool_progress`, `tool_result`, `turn_end`.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub event: Option<String>,
-	pub data: serde_json::Value,
-}
+/// A rate gate: opens at once the first time, then at most once per
+/// interval. No trailing edge — the caller's own final ping covers it.
+#[derive(Default)]
+struct Throttle(Mutex<Option<Instant>>);
 
-impl TurnEvent {
-	/// The event as one SSE frame: `event: <name>` when named, then `data:`.
-	fn to_sse(&self) -> Bytes {
-		let frame = match &self.event {
-			Some(name) => format!("event: {}\ndata: {}\n\n", name, self.data),
-			None => format!("data: {}\n\n", self.data),
-		};
-		Bytes::from(frame)
+impl Throttle {
+	fn open(&self, every: Duration) -> bool {
+		let mut last = self.0.lock().unwrap();
+		if last.is_none_or(|t| t.elapsed() >= every) {
+			*last = Some(Instant::now());
+			return true;
+		}
+		false
 	}
 }
 
-/// The whole log so far, `turns/<id>` on the stream. `next` is the index
-/// the next broadcast will carry.
-#[derive(Debug, Serialize, Clone, PartialEq)]
-pub struct Snapshot {
-	pub events: Vec<TurnEvent>,
-	pub next: usize,
-	pub done: bool,
+/// What the turn has said so far, in the shape the view hands out.
+struct PendingState {
+	msg: ViewMessage,
+	thinking: String,
 }
 
-impl Snapshot {
-	/// What `turns/<id>` answers when nothing is running there.
-	pub fn empty() -> Self {
-		Self {
-			events: Vec::new(),
-			next: 0,
-			done: true,
+impl PendingState {
+	/// Fold text in the way `view::project` does: grow the last text part
+	/// or start one, and keep `content` the concatenation of all of them.
+	fn push_text(&mut self, text: &str) {
+		self.msg.content.push_str(text);
+		match self.msg.parts.last_mut() {
+			Some(Part::Text { text: t, full, .. }) => {
+				t.push_str(text);
+				full.push_str(text);
+			},
+			_ => self.msg.parts.push(Part::Text {
+				text: text.to_string(),
+				full: text.to_string(),
+				segs: Vec::new(),
+			}),
 		}
 	}
-}
-
-/// One event as it rides the socket: where in the log it sits, then the
-/// event itself flattened in.
-#[derive(Serialize)]
-struct Broadcast<'a> {
-	i: usize,
-	#[serde(flatten)]
-	event: &'a TurnEvent,
 }
 
 pub struct Turn {
 	pub user: String,
 	pub conversation: String,
 	/// Key of the node this turn continues from — the last message the
-	/// client had before it. A view of a running conversation stops here;
-	/// the live stream is the rest.
+	/// tree had before it. The transcript view stops here while the turn
+	/// runs; `pending` is the rest.
 	pub anchor: Option<String>,
-	log: Mutex<Vec<TurnEvent>>,
-	progress: watch::Sender<Progress>,
+	pending: Mutex<PendingState>,
+	/// SSE frames for the plain OpenAI client that may be reading the POST
+	/// which started this turn. Detached turns have no receiver and every
+	/// send is a cheap no-op.
+	live: broadcast::Sender<Bytes>,
+	done: watch::Sender<bool>,
 	cancel: watch::Sender<bool>,
+	ping_gate: Throttle,
 }
 
 impl std::fmt::Debug for Turn {
@@ -106,72 +103,167 @@ impl std::fmt::Debug for Turn {
 			.field("user", &self.user)
 			.field("conversation", &self.conversation)
 			.field("anchor", &self.anchor)
-			.field("events", &self.log.lock().map(|l| l.len()).unwrap_or(0))
+			.field("said", &self.pending.lock().map(|p| p.msg.content.len()))
 			.field("done", &self.is_done())
 			.field("cancelled", &self.is_cancelled())
 			.finish()
 	}
 }
 
-/// One row of the `turns` view.
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-pub struct TurnInfo {
-	pub conversation: String,
-	pub anchor: Option<String>,
-}
-
 impl Turn {
-	fn new(user: &str, conversation: &str, anchor: Option<String>) -> Arc<Self> {
+	/// `node` is the key `pending` carries — minted free in the tree, so
+	/// it never collides with a saved message's node (and for a plain text
+	/// answer it is exactly the key the finishing save will use).
+	fn new(
+		user: &str,
+		conversation: &str,
+		anchor: Option<String>,
+		node: String,
+	) -> Arc<Self> {
 		Arc::new(Self {
 			user: user.to_string(),
 			conversation: conversation.to_string(),
 			anchor,
-			log: Mutex::new(Vec::new()),
-			progress: watch::channel(Progress::default()).0,
+			pending: Mutex::new(PendingState {
+				msg: ViewMessage {
+					role: ViewRole::Assistant,
+					content: String::new(),
+					node,
+					parts: Vec::new(),
+				},
+				thinking: String::new(),
+			}),
+			live: broadcast::channel(1024).0,
+			done: watch::channel(false).0,
 			cancel: watch::channel(false).0,
+			ping_gate: Throttle::default(),
 		})
 	}
 
-	pub fn info(&self) -> TurnInfo {
-		TurnInfo {
-			conversation: self.conversation.clone(),
-			anchor: self.anchor.clone(),
+	/// The turn as the transcript view shows it (`Transcript::pending`).
+	pub fn pending(&self) -> Pending {
+		let p = self.pending.lock().unwrap();
+		Pending {
+			message: p.msg.clone(),
+			thinking: p.thinking.clone(),
 		}
 	}
 
-	/// Append one event for every follower, present and future, and tell
-	/// the user's sockets. Never fails: a turn with nobody watching is
-	/// still a turn.
-	pub fn emit(&self, event: TurnEvent) {
-		let mut log = self.log.lock().unwrap();
-		let i = log.len();
-		log.push(event.clone());
-		let len = log.len();
-		drop(log);
-		self.progress.send_modify(|p| p.len = len);
-		socket::broadcast(
-			&self.user,
-			&format!("turns/{}", self.conversation),
-			&Broadcast { i, event: &event },
-		);
+	/// One SSE frame to whoever holds the POST body, if anyone does.
+	fn frame(&self, data: &serde_json::Value) {
+		self
+			.live
+			.send(Bytes::from(format!("data: {}\n\n", data)))
+			.ok();
 	}
 
-	/// Nothing more will be said: followers finish their replay and close.
-	pub fn end(&self) { self.progress.send_modify(|p| p.done = true); }
-
-	pub fn is_done(&self) -> bool { self.progress.borrow().done }
-
-	/// Everything said so far, in one piece. `done` is read after the log:
-	/// `end` only ever follows the last `emit`, so a snapshot that says done
-	/// has every event.
-	pub fn snapshot(&self) -> Snapshot {
-		let events = self.log.lock().unwrap().clone();
-		Snapshot {
-			next: events.len(),
-			events,
-			done: self.is_done(),
+	/// Tell the user's devices `pending` changed — at most once per
+	/// [`PING_EVERY`], first change at once. The turn-end save's own ping
+	/// settles everyone, so nothing trails.
+	fn ping(&self) {
+		if self.ping_gate.open(PING_EVERY) {
+			socket::ping(&self.user, &format!("conversations/{}", self.conversation));
 		}
 	}
+
+	/// An upstream delta chunk: the raw frame to any plain client, the
+	/// text and thinking folded into `pending`, a ping when it grew.
+	pub fn delta(
+		&self,
+		data: &serde_json::Value,
+		content: Option<&str>,
+		thinking: Option<&str>,
+	) {
+		self.frame(data);
+		let content = content.filter(|c| !c.is_empty());
+		let thinking = thinking.filter(|t| !t.is_empty());
+		if content.is_none() && thinking.is_none() {
+			return;
+		}
+		{
+			let mut p = self.pending.lock().unwrap();
+			if let Some(c) = content {
+				p.push_text(c);
+			}
+			if let Some(t) = thinking {
+				p.thinking.push_str(t);
+			}
+		}
+		self.ping();
+	}
+
+	/// A proxy-made note: streamed like a token, part of the answer.
+	pub fn note(&self, text: &str) {
+		self.frame(&delta_json(text, false));
+		self.pending.lock().unwrap().push_text(text);
+		self.ping();
+	}
+
+	/// A proxy-made aside ("[Using tools: …]"), streamed as thinking.
+	pub fn note_thinking(&self, text: &str) {
+		self.frame(&delta_json(text, true));
+		self.pending.lock().unwrap().thinking.push_str(text);
+		self.ping();
+	}
+
+	/// The calls a tool batch is about to run: a tools part, every chip
+	/// still unfinished. Nothing rides the plain stream — the aside above
+	/// already said it in words.
+	pub fn tool_start(&self, calls: &[ToolCall]) {
+		{
+			let mut p = self.pending.lock().unwrap();
+			let tools = calls
+				.iter()
+				.map(|c| ToolView {
+					id: c.id.clone(),
+					name: c.function.name.clone(),
+					arguments: c.function.arguments.clone(),
+					result: None,
+					done: false,
+				})
+				.collect();
+			p.msg.parts.push(Part::Tools { tools });
+		}
+		self.ping();
+	}
+
+	/// What a running call says mid-way: rides the chip's `result` until
+	/// the real one lands (`done` stays false).
+	pub fn tool_progress(&self, id: &str, data: &serde_json::Value) {
+		if self.with_tool(id, |t| t.result = Some(data.to_string())) {
+			self.ping();
+		}
+	}
+
+	/// The call's answer: the chip settles.
+	pub fn tool_result(&self, id: &str, result: &str) {
+		if self.with_tool(id, |t| {
+			t.result = Some(result.to_string());
+			t.done = true;
+		}) {
+			self.ping();
+		}
+	}
+
+	fn with_tool(&self, id: &str, f: impl FnOnce(&mut ToolView)) -> bool {
+		let mut p = self.pending.lock().unwrap();
+		let tool = p.msg.parts.iter_mut().rev().find_map(|part| match part {
+			Part::Tools { tools } => tools.iter_mut().find(|t| t.id == id && !t.done),
+			_ => None,
+		});
+		match tool {
+			Some(t) => {
+				f(t);
+				true
+			},
+			None => false,
+		}
+	}
+
+	/// Nothing more will be said: `follow` finishes and closes.
+	pub fn end(&self) { self.done.send_replace(true); }
+
+	pub fn is_done(&self) -> bool { *self.done.borrow() }
 
 	/// The Stop button, from any device.
 	pub fn cancel(&self) { self.cancel.send_replace(true); }
@@ -191,57 +283,68 @@ impl Turn {
 
 	/// Resolves once the turn has said its last word.
 	pub async fn finished(&self) {
-		let mut rx = self.progress.subscribe();
-		while !rx.borrow_and_update().done {
+		let mut rx = self.done.subscribe();
+		while !*rx.borrow_and_update() {
 			if rx.changed().await.is_err() {
 				return;
 			}
 		}
 	}
 
-	/// Everything said so far, then everything still to come, as SSE, and
-	/// `data: [DONE]` once the turn has ended — the terminator a plain
-	/// OpenAI client waits for (upstream's is never logged).
-	///
-	/// With `caught_up`, an `event: caught_up` frame is emitted once right
-	/// after the replay — so a client attaching mid-turn can show the
-	/// backlog at once and pace only the live tail. Reading the log and
-	/// marking it seen happen under one version, so an event landing
-	/// between the two is never skipped.
-	pub fn follow(
-		self: &Arc<Self>,
-		caught_up: bool,
-	) -> impl Stream<Item = Bytes> + Send + use<> {
-		let turn = self.clone();
-		let rx = self.progress.subscribe();
-		let mark_at = caught_up.then(|| rx.borrow().len);
-		futures::stream::unfold(
-			(turn, 0usize, rx, mark_at, false),
-			|(turn, cursor, mut rx, mark_at, ended)| async move {
-				if ended {
-					return None;
+	/// Everything the turn says from the subscription on, as SSE, then
+	/// `data: [DONE]` — the terminator a plain OpenAI client waits for.
+	/// No replay: the one reader (the POST that started the turn)
+	/// subscribes before the first token.
+	pub fn follow(self: &Arc<Self>) -> impl Stream<Item = Bytes> + Send + use<> {
+		const DONE: Bytes = Bytes::from_static(b"data: [DONE]\n\n");
+		let rx = self.live.subscribe();
+		let done = self.done.subscribe();
+		futures::stream::unfold((rx, done, false), |(mut rx, mut done, ended)| async move {
+			if ended {
+				return None;
+			}
+			loop {
+				// Drain what's queued before believing `done`: the last
+				// frames always land before the flag flips.
+				match rx.try_recv() {
+					Ok(frame) => return Some((frame, (rx, done, false))),
+					Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+					Err(broadcast::error::TryRecvError::Empty) => {},
+					Err(broadcast::error::TryRecvError::Closed) => {
+						return Some((DONE, (rx, done, true)));
+					},
 				}
-				loop {
-					if mark_at == Some(cursor) {
-						let mark = Bytes::from_static(b"event: caught_up\ndata: {}\n\n");
-						return Some((mark, (turn, cursor, rx, None, false)));
-					}
-					let p = *rx.borrow_and_update();
-					if cursor < p.len {
-						let event = turn.log.lock().unwrap()[cursor].to_sse();
-						return Some((event, (turn, cursor + 1, rx, mark_at, false)));
-					}
-					if p.done {
-						let done = Bytes::from_static(b"data: [DONE]\n\n");
-						return Some((done, (turn, cursor, rx, None, true)));
-					}
-					if rx.changed().await.is_err() {
-						return None;
-					}
+				if *done.borrow_and_update() {
+					return Some((DONE, (rx, done, true)));
 				}
-			},
-		)
+				tokio::select! {
+					r = rx.recv() => match r {
+						Ok(frame) => return Some((frame, (rx, done, false))),
+						Err(broadcast::error::RecvError::Lagged(_)) => {},
+						Err(broadcast::error::RecvError::Closed) => {
+							return Some((DONE, (rx, done, true)));
+						},
+					},
+					res = done.changed() => {
+						if res.is_err() {
+							return Some((DONE, (rx, done, true)));
+						}
+					},
+				}
+			}
+		})
 	}
+}
+
+/// A proxy-made delta chunk, in the shape upstream's come in, so a plain
+/// OpenAI client reads it like any other token.
+fn delta_json(content: &str, thinking: bool) -> serde_json::Value {
+	let field = if thinking {
+		"reasoning_content"
+	} else {
+		"content"
+	};
+	serde_json::json!({ "choices": [{ "delta": { field: content } }] })
 }
 
 #[derive(Default)]
@@ -253,19 +356,20 @@ impl Turns {
 	pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
 
 	/// Register a turn for `conversation`, or hand back the one already
-	/// running there.
+	/// running there. `node` is the key its `pending` will carry.
 	pub fn start(
 		&self,
 		user: &str,
 		conversation: &str,
 		anchor: Option<String>,
+		node: String,
 	) -> Result<Arc<Turn>, Arc<Turn>> {
 		let mut map = self.inner.lock().unwrap();
 		let key = (user.to_string(), conversation.to_string());
 		if let Some(running) = map.get(&key) {
 			return Err(running.clone());
 		}
-		let turn = Turn::new(user, conversation, anchor);
+		let turn = Turn::new(user, conversation, anchor, node);
 		map.insert(key, turn.clone());
 		Ok(turn)
 	}
@@ -292,20 +396,6 @@ impl Turns {
 			map.remove(&key);
 		}
 	}
-
-	/// What `user` has running right now, for the sidebar's spinners.
-	pub fn running(&self, user: &str) -> Vec<TurnInfo> {
-		let mut rows: Vec<TurnInfo> = self
-			.inner
-			.lock()
-			.unwrap()
-			.values()
-			.filter(|t| t.user == user)
-			.map(|t| t.info())
-			.collect();
-		rows.sort_by(|a, b| a.conversation.cmp(&b.conversation));
-		rows
-	}
 }
 
 #[cfg(test)]
@@ -314,164 +404,142 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
+	use crate::types::FunctionCall;
 
-	fn delta(s: &str) -> TurnEvent {
-		TurnEvent {
-			event: None,
-			data: json!({ "choices": [{ "delta": { "content": s } }] }),
-		}
-	}
-
-	fn named(name: &str, data: serde_json::Value) -> TurnEvent {
-		TurnEvent {
-			event: Some(name.to_string()),
-			data,
+	fn call(id: &str, name: &str) -> ToolCall {
+		ToolCall {
+			id: id.into(),
+			tool_type: "function".into(),
+			function: FunctionCall {
+				name: name.into(),
+				arguments: "{}".into(),
+			},
 		}
 	}
 
 	fn text(b: Bytes) -> String { String::from_utf8(b.to_vec()).unwrap() }
 
-	const MARK: &str = "event: caught_up\ndata: {}\n\n";
 	const DONE: &str = "data: [DONE]\n\n";
 
 	#[tokio::test]
-	async fn a_follower_gets_the_backlog_then_the_live_tail() {
+	async fn pending_grows_message_shaped() {
 		let turns = Turns::new();
-		let turn = turns.start("anna", "babab", Some("babab".into())).unwrap();
-		turn.emit(delta("one"));
-		turn.emit(named("tool_start", json!({ "calls": [] })));
+		let turn = turns
+			.start("anna", "babab_babab", Some("babad".into()), "bafab".into())
+			.unwrap();
 
-		// Attached mid-turn: the two said so far, the mark, then what comes.
-		let mut late = Box::pin(turn.follow(true));
-		assert_eq!(late.next().await.unwrap(), delta("one").to_sse());
+		// Fresh: an empty assistant message with the minted node.
+		let p = serde_json::to_value(turn.pending()).unwrap();
 		assert_eq!(
-			text(late.next().await.unwrap()),
-			"event: tool_start\ndata: {\"calls\":[]}\n\n"
+			p,
+			json!({ "role": "assistant", "content": "", "node": "bafab" })
 		);
-		assert_eq!(text(late.next().await.unwrap()), MARK);
+
+		turn.delta(&json!({}), Some("Let me look. "), Some("hmm"));
+		turn.tool_start(&[call("jarob", "find_photos")]);
+		turn.tool_progress("jarob", &json!({ "status": "searching" }));
+
+		let p = turn.pending();
+		assert_eq!(p.message.content, "Let me look. ");
+		assert_eq!(p.thinking, "hmm");
+		assert_eq!(p.message.parts.len(), 2);
+		match &p.message.parts[1] {
+			Part::Tools { tools } => {
+				assert!(!tools[0].done, "mid-call the chip is unfinished");
+				assert_eq!(
+					tools[0].result.as_deref(),
+					Some(r#"{"status":"searching"}"#)
+				);
+			},
+			other => panic!("expected tools, got {other:?}"),
+		}
+
+		turn.tool_result("jarob", "[1]");
+		turn.delta(&json!({}), Some("Found it"), None);
+		let p = turn.pending();
+		assert_eq!(p.message.content, "Let me look. Found it");
+		assert_eq!(
+			p.message.parts.len(),
+			3,
+			"text after tools starts a new part"
+		);
+		match &p.message.parts[1] {
+			Part::Tools { tools } => {
+				assert!(tools[0].done);
+				assert_eq!(tools[0].result.as_deref(), Some("[1]"));
+			},
+			other => panic!("expected tools, got {other:?}"),
+		}
+		// A result for a chip nobody started goes nowhere, quietly.
+		turn.tool_result("nope", "x");
+
+		// The serialized shape is a `messages` entry plus `thinking`.
+		let v = serde_json::to_value(turn.pending()).unwrap();
+		assert_eq!(v["role"], "assistant");
+		assert_eq!(v["node"], "bafab");
+		assert_eq!(v["thinking"], "hmm");
+		assert_eq!(v["parts"][0]["kind"], "text");
+		assert_eq!(v["parts"][1]["kind"], "tools");
+	}
+
+	#[tokio::test]
+	async fn a_plain_client_gets_frames_then_done_and_no_replay() {
+		let turns = Turns::new();
+		let turn = turns.start("anna", "babab", None, "bafab".into()).unwrap();
+
+		// Subscribed before the first token — the POST's own timeline.
+		let mut live = Box::pin(turn.follow());
+		turn.delta(
+			&json!({ "choices": [{ "delta": { "content": "one" } }] }),
+			Some("one"),
+			None,
+		);
+		turn.note_thinking("\n[Using tools: weather]\n\n");
+		assert_eq!(
+			text(live.next().await.unwrap()),
+			"data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"
+		);
+		assert_eq!(
+			text(live.next().await.unwrap()),
+			"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\\n[Using tools: weather]\\n\\n\"}}]}\n\n"
+		);
+
+		// Tool traffic is view-only: nothing rides the plain stream.
+		turn.tool_start(&[call("jarob", "weather")]);
+		turn.tool_result("jarob", "sunny");
 
 		let t2 = turn.clone();
 		let writer = tokio::spawn(async move {
-			t2.emit(delta("three"));
+			t2.note("two");
 			t2.end();
 		});
-		assert_eq!(late.next().await.unwrap(), delta("three").to_sse());
-		// The terminator plain OpenAI clients wait for, then nothing.
-		assert_eq!(text(late.next().await.unwrap()), DONE);
-		assert!(late.next().await.is_none());
+		assert_eq!(
+			text(live.next().await.unwrap()),
+			"data: {\"choices\":[{\"delta\":{\"content\":\"two\"}}]}\n\n"
+		);
+		assert_eq!(text(live.next().await.unwrap()), DONE);
+		assert!(live.next().await.is_none());
 		writer.await.unwrap();
 
-		// A follower from the very start gets the mark first.
-		let got: Vec<String> = turn.follow(true).map(text).collect().await;
-		// (mark_at was taken at subscribe time — here the log is full, so the
-		// mark comes after the replay, like above)
-		assert_eq!(got, [
-			text(delta("one").to_sse()),
-			"event: tool_start\ndata: {\"calls\":[]}\n\n".to_string(),
-			text(delta("three").to_sse()),
-			MARK.to_string(),
-			DONE.to_string(),
-		]);
-	}
-
-	#[tokio::test]
-	async fn the_mark_leads_when_nothing_was_said_yet() {
-		let turns = Turns::new();
-		let turn = turns.start("anna", "dabab", None).unwrap();
-		let mut f = Box::pin(turn.follow(true));
-		turn.emit(delta("a"));
-		turn.end();
-		let got: Vec<String> = (&mut f).map(text).collect().await;
-		assert_eq!(got, [
-			MARK.to_string(),
-			text(delta("a").to_sse()),
-			DONE.to_string()
-		]);
-
-		// And no mark at all when none was asked for.
-		let got: Vec<String> = turn.follow(false).map(text).collect().await;
-		assert_eq!(got, [text(delta("a").to_sse()), DONE.to_string()]);
-	}
-
-	#[tokio::test]
-	async fn a_snapshot_is_the_whole_log_and_whether_it_is_over() {
-		let turns = Turns::new();
-		let turn = turns.start("anna", "babab", None).unwrap();
-		assert_eq!(turn.snapshot(), Snapshot {
-			events: vec![],
-			next: 0,
-			done: false
-		});
-
-		turn.emit(named("anchor", json!({ "node": "babad" })));
-		turn.emit(delta("hi"));
-		let snap = turn.snapshot();
-		assert_eq!(snap.next, 2);
-		assert!(!snap.done);
-		assert_eq!(snap.events, [
-			named("anchor", json!({ "node": "babad" })),
-			delta("hi")
-		]);
-		// A delta has no `event` on the wire; a named one does.
-		let v = serde_json::to_value(&snap).unwrap();
-		assert_eq!(v["events"][0]["event"], "anchor");
-		assert!(v["events"][1].get("event").is_none());
-		assert_eq!(
-			v["events"][1]["data"]["choices"][0]["delta"]["content"],
-			"hi"
-		);
-
-		turn.end();
-		let snap = turn.snapshot();
-		assert!(snap.done);
-		assert_eq!(snap.next, 2);
-		assert_eq!(Snapshot::empty(), Snapshot {
-			events: vec![],
-			next: 0,
-			done: true
-		});
-	}
-
-	#[test]
-	fn a_broadcast_is_the_event_with_its_index() {
-		let event = named("turn_end", json!({ "node": null, "stopped": false }));
-		let v = serde_json::to_value(Broadcast {
-			i: 4,
-			event: &event,
-		})
-		.unwrap();
-		assert_eq!(
-			v,
-			json!({
-				"i": 4,
-				"event": "turn_end",
-				"data": { "node": null, "stopped": false }
-			})
-		);
-		let event = delta("x");
-		let v = serde_json::to_value(Broadcast {
-			i: 0,
-			event: &event,
-		})
-		.unwrap();
-		assert_eq!(v, json!({ "i": 0, "data": event.data }));
+		// A follower after the fact gets no replay — just the terminator.
+		let got: Vec<String> = turn.follow().map(text).collect().await;
+		assert_eq!(got, [DONE.to_string()]);
 	}
 
 	#[tokio::test]
 	async fn one_turn_per_conversation_and_finish_is_exact() {
 		let turns = Turns::new();
-		let first = turns.start("anna", "babab", None).unwrap();
-		let again = turns.start("anna", "babab", None);
+		let first = turns.start("anna", "babab", None, "bafab".into()).unwrap();
+		let again = turns.start("anna", "babab", None, "bafab".into());
 		assert!(Arc::ptr_eq(again.as_ref().err().unwrap(), &first));
 		// Another user, same id: their own conversation, their own turn.
-		assert!(turns.start("bo", "babab", None).is_ok());
-		assert_eq!(turns.running("anna").len(), 1);
-		assert_eq!(turns.running("anna")[0].conversation, "babab");
+		assert!(turns.start("bo", "babab", None, "bafab".into()).is_ok());
+		assert!(turns.is_running("anna", "babab"));
 
 		turns.finish(&first);
 		assert!(!turns.is_running("anna", "babab"));
 		// Finishing a turn that was already replaced leaves the successor.
-		let second = turns.start("anna", "babab", None).unwrap();
+		let second = turns.start("anna", "babab", None, "bafab".into()).unwrap();
 		turns.finish(&first);
 		assert!(
 			turns
@@ -483,7 +551,7 @@ mod tests {
 	#[tokio::test]
 	async fn cancel_and_finished_wake_their_waiters() {
 		let turns = Turns::new();
-		let turn = turns.start("anna", "babab", None).unwrap();
+		let turn = turns.start("anna", "babab", None, "bafab".into()).unwrap();
 		assert!(!turn.is_cancelled());
 		let t2 = turn.clone();
 		let waiter = tokio::spawn(async move { t2.cancelled().await });
@@ -497,5 +565,17 @@ mod tests {
 		turn.end();
 		waiter.await.unwrap();
 		assert!(turn.is_done());
+	}
+
+	#[test]
+	fn the_ping_gate_opens_at_once_then_holds_the_rate() {
+		let gate = Throttle::default();
+		let every = Duration::from_millis(30);
+		assert!(gate.open(every), "leading edge is immediate");
+		assert!(!gate.open(every));
+		assert!(!gate.open(every));
+		std::thread::sleep(every);
+		assert!(gate.open(every), "one more after the interval");
+		assert!(!gate.open(every));
 	}
 }

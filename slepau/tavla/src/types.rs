@@ -184,11 +184,11 @@ pub struct ChatRequest {
 	/// Insertion point in that conversation. Proxy-only.
 	#[serde(default, skip_serializing)]
 	pub anchor: Option<Anchor>,
-	/// Answer at once with `{conversation, node, seq, forked}` and run the
-	/// turn in the background instead of streaming it on this body. The
-	/// talebox UI follows the turn over `turns/<id>` on `/tavla/stream`, the
-	/// same socket the views come on, so its events and the views are
-	/// ordered by construction. Proxy-only: never forwarded upstream.
+	/// Answer at once with `202 {conversation, seq}` and run the turn in
+	/// the background instead of streaming it on this body. The talebox UI
+	/// watches the transcript view over `/tavla/stream` — the turn rides it
+	/// as `pending`, whole on every ping. Proxy-only: never forwarded
+	/// upstream.
 	#[serde(default, skip_serializing)]
 	pub detach: bool,
 	#[serde(flatten)]

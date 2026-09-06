@@ -6,11 +6,12 @@
 //! transcript where an assistant turn is a single message with *parts*
 //! (text, a group of tool chips, more text) in arrival order. This module
 //! is that fold, done once on the box so every device renders the same
-//! shape the live stream assembles (`web/apps/tavla/lib/parts.js`).
+//! shape (docs/tavla_sync.md).
 //!
-//! Thinking is never in the tree, so it is never in a view: the device that
-//! watched a turn stream keeps its reasoning locally, the others see the
-//! answer.
+//! While a turn runs, the view is still complete: `messages` stop at the
+//! node the turn continues from, and [`Pending`] — the same message shape,
+//! partial — carries everything said since, thinking included. Thinking is
+//! never in the tree, so once a turn settles it is gone from the view.
 
 use serde::Serialize;
 
@@ -68,7 +69,20 @@ pub struct ViewMessage {
 	pub parts: Vec<Part>,
 }
 
-/// The transcript view, `conversations/<id>` on the stream.
+/// The turn in flight, message-shaped: the very schema a [`ViewMessage`]
+/// has — partial parts (text so far, tool chips possibly unfinished) —
+/// plus the thinking so far, which rides RAM only and never the tree. A
+/// device renders it exactly like a message.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct Pending {
+	#[serde(flatten)]
+	pub message: ViewMessage,
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub thinking: String,
+}
+
+/// The transcript view, `conversations/<id>` on the stream — complete at
+/// any instant: the saved path, and the turn in flight if there is one.
 #[derive(Debug, Serialize, Clone)]
 pub struct Transcript {
 	pub id: String,
@@ -79,10 +93,11 @@ pub struct Transcript {
 	pub effort: Option<String>,
 	pub effort_used: Option<String>,
 	pub head: Option<String>,
-	/// A turn is running: `messages` stop at the node it continues from, and
-	/// the rest of the conversation is the live stream (attach to it).
-	pub running: bool,
 	pub messages: Vec<ViewMessage>,
+	/// The turn answering right now, or null. While it runs, `messages`
+	/// stop at the node it continues from — the same node is never shown
+	/// twice, here and there.
+	pub pending: Option<Pending>,
 }
 
 /// One row of `conversations`, the sidebar.
@@ -252,10 +267,18 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 	out
 }
 
-/// `running`: `None` when no turn runs, `Some(anchor)` when one does —
-/// with the key of the node it continues from, if it has one.
-pub fn transcript(tree: &ConversationTree, running: Option<Option<&str>>) -> Transcript {
-	let upto = running.flatten();
+/// `running`: `None` when no turn runs; when one does, the key of the node
+/// it continues from (the cut) and what it has said so far. Cutting at the
+/// anchor is the dedupe: whatever the turn already saved sits below it, so
+/// a node lives in `messages` or in `pending`, never both.
+pub fn transcript(
+	tree: &ConversationTree,
+	running: Option<(Option<&str>, Pending)>,
+) -> Transcript {
+	let (upto, pending) = match running {
+		Some((upto, pending)) => (upto, Some(pending)),
+		None => (None, None),
+	};
 	Transcript {
 		id: tree.id.clone(),
 		seq: tree.metrics.seq,
@@ -263,8 +286,8 @@ pub fn transcript(tree: &ConversationTree, running: Option<Option<&str>>) -> Tra
 		effort: tree.metrics.effort.clone(),
 		effort_used: tree.metrics.effort_used.clone(),
 		head: tree.head_idx().map(|i| tree.nodes[i].key.clone()),
-		running: running.is_some(),
 		messages: project(tree, upto),
+		pending,
 	}
 }
 
@@ -347,21 +370,64 @@ mod tests {
 		assert_eq!(msgs[3].content, "Bye");
 	}
 
+	/// A pending as a turn would hand out, for view tests.
+	fn pending(node: &str, text: &str) -> Pending {
+		Pending {
+			message: ViewMessage {
+				role: ViewRole::Assistant,
+				content: text.to_string(),
+				node: node.to_string(),
+				parts: vec![Part::Text {
+					text: text.to_string(),
+					full: text.to_string(),
+					segs: Vec::new(),
+				}],
+			},
+			thinking: String::new(),
+		}
+	}
+
 	#[test]
 	fn a_running_turn_cuts_the_view_at_its_anchor() {
 		let mut t = tree();
 		let anchor = t.nodes[4].key.clone(); // "thanks"
-		let v = transcript(&t, Some(Some(&anchor)));
-		assert!(v.running);
+		let v = transcript(&t, Some((Some(&anchor), pending("zumiv", "By"))));
 		assert_eq!(v.messages.len(), 3);
 		assert_eq!(v.messages.last().unwrap().content, "thanks");
 		assert_eq!(v.seq, 0);
+		// The turn rides along, message-shaped; "Bye" below the anchor is
+		// cut — a node is in `messages` or in `pending`, never both.
+		let p = v.pending.as_ref().unwrap();
+		assert_eq!(p.message.content, "By");
+		assert!(v.messages.iter().all(|m| m.node != p.message.node));
 
 		t.metrics.seq = 3;
 		let v = transcript(&t, None);
-		assert!(!v.running);
+		assert!(v.pending.is_none());
 		assert_eq!(v.messages.len(), 4);
 		assert_eq!(v.seq, 3, "the view carries the file's version");
+	}
+
+	#[test]
+	fn a_pending_serializes_message_shaped_and_the_view_says_null() {
+		// The same serialized schema as a `messages` entry, plus `thinking`
+		// when there is any — and a settled view spells out `pending: null`.
+		let t = tree();
+		let v = serde_json::to_value(transcript(&t, None)).unwrap();
+		assert!(v["pending"].is_null());
+		assert!(v.get("running").is_none(), "running died with the stream");
+
+		let mut p = pending("zumiv", "So far");
+		let v = serde_json::to_value(&p).unwrap();
+		assert_eq!(v["role"], "assistant");
+		assert_eq!(v["content"], "So far");
+		assert_eq!(v["node"], "zumiv");
+		assert_eq!(v["parts"][0]["kind"], "text");
+		assert!(v.get("thinking").is_none(), "no thinking, no field");
+
+		p.thinking = "hmm".into();
+		let v = serde_json::to_value(&p).unwrap();
+		assert_eq!(v["thinking"], "hmm");
 	}
 
 	#[test]

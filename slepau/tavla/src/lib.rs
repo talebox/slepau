@@ -8,9 +8,11 @@
 //! - Handing generated images to media as the user's own records, and
 //!   keeping media's reference registry told about them
 //! - Owning running turns (`turns`), so an answer finishes whether or not
-//!   the device that asked is still listening, and any device can attach
+//!   the device that asked is still listening — the turn rides the
+//!   transcript view as `pending`, whole on every fetch
 //! - A stream of views and pings (`socket`), so every device of a user sees
 //!   the same conversations, the same effort, the same answer as it lands
+//!   (the contract: docs/tavla_sync.md)
 
 pub mod claims;
 pub mod config;
@@ -24,3 +26,6 @@ pub mod socket;
 pub mod tools;
 pub mod turns;
 pub mod types;
+
+#[cfg(test)]
+mod sync_contract;

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::{
 	Extension, Router,
 	middleware::from_fn,
-	routing::{any, get, patch, post},
+	routing::{any, delete, get, patch, post},
 };
 use common::{
 	conf::Conf,
@@ -65,9 +65,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			 media record to live in)."
 		);
 	}
-	// Token events ride this channel too, one per delta; a socket that lags
-	// skips messages (and its client re-requests the snapshot on the gap), so
-	// a deep queue keeps that rare.
+	// Only views and bare pings ride this channel — mid-turn pings are
+	// throttled at the turn (`crate::turns`), so the queue stays shallow.
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(1024);
 	socket::set_sender(resource_tx.clone());
 	let state = AppState {
@@ -95,8 +94,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route("/v1/{*rest}", any(ends::forward))
 		.route("/tavla/v1/{*rest}", any(ends::forward))
 		// The member's own doors: the stream of views and pings, the
-		// conversation doors (effort, dropping a message, delete, attaching
-		// to and stopping the running turn), and the user's defaults.
+		// conversation doors (effort, title, dropping a message, delete,
+		// stopping the running turn), and the user's defaults.
 		.merge(member_routes(""))
 		.merge(member_routes("/tavla"))
 		// Every route: tavla has no public face — who is asking decides
@@ -124,9 +123,7 @@ fn member_routes(prefix: &str) -> Router<AppState> {
 		)
 		.route(
 			&format!("{prefix}/conversations/{{id}}/turn"),
-			get(ends::attach_turn)
-				.delete(ends::stop_turn)
-				.layer::<_, std::convert::Infallible>(required()),
+			delete(ends::stop_turn).layer::<_, std::convert::Infallible>(required()),
 		)
 		.route(
 			&format!("{prefix}/user"),

@@ -67,7 +67,8 @@ This contract keeps one discipline. State-based, everywhere.
 
 ### Send
 
-- `POST /tavla/chat` as today, `detach: true` from the web UI.
+- `POST /tavla/v1/chat/completions` as today (the OpenAI-compatible
+  path), `detach: true` from the web UI.
 - A new chat's id is minted by the device (`xxxxx_xxxxx`) — creation is
   idempotent; a retried POST cannot make two conversations.
 - The box saves the user message *before* replying. The reply is

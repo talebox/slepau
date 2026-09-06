@@ -65,15 +65,6 @@ pub const TAVLA_STREAM: &str = "/tavla/stream";
 /// so one map would answer each with another's values.
 pub const SECONDARY_STREAMS: [&str; 2] = [MEDIA_STREAM, TAVLA_STREAM];
 
-/// A value that is a moment, not a state: tavla's `turns/<id>` carries a
-/// running answer one event at a time (a snapshot on request, then one
-/// broadcast per token). Last-known makes no sense for it — the transcript
-/// view holds the answer once the turn is over — and caching it would write
-/// the cache file once per token.
-pub fn is_transient(stream: &str, resource: &str) -> bool {
-	stream == TAVLA_STREAM && resource.starts_with("turns/")
-}
-
 /// Is `stream` one of the carried read-only connections?
 pub fn is_secondary(stream: &str) -> bool { SECONDARY_STREAMS.contains(&stream) }
 
@@ -548,9 +539,6 @@ impl Shell {
 
 	/// [`cache_set_from_node`](Self::cache_set_from_node), per stream.
 	pub fn cache_set_from_node_for(&self, stream: &str, resource: &str, wire: &str) {
-		if is_transient(stream, resource) {
-			return;
-		}
 		if is_secondary(stream) {
 			if let Some(cache) = self.caches.lock().unwrap().get_mut(stream) {
 				cache.set(resource, &raw_from_wire(wire));
@@ -1458,16 +1446,6 @@ mod tests {
 			secondary_journal_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla.journal")
 		);
 		assert_eq!(service_of("/tavla/stream"), "tavla");
-	}
-
-	#[test]
-	fn a_running_turn_is_never_last_known() {
-		// tavla's turn events are a moment each; its views are state.
-		assert!(is_transient(TAVLA_STREAM, "turns/babab_dabab"));
-		assert!(!is_transient(TAVLA_STREAM, "turns"));
-		assert!(!is_transient(TAVLA_STREAM, "conversations/babab_dabab"));
-		assert!(!is_transient(MEDIA_STREAM, "turns/babab_dabab"));
-		assert!(!is_transient(STREAM, "turns/babab_dabab"));
 	}
 
 	#[test]

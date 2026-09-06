@@ -51,3 +51,9 @@ lives in git history with the fixes).
    accumulate as files until retention; readers skip them. Rate
    limiting is the wire's job (`common::gossip`), not the store's —
    noted here so the wire work remembers it.
+   **Correction 2026-09-06:** "readers skip them" is `Channel::read_down`
+   only. GC's mark is strict on purpose — `Pool::gc` marks via
+   `blobs_of(signed)?`, which errors `NotFound` on the junk manifest — so
+   one junk head makes every subsequent `gc()` fail before sweeping
+   (POOL-2, robustness 2026-09-06; its Phase 2 makes the mark
+   junk-tolerant).

@@ -41,9 +41,11 @@
 //! [`Fence`] reads [`Fed::doc`] on every call rather than caching a
 //! decision — and, for the same reason, [`Fed::me`] too. [`Fed::accept`]
 //! swaps the doc in force under one lock, so the request *after* a doc
-//! arrives is already fenced — there is no window between "this node
-//! learned it lost the pen" and "this node stopped writing", and no restart
-//! in between either.
+//! arrives is already fenced — within this process there is no window
+//! between "this node learned it lost the pen" and "this node stopped
+//! writing", and no restart in between either. Across processes there is
+//! one: a doc the CLI takes reaches the daemon at its next beacon, not
+//! sooner (FED-4, robustness 2026-09-06).
 //!
 //! ## Where a service gets one
 //!

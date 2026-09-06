@@ -13,7 +13,10 @@
 //!   landing evicts the least-recently-used unpinned blobs, and when
 //!   nothing evictable remains the caller gets [`CacheError::Full`] — the
 //!   mount turns that into `ENOSPC`, the error every program already
-//!   handles. Pinned content is never evicted.
+//!   handles. Pinned content is never evicted while the store is open —
+//!   pins live in memory only, and [`BlobCache::open`] rebuilds every
+//!   slot unpinned, so a restart forgets them (CLIENT-5, robustness
+//!   2026-09-06).
 
 use std::{
 	collections::HashMap,

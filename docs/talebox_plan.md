@@ -661,8 +661,11 @@ blind holder possesses this ciphertext, so it is built to survive
 offline brute force: argon2id with hostile parameters (memory-hard,
 a full second per guess), and the ceremony *generates* the passphrase
 (diceware, ≥128 bits) — human-invented passphrases are refused, this
-once. This starts as a manual ceremony (age/gpg + a USB stick at the
-cousin's) the day the plan lands, codified later. If both the root box
+once. The ceremony is codified: first boot generates the passphrase and
+seals the kit as object #0 (`slepau/talebox/src/first_boot.rs`,
+`pool/src/escrow.rs`); the restore side is
+[talebox_recovery.md](talebox_recovery.md), pinned by a blank-hardware
+rebuild test. If both the root box
 *and* the passphrase are lost: existing sessions and docs keep
 verifying, but nothing new signs —
 re-key ceremony, re-enroll nodes, one family-wide re-login. Painful,

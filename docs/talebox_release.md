@@ -75,7 +75,7 @@ is a `SignedRelease` — a JSON document, root-signed:
       "mode": 493             // 0o755
     }],
     "rollback": false,
-    "gate": null,             // chapter 3's beacon seam. Inert; a non-null is refused
+    "gate": null,             // the readers-first wave, when the publisher sets one. null = ungated
     "notes": "…"
   },
   "root": "…", "sig": "…"
@@ -330,11 +330,28 @@ One wrinkle, named rather than papered over: a rollback head carries an
 -Syuu` takes it — and installing what lands stays the member's step,
 here as everywhere.
 
-## What is deliberately not built
+## The readers-first wave
 
-`Gate` — the beacon field on every release, root-signed, always `null`,
-and refused if it is not. Chapter 3's readers-first wave is "install me
-only once this many readers have beaconed the previous version healthy",
-and when it arrives the artifact, the heads and the rollback are already
-here; the wave is a value in a field that already exists. Nothing in
-`release.rs` reads it today, on purpose.
+`gate` was reserved in chapter 2 — always `null`, refused if not — so
+that turning the wave on would be a value in a field that already
+exists. Chapter 3 spent the reserve. The publisher may set a `Gate`
+(`pool/src/release.rs`): "install me only once `readers` of my holders
+have beaconed `beacon` healthy". It rides the root signature, so a node
+cannot rewrite its own release order — and the ungated payload is
+byte-identical to chapter 2's, so every earlier signature still
+verifies. The wire counts beacons, `pool` decides: `Gate::satisfied` is
+a pure function over counts, and the node hangs it on the updater's one
+seam (`slepau/talebox/src/fed/gate.rs` over `update::spawn_gated`) —
+the new build is staged eagerly, and only the promote waits its turn.
+Readers (nodes that own nothing) go on sight of the head; the owner
+goes last; `grace_secs` (default six hours) lets a fleet with a corpse
+in it converge anyway, and `0` — no grace, ever — must be typed out. A
+release with no gate is not gated, and a rollback head carries none, so
+getting off a bad build never waits for a wave. Pinned by
+`tests_release.rs` and `fed/tests.rs`
+(`the_wave_orders_reader_before_owner`).
+
+What is still deliberately not built: setting the gate from the CLI.
+`pool release publish` always publishes ungated; a gated publish is
+`PublishOptions.gate`, library-only, until a publisher actually asks
+for the wave.

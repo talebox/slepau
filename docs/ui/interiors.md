@@ -61,6 +61,15 @@ points at nothing. chunk embeds media ids, tavla will store generated
 images there, exports and pins must follow references in
 (`talebox_plan.md`, "the first cross-service closure").
 
+The librarian's parenthesis is now doctrine (`docs/lanli.md`, the
+shelf design): lanli is not a room — it is a quality of every other
+room. You never visit it; you visit the warehouse, the studio, the
+parlor, the drawer, and each is smarter than it should be — shelves
+among the warehouse's facets, one settle line on home, corrections at
+the point of encounter. No island gains a librarian door, an inbox,
+or a badge of its wants; the filing room returns only as the sorting
+table, a pull surface nothing counts.
+
 ## chunk — the studio
 
 Already opens right: the well is a place shaped by your own past

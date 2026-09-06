@@ -4,8 +4,9 @@
 > scratch, grace names, `.by-id/`, `ENOSPC`) **plus §History and the
 > anchor's verbs** (`ingest`, `rehearse`, `adopt`, `trash`, `watch`, the
 > `hosts/`/`tree/`/facet rooms — `docs/anchor.md`). **Not built:** M3, the
-> media room (`dacru pin` answers "Not yet"), and M4, the daemon —
-> `dacru mount` stays in the foreground.
+> media room (`dacru pin` answers "Not yet"), M4, the daemon —
+> `dacru mount` stays in the foreground — and the facet room's verbs
+> (§The facet room; lanli's seam 6, asks #2–#4 in `docs/lanli.md`).
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
@@ -153,8 +154,9 @@ between wire, storage, and `$EDITOR`.
   (`link_chunk`), so the DAG walk terminates.
 - The mount root is the rooms' doors and nothing else: `chunks/` (the
   notes), `hosts/` (the attic), `tree/` (the canonical root) and, while
-  lanli answers, `by-date/`, `by-kind/`, `dups/`. Nothing is born at
-  the root (`EPERM`).
+  lanli answers, the shelves — `by-date/`, `by-kind/`, `dups/` today;
+  the set grows with `docs/lanli.md` (`around-<era>/`, `by-topic/`,
+  `by-person/`…). Nothing is born at the root (`EPERM`).
 - `chunks/` = parentless notes, exactly chunk's own root rule
   (`parents.is_empty()`).
 - **`.by-id/`** inside `chunks/`: `konud_gabov.md` hardlinks to the
@@ -256,6 +258,42 @@ sells, so the dock doesn't either.
 The blob cache itself (content-addressed local store, fault-in,
 pinning under a quota) is **`client`'s to grow, not dacru's**: the app
 wants it for offline media too. Dacru wires `open()` to it.
+
+## The facet room — the shelves speak
+
+The shelves were read-only renders while lanli answered. The shelf
+design (`docs/lanli.md`) grows the set and gives the room a voice:
+corrections in the language a terminal person already speaks. Not
+built; lands with lanli's seam 6 ("the mount speaks"), asks #2–#4
+there — no M-number of its own, the sequencing is lanli's.
+
+| she does | it means |
+|---|---|
+| `mv around-1999/* by-date/1999/07/` | a told date — the scans join the timeline everywhere |
+| `mv by-topic/misc/lease.pdf by-topic/finances/` | a label correction, remembered for the next lease |
+| `mv by-person/_unknown_3 by-person/rosa` | forty faces named in one rename |
+| `cat <shelf>/.librarian` | `{what, why, confidence}` — the shelf explains itself |
+| `getfattr` / a file-manager panel | `user.talebox.caption`, tags, told words as xattrs — on shelf and attic entries, beside the `id` badge |
+| anything destructive in a shelf | `EPERM`, with a sentence — shelves render, they don't own |
+
+Three rules keep it honest:
+
+- **Only verbs the app also has.** The discipline rule extended to
+  writes: the matrix starts tiny — date, topic, person — and mirrors
+  the web's affordances exactly. Nobody is taught it; it is what `mv`
+  already means.
+- **dacru signs as the person.** A verb that changes a fact (a date)
+  is the person's own PATCH through media's `taken` door with their
+  token — lanli holds no pen, provenance stays honest — and the word
+  itself goes to `POST /correct`, so the next render agrees.
+- **`readdir` is a nudge.** Opening a shelf tells lanli to look there
+  first, which is how the room feels instant without lanli ever
+  pushing. While a first pass runs, the shelf root carries a status
+  file: "still reading — 34,102 of 48,213."
+
+`tree/` needs none of this — it stays one hundred percent human, and
+a hand move there is already the strongest word the librarian hears
+(media ask #7: the move carries its mover).
 
 ## The chunk-side PR — regex tune + unicode `standardize`
 

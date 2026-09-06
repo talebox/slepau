@@ -41,8 +41,8 @@ data anywhere.
 - **The ping is the event.** `ResourceMessage { users }` is already a
   user-addressed "something of yours changed", resolved at the emitter
   by the only service that knows: chunk scopes `chunks` to
-  `users_to_notify`, lanli pings `proposals`. Nothing new invents
-  events; the one gap is that the ping stops at the socket's edge.
+  `users_to_notify`. Nothing new invents events; the one gap is that
+  the ping stops at the socket's edge.
 - **The view is the content.** Every row of the plan's attention table
   has (or trivially grows) a user-scoped view that answers it with
   enough words to compose the sentence locally.
@@ -50,8 +50,8 @@ data anywhere.
   what it holds (`/talebox/ids`, cached views). *New* is a diff against
   that — the device-is-a-replica stance extended to attention.
 - **Answerable items need no seen-state at all.** Resolving the
-  conflict, answering the question, approving the join *empties the
-  view*, on every device at once, because the view is domain truth.
+  conflict, approving the join *empties the view*, on every device at
+  once, because the view is domain truth.
   `docs/anchor.md`'s rule ("an inbox item must be answerable") stops
   being taste and becomes mechanics. Only informational rows (shared
   with you, update available) keep a told-set, and a device-local one
@@ -68,7 +68,6 @@ data anywhere.
 ```mermaid
 flowchart TD
     C[chunk: a share lands] -->|ResourceMessage users| B[service's broadcast channel]
-    L[lanli: a question opens] --> B
     A[auth: a join is booked] -->|wake directly| P
     V[vreji: safety turns red] -->|wake directly| P
     B --> S[live sockets - today's path, unchanged]
@@ -86,14 +85,20 @@ flowchart TD
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| Question from the librarian | `proposals` — lanli, **the rows' owners** (scoping is a to-do, below) | `GET /lanli/proposals` | an open `kind: "question"` card not cached | **answering** — self-clears |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@admins` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@admins` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
 
 The sentence's words all come off the view: the sharer is the row's
-`owner`, the title its `title` prop, the question its card's text, the
-verdict its worry line. Composition is local, always.
+`owner`, the title its `title` prop, the verdict its worry line.
+Composition is local, always.
+
+One row is **withdrawn**, not quiet: *a question from the librarian*.
+The shelf design (`docs/lanli.md`) refuses questions outright — no
+cards, no counts, nothing to poll. The librarian's whole voice is one
+settle line on the home screen per arrival, and a strip is not a
+bubble. Nothing here carries lanli's stream; its pings stay
+unaddressed cache nudges, and the pusher rightly ignores them.
 
 Two rows deliberately quiet in v1:
 
@@ -154,8 +159,7 @@ plane via `Slepau::with_resource`):
   one more `resource_tx.subscribe()` beside the socket loops. A
   `ResourceMessage` with `users` becomes `wake(users)`; one without is
   a broadcast to sockets only (an unaddressed ping is a cache nudge,
-  not news — lanli's scoping fix below is what makes its pings
-  addressed).
+  not news — lanli's shelf pings, for one, stay that way on purpose).
 - **Debounce per device**: one wake per endpoint per window (5 min
   default, `PUSH_DEBOUNCE_SECS`). Collapsing is lossless — the push
   carries nothing, and the woken device fetches *all* its views. No
@@ -179,15 +183,6 @@ memory, and on a transition into `Red` — later, on `Amber` held 3+
 days, once the clock is injectable — calls `wake(@admins)`. Connected
 admin screens hear a `safety` ping on vreji's channel the same moment.
 This closes promise 15's "no trigger to assert" leg with the same stone.
-
-### One emitter fix — lanli scopes its pings
-
-`tx_resource.send("proposals".into())` today addresses nobody, so every
-connected client re-asks (harmless — the view scopes per asker) but the
-pusher would wake the whole house for one person's question. The flips
-in `ends.rs` and the sweep's emissions know the rows' `owners`; the
-ping gains them (`ResourceMessage::from((resource, users))`, the same
-shape chunk uses). Connected behavior is unchanged.
 
 ## The client half
 
@@ -219,7 +214,7 @@ learns to stay up; everything else is composing and holding its tongue:
   `talebox://open {path}`; the bridge clicks an `<a href=path>` so the
   shell's delegator runs `navigate()` *and* `show()` — the
   cross-island rule. Paths are the shell's own (`island_prefix`:
-  `/app`, `/app/chunk/conflicts`, `/app/media/filing`), built in Rust
+  `/app`, `/app/chunk/conflicts`, `/app/chunk/<id>`), built in Rust
   and pinned by a test, since the bridge is an init script and can't
   import `app_href`.
 
@@ -246,7 +241,6 @@ no counts of bytes.
 |---|---|---|
 | Shared | `Anna shared a note with you.` | `3 notes shared with you.` |
 | Conflict | `Groceries came back as a copy.` — body `Yours and Anna's, side by side.` | `2 notes came back as copies.` |
-| Question | `The librarian has a question.` | `2 questions from the librarian.` |
 | Join | `A new box wants to join.` — body `tuvok is waiting for your yes.` |
 | Safety | the worry line `safety.rs` already writes | |
 | Update | `Talebox 0.7.9 is out.` — body `You're on 0.7.8.` | |
@@ -280,15 +274,13 @@ no counts of bytes.
 | `slepau/auth/src/ends/mod.rs` | `DeviceEnroll` gains `push`; enrollment stores it |
 | `slepau/auth/src/device.rs` (or sibling `push.rs`) | publish `keys/push.json` beside `devices.json` |
 | `common/src/push.rs` | new: `wake`, `subscribe`, debounce, the empty POST |
-| `slepau/{chunk,lanli,media,tavla}/src/serve.rs` | one line each: `push::subscribe(resource_tx.clone())` |
-| `slepau/lanli/src/{ends,sweep}.rs` | `proposals` pings gain the rows' owners |
+| `slepau/{chunk,media,tavla}/src/serve.rs` | one line each: `push::subscribe(resource_tx.clone())` |
 | `slepau/auth/src/ends/fed.rs` | `wake(@admins)` at the booking |
 | `slepau/vreji/src/safety.rs` | the transition watcher, clock injectable |
 | `app/src-tauri/src/{lib,tray,notify}.rs` | stay-up + tray; compose/budget/deliver |
-| `app/src-tauri/src/core.rs` | ping hooks; `resync_walk` returns its diff; `/lanli/stream` carried |
+| `app/src-tauri/src/core.rs` | ping hooks; `resync_walk` returns its diff |
 | `app/src/bridge.js` | `talebox://open` → `<a>` click |
 | `app/pkg/` | Kotlin UP receiver (Android), `.desktop` autostart entry |
-| `docs/talebox_plan.md` | the attention table gains the librarian row |
 | `docs/promises.toml` | 16: transport + resolver land, `pending` shrinks to the clock rows + iOS; 15: the watcher unblocks the amber leg |
 | `app/TO_FIX.md` | the notifications verdict gains a pointer here; the phone's "Never, until background work exists" is *answered* — the work is a wake, not a service |
 
@@ -296,9 +288,9 @@ no counts of bytes.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@admins` filtering, debounce window, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; lanli: flips ping the owners and only them; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`'s four | each crate |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@admins` filtering, debounce window, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@admins` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
-| Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice; lanli 502 → silence | `web/e2e/shell.test.js` |
+| Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
 | Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
 
 ## Sequencing — each step pays alone
@@ -306,21 +298,19 @@ no counts of bytes.
 1. **The desktop stays up.** Tray, hide-on-close, `prevent_exit`.
    Pays alone: D7 renewal and the mirror run overnight.
 2. **Compose + budget on the client, pings-only.** `notify.rs`, the
-   walk's diff, `/lanli/stream` carried, `talebox://open`. Pays alone:
-   a running desktop speaks — shares, conflicts, questions, updates —
-   with zero node changes.
+   walk's diff, `talebox://open`. Pays alone: a running desktop
+   speaks — shares, conflicts, updates — with zero node changes.
 3. **Endpoints + pusher.** Enrollment field, `push.json`,
-   `common::push`, `subscribe` in the four socketed services, lanli's
-   scoping. Pays alone: any registered device is woken by the events
-   that already ping.
+   `common::push`, `subscribe` in the socketed services. Pays alone:
+   any registered device is woken by the events that already ping.
 4. **The two admin wakes.** auth's booking, vreji's watcher
    (clock-first). Pays alone: closes promise 16's join row and
    unblocks 15's amber leg — "nobody stares at a first-boot spinner"
    becomes assertable.
 5. **The Android receiver.** The Kotlin UP glue, wake-fetch-speak.
    Pays alone: the phone in a pocket hears the doorbell.
-6. **Docs close.** The plan's table row, promises 15/16, TO_FIX
-   pointers, `atlas render` if links moved.
+6. **Docs close.** Promises 15/16, TO_FIX pointers, `atlas render`
+   if links moved.
 
 ## Honest residue
 

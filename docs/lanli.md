@@ -1,22 +1,23 @@
 # lanli — the librarian
 
-> **Status: built as tiers, being reshaped into groups.** The code today
-> is `slepau/lanli/src/{rules,sweep,clusters,vectors,tier2,tier4,
-> proposals,look,told,search,about,when}.rs`; port 4009, `node = true`,
-> front-routed (`config/routes.toml`); gated by
-> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs`. This document
-> is the design settled on 2026-09-05, after two weeks of watching the
-> tiered librarian work on a real library, then reviewed the same day
-> (`split`, the dated shortcut, the `when` rule, standing judgments,
-> hand moves as answers, trust, near-dups, tavla's tools, people). The
-> seams at the end say what is built and what is next. The 2026-08-29
-> design it replaces lives in git history. Companion: `docs/faces.md`.
+> **Status: built as cards, being reshaped into shelves.** The code
+> today is `slepau/lanli/src/{rules,sweep,groups,judge,pass,proposals,
+> clusters,vectors,tier2,look,hear,told,search,about,when}.rs`; port
+> 4009, `node = true`, front-routed (`config/routes.toml`); gated by
+> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs` (the
+> `filing` suite retires with the inbox, seam 4). This document is the
+> design settled on 2026-09-06, after asking the 2026-09-05 card
+> design one question it had no good answer to: *what happens when a
+> whole home directory arrives?* That design — cards, accepts,
+> receipts, trust — lives in git history; its lessons live in the two
+> sections below. Companions: `docs/faces.md`, `docs/anchor.md`,
+> `docs/dacru.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
 the service that makes the library *feel* organized, on household
 hardware, zero landlord. Parents: `docs/anchor.md` (the funnel, the
-facet views), `docs/talebox_plan.md` §lanli (derivable annotations,
+doctrine), `docs/talebox_plan.md` §lanli (derivable annotations,
 relaxed pool policy, the wire's first fanout customer). Companion:
 `docs/dacru.md` (the mount that renders lanli's output as folders).
 
@@ -27,438 +28,471 @@ The founding division of labor, stated once and enforced everywhere:
 media probes MIME, dimensions, codecs and EXIF for its records — it
 holds the bytes, so it reads the bytes. lanli never holds a byte. It
 reads facts through views, gathers evidence, judges, and serves the
-result back as annotations and cards. Anything lanli derives is
+result back as annotations and shelves. Anything lanli derives is
 recomputable at inference cost; the one thing it holds that nobody can
 re-derive is what people *told* it.
 
-## What went wrong with tiers — the lesson this design comes from
+This revision adds the sentence the first two designs were missing.
+It is the anchor's own doctrine — *"everything you see is a rendered
+view; only the graph is real"* — finally applied to lanli's output:
 
-The first librarian was a stack of tiers by kind of thing: a look per
-image, a listing judgment per directory, embeddings, a content judgment
-per text file, a "batch" question per pile of undated photos, each with
-its own gates, prompt, cache key, budget and output shape. Every gate
-was added to stop one bad answer from a small model: no icons in
-batches, no code in tier 4, nothing without a spot on a host, three or
-more, fifteen minutes apart. Watched on a real library, the gates did
-the wrong work:
+> **The librarian never asks, never moves, never notifies.
+> It maintains views.**
 
-- A drop of 30 format-test files plus two unrelated hand drops became
-  one "batch of 33 photos", because none carried a stamp and the clock
-  chain allowed fifteen minutes between files.
-- The look called all twenty of them `photo`, an Android icon and a
-  black rectangle included. The classifier *was* the filter, and it did
-  not discriminate, so the gate on it was a no-op.
-- Documents dropped in the gallery were never judged (no host spot).
-  Videos were never seen (images only). Raw camera files were never
-  dated (a converter bug), so the *dated* things in the pile read as
-  undated.
-- The person answered the question with "random files :/". The note
-  was kept; the question stood, because the answer had no date.
-- The model never saw the one thing that sorts such a pile: the pile
-  as a whole, thirty names and captions side by side.
+And the interiors taxonomy (`docs/ui/interiors.md`) already said where
+it lives: lanli has *no door of its own*. That was a parenthesis; it
+is now doctrine. The librarian is not a room — it is a quality of
+every other room. You never visit it. You visit the warehouse, the
+studio, the parlor, the drawer, and each is smarter than it should be.
 
-The lesson: **gates on kinds are rules-in-code pretending to be
-judgment.** The librarian needs few gates about what is *true* (who
-owns it, where it came from, whether a person already answered) and one
-good judgment with the whole context. That is the design below.
+## Two lessons, one per design
+
+### Tiers: gates on kinds are rules-in-code pretending to be judgment
+
+The first librarian (2026-08-29) was a stack of tiers by kind of thing
+— a look per image, a listing judgment per directory, a batch question
+per undated pile — each with its own gates, prompt, cache key and
+budget. Watched on a real library, the gates did the wrong work: an
+unrelated 33-file pile became one "batch of photos", documents were
+never judged (no host spot), videos never seen, and the model never
+saw the one thing that sorts a pile — the pile as a whole. The lesson,
+kept: **few gates about what is true, one good judgment with the whole
+context, and the group — what arrived together — is the unit of
+judgment.** That part of the second design survives whole.
+
+### Cards: permission machinery is homework
+
+The second librarian (2026-09-05) judged groups — right — and spoke
+in cards: `file | ask | leave | tuck`, each a decision for a person to
+approve, dismiss or answer, behind a home strip that counted what the
+librarian wanted. Asked *"what happens when a home directory
+arrives?"*, the design answered, and the answer was damning:
+thousands of directories become groups; the guard meant to stop a
+silent root-`leave` turns the cheapest verdict into yes/no cards at
+exactly the depths an ingest produces most; live directories re-judge
+as they fill, so cards churn and re-key under a half-typed answer; and
+the strip totals it all into "the librarian wants to file 48,213
+files" — a number nobody can act on.
+
+The deeper fault was not the flood. It was the premise:
+
+- **The person with two hundred thousand loose files is not someone
+  who lacked a tool.** Folders existed; they had years. They didn't
+  organize because they didn't want to — and the librarian answered
+  by inventing a politer way to make them. Every card is the same
+  homework, redirected, with a badge.
+- **The whole card apparatus was permission machinery.** Accept,
+  dismiss, undo seqs, trust counters, the root-leave guard, receipts
+  — all of it existed because `file` *moved things* in the canonical
+  tree. Placement made wrongness expensive; expense demanded consent;
+  consent demanded questions. Organization-as-placement was the
+  inherited filing-cabinet ontology, and everything iffy followed
+  from it.
+- **The design's own tell:** dated photos existed twice. `by-date/`
+  the facet rendered them for free — deterministic, no model, no
+  consent — while `derive()` also minted proposals to move the same
+  photos into `tree/photos/2019/07/`, with cards, ops, journal seqs,
+  trust graduation and undo. The same organization, once free and
+  once behind an entire consent economy.
+- **Placement freezes; views re-render.** A placed file records the
+  judgment of the day it moved; a smarter model next year cannot
+  re-move a corpus. A view re-renders — retroactively, everywhere,
+  free.
+- The anchor's guarding sentence (`docs/anchor.md`) already ruled on
+  this: *an inbox item must be answerable; merely informational
+  belongs to vreji's story.* A skippable question about files someone
+  chose not to sort is homework wearing an inbox's clothes.
+
+The products that got this right all made the same move — annotation
+over placement, and ignorance rendered humbly instead of asked about.
+Labels beat folders; the photo library that never asks is the one
+people call magic. This design makes that move.
+
+## The stance — four principles
+
+1. **Annotate, never relocate.** Everything lanli produces is
+   metadata; every organization a person sees is a *render* of
+   metadata. `tree/` is one hundred percent human: the librarian
+   reads it as its strongest signal and never writes it. The
+   `lanli:file` cap is withdrawn — the read-everything service holds
+   no pen, which is also a custody win.
+2. **Wrong is cheap by construction.** A bad judgment is a weird
+   shelf, not a lost file. The next render fixes it; a better model
+   re-renders everything it ever judged. No undo story, no trust
+   ramp — those solved problems placement created.
+3. **Unknown is a shelf, not a question.** Every file always has an
+   arrival, a kind, a source and an owner — a deterministic floor
+   that costs zero calls and is already most of "organized". The
+   model only ever improves on the floor; ignorance renders as
+   humble presentation (`around-1999/`), correctable in place, or
+   never, and never is fine.
+4. **Pull, never push.** Corrections happen at the point of
+   encounter — you fix the polaroids' date when you are looking at
+   the polaroids. For the rainy day there is the sorting table,
+   where everything is pre-chewed into one-tap confirms. The parlor
+   (tavla) is the one place in the system where questions live, and
+   there the *human* asks them.
 
 ## What lanli is not — the refusals, up front
 
-- **Never a byte-mover.** No blob downloads, no proxying bytes. Leaves
-  and cards carry a media id; the consumer fetches from media.
-- **Never invents a date.** A date the model guessed is a `when_guess`
-  on a card, never a value written anywhere. Only a person's word, EXIF,
-  or a name dates a thing — and a receipt that files by date reads
-  `facts.taken` alone, never the judgment. A model *will* read
-  `IMG_2019.jpg` as 2019; that is a question, not a fact.
-- **Never deletes, demotes or judges bytes out of existence.** `leave`
-  and `tuck` are labels; byte operations belong to media's GC and to
-  humans.
-- **Never hides.** Leave means unfiled, never unseen: everything the
-  librarian looked at stays searchable, whatever it decided.
+- **Never a byte-mover.** No blob downloads, no proxying bytes.
+  Shelf rows carry a media id; the consumer fetches from media.
+- **Never asks first.** No question cards, no inbox, no badge, no
+  count of wants anywhere. A question mark is worn by a shelf
+  (`around-1999/`), answered whenever a person happens to care.
+- **Never writes.** Not the tree, not a date, not anyone's dataset:
+  lanli holds zero write capabilities. A correction that changes a
+  fact (a date) is run by the *client as the person* — the page or
+  dacru PATCHes media with the person's own token, so provenance
+  stays honest. lanli only remembers the word.
+- **Never invents a date.** A model's guess is a `when_guess` with a
+  confidence, rendered as an approximate shelf, never a value
+  written anywhere. Only a person's word, EXIF, or a name dates a
+  thing. A model *will* read `IMG_2019.jpg` as 2019; that is a
+  guess wearing its question mark, not a fact.
+- **Never hides.** The system shelf drops out of the default lenses,
+  never out of search or the mount. Everything the librarian looked
+  at stays findable, whatever it decided.
+- **Never resurfaces unbidden.** No "on this day", no memories push.
+  Rediscovery, if it ever exists, is a shelf you visit.
+- **Never notifies.** At most one settle line on the home screen per
+  arrival, then silence. Zero bubbles: the librarian's row in
+  `docs/notifications.md` is withdrawn.
 - **Not the inference gateway.** lanli sends its own requests to
-  configured URLs (the landlord clause: a per-household choice, watched
-  through the vreji meter). It borrows tavla's pattern, not its process.
-- **Writes exactly what a card says, and receipts it.** The first
-  design said "proposals, never actions". Decided 2026-09-05: the
-  librarian may *do* what is deterministic and undoable — file dated
-  photos by their date — and tell you, with undo one tap away. It never
-  does anything a person would need to be asked about. The write is a
-  named, scoped cap (`lanli:file`) covering the ops a card lists,
-  nothing else, and vreji records it as the librarian's own hand.
+  configured URLs (the landlord clause: a per-household choice,
+  watched through the vreji meter).
 
-A corollary that still holds: **a lanli with no model configured is
-still useful.** Facts, facets and stem clusters are deterministic;
-`by-date/` and `by-kind/` work on a box that never loaded a model.
+The old corollary is now the foundation: **a lanli with no model
+configured is still useful** — the floor is deterministic, and the
+models are an enhancement layer, never load-bearing for correctness.
+Model down: the floor stands. Model flaky: floor plus partial
+shelves. Model upgraded: everything re-renders better.
 
-## The five layers
-
-Tiers are gone as a concept. There are five layers, each with one
-shape:
+## The six layers
 
 ```
-groups    what arrived together        — the unit of judgment
-evidence  what is known about a file   — gathered, cached, never judged
-judgment  one prompt, one tool         — per group, on the big model
-cards     what a person sees           — a question or a receipt
-memory    told, answers, search        — the floor nothing falls through
+floor      what is always true      — arrival, kind, dates, dedup; zero calls
+groups     what arrived together    — the unit of judgment, never of conversation
+evidence   what is known about one  — gathered, cached, never judged
+judgment   one prompt, one tool     — per group; describes, never wants
+shelves    what a person sees       — renders: idempotent, regenerable, scoped
+memory     what a person said       — the floor nothing falls through
 ```
 
-### 1. Groups — the unit of judgment
+### 1. The floor — deterministic, instant, most of "organized"
 
-Every content belongs to one group by **provenance**, and a group is
-the thing the librarian thinks about. Four provenances:
+Before any model runs: the timeline from EXIF/name/told dates,
+`by-kind/`, dedup already folding the second laptop, provenance
+(which machine, which path, which drop, which day), and every hand
+placement in `tree/`. The anchor's own milestone said it: *zero LLM
+tokens spent; most of "organized" already true.* Every layer above
+only sharpens this; nothing above may break it.
+
+### 2. Groups — the unit of judgment
+
+Unchanged from the card design except in one word: groups are the
+unit of *judgment*, and no longer the unit of *conversation* — a
+person never meets one. Every content belongs to one group by
+**provenance**:
 
 | provenance | key | how it is known |
 |---|---|---|
 | a drop | `drop_<ts>_<rand>` | the web mints one per `post_many` and stamps every file (`X-Batch`); media keeps it as `arrival {how: drop, batch}` |
 | an ingested directory | `hosts/<machine>/<path>` | dacru's ingest, the spot's parent |
-| a clock chain | `chain/<owner>/<first created>` | records that predate the stamp: one owner's drops whose `created` sit within `GROUP_GAP_SECS` (about a minute — a drop lands in seconds); and, stamped, one owner's one-file drops within `SINGLE_GAP_SECS` (hours — a phone's auto-upload, one file every few minutes, is one group a day, not a big call each) |
+| a clock chain | `chain/<owner>/<first created>` | records that predate the stamp: one owner's drops whose `created` sit within `GROUP_GAP_SECS` (about a minute); and, stamped, one owner's one-file drops within `SINGLE_GAP_SECS` (hours — a phone's auto-upload is one group a day, not a big call each) |
 | a single | `one/<b3>` | a file with no company |
 
-Rules about groups, and nothing else:
+The rules hold as before: no minimum size, no kind filter; groups
+nest (a judgment on the parent is context for the child; a drop is a
+directory without a path); identity is the provenance key, derived
+every sweep, never persisted; a group's owners are its members'
+owners united. An ingest run is stamped (`ingest_<ts>_<rand>`, dacru
+ask #1, landed) — the directory stays the judgment unit, and the run
+is the **arrival**: the thing the settle line and the arrivals shelf
+speak about.
 
-- **No minimum size, no kind filter.** One dropped document is a group
-  of one. A drop of ten text files is a group. A drop of videos is a
-  group. The judgment decides what it is looking at; the grouping does
-  not pre-decide.
-- **Groups nest.** An ingested directory's children are its member
-  groups; a judgment on the parent is context for the child. A drop is
-  a directory without a path; an ingest is a tree of them. One code
-  path serves both doors.
-- **Identity is the provenance key**, derived every sweep, never
-  persisted; a chain's key is its first member's arrival, so a late
-  member joins without re-keying it. Answers, dismissals and receipts
-  hang off the identity and survive re-derivation. A group's owners are
-  its members' owners, united: a shared machine or an event two people
-  dropped is one group, asked once, answerable by any of them.
-- **Dated members need no judgment.** A member whose `taken` stands on
-  EXIF, a name or a person's word is filed by date deterministically
-  (the corollary above: `by-date/` never needed a model). The judgment
-  is for what is left: undated, or unplaced. A drop of 500 phone photos
-  with EXIF costs zero calls.
-- **An ingest run** is stamped (`ingest_<ts>_<rand>` on `X-Batch`, one
-  per `dacru ingest`, `adopt` or `watch` cycle — dacru ask #1, landed),
-  but the directory stays the unit: an ingest is folders by definition,
-  and the run id is there for the day a night's ingest is the better
-  one.
+### 3. Evidence — gathered, not judged
 
-### 2. Evidence — gathered, not judged
+Unchanged: looks (captions for images, posters for video, first
+pages for PDFs), reads (text heads), listens (speech to text),
+`phash` for near-dups, faces when the sidecar is present. All cached
+by content hash, all budgeted, priority by cheap signals, nothing
+excluded — the look must eventually reach every image, because
+search is the escape hatch of last resort. Every token the small
+model spends here becomes **search capital**: cached by blake3, it
+transfers across machines, hosts trees and renames for free, and it
+never expires.
 
-Per content, cached by content hash and version, invalidated by its
-input changing, never by time:
+### 4. Judgment — one prompt, one tool, per group
 
-| evidence | from | cost |
-|---|---|---|
-| facts | media's views: name, type, size, pixels, duration, EXIF `taken` + camera, spots, arrival, tier, `phash`, `faces` | free |
-| rules | `rules.rs`: kind, name-date, camera/whatsapp/screenshot/download labels, stem cluster, near-dup cluster (from `phash`) | free |
-| a look | the small multimodal model, shown media's JPEG thumb: caption, tags ≤8, people, seen text, when-guess, kind | one small call, once |
-| a read | the small model, shown the head of a text or a PDF's first page: what it is in a line, seen text | one small call, once |
-| a listen | a transcriber (whisper.cpp's server, or an OpenAI-shaped door), sent the first minute of an audio file or a video's soundtrack as media's 16 kHz mono WAV: the words, verbatim (`heard`) | one transcriber call, once |
-| tags | an audio file's own title, artist and album, read by media's probe (`tagged`) | free |
-| told | what people said about it, verbatim (`told.rs`) | a person's time |
-| answers | what the person decided on the group(s) it sat in: accepted, dismissed, undone, answered | remembered |
+The big model judges groups; groups are few where files are many.
+One request per group, one tool call back, cached under
+blake3(`JUDGE_VERSION` ‖ canonical input), standing across version
+bumps (`PREVIOUS_VERSIONS`). The prompt carries the same summary as
+before — the group line, owner, parent's description, told words,
+sibling outcomes, the member listing to `LISTING_CAP`.
 
-The look, the read and the listen are the **only per-file model
-cost**. What they see and hear:
-
-- images, as the JPEG or PNG thumb media renders (`GET
-  {media}/librarian/thumb/{b3}?max=800`; never WebP — the llama.cpp
-  loader can't decode it and hallucinates silently, verified);
-- videos, as media's poster (the `ss=1` frame, never the black frame
-  0) — the thumb door already serves it;
-- PDFs and documents, as the first page media renders;
-- text, as its head through the byte lease (`BLOB_MAX`);
-- sound — an audio file, a video's soundtrack — as the first minute
-  media renders (`GET {media}/librarian/hear/{b3}?secs=60`, 16 kHz
-  mono WAV, what every transcriber takes bare). A song comes back as
-  its lyrics, a hearing as its opening lines; a minute with no words is
-  a named refusal, never a made-up line. This is the one evidence that
-  tells three tracks with strange names apart before anyone plays them.
-
-**Priority, by cheap signals.** The budget per sweep is finite and a
-library is not, so the queue is ordered by what is likely to matter:
-the nudge first, then anything a person touched or told about, then
-by pixel size, camera make, `IMG_`/`DSC_`/`PXL_` names, curated before
-kept, newest first. Icons and progress bars go last, and eventually.
-The order is a heuristic for *when*; nothing is ever excluded from
-being looked at.
-
-**Near-dups are one row.** A perceptual hash is a fact about bytes,
-so media computes it at probe time (`phash`, a 64-bit dHash on the
-display-space raster; media ask #5) and lanli clusters on it
-deterministically: Hamming distance ≤ `NEAR_DUP_BITS` (about 6) within
-one owner's records. A burst of twelve near-identical shots is one
-look (the cluster's sharpest member, by size then pixels), one line in
-the listing (`IMG_4410.jpg ×12 similar`), and one row in `by-date/`
-with the rest folded under it. This is the cheap half of parked tier
-3 and needs no model at all.
-
-The evidence rides `facts` (`caption`, `tags`, `seen_text`, `people`,
-`when_guess`, `look_kind`, `heard`, `tagged`, `near`, each skipped when
-empty), refilled from the cache on every derive, so a dropped savefile
-and a re-sweep rebuild them.
-
-### 3. Judgment — one prompt, one tool, per group
-
-The big model (`UPSTREAM_URL`, tarak in the expected household) judges
-**groups**; groups are few where files are many. One request per
-group, one tool call back, cached under blake3(`JUDGE_VERSION` ‖
-canonical input), standing across version bumps exactly as before
-(`PREVIOUS_VERSIONS`; a standing answer renders and proposes as it did
-and goes to the front of the budget).
-
-**In** — the group's summary, canonical text, sampled deterministically
-to `LISTING_CAP`:
+**Out** — the one tool, `describe_group`, `tool_choice: required`.
+It *describes*; it wants nothing:
 
 ```
-group:     drop 2026-08-28 12:05 (30 files)      | hosts/laptop/old/tmp (7 files, 2 dirs)
-owner:     rubend
-parent:    leave — "a project checkout" (for a nested directory)
-told:      "random files :/" (rubend, 2026-09-05)
-answers:   sibling old/tmp2 → leave (dismissed 2026-09-01)
-members:   name  type  size  taken  camera  people  kind  caption / read
-           png_1_keyboard.png  image/png  48K  -  -  0  photo  a gray keyboard…
-           cr2_1_IMG_8930.CR2  image/x-canon-cr2  22M  2019-07-04 (exif)  Canon  -  -  -
-           …
-```
-
-**Out** — the one tool, `judge_group`, `tool_choice: required`, read
-from the call's arguments (a box that answers in prose is read as JSON
-content, as before):
-
-```
-what:        one sentence — "a format test corpus", "polaroid scans of one trip"
-verdict:     file | ask | leave | tuck | split
-label:       where, when verdict is file — a tree/ path fragment ("home/apartment-2021")
-when_guess:  YYYY | YYYYs, from the evidence — prefills the question, is never applied
-question:    the one thing to ask a person, with a hint for the field:
-             { text, answer: date | name | label | yes_no }
-parts:       when verdict is split — this is several things: [{ names, what,
-             verdict, label?, when_guess?, question? }], each a group of its own
-flags:       members that don't fit the verdict: [{ name, why }]
+what:         one sentence — "a format test corpus", "polaroid scans of one trip"
+shelf:        keep | tuck | system   — where the pile sits relative to the lenses
+label:        a topic fragment, optional — "finances/taxes", "trips/lake"
+event:        a name when the pile is one occasion, optional
+when_guess:   YYYY | YYYYs + confidence — renders as around-<era>, never applied
+parts:        this is several things: [{names, what, shelf, label?, event?,
+              when_guess?}] — one level, a member the parts don't name stays
+worth_a_look: members that outrank their pile: [{name, why}]
 confidence, reason
 ```
 
-The verdicts:
+The old verdicts map onto it, which is why seam 1 costs zero new
+calls: `leave` → `system`, `tuck` → `tuck`, `file`'s label → `label`,
+`ask` → a low confidence and a `when_guess` rendered approximate,
+`split` → `parts`, flags → `worth_a_look`.
 
-- **file** — this belongs in the tree at `label` (or, for dated
-  photos, by their date). Deterministic and undoable → done and
-  receipted; anything else → a card to accept.
-- **ask** — the librarian can't place it without a person: an undated
-  batch of scans, a pile of documents with no obvious home. The card
-  carries `question`.
-- **leave** — no place in the tree: build output, caches, fixtures,
-  app internals, a test corpus. A cached, named judgment, never a
-  card, and it covers the **subtree** for filing. It does *not* stop
-  evidence: files beneath are still looked at, at low priority, and
-  a contradiction flags (below). `GET /left` lists them.
-- **tuck** — keep it, out of the way: screenshots, memes, receipts —
-  things a person wants findable but not on the timeline or in the
-  tree. Renders as a facet (`by-kind/tucked/`), never a move.
-- **split** — this is several things. A drop of 33 unrelated files, a
-  `Downloads/` with three thousand, has no directory seam to nest on,
-  so the model draws the seam: each part is a group of its own
-  (`part/<quint of parent ‖ members>`) with its own verdict and card.
-  One level only — a part never splits again — and a member the parts
-  don't name stays with the parent.
+- **`system`** — build output, caches, fixtures, app internals: the
+  pile drops out of the default lenses, covers its subtree, and its
+  children are still looked at, at low priority; a `worth_a_look`
+  outranks the cover (the wedding JPEG in a left `tmp/` surfaces).
+  **The root-leave guard is retired**: it existed because `leave`
+  silently unfiled a machine, and nothing files now, so nothing can
+  unfile. A `system` near a machine's root is visible on the shelf,
+  explained by its note, and one correction reverses it.
+- **`tuck`** — screenshots, memes, receipts: findable, off the
+  timeline and out of the default gallery lens.
+- **`when_guess`** — the pile renders on an approximate shelf
+  (`around-1999/`), in the timeline as a marked band at that era.
+  Approximation is worn in the name, which is what keeps a wrong
+  guess feeling like modesty instead of a lie.
+- **`worth_a_look`** — a highlight shelf, never a question: "7 files
+  under `old/tmp` look like photos of people." A person visits it or
+  doesn't.
 
-**Judgments are re-asked by rule, not by every new file.** The cache
-key is the input, and a live directory's input changes with every
-drop, so "cached forever" holds only for dead directories. The rule: a
-standing judgment covers new members — a `file` label files them, an
-`ask` stays asked — until its membership has grown by a fifth or ten
-files since it was judged, a person told or answered something about it
-(a dismissal is a word too), or evidence landed on its members that the
-judgment never saw (a look that finished after it). Any of those
-re-judges; a new file alone does not. A nudge steps around the rule and
-re-reads the group as it stands: the cache is by input, so the same
-input still answers for free, and only a changed one costs a call.
+**Judgments are re-asked by rule, not by every new file** — the rule
+survives unchanged: a standing judgment covers new members until
+membership grows by ten files or a fifth, a person told something
+about it, evidence lands that the judgment never saw, or members are
+renamed. A nudge steps around the rule and re-reads the group as it
+stands; the cache is by input, so an unchanged group answers free.
 
-**`leave` near a machine's root is a question.** Leave covers the
-subtree and is never a card, so a `leave` on `hosts/laptop/` would
-unfile a whole machine in silence. A leave at depth two or less under
-`hosts/`, or on a directory with three or more subdirectories, renders
-as a yes/no card ("Leave `hosts/laptop/old` alone? It looks like a
-project checkout.") and covers nothing until a person says yes.
+### 5. Shelves — organization renders as directories
 
-**Flags are the escape hatch.** A group verdict says what the *group*
-is; a member's own evidence can outrank it. Bride and groom, three
-people, a 3890×5847 JPEG in a directory judged build output is not
-build output. Flags come from the judgment itself — the model names
-the members that don't fit — and evidence that arrives *after* a
-judgment (a look that finished later) re-judges the group by the rule
-above, so the model gets to flag with the new evidence in hand. There
-is no rule-of-kinds deciding what deserves a flag; that was the old
-species. Flagged members form a group of their own —
-`flag/<parent identity>` — with one card: "7 files under `old/tmp`
-look like photos of people. Keep them?" One question per folder, never
-per file.
+The facet doctrine, promoted from sideshow to the product:
+*organization renders as directories without ever being
+directories.* Shelves are derived, read-mostly, regenerable views
+over `facts` + `judgments` + `told` — never rows in media's tree,
+never a write into anyone's dataset.
 
-**Leave covers the subtree, questions are rare.** On a machine with
-thousands of folders the librarian must not ask about each one. A
-child under a `leave` is judged only when flagged. `ask` is reserved
-for groups the model is unsure about *and* that hold what a person
-keeps — photos of the world, documents, notes.
+| shelf | fed by | notes |
+|---|---|---|
+| `by-date/` + the timeline | floor (EXIF, names, told) | free, day one |
+| `around-<era>/` | `when_guess` | the approximate band; dissolves into `by-date/` when a person dates it |
+| `by-kind/` | floor | free, day one |
+| `by-topic/` | labels + corrections + hand moves | the vocabulary emerges from people (open question, still) |
+| `events/` | `event` names | "Lake trip — summer 1999?"; a name and a contact sheet, like an album nobody made |
+| `by-person/` | faces + told names | `docs/faces.md`; pull-only naming |
+| `arrivals/` | provenance | what came in, by arrival: the settle line's data, "what did I add Tuesday" |
+| `system/` | `shelf: system` | out of the lenses, never out of search; absorbs the old `GET /left` |
+| `tucked/` | `shelf: tuck` | keeps its `by-kind/tucked/` render |
+| `dups/` | `phash` clusters | one row per cluster, folded in `by-date/` |
+| `worth-a-look/` | `worth_a_look` | highlights, not questions |
 
-### 4. Cards — what a person sees
+Properties, each load-bearing:
 
-Every judgment that wants something becomes a card, the one shape the
-media island, dacru and tavla all render:
+- **Idempotent.** A render is a pure function of the datasets; there
+  is no per-card state to churn or re-key. The card design's
+  vanishing-under-your-answer bug class is unrepresentable.
+- **Regenerable and proven so:** dropping the savefile and
+  re-sweeping rebuilds identical shelves.
+- **Scoped at query time** to what the asker's token can read — the
+  scoping invariant, unchanged.
+- **Every shelf explains itself.** A shelf head carries `{what, why,
+  confidence, judged}` — the ⓘ in the island, the `.librarian` note
+  in the mount. Transparency is how a librarian that never asks
+  earns trust: inspectable, not chatty.
+- Leaves are contents, not entries (one photo on three laptops is
+  one row); bytes come from media.
+
+The doors keep their names for now (`facets`, `facets/date/2019/07`
+over the socket; `/search`, `/about`, `/told`, `/when` over HTTP).
+New: `GET /arrivals` (the last arrivals: `{when, source, files,
+dated, reading: n_of_m, settled}`), `GET /table` (the sorting
+table's ordering), `POST /correct` (below). `GET /left` folds into
+the system shelf; the `/proposals*` doors retire at seam 4. Renames
+(`facets` → `shelves`) are a seam, not a prerequisite.
+
+### 6. Memory — the floor nothing falls through
+
+One table now. **A correction is a told with structure; a hand move
+is a told authored by the tree:**
 
 ```
-{ group:   "drop/…" | "hosts/…" | "flag/…",
-  what:    "27 polaroid scans of one trip",
-  why:     "no EXIF, no date in the name; the look says the 1990s",
-  count, sample: [row×5], rows: [row×≤200], more,
-  ask:     { question: "What are these, and when?", answer: { type: "date" } }
-         | { action: "file", ops: […], undo_ops: […] }
-         | { receipt: "Filed 50 by the day they were taken", undo_ops: […], when },
-  state:   open | answered | done | dismissed }
+told: ToldId → { b3s | group, text?, date?, label?, person?,
+                 hand?: path, by, when }
 ```
 
-- **A question is answered in a person's words.** The answer text goes
-  through the reader (`POST /when` today: the big model reads a
-  sentence into `{date, note}`, the note being the sentence without
-  its time words; the page's own parser runs first and the model only
-  when it finds nothing). The date is applied at `told` confidence
-  through media's `taken` door; the note is told about every member;
-  the card is done. **An answer with no date still closes the card**
-  — "random files :/" is an answer. What it says rides into the next
-  judgment of that group as `told`, so a re-judgment can turn it into
-  `leave` or `tuck`.
-- **An action is accepted or dismissed.** Accept runs the ops with the
-  accepting person's token (the client acts, provenance stays honest);
-  dismiss flips state and is remembered against the group's identity
-  *and* its files, however the judgment re-splits the group: a
-  dismissed filing leaves the file where it is for good, a dismissed
-  question is never asked again (a filing may still be proposed), and a
-  file a person said a word about is never flagged as a stranger. A
-  leave a person confirmed covers its flags too.
-- **Any card takes a word back, and a place of the person's own.** The
-  one field under every card reads three ways. A place ("put it in
-  resumes", "home/finances/taxes", one word when the librarian asked
-  where) is `accept` with `answer.to`: every open row of the card, the
-  unsure tail included, files under it — `home/` on unless a root was
-  named — as the person, and the place is told about the members so the
-  next judgment knows where this person files such things. A date, on a
-  question, dates the members. Anything else is `POST /proposals/reply
-  {group|ids, text}`: the words are told about the rows, the card's
-  rows come down, and the group is judged again first thing with the
-  words in front of the model — whatever it says next comes back as a
-  fresh card, the same one if it still thinks so, wearing what the
-  person said (`said`). The page's own parser reads places and dates
-  first; `POST /when` (the big model reading a sentence into `{date,
-  place, note}`) only when it finds neither.
-- **A card says where its files came from** (`from`: "dropped by hand,
-  Sep 4 2026", "laptop · old/tmp", "one by one, Sep 4 2026") and shows
-  a contact sheet of what's inside — a document's first page included —
-  so the head alone is enough to decide.
-- **The answer type is a hint for the field**, not a contract: the
-  reader turns any sentence into a date and a note, and `name` and
-  `label` only shape the field the page shows. `yes_no` belongs to the
-  folder guard alone — a model's `yes_no` on an either/or question is
-  shown as `name`, since two buttons would answer neither.
-- **A receipt is what the librarian did alone**, with undo, and it is
-  deterministic: members dated by EXIF, a name or a person's word are
-  filed under `by-date/` in the tree with no model in the loop. Undo
-  runs `undo_ops` — media's journal for tree moves, `taken: null` for
-  dates — and marks the card undone, which the next judgment sees.
-  `file` is tree-path-or-date, which is photo-shaped; a receipt for
-  anything else waits for the open question at the end.
-- **A receipt reads like any card and leaves like one.** It names the
-  rows it filed (`ids`) and where each went, so a person can look;
-  there is one per person, and it grows while it goes unread — a
-  second pass adds to the sentence and to the undo rather than losing
-  the first. "Got it" (`POST /proposals/seen`) puts it away: off the
-  list, off the home strip, its one-tap undo folded with it (media's
-  history still holds the moves). Left unread, it folds away on its
-  own after a week. A receipt put away or put back never comes up
-  again; the next filing starts a fresh one.
-- **Undo is the history window**, inherited: cards that move things
-  ship only where media's op-log can put them back.
-
-The doors keep their names for now (`GET /proposals`, `POST
-/proposals/accept`, `/proposals/reply`, `/proposals/undo`,
-`/proposals/seen`, `/left`, `/about`, `/told`, `/search`, `/when`);
-`kind: filing | question` becomes `ask.action | ask.question |
-ask.receipt` when the card lands, and the rename to `/cards` is a
-seam, not a prerequisite.
-
-### 5. Memory — the floor
-
-- **Told** is the one dataset nobody can re-derive, sealed with the
-  savefile whole: `POST /told {b3s, text}`, `GET /told?b3=`, `DELETE
-  /told/{id}` (the author only), scoped to what you own.
-- **Answers** — accept, dismiss, undo, the text of every answer — are
-  remembered against group identities and read back into the next
-  judgment's prompt. The librarian is told once.
-- **A hand move is an answer.** When a person moves a file in media's
-  tree themselves, that is the strongest word the librarian will ever
-  get — they filed it. lanli hears tree pings already; a move by a
-  person's token into `tree/<path>` is remembered against the file's
-  group as `filed by hand → <path>`, and a move *out* of where a card
-  put it is a dismiss after the fact, against that card's label. Both
-  ride into the next judgment like any answer, so a `Downloads/` whose
-  owner keeps dragging PDFs into `home/bills/` is judged with that in
-  the prompt. Nothing is asked; the tree itself is the taxonomy, which
-  is the open question about `by-topic/`'s vocabulary answering itself.
-- **Trust is counted, not felt.** Per verdict and per label prefix,
-  `answers` already holds accept, dismiss and undo; a few counters
-  over them (`GET /trust`) say how often the librarian's `file` cards
-  are accepted as-is. Moves by label graduate from card to receipt
-  when their acceptance sits above `TRUST_RATE` over `TRUST_MIN` cards,
-  and fall back to cards when undo climbs. This is the mechanism
-  behind "how much a receipt may do", below — per household,
-  deterministic, no new layer.
+- **Told** stays the one dataset nobody can re-derive, sealed with
+  the savefile whole; scoped to what you own; `DELETE /told/{id}`
+  (the author only) takes a word back and the next render forgets it.
+- **A hand move is the strongest word.** A person's move into
+  `tree/<path>` is remembered against the file's group as `filed by
+  hand → <path>` and rides into the next judgment — a `Downloads/`
+  whose owner keeps dragging PDFs into `home/bills/` is judged with
+  that in the prompt. The tree itself is the taxonomy.
+- **What died:** the answers state machine (open/accepted/dismissed/
+  undone/done), trust counters, `GET /trust`, graduation. Old answer
+  *texts* fold into told; the states drop — a dismissal loses its
+  object when nothing is proposed.
 - **Search** ranks over everything evidence and memory hold — name,
-  caption, tags, seen text, told text, labels — scoped to the asker,
-  whatever got filed. A hit in what a person said outranks a hit in a
-  name. `GET /search?q=` and `GET /about?b3=` are the person's escape
-  hatch of last resort, which is why the look must eventually reach
-  every image, not just the ones a verdict favors.
-- **tavla asks lanli.** "Where are the photos from the trip with
-  grandma?" is a tool call, not a door: `search`, `about` and `cards`
-  are exposed to tavla as claims-gated tools (`talebox_plan.md`
-  §tavla), called with the asker's token so the scoping invariant
-  holds, answering with media ids the chat renders. tavla talks, lanli
-  knows; lanli never gets a chat loop of its own, and the one big
-  model does the reading in tavla's process, not lanli's.
+  caption, tags, seen text, told text, labels — scoped to the asker.
+  A hit in what a person said outranks a hit in a name. `GET
+  /search?q=` and `GET /about?b3=` remain the escape hatch of last
+  resort.
 
-### People — the sixth facet, optional
+## Corrections — every room, its own verbs
 
-Faces are the one thing every photo library wants and the one
-derivation people are right to be careful about, so it has a doc of
-its own: `docs/faces.md`. The division of labor is the founding one:
-**media detects and embeds** (a fact about bytes — boxes, landmarks, a
-512-d vector per face, from an optional sidecar it finds the way it
-finds `pdftoppm`; media ask #6), **lanli clusters and remembers names**
-(meaning: clusters are derived and recomputable, names are `told`).
-No LLM is anywhere in identity — a multimodal model describes a face,
-it cannot verify one. What lanli adds: `people` in memory (`PersonId →
-{name, by, when}`), a cluster pass over `faces`, one card per cluster
-("These 40 faces look like one person — who?", never one per photo),
-a `person` answer type for the reader, names instead of a count in the
-group listing (`people: Rosa, Pete, +1 unknown`), and `by-person/`
-(`<name>/`, `_unknown/<n>/` by cluster size). Off by default; on when
-the sidecar is present *and* the household turns it on; embeddings
-never leave the box; a face can be told to be forgotten. The refusals
-and the rest are in the companion.
+The reader survives whole: `POST /when` turns a sentence into
+`{date, place, note}` — the page's own parser first, the big model
+only when it finds nothing. On top of it, one correction door:
 
-## Facets — organization renders as directories
+```
+POST /correct { b3s | group, text }     → told with structure
+```
 
-Unchanged from the anchor's doctrine: *organization renders as
-directories without ever being directories.* Facets are derived,
-read-only, regenerable views over `facts` — never rows in media's
-tree, never a write into anyone's dataset. `by-date/`, `by-kind/`,
-`by-kind/tucked/`, later `by-topic/` from `file` labels and
-`by-person/` from named face clusters (`docs/faces.md`). lanli owns the
-index and serves views over its socket (`facets`, `facets/date/2019/07`
-→ `{dirs, files: [{name, b3, media, size, mtime, caption}]}`); dacru's
-facet room and the media island render them. Leaves are contents, not
-entries (one photo on three laptops is one row); bytes come from media.
-Regenerable and proven so: dropping the savefile and re-sweeping
-rebuilds identical facets.
+The client applies what changes facts: a date lands through media's
+`taken` door at told confidence, **run by the client as the person**
+— the page or dacru, the person's token, provenance honest. lanli
+remembers the word and the next render agrees with it.
+
+**In the island:** the shelf head's one field (a date, a place, a
+word); the Inspector's tell-the-librarian field (built); the date
+field on the stage (built). You fix the thing where you met it.
+
+**In the mount** — the part the card design had nothing for. A
+person who lives in a terminal gets the corrections in the language
+they already speak (dacru asks #2–#4):
+
+| she does | the librarian hears |
+|---|---|
+| `mv around-1999/* by-date/1999/07/` | a told date — the scans join the timeline everywhere |
+| `mv by-topic/misc/lease.pdf by-topic/finances/` | a label correction, remembered for the next lease |
+| `mv by-person/_unknown_3 by-person/rosa` | forty faces named in one rename |
+| organizes `tree/` by hand | the strongest word there is |
+| `cat <shelf>/.librarian` | `{what, why, confidence}` — the shelf explains itself |
+| `getfattr` / file-manager panel | `user.talebox.caption`, tags, told words as xattrs |
+| anything destructive in a shelf | `EPERM`, with a sentence — shelves render, they don't own |
+
+The verb matrix starts tiny — date, topic, person — and mirrors the
+web's affordances exactly: dacru's discipline rule ("only views the
+app could also render") extended to writes — *only verbs the app
+also has.* Nobody is taught this; it is what `mv` already means.
+
+## The sorting table
+
+The filing room reborn as a pull surface. Not an inbox: nothing
+counts it, nothing badges it, nothing on the home screen says it is
+waiting — because nothing is. It is the room for the rainy day when
+a person *feels like* tidying, and everything in it is pre-chewed:
+
+- ordered by what a confirmation would improve most — the biggest
+  approximate bands first, unnamed people clusters, unlabeled piles
+  the person opens often;
+- each pile is the shelf head plus its contact sheet plus the one
+  field — a date, a name, a word — one tap or one sentence each;
+- powered by `GET /table`, which is only an ordering over shelves.
+
+Answering nothing forever is a valid life. The table exists so that
+the moment of motivation, when it comes, lands on prepared ground.
+
+## The wire — hearing, attention, settling
+
+lanli holds a websocket to media's `/stream` as a client (its
+service token), reacts to resource pings by re-requesting affected
+views, and runs a periodic sweep besides — chunk's reconciler shape:
+debounce a burst into one pass, retry on failure, let the sweep
+catch what a lagged subscription dropped. Cross-node fanout waits
+for the wire's chapter and changes nothing here.
+
+**Attention is the scheduler.** The nudge door (`nudge {path | b3}`,
+fire-and-forget) stays, and is the engine of the whole seamless
+feel: the media island nudges on a directory open, dacru's facet
+room on `readdir`, the stage on show. Whatever a person looks at is
+judged and captioned first; the corpus nobody visits waits for the
+night budget. The librarian works where you're standing — which is
+how a pull system stays feeling instant without ever pushing.
+
+**Settling.** While an arrival (a drop, an ingest run, a chain's
+day) is still receiving files, the librarian judges freely and the
+shelves sharpen quietly. When it settles — the run ends, or no new
+member for `SETTLE_SECS` — the arrival is *in*: `GET /arrivals`
+flips it, and the home screen may say its one line. What "settled"
+means for arrivals that never end (`Downloads/`) is parked below.
+
+**Honesty about pace.** The first pass over a machine takes a day or
+two (the cost table below), and pretending otherwise would feel
+broken. `GET /arrivals` carries `reading: n_of_m`; the mount renders
+it as a status file at the shelf root, the counter as one quiet
+line: "still reading — 34,102 of 48,213."
+
+## A day with the librarian
+
+Three people, no notifications.
+
+**Marta, terminal, never opens the web app.** `dacru ingest
+~/old-laptop` prints the receipt and one sentence: the shelves fill
+over the next day. `ls by-date/` — years. The polaroids sit in
+`around-1999/`; she drags them onto `by-date/1999/07/` and they join
+the timeline on every machine. `cat projects/.librarian` says "a
+project checkout — left alone." She renames `_unknown_3` to `rosa`
+and forty photos learn a name. Her library got smart in the shape of
+her own tools.
+
+**Her brother, on a phone.** The gallery was clean from day one —
+junk on the system shelf, bursts folded. He types "rental contract"
+and the scan appears, found by its own words (the look OCR'd it). He
+browses the 90s, meets the marked band, taps the date field, types
+"summer 1999 at the lake" — the band dissolves. He was never asked.
+
+**Sunday, the parlor.** "Where are the photos from the trip with
+grandma?" tavla calls `search`/`about`/`shelves` with his token and
+answers with the shelf. The one place questions exist, and the human
+asked it.
+
+Where the feeling comes from, named — because "the models are
+working" is not the same as "it feels smart":
+
+| feeling | it reads as | paid by |
+|---|---|---|
+| recall | "three words and the half-remembered thing appeared" | the small model — captions, OCR, speech; the daily workhorse |
+| placement | "I never sorted this, yet it's sorted" | the big model + the floor; humble marks keep wrong guesses feeling like modesty |
+| memory | "I told it once, in passing, and it remembered" | told + hand moves riding into judgments |
+| conversation | the parlor answering with the actual thing | the big model through tavla's tools |
+| cleanliness | the absence of clutter, felt not praised | system/tucked/dups shelves; the negative space |
+
+And the failure modes, each with its guard: **wrong-smart** (the
+floor is deterministic, guesses wear marks, re-render heals
+retroactively), **needy-smart** (refused above), **creepy-smart**
+(never resurfaces unbidden; faces off by default, embeddings never
+leave the box), **slow-smart** (the honesty line; attention-first
+scheduling). In one sentence: **the small model buys recall, the big
+model buys placement, the floor buys trust, attention buys priority
+— and every one of them surfaces inside a room the person already
+had, in that room's own verbs.**
+
+## People — pull-only, in the companion
+
+Faces keep their own doc (`docs/faces.md`) and their division of
+labor: **media detects and embeds** (facts about bytes, the optional
+sidecar), **lanli clusters and remembers names** (clusters derived,
+names told). What changes here: the cluster *card* never ships.
+`by-person/` renders named people and `_unknown/<n>/` clusters by
+size; naming is a rename in the mount, a field on the shelf head in
+the island, an entry on the sorting table — whenever, or never. Off
+by default; on when the sidecar is present and the household turns
+it on; embeddings never leave the box; a face can be told to be
+forgotten, and search still finds the photos by everything else.
 
 ## The datasets — hash first, id second
 
@@ -468,69 +502,50 @@ transfers across machines, hosts trees and renames for free.
 
 ```
 facts:      BlobHash  → { kind, taken, labels, name, entry, media, size, cluster,
-                          arrival, caption, tags, seen_text, people, when_guess, look_kind,
-                          phash, near, faces: [{n, cluster}] }
+                          arrival, caption, tags, seen_text, people, when_guess,
+                          look_kind, phash, near, faces: [{n, cluster}] }
 judgments:  InputHash → { version, model, output (the tool call), tokens, when }
-answers:    GroupId   → { state, answer_text?, by, when, undo_ops?,
-                          hand?: { path, by, when } }
-told:       ToldId    → { b3s, text, by, when }
+told:       ToldId    → { b3s | group, text?, date?, label?, person?,
+                          hand?: path, by, when }
 people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md)
-vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset — faces first,
-                          image embeddings when a box serves them
+vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset
 ```
 
-Persistence: the savefile pattern, with the numbers as before (~300k
-`facts` rows ≈ 40 MB, settle under a second); redb behind the same API
-if `facts` crosses ~1M rows. `judgments` is the one table whose loss
-costs real recompute; `told` and `answers` are the ones whose loss
-costs a person's words, so they seal with the rest.
+Persistence: the savefile pattern (~300k `facts` rows ≈ 40 MB,
+settle under a second; redb behind the same API past ~1M rows).
+`judgments` is the one table whose loss costs real recompute; `told`
+and `people` are the ones whose loss costs a person's words, so they
+seal with the rest. Shelves are never stored — they are renders, and
+losing them costs one sweep.
 
 ## The models — two, by job
 
 | job | model | why |
 |---|---|---|
-| looks and reads (per file) | `UPSTREAM_SMALL_URL` — the small multimodal box (rubendpc, ~1 s a photo) | many, cheap, cacheable forever |
-| listens (per file) | `HEAR_URL` — a whisper.cpp server (rubendpc, half a second a minute of sound; `HEAR_MODEL`/`HEAR_KEY` for an OpenAI-shaped door) | many, cheap, cacheable forever |
-| judgments and the reader (per group, per answer) | `UPSTREAM_URL` — the big box (tarak, ~20 s, one request at a time) | few, and the whole context has to fit in one head |
-| embeddings | `UPSTREAM_URL/v1/embeddings` when the box serves them; off for the process when it 404s | tier 3's rung, parked |
-
-Every call is a **tool call** (`tools` + `tool_choice: required`), typed
-by the box, read from the arguments — never fished out of prose.
-Patience is per box: a silent big model backs off (10 min → 4 h) and
-is probed before the next pass; client timeouts (connect 10 s, request
-300 s) keep a queued request from hanging the sweep; the savefile is
-written after every pass and every told write.
-
-## The wire — how lanli hears
-
-lanli holds a websocket to media's `/stream` as a client (its service
-token), reacts to resource pings by re-requesting the affected views,
-and runs a periodic sweep besides — chunk's reconciler shape: debounce
-a burst into one pass, retry on failure, let the sweep catch what a
-lagged subscription dropped. The **nudge** door (`nudge {path | b3}`,
-fire-and-forget) promotes a group to the front of every queue: the
-media island on a directory open, dacru's facet room on `readdir`,
-anything a person touches. Cross-node fanout waits for the wire's
-chapter and changes nothing above.
+| looks and reads (per file) | `UPSTREAM_SMALL_URL` — the small multimodal box (~1 s a photo) | many, cheap, cacheable forever: search capital |
+| listens (per file) | `HEAR_URL` — a whisper.cpp server (`HEAR_MODEL`/`HEAR_KEY` for an OpenAI-shaped door) | many, cheap, cacheable forever |
+| descriptions and the reader (per group, per sentence) | `UPSTREAM_URL` — the big box (~20 s, one request at a time) | few, and the whole context has to fit in one head |
+| embeddings | `UPSTREAM_URL/v1/embeddings` when the box serves them | tier 3's rung, parked |
 
 ## The shape
 
 A standard slepau: axum, `ends.rs`/`db.rs`/`socket.rs`, savefile via
-`common::init`, PASETO through the front door. Service account `lanli`
-holding `lanli:read` (media serves its views read-only to it) and, with
-receipts, `lanli:file` (the ops a card lists, nothing else). **The
-scoping invariant:** the index is built with the read-everything
-account; every answer is scoped at query time to what the asker's own
-token can read.
+`common::init`, PASETO through the front door. Service account
+`lanli` holding `lanli:read` and nothing else — media serves its
+views read-only to it, and the pen stays with people. **The scoping
+invariant:** the index is built with the read-everything account;
+every answer is scoped at query time to what the asker's own token
+can read.
 
 Config (`config/lanli/*.toml`, `LANLI_*` in the one binary):
 `UPSTREAM_SMALL_URL`/`LOOK_BUDGET` for evidence, `UPSTREAM_URL`/
-`JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `GROUP_GAP_SECS`/
-`SINGLE_GAP_SECS` for the chains, `NEAR_DUP_BITS` for near-dups,
-`TRUST_RATE`/`TRUST_MIN` for receipts by label, `FACES` (off | on) with
-`FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease. The
-`TIER2_*`/`TIER4_*` names read as aliases until the seam that retires
-them.
+`JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `HEAR_*` for the listen,
+`GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains, `SETTLE_SECS` for
+arrivals, `NEAR_DUP_BITS` for near-dups, `FACES` (off | on) with
+`FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease.
+`TRUST_RATE`/`TRUST_MIN` retire with the machinery they tuned; the
+`TIER2_*`/`TIER4_*` names read as aliases until the seam that
+retires them.
 
 ## Cost and scale — the honest table
 
@@ -540,151 +555,158 @@ The plausible corpus: 1 TB, 2M files, ~300k uniques after dedup.
 |---|---|---|
 | `facts` rows | ~300k | ~40 MB savefile; settle < 1 s |
 | looks + reads | ~150k pictures, ~50k texts | small calls, ~1 s each, once, in the background over days; never all at once |
-| group judgments | 3–5k directories + every drop | big calls, ~20 s each, one at a time: 17–28 hours for a machine's first pass. The first week is facets, dates and looks; judgments arrive as they come, the parts a person opens first |
-| answer readings | one per question answered | a big call when the page's parser finds nothing |
-| flags | hundreds | a card per folder, not per file |
+| group descriptions | 3–5k directories + every drop | big calls, ~20 s each, one at a time: a day or two for a machine's first pass. Day one is the floor; descriptions arrive as they come, the shelves a person opens first |
+| correction readings | one per sentence the page's parser can't read | a big call each, rare |
+| worth-a-look rows | hundreds | a shelf row per pile, not a card per file |
 | near-dup clusters | tens of thousands | Hamming over 64 bits per owner; folds ~a third of the looks away on a phone-heavy library |
-| faces (optional) | ~225k, ~1.5 a photo | detect + embed on media's side, ~5–10 photos/s on a household CPU, hours to a day once; 1 KB per face → ~250 MB of vectors |
-| open cards | dozens | the inbox |
+| faces (optional) | ~225k, ~1.5 a photo | detect + embed on media's side, hours to a day once; ~250 MB of vectors |
+| shelves wearing a question mark | dozens | the sorting table |
 
 Meaning costs roughly half a GB per TB of matter — derived, never
-replicated, rebuilt if lost. The second machine costs almost nothing:
-dedup already matched its files to judged content.
+replicated, rebuilt if lost. The second machine costs almost
+nothing: dedup already matched its files to described content. And
+the library **ages well**: a model upgrade re-renders everything it
+ever judged, retroactively — the one property placement can never
+have.
 
 ## Seams — each pays alone, in this order
 
-What is built: facts and rules, facets, the look, told, search, about,
-the answer reader (`/when`), the drop stamp on media, a group-shaped
-"batch" for undated drops, directory and text judgments with `leave`,
-standing answers, patience. What follows reshapes it, one seam at a
-time, each gated in-crate and by `tests/it/lanli.rs`:
+What is built: facts and rules, groups by provenance, the evidence
+passes (look, read, hear), `judge_group` with verdicts, the card
+machinery (proposals, accept/dismiss/undo, receipts, flags), told,
+search, about, the reader (`/when`), facets `by-date/`/`by-kind/`,
+the filing page, the home strip. What follows reshapes it, one seam
+at a time, each gated in-crate and by `tests/it/lanli.rs`:
 
-1. **Cards close on any answer, and the pile splits.** An answer with
-   no date closes the question (the note is told, the state is
-   answered); the clock chain's gap drops to `GROUP_GAP_SECS` ≈ 60 s;
-   the raw converter gets an absolute `-Z` path so CR2/DNG/HEIC get
-   thumbs and dates (media ask #3). Gate: "random files :/" ends the
-   33's card; the same records re-derive as three groups; a CR2 dates
-   by EXIF.
-2. **Groups.** Provenance replaces the batch's gates: drop stamp,
-   ingest directory, clock chain, single; no kind filter, no minimum;
-   nesting with the parent's verdict as context. Gate: a one-file text
-   drop is a group; an ingested tree judges parent before child.
-3. **One judgment.** `judge_group` replaces `judge_directory`,
-   `judge_file` and the batch's `why`; the prompt carries evidence,
-   told and answers; verdicts `file | ask | leave | tuck | split` with
-   `parts`; `when_guess` never applied; dated members short-circuit to
-   the by-date receipt with no call; the re-judgment rule and the
-   root-leave guard. Gate: the 30-file corpus judges `leave` in one
-   call; 27 polaroids judge `ask` with a date question; a dated drop
-   files by date with zero calls; a split yields part cards; a new file
-   in a judged directory spends nothing.
-4. **Evidence for everything.** Video posters and PDF first pages to
-   the look; text heads to a read; priority by cheap signals; nothing
-   excluded. Gate: a dropped video gets a caption; a dropped PDF reads
-   its first page; an icon is looked at last, not never.
-5. **Cards.** One shape for question, action and receipt; `state`
-   remembered by group identity; undo on every kind. The island, dacru
-   and tavla render the one shape. Gate: accept, answer, dismiss and
-   undo on each kind round-trip through the door.
-6. **Receipts.** `lanli:file` on media; dated photos filed by date
-   without asking, receipted with undo; vreji shows the librarian's
-   hand. Gate: 50 dated photos land under `by-date/` in the tree with
-   no click, and one tap puts them back.
-7. **Flags.** The model's flags and the deterministic contradiction
-   check; `flag/<parent>` groups with one card per folder. Gate: a
-   wedding JPEG in a left `tmp/` gets a card; ten icons in it do not.
-8. **Memory in the prompt.** Answers and told text feed the next
-   judgment; a re-judgment after "random files" turns `ask` into
-   `leave`. Gate: the same group asked twice spends zero tokens and
-   never re-asks what was answered.
-9. **Hand moves and trust.** A person's tree move is remembered as an
-   answer against the file's group; a move out of a card's label is a
-   dismiss; `GET /trust` counts acceptance per verdict and label
-   prefix, and `file` by label graduates to a receipt above
-   `TRUST_RATE`. Gate: three PDFs dragged into `home/bills/` put
-   `filed by hand → home/bills` in the next judgment of `Downloads/`;
-   a label with ten accepts and no undo files the eleventh without a
-   click, and one undo puts it back to cards.
-10. **Near-dups.** `phash` from media (ask #5), the Hamming cluster in
-    `rules.rs`, one look and one listing row per cluster, folded rows
-    in `by-date/`. Gate: a burst of twelve is one look, one row, and
-    all twelve are still found by `/about`.
-11. **tavla's tools.** `search`, `about` and `cards` as claims-gated
-    tools on tavla, called with the asker's token. Gate: a question in
-    the chat returns media ids the asker can read and none they can't.
-12. **People.** `docs/faces.md`, in its own seams: the sidecar and
-    `faces` on media (ask #6), the cluster pass, `people`, the cluster
-    card, `by-person/`. Gate: forty faces of one person become one
-    card; "that's Rosa" names the cluster and `by-person/Rosa/` lists
-    the photos; "forget this face" empties it and search still finds
-    them by everything else.
+1. **Shelves stand up on what is cached.** `system/`, `tucked/`,
+   `around-<era>/` and `arrivals/` render from the judgments already
+   cached — `leave`→system, `tuck`→tucked, `ask`+`when_guess`→around
+   — zero new model calls; media's default lens drops the system
+   shelf; `GET /left` folds in. Gate: the 30-file corpus sits under
+   `system/` and search still finds every member; dropping the
+   savefile re-renders identical shelves.
+2. **The judgment describes.** `describe_group` replaces
+   `judge_group`'s verdicts; `JUDGE_VERSION` bumps with old answers
+   standing (`PREVIOUS_VERSIONS`); the root-leave guard retires; the
+   re-judgment rule and the nudge hold. Gate: the polaroids land on
+   `around-1990s/` with zero cards; the wedding JPEG surfaces on
+   `worth-a-look/`; a new file in a described directory spends
+   nothing.
+3. **Corrections land in place.** `POST /correct` (a told with
+   structure); the reader behind it; date changes PATCHed to media
+   by the client as the person; the shelf head's one field in the
+   island beside the Inspector's tell field (built); hand moves keep
+   riding (built). Gate: "summer 1999 at the lake" typed on the
+   band dates 27 scans and the band dissolves; `DELETE /told/{id}`
+   takes it back and the next render forgets.
+4. **The inbox dies.** The `/proposals*` doors, receipts, trust
+   counters, the DATES pass (the by-date shelf already renders it),
+   the filing inbox, the home strip's want-counts, the timeline's
+   ask lines, and the `lanli:file` cap — retired. The `filing`
+   it-suite retires with it; `docs/notifications.md` loses its
+   librarian row. Gate: a whole-home ingest mints zero cards and
+   zero notifications, and home says one settle line.
+5. **The sorting table.** The filing route reborn as the pull room:
+   `GET /table` orders shelves by what a confirmation improves most;
+   one field each. Gate: the table lists the biggest band first; one
+   tap confirms; nothing anywhere counts it.
+6. **The mount speaks.** dacru's facet room gains the verb matrix
+   (date, topic, person — `EPERM` with a sentence for the rest),
+   `.librarian`, xattrs, the status file (dacru asks #2–#4). Gate:
+   `mv` onto a year dates; a rename names a cluster; `rm` in a shelf
+   refuses politely.
+7. **The settle line.** `GET /arrivals`, the home strip's one quiet
+   sentence on settle, the counter's honesty line. Gate: an ingest
+   ends in exactly one line, and silence after.
+8. **Near-dups.** `phash` from media (ask #5), the Hamming cluster,
+   one look and one row per cluster, folded rows in `by-date/`.
+   Gate: a burst of twelve is one row, and all twelve are still
+   found by `/about`.
+9. **tavla's tools.** `search`, `about` and `shelves` as
+   claims-gated tools, called with the asker's token (the cards tool
+   never ships). Gate: a question in the chat returns media ids the
+   asker can read and none they can't.
+10. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
+    on media (ask #6), the cluster pass, `by-person/`, naming by
+    rename or field. Gate: forty faces of one person become one
+    shelf; "that's Rosa" via either verb; "forget this face" empties
+    it and search still finds the photos.
 
-Asks on other services, named as dacru named its chunk-side PR:
+Asks on other services:
 
 - **media #3** — the raw converter's absolute output path; EXIF from
-  CR2/DNG/HEIC surfacing as `taken` (the probe reads headers media's
-  decoder can't yet render).
-- **media #4** — the `lanli:file` cap and the scoped write path for a
-  card's ops (seam 6).
-- **dacru #1** — an ingest run id on the wire, so a night's ingest can
-  be one group when the directory is not the right unit.
+  CR2/DNG/HEIC surfacing as `taken` (the floor needs it).
+- **media #4** — *withdrawn.* The `lanli:file` cap and the scoped
+  write path are no longer wanted; the librarian holds no pen.
 - **media #5** — `phash` on the probe: a 64-bit dHash of the
-  display-space raster (and of a video's poster), recorded once like
-  dimensions are; `Raw` kinds get it from the converted thumb.
-- **media #6** — the face sidecar as an optional converter found on
-  the `PATH` at boot, `faces: [{box, landmarks, quality, vec}]` on the
-  probe versioned by `FACE_MODEL`, and a crop door
-  (`librarian/face/{b3}/{n}`) so a card can show a chip without lanli
-  holding a byte. Detail in `docs/faces.md`.
-- **media #7** — tree moves carry the mover on the ping (person's
-  token vs. `lanli:file`), so a hand move and a receipt are told apart
-  without lanli reading the op-log.
-- **tavla #1** — `search`, `about`, `cards` as tools behind claims,
-  forwarding the asker's token.
+  display-space raster, recorded once like dimensions are.
+- **media #6** — the face sidecar as an optional converter, `faces`
+  on the probe versioned by `FACE_MODEL`, and the crop door so a
+  shelf can show a chip without lanli holding a byte.
+- **media #7** — tree moves carry the mover on the ping — still
+  wanted, now for *attribution*: a hand move is a told, and told has
+  an author.
+- **dacru #1** — the ingest run id on the wire (landed): the
+  arrival's spine.
+- **dacru #2** — the facet room's verb matrix (date, topic, person;
+  `EPERM` else), each verb translating to the person's own PATCH +
+  `POST /correct`.
+- **dacru #3** — `.librarian` per shelf dir and the status file at
+  the shelf root.
+- **dacru #4** — `user.talebox.*` xattrs (caption, tags, told) on
+  shelf and attic entries.
 - **web #1** — dropping a *folder* walks it (`webkitGetAsEntry`) and
-  sends relative paths as the group's structure; today a dropped
-  directory is a useless `File`. Files dragged out of a folder carry
-  no folder, by the browser's rules; that is not a gap we can close.
+  sends relative paths as the group's structure.
+- **web #2** — the approximate band's visual language: the marked
+  era band in the timeline, the question-mark shelf head.
+- **tavla #1** — `search`, `about`, `shelves` as tools behind
+  claims, forwarding the asker's token.
 
-Validation stays cheap: canonicalization, hashing, parsing, grouping
-and the card state machine are pure and unit-testable in-crate; the
-door is gated by `tests/it/lanli.rs` against a real media. The fed
-lanes are not for this.
+Validation stays cheap: grouping, the describe mapping, shelf
+rendering, correction parsing and the told table are pure and
+unit-testable in-crate; the door is gated by `tests/it/lanli.rs`
+against a real media. The fed lanes are not for this.
 
 ## Open questions — parked, not lost
 
-- **The image-embedding pick and tier 3** — vectors as evidence for
-  semantic search; near-dup is now `phash`'s job, so what remains is
-  the search half. The criterion stands (≥10 images/s on a household
-  CPU, ≤500 MB weights, sidecar only). Off until a box serves
-  embeddings; the face sidecar's runtime (`docs/faces.md`) is the
-  natural place for it to land when it does.
-- **`by-topic/`'s vocabulary** — open label set from `file` labels vs
+- **Settling for arrivals that never end** — a `Downloads/` that
+  gets a file a day, a phone chain: is it one open arrival forever,
+  or a day at a time (`SINGLE_GAP_SECS` says a day)? The settle line
+  must not fire daily for a drip.
+- **`by-topic/`'s vocabulary** — open label set from descriptions vs
   a household taxonomy. Lean open: people correcting labels *is* the
-  taxonomy emerging, and hand moves now feed it without a card.
-- **How much a receipt may do.** Dates by their own EXIF is the only
-  receipt today. Moves by label graduate through `GET /trust` (seam
-  9); what the thresholds should be is the open part.
-- **Contact sheets for the look** — tile 9–16 thumbs into one image
-  and caption the sheet in one small call, with an individual look
-  only on nudge, flag or when the sheet says the members differ. 10×
-  fewer look calls and the small model sees the pile; coarser per-file
-  captions is the price. Try after near-dups land, which take the
-  cheap third first.
+  taxonomy emerging, and hand moves feed it without a card.
+- **`search/` as a directory** — `ls 'search/rental contract/'`
+  materializing the folded search as symlinks: the smart-folder
+  trick, legitimate under the discipline rule (the view exists), and
+  the single most alive thing a terminal user could meet. Parked on
+  its costs: query-as-dirname encoding (slashes), cache, readdir
+  latency.
+- **Rendered shelf filenames** — captions as filenames
+  (`2019-07-04 lake dock.jpg`) would make `ls` read like an album,
+  and name churn breaks rsync and scripts. Leaned: xattrs deliver
+  most of it with none of the churn; park the renames.
+- **`mv` shelf → `tree/`** — "render becomes filing" is one verb
+  away and deliberately not taken: it re-opens the door between
+  views and placement this design just closed. Revisit only with a
+  person asking for it.
+- **The image-embedding pick and tier 3** — vectors as evidence for
+  semantic search; the criterion stands (≥10 images/s on a household
+  CPU, ≤500 MB weights, sidecar only). Off until a box serves
+  embeddings.
+- **Contact sheets for the look** — tile 9–16 thumbs into one image,
+  caption the sheet in one small call, individual looks on nudge or
+  when the sheet says the members differ. Try after near-dups land.
 - **A golden set** — the 33-file corpus, the polaroids, the wedding
-  JPEG in `tmp/`, frozen with expected verdicts and a non-gating
-  bench that prints agreement per `JUDGE_VERSION`. Today prompt edits
-  are validated by watching a real library; this codifies that.
-- **The librarian's note in the mount** — a read-only `.lanli` per
-  directory in dacru's facet room with `what`, `verdict`, `reason`,
-  when: the one way a `leave` becomes visible without becoming a card.
-- **Quiet hours** — `JUDGE_BUDGET` caps count, not when; a window (or
-  "only when the big box's queue is empty") turns the first pass into
-  nights and keeps a daytime nudge from queuing behind old directories.
+  JPEG, frozen with expected *descriptions* and a non-gating bench
+  printing agreement per `JUDGE_VERSION`.
+- **Quiet hours** — `JUDGE_BUDGET` caps count, not when; a window
+  ("only when the big box's queue is empty") turns the first pass
+  into nights.
 - **Nudge from observation** — media accesses nudging implicitly via
   vreji instead of callers calling the door. Explicit door first.
-- **Proposal staging in the mount** — `_proposed/` dirs a person `mv`s
-  to accept; if it lands, cards are the source.
 - **Cross-node fanout** — the wire's chapter; the ping shape is the
   contract.
+
+Retired, not parked: `_proposed/` staging dirs in the mount — the
+facet verbs are that idea done right (the `mv` *is* the answer).

@@ -1,9 +1,11 @@
 # faces — people in the library
 
-> **Status: design, 2026-09-05. Nothing built.** Companion to
-> `docs/lanli.md` §People; the media half is media ask #6 there. Off by
-> default, optional forever: a box without the sidecar has no
-> `by-person/` and nothing else changes.
+> **Status: design, 2026-09-05; revised 2026-09-06 for the shelf
+> design. Nothing built.** Companion to `docs/lanli.md` §People; the
+> media half is media ask #6 there. The revision: **the cluster card
+> never ships** — naming is pull-only, like everything the librarian
+> does now. Off by default, optional forever: a box without the
+> sidecar has no `by-person/` and nothing else changes.
 
 Every photo library wants "photos of grandma", and it is the one
 derivation people are right to be careful about. So it gets a document
@@ -32,21 +34,24 @@ anywhere in identity.
   it: biometric vectors stay where the bytes are. Names are `told` and
   seal with the savefile like every other word a person said.
 - **A face can be forgotten.** "Forget this face" is a told-level
-  suppression: the cluster leaves cards and facets and stays out of
-  the group listing. The photos stay searchable by everything else —
+  suppression: the cluster leaves the shelves and stays out of the
+  group listing. The photos stay searchable by everything else —
   lanli never hides.
 - **Off by default.** On when the sidecar is present *and* the
   household turns it on (`FACES = on`). A household that never wants
   it never has a vector on disk.
-- **One card per cluster, never per photo.** The librarian's rule about
-  questions holds here harder than anywhere.
+- **Never asks.** The librarian's never-asks refusal holds here harder
+  than anywhere: no name card, no merge card, no "who is this?".
+  An unnamed cluster is a shelf (`by-person/_unknown/<n>/`), named at
+  the point of encounter — whenever, or never, and never is fine.
 
 ## The pipeline — deterministic end to end
 
 ```
 media   detect → 5 landmarks → align (similarity transform → 112×112 chip)
         → embed (512-d, L2-normalized) → facts.faces
-lanli   cluster (cosine, incremental) → people (told names) → cards, by-person/
+lanli   cluster (cosine, incremental) → people (told names) → by-person/,
+        the sorting table
 ```
 
 Every step is cached by content hash and `FACE_MODEL` version, like a
@@ -78,7 +83,8 @@ thumb: a face in a group photo on the thumb is ~40 px, too small to
 embed. This is the strongest reason the work is media's.
 
 A **crop door**, `GET {media}/librarian/face/{b3}/{n}`, renders the
-aligned chip so a card can show one — lanli still never holds a byte.
+aligned chip so a shelf head or the sorting table can show one — lanli
+still never holds a byte.
 
 ### lanli's half — clusters and names
 
@@ -86,7 +92,7 @@ aligned chip so a card can show one — lanli still never holds a byte.
   nearest cluster whose centroid is within `FACE_CLUSTER_COS` (~0.55 for
   ArcFace-family embeddings; tighter than verification's ~0.35–0.4,
   because a wrong merge costs a person a correction and a missed merge
-  costs one yes/no card), else it starts one. Faces below
+  costs one more rename), else it starts one. Faces below
   `FACE_MIN_QUALITY` count as "someone" in the listing and stay out of
   clusters. Brute-force cosine over ~225k vectors is ~10 ms; no ANN
   index. Clusters are **derived** — recomputable from `facts.faces` —
@@ -95,42 +101,49 @@ aligned chip so a card can show one — lanli still never holds a byte.
   forgotten?}`; a cluster carries a `PersonId` or nothing. The
   assignment survives re-clustering by centroid: after a `FACE_MODEL`
   bump every cluster is rebuilt and each named person re-attaches to
-  the cluster nearest their old centroid, or asks once if none is
-  close.
+  the cluster nearest their old centroid; if none is close, the
+  clusters surface unnamed on the sorting table like any others —
+  nothing asks.
 - **Children drift.** A child's face across ten years splits into
-  clusters by age. That is expected; the merge card is how they rejoin,
+  clusters by age. That is expected; saying "that's Rosa too" — or
+  renaming the cluster onto `by-person/rosa` — is how they rejoin,
   and a named person may own several clusters.
 
-## Cards
+## Naming — pull-only, three verbs
 
-Two shapes, both the librarian's one card:
+The cluster card is the one piece of the 2026-09-05 design that never
+ships: "these 40 faces look like one person — who?" is the same
+question whether it wears a card or a badge, and the librarian never
+asks. What replaces it is prepared ground:
 
-- **"These 40 faces look like one person — who?"** One per unnamed
-  cluster, largest first, with five chips through the crop door and a
-  `person` answer type. Only clusters above `FACE_CARD_MIN` faces get a
-  card; the long tail stays under `by-person/_unknown/` for anyone who
-  wants to name it.
-- **"Are these the same person?"** A yes/no card for two clusters whose
-  centroids sit in the band between merge and keep-apart (children,
-  glasses, twenty years). Yes merges under one `PersonId`; no is
-  remembered so it is never asked again.
+- **`by-person/`** renders named people and `_unknown/<n>/` clusters
+  sorted by size, so the biggest unnamed cluster is the obvious one —
+  in the mount, naming it is `mv by-person/_unknown_3 by-person/rosa`:
+  forty faces named in one rename (dacru ask #2).
+- **The shelf head's one field** in the island: a name typed where the
+  cluster is being looked at.
+- **The sorting table** lists the biggest unnamed clusters, each with
+  five chips through the crop door and the one field — for the rainy
+  day, one tap or one name each.
 
-Answers go through the reader like any other. "Rosa" said about a photo
-with three faces and two known clusters names the third by exclusion;
-with two unknown it asks "which one?" with chips. "That's Rosa and Pete
-on the left" is two names and a position — the reader gets the names,
-the left/right goes to a follow-up if it can't be resolved by what is
-already known.
+Names go through the reader like any other told. "Rosa" said about a
+photo with three faces and two known clusters names the third by
+exclusion; with two unknown, the field's follow-up shows chips and asks
+nothing on its own — the person opened the conversation. "That's Rosa
+and Pete on the left" is two names and a position — the reader gets the
+names, the left/right resolves against what is already known or waits.
+A merge is the same word twice: two clusters told the same name share
+one `PersonId`.
 
 ## What it gives the librarian
 
 - **Names instead of a count in the group listing.** `people: Rosa,
   Pete, +1 unknown` is far stronger evidence than `people: 3`: "photos
   of people in a left `tmp/`" becomes "photos of your family in
-  `tmp/`" for a flag, and `file` labels can carry names.
+  `tmp/`" on `worth-a-look/`, and a group's `label` can carry names.
 - **`by-person/`** — `<name>/` and `_unknown/<n>/` sorted by cluster
   size, so the biggest unnamed cluster is the obvious one to name.
-  Derived, read-only, regenerable, like every facet.
+  Derived, read-mostly, regenerable, like every shelf.
 - **Search** — a person's name hits every photo they are in, at told
   confidence.
 
@@ -212,20 +225,23 @@ model is not under test, the plumbing is):
    group listing. Gate: forty stub faces of one person are one
    cluster; drop the savefile, re-sweep, same clusters; the name
    survives.
-4. **Cards.** The name card and the merge card, `person` answers
-   through the reader, exclusion by known clusters, forget. Gate:
-   "that's Rosa" names the cluster and `by-person/Rosa/` lists the
-   photos; "forget this face" empties it and `/about` still finds
-   every photo; a `no` on a merge is never asked again.
+4. **Naming.** The three verbs — the rename in the mount, the shelf
+   head's field, the sorting table entry — `person` words through the
+   reader, exclusion by known clusters, merge by same name, forget.
+   Gate: "that's Rosa" names the cluster via either verb and
+   `by-person/Rosa/` lists the photos; "forget this face" empties it
+   and `/about` still finds every photo; nothing anywhere asks.
 5. **The model bump.** `FACE_MODEL` changes; every cluster rebuilds;
-   named people re-attach by nearest centroid. Gate: no name lost, at
-   most one card per person that drifted.
+   named people re-attach by nearest centroid. Gate: no name lost;
+   a drifted person's clusters sit unnamed on the sorting table,
+   zero questions minted.
 
 ## Open questions
 
-- **Thresholds** — `FACE_CLUSTER_COS`, the merge band, `FACE_MIN_QUALITY`
-  are model-specific; settle them on the golden set once the embedder
-  is picked, not in the doc.
+- **Thresholds** — `FACE_CLUSTER_COS` and `FACE_MIN_QUALITY` are
+  model-specific; settle them on the golden set once the embedder is
+  picked, not in the doc. (The merge band died with the merge card —
+  a borderline pair is two clusters until someone names them once each.)
 - **Video** — the poster frame only, today. Faces across a video's
   frames is a different budget.
 - **Whose faces** — a face is in a photo the photo's owner holds; the

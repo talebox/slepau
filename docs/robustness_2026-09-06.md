@@ -1020,10 +1020,12 @@ across crates (disjoint write scopes), serialize within one file.
    floor starves on chatty connections — SOCK-1; cross-box decision D5
    recorded). `slepau/talebox/tests/it/promises.rs` keeps that file honest
    — re-run it after any further edit.
-2. Fix the P10 prose-vs-code lies that are *pure comment fixes* (5 min each,
-   zero risk): `fenced.rs` "no window" (scope it to "per process"),
-   `blobs.rs:16`, pool `TO_FIX.md` #8, `release.rs:1544` — unless the code
-   fix is landing in the same phase anyway.
+2. ✅ (2026-09-06) Fix the P10 prose-vs-code lies that are *pure comment
+   fixes* (5 min each, zero risk): `fenced.rs` "no window" (scoped to
+   within-a-process), `blobs.rs:16` (pins forgotten on restart, named),
+   pool `TO_FIX.md` #8 (corrected: read_down skips, the mark errors).
+   `release.rs:1544` deliberately left — POOL-4's Phase 2 fix makes the
+   code match the sentence rather than the reverse.
 
 ### Phase 1 — stop losing data (the [DATA] highs)
 

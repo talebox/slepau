@@ -114,8 +114,12 @@ Goal: a clean tree, an honest ledger, no red tests aging in the matrix.
 | Stale doc sections | `talebox_release.md` gate section (the wave landed), `talebox_plan.md` custody/escrow note | survey findings |
 | Dedup residuals | `optics render` (favicons after samn's hue move); re-run `test app` once | `docs/dedup_2026-08-30.md` header |
 
-**Gate:** clean working tree · `agent check` + `agent fmt` · `promises.rs`
-green · `test matrix`.
+**Gate:** ✅ 2026-09-06 — clean tree · `agent check` + `agent fmt` ·
+`promises.rs` green · `test matrix` green · `test app` re-run green ·
+`optics render` clean. Two riders on the tavla item: the by-hand ritual
+(`tavla_sync.md`, two browser tabs, a real upstream) stays the owner's,
+and the TAVLA-1..4 verify found only 2's streaming-disconnect half
+absorbed — everything else moved into Phase 2's row, verbatim.
 
 *Optional rider while tavla context is warm:* pull Phase 3's tavla
 performance item forward. Owner's call; don't let it stall the gate.
@@ -164,7 +168,7 @@ ratified shapes:
 | VREJI-1 | `spawn_blocking` + cache + bounded reads on `/safety` |
 | FED-6 | keepalive + write deadline; a fresh authenticated dial replaces a wedged link |
 | WEB-3 | catch the island import; "reload to continue" sentence |
-| TAVLA-1/2/3 | only what Phase 0 found unabsorbed by the rewrite |
+| TAVLA-1..4 | Phase 0's verify (2026-09-06): the rewrite absorbed only 2's streaming-disconnect half (the driver runs in its own task). Still open — 1 whole: `/v1/{*rest}` reaches the upstream logged-out (`forward` never rejects `public`), bodies buffer at `usize::MAX`, no rate limiter; 2's tail: no `Drop` guard on `TurnState`, no TTL reaper, the non-streaming handler runs inline so a client disconnect leaks the turn (its `post_upstream` await has no cancel arm; spawned drivers uncaught on panic); 3 whole: the upstream chat client has no connect/idle timeouts — lanli's is the reference; 4 whole: `save_conversation` writes in place, and `get_or_create_conversation` reuses an `InvalidData` id so the next save overwrites the truncated transcript |
 
 **Gate:** per-crate tests · `cargo test -p talebox --test it` (POOL-4's
 kill-injection lives there) · `test matrix`.
@@ -189,8 +193,8 @@ phase.
   bridge refusals).
 - CLIENT-4 (renewal survives reconnect), CLIENT-5 (pins persist).
 - DACRU-6 (watch send-watermark), DACRU-8 (value-ping hash).
-- AUTH-2 (merge-not-replace at boot), VREJI-2/3, TAVLA-4 if the rewrite
-  didn't already.
+- AUTH-2 (merge-not-replace at boot), VREJI-2/3. (TAVLA-4 moved to
+  Phase 2 — the rewrite didn't absorb it.)
 - §6 item 4: delete or use `ever_opened`.
 
 **Last-mile surfaces (backends finished, zero pixels today):**

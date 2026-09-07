@@ -27,7 +27,7 @@
 //!   holds a snapshot, on a copy when somebody does — copy-on-write at the
 //!   `Arc`, so a reader mid-listing keeps the graph it started with and the
 //!   next reader gets the new one. The copy is `O(notes)` of `Arc` bumps
-//!   and id vectors, paid only while a listing overlaps a save; measure
+//!   and id sets, paid only while a listing overlaps a save; measure
 //!   before caching anything about it.
 //!
 //! Nothing here can poison, because nothing here can panic while holding
@@ -35,22 +35,28 @@
 //! there is nothing to wait on.
 //!
 //! **Links.** Line 1 names parents by id (`# Title -> losab_barub`). A
-//! name is *resolved* when the note it names is here, and then it is an
-//! edge in both [`Graph::parents`] and [`Graph::children`]. A name for a
-//! note that isn't here yet — a client-minted id arriving out of order, a
-//! note in the trash — waits in `named_by` and resolves the moment the
-//! note arrives, so a restore brings its links back with it.
+//! name is *resolved* when the note it names is here and linking wouldn't
+//! close a loop, and then it is an edge in both [`Graph::parents`] and
+//! [`Graph::children`]. A name for a note that isn't here yet — a
+//! client-minted id arriving out of order, a note in the trash — waits in
+//! `named_by` and resolves the moment the note arrives, so a restore
+//! brings its links back with it.
 //!
-//! **Loops.** A save that would make a note its own ancestor is refused
-//! at [`Graph::put`] by walking the ids upward from the parents it names
-//! (and, for a new note, from the notes already naming it). Data that
-//! already holds a loop — two boxes merging, a savefile from before the
-//! walk — boots anyway: [`Graph::build`] keeps every note's words
-//! verbatim, cuts one link per loop so the graph is a forest again, and
-//! [`super::DB::from`] says so. A cut link is a dangling name for as long
-//! as the loop stands: saving the note that carries it is refused like any
-//! other loop until one side lets go, and a reboot without the loop
-//! resolves it like any other name.
+//! **Loops.** Only a new link can make one, so only a new link is walked:
+//! a save that leaves line 1's parents as they were keeps its links
+//! exactly as they were and is never refused for a loop it didn't make. A
+//! save that changes them walks upward from every parent it names, over
+//! every name a note here carries — resolved or dangling — and is refused
+//! with the parent that leads back, so a loop can't be rebuilt the long
+//! way round through a dangling name. A note arriving (created, restored)
+//! links to the parents it names; the names already waiting on it resolve
+//! one by one, and one that would close a loop stays dangling — the newer
+//! line 1 wins, and the caller says so. Data that already holds a loop —
+//! two boxes merging, a savefile from before the walk — boots anyway:
+//! [`Graph::build`] keeps every note's words verbatim and cuts one link
+//! per loop so the graph is a forest again. A dangling name resolves the
+//! moment the loop it would close is gone: when the other side's line 1
+//! changes, or at the next boot.
 
 use std::{
 	collections::{BTreeSet, HashSet},
@@ -68,6 +74,9 @@ use super::{
 	user_access::UserAccess,
 };
 
+/// A `(child, parent)` name left dangling to keep the graph a forest
+pub type Cut = (ChunkId, ChunkId);
+
 /// The notes and the links between them, at one moment. See the module
 /// doc for why it is plain data and how it is shared.
 #[derive(Default, Clone, Debug)]
@@ -77,27 +86,35 @@ pub struct Graph {
 	parents: DBMap<ChunkId, BTreeSet<ChunkId>>,
 	/// parent → the notes here whose line 1 names it, not cut
 	children: DBMap<ChunkId, BTreeSet<ChunkId>>,
-	/// named parent id, here or not → the notes naming it. Where a name
-	/// waits until the note it names arrives.
+	/// child → every parent id its line 1 names, here or not, cut or not
+	names: DBMap<ChunkId, BTreeSet<ChunkId>>,
+	/// the inverse: named parent id, here or not → the notes naming it.
+	/// Where a name waits until the note it names arrives.
 	named_by: DBMap<ChunkId, BTreeSet<ChunkId>>,
-	/// `(child, parent)` links cut at boot to break a loop
-	cut: Vec<(ChunkId, ChunkId)>,
+}
+
+/// What [`Graph::put`] left behind
+pub(super) struct Put {
+	/// The note as stored
+	pub stored: Arc<DBChunk>,
+	/// Names waiting on a note that just arrived and were left dangling,
+	/// because resolving them would have closed a loop
+	pub cut: Vec<Cut>,
 }
 
 impl Graph {
 	// ── the writer's half: only ever called under the DB's write guard ──
 
 	/// Boot: every record in, every name that has a note behind it
-	/// resolved, every loop cut. Never refuses, never panics — the
-	/// savefile is whatever it is, and the box has to come up from it.
-	pub(super) fn build(records: Vec<Chunk>) -> Self {
+	/// resolved, every loop cut — the cuts handed back for the caller to
+	/// say so. Never refuses, never panics: the savefile is whatever it
+	/// is, and the box has to come up from it.
+	pub(super) fn build(records: Vec<Chunk>) -> (Self, Vec<Cut>) {
 		let mut graph = Self::default();
 		for record in records {
 			let chunk = DBChunk::from(record);
 			let id = chunk.chunk().id;
-			for parent in chunk.parent_ids() {
-				graph.named_by.entry(parent).or_default().insert(id);
-			}
+			graph.name(id, chunk.parent_ids().into_iter().collect());
 			graph.chunks.insert(id, Arc::new(chunk));
 		}
 		let mut cut = vec![];
@@ -118,56 +135,62 @@ impl Graph {
 			}
 		}
 		cut.extend(graph.cut_cycles());
-		graph.cut = cut;
-		graph
+		(graph, cut)
 	}
 
-	/// A note in: created or replaced, its links re-resolved, with the
-	/// loop check first so a refusal changes nothing.
-	pub(super) fn put(&mut self, chunk: DBChunk) -> Result<Arc<DBChunk>, DbError> {
+	/// A note in: created or replaced. The module doc's loop rules, in
+	/// order: a refusal happens before anything moves.
+	pub(super) fn put(&mut self, chunk: DBChunk) -> Result<Put, DbError> {
 		let id = chunk.chunk().id;
-		let named = chunk.parent_ids();
+		let named: BTreeSet<ChunkId> = chunk.parent_ids().into_iter().collect();
 		if named.contains(&id) {
 			return Err(DbError::InvalidChunk("A note can't be its own parent."));
 		}
-		let creating = !self.chunks.contains_key(&id);
-		// The links this save makes: the parents it names that are here,
-		// and — when the note is new — every note already naming it
-		let resolved: Vec<ChunkId> = named
-			.iter()
-			.copied()
-			.filter(|parent| self.chunks.contains_key(parent))
-			.collect();
-		let mut below: HashSet<ChunkId> = HashSet::from([id]);
-		if creating {
-			below.extend(self.waiting_for(id));
-		}
-		if let Some(hit) = self.reaches(&resolved, &below) {
-			warn!(
-				"Refused a save of {id}: linking it under its parents loops back through {hit}."
-			);
-			return Err(DbError::InvalidChunk(
-				"That parent is already below this note — linking there makes a loop.",
-			));
-		}
-
-		if let Some(old) = self.chunks.get(&id).cloned() {
-			self.unlink(&old);
-		}
-		let stored = Arc::new(chunk);
-		self.chunks.insert(id, stored.clone());
-		for parent in &named {
-			self.named_by.entry(*parent).or_default().insert(id);
-		}
-		for parent in resolved {
-			self.link(id, parent);
-		}
-		if creating {
-			for child in self.waiting_for(id) {
-				self.link(child, id);
+		let old = self.chunks.get(&id).cloned();
+		// A save that leaves line 1's parents alone made no new link: its
+		// links stay exactly as they are, cut ones included, and nothing is
+		// walked
+		let relink = old.is_none() || self.names.get(&id) != Some(&named);
+		if relink && old.is_some() {
+			if let Some(hit) = self.loops_from(&named, id) {
+				warn!("Refused a save of {id}: linking it under {hit} loops back to it.");
+				return Err(DbError::Custom(format!(
+					"{hit} is already below this note — linking under it makes a loop."
+				)));
 			}
 		}
-		Ok(stored)
+
+		let stored = Arc::new(chunk);
+		self.chunks.insert(id, stored.clone());
+		let mut cut = vec![];
+		if relink {
+			if let Some(old) = &old {
+				self.unlink(old);
+			}
+			self.name(id, named.clone());
+			for parent in &named {
+				if self.chunks.contains_key(parent) {
+					self.link(id, *parent);
+				}
+			}
+			// The names waiting on this note resolve now — each unless it
+			// would close a loop, in which case it stays dangling. News only
+			// when the note is new; an edit that leaves one dangling left it
+			// as it found it.
+			for child in self.waiting_for(id) {
+				if self.parents.get(&child).is_some_and(|p| p.contains(&id)) {
+					continue;
+				}
+				if self.loops_from(&BTreeSet::from([id]), child).is_some() {
+					if old.is_none() {
+						cut.push((child, id));
+					}
+				} else {
+					self.link(child, id);
+				}
+			}
+		}
+		Ok(Put { stored, cut })
 	}
 
 	/// A note out. Its children keep naming it — the name waits in
@@ -186,6 +209,18 @@ impl Graph {
 		Some(gone)
 	}
 
+	/// Records what `id`'s line 1 names, both ways round
+	fn name(&mut self, id: ChunkId, named: BTreeSet<ChunkId>) {
+		for parent in &named {
+			self.named_by.entry(*parent).or_default().insert(id);
+		}
+		if named.is_empty() {
+			self.names.remove(&id);
+		} else {
+			self.names.insert(id, named);
+		}
+	}
+
 	/// The notes here that name `id` as a parent
 	fn waiting_for(&self, id: ChunkId) -> Vec<ChunkId> {
 		self
@@ -198,21 +233,24 @@ impl Graph {
 			.collect()
 	}
 
-	/// Walks upward from `from` along resolved links; the first id in
-	/// `targets` it steps on, if any. A visited set, so a loop already on
-	/// disk can't spin it.
-	fn reaches(&self, from: &[ChunkId], targets: &HashSet<ChunkId>) -> Option<ChunkId> {
+	/// Would linking under `from` loop back to `target`? Walks upward from
+	/// each of `from` over every name a note here carries — resolved or
+	/// dangling — and answers with the one whose chain reaches `target`.
+	/// A visited set, so a loop already in the data can't spin it.
+	fn loops_from(&self, from: &BTreeSet<ChunkId>, target: ChunkId) -> Option<ChunkId> {
 		let mut seen = HashSet::new();
-		let mut stack: Vec<ChunkId> = from.to_vec();
-		while let Some(id) = stack.pop() {
-			if targets.contains(&id) {
-				return Some(id);
-			}
-			if !seen.insert(id) {
-				continue;
-			}
-			if let Some(parents) = self.parents.get(&id) {
-				stack.extend(parents.iter().copied());
+		for origin in from {
+			let mut stack = vec![*origin];
+			while let Some(id) = stack.pop() {
+				if id == target {
+					return Some(*origin);
+				}
+				if !self.chunks.contains_key(&id) || !seen.insert(id) {
+					continue;
+				}
+				if let Some(named) = self.names.get(&id) {
+					stack.extend(named.iter().copied());
+				}
 			}
 		}
 		None
@@ -223,7 +261,7 @@ impl Graph {
 		self.children.entry(parent).or_default().insert(child);
 	}
 
-	/// Drops `old`'s own links upward and its names — what a replace or a
+	/// Drops `old`'s own links upward and its names — what a relink or a
 	/// delete undoes before it does anything else
 	fn unlink(&mut self, old: &DBChunk) {
 		let id = old.chunk().id;
@@ -237,7 +275,7 @@ impl Graph {
 				}
 			}
 		}
-		for parent in old.parent_ids() {
+		for parent in self.names.remove(&id).into_iter().flatten() {
 			if let Some(naming) = self.named_by.get_mut(&parent) {
 				naming.remove(&id);
 				if naming.is_empty() {
@@ -251,7 +289,7 @@ impl Graph {
 	/// walk upward over the resolved links, in id order so the same data
 	/// cuts the same link on every boot; a back edge is a loop, and the
 	/// link that closes it is the one that goes.
-	fn cut_cycles(&mut self) -> Vec<(ChunkId, ChunkId)> {
+	fn cut_cycles(&mut self) -> Vec<Cut> {
 		#[derive(Clone, Copy, PartialEq)]
 		enum Mark {
 			OnPath,
@@ -306,9 +344,6 @@ impl Graph {
 
 	// ── the reader's half: lock-free on a snapshot ──
 
-	/// The links boot cut to break loops, `(child, parent)`
-	pub fn cut(&self) -> &[(ChunkId, ChunkId)] { &self.cut }
-
 	pub fn len(&self) -> usize { self.chunks.len() }
 	pub fn is_empty(&self) -> bool { self.chunks.is_empty() }
 	pub fn contains(&self, id: ChunkId) -> bool { self.chunks.contains_key(&id) }
@@ -335,17 +370,32 @@ impl Graph {
 		ids
 			.into_iter()
 			.flatten()
-			// A link to a note that isn't here is no link: the index is
-			// kept in step, and a stale entry is filtered rather than trusted
-			.filter_map(|id| self.chunks.get(id))
-			.filter(|chunk| ua.is_none_or(|ua| chunk.has_access(ua)))
+			.filter_map(|id| self.visible(*id, ua))
 			.cloned()
 			.collect()
+	}
+	/// The note at `id`, if it is here and `ua` may see it. A link to a
+	/// note that isn't here is no link: the index is kept in step, and a
+	/// stale entry is filtered rather than trusted.
+	fn visible(&self, id: ChunkId, ua: Option<&UserAccess>) -> Option<&Arc<DBChunk>> {
+		self
+			.chunks
+			.get(&id)
+			.filter(|chunk| ua.is_none_or(|ua| chunk.has_access(ua)))
+	}
+	/// Whether any parent `id` links to is one `ua` may see — the roots of
+	/// a listing are the notes with none.
+	fn has_visible_parent(&self, id: ChunkId, ua: &UserAccess) -> bool {
+		self
+			.parents
+			.get(&id)
+			.is_some_and(|parents| parents.iter().any(|p| self.visible(*p, Some(ua)).is_some()))
 	}
 
 	/// The dynamic `modified`: the newest save in the note or anything
 	/// below it that `ua` may see — a folder is as fresh as its freshest
-	/// page. Walks down through children the user can read, once each.
+	/// page. Walks down through children the user can read, once each,
+	/// over the id index.
 	pub fn modified_dynamic(&self, id: ChunkId, ua: &UserAccess) -> u64 {
 		let Some(root) = self.chunks.get(&id) else {
 			return 0;
@@ -354,11 +404,12 @@ impl Graph {
 		let mut seen = HashSet::from([id]);
 		let mut stack = vec![id];
 		while let Some(id) = stack.pop() {
-			for child in self.children(id, Some(ua)) {
-				let child_id = child.chunk().id;
-				if seen.insert(child_id) {
-					newest = newest.max(child.chunk().modified);
-					stack.push(child_id);
+			for child_id in self.children.get(&id).into_iter().flatten() {
+				if let Some(child) = self.visible(*child_id, Some(ua)) {
+					if seen.insert(*child_id) {
+						newest = newest.max(child.chunk().modified);
+						stack.push(*child_id);
+					}
 				}
 			}
 		}
@@ -412,7 +463,7 @@ impl Graph {
 						.chunks
 						.values()
 						.filter(|chunk| {
-							chunk.has_access(ua) && self.parents(chunk.chunk().id, Some(ua)).is_empty()
+							chunk.has_access(ua) && !self.has_visible_parent(chunk.chunk().id, ua)
 						})
 						.cloned()
 						.collect();

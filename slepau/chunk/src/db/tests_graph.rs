@@ -20,7 +20,7 @@ use std::{
 
 use serde_json::json;
 
-use super::{DB, dbchunk::DBChunk};
+use super::{DB, dbchunk::DBChunk, def::DBData, graph::Graph};
 use crate::db::{
 	chunk::ChunkId,
 	view::{ChunkView, ViewType},
@@ -238,10 +238,8 @@ fn a_loop_is_refused_and_both_notes_survive() {
 		Some(1),
 		"B -> A survived the reboot"
 	);
-	assert!(
-		again.cut().is_empty(),
-		"nothing to cut: the loop never landed"
-	);
+	let (_, cut) = Graph::build(DBData::from(&again).chunks);
+	assert!(cut.is_empty(), "nothing to cut: the loop never landed");
 }
 
 /// **CHUNK-4: a loop already on disk boots.** Old data — or two boxes
@@ -289,10 +287,11 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 		"exactly one side of the loop stands"
 	);
 	assert_eq!(parents(c), 0);
-	assert_eq!(db.cut().len(), 2, "one cut per loop: {:?}", db.cut());
+	let records = || serde_json::from_str::<DBData>(&fixture).unwrap().chunks;
+	let (_, cut) = Graph::build(records());
+	assert_eq!(cut.len(), 2, "one cut per loop: {cut:?}");
 	// The same data cuts the same link every boot
-	let again: DB = serde_json::from_str(&fixture).unwrap();
-	assert_eq!(again.cut(), db.cut());
+	assert_eq!(Graph::build(records()).1, cut);
 
 	// A listing walks it without looping
 	let tree = db.subtree(
@@ -331,7 +330,6 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 /// side lets go, the other's name resolves without a reboot. And the loop
 /// can't be rebuilt the long way round through the dangling name.
 #[test]
-#[ignore = "red until the D2 review fixes land"]
 fn a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut() {
 	let (a, b) = (ChunkId::from(111u32), ChunkId::from(112u32));
 	let record = |id: ChunkId, value: String| json!({"id": id.to_quint(), "value": value, "owner": "john", "created": 1, "modified": 1});

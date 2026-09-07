@@ -244,7 +244,11 @@ fn dispatch(
 					}
 					// User wants to change a value
 					let db_chunk: DBChunk = (id, value.as_str()).into();
-					match db::write(db).update_chunk(db_chunk, user) {
+					// Bound to the `let`: a `match` on the write's result keeps
+					// the guard alive for the whole arm, and the echo's view walk
+					// would then hold every reader on the box
+					let landed = db::write(db).update_chunk(db_chunk, user);
+					match landed {
 						Ok(landed) => {
 							broadcast_edit(ctx, landed, user, &badges);
 							conf().notify_saved();
@@ -253,7 +257,7 @@ fn dispatch(
 						},
 						Err(err) => {
 							log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
-							return Ok(Some((MessageType::Error, &format!("{err:?}")).into()));
+							return Ok(Some((MessageType::Error, &reason(&err)).into()));
 						},
 					}
 				} else {
@@ -283,7 +287,7 @@ fn dispatch(
 				let Some(n) = res.pop_front() else {
 					return match db::read(db).history_views(id, user) {
 						Ok(views) => Ok(Some((&json!(views)).into())),
-						Err(err) => Ok(Some((MessageType::Error, &format!("{err:?}")).into())),
+						Err(err) => Ok(Some((MessageType::Error, &reason(&err)).into())),
 					};
 				};
 				let Ok(n) = n.parse::<usize>() else {
@@ -296,10 +300,11 @@ fn dispatch(
 							Some(step) => Ok(Some((&json!(step.was.value)).into())),
 							None => Ok(Some((MessageType::Error, &"NotFound".to_string()).into())),
 						},
-						Err(err) => Ok(Some((MessageType::Error, &format!("{err:?}")).into())),
+						Err(err) => Ok(Some((MessageType::Error, &reason(&err)).into())),
 					};
 				}
-				return match db::write(db).restore_chunk(id, n, user) {
+				let landed = db::write(db).restore_chunk(id, n, user);
+				return match landed {
 					Ok(landed) => {
 						broadcast_edit(ctx, landed, user, &badges);
 						conf().notify_saved();
@@ -308,7 +313,7 @@ fn dispatch(
 					},
 					Err(err) => {
 						log_actor_id("chunk_restore_error", ip.0, user, id.inner().into());
-						Ok(Some((MessageType::Error, &format!("{err:?}")).into()))
+						Ok(Some((MessageType::Error, &reason(&err)).into()))
 					},
 				};
 			}
@@ -507,6 +512,17 @@ fn conflict_value(value: &str, original: ChunkId, op: &str) -> String {
 /// moving a field.
 fn outcome_reply(v: &OpOutcome) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((&json!(v)).into()))
+}
+/// What a refused write tells the person. The sentence when there is one
+/// — a loop on line 1 is something they can act on, and the editor shows
+/// this text as it is — and the error's name otherwise (`NotFound`,
+/// `AuthError`), which clients match on.
+fn reason(err: &DbError) -> String {
+	match err {
+		DbError::InvalidChunk(why) => (*why).to_string(),
+		DbError::Custom(why) => why.clone(),
+		other => format!("{other:?}"),
+	}
 }
 fn error_reply(err: &str) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((MessageType::Error, &err.to_string()).into()))
@@ -741,7 +757,7 @@ pub(crate) fn write_journaled(
 		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
 		let users_to_notify = match db::write(db).set_chunk(db_chunk, user) {
 			Ok(v) => v,
-			Err(err) => return Ok(Journaled::Refused(format!("{err:?}"))),
+			Err(err) => return Ok(Journaled::Refused(reason(&err))),
 		};
 		ctx
 			.tx_resource
@@ -782,7 +798,7 @@ pub(crate) fn write_journaled(
 		Err(DbError::NotFound) => return Ok(Journaled::Refused("NotFound".into())),
 		Err(err) => {
 			log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
-			return Ok(Journaled::Refused(format!("{err:?}")));
+			return Ok(Journaled::Refused(reason(&err)));
 		},
 	}
 
@@ -806,7 +822,7 @@ pub(crate) fn write_journaled(
 	let mut users = copy.access_users();
 	let users_to_notify = match db::write(db).set_chunk(copy, user) {
 		Ok(v) => v,
-		Err(err) => return Ok(Journaled::Refused(format!("{err:?}"))),
+		Err(err) => return Ok(Journaled::Refused(reason(&err))),
 	};
 	users.extend(users_to_notify);
 	// Everyone who can see either side hears about it, the writer included
@@ -990,7 +1006,6 @@ mod tests {
 	/// whole arm. All three doors: the plain edit, a restore, a journaled
 	/// fast-forward.
 	#[test]
-	#[ignore = "red until the D2 review fixes land"]
 	fn an_edit_echo_is_built_after_the_guard() {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);
@@ -1040,7 +1055,6 @@ mod tests {
 	/// loops and read like a person wrote it — not a debug print of the
 	/// error enum.
 	#[test]
-	#[ignore = "red until the D2 review fixes land"]
 	fn a_loop_is_refused_in_a_sentence() {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);

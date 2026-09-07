@@ -16,7 +16,7 @@ use super::{
 	DB,
 	chunk::{Chunk, ChunkId},
 	dbchunk::DBChunk,
-	graph::Graph,
+	graph::{Cut, Graph},
 	history::{History, Step, StepView},
 	ops::OpRing,
 	spine::{Op, Rows},
@@ -205,8 +205,11 @@ impl DB {
 
 		// Into the graph: links resolved, a loop refused before anything
 		// moves. The stored post-state (owner set, `modified` stamped) comes
-		// back whole.
-		let stored = self.graph_mut().put(chunk)?.chunk().clone();
+		// back whole — and so does any name this note's arrival left
+		// dangling to keep the graph a forest.
+		let put = self.graph_mut().put(chunk)?;
+		put.cut.iter().for_each(say_cut);
+		let stored = put.stored.chunk().clone();
 		let id = stored.id;
 		let mut rows = Rows {
 			chunks_put: vec![stored.clone()],
@@ -382,23 +385,10 @@ impl DB {
  */
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
-		let graph = Graph::build(data.chunks);
 		// A loop in the data is not a reason to refuse to boot: the words
 		// are all here, one link per loop is dangling, and the box says so
-		// — in its log, and in vreji as `chunk_cycle_cut` (child, parent).
-		for (child, parent) in graph.cut() {
-			warn!(
-				"Note {child} names {parent} as a parent, which loops back to it — kept both, \
-				 dropped that link."
-			);
-			log_node("chunk_cycle_cut", [
-				child.inner().into(),
-				parent.inner().into(),
-				0,
-				0,
-				0,
-			]);
-		}
+		let (graph, cut) = Graph::build(data.chunks);
+		cut.iter().for_each(say_cut);
 		Self {
 			graph: Arc::new(graph),
 			ops: data.ops,
@@ -407,6 +397,22 @@ impl From<DBData> for DB {
 		}
 	}
 }
+/// A name left dangling to keep the graph a forest, said twice: in the
+/// log, and in vreji as `chunk_cycle_cut` (child, parent).
+fn say_cut((child, parent): &Cut) {
+	warn!(
+		"Note {child} names {parent} as a parent, which loops back to it — kept both, left \
+		 that link dangling."
+	);
+	log_node("chunk_cycle_cut", [
+		child.inner().into(),
+		parent.inner().into(),
+		0,
+		0,
+		0,
+	]);
+}
+
 /**
  * From a reference because we're saving backups all the time, and it's easier to clone the underlying data
  */

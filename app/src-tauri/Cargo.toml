@@ -4,6 +4,10 @@ description = "Talebox app shell: the webview renders, the core owns the network
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# Two binaries live here (the shell and `app_headless`), so `cargo run` —
+# which is what `cargo tauri dev` shells out to — needs to be told which
+# one is the app.
+default-run = "talebox-app"
 
 # The standard Tauri 2 mobile-ready layout: `run()` lives in the lib behind
 # `#[cfg_attr(mobile, tauri::mobile_entry_point)]`, `main.rs` is the thin

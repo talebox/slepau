@@ -8,6 +8,7 @@
 use env.nu *
 use stack.nu *
 use fed.nu *
+use drill.nu *
 use build.nu [cargo_profile]
 
 # The suites' lane homes, off the one lane registry (stack.nu's `lanes`,
@@ -193,6 +194,303 @@ export def "test app" [--release] {
 		# and the weather file starts from clear skies on the same stack.
 		node_tests [web/e2e/shell.test.js web/e2e/shell_weather.test.js] $e2e_env
 	} {|| stack down --dir (app_e2e_dir) } --logs $"($stack.dir)/logs/"
+}
+
+# ── the drill: a library moves in ──────────────────────────────────────
+
+# The box the drill raises, and the person who owns it. The first user
+# registered on an empty box is its super admin, which is the one login a
+# lane can arrange without a human.
+const DRILL_USER = "ada"
+const DRILL_PASS = "ada-pass-1"
+
+# The scrub is daily by default (`common::init::backup::POOL_SCRUB_EVERY_SECS`)
+# and the drill has to watch one finish. The knob changes the schedule and
+# nothing else — the pass it runs is the pass a family's box runs.
+const DRILL_SCRUB_SECS = "45"
+
+# How long the screen may take to come round. A scrub every 45s, and the
+# screen itself is served from a 30s cache — so two of each, plus room.
+const DRILL_PATIENCE = 4min
+
+def drill_dir [] { (lanes).drill.home }
+
+# The corpus lives *outside* the lane home: `stack up` wipes its directory,
+# and regenerating a library on every run is the difference between a lane
+# you re-run and a lane you run once.
+def drill_corpus_dir [] { ".tmp/drill_corpus" }
+
+# The end-to-end drill: a library moves in through every door dacru has,
+# nothing is babysat, and then the run is judged.
+#
+# The property under test is *unattended*. Nothing below waits for a
+# person, and nothing waits on a clock either — where a step needs the box
+# to settle, the lane asks the box (the have-protocol, the safety screen)
+# and waits on its answer. The judgement is one comparison in three parts:
+# every file on disk was either carried or written down, the node holds
+# what was carried, and a second run moves nothing.
+#
+#   test drill              # ~300MB, a couple of thousand files
+#   test drill --gb 4       # the size a real phone backup arrives in
+#   test drill --from ~/Pictures   # the owner's own library
+#   test drill --keep       # leave the box standing to poke at
+#
+# The multi-GB run against a real family library is the owner's to do; what
+# this lane runs by default is a corpus small enough to finish here.
+export def "test drill" [
+	--release
+	--gb: float = 0.3 # roughly this many GB of generated corpus
+	--from: string = "" # a real library for the ingest leg instead
+	--keep # leave the box and the corpus standing
+] {
+	load_env_dev
+
+	let cargo = (cargo_profile $release)
+	print "[drill] building dacru…"
+	cargo build ...$cargo.args --bin dacru
+	let dacru = $"($env.PWD)/target/($cargo.profile)/dacru"
+
+	let corpus = (drill_corpus (drill_corpus_dir) --gb $gb --from $from)
+	let t = ($env.PWD | path join (drill_dir))
+	# The scrub knob rides the environment into the spawned box — the one
+	# thing this lane changes about how the node runs, and it says so below.
+	let stack = (with-env {POOL_SCRUB_EVERY_SECS: $DRILL_SCRUB_SECS} {
+		stack up --dir $t --release=$release --one-binary --label "drill" --seed $"($DRILL_USER):($DRILL_PASS)"
+	})
+	let node = $stack.node
+	let data = $"($t)/dacru"
+	mkdir $data
+	let cookie = (fed_session $node $DRILL_USER $DRILL_PASS)
+
+	run_suite "Drill" {
+		if ($cookie | is-empty) {
+			error make {msg: "couldn't sign in as the box's owner — nothing to drill"}
+		}
+		drill_legs $dacru $data $node $cookie $t $corpus
+	} {||
+		if $keep {
+			print $"[drill] left standing at ($node) — `stack down --dir ($t)` when you're done."
+		} else {
+			stack down --dir $t
+		}
+	} --logs $"($stack.dir)/logs/"
+}
+
+# The stream, then the judgement. Returns the failure count `run_suite`
+# wants.
+def drill_legs [
+	dacru: string
+	data: string
+	node: string
+	cookie: string
+	t: string
+	corpus: record
+]: nothing -> int {
+	mut bad = 0
+	let began = (date now)
+
+	print ""
+	print $"[drill] corpus: ($corpus.mode) — (drill_count $corpus.files) files, (drill_bytes $corpus.bytes)"
+	if $corpus.mode == "generated" {
+		print "[drill]   JPEG magic over random bytes: the shapes an ingest survives, not real pictures. `--from <dir>` points it at a real library."
+	}
+	# The limiter, said out loud (docs/timeline.md, phase 6): a drill that
+	# quietly removes it is no longer measuring what a person would hit.
+	print "[drill] doors pushed: /media/ingest/{have,blobs,tree}. media carries no per-ip limit at all — `common::utils::rate_limit` is wired into chunk and auth only — so the bulk here is unpaced by construction, not by a knob."
+	print "[drill] the lane also runs with RATE_LIMIT_FACTOR=1000 (scripts/stack.nu), which lifts chunk's and auth's 1-per-2s cap. The only call it would have paced is the login; unset, the run below would look the same and start two seconds later."
+
+	print ""
+	print "[drill] the stream — one command after another, nothing babysat:"
+	drill_dacru $dacru $data [login $DRILL_USER --node $node] --stdin $DRILL_PASS | ignore
+	if not ($"($data)/token" | path exists) {
+		print "  ✗ signed in"
+		return 1
+	}
+
+	let t0 = (date now)
+	let ingest = (drill_dacru $dacru $data [ingest $corpus.library --yes])
+	let ingest_took = ((date now) - $t0)
+	$bad = $bad + (fed_check "the library went in" ($ingest.exit_code == 0) (drill_took $ingest_took))
+
+	let watched = (drill_dacru $dacru $data [watch $corpus.later --once])
+	$bad = $bad + (fed_check "a watch pass carried a new folder" ($watched.exit_code == 0))
+
+	let takeout = (drill_dacru $dacru $data [takeout $corpus.takeout])
+	$bad = $bad + (fed_check "the Takeout door landed its photos" ($takeout.exit_code == 0))
+
+	print ""
+	print "[drill] the judgement:"
+
+	# ── every file accounted for ────────────────────────────────────────
+	#
+	# The bug this drill exists to catch is a file that was neither carried
+	# nor written down. So the three accounts are compared, not trusted:
+	# what is on disk, what the manifest says was carried, and what the
+	# receipt says was left behind and why.
+	let out = (drill_out $data $corpus.library)
+	if $out == null {
+		print "  ✗ every file is accounted for  — dacru left no manifest for the library"
+		return ($bad + 1)
+	}
+	let disk = (drill_walk $corpus.library)
+	let manifest = (drill_manifest $out.manifest)
+	let receipt = (drill_receipted $out.receipt)
+	let written = ($manifest | get path | append $receipt.paths)
+	let unexplained = (drill_only_in ($disk | get rel) $written
+		| where {|rel| not (drill_covered $rel $receipt.dirs) })
+	# An empty walk would make every comparison below true and mean
+	# nothing, so it is a failure and not a pass.
+	$bad = $bad + (fed_check "every file is accounted for" (($unexplained | is-empty) and ($disk | is-not-empty))
+		$"(drill_n ($disk | length) 'file' 'files') on disk, (drill_count ($manifest | length)) carried, (drill_count ($receipt.paths | length)) written down, (drill_n ($receipt.dirs | length) 'folder' 'folders') skipped(if ($unexplained | is-empty) { '' } else { $' — nobody says anything about ($unexplained | first 5 | str join ', ')' })")
+	$bad = $bad + (fed_check "your node refused nothing" ($receipt.refused | is-empty)
+		$"(drill_n ($receipt.refused | length) 'refusal' 'refusals')")
+
+	# ── the node holds what was carried ─────────────────────────────────
+	#
+	# Asked of the have-protocol, which is the node's own index — not of a
+	# stat on its disk. A blob the store holds with no record is exactly
+	# the thing that door is honest about.
+	let hashes = ($manifest | where {|e| ($e | get -o blake3) != null } | get blake3 | uniq)
+	let missing = (drill_missing $node $cookie $hashes)
+	$bad = $bad + (fed_check "your node holds every one of them" ($missing | is-empty)
+		$"(drill_count ($hashes | length)) blobs for (drill_count ($manifest | length)) paths, (drill_count ($missing | length)) missing")
+
+	# The other two doors, asked the same way. Each keeps its own manifest
+	# under the data dir, so "the node holds it" is one question with
+	# three answers, not three questions.
+	let later = (drill_out $data $corpus.later)
+	let later_missing = if $later == null { ["no manifest"] } else {
+		drill_missing $node $cookie (drill_manifest $later.manifest | get blake3 | uniq)
+	}
+	$bad = $bad + (fed_check "…and the folder the watch pass found" ($later_missing | is-empty)
+		$"(drill_count ($later_missing | length)) missing")
+
+	let shot = (drill_out $data $corpus.takeout --kind "takeout")
+	let shot_photos = if $shot == null { [] } else { drill_manifest $shot.manifest }
+	let shot_missing = if $shot == null { ["no manifest"] } else {
+		drill_missing $node $cookie ($shot_photos | get blake3 | uniq)
+	}
+	$bad = $bad + (fed_check "…and the photos Google gave back" ($shot_missing | is-empty)
+		$"(drill_n ($shot_photos | length) 'photo' 'photos'), (drill_count ($shot_missing | length)) missing")
+
+	# ── a re-run moves no bytes ─────────────────────────────────────────
+	#
+	# Content addressing makes the wire idempotent, so resuming is just
+	# running again (`dacru/src/ingest.rs`). Measured at the door: the
+	# access log counts *requests*, which is the only place a byte that
+	# moved can't hide — a send with nothing missing skips the door.
+	let posts_before = (drill_posts $t "/media/ingest/blobs")
+	let store_before = (drill_store $t)
+	let again = (drill_dacru $dacru $data [ingest $corpus.library --yes])
+	let moved = ((drill_posts $t "/media/ingest/blobs") - $posts_before)
+	let store_after = (drill_store $t)
+	$bad = $bad + (fed_check "running it again moves nothing"
+		($again.exit_code == 0 and $moved == 0 and $store_after == $store_before)
+		$"(drill_count $moved) calls to the blob door, (drill_bytes ($store_after.bytes - $store_before.bytes)) landed")
+
+	# ── kill -9 mid-send, then run it again ─────────────────────────────
+	#
+	# M1's acceptance (docs/anchor.md), at library scale. The kill waits on
+	# the node's own count of what has landed, never on a clock: it has to
+	# fall while blobs are still arriving, and only the node can say that.
+	let killed = (drill_kill_leg $dacru $data $node $cookie $t $corpus)
+	$bad = $bad + $killed.bad
+
+	# ── the pool and the screen ─────────────────────────────────────────
+	#
+	# One box is one household, and `copies: 2` across households is
+	# unsatisfiable there — the shortfall amber the screen carries is a
+	# *state, never an error* (`slepau/vreji/src/safety.rs`, and
+	# `backup::durability` says the same). So the drill asks for the
+	# strongest thing a pool of one can be: nothing red, and no amber but
+	# that one. Any other row lit is a failure.
+	print "  · waiting for the scrub and the screen…"
+	let settled = (fed_until --within $DRILL_PATIENCE --every 5sec {
+		let s = (drill_safety $node $cookie)
+		$s != null and ($s | get -o scrub) != null and (drill_screen_ok $s)
+	})
+	let screen = (drill_safety $node $cookie)
+	let scrub = (if $screen == null { null } else { $screen | get -o scrub })
+	$bad = $bad + (fed_check "the pool's scrub came back clean" ($scrub != null and $scrub.corrupt == 0)
+		(if $scrub == null { "no scrub has run yet" } else { $"(drill_count $scrub.checked) sealed blobs, (drill_count $scrub.corrupt) corrupt" }))
+	$bad = $bad + (fed_check "the safety screen is as green as one box gets" $settled
+		(if $screen == null { "the screen didn't answer" } else { drill_screen_say $screen }))
+
+	let throttled = (drill_throttled $t)
+	$bad = $bad + (fed_check "nobody was throttled on the way in" ($throttled == 0)
+		$"(drill_count $throttled) × 429 in the door's log")
+
+	let took = ((date now) - $began)
+	print ""
+	print $"(drill_count $corpus.files) files, (drill_bytes $corpus.bytes) — (drill_took $took), the library itself in (drill_took $ingest_took)."
+	print $"(drill_n (drill_blobs $t | length) 'blob' 'blobs') on your node. Scrub (if ($scrub != null and $scrub.corrupt == 0) { 'clean' } else { 'unproven' }), screen (if $screen == null { 'silent' } else { drill_screen_say $screen })"
+	# Two different questions, and the drill answered both: the pool's
+	# scrub re-hashes the sealed database snapshots, while the photos' own
+	# bytes are the have-protocol's answer above. A scrub says nothing
+	# about a blob it never sealed.
+	$bad
+}
+
+# The kill-and-resume leg, on its own folder so the main library's
+# accounting isn't reading a half-finished run.
+def drill_kill_leg [
+	dacru: string
+	data: string
+	node: string
+	cookie: string
+	t: string
+	corpus: record
+]: nothing -> record {
+	let logs = $"($t)/logs"
+	let before = (drill_blobs $t)
+	drill_spawn $dacru $data [ingest $corpus.resume --yes] $logs "resume"
+
+	# A third of the way through is where the kill wants to fall: far
+	# enough that the resume has to skip real work, early enough that
+	# there is real work left. The node's count is what says so — the
+	# alternative is a sleep, and a sleep is a guess.
+	mut hashes = []
+	let deadline = ((date now) + $DRILL_PATIENCE)
+	mut alive = true
+	while $alive and (date now) < $deadline {
+		if ($hashes | is-empty) {
+			let o = (drill_out $data $corpus.resume)
+			if $o != null {
+				$hashes = (drill_manifest $o.manifest | get blake3 | uniq)
+			}
+		} else {
+			let landed = (($hashes | length) - ((drill_missing $node $cookie $hashes) | length))
+			if ($landed * 3) >= ($hashes | length) { break }
+		}
+		$alive = (pid_alive $"($logs)/resume.pid")
+		sleep 100ms
+	}
+	# -9, not -TERM: the point of the leg is that nothing got a chance to
+	# tidy up — no flush, no last line in the receipt, no goodbye.
+	kill_pidfile $"($logs)/resume.pid" --signal "-KILL"
+	# …and the pid file goes with it, or `dev status --all` reports a
+	# corpse for the rest of the lane's life.
+	rm -f $"($logs)/resume.pid"
+	# Counted *after* the kill, so "mid-send" is a fact about the corpse
+	# and not about what the poll happened to see a moment before.
+	let caught = (($hashes | length) - ((drill_missing $node $cookie $hashes) | length))
+
+	let resumed = (drill_dacru $dacru $data [ingest $corpus.resume --yes])
+	let after = (drill_blobs $t)
+	let still = (drill_missing $node $cookie $hashes)
+	let landed = (drill_only_in $after $before)
+	let extra = (drill_only_in $landed $hashes)
+	mut bad = 0
+	$bad = $bad + (fed_check "kill -9 mid-send, then run it again"
+		($resumed.exit_code == 0 and ($still | is-empty) and $caught > 0 and $caught < ($hashes | length))
+		$"the kill fell at (drill_count $caught) of (drill_count ($hashes | length)) blobs, (drill_count ($still | length)) missing after")
+	# The store is content-addressed, so a duplicate can't be a second
+	# file — what a resume could do wrong is land bytes nobody asked for.
+	# The run's own receipt is the one blob that legitimately isn't a
+	# photo (`send::converge_receipt`).
+	$bad = $bad + (fed_check "nothing lost, nothing extra" (($extra | length) <= 1)
+		$"(drill_n ($hashes | length) 'file' 'files') landed once, and (drill_n ($extra | length) 'blob' 'blobs') besides — the run's own receipt")
+	{bad: $bad, caught: $caught}
 }
 
 # ── the two-node lane ──────────────────────────────────────────────────

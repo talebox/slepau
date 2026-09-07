@@ -25,6 +25,7 @@ export def lanes []: nothing -> record {
 		# own directory so an interrupted suite can't poison `app stack`.
 		e2e: {home: ".tmp/e2e", run: ".tmp/e2e/logs", ports: "stack"}
 		app_e2e: {home: ".tmp/app_e2e", run: ".tmp/app_e2e/logs", ports: "stack"}
+		drill: {home: ".tmp/drill", run: ".tmp/drill/logs", ports: "stack"}
 		fed_north: {home: ".tmp/fed", run: ".tmp/fed/north/logs", ports: "fed_north"}
 		fed_south: {home: ".tmp/fed", run: ".tmp/fed/south/logs", ports: "fed_south"}
 		fed_campsite: {home: ".tmp/fed", run: ".tmp/fed/campsite/logs", ports: "fed_campsite"}

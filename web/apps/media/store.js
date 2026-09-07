@@ -115,6 +115,13 @@ class MediaDB extends SocketDB {
 		// Tauri's own origin and dies; the bridge answers a stream the core
 		// doesn't carry with an honest refusal instead.
 		super("/media/stream", make_socket)
+		// `media/<id>` is only ever the box working on its own: the derive
+		// task finishing a webp (`db/task/mod.rs`) and the probe reading a
+		// file's metadata (`db/probe.rs`). Both still refresh whatever is on
+		// screen — they just aren't news, and a thousand-photo ingest would
+		// otherwise turn the corner gear once per photo. A person's change
+		// pings `tree` or `ingest/*`, which stay news.
+		this.quiet_resources = ["media/"]
 	}
 	/** Views are always requested with the active search/facet/sort */
 	request_for(sub) {

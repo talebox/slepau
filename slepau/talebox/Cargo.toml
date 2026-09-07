@@ -52,11 +52,6 @@ progra = { path = "../progra", optional = true }
 
 common.workspace = true
 pool.workspace = true
-# Termios, for the two prompts in `first_boot` that must not echo what is
-# typed into them. Also what `tests/it/node/mod.rs` opens its pty with: the
-# ceremonies refuse a non-terminal on purpose (`first_boot::is_tty`), so a
-# pipe cannot drive them, and driving them is the ceremony suites' subject.
-libc.workspace = true
 # The journal and the demotion planner, for the two drains `src/fed.rs`
 # triggers: an ex-owner replaying its divergent tail, and a stage replaying
 # what it took while the owner was away. Written once in chapter 1 for
@@ -98,6 +93,10 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
+# `tests/it/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
+# non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
+# them — and driving them is the whole subject of the ceremony suites.
+libc.workspace = true
 # `tests/it/one_binary.rs` mints the PASETO keys the node needs to boot.
 # No HTTP client: it writes the requests, so the test depends on nothing
 # the binary doesn't.

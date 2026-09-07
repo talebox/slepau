@@ -162,6 +162,22 @@ export class SocketDB {
 	asking = false
 	/** Home refused the session: no reconnect loop until a person signs in */
 	signed_out = false
+	/**
+	 * Resource prefixes whose pings are the box doing homework, not news.
+	 *
+	 * A ping still arrives and still refreshes the views that asked for it —
+	 * this only says it must not turn the chrome's gear. The tick contract
+	 * calls a remote tick "another member's save… someone editing in another
+	 * room" (docs/ui/chrome.md), and a thumbnail finishing is nobody in a
+	 * room: ingest a thousand photos and media derives a thousand webps,
+	 * each one pinging `media/<id>`, and the corner gear turns for eight
+	 * minutes about work no person did.
+	 *
+	 * An app declares its own, the way a read that must be a POST says
+	 * `quiet: true` at its call site. Empty by default: a service that only
+	 * broadcasts human changes has nothing to declare.
+	 */
+	quiet_resources: string[] = []
 	subs: Subscriptions = {}
 	socket: WebSocket
 	/** Injectable so tests can swap in a fake socket (defaults to the real WebSocket) */
@@ -691,9 +707,12 @@ export class SocketDB {
 		// care whose hand turned it (docs/ui/chrome.md, the tick contract).
 		//
 		// Counted apart from your own saves, so co-editing can be told to be
-		// quiet later without touching this.
+		// quiet later without touching this. `quiet_resources` is the app's
+		// say in it: a derived thumbnail landing is the box's homework, not
+		// somebody in another room.
 		if (m.resource && !m.id && !m.type && typeof m.value === 'undefined') {
-			remote()
+			const resource = m.resource
+			if (!this.quiet_resources.some((p) => resource.startsWith(p))) remote()
 		}
 
 		// Execute and remove respective callbacks

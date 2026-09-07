@@ -11,8 +11,10 @@ The tales describe the finished box. Where the built box does something else, th
 3. **Updates are never automatic.** No timer, no fetching from the web. A person either downloads a release by hand, or presses an explicit "update" in the app that shows the release version and its notes first. Crash-loop rollback stays.
    - **Escape hatch:** someone who runs the box they downloaded and later builds from source must be able to upload their own release. They prove they physically own the box and the family — the recovery passphrase, or something with the same weight — and the family accepts the self-built release from then on. Not designed yet.
    - Today: `update.rs` polls the box's own pool on a channel; a head arrives by `talebox release deploy` or family spread; the tale no longer mentions any of it.
-4. **First boot asks who you are before it announces the front door.** Order: menu → "Who are you?" → recovery ceremony → "Go here: http://…" → "We're live". *Its alive* shows this order.
-   - Today: `first_boot.rs` announces the door before "Who are you?".
+
+## Caught up
+
+4. **First boot asks who you are before it announces the front door.** Done 2026-09-07. `first_boot.rs` hands the address over after the ceremony, last, and the whole ceremony now prints *Its alive* line for line. A boot that refuses for want of a TTY prints no address at all — it never finished a ceremony, and nothing is listening on that port. The account's password echoes nothing and is asked for twice, so the tale grew an `Again:` line; the tale also names the question, which is `Who's the superuser?`.
 
 ## Waiting on a decision
 

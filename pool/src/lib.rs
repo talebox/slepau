@@ -98,6 +98,7 @@ pub mod cli;
 pub mod escrow;
 pub mod exit;
 pub mod head;
+pub mod prompt;
 pub mod release;
 pub mod scrub;
 pub mod seal;

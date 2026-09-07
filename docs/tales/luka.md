@@ -35,16 +35,16 @@ Let's set up your tale :)
 3) Restore
 What do we do?: 1
 
-Who are you?
+Who's the superuser?
 User: luka
 Pass:
+Again:
 
 Recovery ceremony.
   o  o  o
  /|\/|\/|\
   \ 🔥 /
  o \ | / o
-
 
 Write it on 2 papers... so... TWICE.
 If a fire were to happen, these words resurrect us.

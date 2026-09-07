@@ -21,7 +21,7 @@ One concept per tale, 150–300 words, one transcript or one picture, one joke. 
 | # | tale | file | introduces | leans on |
 |---|---|---|---|---|
 | 1 | [Luka](chunk/buzup_sazil) | `luka_buzup_sazil.md` | the cloud's rent, the itch; **talebox**, one file, downloaded | — |
-| 2 | [Its alive](chunk/pafup_pokol) | `its_alive.md` | the **ceremony**; an owner ("Who are you?"); ten words on two papers — the only part that matters; the address for the phone | one file (1) |
+| 2 | [Its alive](chunk/pafup_pokol) | `its_alive.md` | the **ceremony**; an owner ("Who's the superuser?"); ten words on two papers — the only part that matters; the address for the phone | one file (1) |
 | 3 | [Huh](chunk/govok_mofan) | `huh.md` | behind the address: **notes**, the empty **library** and its timeline, the **log**; the door for people (his sister's) and the other one — the `tale` folder, every note a file; eggs, vim to phone | the address (2) |
 | 4 | [The ingestion](chunk/safij_vukid) | `the_ingestion.md` | **ingest**: hand it folders; resume after a closed lid; the second run skips what it's seen and keeps a receipt | the `tale` folder (3) |
 | 5 | [The attic](chunk/rurif_sifol) | `the_attic.md` | the **attic**; `hosts/…` as it was, `tree/…` as you shape it; the timeline shows what's dated; a rename uploads nothing twice | ingest (4), library and albums (3) |
@@ -77,7 +77,7 @@ The three long originals — `luka.md`, `the_family.md`, `remembering.md` — st
 
 - **Cut the narrator.** If a command, a transcript or a picture says it, prose must not — before or after. No explainer above a code block, no recap below a ceremony.
 - **One beat per paragraph, one line per paragraph.** Short standalone sentences for the hook. Never hard-wrap inside a paragraph.
-- **The terminal is a character.** It speaks the first-boot voice: "What do we do?", "Who are you?", "got it", "We're live, have fun!" — a friend, never a form.
+- **The terminal is a character.** It speaks the first-boot voice: "What do we do?", "Who's the superuser?", "got it", "We're live, have fun!" — a friend, never a form.
 - **No jargon leaks.** No "epoch", no key paths, no admin-speak. A domain word appears only where the human meets it, **bold** on first use, once.
 - **No spec-sheet voice.** A word is in because a person would say it at 1am, never because it's precise. Out: "on purpose", "load-bearing", "answers to", "the promise the whole house stands on", "typed", "canonical".
 - **Emotion is load-bearing.** "Datacenter overlords", 😔, "these words resurrect us" — stakes ride drama and humor, not warnings.

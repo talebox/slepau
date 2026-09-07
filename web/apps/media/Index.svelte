@@ -37,29 +37,78 @@
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drop_dir } from "./drop_paths";
+	import { filing_line } from "./librarian";
+	import { fetchE } from "@utils/network";
 
+	/**
+	 * **The queue is the signal, not the message.**
+	 *
+	 * `tasks` is media's derive queue — one webp per photo, low-level and
+	 * loud: a thousand-photo ingest ran it 1→0→1 for eight minutes, and a
+	 * notification on that edge alternated "Tasks queued 1."/"Tasks done!"
+	 * the whole way. It is also the wrong question. What a person wants to
+	 * know after handing the box a folder is *when they can find the thing
+	 * again*, which is the librarian's business, not the converter's.
+	 *
+	 * So the queue only says **whether the box is busy**, and the line says
+	 * how far the librarian has got (`filing_line`, off `GET /lanli/stats`).
+	 * A dip to 0 is not an ending — an empty queue that *stays* empty is.
+	 */
 	const tasks$ = db.subscribeTo("tasks", { init_with: 0 });
 	$: tasks = $tasks$;
+
+	/** How long the queue must stay empty before the work is done. */
+	const SETTLED_MS = 4000;
+	/** How often to ask the librarian while the box is busy. */
+	const ASK_MS = 3000;
+
 	let not_id;
-	let had_tasks = false;
+	let working = false;
+	let done_timer;
+	let ask_timer;
+	/**
+	 * The librarian's last answer, or `undefined` on a box that doesn't run
+	 * one — lanli is optional, and a refusal here is silence, never a red
+	 * banner about a service this box was never asked to have.
+	 */
+	let stats;
+
+	const ask = () =>
+		fetchE("/lanli/stats")
+			.then((r) => r.json())
+			.then((v) => (stats = v))
+			.catch(() => {});
+
+	function note(line, timeout) {
+		if (!line) return;
+		not_id = notifications.add({ value: line, id: not_id, timeout });
+	}
+
+	function settle() {
+		done_timer = undefined;
+		working = false;
+		clearInterval(ask_timer);
+		ask_timer = undefined;
+		// One last ask, so the closing count is the finished one
+		ask().then(() => note(filing_line(stats, { settled: true }), 6000));
+	}
+
 	$: {
-		// Only notify on transitions; the initial 0 isn't a "done" event
 		if (tasks) {
-			had_tasks = true;
-			not_id = notifications.add({
-				value: `Tasks queued ${tasks}.`,
-				id: not_id,
-				timeout: 0,
-			});
-		} else if (had_tasks) {
-			had_tasks = false;
-			not_id = notifications.add({
-				value: "Tasks done!",
-				id: not_id,
-				timeout: 3000,
-			});
+			clearTimeout(done_timer);
+			done_timer = undefined;
+			if (!working) {
+				working = true;
+				ask();
+				ask_timer = setInterval(ask, ASK_MS);
+			}
+		} else if (working && !done_timer) {
+			done_timer = setTimeout(settle, SETTLED_MS);
 		}
 	}
+	// The line follows whichever number moved last, and is sticky while the
+	// box is busy: it is the one thing on screen that says "still going".
+	$: if (working) note(filing_line(stats, { settled: false }), 0);
 
 	// What only media knows about you, for the chrome's identity popover: the
 	// quota card that used to be a drawer of its own (plan.md, step 5).
@@ -91,6 +140,8 @@
 		kind$.set("");
 		sort$.set("created");
 		view_list$.set([]);
+		clearTimeout(done_timer);
+		clearInterval(ask_timer);
 		if (not_id) notifications.remove(not_id);
 	});
 

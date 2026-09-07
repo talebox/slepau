@@ -1,0 +1,12 @@
+Escrow object #0 — the family's keys under a generated passphrase
+
+Usage: talebox escrow <COMMAND>
+
+Commands:
+  seal  Seal the keyring under a freshly generated passphrase, store it as pool object #0, and print the passphrase once. Write it down
+  open  Open an escrow object and write the keys back into a folder
+  show  Say what an escrow object holds and what it will cost to open. No passphrase needed — the envelope is public by design
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help

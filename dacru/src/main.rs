@@ -263,11 +263,46 @@ fn lanli_config(node: String) -> Config {
 	}
 }
 
+/// Ask, and read one line with the terminal told not to echo it.
+///
+/// `None` is "no answer" — end of input, or a terminal that went away.
+///
+/// A copy of `pool::prompt::hidden`, which is the original and carries the
+/// reasoning. dacru depends on neither the pool nor anything the pool
+/// depends on, and linking a content-addressed store for one prompt is a
+/// worse trade than these twenty lines. Fix both if you fix either.
+fn hidden(prompt: &str) -> Option<String> {
+	print!("{prompt}");
+	io::stdout().flush().ok();
+
+	let fd = std::os::unix::io::AsRawFd::as_raw_fd(&io::stdin());
+	let mut was: libc::termios = unsafe { std::mem::zeroed() };
+	let masked = unsafe { libc::tcgetattr(fd, &mut was) } == 0;
+	if masked {
+		let mut quiet = was;
+		quiet.c_lflag &= !libc::ECHO;
+		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &quiet) };
+	}
+
+	let line = io::stdin().lock().lines().next();
+
+	if masked {
+		// Put the flag back however the read went — a shell left with no
+		// echo is a broken terminal.
+		unsafe { libc::tcsetattr(fd, libc::TCSANOW, &was) };
+		// The Return the terminal was told not to echo.
+		println!();
+	}
+
+	match line {
+		Some(Ok(text)) => Some(text),
+		_ => None,
+	}
+}
+
 fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
 	let node = node_url(data, node);
-	print!("Password: ");
-	io::stdout().flush().ok();
-	let Some(Ok(pass)) = io::stdin().lock().lines().next() else {
+	let Some(pass) = hidden("Password: ") else {
 		eprintln!("No password — run `dacru login` again when you're ready.");
 		return 1;
 	};

@@ -417,5 +417,14 @@ export def "dev dacru" [...args: string] {
 	load_env_dev
 	let data = ($env.PWD | path join ".tmp/dacru")
 	mkdir $data
+	# Expanding `~` is the shell's job, and a `string` parameter is where it
+	# stops being done: nushell expands a tilde for a `path` argument, and
+	# these have to be strings — most of them are verbs and flags, and
+	# `rehearse` resolved as a path is an absolute path to nowhere. So the
+	# ones that plainly are paths get it back, and `dacru rehearse ~/screens`
+	# reaches the binary as the folder the human meant.
+	let args = ($args | each {|a|
+		if ($a | str starts-with "~") { $a | path expand --no-symlink } else { $a }
+	})
 	cargo run --bin dacru -- --data $data ...$args
 }

@@ -118,7 +118,7 @@ argon2 = "0.6"
 # The pool's cross-process writer lock (`pool/src/store.rs`, `DirLock`): the
 # CLI beside the running service is a supported workflow and a mutex reaches
 # one process. Already in the graph transitively; `fs` is the `flock` half.
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "termios"] }
 hex = { version = "0.4", features = ["serde"] }
 # The exit hatch's CLI (`pool/src/cli.rs`), which the `talebox` bin mounts
 # as its own subcommands — one `Subcommand` enum, no duplication.

@@ -90,3 +90,31 @@ export const heard_rows = (text) => Math.min(14, Math.max(4, Math.ceil((text ?? 
 
 /** Who said it, from where you stand: "you", or their name. */
 export const by_label = (by, me) => (by && by === me ? "you" : by || "someone")
+
+/** 1027 → "1,027". The counts here are the only numbers a person reads. */
+const count = (n) => Number(n ?? 0).toLocaleString()
+
+/**
+ * The one line the island says about the librarian's progress, or `null`
+ * for "say nothing".
+ *
+ * What a person wants to know after handing the box a folder is not how
+ * many webp derivations are queued — that is the machine's business, and
+ * it churns once per photo. It is **when the thing they just added can be
+ * found**. Searchable means the librarian holds facts for it (`GET
+ * /lanli/stats`, `facts`): search is a token match over the name, the
+ * caption, tags, read text, labels and what people told it
+ * (`slepau/lanli/src/search.rs`), so a content with a facts row is
+ * findable and one without it is not.
+ *
+ * `null` on a box with no librarian at all — lanli is optional, and a box
+ * without one must not grow a strip about a service it doesn't run. `null`
+ * too when it holds nothing yet: "0 filed" is noise, not news.
+ */
+export const filing_line = (stats, { settled = false } = {}) => {
+	const filed = stats?.facts
+	if (filed == null || filed === 0) return null
+	return settled
+		? `Librarian: ${count(filed)} filed. Everything's searchable.`
+		: `Librarian: ${count(filed)} filed so far…`
+}

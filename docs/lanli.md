@@ -11,7 +11,8 @@
 > whole home directory arrives?* That design — cards, accepts,
 > receipts, trust — lives in git history; its lessons live in the two
 > sections below. Companions: `docs/faces.md`, `docs/anchor.md`,
-> `docs/dacru.md`.
+> `docs/dacru.md`. What the crate actually does today, seam by seam,
+> and which of its defects survive the reshape: `docs/lanli_now.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:

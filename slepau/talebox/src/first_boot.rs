@@ -720,40 +720,16 @@ fn ask(prompt: &str) -> PoolResult<String> {
 /// The tale's `Pass:` line has nothing after it (`docs/tales/its_alive.md`)
 /// and that is the whole point: a password on the screen is a password in
 /// the scrollback, over the shoulder, and in whatever recorded the SSH
-/// session. Termios rather than a crate — `libc` is already a dependency
-/// here, and the whole of it is "clear ECHO, read a line, put the flag
-/// back", restored even when the read fails.
+/// session. The termios half is [`pool::prompt::hidden`], shared with the
+/// recovery passphrase `escrow open` asks for — one implementation, because
+/// a password hidden at two prompts out of three is a password on screen.
 ///
-/// A stdin that isn't a terminal (a pipe under test, a systemd unit) has
-/// no flag to clear, and this is then exactly [`ask`].
+/// Nothing back is a refusal here, exactly as in [`ask`]: an account nobody
+/// named is the thing this ceremony exists to never mint.
 fn ask_hidden(prompt: &str) -> PoolResult<String> {
-	use std::os::unix::io::AsRawFd;
-
-	print!("{prompt}");
-	io::stdout().flush().ok();
-
-	let fd = io::stdin().as_raw_fd();
-	let mut was: libc::termios = unsafe { std::mem::zeroed() };
-	let masked = unsafe { libc::tcgetattr(fd, &mut was) } == 0;
-	if masked {
-		let mut quiet = was;
-		quiet.c_lflag &= !libc::ECHO;
-		// TCSAFLUSH: anything typed ahead of the prompt is dropped rather
-		// than read as the password.
-		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &quiet) };
-	}
-
-	let line = io::stdin().lock().lines().next();
-
-	if masked {
-		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &was) };
-		// The Return the terminal was told not to echo.
-		println!();
-	}
-
-	match line {
-		Some(Ok(s)) => Ok(s.trim().to_owned()),
-		_ => Err(PoolError::Refused(
+	match pool::prompt::hidden(prompt) {
+		Some(text) => Ok(text.trim().to_owned()),
+		None => Err(PoolError::Refused(
 			"No answer — re-run to finish setting up.".into(),
 		)),
 	}

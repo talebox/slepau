@@ -30,7 +30,12 @@ pub fn run(data: &Path, dir: &Path, fast: bool) -> i32 {
 		);
 		return 1;
 	}
-	match summary(data, &root, fast) {
+	let house = crate::rules::House::here(data);
+	if let Some(wall) = house.wall(&root) {
+		eprintln!("{}", wall.itself());
+		return 1;
+	}
+	match summary(data, &root, fast, &house) {
 		Ok(s) => {
 			print!("{s}");
 			0
@@ -45,17 +50,26 @@ pub fn run(data: &Path, dir: &Path, fast: bool) -> i32 {
 /// The whole rehearsal as one string: walk + ladder (+ hash and the
 /// have-check unless `fast`), rendered. Reads a previous manifest for
 /// hash reuse but writes nothing at all.
-pub(crate) fn summary(data: &Path, root: &Path, fast: bool) -> io::Result<String> {
+pub(crate) fn summary(
+	data: &Path,
+	root: &Path,
+	fast: bool,
+	house: &crate::rules::House,
+) -> io::Result<String> {
 	// Fail loudly if the root itself can't be read — like the ingest
 	fs_check(root)?;
+	// The dry run tells the same truth the real run would, house included
+	if let Some(wall) = house.wall(root) {
+		return Err(io::Error::other(wall.itself()));
+	}
 	let mut walked = Walked::default();
-	ingest::visit(root, root, &mut walked, None);
+	ingest::visit(root, root, &mut walked, None, house);
 	let already = if fast {
 		None
 	} else {
 		already_there(data, root, &mut walked)
 	};
-	Ok(render(root, &plan(&walked, already)))
+	Ok(render(root, &plan(root, &walked, already)))
 }
 
 fn fs_check(root: &Path) -> io::Result<()> { std::fs::read_dir(root).map(|_| ()) }
@@ -125,6 +139,9 @@ struct Plan {
 	biggest_kept: Vec<(String, u64)>,
 	/// Top skipped dirs/repos by size — `(rel, bytes)`
 	biggest_skipped: Vec<(String, u64)>,
+	/// dacru's own walls the walk went around, in its own words — no bytes
+	/// to report, because none of it was ever yours to carry
+	house: Vec<String>,
 	media_files: u64,
 	media_bytes: u64,
 }
@@ -132,7 +149,7 @@ struct Plan {
 /// How many "biggest" entries each tuning line shows
 const TOP: usize = 5;
 
-fn plan(walked: &Walked, already: Option<(u64, u64)>) -> Plan {
+fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 	let kept_files = walked.files.len() as u64;
 	let kept_bytes: u64 = walked.files.iter().map(|f| f.size).sum();
 	// The ladder's lines, grouped: named rules by category, repos as one
@@ -155,8 +172,10 @@ fn plan(walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 	};
 	let mut skipped_files = 0;
 	let mut biggest_skipped = Vec::new();
+	let mut house = Vec::new();
 	for line in &walked.receipts {
 		match line {
+			ReceiptLine::House { which, rel } => house.push(which.passing(&root.join(rel))),
 			ReceiptLine::Named {
 				rule,
 				rel,
@@ -224,6 +243,7 @@ fn plan(walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 		skips: cats,
 		biggest_kept,
 		biggest_skipped,
+		house,
 		media_files,
 		media_bytes,
 	}
@@ -288,6 +308,9 @@ fn render(root: &Path, p: &Plan) -> String {
 	if !p.biggest_skipped.is_empty() {
 		let _ = writeln!(s, "Biggest left behind:  {}", side(&p.biggest_skipped));
 	}
+	for line in &p.house {
+		let _ = writeln!(s, "{line}");
+	}
 	if p.media_files > 0 {
 		let _ = writeln!(
 			s,
@@ -312,6 +335,11 @@ mod tests {
 	use super::*;
 
 	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("dacru_rehearse", test) }
+
+	/// A house with no walls — most of these fixtures are about the ladder
+	fn nowhere() -> crate::rules::House {
+		crate::rules::House::new(Path::new("/nonexistent/dacru"), &[])
+	}
 
 	fn put(root: &Path, rel: &str, contents: &[u8]) {
 		let path = root.join(rel);
@@ -374,7 +402,7 @@ mod tests {
 		let root = fixture(&t);
 		let data = t.path().join("data");
 
-		let s = summary(&data, &root, true).unwrap();
+		let s = summary(&data, &root, true, &nowhere()).unwrap();
 
 		// 5 kept files (a.txt, photo, movie, Cargo.toml, .git of the repo is
 		// skipped whole) — the walked line counts skipped ones too
@@ -411,8 +439,8 @@ mod tests {
 
 		// Not signed in: the slow path hashes but has nobody to ask —
 		// both modes agree, and neither shows the dedup line
-		let fast = summary(&data, &root, true).unwrap();
-		let slow = summary(&data, &root, false).unwrap();
+		let fast = summary(&data, &root, true, &nowhere()).unwrap();
+		let slow = summary(&data, &root, false, &nowhere()).unwrap();
 		assert!(!fast.contains("already on your node"));
 		assert!(!slow.contains("already on your node"));
 		assert!(fast.contains("Would save 5B (1 files)"), "{fast}");
@@ -429,11 +457,53 @@ mod tests {
 		put(&root, "site/node_modules/deep/b.js", &[2u8; 30]);
 		let data = t.path().join("data");
 
-		let s = summary(&data, &root, true).unwrap();
+		let s = summary(&data, &root, true, &nowhere()).unwrap();
 
 		assert!(s.contains("Walked") && s.contains("3 files, 60B"), "{s}");
 		assert!(s.contains("Would save 10B (1 files)"), "{s}");
 		assert!(s.contains("2 files") || s.contains("1 dirs"), "{s}");
+	}
+
+	/// The dry run has to tell the same truth the real run would: the same
+	/// walls, walked around, and said out loud in the plan.
+	#[test]
+	fn the_dry_run_walks_around_the_house_too() {
+		let t = tmp_dir("house");
+		let root = t.path().join("home");
+		put(&root, "Photos/lake.jpg", &[1u8; 40]);
+		let mount = root.join("tale");
+		put(&mount, "chunks/groceries.md", b"# Groceries\n");
+		let data = root.join(".local/share/dacru");
+		put(&data, "token", b"v4.local.THE-TOKEN-ITSELF");
+		let house = crate::rules::House::new(&data, &[mount]);
+
+		let s = summary(&data, &root, true, &house).unwrap();
+
+		assert!(
+			s.contains(&format!(
+				"Walking around your mount at {}.",
+				root.join("tale").display()
+			)),
+			"{s}"
+		);
+		assert!(
+			s.contains(&format!(
+				"Walking around dacru's own folder at {}.",
+				data.display()
+			)),
+			"{s}"
+		);
+		// Only the person's own file counts — the token and the mount's
+		// render of it are nobody's to send
+		assert!(s.contains("Would save 40B (1 files)"), "{s}");
+		assert!(s.contains("Walked") && s.contains("1 files, 40B"), "{s}");
+
+		// And pointed straight at a wall, the rehearsal says so instead
+		let why = summary(&data, &data, true, &house).unwrap_err();
+		assert!(
+			why.to_string().contains("none of it is yours to send"),
+			"{why}"
+		);
 	}
 
 	#[test]

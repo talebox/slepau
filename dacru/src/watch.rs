@@ -158,12 +158,13 @@ pub(crate) fn pass_dir(
 	root: &Path,
 	first: bool,
 	run: &str,
+	house: &crate::rules::House,
 	send: &mut dyn FnMut(&Outcome) -> Result<usize, String>,
 ) -> Result<DirOutcome, String> {
 	let out_dir = data.join("ingest").join(ingest::out_key(root));
 	let manifest = out_dir.join("manifest.jsonl");
 	let prev: HashSet<String> = ingest::load_manifest(&manifest).into_keys().collect();
-	let outcome = ingest::ingest(root, &out_dir, false, None)
+	let outcome = ingest::ingest(root, &out_dir, false, None, house)
 		.map_err(|err| format!("couldn't read the folder: {err}"))?;
 	let now_paths: HashSet<String> = ingest::load_manifest(&outcome.manifest)
 		.into_keys()
@@ -239,6 +240,9 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		eprintln!("Couldn't remember those folders: {err}");
 		return 1;
 	}
+	// The house is resolved once per run: the walls every pass goes around,
+	// and the folders a person may have registered by mistake
+	let house = crate::rules::House::here(data);
 	let mut list = registered(data);
 	list.retain(|dir| match fs::symlink_metadata(dir) {
 		Ok(md) if md.file_type().is_symlink() => {
@@ -248,7 +252,13 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			);
 			false
 		},
-		Ok(md) if md.is_dir() => true,
+		Ok(md) if md.is_dir() => match house.wall(dir) {
+			Some(wall) => {
+				println!("{}", wall.itself());
+				false
+			},
+			None => true,
+		},
 		_ => {
 			println!("{} isn't there right now — skipping it.", dir.display());
 			false
@@ -297,7 +307,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 				}
 				Ok(stats.sent)
 			};
-			match pass_dir(data, root, first, &run, &mut sender) {
+			match pass_dir(data, root, first, &run, &house, &mut sender) {
 				Ok(d) => {
 					flowed += d.changed.max(d.sent) as u64;
 					if d.changed > 0 {
@@ -388,6 +398,11 @@ mod tests {
 	/// announces the kept path for the post-mortem.
 	fn tmp_dir(tag: &str) -> TmpDir { TmpDir::new("dacru_watch", tag) }
 
+	/// A house with no walls — most passes here are about the sent mark
+	fn nowhere() -> crate::rules::House {
+		crate::rules::House::new(Path::new("/nonexistent/dacru"), &[])
+	}
+
 	fn put(dir: &Path, rel: &str, contents: &str) {
 		let path = dir.join(rel);
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -417,12 +432,12 @@ mod tests {
 		let mut sender = counting(calls.clone());
 
 		// The first pass syncs (and ships the one file)
-		let d = pass_dir(&data, &root, true, RUN, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent, d.deleted.len()), (1, 1, 0));
 
 		// A new file arrives: the next pass picks up exactly it
 		put(&root, "two.txt", "two");
-		let d = pass_dir(&data, &root, false, RUN, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent), (1, 1), "only the newcomer is hashed");
 		assert_eq!(calls.get(), 2);
 
@@ -449,10 +464,10 @@ mod tests {
 		put(&root, "gone.txt", "gone");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut sender = counting(calls.clone());
-		pass_dir(&data, &root, true, RUN, &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
 
 		fs::remove_file(root.join("gone.txt")).unwrap();
-		let d = pass_dir(&data, &root, false, RUN, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
 		assert_eq!(d.deleted, vec!["gone.txt".to_string()]);
 		assert_eq!(d.changed, 0, "a deletion changes no content");
 
@@ -473,11 +488,11 @@ mod tests {
 		put(&root, "same.txt", "same");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut sender = counting(calls.clone());
-		pass_dir(&data, &root, true, RUN, &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
 		assert_eq!(calls.get(), 1);
 		// Nothing moved: the wire stays quiet and the receipt grows nothing
 		let before = fs::read_to_string(receipt_path(&data)).unwrap();
-		let d = pass_dir(&data, &root, false, RUN, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent), (0, 0));
 		assert_eq!(calls.get(), 1, "no changes, no send");
 		assert_eq!(fs::read_to_string(receipt_path(&data)).unwrap(), before);
@@ -490,18 +505,26 @@ mod tests {
 		let root = tmp.path().join("Inbox");
 		put(&root, "one.txt", "one");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
-		pass_dir(&data, &root, true, RUN, &mut counting(calls.clone())).unwrap();
+		pass_dir(
+			&data,
+			&root,
+			true,
+			RUN,
+			&nowhere(),
+			&mut counting(calls.clone()),
+		)
+		.unwrap();
 		assert_eq!(calls.get(), 1);
 
 		// A newcomer, and the wire is down for the very pass that saw it
 		put(&root, "two.txt", "two");
 		let mut down = |_: &Outcome| Err::<usize, String>("your node didn't answer".into());
-		let why = pass_dir(&data, &root, false, RUN, &mut down).unwrap_err();
+		let why = pass_dir(&data, &root, false, RUN, &nowhere(), &mut down).unwrap_err();
 		assert_eq!(why, "your node didn't answer");
 
 		// The folder stays quiet — the newcomer still has to go
 		let mut wire = |_: &Outcome| Ok::<usize, String>(1);
-		let d = pass_dir(&data, &root, false, RUN, &mut wire).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut wire).unwrap();
 		assert_eq!(
 			(d.changed, d.sent),
 			(0, 1),
@@ -517,8 +540,75 @@ mod tests {
 
 		// Once it went, a quiet pass is quiet again
 		let again = std::rc::Rc::new(std::cell::Cell::new(0));
-		pass_dir(&data, &root, false, RUN, &mut counting(again.clone())).unwrap();
+		pass_dir(
+			&data,
+			&root,
+			false,
+			RUN,
+			&nowhere(),
+			&mut counting(again.clone()),
+		)
+		.unwrap();
 		assert_eq!(again.get(), 0, "sent up to here — nothing left to retry");
+	}
+
+	/// `watch ~` beside a mount at `~/tale` mirrors the home, never the
+	/// box's own render of it — and the token stays put, pass after pass.
+	#[test]
+	fn a_pass_over_a_home_walks_around_the_mount_and_the_data_dir() {
+		let tmp = tmp_dir("house");
+		let root = tmp.path().join("home");
+		put(&root, "Photos/lake.jpg", "water");
+		let mount = root.join("tale");
+		put(&mount, "hosts/anna-laptop/Photos/lake.jpg", "water");
+		let data = root.join(".local/share/dacru");
+		put(&data, "token", "v4.local.THE-TOKEN-ITSELF");
+		put(&data, "trash/Photos_20260907-120000/lake.jpg", "water");
+		let house = crate::rules::House::new(&data, &[mount]);
+
+		let shipped = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+		let seen = shipped.clone();
+		let mut sender = |o: &Outcome| -> Result<usize, String> {
+			*seen.borrow_mut() = fs::read_to_string(&o.manifest)
+				.unwrap()
+				.lines()
+				.map(|l| {
+					serde_json::from_str::<serde_json::Value>(l).unwrap()["path"]
+						.as_str()
+						.unwrap()
+						.to_owned()
+				})
+				.collect();
+			Ok(o.hashed)
+		};
+
+		let d = pass_dir(&data, &root, true, RUN, &house, &mut sender).unwrap();
+
+		assert_eq!(
+			shipped.borrow().as_slice(),
+			&["Photos/lake.jpg".to_string()],
+			"one file of hers, and nothing of ours"
+		);
+		assert_eq!(d.changed, 1);
+		// Receipted, both walls, every pass
+		let receipt = fs::read_to_string(
+			data
+				.join("ingest")
+				.join(ingest::out_key(&root))
+				.join("receipt.txt"),
+		)
+		.unwrap();
+		assert!(receipt.contains("house\tmount\ttale\n"), "{receipt}");
+		assert!(
+			receipt.contains("house\tdata\t.local/share/dacru\n"),
+			"{receipt}"
+		);
+
+		// A second pass is quiet: the walls didn't move, and nothing of hers
+		// changed — the walk around them is not itself a change
+		let mut again = |o: &Outcome| Ok::<usize, String>(o.hashed);
+		let d = pass_dir(&data, &root, false, RUN, &house, &mut again).unwrap();
+		assert_eq!((d.changed, d.sent, d.deleted.len()), (0, 0, 0));
 	}
 
 	#[test]

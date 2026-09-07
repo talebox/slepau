@@ -12,6 +12,11 @@
 //!    progra (it's optional) today's behavior holds: a clone *with a
 //!    remote* is receipted (`remote + commit + dirty`) and its bytes stay
 //!    home; a repo with no remote is ingested like anything else.
+//! 3. **The own-house rule** — the walk never enters dacru's own footprint
+//!    ([`crate::rules::House`]): the live mountpoint, and the data dir with
+//!    the token, the journal and the adoption trash in it. Each one gets a
+//!    receipt line of its own, because a hole nobody wrote down is the
+//!    thing this file exists to prevent.
 //! 6. **The receipt** — every byte we decided not to carry, accounted for.
 //!
 //! The output is a manifest (JSON lines: `path`, `kind`, `size`, `mtime`,
@@ -77,6 +82,15 @@ pub(crate) enum ReceiptLine {
 		dirty: Vec<String>,
 		preserved: Option<String>,
 	},
+	/// `house\t<mount|data>\t<path>` — one of dacru's own walls, walked
+	/// around. No byte count on purpose: the house isn't bytes of yours we
+	/// decided not to carry, and weighing it means walking into the very
+	/// thing being refused — a `du` of a live mount asks the node for every
+	/// listing it has.
+	House {
+		which: crate::rules::Which,
+		rel: String,
+	},
 	/// `symlink\t<path>\t<target>` — never followed, no bytes carried
 	Symlink { rel: String, target: String },
 	/// `special\t<path>` — fifos, sockets, devices
@@ -134,13 +148,21 @@ pub(crate) type Preserve<'a> = &'a dyn Fn(&Path, &GitFacts) -> Option<String>;
 /// repeat runs never see it. The ceremony asks a *human*: piped stdin
 /// (scripts, tests) walks straight in, same as `--yes`.
 pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
+	// Pointed straight at a wall, before the ceremony gets a word in
+	let house = crate::rules::House::here(data);
+	if let Ok(root) = dir.canonicalize()
+		&& let Some(wall) = house.wall(&root)
+	{
+		eprintln!("{}", wall.itself());
+		return 1;
+	}
 	if !yes
 		&& io::stdin().is_terminal()
 		&& let Ok(root) = dir.canonicalize()
 		&& root.is_dir()
 		&& first_run(data, &root)
 	{
-		match crate::rehearse::summary(data, &root, true) {
+		match crate::rehearse::summary(data, &root, true, &house) {
 			Ok(s) => print!("{s}"),
 			Err(err) => {
 				eprintln!("Couldn't read {}: {err}", dir.display());
@@ -182,6 +204,13 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 		eprintln!("{} isn't a folder — ingest takes a folder.", dir.display());
 		return 1;
 	}
+	// The house, walked around from here down — and refused outright when
+	// it *is* what we were pointed at
+	let house = crate::rules::House::here(data);
+	if let Some(wall) = house.wall(&root) {
+		eprintln!("{}", wall.itself());
+		return 1;
+	}
 	let out_dir = data.join("ingest").join(out_key(&root));
 	let token = client::secret::FileToken::new(data.join("token")).get();
 	// The git rule's native path: signed in, whole repos go to progra as
@@ -196,7 +225,7 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 	let preserve: Option<Preserve> = preserve_fn
 		.as_ref()
 		.map(|f| f as &dyn Fn(&Path, &GitFacts) -> Option<String>);
-	match ingest(&root, &out_dir, true, preserve) {
+	match ingest(&root, &out_dir, true, preserve, &house) {
 		Ok(o) => {
 			match o.reused {
 				0 => println!("Read {} files, {}.", fmt_count(o.files), fmt_bytes(o.bytes)),
@@ -253,23 +282,36 @@ pub(crate) fn run_local(data: &Path, root: &Path, progress: bool) -> io::Result<
 	let preserve: Option<Preserve> = preserve_fn
 		.as_ref()
 		.map(|f| f as &dyn Fn(&Path, &GitFacts) -> Option<String>);
-	ingest(root, &out_dir, progress, preserve)
+	ingest(
+		root,
+		&out_dir,
+		progress,
+		preserve,
+		&crate::rules::House::here(data),
+	)
 }
 
 /// The whole local pipeline: walk, ladder, hash, manifest, receipt.
 /// `progress` prints the one status line a human wants while it runs;
-/// `preserve` is the git rule's native path, when there is one.
+/// `preserve` is the git rule's native path, when there is one; `house`
+/// is dacru's own footprint, which the walk goes around.
 pub(crate) fn ingest(
 	root: &Path,
 	out_dir: &Path,
 	progress: bool,
 	preserve: Option<Preserve>,
+	house: &crate::rules::House,
 ) -> io::Result<Outcome> {
+	// The funnel every verb comes through, so the one refusal that matters
+	// most lives here too: a token must never ride a manifest.
+	if let Some(wall) = house.wall(root) {
+		return Err(io::Error::other(wall.itself()));
+	}
 	// Fail loudly if the root itself can't be read — everything deeper
 	// degrades to receipt lines instead.
 	fs::read_dir(root)?;
 	let mut walked = Walked::default();
-	visit(root, root, &mut walked, preserve);
+	visit(root, root, &mut walked, preserve, house);
 	if progress {
 		println!("Reading {} files...", fmt_count(walked.files.len()));
 	}
@@ -291,10 +333,16 @@ pub(crate) fn ingest(
 	})
 }
 
-/// One directory: the git rule for the directory itself, then the named
-/// rules for each child. Never follows symlinks; sorted so re-runs are
-/// byte-identical.
-pub(crate) fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Preserve>) {
+/// One directory: the git rule for the directory itself, then the house
+/// and the named rules for each child. Never follows symlinks; sorted so
+/// re-runs are byte-identical.
+pub(crate) fn visit(
+	root: &Path,
+	dir: &Path,
+	w: &mut Walked,
+	preserve: Option<Preserve>,
+	house: &crate::rules::House,
+) {
 	if dir.join(".git").symlink_metadata().is_ok()
 		&& let Some(facts) = git_probe(dir)
 	{
@@ -381,7 +429,14 @@ pub(crate) fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Pr
 			});
 			w.receipts.push(ReceiptLine::Symlink { rel, target });
 		} else if ft.is_dir() {
-			if let Some(rule) = crate::rules::matching(root, &abs) {
+			// The house first: a wall named `node_modules` is still a wall,
+			// and the mount is the one directory we must not weigh
+			if let Some(wall) = house.wall(&abs) {
+				w.receipts.push(ReceiptLine::House {
+					which: wall.which,
+					rel,
+				});
+			} else if let Some(rule) = crate::rules::matching(root, &abs) {
 				let (bytes, files) = du_all(&abs);
 				w.skipped_bytes += bytes;
 				w.receipts.push(ReceiptLine::Named {
@@ -391,7 +446,7 @@ pub(crate) fn visit(root: &Path, dir: &Path, w: &mut Walked, preserve: Option<Pr
 					files,
 				});
 			} else {
-				visit(root, &abs, w, preserve);
+				visit(root, &abs, w, preserve, house);
 			}
 		} else if ft.is_file() {
 			match entry.metadata() {
@@ -656,6 +711,7 @@ fn write_receipt(
 					writeln!(w, "dirty\t{rel}\t{d}")?;
 				}
 			},
+			ReceiptLine::House { which, rel } => writeln!(w, "house\t{}\t{rel}", which.word())?,
 			ReceiptLine::Symlink { rel, target } => writeln!(w, "symlink\t{rel}\t{target}")?,
 			ReceiptLine::Special { rel } => writeln!(w, "special\t{rel}")?,
 			ReceiptLine::Unreadable { rel, bytes, why } => {
@@ -706,6 +762,36 @@ pub(crate) fn fmt_count(n: usize) -> String {
 	out
 }
 
+/// A git call the fixtures make — asserts success. Lives out here so
+/// `adopt`'s tests can build a working tree too, rather than keeping a
+/// second copy of the incantation.
+#[cfg(test)]
+pub(crate) fn sh_git(dir: &Path, args: &[&str]) -> String {
+	let out = Command::new("git")
+		.arg("-C")
+		.arg(dir)
+		.args([
+			"-c",
+			"user.name=dacru",
+			"-c",
+			"user.email=dacru@test",
+			"-c",
+			"commit.gpgsign=false",
+			"-c",
+			"init.defaultBranch=main",
+		])
+		.args(args)
+		.stdin(Stdio::null())
+		.output()
+		.unwrap();
+	assert!(
+		out.status.success(),
+		"git {args:?} failed: {}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+	String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
 pub(crate) fn fmt_bytes(b: u64) -> String {
 	const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
 	let mut v = b as f64;
@@ -726,6 +812,7 @@ mod tests {
 	use common::test_env::TmpDir;
 
 	use super::*;
+	use crate::rules::House;
 
 	/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — kept on
 	/// panic with its path announced, gone otherwise.
@@ -737,33 +824,6 @@ mod tests {
 		fs::write(path, contents).unwrap();
 	}
 
-	/// A git call the fixtures use — asserts success
-	fn sh_git(dir: &Path, args: &[&str]) -> String {
-		let out = Command::new("git")
-			.arg("-C")
-			.arg(dir)
-			.args([
-				"-c",
-				"user.name=dacru",
-				"-c",
-				"user.email=dacru@test",
-				"-c",
-				"commit.gpgsign=false",
-				"-c",
-				"init.defaultBranch=main",
-			])
-			.args(args)
-			.stdin(Stdio::null())
-			.output()
-			.unwrap();
-		assert!(
-			out.status.success(),
-			"git {args:?} failed: {}",
-			String::from_utf8_lossy(&out.stderr)
-		);
-		String::from_utf8_lossy(&out.stdout).trim().to_owned()
-	}
-
 	fn run(root: &Path, out: &Path) -> (Outcome, String, String) {
 		run_preserving(root, out, None)
 	}
@@ -773,7 +833,18 @@ mod tests {
 		out: &Path,
 		preserve: Option<Preserve>,
 	) -> (Outcome, String, String) {
-		let o = ingest(root, out, false, preserve).unwrap();
+		// A data dir nobody made yet is no wall at all — these fixtures are
+		// about the ladder, not the house
+		run_housed(root, out, preserve, &House::new(&out.join("nowhere"), &[]))
+	}
+
+	fn run_housed(
+		root: &Path,
+		out: &Path,
+		preserve: Option<Preserve>,
+		house: &House,
+	) -> (Outcome, String, String) {
+		let o = ingest(root, out, false, preserve, house).unwrap();
 		let manifest = fs::read_to_string(&o.manifest).unwrap();
 		let receipt = fs::read_to_string(&o.receipt).unwrap();
 		(o, manifest, receipt)
@@ -1010,6 +1081,127 @@ mod tests {
 		assert_eq!(
 			link.blake3, None,
 			"no bytes carried — the target lives in the receipt"
+		);
+	}
+
+	/// A home the way a laptop actually has it: the mount at `~/tale`, the
+	/// data dir under `~/.local/share/dacru`, and the person's own things
+	/// beside them. Answers `(root, house)`.
+	fn housed_home(t: &TmpDir) -> (PathBuf, House) {
+		let root = t.path().join("home");
+		put(&root, "Photos/lake.jpg", b"water");
+		// The mount: the box's own render of what the node already holds
+		let mount = root.join("tale");
+		put(&mount, "chunks/groceries.md", b"# Groceries\n");
+		put(&mount, "hosts/anna-laptop/Photos/lake.jpg", b"water");
+		// The data dir: the token, the journal, the adoption trash
+		let data = root.join(".local/share/dacru");
+		put(&data, "token", b"v4.local.THE-TOKEN-ITSELF");
+		put(&data, "journal/000001", b"a pending edit");
+		put(&data, "trash/Photos_20260907-120000/lake.jpg", b"water");
+		(root, House::new(&data, &[mount]))
+	}
+
+	#[test]
+	fn the_walk_goes_around_the_mount_and_says_so() {
+		let t = tmp_dir("house_mount");
+		let (root, house) = housed_home(&t);
+
+		let (o, manifest, receipt) = run_housed(&root, &t.path().join("out"), None, &house);
+
+		let paths: Vec<String> = entries(&manifest).into_iter().map(|e| e.path).collect();
+		assert!(
+			!paths.iter().any(|p| p.starts_with("tale/")),
+			"not one entry from inside the mount: {paths:?}"
+		);
+		assert!(
+			paths.contains(&"Photos/lake.jpg".to_owned()),
+			"…and everything beside it still rides: {paths:?}"
+		);
+		// Receipted, not a silent hole
+		assert!(receipt.contains("house\tmount\ttale\n"), "{receipt}");
+		// The mount is not weighed — walking in to count it is the very
+		// thing being refused
+		assert_eq!(o.skipped_bytes, 0);
+	}
+
+	#[test]
+	fn a_token_never_rides_a_manifest() {
+		let t = tmp_dir("house_data");
+		let (root, house) = housed_home(&t);
+
+		let (_, manifest, receipt) = run_housed(&root, &t.path().join("out"), None, &house);
+
+		// The token's own bytes, by hash — the thing that must never leave
+		let token = blake3::hash(b"v4.local.THE-TOKEN-ITSELF")
+			.to_hex()
+			.to_string();
+		let all = entries(&manifest);
+		assert!(
+			!all.iter().any(|e| e.blake3.as_deref() == Some(&token)),
+			"the token's bytes are in the manifest"
+		);
+		assert!(
+			!all.iter().any(|e| e.path.contains("dacru")),
+			"nothing from the data dir at all: {:?}",
+			all.iter().map(|e| &e.path).collect::<Vec<_>>()
+		);
+		assert!(
+			receipt.contains("house\tdata\t.local/share/dacru\n"),
+			"{receipt}"
+		);
+	}
+
+	#[test]
+	fn pointed_straight_at_a_wall_it_refuses() {
+		let t = tmp_dir("house_root");
+		let (root, house) = housed_home(&t);
+		let out = t.path().join("out");
+
+		let Err(why) = ingest(&root.join("tale"), &out, false, None, &house) else {
+			panic!("the mount must refuse to ingest itself")
+		};
+		assert!(
+			why
+				.to_string()
+				.ends_with("is your mount — I'd be copying your node back into itself."),
+			"{why}"
+		);
+		let Err(why) = ingest(&root.join(".local/share/dacru"), &out, false, None, &house)
+		else {
+			panic!("the data dir must refuse to ingest itself")
+		};
+		assert!(
+			why
+				.to_string()
+				.ends_with("is where your token and journal live — none of it is yours to send."),
+			"{why}"
+		);
+	}
+
+	#[test]
+	fn an_adopted_window_is_recorded_never_walked_through() {
+		let t = tmp_dir("window");
+		let (root, house) = housed_home(&t);
+		// What `dacru adopt` leaves behind: the folder is now a symlink into
+		// the mount's attic
+		let adopted = root.join("Albums");
+		std::os::unix::fs::symlink(root.join("tale/hosts/anna-laptop/Photos"), &adopted)
+			.unwrap();
+
+		let (_, manifest, receipt) = run_housed(&root, &t.path().join("out"), None, &house);
+
+		let window = entries(&manifest)
+			.into_iter()
+			.find(|e| e.path == "Albums")
+			.expect("the window's own name rides");
+		assert_eq!(window.kind, "symlink");
+		assert_eq!(window.blake3, None, "a link carries no bytes");
+		assert!(receipt.contains("symlink\tAlbums\t"), "{receipt}");
+		// And nothing behind it — the walk stopped at the link
+		assert!(
+			!manifest.contains("Albums/"),
+			"a symlink is recorded, never followed: {manifest}"
 		);
 	}
 

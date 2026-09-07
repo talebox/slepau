@@ -1,4 +1,5 @@
-//! The skip ladder's named rules — the one list, as data.
+//! The skip ladder's named rules — the one list, as data — and the
+//! [`House`], dacru's own footprint on this machine.
 //!
 //! The governing principle (`docs/anchor.md` §ingest): skip only what is
 //! provably REBUILDABLE. A false keep costs bytes; a false skip can cost
@@ -15,8 +16,21 @@
 //! standard exclusions (`~/Library/Caches`, `.Trash`), Déjà Dup's
 //! defaults (`~/.cache`, the trash), the XDG base dir spec (`~/.cache`),
 //! and each ecosystem's documented cache location, named per rule below.
+//!
+//! The [`House`] is the other half, and a different kind of rule: the
+//! named ones are about *your* bytes, the house is about ours
+//! (`docs/dacru.md` §Shape, "the verbs know the house"). dacru's own
+//! footprint is walls, not files — the live mountpoint, and the data dir
+//! with the token, the journal and the adoption trash in it. `ingest`,
+//! `rehearse` and `watch` walk around all three, so `watch ~` beside a
+//! mount at `~/tale` mirrors the home and never the box's own render of
+//! it, and a token never rides a manifest.
 
-use std::path::Path;
+use std::{
+	fs,
+	os::unix::fs::MetadataExt,
+	path::{Path, PathBuf},
+};
 
 /// A named-reproducible directory: a suffix of relative-path components,
 /// optionally gated on a file sitting beside or inside the directory.
@@ -156,10 +170,215 @@ pub(crate) fn matching(root: &Path, dir: &Path) -> Option<&'static Rule> {
 	})
 }
 
+// ── the house ──────────────────────────────────────────────────────────
+
+/// Which wall — the receipt's word for it, and the voice's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Which {
+	/// A live mount: the box's own render of what it already holds
+	Mount,
+	/// The data dir: token, journal, outbox, the adoption trash
+	Data,
+}
+
+impl Which {
+	/// What the receipt calls it.
+	pub(crate) fn word(self) -> &'static str {
+		match self {
+			Which::Mount => "mount",
+			Which::Data => "data",
+		}
+	}
+
+	/// The line the rehearsal says: it walked around this, on purpose.
+	/// Here rather than on [`Wall`] because the rehearsal reads its walls
+	/// back off the receipt, where only the kind and the path survive.
+	pub(crate) fn passing(self, at: &Path) -> String {
+		match self {
+			Which::Mount => format!("Walking around your mount at {}.", at.display()),
+			Which::Data => format!("Walking around dacru's own folder at {}.", at.display()),
+		}
+	}
+}
+
+/// One of dacru's walls, and where it stands. Matched by device and
+/// inode, never by name: a relative path, a symlinked route or a second
+/// name for the same directory all have to hit the same wall.
+pub(crate) struct Wall {
+	pub(crate) which: Which,
+	pub(crate) at: PathBuf,
+	dev: u64,
+	ino: u64,
+}
+
+impl Wall {
+	fn of(which: Which, at: &Path) -> Option<Wall> {
+		let at = at.canonicalize().ok()?;
+		let md = fs::metadata(&at).ok()?;
+		md.is_dir().then_some(Wall {
+			which,
+			dev: md.dev(),
+			ino: md.ino(),
+			at,
+		})
+	}
+
+	/// The line a verb says when it was pointed straight at this wall.
+	/// Names the path, so it reads alone or in a list of folders.
+	pub(crate) fn itself(&self) -> String {
+		match self.which {
+			Which::Mount => format!(
+				"{} is your mount — I'd be copying your node back into itself.",
+				self.at.display()
+			),
+			Which::Data => format!(
+				"{} is where your token and journal live — none of it is yours to send.",
+				self.at.display()
+			),
+		}
+	}
+
+	/// The line `adopt` says when this wall stands *inside* the folder it
+	/// was asked to swap — the inverse of the inside-the-mount refusal.
+	pub(crate) fn holding(&self) -> String {
+		match self.which {
+			Which::Mount => format!(
+				"Your mount ({}) is inside there — the window would point at itself.",
+				self.at.display()
+			),
+			Which::Data => format!(
+				"Your trash and token ({}) are inside there — I'd be moving them into your \
+				 own trash.",
+				self.at.display()
+			),
+		}
+	}
+}
+
+/// dacru's footprint on this machine, resolved once per run.
+pub(crate) struct House {
+	walls: Vec<Wall>,
+}
+
+impl House {
+	/// The walls a verb run from this data dir has to walk around: every
+	/// live mount, and the data dir itself.
+	pub(crate) fn here(data: &Path) -> House { House::new(data, &live_mounts(data)) }
+
+	/// The same, with the mounts handed in — what `adopt` uses (it has
+	/// already found the mount it is about to point a window into) and what
+	/// the tests use (a mount is an ordinary folder to them).
+	pub(crate) fn new(data: &Path, mounts: &[PathBuf]) -> House {
+		let mut walls: Vec<Wall> = mounts
+			.iter()
+			.filter_map(|at| Wall::of(Which::Mount, at))
+			.collect();
+		walls.extend(Wall::of(Which::Data, data));
+		House { walls }
+	}
+
+	/// Is this directory a wall? One `stat`, and only when there is
+	/// something to compare against — a walk with no house pays nothing.
+	pub(crate) fn wall(&self, dir: &Path) -> Option<&Wall> {
+		if self.walls.is_empty() {
+			return None;
+		}
+		let md = fs::metadata(dir).ok()?;
+		self
+			.walls
+			.iter()
+			.find(|w| w.dev == md.dev() && w.ino == md.ino())
+	}
+
+	/// The walls standing inside `root` — the reason adopting `~` would
+	/// rename the trash into itself.
+	pub(crate) fn inside(&self, root: &Path) -> Vec<&Wall> {
+		let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+		self
+			.walls
+			.iter()
+			.filter(|w| w.at != root && w.at.starts_with(&root))
+			.collect()
+	}
+}
+
+/// Where dacru is mounted right now. The kernel's own table first — it
+/// forgets an unmount by itself, and it sees mounts this data dir never
+/// wrote down — then the marker a running mount leaves, honored only
+/// while that spot really is a mount, so a marker left behind by a crash
+/// can never turn somebody's folder into a wall.
+fn live_mounts(data: &Path) -> Vec<PathBuf> {
+	let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+	let marker = fs::read_to_string(data.join("mountpoint"))
+		.ok()
+		.map(|v| PathBuf::from(v.trim()))
+		.filter(|p| !p.as_os_str().is_empty() && mounted(p));
+	let mut all = ours(&table);
+	if let Some(marker) = marker
+		&& !all.contains(&marker)
+	{
+		all.push(marker);
+	}
+	all
+}
+
+/// dacru's own mounts out of a `mountinfo` table. Pure, so the parsing is
+/// testable: the fields before the ` - ` vary in number, the ones after
+/// are fixed — filesystem type, then the source, which is the `FSName`
+/// the mount asked for.
+fn ours(table: &str) -> Vec<PathBuf> {
+	table
+		.lines()
+		.filter_map(|line| {
+			let (before, after) = line.split_once(" - ")?;
+			let point = before.split(' ').nth(4)?;
+			let mut tail = after.split(' ');
+			let kind = tail.next()?;
+			let source = tail.next()?;
+			(kind.starts_with("fuse") && source == "dacru")
+				.then(|| PathBuf::from(unescape(point)))
+		})
+		.collect()
+}
+
+/// `mountinfo` writes the four characters that would break its own
+/// columns as octal escapes.
+fn unescape(field: &str) -> String {
+	let mut out = String::with_capacity(field.len());
+	let mut rest = field;
+	while let Some(i) = rest.find('\\') {
+		out.push_str(&rest[..i]);
+		match rest.get(i + 1..i + 4) {
+			Some("040") => out.push(' '),
+			Some("011") => out.push('\t'),
+			Some("012") => out.push('\n'),
+			Some("134") => out.push('\\'),
+			_ => {
+				out.push('\\');
+				rest = &rest[i + 1..];
+				continue;
+			},
+		}
+		rest = &rest[i + 4..];
+	}
+	out.push_str(rest);
+	out
+}
+
+/// Does something stand mounted here? A directory on a different
+/// filesystem than its parent is the cheap, kernel-honest tell.
+fn mounted(dir: &Path) -> bool {
+	let Ok(here) = fs::metadata(dir) else {
+		return false;
+	};
+	let Some(up) = dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+		return true;
+	};
+	fs::metadata(up).is_ok_and(|p| p.dev() != here.dev())
+}
+
 #[cfg(test)]
 mod tests {
-	use std::{fs, path::PathBuf};
-
 	use common::test_env::TmpDir;
 
 	use super::*;
@@ -367,5 +586,105 @@ mod tests {
 				r.pattern
 			);
 		}
+	}
+
+	// ── the house ────────────────────────────────────────────────────────
+
+	#[test]
+	fn a_wall_is_the_same_wall_by_any_route() {
+		let t = tmp_dir("walls");
+		let data = t.path().join("data");
+		let mount = t.path().join("tale");
+		fs::create_dir_all(&data).unwrap();
+		fs::create_dir_all(mount.join("hosts")).unwrap();
+		let house = House::new(&data, &[mount.clone()]);
+
+		assert_eq!(house.wall(&mount).unwrap().which, Which::Mount);
+		assert_eq!(house.wall(&data).unwrap().which, Which::Data);
+		// Named the long way round, it is still the same directory
+		assert_eq!(
+			house.wall(&t.path().join("tale/hosts/..")).unwrap().which,
+			Which::Mount
+		);
+		// A symlink pointing at the mount lands on the wall too — the walk
+		// never follows one, but a human typing a path might
+		let link = t.path().join("shortcut");
+		std::os::unix::fs::symlink(&mount, &link).unwrap();
+		assert_eq!(house.wall(&link).unwrap().which, Which::Mount);
+		// Anything else is just a folder
+		mk(t.path(), "Photos");
+		assert!(house.wall(&t.path().join("Photos")).is_none());
+		// A folder merely *named* like the mount is not the mount
+		mk(t.path(), "elsewhere/tale");
+		assert!(house.wall(&t.path().join("elsewhere/tale")).is_none());
+	}
+
+	#[test]
+	fn the_walls_inside_a_root_are_what_adopting_it_would_swallow() {
+		let t = tmp_dir("inside");
+		let home = t.path().join("home");
+		let data = home.join(".local/share/dacru");
+		let mount = home.join("tale");
+		fs::create_dir_all(data.join("trash")).unwrap();
+		fs::create_dir_all(&mount).unwrap();
+		let house = House::new(&data, &[mount]);
+
+		let mut which: Vec<Which> = house.inside(&home).iter().map(|w| w.which).collect();
+		which.sort_by_key(|w| w.word());
+		assert_eq!(which, vec![Which::Data, Which::Mount]);
+		// A sibling holds neither
+		mk(t.path(), "Photos");
+		assert!(house.inside(&t.path().join("Photos")).is_empty());
+		// And a root that *is* a wall isn't "inside" itself — that's the
+		// other refusal's job
+		assert!(house.inside(&data).is_empty());
+	}
+
+	#[test]
+	fn the_kernels_table_names_our_mounts_and_nobody_elses() {
+		// Real `mountinfo` shapes: ours, somebody else's fuse, and a plain
+		// disk. The fields before the ` - ` vary in number by design.
+		let table = "\
+25 30 0:23 / /proc rw,nosuid - proc proc rw
+36 25 8:2 / /home rw,relatime - ext4 /dev/sda2 rw
+41 36 0:44 / /home/anna/my\\040tale rw,nosuid,nodev,relatime shared:1 - fuse dacru rw,user_id=1000
+42 36 0:45 / /home/anna/remote rw,nosuid - fuse.sshfs anna@box: rw
+43 36 0:46 / /mnt/second rw,relatime - fuse.dacru dacru rw
+";
+		assert_eq!(ours(table), vec![
+			PathBuf::from("/home/anna/my tale"),
+			PathBuf::from("/mnt/second"),
+		]);
+		assert!(ours("").is_empty(), "no table, no mounts");
+	}
+
+	#[test]
+	fn a_marker_left_by_a_crash_never_turns_a_folder_into_a_wall() {
+		let t = tmp_dir("marker");
+		let data = t.path().join("data");
+		let stale = t.path().join("tale");
+		fs::create_dir_all(&data).unwrap();
+		fs::create_dir_all(&stale).unwrap();
+		fs::write(data.join("mountpoint"), stale.to_string_lossy().as_bytes()).unwrap();
+
+		// Nothing is mounted there anymore: the folder is a folder, and its
+		// files are somebody's to carry
+		assert!(!mounted(&stale));
+		let house = House::here(&data);
+		assert!(
+			house.wall(&stale).is_none(),
+			"a stale marker must not fake a mount"
+		);
+		// The data dir stands on its own, marker or no marker
+		assert_eq!(house.wall(&data).unwrap().which, Which::Data);
+	}
+
+	#[test]
+	fn mountinfo_octal_escapes_come_back_as_characters() {
+		assert_eq!(unescape("/home/a\\040b"), "/home/a b");
+		assert_eq!(unescape("/x\\011y\\012z\\134w"), "/x\ty\nz\\w");
+		assert_eq!(unescape("/plain/path"), "/plain/path");
+		// A lone backslash is left exactly as it stood
+		assert_eq!(unescape("/odd\\x"), "/odd\\x");
 	}
 }

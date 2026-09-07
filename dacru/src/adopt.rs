@@ -240,6 +240,99 @@ pub(crate) fn trash_name(data: &Path, root_name: &str, secs: u64) -> String {
 	}
 }
 
+/// Something the receipt left behind — and therefore something the
+/// window won't show, because the window shows what your node holds.
+pub struct Unwindowed {
+	pub rel: String,
+	/// Why it stayed home, in the words the shout uses
+	pub why: String,
+	pub bytes: u64,
+	/// Working trees go first: a clone is the one thing people assume is
+	/// still sitting there
+	git: bool,
+}
+
+/// How many the shout names before it points at the receipt.
+const SHOUT: usize = 8;
+
+/// The receipt, read back for the one question the ceremony can't answer
+/// on its own: what did we decide not to carry, that this folder is about
+/// to stop holding? The parse is the receipt's own contract
+/// (`crate::ingest`'s `ReceiptLine`) — tab-separated, kind first.
+pub fn unwindowed(receipt: &Path) -> Vec<Unwindowed> {
+	let Ok(text) = fs::read_to_string(receipt) else {
+		return Vec::new();
+	};
+	let mut out: Vec<Unwindowed> = text
+		.lines()
+		.filter_map(|line| {
+			let f: Vec<&str> = line.split('\t').collect();
+			match *f.first()? {
+				// `skip\t<rule>\t<path>\t<bytes>`
+				"skip" => Some(Unwindowed {
+					rel: f.get(2)?.to_string(),
+					why: format!("rebuildable — {}", f.get(1)?),
+					bytes: f.get(3)?.parse().unwrap_or(0),
+					git: false,
+				}),
+				// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>[…]`
+				"git" => Some(Unwindowed {
+					rel: f.get(1)?.to_string(),
+					why: match (f.get(3), line.contains("\tpreserved=")) {
+						(_, true) => "a git clone — kept whole on your node".into(),
+						(Some(r), false) if !r.is_empty() => format!("a git clone — {r}"),
+						_ => "a git clone".into(),
+					},
+					bytes: f.get(2)?.parse().unwrap_or(0),
+					git: true,
+				}),
+				// `unreadable\t<path>\t<bytes>\t<why>`
+				"unreadable" => Some(Unwindowed {
+					rel: f.get(1)?.to_string(),
+					why: format!("couldn't read it — {}", f.get(3)?),
+					bytes: f.get(2)?.parse().unwrap_or(0),
+					git: false,
+				}),
+				_ => None,
+			}
+		})
+		.collect();
+	out.sort_by(|a, b| b.git.cmp(&a.git).then(b.bytes.cmp(&a.bytes)));
+	out
+}
+
+/// Named, not hinted at. The receipt has held these lines all along; the
+/// person about to swap a folder for a window has to see them without
+/// going looking for them.
+pub fn shout(left: &[Unwindowed]) -> String {
+	if left.is_empty() {
+		return String::new();
+	}
+	let width = left
+		.iter()
+		.take(SHOUT)
+		.map(|u| u.rel.len())
+		.max()
+		.unwrap_or(0);
+	let mut s = String::from("Heads up — the window won't show these:\n");
+	for u in left.iter().take(SHOUT) {
+		s.push_str(&format!(
+			"  {:<width$}  {:>8}  {}\n",
+			u.rel,
+			fmt_bytes(u.bytes),
+			u.why
+		));
+	}
+	if left.len() > SHOUT {
+		s.push_str(&format!(
+			"  ...and {} more, all in the receipt.\n",
+			fmt_count(left.len() - SHOUT)
+		));
+	}
+	s.push_str("Your trash keeps the originals until you empty it.\n");
+	s
+}
+
 /// Two quiet scans, back to back: anything hashed by the second changed
 /// under us — somebody's still writing. Best-effort, and cheap: the
 /// second scan reuses every unchanged hash.
@@ -307,6 +400,18 @@ pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 	};
 	if root.starts_with(&mount) {
 		eprintln!("That's already inside the mount — nothing to adopt.");
+		return 1;
+	}
+	// And the inverse: a root that *holds* the house. Adopting `~` would
+	// rename the trash into itself, and point the mount at the folder the
+	// mount is showing.
+	let house = crate::rules::House::new(data, std::slice::from_ref(&mount));
+	let holds = house.inside(&root);
+	if !holds.is_empty() {
+		for wall in holds {
+			eprintln!("{}", wall.holding());
+		}
+		eprintln!("Adopt a folder that doesn't hold them — one level down is fine.");
 		return 1;
 	}
 
@@ -406,6 +511,10 @@ pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 			fmt_bytes(outcome.skipped_bytes)
 		);
 	}
+	// A total is a whisper. What the ladder left behind is exactly what
+	// this folder stops holding the moment it becomes a window, so it gets
+	// named here — before the one question that moves files.
+	print!("{}", shout(&unwindowed(&outcome.receipt)));
 
 	// Where the window points: this machine's attic by default, or a spot
 	// you organized in tree/
@@ -583,9 +692,17 @@ mod tests {
 		fs::write(path, contents).unwrap();
 	}
 
-	/// The fixture: a folder pipelined into a manifest, no wire.
+	/// The fixture: a folder pipelined into a manifest, no wire — and no
+	/// house, since these roots hold none of it.
 	fn pipelined(root: &Path, out: &Path) -> crate::ingest::Outcome {
-		crate::ingest::ingest(root, out, false, None).unwrap()
+		crate::ingest::ingest(
+			root,
+			out,
+			false,
+			None,
+			&crate::rules::House::new(Path::new("/nonexistent/dacru"), &[]),
+		)
+		.unwrap()
 	}
 
 	#[test]
@@ -714,6 +831,107 @@ mod tests {
 		assert_eq!(records(&data), vec![b]);
 		forget(&data, &a.dir).unwrap();
 		assert!(records(&data).is_empty());
+	}
+
+	/// The inverse of the inside-the-mount refusal: a root that *holds* the
+	/// house. Adopting `~` would rename the trash into itself.
+	#[test]
+	fn a_root_that_holds_the_house_is_refused_by_name() {
+		let tmp = tmp_dir("holds");
+		let home = tmp.path().join("home");
+		let data = home.join(".local/share/dacru");
+		let mount = home.join("tale");
+		fs::create_dir_all(data.join("trash")).unwrap();
+		fs::create_dir_all(mount.join("hosts")).unwrap();
+		put(&home, "Photos/lake.jpg", "water");
+		let house = crate::rules::House::new(&data, &[mount.clone()]);
+
+		let said: Vec<String> = house.inside(&home).iter().map(|w| w.holding()).collect();
+		assert_eq!(said.len(), 2, "both walls named: {said:?}");
+		assert!(
+			said
+				.iter()
+				.any(|s| s.contains("Your mount") && s.contains("point at itself")),
+			"{said:?}"
+		);
+		assert!(
+			said
+				.iter()
+				.any(|s| s.contains("trash and token") && s.contains("into your own trash")),
+			"{said:?}"
+		);
+		// The folder beside them adopts fine — the refusal is about holding
+		// the house, not about being near it
+		assert!(house.inside(&home.join("Photos")).is_empty());
+	}
+
+	/// A working tree under a `hosts/`-pointed target is the loud case:
+	/// the bytes stayed home, the window won't show them, and the person
+	/// must see that without opening the receipt.
+	#[test]
+	fn the_ceremony_shouts_about_what_the_window_wont_show() {
+		let tmp = tmp_dir("shout");
+		let root = tmp.path().join("Work");
+		put(&root, "notes/lease.txt", "the lease clause");
+		// A clone with a remote: receipted, its bytes stay home
+		let repo = root.join("code/talebox");
+		put(&repo, "src/main.rs", "fn main() {}");
+		crate::ingest::sh_git(&repo, &["init", "-q"]);
+		crate::ingest::sh_git(&repo, &["add", "."]);
+		crate::ingest::sh_git(&repo, &["commit", "-q", "-m", "one"]);
+		crate::ingest::sh_git(&repo, &[
+			"remote",
+			"add",
+			"origin",
+			"https://example.com/talebox.git",
+		]);
+		// And a rebuildable folder, for the second line
+		put(&root, "site/node_modules/x.js", "module.exports = 1");
+
+		let o = pipelined(&root, &tmp.path().join("out"));
+		let left = unwindowed(&o.receipt);
+		let said = shout(&left);
+
+		// The working tree first, named, with the remote you'd clone from
+		assert!(
+			said.starts_with("Heads up — the window won't show these:\n"),
+			"{said}"
+		);
+		assert_eq!(left[0].rel, "code/talebox", "git first: {said}");
+		assert!(
+			said.contains("a git clone — https://example.com/talebox.git"),
+			"{said}"
+		);
+		assert!(said.contains("site/node_modules"), "{said}");
+		assert!(said.contains("rebuildable — node_modules"), "{said}");
+		assert!(
+			said.contains("Your trash keeps the originals until you empty it."),
+			"{said}"
+		);
+		// And what did ride is not in the shout
+		assert!(!said.contains("lease.txt"), "{said}");
+	}
+
+	#[test]
+	fn a_clean_folder_gets_no_shout_and_a_long_list_points_at_the_receipt() {
+		let tmp = tmp_dir("quiet_shout");
+		let root = tmp.path().join("Photos");
+		put(&root, "lake.jpg", "water");
+		let o = pipelined(&root, &tmp.path().join("out"));
+		assert_eq!(shout(&unwindowed(&o.receipt)), "", "nothing left behind");
+
+		// More than the shout names: the tail points at the receipt rather
+		// than scrolling a home's worth of caches past somebody
+		let receipt = tmp.path().join("many.txt");
+		let lines: String = (0..SHOUT + 3)
+			.map(|n| format!("skip\tnode_modules\tproj{n}/node_modules\t{n}\n"))
+			.collect();
+		fs::write(&receipt, lines).unwrap();
+		let said = shout(&unwindowed(&receipt));
+		assert!(
+			said.contains("...and 3 more, all in the receipt."),
+			"{said}"
+		);
 	}
 
 	#[test]

@@ -39,8 +39,11 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
-	path::Path,
+	future::Future,
+	io,
+	path::{Path, PathBuf},
 	sync::{Mutex, OnceLock},
+	time::UNIX_EPOCH,
 };
 
 use base64::prelude::{BASE64_STANDARD, Engine};
@@ -57,7 +60,12 @@ use pool::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{conf::Conf, federation::SignedDoc, node::Plane, utils::get_secs};
+use crate::{
+	conf::Conf,
+	federation::{Doc, SignedDoc},
+	node::Plane,
+	utils::get_secs,
+};
 
 /// What a watermark signature covers — its own domain, like every other
 /// signature in the tree.
@@ -79,6 +87,215 @@ lazy_static! {
 		std::env::var("POCKET_DIR").unwrap_or_else(|_| "pocket".into());
 }
 
+// ── the revocation file, as every writer sees it ────────────────────────
+
+/// **`revoked.json`'s body**: the per-user table every slepau reads, and
+/// the register's counter beside it.
+///
+/// The counter is what a carried watermark is ordered by —
+/// [`absorb_watermark`] refuses one at or below what it holds. It used to
+/// be the file's mtime, which a same-second rewrite or a clock step-back
+/// leaves where it was, so the newest revocation never left the pen
+/// (FED-10). Now it lives in the body, moves on every write that changes
+/// the table, and merges as a max on every box: if auth's pen ever moves,
+/// the new pen's handout continues above the old one's and no peer refuses
+/// it as stale.
+///
+/// A bare table — the shape every box wrote before the counter existed —
+/// still reads, with the counter seeded from the file's mtime in seconds:
+/// exactly the number the old code handed out last, so the first bump
+/// lands above what every peer already holds and nothing regresses at
+/// upgrade. The seed is used once; from the first counted write on, the
+/// clock has no say.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Revoked {
+	pub counter: u64,
+	pub table: BTreeMap<String, u64>,
+}
+
+/// Both shapes the file has ever had. `Counted` first: a bare table is an
+/// object of numbers and can never satisfy it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RevokedBody {
+	Counted {
+		counter: u64,
+		table: BTreeMap<String, u64>,
+	},
+	Bare(BTreeMap<String, u64>),
+}
+
+impl Revoked {
+	/// Parses either shape. `seed` is the counter a bare table gets.
+	/// `Ok((table, counted))` says which shape it was, so a writer can put
+	/// a bare file into today's shape once and leave a counted one alone
+	/// when nothing moved.
+	pub fn parse(bytes: &[u8], seed: u64) -> Result<(Self, bool), serde_json::Error> {
+		Ok(match serde_json::from_slice::<RevokedBody>(bytes)? {
+			RevokedBody::Counted { counter, table } => (Self { counter, table }, true),
+			RevokedBody::Bare(table) => (
+				Self {
+					counter: seed,
+					table,
+				},
+				false,
+			),
+		})
+	}
+
+	/// Reads `path`, either shape, seeding a bare table off its mtime.
+	/// `NotFound` is the caller's to interpret; bytes that are neither
+	/// shape are `InvalidData`.
+	pub fn read(path: &Path) -> io::Result<Self> {
+		let bytes = fs::read(path)?;
+		Self::parse(&bytes, mtime_secs(path))
+			.map(|(v, _)| v)
+			.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+	}
+
+	/// **The max-fold**: every mark in `from` that is above the one held
+	/// advances it. The users whose mark moved. A mark only ever advances,
+	/// so two copies of the table can disagree only by one being behind —
+	/// which is what makes a replay free and a rewind unrepresentable.
+	pub fn fold(&mut self, from: &BTreeMap<String, u64>) -> BTreeSet<String> {
+		let mut moved = BTreeSet::new();
+		for (user, mark) in from {
+			let held = self.table.entry(user.clone()).or_insert(0);
+			if *mark > *held {
+				*held = *mark;
+				moved.insert(user.clone());
+			}
+		}
+		moved
+	}
+}
+
+fn mtime_secs(path: &Path) -> u64 {
+	fs::metadata(path)
+		.and_then(|m| m.modified())
+		.ok()
+		.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+		.map(|d| d.as_secs())
+		.unwrap_or(0)
+}
+
+/// What a locked read of the revocation file found.
+#[derive(Debug)]
+pub enum Found {
+	/// Today's shape.
+	Counted(Revoked),
+	/// The shape from before the counter, seeded — a write puts it into
+	/// today's shape.
+	Bare(Revoked),
+	/// Never written here.
+	Absent,
+	/// Present and provably not a table. Its mtime rides along as the
+	/// floor a rewrite continues the counter from, for the same reason a
+	/// bare table is seeded.
+	Corrupt { why: String, seed: u64 },
+}
+
+/// **The one read-modify-write on the revocation file**, under an
+/// exclusive `flock` on `<file>.lock` beside it.
+///
+/// Auth's boot fold, its publish, and the gossip absorb all edit the same
+/// file from whichever process holds them — the one binary and the CLI,
+/// or a split deployment's several — and each used to read, max, and
+/// write with nothing between: an absorb landing between a boot's read
+/// and its write lost its mark until the next carry (P3/P4). The lock is
+/// held from the read to the rename. Readers (`auth::revoke::reload`,
+/// every request) take no lock: the write is a rename, so they see one
+/// whole table or the other.
+pub struct RevokedEdit {
+	_lock: fs::File,
+	path: PathBuf,
+	/// What the file said under the lock, before this edit.
+	pub found: Found,
+}
+
+impl RevokedEdit {
+	/// Takes the lock on [`REVOKED_PATH`] and reads it.
+	pub fn open() -> io::Result<Self> { Self::open_at(Path::new(REVOKED_PATH.as_str())) }
+
+	/// Takes the lock beside `path` and reads. `Err` is a file that is
+	/// there and cannot be read — and then nothing may be written over it,
+	/// because the bytes may be a perfect table that is merely not this
+	/// process's to read, and a rename would drop what gossip carried in.
+	pub fn open_at(path: &Path) -> io::Result<Self> {
+		if let Some(parent) = path.parent() {
+			fs::create_dir_all(parent)?;
+		}
+		let lock = fs::OpenOptions::new()
+			.create(true)
+			.truncate(false)
+			.write(true)
+			.open(lock_path(path))?;
+		lock.lock()?;
+		let found = match fs::read(path) {
+			Ok(bytes) => match Revoked::parse(&bytes, mtime_secs(path)) {
+				Ok((table, true)) => Found::Counted(table),
+				Ok((table, false)) => Found::Bare(table),
+				Err(err) => Found::Corrupt {
+					why: err.to_string(),
+					seed: mtime_secs(path),
+				},
+			},
+			Err(err) if err.kind() == io::ErrorKind::NotFound => Found::Absent,
+			Err(err) => return Err(err),
+		};
+		Ok(Self {
+			_lock: lock,
+			path: path.to_path_buf(),
+			found,
+		})
+	}
+
+	/// The table as found — empty where there is none to keep.
+	pub fn table(&self) -> BTreeMap<String, u64> {
+		match &self.found {
+			Found::Counted(v) | Found::Bare(v) => v.table.clone(),
+			Found::Absent | Found::Corrupt { .. } => BTreeMap::new(),
+		}
+	}
+
+	/// The counter every write continues from.
+	pub fn counter(&self) -> u64 {
+		match &self.found {
+			Found::Counted(v) | Found::Bare(v) => v.counter,
+			Found::Absent => 0,
+			Found::Corrupt { seed, .. } => *seed,
+		}
+	}
+
+	/// Is the file already in today's shape, holding exactly `table`? Then
+	/// a write would only churn the counter — and every carrier's slot with
+	/// it.
+	pub fn holds(&self, table: &BTreeMap<String, u64>) -> bool {
+		matches!(&self.found, Found::Counted(v) if v.table == *table)
+	}
+
+	/// Writes `table` with the counter moved past what was held: every
+	/// write that changes the table is a new register. Atomic —
+	/// tmp-then-rename. The counter written.
+	pub fn write(self, table: BTreeMap<String, u64>) -> io::Result<u64> {
+		let counter = self.counter() + 1;
+		self.write_at(counter, table)?;
+		Ok(counter)
+	}
+
+	/// Writes with the counter given — the absorb's `max(held, carried)`,
+	/// which must **not** bump: the carried number *is* the register.
+	pub fn write_at(self, counter: u64, table: BTreeMap<String, u64>) -> io::Result<()> {
+		let text = serde_json::to_string(&Revoked { counter, table })
+			.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+		let tmp = self.path.with_extension("tmp");
+		fs::write(&tmp, text.as_bytes())?;
+		fs::rename(&tmp, &self.path)
+	}
+}
+
+fn lock_path(path: &Path) -> PathBuf { path.with_extension("lock") }
+
 // ── the revocation watermark, as a register ─────────────────────────────
 
 /// **Auth's per-user revocation watermark, signed by the pen.**
@@ -93,22 +310,29 @@ lazy_static! {
 #[serde(default)]
 pub struct SignedWatermark {
 	pub table: BTreeMap<String, u64>,
-	/// When the pen published this table — the register's counter. The
-	/// file's mtime at signing, so an unchanged table re-signs identically
-	/// often and never churns a carrier's slot.
-	pub secs: u64,
+	/// The register's counter — [`Revoked::counter`] as the pen held it
+	/// when it signed. Bumped by the pen on every change and never by the
+	/// clock, so a same-second rewrite or a step-back still orders
+	/// (FED-10). An unchanged table re-signs with the same number, so it
+	/// hands out identical bytes and never churns a carrier's slot.
+	///
+	/// On the wire this was `secs` — the file's mtime — and the alias keeps
+	/// a watermark an older pen signed verifying: the bytes under the
+	/// signature are the same eight, whatever the field was called.
+	#[serde(alias = "secs")]
+	pub counter: u64,
 	/// The signing node key, hex.
 	pub node: String,
 	pub sig: String,
 }
 
 impl SignedWatermark {
-	/// `talebox-watermark-v1 ‖ secs ‖ (user ‖ mark)*` — the table in its
+	/// `talebox-watermark-v1 ‖ counter ‖ (user ‖ mark)*` — the table in its
 	/// BTreeMap order, so both ends serialize the same bytes.
 	pub fn signing_payload(&self) -> Vec<u8> {
 		let mut out = Vec::with_capacity(WATERMARK_DOMAIN.len() + 16 * self.table.len());
 		out.extend_from_slice(WATERMARK_DOMAIN);
-		out.extend_from_slice(&self.secs.to_le_bytes());
+		out.extend_from_slice(&self.counter.to_le_bytes());
 		for (user, mark) in &self.table {
 			out.extend_from_slice(&(user.len() as u32).to_le_bytes());
 			out.extend_from_slice(user.as_bytes());
@@ -117,11 +341,11 @@ impl SignedWatermark {
 		out
 	}
 
-	/// Signs `table` as of `secs` with this box's node key.
-	pub fn sign(key: &SigningKey, table: BTreeMap<String, u64>, secs: u64) -> Self {
+	/// Signs `table` at register `counter` with this box's node key.
+	pub fn sign(key: &SigningKey, table: BTreeMap<String, u64>, counter: u64) -> Self {
 		let mut signed = Self {
 			table,
-			secs,
+			counter,
 			node: hex::encode(key.verifying_key().to_bytes()),
 			sig: String::new(),
 		};
@@ -172,34 +396,23 @@ fn node_key() -> Option<&'static SigningKey> {
 }
 
 /// The watermark this box may hand a carrier: signed fresh where this box
-/// is the pen (stamped with the file's mtime, so an unchanged table hands
-/// out identical bytes), and the last verified copy verbatim everywhere
-/// else.
+/// is the pen (at the file's own counter, so an unchanged table hands out
+/// identical bytes), and the last verified copy verbatim everywhere else.
 pub fn watermark_handout() -> Option<SignedWatermark> {
 	if i_hold_auth_pen() {
 		let key = node_key()?;
-		let path = Path::new(REVOKED_PATH.as_str());
-		let table: BTreeMap<String, u64> = fs::read(path)
-			.ok()
-			.and_then(|bytes| serde_json::from_slice(&bytes).ok())
-			.unwrap_or_default();
-		if table.is_empty() {
+		let revoked = Revoked::read(Path::new(REVOKED_PATH.as_str())).ok()?;
+		if revoked.table.is_empty() {
 			return None;
 		}
-		let secs = fs::metadata(path)
-			.and_then(|m| m.modified())
-			.ok()
-			.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-			.map(|d| d.as_secs())
-			.unwrap_or_else(get_secs);
-		return Some(SignedWatermark::sign(key, table, secs));
+		return Some(SignedWatermark::sign(key, revoked.table, revoked.counter));
 	}
 	serde_json::from_slice(&fs::read(REVOKED_CARRY_PATH.as_str()).ok()?).ok()
 }
 
 /// **A watermark off an edge.** Verified against auth's pen, kept verbatim
 /// for onward carry if newer, and max-merged into the `revoked.json` every
-/// slepau on this box reads. Returns whether anything advanced.
+/// slepau on this box reads. Returns whether anybody's mark advanced.
 pub fn absorb_watermark(signed: &SignedWatermark) -> bool {
 	let Some(pen) = auth_pen() else {
 		// No doc, no pen, no anchor: a solo box takes nobody's word on who
@@ -217,48 +430,83 @@ pub fn absorb_watermark(signed: &SignedWatermark) -> bool {
 		// Our file is the original; a carried copy of it is never news here.
 		return false;
 	}
-	let held: SignedWatermark = fs::read(REVOKED_CARRY_PATH.as_str())
+	let moved = absorb_verified(
+		signed,
+		Path::new(REVOKED_CARRY_PATH.as_str()),
+		Path::new(REVOKED_PATH.as_str()),
+	);
+	if moved.is_empty() {
+		return false;
+	}
+	info!(
+		"[gossip] The revocation watermark advanced to {} off a carried copy; {} \
+		 member(s) moved on it.",
+		signed.counter,
+		moved.len()
+	);
+	// A freshly-revoked member's sockets close now, on this box, rather
+	// than on the next validity check — and only theirs.
+	crate::node::close_sessions(moved.into_iter().collect());
+	true
+}
+
+/// The file half of [`absorb_watermark`], after the signature: is this
+/// newer than the copy at `carry`, and what in its table advances the
+/// file at `revoked`. Split from the trust half so the ordering rule can
+/// be pinned without a placement doc in the process.
+///
+/// Newer means **a higher counter**, nothing else. The carry is the last
+/// handout this box verified; the file's own counter takes the max, so
+/// this box would hand out something at least as new if the pen came to
+/// it. The users whose mark moved — empty for a replay, a stale copy, or
+/// a fresh copy of the same table.
+pub(crate) fn absorb_verified(
+	signed: &SignedWatermark,
+	carry: &Path,
+	revoked: &Path,
+) -> BTreeSet<String> {
+	let held: SignedWatermark = fs::read(carry)
 		.ok()
 		.and_then(|bytes| serde_json::from_slice(&bytes).ok())
 		.unwrap_or_default();
-	if signed.secs <= held.secs {
-		return false;
+	if signed.counter <= held.counter {
+		return BTreeSet::new();
 	}
 	// Keep the envelope verbatim (what we hand the next pocket)…
 	if let Ok(text) = serde_json::to_string(signed) {
-		write_atomic(Path::new(REVOKED_CARRY_PATH.as_str()), text.as_bytes());
+		write_atomic(carry, text.as_bytes());
 	}
-	// …and merge the table, max-wise, into the file `authenticate` reads.
-	// Max-merge is what makes a replay free and a rewind unrepresentable.
-	let path = Path::new(REVOKED_PATH.as_str());
-	let mut table: BTreeMap<String, u64> = fs::read(path)
-		.ok()
-		.and_then(|bytes| serde_json::from_slice(&bytes).ok())
-		.unwrap_or_default();
-	let mut moved: std::collections::HashSet<String> = Default::default();
-	for (user, mark) in &signed.table {
-		let held = table.entry(user.clone()).or_insert(0);
-		if *mark > *held {
-			*held = *mark;
-			moved.insert(user.clone());
-		}
-	}
-	if !moved.is_empty() {
-		if let Ok(text) = serde_json::to_string(&table) {
-			write_atomic(path, text.as_bytes());
-		}
-		info!(
-			"[gossip] The revocation watermark advanced to {} off a carried copy; \
-			 {} member(s) moved on it.",
-			signed.secs,
-			moved.len()
+	// …and fold the table into the file `authenticate` reads, under the
+	// lock every writer of it takes.
+	let edit = match RevokedEdit::open_at(revoked) {
+		Ok(edit) => edit,
+		Err(err) => {
+			// Present and unreadable: not ours to write over — see
+			// `RevokedEdit::open_at`. The carry is kept, so the next pocket
+			// still gets the newest copy.
+			error!("[gossip] Reading {revoked:?}: {err}; the carried marks wait for a human.");
+			return BTreeSet::new();
+		},
+	};
+	if let Found::Corrupt { why, .. } = &edit.found {
+		error!(
+			"[gossip] Parsing {revoked:?}: {why}. Writing it again from the carried copy."
 		);
-		// A freshly-revoked member's sockets close now, on this box, rather
-		// than on the next validity check — and only theirs.
-		crate::node::close_sessions(moved);
-		return true;
 	}
-	false
+	let mut table = Revoked {
+		counter: edit.counter().max(signed.counter),
+		table: edit.table(),
+	};
+	let moved = table.fold(&signed.table);
+	if moved.is_empty() && table.counter == edit.counter() && edit.holds(&table.table) {
+		// A fresh copy of what is already here, in today's shape: nothing
+		// to write, and a rewrite would only make every reader re-parse.
+		return moved;
+	}
+	if let Err(err) = edit.write_at(table.counter, table.table) {
+		error!("[gossip] Writing {revoked:?}: {err}");
+	}
+	moved
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) {
@@ -280,6 +528,26 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
 pub trait Gossip: Send + Sync {
 	fn take_doc(&self, from: &str, signed: &SignedDoc) -> bool;
 	fn take_head(&self, from: &str, signed: &SignedHead) -> bool;
+
+	/// **Hands a doc to one named node and waits for its word** — the fence
+	/// a flip needs before the new owner may open. `Ok` is the old owner's
+	/// own sentence about the epoch it ended up on; `Err` is why there is
+	/// no such evidence (no address, nobody answered, the frame went out
+	/// into silence), and a ceremony that takes it as a fence has two pens
+	/// on one page (FED-4b). When `name` is this box, the node takes the
+	/// doc in-process — the same accept, the same session close, the same
+	/// demotion a doc off the wire gets — and answers in kind.
+	///
+	/// On this trait rather than a sibling, deliberately: the node's
+	/// accepts and its deliveries are the two ends of one wire, the plane
+	/// already has exactly one registry for it, and a second registry would
+	/// be a second place to forget (`Intake::canon` made the same call).
+	fn fence_owner<'a>(
+		&'a self,
+		name: &'a str,
+		doc: &'a Doc,
+		signed: &'a SignedDoc,
+	) -> std::pin::Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 }
 
 /// **What answers a mint-request** — registered by auth, asked by
@@ -575,8 +843,180 @@ mod tests {
 		bent.table.insert("nina".into(), 0);
 		assert!(!bent.verified_by(&pen.verifying_key().to_bytes()));
 		let mut later = signed.clone();
-		later.secs = 43;
+		later.counter = 43;
 		assert!(!later.verified_by(&pen.verifying_key().to_bytes()));
+	}
+
+	/// A watermark an older pen signed named the register `secs` and put
+	/// the file's mtime in it. The same eight bytes sit under the
+	/// signature, so it still verifies here — and orders, as the number it
+	/// is.
+	#[test]
+	fn a_watermark_signed_under_the_old_field_name_still_verifies() {
+		let pen = key(1);
+		let table = BTreeMap::from([("nina".to_string(), 1_700_000_000u64)]);
+		let old = serde_json::to_string(&SignedWatermark::sign(&pen, table, 1_700_000_042))
+			.unwrap()
+			.replace("\"counter\"", "\"secs\"");
+		assert!(old.contains("\"secs\""), "{old}");
+		let parsed: SignedWatermark = serde_json::from_str(&old).unwrap();
+		assert_eq!(parsed.counter, 1_700_000_042);
+		assert!(parsed.verified_by(&pen.verifying_key().to_bytes()));
+	}
+
+	// ── the file, and its counter ──────────────────────────────────
+
+	fn scratch(test: &str) -> crate::test_env::TmpDir {
+		crate::test_env::TmpDir::new("common_gossip", test)
+	}
+
+	fn table(marks: &[(&str, u64)]) -> BTreeMap<String, u64> {
+		marks.iter().map(|(u, m)| ((*u).to_string(), *m)).collect()
+	}
+
+	/// The shape every box wrote before the counter: a bare table. It
+	/// reads, and its counter is what the old pen would have handed out —
+	/// the file's mtime — so the first counted write lands above every
+	/// peer's held copy rather than at 1, which every peer would refuse
+	/// forever.
+	#[test]
+	fn a_bare_table_reads_with_its_mtime_as_the_counter() {
+		let dir = scratch("bare");
+		let path = dir.join("revoked.json");
+		fs::write(&path, r#"{"nina": 1700000000}"#).unwrap();
+		let mtime = mtime_secs(&path);
+		assert!(mtime > 0);
+		let read = Revoked::read(&path).unwrap();
+		assert_eq!(read.table, table(&[("nina", 1_700_000_000)]));
+		assert_eq!(read.counter, mtime, "seeded from the mtime, once");
+
+		let edit = RevokedEdit::open_at(&path).unwrap();
+		assert!(matches!(edit.found, Found::Bare(_)));
+		let counter = edit.write(read.table.clone()).unwrap();
+		assert_eq!(
+			counter,
+			mtime + 1,
+			"the first counted write is above the seed"
+		);
+		let edit = RevokedEdit::open_at(&path).unwrap();
+		assert!(matches!(&edit.found, Found::Counted(v) if v.counter == mtime + 1));
+	}
+
+	/// **Two writes in one second are two registers.** Ordered by the
+	/// mtime they were one, and the newest revocation never left the pen
+	/// (FED-10).
+	#[test]
+	fn a_rewrite_in_the_same_second_still_advances_the_counter() {
+		let dir = scratch("same_second");
+		let path = dir.join("revoked.json");
+		let first = RevokedEdit::open_at(&path)
+			.unwrap()
+			.write(table(&[("nina", 1)]))
+			.unwrap();
+		let second = RevokedEdit::open_at(&path)
+			.unwrap()
+			.write(table(&[("nina", 1), ("olu", 2)]))
+			.unwrap();
+		assert_eq!(second, first + 1);
+		assert_eq!(Revoked::read(&path).unwrap().counter, second);
+	}
+
+	/// …and a clock that stepped back has no say either: the counter is in
+	/// the body, so a file whose mtime went *backwards* still moves forward.
+	#[test]
+	fn a_clock_step_back_never_rewinds_the_counter() {
+		let dir = scratch("step_back");
+		let path = dir.join("revoked.json");
+		let before = RevokedEdit::open_at(&path)
+			.unwrap()
+			.write(table(&[("nina", 1)]))
+			.unwrap();
+		fs::File::options()
+			.write(true)
+			.open(&path)
+			.unwrap()
+			.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+			.unwrap();
+		let after = RevokedEdit::open_at(&path)
+			.unwrap()
+			.write(table(&[("nina", 2)]))
+			.unwrap();
+		assert_eq!(after, before + 1);
+	}
+
+	/// **The peer orders a carried watermark by its counter**, and by
+	/// nothing else: the copy it holds is what an older pen handed out
+	/// (under the old field name, mtime-valued), and the pen's next
+	/// register — one above, in the same second or after a step-back —
+	/// absorbs. The same copy again, or a stale one, does not.
+	#[test]
+	fn a_carried_watermark_is_ordered_by_its_counter_not_its_second() {
+		let dir = scratch("ordered");
+		let (carry, revoked) = (dir.join("revoked.carry.json"), dir.join("revoked.json"));
+		let pen = key(1);
+		let held = 1_700_000_000u64; // the old scheme's last handout: an mtime
+		let old =
+			serde_json::to_string(&SignedWatermark::sign(&pen, table(&[("nina", 10)]), held))
+				.unwrap()
+				.replace("\"counter\"", "\"secs\"");
+		fs::write(&carry, old).unwrap();
+		fs::write(
+			&revoked,
+			serde_json::to_string(&Revoked {
+				counter: held,
+				table: table(&[("nina", 10)]),
+			})
+			.unwrap(),
+		)
+		.unwrap();
+
+		// The pen re-signed within the same second it last did: one register up.
+		let next = SignedWatermark::sign(&pen, table(&[("nina", 10), ("olu", 11)]), held + 1);
+		let moved = absorb_verified(&next, &carry, &revoked);
+		assert_eq!(moved, BTreeSet::from(["olu".to_string()]));
+		let file = Revoked::read(&revoked).unwrap();
+		assert_eq!(file.table, table(&[("nina", 10), ("olu", 11)]));
+		assert_eq!(file.counter, held + 1, "the file's counter took the max");
+		let kept: SignedWatermark =
+			serde_json::from_slice(&fs::read(&carry).unwrap()).unwrap();
+		assert_eq!(kept, next, "kept verbatim for the next pocket");
+
+		// A replay is free, and a stale copy is nothing.
+		assert!(absorb_verified(&next, &carry, &revoked).is_empty());
+		let stale = SignedWatermark::sign(&pen, table(&[("nina", 10), ("ada", 99)]), held);
+		assert!(absorb_verified(&stale, &carry, &revoked).is_empty());
+		assert_eq!(Revoked::read(&revoked).unwrap().table.get("ada"), None);
+	}
+
+	/// The edit is one critical section from read to rename, across
+	/// processes: a second writer waits for the first to let go.
+	#[test]
+	fn two_writers_on_the_revocation_file_take_turns() {
+		let dir = scratch("lock");
+		let path = dir.join("revoked.json");
+		let first = RevokedEdit::open_at(&path).unwrap();
+		let (tx, rx) = std::sync::mpsc::channel();
+		let second = std::thread::spawn({
+			let path = path.clone();
+			move || {
+				let edit = RevokedEdit::open_at(&path).unwrap();
+				tx.send(()).unwrap();
+				edit.write(table(&[("olu", 2)])).unwrap()
+			}
+		});
+		assert!(
+			rx.recv_timeout(std::time::Duration::from_millis(300))
+				.is_err(),
+			"the second writer got in while the first held the lock"
+		);
+		first.write(table(&[("nina", 1)])).unwrap();
+		rx.recv_timeout(std::time::Duration::from_secs(5))
+			.expect("the second writer gets in once the first lets go");
+		assert_eq!(
+			second.join().unwrap(),
+			2,
+			"and continues the counter the first wrote"
+		);
 	}
 
 	#[test]

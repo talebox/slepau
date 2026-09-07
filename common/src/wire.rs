@@ -243,8 +243,11 @@ impl From<&ScrubResult> for ScrubSummary {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Ping {
-	/// Wires crossed. Sent at `0`, accepted only at `0`. See
-	/// [`WireHandle::deliver_ping`] for why one hop is the whole rule.
+	/// Wires crossed. Sent at `0`, accepted only at `0`, and counted up on
+	/// delivery: the local [`ResourceMessage`] a delivered ping becomes
+	/// carries `hops: 1`, and [`WireHandle::broadcast_ping_from`] refuses
+	/// to put such a message back on the wire — whichever handle sees it.
+	/// See [`WireHandle::deliver_ping`] for why one hop is the whole rule.
 	pub hops: u8,
 	/// Whose fanout this came off, and whose it lands on — one of
 	/// [`crate::conf::SERVICES`].
@@ -268,7 +271,10 @@ pub struct Ping {
 impl From<&ResourceMessage> for Ping {
 	fn from(m: &ResourceMessage) -> Self {
 		Self {
-			hops: 0,
+			// Carried, not reset: a message that crossed once must say so on
+			// the way out, so the far side refuses it even if the handle that
+			// built this ping never saw it delivered.
+			hops: m.hops,
 			service: String::new(),
 			message: m.message.clone(),
 			users: m.users.clone(),
@@ -290,12 +296,14 @@ impl Ping {
 impl From<Ping> for ResourceMessage {
 	/// A fresh local `id`: this message is new *here*, and the local
 	/// echo-suppression in [`crate::socket::SocketCtx`] keys on ids this
-	/// process minted.
+	/// process minted. The hop count is one more than the ping's: this is
+	/// the increment, and there is exactly one, at delivery.
 	fn from(p: Ping) -> Self {
 		Self {
 			users: p.users,
 			close_for_users: p.close_for_users,
 			message: p.message,
+			hops: p.hops.saturating_add(1),
 			..Default::default()
 		}
 	}
@@ -650,13 +658,19 @@ impl WireHandle {
 	/// local [`ResourceSender`] to decide what to fan out, and a delivered
 	/// ping appears on that channel like any other broadcast; without this,
 	/// two nodes would trade the same ping until one of them fell over.
-	/// [`Ping::hops`] is the belt to this pair of braces: it catches the
-	/// case where the echo took a path this handle never saw.
+	/// [`ResourceMessage::hops`] is the belt to this pair of braces: the
+	/// braces live on *this* handle's delivered-id set, the belt on the
+	/// message itself, so an echo that reaches a handle that never saw the
+	/// delivery — the two-handle mistake — is still refused. The ceiling is
+	/// one: a message is born at `0`, delivered at `1`, and never sent at
+	/// `1`.
 	///
 	/// `service` rides along so the far side knows which fanout to apply it
 	/// to; see [`Ping::service`].
 	pub fn broadcast_ping_from(&self, service: &str, m: &ResourceMessage) -> bool {
-		if self.0.delivered.write().unwrap().forget(m.id) {
+		// The braces first, so the remembered id is spent either way.
+		let echo = self.0.delivered.write().unwrap().forget(m.id);
+		if echo || m.hops > 0 {
 			return false;
 		}
 		self.send(Wire::Ping(Ping::of(service, m)))

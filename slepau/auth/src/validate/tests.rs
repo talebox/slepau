@@ -410,8 +410,43 @@ async fn a_revoked_token_is_public_before_its_shape_is_read() {
 }
 
 /// The table as every other slepau on the box reads it.
-fn revoked_on_disk() -> std::collections::BTreeMap<String, u64> {
-	serde_json::from_slice(&std::fs::read(revoke::REVOKED_PATH.as_str()).unwrap()).unwrap()
+fn revoked_on_disk() -> std::collections::BTreeMap<String, u64> { on_disk().table }
+
+/// The whole file, counter included.
+fn on_disk() -> common::gossip::Revoked {
+	common::gossip::Revoked::read(std::path::Path::new(revoke::REVOKED_PATH.as_str()))
+		.unwrap()
+}
+
+/// **Every write that changes the table is a new register**, whatever the
+/// clock says — two in one second included — and a boot fold that moves
+/// nothing is not one, so a restart never churns every carrier's slot
+/// (FED-10).
+#[tokio::test]
+async fn a_publish_in_the_same_second_is_a_new_register_and_an_idle_boot_is_not() {
+	let _guard = test_env::revoked_guard();
+	let mark = get_secs() - 60;
+
+	revoke::publish([("grandma".to_owned(), mark)].into());
+	let first = on_disk().counter;
+	revoke::publish([("grandma".to_owned(), mark), ("john12".to_owned(), mark)].into());
+	assert_eq!(on_disk().counter, first + 1, "one second, two registers");
+
+	// Boot, with nothing the file didn't already know: the register stays.
+	revoke::merge([("grandma".to_owned(), mark - 100)].into());
+	assert_eq!(on_disk().counter, first + 1, "a fold that moved nothing");
+	assert_eq!(
+		revoked_on_disk().get("grandma"),
+		Some(&mark),
+		"and moved nothing"
+	);
+
+	// …and one that does move a mark is a register like any other.
+	revoke::merge([("grandma".to_owned(), mark + 1)].into());
+	assert_eq!(on_disk().counter, first + 2);
+	assert_eq!(revoked_on_disk().get("grandma"), Some(&(mark + 1)));
+
+	revoke::publish(Default::default());
 }
 
 /// Puts a readable, empty table back when the test ends, panicked or not:
@@ -612,4 +647,67 @@ async fn a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db() {
 	std::fs::remove_dir(path).unwrap();
 	revoke::publish(Default::default());
 	assert_eq!(resolve(Some(&old)).await.user, "grandma");
+}
+
+/// **A file that comes back readable is read again.** The reload is keyed
+/// on the file's stat so an unchanged file costs one `stat` a second and
+/// no parse — but a `chmod` (or a restore that swaps the inode and keeps
+/// the timestamp) changes only the *ctime*, and a stamp taken off the
+/// mtime alone would never re-read: the box would keep refusing a table
+/// the file no longer holds, or keep admitting one it now does (FED-10).
+///
+/// Deterministic and root-safe: a directory stands in for the unreadable
+/// stretch, and the file that replaces it is given the directory's exact
+/// mtime before it is renamed into place, so the only thing that moves is
+/// the ctime.
+#[tokio::test]
+async fn a_file_that_comes_back_readable_under_the_same_mtime_is_read_again() {
+	let _guard = test_env::revoked_guard();
+	let _tidy = Tidy;
+	let path = revoke::REVOKED_PATH.as_str();
+	let mark = get_secs() - 60;
+
+	revoke::publish([("grandma".to_owned(), mark)].into());
+	assert_eq!(revoke::revoked_at("grandma"), mark);
+
+	// The unreadable stretch, stamped: the cache remembers this stat.
+	std::fs::remove_file(path).unwrap();
+	std::fs::create_dir(path).unwrap();
+	revoke::refresh();
+	assert_eq!(
+		revoke::revoked_at("grandma"),
+		mark,
+		"kept in force meanwhile"
+	);
+	let stamped = std::fs::metadata(path).unwrap().modified().unwrap();
+
+	// Readable again, under the very same mtime: nobody is revoked now.
+	std::fs::remove_dir(path).unwrap();
+	let tmp = format!("{path}.swap");
+	std::fs::write(&tmp, "{}").unwrap();
+	std::fs::File::options()
+		.write(true)
+		.open(&tmp)
+		.unwrap()
+		.set_modified(stamped)
+		.unwrap();
+	std::fs::rename(&tmp, path).unwrap();
+	assert_eq!(
+		std::fs::metadata(path).unwrap().modified().unwrap(),
+		stamped,
+		"the swap kept the mtime, so only the ctime says anything changed"
+	);
+
+	// Past the once-a-second throttle, without forcing: the ordinary path
+	// is the one that has to notice.
+	let second = get_secs();
+	while get_secs() == second {
+		std::thread::sleep(std::time::Duration::from_millis(20));
+	}
+	assert_eq!(
+		revoke::revoked_at("grandma"),
+		0,
+		"the file came back and says nobody is revoked; a stamp keyed on the \
+		 mtime alone would never have read it"
+	);
 }

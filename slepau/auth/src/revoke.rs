@@ -16,7 +16,6 @@
 use std::{
 	collections::{BTreeMap, HashMap},
 	fs,
-	path::Path,
 	sync::RwLock,
 	time::SystemTime,
 };
@@ -29,9 +28,14 @@ use std::{
 /// never had one behaves exactly as it did before.
 ///
 /// Owned by `common::gossip` since D5, because the gossip plane max-merges
-/// a carried watermark into the same file — one path, defined once.
+/// a carried watermark into the same file — one path, defined once. Every
+/// write to it, here and there, is a [`common::gossip::RevokedEdit`]: one
+/// lock, one read-modify-write, and the register's counter in the body.
 pub use common::gossip::REVOKED_PATH;
-use common::utils::get_secs;
+use common::{
+	gossip::{Found, Revoked, RevokedEdit},
+	utils::get_secs,
+};
 use lazy_static::lazy_static;
 use log::error;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -46,12 +50,39 @@ struct Cache {
 	/// The stat the last reload acted on — `None` for a file that isn't
 	/// there — so an unchanged file isn't re-read, and one that can't be
 	/// read is complained about once per change rather than once a second.
-	mtime: Option<SystemTime>,
+	stamp: Option<Stamp>,
 	/// Whether a table has ever been read off the file. What tells a box
 	/// that never had one (nothing revoked, honestly and quietly) from a
 	/// file that went missing under a table already in force.
 	loaded: bool,
 	table: HashMap<String, u64>,
+}
+
+/// A file's stat, as far as "did it change" goes.
+///
+/// The mtime alone is not it: a `chmod`, or a restore that swaps the inode
+/// and keeps the timestamp, moves only the *ctime* — and that is exactly
+/// the change that turns a file this process couldn't read into one it
+/// can. Keyed on the mtime alone, a failed read was retried only on the
+/// next *content* change, which for a permissions problem is never
+/// (FED-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+	modified: SystemTime,
+	#[cfg(unix)]
+	changed: (i64, i64),
+}
+
+fn stamp(path: &str) -> Option<Stamp> {
+	let meta = fs::metadata(path).ok()?;
+	Some(Stamp {
+		modified: meta.modified().ok()?,
+		#[cfg(unix)]
+		changed: {
+			use std::os::unix::fs::MetadataExt;
+			(meta.ctime(), meta.ctime_nsec())
+		},
+	})
 }
 
 lazy_static! {
@@ -76,18 +107,21 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 	cache.checked = now;
 	let path = REVOKED_PATH.as_str();
 
-	let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
-	if !force && mtime == cache.mtime {
+	let stamp = stamp(path);
+	if !force && stamp == cache.stamp {
 		return;
 	}
 	// Stamped before the read, whichever way it goes, so a file that can't
-	// be read is complained about once per change and retried on the next.
-	cache.mtime = mtime;
+	// be read is complained about once per change and retried on the next
+	// — where a change is anything the ctime notices, a `chmod` included.
+	cache.stamp = stamp;
 
 	match fs::read(path) {
-		Ok(bytes) => match serde_json::from_slice::<HashMap<String, u64>>(&bytes) {
-			Ok(table) => {
-				cache.table = table;
+		// Either shape the file has ever had; the counter is the writers'
+		// business, a reader wants the table.
+		Ok(bytes) => match Revoked::parse(&bytes, 0) {
+			Ok((revoked, _)) => {
+				cache.table = revoked.table.into_iter().collect();
 				cache.loaded = true;
 			},
 			Err(err) => error!("Parsing {path}: {err}; {}.", kept(&cache.table)),
@@ -158,22 +192,20 @@ pub fn still_valid(claims: &UserClaims) -> Box<dyn Fn() -> bool + Send + Sync> {
 	Box::new(move || accepts(&user, &iat))
 }
 
-/// Writes the table out, tmp-then-rename like `common::init::save_db`, and
-/// makes this process see it immediately.
+/// Writes the table out — one [`RevokedEdit`], under the lock every writer
+/// of the file takes, with the register's counter moved on — and makes
+/// this process see it immediately.
 ///
-/// Replaces the file: what a revoke does, on the pen, where the DB is the
+/// Replaces the table: what a revoke does, on the pen, where the DB is the
 /// whole truth. Boot folds instead — [`merge`].
 ///
 /// Best-effort: a watermark we failed to write is logged, never propagated,
-/// because the caller has already revoked in the DB.
+/// because the caller has already revoked in the DB. A file that is there
+/// and can't be read is one of those failures — see [`RevokedEdit`] for
+/// why nothing is renamed over it.
 pub fn publish(table: BTreeMap<String, u64>) {
 	let path = REVOKED_PATH.as_str();
-	if let Some(parent) = Path::new(path).parent() {
-		fs::create_dir_all(parent).ok();
-	}
-	let tmp = format!("{path}.tmp");
-	let data = serde_json::to_string(&table).unwrap();
-	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, path)) {
+	if let Err(err) = RevokedEdit::open().and_then(|edit| edit.write(table)) {
 		error!("Writing {path}: {err}");
 		return;
 	}
@@ -190,20 +222,15 @@ pub fn publish(table: BTreeMap<String, u64>) {
 /// boot un-revoked whoever gossip alone had refused, until the pen signed
 /// a newer watermark. Max is the fold because a mark only ever advances:
 /// the file's copy and the DB's can disagree only by one being behind.
+///
+/// Read, fold and write happen under the file's lock, so an absorb landing
+/// in between can no longer lose its mark until the next carry — and a
+/// fold that moves nothing writes nothing, so a boot is not a new
+/// register for every carrier to pick up.
 pub fn merge(table: BTreeMap<String, u64>) {
 	let path = REVOKED_PATH.as_str();
-	let mut merged: BTreeMap<String, u64> = match fs::read(path) {
-		Ok(bytes) => match serde_json::from_slice(&bytes) {
-			Ok(held) => held,
-			// Corrupt bytes are provably not a table — nothing in them is
-			// kept by keeping them — and the DB's own marks are the repair.
-			Err(err) => {
-				error!("Parsing {path}: {err}. Writing it again from what the DB knows.");
-				Default::default()
-			},
-		},
-		// A box that never had one starts from the DB alone.
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Default::default(),
+	let edit = match RevokedEdit::open() {
+		Ok(edit) => edit,
 		Err(err) => {
 			// Present and unreadable: the bytes may be perfect and merely not
 			// ours to read, and a rename over them would drop the marks gossip
@@ -218,16 +245,28 @@ pub fn merge(table: BTreeMap<String, u64>) {
 				let held = cache.table.entry(user).or_insert(0);
 				*held = (*held).max(mark);
 			}
-			// Said once: the next stat finds the same file and doesn't re-read.
-			cache.mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+			// Said once: the next stat finds the same file and doesn't re-read
+			// — until something about it changes, a `chmod` included.
+			cache.stamp = stamp(path);
 			return;
 		},
 	};
-	// FED-10: the same max-fold as `common::gossip::absorb_watermark`'s;
-	// one helper in `common` once the counter rewrite lands.
-	for (user, mark) in table {
-		let held = merged.entry(user).or_insert(0);
-		*held = (*held).max(mark);
+	if let Found::Corrupt { why, .. } = &edit.found {
+		// Corrupt bytes are provably not a table — nothing in them is kept
+		// by keeping them — and the DB's own marks are the repair.
+		error!("Parsing {path}: {why}. Writing it again from what the DB knows.");
 	}
-	publish(merged);
+	let mut merged = Revoked {
+		counter: 0,
+		table: edit.table(),
+	};
+	let moved = merged.fold(&table);
+	if !(moved.is_empty() && edit.holds(&merged.table)) {
+		if let Err(err) = edit.write(merged.table) {
+			error!("Writing {path}: {err}");
+			return;
+		}
+	}
+	let mut cache = CACHE.write().unwrap();
+	reload(&mut cache, get_secs(), true);
 }

@@ -106,6 +106,30 @@ fn a_ping_that_already_crossed_a_wire_is_refused_outright() {
 	assert!(local.try_recv().is_err(), "and nothing reached the clients");
 }
 
+/// **The belt has to hold where the braces don't.** The delivered-id set
+/// lives on one handle; a ping that came off the wire and reaches a
+/// *different* handle — the two-handle mistake `Node::at` takes the handle
+/// as an argument to prevent — is the echo the braces never saw. The hop
+/// count on the local message is what stops it there (FED-10).
+#[test]
+fn a_delivered_ping_never_goes_back_out_past_a_handle_that_never_saw_it() {
+	let wire = WireHandle::new();
+	let tx_resource: ResourceSender = broadcast::channel(8).0;
+	let mut local = tx_resource.subscribe();
+	assert!(wire.deliver_ping(Ping::from(&ResourceMessage::from("chunks")), &tx_resource));
+	let delivered = local.try_recv().expect("clients hear a peer's ping");
+
+	let other = WireHandle::new();
+	let mut out = other.subscribe();
+	assert!(
+		!other.broadcast_ping(&delivered),
+		"a message that already crossed one wire never crosses another, \
+		 whichever handle is asked"
+	);
+	assert!(out.try_recv().is_err(), "nothing went out");
+	assert_eq!(delivered.hops, 1, "and the message says how it knows");
+}
+
 #[test]
 fn a_ping_carries_the_scoping_a_flip_needs() {
 	// Ownership flips reuse `close_for_users` verbatim to drop client

@@ -43,6 +43,7 @@ use std::{
 
 use client::{
 	conn::Config,
+	counter::{self as counter_wire, Record},
 	facets::{self as facet_wire, Facet, View},
 	hosts::{self as tree_wire, Row},
 };
@@ -51,7 +52,10 @@ use tokio::sync::{
 	watch,
 };
 
-use crate::drain::{self, Nudge, TreeQueue, Wake};
+use crate::{
+	drain::{self, Nudge, TreeQueue, Wake},
+	media as dock,
+};
 
 /// The longest a syscall may hold the FUSE dispatch thread waiting for
 /// the wire. Past it the op answers `EAGAIN`; the fetch keeps going and
@@ -77,6 +81,8 @@ pub enum Fetch {
 	Lookup { parent_id: String, name: String },
 	/// A whole directory, every page.
 	Listing { dir_id: String },
+	/// What's on the counter — the media room's flat listing.
+	Records,
 	/// Which facets lanli holds — the room probe.
 	Facets,
 	/// One facet view by path (`date/2019/07`).
@@ -91,6 +97,7 @@ pub enum Landed {
 	RootId(Option<Row>),
 	Lookup(Option<Row>),
 	Listing(Option<Vec<Row>>),
+	Records(Vec<Record>),
 	Facets(Vec<Facet>),
 	View(Option<View>),
 	Blob(Option<Vec<u8>>),
@@ -123,6 +130,8 @@ enum Errand {
 	Token(Option<String>),
 	/// The tree room's queue, handed once for the drainer to own.
 	Queue(Arc<Mutex<TreeQueue>>),
+	/// The media room's dock — its queue, handed once, and its nudges.
+	Dock(dock::Wake),
 }
 
 /// The rooms' end: hand an errand over, wait bounded.
@@ -281,6 +290,41 @@ impl Courier {
 		self.tx.send(Errand::Queue(queue)).ok();
 	}
 
+	/// The media room's birth queue, for the dock's drainer to own.
+	pub(crate) fn dock(&self, queue: Arc<Mutex<dock::DockQueue>>) {
+		self.tx.send(Errand::Dock(dock::Wake::Queue(queue))).ok();
+	}
+
+	/// There's a photo in the dock's queue — hand it over when the wire
+	/// allows.
+	pub fn nudge_dock(&self) {
+		self
+			.tx
+			.send(Errand::Dock(dock::Wake::Nudge(Nudge {
+				force: true,
+				reply: None,
+			})))
+			.ok();
+	}
+
+	/// Drains the dock now and waits — up to `patience` — for the pass to
+	/// end. The explicit verb a one-shot consumer uses; never a syscall's.
+	/// `true` when the pass ended in time.
+	pub fn drain_dock(&self, patience: Duration) -> bool {
+		let (tx, rx) = mpsc::sync_channel(1);
+		if self
+			.tx
+			.send(Errand::Dock(dock::Wake::Nudge(Nudge {
+				force: true,
+				reply: Some(tx),
+			})))
+			.is_err()
+		{
+			return false;
+		}
+		rx.recv_timeout(patience).is_ok()
+	}
+
 	/// There's more in the tree queue — drain when the wire allows.
 	pub fn nudge(&self) {
 		self
@@ -353,6 +397,15 @@ impl Runner {
 			self.media.clone(),
 			self.token_rx.clone(),
 		));
+		// The dock's own drainer: births go to the gallery's upload door,
+		// tree ops to the tree's — one runtime, two queues, neither
+		// waiting on the other
+		let (dock_tx, dock_rx) = unbounded_channel::<dock::Wake>();
+		tokio::spawn(dock::drain(
+			dock_rx,
+			self.media.clone(),
+			self.token_rx.clone(),
+		));
 		loop {
 			tokio::select! {
 				errand = self.rx.recv() => match errand {
@@ -366,6 +419,9 @@ impl Runner {
 					},
 					Some(Errand::Queue(queue)) => {
 						wake_tx.send(Wake::Queue(queue)).ok();
+					},
+					Some(Errand::Dock(wake)) => {
+						dock_tx.send(wake).ok();
 					},
 				},
 				done = done_rx.recv() => {
@@ -460,6 +516,12 @@ async fn perform(
 			1,
 		),
 		Fetch::Listing { dir_id } => listing(media, token, dir_id).await,
+		Fetch::Records => (
+			counter_wire::records(media, token)
+				.await
+				.map(Landed::Records),
+			1,
+		),
 		Fetch::Facets => match lanli {
 			Some(lanli) => (
 				facet_wire::facets(lanli, token).await.map(Landed::Facets),
@@ -624,6 +686,7 @@ mod tests {
 			("hosts.rs", include_str!("hosts.rs")),
 			("canon.rs", include_str!("canon.rs")),
 			("facets.rs", include_str!("facets.rs")),
+			("media.rs", include_str!("media.rs")),
 			("fs.rs", include_str!("fs.rs")),
 			("world.rs", include_str!("world.rs")),
 		] {

@@ -30,6 +30,8 @@
 //!   derived rooms (`by-date/`, `by-kind/`, `dups/`), one ask per view.
 //! - [`canon`] — the `tree/` write client: how a mount's journaled ops
 //!   (mkdir, mv, rm, link) drain into the canonical tree's doors.
+//! - [`counter`] — the media room's client: the gallery's own paged view,
+//!   walked flat, and the upload door a dropped file is born through.
 //! - [`blobs`] — the content-addressed local blob cache those bytes land
 //!   in: verified, size-bounded, pins never evicted.
 //! - [`secret`] — where the one token lives.
@@ -38,6 +40,7 @@ pub mod batch;
 pub mod blobs;
 pub mod cache;
 pub mod canon;
+pub mod counter;
 pub mod demote;
 pub mod envelope;
 pub mod facets;

@@ -6,8 +6,11 @@
 //! journal locally and drain to the node's tree doors. Since M4 the
 //! [`FacetRooms`] render beside them ([`facets::FACET_BIT`]): lanli's
 //! derived views as read-only directories, appearing at the root only
-//! when lanli answers. The notes themselves sit behind one more door,
-//! `chunks/` ([`CHUNKS_INO`]): the mount root is rooms, nothing else.
+//! when lanli answers. Since M3's dock the [`MediaRoom`] is there too
+//! ([`media::MEDIA_BIT`]): the counter as files — flat, mostly reads,
+//! and a dropped file is a birth. The notes themselves sit behind one
+//! more door, `chunks/` ([`CHUNKS_INO`]): the mount root is rooms,
+//! nothing else.
 //!
 //! Deliberately thin — every decision (names, clashes, hard links,
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
@@ -28,6 +31,7 @@ use dacru::{
 	canon::{self, TreeRoom},
 	facets::{self, FacetRooms},
 	hosts::{self, HostsRoom},
+	media::{self, MediaRoom},
 };
 use fuser::{
 	BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
@@ -70,6 +74,7 @@ pub struct DacruFs {
 	hosts: Arc<Mutex<HostsRoom>>,
 	tree: Arc<Mutex<TreeRoom>>,
 	facets: Arc<Mutex<FacetRooms>>,
+	media: Arc<Mutex<MediaRoom>>,
 	outbox: Outbox,
 	uid: u32,
 	gid: u32,
@@ -81,6 +86,7 @@ impl DacruFs {
 		hosts: Arc<Mutex<HostsRoom>>,
 		tree: Arc<Mutex<TreeRoom>>,
 		facets: Arc<Mutex<FacetRooms>>,
+		media: Arc<Mutex<MediaRoom>>,
 		outbox: Outbox,
 	) -> Self {
 		Self {
@@ -88,6 +94,7 @@ impl DacruFs {
 			hosts,
 			tree,
 			facets,
+			media,
 			outbox,
 			// SAFETY: no arguments, no failure modes — the process's own ids
 			uid: unsafe { libc::getuid() },
@@ -209,6 +216,15 @@ impl DacruFs {
 		attr.perm = if meta.is_dir { 0o755 } else { 0o644 };
 		attr
 	}
+
+	/// A dock entry's attributes. The perms say what the room enforces:
+	/// the room takes new files (0755), a record's bytes never change
+	/// (0444) — the kernel refuses a rewrite before we even see it.
+	fn media_attr(&self, meta: hosts::Meta) -> FileAttr {
+		let mut attr = self.hosts_attr(meta);
+		attr.perm = if meta.is_dir { 0o755 } else { 0o444 };
+		attr
+	}
 }
 
 fn t(secs: u64) -> SystemTime { UNIX_EPOCH + Duration::from_secs(secs) }
@@ -237,6 +253,14 @@ impl Filesystem for DacruFs {
 			let meta = self.hosts.lock().unwrap().attr(hosts::HOSTS_ROOT_INO);
 			match meta {
 				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if parent.0 == ROOT_INO && name == media::MEDIA_NAME {
+			let meta = self.media.lock().unwrap().attr(media::MEDIA_ROOT_INO);
+			match meta {
+				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -271,6 +295,13 @@ impl Filesystem for DacruFs {
 		if facets::in_room(parent.0) {
 			match self.facets.lock().unwrap().lookup(parent.0, name) {
 				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if media::in_room(parent.0) {
+			match self.media.lock().unwrap().lookup(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -327,6 +358,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if media::in_room(ino.0) {
+			match self.media.lock().unwrap().attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.media_attr(meta)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		match self.world_attr(&world, ino.0) {
 			Some(attr) => reply.attr(&TTL, &attr),
@@ -374,6 +412,23 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if media::in_room(ino.0) {
+			// Same rule as the tree room's, one notch stricter: a truncate
+			// belongs to a birth's open buffer, and a record's bytes are
+			// nobody's to resize
+			let mut room = self.media.lock().unwrap();
+			if let Some(size) = size
+				&& let Err(errno) = room.truncate(ino.0, size)
+			{
+				reply.error(Errno::from_i32(errno));
+				return;
+			}
+			match room.attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.media_attr(meta)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		if let Some(size) = size {
 			if let Err(errno) = world.truncate(ino.0, size) {
@@ -411,6 +466,14 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EINVAL);
 			return;
 		};
+		if media::in_room(parent.0) {
+			// A birth, same as create — it commits on the last close
+			match self.media.lock().unwrap().create(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		if canon::in_room(parent.0) {
 			// A birth, same as create — it commits on the last close
 			match self.tree.lock().unwrap().create(parent.0, name) {
@@ -446,6 +509,11 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EROFS);
 			return;
 		}
+		// Flat means flat: the counter refuses folders and so does the dock
+		if media::in_room(_parent.0) {
+			reply.error(Errno::EPERM);
+			return;
+		}
 		// The tree room is the one place mkdir means mkdir
 		if canon::in_room(_parent.0) {
 			let Some(name) = _name.to_str() else {
@@ -471,6 +539,15 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
+		if media::in_room(parent.0) {
+			// Taking a photo off the counter is the gallery's own gesture,
+			// not the dock's — the dock only ever adds
+			match self.media.lock().unwrap().unlink(parent.0, name) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		if canon::in_room(parent.0) {
 			match self.tree.lock().unwrap().unlink(parent.0, name) {
 				Ok(()) => reply.ok(),
@@ -501,6 +578,10 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
+		if media::in_room(parent.0) {
+			reply.error(Errno::EPERM); // there are no dirs in a flat room
+			return;
+		}
 		if canon::in_room(parent.0) {
 			match self.tree.lock().unwrap().rmdir(parent.0, name) {
 				Ok(()) => reply.ok(),
@@ -537,6 +618,12 @@ impl Filesystem for DacruFs {
 			|| facets::in_room(newparent.0)
 		{
 			reply.error(Errno::EROFS);
+			return;
+		}
+		// A record's name is the counter's, and renaming it here would be a
+		// mutation the counter doesn't sell. Rename it in the gallery.
+		if media::in_room(parent.0) || media::in_room(newparent.0) {
+			reply.error(Errno::EPERM);
 			return;
 		}
 		if flags.contains(RenameFlags::RENAME_EXCHANGE) {
@@ -609,6 +696,22 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EINVAL);
 			return;
 		};
+		// Dropping a file into media/ is a birth too: buffered now, spooled
+		// + journaled on the last close, and posted to the gallery's own
+		// upload door from there
+		if media::in_room(parent.0) {
+			match self.media.lock().unwrap().create(parent.0, name) {
+				Ok(meta) => reply.created(
+					&TTL,
+					&self.media_attr(meta),
+					Generation(0),
+					FileHandle(0),
+					FopenFlags::empty(),
+				),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		// Dropping a file into tree/ is a birth: buffered now, spooled +
 		// journaled + linked on the last close
 		if canon::in_room(parent.0) {
@@ -682,6 +785,17 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if media::in_room(ino.0) {
+			let f = flags.0;
+			let write = (f & libc::O_ACCMODE) != libc::O_RDONLY
+				|| f & (libc::O_TRUNC | libc::O_APPEND) != 0;
+			let trunc = f & libc::O_TRUNC != 0;
+			match self.media.lock().unwrap().open(ino.0, write, trunc) {
+				Ok(()) => reply.opened(FileHandle(0), FopenFlags::empty()),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let mut world = self.world.lock().unwrap();
 		if !world.is_file(ino.0) {
 			reply.error(Errno::ENOENT);
@@ -729,6 +843,13 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if media::in_room(ino.0) {
+			match self.media.lock().unwrap().read(ino.0, offset, size) {
+				Ok(bytes) => reply.data(&bytes),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		let Some(bytes) = world.read_bytes(ino.0) else {
 			reply.error(Errno::ENOENT);
@@ -753,6 +874,13 @@ impl Filesystem for DacruFs {
 	) {
 		if hosts::in_room(ino.0) || facets::in_room(ino.0) {
 			reply.error(Errno::EROFS);
+			return;
+		}
+		if media::in_room(ino.0) {
+			match self.media.lock().unwrap().write(ino.0, offset, data) {
+				Ok(n) => reply.written(n),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
 			return;
 		}
 		if canon::in_room(ino.0) {
@@ -797,7 +925,7 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
-		if canon::in_room(ino.0) {
+		if canon::in_room(ino.0) || media::in_room(ino.0) {
 			// The buffer is already on its way to the spool at release; an
 			// fsync mid-write has nothing durable to add yet
 			reply.ok();
@@ -827,6 +955,14 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
+		if media::in_room(ino.0) {
+			// The last close is the commit: spool, journal, drain
+			match self.media.lock().unwrap().release(ino.0) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
 		if canon::in_room(ino.0) {
 			// The last close is the commit: spool, journal, drain
 			match self.tree.lock().unwrap().release(ino.0) {
@@ -847,11 +983,17 @@ impl Filesystem for DacruFs {
 		offset: u64,
 		mut reply: ReplyDirectory,
 	) {
-		if hosts::in_room(ino.0) || canon::in_room(ino.0) || facets::in_room(ino.0) {
+		if hosts::in_room(ino.0)
+			|| canon::in_room(ino.0)
+			|| facets::in_room(ino.0)
+			|| media::in_room(ino.0)
+		{
 			let listed = if hosts::in_room(ino.0) {
 				self.hosts.lock().unwrap().readdir(ino.0)
 			} else if canon::in_room(ino.0) {
 				self.tree.lock().unwrap().readdir(ino.0)
+			} else if media::in_room(ino.0) {
+				self.media.lock().unwrap().readdir(ino.0)
 			} else {
 				self.facets.lock().unwrap().readdir(ino.0)
 			};
@@ -939,6 +1081,13 @@ impl Filesystem for DacruFs {
 				canon::TREE_NAME.to_string(),
 			)
 		});
+		let media_row = (ino.0 == ROOT_INO).then(|| {
+			(
+				media::MEDIA_ROOT_INO,
+				FileType::Directory,
+				media::MEDIA_NAME.to_string(),
+			)
+		});
 		// …and the facet rooms, while lanli answers (empty when it doesn't)
 		let facet_rows: Vec<_> = if ino.0 == ROOT_INO {
 			self
@@ -957,6 +1106,7 @@ impl Filesystem for DacruFs {
 			.chain(chunks_row)
 			.chain(hosts_row)
 			.chain(tree_row)
+			.chain(media_row)
 			.chain(facet_rows)
 			.chain(entries.iter().map(|e| {
 				(
@@ -1028,6 +1178,25 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
+		if media::in_room(ino.0) {
+			let room = self.media.lock().unwrap();
+			match name.to_str() {
+				// The badge is the record's own id — the one the gallery
+				// shows, and the one `dacru pin` takes
+				Some(XATTR_ID) => match room.id_of(ino.0) {
+					Some(id) => xattr_reply(reply, size, id.as_bytes()),
+					None => reply.error(Errno::NO_XATTR),
+				},
+				// A birth the node hasn't taken yet is pending, not a
+				// placeholder: its bytes are here, its id isn't
+				Some(XATTR_PENDING) if room.is_pending(ino.0) => xattr_reply(reply, size, b"1"),
+				Some(XATTR_PLACEHOLDER) if room.is_placeholder(ino.0) => {
+					xattr_reply(reply, size, b"1")
+				},
+				_ => reply.error(Errno::NO_XATTR),
+			}
+			return;
+		}
 		let world = self.world.lock().unwrap();
 		if ino.0 == ROOT_INO {
 			return match (name.to_str(), world.signed_out) {
@@ -1084,6 +1253,23 @@ impl Filesystem for DacruFs {
 			let mut names = String::new();
 			if room.id_of(ino.0).is_some() {
 				names.push_str(XATTR_ID);
+				names.push('\0');
+			}
+			if room.is_placeholder(ino.0) {
+				names.push_str(XATTR_PLACEHOLDER);
+				names.push('\0');
+			}
+			xattr_reply(reply, size, names.as_bytes());
+			return;
+		}
+		if media::in_room(ino.0) {
+			let room = self.media.lock().unwrap();
+			let mut names = String::new();
+			if room.id_of(ino.0).is_some() {
+				names.push_str(XATTR_ID);
+				names.push('\0');
+			} else if room.is_pending(ino.0) {
+				names.push_str(XATTR_PENDING);
 				names.push('\0');
 			}
 			if room.is_placeholder(ino.0) {

@@ -36,9 +36,12 @@ pub mod facets;
 pub mod history;
 pub mod hosts;
 pub mod ingest;
+pub mod media;
+pub mod pin;
 pub mod rehearse;
 pub(crate) mod rules;
 pub mod send;
+pub mod takeout;
 pub mod watch;
 
 /// The dev lane's front door — `[lanes.dev]` nginx in `config/routes.toml`.

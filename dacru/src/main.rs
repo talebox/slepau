@@ -36,7 +36,9 @@ use dacru::{
 	facets::{FacetRooms, NodeFacets},
 	history,
 	hosts::HostsRoom,
-	ingest, node_url, rehearse, watch,
+	ingest,
+	media::MediaRoom,
+	node_url, pin, rehearse, takeout, watch,
 };
 use fs::DacruFs;
 use world::World;
@@ -76,6 +78,9 @@ enum Cmd {
 		#[arg(long)]
 		yes: bool,
 	},
+	/// Move a Google Takeout in: your photos land in the gallery, with
+	/// their albums and the dates Google had for them. Safe to run again
+	Takeout { dir: PathBuf },
 	/// The dry run: the same walk and skip ladder, nothing uploaded,
 	/// nothing written — see the plan before you commit
 	Rehearse {
@@ -115,9 +120,14 @@ enum Cmd {
 	},
 	/// One line of truth: signed in or out, and what's waiting
 	Status,
-	/// Prefetch a file's payload under the quota (arrives with the media
-	/// room, M3)
-	Pin { path: PathBuf },
+	/// Keep a photo's bytes here — fetched ahead, under the quota, and
+	/// never dropped to make room
+	Pin {
+		path: PathBuf,
+		/// Let it go again: it can be dropped when the cache needs room
+		#[arg(long)]
+		off: bool,
+	},
 	/// The explicit delete verb — asks first. The note stays in your
 	/// node's trash for 30 days: `dacru history` lists it, `dacru restore
 	/// <id>` brings it back
@@ -146,16 +156,14 @@ fn main() {
 		Cmd::Login { user, node } => login(&data, &user, node),
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
 		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
+		Cmd::Takeout { dir } => takeout::run(&data, &dir),
 		Cmd::Rehearse { dir, fast } => rehearse::run(&data, &dir, fast),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
 		Cmd::Logout => logout(&data),
 		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
 		Cmd::Status => status(&data),
-		Cmd::Pin { .. } => {
-			eprintln!("Not yet — pins come with the media room.");
-			2
-		},
+		Cmd::Pin { path, off } => pin::pin(&data, &path, off),
 		Cmd::Rm { path } => rm(&path),
 		Cmd::History { path } => history::run(&data, path.as_deref()),
 		Cmd::Undo { path } => history::undo(&data, &path),
@@ -333,9 +341,9 @@ fn status(data: &std::path::Path) -> i32 {
 		.map(|d| d.as_secs())
 		.unwrap_or(0);
 	// This device's own edits still waiting for the owner: the notes'
-	// journal, the tree room's, and the saves the mount hadn't handed the
-	// wire half yet — read the way the mount reads them
-	let waiting: usize = ["journal", "tree-journal", outbox::DIR]
+	// journal, the tree room's, the dock's photos, and the saves the mount
+	// hadn't handed the wire half yet — read the way the mount reads them
+	let waiting: usize = ["journal", "tree-journal", "dock-journal", outbox::DIR]
 		.iter()
 		.filter(|dir| data.join(dir).is_dir())
 		.filter_map(|dir| Journal::open(data.join(dir)).ok())
@@ -454,8 +462,17 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// lanli answers — absent, they just don't appear
 	let facet_rooms = Arc::new(Mutex::new(FacetRooms::new(
 		Box::new(NodeFacets::with_courier(courier.clone())),
-		blob_cache,
+		blob_cache.clone(),
 	)));
+	// The dock: the counter as files — flat, mostly reads, and a dropped
+	// file rides its own spool to the gallery's upload door
+	let media_room = match MediaRoom::with_courier(courier.clone(), blob_cache, data) {
+		Ok(r) => Arc::new(Mutex::new(r)),
+		Err(err) => {
+			eprintln!("Couldn't start the media room: {err}");
+			return 1;
+		},
+	};
 
 	// Everything a syscall decides lands in the outbox — on disk before
 	// the syscall answers — and the wire half is nudged to carry it out
@@ -498,6 +515,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			hosts_room,
 			tree_room,
 			facet_rooms,
+			media_room,
 			outbox.clone(),
 		),
 		dir,
@@ -568,13 +586,15 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	});
 
 	println!(
-		"Mounted at {} — chunks/, hosts/, tree/ inside. Ctrl-C to unmount.",
+		"Mounted at {} — chunks/, media/, hosts/, tree/ inside. Ctrl-C to unmount.",
 		dir.display()
 	);
 	match session.run() {
 		Ok(()) => {
 			// Grace names live until TTL *or unmount* — this is the unmount
 			world.lock().unwrap().clear_grace();
+			// …and the mount is no longer a wall the other verbs walk around
+			std::fs::remove_file(data.join("mountpoint")).ok();
 			0
 		},
 		Err(err) => {

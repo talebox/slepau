@@ -88,12 +88,25 @@ impl Hash for Task {
 	fn hash<H: Hasher>(&self, state: &mut H) { self._ref.hash(state); }
 }
 
+/// The raster a conversion slot buys, in source pixels (MEDIA-3).
+///
+/// A still is decoded whole — RGBA, 4 bytes a pixel — and the webp
+/// encoder takes a second full copy, so a decode peaks near 8 bytes a
+/// pixel: 16 MP is ~128 MB, and a budget of `cpus` slots bounds the
+/// aggregate at cpus × 128 MB — 2 GB on a 16-core box, where the plan
+/// ceiling (`plan::MAX_SOURCE_PIXELS`, 250 MP) costs every slot. More
+/// cores buy more concurrent decodes because they come with more memory.
+/// Before this every raster cost one slot: sixteen 2 GB decodes at once,
+/// and the OOM the per-decode limit exists to prevent.
+pub const SLOT_PIXELS: u64 = 16_000_000;
+
 /// How many conversion slots a task takes.
 ///
 /// ffmpeg self-threads, so N video tasks at 1 slot each means N×cpus threads
 /// of oversubscription. A real audio/video encode is charged (and given, as
-/// `-threads`) a share of the box; a raster resize or a single frame grab is
-/// one decode and takes one slot.
+/// `-threads`) a share of the box; a single frame grab is one decode and
+/// takes one slot. A still is priced by its pixels ([`SLOT_PIXELS`]) —
+/// at least one slot, never more than the box has, so it still runs.
 fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	let Some(media) = db.get(_ref.id) else {
 		return 1;
@@ -116,6 +129,13 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	match kind {
 		SourceKind::Video | SourceKind::Audio if !targets_image || sprite => {
 			(cpus / 4).max(1)
+		},
+		// Decoded whole whatever the target — a raw's intermediate is the
+		// full frame too. Unprobed is the old price of one: the probe
+		// sweep sizes it before long
+		SourceKind::Raster | SourceKind::Raw => {
+			let pixels = media.meta.probe.as_ref().map_or(0, |p| p.pixels());
+			(pixels.div_ceil(SLOT_PIXELS) as usize).clamp(1, cpus.max(1))
 		},
 		_ => 1,
 	}
@@ -337,7 +357,7 @@ pub fn swept() -> oneshot::Receiver<()> {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::{MediaId, Tier, meta::FileMeta};
+	use crate::db::{MediaId, Tier, meta::FileMeta, probe::Probe};
 
 	fn db_with_media(mime: &str) -> (DB, MediaId) {
 		let mut db = DB::default();
@@ -350,6 +370,129 @@ mod test {
 		};
 		let id = db.add(media, "alice".into()).read().unwrap().id;
 		(db, id)
+	}
+
+	/// A probed still of `w`×`h` — what the probe sweep or an upload leaves
+	fn raster_meta(kind: SourceKind, w: u32, h: u32) -> FileMeta {
+		let mut meta = FileMeta::default();
+		meta._type = "image/png".into();
+		meta.probe = Some(Probe {
+			kind,
+			width: Some(w),
+			height: Some(h),
+			..Default::default()
+		});
+		meta
+	}
+
+	/// MEDIA-3: a raster is decoded whole, so the slots it takes are priced
+	/// by its pixels — a phone photo costs one, the plan ceiling costs the
+	/// box — and the aggregate decode memory is bounded by the budget.
+	#[test]
+	fn raster_decodes_are_priced_by_their_pixels() {
+		let cpus = 16;
+		let thumb = VersionString::from("type=image/webp&max=500_2");
+		let weight = |kind, w, h, cpus| {
+			let mut db = DB::default();
+			let media = Media {
+				id: 1u64.into(),
+				meta: raster_meta(kind, w, h),
+				..Default::default()
+			};
+			let id = db.add(media, "alice".into()).read().unwrap().id;
+			task_weight(&db, &VersionReference::from((id, thumb.clone())), cpus)
+		};
+		assert_eq!(
+			weight(SourceKind::Raster, 100, 100, cpus),
+			1,
+			"a tiny image is one slot"
+		);
+		assert_eq!(
+			weight(SourceKind::Raster, 4000, 3000, cpus),
+			1,
+			"a 12 MP phone photo is one slot"
+		);
+		assert_eq!(
+			weight(SourceKind::Raster, 8000, 6000, cpus),
+			3,
+			"48 MP: ⌈48 / 16⌉"
+		);
+		assert_eq!(
+			weight(SourceKind::Raster, 20_000, 12_500, cpus),
+			cpus,
+			"the plan ceiling (250 MP) costs the whole box"
+		);
+		assert_eq!(
+			weight(SourceKind::Raster, 20_000, 12_500, 4),
+			4,
+			"…and never more than the box has, so it still runs"
+		);
+		assert_eq!(
+			weight(SourceKind::Raw, 8000, 6000, cpus),
+			3,
+			"a raw decodes to the same frame"
+		);
+		// An unprobed still is the old price: the probe sweep fills it in
+		let (db, id) = db_with_media("image/png");
+		assert_eq!(
+			task_weight(&db, &VersionReference::from((id, thumb)), cpus),
+			1
+		);
+	}
+
+	/// The scheduler's promise in pixels: N queued decodes of P pixels
+	/// run ⌊budget / weight(P)⌋ at a time, and what's in flight never
+	/// adds up past the budget.
+	#[test]
+	fn a_burst_of_big_rasters_stays_inside_the_decode_budget() {
+		let cpus = 16;
+		let pixels_each: u64 = 50_000_000;
+		let mut db = DB::default();
+		for i in 0..20u64 {
+			db.add(
+				Media {
+					id: i.into(),
+					meta: raster_meta(SourceKind::Raster, 10_000, 5_000),
+					tier: Tier::Kept,
+					..Default::default()
+				},
+				"anna".into(),
+			);
+		}
+		for i in 0..20u64 {
+			let _ref = VersionReference::from((
+				MediaId::from(i),
+				VersionString::from("type=image/webp&max=500_2"),
+			));
+			db.queue((10, _ref).into());
+		}
+
+		let mut used = 0;
+		let mut started = 0u64;
+		while let Some((_ref, weight)) = pick_task(&db, used, cpus) {
+			db.task_queue
+				.iter_mut()
+				.find(|t| t._ref == _ref)
+				.unwrap()
+				.started = Some(Instant::now());
+			used += weight;
+			started += 1;
+		}
+		let per = pixels_each.div_ceil(SLOT_PIXELS) as usize;
+		assert_eq!(
+			started as usize,
+			cpus / per,
+			"⌊B / weight(P)⌋ at once; the rest wait"
+		);
+		assert!(used <= cpus, "in flight never exceeds the budget");
+		assert!(
+			started * pixels_each <= cpus as u64 * SLOT_PIXELS,
+			"…so the decode memory is bounded by it"
+		);
+		assert!(
+			pick_task(&db, used, cpus).is_none(),
+			"a full budget starts nothing new"
+		);
 	}
 
 	#[test]

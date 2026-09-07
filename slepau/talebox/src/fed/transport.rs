@@ -9,9 +9,12 @@
 //! and why exactly one connection exists per pair.
 
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	net::SocketAddr,
-	sync::{Arc, RwLock},
+	sync::{
+		Arc, RwLock,
+		atomic::{AtomicU64, Ordering},
+	},
 	time::Duration,
 };
 
@@ -32,7 +35,7 @@ use log::{debug, error, info, warn};
 use pool::{PoolError, PoolResult};
 use tokio::{
 	net::TcpStream,
-	sync::{broadcast, mpsc},
+	sync::{broadcast, mpsc, watch},
 	task::JoinHandle,
 	time,
 };
@@ -66,6 +69,28 @@ pub(super) const HANDSHAKE_SECS: u64 = 10;
 /// TCP connect / websocket upgrade timeout, dialing out.
 pub(super) const CONNECT_SECS: u64 = 15;
 
+/// How long one frame may sit unsent before the connection is called dead.
+///
+/// One number, set in three places: the kernel's user timeout on a dialed
+/// socket (bytes the peer hasn't acknowledged in this long close it — the
+/// black-holed peer's real detector, which turns TCP's quarter of an hour of
+/// retransmissions into half a minute), the pump's write, and the session's
+/// send. A beacon is due every twenty seconds, so thirty is a beacon and a
+/// half of the peer taking nothing, and a reconnect costs one handshake —
+/// cheaper than any wait longer than this.
+pub(super) const WRITE_SECS: u64 = 30;
+
+/// How long a link may go without a frame before a fresh dial from the same
+/// peer replaces it instead of being refused as a duplicate.
+///
+/// A peer dials only while it holds no link to us, so a second connection is
+/// one of two things: the dial rule's rare simultaneous pair — both ends
+/// fresh, both beaconing — or the peer coming back from a link that died
+/// quietly on our side. Two beacon intervals tell them apart: the first has
+/// heard a beacon inside one, and a link silent for two is the one whose
+/// fresh dial "one per pair" was refusing.
+pub(super) const STALE_SECS: u64 = BEACON_SECS * 2;
+
 /// How often the supervisor re-reads the doc for peers to dial.
 ///
 /// A doc arrives by wire or by `talebox doc sign` in another process, and
@@ -81,20 +106,100 @@ pub(super) const GOSSIP_IDLE_TICKS: u64 = 15;
 
 /// The live connections, one per peer name.
 ///
-/// A `BTreeSet` and not a map of handles on purpose: this answers exactly
-/// one question — "is this pair already wired?" — and a registry that also
-/// owned the sockets would be a second place a connection could be closed
-/// from.
+/// This answers "is this pair already wired?" — and, since FED-6, "is that
+/// wire alive?": a slot remembers when its session last heard the peer, and
+/// a fresh, authenticated connection arriving beside a slot that has been
+/// silent past [`STALE_SECS`] takes it over rather than being refused. The
+/// registry still owns no socket. Taking a slot over drops the old
+/// session's [`watch`] sender, and the session ends itself on that; and a
+/// session leaving only forgets a claim that is still its own, so the one
+/// that replaced it is never released by the one it replaced.
 #[derive(Default)]
-pub(super) struct Links(RwLock<BTreeSet<String>>);
+pub(super) struct Links {
+	slots: RwLock<BTreeMap<String, Slot>>,
+	/// Claims are numbered so a release can tell its own slot from a
+	/// successor's; a name alone can't.
+	serial: AtomicU64,
+}
+
+struct Slot {
+	serial: u64,
+	/// The last frame in on this connection — tokio's clock, so a paused
+	/// test can age a link without waiting.
+	heard: time::Instant,
+	/// The session holds the receiving end; dropping this is its cue to go.
+	_alive: watch::Sender<()>,
+}
+
+/// A claimed slot, held by the session that claimed it for its whole life.
+pub(super) struct Held {
+	serial: u64,
+	/// The claim took a quiet link over rather than an empty slot.
+	pub(super) replaced: bool,
+	gone: watch::Receiver<()>,
+}
+
+impl Held {
+	/// Resolves once a fresh connection has taken this slot over.
+	pub(super) async fn taken(&mut self) {
+		// Nothing is ever sent on the channel: the only way `changed` returns
+		// is the sender being dropped, which is exactly the takeover.
+		while self.gone.changed().await.is_ok() {}
+	}
+}
 
 impl Links {
-	/// Claims the slot for `peer`, or `false` if somebody already has it.
-	pub(super) fn claim(&self, peer: &str) -> bool {
-		self.0.write().unwrap().insert(peer.to_owned())
+	/// Claims the slot for `peer`: `None` if a live connection holds it.
+	///
+	/// A connection silent past [`STALE_SECS`] is not live. It is told to
+	/// close, and the claim says so (`replaced`), so the log can tell a
+	/// takeover from a first wiring.
+	pub(super) fn claim(&self, peer: &str) -> Option<Held> {
+		let mut slots = self.slots.write().unwrap();
+		let replaced = match slots.get(peer) {
+			None => false,
+			Some(slot) if slot.heard.elapsed() >= Duration::from_secs(STALE_SECS) => true,
+			Some(_) => return None,
+		};
+		let serial = self.serial.fetch_add(1, Ordering::Relaxed) + 1;
+		let (alive, gone) = watch::channel(());
+		// The insert drops the old slot, sender and all — the old session's cue.
+		slots.insert(peer.to_owned(), Slot {
+			serial,
+			heard: time::Instant::now(),
+			_alive: alive,
+		});
+		Some(Held {
+			serial,
+			replaced,
+			gone,
+		})
 	}
-	pub(super) fn release(&self, peer: &str) { self.0.write().unwrap().remove(peer); }
-	pub(super) fn holds(&self, peer: &str) -> bool { self.0.read().unwrap().contains(peer) }
+
+	/// A frame came in on the connection holding `held`.
+	pub(super) fn heard(&self, peer: &str, held: &Held) {
+		if let Some(slot) = self.slots.write().unwrap().get_mut(peer) {
+			if slot.serial == held.serial {
+				slot.heard = time::Instant::now();
+			}
+		}
+	}
+
+	/// Forgets the claim — if it is still `held`'s. A slot taken over belongs
+	/// to the newer session, and the old one leaving must not take it along.
+	pub(super) fn release(&self, peer: &str, held: &Held) {
+		let mut slots = self.slots.write().unwrap();
+		if slots
+			.get(peer)
+			.is_some_and(|slot| slot.serial == held.serial)
+		{
+			slots.remove(peer);
+		}
+	}
+
+	pub(super) fn holds(&self, peer: &str) -> bool {
+		self.slots.read().unwrap().contains_key(peer)
+	}
 }
 
 // ── who dials whom ──────────────────────────────────────────────
@@ -168,8 +273,13 @@ impl Link {
 		Self { out, inbox }
 	}
 
-	/// `false` means the far side is gone.
-	pub async fn send(&self, text: String) -> bool { self.out.send(text).await.is_ok() }
+	/// `false` means the far side is gone — or that its outbox has been full
+	/// for [`WRITE_SECS`], which is the same thing wearing an open socket.
+	pub async fn send(&self, text: String) -> bool {
+		time::timeout(Duration::from_secs(WRITE_SECS), self.out.send(text))
+			.await
+			.is_ok_and(|sent| sent.is_ok())
+	}
 
 	/// `None` means the far side is gone.
 	pub async fn recv(&mut self) -> Option<String> { self.inbox.recv().await }
@@ -188,20 +298,19 @@ impl Link {
 /// the same format [`common::socket::SocketMessage`] uses, so a human
 /// tailing either plane reads one thing. Pings and closes are tungstenite's
 /// and axum's business, not ours.
+///
+/// The writer gives a frame [`WRITE_SECS`] to leave. A socket the kernel
+/// hasn't drained in that long is a peer that is gone whatever the socket
+/// says, and the writer ends the reader too: a black hole never errors, so
+/// a reader left waiting on it would keep the session — and the pair's one
+/// slot — alive on a socket nothing can leave. Both halves gone is the
+/// socket closed, and the session finds out the ordinary way, as a `None`.
 macro_rules! pump {
 	($ws:expr, $frame:path, $text:expr) => {{
 		let (mut sink, mut stream) = $ws.split();
 		let (out_tx, mut out_rx) = mpsc::channel::<String>(WIRE_QUEUE);
 		let (in_tx, in_rx) = mpsc::channel::<String>(WIRE_QUEUE);
-		tokio::spawn(async move {
-			while let Some(text) = out_rx.recv().await {
-				if sink.send($frame(text.into())).await.is_err() {
-					break;
-				}
-			}
-			sink.close().await.ok();
-		});
-		tokio::spawn(async move {
+		let reader = tokio::spawn(async move {
 			while let Some(Ok(message)) = stream.next().await {
 				#[allow(clippy::redundant_closure_call)]
 				let Some(text) = ($text)(message) else {
@@ -211,6 +320,20 @@ macro_rules! pump {
 					break;
 				}
 			}
+		});
+		tokio::spawn(async move {
+			let deadline = Duration::from_secs(WRITE_SECS);
+			while let Some(text) = out_rx.recv().await {
+				let sent = time::timeout(deadline, sink.send($frame(text.into()))).await;
+				if !matches!(sent, Ok(Ok(()))) {
+					break;
+				}
+			}
+			// The close frame gets the same patience, and the reader goes
+			// either way: after a goodbye there is nothing left to hear, and
+			// after a deadline there was never going to be.
+			time::timeout(deadline, sink.close()).await.ok();
+			reader.abort();
 		});
 		Link {
 			out: out_tx,
@@ -295,12 +418,17 @@ async fn read<T: serde::de::DeserializeOwned>(
 /// four messages and the same duties.
 pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 	let name = peer.name.clone();
-	if !node.links.claim(&name) {
+	let Some(mut held) = node.links.claim(&name) else {
 		// The duplicate this pair's dial rule was meant to prevent. Closing
 		// is the whole handling: the surviving connection is already
 		// beaconing, and two would double every message.
 		info!("[fed] Dropping a second connection to {name}; one per pair.");
 		return;
+	};
+	if held.replaced {
+		info!(
+			"[fed] {name} is back on a fresh connection; closing the one it went quiet on."
+		);
 	}
 	info!("[fed] Wired to {name} ({}).", peer.tier.as_str());
 
@@ -312,19 +440,26 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 	let mut doc_applied = node.doc_applied.subscribe();
 
 	// Ours first, unprompted: the peer can fence us and we can fence it
-	// without either waiting out a beacon interval.
-	send(&link, Wire::Beacon(node.beacon()), &mut msgs_out).await;
+	// without either waiting out a beacon interval. A peer that won't take
+	// even this one ends the session here, not after a wait for a frame that
+	// is never coming.
+	let mut alive = send(&link, Wire::Beacon(node.beacon()), &mut msgs_out).await;
 
-	loop {
+	while alive {
 		tokio::select! {
-			_ = shutdown.changed() => break,
+			_ = shutdown.changed() => alive = false,
+			// A fresh, authenticated connection from this peer took the slot.
+			// It dials only while it holds no link to us, so this one is dead
+			// from its side whatever our socket says.
+			_ = held.taken() => alive = false,
 			// The doc is the CA, and it stays the CA after the handshake: a
 			// doc that no longer names this peer closes the session it opened
 			// while enrolled — otherwise removal means nothing until the peer
 			// happens to reconnect.
 			changed = doc_applied.changed() => {
 				if changed.is_err() {
-					break;
+					alive = false;
+					continue;
 				}
 				let named = node
 					.doc()
@@ -332,14 +467,19 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 					.unwrap_or(false);
 				if !named {
 					info!("[fed] The doc in force no longer names {name}; closing its session.");
-					break;
+					alive = false;
 				}
 			},
 			frame = link.recv() => {
-				let Some(text) = frame else { break };
+				let Some(text) = frame else {
+					alive = false;
+					continue;
+				};
+				node.links.heard(&name, &held);
 				msgs_in += 1;
 				for reply in inbound(&node, &name, &text) {
 					if !send(&link, reply, &mut msgs_out).await {
+						alive = false;
 						break;
 					}
 				}
@@ -347,7 +487,7 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 			message = wire_rx.recv() => match message {
 				Ok(message) => {
 					if !send(&link, message, &mut msgs_out).await {
-						break;
+						alive = false;
 					}
 				},
 				// The queue is a broadcast and not a bounded mpsc precisely so
@@ -357,12 +497,12 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 				Err(broadcast::error::RecvError::Lagged(n)) => {
 					warn!("[fed] {name} fell {n} message(s) behind; the next beacon repairs it.");
 				},
-				Err(broadcast::error::RecvError::Closed) => break,
+				Err(broadcast::error::RecvError::Closed) => alive = false,
 			},
 		}
 	}
 
-	node.links.release(&name);
+	node.links.release(&name, &held);
 	let up = pool::now_secs().saturating_sub(opened);
 	let epoch = node
 		.peers
@@ -437,7 +577,7 @@ async fn accept(node: Arc<Node>, who: SocketAddr, socket: WebSocket) {
 /// Either leg, so the websocket doesn't care which one it got. The same
 /// shape `client/src/conn.rs` dials home with — one TLS stack for the tree,
 /// not two.
-enum Stream {
+pub(super) enum Stream {
 	Plain(TcpStream),
 	Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
@@ -539,7 +679,7 @@ fn tls_config() -> Arc<ClientConfig> {
 		.clone()
 }
 
-async fn connect(addr: &str) -> Result<(Stream, bool, String, u16), String> {
+pub(super) async fn connect(addr: &str) -> Result<(Stream, bool, String, u16), String> {
 	let (tls, host, port) = address(addr)?;
 	// The address is not repeated in these: every caller already has it, and
 	// `deliver`'s per-peer line prefixes the doc's own spelling of it. Saying
@@ -552,6 +692,11 @@ async fn connect(addr: &str) -> Result<(Stream, bool, String, u16), String> {
 	.map_err(|_| format!("didn't answer within {CONNECT_SECS}s"))?
 	.map_err(|err| err.to_string())?;
 	tcp.set_nodelay(true).ok();
+	if let Err(err) = tune(&tcp) {
+		// Not fatal: the pump's own deadline still bounds the wedge, only
+		// later than the kernel would have.
+		warn!("[fed] Couldn't set keepalive on the socket to {host}: {err}");
+	}
 	if !tls {
 		return Ok((Stream::Plain(tcp), tls, host, port));
 	}
@@ -562,6 +707,33 @@ async fn connect(addr: &str) -> Result<(Stream, bool, String, u16), String> {
 		.await
 		.map_err(|err| format!("TLS to {host}: {err}"))?;
 	Ok((Stream::Tls(Box::new(stream)), tls, host, port))
+}
+
+/// What a dialed socket wears besides nodelay, so the kernel finds a black
+/// hole in seconds.
+///
+/// Keepalive probes after one beacon interval of quiet, every five seconds,
+/// three times — a NAT that forgets an idle mapping hears from us first, and
+/// a peer that vanished without a FIN is found inside [`STALE_SECS`]. And,
+/// where the kernel offers it, a user timeout of [`WRITE_SECS`]: bytes the
+/// peer never acknowledges close the socket then, instead of after TCP's
+/// quarter of an hour of retransmissions — which is the wedge FED-6 names,
+/// since a session beacons every twenty seconds and so always has bytes in
+/// flight. A healthy link notices neither.
+///
+/// The accepting side is not tuned here: that socket is hyper's, behind the
+/// front door's nginx, whose proxy timeouts play the same part.
+pub(super) fn tune(tcp: &TcpStream) -> std::io::Result<()> {
+	let sock = socket2::SockRef::from(tcp);
+	let keepalive = socket2::TcpKeepalive::new()
+		.with_time(Duration::from_secs(BEACON_SECS))
+		.with_interval(Duration::from_secs(5));
+	#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+	let keepalive = keepalive.with_retries(3);
+	sock.set_tcp_keepalive(&keepalive)?;
+	#[cfg(any(target_os = "linux", target_os = "android"))]
+	sock.set_tcp_user_timeout(Some(Duration::from_secs(WRITE_SECS)))?;
+	Ok(())
 }
 
 /// Opens `/fed/stream` on one of the peer's addresses.

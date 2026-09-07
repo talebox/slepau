@@ -94,6 +94,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 	"tls12",
 ] }
 webpki-roots = "1"
+# What a dialed peer socket wears (`slepau/talebox/src/fed/transport.rs`,
+# `tune`): keepalive timings and, on Linux, TCP_USER_TIMEOUT — tokio's
+# `TcpStream` exposes neither. `all` is what unlocks the timeout setter.
+socket2 = { version = "0.6", features = ["all"] }
 brotli = "9"
 chrono = "0.4"
 pasetors = "0.8"

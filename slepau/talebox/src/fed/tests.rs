@@ -2191,3 +2191,8 @@ mod conn_driver;
 // real client-core-to-chunk-door wire `conn_driver` builds. A red cell
 // there is a finding, not a bug in the cell.
 mod conn_blind;
+
+// FED-6: the transport's own deadlines — a frame the peer never takes, a
+// fresh dial beside a link that went quiet, and what a dialed socket wears
+// so the kernel finds a black hole in seconds.
+mod transport;

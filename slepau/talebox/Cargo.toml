@@ -77,6 +77,9 @@ futures-util.workspace = true
 tokio-tungstenite.workspace = true
 tokio-rustls.workspace = true
 webpki-roots.workspace = true
+# …and what the dialed socket wears so a black-holed peer is found in
+# seconds rather than whenever TCP gives up retransmitting (FED-6).
+socket2.workspace = true
 # The release lane's ETag: the plaintext digest a head carries, as hex
 hex.workspace = true
 

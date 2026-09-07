@@ -3,7 +3,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::utils::{DbError, LockedAtomic, LockedWeak, diff_calc, get_secs};
+use common::utils::{DbError, LockedAtomic, LockedWeak, diff_calc, fnv1a, get_secs};
 /**
  * A DB without a reference (normalized title) implementation and actual dynamic memory pointers instead of repetitive lookups.
  * Should be orders of magnitud simpler and faster.
@@ -528,6 +528,31 @@ impl DB {
 			return Ok((users_to_notify, diff, db_chunk));
 		}
 		Err(DbError::NotFound)
+	}
+
+	/// A journaled write's fast-forward: [`DB::update_chunk`], but only if
+	/// `base` — the `value_hash` the writer last saw — is still the current
+	/// value's. `Ok(None)` is a stale base: nothing was touched, and the
+	/// caller takes the conflict path.
+	///
+	/// The check lives here, in the same `&mut self` as the apply, on
+	/// purpose. Checked under a read lock and applied under a later write
+	/// lock, a write landing in the gap was overwritten with no copy to show
+	/// for it — the loser survived only in the history ring.
+	pub fn fast_forward(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+		base: &str,
+	) -> Result<Option<ChunkUpdate>, DbError> {
+		let current = self
+			.get_chunk(chunk.chunk().id, user)
+			.map(|v| v.read().unwrap().chunk().value.clone())
+			.ok_or(DbError::NotFound)?;
+		if base != fnv1a(&current).to_string() {
+			return Ok(None);
+		}
+		self.update_chunk(chunk, user).map(Some)
 	}
 	pub fn link_all(&mut self) -> Result<(), DbError> {
 		let chunks = self.chunks.values().cloned().collect::<Vec<_>>();

@@ -19,7 +19,7 @@ use common::{
 		SocketOpts, upgrade_socket,
 	},
 	stage::Verdict,
-	utils::{LockedAtomic, REGEX_TITLE, fnv1a},
+	utils::{DbError, LockedAtomic, REGEX_TITLE},
 	vreji::log_actor_id,
 };
 use log::warn;
@@ -738,36 +738,31 @@ pub(crate) fn write_journaled(
 		return Ok(Journaled::Refused("IdTaken".into()));
 	};
 
-	let Some(current) = db
-		.read()
-		.unwrap()
-		.get_chunk(id, user)
-		.map(|v| v.read().unwrap().chunk().value.clone())
-	else {
+	// 4. Fast-forward: the writer had the current value, as today. The
+	// base is checked where the value is applied, under the one write
+	// guard (`DB::fast_forward`) — checked under a read lock a moment
+	// earlier, a write landing in between was silently overwritten.
+	// Bound the guard to this statement: recording the op below wants
+	// the same lock.
+	let db_chunk: DBChunk = (id, value.as_str()).into();
+	let updated = db.write().unwrap().fast_forward(db_chunk, user, &base);
+	match updated {
+		Ok(Some((users_to_notify, diff, db_chunk))) => {
+			broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
+			log_actor_id("chunk_edit", ip.0, user, id.inner().into());
+			return Ok(Journaled::Landed(record(
+				db,
+				landed(Outcome::Applied, id, None),
+			)?));
+		},
+		// Stale: the conflict path below
+		Ok(None) => {},
 		// Taken by a note this user can't see: same answer as missing
-		return Ok(Journaled::Refused("NotFound".into()));
-	};
-
-	// 4. Fast-forward: the writer had the current value, as today
-	if base == fnv1a(&current).to_string() {
-		let db_chunk: DBChunk = (id, value.as_str()).into();
-		// Bound the write guard to this statement: recording the op below
-		// wants the same lock
-		let updated = db.write().unwrap().update_chunk(db_chunk, user);
-		match updated {
-			Ok((users_to_notify, diff, db_chunk)) => {
-				broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
-				log_actor_id("chunk_edit", ip.0, user, id.inner().into());
-				return Ok(Journaled::Landed(record(
-					db,
-					landed(Outcome::Applied, id, None),
-				)?));
-			},
-			Err(err) => {
-				log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
-				return Ok(Journaled::Refused(format!("{err:?}")));
-			},
-		}
+		Err(DbError::NotFound) => return Ok(Journaled::Refused("NotFound".into())),
+		Err(err) => {
+			log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
+			return Ok(Journaled::Refused(format!("{err:?}")));
+		},
 	}
 
 	// 5. Stale base. Nothing is merged and nothing is lost: the write
@@ -829,6 +824,7 @@ mod tests {
 	};
 
 	use client::secret::DeviceKey;
+	use common::utils::fnv1a;
 	use tokio::sync::broadcast;
 
 	use super::*;

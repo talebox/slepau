@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use common::utils::DbError;
+use common::utils::{DbError, fnv1a};
 use serde_json::{Value, json};
 
 use super::{DB, GraphView, dbchunk::DBChunk};
@@ -797,5 +797,79 @@ fn opposite_walks_do_not_deadlock() {
 	assert!(
 		rx.recv_timeout(Duration::from_secs(20)).is_ok(),
 		"the two walks deadlocked on each other's note locks"
+	);
+}
+
+// Journaled fast-forwards: the base is checked where the value is applied
+
+/// **Two writers from one base: the first lands, the second is stale.**
+///
+/// The check and the apply are one call under the one `&mut self`. Checked
+/// under a read lock and applied under a later write lock, a write landing
+/// in between was overwritten with no copy to show for it — the loser
+/// survived only in the history ring (CHUNK-3, promises 2 and 6 on a
+/// shared note). Driven by hand: both writers hold the same base, one is
+/// applied, then the other.
+#[test]
+fn a_fast_forward_checks_its_base_where_it_applies() {
+	let mut db = DB::default();
+	let id = init_note(&mut db, "# Notes\nshare: anna w, nina r");
+	// John on his laptop and anna on her phone both read this value
+	let base = fnv1a(&value_of(&db, id, "john")).to_string();
+
+	// John lands first
+	let johns = "# Notes\njohn was here\nshare: anna w, nina r";
+	let (_, diff, landed) = db
+		.fast_forward((id, johns).into(), "john", &base)
+		.unwrap()
+		.expect("john's base is the current value");
+	assert!(!diff.is_empty(), "a fast-forward reports what changed");
+	assert_eq!(landed.read().unwrap().chunk().value, johns);
+	assert_eq!(value_of(&db, id, "john"), johns);
+
+	// Anna's base is the value john replaced: nothing applied, nothing
+	// touched — the caller takes the conflict path
+	let annas = "# Notes\nanna was here\nshare: anna w, nina r";
+	assert!(
+		db.fast_forward((id, annas).into(), "anna", &base)
+			.unwrap()
+			.is_none(),
+		"a stale base never applies over the write that made it stale"
+	);
+	assert_eq!(value_of(&db, id, "anna"), johns, "john's write is intact");
+
+	// Rebased on what's there now, she lands like anyone else
+	let base = fnv1a(johns).to_string();
+	let both = "# Notes\njohn was here\nanna too\nshare: anna w, nina r";
+	assert!(
+		db.fast_forward((id, both).into(), "anna", &base)
+			.unwrap()
+			.is_some()
+	);
+	assert_eq!(value_of(&db, id, "john"), both);
+
+	// A current base is not a pen: a reader is refused, not copied
+	let base = fnv1a(both).to_string();
+	assert_eq!(
+		db.fast_forward(
+			(id, "# Notes\nnina\nshare: anna w, nina r").into(),
+			"nina",
+			&base
+		)
+		.map(|v| v.is_some()),
+		Err(DbError::AuthError)
+	);
+	assert_eq!(value_of(&db, id, "john"), both);
+
+	// And a note this user can't see is one that isn't there
+	assert_eq!(
+		db.fast_forward((id, both).into(), "poca", &base)
+			.map(|v| v.is_some()),
+		Err(DbError::NotFound)
+	);
+	assert_eq!(
+		db.fast_forward((Id::default(), "# Nowhere\n").into(), "john", &base)
+			.map(|v| v.is_some()),
+		Err(DbError::NotFound)
 	);
 }

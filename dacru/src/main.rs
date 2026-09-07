@@ -32,6 +32,7 @@ use client::{
 use dacru::{
 	adopt,
 	canon::TreeRoom,
+	courier::Courier,
 	facets::{FacetRooms, NodeFacets},
 	history,
 	hosts::HostsRoom,
@@ -426,55 +427,35 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			return 1;
 		},
 	};
-	let hosts_room = match HostsRoom::new(
+	// One courier for every room: the rooms answer from what they hold and
+	// hand it what they don't — it dials, on the sync thread's runtime,
+	// with the token the syncer hands it (D9: the FUSE thread never
+	// touches a socket)
+	let (courier, errands) = Courier::new(
 		media_config(cfg.node.clone()),
+		Some(lanli_config(cfg.node.clone())),
 		token.clone(),
+	);
+	let hosts_room = Arc::new(Mutex::new(HostsRoom::with_courier(
+		courier.clone(),
 		blob_cache.clone(),
-	) {
-		Ok(r) => Arc::new(Mutex::new(r)),
-		Err(err) => {
-			eprintln!("Couldn't start the hosts room: {err}");
-			return 1;
-		},
-	};
+	)));
 	// The tree room: the canonical root, writable — its ops journal under
-	// the data dir and drain whenever the node answers
-	let tree_room = match TreeRoom::new(
-		media_config(cfg.node.clone()),
-		token.clone(),
-		blob_cache.clone(),
-		data,
-		None,
-	) {
-		Ok(r) => Arc::new(Mutex::new(r)),
-		Err(err) => {
-			eprintln!("Couldn't start the tree room: {err}");
-			return 1;
-		},
-	};
+	// the data dir and the courier drains them whenever the node answers
+	let tree_room =
+		match TreeRoom::with_courier(courier.clone(), blob_cache.clone(), data, None) {
+			Ok(r) => Arc::new(Mutex::new(r)),
+			Err(err) => {
+				eprintln!("Couldn't start the tree room: {err}");
+				return 1;
+			},
+		};
 	// The facet rooms (by-date/, by-kind/, …): lanli's derived views, when
 	// lanli answers — absent, they just don't appear
-	let facet_wire = match NodeFacets::new(
-		lanli_config(cfg.node.clone()),
-		media_config(cfg.node.clone()),
-		token.clone(),
-	) {
-		Ok(w) => w,
-		Err(err) => {
-			eprintln!("Couldn't start the facet rooms: {err}");
-			return 1;
-		},
-	};
 	let facet_rooms = Arc::new(Mutex::new(FacetRooms::new(
-		Box::new(facet_wire),
+		Box::new(NodeFacets::with_courier(courier.clone())),
 		blob_cache,
 	)));
-	// The wire's end of the rooms: a fresh session reaches them through here
-	let rooms = sync::Rooms {
-		hosts: Arc::downgrade(&hosts_room),
-		tree: Arc::downgrade(&tree_room),
-		facets: Arc::downgrade(&facet_rooms),
-	};
 
 	// Everything a syscall decides lands in the outbox — on disk before
 	// the syscall answers — and the wire half is nudged to carry it out
@@ -554,6 +535,8 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			}
 			unmounter.unmount().ok();
 		});
+		// The rooms' errands run here too — one runtime for the whole wire
+		rt.spawn(errands.run());
 		rt.block_on(async move {
 			let (handle, events) = conn::spawn(cfg.clone(), token.clone(), journal);
 			let syncer = sync::Syncer {
@@ -562,7 +545,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 				world: sync_world,
 				cfg,
 				token,
-				rooms,
+				courier,
 				data: data_owned.clone(),
 				signed_out_since: None,
 				waiting: 0,

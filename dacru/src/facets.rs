@@ -15,9 +15,11 @@
 //! lanli is optional. When nobody answers the probe, the rooms just
 //! don't appear at the mount root — one debug line, no error — and
 //! [`ABSENT`] keeps the mount from re-asking a dead door on every
-//! `readdir`. FUSE-agnostic and in the library half like its siblings,
-//! with the wire behind [`FacetWire`] so the in-crate tests drive the
-//! syscall surface without a node.
+//! `readdir`. The wire is the [`Courier`]'s (D9): an ask the room can't
+//! answer from what it holds waits bounded, and a held answer is served
+//! stale and refreshed behind. FUSE-agnostic and in the library half
+//! like its siblings, with the wire behind [`FacetWire`] so the in-crate
+//! tests drive the syscall surface without a node.
 
 use std::{
 	collections::HashMap,
@@ -29,11 +31,12 @@ use std::{
 use client::{
 	blobs::{BlobCache, CacheError},
 	conn::Config,
-	facets as wire, hosts as blob_wire,
+	facets as wire,
 };
 
 use crate::{
 	canon::TREE_BIT,
+	courier::{Courier, Delivery, Fetch, Landed, Miss, Waiting},
 	hosts::{Entry, HOSTS_BIT, Meta},
 };
 
@@ -66,67 +69,103 @@ pub fn room_name(facet: &str) -> String {
 	}
 }
 
-/// The wire the rooms ride: lanli's views, media's blobs. A trait so the
-/// in-crate tests hand the room a fake node.
-pub trait FacetWire: Send {
-	/// Which facets exist for this user — the room probe.
-	fn facets(&mut self) -> Result<Vec<wire::Facet>, String>;
-	/// One view by facet path (`date/2019/07`). `Ok(None)` = nothing there.
-	fn view(&mut self, path: &str) -> Result<Option<wire::View>, String>;
-	/// The bytes behind a leaf's full blake3.
-	fn blob(&mut self, hex: &str) -> Result<Option<Vec<u8>>, String>;
-	/// A fresh session (a renewal, a re-login). A fake node has no token
-	/// to speak of.
-	fn set_token(&mut self, _token: Option<String>) {}
+/// What the wire said to one ask.
+#[derive(Debug)]
+pub enum Ask<T> {
+	Answered(T),
+	/// Still on its way — ask again (the caller decides whether to wait).
+	Wait,
+	/// Nobody answered, or the wire is down: the reason.
+	Failed(String),
 }
 
-/// The real wire: one ask per view over lanli's socket, bytes from
-/// media's blob door — the same door the hosts room faults through.
+/// The wire the rooms ride: lanli's views, media's blobs. A trait so the
+/// in-crate tests hand the room a fake node. `wait` says whether the
+/// caller has nothing to answer with and will hold (bounded) for it, or
+/// is refreshing behind an answer it already has.
+pub trait FacetWire: Send {
+	/// Which facets exist for this user — the room probe.
+	fn facets(&mut self, wait: bool) -> Ask<Vec<wire::Facet>>;
+	/// One view by facet path (`date/2019/07`). `None` = nothing there.
+	fn view(&mut self, path: &str, wait: bool) -> Ask<Option<wire::View>>;
+	/// The bytes behind a leaf's full blake3.
+	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>>;
+}
+
+/// The real wire: lanli's views and media's blobs through the courier.
 pub struct NodeFacets {
-	lanli: Config,
-	media: Config,
-	token: Option<String>,
-	rt: tokio::runtime::Runtime,
+	courier: Courier,
+	waiting: Waiting,
 }
 
 impl NodeFacets {
+	/// A wire with a courier of its own — the `it` suite's shape; the mount
+	/// shares one: [`Self::with_courier`].
 	pub fn new(
 		lanli: Config,
 		media: Config,
 		token: Option<String>,
 	) -> std::io::Result<Self> {
-		let rt = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()?;
-		Ok(Self {
-			lanli,
+		Ok(Self::with_courier(Courier::spawn(
 			media,
+			Some(lanli),
 			token,
-			rt,
-		})
+		)?))
+	}
+
+	pub fn with_courier(courier: Courier) -> Self {
+		Self {
+			courier,
+			waiting: Waiting::default(),
+		}
+	}
+
+	fn ask(&mut self, fetch: Fetch, wait: bool) -> Ask<Landed> {
+		let got = if wait {
+			self.courier.fetch(&mut self.waiting, fetch)
+		} else {
+			self.courier.poll(&mut self.waiting, fetch)
+		};
+		match got {
+			Ok(Delivery {
+				landed: Ok(landed), ..
+			}) => Ask::Answered(landed),
+			Ok(Delivery {
+				landed: Err(why), ..
+			}) => Ask::Failed(why),
+			Err(Miss::Wait) => Ask::Wait,
+			Err(Miss::Gone) => Ask::Failed("the wire half is gone".into()),
+		}
 	}
 }
 
 impl FacetWire for NodeFacets {
-	fn facets(&mut self) -> Result<Vec<wire::Facet>, String> {
-		self
-			.rt
-			.block_on(wire::facets(&self.lanli, self.token.as_deref()))
+	fn facets(&mut self, wait: bool) -> Ask<Vec<wire::Facet>> {
+		match self.ask(Fetch::Facets, wait) {
+			Ask::Answered(Landed::Facets(list)) => Ask::Answered(list),
+			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
+			Ask::Wait => Ask::Wait,
+			Ask::Failed(why) => Ask::Failed(why),
+		}
 	}
 
-	fn view(&mut self, path: &str) -> Result<Option<wire::View>, String> {
-		self
-			.rt
-			.block_on(wire::view(&self.lanli, self.token.as_deref(), path))
+	fn view(&mut self, path: &str, wait: bool) -> Ask<Option<wire::View>> {
+		match self.ask(Fetch::View(path.into()), wait) {
+			Ask::Answered(Landed::View(view)) => Ask::Answered(view),
+			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
+			Ask::Wait => Ask::Wait,
+			Ask::Failed(why) => Ask::Failed(why),
+		}
 	}
 
-	fn blob(&mut self, hex: &str) -> Result<Option<Vec<u8>>, String> {
-		self
-			.rt
-			.block_on(blob_wire::blob(&self.media, self.token.as_deref(), hex))
+	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
+		match self.ask(Fetch::Blob(hex.into()), true) {
+			Ask::Answered(Landed::Blob(bytes)) => Ask::Answered(bytes),
+			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
+			Ask::Wait => Ask::Wait,
+			Ask::Failed(why) => Ask::Failed(why),
+		}
 	}
-
-	fn set_token(&mut self, token: Option<String>) { self.token = token; }
 }
 
 /// What the rooms know about one entry. `path` is lanli's facet path
@@ -168,9 +207,6 @@ pub struct FacetRooms {
 }
 
 impl FacetRooms {
-	/// A fresh session for the wire underneath.
-	pub fn set_token(&mut self, token: Option<String>) { self.wire.set_token(token); }
-
 	pub fn new(wire: Box<dyn FacetWire>, cache: Arc<Mutex<BlobCache>>) -> Self {
 		Self {
 			wire,
@@ -186,7 +222,7 @@ impl FacetRooms {
 		}
 	}
 
-	/// How many times the wire was asked anything.
+	/// How many times the wire answered anything (a wait isn't an answer).
 	pub fn wire_calls(&self) -> u64 { self.calls }
 
 	/// The media id behind a leaf — the xattr badge.
@@ -224,16 +260,17 @@ impl FacetRooms {
 		})
 	}
 
-	/// Asks lanli which rooms exist, when the last answer went stale.
-	/// A silence isn't an error — the rooms just don't appear.
+	/// Asks lanli which rooms exist, when the last answer went stale — a
+	/// first probe waits (bounded), a stale one refreshes behind what's
+	/// here. A silence isn't an error — the rooms just don't appear.
 	fn refresh_rooms(&mut self) {
-		let fresh = self.rooms_fresh.is_some_and(|(at, ttl)| at.elapsed() < ttl);
-		if fresh {
+		if self.rooms_fresh.is_some_and(|(at, ttl)| at.elapsed() < ttl) {
 			return;
 		}
-		self.calls += 1;
-		match self.wire.facets() {
-			Ok(list) => {
+		let cold = self.rooms_fresh.is_none();
+		match self.wire.facets(cold) {
+			Ask::Answered(list) => {
+				self.calls += 1;
 				let mut rooms = Vec::new();
 				for f in &list {
 					let ino = self.alloc_ino(&f.facet);
@@ -250,8 +287,17 @@ impl FacetRooms {
 				self.rooms = rooms;
 				self.rooms_fresh = Some((Instant::now(), FRESH));
 			},
-			Err(err) => {
-				log::debug!("facet rooms: nobody answered ({err}) — the rooms stay out of sight");
+			// Still asking. A cold mount reads that as "no rooms for now" —
+			// the root must list fast — and looks again, behind the answer,
+			// once this holds; a held answer just stays
+			Ask::Wait => {
+				if cold {
+					self.rooms_fresh = Some((Instant::now(), FRESH));
+				}
+			},
+			Ask::Failed(why) => {
+				self.calls += 1;
+				log::debug!("facet rooms: nobody answered ({why}) — the rooms stay out of sight");
 				self.rooms = Vec::new();
 				self.rooms_fresh = Some((Instant::now(), ABSENT));
 			},
@@ -279,13 +325,48 @@ impl FacetRooms {
 		self.meta_of(ino)
 	}
 
-	/// The listing behind a dir ino, re-asked when stale.
+	/// A view lanli just answered, folded in as `ino`'s listing.
+	fn learn(&mut self, ino: u64, path: &str, view: wire::View) {
+		let mut rows = Vec::new();
+		for d in &view.dirs {
+			let child = format!("{path}/{}", d.name);
+			let ino_c = self.alloc_ino(&child);
+			self.known.insert(ino_c, Known {
+				path: child,
+				is_dir: true,
+				size: 0,
+				mtime_ns: 0,
+				b3: None,
+				media: None,
+			});
+			rows.push((d.name.clone(), ino_c));
+		}
+		for f in &view.files {
+			let child = format!("{path}/{}", f.name);
+			let ino_c = self.alloc_ino(&child);
+			self.known.insert(ino_c, Known {
+				path: child,
+				is_dir: false,
+				size: f.size,
+				mtime_ns: f.mtime,
+				b3: Some(f.b3.clone()),
+				media: (!f.media.is_empty()).then(|| f.media.clone()),
+			});
+			rows.push((f.name.clone(), ino_c));
+		}
+		let by_name = rows.iter().map(|(n, i)| (n.clone(), *i)).collect();
+		self.dirs.insert(ino, Listing {
+			rows,
+			by_name,
+			fresh: Instant::now(),
+		});
+	}
+
+	/// The listing behind a dir ino: fresh, or held and refreshed behind
+	/// the answer, or — never held — asked for now, bounded.
 	fn listing(&mut self, ino: u64) -> Result<&Listing, i32> {
-		let fresh = self
-			.dirs
-			.get(&ino)
-			.is_some_and(|l| l.fresh.elapsed() < FRESH);
-		if !fresh {
+		let held = self.dirs.get(&ino).map(|l| l.fresh.elapsed() < FRESH);
+		if held != Some(true) {
 			let path = {
 				let k = self.known.get(&ino).ok_or(libc::ENOENT)?;
 				if !k.is_dir {
@@ -293,43 +374,29 @@ impl FacetRooms {
 				}
 				k.path.clone()
 			};
-			self.calls += 1;
-			let view = self.wire.view(&path).map_err(eio)?.ok_or(libc::ENOENT)?;
-			let mut rows = Vec::new();
-			for d in &view.dirs {
-				let child = format!("{path}/{}", d.name);
-				let ino_c = self.alloc_ino(&child);
-				self.known.insert(ino_c, Known {
-					path: child,
-					is_dir: true,
-					size: 0,
-					mtime_ns: 0,
-					b3: None,
-					media: None,
-				});
-				rows.push((d.name.clone(), ino_c));
+			let cold = held.is_none();
+			match self.wire.view(&path, cold) {
+				Ask::Answered(Some(view)) => {
+					self.calls += 1;
+					self.learn(ino, &path, view);
+				},
+				Ask::Answered(None) => {
+					self.calls += 1;
+					self.dirs.remove(&ino);
+					return Err(libc::ENOENT);
+				},
+				Ask::Wait if cold => return Err(libc::EAGAIN),
+				Ask::Wait => {},
+				Ask::Failed(why) => {
+					self.calls += 1;
+					if cold {
+						return Err(eio(why));
+					}
+					log::debug!("facets: a refresh didn't land ({why}); serving what's here.");
+				},
 			}
-			for f in &view.files {
-				let child = format!("{path}/{}", f.name);
-				let ino_c = self.alloc_ino(&child);
-				self.known.insert(ino_c, Known {
-					path: child,
-					is_dir: false,
-					size: f.size,
-					mtime_ns: f.mtime,
-					b3: Some(f.b3.clone()),
-					media: (!f.media.is_empty()).then(|| f.media.clone()),
-				});
-				rows.push((f.name.clone(), ino_c));
-			}
-			let by_name = rows.iter().map(|(n, i)| (n.clone(), *i)).collect();
-			self.dirs.insert(ino, Listing {
-				rows,
-				by_name,
-				fresh: Instant::now(),
-			});
 		}
-		Ok(self.dirs.get(&ino).unwrap())
+		self.dirs.get(&ino).ok_or(libc::EIO)
 	}
 
 	// ── the syscalls ───────────────────────────────────────────────────
@@ -340,7 +407,7 @@ impl FacetRooms {
 		self.meta_of(ino).ok_or(libc::ENOENT)
 	}
 
-	/// `lookup`. A fresh listing answers (yes or no) without the wire.
+	/// `lookup`. A held listing answers (yes or no) without the wire.
 	pub fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		let ino = self
 			.listing(parent)?
@@ -367,7 +434,8 @@ impl FacetRooms {
 	}
 
 	/// `open` — the human gesture that moves bytes, through the shared
-	/// blob cache; a hit costs nothing. Writes are `EROFS` before
+	/// blob cache; a hit costs nothing, a miss waits bounded (`EAGAIN`
+	/// while the bytes are still coming). Writes are `EROFS` before
 	/// anything else: a derived view is nobody's to edit.
 	pub fn open(&mut self, ino: u64, write: bool) -> Result<(), i32> {
 		if write {
@@ -382,8 +450,21 @@ impl FacetRooms {
 			self.opened.insert(ino, path);
 			return Ok(());
 		}
-		self.calls += 1;
-		let bytes = self.wire.blob(&hex).map_err(eio)?.ok_or(libc::ENODATA)?;
+		let bytes = match self.wire.blob(&hex) {
+			Ask::Answered(Some(bytes)) => {
+				self.calls += 1;
+				bytes
+			},
+			Ask::Answered(None) => {
+				self.calls += 1;
+				return Err(libc::ENODATA);
+			},
+			Ask::Wait => return Err(libc::EAGAIN),
+			Ask::Failed(why) => {
+				self.calls += 1;
+				return Err(eio(why));
+			},
+		};
 		let path = self
 			.cache
 			.lock()
@@ -455,11 +536,11 @@ mod tests {
 	fn body_hex() -> String { blake3::hash(BODY).to_hex().to_string() }
 
 	impl FacetWire for FakeNode {
-		fn facets(&mut self) -> Result<Vec<wire::Facet>, String> {
+		fn facets(&mut self, _wait: bool) -> Ask<Vec<wire::Facet>> {
 			if self.absent {
-				return Err("nobody home".into());
+				return Ask::Failed("nobody home".into());
 			}
-			Ok(
+			Ask::Answered(
 				serde_json::from_str(
 					r#"[{"facet":"date","count":1},{"facet":"kind","count":1},{"facet":"dups","count":1}]"#,
 				)
@@ -467,9 +548,9 @@ mod tests {
 			)
 		}
 
-		fn view(&mut self, path: &str) -> Result<Option<wire::View>, String> {
+		fn view(&mut self, path: &str, _wait: bool) -> Ask<Option<wire::View>> {
 			if self.absent {
-				return Err("nobody home".into());
+				return Ask::Failed("nobody home".into());
 			}
 			let json = match path {
 				"date" => r#"{"dirs":[{"name":"2019","count":1}],"files":[]}"#.to_string(),
@@ -478,14 +559,14 @@ mod tests {
 					body_hex()
 				),
 				"kind" => r#"{"dirs":[{"name":"image","count":1}],"files":[]}"#.to_string(),
-				_ => return Ok(None),
+				_ => return Ask::Answered(None),
 			};
-			Ok(Some(serde_json::from_str(&json).unwrap()))
+			Ask::Answered(Some(serde_json::from_str(&json).unwrap()))
 		}
 
-		fn blob(&mut self, hex: &str) -> Result<Option<Vec<u8>>, String> {
+		fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
 			self.blob_asks.fetch_add(1, Ordering::Relaxed);
-			Ok((hex == body_hex()).then(|| BODY.to_vec()))
+			Ask::Answered((hex == body_hex()).then(|| BODY.to_vec()))
 		}
 	}
 
@@ -574,6 +655,43 @@ mod tests {
 		let calls = r.wire_calls();
 		assert!(r.rooms().is_empty());
 		assert_eq!(r.wire_calls(), calls);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// A wire still asking (lanli slow, or stalled): a cold probe shows no
+	/// rooms yet and no error, and a held listing keeps answering.
+	struct SlowNode;
+	impl FacetWire for SlowNode {
+		fn facets(&mut self, _wait: bool) -> Ask<Vec<wire::Facet>> { Ask::Wait }
+		fn view(&mut self, _path: &str, _wait: bool) -> Ask<Option<wire::View>> { Ask::Wait }
+		fn blob(&mut self, _hex: &str) -> Ask<Option<Vec<u8>>> { Ask::Wait }
+	}
+
+	#[test]
+	fn a_wire_still_asking_is_no_rooms_yet_and_eagain_on_a_cold_leaf() {
+		let dir =
+			std::env::temp_dir().join(format!("dacru_facets_slow_{}", std::process::id()));
+		let cache = Arc::new(Mutex::new(
+			BlobCache::open(&dir, 1024 * 1024).expect("a scratch cache"),
+		));
+		let mut r = FacetRooms::new(Box::new(SlowNode), cache);
+		assert!(r.rooms().is_empty(), "not yet — and not an error");
+		assert_eq!(r.wire_calls(), 0, "a wait isn't an answer");
+		// A dir the room never held answers EAGAIN; one it holds keeps
+		// answering while the refresh is on its way
+		let ino = r.alloc_ino("date");
+		r.known.insert(ino, Known {
+			path: "date".into(),
+			is_dir: true,
+			size: 0,
+			mtime_ns: 0,
+			b3: None,
+			media: None,
+		});
+		assert_eq!(r.readdir(ino), Err(libc::EAGAIN));
+		r.learn(ino, "date", wire::View::default());
+		r.dirs.get_mut(&ino).unwrap().fresh = Instant::now() - FRESH * 2;
+		assert_eq!(r.readdir(ino), Ok(vec![]), "held: served stale");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 }

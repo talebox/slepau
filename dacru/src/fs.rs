@@ -13,8 +13,10 @@
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
 //! or the room, which is what keeps the macOS/Windows doors (File
 //! Provider, Cloud Filter) possible later. Writes leave as [`Action`]s
-//! through the [`Outbox`] — on disk before the syscall answers; the sync
-//! side and the room are the only things that touch the wire.
+//! through the [`Outbox`] — on disk before the syscall answers. Nothing
+//! on this thread touches the wire (D9): the sync side and its courier
+//! do, and a room that needs something not yet local waits on them,
+//! bounded — see `dacru::courier`.
 
 use std::{
 	ffi::OsStr,

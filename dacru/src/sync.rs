@@ -8,11 +8,15 @@
 //! value edits, plus the one HTTP delete. Nothing here is dacru-special
 //! on the wire — `views/notes`, `chunks/<id>`, `chunks/<id>/value`, and
 //! the same `DELETE /chunk/chunks` the app uses.
+//!
+//! The other rooms' wire is the [`Courier`]'s, on this same runtime
+//! (D9): the syncer hands it every fresh token and pokes it when the node
+//! comes back; the rooms themselves never dial.
 
 use std::{
 	collections::HashSet,
 	path::PathBuf,
-	sync::{Arc, Mutex, Weak},
+	sync::{Arc, Mutex},
 	time::Duration,
 };
 
@@ -22,7 +26,7 @@ use client::{
 	journal::Outcome,
 	secret::TokenStore,
 };
-use dacru::{canon::TreeRoom, facets::FacetRooms, hosts::HostsRoom};
+use dacru::courier::Courier;
 use log::{info, warn};
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -85,34 +89,6 @@ fn cached_value(cache: &Cache, id: &str) -> Option<String> {
 	serde_json::from_str(cache.get(&format!("chunks/{id}/value"))?).ok()
 }
 
-/// The other rooms' wires, which dial with a token of their own: a fresh
-/// session has to reach them too, or their reads keep failing auth until
-/// the next remount.
-///
-/// Weak on purpose: the rooms belong to the mount (fuser's thread), and
-/// each owns a runtime of its own. If the wire's end were the last to let
-/// go, that runtime would drop inside this async task — which tokio
-/// refuses, loudly, at unmount.
-pub struct Rooms {
-	pub hosts: Weak<Mutex<HostsRoom>>,
-	pub tree: Weak<Mutex<TreeRoom>>,
-	pub facets: Weak<Mutex<FacetRooms>>,
-}
-
-impl Rooms {
-	fn set_token(&self, token: Option<String>) {
-		if let Some(hosts) = self.hosts.upgrade() {
-			hosts.lock().unwrap().set_token(token.clone());
-		}
-		if let Some(tree) = self.tree.upgrade() {
-			tree.lock().unwrap().set_token(token.clone());
-		}
-		if let Some(facets) = self.facets.upgrade() {
-			facets.lock().unwrap().set_token(token);
-		}
-	}
-}
-
 pub struct Syncer {
 	pub handle: Handle,
 	pub cache: Cache,
@@ -120,7 +96,9 @@ pub struct Syncer {
 	/// For the one HTTP verb (the true delete), same door as the stream
 	pub cfg: Config,
 	pub token: Option<String>,
-	pub rooms: Rooms,
+	/// The other rooms' wire: it dials with the token we hand it, and
+	/// drains the tree room's queue when we poke it
+	pub courier: Courier,
 	/// The data dir, for the signed-out marker `dacru status` reads
 	pub data: PathBuf,
 	/// Since when the node stopped knowing us, while it does
@@ -162,7 +140,7 @@ impl Syncer {
 					if stored != self.token {
 						info!("The token changed on disk; reconnecting with it.");
 						self.token = stored.clone();
-						self.rooms.set_token(stored.clone());
+						self.courier.set_token(stored.clone());
 						self.handle.set_token(stored);
 					}
 				},
@@ -187,7 +165,7 @@ impl Syncer {
 		if self.token.is_some() {
 			eprintln!(
 				"Signed out — your edits stay here until you're back ({}). `dacru login <user>` to reconnect.",
-				waiting(self.waiting)
+				waiting(self.waiting + self.outbox.pending_count())
 			);
 		}
 	}
@@ -210,6 +188,8 @@ impl Syncer {
 		match ev {
 			Event::Status(Status::Online) => {
 				self.on_signed_in();
+				// The node is back: the tree queue goes now
+				self.courier.poke();
 				self.resync().await
 			},
 			Event::Status(Status::SignedOut) => self.on_signed_out(),
@@ -232,7 +212,7 @@ impl Syncer {
 				if let Err(err) = token_store.set(&token) {
 					warn!("Couldn't save the renewed session ({err}); it lives in memory only.");
 				}
-				self.rooms.set_token(Some(token));
+				self.courier.set_token(Some(token));
 			},
 			Event::Acked {
 				op, outcome, id, ..

@@ -19,10 +19,19 @@
 //! node in the loop. [`history`] (undo, restore, the trash) is the same
 //! kind of one-shot verb as adopt: a path map and a door, no mount of its
 //! own.
+//!
+//! The rooms hold no wire (D9): what they can't answer from local state
+//! they hand the [`courier`], which owns the sockets, the deadlines, the
+//! backoff and the tree room's [`drain`] — on the mount's sync thread, or
+//! on a thread of its own for a one-shot consumer.
 
 pub mod adopt;
 pub mod canon;
 pub(crate) mod clock;
+pub mod courier;
+#[cfg(test)]
+pub(crate) mod door;
+pub(crate) mod drain;
 pub mod facets;
 pub mod history;
 pub mod hosts;

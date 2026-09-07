@@ -14,7 +14,10 @@ license = "MIT"
 # The client core stays in the root workspace: `conn` brings the websocket
 # + TLS half it keeps behind a feature flag.
 client = { path = "../client", features = ["conn"] }
-tauri = { version = "2", features = [] }
+# `tray-icon`: the desktop stays up now, so it has to stay findable and
+# stoppable — see `src-tauri/src/tray.rs`. tauri gates the dependency to
+# desktop targets itself, so Android and iOS don't grow a tray from this.
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -48,6 +51,13 @@ rustls = { version = "0.23", default-features = false, features = [
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
+# The desktop's bubbles, through whatever notification service the machine
+# already runs. A plain Rust crate and *not* a Tauri plugin on purpose:
+# plugins are reached over the IPC, and the webview is not getting a way to
+# raise notifications — the ACL stays `core:default`. Default features are
+# the pure-Rust zbus path, which the tauri stack already builds; no libdbus,
+# no C toolchain, so the Android cross-compile stays a cross-compile.
+notify-rust = "4"
 
 [profile.release]
 # Matches the root workspace: thin LTO, line tables for real backtraces.

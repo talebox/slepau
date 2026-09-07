@@ -18,7 +18,7 @@ use std::{
 use client::{
 	cache::Cache,
 	conn::{self, Config, Event, Handle, Status, Uploads},
-	journal::Journal,
+	journal::{Journal, Outcome},
 	proto::{self, SocketMessage},
 	secret::{DeviceKey, FileToken, TokenStore},
 	upload::{self, Spool},
@@ -690,6 +690,10 @@ impl Shell {
 				None
 			},
 		};
+		// What we've already said, per household: the told-set lives beside
+		// this node's journal, because what one family was told is not
+		// another's business (docs/notifications.md, "The budget").
+		crate::notify::point_at(app, Some(notices_path(&self.data, Some(&cfg.node))));
 		let pending = journal.pending_count();
 		let (handle, events) =
 			conn::spawn_with(cfg.clone(), self.token().get(), journal, uploads);
@@ -806,6 +810,14 @@ async fn pump<R: Runtime>(
 				if online {
 					tokio::spawn(crate::http::drain_deletes(app.clone()));
 					tokio::spawn(resync(app.clone()));
+					// …and the two questions a reconnect is the moment to ask:
+					// is anything waiting in the inbox, and is this still the
+					// build the family runs.
+					let app = app.clone();
+					tokio::spawn(async move {
+						crate::notify::conflicts(&app).await;
+						crate::notify::update(&app).await;
+					});
 				}
 			},
 			Event::Message(m) => on_message(&app, &shell, &stream, m),
@@ -816,6 +828,13 @@ async fn pump<R: Runtime>(
 				conflict_id,
 			} => {
 				debug!("Op {op} landed: {outcome:?} on {id:?} (copy {conflict_id:?}).");
+				// Our own write came back as a copy. The ping for it is
+				// addressed to us too, but this is the one that can't be
+				// missed — and the inbox is where it now lives.
+				if outcome == Outcome::Conflict {
+					let app = app.clone();
+					tokio::spawn(async move { crate::notify::conflicts(&app).await });
+				}
 				emit(
 					&app,
 					EV_ACKED,
@@ -910,6 +929,12 @@ fn on_message<R: Runtime>(
 		} else {
 			shell.cache_set_from_node(&m.resource, value);
 		}
+	} else if !is_secondary(stream) && !m.resource.is_empty() {
+		// A ping with no value: "something of yours changed", already
+		// scoped at the emitter to the people it concerns. It is the only
+		// event the whole notification feature runs on — see
+		// [`crate::notify::ping`] and docs/notifications.md.
+		crate::notify::ping(app, &m.resource);
 	}
 	emit_socket(app, stream, &proto::to_text(&m));
 }
@@ -985,24 +1010,35 @@ pub async fn resync<R: Runtime>(app: AppHandle<R>) {
 	if shell.resyncing.swap(true, Ordering::SeqCst) {
 		return;
 	}
-	resync_walk(&shell).await;
+	// A device that has never walked holds nothing, so *everything* it
+	// finds is new — which isn't news, it's a first sync. The baseline walk
+	// marks told and says nothing (docs/notifications.md, "Honest residue").
+	let baseline = shell.cached(IDS).is_none();
+	let fresh = resync_walk(&shell).await;
 	shell.resyncing.store(false, Ordering::SeqCst);
+	crate::notify::shared(&app, fresh, baseline);
 }
 
-async fn resync_walk(shell: &Arc<Shell>) {
-	let Some(handle) = shell.handle() else { return };
+/// Returns the walk's diff: the notes this device had never held and did
+/// not write, which is the whole of "shared with you". Nothing is composed
+/// here — the walk knows what arrived, [`crate::notify`] knows what to say.
+async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
+	let mut arrived = Vec::new();
+	let Some(handle) = shell.handle() else {
+		return arrived;
+	};
 	let list = match handle.request("views/notes", None).await {
 		Ok(Some(v)) => v,
-		Ok(None) => return,
+		Ok(None) => return arrived,
 		Err(reason) => {
 			debug!("No mirror walk: {reason}");
-			return;
+			return arrived;
 		},
 	};
 	shell.cache_set_from_node("views/notes", &list);
 	let Ok(rows) = serde_json::from_str::<Vec<NoteRow>>(&list) else {
 		warn!("views/notes answered something that isn't a list of notes");
-		return;
+		return arrived;
 	};
 
 	let pending: Vec<String> = shell.live.lock().unwrap().resources.clone();
@@ -1023,6 +1059,11 @@ async fn resync_walk(shell: &Arc<Shell>) {
 			shell.cache_remove(&format!("chunks/{id}/value"));
 		}
 	}
+	// …and the other side of the same list: what we had never held. The
+	// walk is the only place that knows, because it is the one that reads
+	// the ids the mirror held a moment ago.
+	let held: HashSet<&str> = known.iter().map(String::as_str).collect();
+	let me = crate::notify::me(shell);
 
 	for row in &rows {
 		// A note we're deleting isn't worth re-mirroring
@@ -1042,6 +1083,15 @@ async fn resync_walk(shell: &Arc<Shell>) {
 		let view = format!("chunks/{}", row.id);
 		if let Ok(Some(v)) = handle.request(&view, None).await {
 			shell.cache_set_from_node(&view, &v);
+			// A note nobody here has ever held, and not one of ours on its
+			// way out: somebody shared it. `chunks/<id>` is where the owner
+			// and the title live — the notes list carries neither.
+			if !held.contains(row.id.as_str())
+				&& !is_pending(&format!("chunks/{}/value", row.id))
+				&& let Some(item) = crate::notify::shared_from(&row.id, &v, me.as_deref())
+			{
+				arrived.push(item);
+			}
 		}
 		// …but never over a pending write: what the member typed offline
 		// stays what they see, and the node's version lands after the drain
@@ -1058,6 +1108,7 @@ async fn resync_walk(shell: &Arc<Shell>) {
 	shell.cache_set(IDS, &serde_json::to_string(&ids).unwrap_or_default());
 	shell.cache_flush();
 	info!("Mirror: holding {} notes for offline.", ids.len());
+	arrived
 }
 
 /// A view row's id, wherever the row shape keeps it.
@@ -1195,6 +1246,12 @@ fn token_path(data: &Path, node: Option<&str>) -> PathBuf {
 /// Queued photos: bytes beside the journal that names them
 fn spool_path(data: &Path, node: Option<&str>) -> PathBuf {
 	node_dir(data, node).join("spool")
+}
+/// What this device has already said about this node's notes — the two
+/// informational rows' told-set ([`crate::notify::Told`]). Per node, like
+/// everything else under `nodes/`.
+fn notices_path(data: &Path, node: Option<&str>) -> PathBuf {
+	node_dir(data, node).join("notices.json")
 }
 /// A secondary connection needs a journal to be handed; it never gets a
 /// write (`media.journal`, `tavla.journal`)

@@ -14,6 +14,10 @@ import { readFileSync } from "node:fs"
 const calls = []
 /** Pushes a message the way `core::emit_socket(stream, text)` does */
 let deliver
+/** Every Tauri event the bridge subscribed to, by name */
+const listeners = new Map()
+/** The hrefs the bridge clicked — how a notice reaches the shell */
+const clicked = []
 
 /** What the *real* fetch was handed — i.e. what the bridge declined to carry */
 const passed = []
@@ -41,6 +45,21 @@ globalThis.history = {
 	pushState: () => {},
 	replaceState: () => {},
 }
+/**
+ * Just enough document for the two places the bridge touches one: the
+ * download delegator it registers, and the anchor a clicked notice becomes.
+ */
+globalThis.document = {
+	addEventListener: () => {},
+	body: { appendChild: () => {} },
+	createElement: () => ({
+		href: "",
+		click() {
+			clicked.push(this.href)
+		},
+		remove() {},
+	}),
+}
 /** The next `http_fetch` answer, when a test needs a specific one */
 let next_reply
 globalThis.__TAURI__ = {
@@ -59,6 +78,7 @@ globalThis.__TAURI__ = {
 	},
 	event: {
 		listen: (event, cb) => {
+			listeners.set(event, cb)
 			if (event === "talebox://socket")
 				deliver = (stream, text) => cb({ payload: { stream, text } })
 			return Promise.resolve(() => {})
@@ -489,6 +509,21 @@ test("the member's place is remembered — but only a place in the shell", async
 	// The wrapper's own debug lines forward to the core; drain them so they
 	// don't land inside the next test's window
 	await tick()
+})
+
+test("a clicked notice becomes an <a> click, not a pushState", async () => {
+	// The shell swaps islands in `show()`, which only the document's
+	// `<a>`-click delegator calls alongside `navigate()`. A pushState here
+	// would move the URL and leave the old island mounted — blank page.
+	const open = listeners.get("talebox://open")
+	assert.equal(typeof open, "function", "the bridge listens for it")
+	clicked.length = 0
+	open({ payload: { path: "/app/chunk/edit/babab_dabab" } })
+	assert.deepEqual(clicked, ["/app/chunk/edit/babab_dabab"])
+	// Anything that isn't one of ours is not a place to go
+	for (const path of ["//evil.example/app", "https://evil.example", "", null])
+		open({ payload: { path } })
+	assert.equal(clicked.length, 1, "only the one real path")
 })
 
 test("the console is copied to the core, level and all", async () => {

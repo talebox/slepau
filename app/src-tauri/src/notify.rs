@@ -1,0 +1,1018 @@
+//! Notifications: a projection, never a store.
+//!
+//! Nothing here is kept anywhere — not on the node, not beside the journal,
+//! not in the log. The core already hears "something of yours changed"
+//! ([`crate::core::pump`]); this module re-reads the view that ping is
+//! about, diffs it against what this device already holds, and says one
+//! sentence about the difference. A stored notice is a derivation frozen at
+//! write time, and the moment the world moves it lies — so there isn't one
+//! (docs/notifications.md).
+//!
+//! Which is also why the two rows behave differently. A conflict copy is
+//! *answerable*: resolving it empties `views/conflicts` on every device at
+//! once, so the row needs no seen-state at all. "Shared with you" and
+//! "update available" are informational — nothing a person does makes them
+//! go away — so those two keep a told-set, device-local, beside the
+//! journal.
+//!
+//! The budget is the rest of the file: coalesce two seconds per kind, one
+//! stable id per kind so a second bubble replaces the first, in front means
+//! quiet, signed out says nothing, and **failures say nothing, ever**. A
+//! "couldn't check" bubble is noise about our own plumbing.
+
+use std::{
+	collections::{HashMap, HashSet},
+	path::PathBuf,
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Duration,
+};
+
+use client::secret::TokenStore;
+use log::debug;
+use serde_json::Value;
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::core::Shell;
+
+/// A click on a notice: `{path}`, one of the shell's own. `bridge.js` turns
+/// it into a click on an `<a href>` so the shell's delegator runs
+/// `navigate()` **and** `show()` — a bare `navigate()` moves the URL and
+/// leaves the old island mounted, which is this codebase's one routing
+/// footgun (CLAUDE.md, "Shell & island navigation").
+pub const EV_OPEN: &str = "talebox://open";
+
+/// How long a kind holds its tongue before speaking, so a burst of shares
+/// is one sentence and not five bubbles.
+pub const WINDOW: Duration = Duration::from_secs(2);
+
+/// A told-set is a courtesy, not a ledger: the oldest keys fall off. The
+/// worst that can cost is one repeated sentence about a note nobody has
+/// touched in five hundred notices.
+const TOLD_MAX: usize = 500;
+
+/// The conflicts inbox, on chunk's socket.
+const CONFLICTS: &str = "views/conflicts";
+
+/// What the node says it has published. Public tier, so this works before
+/// the token is any good (`slepau/talebox/src/release.rs`).
+const LATEST: &str = "/release/latest";
+
+/// How often a desktop that stays up asks whether there's a newer build.
+/// A release is never urgent — the home island's strip is already the
+/// truth, and this is only so a machine left open for a week notices.
+pub const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+// ── the shell's own paths ──────────────────────────────────────────────
+
+/// The one segment every island's member routes hang from
+/// (`web/common/utils/base.js`).
+const APP: &str = "/app";
+
+/// An island's prefix inside the shell — `island_prefix`, ported. talebox's
+/// island *is* the shell root; everyone else's hangs one segment deeper.
+/// Built here rather than passed in from JS because the bridge is an init
+/// script and cannot import `app_href`.
+fn island(name: &str) -> String {
+	if name == "talebox" {
+		APP.to_owned()
+	} else {
+		format!("{APP}/{name}")
+	}
+}
+
+/// Home, where the update strip lives.
+pub fn home_path() -> String { island("talebox") }
+
+/// The notes island's own landing — where "3 notes shared with you" goes.
+pub fn notes_path() -> String { island("chunk") }
+
+/// The conflicts inbox.
+pub fn conflicts_path() -> String { format!("{}/conflicts", island("chunk")) }
+
+/// One note, open in the editor. `edit/:id` is chunk's route for it
+/// (`web/apps/chunk/Index.svelte`) and the path every other island already
+/// links a note by (`app_href("chunk", "/app/edit/<id>")`).
+pub fn note_path(id: &str) -> String { format!("{}/edit/{id}", island("chunk")) }
+
+// ── what there is to say ───────────────────────────────────────────────
+
+/// The rows this side can answer on its own: everything they need is in a
+/// view the app can already read. The two admin rows (a box waiting to
+/// join, safety turning red) need the node half and are not here yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+	Shared,
+	Conflict,
+	Update,
+}
+
+impl Kind {
+	/// For the record `app_headless` prints, and for the told-set's keys.
+	pub fn name(self) -> &'static str {
+		match self {
+			Kind::Shared => "shared",
+			Kind::Conflict => "conflict",
+			Kind::Update => "update",
+		}
+	}
+
+	/// One stable id per kind: the name a bubble stands under, so a second
+	/// one **replaces** the first instead of stacking behind it.
+	/// Coalescing is half the budget; this is the other half. On a desktop
+	/// the replacement itself rides the service's own id (see
+	/// [`Native`]); this is the name the record carries, and what
+	/// `test app` matches a notice by.
+	pub fn id(self) -> &'static str {
+		match self {
+			Kind::Shared => "talebox-shared",
+			Kind::Conflict => "talebox-conflict",
+			Kind::Update => "talebox-update",
+		}
+	}
+
+	/// Does this row need a told-set? Only the informational ones. An
+	/// answerable row clears itself the moment it is dealt with, on every
+	/// device at once, because the view is domain truth.
+	pub fn informational(self) -> bool { !matches!(self, Kind::Conflict) }
+
+	/// Where a click lands when the sentence is about several things: a
+	/// list has one place to look.
+	fn many_path(self) -> String {
+		match self {
+			Kind::Shared => notes_path(),
+			Kind::Conflict => conflicts_path(),
+			Kind::Update => home_path(),
+		}
+	}
+}
+
+/// One thing worth saying, before the voice gets hold of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+	/// What the told-set remembers it by — a note id, a version.
+	pub key: String,
+	/// The note's title, or the version. Never an id.
+	pub what: String,
+	/// Whose it is, where the view says so.
+	pub who: Option<String>,
+	/// Where a click lands, in the shell's own paths.
+	pub path: String,
+}
+
+/// A composed sentence, on its way to whoever delivers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+	pub kind: Kind,
+	pub title: String,
+	pub body: Option<String>,
+	pub path: String,
+}
+
+/// The voice (docs/notifications.md, "The voice"): a title that is one
+/// sentence with a full stop, a body that is one more or nothing, and never
+/// an id or a byte count.
+fn compose(kind: Kind, items: &[Item]) -> Option<Notice> {
+	let first = items.first()?;
+	let n = items.len();
+	let (title, body) = match (kind, n) {
+		(Kind::Shared, 1) => (
+			match &first.who {
+				Some(who) => format!("{who} shared a note with you."),
+				// The view didn't say whose it is; the sentence still works
+				None => "A note was shared with you.".to_owned(),
+			},
+			None,
+		),
+		(Kind::Shared, n) => (format!("{n} notes shared with you."), None),
+		(Kind::Conflict, 1) => (
+			format!("{} came back as a copy.", first.what),
+			first
+				.who
+				.as_ref()
+				.map(|who| format!("Yours and {who}'s, side by side.")),
+		),
+		(Kind::Conflict, n) => (format!("{n} notes came back as copies."), None),
+		(Kind::Update, _) => (
+			format!("Talebox {} is out.", first.what),
+			Some(format!("You're on {}.", env!("CARGO_PKG_VERSION"))),
+		),
+	};
+	let path = if n == 1 {
+		first.path.clone()
+	} else {
+		kind.many_path()
+	};
+	Some(Notice {
+		kind,
+		title,
+		body,
+		path,
+	})
+}
+
+impl Notice {
+	/// The line `app_headless` prints, and so what `test app` reads to
+	/// assert the budget. **The shape is the contract** — a lane matching
+	/// on these fields breaks silently if one moves, which is the worst way
+	/// for a lane to break, so a test pins it (docs/app_testing.md).
+	pub fn record(&self) -> Value {
+		serde_json::json!({
+			"event": "notice",
+			"kind": self.kind.name(),
+			"id": self.kind.id(),
+			"title": self.title,
+			"body": self.body,
+			"path": self.path,
+		})
+	}
+}
+
+// ── delivery ───────────────────────────────────────────────────────────
+
+/// What a click does: hand the shell a path to open. Every deliverer gets
+/// one, so none of them has to know what a webview is.
+pub type Open = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// How a composed notice reaches a person. Three of them, because three
+/// places need one and none can do the others' job.
+pub trait Deliver: Send + Sync {
+	fn deliver(&self, notice: &Notice);
+}
+
+/// The desktop's own notification service. `notify-rust` and not a Tauri
+/// plugin: a plugin is reached over the IPC, and the webview is not getting
+/// a way to raise notifications — the ACL stays `core:default`.
+#[cfg(desktop)]
+pub struct Native {
+	open: Open,
+	/// The bubble each kind last put up, by the id the service gave it.
+	/// Handing it back is what makes the second one *replace* the first
+	/// instead of stacking behind it — the ids are the server's own, so
+	/// nothing here can stomp another app's notification.
+	standing: Mutex<HashMap<Kind, u32>>,
+}
+
+#[cfg(desktop)]
+impl Native {
+	pub fn new(open: Open) -> Self {
+		Self {
+			open,
+			standing: Mutex::new(HashMap::new()),
+		}
+	}
+}
+
+#[cfg(desktop)]
+impl Deliver for Native {
+	fn deliver(&self, notice: &Notice) {
+		let mut bubble = notify_rust::Notification::new();
+		bubble.appname("Talebox").summary(&notice.title);
+		if let Some(body) = &notice.body {
+			bubble.body(body);
+		}
+		if let Some(id) = self.standing.lock().unwrap().get(&notice.kind) {
+			bubble.id(*id);
+		}
+		#[cfg(all(unix, not(target_os = "macos")))]
+		{
+			// The desktop entry, so the bubble wears the app's icon.
+			bubble.icon("dev.talebox.app");
+			// The whole bubble is the button: clicking it opens the thing
+			// it is about. The handle blocks until that happens or the
+			// bubble goes away, so it waits on a thread of its own — one
+			// per bubble, and at most three ever stand at once.
+			match bubble.action("default", "Open").show() {
+				Ok(handle) => {
+					self
+						.standing
+						.lock()
+						.unwrap()
+						.insert(notice.kind, handle.id());
+					let open = self.open.clone();
+					let path = notice.path.clone();
+					std::thread::spawn(move || {
+						handle.wait_for_action(|action| {
+							if action == "default" {
+								open(&path);
+							}
+						});
+					});
+				},
+				// Failures say nothing, ever: no notification service is a
+				// fact about the machine, not news for the person at it.
+				Err(err) => debug!("Nobody took the notice: {err}"),
+			}
+		}
+		#[cfg(not(all(unix, not(target_os = "macos"))))]
+		if let Err(err) = bubble.show() {
+			debug!("Nobody took the notice: {err}");
+		}
+	}
+}
+
+/// One JSON line on stdout, beside every other event `app_headless`
+/// forwards — see [`Notice::record`] for why the shape doesn't move.
+pub struct Recorded;
+
+impl Deliver for Recorded {
+	fn deliver(&self, notice: &Notice) {
+		println!("{}", notice.record());
+	}
+}
+
+/// A phone with the app in front of the member, and anywhere else there is
+/// nothing to speak through. Silence is still a delivery: the told-set
+/// moves, so nothing gets said twice later.
+pub struct Quiet;
+
+impl Deliver for Quiet {
+	fn deliver(&self, _: &Notice) {}
+}
+
+// ── the told-set ───────────────────────────────────────────────────────
+
+/// What this device has already said, per informational row. Device-local
+/// by design: for events that are few and chosen that is acceptable, and
+/// arguably correct (docs/notifications.md, "Honest residue").
+#[derive(Default)]
+pub struct Told {
+	/// `nodes/<slug>/notices.json`, or nowhere at all before a node is
+	/// configured — in which case this run remembers and the next doesn't.
+	path: Option<PathBuf>,
+	/// Oldest first, so the cap drops the right end.
+	said: Vec<String>,
+	seen: HashSet<String>,
+}
+
+impl Told {
+	/// Reads what's on disk. A file we can't read is an empty told-set —
+	/// which costs one repeated sentence, and never a note.
+	pub fn open(path: Option<PathBuf>) -> Self {
+		let said: Vec<String> = path
+			.as_ref()
+			.and_then(|p| std::fs::read_to_string(p).ok())
+			.and_then(|v| serde_json::from_str(&v).ok())
+			.unwrap_or_default();
+		let seen = said.iter().cloned().collect();
+		Self { path, said, seen }
+	}
+
+	/// Marks `key` told. `true` the first time — which is also the only
+	/// time it may be spoken.
+	pub fn mark(&mut self, key: &str) -> bool {
+		if !self.seen.insert(key.to_owned()) {
+			return false;
+		}
+		self.said.push(key.to_owned());
+		if self.said.len() > TOLD_MAX {
+			let drop = self.said.len() - TOLD_MAX;
+			for key in self.said.drain(..drop) {
+				self.seen.remove(&key);
+			}
+		}
+		true
+	}
+
+	/// Best-effort, like everything else here.
+	fn save(&self) {
+		let Some(path) = &self.path else { return };
+		if let Some(dir) = path.parent() {
+			std::fs::create_dir_all(dir).ok();
+		}
+		if let Ok(text) = serde_json::to_string(&self.said) {
+			if let Err(err) = std::fs::write(path, text) {
+				debug!("Couldn't keep the told-set: {err}");
+			}
+		}
+	}
+}
+
+/// Scopes a told-set key to its row: a note id and a version can't collide,
+/// but a reader shouldn't have to know that.
+fn key(kind: Kind, item: &str) -> String { format!("{}:{item}", kind.name()) }
+
+// ── the budget ─────────────────────────────────────────────────────────
+
+/// The one thing that decides whether a person hears anything.
+pub struct Notify {
+	deliver: Box<dyn Deliver>,
+	told: Mutex<Told>,
+	/// What each kind is holding while its window is open.
+	waiting: Mutex<HashMap<Kind, Vec<Item>>>,
+}
+
+impl Notify {
+	pub fn new(deliver: Box<dyn Deliver>) -> Self {
+		Self {
+			deliver,
+			told: Mutex::new(Told::default()),
+			waiting: Mutex::new(HashMap::new()),
+		}
+	}
+
+	/// Points the told-set at this node's own file. The households on one
+	/// laptop don't share what they've been told, for the same reason they
+	/// don't share a journal.
+	pub fn point_at(&self, path: Option<PathBuf>) {
+		*self.told.lock().unwrap() = Told::open(path);
+	}
+
+	/// Everything the projection just found, minus what we've already said.
+	/// `true` when this opened a window somebody has to close — i.e. when
+	/// the caller owes a [`Notify::flush`] two seconds from now.
+	pub fn offer(&self, kind: Kind, items: Vec<Item>) -> bool {
+		let fresh = self.untold(kind, items);
+		if fresh.is_empty() {
+			return false;
+		}
+		let mut waiting = self.waiting.lock().unwrap();
+		let already_open = waiting.contains_key(&kind);
+		waiting.entry(kind).or_default().extend(fresh);
+		!already_open
+	}
+
+	/// Marks told and says nothing — the first sync, and the window sitting
+	/// in front of the member. Both are cases where the person already
+	/// knows, and a told-set that didn't move would say it later anyway.
+	pub fn hush(&self, kind: Kind, items: &[Item]) { self.untold(kind, items.to_vec()); }
+
+	/// Closes a kind's window: one sentence for everything in it.
+	pub fn flush(&self, kind: Kind) -> Option<Notice> {
+		let items = self.waiting.lock().unwrap().remove(&kind)?;
+		let notice = compose(kind, &items)?;
+		self.deliver.deliver(&notice);
+		Some(notice)
+	}
+
+	/// Filters an informational row through the told-set (and marks it),
+	/// leaves an answerable one alone — its view is its own seen-state.
+	fn untold(&self, kind: Kind, items: Vec<Item>) -> Vec<Item> {
+		if !kind.informational() {
+			return items;
+		}
+		let mut told = self.told.lock().unwrap();
+		let fresh: Vec<Item> = items
+			.into_iter()
+			.filter(|item| told.mark(&key(kind, &item.key)))
+			.collect();
+		if !fresh.is_empty() {
+			told.save();
+		}
+		fresh
+	}
+}
+
+// ── the projections ────────────────────────────────────────────────────
+
+/// The notifier this process speaks through, when there is one. Managed
+/// state so `app_headless` can put a [`Recorded`] one in before the core
+/// starts, and so a build with no delivery at all simply has none.
+pub fn state<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Notify>> {
+	app.try_state::<Arc<Notify>>().map(|s| s.inner().clone())
+}
+
+/// Points the told-set at a node's own file. Called when the core starts
+/// against one, and again when it is pointed somewhere else.
+pub fn point_at<R: Runtime>(app: &AppHandle<R>, path: Option<PathBuf>) {
+	if let Some(notify) = state(app) {
+		notify.point_at(path);
+	}
+}
+
+/// Is the member looking at the app right now? A bubble about something
+/// already on their screen is noise. A window we can't ask about is not in
+/// front — on a headless lane and on a phone there is nothing to ask.
+pub fn in_front<R: Runtime>(app: &AppHandle<R>) -> bool {
+	let Some(window) = app.get_webview_window("main") else {
+		return false;
+	};
+	window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+}
+
+/// Whoever the node last said we are. A note of our own arriving from
+/// another device of ours is not news.
+pub fn me(shell: &Shell) -> Option<String> {
+	let claims = shell.cached(crate::http::WHOAMI)?;
+	let user = serde_json::from_str::<Value>(&claims)
+		.ok()?
+		.get("user")?
+		.as_str()?
+		.to_owned();
+	(user != "public").then_some(user)
+}
+
+/// One thing (or several) worth saying, budgeted.
+///
+/// Everything the budget refuses happens here, in one place: signed out
+/// says nothing at all; the window in front says nothing and marks it told;
+/// a kind already holding a window just joins it.
+pub fn say<R: Runtime>(app: &AppHandle<R>, kind: Kind, items: Vec<Item>) {
+	let Some(notify) = state(app) else { return };
+	if items.is_empty() {
+		return;
+	}
+	let Some(shell) = app.try_state::<Arc<Shell>>() else {
+		return;
+	};
+	if shell.token().get().is_none() {
+		return;
+	}
+	if in_front(app) {
+		notify.hush(kind, &items);
+		return;
+	}
+	if !notify.offer(kind, items) {
+		return;
+	}
+	let app = app.clone();
+	tokio::spawn(async move {
+		tokio::time::sleep(WINDOW).await;
+		if let Some(notice) = state(&app).and_then(|n| n.flush(kind)) {
+			debug!("Said: {}", notice.title);
+		}
+	});
+}
+
+/// The mirror walk's diff, spoken. `baseline` is the first walk a device
+/// ever does: it holds nothing, so *everything* is new — which is not news,
+/// it is a first sync. It marks told and says nothing.
+pub fn shared<R: Runtime>(app: &AppHandle<R>, items: Vec<Item>, baseline: bool) {
+	if items.is_empty() {
+		return;
+	}
+	if baseline {
+		if let Some(notify) = state(app) {
+			notify.hush(Kind::Shared, &items);
+		}
+		return;
+	}
+	say(app, Kind::Shared, items);
+}
+
+/// One row of `views/notes` that this device had never held, turned into
+/// something sayable — or nothing, when it's ours. `view` is the note's own
+/// `chunks/<id>` (the Edit shape), which is where the owner and the title
+/// live; the notes list carries neither.
+pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
+	let view: Value = serde_json::from_str(view).ok()?;
+	let owner = view.get("owner").and_then(Value::as_str);
+	// Ours is not news, and neither is a note whose owner the view won't
+	// say — we can't tell that one from our own.
+	let owner = owner?;
+	if Some(owner) == me {
+		return None;
+	}
+	Some(Item {
+		key: id.to_owned(),
+		what: title_of(&view).unwrap_or_else(|| "A note".to_owned()),
+		who: Some(owner.to_owned()),
+		path: note_path(id),
+	})
+}
+
+/// A note's title, off its props. `None` when it has no title line.
+fn title_of(view: &Value) -> Option<String> {
+	Some(view.get("props")?.get("title")?.as_str()?.trim().to_owned())
+}
+
+/// The conflicts inbox, re-read and compared with what we held.
+///
+/// **Rise-only**: a copy that was already there is not news, and one dealt
+/// with empties the view on every device at once — which is exactly why
+/// this row keeps no seen-state of its own.
+pub async fn conflicts<R: Runtime>(app: &AppHandle<R>) {
+	let Some(shell) = app.try_state::<Arc<Shell>>() else {
+		return;
+	};
+	let shell = shell.inner().clone();
+	let Some(handle) = shell.handle() else { return };
+	let held = shell.cached(CONFLICTS);
+	let now = match handle.request(CONFLICTS, None).await {
+		Ok(Some(v)) => v,
+		// Failures say nothing, ever.
+		_ => return,
+	};
+	shell.cache_set_from_node(CONFLICTS, &now);
+	let me = me(&shell);
+	let originals = |id: &str| {
+		shell
+			.cached(&format!("chunks/{id}"))
+			.and_then(|v| serde_json::from_str::<Value>(&v).ok())
+			.and_then(|v| v.get("owner").and_then(Value::as_str).map(str::to_owned))
+	};
+	let items = risen(held.as_deref(), &now, me.as_deref(), originals);
+	say(app, Kind::Conflict, items);
+}
+
+/// The copies that weren't there a moment ago — and only when there are
+/// *more* of them than there were, which is the diff the design names.
+///
+/// `original` answers "who owns the note this forked from", for the body;
+/// it is a lookup and not a field because the copy's own row can't say.
+pub fn risen(
+	held: Option<&str>,
+	now: &str,
+	me: Option<&str>,
+	original: impl Fn(&str) -> Option<String>,
+) -> Vec<Item> {
+	let rows = |v: &str| serde_json::from_str::<Vec<Value>>(v).unwrap_or_default();
+	// Never held it: this is a first sight, not a rise. Whatever is in
+	// there, the member has been able to see it all along.
+	let Some(held) = held.map(rows) else {
+		return Vec::new();
+	};
+	let now = rows(now);
+	if now.len() <= held.len() {
+		return Vec::new();
+	}
+	let before: HashSet<&str> = held
+		.iter()
+		.filter_map(|r| r.get("id").and_then(Value::as_str))
+		.collect();
+	now
+		.iter()
+		.filter_map(|row| {
+			let id = row.get("id").and_then(Value::as_str)?;
+			if before.contains(id) {
+				return None;
+			}
+			let mine = row.get("owner").and_then(Value::as_str);
+			let of = row.get("conflict_of").and_then(Value::as_str);
+			Some(Item {
+				key: id.to_owned(),
+				what: copy_title(row),
+				who: other_side(me, mine, of.and_then(&original).as_deref()),
+				path: conflicts_path(),
+			})
+		})
+		.collect()
+}
+
+/// The copy's title, without the stamp chunk puts on it. A conflict copy is
+/// titled `Groceries (edit)` so a human can tell the two apart in a list
+/// (`conflict_value`, `slepau/chunk/src/socket.rs`); in a sentence the op
+/// name is jargon about our own plumbing.
+fn copy_title(row: &Value) -> String {
+	let title = title_of(row).unwrap_or_else(|| "A note".to_owned());
+	match title.rsplit_once(" (") {
+		Some((head, tail)) if tail.ends_with(')') && !head.is_empty() => head.to_owned(),
+		_ => title,
+	}
+}
+
+/// Who the other half of a side-by-side belongs to, when we can name them.
+/// The copy is written by whoever lost the race, so it is usually ours and
+/// the original is the one to name; when somebody else's write made the
+/// copy, that's them. Nobody we can name means no body line — a sentence
+/// with a hole in it is worse than one sentence.
+fn other_side(
+	me: Option<&str>,
+	copy_owner: Option<&str>,
+	original_owner: Option<&str>,
+) -> Option<String> {
+	for who in [copy_owner, original_owner].into_iter().flatten() {
+		if Some(who) != me {
+			return Some(who.to_owned());
+		}
+	}
+	None
+}
+
+/// Is there a newer build than this one? `GET /release/latest` is public
+/// tier, and the told-set is keyed by the version, so a release is
+/// mentioned once per device and then left alone.
+pub async fn update<R: Runtime>(app: &AppHandle<R>) {
+	let Some(shell) = app.try_state::<Arc<Shell>>() else {
+		return;
+	};
+	let Some(node) = shell.node() else { return };
+	let Ok(url) = crate::http::resolve(&node, LATEST) else {
+		return;
+	};
+	let Ok(reply) = shell
+		.http
+		.get(url)
+		.timeout(crate::http::TIMEOUT)
+		.send()
+		.await
+	else {
+		return;
+	};
+	let Ok(body) = reply.text().await else { return };
+	let Some(item) = newer(&body, env!("CARGO_PKG_VERSION")) else {
+		return;
+	};
+	say(app, Kind::Update, vec![item]);
+}
+
+/// The release document against what this build is. String inequality and
+/// not an ordering: a deliberate rollback is a version to move to as much
+/// as a new one is, and the channel is what decides, not us.
+pub fn newer(document: &str, running: &str) -> Option<Item> {
+	let version = serde_json::from_str::<Value>(document)
+		.ok()?
+		.get("version")?
+		.as_str()?
+		.to_owned();
+	if version.is_empty() || version == running {
+		return None;
+	}
+	Some(Item {
+		key: version.clone(),
+		what: version,
+		who: None,
+		path: home_path(),
+	})
+}
+
+/// A walk is already waiting out its two seconds; the pings behind it ride
+/// along.
+static WALK_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// A resource ping from the node, which is the only event this whole
+/// feature runs on. `chunks` — chunk's own, already scoped to the people it
+/// concerns — buys a mirror walk and a look at the inbox, debounced, so a
+/// paste of ten notes is one walk two seconds after the last of them.
+///
+/// The walk is not only for the notice: it is what keeps offline reads
+/// fresh while the window is hidden, which is the other half of what a
+/// desktop that stays up is for.
+pub fn ping<R: Runtime>(app: &AppHandle<R>, resource: &str) {
+	if resource != "chunks" {
+		return;
+	}
+	if WALK_PENDING.swap(true, Ordering::SeqCst) {
+		return;
+	}
+	let app = app.clone();
+	tokio::spawn(async move {
+		tokio::time::sleep(WINDOW).await;
+		WALK_PENDING.store(false, Ordering::SeqCst);
+		crate::core::resync(app.clone()).await;
+		conflicts(&app).await;
+	});
+}
+
+/// The slow ticker behind "update available". No push spends a wake on a
+/// release (docs/notifications.md); a desktop that stays up just asks now
+/// and then, and a phone asks on whatever wake it next gets.
+pub async fn update_loop<R: Runtime>(app: AppHandle<R>) {
+	loop {
+		tokio::time::sleep(UPDATE_EVERY).await;
+		update(&app).await;
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Everything that would have reached a person, in order.
+	#[derive(Default)]
+	struct Heard(Mutex<Vec<Notice>>);
+
+	impl Deliver for Arc<Heard> {
+		fn deliver(&self, notice: &Notice) { self.0.lock().unwrap().push(notice.clone()); }
+	}
+
+	fn notifier() -> (Notify, Arc<Heard>) {
+		let heard = Arc::new(Heard::default());
+		(Notify::new(Box::new(heard.clone())), heard)
+	}
+
+	fn shared_item(id: &str, who: &str) -> Item {
+		Item {
+			key: id.to_owned(),
+			what: "Groceries".to_owned(),
+			who: Some(who.to_owned()),
+			path: note_path(id),
+		}
+	}
+
+	#[test]
+	fn the_shell_paths_are_the_islands_own() {
+		// `island_prefix` (web/common/utils/base.js): talebox's island IS
+		// /app, everyone else's hangs one segment deeper. A path built
+		// wrong here is a click that lands on a blank page.
+		assert_eq!(home_path(), "/app");
+		assert_eq!(notes_path(), "/app/chunk");
+		assert_eq!(conflicts_path(), "/app/chunk/conflicts");
+		// chunk's own `edit/:id` route (web/apps/chunk/Index.svelte), which
+		// is what every other island links a note by.
+		assert_eq!(note_path("babab_dabab"), "/app/chunk/edit/babab_dabab");
+	}
+
+	#[test]
+	fn an_informational_row_is_said_once_per_thing() {
+		let (notify, heard) = notifier();
+		assert!(notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
+		notify.flush(Kind::Shared);
+		// The same note again — a re-edit, another ping, another walk
+		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
+		assert!(notify.flush(Kind::Shared).is_none());
+		assert_eq!(heard.0.lock().unwrap().len(), 1);
+	}
+
+	#[test]
+	fn an_answerable_row_keeps_no_seen_state() {
+		// A conflict clears by being resolved, so the told-set must not
+		// swallow a second copy of the same note.
+		let (notify, heard) = notifier();
+		let copy = Item {
+			key: "babab_dabab".to_owned(),
+			what: "Groceries".to_owned(),
+			who: Some("anna".to_owned()),
+			path: conflicts_path(),
+		};
+		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
+		notify.flush(Kind::Conflict);
+		assert!(notify.offer(Kind::Conflict, vec![copy]));
+		notify.flush(Kind::Conflict);
+		assert_eq!(heard.0.lock().unwrap().len(), 2);
+	}
+
+	#[test]
+	fn a_windows_worth_of_shares_is_one_sentence() {
+		let (notify, heard) = notifier();
+		// Three arrivals inside one window: only the first owes a flush.
+		assert!(notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
+		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabad", "anna")]));
+		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabaf", "john")]));
+		notify.flush(Kind::Shared);
+		let said = heard.0.lock().unwrap();
+		assert_eq!(said.len(), 1, "one bubble, not three");
+		assert_eq!(said[0].title, "3 notes shared with you.");
+		// Several things have one place to look
+		assert_eq!(said[0].path, "/app/chunk");
+	}
+
+	#[test]
+	fn one_share_names_who_shared_it() {
+		let (notify, heard) = notifier();
+		notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]);
+		notify.flush(Kind::Shared);
+		let said = heard.0.lock().unwrap();
+		assert_eq!(said[0].title, "anna shared a note with you.");
+		assert_eq!(said[0].body, None);
+		assert_eq!(said[0].path, "/app/chunk/edit/babab_dabab");
+	}
+
+	#[test]
+	fn in_front_marks_told_and_says_nothing() {
+		// `hush` is what an in-front window and a first sync both do: the
+		// person already knows, and the told-set must move so it isn't
+		// said the moment they look away.
+		let (notify, heard) = notifier();
+		notify.hush(Kind::Shared, &[shared_item("babab_dabab", "anna")]);
+		assert!(heard.0.lock().unwrap().is_empty());
+		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
+		assert!(notify.flush(Kind::Shared).is_none());
+	}
+
+	#[test]
+	fn the_conflict_sentence_names_the_note_and_the_other_side() {
+		let (notify, heard) = notifier();
+		notify.offer(Kind::Conflict, vec![Item {
+			key: "babab_dabab".to_owned(),
+			what: "Groceries".to_owned(),
+			who: Some("anna".to_owned()),
+			path: conflicts_path(),
+		}]);
+		notify.flush(Kind::Conflict);
+		let said = heard.0.lock().unwrap();
+		assert_eq!(said[0].title, "Groceries came back as a copy.");
+		assert_eq!(
+			said[0].body.as_deref(),
+			Some("Yours and anna's, side by side.")
+		);
+	}
+
+	#[test]
+	fn several_copies_are_counted_not_listed() {
+		let (notify, heard) = notifier();
+		let copy = |id: &str| Item {
+			key: id.to_owned(),
+			what: "Groceries".to_owned(),
+			who: None,
+			path: conflicts_path(),
+		};
+		notify.offer(Kind::Conflict, vec![
+			copy("babab_dabab"),
+			copy("babab_dabad"),
+		]);
+		notify.flush(Kind::Conflict);
+		let said = heard.0.lock().unwrap();
+		assert_eq!(said[0].title, "2 notes came back as copies.");
+		assert_eq!(said[0].body, None);
+		assert_eq!(said[0].path, "/app/chunk/conflicts");
+	}
+
+	#[test]
+	fn a_release_is_named_against_the_build_thats_running() {
+		let item = newer(r#"{"version":"9.9.9"}"#, "0.0.1").expect("a newer build");
+		let notice = compose(Kind::Update, &[item]).unwrap();
+		assert_eq!(notice.title, "Talebox 9.9.9 is out.");
+		assert_eq!(
+			notice.body,
+			Some(format!("You're on {}.", env!("CARGO_PKG_VERSION")))
+		);
+		assert_eq!(notice.path, "/app");
+		// The build we're on is not news, and neither is a document that
+		// isn't one.
+		assert!(newer(r#"{"version":"0.0.1"}"#, "0.0.1").is_none());
+		assert!(newer("not json", "0.0.1").is_none());
+		assert!(newer(r#"{"notes":"hi"}"#, "0.0.1").is_none());
+	}
+
+	#[test]
+	fn only_a_risen_count_is_news() {
+		let one =
+			r#"[{"id":"babab_dabab","owner":"john","props":{"title":"Groceries (edit)"}}]"#;
+		let two = r#"[{"id":"babab_dabab","owner":"john"},
+			{"id":"babab_dabad","owner":"anna","props":{"title":"Trip (edit)"}}]"#;
+		let none = |_: &str| None;
+		// Never held it: a first sight is not a rise.
+		assert!(risen(None, two, Some("john"), none).is_empty());
+		// Held the same, or more: nothing.
+		assert!(risen(Some(two), two, Some("john"), none).is_empty());
+		assert!(risen(Some(two), one, Some("john"), none).is_empty());
+		// One more than we held, and it names only the new one.
+		let up = risen(Some(one), two, Some("john"), none);
+		assert_eq!(up.len(), 1);
+		assert_eq!(up[0].key, "babab_dabad");
+		assert_eq!(up[0].what, "Trip", "the op stamp is our plumbing");
+		assert_eq!(up[0].who.as_deref(), Some("anna"));
+		assert_eq!(up[0].path, "/app/chunk/conflicts");
+	}
+
+	#[test]
+	fn the_other_side_is_whoever_isnt_you() {
+		// Our own write lost the race, so the copy is ours: the original's
+		// owner is the one to name.
+		assert_eq!(
+			other_side(Some("john"), Some("john"), Some("anna")).as_deref(),
+			Some("anna")
+		);
+		// Somebody else's write made the copy: that's them.
+		assert_eq!(
+			other_side(Some("john"), Some("anna"), Some("john")).as_deref(),
+			Some("anna")
+		);
+		// Nobody to name is no body line, not a sentence with a hole.
+		assert_eq!(other_side(Some("john"), Some("john"), Some("john")), None);
+		assert_eq!(other_side(Some("john"), None, None), None);
+	}
+
+	#[test]
+	fn a_note_of_our_own_is_never_shared_with_us() {
+		let view = r#"{"owner":"john","props":{"title":"Groceries"}}"#;
+		assert!(shared_from("babab_dabab", view, Some("john")).is_none());
+		let item = shared_from("babab_dabab", view, Some("anna")).unwrap();
+		assert_eq!(item.who.as_deref(), Some("john"));
+		assert_eq!(item.what, "Groceries");
+		assert_eq!(item.path, "/app/chunk/edit/babab_dabab");
+		// A view that won't say whose it is can't be told from our own.
+		assert!(shared_from("babab_dabab", r#"{"props":{}}"#, Some("anna")).is_none());
+	}
+
+	#[test]
+	fn the_told_set_survives_a_restart_and_stays_bounded() {
+		let path = std::env::temp_dir()
+			.join(format!("talebox_told_{}", std::process::id()))
+			.join("notices.json");
+		std::fs::remove_file(&path).ok();
+		let mut told = Told::open(Some(path.clone()));
+		assert!(told.mark("shared:babab_dabab"));
+		assert!(!told.mark("shared:babab_dabab"));
+		told.save();
+
+		// Reopened — the app was closed and started again
+		let mut again = Told::open(Some(path.clone()));
+		assert!(!again.mark("shared:babab_dabab"));
+
+		// The oldest fall off rather than growing forever
+		for n in 0..TOLD_MAX + 10 {
+			again.mark(&format!("shared:{n}"));
+		}
+		assert!(again.said.len() <= TOLD_MAX);
+		assert!(again.mark("shared:babab_dabab"), "the old key aged out");
+		std::fs::remove_file(&path).ok();
+	}
+
+	#[test]
+	fn the_headless_record_keeps_its_shape() {
+		// `test app` matches on these fields; moving one breaks the lane
+		// silently, which is the worst way for a lane to break.
+		let notice = compose(Kind::Shared, &[shared_item("babab_dabab", "anna")]).unwrap();
+		let printed = notice.record();
+		assert_eq!(printed["event"], "notice");
+		assert_eq!(printed["kind"], "shared");
+		assert_eq!(printed["id"], "talebox-shared");
+		assert_eq!(printed["title"], "anna shared a note with you.");
+		assert_eq!(printed["body"], Value::Null);
+		assert_eq!(printed["path"], "/app/chunk/edit/babab_dabab");
+	}
+}

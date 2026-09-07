@@ -20,7 +20,12 @@ mod blob_cache;
 pub mod commands;
 pub mod core;
 pub mod http;
+pub mod notify;
 pub mod protocol;
+// A phone has a launcher and a task switcher; only a desktop needs telling
+// where its window went.
+#[cfg(desktop)]
+pub mod tray;
 
 /// `window.__talebox__`, injected before the SPA boots so `SocketDB` and
 /// `fetchE` find a bridge the moment they look for one. An init script (not
@@ -139,16 +144,69 @@ The webview renders; the core owns the network.\n\n"
 			window.build()?;
 
 			let handle = app.handle().clone();
+
+			// How a notice reaches a person. The desktop has a service for
+			// it; a phone in the foreground says nothing, because the thing
+			// that will speak for it is the OS's own wake (later, and in
+			// Kotlin). Either way the webview gets no new IPC — the ACL
+			// stays `core:default`.
+			#[cfg(desktop)]
+			let deliver: Box<dyn notify::Deliver> = {
+				let handle = handle.clone();
+				Box::new(notify::Native::new(Arc::new(move |path: &str| {
+					// The window may be hidden — a notice you can click but
+					// not read is a joke — and then the path, which
+					// `bridge.js` turns into an `<a>` click so the shell's
+					// delegator swaps the island as well as the URL.
+					tray::raise(&handle);
+					core::emit(&handle, notify::EV_OPEN, serde_json::json!({"path": path}));
+				})))
+			};
+			#[cfg(not(desktop))]
+			let deliver: Box<dyn notify::Deliver> = Box::new(notify::Quiet);
+			app.manage(Arc::new(notify::Notify::new(deliver)));
+
+			// The tray decides whether a close may become a hide: no tray,
+			// no hiding (tray.rs). It goes up before the core does, so the
+			// first close is already answered correctly.
+			#[cfg(desktop)]
+			tray::install(&handle);
+
 			// `conn::spawn` wants a runtime in scope; `setup` runs before the
 			// event loop, so blocking here is just "start the core, then go"
 			tauri::async_runtime::block_on(shell.start(&handle));
-			tauri::async_runtime::spawn(core::flush_loop(handle));
+			tauri::async_runtime::spawn(core::flush_loop(handle.clone()));
+			// A machine left open for a week should still notice a release;
+			// the strip on the home island is the truth either way.
+			tauri::async_runtime::spawn(notify::update_loop(handle));
 			Ok(())
 		})
 		.build(tauri::generate_context!());
 
 	match app {
 		Ok(app) => app.run(|app, event| match event {
+			// Closing the window puts Talebox away; it does not stop it.
+			// A process that isn't running renews no session, drains no
+			// journal and mirrors nothing — see tray.rs. Only with a tray
+			// up, because an app you can't find is worse than one you
+			// reopen.
+			#[cfg(desktop)]
+			RunEvent::WindowEvent {
+				event: tauri::WindowEvent::CloseRequested { api, .. },
+				..
+			} if tray::stays_up() => {
+				api.prevent_close();
+				tray::hide(app);
+			},
+			// The last window closing would end the loop on its own. `code:
+			// None` is a person asking; the tray's Quit asks with a code,
+			// and that one goes through.
+			#[cfg(desktop)]
+			RunEvent::ExitRequested {
+				code: None, api, ..
+			} if tray::stays_up() => {
+				api.prevent_exit();
+			},
 			RunEvent::Exit => {
 				// The journal fsyncs as it goes; the cache doesn't, so it
 				// gets one last chance to be right

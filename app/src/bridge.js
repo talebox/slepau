@@ -559,6 +559,35 @@
 		true
 	)
 
+	// ── a notice, clicked ───────────────────────────────────────────────────
+	/**
+	 * Someone clicked a notification. The core says *where* (it builds the
+	 * shell's own paths in `notify.rs`, because an init script can't import
+	 * `app_href`); this decides *how*, and the how matters: the shell swaps
+	 * islands in `show()`, which only the document's `<a>`-click delegator
+	 * calls alongside `navigate()`. A `history.pushState` here would move
+	 * the URL and leave the old island mounted, rendering nothing — the one
+	 * routing footgun this codebase has (CLAUDE.md, "Shell & island
+	 * navigation"). So: click a real anchor and let the shell do its job.
+	 *
+	 * On a page with no delegator — the first-run screen — the same click
+	 * is an ordinary navigation, which is also right.
+	 */
+	listen("talebox://open", (m) => {
+		const path = typeof m === "string" ? m : m?.path
+		// Ours, absolute, and not a protocol-relative `//host` in disguise
+		if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//"))
+			return
+		const doc = globalThis.document
+		if (!doc?.body) return
+		const a = doc.createElement("a")
+		a.href = path
+		doc.body.appendChild(a)
+		// Synchronous: the delegator sees the anchor before it's gone
+		a.click()
+		a.remove()
+	})
+
 	// ── the queue ───────────────────────────────────────────────────────────
 	const pending_listeners = new Set()
 	let last_pending

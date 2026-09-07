@@ -22,7 +22,7 @@ use tauri::{Manager, Runtime};
 use crate::core::Shell;
 
 /// A request that never answers must not hang the UI
-const TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 /// Where a device tells a node its name. auth records it against whoever
 /// the token names, and grants it nothing.
 const DEVICE_ENROLL: &str = "/auth/user/device";
@@ -689,7 +689,7 @@ impl Uploader for ShellUploader {
 
 /// Paths resolve against the node; an absolute URL is only allowed if it
 /// *is* the node. The webview doesn't get to pick who we talk to.
-fn resolve(node: &str, url: &str) -> Result<String, String> {
+pub(crate) fn resolve(node: &str, url: &str) -> Result<String, String> {
 	if url.starts_with('/') {
 		return Ok(format!("{node}{url}"));
 	}

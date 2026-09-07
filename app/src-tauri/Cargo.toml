@@ -47,3 +47,9 @@ base64.workspace = true
 tauri-plugin-opener.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-fs.workspace = true
+
+# The bubble itself, on the platforms that have one of their own. Android
+# speaks its OS channel from Kotlin (the UnifiedPush receiver, later) and
+# iOS is the store lane's, so neither links this — see `notify::Native`.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+notify-rust.workspace = true

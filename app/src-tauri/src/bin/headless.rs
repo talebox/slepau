@@ -16,7 +16,9 @@
 //! ```
 //!
 //! Every `talebox://*` event the webview would hear is forwarded to stdout
-//! as `{"event":"socket"|"status"|"pending"|"acked"|"refused"|"reminted", …}`.
+//! as `{"event":"socket"|"status"|"pending"|"acked"|"refused"|"reminted", …}`,
+//! and every notice the budget lets through as `{"event":"notice", …}` (see
+//! [`notify::Recorded`]).
 
 use std::{env, path::PathBuf, sync::Arc};
 
@@ -26,7 +28,7 @@ use talebox_app_lib::{
 	commands,
 	core::{self, Shell},
 	http::HttpRequest,
-	protocol,
+	notify, protocol,
 };
 use tauri::{AppHandle, Listener, Manager, test::MockRuntime};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -120,6 +122,12 @@ fn main() {
 	std::fs::create_dir_all(&data).expect("a writable data dir");
 	let shell = Arc::new(Shell::open(data));
 	app.manage(shell.clone());
+	// The budget is the same one a desktop runs; only the mouth differs.
+	// `Recorded` prints one `{"event":"notice",…}` line per bubble, which is
+	// how `test app` asserts that a re-edit says nothing and a resolved
+	// conflict says nothing more. Managed before the core starts, so the
+	// told-set is pointed at the node's file the moment it does.
+	app.manage(Arc::new(notify::Notify::new(Box::new(notify::Recorded))));
 
 	// Forward every event the webview would hear, before the core starts,
 	// so the first `status` is already on the record.

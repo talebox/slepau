@@ -81,6 +81,13 @@ rust {
 }
 
 dependencies {
+    // The doorbell's other half: UnifiedPush, the de-googled lane
+    // (docs/notifications.md). The connector ships its own receiver, the
+    // <queries> that let it see a distributor at all, and the WAKE_LOCK it
+    // holds while delivering — so our manifest only declares the service.
+    // Its kotlin-stdlib is what pins the Kotlin plugin in the root
+    // build.gradle.kts; the two move together.
+    implementation("org.unifiedpush.android:connector:3.3.5")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

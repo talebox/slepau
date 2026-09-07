@@ -84,6 +84,7 @@ def arch_package [version: string]: nothing -> record {
 	build dacru
 	cp (dacru_binary (host_triple)) $"($ARCH_OUT)/dacru"
 	cp app/pkg/talebox.desktop $"($ARCH_OUT)/talebox.desktop"
+	cp app/pkg/talebox-autostart.desktop $"($ARCH_OUT)/talebox-autostart.desktop"
 	cp app/src-tauri/icons/icon.png $"($ARCH_OUT)/talebox-app.png"
 	# --nodeps: the runtime deps are for the boxes that install it, not the
 	# box that wraps it — nothing is compiled here.

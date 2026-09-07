@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13 and up shows nothing that wasn't asked for. Asked only
+         once a distributor is actually present (MainActivity.askToSpeak):
+         a phone with none will never be woken, and a permission sheet
+         about nothing is worse than no bubble. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Backups and device transfers must not clone device.key — two phones
          signing as one identity is the exact thing the key forbids. -->
@@ -24,6 +29,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- The doorbell (docs/notifications.md, "The phone"). Not
+             exported: the distributor never reaches this directly — the
+             connector's own receiver catches the push and binds this from
+             inside the app, which is also why nothing else is declared
+             here (the library's manifest carries the receiver and the
+             <queries> it needs to see a distributor at all). -->
+        <service
+            android:name=".Doorbell"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
 
         <!-- The runtime asks CAMERA/RECORD_AUDIO for <input type=file capture>,
              but with no <uses-permission> declared the ask silently auto-denies.

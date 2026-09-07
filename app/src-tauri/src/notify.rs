@@ -236,6 +236,37 @@ impl Notice {
 /// one, so none of them has to know what a webview is.
 pub type Open = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The one way back into the shell from a thread that holds no `AppHandle`.
+///
+/// A bubble tapped on a phone comes back as an Intent, and an Intent
+/// reaches us through [`crate::wake`]'s JNI door: a plain function, on
+/// Android's own thread, with nothing of Tauri's in its hand. The app says
+/// once — at setup — what "open this path" means, and the door calls it.
+static OPENER: Mutex<Option<Open>> = Mutex::new(None);
+
+/// A path that arrived before there was anything to open it with. On a cold
+/// start the tap *is* what launched the app, so it lands before setup runs;
+/// it waits here and is spent the moment there's a shell to spend it on.
+static WAITING: Mutex<Option<String>> = Mutex::new(None);
+
+/// Says what opening a path means, once, from `setup`.
+pub fn opens_with(open: Open) {
+	*OPENER.lock().unwrap() = Some(open.clone());
+	let waiting = WAITING.lock().unwrap().take();
+	if let Some(path) = waiting {
+		open(&path);
+	}
+}
+
+/// Open one of the shell's own paths, from anywhere.
+pub fn open(path: &str) {
+	let opener = OPENER.lock().unwrap().clone();
+	match opener {
+		Some(open) => open(path),
+		None => *WAITING.lock().unwrap() = Some(path.to_owned()),
+	}
+}
+
 /// How a composed notice reaches a person. Three of them, because three
 /// places need one and none can do the others' job.
 pub trait Deliver: Send + Sync {
@@ -323,10 +354,31 @@ impl Deliver for Recorded {
 	}
 }
 
-/// A phone with the app in front of the member, and anywhere else there is
-/// nothing to speak through. Silence is still a delivery: the told-set
-/// moves, so nothing gets said twice later.
+/// Where Rust has nothing to speak through — a phone, chiefly.
+///
+/// Silence is still a delivery: [`Notify::flush`] hands the composed
+/// sentence back either way, and on Android that is exactly what happens
+/// to it — [`crate::wake`] takes it through the JNI door and the OS channel
+/// says it. The told-set moves the same as anywhere else, so nothing is
+/// said twice.
 pub struct Quiet;
+
+/// Does a live core say anything of its own accord?
+///
+/// The desktop does: it has a notification service to say it with, and it
+/// is the thing that stays running. A phone does **not** — the OS channel
+/// speaks there, and the doorbell is what rings it ([`crate::wake`]).
+///
+/// This is load-bearing, not a tidiness. A share pings the socket and wakes
+/// the endpoint in the same breath; if the ping ran the projection on its
+/// way past, the told-set would move and the wake landing a moment later
+/// would have nothing left to say — the phone would go silent about
+/// exactly the thing it was woken for. So on a phone the ping still walks
+/// the mirror (offline reads stay fresh) and says nothing at all.
+#[cfg(desktop)]
+const SPEAKS_FOR_ITSELF: bool = true;
+#[cfg(not(desktop))]
+const SPEAKS_FOR_ITSELF: bool = false;
 
 impl Deliver for Quiet {
 	fn deliver(&self, _: &Notice) {}
@@ -474,6 +526,27 @@ pub fn state<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Notify>> {
 	app.try_state::<Arc<Notify>>().map(|s| s.inner().clone())
 }
 
+/// The budget this process is keeping, for whoever can't ask Tauri for it.
+/// One told-set per process or none: two of them over one `notices.json`
+/// would each overwrite the other's memory, and the person would hear the
+/// same sentence twice (`crate::core::live` says the rest).
+static SPEAKER: Mutex<Option<std::sync::Weak<Notify>>> = Mutex::new(None);
+
+/// Says this budget is the process's, once, from `setup`.
+pub fn attach(notify: &Arc<Notify>) {
+	*SPEAKER.lock().unwrap() = Some(Arc::downgrade(notify));
+}
+
+/// The running budget, or nothing — which is a cold process, and means the
+/// caller may keep one of its own for the length of a wake.
+pub fn speaker() -> Option<Arc<Notify>> {
+	SPEAKER
+		.lock()
+		.unwrap()
+		.as_ref()
+		.and_then(std::sync::Weak::upgrade)
+}
+
 /// Points the told-set at a node's own file. Called when the core starts
 /// against one, and again when it is pointed somewhere else.
 pub fn point_at<R: Runtime>(app: &AppHandle<R>, path: Option<PathBuf>) {
@@ -510,6 +583,9 @@ pub fn me(shell: &Shell) -> Option<String> {
 /// says nothing at all; the window in front says nothing and marks it told;
 /// a kind already holding a window just joins it.
 pub fn say<R: Runtime>(app: &AppHandle<R>, kind: Kind, items: Vec<Item>) {
+	if !SPEAKS_FOR_ITSELF {
+		return;
+	}
 	let Some(notify) = state(app) else { return };
 	if items.is_empty() {
 		return;
@@ -587,24 +663,32 @@ pub async fn conflicts<R: Runtime>(app: &AppHandle<R>) {
 	let Some(shell) = app.try_state::<Arc<Shell>>() else {
 		return;
 	};
-	let shell = shell.inner().clone();
-	let Some(handle) = shell.handle() else { return };
+	let items = conflict_items(&shell.inner().clone()).await;
+	say(app, Kind::Conflict, items);
+}
+
+/// [`conflicts`] with nobody to speak through: the re-read, the diff, and
+/// the items it found. A wake has no `AppHandle` to reach the shell by
+/// (`crate::wake`), and this is the half that never needed one.
+pub(crate) async fn conflict_items(shell: &Arc<Shell>) -> Vec<Item> {
+	let Some(handle) = shell.handle() else {
+		return Vec::new();
+	};
 	let held = shell.cached(CONFLICTS);
 	let now = match handle.request(CONFLICTS, None).await {
 		Ok(Some(v)) => v,
 		// Failures say nothing, ever.
-		_ => return,
+		_ => return Vec::new(),
 	};
 	shell.cache_set_from_node(CONFLICTS, &now);
-	let me = me(&shell);
+	let me = me(shell);
 	let originals = |id: &str| {
 		shell
 			.cached(&format!("chunks/{id}"))
 			.and_then(|v| serde_json::from_str::<Value>(&v).ok())
 			.and_then(|v| v.get("owner").and_then(Value::as_str).map(str::to_owned))
 	};
-	let items = risen(held.as_deref(), &now, me.as_deref(), originals);
-	say(app, Kind::Conflict, items);
+	risen(held.as_deref(), &now, me.as_deref(), originals)
 }
 
 /// The copies that weren't there a moment ago — and only when there are
@@ -688,24 +772,26 @@ pub async fn update<R: Runtime>(app: &AppHandle<R>) {
 	let Some(shell) = app.try_state::<Arc<Shell>>() else {
 		return;
 	};
-	let Some(node) = shell.node() else { return };
-	let Ok(url) = crate::http::resolve(&node, LATEST) else {
+	let Some(item) = update_item(&shell.inner().clone()).await else {
 		return;
 	};
-	let Ok(reply) = shell
+	say(app, Kind::Update, vec![item]);
+}
+
+/// [`update`] without an app around it — the phone's version, asked on
+/// whatever wake it next gets (docs/notifications.md).
+pub(crate) async fn update_item(shell: &Arc<Shell>) -> Option<Item> {
+	let node = shell.node()?;
+	let url = crate::http::resolve(&node, LATEST).ok()?;
+	let reply = shell
 		.http
 		.get(url)
 		.timeout(crate::http::TIMEOUT)
 		.send()
 		.await
-	else {
-		return;
-	};
-	let Ok(body) = reply.text().await else { return };
-	let Some(item) = newer(&body, env!("CARGO_PKG_VERSION")) else {
-		return;
-	};
-	say(app, Kind::Update, vec![item]);
+		.ok()?;
+	let body = reply.text().await.ok()?;
+	newer(&body, env!("CARGO_PKG_VERSION"))
 }
 
 /// The release document against what this build is. String inequality and
@@ -1000,6 +1086,16 @@ mod tests {
 		assert!(again.said.len() <= TOLD_MAX);
 		assert!(again.mark("shared:babab_dabab"), "the old key aged out");
 		std::fs::remove_file(&path).ok();
+	}
+
+	#[test]
+	fn only_a_platform_with_a_voice_speaks_off_its_own_pings() {
+		// A phone is woken and pinged about the same share. If the ping ran
+		// the projection on its way past, the told-set would move and the
+		// doorbell landing a moment later would find nothing to say — the
+		// one place the phone must not go quiet. The desktop is the thing
+		// that stays running, so there it is the ping that speaks.
+		assert_eq!(SPEAKS_FOR_ITSELF, cfg!(desktop));
 	}
 
 	#[test]

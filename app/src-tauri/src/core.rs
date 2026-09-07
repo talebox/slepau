@@ -68,6 +68,29 @@ pub const SECONDARY_STREAMS: [&str; 2] = [MEDIA_STREAM, TAVLA_STREAM];
 /// Is `stream` one of the carried read-only connections?
 pub fn is_secondary(stream: &str) -> bool { SECONDARY_STREAMS.contains(&stream) }
 
+/// The shell this process is running, when one is running.
+///
+/// A doorbell is answered on a thread the app knows nothing about — Android
+/// hands the push to a service, and a service has no `AppHandle` and no way
+/// of being given one (`crate::wake`). This is how the wake finds a core
+/// that is already up instead of opening a second one over the same journal,
+/// which is two writers on one file and the one thing this shell may never
+/// do. A `Weak`, because nothing here owns the shell.
+static LIVE: Mutex<Option<std::sync::Weak<Shell>>> = Mutex::new(None);
+
+/// Says this shell is the process's, once, from `setup`.
+pub fn attach(shell: &Arc<Shell>) { *LIVE.lock().unwrap() = Some(Arc::downgrade(shell)); }
+
+/// The running shell, or nothing at all — which is a cold process, and
+/// means the caller may open one of its own.
+pub fn live() -> Option<Arc<Shell>> {
+	LIVE
+		.lock()
+		.unwrap()
+		.as_ref()
+		.and_then(std::sync::Weak::upgrade)
+}
+
 /// The service a stream belongs to (`/media/stream` → `media`), which
 /// names its files beside chunk's.
 fn service_of(stream: &str) -> &str {
@@ -262,6 +285,20 @@ impl Shell {
 	}
 
 	pub fn node(&self) -> Option<String> { self.node.lock().unwrap().clone() }
+
+	/// Where everything this shell keeps lives. Device-wide things sit at
+	/// the root of it (the signing key, the wake-up address); a household's
+	/// journal, cache and token hang under `nodes/<slug>/`.
+	pub fn data(&self) -> &Path { &self.data }
+
+	/// What this device has already said about this household's notes, or
+	/// nothing at all before a node is configured — see
+	/// [`crate::notify::Told`].
+	pub fn notices(&self) -> Option<PathBuf> {
+		self
+			.node()
+			.map(|node| notices_path(&self.data, Some(&node)))
+	}
 
 	/// This device's identity key — what signs the journals and what
 	/// [`crate::http`] enrols at a node when a login mints a token.
@@ -738,6 +775,63 @@ impl Shell {
 		}
 	}
 
+	/// Starts the core with nobody to talk to, and waits until it answers.
+	///
+	/// [`start`](Self::start)'s twin for a process that has no app around
+	/// it. A phone woken by a doorbell (`crate::wake`) has no window, no
+	/// event loop and nothing a [`pump`] could speak to, so this spawns the
+	/// wire, drains its events on the floor, and answers once the node is
+	/// actually reachable.
+	///
+	/// `false` means the wake has nothing to look at — no node, no journal,
+	/// or a node that wouldn't answer inside `patience` — and a wake that
+	/// can't look says nothing at all, exactly like every other failure in
+	/// this feature.
+	pub(crate) async fn start_alone(&self, patience: Duration) -> bool {
+		// Never over a core that is already up: its journal is open, and a
+		// second writer on one journal is the thing this shell may never do.
+		if self.handle().is_some() {
+			return true;
+		}
+		let _held = self.start_lock.lock().await;
+		let Some(cfg) = self.config() else {
+			return false;
+		};
+		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
+			Ok(v) => v.signed_by(self.device.clone()),
+			Err(err) => {
+				warn!("No journal for {} ({err}); nothing to wake for.", cfg.node);
+				return false;
+			},
+		};
+		let (handle, mut events) =
+			conn::spawn_with(cfg.clone(), self.token().get(), journal, None);
+		*self.core.lock().unwrap() = Some(handle);
+		let (online, woke) = tokio::sync::oneshot::channel();
+		// The token store and not `&self`: the task outlives this call, and a
+		// pocket-minted session arriving mid-wake is worth keeping — it is
+		// the same D7 renewal the desktop's pump does, and a wake that threw
+		// it away would leave the phone signed out at the cliff.
+		let tokens = self.token();
+		tokio::spawn(async move {
+			let mut online = Some(online);
+			while let Some(event) = events.recv().await {
+				match event {
+					Event::Status(Status::Online) => {
+						if let Some(tx) = online.take() {
+							tx.send(()).ok();
+						}
+					},
+					Event::Token(token) => {
+						tokens.set(&token).ok();
+					},
+					_ => {},
+				}
+			}
+		});
+		matches!(tokio::time::timeout(patience, woke).await, Ok(Ok(())))
+	}
+
 	fn set_status(&self, status: Status) {
 		let mut live = self.live.lock().unwrap();
 		live.status = status;
@@ -1017,6 +1111,23 @@ pub async fn resync<R: Runtime>(app: AppHandle<R>) {
 	let fresh = resync_walk(&shell).await;
 	shell.resyncing.store(false, Ordering::SeqCst);
 	crate::notify::shared(&app, fresh, baseline);
+}
+
+/// [`resync`] for a wake: the same walk, and the two things the caller
+/// needs to know about it — what arrived, and whether this device had ever
+/// walked before. A first walk holds nothing, so everything it finds is
+/// "new", which is a first sync and not news.
+///
+/// A walk already in flight answers as a baseline: somebody else is
+/// already speaking for what it finds.
+pub(crate) async fn walk_alone(shell: &Arc<Shell>) -> (Vec<crate::notify::Item>, bool) {
+	if shell.resyncing.swap(true, Ordering::SeqCst) {
+		return (Vec::new(), true);
+	}
+	let baseline = shell.cached(IDS).is_none();
+	let fresh = resync_walk(shell).await;
+	shell.resyncing.store(false, Ordering::SeqCst);
+	(fresh, baseline)
 }
 
 /// Returns the walk's diff: the notes this device had never held and did

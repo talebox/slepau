@@ -1,6 +1,10 @@
 package dev.talebox.app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
@@ -8,6 +12,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import org.unifiedpush.android.connector.UnifiedPush
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
@@ -58,5 +63,91 @@ class MainActivity : TauriActivity() {
       v.setPadding(held.left, held.top, held.right, held.bottom)
       WindowInsetsCompat.CONSUMED
     }
+    Notices.channel(this)
+    listen()
+    landed(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    landed(intent)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    visible = true
+  }
+
+  override fun onPause() {
+    super.onPause()
+    visible = false
+  }
+
+  /**
+   * A notice was tapped. The path is one of the shell's own; the core
+   * emits it as `talebox://open` and `bridge.js` clicks an `<a href>` with
+   * it, so the delegator swaps the island as well as the URL.
+   *
+   * Spent once: the Intent outlives the tap, and re-opening the same note
+   * every time the app is brought forward would be a haunting.
+   */
+  private fun landed(intent: Intent?) {
+    val path = intent?.getStringExtra(Notices.EXTRA_PATH) ?: return
+    intent.removeExtra(Notices.EXTRA_PATH)
+    Wake.open(path)
+  }
+
+  /**
+   * Asks whatever UnifiedPush distributor is on this phone for an address
+   * to be woken at — the family's own ntfy, or any other; that choice is
+   * the member's and never ours.
+   *
+   * No distributor is not a failure. It is the ordinary case, it is
+   * silent, and it means everything catches up when the app is opened,
+   * exactly as before (docs/notifications.md, "The phone").
+   *
+   * Re-registering at every start is deliberate: it is how an address that
+   * rotated while nobody was looking finds its way back to the node.
+   */
+  private fun listen() {
+    if (UnifiedPush.getAckDistributor(this) != null) {
+      askToSpeak()
+      UnifiedPush.register(this)
+      return
+    }
+    UnifiedPush.tryUseCurrentOrDefaultDistributor(this) { found ->
+      if (!found) return@tryUseCurrentOrDefaultDistributor
+      askToSpeak()
+      UnifiedPush.register(this)
+    }
+  }
+
+  /**
+   * Android 13 and up shows nothing that wasn't asked for.
+   *
+   * Asked only once there is a distributor to be woken by: somebody with
+   * none will never see a bubble, and a permission sheet about nothing is
+   * worse than no bubble. A refusal is an answer — nothing is asked twice
+   * and nothing is said about it.
+   */
+  private fun askToSpeak() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val allowed = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+    if (allowed == PackageManager.PERMISSION_GRANTED) return
+    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASK_TO_SPEAK)
+  }
+
+  companion object {
+    @Volatile private var visible = false
+
+    /**
+     * Is the member looking at us right now? A bubble about something
+     * already on their screen is noise, and only the OS knows — a wake has
+     * no window to ask (`notify::in_front` is the desktop's answer to the
+     * same question).
+     */
+    @JvmStatic fun inFront(): Boolean = visible
+
+    private const val ASK_TO_SPEAK = 8210
   }
 }

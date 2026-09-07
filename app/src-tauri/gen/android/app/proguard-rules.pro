@@ -19,3 +19,12 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# The JNI door (`Wake.kt` <-> `wake::android`). A renamed class or method is
+# a symbol the .so doesn't export, and it fails at the first push and
+# nowhere else — which is invisible until a real phone. AGP's default file
+# already keeps native members; this says so out loud, at the one place
+# where getting it wrong costs a whole feature.
+-keepclasseswithmembernames,includedescriptorclasses class dev.talebox.app.Wake {
+    native <methods>;
+}

@@ -34,15 +34,21 @@ optdepends=(
 # The release profile keeps full debug info on purpose (root Cargo.toml);
 # !debug so makepkg doesn't try to split a -debug package out of it.
 options=('!strip' '!debug')
-source=('talebox-app' 'talebox.desktop' 'talebox-app.png' 'dacru')
+source=('talebox-app' 'talebox.desktop' 'talebox-autostart.desktop' 'talebox-app.png' 'dacru')
 # Local files staged by scripts/release.nu in the same breath — the release
 # head carries the real blake3 digests, so checksumming here would only
 # checksum our own copy step.
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
 	install -Dm755 talebox-app "$pkgdir/usr/bin/talebox-app"
 	install -Dm755 dacru "$pkgdir/usr/bin/dacru"
 	install -Dm644 talebox.desktop "$pkgdir/usr/share/applications/talebox.desktop"
+	# Talebox at login, in the tray (`--hidden`, see the file). It is here
+	# and not in ~/.config/autostart because a package can't write to a
+	# home; the spec's own opt-out — a `Hidden=true` entry of the same name
+	# under ~/.config/autostart, which is what every Startup Applications
+	# switch writes — overrides this one per person.
+	install -Dm644 talebox-autostart.desktop "$pkgdir/etc/xdg/autostart/talebox.desktop"
 	install -Dm644 talebox-app.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/talebox-app.png"
 }

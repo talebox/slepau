@@ -307,19 +307,20 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 /// perfectly well — its entries simply read as unsigned to the owner until
 /// the next login gets through — so nothing here is worth a failed login or
 /// a message in front of a member.
-async fn enroll(shell: Arc<Shell>, token: String) {
+pub(crate) async fn enroll(shell: Arc<Shell>, token: String) {
 	let Some(node) = shell.node() else { return };
 	let Ok(url) = resolve(&node, DEVICE_ENROLL) else {
 		return;
 	};
 	let device = shell.device();
+	let push = crate::wake::registered(shell.data());
 	let sent = shell
 		.http
 		.post(&url)
 		.timeout(TIMEOUT)
 		.header("content-type", "application/json")
 		.header("cookie", format!("auth={token}"))
-		.body(serde_json::json!({ "key": device.public() }).to_string())
+		.body(enroll_body(&device.public(), push.as_ref()))
 		.send()
 		.await;
 	match sent {
@@ -333,6 +334,18 @@ async fn enroll(shell: Arc<Shell>, token: String) {
 		),
 		Err(err) => debug!("Couldn't tell {node} about this device: {}", reason(&err)),
 	}
+}
+
+/// What a device says its name is, and where it would like to be woken.
+///
+/// `push` is sent **either way** — the address when there is one, an
+/// explicit `null` when there isn't. Both spellings mean the same thing to
+/// auth, and the null is the one that matters: enrolment happens at every
+/// login, so it is how a phone whose distributor was uninstalled withdraws
+/// without anybody having to ask it to (docs/notifications.md, "Endpoints
+/// ride device enrollment").
+pub(crate) fn enroll_body(key: &str, push: Option<&crate::wake::Registration>) -> String {
+	serde_json::json!({ "key": key, "push": push }).to_string()
 }
 
 /// What the node answered, in bytes.
@@ -798,6 +811,26 @@ mod tests {
 		remember_whoami(&shell, claims);
 		remember_whoami(&shell, "not json");
 		assert!(cached_whoami(&shell, "test").is_none());
+	}
+
+	#[test]
+	fn enrolment_carries_the_wake_up_address_and_withdraws_it_by_name() {
+		let body: serde_json::Value =
+			serde_json::from_str(&enroll_body("deadbeef", None)).unwrap();
+		assert_eq!(body["key"], "deadbeef");
+		// Not absent — *null*. A login re-enrols, so this is the one path
+		// that turns the wakes off when a distributor is uninstalled.
+		assert_eq!(body["push"], serde_json::Value::Null);
+		assert!(body.as_object().unwrap().contains_key("push"));
+
+		let reg = crate::wake::Registration {
+			kind: crate::wake::UNIFIEDPUSH.to_owned(),
+			endpoint: "https://ntfy.example/UPxxxx".to_owned(),
+		};
+		let body: serde_json::Value =
+			serde_json::from_str(&enroll_body("deadbeef", Some(&reg))).unwrap();
+		assert_eq!(body["push"]["kind"], "unifiedpush");
+		assert_eq!(body["push"]["endpoint"], "https://ntfy.example/UPxxxx");
 	}
 
 	#[test]

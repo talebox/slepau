@@ -26,6 +26,7 @@ pub mod protocol;
 // where its window went.
 #[cfg(desktop)]
 pub mod tray;
+pub mod wake;
 
 /// `window.__talebox__`, injected before the SPA boots so `SocketDB` and
 /// `fetchE` find a bridge the moment they look for one. An init script (not
@@ -92,6 +93,10 @@ The webview renders; the core owns the network.\n\n"
 
 			let shell = Arc::new(core::Shell::open(data));
 			app.manage(shell.clone());
+			// …and again where a thread with no `AppHandle` can find it. A
+			// push arrives on one of those (`wake`), and the alternative is a
+			// second core over the same journal.
+			core::attach(&shell);
 
 			// The window is built here rather than in tauri.conf.json so the
 			// bridge can ride along as an init script
@@ -99,6 +104,11 @@ The webview renders; the core owns the network.\n\n"
 				WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
 					.title("Talebox")
 					.inner_size(1100.0, 800.0)
+					// Started by the session at login (`pkg/talebox-autostart.desktop`)
+					// and not by a person: be there, in the tray, without
+					// putting a window in front of whatever they meant to do.
+					// Answered again below — with no tray there is no hiding.
+					.visible(!started_hidden())
 					.initialization_script(BRIDGE);
 			// The browser this webview replaces had an address bar and a
 			// Back-to-safety; we have neither, so an external link in a note
@@ -145,36 +155,59 @@ The webview renders; the core owns the network.\n\n"
 
 			let handle = app.handle().clone();
 
-			// How a notice reaches a person. The desktop has a service for
-			// it; a phone in the foreground says nothing, because the thing
-			// that will speak for it is the OS's own wake (later, and in
-			// Kotlin). Either way the webview gets no new IPC — the ACL
-			// stays `core:default`.
-			#[cfg(desktop)]
-			let deliver: Box<dyn notify::Deliver> = {
+			// What a tap on a notice does, whoever caught it: hand the shell
+			// one of its own paths. `bridge.js` turns it into an `<a>` click
+			// so the delegator swaps the island as well as the URL — a bare
+			// `navigate()` is this codebase's one routing footgun.
+			let open: notify::Open = {
 				let handle = handle.clone();
-				Box::new(notify::Native::new(Arc::new(move |path: &str| {
-					// The window may be hidden — a notice you can click but
-					// not read is a joke — and then the path, which
-					// `bridge.js` turns into an `<a>` click so the shell's
-					// delegator swaps the island as well as the URL.
+				Arc::new(move |path: &str| {
+					// The window may be hidden or gone; a notice you can click
+					// but not read is a joke.
+					#[cfg(desktop)]
 					tray::raise(&handle);
 					core::emit(&handle, notify::EV_OPEN, serde_json::json!({"path": path}));
-				})))
+				})
 			};
+			// Android taps arrive through the JNI door, on a thread that has
+			// none of this in its hand (`wake::android`).
+			notify::opens_with(open.clone());
+
+			// How a notice reaches a person. The desktop has a service for
+			// it; a phone says nothing here on purpose — the OS channel
+			// speaks for it, on the far side of the same door. Either way the
+			// webview gets no new IPC — the ACL stays `core:default`.
+			#[cfg(desktop)]
+			let deliver: Box<dyn notify::Deliver> = Box::new(notify::Native::new(open));
 			#[cfg(not(desktop))]
 			let deliver: Box<dyn notify::Deliver> = Box::new(notify::Quiet);
-			app.manage(Arc::new(notify::Notify::new(deliver)));
+			let notify = Arc::new(notify::Notify::new(deliver));
+			notify::attach(&notify);
+			app.manage(notify);
 
 			// The tray decides whether a close may become a hide: no tray,
 			// no hiding (tray.rs). It goes up before the core does, so the
 			// first close is already answered correctly.
 			#[cfg(desktop)]
-			tray::install(&handle);
+			if !tray::install(&handle) && started_hidden() {
+				// No status area to be found in, so being invisible would
+				// make this an app you can't find and can't stop — the exact
+				// thing the tray exists to prevent. Show it and be a window.
+				tray::raise(&handle);
+			}
 
 			// `conn::spawn` wants a runtime in scope; `setup` runs before the
 			// event loop, so blocking here is just "start the core, then go"
 			tauri::async_runtime::block_on(shell.start(&handle));
+			// A wake-up address can move while nobody is looking — a
+			// distributor rotates it, or is uninstalled — and enrolling only
+			// ever happened at a login, which for somebody already signed in
+			// may be months away. Saying this device's name once at every
+			// start is what makes an address that moved correct itself on the
+			// next open. Best-effort, off the boot path, silent (`http`).
+			if let Some(token) = client::secret::TokenStore::get(&shell.token()) {
+				tauri::async_runtime::spawn(http::enroll(shell.clone(), token));
+			}
 			tauri::async_runtime::spawn(core::flush_loop(handle.clone()));
 			// A machine left open for a week should still notice a release;
 			// the strip on the home island is the truth either way.
@@ -251,6 +284,15 @@ The webview renders; the core owns the network.\n\n"
 		Err(err) => error!("The shell couldn't start: {err}"),
 	}
 }
+
+/// Did the session start us, rather than a person?
+///
+/// `--hidden` is what the autostart entry passes, and the only difference
+/// it makes is that the window waits in the tray instead of opening over
+/// whatever the member actually meant to do at login. Everything else — the
+/// session renewing, the journal draining, the mirror walking — is why
+/// there is an autostart entry at all (`app/pkg/talebox-autostart.desktop`).
+fn started_hidden() -> bool { std::env::args().any(|arg| arg == "--hidden") }
 
 /// `photo.jpg` → `photo (1).jpg` when the first name is taken, the way a
 /// browser's download folder does it.

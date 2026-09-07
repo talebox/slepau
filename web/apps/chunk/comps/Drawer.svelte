@@ -4,14 +4,13 @@
    *
    * It used to also carry a user card, Settings and Logout — which are the
    * same in every island, so they moved to the one identity card
-   * (`@comps/Identity.svelte`). What's left is what only chunk can offer.
+   * (`@comps/Identity.svelte`), and behind a standalone door the chrome's
+   * drawer mounts that card itself. What's left is what only chunk can offer.
    */
   import { at } from "../base"
   import { navigate } from "routing"
   import { conflicts$ } from "../store"
-  import { IN_SHELL } from "@utils/base"
   import Drawer from "@comps/Drawer.svelte"
-  import Identity from "@comps/Identity.svelte"
 
   $: conflict_count = Array.isArray($conflicts$) ? $conflicts$.length : 0
 
@@ -25,16 +24,6 @@
 </script>
 
 <Drawer>
-  <!-- Who you are is the chrome's, and Settings and Sign out go with it: they
-       are the same in every island, and a drawer is no place to keep a second
-       answer to them. Behind chunk's own door there is no chrome, so the very
-       same component mounts here instead — one card, two doors. -->
-  {#if !IN_SHELL}
-    <div style="font-size:1rem">
-      <Identity variant="panel" />
-    </div>
-  {/if}
-
   <div style="flex-grow: 1;" />
   <!-- <button class="menu" on:click={() => navigate("/app/notes/")}>
 		<svg fill="currentColor" viewBox="0 0 16 16" class="icon">
@@ -103,6 +92,19 @@
       />
     </svg>
     Graph</button
+  >
+
+  <button class="menu" on:click={() => navigate(at("/trash"))}>
+    <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
+      <path
+        d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"
+      />
+      <path
+        fill-rule="evenodd"
+        d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"
+      />
+    </svg>
+    Trash</button
   >
   <slot slot="drawer_actions">
     <button class="fullscreen" on:click={toggle_fullscreen}>

@@ -1,5 +1,7 @@
 <script>
+	import { IN_SHELL } from "@utils/base";
 	import Takeover from "./Takeover.svelte";
+	import Identity from "./Identity.svelte";
 
 	export let open = false;
 </script>
@@ -29,6 +31,16 @@
 	<Takeover />
 	<div class="back" on:click={() => (open = false)} />
 	<div class="container fc">
+		<!-- Who you are is the chrome's, and Settings and Sign out go with it:
+		     they are the same in every island, and a drawer is no place to keep
+		     a second answer to them. Behind an app's own door there is no chrome,
+		     so the very same card mounts here instead — once, for every drawer,
+		     so no island has to carry its own copy of this block. -->
+		{#if !IN_SHELL}
+			<div class="who">
+				<Identity variant="panel" />
+			</div>
+		{/if}
 		<slot />
 		<div style="flex-grow: 1;" />
 
@@ -52,6 +64,9 @@
 	}
 	.container > * {
 		margin: 0;
+	}
+	.who {
+		font-size: 1rem;
 	}
 	.container {
 		padding: 10px;

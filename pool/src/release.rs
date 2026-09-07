@@ -61,6 +61,7 @@
 //! <dir>/talebox.next.json     what stage verified: version, digest, length
 //! <dir>/talebox.prev          the rollback target, kept
 //! <dir>/talebox.boots.json    boot attempts, healthy mark, poisoned versions
+//! <dir>/talebox.flip.json     a promote or rollback in progress, until it is confirmed
 //! ```
 //!
 //! [`Updater::mark_started`] at boot, [`Updater::boot_ok`] once the node is
@@ -69,6 +70,14 @@
 //! [`Promotion`], [`Staged`], [`Check`] — because `pool` does not know vreji
 //! exists; the caller writes the record. The `exec` is the caller's too:
 //! this module goes up to and including putting the binary in place.
+//!
+//! **A flip is journaled** (`flip.json`: intent → keep → rename → confirm),
+//! so a crash or a power cut anywhere inside a promote or a rollback is
+//! finished by the next process to look — [`Updater::heal`], which
+//! `mark_started` runs first thing at boot. The kept build is *linked*
+//! beside the current one rather than renamed away from under it, so there
+//! is a binary in front at every instant of the flip, and the supervisor
+//! always has something to exec.
 
 use std::{
 	cmp::Ordering,
@@ -1487,6 +1496,11 @@ pub struct Updater {
 	dir: PathBuf,
 	binary: String,
 	policy: BootPolicy,
+	/// The in-process crash seam: the flip step after which this handle
+	/// stops with an error, leaving the disk exactly as a crash there
+	/// would. See [`Updater::crash_point`].
+	#[cfg(test)]
+	interrupt_after: Option<&'static str>,
 }
 
 impl Updater {
@@ -1495,7 +1509,43 @@ impl Updater {
 			dir: dir.into(),
 			binary: binary.into(),
 			policy: BootPolicy::default(),
+			#[cfg(test)]
+			interrupt_after: None,
 		}
+	}
+
+	/// A handle whose next flip dies right after `step` — `intent`, `keep`,
+	/// `rename` or `confirm` — by returning an error with the disk left as
+	/// is, which is what a crash there leaves. A fresh handle over the same
+	/// folder is then "the next boot".
+	#[cfg(test)]
+	pub(crate) fn interrupted_after(mut self, step: &'static str) -> Self {
+		self.interrupt_after = Some(step);
+		self
+	}
+
+	/// The crash seams a flip passes through, one per step. Two ways to
+	/// die here, both leaving the disk exactly as a power cut would:
+	///
+	/// - `POOL_FLIP_CRASH_AFTER=<step>` in the environment aborts the
+	///   process — no destructors, no flushing. What the `talebox` crash
+	///   tests set on a real node.
+	/// - a handle built with [`Updater::interrupted_after`] returns an
+	///   error instead, for a test that re-enters in the same process.
+	///
+	/// One `getenv` per step, and nothing else on a real box.
+	fn crash_point(&self, step: &str) -> PoolResult<()> {
+		#[cfg(test)]
+		if self.interrupt_after == Some(step) {
+			return Err(PoolError::Io(format!(
+				"the process died right after `{step}`, as the test asked"
+			)));
+		}
+		if std::env::var("POOL_FLIP_CRASH_AFTER").is_ok_and(|want| want == step) {
+			eprintln!("[pool] POOL_FLIP_CRASH_AFTER={step}: aborting mid-flip, as asked.");
+			std::process::abort();
+		}
+		Ok(())
 	}
 
 	/// From `std::env::current_exe()` — what the running node calls.
@@ -1534,9 +1584,26 @@ impl Updater {
 	pub fn boots(&self) -> Boots { Boots::read(&self.boots_path()) }
 
 	/// Call at boot, the moment the process is alive.
+	///
+	/// The first thing it does is finish a flip the last process left
+	/// half-done ([`Updater::heal`]). When that put a *different* build in
+	/// front, this process is the old one — a lame duck that should hand
+	/// over — and its start is no attempt of the build that is in front:
+	/// the boot state comes back as the heal left it, unmarked.
 	pub fn mark_started(&self, version: &str) -> PoolResult<Boots> {
+		let healed = self.heal()?;
 		let now = now_secs();
 		let mut boots = self.boots();
+		if let Some(healed) = healed {
+			if boots.version != version {
+				warn!(
+					"{version} is running, but {} is what's in front now ({healed}). Restart \
+					 to run it.",
+					boots.version
+				);
+				return Ok(boots);
+			}
+		}
 		// A binary nobody told us about is a clean slate, not somebody
 		// else's failures
 		if boots.version != version {
@@ -1585,19 +1652,24 @@ impl Updater {
 
 	/// Puts the kept binary back and poisons the one that wouldn't run.
 	///
-	/// The boot state is written *before* the rename: the supervisor steers
-	/// by that file, and "state says rolled back, binary still bad" corrects
-	/// itself — the poisoned build fails again and the rename is retried —
-	/// while the other order can leave it asking forever for a rollback that
-	/// already happened.
+	/// One journaled flip ([`Flip::RollBack`]): the record is written down
+	/// first, then the one rename, then the boot state — so the supervisor
+	/// steers by a state that is never ahead of the disk, and a crash at
+	/// any point is finished by [`Updater::heal`] at the next start. The
+	/// rename replaces the poisoned binary in one step: there is a binary
+	/// in front before it and after it, never nothing.
 	pub fn roll_back(&self) -> PoolResult<Rollback> {
+		// A rollback an earlier process left half-done *is* the rollback
+		if let Some(Healed::RolledBack(record)) = self.heal()? {
+			return Ok(record);
+		}
 		let previous = self.previous();
 		if !previous.is_file() {
 			return Err(PoolError::NotFound(format!(
 				"{previous:?} \u{2014} nothing was kept to roll back to"
 			)));
 		}
-		let mut boots = self.boots();
+		let boots = self.boots();
 		// A kept file the boot state can't name would roll back into a blank
 		// version — refused, because "running who knows what" is not a state
 		let Some(to) = boots.previous.clone() else {
@@ -1608,29 +1680,46 @@ impl Updater {
 		};
 		let record = Rollback {
 			from: boots.version.clone(),
-			to: Some(to.clone()),
+			to: Some(to),
 			attempts: boots.recent(self.policy.grace_secs, now_secs()),
 			grace_secs: self.policy.grace_secs,
 			secs: now_secs(),
 		};
+		self.write_flip(&Flip::RollBack {
+			record: record.clone(),
+		})?;
+		self.crash_point("intent")?;
+		self.finish_roll_back(&record)
+	}
+
+	/// Steps two and three of a rollback — the rename, then the boot state
+	/// — from the journal. Re-enterable: a rename that already happened is
+	/// a `.prev` that is no longer there.
+	fn finish_roll_back(&self, record: &Rollback) -> PoolResult<Rollback> {
+		let (current, previous) = (self.current(), self.previous());
+		if previous.is_file() {
+			fs::rename(&previous, &current)
+				.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+		}
+		self.crash_point("rename")?;
+
+		let mut boots = self.boots();
 		if !record.from.is_empty() && !boots.is_poisoned(&record.from) {
 			boots.poisoned.push(record.from.clone());
 			if boots.poisoned.len() > POISON_KEPT {
 				boots.poisoned.remove(0);
 			}
 		}
-		boots.version = to;
+		boots.version = record.to.clone().unwrap_or_default();
 		boots.previous = None;
 		boots.attempts.clear();
 		boots.healthy_secs = None;
 		boots.installed_secs = Some(record.secs);
 		boots.last_rollback = Some(record.clone());
 		boots.write(&self.boots_path())?;
-
-		let current = self.current();
-		fs::rename(&previous, &current)
-			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
-		Ok(record)
+		self.crash_point("confirm")?;
+		remove_ok(&self.flip_path())?;
+		Ok(record.clone())
 	}
 
 	/// Puts the staged binary in place, keeping the current one.
@@ -1640,17 +1729,20 @@ impl Updater {
 	/// rename is not a verification, and the gap between staging and
 	/// promoting can hold a power loss.
 	///
+	/// One journaled flip ([`Flip::Promote`]): intent, then the current
+	/// build *linked* beside itself as `.prev`, then the staged one renamed
+	/// into place, then the boot state. Linked rather than renamed away, so
+	/// there is a binary in front at every instant — a crash between the
+	/// two steps used to leave nothing for the supervisor to exec. Any
+	/// crash inside is finished by [`Updater::heal`] at the next start.
+	///
 	/// The supervisor re-execs; this does not. Renaming over the running
 	/// binary is fine on unix — the running process keeps its inode.
 	pub fn promote(&self, version: &str) -> PoolResult<Promotion> {
-		let (current, previous) = (self.current(), self.previous());
-		// A promote that died between its two renames left nothing in front
-		// at all. Heal that first: put the kept binary back.
-		if !current.is_file() && previous.is_file() {
-			fs::rename(&previous, &current)
-				.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
-		}
-		let next = self.next();
+		// Finish what an earlier process left half-done before starting
+		// anything of our own
+		self.heal()?;
+		let (current, next) = (self.current(), self.next());
 		if !next.is_file() {
 			return Err(PoolError::NotFound(format!(
 				"{next:?} \u{2014} stage a release before promoting one"
@@ -1669,44 +1761,166 @@ impl Updater {
 				record.version
 			)));
 		}
-		let bytes = fs::read(&next).map_err(|e| PoolError::Io(format!("{next:?}: {e}")))?;
-		if bytes.len() as u64 != record.bytes
-			|| blake3::hash(&bytes).as_bytes() != &record.digest
-		{
+		if !matches(&next, &record.digest, record.bytes)? {
 			return Err(PoolError::Refused(format!(
 				"{next:?} is not the binary stage verified \u{2014} torn or tampered \
 				 with; stage it again"
 			)));
 		}
-		let mut boots = self.boots();
-		let from = (!boots.version.is_empty()).then(|| boots.version.clone());
-		// A first install has nothing to keep, and must not claim it does
-		let kept = current.is_file();
-		if kept {
-			fs::rename(&current, &previous)
-				.map_err(|e| PoolError::Io(format!("{previous:?}: {e}")))?;
+		// Promoting the bytes already in front would keep them beside
+		// themselves and call *that* the rollback target — a process that
+		// finished somebody else's flip at boot and kept running is what asks
+		// this. The bytes, not the label: a healed half-swap wears the label
+		// of the build it lost.
+		if matches(&current, &record.digest, record.bytes)? {
+			return Err(PoolError::Refused(format!(
+				"{version} is already in front. Restart to run it."
+			)));
 		}
-		fs::rename(&next, &current)
-			.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
-		remove_ok(&self.record_path())?;
+		let boots = self.boots();
+		let from = (!boots.version.is_empty()).then(|| boots.version.clone());
+		self.write_flip(&Flip::Promote {
+			to: version.into(),
+			from,
+			// A first install has nothing to keep, and must not claim it does
+			keep: current.is_file(),
+			digest: record.digest,
+			bytes: record.bytes,
+			secs: now_secs(),
+		})?;
+		self.crash_point("intent")?;
+		self.finish_promote()?.ok_or_else(|| {
+			PoolError::Refused(format!(
+				"{next:?} changed under the promote of {version}; stage it again"
+			))
+		})
+	}
 
-		let secs = now_secs();
-		boots.previous = kept.then(|| from.clone()).flatten();
-		boots.version = version.into();
+	/// Steps two to four of a promote — keep, rename, confirm — from the
+	/// journal. Re-enterable from any point: the binary in front already
+	/// being the promoted one means the rename happened, the staged one
+	/// still being what was verified means it hasn't, and neither means
+	/// the flip was overtaken (a re-stage of something else) and is
+	/// dropped, with the boot state untouched.
+	fn finish_promote(&self) -> PoolResult<Option<Promotion>> {
+		let Some(Flip::Promote {
+			to,
+			from,
+			keep,
+			digest,
+			bytes,
+			secs,
+		}) = self.read_flip()?
+		else {
+			return Ok(None);
+		};
+		let (current, previous, next) = (self.current(), self.previous(), self.next());
+		if !matches(&current, &digest, bytes)? {
+			if !matches(&next, &digest, bytes)? {
+				warn!(
+					"Dropping the promote of {to}: neither {next:?} nor {current:?} is the \
+					 build it verified."
+				);
+				remove_ok(&self.flip_path())?;
+				return Ok(None);
+			}
+			// Keep: the current build gets a second name beside itself. Redone
+			// whole on re-entry — a `.prev` that is already this build, or an
+			// older one, is replaced either way.
+			if keep && current.is_file() {
+				remove_ok(&previous)?;
+				keep_beside(&current, &previous)?;
+			}
+			self.crash_point("keep")?;
+			fs::rename(&next, &current)
+				.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+			self.crash_point("rename")?;
+		}
+
+		let mut boots = self.boots();
+		boots.previous = if keep { from.clone() } else { None };
+		boots.version = to.clone();
 		boots.attempts.clear();
 		boots.healthy_secs = None;
 		boots.installed_secs = Some(secs);
 		// Promoting a version on purpose is a human saying the machine was
 		// the problem; the poison served its purpose
-		boots.poisoned.retain(|v| v != version);
+		boots.poisoned.retain(|v| *v != to);
 		boots.write(&self.boots_path())?;
-
-		Ok(Promotion {
+		self.crash_point("confirm")?;
+		remove_ok(&self.record_path())?;
+		remove_ok(&self.flip_path())?;
+		Ok(Some(Promotion {
 			from,
-			to: version.into(),
+			to,
 			path: current,
 			previous,
 			secs,
+		}))
+	}
+
+	/// Finishes a flip an earlier process left half-done — a promote or a
+	/// rollback cut short by a crash or a power cut between its steps.
+	///
+	/// Idempotent, and cheap when there is nothing to do: no journal, no
+	/// work. [`Updater::mark_started`] runs it first thing at boot, before
+	/// anything reads the boot state; [`Updater::promote`] and
+	/// [`Updater::roll_back`] run it before starting a flip of their own.
+	///
+	/// `Some` means the binary in front changed under the caller — which is
+	/// then running the *old* one, and should write the record and hand over
+	/// (re-exec), exactly as it would after a [`Updater::roll_back`] of its
+	/// own.
+	pub fn heal(&self) -> PoolResult<Option<Healed>> {
+		let Some(flip) = self.read_flip()? else {
+			// Before the journal, a promote renamed the running binary away
+			// and *then* the staged one into place; a crash between the two
+			// left nothing in front. Still put right, for a box that crashed
+			// on the build before this one.
+			let (current, previous) = (self.current(), self.previous());
+			if !current.is_file() && previous.is_file() {
+				fs::rename(&previous, &current)
+					.map_err(|e| PoolError::Io(format!("{current:?}: {e}")))?;
+			}
+			return Ok(None);
+		};
+		warn!("Finishing a flip a crash cut short: {flip}.");
+		match flip {
+			Flip::Promote { .. } => Ok(self.finish_promote()?.map(Healed::Promoted)),
+			Flip::RollBack { record } => {
+				Ok(Some(Healed::RolledBack(self.finish_roll_back(&record)?)))
+			},
+		}
+	}
+
+	/// The flip journal — see [`Flip`].
+	fn flip_path(&self) -> PathBuf { self.beside_named("flip.json") }
+
+	fn write_flip(&self, flip: &Flip) -> PoolResult<()> {
+		mkdir(&self.dir)?;
+		write_atomic(
+			&self.flip_path(),
+			&serde_json::to_vec_pretty(flip)
+				.map_err(|e| PoolError::Format(format!("flip journal: {e}")))?,
+		)
+	}
+
+	/// `Ok(None)` when there is no flip in progress. A journal that is
+	/// there and can't be read is an error, not "nothing in progress": it
+	/// is written whole, so an unreadable one is a disk telling us
+	/// something, and guessing which binary is in front is not an answer.
+	fn read_flip(&self) -> PoolResult<Option<Flip>> {
+		let path = self.flip_path();
+		let bytes = match fs::read(&path) {
+			Ok(bytes) => bytes,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
+		};
+		serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+			PoolError::Format(format!(
+				"{path:?}: {e}. A flip was in progress and its journal can't be read; \
+				 delete it once you know which build is in front."
+			))
 		})
 	}
 
@@ -1787,6 +2001,99 @@ struct StagedNext {
 	#[serde(with = "hex::serde")]
 	digest: [u8; 32],
 	bytes: u64,
+}
+
+/// The flip journal — `<binary>.flip.json`.
+///
+/// Written before the first step of a promote or a rollback touches a
+/// binary and removed after the boot state is confirmed, so a crash
+/// anywhere between leaves a note that [`Updater::heal`] finishes from.
+/// Every step is idempotent, every step can tell whether it already
+/// happened from the disk alone, and the binary in front is never missing.
+/// The earlier machinery wrote the boot state *first* and hoped the retry
+/// would sort itself out — it couldn't: the state said "rolled back",
+/// `previous` was already `None`, and the retry was refused (POOL-4).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Flip {
+	Promote {
+		to: String,
+		/// What was running, when the boot state knew.
+		from: Option<String>,
+		/// Whether there was a binary in front to keep as `.prev`.
+		keep: bool,
+		/// What stage verified — what `next` must still be, and what the
+		/// binary in front *is* once the rename happened.
+		#[serde(with = "hex::serde")]
+		digest: [u8; 32],
+		bytes: u64,
+		secs: u64,
+	},
+	RollBack {
+		record: Rollback,
+	},
+}
+
+impl fmt::Display for Flip {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Self::Promote { to, from, .. } => match from {
+				Some(from) => write!(f, "promoting {to} over {from}"),
+				None => write!(f, "promoting {to}"),
+			},
+			Self::RollBack { record } => write!(
+				f,
+				"rolling back from {} to {}",
+				record.from,
+				record.to.as_deref().unwrap_or("the kept build")
+			),
+		}
+	}
+}
+
+/// What [`Updater::heal`] finished. The caller writes the record and
+/// re-execs, as it would have had the flip completed the first time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Healed {
+	Promoted(Promotion),
+	RolledBack(Rollback),
+}
+
+impl fmt::Display for Healed {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Self::Promoted(p) => write!(f, "finished promoting {}", p.to),
+			Self::RolledBack(r) => write!(f, "finished a rollback: {r}"),
+		}
+	}
+}
+
+/// Whether the file at `path` is exactly the bytes stage verified. Not a
+/// file — nothing to compare — is `false`; the length is checked before a
+/// byte is read, so asking about a binary that plainly isn't it costs a
+/// `stat`.
+fn matches(path: &Path, digest: &[u8; 32], bytes: u64) -> PoolResult<bool> {
+	let Ok(meta) = fs::metadata(path) else {
+		return Ok(false);
+	};
+	if !meta.is_file() || meta.len() != bytes {
+		return Ok(false);
+	}
+	let got = fs::read(path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+	Ok(blake3::hash(&got).as_bytes() == digest)
+}
+
+/// Gives the build at `current` a second name at `previous` without ever
+/// taking the first one away: a hard link, or a copy where the filesystem
+/// has none. What makes "a binary in front at every instant" true.
+fn keep_beside(current: &Path, previous: &Path) -> PoolResult<()> {
+	if fs::hard_link(current, previous).is_ok() {
+		return Ok(());
+	}
+	fs::copy(current, previous).map_err(|e| PoolError::Io(format!("{previous:?}: {e}")))?;
+	fs::File::open(previous)
+		.and_then(|f| f.sync_all())
+		.map_err(|e| PoolError::Io(format!("{previous:?}: {e}")))
 }
 
 // ── what GC and export see ─────────────────────────────────────────────

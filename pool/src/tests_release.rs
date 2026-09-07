@@ -1690,3 +1690,236 @@ fn a_carried_channel_head_is_vetted_before_it_lands() {
 		Carried::Junk(PoolError::Signature(_))
 	));
 }
+
+// ── POOL-4: a flip cut short converges at the next start ───────────────
+
+/// The window the earlier machinery had: `promote` renamed the running
+/// binary away and *then* the staged one into place, and a crash between
+/// the two left nothing in front — healed only by the next `promote`,
+/// which nothing issues on a box that can't boot. The next start puts the
+/// kept build back, before anything reads the boot state.
+#[test]
+fn a_promote_that_died_between_its_renames_is_put_right_at_the_next_start() {
+	let dir = tmp("flip_legacy");
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	fs::create_dir_all(updater.dir()).unwrap();
+	let (old, new) = (program(111, 20_000), program(113, 21_000));
+	fs::write(updater.previous(), &old).unwrap();
+	fs::write(updater.next(), &new).unwrap();
+	Boots {
+		version: "0.1.0".into(),
+		..Boots::fresh()
+	}
+	.write(&updater.boots_path())
+	.unwrap();
+	assert!(
+		!updater.current().is_file(),
+		"the state under test: nothing in front"
+	);
+
+	updater.mark_started("0.1.0").unwrap();
+	assert_eq!(
+		fs::read(updater.current()).unwrap(),
+		old,
+		"the kept build is back in front"
+	);
+	assert!(!updater.previous().exists());
+	assert_eq!(updater.boots().version, "0.1.0");
+}
+
+/// **Promise 10's crash windows.** A promote is four steps — intent, keep,
+/// rename, confirm — and the process dies right after each one in turn.
+/// Whatever is in front then starts, marks its boot, and the flip is
+/// finished before anything reads the boot state: the promoted build in
+/// front, the old one kept beside it, rollback armed, nothing half-done.
+#[test]
+fn a_promote_cut_short_after_any_step_converges_at_the_next_start() {
+	for step in ["intent", "keep", "rename", "confirm"] {
+		let (pool, dir) = pool(&format!("flip_promote_{step}"));
+		let key = root(&dir);
+		let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+		let (old, new) = (program(121, 20_000), program(123, 21_000));
+		publish_one(&channel, &key, &dir, "0.1.0", &old).unwrap();
+		let updater = Updater::at(dir.join("bin"), "talebox");
+		fs::create_dir_all(updater.dir()).unwrap();
+		fs::write(updater.current(), &old).unwrap();
+		updater.mark_healthy("0.1.0").unwrap();
+		publish_one(&channel, &key, &dir, "0.2.0", &new).unwrap();
+		channel.stage(&updater, &Want::default()).unwrap();
+
+		let err = Updater::at(dir.join("bin"), "talebox")
+			.interrupted_after(step)
+			.promote("0.2.0")
+			.unwrap_err();
+		assert!(err.to_string().contains(step), "{step}: {err}");
+		// What a power cut leaves: a binary in front, always, and a whole one
+		assert!(
+			updater.current().is_file(),
+			"after `{step}`: nothing in front"
+		);
+		let in_front = fs::read(updater.current()).unwrap();
+		assert!(
+			in_front == old || in_front == new,
+			"after `{step}`: a torn binary in front"
+		);
+
+		// The next start — of whichever build is in front, which is what the
+		// supervisor execs
+		let running = if in_front == new { "0.2.0" } else { "0.1.0" };
+		let fresh = Updater::at(dir.join("bin"), "talebox");
+		fresh.mark_started(running).unwrap();
+		assert_eq!(
+			fs::read(fresh.current()).unwrap(),
+			new,
+			"after `{step}`: 0.2.0 is in front"
+		);
+		assert_eq!(
+			fs::read(fresh.previous()).unwrap(),
+			old,
+			"after `{step}`: 0.1.0 is kept"
+		);
+		assert!(
+			!fresh.next().exists(),
+			"after `{step}`: nothing staged is left over"
+		);
+		assert!(!fresh.dir().join("talebox.next.json").exists());
+		assert!(
+			!fresh.dir().join("talebox.flip.json").exists(),
+			"after `{step}`: the flip is confirmed"
+		);
+		let boots = fresh.boots();
+		assert_eq!(boots.version, "0.2.0", "after `{step}`");
+		assert_eq!(
+			boots.previous.as_deref(),
+			Some("0.1.0"),
+			"after `{step}`: rollback armed"
+		);
+		assert!(fresh.should_roll_back().is_none());
+		assert_eq!(
+			fresh.heal().unwrap(),
+			None,
+			"after `{step}`: nothing left to finish"
+		);
+
+		// …and "armed" means a crash-loop from here really rolls back
+		for _ in 0..BOOT_TRIES {
+			fresh.mark_started("0.2.0").unwrap();
+		}
+		assert!(fresh.should_roll_back().unwrap().can_roll_back);
+		let record = fresh.roll_back().unwrap();
+		assert_eq!(record.to.as_deref(), Some("0.1.0"));
+		assert_eq!(fs::read(fresh.current()).unwrap(), old);
+	}
+}
+
+/// The same for a rollback — intent, rename, confirm — which is the flip
+/// the machinery exists for: a crash-looping build at 3 a.m., a power cut
+/// mid-rollback, and nobody there. The next start finishes it: the kept
+/// build in front, the bad one poisoned, the record on disk. This is the
+/// window the earlier code called self-correcting and wasn't — the boot
+/// state went first, `previous` was already `None`, and the retry was
+/// refused.
+#[test]
+fn a_rollback_cut_short_after_any_step_converges_at_the_next_start() {
+	for step in ["intent", "rename", "confirm"] {
+		let dir = tmp(&format!("flip_rollback_{step}"));
+		let updater = Updater::at(dir.join("bin"), "talebox");
+		fs::create_dir_all(updater.dir()).unwrap();
+		let (good, bad) = (program(131, 20_000), program(133, 21_000));
+		fs::write(updater.current(), &bad).unwrap();
+		fs::write(updater.previous(), &good).unwrap();
+		let now = now_secs();
+		Boots {
+			version: "0.2.0".into(),
+			previous: Some("0.1.0".into()),
+			attempts: vec![now - 20, now - 10],
+			..Boots::fresh()
+		}
+		.write(&updater.boots_path())
+		.unwrap();
+
+		// The third start inside the window: the supervisor acts, and dies
+		let dying = Updater::at(dir.join("bin"), "talebox").interrupted_after(step);
+		dying.mark_started("0.2.0").unwrap();
+		let looping = dying.should_roll_back().expect("a crash-loop");
+		assert!(looping.can_roll_back);
+		let err = dying.roll_back().unwrap_err();
+		assert!(err.to_string().contains(step), "{step}: {err}");
+		assert!(
+			updater.current().is_file(),
+			"after `{step}`: nothing in front"
+		);
+
+		// The next start, of whichever build is in front
+		let in_front = fs::read(updater.current()).unwrap();
+		let running = if in_front == good { "0.1.0" } else { "0.2.0" };
+		let fresh = Updater::at(dir.join("bin"), "talebox");
+		fresh.mark_started(running).unwrap();
+		assert_eq!(
+			fs::read(fresh.current()).unwrap(),
+			good,
+			"after `{step}`: the kept build is in front"
+		);
+		assert!(
+			!fresh.previous().exists(),
+			"after `{step}`: and no longer kept"
+		);
+		assert!(
+			!fresh.dir().join("talebox.flip.json").exists(),
+			"after `{step}`: the flip is confirmed"
+		);
+		let boots = fresh.boots();
+		assert_eq!(boots.version, "0.1.0", "after `{step}`");
+		assert_eq!(boots.previous, None);
+		assert!(
+			boots.is_poisoned("0.2.0"),
+			"after `{step}`: the build that wouldn't run is poisoned"
+		);
+		let rolled = boots.last_rollback.expect("the rollback is on record");
+		assert_eq!(
+			(rolled.from.as_str(), rolled.to.as_deref(), rolled.attempts),
+			("0.2.0", Some("0.1.0"), 3)
+		);
+		assert!(
+			fresh.should_roll_back().is_none(),
+			"after `{step}`: the count is clean"
+		);
+		assert_eq!(fresh.heal().unwrap(), None);
+	}
+}
+
+/// Two refusals around the flip. Promoting what is already in front would
+/// keep it beside itself and call *that* the rollback target — refused,
+/// and the caller (a process that finished somebody else's flip at boot
+/// and kept running) is told to restart. And a flip journal that is there
+/// but can't be read is a disk saying something, not "nothing in
+/// progress": guessing which build is in front is not an answer.
+#[test]
+fn a_flip_refuses_what_it_cannot_make_true() {
+	let (pool, dir) = pool("flip_refusals");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let build = program(141, 20_000);
+	publish_one(&channel, &key, &dir, "0.1.0", &build).unwrap();
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	channel.stage(&updater, &Want::default()).unwrap();
+	updater.promote("0.1.0").unwrap();
+	assert_eq!(updater.boots().version, "0.1.0");
+
+	channel.stage(&updater, &Want::default()).unwrap();
+	let err = updater.promote("0.1.0").unwrap_err();
+	assert!(err.to_string().contains("already in front"), "{err}");
+	assert!(
+		!updater.previous().exists(),
+		"nothing was kept beside itself"
+	);
+	assert_eq!(updater.boots().previous, None);
+
+	let flip = updater.dir().join("talebox.flip.json");
+	fs::write(&flip, b"{not json").unwrap();
+	assert!(matches!(updater.heal(), Err(PoolError::Format(_))));
+	assert!(updater.mark_started("0.1.0").is_err());
+	assert!(updater.promote("0.1.0").is_err());
+	fs::remove_file(&flip).unwrap();
+	assert_eq!(updater.heal().unwrap(), None);
+}

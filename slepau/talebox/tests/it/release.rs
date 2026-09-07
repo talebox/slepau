@@ -666,22 +666,7 @@ fn a_crash_looping_build_rolls_itself_back_and_the_record_says_so() {
 	// the first two are a bad day and the third is a pattern.
 	let mut outs = vec![];
 	for attempt in 1..=3 {
-		let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
-		let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-		let out = cmd
-			.env("TALEBOX_BINARY", p("talebox"))
-			.env("TALEBOX_FIRST_BOOT", "0")
-			.env("DB_PATH_LOG", p("vreji_db"))
-			.env("POOL_FOLDER", p("pool"))
-			.env("K_FAMILY", p("family.k"))
-			.env("K_NODE", p("node.k"))
-			.env("K_PUBLIC", p("public.k"))
-			.env("K_SECRET", p("secret.k"))
-			// The refusal: one DB_PATH, five services
-			.env("DB_PATH", p("everyones.db.json"))
-			.env("CACHE_PATH", p("everyones.cache.json"))
-			.output()
-			.expect("talebox to run");
+		let out = supervisor_only_boot(&dir, &[]);
 		if attempt < 3 {
 			assert!(
 				!out.status.success(),
@@ -741,4 +726,243 @@ fn a_crash_looping_build_rolls_itself_back_and_the_record_says_so() {
 	assert_eq!(values[2], 3, "failed starts");
 	assert_eq!(values[3], pool::release::BOOT_GRACE_SECS, "grace window");
 	assert!(values[4] > 0, "when");
+}
+
+/// One start of the real binary that runs the supervisor step and nothing
+/// after it. The env is one the node refuses — one `DB_PATH` for five
+/// services, which `check_collisions` panics on — so the process marks
+/// its boot, finishes any flip the last process left half-done, decides
+/// about a rollback, and then dies where the services would have started.
+/// The crash-loop test's own ladder, shared with the crash-window ones.
+fn supervisor_only_boot(dir: &Path, extra: &[(&str, &str)]) -> Output {
+	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
+	let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
+	cmd
+		.env("TALEBOX_BINARY", p("talebox"))
+		.env("TALEBOX_FIRST_BOOT", "0")
+		.env("DB_PATH_LOG", p("vreji_db"))
+		.env("POOL_FOLDER", p("pool"))
+		.env("K_FAMILY", p("family.k"))
+		.env("K_NODE", p("node.k"))
+		.env("K_PUBLIC", p("public.k"))
+		.env("K_SECRET", p("secret.k"))
+		// The refusal: one DB_PATH, five services
+		.env("DB_PATH", p("everyones.db.json"))
+		.env("CACHE_PATH", p("everyones.cache.json"));
+	for (key, value) in extra {
+		cmd.env(key, value);
+	}
+	cmd.output().expect("talebox to run")
+}
+
+/// What a node that has exited wrote to its stderr.
+fn drain_stderr(node: &mut Node) -> String {
+	node
+		.child
+		.stderr
+		.take()
+		.map(|mut e| {
+			let mut s = String::new();
+			e.read_to_string(&mut s).ok();
+			s
+		})
+		.unwrap_or_default()
+}
+
+// ── promise 10, the crash windows: a flip cut short converges at boot ──
+
+/// The node auto-updates and the process dies right after `step` of the
+/// promote — `POOL_FLIP_CRASH_AFTER` aborts it there, which is a power
+/// loss during an unattended overnight update, the scenario this
+/// machinery exists for. Then the next boot: the supervisor step finishes
+/// the flip before anything reads the boot state, and the box is on the
+/// new build with the old one kept beside it and rollback armed.
+///
+/// The next boot here is always the binary under test standing in for
+/// whatever is in front (past `rename` that is the stand-in build, a shell
+/// script that can't heal anything). A real talebox in front would mark
+/// its own boot; the stand-in's boot is a lame duck that hands over — the
+/// disk converges the same either way, which is the promise.
+fn a_promote_cut_short_after(step: &str) {
+	let dir = tmp(&format!("flip_promote_{step}"));
+	scaffold(&dir);
+	let marker = dir.join("the-new-build-ran");
+	let bin = dir.join("built-talebox");
+	fake_build(&bin, &marker);
+	publish(&dir, "canary", "9.9.9", vec![artifact(
+		Kind::Node,
+		&host_target(),
+		&bin,
+		"talebox",
+	)]);
+	// The node knows what it runs, so the flip has a name for what it keeps
+	fs::write(
+		dir.join("talebox.boots.json"),
+		serde_json::json!({ "version": VERSION }).to_string(),
+	)
+	.unwrap();
+
+	let ports = Ports::ephemeral();
+	let web = ports.web;
+	let mut cmd = node_command(&dir, &ports);
+	cmd
+		.env("TALEBOX_UPDATE", "canary")
+		.env("TALEBOX_UPDATE_SECS", "1")
+		.env("POOL_FLIP_CRASH_AFTER", step)
+		.stderr(Stdio::piped());
+	let mut node = Node::up(cmd, web);
+	let status = wait_for_exit(&mut node.child, 60);
+	let out = drain_stderr(&mut node);
+	assert!(
+		!status.success() && out.contains("POOL_FLIP_CRASH_AFTER"),
+		"the injected crash after `{step}` ended the process:\n{out}"
+	);
+	assert!(!marker.exists(), "nothing re-exec'd ({step})");
+	// What the power cut left: a binary in front, and the note
+	assert!(
+		dir.join("talebox").is_file(),
+		"a binary in front at every instant ({step})"
+	);
+	assert!(
+		dir.join("talebox.flip.json").is_file(),
+		"the flip journal ({step})"
+	);
+
+	let boot = supervisor_only_boot(&dir, &[]);
+	let log = stderr(&boot);
+	assert!(
+		log.contains("Finishing a flip"),
+		"the next boot finished it first ({step}):\n{log}"
+	);
+	assert_eq!(
+		fs::read(dir.join("talebox")).unwrap(),
+		fs::read(&bin).unwrap(),
+		"9.9.9 is in front ({step}):\n{log}"
+	);
+	assert!(
+		fs::symlink_metadata(dir.join("talebox.prev"))
+			.unwrap()
+			.file_type()
+			.is_symlink(),
+		"the build it replaced is kept beside it ({step})"
+	);
+	for leftover in ["talebox.next", "talebox.next.json", "talebox.flip.json"] {
+		assert!(
+			!dir.join(leftover).exists(),
+			"{leftover} is left over ({step})"
+		);
+	}
+	let boots = boots(&dir);
+	assert_eq!(boots.version, "9.9.9", "({step})");
+	assert_eq!(
+		boots.previous.as_deref(),
+		Some(VERSION),
+		"rollback armed ({step})"
+	);
+	assert!(
+		boots.attempts.is_empty(),
+		"the lame duck's start is no attempt of 9.9.9 ({step}): {:?}",
+		boots.attempts
+	);
+}
+
+#[test]
+fn a_promote_cut_short_after_intent_converges_at_the_next_boot() {
+	a_promote_cut_short_after("intent");
+}
+#[test]
+fn a_promote_cut_short_after_keep_converges_at_the_next_boot() {
+	a_promote_cut_short_after("keep");
+}
+#[test]
+fn a_promote_cut_short_after_rename_converges_at_the_next_boot() {
+	a_promote_cut_short_after("rename");
+}
+#[test]
+fn a_promote_cut_short_after_confirm_converges_at_the_next_boot() {
+	a_promote_cut_short_after("confirm");
+}
+
+/// The same for the rollback — the flip that runs with nobody there. Two
+/// failed starts are on record; the third is the pattern, the supervisor
+/// acts, and the process dies right after `intent`, `rename` or `confirm`.
+/// The next boot finishes it: the kept build in front, the bad one
+/// poisoned, the record on disk. This is the window the old comment
+/// called self-correcting.
+#[test]
+fn a_rollback_cut_short_after_any_step_converges_at_the_next_boot() {
+	for step in ["intent", "rename", "confirm"] {
+		let dir = tmp(&format!("flip_rollback_{step}"));
+		scaffold(&dir);
+		let marker = dir.join("the-kept-build-ran");
+		fake_build(&dir.join("talebox.prev"), &marker);
+		fs::set_permissions(
+			dir.join("talebox.prev"),
+			std::os::unix::fs::PermissionsExt::from_mode(0o755),
+		)
+		.unwrap();
+		let kept = fs::read(dir.join("talebox.prev")).unwrap();
+		let now = pool::now_secs();
+		fs::write(
+			dir.join("talebox.boots.json"),
+			serde_json::json!({
+				"version": VERSION,
+				"previous": "0.1.0",
+				"attempts": [now - 20, now - 10],
+			})
+			.to_string(),
+		)
+		.unwrap();
+
+		let out = supervisor_only_boot(&dir, &[("POOL_FLIP_CRASH_AFTER", step)]);
+		let log = stderr(&out);
+		assert!(
+			!out.status.success()
+				&& log.contains("has started 3 time(s)")
+				&& log.contains("POOL_FLIP_CRASH_AFTER"),
+			"the rollback began and the crash landed after `{step}`:\n{log}"
+		);
+		assert!(!marker.exists(), "nothing re-exec'd ({step})");
+		assert!(
+			dir.join("talebox").is_file(),
+			"a binary in front at every instant ({step})"
+		);
+		assert!(dir.join("talebox.flip.json").is_file(), "({step})");
+
+		// The next boot. In life the supervisor execs whatever is in front —
+		// past `rename` that is the kept build, itself a talebox that heals
+		// on its way up; the binary under test stands in for it here.
+		let boot = supervisor_only_boot(&dir, &[]);
+		let log = stderr(&boot);
+		assert!(
+			log.contains("Finishing a flip"),
+			"the next boot finished it first ({step}):\n{log}"
+		);
+		assert_eq!(
+			fs::read(dir.join("talebox")).unwrap(),
+			kept,
+			"the kept build is in front ({step}):\n{log}"
+		);
+		assert!(
+			!dir.join("talebox.prev").exists(),
+			"and no longer kept ({step})"
+		);
+		assert!(
+			!dir.join("talebox.flip.json").exists(),
+			"the flip is confirmed ({step})"
+		);
+		let boots = boots(&dir);
+		assert_eq!(boots.version, "0.1.0", "({step})");
+		assert_eq!(boots.previous, None, "({step})");
+		assert!(
+			boots.is_poisoned(VERSION),
+			"the build that wouldn't run is poisoned ({step})"
+		);
+		let rolled = boots.last_rollback.expect("the rollback is on record");
+		assert_eq!(
+			(rolled.from.as_str(), rolled.to.as_deref(), rolled.attempts),
+			(VERSION, Some("0.1.0"), 3),
+			"({step})"
+		);
+	}
 }

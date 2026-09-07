@@ -46,7 +46,11 @@
 //! healthy once its listeners are bound. Between them they are
 //! `Updater::{mark_started, should_roll_back, roll_back, boot_ok,
 //! retire_previous}` — see `docs/talebox_release.md`, "the supervisor's
-//! contract".
+//! contract". `mark_started` first finishes a promote or rollback a crash
+//! cut short (`Updater::heal`, the flip journal); when that put a
+//! different build in front, this process is the old one and should hand
+//! over — `main.rs` re-execs after a rollback, and `heal()` returning
+//! `Some` deserves the same exit.
 //!
 //! ## Configuration
 //!

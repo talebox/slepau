@@ -140,11 +140,16 @@ The on-disk layout, beside the running binary and nowhere else:
 <dir>/talebox.next          staged, verified, executable
 <dir>/talebox.prev          the rollback target, kept
 <dir>/talebox.boots.json    boot attempts, healthy mark, poisoned versions
+<dir>/talebox.flip.json     a promote or rollback in progress, until confirmed
 ```
 
 `.part`-then-rename throughout, so a crash never leaves anything that
 looks complete enough to exec. Renaming over the running binary is fine
-on unix: the running process keeps its inode.
+on unix: the running process keeps its inode. A promote or a rollback is
+one journaled flip (`flip.json`: intent, keep, rename, confirm) with the
+kept build *linked* beside the current one rather than renamed away, so
+a crash or power cut at any step leaves a binary in front and a note that
+the next start finishes from (`Updater::heal`, run by `mark_started`).
 
 ```rust
 let updater = Updater::beside(&std::env::current_exe()?)?;

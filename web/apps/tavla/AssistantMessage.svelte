@@ -1,7 +1,9 @@
 <script>
+	import { onDestroy } from "svelte"
 	import { busy, retry, delete_message } from "./store.js"
 	import { has_running_tool } from "./lib/parts.js"
 	import { render_md_blocks } from "./lib/markdown.js"
+	import { create_reveal } from "./lib/reveal.js"
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { export_images } from "./lib/export_images.js"
 	import { copy_code } from "./lib/copy_code.js"
@@ -17,6 +19,50 @@
 	// pending→saved swap (keyed by node), so a manual close sticks.
 	let reasoning_open = false
 	$: if (msg.pending) reasoning_open = true
+
+	// ── The letter reveal (lib/reveal.js) ────────────────────────────
+	// The last part of a pending message is the one still growing — the
+	// thinking before any text, then the text. Its states land ~4/s (the
+	// box's throttle, docs/tavla_sync.md); between two of them the new
+	// tail is revealed a few characters a frame, never past what came.
+	// Decoration only: every other part renders whole, a new part starts
+	// its own sweep, and the saved message (no longer pending) renders
+	// its parts as they are.
+	const reveal = create_reveal()
+	/** `${index}:${kind}` of the part being revealed, or null. */
+	let live_key = null
+	/** Its revealed prefix. */
+	let shown = ""
+	let raf = null
+
+	function frame() {
+		raf = null
+		const now = performance.now()
+		shown = reveal.shown(now)
+		if (!reveal.settled(now)) raf = requestAnimationFrame(frame)
+	}
+
+	$: parts = msg.parts || []
+	$: live = msg.pending && parts.length ? parts[parts.length - 1] : null
+	$: live_key_next = live && (live.kind === "text" || live.kind === "reasoning") ? `${parts.length - 1}:${live.kind}` : null
+	$: {
+		if (live_key_next !== live_key) {
+			live_key = live_key_next
+			// A new part: its text arrived between two states, sweep it in.
+			reveal.snap("")
+		}
+		if (live_key_next) {
+			const now = performance.now()
+			reveal.feed(live.text || "", now)
+			shown = reveal.shown(now)
+			if (!reveal.settled(now) && !raf) raf = requestAnimationFrame(frame)
+		}
+	}
+	$: shown_parts = live_key_next ? [...parts.slice(0, -1), { ...live, text: shown }] : parts
+
+	onDestroy(() => {
+		if (raf) cancelAnimationFrame(raf)
+	})
 
 	function tool_summary(tool) {
 		let args = tool.arguments
@@ -89,11 +135,11 @@
 </script>
 
 <article class="msg assistant">
-	{#each msg.parts || [] as part, pi}
+	{#each shown_parts as part, pi}
 		{#if part.kind === "reasoning"}
 			<details class="reasoning" bind:open={reasoning_open}>
 				<summary>
-					{#if msg.pending && pi === (msg.parts || []).length - 1}
+					{#if msg.pending && pi === shown_parts.length - 1}
 						<span class="spinner" />
 					{/if}
 					<span>Reasoning</span>
@@ -185,9 +231,12 @@
 				{/each}
 			</div>
 		{:else if part.text}
+			<!-- Keyed by where the block starts: a finished block keeps its DOM
+			     (inlined charts, export and copy buttons) while the text grows;
+			     only the block whose html changed is re-injected. -->
 			<div class="bubble md" use:inline_charts use:export_images use:copy_code>
-				{#each render_md_blocks(part) as html}
-					{@html html}
+				{#each render_md_blocks(part) as block (block.key)}
+					{@html block.html}
 				{/each}
 			</div>
 		{/if}

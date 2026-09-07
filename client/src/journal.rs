@@ -1204,21 +1204,25 @@ impl Log {
 	/// before and is only waiting to be sealed, so re-queuing it would ask
 	/// the owner about a write it has already answered.
 	///
-	/// An op already queued keeps its resource, base and queue position —
-	/// only the value moves, exactly as coalescing does — so running the
-	/// same replay twice queues one write, not two. An op already **in
+	/// **The op id is the write's identity.** An op already queued is *this*
+	/// write restated — whatever changed, changed: the value a fold carried,
+	/// the resource and base a `Fresh` landing re-homed it to — and only its
+	/// queue position stays. That is the rule the disk already keeps
+	/// ([`replay`]: last `Put` per op wins, in place), and it is what lets
+	/// [`Journal::drain`] plan from the log and push back into it: running
+	/// the same replay twice queues one write, not two. A version that kept
+	/// the old resource shipped a re-homed copy as an edit to a note the
+	/// owner didn't hold — refused, and queued forever. An op already **in
 	/// flight** is untouchable for the same reason it is in
 	/// [`Journal::push`]: the owner may have recorded it under that id
 	/// already.
 	///
 	/// It takes a whole [`Entry`] because an entry may carry its author's
 	/// signature, and a signature is only worth anything travelling *with*
-	/// the fields it covers. This journal never signs here: what a stage or
-	/// Nothing signs here: what a stage or a
-	/// returning node replays is somebody else's write, and a box that signed
-	/// those as itself would be inventing provenance. What arrives unsigned,
-	/// or signed over something else, is stored unsigned — see
-	/// [`Self::store`].
+	/// the fields it covers. Nothing signs here: what a stage or a returning
+	/// node replays is somebody else's write, and a box that signed those as
+	/// itself would be inventing provenance. What arrives unsigned, or
+	/// signed over something else, is stored unsigned — see [`Self::store`].
 	pub fn push_op(&mut self, entry: &Entry) -> io::Result<bool> {
 		let op = entry.op.as_str();
 		if self.awaiting.iter().any(|w| w.entry.op == op) {
@@ -1228,12 +1232,10 @@ impl Log {
 		let stored = match self.entries.iter().position(|e| e.op == op) {
 			Some(_) if self.sent.contains(op) => return Ok(true),
 			Some(i) => {
-				let stored = &mut self.entries[i];
-				stored.value = entry.value.clone();
-				stored.device = entry.device.clone();
-				stored.sig = entry.sig.clone();
-				Self::store(stored);
-				stored.clone()
+				let mut stored = entry.clone();
+				Self::store(&mut stored);
+				self.entries[i] = stored.clone();
+				stored
 			},
 			None => {
 				let mut fresh = entry.clone();

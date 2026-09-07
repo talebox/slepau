@@ -673,6 +673,97 @@ fn a_note_home_moved_lands_beside_it_never_on_it() {
 	);
 }
 
+/// **CLIENT-1.** A `Fresh` landing re-homes the entry that is *already in
+/// the log* — `drain` plans from the log and pushes back into it under
+/// the same op id, so a `push_op` that kept the old resource would ship an
+/// edit to a note the owner doesn't hold: refused as `NotFound`, queued
+/// forever, and `renamed` reporting a rename that never happened.
+#[test]
+fn a_note_the_owner_never_heard_of_is_re_homed_in_the_log_it_drains_from() {
+	let dir = tmp_dir("fresh_rehome");
+	let mut journal = Journal::open(&*dir).unwrap();
+	// John's edit to a note the owner deleted (or never replicated), held at
+	// the campsite exactly as it arrived: an edit, with a base
+	journal
+		.accept_write(
+			"john",
+			"babab",
+			"chunks/babab_dabab/value",
+			"my work",
+			Some("h_old"),
+			None,
+			None,
+			None,
+		)
+		.unwrap();
+
+	let done = journal.drain("john", &CanonView::new()).unwrap();
+	assert_eq!(done.conflict_copies, 1);
+	let [(was, now)] = done.renamed.as_slice() else {
+		panic!("one rename: {:?}", done.renamed);
+	};
+	assert_eq!(was, "chunks/babab_dabab/value");
+	assert_ne!(now, was);
+
+	// The queue entry — the thing that will ride the wire — is the copy
+	let tail = journal.tail("john");
+	assert_eq!(tail.len(), 1, "one write, not the old one and the copy");
+	let e = &tail[0];
+	assert_eq!(
+		&e.resource, now,
+		"a rename `renamed` reports has to have happened in the queue"
+	);
+	assert_eq!(
+		e.base, None,
+		"a create: nothing at the owner to claim it edited"
+	);
+	assert_eq!(e.op, "babab", "under the tail's op id, so a retry dedupes");
+	assert_eq!(e.value, "my work");
+	assert!(journal.carries("john", now));
+	assert!(!journal.carries("john", was));
+
+	// Run again before the owner answers — a tick, a dropped WAN — and the
+	// entry is a create the owner never heard of: it fast-forwards, and
+	// nothing is minted twice
+	let again = journal.drain("john", &CanonView::new()).unwrap();
+	assert_eq!((again.fast_forwards, again.conflict_copies), (1, 0));
+	assert!(again.renamed.is_empty(), "minted once");
+	assert_eq!(&journal.tail("john")[0].resource, now);
+
+	// The re-home is on disk, not just in this process
+	drop(journal);
+	let mut journal = Journal::open(&*dir).unwrap();
+	assert_eq!(&journal.tail("john")[0].resource, now);
+
+	// The owner took it; the next drain clears it
+	let last = journal
+		.drain("john", &CanonView::new().took("babab"))
+		.unwrap();
+	assert_eq!(last.duplicates, 1);
+	assert!(journal.is_empty());
+}
+
+/// The other `Fresh` arm, on the same path: a create whose id the owner
+/// has since taken.
+#[test]
+fn a_create_whose_id_the_owner_took_is_re_homed_in_the_log_too() {
+	let dir = tmp_dir("fresh_rehome_taken");
+	let mut journal = Journal::open(&*dir).unwrap();
+	wrote(&mut journal, "john", "babab", "babab_dabab", "mine");
+	let canon = CanonView::new().holds("chunks/babab_dabab/value", "theirs", Some("ridif"));
+
+	let done = journal.drain("john", &canon).unwrap();
+	let (was, now) = &done.renamed[0];
+	let e = &journal.tail("john")[0];
+	assert_eq!((&e.resource, &e.base, e.op.as_str()), (now, &None, "babab"));
+	assert!(!journal.carries("john", was));
+
+	let again = journal.drain("john", &canon).unwrap();
+	assert_eq!((again.fast_forwards, again.conflict_copies), (1, 0));
+	assert!(again.renamed.is_empty(), "minted once");
+	assert_eq!(journal.carried_count(), 1);
+}
+
 /// **The named test.** The stage's journal drains as `duplicate` on
 /// re-drain, and the queue converges instead of replaying forever.
 #[test]

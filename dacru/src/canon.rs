@@ -94,15 +94,22 @@ enum Op {
 		path: String,
 	},
 	/// The birth: content spooled locally as `spool`, sent through the
-	/// blobs door, then named by `tree/link`.
+	/// blobs door, then named by `tree/link`. A `rewrite` is the same op
+	/// over an entry the node already holds: the old entry is `rm`'d on the
+	/// way, inside this one line — two lines would let a full queue keep
+	/// the `rm` and lose the `link`, and the drain delete both versions.
 	Link {
 		path: String,
 		blake3: String,
 		size: u64,
 		mtime: u64,
 		spool: String,
+		#[serde(default, skip_serializing_if = "is_false")]
+		rewrite: bool,
 	},
 }
+
+fn is_false(b: &bool) -> bool { !*b }
 
 /// What the room knows about one entry.
 #[derive(Debug, Clone)]
@@ -334,7 +341,9 @@ impl TreeRoom {
 		self.nodes.get(&ino).map(|n| Meta {
 			ino,
 			is_dir: n.is_dir,
-			size: n.size,
+			// An open write buffer is the size's truth until release commits
+			// it — so a refused release leaves the entry as it was
+			size: self.bufs.get(&ino).map_or(n.size, |b| b.len() as u64),
 			mtime_ns: n.mtime_ns,
 		})
 	}
@@ -537,9 +546,12 @@ impl TreeRoom {
 				size,
 				mtime,
 				spool,
+				rewrite,
 			} => {
 				// The bytes first — the blobs door is the wire, idempotent
-				// by content address, so a replay after a crash is safe
+				// by content address, so a replay after a crash is safe. In a
+				// rewrite they also go before the old entry's `rm`: a refusal
+				// here leaves the old version standing.
 				let missing = {
 					self.calls += 1;
 					self.rt.block_on(batch::have(
@@ -565,6 +577,19 @@ impl TreeRoom {
 						.block_on(batch::send_blobs(&self.cfg, token, None, &[blob]))?;
 					if let Some(refusal) = reply.refused.first() {
 						return Ok(wire::Reply::Refused(refusal.why.clone()));
+					}
+				}
+				if *rewrite {
+					// A refusal here is "nothing to replace" — a retry after the
+					// wire died between the rm and the link — and the link goes
+					// on; anything else the node holds against it (a collision,
+					// something still pointing at the old bytes) refuses the
+					// link next, and that's the op's answer.
+					self.calls += 1;
+					if let wire::Reply::Refused(why) =
+						self.rt.block_on(wire::rm(&self.cfg, token, path))?
+					{
+						log::debug!("tree: nothing to replace at {path} ({why}); linking anyway.");
 					}
 				}
 				let (parent, name) = Self::split(path);
@@ -912,9 +937,6 @@ impl TreeRoom {
 	pub fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
 		let buf = self.bufs.get_mut(&ino).ok_or(libc::EPERM)?;
 		buf.resize(size as usize, 0);
-		if let Some(node) = self.nodes.get_mut(&ino) {
-			node.size = size;
-		}
 		Ok(())
 	}
 
@@ -926,9 +948,6 @@ impl TreeRoom {
 			buf.resize(end, 0);
 		}
 		buf[offset as usize..end].copy_from_slice(data);
-		if let Some(node) = self.nodes.get_mut(&ino) {
-			node.size = node.size.max(end as u64);
-		}
 		Ok(data.len() as u32)
 	}
 
@@ -962,15 +981,18 @@ impl TreeRoom {
 	}
 
 	/// `release` — the last close, and the commit: a closed write buffer
-	/// spools, journals a birth (a rewrite unlinks the old entry first) and
-	/// drains. Reads just drop their handle; the bytes stay cached.
+	/// spools, journals a birth (a rewrite is the same one line, with the
+	/// old entry's `rm` folded in) and drains. Reads just drop their
+	/// handle; the bytes stay cached.
 	pub fn release(&mut self, ino: u64) -> Result<(), i32> {
 		self.opened.remove(&ino);
 		let Some(buf) = self.bufs.remove(&ino) else {
 			return Ok(());
 		};
+		let path = self.path_of(ino).ok_or(libc::EIO)?;
 		let hex = blake3::hash(&buf).to_hex().to_string();
 		let mtime = Self::now_ns();
+		let size = buf.len() as u64;
 		let upload = self.spool.add(&buf, "").map_err(|err| {
 			log::warn!("tree: couldn't spool the file: {err}");
 			if err.kind() == std::io::ErrorKind::StorageFull {
@@ -979,33 +1001,32 @@ impl TreeRoom {
 				libc::EIO
 			}
 		})?;
-		// A rewrite: the old entry leaves first, in the same queue
 		let rewrite = self.nodes.get(&ino).is_some_and(|n| n.id.is_some());
-		let path = self.path_of(ino).ok_or(libc::EIO)?;
-		if rewrite {
-			self.journal_op(&Op::Rm { path: path.clone() }, None)?;
-			if let Some(node) = self.nodes.get_mut(&ino)
-				&& let Some(id) = node.id.take()
-			{
-				self.ino_of.remove(&id);
-			}
-		}
-		let size = buf.len() as u64;
-		if let Some(node) = self.nodes.get_mut(&ino) {
-			node.size = size;
-			node.mtime_ns = mtime;
-			node.blake3 = Some(hex.clone());
-		}
-		self.journal_op(
+		// The journal before anything local changes: a refused line leaves
+		// the old version standing, here and on the node (DACRU-5)
+		if let Err(errno) = self.journal_op(
 			&Op::Link {
 				path,
 				blake3: hex.clone(),
 				size,
 				mtime,
-				spool: upload.file,
+				spool: upload.file.clone(),
+				rewrite,
 			},
 			Some(ino),
-		)?;
+		) {
+			fs::remove_file(self.spool.path(&upload)).ok();
+			return Err(errno);
+		}
+		// A rewrite: the old id stops naming this inode; the ack brings the new
+		if let Some(id) = self.nodes.get_mut(&ino).and_then(|n| n.id.take()) {
+			self.ino_of.remove(&id);
+		}
+		if let Some(node) = self.nodes.get_mut(&ino) {
+			node.size = size;
+			node.mtime_ns = mtime;
+			node.blake3 = Some(hex.clone());
+		}
 		// The bytes are ours already — a re-open reads locally, best effort
 		self.cache.lock().unwrap().put(&hex, &buf).ok();
 		self.drain();
@@ -1048,9 +1069,23 @@ mod tests {
 			size: 9,
 			mtime: 7,
 			spool: "babab".into(),
+			rewrite: false,
 		};
 		let line = serde_json::to_string(&link).unwrap();
 		assert!(line.len() < 200, "small bodies: {line}");
+		// A birth doesn't spell the flag; a line from before it read the same
+		assert!(!line.contains("rewrite"), "{line}");
+		assert_eq!(serde_json::from_str::<Op>(&line).unwrap(), link);
+		let rewrite = serde_json::to_string(&Op::Link {
+			path: "photos/img.jpg".into(),
+			blake3: "aa".repeat(32),
+			size: 9,
+			mtime: 7,
+			spool: "babab".into(),
+			rewrite: true,
+		})
+		.unwrap();
+		assert!(rewrite.contains(r#""rewrite":true"#), "{rewrite}");
 	}
 
 	#[test]
@@ -1065,5 +1100,250 @@ mod tests {
 		assert!(!in_room(crate::hosts::HOSTS_ROOT_INO));
 		assert!(!crate::hosts::in_room(TREE_ROOT_INO));
 		assert!(!in_room(1), "the chunk room's range is its own");
+	}
+
+	// ── the drain, against a door that answers a script ────────────────
+
+	use std::{io::Write, net::TcpListener};
+
+	use common::test_env::TmpDir;
+
+	/// A door that answers `script` in order — one connection each, the
+	/// way the room dials (`connection: close`) — and remembers what was
+	/// asked. Past the script the listener is gone: a dial fails, which the
+	/// room reads as "nobody answered".
+	struct Door {
+		port: u16,
+		asked: Arc<Mutex<Vec<String>>>,
+	}
+
+	impl Door {
+		fn open(script: Vec<(u16, &'static str)>) -> Self {
+			let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+			let port = listener.local_addr().unwrap().port();
+			let asked = Arc::new(Mutex::new(Vec::new()));
+			let asked_ = asked.clone();
+			std::thread::spawn(move || {
+				for (status, body) in script {
+					let Ok((mut stream, _)) = listener.accept() else {
+						break;
+					};
+					// The head, then exactly the body it announces — so the
+					// room's write never sees a reset before its read
+					let mut raw = Vec::new();
+					let mut chunk = [0u8; 4096];
+					let body_len = loop {
+						let n = stream.read(&mut chunk).unwrap_or(0);
+						if n == 0 {
+							break 0;
+						}
+						raw.extend_from_slice(&chunk[..n]);
+						if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+							let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+							let want: usize = head
+								.lines()
+								.find_map(|l| {
+									l.split_once(':')
+										.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+								})
+								.and_then(|(_, v)| v.trim().parse().ok())
+								.unwrap_or(0);
+							let path = head
+								.lines()
+								.next()
+								.and_then(|l| l.split_whitespace().nth(1))
+								.unwrap_or("?")
+								.to_string();
+							asked_.lock().unwrap().push(path);
+							let have = raw.len() - end - 4;
+							break want.saturating_sub(have);
+						}
+					};
+					let mut rest = vec![0u8; body_len];
+					if body_len > 0 {
+						std::io::Read::read_exact(&mut stream, &mut rest).ok();
+					}
+					let reply = format!(
+						"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+						body.len()
+					);
+					stream.write_all(reply.as_bytes()).ok();
+					stream.flush().ok();
+				}
+			});
+			Self { port, asked }
+		}
+
+		fn asked(&self) -> Vec<String> { self.asked.lock().unwrap().clone() }
+	}
+
+	/// A room the way `dacru mount` builds one, pointed at the door, with
+	/// `tree/`'s listing already known so nothing but the write path dials.
+	fn room_at(door: &Door, data: &Path, quota: Option<u64>) -> TreeRoom {
+		let cache = Arc::new(Mutex::new(
+			BlobCache::open(data.join("blobs"), 64 * 1024 * 1024).expect("a blob cache dir"),
+		));
+		let cfg = Config {
+			node: format!("http://127.0.0.1:{}", door.port),
+			stream: "/media/stream".into(),
+			brotli: false,
+			primary: false,
+			pocket: None,
+		};
+		let mut room =
+			TreeRoom::new(cfg, Some("t".into()), cache, data, quota).expect("a room");
+		room.base_id = Some("tree_id".into());
+		room.fresh.insert(TREE_ROOT_INO, Instant::now());
+		room
+	}
+
+	/// An entry the node already holds, as a listing would have left it.
+	fn seed_file(room: &mut TreeRoom, name: &str, id: &str, bytes: &[u8]) -> u64 {
+		let ino = room.alloc_ino();
+		room.nodes.insert(ino, Node {
+			parent: TREE_ROOT_INO,
+			name: name.into(),
+			id: Some(id.into()),
+			is_dir: false,
+			size: bytes.len() as u64,
+			mtime_ns: 1,
+			blake3: Some(blake3::hash(bytes).to_hex().to_string()),
+		});
+		room
+			.kids
+			.entry(TREE_ROOT_INO)
+			.or_default()
+			.insert(name.into(), ino);
+		room.ino_of.insert(id.into(), ino);
+		ino
+	}
+
+	fn spooled(room: &TreeRoom) -> usize { fs::read_dir(room.spool.dir()).unwrap().count() }
+
+	fn birth(room: &mut TreeRoom, name: &str, bytes: &[u8]) -> (u64, Result<(), i32>) {
+		let ino = room.create(TREE_ROOT_INO, name).expect("create").ino;
+		room.write(ino, 0, bytes).expect("write");
+		(ino, room.release(ino))
+	}
+
+	/// DACRU-1, end to end: a birth drains into a door whose `link` answers
+	/// 401 (the token expired overnight). The op must survive — journal and
+	/// spool intact — and land when the door answers 200.
+	#[test]
+	fn a_401_mid_drain_keeps_the_birth_and_its_spool() {
+		let dir = TmpDir::new("dacru_canon", "401_then_200");
+		let door = Door::open(vec![
+			(200, r#"{"missing":[]}"#),
+			(401, ""),
+			(200, r#"{"missing":[]}"#),
+			(200, r#"{"id":"babab_dabab"}"#),
+		]);
+		let mut room = room_at(&door, &dir, None);
+		let (ino, released) = birth(&mut room, "a.txt", b"hi");
+		assert_eq!(
+			released,
+			Ok(()),
+			"the close itself is fine: the bytes are journaled"
+		);
+		assert_eq!(
+			door.asked(),
+			vec!["/media/ingest/have", "/media/tree/link"],
+			"the drain ran once: have, then the name"
+		);
+		assert_eq!(room.pending_count(), 1, "the 401 must not drop the op");
+		assert_eq!(spooled(&room), 1, "…nor sweep its bytes");
+		assert_eq!(room.nodes[&ino].id, None, "nothing landed yet");
+		assert!(
+			!room.wire_ok(),
+			"the drain backs off after a come-back-later"
+		);
+
+		// Later — the token renewed, the backoff over
+		room.wire_down_until = None;
+		assert_eq!(room.drain(), 1);
+		assert_eq!(room.pending_count(), 0);
+		assert_eq!(room.nodes[&ino].id.as_deref(), Some("babab_dabab"));
+		assert_eq!(spooled(&room), 0, "acked: the spool is swept");
+		assert_eq!(door.asked().len(), 4);
+	}
+
+	/// DACRU-5: a rewrite whose journal line can't land (the queue is full)
+	/// must leave the old version alone — never an orphaned `rm` that
+	/// drains and deletes what the `link` was going to replace.
+	#[test]
+	fn a_rewrite_the_journal_refuses_leaves_the_old_version_alone() {
+		let dir = TmpDir::new("dacru_canon", "rewrite_enospc");
+		let door = Door::open(vec![]);
+		// Room for one small line (an `rm` costs ~320 bytes: resource +
+		// value + 256), not for a `link` (a blake3 and a spool name: 440+)
+		let mut room = room_at(&door, &dir, Some(380));
+		room.wire_down_until = Some(Instant::now() + Duration::from_secs(3600));
+		let v1 = blake3::hash(b"v1").to_hex().to_string();
+		let ino = seed_file(&mut room, "a.txt", "old_id", b"v1");
+
+		room
+			.open(ino, true, true)
+			.expect("a rewrite opens with O_TRUNC");
+		room.write(ino, 0, b"v2 is longer").expect("write");
+		assert_eq!(room.release(ino), Err(libc::ENOSPC), "the close says so");
+
+		assert_eq!(room.pending_count(), 0, "nothing half-queued");
+		assert!(
+			!room
+				.journal
+				.iter()
+				.any(|e| matches!(serde_json::from_str::<Op>(&e.value), Ok(Op::Rm { .. }))),
+			"no orphaned rm may drain later"
+		);
+		let node = &room.nodes[&ino];
+		assert_eq!(node.id.as_deref(), Some("old_id"), "the old entry stands");
+		assert_eq!(node.blake3.as_deref(), Some(v1.as_str()));
+		assert_eq!(node.size, 2);
+		assert_eq!(spooled(&room), 0, "the bytes nobody will name don't linger");
+	}
+
+	/// The rewrite is one journal line, and drains as rm-then-link — the
+	/// bytes first, so a refusal there leaves the old entry in place.
+	#[test]
+	fn a_rewrite_drains_as_one_op_bytes_first() {
+		let dir = TmpDir::new("dacru_canon", "rewrite_drain");
+		let door = Door::open(vec![
+			(200, r#"{"missing":[]}"#),
+			(200, r#"{"id":"old_id"}"#),
+			(200, r#"{"id":"new_id"}"#),
+		]);
+		let mut room = room_at(&door, &dir, None);
+		let ino = seed_file(&mut room, "a.txt", "old_id", b"v1");
+		room.open(ino, true, true).unwrap();
+		room.write(ino, 0, b"v2").unwrap();
+		assert_eq!(room.release(ino), Ok(()));
+		assert_eq!(door.asked(), vec![
+			"/media/ingest/have",
+			"/media/tree/rm",
+			"/media/tree/link"
+		]);
+		assert_eq!(room.pending_count(), 0);
+		assert_eq!(room.nodes[&ino].id.as_deref(), Some("new_id"));
+		assert_eq!(room.ino_of.get("new_id"), Some(&ino));
+		assert!(!room.ino_of.contains_key("old_id"));
+	}
+
+	/// A retry after the wire died between the rm and the link: the old
+	/// entry is already gone, and that must not cost the new one.
+	#[test]
+	fn a_rewrite_retried_after_its_rm_landed_still_links() {
+		let dir = TmpDir::new("dacru_canon", "rewrite_retry");
+		let door = Door::open(vec![
+			(200, r#"{"missing":[]}"#),
+			(404, "nothing there"),
+			(200, r#"{"id":"new_id"}"#),
+		]);
+		let mut room = room_at(&door, &dir, None);
+		let ino = seed_file(&mut room, "a.txt", "old_id", b"v1");
+		room.open(ino, true, true).unwrap();
+		room.write(ino, 0, b"v2").unwrap();
+		assert_eq!(room.release(ino), Ok(()));
+		assert_eq!(room.pending_count(), 0);
+		assert_eq!(room.nodes[&ino].id.as_deref(), Some("new_id"));
 	}
 }

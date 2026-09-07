@@ -58,6 +58,17 @@ const BACKOFF_START: Duration = Duration::from_secs(10);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A reply that never comes must not latch the drain
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many journaled writes may sit on the wire unanswered before the
+/// drain reads replies instead of sending more. The node answers each
+/// frame before it reads the next (`common::socket`'s loop), so a client
+/// that fires its whole queue without reading fills the node's send buffer
+/// with replies nobody takes; the node blocks on one and stops reading;
+/// the client blocks on its own next send — write against write, forever,
+/// on a wire that is not silent (CLIENT-2, P8). 32 is a few kilobytes of
+/// replies at most — far under any socket buffer, so the node can always
+/// answer without waiting on us — and enough pipelining that a slow link
+/// doesn't pay one round trip per note.
+const DRAIN_WINDOW: usize = 32;
 /// A *read* is a UI holding its breath: `SocketDB` gives up at 15s, so the
 /// cache must get its turn well before that — a wire gone silent (no FIN,
 /// just nothing) answers reads slower than the member's patience otherwise.
@@ -1011,54 +1022,67 @@ where
 				}
 			}
 			// The queue first, then whatever a crash left in the
-			// awaiting-durable tail. Re-sending the latter is harmless by
-			// construction: the owner's op-id dedupe answers `duplicate` and
-			// tells us the sequence it recorded, which is the thing we lost.
-			match next_wire(journal) {
-				Some(entry) => {
-					let sent = send!(SocketMessage::write(&entry), Pending::Op {
-						op: entry.op.clone(),
-						resource: entry.resource.clone(),
-					});
-					if !sent {
-						return Exit::Reconnect { now: false };
-					}
-					journal.mark_sent(&entry.op);
-					continue;
-				},
-				None => {
-					draining = false;
-					// The own queue is home; now the pocket. Once per connect, on
-					// the journal's own connection, and only as somebody.
-					//
-					// A socket that dies mid-exchange abandons it: the legs go
-					// with the session, and nothing was cleared that wasn't
-					// answered. The journal is on disk, so the next connect
-					// re-runs the whole exchange idempotently — a delivered entry
-					// whose answer was lost reads as `known` then, and clears for
-					// free.
-					if cfg.primary && !signed_out && !union_started {
-						union_started = true;
-						// The whoami probe gated the drain, so by the time the queue
-						// is home the journal knows whose it is and `held()` offers
-						// this device's own writes alongside what it carries.
-						let offer = Offer {
-							dataset: String::new(),
-							held: journal.held(),
-						};
-						let value = serde_json::to_string(&offer).expect("an offer serializes");
-						if !send!(
-							SocketMessage {
-								resource: UNION_PICKUP.into(),
-								value: Some(value),
-								..Default::default()
-							},
-							Pending::UnionPickup
-						) {
+			// awaiting-durable tail. Re-sending the latter leans on the
+			// owner's op-id dedupe answering `duplicate` with the sequence it
+			// recorded, which is the thing we lost — while the owner still
+			// remembers the op; `Journal::next_redrain` names the window where
+			// it has already forgotten it (CLIENT-7).
+			//
+			// At most `DRAIN_WINDOW` writes unanswered: past that, read
+			// replies before sending more — the `select!` below does, and
+			// every answer makes room. `draining` stays set, so the next
+			// pass sends again.
+			let on_the_wire = inflight
+				.values()
+				.filter(|(pending, _)| matches!(pending, Pending::Op { .. }))
+				.count();
+			if on_the_wire < DRAIN_WINDOW {
+				match next_wire(journal) {
+					Some(entry) => {
+						let sent = send!(SocketMessage::write(&entry), Pending::Op {
+							op: entry.op.clone(),
+							resource: entry.resource.clone(),
+						});
+						if !sent {
 							return Exit::Reconnect { now: false };
 						}
-					}
-				},
+						journal.mark_sent(&entry.op);
+						continue;
+					},
+					None => {
+						draining = false;
+						// The own queue is home; now the pocket. Once per connect, on
+						// the journal's own connection, and only as somebody.
+						//
+						// A socket that dies mid-exchange abandons it: the legs go
+						// with the session, and nothing was cleared that wasn't
+						// answered. The journal is on disk, so the next connect
+						// re-runs the whole exchange idempotently — a delivered entry
+						// whose answer was lost reads as `known` then, and clears for
+						// free.
+						if cfg.primary && !signed_out && !union_started {
+							union_started = true;
+							// The whoami probe gated the drain, so by the time the queue
+							// is home the journal knows whose it is and `held()` offers
+							// this device's own writes alongside what it carries.
+							let offer = Offer {
+								dataset: String::new(),
+								held: journal.held(),
+							};
+							let value = serde_json::to_string(&offer).expect("an offer serializes");
+							if !send!(
+								SocketMessage {
+									resource: UNION_PICKUP.into(),
+									value: Some(value),
+									..Default::default()
+								},
+								Pending::UnionPickup
+							) {
+								return Exit::Reconnect { now: false };
+							}
+						}
+					},
+				}
 			}
 		}
 
@@ -3775,11 +3799,37 @@ mod tests {
 		doors: mpsc::UnboundedSender<WebSocketStream<tokio::io::DuplexStream>>,
 		on_dial: impl Fn(Option<String>) + Send + Sync + 'static,
 	) -> TestConnector {
+		pipe_door_sized(doors, on_dial, 1 << 20)
+	}
+
+	/// [`pipe_door`] over a wire that holds only `bytes` each way before
+	/// the other side must read — a real socket once the node has stopped
+	/// reading, scaled down so a few hundred frames are enough to fill it.
+	fn narrow_pipe_door(
+		doors: mpsc::UnboundedSender<WebSocketStream<tokio::io::DuplexStream>>,
+		dials: Arc<AtomicUsize>,
+		bytes: usize,
+	) -> TestConnector {
+		pipe_door_sized(
+			doors,
+			move |_token| {
+				dials.fetch_add(1, Ordering::SeqCst);
+			},
+			bytes,
+		)
+	}
+
+	/// The pipe behind every door above: `bytes` of buffer per direction.
+	fn pipe_door_sized(
+		doors: mpsc::UnboundedSender<WebSocketStream<tokio::io::DuplexStream>>,
+		on_dial: impl Fn(Option<String>) + Send + Sync + 'static,
+		bytes: usize,
+	) -> TestConnector {
 		TestConnector(Arc::new(move |token| {
 			let doors = doors.clone();
 			on_dial(token);
 			Box::pin(async move {
-				let (ours, theirs) = tokio::io::duplex(1 << 20);
+				let (ours, theirs) = tokio::io::duplex(bytes);
 				let ours =
 					WebSocketStream::from_raw_socket(Stream::Test(ours), Role::Client, None).await;
 				let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
@@ -3939,6 +3989,60 @@ mod tests {
 		assert_eq!(
 			acked.iter().find(|(o, _)| o == &ops[1]).unwrap().1,
 			Outcome::Duplicate
+		);
+		assert_eq!(dials.load(Ordering::SeqCst), 1, "the same wire, no redial");
+	}
+
+	/// CLIENT-2 (P8): a reunion's queue meets a node that answers each
+	/// frame before it reads the next (`common::socket`'s loop; `serve`
+	/// above has the same shape). A drain that fires the whole queue
+	/// without reading fills the node's send buffer with replies nobody
+	/// takes; the node blocks on one and stops reading; the client blocks
+	/// on its own next send — write against write, forever, on a wire that
+	/// is not silent, so nothing times out. The pipe here holds 8 KiB each
+	/// way, so three hundred notes are plenty to show it; a real socket
+	/// buffer is bigger, and a stage's accumulated carry is too.
+	#[tokio::test(start_paused = true)]
+	async fn a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire() {
+		let dir = TmpDir::new("client_conn", "narrow");
+		let mut journal = Journal::open(&*dir).unwrap();
+		let ops: Vec<String> = (0..300)
+			.map(|i| {
+				journal
+					.push(
+						&format!("chunks/{}/value", proto::mint_op()),
+						&format!("\"# Note {i}\""),
+						None,
+					)
+					.unwrap()
+			})
+			.collect();
+
+		let node = Arc::new(FakeNode::default());
+		let (doors_tx, mut doors) = mpsc::unbounded_channel();
+		let dials = Arc::new(AtomicUsize::new(0));
+		let (_handle, mut ev_rx) = spawn(
+			pipe_cfg(narrow_pipe_door(doors_tx, dials.clone(), 8 << 10)),
+			Some("tok".into()),
+			journal,
+		);
+		let door = doors.recv().await.expect("one dial");
+		tokio::spawn(serve(node.clone(), door, |_op| Answer::Now));
+
+		let mut acked = 0;
+		time::timeout(Duration::from_secs(600), async {
+			while acked < ops.len() {
+				if let Event::Acked { .. } = ev_rx.recv().await.expect("the core is alive") {
+					acked += 1;
+				}
+			}
+		})
+		.await
+		.unwrap_or_else(|_| panic!("the drain wedged: {acked} of {} acked", ops.len()));
+		assert_eq!(
+			node.ops_applied(),
+			ops,
+			"each landed exactly once, in order"
 		);
 		assert_eq!(dials.load(Ordering::SeqCst), 1, "the same wire, no redial");
 	}

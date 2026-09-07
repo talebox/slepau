@@ -6,18 +6,18 @@ use std::{
 };
 
 use crate::{
-	Budget, Pool, PoolError, PoolResult, SECS_IN_DAY,
+	Budget, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY,
 	escrow::{DICEWARE_WORDS, Kdf, Secrets, escrow_seal_with},
 	exit::{ExportOptions, ImportOptions, export, import, verify},
 	head::{HEAD_FORMAT, Head, NodeKey, SignedHead},
 	now_secs,
 	release::{
-		BOOT_GRACE_SECS, BOOT_TRIES, BootPolicy, Boots, CANARY, Channel, Kind, NewArtifact,
-		PublishOptions, RELEASE_FORMAT, Release, RootKey, STABLE, SignedRelease, Updater,
-		Verdict, Want, host_target, is_channel_dataset, root_public, version_cmp,
+		BOOT_GRACE_SECS, BOOT_TRIES, BootPolicy, Boots, CANARY, Carried, Channel, Kind,
+		NewArtifact, PublishOptions, RELEASE_FORMAT, Release, RootKey, STABLE, SignedRelease,
+		Updater, Verdict, Want, host_target, is_channel_dataset, root_public, version_cmp,
 	},
-	seal::write_key,
-	tests::TmpDir,
+	seal::{Address, write_key},
+	tests::{TmpDir, age_out},
 };
 
 /// A throwaway workspace, one per test. Removes itself unless the test
@@ -1219,8 +1219,12 @@ fn a_strangers_release_is_refused_at_import() {
 
 /// The audit's wedge: anyone can carrier-sign a channel head, so a
 /// stranger's head at a huge sequence must be spam the channel walks past,
-/// never a mark it obeys — reads keep serving the real release, and the
-/// publisher publishes right over it.
+/// never a mark it obeys — reads keep serving the real release, the
+/// publisher publishes right over it, and GC sweeps past it.
+///
+/// The spam names a manifest nobody has, because that is what spam looks
+/// like: a stranger's head that reuses the real manifest exercises the
+/// walk and nothing else (robustness 2026-09-06, §6 item 2).
 #[test]
 fn a_strangers_carrier_head_cannot_wedge_the_channel() {
 	let (pool, dir) = pool("wedge");
@@ -1228,12 +1232,16 @@ fn a_strangers_carrier_head_cannot_wedge_the_channel() {
 	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
 	publish_one(&channel, &key, &dir, "0.1.0", &program(83, 30_000)).unwrap();
 	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
 
-	// A stranger carrier-signs a head far above the channel. It is accepted
-	// — anyone can carry — and changes nothing a node acts on.
+	// A stranger carrier-signs a head far above the channel, pointing at a
+	// manifest that exists nowhere. It is accepted — anyone can carry — and
+	// changes nothing a node acts on.
 	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
 	let spam = stranger.sign(Head {
 		seq: 1 << 40,
+		manifest: Address::of(b"a manifest nobody has"),
 		..real.head.clone()
 	});
 	pool.heads().accept(&spam).unwrap();
@@ -1247,6 +1255,21 @@ fn a_strangers_carrier_head_cannot_wedge_the_channel() {
 	let staged = channel.stage(&updater, &Want::default()).unwrap();
 	assert_eq!(staged.version, "0.1.0");
 
+	// GC walks past it too: the mark skips what it can't follow instead of
+	// failing the whole pass, so the sweep still happens (POOL-2).
+	let result = pool
+		.gc(&Policy::default(), SECS_IN_DAY)
+		.expect("one junk head must not fail gc");
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.unresolvable, 1);
+	assert!(!pool.store().has(&orphan), "the sweep ran");
+	for address in pool.blobs_of(&real).unwrap() {
+		assert!(
+			pool.store().has(&address),
+			"{address} is the real release's"
+		);
+	}
+
 	// …and the publisher publishes right past it: the squatted sequence is
 	// taken, so the release re-signs at the next free one, above the spam.
 	let published =
@@ -1258,6 +1281,7 @@ fn a_strangers_carrier_head_cannot_wedge_the_channel() {
 	// publish above. Reads still work; publish says exactly what happened.
 	let top = stranger.sign(Head {
 		seq: u64::MAX,
+		manifest: Address::of(b"another manifest nobody has"),
 		..real.head.clone()
 	});
 	pool.heads().accept(&top).unwrap();
@@ -1265,6 +1289,7 @@ fn a_strangers_carrier_head_cannot_wedge_the_channel() {
 	assert_eq!(channel.check("0.2.0", None).verdict, Verdict::UpToDate);
 	let err = publish_one(&channel, &key, &dir, "0.3.0", &program(97, 32_000)).unwrap_err();
 	assert!(err.to_string().contains("last one there is"), "{err}");
+	assert!(pool.gc(&Policy::default(), SECS_IN_DAY).is_ok());
 }
 
 /// `promote` trusts nothing it didn't verify itself: the staged binary is
@@ -1421,13 +1446,15 @@ fn a_gated_publish_round_trips() {
 }
 
 /// gc's mark peek must never read "artifact list absent" as "no artifacts"
-/// — an unknown layout freezes deletion instead of authorizing it.
+/// — an unknown layout is a head the mark can't follow. A channel head is
+/// carrier-signed, so it can't freeze deletion either (POOL-2): the mark
+/// skips it, out loud, and the pass goes on.
 #[test]
-fn a_release_head_hiding_its_artifacts_freezes_marking() {
+fn a_release_head_hiding_its_artifacts_is_skipped_never_read_as_empty() {
 	let (pool, _dir) = pool("mark_peek");
 
-	// A future layout that renamed the list: the peek errors, so gc refuses
-	// to sweep rather than sweeping everything the head names.
+	// A future layout that renamed the list: the peek errors rather than
+	// answering "nothing to keep"…
 	pool
 		.snapshot(
 			"release_stable",
@@ -1438,6 +1465,10 @@ fn a_release_head_hiding_its_artifacts_freezes_marking() {
 	let head = pool.latest_head("release_stable").unwrap().unwrap();
 	let err = pool.release_artifacts(&head).unwrap_err();
 	assert!(err.to_string().contains("refusing to mark"), "{err}");
+	// …and gc counts the head as one it couldn't follow, and still runs.
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.unresolvable, 1);
+	assert_eq!(result.skipped, None);
 
 	// A genuinely empty list is not an error — it is an answer.
 	pool
@@ -1449,4 +1480,213 @@ fn a_release_head_hiding_its_artifacts_freezes_marking() {
 		.unwrap();
 	let head = pool.latest_head("release_stable").unwrap().unwrap();
 	assert_eq!(pool.release_artifacts(&head).unwrap(), vec![]);
+}
+
+// ── POOL-2: a carrier head can never freeze GC ─────────────────────────
+
+/// **POOL-2's death.** Anyone can carrier-sign a channel head, and a
+/// head's manifest address is whatever the signer wrote — so a stranger
+/// can name a manifest nobody has. The mark must skip that head, not
+/// error: one junk head that makes every `gc()` fail before sweeping is
+/// a disk that fills for months, unrecoverable without hands.
+#[test]
+fn a_junk_carrier_head_never_freezes_gc() {
+	let (pool, dir) = pool("junk_gc");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(101, 30_000)).unwrap();
+	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
+
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+	let junk = stranger.sign(Head {
+		seq: real.head.seq + 1,
+		manifest: Address::of(b"a manifest nobody has"),
+		..real.head.clone()
+	});
+	pool.heads().accept(&junk).unwrap();
+
+	let result = pool
+		.gc(&Policy::default(), SECS_IN_DAY)
+		.expect("gc runs past the junk");
+	assert_eq!(result.skipped, None);
+	assert_eq!(
+		result.unresolvable, 1,
+		"the junk head was skipped, out loud"
+	);
+	assert_eq!(result.swept, 1);
+	assert!(!pool.store().has(&orphan), "the sweep still happened");
+	for address in pool.blobs_of(&real).unwrap() {
+		assert!(
+			pool.store().has(&address),
+			"{address} is the real release's"
+		);
+	}
+	assert_eq!(channel.latest().unwrap().unwrap().release.version, "0.1.0");
+	// And the same pass tomorrow, and every day after: the junk is a file,
+	// not a wedge.
+	assert!(pool.gc(&Policy::default(), SECS_IN_DAY).is_ok());
+}
+
+/// A carrier head's `secs` is anyone's word. It must move neither the
+/// reference clock (a far-future one made every owner look stale — every
+/// deletion off, forever) nor the freshness gate (a release nobody has
+/// published to in a year is not an owner that has gone quiet). The gate
+/// reads owner heads only.
+#[test]
+fn a_carrier_heads_clock_never_moves_the_freshness_gate() {
+	let (pool, dir) = pool("carrier_clock");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	pool
+		.snapshot("chunk", b"a graph", &Budget::unlimited())
+		.unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(103, 30_000)).unwrap();
+	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+	let ten_years = 10 * 365 * SECS_IN_DAY;
+
+	// Ten years ahead, on the real manifest — perfectly resolvable, and a
+	// reference clock ten years out ages every owner past any grace.
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
+	let ahead = stranger.sign(Head {
+		seq: real.head.seq + 1,
+		secs: now_secs() + ten_years,
+		..real.head.clone()
+	});
+	pool.heads().accept(&ahead).unwrap();
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None, "a stranger's clock gated the sweep");
+	assert!(!pool.store().has(&orphan));
+
+	// …and ten years behind, as the channel's newest head: a channel is not
+	// an owner, and its silence gates nothing.
+	let orphan = pool.put_sealed(b"referenced by nobody either").unwrap();
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
+	let behind = stranger.sign(Head {
+		seq: real.head.seq + 2,
+		secs: now_secs() - ten_years,
+		..real.head.clone()
+	});
+	pool.heads().accept(&behind).unwrap();
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None, "a stale channel gated the sweep");
+	assert!(!pool.store().has(&orphan));
+	assert_eq!(channel.latest().unwrap().unwrap().release.version, "0.1.0");
+}
+
+/// Junk with nothing behind it is skipped today and forgotten once it has
+/// sat unresolvable for a whole grace window — measured on the file, which
+/// the signer can't forge, so a made-up `secs` buys nothing. A release
+/// whose blobs are on their way (a head rides a pocket ahead of its want)
+/// has that long, and comes back with the next carrier if it was forgotten
+/// first: a replayed channel head is a fresh accept.
+#[test]
+fn an_unresolvable_carrier_head_is_forgotten_after_the_grace_window() {
+	let (pool, dir) = pool("junk_ages_out");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(107, 30_000)).unwrap();
+	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+	let junk = stranger.sign(Head {
+		seq: real.head.seq + 1,
+		manifest: Address::of(b"a manifest nobody has"),
+		secs: now_secs() + 10 * 365 * SECS_IN_DAY,
+		..real.head.clone()
+	});
+	pool.heads().accept(&junk).unwrap();
+	let on_shelf = |seq: u64| {
+		pool
+			.heads()
+			.all(channel.dataset())
+			.unwrap()
+			.iter()
+			.any(|h| h.head.seq == seq)
+	};
+
+	// Young: skipped, kept, counted.
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!((result.unresolvable, result.heads_dropped), (1, 0));
+	assert!(on_shelf(junk.head.seq));
+
+	// Two days on the shelf with nothing behind it: gone.
+	let path = pool.heads().path_of(channel.dataset(), junk.head.seq);
+	fs::File::options()
+		.write(true)
+		.open(&path)
+		.unwrap()
+		.set_modified(
+			std::time::SystemTime::now() - std::time::Duration::from_secs(2 * SECS_IN_DAY),
+		)
+		.unwrap();
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!((result.unresolvable, result.heads_dropped), (1, 1));
+	assert!(!on_shelf(junk.head.seq));
+	assert!(on_shelf(real.head.seq), "the real release is untouched");
+	assert_eq!(channel.latest().unwrap().unwrap().release.version, "0.1.0");
+
+	// The next carrier brings it again, and it lands again — fresh.
+	pool.heads().accept(&junk).unwrap();
+	assert!(on_shelf(junk.head.seq));
+}
+
+/// **The accept-time half.** A channel head off the wire or a pocket is
+/// judged before it lands. What resolves and root-verifies is a release;
+/// what resolves and doesn't is junk, refused at the door; what doesn't
+/// resolve yet is neither — heads travel ahead of their blobs — and lands
+/// as pending, for GC to keep or forget.
+#[test]
+fn a_carried_channel_head_is_vetted_before_it_lands() {
+	let (pool, dir) = pool("vet");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.1.0", &program(109, 30_000)).unwrap();
+	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+
+	assert!(matches!(channel.vet(&real), Carried::Release(_)));
+	// A carrier's copy of the real thing, at the sequence the root signed,
+	// is the real thing.
+	let carried = stranger.sign(real.head.clone());
+	assert!(matches!(channel.vet(&carried), Carried::Release(_)));
+
+	// Nothing behind it yet: a want, not a verdict.
+	let pending = stranger.sign(Head {
+		seq: real.head.seq + 1,
+		manifest: Address::of(b"not here yet"),
+		..real.head.clone()
+	});
+	assert!(matches!(channel.vet(&pending), Carried::Pending(_)));
+
+	// Resolvable and wrong, three ways: the real document at a sequence
+	// the root never signed for; a blob under the channel's key that is no
+	// manifest; and the real release under another family's root.
+	let moved = stranger.sign(Head {
+		seq: real.head.seq + 1,
+		..real.head.clone()
+	});
+	assert!(matches!(
+		channel.vet(&moved),
+		Carried::Junk(PoolError::Refused(_))
+	));
+	let (address, _) = pool
+		.put_artifact(channel.dataset(), b"not a manifest")
+		.unwrap();
+	let garbage = stranger.sign(Head {
+		seq: real.head.seq + 2,
+		manifest: address,
+		..real.head.clone()
+	});
+	assert!(matches!(channel.vet(&garbage), Carried::Junk(_)));
+	let other =
+		RootKey::load_or_mint(&dir.join("keys/other.k"), &dir.join("keys/other.pub"))
+			.unwrap();
+	let theirs = Channel::open(&pool, other.public(), STABLE).unwrap();
+	assert!(matches!(
+		theirs.vet(&real),
+		Carried::Junk(PoolError::Signature(_))
+	));
 }

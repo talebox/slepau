@@ -778,11 +778,25 @@ impl Heads {
 	}
 
 	fn dir(&self, dataset: &str) -> PathBuf { self.root.join(dataset) }
-	fn path_of(&self, dataset: &str, seq: u64) -> PathBuf {
+	pub(crate) fn path_of(&self, dataset: &str, seq: u64) -> PathBuf {
 		// Zero-padded so a lexicographic readdir is already in sequence order
 		self.dir(dataset).join(format!("{seq:020}.json"))
 	}
 	fn high_path(&self, dataset: &str) -> PathBuf { self.dir(dataset).join("high.json") }
+
+	/// When a head file landed on this box, as seconds since the UNIX epoch
+	/// — the file's clock, not the head's: a carrier writes whatever `secs`
+	/// it likes into a head, and can't write anything into an mtime.
+	/// `None` when it can't be read, which the caller must treat as young.
+	pub fn landed_secs(&self, dataset: &str, seq: u64) -> Option<u64> {
+		fs::metadata(self.path_of(dataset, seq))
+			.ok()?
+			.modified()
+			.ok()?
+			.duration_since(std::time::UNIX_EPOCH)
+			.ok()
+			.map(|d| d.as_secs())
+	}
 
 	/// Whether `<pool>/heads/` holds any head at all — the question
 	/// [`crate::Pool::open_at`] asks before it may mint a key, and it has

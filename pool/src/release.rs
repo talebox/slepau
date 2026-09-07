@@ -794,6 +794,33 @@ impl<'a> Channel<'a> {
 		Ok(signed)
 	}
 
+	/// Judges a channel head that arrived from somewhere else — the wire, a
+	/// pocket — *before* it lands (POOL-2's accept-time half).
+	///
+	/// Anyone can carrier-sign a channel head, and nothing about one is
+	/// authentic until the root-signed document inside verifies. So the
+	/// verdict is [`Channel::read`]'s, sorted by what a refusal means: a
+	/// document that is here and wrong is junk that must not land; a
+	/// document that isn't here yet is not a verdict at all. Heads travel
+	/// ahead of their blobs (`common::gossip::wants`: "a manifest that never
+	/// arrived is itself the want"), so a legitimate release and junk with a
+	/// made-up manifest look identical for a while — only [`Pool::gc`] can
+	/// tell them apart, by waiting.
+	pub fn vet(&self, head: &SignedHead) -> Carried {
+		match self.read(head) {
+			Ok(signed) => Carried::Release(signed),
+			// Blobs not here, a disk that won't answer, a format this build
+			// can't read: none of them is the head's fault, and every one is
+			// a question a later pass can answer
+			Err(
+				err @ (PoolError::NotFound(_)
+				| PoolError::Io(_)
+				| PoolError::FromTheFuture { .. }),
+			) => Carried::Pending(err),
+			Err(err) => Carried::Junk(err),
+		}
+	}
+
 	/// What the channel points at now: the newest head whose document parses,
 	/// root-verifies, and rides at the sequence it signed.
 	///
@@ -1253,6 +1280,21 @@ pub enum Verdict {
 	Poisoned(String),
 	/// Unreadable — from the future, unsigned, corrupt. The node carries on.
 	Refused(String),
+}
+
+/// What a channel head off the wire is, before it lands — [`Channel::vet`].
+#[derive(Debug)]
+pub enum Carried {
+	/// The document inside reads and root-verifies at the sequence it rode
+	/// in on: a release, from anyone's hands.
+	Release(SignedRelease),
+	/// Can't be judged yet — its manifest or a chunk isn't here, the disk
+	/// didn't answer, or the document is from a newer publisher than this
+	/// build. Lands, so the want can go out; GC keeps or forgets it.
+	Pending(PoolError),
+	/// Resolvable and wrong: not a document, not root-signed, the wrong
+	/// sequence or channel. Nothing a stranger carries gets to land.
+	Junk(PoolError),
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -1772,8 +1814,11 @@ impl Pool {
 	///
 	/// Parsed permissively about *extra* fields, so a release from the future
 	/// still has its artifacts marked — but the list itself must be present:
-	/// a layout that hides it errors, and gc refuses to sweep. Freezing
-	/// deletion is recoverable; sweeping unmarked artifacts is not.
+	/// a layout that hides it errors rather than answering "nothing to
+	/// keep". What gc does with the error is the head's business: a channel
+	/// head is carrier-signed, so the mark skips it and says so
+	/// ([`Pool::gc`], POOL-2) — a box that can't read a release can't
+	/// install it either, and the publisher still has it.
 	pub fn release_artifacts(&self, signed: &SignedHead) -> PoolResult<Vec<Address>> {
 		if !is_channel_dataset(&signed.head.dataset) {
 			return Ok(vec![]);

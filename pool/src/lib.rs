@@ -992,6 +992,33 @@ impl Pool {
 		Ok(out)
 	}
 
+	/// [`Pool::blobs_of`] for a carrier-signed channel head, which may
+	/// answer "can't": `Ok(None)` is a head this box can't follow — its
+	/// manifest or a chunk isn't here, the document doesn't parse, hides
+	/// its artifact list, or is from a newer build than this one.
+	///
+	/// Nothing about a channel head is authentic until the root-signed
+	/// document inside verifies, so every one of those is anyone's word
+	/// — a stranger's, as often as not — and none of them may freeze
+	/// deletion the way an owner head's unreadable manifest must: one junk
+	/// head that fails every `gc()` before the sweep is a disk that fills
+	/// for months (POOL-2). Logged and skipped instead. A disk that won't
+	/// answer is not the head's word, and stays fatal.
+	fn resolve_carried(&self, signed: &SignedHead) -> PoolResult<Option<Vec<Address>>> {
+		match self.blobs_of(signed) {
+			Ok(blobs) => Ok(Some(blobs)),
+			Err(PoolError::Io(e)) => Err(PoolError::Io(e)),
+			Err(err) => {
+				warn!(
+					"Skipping {} seq {} in the mark: {err}. A carrier head nothing here \
+					 resolves is not a wedge.",
+					signed.head.dataset, signed.head.seq
+				);
+				Ok(None)
+			},
+		}
+	}
+
 	/// Claims a blob against a placement policy.
 	///
 	/// A dedup hit is a claim, not a shortcut: referencing content the pool
@@ -1319,8 +1346,16 @@ impl Pool {
 			let heads = self.heads.all(&dataset)?;
 			all.push((dataset, heads));
 		}
+		// The reference clock and the gate read *owner* heads only. A channel
+		// head is carrier-signed — anyone's word, not an owner speaking for
+		// its history — so its `secs` may move neither: a far-future one
+		// would age every owner past any grace and switch deletion off for
+		// good, and a channel nobody has published to in a year is not an
+		// owner that has gone quiet (POOL-2).
+		let owned = |dataset: &str| !crate::release::is_channel_dataset(dataset);
 		let newest = all
 			.iter()
+			.filter(|(dataset, _)| owned(dataset))
 			.filter_map(|(_, heads)| heads.last().map(|s| s.head.secs))
 			.max();
 		let reference = newest.map_or(now, |secs| secs.max(now));
@@ -1329,6 +1364,9 @@ impl Pool {
 		for (dataset, heads) in &all {
 			if result.skipped.is_some() {
 				break;
+			}
+			if !owned(dataset) {
+				continue;
 			}
 			let age = heads.last().map(|s| reference.saturating_sub(s.head.secs));
 			if age.is_none_or(|age| age > grace_secs) {
@@ -1342,32 +1380,78 @@ impl Pool {
 		}
 		let gated = result.skipped.is_some();
 
-		// Retention decides which heads survive; the high-water never moves
-		let mut keep: Vec<SignedHead> = vec![];
+		// Retention decides which heads survive; the high-water never moves.
+		// A channel's heads are sorted first into the ones this box can
+		// follow to their blobs — carried along for the mark — and the ones
+		// it can't ([`Pool::resolve_carried`]), which retention never sees.
+		let mut keep: Vec<(SignedHead, Option<Vec<Address>>)> = vec![];
 		for (dataset, heads) in all {
+			let mut believed: Vec<(SignedHead, Option<Vec<Address>>)> =
+				Vec::with_capacity(heads.len());
+			for signed in heads {
+				if owned(&dataset) {
+					believed.push((signed, None));
+					continue;
+				}
+				match self.resolve_carried(&signed)? {
+					Some(blobs) => believed.push((signed, Some(blobs))),
+					None => {
+						result.unresolvable += 1;
+						// A head that has sat unresolvable for a whole grace
+						// window is forgotten: junk ages out on its own, and a
+						// release whose blobs are still on their way comes back
+						// with the next carrier. Measured on the file, which the
+						// signer can't forge; a file whose clock can't be read is
+						// young. Not under a gate — a partition pauses every
+						// deletion.
+						let landed = self.heads.landed_secs(&dataset, signed.head.seq);
+						let young = landed.is_none_or(|secs| now.saturating_sub(secs) < grace_secs);
+						if gated || young {
+							result.heads_kept += 1;
+						} else {
+							warn!(
+								"Forgetting {dataset} seq {}: a carrier head nothing here \
+								 resolves, on the shelf for {}s",
+								signed.head.seq,
+								now.saturating_sub(landed.unwrap_or(now))
+							);
+							self.heads.forget(&dataset, signed.head.seq)?;
+							result.heads_dropped += 1;
+						}
+					},
+				}
+			}
 			if gated {
-				keep.extend(heads);
+				keep.extend(believed);
 				continue;
 			}
-			let ages: Vec<(u64, u64)> =
-				heads.iter().map(|s| (s.head.seq, s.head.secs)).collect();
+			let ages: Vec<(u64, u64)> = believed
+				.iter()
+				.map(|(s, _)| (s.head.seq, s.head.secs))
+				.collect();
 			let kept = policy.keep.select(&ages);
-			for signed in heads {
-				if kept.contains(&signed.head.seq) {
-					keep.push(signed);
+			for entry in believed {
+				if kept.contains(&entry.0.head.seq) {
+					keep.push(entry);
 				} else {
-					self.heads.forget(&dataset, signed.head.seq)?;
+					self.heads.forget(&dataset, entry.0.head.seq)?;
 					result.heads_dropped += 1;
 				}
 			}
 		}
-		result.heads_kept = keep.len();
+		result.heads_kept += keep.len();
 
-		// Mark. A manifest we can't read means an incomplete mark set, and an
-		// incomplete mark set must never authorize a sweep — so this errors.
+		// Mark. A manifest an *owner* head names that we can't read means an
+		// incomplete mark set, and an incomplete mark set must never
+		// authorize a sweep — so this errors. A channel head was followed
+		// above, or skipped: it is anyone's word, and never a freeze
+		// (POOL-2).
 		let mut marked: HashSet<Address> = HashSet::new();
-		for signed in &keep {
-			marked.extend(self.blobs_of(signed)?);
+		for (signed, blobs) in keep {
+			match blobs {
+				Some(blobs) => marked.extend(blobs),
+				None => marked.extend(self.blobs_of(&signed)?),
+			}
 		}
 		result.marked = marked.len();
 		if gated {

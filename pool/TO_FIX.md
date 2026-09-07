@@ -51,12 +51,25 @@ lives in git history with the fixes).
    accumulate as files until retention; readers skip them. Rate
    limiting is the wire's job (`common::gossip`), not the store's —
    noted here so the wire work remembers it.
-   **Correction 2026-09-06:** "readers skip them" is `Channel::read_down`
-   only. GC's mark is strict on purpose — `Pool::gc` marks via
-   `blobs_of(signed)?`, which errors `NotFound` on the junk manifest — so
-   one junk head makes every subsequent `gc()` fail before sweeping
-   (POOL-2, robustness 2026-09-06; its Phase 2 makes the mark
-   junk-tolerant).
+   **Correction 2026-09-06:** "readers skip them" was `Channel::read_down`
+   only. GC's mark was strict — `Pool::gc` marked via `blobs_of(signed)?`,
+   which errors `NotFound` on the junk manifest — so one junk head made
+   every subsequent `gc()` fail before sweeping (POOL-2, robustness
+   2026-09-06).
+   **Fixed 2026-09-07 (POOL-2):** the mark is junk-tolerant for channel
+   heads — `Pool::resolve_carried` skips a carrier head it can't follow
+   and counts it in `GcResult::unresolvable`; owner heads stay strict.
+   A channel head's `secs` moves neither the reference clock nor the
+   freshness gate, and a head that has sat unresolvable for a whole grace
+   window (file mtime, not `secs`) is forgotten, so junk really does age
+   out. `Channel::vet` judges a channel head off the wire or a pocket
+   before it lands (`talebox::fed::Node::take_head`): resolvable-and-wrong
+   is refused, unresolved lands as pending. Pinned by
+   `tests_release.rs::a_junk_carrier_head_never_freezes_gc`,
+   `a_carrier_heads_clock_never_moves_the_freshness_gate`,
+   `an_unresolvable_carrier_head_is_forgotten_after_the_grace_window`,
+   `a_carried_channel_head_is_vetted_before_it_lands`. Rate limiting is
+   still the wire's job.
 9. **The head lock is `flock`-backed now (2026-09-07, POOL-3).**
    `store::DirLock` holds an exclusive `rustix` flock on the pool root
    around every head accept, and every atomic write has its own

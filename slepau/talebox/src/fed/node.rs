@@ -466,9 +466,21 @@ impl Node {
 	/// box's held writes for that dataset with no round trip and no socket
 	/// — [`crate::union::heard`], D3. Here rather than inside `accept`
 	/// because `pool` cannot name a stage journal, and should not learn to.
+	///
+	/// **A channel head is judged first.** `accept` carrier-verifies a
+	/// `release_*` head — any key will do, by design — so the one check
+	/// that means anything is the root-signed document inside, and that is
+	/// asked here, before the head touches the shelf ([`junk_channel_head`],
+	/// POOL-2's accept-time half). What resolves and is wrong never lands;
+	/// what hasn't resolved yet lands as pending, because a head rides
+	/// ahead of its blobs and the want follows.
 	pub(super) fn take_head(&self, from: &str, signed: &SignedHead) {
 		let dataset = signed.head.dataset.clone();
 		let seq = signed.head.seq;
+		if let Some(why) = junk_channel_head(signed) {
+			warn!("[fed] Refused {from}'s head for {dataset} at {seq}: {why}");
+			return;
+		}
 		match self.heads.accept(signed) {
 			Ok(()) => {
 				debug!("[fed] {from}: {dataset} at {seq}");
@@ -970,6 +982,34 @@ pub(super) fn fit(mut beacon: Beacon) -> Beacon {
 		);
 	}
 	beacon
+}
+
+/// Why a channel head off the wire must not land, or `None` for one that
+/// may — the accept-time half of POOL-2, [`pool::release::Channel::vet`]
+/// asked against this box's pool and its `release.pub`.
+///
+/// Only a `release_*` head is judged; an owner head is verified by
+/// `accept` against the enrolled set, which is the real check for it. A
+/// box with no pool or no `release.pub` has nothing to judge by and lets
+/// the head through to what `accept` and GC make of it — GC skips and
+/// eventually forgets a carrier head it can't follow, so nothing a
+/// stranger carries can wedge anything here either way.
+fn junk_channel_head(signed: &SignedHead) -> Option<PoolError> {
+	use pool::{
+		K_RELEASE_PUB,
+		release::{CHANNEL_PREFIX, Carried, Channel, root_public},
+	};
+	let name = signed.head.dataset.strip_prefix(CHANNEL_PREFIX)?;
+	let pool = common::init::pool()?;
+	let root = root_public(Path::new(K_RELEASE_PUB.as_str())).ok()?;
+	let channel = match Channel::open(pool, root, name) {
+		Ok(channel) => channel,
+		Err(err) => return Some(err),
+	};
+	match channel.vet(signed) {
+		Carried::Release(_) | Carried::Pending(_) => None,
+		Carried::Junk(err) => Some(err),
+	}
 }
 
 /// The wire this box runs, read from its environment.

@@ -193,6 +193,12 @@ pub struct GcResult {
 	pub marked: usize,
 	pub swept: usize,
 	pub bytes_freed: u64,
+	/// Carrier-signed channel heads the mark couldn't follow to their blobs
+	/// — junk with a made-up manifest, or a release whose blobs haven't
+	/// arrived yet. Skipped, never a freeze; counted here so the caller can
+	/// say so out loud. Once one has sat unresolvable for a whole grace
+	/// window it is forgotten, and counts in `heads_dropped` too.
+	pub unresolvable: usize,
 	/// `Some` means nothing was deleted and why.
 	pub skipped: Option<GcSkipped>,
 }

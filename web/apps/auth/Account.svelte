@@ -61,6 +61,8 @@
 	});
 	/** Your own outstanding tokens, and when you last refused them all. */
 	let mine;
+	/** True when the box says it has never heard of the name on this cookie. */
+	let stale;
 	let signing_out;
 
 	function sessions() {
@@ -70,7 +72,14 @@
 			.then((v) => (mine = v))
 			// Quiet: a member who can't read this can still change their photo,
 			// and a red banner about a strip that isn't there teaches nothing.
-			.catch(() => (mine = undefined));
+			// The one failure worth a word is a box that doesn't know the name
+			// on this cookie (a wiped or restored box answers `403 NotFound`):
+			// every write on this page will refuse too, and the only cure is
+			// the way out — which is why that button can never live in here.
+			.catch((e) => {
+				mine = undefined;
+				stale = String(e).startsWith("403");
+			});
 	}
 
 	function sign_out_everywhere(yes) {
@@ -224,9 +233,6 @@
 							<PassedSince epoch_seconds={mine.revoked_at} /> ago.
 						{/if}
 					</span>
-				</div>
-				<div class="row">
-					<button on:click={logout}>Sign out of this device.</button>
 					<button class="bad" on:click={() => (signing_out = true)}>
 						Sign out everywhere
 					</button>
@@ -283,6 +289,20 @@
 						<pre class="repo"><code>{pacman_snippet(home)}</code></pre>
 					{/if}
 				{/if}
+			{/if}
+			<!-- The way out, and the one row on this page that may never hang
+			     off another request: it is the cure for every refusal above it,
+			     a box that has forgotten you included. It used to sit in the
+			     sessions strip, which meant a member the box couldn't read had
+			     no button at all — a held cookie and no door. -->
+			<div class="row">
+				<span>Signed in as <code>{claims.user}</code></span>
+				<button on:click={logout}>Sign out</button>
+			</div>
+			{#if stale}
+				<p class="hint">
+					Your box doesn't know this sign-in anymore — sign out and back in.
+				</p>
 			{/if}
 		</section>
 	</div>

@@ -6,11 +6,12 @@
 #
 #   dev up                 # web watch + nginx + auth + chunk + media
 #   dev up auth chunk      # just these, behind nginx
+#   dev claim <user>       # the first account on a box with none (fresh .tmp)
 #   dev logs / dev status / dev down
 
 use env.nu *
 use nginx.nu *
-use stack.nu [spawn_service, pid_alive, pid_of, kill_pidfile, free_ports, assert_spawned, tail_logs, lanes]
+use stack.nu [spawn_service, pid_alive, pid_of, kill_pidfile, free_ports, assert_spawned, tail_logs, lanes, fed_req]
 use build.nu *
 
 # Where the dev lane keeps its pids and logs — the lane registry's row
@@ -171,6 +172,64 @@ export def "dev up" [
 	print $"  logs           ->  dev logs \(or tail -f ($run)/chunk.log\)"
 	print $"  down           ->  dev down"
 	print ""
+}
+
+# The box's first account, the one auth makes its super.
+#
+# A wiped `.tmp` leaves an *unclaimed* box, and nothing in the browser can
+# claim it: `dev up` runs the standalone auth binary, so the one binary's
+# first-boot ceremony never runs, the user map comes up empty (`0 user(s)` in
+# the log), and /login only signs in, forgets, or redeems an invite. The one
+# arm that claims an empty box is `POST /auth/register` (auth's `ends::register`
+# — "it exists for the standalone dev/e2e lanes"), and this is that call with
+# the door, the rules and the next step filled in.
+#
+# It refuses a box that already has people, by design: everybody after the
+# first arrives through an invite from the admin panel.
+#
+#   dev claim rubend                   # asks for the passphrase, twice
+#   dev claim rubend --pass hunter2    # for a script — it lands in your history
+#   dev claim rubend --door http://talebox.localhost:9000   # a lane on another port
+export def "dev claim" [
+	user: string
+	--pass: string # skip the prompt (goes in your shell history)
+	--door: string # default: the dev lane's front door
+] {
+	# The same two rules the server and the web forms read — never a second
+	# copy of them here (config/regex.toml, as `nginx.nu`'s proquint does).
+	let rules = (open config/regex.toml)
+	if not ($user =~ $rules.USERNAME) {
+		error make {msg: $"'($user)' won't do — ($rules.USERNAME_HUMAN)"}
+	}
+
+	let pass = if ($pass | is-not-empty) { $pass } else {
+		let once = (input --suppress-output $"Passphrase for ($user): ")
+		print ""
+		let again = (input --suppress-output "Again: ")
+		print ""
+		if $once != $again { error make {msg: "Those don't match, nothing was sent."} }
+		$once
+	}
+	if not ($pass =~ $rules.PASSWORD) {
+		error make {msg: $"That passphrase won't do — ($rules.PASSWORD_HUMAN)"}
+	}
+
+	let door = ($door | default $"http://talebox.localhost:((route_ports "dev").nginx)")
+	let r = (fed_req $"($door)/auth/register" --method POST --json {user: $user, pass: $pass})
+
+	if not $r.up {
+		error make {msg: $"($door) isn't answering — is `dev up` running?"}
+	}
+	if $r.status < 200 or $r.status >= 300 {
+		# The box's own sentence, not a second one written here: a refusal
+		# arrives either as plain text ("This box already has its people…")
+		# or as one typed pair (`{"InvalidUsername": "…"}`).
+		let why = (try { $r.body | from json | values | first } catch { $r.body })
+		error make {msg: $"($door) said no: ($why)"}
+	}
+
+	print $r.body
+	print $"Sign in at ($door)/login"
 }
 
 # Tails the dev lane's logs. `dev logs chunk` for one, no argument for all.

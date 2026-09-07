@@ -106,6 +106,40 @@ fn as_verified(dir: &PathBuf) -> std::sync::Arc<Doc> {
 		.expect("a doc in force")
 }
 
+/// A node whose old owner answers — the beacon came back with the new
+/// epoch — or one whose old owner never does. What the flip does with each
+/// word is the subject; the dial itself is `talebox`'s, pinned there.
+struct Fencer(Result<&'static str, &'static str>);
+
+impl common::gossip::Gossip for Fencer {
+	fn take_doc(&self, _: &str, _: &SignedDoc) -> bool { true }
+	fn take_head(&self, _: &str, _: &pool::head::SignedHead) -> bool { true }
+	fn fence_owner<'a>(
+		&'a self,
+		name: &'a str,
+		doc: &'a Doc,
+		_: &'a SignedDoc,
+	) -> std::pin::Pin<
+		Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>,
+	> {
+		let word = self
+			.0
+			.map(|ok| format!("{name} \u{2014} {ok} {}", doc.doc_epoch))
+			.map_err(|err| format!("{name} \u{2014} {err}"));
+		Box::pin(async move { word })
+	}
+}
+
+fn confirms() -> std::sync::Arc<dyn common::gossip::Gossip> {
+	std::sync::Arc::new(Fencer(Ok("confirmed epoch")))
+}
+
+fn silent() -> std::sync::Arc<dyn common::gossip::Gossip> {
+	std::sync::Arc::new(Fencer(Err(
+		"the doc went out and it never beaconed the new epoch back",
+	)))
+}
+
 #[test]
 fn approving_a_join_signs_exactly_one_epoch() {
 	let (dir, ceremony) = founded("approve", key(1));
@@ -169,8 +203,8 @@ fn a_join_is_refused_twice_over() {
 	assert!(refused.why.contains("already enrolled"), "{refused:?}");
 }
 
-#[test]
-fn a_flip_it_cannot_fence_needs_a_death_attested() {
+#[tokio::test]
+async fn a_flip_it_cannot_fence_needs_a_death_attested() {
 	let (dir, ceremony) = founded("flip", key(1));
 	let me = ceremony.me().unwrap();
 	let peer = join(key(5), grant(Tier::Member, "south"));
@@ -179,7 +213,10 @@ fn a_flip_it_cannot_fence_needs_a_death_attested() {
 	// A dataset the peer owns by prefix. Taking it means fencing the peer,
 	// and this box has no wire to tell it with.
 	let dataset = format!("{}/chunk", peer.name);
-	let refused = ceremony.flip(&dataset, &me, false, false).unwrap_err();
+	let refused = ceremony
+		.flip(&dataset, &me, false, false)
+		.await
+		.unwrap_err();
 	assert!(refused.why.contains("no wire"), "{refused:?}");
 	assert!(refused.hint.contains("dead"), "and it names the way out");
 	assert_eq!(
@@ -191,30 +228,35 @@ fn a_flip_it_cannot_fence_needs_a_death_attested() {
 	// The dry run still answers, and answers with the reason the button is
 	// dead — a page that can't say why is a page that gets clicked harder.
 	let epoch = ceremony.doc().unwrap().doc_epoch;
-	let plan = ceremony.flip(&dataset, &me, false, true).unwrap();
+	let plan = ceremony.flip(&dataset, &me, false, true).await.unwrap();
 	assert!(!plan.deliverable.ok && !plan.signed);
 	assert_eq!(plan.from, peer.name);
 	assert_eq!(plan.epoch, epoch, "a dry run doesn't move the epoch");
 
 	// With a human attesting death, it goes through — at epoch+1.
-	let plan = ceremony.flip(&dataset, &me, true, false).unwrap();
+	let plan = ceremony.flip(&dataset, &me, true, false).await.unwrap();
 	assert!(plan.signed && plan.dead);
 	assert_eq!(plan.epoch, epoch + 1);
+	assert!(plan.fenced.contains("never confirmed"), "{}", plan.fenced);
 	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
 }
 
-#[test]
-fn checkout_and_return_round_trip() {
+#[tokio::test]
+async fn checkout_and_return_round_trip() {
 	let (dir, ceremony, _wire) = founded_wired("flip_self", key(1));
+	let ceremony = ceremony.with_fencer(confirms());
 	let me = ceremony.me().unwrap();
 	let peer = reachable(key(6), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
 
 	// Our own dataset, checked out to the peer. No attestation, and not
-	// because of the wire: signing fences *us* here, before the request
+	// because of the wire: the node here takes the doc before the request
 	// returns, so there is nothing to deliver anywhere.
 	let dataset = format!("{me}/chunk");
-	let plan = ceremony.flip(&dataset, &peer.name, false, false).unwrap();
+	let plan = ceremony
+		.flip(&dataset, &peer.name, false, false)
+		.await
+		.unwrap();
 	assert!(plan.deliverable.ok, "{}", plan.deliverable.why);
 	assert!(
 		plan.deliverable.why.contains("this box"),
@@ -228,9 +270,10 @@ fn checkout_and_return_round_trip() {
 	);
 
 	// Taking it back fences the *peer*, so it needs a deliverable doc — a
-	// wire and an address, which this pair has.
-	let plan = ceremony.flip(&dataset, &me, false, false).unwrap();
+	// wire and an address, which this pair has — and the peer's word.
+	let plan = ceremony.flip(&dataset, &me, false, false).await.unwrap();
 	assert!(plan.deliverable.ok, "{}", plan.deliverable.why);
+	assert!(plan.fenced.contains("confirmed"), "{}", plan.fenced);
 	assert!(
 		plan.returning,
 		"putting it back with the node that mints its prefix is a return"
@@ -244,8 +287,8 @@ fn checkout_and_return_round_trip() {
 	);
 }
 
-#[test]
-fn a_peer_with_no_address_is_not_deliverable_even_over_a_wire() {
+#[tokio::test]
+async fn a_peer_with_no_address_is_not_deliverable_even_over_a_wire() {
 	let (_, ceremony, _wire) = founded_wired("flip_no_addr", key(1));
 	let me = ceremony.me().unwrap();
 	// A box behind NAT that dials us: nothing in the doc to dial back.
@@ -259,16 +302,69 @@ fn a_peer_with_no_address_is_not_deliverable_even_over_a_wire() {
 			false,
 			false,
 		)
+		.await
 		.unwrap_err();
 	assert!(refused.why.contains("no address"), "{refused:?}");
+}
+
+/// **A flip whose old owner never confirms opens nobody** (FED-4b).
+///
+/// Deliverable is the pre-check — a wire, an address, a beacon lately —
+/// and it used to be the whole check: the doc went out as a broadcast the
+/// wire may drop, and the new owner opened on it whether or not the old
+/// one ever read it. The fence is the old owner's own word, and without
+/// it nothing is signed into force and nothing reaches the wire.
+#[tokio::test]
+async fn a_flip_whose_old_owner_never_confirms_signs_nothing() {
+	let (dir, ceremony, mut wire) = founded_wired("flip_unconfirmed", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = reachable(key(13), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+	while wire.try_recv().is_ok() {} // the approval's own doc, drained
+	let dataset = format!("{}/chunk", peer.name);
+	let epoch = ceremony.doc().unwrap().doc_epoch;
+
+	let ceremony = ceremony
+		.with_live([peer.name.clone()].into_iter().collect())
+		.with_fencer(silent());
+	let refused = ceremony
+		.flip(&dataset, &me, false, false)
+		.await
+		.unwrap_err();
+	assert!(refused.why.contains("never confirmed"), "{refused:?}");
+	assert!(refused.hint.contains("dead"), "and it names the way out");
+
+	let doc = as_verified(&dir);
+	assert_eq!(
+		doc.owner_of(&dataset),
+		Some(peer.name.as_str()),
+		"nothing signed"
+	);
+	assert_eq!(doc.doc_epoch, epoch, "no epoch spent");
+	assert!(
+		wire.try_recv().is_err(),
+		"and nothing went out for the new owner to open on"
+	);
+
+	// The same flip, once the old owner answers: it takes force, the wire
+	// carries it, and the report says what the old owner said.
+	let ceremony = ceremony.with_fencer(confirms());
+	let plan = ceremony.flip(&dataset, &me, false, false).await.unwrap();
+	assert!(plan.fenced.contains("confirmed epoch"), "{}", plan.fenced);
+	assert_eq!(plan.epoch, epoch + 1);
+	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
+	assert!(
+		matches!(wire.try_recv(), Ok(Wire::Doc(signed)) if signed.epoch().unwrap() == epoch + 1),
+		"the confirmed doc reaches everybody else"
+	);
 }
 
 /// **A blind holder cannot hold a pen.** Owning means serving reads and
 /// taking writes in plaintext, and a blind holder has no key to unseal what
 /// it holds — so the screen offers it and the endpoint refuses it, rather
 /// than the doc gaining an owner nobody can read.
-#[test]
-fn a_flip_to_a_blind_holder_is_refused() {
+#[tokio::test]
+async fn a_flip_to_a_blind_holder_is_refused() {
 	let (_, ceremony, _wire) = founded_wired("flip_blind", key(1));
 	let me = ceremony.me().unwrap();
 	let blind = reachable(key(11), grant(Tier::Blind, "east"));
@@ -279,6 +375,7 @@ fn a_flip_to_a_blind_holder_is_refused() {
 	for dry_run in [true, false] {
 		let refused = ceremony
 			.flip(&format!("{me}/chunk"), &blind.name, false, dry_run)
+			.await
 			.unwrap_err();
 		assert!(refused.why.contains("blind"), "{refused:?}");
 		assert!(refused.hint.contains("member tier"), "{refused:?}");
@@ -288,6 +385,7 @@ fn a_flip_to_a_blind_holder_is_refused() {
 	assert!(
 		ceremony
 			.flip(&format!("{me}/chunk"), &blind.name, true, false)
+			.await
 			.is_err()
 	);
 }
@@ -299,8 +397,8 @@ fn a_flip_to_a_blind_holder_is_refused() {
 /// in the doc, so the wire-plus-address test passes and the push goes out
 /// into nothing — which is the flip that makes two pens while the page says
 /// "delivered".
-#[test]
-fn a_peer_that_stopped_beaconing_is_not_deliverable() {
+#[tokio::test]
+async fn a_peer_that_stopped_beaconing_is_not_deliverable() {
 	let (dir, ceremony, _wire) = founded_wired("flip_silent", key(1));
 	let me = ceremony.me().unwrap();
 	let peer = reachable(key(12), grant(Tier::Member, "south"));
@@ -317,10 +415,12 @@ fn a_peer_that_stopped_beaconing_is_not_deliverable() {
 		Ceremony::at(&dir, &dir.join("root.pub"), &dir.join("root.k"), key(1))
 			.with_wire(wire.clone())
 			.with_live(live)
+			.with_fencer(confirms())
 	};
 
 	let refused = face(Default::default())
 		.flip(&dataset, &me, false, false)
+		.await
 		.unwrap_err();
 	assert!(refused.why.contains("not beaconed"), "{refused:?}");
 	assert_eq!(
@@ -333,29 +433,32 @@ fn a_peer_that_stopped_beaconing_is_not_deliverable() {
 	// moves with no attestation at all.
 	let plan = face([peer.name.clone()].into_iter().collect())
 		.flip(&dataset, &me, false, false)
+		.await
 		.unwrap();
 	assert!(plan.deliverable.ok, "{}", plan.deliverable.why);
 	assert!(plan.deliverable.why.contains("beaconing"), "{plan:?}");
 	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
 }
 
-#[test]
-fn a_flip_needs_a_pen_and_a_node_to_give_it_to() {
+#[tokio::test]
+async fn a_flip_needs_a_pen_and_a_node_to_give_it_to() {
 	let (_, ceremony) = founded("flip_refusals", key(1));
 	let me = ceremony.me().unwrap();
 
 	let refused = ceremony
 		.flip(&format!("{me}/chunk"), "nobody", false, true)
+		.await
 		.unwrap_err();
 	assert!(refused.why.contains("not a node"), "{refused:?}");
 
 	// `auth` is the deliberately global unprefixed dataset: nobody owns it,
 	// so there is no pen to move.
-	let refused = ceremony.flip("auth", &me, false, true).unwrap_err();
+	let refused = ceremony.flip("auth", &me, false, true).await.unwrap_err();
 	assert!(refused.why.contains("no owner"), "{refused:?}");
 
 	let refused = ceremony
 		.flip(&format!("{me}/chunk"), &me, false, true)
+		.await
 		.unwrap_err();
 	assert!(refused.why.contains("already holds"), "{refused:?}");
 }
@@ -632,8 +735,8 @@ fn a_box_that_cannot_sign_says_who_can() {
 	);
 }
 
-#[test]
-fn an_unfederated_box_explains_itself_instead_of_failing() {
+#[tokio::test]
+async fn an_unfederated_box_explains_itself_instead_of_failing() {
 	let dir = tmp("unfederated");
 	// No root.pub anywhere: a dev box that never joined anything.
 	let ceremony = Ceremony::at(&dir, &dir.join("root.pub"), &dir.join("root.k"), key(1));
@@ -645,6 +748,7 @@ fn an_unfederated_box_explains_itself_instead_of_failing() {
 
 	let refused = ceremony
 		.flip("lusab/chunk", "lusab", true, false)
+		.await
 		.unwrap_err();
 	assert!(!refused.hint.is_empty(), "a refusal with a next step");
 }

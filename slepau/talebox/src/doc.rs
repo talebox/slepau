@@ -1216,7 +1216,20 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	let signed = SignedDoc::sign(&key, &next)?;
 
 	let fenced = match fenced_here(&plan, me.as_deref()) {
-		Some(how) => Ok(how),
+		// This box: fenced on disk by the accept below — and, first, in the
+		// node that is actually acking writes here, if one is running.
+		Some(how) => match nudge_node_here(&signed, &next, &args.doc.node_key()) {
+			Nudged::Took(epoch) => Ok(format!(
+				"{how}; the node running here took it and is on epoch {epoch}"
+			)),
+			Nudged::Nobody(why) => Ok(format!(
+				"{how}; nothing is running here to tell ({why}) \u{2014} the node takes \
+				 the doc at boot"
+			)),
+			Nudged::Refused(why) => Err(format!(
+				"the node running on this box didn't take the doc \u{2014} {why}"
+			)),
+		},
 		None => dialing(crate::fed::fence_owner(
 			&plan.from, &next, &signed, &node_key,
 		))
@@ -1277,21 +1290,119 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 /// **The quiet case: the old owner is this box.**
 ///
 /// Checking your own dataset out to another node before a trip needs no
-/// delivery at all — [`Fed::accept`] fences this process before the command
-/// returns, so the pen is put down by the same act that signs it away. It is
-/// also the common case, and a ceremony that dialed a socket to tell itself
-/// something would refuse the most ordinary checkout there is whenever the
-/// household link happened to be down.
+/// delivery to any *peer* — [`Fed::accept`] fences this process before the
+/// command returns, so the pen is put down by the same act that signs it
+/// away. It is also the common case, and a ceremony that dialed a peer to
+/// tell itself something would refuse the most ordinary checkout there is
+/// whenever the household link happened to be down.
 ///
-/// `None` means there is somebody to tell, and the answer is a socket's.
+/// The one thing there *is* to tell is the node running on this box, and
+/// [`nudge_node_here`] does that over loopback. `None` means there is a
+/// peer to tell, and the answer is a socket's.
 fn fenced_here(plan: &Move, me: Option<&str>) -> Option<String> {
 	(me == Some(plan.from.as_str())).then(|| {
 		format!(
-			"'{}' is this box \u{2014} accepting the doc here fences it, with nothing to \
-			 deliver anywhere",
+			"'{}' is this box \u{2014} accepting the doc here fences it, with no peer to \
+			 deliver to",
 			plan.from
 		)
 	})
+}
+
+/// What the node running on this box said to the doc it was handed.
+enum Nudged {
+	/// It took it, and is on this epoch — the fence is armed in the process
+	/// that acks writes.
+	Took(u64),
+	/// Nothing answered the door: no node is running here, or the one that
+	/// is has no wire mounted. The doc on disk is the fence; it is read at
+	/// boot.
+	Nobody(String),
+	/// A node answered and didn't take it, or couldn't be asked. Not a
+	/// fence.
+	Refused(String),
+}
+
+/// How long the node on this box gets to take a doc handed to it over
+/// loopback. Its `take_doc` is a verify and two file writes; a door that
+/// doesn't answer in this long is a door nobody should wait on.
+const NUDGE_SECS: u64 = 15;
+
+/// **The other half of the quiet case: the node on this box, now.**
+///
+/// [`fenced_here`] fences the *CLI* — `Fed::accept` writes the doc and the
+/// fence file, and this process is done. The node running beside it, the
+/// one acking writes into the dataset, re-read the doc on its beacon
+/// cadence: for up to twenty seconds it kept accepting writes into a
+/// dataset the pen had already left, and its re-read ran neither the
+/// session close nor the demotion a doc off the wire gets (FED-4a).
+///
+/// So the doc is handed to it first, through the door it already keeps
+/// for a carried doc — the union plane's gossip exchange, where a doc in a
+/// pocket goes through `Node::take_doc`: the accept, the session close,
+/// the demotion — signed with this box's own node key, which the doc
+/// enrolls like any other. Its answer carries the doc it now holds; the
+/// epoch on that is the confirmation, exactly as a peer's beacon is for
+/// [`crate::fed::fence_owner`]. The wire itself cannot carry this: a
+/// handshake refuses a peer proving our own key, by design.
+fn nudge_node_here(signed: &SignedDoc, next: &Doc, node_key: &Path) -> Nudged {
+	let door = local_door();
+	let key = match common::blob::BlobKey::load(node_key) {
+		Ok(key) => key,
+		Err(err) => return Nudged::Refused(err.to_string()),
+	};
+	let path = crate::union::gossip_path();
+	let bundle = client::pocket::Bundle {
+		doc: serde_json::to_value(signed).ok(),
+		..Default::default()
+	};
+	let body = match serde_json::to_vec(&bundle) {
+		Ok(body) => body,
+		Err(err) => return Nudged::Refused(format!("encoding the doc: {err}")),
+	};
+	let auth = key.authorize("POST", &path, pool::now_secs()).header();
+	let answered = dialing(async {
+		tokio::time::timeout(
+			std::time::Duration::from_secs(NUDGE_SECS),
+			crate::blob::Http::fetch(&door, "POST", &path, Some(auth), body),
+		)
+		.await
+		.unwrap_or_else(|_| Err(format!("didn't answer within {NUDGE_SECS}s")))
+	});
+	let (status, answer) = match answered {
+		Err(why) => return Nudged::Refused(why),
+		Ok(Err(why)) => return Nudged::Nobody(format!("{door}: {why}")),
+		Ok(Ok(v)) => v,
+	};
+	if status == axum::http::StatusCode::NOT_FOUND {
+		return Nudged::Nobody(format!("{door} has no wire mounted"));
+	}
+	if status != axum::http::StatusCode::OK {
+		return Nudged::Refused(format!(
+			"{door} answered {status}: {}",
+			String::from_utf8_lossy(&answer).trim()
+		));
+	}
+	let epoch = serde_json::from_slice::<client::pocket::Bundle>(&answer)
+		.ok()
+		.and_then(|b| b.doc)
+		.and_then(|doc| serde_json::from_value::<SignedDoc>(doc).ok())
+		.and_then(|signed| signed.epoch().ok());
+	match epoch {
+		Some(epoch) if epoch >= next.doc_epoch => Nudged::Took(epoch),
+		Some(epoch) => Nudged::Refused(format!("it answered, and is still on epoch {epoch}")),
+		None => Nudged::Refused("it answered without a doc".into()),
+	}
+}
+
+/// Where the node on this box answers: `TALEBOX_WEB_SOCKET`'s port, on
+/// loopback — the same variable the front door binds and first boot
+/// announces, so there is one answer to "which port is the box on".
+fn local_door() -> String {
+	let socket = std::env::var("TALEBOX_WEB_SOCKET")
+		.unwrap_or_else(|_| crate::first_boot::default_ports::WEB_SOCKET.into());
+	let port = socket.rsplit(':').next().unwrap_or("80");
+	format!("http://127.0.0.1:{port}")
 }
 
 /// What a checkout did, or would do.

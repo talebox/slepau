@@ -98,7 +98,10 @@ fn cargo_path() -> String { format!("{}cargo", crate::web::routing::UNION) }
 
 /// `<UNION>gossip` — where a node's pocket exchanges freshness with a
 /// peer's (D5–D7): registers, mint-requests, envelopes, receipts.
-fn gossip_path() -> String { format!("{}gossip", crate::web::routing::UNION) }
+/// `pub(crate)` because the CLI's checkout knocks on it too
+/// (`crate::doc`): a doc carried in through here takes the same
+/// `take_doc` a doc off the wire does, on the node running on this box.
+pub(crate) fn gossip_path() -> String { format!("{}gossip", crate::web::routing::UNION) }
 
 /// A refusal with its reason in the body, exactly as [`crate::blob`]'s is.
 /// Every one of these is read by a human staring at a queue that isn't

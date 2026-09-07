@@ -75,6 +75,19 @@ nothing, which is worse than no test: it reads like coverage.
   run becomes a conflict copy again, which is the safe direction
   (visible, loses nothing) where a wrong fast-forward would silently
   overwrite.
+  **Ruling, re-ratified 2026-09-07: keep it degraded.** Reconstructing
+  the tail from sealed snapshots is a build this paragraph already
+  names honestly, and FED-4 has since shrunk the window it would
+  cover: a flip now takes force only once the node losing the pen has
+  confirmed the doc — the CLI's `checkout` hands it to the node running
+  on the same box and waits for its word, the web flip waits for the
+  *named* old owner's beacon before anybody else hears the doc, and a
+  socket that lagged past the pen move's close still closes on its next
+  re-check — so an ex-owner acks nothing into the window between the
+  signature and its fence. What stays degraded is the tail an ex-owner
+  accepted *before* the doc reached it at all (a partition, or a box
+  attested dead that wasn't): still journaled nowhere, still reported
+  as 0/0/0 out loud.
 
 Two smaller things that are built but not yet load-bearing:
 `NodeKey::sign_as` is belt without braces (the refusal is enforced in

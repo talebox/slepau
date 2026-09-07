@@ -902,12 +902,9 @@ async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 		}
 		// A doc signed by `talebox doc sign` in another process lands on
 		// disk, not in this one's cache. Re-reading here is what makes a
-		// ceremony take effect without a restart.
-		match node.fed.reload() {
-			Ok(Some(doc)) => node.enroll(&doc),
-			Ok(None) => {},
-			Err(err) => error!("[fed] The placement doc on disk no longer verifies: {err}"),
-		}
+		// ceremony take effect without a restart — the whole delivery, see
+		// `Node::reread_doc`.
+		node.reread_doc();
 		node.wire.beacon(node.beacon());
 		// The WAN coming back is the stage's whole event, and this sweep is the
 		// only thing in the process that can see it happen: a peer leaving the
@@ -1072,7 +1069,7 @@ pub async fn deliver_to(
 	}
 	let mut result = Err("no address answered".to_string());
 	for addr in &entry.addrs {
-		match push_to(addr, doc, signed, key).await {
+		match push_to(name, addr, doc, signed, key).await {
 			Ok(v) => return Ok(v),
 			// Prefixed with the address **as the doc spells it**, not as the
 			// resolver saw it: the thing a human is about to go and fix is
@@ -1144,6 +1141,7 @@ async fn probe(addr: &str, doc: &Doc, key: &WireKey) -> Result<String, String> {
 }
 
 async fn push_to(
+	name: &str,
 	addr: &str,
 	doc: &Doc,
 	signed: &SignedDoc,
@@ -1153,6 +1151,17 @@ async fn push_to(
 	let peer = handshake(&mut link, key, doc)
 		.await
 		.map_err(|err| err.to_string())?;
+	if peer.name != name {
+		// The address the doc lists for `name` answered with another node's
+		// key — enrolled, verifying, and not the one whose confirmation this
+		// is. Counting it would fence nobody: the old owner never saw the
+		// doc, and that is the two-pen outcome `Took` exists to prevent. The
+		// persistent dialer refuses the same answer the same way.
+		return Err(format!(
+			"{} answered, not {name} \u{2014} check the doc's addrs",
+			peer.name
+		));
+	}
 	let text = Wire::Doc(signed.clone())
 		.encode()
 		.map_err(|err| err.to_string())?;
@@ -1166,7 +1175,9 @@ async fn push_to(
 	let deadline = time::Instant::now() + Duration::from_secs(HANDSHAKE_SECS);
 	while let Ok(Some(text)) = time::timeout_at(deadline, link.recv()).await {
 		if let Ok(Wire::Beacon(beacon)) = Wire::decode(&text) {
-			if beacon.epoch >= doc.doc_epoch {
+			// In its own name, on its own link: a beacon counts under the name
+			// the handshake proved, here as in `Node::heard`.
+			if beacon.node == name && beacon.epoch >= doc.doc_epoch {
 				return Ok(Took::Epoch {
 					addr: addr.to_owned(),
 					epoch: beacon.epoch,

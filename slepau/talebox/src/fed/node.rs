@@ -196,6 +196,41 @@ impl Node {
 	/// it should serve what this box holds instead.
 	pub fn down(&self) -> Arc<BTreeSet<String>> { self.down.read().unwrap().clone() }
 
+	/// **The doc on disk, re-read** — what the beacon loop does every tick,
+	/// so a doc another process wrote beside the pool (`talebox doc sign`,
+	/// a checkout on a box whose node was down for the nudge) takes effect
+	/// without a restart.
+	///
+	/// **The whole delivery**, not just the enrollment: a pen that moved on
+	/// disk closes the moved sessions and demotes exactly as one off the
+	/// wire does ([`Node::take_doc`]). A re-read that only enrolled left a
+	/// CLI-signed flip's ex-owner acking writes for a beacon interval with
+	/// nobody's socket dropped and nothing on the demotion ledger (FED-4a).
+	/// The aftermath runs only when the epoch actually moved, so the
+	/// every-tick re-read of an unchanged doc costs what it always did.
+	pub(super) fn reread_doc(&self) {
+		let was = self.fed.doc();
+		let doc = match self.fed.reload() {
+			Ok(Some(doc)) => doc,
+			Ok(None) => return,
+			Err(err) => {
+				error!("[fed] The placement doc on disk no longer verifies: {err}");
+				return;
+			},
+		};
+		self.enroll(&doc);
+		if was.as_ref().map(|was| was.doc_epoch) != Some(doc.doc_epoch) {
+			info!(
+				"[fed] The placement doc on disk moved to epoch {} (we held {}); applying it \
+				 as a delivery.",
+				doc.doc_epoch,
+				was.as_ref().map(|w| w.doc_epoch).unwrap_or(0)
+			);
+			self.close_moved_sessions(was.as_deref(), &doc);
+			self.demote(was.as_deref(), &doc);
+		}
+	}
+
 	/// Trusts exactly the doc's enrolled keys for head verification
 	/// ([`Heads::enroll_exactly`] — the doc in force, not the union of
 	/// every doc ever seen), binds datasets to their owners, and sets the
@@ -303,9 +338,22 @@ impl Node {
 	}
 
 	/// Records a peer's beacon and returns what to answer it with.
-	pub(super) fn heard(&self, beacon: &Beacon) -> Vec<Wire> {
+	///
+	/// `from` is the name the handshake proved; `beacon.node` is what the
+	/// peer *says*. They have to agree, or the beacon is nobody's: filed
+	/// under the name it carries, a blind holder beaconing as a dead node
+	/// would keep it out of the down set, count as a live peer for a flip's
+	/// deliverability and as a reader for the release wave.
+	pub(super) fn heard(&self, from: &str, beacon: &Beacon) -> Vec<Wire> {
+		if beacon.node != from {
+			warn!(
+				"[fed] {from} sent a beacon in {}'s name. Ignored.",
+				beacon.node
+			);
+			return vec![];
+		}
 		vreji::fed::log_beacon(beacon);
-		let name = beacon.node.clone();
+		let name = from.to_owned();
 		{
 			let mut peers = self.peers.write().unwrap();
 			peers.insert(name.clone(), Seen {
@@ -608,6 +656,40 @@ impl common::gossip::Gossip for Node {
 	fn take_head(&self, from: &str, signed: &SignedHead) -> bool {
 		Node::take_head(self, from, signed);
 		true
+	}
+
+	/// **The old owner's word, for a flip signed on this box** — auth's
+	/// ceremony asks through here (FED-4b). A peer is dialed and has to
+	/// beacon the new epoch back ([`super::transport::fence_owner`]:
+	/// "sent" is not "took it"). When the old owner is this box, the doc
+	/// takes force right here through [`Node::take_doc`] — the accept, the
+	/// session close and the demotion a doc off the wire gets — rather than
+	/// at the beacon loop's next re-read, twenty seconds of acked writes
+	/// later.
+	fn fence_owner<'a>(
+		&'a self,
+		name: &'a str,
+		doc: &'a Doc,
+		signed: &'a SignedDoc,
+	) -> std::pin::Pin<
+		Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>,
+	> {
+		Box::pin(async move {
+			if self.me().as_deref() == Some(name) {
+				return if Node::take_doc(self, "this box's own ceremony", signed) {
+					Ok(format!(
+						"'{name}' is this box \u{2014} it took the doc here and is on epoch {}",
+						self.fed.seen_epoch()
+					))
+				} else {
+					Err(format!(
+						"'{name}' is this box, and its node refused the doc \u{2014} the log \
+						 says why"
+					))
+				};
+			}
+			super::transport::fence_owner(name, doc, signed, &self.key).await
+		})
 	}
 }
 
@@ -1017,9 +1099,11 @@ fn junk_channel_head(signed: &SignedHead) -> Option<PoolError> {
 /// `Ok(None)` is the ordinary answer on most boxes and is never a fault: no
 /// pool means no node key and no `fed/` to open, which is a box that hasn't
 /// been through first boot. An `Err` is a box that *has* a pool but whose
-/// keys can't be read — worth saying out loud, and `serve.rs` still boots,
-/// because refusing to serve a family over a peer plane would turn a file
-/// permission into an outage.
+/// keys or doc can't be read — worth saying out loud, and `serve.rs` still
+/// boots, because refusing to serve a family over a peer plane would turn a
+/// file permission into an outage. Solo only if no doc was ever in force
+/// here, though (`Fed::held_a_doc`): a box that held one boots *fenced* —
+/// reads served, writes refused — until the doc is readable again.
 pub fn open(shutdown: watch::Receiver<()>) -> PoolResult<Option<Arc<Node>>> {
 	let Some(pool) = common::init::pool() else {
 		return Ok(None);
@@ -1064,7 +1148,7 @@ pub(super) fn inbound(node: &Node, from: &str, text: &str) -> Vec<Wire> {
 			node.take_head(from, &signed);
 			vec![]
 		},
-		Wire::Beacon(beacon) => node.heard(&beacon),
+		Wire::Beacon(beacon) => node.heard(from, &beacon),
 		Wire::Ping(ping) => {
 			// Onto the carried service's *own* fanout channel, through the one
 			// plane the whole process shares — the same handle

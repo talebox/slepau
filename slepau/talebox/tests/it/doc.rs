@@ -402,6 +402,105 @@ fn push_names_the_peers_it_would_reach() {
 	);
 }
 
+// ── the flip, and the node running here ────────────────────────────────
+
+/// **A checkout of this box's own dataset fences the node running here
+/// before the command returns** (FED-4a).
+///
+/// The quiet case of the ceremony — checking your own notes out to another
+/// box before a trip — used to fence the *CLI*: `Fed::accept` wrote the doc
+/// and the fence file, and the node acking writes beside it re-read the doc
+/// on its beacon cadence, twenty seconds of acked writes later. A real
+/// process, a real CLI, and a write the instant the command comes back.
+#[test]
+fn checkout_fences_the_node_running_here_before_it_returns() {
+	let mut box_ = node::founded("doc", "checkout_nudge", &[]);
+	let me = verified(&box_.dir)
+		.nodes
+		.keys()
+		.next()
+		.cloned()
+		.expect("first boot named this box");
+	// chunk's dataset under this box's name — a pen the doc can move.
+	let dataset = format!("{me}/chunk");
+	box_.shut_down();
+	let box_ = node::Spawn::again(&box_)
+		.env("CHUNK_POOL_DATASET", &dataset)
+		.start();
+	box_.waits_up();
+	let cookie = node::login_super(&box_);
+	node::write_note(&box_, &cookie, "before the pen moves");
+
+	// A peer to hand the pen to, signed into the doc by hand.
+	let peer = Doc::node_name(&[4u8; 32]);
+	let edited = box_.dir.join("edited.toml");
+	fs::write(
+		&edited,
+		format!(
+			"{}\n\
+			 [nodes.{peer}]\n\
+			 addrs = [\"https://south.example:4000\"]\n\
+			 node_pk = \"{}\"\n\
+			 household = \"south\"\n\
+			 caps = [\"member\"]\n\
+			 weight = 1\n\
+			 pin = []\n",
+			envelope(&box_.dir).doc,
+			hex::encode([4u8; 32])
+		),
+	)
+	.unwrap();
+	ok(
+		&talebox(&box_.dir, &[
+			"doc",
+			"sign",
+			"--file",
+			edited.to_str().unwrap(),
+		]),
+		"doc sign --file",
+	);
+
+	// The checkout, from a second process that knows where the node's door
+	// is — exactly what a human at the terminal has.
+	let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_talebox"));
+	cmd
+		.args(["doc", "checkout", &dataset, "--to", &peer])
+		.env_clear();
+	for (key, value) in node::cli_env(&box_.dir) {
+		cmd.env(key, value);
+	}
+	let out = cmd
+		.env(
+			"TALEBOX_WEB_SOCKET",
+			format!("127.0.0.1:{}", box_.ports.web),
+		)
+		.stdin(std::process::Stdio::null())
+		.output()
+		.expect("talebox to run");
+	let text = ok(&out, "doc checkout");
+	assert!(
+		text.contains("took it"),
+		"the node running here confirmed the doc:\n{text}"
+	);
+
+	// Not a beacon interval later: now. The pen left this box, and the
+	// node acking writes here knows it.
+	let (status, res) = node::request(
+		box_.ports.chunk,
+		"PUT",
+		"/chunks",
+		Some(&serde_json::json!({ "value": "after the pen moved" }).to_string()),
+		Some(&cookie),
+	);
+	assert_eq!(
+		status,
+		409,
+		"the node acked a write into a dataset whose pen just left:\n{res}\n— the box \
+		 said —\n{}",
+		box_.output()
+	);
+}
+
 // ── the kit ────────────────────────────────────────────────────────────
 
 /// **A kit that can't sign a doc is not a kit.**

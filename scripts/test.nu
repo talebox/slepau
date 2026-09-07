@@ -704,7 +704,10 @@ def fed_walk_4 [lane: record, pen: string]: nothing -> int {
       `<pool>/demote/<owner>/` and reports 0/0/0 — which it says out loud in
       the log rather than dressing up as \"nothing was lost\". Reconstructing
       the tail from sealed snapshots past the new owner's last head is named
-      in that function and is not built.")
+      in that function and is not built — kept degraded, re-ratified
+      2026-09-07: a flip now takes force only once the old owner confirmed
+      the doc, so the only tail left is what it accepted before the doc
+      reached it at all.")
 }
 
 # **5. The camping trip** — docs/talebox_plan.md's worked example, and the one

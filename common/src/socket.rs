@@ -61,6 +61,12 @@ pub struct ResourceMessage {
 	/// close that crossed the wire would drop the sessions of the node the
 	/// clients are about to land on.
 	pub close_all: bool,
+	/// Wires this message has crossed: `0` for one born here, `1` for one a
+	/// peer's [`crate::wire::Ping`] was delivered as. A message that has
+	/// crossed once never goes back out — [`crate::wire::WireHandle::
+	/// broadcast_ping_from`] refuses it whichever handle is asked, which is
+	/// the belt under the delivered-id braces that live on one handle.
+	pub hops: u8,
 
 	pub message: SocketMessage,
 }
@@ -72,6 +78,7 @@ impl Default for ResourceMessage {
 			message: Default::default(),
 			close_for_users: Default::default(),
 			close_all: false,
+			hops: 0,
 		}
 	}
 }
@@ -166,6 +173,10 @@ pub struct SocketOpts {
 	/// **Is this connection's credential still good?** Checked on every ping
 	/// tick ([`PING_EVERY`]), on every message the client sends, and whenever
 	/// a lag on the fanout may have hidden a close; `false` closes the socket.
+	/// The loop asks one more question at the same three points, off `conf`
+	/// rather than off this: whether the pen of this service's dataset moved
+	/// since the socket opened ([`PenWatch`]) — the doc's `close_all` can be
+	/// lagged past exactly as a revocation's `close_for_users` can.
 	///
 	/// A websocket is authenticated once, at upgrade, and never again — so a
 	/// revocation that only lands at the next HTTP request never reaches the
@@ -181,6 +192,62 @@ pub struct SocketOpts {
 	/// `None` never closes anything, which is right for a socket whose
 	/// service does not authenticate.
 	pub valid: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// **Has the pen of this connection's dataset moved since it opened?**
+///
+/// A doc that moves a pen puts [`ResourceMessage::close_all`] on the
+/// owning service's fanout, and a socket that fell behind the ring gets
+/// `Lagged` instead of it — the hole SOCK-1 closed for `close_for_users`
+/// by asking the credential directly. Nothing in a credential knows about
+/// the doc, so this is the question the lagged re-check and the ping tick
+/// ask beside it: the owner of this service's dataset *now*, against the
+/// one at open, this box on either side of the change — `pens_moved`'s
+/// rule, for one dataset (FED-4c).
+pub(crate) struct PenWatch(Box<dyn Fn() -> bool + Send + Sync>);
+
+impl PenWatch {
+	/// Watches `conf`'s dataset against the doc in force. Never moves on a
+	/// box with no plane, no doc yet, or no name in the one it has: a
+	/// federation of zero has no pens, and a socket that predates the first
+	/// doc has nothing to be compared against — the node's own session
+	/// close makes the same call for the first doc.
+	pub(crate) fn of(conf: Option<&'static Conf>) -> Self {
+		let Some(conf) = conf else {
+			return Self::never();
+		};
+		let Some(plane) = crate::node::Plane::current() else {
+			return Self::never();
+		};
+		let Some(me) = plane.fed().and_then(|fed| fed.me()) else {
+			return Self::never();
+		};
+		if plane.doc().is_none() {
+			return Self::never();
+		}
+		let dataset = conf.pool_dataset.clone();
+		let owner = move || {
+			plane
+				.doc()
+				.and_then(|doc| doc.owner_of(&dataset).map(str::to_owned))
+		};
+		let at_open = owner();
+		Self(Box::new(move || {
+			let now = owner();
+			now != at_open
+				&& (at_open.as_deref() == Some(me.as_str())
+					|| now.as_deref() == Some(me.as_str()))
+		}))
+	}
+
+	pub(crate) fn never() -> Self { Self(Box::new(|| false)) }
+
+	#[cfg(test)]
+	fn from_fn(moved: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+		Self(Box::new(moved))
+	}
+
+	fn moved(&self) -> bool { (self.0)() }
 }
 
 /// Per-connection context handed to the resource handler
@@ -293,6 +360,7 @@ pub async fn handle_socket<F>(
 	F: Fn(SocketMessage, &SocketCtx) -> Result<Option<SocketMessage>, String>,
 {
 	let (tx_socket, rx_socket) = socket.split();
+	let pen = PenWatch::of(opts.conf);
 	run_socket(
 		tx_socket,
 		rx_socket,
@@ -301,6 +369,7 @@ pub async fn handle_socket<F>(
 		tx_resource,
 		rx_shutdown,
 		opts,
+		pen,
 		handler,
 	)
 	.await
@@ -319,6 +388,7 @@ async fn run_socket<Tx, Rx, F>(
 	tx_resource: ResourceSender,
 	mut rx_shutdown: watch::Receiver<()>,
 	opts: SocketOpts,
+	pen: PenWatch,
 	handler: F,
 ) where
 	Tx: Sink<Message> + Unpin,
@@ -343,9 +413,18 @@ async fn run_socket<Tx, Rx, F>(
 	// missed while a send blocked is one check owed, not three.
 	let mut tick = time::interval_at(time::Instant::now() + PING_EVERY, PING_EVERY);
 	tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-	// Cheap wherever it's asked: the check stats the watermark file at most
-	// once a second.
-	let revoked = || opts.valid.as_ref().is_some_and(|valid| !valid());
+	// Cheap wherever it's asked: the credential stats the watermark file at
+	// most once a second, the pen is a map lookup on the doc in force.
+	// `Some` is the one-line reason this socket is done.
+	let stale = || {
+		if opts.valid.as_ref().is_some_and(|valid| !valid()) {
+			Some("credential no longer verifies")
+		} else if pen.moved() {
+			Some("dataset's pen moved, so this is the wrong box to be talking to")
+		} else {
+			None
+		}
+	};
 
 	loop {
 		tokio::select! {
@@ -357,8 +436,8 @@ async fn run_socket<Tx, Rx, F>(
 						// an idle socket, this catches a live one mid-write — a message
 						// from a session the watermark has revoked must never reach the
 						// handler.
-						if revoked() {
-							info!("{user}'s credential no longer verifies, closing {address}");
+						if let Some(why) = stale() {
+							info!("{user}'s {why}; closing {address}");
 							tx_socket.close().await.ok();
 							break;
 						}
@@ -414,12 +493,12 @@ async fn run_socket<Tx, Rx, F>(
 					// messages, closing the connection here is too drastic.
 					Err(broadcast::error::RecvError::Lagged(n)) => {
 						error!("Socket {address} lagged behind by {n} resource messages, skipping them.");
-						// Unless one of them was this socket's own `close_for_users`:
-						// a revocation is one message among the diffs, and the ring
-						// holds 128. What was skipped can't be known; the credential
-						// can be asked.
-						if revoked() {
-							info!("{user}'s credential no longer verifies, closing {address}");
+						// Unless one of them was this socket's own `close_for_users`,
+						// or a pen move's `close_all`: each is one message among the
+						// diffs, and the ring holds 128. What was skipped can't be
+						// known; the credential and the doc can be asked.
+						if let Some(why) = stale() {
+							info!("{user}'s {why}; closing {address}");
 							tx_socket.close().await.ok();
 							break;
 						}
@@ -453,9 +532,10 @@ async fn run_socket<Tx, Rx, F>(
 			// Send a ping message
 			_ = tick.tick() => {
 				// The credential first: a socket we are about to ping is a socket
-				// we are about to keep, and a revoked one must not be kept.
-				if revoked() {
-					info!("{user}'s credential no longer verifies, closing {address}");
+				// we are about to keep, and a revoked one must not be kept — nor
+				// one held against a pen that left.
+				if let Some(why) = stale() {
+					info!("{user}'s {why}; closing {address}");
 					tx_socket.close().await.ok();
 					break;
 				}
@@ -687,7 +767,8 @@ mod tests {
 	use futures::channel::mpsc;
 	use tokio::{task::JoinHandle, time::timeout};
 
-	/// One live connection for `anna`, whose credential is `valid`.
+	/// One live connection for `anna`, whose credential is `valid`, on a
+	/// dataset whose pen has `moved` or not.
 	struct Live {
 		task: JoinHandle<()>,
 		/// What the wire would carry to the client.
@@ -698,7 +779,7 @@ mod tests {
 		_shutdown: watch::Sender<()>,
 	}
 
-	fn live(valid: Arc<AtomicBool>, ring: usize) -> Live {
+	fn live(valid: Arc<AtomicBool>, moved: Arc<AtomicBool>, ring: usize) -> Live {
 		let (tx_resource, _) = broadcast::channel(ring);
 		let (_shutdown, rx_shutdown) = watch::channel(());
 		let (tx_wire, wire) = mpsc::unbounded();
@@ -715,6 +796,7 @@ mod tests {
 			tx_resource.clone(),
 			rx_shutdown,
 			opts,
+			PenWatch::from_fn(move || moved.load(Ordering::SeqCst)),
 			|_, _| Ok(None),
 		));
 		Live {
@@ -737,7 +819,7 @@ mod tests {
 	#[tokio::test(start_paused = true)]
 	async fn a_chatty_socket_still_loses_its_revoked_credential_within_the_interval() {
 		let valid = Arc::new(AtomicBool::new(true));
-		let mut live = live(valid.clone(), 128);
+		let mut live = live(valid.clone(), Arc::new(AtomicBool::new(false)), 128);
 
 		// The chatter: a broadcast every five seconds, for as long as it takes.
 		let chatter = tokio::spawn({
@@ -787,7 +869,7 @@ mod tests {
 	#[tokio::test(start_paused = true)]
 	async fn a_close_the_socket_lagged_past_still_closes_it() {
 		let valid = Arc::new(AtomicBool::new(true));
-		let live = live(valid.clone(), 4);
+		let live = live(valid.clone(), Arc::new(AtomicBool::new(false)), 4);
 		// Let the loop subscribe and park before the burst.
 		time::sleep(Duration::from_millis(1)).await;
 
@@ -814,6 +896,47 @@ mod tests {
 		assert!(
 			lagged_at.elapsed() < Duration::from_secs(1),
 			"closed {:?} after the lag; the wire's word does not wait for the tick",
+			lagged_at.elapsed()
+		);
+	}
+
+	/// **A pen move the socket lagged past still closes it.**
+	///
+	/// A doc that takes this dataset's pen puts `close_all` on the fanout,
+	/// one message among the diffs; a socket that fell behind gets `Lagged`
+	/// and skips it — and the credential, which is what the lagged re-check
+	/// asked, is perfectly valid. That socket kept streaming against a
+	/// fenced owner. So the re-check asks about the pen too, and the answer
+	/// is "on the doc's word", not "at the next tick" (FED-4c).
+	#[tokio::test(start_paused = true)]
+	async fn a_pen_move_the_socket_lagged_past_still_closes_it() {
+		let valid = Arc::new(AtomicBool::new(true));
+		let moved = Arc::new(AtomicBool::new(false));
+		let live = live(valid, moved.clone(), 4);
+		time::sleep(Duration::from_millis(1)).await;
+
+		// The doc lands: the pen moves, the close goes on the fanout, and the
+		// box is chatty enough to push it out of the ring first.
+		moved.store(true, Ordering::SeqCst);
+		live
+			.tx_resource
+			.send(ResourceMessage {
+				close_all: true,
+				..ResourceMessage::from(format!("{PEN_MOVED}/lusab/chunk").as_str())
+			})
+			.unwrap();
+		for _ in 0..8 {
+			live.tx_resource.send("chunks".into()).unwrap();
+		}
+
+		let lagged_at = time::Instant::now();
+		timeout(Duration::from_secs(5), live.task)
+			.await
+			.expect("the pen move the socket lagged past never closed it")
+			.unwrap();
+		assert!(
+			lagged_at.elapsed() < Duration::from_secs(1),
+			"closed {:?} after the lag; the doc's word does not wait for the tick",
 			lagged_at.elapsed()
 		);
 	}

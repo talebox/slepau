@@ -327,16 +327,17 @@ pub async fn post_flip(
 	ip: ClientIp,
 	Json(v): Json<FlipSet>,
 ) -> Result<Json<FlipPlan>, Refused> {
-	let plan = ceremony.flip(&v.dataset, &v.to, v.dead, v.dry_run)?;
+	let plan = ceremony.flip(&v.dataset, &v.to, v.dead, v.dry_run).await?;
 	if plan.signed {
 		info!(
-			"'{}' flipped {} \u{2192} {} by {}{} \u{2014} placement doc epoch {}",
+			"'{}' flipped {} \u{2192} {} by {}{} \u{2014} placement doc epoch {}; {}",
 			plan.dataset,
 			plan.from,
 			plan.to,
 			user_claims.user,
 			if plan.dead { " (death attested)" } else { "" },
-			plan.epoch
+			plan.epoch,
+			plan.fenced
 		);
 		log_actor("auth_fed_flip", ip.0, &user_claims.user);
 	}

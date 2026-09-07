@@ -717,7 +717,7 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 	let mut beacon = Beacon::now(&b.name, 1, 0);
 	beacon.heads.insert(still.clone(), 2);
 	beacon.heads.insert(moved.clone(), 4);
-	let answer = na.heard(&beacon);
+	let answer = na.heard(&b.name, &beacon);
 	let sent: Vec<&str> = answer
 		.iter()
 		.filter_map(|m| match m {
@@ -732,7 +732,7 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 	current.heads.insert(moved, 9);
 	current.heads.insert(still, 2);
 	assert!(
-		na.heard(&current)
+		na.heard(&b.name, &current)
 			.iter()
 			.all(|m| !matches!(m, Wire::Head(_))),
 		"a quiet minute costs nothing, which is why this is not a replay"
@@ -1785,6 +1785,45 @@ async fn a_doc_that_moves_a_pen_closes_that_datasets_sessions() {
 	);
 }
 
+/// **A doc that reached the disk from another process is a delivery too.**
+///
+/// `talebox doc sign` — and a checkout on a box whose node wasn't up to be
+/// nudged — writes the doc beside the pool, and the beacon loop re-reads
+/// it. That re-read used to enroll and nothing else: a pen that moved on
+/// disk left every session open against a fenced owner, and nothing was
+/// demoted (FED-4a).
+#[tokio::test]
+async fn a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it() {
+	let p = plane();
+	let (mut a, mut b) = (Box_::new("reread_a"), Box_::new("reread_b"));
+	let e1 = doc_of(&a, &b, 1, None);
+	let na = a.open(&e1);
+	b.open(&e1);
+	let mine = format!("{}/chunk", a.name);
+	let mut clients = p.chunk.subscribe();
+
+	// Another process writes epoch 2 beside a's pool — a second `Fed` on
+	// the same directory, which is exactly what the CLI is.
+	let other = Fed::open(&a.pool_root(), RootKey::from_bytes(ROOT).public()).unwrap();
+	other
+		.accept(&doc_owning(&a, &b, 2, None, &mine, &b.name))
+		.unwrap();
+	assert_eq!(na.doc().unwrap().doc_epoch, 1, "the node hasn't looked yet");
+
+	na.reread_doc();
+	assert_eq!(na.fed.seen_epoch(), 2, "and now it has");
+	assert!(
+		closed(&mut clients, &format!("{PEN_MOVED}/{mine}"), 500).await,
+		"the pen moved on disk and nobody's socket was dropped \u{2014} a re-read \
+		 that only enrolls leaves every app writing at a fenced owner"
+	);
+	assert_eq!(
+		na.demotions().len(),
+		1,
+		"and the pen this box lost is on its ledger, as it would be off the wire"
+	);
+}
+
 /// The other direction. A node *gaining* a pen has been serving reads of
 /// that dataset as a fenced replica; its clients have to come back and find
 /// out they may write now.
@@ -2196,3 +2235,6 @@ mod conn_blind;
 // fresh dial beside a link that went quiet, and what a dialed socket wears
 // so the kernel finds a black hole in seconds.
 mod transport;
+// Who said that: a checkout's confirmation comes from the owner it named, and
+// a beacon is filed under the name the handshake proved (FED-3, FED-5).
+mod identity;

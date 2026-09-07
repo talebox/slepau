@@ -52,7 +52,10 @@ use std::{
 
 use axum::{Json, response::IntoResponse};
 use common::{
-	federation::{CAP_MEMBER, CAP_ROOT, Doc, Fed, NodeEntry, Pin, SignedDoc, Tier},
+	federation::{
+		CAP_MEMBER, CAP_ROOT, DOC_FORMAT, Doc, Fed, NodeEntry, Pin, SignedDoc, Tier,
+	},
+	gossip::Gossip,
 	utils::DbError,
 	wire::WireHandle,
 };
@@ -166,6 +169,11 @@ pub struct Ceremony {
 	/// liveness is a fact about right now and a value carried here would be
 	/// a fact about process start.
 	live: Option<BTreeSet<String>>,
+	/// The node that hands a doc to the box losing a pen and waits for its
+	/// word, pinned for a test. Production asks the plane's
+	/// ([`common::node::Plane::gossip`]) at every flip — the very node whose
+	/// `take_doc` a doc off the wire goes through.
+	fencer: Option<Arc<dyn Gossip>>,
 }
 
 impl Ceremony {
@@ -209,6 +217,7 @@ impl Ceremony {
 				unfederated: String::new(),
 				wire: WireHandle::new(),
 				live: None,
+				fencer: None,
 			},
 			Err(err) => Self::none(format!("The placement doc here doesn't read: {err}")),
 		}
@@ -221,6 +230,7 @@ impl Ceremony {
 			unfederated: why.into(),
 			wire: WireHandle::new(),
 			live: None,
+			fencer: None,
 		}
 	}
 
@@ -238,6 +248,13 @@ impl Ceremony {
 	/// flip does with it rather than about where it comes from.
 	pub fn with_live(mut self, live: BTreeSet<String>) -> Self {
 		self.live = Some(live);
+		self
+	}
+
+	/// Pins the node that fences a flip's old owner, for the tests that are
+	/// about what a flip does with its word rather than about the dial.
+	pub fn with_fencer(mut self, fencer: Arc<dyn Gossip>) -> Self {
+		self.fencer = Some(fencer);
 		self
 	}
 
@@ -455,7 +472,19 @@ impl Ceremony {
 	/// `dry_run` answers "what would this do" without signing, which is what
 	/// the screen shows before the button is live. Same code path, so the
 	/// preview and the act cannot drift.
-	pub fn flip(
+	///
+	/// **The order is the ceremony**, and it reads backwards from every
+	/// other click here on purpose. [`Fed::sign`] signs *and accepts*,
+	/// which is right for a join or a pin — the box fences itself by its
+	/// own signature — and wrong for a flip: a doc the old owner never read
+	/// must leave no trace, or the next push hands the peers a pen move
+	/// nobody confirmed. So epoch+1 is minted by hand, carried to the node
+	/// losing the pen through [`Gossip::fence_owner`], and accepted here —
+	/// and so pushed to everybody else, the new owner included — only once
+	/// that node has said it read it. Before FED-4b the signed doc went out
+	/// as a broadcast the wire is allowed to drop, and the new owner opened
+	/// on it whether or not the old one ever saw it.
+	pub async fn flip(
 		&self,
 		dataset: &str,
 		to: &str,
@@ -544,11 +573,57 @@ impl Ceremony {
 			entry.owner = to.to_owned();
 		}
 
-		let epoch = if dry_run {
-			doc.doc_epoch
-		} else {
-			self.sign(&next)?
+		if dry_run {
+			return Ok(FlipPlan {
+				dataset: dataset.to_owned(),
+				from,
+				to: to.to_owned(),
+				returning,
+				deliverable,
+				dead,
+				signed: false,
+				epoch: doc.doc_epoch,
+				fenced: String::new(),
+			});
+		}
+
+		// `Fed::sign`'s prelude, by hand, because this one must not accept
+		// what it signs until the fence lands.
+		let fed = self.fed()?;
+		let key = self.root_key()?;
+		next.format = DOC_FORMAT;
+		next.doc_epoch = fed.seen_epoch() + 1;
+		let signed = SignedDoc::sign(&key, &next)?;
+
+		let fenced = match self.fence(&from, &next, &signed).await {
+			Ok(word) => word,
+			Err(why) if dead => format!(
+				"'{from}' never confirmed ({why}); taken on a human's word that it is dead"
+			),
+			Err(why) => {
+				// Nothing was written and nothing is kept: `signed` goes out of
+				// scope here, `fed` was never told about it, and the doc on disk
+				// is the one that was in force when this request started.
+				return Err(
+					Refused::new(
+						"the flip",
+						format!(
+							"'{from}' never confirmed the doc that takes its pen \u{2014} {why}. \
+							 Nothing was signed into force."
+						),
+					)
+					.hint(
+						"A flip the old owner never reads is two pens on one page. Bring \
+						 it back and try again, or attest that the box is dead \u{2014} flipping \
+						 away from a corpse can't split a brain that isn't there.",
+					),
+				);
+			},
 		};
+		// The old owner has read it, or was attested dead: it takes force
+		// here, and everybody else — the new owner included — hears it now.
+		fed.accept(&signed)?;
+		self.wire.push_doc(signed);
 		Ok(FlipPlan {
 			dataset: dataset.to_owned(),
 			from,
@@ -556,9 +631,36 @@ impl Ceremony {
 			returning,
 			deliverable,
 			dead,
-			signed: !dry_run,
-			epoch,
+			signed: true,
+			epoch: next.doc_epoch,
+			fenced,
 		})
+	}
+
+	/// **The fence, as the old owner's own word.** Through the node this
+	/// box has — the plane's, or one pinned for a test — which dials a peer
+	/// and waits for it to beacon the new epoch back, and takes the doc
+	/// in-process when the old owner is this very box. Without a node at
+	/// all (the standalone `auth` binary, a test with nothing pinned) this
+	/// box's own doc is the one in force here, so accepting it fences this
+	/// box; anybody else cannot be told, and the answer says so.
+	async fn fence(
+		&self,
+		from: &str,
+		doc: &Doc,
+		signed: &SignedDoc,
+	) -> Result<String, String> {
+		let fencer = self
+			.fencer
+			.clone()
+			.or_else(|| common::node::Plane::current().and_then(common::node::Plane::gossip));
+		match fencer {
+			Some(node) => node.fence_owner(from, doc, signed).await,
+			None if self.me().as_deref() == Some(from) => Ok(format!(
+				"'{from}' is this box \u{2014} accepting the doc here fences it"
+			)),
+			None => Err("this box has no node to hand the doc over with".into()),
+		}
 	}
 
 	/// **Can the new doc reach the node losing the pen?**
@@ -591,7 +693,7 @@ impl Ceremony {
 			return Deliverable {
 				ok: true,
 				why: format!(
-					"'{from}' is this box. Signing fences it here, before this page \
+					"'{from}' is this box. The node here takes the doc before this page \
 					 reloads."
 				),
 			};
@@ -1228,6 +1330,10 @@ pub struct FlipPlan {
 	/// `false` for a dry run: nothing was signed.
 	pub signed: bool,
 	pub epoch: u64,
+	/// What the node losing the pen said before this doc took force — its
+	/// own sentence about the epoch it ended up on, or, under `dead`, why
+	/// there was none. Empty on a dry run.
+	pub fenced: String,
 }
 
 /// What a hand-over would do, or did — including the half it can't do.

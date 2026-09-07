@@ -274,7 +274,6 @@ pub async fn conversion_service(
 						{
 							let mut db = db.write().unwrap();
 							task = db.task_queue.iter().position(|v| v._ref == _ref).and_then(|p| db.task_queue.remove(p));
-							send_tasks(&db);
 						}
 
 						// The artifact's fate: onto its record, or off the disk. A
@@ -313,6 +312,11 @@ pub async fn conversion_service(
 						for path in stale {
 							tokio::fs::remove_file(path).await.ok();
 						}
+						// The count goes out *after* the file work, like the
+						// callbacks do: anyone acting on "that build is done" —
+						// a waiter, a listing, a test — finds the disk already
+						// settled, by construction rather than by timing
+						send_tasks(&db.read().unwrap());
 						if let Some(task) = task {
 							// Notify
 							for callback in task.callbacks {

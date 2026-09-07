@@ -11,6 +11,7 @@ import { reads_label,
 	heard_excerpt,
 	heard_rows,
 	HEARD_EXCERPT,
+	filing_line,
 } from "./librarian.js"
 
 test("the librarian's hits become a unique id list, rank kept", () => {
@@ -82,4 +83,23 @@ test("a transcript's excerpt ends at a word and the whole fits when short", () =
 	assert.equal(heard_rows(""), 4)
 	assert.equal(heard_rows("x".repeat(600)), 10)
 	assert.equal(heard_rows("x".repeat(6000)), 14)
+})
+
+test("the filing line says what is searchable, and stays quiet when there's nothing to say", () => {
+	// A box with no librarian answers nothing; one with an empty one holds
+	// nothing worth a line. Neither may grow a strip.
+	assert.equal(filing_line(undefined), null)
+	assert.equal(filing_line({}), null)
+	assert.equal(filing_line({ facts: 0 }), null)
+
+	// Working: the count is the progress, and it reads as unfinished.
+	assert.equal(filing_line({ facts: 640 }), "Librarian: 640 filed so far…")
+	// Thousands are grouped — this is the one number a person reads.
+	assert.match(filing_line({ facts: 1027 }), /1,027 filed so far/)
+
+	// Settled: the same count, and the answer to the actual question.
+	assert.equal(
+		filing_line({ facts: 1027 }, { settled: true }),
+		"Librarian: 1,027 filed. Everything's searchable.",
+	)
 })

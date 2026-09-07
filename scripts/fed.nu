@@ -32,7 +32,7 @@
 # | `K_NODE` | **per node** | the node key **signs heads** and proves the box on the wire; two nodes sharing one are one node with two addresses, and `Doc::check` refuses the doc outright |
 # | `POOL_HOUSEHOLD` | **per node** | the unit `spread` counts — same household and `copies:2 × households` can never be satisfied |
 # | `TALEBOX_STAGE` | **the Pi's alone** | shared-stage mode is one box's local posture, not a `caps` the doc grants; on a household it would set `Pen::Stage` and stop it sealing its own notes |
-# | `REVOKED_PATH` / `DEVICES_PATH` / `POCKET_DIR` | **per node** | auth's projections and the gossip spool — what a *box* knows about devices and revocations. Shared, the file would carry what the wire is supposed to, and the lane would pass with the gossip broken; at the `keys/` defaults it also overwrites the dev lane's own registry |
+# | `REVOKED_PATH` / `DEVICES_PATH` / `PUSH_PATH` / `POCKET_DIR` | **per node** | auth's projections and the gossip spool — what a *box* knows about devices and revocations. Shared, the file would carry what the wire is supposed to, and the lane would pass with the gossip broken; at the `keys/` defaults it also overwrites the dev lane's own registry |
 #
 # Getting that table wrong is the one bug this lane can't detect for you, so
 # it is written down rather than implied by the code below.
@@ -207,6 +207,7 @@ export def fed_env [t: string, node: string, name?: string]: nothing -> record {
 		REVOKED_PATH: $"($home)/revoked.json"
 		REVOKED_CARRY_PATH: $"($home)/revoked.carry.json"
 		DEVICES_PATH: $"($home)/devices.json"
+		PUSH_PATH: $"($home)/push.json"
 		POCKET_DIR: $"($home)/pocket"
 		POOL_FOLDER: $"($home)/pool"
 		POOL_HOUSEHOLD: $node

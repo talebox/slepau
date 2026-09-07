@@ -62,6 +62,7 @@ def stack_keys [t: string]: nothing -> record {
 		REVOKED_PATH: $"($t)/revoked.json"
 		REVOKED_CARRY_PATH: $"($t)/revoked.carry.json"
 		DEVICES_PATH: $"($t)/devices.json"
+		PUSH_PATH: $"($t)/push.json"
 		# Unset, the default is a bare relative `pocket`, and the dev shell's
 		# own `.tmp/pocket` would be inherited.
 		POCKET_DIR: $"($t)/pocket"

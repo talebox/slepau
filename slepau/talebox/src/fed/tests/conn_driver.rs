@@ -88,6 +88,8 @@ pub(crate) fn bootstrap() {
 		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("PUSH_PATH", dir.join("push.json")) };
 		common::test_env::log_db();
 	});
 }

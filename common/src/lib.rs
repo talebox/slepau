@@ -12,6 +12,7 @@ pub mod http;
 pub mod init;
 pub mod node;
 pub mod proquint;
+pub mod push;
 pub mod samn;
 pub mod socket;
 pub mod sonnerie;

@@ -49,6 +49,9 @@ chrono.workspace = true
 redb.workspace = true
 postcard = "1.0.8"
 base64.workspace = true
+# The pusher's one outbound call (`common::push`): an empty POST to a
+# distributor the device chose. Already in the tree through lanli and tavla.
+reqwest.workspace = true
 
 # `test-util` is `start_paused` for the socket loop's revocation pins (the
 # same deal `client` makes for conn's stall/flap pins): a twenty-second

@@ -750,10 +750,10 @@ fn a_crash_loop_inside_the_window_rolls_back_and_the_poison_holds() {
 	assert_eq!(boots.attempts.len(), 1);
 	assert_eq!(boots.recent(BOOT_GRACE_SECS, now), 1);
 
-	// Boot state that cannot be read is reset, never fatal: the file that
-	// exists to stop a node wedging must not be the thing that wedges it.
+	// Boot state that cannot be read is an error, never a fresh start: this
+	// file is what remembers a poisoned build (POOL-7).
 	fs::write(updater.boots_path(), b"{not json").unwrap();
-	assert_eq!(updater.boots(), Boots::fresh());
+	assert!(updater.read_boots().is_err());
 }
 
 /// Acceptance item 2, end to end and for real: *"the stable head moves →
@@ -1922,4 +1922,104 @@ fn a_flip_refuses_what_it_cannot_make_true() {
 	assert!(updater.promote("0.1.0").is_err());
 	fs::remove_file(&flip).unwrap();
 	assert_eq!(updater.heal().unwrap(), None);
+}
+
+/// **A torn boot state is an error, never a fresh start.** This file is
+/// what remembers a build that crash-looped here; reading a torn one as
+/// fresh forgot the poison, and the same build was stageable again without
+/// `--force` (POOL-7). Now nothing reads past it and nothing resets it —
+/// a human decides, with the bytes still there to decide from.
+#[test]
+fn a_torn_boot_state_never_makes_a_poisoned_build_stageable() {
+	let (pool, dir) = pool("torn_boots");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &dir, "0.2.0", &program(41, 20_000)).unwrap();
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	fs::create_dir_all(updater.dir()).unwrap();
+	let poisoned = Boots {
+		version: "0.1.0".into(),
+		poisoned: vec!["0.2.0".into()],
+		..Boots::fresh()
+	};
+	poisoned.write(&updater.boots_path()).unwrap();
+	let err = channel.stage(&updater, &Want::default()).unwrap_err();
+	assert!(err.to_string().contains("poisoned"), "{err}");
+
+	for torn in [
+		&b"{\"version\": \"0.1.0\", \"poisoned\": [\"0.2"[..],
+		b"",
+		b"not json at all",
+	] {
+		fs::write(updater.boots_path(), torn).unwrap();
+		assert!(
+			updater.read_boots().is_err(),
+			"torn boot state is an error, not a fresh start"
+		);
+		let err = channel.stage(&updater, &Want::default()).unwrap_err();
+		assert!(matches!(err, PoolError::Format(_)), "{err}");
+		assert!(
+			!updater.next().exists(),
+			"nothing is staged over a boot state nobody can read"
+		);
+		assert!(updater.mark_started("0.1.0").is_err());
+		assert!(updater.should_roll_back().is_none());
+		assert_eq!(
+			fs::read(updater.boots_path()).unwrap(),
+			torn,
+			"and nothing reset it: the bytes are still there to decide from"
+		);
+	}
+
+	// Readable again, the poison is exactly where it was
+	poisoned.write(&updater.boots_path()).unwrap();
+	let err = channel.stage(&updater, &Want::default()).unwrap_err();
+	assert!(err.to_string().contains("poisoned"), "{err}");
+}
+
+/// **Two hands on one flip.** The CLI beside the running node, or a
+/// supervisor and its update tick: a flip is one process's at a time, so
+/// the other finds it done and is told — never a journal it "finishes"
+/// while the first is still writing it (POOL-7).
+#[test]
+fn two_updaters_over_one_folder_never_both_flip() {
+	let (pool, dir) = pool("two_flips");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let (old, new) = (program(43, 20_000), program(47, 21_000));
+	publish_one(&channel, &key, &dir, "0.2.0", &new).unwrap();
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	fs::create_dir_all(updater.dir()).unwrap();
+
+	for round in 0..8 {
+		fs::write(updater.current(), &old).unwrap();
+		fs::remove_file(updater.previous()).ok();
+		Boots {
+			version: "0.1.0".into(),
+			..Boots::fresh()
+		}
+		.write(&updater.boots_path())
+		.unwrap();
+		channel.stage(&updater, &Want::default()).unwrap();
+
+		let (a, b) = std::thread::scope(|s| {
+			let a = s.spawn(|| Updater::at(dir.join("bin"), "talebox").promote("0.2.0"));
+			let b = s.spawn(|| Updater::at(dir.join("bin"), "talebox").promote("0.2.0"));
+			(a.join().unwrap(), b.join().unwrap())
+		});
+		assert_eq!(
+			a.is_ok() as u8 + b.is_ok() as u8,
+			1,
+			"round {round}: exactly one flip — {a:?} / {b:?}"
+		);
+		assert_eq!(fs::read(updater.current()).unwrap(), new);
+		assert_eq!(fs::read(updater.previous()).unwrap(), old);
+		let boots = updater.read_boots().unwrap();
+		assert_eq!(
+			(boots.version.as_str(), boots.previous.as_deref()),
+			("0.2.0", Some("0.1.0"))
+		);
+		assert!(!updater.next().exists());
+		assert!(!updater.dir().join("talebox.flip.json").exists());
+	}
 }

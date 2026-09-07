@@ -199,12 +199,18 @@ pub struct GcResult {
 	/// say so out loud. Once one has sat unresolvable for a whole grace
 	/// window it is forgotten, and counts in `heads_dropped` too.
 	pub unresolvable: usize,
+	/// Owner heads on disk this box couldn't believe — bad bytes, a bad
+	/// signature, a key nothing ever enrolled. Each one is a snapshot whose
+	/// blobs the mark can't reach, so the first of them holds every
+	/// deletion ([`GcSkipped::UnbelievableHead`]) until a human puts the
+	/// file right or takes it away (POOL-5).
+	pub unbelievable: usize,
 	/// `Some` means nothing was deleted and why.
 	pub skipped: Option<GcSkipped>,
 }
 
-/// Why a GC pass deleted nothing. Two gates, one behaviour: marking still
-/// runs, deletion waits.
+/// Why a GC pass deleted nothing. Three gates, one behaviour: marking
+/// still runs, deletion waits.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub enum GcSkipped {
 	/// The freshness gate, sharp edge #2: deletion runs only while *every*
@@ -220,9 +226,20 @@ pub enum GcSkipped {
 	},
 	/// The boot-order fence: a placement doc sits on disk
 	/// ([`crate::FED_DOC_FILE`]) and nothing has applied it to this handle
-	/// yet ([`crate::Pool::enroll`]), so every peer's head would read as a
-	/// stranger's and the sweep would reap what those heads still reach.
+	/// yet ([`crate::Pool::enroll`]). A peer's head this box hasn't been
+	/// told to believe would hold the sweep anyway ([`Self::UnbelievableHead`]);
+	/// this says the real reason first.
 	DocUnapplied,
+	/// An owner head file this box can't believe: it parses as no head, or
+	/// its signature doesn't verify against any key that was ever enrolled
+	/// here. Its blobs can't be marked, so nothing may be swept — the
+	/// strict twin of the mark's refusal on a manifest it can't read, and
+	/// the opposite of quietly forfeiting the snapshot (POOL-5).
+	UnbelievableHead {
+		dataset: String,
+		seq: u64,
+		why: String,
+	},
 }
 
 impl fmt::Display for GcSkipped {
@@ -245,6 +262,11 @@ impl fmt::Display for GcSkipped {
 				"skipped, the placement doc hasn't been applied yet — heads its \
 				 peers signed would read as strangers', so nothing is deleted until \
 				 it is"
+			),
+			Self::UnbelievableHead { dataset, seq, why } => write!(
+				f,
+				"skipped, can't believe heads/{dataset}/{seq:020}.json ({why}) — \
+				 nothing is deleted until it's put right or taken away"
 			),
 		}
 	}
@@ -327,9 +349,11 @@ pub struct HealLedger {
 impl HealLedger {
 	/// Reads the ledger, or an empty one.
 	///
-	/// A ledger that won't parse is discarded rather than fatal, exactly
-	/// like [`crate::release::Boots`]: the file whose job is to *delay*
-	/// repairs must not be the file that stops a pool maintaining itself.
+	/// A ledger that won't parse is discarded rather than fatal — unlike the
+	/// boot state ([`crate::release::Boots::read`]), which remembers poisoned
+	/// builds and refuses. This file only *delays* repairs: losing it costs
+	/// one window, and the file whose job is to delay must not be the one
+	/// that stops a pool maintaining itself.
 	pub fn read(path: &Path) -> Self {
 		let Ok(text) = fs::read(path) else {
 			return Self::default();

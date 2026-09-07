@@ -718,3 +718,114 @@ fn a_partition_blocks_the_sweep_but_not_the_marking() {
 	assert!(!pool.store().has(&orphan));
 	assert_eq!(pool.restore("chunk").unwrap(), data);
 }
+
+/// A wire that answers "held" for everything but `short`, and holds every
+/// pass at `gate` on its first question — so two passes are provably
+/// mid-flight together, both past the point where they read the ledger.
+/// A `before_place` gate delays this pass's one repair until the other
+/// pass has finished and written.
+struct Rendezvous {
+	short: Address,
+	gate: Arc<std::sync::Barrier>,
+	asked: std::sync::atomic::AtomicBool,
+	before_place: Option<Arc<std::sync::Barrier>>,
+}
+
+impl Placer for Rendezvous {
+	fn place(&self, _address: &Address, _node: &Node) -> PoolResult<bool> {
+		if let Some(gate) = &self.before_place {
+			gate.wait();
+		}
+		Ok(true)
+	}
+	fn holds(&self, address: &Address, _node: &Node) -> PoolResult<bool> {
+		if !self.asked.swap(true, Ordering::SeqCst) {
+			self.gate.wait();
+		}
+		Ok(*address != self.short)
+	}
+}
+
+/// **Two passes finishing together lose no sighting.** The ledger was a
+/// whole-file read at the start of a pass and a whole-file write at the
+/// end: the CLI's heal beside the daemon's — or a budgeted pass beside a
+/// full one — wrote its older view over the other's sighting, and the
+/// hysteresis window restarted for a blob that had been short all along
+/// (POOL-7). The write folds in what landed since the read, under the
+/// pool's lock.
+#[test]
+fn two_heal_passes_finishing_together_lose_no_sighting() {
+	let dir = crate::tests::TmpDir::new("pool", "heal_race");
+	let (family, node_path) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let open = || Pool::open_at(dir.join("pool"), &family, &node_path).unwrap();
+	let pool = open();
+	let (head, _) = pool
+		.snapshot("chunk", &dbish(20_000, 139), &Budget::unlimited())
+		.unwrap();
+	let mut blobs = pool.blobs_of(&head).unwrap();
+	blobs.sort();
+	let (first, last) = (blobs[0], *blobs.last().unwrap());
+	assert_ne!(first, last);
+	let remote = Node::new([9u8; 32], "north");
+	let nodes = [pool.self_node(), remote];
+	let policy = Policy {
+		copies: 2,
+		spread: Spread::Nodes,
+		..Default::default()
+	};
+
+	let started = Arc::new(std::sync::Barrier::new(2));
+	let a_done = Arc::new(std::sync::Barrier::new(2));
+	// A: a full pass that finds the last blob short and writes it down
+	let a = pool.with_placer(Arc::new(Rendezvous {
+		short: last,
+		gate: started.clone(),
+		asked: Default::default(),
+		before_place: None,
+	}));
+	// B: a budgeted pass that repairs the first blob and stops, writing its
+	// ledger — read before A wrote — after A is done
+	let b = open().with_placer(Arc::new(Rendezvous {
+		short: first,
+		gate: started.clone(),
+		asked: Default::default(),
+		before_place: Some(a_done.clone()),
+	}));
+
+	let (ra, rb) = std::thread::scope(|s| {
+		let ra = s.spawn(|| {
+			let r = a
+				.heal(&policy, &nodes, &HealOpts {
+					missing_for_secs: 60 * 60,
+					budget: Budget::unlimited(),
+				})
+				.unwrap();
+			a_done.wait();
+			r
+		});
+		let rb = s.spawn(|| {
+			b.heal(&policy, &nodes, &HealOpts {
+				missing_for_secs: 0,
+				budget: Budget {
+					max_new_blobs: Some(1),
+					..Default::default()
+				},
+			})
+			.unwrap()
+		});
+		(ra.join().unwrap(), rb.join().unwrap())
+	});
+	assert_eq!((ra.short, ra.deferred), (1, 1), "A saw the last blob short");
+	assert!(
+		rb.budget_exhausted && rb.repaired == 1,
+		"B repaired one and stopped"
+	);
+
+	let ledger = HealLedger::read(&a.heal_ledger_path());
+	assert!(
+		ledger.since.contains_key(&last),
+		"A's sighting survives B's write: {:?}",
+		ledger.since.keys().collect::<Vec<_>>()
+	);
+	assert!(!ledger.since.contains_key(&first), "B's repair stands");
+}

@@ -6,7 +6,7 @@ use std::{
 	path::{Path, PathBuf},
 	process,
 	sync::atomic::{AtomicU64, Ordering},
-	time::SystemTime,
+	time::{SystemTime, UNIX_EPOCH},
 };
 
 use log::warn;
@@ -59,13 +59,7 @@ impl Store {
 	/// When the blob was written, as seconds since the UNIX epoch. The sweep
 	/// uses it to leave a snapshot that is still in flight alone.
 	pub fn modified_secs(&self, address: &Address) -> Option<u64> {
-		fs::metadata(self.path_of(address))
-			.ok()?
-			.modified()
-			.ok()?
-			.duration_since(std::time::UNIX_EPOCH)
-			.ok()
-			.map(|d| d.as_secs())
+		modified_secs_of(&fs::metadata(self.path_of(address)).ok()?)
 	}
 
 	/// Writes `bytes` under `blake3(bytes)`, returning the address.
@@ -81,17 +75,52 @@ impl Store {
 		if path.is_file() {
 			// A dedup hit still refreshes the clock: the sweep's "young blob"
 			// gate reads mtime, and a blob a snapshot just re-referenced must
-			// not look abandoned to a gc racing that snapshot.
-			fs::File::options()
-				.append(true)
-				.open(&path)
-				.and_then(|f| f.set_modified(SystemTime::now()))
-				.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
-			return Ok(address);
+			// not look abandoned to a gc racing that snapshot. Under the lock
+			// the sweep deletes under ([`Store::delete_if_abandoned`]), so the
+			// touch can't land between the sweep's look and its delete
+			// (POOL-8). Gone by the time the lock is ours is a sweep that got
+			// there first, and the bytes are simply written again below.
+			let _hold = DirLock::take(&self.root)?;
+			match fs::File::options().append(true).open(&path) {
+				Ok(file) => {
+					file
+						.set_modified(SystemTime::now())
+						.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+					return Ok(address);
+				},
+				Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+				Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
+			}
 		}
 		mkdir(path.parent().expect("blob path has a parent"))?;
 		persist(&part_of(&path), &path, bytes, None)?;
 		Ok(address)
+	}
+
+	/// Deletes `address` if it is still older than `grace_secs` at `now` —
+	/// the sweep's second look, under the lock a [`Store::put`] touch takes,
+	/// so a blob a snapshot re-referenced between the first look and this
+	/// one is young here and stays (POOL-8). `Some(bytes)` when it went. A
+	/// clock that can't be read is young, exactly as on the first look: an
+	/// I/O hiccup raises the bar for deletion, never lowers it.
+	pub fn delete_if_abandoned(
+		&self,
+		address: &Address,
+		now: u64,
+		grace_secs: u64,
+	) -> PoolResult<Option<u64>> {
+		let path = self.path_of(address);
+		let _hold = DirLock::take(&self.root)?;
+		let Ok(meta) = fs::metadata(&path) else {
+			return Ok(None);
+		};
+		let young =
+			modified_secs_of(&meta).is_none_or(|secs| now.saturating_sub(secs) < grace_secs);
+		if young {
+			return Ok(None);
+		}
+		remove_ok(&path)?;
+		Ok(Some(meta.len()))
 	}
 
 	/// Reads a blob and re-hashes it before handing it back — a corrupt blob
@@ -155,24 +184,40 @@ impl Store {
 	}
 
 	/// Reaps `.part` leftovers from a crash. Cheap; call it at pool open.
-	///
-	/// Only parts old enough ([`PART_STALE_SECS`]) that no live writer can
-	/// still own them: a CLI opening the pool beside the running service
-	/// must not reap a seal in flight and error its rename.
-	pub fn sweep_partials(&self) -> PoolResult<usize> {
-		let mut swept = 0;
-		for a in read_dir(&self.root)? {
-			for b in read_dir(&a)? {
-				for blob in read_dir(&b)? {
-					if blob.extension().is_some_and(|e| e == "part") && is_stale(&blob) {
-						fs::remove_file(&blob).ok();
-						swept += 1;
-					}
-				}
+	pub fn sweep_partials(&self) -> PoolResult<usize> { sweep_partials_in(&self.root, 2) }
+}
+
+fn modified_secs_of(meta: &fs::Metadata) -> Option<u64> {
+	meta
+		.modified()
+		.ok()?
+		.duration_since(UNIX_EPOCH)
+		.ok()
+		.map(|d| d.as_secs())
+}
+
+/// Reaps stale `.part` leftovers in `dir` and `depth` levels of folders
+/// below it. Every atomic write in the crate leaves one when it dies
+/// mid-flight — a blob, a head, a small ledger — so the pool sweeps its
+/// whole folder at open ([`crate::Pool::open_at`]); `keys/` is not the
+/// pool's folder and is left alone.
+///
+/// Only parts old enough ([`PART_STALE_SECS`]) that no live writer can
+/// still own them: a CLI opening the pool beside the running service
+/// must not reap a seal in flight and error its rename.
+pub(crate) fn sweep_partials_in(dir: &Path, depth: usize) -> PoolResult<usize> {
+	let mut swept = 0;
+	for path in read_dir(dir)? {
+		if path.is_dir() {
+			if depth > 0 {
+				swept += sweep_partials_in(&path, depth - 1)?;
 			}
+		} else if path.extension().is_some_and(|e| e == "part") && is_stale(&path) {
+			fs::remove_file(&path).ok();
+			swept += 1;
 		}
-		Ok(swept)
 	}
+	Ok(swept)
 }
 
 fn is_stale(part: &Path) -> bool {
@@ -249,7 +294,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> PoolResult<()> {
 /// temp file for both of them: each truncated the other's bytes, one
 /// renamed a half-written file into place, and the other's rename found
 /// nothing to rename. Every writer gets its own; readers skip `*.part`.
-pub(crate) fn part_of(path: &Path) -> PathBuf {
+pub fn part_of(path: &Path) -> PathBuf {
 	let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
 	path.with_file_name(format!(
 		"{name}.{}-{}.part",
@@ -266,7 +311,23 @@ pub(crate) fn part_of(path: &Path) -> PathBuf {
 /// processes, which is the half an in-process mutex can't; the mutex is
 /// still taken first, because two threads sharing one process and one
 /// folder would otherwise pay an `open` per write to find each other.
-pub(crate) struct DirLock {
+///
+/// Three folders, three locks, each held for one short critical section
+/// and never across a wait on another:
+///
+/// - the **pool root** — a head write ([`crate::head::Heads`]), the heal
+///   ledger's fold ([`crate::Pool::heal`]), the enrolled record
+///   ([`crate::head::ENROLLED_FILE`]);
+/// - **`blobs/`** — a dedup touch in [`Store::put`] against the sweep's
+///   second look ([`Store::delete_if_abandoned`]), its own lock so a seal's
+///   thousands of touches never queue behind a head write;
+/// - the **binary's folder** — a flip and the boot state
+///   ([`crate::release::Updater`]);
+/// - **`fed/`** — the placement doc's room, by `common::federation`.
+///
+/// Per open file description means a second `open` in the *same* process
+/// blocks too, so a locked method never calls another locked one.
+pub struct DirLock {
 	/// Dropping the descriptor releases the lock; nothing reads it.
 	#[cfg(unix)]
 	_file: fs::File,

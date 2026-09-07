@@ -15,8 +15,27 @@ use crate::{
 	PoolError, PoolResult,
 	release::is_channel_dataset,
 	seal::{Address, read_key, write_key},
-	store::{DirLock, mkdir, read_dir, remove_ok, write_atomic},
+	store::{DirLock, mkdir, read_dir, remove_ok, sweep_partials_in, write_atomic},
 };
+
+/// `<pool>/enrolled.json` — every node key a placement doc ever enrolled
+/// here, kept on top of whatever doc is in force. What a head *on disk* is
+/// believed against ([`Heads::believed`]).
+///
+/// Accepting is exact — the doc in force and nothing else — so a key's
+/// heads can only have landed here while it was enrolled. Reading them back
+/// against the set in force alone made a doc that dropped a node unbelieve
+/// its whole history: the mark couldn't reach those blobs and the sweep took
+/// them (POOL-5). Remembering who was ever enrolled is the cheaper of the two
+/// honest fixes — one small file, no per-head record, no doc epochs in the
+/// pool — and honest for the same reason accept is exact.
+pub const ENROLLED_FILE: &str = "enrolled.json";
+
+/// The record at [`ENROLLED_FILE`]: hex node keys.
+#[derive(Serialize, Deserialize, Default)]
+struct Enrolled {
+	ever: Vec<String>,
+}
 
 /// Manifest layout version. A manifest from a newer pool is refused.
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -516,10 +535,11 @@ struct Owners {
 
 /// `<pool>/heads/<dataset>/` — one file per retained head plus `high.json`.
 ///
-/// `enrolled` is the set of keys every head here is verified against.
-/// Single-node that is the pool's own; the placement doc
-/// (`common::federation`) widens it to every enrolled node, and nothing
-/// else moved.
+/// `enrolled` is the set of keys a head is *accepted* under. Single-node
+/// that is the pool's own; the placement doc (`common::federation`) widens
+/// it to every enrolled node. A head already on disk is believed against
+/// that set plus everyone a doc ever enrolled here (`ever`), because history
+/// a node wrote while enrolled stands after the doc drops it.
 pub struct Heads {
 	root: PathBuf,
 	/// The pool folder — what the writer lock is taken on ([`DirLock`]),
@@ -532,6 +552,9 @@ pub struct Heads {
 	/// directory — and two `Heads` over one directory is two answers to
 	/// "whose heads do I trust".
 	enrolled: RwLock<Vec<[u8; 32]>>,
+	/// Every key a doc ever enrolled here, from [`ENROLLED_FILE`] and grown
+	/// on every enrollment. Read-side only; see [`Heads::believed`].
+	ever: RwLock<BTreeSet<[u8; 32]>>,
 	/// This box's own key, so [`Heads::accept`] can tell a head *we* signed
 	/// from a head the owner signed and sent us. Only the first kind is
 	/// this node publishing.
@@ -566,10 +589,12 @@ impl Heads {
 		let pool = root.into();
 		let root = pool.join("heads");
 		mkdir(&root)?;
+		let ever = Self::read_ever(&pool)?;
 		Ok(Self {
 			root,
 			pool,
 			enrolled: RwLock::new(vec![node]),
+			ever: RwLock::new(ever),
 			mine: node,
 			pen: RwLock::new(Pen::Held),
 			owners: RwLock::new(Owners::default()),
@@ -615,39 +640,127 @@ impl Heads {
 	/// doc delivery goes through [`Heads::enroll_exactly`] instead, because
 	/// a doc's word on who is enrolled includes who *isn't* anymore.
 	pub fn enroll(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
-		let Ok(mut enrolled) = self.enrolled.write() else {
-			return;
-		};
-		for key in keys {
-			if !enrolled.contains(&key) {
-				enrolled.push(key);
+		let keys: Vec<[u8; 32]> = keys.into_iter().collect();
+		if let Ok(mut enrolled) = self.enrolled.write() {
+			for key in &keys {
+				if !enrolled.contains(key) {
+					enrolled.push(*key);
+				}
 			}
 		}
+		self.remember(&keys);
 	}
 
 	/// The doc's word, replacing any earlier doc's: the enrolled set
 	/// becomes exactly `keys` plus this box's own key. A node the doc no
 	/// longer names loses its say from this moment — its fresh heads
-	/// bounce — while everything it published while enrolled stands
-	/// (nothing on disk is touched; a high-water never moves down).
+	/// bounce — while everything it published while enrolled stands:
+	/// nothing on disk is touched, a high-water never moves down, and its
+	/// heads are still believed, read and kept by the sweep, because the
+	/// key stays in [`ENROLLED_FILE`] for good.
 	///
 	/// The own key survives every doc on purpose: a mis-signed doc must
 	/// not lock a box out of reading its own history.
 	pub fn enroll_exactly(&self, keys: impl IntoIterator<Item = [u8; 32]>) {
-		let Ok(mut enrolled) = self.enrolled.write() else {
-			return;
-		};
-		let mut next = vec![self.mine];
-		for key in keys {
-			if !next.contains(&key) {
-				next.push(key);
+		let keys: Vec<[u8; 32]> = keys.into_iter().collect();
+		if let Ok(mut enrolled) = self.enrolled.write() {
+			let mut next = vec![self.mine];
+			for key in &keys {
+				if !next.contains(key) {
+					next.push(*key);
+				}
 			}
+			*enrolled = next;
 		}
-		*enrolled = next;
+		self.remember(&keys);
 	}
 
 	pub fn enrolled(&self) -> Vec<[u8; 32]> {
 		self.enrolled.read().map(|e| e.clone()).unwrap_or_default()
+	}
+
+	/// Every key a head on disk may be signed by: the set in force plus
+	/// every key a doc ever enrolled here. See [`ENROLLED_FILE`].
+	fn believed(&self) -> Vec<[u8; 32]> {
+		let mut out = self.enrolled();
+		if let Ok(ever) = self.ever.read() {
+			for key in ever.iter() {
+				if !out.contains(key) {
+					out.push(*key);
+				}
+			}
+		}
+		out
+	}
+
+	/// The record at [`ENROLLED_FILE`]: empty when there is none yet, an
+	/// error when there is one and it can't be read. Believing history is
+	/// what it is for, and a guess here is a stranger's head believed or an
+	/// owner's forfeited — so, like a key that won't read, it refuses.
+	fn read_ever(pool: &Path) -> PoolResult<BTreeSet<[u8; 32]>> {
+		let path = pool.join(ENROLLED_FILE);
+		let text = match fs::read_to_string(&path) {
+			Ok(text) => text,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
+		};
+		let bad = |why: String| {
+			PoolError::Format(format!(
+				"{path:?}: {why}. This file lists every node whose heads your pool \
+				 believes \u{2014} put it back, or delete it and apply your placement doc \
+				 again."
+			))
+		};
+		let record: Enrolled = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
+		record
+			.ever
+			.iter()
+			.map(|hex| {
+				let mut key = [0u8; 32];
+				hex::decode_to_slice(hex, &mut key).map_err(|e| bad(format!("'{hex}': {e}")))?;
+				Ok(key)
+			})
+			.collect()
+	}
+
+	/// Writes down the keys a doc just enrolled that this pool hadn't seen
+	/// before — under the pool lock, folded into whatever the other process
+	/// wrote since (POOL-7). Not fatal when the record can't be written: the
+	/// keys are believed for this session either way, it is warned about,
+	/// and the next doc delivery tries again.
+	fn remember(&self, keys: &[[u8; 32]]) {
+		let fresh: Vec<[u8; 32]> = {
+			let Ok(ever) = self.ever.read() else {
+				return;
+			};
+			keys.iter().copied().filter(|k| !ever.contains(k)).collect()
+		};
+		if fresh.is_empty() {
+			return;
+		}
+		if let Ok(mut ever) = self.ever.write() {
+			ever.extend(fresh.iter().copied());
+		}
+		let written = DirLock::take(&self.pool).and_then(|_hold| {
+			let mut on_disk = Self::read_ever(&self.pool)?;
+			let before = on_disk.len();
+			on_disk.extend(fresh.iter().copied());
+			if on_disk.len() == before {
+				return Ok(());
+			}
+			let record = Enrolled {
+				ever: on_disk.iter().map(hex::encode).collect(),
+			};
+			let text = serde_json::to_vec(&record)
+				.map_err(|e| PoolError::Format(format!("{ENROLLED_FILE}: {e}")))?;
+			write_atomic(&self.pool.join(ENROLLED_FILE), &text)
+		});
+		if let Err(e) = written {
+			warn!(
+				"Couldn't write down the nodes this pool believes: {e}. They are believed \
+				 for now; the next placement doc tries again."
+			);
+		}
 	}
 
 	/// Teaches this store who owns which dataset, from the placement doc:
@@ -798,6 +911,12 @@ impl Heads {
 			.map(|d| d.as_secs())
 	}
 
+	/// Reaps stale `.part` files a crashed head write left under `heads/`
+	/// — [`crate::store::sweep_partials_in`] for this folder's two levels.
+	pub fn sweep_partials(pool: &Path) -> PoolResult<usize> {
+		sweep_partials_in(&pool.join("heads"), 2)
+	}
+
 	/// Whether `<pool>/heads/` holds any head at all — the question
 	/// [`crate::Pool::open_at`] asks before it may mint a key, and it has
 	/// no `Heads` yet to ask. Same walk as [`Heads::datasets`], stopping at
@@ -826,7 +945,9 @@ impl Heads {
 	/// top-level directory holding head files *is* a dataset, a top-level
 	/// directory holding directories is a prefix. Both are enumerated, so a
 	/// chapter-2 pool mid-migration reports honestly rather than losing half
-	/// its datasets to a rename.
+	/// its datasets to a rename. A `.part` a crash left is not a file that
+	/// makes a dataset: gc would read one as a dataset that was never sealed
+	/// and hold every deletion on it.
 	pub fn datasets(&self) -> PoolResult<Vec<String>> {
 		let mut out: Vec<String> = vec![];
 		for path in read_dir(&self.root)? {
@@ -837,7 +958,10 @@ impl Heads {
 				continue;
 			};
 			let inside = read_dir(&path)?;
-			if inside.iter().any(|p| p.is_file()) {
+			if inside
+				.iter()
+				.any(|p| p.is_file() && p.extension().is_none_or(|e| e != "part"))
+			{
 				out.push(name.to_string());
 			}
 			for sub in inside.iter().filter(|p| p.is_dir()) {
@@ -911,99 +1035,140 @@ impl Heads {
 		Ok(high)
 	}
 
-	/// One head file: `Ok(None)` when it exists but can't be believed (bad
-	/// JSON, bad signature — logged and skippable), `Err` when the disk
-	/// itself failed. The distinction keeps gc's mark set honest: a head
-	/// this box can't *read* is not a head that doesn't exist, and an
+	/// One head file: believed, on disk but not believed (and why), or not
+	/// there. `Err` only when the disk itself failed. A head this box can't
+	/// *read* is not a head that doesn't exist, and one it can't *believe*
+	/// is not one either — gc's mark set has to know both, because an
 	/// incomplete mark set must never authorize a sweep.
-	fn load(
+	fn read(
 		&self,
 		dataset: &str,
 		path: &Path,
-		enrolled: &[[u8; 32]],
-	) -> PoolResult<Option<SignedHead>> {
+		believed: &[[u8; 32]],
+	) -> PoolResult<Loaded> {
 		let text = match fs::read_to_string(path) {
 			Ok(text) => text,
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::Absent),
 			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
 		let signed: SignedHead = match serde_json::from_str(&text) {
 			Ok(signed) => signed,
-			Err(e) => {
-				warn!("Ignoring head {path:?}: {e}");
-				return Ok(None);
-			},
+			Err(e) => return Ok(Loaded::Unbelievable(format!("not a head: {e}"))),
 		};
 		// A head in the reserved band is poison or corruption, never history
 		// — see [`SEQ_CEILING`]. Not believed, so recovery and the healed
 		// high-water never take its word for anything.
 		if !is_channel_dataset(dataset) && signed.head.seq > SEQ_CEILING {
-			warn!(
-				"Ignoring head {path:?}: seq {} is in the reserved ceiling band",
+			return Ok(Loaded::Unbelievable(format!(
+				"seq {} is in the reserved ceiling band",
 				signed.head.seq
-			);
-			return Ok(None);
+			)));
 		}
 		// A release head's node key is a carrier, not an authority — see
-		// [`SignedHead::verify_carrier`].
+		// [`SignedHead::verify_carrier`]. An owner head is believed against
+		// every key a doc ever enrolled here ([`Heads::believed`]) and asked
+		// nothing else: ownership is accept's question, and a head on disk
+		// already answered it — a doc that moved the pen since must not
+		// unbelieve what the old pen wrote.
 		let verdict = if is_channel_dataset(dataset) {
 			signed.verify_carrier()
 		} else {
-			self.verify_owned(&signed, enrolled)
+			signed.verify_any(believed)
 		};
-		match verdict {
-			Ok(()) => Ok(Some(signed)),
-			Err(e) => {
-				warn!("Ignoring head {path:?}: {e}");
-				Ok(None)
-			},
-		}
+		Ok(match verdict {
+			Ok(()) => Loaded::Believed(signed),
+			Err(e) => Loaded::Unbelievable(e.to_string()),
+		})
 	}
 
-	/// The dataset's head files, sorted by name — which is sequence order,
-	/// because the names are zero-padded for exactly this. A `.part` a
-	/// crash left behind is a write that never happened, not a head.
-	fn head_paths(&self, dataset: &str) -> PoolResult<Vec<PathBuf>> {
-		let mut paths: Vec<PathBuf> = read_dir(&self.dir(dataset))?
+	/// [`Heads::read`] for a reader that wants the believable heads and
+	/// nothing else — recovery, the healed high-water: the rest is warned
+	/// about and skipped, because recovery wants the highest head it can
+	/// actually believe. The strict twin is [`Heads::all_checked`].
+	fn load(
+		&self,
+		dataset: &str,
+		path: &Path,
+		believed: &[[u8; 32]],
+	) -> PoolResult<Option<SignedHead>> {
+		Ok(match self.read(dataset, path, believed)? {
+			Loaded::Believed(signed) => Some(signed),
+			Loaded::Unbelievable(why) => {
+				warn!("Ignoring head {path:?}: {why}");
+				None
+			},
+			Loaded::Absent => None,
+		})
+	}
+
+	/// The dataset's head files as `(seq, path)`, ascending. A head is
+	/// named by its zero-padded sequence and nothing else is — `high.json`,
+	/// a `.part` a crash left, a file a human dropped here — so anything
+	/// else is not a head this pool wrote and isn't read as one.
+	fn head_paths(&self, dataset: &str) -> PoolResult<Vec<(u64, PathBuf)>> {
+		let mut paths: Vec<(u64, PathBuf)> = read_dir(&self.dir(dataset))?
 			.into_iter()
-			.filter(|p| {
-				!p.is_dir()
-					&& p.file_name().is_none_or(|n| n != "high.json")
-					&& p.extension().is_none_or(|e| e != "part")
+			.filter(|p| !p.is_dir())
+			.filter_map(|p| {
+				let seq = p
+					.file_name()?
+					.to_str()?
+					.strip_suffix(".json")?
+					.parse::<u64>()
+					.ok()?;
+				Some((seq, p))
 			})
 			.collect();
 		paths.sort();
 		Ok(paths)
 	}
 
-	/// Every *verified* head for a dataset, ascending by sequence. Heads that
-	/// fail verification are dropped with a warning rather than poisoning the
-	/// list — recovery wants the highest head it can actually believe.
-	pub fn all(&self, dataset: &str) -> PoolResult<Vec<SignedHead>> {
-		let mut out = vec![];
-		let enrolled = self.enrolled();
-		for path in self.head_paths(dataset)? {
-			if let Some(signed) = self.load(dataset, &path, &enrolled)? {
-				out.push(signed);
+	/// Every head file for a dataset, sorted into the heads this box
+	/// believes and the files it can't. What gc reads: an owner head it
+	/// can't believe is a snapshot whose blobs it can't mark, and that
+	/// holds every deletion rather than quietly forfeiting the snapshot
+	/// (POOL-5).
+	pub fn all_checked(&self, dataset: &str) -> PoolResult<HeadFiles> {
+		let believed = self.believed();
+		let mut out = HeadFiles {
+			believed: vec![],
+			unbelievable: vec![],
+		};
+		for (seq, path) in self.head_paths(dataset)? {
+			match self.read(dataset, &path, &believed)? {
+				Loaded::Believed(signed) => out.believed.push(signed),
+				Loaded::Unbelievable(why) => {
+					warn!("Can't believe head {path:?}: {why}");
+					out.unbelievable.push((seq, why));
+				},
+				Loaded::Absent => {},
 			}
 		}
-		out.sort_by_key(|s| s.head.seq);
+		out.believed.sort_by_key(|s| s.head.seq);
 		Ok(out)
 	}
 
-	/// The highest verified head, read from the top down: one verification
+	/// Every *believed* head for a dataset, ascending by sequence. Heads
+	/// that can't be believed are dropped with a warning rather than
+	/// poisoning the list — recovery wants the highest head it can actually
+	/// believe. Deletion wants the other half too: [`Heads::all_checked`].
+	pub fn all(&self, dataset: &str) -> PoolResult<Vec<SignedHead>> {
+		Ok(self.all_checked(dataset)?.believed)
+	}
+
+	/// The highest believed head, read from the top down: one verification
 	/// is the usual price, not one per retained head.
 	pub fn latest(&self, dataset: &str) -> PoolResult<Option<SignedHead>> {
-		let enrolled = self.enrolled();
-		for path in self.head_paths(dataset)?.iter().rev() {
-			if let Some(signed) = self.load(dataset, path, &enrolled)? {
+		let believed = self.believed();
+		for (_, path) in self.head_paths(dataset)?.iter().rev() {
+			if let Some(signed) = self.load(dataset, path, &believed)? {
 				return Ok(Some(signed));
 			}
 		}
 		Ok(None)
 	}
 
-	/// The highest verified head for a dataset **that `node` signed**.
+	/// The highest believed head for a dataset **that `node` signed**.
 	///
 	/// Not the same question as [`Heads::latest`], and the difference is the
 	/// whole of it: chapter 2 lets any holder seal its own snapshot of
@@ -1018,9 +1183,9 @@ impl Heads {
 		dataset: &str,
 		node: &[u8; 32],
 	) -> PoolResult<Option<SignedHead>> {
-		let enrolled = self.enrolled();
-		for path in self.head_paths(dataset)?.iter().rev() {
-			if let Some(signed) = self.load(dataset, path, &enrolled)? {
+		let believed = self.believed();
+		for (_, path) in self.head_paths(dataset)?.iter().rev() {
+			if let Some(signed) = self.load(dataset, path, &believed)? {
 				if &signed.node == node {
 					return Ok(Some(signed));
 				}
@@ -1150,18 +1315,7 @@ impl Heads {
 	/// what [`Heads::accept_next`] hands out next for channel datasets,
 	/// which keep no high-water.
 	fn max_seq_on_disk(&self, dataset: &str) -> PoolResult<u64> {
-		let mut max = 0;
-		for path in self.head_paths(dataset)? {
-			let seq = path
-				.file_name()
-				.and_then(|n| n.to_str())
-				.and_then(|n| n.strip_suffix(".json"))
-				.and_then(|n| n.parse::<u64>().ok());
-			if let Some(seq) = seq {
-				max = max.max(seq);
-			}
-		}
-		Ok(max)
+		Ok(self.head_paths(dataset)?.last().map_or(0, |(seq, _)| *seq))
 	}
 
 	/// Drops a head the retention policy no longer keeps. The high-water
@@ -1169,6 +1323,22 @@ impl Heads {
 	pub fn forget(&self, dataset: &str, seq: u64) -> PoolResult<()> {
 		remove_ok(&self.path_of(dataset, seq))
 	}
+}
+
+/// One head file, read — see [`Heads::read`].
+enum Loaded {
+	Believed(SignedHead),
+	/// On disk, and not a head this box stands behind: why.
+	Unbelievable(String),
+	Absent,
+}
+
+/// A dataset's head files, read: the heads this box believes, ascending by
+/// sequence, and the files it can't — each with its sequence and the
+/// reason. See [`Heads::all_checked`].
+pub struct HeadFiles {
+	pub believed: Vec<SignedHead>,
+	pub unbelievable: Vec<(u64, String)>,
 }
 
 /// `.part`-then-rename for the small JSON files too: heads are the one thing

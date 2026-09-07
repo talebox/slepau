@@ -96,7 +96,7 @@ use crate::{
 	head::{HEAD_FORMAT, Heads, SignedHead},
 	now_secs,
 	seal::{Address, FamilyKey, read_key, write_key},
-	store::{mkdir, persist, remove_ok, write_atomic},
+	store::{DirLock, mkdir, persist, remove_ok, write_atomic},
 };
 
 /// Release-document layout version. A document from a newer publisher is
@@ -1175,7 +1175,7 @@ impl<'a> Channel<'a> {
 			})?
 			.release;
 
-		if !want.force && updater.boots().is_poisoned(&release.version) {
+		if !want.force && updater.read_boots()?.is_poisoned(&release.version) {
 			return Err(PoolError::Refused(format!(
 				"{} is poisoned on this node: it crash-looped here and was rolled back. \
 				 Stage it with --force if the machine was the problem, or publish a fix.",
@@ -1389,17 +1389,27 @@ pub struct Boots {
 impl Boots {
 	pub fn fresh() -> Self { Self::default() }
 
-	/// Reads the state, or a fresh one.
+	/// Reads the state; a fresh one only when there is no file yet.
 	///
-	/// Boot state that can't be read is reset, never fatal: the file that
-	/// exists to stop a node wedging must not be the thing that wedges it.
-	pub fn read(path: &Path) -> Self {
-		let Ok(text) = fs::read(path) else {
-			return Self::fresh();
+	/// A file that is there and can't be read is an error, said out loud
+	/// and never reset: this is the file that remembers a build crash-looped
+	/// here, and reading a torn one as fresh let that build be staged again
+	/// without `--force` (POOL-7). The bytes stay for a human to decide from
+	/// — the same discipline as a key that won't read (POOL-1).
+	pub fn read(path: &Path) -> PoolResult<Self> {
+		let bytes = match fs::read(path) {
+			Ok(bytes) => bytes,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::fresh()),
+			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
-		serde_json::from_slice(&text).unwrap_or_else(|e| {
-			warn!("Boot state at {path:?} is unreadable ({e}); starting it over.");
-			Self::fresh()
+		serde_json::from_slice(&bytes).map_err(|e| {
+			let why = format!(
+				"{path:?}: {e}. Boot state nobody can read is left as it is \u{2014} it may say \
+				 a build crash-looped here. Fix it, or delete it once you know which build is \
+				 in front and what was poisoned."
+			);
+			log::error!("{why}");
+			PoolError::Format(why)
 		})
 	}
 
@@ -1581,7 +1591,24 @@ impl Updater {
 		self.dir.join(format!("{}.{suffix}", self.binary))
 	}
 
-	pub fn boots(&self) -> Boots { Boots::read(&self.boots_path()) }
+	/// The boot state as far as it can be read — for a report, and for the
+	/// two `talebox` lines that only display it. A file that won't read
+	/// comes back fresh here and nowhere else: every decision in this
+	/// module goes through [`Updater::read_boots`], which refuses.
+	pub fn boots(&self) -> Boots { self.read_boots().unwrap_or_else(|_| Boots::fresh()) }
+
+	/// The boot state, for a decision — see [`Boots::read`].
+	pub fn read_boots(&self) -> PoolResult<Boots> { Boots::read(&self.boots_path()) }
+
+	/// The folder's lock, for one flip or one boot-state write at a time —
+	/// the CLI beside the running node, or a supervisor beside its update
+	/// tick. Two promotes used to both "finish" the same journal and both
+	/// report success (POOL-7). Public entry points take it; the `*_locked`
+	/// and `finish_*` steps run under it and never take it again.
+	fn hold(&self) -> PoolResult<DirLock> {
+		mkdir(&self.dir)?;
+		DirLock::take(&self.dir)
+	}
 
 	/// Call at boot, the moment the process is alive.
 	///
@@ -1591,9 +1618,10 @@ impl Updater {
 	/// over — and its start is no attempt of the build that is in front:
 	/// the boot state comes back as the heal left it, unmarked.
 	pub fn mark_started(&self, version: &str) -> PoolResult<Boots> {
-		let healed = self.heal()?;
+		let _hold = self.hold()?;
+		let healed = self.heal_locked()?;
 		let now = now_secs();
-		let mut boots = self.boots();
+		let mut boots = self.read_boots()?;
 		if let Some(healed) = healed {
 			if boots.version != version {
 				warn!(
@@ -1623,7 +1651,8 @@ impl Updater {
 	/// node that boots slowly three times in a row has not failed at
 	/// anything.
 	pub fn mark_healthy(&self, version: &str) -> PoolResult<Boots> {
-		let mut boots = self.boots();
+		let _hold = self.hold()?;
+		let mut boots = self.read_boots()?;
 		boots.version = version.into();
 		boots.attempts.clear();
 		boots.healthy_secs = Some(now_secs());
@@ -1636,7 +1665,11 @@ impl Updater {
 
 	/// Whether the starts on record are a crash-loop rather than a bad day.
 	pub fn should_roll_back(&self) -> Option<Looping> {
-		let boots = self.boots();
+		// A boot state that can't be read is no evidence of a loop, and the
+		// read said so out loud; rolling back on a guess would be worse
+		let Ok(boots) = self.read_boots() else {
+			return None;
+		};
 		let attempts = boots.recent(self.policy.grace_secs, now_secs());
 		if attempts < self.policy.tries as usize {
 			return None;
@@ -1659,8 +1692,9 @@ impl Updater {
 	/// rename replaces the poisoned binary in one step: there is a binary
 	/// in front before it and after it, never nothing.
 	pub fn roll_back(&self) -> PoolResult<Rollback> {
+		let _hold = self.hold()?;
 		// A rollback an earlier process left half-done *is* the rollback
-		if let Some(Healed::RolledBack(record)) = self.heal()? {
+		if let Some(Healed::RolledBack(record)) = self.heal_locked()? {
 			return Ok(record);
 		}
 		let previous = self.previous();
@@ -1669,7 +1703,7 @@ impl Updater {
 				"{previous:?} \u{2014} nothing was kept to roll back to"
 			)));
 		}
-		let boots = self.boots();
+		let boots = self.read_boots()?;
 		// A kept file the boot state can't name would roll back into a blank
 		// version — refused, because "running who knows what" is not a state
 		let Some(to) = boots.previous.clone() else {
@@ -1703,7 +1737,7 @@ impl Updater {
 		}
 		self.crash_point("rename")?;
 
-		let mut boots = self.boots();
+		let mut boots = self.read_boots()?;
 		if !record.from.is_empty() && !boots.is_poisoned(&record.from) {
 			boots.poisoned.push(record.from.clone());
 			if boots.poisoned.len() > POISON_KEPT {
@@ -1739,9 +1773,10 @@ impl Updater {
 	/// The supervisor re-execs; this does not. Renaming over the running
 	/// binary is fine on unix — the running process keeps its inode.
 	pub fn promote(&self, version: &str) -> PoolResult<Promotion> {
+		let _hold = self.hold()?;
 		// Finish what an earlier process left half-done before starting
 		// anything of our own
-		self.heal()?;
+		self.heal_locked()?;
 		let (current, next) = (self.current(), self.next());
 		if !next.is_file() {
 			return Err(PoolError::NotFound(format!(
@@ -1777,7 +1812,7 @@ impl Updater {
 				"{version} is already in front. Restart to run it."
 			)));
 		}
-		let boots = self.boots();
+		let boots = self.read_boots()?;
 		let from = (!boots.version.is_empty()).then(|| boots.version.clone());
 		self.write_flip(&Flip::Promote {
 			to: version.into(),
@@ -1837,7 +1872,7 @@ impl Updater {
 			self.crash_point("rename")?;
 		}
 
-		let mut boots = self.boots();
+		let mut boots = self.read_boots()?;
 		boots.previous = if keep { from.clone() } else { None };
 		boots.version = to.clone();
 		boots.attempts.clear();
@@ -1872,6 +1907,12 @@ impl Updater {
 	/// (re-exec), exactly as it would after a [`Updater::roll_back`] of its
 	/// own.
 	pub fn heal(&self) -> PoolResult<Option<Healed>> {
+		let _hold = self.hold()?;
+		self.heal_locked()
+	}
+
+	/// [`Updater::heal`] under a lock the caller already holds.
+	fn heal_locked(&self) -> PoolResult<Option<Healed>> {
 		let Some(flip) = self.read_flip()? else {
 			// Before the journal, a promote renamed the running binary away
 			// and *then* the staged one into place; a crash between the two
@@ -1931,7 +1972,8 @@ impl Updater {
 	/// anything — a build that dies an hour in doesn't crash-loop, and
 	/// pointing the head back is the fleet-wide remedy for it.
 	pub fn retire_previous(&self) -> PoolResult<Option<String>> {
-		let mut boots = self.boots();
+		let _hold = self.hold()?;
+		let mut boots = self.read_boots()?;
 		let Some(healthy) = boots.healthy_secs else {
 			return Ok(None);
 		};
@@ -1953,6 +1995,7 @@ impl Updater {
 
 	/// Clears a staged binary, its record, and anything a torn stage left.
 	pub fn clear_staged(&self) -> PoolResult<()> {
+		let _hold = self.hold()?;
 		for path in [self.next(), self.part(), self.record_path()] {
 			remove_ok(&path)?;
 		}
@@ -1975,7 +2018,7 @@ impl Updater {
 	/// not-yet-runnable. A previously staged binary is only replaced by the
 	/// rename — atomically, and after the new one is whole.
 	fn write_next(&self, bytes: &[u8], mode: u32, version: &str) -> PoolResult<PathBuf> {
-		mkdir(&self.dir)?;
+		let _hold = self.hold()?;
 		let next = self.next();
 		persist(&self.part(), &next, bytes, Some(mode))?;
 		let record = StagedNext {

@@ -1722,3 +1722,188 @@ fn an_address_is_lowercase_hex_and_round_trips() {
 		.contains(&hex)
 	);
 }
+
+/// **A head this box can't believe holds every deletion, out loud.** One
+/// flipped byte in a mid-history head used to forfeit that snapshot
+/// quietly: the lenient loader read it as "no head here", the mark never
+/// reached its blobs, and the sweep took them — while the head file stayed
+/// on disk, pointing at nothing (POOL-5). An owner head that is there and
+/// isn't believed is corruption or a stranger's hand, and either way an
+/// incomplete mark set never authorizes a sweep.
+#[test]
+fn a_flipped_byte_in_a_mid_history_head_freezes_the_sweep() {
+	let (pool, _dir) = pool("unbelievable_head");
+	let heads: Vec<SignedHead> = (0..3u64)
+		.map(|i| {
+			pool
+				.snapshot("chunk", &dbish(1_000, 101 + 2 * i), &Budget::unlimited())
+				.unwrap()
+				.0
+		})
+		.collect();
+	for address in pool.store().addresses().unwrap() {
+		age_out(&pool, &address, 2 * SECS_IN_DAY);
+	}
+	let path = pool.root().join("heads/chunk/00000000000000000002.json");
+	let good = fs::read(&path).unwrap();
+	let mut flipped = good.clone();
+	let at = String::from_utf8_lossy(&good).find("\"sig\":\"").unwrap() + 12;
+	flipped[at] = if flipped[at] == b'0' { b'1' } else { b'0' };
+
+	for (what, torn) in [
+		("a flipped signature byte", flipped.as_slice()),
+		("a truncated file", &good[..good.len() / 2]),
+	] {
+		fs::write(&path, torn).unwrap();
+		let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+		assert_eq!(
+			(result.swept, result.heads_dropped),
+			(0, 0),
+			"{what}: nothing is deleted"
+		);
+		assert_eq!(result.unbelievable, 1, "{what}: counted, out loud");
+		assert!(
+			matches!(
+				&result.skipped,
+				Some(GcSkipped::UnbelievableHead { dataset, seq: 2, .. }) if dataset == "chunk"
+			),
+			"{what}: the pass names the file: {:?}",
+			result.skipped
+		);
+		assert!(result.marked > 0, "{what}: the marking still ran");
+		for address in pool.blobs_of(&heads[1]).unwrap() {
+			assert!(
+				pool.store().has(&address),
+				"{what}: {address} is the unbelievable head's, and stays"
+			);
+		}
+	}
+
+	// Put right, the same pass runs: retention keeps the newest of the day
+	// and the sweep takes what only the retired heads reached.
+	fs::write(&path, &good).unwrap();
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.unbelievable, 0);
+	assert!(result.swept > 0);
+	assert_eq!(pool.restore("chunk").unwrap(), dbish(1_000, 105));
+}
+
+/// **What a node published while enrolled stands.** A doc that drops a
+/// node takes its say from that moment — its fresh heads bounce — and
+/// nothing else: the heads it signed while enrolled are history this box
+/// accepted, and history is read, restored and kept by the sweep
+/// (POOL-5). Across a restart too, where the enrolled set comes back from
+/// a doc that never names the node again.
+#[test]
+fn an_unenrolled_nodes_history_still_stands() {
+	let dir = tmp("unenrolled_history");
+	let (family, node_path) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let open = || Pool::open_at(dir.join("pool"), &family, &node_path).unwrap();
+	let pool = open();
+	let owner = NodeKey::mint();
+	pool.enroll([owner.public()]);
+
+	// The owner's bytes, sealed here like any dataset's; the head is the
+	// owner's word over them, accepted while the doc named it.
+	let theirs = dbish(1_000, 131);
+	let (scratch, _) = pool
+		.snapshot("scratch", &theirs, &Budget::unlimited())
+		.unwrap();
+	fs::remove_dir_all(pool.root().join("heads/scratch")).unwrap();
+	let head = owner.sign(Head {
+		format: HEAD_FORMAT,
+		dataset: "tuvok/chunk".into(),
+		manifest: scratch.head.manifest,
+		seq: 1,
+		secs: crate::now_secs(),
+		key_epoch: 0,
+		applied: Applied::default(),
+	});
+	pool.heads().accept(&head).unwrap();
+	// Our own dataset keeps the freshness gate open
+	pool
+		.snapshot("chunk", &dbish(500, 137), &Budget::unlimited())
+		.unwrap();
+	for address in pool.store().addresses().unwrap() {
+		age_out(&pool, &address, 2 * SECS_IN_DAY);
+	}
+
+	// The next doc drops the owner: its fresh heads bounce…
+	pool.enroll([]);
+	let fresh = owner.sign(Head {
+		seq: 2,
+		..head.head.clone()
+	});
+	assert!(
+		matches!(pool.heads().accept(&fresh), Err(PoolError::Signature(_))),
+		"a node the doc no longer names has no say from now on"
+	);
+	// …and everything it published while enrolled stands.
+	let check = |pool: &Pool| {
+		assert_eq!(
+			pool.latest_head("tuvok/chunk").unwrap().as_ref(),
+			Some(&head),
+			"its history is still read"
+		);
+		let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+		assert_eq!(result.skipped, None, "history is not a freeze either");
+		assert_eq!((result.swept, result.unbelievable), (0, 0));
+		for address in pool.blobs_of(&head).unwrap() {
+			assert!(pool.store().has(&address), "{address} stays");
+		}
+		assert_eq!(
+			pool.restore_head_by(&head, &owner.public()).unwrap(),
+			theirs
+		);
+	};
+	check(&pool);
+
+	// A restart applies the doc in force — which never names the owner
+	drop(pool);
+	let pool = open();
+	pool.enroll([]);
+	check(&pool);
+	assert!(matches!(
+		pool.heads().accept(&fresh),
+		Err(PoolError::Signature(_))
+	));
+}
+
+/// **The sweep looks twice.** Between the sweep's look at a blob's clock
+/// and its delete, a `put` in the other process can touch that clock — a
+/// snapshot re-referencing content the pool already held — and the head
+/// it then signs points at bytes the sweep took (POOL-8). The second look
+/// happens under the lock the touch takes, so a blob re-referenced in the
+/// gap is young when it matters.
+#[test]
+fn a_touch_between_the_sweeps_look_and_its_delete_keeps_the_blob() {
+	let dir = tmp("sweep_toctou");
+	let (family, node_path) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let open = || Pool::open_at(dir.join("pool"), &family, &node_path).unwrap();
+	let pool = open();
+	// A fresh head, so the freshness gate lets the sweep run at all
+	pool
+		.snapshot("chunk", &dbish(1_000, 67), &Budget::unlimited())
+		.unwrap();
+	let album = pool.put_sealed(b"the family album").unwrap();
+	age_out(&pool, &album, 10 * SECS_IN_DAY);
+
+	// The other process: a seal that re-references the album exactly
+	// between the sweep's look and its delete
+	let sealer = std::sync::Arc::new(open());
+	let other = sealer.clone();
+	let pool = pool.with_sweep_seam(move |address| {
+		if *address == album {
+			assert_eq!(other.put_sealed(b"the family album").unwrap(), album);
+		}
+	});
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.swept, 0);
+	assert!(
+		pool.store().has(&album),
+		"a blob re-referenced between the look and the delete stays"
+	);
+	assert_eq!(sealer.get_sealed(&album).unwrap(), b"the family album");
+}

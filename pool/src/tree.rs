@@ -20,6 +20,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::{PoolError, PoolResult, store::mkdir};
@@ -143,10 +144,27 @@ pub fn pack_dir_reader(dir: &Path) -> PoolResult<TreeReader> {
 	})
 }
 
+/// Plain files and folders, and nothing else. A link is skipped, never
+/// followed: a `MEDIA_FOLDER` is user content, and following one meant
+/// `loop -> ..` walked until the walk died and a link out of the folder
+/// sealed foreign files into the family's pool and every export (POOL-6). A
+/// tree has no entry for a link, so skipping is also all a restore could
+/// honour. Anything that is neither — a fifo, a socket, a device — is
+/// skipped too; opening one would hold the packer for good.
 fn walk(root: &Path, at: &Path, out: &mut Vec<TreeFile>) -> PoolResult<()> {
 	for path in crate::store::read_dir(at)? {
-		if path.is_dir() {
+		let kind =
+			fs::symlink_metadata(&path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
+		if kind.file_type().is_symlink() {
+			warn!("Skipping {path:?}: a link, and a tree holds files");
+			continue;
+		}
+		if kind.is_dir() {
 			walk(root, &path, out)?;
+			continue;
+		}
+		if !kind.is_file() {
+			warn!("Skipping {path:?}: not a plain file");
 			continue;
 		}
 		let rel = path
@@ -155,10 +173,10 @@ fn walk(root: &Path, at: &Path, out: &mut Vec<TreeFile>) -> PoolResult<()> {
 			.and_then(|p| p.to_str())
 			.ok_or_else(|| PoolError::Format(format!("{path:?} is not a usable path")))?
 			.replace('\\', "/");
-		let len = fs::metadata(&path)
-			.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?
-			.len();
-		out.push(TreeFile { path: rel, len });
+		out.push(TreeFile {
+			path: rel,
+			len: kind.len(),
+		});
 	}
 	Ok(())
 }

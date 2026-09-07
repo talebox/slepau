@@ -18,6 +18,7 @@
 //!   heads/<dataset>/high.json        the seq high-water (+ the epoch byte)
 //!   heads/release_<channel>/         a release channel, like any other dataset
 //!   heal.json                        blobs seen short, and since when
+//!   enrolled.json                    every node a placement doc ever enrolled here
 //! <K_FAMILY>                         32 raw bytes, the symmetric sealing key
 //! <K_NODE>                           32 raw bytes, the Ed25519 node key
 //! <K_RELEASE_PUB>                    32 raw bytes, the release root's public half
@@ -116,14 +117,15 @@ mod tests_release;
 
 use crate::{
 	head::{
-		Applied, Head, Heads, HighWater, MANIFEST_FORMAT, Manifest, NodeKey, SignedHead,
+		Applied, Head, HeadFiles, Heads, HighWater, MANIFEST_FORMAT, Manifest, NodeKey,
+		SignedHead,
 	},
 	scrub::{
 		GcResult, GcSkipped, HEAL_FILE, HealLedger, HealOpts, HealResult, Retention,
 		ScrubResult, scrub,
 	},
 	seal::{Address, FamilyKey},
-	store::Store,
+	store::{DirLock, Store},
 };
 
 lazy_static! {
@@ -519,6 +521,10 @@ pub struct Pool {
 	/// [`Pool::enroll`] since open. The boot-order fence [`Pool::gc`] reads:
 	/// see there for why a doc on disk that nobody applied gates the sweep.
 	placement_applied: AtomicBool,
+	/// A hand between the sweep's first look at a blob and its delete —
+	/// where the other process's `put` lands in the TOCTOU test.
+	#[cfg(test)]
+	sweep_seam: Option<Box<dyn Fn(&Address) + Send + Sync>>,
 }
 
 /// The placement doc's filename under [`Pool::fed_dir`]. The doc is
@@ -569,9 +575,13 @@ impl Pool {
 			},
 		};
 		let heads = Heads::new(&root, node.public())?;
-		let swept = store.sweep_partials()?;
+		// Blobs, heads and the small ledgers at the root: every atomic write
+		// leaves a `.part` when it dies mid-flight
+		let swept = store.sweep_partials()?
+			+ Heads::sweep_partials(&root)?
+			+ store::sweep_partials_in(&root, 0)?;
 		if swept > 0 {
-			info!("Reaped {swept} partial blob(s) left by a crash.");
+			info!("Reaped {swept} partial file(s) left by a crash.");
 		}
 		Ok(Self {
 			root,
@@ -581,7 +591,21 @@ impl Pool {
 			node,
 			placer: OnceLock::new(),
 			placement_applied: AtomicBool::new(false),
+			#[cfg(test)]
+			sweep_seam: None,
 		})
+	}
+
+	/// A handle whose sweep calls `seam` with each blob it is about to
+	/// delete, after its look at the clock — the gap a `put` in the other
+	/// process can land in.
+	#[cfg(test)]
+	pub(crate) fn with_sweep_seam(
+		mut self,
+		seam: impl Fn(&Address) + Send + Sync + 'static,
+	) -> Self {
+		self.sweep_seam = Some(Box::new(seam));
+		self
 	}
 
 	/// `Ok` while the pool has no history yet; see [`Pool::open_at`].
@@ -1128,15 +1152,21 @@ impl Pool {
 	/// starving the tail of the pool.
 	///
 	/// Lenient on purpose — heal and scrub only ever *add* copies or report,
-	/// so one unreadable manifest must not stop them tending everything
-	/// else. The strict twin is [`Pool::gc`]'s mark loop, which deletes and
-	/// must error instead.
+	/// so one unreadable manifest or unbelievable head must not stop them
+	/// tending everything else; each is counted, never hidden. The strict
+	/// twin is [`Pool::gc`], which deletes and must hold instead.
 	fn reachable_lenient(&self) -> PoolResult<(Vec<Address>, usize)> {
 		let mut seen: HashSet<Address> = HashSet::new();
 		let mut skipped = 0usize;
 		for dataset in self.datasets()? {
-			let heads = match self.heads.all(&dataset) {
-				Ok(heads) => heads,
+			let heads = match self.heads.all_checked(&dataset) {
+				Ok(HeadFiles {
+					believed,
+					unbelievable,
+				}) => {
+					skipped += unbelievable.len();
+					believed
+				},
 				Err(e) => {
 					warn!("Skipping '{dataset}', its heads can't be read: {e}");
 					skipped += 1;
@@ -1192,7 +1222,8 @@ impl Pool {
 			..Default::default()
 		};
 		let path = self.heal_ledger_path();
-		let mut ledger = HealLedger::read(&path);
+		let started = HealLedger::read(&path);
+		let mut ledger = started.clone();
 		let (reachable, unreadable_heads) = self.reachable_lenient()?;
 		result.unreadable_heads = unreadable_heads;
 		// The budget counts copies the way a seal counts new chunks, because
@@ -1289,14 +1320,55 @@ impl Pool {
 		}
 		result.worst_copies = worst.unwrap_or(0);
 
-		// Only a completed pass may prune: a pass that stopped early hasn't
-		// looked at the tail, and forgetting a sighting restarts its window
-		if !result.budget_exhausted {
-			let live: HashSet<&Address> = reachable.iter().collect();
-			ledger.since.retain(|address, _| live.contains(address));
-		}
-		ledger.write(&path)?;
+		// The blobs this pass actually looked at: its verdict on those is
+		// the newest word there is; on everything else the disk's is
+		let checked: HashSet<Address> = reachable[..result.checked].iter().copied().collect();
+		self.fold_heal_ledger(&path, &started, ledger, &checked, !result.budget_exhausted)?;
 		Ok(result)
+	}
+
+	/// Writes the ledger back, folding in what another pass wrote since this
+	/// one read it: for the blobs this pass `checked`, its own verdict (the
+	/// earlier of two first-sightings wins); for everything else, the word
+	/// on disk. Whole-file last-writer-wins let the CLI's pass beside the
+	/// daemon's — or a budgeted pass beside a full one — write its older
+	/// view over the other's sighting (POOL-7).
+	///
+	/// Under the pool lock for the fold and nothing else: a heal pass is
+	/// minutes of round trips and paced copies, and a snapshot must never
+	/// queue behind one.
+	fn fold_heal_ledger(
+		&self,
+		path: &Path,
+		started: &HealLedger,
+		mut mine: HealLedger,
+		checked: &HashSet<Address>,
+		complete: bool,
+	) -> PoolResult<()> {
+		let _hold = DirLock::take(&self.root)?;
+		let latest = HealLedger::read(path).since;
+		mine
+			.since
+			.retain(|address, _| checked.contains(address) || latest.contains_key(address));
+		for (address, since) in &latest {
+			if checked.contains(address) {
+				if let Some(seen) = mine.since.get_mut(address) {
+					*seen = (*seen).min(*since);
+				}
+			} else {
+				mine.since.insert(*address, *since);
+			}
+		}
+		// Only a completed pass may prune — it looked at every reachable
+		// blob, so a sighting it started with and didn't confirm is a blob
+		// no head reaches any more. What another pass added meanwhile is a
+		// newer view of the world than this one's, and stays.
+		if complete {
+			mine.since.retain(|address, _| {
+				checked.contains(address) || !started.since.contains_key(address)
+			});
+		}
+		mine.write(path)
 	}
 
 	/// Retention, then mark-from-heads, then sweep — behind the freshness
@@ -1327,24 +1399,53 @@ impl Pool {
 		let now = now_secs();
 		let mut result = GcResult::default();
 
-		// The boot-order fence. Marking believes only heads that verify
-		// against the currently-enrolled set, and that set resets to
-		// `[own key]` at boot — so a sweep before the placement doc is
-		// applied would read every peer's head as a stranger's and reap what
-		// those heads still reach. A doc on disk that nobody has applied to
-		// this handle ([`Pool::enroll`]) therefore gates every deletion,
-		// exactly as a stale head does; "apply the doc before the first gc"
-		// is enforced here rather than trusted to boot ordering.
+		// The boot-order fence. Marking believes heads against the keys in
+		// force plus every key ever enrolled here ([`head::ENROLLED_FILE`]);
+		// before that record existed the set reset to `[own key]` at boot,
+		// and a sweep before the placement doc was applied read every peer's
+		// head as a stranger's and reaped what those heads still reach. Such
+		// a head holds every deletion today (POOL-5), so this fence is belt
+		// and braces — a pool whose record was lost still deletes nothing,
+		// and says why, until a doc says who's who. A doc on disk that
+		// nobody has applied to this handle ([`Pool::enroll`]) gates every
+		// deletion; "apply the doc before the first gc" is enforced here
+		// rather than trusted to boot ordering.
 		if !self.placement_applied.load(Ordering::Relaxed)
 			&& self.fed_dir().join(FED_DOC_FILE).exists()
 		{
 			result.skipped = Some(GcSkipped::DocUnapplied);
 		}
 
+		// An owner head on disk this box can't believe — bad bytes, a bad
+		// signature, a key nothing ever enrolled — is a snapshot whose blobs
+		// the mark can't reach. It used to be read as no head at all, and
+		// its blobs were swept while the file stayed (POOL-5); now it holds
+		// every deletion, named, until a human puts it right or takes it
+		// away. Channel heads keep their tolerance: anyone's word, never a
+		// wedge (POOL-2).
 		let mut all: Vec<(String, Vec<SignedHead>)> = vec![];
 		for dataset in self.datasets()? {
-			let heads = self.heads.all(&dataset)?;
-			all.push((dataset, heads));
+			let HeadFiles {
+				believed,
+				unbelievable,
+			} = self.heads.all_checked(&dataset)?;
+			if !crate::release::is_channel_dataset(&dataset) {
+				for (seq, why) in unbelievable {
+					warn!(
+						"GC won't delete anything while heads/{dataset}/{seq:020}.json can't be \
+						 believed ({why}). Put it right, or take it away."
+					);
+					result.unbelievable += 1;
+					if result.skipped.is_none() {
+						result.skipped = Some(GcSkipped::UnbelievableHead {
+							dataset: dataset.clone(),
+							seq,
+							why,
+						});
+					}
+				}
+			}
+			all.push((dataset, believed));
 		}
 		// The reference clock and the gate read *owner* heads only. A channel
 		// head is carrier-signed — anyone's word, not an owner speaking for
@@ -1472,9 +1573,17 @@ impl Pool {
 			if young {
 				continue;
 			}
-			result.bytes_freed += self.store.size_of(&address).unwrap_or(0);
-			self.store.delete(&address)?;
-			result.swept += 1;
+			#[cfg(test)]
+			if let Some(seam) = &self.sweep_seam {
+				seam(&address);
+			}
+			// The second look, under the lock a `put` touches under: a blob a
+			// snapshot re-referenced since the first look is young now and
+			// stays (POOL-8)
+			if let Some(bytes) = self.store.delete_if_abandoned(&address, now, grace_secs)? {
+				result.bytes_freed += bytes;
+				result.swept += 1;
+			}
 		}
 		Ok(result)
 	}

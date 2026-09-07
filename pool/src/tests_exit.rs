@@ -963,3 +963,43 @@ fn dates_parse_the_way_a_human_writes_them() {
 	assert_eq!(human_bytes(1024), "1.0 KiB");
 	assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MiB");
 }
+
+/// **A walk follows no links.** A `MEDIA_FOLDER` is user content, and a
+/// link in it used to be followed: `loop -> ..` recursed until the walk
+/// died, and a link out of the folder sealed foreign files into the
+/// family's pool and every export (POOL-6). Links are skipped, cycle or
+/// not — a tree has no entry for one, so a restore couldn't put it back
+/// anyway — and the packed bytes are exactly the folder's own.
+#[cfg(unix)]
+#[test]
+fn a_folder_walk_follows_neither_a_cycle_nor_an_escape() {
+	use std::os::unix::fs::symlink;
+	let dir = tmp("tree_links");
+	let src = dir.join("src");
+	tree::unpack_into(&album(), &src).unwrap();
+	let outside = dir.join("outside.txt");
+	fs::write(&outside, b"not the family's").unwrap();
+	// A cycle, a file out of the folder, and a folder out of it that has
+	// the folder itself somewhere inside
+	symlink("..", src.join("2019/loop")).unwrap();
+	symlink(&outside, src.join("2019/escape.txt")).unwrap();
+	symlink(&*dir, src.join("elsewhere")).unwrap();
+
+	let packed = tree::pack_dir(&src).expect("the walk completes");
+	let (header, _) = tree::header_of(&packed).unwrap();
+	let paths: Vec<&str> = header.files.iter().map(|f| f.path.as_str()).collect();
+	assert_eq!(
+		paths,
+		[
+			"2019/summer/IMG_0041.jpg",
+			"2019/summer/IMG_0042.jpg",
+			"2021/birthday/cake.png"
+		],
+		"the folder's own files, and nothing a link points at"
+	);
+	assert_eq!(
+		packed,
+		album(),
+		"links change nothing: same bytes, same addresses"
+	);
+}

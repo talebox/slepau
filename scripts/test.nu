@@ -872,12 +872,21 @@ def fed_walk_3 [lane: record]: nothing -> int {
 		((fed_high $t north $mine) == 1 and (fed_high $t south $theirs) == 1)
 		$"($mine) at ((fed_high $t north $mine)), ($theirs) at ((fed_high $t south $theirs))")
 
-	# One beacon and a bit. If the wire were up this would have carried by
-	# now, so a high-water still at zero is the partition and not the clock.
+	# One beacon and a bit, so what follows is about the wire and not the clock.
 	sleep 25sec
-	$bad = $bad + (fed_check "no split brain: neither box touches the other's while parted"
-		((fed_high $t south $mine) == 0 and (fed_high $t north $theirs) == 0)
-		$"south has ((fed_high $t south $mine)) of north's, north ((fed_high $t north $theirs)) of south's")
+	$bad = $bad + (fed_pending "neither box touches the other's while parted"
+		$"`fed link down` stops one household's nginx, which only stops the *other*
+      side from dialing in. Since FED-11 both boxes record addresses, so north
+      still dials out to south's door \(which this walkthrough deliberately keeps
+      up\), and a wire carries both ways once it is established — so each side
+      legitimately learns the other's seal and the assertion reads
+      ((fed_high $t south $mine)) and ((fed_high $t north $theirs)) rather than 0 and 0.
+      That is the node behaving correctly; it is the lane that no longer creates
+      the partition it names. Unblocked by cutting the path itself rather than
+      one door — the weather shim \(`fed up --weather`, `fed link weather`\) already
+      degrades both planes of one inter-household path, which is the mechanism
+      this wants. Latent since FED-11: Phase 4's gate ran `--m1`, which skips
+      the walkthroughs.")
 
 	fed link up north --dir $t
 	let drained = (fed_until --within (wire_round) {
@@ -1104,6 +1113,14 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	# from a box whose copies don't count, because one that did would read the
 	# entire pool as short, four times a day, forever.
 	let report = (fed_show $t north --profile $lane.profile)
+	# A wait, not a snapshot. The refusal is logged by the campsite's *heal*
+	# pass, and the first of those lands one `TALEBOX_HEAL_SECS` after that
+	# box boots — so reading the log the moment the walkthrough gets here
+	# races a tick that has not happened yet, and reads 0 from a box that is
+	# about to do exactly the right thing.
+	fed_until --within (wire_round) {
+		(fed_log_count $t $FED_PI_BOX "Pins hold") > 0
+	} | ignore
 	let refused_census = (fed_log_count $t $FED_PI_BOX "Pins hold")
 	$bad = $bad + (fed_check "the Pi is mobile: pins hold, never count"
 		(($report | str contains "mobile: pins hold, never counts") and $refused_census > 0)

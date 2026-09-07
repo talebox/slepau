@@ -302,7 +302,7 @@ pub(crate) fn value_at(db: &LockedAtomic<ChunkDB>, id: &str) -> Option<String> {
 	db.read()
 		.unwrap()
 		.get_chunk_(id.parse().ok()?)
-		.map(|v| v.read().unwrap().chunk().value.clone())
+		.map(|v| v.chunk().value.clone())
 }
 
 // ── the smoke cell ───────────────────────────────────────────────────────

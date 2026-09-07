@@ -12,6 +12,14 @@
 //! upsert land on the finished hash. inotify is the named upgrade, when
 //! the workspace grows the dep.
 //!
+//! **A batch is sent until the node took it.** The manifest records
+//! what's hashed; a mark beside it (`sent.txt`, the manifest's
+//! fingerprint) records what the node last took whole, and it moves
+//! only after the send answered. A pass sends while the two differ —
+//! quiet folder or not — so a wire that failed on the pass that saw new
+//! files comes back for them next pass, not at the next unrelated
+//! change (robustness 2026-09-06 DACRU-6).
+//!
 //! **Deletions are recorded, never propagated.** The attic keeps: a file
 //! gone from a watched folder means "this machine no longer holds it",
 //! not "erase it from my node" — the rolling receipt notes it, the tree
@@ -41,6 +49,24 @@ fn receipt_path(data: &Path) -> PathBuf { data.join("watch-receipt.txt") }
 
 fn status_path(data: &Path) -> PathBuf { data.join("watch-status.json") }
 
+/// Where a root's "sent up to" mark lives, beside its manifest
+fn sent_path(out_dir: &Path) -> PathBuf { out_dir.join("sent.txt") }
+
+/// The manifest's fingerprint: re-runs write it byte-identical, so this
+/// names "what's hashed" — and, once the node took it, "what's sent"
+fn fingerprint(manifest: &Path) -> Option<String> {
+	fs::read(manifest)
+		.ok()
+		.map(|bytes| blake3::hash(&bytes).to_hex().to_string())
+}
+
+/// Whole, then renamed into place: a crash mid-write leaves the old file
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+	let tmp = path.with_extension("tmp");
+	fs::write(&tmp, text)?;
+	fs::rename(&tmp, path)
+}
+
 /// The folders `dacru watch` remembers.
 pub fn registered(data: &Path) -> Vec<PathBuf> {
 	fs::read_to_string(registry_path(data))
@@ -65,10 +91,7 @@ pub fn register(data: &Path, dirs: &[PathBuf]) -> std::io::Result<()> {
 		}
 	}
 	fs::create_dir_all(data)?;
-	let path = registry_path(data);
-	let tmp = path.with_extension("tmp");
-	fs::write(&tmp, serde_json::to_string_pretty(&all)?)?;
-	fs::rename(&tmp, path)
+	write_atomic(&registry_path(data), &serde_json::to_string_pretty(&all)?)
 }
 
 /// The one line `dacru status` reads: how many folders, when the last
@@ -98,11 +121,7 @@ fn bump_status(data: &Path, watching: usize, files: u64, now: u64) {
 	s.last_sync = now;
 	s.files_today += files;
 	if let Ok(text) = serde_json::to_string(&s) {
-		let path = status_path(data);
-		let tmp = path.with_extension("tmp");
-		if fs::write(&tmp, text).is_ok() {
-			fs::rename(&tmp, path).ok();
-		}
+		write_atomic(&status_path(data), &text).ok();
 	}
 }
 
@@ -117,6 +136,7 @@ pub fn ago(secs: u64) -> String {
 }
 
 /// What one look at one folder found and did.
+#[derive(Debug)]
 pub(crate) struct DirOutcome {
 	/// Files whose content changed since the last pass (new or edited)
 	pub(crate) changed: usize,
@@ -127,9 +147,10 @@ pub(crate) struct DirOutcome {
 }
 
 /// One look at one folder: rescan, diff against the previous manifest,
-/// send what moved, receipt the batch. `first` forces one sync so a run
-/// always starts honest (a crash between hash and send left work the
-/// have-protocol will skip anyway). `run` is this cycle's id — one for
+/// send what the node hasn't taken, receipt the batch. `first` forces
+/// one sync so a run always starts honest; past that a pass sends while
+/// the manifest and the sent mark differ — a send that failed goes again
+/// next pass, quiet folder or not. `run` is this cycle's id — one for
 /// every folder of the pass, on the wire and in the receipt. `send` is
 /// the seam — the wire in the CLI, a closure in the tests.
 pub(crate) fn pass_dir(
@@ -155,9 +176,19 @@ pub(crate) fn pass_dir(
 	};
 	deleted.sort();
 	let changed = outcome.hashed;
+	// The mark moves only once the node took a batch: while the manifest
+	// and the mark differ, something hashed hasn't been sent, and this
+	// pass sends it — a change, a deletion, or a send that failed
+	let hashed_now = fingerprint(&outcome.manifest);
+	let pending = hashed_now != fs::read_to_string(sent_path(&out_dir)).ok();
 	let mut sent = 0;
-	if first || changed > 0 || !deleted.is_empty() {
+	if first || pending {
 		sent = send(&outcome)?;
+		if let Some(mark) = &hashed_now {
+			// Best-effort: a mark that didn't land costs one more send,
+			// and the have-protocol makes that cheap
+			write_atomic(&sent_path(&out_dir), mark).ok();
+		}
 	}
 	if changed > 0 || sent > 0 || !deleted.is_empty() {
 		receipt(data, root, run, changed, sent, &deleted).ok();
@@ -268,7 +299,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			};
 			match pass_dir(data, root, first, &run, &mut sender) {
 				Ok(d) => {
-					flowed += d.changed as u64;
+					flowed += d.changed.max(d.sent) as u64;
 					if d.changed > 0 {
 						match d.changed - d.sent.min(d.changed) {
 							0 => println!("{}: {} files up.", root.display(), fmt_count(d.changed)),
@@ -279,6 +310,14 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 								fmt_count(known)
 							),
 						}
+					} else if d.sent > 0 {
+						// Nothing new this pass: these were hashed before and
+						// held back by a send that failed (or a run that ended)
+						println!(
+							"{}: {} files up — the ones that were waiting.",
+							root.display(),
+							fmt_count(d.sent)
+						);
 					}
 					if !d.deleted.is_empty() {
 						println!(
@@ -442,6 +481,44 @@ mod tests {
 		assert_eq!((d.changed, d.sent), (0, 0));
 		assert_eq!(calls.get(), 1, "no changes, no send");
 		assert_eq!(fs::read_to_string(receipt_path(&data)).unwrap(), before);
+	}
+
+	#[test]
+	fn a_send_that_failed_goes_again_on_the_next_quiet_pass() {
+		let tmp = tmp_dir("retry");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Inbox");
+		put(&root, "one.txt", "one");
+		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+		pass_dir(&data, &root, true, RUN, &mut counting(calls.clone())).unwrap();
+		assert_eq!(calls.get(), 1);
+
+		// A newcomer, and the wire is down for the very pass that saw it
+		put(&root, "two.txt", "two");
+		let mut down = |_: &Outcome| Err::<usize, String>("your node didn't answer".into());
+		let why = pass_dir(&data, &root, false, RUN, &mut down).unwrap_err();
+		assert_eq!(why, "your node didn't answer");
+
+		// The folder stays quiet — the newcomer still has to go
+		let mut wire = |_: &Outcome| Ok::<usize, String>(1);
+		let d = pass_dir(&data, &root, false, RUN, &mut wire).unwrap();
+		assert_eq!(
+			(d.changed, d.sent),
+			(0, 1),
+			"nothing new to hash, and the held file crosses"
+		);
+		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		assert!(
+			receipt
+				.lines()
+				.any(|l| l.starts_with("sync\t") && l.contains("\tchanged=0\tsent=1\t")),
+			"the batch that finally went is receipted: {receipt}"
+		);
+
+		// Once it went, a quiet pass is quiet again
+		let again = std::rc::Rc::new(std::cell::Cell::new(0));
+		pass_dir(&data, &root, false, RUN, &mut counting(again.clone())).unwrap();
+		assert_eq!(again.get(), 0, "sent up to here — nothing left to retry");
 	}
 
 	#[test]

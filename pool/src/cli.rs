@@ -848,9 +848,11 @@ fn read_secret(path: &Path) -> PoolResult<Vec<u8>> {
 	fs::read(path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
 }
 
-/// From a file, or from stdin. No terminal echo suppression: that is a
-/// dependency, and this passphrase is read off a card in a room, not typed
-/// over somebody's shoulder. Use `--passphrase-file` if that matters.
+/// From a file, or typed — and nothing typed is echoed ([`crate::prompt`]).
+///
+/// The ten words are read off a card in a room, which is exactly the room
+/// somebody else can be standing in; and the estate is what they open. Use
+/// `--passphrase-file` to keep a script out of the conversation entirely.
 fn read_passphrase(from: Option<&Path>) -> PoolResult<String> {
 	let text = match from {
 		Some(path) => {
@@ -858,14 +860,8 @@ fn read_passphrase(from: Option<&Path>) -> PoolResult<String> {
 		},
 		// One line, so a human who types the ten words and presses enter is
 		// done — not left wondering why nothing happened until Ctrl-D.
-		None => {
-			eprint!("Recovery passphrase: ");
-			let mut text = String::new();
-			std::io::stdin()
-				.read_line(&mut text)
-				.map_err(|e| PoolError::Io(format!("stdin: {e}")))?;
-			text
-		},
+		None => crate::prompt::hidden("Recovery passphrase: ")
+			.ok_or_else(|| PoolError::Format("No passphrase given".into()))?,
 	};
 	if text.trim().is_empty() {
 		return Err(PoolError::Format("No passphrase given".into()));

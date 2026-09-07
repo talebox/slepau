@@ -1,4 +1,4 @@
-//! **The wire.** One authenticated connection per peer pair, carrying four
+//! **The wire.** One authenticated connection per peer pair, carrying five
 //! messages and nothing else.
 //!
 //! ```text
@@ -6,6 +6,7 @@
 //! Beacon  epoch + build + liveness   → peer-down, safety screen, release gate
 //! Head    a dataset head update      → the same high-water refusals as local
 //! Ping    a ResourceMessage fanout   → applied locally, never re-forwarded
+//! Key     the family key, sealed     → opened by the one box it names, once
 //! ```
 //!
 //! ## This is a control plane
@@ -53,7 +54,8 @@ use std::{
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pool::{
-	PoolError, PoolResult, head::SignedHead, scrub::ScrubResult, seal::read_key32,
+	Installed, Pool, PoolError, PoolResult, head::SignedHead, scrub::ScrubResult,
+	seal::read_key32,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -97,6 +99,10 @@ pub enum Wire {
 	Beacon(Beacon),
 	Head(SignedHead),
 	Ping(Ping),
+	/// The household's family key, sealed to one node and signed by the
+	/// pen. The one message that carries a secret — see [`SealedKey`] for
+	/// the two wrappings and who may send it.
+	Key(SealedKey),
 }
 
 impl Wire {
@@ -107,6 +113,7 @@ impl Wire {
 			Self::Beacon(_) => "beacon",
 			Self::Head(_) => "head",
 			Self::Ping(_) => "ping",
+			Self::Key(_) => "key",
 		}
 	}
 
@@ -184,6 +191,16 @@ pub struct Beacon {
 	/// "full" — a node with no room is a node that will silently stop
 	/// holding replicas, so this is worth a column.
 	pub free_bytes: u64,
+	/// Which family key this box seals under — [`pool::seal::FamilyKey::id`]
+	/// as hex, a fingerprint nobody can walk back to the key. Empty is
+	/// "didn't say": an older build, or a box with no pool.
+	///
+	/// This is the whole of key delivery's retry. The box holding the pen
+	/// compares it with its own and answers a member- or root-tier peer
+	/// whose id differs with the household's key, sealed to it
+	/// ([`SealedKey`]) — once per beacon it hears, until they agree.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub family_key: String,
 }
 
 impl Beacon {
@@ -436,6 +453,112 @@ pub fn verify_proof(ours: &Hello, proof: &Proof, doc: &Doc) -> PoolResult<Peer> 
 		node_pk: proof.node_pk,
 		tier: entry.tier(),
 	})
+}
+
+// ── the family key, sealed ─────────────────────────────────────────────
+
+/// What a sealed family key's signature covers, prefixed to the envelope
+/// so these bytes can never verify as a wire proof, a head or a doc.
+pub const KEY_DOMAIN: &[u8] = b"talebox-family-key-v1";
+
+/// The household's family key, sealed to one node and signed by the pen.
+///
+/// The one message on this plane that carries a secret, so it is wrapped
+/// twice. [`pool::seal::FamilyKey::seal_for`] — an ephemeral X25519
+/// exchange against the recipient's node key, then XChaCha20-Poly1305 with
+/// [`SealedKey::aad`] under the tag — is what keeps the key from everyone
+/// but `to`. The Ed25519 signature over the whole envelope is what tells
+/// `to` who sent it: the tag alone would let anybody write "north" into the
+/// AAD. A receiver checks the signature against the key the doc records for
+/// `from`, and that the doc makes `from` root tier, before it does any
+/// arithmetic on the ciphertext ([`SealedKey::verify`]).
+///
+/// Sent by the box holding the pen and nobody else: once at approval, and
+/// again in answer to any beacon from a member- or root-tier peer whose
+/// [`Beacon::family_key`] is not the household's. A blind holder never gets
+/// one — the tier the *signed doc* records gates the send, so no message is
+/// ever built for it. Under a kilobyte: nowhere near [`WIRE_MAX_BYTES`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SealedKey {
+	/// The sender's name in the doc.
+	pub from: String,
+	/// The doc epoch the sender held when it sealed this.
+	pub epoch: u64,
+	/// The node key the family key is sealed to — the recipient.
+	#[serde(with = "hex::serde")]
+	pub to: [u8; 32],
+	/// [`pool::seal::FamilyKey::seal_for`]'s bytes.
+	#[serde(with = "hex::serde")]
+	pub sealed: Vec<u8>,
+	#[serde(with = "hex::serde")]
+	pub sig: [u8; 64],
+}
+
+impl SealedKey {
+	/// `talebox-family-key-v1 ‖ len(from) ‖ from ‖ epoch ‖ to` — what the
+	/// AEAD tag commits to, so a key re-addressed or re-attributed in flight
+	/// fails to open before it fails to verify.
+	pub fn aad(from: &str, epoch: u64, to: &[u8; 32]) -> Vec<u8> {
+		let mut out = Vec::with_capacity(KEY_DOMAIN.len() + 4 + from.len() + 8 + 32);
+		out.extend_from_slice(KEY_DOMAIN);
+		out.extend_from_slice(&(from.len() as u32).to_le_bytes());
+		out.extend_from_slice(from.as_bytes());
+		out.extend_from_slice(&epoch.to_le_bytes());
+		out.extend_from_slice(to);
+		out
+	}
+
+	/// The AAD, then the sealed bytes — everything the signature covers.
+	pub fn signing_payload(&self) -> Vec<u8> {
+		let mut out = Self::aad(&self.from, self.epoch, &self.to);
+		out.extend_from_slice(&(self.sealed.len() as u32).to_le_bytes());
+		out.extend_from_slice(&self.sealed);
+		out
+	}
+
+	/// Seals `pool`'s family key to `to` and signs the envelope as `from`.
+	pub fn seal(
+		signer: &WireKey,
+		from: &str,
+		epoch: u64,
+		to: [u8; 32],
+		pool: &Pool,
+	) -> PoolResult<Self> {
+		let sealed = pool.family_key_for(&to, &Self::aad(from, epoch, &to))?;
+		let mut out = Self {
+			from: from.to_owned(),
+			epoch,
+			to,
+			sealed,
+			sig: [0u8; 64],
+		};
+		out.sig = signer.0.sign(&out.signing_payload()).to_bytes();
+		Ok(out)
+	}
+
+	/// Is this for `me`, and did `sender` sign it? `sender` is the key the
+	/// doc records for `from` — never one the message could name itself.
+	pub fn verify(&self, sender: &[u8; 32], me: &[u8; 32]) -> PoolResult<()> {
+		if self.to != *me {
+			return Err(PoolError::Refused(format!(
+				"A family key sealed to {} arrived at {} \u{2014} not ours to open",
+				hex::encode(self.to),
+				hex::encode(me)
+			)));
+		}
+		let key = VerifyingKey::from_bytes(sender).map_err(|_| {
+			PoolError::Signature("Sender's node key is not a valid Ed25519 key")
+		})?;
+		key
+			.verify(&self.signing_payload(), &Signature::from_bytes(&self.sig))
+			.map_err(|_| PoolError::Signature("Sealed family key's signature does not verify"))
+	}
+
+	/// Opens it into `pool` — [`Pool::take_family_key`], under the same AAD
+	/// the sender bound. Verify first; this trusts nothing about `from`.
+	pub fn open(&self, pool: &Pool) -> PoolResult<Installed> {
+		pool.take_family_key(&self.sealed, &Self::aad(&self.from, self.epoch, &self.to))
+	}
 }
 
 // ── the pure decisions ─────────────────────────────────────────────────

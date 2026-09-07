@@ -281,6 +281,12 @@ fn wait_at_the_door(
 				"  This box is '{}', tier {}, household '{}'.",
 				v.name, v.tier, v.household
 			);
+			// The one key a member needs beyond the doc rides the wire,
+			// sealed to this box, the moment it first beacons the pen. Said
+			// here so nobody goes looking for a file to copy.
+			if v.tier != "blind" {
+				println!("  Family key: arrives over the wire, sealed to this box.");
+			}
 			Ok(())
 		},
 		Waited::Declined => {

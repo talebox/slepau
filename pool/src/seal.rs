@@ -6,6 +6,7 @@ use chacha20poly1305::{
 	KeyInit, XChaCha20Poly1305, XNonce,
 	aead::{Aead, Payload},
 };
+use ed25519_dalek::{SigningKey, VerifyingKey};
 
 /// The AEAD over a 32-byte key. The key types *are* `[u8; 32]`, so there is
 /// no "not 32 bytes" branch to carry around — here or in escrow.
@@ -14,7 +15,7 @@ pub(crate) fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
 }
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{PoolError, PoolResult};
+use crate::{PoolError, PoolResult, head::NodeKey};
 
 /// Sealed-blob layout version, the first byte of every blob and the AAD the
 /// tag commits to. A blob from a newer pool is refused, never guessed at.
@@ -72,11 +73,122 @@ impl<'de> Deserialize<'de> for Address {
 /// The symmetric sealing key, shared by the family's nodes and escrowed as
 /// pool object #0. Everything in the pool is sealed under it; a holder
 /// without it can still store and verify, never read.
+///
+/// It reaches a member over the wire ([`FamilyKey::seal_for`]): sealed to
+/// that box's node key, from the box holding the pen, once the doc enrolls
+/// it at a tier that reads.
+#[derive(PartialEq, Eq)]
 pub struct FamilyKey([u8; 32]);
+
+/// Layout version of a key sealed to a node ([`FamilyKey::seal_for`]) — the
+/// first byte, and what the tag commits to through the caller's AAD.
+pub const KEY_SEAL_FORMAT: u8 = 1;
+
+/// `[format][ephemeral pk][nonce]` — everything before the AEAD output.
+const KEY_SEAL_HEADER_LEN: usize = 1 + 32 + 24;
+
+/// The `derive_key` context for [`FamilyKey::seal_for`]. Its own string, so
+/// the AEAD key can never coincide with anything else this repo derives.
+const KEY_SEAL_CONTEXT: &str = "talebox-family-key-v1 x25519 xchacha20poly1305";
+
+/// What [`FamilyKey::id`] hashes under.
+const KEY_ID_LABEL: &[u8] = b"talebox-family-key-id-v1";
 
 impl FamilyKey {
 	pub fn from_bytes(bytes: [u8; 32]) -> Self { Self(bytes) }
 	pub fn mint() -> Self { Self(rand::random()) }
+
+	/// The raw key — for the keyring writers, never the wire.
+	pub(crate) fn bytes(&self) -> &[u8; 32] { &self.0 }
+
+	/// A fingerprint that says *which* key this is without saying the key:
+	/// `keyed-blake3(key, "talebox-family-key-id-v1")`.
+	///
+	/// Two boxes compare these in their beacons to learn whether they hold
+	/// one household's key, and the pen re-sends its key to a member whose id
+	/// differs. Nobody walks it back to the key, any more than a sealed
+	/// blob's nonce — the same construction over the plaintext — can be.
+	pub fn id(&self) -> [u8; 32] { blake3::keyed_hash(&self.0, KEY_ID_LABEL).into() }
+
+	/// This key, sealed so that only the box holding the node key behind
+	/// `to` can open it — how the household's key reaches a member.
+	///
+	/// ```text
+	/// [KEY_SEAL_FORMAT][ephemeral pk 32][nonce 24][XChaCha20-Poly1305(key) 32+16]
+	/// ```
+	///
+	/// An ephemeral X25519 exchange against the recipient's Ed25519 key in
+	/// Montgomery form — `to_montgomery()` on its public half, the bytes
+	/// [`crate::head::NodeKey::scalar_bytes`] holds on the other side —
+	/// then `blake3::derive_key` over the shared point and both public keys,
+	/// then the AEAD with `aad` committed to the tag. The ephemeral key
+	/// travels in Edwards form so the recipient needs nothing beyond the
+	/// curve it already signs on. `aad` is the caller's binding of *who* is
+	/// sending to *whom* at what epoch (`common::wire::SealedKey::aad`); the
+	/// caller also signs the whole envelope with its wire key, so a receiver
+	/// checks a name it can look up in the doc before it does any arithmetic
+	/// on the ciphertext.
+	pub fn seal_for(&self, to: &[u8; 32], aad: &[u8]) -> PoolResult<Vec<u8>> {
+		let recipient = VerifyingKey::from_bytes(to).map_err(|_| {
+			PoolError::Signature("Recipient node key is not a valid Ed25519 key")
+		})?;
+		let ephemeral = SigningKey::from_bytes(&rand::random());
+		let eph_pk = ephemeral.verifying_key().to_bytes();
+		let shared = recipient
+			.to_montgomery()
+			.mul_clamped(ephemeral.to_scalar_bytes())
+			.to_bytes();
+		let key = key_seal_key(&shared, &eph_pk, to)?;
+		let nonce: [u8; 24] = rand::random();
+		let body = cipher(&key)
+			.encrypt(&XNonce::from(nonce), Payload { msg: &self.0, aad })
+			.map_err(|_| PoolError::Seal("Encrypt failed"))?;
+		let mut out = Vec::with_capacity(KEY_SEAL_HEADER_LEN + body.len());
+		out.push(KEY_SEAL_FORMAT);
+		out.extend_from_slice(&eph_pk);
+		out.extend_from_slice(&nonce);
+		out.extend_from_slice(&body);
+		Ok(out)
+	}
+
+	/// [`FamilyKey::seal_for`]'s other end, with the node key this box holds.
+	/// The same `aad`, or the tag refuses — a key re-addressed or
+	/// re-attributed in flight fails here, before anything trusts it.
+	pub fn unseal_for(node: &NodeKey, sealed: &[u8], aad: &[u8]) -> PoolResult<Self> {
+		if sealed.len() < KEY_SEAL_HEADER_LEN {
+			return Err(PoolError::Seal("Sealed family key is too short"));
+		}
+		if sealed[0] != KEY_SEAL_FORMAT {
+			return Err(PoolError::FromTheFuture {
+				what: "sealed family key",
+				found: sealed[0] as u32,
+				understood: KEY_SEAL_FORMAT as u32,
+			});
+		}
+		let mut eph_pk = [0u8; 32];
+		eph_pk.copy_from_slice(&sealed[1..33]);
+		let mut nonce = [0u8; 24];
+		nonce.copy_from_slice(&sealed[33..KEY_SEAL_HEADER_LEN]);
+		let ephemeral = VerifyingKey::from_bytes(&eph_pk)
+			.map_err(|_| PoolError::Signature("Ephemeral key is not a valid Ed25519 key"))?;
+		let shared = ephemeral
+			.to_montgomery()
+			.mul_clamped(node.scalar_bytes())
+			.to_bytes();
+		let key = key_seal_key(&shared, &eph_pk, &node.public())?;
+		let plain = cipher(&key)
+			.decrypt(&XNonce::from(nonce), Payload {
+				msg: &sealed[KEY_SEAL_HEADER_LEN..],
+				aad,
+			})
+			.map_err(|_| {
+				PoolError::Seal("Decrypt failed (not sealed to this node, or tampered)")
+			})?;
+		let bytes: [u8; 32] = plain
+			.try_into()
+			.map_err(|_| PoolError::Format("A sealed family key that isn't 32 bytes".into()))?;
+		Ok(Self(bytes))
+	}
 
 	/// Reads the key at `path`; `None` if there isn't one yet.
 	pub fn load(path: &Path) -> PoolResult<Option<Self>> {
@@ -157,6 +269,29 @@ impl FamilyKey {
 	}
 }
 
+/// The AEAD key for one sealed family key:
+/// `derive_key(context, shared ‖ ephemeral pk ‖ recipient pk)`.
+///
+/// An all-zero shared point is a key of low order — nothing the doc would
+/// ever enroll, and the one X25519 answer nobody needed a secret to reach —
+/// so it is refused rather than fed to the KDF.
+fn key_seal_key(
+	shared: &[u8; 32],
+	eph: &[u8; 32],
+	to: &[u8; 32],
+) -> PoolResult<[u8; 32]> {
+	if shared.iter().all(|b| *b == 0) {
+		return Err(PoolError::Signature(
+			"Node key has low order; refusing to seal a family key to it",
+		));
+	}
+	let mut material = Vec::with_capacity(96);
+	material.extend_from_slice(shared);
+	material.extend_from_slice(eph);
+	material.extend_from_slice(to);
+	Ok(blake3::derive_key(KEY_SEAL_CONTEXT, &material))
+}
+
 /// Reads exactly `N` raw key bytes, `None` if the file isn't there yet.
 /// Raw bytes on disk, like auth's `keys/*.k` — one convention, one `keys/`.
 ///
@@ -198,3 +333,6 @@ pub(crate) fn write_key(path: &Path, bytes: &[u8]) -> PoolResult<()> {
 	}
 	crate::store::persist(&crate::store::part_of(path), path, bytes, Some(0o600))
 }
+
+#[cfg(test)]
+mod tests;

@@ -256,10 +256,18 @@
 				</li>
 			</ul>
 			<p>{tier_of(approving.grant.tier)?.means}</p>
-			<p class="hint">
-				It hands over no keys — the next screen says which ones are
-				still owed.
-			</p>
+			{#if approving.grant.tier === "blind"}
+				<p class="hint">It hands over no keys.</p>
+			{:else}
+				<!-- The custody line, said out loud where the click is. -->
+				<p class="warn-text">
+					This machine will be able to read everything in the pool.
+				</p>
+				<p class="hint">
+					The family key follows on the wire, sealed to that box's own
+					key — the next screen says what travels how.
+				</p>
+			{/if}
 		</div>
 	</Confirm>
 {/if}
@@ -286,7 +294,7 @@
 					run <code>talebox doc push</code> once a wire is up.
 				</p>
 			{/if}
-			<p><b>Still owed to that box:</b></p>
+			<p><b>What that box gets, and how:</b></p>
 			<ul>
 				{#each approved.keys as k}
 					<li>

@@ -1,6 +1,7 @@
 # Talebox family — implementation plan
 
-> **Status: built, M0–M5** — see "What exists today" in
+> **Status: built, M0–M5** (custody item 4, the family key over the
+> wire, landed 2026-09-07) — see "What exists today" in
 > [talebox_federation.md](talebox_federation.md) for where each workstream
 > landed (`pool/`, `slepau/talebox`, the release lane, the recovery kit,
 > the public tier, invites, service accounts, media offline). Kept as the
@@ -230,6 +231,21 @@ the pool's seal call.
    paper lives, what the yearly drill proves, what dies if both are
    lost (nothing verifies less; nothing new signs — re-key, re-enroll,
    one family-wide re-login. Painful, survivable, documented).
+4. **The family key travels — over the wire, sealed (2026-09-07).**
+   Custody *is* key possession, and a second box gets it from the box
+   holding `root.k`, never from a person: sealed to the new box's node
+   key and signed, on the wire it is enrolled on — at approval if it
+   is connected, otherwise in answer to its first beacon (every beacon
+   carries a fingerprint of the key the box seals under, and the pen
+   re-sends until they agree). Only a member- or root-tier box is ever
+   sent one; a blind holder holds ciphertext and nothing that opens
+   it. The joiner's own minted key is retired beside the household's
+   rather than deleted, so nothing sealed before the key landed goes
+   dark. The invite defaults to blind, and choosing member makes the
+   approval screen say the consequence: *This machine will be able to
+   read everything in the pool.* Mechanism, retry and the tests that
+   pin it: [talebox_federation.md](talebox_federation.md), workstream
+   C item 4.
 
 ### D. The exit hatch — export / import / verify / drill
 

@@ -383,6 +383,12 @@ impl NodeKey {
 
 	pub fn public(&self) -> [u8; 32] { self.0.verifying_key().to_bytes() }
 
+	/// The X25519 half of this key — the bytes
+	/// [`crate::seal::FamilyKey::unseal_for`] opens a sealed family key with,
+	/// and nothing else. `pub(crate)` on purpose: the wire proves itself with
+	/// `common::wire::WireKey`, and that stays a separate type.
+	pub(crate) fn scalar_bytes(&self) -> [u8; 32] { self.0.to_scalar_bytes() }
+
 	pub fn sign(&self, head: Head) -> SignedHead {
 		let sig = self.0.sign(&head.signing_payload()).to_bytes();
 		SignedHead {

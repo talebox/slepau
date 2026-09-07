@@ -28,11 +28,14 @@
 //!   [`WireHandle::push_doc`] and that is the whole seam: until the
 //!   transport in the `talebox` bin subscribes, the call reports "nobody
 //!   listening" and peers take the doc as a file. One call site.
-//! - **Deliver keys.** The doc says which tier a node is; the *keys* for
-//!   that tier (`root.pub`, `family.k`) arrive over the enrolled channel,
-//!   which is the wire. [`Approved::keys`] names exactly what still has to
-//!   travel and by what means, so the gap is on the screen instead of in
-//!   somebody's memory.
+//! - **Carry keys by hand.** The doc says which tier a node is, and the one
+//!   key that tier needs beyond the doc — `family.k` — leaves this box the
+//!   way the doc does: on the wire, sealed to the new node's key
+//!   ([`Ceremony::offer_family_key`], gated on the tier the *signed* doc
+//!   records), and re-sent by the `talebox` bin's wire task to any member
+//!   whose beacon shows it hasn't landed. `root.pub` rode the invite;
+//!   `root.k` never travels. [`Approved::keys`] says all three on the
+//!   screen, so nobody has to remember which.
 //! - **Drop client sessions.** A flip closes the moved dataset's client
 //!   sockets so apps reconnect to the new owner, and that is deliberately
 //!   not here: auth holds no client sockets for chunk's dataset and does not
@@ -54,10 +57,13 @@ use axum::{Json, response::IntoResponse};
 use common::{
 	federation::{CAP_MEMBER, CAP_ROOT, Doc, Fed, NodeEntry, Pin, SignedDoc, Tier},
 	utils::DbError,
-	wire::WireHandle,
+	wire::{SealedKey, Wire, WireHandle, WireKey},
 };
 use hyper::StatusCode;
-use pool::{PoolError, PoolResult, head::Heads, release::RootKey, seal::read_key32};
+use log::{debug, warn};
+use pool::{
+	Pool, PoolError, PoolResult, head::Heads, release::RootKey, seal::read_key32,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::db::node::Join;
@@ -166,6 +172,12 @@ pub struct Ceremony {
 	/// liveness is a fact about right now and a value carried here would be
 	/// a fact about process start.
 	live: Option<BTreeSet<String>>,
+	/// The process pool — where the family key lives — and this box's node
+	/// key on disk, for [`Ceremony::offer_family_key`]. `None` and empty on
+	/// a box with no pool (the standalone `auth` binary, most tests): a
+	/// join still signs, and the wire task's beacon retry is what delivers.
+	pool: Option<&'static Pool>,
+	node_key: PathBuf,
 }
 
 impl Ceremony {
@@ -182,6 +194,7 @@ impl Ceremony {
 			Path::new(pool::K_ROOT.as_str()),
 			pool.node_public(),
 		)
+		.with_keys(pool, Path::new(pool::K_NODE.as_str()))
 	}
 
 	/// [`Ceremony::open`] with its paths spelled out — what tests use, and
@@ -209,6 +222,8 @@ impl Ceremony {
 				unfederated: String::new(),
 				wire: WireHandle::new(),
 				live: None,
+				pool: None,
+				node_key: PathBuf::new(),
 			},
 			Err(err) => Self::none(format!("The placement doc here doesn't read: {err}")),
 		}
@@ -221,6 +236,8 @@ impl Ceremony {
 			unfederated: why.into(),
 			wire: WireHandle::new(),
 			live: None,
+			pool: None,
+			node_key: PathBuf::new(),
 		}
 	}
 
@@ -231,6 +248,17 @@ impl Ceremony {
 	/// correct behaviour for a box that genuinely cannot reach anybody.
 	pub fn with_wire(mut self, wire: WireHandle) -> Self {
 		self.wire = wire;
+		self
+	}
+
+	/// **The other seam.** The pool whose family key a join hands over, and
+	/// the node key that signs the envelope — [`Ceremony::open`] passes the
+	/// process pool and `K_NODE`; a test leaks a pool of its own. Without
+	/// it an approval signs and sends the doc, and the key waits for the
+	/// wire task's beacon retry, which is where it lands in practice anyway.
+	pub fn with_keys(mut self, pool: &'static Pool, node_key: &Path) -> Self {
+		self.pool = Some(pool);
+		self.node_key = node_key.to_path_buf();
 		self
 	}
 
@@ -437,14 +465,63 @@ impl Ceremony {
 		});
 
 		let epoch = self.sign(&next)?;
+		// The key, by the tier the *signed* doc records — never the grant the
+		// screen showed. For a blind holder no message is built at all.
+		self.offer_family_key(&join.name);
 		Ok(Approved {
 			node: join.name.clone(),
 			tier: join.grant.tier,
 			household: join.grant.household.clone(),
 			epoch,
 			delivered: self.wired(),
-			keys: keys_for(join.grant.tier, self.wired()),
+			keys: keys_for(join.grant.tier),
 		})
+	}
+
+	/// **The family key leaves with the doc.** Right after a signature, the
+	/// household's key is sealed to the new node's key and handed to the
+	/// wire — if, and only if, the doc now in force records that node as
+	/// member or root tier. The doc is the authority, never the grant a
+	/// screen displayed: a blind holder is structurally unable to receive
+	/// the key because no message is ever built for it.
+	///
+	/// `true` is "on the wire". A joiner is rarely there to take it — it
+	/// has no doc to dial with until this very signature reaches it — so
+	/// the send that lands in practice is the wire task's answer to its
+	/// first beacon (`talebox`'s `fed::Node::offer_key`), which reads the
+	/// same doc and seals the same key. This one is for the box that is
+	/// already connected. The refusal cases are logged, never raised: the
+	/// signature happened, and the beacon retry does not depend on this.
+	fn offer_family_key(&self, name: &str) -> bool {
+		let Ok(doc) = self.in_force() else {
+			return false;
+		};
+		let Some(entry) = doc.node(name) else {
+			return false;
+		};
+		if entry.tier() == Tier::Blind {
+			return false;
+		}
+		let (Some(pool), Some(me)) = (self.pool, self.me()) else {
+			debug!(
+				"[fed] No pool or name on this box, so the family key waits for the wire task."
+			);
+			return false;
+		};
+		let key = match WireKey::load(&self.node_key) {
+			Ok(key) => key,
+			Err(err) => {
+				warn!("[fed] Can't sign the family key for {name}: {err}");
+				return false;
+			},
+		};
+		match SealedKey::seal(&key, &me, doc.doc_epoch, entry.node_pk, pool) {
+			Ok(sealed) => self.wire.send(Wire::Key(sealed)),
+			Err(err) => {
+				warn!("[fed] Couldn't seal the family key for {name}: {err}");
+				false
+			},
+		}
 	}
 
 	// ── b. the flip ──────────────────────────────────────────────────────
@@ -1139,17 +1216,18 @@ pub struct Approved {
 	/// screen says which happened, because "signed" and "the others know" are
 	/// different facts and only one of them is what the admin came for.
 	pub delivered: bool,
-	/// What still has to reach the new node, and how. **The seam.**
+	/// Every key the new node's tier needs beyond the doc, and how each one
+	/// reaches it — so the screen says it and nobody has to remember.
 	pub keys: Vec<KeyDelivery>,
 }
 
-/// One key a tier needs beyond the doc, and the channel it travels on.
+/// One key a tier needs beyond the doc, and the road it takes.
 ///
-/// Named rather than sent: the enrolled channel is the wire
-/// (`common::wire`), and building a second delivery path in an HTTP endpoint
-/// would be a path that has to be deleted the day the wire lands. The wire
-/// has landed; this page still names rather than sends, and that is the
-/// point — a key that travelled through an admin screen is a key in a log.
+/// Named on the screen, never carried through it: `family.k` rides the wire
+/// sealed to the new node's key ([`Ceremony::offer_family_key`], and the
+/// wire task's beacon retry), `root.pub` rode the invite, and `root.k` is a
+/// walk. A key that travelled through an admin page would be a key in a
+/// log.
 #[derive(Serialize, Clone, Debug)]
 pub struct KeyDelivery {
 	pub key: &'static str,
@@ -1157,15 +1235,8 @@ pub struct KeyDelivery {
 	pub how: &'static str,
 }
 
-/// The keys each tier needs beyond the doc.
-///
-/// `wired` is the difference between naming a *channel* and naming a
-/// *workaround*. Before [`Ceremony::with_wire`] had a production caller the
-/// second was the only honest wording, because a box that could not push its
-/// own signed doc certainly could not push a key; now the wire is the answer
-/// on a federated box and carrying a file by hand is the fallback it always
-/// should have been.
-fn keys_for(tier: Tier, wired: bool) -> Vec<KeyDelivery> {
+/// The keys each tier needs beyond the doc, and what actually moves them.
+fn keys_for(tier: Tier) -> Vec<KeyDelivery> {
 	let root_pub = KeyDelivery {
 		key: "root.pub",
 		what: "the family's root public key \u{2014} without it the new box can't tell \
@@ -1176,12 +1247,9 @@ fn keys_for(tier: Tier, wired: bool) -> Vec<KeyDelivery> {
 		key: "family.k",
 		what: "the family sealing key \u{2014} what turns held ciphertext into readable \
 		       photos",
-		how: if wired {
-			"over the enrolled channel \u{2014} the wire this box is on, never through \
-			 this page"
-		} else {
-			"by hand until this box has a wire, and never through this page"
-		},
+		how: "sealed to that box's own node key and sent over the wire \u{2014} now if \
+		      it's connected, otherwise the moment it first beacons this box. Nothing \
+		      to copy, and never through this page",
 	};
 	match tier {
 		Tier::Blind => vec![root_pub],
@@ -1192,7 +1260,7 @@ fn keys_for(tier: Tier, wired: bool) -> Vec<KeyDelivery> {
 
 /// The root secret's delivery, which is a walk.
 ///
-/// One string, two callers: the approve screen's "still owed" list and the
+/// One string, two callers: the approve screen's keys list and the
 /// hand-over ceremony, whose entire subject this is. Said twice in two
 /// wordings, it would be two claims about the same key.
 fn root_carry() -> KeyDelivery {

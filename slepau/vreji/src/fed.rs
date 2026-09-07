@@ -23,6 +23,7 @@
 //! | `fed_beacon` | peer | its doc epoch | its build | its head high-water | free bytes there |
 //! | `fed_peer_down` | peer | last beacon heard (unix secs) | seconds silent | its last doc epoch | its last build |
 //! | `fed_k_health` | blobs checked | blobs below policy | worst copies held | copies wanted | households enrolled |
+//! | `fed_key` | who sent it | its doc epoch | what happened (1 took it, 2 already held, 0 refused) | — | — |
 //!
 //! A *peer* is a node name — one quint by construction
 //! ([`common::federation::Doc::node_name`]), which is 16 bits, so it fits a
@@ -86,6 +87,14 @@ pub const FED_PEER_DOWN: &str = "fed_peer_down";
 /// Written as `fed_khealth` until 2026-08 (the missing underscore); the
 /// readers union both names through [`common::vreji::alias_names`].
 pub const FED_K_HEALTH: &str = "fed_k_health";
+/// The household's family key, offered over the wire by the pen: taken,
+/// already held, or refused. A refusal is the record that says a member is
+/// stranded on a key of its own.
+pub const FED_KEY: &str = "fed_key";
+/// [`FED_KEY`]'s third column.
+pub const KEY_REFUSED: u64 = 0;
+pub const KEY_TAKEN: u64 = 1;
+pub const KEY_HELD: u64 = 2;
 
 /// How long a peer may be silent before the screen calls it down.
 ///
@@ -163,6 +172,16 @@ pub fn log_epoch(node: &str, epoch: u64, previous: u64, accepted: bool) {
 		u64::from(accepted),
 		0,
 	]);
+}
+
+/// A family key that arrived from `peer` — the pen — sealed to this box.
+///
+/// `took` is [`KEY_TAKEN`], [`KEY_HELD`] or [`KEY_REFUSED`]. Written by
+/// `talebox`'s wire task on every key it opens; the refused row is written
+/// once per boot, because the pen re-offers on every beacon and a member
+/// stranded on its own key is one fact, not thirty an hour.
+pub fn log_key(peer: &str, epoch: u64, took: u64) {
+	log_node(FED_KEY, [node_id(peer), epoch, took, 0, 0]);
 }
 
 /// Writes refused here because this node no longer owns the dataset.

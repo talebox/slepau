@@ -13,22 +13,24 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	path::{Path, PathBuf},
 	sync::{
-		Arc, RwLock,
+		Arc, OnceLock, RwLock,
 		atomic::{AtomicBool, Ordering},
 	},
 };
 
 use client::{demote::Replayed, journal::Journal};
 use common::{
-	federation::{Doc, Fed, SignedDoc},
+	federation::{Doc, Fed, SignedDoc, Tier},
 	node::Delivered,
 	socket::{PEN_MOVED, ResourceMessage},
 	stage,
-	wire::{Beacon, Wire, WireHandle, WireKey, datasets_behind, fence_by_delivery},
+	wire::{
+		Beacon, SealedKey, Wire, WireHandle, WireKey, datasets_behind, fence_by_delivery,
+	},
 };
 use log::{debug, error, info, warn};
 use pool::{
-	PoolError, PoolResult,
+	Installed, Pool, PoolError, PoolResult,
 	head::{Heads, SignedHead},
 };
 use tokio::sync::watch;
@@ -94,6 +96,15 @@ pub struct Node {
 	/// did. Kept so `talebox status` and a test can both ask the same
 	/// question: did a doc that took our pen actually trigger a replay?
 	pub(super) demotions: RwLock<Vec<Demotion>>,
+	/// The pool's family key and the pen, as key delivery sees them. Set
+	/// once by [`Node::set_custody`], after [`Node::at`]: the process pool
+	/// is a `&'static` that `serve.rs` has and a test leaks for itself.
+	/// Unset is a box with no pool — it beacons no key id, offers no key and
+	/// takes none.
+	custody: OnceLock<Custody>,
+	/// Latched after the first refused key, so a pen that re-offers on every
+	/// beacon is one loud sentence and one record, not a flood.
+	key_refused: AtomicBool,
 	/// The dialer's way out of the process, swappable only in a test build:
 	/// `None` is the real `transport::dial`, and a test hands in a connector
 	/// that answers with a weathered [`super::transport::Link`] instead —
@@ -144,6 +155,8 @@ impl Node {
 			down: RwLock::new(Default::default()),
 			stage_mode: AtomicBool::new(stage::on_in_env()),
 			demotions: Default::default(),
+			custody: OnceLock::new(),
+			key_refused: AtomicBool::new(false),
 			#[cfg(test)]
 			connector: RwLock::new(None),
 			doc_applied: watch::channel(0).0,
@@ -299,6 +312,7 @@ impl Node {
 			.map(|s| s.digest())
 			.unwrap_or_default();
 		beacon.heads = self.high_waters();
+		beacon.family_key = self.custody.get().map(Custody::key_id).unwrap_or_default();
 		fit(beacon)
 	}
 
@@ -557,6 +571,160 @@ impl Node {
 			.iter()
 			.map(|(name, seen)| (name.clone(), seen.beacon.clone()))
 			.collect()
+	}
+}
+
+// ── the family key, over the wire ──────────────────────────────────
+
+/// The pool's family key and the pen, as key delivery sees them.
+///
+/// `pool` is the process pool — a `&'static` in `serve.rs`, one a test
+/// leaks for itself — and `pen` is where `root.k` would be. The box that
+/// holds it signs the doc, and it is the one box that hands the household's
+/// key out ([`Node::offer_key`]) and never takes one ([`Node::take_key`]).
+pub struct Custody {
+	pool: &'static Pool,
+	pen: PathBuf,
+}
+
+impl Custody {
+	pub fn new(pool: &'static Pool, pen: impl Into<PathBuf>) -> Self {
+		Self {
+			pool,
+			pen: pen.into(),
+		}
+	}
+
+	/// Read fresh, the way auth's ceremonies read it: a root key that
+	/// arrives on a USB stick starts handing out the family key without a
+	/// restart, and one taken away stops.
+	fn holds_pen(&self) -> bool { self.pen.is_file() }
+
+	/// [`Pool::family_key_id`], hex — what [`Node::beacon`] carries.
+	fn key_id(&self) -> String { hex::encode(self.pool.family_key_id()) }
+}
+
+impl Node {
+	/// Hands the wire the pool's family key and the pen — see [`Custody`].
+	/// Once; a second call is ignored and logged, like
+	/// [`Pool::set_placer`].
+	pub fn set_custody(&self, custody: Custody) {
+		if self.custody.set(custody).is_err() {
+			warn!("[fed] This node already has custody of a pool; keeping the first.");
+		}
+	}
+
+	/// **The pen hands out the household's key.** Answers a peer's beacon
+	/// with the family key sealed to that peer when all of these hold: this
+	/// box holds `root.k`, the doc in force makes `from` member or root
+	/// tier, and the beacon says it seals under a different key. Nothing
+	/// else re-sends and nothing is queued: a joiner is never on the wire at
+	/// approval (it has no doc to dial with), so its first beacon is where
+	/// the key actually lands, and a member that was off for the approval
+	/// gets it the same way. Bounded by the peer's own beacon cadence, and
+	/// a blind holder never matches, so no message is built for it.
+	///
+	/// `from` is the session's authenticated name, never `beacon.node`: the
+	/// tier, and the key the message is sealed to, come from the doc's
+	/// entry for the box that actually proved itself.
+	pub(super) fn offer_key(&self, from: &str, beacon: &Beacon) -> Option<Wire> {
+		if beacon.family_key.is_empty() {
+			// Didn't say — an older build, or a box with no pool.
+			return None;
+		}
+		let custody = self.custody.get()?;
+		if !custody.holds_pen() || beacon.family_key == custody.key_id() {
+			return None;
+		}
+		let doc = self.doc()?;
+		let entry = doc.node(from)?;
+		if entry.tier() == Tier::Blind {
+			return None;
+		}
+		let me = self.me()?;
+		match SealedKey::seal(&self.key, &me, doc.doc_epoch, entry.node_pk, custody.pool) {
+			Ok(sealed) => {
+				info!(
+					"[fed] {from} seals under a key that isn't the household's; sending it \
+					 ours, sealed to its node key."
+				);
+				Some(Wire::Key(sealed))
+			},
+			Err(err) => {
+				warn!("[fed] Couldn't seal the family key for {from}: {err}");
+				None
+			},
+		}
+	}
+
+	/// A family key off the wire: the doc says who may hand one out, the
+	/// signature says who did, and the pool decides what to do with it.
+	///
+	/// Only a **root-tier** sender. The doc's pen is the one box vouching
+	/// for a member's tier, so it is the one box a member takes the
+	/// household's key from; a member handing keys around would let one
+	/// compromised box re-key a fresh joiner's estate. And a box holding the
+	/// pen never takes one — it *is* the household's key. `true` is "in
+	/// force now", answered with a beacon so the sender sees the new id
+	/// without waiting a cycle. A refusal is one loud sentence and one
+	/// `fed_key` record; the pen will keep offering, and the answer will not
+	/// change until a human acts on the sentence.
+	pub(super) fn take_key(&self, from: &str, key: &SealedKey) -> bool {
+		let Some(doc) = self.doc() else {
+			return false;
+		};
+		let Some(entry) = doc.node(from) else {
+			warn!("[fed] {from} offered a family key but isn't in the doc in force. Ignored.");
+			return false;
+		};
+		if entry.tier() != Tier::Root {
+			warn!(
+				"[fed] {from} offered a family key, but the doc doesn't make it root tier \
+				 \u{2014} only the pen hands out the household's key. Ignored."
+			);
+			return false;
+		}
+		if let Err(err) = key.verify(&entry.node_pk, &self.key.public()) {
+			warn!("[fed] Refused a family key from {from}: {err}");
+			return false;
+		}
+		let Some(custody) = self.custody.get() else {
+			warn!(
+				"[fed] {from} sent the family key, but there is no pool open here to take it."
+			);
+			return false;
+		};
+		if custody.holds_pen() {
+			debug!(
+				"[fed] {from} offered a family key; this box holds the pen and keeps its own."
+			);
+			return false;
+		}
+		match key.open(custody.pool) {
+			Ok(Installed::Replaced) => {
+				info!(
+					"[fed] The household's family key arrived from {from}; sealing under it \
+					 from now on. The key minted at first boot is kept beside it as \
+					 family.k.retired."
+				);
+				vreji::fed::log_key(from, key.epoch, vreji::fed::KEY_TAKEN);
+				true
+			},
+			Ok(Installed::Held) => {
+				debug!("[fed] {from} sent the family key this box already holds.");
+				vreji::fed::log_key(from, key.epoch, vreji::fed::KEY_HELD);
+				true
+			},
+			Err(err) => {
+				if !self.key_refused.swap(true, Ordering::Relaxed) {
+					error!("[fed] {from} sent a family key this box won't take: {err}");
+					vreji::fed::log_key(from, key.epoch, vreji::fed::KEY_REFUSED);
+				} else {
+					debug!("[fed] {from} sent a family key this box won't take (still): {err}");
+				}
+				false
+			},
+		}
 	}
 }
 
@@ -1024,14 +1192,15 @@ pub fn open(shutdown: watch::Receiver<()>) -> PoolResult<Option<Arc<Node>>> {
 	let Some(pool) = common::init::pool() else {
 		return Ok(None);
 	};
-	Node::at(
+	let node = Node::at(
 		pool.root(),
 		Path::new(pool::K_ROOT_PUB.as_str()),
 		Path::new(pool::K_NODE.as_str()),
 		WireHandle::new(),
 		shutdown,
-	)
-	.map(Some)
+	)?;
+	node.set_custody(Custody::new(pool, Path::new(pool::K_ROOT.as_str())));
+	Ok(Some(node))
 }
 
 /// Dispatch. Returns what to answer on this connection and nothing else —
@@ -1064,7 +1233,22 @@ pub(super) fn inbound(node: &Node, from: &str, text: &str) -> Vec<Wire> {
 			node.take_head(from, &signed);
 			vec![]
 		},
-		Wire::Beacon(beacon) => node.heard(&beacon),
+		Wire::Beacon(beacon) => {
+			let mut out = node.heard(&beacon);
+			// …and, from the pen, the household's key for a member whose
+			// beacon says it seals under something else. On this connection,
+			// to this peer: the beacon is the retry.
+			out.extend(node.offer_key(from, &beacon));
+			out
+		},
+		Wire::Key(key) => {
+			// The receipt is a beacon carrying the new key id, so the pen
+			// sees it landed without waiting a cycle — and stops offering.
+			match node.take_key(from, &key) {
+				true => vec![Wire::Beacon(node.beacon())],
+				false => vec![],
+			}
+		},
 		Wire::Ping(ping) => {
 			// Onto the carried service's *own* fanout channel, through the one
 			// plane the whole process shares — the same handle

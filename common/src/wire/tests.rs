@@ -354,6 +354,13 @@ fn every_message_round_trips() {
 			sig: proof.sig,
 		}),
 		Wire::Ping(Ping::from(&ResourceMessage::from("chunks"))),
+		Wire::Key(SealedKey {
+			from: "babab".into(),
+			epoch: 3,
+			to: b.public(),
+			sealed: vec![1, 2, 3],
+			sig: proof.sig,
+		}),
 	] {
 		let text = message.encode().unwrap();
 		assert!(
@@ -367,6 +374,118 @@ fn every_message_round_trips() {
 	assert_eq!(serde_json::from_str::<Hello>(&text).unwrap(), hello);
 	let text = serde_json::to_string(&proof).unwrap();
 	assert_eq!(serde_json::from_str::<Proof>(&text).unwrap(), proof);
+}
+
+// ── the family key, sealed ─────────────────────────────────────────────
+
+/// Two boxes with pools of their own: `north` holds the household's key,
+/// `south` one it minted. The wire keys are the pools' node keys, as on a
+/// real box — `K_NODE` is both.
+fn two_pools(test: &str) -> (crate::test_env::TmpDir, Pool, WireKey, Pool, WireKey) {
+	let dir = crate::test_env::TmpDir::new("wire_key", test);
+	let open = |name: &str| {
+		let keys = dir.join(name);
+		let pool = Pool::open_at(
+			keys.join("pool"),
+			&keys.join("family.k"),
+			&keys.join("node.k"),
+		)
+		.unwrap();
+		let key = WireKey::load(&keys.join("node.k")).unwrap();
+		(pool, key)
+	};
+	let (north, nk) = open("north");
+	let (south, sk) = open("south");
+	(dir, north, nk, south, sk)
+}
+
+#[test]
+fn a_sealed_key_fits_the_wire_and_round_trips() {
+	let (_dir, north, nk, south, _sk) = two_pools("fits");
+	let key = SealedKey::seal(&nk, "north", 7, south.node_public(), &north).unwrap();
+	let text = Wire::Key(key.clone())
+		.encode()
+		.expect("a sealed key is a wire message");
+	assert!(text.len() < WIRE_MAX_BYTES / 4, "{} bytes", text.len());
+	assert_eq!(Wire::decode(&text).unwrap(), Wire::Key(key));
+}
+
+/// The signature is checked against the key the *doc* records for the
+/// sender, never one the message names; and a key sealed to another box
+/// is refused before any arithmetic on it.
+#[test]
+fn a_sealed_key_is_taken_only_from_the_key_the_doc_names() {
+	let (_dir, north, nk, south, sk) = two_pools("sender");
+	let key = SealedKey::seal(&nk, "north", 7, south.node_public(), &north).unwrap();
+	key
+		.verify(&nk.public(), &south.node_public())
+		.expect("the pen signed it");
+	assert!(matches!(
+		key.verify(&sk.public(), &south.node_public()),
+		Err(PoolError::Signature(_))
+	));
+	assert!(matches!(
+		key.verify(&nk.public(), &nk.public()),
+		Err(PoolError::Refused(_))
+	));
+	// Opened: south seals under north's key now.
+	assert_ne!(south.family_key_id(), north.family_key_id());
+	assert_eq!(key.open(&south).unwrap(), Installed::Replaced);
+	assert_eq!(south.family_key_id(), north.family_key_id());
+}
+
+/// Re-attributed, re-dated or bent in flight: the signature refuses, and
+/// so would the tag — the AAD binds the same three things.
+#[test]
+fn a_sealed_key_bent_in_flight_neither_verifies_nor_opens() {
+	let (_dir, north, nk, south, _sk) = two_pools("bent");
+	let key = SealedKey::seal(&nk, "north", 7, south.node_public(), &north).unwrap();
+	let me = south.node_public();
+
+	let mut renamed = key.clone();
+	renamed.from = "east".into();
+	assert!(renamed.verify(&nk.public(), &me).is_err());
+	assert!(
+		renamed.open(&south).is_err(),
+		"the tag refuses a sender it wasn't bound to"
+	);
+
+	let mut later = key.clone();
+	later.epoch += 1;
+	assert!(later.verify(&nk.public(), &me).is_err());
+	assert!(later.open(&south).is_err());
+
+	let mut bent = key.clone();
+	bent.sealed[40] ^= 1;
+	assert!(bent.verify(&nk.public(), &me).is_err());
+	assert!(bent.open(&south).is_err());
+
+	// Nothing above touched south's key; the untouched original still lands.
+	assert_ne!(south.family_key_id(), north.family_key_id());
+	assert_eq!(key.open(&south).unwrap(), Installed::Replaced);
+	assert_eq!(south.family_key_id(), north.family_key_id());
+}
+
+/// A sealed key's bytes can never verify as a wire proof, and a proof can
+/// never verify as a sealed key: different domain strings under one key.
+#[test]
+fn a_sealed_key_can_never_verify_as_a_wire_proof() {
+	let (_dir, north, nk, south, _sk) = two_pools("domains");
+	let key = SealedKey::seal(&nk, "north", 7, south.node_public(), &north).unwrap();
+	let hello = Hello::new(nk.public(), 7);
+	let verifying = VerifyingKey::from_bytes(&nk.public()).unwrap();
+	assert!(
+		verifying
+			.verify(
+				&challenge_payload(&hello.nonce, &nk.public()),
+				&Signature::from_bytes(&key.sig)
+			)
+			.is_err()
+	);
+	let proof = nk.prove(&hello);
+	let mut spent = key.clone();
+	spent.sig = proof.sig;
+	assert!(spent.verify(&nk.public(), &south.node_public()).is_err());
 }
 
 // ── re-sync by high-water comparison ───────────────────────────────────
